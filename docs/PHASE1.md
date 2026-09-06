@@ -266,9 +266,57 @@ Play slice gap (real-client presentation):
 - [ ] Manual acceptance: join with a real 26.x client through the full flow
 
 Login slice (online mode):
-- [ ] Login Plugin Request/Response (modded servers / proxies)
+- [x] Login Plugin Request/Response: `--login-plugin-request <channel>` sends
+      a server-initiated request per configured channel (message ids 1..N)
+      before Set Compression and reads the response (success data or refusal);
+      `tests/login_plugin_test.py` (ctest `login-plugin`) drives a full
+      exchange end-to-end. This also caught a real parser bug — the response
+      packet id was never consumed, so every real response was rejected
 - [ ] Manual acceptance with a premium account against Mojang's live session
       server
+
+## Bugfix + hardening pass (DONE)
+
+- [x] **Broadcast lifetime fix (use-after-free race)**: join/leave/relay
+      broadcasts snapshotted other sessions' raw stream pointers under the
+      registry lock and wrote *after* releasing it — a session that timed out
+      in that window tore down its transport while another session was still
+      writing through it. All writes to registry members now happen under
+      `g_players_mutex`, with a documented lock order (players → write) and
+      `broadcast_system_chat` flipped to match (it previously took the write
+      lock first — an ABBA inversion once broadcasts hold the registry lock)
+- [x] **`SO_SNDTIMEO` on connections**: a peer that stops reading could stall
+      the global write lock indefinitely; sends are now bounded like receives
+- [x] **Max-players enforced atomically** at registry registration (the
+      advertised cap was never checked; a 101st player could join a 100-cap
+      server). The full-server disconnect goes out after Join Game, which
+      clients accept any time in play
+- [x] **Live online count in the status response** (`online_player_count()`),
+      replacing the hard-coded 0
+- [x] **Chat message length capped at 256** (vanilla's own limit) so an
+      oversized message is never fanned out as a giant frame
+- [x] **`tests/churn_test.py`** (ctest `join-churn`): steady bots stream
+      movement while churners join/disconnect in cycles, hammering the
+      registry add/remove + broadcast paths. Passed 5+ repeated ASan/UBSan
+      runs after the locking fix; also caught a test-harness cwd bug (ctest
+      runs from the build dir — the server now gets an absolute `--data` path)
+- [x] Login Plugin Response parser bug fixed (see the login-plugin entry): the
+      response's packet id was never consumed, so every real response was
+      rejected and the session closed
+
+Remaining risks are documented interim design limits, not bugs: one global
+write lock (per-connection locks + the reactor arrive in Phase 5 §6.2), a
+kicked-but-uncooperative client lingers up to the 15 s receive timeout before
+its registry entry is dropped, and pre-play TCP handshake spam can still spawn
+one thread per connection (no admission control before the async networking
+phase).
+
+## Manual acceptance runbook
+
+A human with a real client + premium account should follow
+`docs/MANUAL_ACCEPTANCE.md` (offline flow, then premium flow). Everything
+machine-verifiable has been verified by the automated suite; the runbook covers
+what only a real client + live Mojang session server can confirm.
 
 ## Notes / open items
 

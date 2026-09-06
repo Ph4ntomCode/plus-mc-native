@@ -34,6 +34,7 @@ constexpr int kLoginDisconnectId = 0x00;
 constexpr int kLoginEncryptionRequestId = 0x01; // encryption_begin (server)
 constexpr int kLoginSuccessId = 0x02;
 constexpr int kLoginSetCompressionId = 0x03;
+constexpr int kLoginPluginRequestId = 0x04; // login plugin request (server)
 
 // --- Configuration (clientbound) ---
 constexpr int kConfigPluginMessageId = 0x01; // custom_payload

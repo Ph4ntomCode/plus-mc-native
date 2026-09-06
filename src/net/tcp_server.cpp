@@ -31,6 +31,9 @@ Connection::Connection(int fd) : fd_(fd) {
   timeval timeout{};
   timeout.tv_sec = kReceiveTimeoutSeconds;
   setsockopt(fd_, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+  // Bound writes too: a peer that stops reading must not be able to stall a
+  // send (and, with it, the shared broadcast machinery) indefinitely.
+  setsockopt(fd_, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
 }
 
 Connection::~Connection() {

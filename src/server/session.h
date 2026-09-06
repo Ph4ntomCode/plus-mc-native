@@ -14,6 +14,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include "net/tcp_server.h"
 #include "server/client_config.h"
@@ -32,6 +33,10 @@ struct SessionSettings {
   // Online (premium) mode: RSA encryption handshake + Yggdrasil verification
   // during login. Offline by default (no session server dependency).
   bool online_mode = false;
+  // Server-initiated Login Plugin Request channels (modded handshakes / proxy
+  // protocols): one request per channel is sent during login before Set
+  // Compression and its response awaited. Empty = no exchange (vanilla-like).
+  std::vector<std::string> login_plugin_channels;
   double spawn_x = 8.0;
   double spawn_y = 100.0;
   double spawn_z = 8.0;
@@ -45,5 +50,8 @@ struct SessionSettings {
 
 // Runs one connection to completion (returns on disconnect / protocol error).
 void serve_connection(mc::net::Connection& conn, const SessionSettings& settings);
+
+// Number of players currently in play (registry size; thread-safe).
+int online_player_count();
 
 } // namespace mc::server

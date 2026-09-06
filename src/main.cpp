@@ -44,6 +44,10 @@ struct Config {
   int simulation_distance = 8;
   int gamemode = 0;
   bool online_mode = false;
+  // Login Plugin Request channels (repeatable): a server-initiated plugin
+  // handshake before Set Compression (modded/proxy compatibility); see
+  // SessionSettings::login_plugin_channels.
+  std::vector<std::string> login_plugin_channels;
 };
 
 void print_usage() {
@@ -61,6 +65,9 @@ void print_usage() {
               "  --version-name <s>   Override advertised version name\n"
               "  --online-mode       Require authentication through Mojang's session\n"
               "                       server (encryption + Yggdrasil; default off)\n"
+              "  --login-plugin-request <channel>\n"
+              "                       Server-initiated Login Plugin Request (repeatable;\n"
+              "                       modded/proxy handshakes). Default: none\n"
               "  --debug             Verbose protocol logging\n"
               "  -h, --help           Show this help\n");
 }
@@ -211,6 +218,8 @@ Config parse_args(int argc, char** argv) {
       cfg.version_name = next("--version-name");
     } else if (a == "--online-mode") {
       cfg.online_mode = true;
+    } else if (a == "--login-plugin-request") {
+      cfg.login_plugin_channels.push_back(next("--login-plugin-request"));
     } else if (a == "--debug") {
       mc::log::set_level(mc::log::Level::Debug);
     } else if (a == "-h" || a == "--help") {
@@ -274,6 +283,7 @@ int main(int argc, char** argv) {
   settings.simulation_distance = cfg.simulation_distance;
   settings.gamemode = cfg.gamemode;
   settings.online_mode = cfg.online_mode;
+  settings.login_plugin_channels = cfg.login_plugin_channels;
   if (settings.online_mode)
     log::info("online mode: enabled (authenticating through the Mojang session server)");
   // Keep-alive timing is env-tunable so tests can exercise the cadence and

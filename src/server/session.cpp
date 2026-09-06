@@ -64,6 +64,13 @@ std::vector<Player> g_players;
 // Serializes writes on every socket so broadcasts/keep-alives cannot interleave
 // frames on the same connection. (Per-connection locks arrive with the async
 // networking phase.)
+//
+// Lock-order invariant for this file: broadcasts to other players hold
+// g_players_mutex and call write() (which takes g_write_mutex) — players
+// before write. No code path may hold g_write_mutex while acquiring
+// g_players_mutex. Holding the registry lock across the writes is what makes
+// them safe: a session removes itself from g_players before its transport is
+// destroyed, so a broadcaster can never touch a torn-down stream.
 std::mutex g_write_mutex;
 
 std::atomic<int64_t> g_next_entity_id{1};
@@ -426,6 +433,57 @@ LoginAuth run_login_auth(mc::net::Stream& stream, const SessionSettings& setting
   return out;
 }
 
+// Server-initiated Login Plugin exchange, run between authentication and Set
+// Compression (so the wire is still uncompressed; encryption, when enabled,
+// is already active). Each configured channel yields one Login Plugin Request
+// (message ids 1..N, empty payload) and the matching response is read back.
+// Vanilla uses this for modded handshakes and proxy protocols; +MC has no
+// consumer yet, so with no channels configured this is a no-op that reads
+// nothing (vanilla clients never send unsolicited plugin responses).
+bool run_login_plugin_exchange(mc::net::Stream& stream, const SessionSettings& settings) {
+  int msg_id = 0;
+  for (const auto& channel : settings.login_plugin_channels) {
+    if (channel.empty() || channel.size() > 64) {
+      log::warn("login: skipping invalid plugin channel (empty or > 64 chars)");
+      continue;
+    }
+    ++msg_id;
+    mc::net::Writer req;
+    req.varint(kLoginPluginRequestId);
+    req.varint(static_cast<uint32_t>(msg_id));
+    req.string(channel); // identifier; data follows as the rest of the packet
+    if (!write(stream, -1, std::move(req).take())) {
+      log::debug("login: write failed sending plugin request");
+      return false;
+    }
+    // Response (776): packet id, message id, success bool, then — only when
+    // successful — a length-prefixed byte array of data.
+    auto frame = mc::protocol::read_frame(stream, -1);
+    if (!frame)
+      return false;
+    mc::net::Reader r(*frame);
+    uint32_t pid = 0, rid = 0;
+    uint8_t success = 0;
+    const auto* resp = r.varint(&pid)
+                           ? mc::protocol::serverbound_packet(mc::protocol::State::Login, pid)
+                           : nullptr;
+    if (!resp || std::strcmp(resp->name, "login_plugin_response") != 0 || !r.varint(&rid) ||
+        rid != static_cast<uint32_t>(msg_id) || !r.u8(&success))
+      return false; // not the response we asked for
+    size_t data_len = 0;
+    if (success) {
+      uint32_t dl = 0;
+      if (!r.varint(&dl) || !r.remaining(dl))
+        return false;
+      data_len = static_cast<size_t>(dl);
+    }
+    log::info("login plugin \"", channel, "\": ", success ? "success" : "refused");
+    if (data_len > 0)
+      log::debug("login plugin response carries ", data_len, " bytes of data");
+  }
+  return true;
+}
+
 // Login phase B: Set Compression (when enabled) + Login Success, then wait for
 // Login Acknowledged. Runs over the plain stream (offline) or the cipher
 // stream (online) — everything here is encrypted in online mode.
@@ -628,6 +686,12 @@ void handle_chat_message(PlayState& st, mc::net::Reader& r) {
   std::string msg;
   if (!r.string(&msg))
     return;
+  // Vanilla rejects messages past 256 chars; bound it here so an oversized
+  // (hostile) message is never fanned out to every player as a giant frame.
+  if (msg.size() > 256) {
+    log::debug("<", st.name, "> dropping over-long chat message (", msg.size(), " chars)");
+    return;
+  }
   log::info("<", st.name, "> ", msg);
   broadcast_system_chat("<" + st.name + "> " + msg);
 }
@@ -654,69 +718,67 @@ void handle_ping_request(PlayState& st, mc::net::Reader& r) {
 } // Broadcasts the mover's new stance to everyone who can see it (every other
 // player currently in the registry). Runs on the mover's session thread. The
 // payload is chosen by distance: small steps use the relative-move packets,
-// large jumps an absolute entity teleport. Runs entirely under the registry
-// lock except the writes themselves (write() takes the global write lock;
-// never nest the two).
+// large jumps an absolute entity teleport.
+//
+// Everything happens under the registry lock — including the writes to
+// viewers. That is what makes broadcast safe: a session removes itself from
+// the registry (under the same lock) before its transport is destroyed, so a
+// writer can never touch another session's stream after teardown. Lock order
+// is always players -> write (write() takes the global write lock internally;
+// no code path holds g_write_mutex while acquiring g_players_mutex).
 void relay_stance(PlayState& st) {
-  std::vector<Player> viewers;
-  std::vector<uint8_t> payload;
-  {
-    std::lock_guard<std::mutex> lock(g_players_mutex);
-    Player* me = nullptr;
-    for (auto& p : g_players) {
-      if (p.io == st.io) {
-        me = &p;
-        break;
-      }
-    }
-    if (!me)
-      return;
-
-    const double dx = me->x - me->relay_x;
-    const double dy = me->y - me->relay_y;
-    const double dz = me->z - me->relay_z;
-    const bool pos_changed = dx != 0.0 || dy != 0.0 || dz != 0.0;
-    const uint8_t yaw_b = angle_to_byte(me->yaw);
-    const uint8_t pitch_b = angle_to_byte(me->pitch);
-    const bool rot_changed = yaw_b != me->relay_yaw || pitch_b != me->relay_pitch;
-
-    if (pos_changed) {
-      // Quantize to the protocol's 1/4096 fixed point; a delta too large for
-      // the i16 field (or that rounds past it) falls back to an absolute
-      // entity teleport.
-      const int64_t qx = quantize_delta(dx);
-      const int64_t qy = quantize_delta(dy);
-      const int64_t qz = quantize_delta(dz);
-      const bool fits = std::abs(qx) <= 32767 && std::abs(qy) <= 32767 && std::abs(qz) <= 32767;
-      if (!fits) {
-        payload = make_entity_teleport(*me);
-      } else if (rot_changed) {
-        payload =
-            make_entity_move_look(me->entity_id, static_cast<int16_t>(qx), static_cast<int16_t>(qy),
-                                  static_cast<int16_t>(qz), yaw_b, pitch_b, me->ground);
-      } else {
-        payload =
-            make_rel_entity_move(me->entity_id, static_cast<int16_t>(qx), static_cast<int16_t>(qy),
-                                 static_cast<int16_t>(qz), me->ground);
-      }
-    } else if (rot_changed) {
-      payload = make_entity_look(me->entity_id, yaw_b, pitch_b, me->ground);
-    }
-    if (!payload.empty()) {
-      me->relay_x = me->x;
-      me->relay_y = me->y;
-      me->relay_z = me->z;
-      me->relay_yaw = yaw_b;
-      me->relay_pitch = pitch_b;
-    }
-    for (const auto& p : g_players) {
-      if (p.io != st.io)
-        viewers.push_back(p);
+  std::lock_guard<std::mutex> lock(g_players_mutex);
+  Player* me = nullptr;
+  for (auto& p : g_players) {
+    if (p.io == st.io) {
+      me = &p;
+      break;
     }
   }
+  if (!me)
+    return;
+
+  const double dx = me->x - me->relay_x;
+  const double dy = me->y - me->relay_y;
+  const double dz = me->z - me->relay_z;
+  const bool pos_changed = dx != 0.0 || dy != 0.0 || dz != 0.0;
+  const uint8_t yaw_b = angle_to_byte(me->yaw);
+  const uint8_t pitch_b = angle_to_byte(me->pitch);
+  const bool rot_changed = yaw_b != me->relay_yaw || pitch_b != me->relay_pitch;
+
+  std::vector<uint8_t> payload;
+  if (pos_changed) {
+    // Quantize to the protocol's 1/4096 fixed point; a delta too large for
+    // the i16 field (or that rounds past it) falls back to an absolute
+    // entity teleport.
+    const int64_t qx = quantize_delta(dx);
+    const int64_t qy = quantize_delta(dy);
+    const int64_t qz = quantize_delta(dz);
+    const bool fits = std::abs(qx) <= 32767 && std::abs(qy) <= 32767 && std::abs(qz) <= 32767;
+    if (!fits) {
+      payload = make_entity_teleport(*me);
+    } else if (rot_changed) {
+      payload =
+          make_entity_move_look(me->entity_id, static_cast<int16_t>(qx), static_cast<int16_t>(qy),
+                                static_cast<int16_t>(qz), yaw_b, pitch_b, me->ground);
+    } else {
+      payload =
+          make_rel_entity_move(me->entity_id, static_cast<int16_t>(qx), static_cast<int16_t>(qy),
+                               static_cast<int16_t>(qz), me->ground);
+    }
+  } else if (rot_changed) {
+    payload = make_entity_look(me->entity_id, yaw_b, pitch_b, me->ground);
+  }
   if (!payload.empty()) {
-    for (const auto& v : viewers)
-      write(*v.io, v.threshold, payload);
+    me->relay_x = me->x;
+    me->relay_y = me->y;
+    me->relay_z = me->z;
+    me->relay_yaw = yaw_b;
+    me->relay_pitch = pitch_b;
+    for (const auto& p : g_players) {
+      if (p.io != st.io)
+        write(*p.io, p.threshold, payload);
+    }
   }
 }
 
@@ -979,34 +1041,36 @@ bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& setting
             0};
   std::memcpy(me.uuid, uuid, 16);
   {
+    // Register, then announce presence. Writes to other players happen under
+    // the registry lock (lock order players -> write) so a recipient cannot
+    // tear down its transport mid-broadcast; writes to a recipient that has
+    // just disconnected simply fail and the broadcast continues.
     std::lock_guard<std::mutex> lock(g_players_mutex);
-    g_players.push_back(me);
-  }
-  {
-    // Snapshot under the registry lock, then write frames without holding it
-    // (write() takes the global write lock; never nest the two).
-    std::vector<Player> others;
-    {
-      std::lock_guard<std::mutex> lock(g_players_mutex);
-      for (const auto& p : g_players)
-        if (p.io != &io)
-          others.push_back(p);
+    // Enforce the advertised cap atomically with registration (no overbooking
+    // race between the size check and the push). The disconnect goes out after
+    // Join Game — clients accept a play-state disconnect at any time.
+    if (g_players.size() >= static_cast<size_t>(settings.max_players)) {
+      send_play_disconnect_json(io, threshold, "The server is full");
+      log::info(name, " rejected: server full (", g_players.size(), "/", settings.max_players, ")");
+      return false;
     }
+    g_players.push_back(me);
     // To me: my own tab entry, then each existing player's entry + spawn.
     write(io, threshold, make_player_info_add(me));
-    for (const auto& o : others) {
+    for (const auto& o : g_players) {
+      if (o.io == &io)
+        continue;
       write(io, threshold, make_player_info_add(o));
       write(io, threshold, make_player_spawn(o));
     }
-    // To everyone else: my tab entry + spawn. Best-effort: a recipient may
-    // have just disconnected, in which case the frame write simply fails.
-    if (!others.empty()) {
-      const std::vector<uint8_t> add_me = make_player_info_add(me);
-      const std::vector<uint8_t> spawn_me = make_player_spawn(me);
-      for (const auto& o : others) {
-        write(*o.io, o.threshold, add_me);
-        write(*o.io, o.threshold, spawn_me);
-      }
+    // To everyone else: my tab entry + spawn.
+    const std::vector<uint8_t> add_me = make_player_info_add(me);
+    const std::vector<uint8_t> spawn_me = make_player_spawn(me);
+    for (const auto& o : g_players) {
+      if (o.io == &io)
+        continue;
+      write(*o.io, o.threshold, add_me);
+      write(*o.io, o.threshold, spawn_me);
     }
   }
 
@@ -1097,26 +1161,24 @@ bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& setting
 
   // Leave: drop me from the registry and broadcast my departure (in-world
   // despawn + tab-list removal) to everyone else, mirroring vanilla's leave
-  // burst: Remove Entities (0x4d) then Player Info Remove (0x45).
-  std::vector<Player> others;
+  // burst: Remove Entities (0x4d) then Player Info Remove (0x45). Erasure and
+  // the writes to survivors happen under one registry-lock scope: no session
+  // can join/leave concurrently, so the surviving streams are all alive.
   {
     std::lock_guard<std::mutex> lock(g_players_mutex);
     for (auto it = g_players.begin(); it != g_players.end();) {
       if (it->io == &io) {
         it = g_players.erase(it);
       } else {
-        others.push_back(*it);
         ++it;
       }
     }
-  }
-  if (!others.empty()) {
     const std::vector<uint8_t> despawn = make_remove_entities(me);
     const std::vector<uint8_t> remove = make_player_remove(me);
-    for (const auto& o : others) {
+    for (const auto& o : g_players)
       write(*o.io, o.threshold, despawn);
+    for (const auto& o : g_players)
       write(*o.io, o.threshold, remove);
-    }
   }
   return true;
 }
@@ -1128,13 +1190,19 @@ void broadcast_system_chat(const std::string& rendered) {
   p.u8(0); // chat, not actionbar
   std::vector<uint8_t> payload = std::move(p).take();
 
-  std::lock_guard<std::mutex> write_lock(g_write_mutex);
+  // Writes to registry members happen under the registry lock (order players
+  // -> write) so no recipient can tear down its transport mid-broadcast.
   std::lock_guard<std::mutex> players_lock(g_players_mutex);
   for (const auto& player : g_players)
-    mc::protocol::write_frame(*player.io, player.threshold, payload);
+    write(*player.io, player.threshold, payload);
 }
 
 } // namespace
+
+int online_player_count() {
+  std::lock_guard<std::mutex> lock(g_players_mutex);
+  return static_cast<int>(g_players.size());
+}
 
 void serve_connection(mc::net::Connection& conn, const SessionSettings& settings) {
   // ---- Handshake ----
@@ -1158,7 +1226,7 @@ void serve_connection(mc::net::Connection& conn, const SessionSettings& settings
   switch (static_cast<protocol::State>(next)) {
   case protocol::State::Status: {
     StatusInfo info{settings.version_name, settings.protocol, settings.motd, settings.max_players,
-                    0};
+                    online_player_count()};
     run_status_exchange(conn, info);
     return;
   }
@@ -1180,6 +1248,8 @@ void serve_connection(mc::net::Connection& conn, const SessionSettings& settings
       io = &*cipher;
     }
     const int threshold = settings.compression_threshold;
+    if (!run_login_plugin_exchange(*io, settings))
+      return;
     if (!run_login_finish(*io, threshold, auth))
       return;
     if (!run_configuration(*io, threshold, settings))

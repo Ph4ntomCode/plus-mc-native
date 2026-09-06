@@ -18,10 +18,14 @@ scale, vanilla fidelity, and plugin compatibility, the way PumpkinMC is in Rust 
 > Yggdrasil auth**), known-packs negotiation, registry data, a void world with spawn
 > chunk batch, keep-alives, two-player chat relay, **player presence** (tab list +
 > in-world spawn/despawn, byte-validated against live two-player vanilla 26.2
-> captures), **live movement relay** (rel moves / look / teleport), and online-mode
-> **skins** (hasJoined `textures` property replayed in the tab list) — with the online
-> flow tested against a stubbed session server.
-> Progress tracker: `docs/PHASE1.md`. Roadmap: `docs/PLAN.md`.
+> captures), **live movement relay** (rel moves / look / teleport), online-mode
+> **skins** (hasJoined `textures` property replayed in the tab list), and **login
+> plugin request/response** — with the online flow tested against a stubbed session
+> server. A **bugfix + hardening pass** closed a broadcast use-after-free race,
+> hardened framing against hostile length claims, and added a join/leave churn
+> stress test, all clean under ASan/UBSan (~270k fuzz inputs).
+> Progress tracker: `docs/PHASE1.md`. Manual-acceptance runbook:
+> `docs/MANUAL_ACCEPTANCE.md`. Roadmap: `docs/PLAN.md`.
 
 ## Layout
 
@@ -41,7 +45,8 @@ Yggdrasil auth), and libcurl or the `curl` CLI (for downloads).
 ```bash
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build       # builds plusmc-vanilla-data and plusmc
-ctest --test-dir build --output-on-failure   # smoke + status/ping + join + join-online
+ctest --test-dir build --output-on-failure   # smoke + status/ping + login-plugin
+                                              # + join + join-online + join-churn
 ```
 
 ## Run the Phase-1 server

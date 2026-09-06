@@ -615,14 +615,19 @@ Status: **Phase 0 ✅ complete.** **Phase 1 in progress (last stretch)** — sta
 full join → configuration → play flow (26.2 / protocol 776) are done: offline and
 **online mode** (RSA encryption handshake + AES/CFB8 stream + Yggdrasil hasJoined), spawn
 chunk batch, keep-alives, chat relay, **player presence** (tab list + in-world
-spawn/despawn), **live movement relay** (rel moves / look / teleport), and online-mode
-**skins** (hasJoined `textures` property replayed in the tab list) — byte-validated
-against live single- and two-player vanilla 26.2 captures, online flow tested against a
-stubbed session server. Serverbound dispatch is **table-driven** (T0 codec architecture:
-`protocol/packet_table.*` resolves ids to canonical names; no per-version id switches in
-session logic). A protocol **fuzz target** runs in CI under a time budget. Remaining:
-login plugin request/response support, manual acceptance with a real client / premium
-account, clientbound codec data tables (tracker in `docs/PHASE1.md`).
+spawn/despawn), **live movement relay** (rel moves / look / teleport), online-mode
+**skins**, and **login plugin request/response** (`--login-plugin-request`, for modded
+servers / proxies) — byte-validated against live single- and two-player vanilla 26.2
+captures, online flow tested against a stubbed session server. Serverbound dispatch is
+**table-driven** (T0 codec architecture: `protocol/packet_table.*` resolves ids to
+canonical names; no per-version id switches in session logic). A protocol **fuzz target**
+runs in CI under a time budget. A **bugfix + hardening pass** closed a use-after-free race
+in the presence/movement broadcasts (all registry writes now happen under the registry
+lock), added `SO_SNDTIMEO`, atomic max-players enforcement, a live status player count,
+and a join/leave churn stress test (`join-churn`, clean under repeated ASan/UBSan runs;
+~270k fuzz inputs, no crashes). Remaining: manual acceptance with a real client / premium
+account (runbook in `docs/MANUAL_ACCEPTANCE.md`), clientbound codec data tables
+(tracker in `docs/PHASE1.md`).
 
 **Sequencing guardrails:**
 
