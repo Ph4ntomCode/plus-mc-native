@@ -29,7 +29,10 @@ std::vector<uint8_t> make_air_chunk_body(int chunk_x, int chunk_z) {
   p.u32(static_cast<uint32_t>(chunk_z));
 
   // Heightmaps: MOTION_BLOCKING(4), MOTION_BLOCKING_NO_LEAVES(5),
-  // WORLD_SURFACE(1) — same set and order as a captured vanilla 26.2 chunk.
+  // WORLD_SURFACE(1). The order is immaterial to clients (they route each
+  // entry by its type varint) and live vanilla 26.2 captures emit these in
+  // different orders run-to-run (HashMap iteration in
+  // ClientboundLevelChunkPacketData) — 4,5,1 / 4,1,5 / 1,4,5 all observed.
   p.varint(3);
   append_zero_heightmap(p, 4);
   append_zero_heightmap(p, 5);
@@ -38,9 +41,13 @@ std::vector<uint8_t> make_air_chunk_body(int chunk_x, int chunk_z) {
   // Chunk data: 24 all-air sections for the vanilla overworld column
   // (min_y -64, 384 tall => 24 sections). Each section is:
   //   block count (0) + fluid count (0) + block states singleton (air, id 0)
-  //   + biomes singleton (plains, id 58 in the vanilla overworld ordering we
-  //   advertise in the configuration phase) — byte-identical to vanilla.
-  const std::vector<uint8_t> air_section = {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x3a, 0x00};
+  //   + biomes singleton (the_void, id 58 in the vanilla registry order we
+  //   advertise in the configuration phase) — byte-identical to a live
+  //   vanilla 26.2 void-world chunk. Each singleton container is
+  //   [bits byte 0x00][value varint], so an air section in the the_void biome
+  //   is 8 bytes ending in 0x3a (58).
+  const std::vector<uint8_t> air_section = {0x00, 0x00, 0x00, 0x00,
+                                            0x00, 0x00, 0x00, 0x3a};
   std::vector<uint8_t> data;
   data.reserve(air_section.size() * 24);
   for (int i = 0; i < 24; ++i)
@@ -49,7 +56,8 @@ std::vector<uint8_t> make_air_chunk_body(int chunk_x, int chunk_z) {
   p.bytes(data);
 
   p.varint(0); // no block entities
-  // Light: all four masks empty and no arrays.
+  // Light: all four masks empty and no arrays (matches live vanilla void
+  // chunks — a fully air column has no light-engine sections at all).
   p.varint(0);
   p.varint(0);
   p.varint(0);
