@@ -16,10 +16,11 @@ scale, vanilla fidelity, and plugin compatibility, the way PumpkinMC is in Rust 
 > serves **server list ping** and a full **join → play** flow for the current version
 > (26.2 / protocol 776): login (**offline or `--online-mode` with RSA encryption +
 > Yggdrasil auth**), known-packs negotiation, registry data, a void world with spawn
-> chunk batch, keep-alives, two-player chat relay, and **player presence** (tab list +
-> in-world spawn/despawn as players join and leave, byte-validated against live
-> two-player vanilla 26.2 captures) — with the online flow tested against a stubbed
-> session server.
+> chunk batch, keep-alives, two-player chat relay, **player presence** (tab list +
+> in-world spawn/despawn, byte-validated against live two-player vanilla 26.2
+> captures), **live movement relay** (rel moves / look / teleport), and online-mode
+> **skins** (hasJoined `textures` property replayed in the tab list) — with the online
+> flow tested against a stubbed session server.
 > Progress tracker: `docs/PHASE1.md`. Roadmap: `docs/PLAN.md`.
 
 ## Layout

@@ -45,6 +45,45 @@ jobs:
       - name: Test (ctest: vanilla-data smoke)
         run: ctest --test-dir build --output-on-failure
 
+  fuzz:
+    name: fuzz (protocol parsing, 120s budget)
+    runs-on: ubuntu-latest
+    env:
+      CC: clang
+      CXX: clang++
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build cmake zlib1g-dev libcurl4-openssl-dev
+
+      # ASan/UBSan instrumentation on the whole tree; the libFuzzer runtime is
+      # added to the fuzz targets only (see fuzz/CMakeLists.txt).
+      - name: Configure (fuzz + sanitizers)
+        run: >-
+          cmake -S . -B build-fuzz -G Ninja -DPLUSMC_BUILD_FUZZERS=ON
+          -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -g"
+
+      - name: Build fuzz targets
+        run: cmake --build build-fuzz --target fuzz-frame-standalone
+
+      - name: Fuzz (libFuzzer, bounded)
+        if: ${{ always() }}
+        run: |
+          if cmake --build build-fuzz --target help | grep -q 'fuzz-frame-reader'; then
+            cmake --build build-fuzz --target fuzz-frame-reader
+            ./build-fuzz/fuzz/fuzz-frame-reader fuzz/corpus/frame_reader/ -max_total_time=120
+          else
+            echo "compiler lacks -fsanitize=fuzzer; skipping libFuzzer run"
+          fi
+
+      - name: Fuzz (standalone driver, corpus-mutating)
+        if: ${{ always() }}
+        run: ./build-fuzz/fuzz/fuzz-frame-standalone fuzz/corpus/frame_reader/* --iters 40000
+
   format:
     name: format check (clang-format 21.1.1)
     runs-on: ubuntu-latest

@@ -43,9 +43,9 @@ constexpr int kConfigFeatureFlagsId = 0x0c;
 constexpr int kConfigTagsId = 0x0d;         // Update Tags
 constexpr int kConfigKnownPacksCbId = 0x0e; // "select_known_packs" (server -> client)
 
-// --- Play (clientbound) ---
-constexpr int kPlayBundleDelimiterId = 0x00;
-constexpr int kPlaySpawnEntityId = 0x01; // spawn_entity / Add Entity
+// --- Play (clientbound) ---constexpr int kPlayBundleDelimiterId = 0x00;
+constexpr int kPlaySpawnEntityId = 0x01;    // spawn_entity / Add Entity
+constexpr int kPlayEntityTeleportId = 0x23; // sync_entity_position (entity teleport)
 constexpr int kPlayChunkBatchStartId = 0x0c;
 constexpr int kPlayChunkBatchFinishedId = 0x0b;
 constexpr int kPlayGameEventId = 0x26;
@@ -61,6 +61,9 @@ constexpr int kPlayPlayerPositionId = 0x48; // synchronize player position
 constexpr int kPlaySystemChatId = 0x79;
 constexpr int kPlaySetDefaultSpawnId = 0x61; // set_default_spawn_position
 constexpr int kPlaySetCenterChunkId = 0x5e;  // set_chunk_cache_center
+constexpr int kPlayRelEntityMoveId = 0x35;   // entity_move (rel; per live capture)
+constexpr int kPlayEntityMoveLookId = 0x36;
+constexpr int kPlayEntityLookId = 0x38;
 constexpr int kPlaySetHeldSlotId = 0x69;
 constexpr int kPlaySetTimeId = 0x71;    // set_time
 constexpr int kPlayUpdateTagsId = 0x85; // update_tags (play; per live capture)

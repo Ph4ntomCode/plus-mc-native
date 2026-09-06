@@ -611,14 +611,18 @@ then plugin products (native → converter → bridge), then legacy clients, the
 | 10 | **JVM bridge (Paper .jar plugins)** | PatchBukkit-style bridge + anchor-plugin catalog green (see §9.4). Converter v2 targets the bridge. | XXL |
 | 11 | **Hardening → 1.0** | Full fuzz/security pass, crash/leak soak, docs, packaging, upgrade story across data refreshes; 1.0 = §3.1 criteria. | L |
 
-Status: **Phase 0 ✅ complete.** **Phase 1 in progress** — status/ping and the join →
-configuration → play flow (26.2 / protocol 776) are done: offline and **online mode** (RSA
-encryption handshake + AES/CFB8 stream + Yggdrasil hasJoined), spawn chunk batch,
-keep-alives, chat relay — byte-validated against a live vanilla 26.2 capture, online flow
-tested against a stubbed session server. Serverbound dispatch is **table-driven** (T0
-codec architecture: `protocol/packet_table.*` resolves ids to canonical names; no
-per-version id switches in session logic). Remaining: player-info tab list/skins, fuzz
-target, clientbound codec data tables (tracker in `docs/PHASE1.md`).
+Status: **Phase 0 ✅ complete.** **Phase 1 in progress (last stretch)** — status/ping and the
+full join → configuration → play flow (26.2 / protocol 776) are done: offline and
+**online mode** (RSA encryption handshake + AES/CFB8 stream + Yggdrasil hasJoined), spawn
+chunk batch, keep-alives, chat relay, **player presence** (tab list + in-world
+spawn/despawn), **live movement relay** (rel moves / look / teleport), and online-mode
+**skins** (hasJoined `textures` property replayed in the tab list) — byte-validated
+against live single- and two-player vanilla 26.2 captures, online flow tested against a
+stubbed session server. Serverbound dispatch is **table-driven** (T0 codec architecture:
+`protocol/packet_table.*` resolves ids to canonical names; no per-version id switches in
+session logic). A protocol **fuzz target** runs in CI under a time budget. Remaining:
+login plugin request/response support, manual acceptance with a real client / premium
+account, clientbound codec data tables (tracker in `docs/PHASE1.md`).
 
 **Sequencing guardrails:**
 

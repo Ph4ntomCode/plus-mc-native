@@ -278,6 +278,49 @@ def finish_login(client: Client) -> tuple:
             raise AssertionError(f"unexpected login packet 0x{pid:02x}")
 
 
+def decode_add_properties(body: bytes):
+    """Parses a Player Info Update (0x46) body and returns [(name, [(prop_name,
+    value, has_signature, signature), ...]), ...] for its add-player actions."""
+    actions = body[0]
+    count, i = rd_varint(body, 1)
+    out = []
+    for _ in range(count):
+        i += 16  # uuid
+        if actions & 0x01:
+            name, i = rd_string(body, i)
+            nprops, i = rd_varint(body, i)
+            props = []
+            for _ in range(nprops):
+                pn, i = rd_string(body, i)
+                pv, i = rd_string(body, i)
+                has = body[i]
+                i += 1
+                ps = ""
+                if has:
+                    ps, i = rd_string(body, i)
+                props.append((pn, pv, has, ps))
+            out.append((name, props))
+        # skip the remaining per-action payloads (masks in wiki order)
+        if actions & 0x02:
+            i += 1
+        if actions & 0x04:
+            _, i = rd_varint(body, i)
+        if actions & 0x08:
+            i += 1
+        if actions & 0x10:
+            _, i = rd_varint(body, i)
+        if actions & 0x20:
+            i += 1
+            if body[i - 1]:
+                ln, i = rd_varint(body, i)
+                i += ln
+        if actions & 0x40:
+            _, i = rd_varint(body, i)
+        if actions & 0x80:
+            i += 1
+    return out
+
+
 def enter_play(client: Client):
     """Runs configuration and consumes play packets until Join Game (0x31)."""
     flags = {"packs": False, "registry": 0, "tags": False}
@@ -322,6 +365,27 @@ def premium_join(port: int) -> tuple:
     secret = send_encryption_response(c, pub_der, token)
     uuid_raw, name, nprops, comp = finish_login(c)
     flags = enter_play(c)
+    # Presence: the joining player receives its own tab entry (0x46) after the
+    # chunk batch; online mode must carry the hasJoined "textures" property so
+    # a real client can render the skin.
+    textures = None
+    for _ in range(200):
+        pid, body = c.read_pkt()
+        if pid == 0x2C:
+            c.send_pkt(0x1C, body[:8])  # ack keep-alive
+            continue
+        if pid == 0x46:
+            for pname, props in decode_add_properties(body):
+                for pn, pv, has, ps in props:
+                    if pn == "textures":
+                        textures = (pv, has, ps)
+        if textures:
+            break
+    assert textures, "premium join: own tab entry did not carry the textures property"
+    fake_tex = fake_profile("PremiumBob")["properties"][0]
+    assert textures == (fake_tex["value"], True, fake_tex["signature"]), \
+        f"textures property mismatch: {textures[:2]}..."
+    print("premium join: textures property relayed in tab entry")
     c.close()
     return uuid_raw, name, nprops, comp, flags, pub_der, secret
 

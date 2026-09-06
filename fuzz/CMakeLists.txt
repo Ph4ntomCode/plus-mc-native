@@ -24,8 +24,13 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
 endif()
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-  include(CheckCXXCompilerFlag)
-  check_cxx_compiler_flag("-fsanitize=fuzzer" PLUSMC_HAS_LIBFUZZER)
+  # A full compile+link probe: -fsanitize=fuzzer compiles on toolchains whose
+  # fuzzer runtime is missing (e.g. Apple clang), so a compile-only flag check
+  # would wrongly claim support and then fail at link time.
+  include(CheckCXXSourceCompiles)
+  set(CMAKE_REQUIRED_FLAGS "-fsanitize=fuzzer")
+  check_cxx_source_compiles("int main() { return 0; }" PLUSMC_HAS_LIBFUZZER)
+  unset(CMAKE_REQUIRED_FLAGS)
   if(PLUSMC_HAS_LIBFUZZER)
     add_executable(fuzz-frame-reader frame_reader_fuzz.cpp)
     target_link_libraries(fuzz-frame-reader PRIVATE plusmc-core)
@@ -34,7 +39,7 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     # Not part of the default build: CI builds it explicitly.
     set_target_properties(fuzz-frame-reader PROPERTIES EXCLUDE_FROM_ALL ON)
   else()
-    message(STATUS "fuzz: compiler does not support -fsanitize=fuzzer; "
+    message(STATUS "fuzz: compiler cannot link -fsanitize=fuzzer; "
                    "building fuzz-frame-standalone only")
   endif()
 endif()

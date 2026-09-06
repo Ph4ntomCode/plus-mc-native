@@ -42,10 +42,20 @@ struct Player {
   int threshold = -1; // this player's compression threshold
   int32_t entity_id = 0;
   uint8_t gamemode = 0;
+  // Game-profile properties (online mode: the hasJoined "textures" blob that
+  // lets other clients render this player's skin).
+  std::vector<ProfileProperty> properties;
   // Last known stance, updated from the player's movement packets so other
-  // players are spawned at a sane position (feet y; look in degrees).
+  // players are spawned at a sane position and see relays (feet y; look in
+  // degrees).
   double x = 0, y = 0, z = 0;
   float yaw = 0, pitch = 0;
+  bool ground = false;
+  // Relay bookkeeping: the absolute position / rotation bytes already sent to
+  // viewers, so incremental moves can be delta-encoded (rel_entity_move for
+  // small steps, an entity teleport for large jumps).
+  double relay_x = 0, relay_y = 0, relay_z = 0;
+  uint8_t relay_yaw = 0, relay_pitch = 0;
 };
 
 std::mutex g_players_mutex;
@@ -107,14 +117,86 @@ std::vector<uint8_t> make_player_info_add(const Player& p) {
   w.varint(1); // number of players
   w.bytes(p.uuid, 16);
   w.string(p.name);
-  w.varint(0); // game profile properties (offline: none yet, so no skins)
-  w.u8(0);     // initialize chat: absent
+  // Game profile properties (same encoding as Login Success): online-mode
+  // players carry the hasJoined "textures" blob so viewers render their skin.
+  w.varint(static_cast<uint32_t>(p.properties.size()));
+  for (const auto& prop : p.properties) {
+    w.string(prop.name);
+    w.string(prop.value);
+    w.u8(prop.has_signature ? 1 : 0);
+    if (prop.has_signature)
+      w.string(prop.signature);
+  }
+  w.u8(0); // initialize chat: absent
   w.varint(p.gamemode);
   w.u8(1);     // listed
   w.varint(0); // latency (ping)
   w.u8(0);     // display name: absent
   w.varint(0); // list priority
   w.u8(0);     // hat: not visible
+  return std::move(w).take();
+}
+
+// Movement relay frames (776, byte-verified against live captures):
+//   rel_entity_move  0x35: entity id + 3 x i16 deltas (1/4096 block) + ground
+//   entity_move_look 0x36: same + yaw/pitch angle bytes + ground
+//   entity_look      0x38: entity id + yaw/pitch + ground
+//   entity teleport  0x23: entity id + absolute x/y/z + velocity + yaw/pitch
+//                          (f32 in 776) + ground
+// Quantizes a per-axis block delta to the protocol's 1/4096 fixed point.
+int64_t quantize_delta(double blocks) {
+  return static_cast<int64_t>(std::llround(blocks * 4096.0));
+}
+
+std::vector<uint8_t> make_rel_entity_move(int32_t eid, int16_t dx, int16_t dy, int16_t dz,
+                                          bool ground) {
+  mc::net::Writer w;
+  w.varint(kPlayRelEntityMoveId);
+  w.varint(static_cast<uint32_t>(eid));
+  w.u16(static_cast<uint16_t>(dx));
+  w.u16(static_cast<uint16_t>(dy));
+  w.u16(static_cast<uint16_t>(dz));
+  w.u8(ground ? 1 : 0);
+  return std::move(w).take();
+}
+
+std::vector<uint8_t> make_entity_move_look(int32_t eid, int16_t dx, int16_t dy, int16_t dz,
+                                           uint8_t yaw, uint8_t pitch, bool ground) {
+  mc::net::Writer w;
+  w.varint(kPlayEntityMoveLookId);
+  w.varint(static_cast<uint32_t>(eid));
+  w.u16(static_cast<uint16_t>(dx));
+  w.u16(static_cast<uint16_t>(dy));
+  w.u16(static_cast<uint16_t>(dz));
+  w.u8(yaw);
+  w.u8(pitch);
+  w.u8(ground ? 1 : 0);
+  return std::move(w).take();
+}
+
+std::vector<uint8_t> make_entity_look(int32_t eid, uint8_t yaw, uint8_t pitch, bool ground) {
+  mc::net::Writer w;
+  w.varint(kPlayEntityLookId);
+  w.varint(static_cast<uint32_t>(eid));
+  w.u8(yaw);
+  w.u8(pitch);
+  w.u8(ground ? 1 : 0);
+  return std::move(w).take();
+}
+
+std::vector<uint8_t> make_entity_teleport(const Player& p) {
+  mc::net::Writer w;
+  w.varint(kPlayEntityTeleportId);
+  w.varint(static_cast<uint32_t>(p.entity_id));
+  w.f64(p.x);
+  w.f64(p.y);
+  w.f64(p.z);
+  w.f64(0); // velocity: the server does not track momentum
+  w.f64(0);
+  w.f64(0);
+  w.f32(p.yaw);
+  w.f32(p.pitch);
+  w.u8(p.ground ? 1 : 0);
   return std::move(w).take();
 }
 
@@ -569,24 +651,72 @@ void handle_ping_request(PlayState& st, mc::net::Reader& r) {
   p.varint(kPlayPongCbId);
   p.u32(payload);
   write(*st.io, st.threshold, std::move(p).take());
-}
-
-// Keeps the registry entry's stance fresh so other players spawn at the
-// tracked position (feet y) rather than the world spawn.
-void update_self_stance(PlayState& st, double x, double y, double z, bool has_look, float yaw,
-                        float pitch) {
-  std::lock_guard<std::mutex> lock(g_players_mutex);
-  for (auto& p : g_players) {
-    if (p.io == st.io) {
-      p.x = x;
-      p.y = y;
-      p.z = z;
-      if (has_look) {
-        p.yaw = yaw;
-        p.pitch = pitch;
+} // Broadcasts the mover's new stance to everyone who can see it (every other
+// player currently in the registry). Runs on the mover's session thread. The
+// payload is chosen by distance: small steps use the relative-move packets,
+// large jumps an absolute entity teleport. Runs entirely under the registry
+// lock except the writes themselves (write() takes the global write lock;
+// never nest the two).
+void relay_stance(PlayState& st) {
+  std::vector<Player> viewers;
+  std::vector<uint8_t> payload;
+  {
+    std::lock_guard<std::mutex> lock(g_players_mutex);
+    Player* me = nullptr;
+    for (auto& p : g_players) {
+      if (p.io == st.io) {
+        me = &p;
+        break;
       }
-      return;
     }
+    if (!me)
+      return;
+
+    const double dx = me->x - me->relay_x;
+    const double dy = me->y - me->relay_y;
+    const double dz = me->z - me->relay_z;
+    const bool pos_changed = dx != 0.0 || dy != 0.0 || dz != 0.0;
+    const uint8_t yaw_b = angle_to_byte(me->yaw);
+    const uint8_t pitch_b = angle_to_byte(me->pitch);
+    const bool rot_changed = yaw_b != me->relay_yaw || pitch_b != me->relay_pitch;
+
+    if (pos_changed) {
+      // Quantize to the protocol's 1/4096 fixed point; a delta too large for
+      // the i16 field (or that rounds past it) falls back to an absolute
+      // entity teleport.
+      const int64_t qx = quantize_delta(dx);
+      const int64_t qy = quantize_delta(dy);
+      const int64_t qz = quantize_delta(dz);
+      const bool fits = std::abs(qx) <= 32767 && std::abs(qy) <= 32767 && std::abs(qz) <= 32767;
+      if (!fits) {
+        payload = make_entity_teleport(*me);
+      } else if (rot_changed) {
+        payload =
+            make_entity_move_look(me->entity_id, static_cast<int16_t>(qx), static_cast<int16_t>(qy),
+                                  static_cast<int16_t>(qz), yaw_b, pitch_b, me->ground);
+      } else {
+        payload =
+            make_rel_entity_move(me->entity_id, static_cast<int16_t>(qx), static_cast<int16_t>(qy),
+                                 static_cast<int16_t>(qz), me->ground);
+      }
+    } else if (rot_changed) {
+      payload = make_entity_look(me->entity_id, yaw_b, pitch_b, me->ground);
+    }
+    if (!payload.empty()) {
+      me->relay_x = me->x;
+      me->relay_y = me->y;
+      me->relay_z = me->z;
+      me->relay_yaw = yaw_b;
+      me->relay_pitch = pitch_b;
+    }
+    for (const auto& p : g_players) {
+      if (p.io != st.io)
+        viewers.push_back(p);
+    }
+  }
+  if (!payload.empty()) {
+    for (const auto& v : viewers)
+      write(*v.io, v.threshold, payload);
   }
 }
 
@@ -596,7 +726,19 @@ void handle_position(PlayState& st, mc::net::Reader& r) {
   uint8_t ground = 0;
   if (!r.f64(&x) || !r.f64(&y) || !r.f64(&z) || !r.u8(&ground))
     return;
-  update_self_stance(st, x, y, z, false, 0.0f, 0.0f);
+  {
+    std::lock_guard<std::mutex> lock(g_players_mutex);
+    for (auto& p : g_players) {
+      if (p.io == st.io) {
+        p.x = x;
+        p.y = y;
+        p.z = z;
+        p.ground = ground != 0;
+        break;
+      }
+    }
+  }
+  relay_stance(st);
 }
 
 // Move Player Position & Rotation: position + yaw/pitch + on-ground.
@@ -606,7 +748,21 @@ void handle_position_look(PlayState& st, mc::net::Reader& r) {
   uint8_t ground = 0;
   if (!r.f64(&x) || !r.f64(&y) || !r.f64(&z) || !r.f32(&yaw) || !r.f32(&pitch) || !r.u8(&ground))
     return;
-  update_self_stance(st, x, y, z, true, yaw, pitch);
+  {
+    std::lock_guard<std::mutex> lock(g_players_mutex);
+    for (auto& p : g_players) {
+      if (p.io == st.io) {
+        p.x = x;
+        p.y = y;
+        p.z = z;
+        p.yaw = yaw;
+        p.pitch = pitch;
+        p.ground = ground != 0;
+        break;
+      }
+    }
+  }
+  relay_stance(st);
 }
 
 // Move Player Rotation: yaw/pitch + on-ground (position unchanged).
@@ -615,14 +771,18 @@ void handle_look(PlayState& st, mc::net::Reader& r) {
   uint8_t ground = 0;
   if (!r.f32(&yaw) || !r.f32(&pitch) || !r.u8(&ground))
     return;
-  std::lock_guard<std::mutex> lock(g_players_mutex);
-  for (auto& p : g_players) {
-    if (p.io == st.io) {
-      p.yaw = yaw;
-      p.pitch = pitch;
-      return;
+  {
+    std::lock_guard<std::mutex> lock(g_players_mutex);
+    for (auto& p : g_players) {
+      if (p.io == st.io) {
+        p.yaw = yaw;
+        p.pitch = pitch;
+        p.ground = ground != 0;
+        break;
+      }
     }
   }
+  relay_stance(st);
 }
 
 struct PlayHandler {
@@ -648,7 +808,8 @@ const PlayHandler* find_play_handler(const char* name) {
 }
 
 bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& settings,
-              const std::string& name, const uint8_t uuid[16]) {
+              const std::string& name, const uint8_t uuid[16],
+              const std::vector<ProfileProperty>& properties) {
   const auto& cc = settings.client_config;
   const int32_t entity_id = static_cast<int32_t>(g_next_entity_id.fetch_add(1));
 
@@ -804,11 +965,18 @@ bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& setting
             threshold,
             entity_id,
             static_cast<uint8_t>(settings.gamemode),
+            properties,
             settings.spawn_x,
             settings.spawn_y,
             settings.spawn_z,
             0.0f,
-            0.0f};
+            0.0f,
+            false,
+            settings.spawn_x,
+            settings.spawn_y,
+            settings.spawn_z,
+            0,
+            0};
   std::memcpy(me.uuid, uuid, 16);
   {
     std::lock_guard<std::mutex> lock(g_players_mutex);
@@ -1016,7 +1184,7 @@ void serve_connection(mc::net::Connection& conn, const SessionSettings& settings
       return;
     if (!run_configuration(*io, threshold, settings))
       return;
-    run_play(*io, threshold, settings, auth.name, auth.uuid);
+    run_play(*io, threshold, settings, auth.name, auth.uuid, auth.properties);
     return;
   }
   default:

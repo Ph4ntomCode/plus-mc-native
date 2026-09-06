@@ -170,14 +170,45 @@ untouched code).
       B closes
 
 Known interim gaps (real-client acceptance items, not protocol bugs):
-- No game-profile properties are forwarded yet, so entries have **no skin**
-  (offline players anyway have none); online-mode skins need the hasJoined
-  `textures` property stored on the profile and replayed here
 - No per-entity metadata (0x63) / attributes (0x83) after spawn — the client
   uses defaults (fine for visibility)
-- No live movement relay between players (0x35/0x23 rel-move/teleport): a
-  moving player is only re-spawned correctly for late joiners at its tracked
-  position. Static presence is the milestone; movement relay is a follow-up
+
+## Live movement relay (DONE)
+
+- [x] A player's moves are broadcast to everyone who has them spawned, using
+      the same packets vanilla 26.2 uses (schemas from minecraft-data 775 and
+      a live capture of vanilla relaying a walking player, 8-byte
+      rel_entity_move bodies):
+      - rel move (0x35): entity id + 3 × i16 deltas at 1/4096-block
+        precision + on-ground — for ordinary small steps
+      - move+look (0x36) when the step also changes rotation
+      - look (0x38) for rotation-only changes (yaw/pitch angle bytes)
+      - entity teleport (0x23, Sync Entity Position) for jumps whose deltas
+        do not fit the i16 field: absolute x/y/z + velocity (f64 ×3) + yaw/
+        pitch as f32 (776 change) + on-ground. The 776 teleport schema was
+        confirmed from a real capture (58-byte bodies = 1 + 24 + 24 + 8 + 1)
+- [x] Relay state per player (last relayed position + angle bytes) lives in the
+      registry row; quantized deltas that would overflow i16 fall back to a
+      teleport. A viewer that has not spawned the mover yet simply drops the
+      deltas — the later absolute spawn (and any teleport) re-bases them, so
+      no drift is possible
+- [x] `tests/join_test.py` walks a full relay sequence against B's socket:
+      rel move deltas 2048 (0.5 blocks), look byte 64 (yaw 90), move+look
+      (deltas + yaw byte 128), and a 5000-block jump as an absolute teleport
+      — all decoded and asserted field-exactly
+
+## Online-mode skins (DONE)
+
+- [x] hasJoined profile **properties** (already parsed into `MojangProfile`)
+      now flow through `LoginAuth` → `run_play` → the player registry and are
+      written into the tab-list Add Player payload with the same encoding as
+      Login Success (name / value / optional signature). Online players thus
+      carry the `textures` blob to every viewer, which is what lets a real
+      client render the skin (the client fetches the texture URL itself)
+- [x] `tests/online_join_test.py` fake hasJoined already returns a signed
+      `textures` property; the premium-join client now reads on past Join Game
+      and asserts its own tab entry (0x46) carries that exact property value +
+      signature — verified end-to-end through the encrypted login flow
 
 ## Fuzz target for the parsing layer (DONE, corpus committed)
 
@@ -219,6 +250,16 @@ cmake --build build-fuzz --target fuzz-frame-standalone
 ./build-fuzz/fuzz/fuzz-frame-standalone fuzz/corpus/frame_reader/* --iters 120000
 ```
 
+## CI fuzzing (DONE)
+
+- [x] `.github/workflows/ci.yml` gains a `fuzz` job (ubuntu + clang, ASan/UBSan
+      on the whole tree): builds `fuzz-frame-standalone`, then runs the real
+      libFuzzer target with a **120-second budget** (`-max_total_time=120`)
+      when the toolchain can link it (probe is a full compile+link test — a
+      compile-only check wrongly claims support on Apple clang, whose fuzzer
+      runtime is missing), and always runs the standalone driver over
+      40 000 corpus-mutating inputs
+
 ## Remaining Phase-1 work (ordered)
 
 Play slice gap (real-client presentation):
@@ -228,10 +269,6 @@ Login slice (online mode):
 - [ ] Login Plugin Request/Response (modded servers / proxies)
 - [ ] Manual acceptance with a premium account against Mojang's live session
       server
-
-Cross-cutting:
-- [ ] CI wiring: run `fuzz-frame-standalone` (or libFuzzer where supported) in
-      the CI pipeline with a time budget
 
 ## Notes / open items
 

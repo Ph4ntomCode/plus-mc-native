@@ -13,7 +13,8 @@ Acts as a raw Minecraft client and asserts:
      0x46) and spawned in-world (Spawn Entity 0x01, player type 156); the
      joining player also gets its own tab entry
   7. two players: A's chat message is echoed to B (and A) as system chat
-  8. movement packets are accepted without disconnect
+  8. movement relay: A's rel move (0x35), look (0x38), move+look (0x36) and
+     big-jump teleport (0x23) are received by B with correct deltas/angles
   9. leave: the remaining player receives Remove Entities (0x4d) + Player Info
      Remove (0x45) for the departed player
   10. SIGTERM -> clean exit 0
@@ -139,6 +140,45 @@ def decode_spawn_entity(body: bytes):
     i += 16
     typ, _ = rd_varint(body, i)
     return eid, u, typ
+
+
+def decode_rel_move(body: bytes):
+    """Rel Entity Move (0x35): eid + 3 x i16 deltas (1/4096 block) + ground."""
+    eid, i = rd_varint(body, 0)
+    dx, dy, dz = struct.unpack(">hhh", body[i:i + 6])
+    return eid, dx, dy, dz, body[i + 6]
+
+
+def decode_move_look(body: bytes):
+    """Entity Move & Look (0x36): eid + deltas + yaw/pitch bytes + ground."""
+    eid, i = rd_varint(body, 0)
+    dx, dy, dz = struct.unpack(">hhh", body[i:i + 6])
+    return eid, dx, dy, dz, body[i + 6], body[i + 7], body[i + 8]
+
+
+def decode_entity_look(body: bytes):
+    """Entity Look (0x38): eid + yaw/pitch bytes + ground."""
+    eid, i = rd_varint(body, 0)
+    return eid, body[i], body[i + 1], body[i + 2]
+
+
+def decode_teleport(body: bytes):
+    """Sync Entity Position (0x23): eid + absolute x/y/z (f64) + velocity + yaw/pitch."""
+    eid, i = rd_varint(body, 0)
+    x, y, z = struct.unpack(">ddd", body[i:i + 24])
+    return eid, x, y, z
+
+
+def scan_for(client: "Client", label: str, pred):
+    """Reads packets until `pred(pid, body)` is true (acking keep-alives)."""
+    for _ in range(200):
+        pid, body = client.read_pkt()
+        if pid == 0x2C:
+            unpack_keepalive(client, body)
+            continue
+        if pred(pid, body):
+            return pid, body
+    raise AssertionError(f"{label}: expected packet not seen")
 
 
 def make_frame(payload: bytes, threshold: int) -> bytes:
@@ -481,7 +521,10 @@ def main() -> None:
         expect_chat(a, "A")
         expect_chat(b, "B")
 
-        # Movement is accepted without disconnecting the player.
+        # ---- Movement: accepted without disconnect, and relayed to B ----
+        # A starts at the default spawn (8, 100, 8). Step +0.5/+0.5 blocks
+        # (position+rotation packet, 0x1f): B must see a relative move (0x35)
+        # with deltas 0.5 * 4096 = 2048.
         mv = struct.pack(">ddd", 8.5, 100.0, 8.5) + struct.pack(">ff", 0.0, 0.0) + b"\x01"
         a.send_pkt(0x1F, mv)
         a.sock.settimeout(1.0)
@@ -491,6 +534,40 @@ def main() -> None:
         except socket.timeout:
             pass  # nothing sent back: fine
         a.sock.settimeout(10.0)
+
+        pid, body = scan_for(b, "B sees A's small move", lambda p, b: p == 0x35)
+        eid, dx, dy, dz, ground = decode_rel_move(body)
+        assert (eid, dx, dy, dz, ground) == (a_eid, 2048, 0, 2048, 1), \
+            f"rel move wrong: {(eid, dx, dy, dz, ground)}"
+        print("movement relay: B sees A's rel move")
+
+        # Rotation only (0x20, look): yaw 90 -> angle byte 64 (0x40).
+        a.send_pkt(0x20, struct.pack(">ff", 90.0, 0.0) + b"\x01")
+        pid, body = scan_for(b, "B sees A's look", lambda p, b: p == 0x38)
+        eid, yaw, pitch, ground = decode_entity_look(body)
+        assert (eid, yaw, pitch, ground) == (a_eid, 64, 0, 1), \
+            f"look wrong: {(eid, yaw, pitch, ground)}"
+        print("movement relay: B sees A's look")
+
+        # Step +2/+1 blocks with a simultaneous rotation change to yaw 180
+        # (angle byte 128): Entity Move & Look (0x36).
+        mv = struct.pack(">ddd", 10.5, 100.0, 9.5) + struct.pack(">ff", 180.0, 0.0) + b"\x01"
+        a.send_pkt(0x1F, mv)
+        pid, body = scan_for(b, "B sees A's move+look", lambda p, b: p == 0x36)
+        eid, dx, dy, dz, yaw, pitch, ground = decode_move_look(body)
+        assert (eid, dx, dy, dz, yaw, pitch, ground) == (a_eid, 8192, 0, 4096, 128, 0, 1), \
+            f"move+look wrong: {(eid, dx, dy, dz, yaw, pitch, ground)}"
+        print("movement relay: B sees A's move+look")
+
+        # Big jump (position-only, 0x1e): far enough to need an absolute
+        # entity teleport (0x23) with the current rotation.
+        mv = struct.pack(">ddd", 5000.0, 100.0, 5000.0) + b"\x01"
+        a.send_pkt(0x1E, mv)
+        pid, body = scan_for(b, "B sees A's teleport", lambda p, b: p == 0x23)
+        eid, tx, ty, tz = decode_teleport(body)
+        assert eid == a_eid and (tx, ty, tz) == (5000.0, 100.0, 5000.0), \
+            f"teleport wrong: {(eid, tx, ty, tz)}"
+        print("movement relay: B sees A's teleport")
 
         # Ping request (0x26) is echoed as Pong (0x3e) with the same int32.
         a.send_pkt(0x26, struct.pack(">i", 0x11223344))
