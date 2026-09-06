@@ -135,6 +135,15 @@ public:
     __builtin_memcpy(out, &bits, sizeof(bits));
     return true;
   }
+  // Reads the next `n` bytes into `out`. Returns false on truncation.
+  bool bytes(uint32_t n, std::vector<uint8_t>* out) {
+    if (!remaining(n))
+      return false;
+    out->assign(data_.begin() + static_cast<ptrdiff_t>(pos_),
+                data_.begin() + static_cast<ptrdiff_t>(pos_ + n));
+    pos_ += n;
+    return true;
+  }
   // Appends the remaining unread bytes to `out`. Always succeeds.
   void rest(std::vector<uint8_t>* out) const {
     out->insert(out->end(), data_.begin() + static_cast<ptrdiff_t>(pos_), data_.end());

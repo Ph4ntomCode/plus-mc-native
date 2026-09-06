@@ -3,17 +3,22 @@
 #   #include "core/log.h"     #include "net/tcp_server.h"
 add_library(plusmc-core STATIC
   net/byte_buffer.cpp
+  net/cipher_stream.cpp
   net/tcp_server.cpp
   protocol/framing.cpp
+  protocol/packet_table.cpp
   server/client_config.cpp
+  server/online_auth.cpp
   server/session.cpp
-  server/status.cpp)
+  server/status.cpp
+  server/void_chunk.cpp)
 
 target_include_directories(plusmc-core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 
 find_package(Threads REQUIRED)
 find_package(ZLIB REQUIRED)
-target_link_libraries(plusmc-core PUBLIC Threads::Threads ZLIB::ZLIB)
+find_package(OpenSSL REQUIRED)
+target_link_libraries(plusmc-core PUBLIC Threads::Threads ZLIB::ZLIB OpenSSL::SSL OpenSSL::Crypto)
 
 add_executable(plusmc main.cpp)
 target_link_libraries(plusmc PRIVATE plusmc-core)

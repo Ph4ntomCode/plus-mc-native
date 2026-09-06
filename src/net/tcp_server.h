@@ -23,10 +23,12 @@
 #include <string>
 #include <thread>
 
+#include "net/stream.h"
+
 namespace mc::net {
 
 // A single accepted socket. Blocking reads with a receive timeout.
-class Connection {
+class Connection : public Stream {
 public:
   explicit Connection(int fd);
   ~Connection();
@@ -34,9 +36,9 @@ public:
   Connection& operator=(const Connection&) = delete;
 
   // Reads exactly `n` bytes. Returns false on EOF, timeout, or error.
-  bool read_exact(uint8_t* out, size_t n);
+  bool read_exact(uint8_t* out, size_t n) override;
   // Writes all `n` bytes. Returns false on error / closed peer.
-  bool write_all(const uint8_t* data, size_t n);
+  bool write_all(const uint8_t* data, size_t n) override;
 
   void close();
   int fd() const {

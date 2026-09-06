@@ -43,6 +43,7 @@ struct Config {
   int view_distance = 8;
   int simulation_distance = 8;
   int gamemode = 0;
+  bool online_mode = false;
 };
 
 void print_usage() {
@@ -58,6 +59,8 @@ void print_usage() {
               "                       (default data/vanilla)\n"
               "  --protocol <n>       Override advertised protocol version\n"
               "  --version-name <s>   Override advertised version name\n"
+              "  --online-mode       Require authentication through Mojang's session\n"
+              "                       server (encryption + Yggdrasil; default off)\n"
               "  --debug             Verbose protocol logging\n"
               "  -h, --help           Show this help\n");
 }
@@ -206,6 +209,8 @@ Config parse_args(int argc, char** argv) {
       cfg.protocol = static_cast<int>(*v);
     } else if (a == "--version-name") {
       cfg.version_name = next("--version-name");
+    } else if (a == "--online-mode") {
+      cfg.online_mode = true;
     } else if (a == "--debug") {
       mc::log::set_level(mc::log::Level::Debug);
     } else if (a == "-h" || a == "--help") {
@@ -268,6 +273,17 @@ int main(int argc, char** argv) {
   settings.view_distance = cfg.view_distance;
   settings.simulation_distance = cfg.simulation_distance;
   settings.gamemode = cfg.gamemode;
+  settings.online_mode = cfg.online_mode;
+  if (settings.online_mode)
+    log::info("online mode: enabled (authenticating through the Mojang session server)");
+  // Keep-alive timing is env-tunable so tests can exercise the cadence and
+  // timeout paths without waiting the vanilla 10s/15s.
+  if (const char* ka = std::getenv("PLUSMC_KEEPALIVE_MS"))
+    if (auto v = parse_clamped_int(ka, 100, 60000))
+      settings.keep_alive_ms = static_cast<int>(*v);
+  if (const char* kt = std::getenv("PLUSMC_KEEPALIVE_TIMEOUT_MS"))
+    if (auto v = parse_clamped_int(kt, 500, 300000))
+      settings.keep_alive_timeout_ms = static_cast<int>(*v);
   settings.client_config = mc::server::load_client_config(cfg.data_root.string());
   if (!settings.client_config.ok())
     log::warn("no client config assets found under ", cfg.data_root.string(),

@@ -611,11 +611,14 @@ then plugin products (native → converter → bridge), then legacy clients, the
 | 10 | **JVM bridge (Paper .jar plugins)** | PatchBukkit-style bridge + anchor-plugin catalog green (see §9.4). Converter v2 targets the bridge. | XXL |
 | 11 | **Hardening → 1.0** | Full fuzz/security pass, crash/leak soak, docs, packaging, upgrade story across data refreshes; 1.0 = §3.1 criteria. | L |
 
-Status: **Phase 0 ✅ complete.** **Phase 1 in progress** — status/ping and the offline
-join → configuration → minimal play flow (26.2 / protocol 776) are done and
-byte-validated against a live vanilla 26.2 capture; remaining: keep-alives, chunk-batch
-markers/spawn chunks, online-mode auth, T0 packet-table refactor, fuzz target (tracker in
-`docs/PHASE1.md`).
+Status: **Phase 0 ✅ complete.** **Phase 1 in progress** — status/ping and the join →
+configuration → play flow (26.2 / protocol 776) are done: offline and **online mode** (RSA
+encryption handshake + AES/CFB8 stream + Yggdrasil hasJoined), spawn chunk batch,
+keep-alives, chat relay — byte-validated against a live vanilla 26.2 capture, online flow
+tested against a stubbed session server. Serverbound dispatch is **table-driven** (T0
+codec architecture: `protocol/packet_table.*` resolves ids to canonical names; no
+per-version id switches in session logic). Remaining: player-info tab list/skins, fuzz
+target, clientbound codec data tables (tracker in `docs/PHASE1.md`).
 
 **Sequencing guardrails:**
 

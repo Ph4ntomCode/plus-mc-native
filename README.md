@@ -13,10 +13,12 @@ scale, vanilla fidelity, and plugin compatibility, the way PumpkinMC is in Rust 
   Bukkit `.jar` plugins (PatchBukkit-style) → **Pumpkin WASM plugin** compatibility.
 
 > **Status:** Phase 0 ✅ (data tool + CI) · **Phase 1 in progress** — `plusmc` builds and
-> serves **server list ping** and an **offline join → play** flow for the current version
-> (26.2 / protocol 776): login, known-packs negotiation, registry data, and a two-player
-> void-world session with chat relay — all byte-validated against a live vanilla 26.2
-> capture. Progress tracker: `docs/PHASE1.md`. Roadmap: `docs/PLAN.md`.
+> serves **server list ping** and a full **join → play** flow for the current version
+> (26.2 / protocol 776): login (**offline or `--online-mode` with RSA encryption +
+> Yggdrasil auth**), known-packs negotiation, registry data, a void world with spawn
+> chunk batch, keep-alives, and two-player chat relay — byte-validated against a live
+> vanilla 26.2 capture, with the online flow tested against a stubbed session server.
+> Progress tracker: `docs/PHASE1.md`. Roadmap: `docs/PLAN.md`.
 
 ## Layout
 
@@ -30,12 +32,13 @@ tests/                    # ctest integration tests
 
 ## Build & test
 
-Requires CMake ≥ 3.24, a C++20 compiler, zlib, and libcurl or the `curl` CLI (for downloads).
+Requires CMake ≥ 3.24, a C++20 compiler, zlib, OpenSSL (online-mode encryption /
+Yggdrasil auth), and libcurl or the `curl` CLI (for downloads).
 
 ```bash
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build       # builds plusmc-vanilla-data and plusmc
-ctest --test-dir build --output-on-failure   # vanilla-data smoke + status/ping + join
+ctest --test-dir build --output-on-failure   # smoke + status/ping + join + join-online
 ```
 
 ## Run the Phase-1 server

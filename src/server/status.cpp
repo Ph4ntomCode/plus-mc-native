@@ -6,28 +6,20 @@
 #include <string>
 #include <vector>
 
+#include <cstring>
+
 #include "core/log.h"
 #include "net/byte_buffer.h"
 #include "protocol/framing.h"
+#include "protocol/ids.h"
+#include "protocol/packet_table.h"
 
 namespace mc::server {
 
 namespace {
 
-// Protocol connection states (server side; values follow the wire handshake).
-enum class State : int {
-  Handshake = 0,
-  Status = 1,
-  Login = 2,
-  Configuration = 3,
-  Play = 4,
-};
+using mc::protocol::State; // handshake next_state values
 
-// Handshake packet id, serverbound (same in every version).
-constexpr int kHandshakeId = 0x00;
-// Status serverbound ids.
-constexpr int kStatusRequestId = 0x00;
-constexpr int kStatusPingId = 0x01;
 // Status clientbound ids.
 constexpr int kStatusResponseId = 0x00;
 constexpr int kStatusPongId = 0x01;
@@ -65,14 +57,17 @@ std::string status_json(const StatusInfo& info) {
          "\"},\"enforcesSecureChat\":false,\"previewsChat\":false}";
 }
 
-bool read_handshake(mc::net::Connection& conn, State* next_state) {
-  auto frame = mc::protocol::read_frame(conn, /*threshold=*/-1);
+bool read_handshake(mc::net::Stream& stream, State* next_state) {
+  auto frame = mc::protocol::read_frame(stream, /*threshold=*/-1);
   if (!frame)
     return false;
 
   mc::net::Reader r(*frame);
   uint32_t packet_id = 0;
-  if (!r.varint(&packet_id) || packet_id != kHandshakeId) {
+  if (!r.varint(&packet_id))
+    return false;
+  const auto* pkt = mc::protocol::serverbound_packet(State::Handshake, packet_id);
+  if (!pkt || std::strcmp(pkt->name, "set_protocol") != 0) {
     log::debug("status: expected handshake (id ", packet_id, ")");
     return false;
   }
@@ -92,9 +87,9 @@ bool read_handshake(mc::net::Connection& conn, State* next_state) {
 
 } // namespace
 
-void run_status_exchange(mc::net::Connection& conn, const StatusInfo& info) {
+void run_status_exchange(mc::net::Stream& stream, const StatusInfo& info) {
   while (true) {
-    auto frame = mc::protocol::read_frame(conn, /*threshold=*/-1);
+    auto frame = mc::protocol::read_frame(stream, /*threshold=*/-1);
     if (!frame)
       return;
 
@@ -102,15 +97,15 @@ void run_status_exchange(mc::net::Connection& conn, const StatusInfo& info) {
     uint32_t packet_id = 0;
     if (!r.varint(&packet_id))
       return;
-
-    if (packet_id == kStatusRequestId) {
+    const auto* pkt = mc::protocol::serverbound_packet(State::Status, packet_id);
+    if (pkt && std::strcmp(pkt->name, "ping_start") == 0) {
       // Status response: [0x00][JSON string].
       mc::net::Writer payload;
       payload.varint(kStatusResponseId);
       payload.string(status_json(info));
-      if (!mc::protocol::write_frame(conn, -1, std::move(payload).take()))
+      if (!mc::protocol::write_frame(stream, -1, std::move(payload).take()))
         return; // peer gone; don't wait on a dead socket
-    } else if (packet_id == kStatusPingId) {
+    } else if (pkt && std::strcmp(pkt->name, "ping") == 0) {
       // Pong echoes the 8-byte ping payload.
       int64_t ping = 0;
       if (!r.i64(&ping))
@@ -118,25 +113,25 @@ void run_status_exchange(mc::net::Connection& conn, const StatusInfo& info) {
       mc::net::Writer payload;
       payload.varint(kStatusPongId);
       payload.i64(ping);
-      if (!mc::protocol::write_frame(conn, -1, std::move(payload).take()))
+      if (!mc::protocol::write_frame(stream, -1, std::move(payload).take()))
         return;
       return; // session done: a vanilla client disconnects after the pong
     } else {
-      log::debug("status: unexpected packet id ", packet_id);
+      log::debug("status: unexpected packet ", pkt ? pkt->name : "(unknown id)");
       return;
     }
   }
 }
 
-void run_status_session(mc::net::Connection& conn, const StatusInfo& info) {
+void run_status_session(mc::net::Stream& stream, const StatusInfo& info) {
   State state = State::Handshake;
-  if (!read_handshake(conn, &state))
+  if (!read_handshake(stream, &state))
     return;
   if (state != State::Status) {
     log::debug("status: session asked for state ", static_cast<int>(state), " — closing");
     return;
   }
-  run_status_exchange(conn, info);
+  run_status_exchange(stream, info);
 }
 
 } // namespace mc::server

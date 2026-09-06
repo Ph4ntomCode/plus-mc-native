@@ -9,7 +9,7 @@
 #include <cstdint>
 #include <string>
 
-#include "net/tcp_server.h"
+#include "net/stream.h"
 
 namespace mc::server {
 
@@ -21,12 +21,12 @@ struct StatusInfo {
   int online_players = 0;
 };
 
-// Runs the status flow to completion on `conn` (returns on disconnect/error).
+// Runs the status flow to completion on `stream` (returns on disconnect/error).
 // Reads the handshake itself; use run_status_exchange when the handshake was
 // already consumed by a session dispatcher.
-void run_status_session(mc::net::Connection& conn, const StatusInfo& info);
+void run_status_session(mc::net::Stream& stream, const StatusInfo& info);
 
 // Status request/ping exchange after the handshake has been read.
-void run_status_exchange(mc::net::Connection& conn, const StatusInfo& info);
+void run_status_exchange(mc::net::Stream& stream, const StatusInfo& info);
 
 } // namespace mc::server

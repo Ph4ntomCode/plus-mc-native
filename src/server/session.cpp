@@ -2,18 +2,25 @@
 #include "server/session.h"
 
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <cstring>
 #include <mutex>
 #include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "core/log.h"
 #include "net/byte_buffer.h"
+#include "net/cipher_stream.h"
 #include "protocol/framing.h"
 #include "protocol/ids.h"
+#include "protocol/packet_table.h"
+#include "server/online_auth.h"
 #include "server/status.h"
+#include "server/void_chunk.h"
 
 namespace mc::server {
 
@@ -21,13 +28,14 @@ namespace {
 
 using namespace mc::protocol; // packet id constants
 
-void send_disconnect_json(mc::net::Connection& conn, int threshold, const std::string& reason);
+void send_disconnect_json(mc::net::Stream& stream, int threshold, const std::string& reason);
+std::string json_escape(const std::string& s);
 
 // ---------------------------------------------------------------------------
 // Global player registry (interim single-machine broadcast).
 // ---------------------------------------------------------------------------
 struct Player {
-  mc::net::Connection* conn = nullptr;
+  mc::net::Stream* io = nullptr; // raw connection or per-session cipher stream
   std::string name;
   uint8_t uuid[16]{};
   int threshold = -1; // this player's compression threshold
@@ -42,6 +50,7 @@ std::vector<Player> g_players;
 std::mutex g_write_mutex;
 
 std::atomic<int64_t> g_next_entity_id{1};
+std::atomic<uint64_t> g_session_counter{0};
 
 // ---------------------------------------------------------------------------
 // Small helpers
@@ -67,9 +76,15 @@ std::string offline_uuid(const std::string& name) {
   return std::string(reinterpret_cast<const char*>(out), 16);
 }
 
-bool write(mc::net::Connection& conn, int threshold, const std::vector<uint8_t>& payload) {
+bool write(mc::net::Stream& stream, int threshold, const std::vector<uint8_t>& payload) {
   std::lock_guard<std::mutex> lock(g_write_mutex);
-  return mc::protocol::write_frame(conn, threshold, payload);
+  return mc::protocol::write_frame(stream, threshold, payload);
+}
+
+int64_t monotonic_ms() {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(
+             std::chrono::steady_clock::now().time_since_epoch())
+      .count();
 }
 
 std::string json_escape(const std::string& s) {
@@ -92,67 +107,202 @@ std::string json_escape(const std::string& s) {
   return out;
 }
 
-void send_disconnect_json(mc::net::Connection& conn, int threshold, const std::string& reason) {
-  // Only used in states where the disconnect packet id is 0x00 (login; status is
-  // handled elsewhere). Reason is a JSON text component.
+void send_disconnect_json(mc::net::Stream& stream, int threshold, const std::string& reason) {
+  // Only used in states where the disconnect packet id is 0x00 (login; status
+  // is handled elsewhere). Reason is a JSON text component.
   mc::net::Writer payload;
   payload.varint(0x00);
   payload.string("{\"text\":\"" + json_escape(reason) + "\"}");
-  write(conn, threshold, std::move(payload).take());
+  write(stream, threshold, std::move(payload).take());
+}
+
+// Play-state Disconnect (0x20): reason is a JSON text component. Never used in
+// the status/login states (their disconnect packet id is 0x00).
+void send_play_disconnect_json(mc::net::Stream& stream, int threshold, const std::string& reason) {
+  mc::net::Writer p;
+  p.varint(kPlayDisconnectId);
+  p.string("{\"text\":\"" + json_escape(reason) + "\"}");
+  write(stream, threshold, std::move(p).take());
 }
 
 // ---------------------------------------------------------------------------
-// Login (offline mode)
+// Login phase A: Login Start + (online mode) encryption + Yggdrasil auth.
+//
+// On success the caller must switch the transport to a CipherStream built from
+// `secret` (when `encrypted`) before running phase B, because from the moment
+// the client sent its Encryption Response everything it writes — and everything
+// the server writes back — is AES/CFB8 encrypted.
 // ---------------------------------------------------------------------------
+struct LoginAuth {
+  bool ok = false;
+  bool encrypted = false;
+  uint8_t secret[16]{}; // shared secret (AES-128 key and IV), online mode only
+  std::string name;
+  uint8_t uuid[16]{};
+  std::vector<ProfileProperty> properties; // online-mode profile properties
+};
 
-// Reads Login Start and answers with Set Compression (when enabled) + Login
-// Success, then waits for Login Acknowledged. On success fills `name`/`uuid`
-// (uuid is our offline-derived identity) and returns true.
-bool run_login(mc::net::Connection& conn, int threshold, std::string* name, uint8_t uuid[16]) {
-  auto frame = mc::protocol::read_frame(conn, -1);
+LoginAuth run_login_auth(mc::net::Stream& stream, const SessionSettings& settings) {
+  LoginAuth out;
+  auto frame = mc::protocol::read_frame(stream, -1);
   if (!frame)
-    return false;
+    return out;
   mc::net::Reader r(*frame);
   uint32_t id = 0;
-  if (!r.varint(&id) || id != kLoginStartId || !r.string(name)) {
+  if (!r.varint(&id))
+    return out;
+  const auto* pkt = mc::protocol::serverbound_packet(mc::protocol::State::Login, id);
+  if (!pkt || std::strcmp(pkt->name, "login_start") != 0 || !r.string(&out.name)) {
     log::debug("login: malformed login start");
-    return false;
+    return out;
   }
-  if (name->empty() || name->size() > 16) {
+  if (out.name.empty() || out.name.size() > 16) {
     log::debug("login: bad name length");
-    return false;
+    return out;
   }
-  std::string uuid_str = offline_uuid(*name);
-  std::memcpy(uuid, uuid_str.data(), 16);
-  log::info("login: ", *name, " (offline)");
 
+  if (!settings.online_mode) {
+    // Offline mode: derive a deterministic identity and finish unencrypted.
+    std::string uuid_str = offline_uuid(out.name);
+    std::memcpy(out.uuid, uuid_str.data(), 16);
+    log::info("login: ", out.name, " (offline)");
+    out.ok = true;
+    return out;
+  }
+
+  // ---- Online mode: RSA encryption handshake + Yggdrasil verification ----
+  const ServerKeys& keys = ServerKeys::instance();
+  if (keys.key_size() == 0 || keys.public_key_der().empty()) {
+    log::error("login: failed to create the server RSA key pair");
+    send_disconnect_json(stream, -1, "server auth is unavailable");
+    return out;
+  }
+  const size_t key_size = keys.key_size();
+  const std::vector<uint8_t>& pub_der = keys.public_key_der();
+
+  // Encryption Request (clientbound login 0x01): empty server id, DER public
+  // key, random verify token, should-authenticate = true.
+  uint8_t verify_token[4];
+  if (!mc_random_bytes(verify_token, sizeof(verify_token))) {
+    log::error("login: RNG failure");
+    return out;
+  }
+  {
+    mc::net::Writer p;
+    p.varint(kLoginEncryptionRequestId);
+    p.string(""); // server id is always empty since 1.7
+    p.varint(static_cast<uint32_t>(pub_der.size()));
+    p.bytes(pub_der);
+    p.varint(static_cast<uint32_t>(sizeof(verify_token)));
+    p.bytes(verify_token, sizeof(verify_token));
+    p.u8(1); // should authenticate
+    if (!write(stream, -1, std::move(p).take()))
+      return out;
+  }
+
+  // Encryption Response (serverbound login 0x01): RSA-encrypted shared secret
+  // and verify token (each key_size bytes for RSA-1024).
+  frame = mc::protocol::read_frame(stream, -1);
+  if (!frame) {
+    log::debug("login: read failed awaiting encryption response");
+    return out;
+  }
+  mc::net::Reader er(*frame);
+  uint32_t rid = 0, secret_len = 0, token_len = 0;
+  std::vector<uint8_t> secret_cipher, token_cipher;
+  bool response_shape_ok = er.varint(&rid);
+  const auto* enc_pkt = response_shape_ok
+                            ? mc::protocol::serverbound_packet(mc::protocol::State::Login, rid)
+                            : nullptr;
+  if (!enc_pkt || std::strcmp(enc_pkt->name, "encryption_begin") != 0 || !er.varint(&secret_len) ||
+      !er.bytes(secret_len, &secret_cipher) || !er.varint(&token_len) ||
+      !er.bytes(token_len, &token_cipher)) {
+    log::debug("login: malformed encryption response");
+    return out;
+  }
+  // Sizes must equal the RSA block size or the response is malformed.
+  if (secret_cipher.size() != key_size || token_cipher.size() != key_size) {
+    log::debug("login: bad encrypted block sizes");
+    return out;
+  }
+  std::vector<uint8_t> secret, token;
+  if (!keys.decrypt(secret_cipher.data(), secret_cipher.size(), &secret) || secret.size() != 16 ||
+      !keys.decrypt(token_cipher.data(), token_cipher.size(), &token) ||
+      token.size() != sizeof(verify_token) ||
+      std::memcmp(token.data(), verify_token, sizeof(verify_token)) != 0) {
+    // Vanilla closes the connection without a packet when the client cannot
+    // prove it holds our verify token.
+    log::warn("login: ", out.name, ": encryption response failed verification");
+    return out;
+  }
+  std::memcpy(out.secret, secret.data(), 16);
+  out.encrypted = true;
+
+  // Once the client sent its Encryption Response, every byte it writes — and
+  // everything we write back, including a failure disconnect — is encrypted.
+  // Failures below therefore go out through a throwaway cipher wrapper.
+  auto fail_online = [&](const std::string& reason) {
+    mc::net::CipherStream enc(stream, out.secret);
+    send_disconnect_json(enc, -1, reason);
+  };
+
+  // Ask Yggdrasil whether this client really joined (blocking HTTPS GET).
+  const std::string hash = mc_auth_hex_digest("", secret, pub_der);
+  AuthResult auth = query_has_joined(out.name, hash);
+  if (auth.check != AuthCheck::Ok) {
+    if (auth.check == AuthCheck::Error)
+      log::warn("login: ", out.name, ": cannot reach the session server (", auth.error, ")");
+    fail_online(auth.check == AuthCheck::Error
+                    ? "Authentication servers are unreachable. Try again later."
+                    : "Failed to verify username!");
+    return out;
+  }
+  // The authenticated profile wins (the response name is authoritative).
+  std::memcpy(out.uuid, auth.profile.uuid, 16);
+  out.name = auth.profile.name;
+  out.properties = std::move(auth.profile.properties);
+  log::info("login: ", out.name, " (authenticated via Yggdrasil)");
+  out.ok = true;
+  return out;
+}
+
+// Login phase B: Set Compression (when enabled) + Login Success, then wait for
+// Login Acknowledged. Runs over the plain stream (offline) or the cipher
+// stream (online) — everything here is encrypted in online mode.
+bool run_login_finish(mc::net::Stream& stream, int threshold, const LoginAuth& auth) {
   if (threshold >= 0) {
     mc::net::Writer comp;
     comp.varint(kLoginSetCompressionId);
     comp.varint(static_cast<uint32_t>(threshold));
-    if (!write(conn, -1, std::move(comp).take()))
+    // Set Compression itself is still in the pre-compression frame format.
+    if (!write(stream, -1, std::move(comp).take()))
       return false;
-    // Both directions now use the compressed frame format.
   }
 
-  // Login Success: profile (uuid + name + 0 properties) + session id.
+  // Login Success (776): GameProfile (uuid + name + properties) + session id.
   uint8_t session_id[16];
-  static std::atomic<uint64_t> g_session_counter{0};
   const uint64_t s = g_session_counter.fetch_add(1);
   for (int i = 0; i < 16; ++i)
     session_id[i] = static_cast<uint8_t>(s >> (8 * (i % 8)));
 
   mc::net::Writer ok;
   ok.varint(kLoginSuccessId);
-  ok.bytes(uuid, 16);
-  ok.string(*name);
-  ok.varint(0); // profile properties
+  ok.bytes(auth.uuid, 16);
+  ok.string(auth.name);
+  ok.varint(static_cast<uint32_t>(auth.properties.size()));
+  for (const auto& prop : auth.properties) {
+    ok.string(prop.name);
+    ok.string(prop.value);
+    ok.u8(prop.has_signature ? 1 : 0);
+    if (prop.has_signature)
+      ok.string(prop.signature);
+  }
   ok.bytes(session_id, 16);
-  if (!write(conn, threshold, std::move(ok).take()))
+  if (!write(stream, threshold, std::move(ok).take()))
     return false;
 
   while (true) {
-    auto ack = mc::protocol::read_frame(conn, threshold);
+    auto ack = mc::protocol::read_frame(stream, threshold);
     if (!ack) {
       log::debug("login: read failed while awaiting login acknowledged");
       return false;
@@ -161,9 +311,10 @@ bool run_login(mc::net::Connection& conn, int threshold, std::string* name, uint
     uint32_t aid = 0;
     if (!ar.varint(&aid))
       return false;
-    if (aid == kLoginAcknowledgedId)
+    const auto* pkt = mc::protocol::serverbound_packet(mc::protocol::State::Login, aid);
+    if (pkt && std::strcmp(pkt->name, "login_acknowledged") == 0)
       return true;
-    log::debug("login: ignoring serverbound id ", aid, " before acknowledgement");
+    log::debug("login: ignoring serverbound packet ", pkt ? pkt->name : "(unknown)");
   }
 }
 
@@ -172,7 +323,7 @@ bool run_login(mc::net::Connection& conn, int threshold, std::string* name, uint
 // ---------------------------------------------------------------------------
 
 void send_config_registry_data(
-    mc::net::Connection& conn, int threshold,
+    mc::net::Stream& stream, int threshold,
     const std::vector<std::pair<std::string, std::vector<std::string>>>& registries) {
   for (const auto& [rid, entries] : registries) {
     mc::net::Writer p;
@@ -183,7 +334,7 @@ void send_config_registry_data(
       p.string(entry);
       p.u8(0x00); // optional NBT absent: client sources data from known packs
     }
-    if (!write(conn, threshold, std::move(p).take())) {
+    if (!write(stream, threshold, std::move(p).take())) {
       log::debug("config: write failed mid-registry-data");
       return;
     }
@@ -192,10 +343,10 @@ void send_config_registry_data(
 
 // Sends the full configuration payload and returns true once the client has
 // acknowledged Finish Configuration (connection then in Play state).
-bool run_configuration(mc::net::Connection& conn, int threshold, const SessionSettings& settings) {
+bool run_configuration(mc::net::Stream& stream, int threshold, const SessionSettings& settings) {
   const auto& cc = settings.client_config;
   if (!cc.ok()) {
-    send_disconnect_json(conn, threshold, "server has no client config assets for its version");
+    send_disconnect_json(stream, threshold, "server has no client config assets for its version");
     return false;
   }
 
@@ -206,7 +357,7 @@ bool run_configuration(mc::net::Connection& conn, int threshold, const SessionSe
     p.string("minecraft:brand");
     const std::string brand = "plusmc";
     p.bytes(reinterpret_cast<const uint8_t*>(brand.data()), brand.size());
-    if (!write(conn, threshold, std::move(p).take()))
+    if (!write(stream, threshold, std::move(p).take()))
       return false;
   }
   // Feature flags: vanilla feature set.
@@ -215,7 +366,7 @@ bool run_configuration(mc::net::Connection& conn, int threshold, const SessionSe
     p.varint(kConfigFeatureFlagsId);
     p.varint(1);
     p.string("minecraft:vanilla");
-    if (!write(conn, threshold, std::move(p).take()))
+    if (!write(stream, threshold, std::move(p).take()))
       return false;
   }
   // Known packs negotiation: advertise minecraft:core/<version> and wait for the
@@ -227,57 +378,55 @@ bool run_configuration(mc::net::Connection& conn, int threshold, const SessionSe
     p.string("minecraft");
     p.string("core");
     p.string(cc.version);
-    if (!write(conn, threshold, std::move(p).take()))
+    if (!write(stream, threshold, std::move(p).take()))
       return false;
   }
 
+  // Wait for the client's Known Packs answer before sending registry listings
+  // (mirrors vanilla). Other configuration packets the client sends on entry
+  // (Client Information, ...) are recognized in the table and skipped.
   bool packs_seen = false;
   while (!packs_seen) {
-    auto frame = mc::protocol::read_frame(conn, threshold);
+    auto frame = mc::protocol::read_frame(stream, threshold);
     if (!frame)
       return false;
     mc::net::Reader r(*frame);
     uint32_t id = 0;
     if (!r.varint(&id))
       return false;
-    switch (id) {
-    case kConfigKnownPacksId:
+    const auto* pkt = mc::protocol::serverbound_packet(mc::protocol::State::Configuration, id);
+    if (pkt && std::strcmp(pkt->name, "select_known_packs") == 0)
       packs_seen = true;
-      break;
-    case kConfigClientInformationId:
-      break; // a real client sends this on entering configuration; ignore body
-    default:
-      break;
-    }
   }
 
-  send_config_registry_data(conn, threshold, cc.registries);
+  send_config_registry_data(stream, threshold, cc.registries);
 
   if (!cc.tags.empty()) {
     mc::net::Writer p;
     p.varint(kConfigTagsId);
     p.bytes(cc.tags);
-    if (!write(conn, threshold, std::move(p).take()))
+    if (!write(stream, threshold, std::move(p).take()))
       return false;
   }
 
   {
     mc::net::Writer p;
     p.varint(kConfigFinishId);
-    if (!write(conn, threshold, std::move(p).take()))
+    if (!write(stream, threshold, std::move(p).take()))
       return false;
   }
   while (true) {
-    auto frame = mc::protocol::read_frame(conn, threshold);
+    auto frame = mc::protocol::read_frame(stream, threshold);
     if (!frame)
       return false;
     mc::net::Reader r(*frame);
     uint32_t id = 0;
     if (!r.varint(&id))
       return false;
-    if (id == kConfigAckFinishId)
+    const auto* pkt = mc::protocol::serverbound_packet(mc::protocol::State::Configuration, id);
+    if (pkt && std::strcmp(pkt->name, "finish_configuration") == 0)
       return true;
-    log::debug("configuration: ignoring serverbound id ", id);
+    log::debug("configuration: ignoring serverbound packet ", pkt ? pkt->name : "(unknown)");
   }
 }
 
@@ -287,12 +436,87 @@ bool run_configuration(mc::net::Connection& conn, int threshold, const SessionSe
 
 void broadcast_system_chat(const std::string& rendered);
 
-bool run_play(mc::net::Connection& conn, int threshold, const SessionSettings& settings,
+// ---------------------------------------------------------------------------
+// Play-state serverbound dispatch (data-driven, see protocol/packet_table.h).
+//
+// Each incoming packet is resolved to a canonical name (packet-table lookup)
+// and routed through kPlayHandlers below; a recognized packet without a
+// handler is accepted and ignored (movement, acks, ...). Only truly unknown
+// ids fall through to the "unhandled" debug log. Adding a packet therefore
+// means one table row here (and, when it must be recognized-but-ignored, a
+// row in the protocol packet table).
+// ---------------------------------------------------------------------------
+
+// Everything a play handler can touch for this session.
+struct PlayState {
+  mc::net::Stream* io = nullptr;
+  int threshold = -1;
+  const SessionSettings* settings = nullptr;
+  std::string name; // player name (chat prefix / logs)
+  // ---- keep-alive / liveness state ----
+  std::mutex ka_mu;
+  std::condition_variable ka_cv;
+  bool ka_stop = false;
+  int64_t ka_last_rx_ms = 0;
+  int64_t ka_last_sent_ms = 0;
+  int64_t ka_pending = -1; // keep-alive payload awaiting an ack; -1 = none
+  int64_t ka_seq = 0;
+};
+
+// Handlers run with `r` positioned right after the packet id varint.
+void handle_chat_message(PlayState& st, mc::net::Reader& r) {
+  std::string msg;
+  if (!r.string(&msg))
+    return;
+  log::info("<", st.name, "> ", msg);
+  broadcast_system_chat("<" + st.name + "> " + msg);
+}
+
+void handle_keep_alive(PlayState& st, mc::net::Reader& r) {
+  // Ack for our last keep-alive; the payload must match what we sent.
+  int64_t payload = 0;
+  if (!r.i64(&payload))
+    return;
+  std::lock_guard<std::mutex> lock(st.ka_mu);
+  if (payload == st.ka_pending)
+    st.ka_pending = -1;
+}
+
+void handle_ping_request(PlayState& st, mc::net::Reader& r) {
+  // Schema: int32 payload; echo it back as Pong (clientbound 0x3e).
+  uint32_t payload = 0;
+  if (!r.u32(&payload))
+    return;
+  mc::net::Writer p;
+  p.varint(kPlayPongCbId);
+  p.u32(payload);
+  write(*st.io, st.threshold, std::move(p).take());
+}
+
+struct PlayHandler {
+  const char* name; // canonical packet name (packet_table.h)
+  void (*fn)(PlayState&, mc::net::Reader&);
+};
+
+constexpr PlayHandler kPlayHandlers[] = {
+    {"chat_message", handle_chat_message},
+    {"keep_alive", handle_keep_alive},
+    {"ping_request", handle_ping_request},
+};
+
+const PlayHandler* find_play_handler(const char* name) {
+  for (const auto& handler : kPlayHandlers)
+    if (std::strcmp(handler.name, name) == 0)
+      return &handler;
+  return nullptr;
+}
+
+bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& settings,
               const std::string& name, const uint8_t uuid[16]) {
   const auto& cc = settings.client_config;
   const int32_t entity_id = static_cast<int32_t>(g_next_entity_id.fetch_add(1));
 
-  Player me{&conn, name, {}, threshold};
+  Player me{&io, name, {}, threshold};
   std::memcpy(me.uuid, uuid, 16);
   {
     std::lock_guard<std::mutex> lock(g_players_mutex);
@@ -301,7 +525,7 @@ bool run_play(mc::net::Connection& conn, int threshold, const SessionSettings& s
   auto unregister = [&] {
     std::lock_guard<std::mutex> lock(g_players_mutex);
     for (size_t i = 0; i < g_players.size(); ++i) {
-      if (g_players[i].conn == &conn) {
+      if (g_players[i].io == &io) {
         g_players.erase(g_players.begin() + static_cast<ptrdiff_t>(i));
         break;
       }
@@ -348,7 +572,7 @@ bool run_play(mc::net::Connection& conn, int threshold, const SessionSettings& s
     p.varint(63); // sea level
     p.u8(0);      // online mode
     p.u8(0);      // enforces secure chat
-    if (!write(conn, threshold, std::move(p).take()))
+    if (!write(io, threshold, std::move(p).take()))
       return false;
   }
 
@@ -368,7 +592,7 @@ bool run_play(mc::net::Connection& conn, int threshold, const SessionSettings& s
     p.u64(packed);
     p.f32(0.0f); // yaw
     p.f32(0.0f); // pitch
-    if (!write(conn, threshold, std::move(p).take()))
+    if (!write(io, threshold, std::move(p).take()))
       return false;
   }
 
@@ -379,7 +603,7 @@ bool run_play(mc::net::Connection& conn, int threshold, const SessionSettings& s
     p.u8(settings.gamemode == 1 ? 0x05 : 0x00); // creative: invulnerable|allow flying
     p.f32(0.05f);
     p.f32(0.1f);
-    if (!write(conn, threshold, std::move(p).take()))
+    if (!write(io, threshold, std::move(p).take()))
       return false;
   }
 
@@ -389,7 +613,7 @@ bool run_play(mc::net::Connection& conn, int threshold, const SessionSettings& s
     p.varint(kPlayGameEventId);
     p.u8(3);
     p.f32(static_cast<float>(settings.gamemode));
-    if (!write(conn, threshold, std::move(p).take()))
+    if (!write(io, threshold, std::move(p).take()))
       return false;
   }
 
@@ -399,7 +623,7 @@ bool run_play(mc::net::Connection& conn, int threshold, const SessionSettings& s
     p.varint(kPlaySetCenterChunkId);
     p.varint(static_cast<uint32_t>(static_cast<int>(settings.spawn_x) >> 4));
     p.varint(static_cast<uint32_t>(static_cast<int>(settings.spawn_z) >> 4));
-    if (!write(conn, threshold, std::move(p).take()))
+    if (!write(io, threshold, std::move(p).take()))
       return false;
   }
 
@@ -417,60 +641,121 @@ bool run_play(mc::net::Connection& conn, int threshold, const SessionSettings& s
     p.f32(0);
     p.f32(0);
     p.u32(0); // relative flags: u32 bitfield in 776 (PositionUpdateRelatives)
-    if (!write(conn, threshold, std::move(p).take()))
+    if (!write(io, threshold, std::move(p).take()))
+      return false;
+  }
+
+  // Spawn chunk batch: lets the client leave the "Loading terrain" screen and
+  // renders the empty world around spawn. Mirrors vanilla 26.2's chunk
+  // delivery (Chunk Batch Start -> N chunks -> Chunk Batch Finished with the
+  // chunk count).
+  {
+    const int spawn_cx = static_cast<int>(settings.spawn_x) >> 4;
+    const int spawn_cz = static_cast<int>(settings.spawn_z) >> 4;
+    mc::net::Writer start;
+    start.varint(kPlayChunkBatchStartId);
+    if (!write(io, threshold, std::move(start).take()))
+      return false;
+    for (int dx = -1; dx <= 1; ++dx) {
+      for (int dz = -1; dz <= 1; ++dz) {
+        mc::net::Writer c;
+        c.varint(kPlayChunkDataId);
+        c.bytes(make_air_chunk_body(spawn_cx + dx, spawn_cz + dz));
+        if (!write(io, threshold, std::move(c).take()))
+          return false;
+      }
+    }
+    mc::net::Writer end;
+    end.varint(kPlayChunkBatchFinishedId);
+    end.varint(kSpawnChunkBatchSize);
+    if (!write(io, threshold, std::move(end).take()))
       return false;
   }
 
   log::info(name, " joined the game (entity ", entity_id, ")");
 
+  // ---- Keep-alives / liveness (play state) ----
+  // Vanilla 26.2 semantics: the server sends a keep-alive roughly every 10s;
+  // a client that does not answer within 15s is kicked, and a client that
+  // receives nothing for 20s disconnects itself. We mirror that with a
+  // dedicated thread so idle clients stay connected while the main thread is
+  // blocked in read_frame (interim design; timers move into the reactor with
+  // the async phase, docs/PLAN.md §6.2).
+  PlayState st;
+  st.io = &io;
+  st.threshold = threshold;
+  st.settings = &settings;
+  st.name = name;
+  st.ka_last_rx_ms = monotonic_ms();
+  st.ka_last_sent_ms = monotonic_ms();
+  std::thread ka_thread([&st] {
+    std::unique_lock<std::mutex> lk(st.ka_mu);
+    for (;;) {
+      if (st.ka_cv.wait_for(lk, std::chrono::milliseconds(200), [&] { return st.ka_stop; }))
+        break;
+      const int64_t now = monotonic_ms();
+      if (st.ka_pending >= 0 && now - st.ka_last_sent_ms >= st.settings->keep_alive_timeout_ms) {
+        log::info(st.name, " timed out (no keep-alive response)");
+        lk.unlock();
+        send_play_disconnect_json(*st.io, st.threshold, "Timed out");
+        lk.lock();
+        st.ka_stop = true;
+        break;
+      }
+      if (st.ka_pending < 0 && now - st.ka_last_sent_ms >= st.settings->keep_alive_ms) {
+        st.ka_pending = ++st.ka_seq;
+        st.ka_last_sent_ms = now;
+        lk.unlock();
+        mc::net::Writer p;
+        p.varint(kPlayKeepAliveCbId);
+        p.i64(st.ka_pending);
+        const bool ok = write(*st.io, st.threshold, std::move(p).take());
+        lk.lock();
+        if (!ok) {
+          st.ka_stop = true;
+          break;
+        }
+      }
+    }
+  });
+
   bool running = true;
   while (running) {
-    auto frame = mc::protocol::read_frame(conn, threshold);
+    auto frame = mc::protocol::read_frame(*st.io, st.threshold);
     if (!frame) {
       log::info(name, " disconnected");
       break;
+    }
+    {
+      std::lock_guard<std::mutex> lock(st.ka_mu);
+      st.ka_last_rx_ms = monotonic_ms();
     }
     mc::net::Reader r(*frame);
     uint32_t id = 0;
     if (!r.varint(&id))
       break;
-    switch (id) {
-    case kPlayChatMessageId: {
-      std::string msg;
-      if (!r.string(&msg))
-        break;
-      log::info("<", name, "> ", msg);
-      broadcast_system_chat("<" + name + "> " + msg);
-      break;
-    }
-    case kPlayMovePosId:
-    case kPlayMovePosRotId:
-    case kPlayMoveRotId:
-    case kPlayMoveStatusOnlyId:
-    case kPlayAcceptTeleportId:
-    case kPlayKeepAliveId:
-    case kPlayClientTickEndId:
-    case kPlayPlayerLoadedId:
-    case kPlayClientInfoId:
-      break; // accepted & ignored (void world: nothing to validate against)
-    case kPlayPingRequestId: {
-      mc::net::Reader rr(*frame);
-      uint32_t ignored = 0;
-      rr.varint(&ignored);
-      std::vector<uint8_t> rest;
-      rr.rest(&rest);
-      mc::net::Writer out;
-      out.varint(kPlayPongCbId);
-      out.bytes(rest);
-      if (!write(conn, threshold, std::move(out).take()))
-        return false;
-      break;
-    }
-    default:
+    // Resolve the wire id to a canonical name, then dispatch on the name:
+    // the version-dependent part of packet handling is the table, not this
+    // loop (T0 codec architecture, docs/PLAN.md §6.1).
+    const auto* pkt = mc::protocol::serverbound_packet(mc::protocol::State::Play, id);
+    if (!pkt) {
       log::debug("play: unhandled serverbound id 0x", id);
-      break;
+      continue;
     }
+    const PlayHandler* handler = find_play_handler(pkt->name);
+    if (handler)
+      handler->fn(st, r);
+    // Recognized packets without a handler are accepted and ignored (movement,
+    // acks, ...) — nothing to do here.
   }
+
+  {
+    std::lock_guard<std::mutex> lock(st.ka_mu);
+    st.ka_stop = true;
+  }
+  st.ka_cv.notify_all();
+  if (ka_thread.joinable())
+    ka_thread.join();
 
   unregister();
   return true;
@@ -486,7 +771,7 @@ void broadcast_system_chat(const std::string& rendered) {
   std::lock_guard<std::mutex> write_lock(g_write_mutex);
   std::lock_guard<std::mutex> players_lock(g_players_mutex);
   for (const auto& player : g_players)
-    mc::protocol::write_frame(*player.conn, player.threshold, payload);
+    mc::protocol::write_frame(*player.io, player.threshold, payload);
 }
 
 } // namespace
@@ -500,8 +785,11 @@ void serve_connection(mc::net::Connection& conn, const SessionSettings& settings
   uint32_t id = 0, protocol = 0, next = 0;
   std::string address;
   uint16_t port = 0;
-  if (!r.varint(&id) || id != kHandshakeId || !r.varint(&protocol) || !r.string(&address) ||
-      !r.u16(&port) || !r.varint(&next)) {
+  if (!r.varint(&id))
+    return;
+  const auto* pkt = mc::protocol::serverbound_packet(mc::protocol::State::Handshake, id);
+  if (!pkt || std::strcmp(pkt->name, "set_protocol") != 0 || !r.varint(&protocol) ||
+      !r.string(&address) || !r.u16(&port) || !r.varint(&next)) {
     log::debug("session: malformed handshake");
     return;
   }
@@ -519,14 +807,24 @@ void serve_connection(mc::net::Connection& conn, const SessionSettings& settings
       send_disconnect_json(conn, -1, "unsupported protocol version " + std::to_string(protocol));
       return;
     }
+    LoginAuth auth = run_login_auth(conn, settings);
+    if (!auth.ok)
+      return; // disconnect (or none) already sent by the login stage
+
+    // Online mode: after the Encryption Response everything — including the
+    // Set Compression and Login Success frames — goes over AES/CFB8.
+    mc::net::Stream* io = &conn;
+    std::optional<mc::net::CipherStream> cipher;
+    if (auth.encrypted) {
+      cipher.emplace(conn, auth.secret);
+      io = &*cipher;
+    }
     const int threshold = settings.compression_threshold;
-    std::string name;
-    uint8_t uuid[16]{};
-    if (!run_login(conn, threshold, &name, uuid))
+    if (!run_login_finish(*io, threshold, auth))
       return;
-    if (!run_configuration(conn, threshold, settings))
+    if (!run_configuration(*io, threshold, settings))
       return;
-    run_play(conn, threshold, settings, name, uuid);
+    run_play(*io, threshold, settings, auth.name, auth.uuid);
     return;
   }
   default:

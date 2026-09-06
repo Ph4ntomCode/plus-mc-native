@@ -18,7 +18,7 @@
 #include <optional>
 #include <vector>
 
-#include "net/tcp_server.h"
+#include "net/stream.h"
 
 namespace mc::protocol {
 
@@ -29,9 +29,17 @@ constexpr size_t kMaxFrameSize = 8 * 1024 * 1024;
 
 // Reads one frame with `threshold` compression (see header). Returns nullopt on
 // EOF / timeout / oversized / malformed / decompression failure.
-std::optional<std::vector<uint8_t>> read_frame(mc::net::Connection& conn, int threshold);
+std::optional<std::vector<uint8_t>> read_frame(mc::net::Stream& stream, int threshold);
 
 // Writes one frame with `threshold` compression. Returns false on write error.
-bool write_frame(mc::net::Connection& conn, int threshold, const std::vector<uint8_t>& payload);
+bool write_frame(mc::net::Stream& stream, int threshold, const std::vector<uint8_t>& payload);
+
+// Buffer-based frame consumer for poll-driven loops (play state). If `buf`
+// holds at least one complete frame, removes it from the front, decompresses
+// it per `threshold`, stores the packet in `*out` and returns true. If only a
+// partial frame is present the buffer is left untouched and false is returned
+// (callers refill and retry). Oversized / malformed frames return false AND
+// clear the buffer (the connection is unrecoverable).
+bool consume_frame(std::vector<uint8_t>& buf, int threshold, std::vector<uint8_t>* out);
 
 } // namespace mc::protocol

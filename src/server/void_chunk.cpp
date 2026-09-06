@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "server/void_chunk.h"
+
+#include <cstdint>
+#include <vector>
+
+#include "net/byte_buffer.h"
+
+namespace mc::server {
+
+namespace {
+
+// Appends the vanilla 26.2 heightmap block for an all-air chunk: type + a
+// prefixed long array whose length is 37 (vanilla ground truth for a 384-block
+// column) holding all-zero heights. Zero heights mean "empty column", which an
+// all-air chunk is.
+void append_zero_heightmap(mc::net::Writer& out, uint32_t type) {
+  out.varint(type);
+  out.varint(37); // long-array length (matches vanilla 26.2 bytes)
+  out.bytes(std::vector<uint8_t>(37 * 8, 0));
+}
+
+} // namespace
+
+std::vector<uint8_t> make_air_chunk_body(int chunk_x, int chunk_z) {
+  mc::net::Writer p;
+  // Chunk X / Z are 32-bit ints on the wire (776 schema).
+  p.u32(static_cast<uint32_t>(chunk_x));
+  p.u32(static_cast<uint32_t>(chunk_z));
+
+  // Heightmaps: MOTION_BLOCKING(4), MOTION_BLOCKING_NO_LEAVES(5),
+  // WORLD_SURFACE(1) — same set and order as a captured vanilla 26.2 chunk.
+  p.varint(3);
+  append_zero_heightmap(p, 4);
+  append_zero_heightmap(p, 5);
+  append_zero_heightmap(p, 1);
+
+  // Chunk data: 24 all-air sections for the vanilla overworld column
+  // (min_y -64, 384 tall => 24 sections). Each section is:
+  //   block count (0) + fluid count (0) + block states singleton (air, id 0)
+  //   + biomes singleton (plains, id 58 in the vanilla overworld ordering we
+  //   advertise in the configuration phase) — byte-identical to vanilla.
+  const std::vector<uint8_t> air_section = {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x3a, 0x00};
+  std::vector<uint8_t> data;
+  data.reserve(air_section.size() * 24);
+  for (int i = 0; i < 24; ++i)
+    data.insert(data.end(), air_section.begin(), air_section.end());
+  p.varint(static_cast<uint32_t>(data.size()));
+  p.bytes(data);
+
+  p.varint(0); // no block entities
+  // Light: all four masks empty and no arrays.
+  p.varint(0);
+  p.varint(0);
+  p.varint(0);
+  p.varint(0);
+  p.varint(0); // sky light arrays
+  p.varint(0); // block light arrays
+  return std::move(p).take();
+}
+
+} // namespace mc::server

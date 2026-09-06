@@ -67,6 +67,10 @@ if(BUILD_TESTING)
           COMMAND ${Python3_EXECUTABLE}
                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/join_test.py
                   $<TARGET_FILE:plusmc>)
+        add_test(NAME join-online
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/online_join_test.py
+                  $<TARGET_FILE:plusmc>)
       endif()
     endif()
   else()

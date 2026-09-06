@@ -20,11 +20,11 @@ struct VarIntResult {
   uint32_t value = 0;
   int bytes = 0;
 };
-std::optional<VarIntResult> read_varint(mc::net::Connection& conn) {
+std::optional<VarIntResult> read_varint(mc::net::Stream& stream) {
   VarIntResult r;
   for (int i = 0; i < 5; ++i) {
     uint8_t byte = 0;
-    if (!conn.read_exact(&byte, 1))
+    if (!stream.read_exact(&byte, 1))
       return std::nullopt;
     ++r.bytes;
     r.value |= static_cast<uint32_t>(byte & 0x7F) << (7 * i);
@@ -32,6 +32,22 @@ std::optional<VarIntResult> read_varint(mc::net::Connection& conn) {
       return r;
   }
   return std::nullopt; // VarInt over 5 bytes
+}
+
+// VarInt over a byte buffer, non-consuming. Returns the byte count on success.
+int peek_varint(const std::vector<uint8_t>& buf, size_t pos, uint32_t* value) {
+  uint32_t v = 0;
+  for (int i = 0; i < 5; ++i) {
+    if (pos + static_cast<size_t>(i) >= buf.size())
+      return 0; // need more bytes
+    const uint8_t byte = buf[pos + static_cast<size_t>(i)];
+    v |= static_cast<uint32_t>(byte & 0x7F) << (7 * i);
+    if ((byte & 0x80) == 0) {
+      *value = v;
+      return i + 1;
+    }
+  }
+  return -1; // >5 bytes: invalid
 }
 
 bool inflate_all(const uint8_t* src, size_t src_len, size_t expected, std::vector<uint8_t>* out) {
@@ -53,8 +69,8 @@ bool inflate_all(const uint8_t* src, size_t src_len, size_t expected, std::vecto
 
 } // namespace
 
-std::optional<std::vector<uint8_t>> read_frame(mc::net::Connection& conn, int threshold) {
-  auto length = read_varint(conn);
+std::optional<std::vector<uint8_t>> read_frame(mc::net::Stream& stream, int threshold) {
+  auto length = read_varint(stream);
   if (!length || length->value == 0 || length->value > kMaxFrameSize + 5)
     return std::nullopt;
 
@@ -63,14 +79,14 @@ std::optional<std::vector<uint8_t>> read_frame(mc::net::Connection& conn, int th
     if (length->value > kMaxFrameSize)
       return std::nullopt;
     std::vector<uint8_t> payload(length->value);
-    if (!conn.read_exact(payload.data(), payload.size()))
+    if (!stream.read_exact(payload.data(), payload.size()))
       return std::nullopt;
     return payload;
   }
 
   // Compressed frame: [length][dataLength][data]; `length` counts the bytes of
   // dataLength plus the data that follows it.
-  auto data_length = read_varint(conn);
+  auto data_length = read_varint(stream);
   if (!data_length)
     return std::nullopt;
   const size_t data_size = length->value - static_cast<size_t>(data_length->bytes);
@@ -78,7 +94,7 @@ std::optional<std::vector<uint8_t>> read_frame(mc::net::Connection& conn, int th
     return std::nullopt;
 
   std::vector<uint8_t> data(data_size);
-  if (!conn.read_exact(data.data(), data.size()))
+  if (!stream.read_exact(data.data(), data.size()))
     return std::nullopt;
 
   if (data_length->value == 0) {
@@ -92,13 +108,13 @@ std::optional<std::vector<uint8_t>> read_frame(mc::net::Connection& conn, int th
   return payload;
 }
 
-bool write_frame(mc::net::Connection& conn, int threshold, const std::vector<uint8_t>& payload) {
+bool write_frame(mc::net::Stream& stream, int threshold, const std::vector<uint8_t>& payload) {
   std::vector<uint8_t> frame;
   if (threshold < 0) {
     // Plain framing (compression disabled): [length][packet data].
     mc::net::encode_varint(static_cast<uint32_t>(payload.size()), frame);
     frame.insert(frame.end(), payload.begin(), payload.end());
-    return conn.write_all(frame.data(), frame.size());
+    return stream.write_all(frame.data(), frame.size());
   }
 
   // Compression enabled: EVERY frame uses [dataLength][data], where under-
@@ -121,7 +137,59 @@ bool write_frame(mc::net::Connection& conn, int threshold, const std::vector<uin
   }
   mc::net::encode_varint(static_cast<uint32_t>(body.size()), frame); // frame length
   frame.insert(frame.end(), body.begin(), body.end());
-  return conn.write_all(frame.data(), frame.size());
+  return stream.write_all(frame.data(), frame.size());
+}
+
+bool consume_frame(std::vector<uint8_t>& buf, int threshold, std::vector<uint8_t>* out) {
+  uint32_t length = 0;
+  const int length_bytes = peek_varint(buf, 0, &length);
+  if (length_bytes == 0)
+    return false; // partial length varint
+  if (length_bytes < 0 || length == 0 || length > kMaxFrameSize + 5) {
+    buf.clear(); // unrecoverable framing
+    return false;
+  }
+  const size_t frame_bytes = static_cast<size_t>(length_bytes) + length;
+  if (buf.size() < frame_bytes)
+    return false; // partial frame
+
+  const uint8_t* body = buf.data() + length_bytes;
+  const size_t body_len = length;
+  std::vector<uint8_t> payload;
+  if (threshold < 0) {
+    if (length > kMaxFrameSize) {
+      buf.clear();
+      return false;
+    }
+    payload.assign(body, body + body_len);
+  } else {
+    // Compressed framing: [dataLength][data]; the frame length counts the
+    // bytes of the dataLength varint plus the data that follows it.
+    uint32_t data_length = 0;
+    const int dl_bytes = peek_varint(buf, static_cast<size_t>(length_bytes), &data_length);
+    // The frame is already complete, so an incomplete dataLength varint here
+    // means the stream is corrupt, not merely partial.
+    if (dl_bytes <= 0 || static_cast<size_t>(dl_bytes) > body_len) {
+      buf.clear();
+      return false;
+    }
+    const size_t data_size = body_len - static_cast<size_t>(dl_bytes);
+    if (data_size > kMaxFrameSize) {
+      buf.clear();
+      return false;
+    }
+    const uint8_t* data = body + dl_bytes;
+    if (data_length == 0) {
+      payload.assign(data, data + data_size);
+    } else if (!inflate_all(data, data_size, data_length, &payload)) {
+      buf.clear();
+      return false;
+    }
+  }
+
+  buf.erase(buf.begin(), buf.begin() + static_cast<ptrdiff_t>(frame_bytes));
+  *out = std::move(payload);
+  return true;
 }
 
 } // namespace mc::protocol

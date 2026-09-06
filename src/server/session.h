@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Per-connection session (Phase 1 play slice, protocol 776 / 26.2, offline
-// mode). Entry point for every accepted connection: reads the handshake and
-// routes to the status exchange, the offline login -> configuration flow, and
-// then a minimal play loop (join game into a void world, movement accepted,
-// chat echoed between connected players).
+// Per-connection session (Phase 1 play slice, protocol 776 / 26.2). Entry
+// point for every accepted connection: reads the handshake and routes to the
+// status exchange, then the login -> configuration -> play flow. Login runs
+// offline by default or, with SessionSettings::online_mode, through the RSA
+// encryption handshake and Yggdrasil verification; play is a minimal loop
+// (join game into a void world with a spawn chunk batch, keep-alives, movement
+// accepted, chat echoed between connected players).
 //
-// Interim by design (see docs/PHASE1.md): single canonical version, no
-// encryption/online auth yet, thread-per-connection, writes serialized through
-// one global lock, no keep-alives or chunk streaming yet.
+// Interim by design (see docs/PHASE1.md): single canonical version,
+// thread-per-connection, writes serialized through one global lock.
 #pragma once
 
 #include <cstdint>
@@ -28,9 +29,17 @@ struct SessionSettings {
   int view_distance = 8;
   int simulation_distance = 8;
   int gamemode = 0; // 0 survival, 1 creative
+  // Online (premium) mode: RSA encryption handshake + Yggdrasil verification
+  // during login. Offline by default (no session server dependency).
+  bool online_mode = false;
   double spawn_x = 8.0;
   double spawn_y = 100.0;
   double spawn_z = 8.0;
+  // Play-state keep-alive cadence and unacked-keep-alive timeout, in ms
+  // (vanilla-like: 10000 / 15000). Both are env-tunable for tests
+  // (PLUSMC_KEEPALIVE_MS / PLUSMC_KEEPALIVE_TIMEOUT_MS).
+  int keep_alive_ms = 10000;
+  int keep_alive_timeout_ms = 15000;
   ClientConfigData client_config; // registry listings + tags for our version
 };
 

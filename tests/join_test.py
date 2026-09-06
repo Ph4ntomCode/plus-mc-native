@@ -6,11 +6,15 @@ Acts as a raw Minecraft client and asserts:
   2. configuration: brand/feature-flags/known-packs -> registry data + tags ->
      Finish Configuration -> ack -> play
   3. play: Join Game decodes, abilities + spawn position arrive
-  4. two players: A's chat message is echoed to B (and A) as system chat
-  5. movement packets are accepted without disconnect
-  6. SIGTERM -> clean exit 0
+  4. spawn chunk batch: Chunk Batch Start, 9 all-air chunks, Chunk Batch
+     Finished(9) arrive and parse
+  5. keep-alives flow and are acked; idle players are not dropped
+  6. two players: A's chat message is echoed to B (and A) as system chat
+  7. movement packets are accepted without disconnect
+  8. SIGTERM -> clean exit 0
 
-Usage: join_test.py /path/to/plusmc
+Keep-alive timing is scaled down via PLUSMC_KEEPALIVE_MS/TIMEOUT_MS so the
+cadence/ack paths are exercised quickly. Usage: join_test.py /path/to/plusmc
 """
 import json
 import os
@@ -219,6 +223,59 @@ def wait_for_listen_line(proc, deadline):
     raise AssertionError("plusmc did not report a listening port in time")
 
 
+def unpack_keepalive(client: "Client", body: bytes):
+    """Acks a clientbound keep-alive (0x2c): echo the payload back (0x1c)."""
+    assert len(body) >= 8
+    client.send_pkt(0x1C, body[:8])
+
+
+def settle_play(client: "Client", label: str, want_ka: bool):
+    """Consumes the post-join play stream until the spawn chunk batch finished
+    and (optionally) the first keep-alive have been seen and handled.
+
+    Returns a dict of what was observed.
+    """
+    seen = {"batch_start": False, "chunks": 0, "chunk_coords": set(), "batch_size": None,
+            "ka": 0}
+    for _ in range(400):
+        pid, body = client.read_pkt()
+        if pid == 0x0C:
+            assert not seen["batch_start"], "duplicate Chunk Batch Start"
+            assert body == b"", "batch start must be empty"
+            seen["batch_start"] = True
+        elif pid == 0x2D:
+            x, z = struct.unpack(">ii", body[:8])
+            assert len(body) == 1104, f"chunk body {len(body)} != 1104"
+            assert -1 <= x <= 1 and -1 <= z <= 1, (x, z)
+            seen["chunk_coords"].add((x, z))
+            seen["chunks"] += 1
+        elif pid == 0x0B:
+            n, _ = rd_varint(body)
+            seen["batch_size"] = n
+            break
+        elif pid == 0x2C:
+            unpack_keepalive(client, body)
+            seen["ka"] += 1
+        # anything else (abilities, spawn position, ...) is ignored
+    assert seen["batch_start"], f"{label}: no Chunk Batch Start"
+    assert seen["chunks"] == 9, f"{label}: expected 9 chunks, saw {seen['chunks']}"
+    assert len(seen["chunk_coords"]) == 9 and (0, 0) in seen["chunk_coords"], \
+        f"{label}: chunk coords wrong: {seen['chunk_coords']}"
+    assert seen["batch_size"] == 9, f"{label}: batch size {seen['batch_size']}"
+    if want_ka:
+        # A keep-alive is due ~1.2s after join; wait for one and ack it.
+        for _ in range(60):
+            pid, body = client.read_pkt()
+            if pid == 0x2C:
+                unpack_keepalive(client, body)
+                seen["ka"] += 1
+                break
+            if pid == 0x0B or pid == 0x0C or pid == 0x2D:
+                raise AssertionError(f"{label}: unexpected late chunk packet")
+        assert seen["ka"] >= 1, f"{label}: no keep-alive observed"
+    return seen
+
+
 def decode_join_game(body: bytes):
     (entity_id,) = struct.unpack(">i", body[0:4])
     pos = 4
@@ -244,11 +301,15 @@ def main() -> None:
     if external:
         port = int(external)
     else:
+        env = dict(os.environ)
+        env["PLUSMC_KEEPALIVE_MS"] = "1200"
+        env["PLUSMC_KEEPALIVE_TIMEOUT_MS"] = "4000"
         proc = subprocess.Popen(
             [str(BIN), "--host", HOST, "--port", "0", "--motd", "join test",
              "--data", str(data_root)],
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
+            env=env,
         )
         port = wait_for_listen_line(proc, time.time() + 15)
     try:
@@ -277,6 +338,12 @@ def main() -> None:
         assert a_eid != b_eid, "entity ids must be unique"
         assert a_dims[:1] == ["minecraft:overworld"], a_dims
 
+        # Chunk batch + keep-alives: both players must receive the spawn batch
+        # and answer keep-alives (an unacked keep-alive would drop them in 4s).
+        a_seen = settle_play(a, "A", want_ka=True)
+        b_seen = settle_play(b, "B", want_ka=False)
+        assert a_seen["ka"] >= 1 and b_seen["ka"] >= 0
+
         # A sends a chat message; both A and B must receive it as system chat.
         msg = "hello " + PLAYER_B + "!"
         body = (varint(len(msg)) + msg.encode() + struct.pack(">q", int(time.time() * 1000)) +
@@ -284,7 +351,7 @@ def main() -> None:
         a.send_pkt(0x09, body)
 
         def expect_chat(client: Client, label: str):
-            for _ in range(6):
+            for _ in range(60):
                 pid, cbody = client.read_pkt()
                 if pid == 0x79:
                     ln, i = rd_varint(cbody)
@@ -292,6 +359,8 @@ def main() -> None:
                     if "<" + PLAYER_A + ">" in text and msg in text:
                         print(f"{label}: chat echo OK")
                         return
+                elif pid == 0x2C:
+                    unpack_keepalive(client, cbody)
             raise AssertionError(f"{label}: chat echo not received")
 
         expect_chat(a, "A")
@@ -307,6 +376,19 @@ def main() -> None:
         except socket.timeout:
             pass  # nothing sent back: fine
         a.sock.settimeout(10.0)
+
+        # Ping request (0x26) is echoed as Pong (0x3e) with the same int32.
+        a.send_pkt(0x26, struct.pack(">i", 0x11223344))
+        pong = None
+        for _ in range(10):
+            pid, pbody = a.read_pkt()
+            if pid == 0x3E:
+                pong = pbody
+                break
+            if pid == 0x2C:
+                unpack_keepalive(a, pbody)
+        assert pong == struct.pack(">i", 0x11223344), f"pong mismatch: {pong!r}"
+        print("ping/pong: OK")
 
         a.close()
         b.close()

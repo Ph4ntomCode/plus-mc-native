@@ -15,3 +15,6 @@ data/vanilla/
 
 # Misc
 .cache/
+/Testing/
+__pycache__/
+*.pyc
