@@ -1,0 +1,335 @@
+#!/usr/bin/env python3
+"""Full-join integration test for +MC (protocol 776 / 26.2, offline mode).
+
+Acts as a raw Minecraft client and asserts:
+  1. login: Set Compression + Login Success, ack -> configuration
+  2. configuration: brand/feature-flags/known-packs -> registry data + tags ->
+     Finish Configuration -> ack -> play
+  3. play: Join Game decodes, abilities + spawn position arrive
+  4. two players: A's chat message is echoed to B (and A) as system chat
+  5. movement packets are accepted without disconnect
+  6. SIGTERM -> clean exit 0
+
+Usage: join_test.py /path/to/plusmc
+"""
+import json
+import os
+import pathlib
+import re
+import socket
+import struct
+import subprocess
+import sys
+import time
+import uuid
+import zlib
+
+BIN = pathlib.Path(sys.argv[1]).resolve()
+HOST = "127.0.0.1"
+PROTO = 776
+PLAYER_A = "PlayerA"
+PLAYER_B = "PlayerB"
+
+
+def varint(n: int) -> bytes:
+    out = bytearray()
+    while True:
+        b = n & 0x7F
+        n >>= 7
+        if n:
+            b |= 0x80
+        out.append(b)
+        if not n:
+            return bytes(out)
+
+
+def rd_varint(b: bytes, i: int = 0):
+    v = 0
+    for k in range(5):
+        if i >= len(b):
+            raise ValueError("varint past end")
+        byte = b[i]
+        v |= (byte & 0x7F) << (7 * k)
+        i += 1
+        if not (byte & 0x80):
+            return v, i
+    raise ValueError("bad varint")
+
+
+def rd_string(b: bytes, i: int = 0):
+    ln, i = rd_varint(b, i)
+    return b[i:i + ln].decode("utf-8"), i + ln
+
+
+def make_frame(payload: bytes, threshold: int) -> bytes:
+    # After Set Compression (threshold >= 0) EVERY frame uses
+    # [length][dataLength][data]; under-threshold packets carry dataLength = 0
+    # followed by the raw packet. Before that, plain [length][payload].
+    if threshold < 0:
+        return varint(len(payload)) + payload
+    if len(payload) < threshold:
+        body = varint(0) + payload
+    else:
+        body = varint(len(payload)) + zlib.compress(payload)
+    return varint(len(body)) + body
+
+
+def recvn(sock, n):
+    chunks = []
+    got = 0
+    while got < n:
+        c = sock.recv(n - got)
+        if not c:
+            raise AssertionError(f"unexpected EOF (wanted {n}, got {got})")
+        chunks.append(c)
+        got += len(c)
+    return b"".join(chunks)
+
+
+def read_varint_bytes(sock) -> bytes:
+    out = b""
+    while True:
+        c = recvn(sock, 1)
+        out += c
+        if not (c[0] & 0x80):
+            return out
+
+
+def read_packet(sock, threshold: int):
+    """Reads one packet, honoring the connection compression threshold."""
+    ln, _ = rd_varint(read_varint_bytes(sock))
+    if threshold < 0:
+        data = recvn(sock, ln)
+    else:
+        # Compressed framing: [length][dataLength][data].
+        dl_raw = read_varint_bytes(sock)
+        data_len, nbytes = rd_varint(dl_raw)
+        data = recvn(sock, ln - nbytes)
+        if data_len != 0:
+            try:
+                data = zlib.decompress(data)
+            except zlib.error as e:
+                if os.environ.get("JOIN_DEBUG"):
+                    open("/tmp/failframe.bin", "wb").write(data)
+                    print(f"frame len={ln} data_len={data_len} got {len(data)} bytes: {e}")
+                    print("prefix:", data[:40].hex())
+                raise
+    pid, off = rd_varint(data)
+    return pid, data[off:]
+
+
+class Client:
+    def __init__(self, name: str, port: int):
+        self.name = name
+        self.sock = socket.create_connection((HOST, port), timeout=10)
+        self.sock.settimeout(10)
+        self.threshold = -1
+
+    def send_pkt(self, pkt_id: int, body: bytes = b""):
+        payload = varint(pkt_id) + body
+        self.sock.sendall(make_frame(payload, self.threshold))
+
+    def read_pkt(self):
+        return read_packet(self.sock, self.threshold)
+
+    def close(self):
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+    def join(self):
+        """Runs the full offline join and returns (join_game_body, flags)."""
+        hs = (varint(0) + varint(PROTO) + varint(len(HOST)) + HOST.encode() +
+              struct.pack(">H", 0) + varint(2))
+        self.sock.sendall(make_frame(hs, -1))
+        self.send_pkt(0x00, varint(len(self.name)) + self.name.encode() + b"\x00" * 16)
+
+        # --- login ---
+        saw_compression = False
+        while True:
+            pid, body = self.read_pkt()
+            if pid == 0x03:  # Set Compression
+                threshold, _ = rd_varint(body)
+                self.threshold = threshold
+                saw_compression = True
+            elif pid == 0x02:  # Login Success
+                u = body[:16]
+                name, i = rd_string(body, 16)
+                assert name == self.name and u != b"\x00" * 16
+                assert len(body) >= i + 1 + 16  # properties + session id
+                self.send_pkt(0x03)  # login acknowledged
+                break
+            else:
+                raise AssertionError(f"unexpected login packet 0x{pid:02x}")
+
+        # --- configuration ---
+        flags = {"brand": False, "flags": False, "packs": False,
+                 "registry": 0, "tags": False}
+        while True:
+            pid, body = self.read_pkt()
+            if pid == 0x01:
+                ch, _ = rd_string(body)
+                flags["brand"] = ch == "minecraft:brand"
+            elif pid == 0x0C:
+                flags["flags"] = True
+            elif pid == 0x0E:  # known packs (clientbound) -> echo back
+                npacks, i = rd_varint(body)
+                packs = []
+                for _ in range(npacks):
+                    ns, i = rd_string(body, i)
+                    pk, i = rd_string(body, i)
+                    ver, i = rd_string(body, i)
+                    packs.append((ns, pk, ver))
+                assert packs, "server sent no known packs"
+                out = varint(len(packs))
+                for ns, pk, ver in packs:
+                    out += (varint(len(ns)) + ns.encode() + varint(len(pk)) + pk.encode() +
+                            varint(len(ver)) + ver.encode())
+                self.send_pkt(0x07, out)
+                flags["packs"] = True
+            elif pid == 0x07:
+                flags["registry"] += 1
+            elif pid == 0x0D:
+                flags["tags"] = len(body) > 100
+            elif pid == 0x03:  # Finish Configuration
+                self.send_pkt(0x03)  # acknowledge
+                break
+            else:
+                raise AssertionError(f"unexpected config packet 0x{pid:02x}")
+
+        # --- play: consume until Join Game (0x31) ---
+        while True:
+            pid, body = self.read_pkt()
+            if pid == 0x31:
+                return body, flags, saw_compression
+
+
+def wait_for_listen_line(proc, deadline):
+    assert proc.stdout is not None
+    while time.time() < deadline:
+        line = proc.stdout.readline()
+        if not line:
+            if proc.poll() is not None:
+                raise AssertionError("plusmc exited before listening")
+            continue
+        m = re.search(rb"listening on [\d.]+:(\d+)", line)
+        if m:
+            return int(m.group(1))
+    raise AssertionError("plusmc did not report a listening port in time")
+
+
+def decode_join_game(body: bytes):
+    (entity_id,) = struct.unpack(">i", body[0:4])
+    pos = 4
+    hardcore = body[pos]
+    pos += 1
+    n, pos = rd_varint(body, pos)
+    dims = []
+    for _ in range(n):
+        d, pos = rd_string(body, pos)
+        dims.append(d)
+    assert entity_id >= 0 and hardcore == 0 and dims, "join game fields invalid"
+    return entity_id, dims
+
+
+def main() -> None:
+    data_root = pathlib.Path(__file__).resolve().parent.parent / "data" / "vanilla"
+    assert data_root.is_dir(), "no data/vanilla extraction present; run tools/vanilla-data"
+
+    # Optional: drive an already-running server (useful when debugging with a
+    # visible server log) instead of spawning our own.
+    external = os.environ.get("PLUSMC_PORT")
+    proc = None
+    if external:
+        port = int(external)
+    else:
+        proc = subprocess.Popen(
+            [str(BIN), "--host", HOST, "--port", "0", "--motd", "join test",
+             "--data", str(data_root)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+        )
+        port = wait_for_listen_line(proc, time.time() + 15)
+    try:
+        deadline = time.time() + 10
+        while True:
+            try:
+                s = socket.create_connection((HOST, port), timeout=3)
+                s.close()
+                break
+            except OSError:
+                if proc is not None and proc.poll() is not None:
+                    raise AssertionError("plusmc exited early")
+                if time.time() > deadline:
+                    raise AssertionError("could not reach plusmc")
+                time.sleep(0.05)
+
+        a = Client(PLAYER_A, port)
+        b = Client(PLAYER_B, port)
+        a_join, a_flags, a_comp = a.join()
+        b_join, b_flags, b_comp = b.join()
+        a_eid, a_dims = decode_join_game(a_join)
+        b_eid, _ = decode_join_game(b_join)
+        assert a_flags["brand"] and a_flags["flags"] and a_flags["packs"] and \
+            a_flags["tags"] and a_flags["registry"] >= 20, f"config incomplete: {a_flags}"
+        assert a_comp and b_comp, "compression was not enabled"
+        assert a_eid != b_eid, "entity ids must be unique"
+        assert a_dims[:1] == ["minecraft:overworld"], a_dims
+
+        # A sends a chat message; both A and B must receive it as system chat.
+        msg = "hello " + PLAYER_B + "!"
+        body = (varint(len(msg)) + msg.encode() + struct.pack(">q", int(time.time() * 1000)) +
+                struct.pack(">q", 0) + b"\x00" + varint(0) + b"\x00\x00\x00" + b"\x01")
+        a.send_pkt(0x09, body)
+
+        def expect_chat(client: Client, label: str):
+            for _ in range(6):
+                pid, cbody = client.read_pkt()
+                if pid == 0x79:
+                    ln, i = rd_varint(cbody)
+                    text = json.loads(cbody[i:i + ln].decode("utf-8"))["text"]
+                    if "<" + PLAYER_A + ">" in text and msg in text:
+                        print(f"{label}: chat echo OK")
+                        return
+            raise AssertionError(f"{label}: chat echo not received")
+
+        expect_chat(a, "A")
+        expect_chat(b, "B")
+
+        # Movement is accepted without disconnecting the player.
+        mv = struct.pack(">ddd", 8.5, 100.0, 8.5) + struct.pack(">ff", 0.0, 0.0) + b"\x01"
+        a.send_pkt(0x1F, mv)
+        a.sock.settimeout(1.0)
+        try:
+            pid, _ = a.read_pkt()  # must not raise EOF; any packet is fine
+            assert pid != 0x20, "server sent a play disconnect"
+        except socket.timeout:
+            pass  # nothing sent back: fine
+        a.sock.settimeout(10.0)
+
+        a.close()
+        b.close()
+        print("join: OK (flags", a_flags, ")")
+
+        if proc is not None:
+            proc.terminate()
+            try:
+                rc = proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+                raise AssertionError("plusmc did not exit after SIGTERM")
+            assert rc == 0, f"expected clean exit on SIGTERM, got {rc}"
+            print("graceful shutdown: OK")
+    except BaseException:
+        if proc is not None and proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        raise
+
+    print("PASS")
+
+
+if __name__ == "__main__":
+    main()

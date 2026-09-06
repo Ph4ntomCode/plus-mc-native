@@ -1,0 +1,295 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// +MC server entry point. Phase 1 slice: server list ping (status) on the
+// canonical version. The advertised version/protocol come from the vanilla
+// data extracted by tools/vanilla-data (data-driven, docs/PLAN.md §7) with a
+// CLI override for environments without extracted data.
+#include <cerrno>
+#include <chrono>
+#include <csignal>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <optional>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "core/log.h"
+#include "net/tcp_server.h"
+#include "server/client_config.h"
+#include "server/session.h"
+
+namespace fs = std::filesystem;
+
+namespace log = mc::log; // logging lives in mc::log; alias it in the global namespace
+
+namespace {
+
+struct Config {
+  std::string host = "0.0.0.0";
+  uint16_t port = 25565;
+  std::string motd = "A +MC server";
+  int max_players = 20;
+  // Version advertisement; resolved from vanilla data unless overridden.
+  std::string version_name;
+  int protocol = -1;
+  fs::path data_root = "data/vanilla";
+  // Join/game tuning (defaults match vanilla-ish settings).
+  int compression_threshold = 256;
+  int view_distance = 8;
+  int simulation_distance = 8;
+  int gamemode = 0;
+};
+
+void print_usage() {
+  std::printf("+MC server (Phase 1: status/ping slice)\n"
+              "\n"
+              "Usage: plusmc [options]\n"
+              "  --host <ip>          Bind address, dotted IPv4 (default 0.0.0.0)\n"
+              "  --port <n>           TCP port; 0 picks a free port (default 25565)\n"
+              "  --motd <text>        Status description (default \"A +MC server\")\n"
+              "  --max-players <n>    Advertised player cap (default 20)\n"
+              "  --data <dir>         Root holding data/vanilla/<version>/ extracts from\n"
+              "                       tools/vanilla-data; newest version.json wins\n"
+              "                       (default data/vanilla)\n"
+              "  --protocol <n>       Override advertised protocol version\n"
+              "  --version-name <s>   Override advertised version name\n"
+              "  --debug             Verbose protocol logging\n"
+              "  -h, --help           Show this help\n");
+}
+
+// --- Minimal JSON field extraction (dev-time convenience). --------------
+// Full JSON parsing arrives with the registry loader (Phase 2); this only
+// needs to read two int fields and one string out of Mojang's version.json.
+std::optional<int64_t> json_int_field(const std::string& json, const std::string& key) {
+  std::string needle = "\"" + key + "\"";
+  size_t p = json.find(needle);
+  if (p == std::string::npos)
+    return std::nullopt;
+  p = json.find(':', p + needle.size());
+  if (p == std::string::npos)
+    return std::nullopt;
+  ++p;
+  while (p < json.size() &&
+         (json[p] == ' ' || json[p] == '\t' || json[p] == '\n' || json[p] == '\r'))
+    ++p;
+  bool neg = false;
+  if (p < json.size() && json[p] == '-') {
+    neg = true;
+    ++p;
+  }
+  int64_t value = 0;
+  bool any = false;
+  while (p < json.size() && json[p] >= '0' && json[p] <= '9') {
+    value = value * 10 + (json[p] - '0');
+    any = true;
+    ++p;
+  }
+  if (!any)
+    return std::nullopt;
+  return neg ? -value : value;
+}
+
+std::optional<std::string> json_string_field(const std::string& json, const std::string& key) {
+  std::string needle = "\"" + key + "\"";
+  size_t p = json.find(needle);
+  if (p == std::string::npos)
+    return std::nullopt;
+  p = json.find(':', p + needle.size());
+  if (p == std::string::npos)
+    return std::nullopt;
+  p = json.find('"', p + 1);
+  if (p == std::string::npos)
+    return std::nullopt;
+  size_t end = json.find('"', p + 1);
+  if (end == std::string::npos)
+    return std::nullopt;
+  return json.substr(p + 1, end - p - 1);
+}
+
+// Picks the extract with the highest data version under data_root and fills
+// in version_name/protocol. Returns true when vanilla data was found.
+bool resolve_version_from_data(const fs::path& root, Config* cfg) {
+  std::error_code ec;
+  int64_t best_dv = -1;
+  for (const auto& entry : fs::directory_iterator(root, ec)) {
+    if (ec || !entry.is_directory()) {
+      ec.clear();
+      continue;
+    }
+    fs::path vj = entry.path() / "version.json";
+    if (!fs::exists(vj))
+      continue;
+    std::ifstream in(vj);
+    if (!in)
+      continue;
+    std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    auto dv = json_int_field(text, "world_version");
+    auto proto = json_int_field(text, "protocol_version");
+    auto name = json_string_field(text, "id");
+    if (!dv || !proto || !name)
+      continue;
+    if (*dv > best_dv) {
+      best_dv = *dv;
+      cfg->version_name = *name;
+      cfg->protocol = static_cast<int>(*proto);
+    }
+  }
+  if (best_dv < 0)
+    return false;
+  log::info("advertising ", cfg->version_name, " (protocol ", cfg->protocol, ", data version ",
+            best_dv, ") from ", (root / cfg->version_name).string());
+  return true;
+}
+
+// Strict integer parsing: the whole string must be a valid decimal number in
+// [lo, hi]. (strtol's end pointer is never nullptr on input, so checking it
+// alone silently accepts garbage like "abc" as 0 — this helper closes that.)
+std::optional<long> parse_clamped_int(const std::string& s, long lo, long hi) {
+  char* end = nullptr;
+  errno = 0;
+  long v = std::strtol(s.c_str(), &end, 10);
+  if (errno == ERANGE || end == s.c_str() || *end != '\0' || v < lo || v > hi)
+    return std::nullopt;
+  return v;
+}
+
+std::optional<uint16_t> parse_port(const std::string& s) {
+  auto v = parse_clamped_int(s, 0, 65535);
+  if (!v)
+    return std::nullopt;
+  return static_cast<uint16_t>(*v);
+}
+
+Config parse_args(int argc, char** argv) {
+  Config cfg;
+  std::vector<std::string> args(argv + 1, argv + argc);
+  for (size_t i = 0; i < args.size(); ++i) {
+    const std::string& a = args[i];
+    auto next = [&](const char* what) -> std::string {
+      if (i + 1 >= args.size()) {
+        log::error(what, " requires a value");
+        std::exit(2);
+      }
+      return args[++i];
+    };
+    if (a == "--host") {
+      cfg.host = next("--host");
+    } else if (a == "--port") {
+      auto p = parse_port(next("--port"));
+      if (!p) {
+        log::error("invalid --port");
+        std::exit(2);
+      }
+      cfg.port = *p;
+    } else if (a == "--motd") {
+      cfg.motd = next("--motd");
+    } else if (a == "--max-players") {
+      auto v = parse_clamped_int(next("--max-players"), 0, 1000000);
+      if (!v) {
+        log::error("invalid --max-players (expected 0..1000000)");
+        std::exit(2);
+      }
+      cfg.max_players = static_cast<int>(*v);
+    } else if (a == "--data") {
+      cfg.data_root = next("--data");
+    } else if (a == "--protocol") {
+      auto v = parse_clamped_int(next("--protocol"), 0, 2147483647);
+      if (!v) {
+        log::error("invalid --protocol (expected 0..2147483647)");
+        std::exit(2);
+      }
+      cfg.protocol = static_cast<int>(*v);
+    } else if (a == "--version-name") {
+      cfg.version_name = next("--version-name");
+    } else if (a == "--debug") {
+      mc::log::set_level(mc::log::Level::Debug);
+    } else if (a == "-h" || a == "--help") {
+      print_usage();
+      std::exit(0);
+    } else {
+      log::error("unknown argument '", a, "' (see --help)");
+      std::exit(2);
+    }
+  }
+  return cfg;
+}
+
+} // namespace
+
+// Ctrl-C / SIGTERM request a clean stop; the main loop watches this flag.
+volatile std::sig_atomic_t g_stop_requested = 0;
+
+void handle_signal(int) {
+  g_stop_requested = 1;
+}
+
+void install_signal_handlers() {
+  struct sigaction sa{};
+  sa.sa_handler = &handle_signal;
+  sigemptyset(&sa.sa_mask);
+  sigaction(SIGINT, &sa, nullptr);
+  sigaction(SIGTERM, &sa, nullptr);
+}
+
+int main(int argc, char** argv) {
+  Config cfg = parse_args(argc, argv);
+  install_signal_handlers();
+
+  // Resolve version advertisement: explicit flags win, else vanilla data.
+  if (cfg.protocol < 0 || cfg.version_name.empty()) {
+    Config discovered = cfg;
+    if (resolve_version_from_data(cfg.data_root, &discovered)) {
+      if (cfg.protocol < 0)
+        cfg.protocol = discovered.protocol;
+      if (cfg.version_name.empty())
+        cfg.version_name = discovered.version_name;
+    }
+  }
+  if (cfg.protocol < 0) {
+    cfg.protocol = 776; // 26.2; placeholder until data is bundled (docs/PLAN.md §14.3)
+    log::warn("no vanilla data under ", cfg.data_root.string(),
+              " and no --protocol given — advertising fallback protocol ", cfg.protocol,
+              " (run tools/vanilla-data first)");
+  }
+  if (cfg.version_name.empty())
+    cfg.version_name = "unknown";
+
+  mc::server::SessionSettings settings;
+  settings.version_name = cfg.version_name;
+  settings.protocol = cfg.protocol;
+  settings.motd = cfg.motd;
+  settings.max_players = cfg.max_players;
+  settings.compression_threshold = cfg.compression_threshold;
+  settings.view_distance = cfg.view_distance;
+  settings.simulation_distance = cfg.simulation_distance;
+  settings.gamemode = cfg.gamemode;
+  settings.client_config = mc::server::load_client_config(cfg.data_root.string());
+  if (!settings.client_config.ok())
+    log::warn("no client config assets found under ", cfg.data_root.string(),
+              "/clientconfig — clients will not be able to join (see docs/PHASE1.md)");
+
+  mc::net::TcpServer server;
+  mc::net::TcpServer::Options opts;
+  opts.host = cfg.host;
+  opts.port = cfg.port;
+  opts.handler = [settings](mc::net::Connection& conn) {
+    mc::server::serve_connection(conn, settings);
+  };
+
+  if (!server.start(std::move(opts)))
+    return 1;
+
+  log::info("listening on ", cfg.host, ":", server.port());
+  while (!g_stop_requested)
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+
+  log::info("shutting down");
+  server.shutdown();
+  log::info("bye");
+  return 0;
+}

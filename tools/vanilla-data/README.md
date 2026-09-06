@@ -39,6 +39,10 @@ time, otherwise the `curl` CLI. The JSON parser and zip reader are self-containe
 
 # Keep the downloaded jar for offline re-runs
 ./build/plusmc-vanilla-data --version latest --out data/vanilla --keep-jar
+
+# Re-check Mojang for new releases (manifest/metadata are cached under data/vanilla/_cache;
+# without --refresh a cached manifest silently decides what "latest" means)
+./build/plusmc-vanilla-data --version latest --out data/vanilla --refresh
 ```
 
 ## Output layout

@@ -12,28 +12,44 @@ scale, vanilla fidelity, and plugin compatibility, the way PumpkinMC is in Rust 
   score / port Paper-Bukkit plugins) → **embedded-JVM bridge** to run unmodified Paper/Spigot/
   Bukkit `.jar` plugins (PatchBukkit-style) → **Pumpkin WASM plugin** compatibility.
 
-> ⚠️ **Status: planning + Phase 0.** This repo currently contains the master plan
-> (`docs/PLAN.md`), the version matrix (`docs/VERSION-MATRIX.md`), and the first real tool:
-> `tools/vanilla-data`, which downloads a Minecraft version and extracts its vanilla data.
-> The engine itself is not written yet — see the roadmap in `docs/PLAN.md`.
+> **Status:** Phase 0 ✅ (data tool + CI) · **Phase 1 in progress** — `plusmc` builds and
+> serves **server list ping** and an **offline join → play** flow for the current version
+> (26.2 / protocol 776): login, known-packs negotiation, registry data, and a two-player
+> void-world session with chat relay — all byte-validated against a live vanilla 26.2
+> capture. Progress tracker: `docs/PHASE1.md`. Roadmap: `docs/PLAN.md`.
 
 ## Layout
 
 ```
 docs/PLAN.md              # the master plan (read this first)
-docs/VERSION-MATRIX.md    # version / protocol / data tables
+docs/PHASE1.md            # Phase-1 task list / progress
+src/                      # the engine (Phase 1: net/ protocol/ server/)
 tools/vanilla-data/       # Phase 0 data tool (C++)
+tests/                    # ctest integration tests
 ```
 
-## Build & test (currently: the data tool)
+## Build & test
 
 Requires CMake ≥ 3.24, a C++20 compiler, zlib, and libcurl or the `curl` CLI (for downloads).
 
 ```bash
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build
-ctest --test-dir build --output-on-failure   # vanilla-data smoke test
+cmake --build build       # builds plusmc-vanilla-data and plusmc
+ctest --test-dir build --output-on-failure   # vanilla-data smoke + status/ping + join
 ```
+
+## Run the Phase-1 server
+
+```bash
+./build/src/plusmc --host 0.0.0.0 --port 25565 --motd "A +MC server"
+```
+
+The advertised version comes from the newest extract under `data/vanilla/` (run the
+vanilla-data tool first) or `--protocol`/`--version-name` overrides. Point any Minecraft
+client's server list at it, or drive a full offline join with `tests/join_test.py` (it
+implements a raw-socket 26.2 client: login → configuration → play, two players, chat
+relay, movement, graceful shutdown).
+
 
 ## Usage: vanilla-data
 
@@ -49,7 +65,9 @@ ctest --test-dir build --output-on-failure   # vanilla-data smoke test
 ```
 
 Extracts `version.json` and the full `data/minecraft/**` datapack tree into
-`data/vanilla/<version>/`, plus an `index.json` summary.
+`data/vanilla/<version>/`, plus an `index.json` summary. The Phase-1 server reads
+`version.json` from the newest extract to advertise its version/protocol.
+
 
 ## License
 

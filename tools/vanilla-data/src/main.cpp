@@ -62,6 +62,8 @@ void print_usage() {
             << "                     written to <dir>/<version-id>/\n"
             << "  --jar <path>       Use a local server jar instead of downloading\n"
             << "  --keep-jar         Keep the downloaded jar (default: delete after extract)\n"
+            << "  --refresh          Re-fetch the version manifest and per-version metadata\n"
+            << "                     (cached under <out>/_cache); the jar cache is kept\n"
             << "  --list-versions    Print the latest releases known to Mojang and exit\n"
             << "  -h, --help         Show this help\n";
 }
@@ -151,11 +153,15 @@ bool http_download(const std::string& url, const fs::path& dest) {
 // ---------------------------------------------------------------------------
 
 uint16_t rd16(const std::vector<uint8_t>& b, size_t off) {
-  return static_cast<uint16_t>(b[off]) | (static_cast<uint16_t>(b[off + 1]) << 8);
+  // The | operands promote to int; cast the result back explicitly so no
+  // -Wconversion warning (implicit int -> uint16_t narrowing) is emitted.
+  return static_cast<uint16_t>(static_cast<uint16_t>(b[off]) |
+                               (static_cast<uint16_t>(b[off + 1]) << 8));
 }
 uint32_t rd32(const std::vector<uint8_t>& b, size_t off) {
-  return static_cast<uint32_t>(b[off]) | (static_cast<uint32_t>(b[off + 1]) << 8) |
-         (static_cast<uint32_t>(b[off + 2]) << 16) | (static_cast<uint32_t>(b[off + 3]) << 24);
+  return static_cast<uint32_t>(
+      static_cast<uint32_t>(b[off]) | (static_cast<uint32_t>(b[off + 1]) << 8) |
+      (static_cast<uint32_t>(b[off + 2]) << 16) | (static_cast<uint32_t>(b[off + 3]) << 24));
 }
 
 class ZipReader {
@@ -406,6 +412,7 @@ int main(int argc, char** argv) {
   std::optional<fs::path> jar;
   bool list_versions = false;
   bool keep_jar = false;
+  bool refresh = false;
 
   std::vector<std::string> args(argv + 1, argv + argc);
   for (size_t i = 0; i < args.size(); ++i) {
@@ -423,6 +430,8 @@ int main(int argc, char** argv) {
       jar = fs::path(next("--jar"));
     } else if (a == "--keep-jar") {
       keep_jar = true;
+    } else if (a == "--refresh") {
+      refresh = true;
     } else if (a == "--list-versions") {
       list_versions = true;
     } else if (a == "-h" || a == "--help") {
@@ -449,6 +458,10 @@ int main(int argc, char** argv) {
   fs::path cache_dir = out_root / "_cache";
   fs::create_directories(cache_dir);
   fs::path manifest_path = cache_dir / "version_manifest_v2.json";
+  if (refresh) {
+    std::error_code ec;
+    fs::remove(manifest_path, ec); // manifest drives what "latest" means
+  }
   if (!fs::exists(manifest_path)) {
     std::cout << "Fetching Mojang version manifest...\n";
     if (!http_download(kManifestUrl, manifest_path))
@@ -506,6 +519,10 @@ int main(int argc, char** argv) {
   // metadata JSON (piston-meta) that holds the download URLs and checksums.
   std::string meta_url = chosen->at("url").as_string();
   fs::path meta_path = cache_dir / (dir_id + ".meta.json");
+  if (refresh) {
+    std::error_code ec;
+    fs::remove(meta_path, ec); // metadata may drift (new build of same id)
+  }
   if (!fs::exists(meta_path)) {
     std::cout << "Fetching version metadata for " << id << "...\n";
     if (!http_download(meta_url, meta_path))

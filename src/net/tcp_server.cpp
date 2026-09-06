@@ -1,0 +1,239 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "net/tcp_server.h"
+
+#include <arpa/inet.h>
+#include <cerrno>
+#include <chrono>
+#include <cstring>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <sys/select.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <system_error>
+#include <thread>
+#include <utility>
+
+#include "core/log.h"
+
+namespace mc::net {
+
+namespace {
+
+constexpr int kReceiveTimeoutSeconds = 15;
+constexpr int kListenBacklog = 128;
+
+} // namespace
+
+Connection::Connection(int fd) : fd_(fd) {
+  timeval timeout{};
+  timeout.tv_sec = kReceiveTimeoutSeconds;
+  setsockopt(fd_, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+}
+
+Connection::~Connection() {
+  close();
+}
+
+bool Connection::read_exact(uint8_t* out, size_t n) {
+  size_t got = 0;
+  while (got < n) {
+    ssize_t r = recv(fd_, out + got, n - got, 0);
+    if (r > 0) {
+      got += static_cast<size_t>(r);
+      continue;
+    }
+    if (r == 0)
+      return false; // clean EOF
+    if (errno == EINTR)
+      continue;
+    // EAGAIN/EWOULDBLOCK (timeout) and other errors all end the session.
+    return false;
+  }
+  return true;
+}
+
+bool Connection::write_all(const uint8_t* data, size_t n) {
+  size_t sent = 0;
+  while (sent < n) {
+    ssize_t r = send(fd_, data + sent, n - sent, MSG_NOSIGNAL);
+    if (r > 0) {
+      sent += static_cast<size_t>(r);
+      continue;
+    }
+    if (r < 0 && errno == EINTR)
+      continue;
+    return false;
+  }
+  return true;
+}
+
+void Connection::close() {
+  if (fd_ >= 0) {
+    ::close(fd_);
+    fd_ = -1;
+  }
+}
+
+TcpServer::~TcpServer() {
+  shutdown();
+}
+
+bool TcpServer::start(Options options) {
+  options_ = std::move(options);
+
+  int fd = socket(AF_INET, SOCK_STREAM, 0);
+  if (fd < 0) {
+    log::error("socket(): ", std::strerror(errno));
+    return false;
+  }
+  int reuse = 1;
+  setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+
+  sockaddr_in addr{};
+  addr.sin_family = AF_INET;
+  addr.sin_port = htons(options_.port);
+  if (inet_pton(AF_INET, options_.host.c_str(), &addr.sin_addr) != 1) {
+    if (options_.host == "localhost") {
+      inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
+    } else {
+      log::error("cannot parse host '", options_.host, "' (dotted IPv4 only for now)");
+      ::close(fd);
+      return false;
+    }
+  }
+
+  if (bind(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
+    log::error("bind(", options_.host, ":", options_.port, "): ", std::strerror(errno));
+    ::close(fd);
+    return false;
+  }
+  if (listen(fd, kListenBacklog) != 0) {
+    log::error("listen(): ", std::strerror(errno));
+    ::close(fd);
+    return false;
+  }
+  // Non-blocking so the accept thread can drain the queue and re-select; it
+  // never blocks indefinitely inside accept().
+  int flags = fcntl(fd, F_GETFL, 0);
+  fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+
+  socklen_t len = sizeof(addr);
+  getsockname(fd, reinterpret_cast<sockaddr*>(&addr), &len);
+  port_ = ntohs(addr.sin_port);
+
+  int wake[2];
+  if (pipe(wake) != 0) {
+    log::error("pipe(): ", std::strerror(errno));
+    ::close(fd);
+    return false;
+  }
+  wake_read_ = wake[0];
+  wake_write_ = wake[1];
+
+  running_ = true;
+  listen_fd_.store(fd);
+  try {
+    accept_thread_ = std::thread([this] { accept_loop(); });
+  } catch (const std::system_error& e) {
+    log::error("cannot start accept thread: ", e.what());
+    running_ = false;
+    listen_fd_.store(-1);
+    ::close(fd);
+    ::close(wake[0]);
+    ::close(wake[1]);
+    wake_read_ = -1;
+    wake_write_ = -1;
+    return false;
+  }
+  return true;
+}
+
+void TcpServer::accept_loop() {
+  auto handler = options_.handler;
+  int listen_fd = listen_fd_.load();
+
+  while (running_) {
+    fd_set rfds;
+    FD_ZERO(&rfds);
+    FD_SET(listen_fd, &rfds);
+    FD_SET(wake_read_, &rfds);
+    int max_fd = std::max(listen_fd, wake_read_) + 1;
+
+    int r = select(max_fd, &rfds, nullptr, nullptr, nullptr);
+    if (r < 0) {
+      if (errno == EINTR)
+        continue;
+      log::error("select(): ", std::strerror(errno), " — stopping accept loop");
+      break;
+    }
+    if (FD_ISSET(wake_read_, &rfds))
+      break; // shutdown() asked us to stop
+
+    if (FD_ISSET(listen_fd, &rfds)) {
+      // Drain the ready queue; accept() is non-blocking so it returns EAGAIN
+      // when drained and we loop back to select().
+      for (;;) {
+        sockaddr_in peer{};
+        socklen_t peer_len = sizeof(peer);
+        int client = accept(listen_fd, reinterpret_cast<sockaddr*>(&peer), &peer_len);
+        if (client < 0) {
+          if (errno == EAGAIN || errno == EWOULDBLOCK)
+            break;
+          if (errno == EINTR || errno == ECONNABORTED)
+            continue;
+          // Persistent failures (e.g. EMFILE under fd exhaustion) must not
+          // turn into a hot spin.
+          log::error("accept(): ", std::strerror(errno), " — backing off");
+          std::this_thread::sleep_for(std::chrono::milliseconds(25));
+          break;
+        }
+        // BSD/macOS accept() inherits O_NONBLOCK from the listening socket
+        // (Linux does not); Connection is a blocking API, so clear it or an
+        // idle recv() returns EAGAIN instantly and drops the session.
+        int cflags = fcntl(client, F_GETFL, 0);
+        if (cflags >= 0)
+          fcntl(client, F_SETFL, cflags & ~O_NONBLOCK);
+        std::thread([client, handler] {
+          Connection conn(client);
+          handler(conn);
+          conn.close();
+        }).detach();
+      }
+    }
+  }
+
+  // Ownership split (avoids a data race on the wake fds): the accept thread
+  // closes only wake_read_ (its own select fd). shutdown() writes to and then
+  // closes wake_write_ after joining, so no two threads ever touch the same
+  // fd or the same plain-int member concurrently.
+  ::close(listen_fd);
+  listen_fd_.store(-1);
+  if (wake_read_ >= 0) {
+    ::close(wake_read_);
+    wake_read_ = -1;
+  }
+}
+
+void TcpServer::shutdown() {
+  if (!running_.exchange(false))
+    return;
+  // Wake the accept thread out of select(). If it already exited (e.g. on a
+  // select() error) the write lands harmlessly in the pipe and join() returns
+  // immediately; wake_write_ is closed only here, after the thread is done.
+  if (wake_write_ >= 0) {
+    const uint8_t byte = 1;
+    ssize_t rc = ::write(wake_write_, &byte, 1);
+    (void)rc;
+  }
+  if (accept_thread_.joinable())
+    accept_thread_.join();
+  if (wake_write_ >= 0) {
+    ::close(wake_write_);
+    wake_write_ = -1;
+  }
+}
+
+} // namespace mc::net

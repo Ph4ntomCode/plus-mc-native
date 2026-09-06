@@ -174,6 +174,20 @@ second server's worth of work per era and no one has ever done it.
   that C++ native performance/scale plus a genuinely nice native plugin API creates something
   those can't.** Everything in this plan optimizes for that bet, not for "least work."
 
+### 3.5 Platform support order (decided)
+
+- **macOS — first-class, primary.** The owner's daily platform; every PR must build and pass
+  here and in CI (macos-clang). It is the reference platform for correctness.
+- **Linux — first-class, secondary.** CI runs gcc + clang on ubuntu; because most production
+  Minecraft hosts are Linux, scale/ops validation (Phase 5) happens on Linux first.
+- **Windows — supported, third priority.** The goal is a genuinely working server on Windows,
+  not a separate product. Engine code (codec, framing, status, future sim) is written
+  portable from day one; the OS-touching surface stays tiny and isolated so Windows is a
+  backend swap, not a rewrite: `net/` (Phase 1 is deliberately POSIX-only — see the `#error`
+  guard in `src/net/tcp_server.h`), signal handling in `src/main.cpp`, and the async I/O
+  reactor (`io_uring` on Linux, `kqueue` on macOS, IOCP on Windows via the small abstraction
+  in §6.2). Windows builds are added incrementally once macOS/Linux milestones are met.
+
 ---
 
 ## 4. How PaperMC actually handles versions
@@ -351,8 +365,8 @@ tests/  bench/  data/vanilla/<version>/   (extracted data, gitignored)
 Multi-year C++ projects live or die by conventions, so fix these in Phase 0:
 
 - **Toolchain:** C++20 now (verified builds with AppleClang 13, GCC, Clang); move to C++23/26
-  when all CI toolchains support it. CMake ≥ 3.24 + Ninja. CI matrix: Linux (primary),
-  macOS, Windows later.
+  when all CI toolchains support it. CMake ≥ 3.24 + Ninja. CI matrix: macOS + Linux both
+  first-class (macOS primary per §3.5), Windows added behind the platform abstraction.
 - **Quality gates:** `clang-format` + `clang-tidy` on every PR; ASan/UBSan in CI, TSan for
   the sim tests, libFuzzer for packet parsers. No warnings allowed on the main toolchains.
 - **Dependency policy:** prefer small, battle-tested C libs over frameworks; each dependency
@@ -597,6 +611,12 @@ then plugin products (native → converter → bridge), then legacy clients, the
 | 10 | **JVM bridge (Paper .jar plugins)** | PatchBukkit-style bridge + anchor-plugin catalog green (see §9.4). Converter v2 targets the bridge. | XXL |
 | 11 | **Hardening → 1.0** | Full fuzz/security pass, crash/leak soak, docs, packaging, upgrade story across data refreshes; 1.0 = §3.1 criteria. | L |
 
+Status: **Phase 0 ✅ complete.** **Phase 1 in progress** — status/ping and the offline
+join → configuration → minimal play flow (26.2 / protocol 776) are done and
+byte-validated against a live vanilla 26.2 capture; remaining: keep-alives, chunk-batch
+markers/spawn chunks, online-mode auth, T0 packet-table refactor, fuzz target (tracker in
+`docs/PHASE1.md`).
+
 **Sequencing guardrails:**
 
 - Phase 4 (mechanics) is the long pole for every use-case; do not start plugin products in a
@@ -627,8 +647,11 @@ plusmc/
 └─ .gitignore
 ```
 
-Current state (September 2026): Phase 0 has started — `tools/vanilla-data` exists and is
-buildable. Everything else in `src/` is planned, not yet written.
+Current state (September 2026): Phase 0 is complete (`tools/vanilla-data` + CI + licensing
+committed). Phase 1 is in progress: `src/` now builds `plusmc` and the first vertical
+slice — **server list ping** on the canonical version, advertised data-driven from the
+vanilla extracts — is implemented and covered by a ctest integration test. The live login →
+configuration → play slices are tracked task-by-task in `docs/PHASE1.md`.
 
 ---
 
