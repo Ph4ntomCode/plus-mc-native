@@ -1,0 +1,699 @@
+# +MC (PlusMC) — Master Plan
+
+A Minecraft **Java Edition** server written from scratch in C++, designed for speed, scale,
+vanilla fidelity, and plugin compatibility.
+
+> **Codename:** PlusMC · **Core engine:** C++20/23 · **Primary target:** latest Minecraft release (26.x line)
+> **Companion docs:** [`VERSION-MATRIX.md`](VERSION-MATRIX.md) (version/protocol/data tables)
+>
+> **Status:** Planning (this is the founding document). Current date: September 2026.
+> Latest stable release at time of writing: **26.2 (protocol 776)**; 26.3 in pre-release.
+
+---
+
+## Table of contents
+
+1. [The ask, restated](#1-the-ask-restated)
+2. [Double-checked facts & sources](#2-double-checked-facts--sources)
+3. [Reality check: what "100% vanilla" and "1.8 → latest" really mean](#3-reality-check)
+4. [How PaperMC actually handles versions (and why we can't copy that)](#4-how-papermc-actually-handles-versions)
+5. [Version support architecture](#5-version-support-architecture)
+6. [Engine architecture](#6-engine-architecture)
+7. [Data pipeline: vanilla parity by construction](#7-data-pipeline)
+8. [Performance engineering](#8-performance-engineering)
+9. [Plugin strategy](#9-plugin-strategy)
+10. [Testing & the parity suite](#10-testing--the-parity-suite)
+11. [Roadmap & phases](#11-roadmap--phases)
+12. [Repository layout](#12-repository-layout)
+13. [Risks, mitigations & self-critique](#13-risks-mitigations--self-critique)
+14. [Open decisions](#14-open-decisions)
+
+---
+
+## 1. The ask, restated
+
+Build, from zero, in C++:
+
+1. **A Minecraft server** ("+MC") that is *insanely fast / super optimized*, like PumpkinMC (Rust) but in C++.
+2. **Nearly 100% vanilla features** — measured, not vibes.
+3. **Supports clients from 1.8 up to the latest version** (26.x as of 2026).
+4. **Plugin ecosystems**, in priority order (decided with the owner):
+   - **Own native C++ plugin API** (first),
+   - A **converter/analyzer** ("+MC Converter") that helps Paper/Bukkit plugins work on +MC,
+   - Support for **unmodified Paper/Bukkit/Spigot `.jar` plugins** via an embedded-JVM bridge (later big phase, PatchBukkit-style),
+   - Bonus: run **PumpkinMC plugins** (WASM components) too.
+5. **Primary use-cases** (all four selected): vanilla survival/SMP, minigame & hub servers,
+   large networks (1000+ players), and PvP servers — so the engine must be *correct*
+   (full simulation) **and** *scalable* (multi-core) **and** *low-latency*.
+
+This document is the single source of truth for *why* and *in what order* we build it.
+
+---
+
+## 2. Double-checked facts & sources
+
+Everything in this plan was verified against public sources in September 2026. Where a claim
+matters, a source is named so it can be re-checked when the plan is revisited.
+
+### 2.1 Minecraft versions & protocol numbers
+
+- Mojang switched to **year-based versioning in 2026** (`26.1`, `26.2`, …) after 1.21.x
+  (source: mojang.com "Minecraft new version numbering system", Dec 2025).
+- **Latest stable release: 26.2 → protocol 776, dataVersion 4903.** 26.3 was in pre-release
+  (Pre-Release 2, ~4 Sep 2026).
+- Protocol ladder (verified against PrismarineJS `minecraft-data` `protocolVersions.json` and
+  minecraft.wiki "Protocol version"): `1.8 = 47` … `1.21 = 767`, `1.21.11 = 774`,
+  `26.1.x = 775`, `26.2 = 776`. Full table in [`VERSION-MATRIX.md`](VERSION-MATRIX.md).
+- Since `1.16.4-pre1`, **development builds use synthetic protocol numbers `≥ 0x40000000`**
+  (1073741824) so they never collide with releases (minecraft.wiki).
+- Every jar ships a `version.json` containing its **protocol version and data version**
+  (minecraft.wiki, "Storage location") — this is our machine-readable ground truth.
+- Mojang publishes a **version manifest** at `https://piston-meta.mojang.com/mc/game/version_manifest_v2.json`
+  listing every version. Each entry points at a per-version metadata JSON (also on
+  piston-meta) that holds the actual server/client download URLs and checksums — the schema
+  no longer embeds `downloads` inline (discovered & handled during Phase 0).
+
+### 2.2 Reference servers (what exists, what it proves)
+
+| Project | Language | Age (2026) | State | Lesson for us |
+|---|---|---|---|---|
+| **Paper/Spigot** | Java | ~12–13 yr | De-facto standard; ~100% vanilla | It is a *per-version fork of Mojang's server* — see §4 |
+| **PumpkinMC** | Rust | ~28 mo to beta (Aug 2026) | Beta; "far from feature parity with vanilla" (their own GitHub discussion #99) | Even an excellent modern team needs years to approach parity; **plugin API went WASM** (Feb 2026, dual MIT/Apache-2.0) |
+| **PatchBukkit** | Rust+Java | 2026 | "Early development with growing support" | Embedded-JVM + protobuf FFI is the proven way to run Bukkit/Paper jars on a native server — we copy the *architecture*, not the code |
+| **Cuberite** | C++ | ~15 yr | Officially ~1.8–1.12.2 era | The classic failure mode: hand-wiring each new protocol version → you permanently lag behind. Design versioning as *data*, not code |
+| **Minestom** | Java | ~5 yr | No survival parity; powerful extension API | Even a well-funded OSS API-first server doesn't reach full vanilla mechanics |
+
+### 2.3 Legal ground rules (non-negotiable)
+
+- **We may not copy Mojang's server code.** We *re*-implement behavior using: the public
+  Minecraft Wiki, observed black-box behavior, community documentation, and Mojang's
+  **official mappings** (they publish obfuscation maps used with permission, and decompiled
+  output is for reference/observation only).
+- Extracted **vanilla data** (registries, recipes, loot tables, tags, …) is used under
+  Mojang's terms; if we ship it, we follow the same convention as Pumpkin's `assets/NOTICE.md`
+  (attribution file). Open question in §14.
+- Reimplementing the **Bukkit/Paper API** is fine (it is open source); reimplementing *NMS
+  behavior* is done against mappings, never by copying Mojang internals.
+
+### 2.4 Why these facts reshape the plan
+
+1. "Support 1.8 → latest" cannot mean "run 8 eras of simulation perfectly" — see §3–§5.
+2. "100% vanilla" is only measurable if we **define it as a test suite** (§10).
+3. Plugin compatibility is three different products (native SDK, converter, JVM bridge) and
+   must be phased (§9).
+4. Every Minecraft release (~3–4/yr now) must be a **data refresh + mechanics patch**, not a
+   rewrite — the architecture in §6–§7 exists to make that true.
+
+---
+
+## 3. Reality check
+
+### 3.1 What "nearly 100% vanilla features" means
+
+Vanilla Minecraft is roughly: a block/redstone/fluid physics engine, hundreds of items and
+blocks, a full combat system, a mob/AI ecosystem (100+ entity types), a data-driven
+worldgen pipeline, villages/structures, enchantments/potions/status effects, advancements,
+a command engine, inventories/containers/recipe book, scoreboards, statistics, and more —
+plus **multiplayer protocol, auth, and save formats** for each era.
+
+Nobody has ever shipped that from scratch for a *current* version. Not Cuberite (15 yr),
+not Pumpkin (2.5 yr, beta), not Minestom. So:
+
+- **"100% vanilla" is a direction and a measuring stick, not a single milestone.**
+- We define it as **coverage tiers**, each with an automated Parity Suite (§10) that is the
+  *only* accepted definition of "done":
+  - **Tier A — Playable core:** join/spawn, movement, chat, blocks place/break, day cycle,
+    drops, inventories, containers, crafting, furnaces, XP/levels, death/respawn, commands.
+  - **Tier B — Mechanics depth:** combat/damage/armor, hunger, status effects, enchantments,
+    redstone, fluids, pistons, TNT, projectiles, mobs (hostile + passive), breeding,
+    villagers/trading, raid/boss basics, advancements, statistics, scoreboards.
+  - **Tier C — Full content parity:** every mob behavior, structure, biome, worldgen feature,
+    enchant, advancement, vanilla bug-for-bug behavior our Parity Suite can express.
+  - **Tier D — Scale & ops:** 1000+ players on commodity hardware, anti-lag, imports,
+    proxy compatibility, backups.
+
+Release 1.0 means: **Tier A + Tier B are green on the Parity Suite for the then-latest
+release, with Tier C ≥ 90% measured coverage**, and plugins/multi-version §5/§9 features at
+their own declared maturity.
+
+### 3.2 What "support 1.8 to the latest" means (decision D1)
+
+The owner asked "how does PaperMC do it?" — short answer in §4, full consequence here:
+
+**One engine, one canonical simulation version.** The engine simulates the *latest* game
+(the 26.x line). Clients from any supported older version (down to 1.8) connect through an
+**in-engine protocol/content translation layer** — the same mechanism the ViaVersion family
+uses in front of modern Paper servers today (networks run 1.8.9 PvP clients into 1.21 Paper
+every day). Older clients therefore experience **modern mechanics**; what we guarantee them is
+*join, play, and have the world, blocks, items, chat, and combat behave sensibly and
+consistently* — with per-version approximations only where the old protocol physically cannot
+express new content.
+
+**Explicitly out of scope (until revisited in §14):** era-accurate simulation profiles that
+recreate 1.8 redstone quirks, 1.9 combat, or 1.12 worldgen inside the same engine. That is a
+second server's worth of work per era and no one has ever done it.
+
+### 3.3 Non-goals (stated so scope can't creep)
+
+- **Bedrock Edition clients** (Geyser-style translation is a separate product).
+- **Forge/Fabric/Liteloader-style mods.** They require client-side mods and deep hooks into
+  vanilla internals; a server cannot "serve" them the way plugins are served. Only plugin-level
+  extension (which never requires client changes) is in scope.
+- **Snapshot/pre-release builds as served versions.** We follow stable releases only (dev
+  protocol numbers are synthetic and ignored).
+- **Era-accurate old-version mechanics** (D1 above), unless §14 reopens it.
+- **Copying Mojang code or assets** beyond the terms in §2.3.
+
+### 3.4 Effort honesty
+
+- Solo developer: this is a **multi-year marathon** even to Tier B. The roadmap is ordered so
+  there is a demoable milestone every few months, and so a community can form early (that is
+  how Pumpkin survived 28 months to beta with ~dozens of contributors).
+- If your real goal is "a Paper-quality modern server with the *least* total work," the honest
+  engineering answer is Paper itself (or Pumpkin + PatchBukkit). **The bet we are making is
+  that C++ native performance/scale plus a genuinely nice native plugin API creates something
+  those can't.** Everything in this plan optimizes for that bet, not for "least work."
+
+---
+
+## 4. How PaperMC actually handles versions
+
+People often assume Paper "supports many versions with one codebase." It does not:
+
+1. **Paper is not a reimplementation.** For each Minecraft version, the Paper team takes
+   *Mojang's actual server* for that version, applies Mojang's official mappings to make
+   names readable, and layers thousands of their own patches on top. "Paper 1.21.4" **is**
+   Mojang 1.21.4 + patches. That is why Paper is ~100% vanilla: it literally runs vanilla.
+2. Therefore **version support = maintaining N parallel forks**, one per supported release.
+   It is cheap for them because each fork starts from Mojang's code and their patch set
+   mostly applies cleanly. But the API and internals they expose change every version.
+3. **Plugins compile against one version** (declared in `plugin.yml` `api-version`) and are
+   usually version-locked: many touch `net.minecraft.server.*` (NMS) or versioned Paper APIs,
+   which is why "will it run on 1.21.4" is a real question even on Paper, and why servers
+   running many plugins are pinned to one version (1.8.8, 1.12.2, 1.16.5, 1.20.1, 1.21.x are
+   the famous plugin islands).
+4. **Cross-version play** is provided by a *separate* translation layer — ViaVersion family —
+   that sits between old clients and a modern server.
+
+**Why we can't copy that:** Mojang's server is proprietary Java we may not fork. A from-scratch
+engine has *one* codebase, so its only rational strategy is the ViaVersion one: canonical
+modern simulation + translation toward each old client, driven by data (§5, §7).
+
+---
+
+## 5. Version support architecture
+
+### 5.1 Canonical version policy
+
+- **Canonical internal game version:** latest stable release at build time (26.2 now).
+- Every time a new release lands, the **data refresh pipeline** (§7) upgrades content data;
+  gameplay code changes only where mechanics actually changed (diff-driven from the Parity
+  Suite, §10).
+- Protocol translation targets old *clients*; world data is always stored in the modern
+  format internally.
+
+### 5.2 Translation tiers (clients → canonical)
+
+Tiers are ordered by how much work each translation step is. Full per-version table in
+[`VERSION-MATRIX.md`](VERSION-MATRIX.md). Summary:
+
+| Tier | Client range | Why it's a tier boundary |
+|---|---|---|
+| T0 (canonical) | 26.x | Full parity target |
+| T1 | 1.20.5–1.21.11 | Data-component era; same codec family as modern |
+| T2 | 1.19.4–1.20.4 | Pre-`1.20.5` protocol changes |
+| T3 | 1.19–1.19.2 | Chat-signing & 1.19.1 changes |
+| T4 | 1.18–1.18.2 | Deep-slate world height (-64…320), chunk format change |
+| T5 | 1.16.5–1.17.1 | Cave-cliffs era + dataVersion jump |
+| T6 | 1.14–1.16.4 (477–754) | Combat-update mechanics; dimension codec (1.16) |
+| T7 | 1.13–1.13.2 | **The Flattening** — numeric → namespaced IDs (biggest mapping cliff) |
+| T8 | 1.9–1.12.2 | Post-combat-update old world (1.12.2 plugin island) |
+| T9 | 1.8–1.8.9 | Oldest target; PvP client island (protocol 47) |
+
+Each tier is a pipeline of declarative, data-driven translators:
+
+1. **Packet translation** — packet IDs and field layouts per tier. Modern-era layouts we code;
+   old layouts are derived from community protocol data (PrismarineJS `minecraft-data`
+   maintains them and is the reference we validate against). Snapshot protocol numbers are
+   synthetic (`≥ 0x40000000`) and are *not* supported — releases only.
+2. **Content mapping** — block/item/entity/effect ID maps across the 1.13 Flattening and per
+   major content drops. Generated from old vs new registry dumps (both are data, see §7).
+   Unknown/new content degrades to a configured fallback (the ViaRewind approach: 1.8 client
+   sees a modern block as its nearest old visual).
+3. **Semantic mapping** — NBT → data components (1.20.5+), chat component formats per era,
+   skin/flavor data, enchantment renames, chat-signing policy for pre-1.19.1 clients.
+4. **Feature policy** — a per-tier capability matrix (e.g., old clients can't show new
+   particles/menus; some new mechanics are hidden for them) with defaults + config overrides.
+
+**Performance note:** translation happens on the wire codec path, off the simulation threads;
+a translated session should cost less than a few % of a core.
+
+### 5.3 World data across eras
+
+- **On disk:** always modern format. We implement one correct modern Anvil read/write path
+  (sections, paletted containers, heightmap, light) — never one writer per era.
+- **World import (later feature):** reading a folder saved by an older server version.
+  Within the modern era (1.20.5+ → 26.x) that is a dataVersion bump + targeted upgrade
+  steps. Older eras (pre-1.13 numeric IDs, pre-1.18 heights, pre-1.20.5 NBT items) get
+  **import converters written per era**, in the same spirit as Mojang's DataFixerUpper but
+  only for the few paths we actually support. Importing is optional and never blocks core.
+- **Cross-era multiplayer sharing a world:** out of scope. One world = canonical mechanics.
+
+### 5.4 Chat signing (1.19.1+)
+
+Old clients cannot produce signed chat. Policy: per-tier chat-security profile; servers that
+want maximum old-client compatibility run with secure profile relaxed for legacy sessions
+(configurable, default documented like current modern servers).
+
+### 5.5 Networking expectations of the broader ecosystem
+
+Support what network owners need: status ping, modern + legacy BungeeCord/Velocity forwarding
+(so +MC slots into existing networks), online/offline auth (Yggdrasil), server list
+customization, query/RCON later, and player-info/skin pipelines. Bedrock is an explicit
+**non-goal** (out of scope).
+
+---
+
+## 6. Engine architecture
+
+```
+┌──────────────────────────  +MC Core (C++) ──────────────────────────┐
+│                                                                      │
+│  Network layer          Simulation core          Persistence         │
+│  ┌──────────────────┐   ┌──────────────────┐   ┌──────────────────┐  │
+│  │ codecs/translation│   │ world (regions)  │   │ Anvil save       │  │
+│  │ (T0..T9 tiers)    │   │ chunks/sections  │   │ async I/O        │  │
+│  │ auth/encryption   │   │ tick scheduler  │   │ autosave/backup  │  │
+│  │ status/ping       │   │ entities (ECS)  │   └──────────────────┘  │
+│  │ proxy forwarding  │   │ blocks/redstone │   Registry & data      │
+│  └──────────────────┘   │ fluids/physics   │   ┌──────────────────┐  │
+│                         │ lighting         │   │ loaded vanilla   │  │
+│                         │ combat/items     │   │ data (§7) +      │  │
+│                         │ AI / spawning    │   │ codegen'd tables │  │
+│                         │ commands/perms   │   └──────────────────┘  │
+│                         └──────────────────┘                        │
+│  Plugin hosts (see §9): native SDK (Tier 0), WASM (later),          │
+│  embedded JVM bridge (later), converter (CLI + in-server)           │
+└──────────────────────────────────────────────────────────────────────┘
+```
+
+### 6.1 Module layout (target tree — grows as phases land)
+
+```
+src/
+  core/         startup, config, lifecycle, logging
+  net/          listeners, framing, compression, encryption, per-conn state machine
+  protocol/     packet defs (canonical T0) + generated codecs
+  translation/  T1..T9 tier pipelines, content/semantic maps (data-driven)
+  auth/         Yggdrasil online/offline, skins, proxy forwarding
+  registry/     loading vanilla data (§7), codegen'd lookup tables
+  world/        chunk storage, sections, Anvil I/O, heightmaps
+  light/        async lighting engine
+  sim/          tick scheduler, regions, entities (ECS), blocks/redstone/fluids
+  combat/  ai/  villages/  worldgen/      (mechanic subsystems)
+  commands/     command tree, permissions
+  pluginapi/    native plugin ABI (headers), loader, event bus (§9.2)
+  bridge/       JVM bridge host (Phase 10)
+tools/
+  vanilla-data/   datagen: Mojang manifest → data (§7)   [STARTED]
+  converter/      plugin analyzer/porter (+MC Converter)
+tests/  bench/  data/vanilla/<version>/   (extracted data, gitignored)
+```
+
+### 6.2 Concurrency model (built for 1000+ players and large worlds)
+
+- **Fixed 20 TPS timestep** with headroom accounting, like modern optimized servers.
+- **Region-based parallelism:** the world is partitioned into tick regions with their own
+  ownership (the approach multithreaded servers/Pumpkin use). Each region ticks entities,
+  blocks, redstone, AI on a worker; cross-region effects (projectiles, sounds, chunk borders,
+  player crossing) are exchanged through deferred, ordered messages. Net result must be
+  **deterministic enough to test** — ordering contracts are defined in the sim spec, not by
+  accident of thread timing.
+- **Async everything-else:** chunk generation, chunk I/O, saves, lighting, packet send, and
+  auth all run off the sim threads. Zero blocking calls in the tick path.
+- **Data-oriented design:** SoA entity storage (ECS), paletted chunk sections mirroring
+  vanilla's format, arena/pool allocators, no per-block heap churn, no lock contention on hot
+  paths (SPSC queues between threads).
+- **Networking:** async I/O (`io_uring` on Linux, `kqueue`/IOCP elsewhere — via a small
+  abstraction, e.g. asio or a thin custom loop), packet batching per tick, TCP_NODELAY +
+  coalescing, compression offloaded, and a per-connection protocol state machine on a worker
+  pool (players chat/fly while the sim runs elsewhere; only sim-relevant packets hit the sim).
+
+### 6.3 Block, item, and registry model
+
+- Runtime block/item handles are **namespaced registry IDs**, not numeric IDs (the 1.13+
+  model). Numeric IDs exist only inside old-client translation tables.
+- Block *states* are compactly encoded in paletted sections; behaviors are dispatched through
+  a generated state machine from vanilla data plus our C++ behavior implementations.
+
+### 6.4 Engineering tooling & dependency policy
+
+Multi-year C++ projects live or die by conventions, so fix these in Phase 0:
+
+- **Toolchain:** C++20 now (verified builds with AppleClang 13, GCC, Clang); move to C++23/26
+  when all CI toolchains support it. CMake ≥ 3.24 + Ninja. CI matrix: Linux (primary),
+  macOS, Windows later.
+- **Quality gates:** `clang-format` + `clang-tidy` on every PR; ASan/UBSan in CI, TSan for
+  the sim tests, libFuzzer for packet parsers. No warnings allowed on the main toolchains.
+- **Dependency policy:** prefer small, battle-tested C libs over frameworks; each dependency
+  needs a written justification. Likely keepers: OpenSSL (RSA/AES/outbound TLS), zlib + zstd
+  (compression), a JSON lib (evaluate simdjson for hot paths; the tiny self-contained parser
+  in `tools/vanilla-data` stays for tooling), protobuf (only for the JVM bridge, Phase 10).
+  Candidates to decide later: logging, test framework (doctest/Catch2-style), networking
+  (asio vs thin custom loop — see §6.2), WASM runtime (Phase 8).
+- **Profiling culture:** Tracy/perf available from Phase 1; every perf-sensitive change ships
+  with a before/after from `bench/`.
+
+---
+
+## 7. Data pipeline
+
+Vanilla content is overwhelmingly **data**, and Mojang ships it to us for free inside every
+server jar: `data/minecraft/**` (registries, recipes, loot tables, tags, advancements,
+worldgen JSON, enchantments, damage types, …) plus `version.json` (protocol + dataVersion).
+(Recent downloads are bundler jars that nest the real server jar — the tool handles that
+automatically; see below.)
+
+**Principle: content parity by construction.** If we load and execute Mojang's own data
+instead of hand-coding it, "100% of recipes/loot/tags/registries" is a solved problem on day
+one, and each new Minecraft release is mostly *regenerate data + fix mechanics diffs*.
+
+### 7.1 The `vanilla-data` tool (started — see `tools/vanilla-data/`)
+
+First real tool, in C++, as decided:
+
+1. Fetch the Mojang **version manifest** and select a version (`latest` default; 26.2 now),
+   then follow the per-version metadata link to the server download URL.
+2. Download the **server jar** over TLS (Mojang's sha1 is logged; byte-level verification is a
+   next-iteration item), or accept a local `--jar` path.
+3. Extract to `data/vanilla/<version>/`: `version.json` (protocol, dataVersion), the full
+   `data/minecraft/**` datapack tree, `pack.mcmeta` (when present), plus an `index.json` summary.
+4. (Next iterations) generate C++ lookup tables / headers from that data; diff two versions
+   to produce the "what changed" report that drives mechanics work after each Mojang release.
+
+**Verified on the first run (26.2, Sep 2026):** 8,527 data files (~9 MB) — advancements,
+recipes, tags, worldgen JSON, enchantments, damage types, loot tables, registries, plus a
+bundled `datapacks/` and server-side `assets/`. Two things this run taught us:
+
+- **Recent server downloads are bundler jars** (verified on both 26.2 and 1.21.11): the real
+  server (with `data/`) is nested at `META-INF/versions/<version>/server-<version>.jar`. The
+  tool detects and recurses into it automatically — never assume a flat jar.
+- **Never hardcode data folder names/paths**: the built-in datapack layout changed within
+  1.21.x (1.21.11 already has `loot_table`, `advancement`, `datapacks/`, `dialog`, `timeline`
+  instead of the older `loot_tables`/`advancements` trees). The engine must load whatever the
+  extracted data says is there.
+
+That same data, for each old version we support, becomes the source for the translation
+content maps in §5 (old registry dumps vs modern registry dumps). The tool is deliberately
+agnostic: extract any version, compare any two.
+
+### 7.2 What is *not* data (the real work)
+
+Worldgen *code* (density functions exist as JSON in modern versions — a huge win — but the
+engine that interprets them is ours to write), mob AI, redstone ordering, combat math,
+packet layouts, and every "surprising quirk" vanilla players depend on. **Those are the
+person-decades.** The Parity Suite (§10) is the ledger that tracks them.
+
+---
+
+## 8. Performance engineering
+
+**Targets (measured in CI, hardware noted):**
+
+- Steady **20.0 TPS** (no dropped ticks) under load; `mspt` never sustained above ~45 ms on a
+  benchmark world with 200+ players simulated, on commodity hardware (8-core).
+- Design headroom for **1000+ concurrent players** on multi-core hosts (regions scale with
+  cores; the sim is not a single-thread bottleneck by construction).
+- Startup: load vanilla data + empty world in **< 5 s** (Pumpkin's "1000× faster startup"
+  claim shows what data-driven native servers achieve — we should land in the same league).
+- Memory: a loaded, lit chunk far under 100 KB average; no per-tick heap allocation on the
+  sim path (arena/object pools); stable long-run RSS (no leak creep — measured over 24 h soak).
+- PvP / low-latency (selected use-case): player packet → server response within **one tick
+  (≤ 50 ms)** at 200+ simulated players; entity state broadcast on the standard 20 Hz cadence;
+  no per-player per-tick work that grows superlinearly with world size.
+
+**Techniques (shortlist):** §6.2 concurrency; async light engine in the spirit of
+Starlight-class algorithms (our own implementation); SIMD where it pays (light, heightmaps,
+bulk block ops); zero-copy packet paths with per-tick batching; Zstd/zlib choices behind a
+codec knob; Tracy/perf profiling as a daily habit; a `bench/` harness with regression gates.
+
+**Honest note:** raw speed is *not* the hard part of this project (C++ + data-driven design
+will be fast). Correctness at speed is the hard part. Benchmarks without the Parity Suite
+measure nothing.
+
+---
+
+## 9. Plugin strategy
+
+Three products, one roadmap. Decided order: **own native API first → converter → JVM bridge
+(later) → Pumpkin-WASM compat (bonus).**
+
+### 9.1 The three ecosystems we must serve
+
+| Ecosystem | What plugins actually are | Feasibility of running unmodified |
+|---|---|---|
+| +MC native (ours) | C/C++ shared objects against our ABI | Native (duh) |
+| PumpkinMC | **WASM components** (WIT-defined API; API MIT/Apache-2.0) | High — host same `.wasm` via a WASM runtime + implement their WIT interfaces |
+| Bukkit/Spigot/Paper | **Java bytecode** against versioned APIs + often NMS/reflection | Only via an embedded JVM + reimplemented API surface (PatchBukkit proves it) |
+
+### 9.2 Phase: own native plugin API (+MC SDK)
+
+- **ABI:** stable, versioned **C ABI** (exported functions + structs) with a C++ header
+  wrapper for ergonomics. Plugin binaries compile once and run across engine versions —
+  the API is decoupled from the MC *content* version (a plugin for the 26.x engine keeps
+  working after 26.5 data refresh).
+- **Surface:** lifecycle (`on_load`/`on_enable`/`on_disable`), typed **events** (player,
+  block, entity, world, server) with cancel/skip semantics, **commands** + command tree
+  registration, **scheduler** (sync/async/after-ticks), **permissions** (provider interface
+  with defaults), **config** (TOML/JSON), world/entity/player accessors over the core API,
+  metadata, and a plugin manifest (`+mc-plugin.toml`).
+- **Threading contract (critical):** events fire on defined threads (mostly the owning
+  region's tick thread or a designated main); the SDK never lets a plugin corrupt the sim.
+  We document and enforce: sync plugins = safe; plugins that want to do blocking work use the
+  async API.
+- **Security:** native code is trusted (server-owner's choice, like every native game
+  extension). For untrusted third parties, the WASM host (§9.5) is the sandboxed path.
+- **Ecosystem:** template repo, examples, docs site, and a small stdlib (economy/chat/homes
+  style modules) to seed adoption.
+
+### 9.3 Phase: +MC Converter (the "make Paper plugins work for +MC" tool)
+
+Honest scope: **automatically translating arbitrary Java plugin logic to native C++ is not
+generally possible** (Java reflection, dynamic classloading, versioned NMS, bytecode agents).
+What a converter *can* do — and what we will build:
+
+1. **Analyzer:** decompile-free static scan of the plugin jar (bytecode-level, using the same
+   tooling the JVM bridge needs later). Output: target server/API version, `api-version`,
+   exact Bukkit/Spigot/Paper classes and methods used, **NMS usage report**, reflection
+   hotspots, and a **compatibility score** (Green/Yellow/Red).
+2. **Mapper:** where the plugin only uses clean API surface, produce a **mapping report** from
+   Bukkit/Paper API calls to the +MC native API (or, later, to the JVM-bridge equivalent).
+   Version-to-version NMS mappings come from Mojang's official mappings (which exist for the
+   eras we support) — this also powers the JVM bridge.
+3. **Porter:** for Green/Yellow plugins, emit a **port scaffold** (native +MC project with the
+   plugin's config, commands, permissions, and events stubbed/translated where mechanical) —
+   turning "porting a plugin" from weeks to hours for well-behaved plugins.
+4. **Registry:** a public **compatibility catalog** ("+MC Verified") of popular plugins with
+   their score, tested version, and port status — the thing server owners will actually check
+   before switching.
+
+The converter is also the natural place to implement the user-facing idea of "a plugin that
+makes Paper plugins work": it runs as a CLI **and** as an in-server module.
+
+### 9.4 Phase (later, large): JVM bridge — run unmodified Paper/Bukkit .jar plugins
+
+Architecture blueprint = **PatchBukkit's proven design** (Pumpkin-MC/PatchBukkit
+`ARCHITECTURE.md`; we reimplement, we don't copy):
+
+- A **Java side** that reimplements the server-side Bukkit/Spigot/Paper API surface
+  (`org.bukkit.*`, `io.papermc.paper.*`) over a narrow native bridge, and a **C++ side**
+  that hosts an embedded JVM **on its own dedicated thread** (the JVM is not thread-safe;
+  all JVM access serializes through one worker — PatchBukkit's key insight).
+- **FFI:** JNI for C++→Java; Java **FFM + Protocol Buffers** for Java→C++ (PatchBukkit's
+  faster, type-safe choice). Protobuf `.proto` definitions generate both sides.
+- **Plugin loading:** discover jars, resolve inter-plugin dependencies (topological load
+  order), **resolve Maven libraries at runtime** (many plugins ship only their own code),
+  then instantiate/enable via a custom plugin loader.
+- **Events & commands:** bidirectional bridge; C++ fires engine events → Java dispatches
+  through the Bukkit event system → cancel status returns to C++. Commands route to the
+  appropriate side.
+- **Version pinning:** the bridge targets **one Paper API profile per era** (start: the
+  modern Paper API matching our canonical version). NMS-touching plugins are handled by a
+  mapping layer where the calls are mappable; the rest get a precise "why not" from the
+  analyzer (§9.3).
+- **Threading contract (the hard part):** plugin event handlers must not race the C++ sim.
+  The bridge runs handlers on the region/main threads (sync) or marshals to them; hot
+  lookups cross the FFI in batches, not per-object calls.
+- **Success metric:** a curated **anchor-plugin catalog** (EssentialsX-class utilities,
+  LuckPerms, WorldEdit-core flows, Vault/PlaceholderAPI-style APIs, CoreProtect, Multiverse-
+  class multiverse) green in CI on a real world. Anchor plugins *are* the spec for the bridge.
+
+### 9.5 Bonus phase: PumpkinMC plugin (WASM) compatibility
+
+Pumpkin plugins are compiled to **WASM components** whose interface is public WIT
+(`pumpkin-plugin-api`, dual MIT/Apache). Because the API is open and versioned, +MC can host
+the **same `.wasm` files** by implementing those WIT interfaces on a WASM runtime (wasmtime
+class runtime via C API) — a genuine "Pumpkin plugins run on +MC" story, and our sandboxed
+plugin path in one move. Risks: Pumpkin's API is young and changing (they announced the WASM
+switch Feb 2026); we track a pinned WIT version and treat this as an ecosystem adapter that
+lags their releases.
+
+---
+
+## 10. Testing & the parity suite
+
+The Parity Suite is the definition of "vanilla." Strategy:
+
+1. **Data-derived unit tests:** recipes, loot tables, tags, registries — golden tests
+   generated from the extracted vanilla data (§7). If we load their data, these pass by
+   construction; the tests exist to catch loader bugs.
+2. **Protocol conformance:** a test client drives both a vanilla server and +MC with identical
+   scripts; wire-level expectations and packet responses are diffed. Fuzzing on every packet
+   handler (CI corpus + libFuzzer) from Phase 1 — this is a network server; security is a
+   feature.
+3. **Mechanics scenarios:** scripted in-world tests (place observer clock → expect N BUD
+   updates; hit zombie with sword X → expected damage; breed cows with wheat → expected
+   babies; drop item into hopper chain → expected destination). Scenario lists are per-Tier
+   (§3.1) and each one is a CI job that runs the scenario on **vanilla and on +MC** and
+   diffs.
+4. **Worldgen diff harness:** generate the same seed on vanilla and +MC, read both saved
+   region files, compare chunk palettes/structures/biomes statistically (thresholds, not
+   bit-exactness at first). This is how worldgen parity is actually measured.
+5. **Behavior oracle:** where mechanics can't be expressed as scenarios, black-box probes
+   against vanilla (the community "Mineflayer"-style bot approach) generate expectations we
+   commit as fixtures.
+6. **Performance gates:** the `bench/` suite (§8) fails CI on regressions.
+
+The oracle/parity harness reuses `tools/vanilla-data` to fetch the exact vanilla server jar
+for the canonical version — vanilla is the control in every diff, and the fetch tool is
+already built.
+
+Coverage numbers are reported per Tier on every PR merge — the "nearly 100% vanilla" claim
+in marketing must quote these numbers.
+
+---
+
+## 11. Roadmap & phases
+
+Sequencing rationale (given all four use-cases were selected): correctness of core sim first
+(needed by everyone), then mechanics depth (survival/PvP), then scale-out (networks),
+then plugin products (native → converter → bridge), then legacy clients, then hardening.
+
+> Effort labels (XS→XXL) assume a small core team (1–3 full-time) with community help.
+> They are planning magnitudes, not promises.
+
+| # | Phase | Outcome / gate (definition of done) | Size |
+|---|---|---|---|
+| 0 | **Data pipeline** (in progress) | `vanilla-data` tool extracts a full dataset for the current release; CI runs it. Repo conventions, license, CI. | S |
+| 1 | **Network core** | Latest client (26.x) completes handshake/auth (online+offline), joins an empty world, moves, chats, sees other players; clean disconnect; fuzz-safe packet layer; T0 codec architecture in place with data-driven packet tables. | L |
+| 2 | **World & blocks** | Modern Anvil read/write round-trips (incl. sections/palettes/heightmaps); world loads/saves; chunk streaming; block place/break with states; day/night; drops; basic commands (gamemode, tp, give, time); hosting-panel compatibility (vanilla `server.properties` / `eula.txt` / `whitelist.json` / `ops.json` handling). Survival loop A starts. | XL |
+| 3 | **Content depth** | All block/item registries from data; inventories, containers, crafting (recipe engine), furnaces, XP/levels, death/respawn; combat/damage/armor basics; hunger; status effects; enchantment table basics. **Gate: Tier A green.** | XL |
+| 4 | **Mechanics depth** | Redstone system, fluids, pistons, TNT, projectiles; full combat (crits, shields, knockback, elytra); mobs: hostile + passive + breeding + villagers/trading; spawning rules; advancements/statistics/scoreboards; structures & worldgen engine reading vanilla JSON (density functions etc.). **Gate: Tier B green, Tier C ≥ 90% measured.** | XXL (the marathon) |
+| 5 | **Scale & ops** | Region-based sim parallelized; 1000-player soak tests; proxy forwarding; autosave/backups; ops tooling; perf targets (§8) met in CI. | XL |
+| 6 | **Native plugin API v1** | +MC SDK, loader, events/commands/scheduler/permissions, examples, docs; 5+ seed plugins; ABI stability policy adopted. | L |
+| 7 | **+MC Converter v1** | Analyzer + mapper + port scaffolds + Verified catalog shell; reports for top-100 popular plugins published. | L |
+| 8 | **Pumpkin-WASM compat** | Host the same `.wasm` plugins as Pumpkin (pinned WIT). *Can slip; ecosystem adapter.* | M–L |
+| 9 | **Legacy clients** | Translation tiers rolled out newest→oldest: T1→T2→…→T9 (1.8). Each tier ships with its client-era content maps, feature policy, and a protocol test suite. Priority order respects use-cases (PvP → reach T9 early, but only after engine maturity allows). | XL per tier group |
+| 10 | **JVM bridge (Paper .jar plugins)** | PatchBukkit-style bridge + anchor-plugin catalog green (see §9.4). Converter v2 targets the bridge. | XXL |
+| 11 | **Hardening → 1.0** | Full fuzz/security pass, crash/leak soak, docs, packaging, upgrade story across data refreshes; 1.0 = §3.1 criteria. | L |
+
+**Sequencing guardrails:**
+
+- Phase 4 (mechanics) is the long pole for every use-case; do not start plugin products in a
+  way that assumes unfinished mechanics (converter v1 analysis works against Paper *API*
+  docs, not our engine internals, so it can start early).
+- The version-translation architecture (§5) is designed in Phase 1 even though no old client
+  is served until Phase 9 — retrofitting it later would be the Cuberite trap.
+- Every Mojang release (3–4/yr, year-based now) triggers a **data refresh + diff report**
+  (§7.1); the Parity Suite tells us what broke.
+
+---
+
+## 12. Repository layout
+
+```
+plusmc/
+├─ README.md
+├─ CMakeLists.txt               # builds tools now; engine targets later
+├─ docs/
+│  ├─ PLAN.md                   # this file
+│  └─ VERSION-MATRIX.md
+├─ tools/
+│  ├─ vanilla-data/             # §7.1 (implemented — Phase 0)
+│  └─ converter/                # §9.3 (Phase 7)
+├─ src/                         # engine (grows from Phase 1; layout §6.1)
+├─ data/vanilla/<version>/      # extracted vanilla data (gitignored)
+├─ tests/  bench/
+└─ .gitignore
+```
+
+Current state (September 2026): Phase 0 has started — `tools/vanilla-data` exists and is
+buildable. Everything else in `src/` is planned, not yet written.
+
+---
+
+## 13. Risks, mitigations & self-critique
+
+### 13.1 Top risks
+
+1. **Scope is unprecedented.** Even Pumpkin (28 months, many contributors) is beta and not at
+   parity. → Mitigation: coverage tiers + Parity Suite gates (§10); order work so the demoable
+   core exists early; recruit OSS contributors around milestones, not promises.
+2. **Mojang release treadmill.** → Data-first architecture (§7) makes each release a refresh +
+   diff; the Parity Suite names the remaining work per release.
+3. **Plugin bridge complexity** (Phase 10). → Model on PatchBukkit's shipped architecture;
+   anchor-plugin catalog as the spec; converter analysis reused.
+4. **Legality.** Copying Mojang internals would kill the project. → Clean-room rules in §2.3;
+   official mappings only; NOTICE-style attribution for shipped vanilla data.
+5. **Threading bugs & non-determinism** at 1000 players. → Region ownership + ordered
+   cross-region messages from day one (§6.2); soak tests; determinism harness.
+6. **Single-owner burnout** (the real killer of ambitious OSS). → Small demoable milestones,
+   public from Phase 0, docs culture, licensing that invites contribution (core GPLv3 like
+   Pumpkin? plugin API permissive MIT/Apache so plugin authors aren't scared — open decision §14).
+
+### 13.2 How this plan could be better (self-critique, deliberately)
+
+- **Cut harder, sooner.** The honest read is that Phases 9–10 (1.8 clients + JVM bridge) are
+  each enormous and could each sink the project. A leaner plan would make them explicit
+  *option gates* at Phase 8, chosen with data (community demand, converter scores) rather
+  than promised. *Recommendation: keep them in the roadmap as conditional phases.*
+- **"1.8 → latest" may be the wrong framing to market.** Modern-core + translation means 1.8
+  users get modern mechanics; if the PvP community specifically wants 1.8 *mechanics*, only
+  an era-profile server delivers that and that is a different product. *Open question §14.*
+- **The JVM bridge vs. native performance story conflict.** Running Java plugins means
+  maintaining a JVM and marshaling state; a 1000-player network *with* heavy Paper plugins is
+  a different machine than a pure-native 1000-player one. The plan should publish both
+  performance profiles separately rather than one number. *Add to bench matrix later.*
+- **Converter value is easy to overstate.** A jar that *analyzes* well may still port badly.
+  The Verified catalog should be built from *tested* results only.
+- **Worldgen parity via saved-chunk diffing needs a decision on "close enough."** Bit-exact is
+  not achievable or worth it; §10.4 says statistical thresholds — those thresholds must be
+  set by humans per-biome early or the suite will be gamed by defaults.
+- **Effort estimates should be re-derived from the Parity Suite,** not from intuition, after
+  Phase 3 (when scenario counts become real). This plan intentionally avoids fake month
+  numbers.
+
+### 13.3 What would make us stop / pivot
+
+If after Phase 4 the measured Tier C coverage is still < ~70% with the current team, the
+project should pivot scope (SMP-core only, or join forces with an existing native project)
+rather than continue silently. The Parity Suite makes that call data-driven instead of
+emotional.
+
+---
+
+## 14. Open decisions
+
+1. **License — DECIDED (Sep 2026):** core GPLv3 (repo `LICENSE`); plugin API dual
+   MIT OR Apache-2.0 (`LICENSE.PLUGIN-API`, texts vendored when the API lands in Phase 6).
+2. **1.8-mechanics era profiles** — ever? (See §13.2.) Default: no, document as future fork
+   product.
+3. **Shipping extracted vanilla data** inside the binary/package vs fetching on first run vs
+   requiring a local jar (license + size). Pumpkin ships a NOTICE; we mirror that approach —
+   confirm terms per data type when we get there.
+4. **WASM as the *general* plugin runtime** (native .so for trusted, WASM for untrusted) vs
+   native-only until Pumpkin-compat phase. Default: native-only for v1, WASM host at Phase 8.
+5. **Anchor-plugin list** for Phase 10 — pick with server-owner input when we're close.
+6. **Canonical version policy during a Mojang pre-release cycle** (e.g., right now with 26.3):
+   stay on the last stable until the new stable lands, then data-refresh. Default: yes.
+7. **Chat-signing default** for legacy sessions (§5.4). Default: relaxed-legacy, documented.
