@@ -9,9 +9,14 @@ Acts as a raw Minecraft client and asserts:
   4. spawn chunk batch: Chunk Batch Start, 9 all-air chunks, Chunk Batch
      Finished(9) arrive and parse
   5. keep-alives flow and are acked; idle players are not dropped
-  6. two players: A's chat message is echoed to B (and A) as system chat
-  7. movement packets are accepted without disconnect
-  8. SIGTERM -> clean exit 0
+  6. two players: each sees the other in the tab list (Player Info Update
+     0x46) and spawned in-world (Spawn Entity 0x01, player type 156); the
+     joining player also gets its own tab entry
+  7. two players: A's chat message is echoed to B (and A) as system chat
+  8. movement packets are accepted without disconnect
+  9. leave: the remaining player receives Remove Entities (0x4d) + Player Info
+     Remove (0x45) for the departed player
+  10. SIGTERM -> clean exit 0
 
 Keep-alive timing is scaled down via PLUSMC_KEEPALIVE_MS/TIMEOUT_MS so the
 cadence/ack paths are exercised quickly. Usage: join_test.py /path/to/plusmc
@@ -63,6 +68,77 @@ def rd_varint(b: bytes, i: int = 0):
 def rd_string(b: bytes, i: int = 0):
     ln, i = rd_varint(b, i)
     return b[i:i + ln].decode("utf-8"), i + ln
+
+
+def offline_uuid(name: str) -> bytes:
+    """Replicates the server's deterministic offline uuid (FNV-1a over
+    'OfflinePlayer:<name>'; see src/server/session.cpp offline_uuid)."""
+    base = "OfflinePlayer:" + name
+    h = 1469598103934665603
+    for ch in base.encode("utf-8"):
+        h ^= ch
+        h = (h * 1099511628211) & 0xFFFFFFFFFFFFFFFF
+    out = bytearray(16)
+    for i in range(8):
+        out[i] = (h >> (8 * i)) & 0xFF
+    for i in range(8):
+        out[8 + i] = base[i % len(base)].encode("utf-8")[0]
+    out[6] = (out[6] & 0x0F) | 0x30  # version nibble 3
+    out[8] = (out[8] & 0x3F) | 0x80  # RFC 4122 variant
+    return bytes(out)
+
+
+def decode_player_info_add(body: bytes):
+    """Returns the names in a Player Info Update (0x46) body.
+
+    Handles the 776 shape: u8 actions bitmask, prefixed array of players, each
+    with per-action payloads in mask order (0x01 add player, 0x02 init chat,
+    0x04 game mode, 0x08 listed, 0x10 latency, 0x20 display name, 0x40
+    priority, 0x80 hat).
+    """
+    actions = body[0]
+    count, i = rd_varint(body, 1)
+    names = []
+    for _ in range(count):
+        i += 16  # uuid
+        name = None
+        if actions & 0x01:
+            name, i = rd_string(body, i)
+            nprops, i = rd_varint(body, i)
+            for _ in range(nprops):
+                _, i = rd_string(body, i)
+                _, i = rd_string(body, i)
+                i += 1  # has signature
+                if body[i - 1]:
+                    _, i = rd_string(body, i)
+            names.append(name)
+        if actions & 0x02:
+            i += 1  # initialize chat: has session (absent on this server)
+        if actions & 0x04:
+            _, i = rd_varint(body, i)  # game mode
+        if actions & 0x08:
+            i += 1  # listed
+        if actions & 0x10:
+            _, i = rd_varint(body, i)  # latency
+        if actions & 0x20:
+            i += 1
+            if body[i - 1]:
+                ln, i = rd_varint(body, i)
+                i += ln
+        if actions & 0x40:
+            _, i = rd_varint(body, i)  # list priority
+        if actions & 0x80:
+            i += 1  # hat visible
+    return names
+
+
+def decode_spawn_entity(body: bytes):
+    """Returns (entity id, uuid, type varint) of a Spawn Entity (0x01)."""
+    eid, i = rd_varint(body, 0)
+    u = body[i:i + 16]
+    i += 16
+    typ, _ = rd_varint(body, i)
+    return eid, u, typ
 
 
 def make_frame(payload: bytes, threshold: int) -> bytes:
@@ -236,7 +312,14 @@ def settle_play(client: "Client", label: str, want_ka: bool):
     Returns a dict of what was observed.
     """
     seen = {"batch_start": False, "chunks": 0, "chunk_coords": set(), "batch_size": None,
-            "ka": 0}
+            "ka": 0, "info": [], "spawns": []}
+
+    def note(pid: int, body: bytes):
+        if pid == 0x46:
+            seen["info"].extend(decode_player_info_add(body))
+        elif pid == 0x01:
+            seen["spawns"].append(decode_spawn_entity(body))
+
     for _ in range(400):
         pid, body = client.read_pkt()
         if pid == 0x0C:
@@ -256,7 +339,7 @@ def settle_play(client: "Client", label: str, want_ka: bool):
         elif pid == 0x2C:
             unpack_keepalive(client, body)
             seen["ka"] += 1
-        # anything else (abilities, spawn position, ...) is ignored
+        note(pid, body)  # anything else (abilities, spawn position, ...) ignored
     assert seen["batch_start"], f"{label}: no Chunk Batch Start"
     assert seen["chunks"] == 9, f"{label}: expected 9 chunks, saw {seen['chunks']}"
     assert len(seen["chunk_coords"]) == 9 and (0, 0) in seen["chunk_coords"], \
@@ -272,6 +355,7 @@ def settle_play(client: "Client", label: str, want_ka: bool):
                 break
             if pid == 0x0B or pid == 0x0C or pid == 0x2D:
                 raise AssertionError(f"{label}: unexpected late chunk packet")
+            note(pid, body)
         assert seen["ka"] >= 1, f"{label}: no keep-alive observed"
     return seen
 
@@ -329,20 +413,51 @@ def main() -> None:
         a = Client(PLAYER_A, port)
         b = Client(PLAYER_B, port)
         a_join, a_flags, a_comp = a.join()
-        b_join, b_flags, b_comp = b.join()
         a_eid, a_dims = decode_join_game(a_join)
-        b_eid, _ = decode_join_game(b_join)
         assert a_flags["brand"] and a_flags["flags"] and a_flags["packs"] and \
             a_flags["tags"] and a_flags["registry"] >= 20, f"config incomplete: {a_flags}"
-        assert a_comp and b_comp, "compression was not enabled"
-        assert a_eid != b_eid, "entity ids must be unique"
+        assert a_comp, "compression was not enabled"
         assert a_dims[:1] == ["minecraft:overworld"], a_dims
 
-        # Chunk batch + keep-alives: both players must receive the spawn batch
-        # and answer keep-alives (an unacked keep-alive would drop them in 4s).
+        # A is alone: settle its play entry (chunks + keep-alive) and check
+        # its only tab entry is its own.
         a_seen = settle_play(a, "A", want_ka=True)
-        b_seen = settle_play(b, "B", want_ka=False)
-        assert a_seen["ka"] >= 1 and b_seen["ka"] >= 0
+        assert a_seen["ka"] >= 1
+        assert a_seen["info"] == [PLAYER_A], a_seen["info"]
+
+        # B joins while A is in play. B must be told about A (tab entry +
+        # spawn) and about itself; A must receive B's entry + spawn too.
+        b_join, b_flags, b_comp = b.join()
+        b_eid, _ = decode_join_game(b_join)
+        assert b_comp, "compression was not enabled"
+        assert a_eid != b_eid, "entity ids must be unique"
+        b_seen = settle_play(b, "B", want_ka=True)
+        assert b_seen["ka"] >= 1
+        assert sorted(b_seen["info"]) == [PLAYER_A, PLAYER_B], b_seen["info"]
+        assert len(b_seen["spawns"]) == 1, b_seen["spawns"]
+        s_eid, s_uuid, s_type = b_seen["spawns"][0]
+        assert s_type == 156, f"spawn type must be player (156), got {s_type}"
+        assert s_eid == a_eid and s_uuid == offline_uuid(PLAYER_A), (s_eid, a_eid, s_uuid)
+        print("presence: B sees A in tab + spawned")
+
+        # A's view of B's join arrived while B was settling; drain it.
+        a_got = {"info": [], "spawns": []}
+        for _ in range(80):
+            pid, abody = a.read_pkt()
+            if pid == 0x46:
+                a_got["info"].extend(decode_player_info_add(abody))
+            elif pid == 0x01:
+                a_got["spawns"].append(decode_spawn_entity(abody))
+            elif pid == 0x2C:
+                unpack_keepalive(a, abody)
+            if PLAYER_B in a_got["info"] and a_got["spawns"]:
+                break
+        assert PLAYER_B in a_got["info"], f"A missing B in tab: {a_got}"
+        assert len(a_got["spawns"]) == 1, a_got["spawns"]
+        s_eid, s_uuid, s_type = a_got["spawns"][0]
+        assert s_type == 156 and s_eid == b_eid and s_uuid == offline_uuid(PLAYER_B), \
+            (s_eid, b_eid, s_uuid)
+        print("presence: A sees B in tab + spawned")
 
         # A sends a chat message; both A and B must receive it as system chat.
         msg = "hello " + PLAYER_B + "!"
@@ -390,8 +505,28 @@ def main() -> None:
         assert pong == struct.pack(">i", 0x11223344), f"pong mismatch: {pong!r}"
         print("ping/pong: OK")
 
-        a.close()
+        # B leaves: A must be told to despawn B's entity (0x4d) and remove B
+        # from the tab list (0x45), mirroring vanilla's leave burst.
         b.close()
+        leave = {"despawn": None, "remove": None}
+        for _ in range(80):
+            pid, abody = a.read_pkt()
+            if pid == 0x4D:
+                n, i = rd_varint(abody)
+                e, _ = rd_varint(abody, i)
+                leave["despawn"] = (n, e)
+            elif pid == 0x45:
+                n, i = rd_varint(abody)
+                leave["remove"] = (n, abody[i:i + 16])
+            elif pid == 0x2C:
+                unpack_keepalive(a, abody)
+            if leave["despawn"] and leave["remove"]:
+                break
+        assert leave["despawn"] == (1, b_eid), f"despawn wrong: {leave}"
+        assert leave["remove"] == (1, offline_uuid(PLAYER_B)), f"remove wrong: {leave}"
+        print("leave: A sees B despawn + tab remove")
+
+        a.close()
         print("join: OK (flags", a_flags, ")")
 
         if proc is not None:

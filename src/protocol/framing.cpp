@@ -3,6 +3,8 @@
 
 #include <zlib.h>
 
+#include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstring>
 #include <string>
@@ -56,18 +58,63 @@ bool inflate_all(const uint8_t* src, size_t src_len, size_t expected, std::vecto
   z_stream zs{};
   if (inflateInit(&zs) != Z_OK)
     return false; // zlib wrapper (RFC 1950)
-  out->resize(expected);
+  // Inflate in bounded chunks and grow the output only as bytes are actually
+  // produced. A stream that lies about `expected` (or is garbage) therefore
+  // costs almost nothing, instead of a full up-to-8-MiB pre-allocation per
+  // hostile frame.
+  std::array<uint8_t, 16384> chunk{};
   zs.next_in = const_cast<Bytef*>(src);
   zs.avail_in = static_cast<uInt>(src_len);
-  zs.next_out = out->data();
-  zs.avail_out = static_cast<uInt>(expected);
-  int rc = inflate(&zs, Z_FINISH);
-  bool ok = (rc == Z_STREAM_END) && zs.total_out == expected && zs.avail_in == 0;
+  bool ok = false;
+  for (;;) {
+    zs.next_out = chunk.data();
+    zs.avail_out = static_cast<uInt>(chunk.size());
+    const int rc = inflate(&zs, Z_NO_FLUSH);
+    const size_t produced = chunk.size() - zs.avail_out;
+    if (produced > 0) {
+      if (out->size() + produced > expected || out->size() + produced > kMaxFrameSize) {
+        ok = false;
+        break;
+      }
+      out->insert(out->end(), chunk.data(), chunk.data() + produced);
+    }
+    if (rc == Z_STREAM_END) {
+      ok = (out->size() == expected) && (zs.avail_in == 0);
+      break;
+    }
+    if (rc != Z_OK) {
+      ok = false; // Z_BUF_ERROR / Z_DATA_ERROR / ...: corrupt or truncated
+      break;
+    }
+    // rc == Z_OK: continue only while there is more input to feed; with no
+    // input left the next call would return Z_BUF_ERROR and we fail above.
+    if (zs.avail_in == 0 && zs.avail_out != 0)
+      break; // no progress possible without more input: truncated stream
+  }
   inflateEnd(&zs);
   return ok;
 }
 
 } // namespace
+
+// Reads `n` bytes from the stream into `out`, but in bounded slices so the
+// buffer grows only as data actually arrives. A frame length claim therefore
+// cannot force an up-to-kMaxFrameSize allocation up front: a peer that claims
+// a huge frame and sends nothing costs at most one slice.
+bool read_exact_chunked(mc::net::Stream& stream, size_t n, std::vector<uint8_t>* out) {
+  out->clear();
+  out->reserve(std::min(n, kMaxFrameSize));
+  std::array<uint8_t, 16384> chunk{};
+  size_t need = n;
+  while (need > 0) {
+    const size_t take = std::min(need, chunk.size());
+    if (!stream.read_exact(chunk.data(), take))
+      return false;
+    out->insert(out->end(), chunk.data(), chunk.data() + take);
+    need -= take;
+  }
+  return true;
+}
 
 std::optional<std::vector<uint8_t>> read_frame(mc::net::Stream& stream, int threshold) {
   auto length = read_varint(stream);
@@ -78,8 +125,8 @@ std::optional<std::vector<uint8_t>> read_frame(mc::net::Stream& stream, int thre
     // Plain frame: [length][packet data].
     if (length->value > kMaxFrameSize)
       return std::nullopt;
-    std::vector<uint8_t> payload(length->value);
-    if (!stream.read_exact(payload.data(), payload.size()))
+    std::vector<uint8_t> payload;
+    if (!read_exact_chunked(stream, length->value, &payload))
       return std::nullopt;
     return payload;
   }
@@ -93,8 +140,8 @@ std::optional<std::vector<uint8_t>> read_frame(mc::net::Stream& stream, int thre
   if (data_size > kMaxFrameSize)
     return std::nullopt;
 
-  std::vector<uint8_t> data(data_size);
-  if (!stream.read_exact(data.data(), data.size()))
+  std::vector<uint8_t> data;
+  if (!read_exact_chunked(stream, data_size, &data))
     return std::nullopt;
 
   if (data_length->value == 0) {

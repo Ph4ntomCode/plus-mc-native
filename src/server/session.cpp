@@ -3,6 +3,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstdint>
 #include <cstring>
@@ -39,6 +40,12 @@ struct Player {
   std::string name;
   uint8_t uuid[16]{};
   int threshold = -1; // this player's compression threshold
+  int32_t entity_id = 0;
+  uint8_t gamemode = 0;
+  // Last known stance, updated from the player's movement packets so other
+  // players are spawned at a sane position (feet y; look in degrees).
+  double x = 0, y = 0, z = 0;
+  float yaw = 0, pitch = 0;
 };
 
 std::mutex g_players_mutex;
@@ -79,6 +86,77 @@ std::string offline_uuid(const std::string& name) {
 bool write(mc::net::Stream& stream, int threshold, const std::vector<uint8_t>& payload) {
   std::lock_guard<std::mutex> lock(g_write_mutex);
   return mc::protocol::write_frame(stream, threshold, payload);
+}
+
+uint8_t angle_to_byte(float degrees) {
+  // Vanilla's Mth.packDegrees: (byte) floor(degrees * 256 / 360).
+  const float v = degrees * 256.0f / 360.0f;
+  return static_cast<uint8_t>(static_cast<int8_t>(std::floor(v)));
+}
+
+// Clientbound Player Info Update (0x46): add/update one player on the tab
+// list. 776 shape mirrors a live vanilla 26.2 capture byte-for-byte: actions
+// is an u8 bitmask with every bit set and payloads in mask order (0x01 add
+// player: name + game-profile properties; 0x02 initialize chat absent;
+// 0x04 game mode; 0x08 listed; 0x10 latency; 0x20 display name absent;
+// 0x40 list priority; 0x80 hat visible).
+std::vector<uint8_t> make_player_info_add(const Player& p) {
+  mc::net::Writer w;
+  w.varint(kPlayPlayerInfoUpdateId);
+  w.u8(0xFF);  // actions
+  w.varint(1); // number of players
+  w.bytes(p.uuid, 16);
+  w.string(p.name);
+  w.varint(0); // game profile properties (offline: none yet, so no skins)
+  w.u8(0);     // initialize chat: absent
+  w.varint(p.gamemode);
+  w.u8(1);     // listed
+  w.varint(0); // latency (ping)
+  w.u8(0);     // display name: absent
+  w.varint(0); // list priority
+  w.u8(0);     // hat: not visible
+  return std::move(w).take();
+}
+
+// Clientbound Spawn Entity (0x01) for another player (vanilla 26.2 sends
+// players through the generic Add Entity packet). Field order and sizes match
+// a live capture: id, uuid, entity-type registry varint, x/y/z doubles,
+// zero-velocity LpVec3 (single 0x00 byte when zero), xRot/yRot/yHeadRot angle
+// bytes, then a data varint. The player entity type is registry index 156 in
+// 776 (observed on the wire from a real 26.2 server).
+std::vector<uint8_t> make_player_spawn(const Player& p) {
+  mc::net::Writer w;
+  w.varint(kPlaySpawnEntityId);
+  w.varint(static_cast<uint32_t>(p.entity_id));
+  w.bytes(p.uuid, 16);
+  w.varint(kPlayerEntityTypeId); // 156: minecraft:player (776)
+  w.f64(p.x);
+  w.f64(p.y);
+  w.f64(p.z);
+  w.u8(0); // velocity (LpVec3, zero)
+  w.u8(angle_to_byte(p.pitch));
+  w.u8(angle_to_byte(p.yaw));
+  w.u8(angle_to_byte(p.yaw)); // head yaw tracks body yaw
+  w.varint(0);                // data
+  return std::move(w).take();
+}
+
+// Clientbound Player Info Remove (0x45): remove a player from the tab list.
+std::vector<uint8_t> make_player_remove(const Player& p) {
+  mc::net::Writer w;
+  w.varint(kPlayPlayerInfoRemoveId);
+  w.varint(1);
+  w.bytes(p.uuid, 16);
+  return std::move(w).take();
+}
+
+// Clientbound Remove Entities (0x4d): despawn an entity in-world.
+std::vector<uint8_t> make_remove_entities(const Player& p) {
+  mc::net::Writer w;
+  w.varint(kPlayRemoveEntitiesId);
+  w.varint(1);
+  w.varint(static_cast<uint32_t>(p.entity_id));
+  return std::move(w).take();
 }
 
 int64_t monotonic_ms() {
@@ -493,6 +571,60 @@ void handle_ping_request(PlayState& st, mc::net::Reader& r) {
   write(*st.io, st.threshold, std::move(p).take());
 }
 
+// Keeps the registry entry's stance fresh so other players spawn at the
+// tracked position (feet y) rather than the world spawn.
+void update_self_stance(PlayState& st, double x, double y, double z, bool has_look, float yaw,
+                        float pitch) {
+  std::lock_guard<std::mutex> lock(g_players_mutex);
+  for (auto& p : g_players) {
+    if (p.io == st.io) {
+      p.x = x;
+      p.y = y;
+      p.z = z;
+      if (has_look) {
+        p.yaw = yaw;
+        p.pitch = pitch;
+      }
+      return;
+    }
+  }
+}
+
+// Move Player Position: feet x/y/z doubles + on-ground bool.
+void handle_position(PlayState& st, mc::net::Reader& r) {
+  double x = 0, y = 0, z = 0;
+  uint8_t ground = 0;
+  if (!r.f64(&x) || !r.f64(&y) || !r.f64(&z) || !r.u8(&ground))
+    return;
+  update_self_stance(st, x, y, z, false, 0.0f, 0.0f);
+}
+
+// Move Player Position & Rotation: position + yaw/pitch + on-ground.
+void handle_position_look(PlayState& st, mc::net::Reader& r) {
+  double x = 0, y = 0, z = 0;
+  float yaw = 0, pitch = 0;
+  uint8_t ground = 0;
+  if (!r.f64(&x) || !r.f64(&y) || !r.f64(&z) || !r.f32(&yaw) || !r.f32(&pitch) || !r.u8(&ground))
+    return;
+  update_self_stance(st, x, y, z, true, yaw, pitch);
+}
+
+// Move Player Rotation: yaw/pitch + on-ground (position unchanged).
+void handle_look(PlayState& st, mc::net::Reader& r) {
+  float yaw = 0, pitch = 0;
+  uint8_t ground = 0;
+  if (!r.f32(&yaw) || !r.f32(&pitch) || !r.u8(&ground))
+    return;
+  std::lock_guard<std::mutex> lock(g_players_mutex);
+  for (auto& p : g_players) {
+    if (p.io == st.io) {
+      p.yaw = yaw;
+      p.pitch = pitch;
+      return;
+    }
+  }
+}
+
 struct PlayHandler {
   const char* name; // canonical packet name (packet_table.h)
   void (*fn)(PlayState&, mc::net::Reader&);
@@ -502,6 +634,10 @@ constexpr PlayHandler kPlayHandlers[] = {
     {"chat_message", handle_chat_message},
     {"keep_alive", handle_keep_alive},
     {"ping_request", handle_ping_request},
+    // Movement: recognized and tracked (registry stance) but otherwise inert.
+    {"position", handle_position},
+    {"position_look", handle_position_look},
+    {"look", handle_look},
 };
 
 const PlayHandler* find_play_handler(const char* name) {
@@ -515,22 +651,6 @@ bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& setting
               const std::string& name, const uint8_t uuid[16]) {
   const auto& cc = settings.client_config;
   const int32_t entity_id = static_cast<int32_t>(g_next_entity_id.fetch_add(1));
-
-  Player me{&io, name, {}, threshold};
-  std::memcpy(me.uuid, uuid, 16);
-  {
-    std::lock_guard<std::mutex> lock(g_players_mutex);
-    g_players.push_back(me);
-  }
-  auto unregister = [&] {
-    std::lock_guard<std::mutex> lock(g_players_mutex);
-    for (size_t i = 0; i < g_players.size(); ++i) {
-      if (g_players[i].io == &io) {
-        g_players.erase(g_players.begin() + static_cast<ptrdiff_t>(i));
-        break;
-      }
-    }
-  };
 
   auto entry_index = [&](const std::string& rid, const std::string& entry) -> int {
     for (const auto& [id, entries] : cc.registries) {
@@ -672,6 +792,56 @@ bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& setting
       return false;
   }
 
+  // ---- Register with the global player registry and announce presence. ----
+  // Mirrors vanilla 26.2: everyone already in play receives the newcomer's tab
+  // entry + Add Entity spawn once the newcomer's world is ready (right after
+  // its chunk batch), and the newcomer receives its own tab entry plus every
+  // existing player's entry + spawn. (Vanilla sends the tab entries before the
+  // chunks; here they follow the batch — clients accept adds any time in play.)
+  Player me{&io,
+            name,
+            {},
+            threshold,
+            entity_id,
+            static_cast<uint8_t>(settings.gamemode),
+            settings.spawn_x,
+            settings.spawn_y,
+            settings.spawn_z,
+            0.0f,
+            0.0f};
+  std::memcpy(me.uuid, uuid, 16);
+  {
+    std::lock_guard<std::mutex> lock(g_players_mutex);
+    g_players.push_back(me);
+  }
+  {
+    // Snapshot under the registry lock, then write frames without holding it
+    // (write() takes the global write lock; never nest the two).
+    std::vector<Player> others;
+    {
+      std::lock_guard<std::mutex> lock(g_players_mutex);
+      for (const auto& p : g_players)
+        if (p.io != &io)
+          others.push_back(p);
+    }
+    // To me: my own tab entry, then each existing player's entry + spawn.
+    write(io, threshold, make_player_info_add(me));
+    for (const auto& o : others) {
+      write(io, threshold, make_player_info_add(o));
+      write(io, threshold, make_player_spawn(o));
+    }
+    // To everyone else: my tab entry + spawn. Best-effort: a recipient may
+    // have just disconnected, in which case the frame write simply fails.
+    if (!others.empty()) {
+      const std::vector<uint8_t> add_me = make_player_info_add(me);
+      const std::vector<uint8_t> spawn_me = make_player_spawn(me);
+      for (const auto& o : others) {
+        write(*o.io, o.threshold, add_me);
+        write(*o.io, o.threshold, spawn_me);
+      }
+    }
+  }
+
   log::info(name, " joined the game (entity ", entity_id, ")");
 
   // ---- Keep-alives / liveness (play state) ----
@@ -757,7 +927,29 @@ bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& setting
   if (ka_thread.joinable())
     ka_thread.join();
 
-  unregister();
+  // Leave: drop me from the registry and broadcast my departure (in-world
+  // despawn + tab-list removal) to everyone else, mirroring vanilla's leave
+  // burst: Remove Entities (0x4d) then Player Info Remove (0x45).
+  std::vector<Player> others;
+  {
+    std::lock_guard<std::mutex> lock(g_players_mutex);
+    for (auto it = g_players.begin(); it != g_players.end();) {
+      if (it->io == &io) {
+        it = g_players.erase(it);
+      } else {
+        others.push_back(*it);
+        ++it;
+      }
+    }
+  }
+  if (!others.empty()) {
+    const std::vector<uint8_t> despawn = make_remove_entities(me);
+    const std::vector<uint8_t> remove = make_player_remove(me);
+    for (const auto& o : others) {
+      write(*o.io, o.threshold, despawn);
+      write(*o.io, o.threshold, remove);
+    }
+  }
   return true;
 }
 

@@ -144,10 +144,84 @@ untouched code).
 - [ ] Clientbound ids still live in `ids.h` as constants — they move into data
       tables with codegen (codecs for both directions)
 
+## Player presence / tab list (DONE for protocol 776, validated)
+
+- [x] Wire formats reverse-engineered from **live vanilla 26.2 two-player
+      captures** (Alice idles, Bob joins/leaves), not guessed from the wiki:
+      Player Info Update 0x46 (u8 actions bitmask 0xFF + per-action payloads:
+      name/properties, init-chat absent, game mode, listed, latency, display
+      absent, priority, hat), Player Info Remove 0x45 (prefixed uuid array),
+      Remove Entities 0x4d (prefixed entity-id array), and Spawn Entity 0x01
+      for players — vanilla spawns players via the **generic Add Entity**
+      packet: id, uuid, `minecraft:player` registry index 156, x/y/z, LpVec3
+      velocity (single `0x00` when zero — format decoded from the decompiled
+      `LpVec3` class: 15-bit components + scale), xRot/yRot/yHeadRot, data
+- [x] `session.cpp` player registry rows now carry entity id, gamemode and a
+      last-known stance (updated from Move Player Position / Position & Look /
+      Rotation packets), so players spawn at tracked positions
+- [x] Presence handshake mirrors vanilla ordering: the joining player gets its
+      own tab entry plus every existing player's entry + spawn once its chunk
+      batch is sent; each existing player receives the newcomer's entry + spawn
+      at the same point. On leave the remaining players get the vanilla leave
+      burst (0x4d despawn then 0x45 tab remove)
+- [x] `tests/join_test.py` now asserts cross-presence: B sees A (tab + spawn
+      type 156, uuid == server offline-uuid re-derived in Python), A sees B,
+      B also gets its own entry, and A receives B's despawn + tab removal when
+      B closes
+
+Known interim gaps (real-client acceptance items, not protocol bugs):
+- No game-profile properties are forwarded yet, so entries have **no skin**
+  (offline players anyway have none); online-mode skins need the hasJoined
+  `textures` property stored on the profile and replayed here
+- No per-entity metadata (0x63) / attributes (0x83) after spawn — the client
+  uses defaults (fine for visibility)
+- No live movement relay between players (0x35/0x23 rel-move/teleport): a
+  moving player is only re-spawned correctly for late joiners at its tracked
+  position. Static presence is the milestone; movement relay is a follow-up
+
+## Fuzz target for the parsing layer (DONE, corpus committed)
+
+- [x] `fuzz/frame_reader_fuzz.cpp` — one input, three views: (1) as a frame
+      buffer through `consume_frame()` (the poll-loop path), (2) as a raw byte
+      stream through `read_frame()` via a memory `Stream` (the socket path),
+      (3) as bare bytes for `decode_varint()`. Every frame that parses is then
+      walked with `net::Reader` under a deterministic, data-selected sequence
+      of typed reads. Codec contracts are asserted with `__builtin_trap`:
+      failed decodes must not advance the reader, successful ones must, and
+      positions never leave the buffer
+- [x] `fuzz/CMakeLists.txt` — two targets sharing the harness:
+      `fuzz-frame-standalone` (driver main + corpus replay + deterministic
+      pseudo-random + mutated inputs; builds with any compiler so it runs
+      under ASan/UBSan on toolchains without libFuzzer) and, when the compiler
+      accepts it, `fuzz-frame-reader` (real libFuzzer). Enabled by
+      `-DPLUSMC_BUILD_FUZZERS=ON`; seed corpus in `fuzz/corpus/frame_reader/`
+      (valid plain/compressed frames across thresholds + hostile inputs:
+      oversized claims, truncated varints, corrupt zlib)
+- [x] First campaign (120k inputs, ASan/UBSan, corpus-mutating) — no crashes.
+      The harness immediately exposed two resource-waste paths that are also
+      genuine server hardening wins, both fixed in `framing.cpp`:
+      - `read_frame` allocated the full claimed frame size (up to 8 MiB)
+        before any bytes arrived; a hostile length claim forced the
+        allocation even against a silent peer. Now reads in 16 KiB slices
+        (`read_exact_chunked`), so memory tracks bytes actually received
+      - `inflate_all` pre-sized its output to the claimed uncompressed size;
+        a garbage/lying stream cost a full up-to-8 MiB allocation. Now
+        inflates in bounded chunks and grows only as output is produced
+      Both keep the exact success semantics (stream end, exact size, all
+      input consumed) — the full ctest suite re-verified after the change
+
+Build/run (documented in `fuzz/CMakeLists.txt`):
+
+```
+cmake -B build-fuzz -DPLUSMC_BUILD_FUZZERS=ON \
+      -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -g"
+cmake --build build-fuzz --target fuzz-frame-standalone
+./build-fuzz/fuzz/fuzz-frame-standalone fuzz/corpus/frame_reader/* --iters 120000
+```
+
 ## Remaining Phase-1 work (ordered)
 
 Play slice gap (real-client presentation):
-- [ ] Tab list (player info) + skins for other players
 - [ ] Manual acceptance: join with a real 26.x client through the full flow
 
 Login slice (online mode):
@@ -156,7 +230,8 @@ Login slice (online mode):
       server
 
 Cross-cutting:
-- [ ] **Fuzz target** for frame parsing / `Reader` (libFuzzer), first CI corpus
+- [ ] CI wiring: run `fuzz-frame-standalone` (or libFuzzer where supported) in
+      the CI pipeline with a time budget
 
 ## Notes / open items
 

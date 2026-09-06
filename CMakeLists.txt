@@ -43,6 +43,14 @@ endif()
 add_subdirectory(src)
 
 # ---------------------------------------------------------------------------
+# Fuzz targets (opt-in; need the protocol core built above)
+# ---------------------------------------------------------------------------
+option(PLUSMC_BUILD_FUZZERS "Build protocol fuzz targets" OFF)
+if(PLUSMC_BUILD_FUZZERS)
+  add_subdirectory(fuzz)
+endif()
+
+# ---------------------------------------------------------------------------
 # Tests
 # ---------------------------------------------------------------------------
 include(CTest)

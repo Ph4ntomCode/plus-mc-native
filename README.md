@@ -16,8 +16,10 @@ scale, vanilla fidelity, and plugin compatibility, the way PumpkinMC is in Rust 
 > serves **server list ping** and a full **join → play** flow for the current version
 > (26.2 / protocol 776): login (**offline or `--online-mode` with RSA encryption +
 > Yggdrasil auth**), known-packs negotiation, registry data, a void world with spawn
-> chunk batch, keep-alives, and two-player chat relay — byte-validated against a live
-> vanilla 26.2 capture, with the online flow tested against a stubbed session server.
+> chunk batch, keep-alives, two-player chat relay, and **player presence** (tab list +
+> in-world spawn/despawn as players join and leave, byte-validated against live
+> two-player vanilla 26.2 captures) — with the online flow tested against a stubbed
+> session server.
 > Progress tracker: `docs/PHASE1.md`. Roadmap: `docs/PLAN.md`.
 
 ## Layout
@@ -50,8 +52,12 @@ ctest --test-dir build --output-on-failure   # smoke + status/ping + join + join
 The advertised version comes from the newest extract under `data/vanilla/` (run the
 vanilla-data tool first) or `--protocol`/`--version-name` overrides. Point any Minecraft
 client's server list at it, or drive a full offline join with `tests/join_test.py` (it
-implements a raw-socket 26.2 client: login → configuration → play, two players, chat
-relay, movement, graceful shutdown).
+implements a raw-socket 26.2 client: login → configuration → play, two players, tab
+presence, chat relay, movement, leave handling, graceful shutdown).
+
+Fuzz the protocol parsing layer (frame parsing + codec) with `fuzz/frame_reader_fuzz.cpp`
+— a libFuzzer target where the toolchain supports it, plus a standalone driver that runs
+under ASan/UBSan anywhere. Build with `-DPLUSMC_BUILD_FUZZERS=ON`; see `fuzz/CMakeLists.txt`.
 
 
 ## Usage: vanilla-data

@@ -45,6 +45,7 @@ constexpr int kConfigKnownPacksCbId = 0x0e; // "select_known_packs" (server -> c
 
 // --- Play (clientbound) ---
 constexpr int kPlayBundleDelimiterId = 0x00;
+constexpr int kPlaySpawnEntityId = 0x01; // spawn_entity / Add Entity
 constexpr int kPlayChunkBatchStartId = 0x0c;
 constexpr int kPlayChunkBatchFinishedId = 0x0b;
 constexpr int kPlayGameEventId = 0x26;
@@ -53,7 +54,9 @@ constexpr int kPlayKeepAliveCbId = 0x2c;
 constexpr int kPlayChunkDataId = 0x2d; // level_chunk_with_light
 constexpr int kPlayPlayerAbilitiesId = 0x40;
 constexpr int kPlayPlayerChatId = 0x41; // player_chat (signed chat display)
+constexpr int kPlayPlayerInfoRemoveId = 0x45;
 constexpr int kPlayPlayerInfoUpdateId = 0x46;
+constexpr int kPlayRemoveEntitiesId = 0x4d;
 constexpr int kPlayPlayerPositionId = 0x48; // synchronize player position
 constexpr int kPlaySystemChatId = 0x79;
 constexpr int kPlaySetDefaultSpawnId = 0x61; // set_default_spawn_position
@@ -62,7 +65,13 @@ constexpr int kPlaySetHeldSlotId = 0x69;
 constexpr int kPlaySetTimeId = 0x71;    // set_time
 constexpr int kPlayUpdateTagsId = 0x85; // update_tags (play; per live capture)
 constexpr int kPlayDisconnectId = 0x20; // disconnect (play)
-constexpr int kPlayPingCbId = 0x3d;     // ping
-constexpr int kPlayPongCbId = 0x3e;     // pong_response
+
+// Index of minecraft:player in the 776 minecraft:entity_type registry (the
+// Add Entity type varint). Observed on the wire from a real vanilla 26.2
+// server spawning a player. Client-baked registry, so it is not part of the
+// synchronized config registries.
+constexpr uint32_t kPlayerEntityTypeId = 156;
+constexpr int kPlayPingCbId = 0x3d; // ping
+constexpr int kPlayPongCbId = 0x3e; // pong_response
 
 } // namespace mc::protocol
