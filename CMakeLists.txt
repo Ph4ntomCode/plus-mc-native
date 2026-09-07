@@ -55,6 +55,27 @@ endif()
 # ---------------------------------------------------------------------------
 include(CTest)
 if(BUILD_TESTING)
+  # Milestone A: NBT parser against the committed flat-world chunk fixture.
+  add_executable(plusmc-nbt-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/nbt_fixture_test.cpp)
+  target_link_libraries(plusmc-nbt-test PRIVATE plusmc-core)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(plusmc-nbt-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME nbt-fixture
+    COMMAND plusmc-nbt-test
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/r.0.0.mca)
+  # Milestone A: the chunk encoder reproduces the captured vanilla body for
+  # the same chunk byte-for-byte (fixture region dir + reference hex).
+  add_executable(plusmc-encode-test
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/encode_fixture_test.cpp)
+  target_link_libraries(plusmc-encode-test PRIVATE plusmc-core)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(plusmc-encode-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME encode-fixture
+    COMMAND plusmc-encode-test
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/chunk000_0_0_body.hex)
   find_package(Python3 COMPONENTS Interpreter)
   if(Python3_Interpreter_FOUND)
     add_test(NAME vanilla-data-smoke
@@ -84,6 +105,13 @@ if(BUILD_TESTING)
           COMMAND ${Python3_EXECUTABLE}
                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/online_join_test.py
                   $<TARGET_FILE:plusmc>)
+        # Phase-2 milestone A: real chunks stream from an Anvil world; the
+        # streamed chunk (0,0) is byte-identical to the vanilla capture.
+        add_test(NAME world-join
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/world_join_test.py
+                  $<TARGET_FILE:plusmc>
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures)
         # Join/leave churn + concurrent movement (registry broadcast safety;
         # the interesting run is under ASan).
         add_test(NAME join-churn

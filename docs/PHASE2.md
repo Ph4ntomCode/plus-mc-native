@@ -76,7 +76,7 @@ vanilla 26.2 server** and/or an **independent decoder** before it counts.
   (void world) has **no masks at all**, which is what our void emitter sends.
 - **Recon artifact worlds** (regenerable, not committed): a seed-42 flat world
   is byte-reproducible across runs (only the heightmap *order* differs), so the
-  committed fixtures under `tests/fixtures/` (the trimmed `r.0.0.flat.mca` +
+  committed fixtures under `tests/fixtures/` (the trimmed `r.0.0.mca` +
   captured chunk bodies) stay valid ground truth. `tools/vanilla_capture.py`
   (compression-aware, offline mode) regenerates fresh captures from a live
   26.2 server.
@@ -95,14 +95,50 @@ vanilla's two remaining spawn-platform chunks carry extra worldgen content).
 
 ## Milestones
 
-- **A — Anvil read + real chunk stream (in progress).** NBT reader
+- **A — Anvil read + real chunk stream (done).** NBT reader
   (`src/world/nbt.*`), region reader (`src/world/anvil.*`), in-memory chunk
-  model + wire encoder (`src/world/chunk.*`, `src/server/world_chunk.*` or
-  replacement of the void emitter), `--world <dir>` server flag (default stays
-  the Phase-1 void world so existing tests are untouched). **Verify**: our
-  encoder reproduces the captured vanilla chunk (0,0) body byte-for-byte from
-  the same world's `.mca`; join bots stream fixture chunks; independent Python
-  decoder agrees.
+  model + wire encoder (`src/world/chunk.*` + `src/world/registry.*`), and
+  `--world <dir>` server flag (default stays the Phase-1 void world so
+  existing tests are untouched). **Verify (all green)**: the encoder
+  reproduces the captured vanilla chunk (0,0) body byte-for-byte from the
+  same world's `.mca` (`plusmc-encode-test`, 7280 bytes identical); the
+  `world-join` integration test streams that chunk through a real join and
+  the independent Python decoder agrees; full ctest matrix + ASan pass.
+
+## Milestone A — implementation notes
+
+- `AnvilWorld::open_world(dir)` resolves the 26.2 dimension folder
+  (`dimensions/minecraft/overworld/region`, legacy `region/` fallback) and
+  serves chunk loads from region files (lazy open, whole-file read, chunk +
+  region caches behind one mutex; region records zlib/gzip/raw). Missing or
+  corrupt chunks return nullopt — the session falls back to the byte-validated
+  void body for those, so a world with ungenerated surroundings still joins.
+  `world_spawn()` reads level.dat (gzip NBT, root or `Data` compound) so
+  `--world` spawns at the world's real spawn; without level.dat the defaults
+  (inside chunk (0,0)) stand.
+- `parse_chunk_nbt` (chunk.h) fills a full-height column from the disk
+  sections: paletted containers are expanded to per-cell indices (LSB-first
+  big-endian longs, y-major), heightmaps kept verbatim, sky/block light
+  arrays kept. Every absent-tag path is guarded (a malformed world file must
+  never crash the server).
+- `encode_chunk_body` re-encodes disk state to the exact clientbound bytes:
+  sections as `u16 non-air + u16 fluid + states container + biomes
+  container`; containers `[bits][palette][packed longs]` with vanilla bit
+  widths; heightmaps in the committed capture order (5,4,1); light per the
+  engine rule above (lit range = [min_section_y-1, highest-block-section+1];
+  real bits for non-zero disk arrays, empty bits for the all-zero retained
+  slots — a fully air column emits nothing).
+- Registry lookups are interfaces (`BlockStateTable` / `BiomeNameTable`);
+  milestone A ships `milestone_a_block_states()` (air/dirt/grass/bedrock —
+  ids 0/10/9/85, cross-verified against minecraft-data 26.1 and the capture)
+  and `NameListBiomeTable` over the advertised worldgen/biome listing.
+  Milestone B replaces the block table with the full generated registry; the
+  biome listing is selected by content (plains + the_void present) because
+  the clientconfig registry-id naming (`worldgen_biome` file stem) is not
+  guaranteed stable — a config-phase naming follow-up is tracked there.
+- The milestone-A block table deliberately covers only the fixture states: a
+  chunk holding anything else encodes to nullopt and the session falls back
+  to the void body with a warning (correct behavior until milestone B).
 - **B — Block-state registry.** Network block-state id table (registry order +
   per-block states) sourced from minecraft-data 26.1 (protocol 775) or a
   generated extract; wire palette entries emitted as ids; covers place/break.
@@ -121,13 +157,16 @@ vanilla's two remaining spawn-platform chunks carry extra worldgen content).
 
 Tests must run without a live vanilla server, so byte-verification fixtures are
 committed under `tests/fixtures/`:
-- `r.0.0.flat.mca` — a trimmed region holding only chunk (0,0) of the seed-42
-  flat world (8 KiB; chunk record at sector 1, exactly as a real region file
-  is laid out), taken from the same live world whose wire bodies were
-  captured into
+- `r.0.0.mca` — a trimmed region holding only chunk (0,0) of the seed-42 flat
+  world (8 KiB; chunk record at sector 1 under the vanilla file name,
+  exactly as a real region file is laid out), taken from the same live world
+  whose wire bodies were captured into
 - `chunk_capture_26_flat.json` — the 9 captured clientbound bodies (hex) for
-  that world's spawn batch, keyed "cx,cz"; chunk (0,0) is 7280 bytes. Both are
-  regenerated together by `tools/vanilla_capture.py` against a live 26.2
-  server; only the heightmap order in the captures varies run-to-run.
+  that world's spawn batch, keyed "cx,cz"; chunk (0,0) is 7280 bytes.
+- `chunk000_0_0_body.hex` — just chunk (0,0)'s body, for the C++ encoder
+  test. All three are regenerated together by `tools/vanilla_capture.py`
+  against a live 26.2 server; only the heightmap order in the captures varies
+  run-to-run (the C++ test compares strictly against our canonical 5,4,1
+  order, so a regenerated capture needs its reference hex re-extracted).
 - `tools/chunk_decode.py` — the independent decoder used by tests to
   double-check the encoder output.

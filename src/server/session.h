@@ -13,11 +13,13 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
 #include "net/tcp_server.h"
 #include "server/client_config.h"
+#include "world/anvil.h"
 
 namespace mc::server {
 
@@ -46,6 +48,13 @@ struct SessionSettings {
   int keep_alive_ms = 10000;
   int keep_alive_timeout_ms = 15000;
   ClientConfigData client_config; // registry listings + tags for our version
+  // Phase-2 milestone A: when set, the spawn chunk batch streams real chunks
+  // from this Anvil world (chunks missing on disk fall back to the void
+  // emitter). Null = the Phase-1 void world. Shared across connections.
+  std::shared_ptr<const mc::world::AnvilWorld> world;
+  // Advertised worldgen/biome registry order (from client_config); the chunk
+  // encoder resolves biome names to these wire ids.
+  std::vector<std::string> biome_registry;
 };
 
 // Runs one connection to completion (returns on disconnect / protocol error).

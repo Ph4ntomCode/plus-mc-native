@@ -16,12 +16,14 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 #include "core/log.h"
 #include "net/tcp_server.h"
 #include "server/client_config.h"
 #include "server/session.h"
+#include "world/anvil.h"
 
 namespace fs = std::filesystem;
 
@@ -48,6 +50,9 @@ struct Config {
   // handshake before Set Compression (modded/proxy compatibility); see
   // SessionSettings::login_plugin_channels.
   std::vector<std::string> login_plugin_channels;
+  // Phase-2 milestone A: serve an existing Anvil world instead of the
+  // Phase-1 void world. Empty = void world (default).
+  fs::path world_dir;
 };
 
 void print_usage() {
@@ -68,6 +73,10 @@ void print_usage() {
               "  --login-plugin-request <channel>\n"
               "                       Server-initiated Login Plugin Request (repeatable;\n"
               "                       modded/proxy handshakes). Default: none\n"
+              "  --world <dir>       Serve the existing Anvil world at <dir> (26.2 layout:\n"
+              "                       dimensions/minecraft/overworld/region). Spawn chunks\n"
+              "                       stream from disk; chunks missing from disk fall back\n"
+              "                       to the void emitter. Default: the void world\n"
               "  --debug             Verbose protocol logging\n"
               "  -h, --help           Show this help\n");
 }
@@ -218,6 +227,8 @@ Config parse_args(int argc, char** argv) {
       cfg.version_name = next("--version-name");
     } else if (a == "--online-mode") {
       cfg.online_mode = true;
+    } else if (a == "--world") {
+      cfg.world_dir = next("--world");
     } else if (a == "--login-plugin-request") {
       cfg.login_plugin_channels.push_back(next("--login-plugin-request"));
     } else if (a == "--debug") {
@@ -298,6 +309,46 @@ int main(int argc, char** argv) {
   if (!settings.client_config.ok())
     log::warn("no client config assets found under ", cfg.data_root.string(),
               "/clientconfig — clients will not be able to join (see docs/PHASE1.md)");
+
+  // Phase-2 milestone A: serve an existing Anvil world. The overworld region
+  // folder resolves per the 26.2 world layout; the spawn point comes from
+  // level.dat when present (else the defaults below, which sit inside chunk
+  // (0,0) so a fresh/trimmed world still shows terrain).
+  if (!cfg.world_dir.empty()) {
+    settings.world =
+        mc::world::AnvilWorld::open_world(cfg.world_dir, mc::world::kOverworldMinSectionY,
+                                          mc::world::kOverworldSectionCount);
+    if (!settings.world) {
+      log::error("--world ", cfg.world_dir.string(), " is not a readable directory");
+      return 1;
+    }
+    log::info("serving world ", cfg.world_dir.string(), " (regions under ",
+              settings.world->region_dir().string(), ")");
+    if (auto spawn = settings.world->world_spawn()) {
+      settings.spawn_x = std::get<0>(*spawn);
+      settings.spawn_y = std::get<1>(*spawn);
+      settings.spawn_z = std::get<2>(*spawn);
+      log::info("world spawn: ", settings.spawn_x, ", ", settings.spawn_y, ", ",
+                settings.spawn_z);
+    } else {
+      log::warn("--world: no level.dat spawn found; using ", settings.spawn_x, ",",
+                settings.spawn_y, ",", settings.spawn_z);
+    }
+  }
+  // Advertised worldgen/biome order feeds the chunk encoder's biome lookups.
+  // The registry id string depends on the clientconfig filename naming, so
+  // select by content (the only listing that contains biome names).
+  for (const auto& [rid, entries] : settings.client_config.registries) {
+    bool has_plains = false, has_void = false;
+    for (const auto& e : entries) {
+      if (e == "minecraft:plains") has_plains = true;
+      if (e == "minecraft:the_void") has_void = true;
+    }
+    if (has_plains && has_void) {
+      settings.biome_registry = entries;
+      break;
+    }
+  }
 
   mc::net::TcpServer server;
   mc::net::TcpServer::Options opts;

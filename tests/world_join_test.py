@@ -1,0 +1,157 @@
+#!/usr/bin/env python3
+"""Phase-2 milestone-A integration test: the server streams real Anvil chunks.
+
+Builds a minimal 26.2-layout world directory around the committed fixture
+region (tests/fixtures/r.0.0.mca, holding chunk (0,0) of the seed-42 flat
+world), starts plusmc with --world pointing at it, and joins as a raw 26.2
+client. Asserts:
+
+  1. login + configuration proceed exactly as in the void-world join test
+  2. the spawn chunk batch contains the real chunk (0,0): its body is
+     byte-identical to the chunk body a live vanilla 26.2 server sent for
+     that same chunk (tests/fixtures/chunk000_0_0_body.hex), and the
+     independent Python decoder reads terrain (24 sections, Y -4 carries
+     non_air=1024 with palette [bedrock,dirt,grass,air] = [85,10,9,0],
+     light masks sky {1,2} / empty sky {0} / empty block {0,1,2})
+  3. the 8 surrounding chunks are absent from disk and fall back to the
+     void emitter (1104-byte all-air bodies), and keep-alives flow
+  4. SIGTERM -> clean exit 0
+
+Usage: world_join_test.py /path/to/plusmc /path/to/tests/fixtures
+"""
+import os
+import pathlib
+import shutil
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+
+import join_test as JT  # helper client, framing + login/config flow (same dir)
+
+FIXTURES = pathlib.Path(sys.argv[2]).resolve()
+REPO = FIXTURES.parent.parent
+sys.path.insert(0, str(REPO / "tools"))
+import chunk_decode as CD  # independent decoder
+
+BIN = pathlib.Path(sys.argv[1]).resolve()
+HOST = "127.0.0.1"
+PLAYER = "WorldBob"
+
+# Spawn chunk coordinates for the default spawn (8.5, 100, 8.5): (0, 0).
+# Our encoder emits heightmaps in the committed capture order (5,4,1), so the
+# byte comparison below is strict.
+def main() -> None:
+    data_root = REPO / "data" / "vanilla"
+    assert data_root.is_dir(), "no data/vanilla extraction present; run tools/vanilla-data"
+    reference_hex = (FIXTURES / "chunk000_0_0_body.hex").read_text().strip()
+    assert len(reference_hex) // 2 == 7280
+
+    with tempfile.TemporaryDirectory(prefix="plusmc-world-") as td:
+        world = pathlib.Path(td) / "world"
+        region_dir = world / "dimensions" / "minecraft" / "overworld" / "region"
+        region_dir.mkdir(parents=True)
+        shutil.copyfile(FIXTURES / "r.0.0.mca", region_dir / "r.0.0.mca")
+
+        env = dict(os.environ)
+        env["PLUSMC_KEEPALIVE_MS"] = "1200"
+        env["PLUSMC_KEEPALIVE_TIMEOUT_MS"] = "4000"
+        proc = subprocess.Popen(
+            [str(BIN), "--host", HOST, "--port", "0", "--world", str(world),
+             "--data", str(data_root)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            env=env,
+        )
+        try:
+            port = JT.wait_for_listen_line(proc, time.time() + 15)
+            # Wait until the server reports it is serving the world (startup
+            # ordering vs the listen line is benign either way).
+            a = JT.Client(PLAYER, port)
+            join_body, flags, comp = a.join()
+            eid, dims = JT.decode_join_game(join_body)
+            assert flags["brand"] and flags["registry"] >= 20 and flags["tags"], flags
+            assert comp and dims[:1] == ["minecraft:overworld"], dims
+            assert eid > 0
+
+            seen = {"chunks": {}, "batch_size": None, "ka": 0, "info": [], "spawns": []}
+            for _ in range(400):
+                pid, body = a.read_pkt()
+                if pid == 0x2D:  # level chunk with light
+                    x, z = struct.unpack(">ii", body[:8])
+                    seen["chunks"][(x, z)] = body
+                elif pid == 0x0B:  # chunk batch finished
+                    n, _ = JT.rd_varint(body)
+                    seen["batch_size"] = n
+                    break
+                elif pid == 0x2C:  # keep-alive: ack
+                    JT.unpack_keepalive(a, body)
+                    seen["ka"] += 1
+                elif pid == 0x46:
+                    seen["info"].extend(JT.decode_player_info_add(body))
+                elif pid == 0x01:
+                    seen["spawns"].append(JT.decode_spawn_entity(body))
+            assert seen["batch_size"] == 9, seen["batch_size"]
+            assert len(seen["chunks"]) == 9, sorted(seen["chunks"])
+            assert (0, 0) in seen["chunks"]
+
+            # The real chunk must be byte-identical to the live-vanilla capture.
+            body00 = seen["chunks"][(0, 0)]
+            assert body00.hex() == reference_hex, (
+                f"chunk (0,0) differs from the vanilla capture: "
+                f"{len(body00)} vs {len(reference_hex)//2} bytes")
+            print("world chunk (0,0): byte-identical to the live vanilla capture")
+
+            # Independent decoder cross-check on the streamed body.
+            dec = CD.decode(body00)
+            assert len(dec["sections"]) == 24
+            s0 = dec["sections"][0]
+            assert s0["non_air"] == 1024, s0
+            assert s0["states"] == [85, 10, 9, 0], s0  # bedrock/dirt/grass/air
+            assert s0["biomes"] == [40], s0  # plains
+            assert [t for t, _ in dec["heightmaps"]] == [5, 4, 1]
+            assert dec["masks"] == {"sky": [6], "block": [], "empty_sky": [1],
+                                    "empty_block": [7]}, dec["masks"]
+            assert len(dec["sky"]) == 2 and len(dec["block"]) == 0
+            print("decoder: terrain section, palette, light masks all correct")
+
+            # The other 8 spawn chunks are absent from the fixture world and
+            # must fall back to the byte-validated void body (1104 bytes).
+            for (x, z), body in seen["chunks"].items():
+                if (x, z) != (0, 0):
+                    assert len(body) == 1104, (x, z, len(body))
+            print("void fallback chunks around spawn: OK")
+
+            # Keep-alives flow (server considered us alive through the batch).
+            for _ in range(60):
+                pid, body = a.read_pkt()
+                if pid == 0x2C:
+                    JT.unpack_keepalive(a, body)
+                    seen["ka"] += 1
+                    break
+                assert pid not in (0x0B, 0x0C, 0x2D), f"late chunk packet 0x{pid:02x}"
+            assert seen["ka"] >= 1, "no keep-alive observed"
+            print("keep-alive: OK")
+
+            a.close()
+            proc.terminate()
+            try:
+                rc = proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+                raise AssertionError("plusmc did not exit after SIGTERM")
+            assert rc == 0, f"expected clean exit on SIGTERM, got {rc}"
+            print("graceful shutdown: OK")
+        except BaseException:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            raise
+    print("PASS")
+
+
+if __name__ == "__main__":
+    main()

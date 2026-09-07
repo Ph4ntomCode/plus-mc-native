@@ -11,7 +11,11 @@ add_library(plusmc-core STATIC
   server/online_auth.cpp
   server/session.cpp
   server/status.cpp
-  server/void_chunk.cpp)
+  server/void_chunk.cpp
+  world/anvil.cpp
+  world/chunk.cpp
+  world/nbt.cpp
+  world/registry.cpp)
 
 target_include_directories(plusmc-core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 

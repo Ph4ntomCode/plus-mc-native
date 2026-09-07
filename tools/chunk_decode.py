@@ -19,6 +19,10 @@ long count is *not* on the wire: it is implied by the bit width
 (ceil(4096 * bits / 64) longs). Pass --long-count to try the alternative
 layout (explicit varint long count) for calibration.
 
+Multi-byte integers (i32 x/z, the i64 arrays, container longs) are
+big-endian, matching the wire; mask long arrays read as big-endian so a sky
+mask 0x06 means slots {1,2} (sections Y = slot - 5).
+
 Usage:
     chunk_decode.py CAPTURE.JSON [CX,CZ] [--long-count]
 Reads a JSON dict of "cx,cz" -> hex body (as captured by tools/capture.py).
@@ -48,11 +52,12 @@ class R:
     def u8(self):
         return self.need(1)[0]
 
+    # All wire integers are big-endian.
     def u16(self):
-        return struct.unpack("<H", self.need(2))[0]
+        return struct.unpack(">H", self.need(2))[0]
 
     def i32(self):
-        return struct.unpack("<i", self.need(4))[0]
+        return struct.unpack(">i", self.need(4))[0]
 
     def varint(self):
         v = 0
@@ -65,7 +70,7 @@ class R:
 
     def i64s(self):
         n = self.varint()
-        return [struct.unpack("<q", self.need(8))[0] for _ in range(n)]
+        return [struct.unpack(">q", self.need(8))[0] for _ in range(n)]
 
     def bytes_varint(self):
         n = self.varint()

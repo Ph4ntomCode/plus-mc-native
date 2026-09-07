@@ -22,6 +22,9 @@
 #include "server/online_auth.h"
 #include "server/status.h"
 #include "server/void_chunk.h"
+#include "world/anvil.h"
+#include "world/chunk.h"
+#include "world/registry.h"
 
 namespace mc::server {
 
@@ -989,12 +992,30 @@ bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& setting
   }
 
   // Spawn chunk batch: lets the client leave the "Loading terrain" screen and
-  // renders the empty world around spawn. Mirrors vanilla 26.2's chunk
-  // delivery (Chunk Batch Start -> N chunks -> Chunk Batch Finished with the
-  // chunk count).
+  // renders the world around spawn. Mirrors vanilla 26.2's chunk delivery
+  // (Chunk Batch Start -> N chunks -> Chunk Batch Finished with the chunk
+  // count). With a world configured (Phase-2 milestone A) each spawn chunk is
+  // loaded from the Anvil region and encoded from its sections; chunks absent
+  // from disk (or holding block states the milestone-A table does not know)
+  // fall back to the byte-validated void body so the game still works.
   {
     const int spawn_cx = static_cast<int>(settings.spawn_x) >> 4;
     const int spawn_cz = static_cast<int>(settings.spawn_z) >> 4;
+    mc::world::NameListBiomeTable biomes(settings.biome_registry);
+    auto chunk_body = [&](int cx, int cz) -> std::vector<uint8_t> {
+      if (settings.world) {
+        const auto chunk = settings.world->load_chunk(cx, cz);
+        if (chunk) {
+          const auto& blocks = mc::world::milestone_a_block_states();
+          if (auto body = mc::world::encode_chunk_body(*chunk, blocks, biomes))
+            return *body;
+          log::warn(name, ": chunk (", cx, ",", cz,
+                    ") has states outside the milestone-A block table; sending "
+                    "void fallback");
+        }
+      }
+      return make_air_chunk_body(cx, cz);
+    };
     mc::net::Writer start;
     start.varint(kPlayChunkBatchStartId);
     if (!write(io, threshold, std::move(start).take()))
@@ -1003,7 +1024,7 @@ bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& setting
       for (int dz = -1; dz <= 1; ++dz) {
         mc::net::Writer c;
         c.varint(kPlayChunkDataId);
-        c.bytes(make_air_chunk_body(spawn_cx + dx, spawn_cz + dz));
+        c.bytes(chunk_body(spawn_cx + dx, spawn_cz + dz));
         if (!write(io, threshold, std::move(c).take()))
           return false;
       }
