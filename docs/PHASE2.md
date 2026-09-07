@@ -55,15 +55,48 @@ vanilla 26.2 server** and/or an **independent decoder** before it counts.
   **byte-fidelity checks must normalize heightmap order** (sort by type) before
   comparing against a capture.
 - **Chunk sections on the wire** (decompiled 26.2 writer + byte-verified):
-  `u16 block_count` (non-air), `u16 fluid_count`, then the block paletted
-  container, then the biome container. Container: `u8 bits`; bits = 0 →
-  singleton (one value varint follows, the global network id); bits > 0 →
-  varint palette size + entries (global ids, varints) + the packed longs with
-  **no count on the wire** (implied: ceil(4096·bits/64) longs for blocks,
-  ceil(64·bits/64) for biomes). Longs are written big-endian; bit packing is
-  LSB-first within each long. A 26.2 all-air section in the the_void biome is
-  exactly 8 bytes: `00 00 00 00 00 00 00 3a` (count 0, fluid 0, air singleton
-  0, the_void singleton 0x3a=58).
+  `u16 non_air`, `u16 fluid`, then the block paletted container, then the
+  biome container. The two counts come from `LevelChunkSection
+  .recalcBlockCounts()`: `non_air` counts every cell whose state is not
+  air-like (fluids are non-air; air/cave_air/void_air are not), `fluid`
+  counts cells whose state carries a fluid (water/lava states and
+  waterlogged blocks). Container: `u8 bits`; bits = 0 → singleton (one value
+  varint follows, the global network id); otherwise a varint palette size +
+  entries (global ids, varints) *only when the palette is listed*, then the
+  packed longs with **no count on the wire**. Bit widths follow the
+  decompiled strategies: block containers list palettes at 1–8 bits but
+  force 2..16-entry palettes to 4 bits; biomes list at 1–3 bits; above that
+  both use *direct* mode (GlobalPalette: no palette list at all, cells are
+  raw global ids). Longs are written big-endian.
+- **Packed-long geometry (SimpleBitStorage) — the bug that ate real
+  chunks.** Values are NOT a contiguous bit stream: each long holds
+  `floor(64 / bits)` values LSB-first (value k at bits [k·bits, k·bits+bits))
+  with the remainder of the long unused. So the long count is
+  `ceil(cells / floor(64 / bits))`, NOT `ceil(cells·bits / 64)` whenever
+  64 % bits ≠ 0: a 5-bit 4096-cell container is 342 longs (12 values/long),
+  not 320; 6-bit is 410 (10/long), not 384. Milestone A only exercised
+  single/2/4-bit containers (which divide 64 evenly — and its terrain words
+  were uniform, so byte order was never really tested), so this lay dormant
+  until a real overworld chunk with 5- and 6-bit sections desynced every
+  decoder/encoder. Fixed in `unpack_cells`/`pack_cells` (chunk.cpp) and in
+  `chunk_decode.py`; verified byte-identical against live 26.2 chunks with
+  5- and 6-bit containers.
+- **Wire palette order == disk palette order**, with duplicate-id entries
+  collapsed: the NBT `unpack` path rebuilds the container from the disk
+  palette list (Linear/HashMap both preserve insertion order), so a freshly
+  loaded stable chunk is sent in disk order. A 26.2 save can list the same
+  state twice (observed: air at two palette entries); the wire lists it once
+  and cells keep pointing at the retained first entry. (Sections that were
+  ticked/resized in memory can reorder or grow extra dead entries — the
+  save-vs-send drift below.)
+- **Save-vs-send drift**: a live vanilla server ticks blocks between sending
+  a chunk and its next save, so the wire body and the on-disk chunk NBT of
+  the *same* world can differ in a handful of cells (grass→dirt, vines,
+  dripleaf waterlogging…). Any disk→wire state mapper must therefore pair
+  **per cell** and require cross-section consensus, not whole-section
+  palette alignment. A 26.2 all-air section in the the_void biome is exactly
+  8 bytes: `00 00 00 00 00 00 00 3a` (count 0, fluid 0, air singleton 0,
+  the_void singleton 0x3a=58).
 - **Light masks**: each mask is a varint-counted i64 array (BitSet
   `toLongArray`, big-endian longs). A mask bit at index i means light section
   `Y = minLightSection + i`, where `minLightSection = minSectionY − 1` (−5 for
@@ -168,5 +201,50 @@ committed under `tests/fixtures/`:
   against a live 26.2 server; only the heightmap order in the captures varies
   run-to-run (the C++ test compares strictly against our canonical 5,4,1
   order, so a regenerated capture needs its reference hex re-extracted).
+- `ow3region/r.-1.-1.mca` + `ow3_chunk_n2m1_body.hex` — the real-overworld
+  fixture: chunk (-2,-1) of a fresh seed-42 26.2 overworld (amethyst geode +
+  lush cave + surface terrain), trimmed from its region and its captured
+  body normalized to our heightmap order. `plusmc-encode-ow3-test` re-encodes
+  it and requires byte equality (38945 bytes) — this is the regression that
+  guards the 5/6-bit SimpleBitStorage packing, fluid/non-air counts,
+  duplicate-palette collapse and multi-biome sections that the flat fixture
+  never exercised.
 - `tools/chunk_decode.py` — the independent decoder used by tests to
-  double-check the encoder output.
+  double-check the encoder output. Its container reader implements the
+  SimpleBitStorage geometry above, direct-vs-listed thresholds (blocks > 8,
+  biomes > 3 bits), and 64-cell biome sizing.
+- `tools/map_states.py` — maps on-disk block-state names to their exact
+  clientbound network ids by decoding both sides per 4096-cell position
+  (`storage_cells`), accepting only names whose own cells agree and whose id
+  is consistent across sections, and discarding id-0 observations for
+  non-air names (drift artifacts). Regenerates
+  `src/world/observed_block_states.h`. Run against a capture + that world's
+  region folder from the same boot (the capture client and the save must be
+  near-identical; see `build/_dl/boot/run_ow3.sh` for the gen → save →
+  reboot → capture recipe).
+
+## Milestone A.5 — real overworld served byte-faithfully (done)
+
+Extends milestone A from the flat fixture to a real 26.2 overworld:
+
+- **Encoder fixes for real chunks** (`src/world/chunk.cpp`): SimpleBitStorage
+  per-long packing in both directions, disk bit width derived from the
+  palette size (save-time configuration) with the long count validated,
+  non-air/fluid counts matching `recalcBlockCounts` (air-like names; fluids
+  by name/waterlogged), duplicate palette ids collapsed with cells remapped
+  to the retained entry, and cave_air/void_air treated as air for the light
+  range.
+- **State table**: `tools/map_states.py` cell-aligns disk palettes (names)
+  with the clientbound palettes (ids) of the same chunks; the generated
+  `src/world/observed_block_states.h` (146 states incl. water/lava levels,
+  leaves, vines, ores — ids byte-verified from the live capture) plus the
+  milestone-A entries (bedrock) is what `--world` sessions resolve through
+  (`observed_block_states()` in registry.cpp).
+- **Verify (all green)**: boot vanilla 26.2 on a fresh seed-42 overworld,
+  capture 9 spawn chunks, reboot the saved world, capture again with a
+  ~4 s send→save window; serve the same world with `--world` and capture
+  ours. After heightmap-order normalization, 3 of 4 overlapping chunks are
+  **byte-identical** (up to 43 KB each); the 4th differs in exactly one cell
+  (a grass block the vanilla server itself ticked to dirt between its send
+  and save). The C++ `encode-ow3` fixture test pins chunk (-2,-1) at 38945
+  byte-identical bytes in CI.

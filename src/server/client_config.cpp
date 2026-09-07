@@ -88,7 +88,12 @@ ClientConfigData load_client_config(const std::string& data_root) {
   if (!fs::is_directory(cc))
     return out;
 
-  // Registry listings: registries/<suffix>.txt -> minecraft:<suffix>.
+  // Registry listings: registries/<suffix>.txt -> minecraft:<suffix>. The
+  // filename stem is a filesystem-safe form of the registry id; today the
+  // only synced registry whose id has a path separator is worldgen/biome,
+  // captured as worldgen_biome.txt. Sending the underscore form would make
+  // the client treat the listing as an unknown registry and silently fall
+  // back to its baked order (same numbers today, but not faithful).
   fs::path regs = cc / "registries";
   std::error_code rec;
   std::vector<fs::path> files;
@@ -100,7 +105,8 @@ ClientConfigData load_client_config(const std::string& data_root) {
   std::sort(files.begin(), files.end());
   for (const auto& f : files) {
     std::string suffix = f.stem().string();
-    std::string rid = "minecraft:" + suffix;
+    std::string rid =
+        suffix == "worldgen_biome" ? "minecraft:worldgen/biome" : "minecraft:" + suffix;
     std::string text = read_file(f);
     std::vector<std::string> names;
     size_t pos = 0;

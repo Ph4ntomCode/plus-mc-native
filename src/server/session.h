@@ -32,6 +32,9 @@ struct SessionSettings {
   int view_distance = 8;
   int simulation_distance = 8;
   int gamemode = 0; // 0 survival, 1 creative
+  // Join Game's "is flat" bit: true for the void world and superflat worlds,
+  // false for regular overworlds (set via --no-flat-world when serving one).
+  bool flat_world = true;
   // Online (premium) mode: RSA encryption handshake + Yggdrasil verification
   // during login. Offline by default (no session server dependency).
   bool online_mode = false;

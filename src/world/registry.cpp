@@ -2,6 +2,9 @@
 #include "world/registry.h"
 
 #include <algorithm>
+#include <cstddef>
+
+#include "world/observed_block_states.h"
 
 namespace mc::world {
 
@@ -12,7 +15,10 @@ std::optional<int32_t> StaticBlockStateTable::lookup(const BlockStateKey& key) c
   return std::nullopt;
 }
 
-const BlockStateTable& milestone_a_block_states() {
+namespace {
+// Concrete singleton the two public accessors share (so observed_block_states
+// can merge its entries without losing the concrete type).
+const StaticBlockStateTable& milestone_a_entries() {
   // Network block-state ids for protocol 776 / 26.2, byte-verified against
   // the committed fixture capture and minecraft-data 26.1 (see registry.h).
   static const StaticBlockStateTable table({
@@ -21,6 +27,45 @@ const BlockStateTable& milestone_a_block_states() {
       {{"minecraft:dirt", ""}, 10},
       {{"minecraft:grass_block", "snowy=false"}, 9},
   });
+  return table;
+}
+}  // namespace
+
+const BlockStateTable& milestone_a_block_states() {
+  return milestone_a_entries();
+}
+
+const BlockStateTable& observed_block_states() {
+  // kObservedBlockStates and kObservedBlockStateIds are emitted in the same
+  // (id, name, props) sort order, so index i of one corresponds to index i of
+  // the other (see tools/map_states.py). The live-overworld capture never
+  // cell-aligned on a bedrock cell (the spawn column's Y=-4 section drifted),
+  // so fold the milestone-A hand table in too — it is byte-verified bedrock
+  // ground truth from the flat fixture.
+  static const StaticBlockStateTable table = [] {
+    std::vector<std::pair<BlockStateKey, int32_t>> states;
+    states.reserve(kObservedBlockStateCount + 4);
+    const auto& extra = milestone_a_entries();
+    // Observed ids win (same values for overlapping states anyway); the
+    // milestone-A entries add byte-verified states the live capture never
+    // cell-aligned on (bedrock), as long as they are not duplicates.
+    for (int i = 0; i < kObservedBlockStateCount; ++i) {
+      BlockStateKey key;
+      key.name = kObservedBlockStates[i].first;
+      key.properties = kObservedBlockStates[i].second;
+      states.emplace_back(std::move(key), kObservedBlockStateIds[i]);
+    }
+    for (const auto& e : extra.entries()) {
+      bool dup = false;
+      for (const auto& [k, v] : states)
+        if (k == e.first) {
+          dup = true;
+          break;
+        }
+      if (!dup) states.emplace_back(e);
+    }
+    return StaticBlockStateTable(std::move(states));
+  }();
   return table;
 }
 

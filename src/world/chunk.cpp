@@ -14,30 +14,28 @@ namespace {
 // Disk container expansion (LSB-first packed longs, y-major cell order).
 // ---------------------------------------------------------------------------
 
-// Unpacks `count` values of `bits` bits each from big-endian longs with LSB
-// first bit order inside the long array (vanilla SimpleBitStorage layout).
+// Unpacks `count` values of `bits` bits each from the packed longs of a
+// vanilla SimpleBitStorage: floor(64 / bits) values per long, the k-th value
+// at bits [k*bits, k*bits+bits) (LSB-first), with the padding bits at the
+// top of each long unused. The longs are the storage's numeric words, which
+// travel big-endian on both disk (NBT) and wire (ByteBuf.writeLong), so the
+// values are read straight off the numeric word. This layout differs from a
+// contiguous bit stream whenever 64 % bits != 0 (bits=5 -> 12 values/long,
+// 342 longs for 4096 cells, not 320) — a real-world chunk made that obvious.
 bool unpack_cells(const std::vector<int64_t>& longs, int bits, int count,
                   std::vector<int32_t>* out) {
   if (bits < 1 || bits > 31) return false;
-  const size_t needed = static_cast<size_t>((count * bits + 63) / 64);
+  const int per_long = 64 / bits;
+  const size_t needed = static_cast<size_t>((count + per_long - 1) / per_long);
   if (longs.size() < needed) return false;
   out->resize(static_cast<size_t>(count));
-  // Convert the big-endian longs into a little-endian bit pool (long[i] bits
-  // [i*64, (i+1)*64)), then slice values out of it. Each wire long is the
-  // byte-reversed little-endian bit stream (SimpleBitStorage layout).
+  const uint64_t mask = (1ULL << bits) - 1;
   for (size_t i = 0; i < needed; ++i) {
-    const uint64_t v = static_cast<uint64_t>(longs[i]);
-    const uint64_t le = __builtin_bswap64(v);
-    int cell_base = static_cast<int>(i * 64 / bits);
-    int bit_base = static_cast<int>(i * 64 % bits);
-    // Place this long's 64 pool bits into the values they intersect.
-    for (int b = 0; b < 64; ++b) {
-      const int cell = cell_base + (bit_base + b) / bits;
-      if (cell >= count) break;
-      const int bit_in_cell = (bit_base + b) % bits;
-      if (bit_in_cell >= bits) continue;
-      const bool one = (le >> b) & 1ULL;
-      if (one) (*out)[static_cast<size_t>(cell)] |= 1 << bit_in_cell;
+    const uint64_t w = static_cast<uint64_t>(longs[i]);
+    for (int k = 0; k < per_long; ++k) {
+      const size_t cell = i * static_cast<size_t>(per_long) + static_cast<size_t>(k);
+      if (cell >= static_cast<size_t>(count)) break;
+      (*out)[cell] = static_cast<int32_t>((w >> (k * bits)) & mask);
     }
   }
   return true;
@@ -47,50 +45,64 @@ bool unpack_cells(const std::vector<int64_t>& longs, int bits, int count,
 // Wire container encoding (vanilla Strategy/Configuration bit widths).
 // ---------------------------------------------------------------------------
 
+// ceil(log2(size)) for size >= 1.
+int bits_needed(size_t size) {
+  int bits = 0;
+  while ((size_t{1} << bits) < size) ++bits;
+  return bits;
+}
+
 // Bits per entry for a block container with `size` distinct states, mirroring
 // the decompiled Strategy.createForBlockStates(): 1 state -> 0 (singleton),
-// 2..16 -> 4, then powers of two up to 8; more than 256 uses the global
-// palette (not supported yet; milestone B).
+// 2..16 -> 4 (FOUR_BITS_LINEAR), then ceil-log2 for 17..256; more than 256
+// uses the global palette (direct ids at ceil-log2 bits), which the encoder
+// does not support yet (milestone B). The *disk* bit width is identical
+// (the NBT codec stores bitsInStorage of the same configuration).
 int block_bits_for_palette_size(size_t size) {
   if (size <= 1) return 0;
   if (size <= 16) return 4;
-  if (size <= 32) return 5;
-  if (size <= 64) return 6;
-  if (size <= 128) return 7;
-  if (size <= 256) return 8;
-  return -1;  // global palette
+  const int b = bits_needed(size);
+  return b <= 15 ? b : -1;  // 17..32768 states
 }
 
-// Bits for a biome container (64 cells): 1 -> 0, 2 -> 1, 3..4 -> 2, 5..8 -> 3.
+// Bits for a biome container (64 cells): 1 -> 0, 2 -> 1, 3..4 -> 2, 5..8 -> 3
+// (linear palettes); more uses the global palette at ceil-log2 bits.
 int biome_bits_for_palette_size(size_t size) {
   if (size <= 1) return 0;
-  if (size <= 2) return 1;
+  if (size == 2) return 1;
   if (size <= 4) return 2;
   if (size <= 8) return 3;
-  return -1;  // global palette
+  const int b = bits_needed(size);
+  return b <= 15 ? b : -1;  // 9..32768 entries
 }
 
-// Packs `values` (each < 2^bits) into big-endian longs, LSB-first layout.
-// Returns false when a value overflows the bit width.
+// Expected packed-long count for `cells` values at `bits` (SimpleBitStorage
+// geometry: floor(64 / bits) values per long, padding at each word's top).
+size_t long_count_for(int cells, int bits) {
+  if (bits == 0) return 0;
+  const size_t per_long = static_cast<size_t>(64 / bits);
+  return (static_cast<size_t>(cells) + per_long - 1) / per_long;
+}
+
+// Packs `values` (each < 2^bits) into SimpleBitStorage numeric words (see
+// unpack_cells): floor(64 / bits) LSB-first values per long, unused padding
+// at each word's top. The caller writes the words big-endian (ByteBuf
+// writeLong) which is how vanilla emits them; returns false on overflow.
 bool pack_cells(const std::vector<int32_t>& values, int bits,
                 std::vector<int64_t>* out) {
-  const size_t nlongs = (values.size() * static_cast<size_t>(bits) + 63) / 64;
-  std::vector<uint64_t> le(nlongs, 0);
-  size_t bit = 0;
-  for (const int32_t v : values) {
+  const int per_long = 64 / bits;
+  const size_t nlongs =
+      (values.size() + static_cast<size_t>(per_long) - 1) / per_long;
+  std::vector<uint64_t> words(nlongs, 0);
+  for (size_t i = 0; i < values.size(); ++i) {
+    const int32_t v = values[i];
     if (v < 0 || v >= (1LL << bits)) return false;
-    for (int b = 0; b < bits; ++b) {
-      if ((v >> b) & 1) {
-        const size_t idx = (bit + static_cast<size_t>(b)) >> 6;
-        const unsigned bit_in = (bit + static_cast<size_t>(b)) & 63;
-        le[idx] |= 1ULL << bit_in;
-      }
-    }
-    bit += static_cast<size_t>(bits);
+    words[i / static_cast<size_t>(per_long)] |=
+        static_cast<uint64_t>(v) << ((i % static_cast<size_t>(per_long)) * bits);
   }
   out->resize(nlongs);
   for (size_t i = 0; i < nlongs; ++i)
-    (*out)[i] = static_cast<int64_t>(__builtin_bswap64(le[i]));
+    (*out)[i] = static_cast<int64_t>(words[i]);
   return true;
 }
 
@@ -227,20 +239,19 @@ bool parse_chunk_nbt(const nbt::Value& root, int min_section_y, int section_coun
           s.block_palette.push_back(std::move(key));
         }
       }
-      // Single-entry palettes store no `data` long array at all; multi-entry
-      // containers always carry one. Guard both shapes (a section can also
-      // legitimately be a single all-air entry with no data).
+      // The storage bit width is the save-time configuration for the palette
+      // size (vanilla Configuration), not something the NBT declares.
+      const int dbits = block_bits_for_palette_size(s.block_palette.size());
       const auto* data_child = nbt::child(*bs, "data");
       const auto* data = data_child ? nbt::as_longs(*data_child) : nullptr;
-      if (data != nullptr && !data->empty()) {
-        const int bits = static_cast<int>(data->size() * 64 / kBlockCellsPerSection);
-        if (bits < 1 || bits > 15 || !unpack_cells(*data, bits, kBlockCellsPerSection,
-                                                   &s.block_cells))
-          return false;
-      } else if (s.block_palette.size() == 1) {
+      if (dbits == 0) {
+        if (data != nullptr && !data->empty()) return false;
         s.block_cells.assign(kBlockCellsPerSection, 0);
       } else {
-        return false;  // multi-state palette without data is corrupt
+        if (data == nullptr ||
+            data->size() != long_count_for(kBlockCellsPerSection, dbits) ||
+            !unpack_cells(*data, dbits, kBlockCellsPerSection, &s.block_cells))
+          return false;  // multi-state palette without its data is corrupt
       }
     }
 
@@ -253,17 +264,17 @@ bool parse_chunk_nbt(const nbt::Value& root, int min_section_y, int section_coun
             s.biome_palette.emplace_back(*n);
         }
       }
+      const int dbits = biome_bits_for_palette_size(s.biome_palette.size());
       const auto* data_child = nbt::child(*bio, "data");
       const auto* data = data_child ? nbt::as_longs(*data_child) : nullptr;
-      if (data != nullptr && !data->empty()) {
-        const int bits = static_cast<int>(data->size() * 64 / kBiomeCellsPerSection);
-        if (bits < 1 || bits > 8 || !unpack_cells(*data, bits, kBiomeCellsPerSection,
-                                                  &s.biome_cells))
-          return false;
-      } else if (s.biome_palette.size() == 1) {
+      if (dbits == 0) {
+        if (data != nullptr && !data->empty()) return false;
         s.biome_cells.assign(kBiomeCellsPerSection, 0);
       } else {
-        return false;  // multi-state palette without data is corrupt
+        if (data == nullptr ||
+            data->size() != long_count_for(kBiomeCellsPerSection, dbits) ||
+            !unpack_cells(*data, dbits, kBiomeCellsPerSection, &s.biome_cells))
+          return false;
       }
     }
 
@@ -298,33 +309,65 @@ std::optional<std::vector<uint8_t>> encode_chunk_body(
     }
   }
 
-  // Sections: u16 non-air count, u16 fluid count (0 until milestone C knows
-  // which states are fluids), block container, biome container.
+  // Sections: u16 non-air count, u16 fluid count, block container, biome
+  // container. Vanilla's counts (LevelChunkSection.recalcBlockCounts):
+  //   non-air  = cells whose state is not air-like (fluids count as non-air),
+  //   fluid    = cells whose state carries a fluid (water/lava states, plus
+  //              waterlogged blocks — approximated here by the waterlogged
+  //              property until milestone C owns a fluid-state table).
   std::vector<uint8_t> section_bytes;
   for (const Section& s : chunk.sections) {
     mc::net::Writer sec;
 
     std::vector<int32_t> block_ids;
+    std::vector<int32_t> cell_rank;  // per disk palette entry: index into block_ids
+    std::vector<int32_t> per_entry_nonair;  // name-based air check, per palette entry
     int32_t non_air = 0;
+    int32_t fluid = 0;
     if (s.has_blocks) {
-      // Resolve palette entries in first-appearance cell order.
-      std::vector<int32_t> cell_ids(s.block_cells.size());
-      std::vector<int32_t> order;
-      order.reserve(s.block_palette.size());
-      for (size_t i = 0; i < s.block_cells.size(); ++i) {
-        const size_t pal = static_cast<size_t>(s.block_cells[i]);
-        if (pal >= s.block_palette.size()) return std::nullopt;
-        const auto id = blocks.lookup(s.block_palette[pal]);
+      // Resolve the disk palette in disk order and collapse duplicate ids
+      // (a 26.2 save can write the same state twice, e.g. air at two palette
+      // entries; the wire lists each state once). Cells keep working because
+      // the retained entry is the first occurrence.
+      block_ids.reserve(s.block_palette.size());
+      cell_rank.assign(s.block_palette.size(), -1);
+      per_entry_nonair.assign(s.block_palette.size(), 0);
+      for (size_t p = 0; p < s.block_palette.size(); ++p) {
+        const auto id = blocks.lookup(s.block_palette[p]);
         if (!id) return std::nullopt;
-        cell_ids[i] = *id;
-        if (*id != 0) ++non_air;
-        if (std::find(order.begin(), order.end(), *id) == order.end())
-          order.push_back(*id);
+        int rank = -1;
+        for (size_t q = 0; q < block_ids.size(); ++q) {
+          if (block_ids[q] == *id) {
+            rank = static_cast<int>(q);
+            break;
+          }
+        }
+        if (rank < 0) {
+          rank = static_cast<int>(block_ids.size());
+          block_ids.push_back(*id);
+        }
+        cell_rank[p] = rank;
+        const bool air_like = s.block_palette[p].name == "minecraft:air" ||
+                              s.block_palette[p].name == "minecraft:cave_air" ||
+                              s.block_palette[p].name == "minecraft:void_air";
+        per_entry_nonair[p] = air_like ? 0 : 1;
       }
-      block_ids = std::move(order);
       const int bits = block_bits_for_palette_size(block_ids.size());
-      if (bits < 0) return std::nullopt;  // global palette: milestone B
-      if (!append_container(sec, s.block_cells, block_ids, bits))
+      if (bits < 0 || bits > 8) return std::nullopt;  // global palette: milestone B
+      // Rewrite each cell to its canonical rank and accumulate the counts.
+      std::vector<int32_t> cells(s.block_cells.size());
+      for (size_t i = 0; i < s.block_cells.size(); ++i) {
+        const size_t p = static_cast<size_t>(s.block_cells[i]);
+        if (p >= cell_rank.size() || cell_rank[p] < 0) return std::nullopt;
+        cells[i] = cell_rank[p];
+        non_air += per_entry_nonair[p];
+        if (s.block_palette[p].name == "minecraft:water" ||
+            s.block_palette[p].name == "minecraft:lava" ||
+            (s.block_palette[p].properties.find("waterlogged=true") !=
+             std::string::npos))
+          ++fluid;
+      }
+      if (!append_container(sec, cells, block_ids, bits))
         return std::nullopt;
     } else {
       // All-air section: [bits 0][air id 0].
@@ -334,18 +377,31 @@ std::optional<std::vector<uint8_t>> encode_chunk_body(
 
     std::vector<int32_t> biome_ids;
     if (s.has_biomes) {
-      std::vector<int32_t> order;
-      order.reserve(s.biome_palette.size());
-      for (const auto& name : s.biome_palette) {
-        const auto id = biomes.lookup(name);
+      std::vector<int32_t> cells(s.biome_cells.size());
+      std::vector<int32_t> rank(s.biome_palette.size(), -1);
+      for (size_t p = 0; p < s.biome_palette.size(); ++p) {
+        const auto id = biomes.lookup(s.biome_palette[p]);
         if (!id) return std::nullopt;
-        if (std::find(order.begin(), order.end(), *id) == order.end())
-          order.push_back(*id);
+        int r = -1;
+        for (size_t q = 0; q < biome_ids.size(); ++q)
+          if (biome_ids[q] == *id) {
+            r = static_cast<int>(q);
+            break;
+          }
+        if (r < 0) {
+          r = static_cast<int>(biome_ids.size());
+          biome_ids.push_back(*id);
+        }
+        rank[p] = r;
       }
-      biome_ids = std::move(order);
+      for (size_t i = 0; i < s.biome_cells.size(); ++i) {
+        const size_t p = static_cast<size_t>(s.biome_cells[i]);
+        if (p >= rank.size() || rank[p] < 0) return std::nullopt;
+        cells[i] = rank[p];
+      }
       const int bits = biome_bits_for_palette_size(biome_ids.size());
-      if (bits < 0) return std::nullopt;  // global palette: milestone B
-      if (!append_container(sec, s.biome_cells, biome_ids, bits))
+      if (bits < 0 || bits > 3) return std::nullopt;  // global palette: milestone B
+      if (!append_container(sec, cells, biome_ids, bits))
         return std::nullopt;
     } else {
       // Section without biomes on disk: emit the empty-air fallback handled
@@ -356,7 +412,8 @@ std::optional<std::vector<uint8_t>> encode_chunk_body(
     }
 
     const std::vector<uint8_t> bytes = std::move(sec).take();
-    const uint16_t fluid_count = 0;  // milestone C
+    const uint16_t fluid_count = static_cast<uint16_t>(
+        fluid > 0xFFFF ? 0xFFFF : fluid);
     const uint16_t block_count = static_cast<uint16_t>(
         non_air > 0xFFFF ? 0xFFFF : non_air);
     section_bytes.push_back(static_cast<uint8_t>(block_count >> 8));
@@ -400,7 +457,9 @@ std::optional<std::vector<uint8_t>> encode_chunk_body(
       continue;
     const bool air_only = std::all_of(s.block_palette.begin(), s.block_palette.end(),
                                       [](const BlockStateKey& k) {
-                                        return k.name == "minecraft:air";
+                                        return k.name == "minecraft:air" ||
+                                               k.name == "minecraft:cave_air" ||
+                                               k.name == "minecraft:void_air";
                                       });
     if (!air_only && s.y > highest_block_section)
       highest_block_section = s.y;

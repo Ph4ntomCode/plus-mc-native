@@ -76,6 +76,19 @@ if(BUILD_TESTING)
     COMMAND plusmc-encode-test
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/chunk000_0_0_body.hex)
+  # Milestone-A.5: a real overworld chunk (5- and 6-bit paletted containers,
+  # fluids, multi-biome sections) also reproduces its captured vanilla body
+  # byte-for-byte; see tests/encode_ow3_test.cpp.
+  add_executable(plusmc-encode-ow3-test
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/encode_ow3_test.cpp)
+  target_link_libraries(plusmc-encode-ow3-test PRIVATE plusmc-core)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(plusmc-encode-ow3-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME encode-ow3
+    COMMAND plusmc-encode-ow3-test
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/ow3_chunk_n2m1_body.hex)
   find_package(Python3 COMPONENTS Interpreter)
   if(Python3_Interpreter_FOUND)
     add_test(NAME vanilla-data-smoke

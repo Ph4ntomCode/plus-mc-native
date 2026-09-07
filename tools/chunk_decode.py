@@ -80,25 +80,40 @@ class R:
         return len(self.b) - self.p
 
 
-def container(r, name, long_count, section_budget=None):
-    """Parse a paletted container; returns (bits, entries, n_longs_consumed)."""
+def container(r, name, long_count, cells=4096, section_budget=None):
+    """Parse a paletted container; returns (bits, entries, n_longs_consumed).
+
+    Codec (26.2 ground truth from the vanilla decompile, PalettedContainer):
+      - u8 bits
+      - bits == 0: single-value palette, one varint follows
+      - bits in [1, max_listed]: varint palette size + varint entries
+      - bits above max_listed: *direct/global* mode — no palette at all, the
+        longs hold global ids (GlobalPalette.read is a no-op)
+      - then the packed longs; count implied by the *storage geometry*:
+        SimpleBitStorage packs floor(64 / bits) values per long, so
+        n_longs = ceil(cells / floor(64 / bits)).  That is NOT
+        ceil(cells * bits / 64) when 64 % bits != 0 (bits=5 -> 342 longs for
+        4096 cells, not 320) — a real-world chunk made this bug obvious.
+    max_listed is 8 for block states (4096 cells) and 3 for biomes (64 cells).
+    The 64-cell sizing for biomes matters: a multi-biome section exposes it.
+    """
     bits = r.u8()
     if bits == 0:
         val = r.varint()
-        return bits, [val], 0
-    if bits == 15:
-        # Direct: no palette; entries are the raw 15-bit ids in the longs.
-        n_longs = 4096 * 15 // 64  # 960
-        r.need(n_longs * 8)
-        return bits, [], n_longs
+        return bits, [val], 0, []
+    per_long = 64 // bits
+    n_longs = (cells + per_long - 1) // per_long
     if long_count:
         n_longs = r.varint()
+    max_listed = 8 if cells == 4096 else 3
+    if bits <= max_listed:
+        size = r.varint()
+        entries = [r.varint() for _ in range(size)]
     else:
-        n_longs = (4096 * bits + 63) // 64
-    size = r.varint()
-    entries = [r.varint() for _ in range(size)]
-    r.need(n_longs * 8)
-    return bits, entries, n_longs
+        # Direct: entries are raw global ids packed in the longs.
+        entries = []
+    raw = struct.unpack(f">{n_longs}q", r.need(n_longs * 8))
+    return bits, entries, n_longs, list(raw)
 
 
 def decode(body, long_count=False):
@@ -117,12 +132,12 @@ def decode(body, long_count=False):
     while sec_r.remaining() > 0:
         n_air = sec_r.u16()
         n_fluid = sec_r.u16()
-        sb, sentries, _ = container(sec_r, "states", long_count)
-        bb, bentries, _ = container(sec_r, "biomes", long_count)
+        sb, sentries, _, sraw = container(sec_r, "states", long_count, cells=4096)
+        bb, bentries, _, braw = container(sec_r, "biomes", long_count, cells=64)
         out["sections"].append({
             "non_air": n_air, "fluid": n_fluid,
-            "states_bits": sb, "states": sentries,
-            "biomes_bits": bb, "biomes": bentries,
+            "states_bits": sb, "states": sentries, "states_raw": sraw,
+            "biomes_bits": bb, "biomes": bentries, "biomes_raw": braw,
         })
 
     n_be = r.varint()

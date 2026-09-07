@@ -58,9 +58,10 @@ def main() -> None:
         env = dict(os.environ)
         env["PLUSMC_KEEPALIVE_MS"] = "1200"
         env["PLUSMC_KEEPALIVE_TIMEOUT_MS"] = "4000"
+        # A small view distance keeps the streaming assertions tractable.
         proc = subprocess.Popen(
             [str(BIN), "--host", HOST, "--port", "0", "--world", str(world),
-             "--data", str(data_root)],
+             "--view-distance", "2", "--data", str(data_root)],
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             env=env,
@@ -134,6 +135,34 @@ def main() -> None:
                 assert pid not in (0x0B, 0x0C, 0x2D), f"late chunk packet 0x{pid:02x}"
             assert seen["ka"] >= 1, "no keep-alive observed"
             print("keep-alive: OK")
+
+            # Move east across two chunk boundaries (8.5 -> 33.5 is chunk (0,0)
+            # -> (2,0)). The server must stream the newly-in-range chunks as one
+            # batch: radius 2 around (2,0) = 25 coords, minus the 6 already sent
+            # in the spawn batch that are still in range = 19. Chunks beyond the
+            # single-chunk fixture fall back to the void body (1104 bytes).
+            mv = (struct.pack(">ddd", 33.5, 100.0, 8.5) +
+                  struct.pack(">ff", 0.0, 0.0) + b"\x01")
+            a.send_pkt(0x1F, mv)  # serverbound position_look
+            streamed = {}
+            for _ in range(600):
+                pid, body = a.read_pkt()
+                if pid == 0x2D:
+                    x, z = struct.unpack(">ii", body[:8])
+                    streamed[(x, z)] = body
+                elif pid == 0x0B:  # chunk batch finished
+                    n, _ = JT.rd_varint(body)
+                    break
+                elif pid == 0x2C:
+                    JT.unpack_keepalive(a, body)
+            assert len(streamed) == 19, sorted(streamed)
+            assert (0, 0) not in streamed, "chunk (0,0) must not be re-sent"
+            assert (3, 0) in streamed and (4, 2) in streamed and (4, -2) in streamed
+            for (x, z), body in streamed.items():
+                assert 0 <= x <= 4 and -2 <= z <= 2, (x, z)
+                assert len(body) == 1104, (x, z, len(body))
+            print("chunk streaming on movement: OK (19 chunks, correct radius, "
+                  "no resends, void fallback)")
 
             a.close()
             proc.terminate()

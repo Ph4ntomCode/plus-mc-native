@@ -8,7 +8,9 @@
 #include <cstdint>
 #include <cstring>
 #include <mutex>
+#include <cmath>
 #include <optional>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -682,9 +684,87 @@ struct PlayState {
   int64_t ka_last_sent_ms = 0;
   int64_t ka_pending = -1; // keep-alive payload awaiting an ack; -1 = none
   int64_t ka_seq = 0;
+  // ---- chunk streaming state (Phase-2 milestone A) ----
+  // The chunk the player last stood in and every chunk already sent, so a
+  // boundary crossing streams only the newly-in-range chunks. Only touched by
+  // this session's thread.
+  int chunk_cx = 0;
+  int chunk_cz = 0;
+  std::set<std::pair<int, int>> sent_chunks;
 };
 
 // Handlers run with `r` positioned right after the packet id varint.
+// Clientbound chunk-data body for (cx, cz): the real chunk from the world
+// encoder when a world is configured, else the byte-validated void body.
+std::vector<uint8_t> chunk_body_for(int cx, int cz, const SessionSettings& settings,
+                                    const std::string& who) {
+  if (settings.world) {
+    const auto chunk = settings.world->load_chunk(cx, cz);
+    if (chunk) {
+      mc::world::NameListBiomeTable biomes(settings.biome_registry);
+      const auto& blocks = mc::world::observed_block_states();
+      if (auto body = mc::world::encode_chunk_body(*chunk, blocks, biomes))
+        return *body;
+      log::warn(who, ": chunk (", cx, ",", cz,
+                ") has states outside the block table; sending void fallback");
+    }
+  }
+  return make_air_chunk_body(cx, cz);
+}
+
+// Streams newly-in-range chunks when the player crosses into a new chunk:
+// one Chunk Batch (Start -> N chunk-data packets -> Finished) per crossing,
+// mirroring vanilla 26.2's delivery. The streamed radius is the advertised
+// view distance; the spawn batch already seeded `sent_chunks`. Only runs for
+// world-serving sessions (the void world keeps its Phase-1 behavior).
+void stream_chunks(PlayState& st, int cx, int cz) {
+  const SessionSettings& s = *st.settings;
+  if (!s.world)
+    return;
+  if (cx == st.chunk_cx && cz == st.chunk_cz)
+    return;  // same chunk: nothing new to send
+  const int vd = s.view_distance;
+  std::vector<std::pair<int, int>> need;
+  need.reserve(static_cast<size_t>((2 * vd + 1) * (2 * vd + 1)));
+  for (int dx = -vd; dx <= vd; ++dx) {
+    for (int dz = -vd; dz <= vd; ++dz) {
+      const auto key = std::make_pair(cx + dx, cz + dz);
+      if (!st.sent_chunks.count(key))
+        need.push_back(key);
+    }
+  }
+  st.chunk_cx = cx;
+  st.chunk_cz = cz;
+  if (need.empty())
+    return;
+  {
+    mc::net::Writer start;
+    start.varint(kPlayChunkBatchStartId);
+    if (!write(*st.io, st.threshold, std::move(start).take()))
+      return;
+    for (const auto& [x, z] : need) {
+      st.sent_chunks.emplace(x, z);
+      mc::net::Writer c;
+      c.varint(kPlayChunkDataId);
+      c.bytes(chunk_body_for(x, z, s, st.name));
+      if (!write(*st.io, st.threshold, std::move(c).take()))
+        return;
+    }
+    mc::net::Writer end;
+    end.varint(kPlayChunkBatchFinishedId);
+    end.varint(static_cast<uint32_t>(need.size()));
+    write(*st.io, st.threshold, std::move(end).take());
+  }
+  // Prune chunks the player walked out of view of (keeps this set bounded;
+  // re-entering a pruned chunk simply re-sends it, which clients accept).
+  for (auto it = st.sent_chunks.begin(); it != st.sent_chunks.end();) {
+    if (std::abs(it->first - cx) > vd || std::abs(it->second - cz) > vd)
+      it = st.sent_chunks.erase(it);
+    else
+      ++it;
+  }
+}
+
 void handle_chat_message(PlayState& st, mc::net::Reader& r) {
   std::string msg;
   if (!r.string(&msg))
@@ -804,6 +884,9 @@ void handle_position(PlayState& st, mc::net::Reader& r) {
     }
   }
   relay_stance(st);
+  // Crossed into a new chunk? Stream the newly-in-range world chunks.
+  stream_chunks(st, static_cast<int>(std::floor(x / 16.0)),
+                static_cast<int>(std::floor(z / 16.0)));
 }
 
 // Move Player Position & Rotation: position + yaw/pitch + on-ground.
@@ -828,6 +911,9 @@ void handle_position_look(PlayState& st, mc::net::Reader& r) {
     }
   }
   relay_stance(st);
+  // Crossed into a new chunk? Stream the newly-in-range world chunks.
+  stream_chunks(st, static_cast<int>(std::floor(x / 16.0)),
+                static_cast<int>(std::floor(z / 16.0)));
 }
 
 // Move Player Rotation: yaw/pitch + on-ground (position unchanged).
@@ -912,7 +998,7 @@ bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& setting
     p.u8(static_cast<uint8_t>(settings.gamemode));
     p.u8(0xFF);   // previous gamemode: -1 (undefined)
     p.u8(0);      // is debug
-    p.u8(1);      // is flat (void world)
+    p.u8(settings.flat_world ? 1 : 0);  // is flat (void/superflat vs overworld)
     p.u8(0);      // has death location
     p.varint(0);  // portal cooldown
     p.varint(63); // sea level
@@ -1001,21 +1087,6 @@ bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& setting
   {
     const int spawn_cx = static_cast<int>(settings.spawn_x) >> 4;
     const int spawn_cz = static_cast<int>(settings.spawn_z) >> 4;
-    mc::world::NameListBiomeTable biomes(settings.biome_registry);
-    auto chunk_body = [&](int cx, int cz) -> std::vector<uint8_t> {
-      if (settings.world) {
-        const auto chunk = settings.world->load_chunk(cx, cz);
-        if (chunk) {
-          const auto& blocks = mc::world::milestone_a_block_states();
-          if (auto body = mc::world::encode_chunk_body(*chunk, blocks, biomes))
-            return *body;
-          log::warn(name, ": chunk (", cx, ",", cz,
-                    ") has states outside the milestone-A block table; sending "
-                    "void fallback");
-        }
-      }
-      return make_air_chunk_body(cx, cz);
-    };
     mc::net::Writer start;
     start.varint(kPlayChunkBatchStartId);
     if (!write(io, threshold, std::move(start).take()))
@@ -1024,7 +1095,7 @@ bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& setting
       for (int dz = -1; dz <= 1; ++dz) {
         mc::net::Writer c;
         c.varint(kPlayChunkDataId);
-        c.bytes(chunk_body(spawn_cx + dx, spawn_cz + dz));
+        c.bytes(chunk_body_for(spawn_cx + dx, spawn_cz + dz, settings, name));
         if (!write(io, threshold, std::move(c).take()))
           return false;
       }
@@ -1111,6 +1182,13 @@ bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& setting
   st.name = name;
   st.ka_last_rx_ms = monotonic_ms();
   st.ka_last_sent_ms = monotonic_ms();
+  // Chunk streaming starts from the spawn batch already sent above: seed the
+  // center + sent set so the first boundary crossing only adds new chunks.
+  st.chunk_cx = static_cast<int>(settings.spawn_x) >> 4;
+  st.chunk_cz = static_cast<int>(settings.spawn_z) >> 4;
+  for (int dx = -1; dx <= 1; ++dx)
+    for (int dz = -1; dz <= 1; ++dz)
+      st.sent_chunks.emplace(st.chunk_cx + dx, st.chunk_cz + dz);
   std::thread ka_thread([&st] {
     std::unique_lock<std::mutex> lk(st.ka_mu);
     for (;;) {

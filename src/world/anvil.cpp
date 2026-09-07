@@ -225,14 +225,24 @@ std::optional<std::tuple<double, double, double>> AnvilWorld::world_spawn() cons
   auto root = nbt::parse(nbt.data(), nbt.size());
   if (!root)
     return std::nullopt;
-  // Spawn lives on the root compound in modern worlds; older worlds nest it
-  // under a "Data" compound.
+  // Level data: the world-root compound is "Data" in both layouts; older
+  // worlds put spawn in Data.SpawnX/Y/Z, 26.x nests it in Data.spawn.pos
+  // (int[3]) with the player's facing alongside.
   const nbt::Value* data = &*root;
-  if (nbt::child(*data, "SpawnX") == nullptr) {
+  if (nbt::child(*data, "SpawnX") == nullptr && nbt::child(*data, "spawn") == nullptr) {
     const nbt::Value* inner = nbt::child(*data, "Data");
     if (inner == nullptr)
       return std::nullopt;
     data = inner;
+  }
+  if (const nbt::Value* spawn = nbt::child(*data, "spawn"); spawn != nullptr) {
+    const nbt::Value* pc = nbt::child(*spawn, "pos");
+    const auto* pos = pc ? nbt::as_ints(*pc) : nullptr;
+    if (pos == nullptr || pos->size() != 3)
+      return std::nullopt;
+    return std::tuple<double, double, double>(
+        static_cast<double>((*pos)[0]) + 0.5, static_cast<double>((*pos)[1]),
+        static_cast<double>((*pos)[2]) + 0.5);
   }
   auto sx = nbt::as_int(*nbt::child(*data, "SpawnX"));
   auto sy = nbt::as_int(*nbt::child(*data, "SpawnY"));

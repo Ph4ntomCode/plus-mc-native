@@ -53,6 +53,9 @@ struct Config {
   // Phase-2 milestone A: serve an existing Anvil world instead of the
   // Phase-1 void world. Empty = void world (default).
   fs::path world_dir;
+  // Join Game "is flat"; true matches the void/superflat worlds, false a
+  // regular overworld (--no-flat-world when serving one).
+  bool flat_world = true;
 };
 
 void print_usage() {
@@ -77,6 +80,9 @@ void print_usage() {
               "                       dimensions/minecraft/overworld/region). Spawn chunks\n"
               "                       stream from disk; chunks missing from disk fall back\n"
               "                       to the void emitter. Default: the void world\n"
+              "  --view-distance <n> Chunk radius streamed around a player (1..32, default 8)\n"
+              "  --no-flat-world     Join Game reports a regular overworld (not flat); use\n"
+              "                       when --world serves a normal overworld\n"
               "  --debug             Verbose protocol logging\n"
               "  -h, --help           Show this help\n");
 }
@@ -229,6 +235,16 @@ Config parse_args(int argc, char** argv) {
       cfg.online_mode = true;
     } else if (a == "--world") {
       cfg.world_dir = next("--world");
+    } else if (a == "--view-distance") {
+      auto v = parse_clamped_int(next("--view-distance"), 1, 32);
+      if (!v) {
+        log::error("invalid --view-distance (expected 1..32)");
+        std::exit(2);
+      }
+      cfg.view_distance = static_cast<int>(*v);
+      cfg.simulation_distance = static_cast<int>(*v);
+    } else if (a == "--no-flat-world") {
+      cfg.flat_world = false;
     } else if (a == "--login-plugin-request") {
       cfg.login_plugin_channels.push_back(next("--login-plugin-request"));
     } else if (a == "--debug") {
@@ -293,6 +309,7 @@ int main(int argc, char** argv) {
   settings.view_distance = cfg.view_distance;
   settings.simulation_distance = cfg.simulation_distance;
   settings.gamemode = cfg.gamemode;
+  settings.flat_world = cfg.flat_world;
   settings.online_mode = cfg.online_mode;
   settings.login_plugin_channels = cfg.login_plugin_channels;
   if (settings.online_mode)

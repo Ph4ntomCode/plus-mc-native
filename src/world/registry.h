@@ -34,6 +34,10 @@ public:
   StaticBlockStateTable(std::vector<std::pair<BlockStateKey, int32_t>> states)
       : states_(std::move(states)) {}
   std::optional<int32_t> lookup(const BlockStateKey& key) const override;
+  // The underlying (state, id) pairs, in table order (for table merging).
+  const std::vector<std::pair<BlockStateKey, int32_t>>& entries() const {
+    return states_;
+  }
 
 private:
   std::vector<std::pair<BlockStateKey, int32_t>> states_;
@@ -42,6 +46,12 @@ private:
 // The milestone-A block table (states present in the flat-world fixture).
 // Returns a reference to a process-lifetime singleton.
 const BlockStateTable& milestone_a_block_states();
+
+// The full observed block table (src/world/observed_block_states.h, generated
+// by tools/map_states.py from a live vanilla 26.2 overworld capture): 123
+// (state, id) pairs whose ids are clientbound ground truth. Milestone-B
+// stepping stone on the way to the complete generated registry.
+const BlockStateTable& observed_block_states();
 
 // Biome table resolving registry entry names to the wire ids the client was
 // given during configuration. `names` must be the advertised worldgen/biome
