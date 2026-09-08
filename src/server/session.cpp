@@ -8,13 +8,13 @@
 #include <cstdint>
 #include <cstring>
 #include <mutex>
-#include <cmath>
 #include <optional>
 #include <set>
 #include <string>
 #include <thread>
 #include <vector>
 
+#include "core/json_util.h"
 #include "core/log.h"
 #include "net/byte_buffer.h"
 #include "net/cipher_stream.h"
@@ -33,10 +33,9 @@ namespace mc::server {
 namespace {
 
 using namespace mc::protocol; // packet id constants
+using mc::core::json_escape;
 
 void send_disconnect_json(mc::net::Stream& stream, int threshold, const std::string& reason);
-std::string json_escape(const std::string& s);
-
 // ---------------------------------------------------------------------------
 // Global player registry (interim single-machine broadcast).
 // ---------------------------------------------------------------------------
@@ -259,25 +258,7 @@ int64_t monotonic_ms() {
       .count();
 }
 
-std::string json_escape(const std::string& s) {
-  std::string out;
-  out.reserve(s.size() + 8);
-  static constexpr char kHex[] = "0123456789abcdef";
-  for (char ch : s) {
-    const unsigned char c = static_cast<unsigned char>(ch);
-    if (c == '"' || c == '\\') {
-      out.push_back('\\');
-      out.push_back(static_cast<char>(c));
-    } else if (c < 0x20) {
-      out += "\\u00";
-      out.push_back(kHex[c >> 4]);
-      out.push_back(kHex[c & 0xF]);
-    } else {
-      out.push_back(static_cast<char>(c));
-    }
-  }
-  return out;
-}
+
 
 void send_disconnect_json(mc::net::Stream& stream, int threshold, const std::string& reason) {
   // Only used in states where the disconnect packet id is 0x00 (login; status
@@ -745,6 +726,7 @@ void stream_chunks(PlayState& st, int cx, int cz) {
     for (const auto& [x, z] : need) {
       st.sent_chunks.emplace(x, z);
       mc::net::Writer c;
+      c.reserve(50 * 1024);  // typical chunk body is 5-40 KB
       c.varint(kPlayChunkDataId);
       c.bytes(chunk_body_for(x, z, s, st.name));
       if (!write(*st.io, st.threshold, std::move(c).take()))

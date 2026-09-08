@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "core/json_util.h"
 #include "core/log.h"
 
 namespace mc::server {
@@ -17,36 +18,9 @@ namespace fs = std::filesystem;
 
 namespace {
 
-// Small integer field reader for version.json (same helper shape as main.cpp);
-// the engine's full JSON support arrives with the registry loader.
-std::optional<int64_t> json_int_field(const std::string& json, const std::string& key) {
-  std::string needle = "\"" + key + "\"";
-  size_t p = json.find(needle);
-  if (p == std::string::npos)
-    return std::nullopt;
-  p = json.find(':', p + needle.size());
-  if (p == std::string::npos)
-    return std::nullopt;
-  ++p;
-  while (p < json.size() &&
-         (json[p] == ' ' || json[p] == '\t' || json[p] == '\n' || json[p] == '\r'))
-    ++p;
-  bool neg = false;
-  if (p < json.size() && json[p] == '-') {
-    neg = true;
-    ++p;
-  }
-  int64_t value = 0;
-  bool any = false;
-  while (p < json.size() && json[p] >= '0' && json[p] <= '9') {
-    value = value * 10 + (json[p] - '0');
-    any = true;
-    ++p;
-  }
-  if (!any)
-    return std::nullopt;
-  return neg ? -value : value;
-}
+using mc::core::json_int_field;
+
+// JSON helpers live in core/json_util.h (shared with main.cpp).
 
 std::string read_file(const fs::path& path) {
   std::ifstream in(path, std::ios::binary);

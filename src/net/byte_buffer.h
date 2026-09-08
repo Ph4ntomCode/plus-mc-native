@@ -70,6 +70,7 @@ public:
   void bytes(const std::vector<uint8_t>& v) {
     bytes(v.data(), v.size());
   }
+  void reserve(size_t n) { buf_.reserve(n); }
   std::vector<uint8_t> take() && {
     return std::move(buf_);
   }

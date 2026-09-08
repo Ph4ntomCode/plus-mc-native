@@ -19,6 +19,7 @@
 #include <tuple>
 #include <vector>
 
+#include "core/json_util.h"
 #include "core/log.h"
 #include "net/tcp_server.h"
 #include "server/client_config.h"
@@ -30,6 +31,9 @@ namespace fs = std::filesystem;
 namespace log = mc::log; // logging lives in mc::log; alias it in the global namespace
 
 namespace {
+
+using mc::core::json_int_field;
+using mc::core::json_string_field;
 
 struct Config {
   std::string host = "0.0.0.0";
@@ -87,54 +91,7 @@ void print_usage() {
               "  -h, --help           Show this help\n");
 }
 
-// --- Minimal JSON field extraction (dev-time convenience). --------------
-// Full JSON parsing arrives with the registry loader (Phase 2); this only
-// needs to read two int fields and one string out of Mojang's version.json.
-std::optional<int64_t> json_int_field(const std::string& json, const std::string& key) {
-  std::string needle = "\"" + key + "\"";
-  size_t p = json.find(needle);
-  if (p == std::string::npos)
-    return std::nullopt;
-  p = json.find(':', p + needle.size());
-  if (p == std::string::npos)
-    return std::nullopt;
-  ++p;
-  while (p < json.size() &&
-         (json[p] == ' ' || json[p] == '\t' || json[p] == '\n' || json[p] == '\r'))
-    ++p;
-  bool neg = false;
-  if (p < json.size() && json[p] == '-') {
-    neg = true;
-    ++p;
-  }
-  int64_t value = 0;
-  bool any = false;
-  while (p < json.size() && json[p] >= '0' && json[p] <= '9') {
-    value = value * 10 + (json[p] - '0');
-    any = true;
-    ++p;
-  }
-  if (!any)
-    return std::nullopt;
-  return neg ? -value : value;
-}
-
-std::optional<std::string> json_string_field(const std::string& json, const std::string& key) {
-  std::string needle = "\"" + key + "\"";
-  size_t p = json.find(needle);
-  if (p == std::string::npos)
-    return std::nullopt;
-  p = json.find(':', p + needle.size());
-  if (p == std::string::npos)
-    return std::nullopt;
-  p = json.find('"', p + 1);
-  if (p == std::string::npos)
-    return std::nullopt;
-  size_t end = json.find('"', p + 1);
-  if (end == std::string::npos)
-    return std::nullopt;
-  return json.substr(p + 1, end - p - 1);
-}
+// JSON helpers live in core/json_util.h (shared with client_config.cpp).
 
 // Picks the extract with the highest data version under data_root and fills
 // in version_name/protocol. Returns true when vanilla data was found.

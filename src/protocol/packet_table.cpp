@@ -129,12 +129,17 @@ constexpr PacketEntry kPlay[] = {
 
 namespace {
 
+// Binary search over a sorted table (ids are ascending).
 template <size_t N> const PacketEntry* find(const PacketEntry (&table)[N], uint32_t id) {
-  for (const auto& entry : table) {
-    if (entry.id == id)
-      return &entry;
-    if (entry.id > id)
-      return nullptr; // tables are sorted by id
+  size_t lo = 0, hi = N;
+  while (lo < hi) {
+    size_t mid = lo + (hi - lo) / 2;
+    if (table[mid].id == id)
+      return &table[mid];
+    if (table[mid].id < id)
+      lo = mid + 1;
+    else
+      hi = mid;
   }
   return nullptr;
 }

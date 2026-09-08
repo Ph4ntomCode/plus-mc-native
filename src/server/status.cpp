@@ -8,6 +8,7 @@
 
 #include <cstring>
 
+#include "core/json_util.h"
 #include "core/log.h"
 #include "net/byte_buffer.h"
 #include "protocol/framing.h"
@@ -19,6 +20,7 @@ namespace mc::server {
 namespace {
 
 using mc::protocol::State; // handshake next_state values
+using mc::core::json_escape;
 
 // Status clientbound ids.
 constexpr int kStatusResponseId = 0x00;
@@ -28,25 +30,7 @@ constexpr int kStatusPongId = 0x01;
 // (raw control bytes would make the response invalid JSON). Iterate as unsigned
 // char: UTF-8 continuation bytes are negative as plain char and must pass
 // through untouched, never be treated as control characters.
-std::string json_escape(const std::string& s) {
-  std::string out;
-  out.reserve(s.size() + 8);
-  static constexpr char kHex[] = "0123456789abcdef";
-  for (char ch : s) {
-    const unsigned char c = static_cast<unsigned char>(ch); // UTF-8 bytes >= 0x80
-    if (c == '"' || c == '\\') {
-      out.push_back('\\');
-      out.push_back(static_cast<char>(c));
-    } else if (c < 0x20) {
-      out += "\\u00";
-      out.push_back(kHex[c >> 4]);
-      out.push_back(kHex[c & 0xF]);
-    } else {
-      out.push_back(static_cast<char>(c));
-    }
-  }
-  return out;
-}
+
 
 std::string status_json(const StatusInfo& info) {
   return "{\"version\":{\"name\":\"" + json_escape(info.version_name) +

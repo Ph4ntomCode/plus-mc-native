@@ -6,9 +6,11 @@
 #include <cstdint>
 #include <cstdio>
 #include <fstream>
+#include <list>
 #include <map>
 #include <mutex>
 #include <tuple>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -23,6 +25,8 @@ namespace {
 // at byte (lz * 32 + lx) * 4; data sectors start after the 4 KiB header.
 constexpr int kRegionSize = 32;
 constexpr int kMaxRecordBytes = 4 * 1024 * 1024;  // far beyond any real record
+// Upper bound on decompressed chunk NBT (defense in depth against malicious region files).
+constexpr size_t kMaxDecompressedBytes = 16 * 1024 * 1024;
 
 int floor_div(int a, int b) {
   int q = a / b;
@@ -53,7 +57,12 @@ bool inflate_payload(uint8_t compression, const uint8_t* in, size_t in_len,
     zs.next_out = buf.data();
     zs.avail_out = static_cast<uInt>(buf.size());
     rc = inflate(&zs, Z_NO_FLUSH);
-    out->insert(out->end(), buf.data(), buf.data() + (buf.size() - zs.avail_out));
+    const size_t produced = buf.size() - zs.avail_out;
+    if (out->size() + produced > kMaxDecompressedBytes) {
+      inflateEnd(&zs);
+      return false;  // decompressed payload exceeds safety cap
+    }
+    out->insert(out->end(), buf.data(), buf.data() + produced);
   }
   inflateEnd(&zs);
   return rc == Z_STREAM_END;
@@ -81,17 +90,32 @@ struct AnvilWorld::Impl {
   std::mutex mu;
   // Region coordinate -> whole-file bytes (loaded on first chunk access).
   std::map<std::pair<int, int>, std::vector<uint8_t>> regions;
-  // Chunk coordinate -> parsed chunk (or nullopt when absent/corrupt, so a
-  // missing chunk is not re-read on every join).
-  std::map<std::pair<int, int>, std::optional<Chunk>> chunks;
+
+  // LRU chunk cache: at most kMaxCachedChunks entries.  A miss evicts the
+  // least-recently-used entry so the cache stays bounded during long sessions
+  // with players exploring far from spawn.
+  static constexpr size_t kMaxCachedChunks = 4096;
+  using LruKey = std::pair<int, int>;
+  using LruList = std::list<std::pair<LruKey, std::optional<Chunk>>>;
+  LruList lru_order;                       // front = most recent
+  std::map<LruKey, LruList::iterator> lru_map;
 
   std::optional<Chunk> load_locked(int cx, int cz) {
-    const auto key = std::make_pair(cx, cz);
-    auto it = chunks.find(key);
-    if (it != chunks.end())
-      return it->second;
+    const LruKey key = std::make_pair(cx, cz);
+    auto it = lru_map.find(key);
+    if (it != lru_map.end()) {
+      lru_order.splice(lru_order.begin(), lru_order, it->second);
+      return it->second->second;
+    }
     std::optional<Chunk> found = load_from_disk(cx, cz);
-    chunks.emplace(key, found);
+    lru_order.emplace_front(key, found);
+    lru_map[key] = lru_order.begin();
+    // Evict LRU entries when over capacity.
+    while (lru_map.size() > kMaxCachedChunks) {
+      auto& back = lru_order.back();
+      lru_map.erase(back.first);
+      lru_order.pop_back();
+    }
     return found;
   }
 

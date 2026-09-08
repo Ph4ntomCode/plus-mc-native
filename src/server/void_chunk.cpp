@@ -28,14 +28,13 @@ std::vector<uint8_t> make_air_chunk_body(int chunk_x, int chunk_z) {
   p.u32(static_cast<uint32_t>(chunk_x));
   p.u32(static_cast<uint32_t>(chunk_z));
 
-  // Heightmaps: MOTION_BLOCKING(4), MOTION_BLOCKING_NO_LEAVES(5),
+  // Heightmaps: MOTION_BLOCKING_NO_LEAVES(5), MOTION_BLOCKING(4),
   // WORLD_SURFACE(1). The order is immaterial to clients (they route each
-  // entry by its type varint) and live vanilla 26.2 captures emit these in
-  // different orders run-to-run (HashMap iteration in
-  // ClientboundLevelChunkPacketData) — 4,5,1 / 4,1,5 / 1,4,5 all observed.
+  // entry by its type varint) but we use the same canonical order as the
+  // chunk encoder (5,4,1) for consistency across all chunk paths.
   p.varint(3);
-  append_zero_heightmap(p, 4);
   append_zero_heightmap(p, 5);
+  append_zero_heightmap(p, 4);
   append_zero_heightmap(p, 1);
 
   // Chunk data: 24 all-air sections for the vanilla overworld column
