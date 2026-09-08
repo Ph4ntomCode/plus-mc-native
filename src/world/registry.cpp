@@ -3,7 +3,10 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <string>
+#include <unordered_map>
 
+#include "world/block_states.h"
 #include "world/observed_block_states.h"
 
 namespace mc::world {
@@ -14,6 +17,34 @@ std::optional<int32_t> StaticBlockStateTable::lookup(const BlockStateKey& key) c
       return id;
   return std::nullopt;
 }
+
+namespace {
+// Hash table over the complete generated registry. Key = name + '\0' + props
+// (neither field can contain NUL); 32366 entries built once at first use.
+class HashBlockStateTable final : public BlockStateTable {
+public:
+  HashBlockStateTable() {
+    map_.reserve(kBlockStateCount * 2);
+    for (const GeneratedBlockState& e : kBlockStates) {
+      std::string key(e.name);
+      key.push_back('\0');
+      key += e.props;
+      map_.emplace(std::move(key), e.id);
+    }
+  }
+  std::optional<int32_t> lookup(const BlockStateKey& key) const override {
+    std::string k(key.name);
+    k.push_back('\0');
+    k += key.properties;
+    const auto it = map_.find(k);
+    if (it == map_.end()) return std::nullopt;
+    return it->second;
+  }
+
+private:
+  std::unordered_map<std::string, int32_t> map_;
+};
+}  // namespace
 
 namespace {
 // Concrete singleton the two public accessors share (so observed_block_states
@@ -33,6 +64,11 @@ const StaticBlockStateTable& milestone_a_entries() {
 
 const BlockStateTable& milestone_a_block_states() {
   return milestone_a_entries();
+}
+
+const BlockStateTable& full_block_states() {
+  static const HashBlockStateTable table;
+  return table;
 }
 
 const BlockStateTable& observed_block_states() {

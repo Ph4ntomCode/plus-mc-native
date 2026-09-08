@@ -89,6 +89,16 @@ if(BUILD_TESTING)
     COMMAND plusmc-encode-ow3-test
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/ow3_chunk_n2m1_body.hex)
+  # Milestone B: global/direct palette mode — 257 distinct block states in
+  # one section, encoded at 15 bits with no palette list.
+  add_executable(plusmc-encode-global-test
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/encode_global_test.cpp)
+  target_link_libraries(plusmc-encode-global-test PRIVATE plusmc-core)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(plusmc-encode-global-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME encode-global
+    COMMAND plusmc-encode-global-test)
   find_package(Python3 COMPONENTS Interpreter)
   if(Python3_Interpreter_FOUND)
     add_test(NAME vanilla-data-smoke

@@ -702,7 +702,7 @@ std::vector<uint8_t> chunk_body_for(int cx, int cz, const SessionSettings& setti
     const auto chunk = settings.world->load_chunk(cx, cz);
     if (chunk) {
       mc::world::NameListBiomeTable biomes(settings.biome_registry);
-      const auto& blocks = mc::world::observed_block_states();
+      const auto& blocks = mc::world::full_block_states();
       if (auto body = mc::world::encode_chunk_body(*chunk, blocks, biomes))
         return *body;
       log::warn(who, ": chunk (", cx, ",", cz,

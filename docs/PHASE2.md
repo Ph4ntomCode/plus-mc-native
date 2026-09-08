@@ -172,9 +172,17 @@ vanilla's two remaining spawn-platform chunks carry extra worldgen content).
 - The milestone-A block table deliberately covers only the fixture states: a
   chunk holding anything else encodes to nullopt and the session falls back
   to the void body with a warning (correct behavior until milestone B).
-- **B — Block-state registry.** Network block-state id table (registry order +
-  per-block states) sourced from minecraft-data 26.1 (protocol 775) or a
-  generated extract; wire palette entries emitted as ids; covers place/break.
+- **B — Block-state registry (done).** Full 26.2 block-state table (32366
+  states, 1196 blocks) generated from the vanilla jar's own data-generator
+  report (`reports/blocks.json`), validated against the 146 byte-verified
+  observed/milestone-A ids. `src/world/block_states.h` is a generated header
+  (32k entries); `HashBlockStateTable` in `registry.cpp` provides O(1) lookup.
+  Encoder supports direct/global containers (>256 distinct block states → 15-bit
+  no-palette mode, >8 distinct biomes → ceil-log2 bits) so no chunk falls back
+  to void regardless of state diversity. `encode-global` unit test constructs a
+  257-state section and verifies the wire format. CI guard: `encode-ow3` pins
+  38945 byte-identical bytes for the real overworld chunk, `encode-global` pins
+  the direct-mode section encoding.
 - **C — Block place/break.** Serverbound `use_item_on` / `player_action`
   (digging) → validate against the world model → mutate → broadcast
   `block_update` (+ multi-block/ack to the actor), byte-validated with a
@@ -248,3 +256,30 @@ Extends milestone A from the flat fixture to a real 26.2 overworld:
   (a grass block the vanilla server itself ticked to dirt between its send
   and save). The C++ `encode-ow3` fixture test pins chunk (-2,-1) at 38945
   byte-identical bytes in CI.
+
+## Milestone B — full 26.2 block-state registry (done)
+
+Replaces the hand-picked milestone-A/observed tables with the **complete**
+26.2 block-state registry so every world's blocks encode — not just the 146
+states found in one spawn area.
+
+- **Source**: the vanilla 26.2 server jar's own `BlockListReport` data-generator
+  emits `reports/blocks.json` with all 1196 blocks × their states in
+  registration order (32366 contiguous ids 0..32365). `tools/gen_block_registry.py`
+  converts this into `src/world/block_states.h` (a constexpr array of
+  `{name, props, id}` triples) and validates every entry against the 146
+  byte-verified observed/milestone-A pairs.
+- **Lookup**: `HashBlockStateTable` (unordered_map over 32k name+props keys)
+  backs `full_block_states()`, replacing the linear-scan `StaticBlockStateTable`
+  for runtime use. The observed and milestone-A tables remain for the encode
+  fixtures.
+- **Direct/global containers**: the encoder now handles sections with >256
+  distinct block states (promoted to 15-bit direct mode with no palette list)
+  and >8 distinct biomes (promoted to ceil-log2(registry_size) bits). A
+  synthetic C++ unit test (`encode-global`) constructs a 257-state section and
+  verifies the wire format: bits header 15, no palette, 1024 longs, all cell
+  values valid network ids.
+- **Verify (11/11 green, ASan-clean)**: all existing encode fixtures
+  (flat 7280 B, overworld 38945 B) remain byte-identical; the new
+  `encode-global` test passes; full ctest matrix including integration
+  (join, world-join, churn) under both Release and ASan.

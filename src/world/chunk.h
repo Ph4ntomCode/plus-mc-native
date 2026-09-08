@@ -31,8 +31,9 @@ enum class HeightmapType : uint8_t {
 };
 
 // A block state as stored in a section palette: name + flattened properties.
-// The property string is the canonical "k=v,k=v" form (disk order preserved);
-// resolution to a network id is the registry's job (milestone B).
+// The property string is the canonical sorted "k=v,k=v" form (disk order
+// normalized to sorted keys at parse time); resolution to a network id is the
+// registry's job (see world/block_states.h).
 struct BlockStateKey {
   std::string name;        // "minecraft:grass_block"
   std::string properties;  // "snowy=false" (empty when none)
@@ -91,9 +92,9 @@ bool parse_chunk_nbt(const nbt::Value& root, int min_section_y, int section_coun
 class BlockStateTable {
 public:
   virtual ~BlockStateTable() = default;
-  // Network id for a block state; std::nullopt when unknown (milestone B
-  // ships the full table; this encodes only known states and skips the
-  // container when one is missing).
+  // Network id for a block state; std::nullopt when unknown (with the full
+  // 26.2 table wired in, every vanilla state resolves; an unknown one voids
+  // the chunk rather than emitting a wrong id).
   virtual std::optional<int32_t> lookup(const BlockStateKey& key) const = 0;
 };
 
@@ -101,12 +102,17 @@ class BiomeNameTable {
 public:
   virtual ~BiomeNameTable() = default;
   virtual std::optional<int32_t> lookup(const std::string& name) const = 0;
+  // Number of entries in the registry the ids index into. Direct/global
+  // containers (more than 8 distinct biomes per section) store the raw
+  // registry index at ceil(log2(registry_size())) bits, so the encoder must
+  // know the size of the order advertised during configuration.
+  virtual size_t registry_size() const = 0;
 };
 
 // Encodes the body of play 0x2d for `chunk` (everything after the packet id):
 // x/z, heightmaps, section bytes, block entities (none), light data. Returns
-// nullopt when a block/biome state has no network id (milestone B ships the
-// full registry). The heightmap emission order is the committed fixture
+// nullopt when a block/biome state has no network id or the container is
+// malformed. The heightmap emission order is the committed fixture
 // capture's (5,4,1) — clients route entries by type varint so any order is
 // valid (vanilla's own order varies run to run); byte comparisons against
 // captures must either match this order or normalize heightmap order.
