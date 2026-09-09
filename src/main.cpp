@@ -25,6 +25,7 @@
 #include "server/client_config.h"
 #include "server/session.h"
 #include "world/anvil.h"
+#include "world/memory_world.h"
 
 namespace fs = std::filesystem;
 
@@ -84,6 +85,8 @@ void print_usage() {
               "                       dimensions/minecraft/overworld/region). Spawn chunks\n"
               "                       stream from disk; chunks missing from disk fall back\n"
               "                       to the void emitter. Default: the void world\n"
+              "  --gamemode <n>      Default gamemode: 0=Survival 1=Creative 2=Adventure\n"
+              "                       3=Spectator (default 0)\n"
               "  --view-distance <n> Chunk radius streamed around a player (1..32, default 8)\n"
               "  --no-flat-world     Join Game reports a regular overworld (not flat); use\n"
               "                       when --world serves a normal overworld\n"
@@ -200,6 +203,13 @@ Config parse_args(int argc, char** argv) {
       }
       cfg.view_distance = static_cast<int>(*v);
       cfg.simulation_distance = static_cast<int>(*v);
+    } else if (a == "--gamemode") {
+      auto v = parse_clamped_int(next("--gamemode"), 0, 3);
+      if (!v) {
+        log::error("invalid --gamemode (expected 0=Survival 1=Creative 2=Adventure 3=Spectator)");
+        std::exit(2);
+      }
+      cfg.gamemode = static_cast<int>(*v);
     } else if (a == "--no-flat-world") {
       cfg.flat_world = false;
     } else if (a == "--login-plugin-request") {
@@ -289,16 +299,17 @@ int main(int argc, char** argv) {
   // level.dat when present (else the defaults below, which sit inside chunk
   // (0,0) so a fresh/trimmed world still shows terrain).
   if (!cfg.world_dir.empty()) {
-    settings.world =
+    auto anvil =
         mc::world::AnvilWorld::open_world(cfg.world_dir, mc::world::kOverworldMinSectionY,
                                           mc::world::kOverworldSectionCount);
-    if (!settings.world) {
+    if (!anvil) {
       log::error("--world ", cfg.world_dir.string(), " is not a readable directory");
       return 1;
     }
+    settings.world = anvil;
     log::info("serving world ", cfg.world_dir.string(), " (regions under ",
-              settings.world->region_dir().string(), ")");
-    if (auto spawn = settings.world->world_spawn()) {
+              anvil->region_dir().string(), ")");
+    if (auto spawn = anvil->world_spawn()) {
       settings.spawn_x = std::get<0>(*spawn);
       settings.spawn_y = std::get<1>(*spawn);
       settings.spawn_z = std::get<2>(*spawn);
@@ -308,6 +319,10 @@ int main(int argc, char** argv) {
       log::warn("--world: no level.dat spawn found; using ", settings.spawn_x, ",",
                 settings.spawn_y, ",", settings.spawn_z);
     }
+  } else {
+    // No --world: create an in-memory mutable world so block place/break
+    // work in the flat/void mode.
+    settings.world = std::make_shared<mc::world::MemoryWorld>();
   }
   // Advertised worldgen/biome order feeds the chunk encoder's biome lookups.
   // The registry id string depends on the clientconfig filename naming, so

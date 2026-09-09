@@ -79,6 +79,11 @@ struct Chunk {
   // Heightmaps keyed by HeightmapType (disk raw long arrays; the wire takes
   // only the CLIENT subset).
   std::vector<std::pair<HeightmapType, std::vector<int64_t>>> heightmaps;
+
+  // Mutate a single block in the chunk (in-memory only; Anvil write arrives
+  // with milestone E). Returns false when (x,y,z) is out of column range.
+  // The block is set to `key`; the palette is extended if needed.
+  bool set_block_state(int x, int y, int z, const BlockStateKey& key);
 };
 
 // Extracts a Chunk from parsed chunk NBT. `min_section_y`/`section_count` come

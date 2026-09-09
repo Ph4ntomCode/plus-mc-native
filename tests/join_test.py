@@ -570,15 +570,20 @@ def main() -> None:
         print("movement relay: B sees A's teleport")
 
         # Ping request (0x26) is echoed as Pong (0x3e) with the same int32.
+        # After the big jump above we have a whole chunk-stream burst queued
+        # behind the teleport — drain it before demanding the pong.
         a.send_pkt(0x26, struct.pack(">i", 0x11223344))
         pong = None
-        for _ in range(10):
+        for _ in range(400):
             pid, pbody = a.read_pkt()
             if pid == 0x3E:
                 pong = pbody
                 break
             if pid == 0x2C:
                 unpack_keepalive(a, pbody)
+            elif pid in (0x0C, 0x0B, 0x2D, 0x46, 0x01):
+                # chunk stream / presence — just drain
+                continue
         assert pong == struct.pack(">i", 0x11223344), f"pong mismatch: {pong!r}"
         print("ping/pong: OK")
 

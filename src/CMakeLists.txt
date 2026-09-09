@@ -14,6 +14,7 @@ add_library(plusmc-core STATIC
   server/void_chunk.cpp
   world/anvil.cpp
   world/chunk.cpp
+  world/memory_world.cpp
   world/nbt.cpp
   world/registry.cpp)
 

@@ -570,4 +570,37 @@ std::optional<std::vector<uint8_t>> encode_chunk_body(
   return std::move(w).take();
 }
 
+bool Chunk::set_block_state(int x, int y, int z, const BlockStateKey& key) {
+  // Compute section index from y coordinate.
+  const int sec_idx = (y >> 4) - min_section_y;
+  if (sec_idx < 0 || sec_idx >= static_cast<int>(sections.size()))
+    return false;
+  Section& s = sections[static_cast<size_t>(sec_idx)];
+  // Ensure the section has blocks.
+  if (!s.has_blocks) {
+    s.has_blocks = true;
+    s.block_palette = {{"minecraft:air", ""}};
+    s.block_cells.assign(kBlockCellsPerSection, 0);
+  }
+  // Cell index: y-major order = ((y & 0xF) * 16 + z) * 16 + x.
+  const int local_y = y & 0xF;
+  const int cell = ((local_y * 16) + z) * 16 + x;
+  if (cell < 0 || cell >= kBlockCellsPerSection)
+    return false;
+  // Find or add the key in the palette.
+  int palette_idx = -1;
+  for (size_t i = 0; i < s.block_palette.size(); ++i) {
+    if (s.block_palette[i] == key) {
+      palette_idx = static_cast<int>(i);
+      break;
+    }
+  }
+  if (palette_idx < 0) {
+    palette_idx = static_cast<int>(s.block_palette.size());
+    s.block_palette.push_back(key);
+  }
+  s.block_cells[static_cast<size_t>(cell)] = palette_idx;
+  return true;
+}
+
 } // namespace mc::world

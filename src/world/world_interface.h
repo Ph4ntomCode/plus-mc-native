@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Abstract world interface for chunk loading and mutation.  Both AnvilWorld
+// (disk-backed) and MemoryWorld (in-memory for the void/flat mode) implement
+// this so SessionSettings can hold either.
+#pragma once
+
+#include <cstdint>
+#include <functional>
+#include <optional>
+
+#include "world/chunk.h"
+
+namespace mc::world {
+
+class WorldInterface {
+public:
+  virtual ~WorldInterface() = default;
+
+  // Load chunk at (cx, cz).  Returns nullopt when the chunk does not exist.
+  virtual std::optional<Chunk> load_chunk(int cx, int cz) const = 0;
+
+  // Mutable access to a chunk at (cx, cz).  If absent, generates/stores one.
+  virtual std::optional<std::reference_wrapper<Chunk>> modify_chunk(int cx,
+                                                                    int cz) = 0;
+
+  virtual int min_section_y() const = 0;
+  virtual int section_count() const = 0;
+};
+
+}  // namespace mc::world

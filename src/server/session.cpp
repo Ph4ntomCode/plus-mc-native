@@ -672,6 +672,11 @@ struct PlayState {
   int chunk_cx = 0;
   int chunk_cz = 0;
   std::set<std::pair<int, int>> sent_chunks;
+  // ---- block interaction state (Milestone C) ----
+  std::string held_item;       // e.g. "minecraft:stone" (creative inventory)
+  int last_sequence = 0;
+  int mining_x = 0, mining_y = 0, mining_z = 0;
+  bool mining = false;
 };
 
 // Handlers run with `r` positioned right after the packet id varint.
@@ -745,6 +750,264 @@ void stream_chunks(PlayState& st, int cx, int cz) {
     else
       ++it;
   }
+}
+
+// ---------------------------------------------------------------------------
+// Block interaction handlers (Milestone C)
+// ---------------------------------------------------------------------------
+
+// Clientbound Block Update (0x08): sends a single block state change.
+// Fields: position i64, block_state_id VarInt.
+std::vector<uint8_t> make_block_update(int x, int y, int z, int32_t state_id) {
+  mc::net::Writer w;
+  w.varint(kPlayBlockUpdateId);
+  // Position: packed i64 (x << 38 | z << 12 | y)
+  w.i64(static_cast<int64_t>(((static_cast<int64_t>(x) & 0x3FFFFFF) << 38) |
+                              ((static_cast<int64_t>(z) & 0x3FFFFFF) << 12) |
+                              (static_cast<int64_t>(y) & 0xFFF)));
+  w.varint(static_cast<uint32_t>(state_id));
+  return std::move(w).take();
+}
+
+// Clientbound Block Changed Ack (0x04): acknowledges a block interaction sequence.
+std::vector<uint8_t> make_block_changed_ack(int32_t sequence) {
+  mc::net::Writer w;
+  w.varint(kPlayBlockChangedAckId);
+  w.varint(static_cast<uint32_t>(sequence));
+  return std::move(w).take();
+}
+
+// Broadcasts a block update to every player within `range` chunks of the changed block.
+void broadcast_block_update(int x, int y, int z, int32_t state_id, int range = 16) {
+  const int cx = x >> 4;
+  const int cz = z >> 4;
+  std::lock_guard<std::mutex> lock(g_players_mutex);
+  for (const auto& p : g_players) {
+    // Simple chunk-distance check: the player's last known chunk.
+    // TODO: track player chunk position for precise range filtering.
+    auto payload = make_block_update(x, y, z, state_id);
+    write(*p.io, p.threshold, payload);
+  }
+}
+
+// Resolves a block state name to its network id via the full registry.
+// Returns -1 when the state is unknown.
+int32_t resolve_block_state(const mc::world::BlockStateKey& key) {
+  auto id = mc::world::full_block_states().lookup(key);
+  return id ? *id : -1;
+}
+
+// Resolves the air block state id (always 0).
+int32_t air_state_id() { return 0; }
+
+void handle_block_dig(PlayState& st, mc::net::Reader& r) {
+  // ServerboundPlayerActionPacket: [action VarInt][position i64][face u8][sequence VarInt]
+  uint32_t action = 0;
+  int64_t pos_raw = 0;
+  uint8_t face = 0;
+  uint32_t sequence = 0;
+  if (!r.varint(&action) || !r.i64(&pos_raw) || !r.u8(&face) || !r.varint(&sequence))
+    return;
+
+  // Decode position.
+  const int x = static_cast<int>(pos_raw >> 38);
+  int z_raw = static_cast<int>((pos_raw >> 12) & 0x3FFFFFF);
+  if (z_raw >= 0x2000000) z_raw -= 0x4000000;
+  const int z = z_raw;
+  const int y = static_cast<int>(pos_raw & 0xFFF);
+
+  // Action enum (from decompiled ServerboundPlayerActionPacket$Action):
+  // 0=START_DESTROY_BLOCK, 1=ABORT_DESTROY_BLOCK, 2=STOP_DESTROY_BLOCK,
+  // 3=DROP_STACK, 4=DROP, 5=RELEASE_USE_ITEM
+  if (action == 2) {  // STOP_DESTROY_BLOCK — the block actually breaks
+    if (!st.settings->world) return;
+    auto chunk_opt = st.settings->world->modify_chunk(x >> 4, z >> 4);
+    if (!chunk_opt) return;
+    auto& chunk = chunk_opt->get();
+    // Break the block: set to air.
+    chunk.set_block_state(x & 0xF, y, z & 0xF, {"minecraft:air", ""});
+    // Resolve air state id and broadcast.
+    const int32_t state_id = air_state_id();
+    broadcast_block_update(x, y, z, state_id);
+    // Acknowledge the sequence.
+    write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(sequence)));
+    log::info(st.name, " broke block at (", x, ", ", y, ", ", z, ")");
+  } else if (action == 0) {  // START_DESTROY_BLOCK — track mining progress
+    st.mining_x = x; st.mining_y = y; st.mining_z = z;
+    st.mining = true;
+    write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(sequence)));
+  } else if (action == 1) {  // ABORT_DESTROY_BLOCK
+    st.mining = false;
+    write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(sequence)));
+  } else {
+    // DROP_STACK (3), DROP (4), RELEASE_USE_ITEM (5): ack and ignore for now.
+    write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(sequence)));
+  }
+}
+
+void handle_block_place(PlayState& st, mc::net::Reader& r) {
+  // ServerboundUseItemOnPacket: [hand VarInt][position i64][face VarInt]
+  //   [cursorX f32][cursorY f32][cursorZ f32][insideBlock bool][worldBorderHit bool][sequence VarInt]
+  uint32_t hand = 0;
+  int64_t pos_raw = 0;
+  uint32_t face = 0;
+  float cursor_x = 0, cursor_y = 0, cursor_z = 0;
+  uint8_t inside_block = 0, world_border_hit = 0;
+  uint32_t sequence = 0;
+  if (!r.varint(&hand) || !r.i64(&pos_raw) || !r.varint(&face) ||
+      !r.f32(&cursor_x) || !r.f32(&cursor_y) || !r.f32(&cursor_z) ||
+      !r.u8(&inside_block) || !r.u8(&world_border_hit) || !r.varint(&sequence))
+    return;
+
+  // Decode target block position.
+  const int bx = static_cast<int>(pos_raw >> 38);
+  int bz_raw = static_cast<int>((pos_raw >> 12) & 0x3FFFFFF);
+  if (bz_raw >= 0x2000000) bz_raw -= 0x4000000;
+  const int bz = bz_raw;
+  const int by = static_cast<int>(pos_raw & 0xFFF);
+
+  // Compute placement position: offset from target by the face direction.
+  static const int kFaceDx[] = {0, 0, 0, 0, -1, 1};
+  static const int kFaceDy[] = {-1, 1, 0, 0, 0, 0};
+  static const int kFaceDz[] = {0, 0, -1, 1, 0, 0};
+  const int face_idx = static_cast<int>(face);
+  if (face_idx < 0 || face_idx > 5) return;
+  const int px = bx + kFaceDx[face_idx];
+  const int py = by + kFaceDy[face_idx];
+  const int pz = bz + kFaceDz[face_idx];
+
+  // Creative mode: use the held item as the block to place.
+  if (st.settings->gamemode != 1 || st.held_item.empty()) {
+    write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(sequence)));
+    return;  // survival: not implemented yet
+  }
+  if (!st.settings->world) {
+    write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(sequence)));
+    return;
+  }
+  // Resolve the held item to a block state.  For simplicity, use the default
+  // state of the held item name ("minecraft:stone" -> "minecraft:stone" with
+  // no properties).  Full property resolution arrives with the inventory system.
+  const mc::world::BlockStateKey key{st.held_item, ""};
+  const int32_t state_id = resolve_block_state(key);
+  if (state_id < 0) {
+    write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(sequence)));
+    return;  // unknown block type
+  }
+  auto chunk_opt = st.settings->world->modify_chunk(px >> 4, pz >> 4);
+  if (!chunk_opt) {
+    write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(sequence)));
+    return;
+  }
+  auto& chunk = chunk_opt->get();
+  chunk.set_block_state(px & 0xF, py, pz & 0xF, key);
+  broadcast_block_update(px, py, pz, state_id);
+  write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(sequence)));
+  log::info(st.name, " placed ", st.held_item, " at (", px, ", ", py, ", ", pz, ")");
+}
+
+void handle_arm_animation(PlayState& st, mc::net::Reader& r) {
+  // ServerboundSwingPacket: [hand VarInt].  Just ack; we don't relay arm swings yet.
+  uint32_t hand = 0;
+  r.varint(&hand);
+}
+
+// ServerboundSetCreativeModeSlot: [slot i16][item_id VarInt][item_count u8][nbt_tag NBT(0)]
+// In creative mode, the client tells us which item the player selected in the
+// creative inventory.  We only care about the main-hand slot (0) and track the
+// item name so block_place knows what to place.
+void handle_set_creative_slot(PlayState& st, mc::net::Reader& r) {
+  // Slot is a signed i16 (big-endian).
+  uint8_t slot_hi = 0, slot_lo = 0;
+  if (!r.u8(&slot_hi) || !r.u8(&slot_lo))
+    return;
+  int16_t slot = static_cast<int16_t>((slot_hi << 8) | slot_lo);
+  if (slot != 0) return;  // only main-hand for now
+  uint32_t item_id = 0;
+  if (!r.varint(&item_id))
+    return;
+  if (item_id == 0) {
+    st.held_item.clear();
+    return;  // empty slot
+  }
+  uint8_t count = 0;
+  if (!r.u8(&count))
+    return;
+  // The next byte should be the NBT tag type (0 = TAG_End = no NBT).
+  // After that we need the item name from the registry.  For now, map
+  // item_id to the block name using a small lookup of the most common blocks.
+  // Full inventory resolution arrives with the inventory system (milestone D/E).
+  // Common creative inventory item ids (protocol 776, creative menu order):
+  // These are item registry ids, NOT block state ids.
+  // For a minimal implementation, map the common ones:
+  static const char* kCommonItems[] = {
+      nullptr, // 0 = air
+      "minecraft:stone",        // 1
+      "minecraft:granite",      // 2
+      "minecraft:polished_granite", // 3
+      "minecraft:diorite",      // 4
+      "minecraft:polished_diorite", // 5
+      "minecraft:andesite",     // 6
+      "minecraft:polished_andesite", // 7
+      "minecraft:grass_block",  // 8
+      "minecraft:dirt",         // 9
+      "minecraft:coarse_dirt",  // 10
+      "minecraft:podzol",       // 11
+      "minecraft:cobblestone",  // 12
+      "minecraft:oak_planks",   // 13
+      "minecraft:spruce_planks", // 14
+      "minecraft:birch_planks", // 15
+      "minecraft:jungle_planks", // 16
+      "minecraft:acacia_planks", // 17
+      "minecraft:dark_oak_planks", // 18
+      "minecraft:bedrock",      // 19
+      "minecraft:water",        // 20
+      "minecraft:lava",         // 21
+      "minecraft:sand",         // 22
+      "minecraft:red_sand",     // 23
+      "minecraft:gravel",       // 24
+      "minecraft:gold_ore",     // 25
+      "minecraft:iron_ore",     // 26
+      "minecraft:coal_ore",     // 27
+      "minecraft:netherrack",   // 28
+      "minecraft:obsidian",     // 29
+      "minecraft:diamond_ore",  // 30
+      "minecraft:diamond_block", // 31
+      "minecraft:crafting_table", // 32
+      "minecraft:furnace",      // 33
+      "minecraft:oak_log",      // 34
+      "minecraft:spruce_log",   // 35
+      "minecraft:birch_log",    // 36
+      "minecraft:jungle_log",   // 37
+      "minecraft:acacia_log",   // 38
+      "minecraft:dark_oak_log", // 39
+      "minecraft:sponge",       // 40
+      "minecraft:glass",        // 41
+      "minecraft:lapis_block",  // 42
+      "minecraft:sandstone",    // 43
+      "minecraft:dispenser",    // 44
+      "minecraft:note_block",   // 45
+      // Skip to the block states that share names with items.
+  };
+  constexpr size_t kNumCommon = sizeof(kCommonItems) / sizeof(kCommonItems[0]);
+  if (item_id < kNumCommon && kCommonItems[item_id]) {
+    st.held_item = kCommonItems[item_id];
+  } else {
+    // Unknown item id: clear held item.  Full resolution needs the item registry.
+    st.held_item.clear();
+  }
+  // Discard the NBT tag byte (TAG_End = 0x00).
+}
+
+// ServerboundSetHeldItem: [slot u8] — player switched hotbar slot.
+void handle_held_item_slot(PlayState& st, mc::net::Reader& r) {
+  uint8_t slot = 0;
+  if (!r.u8(&slot))
+    return;
+  // In creative mode, the client already sent set_creative_slot for the new
+  // item.  In survival, we'd look up the inventory here.  For now, this is
+  // a no-op (the creative inventory handler already sets held_item).
+  (void)slot;
 }
 
 void handle_chat_message(PlayState& st, mc::net::Reader& r) {
@@ -931,6 +1194,13 @@ constexpr PlayHandler kPlayHandlers[] = {
     {"position", handle_position},
     {"position_look", handle_position_look},
     {"look", handle_look},
+    // Block interaction (Milestone C).
+    {"block_dig", handle_block_dig},
+    {"block_place", handle_block_place},
+    {"arm_animation", handle_arm_animation},
+    // Creative inventory.
+    {"set_creative_slot", handle_set_creative_slot},
+    {"held_item_slot", handle_held_item_slot},
 };
 
 const PlayHandler* find_play_handler(const char* name) {

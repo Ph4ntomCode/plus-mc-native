@@ -54,7 +54,7 @@ struct SessionSettings {
   // Phase-2 milestone A: when set, the spawn chunk batch streams real chunks
   // from this Anvil world (chunks missing on disk fall back to the void
   // emitter). Null = the Phase-1 void world. Shared across connections.
-  std::shared_ptr<const mc::world::AnvilWorld> world;
+  std::shared_ptr<mc::world::WorldInterface> world;
   // Advertised worldgen/biome registry order (from client_config); the chunk
   // encoder resolves biome names to these wire ids.
   std::vector<std::string> biome_registry;

@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// In-memory mutable chunk store for the void/flat world mode.  When no --world
+// is specified the server generates flat chunks on the fly (void_chunk.cpp) but
+// needs somewhere to persist block mutations.  MemoryWorld wraps the flat
+// generation and stores any modified chunks in an in-memory map.
+#pragma once
+
+#include <cstdint>
+#include <mutex>
+#include <optional>
+#include <unordered_map>
+
+#include "world/chunk.h"
+#include "world/world_interface.h"
+
+namespace mc::world {
+
+class MemoryWorld : public WorldInterface {
+public:
+  MemoryWorld(int min_section_y = -4, int section_count = 24)
+      : min_section_y_(min_section_y), section_count_(section_count) {}
+
+  // Load a chunk.  Returns a stored copy if one was mutated, otherwise
+  // generates a fresh void chunk.
+  std::optional<Chunk> load_chunk(int cx, int cz) const override;
+  std::optional<std::reference_wrapper<Chunk>> modify_chunk(int cx, int cz) override;
+
+  int min_section_y() const override { return min_section_y_; }
+  int section_count() const override { return section_count_; }
+
+private:
+  mutable std::mutex mu_;
+  mutable std::unordered_map<int64_t, Chunk> chunks_;
+  int min_section_y_;
+  int section_count_;
+
+  static int64_t key(int cx, int cz) {
+    return (static_cast<int64_t>(cx) << 32) | static_cast<uint32_t>(cz);
+  }
+};
+
+}  // namespace mc::world

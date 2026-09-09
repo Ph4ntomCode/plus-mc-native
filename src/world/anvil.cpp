@@ -101,7 +101,7 @@ struct AnvilWorld::Impl {
   std::map<LruKey, LruList::iterator> lru_map;
 
   std::optional<Chunk> load_locked(int cx, int cz) {
-    const LruKey key = std::make_pair(cx, cz);
+    const std::pair<int, int> key = std::make_pair(cx, cz);
     auto it = lru_map.find(key);
     if (it != lru_map.end()) {
       lru_order.splice(lru_order.begin(), lru_order, it->second);
@@ -229,6 +229,27 @@ std::optional<Chunk> AnvilWorld::load_chunk(int cx, int cz) const {
     return std::nullopt;
   std::lock_guard<std::mutex> lock(impl_->mu);
   return impl_->load_locked(cx, cz);
+}
+
+std::optional<std::reference_wrapper<Chunk>> AnvilWorld::modify_chunk(int cx, int cz) {
+  if (!valid_)
+    return std::nullopt;
+  std::lock_guard<std::mutex> lock(impl_->mu);
+  const std::pair<int, int> key = std::make_pair(cx, cz);
+  auto it = impl_->lru_map.find(key);
+  if (it == impl_->lru_map.end()) {
+    // Load from disk first, then allow mutation.
+    impl_->load_locked(cx, cz);
+    it = impl_->lru_map.find(key);
+    if (it == impl_->lru_map.end())
+      return std::nullopt;  // absent from disk
+  }
+  // Touch LRU and return mutable reference to the cached chunk.
+  impl_->lru_order.splice(impl_->lru_order.begin(), impl_->lru_order, it->second);
+  auto& opt_chunk = it->second->second;
+  if (!opt_chunk)
+    return std::nullopt;
+  return std::ref(*opt_chunk);
 }
 
 std::optional<std::tuple<double, double, double>> AnvilWorld::world_spawn() const {

@@ -29,6 +29,7 @@
 #include <string>
 
 #include "world/chunk.h"
+#include "world/world_interface.h"
 
 namespace mc::world {
 
@@ -40,7 +41,7 @@ constexpr int kOverworldSectionCount = 24; // 384 blocks
 // region coordinate) and parsed chunks are cached; absent files or chunks
 // yield std::nullopt from load_chunk, which callers treat as "not generated"
 // (the server sends its void fallback for those).
-class AnvilWorld {
+class AnvilWorld : public WorldInterface {
 public:
   // Resolves the overworld region folder of a world directory: prefers the
   // modern 26.2 layout <world>/dimensions/minecraft/overworld/region, and
@@ -61,7 +62,13 @@ public:
   // nullopt when the chunk does not exist on disk or its NBT is malformed.
   // Thread-safe; cached state lives behind the shared Impl so const worlds
   // (shared across connections) still load.
-  std::optional<Chunk> load_chunk(int cx, int cz) const;
+  std::optional<Chunk> load_chunk(int cx, int cz) const override;
+
+  // Mutable access to a loaded chunk (for block mutation).  Returns nullopt
+  // when the chunk is absent.  The returned reference is valid until the
+  // next load/modify on any thread (callers must serialize mutation +
+  // re-encode).
+  std::optional<std::reference_wrapper<Chunk>> modify_chunk(int cx, int cz) override;
 
   // Reads the world's spawn point from <world>/level.dat (gzip NBT root
   // SpawnX/SpawnY/SpawnZ) when this world was opened via open_world and the
@@ -70,8 +77,10 @@ public:
 
   bool valid() const { return valid_; }
   const std::filesystem::path& region_dir() const { return region_dir_; }
-  int min_section_y() const { return min_section_y_; }
-  int section_count() const { return section_count_; }
+  int min_section_y() const override { return min_section_y_; }
+  int section_count() const override { return section_count_; }
+
+
 
   // Parses one region record payload (raw NBT bytes) into a Chunk. Exposed
   // for tests. Returns nullopt on any shape error.
