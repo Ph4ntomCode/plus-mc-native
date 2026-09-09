@@ -146,6 +146,11 @@ if(BUILD_TESTING)
           COMMAND ${Python3_EXECUTABLE}
                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/block_interact_test.py
                   $<TARGET_FILE:plusmc>)
+        # Milestone D: commands /gamemode /tp /give /time (chat + chat_command paths).
+        add_test(NAME commands
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/commands_test.py
+                  $<TARGET_FILE:plusmc>)
       endif()
     endif()
   else()

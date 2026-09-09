@@ -71,7 +71,7 @@ constexpr int kPlayEntityMoveLookId = 0x36;
 constexpr int kPlayEntityLookId = 0x38;
 constexpr int kPlaySetHeldSlotId = 0x69;
 constexpr int kPlaySetTimeId = 0x71;    // set_time
-constexpr int kPlayUpdateTagsId = 0x85; // update_tags (play; per live capture)
+constexpr int kPlayUpdateTagsId = 0x86; // update_tags (play; 0x86 in 26.2 reports)
 constexpr int kPlayDisconnectId = 0x20; // disconnect (play)
 
 // Index of minecraft:player in the 776 minecraft:entity_type registry (the

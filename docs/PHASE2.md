@@ -199,8 +199,29 @@ vanilla's two remaining spawn-platform chunks carry extra worldgen content).
   fixed by draining 0x0C/0x0B/0x2D/0x46/0x01 before expecting 0x3E). Full audit in
   commit 739422a (WorldInterface atomicity, y sign-extension, MemoryWorld LRU,
   biome consistency, Chunk bounds).
-- **D — Commands.** `/gamemode`, `/tp`, `/give`, `/time` + parser routed through
-  chat; server.properties parity comes with world lifecycle.
+- **D — Commands (done).** `/gamemode`, `/tp`, `/give`, `/time` dispatched
+  from both `chat_message` (slash) and `chat_command` / `chat_command_signed`
+  (modern command entry). Helpers in `src/server/commands.*` (`split_ws`,
+  `parse_gamemode_token`, `parse_coord`/`parse_angle` for `~`, `normalize_id`,
+  `parse_time_value` with `_`/`,` + `day/night/noon/midnight`, `parse_count`).
+  Per-player `gamemode` (PlayerInfoUpdate 0x46 bit 0x04 + GameEvent 0x26 +
+  Abilities 0x40), `SetTime` (0x71, gameTime + 1-holder varint 0 + varlong
+  totalTicks + partial/rate f32, verified against the jar's
+  `ClientboundSetTimePacket`/`ClockNetworkState` + `reports/packets.json` +
+  `DataComponentPatch` STREAM_CODEC — world-clock 0 is overworld, initial
+  `SetTime` now on join), `/tp` absolute + relative (`~`/`~N`) + yaw/pitch
+  with `PlayerPosition` (0x48, `u32` relatives = `ByteBufCodecs.INT` + chunks
+  on boundary), `/give` via `src/world/item_registry.h` (1537 items, full
+  26.2 `minecraft:item` order) feeding `held_item` so creative place works
+  without an inventory DB, and `commands_test.py` proving each branch
+  (`/time set/add/query`, `/gamemode`, `/tp`, `/give`, unknown-command and
+  multi-bot SetTime broadcast).
+  `block_place`/`block_dig` now key off the per-player gamemode, not the
+  global `settings.gamemode`; `handle_set_creative_slot` decodes the
+  26.2 ItemStack shape (count varint + holder varint + opaque patch, full
+  registry, legacy bot fallback); `ids.h` `kPlayUpdateTagsId` corrected
+  0x85→0x86 per the jar reports. **Verify:** `commands` integration (30s)+
+  full 13/13 matrix green.
 - **E — Anvil write.** Region writer: place/break persistence + autosave +
   `level.dat` handling; world load/save CLI (`--world` create/load).
 - **F — Hosting-panel files + survival loop A start.** `server.properties` /

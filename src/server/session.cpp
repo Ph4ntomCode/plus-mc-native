@@ -21,11 +21,13 @@
 #include "protocol/framing.h"
 #include "protocol/ids.h"
 #include "protocol/packet_table.h"
+#include "server/commands.h"
 #include "server/online_auth.h"
 #include "server/status.h"
 #include "server/void_chunk.h"
 #include "world/anvil.h"
 #include "world/chunk.h"
+#include "world/item_registry.h"
 #include "world/registry.h"
 
 namespace mc::server {
@@ -79,6 +81,14 @@ std::mutex g_write_mutex;
 
 std::atomic<int64_t> g_next_entity_id{1};
 std::atomic<uint64_t> g_session_counter{0};
+// World clock (overworld day time). Vanilla ticks every 50 ms and wraps at
+// 24000 per day; we just store absolute ticks for SetTime. Starts at 0 (dawn)
+// so day-cycle tests have a known origin.
+std::atomic<int64_t> g_world_time{0};
+// Global overworld clock totalTicks mirror used by /time command. Kept in
+// sync with g_world_time; sent in SetTime's clockUpdates map (holder 0 =
+// minecraft:overworld).
+std::atomic<int64_t> g_clock_ticks{0};
 
 // ---------------------------------------------------------------------------
 // Small helpers
@@ -848,7 +858,13 @@ void handle_block_dig(PlayState& st, mc::net::Reader& r) {
   } else if (action == 0) {  // START_DESTROY_BLOCK — track, and in creative break instantly
     st.mining_x = x; st.mining_y = y; st.mining_z = z;
     st.mining = true;
-    if (st.settings->gamemode == 1) {
+    uint8_t cur_gm = 0;
+    {
+      std::lock_guard<std::mutex> lock(g_players_mutex);
+      for (const auto& pl : g_players)
+        if (pl.io == st.io) { cur_gm = pl.gamemode; break; }
+    }
+    if (cur_gm == 1) {
       do_break(x, y, z, sequence);
     } else {
       write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(sequence)));
@@ -889,10 +905,16 @@ void handle_block_place(PlayState& st, mc::net::Reader& r) {
   const int py = by + kFaceDy[face_idx];
   const int pz = bz + kFaceDz[face_idx];
 
-  // Creative mode: use the held item as the block to place.
-  if (st.settings->gamemode != 1 || st.held_item.empty()) {
+  // Resolve current player's gamemode (per-player, not global setting).
+  uint8_t cur_gm = 0;
+  {
+    std::lock_guard<std::mutex> lock(g_players_mutex);
+    for (const auto& pl : g_players)
+      if (pl.io == st.io) { cur_gm = pl.gamemode; break; }
+  }
+  if (cur_gm != 1 || st.held_item.empty()) {
     write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(sequence)));
-    return;  // survival: not implemented yet
+    return;
   }
   if (!st.settings->world) {
     write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(sequence)));
@@ -927,91 +949,76 @@ void handle_arm_animation(PlayState&, mc::net::Reader& r) {
   r.varint(&hand);
 }
 
-// ServerboundSetCreativeModeSlot: [slot i16][item_id VarInt][item_count u8][nbt_tag NBT(0)]
-// In creative mode, the client tells us which item the player selected in the
-// creative inventory.  We only care about the main-hand slot (0) and track the
-// item name so block_place knows what to place.
+// ServerboundSetCreativeModeSlot: [slot i16][ItemStack (count varint + holder varint + patch)]
+// In 26.2 this uses the DataComponentPatch system, not raw NBT.  We decode the
+// minimal ItemStack shape here (enough to learn the held block/item name):
+// count 0 => empty slot (just the count varint); non-empty => count, holder id,
+// then a DataComponentPatch we skip as opaque (length-prefixed via varint).
+// Maintains backward compat with the legacy bot format (item_id varint + count u8).
 void handle_set_creative_slot(PlayState& st, mc::net::Reader& r) {
-  // Slot is a signed i16 (big-endian).
   uint8_t slot_hi = 0, slot_lo = 0;
   if (!r.u8(&slot_hi) || !r.u8(&slot_lo))
     return;
   int16_t slot = static_cast<int16_t>((slot_hi << 8) | slot_lo);
-  if (slot != 0) return;  // only main-hand for now
-  uint32_t item_id = 0;
-  if (!r.varint(&item_id))
+  if (slot != 0)
     return;
-  if (item_id == 0) {
+  // Peek at the first varint to distinguish new vs old and detect empty.
+  const size_t start = r.position();
+  uint32_t count_or_id = 0;
+  if (!r.varint(&count_or_id)) {
     st.held_item.clear();
-    return;  // empty slot
-  }
-  uint8_t count = 0;
-  if (!r.u8(&count))
     return;
-  // The next byte should be the NBT tag type (0 = TAG_End = no NBT).
-  // After that we need the item name from the registry.  For now, map
-  // item_id to the block name using a small lookup of the most common blocks.
-  // Full inventory resolution arrives with the inventory system (milestone D/E).
-  // Common creative inventory item ids (protocol 776, creative menu order):
-  // These are item registry ids, NOT block state ids.
-  // For a minimal implementation, map the common ones:
-  static const char* kCommonItems[] = {
-      nullptr, // 0 = air
-      "minecraft:stone",        // 1
-      "minecraft:granite",      // 2
-      "minecraft:polished_granite", // 3
-      "minecraft:diorite",      // 4
-      "minecraft:polished_diorite", // 5
-      "minecraft:andesite",     // 6
-      "minecraft:polished_andesite", // 7
-      "minecraft:grass_block",  // 8
-      "minecraft:dirt",         // 9
-      "minecraft:coarse_dirt",  // 10
-      "minecraft:podzol",       // 11
-      "minecraft:cobblestone",  // 12
-      "minecraft:oak_planks",   // 13
-      "minecraft:spruce_planks", // 14
-      "minecraft:birch_planks", // 15
-      "minecraft:jungle_planks", // 16
-      "minecraft:acacia_planks", // 17
-      "minecraft:dark_oak_planks", // 18
-      "minecraft:bedrock",      // 19
-      "minecraft:water",        // 20
-      "minecraft:lava",         // 21
-      "minecraft:sand",         // 22
-      "minecraft:red_sand",     // 23
-      "minecraft:gravel",       // 24
-      "minecraft:gold_ore",     // 25
-      "minecraft:iron_ore",     // 26
-      "minecraft:coal_ore",     // 27
-      "minecraft:netherrack",   // 28
-      "minecraft:obsidian",     // 29
-      "minecraft:diamond_ore",  // 30
-      "minecraft:diamond_block", // 31
-      "minecraft:crafting_table", // 32
-      "minecraft:furnace",      // 33
-      "minecraft:oak_log",      // 34
-      "minecraft:spruce_log",   // 35
-      "minecraft:birch_log",    // 36
-      "minecraft:jungle_log",   // 37
-      "minecraft:acacia_log",   // 38
-      "minecraft:dark_oak_log", // 39
-      "minecraft:sponge",       // 40
-      "minecraft:glass",        // 41
-      "minecraft:lapis_block",  // 42
-      "minecraft:sandstone",    // 43
-      "minecraft:dispenser",    // 44
-      "minecraft:note_block",   // 45
-      // Skip to the block states that share names with items.
-  };
-  constexpr size_t kNumCommon = sizeof(kCommonItems) / sizeof(kCommonItems[0]);
-  if (item_id < kNumCommon && kCommonItems[item_id]) {
-    st.held_item = kCommonItems[item_id];
+  }
+  // Empty in the new format is a single 0 varint; clear and return.
+  if (count_or_id == 0) {
+    st.held_item.clear();
+    return;
+  }
+  // Try new format: count_or_id is count (1..99), then holder id varint.
+  // If that fails or looks bogus, fall back to legacy.
+  uint32_t holder_id = 0;
+  if (!r.varint(&holder_id)) {
+    // Legacy: count_or_id was actually item_id, next byte is count u8.
+    uint8_t cnt = 0;
+    if (!r.u8(&cnt))
+      st.held_item.clear();
+    else {
+      // Map legacy id to name via small table (kept for the test bot path).
+      static const char* kLegacy[] = {
+          nullptr, "minecraft:stone", "minecraft:granite", "minecraft:polished_granite",
+          "minecraft:diorite", "minecraft:polished_diorite", "minecraft:andesite",
+          "minecraft:polished_andesite", "minecraft:grass_block", "minecraft:dirt",
+          "minecraft:coarse_dirt", "minecraft:podzol", "minecraft:cobblestone",
+          "minecraft:oak_planks", "minecraft:spruce_planks", "minecraft:birch_planks",
+          "minecraft:jungle_planks", "minecraft:acacia_planks", "minecraft:dark_oak_planks",
+          "minecraft:bedrock", "minecraft:water", "minecraft:lava", "minecraft:sand",
+          "minecraft:red_sand", "minecraft:gravel", "minecraft:gold_ore", "minecraft:iron_ore",
+          "minecraft:coal_ore", "minecraft:netherrack", "minecraft:obsidian", "minecraft:diamond_ore",
+          "minecraft:diamond_block", "minecraft:crafting_table", "minecraft:furnace",
+          "minecraft:oak_log", "minecraft:spruce_log", "minecraft:birch_log", "minecraft:jungle_log",
+          "minecraft:acacia_log", "minecraft:dark_oak_log", "minecraft:sponge", "minecraft:glass",
+          "minecraft:lapis_block", "minecraft:sandstone", "minecraft:dispenser", "minecraft:note_block",
+      };
+      if (count_or_id < sizeof(kLegacy) / sizeof(kLegacy[0]) && kLegacy[count_or_id])
+        st.held_item = kLegacy[count_or_id];
+      else
+        st.held_item.clear();
+    }
+    return;
+  }
+  // New format succeeded: holder_id is the item registry id (varint, 0 = air).
+  if (holder_id >= sizeof(mc::world::kItems) / sizeof(mc::world::kItems[0])) {
+    st.held_item.clear();
   } else {
-    // Unknown item id: clear held item.  Full resolution needs the item registry.
-    st.held_item.clear();
+    st.held_item = mc::world::kItems[holder_id].name;
+    // Count == 0 would have been handled above; holder 0 is air.
+    if (holder_id == 0)
+      st.held_item.clear();
   }
-  // Discard the NBT tag byte (TAG_End = 0x00).
+  // Skip remaining bytes for this slot: the DataComponentPatch is the only
+  // thing left (and bots/tests may tack on legacy NBT). Discard to end-of-packet
+  // — the session's outer handler ignores trailing bytes.
+  (void)start;
 }
 
 // ServerboundSetHeldItem: [slot u8] — player switched hotbar slot.
@@ -1025,10 +1032,382 @@ void handle_held_item_slot(PlayState&, mc::net::Reader& r) {
   (void)slot;
 }
 
+// --- Command execution (Milestone D) ---
+// Feedback helper: system chat (gray) or action-bar overlay.
+void send_feedback(PlayState& st, const std::string& text, bool overlay = false) {
+  mc::net::Writer p;
+  p.varint(kPlaySystemChatId);
+  p.string("{\"text\":\"" + json_escape(text) + "\",\"color\":\"gray\"}");
+  p.u8(overlay ? 1 : 0);
+  write(*st.io, st.threshold, std::move(p).take());
+}
+
+// Broadcast a SetTime (0x71) clock update to all connected players.
+// 26.2 shape (from decompiled ClientboundSetTimePacket):
+//   gameTime i64 + varint mapSize + [holder varint + totalTicks varlong + partial f32 + rate f32].
+// holder is the world_clock registry id: 0 = minecraft:overworld,
+// 1 = minecraft:the_end (the only two clocks in the synced registry).
+void broadcast_set_time(int64_t total_ticks) {
+  g_world_time.store(total_ticks);
+  g_clock_ticks.store(total_ticks);
+  mc::net::Writer p;
+  p.varint(kPlaySetTimeId);
+  p.u64(static_cast<uint64_t>(total_ticks)); // gameTime (also used for day count on client ui)
+  p.varint(1);                                // one clock entry
+  p.varint(0);                                // holder 0 = overworld
+  p.varlong(static_cast<uint64_t>(total_ticks));
+  p.f32(0.0f); // partialTick
+  p.f32(1.0f); // rate (1.0 = normal)
+  std::vector<uint8_t> payload = std::move(p).take();
+  std::lock_guard<std::mutex> lock(g_players_mutex);
+  for (const auto& pl : g_players)
+    write(*pl.io, pl.threshold, payload);
+}
+
+// Per-player gamemode change: update registry gamemode, send GameEvent +
+// Abilities + PlayerInfoUpdate(gamemode) to the player and broadcast
+// PlayerInfoUpdate to everyone else (tab list).
+void apply_gamemode(PlayState& st, uint8_t gm) {
+  int32_t eid = -1;
+  uint8_t uuid_copy[16]{};
+  std::string name_copy;
+  {
+    std::lock_guard<std::mutex> lock(g_players_mutex);
+    for (auto& pl : g_players) {
+      if (pl.io == st.io) {
+        pl.gamemode = gm;
+        eid = pl.entity_id;
+        name_copy = pl.name;
+        std::memcpy(uuid_copy, pl.uuid, 16);
+        break;
+      }
+    }
+  }
+  (void)eid;
+  (void)name_copy;
+  // GameEvent change_game_mode (type 3).
+  {
+    mc::net::Writer p;
+    p.varint(kPlayGameEventId);
+    p.u8(3);
+    p.f32(static_cast<float>(gm));
+    write(*st.io, st.threshold, std::move(p).take());
+  }
+  // Abilities.
+  {
+    mc::net::Writer p;
+    p.varint(kPlayPlayerAbilitiesId);
+    p.u8(gm == 1 ? 0x05 : (gm == 3 ? 0x04 : 0x00));
+    p.f32(0.05f);
+    p.f32(0.1f);
+    write(*st.io, st.threshold, std::move(p).take());
+  }
+  // PlayerInfoUpdate gamemode action (bit 0x04). Only the gamemode payload.
+  {
+    mc::net::Writer p;
+    p.varint(kPlayPlayerInfoUpdateId);
+    p.u8(0x04); // gamemode only
+    p.varint(1);
+    p.bytes(uuid_copy, 16);
+    p.varint(gm);
+    std::vector<uint8_t> payload = std::move(p).take();
+    // To self and broadcast to others (tab list).
+    std::lock_guard<std::mutex> lock(g_players_mutex);
+    for (const auto& pl : g_players) {
+      write(*pl.io, pl.threshold, payload);
+    }
+  }
+}
+
+// Teleport the player: update registry stance, send PlayerPosition (0x48),
+// and relay an entity teleport to viewers.
+void do_teleport(PlayState& st, double x, double y, double z, float yaw, float pitch) {
+  static std::atomic<int> s_teleport_id{1};
+  int tid = s_teleport_id.fetch_add(1);
+  {
+    std::lock_guard<std::mutex> lock(g_players_mutex);
+    for (auto& pl : g_players) {
+      if (pl.io == st.io) {
+        pl.x = x;
+        pl.y = y;
+        pl.z = z;
+        pl.yaw = yaw;
+        pl.pitch = pitch;
+        pl.relay_x = x;
+        pl.relay_y = y;
+        pl.relay_z = z;
+        pl.relay_yaw = angle_to_byte(yaw);
+        pl.relay_pitch = angle_to_byte(pitch);
+        break;
+      }
+    }
+  }
+  // PlayerPosition 0x48: id varint + PositionMoveRotation (Vec3 pos + Vec3 delta + yRot f32 + xRot f32) + relatives INT set.
+  // Relatives uses ByteBufCodecs.INT (fixed 4-byte BE), not a varint — empty is 0x00 00 00 00.
+  {
+    mc::net::Writer p;
+    p.varint(kPlayPlayerPositionId);
+    p.varint(static_cast<uint32_t>(tid));
+    p.f64(x);
+    p.f64(y);
+    p.f64(z);
+    p.f64(0);
+    p.f64(0);
+    p.f64(0);
+    p.f32(yaw);
+    p.f32(pitch);
+    p.u32(0); // empty relatives set (INT, not varint)
+    write(*st.io, st.threshold, std::move(p).take());
+  }
+  // Broadcast entity teleport to viewers so they see the jump immediately.
+  {
+    Player tmp;
+    tmp.entity_id = -1;
+    {
+      std::lock_guard<std::mutex> lock(g_players_mutex);
+      for (const auto& pl : g_players)
+        if (pl.io == st.io) {
+          tmp = pl;
+          break;
+        }
+    }
+    if (tmp.entity_id >= 0) {
+      const auto payload = make_entity_teleport(tmp);
+      std::lock_guard<std::mutex> lock(g_players_mutex);
+      for (const auto& pl : g_players)
+        if (pl.io != st.io)
+          write(*pl.io, pl.threshold, payload);
+    }
+  }
+  // Stream new chunks if the holder crossed a chunk boundary.
+  stream_chunks(st, static_cast<int>(std::floor(x / 16.0)), static_cast<int>(std::floor(z / 16.0)));
+}
+
+// /give implementation: validates the item id against the item registry and
+// sends a feedback message. Full inventory persistence arrives with the
+// container/inventory system; for Milestone D we record the held item so that
+// creative block placement can use it, and confirm via chat.
+bool resolve_item_id(const std::string& normalized, int32_t* out_id) {
+  for (const auto& it : mc::world::kItems) {
+    if (normalized == it.name) {
+      *out_id = it.id;
+      return true;
+    }
+  }
+  return false;
+}
+
+bool handle_command(PlayState& st, const std::string& raw_line) {
+  // raw_line includes the leading '/'. Strip it, then tokenize.
+  std::string line = raw_line;
+  if (!line.empty() && line[0] == '/')
+    line = line.substr(1);
+  auto toks = mc::server::cmd::split_ws(line);
+  if (toks.empty())
+    return false;
+  std::string cmd = toks[0];
+  for (char& c : cmd) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+
+  if (cmd == "gamemode" || cmd == "gm") {
+    if (toks.size() < 2) {
+      send_feedback(st, "Usage: /gamemode <survival|creative|adventure|spectator> [player]");
+      return true;
+    }
+    int gm = mc::server::cmd::parse_gamemode_token(toks[1]);
+    if (gm < 0) {
+      send_feedback(st, "Unknown gamemode '" + toks[1] + "'");
+      return true;
+    }
+    // Targeted gamemode: /gamemode <mode> <player>
+    if (toks.size() >= 3) {
+      const std::string target = toks[2];
+      PlayState* target_st = nullptr;
+      // Find target by name (case-insensitive). For now, only self-target
+      // can actually change; others get a not-found / unsupported hint.
+      // Full cross-player targeting arrives with permissions + ops.
+      bool is_self = false;
+      for (char _ : target) (void)_;
+      {
+        std::string lower_target = target, lower_self = st.name;
+        for (char& c : lower_target) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        for (char& c : lower_self) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        is_self = (lower_target == lower_self);
+      }
+      if (!is_self) {
+        // Resolve target existence for a faithful error message.
+        bool found = false;
+        {
+          std::lock_guard<std::mutex> lock(g_players_mutex);
+          for (const auto& pl : g_players) {
+            std::string lt = target, lp = pl.name;
+            for (char& c : lt) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            for (char& c : lp) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            if (lt == lp) { found = true; break; }
+          }
+        }
+        if (!found) {
+          send_feedback(st, "Player '" + target + "' not found");
+        } else {
+          send_feedback(st, "Changing other players' gamemode is not yet supported");
+        }
+        return true;
+      }
+      (void)target_st;
+    }
+    apply_gamemode(st, static_cast<uint8_t>(gm));
+    static const char* kNames[] = {"Survival", "Creative", "Adventure", "Spectator"};
+    send_feedback(st, std::string("Set own game mode to ") + kNames[gm]);
+    log::info(st.name, " gamemode -> ", gm);
+    return true;
+  }
+  if (cmd == "tp" || cmd == "teleport") {
+    // Forms: /tp <x> <y> <z> [yaw pitch]
+    //        /tp <player>            -> not yet (cross-player)
+    //        /tp <player> <x> <y> <z> -> not yet
+    if (toks.size() < 4) {
+      send_feedback(st, "Usage: /tp <x> <y> <z> [yaw pitch]");
+      return true;
+    }
+    double ox = 0, oy = 0, oz = 0;
+    float oyaw = 0, opitch = 0;
+    {
+      std::lock_guard<std::mutex> lock(g_players_mutex);
+      for (const auto& pl : g_players) if (pl.io == st.io) { ox = pl.x; oy = pl.y; oz = pl.z; oyaw = pl.yaw; opitch = pl.pitch; break; }
+    }
+    auto px = mc::server::cmd::parse_coord(toks[1], ox);
+    auto py = mc::server::cmd::parse_coord(toks[2], oy);
+    auto pz = mc::server::cmd::parse_coord(toks[3], oz);
+    if (!px || !py || !pz) {
+      send_feedback(st, "Invalid coordinates");
+      return true;
+    }
+    float yaw = oyaw, pitch = opitch;
+    if (toks.size() >= 5) {
+      auto y = mc::server::cmd::parse_angle(toks[4], oyaw);
+      if (!y) { send_feedback(st, "Invalid yaw"); return true; }
+      yaw = *y;
+    }
+    if (toks.size() >= 6) {
+      auto p = mc::server::cmd::parse_angle(toks[5], opitch);
+      if (!p) { send_feedback(st, "Invalid pitch"); return true; }
+      pitch = *p;
+    }
+    do_teleport(st, *px, *py, *pz, yaw, pitch);
+    send_feedback(st, "Teleported to " + std::to_string(*px) + " " + std::to_string(*py) + " " + std::to_string(*pz));
+    log::info(st.name, " tp -> ", *px, " ", *py, " ", *pz);
+    return true;
+  }
+  if (cmd == "give") {
+    // /give <player> <item> [count]
+    // For Milestone D only self-give is supported.
+    if (toks.size() < 3) {
+      send_feedback(st, "Usage: /give <player> <item> [count]");
+      return true;
+    }
+    std::string target = toks[1];
+    std::string lower_target = target, lower_self = st.name;
+    for (char& c : lower_target) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    for (char& c : lower_self) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (lower_target != lower_self) {
+      bool found = false;
+      {
+        std::lock_guard<std::mutex> lock(g_players_mutex);
+        for (const auto& pl : g_players) {
+          std::string lp = pl.name;
+          for (char& c : lp) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+          if (lp == lower_target) { found = true; break; }
+        }
+      }
+      if (!found) send_feedback(st, "Player '" + target + "' not found");
+      else send_feedback(st, "Giving to other players is not yet supported");
+      return true;
+    }
+    std::string norm = mc::server::cmd::normalize_id(toks[2]);
+    int32_t iid = -1;
+    if (!resolve_item_id(norm, &iid)) {
+      send_feedback(st, "Unknown item '" + toks[2] + "'");
+      return true;
+    }
+    int count = 1;
+    if (toks.size() >= 4) {
+      auto c = mc::server::cmd::parse_count(toks[3]);
+      if (!c) { send_feedback(st, "Invalid count (1-64)"); return true; }
+      count = *c;
+    }
+    // Record as held item so block placement can use it in creative, and
+    // confirm via feedback (container sync arrives with the inventory system).
+    {
+      std::string block_name = norm;
+      // Only block-items that have a block state are placeable; we still
+      // accept any item for /give and record it, but the place handler
+      // will reject non-blocks.
+      st.held_item = block_name;
+    }
+    send_feedback(st, "Gave " + std::to_string(count) + " [" + norm + "] to " + st.name);
+    log::info(st.name, " give ", norm, " x", count);
+    return true;
+  }
+  if (cmd == "time") {
+    // /time set <value|day|night|noon|midnight> [world_clock]
+    // /time add <value>
+    // /time query <daytime|gametime|day>
+    if (toks.size() < 2) {
+      send_feedback(st, "Usage: /time <set|add|query> ...");
+      return true;
+    }
+    std::string sub = toks[1];
+    for (char& c : sub) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (sub == "set") {
+      if (toks.size() < 3) { send_feedback(st, "Usage: /time set <value|day|night|noon|midnight>"); return true; }
+      auto v = mc::server::cmd::parse_time_value(toks[2]);
+      if (!v) { send_feedback(st, "Invalid time '" + toks[2] + "'"); return true; }
+      // Support comma/underscore separators already in parse_time_value.
+      // For named times, parse_time_value returns the canonical tick.
+      broadcast_set_time(*v);
+      send_feedback(st, "Set time to " + std::to_string(*v));
+      return true;
+    }
+    if (sub == "add") {
+      if (toks.size() < 3) { send_feedback(st, "Usage: /time add <value>"); return true; }
+      auto v = mc::server::cmd::parse_time_value(toks[2]);
+      if (!v) { send_feedback(st, "Invalid time '" + toks[2] + "'"); return true; }
+      int64_t cur = g_world_time.load();
+      broadcast_set_time(cur + *v);
+      send_feedback(st, "Added " + std::to_string(*v) + " to time (now " + std::to_string(cur + *v) + ")");
+      return true;
+    }
+    if (sub == "query") {
+      if (toks.size() < 3) { send_feedback(st, "Usage: /time query <daytime|gametime|day>"); return true; }
+      std::string q = toks[2];
+      for (char& c : q) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+      int64_t cur = g_world_time.load();
+      int64_t outv = 0;
+      if (q == "daytime") outv = cur % 24000;
+      else if (q == "gametime") outv = cur;
+      else if (q == "day") outv = cur / 24000;
+      else { send_feedback(st, "Unknown query '" + toks[2] + "' (daytime|gametime|day)"); return true; }
+      send_feedback(st, q + " is " + std::to_string(outv));
+      return true;
+    }
+    send_feedback(st, "Unknown /time subcommand '" + toks[1] + "'");
+    return true;
+  }
+  send_feedback(st, "Unknown command '/" + cmd + "'");
+  return true;
+}
+
 void handle_chat_message(PlayState& st, mc::net::Reader& r) {
   std::string msg;
   if (!r.string(&msg))
     return;
+  // Slash commands are routed here from the vanilla client's chat_message
+  // packet (op-level handling is not yet enforced; all players can run the
+  // Milestone D commands). In 26.2 the client also has a dedicated
+  // chat_command packet; we handle that separately below.
+  if (!msg.empty() && msg[0] == '/') {
+    if (handle_command(st, msg))
+      return;
+  }
   // Vanilla rejects messages past 256 chars; bound it here so an oversized
   // (hostile) message is never fanned out to every player as a giant frame.
   if (msg.size() > 256) {
@@ -1037,6 +1416,28 @@ void handle_chat_message(PlayState& st, mc::net::Reader& r) {
   }
   log::info("<", st.name, "> ", msg);
   broadcast_system_chat("<" + st.name + "> " + msg);
+}
+
+void handle_chat_command(PlayState& st, mc::net::Reader& r) {
+  // Serverbound Chat Command (0x07) in 776: a single string "command" (without
+  // leading slash, without signing). The signed variant (0x08) is handled
+  // separately and currently just extracts the command string.
+  std::string cmd;
+  if (!r.string(&cmd))
+    return;
+  // Normalize to slash form for the dispatcher.
+  handle_command(st, "/" + cmd);
+}
+
+void handle_chat_command_signed(PlayState& st, mc::net::Reader& r) {
+  // Serverbound Signed Chat Command (0x08): command + timestamp + salt +
+  // signatures + lastSeen. We only need the command text for Milestone D.
+  std::string cmd;
+  if (!r.string(&cmd))
+    return;
+  // Skip the remainder (timestamp varlong-ish, salt, etc.) — the dispatcher
+  // only needs the command string and we accept any signing state.
+  handle_command(st, "/" + cmd);
 }
 
 void handle_keep_alive(PlayState& st, mc::net::Reader& r) {
@@ -1203,6 +1604,8 @@ struct PlayHandler {
 
 constexpr PlayHandler kPlayHandlers[] = {
     {"chat_message", handle_chat_message},
+    {"chat_command", handle_chat_command},
+    {"chat_command_signed", handle_chat_command_signed},
     {"keep_alive", handle_keep_alive},
     {"ping_request", handle_ping_request},
     // Movement: recognized and tracked (registry stance) but otherwise inert.
@@ -1431,6 +1834,20 @@ bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& setting
       write(*o.io, o.threshold, add_me);
       write(*o.io, o.threshold, spawn_me);
     }
+  }
+
+  // Initial SetTime sync so the client's clock starts at the server's day.
+  {
+    mc::net::Writer p;
+    p.varint(kPlaySetTimeId);
+    int64_t cur = g_world_time.load();
+    p.u64(static_cast<uint64_t>(cur));
+    p.varint(1);
+    p.varint(0);
+    p.varlong(static_cast<uint64_t>(cur));
+    p.f32(0.0f);
+    p.f32(1.0f);
+    write(io, threshold, std::move(p).take());
   }
 
   log::info(name, " joined the game (entity ", entity_id, ")");

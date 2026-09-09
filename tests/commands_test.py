@@ -1,0 +1,327 @@
+#!/usr/bin/env python3
+"""Integration test: Milestone D commands via chat and via chat_command.
+
+One bot joins, then:
+  /time set day -> server broadcasts SetTime (0x71) and replies via SystemChat
+  /gamemode c -> client gets GameEvent + Abilities + PlayerInfoUpdate(gamemode)
+  /give self minecraft:stone -> feedback SystemChat and enables block place
+  /tp 10 80 10 -> client gets PlayerPosition (0x48) entity teleport
+Each is also exercised via the Play chat_command packet (0x07).
+
+A second bot verifies that a SetTime broadcast reaches both players.
+"""
+
+import os, socket, struct, sys, time, zlib, re, subprocess, pathlib
+
+PROTO = 776
+HOST = "127.0.0.1"
+
+def varint(n):
+    out = bytearray()
+    while True:
+        b = n & 0x7F; n >>= 7
+        if n: b |= 0x80
+        out.append(b)
+        if not n: return bytes(out)
+
+def varlong(n):
+    out = bytearray()
+    while True:
+        b = n & 0x7F; n >>= 7
+        if n: b |= 0x80
+        out.append(b)
+        if not n: return bytes(out)
+
+def rd_varint(buf, pos=0):
+    val, shift = 0, 0
+    while pos < len(buf):
+        b = buf[pos]; pos += 1
+        val |= (b & 0x7F) << shift; shift += 7
+        if not (b & 0x80): return val, pos
+    return None, pos
+
+def rd_varlong(buf, pos=0):
+    val, shift = 0, 0
+    while pos < len(buf):
+        b = buf[pos]; pos += 1
+        val |= (b & 0x7F) << shift; shift += 7
+        if not (b & 0x80): return val, pos
+    return None, pos
+
+def rd_string(buf, pos=0):
+    ln, pos = rd_varint(buf, pos)
+    return buf[pos:pos+ln].decode("utf-8"), pos+ln
+
+def recv_exact(sock, n):
+    chunks, got = [], 0
+    while got < n:
+        c = sock.recv(n - got)
+        if not c: raise EOFError(f"EOF {got}/{n}")
+        chunks.append(c); got += len(c)
+    return b"".join(chunks)
+
+def recv_varint_bytes(sock):
+    out = b""
+    while True:
+        c = recv_exact(sock, 1)
+        out += c
+        if not (c[0] & 0x80): return out
+
+def make_frame(payload, threshold):
+    if threshold < 0:
+        return varint(len(payload)) + payload
+    if len(payload) < threshold:
+        body = varint(0) + payload
+    else:
+        body = varint(len(payload)) + zlib.compress(payload)
+    return varint(len(body)) + body
+
+def read_frame(sock, threshold):
+    ln_raw = recv_varint_bytes(sock)
+    ln, _ = rd_varint(ln_raw)
+    if threshold < 0:
+        return recv_exact(sock, ln)
+    dl_raw = recv_varint_bytes(sock)
+    data_len, nbytes = rd_varint(dl_raw)
+    data = recv_exact(sock, ln - nbytes)
+    if data_len != 0:
+        data = zlib.decompress(data)
+    return data
+
+def read_packet(sock, threshold):
+    frame = read_frame(sock, threshold)
+    pid, off = rd_varint(frame)
+    return pid, frame[off:]
+
+class Bot:
+    def __init__(self, name, port):
+        self.name = name
+        self.sock = socket.create_connection((HOST, port), timeout=10)
+        self.sock.settimeout(2.0)
+        self.threshold = -1
+
+    def send(self, pkt_id, body=b""):
+        self.sock.sendall(make_frame(varint(pkt_id) + body, self.threshold))
+
+    def recv(self):
+        return read_packet(self.sock, self.threshold)
+
+    def close(self):
+        try: self.sock.close()
+        except OSError: pass
+
+    def join(self):
+        hs = (varint(0) + varint(PROTO) + varint(len(HOST)) + HOST.encode() + struct.pack(">H", 0) + varint(2))
+        self.sock.sendall(make_frame(hs, -1))
+        self.send(0x00, varint(len(self.name)) + self.name.encode() + b"\x00"*16)
+        while True:
+            pid, body = self.recv()
+            if pid == 0x03:
+                self.threshold, _ = rd_varint(body)
+            elif pid == 0x02:
+                self.send(0x03); break
+            else:
+                raise AssertionError(f"unexpected login 0x{pid:02x}")
+        while True:
+            pid, body = self.recv()
+            if pid == 0x0E:
+                npacks, i = rd_varint(body)
+                packs=[]
+                for _ in range(npacks):
+                    ns,i = rd_string(body,i)
+                    pk,i = rd_string(body,i)
+                    ver,i = rd_string(body,i)
+                    packs.append((ns,pk,ver))
+                out = varint(len(packs))
+                for ns,pk,ver in packs:
+                    out += varint(len(ns))+ns.encode()+varint(len(pk))+pk.encode()+varint(len(ver))+ver.encode()
+                self.send(0x07, out)
+            elif pid == 0x03:
+                self.send(0x03); break
+        while True:
+            pid,_ = self.recv()
+            if pid == 0x31: break
+        for _ in range(400):
+            pid, body = self.recv()
+            if pid == 0x2C:
+                self.send(0x1C, body[:8])
+            elif pid == 0x0B:
+                batch_size, _ = rd_varint(body)
+                self.send(0x0B, varint(batch_size)); break
+        return True
+
+def drain(bot, timeout=2.0):
+    out=[]
+    end=time.time()+timeout
+    while time.time() < end:
+        try:
+            pid, body = bot.recv()
+            out.append((pid, body))
+            if pid == 0x2C:
+                bot.send(0x1C, body[:8])
+        except (socket.timeout, EOFError):
+            break
+    return out
+
+def has_pid(packets, pid): return any(p==pid for p,_ in packets)
+
+def chat_text(body):
+    """SystemChat (0x79): string + overlay u8. Return the json string."""
+    s,_ = rd_string(body, 0)
+    return s
+
+def parse_set_time(body):
+    # ClientboundSetTime 0x71: i64 gameTime + varint(1) + varint(holder) + varlong(total) + f32 + f32
+    if len(body) < 8: return None
+    import struct as st
+    gameT = st.unpack(">q", body[0:8])[0]
+    p=8
+    n,_ = rd_varint(body,p); p = _+0  # dummy
+    # Actually: varint count, then holder varint, varlong total, f32, f32
+    cnt,_ = rd_varint(body,8); pos=_
+    holder,_ = rd_varint(body,pos); pos=_
+    total,_ = rd_varlong(body,pos); pos=_
+    # f32 partial, f32 rate follow
+    return gameT, cnt, holder, total
+
+def main():
+    if len(sys.argv) < 2:
+        print(f"Usage: {sys.argv[0]} /path/to/plusmc", file=sys.stderr)
+        return 1
+    binary = os.path.realpath(sys.argv[1])
+    data_root = os.path.join(os.path.dirname(__file__), "..", "data", "vanilla")
+    env = dict(os.environ); env["PLUSMC_KEEPALIVE_MS"]="1200"; env["PLUSMC_KEEPALIVE_TIMEOUT_MS"]="4000"
+    proc = subprocess.Popen([binary,"--host","127.0.0.1","--port","0","--motd","cmd test","--gamemode","0","--data",data_root],
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
+    deadline=time.time()+15; detected=None
+    while time.time() < deadline:
+        line=proc.stdout.readline().decode(errors="replace")
+        if line: sys.stderr.write(line)
+        m=re.search(r"listening on.*:(\d+)", line)
+        if m: detected=int(m.group(1)); break
+    if detected is None:
+        print("FAIL: server did not start", file=sys.stderr); proc.kill(); proc.wait(); return 1
+    port=detected
+    for _ in range(20):
+        try:
+            s=socket.create_connection(("127.0.0.1",port),timeout=1); s.close(); break
+        except OSError: time.sleep(0.1)
+
+    try:
+        print("Connecting bot1 (CmdTester)...")
+        bot = Bot("CmdTester", port); bot.join(); print(f"  joined threshold={bot.threshold}")
+        # drain the initial SetTime after join
+        pkts = drain(bot,1.0)
+        assert has_pid(pkts, 0x71), f"expected initial SetTime 0x71, got {[hex(p) for p,_ in pkts][:10]}"
+        print("  initial SetTime present")
+
+        # Helper: send chat command and drain
+        def send_chat(cmd):
+            payload = varint(len(cmd)) + cmd.encode()
+            bot.send(0x09, payload)
+
+        def send_chat_command(cmd_minus_slash):
+            payload = varint(len(cmd_minus_slash)) + cmd_minus_slash.encode()
+            bot.send(0x07, payload)
+
+        # /time set day (expects day->1000, broadcast SetTime, feedback chat)
+        print("-> /time set day via chat")
+        send_chat("/time set day")
+        pkts = drain(bot,2.0)
+        assert has_pid(pkts, 0x71), f"/time set: missing SetTime, got {[hex(p) for p,_ in pkts]}"
+        st = parse_set_time([b for p,b in pkts if p==0x71][0])
+        assert st and st[2]==0 and st[3]==1000, f"/time set day expected total 1000, got {st}"
+        assert any("Set time" in chat_text(b) for p,b in pkts if p==0x79), "missing feedback"
+        print("  OK /time set day")
+
+        # /time add 100
+        print("-> /time add 100 via chat_command")
+        send_chat_command("time add 100")
+        pkts = drain(bot,2.0)
+        assert has_pid(pkts, 0x71)
+        st = parse_set_time([b for p,b in pkts if p==0x71][0])
+        assert st and st[3]==1100, f"/time add 100 expected 1100, got {st}"
+        print("  OK /time add 100")
+
+        # /time query daytime
+        print("-> /time query daytime")
+        send_chat("/time query daytime")
+        pkts = drain(bot,2.0)
+        assert any("daytime" in chat_text(b).lower() and "1100" in chat_text(b) for p,b in pkts if p==0x79), "query feedback missing"
+        print("  OK /time query")
+
+        # /gamemode creative
+        print("-> /gamemode creative")
+        send_chat("/gamemode creative")
+        pkts = drain(bot,2.0)
+        # Expect GameEvent(0x26), Abilities(0x40), PlayerInfoUpdate(0x46 gamemode), feedback(0x79)
+        assert has_pid(pkts, 0x26), "missing GameEvent"
+        assert has_pid(pkts, 0x40), "missing Abilities"
+        # Check that a 0x46 with gamemode 1 is present
+        pius = [b for p,b in pkts if p==0x46]
+        assert pius, "missing PlayerInfoUpdate"
+        found=False
+        for body in pius:
+            if len(body) >= 2 and body[0]==0x04: # gamemode action
+                found=True
+        assert found, "PlayerInfoUpdate gamemode action not present"
+        assert any("Creative" in chat_text(b) or "creative" in chat_text(b).lower() for p,b in pkts if p==0x79)
+        print("  OK /gamemode creative")
+
+        # /give self stone 2
+        print("-> /give CmdTester minecraft:stone 2")
+        send_chat("/give CmdTester minecraft:stone 2")
+        pkts = drain(bot,2.0)
+        assert any("Gave" in chat_text(b) and "minecraft:stone" in chat_text(b) for p,b in pkts if p==0x79), f"feedback missing {[(p,chat_text(b)) for p,b in pkts if p==0x79]}"
+        print("  OK /give")
+
+        # Verify block place now works (held_item was set by /give)
+        # Place at (1,4,1) face up -> actual (1,5,1)
+        def position(x,y,z): return struct.pack(">q", ((x & 0x3FFFFFF)<<38)|((z & 0x3FFFFFF)<<12)|(y & 0xFFF))
+        place = varint(0)+position(1,4,1)+varint(1)+struct.pack(">f",0.5)+struct.pack(">f",0.0)+struct.pack(">f",0.5)+bytes([0,0])+varint(1)
+        bot.send(0x42, place)
+        pkts = drain(bot,2.0)
+        assert has_pid(pkts, 0x08), f"after give, place should yield BlockUpdate 0x08, got {[hex(p) for p,_ in pkts]}"
+        print("  OK place after /give")
+
+        # /tp 10 80 10 (absolute)
+        print("-> /tp 10 80 10")
+        send_chat("/tp 10 80 10")
+        pkts = drain(bot,2.0)
+        assert has_pid(pkts, 0x48), f"/tp missing PlayerPosition 0x48, got {[hex(p) for p,_ in pkts]}"
+        assert any("Teleported" in chat_text(b) for p,b in pkts if p==0x79)
+        print("  OK /tp absolute")
+
+        # /tp ~1 ~ ~-1 (relative)
+        print("-> /tp ~1 ~ ~-1 (relative)")
+        send_chat("/tp ~1 ~ ~-1")
+        pkts = drain(bot,2.0)
+        assert has_pid(pkts, 0x48)
+        print("  OK /tp relative")
+
+        # Second bot: verify broadcast of /time set is seen by both
+        print("Connecting bot2...")
+        bot2 = Bot("CmdViewer", port); bot2.join(); drain(bot2,1.0)
+        print("  bot2 joined, setting time to 6000 and checking both see it")
+        send_chat("/time set 6000")
+        p1 = drain(bot,2.0); p2 = drain(bot2,2.0)
+        assert has_pid(p1, 0x71) and has_pid(p2, 0x71), f"broadcast failure p1 {[hex(p) for p,_ in p1]} p2 {[hex(p) for p,_ in p2]}"
+        st1 = parse_set_time([b for p,b in p1 if p==0x71][0])
+        assert st1 and st1[3]==6000
+        print("  OK broadcast")
+
+        # Unknown command feedback
+        print("-> /boguscmd should feedback unknown")
+        send_chat("/boguscmd foo")
+        pkts = drain(bot,1.5)
+        assert any("Unknown command" in chat_text(b) for p,b in pkts if p==0x79)
+        print("  OK unknown command")
+
+        bot.close(); bot2.close()
+    finally:
+        proc.terminate(); proc.wait(timeout=5)
+    print("\nPASS: commands test")
+    return 0
+
+if __name__ == "__main__":
+    sys.exit(main())

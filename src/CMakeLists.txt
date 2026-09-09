@@ -8,6 +8,7 @@ add_library(plusmc-core STATIC
   protocol/framing.cpp
   protocol/packet_table.cpp
   server/client_config.cpp
+  server/commands.cpp
   server/online_auth.cpp
   server/session.cpp
   server/status.cpp
