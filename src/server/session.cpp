@@ -9,9 +9,10 @@
 #include <cstring>
 #include <mutex>
 #include <optional>
-#include <set>
 #include <string>
 #include <thread>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "core/json_util.h"
@@ -26,6 +27,7 @@
 #include "server/status.h"
 #include "server/void_chunk.h"
 #include "world/anvil.h"
+#include "world/block_states.h"
 #include "world/chunk.h"
 #include "world/item_registry.h"
 #include "world/registry.h"
@@ -681,7 +683,14 @@ struct PlayState {
   // this session's thread.
   int chunk_cx = 0;
   int chunk_cz = 0;
-  std::set<std::pair<int, int>> sent_chunks;
+  struct ChunkKeyHash {
+    size_t operator()(const std::pair<int,int>& p) const noexcept {
+      // 64-bit mix: chunk coords fit int32 each; no UB shift.
+      return (static_cast<uint64_t>(static_cast<uint32_t>(p.first)) << 32) |
+              static_cast<uint32_t>(p.second);
+    }
+  };
+  std::unordered_set<std::pair<int,int>, ChunkKeyHash> sent_chunks;
   // ---- block interaction state (Milestone C) ----
   std::string held_item;       // e.g. "minecraft:stone" (creative inventory)
   int last_sequence = 0;
@@ -841,13 +850,16 @@ void handle_block_dig(PlayState& st, mc::net::Reader& r) {
   // Action enum (from decompiled ServerboundPlayerActionPacket$Action):
   // 0=START_DESTROY_BLOCK, 1=ABORT_DESTROY_BLOCK, 2=STOP_DESTROY_BLOCK,
   // 3=DROP_STACK, 4=DROP, 5=RELEASE_USE_ITEM
+  auto floor_div16 = [](int v) -> int { return v >= 0 ? v / 16 : (v - 15) / 16; };
+  auto local_coord = [](int v) -> int { return static_cast<int>(static_cast<unsigned>(v) & 0xFU); };
   auto do_break = [&](int bx, int by, int bz, uint32_t seq) {
     if (!st.settings->world) return;
     if (!is_y_in_world(by, *st.settings)) {
       write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(seq)));
       return;
     }
-    st.settings->world->set_block_state(bx >> 4, bz >> 4, bx & 0xF, by, bz & 0xF,
+    st.settings->world->set_block_state(floor_div16(bx), floor_div16(bz),
+                                        local_coord(bx), by, local_coord(bz),
                                         {"minecraft:air", ""});
     broadcast_block_update(bx, by, bz, air_state_id());
     write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(seq)));
@@ -900,7 +912,11 @@ void handle_block_place(PlayState& st, mc::net::Reader& r) {
   static const int kFaceDy[] = {-1, 1, 0, 0, 0, 0};
   static const int kFaceDz[] = {0, 0, -1, 1, 0, 0};
   const int face_idx = static_cast<int>(face);
-  if (face_idx < 0 || face_idx > 5) return;
+  if (face_idx < 0 || face_idx > 5) {
+    // Invalid face: ack so the client's predictor does not stall.
+    write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(sequence)));
+    return;
+  }
   const int px = bx + kFaceDx[face_idx];
   const int py = by + kFaceDy[face_idx];
   const int pz = bz + kFaceDz[face_idx];
@@ -920,11 +936,22 @@ void handle_block_place(PlayState& st, mc::net::Reader& r) {
     write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(sequence)));
     return;
   }
-  // Resolve the held item to a block state.  For simplicity, use the default
-  // state of the held item name ("minecraft:stone" -> "minecraft:stone" with
-  // no properties).  Full property resolution arrives with the inventory system.
-  const mc::world::BlockStateKey key{st.held_item, ""};
-  const int32_t state_id = resolve_block_state(key);
+  // Resolve the held item to a block state. Prefer the exact held_item
+  // (e.g. "minecraft:grass_block" snowy=false id 9) but fall back to any
+  // default variant of the same block name (e.g. "minecraft:stone" -> any
+  // stone state) so items whose block has no "empty props" default still
+  // place (grass_block, leaves, etc.).
+  int32_t state_id = resolve_block_state({st.held_item, ""});
+  mc::world::BlockStateKey key{st.held_item, ""};
+  if (state_id < 0) {
+    for (const auto& e : mc::world::kBlockStates) {
+      if (st.held_item == e.name) {
+        state_id = e.id;
+        key.properties = e.props;
+        break;
+      }
+    }
+  }
   if (state_id < 0) {
     write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(sequence)));
     return;  // unknown block type
@@ -937,7 +964,10 @@ void handle_block_place(PlayState& st, mc::net::Reader& r) {
     write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(sequence)));
     return;
   }
-  st.settings->world->set_block_state(px >> 4, pz >> 4, px & 0xF, py, pz & 0xF, key);
+  auto floor_div16 = [](int v) -> int { return v >= 0 ? v / 16 : (v - 15) / 16; };
+  auto local_coord = [](int v) -> int { return static_cast<int>(static_cast<unsigned>(v) & 0xFU); };
+  st.settings->world->set_block_state(floor_div16(px), floor_div16(pz), local_coord(px), py,
+                                      local_coord(pz), key);
   broadcast_block_update(px, py, pz, state_id);
   write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(sequence)));
   log::info(st.name, " placed ", st.held_item, " at (", px, ", ", py, ", ", pz, ")");
@@ -960,8 +990,11 @@ void handle_set_creative_slot(PlayState& st, mc::net::Reader& r) {
   if (!r.u8(&slot_hi) || !r.u8(&slot_lo))
     return;
   int16_t slot = static_cast<int16_t>((slot_hi << 8) | slot_lo);
-  if (slot != 0)
-    return;
+  // Accept any hotbar slot (36..44) and the held-slot (0) — the only slot
+  // that matters for block placement is whatever is currently selected. In
+  // creative any slot can become the held item, so treat any present slot
+  // as the held_item source (inventory persistence will track per-slot later).
+  (void)slot;
   // Peek at the first varint to distinguish new vs old and detect empty.
   const size_t start = r.position();
   uint32_t count_or_id = 0;
@@ -1184,17 +1217,19 @@ void do_teleport(PlayState& st, double x, double y, double z, float yaw, float p
 }
 
 // /give implementation: validates the item id against the item registry and
-// sends a feedback message. Full inventory persistence arrives with the
-// container/inventory system; for Milestone D we record the held item so that
-// creative block placement can use it, and confirm via chat.
+// sends a feedback message. Hash-backed so /give is O(1) not O(1537).
 bool resolve_item_id(const std::string& normalized, int32_t* out_id) {
-  for (const auto& it : mc::world::kItems) {
-    if (normalized == it.name) {
-      *out_id = it.id;
-      return true;
-    }
-  }
-  return false;
+  static const auto* kItemsMap = []() -> const std::unordered_map<std::string,int32_t>* {
+    auto* m = new std::unordered_map<std::string,int32_t>();
+    m->reserve(sizeof(mc::world::kItems)/sizeof(mc::world::kItems[0]) * 2);
+    for (const auto& it : mc::world::kItems)
+      m->emplace(std::string(it.name), it.id);
+    return m;
+  }();
+  auto it = kItemsMap->find(normalized);
+  if (it == kItemsMap->end()) return false;
+  *out_id = it->second;
+  return true;
 }
 
 bool handle_command(PlayState& st, const std::string& raw_line) {
@@ -1721,10 +1756,11 @@ bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& setting
 
   // Set Center Chunk.
   {
+    auto floor_div16 = [](double v) -> int { return static_cast<int>(std::floor(v / 16.0)); };
     mc::net::Writer p;
     p.varint(kPlaySetCenterChunkId);
-    p.varint(static_cast<uint32_t>(static_cast<int>(settings.spawn_x) >> 4));
-    p.varint(static_cast<uint32_t>(static_cast<int>(settings.spawn_z) >> 4));
+    p.varint(static_cast<uint32_t>(floor_div16(settings.spawn_x)));
+    p.varint(static_cast<uint32_t>(floor_div16(settings.spawn_z)));
     if (!write(io, threshold, std::move(p).take()))
       return false;
   }
@@ -1755,8 +1791,8 @@ bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& setting
   // from disk (or holding block states the milestone-A table does not know)
   // fall back to the byte-validated void body so the game still works.
   {
-    const int spawn_cx = static_cast<int>(settings.spawn_x) >> 4;
-    const int spawn_cz = static_cast<int>(settings.spawn_z) >> 4;
+    const int spawn_cx = static_cast<int>(std::floor(settings.spawn_x / 16.0));
+    const int spawn_cz = static_cast<int>(std::floor(settings.spawn_z / 16.0));
     mc::net::Writer start;
     start.varint(kPlayChunkBatchStartId);
     if (!write(io, threshold, std::move(start).take()))
@@ -1868,8 +1904,8 @@ bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& setting
   st.ka_last_sent_ms = monotonic_ms();
   // Chunk streaming starts from the spawn batch already sent above: seed the
   // center + sent set so the first boundary crossing only adds new chunks.
-  st.chunk_cx = static_cast<int>(settings.spawn_x) >> 4;
-  st.chunk_cz = static_cast<int>(settings.spawn_z) >> 4;
+  st.chunk_cx = static_cast<int>(std::floor(settings.spawn_x / 16.0));
+  st.chunk_cz = static_cast<int>(std::floor(settings.spawn_z / 16.0));
   for (int dx = -1; dx <= 1; ++dx)
     for (int dz = -1; dz <= 1; ++dz)
       st.sent_chunks.emplace(st.chunk_cx + dx, st.chunk_cz + dz);

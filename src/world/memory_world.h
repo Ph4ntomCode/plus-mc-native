@@ -53,7 +53,10 @@ private:
     lru_tick_.erase(victim);
   }
   static int64_t key(int cx, int cz) {
-    return (static_cast<int64_t>(cx) << 32) | static_cast<uint32_t>(cz);
+    // Pack two int32 coords into an int64 without UB (shifting a negative
+    // signed value is UB). Cast through uint32 first, then reinterpret.
+    return (static_cast<int64_t>(static_cast<uint32_t>(cx)) << 32) |
+            static_cast<uint32_t>(cz);
   }
 };
 

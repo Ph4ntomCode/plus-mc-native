@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cctype>
 #include <charconv>
+#include <cmath>
 #include <string>
 #include <vector>
 
@@ -48,17 +49,20 @@ int parse_gamemode_token(const std::string& s) {
 std::optional<double> parse_coord(const std::string& tok, double origin) {
   if (tok.empty())
     return std::nullopt;
+  auto finite = [](double v) { return std::isfinite(v); };
   if (tok[0] == '~') {
     if (tok.size() == 1)
       return origin;
-    // "~N" relative offset
     std::string off = tok.substr(1);
     try {
       size_t pos = 0;
       double d = std::stod(off, &pos);
-      if (pos != off.size())
+      if (pos != off.size() || !finite(d))
         return std::nullopt;
-      return origin + d;
+      double out = origin + d;
+      if (!finite(out))
+        return std::nullopt;
+      return out;
     } catch (...) {
       return std::nullopt;
     }
@@ -66,7 +70,7 @@ std::optional<double> parse_coord(const std::string& tok, double origin) {
   try {
     size_t pos = 0;
     double d = std::stod(tok, &pos);
-    if (pos != tok.size())
+    if (pos != tok.size() || !finite(d))
       return std::nullopt;
     return d;
   } catch (...) {
@@ -77,6 +81,7 @@ std::optional<double> parse_coord(const std::string& tok, double origin) {
 std::optional<float> parse_angle(const std::string& tok, float origin) {
   if (tok.empty())
     return std::nullopt;
+  auto finite = [](float v) { return std::isfinite(v); };
   if (tok[0] == '~') {
     if (tok.size() == 1)
       return origin;
@@ -84,9 +89,12 @@ std::optional<float> parse_angle(const std::string& tok, float origin) {
     try {
       size_t pos = 0;
       float f = std::stof(off, &pos);
-      if (pos != off.size())
+      if (pos != off.size() || !finite(f))
         return std::nullopt;
-      return origin + f;
+      float out = origin + f;
+      if (!finite(out))
+        return std::nullopt;
+      return out;
     } catch (...) {
       return std::nullopt;
     }
@@ -94,7 +102,7 @@ std::optional<float> parse_angle(const std::string& tok, float origin) {
   try {
     size_t pos = 0;
     float f = std::stof(tok, &pos);
-    if (pos != tok.size())
+    if (pos != tok.size() || !finite(f))
       return std::nullopt;
     return f;
   } catch (...) {
@@ -118,7 +126,10 @@ std::optional<int64_t> parse_time_value(const std::string& s) {
     return 18000;
   if (t == "night")
     return 13000;
-  // Strip separators like "1_000" or "1,000"
+  // Strip separators like "1_000" or "1,000": they are only valid between
+  // digits, not at the edges (reject "_100", ",100", "1__0").
+  if (!t.empty() && (t.front() == '_' || t.front() == ',' || t.back() == '_' || t.back() == ','))
+    return std::nullopt;
   std::string digits;
   digits.reserve(t.size());
   for (char c : t) {
@@ -145,7 +156,7 @@ std::optional<int> parse_count(const std::string& s) {
   auto res = std::from_chars(s.c_str(), s.c_str() + s.size(), v);
   if (res.ec != std::errc{} || res.ptr != s.c_str() + s.size())
     return std::nullopt;
-  if (v < 1 || v > 99)
+  if (v < 1 || v > 64)
     return std::nullopt;
   return v;
 }
