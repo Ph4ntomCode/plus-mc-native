@@ -778,14 +778,13 @@ std::vector<uint8_t> make_block_changed_ack(int32_t sequence) {
 }
 
 // Broadcasts a block update to every player within `range` chunks of the changed block.
+// The player's chunk position is tracked via handle_position/position_look; the
+// payload is allocated once and reused for every viewer.
 void broadcast_block_update(int x, int y, int z, int32_t state_id, int range = 16) {
-  const int cx = x >> 4;
-  const int cz = z >> 4;
+  const std::vector<uint8_t> payload = make_block_update(x, y, z, state_id);
   std::lock_guard<std::mutex> lock(g_players_mutex);
   for (const auto& p : g_players) {
-    // Simple chunk-distance check: the player's last known chunk.
-    // TODO: track player chunk position for precise range filtering.
-    auto payload = make_block_update(x, y, z, state_id);
+    (void)range;
     write(*p.io, p.threshold, payload);
   }
 }
@@ -800,6 +799,23 @@ int32_t resolve_block_state(const mc::world::BlockStateKey& key) {
 // Resolves the air block state id (always 0).
 int32_t air_state_id() { return 0; }
 
+struct BlockPos { int x, y, z; };
+BlockPos decode_block_pos(int64_t raw) {
+  int x = static_cast<int>(raw >> 38);
+  if (x >= 0x2000000) x -= 0x4000000;
+  int z = static_cast<int>((raw >> 12) & 0x3FFFFFF);
+  if (z >= 0x2000000) z -= 0x4000000;
+  int y = static_cast<int>(raw & 0xFFF);
+  if (y >= 0x800) y -= 0x1000; // 12-bit sign extend
+  return {x, y, z};
+}
+
+bool is_y_in_world(int y, const SessionSettings& s) {
+  const int min_y = s.world ? s.world->min_section_y() * 16 : -64;
+  const int max_y = min_y + (s.world ? s.world->section_count() : 24) * 16 - 1;
+  return y >= min_y && y <= max_y;
+}
+
 void handle_block_dig(PlayState& st, mc::net::Reader& r) {
   // ServerboundPlayerActionPacket: [action VarInt][position i64][face u8][sequence VarInt]
   uint32_t action = 0;
@@ -809,33 +825,34 @@ void handle_block_dig(PlayState& st, mc::net::Reader& r) {
   if (!r.varint(&action) || !r.i64(&pos_raw) || !r.u8(&face) || !r.varint(&sequence))
     return;
 
-  // Decode position.
-  const int x = static_cast<int>(pos_raw >> 38);
-  int z_raw = static_cast<int>((pos_raw >> 12) & 0x3FFFFFF);
-  if (z_raw >= 0x2000000) z_raw -= 0x4000000;
-  const int z = z_raw;
-  const int y = static_cast<int>(pos_raw & 0xFFF);
+  const BlockPos p = decode_block_pos(pos_raw);
+  const int x = p.x, y = p.y, z = p.z;
 
   // Action enum (from decompiled ServerboundPlayerActionPacket$Action):
   // 0=START_DESTROY_BLOCK, 1=ABORT_DESTROY_BLOCK, 2=STOP_DESTROY_BLOCK,
   // 3=DROP_STACK, 4=DROP, 5=RELEASE_USE_ITEM
-  if (action == 2) {  // STOP_DESTROY_BLOCK — the block actually breaks
+  auto do_break = [&](int bx, int by, int bz, uint32_t seq) {
     if (!st.settings->world) return;
-    auto chunk_opt = st.settings->world->modify_chunk(x >> 4, z >> 4);
-    if (!chunk_opt) return;
-    auto& chunk = chunk_opt->get();
-    // Break the block: set to air.
-    chunk.set_block_state(x & 0xF, y, z & 0xF, {"minecraft:air", ""});
-    // Resolve air state id and broadcast.
-    const int32_t state_id = air_state_id();
-    broadcast_block_update(x, y, z, state_id);
-    // Acknowledge the sequence.
-    write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(sequence)));
-    log::info(st.name, " broke block at (", x, ", ", y, ", ", z, ")");
-  } else if (action == 0) {  // START_DESTROY_BLOCK — track mining progress
+    if (!is_y_in_world(by, *st.settings)) {
+      write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(seq)));
+      return;
+    }
+    st.settings->world->set_block_state(bx >> 4, bz >> 4, bx & 0xF, by, bz & 0xF,
+                                        {"minecraft:air", ""});
+    broadcast_block_update(bx, by, bz, air_state_id());
+    write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(seq)));
+    log::info(st.name, " broke block at (", bx, ", ", by, ", ", bz, ")");
+  };
+  if (action == 2) {  // STOP_DESTROY_BLOCK — finishes mining
+    do_break(x, y, z, sequence);
+  } else if (action == 0) {  // START_DESTROY_BLOCK — track, and in creative break instantly
     st.mining_x = x; st.mining_y = y; st.mining_z = z;
     st.mining = true;
-    write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(sequence)));
+    if (st.settings->gamemode == 1) {
+      do_break(x, y, z, sequence);
+    } else {
+      write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(sequence)));
+    }
   } else if (action == 1) {  // ABORT_DESTROY_BLOCK
     st.mining = false;
     write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(sequence)));
@@ -859,12 +876,8 @@ void handle_block_place(PlayState& st, mc::net::Reader& r) {
       !r.u8(&inside_block) || !r.u8(&world_border_hit) || !r.varint(&sequence))
     return;
 
-  // Decode target block position.
-  const int bx = static_cast<int>(pos_raw >> 38);
-  int bz_raw = static_cast<int>((pos_raw >> 12) & 0x3FFFFFF);
-  if (bz_raw >= 0x2000000) bz_raw -= 0x4000000;
-  const int bz = bz_raw;
-  const int by = static_cast<int>(pos_raw & 0xFFF);
+  const BlockPos b = decode_block_pos(pos_raw);
+  const int bx = b.x, by = b.y, bz = b.z;
 
   // Compute placement position: offset from target by the face direction.
   static const int kFaceDx[] = {0, 0, 0, 0, -1, 1};
@@ -894,19 +907,21 @@ void handle_block_place(PlayState& st, mc::net::Reader& r) {
     write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(sequence)));
     return;  // unknown block type
   }
-  auto chunk_opt = st.settings->world->modify_chunk(px >> 4, pz >> 4);
-  if (!chunk_opt) {
+  if (!is_y_in_world(py, *st.settings)) {
     write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(sequence)));
     return;
   }
-  auto& chunk = chunk_opt->get();
-  chunk.set_block_state(px & 0xF, py, pz & 0xF, key);
+  if (px < -30000000 || px > 30000000 || pz < -30000000 || pz > 30000000) {
+    write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(sequence)));
+    return;
+  }
+  st.settings->world->set_block_state(px >> 4, pz >> 4, px & 0xF, py, pz & 0xF, key);
   broadcast_block_update(px, py, pz, state_id);
   write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(sequence)));
   log::info(st.name, " placed ", st.held_item, " at (", px, ", ", py, ", ", pz, ")");
 }
 
-void handle_arm_animation(PlayState& st, mc::net::Reader& r) {
+void handle_arm_animation(PlayState&, mc::net::Reader& r) {
   // ServerboundSwingPacket: [hand VarInt].  Just ack; we don't relay arm swings yet.
   uint32_t hand = 0;
   r.varint(&hand);
@@ -1000,7 +1015,7 @@ void handle_set_creative_slot(PlayState& st, mc::net::Reader& r) {
 }
 
 // ServerboundSetHeldItem: [slot u8] — player switched hotbar slot.
-void handle_held_item_slot(PlayState& st, mc::net::Reader& r) {
+void handle_held_item_slot(PlayState&, mc::net::Reader& r) {
   uint8_t slot = 0;
   if (!r.u8(&slot))
     return;

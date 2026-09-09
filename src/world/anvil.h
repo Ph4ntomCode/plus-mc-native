@@ -67,8 +67,10 @@ public:
   // Mutable access to a loaded chunk (for block mutation).  Returns nullopt
   // when the chunk is absent.  The returned reference is valid until the
   // next load/modify on any thread (callers must serialize mutation +
-  // re-encode).
+  // re-encode). Prefer set_block_state for cross-thread safety.
   std::optional<std::reference_wrapper<Chunk>> modify_chunk(int cx, int cz) override;
+  bool set_block_state(int cx, int cz, int x, int y, int z,
+                       const BlockStateKey& key) override;
 
   // Reads the world's spawn point from <world>/level.dat (gzip NBT root
   // SpawnX/SpawnY/SpawnZ) when this world was opened via open_world and the

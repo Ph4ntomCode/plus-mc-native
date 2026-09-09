@@ -252,6 +252,23 @@ std::optional<std::reference_wrapper<Chunk>> AnvilWorld::modify_chunk(int cx, in
   return std::ref(*opt_chunk);
 }
 
+bool AnvilWorld::set_block_state(int cx, int cz, int x, int y, int z,
+                                 const BlockStateKey& key) {
+  if (!valid_) return false;
+  std::lock_guard<std::mutex> lock(impl_->mu);
+  const std::pair<int, int> ckey = std::make_pair(cx, cz);
+  auto it = impl_->lru_map.find(ckey);
+  if (it == impl_->lru_map.end()) {
+    impl_->load_locked(cx, cz);
+    it = impl_->lru_map.find(ckey);
+    if (it == impl_->lru_map.end()) return false;
+  }
+  impl_->lru_order.splice(impl_->lru_order.begin(), impl_->lru_order, it->second);
+  auto& opt_chunk = it->second->second;
+  if (!opt_chunk) return false;
+  return opt_chunk->set_block_state(x, y, z, key);
+}
+
 std::optional<std::tuple<double, double, double>> AnvilWorld::world_spawn() const {
   if (!valid_ || !impl_->world_root)
     return std::nullopt;

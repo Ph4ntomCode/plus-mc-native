@@ -25,6 +25,8 @@ public:
   // generates a fresh void chunk.
   std::optional<Chunk> load_chunk(int cx, int cz) const override;
   std::optional<std::reference_wrapper<Chunk>> modify_chunk(int cx, int cz) override;
+  bool set_block_state(int cx, int cz, int x, int y, int z,
+                       const BlockStateKey& key) override;
 
   int min_section_y() const override { return min_section_y_; }
   int section_count() const override { return section_count_; }
@@ -32,9 +34,24 @@ public:
 private:
   mutable std::mutex mu_;
   mutable std::unordered_map<int64_t, Chunk> chunks_;
+  // LRU eviction for unbounded worlds (same budget as AnvilWorld: 4096).
+  mutable std::unordered_map<int64_t, uint64_t> lru_tick_;
+  mutable uint64_t lru_clock_ = 0;
+  static constexpr size_t kMaxChunks = 4096;
   int min_section_y_;
   int section_count_;
 
+  void evict_if_needed_locked() const {
+    if (chunks_.size() < kMaxChunks) return;
+    // Evict LRU entry (linear scan over ticks; hits only when full).
+    int64_t victim = 0;
+    uint64_t best = UINT64_MAX;
+    for (const auto& [k, tick] : lru_tick_) {
+      if (tick < best) { best = tick; victim = k; }
+    }
+    chunks_.erase(victim);
+    lru_tick_.erase(victim);
+  }
   static int64_t key(int cx, int cz) {
     return (static_cast<int64_t>(cx) << 32) | static_cast<uint32_t>(cz);
   }

@@ -571,8 +571,17 @@ std::optional<std::vector<uint8_t>> encode_chunk_body(
 }
 
 bool Chunk::set_block_state(int x, int y, int z, const BlockStateKey& key) {
-  // Compute section index from y coordinate.
-  const int sec_idx = (y >> 4) - min_section_y;
+  if (x < 0 || x >= 16 || z < 0 || z >= 16) return false;
+  // Compute section index from y coordinate (floor division for negative y).
+  // y>>4 is arithmetic for two's-complement, but use division to be portable
+  // and make intent clear.  floor_div handles negatives like -1 -> -1.
+  auto floor_div4 = [](int v) -> int {
+    int q = v / 16;
+    if ((v % 16 != 0) && (v < 0)) --q;
+    return q;
+  };
+  const int sec_y = floor_div4(y);
+  const int sec_idx = sec_y - min_section_y;
   if (sec_idx < 0 || sec_idx >= static_cast<int>(sections.size()))
     return false;
   Section& s = sections[static_cast<size_t>(sec_idx)];
@@ -583,7 +592,9 @@ bool Chunk::set_block_state(int x, int y, int z, const BlockStateKey& key) {
     s.block_cells.assign(kBlockCellsPerSection, 0);
   }
   // Cell index: y-major order = ((y & 0xF) * 16 + z) * 16 + x.
-  const int local_y = y & 0xF;
+  // For negative y, (y & 0xF) in C++ is not 0..15 (sign matters); use
+  // unsigned wrapping: ((unsigned)y & 15).
+  const int local_y = static_cast<int>(static_cast<unsigned>(y) & 0xFU);
   const int cell = ((local_y * 16) + z) * 16 + x;
   if (cell < 0 || cell >= kBlockCellsPerSection)
     return false;
