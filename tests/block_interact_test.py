@@ -94,8 +94,8 @@ def parse_position(raw):
     x = v >> 38
     y = v & 0xFFF
     z = (v >> 12) & 0x3FFFFFF
-    # Sign-extend 26-bit values
     if x >= 0x2000000: x -= 0x4000000
+    if y >= 0x800: y -= 0x1000  # 12-bit sign extend (matches server)
     if z >= 0x2000000: z -= 0x4000000
     return x, y, z
 

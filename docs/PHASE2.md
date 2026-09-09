@@ -183,10 +183,22 @@ vanilla's two remaining spawn-platform chunks carry extra worldgen content).
   257-state section and verifies the wire format. CI guard: `encode-ow3` pins
   38945 byte-identical bytes for the real overworld chunk, `encode-global` pins
   the direct-mode section encoding.
-- **C — Block place/break.** Serverbound `use_item_on` / `player_action`
-  (digging) → validate against the world model → mutate → broadcast
-  `block_update` (+ multi-block/ack to the actor), byte-validated with a
-  two-player vanilla capture.
+- **C — Block place/break (done).** Serverbound `use_item_on` (0x42) / `player_action`
+  (0x29) → validate world/y bounds → mutate the in-memory world model
+  (`WorldInterface::set_block_state` atomic under the world's mutex;
+  `AnvilWorld` LRU + `MemoryWorld` LRU 4096; biome `the_void` so void/flat match)
+  → broadcast `block_update` (0x08) + `block_changed_ack` (0x04) to all viewers.
+  Creative inventory via `set_creative_slot` (0x38) maps item id → block name for
+  the held item; `held_item_slot` consumed. Position decode is sign-correct on
+  x/z (26-bit) and y (12-bit) and `Chunk::set_block_state` is bounds-safe.
+  Creative breaks instantly on START_DESTROY (vanilla behavior). **Verify**:
+  two-bot integration test `block-interact` — bot1 places stone at (0,4,1) (ack
+  seq 1 + update state!=0), bot2 breaks it (ack seq 2 + update state 0, and
+  bot1 sees the break update); `join_test` ping/pong drains the post-teleport
+  chunk burst. 12/12 ctest green (was flaking on pong behind the teleport burst;
+  fixed by draining 0x0C/0x0B/0x2D/0x46/0x01 before expecting 0x3E). Full audit in
+  commit 739422a (WorldInterface atomicity, y sign-extension, MemoryWorld LRU,
+  biome consistency, Chunk bounds).
 - **D — Commands.** `/gamemode`, `/tp`, `/give`, `/time` + parser routed through
   chat; server.properties parity comes with world lifecycle.
 - **E — Anvil write.** Region writer: place/break persistence + autosave +
