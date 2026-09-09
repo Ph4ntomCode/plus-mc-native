@@ -109,8 +109,9 @@ earlier table-order guess of 0x86 was wrong and is unused on the wire anyway).
       cipher → Set Compression + Login Success (real Mojang profile) → ack.
       Failures after the response are sent **encrypted** (vanilla behaviour); a
       bad verify token closes the connection without a packet
-- [x] `--online-mode` server flag (off by default; offline flow unchanged and
-      still regression-tested)
+- [x] `--online-mode` server flag (**on by default** — premium-only; pass
+      `--offline-mode` for local/LAN testing; offline flow regression-tested via
+      `--offline-mode` in the join/block/commands/world/churn tests)
 - [x] `tests/online_join_test.py` (ctest `join-online`): fake Yggdrasil server
       + real encryption handshake with the `cryptography` python client —
       premium join reaches play with the Mojang profile, wrong verify token is

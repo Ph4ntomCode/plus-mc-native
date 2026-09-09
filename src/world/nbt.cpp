@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <vector>
 
 namespace mc::world::nbt {
 
@@ -30,7 +31,6 @@ public:
 
   template <typename T>
   bool take(T* out) {
-    // NBT is big-endian: assemble byte-by-byte (host-endian independent).
     if (remaining() < sizeof(T)) return false;
     if constexpr (sizeof(T) == 1) {
       *out = data_[pos_];
@@ -74,9 +74,6 @@ bool read_string(Reader& r, std::string* out) {
   return true;
 }
 
-// Reads one named payload (tag byte + name + value). Returns false on
-// malformed input. The caller already consumed the tag byte when `named` is
-// false is never used: roots and compound fields both read [tag][name] here.
 bool read_value(Reader& r, Tag tag, Value* out) {
   out->type = tag;
   switch (tag) {
@@ -165,11 +162,8 @@ bool read_value(Reader& r, Tag tag, Value* out) {
       if (!r.u8(&elem) || !r.take(&n) || n < 0) return false;
       const size_t count = static_cast<size_t>(n);
       if (count > kMaxItems) return false;
-      if (elem == 0 && count != 0) return false;  // only End lists are empty
+      if (elem == 0 && count != 0) return false;
       out->list_type = static_cast<Tag>(elem);
-      // Preflight: every element needs at least one byte (its tag when
-      // compound, its payload otherwise) so a giant count can't pass here
-      // and then fail element-by-element on a short buffer.
       if (elem != 0 && count > r.remaining()) return false;
       out->items.reserve(count);
       for (size_t i = 0; i < count; ++i) {
@@ -183,7 +177,7 @@ bool read_value(Reader& r, Tag tag, Value* out) {
       for (;;) {
         uint8_t t = 0;
         if (!r.u8(&t)) return false;
-        if (t == 0) return true;  // end tag
+        if (t == 0) return true;
         if (t > static_cast<uint8_t>(Tag::LongArray)) return false;
         std::string name;
         if (!read_string(r, &name)) return false;
@@ -193,9 +187,103 @@ bool read_value(Reader& r, Tag tag, Value* out) {
       }
     }
     case Tag::End:
-      return false;  // a bare end tag is never a payload
+      return false;
   }
   return false;
+}
+
+// ---------------------------------------------------------------------------
+// Writer (Milestone E)
+// ---------------------------------------------------------------------------
+
+class Writer {
+public:
+  std::vector<uint8_t> buf;
+
+  void u8(uint8_t v) { buf.push_back(v); }
+  void be16(uint16_t v) {
+    buf.push_back(static_cast<uint8_t>(v >> 8));
+    buf.push_back(static_cast<uint8_t>(v));
+  }
+  void be32(uint32_t v) {
+    buf.push_back(static_cast<uint8_t>(v >> 24));
+    buf.push_back(static_cast<uint8_t>(v >> 16));
+    buf.push_back(static_cast<uint8_t>(v >> 8));
+    buf.push_back(static_cast<uint8_t>(v));
+  }
+  void be64(uint64_t v) {
+    for (int i = 7; i >= 0; --i)
+      buf.push_back(static_cast<uint8_t>((v >> (i * 8)) & 0xFF));
+  }
+  void str(const std::string& s) {
+    be16(static_cast<uint16_t>(s.size()));
+    buf.insert(buf.end(), s.begin(), s.end());
+  }
+  void write_value_payload(const Value& v);
+  void write_named(const std::string& name, const Value& v);
+};
+
+void Writer::write_value_payload(const Value& v) {
+  switch (v.type) {
+    case Tag::End:
+      break;
+    case Tag::Byte:
+      u8(static_cast<uint8_t>(static_cast<int8_t>(v.i)));
+      break;
+    case Tag::Short:
+      be16(static_cast<uint16_t>(static_cast<int16_t>(v.i)));
+      break;
+    case Tag::Int:
+      be32(static_cast<uint32_t>(static_cast<int32_t>(v.i)));
+      break;
+    case Tag::Long:
+      be64(static_cast<uint64_t>(v.i));
+      break;
+    case Tag::Float: {
+      float f = static_cast<float>(v.d);
+      uint32_t bits = 0;
+      std::memcpy(&bits, &f, sizeof(bits));
+      be32(bits);
+      break;
+    }
+    case Tag::Double: {
+      double d = v.d;
+      uint64_t bits = 0;
+      std::memcpy(&bits, &d, sizeof(bits));
+      be64(bits);
+      break;
+    }
+    case Tag::ByteArray:
+      be32(static_cast<uint32_t>(v.bytes.size()));
+      for (int8_t b : v.bytes) u8(static_cast<uint8_t>(b));
+      break;
+    case Tag::String:
+      str(v.s);
+      break;
+    case Tag::List:
+      u8(static_cast<uint8_t>(v.list_type));
+      be32(static_cast<uint32_t>(v.items.size()));
+      for (const auto& it : v.items) write_value_payload(it);
+      break;
+    case Tag::Compound:
+      for (const auto& [name, field] : v.fields) write_named(name, field);
+      u8(0); // End
+      break;
+    case Tag::IntArray:
+      be32(static_cast<uint32_t>(v.ints.size()));
+      for (int32_t x : v.ints) be32(static_cast<uint32_t>(x));
+      break;
+    case Tag::LongArray:
+      be32(static_cast<uint32_t>(v.longs.size()));
+      for (int64_t x : v.longs) be64(static_cast<uint64_t>(x));
+      break;
+  }
+}
+
+void Writer::write_named(const std::string& name, const Value& v) {
+  u8(static_cast<uint8_t>(v.type));
+  str(name);
+  write_value_payload(v);
 }
 
 } // namespace
@@ -243,16 +331,66 @@ const std::vector<int64_t>* as_longs(const Value& v) {
 }
 
 std::optional<Value> parse(const uint8_t* data, size_t len) {
-  if (data == nullptr || len < 2) return std::nullopt;  // tag + empty name
+  if (data == nullptr || len < 2) return std::nullopt;
   Reader r(data, len);
   uint8_t t = 0;
   if (!r.u8(&t) || t != static_cast<uint8_t>(Tag::Compound)) return std::nullopt;
   std::string root_name;
-  if (!read_string(r, &root_name)) return std::nullopt;  // usually empty
+  if (!read_string(r, &root_name)) return std::nullopt;
   Value root;
   if (!read_value(r, Tag::Compound, &root)) return std::nullopt;
   if (root.type != Tag::Compound) return std::nullopt;
   return root;
+}
+
+std::vector<uint8_t> serialize(const Value& root, const std::string& root_name) {
+  Writer w;
+  w.u8(static_cast<uint8_t>(Tag::Compound));
+  w.str(root_name);
+  w.write_value_payload(root);
+  return std::move(w.buf);
+}
+
+Value make_byte(int8_t v) {
+  Value x; x.type = Tag::Byte; x.i = v; return x;
+}
+Value make_short(int16_t v) {
+  Value x; x.type = Tag::Short; x.i = v; return x;
+}
+Value make_int(int32_t v) {
+  Value x; x.type = Tag::Int; x.i = v; return x;
+}
+Value make_long(int64_t v) {
+  Value x; x.type = Tag::Long; x.i = v; return x;
+}
+Value make_float(float v) {
+  Value x; x.type = Tag::Float; x.d = v; return x;
+}
+Value make_double(double v) {
+  Value x; x.type = Tag::Double; x.d = v; return x;
+}
+Value make_string(std::string s) {
+  Value x; x.type = Tag::String; x.s = std::move(s); return x;
+}
+Value make_byte_array(std::vector<int8_t> b) {
+  Value x; x.type = Tag::ByteArray; x.bytes = std::move(b); return x;
+}
+Value make_byte_array_u8(const std::vector<uint8_t>& b) {
+  Value x; x.type = Tag::ByteArray;
+  x.bytes.assign(b.begin(), b.end());
+  return x;
+}
+Value make_int_array(std::vector<int32_t> v) {
+  Value x; x.type = Tag::IntArray; x.ints = std::move(v); return x;
+}
+Value make_long_array(std::vector<int64_t> v) {
+  Value x; x.type = Tag::LongArray; x.longs = std::move(v); return x;
+}
+Value make_list(Tag elem_type, std::vector<Value> items) {
+  Value x; x.type = Tag::List; x.list_type = elem_type; x.items = std::move(items); return x;
+}
+Value make_compound(std::vector<std::pair<std::string, Value>> fields) {
+  Value x; x.type = Tag::Compound; x.fields = std::move(fields); return x;
 }
 
 } // namespace mc::world::nbt

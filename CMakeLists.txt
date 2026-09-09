@@ -151,6 +151,11 @@ if(BUILD_TESTING)
           COMMAND ${Python3_EXECUTABLE}
                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/commands_test.py
                   $<TARGET_FILE:plusmc>)
+        # Milestone E: persistence — place → save → reload byte-verified.
+        add_test(NAME persistence
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/persistence_test.py
+                  $<TARGET_FILE:plusmc>)
       endif()
     endif()
   else()

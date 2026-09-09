@@ -50,7 +50,7 @@ struct Config {
   int view_distance = 8;
   int simulation_distance = 8;
   int gamemode = 0;
-  bool online_mode = false;
+  bool online_mode = true;
   // Login Plugin Request channels (repeatable): a server-initiated plugin
   // handshake before Set Compression (modded/proxy compatibility); see
   // SessionSettings::login_plugin_channels.
@@ -77,7 +77,9 @@ void print_usage() {
               "  --protocol <n>       Override advertised protocol version\n"
               "  --version-name <s>   Override advertised version name\n"
               "  --online-mode       Require authentication through Mojang's session\n"
-              "                       server (encryption + Yggdrasil; default off)\n"
+              "                       server (encryption + Yggdrasil; default on)\n"
+              "  --offline-mode      Disable authentication (offline/cracked mode;\n"
+              "                       no session-server check, offline UUIDs)\n"
               "  --login-plugin-request <channel>\n"
               "                       Server-initiated Login Plugin Request (repeatable;\n"
               "                       modded/proxy handshakes). Default: none\n"
@@ -193,6 +195,8 @@ Config parse_args(int argc, char** argv) {
       cfg.version_name = next("--version-name");
     } else if (a == "--online-mode") {
       cfg.online_mode = true;
+    } else if (a == "--offline-mode") {
+      cfg.online_mode = false;
     } else if (a == "--world") {
       cfg.world_dir = next("--world");
     } else if (a == "--view-distance") {
@@ -351,10 +355,33 @@ int main(int argc, char** argv) {
     return 1;
 
   log::info("listening on ", cfg.host, ":", server.port());
-  while (!g_stop_requested)
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  // Autosave every 60s (600 ticks vanilla) — env-tunable for tests.
+  int autosave_s = 60;
+  if (const char* as = std::getenv("PLUSMC_AUTOSAVE_SECS"))
+    if (auto v = parse_clamped_int(as, 0, 3600))
+      autosave_s = static_cast<int>(*v);
+  auto last_save = std::chrono::steady_clock::now();
+  while (!g_stop_requested) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(250));
+    if (autosave_s > 0 && settings.world) {
+      auto now = std::chrono::steady_clock::now();
+      if (std::chrono::duration_cast<std::chrono::seconds>(now - last_save).count() >= autosave_s) {
+        last_save = now;
+        if (settings.world->save_all())
+          log::info("autosave: flushed");
+        else
+          log::warn("autosave: flush failed (will retry)");
+      }
+    }
+  }
 
   log::info("shutting down");
+  if (settings.world) {
+    if (settings.world->save_all())
+      log::info("shutdown: world saved");
+    else
+      log::warn("shutdown: world save failed");
+  }
   server.shutdown();
   log::info("bye");
   return 0;

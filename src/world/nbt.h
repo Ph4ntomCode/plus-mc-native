@@ -9,6 +9,11 @@
 // bounds-checked, allocation sizes are capped, and malformed input yields
 // std::nullopt instead of undefined behavior. Parsing produces a lightweight
 // tree that the Anvil chunk loader and the wire encoder query directly.
+//
+// Milestone E adds a symmetric writer: nbt::serialize() produces the binary
+// form of a Value tree (root compound + name), suitable for region records
+// (zlib) or level.dat (gzip). The writer mirrors the parser's big-endian
+// layout exactly so a serialize → parse round-trip is identity.
 #pragma once
 
 #include <cstddef>
@@ -71,5 +76,25 @@ const std::vector<int64_t>* as_longs(const Value& v); // LongArray
 // on truncation, an unknown tag, or an implausible length claim. The returned
 // Value is the root compound itself.
 std::optional<Value> parse(const uint8_t* data, size_t len);
+
+// Serializes a root compound `root` (must be Tag::Compound) with name
+// `root_name` (empty for chunk NBT) to the NBT binary format. The output is
+// the exact bytes that parse() consumes (tag + name + payload).
+std::vector<uint8_t> serialize(const Value& root, const std::string& root_name = "");
+
+// Helpers to build Values concisely (all set `type` correctly).
+Value make_byte(int8_t v);
+Value make_short(int16_t v);
+Value make_int(int32_t v);
+Value make_long(int64_t v);
+Value make_float(float v);
+Value make_double(double v);
+Value make_string(std::string s);
+Value make_byte_array(std::vector<int8_t> b);
+Value make_byte_array_u8(const std::vector<uint8_t>& b);
+Value make_int_array(std::vector<int32_t> v);
+Value make_long_array(std::vector<int64_t> v);
+Value make_list(Tag elem_type, std::vector<Value> items);
+Value make_compound(std::vector<std::pair<std::string, Value>> fields);
 
 } // namespace mc::world::nbt

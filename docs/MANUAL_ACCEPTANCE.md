@@ -20,9 +20,9 @@ login-affecting change.
 
 ## A. Offline flow (no account needed)
 
-1. **Start**:
+1. **Start** (premium is the default — add `--offline-mode` for LAN/cracked):
    ```bash
-   build/src/plusmc --host 127.0.0.1 --port 25565 --motd "acceptance"
+   build/src/plusmc --host 127.0.0.1 --port 25565 --motd "acceptance" --offline-mode
    ```
    Wait for `listening on 127.0.0.1:25565`.
 
@@ -63,10 +63,9 @@ login-affecting change.
 
 ## B. Premium flow (paid account, online mode)
 
-1. **Start**:
+1. **Start** (premium is now the default — just omit `--offline-mode`):
    ```bash
-   build/src/plusmc --host 127.0.0.1 --port 25565 --motd "acceptance online" \
-     --online-mode
+   build/src/plusmc --host 127.0.0.1 --port 25565 --motd "acceptance online"
    ```
    Expect `online mode: enabled` in the log.
 

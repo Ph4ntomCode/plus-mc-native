@@ -14,8 +14,8 @@ scale, vanilla fidelity, and plugin compatibility, the way PumpkinMC is in Rust 
 
 > **Status:** Phase 0 ✅ (data tool + CI) · **Phase 1 in progress** — `plusmc` builds and
 > serves **server list ping** and a full **join → play** flow for the current version
-> (26.2 / protocol 776): login (**offline or `--online-mode` with RSA encryption +
-> Yggdrasil auth**), known-packs negotiation, registry data, a void world with spawn
+> (26.2 / protocol 776): login (**premium by default — `--offline-mode` for local/LAN;
+> online verifies via RSA encryption + Yggdrasil auth**), known-packs negotiation, registry data, a void world with spawn
 > chunk batch, keep-alives, two-player chat relay, **player presence** (tab list +
 > in-world spawn/despawn, byte-validated against live two-player vanilla 26.2
 > captures), **live movement relay** (rel moves / look / teleport), online-mode
@@ -39,7 +39,7 @@ tests/                    # ctest integration tests
 
 ## Build & test
 
-Requires CMake ≥ 3.24, a C++20 compiler, zlib, OpenSSL (online-mode encryption /
+Requires CMake ≥ 3.24, a C++20 compiler, zlib, OpenSSL (premium/online-mode encryption /
 Yggdrasil auth), and libcurl or the `curl` CLI (for downloads).
 
 ```bash
@@ -52,12 +52,15 @@ ctest --test-dir build --output-on-failure   # smoke + status/ping + login-plugi
 ## Run the Phase-1 server
 
 ```bash
+# Premium (default): only authenticated accounts can join (needs network reachability to Mojang)
 ./build/src/plusmc --host 0.0.0.0 --port 25565 --motd "A +MC server"
+# Offline/LAN (no auth, cracked clients):
+./build/src/plusmc --host 0.0.0.0 --port 25565 --offline-mode --motd "A +MC server (offline)"
 ```
 
 The advertised version comes from the newest extract under `data/vanilla/` (run the
 vanilla-data tool first) or `--protocol`/`--version-name` overrides. Point any Minecraft
-client's server list at it, or drive a full offline join with `tests/join_test.py` (it
+client's server list at it, or drive a full offline join with `tests/join_test.py --offline-mode` (it
 implements a raw-socket 26.2 client: login → configuration → play, two players, tab
 presence, chat relay, movement, leave handling, graceful shutdown).
 

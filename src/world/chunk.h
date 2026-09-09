@@ -10,6 +10,15 @@
 // does (first-appearance palette order, LSB-first packing, per-registry bit
 // widths from the decompiled Strategy/Configuration), so a chunk loaded from
 // a vanilla-generated region reproduces the captured wire bytes.
+//
+// Milestone E adds the reverse: serialize_chunk_nbt() packs an in-memory
+// Chunk back to the Value tree that the region writer (AnvilWorld) compresses
+// and stores. The codec is the exact inverse of parse_chunk_nbt() so a
+// parse → serialize → parse round-trip is identity for every section layout
+// (singleton, linear palettes at 1..8 bits, and direct/global where the
+// encoder already handles >256 states — though the disk format linearizes
+// before saving, so >8-bit palettes still map to a linear palette + data
+// longs on disk).
 #pragma once
 
 #include <cstdint>
@@ -92,6 +101,14 @@ struct Chunk {
 // are filled with empty sections so the column always spans the full range.
 bool parse_chunk_nbt(const nbt::Value& root, int min_section_y, int section_count,
                      Chunk* out);
+
+// Serializes `chunk` to the Value tree that the region writer stores (the
+// root compound of a region record). Inverse of parse_chunk_nbt(): the
+// returned tree, when compressed and read back, parses to an identical Chunk.
+// Big-endian, same palette/data geometry as the disk format (SimpleBitStorage).
+// `data_version` is written as the root int (4903 for 26.2); callers that
+// load from fixture files should pass the fixture's DataVersion.
+nbt::Value serialize_chunk_nbt(const Chunk& chunk, int32_t data_version = 4903);
 
 // Registry lookups used at encode time.
 class BlockStateTable {

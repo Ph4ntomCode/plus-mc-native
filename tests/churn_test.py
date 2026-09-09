@@ -228,7 +228,7 @@ def main() -> None:
     # tests from the build directory).
     data_root = pathlib.Path(__file__).resolve().parent.parent / "data" / "vanilla"
     proc = subprocess.Popen(
-        [str(BIN), "--host", HOST, "--port", "0", "--motd", "churn", "--data", str(data_root)],
+        [str(BIN), "--host", HOST, "--port", "0", "--motd", "churn", "--offline-mode", "--data", str(data_root)],
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
     )
     assert proc.stdout is not None

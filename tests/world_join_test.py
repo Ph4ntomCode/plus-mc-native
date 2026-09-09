@@ -61,7 +61,7 @@ def main() -> None:
         # A small view distance keeps the streaming assertions tractable.
         proc = subprocess.Popen(
             [str(BIN), "--host", HOST, "--port", "0", "--world", str(world),
-             "--view-distance", "2", "--data", str(data_root)],
+             "--offline-mode", "--view-distance", "2", "--data", str(data_root)],
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             env=env,

@@ -191,7 +191,7 @@ def main():
     binary = os.path.realpath(sys.argv[1])
     data_root = os.path.join(os.path.dirname(__file__), "..", "data", "vanilla")
     env = dict(os.environ); env["PLUSMC_KEEPALIVE_MS"]="1200"; env["PLUSMC_KEEPALIVE_TIMEOUT_MS"]="4000"
-    proc = subprocess.Popen([binary,"--host","127.0.0.1","--port","0","--motd","cmd test","--gamemode","0","--data",data_root],
+    proc = subprocess.Popen([binary,"--host","127.0.0.1","--port","0","--motd","cmd test","--offline-mode","--gamemode","0","--data",data_root],
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
     deadline=time.time()+15; detected=None
     while time.time() < deadline:

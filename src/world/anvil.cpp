@@ -3,12 +3,17 @@
 
 #include <zlib.h>
 
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
+#include <ctime>
+#include <filesystem>
 #include <fstream>
 #include <list>
 #include <map>
 #include <mutex>
+#include <set>
 #include <tuple>
 #include <unordered_map>
 #include <utility>
@@ -68,6 +73,40 @@ bool inflate_payload(uint8_t compression, const uint8_t* in, size_t in_len,
   return rc == Z_STREAM_END;
 }
 
+bool deflate_payload(const std::vector<uint8_t>& in, std::vector<uint8_t>* out,
+                      int window_bits) {
+  z_stream zs{};
+  // window_bits: 15 for zlib, 15+16 for gzip
+  if (deflateInit2(&zs, Z_DEFAULT_COMPRESSION, Z_DEFLATED, window_bits, 8,
+                    Z_DEFAULT_STRATEGY) != Z_OK)
+    return false;
+  zs.next_in = const_cast<uint8_t*>(in.data());
+  zs.avail_in = static_cast<uInt>(in.size());
+  std::vector<uint8_t> buf(1 << 16);
+  int rc = Z_OK;
+  while (rc == Z_OK) {
+    zs.next_out = buf.data();
+    zs.avail_out = static_cast<uInt>(buf.size());
+    rc = deflate(&zs, Z_FINISH);
+    if (rc == Z_STREAM_ERROR) {
+      deflateEnd(&zs);
+      return false;
+    }
+    const size_t produced = buf.size() - zs.avail_out;
+    out->insert(out->end(), buf.data(), buf.data() + produced);
+    if (rc == Z_STREAM_END) break;
+  }
+  deflateEnd(&zs);
+  return rc == Z_STREAM_END;
+}
+
+bool zlib_compress(const std::vector<uint8_t>& in, std::vector<uint8_t>* out) {
+  return deflate_payload(in, out, 15);
+}
+bool gzip_compress(const std::vector<uint8_t>& in, std::vector<uint8_t>* out) {
+  return deflate_payload(in, out, 15 + 16);
+}
+
 // Parses one chunk record body (the full NBT payload) into a Chunk.
 bool parse_nbt_to_chunk(const std::vector<uint8_t>& nbt, int min_section_y, int section_count,
                         Chunk* out) {
@@ -75,6 +114,43 @@ bool parse_nbt_to_chunk(const std::vector<uint8_t>& nbt, int min_section_y, int 
   if (!root)
     return false;
   return parse_chunk_nbt(*root, min_section_y, section_count, out);
+}
+
+Chunk make_fresh_chunk(int cx, int cz, int min_section_y, int section_count) {
+  Chunk chunk;
+  chunk.x = cx;
+  chunk.z = cz;
+  chunk.min_section_y = min_section_y;
+  chunk.sections.resize(static_cast<size_t>(section_count));
+  for (int i = 0; i < section_count; ++i) {
+    auto& sec = chunk.sections[static_cast<size_t>(i)];
+    sec.y = min_section_y + i;
+    sec.has_blocks = true;
+    sec.block_palette = {{"minecraft:air", ""}};
+    sec.block_cells.assign(4096, 0);
+    sec.has_biomes = true;
+    sec.biome_palette = {"minecraft:the_void"};
+    sec.biome_cells.assign(64, 0);
+  }
+  chunk.heightmaps.emplace_back(HeightmapType::MotionBlockingNoLeaves,
+                                std::vector<int64_t>(37, 0));
+  chunk.heightmaps.emplace_back(HeightmapType::MotionBlocking,
+                                std::vector<int64_t>(37, 0));
+  chunk.heightmaps.emplace_back(HeightmapType::WorldSurface,
+                                std::vector<int64_t>(37, 0));
+  return chunk;
+}
+
+// Region header helpers
+uint32_t read_be32(const uint8_t* p) {
+  return (static_cast<uint32_t>(p[0]) << 24) | (static_cast<uint32_t>(p[1]) << 16) |
+         (static_cast<uint32_t>(p[2]) << 8) | static_cast<uint32_t>(p[3]);
+}
+void write_be32(uint8_t* p, uint32_t v) {
+  p[0] = static_cast<uint8_t>(v >> 24);
+  p[1] = static_cast<uint8_t>(v >> 16);
+  p[2] = static_cast<uint8_t>(v >> 8);
+  p[3] = static_cast<uint8_t>(v);
 }
 
 }  // namespace
@@ -100,22 +176,63 @@ struct AnvilWorld::Impl {
   LruList lru_order;                       // front = most recent
   std::map<LruKey, LruList::iterator> lru_map;
 
+  // Dirty tracking (Milestone E): mutated chunks not yet flushed to disk.
+  // We keep a full copy in dirty_store so an LRU eviction never loses data.
+  std::map<LruKey, Chunk> dirty_store;
+  std::set<LruKey> dirty_keys;
+
   std::optional<Chunk> load_locked(int cx, int cz) {
     const std::pair<int, int> key = std::make_pair(cx, cz);
+    // If we have a dirty pending version, it is authoritative.
+    auto dit = dirty_store.find(key);
+    if (dit != dirty_store.end()) {
+      // Also ensure LRU has it (so subsequent accesses are fast).
+      auto it = lru_map.find(key);
+      if (it != lru_map.end()) {
+        // Update LRU's copy to match dirty store's latest.
+        it->second->second = dit->second;
+        lru_order.splice(lru_order.begin(), lru_order, it->second);
+        return it->second->second;
+      }
+      // Insert into LRU
+      // Check eviction space first (evict non-dirty victims preferentially).
+      if (lru_map.size() >= kMaxCachedChunks) {
+        // Find LRU victim that is not dirty to evict; if all dirty, evict LRU.
+        auto victim = std::prev(lru_order.end());
+        for (auto rit = lru_order.rbegin(); rit != lru_order.rend(); ++rit) {
+          if (dirty_keys.find(rit->first) == dirty_keys.end()) {
+            victim = std::prev(rit.base());
+            break;
+          }
+        }
+        lru_map.erase(victim->first);
+        lru_order.erase(victim);
+      }
+      lru_order.emplace_front(key, dit->second);
+      lru_map[key] = lru_order.begin();
+      return dit->second;
+    }
     auto it = lru_map.find(key);
     if (it != lru_map.end()) {
       lru_order.splice(lru_order.begin(), lru_order, it->second);
       return it->second->second;
     }
     std::optional<Chunk> found = load_from_disk(cx, cz);
+    // Evict if needed (prefer clean victims)
+    if (lru_map.size() >= kMaxCachedChunks) {
+      auto victim = std::prev(lru_order.end());
+      for (auto rit = lru_order.rbegin(); rit != lru_order.rend(); ++rit) {
+        if (dirty_keys.find(rit->first) == dirty_keys.end()) {
+          victim = std::prev(rit.base());
+          break;
+        }
+      }
+      // If dirty_store still holds victim, just drop LRU entry (dirty copy remains).
+      lru_map.erase(victim->first);
+      lru_order.erase(victim);
+    }
     lru_order.emplace_front(key, found);
     lru_map[key] = lru_order.begin();
-    // Evict LRU entries when over capacity.
-    while (lru_map.size() > kMaxCachedChunks) {
-      auto& back = lru_order.back();
-      lru_map.erase(back.first);
-      lru_order.pop_back();
-    }
     return found;
   }
 
@@ -151,11 +268,7 @@ struct AnvilWorld::Impl {
     const size_t entry_off = static_cast<size_t>(lz * kRegionSize + lx) * 4;
     if (entry_off + 4 > file->size())
       return std::nullopt;
-    const uint32_t location =
-        (static_cast<uint32_t>((*file)[entry_off]) << 24) |
-        (static_cast<uint32_t>((*file)[entry_off + 1]) << 16) |
-        (static_cast<uint32_t>((*file)[entry_off + 2]) << 8) |
-        static_cast<uint32_t>((*file)[entry_off + 3]);
+    const uint32_t location = read_be32(file->data() + entry_off);
     const uint32_t sector = location >> 8;
     const uint32_t count = location & 0xFF;
     if (sector == 0 || count == 0)
@@ -163,11 +276,7 @@ struct AnvilWorld::Impl {
     const size_t record_off = static_cast<size_t>(sector) * 4096;
     if (record_off + 5 > file->size())
       return std::nullopt;
-    const uint32_t length =
-        (static_cast<uint32_t>((*file)[record_off]) << 24) |
-        (static_cast<uint32_t>((*file)[record_off + 1]) << 16) |
-        (static_cast<uint32_t>((*file)[record_off + 2]) << 8) |
-        static_cast<uint32_t>((*file)[record_off + 3]);
+    const uint32_t length = read_be32(file->data() + record_off);
     if (length < 2 || length > kMaxRecordBytes ||
         record_off + 4 + static_cast<size_t>(length) > file->size())
       return std::nullopt;
@@ -185,6 +294,169 @@ struct AnvilWorld::Impl {
       return std::nullopt;  // header lied (should never happen)
     return chunk;
   }
+
+  // Ensure region file bytes are loaded into regions[rkey]. Missing file -> empty vector.
+  void ensure_region_loaded_locked(int rx, int rz) {
+    auto rkey = std::make_pair(rx, rz);
+    if (regions.find(rkey) != regions.end()) return;
+    std::filesystem::path path = region_dir / ("r." + std::to_string(rx) + "." + std::to_string(rz) + ".mca");
+    std::ifstream f(path, std::ios::binary);
+    if (!f) {
+      regions.emplace(rkey, std::vector<uint8_t>());
+      return;
+    }
+    std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(f)),
+                               std::istreambuf_iterator<char>());
+    regions.emplace(rkey, std::move(bytes));
+  }
+
+  // Build a single region record for `chunk`: [u32 length][u8 2][zlib(NBT)].
+  // Returns the full on-disk record including the length prefix.
+  bool build_record(const Chunk& chunk, std::vector<uint8_t>* out) {
+    nbt::Value root = serialize_chunk_nbt(chunk, 4903);
+    std::vector<uint8_t> nbt_bytes = nbt::serialize(root, "");
+    std::vector<uint8_t> compressed;
+    if (!zlib_compress(nbt_bytes, &compressed)) return false;
+    if (compressed.size() + 1 > kMaxRecordBytes) return false;
+    uint32_t length = static_cast<uint32_t>(compressed.size() + 1);
+    out->resize(4 + 1 + compressed.size());
+    write_be32(out->data(), length);
+    (*out)[4] = 2; // zlib
+    std::memcpy(out->data() + 5, compressed.data(), compressed.size());
+    return true;
+  }
+
+  // Rebuild one region file atomically from dirty chunks + existing file's other records.
+  // `dirty_for_region`: map from local chunk index (0..1023) to Chunk to write.
+  bool rebuild_region_locked(int rx, int rz,
+                             const std::map<int, Chunk>& dirty_for_region) {
+    ensure_region_loaded_locked(rx, rz);
+    auto rkey = std::make_pair(rx, rz);
+    const std::vector<uint8_t>& old_file = regions[rkey];
+
+    // Extract existing header if present
+    uint32_t old_locs[1024] = {};
+    uint32_t old_times[1024] = {};
+    if (old_file.size() >= 8192) {
+      for (int i = 0; i < 1024; ++i) old_locs[i] = read_be32(old_file.data() + i * 4);
+      for (int i = 0; i < 1024; ++i) old_times[i] = read_be32(old_file.data() + 4096 + i * 4);
+    }
+
+    // Collect existing records' raw bytes for indices not being overwritten
+    std::map<int, std::vector<uint8_t>> existing_recs;
+    if (old_file.size() >= 8192) {
+      for (int i = 0; i < 1024; ++i) {
+        if (dirty_for_region.find(i) != dirty_for_region.end()) continue;
+        uint32_t loc = old_locs[i];
+        uint32_t sector = loc >> 8;
+        uint32_t count = loc & 0xFF;
+        if (sector == 0 || count == 0) continue;
+        size_t off = static_cast<size_t>(sector) * 4096;
+        if (off + 5 > old_file.size()) continue;
+        uint32_t length = read_be32(old_file.data() + off);
+        if (length < 2 || length > kMaxRecordBytes) continue;
+        if (off + 4 + length > old_file.size()) continue;
+        // Copy entire record including length prefix
+        std::vector<uint8_t> rec(old_file.data() + off,
+                                 old_file.data() + off + 4 + length);
+        existing_recs[i] = std::move(rec);
+      }
+    }
+
+    // Prepare new file
+    std::vector<uint8_t> new_file;
+    new_file.assign(8192, 0);
+    uint32_t new_locs[1024] = {};
+    uint32_t new_times[1024] = {};
+    // Preserve timestamps for untouched chunks
+    for (int i = 0; i < 1024; ++i) {
+      if (dirty_for_region.find(i) == dirty_for_region.end() && existing_recs.find(i) != existing_recs.end()) {
+        new_times[i] = old_times[i];
+      }
+    }
+    // Timestamp for dirty chunks = now
+    uint32_t now = static_cast<uint32_t>(std::time(nullptr));
+    for (auto& [idx, _] : dirty_for_region) new_times[idx] = now;
+
+    // Sector allocator
+    size_t next_sector = 2; // header occupies 0,1
+    // We will grow new_file as needed; ensure header size.
+    auto ensure_size = [&](size_t sectors_needed) {
+      size_t needed = (next_sector + sectors_needed) * 4096;
+      if (new_file.size() < needed) new_file.resize(needed, 0);
+    };
+
+    // Build final set of records indexed 0..1023 in file order (0 first)
+    // Keep order by index for determinism (vanilla also writes by discovery order, but any is fine).
+    std::map<int, std::vector<uint8_t>> final_recs = existing_recs;
+    for (auto& [idx, chunk] : dirty_for_region) {
+      std::vector<uint8_t> rec;
+      if (!build_record(chunk, &rec)) {
+        log::error("anvil: failed to serialize chunk ", chunk.x, ",", chunk.z);
+        return false;
+      }
+      final_recs[idx] = std::move(rec);
+    }
+
+    for (int i = 0; i < 1024; ++i) {
+      auto it = final_recs.find(i);
+      if (it == final_recs.end()) continue;
+      const std::vector<uint8_t>& rec = it->second;
+      size_t sectors = (rec.size() + 4095) / 4096;
+      ensure_size(sectors);
+      size_t off = next_sector * 4096;
+      std::memcpy(new_file.data() + off, rec.data(), rec.size());
+      // padding already zero
+      new_locs[i] = static_cast<uint32_t>((next_sector << 8) | sectors);
+      next_sector += sectors;
+    }
+
+    // Write header
+    for (int i = 0; i < 1024; ++i) write_be32(new_file.data() + i * 4, new_locs[i]);
+    for (int i = 0; i < 1024; ++i) write_be32(new_file.data() + 4096 + i * 4, new_times[i]);
+
+    // Ensure directory exists
+    std::error_code ec;
+    std::filesystem::create_directories(region_dir, ec);
+    if (ec) {
+      log::error("anvil: cannot create region dir ", region_dir.string(), ": ", ec.message());
+      return false;
+    }
+
+    // Atomic write: temp + rename
+    std::filesystem::path tmp =
+        region_dir / ("r." + std::to_string(rx) + "." + std::to_string(rz) + ".mca.tmp");
+    std::filesystem::path dst =
+        region_dir / ("r." + std::to_string(rx) + "." + std::to_string(rz) + ".mca");
+    {
+      std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+      if (!out) {
+        log::error("anvil: cannot open ", tmp.string(), " for writing");
+        return false;
+      }
+      out.write(reinterpret_cast<const char*>(new_file.data()),
+                static_cast<std::streamsize>(new_file.size()));
+      if (!out) {
+        log::error("anvil: write failed for ", tmp.string());
+        return false;
+      }
+    }
+    // fsync temp? best effort via rename atomicity; on POSIX rename is atomic.
+    std::error_code rename_ec;
+    std::filesystem::rename(tmp, dst, rename_ec);
+    if (rename_ec) {
+      // Fallback: remove dst and retry
+      std::filesystem::remove(dst, ec);
+      std::filesystem::rename(tmp, dst, rename_ec);
+      if (rename_ec) {
+        log::error("anvil: rename ", tmp.string(), " -> ", dst.string(), ": ", rename_ec.message());
+        return false;
+      }
+    }
+    // Update in-memory cache
+    regions[rkey] = std::move(new_file);
+    return true;
+  }
 };
 
 AnvilWorld::AnvilWorld(std::filesystem::path region_dir, int min_section_y, int section_count)
@@ -199,17 +471,41 @@ AnvilWorld::AnvilWorld(std::filesystem::path region_dir, int min_section_y, int 
 std::shared_ptr<AnvilWorld> AnvilWorld::open_world(const std::filesystem::path& world_dir,
                                                    int min_section_y, int section_count) {
   std::error_code ec;
-  if (!std::filesystem::is_directory(world_dir, ec))
+  // If world_dir does not exist, create it (fresh world bootstrap)
+  if (!std::filesystem::exists(world_dir, ec)) {
+    std::filesystem::create_directories(world_dir, ec);
+    if (ec) return nullptr;
+  } else if (!std::filesystem::is_directory(world_dir, ec)) {
     return nullptr;
-  // Modern 26.2 layout; fall back to the legacy root region/ folder.
+  }
+  if (ec) return nullptr;
+  // Modern 26.2 layout; fall back to legacy root region/ folder.
   std::filesystem::path region_dir =
       world_dir / "dimensions" / "minecraft" / "overworld" / "region";
-  if (!std::filesystem::is_directory(region_dir, ec))
-    region_dir = world_dir / "region";
+  // For a fresh world, ensure the region directory exists
+  if (!std::filesystem::exists(region_dir, ec)) {
+    // Check legacy path
+    std::filesystem::path legacy = world_dir / "region";
+    if (std::filesystem::is_directory(legacy, ec)) {
+      region_dir = legacy;
+    } else {
+      // Create modern layout
+      std::filesystem::create_directories(region_dir, ec);
+      if (ec) {
+        // Try legacy as last resort
+        region_dir = legacy;
+        std::filesystem::create_directories(region_dir, ec);
+        if (ec) return nullptr;
+      }
+    }
+  }
   auto world = std::shared_ptr<AnvilWorld>(
       new AnvilWorld(region_dir, min_section_y, section_count));
-  world->impl_->world_root = world_dir;
+  world->impl_->world_root = std::filesystem::absolute(world_dir, ec);
+  if (ec) world->impl_->world_root = world_dir;
   world->valid_ = true;
+  // Ensure minimal level.dat so vanilla tools recognise the world
+  world->ensure_level_dat();
   return world;
 }
 
@@ -236,15 +532,77 @@ std::optional<std::reference_wrapper<Chunk>> AnvilWorld::modify_chunk(int cx, in
     return std::nullopt;
   std::lock_guard<std::mutex> lock(impl_->mu);
   const std::pair<int, int> key = std::make_pair(cx, cz);
+  // If dirty already, return it
+  auto dit = impl_->dirty_store.find(key);
+  if (dit != impl_->dirty_store.end()) {
+    auto it = impl_->lru_map.find(key);
+    if (it == impl_->lru_map.end()) {
+      // Need space
+      if (impl_->lru_map.size() >= Impl::kMaxCachedChunks) {
+        auto victim = std::prev(impl_->lru_order.end());
+        for (auto rit = impl_->lru_order.rbegin(); rit != impl_->lru_order.rend(); ++rit) {
+          if (impl_->dirty_keys.find(rit->first) == impl_->dirty_keys.end()) {
+            victim = std::prev(rit.base());
+            break;
+          }
+        }
+        impl_->lru_map.erase(victim->first);
+        impl_->lru_order.erase(victim);
+      }
+      impl_->lru_order.emplace_front(key, dit->second);
+      impl_->lru_map[key] = impl_->lru_order.begin();
+      auto lit = impl_->lru_map[key];
+      if (lit->second) return std::ref(*lit->second);
+      return std::optional<std::reference_wrapper<Chunk>>{};
+    }
+    impl_->lru_order.splice(impl_->lru_order.begin(), impl_->lru_order, it->second);
+    it->second->second = dit->second;
+    return std::ref(*it->second->second);
+  }
   auto it = impl_->lru_map.find(key);
   if (it == impl_->lru_map.end()) {
-    // Load from disk first, then allow mutation.
-    impl_->load_locked(cx, cz);
+    // Load from disk
+    auto found = impl_->load_from_disk(cx, cz);
+    // If absent, synthesize a fresh empty chunk so mutation can proceed (new column)
+    if (!found) {
+      Chunk fresh = make_fresh_chunk(cx, cz, impl_->min_section_y, impl_->section_count);
+      // Insert as present
+      if (impl_->lru_map.size() >= Impl::kMaxCachedChunks) {
+        auto victim = std::prev(impl_->lru_order.end());
+        for (auto rit = impl_->lru_order.rbegin(); rit != impl_->lru_order.rend(); ++rit) {
+          if (impl_->dirty_keys.find(rit->first) == impl_->dirty_keys.end()) {
+            victim = std::prev(rit.base());
+            break;
+          }
+        }
+        impl_->lru_map.erase(victim->first);
+        impl_->lru_order.erase(victim);
+      }
+      impl_->lru_order.emplace_front(key, fresh);
+      impl_->lru_map[key] = impl_->lru_order.begin();
+      // Mark dirty creation
+      impl_->dirty_store[key] = fresh;
+      impl_->dirty_keys.insert(key);
+      auto lit2 = impl_->lru_map[key];
+      if (lit2->second) return std::ref(*lit2->second);
+      return std::optional<std::reference_wrapper<Chunk>>{};
+    }
+    // Found on disk: insert
+    if (impl_->lru_map.size() >= Impl::kMaxCachedChunks) {
+      auto victim = std::prev(impl_->lru_order.end());
+      for (auto rit = impl_->lru_order.rbegin(); rit != impl_->lru_order.rend(); ++rit) {
+        if (impl_->dirty_keys.find(rit->first) == impl_->dirty_keys.end()) {
+          victim = std::prev(rit.base());
+          break;
+        }
+      }
+      impl_->lru_map.erase(victim->first);
+      impl_->lru_order.erase(victim);
+    }
+    impl_->lru_order.emplace_front(key, found);
+    impl_->lru_map[key] = impl_->lru_order.begin();
     it = impl_->lru_map.find(key);
-    if (it == impl_->lru_map.end())
-      return std::nullopt;  // absent from disk
   }
-  // Touch LRU and return mutable reference to the cached chunk.
   impl_->lru_order.splice(impl_->lru_order.begin(), impl_->lru_order, it->second);
   auto& opt_chunk = it->second->second;
   if (!opt_chunk)
@@ -257,16 +615,195 @@ bool AnvilWorld::set_block_state(int cx, int cz, int x, int y, int z,
   if (!valid_) return false;
   std::lock_guard<std::mutex> lock(impl_->mu);
   const std::pair<int, int> ckey = std::make_pair(cx, cz);
+  // Ensure chunk is in cache (prefer dirty version)
+  std::optional<Chunk> cur;
+  auto dit = impl_->dirty_store.find(ckey);
+  if (dit != impl_->dirty_store.end()) {
+    cur = dit->second;
+  } else {
+    auto it = impl_->lru_map.find(ckey);
+    if (it != impl_->lru_map.end() && it->second->second) {
+      impl_->lru_order.splice(impl_->lru_order.begin(), impl_->lru_order, it->second);
+      cur = it->second->second;
+    } else {
+      cur = impl_->load_from_disk(cx, cz);
+      if (!cur) {
+        // Create fresh column for previously ungenerated chunk
+        cur = make_fresh_chunk(cx, cz, impl_->min_section_y, impl_->section_count);
+      }
+    }
+  }
+  if (!cur) return false;
+  Chunk mutated = *cur;
+  if (!mutated.set_block_state(x, y, z, key)) return false;
+
+  // Update LRU
   auto it = impl_->lru_map.find(ckey);
   if (it == impl_->lru_map.end()) {
-    impl_->load_locked(cx, cz);
-    it = impl_->lru_map.find(ckey);
-    if (it == impl_->lru_map.end()) return false;
+    if (impl_->lru_map.size() >= Impl::kMaxCachedChunks) {
+      auto victim = std::prev(impl_->lru_order.end());
+      for (auto rit = impl_->lru_order.rbegin(); rit != impl_->lru_order.rend(); ++rit) {
+        if (impl_->dirty_keys.find(rit->first) == impl_->dirty_keys.end()) {
+          victim = std::prev(rit.base());
+          break;
+        }
+      }
+      impl_->lru_map.erase(victim->first);
+      impl_->lru_order.erase(victim);
+    }
+    impl_->lru_order.emplace_front(ckey, mutated);
+    impl_->lru_map[ckey] = impl_->lru_order.begin();
+  } else {
+    impl_->lru_order.splice(impl_->lru_order.begin(), impl_->lru_order, it->second);
+    it->second->second = mutated;
   }
-  impl_->lru_order.splice(impl_->lru_order.begin(), impl_->lru_order, it->second);
-  auto& opt_chunk = it->second->second;
-  if (!opt_chunk) return false;
-  return opt_chunk->set_block_state(x, y, z, key);
+
+  // Mark dirty
+  impl_->dirty_store[ckey] = mutated;
+  impl_->dirty_keys.insert(ckey);
+  return true;
+}
+
+bool AnvilWorld::save_chunk(int cx, int cz) {
+  if (!valid_) return false;
+  std::lock_guard<std::mutex> lock(impl_->mu);
+  const auto key = std::make_pair(cx, cz);
+  if (impl_->dirty_keys.find(key) == impl_->dirty_keys.end()) {
+    // Nothing to save; if chunk exists in LRU but not dirty, consider it clean.
+    return true;
+  }
+  auto it = impl_->dirty_store.find(key);
+  if (it == impl_->dirty_store.end()) return false;
+  Chunk chunk = it->second;
+
+  int rx = floor_div(cx, kRegionSize);
+  int rz = floor_div(cz, kRegionSize);
+  int lx = cx - rx * kRegionSize;
+  int lz = cz - rz * kRegionSize;
+  int idx = lz * kRegionSize + lx;
+  std::map<int, Chunk> one;
+  one[idx] = std::move(chunk);
+  if (!impl_->rebuild_region_locked(rx, rz, one)) return false;
+  impl_->dirty_store.erase(key);
+  impl_->dirty_keys.erase(key);
+  return true;
+}
+
+bool AnvilWorld::save_all() {
+  if (!valid_) return false;
+  // Snapshot dirty keys under lock, then process per region.
+  std::map<std::pair<int,int>, std::map<int, Chunk>> by_region;
+  {
+    std::lock_guard<std::mutex> lock(impl_->mu);
+    for (auto& [ckey, chunk] : impl_->dirty_store) {
+      int cx = ckey.first, cz = ckey.second;
+      int rx = floor_div(cx, kRegionSize);
+      int rz = floor_div(cz, kRegionSize);
+      int lx = cx - rx * kRegionSize;
+      int lz = cz - rz * kRegionSize;
+      int idx = lz * kRegionSize + lx;
+      by_region[{rx, rz}][idx] = chunk;
+    }
+  }
+  if (by_region.empty()) return true;
+  // Need to hold lock for rebuilds (they also lock). To avoid double-lock, we acquire inside.
+  for (auto& [rkey, chunks] : by_region) {
+    std::lock_guard<std::mutex> lock(impl_->mu);
+    if (!impl_->rebuild_region_locked(rkey.first, rkey.second, chunks)) {
+      log::error("anvil: save_all failed for region r.", rkey.first, ".", rkey.second, ".mca");
+      return false;
+    }
+  }
+  {
+    std::lock_guard<std::mutex> lock(impl_->mu);
+    for (auto& [rkey, chunks] : by_region) {
+      for (auto& [idx, _] : chunks) {
+        int lz = idx / kRegionSize;
+        int lx = idx % kRegionSize;
+        int rx = rkey.first, rz = rkey.second;
+        int cx = rx * kRegionSize + lx;
+        int cz = rz * kRegionSize + lz;
+        auto k = std::make_pair(cx, cz);
+        impl_->dirty_store.erase(k);
+        impl_->dirty_keys.erase(k);
+      }
+    }
+  }
+  return true;
+}
+
+bool AnvilWorld::ensure_level_dat(int data_version) {
+  if (!valid_ || !impl_->world_root) return false;
+  std::filesystem::path path = *impl_->world_root / "level.dat";
+  std::error_code ec;
+  if (std::filesystem::exists(path, ec)) return true;
+  // Build minimal level.dat
+  // Root "" : compound { Data: compound { ... } }
+  using namespace nbt;
+  std::vector<std::pair<std::string, Value>> data_fields;
+  data_fields.emplace_back("DataVersion", make_int(data_version));
+  data_fields.emplace_back("GameType", make_int(1)); // creative by default
+  data_fields.emplace_back("LevelName", make_string("world"));
+  data_fields.emplace_back("Time", make_long(0));
+  data_fields.emplace_back("DayTime", make_long(0));
+  data_fields.emplace_back("SpawnX", make_int(8));
+  data_fields.emplace_back("SpawnY", make_int(100));
+  data_fields.emplace_back("SpawnZ", make_int(8));
+  data_fields.emplace_back("SpawnAngle", make_float(0.0f));
+  // Modern spawn compound for 26.x
+  data_fields.emplace_back("spawn", make_compound({
+      {"pos", make_int_array({8, 100, 8})},
+      {"pitch", make_float(0.0f)},
+      {"yaw", make_float(0.0f)},
+      {"dimension", make_string("minecraft:overworld")},
+  }));
+  data_fields.emplace_back("Version", make_compound({
+      {"Id", make_int(data_version)},
+      {"Name", make_string("26.2")},
+      {"Series", make_string("main")},
+      {"Snapshot", make_byte(0)},
+  }));
+  data_fields.emplace_back("WasModded", make_byte(0));
+  data_fields.emplace_back("initialized", make_byte(1));
+  data_fields.emplace_back("allowCommands", make_byte(1));
+  data_fields.emplace_back("Difficulty", make_byte(1));
+  Value data_comp = make_compound(std::move(data_fields));
+  Value root = make_compound({{"Data", std::move(data_comp)}});
+  std::vector<uint8_t> nbt_bytes = nbt::serialize(root, "");
+  std::vector<uint8_t> gz;
+  if (!gzip_compress(nbt_bytes, &gz)) {
+    log::error("anvil: failed to compress level.dat");
+    return false;
+  }
+  std::filesystem::create_directories(*impl_->world_root, ec);
+  std::filesystem::path tmp = *impl_->world_root / "level.dat.tmp";
+  {
+    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+    if (!out) {
+      log::error("anvil: cannot open ", tmp.string(), " for writing");
+      return false;
+    }
+    out.write(reinterpret_cast<const char*>(gz.data()), static_cast<std::streamsize>(gz.size()));
+    if (!out) return false;
+  }
+  std::error_code rename_ec;
+  std::filesystem::rename(tmp, path, rename_ec);
+  if (rename_ec) {
+    std::filesystem::remove(path, ec);
+    std::filesystem::rename(tmp, path, rename_ec);
+    if (rename_ec) {
+      log::error("anvil: rename level.dat tmp failed: ", rename_ec.message());
+      return false;
+    }
+  }
+  log::info("created ", path.string());
+  return true;
+}
+
+const std::filesystem::path& AnvilWorld::world_root() const {
+  static const std::filesystem::path empty;
+  if (impl_ && impl_->world_root) return *impl_->world_root;
+  return empty;
 }
 
 std::optional<std::tuple<double, double, double>> AnvilWorld::world_spawn() const {

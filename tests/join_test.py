@@ -430,7 +430,7 @@ def main() -> None:
         env["PLUSMC_KEEPALIVE_TIMEOUT_MS"] = "4000"
         proc = subprocess.Popen(
             [str(BIN), "--host", HOST, "--port", "0", "--motd", "join test",
-             "--data", str(data_root)],
+             "--offline-mode", "--data", str(data_root)],
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             env=env,

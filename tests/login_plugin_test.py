@@ -124,7 +124,7 @@ def wait_for_listen_line(proc, deadline):
 
 def main() -> None:
     proc = subprocess.Popen(
-        [str(BIN), "--host", HOST, "--port", "0", "--motd", "plugin test"] +
+        [str(BIN), "--host", HOST, "--port", "0", "--motd", "plugin test", "--offline-mode"] +
         [arg for ch in CHANNELS for arg in ("--login-plugin-request", ch)],
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,

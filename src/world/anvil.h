@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Anvil region reader for 26.2 worlds (src/world/anvil.h is the loader the
-// server uses to serve real chunks; see docs/PHASE2.md milestone A).
+// Anvil region reader/writer for 26.2 worlds (src/world/anvil.h is the loader the
+// server uses to serve real chunks; see docs/PHASE2.md milestone A/E).
 //
 // Layout ground truth (verified against a live 26.2 world and the committed
 // fixture, docs/PHASE2.md):
@@ -19,7 +19,11 @@
 // mutex (interim single-machine design; the async phase owns the world store).
 // Each load returns a copy of the parsed Chunk so callers never share mutable
 // state — milestone A is read-only streaming; place/break (milestone C) makes
-// the store the owner of chunk state.
+// the store the owner of chunk state. Milestone E adds the write path: dirty
+// chunks are tracked, serialized via serialize_chunk_nbt(), deflated (zlib),
+// and flushed to region files atomically (header patch + sector allocation
+// + fsync via temp+rename). level.dat handling is also here.
+
 #pragma once
 
 #include <cstdint>
@@ -45,15 +49,18 @@ class AnvilWorld : public WorldInterface {
 public:
   // Resolves the overworld region folder of a world directory: prefers the
   // modern 26.2 layout <world>/dimensions/minecraft/overworld/region, and
-  // falls back to <world>/region for legacy flat-layout worlds. Returns
-  // nullptr when `world_dir` itself does not exist (a missing region folder
-  // is fine — the world may simply have no generated chunks yet).
+  // falls back to <world>/region for legacy flat-layout worlds. If the
+  // world_dir does not exist, it is created (mkdir -p) so --world can be
+  // used to bootstrap a fresh world. Returns nullptr only on I/O errors
+  // that prevent directory creation. A missing region folder is fine — the
+  // world may simply have no generated chunks yet.
   static std::shared_ptr<AnvilWorld> open_world(const std::filesystem::path& world_dir,
                                                 int min_section_y = kOverworldMinSectionY,
                                                 int section_count = kOverworldSectionCount);
 
   // Opens an explicit region folder (fixture tests point at
-  // tests/fixtures/ directly). Returns nullptr when `region_dir` is missing.
+  // tests/fixtures/ directly). Returns nullptr when `region_dir` is missing
+  // (strict; does not create).
   static std::shared_ptr<AnvilWorld> open_region_dir(const std::filesystem::path& region_dir,
                                                      int min_section_y = kOverworldMinSectionY,
                                                      int section_count = kOverworldSectionCount);
@@ -77,12 +84,23 @@ public:
   // file exists; returns nullopt otherwise.
   std::optional<std::tuple<double, double, double>> world_spawn() const;
 
+  // Persistence (Milestone E): flush dirty chunks to region files. Thread-safe
+  // via the Impl mutex. save_chunk flushes one column; save_all flushes every
+  // dirty column and level.dat. Both perform an atomic temp+rename per region
+  // file so a crash never leaves a torn header. Returns false on any I/O
+  // error (the dirty set is retained so a retry can succeed).
+  bool save_chunk(int cx, int cz) override;
+  bool save_all() override;
+  bool flush() override { return save_all(); }
+  // Ensures level.dat exists (creating a minimal one when missing). Returns
+  // false only on I/O error. Called on world creation; idempotent.
+  bool ensure_level_dat(int data_version = 4903);
+
   bool valid() const { return valid_; }
   const std::filesystem::path& region_dir() const { return region_dir_; }
+  const std::filesystem::path& world_root() const;
   int min_section_y() const override { return min_section_y_; }
   int section_count() const override { return section_count_; }
-
-
 
   // Parses one region record payload (raw NBT bytes) into a Chunk. Exposed
   // for tests. Returns nullopt on any shape error.

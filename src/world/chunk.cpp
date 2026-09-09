@@ -14,14 +14,6 @@ namespace {
 // Disk container expansion (LSB-first packed longs, y-major cell order).
 // ---------------------------------------------------------------------------
 
-// Unpacks `count` values of `bits` bits each from the packed longs of a
-// vanilla SimpleBitStorage: floor(64 / bits) values per long, the k-th value
-// at bits [k*bits, k*bits+bits) (LSB-first), with the padding bits at the
-// top of each long unused. The longs are the storage's numeric words, which
-// travel big-endian on both disk (NBT) and wire (ByteBuf.writeLong), so the
-// values are read straight off the numeric word. This layout differs from a
-// contiguous bit stream whenever 64 % bits != 0 (bits=5 -> 12 values/long,
-// 342 longs for 4096 cells, not 320) — a real-world chunk made that obvious.
 bool unpack_cells(const std::vector<int64_t>& longs, int bits, int count,
                   std::vector<int32_t>* out) {
   if (bits < 1 || bits > 31) return false;
@@ -45,58 +37,36 @@ bool unpack_cells(const std::vector<int64_t>& longs, int bits, int count,
 // Wire container encoding (vanilla Strategy/Configuration bit widths).
 // ---------------------------------------------------------------------------
 
-// ceil(log2(size)) for size >= 1.
 int bits_needed(size_t size) {
   int bits = 0;
   while ((size_t{1} << bits) < size) ++bits;
   return bits;
 }
 
-// Bits per entry for a block container with `size` distinct states, mirroring
-// the decompiled Strategy.createForBlockStates(): 1 state -> 0 (singleton),
-// 2..16 -> 4 (FOUR_BITS_LINEAR), then ceil-log2 for 17..256; more than 256
-// distinct states is a global palette at kBlockGlobalBits (see the emit
-// path). The *disk* bit width is identical (the NBT codec stores
-// bitsInStorage of the same configuration), so this doubles as the parser's
-// width inference.
 int block_bits_for_palette_size(size_t size) {
   if (size <= 1) return 0;
   if (size <= 16) return 4;
   const int b = bits_needed(size);
-  return b <= 15 ? b : -1;  // 17..32768 states
+  return b <= 15 ? b : -1;
 }
 
-// Bits for a biome container (64 cells): 1 -> 0, 2 -> 1, 3..4 -> 2, 5..8 -> 3
-// (linear palettes); more uses the global palette at ceil-log2 bits.
 int biome_bits_for_palette_size(size_t size) {
   if (size <= 1) return 0;
   if (size == 2) return 1;
   if (size <= 4) return 2;
   if (size <= 8) return 3;
   const int b = bits_needed(size);
-  return b <= 15 ? b : -1;  // 9..32768 entries
+  return b <= 15 ? b : -1;
 }
 
-// Expected packed-long count for `cells` values at `bits` (SimpleBitStorage
-// geometry: floor(64 / bits) values per long, padding at each word's top).
 size_t long_count_for(int cells, int bits) {
   if (bits == 0) return 0;
   const size_t per_long = static_cast<size_t>(64 / bits);
   return (static_cast<size_t>(cells) + per_long - 1) / per_long;
 }
 
-// Direct/global block-container bit width on the wire (vanilla
-// Configuration.Global bitsInMemory): ceil(log2(26.2 block-state registry
-// size 32366)) = 15. A section holding more than 256 distinct states is
-// promoted to the global palette: no palette list is written and every cell
-// stores its raw network id at this width (see Strategy.java /
-// GlobalPalette, which serializes nothing).
 constexpr int kBlockGlobalBits = 15;
 
-// Packs `values` (each < 2^bits) into SimpleBitStorage numeric words (see
-// unpack_cells): floor(64 / bits) LSB-first values per long, unused padding
-// at each word's top. The caller writes the words big-endian (ByteBuf
-// writeLong) which is how vanilla emits them; returns false on overflow.
 bool pack_cells(const std::vector<int32_t>& values, int bits,
                 std::vector<int64_t>* out) {
   const int per_long = 64 / bits;
@@ -115,14 +85,9 @@ bool pack_cells(const std::vector<int32_t>& values, int bits,
   return true;
 }
 
-// Appends one paletted container to `w`: [bits byte][palette][packed longs].
-// `cells` holds per-cell palette indices (disk palette index == index into
-// `ids`, because both are first-appearance order over the same cell scan), and
-// `ids` holds the deduplicated global network ids in palette order.
 bool append_container(mc::net::Writer& w, const std::vector<int32_t>& cells,
                       const std::vector<int32_t>& ids, int bits) {
   if (bits == 0) {
-    // Singleton: [0x00][value varint].
     if (ids.size() != 1) return false;
     w.u8(0);
     w.varint(static_cast<uint32_t>(ids[0]));
@@ -143,17 +108,8 @@ bool append_container(mc::net::Writer& w, const std::vector<int32_t>& cells,
   return true;
 }
 
-// Heightmap long-array length for a 384-block column. Vanilla stores each
-// 256-column map with ceil(256 * 9 / 64) = 36 bits-worth ... empirically 37
-// longs on both disk and wire (validated against live 26.2 captures and the
-// Phase-1 void chunk); keep the observed constant.
 constexpr int kHeightmapLongs = 37;
 
-// Client heightmaps in emission order. Vanilla's own order is a HashMap
-// iteration (nondeterministic run-to-run: (4,5,1), (4,1,5), (1,4,5) and
-// (5,4,1) all captured); clients route entries by type varint. We emit the
-// order of the committed fixture capture (5,4,1) so byte-fidelity tests can
-// compare strictly; see chunk.h.
 const HeightmapType kClientHeightmaps[] = {
     HeightmapType::MotionBlockingNoLeaves, HeightmapType::MotionBlocking,
     HeightmapType::WorldSurface};
@@ -164,8 +120,6 @@ bool all_zero(const std::vector<uint8_t>& v) {
   return true;
 }
 
-// Finds a heightmap's raw data, or synthesizes an all-zero array when the
-// chunk lacks it (a partial/old chunk).
 const std::vector<int64_t>* find_heightmap(const Chunk& chunk, HeightmapType t) {
   for (const auto& [type, data] : chunk.heightmaps) {
     if (type == t) return &data;
@@ -189,7 +143,6 @@ bool parse_chunk_nbt(const nbt::Value& root, int min_section_y, int section_coun
   for (int i = 0; i < section_count; ++i)
     out->sections[static_cast<size_t>(i)].y = min_section_y + i;
 
-  // Heightmaps: keep every disk map; the encoder filters to the client set.
   if (const auto* hm = nbt::child(root, "Heightmaps"); hm != nullptr) {
     for (const auto& [name, map] : hm->fields) {
       const auto* longs = nbt::as_longs(map);
@@ -218,7 +171,7 @@ bool parse_chunk_nbt(const nbt::Value& root, int min_section_y, int section_coun
     auto yv = yc ? nbt::as_int(*yc) : std::nullopt;
     if (!yv) continue;
     const int idx = static_cast<int>(*yv) - min_section_y;
-    if (idx < 0 || idx >= section_count) continue;  // outside our height
+    if (idx < 0 || idx >= section_count) continue;
     Section& s = out->sections[static_cast<size_t>(idx)];
 
     if (const auto* bs = nbt::child(sec, "block_states"); bs != nullptr) {
@@ -248,8 +201,6 @@ bool parse_chunk_nbt(const nbt::Value& root, int min_section_y, int section_coun
           s.block_palette.push_back(std::move(key));
         }
       }
-      // The storage bit width is the save-time configuration for the palette
-      // size (vanilla Configuration), not something the NBT declares.
       const int dbits = block_bits_for_palette_size(s.block_palette.size());
       const auto* data_child = nbt::child(*bs, "data");
       const auto* data = data_child ? nbt::as_longs(*data_child) : nullptr;
@@ -260,7 +211,7 @@ bool parse_chunk_nbt(const nbt::Value& root, int min_section_y, int section_coun
         if (data == nullptr ||
             data->size() != long_count_for(kBlockCellsPerSection, dbits) ||
             !unpack_cells(*data, dbits, kBlockCellsPerSection, &s.block_cells))
-          return false;  // multi-state palette without its data is corrupt
+          return false;
       }
     }
 
@@ -297,14 +248,128 @@ bool parse_chunk_nbt(const nbt::Value& root, int min_section_y, int section_coun
   return true;
 }
 
+// ---------------------------------------------------------------------------
+// Milestone E: Chunk -> NBT serialization
+// ---------------------------------------------------------------------------
+
+nbt::Value serialize_chunk_nbt(const Chunk& chunk, int32_t data_version) {
+  using namespace nbt;
+
+  // Heightmaps compound: each entry is a LongArray.
+  std::vector<std::pair<std::string, Value>> hm_fields;
+  for (const auto& [t, longs] : chunk.heightmaps) {
+    std::string name;
+    switch (t) {
+      case HeightmapType::WorldSurface: name = "WORLD_SURFACE"; break;
+      case HeightmapType::OceanFloor: name = "OCEAN_FLOOR"; break;
+      case HeightmapType::MotionBlocking: name = "MOTION_BLOCKING"; break;
+      case HeightmapType::MotionBlockingNoLeaves: name = "MOTION_BLOCKING_NO_LEAVES"; break;
+    }
+    hm_fields.emplace_back(name, make_long_array(longs));
+  }
+
+  // Sections list: one compound per section Y, each with block_states + biomes if present.
+  std::vector<Value> sec_list;
+  sec_list.reserve(chunk.sections.size());
+  for (const Section& s : chunk.sections) {
+    std::vector<std::pair<std::string, Value>> sec_fields;
+    sec_fields.emplace_back("Y", make_byte(static_cast<int8_t>(s.y)));
+
+    if (s.has_blocks) {
+      // Palette: list of compounds {Name, Properties?}
+      std::vector<Value> pal_items;
+      pal_items.reserve(s.block_palette.size());
+      for (const auto& key : s.block_palette) {
+        std::vector<std::pair<std::string, Value>> entry;
+        entry.emplace_back("Name", make_string(key.name));
+        if (!key.properties.empty()) {
+          // Parse "k=v,k=v" back into a compound.
+          std::vector<std::pair<std::string, Value>> props;
+          std::string rem = key.properties;
+          size_t pos = 0;
+          while (pos < rem.size()) {
+            size_t comma = rem.find(',', pos);
+            std::string kv = (comma == std::string::npos) ? rem.substr(pos) : rem.substr(pos, comma - pos);
+            size_t eq = kv.find('=');
+            if (eq != std::string::npos) {
+              props.emplace_back(kv.substr(0, eq), make_string(kv.substr(eq + 1)));
+            }
+            if (comma == std::string::npos) break;
+            pos = comma + 1;
+          }
+          entry.emplace_back("Properties", make_compound(std::move(props)));
+        }
+        pal_items.push_back(make_compound(std::move(entry)));
+      }
+      std::vector<std::pair<std::string, Value>> bs_fields;
+      bs_fields.emplace_back("palette", make_list(Tag::Compound, std::move(pal_items)));
+      const int bits = block_bits_for_palette_size(s.block_palette.size());
+      if (bits > 0) {
+        std::vector<int64_t> packed;
+        // Block cells are palette indices (0..palSize-1), safe at `bits` by construction.
+        std::vector<int32_t> cells = s.block_cells;
+        // If the caller mutated via set_block_state the cells are already normalized.
+        pack_cells(cells, bits, &packed);
+        bs_fields.emplace_back("data", make_long_array(std::move(packed)));
+      }
+      sec_fields.emplace_back("block_states", make_compound(std::move(bs_fields)));
+    }
+
+    if (s.has_biomes) {
+      std::vector<Value> pal_items;
+      pal_items.reserve(s.biome_palette.size());
+      for (const auto& name : s.biome_palette) {
+        pal_items.push_back(make_string(name));
+      }
+      std::vector<std::pair<std::string, Value>> bio_fields;
+      bio_fields.emplace_back("palette", make_list(Tag::String, std::move(pal_items)));
+      const int bits = biome_bits_for_palette_size(s.biome_palette.size());
+      if (bits > 0) {
+        std::vector<int64_t> packed;
+        pack_cells(s.biome_cells, bits, &packed);
+        bio_fields.emplace_back("data", make_long_array(std::move(packed)));
+      }
+      sec_fields.emplace_back("biomes", make_compound(std::move(bio_fields)));
+    }
+
+    if (s.sky_light) {
+      sec_fields.emplace_back("SkyLight", make_byte_array_u8(*s.sky_light));
+    }
+    if (s.block_light) {
+      sec_fields.emplace_back("BlockLight", make_byte_array_u8(*s.block_light));
+    }
+    sec_list.push_back(make_compound(std::move(sec_fields)));
+  }
+
+  std::vector<std::pair<std::string, Value>> root;
+  root.emplace_back("DataVersion", make_int(data_version));
+  root.emplace_back("xPos", make_int(chunk.x));
+  root.emplace_back("yPos", make_int(chunk.min_section_y));
+  root.emplace_back("zPos", make_int(chunk.z));
+  root.emplace_back("Status", make_string("minecraft:full"));
+  root.emplace_back("LastUpdate", make_long(0));
+  root.emplace_back("InhabitedTime", make_long(0));
+  root.emplace_back("isLightOn", make_byte(1));
+  root.emplace_back("Heightmaps", make_compound(std::move(hm_fields)));
+  root.emplace_back("sections", make_list(Tag::Compound, std::move(sec_list)));
+  // Minimal lists so vanilla accepts the column.
+  root.emplace_back("block_entities", make_list(Tag::Compound, {}));
+  root.emplace_back("block_ticks", make_list(Tag::Compound, {}));
+  root.emplace_back("fluid_ticks", make_list(Tag::Compound, {}));
+  root.emplace_back("PostProcessing", make_list(Tag::List, {}));
+  root.emplace_back("structures", make_compound({
+      {"starts", make_compound({})},
+      {"References", make_compound({})},
+  }));
+  return make_compound(std::move(root));
+}
+
 std::optional<std::vector<uint8_t>> encode_chunk_body(
     const Chunk& chunk, const BlockStateTable& blocks, const BiomeNameTable& biomes) {
   mc::net::Writer w;
   w.u32(static_cast<uint32_t>(chunk.x));
   w.u32(static_cast<uint32_t>(chunk.z));
 
-  // Heightmaps: the three client types in canonical order (any order is valid
-  // on the wire; see chunk.h).
   w.varint(3);
   for (const HeightmapType t : kClientHeightmaps) {
     const std::vector<int64_t>* data = find_heightmap(chunk, t);
@@ -318,28 +383,18 @@ std::optional<std::vector<uint8_t>> encode_chunk_body(
     }
   }
 
-  // Sections: u16 non-air count, u16 fluid count, block container, biome
-  // container. Vanilla's counts (LevelChunkSection.recalcBlockCounts):
-  //   non-air  = cells whose state is not air-like (fluids count as non-air),
-  //   fluid    = cells whose state carries a fluid (water/lava states, plus
-  //              waterlogged blocks — approximated here by the waterlogged
-  //              property until milestone C owns a fluid-state table).
   std::vector<uint8_t> section_bytes;
   for (const Section& s : chunk.sections) {
     mc::net::Writer sec;
 
     std::vector<int32_t> block_ids;
-    std::vector<int32_t> id_of_entry;    // per disk palette entry: its network id
-    std::vector<int32_t> cell_rank;      // per disk palette entry: index into block_ids
-    std::vector<int32_t> per_entry_nonair;  // per entry: 0 for air-like states
-    std::vector<int32_t> per_entry_fluid;   // per entry: water/lava/waterlogged
+    std::vector<int32_t> id_of_entry;
+    std::vector<int32_t> cell_rank;
+    std::vector<int32_t> per_entry_nonair;
+    std::vector<int32_t> per_entry_fluid;
     int32_t non_air = 0;
     int32_t fluid = 0;
     if (s.has_blocks) {
-      // Resolve the disk palette in disk order and collapse duplicate ids
-      // (a 26.2 save can write the same state twice, e.g. air at two palette
-      // entries; the wire lists each state once). Cells keep working because
-      // the retained entry is the first occurrence.
       block_ids.reserve(s.block_palette.size());
       id_of_entry.assign(s.block_palette.size(), -1);
       cell_rank.assign(s.block_palette.size(), -1);
@@ -370,9 +425,6 @@ std::optional<std::vector<uint8_t>> encode_chunk_body(
             key.properties.find("waterlogged=true") != std::string::npos)
           per_entry_fluid[p] = 1;
       }
-      // One cell pass: accumulate the u16 block/fluid counts and fill the
-      // per-mode cell array (listed containers index the palette, so cells
-      // are rewritten to canonical ranks; direct/global ones re-store raw ids).
       std::vector<int32_t> cells(s.block_cells.size());
       for (size_t i = 0; i < s.block_cells.size(); ++i) {
         const size_t p = static_cast<size_t>(s.block_cells[i]);
@@ -382,9 +434,6 @@ std::optional<std::vector<uint8_t>> encode_chunk_body(
         fluid += per_entry_fluid[p];
       }
       if (block_ids.size() > 256) {
-        // More than 256 distinct states: vanilla promotes the section to the
-        // global palette (Configuration.Global) — no palette list on the
-        // wire, every cell is its raw network id at kBlockGlobalBits bits.
         for (size_t i = 0; i < s.block_cells.size(); ++i) {
           const size_t p = static_cast<size_t>(s.block_cells[i]);
           cells[i] = id_of_entry[p];
@@ -399,19 +448,18 @@ std::optional<std::vector<uint8_t>> encode_chunk_body(
           return std::nullopt;
       }
     } else {
-      // All-air section: [bits 0][air id 0].
       sec.u8(0);
       sec.varint(0);
     }
 
     std::vector<int32_t> biome_ids;
     if (s.has_biomes) {
-      std::vector<int32_t> id_of_entry(s.biome_palette.size(), -1);
+      std::vector<int32_t> id_of_entry2(s.biome_palette.size(), -1);
       std::vector<int32_t> rank(s.biome_palette.size(), -1);
       for (size_t p = 0; p < s.biome_palette.size(); ++p) {
         const auto id = biomes.lookup(s.biome_palette[p]);
         if (!id) return std::nullopt;
-        id_of_entry[p] = *id;
+        id_of_entry2[p] = *id;
         int r = -1;
         for (size_t q = 0; q < biome_ids.size(); ++q)
           if (biome_ids[q] == *id) {
@@ -431,14 +479,11 @@ std::optional<std::vector<uint8_t>> encode_chunk_body(
         cells[i] = rank[p];
       }
       if (biome_ids.size() > 8) {
-        // More than 8 distinct biomes: global palette (raw registry indices,
-        // no palette list) at the bits the whole advertised biome registry
-        // needs — the width the client's container is created at.
         const int bits = bits_needed(biomes.registry_size());
         if (bits < 1 || bits > 8) return std::nullopt;
         for (size_t i = 0; i < s.biome_cells.size(); ++i) {
           const size_t p = static_cast<size_t>(s.biome_cells[i]);
-          cells[i] = id_of_entry[p];
+          cells[i] = id_of_entry2[p];
         }
         std::vector<int64_t> packed;
         if (!pack_cells(cells, bits, &packed)) return std::nullopt;
@@ -450,9 +495,6 @@ std::optional<std::vector<uint8_t>> encode_chunk_body(
           return std::nullopt;
       }
     } else {
-      // Section without biomes on disk: emit the empty-air fallback handled
-      // by the caller? Vanilla always writes biomes for every section; treat
-      // a missing one as all-plains via id 0 (the first registry entry).
       sec.u8(0);
       sec.varint(0);
     }
@@ -470,31 +512,9 @@ std::optional<std::vector<uint8_t>> encode_chunk_body(
   }
   w.varint(static_cast<uint32_t>(section_bytes.size()));
   w.bytes(section_bytes);
+  w.varint(0);
 
-  w.varint(0);  // block entities (milestone E/F)
-
-  // Light (ClientboundLightUpdatePacketData, 26.2 ground truth): four masks
-  // follow as varint-counted i64 arrays (BitSet toLongArray, big-endian),
-  // then sky-light and block-light arrays. Mask bit i = light section
-  // Y = min_section_y - 1 + i (the below-world slot 0 up through section
-  // count + 1). Per section a layer is absent (no bit), all-zero (bit in the
-  // empty mask), or data (real mask bit + a 2048-byte array).
-  //
-  // The engine's light storage for a column spans [min_section_y - 1,
-  // highestBlockSection + 1] when the column has any block (decompiled
-  // LayerLightSectionStorage: topSkyY = topmost non-air section + 1). Within
-  // that range every layer slot exists: non-zero data is retained (saved to
-  // disk and sent as a real bit + array), all-zero slots are the engine's
-  // "empty" retained layers (sent as empty bits, and NOT saved to disk — so
-  // an absent disk array inside the lit range means empty, e.g. all block
-  // light in a daytime surface chunk). A fully air column has no light
-  // storage at all and emits empty masks — matching our byte-validated void
-  // emitter. This reproduces the committed fixture capture exactly: real sky
-  // {1,2}, empty sky {0}, empty block {0,1,2}.
-  //
-  // Caveat: air-like states here are only "minecraft:air" (the fixture's only
-  // air state); cave_air/void_air and the fluid count join milestone C.
-  int highest_block_section = chunk.min_section_y - 2;  // sentinel: no blocks
+  int highest_block_section = chunk.min_section_y - 2;
   bool any_disk_light = false;
   for (const Section& s : chunk.sections) {
     if (s.sky_light || s.block_light)
@@ -516,12 +536,10 @@ std::optional<std::vector<uint8_t>> encode_chunk_body(
   if (lit) {
     const int min_light_y = chunk.min_section_y - 1;
     int top_light_y = highest_block_section + 1;
-    // The storage range never exceeds the column's max light section
-    // (topmost stored section + 1), even if blocks reach the top section.
     const int max_light_y =
         chunk.min_section_y + static_cast<int>(chunk.sections.size());
     if (top_light_y > max_light_y) top_light_y = max_light_y;
-    const Section absent;  // no light data (e.g. the below-world slot)
+    const Section absent;
     for (int y = min_light_y; y <= top_light_y; ++y) {
       const int idx = y - chunk.min_section_y;
       const int slot = y - min_light_y;
@@ -547,7 +565,7 @@ std::optional<std::vector<uint8_t>> encode_chunk_body(
   }
   auto emit_mask = [&](int64_t m) {
     if (m == 0) {
-      w.varint(0);  // empty BitSet: zero longs
+      w.varint(0);
     } else {
       w.varint(1);
       w.i64(m);
@@ -572,9 +590,6 @@ std::optional<std::vector<uint8_t>> encode_chunk_body(
 
 bool Chunk::set_block_state(int x, int y, int z, const BlockStateKey& key) {
   if (x < 0 || x >= 16 || z < 0 || z >= 16) return false;
-  // Compute section index from y coordinate (floor division for negative y).
-  // y>>4 is arithmetic for two's-complement, but use division to be portable
-  // and make intent clear.  floor_div handles negatives like -1 -> -1.
   auto floor_div4 = [](int v) -> int {
     int q = v / 16;
     if ((v % 16 != 0) && (v < 0)) --q;
@@ -585,20 +600,15 @@ bool Chunk::set_block_state(int x, int y, int z, const BlockStateKey& key) {
   if (sec_idx < 0 || sec_idx >= static_cast<int>(sections.size()))
     return false;
   Section& s = sections[static_cast<size_t>(sec_idx)];
-  // Ensure the section has blocks.
   if (!s.has_blocks) {
     s.has_blocks = true;
     s.block_palette = {{"minecraft:air", ""}};
     s.block_cells.assign(kBlockCellsPerSection, 0);
   }
-  // Cell index: y-major order = ((y & 0xF) * 16 + z) * 16 + x.
-  // For negative y, (y & 0xF) in C++ is not 0..15 (sign matters); use
-  // unsigned wrapping: ((unsigned)y & 15).
   const int local_y = static_cast<int>(static_cast<unsigned>(y) & 0xFU);
   const int cell = ((local_y * 16) + z) * 16 + x;
   if (cell < 0 || cell >= kBlockCellsPerSection)
     return false;
-  // Find or add the key in the palette.
   int palette_idx = -1;
   for (size_t i = 0; i < s.block_palette.size(); ++i) {
     if (s.block_palette[i] == key) {

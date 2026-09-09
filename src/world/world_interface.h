@@ -42,6 +42,13 @@ public:
 
   virtual int min_section_y() const = 0;
   virtual int section_count() const = 0;
+
+  // Persistence (Milestone E). Default no-ops for worlds that have no backing
+  // store (e.g. MemoryWorld). AnvilWorld overrides to flush dirty chunks to
+  // region files and level.dat atomically.
+  virtual bool save_chunk(int /*cx*/, int /*cz*/) { return false; }
+  virtual bool save_all() { return true; }
+  virtual bool flush() { return save_all(); }
 };
 
 }  // namespace mc::world

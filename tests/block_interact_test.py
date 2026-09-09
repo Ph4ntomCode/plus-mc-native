@@ -225,7 +225,7 @@ def main():
     env["PLUSMC_KEEPALIVE_TIMEOUT_MS"] = "4000"
     proc = subprocess.Popen(
         [binary, "--host", "127.0.0.1", "--port", "0", "--motd", "block test",
-         "--gamemode", "1", "--data", data_root],
+         "--offline-mode", "--gamemode", "1", "--data", data_root],
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
 
     # Wait for "listening" line

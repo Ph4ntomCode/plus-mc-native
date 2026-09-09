@@ -222,8 +222,24 @@ vanilla's two remaining spawn-platform chunks carry extra worldgen content).
   registry, legacy bot fallback); `ids.h` `kPlayUpdateTagsId` corrected
   0x85→0x86 per the jar reports. **Verify:** `commands` integration (30s)+
   full 13/13 matrix green.
-- **E — Anvil write.** Region writer: place/break persistence + autosave +
-  `level.dat` handling; world load/save CLI (`--world` create/load).
+- **E — Anvil write (done).** Full read/write round-trip: NBT writer
+  (`nbt::serialize`, big-endian binary inverse of `nbt::parse`), chunk → NBT
+  (`serialize_chunk_nbt`, palettes expanded ↔ linearised with
+  SimpleBitStorage, `data` longs + heightmaps + light, validated by a
+  parse → serialize → parse identity sweep), region writer (`AnvilWorld`
+  dirty tracking per chunk + per-region rebuild: header location/timestamps
+  preserved, zlib-compressed records, atomic temp+rename, sector allocation),
+  `level.dat` gzip creation (`ensure_level_dat`), world-dir bootstrap
+  (`open_world` creating the 26.2 `dimensions/minecraft/overworld/region`
+  layout when `--world` points at a fresh dir), autosave (`PLUSMC_AUTOSAVE_SECS`,
+  default 60 s / vanilla autosave cadence) + shutdown flush (`save_all` on
+  SIGTERM, both paths logged). **Premium is now the default** (`--offline-mode`
+  for LAN/cracked) so `plusmc --world <dir>` behaves like a vanilla server.
+  **Verify:** `persistence` integration (14/14 green): boot a fresh world,
+  place stone, SIGTERM → flush → region file appears, reboot on the same
+  dir, decompress the record and assert `minecraft:stone` in the NBT — plus
+  all prior milestone tests still green (`join`, `block-interact`, `commands`
+  now exercise `--offline-mode`).
 - **F — Hosting-panel files + survival loop A start.** `server.properties` /
   `eula.txt` / `whitelist.json` / `ops.json`; day/night; drops.
 

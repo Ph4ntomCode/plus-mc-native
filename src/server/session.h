@@ -3,8 +3,9 @@
 // Per-connection session (Phase 1 play slice, protocol 776 / 26.2). Entry
 // point for every accepted connection: reads the handshake and routes to the
 // status exchange, then the login -> configuration -> play flow. Login runs
-// offline by default or, with SessionSettings::online_mode, through the RSA
-// encryption handshake and Yggdrasil verification; play is a minimal loop
+// online by default (premium-only; pass --offline-mode for local/LAN testing)
+// or through the RSA encryption handshake and Yggdrasil verification; play is
+// a minimal loop
 // (join game into a void world with a spawn chunk batch, keep-alives, movement
 // accepted, chat echoed between connected players).
 //
@@ -36,8 +37,9 @@ struct SessionSettings {
   // false for regular overworlds (set via --no-flat-world when serving one).
   bool flat_world = true;
   // Online (premium) mode: RSA encryption handshake + Yggdrasil verification
-  // during login. Offline by default (no session server dependency).
-  bool online_mode = false;
+  // during login. On by default (premium-only) — pass --offline-mode to
+  // disable (e.g. for local testing or LAN without auth).
+  bool online_mode = true;
   // Server-initiated Login Plugin Request channels (modded handshakes / proxy
   // protocols): one request per channel is sent during login before Set
   // Compression and its response awaited. Empty = no exchange (vanilla-like).
