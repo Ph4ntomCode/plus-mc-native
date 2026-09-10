@@ -14,6 +14,7 @@ namespace {
 constexpr size_t kMaxArrayBytes = 16 * 1024 * 1024;
 constexpr size_t kMaxStringBytes = 1024 * 1024;
 constexpr size_t kMaxItems = 4 * 1024 * 1024;
+constexpr int kMaxNbtDepth = 32;
 
 // Bounds-checked cursor over the input payload.
 class Reader {
@@ -68,13 +69,16 @@ private:
 bool read_string(Reader& r, std::string* out) {
   uint16_t len = 0;
   if (!r.take(&len)) return false;
+  // NBT strings are u16 length-prefixed so kMaxStringBytes is moot here,
+  // but keep the guard for future callers that pass a larger limit.
+  (void)kMaxStringBytes;
   const uint8_t* p = nullptr;
   if (!r.bytes(len, &p)) return false;
   out->assign(reinterpret_cast<const char*>(p), len);
   return true;
 }
 
-bool read_value(Reader& r, Tag tag, Value* out) {
+bool read_value(Reader& r, Tag tag, Value* out, int depth = 0) {
   out->type = tag;
   switch (tag) {
     case Tag::Byte: {
@@ -157,6 +161,7 @@ bool read_value(Reader& r, Tag tag, Value* out) {
       return read_string(r, &out->s);
     }
     case Tag::List: {
+      if (depth >= kMaxNbtDepth) return false;
       uint8_t elem = 0;
       int32_t n = 0;
       if (!r.u8(&elem) || !r.take(&n) || n < 0) return false;
@@ -168,12 +173,13 @@ bool read_value(Reader& r, Tag tag, Value* out) {
       out->items.reserve(count);
       for (size_t i = 0; i < count; ++i) {
         Value item;
-        if (!read_value(r, static_cast<Tag>(elem), &item)) return false;
+        if (!read_value(r, static_cast<Tag>(elem), &item, depth + 1)) return false;
         out->items.push_back(std::move(item));
       }
       return true;
     }
     case Tag::Compound: {
+      if (depth >= kMaxNbtDepth) return false;
       for (;;) {
         uint8_t t = 0;
         if (!r.u8(&t)) return false;
@@ -182,7 +188,7 @@ bool read_value(Reader& r, Tag tag, Value* out) {
         std::string name;
         if (!read_string(r, &name)) return false;
         Value field;
-        if (!read_value(r, static_cast<Tag>(t), &field)) return false;
+        if (!read_value(r, static_cast<Tag>(t), &field, depth + 1)) return false;
         out->fields.emplace_back(std::move(name), std::move(field));
       }
     }
@@ -216,6 +222,13 @@ public:
       buf.push_back(static_cast<uint8_t>((v >> (i * 8)) & 0xFF));
   }
   void str(const std::string& s) {
+    if (s.size() > 65535) {
+      // NBT strings are u16 length-prefixed; truncate to avoid silent wrap.
+      // Callers (chunk serializer) never hit this; it guards fuzz input.
+      be16(65535);
+      buf.insert(buf.end(), s.begin(), s.begin() + 65535);
+      return;
+    }
     be16(static_cast<uint16_t>(s.size()));
     buf.insert(buf.end(), s.begin(), s.end());
   }

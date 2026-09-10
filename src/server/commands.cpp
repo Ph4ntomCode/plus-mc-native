@@ -126,10 +126,18 @@ std::optional<int64_t> parse_time_value(const std::string& s) {
     return 18000;
   if (t == "night")
     return 13000;
-  // Strip separators like "1_000" or "1,000": they are only valid between
-  // digits, not at the edges (reject "_100", ",100", "1__0").
+  // Strip separators like "1_000" or "1,000": they must appear between
+  // digits, not at edges, consecutively, or adjacent to a minus sign.
   if (!t.empty() && (t.front() == '_' || t.front() == ',' || t.back() == '_' || t.back() == ','))
     return std::nullopt;
+  for (size_t i = 0; i + 1 < t.size(); ++i) {
+    if ((t[i] == '_' || t[i] == ',') && (t[i + 1] == '_' || t[i + 1] == ','))
+      return std::nullopt;
+    if ((t[i] == '_' || t[i] == ',') && t[i + 1] == '-')
+      return std::nullopt;
+    if (t[i] == '-' && (t[i + 1] == '_' || t[i + 1] == ','))
+      return std::nullopt;
+  }
   std::string digits;
   digits.reserve(t.size());
   for (char c : t) {

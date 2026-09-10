@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -62,12 +63,17 @@ const BlockStateTable& full_block_states();
 class NameListBiomeTable final : public BiomeNameTable {
 public:
   explicit NameListBiomeTable(std::vector<std::string> names)
-      : names_(std::move(names)) {}
+      : names_(std::move(names)) {
+    index_.reserve(names_.size() * 2);
+    for (size_t i = 0; i < names_.size(); ++i)
+      index_.emplace(names_[i], static_cast<int32_t>(i));
+  }
   std::optional<int32_t> lookup(const std::string& name) const override;
   size_t registry_size() const override { return names_.size(); }
 
 private:
   std::vector<std::string> names_;
+  mutable std::unordered_map<std::string, int32_t> index_;
 };
 
 } // namespace mc::world

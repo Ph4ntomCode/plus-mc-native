@@ -106,10 +106,9 @@ const BlockStateTable& observed_block_states() {
 }
 
 std::optional<int32_t> NameListBiomeTable::lookup(const std::string& name) const {
-  for (size_t i = 0; i < names_.size(); ++i)
-    if (names_[i] == name)
-      return static_cast<int32_t>(i);
-  return std::nullopt;
+  const auto it = index_.find(name);
+  if (it == index_.end()) return std::nullopt;
+  return it->second;
 }
 
 } // namespace mc::world

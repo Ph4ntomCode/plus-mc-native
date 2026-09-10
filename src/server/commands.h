@@ -32,7 +32,7 @@ std::string normalize_id(const std::string& raw);
 std::optional<int64_t> parse_time_value(const std::string& s);
 int64_t time_marker_ticks(const std::string& marker);
 
-// Validates an item count in [1, 99]. Returns nullopt when invalid.
+// Validates an item count in [1, 64] (max stack size). Returns nullopt when invalid.
 std::optional<int> parse_count(const std::string& s);
 
 } // namespace mc::server::cmd

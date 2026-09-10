@@ -44,7 +44,8 @@ constexpr int kConfigFeatureFlagsId = 0x0c;
 constexpr int kConfigTagsId = 0x0d;         // Update Tags
 constexpr int kConfigKnownPacksCbId = 0x0e; // "select_known_packs" (server -> client)
 
-// --- Play (clientbound) ---constexpr int kPlayBundleDelimiterId = 0x00;
+// --- Play (clientbound) ---
+constexpr int kPlayBundleDelimiterId = 0x00;
 constexpr int kPlayAnimateId = 0x02;              // animate (clientbound arm swing)
 constexpr int kPlayBlockChangedAckId = 0x04;       // sequence acknowledgment
 constexpr int kPlayBlockDestructionId = 0x05;      // block break animation (progress)

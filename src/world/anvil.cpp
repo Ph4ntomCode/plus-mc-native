@@ -691,42 +691,39 @@ bool AnvilWorld::save_chunk(int cx, int cz) {
 
 bool AnvilWorld::save_all() {
   if (!valid_) return false;
-  // Snapshot dirty keys under lock, then process per region.
+  // Hold the lock for the whole flush so concurrent set_block_state cannot
+  // insert a new dirty entry between our snapshot and the post-flush clear.
+  // Auto-save and game threads both route through this single mutex, so
+  // blocking here is bounded (region rebuild is a few ms per region).
+  std::lock_guard<std::mutex> lock(impl_->mu);
+  if (impl_->dirty_store.empty()) return true;
   std::map<std::pair<int,int>, std::map<int, Chunk>> by_region;
-  {
-    std::lock_guard<std::mutex> lock(impl_->mu);
-    for (auto& [ckey, chunk] : impl_->dirty_store) {
-      int cx = ckey.first, cz = ckey.second;
-      int rx = floor_div(cx, kRegionSize);
-      int rz = floor_div(cz, kRegionSize);
-      int lx = cx - rx * kRegionSize;
-      int lz = cz - rz * kRegionSize;
-      int idx = lz * kRegionSize + lx;
-      by_region[{rx, rz}][idx] = chunk;
-    }
+  for (auto& [ckey, chunk] : impl_->dirty_store) {
+    int cx = ckey.first, cz = ckey.second;
+    int rx = floor_div(cx, kRegionSize);
+    int rz = floor_div(cz, kRegionSize);
+    int lx = cx - rx * kRegionSize;
+    int lz = cz - rz * kRegionSize;
+    int idx = lz * kRegionSize + lx;
+    by_region[{rx, rz}][idx] = chunk;
   }
-  if (by_region.empty()) return true;
-  // Need to hold lock for rebuilds (they also lock). To avoid double-lock, we acquire inside.
   for (auto& [rkey, chunks] : by_region) {
-    std::lock_guard<std::mutex> lock(impl_->mu);
     if (!impl_->rebuild_region_locked(rkey.first, rkey.second, chunks)) {
       log::error("anvil: save_all failed for region r.", rkey.first, ".", rkey.second, ".mca");
       return false;
     }
   }
-  {
-    std::lock_guard<std::mutex> lock(impl_->mu);
-    for (auto& [rkey, chunks] : by_region) {
-      for (auto& [idx, _] : chunks) {
-        int lz = idx / kRegionSize;
-        int lx = idx % kRegionSize;
-        int rx = rkey.first, rz = rkey.second;
-        int cx = rx * kRegionSize + lx;
-        int cz = rz * kRegionSize + lz;
-        auto k = std::make_pair(cx, cz);
-        impl_->dirty_store.erase(k);
-        impl_->dirty_keys.erase(k);
-      }
+  // Clear only the chunks we actually flushed.
+  for (auto& [rkey, chunks] : by_region) {
+    for (auto& [idx, _] : chunks) {
+      int lz = idx / kRegionSize;
+      int lx = idx % kRegionSize;
+      int rx = rkey.first, rz = rkey.second;
+      int cx = rx * kRegionSize + lx;
+      int cz = rz * kRegionSize + lz;
+      auto k = std::make_pair(cx, cz);
+      impl_->dirty_store.erase(k);
+      impl_->dirty_keys.erase(k);
     }
   }
   return true;

@@ -17,6 +17,12 @@ namespace {
 bool unpack_cells(const std::vector<int64_t>& longs, int bits, int count,
                   std::vector<int32_t>* out) {
   if (bits < 1 || bits > 31) return false;
+  // 26.2 disk (and wire) use the legacy PackedIntegerArray layout: values
+  // are packed per-long with no straddling (values_per_long = floor(64/bits),
+  // the high bits of each long are unused when 64 % bits != 0). This wastes
+  // ~4 bits/long at 5 bits and ~4 bits/long at 6 bits but matches every
+  // captured region file (Y=1 pal 31 -> 342 longs, Y=4 pal 49 -> 410 longs).
+  // Heightmaps also show this (9 bits x 256 = 37 longs, not 36).
   const int per_long = 64 / bits;
   const size_t needed = static_cast<size_t>((count + per_long - 1) / per_long);
   if (longs.size() < needed) return false;
@@ -125,6 +131,118 @@ const std::vector<int64_t>* find_heightmap(const Chunk& chunk, HeightmapType t) 
     if (type == t) return &data;
   }
   return nullptr;
+}
+
+std::vector<int64_t>* find_heightmap_mut(Chunk& chunk, HeightmapType t) {
+  for (auto& [type, data] : chunk.heightmaps) {
+    if (type == t) return &data;
+  }
+  return nullptr;
+}
+
+bool is_air_key(const BlockStateKey& k) {
+  return k.name == "minecraft:air" || k.name == "minecraft:cave_air" ||
+         k.name == "minecraft:void_air";
+}
+
+bool is_leaves_key(const BlockStateKey& k) {
+  // Vanilla LeavesBlock covers every "*_leaves" block.
+  const std::string& n = k.name;
+  return n.size() >= 7 && n.compare(n.size() - 7, 7, "_leaves") == 0;
+}
+
+bool is_opaque_for(HeightmapType t, const BlockStateKey& k) {
+  if (is_air_key(k)) return false;
+  switch (t) {
+    case HeightmapType::WorldSurface:
+      return true; // NOT_AIR
+    case HeightmapType::OceanFloor:
+    case HeightmapType::MotionBlocking:
+      // MATERIAL_MOTION_BLOCKING: blocksMotion || fluid not empty.
+      // Approximation: every non-air is considered motion-blocking except
+      // we already know air is excluded. Tall grass etc. is slightly
+      // over-counted but far better than stale heightmaps; the exact
+      // blocksMotion table would need per-block data from the jar.
+      return true;
+    case HeightmapType::MotionBlockingNoLeaves:
+      return !is_leaves_key(k);
+  }
+  return true;
+}
+
+int heightmap_bits_for_height(int height) {
+  int bits = 0;
+  // bits = ceil(log2(height+1)) – matches Heightmap(<height+1>).
+  while ((1 << bits) < height + 1) ++bits;
+  if (bits < 1) bits = 1;
+  return bits;
+}
+
+void set_heightmap_entry(std::vector<int64_t>& longs, int idx, int value, int bits) {
+  const int per_long = 64 / bits;
+  const size_t need = static_cast<size_t>((256 + per_long - 1) / per_long);
+  if (longs.size() != need) longs.assign(need, 0);
+  const int li = idx / per_long;
+  const int off = (idx % per_long) * bits;
+  const uint64_t mask = (bits >= 64 ? ~0ULL : ((1ULL << bits) - 1ULL));
+  uint64_t w = static_cast<uint64_t>(longs[static_cast<size_t>(li)]);
+  w &= ~(mask << off);
+  w |= (static_cast<uint64_t>(value & static_cast<int>(mask)) << off);
+  longs[static_cast<size_t>(li)] = static_cast<int64_t>(w);
+}
+
+const BlockStateKey* get_state_at(const Chunk& chunk, int x, int y, int z) {
+  // Returns nullptr for air/out-of-range; caller treats nullptr as air.
+  const int sec_y = (y >= 0 ? y / 16 : (y - 15) / 16);
+  const int sec_idx = sec_y - chunk.min_section_y;
+  if (sec_idx < 0 || sec_idx >= static_cast<int>(chunk.sections.size()))
+    return nullptr;
+  const Section& s = chunk.sections[static_cast<size_t>(sec_idx)];
+  if (!s.has_blocks) return nullptr;
+  if (s.block_palette.empty() || s.block_cells.empty()) return nullptr;
+  const int ly = static_cast<int>(static_cast<unsigned>(y) & 0xFU);
+  const int cell = ((ly * 16) + z) * 16 + x;
+  if (cell < 0 || static_cast<size_t>(cell) >= s.block_cells.size()) return nullptr;
+  const int pi = s.block_cells[static_cast<size_t>(cell)];
+  if (pi < 0 || static_cast<size_t>(pi) >= s.block_palette.size()) return nullptr;
+  return &s.block_palette[static_cast<size_t>(pi)];
+}
+
+void recompute_column_heightmaps(Chunk& chunk, int col_x, int col_z) {
+  if (col_x < 0 || col_x >= 16 || col_z < 0 || col_z >= 16) return;
+  const int min_y = chunk.min_section_y * 16;
+  const int height = static_cast<int>(chunk.sections.size()) * 16;
+  const int max_y = min_y + height - 1;
+  const int bits = heightmap_bits_for_height(height);
+  const int idx = col_z * 16 + col_x;
+
+  // Ensure client heightmaps exist (so encode never falls back to stale zeros
+  // after the first mutation of a column).
+  for (HeightmapType t : kClientHeightmaps) {
+    if (!find_heightmap_mut(chunk, t)) {
+      const int per_long = 64 / bits;
+      const size_t need = static_cast<size_t>((256 + per_long - 1) / per_long);
+      chunk.heightmaps.emplace_back(t, std::vector<int64_t>(need, 0));
+    }
+  }
+  // Also ensure OCEAN_FLOOR is present if it was on disk – keep it fresh.
+  // If absent, we leave it absent (client never sees it).
+
+  for (auto& [type, longs] : chunk.heightmaps) {
+    int found_y = -1000000;
+    for (int y = max_y; y >= min_y; --y) {
+      const BlockStateKey* key = get_state_at(chunk, col_x, y, col_z);
+      BlockStateKey air{"minecraft:air", ""};
+      const BlockStateKey& k = key ? *key : air;
+      if (is_opaque_for(type, k)) {
+        found_y = y;
+        break;
+      }
+    }
+    int value = 0;
+    if (found_y != -1000000) value = found_y + 1 - min_y;
+    set_heightmap_entry(longs, idx, value, bits);
+  }
 }
 
 }  // namespace
@@ -621,6 +739,8 @@ bool Chunk::set_block_state(int x, int y, int z, const BlockStateKey& key) {
     s.block_palette.push_back(key);
   }
   s.block_cells[static_cast<size_t>(cell)] = palette_idx;
+  // Keep heightmaps fresh (mirrors Heightmap.update / primeHeightmaps).
+  recompute_column_heightmaps(*this, x, z);
   return true;
 }
 
