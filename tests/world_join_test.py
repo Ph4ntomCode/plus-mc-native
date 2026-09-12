@@ -72,7 +72,7 @@ def main() -> None:
             # ordering vs the listen line is benign either way).
             a = JT.Client(PLAYER, port)
             join_body, flags, comp = a.join()
-            eid, dims = JT.decode_join_game(join_body)
+            eid, dims = JT.decode_join_game(join_body, expect_online=0)
             assert flags["brand"] and flags["registry"] >= 20 and flags["tags"], flags
             assert comp and dims[:1] == ["minecraft:overworld"], dims
             assert eid > 0

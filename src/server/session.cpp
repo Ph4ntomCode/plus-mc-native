@@ -1903,8 +1903,11 @@ bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& setting
     p.u8(0);                           // has death location
     p.varint(0);                       // portal cooldown
     p.varint(63);                      // sea level
-    p.u8(0);                           // online mode
-    p.u8(0);                           // enforces secure chat
+    // online mode: vanilla sends `server.usesAuthentication()`. Hardcoding 0
+    // told an authenticated client it was on an offline server, so the client's
+    // own notion of the session disagreed with the Yggdrasil login it just did.
+    p.u8(settings.online_mode ? 1 : 0);
+    p.u8(0); // enforces secure chat (we do not sign or verify chat)
     if (!write(io, threshold, std::move(p).take()))
       return false;
   }

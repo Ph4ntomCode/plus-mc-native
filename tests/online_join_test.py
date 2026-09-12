@@ -32,6 +32,8 @@ import threading
 import time
 import zlib
 
+import join_test as JT  # login/config decoding helpers (same dir)
+
 try:
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric import padding
@@ -363,6 +365,17 @@ def enter_play(client: Client):
         elif pid == 0x03:  # Finish Configuration
             client.send_pkt(0x03)
         elif pid == 0x31:  # Join Game
+            # The server just authenticated us through Yggdrasil, so Login's
+            # online-mode byte (vanilla: server.usesAuthentication()) must say
+            # so. It used to be a hardcoded 0, so the client was told it was on
+            # an offline server right after being authenticated.
+            info = JT.decode_login_body(body)
+            assert info["online_mode"] == 1, (
+                f"premium join: login online-mode byte is {info['online_mode']}, "
+                "expected 1")
+            assert info["enforces_secure_chat"] == 0, info
+            assert info["entity_id"] > 0 and info["chunk_radius"] > 0, info
+            flags["login"] = info
             return flags
         elif pid == 0x20:
             raise AssertionError("play disconnect during join")

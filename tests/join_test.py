@@ -421,7 +421,13 @@ def settle_play(client: "Client", label: str, want_ka: bool):
     return seen
 
 
-def decode_join_game(body: bytes):
+def decode_login_body(body: bytes) -> dict:
+    """Fully decodes ClientboundLoginPacket (the play "login" packet).
+
+    Walks every field of ClientboundLoginPacket.write / CommonPlayerSpawnInfo.write
+    in order and requires the buffer to be consumed exactly, so a slip in field
+    order or width can never hide behind a prefix that happens to look sane.
+    """
     (entity_id,) = struct.unpack(">i", body[0:4])
     pos = 4
     hardcore = body[pos]
@@ -431,8 +437,70 @@ def decode_join_game(body: bytes):
     for _ in range(n):
         d, pos = rd_string(body, pos)
         dims.append(d)
-    assert entity_id >= 0 and hardcore == 0 and dims, "join game fields invalid"
-    return entity_id, dims
+    max_players, pos = rd_varint(body, pos)
+    chunk_radius, pos = rd_varint(body, pos)
+    simulation_distance, pos = rd_varint(body, pos)
+    reduced_debug_info = body[pos]
+    pos += 1
+    show_death_screen = body[pos]
+    pos += 1
+    do_limited_crafting = body[pos]
+    pos += 1
+    # ---- CommonPlayerSpawnInfo ----
+    dim_type_id, pos = rd_varint(body, pos)
+    dimension, pos = rd_string(body, pos)
+    (seed,) = struct.unpack(">q", body[pos:pos + 8])
+    pos += 8
+    game_type = body[pos]
+    pos += 1
+    previous_game_type = body[pos]
+    pos += 1
+    is_debug = body[pos]
+    pos += 1
+    is_flat = body[pos]
+    pos += 1
+    has_death_location = body[pos]
+    pos += 1
+    if has_death_location:  # Optional<GlobalPos>: dimension + packed BlockPos
+        _, pos = rd_string(body, pos)
+        pos += 8
+    portal_cooldown, pos = rd_varint(body, pos)
+    sea_level, pos = rd_varint(body, pos)
+    online_mode = body[pos]
+    pos += 1
+    enforces_secure_chat = body[pos]
+    pos += 1
+    assert pos == len(body), (
+        f"login packet not consumed exactly: {len(body) - pos} trailing byte(s)")
+    return {
+        "entity_id": entity_id, "hardcore": hardcore, "dims": dims,
+        "max_players": max_players, "chunk_radius": chunk_radius,
+        "simulation_distance": simulation_distance,
+        "reduced_debug_info": reduced_debug_info,
+        "show_death_screen": show_death_screen,
+        "do_limited_crafting": do_limited_crafting,
+        "dim_type_id": dim_type_id, "dimension": dimension, "seed": seed,
+        "game_type": game_type, "previous_game_type": previous_game_type,
+        "is_debug": is_debug, "is_flat": is_flat,
+        "has_death_location": has_death_location,
+        "portal_cooldown": portal_cooldown, "sea_level": sea_level,
+        "online_mode": online_mode, "enforces_secure_chat": enforces_secure_chat,
+    }
+
+
+def decode_join_game(body: bytes, expect_online=None):
+    """Back-compat wrapper: entity id + dimension list, with an optional check
+    that Login's online-mode byte agrees with how the server was started."""
+    info = decode_login_body(body)
+    assert info["entity_id"] >= 0 and info["hardcore"] == 0 and info["dims"], \
+        "join game fields invalid"
+    assert info["chunk_radius"] > 0, info
+    assert info["dimension"] in info["dims"], info
+    if expect_online is not None:
+        assert info["online_mode"] == expect_online, (
+            f"login online-mode byte is {info['online_mode']}, expected "
+            f"{expect_online} (server is {'online' if expect_online else 'offline'})")
+    return info["entity_id"], info["dims"]
 
 
 def main() -> None:
@@ -477,7 +545,7 @@ def main() -> None:
         a = Client(PLAYER_A, port)
         b = Client(PLAYER_B, port)
         a_join, a_flags, a_comp = a.join()
-        a_eid, a_dims = decode_join_game(a_join)
+        a_eid, a_dims = decode_join_game(a_join, expect_online=0)
         assert a_flags["brand"] and a_flags["flags"] and a_flags["packs"] and \
             a_flags["tags"] and a_flags["registry"] >= 20, f"config incomplete: {a_flags}"
         assert a_comp, "compression was not enabled"
@@ -492,7 +560,7 @@ def main() -> None:
         # B joins while A is in play. B must be told about A (tab entry +
         # spawn) and about itself; A must receive B's entry + spawn too.
         b_join, b_flags, b_comp = b.join()
-        b_eid, _ = decode_join_game(b_join)
+        b_eid, _ = decode_join_game(b_join, expect_online=0)
         assert b_comp, "compression was not enabled"
         assert a_eid != b_eid, "entity ids must be unique"
         b_seen = settle_play(b, "B", want_ka=True)

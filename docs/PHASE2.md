@@ -499,6 +499,28 @@ retried in a loop. The actual blocker was a missing packet.
 - Once the tracker reaches `WaitingForPlayerChunk` it only needs the player's
   **own** chunk section to compile — which the burst already delivers for the
   spawn column, so no further packets were missing.
+- **Login's `onlineMode` byte was hardcoded to 0.** `ClientboundLoginPacket`
+  writes `server.usesAuthentication()` there, so an authenticated premium client
+  was told it had joined an *offline* server immediately after completing the
+  Yggdrasil handshake. Now sent from `settings.online_mode`.
+- **Login is now decoded field-by-field in the tests.** `join_test.decode_login_body`
+  walks every `ClientboundLoginPacket` / `CommonPlayerSpawnInfo` field in order
+  and requires the buffer to be consumed *exactly*, so a field-order or width
+  slip can no longer hide behind a prefix that happens to look sane; `join`,
+  `join-online` and `world-join` all run it, and the two offline tests pin
+  `online_mode == 0` while `join-online` pins `1`.
+- **Also re-verified against the 26.2 client jar** (which ships readable class
+  names, so this is read rather than inferred): every clientbound packet id we
+  use matches the `GameProtocols` registration order (`0x01 ADD_ENTITY` …
+  `0x86 UPDATE_TAGS`), and the self-built bodies match their codecs —
+  `set_time` is already the post-1.21.2 world-clock form
+  (`[i64 gameTime][varint n][varint clock][VarLong totalTicks][f32 partial][f32 rate]`
+  with holder 0 = `minecraft:overworld`, confirmed against
+  `clientconfig/registries/world_clock.txt`), `synchronize_player_position` uses
+  `PositionMoveRotation` + a 4-byte `Relative` bitfield, and the entity move /
+  position-sync / look packets use the short-delta and `[PositionMoveRotation]`
+  layouts. `kPlayEntityTeleportId = 0x23` is `ENTITY_POSITION_SYNC`, which is
+  what its body already matches — the name is misleading, not the encoding.
 - **Regression lock:** `world-join` asserts a `(reason=13, param=0.0)` game event
   arrives before the chunk batch finishes. Flipping the reason to 12 fails it
   with `no LEVEL_CHUNKS_LOAD_START game event: the client can never leave the
