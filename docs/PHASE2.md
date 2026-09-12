@@ -469,3 +469,38 @@ Found with a real 26.2 client, which reached play and then hung on the
   `burst == (2*vd+1)^2` at `--view-distance 2` (25 chunks, then 10 more after
   moving two chunks east); `join` and `join-online` pin the 3x3 case at
   `--view-distance 1`. Release **17/17**, ASan **17/17**, format gate exit 0.
+
+## Post-milestone-F correctness pass 3: the loading screen (done)
+
+Pass 2 was necessary but **not sufficient** — with the full burst the real client
+still sat on "Loading terrain" and eventually dropped with a join timeout, then
+retried in a loop. The actual blocker was a missing packet.
+
+- **`ClientboundGameEventPacket(LEVEL_CHUNKS_LOAD_START = 13)` was never sent.**
+  Vanilla sends it from `PlayerList.sendLevelInfo()` right after the default
+  spawn position, and the client's loading screen is gated on it *alone*:
+  `ClientPacketListener.handleGameEvent` calls
+  `this.levelLoadTracker.loadingPacketsReceived()` for that event and for nothing
+  else. `LevelLoadTracker` is a three-state machine —
+  `WaitingForServer -> WaitingForPlayerChunk -> ClientLevelReady` — and
+  `WaitingForServer` overrides neither `tick()` nor anything else, so without the
+  packet the tracker can never advance no matter how many chunks arrive. The
+  client parks on the loading screen until `CLIENT_WAIT_TIMEOUT_MS` (30 s) ends
+  the join, which is exactly the retry loop observed.
+  - Evidence, from the 26.2 client jar (`LevelLoadingScreen` carries the
+    `multiplayer.downloadingTerrain` string; `LevelLoadTracker` and its
+    `WaitingForServer` / `WaitingForPlayerChunk` / `ClientLevelReady` states are
+    shipped deobfuscated, so the state machine above is read, not inferred).
+  - Packet body is `[u8 reason][f32 param]` (`ClientboundGameEventPacket.write`),
+    so the fix is `0x26 0x0d 00 00 00 00`. Sent before `Set Center Chunk` /
+    the chunk batch, matching vanilla's `sendLevelInfo`-before-chunk-tracking
+    order. `kGameEventChangeGameMode` was added alongside it so the reason ids
+    are named rather than magic.
+- Once the tracker reaches `WaitingForPlayerChunk` it only needs the player's
+  **own** chunk section to compile — which the burst already delivers for the
+  spawn column, so no further packets were missing.
+- **Regression lock:** `world-join` asserts a `(reason=13, param=0.0)` game event
+  arrives before the chunk batch finishes. Flipping the reason to 12 fails it
+  with `no LEVEL_CHUNKS_LOAD_START game event: the client can never leave the
+  loading screen`.
+- **Verify:** Release **17/17**, ASan **17/17**, format gate exit 0.

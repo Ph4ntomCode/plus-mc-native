@@ -1242,7 +1242,7 @@ void apply_gamemode(PlayState& st, uint8_t gm) {
   {
     mc::net::Writer p;
     p.varint(kPlayGameEventId);
-    p.u8(3);
+    p.u8(static_cast<uint8_t>(kGameEventChangeGameMode));
     p.f32(static_cast<float>(gm));
     write(*st.io, st.threshold, std::move(p).take());
   }
@@ -1944,8 +1944,25 @@ bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& setting
   {
     mc::net::Writer p;
     p.varint(kPlayGameEventId);
-    p.u8(3);
+    p.u8(static_cast<uint8_t>(kGameEventChangeGameMode));
     p.f32(static_cast<float>(settings.gamemode));
+    if (!write(io, threshold, std::move(p).take()))
+      return false;
+  }
+
+  // Game Event: level chunks load start. Vanilla sends this in sendLevelInfo()
+  // immediately after the default spawn position, and the client's
+  // LevelLoadTracker only leaves its WaitingForServer state on this packet
+  // (ClientPacketListener.handleGameEvent -> loadingPacketsReceived). Without
+  // it the client stays on the "Loading terrain" screen forever and the join
+  // eventually dies on the client's 30 s timeout, no matter how many chunks we
+  // send. Ordered before the Set Center Chunk / chunk batch below, matching
+  // vanilla's sendLevelInfo-before-chunk-tracking sequence.
+  {
+    mc::net::Writer p;
+    p.varint(kPlayGameEventId);
+    p.u8(static_cast<uint8_t>(kGameEventLevelChunksLoadStart));
+    p.f32(0.0f);
     if (!write(io, threshold, std::move(p).take()))
       return false;
   }

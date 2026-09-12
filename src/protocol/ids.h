@@ -56,6 +56,16 @@ constexpr int kPlayEntityTeleportId = 0x23;   // sync_entity_position (entity te
 constexpr int kPlayChunkBatchStartId = 0x0c;
 constexpr int kPlayChunkBatchFinishedId = 0x0b;
 constexpr int kPlayGameEventId = 0x26;
+// ClientboundGameEventPacket reason ids. The packet body is [u8 reason][f32
+// param] (ClientboundGameEventPacket.write). LEVEL_CHUNKS_LOAD_START is what
+// releases the client's "Loading terrain" screen: ClientPacketListener
+// .handleGameEvent calls LevelLoadTracker.loadingPacketsReceived() for it and
+// for nothing else, moving the tracker out of WaitingForServer. That state has
+// no tick() transition, so without this packet the client can never reach
+// ClientLevelReady and sits on the loading screen until its 30 s join timeout
+// drops the connection.
+constexpr int kGameEventChangeGameMode = 3;
+constexpr int kGameEventLevelChunksLoadStart = 13;
 constexpr int kPlayJoinGameId = 0x31; // "login" (play)
 constexpr int kPlayKeepAliveCbId = 0x2c;
 constexpr int kPlayChunkDataId = 0x2d; // level_chunk_with_light

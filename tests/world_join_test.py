@@ -77,7 +77,8 @@ def main() -> None:
             assert comp and dims[:1] == ["minecraft:overworld"], dims
             assert eid > 0
 
-            seen = {"chunks": {}, "batch_size": None, "ka": 0, "info": [], "spawns": []}
+            seen = {"chunks": {}, "batch_size": None, "ka": 0, "info": [], "spawns": [],
+                    "game_events": []}
             for _ in range(400):
                 pid, body = a.read_pkt()
                 if pid == 0x2D:  # level chunk with light
@@ -87,6 +88,11 @@ def main() -> None:
                     n, _ = JT.rd_varint(body)
                     seen["batch_size"] = n
                     break
+                elif pid == 0x26:  # game event: [u8 reason][f32 param]
+                    assert len(body) == 5, ("game event body", len(body), body.hex())
+                    reason = body[0]
+                    param = struct.unpack(">f", body[1:5])[0]
+                    seen["game_events"].append((reason, param))
                 elif pid == 0x2C:  # keep-alive: ack
                     JT.unpack_keepalive(a, body)
                     seen["ka"] += 1
@@ -98,6 +104,19 @@ def main() -> None:
             # (--view-distance 2 -> 5x5), because the client cannot move while
             # the loading screen is up and so cannot trigger on-demand
             # streaming to fill the gap.
+            # The client's LevelLoadTracker starts in WaitingForServer and only
+            # leaves it when ClientPacketListener.handleGameEvent sees
+            # LEVEL_CHUNKS_LOAD_START; WaitingForServer has no tick transition,
+            # so a join without this packet parks the client on the "Loading
+            # terrain" screen until its 30 s timeout drops it. It must land
+            # before the chunk batch (we break on batch-finished, so everything
+            # recorded here did).
+            assert (13, 0.0) in seen["game_events"], (
+                "no LEVEL_CHUNKS_LOAD_START game event: the client can never "
+                f"leave the loading screen; saw {seen['game_events']}")
+            assert 3 in [r for r, _ in seen["game_events"]], seen["game_events"]  # change_game_mode
+            print("game events: level_chunks_load_start + change_game_mode before the batch")
+
             assert seen["batch_size"] == 25, seen["batch_size"]
             assert len(seen["chunks"]) == 25, sorted(seen["chunks"])
             assert (0, 0) in seen["chunks"]
