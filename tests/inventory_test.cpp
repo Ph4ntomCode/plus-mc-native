@@ -108,17 +108,24 @@ int main() {
   // --- Inventory ------------------------------------------------------------
   Inventory inv(mc::world::kPlayerInventorySize);
   check(inv.size() == 41, "the player inventory has 41 slots");
-  // add() fills the main inventory (9..35) before the hotbar (0..8).
+  // Vanilla's add() prefers the selected hotbar slot, then any stack with room,
+  // then the first empty slot scanning from 0.
   check(inv.add(ItemStack::of("minecraft:stone", 10)) == 0, "10 stone fit");
-  check(inv.get(mc::world::kMainFirstSlot).count == 10, "the main inventory is filled first");
-  check(inv.get(0).empty(), "the hotbar stays empty while the main inventory has room");
+  check(inv.get(0).count == 10, "the selected hotbar slot is filled first");
+  check(inv.get(1).empty(), "nothing spills into the next slot when it all fits");
   // A second add merges into the same (partial) stack rather than taking a slot.
   check(inv.add(ItemStack::of("minecraft:stone", 5)) == 0, "5 more stone fit");
-  check(inv.get(mc::world::kMainFirstSlot).count == 15, "the second add merged");
+  check(inv.get(0).count == 15, "the second add merged into the selected slot");
   // A 200-item add must spread across slots and report the overflow.
-  // 41 slots, main 27 + hotbar 9 = 36 usable; 200 = 3x64 + 8 -> fits (needs 4).
+  // 15 + 200 = 215 = 3x64 + 23 -> one more slot needed, and it fits.
   check(inv.add(ItemStack::of("minecraft:stone", 200)) == 0, "200 stone fit across slots");
-  // Filling every slot of a tiny container must report the remainder.
+  check(inv.get(0).count == 64, "the selected slot topped out at 64");
+  check(inv.get(1).count == 64 && inv.get(2).count == 64 && inv.get(3).count == 23,
+        "the overflow spread over the following slots");
+  // Armour slots are reachable but only last: a 41-slot inventory must report
+  // the true remainder once every slot is occupied.
+  Inventory tiny(2);
+  check(tiny.add(ItemStack::of("minecraft:stone", 200)) == 72, "two slots hold 128 of 200");
   Inventory small(1);
   check(small.add(ItemStack::of("minecraft:stone", 100)) == 36, "a 1-slot container holds 64");
   check(small.get(0).count == 64, "and it holds exactly one stack");

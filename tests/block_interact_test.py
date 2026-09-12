@@ -262,9 +262,13 @@ def main():
         # Drain initial packets (chunks, etc.)
         drain_packets(bot1, timeout=1.0)
 
-        # Bot1: select stone in creative inventory
-        # ServerboundSetCreativeModeSlot (0x38): [slot i16][item_id VarInt][count u8][nbt TAG_End]
-        creative_pkt = struct.pack(">h", 0) + varint(1) + bytes([1]) + bytes([0])
+        # Bot1: put stone in hotbar slot 0 via the creative inventory.
+        # ServerboundSetCreativeModeSlot (0x38) is [slot i16][ItemStack]
+        # where the slot is a *player menu* slot: vanilla accepts 1..45, and
+        # menu slot 36 is hotbar slot 0. The stack is
+        # [count VarInt][item id VarInt][DataComponentPatch] — an empty patch is
+        # two zero varints (nothing added, nothing removed).
+        creative_pkt = (struct.pack(">h", 36) + varint(64) + varint(1) + b"\x00\x00")
         bot1.send(0x38, creative_pkt)
         time.sleep(0.2)
 
@@ -301,6 +305,41 @@ def main():
         else:
             print("  FAIL: bot1 did not receive block_changed_ack")
             return 1
+
+        # The block comes from the *selected* hotbar slot: put dirt in hotbar
+        # slot 1 (menu slot 37), select it with set_carried_item, and place
+        # again. Before Phase 3 the server kept a single global "held item" and
+        # ignored the selection entirely, so this would still place stone.
+        print("-> hotbar slot 1 (dirt) must override slot 0 (stone)")
+        # stone in slot 0 first, so slot 0 is definitely not empty
+        bot1.send(0x38, struct.pack(">h", 36) + varint(64) + varint(1) + b"\x00\x00")
+        # dirt (item id 55) in slot 1
+        bot1.send(0x38, struct.pack(">h", 37) + varint(64) + varint(55) + b"\x00\x00")
+        time.sleep(0.2)
+        # ServerboundSetCarriedItem is 0x35 in 776 (0x2e is recipe_book_change_
+        # settings — the id shifts because the play protocol interleaves the
+        # common/cookie/ping packets; see src/protocol/packet_table.cpp).
+        bot1.send(0x35, struct.pack(">h", 1))
+        time.sleep(0.2)
+        place2 = (varint(0) + position(0, 4, 3) + varint(1)
+                  + struct.pack(">f", 0.5) + struct.pack(">f", 0.0) + struct.pack(">f", 0.5)
+                  + bytes([0]) + bytes([0]) + varint(3))
+        bot1.send(0x42, place2)
+        packets_slot = drain_packets(bot1, timeout=2.0)
+        upd = find_packet(packets_slot, 0x08)
+        assert upd, ("placing from the selected slot produced no block update: "
+                     f"{[(hex(p), len(b)) for p, b in packets_slot]}")
+        sx, sy, sz = parse_position(upd[:8])
+        state2, _ = rd_varint(upd, 8)
+        # minecraft:stone is state id 1; dirt places as id 10 (see
+        # src/world/block_states.h). Any nonzero id that is not stone proves the
+        # selection was honoured.
+        assert (sx, sz) == (0, 3), f"wrong placement position: ({sx},{sy},{sz})"
+        assert state2 != 1, f"slot 1 should place dirt, not stone (state {state2})"
+        print(f"  OK: slot 1 placed state {state2} (a different block than slot 0's stone)")
+        # Put the selection back so the rest of the test is unchanged.
+        bot1.send(0x35, struct.pack(">h", 0))
+        time.sleep(0.2)
 
         # Connect bot2
         print("Connecting bot2...")

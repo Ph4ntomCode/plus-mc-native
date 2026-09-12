@@ -20,9 +20,11 @@ client is the only honest judge.
   (`CommonPacketTypes.*` / `CookiePacketTypes.*` / `PingPacketTypes.*`) with the
   `GamePacketTypes.*` ones — 141 entries in total, ids 0x00–0x8c. Reading only
   the `GamePacketTypes` lines gives ids that are off by however many common
-  packets precede that entry (0x26 vs 0x23 for `game_event`, …). Every id in
-  `src/protocol/ids.h` and the serverbound table in `protocol/packet_table.cpp`
-  was re-verified against the full ordered list; all match.
+  packets precede that entry: `game_event` looks like `0x23` when it is really
+  `0x26`, and serverbound `set_carried_item` looks like `0x2e` when it is really
+  `0x35`. Every id in `src/protocol/ids.h` and the serverbound table in
+  `protocol/packet_table.cpp` was re-verified against the full ordered list; all
+  match (a `block-interact` regression test now sends the real `0x35`).
 - **Text components on the wire are network NBT**, not JSON strings:
   `NbtIo.writeAnyTag` = `u8 tag id` + payload, root name omitted. The one
   exception is the login-state disconnect (`ByteBufCodecs.lenientJson`). See the
@@ -47,17 +49,19 @@ client is the only honest judge.
   | `recipe_book_add` | CB | 0x4a |
   | `update_mob_effect` | CB | 0x84 |
   | `remove_mob_effect` | CB | 0x4e |
+  | `container_button_click` | SB | 0x10 |
   | `container_click` | SB | 0x11 |
   | `container_close` | SB | 0x12 |
-  | `container_button_click` | SB | 0x10 |
   | `container_slot_state_changed` | SB | 0x13 |
-  | `set_creative_mode_slot` | SB | 0x31 |
-  | `set_carried_item` | SB | 0x2e |
-  | `rename_item` | SB | 0x2a |
-  | `place_recipe` | SB | 0x22 |
-  | `pick_item_from_block` | SB | 0x20 |
-  | `use_item` / `use_item_on` | SB | 0x3c / 0x3b |
-  | `swing` | SB | 0x38 |
+  | `pick_item_from_block` | SB | 0x24 |
+  | `place_recipe` | SB | 0x27 |
+  | `recipe_book_change_settings` | SB | 0x2e |
+  | `recipe_book_seen_recipe` | SB | 0x2f |
+  | `rename_item` | SB | 0x30 |
+  | `set_carried_item` | SB | 0x35 |
+  | `set_creative_mode_slot` | SB | 0x38 |
+  | `swing` | SB | 0x3f |
+  | `use_item_on` / `use_item` | SB | 0x42 / 0x43 |
   | `attack` | SB | 0x01 |
 - **Item attributes are code-only — they are *not* in any data file.** In
   1.20.5+ an item's stack size, durability, food and tool data exist only as

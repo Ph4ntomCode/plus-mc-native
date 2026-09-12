@@ -84,12 +84,17 @@ public:
   void clear_all();
   bool empty() const;
 
+  // Vanilla's Inventory.add(): the *selected* slot is preferred when it already
+  // holds this item and has room, then any stack with room, then the first
+  // empty slot scanning from slot 0 (hotbar first). Returns how many items
+  // could not be placed (0 when everything fit).
+  int add(const ItemStack& stack, int selected = 0);
   // Merges into matching stacks inside [first, first + count), then fills empty
-  // slots, then drops the remainder across any other empty slot in that window.
-  // Returns how many items could not be placed (0 when everything fit).
-  int add(const ItemStack& stack);
-  // Same, but over an explicit slot window (used to fill the hotbar first).
+  // slots in that window. Used by container fills. Returns the remainder.
   int add_in_range(int first, int count, const ItemStack& stack);
+
+  // Index of a slot holding this item with room for more, or -1.
+  int slot_with_remaining_space(const ItemStack& stack) const;
 
   // Index of the first slot holding an identical stack, or -1.
   int find(const ItemStack& stack) const;

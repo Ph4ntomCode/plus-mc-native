@@ -96,14 +96,56 @@ int Inventory::add_in_range(int first, int count, const ItemStack& stack) {
   return remaining;
 }
 
-int Inventory::add(const ItemStack& stack) {
-  // Vanilla fills the main inventory first, then the hotbar.
-  int remaining = add_in_range(kMainFirstSlot, kMainSlots, stack);
-  if (remaining <= 0)
+int Inventory::add(const ItemStack& stack, int selected) {
+  if (stack.empty())
     return 0;
-  ItemStack rest = stack;
-  rest.count = remaining;
-  return add_in_range(kHotbarFirstSlot, kHotbarSlots, rest);
+  int remaining = stack.count;
+
+  auto add_to_slot = [&](int slot) {
+    if (!valid(slot) || remaining <= 0)
+      return;
+    ItemStack& target = slots_[static_cast<size_t>(slot)];
+    if (target.empty()) {
+      target = stack;
+      target.count = 0;
+      target.damage = stack.damage;
+    }
+    const int room = target.max_stack_size() - target.count;
+    const int placed = remaining < room ? remaining : room;
+    target.count += placed;
+    remaining -= placed;
+  };
+
+  // 1. The selected slot, when it already holds this item with room to spare.
+  if (valid(selected) && !slots_[static_cast<size_t>(selected)].empty() &&
+      slots_[static_cast<size_t>(selected)].same_item(stack) &&
+      slots_[static_cast<size_t>(selected)].count <
+          slots_[static_cast<size_t>(selected)].max_stack_size())
+    add_to_slot(selected);
+
+  // 2. Any stack with room, then the first empty slot — repeating so a large
+  //    add spreads over several slots.
+  while (remaining > 0) {
+    int slot = slot_with_remaining_space(stack);
+    if (slot == -1)
+      slot = first_empty_in_range(0, size());
+    if (slot == -1)
+      break; // full
+    const int before = remaining;
+    add_to_slot(slot);
+    if (remaining == before)
+      break; // no progress: belt-and-braces against a pathological loop
+  }
+  return remaining;
+}
+
+int Inventory::slot_with_remaining_space(const ItemStack& stack) const {
+  for (int i = 0; i < size(); ++i) {
+    const ItemStack& slot = slots_[static_cast<size_t>(i)];
+    if (!slot.empty() && slot.same_item(stack) && slot.count < slot.max_stack_size())
+      return i;
+  }
+  return -1;
 }
 
 int Inventory::find(const ItemStack& stack) const {

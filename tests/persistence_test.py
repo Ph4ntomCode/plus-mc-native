@@ -196,8 +196,10 @@ def main():
         except (socket.timeout,EOFError):
             pass
         bot.sock.settimeout(10)
-        # creative slot stone
-        creative = struct.pack(">h",0)+varint(1)+bytes([1])+bytes([0])
+        # creative slot: menu slot 36 = hotbar slot 0, one stack of stone
+        # ([count VarInt][item id VarInt][empty DataComponentPatch]);
+        # see tests/block_interact_test.py for the layout notes.
+        creative = struct.pack(">h",36)+varint(64)+varint(1)+b"\x00\x00"
         bot.send(0x38, creative)
         time.sleep(0.2)
         # place at (0,100,1) face up (1)

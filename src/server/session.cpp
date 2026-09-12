@@ -32,6 +32,8 @@
 #include "world/anvil.h"
 #include "world/block_states.h"
 #include "world/chunk.h"
+#include "world/inventory.h"
+#include "world/item.h"
 #include "world/item_registry.h"
 #include "world/loot.h"
 #include "world/registry.h"
@@ -704,11 +706,29 @@ struct PlayState {
   };
   std::unordered_set<std::pair<int, int>, ChunkKeyHash> sent_chunks;
   // ---- block interaction state (Milestone C) ----
-  std::string held_item; // e.g. "minecraft:stone" (creative inventory)
+  // The player's inventory (Phase 3 milestone A). Creative slot writes and the
+  // hotbar selection keep this in step with the client; placement and breaking
+  // read the selected stack from it.
+  mc::world::Inventory inventory{mc::world::kPlayerInventorySize};
+  int held_slot = 0; // selected hotbar slot, 0..8
   int last_sequence = 0;
   int mining_x = 0, mining_y = 0, mining_z = 0;
   bool mining = false;
 };
+
+// The stack in the player's selected hotbar slot. Placement uses it as the
+// block source, breaking uses it for the drop's tool gate, and /give fills it.
+const mc::world::ItemStack& held_stack(const PlayState& st) {
+  return st.inventory.get(st.held_slot);
+}
+
+// The selected stack's item name, or "" when the hand is empty.
+std::string held_item_name(const PlayState& st) {
+  const mc::world::ItemStack& held = held_stack(st);
+  if (held.empty())
+    return {};
+  return std::string(mc::world::ItemRegistry::instance().name_of(held.item));
+}
 
 // Handlers run with `r` positioned right after the packet id varint.
 // Clientbound chunk-data body for (cx, cz): the real chunk from the world
@@ -951,7 +971,7 @@ void handle_block_dig(PlayState& st, mc::net::Reader& r) {
       const mc::world::BlockStateKey broken =
           st.settings->world->get_block_state(cx, cz, local_coord(bx), by, local_coord(bz));
       if (broken.name != "minecraft:air")
-        drops = mc::world::resolve_block_drops(broken, st.held_item);
+        drops = mc::world::resolve_block_drops(broken, held_item_name(st));
     }
     st.settings->world->set_block_state(floor_div16(bx), floor_div16(bz), local_coord(bx), by,
                                         local_coord(bz), {"minecraft:air", ""});
@@ -1033,7 +1053,13 @@ void handle_block_place(PlayState& st, mc::net::Reader& r) {
         break;
       }
   }
-  if (cur_gm != 1 || st.held_item.empty()) {
+  // The block comes from the stack in the selected hotbar slot, not a global
+  // "held item" string: non-block items cannot be placed, and in creative the
+  // stack is not consumed.
+  const std::string place_item = held_item_name(st);
+  if (place_item.empty() ||
+      !mc::world::ItemRegistry::instance().is_block_item(
+          mc::world::ItemRegistry::instance().id_of(place_item).value_or(0))) {
     write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(sequence)));
     return;
   }
@@ -1041,16 +1067,16 @@ void handle_block_place(PlayState& st, mc::net::Reader& r) {
     write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(sequence)));
     return;
   }
-  // Resolve the held item to a block state. Prefer the exact held_item
+  // Resolve the held item to a block state. Prefer the exact name
   // (e.g. "minecraft:grass_block" snowy=false id 9) but fall back to any
   // default variant of the same block name (e.g. "minecraft:stone" -> any
   // stone state) so items whose block has no "empty props" default still
   // place (grass_block, leaves, etc.).
-  int32_t state_id = resolve_block_state({st.held_item, ""});
-  mc::world::BlockStateKey key{st.held_item, ""};
+  int32_t state_id = resolve_block_state({place_item, ""});
+  mc::world::BlockStateKey key{place_item, ""};
   if (state_id < 0) {
     for (const auto& e : mc::world::kBlockStates) {
-      if (st.held_item == e.name) {
+      if (place_item == e.name) {
         state_id = e.id;
         key.properties = e.props;
         break;
@@ -1075,7 +1101,14 @@ void handle_block_place(PlayState& st, mc::net::Reader& r) {
                                       local_coord(pz), key);
   broadcast_block_update(px, py, pz, state_id);
   write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(sequence)));
-  log::info(st.name, " placed ", st.held_item, " at (", px, ", ", py, ", ", pz, ")");
+  // Survival consumes one item; creative leaves the stack alone. The slot sync
+  // to the client arrives with the window protocol (milestone B).
+  if (cur_gm != 1) {
+    mc::world::ItemStack after = held_stack(st);
+    after.shrink(1);
+    st.inventory.set(st.held_slot, after);
+  }
+  log::info(st.name, " placed ", place_item, " at (", px, ", ", py, ", ", pz, ")");
 }
 
 void handle_arm_animation(PlayState&, mc::net::Reader& r) {
@@ -1084,123 +1117,45 @@ void handle_arm_animation(PlayState&, mc::net::Reader& r) {
   r.varint(&hand);
 }
 
-// ServerboundSetCreativeModeSlot: [slot i16][ItemStack (count varint + holder varint + patch)]
-// In 26.2 this uses the DataComponentPatch system, not raw NBT.  We decode the
-// minimal ItemStack shape here (enough to learn the held block/item name):
-// count 0 => empty slot (just the count varint); non-empty => count, holder id,
-// then a DataComponentPatch we skip as opaque (length-prefixed via varint).
-// Maintains backward compat with the legacy bot format (item_id varint + count u8).
+// ServerboundSetCreativeModeSlot (0x31): [slot i16][ItemStack].
+//
+// The stack uses ItemStack.OPTIONAL_UNTRUSTED_STREAM_CODEC — the *delimited*
+// DataComponentPatch — which is what lets us skip components we do not model
+// (see world/item.h). Vanilla's window (ServerGamePacketListenerImpl
+// .handleSetCreativeModeSlot) accepts slots 1..45 of the player *menu* and
+// drops for a negative slot; slot 0 (the crafting result) is not writable.
 void handle_set_creative_slot(PlayState& st, mc::net::Reader& r) {
-  uint8_t slot_hi = 0, slot_lo = 0;
-  if (!r.u8(&slot_hi) || !r.u8(&slot_lo))
+  uint16_t raw_slot = 0;
+  if (!r.u16(&raw_slot))
     return;
-  int16_t slot = static_cast<int16_t>((slot_hi << 8) | slot_lo);
-  // Accept any hotbar slot (36..44) and the held-slot (0) — the only slot
-  // that matters for block placement is whatever is currently selected. In
-  // creative any slot can become the held item, so treat any present slot
-  // as the held_item source (inventory persistence will track per-slot later).
-  (void)slot;
-  // Peek at the first varint to distinguish new vs old and detect empty.
-  const size_t start = r.position();
-  uint32_t count_or_id = 0;
-  if (!r.varint(&count_or_id)) {
-    st.held_item.clear();
+  const int slot = static_cast<int16_t>(raw_slot);
+  mc::world::ItemStack stack;
+  if (!mc::world::read_item_stack(r, &stack))
+    return; // truncated: drop the packet rather than guess
+  // Negative slots are "drop this stack" in creative; item entities from
+  // creative drops are not implemented yet.
+  if (slot < 1 || slot > 45)
     return;
-  }
-  // Empty in the new format is a single 0 varint; clear and return.
-  if (count_or_id == 0) {
-    st.held_item.clear();
+  // Vanilla rejects a stack larger than its own max stack size.
+  if (!stack.empty() && stack.count > stack.max_stack_size())
     return;
-  }
-  // Try new format: count_or_id is count (1..99), then holder id varint.
-  // If that fails or looks bogus, fall back to legacy.
-  uint32_t holder_id = 0;
-  if (!r.varint(&holder_id)) {
-    // Legacy: count_or_id was actually item_id, next byte is count u8.
-    uint8_t cnt = 0;
-    if (!r.u8(&cnt))
-      st.held_item.clear();
-    else {
-      // Map legacy id to name via small table (kept for the test bot path).
-      static const char* kLegacy[] = {
-          nullptr,
-          "minecraft:stone",
-          "minecraft:granite",
-          "minecraft:polished_granite",
-          "minecraft:diorite",
-          "minecraft:polished_diorite",
-          "minecraft:andesite",
-          "minecraft:polished_andesite",
-          "minecraft:grass_block",
-          "minecraft:dirt",
-          "minecraft:coarse_dirt",
-          "minecraft:podzol",
-          "minecraft:cobblestone",
-          "minecraft:oak_planks",
-          "minecraft:spruce_planks",
-          "minecraft:birch_planks",
-          "minecraft:jungle_planks",
-          "minecraft:acacia_planks",
-          "minecraft:dark_oak_planks",
-          "minecraft:bedrock",
-          "minecraft:water",
-          "minecraft:lava",
-          "minecraft:sand",
-          "minecraft:red_sand",
-          "minecraft:gravel",
-          "minecraft:gold_ore",
-          "minecraft:iron_ore",
-          "minecraft:coal_ore",
-          "minecraft:netherrack",
-          "minecraft:obsidian",
-          "minecraft:diamond_ore",
-          "minecraft:diamond_block",
-          "minecraft:crafting_table",
-          "minecraft:furnace",
-          "minecraft:oak_log",
-          "minecraft:spruce_log",
-          "minecraft:birch_log",
-          "minecraft:jungle_log",
-          "minecraft:acacia_log",
-          "minecraft:dark_oak_log",
-          "minecraft:sponge",
-          "minecraft:glass",
-          "minecraft:lapis_block",
-          "minecraft:sandstone",
-          "minecraft:dispenser",
-          "minecraft:note_block",
-      };
-      if (count_or_id < sizeof(kLegacy) / sizeof(kLegacy[0]) && kLegacy[count_or_id])
-        st.held_item = kLegacy[count_or_id];
-      else
-        st.held_item.clear();
-    }
-    return;
-  }
-  // New format succeeded: holder_id is the item registry id (varint, 0 = air).
-  if (holder_id >= sizeof(mc::world::kItems) / sizeof(mc::world::kItems[0])) {
-    st.held_item.clear();
-  } else {
-    st.held_item = mc::world::kItems[holder_id].name;
-    // Count == 0 would have been handled above; holder 0 is air.
-    if (holder_id == 0)
-      st.held_item.clear();
-  }
-  // Skip remaining bytes for this slot: the DataComponentPatch is the only
-  // thing left (and bots/tests may tack on legacy NBT). Discard to end-of-packet
-  // — the session's outer handler ignores trailing bytes.
-  (void)start;
+  const int inv_slot = mc::world::menu_slot_to_inventory_slot(slot);
+  if (inv_slot < 0)
+    return; // crafting result / 2x2 grid: no backing inventory slot yet
+  st.inventory.set(inv_slot, stack);
 }
 
-// ServerboundSetHeldItem: [slot u8] — player switched hotbar slot.
-void handle_held_item_slot(PlayState&, mc::net::Reader& r) {
-  uint8_t slot = 0;
-  if (!r.u8(&slot))
+// ServerboundSetCarriedItem (0x2e): [slot i16] — the player selected a hotbar
+// slot. Vanilla does not answer this with a packet (the client already knows),
+// it just moves the player's selected slot.
+void handle_set_carried_item(PlayState& st, mc::net::Reader& r) {
+  uint16_t raw_slot = 0;
+  if (!r.u16(&raw_slot))
     return;
-  // In creative mode, the client already sent set_creative_slot for the new
-  // item.  In survival, we'd look up the inventory here.  For now, this is
-  // a no-op (the creative inventory handler already sets held_item).
-  (void)slot;
+  const int slot = static_cast<int16_t>(raw_slot);
+  if (slot < 0 || slot >= mc::world::kHotbarSlots)
+    return; // vanilla ignores out-of-range slots
+  st.held_slot = slot;
 }
 
 // --- Command execution (Milestone D) ---
@@ -1556,17 +1511,16 @@ bool handle_command(PlayState& st, const std::string& raw_line) {
       }
       count = *c;
     }
-    // Record as held item so block placement can use it in creative, and
-    // confirm via feedback (container sync arrives with the inventory system).
-    {
-      std::string block_name = norm;
-      // Only block-items that have a block state are placeable; we still
-      // accept any item for /give and record it, but the place handler
-      // will reject non-blocks.
-      st.held_item = block_name;
-    }
-    send_feedback(st, "Gave " + std::to_string(count) + " [" + norm + "] to " + st.name);
-    log::info(st.name, " give ", norm, " x", count);
+    // Vanilla gives into the player's inventory (Inventory.add prefers the
+    // selected slot, then any stack with room, then the first empty slot) and
+    // tells the player what did not fit. The slot sync to the client arrives
+    // with the window protocol (milestone B).
+    mc::world::ItemStack stack = mc::world::ItemStack::of_id(iid, count);
+    const int leftover = st.inventory.add(stack, st.held_slot);
+    send_feedback(st, "Gave " + std::to_string(count - leftover) + " [" + norm + "] to " + st.name);
+    if (leftover > 0)
+      send_feedback(st, "Inventory full: " + std::to_string(leftover) + " item(s) dropped");
+    log::info(st.name, " give ", norm, " x", count - leftover);
     return true;
   }
   if (cmd == "time") {
@@ -1862,7 +1816,7 @@ constexpr PlayHandler kPlayHandlers[] = {
     {"arm_animation", handle_arm_animation},
     // Creative inventory.
     {"set_creative_slot", handle_set_creative_slot},
-    {"held_item_slot", handle_held_item_slot},
+    {"held_item_slot", handle_set_carried_item}, // ServerboundSetCarriedItem (0x2e)
 };
 
 const PlayHandler* find_play_handler(const char* name) {
