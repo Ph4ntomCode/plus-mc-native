@@ -20,6 +20,18 @@
 
 namespace mc::world {
 
+// minecraft:data_component_type ids. A DataComponentPatch entry on the wire
+// is [type id varint][value], so writing a component needs its registry id.
+constexpr int32_t kComponentDamageId = 3;
+constexpr int32_t kComponentMaxStackSizeId = 1;
+constexpr int32_t kComponentMaxDamageId = 2;
+constexpr int32_t kComponentCustomNameId = 6;
+constexpr int32_t kComponentFoodId = 23;
+constexpr int32_t kComponentToolId = 28;
+constexpr int32_t kComponentEquippableId = 32;
+constexpr int32_t kComponentEnchantmentsId = 13;
+constexpr int32_t kComponentCustomModelDataId = 17;
+
 // ItemFlags bit values (uint8_t flags column).
 constexpr uint8_t kItemIsBlock = 1;
 constexpr uint8_t kItemIsFood = 2;

@@ -43,6 +43,24 @@ FLAG_TOOL = 8
 
 _TSV_HEADER = "id\tname\tmax_stack_size\tmax_damage\tarmor\tnutrition\tflags"
 
+# DataComponentPatch entries on the wire are keyed by the
+# minecraft:data_component_type registry id, so the handful of components the
+# engine writes need their ids in the generated header. They ride along in the
+# TSV as '#<name>\t<id>' comment lines so --tsv mode reproduces the header
+# byte-for-byte without the reports directory.
+_WIRE_COMPONENTS = [
+    "damage",
+    "max_stack_size",
+    "max_damage",
+    "custom_name",
+    "food",
+    "tool",
+    "equippable",
+    "enchantments",
+    "custom_model_data",
+]
+_COMPONENT_REGISTRY = "minecraft:data_component_type"
+
 
 def _component(components: dict, key: str):
     return components.get("minecraft:" + key)
@@ -61,19 +79,23 @@ def armor_value(components: dict) -> int:
     return int(round(total))
 
 
-def rows_from_reports(reports: pathlib.Path) -> list[tuple[int, str, int, int, int, int, int]]:
+def rows_from_reports(reports: pathlib.Path):
+    """Returns (item rows, wire component ids) from the generator's reports."""
     registries = json.loads((reports / "registries.json").read_text())
     items = registries[_ITEM]["entries"]
     blocks = set(registries[_BLOCK]["entries"].keys())
+    comp_types = registries[_COMPONENT_REGISTRY]["entries"]
+    component_ids = {name.split(":", 1)[1]: meta["protocol_id"]
+                     for name, meta in comp_types.items()}
 
     comp_dir = reports / "minecraft" / "components" / "item"
     rows = []
     for name, meta in items.items():
         path = comp_dir / (name.split(":", 1)[1] + ".json")
-        components = json.loads(path.read_text())["components"] if path.exists() else {}
-        max_stack = int(_component(components, "max_stack_size") or 1)
-        max_damage = int(_component(components, "max_damage") or 0)
-        food = _component(components, "food") or {}
+        item_components = json.loads(path.read_text())["components"] if path.exists() else {}
+        max_stack = int(_component(item_components, "max_stack_size") or 1)
+        max_damage = int(_component(item_components, "max_damage") or 0)
+        food = _component(item_components, "food") or {}
         flags = 0
         if name in blocks:
             flags |= FLAG_BLOCK
@@ -81,26 +103,34 @@ def rows_from_reports(reports: pathlib.Path) -> list[tuple[int, str, int, int, i
             flags |= FLAG_FOOD
         if max_damage > 0:
             flags |= FLAG_DAMAGEABLE
-        if _component(components, "tool"):
+        if _component(item_components, "tool"):
             flags |= FLAG_TOOL
         rows.append((int(meta["protocol_id"]), name, max_stack, max_damage,
-                     armor_value(components), int(food.get("nutrition", 0)), flags))
+                     armor_value(item_components), int(food.get("nutrition", 0)), flags))
     rows.sort()
-    return rows
+    return rows, component_ids
 
 
-def rows_from_tsv(path: pathlib.Path) -> list[tuple[int, str, int, int, int, int, int]]:
+def rows_from_tsv(path: pathlib.Path):
+    """Returns (rows, component_ids) from the flattened extraction."""
     rows = []
+    component_ids: dict[str, int] = {}
     for i, line in enumerate(path.read_text().splitlines()):
-        if i == 0 or not line.strip():
-            continue  # header
+        if not line.strip():
+            continue
         parts = line.split("\t")
+        if parts[0] == "id":
+            continue  # the column header
+        if line.startswith("#"):
+            # '#<component name>\t<id>' — rebuilt into the header's constants.
+            component_ids[parts[0][1:]] = int(parts[1])
+            continue
         if len(parts) != 7:
             raise SystemExit(f"{path}:{i + 1}: expected 7 tab-separated fields")
         rows.append((int(parts[0]), parts[1], int(parts[2]), int(parts[3]),
                      int(parts[4]), int(parts[5]), int(parts[6])))
     rows.sort()
-    return rows
+    return rows, component_ids
 
 
 def validate(rows) -> None:
@@ -114,7 +144,7 @@ def validate(rows) -> None:
         seen.add(row[1])
 
 
-def render_header(rows) -> str:
+def render_header(rows, component_ids: dict[str, int]) -> str:
     lines = [
         "// SPDX-License-Identifier: GPL-3.0-or-later",
         "//",
@@ -137,6 +167,18 @@ def render_header(rows) -> str:
         "#include <cstdint>",
         "",
         "namespace mc::world {",
+    ]
+    if component_ids:
+        lines += [
+            "",
+            "// minecraft:data_component_type ids. A DataComponentPatch entry on the wire",
+            "// is [type id varint][value], so writing a component needs its registry id.",
+        ]
+        for name in _WIRE_COMPONENTS:
+            if name in component_ids:
+                camel = "".join(p.capitalize() for p in name.split("_"))
+                lines.append(f"constexpr int32_t kComponent{camel}Id = {component_ids[name]};")
+    lines += [
         "",
         "// ItemFlags bit values (uint8_t flags column).",
         "constexpr uint8_t kItemIsBlock = 1;",
@@ -184,19 +226,21 @@ def main() -> int:
     args = parser.parse_args()
 
     if args.reports:
-        rows = rows_from_reports(args.reports)
+        rows, component_ids = rows_from_reports(args.reports)
     else:
-        rows = rows_from_tsv(args.tsv)
+        rows, component_ids = rows_from_tsv(args.tsv)
     validate(rows)
 
     if args.reports:
+        comment = [f"#{name}\t{component_ids[name]}" for name in _WIRE_COMPONENTS
+                   if name in component_ids]
         args.tsv.parent.mkdir(parents=True, exist_ok=True)
-        args.tsv.write_text("\n".join([_TSV_HEADER] +
+        args.tsv.write_text("\n".join(comment + [_TSV_HEADER] +
                                      ["\t".join(str(v) for v in row) for row in rows]) + "\n")
         print(f"wrote {args.tsv} ({len(rows)} items)")
 
     args.header.parent.mkdir(parents=True, exist_ok=True)
-    args.header.write_text(render_header(rows))
+    args.header.write_text(render_header(rows, component_ids))
 
     blocks = sum(1 for r in rows if r[6] & FLAG_BLOCK)
     foods = sum(1 for r in rows if r[6] & FLAG_FOOD)
