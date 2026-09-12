@@ -449,9 +449,12 @@ def main() -> None:
         env = dict(os.environ)
         env["PLUSMC_KEEPALIVE_MS"] = "1200"
         env["PLUSMC_KEEPALIVE_TIMEOUT_MS"] = "4000"
+        # --view-distance 1 keeps the spawn burst at 3x3 so the chunk-batch
+        # assertions below stay tight and fast; the burst is always the full
+        # advertised radius (see world_join_test for the view-distance path).
         proc = subprocess.Popen(
             [str(BIN), "--host", HOST, "--port", "0", "--motd", "join test",
-             "--offline-mode", "--data", str(data_root)],
+             "--offline-mode", "--view-distance", "1", "--data", str(data_root)],
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             env=env,

@@ -1870,6 +1870,13 @@ bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& setting
   };
   const int dim_type_id = entry_index("minecraft:dimension_type", "minecraft:overworld");
 
+  // Radius of the initial chunk burst: exactly the view distance the client is
+  // told about in Login's `chunkRadius` field and in Set Chunk Cache Radius.
+  // The two must agree — the client drops chunks outside its cache radius, and
+  // nothing else can fill the gap because the on-demand streamer only fires on
+  // a chunk-boundary crossing (impossible while the loading screen is up).
+  const int spawn_radius = settings.view_distance > 0 ? settings.view_distance : 8;
+
   // Join Game (play "login" packet).
   {
     mc::net::Writer p;
@@ -1954,6 +1961,18 @@ bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& setting
       return false;
   }
 
+  // Set Chunk Cache Radius — the client sizes its chunk cache from this and
+  // drops any chunk that falls outside it, so it must match the burst below.
+  // (Vanilla additionally repeats it whenever the server view distance
+  // changes; ours is fixed for the life of the session.)
+  {
+    mc::net::Writer p;
+    p.varint(kPlaySetChunkCacheRadiusId);
+    p.varint(static_cast<uint32_t>(spawn_radius));
+    if (!write(io, threshold, std::move(p).take()))
+      return false;
+  }
+
   // Synchronize Player Position (teleport to spawn).
   {
     mc::net::Writer p;
@@ -1979,27 +1998,39 @@ bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& setting
   // loaded from the Anvil region and encoded from its sections; chunks absent
   // from disk (or holding block states the milestone-A table does not know)
   // fall back to the byte-validated void body so the game still works.
+  //
+  // The burst MUST cover the whole advertised view distance. The client is told
+  // its radius in Login and in Set Chunk Cache Radius, and it cannot move while
+  // the loading screen is up — so the on-demand streamer (which only fires on a
+  // chunk-boundary crossing) can never fill the gap. A smaller seed leaves the
+  // client waiting for chunks that never arrive.
   {
     const int spawn_cx = static_cast<int>(std::floor(settings.spawn_x / 16.0));
     const int spawn_cz = static_cast<int>(std::floor(settings.spawn_z / 16.0));
+    const int side = 2 * spawn_radius + 1;
+    uint32_t sent = 0;
     mc::net::Writer start;
     start.varint(kPlayChunkBatchStartId);
     if (!write(io, threshold, std::move(start).take()))
       return false;
-    for (int dx = -1; dx <= 1; ++dx) {
-      for (int dz = -1; dz <= 1; ++dz) {
+    for (int dx = -spawn_radius; dx <= spawn_radius; ++dx) {
+      for (int dz = -spawn_radius; dz <= spawn_radius; ++dz) {
         mc::net::Writer c;
+        c.reserve(50 * 1024); // typical chunk body is 5-40 KB
         c.varint(kPlayChunkDataId);
         c.bytes(chunk_body_for(spawn_cx + dx, spawn_cz + dz, settings, name));
         if (!write(io, threshold, std::move(c).take()))
           return false;
+        ++sent;
       }
     }
     mc::net::Writer end;
     end.varint(kPlayChunkBatchFinishedId);
-    end.varint(kSpawnChunkBatchSize);
+    end.varint(sent);
     if (!write(io, threshold, std::move(end).take()))
       return false;
+    log::debug("spawn burst: ", sent, " chunks (", side, "x", side, " around ", spawn_cx, ",",
+               spawn_cz, ")");
   }
 
   // ---- Register with the global player registry and announce presence. ----
@@ -2095,8 +2126,8 @@ bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& setting
   // center + sent set so the first boundary crossing only adds new chunks.
   st.chunk_cx = static_cast<int>(std::floor(settings.spawn_x / 16.0));
   st.chunk_cz = static_cast<int>(std::floor(settings.spawn_z / 16.0));
-  for (int dx = -1; dx <= 1; ++dx)
-    for (int dz = -1; dz <= 1; ++dz)
+  for (int dx = -spawn_radius; dx <= spawn_radius; ++dx)
+    for (int dz = -spawn_radius; dz <= spawn_radius; ++dz)
       st.sent_chunks.emplace(st.chunk_cx + dx, st.chunk_cz + dz);
   std::thread ka_thread([&st] {
     std::unique_lock<std::mutex> lk(st.ka_mu);

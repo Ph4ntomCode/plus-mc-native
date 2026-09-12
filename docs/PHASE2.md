@@ -443,3 +443,29 @@ rather than trusting the tests, plus a regression lock for each.
     = empty body. Registry data and tags are byte-blobs captured from vanilla.
 - **Verify:** `drop-packet` + full matrix green in **Release (17/17)** and
   **ASan (17/17)**; the `format` gate (clang-format 21.1.1) exits 0.
+
+## Post-milestone-F correctness pass 2: the join burst (done)
+
+Found with a real 26.2 client, which reached play and then hung on the
+"Loading terrain" screen forever.
+
+- **The initial chunk burst did not cover the advertised view distance.** The
+  server told the client `chunkRadius = view-distance` in Login and then sent a
+  hard-coded 3x3 seed. Chunks beyond that arrive only from `stream_chunks`,
+  which runs on a *chunk-boundary crossing* — and a client behind the loading
+  screen cannot move, so the crossing never happens and the client waits for
+  chunks that can never arrive. The burst is now `(2*view_distance + 1)^2`
+  chunks around the spawn column (289 at the default 8), i.e. exactly what
+  vanilla sends, and `PlayState::sent_chunks` is seeded to match so the first
+  real movement only streams genuinely new chunks.
+- **`Set Chunk Cache Radius` was never sent.** The client sizes its chunk cache
+  from this and *drops* any chunk outside it. Now sent (id `0x5f`) with the same
+  radius as the burst, so what the client keeps matches what the server sends.
+  `kPlaySetChunkCacheRadiusId` was derived from the vanilla 26.2
+  `GameProtocols` registration order and cross-checked against every
+  capture-validated constant we already had (all agree, offset 0).
+- **Verified:** 289 chunks + `set_chunk_cache_radius = 8` + `batch_finished =
+  289` observed on a real stream from `--world` in 1.7 s. `world-join` now pins
+  `burst == (2*vd+1)^2` at `--view-distance 2` (25 chunks, then 10 more after
+  moving two chunks east); `join` and `join-online` pin the 3x3 case at
+  `--view-distance 1`. Release **17/17**, ASan **17/17**, format gate exit 0.

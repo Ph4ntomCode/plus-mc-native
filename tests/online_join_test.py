@@ -379,8 +379,10 @@ def premium_join(port: int) -> tuple:
     # Presence: the joining player receives its own tab entry (0x46) after the
     # chunk batch; online mode must carry the hasJoined "textures" property so
     # a real client can render the skin.
+    # Budget for the whole spawn burst plus slack: the tab entry arrives after
+    # it, and the burst covers the full advertised view distance.
     textures = None
-    for _ in range(200):
+    for _ in range(2000):
         pid, body = c.read_pkt()
         if pid == 0x2C:
             c.send_pkt(0x1C, body[:8])  # ack keep-alive
@@ -467,8 +469,12 @@ def main() -> None:
     fake.start()
     env = dict(os.environ)
     env["PLUSMC_AUTH_URL"] = f"http://{HOST}:{fake.port}/session/minecraft/hasJoined"
+    # --view-distance 1 keeps the spawn burst at 3x3: this test is about the
+    # premium auth/encryption path, not chunk volume (world_join_test covers
+    # the full-radius burst).
     proc = subprocess.Popen(
-        [str(BIN), "--host", HOST, "--port", "0", "--online-mode", "--data", str(data_root)],
+        [str(BIN), "--host", HOST, "--port", "0", "--online-mode", "--view-distance", "1",
+         "--data", str(data_root)],
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         env=env,

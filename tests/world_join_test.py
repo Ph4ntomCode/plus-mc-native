@@ -94,9 +94,15 @@ def main() -> None:
                     seen["info"].extend(JT.decode_player_info_add(body))
                 elif pid == 0x01:
                     seen["spawns"].append(JT.decode_spawn_entity(body))
-            assert seen["batch_size"] == 9, seen["batch_size"]
-            assert len(seen["chunks"]) == 9, sorted(seen["chunks"])
+            # The spawn burst covers the whole advertised view distance
+            # (--view-distance 2 -> 5x5), because the client cannot move while
+            # the loading screen is up and so cannot trigger on-demand
+            # streaming to fill the gap.
+            assert seen["batch_size"] == 25, seen["batch_size"]
+            assert len(seen["chunks"]) == 25, sorted(seen["chunks"])
             assert (0, 0) in seen["chunks"]
+            assert min(x for x, _ in seen["chunks"]) == -2
+            assert max(x for x, _ in seen["chunks"]) == 2
 
             # The real chunk must be byte-identical to the live-vanilla capture.
             body00 = seen["chunks"][(0, 0)]
@@ -118,7 +124,7 @@ def main() -> None:
             assert len(dec["sky"]) == 2 and len(dec["block"]) == 0
             print("decoder: terrain section, palette, light masks all correct")
 
-            # The other 8 spawn chunks are absent from the fixture world and
+            # The other 24 spawn chunks are absent from the fixture world and
             # must fall back to the byte-validated void body (1104 bytes).
             for (x, z), body in seen["chunks"].items():
                 if (x, z) != (0, 0):
@@ -138,8 +144,8 @@ def main() -> None:
 
             # Move east across two chunk boundaries (8.5 -> 33.5 is chunk (0,0)
             # -> (2,0)). The server must stream the newly-in-range chunks as one
-            # batch: radius 2 around (2,0) = 25 coords, minus the 6 already sent
-            # in the spawn batch that are still in range = 19. Chunks beyond the
+            # batch: radius 2 around (2,0) = 25 coords, minus the 15 already sent
+            # in the spawn batch that are still in range = 10. Chunks beyond the
             # single-chunk fixture fall back to the void body (1104 bytes).
             mv = (struct.pack(">ddd", 33.5, 100.0, 8.5) +
                   struct.pack(">ff", 0.0, 0.0) + b"\x01")
@@ -155,13 +161,13 @@ def main() -> None:
                     break
                 elif pid == 0x2C:
                     JT.unpack_keepalive(a, body)
-            assert len(streamed) == 19, sorted(streamed)
+            assert len(streamed) == 10, sorted(streamed)
             assert (0, 0) not in streamed, "chunk (0,0) must not be re-sent"
             assert (3, 0) in streamed and (4, 2) in streamed and (4, -2) in streamed
             for (x, z), body in streamed.items():
                 assert 0 <= x <= 4 and -2 <= z <= 2, (x, z)
                 assert len(body) == 1104, (x, z, len(body))
-            print("chunk streaming on movement: OK (19 chunks, correct radius, "
+            print("chunk streaming on movement: OK (10 chunks, correct radius, "
                   "no resends, void fallback)")
 
             a.close()

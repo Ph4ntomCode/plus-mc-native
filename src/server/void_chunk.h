@@ -16,9 +16,6 @@
 
 namespace mc::server {
 
-// Number of chunks sent per spawn batch (3x3 around the spawn chunk).
-constexpr int kSpawnChunkBatchSize = 9;
-
 // Body of the chunk-data packet (everything after the packet id) for an
 // all-air chunk at the given chunk coordinates.
 std::vector<uint8_t> make_air_chunk_body(int chunk_x, int chunk_z);
