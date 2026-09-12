@@ -45,8 +45,7 @@ std::vector<uint8_t> make_air_chunk_body(int chunk_x, int chunk_z) {
   //   vanilla 26.2 void-world chunk. Each singleton container is
   //   [bits byte 0x00][value varint], so an air section in the the_void biome
   //   is 8 bytes ending in 0x3a (58).
-  const std::vector<uint8_t> air_section = {0x00, 0x00, 0x00, 0x00,
-                                            0x00, 0x00, 0x00, 0x3a};
+  const std::vector<uint8_t> air_section = {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x3a};
   std::vector<uint8_t> data;
   data.reserve(air_section.size() * 24);
   for (int i = 0; i < 24; ++i)

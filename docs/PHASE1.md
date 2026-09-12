@@ -1,4 +1,11 @@
-# Phase 1 — Network core (in progress)
+# Phase 1 — Network core (machine-verifiable work done)
+
+> **Status:** every machine-verifiable Phase-1 item is done and covered by the
+> ctest suite. What remains is not code: **manual acceptance** with a real 26.x
+> client and a premium account against Mojang's live session server (runbook:
+> `docs/MANUAL_ACCEPTANCE.md`), plus the deferred **clientbound codec data
+> tables** (clientbound ids still live in `src/protocol/ids.h`; the serverbound
+> side is already table-driven).
 
 Goal (from `PLAN.md` §11): the latest client (26.x) completes handshake/auth
 (online + offline), joins an empty world, moves, chats, sees other players; clean

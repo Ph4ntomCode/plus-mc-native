@@ -34,15 +34,26 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build cmake zlib1g-dev libcurl4-openssl-dev
+          sudo apt-get install -y ninja-build cmake zlib1g-dev libssl-dev libcurl4-openssl-dev
 
       - name: Configure
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+        run: |
+          # OpenSSL is a hard dependency (premium/online-mode RSA + AES). macOS
+          # ships no usable dev headers, and Homebrew's openssl is keg-only, so
+          # point CMake at it when present.
+          extra=()
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            prefix="$(brew --prefix openssl@3 2>/dev/null || true)"
+            if [ -n "$prefix" ]; then
+              extra+=("-DOPENSSL_ROOT_DIR=$prefix")
+            fi
+          fi
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release "${extra[@]}"
 
       - name: Build
         run: cmake --build build
 
-      - name: Test (ctest: vanilla-data smoke)
+      - name: "Test (ctest: smoke + fixture + integration where data is present)"
         run: ctest --test-dir build --output-on-failure
 
   fuzz:
@@ -57,7 +68,7 @@ jobs:
       - name: Install deps
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build cmake zlib1g-dev libcurl4-openssl-dev
+          sudo apt-get install -y ninja-build cmake zlib1g-dev libssl-dev libcurl4-openssl-dev
 
       # ASan/UBSan instrumentation on the whole tree; the libFuzzer runtime is
       # added to the fuzz targets only (see fuzz/CMakeLists.txt).

@@ -21,12 +21,12 @@ namespace {
 
 int failures = 0;
 
-#define CHECK(cond)                                                       \
-  do {                                                                    \
-    if (!(cond)) {                                                        \
-      std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); \
-      ++failures;                                                         \
-    }                                                                     \
+#define CHECK(cond)                                                                                \
+  do {                                                                                             \
+    if (!(cond)) {                                                                                 \
+      std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);                         \
+      ++failures;                                                                                  \
+    }                                                                                              \
   } while (0)
 
 // Extracts one chunk record from a region file: header entry for local chunk
@@ -39,24 +39,22 @@ std::vector<uint8_t> read_chunk_nbt(const std::string& path) {
   f.read(reinterpret_cast<char*>(header.data()), 4096);
   CHECK(f.gcount() == 4096);
   const uint32_t entry =
-      (static_cast<uint32_t>(header[0]) << 24) | (header[1] << 16) |
-      (header[2] << 8) | header[3];
+      (static_cast<uint32_t>(header[0]) << 24) | (header[1] << 16) | (header[2] << 8) | header[3];
   const uint32_t sector = entry >> 8;
   const uint32_t count = entry & 0xFF;
-  CHECK(sector != 0 && count != 0);  // chunk (0,0) must be present
+  CHECK(sector != 0 && count != 0); // chunk (0,0) must be present
   f.seekg(static_cast<std::streamoff>(sector) * 4096);
   uint8_t lenb[4] = {};
   f.read(reinterpret_cast<char*>(lenb), 4);
   const uint32_t length =
-      (static_cast<uint32_t>(lenb[0]) << 24) | (lenb[1] << 16) |
-      (lenb[2] << 8) | lenb[3];
+      (static_cast<uint32_t>(lenb[0]) << 24) | (lenb[1] << 16) | (lenb[2] << 8) | lenb[3];
   uint8_t compression = 0;
   f.read(reinterpret_cast<char*>(&compression), 1);
   std::vector<uint8_t> body(length - 1);
   f.read(reinterpret_cast<char*>(body.data()), static_cast<std::streamsize>(body.size()));
   CHECK(f.gcount() == static_cast<std::streamsize>(body.size()));
 
-  if (compression == 2) {  // zlib
+  if (compression == 2) { // zlib
     z_stream zs{};
     CHECK(inflateInit(&zs) == Z_OK);
     std::vector<uint8_t> out;
@@ -69,9 +67,10 @@ std::vector<uint8_t> read_chunk_nbt(const std::string& path) {
       const int rc = inflate(&zs, Z_NO_FLUSH);
       const size_t produced = chunk.size() - zs.avail_out;
       out.insert(out.end(), chunk.data(), chunk.data() + produced);
-      if (rc == Z_STREAM_END) break;
+      if (rc == Z_STREAM_END)
+        break;
       if (rc != Z_OK) {
-        CHECK(false);  // corrupt zlib stream
+        CHECK(false); // corrupt zlib stream
         break;
       }
     }
@@ -88,7 +87,8 @@ namespace nbt = mc::world::nbt;
 void check_chunk(const std::vector<uint8_t>& raw) {
   auto root = nbt::parse(raw.data(), raw.size());
   CHECK(root.has_value());
-  if (!root) return;
+  if (!root)
+    return;
 
   // Root scalars.
   const auto* status = nbt::child(*root, "Status");
@@ -102,14 +102,14 @@ void check_chunk(const std::vector<uint8_t>& raw) {
   auto y = nbt::as_int(*nbt::child(*root, "yPos"));
   CHECK(x && *x == 0);
   CHECK(z && *z == 0);
-  CHECK(y && *y == -4);  // bottom section of the -64..320 overworld column
+  CHECK(y && *y == -4); // bottom section of the -64..320 overworld column
 
   // Heightmaps: four maps on disk, each 37 longs (9 bits x 256 columns).
   const auto* hm = nbt::child(*root, "Heightmaps");
   CHECK(hm != nullptr);
   if (hm) {
-    for (const char* name : {"WORLD_SURFACE", "MOTION_BLOCKING",
-                             "MOTION_BLOCKING_NO_LEAVES", "OCEAN_FLOOR"}) {
+    for (const char* name :
+         {"WORLD_SURFACE", "MOTION_BLOCKING", "MOTION_BLOCKING_NO_LEAVES", "OCEAN_FLOOR"}) {
       const auto* map = nbt::child(*hm, name);
       CHECK(map != nullptr);
       const auto* longs = nbt::as_longs(*map);
@@ -134,8 +134,8 @@ void check_chunk(const std::vector<uint8_t>& raw) {
     const auto* palette = nbt::child(*bs, "palette");
     CHECK(palette != nullptr && palette->items.size() == 4);
     if (palette) {
-      const char* expected[4] = {"minecraft:bedrock", "minecraft:dirt",
-                                 "minecraft:grass_block", "minecraft:air"};
+      const char* expected[4] = {"minecraft:bedrock", "minecraft:dirt", "minecraft:grass_block",
+                                 "minecraft:air"};
       for (size_t i = 0; i < 4; ++i) {
         const auto& entry = palette->items[i];
         auto name = nbt::as_string(*nbt::child(entry, "Name"));
@@ -149,7 +149,7 @@ void check_chunk(const std::vector<uint8_t>& raw) {
     }
     const auto* data = nbt::child(*bs, "data");
     const auto* longs = nbt::as_longs(*data);
-    CHECK(longs != nullptr && longs->size() == 256);  // 4096 cells at 4 bits
+    CHECK(longs != nullptr && longs->size() == 256); // 4096 cells at 4 bits
   }
 
   // biomes: single-entry palette "minecraft:plains".
@@ -183,18 +183,18 @@ void check_malformed() {
   // A valid root compound followed by trailing garbage must still parse (the
   // payload ends at the compound's end tag), but truncating it mid-section
   // must fail.
-  const uint8_t only_end[] = {0x0a, 0x00, 0x00, 0x00};  // compound, empty name, end
+  const uint8_t only_end[] = {0x0a, 0x00, 0x00, 0x00}; // compound, empty name, end
   CHECK(nbt::parse(only_end, sizeof(only_end)).has_value());
-  const uint8_t truncated[] = {0x0a, 0x00, 0x00, 0x08, 0x00, 0x03};  // cut mid-string
+  const uint8_t truncated[] = {0x0a, 0x00, 0x00, 0x08, 0x00, 0x03}; // cut mid-string
   CHECK(!nbt::parse(truncated, sizeof(truncated)).has_value());
   // Endless list claims are rejected by the preflight check.
-  const uint8_t bad_list[] = {0x0a, 0x00, 0x00,           // root compound
-                              0x09, 0x00, 0x01, 'x',      // list "x"
-                              0x0a, 0x7f, 0xff, 0xff, 0xff};  // 2^31-1 compounds
+  const uint8_t bad_list[] = {0x0a, 0x00, 0x00,              // root compound
+                              0x09, 0x00, 0x01, 'x',         // list "x"
+                              0x0a, 0x7f, 0xff, 0xff, 0xff}; // 2^31-1 compounds
   CHECK(!nbt::parse(bad_list, sizeof(bad_list)).has_value());
 }
 
-}  // namespace
+} // namespace
 
 int main(int argc, char** argv) {
   if (argc < 2) {

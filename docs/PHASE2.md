@@ -5,6 +5,13 @@ palettes / heightmaps), world loads/saves, chunk streaming, block place/break
 with states, day/night, drops, basic commands, hosting-panel compatibility, and
 the start of "survival loop A".
 
+> **Status: complete.** Milestones A (Anvil read + real chunk stream), A.5 (real
+> overworld byte-faithfully), B (full 32 366-state block registry), C (block
+> place/break), D (commands), E (Anvil write + persistence) and F
+> (hosting-panel files, day/night, drops) are all done. **16/16 ctest green**
+> in Release and ASan. What is left for Phase 3 is content depth
+> (inventories, containers, crafting, XP, combat), not a Phase-2 item.
+
 The phase is delivered as milestones, each byte-verified against a **live
 vanilla 26.2 server** and/or an **independent decoder** before it counts.
 

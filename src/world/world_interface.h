@@ -25,18 +25,17 @@ public:
   // The returned reference remains valid only until the next world operation;
   // callers must not hold it across yields.  New code should prefer the
   // atomic set_block_state below.
-  virtual std::optional<std::reference_wrapper<Chunk>> modify_chunk(int cx,
-                                                                    int cz) = 0;
+  virtual std::optional<std::reference_wrapper<Chunk>> modify_chunk(int cx, int cz) = 0;
 
   // Atomically sets a single block state in the named chunk.  Returns false
   // when the chunk or section does not exist / is out of range, or the state
   // could not be resolved.  Thread-safe — the world holds its own lock.
-  virtual bool set_block_state(int cx, int cz, int x, int y, int z,
-                               const BlockStateKey& key) {
+  virtual bool set_block_state(int cx, int cz, int x, int y, int z, const BlockStateKey& key) {
     // Default: load-modify under the world's modify_chunk lock.
     // Subclasses that can do better should override to avoid exposing refs.
     auto chunk_opt = modify_chunk(cx, cz);
-    if (!chunk_opt) return false;
+    if (!chunk_opt)
+      return false;
     return chunk_opt->get().set_block_state(x, y, z, key);
   }
 
@@ -61,9 +60,15 @@ public:
   // Persistence (Milestone E). Default no-ops for worlds that have no backing
   // store (e.g. MemoryWorld). AnvilWorld overrides to flush dirty chunks to
   // region files and level.dat atomically.
-  virtual bool save_chunk(int /*cx*/, int /*cz*/) { return false; }
-  virtual bool save_all() { return true; }
-  virtual bool flush() { return save_all(); }
+  virtual bool save_chunk(int /*cx*/, int /*cz*/) {
+    return false;
+  }
+  virtual bool save_all() {
+    return true;
+  }
+  virtual bool flush() {
+    return save_all();
+  }
 };
 
-}  // namespace mc::world
+} // namespace mc::world

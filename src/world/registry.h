@@ -62,14 +62,15 @@ const BlockStateTable& full_block_states();
 // the entry's index, exactly how the client interprets palette values.
 class NameListBiomeTable final : public BiomeNameTable {
 public:
-  explicit NameListBiomeTable(std::vector<std::string> names)
-      : names_(std::move(names)) {
+  explicit NameListBiomeTable(std::vector<std::string> names) : names_(std::move(names)) {
     index_.reserve(names_.size() * 2);
     for (size_t i = 0; i < names_.size(); ++i)
       index_.emplace(names_[i], static_cast<int32_t>(i));
   }
   std::optional<int32_t> lookup(const std::string& name) const override;
-  size_t registry_size() const override { return names_.size(); }
+  size_t registry_size() const override {
+    return names_.size();
+  }
 
 private:
   std::vector<std::string> names_;

@@ -319,6 +319,7 @@ def main():
 
     lines = [
         "// SPDX-License-Identifier: GPL-3.0-or-later",
+        "// clang-format off",
         "//",
         "// Block drops for the 26.2 canonical version, flattened from the vanilla",
         "// loot tables by tools/gen_block_drops.py (regenerate, don't hand-edit).",

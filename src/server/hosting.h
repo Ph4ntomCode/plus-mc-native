@@ -31,7 +31,9 @@ public:
   // and an empty map (the caller then uses its own defaults).
   static ServerProperties load(const std::filesystem::path& dir);
 
-  bool present() const { return present_; }
+  bool present() const {
+    return present_;
+  }
 
   std::optional<std::string> get(const std::string& key) const;
   bool get_bool(const std::string& key, bool fallback) const;
@@ -39,7 +41,9 @@ public:
   // Comma-separated list, trimmed, empties dropped.
   std::vector<std::string> get_list(const std::string& key) const;
 
-  const std::unordered_map<std::string, std::string>& values() const { return values_; }
+  const std::unordered_map<std::string, std::string>& values() const {
+    return values_;
+  }
 
 private:
   bool present_ = false;
@@ -47,9 +51,9 @@ private:
 };
 
 enum class EulaState {
-  Missing,   // no eula.txt
-  Accepted,  // eula=true
-  Rejected,  // eula=false (or unparsable)
+  Missing,  // no eula.txt
+  Accepted, // eula=true
+  Rejected, // eula=false (or unparsable)
 };
 
 // Reads <dir>/eula.txt. The file is *not* created by read_eula; callers that
@@ -63,9 +67,9 @@ bool write_eula_template(const std::filesystem::path& dir);
 
 // One entry of whitelist.json / ops.json.
 struct PlayerListEntry {
-  std::string name;  // "Notch"
-  std::string uuid;  // dashed or undashed; empty when the file omits it
-  int level = 0;     // ops.json "level" (whitelist entries are always 0)
+  std::string name; // "Notch"
+  std::string uuid; // dashed or undashed; empty when the file omits it
+  int level = 0;    // ops.json "level" (whitelist entries are always 0)
 };
 
 // Reads a whitelist.json / ops.json style file. Missing or malformed files

@@ -118,10 +118,14 @@ int gamemode_from_property(const std::string& raw) {
   v.reserve(raw.size());
   for (char c : raw)
     v.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
-  if (v == "survival" || v == "0") return 0;
-  if (v == "creative" || v == "1") return 1;
-  if (v == "adventure" || v == "2") return 2;
-  if (v == "spectator" || v == "3") return 3;
+  if (v == "survival" || v == "0")
+    return 0;
+  if (v == "creative" || v == "1")
+    return 1;
+  if (v == "adventure" || v == "2")
+    return 2;
+  if (v == "spectator" || v == "3")
+    return 3;
   return -1;
 }
 
@@ -429,9 +433,8 @@ int main(int argc, char** argv) {
   // level.dat when present (else the defaults below, which sit inside chunk
   // (0,0) so a fresh/trimmed world still shows terrain).
   if (!cfg.world_dir.empty()) {
-    auto anvil =
-        mc::world::AnvilWorld::open_world(cfg.world_dir, mc::world::kOverworldMinSectionY,
-                                          mc::world::kOverworldSectionCount);
+    auto anvil = mc::world::AnvilWorld::open_world(cfg.world_dir, mc::world::kOverworldMinSectionY,
+                                                   mc::world::kOverworldSectionCount);
     if (!anvil) {
       log::error("--world ", cfg.world_dir.string(), " is not a readable directory");
       return 1;
@@ -443,8 +446,7 @@ int main(int argc, char** argv) {
       settings.spawn_x = std::get<0>(*spawn);
       settings.spawn_y = std::get<1>(*spawn);
       settings.spawn_z = std::get<2>(*spawn);
-      log::info("world spawn: ", settings.spawn_x, ", ", settings.spawn_y, ", ",
-                settings.spawn_z);
+      log::info("world spawn: ", settings.spawn_x, ", ", settings.spawn_y, ", ", settings.spawn_z);
     } else {
       log::warn("--world: no level.dat spawn found; using ", settings.spawn_x, ",",
                 settings.spawn_y, ",", settings.spawn_z);
@@ -460,8 +462,10 @@ int main(int argc, char** argv) {
   for (const auto& [rid, entries] : settings.client_config.registries) {
     bool has_plains = false, has_void = false;
     for (const auto& e : entries) {
-      if (e == "minecraft:plains") has_plains = true;
-      if (e == "minecraft:the_void") has_void = true;
+      if (e == "minecraft:plains")
+        has_plains = true;
+      if (e == "minecraft:the_void")
+        has_void = true;
     }
     if (has_plains && has_void) {
       settings.biome_registry = entries;

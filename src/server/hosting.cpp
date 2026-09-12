@@ -25,8 +25,10 @@ std::string read_file(const fs::path& path) {
 
 std::string trim(const std::string& s) {
   size_t b = 0, e = s.size();
-  while (b < e && std::isspace(static_cast<unsigned char>(s[b]))) ++b;
-  while (e > b && std::isspace(static_cast<unsigned char>(s[e - 1]))) --e;
+  while (b < e && std::isspace(static_cast<unsigned char>(s[b])))
+    ++b;
+  while (e > b && std::isspace(static_cast<unsigned char>(s[e - 1])))
+    --e;
   return s.substr(b, e - b);
 }
 
@@ -65,10 +67,16 @@ std::string unescape_properties(const std::string& s) {
         for (int k = 0; k < 4; ++k) {
           const char h = s[i + 2 + static_cast<size_t>(k)];
           code <<= 4;
-          if (h >= '0' && h <= '9') code |= static_cast<unsigned>(h - '0');
-          else if (h >= 'a' && h <= 'f') code |= static_cast<unsigned>(h - 'a' + 10);
-          else if (h >= 'A' && h <= 'F') code |= static_cast<unsigned>(h - 'A' + 10);
-          else { ok = false; break; }
+          if (h >= '0' && h <= '9')
+            code |= static_cast<unsigned>(h - '0');
+          else if (h >= 'a' && h <= 'f')
+            code |= static_cast<unsigned>(h - 'a' + 10);
+          else if (h >= 'A' && h <= 'F')
+            code |= static_cast<unsigned>(h - 'A' + 10);
+          else {
+            ok = false;
+            break;
+          }
         }
         if (ok) {
           if (code < 0x80) {
@@ -127,8 +135,7 @@ std::vector<PlayerListEntry> parse_player_list(const std::string& text) {
         const size_t value_close = body.find('"', value_start + 1);
         if (value_close == std::string::npos)
           break;
-        const std::string value =
-            body.substr(value_start + 1, value_close - value_start - 1);
+        const std::string value = body.substr(value_start + 1, value_close - value_start - 1);
         if (key == "name")
           entry.name = value;
         else if (key == "uuid")
@@ -138,7 +145,7 @@ std::vector<PlayerListEntry> parse_player_list(const std::string& text) {
         const size_t number_end = body.find_first_of(",}", value_start);
         const std::string value =
             body.substr(value_start, number_end == std::string::npos ? std::string::npos
-                                                                    : number_end - value_start);
+                                                                     : number_end - value_start);
         if (key == "level")
           entry.level = std::atoi(value.c_str());
         scan = number_end == std::string::npos ? body.size() : number_end;
@@ -152,7 +159,7 @@ std::vector<PlayerListEntry> parse_player_list(const std::string& text) {
   return out;
 }
 
-}  // namespace
+} // namespace
 
 ServerProperties ServerProperties::load(const fs::path& dir) {
   ServerProperties out;
@@ -173,7 +180,8 @@ ServerProperties ServerProperties::load(const fs::path& dir) {
       out.values_.emplace(trimmed, std::string());
       continue;
     }
-    out.values_.emplace(trim(trimmed.substr(0, eq)), unescape_properties(trim(trimmed.substr(eq + 1))));
+    out.values_.emplace(trim(trimmed.substr(0, eq)),
+                        unescape_properties(trim(trimmed.substr(eq + 1))));
   }
   return out;
 }
@@ -190,8 +198,10 @@ bool ServerProperties::get_bool(const std::string& key, bool fallback) const {
   if (it == values_.end())
     return fallback;
   const std::string v = lower(trim(it->second));
-  if (v == "true" || v == "1" || v == "yes") return true;
-  if (v == "false" || v == "0" || v == "no") return false;
+  if (v == "true" || v == "1" || v == "yes")
+    return true;
+  if (v == "false" || v == "0" || v == "no")
+    return false;
   return fallback;
 }
 
@@ -216,7 +226,7 @@ std::vector<std::string> ServerProperties::get_list(const std::string& key) cons
   while (pos <= it->second.size()) {
     const size_t comma = it->second.find(',', pos);
     const std::string part = trim(comma == std::string::npos ? it->second.substr(pos)
-                                                            : it->second.substr(pos, comma - pos));
+                                                             : it->second.substr(pos, comma - pos));
     if (!part.empty())
       out.push_back(part);
     if (comma == std::string::npos)

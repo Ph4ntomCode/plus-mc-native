@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "world/memory_world.h"
 
-#include "world/chunk.h"
 #include "world/block_states.h"
+#include "world/chunk.h"
 
 namespace mc::world {
 
@@ -32,16 +32,13 @@ Chunk make_air_chunk(int cx, int cz, int min_section_y, int section_count) {
     sec.biome_cells.assign(64, 0);
   }
   // Zero-heightmaps (all air columns).
-  chunk.heightmaps.emplace_back(HeightmapType::MotionBlockingNoLeaves,
-                                std::vector<int64_t>(37, 0));
-  chunk.heightmaps.emplace_back(HeightmapType::MotionBlocking,
-                                std::vector<int64_t>(37, 0));
-  chunk.heightmaps.emplace_back(HeightmapType::WorldSurface,
-                                std::vector<int64_t>(37, 0));
+  chunk.heightmaps.emplace_back(HeightmapType::MotionBlockingNoLeaves, std::vector<int64_t>(37, 0));
+  chunk.heightmaps.emplace_back(HeightmapType::MotionBlocking, std::vector<int64_t>(37, 0));
+  chunk.heightmaps.emplace_back(HeightmapType::WorldSurface, std::vector<int64_t>(37, 0));
   return chunk;
 }
 
-}  // namespace
+} // namespace
 
 std::optional<Chunk> MemoryWorld::load_chunk(int cx, int cz) const {
   std::lock_guard<std::mutex> lock(mu_);
@@ -53,15 +50,13 @@ std::optional<Chunk> MemoryWorld::load_chunk(int cx, int cz) const {
   return make_air_chunk(cx, cz, min_section_y_, section_count_);
 }
 
-std::optional<std::reference_wrapper<Chunk>> MemoryWorld::modify_chunk(int cx,
-                                                                      int cz) {
+std::optional<std::reference_wrapper<Chunk>> MemoryWorld::modify_chunk(int cx, int cz) {
   std::lock_guard<std::mutex> lock(mu_);
   auto k = key(cx, cz);
   auto it = chunks_.find(k);
   if (it == chunks_.end()) {
     evict_if_needed_locked();
-    auto [ins, _] = chunks_.emplace(
-        k, make_air_chunk(cx, cz, min_section_y_, section_count_));
+    auto [ins, _] = chunks_.emplace(k, make_air_chunk(cx, cz, min_section_y_, section_count_));
     lru_tick_[k] = ++lru_clock_;
     return ins->second;
   }
@@ -73,20 +68,18 @@ BlockStateKey MemoryWorld::get_block_state(int cx, int cz, int x, int y, int z) 
   std::lock_guard<std::mutex> lock(mu_);
   auto it = chunks_.find(key(cx, cz));
   if (it == chunks_.end())
-    return BlockStateKey{"minecraft:air", ""};  // generated-but-unmodified = air
+    return BlockStateKey{"minecraft:air", ""}; // generated-but-unmodified = air
   lru_tick_[key(cx, cz)] = ++lru_clock_;
   return it->second.block_state_at(x, y, z);
 }
 
-bool MemoryWorld::set_block_state(int cx, int cz, int x, int y, int z,
-                                  const BlockStateKey& key) {
+bool MemoryWorld::set_block_state(int cx, int cz, int x, int y, int z, const BlockStateKey& key) {
   std::lock_guard<std::mutex> lock(mu_);
   const int64_t k = this->key(cx, cz);
   auto it = chunks_.find(k);
   if (it == chunks_.end()) {
     evict_if_needed_locked();
-    auto [ins, _] = chunks_.emplace(
-        k, make_air_chunk(cx, cz, min_section_y_, section_count_));
+    auto [ins, _] = chunks_.emplace(k, make_air_chunk(cx, cz, min_section_y_, section_count_));
     ins->second.set_block_state(x, y, z, key);
     lru_tick_[k] = ++lru_clock_;
     return true;
@@ -95,4 +88,4 @@ bool MemoryWorld::set_block_state(int cx, int cz, int x, int y, int z,
   return it->second.set_block_state(x, y, z, key);
 }
 
-}  // namespace mc::world
+} // namespace mc::world

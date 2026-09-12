@@ -19,8 +19,8 @@ namespace mc::server {
 
 namespace {
 
-using mc::protocol::State; // handshake next_state values
 using mc::core::json_escape;
+using mc::protocol::State; // handshake next_state values
 
 // Status clientbound ids.
 constexpr int kStatusResponseId = 0x00;
@@ -30,7 +30,6 @@ constexpr int kStatusPongId = 0x01;
 // (raw control bytes would make the response invalid JSON). Iterate as unsigned
 // char: UTF-8 continuation bytes are negative as plain char and must pass
 // through untouched, never be treated as control characters.
-
 
 std::string status_json(const StatusInfo& info) {
   return "{\"version\":{\"name\":\"" + json_escape(info.version_name) +

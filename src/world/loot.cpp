@@ -89,7 +89,7 @@ const std::unordered_map<std::string, int>& tool_index() {
   return index;
 }
 
-}  // namespace
+} // namespace
 
 int held_pickaxe_tier(const std::string& held_item) {
   // Only pickaxes matter: every needs_* block is mineable/pickaxe (asserted by
@@ -116,7 +116,7 @@ int block_min_pickaxe_tier(const std::string& block_name) {
 }
 
 std::vector<BlockDrop> resolve_block_drops(const BlockStateKey& state,
-                                          const std::string& held_item) {
+                                           const std::string& held_item) {
   if (state.name == "minecraft:air" || state.name == "minecraft:cave_air" ||
       state.name == "minecraft:void_air")
     return {};
@@ -140,7 +140,7 @@ std::vector<BlockDrop> resolve_block_drops(const BlockStateKey& state,
       current = nullptr;
     }
     if (current != nullptr)
-      continue;  // this pool already produced its drop
+      continue; // this pool already produced its drop
     // Chance-based drops are the "secondary" outcome (5% sapling, 10% flint,
     // fortune bonuses); only the block's first pool may use them, so the
     // guaranteed drops of later pools are not lost to a lucky roll.
@@ -149,8 +149,7 @@ std::vector<BlockDrop> resolve_block_drops(const BlockStateKey& state,
     if (!requirements_match(rule->requires_state, state.properties))
       continue;
     int32_t count = rule->count;
-    if (rule->alt_count > 0 &&
-        requirements_match(rule->alt_requires, state.properties))
+    if (rule->alt_count > 0 && requirements_match(rule->alt_requires, state.properties))
       count = rule->alt_count;
     if (count <= 0)
       count = 1;

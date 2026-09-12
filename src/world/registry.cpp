@@ -37,14 +37,15 @@ public:
     k.push_back('\0');
     k += key.properties;
     const auto it = map_.find(k);
-    if (it == map_.end()) return std::nullopt;
+    if (it == map_.end())
+      return std::nullopt;
     return it->second;
   }
 
 private:
   std::unordered_map<std::string, int32_t> map_;
 };
-}  // namespace
+} // namespace
 
 namespace {
 // Concrete singleton the two public accessors share (so observed_block_states
@@ -60,7 +61,7 @@ const StaticBlockStateTable& milestone_a_entries() {
   });
   return table;
 }
-}  // namespace
+} // namespace
 
 const BlockStateTable& milestone_a_block_states() {
   return milestone_a_entries();
@@ -98,7 +99,8 @@ const BlockStateTable& observed_block_states() {
           dup = true;
           break;
         }
-      if (!dup) states.emplace_back(e);
+      if (!dup)
+        states.emplace_back(e);
     }
     return StaticBlockStateTable(std::move(states));
   }();
@@ -107,7 +109,8 @@ const BlockStateTable& observed_block_states() {
 
 std::optional<int32_t> NameListBiomeTable::lookup(const std::string& name) const {
   const auto it = index_.find(name);
-  if (it == index_.end()) return std::nullopt;
+  if (it == index_.end())
+    return std::nullopt;
   return it->second;
 }
 

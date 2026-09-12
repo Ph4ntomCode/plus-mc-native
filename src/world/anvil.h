@@ -81,8 +81,7 @@ public:
   // next load/modify on any thread (callers must serialize mutation +
   // re-encode). Prefer set_block_state for cross-thread safety.
   std::optional<std::reference_wrapper<Chunk>> modify_chunk(int cx, int cz) override;
-  bool set_block_state(int cx, int cz, int x, int y, int z,
-                       const BlockStateKey& key) override;
+  bool set_block_state(int cx, int cz, int x, int y, int z, const BlockStateKey& key) override;
 
   // Reads the world's spawn point from <world>/level.dat (gzip NBT root
   // SpawnX/SpawnY/SpawnZ) when this world was opened via open_world and the
@@ -96,21 +95,31 @@ public:
   // error (the dirty set is retained so a retry can succeed).
   bool save_chunk(int cx, int cz) override;
   bool save_all() override;
-  bool flush() override { return save_all(); }
+  bool flush() override {
+    return save_all();
+  }
   // Ensures level.dat exists (creating a minimal one when missing). Returns
   // false only on I/O error. Called on world creation; idempotent.
   bool ensure_level_dat(int data_version = 4903);
 
-  bool valid() const { return valid_; }
-  const std::filesystem::path& region_dir() const { return region_dir_; }
+  bool valid() const {
+    return valid_;
+  }
+  const std::filesystem::path& region_dir() const {
+    return region_dir_;
+  }
   const std::filesystem::path& world_root() const;
-  int min_section_y() const override { return min_section_y_; }
-  int section_count() const override { return section_count_; }
+  int min_section_y() const override {
+    return min_section_y_;
+  }
+  int section_count() const override {
+    return section_count_;
+  }
 
   // Parses one region record payload (raw NBT bytes) into a Chunk. Exposed
   // for tests. Returns nullopt on any shape error.
-  static std::optional<Chunk> parse_chunk_record(const uint8_t* nbt, size_t len,
-                                                 int min_section_y, int section_count);
+  static std::optional<Chunk> parse_chunk_record(const uint8_t* nbt, size_t len, int min_section_y,
+                                                 int section_count);
 
 private:
   AnvilWorld(std::filesystem::path region_dir, int min_section_y, int section_count);

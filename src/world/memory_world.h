@@ -25,11 +25,14 @@ public:
   // generates a fresh void chunk.
   std::optional<Chunk> load_chunk(int cx, int cz) const override;
   std::optional<std::reference_wrapper<Chunk>> modify_chunk(int cx, int cz) override;
-  bool set_block_state(int cx, int cz, int x, int y, int z,
-                       const BlockStateKey& key) override;
+  bool set_block_state(int cx, int cz, int x, int y, int z, const BlockStateKey& key) override;
 
-  int min_section_y() const override { return min_section_y_; }
-  int section_count() const override { return section_count_; }
+  int min_section_y() const override {
+    return min_section_y_;
+  }
+  int section_count() const override {
+    return section_count_;
+  }
 
   // Cheaper than the default: reads the cached column in place instead of
   // copying it (breaks happen on the session path).
@@ -54,12 +57,16 @@ private:
   int section_count_;
 
   void evict_if_needed_locked() const {
-    if (chunks_.size() < kMaxChunks) return;
+    if (chunks_.size() < kMaxChunks)
+      return;
     // Evict LRU entry (linear scan over ticks; hits only when full).
     int64_t victim = 0;
     uint64_t best = UINT64_MAX;
     for (const auto& [k, tick] : lru_tick_) {
-      if (tick < best) { best = tick; victim = k; }
+      if (tick < best) {
+        best = tick;
+        victim = k;
+      }
     }
     chunks_.erase(victim);
     lru_tick_.erase(victim);
@@ -67,9 +74,8 @@ private:
   static int64_t key(int cx, int cz) {
     // Pack two int32 coords into an int64 without UB (shifting a negative
     // signed value is UB). Cast through uint32 first, then reinterpret.
-    return (static_cast<int64_t>(static_cast<uint32_t>(cx)) << 32) |
-            static_cast<uint32_t>(cz);
+    return (static_cast<int64_t>(static_cast<uint32_t>(cx)) << 32) | static_cast<uint32_t>(cz);
   }
 };
 
-}  // namespace mc::world
+} // namespace mc::world

@@ -34,12 +34,12 @@ namespace {
 
 int failures = 0;
 
-#define CHECK(cond)                                                       \
-  do {                                                                    \
-    if (!(cond)) {                                                        \
-      std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); \
-      ++failures;                                                         \
-    }                                                                     \
+#define CHECK(cond)                                                                                \
+  do {                                                                                             \
+    if (!(cond)) {                                                                                 \
+      std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);                         \
+      ++failures;                                                                                  \
+    }                                                                                              \
   } while (0)
 
 std::string to_hex(const std::vector<uint8_t>& v) {
@@ -66,7 +66,7 @@ std::vector<std::string> ow3_biome_order() {
   return names;
 }
 
-}  // namespace
+} // namespace
 
 int main(int argc, char** argv) {
   if (argc < 3) {
@@ -76,11 +76,13 @@ int main(int argc, char** argv) {
   const std::string region = std::string(argv[1]) + "/ow3region";
   auto world = mc::world::AnvilWorld::open_region_dir(region);
   CHECK(world != nullptr);
-  if (!world) return 1;
+  if (!world)
+    return 1;
 
   auto chunk = world->load_chunk(-2, -1);
   CHECK(chunk.has_value());
-  if (!chunk) return 1;
+  if (!chunk)
+    return 1;
   CHECK(chunk->x == -2 && chunk->z == -1);
   CHECK(chunk->sections.size() == 24);
 
@@ -88,7 +90,8 @@ int main(int argc, char** argv) {
   const mc::world::BlockStateTable& blocks = mc::world::observed_block_states();
   int data_sections = 0;
   for (const auto& s : chunk->sections) {
-    if (!s.has_blocks) continue;
+    if (!s.has_blocks)
+      continue;
     ++data_sections;
     // Every palette entry must resolve; a miss means the encode would fall
     // back to the void world for this chunk (the milestone-B table is not
@@ -96,22 +99,22 @@ int main(int argc, char** argv) {
     for (const auto& key : s.block_palette) {
       const auto id = blocks.lookup(key);
       if (!id) {
-        std::fprintf(stderr, "FAIL: state (%s, %s) missing from the table\n",
-                     key.name.c_str(), key.properties.c_str());
+        std::fprintf(stderr, "FAIL: state (%s, %s) missing from the table\n", key.name.c_str(),
+                     key.properties.c_str());
         ++failures;
       }
     }
   }
-  CHECK(data_sections > 4);  // bottom + surface + tree sections
+  CHECK(data_sections > 4); // bottom + surface + tree sections
 
   mc::world::NameListBiomeTable biomes(ow3_biome_order());
   auto body = mc::world::encode_chunk_body(*chunk, blocks, biomes);
   CHECK(body.has_value());
-  if (!body) return 1;
+  if (!body)
+    return 1;
 
   std::ifstream ref_file(argv[2]);
-  std::string ref_hex((std::istreambuf_iterator<char>(ref_file)),
-                      std::istreambuf_iterator<char>());
+  std::string ref_hex((std::istreambuf_iterator<char>(ref_file)), std::istreambuf_iterator<char>());
   while (!ref_hex.empty() && (ref_hex.back() == '\n' || ref_hex.back() == '\r'))
     ref_hex.pop_back();
   const std::string encoded = to_hex(*body);
@@ -124,9 +127,7 @@ int main(int argc, char** argv) {
   }
 
   if (failures == 0) {
-    std::printf(
-        "encode overworld test: OK (%zu bytes byte-identical to vanilla)\n",
-        body->size());
+    std::printf("encode overworld test: OK (%zu bytes byte-identical to vanilla)\n", body->size());
     return 0;
   }
   std::fprintf(stderr, "encode overworld test: %d failure(s)\n", failures);

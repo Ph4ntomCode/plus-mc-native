@@ -29,12 +29,12 @@ namespace {
 
 int failures = 0;
 
-#define CHECK(cond)                                                       \
-  do {                                                                    \
-    if (!(cond)) {                                                        \
-      std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); \
-      ++failures;                                                         \
-    }                                                                     \
+#define CHECK(cond)                                                                                \
+  do {                                                                                             \
+    if (!(cond)) {                                                                                 \
+      std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);                         \
+      ++failures;                                                                                  \
+    }                                                                                              \
   } while (0)
 
 std::string to_hex(const std::vector<uint8_t>& v) {
@@ -61,7 +61,7 @@ std::vector<std::string> fixture_biome_order() {
   return names;
 }
 
-}  // namespace
+} // namespace
 
 int main(int argc, char** argv) {
   if (argc < 3) {
@@ -70,11 +70,13 @@ int main(int argc, char** argv) {
   }
   auto world = mc::world::AnvilWorld::open_region_dir(argv[1]);
   CHECK(world != nullptr);
-  if (!world) return 1;
+  if (!world)
+    return 1;
 
   auto chunk = world->load_chunk(0, 0);
   CHECK(chunk.has_value());
-  if (!chunk) return 1;
+  if (!chunk)
+    return 1;
   CHECK(chunk->x == 0 && chunk->z == 0);
   CHECK(chunk->sections.size() == 24);
 
@@ -91,11 +93,16 @@ int main(int argc, char** argv) {
     }
     const auto id = blocks.lookup(s0.block_palette[static_cast<size_t>(cell)]);
     CHECK(id.has_value());
-    if (!id) return 1;
-    if (*id == 9) has_grass = true;
-    if (*id == 10) has_dirt = true;
-    if (*id == 85) has_bedrock = true;
-    if (*id != 0) ++non_air;
+    if (!id)
+      return 1;
+    if (*id == 9)
+      has_grass = true;
+    if (*id == 10)
+      has_dirt = true;
+    if (*id == 85)
+      has_bedrock = true;
+    if (*id != 0)
+      ++non_air;
   }
   CHECK(non_air == 1024);
   CHECK(has_grass && has_dirt && has_bedrock);
@@ -104,11 +111,11 @@ int main(int argc, char** argv) {
   mc::world::NameListBiomeTable biomes(fixture_biome_order());
   auto body = mc::world::encode_chunk_body(*chunk, blocks, biomes);
   CHECK(body.has_value());
-  if (!body) return 1;
+  if (!body)
+    return 1;
 
   std::ifstream ref_file(argv[2]);
-  std::string ref_hex((std::istreambuf_iterator<char>(ref_file)),
-                      std::istreambuf_iterator<char>());
+  std::string ref_hex((std::istreambuf_iterator<char>(ref_file)), std::istreambuf_iterator<char>());
   // Trim trailing whitespace.
   while (!ref_hex.empty() && (ref_hex.back() == '\n' || ref_hex.back() == '\r'))
     ref_hex.pop_back();
@@ -117,20 +124,17 @@ int main(int argc, char** argv) {
   if (encoded != ref_hex) {
     std::fprintf(stderr, "FAIL: encoded body differs from the vanilla capture\n");
     std::fprintf(stderr, "  encoded (%zu bytes): %.80s...\n", body->size(), encoded.c_str());
-    std::fprintf(stderr, "  capture (%zu bytes): %.80s...\n", ref_hex.size() / 2,
-                 ref_hex.c_str());
+    std::fprintf(stderr, "  capture (%zu bytes): %.80s...\n", ref_hex.size() / 2, ref_hex.c_str());
     ++failures;
   }
 
   // Heightmap entries must be 37 longs each on the wire, like the capture.
   // (Structural check only; byte equality above already covers content.)
   if (body->size() != ref_hex.size() / 2)
-    std::fprintf(stderr, "  sizes: encoded %zu vs capture %zu\n", body->size(),
-                 ref_hex.size() / 2);
+    std::fprintf(stderr, "  sizes: encoded %zu vs capture %zu\n", body->size(), ref_hex.size() / 2);
 
   if (failures == 0) {
-    std::printf("encode fixture test: OK (%zu bytes byte-identical to vanilla)\n",
-                body->size());
+    std::printf("encode fixture test: OK (%zu bytes byte-identical to vanilla)\n", body->size());
     return 0;
   }
   std::fprintf(stderr, "encode fixture test: %d failure(s)\n", failures);

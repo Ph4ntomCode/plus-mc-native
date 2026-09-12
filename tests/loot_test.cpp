@@ -54,7 +54,7 @@ void expect_drops(const char* name, const char* props, const char* held,
                      " held=" + (held[0] ? held : "(bare)") + " -> " + describe(got));
 }
 
-}  // namespace
+} // namespace
 
 int main() {
   using mc::world::block_min_pickaxe_tier;
@@ -73,16 +73,14 @@ int main() {
   check(block_min_pickaxe_tier("minecraft:stone") == 1, "stone needs any pickaxe");
   check(block_min_pickaxe_tier("minecraft:cobblestone") == 1, "cobblestone needs any pickaxe");
   check(block_min_pickaxe_tier("minecraft:iron_ore") == 2, "iron ore needs a stone pickaxe");
-  check(block_min_pickaxe_tier("minecraft:diamond_ore") == 3,
-        "diamond ore needs an iron pickaxe");
-  check(block_min_pickaxe_tier("minecraft:obsidian") == 4,
-        "obsidian needs a diamond pickaxe");
+  check(block_min_pickaxe_tier("minecraft:diamond_ore") == 3, "diamond ore needs an iron pickaxe");
+  check(block_min_pickaxe_tier("minecraft:obsidian") == 4, "obsidian needs a diamond pickaxe");
   check(block_min_pickaxe_tier("minecraft:snow") == 6,
         "snow needs a shovel we do not model (never drops)");
 
   // --- tool gate -----------------------------------------------------------
-  expect_drops("minecraft:stone", "", "", {});                          // bare hand
-  expect_drops("minecraft:stone", "", "minecraft:iron_sword", {});     // wrong tool
+  expect_drops("minecraft:stone", "", "", {});                     // bare hand
+  expect_drops("minecraft:stone", "", "minecraft:iron_sword", {}); // wrong tool
   expect_drops("minecraft:stone", "", "minecraft:wooden_pickaxe", {{"minecraft:cobblestone", 1}});
   expect_drops("minecraft:stone", "", "minecraft:iron_pickaxe", {{"minecraft:cobblestone", 1}});
   expect_drops("minecraft:cobblestone", "", "", {});
@@ -93,7 +91,7 @@ int main() {
   expect_drops("minecraft:obsidian", "", "minecraft:iron_pickaxe", {});
   expect_drops("minecraft:obsidian", "", "minecraft:diamond_pickaxe", {{"minecraft:obsidian", 1}});
   expect_drops("minecraft:snow", "", "", {});
-  expect_drops("minecraft:snow", "", "minecraft:iron_pickaxe", {});  // still no shovel
+  expect_drops("minecraft:snow", "", "minecraft:iron_pickaxe", {}); // still no shovel
   expect_drops("minecraft:cobweb", "", "", {});
 
   // --- blocks that need no tool -------------------------------------------

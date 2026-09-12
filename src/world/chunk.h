@@ -34,7 +34,7 @@ namespace mc::world {
 // MOTION_BLOCKING, MOTION_BLOCKING_NO_LEAVES) goes on the wire.
 enum class HeightmapType : uint8_t {
   WorldSurface = 1,
-  OceanFloor = 3,              // on disk (LIVE_WORLD), never sent
+  OceanFloor = 3, // on disk (LIVE_WORLD), never sent
   MotionBlocking = 4,
   MotionBlockingNoLeaves = 5,
 };
@@ -44,8 +44,8 @@ enum class HeightmapType : uint8_t {
 // normalized to sorted keys at parse time); resolution to a network id is the
 // registry's job (see world/block_states.h).
 struct BlockStateKey {
-  std::string name;        // "minecraft:grass_block"
-  std::string properties;  // "snowy=false" (empty when none)
+  std::string name;       // "minecraft:grass_block"
+  std::string properties; // "snowy=false" (empty when none)
 
   bool operator==(const BlockStateKey&) const = default;
 };
@@ -54,18 +54,18 @@ struct BlockStateKey {
 // from the disk container at parse time: 4096 for blocks (y-major: index =
 // (y*16+z)*16+x), 64 for biomes (4^3, same indexing at half resolution).
 struct Section {
-  int y = 0;  // section Y coordinate (e.g. -4..19 for the overworld)
+  int y = 0; // section Y coordinate (e.g. -4..19 for the overworld)
 
   // Block-state container. `has_blocks` is false when the disk section
   // omitted block_states entirely (pure air column).
   bool has_blocks = false;
   std::vector<BlockStateKey> block_palette;
-  std::vector<int32_t> block_cells;  // 4096 palette indices
+  std::vector<int32_t> block_cells; // 4096 palette indices
 
   // Biome container (4x4x4 = 64 cells).
   bool has_biomes = false;
   std::vector<std::string> biome_palette;
-  std::vector<int32_t> biome_cells;  // 64 palette indices
+  std::vector<int32_t> biome_cells; // 64 palette indices
 
   // Light data: present when the disk section carried a 2048-byte array.
   std::optional<std::vector<uint8_t>> sky_light;
@@ -104,8 +104,7 @@ struct Chunk {
 // from the dimension type (overworld: -4 and 24). Returns false when the NBT
 // lacks the expected shape (xPos/zPos, sections). Gaps in the section list
 // are filled with empty sections so the column always spans the full range.
-bool parse_chunk_nbt(const nbt::Value& root, int min_section_y, int section_count,
-                     Chunk* out);
+bool parse_chunk_nbt(const nbt::Value& root, int min_section_y, int section_count, Chunk* out);
 
 // Serializes `chunk` to the Value tree that the region writer stores (the
 // root compound of a region record). Inverse of parse_chunk_nbt(): the
@@ -143,8 +142,7 @@ public:
 // capture's (5,4,1) — clients route entries by type varint so any order is
 // valid (vanilla's own order varies run to run); byte comparisons against
 // captures must either match this order or normalize heightmap order.
-std::optional<std::vector<uint8_t>> encode_chunk_body(const Chunk& chunk,
-                                                      const BlockStateTable& blocks,
-                                                      const BiomeNameTable& biomes);
+std::optional<std::vector<uint8_t>>
+encode_chunk_body(const Chunk& chunk, const BlockStateTable& blocks, const BiomeNameTable& biomes);
 
 } // namespace mc::world

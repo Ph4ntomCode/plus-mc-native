@@ -16,7 +16,8 @@ namespace {
 
 bool unpack_cells(const std::vector<int64_t>& longs, int bits, int count,
                   std::vector<int32_t>* out) {
-  if (bits < 1 || bits > 31) return false;
+  if (bits < 1 || bits > 31)
+    return false;
   // 26.2 disk (and wire) use the legacy PackedIntegerArray layout: values
   // are packed per-long with no straddling (values_per_long = floor(64/bits),
   // the high bits of each long are unused when 64 % bits != 0). This wastes
@@ -25,14 +26,16 @@ bool unpack_cells(const std::vector<int64_t>& longs, int bits, int count,
   // Heightmaps also show this (9 bits x 256 = 37 longs, not 36).
   const int per_long = 64 / bits;
   const size_t needed = static_cast<size_t>((count + per_long - 1) / per_long);
-  if (longs.size() < needed) return false;
+  if (longs.size() < needed)
+    return false;
   out->resize(static_cast<size_t>(count));
   const uint64_t mask = (1ULL << bits) - 1;
   for (size_t i = 0; i < needed; ++i) {
     const uint64_t w = static_cast<uint64_t>(longs[i]);
     for (int k = 0; k < per_long; ++k) {
       const size_t cell = i * static_cast<size_t>(per_long) + static_cast<size_t>(k);
-      if (cell >= static_cast<size_t>(count)) break;
+      if (cell >= static_cast<size_t>(count))
+        break;
       (*out)[cell] = static_cast<int32_t>((w >> (k * bits)) & mask);
     }
   }
@@ -45,45 +48,52 @@ bool unpack_cells(const std::vector<int64_t>& longs, int bits, int count,
 
 int bits_needed(size_t size) {
   int bits = 0;
-  while ((size_t{1} << bits) < size) ++bits;
+  while ((size_t{1} << bits) < size)
+    ++bits;
   return bits;
 }
 
 int block_bits_for_palette_size(size_t size) {
-  if (size <= 1) return 0;
-  if (size <= 16) return 4;
+  if (size <= 1)
+    return 0;
+  if (size <= 16)
+    return 4;
   const int b = bits_needed(size);
   return b <= 15 ? b : -1;
 }
 
 int biome_bits_for_palette_size(size_t size) {
-  if (size <= 1) return 0;
-  if (size == 2) return 1;
-  if (size <= 4) return 2;
-  if (size <= 8) return 3;
+  if (size <= 1)
+    return 0;
+  if (size == 2)
+    return 1;
+  if (size <= 4)
+    return 2;
+  if (size <= 8)
+    return 3;
   const int b = bits_needed(size);
   return b <= 15 ? b : -1;
 }
 
 size_t long_count_for(int cells, int bits) {
-  if (bits == 0) return 0;
+  if (bits == 0)
+    return 0;
   const size_t per_long = static_cast<size_t>(64 / bits);
   return (static_cast<size_t>(cells) + per_long - 1) / per_long;
 }
 
 constexpr int kBlockGlobalBits = 15;
 
-bool pack_cells(const std::vector<int32_t>& values, int bits,
-                std::vector<int64_t>* out) {
+bool pack_cells(const std::vector<int32_t>& values, int bits, std::vector<int64_t>* out) {
   const int per_long = 64 / bits;
-  const size_t nlongs =
-      (values.size() + static_cast<size_t>(per_long) - 1) / per_long;
+  const size_t nlongs = (values.size() + static_cast<size_t>(per_long) - 1) / per_long;
   std::vector<uint64_t> words(nlongs, 0);
   for (size_t i = 0; i < values.size(); ++i) {
     const int32_t v = values[i];
-    if (v < 0 || v >= (1LL << bits)) return false;
-    words[i / static_cast<size_t>(per_long)] |=
-        static_cast<uint64_t>(v) << ((i % static_cast<size_t>(per_long)) * bits);
+    if (v < 0 || v >= (1LL << bits))
+      return false;
+    words[i / static_cast<size_t>(per_long)] |= static_cast<uint64_t>(v)
+                                                << ((i % static_cast<size_t>(per_long)) * bits);
   }
   out->resize(nlongs);
   for (size_t i = 0; i < nlongs; ++i)
@@ -94,17 +104,21 @@ bool pack_cells(const std::vector<int32_t>& values, int bits,
 bool append_container(mc::net::Writer& w, const std::vector<int32_t>& cells,
                       const std::vector<int32_t>& ids, int bits) {
   if (bits == 0) {
-    if (ids.size() != 1) return false;
+    if (ids.size() != 1)
+      return false;
     w.u8(0);
     w.varint(static_cast<uint32_t>(ids[0]));
     return true;
   }
   for (const int32_t c : cells) {
-    if (c < 0 || static_cast<size_t>(c) >= ids.size()) return false;
-    if (c >= (1 << bits)) return false;
+    if (c < 0 || static_cast<size_t>(c) >= ids.size())
+      return false;
+    if (c >= (1 << bits))
+      return false;
   }
   std::vector<int64_t> packed;
-  if (!pack_cells(cells, bits, &packed)) return false;
+  if (!pack_cells(cells, bits, &packed))
+    return false;
   w.u8(static_cast<uint8_t>(bits));
   w.varint(static_cast<uint32_t>(ids.size()));
   for (const int32_t id : ids)
@@ -116,26 +130,29 @@ bool append_container(mc::net::Writer& w, const std::vector<int32_t>& cells,
 
 constexpr int kHeightmapLongs = 37;
 
-const HeightmapType kClientHeightmaps[] = {
-    HeightmapType::MotionBlockingNoLeaves, HeightmapType::MotionBlocking,
-    HeightmapType::WorldSurface};
+const HeightmapType kClientHeightmaps[] = {HeightmapType::MotionBlockingNoLeaves,
+                                           HeightmapType::MotionBlocking,
+                                           HeightmapType::WorldSurface};
 
 bool all_zero(const std::vector<uint8_t>& v) {
   for (const uint8_t b : v)
-    if (b != 0) return false;
+    if (b != 0)
+      return false;
   return true;
 }
 
 const std::vector<int64_t>* find_heightmap(const Chunk& chunk, HeightmapType t) {
   for (const auto& [type, data] : chunk.heightmaps) {
-    if (type == t) return &data;
+    if (type == t)
+      return &data;
   }
   return nullptr;
 }
 
 std::vector<int64_t>* find_heightmap_mut(Chunk& chunk, HeightmapType t) {
   for (auto& [type, data] : chunk.heightmaps) {
-    if (type == t) return &data;
+    if (type == t)
+      return &data;
   }
   return nullptr;
 }
@@ -152,20 +169,21 @@ bool is_leaves_key(const BlockStateKey& k) {
 }
 
 bool is_opaque_for(HeightmapType t, const BlockStateKey& k) {
-  if (is_air_key(k)) return false;
+  if (is_air_key(k))
+    return false;
   switch (t) {
-    case HeightmapType::WorldSurface:
-      return true; // NOT_AIR
-    case HeightmapType::OceanFloor:
-    case HeightmapType::MotionBlocking:
-      // MATERIAL_MOTION_BLOCKING: blocksMotion || fluid not empty.
-      // Approximation: every non-air is considered motion-blocking except
-      // we already know air is excluded. Tall grass etc. is slightly
-      // over-counted but far better than stale heightmaps; the exact
-      // blocksMotion table would need per-block data from the jar.
-      return true;
-    case HeightmapType::MotionBlockingNoLeaves:
-      return !is_leaves_key(k);
+  case HeightmapType::WorldSurface:
+    return true; // NOT_AIR
+  case HeightmapType::OceanFloor:
+  case HeightmapType::MotionBlocking:
+    // MATERIAL_MOTION_BLOCKING: blocksMotion || fluid not empty.
+    // Approximation: every non-air is considered motion-blocking except
+    // we already know air is excluded. Tall grass etc. is slightly
+    // over-counted but far better than stale heightmaps; the exact
+    // blocksMotion table would need per-block data from the jar.
+    return true;
+  case HeightmapType::MotionBlockingNoLeaves:
+    return !is_leaves_key(k);
   }
   return true;
 }
@@ -173,15 +191,18 @@ bool is_opaque_for(HeightmapType t, const BlockStateKey& k) {
 int heightmap_bits_for_height(int height) {
   int bits = 0;
   // bits = ceil(log2(height+1)) – matches Heightmap(<height+1>).
-  while ((1 << bits) < height + 1) ++bits;
-  if (bits < 1) bits = 1;
+  while ((1 << bits) < height + 1)
+    ++bits;
+  if (bits < 1)
+    bits = 1;
   return bits;
 }
 
 void set_heightmap_entry(std::vector<int64_t>& longs, int idx, int value, int bits) {
   const int per_long = 64 / bits;
   const size_t need = static_cast<size_t>((256 + per_long - 1) / per_long);
-  if (longs.size() != need) longs.assign(need, 0);
+  if (longs.size() != need)
+    longs.assign(need, 0);
   const int li = idx / per_long;
   const int off = (idx % per_long) * bits;
   const uint64_t mask = (bits >= 64 ? ~0ULL : ((1ULL << bits) - 1ULL));
@@ -198,18 +219,23 @@ const BlockStateKey* get_state_at(const Chunk& chunk, int x, int y, int z) {
   if (sec_idx < 0 || sec_idx >= static_cast<int>(chunk.sections.size()))
     return nullptr;
   const Section& s = chunk.sections[static_cast<size_t>(sec_idx)];
-  if (!s.has_blocks) return nullptr;
-  if (s.block_palette.empty() || s.block_cells.empty()) return nullptr;
+  if (!s.has_blocks)
+    return nullptr;
+  if (s.block_palette.empty() || s.block_cells.empty())
+    return nullptr;
   const int ly = static_cast<int>(static_cast<unsigned>(y) & 0xFU);
   const int cell = ((ly * 16) + z) * 16 + x;
-  if (cell < 0 || static_cast<size_t>(cell) >= s.block_cells.size()) return nullptr;
+  if (cell < 0 || static_cast<size_t>(cell) >= s.block_cells.size())
+    return nullptr;
   const int pi = s.block_cells[static_cast<size_t>(cell)];
-  if (pi < 0 || static_cast<size_t>(pi) >= s.block_palette.size()) return nullptr;
+  if (pi < 0 || static_cast<size_t>(pi) >= s.block_palette.size())
+    return nullptr;
   return &s.block_palette[static_cast<size_t>(pi)];
 }
 
 void recompute_column_heightmaps(Chunk& chunk, int col_x, int col_z) {
-  if (col_x < 0 || col_x >= 16 || col_z < 0 || col_z >= 16) return;
+  if (col_x < 0 || col_x >= 16 || col_z < 0 || col_z >= 16)
+    return;
   const int min_y = chunk.min_section_y * 16;
   const int height = static_cast<int>(chunk.sections.size()) * 16;
   const int max_y = min_y + height - 1;
@@ -240,20 +266,21 @@ void recompute_column_heightmaps(Chunk& chunk, int col_x, int col_z) {
       }
     }
     int value = 0;
-    if (found_y != -1000000) value = found_y + 1 - min_y;
+    if (found_y != -1000000)
+      value = found_y + 1 - min_y;
     set_heightmap_entry(longs, idx, value, bits);
   }
 }
 
-}  // namespace
+} // namespace
 
-bool parse_chunk_nbt(const nbt::Value& root, int min_section_y, int section_count,
-                     Chunk* out) {
+bool parse_chunk_nbt(const nbt::Value& root, int min_section_y, int section_count, Chunk* out) {
   const nbt::Value* xc = nbt::child(root, "xPos");
   const nbt::Value* zc = nbt::child(root, "zPos");
   auto xs = xc ? nbt::as_int(*xc) : std::nullopt;
   auto zs = zc ? nbt::as_int(*zc) : std::nullopt;
-  if (!xs || !zs) return false;
+  if (!xs || !zs)
+    return false;
   out->x = static_cast<int>(*xs);
   out->z = static_cast<int>(*zs);
   out->min_section_y = min_section_y;
@@ -264,7 +291,8 @@ bool parse_chunk_nbt(const nbt::Value& root, int min_section_y, int section_coun
   if (const auto* hm = nbt::child(root, "Heightmaps"); hm != nullptr) {
     for (const auto& [name, map] : hm->fields) {
       const auto* longs = nbt::as_longs(map);
-      if (!longs) continue;
+      if (!longs)
+        continue;
       HeightmapType t;
       if (name == "WORLD_SURFACE") {
         t = HeightmapType::WorldSurface;
@@ -282,14 +310,18 @@ bool parse_chunk_nbt(const nbt::Value& root, int min_section_y, int section_coun
   }
 
   const auto* sections = nbt::child(root, "sections");
-  if (sections == nullptr || sections->type != nbt::Tag::List) return false;
+  if (sections == nullptr || sections->type != nbt::Tag::List)
+    return false;
   for (const auto& sec : sections->items) {
-    if (sec.type != nbt::Tag::Compound) continue;
+    if (sec.type != nbt::Tag::Compound)
+      continue;
     const nbt::Value* yc = nbt::child(sec, "Y");
     auto yv = yc ? nbt::as_int(*yc) : std::nullopt;
-    if (!yv) continue;
+    if (!yv)
+      continue;
     const int idx = static_cast<int>(*yv) - min_section_y;
-    if (idx < 0 || idx >= section_count) continue;
+    if (idx < 0 || idx >= section_count)
+      continue;
     Section& s = out->sections[static_cast<size_t>(idx)];
 
     if (const auto* bs = nbt::child(sec, "block_states"); bs != nullptr) {
@@ -311,7 +343,8 @@ bool parse_chunk_nbt(const nbt::Value& root, int min_section_y, int section_coun
           }
           std::sort(props.begin(), props.end());
           for (size_t i = 0; i < props.size(); ++i) {
-            if (i) key.properties.push_back(',');
+            if (i)
+              key.properties.push_back(',');
             key.properties += props[i].first;
             key.properties.push_back('=');
             key.properties += props[i].second;
@@ -323,11 +356,11 @@ bool parse_chunk_nbt(const nbt::Value& root, int min_section_y, int section_coun
       const auto* data_child = nbt::child(*bs, "data");
       const auto* data = data_child ? nbt::as_longs(*data_child) : nullptr;
       if (dbits == 0) {
-        if (data != nullptr && !data->empty()) return false;
+        if (data != nullptr && !data->empty())
+          return false;
         s.block_cells.assign(kBlockCellsPerSection, 0);
       } else {
-        if (data == nullptr ||
-            data->size() != long_count_for(kBlockCellsPerSection, dbits) ||
+        if (data == nullptr || data->size() != long_count_for(kBlockCellsPerSection, dbits) ||
             !unpack_cells(*data, dbits, kBlockCellsPerSection, &s.block_cells))
           return false;
       }
@@ -346,11 +379,11 @@ bool parse_chunk_nbt(const nbt::Value& root, int min_section_y, int section_coun
       const auto* data_child = nbt::child(*bio, "data");
       const auto* data = data_child ? nbt::as_longs(*data_child) : nullptr;
       if (dbits == 0) {
-        if (data != nullptr && !data->empty()) return false;
+        if (data != nullptr && !data->empty())
+          return false;
         s.biome_cells.assign(kBiomeCellsPerSection, 0);
       } else {
-        if (data == nullptr ||
-            data->size() != long_count_for(kBiomeCellsPerSection, dbits) ||
+        if (data == nullptr || data->size() != long_count_for(kBiomeCellsPerSection, dbits) ||
             !unpack_cells(*data, dbits, kBiomeCellsPerSection, &s.biome_cells))
           return false;
       }
@@ -378,10 +411,18 @@ nbt::Value serialize_chunk_nbt(const Chunk& chunk, int32_t data_version) {
   for (const auto& [t, longs] : chunk.heightmaps) {
     std::string name;
     switch (t) {
-      case HeightmapType::WorldSurface: name = "WORLD_SURFACE"; break;
-      case HeightmapType::OceanFloor: name = "OCEAN_FLOOR"; break;
-      case HeightmapType::MotionBlocking: name = "MOTION_BLOCKING"; break;
-      case HeightmapType::MotionBlockingNoLeaves: name = "MOTION_BLOCKING_NO_LEAVES"; break;
+    case HeightmapType::WorldSurface:
+      name = "WORLD_SURFACE";
+      break;
+    case HeightmapType::OceanFloor:
+      name = "OCEAN_FLOOR";
+      break;
+    case HeightmapType::MotionBlocking:
+      name = "MOTION_BLOCKING";
+      break;
+    case HeightmapType::MotionBlockingNoLeaves:
+      name = "MOTION_BLOCKING_NO_LEAVES";
+      break;
     }
     hm_fields.emplace_back(name, make_long_array(longs));
   }
@@ -407,12 +448,14 @@ nbt::Value serialize_chunk_nbt(const Chunk& chunk, int32_t data_version) {
           size_t pos = 0;
           while (pos < rem.size()) {
             size_t comma = rem.find(',', pos);
-            std::string kv = (comma == std::string::npos) ? rem.substr(pos) : rem.substr(pos, comma - pos);
+            std::string kv =
+                (comma == std::string::npos) ? rem.substr(pos) : rem.substr(pos, comma - pos);
             size_t eq = kv.find('=');
             if (eq != std::string::npos) {
               props.emplace_back(kv.substr(0, eq), make_string(kv.substr(eq + 1)));
             }
-            if (comma == std::string::npos) break;
+            if (comma == std::string::npos)
+              break;
             pos = comma + 1;
           }
           entry.emplace_back("Properties", make_compound(std::move(props)));
@@ -476,14 +519,14 @@ nbt::Value serialize_chunk_nbt(const Chunk& chunk, int32_t data_version) {
   root.emplace_back("fluid_ticks", make_list(Tag::Compound, {}));
   root.emplace_back("PostProcessing", make_list(Tag::List, {}));
   root.emplace_back("structures", make_compound({
-      {"starts", make_compound({})},
-      {"References", make_compound({})},
-  }));
+                                      {"starts", make_compound({})},
+                                      {"References", make_compound({})},
+                                  }));
   return make_compound(std::move(root));
 }
 
-std::optional<std::vector<uint8_t>> encode_chunk_body(
-    const Chunk& chunk, const BlockStateTable& blocks, const BiomeNameTable& biomes) {
+std::optional<std::vector<uint8_t>>
+encode_chunk_body(const Chunk& chunk, const BlockStateTable& blocks, const BiomeNameTable& biomes) {
   mc::net::Writer w;
   w.u32(static_cast<uint32_t>(chunk.x));
   w.u32(static_cast<uint32_t>(chunk.z));
@@ -494,10 +537,12 @@ std::optional<std::vector<uint8_t>> encode_chunk_body(
     w.varint(static_cast<uint32_t>(t));
     if (data != nullptr) {
       w.varint(static_cast<uint32_t>(data->size()));
-      for (const int64_t v : *data) w.i64(v);
+      for (const int64_t v : *data)
+        w.i64(v);
     } else {
       w.varint(kHeightmapLongs);
-      for (int i = 0; i < kHeightmapLongs; ++i) w.i64(0);
+      for (int i = 0; i < kHeightmapLongs; ++i)
+        w.i64(0);
     }
   }
 
@@ -520,7 +565,8 @@ std::optional<std::vector<uint8_t>> encode_chunk_body(
       per_entry_fluid.assign(s.block_palette.size(), 0);
       for (size_t p = 0; p < s.block_palette.size(); ++p) {
         const auto id = blocks.lookup(s.block_palette[p]);
-        if (!id) return std::nullopt;
+        if (!id)
+          return std::nullopt;
         id_of_entry[p] = *id;
         int rank = -1;
         for (size_t q = 0; q < block_ids.size(); ++q) {
@@ -535,8 +581,7 @@ std::optional<std::vector<uint8_t>> encode_chunk_body(
         }
         cell_rank[p] = rank;
         const BlockStateKey& key = s.block_palette[p];
-        const bool air_like = key.name == "minecraft:air" ||
-                              key.name == "minecraft:cave_air" ||
+        const bool air_like = key.name == "minecraft:air" || key.name == "minecraft:cave_air" ||
                               key.name == "minecraft:void_air";
         per_entry_nonair[p] = air_like ? 0 : 1;
         if (key.name == "minecraft:water" || key.name == "minecraft:lava" ||
@@ -546,7 +591,8 @@ std::optional<std::vector<uint8_t>> encode_chunk_body(
       std::vector<int32_t> cells(s.block_cells.size());
       for (size_t i = 0; i < s.block_cells.size(); ++i) {
         const size_t p = static_cast<size_t>(s.block_cells[i]);
-        if (p >= cell_rank.size() || cell_rank[p] < 0) return std::nullopt;
+        if (p >= cell_rank.size() || cell_rank[p] < 0)
+          return std::nullopt;
         cells[i] = cell_rank[p];
         non_air += per_entry_nonair[p];
         fluid += per_entry_fluid[p];
@@ -557,9 +603,11 @@ std::optional<std::vector<uint8_t>> encode_chunk_body(
           cells[i] = id_of_entry[p];
         }
         std::vector<int64_t> packed;
-        if (!pack_cells(cells, kBlockGlobalBits, &packed)) return std::nullopt;
+        if (!pack_cells(cells, kBlockGlobalBits, &packed))
+          return std::nullopt;
         sec.u8(static_cast<uint8_t>(kBlockGlobalBits));
-        for (const int64_t v : packed) sec.i64(v);
+        for (const int64_t v : packed)
+          sec.i64(v);
       } else {
         const int bits = block_bits_for_palette_size(block_ids.size());
         if (!append_container(sec, cells, block_ids, bits))
@@ -576,7 +624,8 @@ std::optional<std::vector<uint8_t>> encode_chunk_body(
       std::vector<int32_t> rank(s.biome_palette.size(), -1);
       for (size_t p = 0; p < s.biome_palette.size(); ++p) {
         const auto id = biomes.lookup(s.biome_palette[p]);
-        if (!id) return std::nullopt;
+        if (!id)
+          return std::nullopt;
         id_of_entry2[p] = *id;
         int r = -1;
         for (size_t q = 0; q < biome_ids.size(); ++q)
@@ -593,20 +642,24 @@ std::optional<std::vector<uint8_t>> encode_chunk_body(
       std::vector<int32_t> cells(s.biome_cells.size());
       for (size_t i = 0; i < s.biome_cells.size(); ++i) {
         const size_t p = static_cast<size_t>(s.biome_cells[i]);
-        if (p >= rank.size() || rank[p] < 0) return std::nullopt;
+        if (p >= rank.size() || rank[p] < 0)
+          return std::nullopt;
         cells[i] = rank[p];
       }
       if (biome_ids.size() > 8) {
         const int bits = bits_needed(biomes.registry_size());
-        if (bits < 1 || bits > 8) return std::nullopt;
+        if (bits < 1 || bits > 8)
+          return std::nullopt;
         for (size_t i = 0; i < s.biome_cells.size(); ++i) {
           const size_t p = static_cast<size_t>(s.biome_cells[i]);
           cells[i] = id_of_entry2[p];
         }
         std::vector<int64_t> packed;
-        if (!pack_cells(cells, bits, &packed)) return std::nullopt;
+        if (!pack_cells(cells, bits, &packed))
+          return std::nullopt;
         sec.u8(static_cast<uint8_t>(bits));
-        for (const int64_t v : packed) sec.i64(v);
+        for (const int64_t v : packed)
+          sec.i64(v);
       } else {
         const int bits = biome_bits_for_palette_size(biome_ids.size());
         if (!append_container(sec, cells, biome_ids, bits))
@@ -618,10 +671,8 @@ std::optional<std::vector<uint8_t>> encode_chunk_body(
     }
 
     const std::vector<uint8_t> bytes = std::move(sec).take();
-    const uint16_t fluid_count = static_cast<uint16_t>(
-        fluid > 0xFFFF ? 0xFFFF : fluid);
-    const uint16_t block_count = static_cast<uint16_t>(
-        non_air > 0xFFFF ? 0xFFFF : non_air);
+    const uint16_t fluid_count = static_cast<uint16_t>(fluid > 0xFFFF ? 0xFFFF : fluid);
+    const uint16_t block_count = static_cast<uint16_t>(non_air > 0xFFFF ? 0xFFFF : non_air);
     section_bytes.push_back(static_cast<uint8_t>(block_count >> 8));
     section_bytes.push_back(static_cast<uint8_t>(block_count));
     section_bytes.push_back(static_cast<uint8_t>(fluid_count >> 8));
@@ -639,12 +690,11 @@ std::optional<std::vector<uint8_t>> encode_chunk_body(
       any_disk_light = true;
     if (!s.has_blocks)
       continue;
-    const bool air_only = std::all_of(s.block_palette.begin(), s.block_palette.end(),
-                                      [](const BlockStateKey& k) {
-                                        return k.name == "minecraft:air" ||
-                                               k.name == "minecraft:cave_air" ||
-                                               k.name == "minecraft:void_air";
-                                      });
+    const bool air_only =
+        std::all_of(s.block_palette.begin(), s.block_palette.end(), [](const BlockStateKey& k) {
+          return k.name == "minecraft:air" || k.name == "minecraft:cave_air" ||
+                 k.name == "minecraft:void_air";
+        });
     if (!air_only && s.y > highest_block_section)
       highest_block_section = s.y;
   }
@@ -654,19 +704,19 @@ std::optional<std::vector<uint8_t>> encode_chunk_body(
   if (lit) {
     const int min_light_y = chunk.min_section_y - 1;
     int top_light_y = highest_block_section + 1;
-    const int max_light_y =
-        chunk.min_section_y + static_cast<int>(chunk.sections.size());
-    if (top_light_y > max_light_y) top_light_y = max_light_y;
+    const int max_light_y = chunk.min_section_y + static_cast<int>(chunk.sections.size());
+    if (top_light_y > max_light_y)
+      top_light_y = max_light_y;
     const Section absent;
     for (int y = min_light_y; y <= top_light_y; ++y) {
       const int idx = y - chunk.min_section_y;
       const int slot = y - min_light_y;
-      if (slot < 0 || slot > 63) continue;
+      if (slot < 0 || slot > 63)
+        continue;
       const uint64_t bit = 1ULL << slot;
-      const Section& s =
-          (idx >= 0 && idx < static_cast<int>(chunk.sections.size()))
-              ? chunk.sections[static_cast<size_t>(idx)]
-              : absent;
+      const Section& s = (idx >= 0 && idx < static_cast<int>(chunk.sections.size()))
+                             ? chunk.sections[static_cast<size_t>(idx)]
+                             : absent;
       if (s.sky_light && !all_zero(*s.sky_light)) {
         sky_real |= static_cast<int64_t>(bit);
         sky_arrays.push_back(&*s.sky_light);
@@ -728,10 +778,12 @@ BlockStateKey Chunk::block_state_at(int x, int y, int z) const {
 }
 
 bool Chunk::set_block_state(int x, int y, int z, const BlockStateKey& key) {
-  if (x < 0 || x >= 16 || z < 0 || z >= 16) return false;
+  if (x < 0 || x >= 16 || z < 0 || z >= 16)
+    return false;
   auto floor_div4 = [](int v) -> int {
     int q = v / 16;
-    if ((v % 16 != 0) && (v < 0)) --q;
+    if ((v % 16 != 0) && (v < 0))
+      --q;
     return q;
   };
   const int sec_y = floor_div4(y);

@@ -25,7 +25,7 @@
 namespace mc::world {
 
 struct BlockDrop {
-  std::string item;  // "minecraft:cobblestone"
+  std::string item; // "minecraft:cobblestone"
   int32_t count = 1;
 };
 
@@ -33,7 +33,7 @@ struct BlockDrop {
 // `held_item` is a namespaced item name ("" = bare hands). Empty when the
 // break yields nothing (no loot table, tool gate, or no matching rule).
 std::vector<BlockDrop> resolve_block_drops(const BlockStateKey& state,
-                                          const std::string& held_item);
+                                           const std::string& held_item);
 
 // Pickaxe tier an item provides: 0 = not a pickaxe, 1 = wooden/golden,
 // 2 = stone, 3 = iron, 4 = diamond, 5 = netherite. Mirrors the vanilla tool

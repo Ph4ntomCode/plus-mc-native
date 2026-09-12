@@ -21,8 +21,8 @@
 #include "net/cipher_stream.h"
 #include "protocol/framing.h"
 #include "protocol/ids.h"
-#include "protocol/packet_table.h"
 #include "protocol/lp_vec.h"
+#include "protocol/packet_table.h"
 #include "server/commands.h"
 #include "server/hosting.h"
 #include "server/online_auth.h"
@@ -272,8 +272,6 @@ int64_t monotonic_ms() {
              std::chrono::steady_clock::now().time_since_epoch())
       .count();
 }
-
-
 
 void send_disconnect_json(mc::net::Stream& stream, int threshold, const std::string& reason) {
   // Only used in states where the disconnect packet id is 0x00 (login; status
@@ -687,15 +685,15 @@ struct PlayState {
   int chunk_cx = 0;
   int chunk_cz = 0;
   struct ChunkKeyHash {
-    size_t operator()(const std::pair<int,int>& p) const noexcept {
+    size_t operator()(const std::pair<int, int>& p) const noexcept {
       // 64-bit mix: chunk coords fit int32 each; no UB shift.
       return (static_cast<uint64_t>(static_cast<uint32_t>(p.first)) << 32) |
-              static_cast<uint32_t>(p.second);
+             static_cast<uint32_t>(p.second);
     }
   };
-  std::unordered_set<std::pair<int,int>, ChunkKeyHash> sent_chunks;
+  std::unordered_set<std::pair<int, int>, ChunkKeyHash> sent_chunks;
   // ---- block interaction state (Milestone C) ----
-  std::string held_item;       // e.g. "minecraft:stone" (creative inventory)
+  std::string held_item; // e.g. "minecraft:stone" (creative inventory)
   int last_sequence = 0;
   int mining_x = 0, mining_y = 0, mining_z = 0;
   bool mining = false;
@@ -730,7 +728,7 @@ void stream_chunks(PlayState& st, int cx, int cz) {
   if (!s.world)
     return;
   if (cx == st.chunk_cx && cz == st.chunk_cz)
-    return;  // same chunk: nothing new to send
+    return; // same chunk: nothing new to send
   const int vd = s.view_distance;
   std::vector<std::pair<int, int>> need;
   need.reserve(static_cast<size_t>((2 * vd + 1) * (2 * vd + 1)));
@@ -753,7 +751,7 @@ void stream_chunks(PlayState& st, int cx, int cz) {
     for (const auto& [x, z] : need) {
       st.sent_chunks.emplace(x, z);
       mc::net::Writer c;
-      c.reserve(50 * 1024);  // typical chunk body is 5-40 KB
+      c.reserve(50 * 1024); // typical chunk body is 5-40 KB
       c.varint(kPlayChunkDataId);
       c.bytes(chunk_body_for(x, z, s, st.name));
       if (!write(*st.io, st.threshold, std::move(c).take()))
@@ -785,8 +783,8 @@ std::vector<uint8_t> make_block_update(int x, int y, int z, int32_t state_id) {
   w.varint(kPlayBlockUpdateId);
   // Position: packed i64 (x << 38 | z << 12 | y)
   w.i64(static_cast<int64_t>(((static_cast<int64_t>(x) & 0x3FFFFFF) << 38) |
-                              ((static_cast<int64_t>(z) & 0x3FFFFFF) << 12) |
-                              (static_cast<int64_t>(y) & 0xFFF)));
+                             ((static_cast<int64_t>(z) & 0x3FFFFFF) << 12) |
+                             (static_cast<int64_t>(y) & 0xFFF)));
   w.varint(static_cast<uint32_t>(state_id));
   return std::move(w).take();
 }
@@ -819,7 +817,9 @@ int32_t resolve_block_state(const mc::world::BlockStateKey& key) {
 }
 
 // Resolves the air block state id (always 0).
-int32_t air_state_id() { return 0; }
+int32_t air_state_id() {
+  return 0;
+}
 
 // ---------------------------------------------------------------------------
 // Block drops (Milestone F)
@@ -864,8 +864,8 @@ std::vector<uint8_t> make_item_entity_data(int32_t eid, int32_t item_id, int32_t
 // Clientbound Add Entity (0x01) for a dropped item. Velocity is the zero
 // LpVec3 (a single 0x00 byte), which is what vanilla sends for a drop's first
 // update; there is no item physics yet, so the stack rests where it spawned.
-std::vector<uint8_t> make_item_entity_spawn(int32_t eid, const uint8_t uuid[16],
-                                            double x, double y, double z) {
+std::vector<uint8_t> make_item_entity_spawn(int32_t eid, const uint8_t uuid[16], double x, double y,
+                                            double z) {
   mc::net::Writer w;
   w.varint(kPlaySpawnEntityId);
   w.varint(static_cast<uint32_t>(eid));
@@ -913,14 +913,19 @@ void spawn_item_drop(int bx, int by, int bz, const mc::world::BlockDrop& drop) {
   }
 }
 
-struct BlockPos { int x, y, z; };
+struct BlockPos {
+  int x, y, z;
+};
 BlockPos decode_block_pos(int64_t raw) {
   int x = static_cast<int>(raw >> 38);
-  if (x >= 0x2000000) x -= 0x4000000;
+  if (x >= 0x2000000)
+    x -= 0x4000000;
   int z = static_cast<int>((raw >> 12) & 0x3FFFFFF);
-  if (z >= 0x2000000) z -= 0x4000000;
+  if (z >= 0x2000000)
+    z -= 0x4000000;
   int y = static_cast<int>(raw & 0xFFF);
-  if (y >= 0x800) y -= 0x1000; // 12-bit sign extend
+  if (y >= 0x800)
+    y -= 0x1000; // 12-bit sign extend
   return {x, y, z};
 }
 
@@ -948,7 +953,8 @@ void handle_block_dig(PlayState& st, mc::net::Reader& r) {
   auto floor_div16 = [](int v) -> int { return v >= 0 ? v / 16 : (v - 15) / 16; };
   auto local_coord = [](int v) -> int { return static_cast<int>(static_cast<unsigned>(v) & 0xFU); };
   auto do_break = [&](int bx, int by, int bz, uint32_t seq) {
-    if (!st.settings->world) return;
+    if (!st.settings->world)
+      return;
     if (!is_y_in_world(by, *st.settings)) {
       write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(seq)));
       return;
@@ -959,7 +965,10 @@ void handle_block_dig(PlayState& st, mc::net::Reader& r) {
     {
       std::lock_guard<std::mutex> lock(g_players_mutex);
       for (const auto& pl : g_players)
-        if (pl.io == st.io) { cur_gm = pl.gamemode; break; }
+        if (pl.io == st.io) {
+          cur_gm = pl.gamemode;
+          break;
+        }
     }
     std::vector<mc::world::BlockDrop> drops;
     if (cur_gm == 0) {
@@ -970,32 +979,36 @@ void handle_block_dig(PlayState& st, mc::net::Reader& r) {
       if (broken.name != "minecraft:air")
         drops = mc::world::resolve_block_drops(broken, st.held_item);
     }
-    st.settings->world->set_block_state(floor_div16(bx), floor_div16(bz),
-                                        local_coord(bx), by, local_coord(bz),
-                                        {"minecraft:air", ""});
+    st.settings->world->set_block_state(floor_div16(bx), floor_div16(bz), local_coord(bx), by,
+                                        local_coord(bz), {"minecraft:air", ""});
     broadcast_block_update(bx, by, bz, air_state_id());
     write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(seq)));
     for (const auto& d : drops)
       spawn_item_drop(bx, by, bz, d);
     log::info(st.name, " broke block at (", bx, ", ", by, ", ", bz, ")");
   };
-  if (action == 2) {  // STOP_DESTROY_BLOCK — finishes mining
+  if (action == 2) { // STOP_DESTROY_BLOCK — finishes mining
     do_break(x, y, z, sequence);
-  } else if (action == 0) {  // START_DESTROY_BLOCK — track, and in creative break instantly
-    st.mining_x = x; st.mining_y = y; st.mining_z = z;
+  } else if (action == 0) { // START_DESTROY_BLOCK — track, and in creative break instantly
+    st.mining_x = x;
+    st.mining_y = y;
+    st.mining_z = z;
     st.mining = true;
     uint8_t cur_gm = 0;
     {
       std::lock_guard<std::mutex> lock(g_players_mutex);
       for (const auto& pl : g_players)
-        if (pl.io == st.io) { cur_gm = pl.gamemode; break; }
+        if (pl.io == st.io) {
+          cur_gm = pl.gamemode;
+          break;
+        }
     }
     if (cur_gm == 1) {
       do_break(x, y, z, sequence);
     } else {
       write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(sequence)));
     }
-  } else if (action == 1) {  // ABORT_DESTROY_BLOCK
+  } else if (action == 1) { // ABORT_DESTROY_BLOCK
     st.mining = false;
     write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(sequence)));
   } else {
@@ -1006,16 +1019,17 @@ void handle_block_dig(PlayState& st, mc::net::Reader& r) {
 
 void handle_block_place(PlayState& st, mc::net::Reader& r) {
   // ServerboundUseItemOnPacket: [hand VarInt][position i64][face VarInt]
-  //   [cursorX f32][cursorY f32][cursorZ f32][insideBlock bool][worldBorderHit bool][sequence VarInt]
+  //   [cursorX f32][cursorY f32][cursorZ f32][insideBlock bool][worldBorderHit bool][sequence
+  //   VarInt]
   uint32_t hand = 0;
   int64_t pos_raw = 0;
   uint32_t face = 0;
   float cursor_x = 0, cursor_y = 0, cursor_z = 0;
   uint8_t inside_block = 0, world_border_hit = 0;
   uint32_t sequence = 0;
-  if (!r.varint(&hand) || !r.i64(&pos_raw) || !r.varint(&face) ||
-      !r.f32(&cursor_x) || !r.f32(&cursor_y) || !r.f32(&cursor_z) ||
-      !r.u8(&inside_block) || !r.u8(&world_border_hit) || !r.varint(&sequence))
+  if (!r.varint(&hand) || !r.i64(&pos_raw) || !r.varint(&face) || !r.f32(&cursor_x) ||
+      !r.f32(&cursor_y) || !r.f32(&cursor_z) || !r.u8(&inside_block) || !r.u8(&world_border_hit) ||
+      !r.varint(&sequence))
     return;
 
   const BlockPos b = decode_block_pos(pos_raw);
@@ -1040,7 +1054,10 @@ void handle_block_place(PlayState& st, mc::net::Reader& r) {
   {
     std::lock_guard<std::mutex> lock(g_players_mutex);
     for (const auto& pl : g_players)
-      if (pl.io == st.io) { cur_gm = pl.gamemode; break; }
+      if (pl.io == st.io) {
+        cur_gm = pl.gamemode;
+        break;
+      }
   }
   if (cur_gm != 1 || st.held_item.empty()) {
     write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(sequence)));
@@ -1068,7 +1085,7 @@ void handle_block_place(PlayState& st, mc::net::Reader& r) {
   }
   if (state_id < 0) {
     write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(sequence)));
-    return;  // unknown block type
+    return; // unknown block type
   }
   if (!is_y_in_world(py, *st.settings)) {
     write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(sequence)));
@@ -1132,19 +1149,52 @@ void handle_set_creative_slot(PlayState& st, mc::net::Reader& r) {
     else {
       // Map legacy id to name via small table (kept for the test bot path).
       static const char* kLegacy[] = {
-          nullptr, "minecraft:stone", "minecraft:granite", "minecraft:polished_granite",
-          "minecraft:diorite", "minecraft:polished_diorite", "minecraft:andesite",
-          "minecraft:polished_andesite", "minecraft:grass_block", "minecraft:dirt",
-          "minecraft:coarse_dirt", "minecraft:podzol", "minecraft:cobblestone",
-          "minecraft:oak_planks", "minecraft:spruce_planks", "minecraft:birch_planks",
-          "minecraft:jungle_planks", "minecraft:acacia_planks", "minecraft:dark_oak_planks",
-          "minecraft:bedrock", "minecraft:water", "minecraft:lava", "minecraft:sand",
-          "minecraft:red_sand", "minecraft:gravel", "minecraft:gold_ore", "minecraft:iron_ore",
-          "minecraft:coal_ore", "minecraft:netherrack", "minecraft:obsidian", "minecraft:diamond_ore",
-          "minecraft:diamond_block", "minecraft:crafting_table", "minecraft:furnace",
-          "minecraft:oak_log", "minecraft:spruce_log", "minecraft:birch_log", "minecraft:jungle_log",
-          "minecraft:acacia_log", "minecraft:dark_oak_log", "minecraft:sponge", "minecraft:glass",
-          "minecraft:lapis_block", "minecraft:sandstone", "minecraft:dispenser", "minecraft:note_block",
+          nullptr,
+          "minecraft:stone",
+          "minecraft:granite",
+          "minecraft:polished_granite",
+          "minecraft:diorite",
+          "minecraft:polished_diorite",
+          "minecraft:andesite",
+          "minecraft:polished_andesite",
+          "minecraft:grass_block",
+          "minecraft:dirt",
+          "minecraft:coarse_dirt",
+          "minecraft:podzol",
+          "minecraft:cobblestone",
+          "minecraft:oak_planks",
+          "minecraft:spruce_planks",
+          "minecraft:birch_planks",
+          "minecraft:jungle_planks",
+          "minecraft:acacia_planks",
+          "minecraft:dark_oak_planks",
+          "minecraft:bedrock",
+          "minecraft:water",
+          "minecraft:lava",
+          "minecraft:sand",
+          "minecraft:red_sand",
+          "minecraft:gravel",
+          "minecraft:gold_ore",
+          "minecraft:iron_ore",
+          "minecraft:coal_ore",
+          "minecraft:netherrack",
+          "minecraft:obsidian",
+          "minecraft:diamond_ore",
+          "minecraft:diamond_block",
+          "minecraft:crafting_table",
+          "minecraft:furnace",
+          "minecraft:oak_log",
+          "minecraft:spruce_log",
+          "minecraft:birch_log",
+          "minecraft:jungle_log",
+          "minecraft:acacia_log",
+          "minecraft:dark_oak_log",
+          "minecraft:sponge",
+          "minecraft:glass",
+          "minecraft:lapis_block",
+          "minecraft:sandstone",
+          "minecraft:dispenser",
+          "minecraft:note_block",
       };
       if (count_or_id < sizeof(kLegacy) / sizeof(kLegacy[0]) && kLegacy[count_or_id])
         st.held_item = kLegacy[count_or_id];
@@ -1200,8 +1250,8 @@ void broadcast_set_time(int64_t total_ticks) {
   mc::net::Writer p;
   p.varint(kPlaySetTimeId);
   p.u64(static_cast<uint64_t>(total_ticks)); // gameTime (also used for day count on client ui)
-  p.varint(1);                                // one clock entry
-  p.varint(0);                                // holder 0 = overworld
+  p.varint(1);                               // one clock entry
+  p.varint(0);                               // holder 0 = overworld
   p.varlong(static_cast<uint64_t>(total_ticks));
   p.f32(0.0f); // partialTick
   p.f32(1.0f); // rate (1.0 = normal)
@@ -1289,8 +1339,9 @@ void do_teleport(PlayState& st, double x, double y, double z, float yaw, float p
       }
     }
   }
-  // PlayerPosition 0x48: id varint + PositionMoveRotation (Vec3 pos + Vec3 delta + yRot f32 + xRot f32) + relatives INT set.
-  // Relatives uses ByteBufCodecs.INT (fixed 4-byte BE), not a varint — empty is 0x00 00 00 00.
+  // PlayerPosition 0x48: id varint + PositionMoveRotation (Vec3 pos + Vec3 delta + yRot f32 + xRot
+  // f32) + relatives INT set. Relatives uses ByteBufCodecs.INT (fixed 4-byte BE), not a varint —
+  // empty is 0x00 00 00 00.
   {
     mc::net::Writer p;
     p.varint(kPlayPlayerPositionId);
@@ -1333,15 +1384,16 @@ void do_teleport(PlayState& st, double x, double y, double z, float yaw, float p
 // /give implementation: validates the item id against the item registry and
 // sends a feedback message. Hash-backed so /give is O(1) not O(1537).
 bool resolve_item_id(const std::string& normalized, int32_t* out_id) {
-  static const auto* kItemsMap = []() -> const std::unordered_map<std::string,int32_t>* {
-    auto* m = new std::unordered_map<std::string,int32_t>();
-    m->reserve(sizeof(mc::world::kItems)/sizeof(mc::world::kItems[0]) * 2);
+  static const auto* kItemsMap = []() -> const std::unordered_map<std::string, int32_t>* {
+    auto* m = new std::unordered_map<std::string, int32_t>();
+    m->reserve(sizeof(mc::world::kItems) / sizeof(mc::world::kItems[0]) * 2);
     for (const auto& it : mc::world::kItems)
       m->emplace(std::string(it.name), it.id);
     return m;
   }();
   auto it = kItemsMap->find(normalized);
-  if (it == kItemsMap->end()) return false;
+  if (it == kItemsMap->end())
+    return false;
   *out_id = it->second;
   return true;
 }
@@ -1355,7 +1407,8 @@ bool handle_command(PlayState& st, const std::string& raw_line) {
   if (toks.empty())
     return false;
   std::string cmd = toks[0];
-  for (char& c : cmd) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  for (char& c : cmd)
+    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
 
   // Hosting-panel gate (milestone F): once an ops.json exists, the gameplay
   // commands are operator-only. A fresh world (empty ops list) leaves every
@@ -1385,11 +1438,14 @@ bool handle_command(PlayState& st, const std::string& raw_line) {
       // can actually change; others get a not-found / unsupported hint.
       // Full cross-player targeting arrives with permissions + ops.
       bool is_self = false;
-      for (char _ : target) (void)_;
+      for (char _ : target)
+        (void)_;
       {
         std::string lower_target = target, lower_self = st.name;
-        for (char& c : lower_target) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        for (char& c : lower_self) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        for (char& c : lower_target)
+          c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        for (char& c : lower_self)
+          c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
         is_self = (lower_target == lower_self);
       }
       if (!is_self) {
@@ -1399,9 +1455,14 @@ bool handle_command(PlayState& st, const std::string& raw_line) {
           std::lock_guard<std::mutex> lock(g_players_mutex);
           for (const auto& pl : g_players) {
             std::string lt = target, lp = pl.name;
-            for (char& c : lt) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-            for (char& c : lp) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-            if (lt == lp) { found = true; break; }
+            for (char& c : lt)
+              c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            for (char& c : lp)
+              c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            if (lt == lp) {
+              found = true;
+              break;
+            }
           }
         }
         if (!found) {
@@ -1431,7 +1492,15 @@ bool handle_command(PlayState& st, const std::string& raw_line) {
     float oyaw = 0, opitch = 0;
     {
       std::lock_guard<std::mutex> lock(g_players_mutex);
-      for (const auto& pl : g_players) if (pl.io == st.io) { ox = pl.x; oy = pl.y; oz = pl.z; oyaw = pl.yaw; opitch = pl.pitch; break; }
+      for (const auto& pl : g_players)
+        if (pl.io == st.io) {
+          ox = pl.x;
+          oy = pl.y;
+          oz = pl.z;
+          oyaw = pl.yaw;
+          opitch = pl.pitch;
+          break;
+        }
     }
     auto px = mc::server::cmd::parse_coord(toks[1], ox);
     auto py = mc::server::cmd::parse_coord(toks[2], oy);
@@ -1443,16 +1512,23 @@ bool handle_command(PlayState& st, const std::string& raw_line) {
     float yaw = oyaw, pitch = opitch;
     if (toks.size() >= 5) {
       auto y = mc::server::cmd::parse_angle(toks[4], oyaw);
-      if (!y) { send_feedback(st, "Invalid yaw"); return true; }
+      if (!y) {
+        send_feedback(st, "Invalid yaw");
+        return true;
+      }
       yaw = *y;
     }
     if (toks.size() >= 6) {
       auto p = mc::server::cmd::parse_angle(toks[5], opitch);
-      if (!p) { send_feedback(st, "Invalid pitch"); return true; }
+      if (!p) {
+        send_feedback(st, "Invalid pitch");
+        return true;
+      }
       pitch = *p;
     }
     do_teleport(st, *px, *py, *pz, yaw, pitch);
-    send_feedback(st, "Teleported to " + std::to_string(*px) + " " + std::to_string(*py) + " " + std::to_string(*pz));
+    send_feedback(st, "Teleported to " + std::to_string(*px) + " " + std::to_string(*py) + " " +
+                          std::to_string(*pz));
     log::info(st.name, " tp -> ", *px, " ", *py, " ", *pz);
     return true;
   }
@@ -1465,20 +1541,28 @@ bool handle_command(PlayState& st, const std::string& raw_line) {
     }
     std::string target = toks[1];
     std::string lower_target = target, lower_self = st.name;
-    for (char& c : lower_target) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    for (char& c : lower_self) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    for (char& c : lower_target)
+      c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    for (char& c : lower_self)
+      c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     if (lower_target != lower_self) {
       bool found = false;
       {
         std::lock_guard<std::mutex> lock(g_players_mutex);
         for (const auto& pl : g_players) {
           std::string lp = pl.name;
-          for (char& c : lp) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-          if (lp == lower_target) { found = true; break; }
+          for (char& c : lp)
+            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+          if (lp == lower_target) {
+            found = true;
+            break;
+          }
         }
       }
-      if (!found) send_feedback(st, "Player '" + target + "' not found");
-      else send_feedback(st, "Giving to other players is not yet supported");
+      if (!found)
+        send_feedback(st, "Player '" + target + "' not found");
+      else
+        send_feedback(st, "Giving to other players is not yet supported");
       return true;
     }
     std::string norm = mc::server::cmd::normalize_id(toks[2]);
@@ -1490,7 +1574,10 @@ bool handle_command(PlayState& st, const std::string& raw_line) {
     int count = 1;
     if (toks.size() >= 4) {
       auto c = mc::server::cmd::parse_count(toks[3]);
-      if (!c) { send_feedback(st, "Invalid count (1-64)"); return true; }
+      if (!c) {
+        send_feedback(st, "Invalid count (1-64)");
+        return true;
+      }
       count = *c;
     }
     // Record as held item so block placement can use it in creative, and
@@ -1515,11 +1602,18 @@ bool handle_command(PlayState& st, const std::string& raw_line) {
       return true;
     }
     std::string sub = toks[1];
-    for (char& c : sub) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    for (char& c : sub)
+      c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     if (sub == "set") {
-      if (toks.size() < 3) { send_feedback(st, "Usage: /time set <value|day|night|noon|midnight>"); return true; }
+      if (toks.size() < 3) {
+        send_feedback(st, "Usage: /time set <value|day|night|noon|midnight>");
+        return true;
+      }
       auto v = mc::server::cmd::parse_time_value(toks[2]);
-      if (!v) { send_feedback(st, "Invalid time '" + toks[2] + "'"); return true; }
+      if (!v) {
+        send_feedback(st, "Invalid time '" + toks[2] + "'");
+        return true;
+      }
       // Support comma/underscore separators already in parse_time_value.
       // For named times, parse_time_value returns the canonical tick.
       broadcast_set_time(*v);
@@ -1527,24 +1621,41 @@ bool handle_command(PlayState& st, const std::string& raw_line) {
       return true;
     }
     if (sub == "add") {
-      if (toks.size() < 3) { send_feedback(st, "Usage: /time add <value>"); return true; }
+      if (toks.size() < 3) {
+        send_feedback(st, "Usage: /time add <value>");
+        return true;
+      }
       auto v = mc::server::cmd::parse_time_value(toks[2]);
-      if (!v) { send_feedback(st, "Invalid time '" + toks[2] + "'"); return true; }
+      if (!v) {
+        send_feedback(st, "Invalid time '" + toks[2] + "'");
+        return true;
+      }
       int64_t cur = g_world_time.load();
       broadcast_set_time(cur + *v);
-      send_feedback(st, "Added " + std::to_string(*v) + " to time (now " + std::to_string(cur + *v) + ")");
+      send_feedback(st, "Added " + std::to_string(*v) + " to time (now " +
+                            std::to_string(cur + *v) + ")");
       return true;
     }
     if (sub == "query") {
-      if (toks.size() < 3) { send_feedback(st, "Usage: /time query <daytime|gametime|day>"); return true; }
+      if (toks.size() < 3) {
+        send_feedback(st, "Usage: /time query <daytime|gametime|day>");
+        return true;
+      }
       std::string q = toks[2];
-      for (char& c : q) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+      for (char& c : q)
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
       int64_t cur = g_world_time.load();
       int64_t outv = 0;
-      if (q == "daytime") outv = cur % 24000;
-      else if (q == "gametime") outv = cur;
-      else if (q == "day") outv = cur / 24000;
-      else { send_feedback(st, "Unknown query '" + toks[2] + "' (daytime|gametime|day)"); return true; }
+      if (q == "daytime")
+        outv = cur % 24000;
+      else if (q == "gametime")
+        outv = cur;
+      else if (q == "day")
+        outv = cur / 24000;
+      else {
+        send_feedback(st, "Unknown query '" + toks[2] + "' (daytime|gametime|day)");
+        return true;
+      }
       send_feedback(st, q + " is " + std::to_string(outv));
       return true;
     }
@@ -1705,8 +1816,7 @@ void handle_position(PlayState& st, mc::net::Reader& r) {
   }
   relay_stance(st);
   // Crossed into a new chunk? Stream the newly-in-range world chunks.
-  stream_chunks(st, static_cast<int>(std::floor(x / 16.0)),
-                static_cast<int>(std::floor(z / 16.0)));
+  stream_chunks(st, static_cast<int>(std::floor(x / 16.0)), static_cast<int>(std::floor(z / 16.0)));
 }
 
 // Move Player Position & Rotation: position + yaw/pitch + on-ground.
@@ -1732,8 +1842,7 @@ void handle_position_look(PlayState& st, mc::net::Reader& r) {
   }
   relay_stance(st);
   // Crossed into a new chunk? Stream the newly-in-range world chunks.
-  stream_chunks(st, static_cast<int>(std::floor(x / 16.0)),
-                static_cast<int>(std::floor(z / 16.0)));
+  stream_chunks(st, static_cast<int>(std::floor(x / 16.0)), static_cast<int>(std::floor(z / 16.0)));
 }
 
 // Move Player Rotation: yaw/pitch + on-ground (position unchanged).
@@ -1825,14 +1934,14 @@ bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& setting
     p.string("minecraft:overworld");
     p.i64(0); // hashed seed
     p.u8(static_cast<uint8_t>(settings.gamemode));
-    p.u8(0xFF);   // previous gamemode: -1 (undefined)
-    p.u8(0);      // is debug
-    p.u8(settings.flat_world ? 1 : 0);  // is flat (void/superflat vs overworld)
-    p.u8(0);      // has death location
-    p.varint(0);  // portal cooldown
-    p.varint(63); // sea level
-    p.u8(0);      // online mode
-    p.u8(0);      // enforces secure chat
+    p.u8(0xFF);                        // previous gamemode: -1 (undefined)
+    p.u8(0);                           // is debug
+    p.u8(settings.flat_world ? 1 : 0); // is flat (void/superflat vs overworld)
+    p.u8(0);                           // has death location
+    p.varint(0);                       // portal cooldown
+    p.varint(63);                      // sea level
+    p.u8(0);                           // online mode
+    p.u8(0);                           // enforces secure chat
     if (!write(io, threshold, std::move(p).take()))
       return false;
   }

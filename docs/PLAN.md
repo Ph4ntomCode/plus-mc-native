@@ -598,7 +598,7 @@ then plugin products (native → converter → bridge), then legacy clients, the
 
 | # | Phase | Outcome / gate (definition of done) | Size |
 |---|---|---|---|
-| 0 | **Data pipeline** (in progress) | `vanilla-data` tool extracts a full dataset for the current release; CI runs it. Repo conventions, license, CI. | S |
+| 0 | **Data pipeline** ✅ | `vanilla-data` tool extracts a full dataset for the current release; CI runs it. Repo conventions, license, CI. | S |
 | 1 | **Network core** | Latest client (26.x) completes handshake/auth (online+offline), joins an empty world, moves, chats, sees other players; clean disconnect; fuzz-safe packet layer; T0 codec architecture in place with data-driven packet tables. | L |
 | 2 | **World & blocks** | Modern Anvil read/write round-trips (incl. sections/palettes/heightmaps); world loads/saves; chunk streaming; block place/break with states; day/night; drops; basic commands (gamemode, tp, give, time); hosting-panel compatibility (vanilla `server.properties` / `eula.txt` / `whitelist.json` / `ops.json` handling). Survival loop A starts. | XL |
 | 3 | **Content depth** | All block/item registries from data; inventories, containers, crafting (recipe engine), furnaces, XP/levels, death/respawn; combat/damage/armor basics; hunger; status effects; enchantment table basics. **Gate: Tier A green.** | XL |
@@ -628,6 +628,24 @@ and a join/leave churn stress test (`join-churn`, clean under repeated ASan/UBSa
 ~270k fuzz inputs, no crashes). Remaining: manual acceptance with a real client / premium
 account (runbook in `docs/MANUAL_ACCEPTANCE.md`), clientbound codec data tables
 (tracker in `docs/PHASE1.md`).
+
+**Phase 2 complete** — modern Anvil read/write round-trips (byte-verified against a live
+26.2 server: flat 7280 B, real overworld 38945 B), chunk streaming from a served world
+(and on demand when a player moves), block place/break with the full 32 366-state block
+registry, `/gamemode` `/tp` `/give` `/time`, world persistence (per-chunk dirty tracking,
+atomic region writes, autosave + shutdown flush), hosting-panel compatibility
+(`server.properties` / `eula.txt` / `whitelist.json` / `ops.json`), a 20 TPS day/night
+clock, and vanilla-faithful block drops (loot tables flattened + the code-side
+`requiresCorrectToolForDrops` tool gate). Premium/online mode is the default. Tracker:
+`docs/PHASE2.md`; **16/16 ctest green in Release and ASan**. Next: Phase 3 (content
+depth — inventories/containers/crafting/XP/combat).
+
+A Phase 0–2 audit (see the commit that added this note) also repaired the CI
+workflow itself: it was **invalid YAML** — an unquoted `:` inside a step name —
+so GitHub never loaded it at all. The `format` gate now genuinely passes over
+the whole tree (generated headers are marked `clang-format off`, everything else
+is clang-format 21.1.1 clean), the Linux job installs the OpenSSL headers it
+requires, and macOS points CMake at Homebrew's keg-only OpenSSL.
 
 **Sequencing guardrails:**
 

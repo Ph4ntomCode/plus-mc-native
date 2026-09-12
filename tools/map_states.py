@@ -408,10 +408,11 @@ def main():
     entries = sorted(mapping.items(), key=lambda kv: (kv[1], kv[0][0], kv[0][1]))
     lines = [
         "// SPDX-License-Identifier: GPL-3.0-or-later",
+        "// clang-format off",
         "//",
         f"// Block states observed in a live vanilla 26.2 capture "
         f"({len(entries)} states) and their exact clientbound network ids,",
-        f"// mapped by {__file__} via cell-level alignment of the disk chunk",
+        "// mapped by tools/map_states.py via cell-level alignment of the disk chunk",
         "// palette (names) against the clientbound palette (ids) of the same",
         "// chunks: both storages are decoded per 4096-cell position, so only",
         "// save/send-identical sections contribute. Regenerate, don't hand-edit.",

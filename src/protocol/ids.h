@@ -46,13 +46,13 @@ constexpr int kConfigKnownPacksCbId = 0x0e; // "select_known_packs" (server -> c
 
 // --- Play (clientbound) ---
 constexpr int kPlayBundleDelimiterId = 0x00;
-constexpr int kPlayAnimateId = 0x02;              // animate (clientbound arm swing)
-constexpr int kPlayBlockChangedAckId = 0x04;       // sequence acknowledgment
-constexpr int kPlayBlockDestructionId = 0x05;      // block break animation (progress)
-constexpr int kPlayBlockUpdateId = 0x08;           // single block change
-constexpr int kPlaySpawnEntityId = 0x01;    // spawn_entity / Add Entity
-constexpr int kPlaySetEntityDataId = 0x63;  // set_entity_data (sync entity metadata)
-constexpr int kPlayEntityTeleportId = 0x23; // sync_entity_position (entity teleport)
+constexpr int kPlayAnimateId = 0x02;          // animate (clientbound arm swing)
+constexpr int kPlayBlockChangedAckId = 0x04;  // sequence acknowledgment
+constexpr int kPlayBlockDestructionId = 0x05; // block break animation (progress)
+constexpr int kPlayBlockUpdateId = 0x08;      // single block change
+constexpr int kPlaySpawnEntityId = 0x01;      // spawn_entity / Add Entity
+constexpr int kPlaySetEntityDataId = 0x63;    // set_entity_data (sync entity metadata)
+constexpr int kPlayEntityTeleportId = 0x23;   // sync_entity_position (entity teleport)
 constexpr int kPlayChunkBatchStartId = 0x0c;
 constexpr int kPlayChunkBatchFinishedId = 0x0b;
 constexpr int kPlayGameEventId = 0x26;

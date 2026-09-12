@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// clang-format off
 //
 // Block states observed in a live vanilla 26.2 capture (146 states) and their exact clientbound network ids,
-// mapped by /Users/zaid/other projects/plus-mc/tools/map_states.py via cell-level alignment of the disk chunk
+// mapped by tools/map_states.py via cell-level alignment of the disk chunk
 // palette (names) against the clientbound palette (ids) of the same
 // chunks: both storages are decoded per 4096-cell position, so only
 // save/send-identical sections contribute. Regenerate, don't hand-edit.

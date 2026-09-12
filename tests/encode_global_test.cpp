@@ -24,21 +24,23 @@ namespace {
 
 int failures = 0;
 
-#define CHECK(cond)                                                       \
-  do {                                                                    \
-    if (!(cond)) {                                                        \
-      std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);\
-      ++failures;                                                         \
-    }                                                                     \
+#define CHECK(cond)                                                                                \
+  do {                                                                                             \
+    if (!(cond)) {                                                                                 \
+      std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);                         \
+      ++failures;                                                                                  \
+    }                                                                                              \
   } while (0)
 
 // Fake biome table: plains only (id 0), registry size 66.
 class FakeBiomes final : public mc::world::BiomeNameTable {
- public:
+public:
   std::optional<int32_t> lookup(const std::string&) const override {
     return 0;
   }
-  size_t registry_size() const override { return 66; }
+  size_t registry_size() const override {
+    return 66;
+  }
 };
 
 // Read a big-endian varint from buf at offset, return value and advance offset.
@@ -48,13 +50,14 @@ uint32_t read_varint(const std::vector<uint8_t>& buf, size_t& offset) {
   while (offset < buf.size()) {
     uint8_t b = buf[offset++];
     val |= (b & 0x7FU) << shift;
-    if ((b & 0x80) == 0) return val;
+    if ((b & 0x80) == 0)
+      return val;
     shift += 7;
   }
   return val;
 }
 
-}  // namespace
+} // namespace
 
 int main() {
   const auto& table = mc::world::full_block_states();
@@ -76,9 +79,12 @@ int main() {
   std::vector<mc::world::BlockStateKey> palette;
   int32_t prev_id = -1;
   for (const auto& e : mc::world::kBlockStates) {
-    if (static_cast<int32_t>(palette.size()) >= 257) break;
-    if (e.id == 0) continue;      // skip air
-    if (e.id == prev_id) continue; // skip duplicate ids
+    if (static_cast<int32_t>(palette.size()) >= 257)
+      break;
+    if (e.id == 0)
+      continue; // skip air
+    if (e.id == prev_id)
+      continue; // skip duplicate ids
     prev_id = e.id;
     mc::world::BlockStateKey key;
     key.name = e.name;
@@ -111,7 +117,7 @@ int main() {
   //         varint data_count, data_count * i64],
   //         varint section_bytes_size, section_bytes, varint 0 (block ents),
   //         light data.
-  size_t pos = 8;  // skip i32 x + i32 z
+  size_t pos = 8; // skip i32 x + i32 z
 
   // Heightmap count
   uint32_t hm_count = read_varint(body, pos);
@@ -119,9 +125,9 @@ int main() {
 
   // Skip each heightmap.
   for (uint32_t h = 0; h < hm_count; ++h) {
-    read_varint(body, pos);   // type
-    uint32_t dc = read_varint(body, pos);  // data count
-    pos += dc * 8;            // skip longs
+    read_varint(body, pos);               // type
+    uint32_t dc = read_varint(body, pos); // data count
+    pos += dc * 8;                        // skip longs
   }
 
   // varint(section_bytes.size())
@@ -154,7 +160,7 @@ int main() {
 
     // At 15 bits, floor(64/15) = 4 values per long,
     // so we need ceil(4096/4) = 1024 longs = 8192 bytes.
-    size_t expected_longs = (4096 + 3) / 4;  // 1024
+    size_t expected_longs = (4096 + 3) / 4; // 1024
     size_t block_long_bytes = expected_longs * 8;
     CHECK(pos + block_long_bytes <= sec_start + sb_size);
 

@@ -48,15 +48,15 @@ enum class Tag : uint8_t {
 // semantically irrelevant to consumers but preserved for fidelity).
 struct Value {
   Tag type = Tag::End;
-  int64_t i = 0;                  // Byte / Short / Int / Long
-  double d = 0;                   // Float / Double
-  std::string s;                  // String
-  std::vector<int8_t> bytes;      // ByteArray
-  std::vector<int32_t> ints;      // IntArray
-  std::vector<int64_t> longs;     // LongArray
-  Tag list_type = Tag::End;       // List (element type)
-  std::vector<Value> items;       // List elements
-  std::vector<std::pair<std::string, Value>> fields;  // Compound (ordered)
+  int64_t i = 0;                                     // Byte / Short / Int / Long
+  double d = 0;                                      // Float / Double
+  std::string s;                                     // String
+  std::vector<int8_t> bytes;                         // ByteArray
+  std::vector<int32_t> ints;                         // IntArray
+  std::vector<int64_t> longs;                        // LongArray
+  Tag list_type = Tag::End;                          // List (element type)
+  std::vector<Value> items;                          // List elements
+  std::vector<std::pair<std::string, Value>> fields; // Compound (ordered)
 };
 
 // Returns the child compound field named `key`, or nullptr when `v` is not a
@@ -64,8 +64,8 @@ struct Value {
 const Value* child(const Value& v, std::string_view key);
 
 // Typed accessors. Each returns std::nullopt when `v` has the wrong type.
-std::optional<int64_t> as_int(const Value& v);        // byte/short/int/long
-std::optional<double> as_float(const Value& v);       // float/double
+std::optional<int64_t> as_int(const Value& v);  // byte/short/int/long
+std::optional<double> as_float(const Value& v); // float/double
 std::optional<std::string_view> as_string(const Value& v);
 const std::vector<int8_t>* as_bytes(const Value& v);  // ByteArray
 const std::vector<int32_t>* as_ints(const Value& v);  // IntArray
