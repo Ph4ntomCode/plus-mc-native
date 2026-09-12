@@ -108,3 +108,36 @@ recipe and durability interaction is expressed as slot mutations.
   ids, unique names, `1 ≤ max_stack_size ≤ 99`, every damageable item stacks to
   1, and spot values (diamond/netherite tools, armour points, food nutrition,
   the 16-stack family, the 1-stack oddballs).
+- **`ItemStack` / `ItemRegistry` / `Inventory`** (`world/item.*`,
+  `world/inventory.*`): the stack value type with durability, the runtime
+  registry over the generated table, a container with vanilla's `add()`
+  ordering (selected slot, then any stack with room, then the first empty slot),
+  and — importantly — the two slot numberings the wire mixes up, as named
+  constants with mapping helpers (41-slot player inventory, 46-slot player
+  menu, with armour head-first in the menu and feet-first in the inventory).
+- **The item stack wire codec**, in both directions: the trusted non-delimited
+  patch we send, and the *delimited* one the client sends, where each component
+  value is byte-length prefixed so unknown components can be skipped instead of
+  desyncing the rest of the packet (vanilla decodes it with
+  `DELIMITED_STREAM_CODEC` for exactly that reason). The damage component is
+  modelled and written, so durability is real end to end.
+- **`inventory` unit test** covers all of the above, including a client-sent
+  stack carrying an unknown component with a trailing marker byte, and a
+  truncated patch that must fail rather than guess.
+- **Block placement, breaking and `/give` now run on the stack in the selected
+  hotbar slot** (`PlayState::inventory` / `held_slot`). Before this the server
+  kept one global "held item" string and ignored the selection entirely:
+  `set_creative_mode_slot` (SB `0x38`) writes the player *menu* slot through the
+  mapping and rejects oversized stacks like vanilla, `set_carried_item` (SB
+  `0x35`) moves the selection, and `block-interact` now fills two hotbar slots
+  with different blocks and asserts the switch changes what is placed.
+- Verified: Release **20/20**, ASan **20/20**, format gate exit 0.
+
+### Still to do for A
+
+- Slot *sync* back to the client is milestone B (the client is currently the
+  source of truth for the inventory contents, which is correct for creative but
+  not for survival edits).
+- Only the damage component is modelled; every other component on a stack is
+  skipped on read and dropped on write (enchantments, custom names, potion
+  contents follow with their milestones).
