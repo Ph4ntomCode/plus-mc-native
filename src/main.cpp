@@ -172,14 +172,17 @@ Config load_config_defaults(const fs::path& dir, bool* properties_present) {
     if (v >= -1 && v <= 1 << 20)
       cfg.compression_threshold = v;
   }
-  // level-name points at the world dir under the server root (vanilla
-  // default "world"). Only adopt it when it actually exists — a bare
-  // --world-less invocation still gets the in-memory world.
-  if (auto v = props.get("level-name")) {
-    const fs::path candidate = dir / *v;
-    std::error_code ec;
-    if (!v->empty() && fs::is_directory(candidate, ec) && !ec)
-      cfg.world_dir = candidate;
+  // level-name points at the world dir under the server root (vanilla default
+  // "world"). Adopt it even when the directory does not exist yet: a hosting
+  // config always names a world, and AnvilWorld::open_world bootstraps the
+  // 26.2 layout (vanilla generates the level too). A `--world` flag still wins,
+  // and without a server.properties there is no level-name at all, so a bare
+  // dev run keeps the in-memory world.
+  {
+    std::string level_name = "world";
+    if (auto v = props.get("level-name"); v && !v->empty())
+      level_name = *v;
+    cfg.world_dir = dir / level_name;
   }
   return cfg;
 }
@@ -436,7 +439,8 @@ int main(int argc, char** argv) {
     auto anvil = mc::world::AnvilWorld::open_world(cfg.world_dir, mc::world::kOverworldMinSectionY,
                                                    mc::world::kOverworldSectionCount);
     if (!anvil) {
-      log::error("--world ", cfg.world_dir.string(), " is not a readable directory");
+      log::error("world directory ", cfg.world_dir.string(),
+                 " is not readable (or cannot be created)");
       return 1;
     }
     settings.world = anvil;

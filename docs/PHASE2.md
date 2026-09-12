@@ -255,8 +255,10 @@ vanilla's two remaining spawn-platform chunks carry extra worldgen content).
     pre-scanned before arg parsing so CLI flags still win) and maps
     `server-port`, `motd`, `max-players`, `online-mode`, `gamemode`,
     `view-distance` (view+simulation), `network-compression-threshold`,
-    `white-list`, `op-permission-level`, and `level-name` (adopted only when
-    the directory exists). Missing file == today's CLI-only behaviour.
+    `white-list`, `op-permission-level`, and `level-name` (default "world",
+    created + bootstrapped in the 26.2 layout when missing, exactly like a
+    vanilla first start; `--world` still overrides). Missing file == today's
+    CLI-only behaviour.
   - **`eula.txt`** — the gate is live whenever a hosting config is present (a
     `server.properties` or an existing `eula.txt`), so bare CLI/dev runs are
     unaffected; a missing file is bootstrapped with `eula=false` and the

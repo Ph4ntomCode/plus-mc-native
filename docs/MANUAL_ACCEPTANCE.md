@@ -99,15 +99,16 @@ login-affecting change.
 
 ## C. Hosting panel + survival (Phase 2 milestone F)
 
-1. **Layout a server root** the way a host does (a directory with the world and
-   the four files), then start with just `--config-dir`:
+1. **Layout a server root** the way a host does (a directory with the four
+   files; the world is created for you), then start with just `--config-dir`:
    ```bash
-   mkdir -p /tmp/host/world
+   mkdir -p /tmp/host
    printf 'server-port=25565\nmotd=hosted by plusmc\nmax-players=4\ngamemode=creative\nwhite-list=false\nlevel-name=world\n' > /tmp/host/server.properties
    printf 'eula=true\n' > /tmp/host/eula.txt
-   build/src/plusmc --config-dir /tmp/host --world /tmp/host/world
+   build/src/plusmc --config-dir /tmp/host
    ```
-   Expect the log to advertise the file's motd/port and `serving world`.
+   Expect the log to advertise the file's motd/port and `serving world`,
+   `/tmp/host/world/level.dat` to appear, and the world to survive a restart.
 2. **EULA gate**: with `eula=false` (or no `eula.txt`) the server must refuse to
    start with the vanilla message; deleting `eula.txt` next to a
    `server.properties` should bootstrap one containing `eula=false`.

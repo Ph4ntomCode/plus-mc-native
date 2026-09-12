@@ -296,11 +296,19 @@ def test_properties_and_day_cycle():
             "gamemode": "creative",
             "view-distance": 4,
             "online-mode": "false",
+            "level-name": "world",
         })
         proc, got_port = boot(d, env_extra={"PLUSMC_DAY_CYCLE": "1"})
         if not proc or not got_port:
             return
         try:
+            # level-name names a real, persistent world: the server bootstraps
+            # the 26.2 layout (vanilla generates the level too).
+            level_dat = d / "world" / "level.dat"
+            if not level_dat.is_file():
+                fail("level-name property did not bootstrap a world (no level.dat)")
+            elif not (d / "world" / "dimensions" / "minecraft" / "overworld").is_dir():
+                fail("bootstrapped world is missing the 26.2 dimension layout")
             if got_port != port:
                 fail(f"server-port property ignored: listening {got_port}, wanted {port}")
             motd, maxp = status_motd(got_port)
