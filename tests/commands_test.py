@@ -13,6 +13,9 @@ A second bot verifies that a SetTime broadcast reaches both players.
 
 import os, socket, struct, sys, time, zlib, re, subprocess, pathlib
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from nbt_component import chat_text  # noqa: E402
+
 PROTO = 776
 HOST = "127.0.0.1"
 
@@ -165,11 +168,6 @@ def drain(bot, timeout=2.0):
 
 def has_pid(packets, pid): return any(p==pid for p,_ in packets)
 
-def chat_text(body):
-    """SystemChat (0x79): string + overlay u8. Return the json string."""
-    s,_ = rd_string(body, 0)
-    return s
-
 def parse_set_time(body):
     # ClientboundSetTime 0x71: i64 gameTime + varint(1) + varint(holder) + varlong(total) + f32 + f32
     if len(body) < 8: return None
@@ -222,6 +220,16 @@ def main():
         def send_chat(cmd):
             payload = varint(len(cmd)) + cmd.encode()
             bot.send(0x09, payload)
+
+        # Plain chat: the server must echo a SystemChat whose component is
+        # valid network NBT — decoding it is what used to disconnect a real
+        # client ("Failed to decode packet 'clientbound/minecraft:system_chat'").
+        print("-> plain chat message")
+        send_chat("hello world")
+        pkts = drain(bot,2.0)
+        chats = [chat_text(b) for p,b in pkts if p==0x79]
+        assert "<CmdTester> hello world" in chats, f"chat echo missing/wrong: {chats}"
+        print("  OK chat echo (component is valid NBT)")
 
         def send_chat_command(cmd_minus_slash):
             payload = varint(len(cmd_minus_slash)) + cmd_minus_slash.encode()

@@ -24,6 +24,9 @@ import sys
 import time
 import zlib
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from nbt_component import chat_text  # noqa: E402  (text components are network NBT)
+
 PROTO = 776
 HOST = "127.0.0.1"
 BIN = pathlib.Path(sys.argv[1]).resolve()
@@ -421,7 +424,7 @@ def test_ops_gate():
             cmd = "time query daytime"
             bot.send(0x07, varint(len(cmd)) + cmd.encode())
             pkts = bot.drain(2.0)
-            chat = [rd_string(b)[0] for p, b in pkts if p == 0x79]
+            chat = [chat_text(b) for p, b in pkts if p == 0x79]
             if not any("permission" in c.lower() for c in chat):
                 fail(f"non-op was not denied a command: {chat}")
             if any("daytime" in c.lower() and "permission" not in c.lower() for c in chat):
@@ -432,7 +435,7 @@ def test_ops_gate():
             op.drain(0.7)
             op.send(0x07, varint(len(cmd)) + cmd.encode())
             opkts = op.drain(2.0)
-            opchat = [rd_string(b)[0] for p, b in opkts if p == 0x79]
+            opchat = [chat_text(b) for p, b in opkts if p == 0x79]
             if not any("daytime" in c.lower() for c in opchat):
                 fail(f"operator command was not allowed: {opchat}")
             bot.close()

@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace mc::net {
@@ -64,6 +65,34 @@ public:
     varint(static_cast<uint32_t>(s.size()));
     buf_.insert(buf_.end(), s.begin(), s.end());
   }
+
+  // --- Text components (network NBT) ---
+  //
+  // Most Component fields on the wire are NOT JSON strings: they are NBT tags
+  // written by NbtIo.writeAnyTag, i.e. `u8 tag id` followed by the payload
+  // with the root name omitted (NbtIo.writeAnyTag writes the id, returns for
+  // TAG_End, then the tag body). The client reads them with
+  // NbtIo.readAnyTag and decodes through ComponentSerialization.CODEC on
+  // NbtOps. A bare TAG_String is the literal component
+  // (Codec.either(Codec.STRING, ...) -> Component.literal); colouring needs
+  // the compound form {text, color}.
+  //
+  // The login-state disconnect is the exception: ClientboundLoginDisconnect
+  // Packet uses ByteBufCodecs.lenientJson, so that one really is a JSON string
+  // (see send_disconnect_json in server/session.cpp).
+  void component_text(const std::string& text, const std::string& color = {}) {
+    const size_t n = text.size() > kMaxComponentString ? kMaxComponentString : text.size();
+    if (color.empty()) {
+      buf_.push_back(kTagString);
+      u16(static_cast<uint16_t>(n));
+      buf_.insert(buf_.end(), text.begin(), text.begin() + static_cast<ptrdiff_t>(n));
+      return;
+    }
+    buf_.push_back(kTagCompound);
+    named_string("text", text);
+    named_string("color", color);
+    buf_.push_back(0x00); // TAG_End
+  }
   void bytes(const uint8_t* p, size_t n) {
     buf_.insert(buf_.end(), p, p + n);
   }
@@ -78,6 +107,22 @@ public:
   }
 
 private:
+  // NBT tag ids (net.minecraft.nbt.TagTypes).
+  static constexpr uint8_t kTagString = 0x08;
+  static constexpr uint8_t kTagCompound = 0x0A;
+  // A TAG_String payload length is a u16.
+  static constexpr size_t kMaxComponentString = 65535;
+
+  // One `u8 tag id` + `u16 name len` + name + payload entry of a compound.
+  void named_string(std::string_view name, const std::string& value) {
+    buf_.push_back(kTagString);
+    u16(static_cast<uint16_t>(name.size()));
+    buf_.insert(buf_.end(), name.begin(), name.end());
+    const size_t n = value.size() > kMaxComponentString ? kMaxComponentString : value.size();
+    u16(static_cast<uint16_t>(n));
+    buf_.insert(buf_.end(), value.begin(), value.begin() + static_cast<ptrdiff_t>(n));
+  }
+
   std::vector<uint8_t> buf_;
 };
 

@@ -170,16 +170,26 @@ def main() -> None:
                   struct.pack(">ff", 0.0, 0.0) + b"\x01")
             a.send_pkt(0x1F, mv)  # serverbound position_look
             streamed = {}
+            recentered = None
             for _ in range(600):
                 pid, body = a.read_pkt()
                 if pid == 0x2D:
                     x, z = struct.unpack(">ii", body[:8])
                     streamed[(x, z)] = body
+                elif pid == 0x5E:  # set_chunk_cache_center
+                    cx, i = JT.rd_varint(body)
+                    cz, _ = JT.rd_varint(body, i)
+                    recentered = (cx, cz)
                 elif pid == 0x0B:  # chunk batch finished
                     n, _ = JT.rd_varint(body)
                     break
                 elif pid == 0x2C:
                     JT.unpack_keepalive(a, body)
+            # The client's chunk cache is centered by this packet and silently
+            # drops anything outside center +/- radius, so a walking player that
+            # never gets it stops seeing newly streamed chunks.
+            assert recentered == (2, 0), (
+                f"expected set_chunk_cache_center (2,0) on the chunk crossing, got {recentered}")
             assert len(streamed) == 10, sorted(streamed)
             assert (0, 0) not in streamed, "chunk (0,0) must not be re-sent"
             assert (3, 0) in streamed and (4, 2) in streamed and (4, -2) in streamed

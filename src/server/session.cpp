@@ -276,19 +276,23 @@ int64_t monotonic_ms() {
 
 void send_disconnect_json(mc::net::Stream& stream, int threshold, const std::string& reason) {
   // Only used in states where the disconnect packet id is 0x00 (login; status
-  // is handled elsewhere). Reason is a JSON text component.
+  // is handled elsewhere). The login-state reason really IS a JSON text
+  // component: ClientboundLoginDisconnectPacket encodes it with
+  // ByteBufCodecs.lenientJson(...).apply(fromCodec(OPS, CODEC)).
   mc::net::Writer payload;
   payload.varint(0x00);
   payload.string("{\"text\":\"" + json_escape(reason) + "\"}");
   write(stream, threshold, std::move(payload).take());
 }
 
-// Play-state Disconnect (0x20): reason is a JSON text component. Never used in
-// the status/login states (their disconnect packet id is 0x00).
+// Play-state Disconnect (0x20): the reason is a Component encoded as network
+// NBT (ClientboundDisconnectPacket uses ComponentSerialization
+// .TRUSTED_CONTEXT_FREE_STREAM_CODEC, i.e. NbtOps). NOT the login-state JSON
+// form — see Writer::component_text.
 void send_play_disconnect_json(mc::net::Stream& stream, int threshold, const std::string& reason) {
   mc::net::Writer p;
   p.varint(kPlayDisconnectId);
-  p.string("{\"text\":\"" + json_escape(reason) + "\"}");
+  p.component_text(reason);
   write(stream, threshold, std::move(p).take());
 }
 
@@ -748,6 +752,20 @@ void stream_chunks(PlayState& st, int cx, int cz) {
   }
   st.chunk_cx = cx;
   st.chunk_cz = cz;
+  // Set Chunk Cache Center. The client's chunk cache is a fixed-size grid sized
+  // by Set Chunk Cache Radius and *centered* by this packet; any chunk outside
+  // the current center + radius is dropped on arrival. Vanilla sends it from
+  // ChunkMap whenever the player's chunk changes, so a client that never gets
+  // it keeps its cache anchored at spawn no matter how far it walks — the
+  // streamed chunks are then silently rejected and the world stops loading.
+  {
+    mc::net::Writer c;
+    c.varint(kPlaySetCenterChunkId);
+    c.varint(static_cast<uint32_t>(cx));
+    c.varint(static_cast<uint32_t>(cz));
+    if (!write(*st.io, st.threshold, std::move(c).take()))
+      return;
+  }
   if (need.empty())
     return;
   {
@@ -1190,7 +1208,9 @@ void handle_held_item_slot(PlayState&, mc::net::Reader& r) {
 void send_feedback(PlayState& st, const std::string& text, bool overlay = false) {
   mc::net::Writer p;
   p.varint(kPlaySystemChatId);
-  p.string("{\"text\":\"" + json_escape(text) + "\",\"color\":\"gray\"}");
+  // Network NBT component, not a JSON string: ClientboundSystemChatPacket uses
+  // ComponentSerialization.TRUSTED_STREAM_CODEC (NbtOps).
+  p.component_text(text, "gray");
   p.u8(overlay ? 1 : 0);
   write(*st.io, st.threshold, std::move(p).take());
 }
@@ -2245,7 +2265,7 @@ bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& setting
 void broadcast_system_chat(const std::string& rendered) {
   mc::net::Writer p;
   p.varint(kPlaySystemChatId);
-  p.string("{\"text\":\"" + json_escape(rendered) + "\"}");
+  p.component_text(rendered);
   p.u8(0); // chat, not actionbar
   std::vector<uint8_t> payload = std::move(p).take();
 

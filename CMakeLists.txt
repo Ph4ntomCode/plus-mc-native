@@ -110,6 +110,14 @@ if(BUILD_TESTING)
     COMMAND plusmc-loot-test)
   # Milestone F: the drop path's Add Entity / Set Entity Data bytes, pinned
   # against the vanilla 26.2 codecs (no "present" byte before the item id).
+  add_executable(plusmc-component-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/component_test.cpp)
+  target_link_libraries(plusmc-component-test PRIVATE plusmc-core)
+  if(NOT MSVC)
+    target_compile_options(plusmc-component-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME component
+    COMMAND plusmc-component-test)
+
   add_executable(plusmc-drop-packet-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/drop_packet_test.cpp)
   target_link_libraries(plusmc-drop-packet-test PRIVATE plusmc-core)
   if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")

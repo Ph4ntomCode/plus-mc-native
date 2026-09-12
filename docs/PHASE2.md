@@ -525,4 +525,48 @@ retried in a loop. The actual blocker was a missing packet.
   arrives before the chunk batch finishes. Flipping the reason to 12 fails it
   with `no LEVEL_CHUNKS_LOAD_START game event: the client can never leave the
   loading screen`.
-- **Verify:** Release **17/17**, ASan **17/17**, format gate exit 0.
+
+### Chat kicked the player: text components are NBT, not JSON strings
+
+Reported from a real 26.2 client: joining worked, but the first chat message
+dropped the connection. The cause was the encoding of every Component we build
+ourselves.
+
+Almost every Component field on the wire is written by `NbtIo.writeAnyTag`
+(`FriendlyByteBuf.writeNbt`): a **tag-id byte followed by the payload, with the
+root name omitted**. The client decodes it through
+`ComponentSerialization.CODEC` on `NbtOps`. We wrote `varint(len) + UTF-8` — a
+length-prefixed JSON string — so the client read the *length* as a tag id
+(chat is 23 characters, so it saw tag id 23) and threw
+`DecoderException: Failed to decode packet 'clientbound/minecraft:system_chat'`.
+
+- `Writer::component_text(text, color)` now emits the correct shapes: a bare
+  `TAG_String` for a plain literal and `TAG_Compound {text, color}` (with
+  `TAG_End`) when a colour is needed.
+- Applied to `system_chat` (both the chat broadcast and command feedback) and
+  to the **play-state disconnect** (`ClientboundDisconnectPacket` uses
+  `ComponentSerialization.TRUSTED_CONTEXT_FREE_STREAM_CODEC`, so "The server is
+  full" / "Timed out" were malformed too).
+- The **login-state** disconnect is genuinely different: 
+  `ClientboundLoginDisconnectPacket` uses `ByteBufCodecs.lenientJson`, so it
+  stays a VarInt-prefixed JSON string — that is why the earlier "unsupported
+  protocol version 774" message rendered correctly, and why the fix had to be
+  selective rather than global.
+- **Regression locks:** `component` (C++ unit: literal / coloured / empty
+  byte-exact, plus the login JSON form) and a new plain-chat case in `commands`
+  that decodes the echo through the shared `tests/nbt_component.py`. `join` and
+  `hosting` now decode their chat assertions the same way. Reverting
+  `broadcast_system_chat` to the string form fails `commands` with
+  `tag 23 is not a component (a length byte? that is the length-prefixed-string bug)`.
+
+### The cache center was never re-sent while walking
+
+`set_chunk_cache_center` was only sent in the join sequence. The client's chunk
+cache is a fixed grid sized by `set_chunk_cache_radius` and **centered** by that
+packet; anything outside `center ± radius` is dropped on arrival. Vanilla sends
+it from `ChunkMap` whenever the player's chunk changes, so without it a walking
+player's freshly streamed chunks are silently rejected and the world stops
+loading. `stream_chunks` now sends it on every center change, before the batch;
+`world-join` asserts `set_chunk_cache_center = (2,0)` on the crossing.
+
+- **Verify:** Release **18/18**, ASan **18/18**, format gate exit 0.

@@ -34,6 +34,9 @@ import time
 import uuid
 import zlib
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from nbt_component import chat_text  # noqa: E402  (text components are network NBT)
+
 BIN = pathlib.Path(sys.argv[1]).resolve()
 HOST = "127.0.0.1"
 PROTO = 776
@@ -601,8 +604,7 @@ def main() -> None:
             for _ in range(60):
                 pid, cbody = client.read_pkt()
                 if pid == 0x79:
-                    ln, i = rd_varint(cbody)
-                    text = json.loads(cbody[i:i + ln].decode("utf-8"))["text"]
+                    text = chat_text(cbody)
                     if "<" + PLAYER_A + ">" in text and msg in text:
                         print(f"{label}: chat echo OK")
                         return
