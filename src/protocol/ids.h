@@ -51,6 +51,7 @@ constexpr int kPlayBlockChangedAckId = 0x04;       // sequence acknowledgment
 constexpr int kPlayBlockDestructionId = 0x05;      // block break animation (progress)
 constexpr int kPlayBlockUpdateId = 0x08;           // single block change
 constexpr int kPlaySpawnEntityId = 0x01;    // spawn_entity / Add Entity
+constexpr int kPlaySetEntityDataId = 0x63;  // set_entity_data (sync entity metadata)
 constexpr int kPlayEntityTeleportId = 0x23; // sync_entity_position (entity teleport)
 constexpr int kPlayChunkBatchStartId = 0x0c;
 constexpr int kPlayChunkBatchFinishedId = 0x0b;
@@ -80,6 +81,10 @@ constexpr int kPlayDisconnectId = 0x20; // disconnect (play)
 // server spawning a player. Client-baked registry, so it is not part of the
 // synchronized config registries.
 constexpr uint32_t kPlayerEntityTypeId = 156;
+
+// Index of minecraft:item in the same registry (the Add Entity type varint
+// for a dropped item stack). From the 26.2 server's registries report.
+constexpr uint32_t kItemEntityTypeId = 71;
 constexpr int kPlayPingCbId = 0x3d; // ping
 constexpr int kPlayPongCbId = 0x3e; // pong_response
 

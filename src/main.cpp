@@ -4,6 +4,7 @@
 // canonical version. The advertised version/protocol come from the vanilla
 // data extracted by tools/vanilla-data (data-driven, docs/PLAN.md §7) with a
 // CLI override for environments without extracted data.
+#include <cctype>
 #include <cerrno>
 #include <chrono>
 #include <csignal>
@@ -61,6 +62,15 @@ struct Config {
   // Join Game "is flat"; true matches the void/superflat worlds, false a
   // regular overworld (--no-flat-world when serving one).
   bool flat_world = true;
+  // Hosting-panel files (Phase-2 milestone F) live in this directory:
+  // server.properties / eula.txt / whitelist.json / ops.json. Defaults to the
+  // working directory (where a host launches the server), overridable with
+  // --config-dir.
+  fs::path config_dir = ".";
+  bool accept_eula = false;
+  // Seeded from server.properties, enforced during join/commands.
+  bool whitelist_enabled = false;
+  int op_permission_level = 4;
 };
 
 void print_usage() {
@@ -92,8 +102,82 @@ void print_usage() {
               "  --view-distance <n> Chunk radius streamed around a player (1..32, default 8)\n"
               "  --no-flat-world     Join Game reports a regular overworld (not flat); use\n"
               "                       when --world serves a normal overworld\n"
+              "  --config-dir <dir>  Directory holding server.properties / eula.txt /\n"
+              "                       whitelist.json / ops.json (default: cwd). CLI flags\n"
+              "                       override server.properties values\n"
+              "  --accept-eula       Start even without eula=true in eula.txt (the EULA\n"
+              "                       gate applies when a hosting config is present)\n"
               "  --debug             Verbose protocol logging\n"
               "  -h, --help           Show this help\n");
+}
+
+// Maps a server.properties gamemode token (survival/creative/adventure/
+// spectator, case-insensitive) to its numeric id, or -1 when unknown.
+int gamemode_from_property(const std::string& raw) {
+  std::string v;
+  v.reserve(raw.size());
+  for (char c : raw)
+    v.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+  if (v == "survival" || v == "0") return 0;
+  if (v == "creative" || v == "1") return 1;
+  if (v == "adventure" || v == "2") return 2;
+  if (v == "spectator" || v == "3") return 3;
+  return -1;
+}
+
+// Seeds Config from server.properties so CLI flags can override it (the same
+// precedence a host expects: edit the file, or pass a flag for one run).
+// `properties_present` reports whether the file existed (the EULA gate keys
+// off it).
+Config load_config_defaults(const fs::path& dir, bool* properties_present) {
+  Config cfg;
+  cfg.config_dir = dir;
+  mc::server::ServerProperties props = mc::server::ServerProperties::load(dir);
+  *properties_present = props.present();
+  if (!props.present())
+    return cfg;
+
+  if (auto v = props.get_int("server-port", cfg.port)) {
+    if (v >= 1 && v <= 65535)
+      cfg.port = static_cast<uint16_t>(v);
+  }
+  if (auto v = props.get("motd"))
+    cfg.motd = *v;
+  if (auto v = props.get_int("max-players", cfg.max_players)) {
+    if (v >= 0 && v <= 1000000)
+      cfg.max_players = v;
+  }
+  cfg.online_mode = props.get_bool("online-mode", cfg.online_mode);
+  cfg.whitelist_enabled = props.get_bool("white-list", false);
+  if (auto v = props.get_int("op-permission-level", cfg.op_permission_level)) {
+    if (v >= 1 && v <= 4)
+      cfg.op_permission_level = v;
+  }
+  if (auto v = props.get("gamemode")) {
+    const int gm = gamemode_from_property(*v);
+    if (gm >= 0)
+      cfg.gamemode = gm;
+  }
+  if (auto v = props.get_int("view-distance", cfg.view_distance)) {
+    if (v >= 1 && v <= 32) {
+      cfg.view_distance = v;
+      cfg.simulation_distance = v;
+    }
+  }
+  if (auto v = props.get_int("network-compression-threshold", cfg.compression_threshold)) {
+    if (v >= -1 && v <= 1 << 20)
+      cfg.compression_threshold = v;
+  }
+  // level-name points at the world dir under the server root (vanilla
+  // default "world"). Only adopt it when it actually exists — a bare
+  // --world-less invocation still gets the in-memory world.
+  if (auto v = props.get("level-name")) {
+    const fs::path candidate = dir / *v;
+    std::error_code ec;
+    if (!v->empty() && fs::is_directory(candidate, ec) && !ec)
+      cfg.world_dir = candidate;
+  }
+  return cfg;
 }
 
 // JSON helpers live in core/json_util.h (shared with client_config.cpp).
@@ -152,8 +236,7 @@ std::optional<uint16_t> parse_port(const std::string& s) {
   return static_cast<uint16_t>(*v);
 }
 
-Config parse_args(int argc, char** argv) {
-  Config cfg;
+Config parse_args(int argc, char** argv, Config cfg) {
   std::vector<std::string> args(argv + 1, argv + argc);
   for (size_t i = 0; i < args.size(); ++i) {
     const std::string& a = args[i];
@@ -216,6 +299,10 @@ Config parse_args(int argc, char** argv) {
       cfg.gamemode = static_cast<int>(*v);
     } else if (a == "--no-flat-world") {
       cfg.flat_world = false;
+    } else if (a == "--config-dir") {
+      cfg.config_dir = next("--config-dir");
+    } else if (a == "--accept-eula") {
+      cfg.accept_eula = true;
     } else if (a == "--login-plugin-request") {
       cfg.login_plugin_channels.push_back(next("--login-plugin-request"));
     } else if (a == "--debug") {
@@ -249,8 +336,34 @@ void install_signal_handlers() {
 }
 
 int main(int argc, char** argv) {
-  Config cfg = parse_args(argc, argv);
+  // Pre-scan for --config-dir: server.properties seeds the defaults, so it has
+  // to be read before the CLI is parsed (CLI flags then override it).
+  fs::path config_dir = ".";
+  const std::vector<std::string> raw_args(argv + 1, argv + argc);
+  for (size_t i = 0; i + 1 < raw_args.size(); ++i)
+    if (raw_args[i] == "--config-dir")
+      config_dir = raw_args[i + 1];
+
+  bool properties_present = false;
+  Config cfg = load_config_defaults(config_dir, &properties_present);
+  cfg = parse_args(argc, argv, cfg);
   install_signal_handlers();
+
+  // Hosting-panel EULA gate. Vanilla refuses to start until eula.txt says
+  // `eula=true`; the gate is live whenever a hosting config is present (a
+  // server.properties or an eula.txt), so a bare CLI/dev run is unaffected.
+  // --accept-eula bypasses it for automated hosts.
+  if (!cfg.accept_eula && (properties_present || fs::exists(cfg.config_dir / "eula.txt"))) {
+    const mc::server::EulaState eula = mc::server::read_eula(cfg.config_dir);
+    if (eula != mc::server::EulaState::Accepted) {
+      if (eula == mc::server::EulaState::Missing)
+        mc::server::write_eula_template(cfg.config_dir);
+      log::error("You must agree to the Minecraft EULA to run this server: set eula=true in ",
+                 (cfg.config_dir / "eula.txt").string(),
+                 " (or pass --accept-eula). See https://aka.ms/MinecraftEULA");
+      return 1;
+    }
+  }
 
   // Resolve version advertisement: explicit flags win, else vanilla data.
   if (cfg.protocol < 0 || cfg.version_name.empty()) {
@@ -293,6 +406,19 @@ int main(int argc, char** argv) {
   if (const char* kt = std::getenv("PLUSMC_KEEPALIVE_TIMEOUT_MS"))
     if (auto v = parse_clamped_int(kt, 500, 300000))
       settings.keep_alive_timeout_ms = static_cast<int>(*v);
+  // Hosting-panel gates: whitelist + ops. A missing/empty ops.json leaves
+  // every player administrable (the fresh-world bootstrap); once ops exist,
+  // the gameplay commands become operator-only.
+  settings.whitelist_enabled = cfg.whitelist_enabled;
+  settings.whitelist = mc::server::load_player_list(cfg.config_dir / "whitelist.json");
+  settings.ops = mc::server::load_player_list(cfg.config_dir / "ops.json");
+  settings.require_op_for_commands = !settings.ops.empty();
+  settings.op_permission_level = cfg.op_permission_level;
+  if (settings.whitelist_enabled)
+    log::info("whitelist: enabled (", settings.whitelist.size(), " entries)");
+  if (settings.require_op_for_commands)
+    log::info("ops: ", settings.ops.size(), " operators (gameplay commands are op-only)");
+
   settings.client_config = mc::server::load_client_config(cfg.data_root.string());
   if (!settings.client_config.ok())
     log::warn("no client config assets found under ", cfg.data_root.string(),
@@ -360,9 +486,28 @@ int main(int argc, char** argv) {
   if (const char* as = std::getenv("PLUSMC_AUTOSAVE_SECS"))
     if (auto v = parse_clamped_int(as, 0, 3600))
       autosave_s = static_cast<int>(*v);
+  // Day/night cycle: advance the overworld clock at 20 TPS and sync clients
+  // once a second. PLUSMC_DAY_CYCLE=0 freezes it (deterministic tests).
+  bool day_cycle = true;
+  if (const char* dc = std::getenv("PLUSMC_DAY_CYCLE"))
+    day_cycle = std::string(dc) != "0" && !std::string(dc).empty();
+  auto last_tick = std::chrono::steady_clock::now();
+  int64_t tick_remainder_us = 0;
   auto last_save = std::chrono::steady_clock::now();
   while (!g_stop_requested) {
-    std::this_thread::sleep_for(std::chrono::milliseconds(250));
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    const auto now = std::chrono::steady_clock::now();
+    const auto elapsed_us =
+        std::chrono::duration_cast<std::chrono::microseconds>(now - last_tick).count();
+    last_tick = now;
+    if (day_cycle) {
+      tick_remainder_us += elapsed_us;
+      const int64_t ticks = tick_remainder_us / 50000;
+      if (ticks > 0) {
+        tick_remainder_us -= ticks * 50000;
+        mc::server::advance_world_time(ticks);
+      }
+    }
     if (autosave_s > 0 && settings.world) {
       auto now = std::chrono::steady_clock::now();
       if (std::chrono::duration_cast<std::chrono::seconds>(now - last_save).count() >= autosave_s) {

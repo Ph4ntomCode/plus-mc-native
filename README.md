@@ -24,15 +24,27 @@ scale, vanilla fidelity, and plugin compatibility, the way PumpkinMC is in Rust 
 > server. A **bugfix + hardening pass** closed a broadcast use-after-free race,
 > hardened framing against hostile length claims, and added a join/leave churn
 > stress test, all clean under ASan/UBSan (~270k fuzz inputs).
-> Progress tracker: `docs/PHASE1.md`. Manual-acceptance runbook:
-> `docs/MANUAL_ACCEPTANCE.md`. Roadmap: `docs/PLAN.md`.
+>
+> **Phase 2 (world & blocks) in progress — milestones A–F done:** Anvil
+> read/write round-trips (byte-verified against vanilla 26.2), chunk streaming
+> from a real world (and on demand when a player moves), block place/break with
+> full block-state ids, `/gamemode` `/tp` `/give` `/time`, world persistence
+> with autosave + shutdown flush, hosting-panel compatibility
+> (`server.properties` / `eula.txt` / `whitelist.json` / `ops.json`), a
+> day/night clock, and vanilla-faithful block drops (tool gate from the
+> code-side `requiresCorrectToolForDrops` flag). **16/16 ctest green** in
+> Release and ASan. Premium/online mode is the default (`--offline-mode` for
+> local/LAN).
+> Progress trackers: `docs/PHASE1.md`, `docs/PHASE2.md`. Manual-acceptance
+> runbook: `docs/MANUAL_ACCEPTANCE.md`. Roadmap: `docs/PLAN.md`.
 
 ## Layout
 
 ```
 docs/PLAN.md              # the master plan (read this first)
 docs/PHASE1.md            # Phase-1 task list / progress
-src/                      # the engine (Phase 1: net/ protocol/ server/)
+docs/PHASE2.md            # Phase-2 (world & blocks) task list / progress
+src/                      # the engine (net/ protocol/ server/ world/)
 tools/vanilla-data/       # Phase 0 data tool (C++)
 tests/                    # ctest integration tests
 ```
@@ -45,8 +57,10 @@ Yggdrasil auth), and libcurl or the `curl` CLI (for downloads).
 ```bash
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build       # builds plusmc-vanilla-data and plusmc
-ctest --test-dir build --output-on-failure   # smoke + status/ping + login-plugin
-                                              # + join + join-online + join-churn
+ctest --test-dir build --output-on-failure   # 16 tests: fixture encoders, loot,
+                                              # status/ping, login, join(+online),
+                                              # world-join, churn, block-interact,
+                                              # commands, persistence, hosting
 ```
 
 ## Run the Phase-1 server

@@ -706,6 +706,27 @@ std::optional<std::vector<uint8_t>> encode_chunk_body(
   return std::move(w).take();
 }
 
+BlockStateKey Chunk::block_state_at(int x, int y, int z) const {
+  static const BlockStateKey kAir{"minecraft:air", ""};
+  if (x < 0 || x >= 16 || z < 0 || z >= 16)
+    return kAir;
+  const int sec_y = (y >= 0) ? y / 16 : (y - 15) / 16;
+  const int sec_idx = sec_y - min_section_y;
+  if (sec_idx < 0 || sec_idx >= static_cast<int>(sections.size()))
+    return kAir;
+  const Section& s = sections[static_cast<size_t>(sec_idx)];
+  if (!s.has_blocks || s.block_palette.empty() || s.block_cells.empty())
+    return kAir;
+  const int local_y = static_cast<int>(static_cast<unsigned>(y) & 0xFU);
+  const int cell = ((local_y * 16) + z) * 16 + x;
+  if (cell < 0 || static_cast<size_t>(cell) >= s.block_cells.size())
+    return kAir;
+  const int pi = s.block_cells[static_cast<size_t>(cell)];
+  if (pi < 0 || static_cast<size_t>(pi) >= s.block_palette.size())
+    return kAir;
+  return s.block_palette[static_cast<size_t>(pi)];
+}
+
 bool Chunk::set_block_state(int x, int y, int z, const BlockStateKey& key) {
   if (x < 0 || x >= 16 || z < 0 || z >= 16) return false;
   auto floor_div4 = [](int v) -> int {

@@ -97,11 +97,45 @@ login-affecting change.
 - [ ] Second premium account joins independently with its own skin
 - [ ] Auth failure paths disconnect cleanly with the vanilla reason
 
-## C. Regression triggers to re-run after any change
+## C. Hosting panel + survival (Phase 2 milestone F)
+
+1. **Layout a server root** the way a host does (a directory with the world and
+   the four files), then start with just `--config-dir`:
+   ```bash
+   mkdir -p /tmp/host/world
+   printf 'server-port=25565\nmotd=hosted by plusmc\nmax-players=4\ngamemode=creative\nwhite-list=false\nlevel-name=world\n' > /tmp/host/server.properties
+   printf 'eula=true\n' > /tmp/host/eula.txt
+   build/src/plusmc --config-dir /tmp/host --world /tmp/host/world
+   ```
+   Expect the log to advertise the file's motd/port and `serving world`.
+2. **EULA gate**: with `eula=false` (or no `eula.txt`) the server must refuse to
+   start with the vanilla message; deleting `eula.txt` next to a
+   `server.properties` should bootstrap one containing `eula=false`.
+3. **Whitelist**: set `white-list=true` and add only your name to
+   `whitelist.json`; a second account must be kicked at login with
+   "You are not whitelisted on this server!" while the listed one joins.
+4. **Ops**: add an `ops.json` entry for one name. A non-op's `/time query
+   daytime` is denied with a permission message; the op's runs normally.
+5. **Day/night**: watch the sky move over a couple of minutes (or `/time
+   query daytime` rise). `PLUSMC_DAY_CYCLE=0` freezes the clock.
+6. **Drops**: in survival with a wooden pickaxe, break stone → cobblestone
+   drops as an item entity; break it bare-handed → nothing. Break dirt
+   bare-handed → dirt. Give yourself a diamond pickaxe and break obsidian →
+   obsidian drops.
+
+### Check off when
+- [ ] `server.properties` values are honoured (and a CLI flag overrides one)
+- [ ] `eula=false` refuses to start; deleting the file bootstraps it
+- [ ] Non-whitelisted name is kicked, listed name joins
+- [ ] Non-op is denied commands, op is allowed
+- [ ] Sky advances; `PLUSMC_DAY_CYCLE=0` freezes it
+- [ ] Stone drops cobblestone to a pickaxe only; leaves drop a sapling
+
+## D. Regression triggers to re-run after any change
 
 ```bash
 cmake -S . -B build && cmake --build build -j
-ctest --test-dir build --output-on-failure          # 5/5
+ctest --test-dir build --output-on-failure          # 16/16
 ASAN_OPTIONS=detect_leaks=0 ctest --test-dir build-asan --output-on-failure
 ```
 

@@ -99,6 +99,15 @@ if(BUILD_TESTING)
   endif()
   add_test(NAME encode-global
     COMMAND plusmc-encode-global-test)
+  # Milestone F: block-drop resolution (tool gate, property rules, chance
+  # pools) against the generated loot table.
+  add_executable(plusmc-loot-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/loot_test.cpp)
+  target_link_libraries(plusmc-loot-test PRIVATE plusmc-core)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(plusmc-loot-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME loot
+    COMMAND plusmc-loot-test)
   find_package(Python3 COMPONENTS Interpreter)
   if(Python3_Interpreter_FOUND)
     add_test(NAME vanilla-data-smoke
@@ -155,6 +164,11 @@ if(BUILD_TESTING)
         add_test(NAME persistence
           COMMAND ${Python3_EXECUTABLE}
                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/persistence_test.py
+                  $<TARGET_FILE:plusmc>)
+        # Milestone F: server.properties/eula/whitelist/ops + day-night cycle.
+        add_test(NAME hosting
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/hosting_test.py
                   $<TARGET_FILE:plusmc>)
       endif()
     endif()

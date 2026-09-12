@@ -22,7 +22,9 @@
 #include "protocol/framing.h"
 #include "protocol/ids.h"
 #include "protocol/packet_table.h"
+#include "protocol/lp_vec.h"
 #include "server/commands.h"
+#include "server/hosting.h"
 #include "server/online_auth.h"
 #include "server/status.h"
 #include "server/void_chunk.h"
@@ -30,6 +32,7 @@
 #include "world/block_states.h"
 #include "world/chunk.h"
 #include "world/item_registry.h"
+#include "world/loot.h"
 #include "world/registry.h"
 
 namespace mc::server {
@@ -818,6 +821,98 @@ int32_t resolve_block_state(const mc::world::BlockStateKey& key) {
 // Resolves the air block state id (always 0).
 int32_t air_state_id() { return 0; }
 
+// ---------------------------------------------------------------------------
+// Block drops (Milestone F)
+// ---------------------------------------------------------------------------
+
+// Resolves an item name to its 26.2 network id (defined near /give below).
+bool resolve_item_id(const std::string& normalized, int32_t* out_id);
+
+// One item entity's item stack, as Set Entity Data carries it.
+//
+//   0x63 set_entity_data:  varint entity id, then repeated
+//                          [u8 data index][varint serializer id][value],
+//                          terminated by 0xFF.
+//   ItemEntity.DATA_ITEM:  index 8 — Entity defines 8 synched values (flags,
+//                          air supply, custom name, name visible, silent, no
+//                          gravity, pose, frozen ticks), so the first
+//                          ItemEntity accessor lands on 8.
+//   ITEM_STACK:            serializer id 7 (EntityDataSerializers registration
+//                          order: BYTE, INT, LONG, FLOAT, STRING, COMPONENT,
+//                          OPTIONAL_COMPONENT, ITEM_STACK, ...).
+//   ItemStack:             OPTIONAL_STREAM_CODEC = varint count (0 = empty),
+//                          then Item.STREAM_CODEC (registry varint) and the
+//                          DataComponentPatch (empty patch = two zero varints).
+constexpr uint8_t kItemEntityItemIndex = 8;
+constexpr uint32_t kItemStackSerializerId = 7;
+
+std::vector<uint8_t> make_item_entity_data(int32_t eid, int32_t item_id, int32_t count) {
+  mc::net::Writer w;
+  w.varint(kPlaySetEntityDataId);
+  w.varint(static_cast<uint32_t>(eid));
+  w.u8(kItemEntityItemIndex);
+  w.varint(kItemStackSerializerId);
+  w.varint(static_cast<uint32_t>(count));
+  w.u8(0);
+  w.varint(static_cast<uint32_t>(item_id));
+  w.varint(0); // DataComponentPatch: no added components
+  w.varint(0); // DataComponentPatch: no removed components
+  w.u8(0xFF);  // end of synched data
+  return std::move(w).take();
+}
+
+// Clientbound Add Entity (0x01) for a dropped item. Velocity is the zero
+// LpVec3 (a single 0x00 byte), which is what vanilla sends for a drop's first
+// update; there is no item physics yet, so the stack rests where it spawned.
+std::vector<uint8_t> make_item_entity_spawn(int32_t eid, const uint8_t uuid[16],
+                                            double x, double y, double z) {
+  mc::net::Writer w;
+  w.varint(kPlaySpawnEntityId);
+  w.varint(static_cast<uint32_t>(eid));
+  w.bytes(uuid, 16);
+  w.varint(kItemEntityTypeId);
+  w.f64(x);
+  w.f64(y);
+  w.f64(z);
+  mc::protocol::write_lp_vec3(w, 0.0, 0.0, 0.0);
+  w.u8(0); // xRot
+  w.u8(0); // yRot
+  w.u8(0); // yHeadRot
+  w.varint(0);
+  return std::move(w).take();
+}
+
+// Spawns one dropped item stack in the world and tells every player in play
+// about it (vanilla broadcasts drops to all viewers of the chunk; we have one
+// shared registry, so "everyone" is the same set).
+void spawn_item_drop(int bx, int by, int bz, const mc::world::BlockDrop& drop) {
+  int32_t item_id = -1;
+  if (!resolve_item_id(drop.item, &item_id) || item_id <= 0) {
+    log::warn("drop: unknown item '", drop.item, "' (broken block not spawned)");
+    return;
+  }
+  const int32_t eid = static_cast<int32_t>(g_next_entity_id.fetch_add(1));
+  uint8_t uuid[16];
+  const uint64_t tag = static_cast<uint64_t>(eid);
+  for (int i = 0; i < 8; ++i)
+    uuid[i] = static_cast<uint8_t>(tag >> (8 * i));
+  for (int i = 0; i < 8; ++i)
+    uuid[8 + i] = static_cast<uint8_t>(0x40 + i);
+  uuid[6] = static_cast<uint8_t>((uuid[6] & 0x0F) | 0x40); // version 4 nibble
+  uuid[8] = static_cast<uint8_t>((uuid[8] & 0x3F) | 0x80); // RFC 4122 variant
+
+  const double dx = static_cast<double>(bx) + 0.5;
+  const double dy = static_cast<double>(by) + 0.5;
+  const double dz = static_cast<double>(bz) + 0.5;
+  const std::vector<uint8_t> spawn = make_item_entity_spawn(eid, uuid, dx, dy, dz);
+  const std::vector<uint8_t> data = make_item_entity_data(eid, item_id, drop.count);
+  std::lock_guard<std::mutex> lock(g_players_mutex);
+  for (const auto& p : g_players) {
+    write(*p.io, p.threshold, spawn);
+    write(*p.io, p.threshold, data);
+  }
+}
+
 struct BlockPos { int x, y, z; };
 BlockPos decode_block_pos(int64_t raw) {
   int x = static_cast<int>(raw >> 38);
@@ -858,11 +953,30 @@ void handle_block_dig(PlayState& st, mc::net::Reader& r) {
       write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(seq)));
       return;
     }
+    // Resolve what the broken block was (before overwriting it), so surviving
+    // players get the vanilla drop. Creative breaks yield nothing.
+    uint8_t cur_gm = 0;
+    {
+      std::lock_guard<std::mutex> lock(g_players_mutex);
+      for (const auto& pl : g_players)
+        if (pl.io == st.io) { cur_gm = pl.gamemode; break; }
+    }
+    std::vector<mc::world::BlockDrop> drops;
+    if (cur_gm == 0) {
+      const int cx = floor_div16(bx);
+      const int cz = floor_div16(bz);
+      const mc::world::BlockStateKey broken =
+          st.settings->world->get_block_state(cx, cz, local_coord(bx), by, local_coord(bz));
+      if (broken.name != "minecraft:air")
+        drops = mc::world::resolve_block_drops(broken, st.held_item);
+    }
     st.settings->world->set_block_state(floor_div16(bx), floor_div16(bz),
                                         local_coord(bx), by, local_coord(bz),
                                         {"minecraft:air", ""});
     broadcast_block_update(bx, by, bz, air_state_id());
     write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(seq)));
+    for (const auto& d : drops)
+      spawn_item_drop(bx, by, bz, d);
     log::info(st.name, " broke block at (", bx, ", ", by, ", ", bz, ")");
   };
   if (action == 2) {  // STOP_DESTROY_BLOCK — finishes mining
@@ -1242,6 +1356,16 @@ bool handle_command(PlayState& st, const std::string& raw_line) {
     return false;
   std::string cmd = toks[0];
   for (char& c : cmd) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+
+  // Hosting-panel gate (milestone F): once an ops.json exists, the gameplay
+  // commands are operator-only. A fresh world (empty ops list) leaves every
+  // player administrable, matching vanilla's "op yourself first" bootstrap.
+  if (st.settings->require_op_for_commands &&
+      !mc::server::list_contains_name(st.settings->ops, st.name)) {
+    send_feedback(st, "You do not have permission to use this command");
+    log::info(st.name, " denied command '/", cmd, "' (not an operator)");
+    return true;
+  }
 
   if (cmd == "gamemode" || cmd == "gm") {
     if (toks.size() < 2) {
@@ -2023,6 +2147,24 @@ int online_player_count() {
   return static_cast<int>(g_players.size());
 }
 
+int64_t world_time_ticks() {
+  return g_world_time.load();
+}
+
+void advance_world_time(int64_t delta_ticks) {
+  if (delta_ticks <= 0)
+    return;
+  const int64_t before = g_world_time.load(std::memory_order_relaxed);
+  const int64_t after = before + delta_ticks;
+  g_world_time.store(after, std::memory_order_relaxed);
+  g_clock_ticks.store(after, std::memory_order_relaxed);
+  // Vanilla syncs the clock to clients about once a second (every 20 ticks),
+  // not every tick — that keeps SetTime traffic bounded while the world still
+  // advances at a full 20 TPS server-side.
+  if (before / 20 != after / 20)
+    broadcast_set_time(after);
+}
+
 void serve_connection(mc::net::Connection& conn, const SessionSettings& settings) {
   // ---- Handshake ----
   auto frame = mc::protocol::read_frame(conn, -1);
@@ -2067,6 +2209,15 @@ void serve_connection(mc::net::Connection& conn, const SessionSettings& settings
       io = &*cipher;
     }
     const int threshold = settings.compression_threshold;
+    // Hosting-panel gate (milestone F): white-list.json. Vanilla rejects at
+    // this point (after encryption is up, before Login Success), so the kick
+    // reason reaches the client's login screen.
+    if (settings.whitelist_enabled &&
+        !mc::server::list_contains_name(settings.whitelist, auth.name)) {
+      send_disconnect_json(*io, -1, "You are not whitelisted on this server!");
+      log::info(auth.name, " rejected: not on the whitelist");
+      return;
+    }
     if (!run_login_plugin_exchange(*io, settings))
       return;
     if (!run_login_finish(*io, threshold, auth))

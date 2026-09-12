@@ -20,6 +20,7 @@
 
 #include "net/tcp_server.h"
 #include "server/client_config.h"
+#include "server/hosting.h"
 #include "world/anvil.h"
 
 namespace mc::server {
@@ -53,6 +54,19 @@ struct SessionSettings {
   int keep_alive_ms = 10000;
   int keep_alive_timeout_ms = 15000;
   ClientConfigData client_config; // registry listings + tags for our version
+  // Hosting-panel files (Phase 2 milestone F).
+  // White-list gate: when enabled, only names (or uuids) listed in
+  // whitelist.json may join. Vanilla sets `white-list` in
+  // server.properties; `enforce-whitelist` kicks online players that are
+  // removed from the list, which we do not model yet.
+  bool whitelist_enabled = false;
+  std::vector<PlayerListEntry> whitelist;
+  // Operator list (ops.json). When require_op_for_commands is set, the
+  // gameplay commands from milestone D are restricted to operators; an empty
+  // ops.json leaves it false so a fresh world stays administrable.
+  bool require_op_for_commands = false;
+  std::vector<PlayerListEntry> ops;
+  int op_permission_level = 4;
   // Phase-2 milestone A: when set, the spawn chunk batch streams real chunks
   // from this Anvil world (chunks missing on disk fall back to the void
   // emitter). Null = the Phase-1 void world. Shared across connections.
@@ -67,5 +81,13 @@ void serve_connection(mc::net::Connection& conn, const SessionSettings& settings
 
 // Number of players currently in play (registry size; thread-safe).
 int online_player_count();
+
+// Advances the overworld world clock by `delta_ticks` and broadcasts the new
+// time (SetTime 0x71) to every player in play. Called by the server tick loop
+// in main.cpp (vanilla: every tick, broadcast every 20).
+void advance_world_time(int64_t delta_ticks);
+
+// Current overworld time in ticks (day 0 starts at tick 0 = dawn).
+int64_t world_time_ticks();
 
 } // namespace mc::server

@@ -13,6 +13,9 @@ data/vanilla/
 .vscode/
 *.swp
 
+# Runtime logs (vanilla server experiments / ad-hoc runs)
+/logs/
+
 # Misc
 .cache/
 /Testing/

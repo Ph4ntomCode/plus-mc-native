@@ -93,6 +93,11 @@ struct Chunk {
   // with milestone E). Returns false when (x,y,z) is out of column range.
   // The block is set to `key`; the palette is extended if needed.
   bool set_block_state(int x, int y, int z, const BlockStateKey& key);
+
+  // Reads the block state at (x, y, z) with local x/z in 0..15. Returns a
+  // synthetic air state for cells in an all-air section (which store no
+  // block_states container) and for coordinates outside the column.
+  BlockStateKey block_state_at(int x, int y, int z) const;
 };
 
 // Extracts a Chunk from parsed chunk NBT. `min_section_y`/`section_count` come

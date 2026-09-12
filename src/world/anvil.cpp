@@ -527,6 +527,29 @@ std::optional<Chunk> AnvilWorld::load_chunk(int cx, int cz) const {
   return impl_->load_locked(cx, cz);
 }
 
+BlockStateKey AnvilWorld::get_block_state(int cx, int cz, int x, int y, int z) const {
+  static const BlockStateKey kAir{"minecraft:air", ""};
+  if (!valid_)
+    return kAir;
+  std::lock_guard<std::mutex> lock(impl_->mu);
+  const std::pair<int, int> key = std::make_pair(cx, cz);
+  // A dirty (mutated, not yet saved) column is authoritative.
+  auto dit = impl_->dirty_store.find(key);
+  if (dit != impl_->dirty_store.end())
+    return dit->second.block_state_at(x, y, z);
+  auto it = impl_->lru_map.find(key);
+  if (it != impl_->lru_map.end()) {
+    if (!it->second->second)
+      return kAir;  // cached miss: chunk is known absent on disk
+    impl_->lru_order.splice(impl_->lru_order.begin(), impl_->lru_order, it->second);
+    return it->second->second->block_state_at(x, y, z);
+  }
+  auto chunk = impl_->load_locked(cx, cz);
+  if (!chunk)
+    return kAir;
+  return chunk->block_state_at(x, y, z);
+}
+
 std::optional<std::reference_wrapper<Chunk>> AnvilWorld::modify_chunk(int cx, int cz) {
   if (!valid_)
     return std::nullopt;

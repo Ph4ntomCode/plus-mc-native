@@ -9,12 +9,14 @@ add_library(plusmc-core STATIC
   protocol/packet_table.cpp
   server/client_config.cpp
   server/commands.cpp
+  server/hosting.cpp
   server/online_auth.cpp
   server/session.cpp
   server/status.cpp
   server/void_chunk.cpp
   world/anvil.cpp
   world/chunk.cpp
+  world/loot.cpp
   world/memory_world.cpp
   world/nbt.cpp
   world/registry.cpp)

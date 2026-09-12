@@ -240,8 +240,58 @@ vanilla's two remaining spawn-platform chunks carry extra worldgen content).
   dir, decompress the record and assert `minecraft:stone` in the NBT — plus
   all prior milestone tests still green (`join`, `block-interact`, `commands`
   now exercise `--offline-mode`).
-- **F — Hosting-panel files + survival loop A start.** `server.properties` /
-  `eula.txt` / `whitelist.json` / `ops.json`; day/night; drops.
+- **F — Hosting-panel files + survival loop A start (done).** The files a host
+  writes and expects the server to honour, plus the first survival mechanics.
+  - **`server.properties`** (`src/server/hosting.*`, `ServerProperties`):
+    `#`/`!` comments, `\:`/`\=`/`\uXXXX` escapes (java.util.Properties shape),
+    typed accessors. `main.cpp` reads it from `--config-dir` (default `.`,
+    pre-scanned before arg parsing so CLI flags still win) and maps
+    `server-port`, `motd`, `max-players`, `online-mode`, `gamemode`,
+    `view-distance` (view+simulation), `network-compression-threshold`,
+    `white-list`, `op-permission-level`, and `level-name` (adopted only when
+    the directory exists). Missing file == today's CLI-only behaviour.
+  - **`eula.txt`** — the gate is live whenever a hosting config is present (a
+    `server.properties` or an existing `eula.txt`), so bare CLI/dev runs are
+    unaffected; a missing file is bootstrapped with `eula=false` and the
+    server refuses to start (vanilla message) until it says `true`.
+    `--accept-eula` bypasses it for automated hosts.
+  - **`whitelist.json` / `ops.json`** — tolerant flat-object scanner (a
+    malformed file degrades to "no entries", never a crash). `white-list=true`
+    rejects a name at login (after encryption is up, before Login Success, so
+    the client's login screen shows "You are not whitelisted on this
+    server!"). Once `ops.json` has entries the milestone-D commands become
+    operator-only; an empty list keeps a fresh world administrable.
+    (Bug found here: the scanner assumed whitespace between `:` and the value
+    quote, so `"name": "Notch"` parsed as empty — fixed.)
+  - **Day/night** — `main.cpp` runs a 50 ms tick loop advancing the overworld
+    clock at 20 TPS (`advance_world_time`), which re-syncs clients with
+    SetTime (0x71, holder 0) about once a second (vanilla cadence).
+    `PLUSMC_DAY_CYCLE=0` freezes it for deterministic tests (the `commands`
+    test uses this since it asserts exact `/time` values).
+  - **Drops** (`src/world/loot.*`, generated `src/world/block_drops.h` +
+    `tools/gen_block_drops.py`): every vanilla 26.2 `loot_table/blocks/*.json`
+    is flattened into an ordered rule list under a documented bare-hands model
+    (no enchantments/shears; one drop per pool; chance rules only in the
+    block's first pool; property-conditional rules resolved at break time, so
+    mature wheat yields wheat + seeds and a double slab yields 2). The tool
+    gate uses the *code-side* `requiresCorrectToolForDrops` flag, dumped
+    exactly by the new `tools/gen_tool_requirements.py` (compiles a tiny Java
+    probe against the server jar and bootstraps the registries) — the
+    `needs_{stone,iron,diamond}_tool` tags alone only encode the tier, so
+    stone/cobblestone/stairs/concrete would otherwise drop bare-handed. 439
+    blocks are gated; blocks needing a tool we do not model (snow, cobweb,
+    command blocks) never drop. Breaking a block resolves the target state
+    through the new `WorldInterface::get_block_state`, which `MemoryWorld` and
+    `AnvilWorld` override with a direct cached/dirty-store read instead of the
+    default (which copies the whole column just to inspect one cell).
+  - **Verify:** `loot` (C++ unit: tool gate, tiers, property rules, chance
+    pools) + `hosting` (integration: a temp config dir with
+    `server.properties`/`eula.txt`/`whitelist.json`/`ops.json` drives a real
+    boot — motd/max-players/server-port/gamemode honoured, the clock advances,
+    eula=false refuses to start and bootstraps the file, a non-whitelisted name
+    is rejected while a listed one joins, and a non-op is denied `/time query
+    daytime` while the listed op is allowed). Full 16/16 matrix green
+    (Release and ASan).
 
 ## Fixtures for tests
 

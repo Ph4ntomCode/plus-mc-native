@@ -190,7 +190,10 @@ def main():
         return 1
     binary = os.path.realpath(sys.argv[1])
     data_root = os.path.join(os.path.dirname(__file__), "..", "data", "vanilla")
+    # The day/night cycle advances the world clock continuously; freeze it so
+    # the /time assertions stay exact (the cycle has its own test, hosting).
     env = dict(os.environ); env["PLUSMC_KEEPALIVE_MS"]="1200"; env["PLUSMC_KEEPALIVE_TIMEOUT_MS"]="4000"
+    env["PLUSMC_DAY_CYCLE"]="0"
     proc = subprocess.Popen([binary,"--host","127.0.0.1","--port","0","--motd","cmd test","--offline-mode","--gamemode","0","--data",data_root],
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
     deadline=time.time()+15; detected=None

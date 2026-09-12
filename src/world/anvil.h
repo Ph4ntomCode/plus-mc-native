@@ -71,6 +71,11 @@ public:
   // (shared across connections) still load.
   std::optional<Chunk> load_chunk(int cx, int cz) const override;
 
+  // Direct single-block read from the cache/dirty store (no chunk copy). Hot
+  // on the block-break path: the default WorldInterface implementation would
+  // copy the whole column just to inspect one cell.
+  BlockStateKey get_block_state(int cx, int cz, int x, int y, int z) const override;
+
   // Mutable access to a loaded chunk (for block mutation).  Returns nullopt
   // when the chunk is absent.  The returned reference is valid until the
   // next load/modify on any thread (callers must serialize mutation +

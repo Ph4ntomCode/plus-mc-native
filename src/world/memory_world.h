@@ -31,6 +31,18 @@ public:
   int min_section_y() const override { return min_section_y_; }
   int section_count() const override { return section_count_; }
 
+  // Cheaper than the default: reads the cached column in place instead of
+  // copying it (breaks happen on the session path).
+  BlockStateKey get_block_state(int cx, int cz, int x, int y, int z) const override;
+
+  // Drops every cached (possibly mutated) column. Used by tests and by a
+  // future world-import path.
+  void clear() {
+    std::lock_guard<std::mutex> lock(mu_);
+    chunks_.clear();
+    lru_tick_.clear();
+  }
+
 private:
   mutable std::mutex mu_;
   mutable std::unordered_map<int64_t, Chunk> chunks_;

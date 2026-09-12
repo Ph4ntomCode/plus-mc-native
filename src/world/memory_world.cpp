@@ -69,6 +69,15 @@ std::optional<std::reference_wrapper<Chunk>> MemoryWorld::modify_chunk(int cx,
   return it->second;
 }
 
+BlockStateKey MemoryWorld::get_block_state(int cx, int cz, int x, int y, int z) const {
+  std::lock_guard<std::mutex> lock(mu_);
+  auto it = chunks_.find(key(cx, cz));
+  if (it == chunks_.end())
+    return BlockStateKey{"minecraft:air", ""};  // generated-but-unmodified = air
+  lru_tick_[key(cx, cz)] = ++lru_clock_;
+  return it->second.block_state_at(x, y, z);
+}
+
 bool MemoryWorld::set_block_state(int cx, int cz, int x, int y, int z,
                                   const BlockStateKey& key) {
   std::lock_guard<std::mutex> lock(mu_);

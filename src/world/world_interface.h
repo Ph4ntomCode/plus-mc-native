@@ -43,6 +43,21 @@ public:
   virtual int min_section_y() const = 0;
   virtual int section_count() const = 0;
 
+  // Reads a single block state at world coordinates. `x`/`z` are the local
+  // 0..15 coordinates inside chunk (cx, cz), `y` is absolute. Returns a
+  // synthetic air state when the chunk/section/cell does not exist, so
+  // callers never have to special-case ungenerated terrain (drops, redstone,
+  // ...).
+  //
+  // The default implementation goes through load_chunk (which copies the
+  // column); worlds that own a cache should override it with a direct read.
+  virtual BlockStateKey get_block_state(int cx, int cz, int x, int y, int z) const {
+    auto chunk = load_chunk(cx, cz);
+    if (!chunk)
+      return BlockStateKey{"minecraft:air", ""};
+    return chunk->block_state_at(x, y, z);
+  }
+
   // Persistence (Milestone E). Default no-ops for worlds that have no backing
   // store (e.g. MemoryWorld). AnvilWorld overrides to flush dirty chunks to
   // region files and level.dat atomically.
