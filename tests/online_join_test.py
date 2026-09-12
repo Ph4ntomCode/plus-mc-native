@@ -327,10 +327,21 @@ def enter_play(client: Client):
     while True:
         pid, body = client.read_pkt()
         if pid == 0x01:
-            ch, _ = rd_string(body)
+            ch, i = rd_string(body)
             assert ch == "minecraft:brand"
+            # BrandPayload body is writeUtf: [varint length][UTF-8]. Decode the
+            # whole thing so a raw brand (which the client reads as a bogus
+            # string length) fails here instead of on a real client.
+            brand, i = rd_string(body, i)
+            assert brand and i == len(body), f"bad brand payload: {body.hex()}"
         elif pid == 0x0C:
-            pass  # feature flags
+            nfeat, i = rd_varint(body)
+            feats = []
+            for _ in range(nfeat):
+                feat, i = rd_string(body, i)
+                feats.append(feat)
+            assert "minecraft:vanilla" in feats, f"feature flags: {feats}"
+            assert i == len(body), f"feature flags: {len(body) - i} trailing byte(s)"
         elif pid == 0x0E:  # known packs -> echo
             npacks, i = rd_varint(body)
             packs = []

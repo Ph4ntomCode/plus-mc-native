@@ -422,5 +422,24 @@ rather than trusting the tests, plus a regression lock for each.
 - **`inflate_payload` no longer leaks partial output** on a failed decode. The
   level.dat reader chains zlib→gzip, so a half-decompressed first attempt used
   to be concatenated onto the second.
+- **The server brand packet was rejected by a real client.** This one only a
+  live client could find: `ClientboundCustomPayloadPacket` writes the payload
+  Identifier followed by the registered payload codec's body, and for
+  `minecraft:brand` that is `BrandPayload.STREAM_CODEC` =
+  `FriendlyByteBuf.writeUtf` — a **VarInt-length-prefixed** string. We wrote the
+  raw bytes, so the client read the first character (`'p'`, 0x70 = 112) as the
+  string length and raised
+  `DecoderException: Failed to decode packet 'clientbound/minecraft:custom_payload'`
+  before the configuration phase could start.
+  - Root cause of the miss: the tests asserted only the **channel name**, never
+    the payload body we construct ourselves. `join` and `join-online` now fully
+    decode the brand payload, the feature-flag list and the known-packs list and
+    assert each consumes its packet exactly. Reintroducing the raw write makes
+    `join` fail with `brand payload has -107 trailing byte(s)`.
+  - The other self-constructed configuration packets were re-checked against the
+    decompiled codecs and are correct: `ClientboundUpdateEnabledFeatures` =
+    `[varint count][Identifier...]`, `ClientboundSelectKnownPacks` =
+    `[varint count][namespace,id,version...]`, `ClientboundFinishConfiguration`
+    = empty body. Registry data and tags are byte-blobs captured from vanilla.
 - **Verify:** `drop-packet` + full matrix green in **Release (17/17)** and
   **ASan (17/17)**; the `format` gate (clang-format 21.1.1) exits 0.

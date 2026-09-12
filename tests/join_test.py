@@ -289,9 +289,28 @@ class Client:
         while True:
             pid, body = self.read_pkt()
             if pid == 0x01:
-                ch, _ = rd_string(body)
+                ch, i = rd_string(body)
                 flags["brand"] = ch == "minecraft:brand"
+                # The body after the channel is BrandPayload.STREAM_CODEC, i.e.
+                # FriendlyByteBuf.writeUtf: [varint length][UTF-8]. Decoding it
+                # fully is the regression lock for a raw (unlengthed) brand —
+                # the client then reads the first character as the length and
+                # throws DecoderException before the config phase can proceed.
+                brand, i = rd_string(body, i)
+                assert brand, "brand payload is empty"
+                assert i == len(body), (
+                    f"brand payload has {len(body) - i} trailing byte(s) "
+                    f"{body[i:].hex()} (not a writeUtf string?)")
             elif pid == 0x0C:
+                # ClientboundUpdateEnabledFeatures: [varint count][Identifier...]
+                nfeat, i = rd_varint(body)
+                feats = []
+                for _ in range(nfeat):
+                    feat, i = rd_string(body, i)
+                    feats.append(feat)
+                assert "minecraft:vanilla" in feats, f"feature flags: {feats}"
+                assert i == len(body), (
+                    f"feature flags: {len(body) - i} trailing byte(s)")
                 flags["flags"] = True
             elif pid == 0x0E:  # known packs (clientbound) -> echo back
                 npacks, i = rd_varint(body)
@@ -302,6 +321,8 @@ class Client:
                     ver, i = rd_string(body, i)
                     packs.append((ns, pk, ver))
                 assert packs, "server sent no known packs"
+                assert i == len(body), (
+                    f"known packs: {len(body) - i} trailing byte(s)")
                 out = varint(len(packs))
                 for ns, pk, ver in packs:
                     out += (varint(len(ns)) + ns.encode() + varint(len(pk)) + pk.encode() +

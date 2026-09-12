@@ -569,12 +569,18 @@ bool run_configuration(mc::net::Stream& stream, int threshold, const SessionSett
   }
 
   // Server brand plugin message.
+  //
+  // ClientboundCustomPayloadPacket writes the payload Identifier followed by
+  // the registered payload codec's body. For minecraft:brand that is
+  // BrandPayload.STREAM_CODEC = CustomPacketPayload.codec(BrandPayload::write,
+  // BrandPayload::new), i.e. FriendlyByteBuf.writeUtf -> [varint length][UTF-8].
+  // Writing the raw bytes here (no length) made the client read the first
+  // character as the length and fail with a DecoderException.
   {
     mc::net::Writer p;
     p.varint(kConfigPluginMessageId);
     p.string("minecraft:brand");
-    const std::string brand = "plusmc";
-    p.bytes(reinterpret_cast<const uint8_t*>(brand.data()), brand.size());
+    p.string("plusmc"); // writeUtf: varint length + UTF-8 (max 64 bytes)
     if (!write(stream, threshold, std::move(p).take()))
       return false;
   }
