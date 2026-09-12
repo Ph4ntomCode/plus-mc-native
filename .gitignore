@@ -16,6 +16,9 @@ data/vanilla/
 # Runtime logs (vanilla server experiments / ad-hoc runs)
 /logs/
 
+# Local test host (server.properties/eula.txt + a copy of a vanilla world)
+/run-local/
+
 # Misc
 .cache/
 /Testing/

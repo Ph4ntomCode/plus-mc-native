@@ -29,7 +29,12 @@ namespace {
 // Region geometry: 32x32 chunks per region; header entry for (lx, lz) lives
 // at byte (lz * 32 + lx) * 4; data sectors start after the 4 KiB header.
 constexpr int kRegionSize = 32;
-constexpr int kMaxRecordBytes = 4 * 1024 * 1024; // far beyond any real record
+// The header's location word stores the sector count in its low 8 bits, so a
+// record can never legitimately span more than 255 sectors (1044480 bytes).
+// Allowing more would silently wrap the count to 0 (chunk reads back absent)
+// and overlap the next record.
+constexpr uint32_t kMaxRecordSectors = 255;
+constexpr size_t kMaxRecordBytes = static_cast<size_t>(kMaxRecordSectors) * 4096;
 // Upper bound on decompressed chunk NBT (defense in depth against malicious region files).
 constexpr size_t kMaxDecompressedBytes = 16 * 1024 * 1024;
 
@@ -45,6 +50,9 @@ int floor_div(int a, int b) {
 // zlib auto-detect both zlib and gzip headers.
 bool inflate_payload(uint8_t compression, const uint8_t* in, size_t in_len,
                      std::vector<uint8_t>* out) {
+  // Never leave a failed attempt's partial bytes behind: callers chain codecs
+  // (zlib then gzip) and would otherwise parse the concatenation.
+  out->clear();
   if (compression == 3) {
     out->assign(in, in + in_len);
     return true;
@@ -413,7 +421,13 @@ struct AnvilWorld::Impl {
       if (it == final_recs.end())
         continue;
       const std::vector<uint8_t>& rec = it->second;
-      size_t sectors = (rec.size() + 4095) / 4096;
+      const size_t sectors = (rec.size() + 4095) / 4096;
+      if (sectors > kMaxRecordSectors) {
+        // Would overflow the 8-bit sector count in the header.
+        log::error("anvil: chunk record for idx ", i, " needs ", sectors, " sectors (max ",
+                   kMaxRecordSectors, "); region not written");
+        return false;
+      }
       ensure_size(sectors);
       size_t off = next_sector * 4096;
       std::memcpy(new_file.data() + off, rec.data(), rec.size());

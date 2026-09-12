@@ -8,7 +8,7 @@ the start of "survival loop A".
 > **Status: complete.** Milestones A (Anvil read + real chunk stream), A.5 (real
 > overworld byte-faithfully), B (full 32 366-state block registry), C (block
 > place/break), D (commands), E (Anvil write + persistence) and F
-> (hosting-panel files, day/night, drops) are all done. **16/16 ctest green**
+> (hosting-panel files, day/night, drops) are all done. **17/17 ctest green**
 > in Release and ASan. What is left for Phase 3 is content depth
 > (inventories, containers, crafting, XP, combat), not a Phase-2 item.
 
@@ -391,3 +391,36 @@ states found in one spawn area.
   (flat 7280 B, overworld 38945 B) remain byte-identical; the new
   `encode-global` test passes; full ctest matrix including integration
   (join, world-join, churn) under both Release and ASan.
+
+## Post-milestone-F correctness pass (done)
+
+Two wire/persistence bugs found by re-deriving the codecs from the vanilla jar
+rather than trusting the tests, plus a regression lock for each.
+
+- **Dropped-item packet had a spurious byte.** The Set Entity Data payload for
+  an item stack wrote an extra `0x00` between the count and the item registry
+  id. Vanilla's `ItemStack.OPTIONAL_STREAM_CODEC` is
+  `[varint count][varint item id][patch added][patch removed]` — the pre-1.20.5
+  "present" flag is gone, and empty is simply `count == 0`. With the extra byte
+  the client read item id `0` (air) and then misparsed the rest of the
+  synched-data list, so breaks produced no visible drop.
+  - The builders now live in `src/server/entity_packets.h` so they are
+    unit-testable, and the new **`drop-packet`** test pins both packets
+    byte-for-byte: it decodes the Set Entity Data body the way the client does
+    and asserts it consumes exactly to the `0xFF` terminator (no trailing
+    bytes, item id never decodes as air), and checks Add Entity's type id (71 =
+    `minecraft:item`), doubles and zero LpVec3 velocity.
+  - `kItemEntityTypeId` (71) and `kPlayerEntityTypeId` (156) were re-derived
+    from the 26.2 `EntityTypes` registration order and both confirmed.
+- **Region writer could emit a corrupt header.** The Anvil location word packs
+  the sector count in its low 8 bits, but `kMaxRecordBytes` allowed 4 MiB
+  (1024 sectors). A record over 255 sectors wrapped the count to `0` — the
+  chunk then read back as *absent* and the next record overlapped it.
+  `kMaxRecordSectors = 255` now bounds reads and writes, and the rebuild path
+  refuses to write a region whose record would overflow instead of silently
+  corrupting it.
+- **`inflate_payload` no longer leaks partial output** on a failed decode. The
+  level.dat reader chains zlib→gzip, so a half-decompressed first attempt used
+  to be concatenated onto the second.
+- **Verify:** `drop-packet` + full matrix green in **Release (17/17)** and
+  **ASan (17/17)**; the `format` gate (clang-format 21.1.1) exits 0.

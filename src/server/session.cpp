@@ -24,6 +24,7 @@
 #include "protocol/lp_vec.h"
 #include "protocol/packet_table.h"
 #include "server/commands.h"
+#include "server/entity_packets.h"
 #include "server/hosting.h"
 #include "server/online_auth.h"
 #include "server/status.h"
@@ -828,59 +829,8 @@ int32_t air_state_id() {
 // Resolves an item name to its 26.2 network id (defined near /give below).
 bool resolve_item_id(const std::string& normalized, int32_t* out_id);
 
-// One item entity's item stack, as Set Entity Data carries it.
-//
-//   0x63 set_entity_data:  varint entity id, then repeated
-//                          [u8 data index][varint serializer id][value],
-//                          terminated by 0xFF.
-//   ItemEntity.DATA_ITEM:  index 8 — Entity defines 8 synched values (flags,
-//                          air supply, custom name, name visible, silent, no
-//                          gravity, pose, frozen ticks), so the first
-//                          ItemEntity accessor lands on 8.
-//   ITEM_STACK:            serializer id 7 (EntityDataSerializers registration
-//                          order: BYTE, INT, LONG, FLOAT, STRING, COMPONENT,
-//                          OPTIONAL_COMPONENT, ITEM_STACK, ...).
-//   ItemStack:             OPTIONAL_STREAM_CODEC = varint count (0 = empty),
-//                          then Item.STREAM_CODEC (registry varint) and the
-//                          DataComponentPatch (empty patch = two zero varints).
-constexpr uint8_t kItemEntityItemIndex = 8;
-constexpr uint32_t kItemStackSerializerId = 7;
-
-std::vector<uint8_t> make_item_entity_data(int32_t eid, int32_t item_id, int32_t count) {
-  mc::net::Writer w;
-  w.varint(kPlaySetEntityDataId);
-  w.varint(static_cast<uint32_t>(eid));
-  w.u8(kItemEntityItemIndex);
-  w.varint(kItemStackSerializerId);
-  w.varint(static_cast<uint32_t>(count));
-  w.u8(0);
-  w.varint(static_cast<uint32_t>(item_id));
-  w.varint(0); // DataComponentPatch: no added components
-  w.varint(0); // DataComponentPatch: no removed components
-  w.u8(0xFF);  // end of synched data
-  return std::move(w).take();
-}
-
-// Clientbound Add Entity (0x01) for a dropped item. Velocity is the zero
-// LpVec3 (a single 0x00 byte), which is what vanilla sends for a drop's first
-// update; there is no item physics yet, so the stack rests where it spawned.
-std::vector<uint8_t> make_item_entity_spawn(int32_t eid, const uint8_t uuid[16], double x, double y,
-                                            double z) {
-  mc::net::Writer w;
-  w.varint(kPlaySpawnEntityId);
-  w.varint(static_cast<uint32_t>(eid));
-  w.bytes(uuid, 16);
-  w.varint(kItemEntityTypeId);
-  w.f64(x);
-  w.f64(y);
-  w.f64(z);
-  mc::protocol::write_lp_vec3(w, 0.0, 0.0, 0.0);
-  w.u8(0); // xRot
-  w.u8(0); // yRot
-  w.u8(0); // yHeadRot
-  w.varint(0);
-  return std::move(w).take();
-}
+// The item entity's Set Entity Data / Add Entity bytes are built by the
+// byte-pinned builders in server/entity_packets.h (unit-tested directly).
 
 // Spawns one dropped item stack in the world and tells every player in play
 // about it (vanilla broadcasts drops to all viewers of the chunk; we have one

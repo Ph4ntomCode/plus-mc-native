@@ -108,6 +108,15 @@ if(BUILD_TESTING)
   endif()
   add_test(NAME loot
     COMMAND plusmc-loot-test)
+  # Milestone F: the drop path's Add Entity / Set Entity Data bytes, pinned
+  # against the vanilla 26.2 codecs (no "present" byte before the item id).
+  add_executable(plusmc-drop-packet-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/drop_packet_test.cpp)
+  target_link_libraries(plusmc-drop-packet-test PRIVATE plusmc-core)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(plusmc-drop-packet-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME drop-packet
+    COMMAND plusmc-drop-packet-test)
   find_package(Python3 COMPONENTS Interpreter)
   if(Python3_Interpreter_FOUND)
     add_test(NAME vanilla-data-smoke
