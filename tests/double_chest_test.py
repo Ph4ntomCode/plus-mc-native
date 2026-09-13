@@ -343,6 +343,28 @@ def give(bot, menu_slot, item, count):
     bot.send(SB_SET_CREATIVE_SLOT, struct.pack(">h", menu_slot) + write_stack(item, count))
 
 
+def reopen(bot, x, y, z, seq):
+    """Right-clicks a container and returns (window, state, slots).
+
+    A creative slot write can only come from the creative inventory screen, so
+    it answers on the *player menu* and drops the server's view of any open
+    container — exactly what a player does by opening their inventory. A bot
+    that uses give() to fill its hotbar therefore has to open the container
+    again before clicking in it.
+    """
+    place(bot, x, y, z, 1, seq)
+    packets = drain(bot, 2.0)
+    opened = find(packets, CB_OPEN_SCREEN)
+    assert opened is not None, "the container did not reopen"
+    _, i = rd_varint(opened, 0)
+    window = opened[i]
+    content = find(packets, CB_CONTAINER_SET_CONTENT)
+    assert content is not None, "open_screen without content"
+    cw, state, slots, _ = decode_content(content)
+    assert cw == window, f"content window {cw} != open window {window}"
+    return window, state, slots
+
+
 def dig(bot, x, y, z, seq=99):
     bot.send(SB_PLAYER_ACTION, varint(2) + position(x, y, z) + varint(0) + varint(seq))
 
@@ -416,7 +438,8 @@ def main():
         packets = drain(bot, 1.5)
         upd = find(packets, CB_CONTAINER_SET_SLOT)
         assert upd is not None, "the stone give produced no slot update"
-        state, i = rd_varint(upd, 1)
+        assert upd[0] == 0, "a creative slot write always answers on window 0"
+        window, state, _ = reopen(bot, 0, CHEST_Y, 0, 2)  # the give dropped our window
         bot.send(SB_CONTAINER_CLICK, click(window, state, 54, 0, 1))  # QUICK_MOVE hotbar 0
         packets = drain(bot, 2.0)
         content = find(packets, CB_CONTAINER_SET_CONTENT)
@@ -500,12 +523,45 @@ def main():
         assert slots[0] == (0, 0), "the new (right) half starts empty"
         print(f"  double chest opened: menu {menu_id}, {len(slots)} slots, stone at 27")
 
+        # --- 5b. the other half is the *same* window, not a new one ----------
+        # Both halves are one container, so right-clicking the far side must not
+        # close and reopen anything: the client's menu already is this chest.
+        # A close here is not cosmetic — the client applies it to whatever
+        # screen it has, and a close+open pair also widens the gap in which the
+        # client has no screen at all.
+        place(bot, 1, CHEST_Y, 0, 1, 5)
+        packets = drain(bot, 2.0)
+        assert find(packets, CB_OPEN_SCREEN) is None, (
+            "the other half of a double chest must not open a new window: "
+            f"{[(hex(p)) for p, _ in packets]}")
+        content = find(packets, CB_CONTAINER_SET_CONTENT)
+        assert content is not None, "the other half must re-state the same menu"
+        cw, _, slots, _ = decode_content(content)
+        assert cw == window, f"the other half must re-state window {window}, got {cw}"
+        assert slots[27] == (ITEM_STONE, 64), (
+            f"the contents must not move when switching halves, got {slots[27]}")
+        print("  other half re-states the same window (no close, no new open)")
+
+        # And after a close, reopening at the other half is still the *same*
+        # container: one 9x6 menu, the stone on the same menu slot, neither half
+        # empty and neither half showing the other's items.
+        bot.send(SB_CLOSE_WINDOW, bytes([window]))
+        drain(bot, 1.0)
+        window, state, slots = reopen(bot, 1, CHEST_Y, 0, 6)
+        assert len(slots) == 54 + 36, f"still one double chest menu, got {len(slots)}"
+        assert slots[27] == (ITEM_STONE, 64), (
+            f"the stone must stay at menu slot 27 when opened from the other half, "
+            f"got {slots[27]}")
+        assert slots[0] == (0, 0), f"the right half is still empty, got {slots[0]}"
+        print("  reopening at the other half keeps one container and one layout")
+
         # A shift-click fills the *first* half (the right/new chest).
         give(bot, 36, ITEM_DIRT, 64)
         packets = drain(bot, 1.5)
         upd = find(packets, CB_CONTAINER_SET_SLOT)
         assert upd is not None, "the dirt give produced no slot update"
-        state, i = rd_varint(upd, 1)
+        assert upd[0] == 0, "a creative slot write always answers on window 0"
+        window, state, _ = reopen(bot, 0, CHEST_Y, 0, 7)
         hotbar_menu = 54 + 27  # the double chest's hotbar starts at menu slot 81
         bot.send(SB_CONTAINER_CLICK, click(window, state, hotbar_menu, 0, 1))
         packets = drain(bot, 2.0)

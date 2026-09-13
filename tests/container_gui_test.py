@@ -360,12 +360,18 @@ def main():
         assert cursor == (0, 0), "cursor must start empty"
         print(f"  opened window {window} (menu {menu_id}, {len(slots)} slots, state {state})")
 
-        # Closing and reopening must be acknowledged, and the next window gets a
-        # fresh id (vanilla never reuses one).
+        # The player closing a window is *not* answered with a clientbound close:
+        # vanilla's handleContainerClose runs ServerPlayer.doCloseContainer(),
+        # and only the server-initiated closeContainer() sends the packet. An
+        # echo here is not harmless — the client applies any close to whatever
+        # screen it currently has, so the echo closed the inventory screen the
+        # client opens next (vanilla: pressing E on a chest closes the chest and
+        # opens your inventory).
         bot.send(SB_CLOSE_WINDOW, bytes([window]))
         packets = drain(bot, 2.0)
-        closed = find(packets, CB_CONTAINER_CLOSE)
-        assert closed is not None and closed[0] == window, "closing a window must be acknowledged"
+        assert find(packets, CB_CONTAINER_CLOSE) is None, (
+            "a player-initiated close must not be echoed: "
+            f"{[(hex(p)) for p, _ in packets]}")
         place(bot, 0, CHEST_Y, 0, 1, 3)
         packets = drain(bot, 2.0)
         opened = find(packets, CB_OPEN_SCREEN)
@@ -379,21 +385,48 @@ def main():
         assert cw == window, f"content window {cw} != open window {window}"
         print(f"  reopened as window {window} (state {state})")
 
-        # Give 64 stone in hotbar slot 0 (player menu slot 36). With a container
-        # open the update must arrive on *the container's* window, at the menu
-        # slot that shows the hotbar: 27 + 27 + 0 = 54.
+        # Give 64 stone in hotbar slot 0 by writing the creative slot (menu slot
+        # 36), exactly as the creative inventory screen does. The echo must land
+        # on the *player menu* (window 0) at the InventoryMenu slot, never on the
+        # open chest window at 54: the creative inventory screen is the only
+        # sender of set_creative_mode_slot, and a window-0 packet is applied by
+        # the client to its own 46-slot inventoryMenu, so a 54 there is an
+        # IndexOutOfBoundsException inside the packet handler that drops the
+        # connection.
         give(bot, 36, ITEM_STONE, 64)
         packets = drain(bot, 1.5)
         slot_upd = find(packets, CB_CONTAINER_SET_SLOT)
         assert slot_upd is not None, f"stone give produced no set_slot: {[(hex(p)) for p, _ in packets]}"
-        uw, state, slot = slot_upd[0], None, None
-        state, i = rd_varint(slot_upd, 1)
+        uw, slot = slot_upd[0], None
+        _, i = rd_varint(slot_upd, 1)
         slot = struct.unpack(">h", slot_upd[i:i + 2])[0]
         stack, _ = read_stack(slot_upd, i + 2)
-        assert uw == window, f"hotbar update went to window {uw}, expected {window}"
-        assert slot == 54, f"hotbar slot 0 should be menu slot 54, got {slot}"
+        assert uw == 0, f"a creative slot write must sync on the player menu (0), got window {uw}"
+        assert slot == 36, f"hotbar 0 is player menu slot 36, got {slot}"
         assert stack == (ITEM_STONE, 64), f"expected 64 stone on the client, got {stack}"
-        print(f"  stone synced to the open window at menu slot {slot} (state {state})")
+        print(f"  stone synced to the player menu at slot {slot}")
+
+        # That write also means the creative screen was the client's screen, so
+        # our window is stale and was dropped: a click aimed at it is ignored
+        # (no resync of a window the client no longer shows) and the chest has
+        # to be opened again.
+        bot.send(SB_CONTAINER_CLICK, click(window, 1, 54, 0, 1))
+        packets = drain(bot, 1.0)
+        assert find(packets, CB_CONTAINER_SET_CONTENT) is None, (
+            "a click on a window we already dropped must be ignored: "
+            f"{[(hex(p)) for p, _ in packets]}")
+        place(bot, 0, CHEST_Y, 0, 1, 4)
+        packets = drain(bot, 2.0)
+        opened = find(packets, CB_OPEN_SCREEN)
+        assert opened is not None, "the chest must reopen after the creative write"
+        _, i = rd_varint(opened, 0)
+        window = opened[i]
+        assert window == 3, f"the third window must be id 3, got {window}"
+        content = find(packets, CB_CONTAINER_SET_CONTENT)
+        assert content is not None, "reopening the chest produced no content"
+        cw, state, slots, _ = decode_content(content)
+        assert cw == window, f"content window {cw} != open window {window}"
+        print(f"  reopened as window {window} after the creative write")
 
         # Shift-click it into the chest: mode 1 (QUICK_MOVE) on menu slot 54.
         bot.send(SB_CONTAINER_CLICK, click(window, state, 54, 0, 1))
@@ -418,7 +451,17 @@ def main():
         packets = drain(bot, 1.5)
         slot_upd = find(packets, CB_CONTAINER_SET_SLOT)
         assert slot_upd is not None, "second give produced no set_slot"
-        state, i = rd_varint(slot_upd, 1)
+        assert slot_upd[0] == 0, "a creative slot write always answers on window 0"
+        # Same as above: the write dropped our window, so reopen and click.
+        place(bot, 0, CHEST_Y, 0, 1, 5)
+        packets = drain(bot, 2.0)
+        opened = find(packets, CB_OPEN_SCREEN)
+        assert opened is not None, "the chest must reopen before the second click"
+        _, i = rd_varint(opened, 0)
+        window = opened[i]
+        content = find(packets, CB_CONTAINER_SET_CONTENT)
+        assert content is not None, "reopening the chest produced no content"
+        _, state, _, _ = decode_content(content)
         bot.send(SB_CONTAINER_CLICK, click(window, state, 54, 0, 1))
         packets = drain(bot, 2.0)
         content = find(packets, CB_CONTAINER_SET_CONTENT)

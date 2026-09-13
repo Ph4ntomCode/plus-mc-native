@@ -1013,6 +1013,32 @@ bool sync_slot(PlayState& st, int inv_slot) {
   return send_slot_update(st, menu);
 }
 
+// Pushes a player-inventory slot to the *player menu* (window 0) at its
+// InventoryMenu number, whatever window we think is open.
+//
+// Vanilla's handleSetCreativeModeSlot does exactly this — it writes through
+// `inventoryMenu.getSlot(slot)` and then `inventoryMenu.broadcastChanges()`,
+// whose synchronizer tags the packet with the inventory menu's own container
+// id (0) and menu slot. Routing the same write through an open container
+// window (whose player slots are numbered 54..89) is not merely untidy: the
+// only screen that sends set_creative_mode_slot is the creative inventory
+// screen, and the client applies a packet addressed to window 0 by indexing
+// its own 46-slot inventoryMenu — a 54 there raises IndexOutOfBoundsException
+// inside the packet handler and the client drops the connection.
+bool sync_player_slot(PlayState& st, int inv_slot) {
+  const int menu = mc::world::inventory_slot_to_menu_slot(inv_slot);
+  if (menu < 0)
+    return true;
+  bump_state_id(st);
+  mc::net::Writer w;
+  w.varint(kPlayContainerSetSlotId);
+  w.u8(static_cast<uint8_t>(mc::protocol::kPlayerContainerId));
+  w.varint(static_cast<uint32_t>(st.state_id));
+  w.u16(static_cast<uint16_t>(static_cast<int16_t>(menu)));
+  mc::world::write_item_stack(w, st.inventory.get(inv_slot));
+  return write(*st.io, st.threshold, std::move(w).take());
+}
+
 // Marks an open container changed so the world writes it out on the next flush.
 void touch_container(PlayState& st) {
   if (st.open.container && st.settings->world)
@@ -1055,6 +1081,8 @@ void close_open_window(PlayState& st, bool notify_client) {
     return;
   touch_container(st);
   const int closed_id = st.open.id;
+  log::debug("window ", closed_id, ": close ", st.open.container->block,
+             notify_client ? "" : " (player)");
   st.open = PlayState::OpenWindow{};
   if (!st.cursor.empty()) {
     const int leftover = st.inventory.add(st.cursor, st.held_slot);
@@ -1076,12 +1104,23 @@ void close_open_window(PlayState& st, bool notify_client) {
 void open_container_window(PlayState& st,
                            const std::shared_ptr<mc::world::BlockContainer>& container, int x,
                            int y, int z) {
-  if (st.open.container && st.open.container == container && st.open.x == x && st.open.y == y &&
-      st.open.z == z) {
-    // Already looking at this one: re-state the window instead of doing
-    // nothing, so a client that lost it (or missed the open) recovers on the
-    // next right-click rather than being wedged.
-    send_open_screen(st, container->menu_id(), st.open.id, container->spec.title);
+  if (st.open.container && st.open.container == container) {
+    // Already looking at this container — which for a double chest includes the
+    // *other* half, so the two blocks are one window rather than two. Refresh
+    // its contents so a client that drifted recovers, and remember which part
+    // the player clicked (the save path marks every part either way).
+    //
+    // Deliberately no open_screen and no clientbound close here: the client's
+    // menu already is this container, and re-stating it would tear the screen
+    // down and rebuild it (a visible flash on every click, and on a double
+    // chest on every step between the halves). A close + open would also widen
+    // the window in which the client has no screen at all, and a creative
+    // player who opens the inventory in that gap ends up with a client screen
+    // and a server window that disagree — what made set_creative_mode_slot
+    // land outside the creative menu and drop the connection.
+    st.open.x = x;
+    st.open.y = y;
+    st.open.z = z;
     send_container_content(st);
     send_cursor_item(st);
     return;
@@ -1094,6 +1133,8 @@ void open_container_window(PlayState& st,
   st.open.x = x;
   st.open.y = y;
   st.open.z = z;
+  log::debug("window ", st.open.id, ": open ", container->block, " menu ", container->menu_id(),
+             " at (", x, ",", y, ",", z, ")", container->is_double() ? " [double]" : "");
   bump_state_id(st);
   send_open_screen(st, container->menu_id(), st.open.id, container->spec.title);
   send_container_content(st);
@@ -1116,7 +1157,13 @@ void handle_container_close(PlayState& st, mc::net::Reader& r) {
   if (container_id != static_cast<uint8_t>(st.open.id) &&
       container_id != static_cast<uint8_t>(mc::protocol::kPlayerContainerId))
     return;
-  close_open_window(st, true);
+  // No clientbound close: vanilla answers ServerboundContainerClosePacket with
+  // ServerPlayer.doCloseContainer(), which does not send one (only the
+  // *server*-initiated closeContainer() does). Echoing it here made the client
+  // run clientSideCloseContainer() on whatever screen it had by then — so
+  // pressing E on a chest (which vanilla turns into "close the chest and open
+  // my inventory") closed the inventory screen the client had just opened.
+  close_open_window(st, false);
 }
 
 // ServerboundPlayerInputPacket (0x2b): [u8 flags] — forward/backward/left/
@@ -2043,12 +2090,20 @@ void handle_set_creative_slot(PlayState& st, mc::net::Reader& r) {
   const int inv_slot = mc::world::menu_slot_to_inventory_slot(slot);
   if (inv_slot < 0)
     return; // crafting result / 2x2 grid: no backing inventory slot yet
+  // Only the creative inventory screen sends this packet (its
+  // CreativeInventoryListener is the sole caller of handleCreativeModeItemAdd),
+  // so if we still think a container is open, the client has already left it.
+  // Drop our stale view *silently* — a clientbound close would be applied to
+  // the creative screen the client is actually showing and close that instead.
+  if (st.open.container)
+    close_open_window(st, false);
   st.inventory.set(inv_slot, stack);
-  // Echo the accepted slot back. In creative the client is the source of truth
-  // for slot contents (it sends set_creative_slot for every change), so the
-  // echo is what confirms the write; a rejected stack (oversized, or a slot
-  // with no backing inventory slot) is corrected by the resync instead.
-  sync_slot(st, inv_slot);
+  // Echo the accepted slot back, to the player menu. In creative the client is
+  // the source of truth for slot contents (it sends set_creative_slot for every
+  // change), so the echo is what confirms the write; a rejected stack
+  // (oversized, or a slot with no backing inventory slot) is corrected by the
+  // resync instead.
+  sync_player_slot(st, inv_slot);
 }
 
 // ServerboundSetCarriedItem (0x2e): [slot i16] — the player selected a hotbar
@@ -3137,6 +3192,11 @@ bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& setting
       log::debug("play: unhandled serverbound id 0x", id);
       continue;
     }
+    // Trace every recognised serverbound packet at --debug: the window/menu
+    // bugs are all about *order* (close before set_creative_slot, a click on a
+    // window we dropped, ...), and a packet log is what makes that visible
+    // without recompiling.
+    log::debug("rx ", pkt->name);
     const PlayHandler* handler = find_play_handler(pkt->name);
     if (handler)
       handler->fn(st, r);

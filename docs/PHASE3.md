@@ -352,9 +352,46 @@ again:
   ignores an id it does not have open; being strict here is what leaves the
   server holding a window the client has already dropped, after which every
   right-click on that chest hits the "already open" path and does nothing.
-- **Re-opening the same container re-states it** (`open_screen` + full content +
-  cursor) instead of silently doing nothing, so a client that lost the window
-  recovers on the next right-click.
+- **Re-opening the same container re-states it** (full content + cursor) instead
+  of silently doing nothing, so a client that lost the window recovers on the
+  next right-click.
+
+### Creative slot writes answer on the player menu (the "it kicks me" bug)
+
+`set_creative_mode_slot` is only ever sent by the **creative inventory screen**
+(`CreativeInventoryListener` is the sole caller of `handleCreativeModeItemAdd`),
+so receiving one proves the client is not looking at any container window. It
+used to be answered through `menu_slot_of_inventory`, which redirects a player
+slot into the open container's numbering — hotbar 0 became "window 2, slot 57".
+The client applies a packet addressed to window 0 by indexing its own 46-slot
+`inventoryMenu` (`ClientPacketListener.handleContainerSetSlot` → `setRemoteSlot`),
+so a 57 there is an `IndexOutOfBoundsException` inside the packet handler and the
+connection drops. Vanilla's `handleSetCreativeModeSlot` never does this: it
+writes `inventoryMenu.getSlot(slot).setByPlayer(...)` and then
+`inventoryMenu.broadcastChanges()`, which tags the packet with container id 0 and
+the InventoryMenu slot. We now mirror that (`sync_player_slot`) and drop the
+stale window view first — silently, because a clientbound close would be applied
+to the creative screen the client is actually showing and close *that*.
+
+### A player-initiated close is not echoed
+
+Vanilla answers `ServerboundContainerClosePacket` with
+`ServerPlayer.doCloseContainer()`, which sends **nothing**; only the
+server-initiated `closeContainer()` sends the clientbound close. Echoing it made
+the client run `clientSideCloseContainer()` on whatever screen it held by then —
+and since pressing E on a chest closes the chest *and* opens the player
+inventory, the echo closed the inventory the client had just opened.
+
+### Both halves of a double chest are one window
+
+`open_container_window` compared the clicked *position*, so the two halves of a
+double chest were two windows: every step between them (and every click on an
+already-open chest) sent `container_close` + `open_screen` + full content. That
+is a visible teardown-and-rebuild of the screen, and the gap it opens — the
+client has no screen between the close and the open — is where a creative player
+can end up on the inventory screen while the server still holds a window, which
+is the state that produced the kick above. It now compares the container itself:
+same container, same window, contents refreshed.
 
 ### Chunk delivery is paced
 
@@ -378,9 +415,11 @@ backpressure in the read loop.
   container record and a sign record (with its `Text1`).
 - **`container-gui`** (integration, and under ASan): place a chest, right-click
   it, assert `open_screen` with menu 2 + window 1 and a 63-slot
-  `container_set_content`; close it and assert the close is acknowledged and the
-  reopen gets a fresh id; shift-click 64 stone from hotbar 0 (menu slot 54) into
-  chest slot 0 and assert the resynced contents; wait for an autosave so the
+  `container_set_content`; close it and assert the close is *not* echoed and the
+  reopen gets a fresh id; write a creative slot and assert the echo lands on
+  window 0 at menu slot 36 (and that a click aimed at the dropped window is
+  ignored), then reopen and shift-click 64 stone from hotbar 0 (menu slot 54)
+  into chest slot 0 and assert the resynced contents; wait for an autosave so the
   column goes clean; shift-click 64 dirt in as well and then shut the server
   down **with the window still open**; restart on the same world directory and
   assert a second bot reopens the chest with both stacks — plus a direct
@@ -395,9 +434,13 @@ backpressure in the read loop.
   fills the *first* half; the spawn burst is paced (289 chunks over ≥ 1.3 s);
   breaking the right half drops exactly that half's 64 dirt (an item entity at
   the broken block, `DATA_ITEM` = dirt ×64) and re-singles the left half, which
-  still holds its own stone when reopened.
+  still holds its own stone when reopened. Asserting one window across the two
+  halves: right-clicking the *other* half must not send `container_close` or a
+  second `open_screen` (only a re-statement of the same window), and reopening
+  at the other half after a close is still one 9x6 menu with the stone at menu
+  slot 27.
 
-Four regression locks were proved load-bearing by disabling the code:
+Seven regression locks were proved load-bearing by disabling the code:
 removing `inject_containers_locked` fails with `the chest's block entity must
 carry its Items list`; removing the use-handler's container branch fails with
 `no open_screen: ['0x8', '0x4', '0x2c', '0x2c']`; removing the click
@@ -405,7 +448,15 @@ write-back mark fails with `the stone must be in the block entity` — which is
 exactly the case where the column is otherwise clean and only the container
 changed; and erasing the block entity on *any* `set_block_state` (instead of
 only when the block changes) fails with `the first chest's stone must show at
-menu slot 27, got (0, 0)`, i.e. pairing a chest silently ate its contents.
+menu slot 27, got (0, 0)`, i.e. pairing a chest silently ate its contents;
+routing a creative slot write back through the open container's numbering fails
+with `a creative slot write must sync on the player menu (0), got window 2`
+(the packet a real client dies on); echoing a player-initiated close fails with
+`a player-initiated close must not be echoed: ['0x11', ...]`; and comparing the
+clicked *position* rather than the container fails with `the other half of a
+double chest must not open a new window: ['0x11', '0x3b', '0x12', '0x60', ...]`
+— the close + open pair that made the screen flash on every step between the
+halves.
 
 ### Honest limitations
 
