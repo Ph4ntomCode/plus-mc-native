@@ -787,6 +787,13 @@ struct PlayState {
   int last_sequence = 0;
   int mining_x = 0, mining_y = 0, mining_z = 0;
   bool mining = false;
+  // ---- window / menu state (Phase 3 milestone B) ----
+  // The player inventory is menu 0. `state_id` is vanilla's revision counter:
+  // the client echoes it on every container_click so the server can reject a
+  // click made against a superseded view, so it must move on every mutation.
+  // `cursor` is the stack held on the mouse (vanilla's "carried" item).
+  int32_t state_id = 0;
+  mc::world::ItemStack cursor;
 };
 
 // The stack in the player's selected hotbar slot. Placement uses it as the
@@ -835,6 +842,78 @@ bool damage_main_hand_tool(PlayState& st) {
   const bool broke = stack.damage_by(1);
   st.inventory.set(st.held_slot, stack);
   return broke;
+}
+
+// ---- Window protocol (Phase 3, milestone B) --------------------------------
+//
+// The player inventory is menu 0 (InventoryMenu, its reserved id). The client is
+// told the whole 46-slot content once at join and then gets a single
+// container_set_slot after each server-side mutation, which is how vanilla keeps
+// an open inventory and the hotbar in step without re-sending everything.
+//
+// Slot numbers on the wire are *menu* numbers, never inventory numbers — see the
+// two numberings in world/inventory.h; the mapping helpers do the translation.
+
+void bump_state_id(PlayState& st) {
+  ++st.state_id;
+}
+
+// The 46 player-menu slots in menu order, read out of the inventory. The slots
+// the inventory does not back (crafting result + the 2x2 grid) stay empty.
+std::vector<mc::world::ItemStack> player_menu_slots(const PlayState& st) {
+  std::vector<mc::world::ItemStack> slots(static_cast<size_t>(mc::world::kPlayerMenuSize));
+  for (int menu = 0; menu < mc::world::kPlayerMenuSize; ++menu) {
+    const int inv = mc::world::menu_slot_to_inventory_slot(menu);
+    if (inv >= 0)
+      slots[static_cast<size_t>(menu)] = st.inventory.get(inv);
+  }
+  return slots;
+}
+
+// container_set_content (0x12): [u8 container id][varint state id][varint stack
+// count][stacks...][carried stack]. Sent whole rather than incrementally so a
+// client whose local prediction diverged resnaps to the server's truth.
+bool send_container_content(PlayState& st) {
+  mc::net::Writer w;
+  w.varint(kPlayContainerSetContentId);
+  w.u8(static_cast<uint8_t>(mc::protocol::kPlayerContainerId));
+  w.varint(static_cast<uint32_t>(st.state_id));
+  const std::vector<mc::world::ItemStack> slots = player_menu_slots(st);
+  w.varint(static_cast<uint32_t>(slots.size()));
+  for (const auto& s : slots)
+    mc::world::write_item_stack(w, s);
+  mc::world::write_item_stack(w, st.cursor);
+  return write(*st.io, st.threshold, std::move(w).take());
+}
+
+// container_set_slot (0x14): [u8 container id][varint state id][i16 slot][stack].
+// The slot is the menu slot backing `inv_slot`; -1 (a slot with no menu slot)
+// sends nothing.
+bool send_slot_update(PlayState& st, int inv_slot) {
+  const int menu = mc::world::inventory_slot_to_menu_slot(inv_slot);
+  if (menu < 0)
+    return true;
+  mc::net::Writer w;
+  w.varint(kPlayContainerSetSlotId);
+  w.u8(static_cast<uint8_t>(mc::protocol::kPlayerContainerId));
+  w.varint(static_cast<uint32_t>(st.state_id));
+  w.u16(static_cast<uint16_t>(static_cast<int16_t>(menu)));
+  mc::world::write_item_stack(w, st.inventory.get(inv_slot));
+  return write(*st.io, st.threshold, std::move(w).take());
+}
+
+// set_cursor_item (0x60): [stack]. Just the stack — no container id or slot.
+bool send_cursor_item(PlayState& st) {
+  mc::net::Writer w;
+  w.varint(kPlaySetCursorItemId);
+  mc::world::write_item_stack(w, st.cursor);
+  return write(*st.io, st.threshold, std::move(w).take());
+}
+
+// Records a server-side mutation of `inv_slot` and pushes it to the client.
+bool sync_slot(PlayState& st, int inv_slot) {
+  bump_state_id(st);
+  return send_slot_update(st, inv_slot);
 }
 
 // Handlers run with `r` positioned right after the packet id varint.
@@ -1088,8 +1167,14 @@ void handle_block_dig(PlayState& st, mc::net::Reader& r) {
       spawn_item_drop(bx, by, bz, d);
     // Survival wears the tool out; a tool that reaches max damage is destroyed
     // (vanilla's ItemStack.hurtAndBreak). Creative tools never wear.
-    if (cur_gm == 0 && damage_main_hand_tool(st))
-      log::info(st.name, " tool broke while mining at (", bx, ", ", by, ", ", bz, ")");
+    if (cur_gm == 0) {
+      const bool was_tool = st.inventory.get(st.held_slot).has_tool();
+      const bool broke = damage_main_hand_tool(st);
+      if (was_tool)
+        sync_slot(st, st.held_slot); // durability changed (or the tool broke)
+      if (broke)
+        log::info(st.name, " tool broke while mining at (", bx, ", ", by, ", ", bz, ")");
+    }
     log::info(st.name, " broke block at (", bx, ", ", by, ", ", bz, ")");
   };
   if (action == 2) { // STOP_DESTROY_BLOCK — finishes mining
@@ -1216,6 +1301,9 @@ void handle_block_place(PlayState& st, mc::net::Reader& r) {
     mc::world::ItemStack after = st.inventory.get(src_slot);
     after.shrink(1);
     st.inventory.set(src_slot, after);
+    // Survival consumed a block: tell the client which slot changed (vanilla
+    // answers a block place with the slot it decremented).
+    sync_slot(st, src_slot);
   }
   log::info(st.name, " placed ", place_item, " at (", px, ", ", py, ", ", pz, ")");
 }
@@ -1252,6 +1340,11 @@ void handle_set_creative_slot(PlayState& st, mc::net::Reader& r) {
   if (inv_slot < 0)
     return; // crafting result / 2x2 grid: no backing inventory slot yet
   st.inventory.set(inv_slot, stack);
+  // Echo the accepted slot back. In creative the client is the source of truth
+  // for slot contents (it sends set_creative_slot for every change), so the
+  // echo is what confirms the write; a rejected stack (oversized, or a slot
+  // with no backing inventory slot) is corrected by the resync instead.
+  sync_slot(st, inv_slot);
 }
 
 // ServerboundSetCarriedItem (0x2e): [slot i16] — the player selected a hotbar
@@ -1625,6 +1718,10 @@ bool handle_command(PlayState& st, const std::string& raw_line) {
     // with the window protocol (milestone B).
     mc::world::ItemStack stack = mc::world::ItemStack::of_id(iid, count);
     const int leftover = st.inventory.add(stack, st.held_slot);
+    // Several slots may have changed (stacked into one, spilled into others),
+    // so resend the content rather than guess which ones.
+    bump_state_id(st);
+    send_container_content(st);
     send_feedback(st, "Gave " + std::to_string(count - leftover) + " [" + norm + "] to " + st.name);
     if (leftover > 0) {
       // Vanilla drops what does not fit at the player's feet rather than
@@ -2263,6 +2360,15 @@ bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& setting
   for (int dx = -spawn_radius; dx <= spawn_radius; ++dx)
     for (int dz = -spawn_radius; dz <= spawn_radius; ++dz)
       st.sent_chunks.emplace(st.chunk_cx + dx, st.chunk_cz + dz);
+  // ---- Window protocol: open the player inventory menu (id 0) ----
+  // Vanilla does this from placeNewPlayer (initInventoryMenu +
+  // sendAllPlayerInventory): the whole 46-slot content, then the cursor stack.
+  // Without it the client never sees items the server grants it (/give) or
+  // keeps after a placement, because those are server-side changes it cannot
+  // predict.
+  bump_state_id(st);
+  if (!send_container_content(st) || !send_cursor_item(st))
+    return false;
   std::thread ka_thread([&st] {
     std::unique_lock<std::mutex> lk(st.ka_mu);
     for (;;) {

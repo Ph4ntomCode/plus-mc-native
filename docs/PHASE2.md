@@ -651,3 +651,37 @@ run_play`, `frame.data()`/stream pointer holding an unmapped stack address).
   `Connection refused` because the server is gone).
 
 - **Verify:** Release **20/20**, ASan **20/20**, format gate exit 0.
+
+## Serving cost measured (client reported 2-17 FPS)
+
+A real client reported **2-17 FPS with the world visible but 40-50 FPS in a
+void**, which localises the cost to chunk *rendering*, not to the connection. A
+probe bot (offline join, `--view-distance 8`, the client's own `run-local/world`)
+measured the server side of that:
+
+| phase | clientbound chunk-data packets |
+|---|---|
+| spawn burst | **289** (17x17, one batch) |
+| standing still | **0** |
+| movement inside one chunk (55 position packets) | **0** |
+| walking 223 blocks east (14 chunk crossings), 12 s | **221** (one 17-chunk column per crossing, ~18/s) |
+
+So the server is **not** re-sending chunks: `stream_chunks` only fires on a chunk
+boundary crossing (`if (cx == st.chunk_cx && cz == st.chunk_cz) return;`), the
+spawn batch seeds `sent_chunks`, and the prune keeps that set bounded. Idle and
+in-chunk movement are silent.
+
+The served terrain was then decoded independently (`tools/chunk_decode.py`, 289/289
+chunks parsed cleanly, no trailing bytes). Body sizes 24.5-53.4 KB (median 38.6 KB)
+are in the vanilla range, and the palette is an ordinary overworld: air ~67%,
+deepslate, stone, water, tuff, clay, dirt, andesite, bedrock, granite, gravel,
+grass_block, dark oak logs/leaves, coal ore. 83-92 distinct states per chunk. Light
+is read from the region's own `SkyLight`/`BlockLight` (not synthesised) and the
+four masks are self-consistent with the arrays that follow them.
+
+Conclusion: this is a **client-side rendering load**, not server packet traffic.
+The world does not need a fix here; a client at view distance 8 in that terrain
+is doing the meshing. Two things are worth trying to confirm, both client-side:
+`--view-distance 4` (81 chunks instead of 289) should scale FPS roughly with the
+chunk *area*, and the F3 chunk counter (`C: n/m`) says whether the client holds
+more chunks than the server sent.

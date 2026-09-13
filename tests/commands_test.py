@@ -168,6 +168,48 @@ def drain(bot, timeout=2.0):
 
 def has_pid(packets, pid): return any(p==pid for p,_ in packets)
 
+
+def decode_stack(buf, pos):
+    """ItemStack.OPTIONAL_STREAM_CODEC: varint count (0 = empty), then the item
+    id and the DataComponentPatch. Only the empty patch is accepted here — the
+    stacks in these assertions are plain, and silently mis-reading a two-varint
+    patch would hide a layout bug."""
+    count, pos = rd_varint(buf, pos)
+    if count == 0:
+        return None, pos
+    item, pos = rd_varint(buf, pos)
+    added, pos = rd_varint(buf, pos)
+    removed, pos = rd_varint(buf, pos)
+    assert added == 0 and removed == 0, f"unexpected component patch {added}/{removed}"
+    return (item, count), pos
+
+
+def decode_container_content(body):
+    """container_set_content (0x12): [u8 container id][varint state id]
+    [varint slot count][stacks...][carried stack]. Requires exact consumption."""
+    cid = body[0]
+    state, pos = rd_varint(body, 1)
+    n, pos = rd_varint(body, pos)
+    slots = []
+    for _ in range(n):
+        s, pos = decode_stack(body, pos)
+        slots.append(s)
+    carried, pos = decode_stack(body, pos)
+    assert pos == len(body), f"container_set_content: {len(body)-pos} trailing byte(s)"
+    return cid, state, slots, carried
+
+
+def decode_container_set_slot(body):
+    """container_set_slot (0x14): [u8 container id][varint state id]
+    [i16 slot][stack]."""
+    cid = body[0]
+    state, pos = rd_varint(body, 1)
+    assert pos + 2 <= len(body), "container_set_slot truncated before the slot"
+    slot = struct.unpack(">h", body[pos:pos+2])[0]
+    stack, pos = decode_stack(body, pos + 2)
+    assert pos == len(body), f"container_set_slot: {len(body)-pos} trailing byte(s)"
+    return cid, state, slot, stack
+
 def parse_set_time(body):
     # ClientboundSetTime 0x71: i64 gameTime + varint(1) + varint(holder) + varlong(total) + f32 + f32
     if len(body) < 8: return None
@@ -215,6 +257,17 @@ def main():
         pkts = drain(bot,1.0)
         assert has_pid(pkts, 0x71), f"expected initial SetTime 0x71, got {[hex(p) for p,_ in pkts][:10]}"
         print("  initial SetTime present")
+
+        # The player inventory menu must be opened and synced at join: 46 menu
+        # slots (the player menu's size), all empty, with no cursor stack.
+        contents = [b for p, b in pkts if p == 0x12]
+        assert contents, f"no container_set_content at join, got {[hex(p) for p,_ in pkts][:12]}"
+        cid, state, slots, carried = decode_container_content(contents[-1])
+        assert cid == 0, f"the player inventory is menu 0, got {cid}"
+        assert len(slots) == 46, f"player menu is 46 slots, got {len(slots)}"
+        assert all(s is None for s in slots), "a fresh join starts with an empty inventory"
+        assert carried is None, "a fresh join has nothing on the cursor"
+        print(f"  OK inventory menu synced at join (container {cid}, {len(slots)} slots, state {state})")
 
         # Helper: send chat command and drain
         def send_chat(cmd):
@@ -284,6 +337,14 @@ def main():
         send_chat("/give CmdTester minecraft:stone 2")
         pkts = drain(bot,2.0)
         assert any("Gave" in chat_text(b) and "minecraft:stone" in chat_text(b) for p,b in pkts if p==0x79), f"feedback missing {[(p,chat_text(b)) for p,b in pkts if p==0x79]}"
+        # ...and the slot itself must reach the client, or the player is told
+        # they received items they cannot see. /give fills the selected slot:
+        # menu 36 is hotbar 0, and stone is item id 1.
+        contents = [b for p, b in pkts if p == 0x12]
+        assert contents, f"/give must sync the inventory, got {[hex(p) for p,_ in pkts]}"
+        cid, _, slots, _ = decode_container_content(contents[-1])
+        assert cid == 0 and len(slots) == 46, (cid, len(slots))
+        assert slots[36] == (1, 2), f"menu slot 36 should hold stone x2, got {slots[36]}"
         print("  OK /give")
 
         # Verify block place now works (held_item was set by /give)
@@ -294,6 +355,17 @@ def main():
         pkts = drain(bot,2.0)
         assert has_pid(pkts, 0x08), f"after give, place should yield BlockUpdate 0x08, got {[hex(p) for p,_ in pkts]}"
         print("  OK place after /give")
+
+        # A creative slot write is echoed back for the exact slot (menu 36 = hotbar 0).
+        # Done after the placement check above, which needs the stone still there.
+        bot.send(0x38, struct.pack(">h", 36) + varint(5) + varint(926) + varint(0) + varint(0))
+        pkts = drain(bot,2.0)
+        sets = [b for p, b in pkts if p == 0x14]
+        assert sets, f"set_creative_slot must be echoed with container_set_slot, got {[hex(p) for p,_ in pkts]}"
+        cid, _, slot, stack = decode_container_set_slot(sets[-1])
+        assert cid == 0 and slot == 36, f"echo should target menu slot 36, got {slot}"
+        assert stack == (926, 5), f"menu slot 36 should hold diamond x5, got {stack}"
+        print("  OK creative slot echo")
 
         # /tp 10 80 10 (absolute)
         print("-> /tp 10 80 10")

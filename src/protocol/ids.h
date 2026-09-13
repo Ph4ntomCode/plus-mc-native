@@ -52,7 +52,17 @@ constexpr int kPlayBlockDestructionId = 0x05; // block break animation (progress
 constexpr int kPlayBlockUpdateId = 0x08;      // single block change
 constexpr int kPlaySpawnEntityId = 0x01;      // spawn_entity / Add Entity
 constexpr int kPlaySetEntityDataId = 0x63;    // set_entity_data (sync entity metadata)
-constexpr int kPlayEntityTeleportId = 0x23;   // sync_entity_position (entity teleport)
+// --- Play (clientbound), window/menu protocol ---
+// Ids verified against the vanilla 26.2 protocol registration order
+// (GameProtocols.CLIENTBOUND_TEMPLATE): every value below sits exactly where
+// vanilla registers it, cross-checked against the constants above.
+constexpr int kPlayContainerCloseId = 0x11;      // container_close
+constexpr int kPlayContainerSetContentId = 0x12; // container_set_content
+constexpr int kPlayContainerSetDataId = 0x13;    // container_set_data
+constexpr int kPlayContainerSetSlotId = 0x14;    // container_set_slot
+constexpr int kPlayOpenScreenId = 0x3b;          // open_screen
+constexpr int kPlaySetCursorItemId = 0x60;       // set_cursor_item
+constexpr int kPlayEntityTeleportId = 0x23;      // sync_entity_position (entity teleport)
 constexpr int kPlayChunkBatchStartId = 0x0c;
 constexpr int kPlayChunkBatchFinishedId = 0x0b;
 constexpr int kPlayGameEventId = 0x26;
@@ -86,6 +96,17 @@ constexpr int kPlaySetHeldSlotId = 0x69;
 constexpr int kPlaySetTimeId = 0x71;    // set_time
 constexpr int kPlayUpdateTagsId = 0x86; // update_tags (play; 0x86 in 26.2 reports)
 constexpr int kPlayDisconnectId = 0x20; // disconnect (play)
+
+// Play (serverbound) window/menu ids, from the same registration order.
+constexpr int kSbContainerButtonClickId = 0x11; // container_button_click
+constexpr int kSbContainerClickId = 0x12;       // container_click
+constexpr int kSbContainerCloseId = 0x13;       // container_close
+constexpr int kSbSetCreativeModeSlotId = 0x38;  // set_creative_mode_slot
+constexpr int kSbSetCarriedItemId = 0x35;       // set_carried_item
+
+// The player inventory menu always uses container id 0 (InventoryMenu has the
+// reserved id 0; no server-opened container ever reuses it).
+constexpr int kPlayerContainerId = 0;
 
 // Index of minecraft:player in the 776 minecraft:entity_type registry (the
 // Add Entity type varint). Observed on the wire from a real vanilla 26.2
