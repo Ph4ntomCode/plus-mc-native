@@ -2,6 +2,7 @@
 #include "world/container.h"
 
 #include <array>
+#include <cmath>
 #include <utility>
 
 #include "world/item.h"
@@ -12,6 +13,7 @@ namespace {
 // Menu ids from the static `MenuType` registration order (see the header for
 // why these are static ids).
 constexpr int kMenuGeneric9x3 = 2;
+constexpr int kMenuGeneric9x6 = 5;
 constexpr int kMenuGeneric3x3 = 6;
 constexpr int kMenuBlastFurnace = 10;
 constexpr int kMenuBrewingStand = 11;
@@ -26,38 +28,39 @@ struct Entry {
 };
 
 constexpr Entry kContainers[] = {
-    // Chests and barrels: one 9x3 chest menu.
-    {"minecraft:chest", {27, kMenuGeneric9x3, "Chest"}},
-    {"minecraft:trapped_chest", {27, kMenuGeneric9x3, "Trapped Chest"}},
-    {"minecraft:barrel", {27, kMenuGeneric9x3, "Barrel"}},
+    // Chests: one 9x3 menu, or a 9x6 one when two of them join
+    // (ChestMenu.threeRows / ChestMenu.sixRows). Barrels do not join.
+    {"minecraft:chest", {27, kMenuGeneric9x3, kMenuGeneric9x6, "Chest"}},
+    {"minecraft:trapped_chest", {27, kMenuGeneric9x3, kMenuGeneric9x6, "Trapped Chest"}},
+    {"minecraft:barrel", {27, kMenuGeneric9x3, 0, "Barrel"}},
     // Shulker boxes (all 17 colours share the menu and size).
-    {"minecraft:shulker_box", {27, kMenuShulkerBox, "Shulker Box"}},
-    {"minecraft:white_shulker_box", {27, kMenuShulkerBox, "Shulker Box"}},
-    {"minecraft:orange_shulker_box", {27, kMenuShulkerBox, "Shulker Box"}},
-    {"minecraft:magenta_shulker_box", {27, kMenuShulkerBox, "Shulker Box"}},
-    {"minecraft:light_blue_shulker_box", {27, kMenuShulkerBox, "Shulker Box"}},
-    {"minecraft:yellow_shulker_box", {27, kMenuShulkerBox, "Shulker Box"}},
-    {"minecraft:lime_shulker_box", {27, kMenuShulkerBox, "Shulker Box"}},
-    {"minecraft:pink_shulker_box", {27, kMenuShulkerBox, "Shulker Box"}},
-    {"minecraft:gray_shulker_box", {27, kMenuShulkerBox, "Shulker Box"}},
-    {"minecraft:light_gray_shulker_box", {27, kMenuShulkerBox, "Shulker Box"}},
-    {"minecraft:cyan_shulker_box", {27, kMenuShulkerBox, "Shulker Box"}},
-    {"minecraft:purple_shulker_box", {27, kMenuShulkerBox, "Shulker Box"}},
-    {"minecraft:blue_shulker_box", {27, kMenuShulkerBox, "Shulker Box"}},
-    {"minecraft:brown_shulker_box", {27, kMenuShulkerBox, "Shulker Box"}},
-    {"minecraft:green_shulker_box", {27, kMenuShulkerBox, "Shulker Box"}},
-    {"minecraft:red_shulker_box", {27, kMenuShulkerBox, "Shulker Box"}},
-    {"minecraft:black_shulker_box", {27, kMenuShulkerBox, "Shulker Box"}},
+    {"minecraft:shulker_box", {27, kMenuShulkerBox, 0, "Shulker Box"}},
+    {"minecraft:white_shulker_box", {27, kMenuShulkerBox, 0, "Shulker Box"}},
+    {"minecraft:orange_shulker_box", {27, kMenuShulkerBox, 0, "Shulker Box"}},
+    {"minecraft:magenta_shulker_box", {27, kMenuShulkerBox, 0, "Shulker Box"}},
+    {"minecraft:light_blue_shulker_box", {27, kMenuShulkerBox, 0, "Shulker Box"}},
+    {"minecraft:yellow_shulker_box", {27, kMenuShulkerBox, 0, "Shulker Box"}},
+    {"minecraft:lime_shulker_box", {27, kMenuShulkerBox, 0, "Shulker Box"}},
+    {"minecraft:pink_shulker_box", {27, kMenuShulkerBox, 0, "Shulker Box"}},
+    {"minecraft:gray_shulker_box", {27, kMenuShulkerBox, 0, "Shulker Box"}},
+    {"minecraft:light_gray_shulker_box", {27, kMenuShulkerBox, 0, "Shulker Box"}},
+    {"minecraft:cyan_shulker_box", {27, kMenuShulkerBox, 0, "Shulker Box"}},
+    {"minecraft:purple_shulker_box", {27, kMenuShulkerBox, 0, "Shulker Box"}},
+    {"minecraft:blue_shulker_box", {27, kMenuShulkerBox, 0, "Shulker Box"}},
+    {"minecraft:brown_shulker_box", {27, kMenuShulkerBox, 0, "Shulker Box"}},
+    {"minecraft:green_shulker_box", {27, kMenuShulkerBox, 0, "Shulker Box"}},
+    {"minecraft:red_shulker_box", {27, kMenuShulkerBox, 0, "Shulker Box"}},
+    {"minecraft:black_shulker_box", {27, kMenuShulkerBox, 0, "Shulker Box"}},
     // Dispensers and droppers are a 3x3.
-    {"minecraft:dispenser", {9, kMenuGeneric3x3, "Dispenser"}},
-    {"minecraft:dropper", {9, kMenuGeneric3x3, "Dropper"}},
-    {"minecraft:hopper", {5, kMenuHopper, "Hopper"}},
+    {"minecraft:dispenser", {9, kMenuGeneric3x3, 0, "Dispenser"}},
+    {"minecraft:dropper", {9, kMenuGeneric3x3, 0, "Dropper"}},
+    {"minecraft:hopper", {5, kMenuHopper, 0, "Hopper"}},
     // Furnace family: 3 slots (input, fuel, output). The smelting tick lands
     // with milestone E; the screen and its contents work now.
-    {"minecraft:furnace", {3, kMenuFurnace, "Furnace"}},
-    {"minecraft:blast_furnace", {3, kMenuBlastFurnace, "Blast Furnace"}},
-    {"minecraft:smoker", {3, kMenuSmoker, "Smoker"}},
-    {"minecraft:brewing_stand", {5, kMenuBrewingStand, "Brewing Stand"}},
+    {"minecraft:furnace", {3, kMenuFurnace, 0, "Furnace"}},
+    {"minecraft:blast_furnace", {3, kMenuBlastFurnace, 0, "Blast Furnace"}},
+    {"minecraft:smoker", {3, kMenuSmoker, 0, "Smoker"}},
+    {"minecraft:brewing_stand", {5, kMenuBrewingStand, 0, "Brewing Stand"}},
 };
 
 } // namespace
@@ -67,6 +70,137 @@ std::optional<ContainerSpec> container_spec_for_block(std::string_view block) {
     if (e.block == block)
       return e.spec;
   return std::nullopt;
+}
+
+std::vector<ItemStack> BlockContainer::part_items(int index) const {
+  std::vector<ItemStack> out;
+  if (index < 0 || index >= static_cast<int>(parts.size()))
+    return out;
+  const int base = index * spec.slots;
+  out.reserve(static_cast<size_t>(spec.slots));
+  for (int i = 0; i < spec.slots; ++i)
+    out.push_back(inventory.get(base + i));
+  return out;
+}
+
+bool is_double_block(std::string_view block) {
+  auto spec = container_spec_for_block(block);
+  return spec && spec->double_menu_id != 0;
+}
+
+namespace {
+// The value of `key` in a canonical "a=1,b=2" properties string.
+std::string prop_value(std::string_view props, std::string_view key) {
+  size_t pos = 0;
+  while (pos < props.size()) {
+    size_t comma = props.find(',', pos);
+    if (comma == std::string_view::npos)
+      comma = props.size();
+    std::string_view pair = props.substr(pos, comma - pos);
+    size_t eq = pair.find('=');
+    if (eq != std::string_view::npos && pair.substr(0, eq) == key)
+      return std::string(pair.substr(eq + 1));
+    pos = comma + 1;
+  }
+  return {};
+}
+} // namespace
+
+bool chest_type_is(std::string_view props, std::string_view type) {
+  return prop_value(props, "type") == type;
+}
+
+std::string chest_facing(std::string_view props) {
+  return prop_value(props, "facing");
+}
+
+bool chest_waterlogged(std::string_view props) {
+  return prop_value(props, "waterlogged") == "true";
+}
+
+std::optional<BlockPosKey> chest_partner_pos(const BlockPosKey& pos, std::string_view props) {
+  const std::string type = prop_value(props, "type");
+  const std::string facing = prop_value(props, "facing");
+  if (facing.empty() || (type != "left" && type != "right"))
+    return std::nullopt;
+  // Vanilla's ChestBlock.getConnectedDirection. Horizontal directions, so
+  // clockwise is NORTH -> EAST -> SOUTH -> WEST.
+  //   left  -> facing clockwise
+  //   right -> facing counter-clockwise
+  int dx = 0, dz = 0;
+  if (facing == "north") {
+    dx = (type == "left") ? 1 : -1;
+  } else if (facing == "south") {
+    dx = (type == "left") ? -1 : 1;
+  } else if (facing == "west") {
+    dz = (type == "left") ? -1 : 1;
+  } else { // east
+    dz = (type == "left") ? 1 : -1;
+  }
+  return BlockPosKey{pos.x + dx, pos.y, pos.z + dz};
+}
+
+std::string chest_props(std::string_view facing, std::string_view type, bool waterlogged) {
+  std::string out = "facing=";
+  out += facing;
+  out += ",type=";
+  out += type;
+  out += waterlogged ? ",waterlogged=true" : ",waterlogged=false";
+  return out;
+}
+
+std::string horizontal_direction(float yaw) {
+  // Direction.fromYRot: floor(yaw / 90 + 0.5) & 3 into BY_2D_DATA
+  // = {SOUTH, WEST, NORTH, EAST}.
+  const int index = static_cast<int>(std::floor(yaw / 90.0f + 0.5f)) & 3;
+  static constexpr const char* kBy2d[] = {"south", "west", "north", "east"};
+  return kBy2d[index];
+}
+
+std::string placement_facing(float yaw) {
+  // BlockPlaceContext.getHorizontalDirection().getOpposite(): a block faces the
+  // player who placed it.
+  const std::string dir = horizontal_direction(yaw);
+  if (dir == "north")
+    return "south";
+  if (dir == "south")
+    return "north";
+  if (dir == "east")
+    return "west";
+  return "east";
+}
+
+std::string clockwise_direction(std::string_view facing) {
+  if (facing == "north")
+    return "east";
+  if (facing == "east")
+    return "south";
+  if (facing == "south")
+    return "west";
+  return "north";
+}
+
+std::string counter_clockwise_direction(std::string_view facing) {
+  if (facing == "north")
+    return "west";
+  if (facing == "west")
+    return "south";
+  if (facing == "south")
+    return "east";
+  return "north";
+}
+
+void horizontal_step(std::string_view facing, int* dx, int* dz) {
+  *dx = 0;
+  *dz = 0;
+  if (facing == "north")
+    *dz = -1;
+  else if (facing == "south")
+    *dz = 1;
+  else if (facing == "west")
+    *dx = -1;
+  else if (facing == "east")
+    *dx = 1;
 }
 
 bool block_entity_at_pos(const nbt::Value& be, int x, int y, int z) {

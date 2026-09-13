@@ -203,6 +203,12 @@ if(BUILD_TESTING)
           COMMAND ${Python3_EXECUTABLE}
                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/container_gui_test.py
                   $<TARGET_FILE:plusmc>)
+        # Phase 3 milestone C: default chest state, double-chest pairing, and
+        # splitting a pair on break.
+        add_test(NAME double-chest
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/double_chest_test.py
+                  $<TARGET_FILE:plusmc>)
         # Milestone D: commands /gamemode /tp /give /time (chat + chat_command paths).
         add_test(NAME commands
           COMMAND ${Python3_EXECUTABLE}

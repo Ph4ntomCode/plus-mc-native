@@ -64,15 +64,32 @@ public:
   //
   // The live contents of a container, shared by every viewer of the position.
   // Created on first access and seeded from the chunk's persisted block-entity
-  // record. Returns nullptr when the block does not host a container.
+  // records. `state` is the block currently at the position: a chest whose
+  // properties say `type=left|right` and whose other half is really there
+  // resolves to the *combined* 54-slot container, like vanilla's
+  // CompoundContainer. Returns nullptr when the block does not host a
+  // container.
   virtual std::shared_ptr<BlockContainer> container_at(int /*x*/, int /*y*/, int /*z*/,
-                                                       std::string_view /*block*/) {
+                                                       const BlockStateKey& /*state*/) {
     return nullptr;
   }
   // Marks the container at this position as changed so the next flush writes
   // its items back into the chunk's block-entity list. Cheap (no chunk copy on
-  // the click path).
+  // the click path). A double chest marks both halves' chunks.
   virtual void mark_container_dirty(int /*x*/, int /*y*/, int /*z*/) {}
+
+  // Detaches the part of the container at (x, y, z) that is about to be
+  // destroyed, returning the stacks that lived in it so the caller can drop
+  // them. A single container yields all of its slots. A double chest yields
+  // only the broken half: the surviving half keeps its own items, in a fresh
+  // container registered at the surviving position (vanilla drops the removed
+  // block entity's contents and re-singles the neighbour). A container that
+  // was never opened is read straight from its block entity. Returns empty
+  // when `state` does not host a container.
+  virtual std::vector<ItemStack> detach_container_part(int /*x*/, int /*y*/, int /*z*/,
+                                                       const BlockStateKey& /*state*/) {
+    return {};
+  }
 
   // Persistence (Milestone E). Default no-ops for worlds that have no backing
   // store (e.g. MemoryWorld). AnvilWorld overrides to flush dirty chunks to

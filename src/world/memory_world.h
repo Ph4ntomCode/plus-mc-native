@@ -47,8 +47,10 @@ public:
   // its contents for the process lifetime even though its column is
   // regenerated on every load. mark_container_dirty is therefore a no-op.
   std::shared_ptr<BlockContainer> container_at(int x, int y, int z,
-                                               std::string_view block) override;
+                                               const BlockStateKey& state) override;
   void mark_container_dirty(int, int, int) override {}
+  std::vector<ItemStack> detach_container_part(int x, int y, int z,
+                                               const BlockStateKey& state) override;
 
   // Drops every cached (possibly mutated) column. Used by tests and by a
   // future world-import path.
@@ -59,6 +61,11 @@ public:
   }
 
 private:
+  // Registers a live container under every position it occupies (callers hold
+  // the lock).
+  void register_container_locked(const std::shared_ptr<BlockContainer>& c);
+  void unregister_container_locked(const BlockContainer& c);
+
   mutable std::mutex mu_;
   mutable std::unordered_map<int64_t, Chunk> chunks_;
   // Live containers by absolute block position (see container_at).

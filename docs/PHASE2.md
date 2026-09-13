@@ -376,7 +376,11 @@ states found in one spawn area.
   registration order (32366 contiguous ids 0..32365). `tools/gen_block_registry.py`
   converts this into `src/world/block_states.h` (a constexpr array of
   `{name, props, id}` triples) and validates every entry against the 146
-  byte-verified observed/milestone-A pairs.
+  byte-verified observed/milestone-A pairs. The same report marks exactly one
+  state of each block `"default": true`; `tools/gen_default_states.py` turns
+  those into `src/world/default_block_states.h`, which is what **placement**
+  starts from (see docs/PHASE3.md § placed blocks start from their default
+  state — the id-table fallback put down waterlogged chests).
 - **Lookup**: `HashBlockStateTable` (unordered_map over 32k name+props keys)
   backs `full_block_states()`, replacing the linear-scan `StaticBlockStateTable`
   for runtime use. The observed and milestone-A tables remain for the encode
@@ -679,9 +683,26 @@ grass_block, dark oak logs/leaves, coal ore. 83-92 distinct states per chunk. Li
 is read from the region's own `SkyLight`/`BlockLight` (not synthesised) and the
 four masks are self-consistent with the arrays that follow them.
 
+Two further probes were run after the client reported the low FPS again:
+
+- **Idle is silent.** A bot that joins and stands still receives **0 packets in
+  6 s** (keep-alives are every 10 s). Nothing the server sends can explain a
+  sustained frame cost.
+- **The burst is not slow either.** Login + the whole 289-chunk burst completes
+  in **~1.1 s**, so the client is not waiting on the server for terrain.
+- **Our own movement is not echoed back.** The relay loop skips the sender
+  (`if (p.io != st.io)`), so the client is not fighting corrections of its own
+  player.
+
 Conclusion: this is a **client-side rendering load**, not server packet traffic.
 The world does not need a fix here; a client at view distance 8 in that terrain
 is doing the meshing. Two things are worth trying to confirm, both client-side:
 `--view-distance 4` (81 chunks instead of 289) should scale FPS roughly with the
 chunk *area*, and the F3 chunk counter (`C: n/m`) says whether the client holds
 more chunks than the server sent.
+
+One real divergence did come out of it and is fixed: the burst used to be
+written in a **single tick**, where vanilla paces chunks by the client's reported
+`desiredChunksPerTick` (see docs/PHASE3.md § chunk delivery is paced). That makes
+the first seconds of a session smoother; it does not change a steady-state frame
+cost.

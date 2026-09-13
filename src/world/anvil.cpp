@@ -206,8 +206,65 @@ struct AnvilWorld::Impl {
     *lz = z - *cz * 16;
   }
 
+  // Reads a single block state without taking the lock (callers hold it).
+  BlockStateKey block_state_locked(int x, int y, int z) {
+    static const BlockStateKey kAir{"minecraft:air", ""};
+    int cx = 0, cz = 0, lx = 0, lz = 0;
+    chunk_of(x, z, &cx, &cz, &lx, &lz);
+    auto chunk = load_locked(cx, cz);
+    if (!chunk)
+      return kAir;
+    return chunk->block_state_at(lx, y, lz);
+  }
+
+  // Reads a position's persisted block-entity item list without taking the
+  // lock (callers hold it).
+  std::vector<ItemStack> be_items_locked(int x, int y, int z, int size) {
+    int cx = 0, cz = 0, lx = 0, lz = 0;
+    chunk_of(x, z, &cx, &cz, &lx, &lz);
+    auto chunk = load_locked(cx, cz);
+    if (!chunk)
+      return std::vector<ItemStack>(static_cast<size_t>(size));
+    for (const nbt::Value& be : chunk->block_entities)
+      if (block_entity_at_pos(be, lx, y, lz))
+        return read_block_entity_items(be, size);
+    return std::vector<ItemStack>(static_cast<size_t>(size));
+  }
+
+  // Registers a live container under every position it occupies (a double
+  // chest registers under both halves, each in its own chunk's set).
+  void register_container_locked(const std::shared_ptr<BlockContainer>& c) {
+    for (const BlockPosKey& p : c->parts) {
+      int cx = 0, cz = 0, lx = 0, lz = 0;
+      chunk_of(p.x, p.z, &cx, &cz, &lx, &lz);
+      containers[p] = c;
+      containers_by_chunk[std::make_pair(cx, cz)].insert(p);
+    }
+  }
+
+  // Removes a live container from every position it occupied.
+  void unregister_container_locked(const BlockContainer& c) {
+    for (const BlockPosKey& p : c.parts) {
+      auto it = containers.find(p);
+      if (it == containers.end() || it->second.get() != &c)
+        continue;
+      containers.erase(it);
+      int cx = 0, cz = 0, lx = 0, lz = 0;
+      chunk_of(p.x, p.z, &cx, &cz, &lx, &lz);
+      auto cit = containers_by_chunk.find(std::make_pair(cx, cz));
+      if (cit != containers_by_chunk.end()) {
+        cit->second.erase(p);
+        if (cit->second.empty())
+          containers_by_chunk.erase(cit);
+      }
+    }
+  }
+
   // Writes the live containers that live in this chunk back into its block
-  // entity list, creating records for containers that never had one.
+  // entity list, creating records for containers that never had one. Each
+  // position gets its *own* part: a double chest keeps its first half in
+  // parts[0]'s record and its second half in parts[1]'s (which may sit in a
+  // different chunk — both chunks are registered in containers_by_chunk).
   void inject_containers_locked(int cx, int cz, Chunk* chunk) const {
     auto it = containers_by_chunk.find(std::make_pair(cx, cz));
     if (it == containers_by_chunk.end())
@@ -217,19 +274,23 @@ struct AnvilWorld::Impl {
       if (cit == containers.end())
         continue;
       const BlockContainer& c = *cit->second;
+      const int index = c.part_index(pos);
+      if (index < 0)
+        continue;
+      const std::vector<ItemStack> items = c.part_items(index);
       const int lx = pos.x - cx * 16;
       const int lz = pos.z - cz * 16;
       bool found = false;
       for (nbt::Value& be : chunk->block_entities) {
         if (block_entity_at_pos(be, lx, pos.y, lz)) {
-          write_block_entity_items(&be, c.inventory.slots());
+          write_block_entity_items(&be, items);
           found = true;
           break;
         }
       }
       if (!found)
         chunk->block_entities.push_back(
-            make_container_block_entity(c.block, BlockPosKey{lx, pos.y, lz}, c.inventory.slots()));
+            make_container_block_entity(c.block, BlockPosKey{lx, pos.y, lz}, items));
     }
   }
 
@@ -745,22 +806,29 @@ bool AnvilWorld::set_block_state(int cx, int cz, int x, int y, int z, const Bloc
   if (!cur)
     return false;
   Chunk mutated = *cur;
+  // Vanilla swaps the block entity only when the *block* changes: re-typing one
+  // half of a chest into a pair (chest -> chest with another `type`) keeps its
+  // items, while chest -> air drops them with the block.
+  const BlockStateKey previous = mutated.block_state_at(x, y, z);
+  const bool block_type_changed = previous.name != key.name;
   if (!mutated.set_block_state(x, y, z, key))
     return false;
 
-  // A block change removes any block entity that lived there — vanilla drops
-  // the block entity with the block, so a broken chest must not leave its
+  // A real block change removes any block entity that lived there — vanilla
+  // drops the block entity with the block, so a broken chest must not leave its
   // contents behind in the record (the caller drops the items).
   const BlockPosKey bep{cx * 16 + x, y, cz * 16 + z};
-  for (auto it = mutated.block_entities.begin(); it != mutated.block_entities.end();) {
-    if (block_entity_at_pos(*it, x, y, z))
-      it = mutated.block_entities.erase(it);
-    else
-      ++it;
-  }
-  if (impl_->containers.erase(bep) > 0) {
-    impl_->containers_by_chunk[ckey].erase(bep);
-    impl_->container_dirty_chunks.insert(ckey);
+  if (block_type_changed) {
+    for (auto it = mutated.block_entities.begin(); it != mutated.block_entities.end();) {
+      if (block_entity_at_pos(*it, x, y, z))
+        it = mutated.block_entities.erase(it);
+      else
+        ++it;
+    }
+    if (impl_->containers.erase(bep) > 0) {
+      impl_->containers_by_chunk[ckey].erase(bep);
+      impl_->container_dirty_chunks.insert(ckey);
+    }
   }
 
   // Update LRU
@@ -790,47 +858,138 @@ bool AnvilWorld::set_block_state(int cx, int cz, int x, int y, int z, const Bloc
   return true;
 }
 
+// The positions this container must cover for the block state at (x, y, z):
+// just itself for a single block, or both halves of a chest whose `type`
+// property names a real partner (vanilla's DoubleBlockCombiner, which accepts a
+// double only when the two blocks are the same block, carry the same facing and
+// complementary types).
+std::vector<BlockPosKey> AnvilWorld::container_parts_locked(int x, int y, int z,
+                                                            const BlockStateKey& state) {
+  std::vector<BlockPosKey> parts;
+  const BlockPosKey key{x, y, z};
+  parts.push_back(key);
+  if (!is_double_block(state.name) || chest_type_is(state.properties, "single"))
+    return parts;
+  const auto partner = chest_partner_pos(key, state.properties);
+  if (!partner)
+    return parts;
+  const BlockStateKey other = impl_->block_state_locked(partner->x, partner->y, partner->z);
+  if (other.name != state.name)
+    return parts;
+  const std::string my_type = chest_type_is(state.properties, "left") ? "left" : "right";
+  const std::string want = my_type == "left" ? "right" : "left";
+  if (!chest_type_is(other.properties, want))
+    return parts;
+  // Same facing, or vanilla treats them as separate chests.
+  const std::string facing = chest_facing(state.properties);
+  if (facing.empty() || chest_facing(other.properties) != facing)
+    return parts;
+  // Menu order is vanilla's (FIRST = type right): slots [0, 27) in the right
+  // half, [27, 54) in the left.
+  if (my_type == "right")
+    parts = {key, *partner};
+  else
+    parts = {*partner, key};
+  return parts;
+}
+
 std::shared_ptr<BlockContainer> AnvilWorld::container_at(int x, int y, int z,
-                                                         std::string_view block) {
+                                                         const BlockStateKey& state) {
   if (!valid_)
     return nullptr;
   std::lock_guard<std::mutex> lock(impl_->mu);
-  const BlockPosKey key{x, y, z};
-  auto it = impl_->containers.find(key);
-  if (it != impl_->containers.end())
-    return it->second;
-  auto spec = container_spec_for_block(block);
+  auto spec = container_spec_for_block(state.name);
   if (!spec)
     return nullptr;
+  const BlockPosKey key{x, y, z};
+  const std::vector<BlockPosKey> parts = container_parts_locked(x, y, z, state);
+  auto it = impl_->containers.find(key);
+  if (it != impl_->containers.end() && it->second->parts == parts)
+    return it->second; // already the container this state calls for
 
-  // Seed from the persisted record, if the column is on disk.
-  int cx = 0, cz = 0, lx = 0, lz = 0;
-  Impl::chunk_of(x, z, &cx, &cz, &lx, &lz);
-  std::vector<ItemStack> items(static_cast<size_t>(spec->slots));
-  if (auto chunk = impl_->load_locked(cx, cz)) {
-    for (const nbt::Value& be : chunk->block_entities) {
-      if (block_entity_at_pos(be, lx, y, lz)) {
-        items = read_block_entity_items(be, spec->slots);
-        break;
+  // (Re)build: what this position's state -- which may have just gained or lost
+  // a partner -- should resolve to. Live data wins over the persisted record,
+  // so items that only exist in memory survive a pair/unpair.
+  std::shared_ptr<BlockContainer> existing = it != impl_->containers.end() ? it->second : nullptr;
+  auto container = std::make_shared<BlockContainer>(std::string(state.name), *spec, parts);
+  for (size_t i = 0; i < parts.size(); ++i) {
+    std::vector<ItemStack> items;
+    const int idx = existing ? existing->part_index(parts[i]) : -1;
+    if (idx >= 0) {
+      items = existing->part_items(idx);
+    } else {
+      auto lit = impl_->containers.find(parts[i]);
+      if (lit != impl_->containers.end() && lit->second->total_slots() == spec->slots) {
+        items = lit->second->inventory.slots();
+      } else {
+        items = impl_->be_items_locked(parts[i].x, parts[i].y, parts[i].z, spec->slots);
       }
     }
+    const int base = static_cast<int>(i) * spec->slots;
+    for (int s = 0; s < spec->slots && s < static_cast<int>(items.size()); ++s)
+      container->inventory.set(base + s, items[s]);
   }
-  auto container = std::make_shared<BlockContainer>(std::string(block), *spec, key);
-  for (size_t i = 0; i < items.size(); ++i)
-    container->inventory.set(static_cast<int>(i), items[i]);
-  impl_->containers.emplace(key, container);
-  impl_->containers_by_chunk[std::make_pair(cx, cz)].insert(key);
+  if (existing)
+    impl_->unregister_container_locked(*existing);
+  // Any single container the new parts used to have is absorbed by this one.
+  for (const BlockPosKey& p : parts) {
+    auto lit = impl_->containers.find(p);
+    if (lit != impl_->containers.end() && lit->second != container)
+      impl_->unregister_container_locked(*lit->second);
+  }
+  impl_->register_container_locked(container);
   return container;
 }
 
+std::vector<ItemStack> AnvilWorld::detach_container_part(int x, int y, int z,
+                                                         const BlockStateKey& state) {
+  if (!valid_)
+    return {};
+  std::lock_guard<std::mutex> lock(impl_->mu);
+  const BlockPosKey key{x, y, z};
+  auto it = impl_->containers.find(key);
+  if (it == impl_->containers.end()) {
+    // Never opened: the persisted record is the truth, and the half being
+    // destroyed has its own record (a double chest's two block entities hold
+    // the two halves separately).
+    auto spec = container_spec_for_block(state.name);
+    if (!spec)
+      return {};
+    return impl_->be_items_locked(x, y, z, spec->slots);
+  }
+  auto container = it->second;
+  const int idx = container->part_index(key);
+  if (idx < 0)
+    return {};
+  std::vector<ItemStack> dropped = container->part_items(idx);
+  impl_->unregister_container_locked(*container);
+  for (const BlockPosKey& p : container->parts)
+    impl_->container_dirty_chunks.insert(std::make_pair(floor_div(p.x, 16), floor_div(p.z, 16)));
+  if (container->is_double()) {
+    // The other half survives as a single container holding its own items
+    // (vanilla drops only the removed block entity's contents).
+    const BlockPosKey survivor = container->parts[1 - idx];
+    auto single = std::make_shared<BlockContainer>(container->block, container->spec,
+                                                   std::vector<BlockPosKey>{survivor});
+    const std::vector<ItemStack> kept = container->part_items(1 - idx);
+    for (int i = 0; i < single->spec.slots && i < static_cast<int>(kept.size()); ++i)
+      single->inventory.set(i, kept[i]);
+    impl_->register_container_locked(single);
+  }
+  return dropped;
+}
+
 void AnvilWorld::mark_container_dirty(int x, int y, int z) {
-  (void)y;
   if (!valid_)
     return;
   std::lock_guard<std::mutex> lock(impl_->mu);
-  int cx = 0, cz = 0, lx = 0, lz = 0;
-  Impl::chunk_of(x, z, &cx, &cz, &lx, &lz);
-  impl_->container_dirty_chunks.insert(std::make_pair(cx, cz));
+  auto it = impl_->containers.find(BlockPosKey{x, y, z});
+  if (it != impl_->containers.end()) {
+    for (const BlockPosKey& p : it->second->parts)
+      impl_->container_dirty_chunks.insert(std::make_pair(floor_div(p.x, 16), floor_div(p.z, 16)));
+    return;
+  }
+  impl_->container_dirty_chunks.insert(std::make_pair(floor_div(x, 16), floor_div(z, 16)));
 }
 
 bool AnvilWorld::save_chunk(int cx, int cz) {

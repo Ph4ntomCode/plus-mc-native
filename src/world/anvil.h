@@ -87,10 +87,14 @@ public:
 
   // Block-backed containers (Phase 3 milestone C): the live container at a
   // world position, seeded from the chunk's block-entity list on first access.
-  // mark_container_dirty queues the owning chunk for the next flush.
+  // A chest state with `type=left|right` resolves to the combined 54-slot
+  // container over both halves. mark_container_dirty queues the owning chunk
+  // (both, for a double chest) for the next flush.
   std::shared_ptr<BlockContainer> container_at(int x, int y, int z,
-                                               std::string_view block) override;
+                                               const BlockStateKey& state) override;
   void mark_container_dirty(int x, int y, int z) override;
+  std::vector<ItemStack> detach_container_part(int x, int y, int z,
+                                               const BlockStateKey& state) override;
 
   // Reads the world's spawn point from <world>/level.dat (gzip NBT root
   // SpawnX/SpawnY/SpawnZ) when this world was opened via open_world and the
@@ -133,6 +137,10 @@ public:
 private:
   AnvilWorld(std::filesystem::path region_dir, int min_section_y, int section_count);
   struct Impl;
+  // The positions the container at (x, y, z) must cover for `state`: itself, or
+  // both halves of a chest whose partner is really there (callers hold the
+  // world lock).
+  std::vector<BlockPosKey> container_parts_locked(int x, int y, int z, const BlockStateKey& state);
   std::shared_ptr<Impl> impl_;
   bool valid_ = false;
   std::filesystem::path region_dir_;

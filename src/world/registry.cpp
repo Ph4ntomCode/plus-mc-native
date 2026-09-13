@@ -7,6 +7,7 @@
 #include <unordered_map>
 
 #include "world/block_states.h"
+#include "world/default_block_states.h"
 #include "world/observed_block_states.h"
 
 namespace mc::world {
@@ -105,6 +106,30 @@ const BlockStateTable& observed_block_states() {
     return StaticBlockStateTable(std::move(states));
   }();
   return table;
+}
+
+std::optional<DefaultBlockState> default_block_state(std::string_view name) {
+  // name -> (props, id), built once. The table is one entry per block (1196
+  // in 26.2), so a flat hash map is plenty.
+  static const std::unordered_map<std::string, const GeneratedDefaultBlockState*> index = [] {
+    std::unordered_map<std::string, const GeneratedDefaultBlockState*> m;
+    m.reserve(kDefaultBlockStateCount * 2);
+    for (const GeneratedDefaultBlockState& e : kDefaultBlockStates)
+      m.emplace(e.name, &e);
+    return m;
+  }();
+  std::string key(name);
+  // Accept the bare forms callers use ("stone", "minecraft:stone").
+  if (key.find(':') == std::string::npos)
+    key.insert(0, "minecraft:");
+  const auto it = index.find(key);
+  if (it == index.end())
+    return std::nullopt;
+  DefaultBlockState out;
+  out.key.name = it->second->name;
+  out.key.properties = it->second->props;
+  out.id = it->second->id;
+  return out;
 }
 
 std::optional<int32_t> NameListBiomeTable::lookup(const std::string& name) const {

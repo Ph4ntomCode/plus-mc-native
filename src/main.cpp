@@ -413,6 +413,11 @@ int main(int argc, char** argv) {
   if (const char* kt = std::getenv("PLUSMC_KEEPALIVE_TIMEOUT_MS"))
     if (auto v = parse_clamped_int(kt, 500, 300000))
       settings.keep_alive_timeout_ms = static_cast<int>(*v);
+  // Chunk-send budget (chunks per 50 ms tick). Tests raise this to keep the
+  // suite fast; 0 or a missing value keeps the default.
+  if (const char* ct = std::getenv("PLUSMC_CHUNKS_PER_TICK"))
+    if (auto v = parse_clamped_int(ct, 1, 1000))
+      settings.chunks_per_tick = static_cast<int>(*v);
   // Hosting-panel gates: whitelist + ops. A missing/empty ops.json leaves
   // every player administrable (the fresh-world bootstrap); once ops exist,
   // the gameplay commands become operator-only.

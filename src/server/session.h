@@ -53,6 +53,17 @@ struct SessionSettings {
   // (PLUSMC_KEEPALIVE_MS / PLUSMC_KEEPALIVE_TIMEOUT_MS).
   int keep_alive_ms = 10000;
   int keep_alive_timeout_ms = 15000;
+  // Chunk delivery budget: chunks written per vanilla tick (50 ms) before the
+  // send loop pauses. Vanilla's server sends `desiredChunksPerTick` chunks and
+  // then waits for the client's ServerboundChunkBatchReceivedPacket (the
+  // client's ChunkBatchSizeCalculator, which starts at 3.5 and adapts to how
+  // long it actually takes to parse/light/mesh a chunk, clamped to 3x growth).
+  // Handing a client an entire view distance in one tick makes it parse, light
+  // and mesh thousands of sections back to back — it sits on "Loading terrain"
+  // far longer and stutters afterwards. We pace by a fixed budget rather than
+  // the reported rate (see docs/PHASE3.md); env-tunable for tests
+  // (PLUSMC_CHUNKS_PER_TICK).
+  int chunks_per_tick = 9;
   ClientConfigData client_config; // registry listings + tags for our version
   // Hosting-panel files (Phase 2 milestone F).
   // White-list gate: when enabled, only names (or uuids) listed in

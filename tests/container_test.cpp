@@ -13,6 +13,7 @@
 #include "world/container.h"
 #include "world/item.h"
 #include "world/nbt.h"
+#include "world/registry.h"
 
 using namespace mc::world;
 
@@ -70,6 +71,108 @@ void test_specs() {
   CHECK(!container_spec_for_block("minecraft:stone").has_value());
   CHECK(!container_spec_for_block("minecraft:air").has_value());
   CHECK(!container_spec_for_block("").has_value());
+}
+
+// The default-state table and the chest geometry placement depends on. A chest
+// placed on its default state must not be waterlogged (the id-table fallback
+// used to pick the `waterlogged=true` variant, which renders full of water),
+// and the pairing/connected-direction helpers must agree with vanilla's
+// ChestBlock.getStateForPlacement / getConnectedDirection.
+void test_placement_geometry() {
+  auto chest = default_block_state("minecraft:chest");
+  CHECK(chest.has_value());
+  if (chest) {
+    CHECK(chest->key.name == "minecraft:chest");
+    CHECK(chest->key.properties == "facing=north,type=single,waterlogged=false");
+    CHECK(chest->id == 3988); // not the waterlogged 3987
+    // Later lookups only know the mapping itself, not the table entry.
+    auto bare = default_block_state("chest");
+    CHECK(bare.has_value() && bare->id == chest->id);
+  }
+  CHECK(!default_block_state("minecraft:not_a_block").has_value());
+  // Grass must come back snowy=false, not the first snowy=true variant.
+  auto grass = default_block_state("minecraft:grass_block");
+  CHECK(grass.has_value() && grass->id == 9);
+
+  // props round-trip + canonical (sorted) form.
+  CHECK(chest_props("north", "single", false) == "facing=north,type=single,waterlogged=false");
+  CHECK(chest_props("east", "left", true) == "facing=east,type=left,waterlogged=true");
+  CHECK(chest_type_is("facing=north,type=left,waterlogged=false", "left"));
+  CHECK(!chest_type_is("facing=north,type=left,waterlogged=false", "single"));
+  CHECK(chest_facing("facing=west,type=right,waterlogged=true") == "west");
+  CHECK(chest_waterlogged("facing=west,type=right,waterlogged=true"));
+  CHECK(!chest_waterlogged("facing=west,type=right,waterlogged=false"));
+
+  // Left joins at the facing's clockwise side, right at its counter-clockwise
+  // side (Direction.getConnectedDirection). NORTH -> clockwise EAST.
+  auto left = chest_partner_pos(BlockPosKey{0, 70, 0}, chest_props("north", "left", false));
+  CHECK(left.has_value());
+  if (left) {
+    CHECK(left->x == 1 && left->y == 70 && left->z == 0);
+  }
+  auto right = chest_partner_pos(BlockPosKey{0, 70, 0}, chest_props("north", "right", false));
+  CHECK(right.has_value());
+  if (right) {
+    CHECK(right->x == -1 && right->y == 70 && right->z == 0);
+  }
+  CHECK(
+      !chest_partner_pos(BlockPosKey{0, 70, 0}, chest_props("north", "single", false)).has_value());
+  CHECK(!chest_partner_pos(BlockPosKey{0, 70, 0}, "facing=north").has_value());
+
+  // BlockPlaceContext: the block faces the player (the look's opposite). Yaw 0
+  // looks south, so a chest faces north.
+  CHECK(horizontal_direction(0.0f) == "south");
+  CHECK(horizontal_direction(90.0f) == "west");
+  CHECK(horizontal_direction(180.0f) == "north");
+  CHECK(horizontal_direction(-90.0f) == "east");
+  CHECK(placement_facing(0.0f) == "north");
+  CHECK(placement_facing(90.0f) == "east");
+  CHECK(placement_facing(180.0f) == "south");
+  CHECK(placement_facing(-90.0f) == "west");
+  CHECK(clockwise_direction("north") == "east");
+  CHECK(clockwise_direction("east") == "south");
+  CHECK(clockwise_direction("south") == "west");
+  CHECK(clockwise_direction("west") == "north");
+  CHECK(counter_clockwise_direction("north") == "west");
+  CHECK(counter_clockwise_direction("west") == "south");
+  int dx = 0, dz = 0;
+  horizontal_step("north", &dx, &dz);
+  CHECK(dx == 0 && dz == -1);
+  horizontal_step("east", &dx, &dz);
+  CHECK(dx == 1 && dz == 0);
+  horizontal_step("", &dx, &dz);
+  CHECK(dx == 0 && dz == 0);
+
+  // Only the chest family joins (a barrel's double_menu_id is 0).
+  CHECK(is_double_block("minecraft:chest"));
+  CHECK(is_double_block("minecraft:trapped_chest"));
+  CHECK(!is_double_block("minecraft:barrel"));
+  CHECK(!is_double_block("minecraft:hopper"));
+  CHECK(!is_double_block("minecraft:stone"));
+
+  // A double container is one 54-slot inventory in two parts, right half
+  // first (vanilla's FIRST = type right), and opens generic_9x6 = 5.
+  auto spec = container_spec_for_block("minecraft:chest");
+  CHECK(spec.has_value());
+  if (spec) {
+    CHECK(spec->double_menu_id == 5);
+    const BlockPosKey right{1, 70, 0};
+    const BlockPosKey left{0, 70, 0};
+    BlockContainer dc("minecraft:chest", *spec, std::vector<BlockPosKey>{right, left});
+    CHECK(dc.total_slots() == 54);
+    CHECK(dc.menu_id() == 5);
+    CHECK(dc.is_double());
+    CHECK(dc.part_index(right) == 0);
+    CHECK(dc.part_index(left) == 1);
+    CHECK(dc.part_index(BlockPosKey{5, 70, 5}) == -1);
+    // Every menu slot indexes into the inventory that backs it: the second
+    // half's slot 0 is menu slot 27.
+    dc.inventory.set(27, ItemStack::of_id(item_id("minecraft:stone"), 12));
+    const std::vector<ItemStack> second = dc.part_items(1);
+    CHECK(second.size() == 27);
+    CHECK(second[0].count == 12);
+    CHECK(dc.part_items(0)[0].empty());
+  }
 }
 
 void test_item_codec() {
@@ -260,6 +363,7 @@ void test_chunk_round_trip() {
 
 int main() {
   test_specs();
+  test_placement_geometry();
   test_item_codec();
   test_codec_robustness();
   test_chunk_round_trip();

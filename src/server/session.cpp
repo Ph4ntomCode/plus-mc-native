@@ -901,7 +901,8 @@ std::vector<mc::world::ItemStack> current_menu_slots(const PlayState& st) {
     return player_menu_slots(st);
   const auto& container = *st.open.container;
   std::vector<mc::world::ItemStack> slots;
-  const int n = container.spec.slots;
+  // The whole container: a double chest's menu shows both halves' 54 slots.
+  const int n = container.total_slots();
   slots.reserve(static_cast<size_t>(n) + mc::world::kMainSlots + mc::world::kHotbarSlots);
   for (int i = 0; i < n; ++i)
     slots.push_back(container.inventory.get(i));
@@ -932,7 +933,7 @@ SlotRef resolve_menu_slot(PlayState& st, int menu_slot) {
       return {};
     return {&st.inventory, inv};
   }
-  const int n = st.open.container->spec.slots;
+  const int n = st.open.container->total_slots();
   if (menu_slot < n)
     return {&st.open.container->inventory, menu_slot};
   const int off = menu_slot - n;
@@ -992,7 +993,7 @@ bool send_cursor_item(PlayState& st) {
 int menu_slot_of_inventory(const PlayState& st, int inv_slot) {
   if (!st.open.container)
     return mc::world::inventory_slot_to_menu_slot(inv_slot);
-  const int n = st.open.container->spec.slots;
+  const int n = st.open.container->total_slots();
   if (inv_slot >= mc::world::kMainFirstSlot &&
       inv_slot < mc::world::kMainFirstSlot + mc::world::kMainSlots)
     return n + (inv_slot - mc::world::kMainFirstSlot);
@@ -1042,12 +1043,28 @@ bool send_window_closed(PlayState& st, int window_id) {
 // Closes the open container window, persisting it first. `notify_client` sends
 // the clientbound container_close, which vanilla echoes when the player's own
 // close is what triggered it too.
+//
+// The carried stack goes back to the player's inventory, exactly as vanilla's
+// `ServerPlayer.doCloseContainer` does through `inventoryMenu.transferState`.
+// Leaving it on the cursor instead would desync the two sides: the *client*
+// returns the stack on its own when the window closes, so a server that kept it
+// would disagree about both the cursor and the inventory until the next click
+// is rejected as stale.
 void close_open_window(PlayState& st, bool notify_client) {
   if (!st.open.container)
     return;
   touch_container(st);
   const int closed_id = st.open.id;
   st.open = PlayState::OpenWindow{};
+  if (!st.cursor.empty()) {
+    const int leftover = st.inventory.add(st.cursor, st.held_slot);
+    st.cursor.count = leftover;
+    if (leftover <= 0)
+      st.cursor.clear();
+    bump_state_id(st);
+    send_container_content(st);
+    send_cursor_item(st);
+  }
   if (notify_client)
     send_window_closed(st, closed_id);
 }
@@ -1059,8 +1076,16 @@ void close_open_window(PlayState& st, bool notify_client) {
 void open_container_window(PlayState& st,
                            const std::shared_ptr<mc::world::BlockContainer>& container, int x,
                            int y, int z) {
-  if (st.open.container && st.open.x == x && st.open.y == y && st.open.z == z)
-    return; // already looking at this one
+  if (st.open.container && st.open.container == container && st.open.x == x && st.open.y == y &&
+      st.open.z == z) {
+    // Already looking at this one: re-state the window instead of doing
+    // nothing, so a client that lost it (or missed the open) recovers on the
+    // next right-click rather than being wedged.
+    send_open_screen(st, container->menu_id(), st.open.id, container->spec.title);
+    send_container_content(st);
+    send_cursor_item(st);
+    return;
+  }
   if (st.open.container)
     close_open_window(st, true);
   st.open.id = st.next_window_id;
@@ -1070,7 +1095,7 @@ void open_container_window(PlayState& st,
   st.open.y = y;
   st.open.z = z;
   bump_state_id(st);
-  send_open_screen(st, container->spec.menu_id, st.open.id, container->spec.title);
+  send_open_screen(st, container->menu_id(), st.open.id, container->spec.title);
   send_container_content(st);
   send_cursor_item(st);
 }
@@ -1082,7 +1107,14 @@ void handle_container_close(PlayState& st, mc::net::Reader& r) {
   uint8_t container_id = 0;
   if (!r.u8(&container_id))
     return;
-  if (!st.open.container || container_id != static_cast<uint8_t>(st.open.id))
+  if (!st.open.container)
+    return;
+  // Vanilla ignores a close for a window it does not have open. Accept the
+  // player inventory's id (0) as well: the client closes whatever menu it had
+  // focused, and a mismatch must never leave us holding a window the client
+  // has already dropped — that is what wedges "right-click does nothing".
+  if (container_id != static_cast<uint8_t>(st.open.id) &&
+      container_id != static_cast<uint8_t>(mc::protocol::kPlayerContainerId))
     return;
   close_open_window(st, true);
 }
@@ -1115,6 +1147,26 @@ std::vector<uint8_t> chunk_body_for(int cx, int cz, const SessionSettings& setti
   }
   return make_air_chunk_body(cx, cz);
 }
+
+// Chunk-send pacing. Vanilla's server sends `desiredChunksPerTick` chunks and
+// waits for the client's ServerboundChunkBatchReceivedPacket before the next
+// batch, so a slow client is never handed more mesh work than it can chew. We
+// send a fixed budget per 50 ms tick instead of ack-driven backpressure: it is
+// the same idea (see SessionSettings::chunks_per_tick for why it matters) with
+// no reactor changes.
+constexpr int kChunkTickMs = 50;
+
+struct ChunkPacer {
+  int per_tick = 9;
+  int since_pause = 0;
+
+  void note() {
+    if (per_tick <= 0 || ++since_pause < per_tick)
+      return;
+    since_pause = 0;
+    std::this_thread::sleep_for(std::chrono::milliseconds(kChunkTickMs));
+  }
+};
 
 // Streams newly-in-range chunks when the player crosses into a new chunk:
 // one Chunk Batch (Start -> N chunk-data packets -> Finished) per crossing,
@@ -1160,6 +1212,7 @@ void stream_chunks(PlayState& st, int cx, int cz) {
     start.varint(kPlayChunkBatchStartId);
     if (!write(*st.io, st.threshold, std::move(start).take()))
       return;
+    ChunkPacer pacer{s.chunks_per_tick};
     for (const auto& [x, z] : need) {
       st.sent_chunks.emplace(x, z);
       mc::net::Writer c;
@@ -1168,6 +1221,7 @@ void stream_chunks(PlayState& st, int cx, int cz) {
       c.bytes(chunk_body_for(x, z, s, st.name));
       if (!write(*st.io, st.threshold, std::move(c).take()))
         return;
+      pacer.note();
     }
     mc::net::Writer end;
     end.varint(kPlayChunkBatchFinishedId);
@@ -1219,13 +1273,6 @@ void broadcast_block_update(int x, int y, int z, int32_t state_id, int range = 1
     (void)range;
     write(*p.io, p.threshold, payload);
   }
-}
-
-// Resolves a block state name to its network id via the full registry.
-// Returns -1 when the state is unknown.
-int32_t resolve_block_state(const mc::world::BlockStateKey& key) {
-  auto id = mc::world::full_block_states().lookup(key);
-  return id ? *id : -1;
 }
 
 // Resolves the air block state id (always 0).
@@ -1338,22 +1385,51 @@ void handle_block_dig(PlayState& st, mc::net::Reader& r) {
     std::vector<mc::world::BlockDrop> drops;
     if (cur_gm == 0 && broken.name != "minecraft:air")
       drops = mc::world::resolve_block_drops(broken, held_item_name(st));
-    // A container block spills its contents in every gamemode (vanilla's
-    // BlockEntity.preRemoveSideEffects -> Containers.dropContents), and any
-    // viewer of that container has their window closed.
-    if (auto container = st.settings->world->container_at(bx, by, bz, broken.name)) {
-      for (int i = 0; i < container->spec.slots; ++i) {
-        const mc::world::ItemStack& stack = container->inventory.get(i);
-        if (!stack.empty())
-          drops.push_back(mc::world::BlockDrop{
-              std::string(mc::world::ItemRegistry::instance().name_of(stack.item)), stack.count});
-      }
+    // A container block spills the contents of the half being destroyed in
+    // every gamemode (vanilla's BlockEntity.preRemoveSideEffects ->
+    // Containers.dropContents). For a double chest the *other* half keeps its
+    // own items, which detach_container_part hands back to a fresh single
+    // container. Any viewer of the destroyed half has their window closed.
+    const std::vector<mc::world::ItemStack> spilled =
+        st.settings->world->detach_container_part(bx, by, bz, broken);
+    for (const mc::world::ItemStack& stack : spilled) {
+      if (!stack.empty())
+        drops.push_back(mc::world::BlockDrop{
+            std::string(mc::world::ItemRegistry::instance().name_of(stack.item)), stack.count});
     }
-    if (st.open.container && st.open.x == bx && st.open.y == by && st.open.z == bz)
-      close_open_window(st, true);
+    if (st.open.container) {
+      const mc::world::BlockPosKey here{bx, by, bz};
+      if (st.open.container->part_index(here) >= 0)
+        close_open_window(st, true);
+    }
     st.settings->world->set_block_state(floor_div16(bx), floor_div16(bz), local_coord(bx), by,
                                         local_coord(bz), {"minecraft:air", ""});
     broadcast_block_update(bx, by, bz, air_state_id());
+    // Un-pair the surviving half: vanilla's ChestBlock.updateShape turns a
+    // chest back into a single one when the block its connected direction
+    // points at is gone (Containers.updateNeighboursAfterDestroy).
+    if (mc::world::is_double_block(broken.name) &&
+        !mc::world::chest_type_is(broken.properties, "single")) {
+      if (auto partner =
+              mc::world::chest_partner_pos(mc::world::BlockPosKey{bx, by, bz}, broken.properties)) {
+        const mc::world::BlockStateKey pb = st.settings->world->get_block_state(
+            floor_div16(partner->x), floor_div16(partner->z), local_coord(partner->x), partner->y,
+            local_coord(partner->z));
+        if (pb.name == broken.name && !mc::world::chest_type_is(pb.properties, "single") &&
+            mc::world::chest_facing(pb.properties) == mc::world::chest_facing(broken.properties)) {
+          mc::world::BlockStateKey normalized{
+              std::string(pb.name),
+              mc::world::chest_props(mc::world::chest_facing(pb.properties), "single",
+                                     mc::world::chest_waterlogged(pb.properties))};
+          if (auto id = mc::world::full_block_states().lookup(normalized)) {
+            st.settings->world->set_block_state(floor_div16(partner->x), floor_div16(partner->z),
+                                                local_coord(partner->x), partner->y,
+                                                local_coord(partner->z), normalized);
+            broadcast_block_update(partner->x, partner->y, partner->z, *id);
+          }
+        }
+      }
+    }
     write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(seq)));
     for (const auto& d : drops)
       spawn_item_drop(bx, by, bz, d);
@@ -1399,6 +1475,99 @@ void handle_block_dig(PlayState& st, mc::net::Reader& r) {
   }
 }
 
+// ---- Placement state (vanilla Block.getStateForPlacement) ------------------
+//
+// A placed block is not "any state of that block": vanilla starts from the
+// block's *default* state (src/world/default_block_states.h) and then applies
+// the properties placement itself computes. For the families this server
+// models that is the chest's `facing` (the player's look, reversed) and `type`
+// (from the neighbour that makes the pair), plus `waterlogged` when the target
+// cell holds water. Picking "the first state of that block in the id table"
+// instead put down waterlogged chests (a full-looking chest) and never paired
+// two of them.
+struct PlacementState {
+  mc::world::BlockStateKey key;
+  int32_t id = -1;
+  // A neighbouring chest this placement re-types so the two join (vanilla's
+  // ChestBlock.updateShape runs on the neighbour when a chest appears next to
+  // it). Unused when `retype` is false.
+  bool retype = false;
+  int rx = 0, ry = 0, rz = 0;
+  mc::world::BlockStateKey retype_key;
+  int32_t retype_id = -1;
+};
+
+// The state at world coordinates, via the session's world.
+mc::world::BlockStateKey world_block_at(const SessionSettings& s, int x, int y, int z) {
+  auto floor_div16 = [](int v) -> int { return v >= 0 ? v / 16 : (v - 15) / 16; };
+  auto local_coord = [](int v) -> int { return static_cast<int>(static_cast<unsigned>(v) & 0xFU); };
+  return s.world->get_block_state(floor_div16(x), floor_div16(z), local_coord(x), y,
+                                  local_coord(z));
+}
+
+// Resolves the state a placement of `item` writes at (px, py, pz). Returns
+// false when the item is not a block the registry knows.
+bool compute_placement_state(const SessionSettings& s, const std::string& item, int px, int py,
+                             int pz, float yaw, PlacementState* out) {
+  auto def = mc::world::default_block_state(item);
+  if (!def)
+    return false;
+  out->key = def->key;
+  out->id = def->id;
+  if (!mc::world::is_double_block(out->key.name))
+    return true;
+
+  // Facing: the block faces the player who placed it.
+  const std::string facing = mc::world::placement_facing(yaw);
+  // Waterlogged: vanilla takes the fluid state of the cell being placed into.
+  const bool waterlogged = world_block_at(s, px, py, pz).name == "minecraft:water";
+
+  // Type from the neighbours (ChestBlock.getChestType): a chest whose
+  // clockwise neighbour is a single chest with the same facing becomes the
+  // pair's LEFT half, its counter-clockwise neighbour the RIGHT half.
+  auto candidate_facing = [&](std::string_view dir) -> std::string {
+    int dx = 0, dz = 0;
+    mc::world::horizontal_step(dir, &dx, &dz);
+    const mc::world::BlockStateKey nb = world_block_at(s, px + dx, py, pz + dz);
+    if (nb.name != item || !mc::world::chest_type_is(nb.properties, "single"))
+      return "";
+    return mc::world::chest_facing(nb.properties);
+  };
+  std::string type = "single";
+  if (candidate_facing(mc::world::clockwise_direction(facing)) == facing)
+    type = "left";
+  else if (candidate_facing(mc::world::counter_clockwise_direction(facing)) == facing)
+    type = "right";
+  out->key.properties = mc::world::chest_props(facing, type, waterlogged);
+  if (auto id = mc::world::full_block_states().lookup(out->key))
+    out->id = *id;
+  if (type == "single")
+    return true;
+
+  // The other half must be re-typed to the complementary type. Vanilla does
+  // this through the neighbour's updateShape; the only neighbour that can
+  // qualify is the one the new block's connected direction points at.
+  const std::string partner_dir = type == "left" ? mc::world::clockwise_direction(facing)
+                                                 : mc::world::counter_clockwise_direction(facing);
+  int dx = 0, dz = 0;
+  mc::world::horizontal_step(partner_dir, &dx, &dz);
+  const int nx = px + dx, nz = pz + dz;
+  const mc::world::BlockStateKey nb = world_block_at(s, nx, py, nz);
+  if (nb.name == item && mc::world::chest_type_is(nb.properties, "single") &&
+      mc::world::chest_facing(nb.properties) == facing) {
+    out->retype = true;
+    out->rx = nx;
+    out->ry = py;
+    out->rz = nz;
+    out->retype_key.name = nb.name;
+    out->retype_key.properties = mc::world::chest_props(
+        facing, type == "left" ? "right" : "left", mc::world::chest_waterlogged(nb.properties));
+    if (auto id = mc::world::full_block_states().lookup(out->retype_key))
+      out->retype_id = *id;
+  }
+  return true;
+}
+
 void handle_block_place(PlayState& st, mc::net::Reader& r) {
   // ServerboundUseItemOnPacket: [hand VarInt][position i64][face VarInt]
   //   [cursorX f32][cursorY f32][cursorZ f32][insideBlock bool][worldBorderHit bool][sequence
@@ -1429,7 +1598,7 @@ void handle_block_place(PlayState& st, mc::net::Reader& r) {
     const int ccz = floor_div16(bz);
     const mc::world::BlockStateKey target =
         st.settings->world->get_block_state(ccx, ccz, local_coord(bx), by, local_coord(bz));
-    if (auto container = st.settings->world->container_at(bx, by, bz, target.name)) {
+    if (auto container = st.settings->world->container_at(bx, by, bz, target)) {
       open_container_window(st, container, bx, by, bz);
       write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(sequence)));
       return;
@@ -1450,13 +1619,16 @@ void handle_block_place(PlayState& st, mc::net::Reader& r) {
   const int py = by + kFaceDy[face_idx];
   const int pz = bz + kFaceDz[face_idx];
 
-  // Resolve current player's gamemode (per-player, not global setting).
+  // Resolve current player's gamemode (per-player, not global setting) and
+  // look direction (the chest's facing comes from where the player is looking).
   uint8_t cur_gm = 0;
+  float yaw = 0;
   {
     std::lock_guard<std::mutex> lock(g_players_mutex);
     for (const auto& pl : g_players)
       if (pl.io == st.io) {
         cur_gm = pl.gamemode;
+        yaw = pl.yaw;
         break;
       }
   } // The block comes from the stack in the hand the client used (or the other
@@ -1472,26 +1644,16 @@ void handle_block_place(PlayState& st, mc::net::Reader& r) {
     write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(sequence)));
     return;
   }
-  // Resolve the held item to a block state. Prefer the exact name
-  // (e.g. "minecraft:grass_block" snowy=false id 9) but fall back to any
-  // default variant of the same block name (e.g. "minecraft:stone" -> any
-  // stone state) so items whose block has no "empty props" default still
-  // place (grass_block, leaves, etc.).
-  int32_t state_id = resolve_block_state({place_item, ""});
-  mc::world::BlockStateKey key{place_item, ""};
-  if (state_id < 0) {
-    for (const auto& e : mc::world::kBlockStates) {
-      if (place_item == e.name) {
-        state_id = e.id;
-        key.properties = e.props;
-        break;
-      }
-    }
-  }
-  if (state_id < 0) {
+  // Resolve the held item to the state vanilla would place: the block's
+  // default state, plus the properties placement computes (chest facing/type/
+  // waterlogged, and the neighbour that joins the pair).
+  PlacementState place;
+  if (!compute_placement_state(*st.settings, place_item, px, py, pz, yaw, &place) || place.id < 0) {
     write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(sequence)));
     return; // unknown block type
   }
+  const int32_t state_id = place.id;
+  const mc::world::BlockStateKey& key = place.key;
   if (!is_y_in_world(py, *st.settings)) {
     write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(sequence)));
     return;
@@ -1505,6 +1667,15 @@ void handle_block_place(PlayState& st, mc::net::Reader& r) {
   st.settings->world->set_block_state(floor_div16(px), floor_div16(pz), local_coord(px), py,
                                       local_coord(pz), key);
   broadcast_block_update(px, py, pz, state_id);
+  // The neighbour that joins a double block re-types itself (vanilla's
+  // ChestBlock.updateShape), so the client can draw both halves as one chest
+  // and a later open reaches the combined container.
+  if (place.retype && place.retype_id >= 0) {
+    st.settings->world->set_block_state(floor_div16(place.rx), floor_div16(place.rz),
+                                        local_coord(place.rx), place.ry, local_coord(place.rz),
+                                        place.retype_key);
+    broadcast_block_update(place.rx, place.ry, place.rz, place.retype_id);
+  }
   write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(sequence)));
   // Survival consumes one item; creative leaves the stack alone. The slot sync
   // to the client arrives with the window protocol (milestone B).
@@ -1681,7 +1852,7 @@ void apply_window_click(PlayState& st, int slot, int button, int click_type, boo
       if (here.inv == &st.inventory) {
         // Player slot -> the container grid.
         remaining =
-            st.open.container->inventory.add_in_range(0, st.open.container->spec.slots, stack);
+            st.open.container->inventory.add_in_range(0, st.open.container->total_slots(), stack);
       } else {
         // Container slot -> main inventory, then the hotbar (vanilla's order).
         remaining =
@@ -1718,7 +1889,7 @@ void apply_window_click(PlayState& st, int slot, int button, int click_type, boo
     int target_menu = -1;
     if (button >= 0 && button < mc::world::kHotbarSlots)
       target_menu = st.open.container
-                        ? st.open.container->spec.slots + mc::world::kMainSlots + button
+                        ? st.open.container->total_slots() + mc::world::kMainSlots + button
                         : mc::world::kMenuHotbarFirstSlot + button;
     else if (button == 40 && !st.open.container)
       target_menu = mc::world::kMenuOffhandSlot;
@@ -2841,6 +3012,10 @@ bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& setting
     start.varint(kPlayChunkBatchStartId);
     if (!write(io, threshold, std::move(start).take()))
       return false;
+    // Pace the burst (see ChunkPacer): the client is on "Loading terrain" and
+    // cannot move yet, so the pause costs it nothing but keeps its main thread
+    // able to parse, light and mesh each batch before the next one lands.
+    ChunkPacer pacer{settings.chunks_per_tick};
     for (int dx = -spawn_radius; dx <= spawn_radius; ++dx) {
       for (int dz = -spawn_radius; dz <= spawn_radius; ++dz) {
         mc::net::Writer c;
@@ -2850,6 +3025,7 @@ bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& setting
         if (!write(io, threshold, std::move(c).take()))
           return false;
         ++sent;
+        pacer.note();
       }
     }
     mc::net::Writer end;

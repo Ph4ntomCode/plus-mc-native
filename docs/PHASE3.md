@@ -299,6 +299,76 @@ block-entity list.
   `BlockEntity.preRemoveSideEffects` -> `Containers.dropContents`), closes any
   window looking at it, and drops the block entity with the block.
 
+### Placed blocks start from their *default* state (chest follow-up)
+
+A placed block is not "any state of that block". Placement used to take the
+first `(name, props)` row of that block in the id table, which for a chest is
+`facing=north,type=single,waterlogged=true` (3987) — so every placed chest
+rendered *full of water*, never paired, and so did leaves, stairs and gates
+(any block whose first row is not its default). `tools/gen_default_states.py`
+now reads the `"default": true` marker the vanilla data generator writes for
+exactly one state per block (1196 blocks; validated so every entry is a known
+state at a known id) into `src/world/default_block_states.h`, and placement
+starts from that (`world::default_block_state`). On top of it, the properties
+placement itself computes are applied, per `Block.getStateForPlacement`:
+
+- `facing` for horizontal blocks: the player's look, reversed
+  (`Direction.fromYRot(yaw).getOpposite()` — yaw 0 looks south, so the chest
+  faces north);
+- `waterlogged`: true only when the target cell holds water;
+- chest `type`: `left` when the clockwise neighbour is a single chest with the
+  same facing, `right` for the counter-clockwise one (`ChestBlock.getChestType`).
+
+### Double chests
+
+A chest that pairs re-types **both** halves (`right` at the new block, `left` at
+the existing one, exactly `ChestBlock.updateShape`'s rule for the neighbour), and
+the pair becomes one 54-slot container served as `generic_9x6` (menu 5). Menu
+order follows vanilla's `DoubleBlockCombiner`: `FIRST` is the `type=right` half,
+so its 27 slots are menu slots 0..26 and the `type=left` half's are 27..53 —
+which is why an item that was in the older chest shows up at menu slot 27 after
+the pairing. Both positions share one `BlockContainer` (`parts`), so either half
+opens the same screen, and the persistence layer injects each half's own slice
+back into **its own** block-entity record (the two may sit in different chunks —
+both chunks are queued).
+
+Breaking one half drops only *that* half's 27 items and turns the survivor back
+into a single chest that keeps its own (vanilla drops the removed block entity's
+contents and `Containers.updateNeighboursAfterDestroy` re-singles the neighbour).
+`set_block_state` also had to learn the same distinction: a block entity is
+dropped only when the *block* changes, not when a property of the same block does
+— otherwise pairing a chest erased the contents that lived in it.
+
+### Window close / reopen
+
+Three fixes for a client that put items in a chest and then could not use it
+again:
+
+- **Closing returns the carried stack to the inventory** (`inventoryMenu`
+  `transferState`), instead of leaving it on the server's cursor. The client does
+  this on its own when a window closes, so keeping it desynced both sides until
+  the next click was rejected as stale.
+- **A close for the player inventory's id (0) also closes our window.** Vanilla
+  ignores an id it does not have open; being strict here is what leaves the
+  server holding a window the client has already dropped, after which every
+  right-click on that chest hits the "already open" path and does nothing.
+- **Re-opening the same container re-states it** (`open_screen` + full content +
+  cursor) instead of silently doing nothing, so a client that lost the window
+  recovers on the next right-click.
+
+### Chunk delivery is paced
+
+The spawn burst used to write all 289 columns in one tick. Vanilla sends
+`desiredChunksPerTick` chunks and *waits* for the client's
+`ServerboundChunkBatchReceivedPacket` (its `ChunkBatchSizeCalculator` starts at
+3.5 and adapts to how long parsing/lighting/meshing a chunk actually takes).
+`PLUSMC_CHUNKS_PER_TICK` (default 9) now pauses the send loop one 50 ms tick per
+budget, so a client gets a batch it can process before the next lands instead of
+a whole view distance of mesh work at once. We pace by a fixed budget rather than
+the reported rate — the ack is accepted but not acked-around — which is the one
+intentional divergence; it keeps the loading screen responsive without ack-driven
+backpressure in the read loop.
+
 ### Verified
 
 - **`container`** (C++ unit): the spec table; the item codec in both directions
@@ -316,13 +386,26 @@ block-entity list.
   assert a second bot reopens the chest with both stacks — plus a direct
   region-file check that the chunk's block entity carries the `Items` list.
 
-Three regression locks were proved load-bearing by disabling the code:
+- **`double-chest`** (integration): a placed chest must be
+  `facing=north,type=single,waterlogged=false` (3988 — *not* the waterlogged
+  3987 the id-table fallback used to write); with stone in it, a second chest
+  placed beside it must re-type both halves (3992 + 3990); either half then
+  opens `generic_9x6` (5) with 90 menu slots, the older chest's stone at menu
+  slot 27 and an empty first half; a shift-click from the hotbar (menu slot 81)
+  fills the *first* half; the spawn burst is paced (289 chunks over ≥ 1.3 s);
+  breaking the right half drops exactly that half's 64 dirt (an item entity at
+  the broken block, `DATA_ITEM` = dirt ×64) and re-singles the left half, which
+  still holds its own stone when reopened.
+
+Four regression locks were proved load-bearing by disabling the code:
 removing `inject_containers_locked` fails with `the chest's block entity must
 carry its Items list`; removing the use-handler's container branch fails with
-`no open_screen: ['0x8', '0x4', '0x2c', '0x2c']`; and removing the click
+`no open_screen: ['0x8', '0x4', '0x2c', '0x2c']`; removing the click
 write-back mark fails with `the stone must be in the block entity` — which is
 exactly the case where the column is otherwise clean and only the container
-changed.
+changed; and erasing the block entity on *any* `set_block_state` (instead of
+only when the block changes) fails with `the first chest's stone must show at
+menu slot 27, got (0, 0)`, i.e. pairing a chest silently ate its contents.
 
 ### Honest limitations
 
@@ -330,8 +413,10 @@ changed.
   those slots are not part of any click.
 - Furnace-family containers open and hold items but do not smelt yet (milestone
   E); `container_set_data` (burn/progress bars) is milestone E too.
-- Double chests are two independent 27-slot containers rather than one 54-slot
-  `CompoundContainer`; that needs the `type=left/right` neighbour pairing.
+- Double chests need both halves to be in the same facing; the sneak-place
+  variant (placing against the *side* of a chest to join it in the neighbour's
+  orientation) is not modelled — a chest placed while sneaking takes its facing
+  from the player's look like any other placement.
 - `QUICK_CRAFT` (drag) and `PICKUP_ALL` (double-click gather) still answer with
   a full resync rather than modelling the drag state.
 - `MemoryWorld` (the void/flat mode) keeps containers in its own live map: they
