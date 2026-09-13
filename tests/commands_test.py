@@ -342,7 +342,7 @@ def main():
         # menu 36 is hotbar 0, and stone is item id 1.
         contents = [b for p, b in pkts if p == 0x12]
         assert contents, f"/give must sync the inventory, got {[hex(p) for p,_ in pkts]}"
-        cid, _, slots, _ = decode_container_content(contents[-1])
+        cid, give_state, slots, _ = decode_container_content(contents[-1])
         assert cid == 0 and len(slots) == 46, (cid, len(slots))
         assert slots[36] == (1, 2), f"menu slot 36 should hold stone x2, got {slots[36]}"
         print("  OK /give")
@@ -355,6 +355,43 @@ def main():
         pkts = drain(bot,2.0)
         assert has_pid(pkts, 0x08), f"after give, place should yield BlockUpdate 0x08, got {[hex(p) for p,_ in pkts]}"
         print("  OK place after /give")
+
+        # --- container_click (0x12): PICKUP the stone off menu slot 36 ---
+        # Body: u8 container, varint state, i16 slot, i8 button, varint click
+        # type, varint changed-slot count, then the changed slots' HashedStacks
+        # and the carried HashedStack (both absent here). In creative the client
+        # uses set_creative_mode_slot for the player menu, but a survival client
+        # sends this, and the server must still apply it and answer with the
+        # authoritative slots + cursor. Placed before the creative slot write
+        # below, which overwrites slot 36.
+        click = (bytes([0]) + varint(give_state) + struct.pack(">h", 36) + bytes([0]) +
+                 varint(0) + varint(0) + bytes([0]))
+        bot.send(0x12, click)
+        pkts = drain(bot, 2.0)
+        slot_sets = {sl: stk for _, _, sl, stk in
+                     (decode_container_set_slot(b) for p, b in pkts if p == 0x14)}
+        assert slot_sets.get(36, "missing") is None, \
+            f"picking up slot 36 must empty it, got {slot_sets.get(36, 'missing')!r}"
+        cursors = [b for p, b in pkts if p == 0x60]
+        assert cursors, f"no set_cursor_item after the click: {[hex(p) for p,_ in pkts]}"
+        cur, pos = decode_stack(cursors[-1], 0)
+        assert pos == len(cursors[-1]), "set_cursor_item must be exactly one stack"
+        assert cur == (1, 2), f"cursor should hold stone x2, got {cur}"
+        states = [st for _, st, _, _ in (decode_container_set_slot(b) for p, b in pkts if p == 0x14)]
+        assert states and states[-1] > give_state, \
+            f"a mutation must advance state_id past {give_state}, got {states}"
+        new_state = states[-1]
+        print(f"  OK container_click pickup (cursor stone x2, state {give_state} -> {new_state})")
+
+        # A click replayed against the superseded revision must be rejected and
+        # answered with a full resync, not applied to state the client never saw.
+        bot.send(0x12, click)
+        pkts = drain(bot, 2.0)
+        assert has_pid(pkts, 0x12), \
+            f"a stale click must trigger container_set_content, got {[hex(p) for p,_ in pkts]}"
+        cid, state, slots, carried = decode_container_content([b for p, b in pkts if p == 0x12][-1])
+        assert cid == 0 and state > give_state and carried == (1, 2), (cid, state, carried)
+        print("  OK stale click resynced")
 
         # A creative slot write is echoed back for the exact slot (menu 36 = hotbar 0).
         # Done after the placement check above, which needs the stone still there.

@@ -79,7 +79,7 @@ client is the only honest judge.
 | # | Milestone | Outcome | Status |
 |---|---|---|---|
 | A | **Item registry + inventory model** | `tools/gen_item_table.py` regenerates the full item table with stack size / durability / armour / nutrition / flags from the generator reports; `ItemStack`, `ItemRegistry`, `Inventory`; block placement, breaking and `/give` operate on real stacks; serverbound `set_carried_item` selects the hotbar slot | **in progress** |
-| B | **Window protocol** | Container menus: `open_screen`, `container_set_content`, `container_set_slot`, `set_cursor_item`, `container_close` out; `container_click` (pick / shift / swap / throw / drag / clone), `set_creative_mode_slot`, `container_button_click` in; the 46-slot player inventory menu is created and synced at join | **in progress** |
+| B | **Window protocol** | Container menus: `open_screen`, `container_set_content`, `container_set_slot`, `set_cursor_item`, `container_close` out; `container_click` (pick / shift / swap / throw / drag / clone), `set_creative_mode_slot`, `container_button_click` in; the 46-slot player inventory menu is created and synced at join | **done** |
 | C | **Block containers + block entities** | Chests/barrels/furnaces and friends: per-position container state carried through the Anvil `block_entities` list so it persists, `open_screen` on use, per-viewer sync | planned |
 | D | **Recipe engine + crafting** | Load the 1585 `recipe/*.json` (`crafting_shaped`/`shapeless`/`transmute`, `smelting`/`blasting`/`smoking`/`campfire_cooking`, `stonecutting`, `smithing_transform`/`trim`); crafting-table menu with a derived result slot; auto-craft matching; `update_recipes` + recipe book packets; `place_recipe` | planned |
 | E | **Furnaces + XP/levels** | Smelting tick with fuel burn and XP yield, `set_experience`, `/xp`, level display; XP orbs | planned |
@@ -150,7 +150,7 @@ recipe and durability interaction is expressed as slot mutations.
   skipped on read and dropped on write (enchantments, custom names, potion
   contents follow with their milestones).
 
-## Milestone B — window protocol (in progress)
+## Milestone B — window protocol (done)
 
 ### What landed: the player inventory menu
 
@@ -194,18 +194,59 @@ in sync.
   be echoed as `container_set_slot` for that exact slot. Disabling the join
   sync fails with `no container_set_content at join, got ['0x71', '0x2c']`.
 
-### Still to do for B
+### What landed: serverbound `container_click`
 
-- **Serverbound `container_click`** (`0x12`): its body is
-  `[u8 container][varint state][i16 slot][i8 button][varint ContainerInput]
-  [map<i16, HashedStack> changedSlots][HashedStack carried]`. The click semantics
-  (pick / quick-move / swap / clone / throw / quick-craft / pickup-all) are not
-  implemented; the packet is currently recognised and ignored, which is safe for
-  creative (see above) but means no survival slot movement. `HashedStack`
-  (`optional(ActualItem)` = u8 present, then item registry varint, varint count,
-  `HashedPatchMap`) still needs a decoder.
-- **Containers and `open_screen`** (`0x3b`: u8 container id, MENU-registry
-  varint, component title) — that is milestone C, where the block entities and
-  per-viewer container state also land.
+`handle_window_click` decodes `ServerboundContainerClickPacket` in full and
+applies the click to the server's own inventory and cursor:
+
+- **The body**, from the 26.2 codecs: `[u8 container id][varint state id]
+  [i16 slot][i8 button][varint ContainerInput][varint changed-slot count]` then
+  `count x ([i16 slot][HashedStack])` and finally the cursor `HashedStack`.
+- **`HashedStack` decoded** (`read_hashed_stack`): `optional(ActualItem)` — a u8
+  present byte, the ITEM registry varint, a varint count, and a `HashedPatchMap`.
+  That map is a varint-counted `component type -> i32` hash map followed by a
+  varint-counted set of *removed* component types. The item and count are
+  modelled; the hashes are parsed to keep the reader positioned correctly and
+  then deliberately not validated, since stack components are not modelled on the
+  wire yet. The changed slots and the cursor are both parsed structurally and
+  ignored: this server recomputes the result from its own state rather than
+  trusting the client's view.
+- **Semantics** (`apply_window_click`), per `ContainerInput`:
+  - `PICKUP` (0) — left: take all / place all / merge to the stack limit / swap;
+    right: take the upper half / place one.
+  - `QUICK_MOVE` (1) — shift-click pushes a stack between the hotbar and the main
+    range with vanilla's fill-then-spill ordering.
+  - `SWAP` (2) — `button` 0..8 swaps with that hotbar slot, 40 with the offhand.
+  - `CLONE` (3) — creative middle-click copies the slot onto the cursor at the
+    item's max stack size.
+  - `THROW` (4) — one (button 0) or the whole stack (button 1) is dropped at the
+    player's feet; a `slot` of -999 throws off the cursor.
+  - `QUICK_CRAFT` (5, drag) and `PICKUP_ALL` (6, double-click gather) need drag
+    state and a whole-menu gather that are not tracked yet: they are answered
+    with a full `container_set_content`, which replaces the client's optimistic
+    view with the server's rather than guessing.
+- **Staleness is handled, not ignored.** The client echoes the revision it acted
+  against; a click whose `state_id` differs from ours, or whose cursor disagrees
+  with ours in item *or* count, triggers a full resync instead of being applied
+  to state the client never saw.
+- **The revision only advances when slot contents move.** `set_cursor_item`
+  carries no state id, so a cursor-only click (a creative clone) must not bump
+  it — otherwise the client could never learn the new revision and every later
+  click would be rejected as stale.
+- **Regression locks:** `commands` picks the `/give`'d stone off menu slot 36
+  with a raw `container_click`, requiring the slot to be emptied, the cursor to
+  hold `stone x2`, and the revision to advance; then replays the same click
+  against the old revision and requires a `container_set_content` resync that
+  still carries `stone x2` on the cursor. Disabling the handler fails with
+  `picking up slot 36 must empty it, got 'missing'`.
+
+### Still to do (moves to milestone C)
+
+- **`open_screen`** (`0x3b`: u8 container id, MENU-registry varint, component
+  title) and real containers — that is milestone C, where block entities and
+  per-viewer container state land too.
+- The crafting result/grid (menu 1..4) and its result slot have no backing
+  storage yet, so clicks on them are ignored; the crafting menu is milestone D.
 - `container_set_data` (0x13) and `container_button_click` (0x11) arrive with
   furnaces and the enchant/anvil screens.
+- Drag state for `QUICK_CRAFT` so dragging distributes instead of resyncing.
