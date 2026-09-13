@@ -798,10 +798,11 @@ struct PlayState {
 
   // ---- open container window (Phase 3 milestone C) ----
   // Window id 0 is the player inventory and is always conceptually open; any
-  // other id is a container block menu the player opened (vanilla hands these
-  // out 1, 2, 3, ... and never reuses 0). While one is open, `open` is set and
-  // *its* slot layout replaces the player menu's for both clicks and updates:
-  // the container grid first, then the player's main inventory and hotbar.
+  // other id is a container block menu the player opened (vanilla's
+  // nextContainerCounter cycles these 1..100 and never returns to 0). While one
+  // is open, `open` is set and *its* slot layout replaces the player menu's for
+  // both clicks and updates: the container grid first, then the player's main
+  // inventory and hotbar.
   struct OpenWindow {
     int id = 0;
     std::shared_ptr<mc::world::BlockContainer> container;
@@ -950,13 +951,14 @@ mc::world::ItemStack menu_slot_value(PlayState& st, int menu_slot) {
   return ref.valid() ? ref.inv->get(ref.index) : mc::world::ItemStack{};
 }
 
-// container_set_content (0x12): [u8 container id][varint state id][varint stack
-// count][stacks...][carried stack]. Sent whole rather than incrementally so a
-// client whose local prediction diverged resnaps to the server's truth.
+// container_set_content (0x12): [varint container id][varint state id][varint
+// stack count][stacks...][carried stack]. Sent whole rather than incrementally
+// so a client whose local prediction diverged resnaps to the server's truth.
 bool send_container_content(PlayState& st) {
   mc::net::Writer w;
   w.varint(kPlayContainerSetContentId);
-  w.u8(static_cast<uint8_t>(st.open.container ? st.open.id : mc::protocol::kPlayerContainerId));
+  w.varint(
+      static_cast<uint32_t>(st.open.container ? st.open.id : mc::protocol::kPlayerContainerId));
   w.varint(static_cast<uint32_t>(st.state_id));
   const std::vector<mc::world::ItemStack> slots = current_menu_slots(st);
   w.varint(static_cast<uint32_t>(slots.size()));
@@ -966,14 +968,15 @@ bool send_container_content(PlayState& st) {
   return write(*st.io, st.threshold, std::move(w).take());
 }
 
-// container_set_slot (0x14): [u8 container id][varint state id][i16 slot][stack].
-// `menu_slot` is validated against the open menu's size by the caller.
+// container_set_slot (0x14): [varint container id][varint state id][i16 slot]
+// [stack]. `menu_slot` is validated against the open menu's size by the caller.
 bool send_slot_update(PlayState& st, int menu_slot) {
   if (menu_slot < 0)
     return true;
   mc::net::Writer w;
   w.varint(kPlayContainerSetSlotId);
-  w.u8(static_cast<uint8_t>(st.open.container ? st.open.id : mc::protocol::kPlayerContainerId));
+  w.varint(
+      static_cast<uint32_t>(st.open.container ? st.open.id : mc::protocol::kPlayerContainerId));
   w.varint(static_cast<uint32_t>(st.state_id));
   w.u16(static_cast<uint16_t>(static_cast<int16_t>(menu_slot)));
   mc::world::write_item_stack(w, menu_slot_value(st, menu_slot));
@@ -1032,7 +1035,7 @@ bool sync_player_slot(PlayState& st, int inv_slot) {
   bump_state_id(st);
   mc::net::Writer w;
   w.varint(kPlayContainerSetSlotId);
-  w.u8(static_cast<uint8_t>(mc::protocol::kPlayerContainerId));
+  w.varint(static_cast<uint32_t>(mc::protocol::kPlayerContainerId));
   w.varint(static_cast<uint32_t>(st.state_id));
   w.u16(static_cast<uint16_t>(static_cast<int16_t>(menu)));
   mc::world::write_item_stack(w, st.inventory.get(inv_slot));
@@ -1045,24 +1048,38 @@ void touch_container(PlayState& st) {
     st.settings->world->mark_container_dirty(st.open.x, st.open.y, st.open.z);
 }
 
-// open_screen (0x3b): [varint menu id][u8 container id][title component].
+// open_screen (0x3b). Layout from ClientboundOpenScreenPacket (26.2):
+//   [container id: varint] [menu type: menu-registry id varint] [title component]
+// i.e. StreamCodec.composite(CONTAINER_ID, getContainerId, registry(MENU),
+// getType, TRUSTED_STREAM_CODEC, getTitle) — **the container id comes first**.
 // The title is a network NBT component (ComponentSerialization.TRUSTED_STREAM_CODEC),
 // the same encoding as system chat — not a JSON string.
-bool send_open_screen(PlayState& st, int menu_id, int window_id, const char* title) {
+//
+// Writing the two ids the other way round (menu id first) does not fail loudly,
+// which is why it survived so long: the client reads our menu id as *its* window
+// id, so every click it sends back is addressed to a window the server does not
+// have and gets dropped ("I can't put anything in / can't open it again"), and it
+// reads our window id as the menu type, so it draws whatever screen the registry
+// happens to hold at that index (window 5 = generic_9x6, so a plain single chest
+// showed a full 54-slot double-chest screen). Worse, `ByteBufCodecs.registry`
+// validates the id: the menu registry has 25 entries, so the 26th window opened
+// in a session threw inside the packet handler and the client dropped the
+// connection with "Failed to decode packet 'clientbound/minecraft:open_screen'".
+bool send_open_screen(PlayState& st, int window_id, int menu_id, const char* title) {
   mc::net::Writer w;
   w.varint(kPlayOpenScreenId);
-  w.varint(static_cast<uint32_t>(menu_id));
-  w.u8(static_cast<uint8_t>(window_id));
+  w.varint(static_cast<uint32_t>(window_id)); // CONTAINER_ID
+  w.varint(static_cast<uint32_t>(menu_id));   // menu registry id
   w.component_text(title);
   return write(*st.io, st.threshold, std::move(w).take());
 }
 
-// container_close (0x11, clientbound): [u8 container id]. Sent when the server
-// closes a window the player did not (a container block was broken, ...).
+// container_close (0x11, clientbound): [varint container id]. Sent when the
+// server closes a window the player did not (a container block was broken, ...).
 bool send_window_closed(PlayState& st, int window_id) {
   mc::net::Writer w;
   w.varint(kPlayContainerCloseId);
-  w.u8(static_cast<uint8_t>(window_id));
+  w.varint(static_cast<uint32_t>(window_id));
   return write(*st.io, st.threshold, std::move(w).take());
 }
 
@@ -1128,7 +1145,11 @@ void open_container_window(PlayState& st,
   if (st.open.container)
     close_open_window(st, true);
   st.open.id = st.next_window_id;
-  st.next_window_id = st.next_window_id >= 255 ? 1 : st.next_window_id + 1;
+  // Vanilla's ServerPlayer.nextContainerCounter: window ids cycle 1..100. That
+  // also keeps them a single-byte varint on the wire, which matters because
+  // CONTAINER_ID is a varint, not a byte — an id of 128+ written as one byte
+  // would have its high bit read as a continuation and corrupt the packet.
+  st.next_window_id = st.next_window_id % 100 + 1;
   st.open.container = container;
   st.open.x = x;
   st.open.y = y;
@@ -1136,17 +1157,17 @@ void open_container_window(PlayState& st,
   log::debug("window ", st.open.id, ": open ", container->block, " menu ", container->menu_id(),
              " at (", x, ",", y, ",", z, ")", container->is_double() ? " [double]" : "");
   bump_state_id(st);
-  send_open_screen(st, container->menu_id(), st.open.id, container->spec.title);
+  send_open_screen(st, st.open.id, container->menu_id(), container->spec.title);
   send_container_content(st);
   send_cursor_item(st);
 }
 
-// ServerboundContainerClosePacket (0x13): [u8 container id]. The player closed
+// ServerboundContainerClosePacket (0x13): [varint container id]. The player closed
 // the window (Esc, or the inventory key). Vanilla answers with the clientbound
 // close, so stray clicks on the old id cannot be applied.
 void handle_container_close(PlayState& st, mc::net::Reader& r) {
-  uint8_t container_id = 0;
-  if (!r.u8(&container_id))
+  uint32_t container_id = 0;
+  if (!r.varint(&container_id))
     return;
   if (!st.open.container)
     return;
@@ -1154,8 +1175,8 @@ void handle_container_close(PlayState& st, mc::net::Reader& r) {
   // player inventory's id (0) as well: the client closes whatever menu it had
   // focused, and a mismatch must never leave us holding a window the client
   // has already dropped — that is what wedges "right-click does nothing".
-  if (container_id != static_cast<uint8_t>(st.open.id) &&
-      container_id != static_cast<uint8_t>(mc::protocol::kPlayerContainerId))
+  if (container_id != static_cast<uint32_t>(st.open.id) &&
+      container_id != static_cast<uint32_t>(mc::protocol::kPlayerContainerId))
     return;
   // No clientbound close: vanilla answers ServerboundContainerClosePacket with
   // ServerPlayer.doCloseContainer(), which does not send one (only the
@@ -1753,7 +1774,7 @@ void handle_arm_animation(PlayState&, mc::net::Reader& r) {
 // ---- Serverbound container_click (0x12) ------------------------------------
 //
 // Body (ServerboundContainerClickPacket, read out of the 26.2 codecs):
-//   [u8 container id][varint state id][i16 slot][i8 button]
+//   [varint container id][varint state id][i16 slot][i8 button]
 //   [varint ContainerInput][varint changed-slot count]
 //     count x ([i16 slot][HashedStack])
 //   [HashedStack carried item]
@@ -2000,10 +2021,11 @@ void apply_window_click(PlayState& st, int slot, int button, int click_type, boo
 }
 
 void handle_window_click(PlayState& st, mc::net::Reader& r) {
-  uint8_t container_id = 0, raw_button = 0;
+  uint32_t container_id = 0;
+  uint8_t raw_button = 0;
   uint32_t state_id = 0, click_type = 0, changed_count = 0;
   uint16_t raw_slot = 0;
-  if (!r.u8(&container_id) || !r.varint(&state_id) || !r.u16(&raw_slot) || !r.u8(&raw_button) ||
+  if (!r.varint(&container_id) || !r.varint(&state_id) || !r.u16(&raw_slot) || !r.u8(&raw_button) ||
       !r.varint(&click_type) || !r.varint(&changed_count))
     return;
   const int slot = static_cast<int16_t>(raw_slot);
@@ -2024,7 +2046,7 @@ void handle_window_click(PlayState& st, mc::net::Reader& r) {
   // inventory) or the container menu the player opened. Anything else is a
   // stale click from a window we already closed, so drop it.
   const int open_id = st.open.container ? st.open.id : mc::protocol::kPlayerContainerId;
-  if (container_id != static_cast<uint8_t>(open_id))
+  if (container_id != static_cast<uint32_t>(open_id))
     return;
   // A click against a superseded revision — or one whose cursor disagrees with
   // ours — means the client is working from a stale view. Correct it instead of

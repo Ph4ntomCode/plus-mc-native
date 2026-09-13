@@ -185,7 +185,7 @@ def decode_stack(buf, pos):
 
 
 def decode_container_content(body):
-    """container_set_content (0x12): [u8 container id][varint state id]
+    """container_set_content (0x12): [varint container id][varint state id]
     [varint slot count][stacks...][carried stack]. Requires exact consumption."""
     cid = body[0]
     state, pos = rd_varint(body, 1)
@@ -200,7 +200,7 @@ def decode_container_content(body):
 
 
 def decode_container_set_slot(body):
-    """container_set_slot (0x14): [u8 container id][varint state id]
+    """container_set_slot (0x14): [varint container id][varint state id]
     [i16 slot][stack]."""
     cid = body[0]
     state, pos = rd_varint(body, 1)
@@ -357,7 +357,7 @@ def main():
         print("  OK place after /give")
 
         # --- container_click (0x12): PICKUP the stone off menu slot 36 ---
-        # Body: u8 container, varint state, i16 slot, i8 button, varint click
+        # Body: varint container, varint state, i16 slot, i8 button, varint click
         # type, varint changed-slot count, then the changed slots' HashedStacks
         # and the carried HashedStack (both absent here). In creative the client
         # uses set_creative_mode_slot for the player menu, but a survival client

@@ -9,15 +9,15 @@ a second bot reopens the same chest and must be shown the items that were put
 there — i.e. the container round-tripped through the Anvil block-entity list.
 
 Layout notes (all verified against the 26.2 codecs, see docs/PHASE3.md):
-  * open_screen (0x3b): [varint menu id][u8 container id][title component]
-  * container_set_content (0x12): [u8 id][varint state id][varint count][stacks][cursor]
-  * container_set_slot (0x14): [u8 id][varint state id][i16 slot][stack]
+  * open_screen (0x3b): [varint container id][varint menu id][title component]
+  * container_set_content (0x12): [varint id][varint state id][varint count][stacks][cursor]
+  * container_set_slot (0x14): [varint id][varint state id][i16 slot][stack]
   * set_cursor_item (0x60): [stack]
-  * container_close (0x11): [u8 id]
-  * serverbound container_click (0x12): [u8 id][varint state][i16 slot][i8 button]
+  * container_close (0x11): [varint id]
+  * serverbound container_click (0x12): [varint id][varint state][i16 slot][i8 button]
         [varint ContainerInput][varint changed count]{[i16 slot][HashedStack]}
         [HashedStack carried]
-  * serverbound close_window (0x13): [u8 id]
+  * serverbound close_window (0x13): [varint id]
   * a stack is [varint count]; when count > 0, [varint item id][DataComponentPatch]
 """
 import os, socket, struct, sys, time, zlib, pathlib, shutil, signal, subprocess, re, tempfile
@@ -45,7 +45,10 @@ CB_SET_CURSOR_ITEM = 0x60
 CB_KEEP_ALIVE = 0x2C
 SB_KEEP_ALIVE = 0x1C
 
-# MenuType.generic_9x3, from the static registry registration order.
+# MenuType.generic_9x3, from the static registry registration order. The menu
+# registry has 25 entries (generic_9x1 .. stonecutter, ids 0..24); a larger id
+# on the wire makes the client's open_screen decode throw and disconnect.
+MENU_REGISTRY_SIZE = 25
 MENU_GENERIC_9X3 = 2
 CHEST_SLOTS = 27
 MENU_SLOTS = CHEST_SLOTS + 27 + 9  # container grid + player main + hotbar
@@ -78,6 +81,28 @@ def rd_varint(buf, pos=0):
 def rd_string(buf, pos=0):
     ln, pos = rd_varint(buf, pos)
     return buf[pos:pos + ln].decode("utf-8"), pos + ln
+
+
+def parse_open_screen(body):
+    """Decodes open_screen the way ClientboundOpenScreenPacket does.
+
+    Layout: [container id: varint][menu type: varint menu-registry id][title].
+    The container id comes FIRST (ByteBufCodecs.CONTAINER_ID). This is worth
+    reading off the client rather than off our writer: with the two ids the
+    other way round every assertion here still passes while a real client reads
+    the menu id as its window id (so its clicks all land on a window the server
+    does not have) and the window id as its menu type (so it draws whatever
+    screen the registry holds at that index — window 5 showed a single chest as
+    a 54-slot double chest). Returns (window, menu_id, next_offset).
+    """
+    window, i = rd_varint(body, 0)
+    assert 1 <= window <= 100, (
+        f"the container id must stay in vanilla's 1..100 range, got {window}")
+    menu, j = rd_varint(body, i)
+    assert menu < MENU_REGISTRY_SIZE, (
+        f"menu type {menu} is past the end of the {MENU_REGISTRY_SIZE}-entry "
+        "menu registry — the client throws while decoding and disconnects")
+    return window, menu, j
 
 
 def recv_exact(sock, n):
@@ -277,7 +302,7 @@ def decode_content(body):
 
 
 def click(window, state, slot, button, mode):
-    body = (bytes([window]) + varint(state) + struct.pack(">h", slot) + bytes([button])
+    body = (varint(window) + varint(state) + struct.pack(">h", slot) + bytes([button])
             + varint(mode) + varint(0)          # changed slots: none
             + b"\x00")                          # cursor: absent
     return body
@@ -344,8 +369,7 @@ def main():
         packets = drain(bot, 2.0)
         opened = find(packets, CB_OPEN_SCREEN)
         assert opened is not None, f"no open_screen: {[(hex(p)) for p, _ in packets]}"
-        menu_id, i = rd_varint(opened, 0)
-        window = opened[i]
+        window, menu_id, _ = parse_open_screen(opened)
         assert menu_id == MENU_GENERIC_9X3, f"expected generic_9x3 (2), got menu {menu_id}"
         assert window == 1, f"first container window must be id 1, got {window}"
         content = find(packets, CB_CONTAINER_SET_CONTENT)
@@ -367,7 +391,7 @@ def main():
         # screen it currently has, so the echo closed the inventory screen the
         # client opens next (vanilla: pressing E on a chest closes the chest and
         # opens your inventory).
-        bot.send(SB_CLOSE_WINDOW, bytes([window]))
+        bot.send(SB_CLOSE_WINDOW, varint(window))
         packets = drain(bot, 2.0)
         assert find(packets, CB_CONTAINER_CLOSE) is None, (
             "a player-initiated close must not be echoed: "
@@ -376,8 +400,7 @@ def main():
         packets = drain(bot, 2.0)
         opened = find(packets, CB_OPEN_SCREEN)
         assert opened is not None, "reopening the chest produced no open_screen"
-        menu_id, i = rd_varint(opened, 0)
-        window = opened[i]
+        window, menu_id, _ = parse_open_screen(opened)
         assert window == 2, f"the second window must be id 2, got {window}"
         content = find(packets, CB_CONTAINER_SET_CONTENT)
         assert content is not None, "reopening the chest produced no content"
@@ -419,8 +442,7 @@ def main():
         packets = drain(bot, 2.0)
         opened = find(packets, CB_OPEN_SCREEN)
         assert opened is not None, "the chest must reopen after the creative write"
-        _, i = rd_varint(opened, 0)
-        window = opened[i]
+        window, _, _ = parse_open_screen(opened)
         assert window == 3, f"the third window must be id 3, got {window}"
         content = find(packets, CB_CONTAINER_SET_CONTENT)
         assert content is not None, "reopening the chest produced no content"
@@ -440,6 +462,46 @@ def main():
         assert cursor == (0, 0), "the cursor must not hold anything after a shift-click"
         print("  shift-click moved 64 stone into chest slot 0")
 
+        # --- the window id is its own field, and cycles 1..100 ---------------
+        # This is the regression that kicked a real client. open_screen used to
+        # write the *menu* id first and the window id second, so the client read
+        # the window id as a menu-registry id. The registry has 25 entries, so
+        # the 26th window opened in a session threw inside the client's packet
+        # handler ("Failed to decode packet 'clientbound/minecraft:open_screen'")
+        # and dropped the connection. Push the counter past that boundary and
+        # check both ids on every open: the window id stays in 1..100 (vanilla's
+        # nextContainerCounter) and the menu id is generic_9x3 (2) no matter how
+        # many windows have been opened.
+        # The chest is still open from the shift-click. A right-click on a
+        # container we already have open deliberately re-states it *without* an
+        # open_screen, so close it first and every iteration below is a fresh
+        # open.
+        bot.send(SB_CLOSE_WINDOW, varint(window))
+        drain(bot, 0.5)
+        print("  cycling the window counter past the menu registry...")
+        seen_windows = []
+        for n in range(30):
+            place(bot, 0, CHEST_Y, 0, 1, 10 + n)
+            packets = drain(bot, 1.5)
+            opened = find(packets, CB_OPEN_SCREEN)
+            assert opened is not None, f"open #{n} produced no open_screen"
+            window, menu_id, _ = parse_open_screen(opened)
+            assert menu_id == MENU_GENERIC_9X3, (
+                f"open #{n} must still be generic_9x3 (2), got {menu_id}")
+            content = find(packets, CB_CONTAINER_SET_CONTENT)
+            assert content is not None, f"open #{n} produced no content"
+            cw, _, _, _ = decode_content(content)
+            assert cw == window, (
+                f"open #{n}: content window {cw} != open window {window} — the "
+                "client addresses its clicks with the window id it was given")
+            seen_windows.append(window)
+            bot.send(SB_CLOSE_WINDOW, varint(window))
+            drain(bot, 0.4)
+        assert max(seen_windows) <= 100, f"window ids must stay <= 100: {seen_windows}"
+        assert len(set(seen_windows)) > 1, "the window counter never advanced"
+        print(f"  30 opens all decoded cleanly; window ids {seen_windows[0]}.."
+              f"{seen_windows[-1]} (max {max(seen_windows)})")
+
         # Let the autosave flush the column so it is *clean*, then make a second
         # change that touches only the container, and shut the server down with
         # the window still open. That is the case the write-back has to handle on
@@ -457,8 +519,7 @@ def main():
         packets = drain(bot, 2.0)
         opened = find(packets, CB_OPEN_SCREEN)
         assert opened is not None, "the chest must reopen before the second click"
-        _, i = rd_varint(opened, 0)
-        window = opened[i]
+        window, _, _ = parse_open_screen(opened)
         content = find(packets, CB_CONTAINER_SET_CONTENT)
         assert content is not None, "reopening the chest produced no content"
         _, state, _, _ = decode_content(content)

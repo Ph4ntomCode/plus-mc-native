@@ -18,10 +18,10 @@ left half back into a single chest that still holds its own stone: vanilla drops
 the removed block entity's items and re-singles the neighbour.
 
 Layout notes (all verified against the 26.2 codecs, see docs/PHASE3.md):
-  * open_screen (0x3b): [varint menu id][u8 container id][title component]
-  * container_set_content (0x12): [u8 id][varint state id][varint count][stacks][cursor]
-  * container_set_slot (0x14): [u8 id][varint state id][i16 slot][stack]
-  * container_close (0x11) / serverbound close_window (0x13): [u8 id]
+  * open_screen (0x3b): [varint container id][varint menu id][title component]
+  * container_set_content (0x12): [varint id][varint state id][varint count][stacks][cursor]
+  * container_set_slot (0x14): [varint id][varint state id][i16 slot][stack]
+  * container_close (0x11) / serverbound close_window (0x13): [varint id]
   * block_update (0x08): [i64 position][varint state id]
   * serverbound container_click (0x12): [u8 id][varint state][i16 slot][i8 button]
         [varint ContainerInput][varint changed count][HashedStack carried]
@@ -55,7 +55,10 @@ CB_SET_ENTITY_DATA = 0x63
 CB_CHUNK_DATA = 0x2D
 CB_OPEN_SCREEN = 0x3B
 
-# MenuType ids (static registration order).
+# MenuType ids (static registration order). The registry has 25 entries
+# (generic_9x1 .. stonecutter, ids 0..24), so any larger id on the wire makes the
+# client's open_screen decode throw and drops the connection.
+MENU_REGISTRY_SIZE = 25
 MENU_GENERIC_9X3 = 2
 MENU_GENERIC_9X6 = 5
 
@@ -95,6 +98,28 @@ def rd_varint(buf, pos=0):
 def rd_string(buf, pos=0):
     ln, pos = rd_varint(buf, pos)
     return buf[pos:pos + ln].decode("utf-8"), pos + ln
+
+
+def parse_open_screen(body):
+    """Decodes open_screen the way ClientboundOpenScreenPacket does.
+
+    Layout: [container id: varint][menu type: varint menu-registry id][title].
+    The container id comes FIRST (ByteBufCodecs.CONTAINER_ID). A test that
+    mirrors the *server's* field order instead of the client's cannot see a
+    swap: every assertion stays self-consistent while a real client reads the
+    menu id as its window id (so all its clicks go to a window the server does
+    not have) and the window id as its menu type (so it draws whatever screen
+    the registry holds at that index, and throws once the id runs past the end
+    of the 25-entry registry). Returns (window, menu_id, next_offset).
+    """
+    window, i = rd_varint(body, 0)
+    assert 1 <= window <= 100, (
+        f"the container id must stay in vanilla's 1..100 range, got {window}")
+    menu, j = rd_varint(body, i)
+    assert menu < MENU_REGISTRY_SIZE, (
+        f"menu type {menu} is past the end of the {MENU_REGISTRY_SIZE}-entry "
+        "menu registry — the client throws while decoding and disconnects")
+    return window, menu, j
 
 
 def recv_exact(sock, n):
@@ -328,7 +353,7 @@ def wait_listening(proc, timeout=20):
 
 
 def click(window, state, slot, button, mode):
-    return (bytes([window]) + varint(state) + struct.pack(">h", slot) + bytes([button])
+    return (varint(window) + varint(state) + struct.pack(">h", slot) + bytes([button])
             + varint(mode) + varint(0) + b"\x00")
 
 
@@ -356,8 +381,7 @@ def reopen(bot, x, y, z, seq):
     packets = drain(bot, 2.0)
     opened = find(packets, CB_OPEN_SCREEN)
     assert opened is not None, "the container did not reopen"
-    _, i = rd_varint(opened, 0)
-    window = opened[i]
+    window, _, _ = parse_open_screen(opened)
     content = find(packets, CB_CONTAINER_SET_CONTENT)
     assert content is not None, "open_screen without content"
     cw, state, slots, _ = decode_content(content)
@@ -427,8 +451,7 @@ def main():
         packets = drain(bot, 2.0)
         opened = find(packets, CB_OPEN_SCREEN)
         assert opened is not None, "the chest did not open"
-        menu_id, i = rd_varint(opened, 0)
-        window = opened[i]
+        _, menu_id, _ = parse_open_screen(opened)
         assert menu_id == MENU_GENERIC_9X3, f"a single chest must be 9x3 (2), got {menu_id}"
         content = find(packets, CB_CONTAINER_SET_CONTENT)
         assert content is not None, "open_screen without content"
@@ -459,7 +482,7 @@ def main():
             if pid == CB_SET_CURSOR_ITEM:
                 cursor, _ = read_stack(body, 0)
         assert cursor == (ITEM_STONE, 64), f"the stone must be on the cursor, got {cursor}"
-        bot.send(SB_CLOSE_WINDOW, bytes([window]))
+        bot.send(SB_CLOSE_WINDOW, varint(window))
         packets = drain(bot, 2.0)
         content = find(packets, CB_CONTAINER_SET_CONTENT)
         assert content is not None, "closing with a carried stack must resync the player menu"
@@ -474,8 +497,7 @@ def main():
         packets = drain(bot, 2.0)
         opened = find(packets, CB_OPEN_SCREEN)
         assert opened is not None, "the chest did not reopen"
-        _, i = rd_varint(opened, 0)
-        window = opened[i]
+        window, _, _ = parse_open_screen(opened)
         content = find(packets, CB_CONTAINER_SET_CONTENT)
         _, state, slots, _ = decode_content(content)
         stone_slot = slots.index((ITEM_STONE, 64))
@@ -509,8 +531,7 @@ def main():
         packets = drain(bot, 2.0)
         opened = find(packets, CB_OPEN_SCREEN)
         assert opened is not None, "the double chest did not open"
-        menu_id, i = rd_varint(opened, 0)
-        window = opened[i]
+        window, menu_id, _ = parse_open_screen(opened)
         assert menu_id == MENU_GENERIC_9X6, (
             f"a double chest must be generic_9x6 (5), got {menu_id}")
         content = find(packets, CB_CONTAINER_SET_CONTENT)
@@ -545,7 +566,7 @@ def main():
         # And after a close, reopening at the other half is still the *same*
         # container: one 9x6 menu, the stone on the same menu slot, neither half
         # empty and neither half showing the other's items.
-        bot.send(SB_CLOSE_WINDOW, bytes([window]))
+        bot.send(SB_CLOSE_WINDOW, varint(window))
         drain(bot, 1.0)
         window, state, slots = reopen(bot, 1, CHEST_Y, 0, 6)
         assert len(slots) == 54 + 36, f"still one double chest menu, got {len(slots)}"
@@ -574,7 +595,7 @@ def main():
         print("  64 dirt shift-clicked into the first (right) half")
 
         # --- 6. break the right half: only its contents drop -----------------
-        bot.send(SB_CLOSE_WINDOW, bytes([window]))
+        bot.send(SB_CLOSE_WINDOW, varint(window))
         drain(bot, 1.0)
         dig(bot, 1, CHEST_Y, 0)
         packets = drain(bot, 2.5)
@@ -616,7 +637,7 @@ def main():
         packets = drain(bot, 2.0)
         opened = find(packets, CB_OPEN_SCREEN)
         assert opened is not None, "the surviving chest did not open"
-        menu_id, i = rd_varint(opened, 0)
+        _, menu_id, _ = parse_open_screen(opened)
         assert menu_id == MENU_GENERIC_9X3, (
             f"the surviving chest is single again: expect 9x3 (2), got {menu_id}")
         content = find(packets, CB_CONTAINER_SET_CONTENT)

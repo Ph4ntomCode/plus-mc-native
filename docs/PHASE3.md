@@ -174,8 +174,8 @@ in sync.
   mapping helpers; the crafting result and 2x2 grid are not backed yet and go
   out empty), then the carried stack. Vanilla does this from `placeNewPlayer`
   (`initInventoryMenu` + `sendAllPlayerInventory`).
-- **`container_set_slot` on every server-side mutation** (`0x14`: u8 container,
-  varint state, **i16** slot, stack). The slot is the *menu* slot backing the
+- **`container_set_slot` on every server-side mutation** (`0x14`: varint
+  container, varint state, **i16** slot, stack). The slot is the *menu* slot backing the
   inventory slot, so the two numberings never leak into each other. Wired into:
   block placement consuming a block, survival tool wear (and the break), the
   creative slot write (echoed back so the client's write is confirmed or
@@ -199,7 +199,7 @@ in sync.
 `handle_window_click` decodes `ServerboundContainerClickPacket` in full and
 applies the click to the server's own inventory and cursor:
 
-- **The body**, from the 26.2 codecs: `[u8 container id][varint state id]
+- **The body**, from the 26.2 codecs: `[varint container id][varint state id]
   [i16 slot][i8 button][varint ContainerInput][varint changed-slot count]` then
   `count x ([i16 slot][HashedStack])` and finally the cursor `HashedStack`.
 - **`HashedStack` decoded** (`read_hashed_stack`): `optional(ActualItem)` — a u8
@@ -290,9 +290,9 @@ block-entity list.
   all carry the open window's id, and `sync_slot` routes placement/breaking/
   `/give` updates through whatever window is open.
 - **Opening and closing.** Right-clicking a container block sends `open_screen`
-  (`0x3b`: MENU varint, container id, network-NBT title) plus the whole menu
-  content. Window ids are handed out 1, 2, 3, ...; `container_close`
-  (`0x13` in / `0x11` out) hands the id back. Right-clicking *while sneaking*
+  (`0x3b`: varint container id, MENU varint, network-NBT title) plus the whole
+  menu content. Window ids come from vanilla's `nextContainerCounter` cycle of
+  1..100; `container_close` (`0x13` in / `0x11` out) hands the id back. Right-clicking *while sneaking*
   places instead — sneak is tracked from `player_input` (`0x2b`, bit `0x20`),
   which vanilla does via the player pose.
 - **Breaking a container spills its contents in every gamemode** (vanilla's
@@ -373,6 +373,55 @@ the InventoryMenu slot. We now mirror that (`sync_player_slot`) and drop the
 stale window view first — silently, because a clientbound close would be applied
 to the creative screen the client is actually showing and close *that*.
 
+### `open_screen` writes the container id *first* (it did not)
+
+This was the single worst bug in the phase, and it hid behind two coincidences.
+
+`ClientboundOpenScreenPacket`'s codec is
+`composite(CONTAINER_ID, getContainerId, registry(MENU), getType,
+TRUSTED_STREAM_CODEC, getTitle)`, so the bytes are **`[container id]
+[menu type] [title]`**. We wrote the menu id first and the window id second.
+
+Why it did not fail in testing:
+
+1. Both fields are varints and both are small, so the packet still *decoded* —
+   just as the wrong thing. The client took our menu id as its window id and our
+   window id as its menu type. It drew whatever screen the menu registry held at
+   that index: window 5 drew `generic_9x6`, so a plain single chest showed a
+   **54-slot double-chest screen** (27 slots of which the client then had to
+   address to a server that had numbered them 0..26).
+2. The integration tests decoded `open_screen` in the *server's* order
+   (`[menu id][window id]`), which stayed self-consistent with the bug: every
+   assertion passed while a real client saw something else. A test that encodes
+   and decodes with the same wrong assumption tests nothing.
+
+Run of the symptoms it produced on a real 26.2 client, and their causes:
+
+| symptom | cause |
+|---|---|
+| a single chest opens a 54-slot screen | window id 5 read as `generic_9x6` |
+| items go in, then the chest "won't open again" | every click/close the client sent was addressed to its container id (our *menu* id), so the server dropped it as a stale window |
+| the screen tears down and rebuilds when switching chest halves | same desync — the client's close was ignored, so the next use re-opened rather than re-stated |
+| disconnected with `Failed to decode packet 'clientbound/minecraft:open_screen'` | `ByteBufCodecs.registry` resolves the menu type with `byIdOrThrow`. The menu registry has **25 entries** (ids 0..24, `generic_9x1`..`stonecutter`), so the 25th window opened in a session sent menu type 25 and threw *inside the client's packet handler* |
+
+The last row explains why it always took a while to appear: the window counter
+starts at 1, so the crash needs 24 successful opens first — which is exactly what
+a session of chest fiddling produces.
+
+Fixed on both sides of the wire:
+
+- `send_open_screen` writes the container id, then the menu id.
+- The window counter matches vanilla's `ServerPlayer.nextContainerCounter`
+  (`id % 100 + 1`, ids 1..100).
+- Every container id on the wire is written and read as a **varint**
+  (`ByteBufCodecs.CONTAINER_ID`), not a single byte. A one-byte write is only
+  equal to a varint for ids 0..127; at 128 the high bit would be read as a
+  continuation byte and corrupt the following field. That was reachable with the
+  old 255-wrap.
+- The tests now decode `open_screen` the way `ClientboundOpenScreenPacket` does
+  and then *use* that id for their clicks, so they exercise the same bytes a
+  client does.
+
 ### A player-initiated close is not echoed
 
 Vanilla answers `ServerboundContainerClosePacket` with
@@ -415,7 +464,11 @@ backpressure in the read loop.
   container record and a sign record (with its `Text1`).
 - **`container-gui`** (integration, and under ASan): place a chest, right-click
   it, assert `open_screen` with menu 2 + window 1 and a 63-slot
-  `container_set_content`; close it and assert the close is *not* echoed and the
+  `container_set_content`; then open and close it **30 more times**, asserting on
+  every open that the id stays in vanilla's 1..100 (`nextContainerCounter`), the
+  menu id is still `generic_9x3` (2), and the `container_set_content` id is the
+  same window the open_screen named — the cycle that used to run the window id
+  past the end of the 25-entry menu registry and disconnect a real client; close it and assert the close is *not* echoed and the
   reopen gets a fresh id; write a creative slot and assert the echo lands on
   window 0 at menu slot 36 (and that a click aimed at the dropped window is
   ignored), then reopen and shift-click 64 stone from hotbar 0 (menu slot 54)
@@ -440,7 +493,7 @@ backpressure in the read loop.
   at the other half after a close is still one 9x6 menu with the stone at menu
   slot 27.
 
-Seven regression locks were proved load-bearing by disabling the code:
+Eight regression locks were proved load-bearing by disabling the code:
 removing `inject_containers_locked` fails with `the chest's block entity must
 carry its Items list`; removing the use-handler's container branch fails with
 `no open_screen: ['0x8', '0x4', '0x2c', '0x2c']`; removing the click
@@ -457,6 +510,16 @@ clicked *position* rather than the container fails with `the other half of a
 double chest must not open a new window: ['0x11', '0x3b', '0x12', '0x60', ...]`
 — the close + open pair that made the screen flash on every step between the
 halves.
+
+And the `open_screen` field order is covered from both ends. Swapping the two
+ids back fails at the very first open with `expected generic_9x3 (2), got menu 1`
+— the client's view of a *single* chest menu, which is what a real client was
+being handed — and, with the later asserts relaxed to reach it, at
+`content window 1 != open window 2` and then `reopening the chest produced no
+open_screen` (the client's close no longer names the server's window, so the
+server ignores it). The crash boundary itself is pinned directly: the old
+writer's bytes for the 25th window (`02 19`) are rejected by the client-side
+parser with `menu type 25 is past the end of the 25-entry menu registry`.
 
 ### Honest limitations
 
