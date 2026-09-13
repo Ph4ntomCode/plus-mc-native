@@ -7,10 +7,13 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 
 #include "world/chunk.h"
+#include "world/container.h"
 
 namespace mc::world {
 
@@ -56,6 +59,20 @@ public:
       return BlockStateKey{"minecraft:air", ""};
     return chunk->block_state_at(x, y, z);
   }
+
+  // ---- block-backed containers (Phase 3 milestone C) ----------------------
+  //
+  // The live contents of a container, shared by every viewer of the position.
+  // Created on first access and seeded from the chunk's persisted block-entity
+  // record. Returns nullptr when the block does not host a container.
+  virtual std::shared_ptr<BlockContainer> container_at(int /*x*/, int /*y*/, int /*z*/,
+                                                       std::string_view /*block*/) {
+    return nullptr;
+  }
+  // Marks the container at this position as changed so the next flush writes
+  // its items back into the chunk's block-entity list. Cheap (no chunk copy on
+  // the click path).
+  virtual void mark_container_dirty(int /*x*/, int /*y*/, int /*z*/) {}
 
   // Persistence (Milestone E). Default no-ops for worlds that have no backing
   // store (e.g. MemoryWorld). AnvilWorld overrides to flush dirty chunks to

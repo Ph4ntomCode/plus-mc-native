@@ -795,6 +795,24 @@ struct PlayState {
   // `cursor` is the stack held on the mouse (vanilla's "carried" item).
   int32_t state_id = 0;
   mc::world::ItemStack cursor;
+
+  // ---- open container window (Phase 3 milestone C) ----
+  // Window id 0 is the player inventory and is always conceptually open; any
+  // other id is a container block menu the player opened (vanilla hands these
+  // out 1, 2, 3, ... and never reuses 0). While one is open, `open` is set and
+  // *its* slot layout replaces the player menu's for both clicks and updates:
+  // the container grid first, then the player's main inventory and hotbar.
+  struct OpenWindow {
+    int id = 0;
+    std::shared_ptr<mc::world::BlockContainer> container;
+    int x = 0, y = 0, z = 0;
+  };
+  OpenWindow open;
+  int next_window_id = 1;
+
+  // Whether the player is holding sneak, which is how vanilla tells "open the
+  // chest" from "place a block against the chest". Tracked from player_input.
+  bool sneaking = false;
 };
 
 // The stack in the player's selected hotbar slot. Placement uses it as the
@@ -845,12 +863,18 @@ bool damage_main_hand_tool(PlayState& st) {
   return broke;
 }
 
-// ---- Window protocol (Phase 3, milestone B) --------------------------------
+// ---- Window protocol (Phase 3, milestones B and C) -------------------------
 //
 // The player inventory is menu 0 (InventoryMenu, its reserved id). The client is
-// told the whole 46-slot content once at join and then gets a single
+// told the whole menu content when a window opens and then gets a single
 // container_set_slot after each server-side mutation, which is how vanilla keeps
 // an open inventory and the hotbar in step without re-sending everything.
+//
+// A container the player opened by right-clicking a block is menu 1, 2, ... and
+// its slot layout is the container grid first, then the player's main inventory
+// and hotbar — exactly vanilla's `ChestMenu`/`HopperMenu`/... layout, which is
+// `AbstractContainerMenu`'s "container slots + 36 player slots". The player's
+// armour/offhand/crafting slots are *not* part of such a menu.
 //
 // Slot numbers on the wire are *menu* numbers, never inventory numbers — see the
 // two numberings in world/inventory.h; the mapping helpers do the translation.
@@ -871,15 +895,69 @@ std::vector<mc::world::ItemStack> player_menu_slots(const PlayState& st) {
   return slots;
 }
 
+// The menu slots of whatever window is open, in wire order.
+std::vector<mc::world::ItemStack> current_menu_slots(const PlayState& st) {
+  if (!st.open.container)
+    return player_menu_slots(st);
+  const auto& container = *st.open.container;
+  std::vector<mc::world::ItemStack> slots;
+  const int n = container.spec.slots;
+  slots.reserve(static_cast<size_t>(n) + mc::world::kMainSlots + mc::world::kHotbarSlots);
+  for (int i = 0; i < n; ++i)
+    slots.push_back(container.inventory.get(i));
+  for (int i = 0; i < mc::world::kMainSlots; ++i)
+    slots.push_back(st.inventory.get(mc::world::kMainFirstSlot + i));
+  for (int i = 0; i < mc::world::kHotbarSlots; ++i)
+    slots.push_back(st.inventory.get(mc::world::kHotbarFirstSlot + i));
+  return slots;
+}
+
+// Resolves a menu slot of the open window into the inventory that backs it.
+// Returns an invalid ref for slots the menu does not have — including the
+// crafting result/2x2 grid, which has no backing storage yet.
+struct SlotRef {
+  mc::world::Inventory* inv = nullptr;
+  int index = -1;
+  bool valid() const {
+    return inv != nullptr && index >= 0;
+  }
+};
+
+SlotRef resolve_menu_slot(PlayState& st, int menu_slot) {
+  if (menu_slot < 0)
+    return {};
+  if (!st.open.container) {
+    const int inv = mc::world::menu_slot_to_inventory_slot(menu_slot);
+    if (inv < 0)
+      return {};
+    return {&st.inventory, inv};
+  }
+  const int n = st.open.container->spec.slots;
+  if (menu_slot < n)
+    return {&st.open.container->inventory, menu_slot};
+  const int off = menu_slot - n;
+  if (off < mc::world::kMainSlots)
+    return {&st.inventory, mc::world::kMainFirstSlot + off};
+  if (off < mc::world::kMainSlots + mc::world::kHotbarSlots)
+    return {&st.inventory, mc::world::kHotbarFirstSlot + (off - mc::world::kMainSlots)};
+  return {};
+}
+
+// The stack a menu slot currently holds (empty for an unbacked slot).
+mc::world::ItemStack menu_slot_value(PlayState& st, int menu_slot) {
+  const SlotRef ref = resolve_menu_slot(st, menu_slot);
+  return ref.valid() ? ref.inv->get(ref.index) : mc::world::ItemStack{};
+}
+
 // container_set_content (0x12): [u8 container id][varint state id][varint stack
 // count][stacks...][carried stack]. Sent whole rather than incrementally so a
 // client whose local prediction diverged resnaps to the server's truth.
 bool send_container_content(PlayState& st) {
   mc::net::Writer w;
   w.varint(kPlayContainerSetContentId);
-  w.u8(static_cast<uint8_t>(mc::protocol::kPlayerContainerId));
+  w.u8(static_cast<uint8_t>(st.open.container ? st.open.id : mc::protocol::kPlayerContainerId));
   w.varint(static_cast<uint32_t>(st.state_id));
-  const std::vector<mc::world::ItemStack> slots = player_menu_slots(st);
+  const std::vector<mc::world::ItemStack> slots = current_menu_slots(st);
   w.varint(static_cast<uint32_t>(slots.size()));
   for (const auto& s : slots)
     mc::world::write_item_stack(w, s);
@@ -888,18 +966,16 @@ bool send_container_content(PlayState& st) {
 }
 
 // container_set_slot (0x14): [u8 container id][varint state id][i16 slot][stack].
-// The slot is the menu slot backing `inv_slot`; -1 (a slot with no menu slot)
-// sends nothing.
-bool send_slot_update(PlayState& st, int inv_slot) {
-  const int menu = mc::world::inventory_slot_to_menu_slot(inv_slot);
-  if (menu < 0)
+// `menu_slot` is validated against the open menu's size by the caller.
+bool send_slot_update(PlayState& st, int menu_slot) {
+  if (menu_slot < 0)
     return true;
   mc::net::Writer w;
   w.varint(kPlayContainerSetSlotId);
-  w.u8(static_cast<uint8_t>(mc::protocol::kPlayerContainerId));
+  w.u8(static_cast<uint8_t>(st.open.container ? st.open.id : mc::protocol::kPlayerContainerId));
   w.varint(static_cast<uint32_t>(st.state_id));
-  w.u16(static_cast<uint16_t>(static_cast<int16_t>(menu)));
-  mc::world::write_item_stack(w, st.inventory.get(inv_slot));
+  w.u16(static_cast<uint16_t>(static_cast<int16_t>(menu_slot)));
+  mc::world::write_item_stack(w, menu_slot_value(st, menu_slot));
   return write(*st.io, st.threshold, std::move(w).take());
 }
 
@@ -911,10 +987,114 @@ bool send_cursor_item(PlayState& st) {
   return write(*st.io, st.threshold, std::move(w).take());
 }
 
-// Records a server-side mutation of `inv_slot` and pushes it to the client.
+// The open window's menu slot that shows a player *inventory* slot, or -1 when
+// the slot is not part of the open menu (armour/offhand while a chest is up).
+int menu_slot_of_inventory(const PlayState& st, int inv_slot) {
+  if (!st.open.container)
+    return mc::world::inventory_slot_to_menu_slot(inv_slot);
+  const int n = st.open.container->spec.slots;
+  if (inv_slot >= mc::world::kMainFirstSlot &&
+      inv_slot < mc::world::kMainFirstSlot + mc::world::kMainSlots)
+    return n + (inv_slot - mc::world::kMainFirstSlot);
+  if (inv_slot >= mc::world::kHotbarFirstSlot &&
+      inv_slot < mc::world::kHotbarFirstSlot + mc::world::kHotbarSlots)
+    return n + mc::world::kMainSlots + (inv_slot - mc::world::kHotbarFirstSlot);
+  return -1;
+}
+
+// Records a server-side mutation of `inv_slot` and pushes it to the client
+// through whichever window is open.
 bool sync_slot(PlayState& st, int inv_slot) {
+  const int menu = menu_slot_of_inventory(st, inv_slot);
+  if (menu < 0)
+    return true;
   bump_state_id(st);
-  return send_slot_update(st, inv_slot);
+  return send_slot_update(st, menu);
+}
+
+// Marks an open container changed so the world writes it out on the next flush.
+void touch_container(PlayState& st) {
+  if (st.open.container && st.settings->world)
+    st.settings->world->mark_container_dirty(st.open.x, st.open.y, st.open.z);
+}
+
+// open_screen (0x3b): [varint menu id][u8 container id][title component].
+// The title is a network NBT component (ComponentSerialization.TRUSTED_STREAM_CODEC),
+// the same encoding as system chat — not a JSON string.
+bool send_open_screen(PlayState& st, int menu_id, int window_id, const char* title) {
+  mc::net::Writer w;
+  w.varint(kPlayOpenScreenId);
+  w.varint(static_cast<uint32_t>(menu_id));
+  w.u8(static_cast<uint8_t>(window_id));
+  w.component_text(title);
+  return write(*st.io, st.threshold, std::move(w).take());
+}
+
+// container_close (0x11, clientbound): [u8 container id]. Sent when the server
+// closes a window the player did not (a container block was broken, ...).
+bool send_window_closed(PlayState& st, int window_id) {
+  mc::net::Writer w;
+  w.varint(kPlayContainerCloseId);
+  w.u8(static_cast<uint8_t>(window_id));
+  return write(*st.io, st.threshold, std::move(w).take());
+}
+
+// Closes the open container window, persisting it first. `notify_client` sends
+// the clientbound container_close, which vanilla echoes when the player's own
+// close is what triggered it too.
+void close_open_window(PlayState& st, bool notify_client) {
+  if (!st.open.container)
+    return;
+  touch_container(st);
+  const int closed_id = st.open.id;
+  st.open = PlayState::OpenWindow{};
+  if (notify_client)
+    send_window_closed(st, closed_id);
+}
+
+// Opens a container as a fresh window and syncs it to the client: open_screen
+// with the menu type, then the whole slot content and the cursor. Vanilla
+// closes whatever menu is open first and returns the carried stack to the
+// player's inventory; we keep it on the cursor instead, which loses nothing.
+void open_container_window(PlayState& st,
+                           const std::shared_ptr<mc::world::BlockContainer>& container, int x,
+                           int y, int z) {
+  if (st.open.container && st.open.x == x && st.open.y == y && st.open.z == z)
+    return; // already looking at this one
+  if (st.open.container)
+    close_open_window(st, true);
+  st.open.id = st.next_window_id;
+  st.next_window_id = st.next_window_id >= 255 ? 1 : st.next_window_id + 1;
+  st.open.container = container;
+  st.open.x = x;
+  st.open.y = y;
+  st.open.z = z;
+  bump_state_id(st);
+  send_open_screen(st, container->spec.menu_id, st.open.id, container->spec.title);
+  send_container_content(st);
+  send_cursor_item(st);
+}
+
+// ServerboundContainerClosePacket (0x13): [u8 container id]. The player closed
+// the window (Esc, or the inventory key). Vanilla answers with the clientbound
+// close, so stray clicks on the old id cannot be applied.
+void handle_container_close(PlayState& st, mc::net::Reader& r) {
+  uint8_t container_id = 0;
+  if (!r.u8(&container_id))
+    return;
+  if (!st.open.container || container_id != static_cast<uint8_t>(st.open.id))
+    return;
+  close_open_window(st, true);
+}
+
+// ServerboundPlayerInputPacket (0x2b): [u8 flags] — forward/backward/left/
+// right/jump/shift/sprint. Only sneak is used: it is what tells "open the
+// chest" apart from "place a block against the chest".
+void handle_player_input(PlayState& st, mc::net::Reader& r) {
+  uint8_t flags = 0;
+  if (!r.u8(&flags))
+    return;
+  st.sneaking = (flags & 0x20) != 0;
 }
 
 // Handlers run with `r` positioned right after the packet id varint.
@@ -1151,15 +1331,26 @@ void handle_block_dig(PlayState& st, mc::net::Reader& r) {
           break;
         }
     }
+    const int cx = floor_div16(bx);
+    const int cz = floor_div16(bz);
+    const mc::world::BlockStateKey broken =
+        st.settings->world->get_block_state(cx, cz, local_coord(bx), by, local_coord(bz));
     std::vector<mc::world::BlockDrop> drops;
-    if (cur_gm == 0) {
-      const int cx = floor_div16(bx);
-      const int cz = floor_div16(bz);
-      const mc::world::BlockStateKey broken =
-          st.settings->world->get_block_state(cx, cz, local_coord(bx), by, local_coord(bz));
-      if (broken.name != "minecraft:air")
-        drops = mc::world::resolve_block_drops(broken, held_item_name(st));
+    if (cur_gm == 0 && broken.name != "minecraft:air")
+      drops = mc::world::resolve_block_drops(broken, held_item_name(st));
+    // A container block spills its contents in every gamemode (vanilla's
+    // BlockEntity.preRemoveSideEffects -> Containers.dropContents), and any
+    // viewer of that container has their window closed.
+    if (auto container = st.settings->world->container_at(bx, by, bz, broken.name)) {
+      for (int i = 0; i < container->spec.slots; ++i) {
+        const mc::world::ItemStack& stack = container->inventory.get(i);
+        if (!stack.empty())
+          drops.push_back(mc::world::BlockDrop{
+              std::string(mc::world::ItemRegistry::instance().name_of(stack.item)), stack.count});
+      }
     }
+    if (st.open.container && st.open.x == bx && st.open.y == by && st.open.z == bz)
+      close_open_window(st, true);
     st.settings->world->set_block_state(floor_div16(bx), floor_div16(bz), local_coord(bx), by,
                                         local_coord(bz), {"minecraft:air", ""});
     broadcast_block_update(bx, by, bz, air_state_id());
@@ -1225,6 +1416,25 @@ void handle_block_place(PlayState& st, mc::net::Reader& r) {
 
   const BlockPos b = decode_block_pos(pos_raw);
   const int bx = b.x, by = b.y, bz = b.z;
+
+  // Right-clicking a container block opens its menu (vanilla's
+  // ServerPlayerGameMode.useItemOn -> ChestBlock.useWithoutItem). Sneaking
+  // skips this, which is how a block can still be placed against a chest.
+  if (!st.sneaking && st.settings->world) {
+    auto floor_div16 = [](int v) -> int { return v >= 0 ? v / 16 : (v - 15) / 16; };
+    auto local_coord = [](int v) -> int {
+      return static_cast<int>(static_cast<unsigned>(v) & 0xFU);
+    };
+    const int ccx = floor_div16(bx);
+    const int ccz = floor_div16(bz);
+    const mc::world::BlockStateKey target =
+        st.settings->world->get_block_state(ccx, ccz, local_coord(bx), by, local_coord(bz));
+    if (auto container = st.settings->world->container_at(bx, by, bz, target.name)) {
+      open_container_window(st, container, bx, by, bz);
+      write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(sequence)));
+      return;
+    }
+  }
 
   // Compute placement position: offset from target by the face direction.
   static const int kFaceDx[] = {0, 0, 0, 0, -1, 1};
@@ -1392,112 +1602,143 @@ void drop_from_player(PlayState& st, const std::string& item_name, int count) {
 // contents rather than guess.
 void apply_window_click(PlayState& st, int slot, int button, int click_type, bool creative,
                         std::vector<int>* changed, bool* full_resync) {
-  auto touch = [&](int inv) {
-    if (inv >= 0 && std::find(changed->begin(), changed->end(), inv) == changed->end())
-      changed->push_back(inv);
+  auto touch_menu = [&](int menu_slot) {
+    if (menu_slot >= 0 && std::find(changed->begin(), changed->end(), menu_slot) == changed->end())
+      changed->push_back(menu_slot);
   };
-  // Menu slot -> inventory slot; -1 for the crafting result/grid (not backed).
-  const int inv = slot >= 0 ? mc::world::menu_slot_to_inventory_slot(slot) : -1;
+  // Records the menu slot a resolved slot is shown at. The container grid keeps
+  // its own numbering; a player-inventory slot goes through the window layout.
+  auto touch_ref = [&](const SlotRef& ref) {
+    if (!ref.valid())
+      return;
+    if (st.open.container && ref.inv != &st.inventory)
+      touch_menu(ref.index);
+    else
+      touch_menu(menu_slot_of_inventory(st, ref.index));
+  };
+
+  const SlotRef here = resolve_menu_slot(st, slot);
 
   switch (click_type) {
   case 0: { // PICKUP
-    if (inv < 0)
-      return; // outside the window, or an unbacked slot
-    mc::world::ItemStack here = st.inventory.get(inv);
+    if (!here.valid())
+      return; // outside the window, or an unbacked slot (crafting result/grid)
+    mc::world::ItemStack stack = here.inv->get(here.index);
     if (button == 0) { // left: take all / place all / merge / swap
       if (st.cursor.empty()) {
-        st.cursor = here;
-        st.inventory.set_empty(inv);
-      } else if (here.empty()) {
-        st.inventory.set(inv, st.cursor);
+        st.cursor = stack;
+        here.inv->set_empty(here.index);
+      } else if (stack.empty()) {
+        here.inv->set(here.index, st.cursor);
         st.cursor.clear();
-      } else if (here.can_merge_with(st.cursor)) {
-        const int move = std::min(here.max_stack_size() - here.count, st.cursor.count);
-        here.count += move;
+      } else if (stack.can_merge_with(st.cursor)) {
+        const int move = std::min(stack.max_stack_size() - stack.count, st.cursor.count);
+        stack.count += move;
         st.cursor.count -= move;
         if (st.cursor.count <= 0)
           st.cursor.clear();
-        st.inventory.set(inv, here);
+        here.inv->set(here.index, stack);
       } else {
-        st.inventory.set(inv, st.cursor);
-        st.cursor = here;
+        here.inv->set(here.index, st.cursor);
+        st.cursor = stack;
       }
     } else { // right: take half / place one
       if (st.cursor.empty()) {
-        const int half = (here.count + 1) / 2;
-        st.cursor = here;
+        const int half = (stack.count + 1) / 2;
+        st.cursor = stack;
         st.cursor.count = half;
-        here.count -= half;
-        if (here.count <= 0)
-          st.inventory.set_empty(inv);
+        stack.count -= half;
+        if (stack.count <= 0)
+          here.inv->set_empty(here.index);
         else
-          st.inventory.set(inv, here);
-      } else if (here.empty()) {
+          here.inv->set(here.index, stack);
+      } else if (stack.empty()) {
         mc::world::ItemStack one = st.cursor;
         one.count = 1;
-        st.inventory.set(inv, one);
+        here.inv->set(here.index, one);
         st.cursor.count -= 1;
         if (st.cursor.count <= 0)
           st.cursor.clear();
-      } else if (here.can_merge_with(st.cursor) && here.count < here.max_stack_size()) {
-        here.count += 1;
-        st.inventory.set(inv, here);
+      } else if (stack.can_merge_with(st.cursor) && stack.count < stack.max_stack_size()) {
+        stack.count += 1;
+        here.inv->set(here.index, stack);
         st.cursor.count -= 1;
         if (st.cursor.count <= 0)
           st.cursor.clear();
       }
     }
-    touch(inv);
+    touch_ref(here);
     return;
   }
-  case 1: { // QUICK_MOVE (shift-click): hotbar <-> main
-    if (inv < 0)
+  case 1: { // QUICK_MOVE (shift-click)
+    if (!here.valid())
       return;
-    mc::world::ItemStack stack = st.inventory.get(inv);
+    mc::world::ItemStack stack = here.inv->get(here.index);
     if (stack.empty())
       return;
-    const int remaining =
-        inv < mc::world::kMainFirstSlot
-            ? st.inventory.add_in_range(mc::world::kMainFirstSlot, mc::world::kMainSlots, stack)
-            : st.inventory.add_in_range(mc::world::kHotbarFirstSlot, mc::world::kHotbarSlots,
-                                        stack);
+    int remaining = stack.count;
+    if (st.open.container) {
+      if (here.inv == &st.inventory) {
+        // Player slot -> the container grid.
+        remaining =
+            st.open.container->inventory.add_in_range(0, st.open.container->spec.slots, stack);
+      } else {
+        // Container slot -> main inventory, then the hotbar (vanilla's order).
+        remaining =
+            st.inventory.add_in_range(mc::world::kMainFirstSlot, mc::world::kMainSlots, stack);
+        if (remaining > 0) {
+          mc::world::ItemStack rest = stack;
+          rest.count = remaining;
+          remaining =
+              st.inventory.add_in_range(mc::world::kHotbarFirstSlot, mc::world::kHotbarSlots, rest);
+        }
+      }
+    } else {
+      remaining =
+          here.index < mc::world::kMainFirstSlot
+              ? st.inventory.add_in_range(mc::world::kMainFirstSlot, mc::world::kMainSlots, stack)
+              : st.inventory.add_in_range(mc::world::kHotbarFirstSlot, mc::world::kHotbarSlots,
+                                          stack);
+    }
     if (remaining == stack.count)
       return; // nowhere to put it
     if (remaining <= 0)
-      st.inventory.set_empty(inv);
+      here.inv->set_empty(here.index);
     else {
       stack.count = remaining;
-      st.inventory.set(inv, stack);
+      here.inv->set(here.index, stack);
     }
     // The destination rows moved too; resend rather than enumerate them.
     *full_resync = true;
     return;
   }
-  case 2: { // SWAP with hotbar slot `button` (0..8) or the offhand (40)
-    if (inv < 0)
+  case 2: { // SWAP with hotbar slot `button` (0..8) or, in the player menu, the offhand (40)
+    if (!here.valid())
       return;
     int target_menu = -1;
     if (button >= 0 && button < mc::world::kHotbarSlots)
-      target_menu = mc::world::kMenuHotbarFirstSlot + button;
-    else if (button == 40)
+      target_menu = st.open.container
+                        ? st.open.container->spec.slots + mc::world::kMainSlots + button
+                        : mc::world::kMenuHotbarFirstSlot + button;
+    else if (button == 40 && !st.open.container)
       target_menu = mc::world::kMenuOffhandSlot;
     if (target_menu < 0)
       return;
-    const int target_inv = mc::world::menu_slot_to_inventory_slot(target_menu);
-    if (target_inv < 0 || target_inv == inv)
+    const SlotRef target = resolve_menu_slot(st, target_menu);
+    if (!target.valid() || (target.inv == here.inv && target.index == here.index))
       return;
-    const mc::world::ItemStack a = st.inventory.get(inv);
-    const mc::world::ItemStack b = st.inventory.get(target_inv);
-    st.inventory.set(inv, b);
-    st.inventory.set(target_inv, a);
-    touch(inv);
-    touch(target_inv);
+    const mc::world::ItemStack a = here.inv->get(here.index);
+    const mc::world::ItemStack b = target.inv->get(target.index);
+    here.inv->set(here.index, b);
+    target.inv->set(target.index, a);
+    touch_ref(here);
+    touch_ref(target);
     return;
   }
   case 3: { // CLONE (creative middle-click): copy the slot onto the cursor
-    if (!creative || inv < 0)
+    if (!creative || !here.valid())
       return;
-    mc::world::ItemStack stack = st.inventory.get(inv);
+    mc::world::ItemStack stack = here.inv->get(here.index);
     if (stack.empty())
       return;
     stack.count = stack.max_stack_size();
@@ -1516,19 +1757,19 @@ void apply_window_click(PlayState& st, int slot, int button, int click_type, boo
         st.cursor.clear();
       return;
     }
-    if (inv < 0)
+    if (!here.valid())
       return;
-    mc::world::ItemStack stack = st.inventory.get(inv);
+    mc::world::ItemStack stack = here.inv->get(here.index);
     if (stack.empty())
       return;
     const int n = button == 0 ? 1 : stack.count;
     drop_from_player(st, std::string(mc::world::ItemRegistry::instance().name_of(stack.item)), n);
     stack.count -= n;
     if (stack.count <= 0)
-      st.inventory.set_empty(inv);
+      here.inv->set_empty(here.index);
     else
-      st.inventory.set(inv, stack);
-    touch(inv);
+      here.inv->set(here.index, stack);
+    touch_ref(here);
     return;
   }
   default:
@@ -1561,8 +1802,12 @@ void handle_window_click(PlayState& st, mc::net::Reader& r) {
   mc::world::ItemStack carried;
   if (!read_hashed_stack(r, &carried))
     return;
-  if (container_id != mc::protocol::kPlayerContainerId)
-    return; // only the player inventory menu exists so far
+  // Only the window we actually have open is clickable: window 0 (the player
+  // inventory) or the container menu the player opened. Anything else is a
+  // stale click from a window we already closed, so drop it.
+  const int open_id = st.open.container ? st.open.id : mc::protocol::kPlayerContainerId;
+  if (container_id != static_cast<uint8_t>(open_id))
+    return;
   // A click against a superseded revision — or one whose cursor disagrees with
   // ours — means the client is working from a stale view. Correct it instead of
   // applying the click to state it never saw.
@@ -1588,6 +1833,12 @@ void handle_window_click(PlayState& st, mc::net::Reader& r) {
   bool full_resync = false;
   apply_window_click(st, slot, button, static_cast<int>(click_type), creative, &changed_slots,
                      &full_resync);
+  // An open container's contents may have moved (even a quick-move, which
+  // reports itself as a full resync rather than a slot list), so queue its
+  // chunk for the next flush. Marking is a set insert, so doing it on every
+  // click is cheaper than tracking exactly which slots moved.
+  if (st.open.container)
+    touch_container(st);
   // The revision only moves when *slot contents* moved: set_cursor_item carries
   // no state id, so a cursor-only click (a creative clone) must not advance it
   // or the client could never learn the new revision and every later click
@@ -1597,8 +1848,8 @@ void handle_window_click(PlayState& st, mc::net::Reader& r) {
     send_container_content(st);
   } else if (!changed_slots.empty()) {
     bump_state_id(st);
-    for (int inv_slot : changed_slots)
-      send_slot_update(st, inv_slot);
+    for (int menu_slot : changed_slots)
+      send_slot_update(st, menu_slot);
   }
   send_cursor_item(st);
 }
@@ -2320,8 +2571,11 @@ constexpr PlayHandler kPlayHandlers[] = {
     // Creative inventory.
     {"set_creative_slot", handle_set_creative_slot},
     {"held_item_slot", handle_set_carried_item}, // ServerboundSetCarriedItem (0x2e)
-    // Window protocol: the player inventory menu's clicks (Phase 3 milestone B).
+    // Window protocol: menu clicks and close (Phase 3 milestones B and C).
     {"window_click", handle_window_click},
+    {"close_window", handle_container_close},
+    // Sneak tracking (player_input) decides open-a-container vs place-against-it.
+    {"player_input", handle_player_input},
 };
 
 const PlayHandler* find_play_handler(const char* name) {

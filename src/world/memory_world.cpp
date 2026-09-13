@@ -3,10 +3,15 @@
 
 #include "world/block_states.h"
 #include "world/chunk.h"
+#include "world/item.h"
 
 namespace mc::world {
 
 namespace {
+
+int floor_div16(int v) {
+  return v >= 0 ? v / 16 : (v - 15) / 16;
+}
 
 // Generates an all-air Chunk object with the correct section layout for the
 // vanilla overworld (min_y=-64, 24 sections).  Biome defaults to plains (id 0)
@@ -75,6 +80,9 @@ BlockStateKey MemoryWorld::get_block_state(int cx, int cz, int x, int y, int z) 
 
 bool MemoryWorld::set_block_state(int cx, int cz, int x, int y, int z, const BlockStateKey& key) {
   std::lock_guard<std::mutex> lock(mu_);
+  // A block change removes any container that lived there (vanilla drops the
+  // block entity with the block).
+  containers_.erase(BlockPosKey{cx * 16 + x, y, cz * 16 + z});
   const int64_t k = this->key(cx, cz);
   auto it = chunks_.find(k);
   if (it == chunks_.end()) {
@@ -86,6 +94,37 @@ bool MemoryWorld::set_block_state(int cx, int cz, int x, int y, int z, const Blo
   }
   lru_tick_[k] = ++lru_clock_;
   return it->second.set_block_state(x, y, z, key);
+}
+
+std::shared_ptr<BlockContainer> MemoryWorld::container_at(int x, int y, int z,
+                                                          std::string_view block) {
+  auto spec = container_spec_for_block(block);
+  if (!spec)
+    return nullptr;
+  std::lock_guard<std::mutex> lock(mu_);
+  const BlockPosKey pos{x, y, z};
+  auto it = containers_.find(pos);
+  if (it != containers_.end())
+    return it->second;
+  std::vector<ItemStack> items(static_cast<size_t>(spec->slots));
+  const int cx = floor_div16(x);
+  const int cz = floor_div16(z);
+  auto cit = chunks_.find(key(cx, cz));
+  if (cit != chunks_.end()) {
+    const int lx = x - cx * 16;
+    const int lz = z - cz * 16;
+    for (const nbt::Value& be : cit->second.block_entities) {
+      if (block_entity_at_pos(be, lx, y, lz)) {
+        items = read_block_entity_items(be, spec->slots);
+        break;
+      }
+    }
+  }
+  auto container = std::make_shared<BlockContainer>(std::string(block), *spec, pos);
+  for (size_t i = 0; i < items.size(); ++i)
+    container->inventory.set(static_cast<int>(i), items[i]);
+  containers_.emplace(pos, container);
+  return container;
 }
 
 } // namespace mc::world

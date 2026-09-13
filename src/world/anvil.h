@@ -31,8 +31,10 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 
 #include "world/chunk.h"
+#include "world/container.h"
 #include "world/world_interface.h"
 
 namespace mc::world {
@@ -82,6 +84,13 @@ public:
   // re-encode). Prefer set_block_state for cross-thread safety.
   std::optional<std::reference_wrapper<Chunk>> modify_chunk(int cx, int cz) override;
   bool set_block_state(int cx, int cz, int x, int y, int z, const BlockStateKey& key) override;
+
+  // Block-backed containers (Phase 3 milestone C): the live container at a
+  // world position, seeded from the chunk's block-entity list on first access.
+  // mark_container_dirty queues the owning chunk for the next flush.
+  std::shared_ptr<BlockContainer> container_at(int x, int y, int z,
+                                               std::string_view block) override;
+  void mark_container_dirty(int x, int y, int z) override;
 
   // Reads the world's spawn point from <world>/level.dat (gzip NBT root
   // SpawnX/SpawnY/SpawnZ) when this world was opened via open_world and the

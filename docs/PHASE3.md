@@ -78,9 +78,9 @@ client is the only honest judge.
 
 | # | Milestone | Outcome | Status |
 |---|---|---|---|
-| A | **Item registry + inventory model** | `tools/gen_item_table.py` regenerates the full item table with stack size / durability / armour / nutrition / flags from the generator reports; `ItemStack`, `ItemRegistry`, `Inventory`; block placement, breaking and `/give` operate on real stacks; serverbound `set_carried_item` selects the hotbar slot | **in progress** |
+| A | **Item registry + inventory model** | `tools/gen_item_table.py` regenerates the full item table with stack size / durability / armour / nutrition / flags from the generator reports; `ItemStack`, `ItemRegistry`, `Inventory`; block placement, breaking and `/give` operate on real stacks; serverbound `set_carried_item` selects the hotbar slot | **done** |
 | B | **Window protocol** | Container menus: `open_screen`, `container_set_content`, `container_set_slot`, `set_cursor_item`, `container_close` out; `container_click` (pick / shift / swap / throw / drag / clone), `set_creative_mode_slot`, `container_button_click` in; the 46-slot player inventory menu is created and synced at join | **done** |
-| C | **Block containers + block entities** | Chests/barrels/furnaces and friends: per-position container state carried through the Anvil `block_entities` list so it persists, `open_screen` on use, per-viewer sync | planned |
+| C | **Block containers + block entities** | Chests/barrels/furnaces and friends: per-position container state carried through the Anvil `block_entities` list so it persists, `open_screen` on use, per-viewer sync | **done** |
 | D | **Recipe engine + crafting** | Load the 1585 `recipe/*.json` (`crafting_shaped`/`shapeless`/`transmute`, `smelting`/`blasting`/`smoking`/`campfire_cooking`, `stonecutting`, `smithing_transform`/`trim`); crafting-table menu with a derived result slot; auto-craft matching; `update_recipes` + recipe book packets; `place_recipe` | planned |
 | E | **Furnaces + XP/levels** | Smelting tick with fuel burn and XP yield, `set_experience`, `/xp`, level display; XP orbs | planned |
 | F | **Survival loop B: health, hunger, damage, armour, death/respawn** | `set_health`, `update_attributes`, `damage_event`, `hurt_animation`, `entity_event`, `respawn`; damage types from `data/minecraft/damage_type`, armour points from the item table, fall/drowning/starvation; `/kill`, `/damage` | planned |
@@ -242,11 +242,100 @@ applies the click to the server's own inventory and cursor:
 
 ### Still to do (moves to milestone C)
 
-- **`open_screen`** (`0x3b`: u8 container id, MENU-registry varint, component
-  title) and real containers — that is milestone C, where block entities and
-  per-viewer container state land too.
+- **`open_screen`** — done in milestone C (see below).
 - The crafting result/grid (menu 1..4) and its result slot have no backing
   storage yet, so clicks on them are ignored; the crafting menu is milestone D.
 - `container_set_data` (0x13) and `container_button_click` (0x11) arrive with
   furnaces and the enchant/anvil screens.
 - Drag state for `QUICK_CRAFT` so dragging distributes instead of resyncing.
+
+## Milestone C — block containers + block entities (done)
+
+Chests, barrels, shulker boxes, hoppers and the dispenser/furnace families open,
+share their contents between viewers, and persist through the Anvil
+block-entity list.
+
+### What landed
+
+- **`world/container.h/.cpp`** — the block → container spec table (slot count +
+  `MenuType` wire id) and the block-entity NBT codec. The menu ids are the
+  static registration order in `MenuType` (that registry is *not* synchronised
+  with the client, so its ids are what `ByteBufCodecs.registry(Registries.MENU)`
+  sends — `generic_9x3` = 2, `hopper` = 16, `shulker_box` = 20, `furnace` = 14),
+  cross-checked against the decompiled declaration order.
+- **Chunk block entities are kept verbatim.** `Chunk::block_entities` holds the
+  raw `nbt::Value` compounds the region record carried, so a sign's text or a
+  spawner's data survives a load/save round-trip; only the `Items` list of the
+  container records is read or written. The layout is `ContainerHelper`'s:
+  `[{Slot: byte, id: string, count: int, components: {"minecraft:damage": int}}]`
+  (`ItemStackWithSlot.CODEC` over `ItemStack.MAP_CODEC`).
+- **The live container map is authoritative.** `AnvilWorld` keeps
+  `position -> shared_ptr<BlockContainer>` (and a per-chunk index), created on
+  first access and seeded from the persisted record. Two players who open the
+  same chest see the same inventory because they share that object; the chunk is
+  only the persistence medium.
+- **Saving is a write-back, not a per-click chunk copy.** A click marks the
+  owning chunk in `container_dirty_chunks` (an O(log n) set insert on the click
+  path); `rebuild_region_locked` injects every live container into the chunk
+  copy it is about to serialize, and `save_all`/`save_chunk` also queue chunks
+  whose *only* change was container contents.
+- **The session's menu code is now layout-generic.** `resolve_menu_slot` maps a
+  wire menu slot to the inventory that backs it: the player menu keeps its
+  46-slot layout (result/craft/armour/main/hotbar/offhand), while an open
+  container menu is "container grid + 36 player slots", exactly vanilla's
+  `AbstractContainerMenu`. Every click mode (pickup, quick-move, swap, clone,
+  throw) works through that resolver, so chest slots participate in all of them
+  — shift-clicking from the chest fills the hotbar after the main inventory, the
+  vanilla order. `container_set_content`/`container_set_slot`/`set_cursor_item`
+  all carry the open window's id, and `sync_slot` routes placement/breaking/
+  `/give` updates through whatever window is open.
+- **Opening and closing.** Right-clicking a container block sends `open_screen`
+  (`0x3b`: MENU varint, container id, network-NBT title) plus the whole menu
+  content. Window ids are handed out 1, 2, 3, ...; `container_close`
+  (`0x13` in / `0x11` out) hands the id back. Right-clicking *while sneaking*
+  places instead — sneak is tracked from `player_input` (`0x2b`, bit `0x20`),
+  which vanilla does via the player pose.
+- **Breaking a container spills its contents in every gamemode** (vanilla's
+  `BlockEntity.preRemoveSideEffects` -> `Containers.dropContents`), closes any
+  window looking at it, and drops the block entity with the block.
+
+### Verified
+
+- **`container`** (C++ unit): the spec table; the item codec in both directions
+  including the damage component; malformed entries (out-of-range slot, unknown
+  item) are skipped rather than fatal; `count` defaults to 1; unknown fields
+  survive a rewrite; the `Chunk` -> NBT -> `Chunk` round-trip keeps both a
+  container record and a sign record (with its `Text1`).
+- **`container-gui`** (integration, and under ASan): place a chest, right-click
+  it, assert `open_screen` with menu 2 + window 1 and a 63-slot
+  `container_set_content`; close it and assert the close is acknowledged and the
+  reopen gets a fresh id; shift-click 64 stone from hotbar 0 (menu slot 54) into
+  chest slot 0 and assert the resynced contents; wait for an autosave so the
+  column goes clean; shift-click 64 dirt in as well and then shut the server
+  down **with the window still open**; restart on the same world directory and
+  assert a second bot reopens the chest with both stacks — plus a direct
+  region-file check that the chunk's block entity carries the `Items` list.
+
+Three regression locks were proved load-bearing by disabling the code:
+removing `inject_containers_locked` fails with `the chest's block entity must
+carry its Items list`; removing the use-handler's container branch fails with
+`no open_screen: ['0x8', '0x4', '0x2c', '0x2c']`; and removing the click
+write-back mark fails with `the stone must be in the block entity` — which is
+exactly the case where the column is otherwise clean and only the container
+changed.
+
+### Honest limitations
+
+- The crafting result/2x2 grid still has no backing storage (milestone D), so
+  those slots are not part of any click.
+- Furnace-family containers open and hold items but do not smelt yet (milestone
+  E); `container_set_data` (burn/progress bars) is milestone E too.
+- Double chests are two independent 27-slot containers rather than one 54-slot
+  `CompoundContainer`; that needs the `type=left/right` neighbour pairing.
+- `QUICK_CRAFT` (drag) and `PICKUP_ALL` (double-click gather) still answer with
+  a full resync rather than modelling the drag state.
+- `MemoryWorld` (the void/flat mode) keeps containers in its own live map: they
+  work for the process lifetime but are not written anywhere, which is correct
+  for a world that has no backing store.
+- Custom container titles (`CustomName` on the block entity) are not read; the
+  menu type's default title is always used.

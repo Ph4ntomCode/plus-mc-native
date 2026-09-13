@@ -186,6 +186,53 @@ struct AnvilWorld::Impl {
   std::map<LruKey, Chunk> dirty_store;
   std::set<LruKey> dirty_keys;
 
+  // ---- block-backed containers (Phase 3 milestone C) ----------------------
+  // Live containers by absolute block position. This map — not the chunk copy —
+  // is authoritative for container contents, so two viewers of the same chest
+  // always see the same inventory and an LRU eviction never loses items. The
+  // chunk is only the persistence medium: at save time the live contents are
+  // injected back into the chunk's verbatim block-entity list.
+  std::map<BlockPosKey, std::shared_ptr<BlockContainer>> containers;
+  std::map<LruKey, std::set<BlockPosKey>> containers_by_chunk;
+  // Chunks whose block-entity list changed and must be rewritten even when no
+  // block was mutated (a chest can be emptied without the block changing).
+  std::set<LruKey> container_dirty_chunks;
+
+  // Splits a world position into its chunk + local coordinates.
+  static void chunk_of(int x, int z, int* cx, int* cz, int* lx, int* lz) {
+    *cx = floor_div(x, 16);
+    *cz = floor_div(z, 16);
+    *lx = x - *cx * 16;
+    *lz = z - *cz * 16;
+  }
+
+  // Writes the live containers that live in this chunk back into its block
+  // entity list, creating records for containers that never had one.
+  void inject_containers_locked(int cx, int cz, Chunk* chunk) const {
+    auto it = containers_by_chunk.find(std::make_pair(cx, cz));
+    if (it == containers_by_chunk.end())
+      return;
+    for (const BlockPosKey& pos : it->second) {
+      auto cit = containers.find(pos);
+      if (cit == containers.end())
+        continue;
+      const BlockContainer& c = *cit->second;
+      const int lx = pos.x - cx * 16;
+      const int lz = pos.z - cz * 16;
+      bool found = false;
+      for (nbt::Value& be : chunk->block_entities) {
+        if (block_entity_at_pos(be, lx, pos.y, lz)) {
+          write_block_entity_items(&be, c.inventory.slots());
+          found = true;
+          break;
+        }
+      }
+      if (!found)
+        chunk->block_entities.push_back(
+            make_container_block_entity(c.block, BlockPosKey{lx, pos.y, lz}, c.inventory.slots()));
+    }
+  }
+
   std::optional<Chunk> load_locked(int cx, int cz) {
     const std::pair<int, int> key = std::make_pair(cx, cz);
     // If we have a dirty pending version, it is authoritative.
@@ -408,8 +455,14 @@ struct AnvilWorld::Impl {
     // fine).
     std::map<int, std::vector<uint8_t>> final_recs = existing_recs;
     for (auto& [idx, chunk] : dirty_for_region) {
+      // Fresh copy so the injected block entities stay out of the caller's
+      // dirty_store snapshot (which the flush clears afterwards).
+      Chunk with_entities = chunk;
+      const int cx = rx * kRegionSize + (idx % kRegionSize);
+      const int cz = rz * kRegionSize + (idx / kRegionSize);
+      inject_containers_locked(cx, cz, &with_entities);
       std::vector<uint8_t> rec;
-      if (!build_record(chunk, &rec)) {
+      if (!build_record(with_entities, &rec)) {
         log::error("anvil: failed to serialize chunk ", chunk.x, ",", chunk.z);
         return false;
       }
@@ -695,6 +748,21 @@ bool AnvilWorld::set_block_state(int cx, int cz, int x, int y, int z, const Bloc
   if (!mutated.set_block_state(x, y, z, key))
     return false;
 
+  // A block change removes any block entity that lived there — vanilla drops
+  // the block entity with the block, so a broken chest must not leave its
+  // contents behind in the record (the caller drops the items).
+  const BlockPosKey bep{cx * 16 + x, y, cz * 16 + z};
+  for (auto it = mutated.block_entities.begin(); it != mutated.block_entities.end();) {
+    if (block_entity_at_pos(*it, x, y, z))
+      it = mutated.block_entities.erase(it);
+    else
+      ++it;
+  }
+  if (impl_->containers.erase(bep) > 0) {
+    impl_->containers_by_chunk[ckey].erase(bep);
+    impl_->container_dirty_chunks.insert(ckey);
+  }
+
   // Update LRU
   auto it = impl_->lru_map.find(ckey);
   if (it == impl_->lru_map.end()) {
@@ -722,19 +790,74 @@ bool AnvilWorld::set_block_state(int cx, int cz, int x, int y, int z, const Bloc
   return true;
 }
 
+std::shared_ptr<BlockContainer> AnvilWorld::container_at(int x, int y, int z,
+                                                         std::string_view block) {
+  if (!valid_)
+    return nullptr;
+  std::lock_guard<std::mutex> lock(impl_->mu);
+  const BlockPosKey key{x, y, z};
+  auto it = impl_->containers.find(key);
+  if (it != impl_->containers.end())
+    return it->second;
+  auto spec = container_spec_for_block(block);
+  if (!spec)
+    return nullptr;
+
+  // Seed from the persisted record, if the column is on disk.
+  int cx = 0, cz = 0, lx = 0, lz = 0;
+  Impl::chunk_of(x, z, &cx, &cz, &lx, &lz);
+  std::vector<ItemStack> items(static_cast<size_t>(spec->slots));
+  if (auto chunk = impl_->load_locked(cx, cz)) {
+    for (const nbt::Value& be : chunk->block_entities) {
+      if (block_entity_at_pos(be, lx, y, lz)) {
+        items = read_block_entity_items(be, spec->slots);
+        break;
+      }
+    }
+  }
+  auto container = std::make_shared<BlockContainer>(std::string(block), *spec, key);
+  for (size_t i = 0; i < items.size(); ++i)
+    container->inventory.set(static_cast<int>(i), items[i]);
+  impl_->containers.emplace(key, container);
+  impl_->containers_by_chunk[std::make_pair(cx, cz)].insert(key);
+  return container;
+}
+
+void AnvilWorld::mark_container_dirty(int x, int y, int z) {
+  (void)y;
+  if (!valid_)
+    return;
+  std::lock_guard<std::mutex> lock(impl_->mu);
+  int cx = 0, cz = 0, lx = 0, lz = 0;
+  Impl::chunk_of(x, z, &cx, &cz, &lx, &lz);
+  impl_->container_dirty_chunks.insert(std::make_pair(cx, cz));
+}
+
 bool AnvilWorld::save_chunk(int cx, int cz) {
   if (!valid_)
     return false;
   std::lock_guard<std::mutex> lock(impl_->mu);
   const auto key = std::make_pair(cx, cz);
-  if (impl_->dirty_keys.find(key) == impl_->dirty_keys.end()) {
+  const bool block_dirty = impl_->dirty_keys.find(key) != impl_->dirty_keys.end();
+  const bool container_dirty =
+      impl_->container_dirty_chunks.find(key) != impl_->container_dirty_chunks.end();
+  if (!block_dirty && !container_dirty) {
     // Nothing to save; if chunk exists in LRU but not dirty, consider it clean.
     return true;
   }
-  auto it = impl_->dirty_store.find(key);
-  if (it == impl_->dirty_store.end())
-    return false;
-  Chunk chunk = it->second;
+  Chunk chunk;
+  if (block_dirty) {
+    auto it = impl_->dirty_store.find(key);
+    if (it == impl_->dirty_store.end())
+      return false;
+    chunk = it->second;
+  } else {
+    // Only the block entities changed: rewrite the on-disk column unchanged.
+    auto loaded = impl_->load_locked(cx, cz);
+    if (!loaded)
+      return true; // nothing persisted yet, nothing to rewrite
+    chunk = *loaded;
+  }
 
   int rx = floor_div(cx, kRegionSize);
   int rz = floor_div(cz, kRegionSize);
@@ -747,6 +870,7 @@ bool AnvilWorld::save_chunk(int cx, int cz) {
     return false;
   impl_->dirty_store.erase(key);
   impl_->dirty_keys.erase(key);
+  impl_->container_dirty_chunks.erase(key);
   return true;
 }
 
@@ -758,7 +882,7 @@ bool AnvilWorld::save_all() {
   // Auto-save and game threads both route through this single mutex, so
   // blocking here is bounded (region rebuild is a few ms per region).
   std::lock_guard<std::mutex> lock(impl_->mu);
-  if (impl_->dirty_store.empty())
+  if (impl_->dirty_store.empty() && impl_->container_dirty_chunks.empty())
     return true;
   std::map<std::pair<int, int>, std::map<int, Chunk>> by_region;
   for (auto& [ckey, chunk] : impl_->dirty_store) {
@@ -769,6 +893,21 @@ bool AnvilWorld::save_all() {
     int lz = cz - rz * kRegionSize;
     int idx = lz * kRegionSize + lx;
     by_region[{rx, rz}][idx] = chunk;
+  }
+  // Container-only changes still need their column rewritten.
+  for (const auto& ckey : impl_->container_dirty_chunks) {
+    if (impl_->dirty_store.find(ckey) != impl_->dirty_store.end())
+      continue; // already queued via the block-dirty set
+    auto loaded = impl_->load_locked(ckey.first, ckey.second);
+    if (!loaded)
+      continue;
+    int cx = ckey.first, cz = ckey.second;
+    int rx = floor_div(cx, kRegionSize);
+    int rz = floor_div(cz, kRegionSize);
+    int lx = cx - rx * kRegionSize;
+    int lz = cz - rz * kRegionSize;
+    int idx = lz * kRegionSize + lx;
+    by_region[{rx, rz}][idx] = *loaded;
   }
   for (auto& [rkey, chunks] : by_region) {
     if (!impl_->rebuild_region_locked(rkey.first, rkey.second, chunks)) {
@@ -789,6 +928,7 @@ bool AnvilWorld::save_all() {
       impl_->dirty_keys.erase(k);
     }
   }
+  impl_->container_dirty_chunks.clear();
   return true;
 }
 

@@ -16,6 +16,7 @@ add_library(plusmc-core STATIC
   server/void_chunk.cpp
   world/anvil.cpp
   world/chunk.cpp
+  world/container.cpp
   world/inventory.cpp
   world/item.cpp
   world/loot.cpp

@@ -396,6 +396,16 @@ bool parse_chunk_nbt(const nbt::Value& root, int min_section_y, int section_coun
     if (const auto* bl = bl_child ? nbt::as_bytes(*bl_child) : nullptr)
       s.block_light = std::vector<uint8_t>(bl->begin(), bl->end());
   }
+
+  // Block entities are kept verbatim (see Chunk::block_entities): only the
+  // list shape is validated, the compounds themselves are stored as parsed.
+  if (const auto* bes = nbt::child(root, "block_entities");
+      bes != nullptr && bes->type == nbt::Tag::List) {
+    for (const auto& be : bes->items) {
+      if (be.type == nbt::Tag::Compound)
+        out->block_entities.push_back(be);
+    }
+  }
   return true;
 }
 
@@ -513,8 +523,9 @@ nbt::Value serialize_chunk_nbt(const Chunk& chunk, int32_t data_version) {
   root.emplace_back("isLightOn", make_byte(1));
   root.emplace_back("Heightmaps", make_compound(std::move(hm_fields)));
   root.emplace_back("sections", make_list(Tag::Compound, std::move(sec_list)));
-  // Minimal lists so vanilla accepts the column.
-  root.emplace_back("block_entities", make_list(Tag::Compound, {}));
+  // Block entities are written back exactly as they were read (plus whatever
+  // the container layer injected) so fields we do not model survive the save.
+  root.emplace_back("block_entities", make_list(Tag::Compound, chunk.block_entities));
   root.emplace_back("block_ticks", make_list(Tag::Compound, {}));
   root.emplace_back("fluid_ticks", make_list(Tag::Compound, {}));
   root.emplace_back("PostProcessing", make_list(Tag::List, {}));

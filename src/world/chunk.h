@@ -89,6 +89,15 @@ struct Chunk {
   // only the CLIENT subset).
   std::vector<std::pair<HeightmapType, std::vector<int64_t>>> heightmaps;
 
+  // Block entities, kept as the *verbatim* NBT compound the region record
+  // carried. Container contents ("Items") are the only part the server reads
+  // and writes; every other field — sign text, spawner data, ... — survives a
+  // load/save round-trip untouched. Milestone C owns the container subset
+  // (see world/container.h); the chunk encoder deliberately sends an empty
+  // block-entity list on the wire, because the client creates its own block
+  // entity from the block state and gets contents from container_set_content.
+  std::vector<nbt::Value> block_entities;
+
   // Mutate a single block in the chunk (in-memory only; Anvil write arrives
   // with milestone E). Returns false when (x,y,z) is out of column range.
   // The block is set to `key`; the palette is extended if needed.

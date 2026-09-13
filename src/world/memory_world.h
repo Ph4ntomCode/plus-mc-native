@@ -7,11 +7,15 @@
 #pragma once
 
 #include <cstdint>
+#include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
+#include <string_view>
 #include <unordered_map>
 
 #include "world/chunk.h"
+#include "world/container.h"
 #include "world/world_interface.h"
 
 namespace mc::world {
@@ -38,6 +42,14 @@ public:
   // copying it (breaks happen on the session path).
   BlockStateKey get_block_state(int cx, int cz, int x, int y, int z) const override;
 
+  // Block-backed containers (Phase 3 milestone C). MemoryWorld has no region
+  // file to write back to, so the live map is the whole story: a chest keeps
+  // its contents for the process lifetime even though its column is
+  // regenerated on every load. mark_container_dirty is therefore a no-op.
+  std::shared_ptr<BlockContainer> container_at(int x, int y, int z,
+                                               std::string_view block) override;
+  void mark_container_dirty(int, int, int) override {}
+
   // Drops every cached (possibly mutated) column. Used by tests and by a
   // future world-import path.
   void clear() {
@@ -49,6 +61,8 @@ public:
 private:
   mutable std::mutex mu_;
   mutable std::unordered_map<int64_t, Chunk> chunks_;
+  // Live containers by absolute block position (see container_at).
+  std::map<BlockPosKey, std::shared_ptr<BlockContainer>> containers_;
   // LRU eviction for unbounded worlds (same budget as AnvilWorld: 4096).
   mutable std::unordered_map<int64_t, uint64_t> lru_tick_;
   mutable uint64_t lru_clock_ = 0;

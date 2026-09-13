@@ -117,6 +117,15 @@ if(BUILD_TESTING)
   endif()
   add_test(NAME inventory
     COMMAND plusmc-inventory-test)
+  # Milestone C: the container block-entity NBT codec and the chunk round-trip
+  # that carries it to disk and back.
+  add_executable(plusmc-container-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/container_test.cpp)
+  target_link_libraries(plusmc-container-test PRIVATE plusmc-core)
+  if(NOT MSVC)
+    target_compile_options(plusmc-container-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME container
+    COMMAND plusmc-container-test)
 
   add_executable(plusmc-item-table-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/item_table_test.cpp)
   target_include_directories(plusmc-item-table-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
@@ -187,6 +196,12 @@ if(BUILD_TESTING)
         add_test(NAME block-interact
           COMMAND ${Python3_EXECUTABLE}
                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/block_interact_test.py
+                  $<TARGET_FILE:plusmc>)
+        # Phase 3 milestone C: block containers — open a chest, move items in
+        # with container_click, and reopen it after a server restart.
+        add_test(NAME container-gui
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/container_gui_test.py
                   $<TARGET_FILE:plusmc>)
         # Milestone D: commands /gamemode /tp /give /time (chat + chat_command paths).
         add_test(NAME commands
