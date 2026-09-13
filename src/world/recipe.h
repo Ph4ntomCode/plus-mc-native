@@ -88,6 +88,25 @@ bool ingredient_accepts(const GeneratedIngredient& ingredient, int32_t item);
 // The item ids an ingredient accepts, in table order. Empty for an empty cell.
 std::vector<int32_t> ingredient_items(const GeneratedIngredient& ingredient);
 
+// ---- smithing (Phase 3 milestone D2) ---------------------------------------
+//
+// A smithing recipe's three cells are the template, the base and the addition,
+// in that order (SmithingRecipeInput), and the smithing menu's input slots are
+// gated on being *any* recipe's item for that cell — vanilla builds those gates
+// as the RecipePropertySets SMITHING_TEMPLATE / SMITHING_BASE / SMITHING_ADDITION.
+// We derive them from the recipes themselves, which is what vanilla does too.
+enum class SmithingSlot : int { Template = 0, Base = 1, Addition = 2 };
+
+// Whether `item` may go in that smithing input slot at all.
+bool is_smithing_slot_item(SmithingSlot slot, int32_t item);
+
+// The smithing_transform recipe these three inputs make, or nullopt. A
+// smithing_trim is deliberately not matched: its result is the base item plus a
+// trim component, which the item model does not carry yet, so claiming a result
+// would put the *untrimmed* item on the wire.
+std::optional<CraftingMatch> find_smithing_recipe(const ItemStack& template_stack,
+                                                  const ItemStack& base, const ItemStack& addition);
+
 // The recipe with this file name ("oak_planks"), or nullptr.
 const GeneratedRecipe* recipe_by_name(std::string_view name);
 

@@ -47,6 +47,12 @@ ITEM_OAK_LOG = 161
 ITEM_OAK_PLANKS = 63
 ITEM_STICK = 974
 ITEM_CRAFTING_TABLE = 360
+ITEM_SMITHING_TABLE = 1391
+ITEM_NETHERITE_TEMPLATE = 1458
+ITEM_DIAMOND_SWORD = 964
+ITEM_NETHERITE_INGOT = 937
+ITEM_NETHERITE_SWORD = 969
+ITEM_COAL = 924
 
 # Packet ids.
 SB_SET_CREATIVE_SLOT = 0x38
@@ -61,12 +67,21 @@ CB_OPEN_SCREEN = 0x3B
 CB_SET_CURSOR_ITEM = 0x60
 CB_KEEP_ALIVE = 0x2C
 
-# MenuType.crafting = 12 (CraftingMenu). The registry has 25 entries, so an id
-# past 24 makes the client's open_screen decode throw.
+# MenuType.crafting = 12, MenuType.smithing = 21 (SmithingMenu). The registry
+# has 25 entries, so an id past 24 makes the client's open_screen decode throw.
 MENU_CRAFTING = 12
+MENU_SMITHING = 21
 MENU_REGISTRY_SIZE = 25
 CRAFTING_MENU_SIZE = 46
 PLAYER_MENU_SIZE = 46
+# SmithingMenu's own four slots come first: template, base, addition, result.
+SM_TEMPLATE = 0
+SM_BASE = 1
+SM_ADDITION = 2
+SM_RESULT = 3
+SM_MAIN_FIRST = 4
+SM_HOTBAR_FIRST = 31
+SMITHING_MENU_SIZE = 40
 # CraftingMenu layout: result 0, 3x3 grid 1..9, main 10..36, hotbar 37..45.
 CT_GRID_FIRST = 1
 CT_MAIN_FIRST = 10
@@ -516,15 +531,27 @@ def main():
         assert menu.slot(CT_MAIN_FIRST) == (ITEM_OAK_PLANKS, 4), (
             f"the crafted planks should be in the inventory, got {menu.slot(CT_MAIN_FIRST)}")
 
-        # --- shift-click the result crafts repeatedly -------------------------
-        # Put all 3 logs into one grid cell and shift-click the output: the
-        # server must loop, consuming one log and adding 4 planks each time.
-        menu.click(CT_HOTBAR_FIRST, 0, PICKUP)
-        menu.click(CT_GRID_FIRST, 0, PICKUP)
+        # --- shift-clicking an ingredient fills the grid ----------------------
+        # CraftingMenu.quickMoveStack tries the 3x3 grid *before* it swaps
+        # main <-> hotbar, so a shift-click on a log in the hotbar must land in
+        # the grid rather than the main inventory and derive the result. (The
+        # player menu's own 2x2 deliberately does not do this — vanilla only
+        # auto-fills a crafting table's grid.)
+        assert menu.slot(CT_HOTBAR_FIRST) == (ITEM_OAK_LOG, 3)
+        menu.click(CT_HOTBAR_FIRST, 0, QUICK_MOVE)
+        assert menu.slot(CT_HOTBAR_FIRST) == (0, 0), (
+            f"the shift-clicked logs must leave the hotbar, got {menu.slot(CT_HOTBAR_FIRST)}")
         assert menu.slot(CT_GRID_FIRST) == (ITEM_OAK_LOG, 3), (
-            f"all 3 logs should be in the grid, got {menu.slot(CT_GRID_FIRST)}")
-        assert menu.cursor == (0, 0)
-        assert menu.slot(PM_RESULT) == (ITEM_OAK_PLANKS, 4)
+            "a shift-click on an ingredient must fill the crafting grid, got "
+            f"{menu.slot(CT_GRID_FIRST)}")
+        assert menu.slot(PM_RESULT) == (ITEM_OAK_PLANKS, 4), (
+            "the auto-filled grid must derive the result, got "
+            f"{menu.slot(PM_RESULT)}")
+        assert menu.cursor == (0, 0), "a shift-click never touches the cursor"
+        print("  shift-click filled the grid with 3 logs")
+
+        # --- shift-click the result crafts repeatedly -------------------------
+        # The server must loop, consuming one log and adding 4 planks each time.
         menu.click(PM_RESULT, 0, QUICK_MOVE)
         # 3 crafts happen (one log each) -> 12 planks, merged onto the 4 already
         # in the first main slot.
@@ -576,7 +603,96 @@ def main():
         assert menu.cursor == (0, 0)
         print("  crafted 4 sticks in the player's own 2x2")
 
-        print("OK — crafting works end to end")
+        # --- smithing table ---------------------------------------------------
+        # A netherite upgrade is a smithing_transform: the upgrade template in
+        # slot 0, the diamond sword in slot 1, a netherite ingot in slot 2, and
+        # the result at slot 3 (SmithingMenu's four own slots come *first*, so
+        # the player slots shift to 4..39).
+        give(bot, CREATIVE_HOTBAR0, ITEM_SMITHING_TABLE, 1)
+        time.sleep(0.2)
+        drain(bot, 0.5)
+        place(bot, 1, GROUND_Y, 0, 1, 20)
+        packets = drain(bot, 2.0)
+        assert find(packets, CB_BLOCK_UPDATE) is not None, "smithing table place failed"
+        # All three ingredients into the *hotbar* before opening (a creative slot
+        # write drops the window): menu slots 31, 32 and 33 once the menu opens.
+        give(bot, CREATIVE_HOTBAR0, ITEM_NETHERITE_TEMPLATE, 1)
+        give(bot, CREATIVE_HOTBAR0 + 1, ITEM_DIAMOND_SWORD, 1)
+        give(bot, CREATIVE_HOTBAR0 + 2, ITEM_NETHERITE_INGOT, 1)
+        give(bot, CREATIVE_HOTBAR0 + 3, ITEM_COAL, 5)
+        time.sleep(0.3)
+        drain(bot, 0.8)
+
+        place(bot, 1, GROUND_Y + 1, 0, 1, 21)
+        packets = menu.pump(2.0)
+        opened = find(packets, CB_OPEN_SCREEN)
+        assert opened is not None, (
+            f"right-clicking the smithing table produced no open_screen: "
+            f"{[(hex(p)) for p, _ in packets]}")
+        sm_window, sm_menu, _ = parse_open_screen(opened)
+        assert sm_menu == MENU_SMITHING, (
+            f"expected the smithing menu (21), got menu {sm_menu}")
+        content = find(packets, CB_CONTAINER_SET_CONTENT)
+        assert content is not None, "open_screen without container_set_content"
+        cw, _, _, _ = decode_content(content)
+        assert cw == sm_window, (
+            f"container_set_content names window {cw} but open_screen opened {sm_window}")
+        assert menu.slots is not None and len(menu.slots) == SMITHING_MENU_SIZE, (
+            f"a smithing table has {SMITHING_MENU_SIZE} slots, got "
+            f"{len(menu.slots) if menu.slots else None}")
+        print(f"  opened window {sm_window} (menu {sm_menu}, {len(menu.slots)} slots)")
+
+        # mayPlace: the template slot only takes a template. Put coal on the
+        # cursor and click it there — the click must be a no-op, exactly as the
+        # client's own Slot predicts.
+        menu.click(SM_HOTBAR_FIRST + 3, 0, PICKUP)  # pick up the coal
+        assert menu.cursor == (ITEM_COAL, 5), f"cursor should hold coal, got {menu.cursor}"
+        menu.click(SM_TEMPLATE, 0, PICKUP)         # try to drop it in the template slot
+        assert menu.slot(SM_TEMPLATE) == (0, 0), (
+            "a smithing template slot must refuse a non-template item, got "
+            f"{menu.slot(SM_TEMPLATE)}")
+        assert menu.cursor == (ITEM_COAL, 5), (
+            f"the refused click must leave the cursor alone, got {menu.cursor}")
+        menu.click(SM_HOTBAR_FIRST + 3, 0, PICKUP)  # put the coal back
+        assert menu.cursor == (0, 0)
+        print("  the template slot refused a non-template item (mayPlace)")
+
+        # Shift-clicking each ingredient routes it to the *right* input slot.
+        menu.click(SM_HOTBAR_FIRST, 0, QUICK_MOVE)      # template -> slot 0
+        assert menu.slot(SM_TEMPLATE) == (ITEM_NETHERITE_TEMPLATE, 1), (
+            f"the template should be in input 0, got {menu.slot(SM_TEMPLATE)}")
+        assert menu.slot(SM_HOTBAR_FIRST) == (0, 0), "the template must leave the hotbar"
+        assert menu.slot(SM_RESULT) == (0, 0), "one input is not a smithing recipe"
+        menu.click(SM_HOTBAR_FIRST + 1, 0, QUICK_MOVE)  # diamond sword -> slot 1
+        assert menu.slot(SM_BASE) == (ITEM_DIAMOND_SWORD, 1), (
+            f"the sword should be in input 1, got {menu.slot(SM_BASE)}")
+        menu.click(SM_HOTBAR_FIRST + 2, 0, QUICK_MOVE)  # netherite ingot -> slot 2
+        assert menu.slot(SM_ADDITION) == (ITEM_NETHERITE_INGOT, 1), (
+            f"the ingot should be in input 2, got {menu.slot(SM_ADDITION)}")
+        assert menu.slot(SM_RESULT) == (ITEM_NETHERITE_SWORD, 1), (
+            "template + diamond sword + netherite ingot must derive a netherite "
+            f"sword, got {menu.slot(SM_RESULT)}")
+        print("  the three inputs derived a netherite sword")
+
+        # Taking the result consumes one of each input (SmithingMenu.onTake).
+        menu.click(SM_RESULT, 0, PICKUP)
+        assert menu.cursor == (ITEM_NETHERITE_SWORD, 1), (
+            f"taking the result should fill the cursor, got {menu.cursor}")
+        assert menu.slot(SM_TEMPLATE) == (0, 0), "the template must be consumed"
+        assert menu.slot(SM_BASE) == (0, 0), "the base must be consumed"
+        assert menu.slot(SM_ADDITION) == (0, 0), "the addition must be consumed"
+        assert menu.slot(SM_RESULT) == (0, 0), "the result must be re-derived to empty"
+        # The first two main slots already hold the planks and sticks from the
+        # 2x2 section, so deposit into the next free one.
+        deposit = SM_MAIN_FIRST + 2
+        assert menu.slot(deposit) == (0, 0), "expected a free inventory slot"
+        menu.click(deposit, 0, PICKUP)
+        assert menu.slot(deposit) == (ITEM_NETHERITE_SWORD, 1), (
+            f"the sword should be in the inventory, got {menu.slot(deposit)}")
+        assert menu.cursor == (0, 0)
+        print("  taking the netherite sword consumed all three inputs")
+
+        print("OK — crafting and smithing work end to end")
         return 0
     finally:
         if proc is not None:

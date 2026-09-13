@@ -149,7 +149,50 @@ std::optional<int> transmute_matches(const GeneratedRecipe& recipe, const Crafti
   return result_count;
 }
 
+// Smithing cells are always exactly three: template, base, addition.
+bool smithing_recipe_cells(const GeneratedRecipe& recipe) {
+  return (recipe.kind == RecipeKind::SmithingTransform ||
+          recipe.kind == RecipeKind::SmithingTrim) &&
+         recipe.ing_count == 3;
+}
+
 } // namespace
+
+bool is_smithing_slot_item(SmithingSlot slot, int32_t item) {
+  if (item <= 0)
+    return false;
+  const int cell = static_cast<int>(slot);
+  for (uint32_t i = 0; i < kRecipeCount; ++i) {
+    const GeneratedRecipe& recipe = kRecipes[i];
+    if (!smithing_recipe_cells(recipe))
+      continue;
+    if (ingredient_accepts(recipe_cells(recipe)[cell], item))
+      return true;
+  }
+  return false;
+}
+
+std::optional<CraftingMatch> find_smithing_recipe(const ItemStack& template_stack,
+                                                  const ItemStack& base,
+                                                  const ItemStack& addition) {
+  // SmithingRecipeInput requires all three, and a smithing_trim has no result we
+  // can express, so both are refused up front.
+  if (template_stack.empty() || base.empty() || addition.empty())
+    return std::nullopt;
+  for (uint32_t i = 0; i < kRecipeCount; ++i) {
+    const GeneratedRecipe& recipe = kRecipes[i];
+    if (recipe.kind != RecipeKind::SmithingTransform || recipe.ing_count != 3)
+      continue;
+    const GeneratedIngredient* cells = recipe_cells(recipe);
+    if (cells[0].item_count == 0 || cells[1].item_count == 0 || cells[2].item_count == 0)
+      continue;
+    if (!ingredient_accepts(cells[0], template_stack.item) ||
+        !ingredient_accepts(cells[1], base.item) || !ingredient_accepts(cells[2], addition.item))
+      continue;
+    return CraftingMatch{&recipe, recipe.result_count};
+  }
+  return std::nullopt;
+}
 
 CraftingGrid CraftingGrid::of(int width, int height) {
   CraftingGrid grid;

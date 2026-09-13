@@ -387,6 +387,78 @@ void test_every_supported_recipe_round_trips() {
   std::printf("  %d supported recipes round-trip from their own ingredients\n", checked);
 }
 
+// Smithing: the three input slots are gated on being any recipe's item for that
+// cell, and the transform needs all three (a trim recipe yields nothing, since
+// we cannot express a trimmed result).
+void test_smithing() {
+  const int32_t template_ = item("minecraft:netherite_upgrade_smithing_template");
+  const int32_t base = item("minecraft:diamond_sword");
+  const int32_t addition = item("minecraft:netherite_ingot");
+  const int32_t result = item("minecraft:netherite_sword");
+
+  CHECK(is_smithing_slot_item(SmithingSlot::Template, template_));
+  CHECK(is_smithing_slot_item(SmithingSlot::Base, base));
+  CHECK(is_smithing_slot_item(SmithingSlot::Addition, addition));
+  // The gates are per-slot, not "any smithing input".
+  CHECK(!is_smithing_slot_item(SmithingSlot::Base, template_));
+  CHECK(!is_smithing_slot_item(SmithingSlot::Template, base));
+  CHECK(!is_smithing_slot_item(SmithingSlot::Addition, base));
+  CHECK(!is_smithing_slot_item(SmithingSlot::Base, 0));
+
+  auto match =
+      find_smithing_recipe(stack("minecraft:netherite_upgrade_smithing_template"),
+                           stack("minecraft:diamond_sword"), stack("minecraft:netherite_ingot"));
+  CHECK(match.has_value());
+  if (match) {
+    CHECK(match->recipe->kind == RecipeKind::SmithingTransform);
+    CHECK(match->recipe->result_item == result);
+    CHECK(match->result_count == 1);
+  }
+
+  // Every input is required, and a wrong item in any slot refuses.
+  CHECK(!find_smithing_recipe(ItemStack{}, stack("minecraft:diamond_sword"),
+                              stack("minecraft:netherite_ingot")));
+  CHECK(!find_smithing_recipe(stack("minecraft:netherite_upgrade_smithing_template"), ItemStack{},
+                              stack("minecraft:netherite_ingot")));
+  CHECK(!find_smithing_recipe(stack("minecraft:netherite_upgrade_smithing_template"),
+                              stack("minecraft:diamond_sword"), ItemStack{}));
+  CHECK(!find_smithing_recipe(stack("minecraft:coal"), stack("minecraft:diamond_sword"),
+                              stack("minecraft:netherite_ingot")));
+
+  // A trim combination has no smithing_transform behind it, and a trim is never
+  // reported (its result is the base plus a trim component we do not model).
+  const int32_t trim_template = item("minecraft:coast_armor_trim_smithing_template");
+  CHECK(is_smithing_slot_item(SmithingSlot::Template, trim_template));
+  CHECK(!find_smithing_recipe(stack("minecraft:coast_armor_trim_smithing_template"),
+                              stack("minecraft:diamond_chestplate"),
+                              stack("minecraft:iron_ingot")));
+
+  // The gate must accept every recipe's item for its cell, so a sweep over the
+  // table's smithing recipes pins that nothing is silently unsupported.
+  int transforms = 0;
+  for (uint32_t i = 0; i < kRecipeCount; ++i) {
+    const GeneratedRecipe& r = kRecipes[i];
+    if (r.kind != RecipeKind::SmithingTransform)
+      continue;
+    ++transforms;
+    const GeneratedIngredient* cells = recipe_cells(r);
+    for (int c = 0; c < 3; ++c) {
+      const int32_t id = first_item_of(cells[c]);
+      CHECK(id > 0 && is_smithing_slot_item(static_cast<SmithingSlot>(c), id));
+    }
+    const int32_t t = first_item_of(cells[0]);
+    const int32_t b = first_item_of(cells[1]);
+    const int32_t a = first_item_of(cells[2]);
+    auto m = find_smithing_recipe(ItemStack::of_id(t), ItemStack::of_id(b), ItemStack::of_id(a));
+    CHECK(m.has_value());
+    if (m)
+      CHECK(m->recipe->result_item == r.result_item);
+  }
+  CHECK(transforms == 12);
+  CHECK(!find_smithing_recipe(ItemStack{}, ItemStack{}, ItemStack{}));
+  std::printf("  smithing: %d transforms gate and match\n", transforms);
+}
+
 } // namespace
 
 int main() {
@@ -397,6 +469,7 @@ int main() {
   test_transmute();
   test_unimplemented_kinds_never_match();
   test_every_supported_recipe_round_trips();
+  test_smithing();
   if (failures == 0) {
     std::printf("recipe: all checks passed\n");
     return 0;

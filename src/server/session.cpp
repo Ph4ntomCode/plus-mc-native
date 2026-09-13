@@ -822,16 +822,35 @@ struct PlayState {
   mc::world::Inventory craft2x2{4};
   mc::world::Inventory craft3x3{9};
   mc::world::Inventory craft_result{1};
-  bool crafting_table = false;
+  // A smithing table's three inputs: template, base, addition (SmithingMenu
+  // slots 0..2), with its derived result at slot 3.
+  mc::world::Inventory smith_inputs{3};
+
+  // Which block menu this session opened. They are mutually exclusive, so one
+  // enum answers "which window is this" in a single place rather than growing a
+  // flag per menu.
+  enum class MenuKind { Player, CraftingTable, SmithingTable };
+  MenuKind menu_kind = MenuKind::Player;
+
+  bool crafting_table() const {
+    return menu_kind == MenuKind::CraftingTable;
+  }
+  bool smithing_table() const {
+    return menu_kind == MenuKind::SmithingTable;
+  }
+  // True for any menu this server opened, as opposed to the player's own.
+  bool block_menu() const {
+    return open.container != nullptr || menu_kind != MenuKind::Player;
+  }
 
   mc::world::Inventory& craft_grid() {
-    return crafting_table ? craft3x3 : craft2x2;
+    return crafting_table() ? craft3x3 : craft2x2;
   }
   const mc::world::Inventory& craft_grid() const {
-    return crafting_table ? craft3x3 : craft2x2;
+    return crafting_table() ? craft3x3 : craft2x2;
   }
   int craft_grid_side() const {
-    return crafting_table ? 3 : 2;
+    return crafting_table() ? 3 : 2;
   }
 
   // Whether the player is holding sneak, which is how vanilla tells "open the
@@ -939,10 +958,35 @@ std::vector<mc::world::ItemStack> crafting_table_menu_slots(const PlayState& st)
   return slots;
 }
 
+// The smithing table's 40 slots, in wire order: template, base, addition,
+// result, then main and hotbar (SmithingMenu's item-combiner slots followed by
+// the standard 36).
+std::vector<mc::world::ItemStack> smithing_menu_slots(const PlayState& st) {
+  std::vector<mc::world::ItemStack> slots;
+  slots.reserve(static_cast<size_t>(mc::world::kSmithingMenuSize));
+  for (int i = 0; i < mc::world::kSmithingInputSlots; ++i)
+    slots.push_back(st.smith_inputs.get(i));
+  slots.push_back(st.craft_result.get(0));
+  for (int i = 0; i < mc::world::kMainSlots; ++i)
+    slots.push_back(st.inventory.get(mc::world::kMainFirstSlot + i));
+  for (int i = 0; i < mc::world::kHotbarSlots; ++i)
+    slots.push_back(st.inventory.get(mc::world::kHotbarFirstSlot + i));
+  return slots;
+}
+
 // The menu slots of whatever window is open, in wire order.
 std::vector<mc::world::ItemStack> current_menu_slots(const PlayState& st) {
-  if (!st.open.container)
-    return st.crafting_table ? crafting_table_menu_slots(st) : player_menu_slots(st);
+  if (!st.open.container) {
+    switch (st.menu_kind) {
+    case PlayState::MenuKind::CraftingTable:
+      return crafting_table_menu_slots(st);
+    case PlayState::MenuKind::SmithingTable:
+      return smithing_menu_slots(st);
+    case PlayState::MenuKind::Player:
+      break;
+    }
+    return player_menu_slots(st);
+  }
   const auto& container = *st.open.container;
   std::vector<mc::world::ItemStack> slots;
   // The whole container: a double chest's menu shows both halves' 54 slots.
@@ -967,10 +1011,17 @@ struct SlotRef {
   }
 };
 
-// Whether the open window has a crafting result slot — i.e. it is the player
-// menu or a crafting table, not a storage container.
+// Whether the open window has a derived result slot — the player menu, a
+// crafting table or a smithing table, as opposed to a storage container.
 bool menu_has_result(const PlayState& st) {
   return !st.open.container;
+}
+
+// The menu slot the open menu's derived result is shown at. It is 0 for the
+// player menu and a crafting table, but 3 for a smithing table (its three
+// inputs come first), so nothing may hard-code it.
+int menu_result_slot(const PlayState& st) {
+  return st.smithing_table() ? mc::world::kSmithingResultSlot : mc::world::kMenuResultSlot;
 }
 
 // How many grid slots the open menu's craft area has (4 for the player's 2x2,
@@ -984,6 +1035,9 @@ int craft_grid_slots(const PlayState& st) {
 bool is_craft_area_slot(const PlayState& st, int menu_slot) {
   if (!menu_has_result(st))
     return false;
+  // A smithing table's inputs and result are its own four leading slots.
+  if (st.smithing_table())
+    return menu_slot >= 0 && menu_slot <= mc::world::kSmithingResultSlot;
   if (menu_slot == mc::world::kMenuResultSlot)
     return true;
   return menu_slot >= mc::world::kMenuCraftFirstSlot &&
@@ -1004,6 +1058,20 @@ SlotRef resolve_menu_slot(PlayState& st, int menu_slot) {
       return {&st.inventory, mc::world::kHotbarFirstSlot + (off - mc::world::kMainSlots)};
     return {};
   }
+  if (st.smithing_table()) {
+    // SmithingMenu: template/base/addition 0..2, result 3, then main 4..30 and
+    // hotbar 31..39.
+    if (menu_slot < mc::world::kSmithingInputSlots)
+      return {&st.smith_inputs, menu_slot};
+    if (menu_slot == mc::world::kSmithingResultSlot)
+      return {&st.craft_result, 0};
+    const int player = menu_slot - mc::world::kSmithingMenuMainFirstSlot;
+    if (player >= 0 && player < mc::world::kMainSlots)
+      return {&st.inventory, mc::world::kMainFirstSlot + player};
+    if (player >= mc::world::kMainSlots && player < mc::world::kMainSlots + mc::world::kHotbarSlots)
+      return {&st.inventory, mc::world::kHotbarFirstSlot + (player - mc::world::kMainSlots)};
+    return {};
+  }
   // Crafting menus: the result at 0, the grid at 1..4 (player) or 1..9
   // (crafting table), then the player's slots at 10..45 for the table and
   // 5..45 for the player menu (armour first, head-first).
@@ -1013,7 +1081,7 @@ SlotRef resolve_menu_slot(PlayState& st, int menu_slot) {
   const int off = menu_slot - mc::world::kMenuCraftFirstSlot;
   if (off >= 0 && off < grid_slots)
     return {&st.craft_grid(), off};
-  if (st.crafting_table) {
+  if (st.crafting_table()) {
     const int player = off - grid_slots; // 0..35: main then hotbar
     if (player >= 0 && player < mc::world::kMainSlots)
       return {&st.inventory, mc::world::kMainFirstSlot + player};
@@ -1047,6 +1115,25 @@ void recompute_craft_result(PlayState& st) {
         0, mc::world::ItemStack::of_id(match->recipe->result_item, match->result_count));
 }
 
+// SmithingMenu.createResult: the result the three inputs make. Smithing trims
+// are not modelled, so a trim-only combination leaves the result empty where
+// vanilla would show the trimmed item.
+void recompute_smith_result(PlayState& st) {
+  st.craft_result.set_empty(0);
+  if (auto match = mc::world::find_smithing_recipe(st.smith_inputs.get(0), st.smith_inputs.get(1),
+                                                   st.smith_inputs.get(2)))
+    st.craft_result.set(
+        0, mc::world::ItemStack::of_id(match->recipe->result_item, match->result_count));
+}
+
+// The derived result of whichever menu is open.
+void recompute_menu_result(PlayState& st) {
+  if (st.smithing_table())
+    recompute_smith_result(st);
+  else
+    recompute_craft_result(st);
+}
+
 // ResultSlot.onTake: one item out of every non-empty grid cell. (Vanilla then
 // puts each ingredient's crafting remainder back — a bucket, a bottle — which
 // this milestone does not model; see docs/PHASE3.md.)
@@ -1060,6 +1147,41 @@ void consume_craft_grid(PlayState& st) {
       stack.clear();
     grid.set(i, stack);
   }
+}
+
+// SmithingMenu.onTake: one item out of each of the three inputs.
+void consume_smith_inputs(PlayState& st) {
+  for (int i = 0; i < st.smith_inputs.size(); ++i) {
+    mc::world::ItemStack stack = st.smith_inputs.get(i);
+    if (stack.empty())
+      continue;
+    if (--stack.count <= 0)
+      stack.clear();
+    st.smith_inputs.set(i, stack);
+  }
+}
+
+// Taking the result consumes one item from each of the menu's own input slots:
+// every non-empty grid cell for a crafting menu, or each of the three smithing
+// inputs.
+void consume_menu_inputs(PlayState& st) {
+  if (st.smithing_table())
+    consume_smith_inputs(st);
+  else
+    consume_craft_grid(st);
+}
+
+// ItemCombinerMenu.removed -> clearContainer: a smithing table's inputs belong
+// to the menu, so closing the window hands them back like a crafting grid.
+void return_smith_inputs(PlayState& st) {
+  for (int i = 0; i < st.smith_inputs.size(); ++i) {
+    const mc::world::ItemStack stack = st.smith_inputs.get(i);
+    if (stack.empty())
+      continue;
+    st.smith_inputs.set_empty(i);
+    st.inventory.add(stack, st.held_slot);
+  }
+  st.craft_result.set_empty(0);
 }
 
 // Vanilla's CraftingMenu.removed() -> clearContainer(player, craftSlots): the
@@ -1092,7 +1214,7 @@ mc::world::ItemStack menu_slot_value(PlayState& st, int menu_slot) {
 // (its containerMenu.containerId is the id open_screen gave it) and drops every
 // click. Only "no menu but the player's own" is id 0.
 int current_window_id(const PlayState& st) {
-  if (st.open.container || st.crafting_table)
+  if (st.block_menu())
     return st.open.id;
   return mc::protocol::kPlayerContainerId;
 }
@@ -1139,7 +1261,18 @@ bool send_cursor_item(PlayState& st) {
 // the slot is not part of the open menu (armour/offhand while a chest is up).
 int menu_slot_of_inventory(const PlayState& st, int inv_slot) {
   if (!st.open.container) {
-    if (!st.crafting_table)
+    if (st.smithing_table()) {
+      // SmithingMenu: main at 4..30 and hotbar at 31..39; the armour and
+      // offhand slots are not part of this menu at all, so they have no slot.
+      if (inv_slot >= mc::world::kMainFirstSlot &&
+          inv_slot < mc::world::kMainFirstSlot + mc::world::kMainSlots)
+        return mc::world::kSmithingMenuMainFirstSlot + (inv_slot - mc::world::kMainFirstSlot);
+      if (inv_slot >= mc::world::kHotbarFirstSlot &&
+          inv_slot < mc::world::kHotbarFirstSlot + mc::world::kHotbarSlots)
+        return mc::world::kSmithingMenuHotbarFirstSlot + (inv_slot - mc::world::kHotbarFirstSlot);
+      return -1;
+    }
+    if (!st.crafting_table())
       return mc::world::inventory_slot_to_menu_slot(inv_slot);
     // CraftingMenu: main at 10..36 and hotbar at 37..45; the armour and offhand
     // slots are not part of this menu at all, so they have no menu slot.
@@ -1248,22 +1381,38 @@ bool send_window_closed(PlayState& st, int window_id) {
 // returns the stack on its own when the window closes, so a server that kept it
 // would disagree about both the cursor and the inventory until the next click
 // is rejected as stale.
+const char* menu_block_name(PlayState::MenuKind kind) {
+  switch (kind) {
+  case PlayState::MenuKind::CraftingTable:
+    return "minecraft:crafting_table";
+  case PlayState::MenuKind::SmithingTable:
+    return "minecraft:smithing_table";
+  case PlayState::MenuKind::Player:
+    break;
+  }
+  return "";
+}
+
 void close_open_window(PlayState& st, bool notify_client) {
-  if (!st.open.container && !st.crafting_table)
+  if (!st.block_menu())
     return;
   touch_container(st);
   const int closed_id = st.open.id;
   log::debug("window ", closed_id, ": close ",
              st.open.container ? st.open.container->block
-                               : std::string_view("minecraft:crafting_table"),
+                               : std::string_view(menu_block_name(st.menu_kind)),
              notify_client ? "" : " (player)");
-  // A crafting table's grid belongs to the menu (vanilla's CraftingMenu.removed
-  // clears it back to the player). The player menu's own 2x2 does not: that menu
-  // lives for the whole session, so its grid survives closing the inventory.
-  const bool returned_grid = st.crafting_table;
-  if (returned_grid)
+  // A block menu's own slots (a crafting table's grid, a smithing table's three
+  // inputs) belong to the menu — vanilla's CraftingMenu.removed and
+  // ItemCombinerMenu.removed clear them back to the player. The player menu's
+  // own 2x2 does not: that menu lives for the whole session, so its grid
+  // survives closing the inventory.
+  const bool returned_own_slots = st.menu_kind != PlayState::MenuKind::Player;
+  if (st.crafting_table())
     return_craft_grid(st);
-  st.crafting_table = false;
+  else if (st.smithing_table())
+    return_smith_inputs(st);
+  st.menu_kind = PlayState::MenuKind::Player;
   st.open = PlayState::OpenWindow{};
   if (!st.cursor.empty()) {
     const int leftover = st.inventory.add(st.cursor, st.held_slot);
@@ -1273,10 +1422,10 @@ void close_open_window(PlayState& st, bool notify_client) {
     bump_state_id(st);
     send_container_content(st);
     send_cursor_item(st);
-  } else if (returned_grid) {
-    // The grid went back into the inventory, which the client cannot know: its
-    // own screen is already gone. Re-state the player menu, which is what the
-    // client's clientSideCloseContainer resyncs from anyway.
+  } else if (returned_own_slots) {
+    // Those slots went back into the inventory, which the client cannot know:
+    // its own screen is already gone. Re-state the player menu, which is what
+    // the client's clientSideCloseContainer resyncs from anyway.
     bump_state_id(st);
     send_container_content(st);
   }
@@ -1312,7 +1461,7 @@ void open_container_window(PlayState& st,
     send_cursor_item(st);
     return;
   }
-  if (st.open.container)
+  if (st.block_menu())
     close_open_window(st, true);
   st.open.id = st.next_window_id;
   // Vanilla's ServerPlayer.nextContainerCounter: window ids cycle 1..100. That
@@ -1332,32 +1481,44 @@ void open_container_window(PlayState& st,
   send_cursor_item(st);
 }
 
-// Opens a crafting table: menu 12 (`CraftingMenu`) with a fresh, empty 3x3 grid
-// — vanilla builds a new menu per open, so a reopened table never shows the last
-// session's leftovers. Re-right-clicking the table we already have open just
-// re-states it, like a container, so the screen does not flash.
-void open_crafting_window(PlayState& st, int x, int y, int z) {
-  if (st.crafting_table && st.open.x == x && st.open.y == y && st.open.z == z) {
+// Opens a block menu that has no storage behind it but still owns its slot
+// layout and its transient containers (a crafting table's grid, a smithing
+// table's three inputs). Vanilla builds a new menu per open, so a reopened
+// table never shows the last session's leftovers; close_open_window hands the
+// previous menu's own slots back first. Re-right-clicking the table we already
+// have open just re-states it, like a container, so the screen does not flash.
+void open_block_menu_window(PlayState& st, PlayState::MenuKind kind, int x, int y, int z,
+                            int menu_id, const char* title) {
+  if (st.menu_kind == kind && st.open.x == x && st.open.y == y && st.open.z == z) {
     send_container_content(st);
     send_cursor_item(st);
     return;
   }
-  if (st.open.container || st.crafting_table)
+  if (st.block_menu())
     close_open_window(st, true);
-  return_craft_grid(st); // whatever the previous crafting menu still held
-  st.crafting_table = true;
+  st.menu_kind = kind;
   st.open.id = st.next_window_id;
   st.next_window_id = st.next_window_id % 100 + 1;
   st.open.x = x;
   st.open.y = y;
   st.open.z = z;
-  recompute_craft_result(st);
-  log::debug("window ", st.open.id, ": open minecraft:crafting_table menu ",
-             mc::world::kMenuCraftingTypeId, " at (", x, ",", y, ",", z, ")");
+  recompute_menu_result(st);
+  log::debug("window ", st.open.id, ": open ", menu_block_name(kind), " menu ", menu_id, " at (", x,
+             ",", y, ",", z, ")");
   bump_state_id(st);
-  send_open_screen(st, st.open.id, mc::world::kMenuCraftingTypeId, "Crafting");
+  send_open_screen(st, st.open.id, menu_id, title);
   send_container_content(st);
   send_cursor_item(st);
+}
+
+void open_crafting_window(PlayState& st, int x, int y, int z) {
+  open_block_menu_window(st, PlayState::MenuKind::CraftingTable, x, y, z,
+                         mc::world::kMenuCraftingTypeId, "Crafting");
+}
+
+void open_smithing_window(PlayState& st, int x, int y, int z) {
+  open_block_menu_window(st, PlayState::MenuKind::SmithingTable, x, y, z,
+                         mc::world::kMenuSmithingTypeId, "Smithing");
 }
 
 // ServerboundContainerClosePacket (0x13): [varint container id]. The player closed
@@ -1367,7 +1528,7 @@ void handle_container_close(PlayState& st, mc::net::Reader& r) {
   uint32_t container_id = 0;
   if (!r.varint(&container_id))
     return;
-  if (!st.open.container && !st.crafting_table)
+  if (!st.block_menu())
     return;
   // Vanilla ignores a close for a window it does not have open. Accept the
   // player inventory's id (0) as well: the client closes whatever menu it had
@@ -1668,9 +1829,10 @@ void handle_block_dig(PlayState& st, mc::net::Reader& r) {
       if (st.open.container->part_index(here) >= 0)
         close_open_window(st, true);
     }
-    // Breaking the crafting table you are using closes its menu (and hands the
-    // grid back), exactly as breaking a chest does.
-    if (st.crafting_table && st.open.x == bx && st.open.y == by && st.open.z == bz)
+    // Breaking the table you are using closes its menu (and hands its own slots
+    // back), exactly as breaking a chest does.
+    if (st.menu_kind != PlayState::MenuKind::Player && st.open.x == bx && st.open.y == by &&
+        st.open.z == bz)
       close_open_window(st, true);
     st.settings->world->set_block_state(floor_div16(bx), floor_div16(bz), local_coord(bx), by,
                                         local_coord(bz), {"minecraft:air", ""});
@@ -1868,10 +2030,16 @@ void handle_block_place(PlayState& st, mc::net::Reader& r) {
     const int ccz = floor_div16(bz);
     const mc::world::BlockStateKey target =
         st.settings->world->get_block_state(ccx, ccz, local_coord(bx), by, local_coord(bz));
-    // A crafting table is a menu without a block entity: no storage, but a 3x3
-    // grid (CraftingTable.useWithoutItem -> Player.openMenu(CraftingMenu)).
+    // A crafting table and a smithing table are menus without a block entity:
+    // no storage, but their own slots and a derived result
+    // (CraftingTable/SmithingTable.useWithoutItem -> Player.openMenu).
     if (target.name == "minecraft:crafting_table") {
       open_crafting_window(st, bx, by, bz);
+      write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(sequence)));
+      return;
+    }
+    if (target.name == "minecraft:smithing_table") {
+      open_smithing_window(st, bx, by, bz);
       write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(sequence)));
       return;
     }
@@ -1973,7 +2141,7 @@ void handle_arm_animation(PlayState&, mc::net::Reader& r) {
   r.varint(&hand);
 }
 
-// ServerboundSetCreativeModeSlot (0x31): [slot i16][ItemStack].
+// ServerboundSetCreativeModeSlot (0x38): [slot i16][ItemStack].
 //
 // The stack uses ItemStack.OPTIONAL_UNTRUSTED_STREAM_CODEC — the *delimited*
 // DataComponentPatch — which is what lets us skip components we do not model
@@ -2070,11 +2238,17 @@ void craft_from_result_slot(PlayState& st, int button, int click_type, std::vect
     if (menu_slot >= 0 && std::find(changed->begin(), changed->end(), menu_slot) == changed->end())
       changed->push_back(menu_slot);
   };
-  // ResultSlot.onTake removes one item from *every* non-empty grid cell, so a
-  // craft can change cells the recipe never mentioned (a shapeless recipe with
-  // gaps, or a second cell holding an unrelated stack). Touching only the first
-  // grid slot would leave the client showing ingredients the server consumed.
-  auto touch_grid = [&] {
+  // Taking the result consumes from the menu's own input slots: every non-empty
+  // grid cell for a crafting menu (ResultSlot.onTake), and each of the three
+  // inputs for a smithing table (SmithingMenu's result slot onTake). A craft can
+  // therefore change cells the recipe never mentioned, so all of them are
+  // touched — leaving one out shows the client ingredients the server consumed.
+  auto touch_inputs = [&] {
+    if (st.smithing_table()) {
+      for (int i = 0; i < mc::world::kSmithingInputSlots; ++i)
+        touch_menu(i);
+      return;
+    }
     for (int i = 0; i < st.craft_grid().size(); ++i)
       touch_menu(mc::world::kMenuCraftFirstSlot + i);
   };
@@ -2100,10 +2274,10 @@ void craft_from_result_slot(PlayState& st, int button, int click_type, std::vect
     } else {
       return; // a different item on the cursor cannot be placed here
     }
-    consume_craft_grid(st);
-    recompute_craft_result(st);
-    touch_menu(mc::world::kMenuResultSlot);
-    touch_grid(); // every grid cell the take consumed
+    consume_menu_inputs(st);
+    recompute_menu_result(st);
+    touch_menu(menu_result_slot(st));
+    touch_inputs(); // every input slot the take consumed
     return;
   }
 
@@ -2123,8 +2297,8 @@ void craft_from_result_slot(PlayState& st, int button, int click_type, std::vect
       }
       if (remaining == before.count)
         break; // the inventory is full: vanilla's moveItemStackTo returns false
-      consume_craft_grid(st);
-      recompute_craft_result(st);
+      consume_menu_inputs(st);
+      recompute_menu_result(st);
       moved = true;
       const mc::world::ItemStack after = st.craft_result.get(0);
       if (after.empty() || !after.same_item(before))
@@ -2146,6 +2320,54 @@ void craft_from_result_slot(PlayState& st, int button, int click_type, std::vect
   }
 }
 
+// Vanilla's `AbstractContainerMenu.moveItemStackTo(stack, 10, 46, false)`: the
+// player's main inventory first, then the hotbar. Returns the count left over
+// (0 when the whole stack found a home).
+int move_to_player_storage(PlayState& st, const mc::world::ItemStack& stack) {
+  int remaining =
+      st.inventory.add_in_range(mc::world::kMainFirstSlot, mc::world::kMainSlots, stack);
+  if (remaining > 0) {
+    mc::world::ItemStack rest = stack;
+    rest.count = remaining;
+    remaining =
+        st.inventory.add_in_range(mc::world::kHotbarFirstSlot, mc::world::kHotbarSlots, rest);
+  }
+  return remaining;
+}
+
+// The first free smithing input slot this item belongs in, or -1. That is the
+// slot gate the smithing menu's Slots apply (RecipePropertySet.SMITHING_*
+// derived from the recipes), plus SmithingMenu.canMoveIntoInputSlots' "and the
+// slot is empty" condition.
+int smith_input_slot_for(const PlayState& st, int32_t item) {
+  if (item <= 0)
+    return -1;
+  if (st.smith_inputs.get(mc::world::kSmithingTemplateSlot).empty() &&
+      mc::world::is_smithing_slot_item(mc::world::SmithingSlot::Template, item))
+    return mc::world::kSmithingTemplateSlot;
+  if (st.smith_inputs.get(mc::world::kSmithingBaseSlot).empty() &&
+      mc::world::is_smithing_slot_item(mc::world::SmithingSlot::Base, item))
+    return mc::world::kSmithingBaseSlot;
+  if (st.smith_inputs.get(mc::world::kSmithingAdditionSlot).empty() &&
+      mc::world::is_smithing_slot_item(mc::world::SmithingSlot::Addition, item))
+    return mc::world::kSmithingAdditionSlot;
+  return -1;
+}
+
+// Vanilla's Slot.mayPlace, for the menus we model. The only restricted slots
+// are a smithing table's three inputs, which each take only the items their
+// property set names (RecipePropertySet.SMITHING_TEMPLATE/BASE/ADDITION). The
+// client's own Slots enforce the same rule, so a server that accepted anything
+// would disagree with the prediction the client sent and drift.
+bool menu_slot_accepts(const PlayState& st, const SlotRef& ref, const mc::world::ItemStack& stack) {
+  if (stack.empty())
+    return true;
+  if (st.smithing_table() && ref.inv == &st.smith_inputs)
+    return mc::world::is_smithing_slot_item(static_cast<mc::world::SmithingSlot>(ref.index),
+                                            stack.item);
+  return true;
+}
+
 void apply_window_click(PlayState& st, int slot, int button, int click_type, bool creative,
                         std::vector<int>* changed, bool* full_resync) {
   auto touch_menu = [&](int menu_slot) {
@@ -2159,7 +2381,7 @@ void apply_window_click(PlayState& st, int slot, int button, int click_type, boo
     if (!ref.valid())
       return;
     if (ref.inv == &st.craft_result)
-      touch_menu(mc::world::kMenuResultSlot);
+      touch_menu(menu_result_slot(st));
     else if (ref.inv == &st.craft2x2 || ref.inv == &st.craft3x3)
       touch_menu(mc::world::kMenuCraftFirstSlot + ref.index);
     else if (st.open.container && ref.inv != &st.inventory)
@@ -2169,8 +2391,9 @@ void apply_window_click(PlayState& st, int slot, int button, int click_type, boo
   };
 
   // The result slot is derived, so it is never handled by the generic
-  // take/place/merge logic below.
-  if (slot == mc::world::kMenuResultSlot && menu_has_result(st)) {
+  // take/place/merge logic below. Note it is not always slot 0 — a smithing
+  // table's three inputs come first, so its result is slot 3.
+  if (slot == menu_result_slot(st) && menu_has_result(st)) {
     craft_from_result_slot(st, button, click_type, changed, full_resync);
     return;
   }
@@ -2187,9 +2410,13 @@ void apply_window_click(PlayState& st, int slot, int button, int click_type, boo
         st.cursor = stack;
         here.inv->set_empty(here.index);
       } else if (stack.empty()) {
+        if (!menu_slot_accepts(st, here, st.cursor))
+          return; // mayPlace is false: the click is a no-op, like vanilla
         here.inv->set(here.index, st.cursor);
         st.cursor.clear();
       } else if (stack.can_merge_with(st.cursor)) {
+        if (!menu_slot_accepts(st, here, st.cursor))
+          return;
         const int move = std::min(stack.max_stack_size() - stack.count, st.cursor.count);
         stack.count += move;
         st.cursor.count -= move;
@@ -2197,6 +2424,8 @@ void apply_window_click(PlayState& st, int slot, int button, int click_type, boo
           st.cursor.clear();
         here.inv->set(here.index, stack);
       } else {
+        if (!menu_slot_accepts(st, here, st.cursor))
+          return; // a swap still has to satisfy the destination's mayPlace
         here.inv->set(here.index, st.cursor);
         st.cursor = stack;
       }
@@ -2211,6 +2440,8 @@ void apply_window_click(PlayState& st, int slot, int button, int click_type, boo
         else
           here.inv->set(here.index, stack);
       } else if (stack.empty()) {
+        if (!menu_slot_accepts(st, here, st.cursor))
+          return;
         mc::world::ItemStack one = st.cursor;
         one.count = 1;
         here.inv->set(here.index, one);
@@ -2218,6 +2449,8 @@ void apply_window_click(PlayState& st, int slot, int button, int click_type, boo
         if (st.cursor.count <= 0)
           st.cursor.clear();
       } else if (stack.can_merge_with(st.cursor) && stack.count < stack.max_stack_size()) {
+        if (!menu_slot_accepts(st, here, st.cursor))
+          return;
         stack.count += 1;
         here.inv->set(here.index, stack);
         st.cursor.count -= 1;
@@ -2251,7 +2484,56 @@ void apply_window_click(PlayState& st, int slot, int button, int click_type, boo
               st.inventory.add_in_range(mc::world::kHotbarFirstSlot, mc::world::kHotbarSlots, rest);
         }
       }
+    } else if (st.smithing_table()) {
+      // ItemCombinerMenu.quickMoveStack. The three inputs and the result go to
+      // the player's storage, and a shift-clicked inventory item that belongs in
+      // an input slot goes there first (SmithingMenu.canMoveIntoInputSlots).
+      if (here.inv == &st.smith_inputs) {
+        remaining = move_to_player_storage(st, stack);
+      } else {
+        const int input = smith_input_slot_for(st, stack.item);
+        remaining = input >= 0 ? st.smith_inputs.add_in_range(input, 1, stack)
+                               : st.inventory.add_in_range(here.index < mc::world::kMainFirstSlot
+                                                               ? mc::world::kMainFirstSlot
+                                                               : mc::world::kHotbarFirstSlot,
+                                                           here.index < mc::world::kMainFirstSlot
+                                                               ? mc::world::kMainSlots
+                                                               : mc::world::kHotbarSlots,
+                                                           stack);
+      }
+    } else if (st.crafting_table()) {
+      // CraftingMenu.quickMoveStack. A stack from the player's main inventory or
+      // hotbar tries the 3x3 grid *first* — that is what makes a shift-click on
+      // an ingredient auto-fill the grid — and only swaps main <-> hotbar when
+      // the grid has no room for what is left. A grid stack goes to main, then
+      // the hotbar.
+      if (here.inv == &st.craft3x3) {
+        remaining = move_to_player_storage(st, stack);
+      } else {
+        remaining = st.craft3x3.add_in_range(0, mc::world::kCraftingMenuGridSlots, stack);
+        if (remaining > 0) {
+          mc::world::ItemStack rest = stack;
+          rest.count = remaining;
+          remaining = here.index < mc::world::kMainFirstSlot
+                          ? st.inventory.add_in_range(mc::world::kMainFirstSlot,
+                                                      mc::world::kMainSlots, rest)
+                          : st.inventory.add_in_range(mc::world::kHotbarFirstSlot,
+                                                      mc::world::kHotbarSlots, rest);
+        }
+      }
+    } else if (here.inv == &st.craft2x2 ||
+               (here.index >= mc::world::kArmorFirstSlot &&
+                here.index < mc::world::kArmorFirstSlot + mc::world::kArmorSlots) ||
+               here.index == mc::world::kOffhandSlot) {
+      // InventoryMenu.quickMoveStack: the 2x2, the armour and the offhand all go
+      // to main + hotbar. Vanilla also *auto-equips* armour and the offhand from
+      // a shift-click here; the item table does not carry the equipment slot an
+      // item belongs to, so that part is not modelled (see docs/PHASE3.md).
+      remaining = move_to_player_storage(st, stack);
     } else {
+      // Main <-> hotbar: the player menu's own behaviour, and what vanilla does
+      // here too. Note the player's 2x2 is deliberately *not* auto-filled —
+      // only a crafting table's grid is.
       remaining =
           here.index < mc::world::kMainFirstSlot
               ? st.inventory.add_in_range(mc::world::kMainFirstSlot, mc::world::kMainSlots, stack)
@@ -2287,6 +2569,9 @@ void apply_window_click(PlayState& st, int slot, int button, int click_type, boo
       return;
     const mc::world::ItemStack a = here.inv->get(here.index);
     const mc::world::ItemStack b = target.inv->get(target.index);
+    // Both directions have to satisfy the destination's mayPlace.
+    if (!menu_slot_accepts(st, target, a) || !menu_slot_accepts(st, here, b))
+      return;
     here.inv->set(here.index, b);
     target.inv->set(target.index, a);
     touch_ref(here);
@@ -2369,7 +2654,10 @@ void handle_window_click(PlayState& st, mc::net::Reader& r) {
     return;
   // A click against a superseded revision — or one whose cursor disagrees with
   // ours — means the client is working from a stale view. Correct it instead of
-  // applying the click to state it never saw.
+  // applying the click to state it never saw. Only the item id and count are
+  // comparable: the wire carries *hashes* for components, so a damaged stack
+  // and a fresh one are indistinguishable here (the click still applies to our
+  // own authoritative cursor, so this weakens anti-cheat, not correctness).
   if (state_id != static_cast<uint32_t>(st.state_id) || carried.item != st.cursor.item ||
       carried.count != st.cursor.count) {
     log::debug("window: stale click from ", st.name, " (state ", state_id, " vs ", st.state_id,
@@ -2390,20 +2678,24 @@ void handle_window_click(PlayState& st, mc::net::Reader& r) {
   }
   std::vector<int> changed_slots;
   bool full_resync = false;
-  apply_window_click(st, slot, button, static_cast<int>(click_type), creative, &changed_slots,
-                     &full_resync);
-  // Anything that moves inside the craft area re-derives the result slot, the
-  // way vanilla's slotsChanged -> slotChangedCraftingGrid does. Slot 0 is then
-  // part of the same update batch.
+  apply_window_click(
+      st, slot, button, static_cast<int>(click_type), creative, &changed_slots,
+      &full_resync); // Anything that can move items in or out of the craft area re-derives the
+  // result slot, the way vanilla's slotsChanged -> slotChangedCraftingGrid does.
+  // Slot 0 is then part of the same update batch. A full resync does not name
+  // the slots it touched, so the grid may have gained an ingredient without any
+  // craft-area slot being listed (a shift-click auto-filling it, or an
+  // unhandled click type) — re-derive unconditionally in that case.
   if (menu_has_result(st)) {
-    const bool touched = std::any_of(changed_slots.begin(), changed_slots.end(), [&](int s) {
-      return s != mc::world::kMenuResultSlot && is_craft_area_slot(st, s);
-    });
+    const int result_slot = menu_result_slot(st);
+    const bool touched =
+        full_resync || std::any_of(changed_slots.begin(), changed_slots.end(), [&](int s) {
+          return s != result_slot && is_craft_area_slot(st, s);
+        });
     if (touched) {
-      recompute_craft_result(st);
-      if (std::find(changed_slots.begin(), changed_slots.end(), mc::world::kMenuResultSlot) ==
-          changed_slots.end())
-        changed_slots.push_back(mc::world::kMenuResultSlot);
+      recompute_menu_result(st);
+      if (std::find(changed_slots.begin(), changed_slots.end(), result_slot) == changed_slots.end())
+        changed_slots.push_back(result_slot);
     }
   }
   // An open container's contents may have moved (even a quick-move, which
@@ -2448,7 +2740,7 @@ void handle_set_creative_slot(PlayState& st, mc::net::Reader& r) {
   // so if we still think a container is open, the client has already left it.
   // Drop our stale view *silently* — a clientbound close would be applied to
   // the creative screen the client is actually showing and close that instead.
-  if (st.open.container || st.crafting_table)
+  if (st.block_menu())
     close_open_window(st, false);
   // The player menu's 2x2 grid (slots 1..4) is the menu's own craft area, so a
   // write there lands in the grid and re-derives the result (the creative
@@ -2475,7 +2767,7 @@ void handle_set_creative_slot(PlayState& st, mc::net::Reader& r) {
   sync_player_slot(st, inv_slot);
 }
 
-// ServerboundSetCarriedItem (0x2e): [slot i16] — the player selected a hotbar
+// ServerboundSetCarriedItem (0x35): [slot i16] — the player selected a hotbar
 // slot. Vanilla does not answer this with a packet (the client already knows),
 // it just moves the player's selected slot.
 void handle_set_carried_item(PlayState& st, mc::net::Reader& r) {
@@ -2581,7 +2873,12 @@ void apply_gamemode(PlayState& st, uint8_t gm) {
 // and relay an entity teleport to viewers.
 void do_teleport(PlayState& st, double x, double y, double z, float yaw, float pitch) {
   static std::atomic<int> s_teleport_id{1};
-  int tid = s_teleport_id.fetch_add(1);
+  const int tid = s_teleport_id.fetch_add(1);
+  // Copy the player in the same lock scope that updates its stance: the
+  // broadcast below then uses a self-contained copy instead of re-acquiring the
+  // registry (which needed a sentinel to tell "found" from "disconnected").
+  Player self;
+  bool found = false;
   {
     std::lock_guard<std::mutex> lock(g_players_mutex);
     for (auto& pl : g_players) {
@@ -2596,6 +2893,8 @@ void do_teleport(PlayState& st, double x, double y, double z, float yaw, float p
         pl.relay_z = z;
         pl.relay_yaw = angle_to_byte(yaw);
         pl.relay_pitch = angle_to_byte(pitch);
+        self = pl;
+        found = true;
         break;
       }
     }
@@ -2619,24 +2918,12 @@ void do_teleport(PlayState& st, double x, double y, double z, float yaw, float p
     write(*st.io, st.threshold, std::move(p).take());
   }
   // Broadcast entity teleport to viewers so they see the jump immediately.
-  {
-    Player tmp;
-    tmp.entity_id = -1;
-    {
-      std::lock_guard<std::mutex> lock(g_players_mutex);
-      for (const auto& pl : g_players)
-        if (pl.io == st.io) {
-          tmp = pl;
-          break;
-        }
-    }
-    if (tmp.entity_id >= 0) {
-      const auto payload = make_entity_teleport(tmp);
-      std::lock_guard<std::mutex> lock(g_players_mutex);
-      for (const auto& pl : g_players)
-        if (pl.io != st.io)
-          write(*pl.io, pl.threshold, payload);
-    }
+  if (found) {
+    const auto payload = make_entity_teleport(self);
+    std::lock_guard<std::mutex> lock(g_players_mutex);
+    for (const auto& pl : g_players)
+      if (pl.io != st.io)
+        write(*pl.io, pl.threshold, payload);
   }
   // Stream new chunks if the holder crossed a chunk boundary.
   stream_chunks(st, static_cast<int>(std::floor(x / 16.0)), static_cast<int>(std::floor(z / 16.0)));
@@ -3165,7 +3452,7 @@ constexpr PlayHandler kPlayHandlers[] = {
     {"arm_animation", handle_arm_animation},
     // Creative inventory.
     {"set_creative_slot", handle_set_creative_slot},
-    {"held_item_slot", handle_set_carried_item}, // ServerboundSetCarriedItem (0x2e)
+    {"held_item_slot", handle_set_carried_item}, // ServerboundSetCarriedItem (0x35)
     // Window protocol: menu clicks and close (Phase 3 milestones B and C).
     {"window_click", handle_window_click},
     {"close_window", handle_container_close},

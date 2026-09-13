@@ -68,6 +68,32 @@ constexpr int kCraftingMenuMainFirstSlot = kMenuCraftFirstSlot + kCraftingMenuGr
 constexpr int kCraftingMenuHotbarFirstSlot = kCraftingMenuMainFirstSlot + kMainSlots;    // 37
 constexpr int kMenuCraftingTypeId = 12;
 
+// --- smithing table menu (SmithingMenu via ItemCombinerMenu) ----------------
+// Its four own slots come first, in index order: the template, the base, the
+// addition and then the result (ItemCombinerMenuSlotDefinition requires the
+// result index to follow the last input). 40 slots total. Unlike the crafting
+// table the result is *not* slot 0, so the player slots shift again.
+constexpr int kSmithingInputSlots = 3;
+constexpr int kSmithingTemplateSlot = 0;
+constexpr int kSmithingBaseSlot = 1;
+constexpr int kSmithingAdditionSlot = 2;
+constexpr int kSmithingResultSlot = 3;
+constexpr int kSmithingMenuMainFirstSlot = kSmithingResultSlot + 1;                   // 4
+constexpr int kSmithingMenuHotbarFirstSlot = kSmithingMenuMainFirstSlot + kMainSlots; // 31
+constexpr int kSmithingMenuSize = kSmithingMenuHotbarFirstSlot + kHotbarSlots;        // 40
+constexpr int kMenuSmithingTypeId = 21;
+
+// --- stonecutter menu (StonecutterMenu) ------------------------------------
+// Input, result, then the standard 36: 38 slots (INV_SLOT_START = 2).
+constexpr int kStonecutterInputSlot = 0;
+constexpr int kStonecutterResultSlot = 1;
+constexpr int kStonecutterMenuMainFirstSlot = 2;                                            // 2
+constexpr int kStonecutterMenuHotbarFirstSlot = kStonecutterMenuMainFirstSlot + kMainSlots; // 29
+constexpr int kStonecutterMenuSize = kStonecutterMenuHotbarFirstSlot + kHotbarSlots;        // 38
+constexpr int kMenuStonecutterTypeId = 24;
+// StonecutterMenu's one data slot carries the selected recipe index.
+constexpr int kStonecutterSelectedRecipeDataSlot = 0;
+
 // Menu slot -> player inventory slot, or -1 for the crafting result/grid
 // (which are backed by the menu's own 5-slot craft area, not the inventory).
 int menu_slot_to_inventory_slot(int menu_slot);
