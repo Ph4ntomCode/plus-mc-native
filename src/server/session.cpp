@@ -162,7 +162,12 @@ std::vector<uint8_t> make_player_info_add(const Player& p) {
   w.varint(0); // latency (ping)
   w.u8(0);     // display name: absent
   w.varint(0); // list priority
-  w.u8(0);     // hat: not visible
+  // `UPDATE_HAT`, the low bit of the HAT model part in the player's synched
+  // customisation byte. Vanilla sends isModelPartShown(PlayerModelPart.HAT),
+  // true for a normal player. Note this flag reaches only PlayerTabOverlay
+  // (the tab-list head); in-world layers come from the entity data packet
+  // (make_player_entity_data), not from here.
+  w.u8(1); // hat: visible in the tab list
   return std::move(w).take();
 }
 
@@ -252,6 +257,38 @@ std::vector<uint8_t> make_player_spawn(const Player& p) {
   return std::move(w).take();
 }
 
+// Synched-data index of `Avatar.DATA_PLAYER_MODE_CUSTOMISATION` in 776. Ids are
+// a running count up the class hierarchy (SynchedEntityData.defineId ->
+// ClassTreeIdRegistry): Entity defines 8 accessors (0..7), LivingEntity 7 more
+// (8..14), then Avatar.DATA_PLAYER_MAIN_HAND takes 15, leaving 16 here.
+constexpr uint8_t kPlayerModelCustomisationIndex = 16;
+// EntityDataSerializers registration order puts BYTE first, so its serializer
+// id is 0.
+constexpr uint32_t kByteSerializerId = 0;
+// PlayerModelPart is a bitmask by enum ordinal: CAPE 0, JACKET 1, LEFT_SLEEVE 2,
+// RIGHT_SLEEVE 3, LEFT_PANTS_LEG 4, RIGHT_PANTS_LEG 5, HAT 6. 0x7F shows every
+// second-skin layer, which is what a stock client reports in Client Information.
+constexpr uint8_t kModelPartAll = 0x7F;
+
+// Clientbound Set Entity Data (0x63) carrying a player's second-skin-layer mask.
+//
+// `Avatar.defineSynchedData` initialises DATA_PLAYER_MODE_CUSTOMISATION to
+// `(byte)0`, so a client that is never sent this value renders every player
+// with no cape and no outer skin layer at all (hat/hair, jacket, sleeves,
+// trousers) — which is exactly what a player sees when the server omits it.
+// Vanilla syncs whatever the client reports in its Client Information packet;
+// we have no configuration-state handling yet, so we send all-layers-shown.
+std::vector<uint8_t> make_player_entity_data(const Player& p) {
+  mc::net::Writer w;
+  w.varint(kPlaySetEntityDataId);
+  w.varint(static_cast<uint32_t>(p.entity_id));
+  w.u8(kPlayerModelCustomisationIndex);
+  w.varint(kByteSerializerId);
+  w.u8(kModelPartAll);
+  w.u8(0xFF); // end of synched data
+  return std::move(w).take();
+}
+
 // Clientbound Player Info Remove (0x45): remove a player from the tab list.
 std::vector<uint8_t> make_player_remove(const Player& p) {
   mc::net::Writer w;
@@ -269,6 +306,42 @@ std::vector<uint8_t> make_remove_entities(const Player& p) {
   w.varint(static_cast<uint32_t>(p.entity_id));
   return std::move(w).take();
 }
+
+// Drops `io` from the registry and tells every survivor the player left —
+// Remove Entities (0x4d) then Player Info Remove (0x45), vanilla's leave burst.
+// Erasure and the writes share one registry-lock scope, so a survivor's stream
+// cannot be torn down mid-broadcast.
+void drop_registry_entry(mc::net::Stream& io, const Player& p) {
+  std::lock_guard<std::mutex> lock(g_players_mutex);
+  for (auto it = g_players.begin(); it != g_players.end();) {
+    if (it->io == &io)
+      it = g_players.erase(it);
+    else
+      ++it;
+  }
+  const std::vector<uint8_t> despawn = make_remove_entities(p);
+  const std::vector<uint8_t> remove = make_player_remove(p);
+  for (const auto& o : g_players) {
+    write(*o.io, o.threshold, despawn);
+    write(*o.io, o.threshold, remove);
+  }
+}
+
+// A registry entry is live exactly as long as this guard is. Removal is RAII
+// rather than a tail block because the join burst has many `return false`
+// paths after registration (a client that drops mid-burst makes a chunk write
+// fail): without the guard, such a return strands a dangling `io` in g_players
+// and the next broadcaster dereferences a destroyed transport.
+struct RegistryEntry {
+  mc::net::Stream* io;
+  Player player;
+  RegistryEntry(mc::net::Stream* stream, const Player& p) : io(stream), player(p) {}
+  ~RegistryEntry() {
+    drop_registry_entry(*io, player);
+  }
+  RegistryEntry(const RegistryEntry&) = delete;
+  RegistryEntry& operator=(const RegistryEntry&) = delete;
+};
 
 int64_t monotonic_ms() {
   return std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -730,6 +803,40 @@ std::string held_item_name(const PlayState& st) {
   return std::string(mc::world::ItemRegistry::instance().name_of(held.item));
 }
 
+std::string item_name_of(const mc::world::ItemStack& stack) {
+  if (stack.empty())
+    return {};
+  return std::string(mc::world::ItemRegistry::instance().name_of(stack.item));
+}
+
+// The inventory slot a placement should use: the hand the client says it used
+// (0 = main, 1 = offhand) when that hand holds a block item, else the other
+// hand. Vanilla's ServerPlayerGameMode.useItemOn falls back like this, which is
+// what makes placing a block from the offhand work with an empty main hand.
+int placement_source_slot(const PlayState& st, uint32_t hand) {
+  const int first = hand == 1 ? mc::world::kOffhandSlot : st.held_slot;
+  const int second = hand == 1 ? st.held_slot : mc::world::kOffhandSlot;
+  const int order[2] = {first, second};
+  for (int slot : order) {
+    const mc::world::ItemStack& stack = st.inventory.get(slot);
+    if (!stack.empty() && mc::world::ItemRegistry::instance().is_block_item(stack.item))
+      return slot;
+  }
+  return -1;
+}
+
+// Damages the main-hand tool by one for a block broken in survival and reports
+// whether the item broke. Vanilla only damages items that carry a tool
+// component (a bare hand, a torch or armour is unaffected).
+bool damage_main_hand_tool(PlayState& st) {
+  mc::world::ItemStack stack = st.inventory.get(st.held_slot);
+  if (!stack.has_tool())
+    return false;
+  const bool broke = stack.damage_by(1);
+  st.inventory.set(st.held_slot, stack);
+  return broke;
+}
+
 // Handlers run with `r` positioned right after the packet id varint.
 // Clientbound chunk-data body for (cx, cz): the real chunk from the world
 // encoder when a world is configured, else the byte-validated void body.
@@ -979,6 +1086,10 @@ void handle_block_dig(PlayState& st, mc::net::Reader& r) {
     write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(seq)));
     for (const auto& d : drops)
       spawn_item_drop(bx, by, bz, d);
+    // Survival wears the tool out; a tool that reaches max damage is destroyed
+    // (vanilla's ItemStack.hurtAndBreak). Creative tools never wear.
+    if (cur_gm == 0 && damage_main_hand_tool(st))
+      log::info(st.name, " tool broke while mining at (", bx, ", ", by, ", ", bz, ")");
     log::info(st.name, " broke block at (", bx, ", ", by, ", ", bz, ")");
   };
   if (action == 2) { // STOP_DESTROY_BLOCK — finishes mining
@@ -1052,17 +1163,15 @@ void handle_block_place(PlayState& st, mc::net::Reader& r) {
         cur_gm = pl.gamemode;
         break;
       }
-  }
-  // The block comes from the stack in the selected hotbar slot, not a global
-  // "held item" string: non-block items cannot be placed, and in creative the
-  // stack is not consumed.
-  const std::string place_item = held_item_name(st);
-  if (place_item.empty() ||
-      !mc::world::ItemRegistry::instance().is_block_item(
-          mc::world::ItemRegistry::instance().id_of(place_item).value_or(0))) {
+  } // The block comes from the stack in the hand the client used (or the other
+  // hand, when that one cannot place) — not from a global "held item" string.
+  // Non-block items cannot be placed, and in creative the stack is not consumed.
+  const int src_slot = placement_source_slot(st, hand);
+  if (src_slot < 0) {
     write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(sequence)));
     return;
   }
+  const std::string place_item = item_name_of(st.inventory.get(src_slot));
   if (!st.settings->world) {
     write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(sequence)));
     return;
@@ -1104,9 +1213,9 @@ void handle_block_place(PlayState& st, mc::net::Reader& r) {
   // Survival consumes one item; creative leaves the stack alone. The slot sync
   // to the client arrives with the window protocol (milestone B).
   if (cur_gm != 1) {
-    mc::world::ItemStack after = held_stack(st);
+    mc::world::ItemStack after = st.inventory.get(src_slot);
     after.shrink(1);
-    st.inventory.set(st.held_slot, after);
+    st.inventory.set(src_slot, after);
   }
   log::info(st.name, " placed ", place_item, " at (", px, ", ", py, ", ", pz, ")");
 }
@@ -1510,16 +1619,31 @@ bool handle_command(PlayState& st, const std::string& raw_line) {
         return true;
       }
       count = *c;
-    }
-    // Vanilla gives into the player's inventory (Inventory.add prefers the
+    } // Vanilla gives into the player's inventory (Inventory.add prefers the
     // selected slot, then any stack with room, then the first empty slot) and
     // tells the player what did not fit. The slot sync to the client arrives
     // with the window protocol (milestone B).
     mc::world::ItemStack stack = mc::world::ItemStack::of_id(iid, count);
     const int leftover = st.inventory.add(stack, st.held_slot);
     send_feedback(st, "Gave " + std::to_string(count - leftover) + " [" + norm + "] to " + st.name);
-    if (leftover > 0)
+    if (leftover > 0) {
+      // Vanilla drops what does not fit at the player's feet rather than
+      // silently discarding it, so say that and actually do it.
+      double px = 0, py = 0, pz = 0;
+      {
+        std::lock_guard<std::mutex> lock(g_players_mutex);
+        for (const auto& pl : g_players)
+          if (pl.io == st.io) {
+            px = pl.x;
+            py = pl.y;
+            pz = pl.z;
+            break;
+          }
+      }
+      spawn_item_drop(static_cast<int>(std::floor(px)), static_cast<int>(std::floor(py)),
+                      static_cast<int>(std::floor(pz)), mc::world::BlockDrop{norm, leftover});
       send_feedback(st, "Inventory full: " + std::to_string(leftover) + " item(s) dropped");
+    }
     log::info(st.name, " give ", norm, " x", count - leftover);
     return true;
   }
@@ -1927,6 +2051,81 @@ bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& setting
       return false;
   }
 
+  // ---- Register with the global player registry and announce presence. ----
+  // Mirrors vanilla 26.2's placeNewPlayer: the newcomer receives every online
+  // player's tab entry, then its own entry is broadcast to everyone (itself
+  // included) — all of it *before* sendLevelInfo and the chunk batch. Ordering
+  // matters but is not fatal: AbstractClientPlayer.getPlayerInfo() only
+  // short-circuits when the cached value is non-null, so it re-looks-up the
+  // entry until it arrives; until then the renderer falls back to
+  // DefaultPlayerSkin (Steve/Alex), i.e. a visible default-skin flash on the
+  // first frames rather than a permanently wrong skin.
+  Player me{&io,
+            name,
+            {},
+            threshold,
+            entity_id,
+            static_cast<uint8_t>(settings.gamemode),
+            properties,
+            settings.spawn_x,
+            settings.spawn_y,
+            settings.spawn_z,
+            0.0f,
+            0.0f,
+            false,
+            settings.spawn_x,
+            settings.spawn_y,
+            settings.spawn_z,
+            0,
+            0};
+  std::memcpy(me.uuid, uuid, 16); // Player's own identity; the leave path reuses it
+  {
+    // Register, then announce presence. Writes to other players happen under
+    // the registry lock (lock order players -> write) so a recipient cannot
+    // tear down its transport mid-broadcast; writes to a recipient that has
+    // just disconnected simply fail and the broadcast continues.
+    std::lock_guard<std::mutex> lock(g_players_mutex);
+    // Enforce the advertised cap atomically with registration (no overbooking
+    // race between the size check and the push). The disconnect goes out after
+    // Join Game — clients accept a play-state disconnect at any time.
+    if (g_players.size() >= static_cast<size_t>(settings.max_players)) {
+      send_play_disconnect_json(io, threshold, "The server is full");
+      log::info(name, " rejected: server full (", g_players.size(), "/", settings.max_players, ")");
+      return false;
+    }
+    g_players.push_back(me);
+    // To me: my own tab entry, then each existing player's entry + spawn +
+    // synched data.
+    write(io, threshold, make_player_info_add(me));
+    // My own entity's synched data, with no Add Entity: the client creates the
+    // local player itself. Its skin layers (and cape) stay hidden without this.
+    write(io, threshold, make_player_entity_data(me));
+    for (const auto& o : g_players) {
+      if (o.io == &io)
+        continue;
+      write(io, threshold, make_player_info_add(o));
+      write(io, threshold, make_player_spawn(o));
+      write(io, threshold, make_player_entity_data(o));
+    }
+    // To everyone else: my tab entry + spawn + synched data.
+    const std::vector<uint8_t> add_me = make_player_info_add(me);
+    const std::vector<uint8_t> spawn_me = make_player_spawn(me);
+    const std::vector<uint8_t> data_me = make_player_entity_data(me);
+    for (const auto& o : g_players) {
+      if (o.io == &io)
+        continue;
+      write(*o.io, o.threshold, add_me);
+      write(*o.io, o.threshold, spawn_me);
+      write(*o.io, o.threshold, data_me);
+    }
+  }
+
+  // Presence is live from here until run_play returns, on every path: the
+  // writes below (level info, the whole seed burst) can fail if the client
+  // drops mid-join, and the guard is what keeps the registry free of dangling
+  // transports in that case.
+  RegistryEntry presence{&io, me};
+
   // Game Event: level chunks load start. Vanilla sends this in sendLevelInfo()
   // immediately after the default spawn position, and the client's
   // LevelLoadTracker only leaves its WaitingForServer state on this packet
@@ -2025,65 +2224,6 @@ bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& setting
       return false;
     log::debug("spawn burst: ", sent, " chunks (", side, "x", side, " around ", spawn_cx, ",",
                spawn_cz, ")");
-  }
-
-  // ---- Register with the global player registry and announce presence. ----
-  // Mirrors vanilla 26.2: everyone already in play receives the newcomer's tab
-  // entry + Add Entity spawn once the newcomer's world is ready (right after
-  // its chunk batch), and the newcomer receives its own tab entry plus every
-  // existing player's entry + spawn. (Vanilla sends the tab entries before the
-  // chunks; here they follow the batch — clients accept adds any time in play.)
-  Player me{&io,
-            name,
-            {},
-            threshold,
-            entity_id,
-            static_cast<uint8_t>(settings.gamemode),
-            properties,
-            settings.spawn_x,
-            settings.spawn_y,
-            settings.spawn_z,
-            0.0f,
-            0.0f,
-            false,
-            settings.spawn_x,
-            settings.spawn_y,
-            settings.spawn_z,
-            0,
-            0};
-  std::memcpy(me.uuid, uuid, 16);
-  {
-    // Register, then announce presence. Writes to other players happen under
-    // the registry lock (lock order players -> write) so a recipient cannot
-    // tear down its transport mid-broadcast; writes to a recipient that has
-    // just disconnected simply fail and the broadcast continues.
-    std::lock_guard<std::mutex> lock(g_players_mutex);
-    // Enforce the advertised cap atomically with registration (no overbooking
-    // race between the size check and the push). The disconnect goes out after
-    // Join Game — clients accept a play-state disconnect at any time.
-    if (g_players.size() >= static_cast<size_t>(settings.max_players)) {
-      send_play_disconnect_json(io, threshold, "The server is full");
-      log::info(name, " rejected: server full (", g_players.size(), "/", settings.max_players, ")");
-      return false;
-    }
-    g_players.push_back(me);
-    // To me: my own tab entry, then each existing player's entry + spawn.
-    write(io, threshold, make_player_info_add(me));
-    for (const auto& o : g_players) {
-      if (o.io == &io)
-        continue;
-      write(io, threshold, make_player_info_add(o));
-      write(io, threshold, make_player_spawn(o));
-    }
-    // To everyone else: my tab entry + spawn.
-    const std::vector<uint8_t> add_me = make_player_info_add(me);
-    const std::vector<uint8_t> spawn_me = make_player_spawn(me);
-    for (const auto& o : g_players) {
-      if (o.io == &io)
-        continue;
-      write(*o.io, o.threshold, add_me);
-      write(*o.io, o.threshold, spawn_me);
-    }
   }
 
   // Initial SetTime sync so the client's clock starts at the server's day.
@@ -2192,27 +2332,9 @@ bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& setting
   if (ka_thread.joinable())
     ka_thread.join();
 
-  // Leave: drop me from the registry and broadcast my departure (in-world
-  // despawn + tab-list removal) to everyone else, mirroring vanilla's leave
-  // burst: Remove Entities (0x4d) then Player Info Remove (0x45). Erasure and
-  // the writes to survivors happen under one registry-lock scope: no session
-  // can join/leave concurrently, so the surviving streams are all alive.
-  {
-    std::lock_guard<std::mutex> lock(g_players_mutex);
-    for (auto it = g_players.begin(); it != g_players.end();) {
-      if (it->io == &io) {
-        it = g_players.erase(it);
-      } else {
-        ++it;
-      }
-    }
-    const std::vector<uint8_t> despawn = make_remove_entities(me);
-    const std::vector<uint8_t> remove = make_player_remove(me);
-    for (const auto& o : g_players)
-      write(*o.io, o.threshold, despawn);
-    for (const auto& o : g_players)
-      write(*o.io, o.threshold, remove);
-  }
+  // `presence` goes out of scope here: it removes me from the registry and
+  // broadcasts my departure (Remove Entities then Player Info Remove) under
+  // the registry lock, exactly like vanilla's removePlayer leave burst.
   return true;
 }
 

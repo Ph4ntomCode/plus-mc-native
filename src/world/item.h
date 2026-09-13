@@ -87,9 +87,16 @@ struct ItemStack {
   bool is_damageable() const {
     return count > 0 && ItemRegistry::instance().is_damageable(item);
   }
+  // Whether the item carries a tool component (pickaxe/axe/shovel/hoe/shears/
+  // sword). Vanilla damages these — and only these — when a block is broken.
+  bool has_tool() const;
+  int max_damage() const;
   // The remaining durability, or -1 when the item is not damageable.
   int remaining_durability() const;
   bool max_damaged() const;
+  // Applies `amount` of durability damage. Returns true when the item broke
+  // (the caller should clear the slot); a non-damageable stack never changes.
+  bool damage_by(int amount);
 
   // Two stacks merge only when they are the same item in the same state.
   bool same_item(const ItemStack& other) const {

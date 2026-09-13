@@ -128,9 +128,17 @@ recipe and durability interaction is expressed as slot mutations.
   hotbar slot** (`PlayState::inventory` / `held_slot`). Before this the server
   kept one global "held item" string and ignored the selection entirely:
   `set_creative_mode_slot` (SB `0x38`) writes the player *menu* slot through the
-  mapping and rejects oversized stacks like vanilla, `set_carried_item` (SB
-  `0x35`) moves the selection, and `block-interact` now fills two hotbar slots
-  with different blocks and asserts the switch changes what is placed.
+  mapping and rejects oversized stacks like vanilla,  `set_carried_item` (SB `0x35`) moves the selection, and `block-interact` now
+  fills two hotbar slots with different blocks and asserts the switch changes
+  what is placed.
+- **Offhand placement, tool wear and an honest `/give`.** Placement resolves the
+  hand the client reports (`block_place` carries 0 = main, 1 = offhand) and
+  falls back to the other hand when the reported one holds nothing placeable,
+  mirroring `ServerPlayerGameMode.useItemOn`; survival breaking wears the
+  main-hand tool by one per block and destroys it at `max_damage` (vanilla's
+  `hurtAndBreak`), with only tool-component items wearing at all — a bare hand,
+  a torch or armour is unaffected. `/give` overflow is dropped at the player's
+  feet instead of being silently discarded, and says so.
 - Verified: Release **20/20**, ASan **20/20**, format gate exit 0.
 
 ### Still to do for A

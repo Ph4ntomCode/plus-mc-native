@@ -100,12 +100,32 @@ bool ItemRegistry::is_damageable(int32_t id) const {
   return item && (item->flags & kItemIsDamageable) != 0;
 }
 
+bool ItemStack::has_tool() const {
+  const GeneratedItem* def = ItemRegistry::instance().by_id(item);
+  return count > 0 && def && (def->flags & kItemHasTool) != 0;
+}
+
+int ItemStack::max_damage() const {
+  const GeneratedItem* def = ItemRegistry::instance().by_id(item);
+  return def ? static_cast<int>(def->max_damage) : 0;
+}
+
+bool ItemStack::damage_by(int amount) {
+  if (!is_damageable() || amount <= 0)
+    return false;
+  damage += amount;
+  if (damage < max_damage())
+    return false;
+  // Broken: vanilla destroys the stack outright rather than leaving it at 0
+  // durability. The caller decides whether it also syncs or plays a sound.
+  clear();
+  return true;
+}
+
 int ItemStack::remaining_durability() const {
   if (!is_damageable())
     return -1;
-  const GeneratedItem* def = ItemRegistry::instance().by_id(item);
-  const int max_damage = def ? static_cast<int>(def->max_damage) : 0;
-  const int left = max_damage - damage;
+  const int left = max_damage() - damage;
   return left > 0 ? left : 0;
 }
 

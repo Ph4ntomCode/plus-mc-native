@@ -78,10 +78,15 @@ def main() -> None:
             assert eid > 0
 
             seen = {"chunks": {}, "batch_size": None, "ka": 0, "info": [], "spawns": [],
-                    "game_events": []}
+                    "game_events": [], "own_info_seq": None, "own_hat": None,
+                    "first_chunk_seq": None}
+            seq = 0
             for _ in range(400):
                 pid, body = a.read_pkt()
+                seq += 1
                 if pid == 0x2D:  # level chunk with light
+                    if seen["first_chunk_seq"] is None:
+                        seen["first_chunk_seq"] = seq
                     x, z = struct.unpack(">ii", body[:8])
                     seen["chunks"][(x, z)] = body
                 elif pid == 0x0B:  # chunk batch finished
@@ -97,7 +102,11 @@ def main() -> None:
                     JT.unpack_keepalive(a, body)
                     seen["ka"] += 1
                 elif pid == 0x46:
-                    seen["info"].extend(JT.decode_player_info_add(body))
+                    for entry in JT.decode_player_info_add_entries(body):
+                        seen["info"].append(entry["name"])
+                        if entry["name"] == PLAYER:
+                            seen["own_info_seq"] = seq
+                            seen["own_hat"] = entry["hat"]
                 elif pid == 0x01:
                     seen["spawns"].append(JT.decode_spawn_entity(body))
             # The spawn burst covers the whole advertised view distance
@@ -116,6 +125,24 @@ def main() -> None:
                 f"leave the loading screen; saw {seen['game_events']}")
             assert 3 in [r for r, _ in seen["game_events"]], seen["game_events"]  # change_game_mode
             print("game events: level_chunks_load_start + change_game_mode before the batch")
+
+            # The local player's tab entry must arrive before the first chunk.
+            # AbstractClientPlayer.getPlayerInfo() caches its one-and-only
+            # PlayerInfo lookup in a field, so an entry that lands after the
+            # world starts rendering pins that player to the default skin — and
+            # no default skin carries a cape or the textures property.
+            assert seen["own_info_seq"] is not None, (
+                "no tab entry for the local player before the chunk batch")
+            assert seen["first_chunk_seq"] is not None
+            assert seen["own_info_seq"] < seen["first_chunk_seq"], (
+                f"local tab entry #{seen['own_info_seq']} must precede the first "
+                f"chunk #{seen['first_chunk_seq']}: the client caches a null "
+                "PlayerInfo, so a late entry means the default skin and no cape")
+            assert seen["own_hat"] == 1, (
+                f"hat/outer-skin-layer flag is {seen['own_hat']}, expected 1 "
+                "(vanilla writes isModelPartShown(PlayerModelPart.HAT); 0 hides "
+                "every player's second skin layer)")
+            print("tab entry precedes the chunk batch; hat layer enabled")
 
             assert seen["batch_size"] == 25, seen["batch_size"]
             assert len(seen["chunks"]) == 25, sorted(seen["chunks"])

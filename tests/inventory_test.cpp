@@ -101,9 +101,18 @@ int main() {
   // Durability: the damage component caps at max_damage.
   ItemStack pick = ItemStack::of("minecraft:diamond_pickaxe", 1);
   check(pick.remaining_durability() == 1561, "a fresh pickaxe has full durability");
+  check(pick.has_tool(), "a pickaxe carries a tool component");
+  check(!ItemStack::of("minecraft:stone", 1).has_tool(), "stone is not a tool");
   pick.damage = 1561;
   check(pick.max_damaged() && pick.remaining_durability() == 0, "a fully damaged tool is spent");
   check(stone.remaining_durability() == -1, "non-damageable items have no durability");
+  // damage_by() wears the item and destroys it at max damage (vanilla never
+  // leaves a 0-durability stack behind).
+  ItemStack wear = ItemStack::of("minecraft:diamond_shovel", 1);
+  check(!wear.damage_by(1) && wear.damage == 1, "one use adds one damage");
+  check(wear.damage_by(1560) && wear.empty(), "reaching max damage destroys the tool");
+  ItemStack no_wear = ItemStack::of("minecraft:stone", 64);
+  check(!no_wear.damage_by(10) && no_wear.count == 64, "non-damageable items do not wear");
 
   // --- Inventory ------------------------------------------------------------
   Inventory inv(mc::world::kPlayerInventorySize);
@@ -145,6 +154,24 @@ int main() {
   // The crafting result and grid have no inventory slot behind them.
   check(mc::world::menu_slot_to_inventory_slot(0) == -1, "menu 0 (result) is not an inv slot");
   check(mc::world::menu_slot_to_inventory_slot(4) == -1, "menu 4 (craft grid) is not an inv slot");
+  // Every inv<->menu pair the mapping claims must round-trip both ways, and
+  // every menu slot outside the craft area must map to exactly one inv slot
+  // (the vanilla InventoryMenu constants: ARMOR 5..8, INV 9..35, hotbar 36..44,
+  // offhand 45).
+  int mapped = 0;
+  for (int menu = 1; menu <= 45; ++menu) {
+    const int inv = mc::world::menu_slot_to_inventory_slot(menu);
+    if (inv < 0)
+      continue;
+    ++mapped;
+    check(mc::world::inventory_slot_to_menu_slot(inv) == menu,
+          "menu slot " + std::to_string(menu) + " must round-trip through inv slot " +
+              std::to_string(inv));
+  }
+  check(mapped == 41, "41 of the 45 menu slots have a backing inventory slot");
+  check(mc::world::menu_slot_to_inventory_slot(mc::world::kMenuOffhandSlot) ==
+            mc::world::kOffhandSlot,
+        "menu 45 is the offhand slot");
 
   // --- Wire encoding --------------------------------------------------------
   {

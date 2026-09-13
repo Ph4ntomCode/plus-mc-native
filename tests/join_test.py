@@ -92,48 +92,61 @@ def offline_uuid(name: str) -> bytes:
     return bytes(out)
 
 
-def decode_player_info_add(body: bytes):
-    """Returns the names in a Player Info Update (0x46) body.
+def decode_player_info_add_entries(body: bytes):
+    """Decodes a Player Info Update (0x46) body into per-player dicts.
 
     Handles the 776 shape: u8 actions bitmask, prefixed array of players, each
     with per-action payloads in mask order (0x01 add player, 0x02 init chat,
     0x04 game mode, 0x08 listed, 0x10 latency, 0x20 display name, 0x40
-    priority, 0x80 hat).
+    priority, 0x80 hat). Requires the body to be consumed exactly, so a
+    field-order slip cannot hide behind trailing bytes.
     """
     actions = body[0]
     count, i = rd_varint(body, 1)
-    names = []
+    out = []
     for _ in range(count):
-        i += 16  # uuid
-        name = None
+        uuid = body[i:i + 16]
+        i += 16
+        entry = {"uuid": uuid, "name": None, "props": [], "hat": None}
         if actions & 0x01:
-            name, i = rd_string(body, i)
+            entry["name"], i = rd_string(body, i)
             nprops, i = rd_varint(body, i)
             for _ in range(nprops):
-                _, i = rd_string(body, i)
-                _, i = rd_string(body, i)
+                pn, i = rd_string(body, i)
+                pv, i = rd_string(body, i)
+                has = body[i]
                 i += 1  # has signature
-                if body[i - 1]:
-                    _, i = rd_string(body, i)
-            names.append(name)
+                ps = ""
+                if has:
+                    ps, i = rd_string(body, i)
+                entry["props"].append((pn, pv, has, ps))
         if actions & 0x02:
             i += 1  # initialize chat: has session (absent on this server)
         if actions & 0x04:
-            _, i = rd_varint(body, i)  # game mode
+            entry["gamemode"], i = rd_varint(body, i)
         if actions & 0x08:
-            i += 1  # listed
+            entry["listed"] = body[i]
+            i += 1
         if actions & 0x10:
-            _, i = rd_varint(body, i)  # latency
+            entry["latency"], i = rd_varint(body, i)
         if actions & 0x20:
             i += 1
             if body[i - 1]:
                 ln, i = rd_varint(body, i)
                 i += ln
         if actions & 0x40:
-            _, i = rd_varint(body, i)  # list priority
+            entry["list_order"], i = rd_varint(body, i)
         if actions & 0x80:
-            i += 1  # hat visible
-    return names
+            entry["hat"] = body[i]
+            i += 1
+        out.append(entry)
+    assert i == len(body), f"player info update: {len(body) - i} trailing byte(s)"
+    return out
+
+
+def decode_player_info_add(body: bytes):
+    """Returns the names in a Player Info Update (0x46) body."""
+    return [e["name"] for e in decode_player_info_add_entries(body)]
 
 
 def decode_spawn_entity(body: bytes):
@@ -143,6 +156,27 @@ def decode_spawn_entity(body: bytes):
     i += 16
     typ, _ = rd_varint(body, i)
     return eid, u, typ
+
+
+def decode_entity_data(body: bytes):
+    """Decodes Set Entity Data (0x63) into (entity id, {index: (serializer, value)}).
+
+    Layout is [varint eid] then repeated [u8 index][varint serializer][value]
+    terminated by 0xFF. Only the BYTE serializer (id 0) is modelled, which is
+    all this server sends; anything else is an error rather than a guess.
+    """
+    eid, i = rd_varint(body, 0)
+    data = {}
+    while body[i] != 0xFF:
+        index = body[i]
+        i += 1
+        ser, i = rd_varint(body, i)
+        assert ser == 0, f"unexpected synched-data serializer {ser} at index {index}"
+        data[index] = (ser, body[i])
+        i += 1
+    assert i == len(body) - 1, \
+        f"set entity data: {len(body) - 1 - i} byte(s) before/after the 0xFF terminator"
+    return eid, data
 
 
 def decode_rel_move(body: bytes):
@@ -247,6 +281,7 @@ class Client:
         self.sock = socket.create_connection((HOST, port), timeout=10)
         self.sock.settimeout(10)
         self.threshold = -1
+        self.entity_id = None  # the server's id for this player's own entity
 
     def send_pkt(self, pkt_id: int, body: bytes = b""):
         payload = varint(pkt_id) + body
@@ -346,6 +381,7 @@ class Client:
         while True:
             pid, body = self.read_pkt()
             if pid == 0x31:
+                self.entity_id = decode_login_body(body)["entity_id"]
                 return body, flags, saw_compression
 
 
@@ -376,13 +412,20 @@ def settle_play(client: "Client", label: str, want_ka: bool):
     Returns a dict of what was observed.
     """
     seen = {"batch_start": False, "chunks": 0, "chunk_coords": set(), "batch_size": None,
-            "ka": 0, "info": [], "spawns": []}
+            "ka": 0, "info": [], "spawns": [], "self_data": None,
+            "other_data": []}
 
     def note(pid: int, body: bytes):
         if pid == 0x46:
             seen["info"].extend(decode_player_info_add(body))
         elif pid == 0x01:
             seen["spawns"].append(decode_spawn_entity(body))
+        elif pid == 0x63:
+            eid, data = decode_entity_data(body)
+            if eid == client.entity_id:
+                seen["self_data"] = data
+            else:
+                seen["other_data"].append((eid, data))
 
     for _ in range(400):
         pid, body = client.read_pkt()
@@ -409,6 +452,14 @@ def settle_play(client: "Client", label: str, want_ka: bool):
     assert len(seen["chunk_coords"]) == 9 and (0, 0) in seen["chunk_coords"], \
         f"{label}: chunk coords wrong: {seen['chunk_coords']}"
     assert seen["batch_size"] == 9, f"{label}: batch size {seen['batch_size']}"
+    # The local player's own synched data. `Avatar.defineSynchedData` defaults
+    # DATA_PLAYER_MODE_CUSTOMISATION (index 16) to 0, so omitting this packet
+    # renders every player with no cape and no outer skin layer at all.
+    assert seen["self_data"] is not None, \
+        f"{label}: no Set Entity Data for the local player (entity {client.entity_id})"
+    assert seen["self_data"] == {16: (0, 0x7F)}, \
+        f"{label}: local DATA_PLAYER_MODE_CUSTOMISATION must be serializer 0 value " \
+        f"0x7F (all second-skin layers, cape included); got {seen['self_data']}"
     if want_ka:
         # A keep-alive is due ~1.2s after join; wait for one and ack it.
         for _ in range(60):
@@ -572,6 +623,9 @@ def main() -> None:
         assert len(b_seen["spawns"]) == 1, b_seen["spawns"]
         s_eid, s_uuid, s_type = b_seen["spawns"][0]
         assert s_type == 156, f"spawn type must be player (156), got {s_type}"
+        # The existing player's synched data must follow its spawn, or A renders
+        # for B with no cape and no outer skin layer.
+        assert b_seen["other_data"] == [(s_eid, {16: (0, 0x7F)})], b_seen["other_data"]
         assert s_eid == a_eid and s_uuid == offline_uuid(PLAYER_A), (s_eid, a_eid, s_uuid)
         print("presence: B sees A in tab + spawned")
 

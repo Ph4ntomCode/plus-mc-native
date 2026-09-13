@@ -570,3 +570,84 @@ loading. `stream_chunks` now sends it on every center change, before the batch;
 `world-join` asserts `set_chunk_cache_center = (2,0)` on the crossing.
 
 - **Verify:** Release **18/18**, ASan **18/18**, format gate exit 0.
+
+## Post-milestone-F correctness pass 4: skins, capes and registry lifetime (done)
+
+### Skins and capes: the player model-customisation byte was never sent
+
+A real client rendered every player with **no cape and no outer skin layer** —
+no hat/hair, jacket, sleeves or trouser overlay — which is what prompted this
+pass. The cause is a single entity-metadata value we never sent.
+
+- `Avatar.defineSynchedData` initialises `DATA_PLAYER_MODE_CUSTOMISATION` to
+  `(byte)0`, and `Avatar.isModelPartShown(part)` is exactly
+  `(customisation & part.getMask()) == part.getMask()`. `PlayerModelPart` masks
+  by enum ordinal — CAPE 0, JACKET 1, LEFT_SLEEVE 2, RIGHT_SLEEVE 3,
+  LEFT_PANTS_LEG 4, RIGHT_PANTS_LEG 5, HAT 6 — so **0 hides every layer**.
+- We sent no `Set Entity Data` (0x63) for player entities at all, so the client
+  kept the default and drew the flat, cape-less model. Fix: one packet per
+  player with index **16**, serializer **0** and value **0x7F**:
+  - index 16 is the accessor id. Synched-data ids are a running count up the
+    class hierarchy (`SynchedEntityData.defineId` -> `ClassTreeIdRegistry`):
+    Entity defines 8 (ids 0-7), LivingEntity 7 more (8-14), then
+    `Avatar.DATA_PLAYER_MAIN_HAND` takes 15.
+  - serializer 0 is BYTE — `EntityDataSerializers` registration order.
+  - 0x7F is all seven layers, which is what a stock client reports.
+- Sent three ways, matching vanilla's pairing data: for each existing player to
+  the newcomer (after its Add Entity), for the newcomer to everyone else, and
+  for the newcomer's **own** entity id to itself. That last one has no Add
+  Entity — the client creates the local player — but without it the local
+  player's own layers (and cape) stay hidden too.
+- Vanilla is more precise than us here: it stores whatever the client sends in
+  its `Client Information` packet (`ServerPlayer.updateOptions` sets the data
+  value from `information.modelCustomisation()`) and then syncs that. We have no
+  configuration-state handling yet, so 0x7F is hardcoded; a player who turned
+  off individual layers locally will still show them until we parse that packet.
+- **Regression lock:** `join` decodes Set Entity Data strictly (BYTE values
+  only, and the stream must end on the 0xFF terminator) and requires
+  `{16: (0, 0x7F)}` for the local player *and* for the other player in the
+  two-player phase. Removing the self-send fails with `A: no Set Entity Data for
+  the local player (entity 1)`.
+
+### Player Info ordering: corrected, and an earlier claim retracted
+
+The tab entries now go out **before** `sendLevelInfo` and the chunk batch, which
+is vanilla's `PlayerList.placeNewPlayer` order. The rationale recorded when this
+was first changed was wrong, so it is corrected here rather than left on record:
+
+- ~~`AbstractClientPlayer.getPlayerInfo()` caches a null lookup for the rest of
+  the session~~ — **false**. The bytecode only short-circuits when the cached
+  value is *non-null* (`getfield playerInfo; ifnonnull 24`), so a late tab entry
+  is picked up on the next call; until then `getSkin()` falls back to
+  `DefaultPlayerSkin.get(uuid)` (Steve/Alex). Ordering therefore avoids a
+  default-skin flash on the first frames; it was never a permanent break.
+- The `UPDATE_HAT` bit (0x80) *was* genuinely wrong — we sent 0 — but the blast
+  radius was also overstated: `PlayerInfo.showHat()` is consumed by
+  `PlayerTabOverlay` alone (the tab-list head), not by in-world rendering, which
+  reads the entity metadata above. Vanilla sends
+  `isModelPartShown(PlayerModelPart.HAT)`, i.e. 1 for a normal player.
+
+### The registry could hold a dangling transport (real crash)
+
+Sending the tab entries before the chunk batch means `g_players.push_back(me)`
+now happens **before** the ~289-write seed burst, and every one of those writes
+is followed by `if (!write(...)) return false;`. A client that drops mid-burst
+(a) failed a write, (b) returned `false` from `run_play`, and (c) **skipped the
+tail block that erased it from the registry** — leaving a raw `Stream*` to a
+connection whose owning thread had already exited, since `TcpServer::accept_loop`
+puts the `Connection` on the detached session thread's stack. The next
+broadcaster wrote into freed thread memory (`SEGV ... in write_frame <- write <-
+run_play`, `frame.data()`/stream pointer holding an unmapped stack address).
+
+- Removal is now **RAII**: a `RegistryEntry presence{&io, me}` guard is
+  constructed once registration succeeds and its destructor erases the player
+  and broadcasts the leave burst (Remove Entities, then Player Info Remove)
+  under the registry lock. Every exit path — including a mid-join write failure
+  — now runs it, so the registry can never hold a dead transport.
+- The tail removal block was deleted in favour of the guard, so the leave burst
+  happens exactly once.
+- **Regression lock:** the pre-existing `join-churn` test. With the guard
+  disabled it fails deterministically (`plusmc rc=-11`, and the next client gets
+  `Connection refused` because the server is gone).
+
+- **Verify:** Release **20/20**, ASan **20/20**, format gate exit 0.
