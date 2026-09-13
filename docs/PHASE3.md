@@ -81,7 +81,7 @@ client is the only honest judge.
 | A | **Item registry + inventory model** | `tools/gen_item_table.py` regenerates the full item table with stack size / durability / armour / nutrition / flags from the generator reports; `ItemStack`, `ItemRegistry`, `Inventory`; block placement, breaking and `/give` operate on real stacks; serverbound `set_carried_item` selects the hotbar slot | **done** |
 | B | **Window protocol** | Container menus: `open_screen`, `container_set_content`, `container_set_slot`, `set_cursor_item`, `container_close` out; `container_click` (pick / shift / swap / throw / drag / clone), `set_creative_mode_slot`, `container_button_click` in; the 46-slot player inventory menu is created and synced at join | **done** |
 | C | **Block containers + block entities** | Chests/barrels/furnaces and friends: per-position container state carried through the Anvil `block_entities` list so it persists, `open_screen` on use, per-viewer sync | **done** |
-| D | **Recipe engine + crafting** | Load the 1585 `recipe/*.json` (`crafting_shaped`/`shapeless`/`transmute`, `smelting`/`blasting`/`smoking`/`campfire_cooking`, `stonecutting`, `smithing_transform`/`trim`); crafting-table menu with a derived result slot; auto-craft matching; `update_recipes` + recipe book packets; `place_recipe` | planned |
+| D | **Recipe engine + crafting** | Load the 1585 `recipe/*.json` (`crafting_shaped`/`shapeless`/`transmute`, `smelting`/`blasting`/`smoking`/`campfire_cooking`, `stonecutting`, `smithing_transform`/`trim`); crafting-table menu with a derived result slot; auto-craft matching | **core done**, recipe book (`update_recipes`, `place_recipe`) deferred to D2 |
 | E | **Furnaces + XP/levels** | Smelting tick with fuel burn and XP yield, `set_experience`, `/xp`, level display; XP orbs | planned |
 | F | **Survival loop B: health, hunger, damage, armour, death/respawn** | `set_health`, `update_attributes`, `damage_event`, `hurt_animation`, `entity_event`, `respawn`; damage types from `data/minecraft/damage_type`, armour points from the item table, fall/drowning/starvation; `/kill`, `/damage` | planned |
 | G | **Status effects + enchantment basics** | `update_mob_effect` / `remove_mob_effect`, effect registry from data, `/effect`; enchantments from `data/minecraft/enchantment` with `/enchant` (the table itself lands in Phase 4) | planned |
@@ -243,8 +243,9 @@ applies the click to the server's own inventory and cursor:
 ### Still to do (moves to milestone C)
 
 - **`open_screen`** — done in milestone C (see below).
-- The crafting result/grid (menu 1..4) and its result slot have no backing
-  storage yet, so clicks on them are ignored; the crafting menu is milestone D.
+- ~~The crafting result/grid (menu 1..4) and its result slot have no backing
+  storage yet~~ — done in milestone D: the player menu's 2x2 grid and result
+  slot are backed, and a crafting table is a real `CraftingMenu`.
 - `container_set_data` (0x13) and `container_button_click` (0x11) arrive with
   furnaces and the enchant/anvil screens.
 - Drag state for `QUICK_CRAFT` so dragging distributes instead of resyncing.
@@ -523,8 +524,6 @@ parser with `menu type 25 is past the end of the 25-entry menu registry`.
 
 ### Honest limitations
 
-- The crafting result/2x2 grid still has no backing storage (milestone D), so
-  those slots are not part of any click.
 - Furnace-family containers open and hold items but do not smelt yet (milestone
   E); `container_set_data` (burn/progress bars) is milestone E too.
 - Double chests need both halves to be in the same facing; the sneak-place
@@ -538,3 +537,115 @@ parser with `menu type 25 is past the end of the 25-entry menu registry`.
   for a world that has no backing store.
 - Custom container titles (`CustomName` on the block entity) are not read; the
   menu type's default title is always used.
+
+## Milestone D — recipe engine + crafting (core done)
+
+The crafting table and the player's own 2x2 are real crafting menus: a recipe is
+matched from the grid, the result slot is derived, and taking the result consumes
+the ingredients. Every craft reaches the client through the ordinary window
+packets (milestone B), so no recipe-specific protocol was needed.
+
+### What landed
+
+- **`tools/gen_recipe_table.py`** parses all 1585 `recipe/*.json` into
+  `src/world/recipe_table.h` (generated — do not hand-edit). Item tags such as
+  `#minecraft:planks` are expanded from `data/minecraft/tags/item` into literal
+  item-id sets at generation time, so the runtime never touches a tag. The family
+  counts are pinned by the unit test: 733 shaped, 323 shapeless, 33 transmute,
+  73 smelting, 25 blasting, 9 smoking, 9 campfire, 319 stonecutting, 12
+  smithing_transform, 18 smithing_trim, 31 special = 1585; the ingredient pools
+  come out to 6002 cells over 1770 distinct item ids.
+- **`src/world/recipe.{h,cpp}`** — the matcher. *Shaped*: the grid is trimmed to
+  the bounding box of its non-empty cells, must have the pattern's dimensions and
+  the same number of *filled* cells (the gaps in `"# #"`/`"###"` do not count),
+  and must match every cell with pattern gaps really empty; the mirrored pattern
+  is tried as well. *Shapeless*: a bipartite assignment of ingredients to cells.
+  *Transmute*: exactly one input plus `material_min..material_max` material
+  stacks, refusing the single-item no-op. Cooking, stonecutting, smithing and the
+  code-driven `crafting_special_*` are recorded with their kind but **never
+  matched**, so an unimplemented recipe cannot craft something wrong.
+- **The player menu (window 0)** now carries `InventoryMenu`'s real craft area:
+  the result at menu slot 0 and the 2x2 grid at 1..4. It lives for the whole
+  session, so its grid survives closing the inventory, exactly as vanilla's menu
+  does.
+- **The crafting table (menu 12, `CraftingMenu`)** opens on right-clicking a
+  `minecraft:crafting_table` block. Its 46 slots are result 0, 3x3 grid 1..9,
+  main 10..36, hotbar 37..45 — *not* the player menu's layout with a bigger grid,
+  so the player slot numbers shift. The grid is a fresh container per open, and
+  closing the window hands it back to the inventory (`CraftingMenu.removed`).
+- **Taking the result is the craft.** `ResultSlot.mayPlace` is false, so the
+  result can never be written to; PICKUP with an empty cursor takes the output and
+  `onTake` removes one item from *every* non-empty grid cell, after which the
+  result is re-derived. PICKUP with the same item on the cursor tops it up.
+  QUICK_MOVE loops server-side while the result keeps coming out the same item,
+  which is what makes a shift-click on the output craft everything it can.
+- `recompute_craft_result` runs on every click that touches the craft area, the
+  way `slotsChanged -> slotChangedCraftingGrid` does, and the result slot rides
+  in the same update batch.
+
+### Bugs found while verifying
+
+- **A crafting table's window id was written as 0 on content packets.** The
+  crafting table has no `BlockContainer`, and the window-id expression fell back
+  to the player menu for anything without one — so `open_screen` named window 1
+  while `container_set_content`, `container_set_slot` and the click check all used
+  window 0. A real client ignores content whose container id is not the one
+  `open_screen` gave it and then drops every click as stale, so the table opened
+  to an empty, unusable screen. `current_window_id` now treats an open crafting
+  menu like an open container.
+- **A craft only told the client about the first grid cell.** `onTake` consumes
+  one item from every non-empty cell, but the sync touched only menu slot 1, so a
+  recipe whose pattern has a gap (two planks stacked for sticks) left the client
+  showing ingredients the server had already eaten.
+- **A shift-click on the output never reached the client.** QUICK_MOVE puts the
+  output into arbitrary inventory slots, but the handler only listed the result
+  and the grid, so the crafted item was added server-side and never sent; the
+  menu is now resent whole, as a quick-move into a container already was.
+
+### Verified
+
+- **`recipe`** (C++ unit): the table shape (pinned family counts, every id
+  valid, every cell inside its pool, every shaped box within 3x3 with a cell
+  count matching its area), the matching rules (shaped placement, mirroring and
+  packed-grid rejection, shapeless assignment, transmute bounds including the
+  no-op, and that the unimplemented families never match), and a data-derived
+  sweep: **1089 supported recipes round-trip from their own ingredients** and
+  produce their own result. That sweep is what catches a generator that silently
+  mangles a recipe, which is otherwise almost invisible.
+- **`craft`** (integration, and under ASan): place a crafting table and
+  right-click it, then assert `open_screen` is menu 12 and the
+  `container_set_content` names *the same window*; derive 4 oak planks from one
+  log in the 3x3; take them out and check exactly one log was consumed and the
+  result re-derived empty; shift-click the output with 3 logs in one cell and
+  check 3 crafts landed 12 planks in the inventory; close the table and craft 4
+  sticks from two stacked planks in the player's own 2x2, then deposit them. The
+  bot tracks and echoes its cursor (a click carries a HashedStack the server
+  compares against its own), so it exercises the same path a real client does.
+
+Three locks were proved load-bearing by disabling the code: making
+`current_window_id` ignore the crafting menu fails with `container_set_content
+names window 0 but open_screen opened 1 — the client will ignore the content and
+its clicks`; touching only the first grid cell fails with `both planks must be
+consumed`; and the old per-slot quick-move list fails with `a shift-click on the
+output must craft repeatedly; the first main slot should hold 4 + 12 planks, got
+(63, 4)`.
+
+### Honest limitations
+
+- **The recipe book is not implemented** (`update_recipes`, `recipe_book_add`,
+  `recipe_book_settings`, `place_recipe`). The client's recipe book therefore
+  stays empty and auto-fill-from-the-book does nothing; crafting by hand works.
+  This is the remaining slice of milestone D, tracked as D2.
+- **Shift-clicking an ingredient in the inventory does not fill the grid**
+  (vanilla's `CraftingMenu.quickMoveStack` searches for a recipe the item can
+  start). Shift-clicking a player slot while a crafting menu is open only moves
+  main <-> hotbar, as it does for an open container. Ingredients go into the grid
+  by hand.
+- **Crafting remainders are not returned** (a bucket from a cake, a bottle from
+  a potion): `onTake` consumes the ingredient and the remainder is dropped rather
+  than put back, so those recipes lose the container item. Ordinary recipes are
+  unaffected.
+- The recipe search is table order (recipe-file-name order) and the first match
+  wins; vanilla's is its own map order, which is not portable. When two recipes
+  can match the same grid they almost always produce the same item (the generator
+  header records the exceptions).

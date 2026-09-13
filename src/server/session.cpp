@@ -37,6 +37,7 @@
 #include "world/item.h"
 #include "world/item_registry.h"
 #include "world/loot.h"
+#include "world/recipe.h"
 #include "world/registry.h"
 
 namespace mc::server {
@@ -811,6 +812,28 @@ struct PlayState {
   OpenWindow open;
   int next_window_id = 1;
 
+  // ---- crafting menus (Phase 3 milestone D) ----
+  // Every menu that can craft has a grid and a *derived* result slot at menu 0.
+  // The player menu (window 0) carries a 2x2 grid at menu slots 1..4, exactly
+  // like InventoryMenu; a crafting table opens a 3x3 at 1..9 with no armour or
+  // offhand slots, exactly like CraftingMenu. The two grids are separate
+  // containers (vanilla builds a fresh TransientCraftingContainer per menu), so
+  // opening a crafting table cannot disturb what is in your own 2x2.
+  mc::world::Inventory craft2x2{4};
+  mc::world::Inventory craft3x3{9};
+  mc::world::Inventory craft_result{1};
+  bool crafting_table = false;
+
+  mc::world::Inventory& craft_grid() {
+    return crafting_table ? craft3x3 : craft2x2;
+  }
+  const mc::world::Inventory& craft_grid() const {
+    return crafting_table ? craft3x3 : craft2x2;
+  }
+  int craft_grid_side() const {
+    return crafting_table ? 3 : 2;
+  }
+
   // Whether the player is holding sneak, which is how vanilla tells "open the
   // chest" from "place a block against the chest". Tracked from player_input.
   bool sneaking = false;
@@ -884,10 +907,14 @@ void bump_state_id(PlayState& st) {
   ++st.state_id;
 }
 
-// The 46 player-menu slots in menu order, read out of the inventory. The slots
-// the inventory does not back (crafting result + the 2x2 grid) stay empty.
+// The 46 player-menu slots in menu order. The inventory backs the armour,
+// main, hotbar and offhand slots; the craft area (result at 0, the 2x2 grid at
+// 1..4) is the menu's own, exactly like InventoryMenu's resultSlots/craftSlots.
 std::vector<mc::world::ItemStack> player_menu_slots(const PlayState& st) {
   std::vector<mc::world::ItemStack> slots(static_cast<size_t>(mc::world::kPlayerMenuSize));
+  slots[static_cast<size_t>(mc::world::kMenuResultSlot)] = st.craft_result.get(0);
+  for (int i = 0; i < mc::world::kMenuCraftSlots; ++i)
+    slots[static_cast<size_t>(mc::world::kMenuCraftFirstSlot + i)] = st.craft2x2.get(i);
   for (int menu = 0; menu < mc::world::kPlayerMenuSize; ++menu) {
     const int inv = mc::world::menu_slot_to_inventory_slot(menu);
     if (inv >= 0)
@@ -896,10 +923,26 @@ std::vector<mc::world::ItemStack> player_menu_slots(const PlayState& st) {
   return slots;
 }
 
+// The crafting table's 46 slots: result, the 3x3 grid, then main and hotbar.
+// CraftingMenu has no armour, offhand or 2x2, so the layout is not the player
+// menu's with a bigger grid — the player slot *numbers* shift too.
+std::vector<mc::world::ItemStack> crafting_table_menu_slots(const PlayState& st) {
+  std::vector<mc::world::ItemStack> slots;
+  slots.reserve(static_cast<size_t>(mc::world::kCraftingMenuSize));
+  slots.push_back(st.craft_result.get(0));
+  for (int i = 0; i < 9; ++i)
+    slots.push_back(st.craft3x3.get(i));
+  for (int i = 0; i < mc::world::kMainSlots; ++i)
+    slots.push_back(st.inventory.get(mc::world::kMainFirstSlot + i));
+  for (int i = 0; i < mc::world::kHotbarSlots; ++i)
+    slots.push_back(st.inventory.get(mc::world::kHotbarFirstSlot + i));
+  return slots;
+}
+
 // The menu slots of whatever window is open, in wire order.
 std::vector<mc::world::ItemStack> current_menu_slots(const PlayState& st) {
   if (!st.open.container)
-    return player_menu_slots(st);
+    return st.crafting_table ? crafting_table_menu_slots(st) : player_menu_slots(st);
   const auto& container = *st.open.container;
   std::vector<mc::world::ItemStack> slots;
   // The whole container: a double chest's menu shows both halves' 54 slots.
@@ -915,8 +958,7 @@ std::vector<mc::world::ItemStack> current_menu_slots(const PlayState& st) {
 }
 
 // Resolves a menu slot of the open window into the inventory that backs it.
-// Returns an invalid ref for slots the menu does not have — including the
-// crafting result/2x2 grid, which has no backing storage yet.
+// Returns an invalid ref for slots the menu does not have.
 struct SlotRef {
   mc::world::Inventory* inv = nullptr;
   int index = -1;
@@ -925,24 +967,115 @@ struct SlotRef {
   }
 };
 
+// Whether the open window has a crafting result slot — i.e. it is the player
+// menu or a crafting table, not a storage container.
+bool menu_has_result(const PlayState& st) {
+  return !st.open.container;
+}
+
+// How many grid slots the open menu's craft area has (4 for the player's 2x2,
+// 9 for a crafting table).
+int craft_grid_slots(const PlayState& st) {
+  return st.craft_grid_side() * st.craft_grid_side();
+}
+
+// True when this menu slot belongs to the craft area (the result, or a grid
+// cell). Changing one of those re-derives the result.
+bool is_craft_area_slot(const PlayState& st, int menu_slot) {
+  if (!menu_has_result(st))
+    return false;
+  if (menu_slot == mc::world::kMenuResultSlot)
+    return true;
+  return menu_slot >= mc::world::kMenuCraftFirstSlot &&
+         menu_slot < mc::world::kMenuCraftFirstSlot + craft_grid_slots(st);
+}
+
 SlotRef resolve_menu_slot(PlayState& st, int menu_slot) {
   if (menu_slot < 0)
     return {};
-  if (!st.open.container) {
-    const int inv = mc::world::menu_slot_to_inventory_slot(menu_slot);
-    if (inv < 0)
-      return {};
-    return {&st.inventory, inv};
+  if (st.open.container) {
+    const int n = st.open.container->total_slots();
+    if (menu_slot < n)
+      return {&st.open.container->inventory, menu_slot};
+    const int off = menu_slot - n;
+    if (off < mc::world::kMainSlots)
+      return {&st.inventory, mc::world::kMainFirstSlot + off};
+    if (off < mc::world::kMainSlots + mc::world::kHotbarSlots)
+      return {&st.inventory, mc::world::kHotbarFirstSlot + (off - mc::world::kMainSlots)};
+    return {};
   }
-  const int n = st.open.container->total_slots();
-  if (menu_slot < n)
-    return {&st.open.container->inventory, menu_slot};
-  const int off = menu_slot - n;
-  if (off < mc::world::kMainSlots)
-    return {&st.inventory, mc::world::kMainFirstSlot + off};
-  if (off < mc::world::kMainSlots + mc::world::kHotbarSlots)
-    return {&st.inventory, mc::world::kHotbarFirstSlot + (off - mc::world::kMainSlots)};
-  return {};
+  // Crafting menus: the result at 0, the grid at 1..4 (player) or 1..9
+  // (crafting table), then the player's slots at 10..45 for the table and
+  // 5..45 for the player menu (armour first, head-first).
+  if (menu_slot == mc::world::kMenuResultSlot)
+    return {&st.craft_result, 0};
+  const int grid_slots = craft_grid_slots(st);
+  const int off = menu_slot - mc::world::kMenuCraftFirstSlot;
+  if (off >= 0 && off < grid_slots)
+    return {&st.craft_grid(), off};
+  if (st.crafting_table) {
+    const int player = off - grid_slots; // 0..35: main then hotbar
+    if (player >= 0 && player < mc::world::kMainSlots)
+      return {&st.inventory, mc::world::kMainFirstSlot + player};
+    if (player >= mc::world::kMainSlots && player < mc::world::kMainSlots + mc::world::kHotbarSlots)
+      return {&st.inventory, mc::world::kHotbarFirstSlot + (player - mc::world::kMainSlots)};
+    return {};
+  }
+  const int inv = mc::world::menu_slot_to_inventory_slot(menu_slot);
+  if (inv < 0)
+    return {};
+  return {&st.inventory, inv};
+}
+
+// The grid as the recipe engine sees it.
+mc::world::CraftingGrid craft_grid_view(const PlayState& st) {
+  const int side = st.craft_grid_side();
+  mc::world::CraftingGrid grid = mc::world::CraftingGrid::of(side, side);
+  for (int i = 0; i < side * side; ++i)
+    grid.items[static_cast<size_t>(i)] = st.craft_grid().get(i);
+  return grid;
+}
+
+// Vanilla's CraftingMenu.slotChangedCraftingGrid: re-derive the result slot
+// from the grid. It sends nothing itself — the caller batches slot 0 with the
+// click's other updates, the way AbstractContainerMenu.broadcastChanges runs
+// after slotsChanged.
+void recompute_craft_result(PlayState& st) {
+  st.craft_result.set_empty(0);
+  if (auto match = mc::world::find_crafting_recipe(craft_grid_view(st)))
+    st.craft_result.set(
+        0, mc::world::ItemStack::of_id(match->recipe->result_item, match->result_count));
+}
+
+// ResultSlot.onTake: one item out of every non-empty grid cell. (Vanilla then
+// puts each ingredient's crafting remainder back — a bucket, a bottle — which
+// this milestone does not model; see docs/PHASE3.md.)
+void consume_craft_grid(PlayState& st) {
+  mc::world::Inventory& grid = st.craft_grid();
+  for (int i = 0; i < grid.size(); ++i) {
+    mc::world::ItemStack stack = grid.get(i);
+    if (stack.empty())
+      continue;
+    if (--stack.count <= 0)
+      stack.clear();
+    grid.set(i, stack);
+  }
+}
+
+// Vanilla's CraftingMenu.removed() -> clearContainer(player, craftSlots): the
+// grid belongs to the menu, so closing the window hands the contents back (and
+// vanilla drops whatever does not fit; item entities are not modelled yet, so
+// that remainder is lost — a documented limitation).
+void return_craft_grid(PlayState& st) {
+  mc::world::Inventory& grid = st.craft_grid();
+  for (int i = 0; i < grid.size(); ++i) {
+    const mc::world::ItemStack stack = grid.get(i);
+    if (stack.empty())
+      continue;
+    grid.set_empty(i);
+    st.inventory.add(stack, st.held_slot);
+  }
+  st.craft_result.set_empty(0);
 }
 
 // The stack a menu slot currently holds (empty for an unbacked slot).
@@ -951,14 +1084,26 @@ mc::world::ItemStack menu_slot_value(PlayState& st, int menu_slot) {
   return ref.valid() ? ref.inv->get(ref.index) : mc::world::ItemStack{};
 }
 
+// The container id every window packet must carry for the menu the player is
+// looking at. Window 0 is the player inventory menu; a *crafting table* is its
+// own window even though it has no block container behind it, so it has to be
+// reported by `st.open.id` — writing 0 there makes open_screen name one window
+// and container_set_content another, and a real client ignores the content
+// (its containerMenu.containerId is the id open_screen gave it) and drops every
+// click. Only "no menu but the player's own" is id 0.
+int current_window_id(const PlayState& st) {
+  if (st.open.container || st.crafting_table)
+    return st.open.id;
+  return mc::protocol::kPlayerContainerId;
+}
+
 // container_set_content (0x12): [varint container id][varint state id][varint
 // stack count][stacks...][carried stack]. Sent whole rather than incrementally
 // so a client whose local prediction diverged resnaps to the server's truth.
 bool send_container_content(PlayState& st) {
   mc::net::Writer w;
   w.varint(kPlayContainerSetContentId);
-  w.varint(
-      static_cast<uint32_t>(st.open.container ? st.open.id : mc::protocol::kPlayerContainerId));
+  w.varint(static_cast<uint32_t>(current_window_id(st)));
   w.varint(static_cast<uint32_t>(st.state_id));
   const std::vector<mc::world::ItemStack> slots = current_menu_slots(st);
   w.varint(static_cast<uint32_t>(slots.size()));
@@ -975,8 +1120,7 @@ bool send_slot_update(PlayState& st, int menu_slot) {
     return true;
   mc::net::Writer w;
   w.varint(kPlayContainerSetSlotId);
-  w.varint(
-      static_cast<uint32_t>(st.open.container ? st.open.id : mc::protocol::kPlayerContainerId));
+  w.varint(static_cast<uint32_t>(current_window_id(st)));
   w.varint(static_cast<uint32_t>(st.state_id));
   w.u16(static_cast<uint16_t>(static_cast<int16_t>(menu_slot)));
   mc::world::write_item_stack(w, menu_slot_value(st, menu_slot));
@@ -994,8 +1138,19 @@ bool send_cursor_item(PlayState& st) {
 // The open window's menu slot that shows a player *inventory* slot, or -1 when
 // the slot is not part of the open menu (armour/offhand while a chest is up).
 int menu_slot_of_inventory(const PlayState& st, int inv_slot) {
-  if (!st.open.container)
-    return mc::world::inventory_slot_to_menu_slot(inv_slot);
+  if (!st.open.container) {
+    if (!st.crafting_table)
+      return mc::world::inventory_slot_to_menu_slot(inv_slot);
+    // CraftingMenu: main at 10..36 and hotbar at 37..45; the armour and offhand
+    // slots are not part of this menu at all, so they have no menu slot.
+    if (inv_slot >= mc::world::kMainFirstSlot &&
+        inv_slot < mc::world::kMainFirstSlot + mc::world::kMainSlots)
+      return mc::world::kCraftingMenuMainFirstSlot + (inv_slot - mc::world::kMainFirstSlot);
+    if (inv_slot >= mc::world::kHotbarFirstSlot &&
+        inv_slot < mc::world::kHotbarFirstSlot + mc::world::kHotbarSlots)
+      return mc::world::kCraftingMenuHotbarFirstSlot + (inv_slot - mc::world::kHotbarFirstSlot);
+    return -1;
+  }
   const int n = st.open.container->total_slots();
   if (inv_slot >= mc::world::kMainFirstSlot &&
       inv_slot < mc::world::kMainFirstSlot + mc::world::kMainSlots)
@@ -1094,12 +1249,21 @@ bool send_window_closed(PlayState& st, int window_id) {
 // would disagree about both the cursor and the inventory until the next click
 // is rejected as stale.
 void close_open_window(PlayState& st, bool notify_client) {
-  if (!st.open.container)
+  if (!st.open.container && !st.crafting_table)
     return;
   touch_container(st);
   const int closed_id = st.open.id;
-  log::debug("window ", closed_id, ": close ", st.open.container->block,
+  log::debug("window ", closed_id, ": close ",
+             st.open.container ? st.open.container->block
+                               : std::string_view("minecraft:crafting_table"),
              notify_client ? "" : " (player)");
+  // A crafting table's grid belongs to the menu (vanilla's CraftingMenu.removed
+  // clears it back to the player). The player menu's own 2x2 does not: that menu
+  // lives for the whole session, so its grid survives closing the inventory.
+  const bool returned_grid = st.crafting_table;
+  if (returned_grid)
+    return_craft_grid(st);
+  st.crafting_table = false;
   st.open = PlayState::OpenWindow{};
   if (!st.cursor.empty()) {
     const int leftover = st.inventory.add(st.cursor, st.held_slot);
@@ -1109,6 +1273,12 @@ void close_open_window(PlayState& st, bool notify_client) {
     bump_state_id(st);
     send_container_content(st);
     send_cursor_item(st);
+  } else if (returned_grid) {
+    // The grid went back into the inventory, which the client cannot know: its
+    // own screen is already gone. Re-state the player menu, which is what the
+    // client's clientSideCloseContainer resyncs from anyway.
+    bump_state_id(st);
+    send_container_content(st);
   }
   if (notify_client)
     send_window_closed(st, closed_id);
@@ -1162,6 +1332,34 @@ void open_container_window(PlayState& st,
   send_cursor_item(st);
 }
 
+// Opens a crafting table: menu 12 (`CraftingMenu`) with a fresh, empty 3x3 grid
+// — vanilla builds a new menu per open, so a reopened table never shows the last
+// session's leftovers. Re-right-clicking the table we already have open just
+// re-states it, like a container, so the screen does not flash.
+void open_crafting_window(PlayState& st, int x, int y, int z) {
+  if (st.crafting_table && st.open.x == x && st.open.y == y && st.open.z == z) {
+    send_container_content(st);
+    send_cursor_item(st);
+    return;
+  }
+  if (st.open.container || st.crafting_table)
+    close_open_window(st, true);
+  return_craft_grid(st); // whatever the previous crafting menu still held
+  st.crafting_table = true;
+  st.open.id = st.next_window_id;
+  st.next_window_id = st.next_window_id % 100 + 1;
+  st.open.x = x;
+  st.open.y = y;
+  st.open.z = z;
+  recompute_craft_result(st);
+  log::debug("window ", st.open.id, ": open minecraft:crafting_table menu ",
+             mc::world::kMenuCraftingTypeId, " at (", x, ",", y, ",", z, ")");
+  bump_state_id(st);
+  send_open_screen(st, st.open.id, mc::world::kMenuCraftingTypeId, "Crafting");
+  send_container_content(st);
+  send_cursor_item(st);
+}
+
 // ServerboundContainerClosePacket (0x13): [varint container id]. The player closed
 // the window (Esc, or the inventory key). Vanilla answers with the clientbound
 // close, so stray clicks on the old id cannot be applied.
@@ -1169,7 +1367,7 @@ void handle_container_close(PlayState& st, mc::net::Reader& r) {
   uint32_t container_id = 0;
   if (!r.varint(&container_id))
     return;
-  if (!st.open.container)
+  if (!st.open.container && !st.crafting_table)
     return;
   // Vanilla ignores a close for a window it does not have open. Accept the
   // player inventory's id (0) as well: the client closes whatever menu it had
@@ -1470,6 +1668,10 @@ void handle_block_dig(PlayState& st, mc::net::Reader& r) {
       if (st.open.container->part_index(here) >= 0)
         close_open_window(st, true);
     }
+    // Breaking the crafting table you are using closes its menu (and hands the
+    // grid back), exactly as breaking a chest does.
+    if (st.crafting_table && st.open.x == bx && st.open.y == by && st.open.z == bz)
+      close_open_window(st, true);
     st.settings->world->set_block_state(floor_div16(bx), floor_div16(bz), local_coord(bx), by,
                                         local_coord(bz), {"minecraft:air", ""});
     broadcast_block_update(bx, by, bz, air_state_id());
@@ -1666,6 +1868,13 @@ void handle_block_place(PlayState& st, mc::net::Reader& r) {
     const int ccz = floor_div16(bz);
     const mc::world::BlockStateKey target =
         st.settings->world->get_block_state(ccx, ccz, local_coord(bx), by, local_coord(bz));
+    // A crafting table is a menu without a block entity: no storage, but a 3x3
+    // grid (CraftingTable.useWithoutItem -> Player.openMenu(CraftingMenu)).
+    if (target.name == "minecraft:crafting_table") {
+      open_crafting_window(st, bx, by, bz);
+      write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(sequence)));
+      return;
+    }
     if (auto container = st.settings->world->container_at(bx, by, bz, target)) {
       open_container_window(st, container, bx, by, bz);
       write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(sequence)));
@@ -1839,22 +2048,132 @@ void drop_from_player(PlayState& st, const std::string& item_name, int count) {
 // that moved; `full_resync` is set for the modes that are not modelled yet
 // (drag, pickup-all), where the safe answer is to re-send the authoritative
 // contents rather than guess.
+// Handles a click on the crafting result slot. The result takes no items
+// (ResultSlot.mayPlace is false) and taking it out *is* the craft: vanilla's
+// `Slot.tryRemove` -> `ResultSlot.onTake` removes one item from every grid cell
+// and lets slotsChanged re-derive the result slot.
+//
+//  * PICKUP with an empty cursor takes the whole result.
+//  * PICKUP with the same item on the cursor tops the cursor up — as much as
+//    fits (`min(result, room)`), which vanilla allows even when that is less
+//    than a full craft's output.
+//  * QUICK_MOVE moves the result into the player's main inventory and then the
+//    hotbar, and *repeats* while the result keeps coming out the same item —
+//    that server-side loop in AbstractContainerMenu.doClick is what makes a
+//    shift-click on the output craft everything it can.
+//  * CLONE (creative middle-click) copies the result without consuming
+//    anything, exactly like Slot.safeClone.
+//  * SWAP and THROW do nothing: the result slot refuses to be written to.
+void craft_from_result_slot(PlayState& st, int button, int click_type, std::vector<int>* changed,
+                            bool* full_resync) {
+  auto touch_menu = [&](int menu_slot) {
+    if (menu_slot >= 0 && std::find(changed->begin(), changed->end(), menu_slot) == changed->end())
+      changed->push_back(menu_slot);
+  };
+  // ResultSlot.onTake removes one item from *every* non-empty grid cell, so a
+  // craft can change cells the recipe never mentioned (a shapeless recipe with
+  // gaps, or a second cell holding an unrelated stack). Touching only the first
+  // grid slot would leave the client showing ingredients the server consumed.
+  auto touch_grid = [&] {
+    for (int i = 0; i < st.craft_grid().size(); ++i)
+      touch_menu(mc::world::kMenuCraftFirstSlot + i);
+  };
+  const mc::world::ItemStack result = st.craft_result.get(0);
+  if (result.empty())
+    return;
+
+  if (click_type == 0) { // PICKUP
+    if (st.cursor.empty()) {
+      // Right-clicking the output takes half of it (rounded up) and still
+      // consumes a full set of ingredients — vanilla's `(count + 1) / 2`.
+      const int take = button == 0 ? result.count : (result.count + 1) / 2;
+      st.cursor = result;
+      st.cursor.count = take;
+      st.craft_result.set_empty(0);
+    } else if (st.cursor.same_item(result)) {
+      const int room = result.max_stack_size() - st.cursor.count;
+      const int take = std::min(result.count, std::max(0, room));
+      if (take <= 0)
+        return; // a full cursor stack: nothing to do, and no ingredients used
+      st.cursor.count += take;
+      st.craft_result.set_empty(0);
+    } else {
+      return; // a different item on the cursor cannot be placed here
+    }
+    consume_craft_grid(st);
+    recompute_craft_result(st);
+    touch_menu(mc::world::kMenuResultSlot);
+    touch_grid(); // every grid cell the take consumed
+    return;
+  }
+
+  if (click_type == 1) { // QUICK_MOVE
+    bool moved = false;
+    for (int guard = 0; guard < 512; ++guard) {
+      const mc::world::ItemStack before = st.craft_result.get(0);
+      if (before.empty())
+        break;
+      int remaining =
+          st.inventory.add_in_range(mc::world::kMainFirstSlot, mc::world::kMainSlots, before);
+      if (remaining > 0) {
+        mc::world::ItemStack rest = before;
+        rest.count = remaining;
+        remaining =
+            st.inventory.add_in_range(mc::world::kHotbarFirstSlot, mc::world::kHotbarSlots, rest);
+      }
+      if (remaining == before.count)
+        break; // the inventory is full: vanilla's moveItemStackTo returns false
+      consume_craft_grid(st);
+      recompute_craft_result(st);
+      moved = true;
+      const mc::world::ItemStack after = st.craft_result.get(0);
+      if (after.empty() || !after.same_item(before))
+        break;
+    }
+    if (moved) {
+      // The output was added to the player's inventory, which can be several
+      // slots, so resend the whole menu rather than enumerate them. This also
+      // carries the grid and result slots, so no per-slot list is needed.
+      *full_resync = true;
+    }
+    return;
+  }
+
+  if (click_type == 5) { // CLONE (middle-click, creative)
+    if (st.cursor.empty())
+      st.cursor = result;
+    return;
+  }
+}
+
 void apply_window_click(PlayState& st, int slot, int button, int click_type, bool creative,
                         std::vector<int>* changed, bool* full_resync) {
   auto touch_menu = [&](int menu_slot) {
     if (menu_slot >= 0 && std::find(changed->begin(), changed->end(), menu_slot) == changed->end())
       changed->push_back(menu_slot);
   };
-  // Records the menu slot a resolved slot is shown at. The container grid keeps
-  // its own numbering; a player-inventory slot goes through the window layout.
+  // Records the menu slot a resolved slot is shown at. The craft area and a
+  // container grid keep their own numbering; a player-inventory slot goes
+  // through the open window's layout.
   auto touch_ref = [&](const SlotRef& ref) {
     if (!ref.valid())
       return;
-    if (st.open.container && ref.inv != &st.inventory)
+    if (ref.inv == &st.craft_result)
+      touch_menu(mc::world::kMenuResultSlot);
+    else if (ref.inv == &st.craft2x2 || ref.inv == &st.craft3x3)
+      touch_menu(mc::world::kMenuCraftFirstSlot + ref.index);
+    else if (st.open.container && ref.inv != &st.inventory)
       touch_menu(ref.index);
     else
       touch_menu(menu_slot_of_inventory(st, ref.index));
   };
+
+  // The result slot is derived, so it is never handled by the generic
+  // take/place/merge logic below.
+  if (slot == mc::world::kMenuResultSlot && menu_has_result(st)) {
+    craft_from_result_slot(st, button, click_type, changed, full_resync);
+    return;
+  }
 
   const SlotRef here = resolve_menu_slot(st, slot);
 
@@ -2045,7 +2364,7 @@ void handle_window_click(PlayState& st, mc::net::Reader& r) {
   // Only the window we actually have open is clickable: window 0 (the player
   // inventory) or the container menu the player opened. Anything else is a
   // stale click from a window we already closed, so drop it.
-  const int open_id = st.open.container ? st.open.id : mc::protocol::kPlayerContainerId;
+  const int open_id = current_window_id(st);
   if (container_id != static_cast<uint32_t>(open_id))
     return;
   // A click against a superseded revision — or one whose cursor disagrees with
@@ -2073,6 +2392,20 @@ void handle_window_click(PlayState& st, mc::net::Reader& r) {
   bool full_resync = false;
   apply_window_click(st, slot, button, static_cast<int>(click_type), creative, &changed_slots,
                      &full_resync);
+  // Anything that moves inside the craft area re-derives the result slot, the
+  // way vanilla's slotsChanged -> slotChangedCraftingGrid does. Slot 0 is then
+  // part of the same update batch.
+  if (menu_has_result(st)) {
+    const bool touched = std::any_of(changed_slots.begin(), changed_slots.end(), [&](int s) {
+      return s != mc::world::kMenuResultSlot && is_craft_area_slot(st, s);
+    });
+    if (touched) {
+      recompute_craft_result(st);
+      if (std::find(changed_slots.begin(), changed_slots.end(), mc::world::kMenuResultSlot) ==
+          changed_slots.end())
+        changed_slots.push_back(mc::world::kMenuResultSlot);
+    }
+  }
   // An open container's contents may have moved (even a quick-move, which
   // reports itself as a full resync rather than a slot list), so queue its
   // chunk for the next flush. Marking is a set insert, so doing it on every
@@ -2103,22 +2436,36 @@ void handle_set_creative_slot(PlayState& st, mc::net::Reader& r) {
   if (!mc::world::read_item_stack(r, &stack))
     return; // truncated: drop the packet rather than guess
   // Negative slots are "drop this stack" in creative; item entities from
-  // creative drops are not implemented yet.
+  // creative drops are not implemented yet. Slot 0 is the crafting result,
+  // which takes no items.
   if (slot < 1 || slot > 45)
     return;
   // Vanilla rejects a stack larger than its own max stack size.
   if (!stack.empty() && stack.count > stack.max_stack_size())
     return;
-  const int inv_slot = mc::world::menu_slot_to_inventory_slot(slot);
-  if (inv_slot < 0)
-    return; // crafting result / 2x2 grid: no backing inventory slot yet
   // Only the creative inventory screen sends this packet (its
   // CreativeInventoryListener is the sole caller of handleCreativeModeItemAdd),
   // so if we still think a container is open, the client has already left it.
   // Drop our stale view *silently* — a clientbound close would be applied to
   // the creative screen the client is actually showing and close that instead.
-  if (st.open.container)
+  if (st.open.container || st.crafting_table)
     close_open_window(st, false);
+  // The player menu's 2x2 grid (slots 1..4) is the menu's own craft area, so a
+  // write there lands in the grid and re-derives the result (the creative
+  // screen uses those four slots as its delete area and normally only clears
+  // them, but the menu they address really is the player menu).
+  if (slot >= mc::world::kMenuCraftFirstSlot &&
+      slot < mc::world::kMenuCraftFirstSlot + mc::world::kMenuCraftSlots) {
+    st.craft2x2.set(slot - mc::world::kMenuCraftFirstSlot, stack);
+    recompute_craft_result(st);
+    bump_state_id(st);
+    send_slot_update(st, slot);
+    send_slot_update(st, mc::world::kMenuResultSlot);
+    return;
+  }
+  const int inv_slot = mc::world::menu_slot_to_inventory_slot(slot);
+  if (inv_slot < 0)
+    return;
   st.inventory.set(inv_slot, stack);
   // Echo the accepted slot back, to the player menu. In creative the client is
   // the source of truth for slot contents (it sends set_creative_slot for every

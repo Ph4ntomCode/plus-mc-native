@@ -55,6 +55,19 @@ constexpr int kMenuMainFirstSlot = kMenuArmorFirstSlot + kArmorSlots;      // 9
 constexpr int kMenuHotbarFirstSlot = kMenuMainFirstSlot + kMainSlots;      // 36
 constexpr int kMenuOffhandSlot = kMenuHotbarFirstSlot + kHotbarSlots;      // 45
 
+// --- crafting table menu (CraftingMenu) -------------------------------------
+// Same 46 slots as the player menu, but a different layout: the result and the
+// 3x3 grid are followed by main and hotbar with *no* armour, offhand or 2x2, so
+// the player slots shift (main starts at 10, not 9). MenuType.CRAFTING is the
+// 13th entry of the static menu registry, so its wire id is 12 — the same
+// static-order rule the container menus use (the menu registry is not synced
+// with the client; see world/container.h).
+constexpr int kCraftingMenuSize = kMenuResultSlot + 1 + 9 + kMainSlots + kHotbarSlots; // 46
+constexpr int kCraftingMenuGridSlots = 9;
+constexpr int kCraftingMenuMainFirstSlot = kMenuCraftFirstSlot + kCraftingMenuGridSlots; // 10
+constexpr int kCraftingMenuHotbarFirstSlot = kCraftingMenuMainFirstSlot + kMainSlots;    // 37
+constexpr int kMenuCraftingTypeId = 12;
+
 // Menu slot -> player inventory slot, or -1 for the crafting result/grid
 // (which are backed by the menu's own 5-slot craft area, not the inventory).
 int menu_slot_to_inventory_slot(int menu_slot);

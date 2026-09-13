@@ -22,6 +22,7 @@ add_library(plusmc-core STATIC
   world/loot.cpp
   world/memory_world.cpp
   world/nbt.cpp
+  world/recipe.cpp
   world/registry.cpp)
 
 target_include_directories(plusmc-core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})

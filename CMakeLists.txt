@@ -127,6 +127,15 @@ if(BUILD_TESTING)
   add_test(NAME container
     COMMAND plusmc-container-test)
 
+  # Milestone D: the crafting recipe engine over the generated table.
+  add_executable(plusmc-recipe-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/recipe_test.cpp)
+  target_link_libraries(plusmc-recipe-test PRIVATE plusmc-core)
+  if(NOT MSVC)
+    target_compile_options(plusmc-recipe-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME recipe
+    COMMAND plusmc-recipe-test)
+
   add_executable(plusmc-item-table-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/item_table_test.cpp)
   target_include_directories(plusmc-item-table-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   if(NOT MSVC)
@@ -208,6 +217,12 @@ if(BUILD_TESTING)
         add_test(NAME double-chest
           COMMAND ${Python3_EXECUTABLE}
                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/double_chest_test.py
+                  $<TARGET_FILE:plusmc>)
+        # Phase 3 milestone D: crafting — the 3x3 table, the player's 2x2, the
+        # derived result slot, consumption and the shift-click repeat loop.
+        add_test(NAME craft
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/craft_test.py
                   $<TARGET_FILE:plusmc>)
         # Milestone D: commands /gamemode /tp /give /time (chat + chat_command paths).
         add_test(NAME commands
