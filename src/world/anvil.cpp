@@ -124,6 +124,28 @@ bool parse_nbt_to_chunk(const std::vector<uint8_t>& nbt, int min_section_y, int 
   return parse_chunk_nbt(*root, min_section_y, section_count, out);
 }
 
+// Sets (or adds) the x/y/z fields of a block-entity compound, preserving every
+// other field: a container record may carry a custom name, a lock, ... that
+// this server does not model and must not drop on save.
+void set_block_entity_pos(nbt::Value* be, const BlockPosKey& pos) {
+  if (be == nullptr || be->type != nbt::Tag::Compound)
+    return;
+  const char* names[3] = {"x", "y", "z"};
+  const int coords[3] = {pos.x, pos.y, pos.z};
+  for (int i = 0; i < 3; ++i) {
+    bool found = false;
+    for (auto& [name, value] : be->fields) {
+      if (name == names[i]) {
+        value = nbt::make_int(coords[i]);
+        found = true;
+        break;
+      }
+    }
+    if (!found)
+      be->fields.emplace_back(names[i], nbt::make_int(coords[i]));
+  }
+}
+
 Chunk make_fresh_chunk(int cx, int cz, int min_section_y, int section_count) {
   Chunk chunk;
   chunk.x = cx;
@@ -226,9 +248,25 @@ struct AnvilWorld::Impl {
     if (!chunk)
       return std::vector<ItemStack>(static_cast<size_t>(size));
     for (const nbt::Value& be : chunk->block_entities)
-      if (block_entity_at_pos(be, lx, y, lz))
+      if (block_entity_matches(be, x, y, z))
         return read_block_entity_items(be, size);
     return std::vector<ItemStack>(static_cast<size_t>(size));
+  }
+
+  // Reads a position's persisted furnace timers without taking the lock
+  // (callers hold it). A record with no timers leaves a cold furnace, which is
+  // what a hand-written record means too.
+  void be_furnace_locked(int x, int y, int z, FurnaceState* state) {
+    int cx = 0, cz = 0, lx = 0, lz = 0;
+    chunk_of(x, z, &cx, &cz, &lx, &lz);
+    auto chunk = load_locked(cx, cz);
+    if (!chunk)
+      return;
+    for (const nbt::Value& be : chunk->block_entities)
+      if (block_entity_matches(be, x, y, z)) {
+        read_block_entity_furnace(be, state);
+        return;
+      }
   }
 
   // Registers a live container under every position it occupies (a double
@@ -278,19 +316,29 @@ struct AnvilWorld::Impl {
       if (index < 0)
         continue;
       const std::vector<ItemStack> items = c.part_items(index);
-      const int lx = pos.x - cx * 16;
-      const int lz = pos.z - cz * 16;
       bool found = false;
       for (nbt::Value& be : chunk->block_entities) {
-        if (block_entity_at_pos(be, lx, pos.y, lz)) {
+        // Absolute world coordinates, like vanilla; a legacy local-coordinate
+        // record from an older build is upgraded in place here too.
+        if (block_entity_matches(be, pos.x, pos.y, pos.z)) {
           write_block_entity_items(&be, items);
+          // A cooking container's block entity carries its four timers and the
+          // RecipesUsed map as well as the items (milestone E).
+          if (c.is_cooking())
+            write_block_entity_furnace(&be, c.furnace);
+          // Normalize a legacy local-coordinate record in place: the x/z fields
+          // become absolute (vanilla's form), everything else survives.
+          set_block_entity_pos(&be, pos);
           found = true;
           break;
         }
       }
-      if (!found)
-        chunk->block_entities.push_back(
-            make_container_block_entity(c.block, BlockPosKey{lx, pos.y, lz}, items));
+      if (!found) {
+        nbt::Value record = make_container_block_entity(c.block, pos, items);
+        if (c.is_cooking())
+          write_block_entity_furnace(&record, c.furnace);
+        chunk->block_entities.push_back(std::move(record));
+      }
     }
   }
 
@@ -820,7 +868,7 @@ bool AnvilWorld::set_block_state(int cx, int cz, int x, int y, int z, const Bloc
   const BlockPosKey bep{cx * 16 + x, y, cz * 16 + z};
   if (block_type_changed) {
     for (auto it = mutated.block_entities.begin(); it != mutated.block_entities.end();) {
-      if (block_entity_at_pos(*it, x, y, z))
+      if (block_entity_matches(*it, cx * 16 + x, y, cz * 16 + z))
         it = mutated.block_entities.erase(it);
       else
         ++it;
@@ -929,6 +977,11 @@ std::shared_ptr<BlockContainer> AnvilWorld::container_at(int x, int y, int z,
     for (int s = 0; s < spec->slots && s < static_cast<int>(items.size()); ++s)
       container->inventory.set(base + s, items[s]);
   }
+  // A cooking container seeds its counters from the persisted record (there is
+  // only ever one part, so it is `parts[0]`'s record). A rebuild keeps live
+  // state: `existing` already carries what the last save has not written yet.
+  if (spec->cooking && existing == nullptr)
+    impl_->be_furnace_locked(parts[0].x, parts[0].y, parts[0].z, &container->furnace);
   if (existing)
     impl_->unregister_container_locked(*existing);
   // Any single container the new parts used to have is absorbed by this one.
@@ -977,6 +1030,22 @@ std::vector<ItemStack> AnvilWorld::detach_container_part(int x, int y, int z,
     impl_->register_container_locked(single);
   }
   return dropped;
+}
+
+std::vector<std::shared_ptr<BlockContainer>> AnvilWorld::live_containers() const {
+  std::vector<std::shared_ptr<BlockContainer>> out;
+  if (!valid_)
+    return out;
+  std::lock_guard<std::mutex> lock(impl_->mu);
+  out.reserve(impl_->containers.size());
+  // One entry per *container*: a double chest is registered under both halves,
+  // so the same shared_ptr turns up twice.
+  for (const auto& entry : impl_->containers) {
+    const std::shared_ptr<BlockContainer>& c = entry.second;
+    if (std::find(out.begin(), out.end(), c) == out.end())
+      out.push_back(c);
+  }
+  return out;
 }
 
 void AnvilWorld::mark_container_dirty(int x, int y, int z) {
@@ -1074,7 +1143,9 @@ bool AnvilWorld::save_all() {
       return false;
     }
   }
-  // Clear only the chunks we actually flushed.
+  // Clear only the chunks we actually flushed. A container-only chunk whose
+  // load failed never made it into by_region, so it stays dirty and is retried
+  // on the next save instead of being silently dropped.
   for (auto& [rkey, chunks] : by_region) {
     for (auto& [idx, _] : chunks) {
       int lz = idx / kRegionSize;
@@ -1085,9 +1156,9 @@ bool AnvilWorld::save_all() {
       auto k = std::make_pair(cx, cz);
       impl_->dirty_store.erase(k);
       impl_->dirty_keys.erase(k);
+      impl_->container_dirty_chunks.erase(k);
     }
   }
-  impl_->container_dirty_chunks.clear();
   return true;
 }
 

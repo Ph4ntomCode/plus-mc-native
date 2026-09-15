@@ -172,6 +172,54 @@ bool is_smithing_slot_item(SmithingSlot slot, int32_t item) {
   return false;
 }
 
+std::vector<int32_t> smithing_slot_items(SmithingSlot slot) {
+  const int cell = static_cast<int>(slot);
+  std::vector<int32_t> out;
+  for (uint32_t i = 0; i < kRecipeCount; ++i) {
+    const GeneratedRecipe& recipe = kRecipes[i];
+    if (!smithing_recipe_cells(recipe))
+      continue;
+    for (int32_t id : ingredient_items(recipe_cells(recipe)[cell])) {
+      if (std::find(out.begin(), out.end(), id) == out.end())
+        out.push_back(id);
+    }
+  }
+  return out;
+}
+
+std::vector<const GeneratedRecipe*> stonecutting_recipes() {
+  std::vector<const GeneratedRecipe*> out;
+  for (uint32_t i = 0; i < kRecipeCount; ++i) {
+    const GeneratedRecipe& recipe = kRecipes[i];
+    if (recipe.kind == RecipeKind::Stonecutting && recipe.ing_count == 1)
+      out.push_back(&recipe);
+  }
+  return out;
+}
+
+std::vector<const GeneratedRecipe*> stonecutting_recipes_for(int32_t item) {
+  std::vector<const GeneratedRecipe*> out;
+  if (item <= 0)
+    return out;
+  for (const GeneratedRecipe* recipe : stonecutting_recipes()) {
+    if (ingredient_accepts(recipe_cells(*recipe)[0], item))
+      out.push_back(recipe);
+  }
+  return out;
+}
+
+bool is_stonecutter_input(int32_t item) {
+  if (item <= 0)
+    return false;
+  for (uint32_t i = 0; i < kRecipeCount; ++i) {
+    const GeneratedRecipe& recipe = kRecipes[i];
+    if (recipe.kind == RecipeKind::Stonecutting && recipe.ing_count == 1 &&
+        ingredient_accepts(recipe_cells(recipe)[0], item))
+      return true;
+  }
+  return false;
+}
+
 std::optional<CraftingMatch> find_smithing_recipe(const ItemStack& template_stack,
                                                   const ItemStack& base,
                                                   const ItemStack& addition) {

@@ -81,9 +81,9 @@ client is the only honest judge.
 | A | **Item registry + inventory model** | `tools/gen_item_table.py` regenerates the full item table with stack size / durability / armour / nutrition / flags from the generator reports; `ItemStack`, `ItemRegistry`, `Inventory`; block placement, breaking and `/give` operate on real stacks; serverbound `set_carried_item` selects the hotbar slot | **done** |
 | B | **Window protocol** | Container menus: `open_screen`, `container_set_content`, `container_set_slot`, `set_cursor_item`, `container_close` out; `container_click` (pick / shift / swap / throw / drag / clone), `set_creative_mode_slot`, `container_button_click` in; the 46-slot player inventory menu is created and synced at join | **done** |
 | C | **Block containers + block entities** | Chests/barrels/furnaces and friends: per-position container state carried through the Anvil `block_entities` list so it persists, `open_screen` on use, per-viewer sync | **done** |
-| D | **Recipe engine + crafting** | Load the 1585 `recipe/*.json` (`crafting_shaped`/`shapeless`/`transmute`, `smelting`/`blasting`/`smoking`/`campfire_cooking`, `stonecutting`, `smithing_transform`/`trim`); crafting-table menu with a derived result slot; auto-craft matching | **core done**, recipe book (`update_recipes`, `place_recipe`) deferred to D2 |
-| E | **Furnaces + XP/levels** | Smelting tick with fuel burn and XP yield, `set_experience`, `/xp`, level display; XP orbs | planned |
-| F | **Survival loop B: health, hunger, damage, armour, death/respawn** | `set_health`, `update_attributes`, `damage_event`, `hurt_animation`, `entity_event`, `respawn`; damage types from `data/minecraft/damage_type`, armour points from the item table, fall/drowning/starvation; `/kill`, `/damage` | planned |
+| D | **Recipe engine + crafting** | Load the 1585 `recipe/*.json` (`crafting_shaped`/`shapeless`/`transmute`, `smelting`/`blasting`/`smoking`/`campfire_cooking`, `stonecutting`, `smithing_transform`/`trim`); crafting-table menu with a derived result slot; auto-craft matching | **done** (core + D2 recipe book) |
+| E | **Furnaces + XP/levels** | Smelting tick with fuel burn and XP yield, `set_experience`, `/xp`, level display; XP orbs | **done** |
+| F | **Survival loop B: health, hunger, damage, armour, death/respawn** | `set_health`, `update_attributes`, `damage_event`, `hurt_animation`, `entity_event`, `respawn`; damage types from `data/minecraft/damage_type`, armour points from the item table, fall/drowning/starvation; `/kill`, `/damage` | **done** |
 | G | **Status effects + enchantment basics** | `update_mob_effect` / `remove_mob_effect`, effect registry from data, `/effect`; enchantments from `data/minecraft/enchantment` with `/enchant` (the table itself lands in Phase 4) | planned |
 | H | **Tier A gate** | A scripted scenario suite covering the Tier-A list end-to-end, run in CI | planned |
 
@@ -632,15 +632,46 @@ output must craft repeatedly; the first main slot should hold 4 + 12 planks, got
 
 ### Honest limitations
 
-- **The recipe book is not implemented** (`update_recipes`, `recipe_book_add`,
-  `recipe_book_settings`, `place_recipe`). The client's recipe book therefore
-  stays empty and auto-fill-from-the-book does nothing; crafting by hand works.
-  This is the remaining slice of milestone D, tracked as D2.
+- **Every recipe is known from the first join.** Vanilla pushes only the entries
+  the player has unlocked through advancements (`ServerRecipeBook
+  .sendInitialRecipeBook` over the player's owned recipe set) and highlights the
+  newly unlocked ones. With no advancement system yet, the server sends the whole
+  table at join, with `flags = 0`, which is the wire equivalent of the
+  `/recipe give @s *` a player types by hand. It also means the book is not
+  filtered to what the player can craft: `craftingRequirements` is sent (so the
+  client greys out what it cannot make), but nothing is hidden.
+- **`recipe_book` (settings) and `displayed_recipe` (set seen) are accepted and
+  dropped.** Vanilla keeps the four per-book (open, filtering) flags on the
+  player's recipe book and persists them; there is no player data file yet, so
+  the settings are logged and forgotten, and every entry stays un-highlighted, so
+  there is no `seen` bit to clear. A client that re-opens its book after a
+  reconnect sees the vanilla defaults.
+- **Book entries are ungrouped.** Vanilla's `RecipeManager.unpackRecipeInfo`
+  gives every recipe that shares a JSON `group` the same `OptionalInt`, so one
+  book button cycles through the variants. The generated table does not carry the
+  group string, so each recipe is its own entry (`group = 0`, "no group").
+- **A transmute recipe's several displays share one placement.**
+  `TransmuteRecipe.display()` emits one display per legal material count; the
+  server builds them all, but `placementInfo` is per-recipe in vanilla, so the
+  entry's `craftingRequirements` always names the maximum material count.
+- **`smithing_trim` and `crafting_special_*` get no display.** A trim's result
+  is a base + material + pattern demo the item model cannot express yet, and
+  the code-driven specials have no display in vanilla either. `update_recipes`
+  and `place_recipe` are unaffected.
+- **An ingredient with a crafting remainder is shown as the plain item.**
+  Vanilla wraps it in `SlotDisplay.WithRemainder`; remainders are not in the item
+  table yet, so the book draws the item without its "+ bucket" hint. Placement is
+  unaffected (the requirement is the same item set).
+- **A stonecutter entry cannot be placed from the book.** The stonecutter menu
+  is reachable (see the D follow-up below), but `StonecutterMenu` is not a
+  `RecipeBookMenu` — it has no book of its own — so vanilla's
+  `handlePlaceRecipe` would refuse it too. A furnace entry *is* placeable: see
+  milestone E.
 - **Shift-clicking an ingredient in the inventory does not fill the grid**
   (vanilla's `CraftingMenu.quickMoveStack` searches for a recipe the item can
   start). Shift-clicking a player slot while a crafting menu is open only moves
   main <-> hotbar, as it does for an open container. Ingredients go into the grid
-  by hand.
+  by hand, or by clicking an entry in the book.
 - **Crafting remainders are not returned** (a bucket from a cake, a bottle from
   a potion): `onTake` consumes the ingredient and the remainder is dropped rather
   than put back, so those recipes lose the container item. Ordinary recipes are
@@ -649,3 +680,394 @@ output must craft repeatedly; the first main slot should hold 4 + 12 planks, got
   wins; vanilla's is its own map order, which is not portable. When two recipes
   can match the same grid they almost always produce the same item (the generator
   header records the exceptions).
+
+## Milestone D2 — the recipe book
+
+The book is the other half of milestone D: the client's recipe list and the
+click that fills a grid from it. Three clientbound packets go out at join
+(`update_recipes`, `recipe_book_settings`, `recipe_book_add`, in that order —
+vanilla's `PlayerList.placeNewPlayer` then `ServerRecipeBook
+.sendInitialRecipeBook`), and three serverbound packets come back.
+
+### What landed
+
+- **`write_update_recipes`** sends the packet's *actual* contents: the seven
+  `RecipePropertySet`s (`smithing_base`/`_template`/`_addition`,
+  `furnace_input`, `blast_furnace_input`, `smoker_input`, `campfire_input`) and
+  the stonecutter's `SingleInputSet`. This is not the recipe list — it is which
+  items each menu slot accepts, and the client will not let an item into the
+  smithing template slot without it. Each set is the union of the matching
+  families' items in table order (vanilla builds a `Set`, so its order is not
+  portable and the client only tests membership).
+- **`write_recipe_book_add`** emits one `RecipeDisplayEntry` per display, in id
+  order, with `replace = true`. The display id is the entry's index in that same
+  list, which is what `RecipeDisplayId` means on this wire: `place_recipe` names
+  an id, and the server resolves it against the table that produced the list
+  (`recipe_book_display`). Every display kind is encoded from the recipe's own
+  data: `crafting_shaped` (width, height, one slot display per pattern cell with
+  gaps as `empty`), `crafting_shapeless`, `furnace` (with the recipe's cook time
+  and experience), `stonecutter` and `smithing`.
+- **A recipe's ingredients are sent as a `Composite` of item displays**, and the
+  entry's `craftingRequirements` are the recipe's `PlacementInfo.ingredients()`:
+  the distinct *uses* in cell order for a shapeless/smithing recipe, the present
+  cells for a shaped one, the input plus the *maximum* material count for a
+  transmute, and the single input for the cooking/stonecutting families. The
+  client uses them to decide whether the player can craft the entry.
+- **The `RecipeBookCategory` comes from the recipe JSON's `category`**, mapped by
+  the recipe family the way `Recipe.recipeBookCategory()` does, and recorded in
+  the generated table by `tools/gen_recipe_table.py` (a new `book_category`
+  field). Guessing this would have hidden entries: the client silently drops any
+  entry whose category the open menu does not list.
+- **`place_recipe`** (`craft_recipe_request`, 0x27) fills the grid through
+  `ServerPlaceRecipe.placeRecipe`: it refuses a window that is not the open menu,
+  an id outside the pushed list, a recipe that does not fit the grid, and any
+  non-grid menu (a smithing table or stonecutter). Otherwise it picks one
+  accepted item per ingredient (the one the player has most of, which agrees with
+  vanilla's bipartite assignment whenever an ingredient's items are
+  interchangeable), clamps the craft count to the stack size, returns what the
+  grid already held (`clearGrid`, refusing in survival if it will not fit),
+  reports a grid it cannot fill as a **ghost** (`place_ghost_recipe`, 0x3f)
+  instead of guessing, and drops the creative spill at the player's feet.
+  `use_max_items` is what right-clicking an entry asks for.
+- **`displayed_recipe`** (`Set Seen Recipe`) and **`recipe_book`** (`Change
+  Recipe Book Settings`) are accepted, logged, and dropped — see the limitations
+  above.
+
+### The stonecutter menu is openable (D follow-up)
+
+The stonecutter's menu layout, slot resolution, result derivation and
+`container_button_click` handler all existed, but nothing opened the menu: a
+right-click on `minecraft:stonecutter` fell through to the "not a container"
+path, and `container_button_click` (0x11) had no handler at all, so the
+selection could never be made. Both are wired now, and `open_block_menu_window`
+exposes it like the crafting and smithing tables (menu id 24).
+
+That closed two real bugs on the menu's own slot paths:
+
+- **`touch_ref` sent a menu's own inputs through the player-inventory
+  translation.** `st.smith_inputs` index 0 and `st.stonecutter_input` index 0 are
+  *inventory* slot 0, which is **hotbar 0**: a click that moved an input told the
+  client that hotbar 0 had changed (re-stating an unchanged stack) while the
+  input slot that really moved was never re-stated. The client kept showing the
+  item the player had just taken out of it. A menu's own slots are now mapped by
+  identity (the smithing inputs 0..2, the stonecutter's input 0).
+- **Taking a stonecutter result did not report the input.** The take-consumed
+  inputs list was the *craft grid* numbering, which names the result and the
+  first three player slots in this menu — so the result was re-stated (it is
+  re-derived while the input still holds the item) and the consumed input was
+  not. The stonecutter's input is now touched instead.
+- The selection itself is the `StonecutterMenu` DataSlot: picked with
+  `container_button_click` (range-checked like `clickMenuButton`), echoed as
+  `container_set_data`, and **dropped to -1 when the input item changes**
+  (`setupRecipeList`) — including when the last take empties the slot. Without
+  that reset the client would keep a selection the server no longer has.
+
+### Verification
+
+- `tests/recipe_book_test.cpp` (unit) drives the encoder and the placement maths
+  directly: the display list over the whole table, the property sets, every
+  display kind's bytes, the shaped/shapeless/transmute placement rules, the
+  clear-grid and ghost paths, and the id lookup.
+- `tests/recipe_book_test.py` (`recipe-book-join`) is the wire test. It joins with
+  the crafting test's harness and decodes `update_recipes` (7 property sets, a
+  non-empty `furnace_input`, a non-empty stonecutter list), `recipe_book_settings`
+  (8 bytes of defaults) and `recipe_book_add` (1767 entries, replace = 1) with an
+  independent decoder that requires every byte to be consumed, then finds the
+  oak-log -> 4-oak-planks display and sends `place_recipe` naming its id. The
+  server must fill the 2x2 and derive 4 planks; a stale window and an id past the
+  end of the list must change nothing; `use_max_items` must move all four logs;
+  and a one-cell recipe the bot cannot craft must clear the grid and come back as
+  `place_ghost_recipe` carrying the display itself.
+
+The packet ids, registry orders and every field order above were read off the
+decompiled 26.2 codecs (`RecipeDisplays`/`SlotDisplays`/`RecipeBookCategories`
+bootstrap order, `RecipeDisplayEntry.STREAM_CODEC`, `ShapelessCrafting
+RecipeDisplay`...`SmithingRecipeDisplay`, `ByteBufCodecs.holderSet`,
+`RecipePropertySet`, `SelectableRecipe.SingleInputSet`, `OPTIONAL_VAR_INT`,
+`ByteBufCodecs.map`), not guessed from a wiki.
+
+## Milestone E — furnaces + XP/levels
+
+The furnace family is the first block that *does* something on its own: it
+burns fuel, cooks on a timer and pays experience. Everything here is the vanilla
+code path, because every piece of it is observable on the wire.
+
+### What landed
+
+- **The fuel table is generated** (`tools/gen_fuel_table.py` ->
+  `src/world/fuel_table.h`, 280 items, 50..20000 ticks). Fuel is *code* in 26.2
+  (`FuelValues.vanillaBurnTimes`), not a datapack, so the generator transcribes
+  that method rather than reading JSON: the table is a flat sorted item-id table
+  (tags expanded) that `fuel_burn_ticks` binary-searches. `fuel_slot_max_stack`
+  is `FurnaceFuelSlot`'s rule (a bucket or a lava bucket stacks to one whatever
+  its item limit is), and `fuel_remainder_item` is the one remainder the furnace
+  family can observe — a lava bucket burns down to a bucket.
+- **Cooking recipes are looked up by their single input**
+  (`RecipeManager.getRecipeFor` -> the recipe map): `find_cooking_recipe` scans
+  the generated table in order for the family's first match, and the *recipe's
+  own* `cookingtime` is the total (200 smelting, 100 blasting/smoking), so the
+  progress bar's denominator is per recipe, not per block. `is_fuel` /
+  `is_bucket_item` / `fuel_slot_max_stack` drive the fuel slot's `mayPlace`.
+- **The tick is `AbstractFurnaceBlockEntity.serverTick`**
+  (`src/world/cooking.cpp`): the unlit branch decays progress by *two* per tick
+  instead of resetting it, the output slot has to accept the whole result
+  (`canBurn`), the total cook time is re-derived when the input *item* changes
+  (`setItem`), the fuel unit is consumed when it starts burning (not when it runs
+  out), and a wet sponge dried over a bucket leaves a water bucket.
+- **Furnace state persists with its block entity.** `FurnaceState` carries
+  `lit_time_remaining`, `lit_total_time`, `cooking_time_spent`,
+  `cooking_total_time` (all Shorts) and `RecipesUsed` (recipe name -> crafts)
+  under vanilla's own NBT names, written alongside the `Items` list, so a
+  reloaded furnace resumes both its counters and the experience it still owes.
+- **The world tick runs it.** `tick_world(delta_ticks)` walks the world's live
+  containers once per game tick (called from `main.cpp`'s loop, independent of
+  the day/night cycle) and advances every cooking container: it feeds
+  `tick_furnace`, flips the block's `lit` property through the world and
+  broadcasts the new state id (`setLit`), marks the chunk dirty, and pushes the
+  three slots and the four counters to the sessions that have the furnace open
+  (`ContainerSynchronizer.sendSlotChange` / `sendDataChange`, each slot tagged
+  with a fresh state id so the client's next click is not rejected as stale).
+- **The furnace, blast furnace and smoker menus** are `AbstractFurnaceMenu`:
+  39 slots (input, fuel, result, then the standard 36), the fuel and result
+  slots' `mayPlace` gates, and the four data slots
+  (`kFurnaceDataLitRemaining` .. `kFurnaceDataCookingTotal`) sent when the window
+  opens so a furnace already mid-burn shows its real flame and progress.
+- **Experience.** The player carries `xp_level` / `xp_total` / `xp_progress`
+  (`Player.experienceLevel` / `totalExperience` / `experienceProgress`) plus the
+  last values sent, and `set_experience` (0x67) goes out only when they move.
+  `give_experience_points` rolls the bar into levels (including the negative
+  case), `set_experience_points` is the `/xp set ... points` fraction (clamped
+  just short of the next level), and taking a cooking result pays what the
+  furnace recorded: `take_cooking_awards` is `createExperience` (floor of
+  crafts x xp, plus one when the fraction beats a single draw, one draw per
+  recipe) and `FurnaceResultSlot.checkTakeAchievements` is the trigger (the
+  output slot's count dropping). `spawn_experience_orbs` splits the payout into
+  `ExperienceOrb.getExperienceValue`-sized orbs.
+- **`/xp`** (`/experience`): `add|set <target> <amount> [points|levels]` and
+  `query <target> <points|levels>`, with vanilla's refusal to set points above
+  the current level's bar. Targeting is self-only for now (see the
+  limitations).
+- **The recipe book's furnace displays are placeable.** With a cooking menu
+  open, `place_recipe` routes to `place_furnace_recipe_from_book`, which is
+  `AbstractFurnaceMenu.handlePlacement`: a 1x1 grid whose only cell is the input
+  slot, with slots 0 and 2 (input and result — a cooking result is an ordinary
+  slot, not a derived one) cleared back into the player's inventory first. The
+  fuel slot is never touched, or every book click would eat the coal that is
+  already burning.
+
+### Bugs found while verifying
+
+- **`place_furnace_recipe_from_book` placed one item too many.** Clearing the
+  input wrote the container slot but left the function's own 1x1 mirror holding
+  the old stack, so `available_of` counted it a second time and the placement
+  topped the input up by it (5 ore left in the furnace became 11 after a click
+  that should have installed 6). Caught by `tests/cooking_test.cpp`, which pins
+  the "already holds the recipe" case at 6.
+- **The stonecutter's `touch_ref` / take-input mapping** (above, under D).
+- **`gen_recipe_table.load_tags` read only the top level of the tag directory**,
+  so a nested tag (`minecraft:sulfur_cube_archetype/hot`) resolved to the empty
+  set — which vanilla reads as "nothing satisfies this ingredient". Now
+  recursive; no recipe references one today, so the regenerated table is
+  byte-identical and the four spurious `unknown tag` warnings are gone.
+- **`gen_fuel_table.py`'s header comment** pointed at a `world/fuel.h` that does
+  not exist (the lookup lives in `world/cooking.cpp`).
+
+### Verification
+
+- `tests/cooking_test.cpp` (unit): the fuel table's own numbers (coal 1600, a
+  coal block 16000, a lava bucket 20000, planks 300, a stick 100), the fuel
+  slot's rules, recipe lookup per family and per cook time, the tick's gates
+  (fuel consumption, `canBurn`, the two-per-tick decay, the input-item
+  re-derive, the wet-sponge quirk, `RecipesUsed`), the furnace NBT round-trip
+  including a record with no timers at all, the experience maths (including the
+  case that never draws), and the book placement's one/max/top-up/ghost/refused
+  paths.
+- `tests/furnace_test.py` (`furnace`) is the wire test: a bot places a furnace,
+  opens it (menu 14, 39 slots) and reads the four cold data slots, feeds it 3
+  raw iron and a coal block with ordinary container clicks, and then watches it
+  cook — `container_set_slot` for the consumed input and the 3 ingots,
+  `container_set_data` with the flame (14700/16000) and the progress
+  (180/200), and a `block_update` for the furnace position whose state id is no
+  longer the cold one (the `lit` property). A deliberately stale click resyncs
+  the menu, which is where the output is asserted; taking it is what pays the
+  experience, and `/xp query @s points` must then report a non-zero bar.
+- `tests/stonecutter_test.py` (`stonecutter`) covers the D follow-up over the
+  wire: opening the menu, selecting recipe 0 with `container_button_click` (data
+  slot 0 echoed, chiseled stone bricks in the result), an out-of-range button
+  changing nothing (including the revision), taking the result (cursor, one
+  input item consumed, the result re-derived while the same item remains), and
+  emptying the input to watch the selection drop to -1.
+- The full suite is 30/30 (container-gui 149 s, craft 46 s, commands 44 s,
+  double-chest 52 s). `PLUSMC_TICK_SCALE` multiplies the ticks the loop advances
+  per real tick so a cook can be watched without a second implementation of the
+  tick; it is a test knob only (default 1).
+
+### Honest limitations
+
+- **Only opened furnaces cook.** The tick walks the world's live containers, not
+  the chunks (`Level.tickBlockEntities`), so a furnace nobody has opened has no
+  state to advance. Its saved record is read again on the next open, so the
+  visible difference is that an unvisited furnace does not smelt in the
+  meantime.
+- **`/xp` targets yourself only.** The bar lives in the session's own state, not
+  the player registry, so `@s` (`@p`, or your own name) works and another player
+  gets a "not yet supported" answer — the same boundary `/gamemode` has.
+  Selectors, `@a` and multiple targets are not parsed.
+- **The experience is credited directly.** `award_cooking_experience` spawns the
+  orbs *and* adds the points to the player's bar, because entity pickup is not
+  modelled (item drops rest where they spawn too). When pickup lands, the credit
+  moves to the orb and `spawn_experience_orbs`' note goes away — the two must not
+  both stand.
+- **The world tick runs on its own thread.** A click on a session thread and a
+  tick on the server thread can both advance the same container revision, so a
+  click that arrives in that window is answered with a full resync rather than
+  applied — self-healing (the client resyncs and the player clicks again), and
+  it disappears when the tick moves onto one thread with the rest of the
+  simulation. The tick also writes a furnace's three slots while a session may
+  be reading them (the interim thread-per-connection model, Phase 1); the same
+  single-threaded tick phase is what removes that.
+- **No `lit` sound or particle.** `setLit` sends the block only; vanilla also
+  plays `SoundEvents.FURNACE_FIRE_CRACKLE` and updates comparators
+  (`updateNeighbourForOutputSignal`), which needs a sound packet and redstone
+  respectively.
+- **A furnace that is dropped/broken drops its contents but no experience**, and
+  the block-entity XP path (`RecipesUsed` on break) is not modelled.
+- **Fuel remainders are the one special case**, not a component: item-level
+  crafting remainders (a bucket from a cake) still arrive with the component
+  work, and only a lava bucket's bucket is modelled here.
+
+## Milestone F — survival: health, hunger, armour, damage, death, respawn
+
+### What landed
+
+- **`src/world/damage.{h,cpp}` + generated `src/world/damage_table.h`**
+  (`tools/gen_damage_table.py`): all 51 `data/minecraft/damage_type` entries in
+  *wire order*, because `minecraft:damage_type` is a synchronized registry —
+  the id inside a `damage_event` packet is its index and nothing else. Each row
+  carries `.exhaustion` (what a hit charges the food bar), the
+  `message_id`/death-message flavour (`.player` / `.mob` / the fall variants),
+  the scaling, and a **64-bit** tag mask (34 tags, with nested references
+  flattened: `panic_causes` includes `is_player_attack`, `bypasses_armor`
+  covers fall and drown, `generic_kill` is the one that bypasses
+  invulnerability — which is why `/kill` uses it). `minecraft:attribute` is
+  *static* (the client keeps its own copy), so `attribute_table.h` pins the
+  registration order the same way.
+- **The armour step is vanilla's own maths** (`CombatRules`):
+  `2 + toughness/4`, effective armour clamped to `[armor * 0.2, 20]` and
+  divided by 25, so a diamond chestplate (8 points, 2 toughness) turns 10
+  damage into 8.4 and the clamp floor — not a flat "80% absorbed" — is what a
+  20-armour player actually sees against a big hit (84% gets through). Armour
+  points/toughness come from the item table's per-item columns, so the item
+  generator grew `armor`, `armor_toughness`, `nutrition`, `saturation`,
+  `consume_ticks` and the `can_always_eat` flag.
+- **`src/world/survival.{h,cpp}`** is the whole player half as pure functions
+  over `SurvivalState`: `LivingEntity.hurt` + `Player.hurtServer` +
+  `actuallyHurt` (the creative gate, the `invulnerableTime > 10` window that
+  only lets the *excess* of the previous hit through, absorption hearts,
+  exhaustion per hit), `FoodData.tick` (the 4-exhaustion step, the fast bar's
+  `min(saturation, 6)/6` heal every ten ticks, the slow bar's heart every 80,
+  starvation's difficulty gate), `LivingEntity.baseTick`'s air supply
+  (`shouldTakeDrowningDamage` at -20, `oxygen_bonus` as a hold roll),
+  `Entity.checkFallDamage` and `Player.canEat`/`FoodData.eat`.
+- **The session half**: the join pushes `change_difficulty` (0x0a), the
+  player's full syncable attribute set (0x83) and the first `set_health` (0x68);
+  every point of damage funnels through one `damage_player`
+  (0x19 + 0x2a + 0x68, then the death sequence); death sends
+  `player_combat_kill` (0x44) with the *translated* `death.attack.*` component,
+  the death `entity_event` (0x22, 3) and 0 health, and remembers the location
+  for the respawn packet; the respawn click (`client_command` 0x0c action 0)
+  drops the inventory at the death spot, sends `respawn` (0x52) with the
+  optional death location, teleports, re-sends the attributes and resyncs the
+  menu. `/kill` and `/damage <target> <amount> [type]` are wired to it.
+- **Eating** is `minecraft:consumable`, not `minecraft:food`: `use_item` (0x43)
+  starts a use, the packet-driven tick counts `consume_ticks` down (32 for a
+  cooked beef, 16 for dried kelp) and completing it consumes one item through
+  `FoodData.eat` — which is why the four fish buckets, which carry food values
+  and no consumable, are not edible.
+- **The survival tick is the packet clock.** Vanilla ticks each player from the
+  level's tick loop; here the state is session-owned (so the world thread
+  cannot race it) and every *recognized serverbound packet* turns the elapsed
+  wall time into game ticks (capped at 20 per packet). A vanilla client sends
+  one packet a tick, so this is the 20 Hz tick with no thread of its own.
+
+### Bugs found while verifying
+
+1. **The air supply refilled under water.** `tick_air` treated "eye in water
+   but able to breathe" as the out-of-water case and ran the +4 a tick refill,
+   so a water-breathing (or creative) player's bubbles crept back up instead of
+   *holding*. Vanilla's refill under water is gated on
+   `MobEffectUtil.shouldEffectsRefillAirsupply`, so the branch is drain or
+   nothing. Caught by the unit test against `LivingEntity.baseTick`.
+2. **Equipping armour only reached the wire at join or respawn.** The armour
+   attribute modifiers (0x83) — which are what the client draws its armour bar
+   from — and `set_equipment` (0x66) were pushed in `run_play` and
+   `respawn_player` only, so a chestplate equipped from the menu left the bar
+   and every other player's view stale. Both are now diffed against the four
+   armour slots (`sent_armor`) and pushed from any click that can move one
+   (`LivingEntity.detectEquipmentUpdates`, as the session sees it).
+3. **Taking armour *off* never propagated at all**: `broadcast_equipment`
+   skipped empty stacks, so an unequipped piece stayed visible to everyone
+   else. The diff sends the slot's new value either way — an empty stack is a
+   valid `set_equipment` entry.
+
+### Verification
+
+- `tests/survival_test.cpp` (ctest `survival`, unit): the generated table's
+  count/order/tags/death-message flavours, the two `CombatRules` formulas
+  including the clamp floor, the invulnerability window and its "excess only"
+  rule, absorption, the creative gate plus the two bypassing types, all four
+  `FoodData.tick` branches (regeneration paid for in exhaustion, its difficulty
+  gate, starvation), the air supply's drain/hold/refill and drowning threshold,
+  fall distance and `calculateFallDamage`, `canEat`/eat/the item table's food
+  columns, the `set_health` resume guard, the death-message keys, and the byte
+  layout of all eight new packets.
+- `tests/health_test.py` (ctest `health`) is the wire test: it reads the join's
+  attribute set and health, hits the player with `/damage HealthBot 6
+  player_attack` and reads `damage_event`'s registry id (34), the hurt
+  animation and the exact new health; equips a diamond chestplate with two real
+  container clicks and asserts the armour modifier
+  (`minecraft:armor.chest` 8.0, toughness 2.0) plus the `set_equipment` the
+  *other* player receives; checks the armour maths on the wire (10 damage lands
+  as 8.4); kills the player and reads `player_combat_kill`'s translated key
+  (`death.attack.player`), the death entity event and 0 health; respawns and
+  checks the death location, the restored health, the resync and the dropped
+  stack; and finally confirms creative refuses `/damage` but not `/kill`.
+- The hunger half runs off the same clock: seven sprint packets 50 blocks
+  apart add 30 exhaustion, which the ticks spend as exactly five saturation
+  points and two food points (food 20 -> 18), and a cooked beef then takes 32
+  ticks to eat back to (20, 20, 12.8) — with the same beef left uneaten while
+  the bar is full.
+- The full suite is 32/32 (container-gui 147 s, craft 46 s, double-chest 52 s,
+  commands 44 s, health 30 s).
+
+### Honest limitations
+
+- **The tick needs packets.** A client that stops sending entirely stops
+  starving, regenerating and drowning (its banked time still fires, capped at
+  one second, on the next packet it does send). A real client sends an input
+  packet a tick, so this is only reachable by a silent or hung connection — and
+  the socket's 15 s receive timeout drops that client anyway.
+- **Drowning is implemented but unreachable in play.** There is no fluid model
+  yet, so nothing can tell the session that an eye is in water:
+  `SurvivalContext::eye_in_water` is only ever true in unit tests. The same
+  applies to `oxygen_bonus` and `can_breathe_underwater` until status effects
+  (milestone G) and blocks arrive.
+- **Exhaustion only comes from sprinting and from taking damage.** Vanilla also
+  charges it for jumping, attacking, mining and swimming;
+  `ServerPlayer.checkMovementStatistics` is the only source wired here.
+- **Knockback, shields, totems, the resistance effect and armour durability are
+  not modelled**, so a fight is "whoever runs out of health first" and armour
+  never breaks. Absorption hearts exist in the state and are spent by the
+  pipeline, but nothing grants them yet (a golden apple's `on_consume_effects`
+  is milestone G).
+- **Mobs do not exist**, so the only attacker the damage pipeline can name is a
+  player: `DamageSource.causing_entity_id` is always our own id from `/damage`'s
+  optional clauses (`at <location>`, `by <entity>`) that are not parsed.
+- **`/kill` and `/damage` target yourself only** (the same boundary `/gamemode`
+  and `/xp` have): the survival state is the session's, not the registry's.
+- **The `keepInventory` gamerule is not modelled**, so death always drops what
+  the player carried — and the drop happens on the *respawn* click rather than
+  in `die()`, because the inventory is session-owned and death can be raised
+  from the middle of any handler.
+- **No knocked-off-your-feet animation, no death screen timing**: the client's
+  own death screen is driven by `player_combat_kill`, which is sent once.

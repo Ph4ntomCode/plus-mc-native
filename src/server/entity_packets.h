@@ -9,9 +9,12 @@
 #include <utility>
 #include <vector>
 
+#include <string>
+
 #include "net/byte_buffer.h"
 #include "protocol/ids.h"
 #include "protocol/lp_vec.h"
+#include "world/item.h"
 
 namespace mc::server {
 
@@ -51,16 +54,17 @@ inline std::vector<uint8_t> make_item_entity_data(int32_t eid, int32_t item_id, 
   return std::move(w).take();
 }
 
-// Clientbound Add Entity (0x01) for a dropped item. Velocity is the zero
-// LpVec3 (a single 0x00 byte), which is what vanilla sends for a drop's first
-// update; there is no item physics yet, so the stack rests where it spawned.
-inline std::vector<uint8_t> make_item_entity_spawn(int32_t eid, const uint8_t uuid[16], double x,
-                                                   double y, double z) {
+// Clientbound Add Entity (0x01). Velocity is the zero LpVec3 (a single 0x00
+// byte), which is what vanilla sends for a spawn's first update; there is no
+// entity physics yet, so the entity rests where it spawned.
+inline std::vector<uint8_t> make_entity_spawn(int32_t eid, const uint8_t uuid[16],
+                                              uint32_t entity_type_id, double x, double y,
+                                              double z) {
   mc::net::Writer w;
   w.varint(static_cast<uint32_t>(mc::protocol::kPlaySpawnEntityId));
   w.varint(static_cast<uint32_t>(eid));
   w.bytes(uuid, 16);
-  w.varint(mc::protocol::kItemEntityTypeId);
+  w.varint(entity_type_id);
   w.f64(x);
   w.f64(y);
   w.f64(z);
@@ -69,6 +73,255 @@ inline std::vector<uint8_t> make_item_entity_spawn(int32_t eid, const uint8_t uu
   w.u8(0); // yRot
   w.u8(0); // yHeadRot
   w.varint(0);
+  return std::move(w).take();
+}
+
+// Add Entity for a dropped item stack.
+inline std::vector<uint8_t> make_item_entity_spawn(int32_t eid, const uint8_t uuid[16], double x,
+                                                   double y, double z) {
+  return make_entity_spawn(eid, uuid, mc::protocol::kItemEntityTypeId, x, y, z);
+}
+
+// ---- experience orbs (Phase 3 milestone E) ----------------------------------
+
+// Index of ExperienceOrb.DATA_VALUE in synched-entity-data order. Entity defines
+// the same 8 values ItemEntity follows, so the orb's value lands on 8 as well.
+constexpr uint8_t kExperienceOrbValueIndex = 8;
+
+// INT serializer id: EntityDataSerializers registration order is BYTE, INT,
+// LONG, FLOAT, STRING, COMPONENT, OPTIONAL_COMPONENT, ITEM_STACK, ... (the same
+// order that makes ITEM_STACK 7 above).
+constexpr uint32_t kIntSerializerId = 1;
+
+// Set Entity Data (0x63) carrying one orb's value.
+inline std::vector<uint8_t> make_experience_orb_data(int32_t eid, int32_t value) {
+  mc::net::Writer w;
+  w.varint(static_cast<uint32_t>(mc::protocol::kPlaySetEntityDataId));
+  w.varint(static_cast<uint32_t>(eid));
+  w.u8(kExperienceOrbValueIndex);
+  w.varint(kIntSerializerId);
+  w.u32(static_cast<uint32_t>(value));
+  w.u8(0xFF); // end of synched data
+  return std::move(w).take();
+}
+
+// Add Entity for an experience orb.
+inline std::vector<uint8_t> make_experience_orb_spawn(int32_t eid, const uint8_t uuid[16], double x,
+                                                     double y, double z) {
+  return make_entity_spawn(eid, uuid, mc::protocol::kExperienceOrbEntityTypeId, x, y, z);
+}
+
+// ---- health, damage and death (Phase 3 milestone F) -------------------------
+
+// set_health (0x68): [f32 health][varint food][f32 saturation]. There is no
+// entity id — the packet always describes the receiving player. Note the food
+// field is a *varint* while health and saturation are floats.
+inline std::vector<uint8_t> make_set_health(float health, int32_t food, float saturation) {
+  mc::net::Writer w;
+  w.varint(static_cast<uint32_t>(mc::protocol::kPlaySetHealthId));
+  w.f32(health);
+  w.varint(static_cast<uint32_t>(food));
+  w.f32(saturation);
+  return std::move(w).take();
+}
+
+// damage_event (0x19), which is what plays the hurt sound and the red flash:
+//
+//   varint entity id
+//   varint damage type id            (holderRegistry -> minecraft:damage_type)
+//   varint causing entity id + 1     (0 means "no causing entity")
+//   varint direct entity id + 1
+//   bool   has source position, then 3 doubles when set
+//
+// The +1 encoding is the packet's own: `writeOptionalEntityId` writes id + 1 so
+// that -1 ("none") becomes 0 and the field stays a single byte.
+inline std::vector<uint8_t> make_damage_event(int32_t eid, int32_t damage_type_id,
+                                              int32_t causing_id, int32_t direct_id,
+                                              bool has_position = false, double x = 0.0,
+                                              double y = 0.0, double z = 0.0) {
+  mc::net::Writer w;
+  w.varint(static_cast<uint32_t>(mc::protocol::kPlayDamageEventId));
+  w.varint(static_cast<uint32_t>(eid));
+  w.varint(static_cast<uint32_t>(damage_type_id));
+  w.varint(static_cast<uint32_t>(causing_id + 1));
+  w.varint(static_cast<uint32_t>(direct_id + 1));
+  w.u8(has_position ? 1 : 0);
+  if (has_position) {
+    w.f64(x);
+    w.f64(y);
+    w.f64(z);
+  }
+  return std::move(w).take();
+}
+
+// hurt_animation (0x2a): [varint entity id][f32 yaw]. The yaw is
+// LivingEntity.getHurtDir, which is the direction the hit pushed from — and 0
+// for a player, since ServerPlayer.getHurtDir is only ever set by
+// indicateDamage.
+inline std::vector<uint8_t> make_hurt_animation(int32_t eid, float yaw = 0.0f) {
+  mc::net::Writer w;
+  w.varint(static_cast<uint32_t>(mc::protocol::kPlayHurtAnimationId));
+  w.varint(static_cast<uint32_t>(eid));
+  w.f32(yaw);
+  return std::move(w).take();
+}
+
+// entity_event (0x22): [i32 entity id][u8 event id]. The id is a *fixed* 4-byte
+// int here, not a varint — the one packet in this family that is not
+// varint-prefixed, which is why it gets its own note.
+inline std::vector<uint8_t> make_entity_event(int32_t eid, uint8_t event_id) {
+  mc::net::Writer w;
+  w.varint(static_cast<uint32_t>(mc::protocol::kPlayEntityEventId));
+  w.u32(static_cast<uint32_t>(eid));
+  w.u8(event_id);
+  return std::move(w).take();
+}
+
+// update_attributes (0x83): [varint entity id][varint count] then, per entry,
+// [varint attribute id][f64 base value][varint modifier count] followed by the
+// modifiers. One modifier is [string id][f64 amount][varint operation] — the
+// operation is a *varint* of the Operation ordinal (add_value 0,
+// add_multiplied_base 1, add_multiplied_total 2), not a byte.
+//
+// Armour is the one attribute this server sends modifiers for: vanilla models
+// each equipped piece as a modifier on `minecraft:armor`
+// (LivingEntity.detectEquipmentUpdates), and the client draws its armour bar
+// from that attribute, so the number has to be pushed as well as used.
+struct AttributeModifierValue {
+  std::string id; // "minecraft:armor.chestplate"
+  double amount = 0.0;
+  uint8_t operation = 0; // Operation.ADD_VALUE
+};
+struct AttributeValue {
+  int32_t id;
+  double base;
+  std::vector<AttributeModifierValue> modifiers;
+};
+
+inline std::vector<uint8_t> make_update_attributes(int32_t eid,
+                                                   const std::vector<AttributeValue>& values) {
+  mc::net::Writer w;
+  w.varint(static_cast<uint32_t>(mc::protocol::kPlayUpdateAttributesId));
+  w.varint(static_cast<uint32_t>(eid));
+  w.varint(static_cast<uint32_t>(values.size()));
+  for (const AttributeValue& value : values) {
+    w.varint(static_cast<uint32_t>(value.id));
+    w.f64(value.base);
+    w.varint(static_cast<uint32_t>(value.modifiers.size()));
+    for (const AttributeModifierValue& modifier : value.modifiers) {
+      w.string(modifier.id);
+      w.f64(modifier.amount);
+      w.varint(modifier.operation);
+    }
+  }
+  return std::move(w).take();
+}
+
+// player_combat_kill (0x44): [varint player id][component]. This is the packet
+// that puts the client on the death screen (ClientPacketListener
+// .handlePlayerCombatKill -> DeathScreen), so a death that skips it leaves the
+// player alive-looking with zero health.
+inline std::vector<uint8_t> make_player_combat_kill(int32_t eid, const std::string& key,
+                                                    const std::vector<std::string>& args) {
+  mc::net::Writer w;
+  w.varint(static_cast<uint32_t>(mc::protocol::kPlayPlayerCombatKillId));
+  w.varint(static_cast<uint32_t>(eid));
+  w.component_translate(key, args);
+  return std::move(w).take();
+}
+
+// change_difficulty (0x0a): [u8 difficulty][bool locked]. The client draws its
+// difficulty from this, and the server's FoodData rules read the same value.
+inline std::vector<uint8_t> make_change_difficulty(uint8_t difficulty, bool locked) {
+  mc::net::Writer w;
+  w.varint(static_cast<uint32_t>(mc::protocol::kPlayChangeDifficultyId));
+  w.u8(difficulty);
+  w.u8(locked ? 1 : 0);
+  return std::move(w).take();
+}
+
+// set_equipment (0x66): [varint entity id] then one entry per slot,
+// [u8 slot id | 0x80 when another entry follows][ItemStack]. The continuation
+// bit is what makes the list self-terminating; the slot ids are EquipmentSlot
+// ordinals (mainhand 0, offhand 1, feet 2, legs 3, chest 4, head 5).
+struct EquipmentEntry {
+  uint8_t slot;
+  mc::world::ItemStack stack;
+};
+
+// EquipmentSlot ordinals, named so callers stop counting them by hand.
+constexpr uint8_t kEquipmentMainHand = 0;
+constexpr uint8_t kEquipmentOffHand = 1;
+constexpr uint8_t kEquipmentFeet = 2;
+constexpr uint8_t kEquipmentLegs = 3;
+constexpr uint8_t kEquipmentChest = 4;
+constexpr uint8_t kEquipmentHead = 5;
+
+inline std::vector<uint8_t> make_set_equipment(int32_t eid,
+                                               const std::vector<EquipmentEntry>& entries) {
+  mc::net::Writer w;
+  w.varint(static_cast<uint32_t>(mc::protocol::kPlaySetEquipmentId));
+  w.varint(static_cast<uint32_t>(eid));
+  for (size_t i = 0; i < entries.size(); ++i) {
+    const bool more = i + 1 != entries.size();
+    w.u8(static_cast<uint8_t>(entries[i].slot | (more ? 0x80 : 0x00)));
+    mc::world::write_item_stack(w, entries[i].stack);
+  }
+  return std::move(w).take();
+}
+
+// BlockPos.asLong: 26 bits of x, 12 of y, 26 of z, in that order. The default
+// spawn position and a death location both carry a block position this way.
+inline uint64_t pack_block_pos(int32_t x, int32_t y, int32_t z) {
+  return (static_cast<uint64_t>(x & 0x3FFFFFF) << 38) |
+         (static_cast<uint64_t>(z & 0x3FFFFFF) << 12) | static_cast<uint64_t>(y & 0xFFF);
+}
+
+// CommonPlayerSpawnInfo — the tail of Login and the whole body of Respawn. Both
+// writers go through here so the join and the respawn cannot drift apart.
+//
+//   varint dimension type id, string dimension name, i64 hashed seed,
+//   u8 game mode, u8 previous game mode (0xFF = none), bool is debug,
+//   bool is flat, optional death location (dimension + packed xyz),
+//   varint portal cooldown, varint sea level
+struct CommonSpawnInfo {
+  uint32_t dimension_type_id = 0;
+  std::string dimension = "minecraft:overworld";
+  int64_t hashed_seed = 0;
+  uint8_t game_mode = 0;
+  int32_t previous_game_mode = -1;
+  bool is_debug = false;
+  bool is_flat = true;
+  bool has_death_location = false;
+  int32_t death_x = 0, death_y = 0, death_z = 0;
+  int32_t portal_cooldown = 0;
+  int32_t sea_level = 63;
+};
+
+inline void write_common_spawn_info(mc::net::Writer& w, const CommonSpawnInfo& info) {
+  w.varint(info.dimension_type_id);
+  w.string(info.dimension);
+  w.i64(info.hashed_seed);
+  w.u8(info.game_mode);
+  w.u8(static_cast<uint8_t>(info.previous_game_mode < 0 ? 0xFF : info.previous_game_mode));
+  w.u8(info.is_debug ? 1 : 0);
+  w.u8(info.is_flat ? 1 : 0);
+  w.u8(info.has_death_location ? 1 : 0);
+  if (info.has_death_location) {
+    w.string(info.dimension);
+    w.u64(pack_block_pos(info.death_x, info.death_y, info.death_z));
+  }
+  w.varint(static_cast<uint32_t>(info.portal_cooldown));
+  w.varint(static_cast<uint32_t>(info.sea_level));
+}
+
+// respawn (0x52): the spawn info plus ClientboundRespawnPacket's dataToKeep
+// bitmask (1 = attribute modifiers, 2 = entity data, 3 = both).
+inline std::vector<uint8_t> make_respawn(const CommonSpawnInfo& info, uint8_t data_to_keep) {
+  mc::net::Writer w;
+  w.varint(static_cast<uint32_t>(mc::protocol::kPlayRespawnId));
+  write_common_spawn_info(w, info);
+  w.u8(data_to_keep);
   return std::move(w).take();
 }
 

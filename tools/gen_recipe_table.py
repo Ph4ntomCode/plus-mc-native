@@ -51,6 +51,71 @@ COOKING_KINDS = {
 MATERIAL_MIN_DEFAULT = 1
 MATERIAL_MAX_DEFAULT = 8
 
+# RecipeBookCategory registry ids (RecipeBookCategories.java registration order,
+# which is also the id order: the registry is code-registered, not datapack).
+# The recipe book's tabs are these categories, and an entry whose category is
+# not one the open menu's RecipeBookType lists is dropped without a word — so a
+# wrong value here is a silently empty book, not an error.
+BOOK_CATEGORIES = {
+    "building": 0,              # crafting_building_blocks
+    "redstone": 1,              # crafting_redstone
+    "equipment": 2,             # crafting_equipment
+    "misc_crafting": 3,         # crafting_misc
+    "food_furnace": 4,          # furnace_food
+    "blocks_furnace": 5,        # furnace_blocks
+    "misc_furnace": 6,          # furnace_misc
+    "blocks_blasting": 7,       # blast_furnace_blocks
+    "misc_blasting": 8,         # blast_furnace_misc
+    "food_smoking": 9,          # smoker_food
+    "stonecutter": 10,
+    "smithing": 11,
+    "campfire": 12,
+}
+
+# The JSON `category` string -> BOOK_CATEGORIES key, per recipe family, from the
+# `recipeBookCategory()` implementations:
+#   * CraftingRecipe (shaped/shapeless/transmute): CraftingBookCategory's own
+#     order is the registry order for the four crafting tabs, and the field
+#     defaults to MISC.
+#   * AbstractCookingRecipe's subclasses each map CookingBookCategory onto their
+#     own furnace's tabs; SmokingRecipe and CampfireCookingRecipe ignore the
+#     category entirely and always use their one tab (SmokingRecipe returns
+#     SMOKER_FOOD, CampfireCookingRecipe CAMPFIRE).
+#   * BlastingRecipe folds FOOD and MISC into BLAST_FURNACE_MISC.
+CATEGORY_BY_KIND = {
+    "Shaped": {"building": "building", "redstone": "redstone",
+               "equipment": "equipment", "misc": "misc_crafting"},
+    "Shapeless": {"building": "building", "redstone": "redstone",
+                  "equipment": "equipment", "misc": "misc_crafting"},
+    "Transmute": {"building": "building", "redstone": "redstone",
+                  "equipment": "equipment", "misc": "misc_crafting"},
+    "Smelting": {"food": "food_furnace", "blocks": "blocks_furnace",
+                 "misc": "misc_furnace"},
+    "Blasting": {"food": "misc_blasting", "blocks": "blocks_blasting",
+                 "misc": "misc_blasting"},
+}
+FIXED_CATEGORY_BY_KIND = {
+    "Smoking": "food_smoking",
+    "Campfire": "campfire",
+    "Stonecutting": "stonecutter",
+    "SmithingTransform": "smithing",
+    "SmithingTrim": "smithing",
+    "Special": "misc_crafting",
+}
+
+
+def book_category(kind, recipe, where):
+    """The RecipeBookCategory registry id the recipe's book entry uses."""
+    if kind in FIXED_CATEGORY_BY_KIND:
+        return BOOK_CATEGORIES[FIXED_CATEGORY_BY_KIND[kind]]
+    raw = recipe.get("category", "misc")
+    mapping = CATEGORY_BY_KIND.get(kind)
+    if mapping is None:
+        raise ValueError(f"{where}: no recipe-book category for {kind}")
+    if raw not in mapping:
+        raise ValueError(f"{where}: unknown category {raw!r} for {kind}")
+    return BOOK_CATEGORIES[mapping[raw]]
+
 
 def load_item_ids(header_path):
     """Parses src/world/item_registry.h into {name: id}."""
@@ -69,11 +134,17 @@ def load_tags(tag_dir, item_ids):
     rather than failing the whole generation.
     """
     raw = {}
-    for filename in sorted(os.listdir(tag_dir)):
-        if not filename.endswith(".json"):
-            continue
-        tag = "minecraft:" + filename[:-5]
-        raw[tag] = json.load(open(os.path.join(tag_dir, filename))).get("values", [])
+    # Tags live at the top level *and* in subdirectories (`minecraft:sulfur_
+    # cube_archetype/hot` is tags/item/sulfur_cube_archetype/hot.json), so the
+    # walk has to recurse: a nested tag read as "missing" would resolve to the
+    # empty set, which vanilla reads as "nothing satisfies this ingredient".
+    for root, _dirs, files in os.walk(tag_dir):
+        for filename in sorted(files):
+            if not filename.endswith(".json"):
+                continue
+            path = os.path.join(root, filename)
+            rel = os.path.relpath(path, tag_dir)[:-5].replace(os.sep, "/")
+            raw["minecraft:" + rel] = json.load(open(path)).get("values", [])
 
     resolved = {}
     in_progress = set()
@@ -250,6 +321,7 @@ def main():
         name = filename[:-5]
         recipe = json.load(open(os.path.join(recipe_dir, filename)))
         entry = parse_recipe(name, recipe, tags, item_ids)
+        entry[5]["book_category"] = book_category(entry[0], recipe, name)
         parsed.append((name,) + entry)
         if entry[0] == "Special":
             specials.append((name, entry[5].get("source_type")))
@@ -293,6 +365,7 @@ def main():
             "xp_milli": round(extra.get("xp", 0.0) * 1000),
             "material_min": extra.get("material_min", 0),
             "material_max": mat_hi,
+            "book_category": extra.get("book_category", 0),
         })
 
     # Cross-checks that make a silent data-model mistake impossible.
@@ -307,6 +380,7 @@ def main():
             assert row["ing_count"] in (1, 3), row
         if row["kind"] == "Transmute":
             assert row["ing_count"] == 2, row
+        assert 0 <= row["book_category"] <= 12, row
 
     lines = [
         "// SPDX-License-Identifier: GPL-3.0-or-later",
@@ -335,6 +409,10 @@ def main():
         "//  * `material_min`/`material_max` are the transmute recipe's material_count",
         "//    bounds; bit 7 of material_max marks `add_material_count_to_result`,",
         "//    where the result count is the base count plus the materials used.",
+        "//  * `book_category` is a RecipeBookCategory registry id (the recipe book's",
+        "//    tab), from the JSON `category` field through each family's",
+        "//    `recipeBookCategory()`. The book's tabs are per *menu type*, and an",
+        "//    entry in a category the open menu does not list is dropped in silence.",
         "#pragma once",
         "",
         "#include <cstdint>",
@@ -379,6 +457,7 @@ def main():
         "  uint16_t xp_milli;    // experience x 1000",
         "  uint8_t material_min; // transmute material_count bounds",
         "  uint8_t material_max; // bit 7 -> add_material_count_to_result",
+        "  uint8_t book_category; // RecipeBookCategory registry id (the book tab)",
         "};",
         "",
         "inline constexpr uint16_t kRecipeItems[] = {",
@@ -402,11 +481,11 @@ def main():
     ]
     for row in recipe_rows:
         lines.append(
-            '    {"%s", RecipeKind::%s, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d},' % (
+            '    {"%s", RecipeKind::%s, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d},' % (
                 row["name"], row["kind"], row["result_item"], row["result_count"],
                 row["width"], row["height"], row["first_ing"], row["ing_count"],
                 row["cook_time"], row["xp_milli"], row["material_min"],
-                row["material_max"]))
+                row["material_max"], row["book_category"]))
     lines += [
         "};",
         f"inline constexpr uint32_t kRecipeCount = {len(recipe_rows)};",

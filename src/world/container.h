@@ -18,6 +18,7 @@
 // passed through untouched.
 #pragma once
 
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -34,6 +35,33 @@ struct ContainerSpec {
   int menu_id = 0;        // wire id of the MENU registry entry for open_screen
   int double_menu_id = 0; // menu id when two of these join (0 = never joins)
   const char* title;      // default window title
+  // The furnace family: the three blocks whose slots are input/fuel/output and
+  // whose block entity *smelts*. `cooking.h` owns the tick; this flag is what
+  // tells a persisted record to carry the timers and which menus have data
+  // slots (milestone E).
+  bool cooking = false;
+};
+
+// A cooking container's live state: exactly the fields
+// AbstractFurnaceBlockEntity keeps beyond its three slots, under vanilla's own
+// NBT names. Only `cooking` containers use it.
+struct FurnaceState {
+  // `lit_time_remaining` / `lit_total_time`: fuel ticks left, and the total the
+  // current fuel unit started with (the client's flame-sprite denominator).
+  int lit_time_remaining = 0;
+  int lit_total_time = 0;
+  // `cooking_time_spent` / `cooking_total_time`: the progress bar.
+  int cooking_timer = 0;
+  int cooking_total_time = 0;
+  // `RecipesUsed`: recipe file name -> crafts, cleared when the output is taken
+  // (awardUsedRecipesAndPopExperience). Kept per recipe so a chest of output
+  // still pays each recipe's own experience.
+  std::map<std::string, int> recipes_used;
+  // Not persisted by vanilla. It is how the tick notices that the input became
+  // a *different item*, which is the write that re-derives the total cook time
+  // (`setItem` slot 0). Vanilla does it on the write; a session writes slots
+  // directly, so the tick does it before cooking. Same trigger, same result.
+  int32_t last_input_item = kAirItemId;
 };
 
 // The spec for a block id, or nullopt when the block does not host a
@@ -81,6 +109,12 @@ bool chest_waterlogged(std::string_view props);
 // e.g. chest_props("north", "left", false) -> "facing=north,type=left,waterlogged=false".
 std::string chest_props(std::string_view facing, std::string_view type, bool waterlogged);
 
+// `props` with `key` set to `value`, added when absent, kept in the canonical
+// key-sorted form the block-state table stores (so the result looks up). This
+// is how the world tick flips a furnace's `lit` property while leaving its
+// facing alone.
+std::string with_property(std::string_view props, std::string_view key, std::string_view value);
+
 // --- placement geometry (vanilla's Direction helpers) -----------------------
 
 // The horizontal direction a yaw points at (Direction.fromYRot): "south" at 0,
@@ -114,10 +148,19 @@ struct BlockContainer {
   ContainerSpec spec;
   Inventory inventory;
   std::vector<BlockPosKey> parts; // 1, or 2 for a double chest (menu order)
+  // The furnace family's counters. Unused (and never persisted) unless
+  // spec.cooking; see cooking.h for the tick that advances them.
+  FurnaceState furnace;
 
   BlockContainer(std::string block_id, ContainerSpec s, std::vector<BlockPosKey> p)
       : block(std::move(block_id)), spec(s), inventory(s.slots * static_cast<int>(p.size())),
         parts(std::move(p)) {}
+
+  // True for the three blocks whose block entity smelts (a furnace, blast
+  // furnace or smoker).
+  bool is_cooking() const {
+    return spec.cooking;
+  }
 
   int total_slots() const {
     return spec.slots * static_cast<int>(parts.size());
@@ -145,6 +188,13 @@ struct BlockContainer {
 // vanilla's `getIntOr`) name this position.
 bool block_entity_at_pos(const nbt::Value& be, int x, int y, int z);
 
+// True when the compound names this *absolute* world position. Vanilla stores
+// absolute world coordinates in a chunk's block_entity records, and so do we;
+// the chunk-local x/z form this server wrote before the coordinate fix is also
+// accepted, so a world already saved by an older build keeps its container
+// contents. `y` is absolute in both forms.
+bool block_entity_matches(const nbt::Value& be, int x, int y, int z);
+
 // Reads the "Items" list of a block-entity compound into a `size`-slot vector.
 // Entries that are malformed, out of range, or name an item the registry does
 // not know are skipped (the stack stays empty) rather than failing the load.
@@ -158,5 +208,18 @@ void write_block_entity_items(nbt::Value* be, const std::vector<ItemStack>& item
 // the Items list.
 nbt::Value make_container_block_entity(std::string_view id, const BlockPosKey& pos,
                                        const std::vector<ItemStack>& items);
+
+// --- cooking block-entity NBT (AbstractFurnaceBlockEntity, 26.2) -------------
+//
+// The four timers are `cooking_time_spent`, `cooking_total_time`,
+// `lit_time_remaining` and `lit_total_time`, all Shorts (fields the item list
+// does not carry), plus `RecipesUsed`, a compound of recipe resource path ->
+// Int crafts. A record with no timers reads as a cold furnace, which is what a
+// hand-written or vanilla furnace without them means too.
+void read_block_entity_furnace(const nbt::Value& be, FurnaceState* state);
+
+// Replaces (or adds) those fields on a furnace record, leaving everything else
+// (a custom name, a lock, ...) untouched.
+void write_block_entity_furnace(nbt::Value* be, const FurnaceState& state);
 
 } // namespace mc::world

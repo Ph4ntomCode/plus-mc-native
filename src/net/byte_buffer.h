@@ -93,6 +93,26 @@ public:
     named_string("color", color);
     buf_.push_back(0x00); // TAG_End
   }
+  // A translatable component: {translate: <key>, with: [{text: <arg>}...]}.
+  // This is Component.translatable(key, args) — the death messages are built
+  // from one of these, which is why the wording comes from the client's own
+  // language file and why an unknown key renders as the key itself.
+  void component_translate(const std::string& key, const std::vector<std::string>& args) {
+    buf_.push_back(kTagCompound);
+    named_string("translate", key);
+    if (!args.empty()) {
+      buf_.push_back(kTagList);
+      named("with");
+      buf_.push_back(kTagCompound); // the list's element type
+      u32(static_cast<uint32_t>(args.size()));
+      for (const std::string& arg : args) {
+        buf_.push_back(kTagCompound);
+        named_string("text", arg);
+        buf_.push_back(0x00); // TAG_End of this element
+      }
+    }
+    buf_.push_back(0x00); // TAG_End of the root compound
+  }
   void bytes(const uint8_t* p, size_t n) {
     buf_.insert(buf_.end(), p, p + n);
   }
@@ -109,9 +129,16 @@ public:
 private:
   // NBT tag ids (net.minecraft.nbt.TagTypes).
   static constexpr uint8_t kTagString = 0x08;
+  static constexpr uint8_t kTagList = 0x09;
   static constexpr uint8_t kTagCompound = 0x0A;
   // A TAG_String payload length is a u16.
   static constexpr size_t kMaxComponentString = 65535;
+
+  // A bare (nameless) entry name: `u16 length` + bytes, used inside TAG_List.
+  void named(std::string_view name) {
+    u16(static_cast<uint16_t>(name.size()));
+    buf_.insert(buf_.end(), name.begin(), name.end());
+  }
 
   // One `u8 tag id` + `u16 name len` + name + payload entry of a compound.
   void named_string(std::string_view name, const std::string& value) {

@@ -95,6 +95,9 @@ public:
   void mark_container_dirty(int x, int y, int z) override;
   std::vector<ItemStack> detach_container_part(int x, int y, int z,
                                                const BlockStateKey& state) override;
+  // Every live container (one entry per container, not per part), for the
+  // furnace tick.
+  std::vector<std::shared_ptr<BlockContainer>> live_containers() const override;
 
   // Reads the world's spawn point from <world>/level.dat (gzip NBT root
   // SpawnX/SpawnY/SpawnZ) when this world was opened via open_world and the

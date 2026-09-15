@@ -34,6 +34,13 @@ struct SessionSettings {
   int view_distance = 8;
   int simulation_distance = 8;
   int gamemode = 0; // 0 survival, 1 creative
+  // Difficulty (net.minecraft.world.Difficulty ordinal): 0 peaceful, 1 easy,
+  // 2 normal, 3 hard. It gates starvation damage and the peaceful "food never
+  // drains" rule (FoodData.tick), and is sent to the client at join so its own
+  // notion of the difficulty matches (ClientboundChangeDifficultyPacket).
+  // Vanilla's server.properties defaults to easy; this server defaults to
+  // normal, which is what the vanilla client itself assumes with no packet.
+  uint8_t difficulty = 2;
   // Join Game's "is flat" bit: true for the void world and superflat worlds,
   // false for regular overworlds (set via --no-flat-world when serving one).
   bool flat_world = true;
@@ -100,5 +107,17 @@ void advance_world_time(int64_t delta_ticks);
 
 // Current overworld time in ticks (day 0 starts at tick 0 = dawn).
 int64_t world_time_ticks();
+
+// Registers the world the server tick loop advances. main.cpp owns the world
+// (it is what opened level.dat and streams the chunks), so it hands the same
+// shared_ptr to every session *and* registers it here: the furnace tick is a
+// server-wide job, not a per-session one. Passing nullptr unregisters.
+void set_server_world(std::shared_ptr<mc::world::WorldInterface> world);
+
+// Runs `delta_ticks` game ticks of world simulation: today the furnace family
+// (fuel burn, cook progress, the `lit` property, the experience owed). Called
+// by main.cpp's loop, and independent of the day/night cycle (a test that
+// freezes the clock still wants a furnace to cook).
+void tick_world(int64_t delta_ticks);
 
 } // namespace mc::server

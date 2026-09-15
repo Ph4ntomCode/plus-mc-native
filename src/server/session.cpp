@@ -3,12 +3,15 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <condition_variable>
 #include <cstdint>
 #include <cstring>
 #include <mutex>
+#include <random>
 #include <optional>
 #include <string>
 #include <thread>
@@ -31,14 +34,19 @@
 #include "server/status.h"
 #include "server/void_chunk.h"
 #include "world/anvil.h"
+#include "world/attribute_table.h"
 #include "world/block_states.h"
 #include "world/chunk.h"
+#include "world/cooking.h"
+#include "world/damage.h"
 #include "world/inventory.h"
 #include "world/item.h"
 #include "world/item_registry.h"
 #include "world/loot.h"
 #include "world/recipe.h"
+#include "world/recipe_book.h"
 #include "world/registry.h"
+#include "world/survival.h"
 
 namespace mc::server {
 
@@ -72,6 +80,26 @@ struct Player {
   // small steps, an entity teleport for large jumps).
   double relay_x = 0, relay_y = 0, relay_z = 0;
   uint8_t relay_yaw = 0, relay_pitch = 0;
+  // ---- open window (Phase 3 milestones C/E) ----
+  // The container this player has open, so the world tick can push a furnace's
+  // counters and slots to exactly the sessions looking at it (vanilla's
+  // `AbstractContainerMenu.addSlotListener`). `open_window` is the wire window
+  // id (0 = the player menu) and `container_state_id` aliases the session's
+  // `PlayState::state_id`.
+  std::weak_ptr<mc::world::BlockContainer> open_container{};
+  int open_window = 0;
+  std::shared_ptr<std::atomic<int>> container_state_id{};
+  // ---- experience (Phase 3 milestone E) ----
+  // Player.experienceLevel / totalExperience / experienceProgress, plus the
+  // last values sent. Vanilla's `lastSentExp = -1` ("force a resend") is the
+  // -1 sentinel here, so a fresh join sends the bar once and nothing after that
+  // until it actually moves.
+  int xp_level = 0;
+  int xp_total = 0;
+  float xp_progress = 0.0f;
+  int xp_sent_level = -1;
+  int xp_sent_total = -1;
+  float xp_sent_progress = -1.0f;
 };
 
 std::mutex g_players_mutex;
@@ -794,7 +822,15 @@ struct PlayState {
   // the client echoes it on every container_click so the server can reject a
   // click made against a superseded view, so it must move on every mutation.
   // `cursor` is the stack held on the mouse (vanilla's "carried" item).
-  int32_t state_id = 0;
+  //
+  // It is shared with the registry (Player::container_state_id) rather than
+  // owned here, because the world tick advances furnaces from the server's tick
+  // thread and has to send their viewers a *current* revision: a tick that sent
+  // a stale one would make every following click look stale and resync.
+  std::shared_ptr<std::atomic<int>> state_id = std::make_shared<std::atomic<int>>(0);
+  int state_id_value() const {
+    return state_id->load(std::memory_order_relaxed);
+  }
   mc::world::ItemStack cursor;
 
   // ---- open container window (Phase 3 milestone C) ----
@@ -825,11 +861,21 @@ struct PlayState {
   // A smithing table's three inputs: template, base, addition (SmithingMenu
   // slots 0..2), with its derived result at slot 3.
   mc::world::Inventory smith_inputs{3};
+  // A stonecutter's single input, and the index of the recipe the player picked
+  // out of the list for it (StonecutterMenu's `selectedRecipeIndex` DataSlot,
+  // sent to the client as container_set_data). -1 means "nothing selected",
+  // which is what a fresh input resets it to.
+  mc::world::Inventory stonecutter_input{1};
+  int stonecutter_selected = -1;
+  // The item the recipe list was built for. StonecutterMenu.slotsChanged only
+  // rebuilds the list (and drops the selection) when the input's *item*
+  // changes, not its count.
+  int32_t stonecutter_input_item = 0;
 
   // Which block menu this session opened. They are mutually exclusive, so one
   // enum answers "which window is this" in a single place rather than growing a
   // flag per menu.
-  enum class MenuKind { Player, CraftingTable, SmithingTable };
+  enum class MenuKind { Player, CraftingTable, SmithingTable, Stonecutter };
   MenuKind menu_kind = MenuKind::Player;
 
   bool crafting_table() const {
@@ -837,6 +883,9 @@ struct PlayState {
   }
   bool smithing_table() const {
     return menu_kind == MenuKind::SmithingTable;
+  }
+  bool stonecutter() const {
+    return menu_kind == MenuKind::Stonecutter;
   }
   // True for any menu this server opened, as opposed to the player's own.
   bool block_menu() const {
@@ -856,6 +905,53 @@ struct PlayState {
   // Whether the player is holding sneak, which is how vanilla tells "open the
   // chest" from "place a block against the chest". Tracked from player_input.
   bool sneaking = false;
+  // Whether the player is sprinting (serverbound player_command), which is what
+  // decides whether moving costs exhaustion (ServerPlayer.checkMovementStatistics).
+  bool sprinting = false;
+
+  // ---- survival (Phase 3 milestone F) ----
+  // Health, food, air, the fall distance and the damage cooldown. Every
+  // mutation of this struct happens on *this* session's thread: the packet loop
+  // advances it, the movement handler adds fall damage, /damage and /kill hit
+  // it, and the packet-driven tick below runs it. That is why it lives here and
+  // not in the global registry, where the furnace tick's thread would have to
+  // share it.
+  mc::world::SurvivalState survival;
+  // The last position the server saw, for the fall/fall-damage bookkeeping and
+  // for drop placement (registry stance is only updated on movement packets).
+  double last_x = 0.0, last_y = 0.0, last_z = 0.0;
+  bool have_last_pos = false;
+
+  // ---- item use (eating) (Phase 3 milestone F) ----
+  // LivingEntity.useItemRemaining + the stack the use started with. The use is
+  // ticked from the packet-driven tick ("every packet" is the only clock a
+  // session thread has), completing after the item's consume_ticks.
+  int use_ticks_left = 0;
+  int32_t use_item_id = mc::world::kAirItemId;
+  int use_hotbar_slot = -1;
+  int64_t use_remaining_ms = 0; // the fraction of a tick the use still owes
+
+  // The four armour stacks this session last told its own client and the
+  // others about, in inventory order. The equipment update is a *diff* against
+  // this (so a piece taken off reaches the other players as an empty stack),
+  // exactly like ServerEntity's own equipment tracking.
+  mc::world::ItemStack sent_armor[mc::world::kArmorSlots];
+
+  // ---- death / respawn (Phase 3 milestone F) ----
+  // ServerPlayer's lastDeathLocation (where the drops land) and the flag that
+  // says the death sequence already ran, so it runs exactly once.
+  bool death_announced = false;
+  int32_t death_x = 0, death_y = 0, death_z = 0;
+  // The source of the killing blow, for the death message.
+  mc::world::DamageSource last_damage{};
+
+  // ---- the packet-driven survival clock ----
+  // Wall-clock milliseconds of the last survival tick plus the sub-tick
+  // remainder; every recognized serverbound packet advances the clock, and the
+  // vanilla client sends one every game tick, so this is a 20 Hz tick that
+  // needs no thread of its own (and no lock: it runs on the session thread).
+  int64_t survival_tick_ms = 0;
+  int64_t survival_remainder_ms = 0;
 };
 
 // The stack in the player's selected hotbar slot. Placement uses it as the
@@ -923,7 +1019,240 @@ bool damage_main_hand_tool(PlayState& st) {
 // two numberings in world/inventory.h; the mapping helpers do the translation.
 
 void bump_state_id(PlayState& st) {
-  ++st.state_id;
+  st.state_id->fetch_add(1, std::memory_order_relaxed);
+}
+
+// ---------------------------------------------------------------------------
+// Experience (Phase 3 milestone E)
+// ---------------------------------------------------------------------------
+//
+// Vanilla keeps three numbers on the player and mirrors them in one packet:
+// `experienceLevel` and `totalExperience` (Ints — the level, and the lifetime
+// total that only ever grows) plus `experienceProgress` (a Float, the fraction
+// of the way into the current level). `set_experience` (0x67) carries them as
+//   [f32 experienceProgress][varint experienceLevel][varint totalExperience]
+// — ClientboundSetExperiencePacket.write's order, which is *not* the order the
+// decompiled constructor takes them in (progress, total, level), so the two
+// readings disagree about which varint is which. The write is the wire.
+
+// Player.getXpNeededForNextLevel.
+int xp_needed_for_next_level(int level) {
+  if (level >= 30)
+    return 112 + (level - 30) * 9;
+  if (level >= 15)
+    return 37 + (level - 15) * 5;
+  return 7 + level * 2;
+}
+
+// Runs `fn` on this session's registry entry under the registry lock. False
+// when the session is no longer registered (it is tearing down), which every
+// caller treats as "nothing to do".
+template <typename Fn>
+bool with_me(PlayState& st, Fn&& fn) {
+  std::lock_guard<std::mutex> lock(g_players_mutex);
+  for (auto& pl : g_players)
+    if (pl.io == st.io) {
+      fn(pl);
+      return true;
+    }
+  return false;
+}
+
+// IntMath.saturatedAdd, as Player.giveExperienceLevels uses it.
+int saturated_add(int value, int amount) {
+  const int64_t sum = static_cast<int64_t>(value) + amount;
+  if (sum > INT32_MAX)
+    return INT32_MAX;
+  if (sum < INT32_MIN)
+    return INT32_MIN;
+  return static_cast<int>(sum);
+}
+
+// Player.giveExperienceLevels, minus the level-up sound (sounds are not
+// modelled): a negative level wipes the bar, exactly as vanilla's does.
+void give_experience_levels_raw(Player& pl, int amount) {
+  pl.xp_level = saturated_add(pl.xp_level, amount);
+  if (pl.xp_level < 0) {
+    pl.xp_level = 0;
+    pl.xp_progress = 0.0f;
+    pl.xp_total = 0;
+  }
+}
+
+// ServerPlayer.setExperienceValues(): `lastSentExp = -1` in vanilla — send only
+// when one of the three actually moved, so an idle player is not spammed.
+void maybe_send_experience(PlayState& st) {
+  mc::net::Writer w;
+  bool changed = false;
+  with_me(st, [&](Player& pl) {
+    if (pl.xp_sent_level == pl.xp_level && pl.xp_sent_total == pl.xp_total &&
+        pl.xp_sent_progress == pl.xp_progress)
+      return;
+    pl.xp_sent_level = pl.xp_level;
+    pl.xp_sent_total = pl.xp_total;
+    pl.xp_sent_progress = pl.xp_progress;
+    w.varint(kPlaySetExperienceId);
+    w.f32(pl.xp_progress);
+    w.varint(static_cast<uint32_t>(pl.xp_level));
+    w.varint(static_cast<uint32_t>(pl.xp_total));
+    changed = true;
+  });
+  if (changed)
+    write(*st.io, st.threshold, std::move(w).take());
+}
+
+// Player.giveExperiencePoints: add to the bar, roll levels over, and cap the
+// lifetime total at what an int holds (Mth.clamp(..., 0, Integer.MAX_VALUE)).
+void give_experience_points(PlayState& st, int amount) {
+  with_me(st, [&](Player& pl) {
+    pl.xp_progress +=
+        static_cast<float>(amount) / static_cast<float>(xp_needed_for_next_level(pl.xp_level));
+    const int64_t total = static_cast<int64_t>(pl.xp_total) + amount;
+    pl.xp_total = static_cast<int>(std::max<int64_t>(0, std::min<int64_t>(INT32_MAX, total)));
+    while (pl.xp_progress < 0.0f) {
+      const float remaining = pl.xp_progress * static_cast<float>(xp_needed_for_next_level(pl.xp_level));
+      if (pl.xp_level > 0) {
+        give_experience_levels_raw(pl, -1);
+        pl.xp_progress =
+            1.0f + remaining / static_cast<float>(xp_needed_for_next_level(pl.xp_level));
+        continue;
+      }
+      give_experience_levels_raw(pl, -1);
+      pl.xp_progress = 0.0f;
+    }
+    while (pl.xp_progress >= 1.0f) {
+      pl.xp_progress =
+          (pl.xp_progress - 1.0f) * static_cast<float>(xp_needed_for_next_level(pl.xp_level));
+      give_experience_levels_raw(pl, 1);
+      pl.xp_progress /= static_cast<float>(xp_needed_for_next_level(pl.xp_level));
+    }
+  });
+  maybe_send_experience(st);
+}
+
+void give_experience_levels(PlayState& st, int amount) {
+  with_me(st, [&](Player& pl) { give_experience_levels_raw(pl, amount); });
+  maybe_send_experience(st);
+}
+
+// ServerPlayer.setExperiencePoints: a *fraction* of the current level's bar,
+// clamped to just short of the next level (vanilla clamps to (limit-1)/limit,
+// which is why `/xp set <player> <n> points` cannot fill the bar completely).
+void set_experience_points(PlayState& st, int amount) {
+  with_me(st, [&](Player& pl) {
+    const float limit = static_cast<float>(xp_needed_for_next_level(pl.xp_level));
+    pl.xp_progress = std::max(0.0f, std::min(static_cast<float>(amount) / limit, (limit - 1.0f) / limit));
+  });
+  maybe_send_experience(st);
+}
+
+// ServerPlayer.setExperienceLevels.
+void set_experience_levels(PlayState& st, int amount) {
+  with_me(st, [&](Player& pl) { pl.xp_level = amount; });
+  maybe_send_experience(st);
+}
+
+// The player's bar in *points* (the `/xp query <player> points` answer):
+// floor(experienceProgress * getXpNeededForNextLevel()).
+int experience_points(PlayState& st) {
+  int points = 0;
+  with_me(st, [&](Player& pl) {
+    points = static_cast<int>(std::floor(pl.xp_progress *
+                                         static_cast<float>(xp_needed_for_next_level(pl.xp_level))));
+  });
+  return points;
+}
+
+int experience_level(PlayState& st) {
+  int level = 0;
+  with_me(st, [&](Player& pl) { level = pl.xp_level; });
+  return level;
+}
+
+// ExperienceOrb.getExperienceValue: one orb holds at most the largest value on
+// this ladder that fits, so `award` splits a payout into orbs of these sizes.
+int orb_value_for(int max_value) {
+  static constexpr int kLadder[] = {2477, 1237, 617, 307, 149, 73, 37, 17, 7, 3, 1};
+  for (int v : kLadder)
+    if (max_value >= v)
+      return v;
+  return 1;
+}
+
+// ExperienceOrb.award: split `amount` into orbs and spawn each at the block.
+//
+// Vanilla's orbs then fly to the player and are *collected*, which is what
+// actually raises the bar. Entity pickup is not modelled yet (item drops rest
+// where they spawn too), so the XP is credited by the caller directly and these
+// orbs are the visual half — see award_cooking_experience. When pickup lands,
+// the credit moves to the orb and this note goes away.
+void spawn_experience_orbs(int bx, int by, int bz, int amount) {
+  const double dx = static_cast<double>(bx) + 0.5;
+  const double dy = static_cast<double>(by) + 0.5;
+  const double dz = static_cast<double>(bz) + 0.5;
+  std::vector<std::vector<uint8_t>> packets;
+  while (amount > 0) {
+    const int value = orb_value_for(amount);
+    amount -= value;
+    const int32_t eid = static_cast<int32_t>(g_next_entity_id.fetch_add(1));
+    uint8_t uuid[16];
+    const uint64_t tag = static_cast<uint64_t>(eid);
+    for (int i = 0; i < 8; ++i)
+      uuid[i] = static_cast<uint8_t>(tag >> (8 * i));
+    for (int i = 0; i < 8; ++i)
+      uuid[8 + i] = static_cast<uint8_t>(0x60 + i);
+    uuid[6] = static_cast<uint8_t>((uuid[6] & 0x0F) | 0x40); // version 4 nibble
+    uuid[8] = static_cast<uint8_t>((uuid[8] & 0x3F) | 0x80); // RFC 4122 variant
+    packets.push_back(make_experience_orb_spawn(eid, uuid, dx, dy, dz));
+    packets.push_back(make_experience_orb_data(eid, value));
+  }
+  std::lock_guard<std::mutex> lock(g_players_mutex);
+  for (const auto& p : g_players)
+    for (const auto& payload : packets)
+      write(*p.io, p.threshold, payload);
+}
+
+// Mirrors this session's open window into the registry, which is how the world
+// tick finds the sessions looking at a furnace (vanilla's slot listeners).
+void registry_set_open_window(PlayState& st,
+                              const std::shared_ptr<mc::world::BlockContainer>& container,
+                              int window) {
+  with_me(st, [&](Player& pl) {
+    pl.open_container = container;
+    pl.open_window = window;
+    pl.container_state_id = st.state_id;
+  });
+}
+
+// FurnaceResultSlot.checkTakeAchievements ->
+// AbstractFurnaceBlockEntity.awardUsedRecipesAndPopExperience: taking the output
+// pays out every craft recorded since the last take, as orbs popped at the
+// furnace. Entity pickup is not modelled yet, so the same total is credited to
+// the player's bar here; in vanilla the orbs fly over and do it. The two must
+// not both stand once pickup lands (see spawn_experience_orbs).
+void award_cooking_experience(PlayState& st, mc::world::BlockContainer& c) {
+  if (!c.is_cooking())
+    return;
+  // One draw per recipe entry that has a fractional part — createExperience's
+  // single `level.getRandom().nextFloat()`.
+  static thread_local std::mt19937 rng{std::random_device{}()};
+  std::uniform_real_distribution<double> unit(0.0, 1.0);
+  const std::vector<mc::world::CookingAward> awards =
+      mc::world::take_cooking_awards(c.furnace, [&] { return unit(rng); });
+  int total = 0;
+  for (const mc::world::CookingAward& award : awards)
+    total += award.experience;
+  if (total <= 0)
+    return;
+  const int bx = c.parts.empty() ? 0 : c.parts[0].x;
+  const int by = c.parts.empty() ? 0 : c.parts[0].y;
+  const int bz = c.parts.empty() ? 0 : c.parts[0].z;
+  spawn_experience_orbs(bx, by, bz, total);
+  give_experience_points(st, total);
+  // Clearing RecipesUsed is part of the block entity's state, so the chunk has
+  // to be written again even though no slot moved.
+  if (st.settings->world)
+    st.settings->world->mark_container_dirty(bx, by, bz);
 }
 
 // The 46 player-menu slots in menu order. The inventory backs the armour,
@@ -974,6 +1303,20 @@ std::vector<mc::world::ItemStack> smithing_menu_slots(const PlayState& st) {
   return slots;
 }
 
+// The stonecutter's 38 slots, in wire order: input, result, then main and
+// hotbar (StonecutterMenu: its two slots then the standard 36).
+std::vector<mc::world::ItemStack> stonecutter_menu_slots(const PlayState& st) {
+  std::vector<mc::world::ItemStack> slots;
+  slots.reserve(static_cast<size_t>(mc::world::kStonecutterMenuSize));
+  slots.push_back(st.stonecutter_input.get(0));
+  slots.push_back(st.craft_result.get(0));
+  for (int i = 0; i < mc::world::kMainSlots; ++i)
+    slots.push_back(st.inventory.get(mc::world::kMainFirstSlot + i));
+  for (int i = 0; i < mc::world::kHotbarSlots; ++i)
+    slots.push_back(st.inventory.get(mc::world::kHotbarFirstSlot + i));
+  return slots;
+}
+
 // The menu slots of whatever window is open, in wire order.
 std::vector<mc::world::ItemStack> current_menu_slots(const PlayState& st) {
   if (!st.open.container) {
@@ -982,6 +1325,8 @@ std::vector<mc::world::ItemStack> current_menu_slots(const PlayState& st) {
       return crafting_table_menu_slots(st);
     case PlayState::MenuKind::SmithingTable:
       return smithing_menu_slots(st);
+    case PlayState::MenuKind::Stonecutter:
+      return stonecutter_menu_slots(st);
     case PlayState::MenuKind::Player:
       break;
     }
@@ -1018,10 +1363,15 @@ bool menu_has_result(const PlayState& st) {
 }
 
 // The menu slot the open menu's derived result is shown at. It is 0 for the
-// player menu and a crafting table, but 3 for a smithing table (its three
-// inputs come first), so nothing may hard-code it.
+// player menu and a crafting table, 3 for a smithing table (its three inputs
+// come first) and 1 for a stonecutter (its input comes first), so nothing may
+// hard-code it.
 int menu_result_slot(const PlayState& st) {
-  return st.smithing_table() ? mc::world::kSmithingResultSlot : mc::world::kMenuResultSlot;
+  if (st.smithing_table())
+    return mc::world::kSmithingResultSlot;
+  if (st.stonecutter())
+    return mc::world::kStonecutterResultSlot;
+  return mc::world::kMenuResultSlot;
 }
 
 // How many grid slots the open menu's craft area has (4 for the player's 2x2,
@@ -1035,9 +1385,12 @@ int craft_grid_slots(const PlayState& st) {
 bool is_craft_area_slot(const PlayState& st, int menu_slot) {
   if (!menu_has_result(st))
     return false;
-  // A smithing table's inputs and result are its own four leading slots.
+  // A smithing table's inputs and result are its own four leading slots, and a
+  // stonecutter's are its two.
   if (st.smithing_table())
     return menu_slot >= 0 && menu_slot <= mc::world::kSmithingResultSlot;
+  if (st.stonecutter())
+    return menu_slot >= 0 && menu_slot <= mc::world::kStonecutterResultSlot;
   if (menu_slot == mc::world::kMenuResultSlot)
     return true;
   return menu_slot >= mc::world::kMenuCraftFirstSlot &&
@@ -1056,6 +1409,19 @@ SlotRef resolve_menu_slot(PlayState& st, int menu_slot) {
       return {&st.inventory, mc::world::kMainFirstSlot + off};
     if (off < mc::world::kMainSlots + mc::world::kHotbarSlots)
       return {&st.inventory, mc::world::kHotbarFirstSlot + (off - mc::world::kMainSlots)};
+    return {};
+  }
+  if (st.stonecutter()) {
+    // StonecutterMenu: input 0, result 1, then main 2..28 and hotbar 29..37.
+    if (menu_slot == mc::world::kStonecutterInputSlot)
+      return {&st.stonecutter_input, 0};
+    if (menu_slot == mc::world::kStonecutterResultSlot)
+      return {&st.craft_result, 0};
+    const int player = menu_slot - mc::world::kStonecutterMenuMainFirstSlot;
+    if (player >= 0 && player < mc::world::kMainSlots)
+      return {&st.inventory, mc::world::kMainFirstSlot + player};
+    if (player >= mc::world::kMainSlots && player < mc::world::kMainSlots + mc::world::kHotbarSlots)
+      return {&st.inventory, mc::world::kHotbarFirstSlot + (player - mc::world::kMainSlots)};
     return {};
   }
   if (st.smithing_table()) {
@@ -1126,10 +1492,55 @@ void recompute_smith_result(PlayState& st) {
         0, mc::world::ItemStack::of_id(match->recipe->result_item, match->result_count));
 }
 
+// Defined further down; the stonecutter's selection has to be pushed to the
+// client from here, before either of them.
+int current_window_id(const PlayState& st);
+bool send_container_data(PlayState& st, int data_slot, int value);
+
+// StonecutterMenu.setupRecipeList: a *different* input item means a different
+// recipe list, so any selection is dropped. The list itself lives on the client
+// (it filters the list `update_recipes` carried by the input item), so the
+// server only tracks the index — and an index is only meaningful against the
+// list for the item that produced it.
+void reset_stonecutter_selection(PlayState& st) {
+  st.stonecutter_selected = -1;
+  st.craft_result.set_empty(0);
+}
+
+// StonecutterMenu.setupResultSlot(index): the selected recipe's output for the
+// input. Vanilla assembles it from a SingleRecipeInput, so the input stack's
+// count does not change the result.
+void recompute_stonecutter_result(PlayState& st) {
+  // setupRecipeList runs *first* in slotsChanged: a different input item is a
+  // different list, so the selection goes before the result is derived. Doing
+  // it here covers every path that can change the input (a click, a shift-click,
+  // a /give into the slot) — and the client has to be told, because it holds the
+  // index in a data slot and would otherwise keep showing a result the server
+  // no longer has.
+  if (st.stonecutter_input.get(0).item != st.stonecutter_input_item) {
+    st.stonecutter_input_item = st.stonecutter_input.get(0).item;
+    reset_stonecutter_selection(st);
+    if (st.stonecutter())
+      send_container_data(st, mc::world::kStonecutterSelectedRecipeDataSlot, -1);
+    return;
+  }
+  st.craft_result.set_empty(0);
+  if (st.stonecutter_input.get(0).empty() || st.stonecutter_selected < 0)
+    return;
+  const std::vector<const mc::world::GeneratedRecipe*> recipes =
+      mc::world::stonecutting_recipes_for(st.stonecutter_input.get(0).item);
+  if (static_cast<size_t>(st.stonecutter_selected) >= recipes.size())
+    return;
+  const mc::world::GeneratedRecipe* recipe = recipes[static_cast<size_t>(st.stonecutter_selected)];
+  st.craft_result.set(0, mc::world::ItemStack::of_id(recipe->result_item, recipe->result_count));
+}
+
 // The derived result of whichever menu is open.
 void recompute_menu_result(PlayState& st) {
   if (st.smithing_table())
     recompute_smith_result(st);
+  else if (st.stonecutter())
+    recompute_stonecutter_result(st);
   else
     recompute_craft_result(st);
 }
@@ -1161,12 +1572,25 @@ void consume_smith_inputs(PlayState& st) {
   }
 }
 
+// StonecutterMenu.onTake: one item out of the input, after which the result is
+// re-derived from the same selection.
+void consume_stonecutter_input(PlayState& st) {
+  mc::world::ItemStack stack = st.stonecutter_input.get(0);
+  if (stack.empty())
+    return;
+  if (--stack.count <= 0)
+    stack.clear();
+  st.stonecutter_input.set(0, stack);
+}
+
 // Taking the result consumes one item from each of the menu's own input slots:
-// every non-empty grid cell for a crafting menu, or each of the three smithing
-// inputs.
+// every non-empty grid cell for a crafting menu, each of the three smithing
+// inputs, or the stonecutter's one input.
 void consume_menu_inputs(PlayState& st) {
   if (st.smithing_table())
     consume_smith_inputs(st);
+  else if (st.stonecutter())
+    consume_stonecutter_input(st);
   else
     consume_craft_grid(st);
 }
@@ -1181,6 +1605,18 @@ void return_smith_inputs(PlayState& st) {
     st.smith_inputs.set_empty(i);
     st.inventory.add(stack, st.held_slot);
   }
+  st.craft_result.set_empty(0);
+}
+
+// StonecutterMenu.removed: the input belongs to the menu, so closing hands it
+// back, exactly like a crafting grid.
+void return_stonecutter_input(PlayState& st) {
+  const mc::world::ItemStack stack = st.stonecutter_input.get(0);
+  if (!stack.empty()) {
+    st.stonecutter_input.set_empty(0);
+    st.inventory.add(stack, st.held_slot);
+  }
+  st.stonecutter_selected = -1;
   st.craft_result.set_empty(0);
 }
 
@@ -1226,7 +1662,7 @@ bool send_container_content(PlayState& st) {
   mc::net::Writer w;
   w.varint(kPlayContainerSetContentId);
   w.varint(static_cast<uint32_t>(current_window_id(st)));
-  w.varint(static_cast<uint32_t>(st.state_id));
+  w.varint(static_cast<uint32_t>(st.state_id_value()));
   const std::vector<mc::world::ItemStack> slots = current_menu_slots(st);
   w.varint(static_cast<uint32_t>(slots.size()));
   for (const auto& s : slots)
@@ -1243,7 +1679,7 @@ bool send_slot_update(PlayState& st, int menu_slot) {
   mc::net::Writer w;
   w.varint(kPlayContainerSetSlotId);
   w.varint(static_cast<uint32_t>(current_window_id(st)));
-  w.varint(static_cast<uint32_t>(st.state_id));
+  w.varint(static_cast<uint32_t>(st.state_id_value()));
   w.u16(static_cast<uint16_t>(static_cast<int16_t>(menu_slot)));
   mc::world::write_item_stack(w, menu_slot_value(st, menu_slot));
   return write(*st.io, st.threshold, std::move(w).take());
@@ -1257,10 +1693,48 @@ bool send_cursor_item(PlayState& st) {
   return write(*st.io, st.threshold, std::move(w).take());
 }
 
+// container_set_data (0x13): [varint container id][i16 data slot][i16 value].
+// Note the two *shorts* — this packet is the odd one out among the window
+// packets, which use varints for their ids. It carries the stonecutter's
+// selected recipe index (its only data slot).
+bool send_container_data(PlayState& st, int data_slot, int value) {
+  mc::net::Writer w;
+  w.varint(kPlayContainerSetDataId);
+  w.varint(static_cast<uint32_t>(current_window_id(st)));
+  w.u16(static_cast<uint16_t>(static_cast<int16_t>(data_slot)));
+  w.u16(static_cast<uint16_t>(static_cast<int16_t>(value)));
+  return write(*st.io, st.threshold, std::move(w).take());
+}
+
+// The furnace family's four data slots (milestone E): the flame, then the
+// progress bar, in the block entity's ContainerData order. Sent when a cooking
+// container opens — the client has no other way to learn them, and a furnace
+// that was mid-burn when the player looked shows its real flame and progress
+// rather than an empty bar.
+void send_cooking_data(PlayState& st) {
+  if (!st.open.container || !st.open.container->is_cooking())
+    return;
+  const mc::world::FurnaceState& f = st.open.container->furnace;
+  send_container_data(st, mc::world::kFurnaceDataLitRemaining, f.lit_time_remaining);
+  send_container_data(st, mc::world::kFurnaceDataLitTotal, f.lit_total_time);
+  send_container_data(st, mc::world::kFurnaceDataCookingSpent, f.cooking_timer);
+  send_container_data(st, mc::world::kFurnaceDataCookingTotal, f.cooking_total_time);
+}
+
 // The open window's menu slot that shows a player *inventory* slot, or -1 when
 // the slot is not part of the open menu (armour/offhand while a chest is up).
 int menu_slot_of_inventory(const PlayState& st, int inv_slot) {
   if (!st.open.container) {
+    if (st.stonecutter()) {
+      // StonecutterMenu: main at 2..28 and hotbar at 29..37.
+      if (inv_slot >= mc::world::kMainFirstSlot &&
+          inv_slot < mc::world::kMainFirstSlot + mc::world::kMainSlots)
+        return mc::world::kStonecutterMenuMainFirstSlot + (inv_slot - mc::world::kMainFirstSlot);
+      if (inv_slot >= mc::world::kHotbarFirstSlot &&
+          inv_slot < mc::world::kHotbarFirstSlot + mc::world::kHotbarSlots)
+        return mc::world::kStonecutterMenuHotbarFirstSlot + (inv_slot - mc::world::kHotbarFirstSlot);
+      return -1;
+    }
     if (st.smithing_table()) {
       // SmithingMenu: main at 4..30 and hotbar at 31..39; the armour and
       // offhand slots are not part of this menu at all, so they have no slot.
@@ -1324,7 +1798,7 @@ bool sync_player_slot(PlayState& st, int inv_slot) {
   mc::net::Writer w;
   w.varint(kPlayContainerSetSlotId);
   w.varint(static_cast<uint32_t>(mc::protocol::kPlayerContainerId));
-  w.varint(static_cast<uint32_t>(st.state_id));
+  w.varint(static_cast<uint32_t>(st.state_id_value()));
   w.u16(static_cast<uint16_t>(static_cast<int16_t>(menu)));
   mc::world::write_item_stack(w, st.inventory.get(inv_slot));
   return write(*st.io, st.threshold, std::move(w).take());
@@ -1387,6 +1861,8 @@ const char* menu_block_name(PlayState::MenuKind kind) {
     return "minecraft:crafting_table";
   case PlayState::MenuKind::SmithingTable:
     return "minecraft:smithing_table";
+  case PlayState::MenuKind::Stonecutter:
+    return "minecraft:stonecutter";
   case PlayState::MenuKind::Player:
     break;
   }
@@ -1397,6 +1873,7 @@ void close_open_window(PlayState& st, bool notify_client) {
   if (!st.block_menu())
     return;
   touch_container(st);
+  registry_set_open_window(st, nullptr, 0);
   const int closed_id = st.open.id;
   log::debug("window ", closed_id, ": close ",
              st.open.container ? st.open.container->block
@@ -1412,6 +1889,8 @@ void close_open_window(PlayState& st, bool notify_client) {
     return_craft_grid(st);
   else if (st.smithing_table())
     return_smith_inputs(st);
+  else if (st.stonecutter())
+    return_stonecutter_input(st);
   st.menu_kind = PlayState::MenuKind::Player;
   st.open = PlayState::OpenWindow{};
   if (!st.cursor.empty()) {
@@ -1459,6 +1938,8 @@ void open_container_window(PlayState& st,
     st.open.z = z;
     send_container_content(st);
     send_cursor_item(st);
+    send_cooking_data(st);
+    registry_set_open_window(st, st.open.container, st.open.id);
     return;
   }
   if (st.block_menu())
@@ -1479,6 +1960,8 @@ void open_container_window(PlayState& st,
   send_open_screen(st, st.open.id, container->menu_id(), container->spec.title);
   send_container_content(st);
   send_cursor_item(st);
+  send_cooking_data(st);
+  registry_set_open_window(st, st.open.container, st.open.id);
 }
 
 // Opens a block menu that has no storage behind it but still owns its slot
@@ -1519,6 +2002,11 @@ void open_crafting_window(PlayState& st, int x, int y, int z) {
 void open_smithing_window(PlayState& st, int x, int y, int z) {
   open_block_menu_window(st, PlayState::MenuKind::SmithingTable, x, y, z,
                          mc::world::kMenuSmithingTypeId, "Smithing");
+}
+
+void open_stonecutter_window(PlayState& st, int x, int y, int z) {
+  open_block_menu_window(st, PlayState::MenuKind::Stonecutter, x, y, z,
+                         mc::world::kMenuStonecutterTypeId, "Stonecutter");
 }
 
 // ServerboundContainerClosePacket (0x13): [varint container id]. The player closed
@@ -1875,6 +2363,9 @@ void handle_block_dig(PlayState& st, mc::net::Reader& r) {
       if (broke)
         log::info(st.name, " tool broke while mining at (", bx, ", ", by, ", ", bz, ")");
     }
+    // Block.playerDestroy charges the food bar for the swing (0.005 a block, so
+    // 800 blocks is one food point) — for every game mode, including creative.
+    mc::world::add_exhaustion(st.survival, 0.005f);
     log::info(st.name, " broke block at (", bx, ", ", by, ", ", bz, ")");
   };
   if (action == 2) { // STOP_DESTROY_BLOCK — finishes mining
@@ -2040,6 +2531,11 @@ void handle_block_place(PlayState& st, mc::net::Reader& r) {
     }
     if (target.name == "minecraft:smithing_table") {
       open_smithing_window(st, bx, by, bz);
+      write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(sequence)));
+      return;
+    }
+    if (target.name == "minecraft:stonecutter") {
+      open_stonecutter_window(st, bx, by, bz);
       write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(sequence)));
       return;
     }
@@ -2249,6 +2745,14 @@ void craft_from_result_slot(PlayState& st, int button, int click_type, std::vect
         touch_menu(i);
       return;
     }
+    // A stonecutter has one input slot at menu 0. Touching the *craft grid*
+    // numbers here would be worse than useless: they name the result and the
+    // first three player slots in this menu, so the client would be told about
+    // slots that did not move while the one that did (the input) stayed stale.
+    if (st.stonecutter()) {
+      touch_menu(mc::world::kStonecutterInputSlot);
+      return;
+    }
     for (int i = 0; i < st.craft_grid().size(); ++i)
       touch_menu(mc::world::kMenuCraftFirstSlot + i);
   };
@@ -2365,6 +2869,24 @@ bool menu_slot_accepts(const PlayState& st, const SlotRef& ref, const mc::world:
   if (st.smithing_table() && ref.inv == &st.smith_inputs)
     return mc::world::is_smithing_slot_item(static_cast<mc::world::SmithingSlot>(ref.index),
                                             stack.item);
+  if (st.stonecutter() && ref.inv == &st.stonecutter_input)
+    return mc::world::is_stonecutter_input(stack.item);
+  // The furnace family's two restricted slots (milestone E): the output takes
+  // nothing (FurnaceResultSlot.mayPlace is false) and the fuel slot takes only
+  // a fuel or a bucket (FurnaceFuelSlot + canPlaceItem(1) — a plain bucket is
+  // allowed only while the slot does not already hold one, so a lava-bucket
+  // cycle never destroys the bucket).
+  if (st.open.container && st.open.container->is_cooking() &&
+      ref.inv == &st.open.container->inventory) {
+    if (ref.index == mc::world::kFurnaceResultSlot)
+      return false;
+    if (ref.index == mc::world::kFurnaceFuelSlot) {
+      const bool slot_holds_bucket =
+          mc::world::is_bucket_item(st.open.container->inventory.get(mc::world::kFurnaceFuelSlot).item);
+      return mc::world::is_fuel(stack.item) ||
+             (mc::world::is_bucket_item(stack.item) && !slot_holds_bucket);
+    }
+  }
   return true;
 }
 
@@ -2380,10 +2902,25 @@ void apply_window_click(PlayState& st, int slot, int button, int click_type, boo
   auto touch_ref = [&](const SlotRef& ref) {
     if (!ref.valid())
       return;
+    // A menu's *own* slots keep their own numbering — the craft result, the
+    // grid, a smithing table's three inputs and a stonecutter's input are the
+    // leading slots of their menus. Only a player-inventory slot is translated
+    // through the open window's layout.
+    //
+    // Running the menu's own slots through that translation is not a near miss:
+    // `st.smith_inputs` index 0 and `st.stonecutter_input` index 0 are inventory
+    // 0, which is *hotbar 0*, so the client would be told that hotbar 0 changed
+    // (a re-send of an unchanged stack) while the input slot it really moved was
+    // never re-stated — the client would keep showing the item the player just
+    // took out.
     if (ref.inv == &st.craft_result)
       touch_menu(menu_result_slot(st));
     else if (ref.inv == &st.craft2x2 || ref.inv == &st.craft3x3)
       touch_menu(mc::world::kMenuCraftFirstSlot + ref.index);
+    else if (ref.inv == &st.smith_inputs)
+      touch_menu(ref.index);
+    else if (ref.inv == &st.stonecutter_input)
+      touch_menu(mc::world::kStonecutterInputSlot);
     else if (st.open.container && ref.inv != &st.inventory)
       touch_menu(ref.index);
     else
@@ -2624,6 +3161,12 @@ void apply_window_click(PlayState& st, int slot, int button, int click_type, boo
   }
 }
 
+// Defined with the rest of the survival/equipment code below; a click that
+// touches an armour slot has to push the new numbers immediately.
+void send_player_attributes(PlayState& st);
+void broadcast_equipment(PlayState& st);
+void push_armor_change(PlayState& st);
+
 void handle_window_click(PlayState& st, mc::net::Reader& r) {
   uint32_t container_id = 0;
   uint8_t raw_button = 0;
@@ -2658,9 +3201,9 @@ void handle_window_click(PlayState& st, mc::net::Reader& r) {
   // comparable: the wire carries *hashes* for components, so a damaged stack
   // and a fresh one are indistinguishable here (the click still applies to our
   // own authoritative cursor, so this weakens anti-cheat, not correctness).
-  if (state_id != static_cast<uint32_t>(st.state_id) || carried.item != st.cursor.item ||
+  if (state_id != static_cast<uint32_t>(st.state_id_value()) || carried.item != st.cursor.item ||
       carried.count != st.cursor.count) {
-    log::debug("window: stale click from ", st.name, " (state ", state_id, " vs ", st.state_id,
+    log::debug("window: stale click from ", st.name, " (state ", state_id, " vs ", st.state_id_value(),
                ") — resyncing");
     bump_state_id(st);
     send_container_content(st);
@@ -2678,6 +3221,15 @@ void handle_window_click(PlayState& st, mc::net::Reader& r) {
   }
   std::vector<int> changed_slots;
   bool full_resync = false;
+  // A take from a cooking container's output slot has to pay the craft it held
+  // (FurnaceResultSlot.onTake). The output is an ordinary container slot rather
+  // than a derived result, so the signal is "its count went down" — which is
+  // exactly what every taking click mode (pickup, quick-move, swap, throw) does
+  // and what CLONE (middle-click) does not, so it needs no per-mode list.
+  mc::world::BlockContainer* cooking_container =
+      (st.open.container && st.open.container->is_cooking()) ? st.open.container.get() : nullptr;
+  const int cooking_output_before =
+      cooking_container ? cooking_container->inventory.get(mc::world::kFurnaceResultSlot).count : 0;
   apply_window_click(
       st, slot, button, static_cast<int>(click_type), creative, &changed_slots,
       &full_resync); // Anything that can move items in or out of the craft area re-derives the
@@ -2686,6 +3238,9 @@ void handle_window_click(PlayState& st, mc::net::Reader& r) {
   // the slots it touched, so the grid may have gained an ingredient without any
   // craft-area slot being listed (a shift-click auto-filling it, or an
   // unhandled click type) — re-derive unconditionally in that case.
+  if (cooking_container && cooking_container->inventory.get(mc::world::kFurnaceResultSlot).count <
+                               cooking_output_before)
+    award_cooking_experience(st, *cooking_container);
   if (menu_has_result(st)) {
     const int result_slot = menu_result_slot(st);
     const bool touched =
@@ -2716,7 +3271,139 @@ void handle_window_click(PlayState& st, mc::net::Reader& r) {
     for (int menu_slot : changed_slots)
       send_slot_update(st, menu_slot);
   }
+  // Equipping (or taking off) a piece changes two things the slot list cannot
+  // express: the `minecraft:armor` attribute modifiers the client draws its
+  // armour bar from, and what the other players see. LivingEntity does this
+  // from detectEquipmentUpdates on every tick; here it is after the click that
+  // moved the piece.
+  push_armor_change(st);
   send_cursor_item(st);
+}
+
+// ---- recipe book (Phase 3 milestone D2) ------------------------------------
+
+// place_ghost_recipe (0x3f): [varint container id][RecipeDisplay]. Vanilla
+// sends it when a book click could not be placed; the client draws the recipe's
+// ingredients as ghosts in the grid (RecipeBookComponent.setupGhostRecipe) so
+// the player can see what is missing.
+bool send_place_ghost_recipe(PlayState& st, const mc::world::RecipeBookDisplay& display) {
+  mc::net::Writer w;
+  w.varint(kPlayPlaceGhostRecipeId);
+  mc::world::write_place_ghost_recipe(w, current_window_id(st), display);
+  return write(*st.io, st.threshold, std::move(w).take());
+}
+
+// The crafting displays go into a grid (the player menu's 2x2 or a crafting
+// table's 3x3) and a furnace display into a cooking menu's input slot: both are
+// RecipeBookMenus, which is what `handlePlacement` is reached through. A
+// stonecutter or smithing display belongs to a menu that is *not* a
+// RecipeBookMenu (no book, no placement), so it is never placeable.
+bool placeable_in_grid(const mc::world::RecipeBookDisplay& display) {
+  return display.kind == mc::world::DisplayKind::CraftingShaped ||
+         display.kind == mc::world::DisplayKind::CraftingShapeless;
+}
+
+bool placeable_in_furnace(const mc::world::RecipeBookDisplay& display) {
+  return display.kind == mc::world::DisplayKind::Furnace;
+}
+
+// craft_recipe_request (0x27, wiki "Place Recipe"):
+// [varint window id][varint RecipeDisplayId][u8 use max items]. The id indexes
+// the list this server sent in recipe_book_add. The window has to be the menu
+// the client is looking at — the two checks
+// ServerGamePacketListenerImpl.handlePlaceRecipe makes before it hands off to
+// ServerPlaceRecipe.
+void handle_place_recipe(PlayState& st, mc::net::Reader& r) {
+  uint32_t window = 0, display_id = 0;
+  uint8_t use_max_items = 0;
+  if (!r.varint(&window) || !r.varint(&display_id) || !r.u8(&use_max_items))
+    return;
+  // The player menu's 2x2 and a crafting table's 3x3 are the crafting menus
+  // (RecipeBookMenu); a smithing table's inputs and a stonecutter's input are
+  // not grids, so a book click must not be poured into them.
+  if (st.smithing_table() || st.stonecutter())
+    return;
+  if (static_cast<int>(window) != current_window_id(st))
+    return;
+  const mc::world::RecipeBookDisplay* display =
+      mc::world::recipe_book_display(static_cast<int32_t>(display_id));
+  if (!display)
+    return;
+  // A furnace, blast furnace or smoker has a book of its own, and its
+  // AbstractFurnaceMenu is a RecipeBookMenu: clicking a smelting entry fills
+  // the *input* slot (and clears the goods already sitting in the output).
+  const bool cooking_menu = st.open.container && st.open.container->is_cooking();
+  if (cooking_menu) {
+    if (!placeable_in_furnace(*display))
+      return;
+  } else if (!placeable_in_grid(*display)) {
+    return;
+  }
+
+  bool creative = false;
+  {
+    std::lock_guard<std::mutex> lock(g_players_mutex);
+    for (const auto& pl : g_players)
+      if (pl.io == st.io) {
+        creative = pl.gamemode == 1;
+        break;
+      }
+  }
+  std::vector<mc::world::ItemStack> spilled;
+  const mc::world::PlaceOutcome outcome =
+      cooking_menu
+          ? mc::world::place_furnace_recipe_from_book(*display, st.open.container->inventory,
+                                                      st.inventory, st.held_slot,
+                                                      use_max_items != 0, creative, &spilled)
+          : mc::world::place_recipe_from_book(*display, st.craft_grid_side(),
+                                              st.craft_grid_side(), st.craft_grid(), st.inventory,
+                                              st.held_slot, use_max_items != 0, creative, &spilled);
+  // A refusal moved nothing, so there is nothing to report and nothing to sync.
+  if (outcome == mc::world::PlaceOutcome::Refused)
+    return;
+  // A cooking container is block state, so the click has to be persisted too.
+  if (cooking_menu)
+    touch_container(st);
+  // What the grid held and could not take back is dropped at the player's feet
+  // (only reachable in creative, where vanilla allows dropping to clear).
+  for (const mc::world::ItemStack& stack : spilled)
+    drop_from_player(st, std::string(mc::world::ItemRegistry::instance().name_of(stack.item)),
+                     stack.count);
+  // The placed recipe is what the grid now makes, so re-derive the result slot
+  // the way every other craft-area change does.
+  recompute_menu_result(st);
+  // Every grid cell plus the inventory slots the ingredients came from moved,
+  // so send the menu whole rather than enumerating slots — the same choice the
+  // unmodelled click modes (drag, gather) make.
+  bump_state_id(st);
+  send_container_content(st);
+  if (outcome == mc::world::PlaceOutcome::Ghost)
+    send_place_ghost_recipe(st, *display);
+}
+
+// recipe_book (0x2e, wiki "Change Recipe Book Settings"):
+// [varint RecipeBookType][u8 open][u8 filtering]. Vanilla keeps these on the
+// player's recipe book and re-sends them at the next join; this server has no
+// player data yet, so the packet is accepted and dropped (docs/PHASE3.md).
+void handle_recipe_book_change_settings(PlayState& st, mc::net::Reader& r) {
+  (void)st;
+  uint32_t book_type = 0;
+  uint8_t open = 0, filtering = 0;
+  if (!r.varint(&book_type) || !r.u8(&open) || !r.u8(&filtering))
+    return;
+  log::debug("recipe book settings: type=", book_type, " open=", open,
+             " filtering=", filtering);
+}
+
+// displayed_recipe (0x2f, wiki "Set Seen Recipe"): [varint RecipeDisplayId].
+// Vanilla clears that entry's "unlocked" highlight; every entry this server
+// sends goes out un-highlighted, so there is nothing to clear.
+void handle_recipe_book_seen_recipe(PlayState& st, mc::net::Reader& r) {
+  (void)st;
+  uint32_t display_id = 0;
+  if (!r.varint(&display_id))
+    return;
+  log::debug("recipe book: seen display ", display_id);
 }
 
 void handle_set_creative_slot(PlayState& st, mc::net::Reader& r) {
@@ -2765,6 +3452,40 @@ void handle_set_creative_slot(PlayState& st, mc::net::Reader& r) {
   // (oversized, or a slot with no backing inventory slot) is corrected by the
   // resync instead.
   sync_player_slot(st, inv_slot);
+  // The creative screen's armour slots (5..8) write here too, so the attribute
+  // modifiers and the other players' view have to follow a write as well as a
+  // click.
+  push_armor_change(st);
+}
+
+// ServerboundContainerButtonClickPacket (0x11): [varint container id][varint
+// button id]. A menu button the screen draws is the only thing this packet
+// carries, and the only such menu we model is the stonecutter: the client sends
+// the index of the recipe the player picked out of the list it built for the
+// input. StonecutterMenu.clickMenuButton selects it — a DataSlot, which
+// broadcastChanges pushes to the client — and re-derives the result slot.
+void handle_container_button_click(PlayState& st, mc::net::Reader& r) {
+  uint32_t container_id = 0, button = 0;
+  if (!r.varint(&container_id) || !r.varint(&button))
+    return;
+  if (static_cast<int>(container_id) != current_window_id(st))
+    return; // a click on a window we no longer have (vanilla's container id check)
+  if (!st.stonecutter())
+    return;
+  // Re-derive first: it applies the setupRecipeList reset if the input item
+  // changed since the last click, which is what makes the index below an index
+  // into *this* item's list rather than the previous one's.
+  recompute_stonecutter_result(st);
+  const std::vector<const mc::world::GeneratedRecipe*> recipes =
+      mc::world::stonecutting_recipes_for(st.stonecutter_input.get(0).item);
+  const int index = static_cast<int>(button);
+  if (index < 0 || static_cast<size_t>(index) >= recipes.size())
+    return; // clickMenuButton's range check: an unknown button changes nothing
+  st.stonecutter_selected = index;
+  recompute_stonecutter_result(st);
+  send_container_data(st, mc::world::kStonecutterSelectedRecipeDataSlot, index);
+  bump_state_id(st);
+  send_slot_update(st, mc::world::kStonecutterResultSlot);
 }
 
 // ServerboundSetCarriedItem (0x35): [slot i16] — the player selected a hotbar
@@ -2944,6 +3665,593 @@ bool resolve_item_id(const std::string& normalized, int32_t* out_id) {
     return false;
   *out_id = it->second;
   return true;
+}
+
+// ---------------------------------------------------------------------------
+// Survival: health, hunger, damage, death and respawn (Phase 3 milestone F)
+// ---------------------------------------------------------------------------
+//
+// The state and every rule it follows live in world/survival.h (unit-tested on
+// its own); what happens here is the session's half:
+//
+//   * the vanilla *player attribute set* is sent once at join (and again after
+//      a respawn) so the client's own copy of max_health, movement_speed and
+//      the armour modifiers matches the server's;
+//   * every point of damage funnels through `damage_player`, which is where
+//      `set_health`, `damage_event`, the hurt animation and the death sequence
+//      are raised;
+//   * `step_survival` is the 20 Hz tick (food, air, regeneration, starvation and
+//      drowning) and `tick_survival_on_packet` is the clock that drives it.
+//
+// The clock deserves a note. Vanilla ticks every player once a game tick from
+// the level's tick loop; this server has no per-player tick, and the survival
+// state is session-owned (so the furnace tick's thread cannot reach it), so the
+// *packet* is the tick: a vanilla client sends an input packet every game tick
+// (movement, `flying`, or both), and any recognized packet advances a wall-clock
+// accumulator by however many 50 ms ticks have passed. An idle-but-connected
+// client keeps ticking; a client that stops sending entirely stops starving,
+// which is the honest limitation to know about.
+
+// The four armour stacks in inventory order (feet, legs, chest, head).
+void armor_slots(const PlayState& st, mc::world::ItemStack* out) {
+  for (int i = 0; i < mc::world::kArmorSlots; ++i)
+    out[i] = st.inventory.get(mc::world::kArmorFirstSlot + i);
+}
+
+uint8_t current_gamemode(const PlayState& st) {
+  std::lock_guard<std::mutex> lock(g_players_mutex);
+  for (const auto& pl : g_players)
+    if (pl.io == st.io)
+      return pl.gamemode;
+  return static_cast<uint8_t>(st.settings->gamemode);
+}
+
+int32_t current_entity_id(const PlayState& st) {
+  std::lock_guard<std::mutex> lock(g_players_mutex);
+  for (const auto& pl : g_players)
+    if (pl.io == st.io)
+      return pl.entity_id;
+  return -1;
+}
+
+void player_position(const PlayState& st, double* x, double* y, double* z) {
+  std::lock_guard<std::mutex> lock(g_players_mutex);
+  for (const auto& pl : g_players)
+    if (pl.io == st.io) {
+      *x = pl.x;
+      *y = pl.y;
+      *z = pl.z;
+      return;
+    }
+  *x = st.settings->spawn_x;
+  *y = st.settings->spawn_y;
+  *z = st.settings->spawn_z;
+}
+
+// Everything the survival rules need from the world. The armour slots are read
+// fresh every tick so equipping a chestplate changes the next hit's numbers.
+mc::world::SurvivalContext survival_context(const PlayState& st) {
+  const uint8_t gamemode = current_gamemode(st);
+  mc::world::SurvivalContext ctx;
+  ctx.max_health = mc::world::kDefaultMaxHealth;
+  ctx.difficulty = st.settings->difficulty;
+  // Player abilities: creative and spectator are invulnerable, and may fly
+  // (which is what skips fall damage in Player.causeFallDamage).
+  ctx.invulnerable = gamemode == 1 || gamemode == 3;
+  ctx.may_fly = gamemode == 1 || gamemode == 3;
+  mc::world::ItemStack slots[mc::world::kArmorSlots];
+  armor_slots(st, slots);
+  ctx.armor = mc::world::armor_values(slots, mc::world::kArmorSlots);
+  return ctx;
+}
+
+// set_health (0x68), only when one of the three numbers it carries moved — the
+// same `lastSentHealth`/`lastSentFood`/`lastFoodSaturationZero` guard
+// ServerPlayer.doTick uses.
+void maybe_send_health(PlayState& st) {
+  if (!st.survival.health_packet_due())
+    return;
+  st.survival.mark_health_sent();
+  write(*st.io, st.threshold,
+        make_set_health(st.survival.health, st.survival.food, st.survival.saturation));
+}
+
+// The vanilla player attribute set: Player.createAttributes, i.e. the living
+// attributes plus the player's own, filtered to the ones marked `.syncable(true)`
+// — the client is told exactly what ServerEntity.sendPairingData would tell it.
+// Base values are the defaults from Attributes' RangedAttribute constructors
+// with Player's overrides applied.
+struct PlayerAttribute {
+  const char* name;
+  double base;
+};
+constexpr PlayerAttribute kPlayerAttributes[] = {
+    {"minecraft:air_drag_modifier", 1.0},
+    {"minecraft:armor", 0.0},
+    {"minecraft:armor_toughness", 0.0},
+    {"minecraft:attack_speed", 4.0},
+    {"minecraft:below_name_distance", 10.0},
+    {"minecraft:block_break_speed", 1.0},
+    {"minecraft:block_interaction_range", 4.5},
+    {"minecraft:bounciness", 0.0},
+    {"minecraft:burning_time", 1.0},
+    {"minecraft:camera_distance", 4.0},
+    {"minecraft:entity_interaction_range", 3.0},
+    {"minecraft:explosion_knockback_resistance", 0.0},
+    {"minecraft:fall_damage_multiplier", 1.0},
+    {"minecraft:friction_modifier", 1.0},
+    {"minecraft:gravity", 0.08},
+    {"minecraft:jump_strength", 0.42},
+    {"minecraft:luck", 0.0},
+    {"minecraft:max_absorption", 0.0},
+    {"minecraft:max_health", mc::world::kDefaultMaxHealth},
+    {"minecraft:mining_efficiency", 0.0},
+    {"minecraft:movement_efficiency", 0.0},
+    {"minecraft:movement_speed", 0.1},
+    {"minecraft:name_tag_distance", 64.0},
+    {"minecraft:oxygen_bonus", 0.0},
+    {"minecraft:safe_fall_distance", 3.0},
+    {"minecraft:scale", 1.0},
+    {"minecraft:sneaking_speed", 0.3},
+    {"minecraft:step_height", 0.6},
+    {"minecraft:submerged_mining_speed", 0.2},
+    {"minecraft:sweeping_damage_ratio", 0.0},
+    {"minecraft:water_movement_efficiency", 0.0},
+};
+
+int32_t attribute_id(std::string_view name) {
+  for (int i = 0; i < mc::world::kAttributeCount; ++i)
+    if (name == mc::world::kAttributes[i].name)
+      return mc::world::kAttributes[i].id;
+  return -1;
+}
+
+void send_player_attributes(PlayState& st) {
+  const int32_t eid = current_entity_id(st);
+  if (eid < 0)
+    return;
+  std::vector<AttributeValue> values;
+  values.reserve(std::size(kPlayerAttributes) + 2);
+  for (const PlayerAttribute& attribute : kPlayerAttributes) {
+    const int32_t id = attribute_id(attribute.name);
+    if (id < 0)
+      continue; // an attribute this build's table does not know: skip it rather
+                // than shift every id after it (see world/attribute_table.h)
+    AttributeValue value;
+    value.id = id;
+    value.base = attribute.base;
+    values.push_back(std::move(value));
+  }
+  // The armour pieces ride along as attribute modifiers, which is how the
+  // client's armour bar learns the number (LivingEntity.detectEquipmentUpdates
+  // installs the same shape server-side).
+  mc::world::ItemStack slots[mc::world::kArmorSlots];
+  armor_slots(st, slots);
+  std::vector<mc::world::ArmorModifier> armor_points, armor_toughness;
+  mc::world::armor_modifiers(slots, mc::world::kArmorSlots, &armor_points, &armor_toughness);
+  for (AttributeValue& value : values) {
+    const std::vector<mc::world::ArmorModifier>* source = nullptr;
+    if (value.id == attribute_id("minecraft:armor"))
+      source = &armor_points;
+    else if (value.id == attribute_id("minecraft:armor_toughness"))
+      source = &armor_toughness;
+    if (!source)
+      continue;
+    for (const mc::world::ArmorModifier& modifier : *source) {
+      AttributeModifierValue entry;
+      entry.id = modifier.id;
+      entry.amount = modifier.amount;
+      value.modifiers.push_back(std::move(entry));
+    }
+  }
+  write(*st.io, st.threshold, make_update_attributes(eid, values));
+}
+
+// The equipment everyone else can see (Set Equipment). Vanilla sends this from
+// ServerEntity when a slot changes; the diff against `sent_armor` is what makes
+// that "when it changes" — and why taking a piece *off* reaches the others as
+// an empty stack (an entry can carry one; ServerEntity sends those too).
+void broadcast_equipment(PlayState& st) {
+  // Inventory order is feet, legs, chest, head; the slot ids are not.
+  static constexpr uint8_t kIds[mc::world::kArmorSlots] = {kEquipmentFeet, kEquipmentLegs,
+                                                           kEquipmentChest, kEquipmentHead};
+  std::vector<EquipmentEntry> entries;
+  for (int i = 0; i < mc::world::kArmorSlots; ++i) {
+    const mc::world::ItemStack& stack = st.inventory.get(mc::world::kArmorFirstSlot + i);
+    const mc::world::ItemStack& sent = st.sent_armor[i];
+    if (stack.item == sent.item && stack.count == sent.count)
+      continue;
+    st.sent_armor[i] = stack;
+    entries.push_back(EquipmentEntry{kIds[i], stack});
+  }
+  if (entries.empty())
+    return;
+  const int32_t eid = current_entity_id(st);
+  if (eid < 0)
+    return;
+  const std::vector<uint8_t> payload = make_set_equipment(eid, entries);
+  std::lock_guard<std::mutex> lock(g_players_mutex);
+  for (const auto& pl : g_players)
+    if (pl.io != st.io) // vanilla does not send a player its own equipment
+      write(*pl.io, pl.threshold, payload);
+}
+
+// LivingEntity.detectEquipmentUpdates, as the session sees it: when the four
+// armour slots no longer match what was last pushed, send the client its new
+// armour attributes (the bar's numbers) and everyone else the new equipment.
+// Anything that can move an armour stack calls this: a menu click, a creative
+// slot write, a respawn (which empties the slots).
+void push_armor_change(PlayState& st) {
+  bool changed = false;
+  for (int i = 0; i < mc::world::kArmorSlots && !changed; ++i) {
+    const mc::world::ItemStack& live = st.inventory.get(mc::world::kArmorFirstSlot + i);
+    changed = live.item != st.sent_armor[i].item || live.count != st.sent_armor[i].count;
+  }
+  if (!changed)
+    return;
+  send_player_attributes(st);
+  broadcast_equipment(st);
+}
+
+// damage_event (0x19) + the drowning bubbles, to everyone; vanilla's
+// `broadcastAndSend` reaches tracking players *and* the entity itself.
+void broadcast_damage_event(const PlayState& st, const mc::world::DamageSource& source,
+                            uint8_t extra_event = 0xFF) {
+  const int32_t eid = current_entity_id(st);
+  if (eid < 0 || !source.type)
+    return;
+  const int32_t type_id = mc::world::damage_type_id_of(*source.type);
+  if (type_id < 0)
+    return;
+  const std::vector<uint8_t> packet =
+      make_damage_event(eid, type_id, source.causing_entity_id, source.direct_entity_id,
+                        source.has_position, source.x, source.y, source.z);
+  std::vector<uint8_t> event;
+  if (extra_event != 0xFF)
+    event = make_entity_event(eid, extra_event);
+  std::lock_guard<std::mutex> lock(g_players_mutex);
+  for (const auto& pl : g_players) {
+    write(*pl.io, pl.threshold, packet);
+    if (!event.empty())
+      write(*pl.io, pl.threshold, event);
+  }
+}
+
+void broadcast_entity_event(const PlayState& st, uint8_t event) {
+  const int32_t eid = current_entity_id(st);
+  if (eid < 0)
+    return;
+  const std::vector<uint8_t> payload = make_entity_event(eid, event);
+  std::lock_guard<std::mutex> lock(g_players_mutex);
+  for (const auto& pl : g_players)
+    write(*pl.io, pl.threshold, payload);
+}
+
+// Death: ServerPlayer.die, as far as this server models it. The inventory and
+// the death screen are the parts a player notices:
+//
+//   * the killing damage_event and the death event (3) go to everyone;
+//   * player_combat_kill puts the client on the death screen and carries the
+//     translated message (the client resolves `death.attack.*` from its own
+//     language file, which is why the key and arguments are sent, not text);
+//   * set_health reports 0 — the client will not show the screen otherwise;
+//   * the death location is remembered for the respawn packet's optional field.
+//
+// The drops are *not* spawned here: the inventory lives on this session's
+// thread and death can be raised from the middle of any handler, so the drop is
+// deferred to the respawn click (see respawn_player). That is the one place
+// this implementation knowingly differs from vanilla's ordering.
+void kill_player(PlayState& st, const mc::world::DamageSource& source) {
+  if (st.death_announced)
+    return;
+  st.death_announced = true;
+  st.last_damage = source;
+
+  double px = 0, py = 0, pz = 0;
+  player_position(st, &px, &py, &pz);
+  st.death_x = static_cast<int32_t>(std::floor(px));
+  st.death_y = static_cast<int32_t>(std::floor(py));
+  st.death_z = static_cast<int32_t>(std::floor(pz));
+
+  // The death message (CombatTracker.getDeathMessage -> the damage source's
+  // localized message) as a translated component: the death screen for the
+  // victim, and the same component in chat for everyone.
+  const mc::world::DeathMessage message = mc::world::death_message_for(source, st.name);
+  std::vector<std::string> args{message.victim};
+  if (message.has_attacker)
+    args.push_back(message.attacker);
+  write(*st.io, st.threshold,
+        make_player_combat_kill(current_entity_id(st), message.key, args));
+  {
+    mc::net::Writer p;
+    p.varint(kPlaySystemChatId);
+    p.component_translate(message.key, args);
+    p.u8(0); // chat, not actionbar
+    const std::vector<uint8_t> payload = std::move(p).take();
+    std::lock_guard<std::mutex> lock(g_players_mutex);
+    for (const auto& pl : g_players)
+      write(*pl.io, pl.threshold, payload);
+  }
+
+  st.survival.health = 0.0f;
+  st.survival.dead = true;
+  broadcast_entity_event(st, kEntityEventDeath);
+  maybe_send_health(st);
+  // An open container is closed: a dead player cannot keep clicking a furnace.
+  if (st.block_menu())
+    close_open_window(st, true);
+  log::info(st.name, " died (", source.type ? source.type->name : "unknown", ")");
+}
+
+// The dimension type id of the overworld, from the client-config registry
+// listing (the same lookup run_play does for Login).
+int overworld_dimension_type_id(const SessionSettings& settings) {
+  for (const auto& [id, entries] : settings.client_config.registries) {
+    if (id != "minecraft:dimension_type")
+      continue;
+    for (size_t i = 0; i < entries.size(); ++i)
+      if (entries[i] == "minecraft:overworld")
+        return static_cast<int>(i);
+  }
+  return 0;
+}
+
+// A registry damage type by name, as a source with no attacker. Null-safe: an
+// unknown name yields a source that apply_damage refuses.
+mc::world::DamageSource source_of_type(const char* name) {
+  mc::world::DamageSource source;
+  source.type = mc::world::damage_type_by_name(name);
+  return source;
+}
+
+// The damage sink. Every source of damage to this player goes through here:
+// /damage and /kill, fall damage, drowning, starvation. `extra_event` is the
+// entity event to broadcast with the damage (the drowning bubbles), or 0xFF.
+void damage_player(PlayState& st, const mc::world::DamageSource& source, float amount,
+                   uint8_t extra_event = 0xFF) {
+  if (st.death_announced)
+    return;
+  const mc::world::SurvivalContext ctx = survival_context(st);
+  const mc::world::DamageResult result =
+      mc::world::apply_damage(st.survival, source, amount, ctx);
+  if (!result.accepted)
+    return;
+  // Vanilla announces the hit before it applies the death: the damage event
+  // goes to everyone (Level.broadcastDamageEvent broadcasts *and* sends), and
+  // the hurt animation only to the victim (ServerPlayer.indicateDamage).
+  broadcast_damage_event(st, source, extra_event);
+  write(*st.io, st.threshold, make_hurt_animation(current_entity_id(st)));
+  maybe_send_health(st);
+  if (result.died)
+    kill_player(st, source);
+}
+
+// Player.causeFallDamage: spend the fall distance a landing just ended and
+// charge minecraft:fall for it. Called from the move packets with the packet's
+// own dy and on-ground flag, exactly like ServerGamePacketListenerImpl
+// .handleMovePlayer's doCheckFallDamage.
+void apply_fall_damage(PlayState& st, double dy, bool on_ground) {
+  // The eye-in-water and climbable checks are the world's job; with no fluid or
+  // climbing model the accumulation is unconditional, so a landing is the only
+  // thing that spends the distance.
+  const double spent = mc::world::spend_fall_distance(st.survival, dy, on_ground, false);
+  if (spent <= 0.0)
+    return;
+  const mc::world::SurvivalContext ctx = survival_context(st);
+  const int damage = mc::world::fall_damage(spent, ctx.safe_fall_distance,
+                                            ctx.fall_damage_multiplier, ctx.may_fly);
+  if (damage <= 0)
+    return;
+  damage_player(st, source_of_type("fall"), static_cast<float>(damage));
+}
+
+// Respawn, triggered by client_command PERFORM_RESPAWN (0x0c, action 0):
+// PlayerList.respawn + ServerGameCommandListener.resetPosition, in the order
+// the client needs them. The inventory is dropped *here* (see kill_player), and
+// the whole menu is re-sent because the client threw its copy away when the
+// screen appeared.
+void respawn_player(PlayState& st) {
+  if (!st.survival.dead && st.survival.is_alive())
+    return; // vanilla refuses to respawn a living player
+
+  // Drop what the player was carrying, at the death position (ServerPlayer
+  // .dropAllDeathLoot; a spectator keeps everything).
+  if (current_gamemode(st) != 3) {
+    for (int slot = 0; slot < st.inventory.size(); ++slot) {
+      const mc::world::ItemStack stack = st.inventory.get(slot);
+      if (stack.empty())
+        continue;
+      const std::string name = std::string(mc::world::ItemRegistry::instance().name_of(stack.item));
+      if (!name.empty())
+        spawn_item_drop(st.death_x, st.death_y, st.death_z,
+                        mc::world::BlockDrop{name, stack.count});
+    }
+  }
+  st.inventory.clear_all();
+  st.cursor.clear();
+  for (mc::world::Inventory* extra : {&st.craft2x2, &st.craft3x3, &st.craft_result, &st.smith_inputs,
+                                      &st.stonecutter_input})
+    extra->clear_all();
+  st.use_ticks_left = 0;
+
+  // Health, food, air and the cooldown window back to full; "keep inventory" is
+  // not modelled, so the reset is the plain one (Player.restoreFrom(old,
+  // false) -> setHealth(getMaxHealth) with a fresh FoodData). The SurvivalState
+  // defaults *are* those values (including the lastSent* sentinels), so the
+  // struct is simply replaced.
+  st.survival = mc::world::SurvivalState{};
+  st.death_announced = false;
+
+  CommonSpawnInfo info;
+  info.dimension_type_id = static_cast<uint32_t>(overworld_dimension_type_id(*st.settings));
+  info.dimension = "minecraft:overworld";
+  info.game_mode = current_gamemode(st);
+  info.previous_game_mode = -1;
+  info.is_debug = false;
+  info.is_flat = st.settings->flat_world;
+  // ServerPlayer.restoreFrom carries the death location across, and this server
+  // sets one on every death, so the field is always present.
+  info.has_death_location = true;
+  info.death_x = st.death_x;
+  info.death_y = st.death_y;
+  info.death_z = st.death_z;
+  info.portal_cooldown = 0;
+  info.sea_level = 63;
+  write(*st.io, st.threshold, make_respawn(info, kRespawnKeepAttributeModifiers));
+  do_teleport(st, st.settings->spawn_x, st.settings->spawn_y, st.settings->spawn_z, 0.0f, 0.0f);
+  send_player_attributes(st);
+  // The armour went with the drops, so the other players are told the slots are
+  // empty (the diff against `sent_armor` still holds the old pieces).
+  broadcast_equipment(st);
+  maybe_send_health(st);
+  bump_state_id(st);
+  send_container_content(st);
+  send_cursor_item(st);
+  log::info(st.name, " respawned at the world spawn");
+}
+
+// --- using an item: eating (Phase 3 milestone F) ---
+//
+// In 26.2 eating runs through `minecraft:consumable`, not `minecraft:food`:
+// `use` starts the consume (Consumable.startConsuming -> Player.startUsingItem),
+// the use is ticked down over `consumeTicks()`, and completing it runs
+// Consumable.onConsume -> ItemStack.consume(1) -> FoodData.eat. The distinction
+// matters: the four fish buckets carry food values and no consumable, so they
+// are not edible, which is exactly what the item table's `consume_ticks` column
+// records (0 = `use` does nothing).
+//
+// Not modelled: the eating animation and sound (both client-side), the
+// on_consume_effects list (a golden apple's absorption/regeneration arrive with
+// status effects in milestone G), the use remainder (a stew does not give its
+// bowl back) and the use_cooldown component.
+void complete_item_use(PlayState& st) {
+  const int slot = st.use_hotbar_slot;
+  const int32_t item = st.use_item_id;
+  st.use_hotbar_slot = -1;
+  st.use_item_id = mc::world::kAirItemId;
+  if (slot < 0 || slot >= mc::world::kHotbarSlots || item == mc::world::kAirItemId)
+    return;
+  mc::world::ItemStack stack = st.inventory.get(slot);
+  if (stack.empty() || stack.item != item)
+    return; // the stack changed under the use: the consume is abandoned
+  const mc::world::GeneratedItem* info = mc::world::ItemRegistry::instance().by_id(item);
+  if (!info || info->consume_ticks == 0)
+    return;
+  mc::world::eat(st.survival, info->nutrition, info->saturation);
+  stack.shrink(1);
+  st.inventory.set(slot, stack);
+  sync_slot(st, slot);
+  maybe_send_health(st);
+  log::debug(st.name, " ate ", info->name, " (food ", st.survival.food, ")");
+}
+
+// ServerboundUseItem (0x43): [varint hand][varint sequence][f32 yRot][f32 xRot].
+void handle_use_item(PlayState& st, mc::net::Reader& r) {
+  uint32_t hand = 0, sequence = 0;
+  float yaw = 0.0f, pitch = 0.0f;
+  if (!r.varint(&hand) || !r.varint(&sequence) || !r.f32(&yaw) || !r.f32(&pitch))
+    return;
+  if (hand != 0)
+    return; // offhand use is not modelled
+  if (st.death_announced || !st.survival.is_alive())
+    return;
+  const mc::world::ItemStack& held = held_stack(st);
+  if (held.empty())
+    return;
+  const mc::world::GeneratedItem* info = mc::world::ItemRegistry::instance().by_id(held.item);
+  if (!info || info->consume_ticks == 0)
+    return; // not a consumable
+  const uint8_t gamemode = current_gamemode(st);
+  if (!mc::world::can_eat(st.survival, (info->flags & mc::world::kItemCanAlwaysEat) != 0,
+                          gamemode == 1 || gamemode == 3))
+    return; // Player.canEat: full and not always-edible
+  st.use_ticks_left = info->consume_ticks;
+  st.use_item_id = held.item;
+  st.use_hotbar_slot = st.held_slot;
+}
+
+// One survival tick: LivingEntity.baseTick's air block, then FoodData.tick,
+// then the invulnerability/hurt counters. The starvation and drowning damage
+// go back through the damage pipeline, because vanilla's do too (so armour,
+// absorption and the death path all still apply).
+void step_survival(PlayState& st) {
+  if (st.survival.invulnerable_time > 0.0f)
+    --st.survival.invulnerable_time;
+  if (st.death_announced) {
+    // A dead player is a corpse: nothing ticks but the clock.
+    maybe_send_health(st);
+    return;
+  }
+  const mc::world::SurvivalContext ctx = survival_context(st);
+  if (mc::world::tick_air(st.survival, ctx, 0.0))
+    damage_player(st, source_of_type("drown"), 2.0f, kEntityEventDrownParticles);
+  if (mc::world::tick_food(st.survival, ctx).starve_due)
+    damage_player(st, source_of_type("starve"), 1.0f);
+  maybe_send_health(st);
+}
+
+// The clock: any recognized serverbound packet advances the survival tick by
+// however many whole 50 ms game ticks have elapsed, capped so a long stall (a
+// debugger, a suspended laptop) does not dump ten seconds of starvation at once.
+void tick_survival_on_packet(PlayState& st) {
+  const int64_t now = monotonic_ms();
+  if (st.survival_tick_ms == 0) {
+    st.survival_tick_ms = now;
+    return;
+  }
+  st.survival_remainder_ms += now - st.survival_tick_ms;
+  st.survival_tick_ms = now;
+  constexpr int64_t kTickMs = 50;
+  constexpr int64_t kMaxCatchUpTicks = 20; // one second
+  int64_t ticks = st.survival_remainder_ms / kTickMs;
+  if (ticks <= 0)
+    return;
+  st.survival_remainder_ms -= ticks * kTickMs;
+  if (ticks > kMaxCatchUpTicks)
+    ticks = kMaxCatchUpTicks;
+  for (int64_t i = 0; i < ticks; ++i) {
+    step_survival(st);
+    // An item use advances on the same clock (LivingEntity.updateUsingItem).
+    if (st.use_ticks_left > 0 && --st.use_ticks_left == 0)
+      complete_item_use(st);
+  }
+}
+
+// Movement bookkeeping shared by the three move packets: the fall distance and
+// landing damage (Entity.checkFallDamage) and the sprint exhaustion of
+// ServerPlayer.checkMovementStatistics. Walking costs nothing in vanilla, and
+// sprinting costs 0.1 exhaustion a metre; the airborne and swimming branches
+// are skipped because there is no fluid or climbable model.
+void apply_movement_effects(PlayState& st, double x, double y, double z, bool on_ground) {
+  if (!st.have_last_pos) {
+    st.last_x = x;
+    st.last_y = y;
+    st.last_z = z;
+    st.have_last_pos = true;
+    return;
+  }
+  const double dy = y - st.last_y;
+  const double dx = x - st.last_x;
+  const double dz = z - st.last_z;
+  st.last_x = x;
+  st.last_y = y;
+  st.last_z = z;
+  // A packet that moved the player a long way is a teleport, not a fall
+  // (vanilla answers it with its own "moved too quickly" teleport): charging
+  // fall damage for it would punish a lag spike.
+  const double travelled = std::sqrt(dx * dx + dy * dy + dz * dz);
+  if (travelled > 64.0) {
+    st.survival.fall_distance = 0.0;
+    return;
+  }
+  apply_fall_damage(st, dy, on_ground);
+  if (dy > 0.0)
+    st.survival.fall_distance = 0.0; // Entity.resetFallDistance on moving upwards
+  if (on_ground && st.sprinting) {
+    const double horizontal = std::sqrt(dx * dx + dz * dz);
+    if (horizontal > 0.0)
+      mc::world::add_exhaustion(st.survival, static_cast<float>(0.1 * horizontal));
+  }
 }
 
 bool handle_command(PlayState& st, const std::string& raw_line) {
@@ -3228,6 +4536,213 @@ bool handle_command(PlayState& st, const std::string& raw_line) {
     send_feedback(st, "Unknown /time subcommand '" + toks[1] + "'");
     return true;
   }
+  if (cmd == "xp" || cmd == "experience") {
+    // ExperienceCommand: /xp <add|set> <target> <amount> [points|levels] and
+    // /xp query <target> <points|levels> — the unit defaults to points, and
+    // `/xp set ... points` is refused above the current level's bar (vanilla's
+    // `cannot set experience points above the limit of N`).
+    //
+    // Targeting is self-only for now (`@s`/`@p`, or your own name): the bar is
+    // part of the session's own state, not of the player registry, so another
+    // player's is out of reach — the boundary /gamemode has today too.
+    if (toks.size() < 3) {
+      send_feedback(
+          st, "Usage: /xp <add|set> <target> <amount> [points|levels], /xp query <target> "
+              "<points|levels>");
+      return true;
+    }
+    std::string sub = toks[1];
+    for (char& c : sub)
+      c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    auto lower = [](std::string s) {
+      for (char& c : s)
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+      return s;
+    };
+    auto parse_int = [](const std::string& s, int* out) -> bool {
+      if (s.empty())
+        return false;
+      errno = 0;
+      char* end = nullptr;
+      const long v = std::strtol(s.c_str(), &end, 10);
+      if (end == s.c_str() || *end != '\0' || errno == ERANGE)
+        return false;
+      if (v < INT32_MIN || v > INT32_MAX)
+        return false;
+      *out = static_cast<int>(v);
+      return true;
+    };
+    const std::string target = toks[2];
+    const std::string lower_target = lower(target);
+    const bool self = lower_target == "@s" || lower_target == "@p" || lower_target == lower(st.name);
+    if (!self) {
+      bool found = false;
+      {
+        std::lock_guard<std::mutex> lock(g_players_mutex);
+        for (const auto& pl : g_players)
+          if (lower(pl.name) == lower_target) {
+            found = true;
+            break;
+          }
+      }
+      send_feedback(st, found ? "Changing another player's experience is not yet supported"
+                              : "Player '" + target + "' not found");
+      return true;
+    }
+    if (sub == "add" || sub == "set") {
+      if (toks.size() < 4) {
+        send_feedback(st, "Usage: /xp " + sub + " <target> <amount> [points|levels]");
+        return true;
+      }
+      int amount = 0;
+      if (!parse_int(toks[3], &amount)) {
+        send_feedback(st, "Invalid amount '" + toks[3] + "' (an integer)");
+        return true;
+      }
+      const std::string unit = toks.size() >= 5 ? lower(toks[4]) : "points";
+      if (unit != "points" && unit != "levels") {
+        send_feedback(st, "Unknown unit '" + toks[4] + "' (points|levels)");
+        return true;
+      }
+      const bool levels = unit == "levels";
+      if (sub == "add") {
+        if (levels)
+          give_experience_levels(st, amount);
+        else
+          give_experience_points(st, amount);
+        send_feedback(st, "Gave " + std::to_string(amount) + (levels ? " experience levels to "
+                                                                         : " experience points to ") +
+                              st.name);
+      } else {
+        if (levels) {
+          set_experience_levels(st, amount);
+        } else if (amount >= xp_needed_for_next_level(experience_level(st))) {
+          // `set points` is a fraction of the *current* level's bar, so an
+          // amount that would fill it is rejected rather than rounded up.
+          send_feedback(st, "Cannot set experience points above the limit of " +
+                                std::to_string(xp_needed_for_next_level(experience_level(st))));
+          return true;
+        } else {
+          set_experience_points(st, amount);
+        }
+        send_feedback(st, levels ? "Set " + st.name + "'s experience level to " +
+                                       std::to_string(amount)
+                                 : "Set " + st.name + "'s experience points to " +
+                                       std::to_string(amount));
+      }
+      log::info(st.name, " xp ", sub, " ", amount, levels ? " levels" : " points");
+      return true;
+    }
+    if (sub == "query") {
+      if (toks.size() < 4) {
+        send_feedback(st, "Usage: /xp query <target> <points|levels>");
+        return true;
+      }
+      const std::string unit = lower(toks[3]);
+      if (unit == "levels")
+        send_feedback(st, st.name + " has " + std::to_string(experience_level(st)) + " experience levels");
+      else if (unit == "points")
+        send_feedback(st, st.name + " has " + std::to_string(experience_points(st)) +
+                              " experience points");
+      else
+        send_feedback(st, "Unknown unit '" + toks[3] + "' (points|levels)");
+      return true;
+    }
+    send_feedback(st, "Unknown /xp subcommand '" + toks[1] + "'");
+    return true;
+  }
+  if (cmd == "kill") {
+    // KillCommand: `/kill [targets]`. `LivingEntity.kill` is
+    // `hurtServer(damageSources().genericKill(), Float.MAX_VALUE)`, which is why
+    // the damage type matters: generic_kill bypasses armour, invulnerability
+    // and resistance, so `/kill` takes a creative player down where `/damage`
+    // cannot.
+    //
+    // Targeting is self-only, like /gamemode and /xp (the survival state is the
+    // session's, not the registry's).
+    if (toks.size() >= 2 && !mc::server::cmd::target_is_self(toks[1], st.name)) {
+      bool found = false;
+      {
+        std::lock_guard<std::mutex> lock(g_players_mutex);
+        for (const auto& pl : g_players)
+          if (mc::server::cmd::name_equals_ci(pl.name, toks[1])) {
+            found = true;
+            break;
+          }
+      }
+      send_feedback(st, found ? "Killing other players is not yet supported"
+                              : "Player '" + toks[1] + "' not found");
+      return true;
+    }
+    if (st.death_announced) {
+      send_feedback(st, "You are already dead");
+      return true;
+    }
+    // Float.MAX_VALUE is the raw amount; the pipeline's own clamps keep it from
+    // doing anything strange (a NaN/Inf amount becomes Float.MAX_VALUE there).
+    damage_player(st, source_of_type("generic_kill"), 3.4028235e38f);
+    send_feedback(st, "Killed " + st.name);
+    return true;
+  }
+  if (cmd == "damage") {
+    // DamageCommand: /damage <target> <amount> [<damageType>], with the
+    // `at <location>` and `by <entity>` clauses not modelled (there is no
+    // position or attacker model for damage yet). The type argument accepts the
+    // same forms as the registry names elsewhere: "fall", "minecraft:fall",
+    // "minecraft:fall " — see normalize_element_name.
+    //
+    // Success and failure are exactly vanilla's: the command reports the amount
+    // when the hit lands and `commands.damage.invulnerable` when it does not
+    // (a creative player, or a damage type the target is immune to).
+    if (toks.size() < 3) {
+      send_feedback(st, "Usage: /damage <target> <amount> [damageType]");
+      return true;
+    }
+    if (!mc::server::cmd::target_is_self(toks[1], st.name)) {
+      bool found = false;
+      {
+        std::lock_guard<std::mutex> lock(g_players_mutex);
+        for (const auto& pl : g_players)
+          if (mc::server::cmd::name_equals_ci(pl.name, toks[1])) {
+            found = true;
+            break;
+          }
+      }
+      send_feedback(st, found ? "Damaging other players is not yet supported"
+                              : "Player '" + toks[1] + "' not found");
+      return true;
+    }
+    float amount = 0.0f;
+    {
+      errno = 0;
+      char* end = nullptr;
+      const float v = std::strtof(toks[2].c_str(), &end);
+      if (end == toks[2].c_str() || *end != '\0' || errno == ERANGE || !(v >= 0.0f)) {
+        send_feedback(st, "Invalid amount '" + toks[2] + "' (a non-negative number)");
+        return true;
+      }
+      amount = v;
+    }
+    // No type given means `damageSources().generic()`.
+    const mc::world::GeneratedDamageType* type =
+        toks.size() >= 4 ? mc::world::damage_type_by_name(toks[3])
+                         : mc::world::damage_type_by_name("generic");
+    if (!type) {
+      send_feedback(st, "Unknown damage type '" + toks[3] + "'");
+      return true;
+    }
+    mc::world::DamageSource source = source_of_type(type->name);
+    const float before = st.survival.health;
+    damage_player(st, source, amount);
+    if (st.survival.health == before && !st.death_announced) {
+      // Vanilla throws `commands.damage.invulnerable` when hurtServer refuses.
+      send_feedback(st, "Could not damage " + st.name + " (invulnerable?)");
+      return true;
+    }
+    send_feedback(st, "Applied " + toks[2] + " damage to " + st.name);
+    log::info(st.name, " damage ", toks[2], " ", type->name);
+    return true;
+  }
   send_feedback(st, "Unknown command '/" + cmd + "'");
   return true;
 }
@@ -3381,6 +4896,9 @@ void handle_position(PlayState& st, mc::net::Reader& r) {
     }
   }
   relay_stance(st);
+  // Fall damage and the sprint exhaustion (ServerGamePacketListenerImpl
+  // .handleMovePlayer: doCheckFallDamage then checkMovementStatistics).
+  apply_movement_effects(st, x, y, z, ground != 0);
   // Crossed into a new chunk? Stream the newly-in-range world chunks.
   stream_chunks(st, static_cast<int>(std::floor(x / 16.0)), static_cast<int>(std::floor(z / 16.0)));
 }
@@ -3407,11 +4925,16 @@ void handle_position_look(PlayState& st, mc::net::Reader& r) {
     }
   }
   relay_stance(st);
+  apply_movement_effects(st, x, y, z, ground != 0);
   // Crossed into a new chunk? Stream the newly-in-range world chunks.
   stream_chunks(st, static_cast<int>(std::floor(x / 16.0)), static_cast<int>(std::floor(z / 16.0)));
 }
 
-// Move Player Rotation: yaw/pitch + on-ground (position unchanged).
+// Move Player Rotation: yaw/pitch + on-ground (position unchanged). The
+// position does not move, so neither the fall distance nor the exhaustion
+// changes — but the on-ground flag can, which is how a client that stops
+// moving reports the landing. Vanilla runs doCheckFallDamage for this packet
+// too (with a zero delta), so a landing is credited here.
 void handle_look(PlayState& st, mc::net::Reader& r) {
   float yaw = 0, pitch = 0;
   uint8_t ground = 0;
@@ -3429,6 +4952,37 @@ void handle_look(PlayState& st, mc::net::Reader& r) {
     }
   }
   relay_stance(st);
+  if (ground != 0)
+    apply_fall_damage(st, 0.0, true);
+}
+
+// ServerboundClientCommand (0x0c): [varint action]. `Action.PERFORM_RESPAWN` is
+// 0 — it is sent when the player clicks the respawn button on the death screen.
+// Vanilla refuses it for a living player (`if (this.player.getHealth() > 0.0f)
+// return`), which respawn_player mirrors.
+void handle_client_command(PlayState& st, mc::net::Reader& r) {
+  uint32_t action = 0;
+  if (!r.varint(&action))
+    return;
+  if (action == 0)
+    respawn_player(st);
+}
+
+// ServerboundPlayerCommand (0x2a): [varint entity id][varint action][varint
+// data]. PlayerCommandPacket.Action: STOP_SLEEPING 0, START_SPRINTING 1,
+// STOP_SPRINTING 2, ... — only the sprint pair matters here, and it is sprint
+// state that decides whether moving costs exhaustion.
+void handle_player_command(PlayState& st, mc::net::Reader& r) {
+  uint32_t eid = 0, action = 0, data = 0;
+  if (!r.varint(&eid) || !r.varint(&action) || !r.varint(&data))
+    return;
+  const int32_t me = current_entity_id(st);
+  if (me >= 0 && static_cast<int32_t>(eid) != me)
+    return; // a client naming another entity: ignore rather than guess
+  if (action == 1)
+    st.sprinting = true;
+  else if (action == 2)
+    st.sprinting = false;
 }
 
 struct PlayHandler {
@@ -3456,8 +5010,21 @@ constexpr PlayHandler kPlayHandlers[] = {
     // Window protocol: menu clicks and close (Phase 3 milestones B and C).
     {"window_click", handle_window_click},
     {"close_window", handle_container_close},
+    // The stonecutter's recipe list: its screen is the only menu button this
+    // server's menus have (Phase 3 milestone D).
+    {"container_button_click", handle_container_button_click},
     // Sneak tracking (player_input) decides open-a-container vs place-against-it.
     {"player_input", handle_player_input},
+    // Survival (Phase 3 milestone F): the respawn click, the use key (eating)
+    // and the sprint toggle.
+    {"client_command", handle_client_command}, // 0x0c, action 0 = respawn
+    {"use_item", handle_use_item},             // 0x43
+    {"player_command", handle_player_command}, // 0x2a
+    // Recipe book (Phase 3 milestone D2): the book's own two settings packets
+    // and the click that fills a crafting grid from a recipe.
+    {"craft_recipe_request", handle_place_recipe}, // Place Recipe (0x27)
+    {"recipe_book", handle_recipe_book_change_settings},   // 0x2e
+    {"displayed_recipe", handle_recipe_book_seen_recipe},  // 0x2f
 };
 
 const PlayHandler* find_play_handler(const char* name) {
@@ -3564,6 +5131,37 @@ bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& setting
     p.varint(kPlayGameEventId);
     p.u8(static_cast<uint8_t>(kGameEventChangeGameMode));
     p.f32(static_cast<float>(settings.gamemode));
+    if (!write(io, threshold, std::move(p).take()))
+      return false;
+  }
+
+  // Recipe book, in the order PlayerList.placeNewPlayer sends it:
+  // ClientboundUpdateRecipesPacket (the item property sets + the stonecutter's
+  // selectable list), then ServerRecipeBook.sendInitialRecipeBook — the
+  // settings, then every entry with `replace` set.
+  //
+  // Vanilla pushes only the player's *known* recipes and learns them from
+  // advancements, which this server does not have yet; sending every recipe is
+  // the equivalent of the `/recipe give @s *` that fills a book by hand, and is
+  // why a fresh player has a usable book (docs/PHASE3.md).
+  {
+    mc::net::Writer p;
+    p.varint(kPlayUpdateRecipesId);
+    mc::world::write_update_recipes(p);
+    if (!write(io, threshold, std::move(p).take()))
+      return false;
+  }
+  {
+    mc::net::Writer p;
+    p.varint(kPlayRecipeBookSettingsId);
+    mc::world::write_recipe_book_settings(p, false, false);
+    if (!write(io, threshold, std::move(p).take()))
+      return false;
+  }
+  {
+    mc::net::Writer p;
+    p.varint(kPlayRecipeBookAddId);
+    mc::world::write_recipe_book_add(p, {}, 0, true);
     if (!write(io, threshold, std::move(p).take()))
       return false;
   }
@@ -3794,6 +5392,22 @@ bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& setting
   bump_state_id(st);
   if (!send_container_content(st) || !send_cursor_item(st))
     return false;
+
+  // ---- Survival (Phase 3 milestone F) ----
+  // Change Difficulty (0x0a): the client's own difficulty, which it draws in
+  // the debug screen and uses for its own warning text. Vanilla sends it from
+  // PlayerList.sendLevelInfo, right after the level info.
+  write(io, threshold, make_change_difficulty(settings.difficulty, false));
+  // The attribute set (max health, movement speed, the armour modifiers) and
+  // the first set_health. Attribute updates are what give the client a health
+  // bar of the right size; set_health is what fills it.
+  send_player_attributes(st);
+  maybe_send_health(st);
+  // Tell everyone else what this player is wearing (ServerEntity.sendPairingData
+  // sends Set Equipment next to the spawn packet).
+  broadcast_equipment(st);
+  st.survival_tick_ms = monotonic_ms();
+
   std::thread ka_thread([&st] {
     std::unique_lock<std::mutex> lk(st.ka_mu);
     for (;;) {
@@ -3853,6 +5467,10 @@ bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& setting
     // window we dropped, ...), and a packet log is what makes that visible
     // without recompiling.
     log::debug("rx ", pkt->name);
+    // The session's survival clock: any recognized packet advances it by the
+    // wall time since the last one (a vanilla client sends one every game
+    // tick, so this is the 20 Hz player tick — see the survival section).
+    tick_survival_on_packet(st);
     const PlayHandler* handler = find_play_handler(pkt->name);
     if (handler)
       handler->fn(st, r);
@@ -3911,6 +5529,172 @@ void advance_world_time(int64_t delta_ticks) {
   // advances at a full 20 TPS server-side.
   if (before / 20 != after / 20)
     broadcast_set_time(after);
+}
+
+// ---------------------------------------------------------------------------
+// The world tick: the furnace family (Phase 3 milestone E)
+// ---------------------------------------------------------------------------
+//
+// Vanilla ticks every loaded chunk's block entities 20 times a second
+// (`ServerLevel.tickChunk` -> `Level.tickBlockEntities`), and a burning furnace
+// smelts whether or not anyone is watching. This server has no chunk tick loop;
+// what it has is the set of containers that have been opened, and that set is
+// exactly the furnaces a player can observe — a furnace nobody has opened has
+// no live state to advance yet. So the tick walks the world's live containers
+// (`WorldInterface::live_containers`) instead of the chunks: same visible
+// behaviour, a fraction of the work.
+//
+// Everything inside is vanilla: `tick_furnace` is
+// AbstractFurnaceBlockEntity.serverTick, the `lit` block property is rewritten
+// through the world and broadcast (setLit), and the slots and the four counters
+// reach the players looking at the furnace through the container synchronizer's
+// two packets (ContainerSynchronizer.sendSlotChange / sendDataChange).
+
+namespace {
+
+std::mutex g_server_world_mutex;
+std::shared_ptr<mc::world::WorldInterface> g_server_world;
+
+// Chunk / in-chunk coordinate split, as used by every other block write here.
+int tick_chunk_of(int v) {
+  return v >= 0 ? v / 16 : (v - 15) / 16;
+}
+int tick_local_of(int v) {
+  return static_cast<int>(static_cast<unsigned>(v) & 0xFU);
+}
+
+// AbstractFurnaceBlockEntity.setLit: rewrite the `lit` property of the block at
+// `pos` and tell every player about it.
+//
+// A block that was replaced while the furnace was burning is left alone rather
+// than turned into an invalid state: `with_property` adds the key when it is
+// missing, so a lookup for the patched state fails and nothing is written —
+// vanilla's `state.hasProperty(LIT)` check by another route.
+void set_furnace_lit(mc::world::WorldInterface& world, const mc::world::BlockPosKey& pos,
+                     bool lit) {
+  const mc::world::BlockStateKey state =
+      world.get_block_state(tick_chunk_of(pos.x), tick_chunk_of(pos.z), tick_local_of(pos.x),
+                            pos.y, tick_local_of(pos.z));
+  const std::string props =
+      mc::world::with_property(state.properties, "lit", lit ? "true" : "false");
+  if (props == state.properties)
+    return; // already in that state (or the block has no `lit` property)
+  const mc::world::BlockStateKey next{state.name, props};
+  const auto id = mc::world::full_block_states().lookup(next);
+  if (!id)
+    return; // not a furnace any more: the block was broken or replaced
+  world.set_block_state(tick_chunk_of(pos.x), tick_chunk_of(pos.z), tick_local_of(pos.x), pos.y,
+                        tick_local_of(pos.z), next);
+  broadcast_block_update(pos.x, pos.y, pos.z, *id);
+}
+
+// container_set_slot (0x14) addressed to one session's window, with the
+// revision the tick just advanced. Written here rather than through
+// `send_slot_update` because the tick is not inside a session: the window id
+// and the state id come from the registry's copy of them.
+bool send_viewer_slot(const Player& p, const mc::world::BlockContainer& c, int slot) {
+  mc::net::Writer w;
+  w.varint(kPlayContainerSetSlotId);
+  w.varint(static_cast<uint32_t>(p.open_window));
+  w.varint(static_cast<uint32_t>(p.container_state_id->load(std::memory_order_relaxed)));
+  w.u16(static_cast<uint16_t>(static_cast<int16_t>(slot)));
+  mc::world::write_item_stack(w, c.inventory.get(slot));
+  return write(*p.io, p.threshold, std::move(w).take());
+}
+
+// container_set_data (0x13): [varint container id][i16 data slot][i16 value] —
+// the two shorts are the same oddity as in `send_container_data`.
+bool send_viewer_data(const Player& p, int data_slot, int value) {
+  mc::net::Writer w;
+  w.varint(kPlayContainerSetDataId);
+  w.varint(static_cast<uint32_t>(p.open_window));
+  w.u16(static_cast<uint16_t>(static_cast<int16_t>(data_slot)));
+  w.u16(static_cast<uint16_t>(static_cast<int16_t>(value)));
+  return write(*p.io, p.threshold, std::move(w).take());
+}
+
+// Pushes what one tick moved to every player looking at this furnace:
+// AbstractContainerMenu.broadcastChanges, on the server's tick thread.
+//
+// The revision is advanced once for the batch and every packet carries the new
+// value, so the client's copy is current and its next click is not rejected as
+// stale. (Vanilla advances it once per packet; the client only stores the last
+// one it saw, so sending the same value for three slots is equivalent — and it
+// keeps this thread's increments fewer, which matters because a click on a
+// *session* thread may bump the same counter concurrently.)
+void sync_cooking_container(const std::shared_ptr<mc::world::BlockContainer>& c,
+                           bool items_changed, bool data_changed) {
+  std::lock_guard<std::mutex> lock(g_players_mutex);
+  for (const auto& p : g_players) {
+    const auto open = p.open_container.lock();
+    if (!open || open.get() != c.get() || !p.container_state_id)
+      continue;
+    if (items_changed) {
+      p.container_state_id->fetch_add(1, std::memory_order_relaxed);
+      for (int slot = 0; slot < c->total_slots(); ++slot)
+        if (!send_viewer_slot(p, *c, slot))
+          break; // transport gone: the session removes itself on its own thread
+    }
+    if (data_changed) {
+      const mc::world::FurnaceState& f = c->furnace;
+      send_viewer_data(p, mc::world::kFurnaceDataLitRemaining, f.lit_time_remaining);
+      send_viewer_data(p, mc::world::kFurnaceDataLitTotal, f.lit_total_time);
+      send_viewer_data(p, mc::world::kFurnaceDataCookingSpent, f.cooking_timer);
+      send_viewer_data(p, mc::world::kFurnaceDataCookingTotal, f.cooking_total_time);
+    }
+  }
+}
+
+} // namespace
+
+// Registers the world the tick loop advances (main.cpp owns the world; this is
+// the same pointer every session gets in its SessionSettings).
+void set_server_world(std::shared_ptr<mc::world::WorldInterface> world) {
+  std::lock_guard<std::mutex> lock(g_server_world_mutex);
+  g_server_world = std::move(world);
+}
+
+void tick_world(int64_t delta_ticks) {
+  if (delta_ticks <= 0)
+    return;
+  std::shared_ptr<mc::world::WorldInterface> world;
+  {
+    std::lock_guard<std::mutex> lock(g_server_world_mutex);
+    world = g_server_world;
+  }
+  if (!world)
+    return;
+  for (const auto& c : world->live_containers()) {
+    if (!c || !c->is_cooking())
+      continue;
+    const mc::world::RecipeKind kind = mc::world::cooking_kind_for_block(c->block);
+    if (kind == mc::world::RecipeKind::Special)
+      continue;
+    mc::world::Inventory& slots = c->inventory;
+    mc::world::ItemStack last[3] = {slots.get(0), slots.get(1), slots.get(2)};
+    bool items = false, data = false;
+    for (int64_t i = 0; i < delta_ticks; ++i) {
+      const mc::world::FurnaceTickResult r = mc::world::tick_furnace(kind, c->furnace, slots);
+      // tick_furnace reports the counters and the lit flip; the three slots are
+      // compared here, because only the caller knows what the slots were.
+      bool moved = false;
+      for (int s = 0; s < 3 && !moved; ++s)
+        moved = !(slots.get(s).same_item(last[s]) && slots.get(s).count == last[s].count);
+      if (!r.changed && !moved)
+        break; // cold and idle: nothing to do for the rest of the batch
+      data = data || r.data_changed;
+      items = items || moved;
+      for (int s = 0; s < 3; ++s)
+        last[s] = slots.get(s);
+      if (r.lit_changed && !c->parts.empty())
+        set_furnace_lit(*world, c->parts[0], r.lit);
+    }
+    if (!items && !data)
+      continue;
+    if (!c->parts.empty())
+      world->mark_container_dirty(c->parts[0].x, c->parts[0].y, c->parts[0].z);
+    sync_cooking_container(c, items, data);
+  }
 }
 
 void serve_connection(mc::net::Connection& conn, const SessionSettings& settings) {

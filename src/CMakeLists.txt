@@ -17,12 +17,16 @@ add_library(plusmc-core STATIC
   world/anvil.cpp
   world/chunk.cpp
   world/container.cpp
+  world/cooking.cpp
+  world/damage.cpp
+  world/survival.cpp
   world/inventory.cpp
   world/item.cpp
   world/loot.cpp
   world/memory_world.cpp
   world/nbt.cpp
   world/recipe.cpp
+  world/recipe_book.cpp
   world/registry.cpp)
 
 target_include_directories(plusmc-core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})

@@ -296,6 +296,41 @@ void test_codec_robustness() {
   CHECK(list != nullptr && list->type == nbt::Tag::List && list->items.empty());
 }
 
+// Block-entity records carry *absolute* world coordinates, like vanilla. This
+// guards the bug where container records used chunk-local x/z: a record from an
+// older build (local) must still be found, and a fresh save must use the
+// absolute form so vanilla and other tools read the same position.
+void test_block_entity_coordinates() {
+  const int32_t stone = item_id("minecraft:stone");
+
+  // A chest at absolute (-31, 70, 2) lives in chunk (-2, 0); its local x is 1.
+  std::vector<ItemStack> items(27);
+  items[4] = ItemStack::of_id(stone, 5);
+  const BlockPosKey abs{-31, 70, 2};
+  const nbt::Value fresh = make_container_block_entity("minecraft:chest", abs, items);
+
+  // Fresh records are written in vanilla's absolute form.
+  CHECK(nbt::as_int(*nbt::child(fresh, "x")) == -31);
+  CHECK(nbt::as_int(*nbt::child(fresh, "y")) == 70);
+  CHECK(nbt::as_int(*nbt::child(fresh, "z")) == 2);
+  CHECK(block_entity_matches(fresh, -31, 70, 2));
+  CHECK(!block_entity_matches(fresh, -30, 70, 2));
+
+  // A legacy record for the same position stored chunk-local x/z = (1, 2); it
+  // still resolves for an absolute query (records are scoped to their owning
+  // chunk, where local and absolute forms cannot collide).
+  nbt::Value legacy = fresh;
+  for (auto& [name, value] : legacy.fields) {
+    if (name == "x")
+      value = nbt::make_int(1);
+    else if (name == "z")
+      value = nbt::make_int(2);
+  }
+  CHECK(block_entity_matches(legacy, -31, 70, 2));
+  const std::vector<ItemStack> got = read_block_entity_items(legacy, 27);
+  CHECK(got[4].item == stone && got[4].count == 5);
+}
+
 void test_chunk_round_trip() {
   Chunk chunk;
   chunk.x = -2;
@@ -312,14 +347,16 @@ void test_chunk_round_trip() {
     s.biome_palette = {"minecraft:plains"};
     s.biome_cells.assign(kBiomeCellsPerSection, 0);
   }
-  // A container record plus an unmodelled one that must survive verbatim.
+  // A container record plus an unmodelled one that must survive verbatim. Both
+  // sit in this chunk (-2, 0), whose x range is [-32, -17] — i.e. absolute
+  // coordinates, not the chunk-local 0..15.
   std::vector<ItemStack> items(27);
   items[0] = ItemStack::of_id(item_id("minecraft:stone"), 12);
   chunk.block_entities.push_back(
-      make_container_block_entity("minecraft:chest", BlockPosKey{1, 70, 2}, items));
+      make_container_block_entity("minecraft:chest", BlockPosKey{-31, 70, 2}, items));
   chunk.block_entities.push_back(nbt::make_compound({
       {"id", nbt::make_string("minecraft:sign")},
-      {"x", nbt::make_int(3)},
+      {"x", nbt::make_int(-30)},
       {"y", nbt::make_int(71)},
       {"z", nbt::make_int(4)},
       {"Text1", nbt::make_string("{\"text\":\"hi\"}")},
@@ -337,13 +374,16 @@ void test_chunk_round_trip() {
   CHECK(back.x == -2 && back.z == 0);
   CHECK(back.block_entities.size() == 2);
   if (back.block_entities.size() == 2) {
-    CHECK(block_entity_at_pos(back.block_entities[0], 1, 70, 2));
+    // The absolute position survives the save/load round trip verbatim.
+    CHECK(nbt::as_int(*nbt::child(back.block_entities[0], "x")) == -31);
+    CHECK(nbt::as_int(*nbt::child(back.block_entities[0], "z")) == 2);
+    CHECK(block_entity_matches(back.block_entities[0], -31, 70, 2));
     const std::vector<ItemStack> got = read_block_entity_items(back.block_entities[0], 27);
     CHECK(got[0].item == item_id("minecraft:stone") && got[0].count == 12);
     // The sign's text survived: we only ever read/write the Items field.
     auto text = nbt::as_string(*nbt::child(back.block_entities[1], "Text1"));
     CHECK(text.has_value() && *text == "{\"text\":\"hi\"}");
-    CHECK(block_entity_at_pos(back.block_entities[1], 3, 71, 4));
+    CHECK(block_entity_matches(back.block_entities[1], -30, 71, 4));
   }
 
   // A chunk with no block entities still writes an (empty) list, so vanilla
@@ -366,6 +406,7 @@ int main() {
   test_placement_geometry();
   test_item_codec();
   test_codec_robustness();
+  test_block_entity_coordinates();
   test_chunk_round_trip();
   if (failures != 0) {
     std::fprintf(stderr, "%d check(s) failed\n", failures);

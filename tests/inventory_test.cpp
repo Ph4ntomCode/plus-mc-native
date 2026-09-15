@@ -226,6 +226,30 @@ int main() {
           "the reader must land exactly after the stack (unknown component skipped)");
   }
 
+  // A component that lies about its length (a damage value claiming zero
+  // bytes) must not desync the reader: the value is read as an empty slice, so
+  // whatever follows the stack is still read from the right place.
+  {
+    std::vector<uint8_t> body;
+    put_varint(&body, 1);   // count
+    put_varint(&body, 966); // diamond_pickaxe
+    put_varint(&body, 1);   // added
+    put_varint(&body, 0);   // removed
+    put_varint(&body, 3);   // damage ...
+    put_varint(&body, 0);   // ... with an empty (lying) value
+    const uint8_t kMarker = 0xBB;
+    body.push_back(kMarker);
+
+    mc::net::Reader r(body);
+    ItemStack stack;
+    check(mc::world::read_item_stack(r, &stack), "a zero-length component should still parse");
+    check(stack.item == 966 && stack.count == 1, "the stack keeps its item and count");
+    check(stack.damage == 0, "an empty damage value leaves damage at 0");
+    uint8_t marker = 0;
+    check(r.u8(&marker) && marker == kMarker,
+          "a lying component length must not desync the reader");
+  }
+
   // A removed-component entry is id-only, with no value.
   {
     std::vector<uint8_t> body;

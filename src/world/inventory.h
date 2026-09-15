@@ -94,6 +94,27 @@ constexpr int kMenuStonecutterTypeId = 24;
 // StonecutterMenu's one data slot carries the selected recipe index.
 constexpr int kStonecutterSelectedRecipeDataSlot = 0;
 
+// --- furnace family menu (AbstractFurnaceMenu) ------------------------------
+// The three block slots first (ingredient, fuel, result), then the standard 36
+// player slots, exactly like the crafting table's "own slots then player". The
+// same 39-slot layout serves a furnace, a blast furnace and a smoker — only the
+// MENU id and the recipe family differ, which is why `container_spec_for_block`
+// carries the menu id per block.
+constexpr int kFurnaceInputSlot = 0;
+constexpr int kFurnaceFuelSlot = 1;
+constexpr int kFurnaceResultSlot = 2;
+constexpr int kFurnaceMenuMainFirstSlot = kFurnaceResultSlot + 1;                    // 3
+constexpr int kFurnaceMenuHotbarFirstSlot = kFurnaceMenuMainFirstSlot + kMainSlots;  // 30
+constexpr int kFurnaceMenuSize = kFurnaceMenuHotbarFirstSlot + kHotbarSlots;         // 39
+// AbstractFurnaceMenu.DATA_COUNT = 4, in the block entity's ContainerData order:
+// flame ticks remaining, flame total, cooking ticks spent, cooking total. The
+// last two are the progress-bar pair the client draws.
+constexpr int kFurnaceDataCount = 4;
+constexpr int kFurnaceDataLitRemaining = 0;
+constexpr int kFurnaceDataLitTotal = 1;
+constexpr int kFurnaceDataCookingSpent = 2;
+constexpr int kFurnaceDataCookingTotal = 3;
+
 // Menu slot -> player inventory slot, or -1 for the crafting result/grid
 // (which are backed by the menu's own 5-slot craft area, not the inventory).
 int menu_slot_to_inventory_slot(int menu_slot);

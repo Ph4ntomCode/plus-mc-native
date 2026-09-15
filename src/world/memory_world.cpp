@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "world/memory_world.h"
 
+#include <algorithm>
+#include <memory>
+#include <vector>
+
 #include "world/block_states.h"
 #include "world/chunk.h"
 #include "world/item.h"
@@ -124,12 +128,10 @@ std::vector<ItemStack> be_items(const std::unordered_map<int64_t, Chunk>& chunks
   auto cit = chunks.find(key);
   if (cit == chunks.end())
     return items;
-  const int cx = floor_div16(x);
-  const int cz = floor_div16(z);
-  const int lx = x - cx * 16;
-  const int lz = z - cz * 16;
   for (const nbt::Value& be : cit->second.block_entities) {
-    if (block_entity_at_pos(be, lx, y, lz))
+    // x/z are absolute here (the caller passes world coordinates); a legacy
+    // chunk-local record is accepted too. `y` is absolute.
+    if (block_entity_matches(be, x, y, z))
       return read_block_entity_items(be, size);
   }
   return items;
@@ -211,6 +213,18 @@ std::shared_ptr<BlockContainer> MemoryWorld::container_at(int x, int y, int z,
   }
   register_container_locked(container);
   return container;
+}
+
+std::vector<std::shared_ptr<BlockContainer>> MemoryWorld::live_containers() const {
+  std::vector<std::shared_ptr<BlockContainer>> out;
+  std::lock_guard<std::mutex> lock(mu_);
+  out.reserve(containers_.size());
+  for (const auto& entry : containers_) {
+    const std::shared_ptr<BlockContainer>& c = entry.second;
+    if (std::find(out.begin(), out.end(), c) == out.end())
+      out.push_back(c);
+  }
+  return out;
 }
 
 std::vector<ItemStack> MemoryWorld::detach_container_part(int x, int y, int z,

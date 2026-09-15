@@ -61,7 +61,19 @@ constexpr int kPlayContainerSetContentId = 0x12; // container_set_content
 constexpr int kPlayContainerSetDataId = 0x13;    // container_set_data
 constexpr int kPlayContainerSetSlotId = 0x14;    // container_set_slot
 constexpr int kPlayOpenScreenId = 0x3b;          // open_screen
+// Recipe book (Phase 3 milestone D2). Ids from the full ordered clientbound
+// template (GameProtocols.CLIENTBOUND_TEMPLATE, 141 entries 0x00..0x8c):
+// place_ghost_recipe 0x3f, recipe_book_add 0x4a, recipe_book_remove 0x4b,
+// recipe_book_settings 0x4c, update_recipes 0x85.
+constexpr int kPlayPlaceGhostRecipeId = 0x3f;   // place_ghost_recipe
+constexpr int kPlayRecipeBookAddId = 0x4a;      // recipe_book_add
+constexpr int kPlayRecipeBookSettingsId = 0x4c; // recipe_book_settings
+constexpr int kPlayUpdateRecipesId = 0x85;      // update_recipes
 constexpr int kPlaySetCursorItemId = 0x60;       // set_cursor_item
+// set_experience 0x67 (Player XP bar; milestone E), computed from the same
+// ordered clientbound template as the recipe book's ids (0x00 is the bundle
+// delimiter packet, which is what shifts every entry by one).
+constexpr int kPlaySetExperienceId = 0x67;       // set_experience
 constexpr int kPlayEntityTeleportId = 0x23;      // sync_entity_position (entity teleport)
 constexpr int kPlayChunkBatchStartId = 0x0c;
 constexpr int kPlayChunkBatchFinishedId = 0x0b;
@@ -97,12 +109,9 @@ constexpr int kPlaySetTimeId = 0x71;    // set_time
 constexpr int kPlayUpdateTagsId = 0x86; // update_tags (play; 0x86 in 26.2 reports)
 constexpr int kPlayDisconnectId = 0x20; // disconnect (play)
 
-// Play (serverbound) window/menu ids, from the same registration order.
-constexpr int kSbContainerButtonClickId = 0x11; // container_button_click
-constexpr int kSbContainerClickId = 0x12;       // container_click
-constexpr int kSbContainerCloseId = 0x13;       // container_close
-constexpr int kSbSetCreativeModeSlotId = 0x38;  // set_creative_mode_slot
-constexpr int kSbSetCarriedItemId = 0x35;       // set_carried_item
+// Play (serverbound) ids deliberately live only in protocol/packet_table.cpp:
+// dispatch keys off canonical packet names, and a second copy here drifts from
+// the table (the removed kSbContainer* constants had, and disagreed on names).
 
 // The player inventory menu always uses container id 0 (InventoryMenu has the
 // reserved id 0; no server-opened container ever reuses it).
@@ -117,7 +126,35 @@ constexpr uint32_t kPlayerEntityTypeId = 156;
 // Index of minecraft:item in the same registry (the Add Entity type varint
 // for a dropped item stack). From the 26.2 server's registries report.
 constexpr uint32_t kItemEntityTypeId = 71;
+
+// Index of minecraft:experience_orb in the same registry (milestone E's XP
+// orbs). Also from the 26.2 registries report, which agrees with the observed
+// wire ids for item (71) and player (156).
+constexpr uint32_t kExperienceOrbEntityTypeId = 49;
 constexpr int kPlayPingCbId = 0x3d; // ping
 constexpr int kPlayPongCbId = 0x3e; // pong_response
+
+// --- Play (clientbound), survival / combat (Phase 3 milestone F) ---
+// Same derivation as the ids above: position in the ordered clientbound
+// template (141 entries, 0x00 is the bundle delimiter packet).
+constexpr int kPlayChangeDifficultyId = 0x0a;   // change_difficulty
+constexpr int kPlayDamageEventId = 0x19;        // damage_event
+constexpr int kPlayEntityEventId = 0x22;        // entity_event
+constexpr int kPlayHurtAnimationId = 0x2a;      // hurt_animation
+constexpr int kPlayPlayerCombatKillId = 0x44;   // player_combat_kill
+constexpr int kPlayRespawnId = 0x52;            // respawn
+constexpr int kPlaySetEquipmentId = 0x66;       // set_equipment
+constexpr int kPlaySetHealthId = 0x68;          // set_health
+constexpr int kPlayUpdateAttributesId = 0x83;   // update_attributes
+
+// EntityEvent ids that matter here (EntityEvent: the byte of entity_event).
+constexpr uint8_t kEntityEventHurt = 2;
+constexpr uint8_t kEntityEventDeath = 3;
+constexpr uint8_t kEntityEventDrownParticles = 67; // "air bubbles" burst
+
+// ClientboundRespawnPacket.dataToKeep bits.
+constexpr uint8_t kRespawnKeepAttributeModifiers = 1;
+constexpr uint8_t kRespawnKeepEntityData = 2;
+constexpr uint8_t kRespawnKeepAllData = 3;
 
 } // namespace mc::protocol

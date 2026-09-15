@@ -169,4 +169,20 @@ std::optional<int> parse_count(const std::string& s) {
   return v;
 }
 
+std::string lower_ascii(const std::string& s) {
+  std::string out = s;
+  for (char& c : out)
+    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  return out;
+}
+
+bool name_equals_ci(const std::string& a, const std::string& b) {
+  return lower_ascii(a) == lower_ascii(b);
+}
+
+bool target_is_self(const std::string& target, const std::string& self_name) {
+  const std::string lower = lower_ascii(target);
+  return lower == "@s" || lower == "@p" || lower == lower_ascii(self_name);
+}
+
 } // namespace mc::server::cmd

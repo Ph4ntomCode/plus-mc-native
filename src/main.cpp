@@ -504,6 +504,17 @@ int main(int argc, char** argv) {
   bool day_cycle = true;
   if (const char* dc = std::getenv("PLUSMC_DAY_CYCLE"))
     day_cycle = std::string(dc) != "0" && !std::string(dc).empty();
+  // Furnace/blast-furnace/smoker cook time is real: a 200-tick smelt takes ten
+  // seconds at 20 TPS. PLUSMC_TICK_SCALE multiplies the ticks the loop advances
+  // per real tick, so a test can watch a furnace finish quickly without a
+  // second implementation of the tick (the same kind of test knob as
+  // PLUSMC_CHUNKS_PER_TICK). It scales the clock too, so a scaled run is
+  // self-consistent.
+  int64_t tick_scale = 1;
+  if (const char* ts = std::getenv("PLUSMC_TICK_SCALE"))
+    if (auto v = parse_clamped_int(ts, 1, 1000))
+      tick_scale = *v;
+  mc::server::set_server_world(settings.world);
   auto last_tick = std::chrono::steady_clock::now();
   int64_t tick_remainder_us = 0;
   auto last_save = std::chrono::steady_clock::now();
@@ -513,13 +524,13 @@ int main(int argc, char** argv) {
     const auto elapsed_us =
         std::chrono::duration_cast<std::chrono::microseconds>(now - last_tick).count();
     last_tick = now;
-    if (day_cycle) {
-      tick_remainder_us += elapsed_us;
-      const int64_t ticks = tick_remainder_us / 50000;
-      if (ticks > 0) {
-        tick_remainder_us -= ticks * 50000;
-        mc::server::advance_world_time(ticks);
-      }
+    tick_remainder_us += elapsed_us;
+    const int64_t ticks = tick_remainder_us / 50000;
+    if (ticks > 0) {
+      tick_remainder_us -= ticks * 50000;
+      if (day_cycle)
+        mc::server::advance_world_time(ticks * tick_scale);
+      mc::server::tick_world(ticks * tick_scale);
     }
     if (autosave_s > 0 && settings.world) {
       auto now = std::chrono::steady_clock::now();

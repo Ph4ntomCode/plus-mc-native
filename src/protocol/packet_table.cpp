@@ -72,7 +72,10 @@ constexpr PacketEntry kPlay[] = {
   {0x0e, "settings"},                // Client Information (verified)
   {0x0f, "tab_complete"},            // 775
   {0x10, "configuration_acknowledged"}, // 775
-  {0x11, "enchant_item"},            // 775
+  {0x11, "container_button_click"},  // Container Button Click (verified against
+                                     // the ordered 26.2 template; 775's
+                                     // minecraft-data name here was enchant_item,
+                                     // which 26.2 does not have serverbound)
   {0x12, "window_click"},            // 775
   {0x13, "close_window"},            // 775
   {0x14, "set_slot_state"},          // 775
@@ -94,15 +97,20 @@ constexpr PacketEntry kPlay[] = {
   {0x24, "pick_item_from_block"},    // 775
   {0x25, "pick_item_from_entity"},   // 775
   {0x26, "ping_request"},            // verified
-  {0x27, "craft_recipe_request"},    // 775
+  {0x27, "craft_recipe_request"},    // Place Recipe (verified: 0x27 is
+                                     // SERVERBOUND_PLACE_RECIPE)
   {0x28, "abilities"},               // 775
   {0x29, "block_dig"},               // 775
-  {0x2a, "entity_action"},           // 775
+  {0x2a, "player_command"},          // 776 (was entity_action in 775; the
+                                     // action ordinals are STOP_SLEEPING,
+                                     // START_SPRINTING, STOP_SPRINTING, ...)
   {0x2b, "player_input"},            // 775
   {0x2c, "player_loaded"},           // verified
   {0x2d, "pong"},                    // 775
-  {0x2e, "recipe_book"},             // 775
-  {0x2f, "displayed_recipe"},        // 775
+  {0x2e, "recipe_book"},             // Change Recipe Book Settings (verified:
+                                     // SERVERBOUND_RECIPE_BOOK_CHANGE_SETTINGS)
+  {0x2f, "displayed_recipe"},        // Set Seen Recipe (verified:
+                                     // SERVERBOUND_RECIPE_BOOK_SEEN_RECIPE)
   {0x30, "name_item"},               // 775
   {0x31, "resource_pack_receive"},   // 775
   {0x32, "advancement_tab"},         // 775

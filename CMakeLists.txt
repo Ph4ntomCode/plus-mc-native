@@ -136,6 +136,36 @@ if(BUILD_TESTING)
   add_test(NAME recipe
     COMMAND plusmc-recipe-test)
 
+  # Milestone D2: the recipe book — the display list over the whole table, the
+  # update_recipes / recipe_book_add / settings / ghost bodies, and place_recipe.
+  add_executable(plusmc-recipe-book-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/recipe_book_test.cpp)
+  target_link_libraries(plusmc-recipe-book-test PRIVATE plusmc-core)
+  if(NOT MSVC)
+    target_compile_options(plusmc-recipe-book-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME recipe-book
+    COMMAND plusmc-recipe-book-test)
+
+  # Milestone E: the furnace family — the fuel table, cooking recipe lookup,
+  # the smelting tick, the block entity's timers and the experience owed.
+  add_executable(plusmc-cooking-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/cooking_test.cpp)
+  target_link_libraries(plusmc-cooking-test PRIVATE plusmc-core)
+  if(NOT MSVC)
+    target_compile_options(plusmc-cooking-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME cooking
+    COMMAND plusmc-cooking-test)
+
+  # Milestone F: the survival layer — damage types, armour, the damage
+  # pipeline, hunger, air, fall damage, eating and the packets they raise.
+  add_executable(plusmc-survival-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/survival_test.cpp)
+  target_link_libraries(plusmc-survival-test PRIVATE plusmc-core)
+  if(NOT MSVC)
+    target_compile_options(plusmc-survival-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME survival
+    COMMAND plusmc-survival-test)
+
   add_executable(plusmc-item-table-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/item_table_test.cpp)
   target_include_directories(plusmc-item-table-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   if(NOT MSVC)
@@ -223,6 +253,33 @@ if(BUILD_TESTING)
         add_test(NAME craft
           COMMAND ${Python3_EXECUTABLE}
                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/craft_test.py
+                  $<TARGET_FILE:plusmc>)
+        # Phase 3 milestone D2: the recipe book — the join push
+        # (update_recipes / recipe_book_settings / recipe_book_add) decodes the
+        # way the client reads it, and place_recipe fills the grid from a display
+        # id out of that push.
+        add_test(NAME recipe-book-join
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/recipe_book_test.py
+                  $<TARGET_FILE:plusmc>)
+        # Milestone D: the stonecutter menu — opening it, picking a recipe over
+        # container_button_click, taking the result and the selection reset.
+        add_test(NAME stonecutter
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/stonecutter_test.py
+                  $<TARGET_FILE:plusmc>)
+        # Milestone E: the furnace cooks over the real wire protocol — lit
+        # block state, flame/progress data slots, output and the experience.
+        add_test(NAME furnace
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/furnace_test.py
+                  $<TARGET_FILE:plusmc>)
+        # Milestone F: survival over the wire — the join health push, armour
+        # and its attribute modifiers, /damage and /kill, the death sequence,
+        # respawning with the dropped inventory, and hunger/eating.
+        add_test(NAME health
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/health_test.py
                   $<TARGET_FILE:plusmc>)
         # Milestone D: commands /gamemode /tp /give /time (chat + chat_command paths).
         add_test(NAME commands

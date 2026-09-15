@@ -35,4 +35,15 @@ int64_t time_marker_ticks(const std::string& marker);
 // Validates an item count in [1, 64] (max stack size). Returns nullopt when invalid.
 std::optional<int> parse_count(const std::string& s);
 
+// Case-folded player-name comparison, which is how every command matches its
+// target ("Notch" and "notch" are the same player to a command).
+std::string lower_ascii(const std::string& s);
+bool name_equals_ci(const std::string& a, const std::string& b);
+
+// Whether a command's target names the executing player: `@s`, `@p`, or the
+// player's own name. The selector forms are accepted (not resolved) because the
+// command surface is self-targeted until permissions and the registry can
+// address another session's state.
+bool target_is_self(const std::string& target, const std::string& self_name);
+
 } // namespace mc::server::cmd

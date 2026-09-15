@@ -107,6 +107,28 @@ bool is_smithing_slot_item(SmithingSlot slot, int32_t item);
 std::optional<CraftingMatch> find_smithing_recipe(const ItemStack& template_stack,
                                                   const ItemStack& base, const ItemStack& addition);
 
+// ---- stonecutting ----------------------------------------------------------
+//
+// Every stonecutting recipe in table order, which is the order `update_recipes`
+// carries and the order `stonecutting_recipes_for` filters, so the index a
+// client sends back means the same recipe on both sides.
+std::vector<const GeneratedRecipe*> stonecutting_recipes();
+
+// A stonecutting recipe has one input and a fixed result. The *client* owns the
+// stonecutter's recipe list: it filters the list `update_recipes` carried by the
+// input item, and sends back an index into its filtered list. So the server must
+// filter the same list the same way, in the same order, or the index selects a
+// different recipe — that is what `stonecutting_recipes_for` is.
+std::vector<const GeneratedRecipe*> stonecutting_recipes_for(int32_t item);
+
+// Whether any stonecutter recipe accepts `item` (the input slot's gate).
+bool is_stonecutter_input(int32_t item);
+
+// The item ids a smithing input slot accepts, in table order. This is the
+// RecipePropertySet the client is sent so its own slots can refuse a wrong item
+// before the click is ever sent.
+std::vector<int32_t> smithing_slot_items(SmithingSlot slot);
+
 // The recipe with this file name ("oak_planks"), or nullptr.
 const GeneratedRecipe* recipe_by_name(std::string_view name);
 

@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "world/container.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
+#include <string>
 #include <utility>
+#include <vector>
 
 #include "world/item.h"
 
@@ -55,11 +59,12 @@ constexpr Entry kContainers[] = {
     {"minecraft:dispenser", {9, kMenuGeneric3x3, 0, "Dispenser"}},
     {"minecraft:dropper", {9, kMenuGeneric3x3, 0, "Dropper"}},
     {"minecraft:hopper", {5, kMenuHopper, 0, "Hopper"}},
-    // Furnace family: 3 slots (input, fuel, output). The smelting tick lands
-    // with milestone E; the screen and its contents work now.
-    {"minecraft:furnace", {3, kMenuFurnace, 0, "Furnace"}},
-    {"minecraft:blast_furnace", {3, kMenuBlastFurnace, 0, "Blast Furnace"}},
-    {"minecraft:smoker", {3, kMenuSmoker, 0, "Smoker"}},
+    // Furnace family: 3 slots (input 0, fuel 1, output 2) and a real smelting
+    // tick (milestone E) — `cooking` is what makes the record carry the timers
+    // and the menu carry its four data slots.
+    {"minecraft:furnace", {3, kMenuFurnace, 0, "Furnace", true}},
+    {"minecraft:blast_furnace", {3, kMenuBlastFurnace, 0, "Blast Furnace", true}},
+    {"minecraft:smoker", {3, kMenuSmoker, 0, "Smoker", true}},
     {"minecraft:brewing_stand", {5, kMenuBrewingStand, 0, "Brewing Stand"}},
 };
 
@@ -116,6 +121,49 @@ std::string chest_facing(std::string_view props) {
 
 bool chest_waterlogged(std::string_view props) {
   return prop_value(props, "waterlogged") == "true";
+}
+
+std::string with_property(std::string_view props, std::string_view key, std::string_view value) {
+  std::vector<std::pair<std::string, std::string>> pairs;
+  size_t pos = 0;
+  while (!props.empty() && pos <= props.size()) {
+    size_t comma = props.find(',', pos);
+    if (comma == std::string_view::npos)
+      comma = props.size();
+    const std::string_view pair = props.substr(pos, comma - pos);
+    if (!pair.empty()) {
+      const size_t eq = pair.find('=');
+      if (eq == std::string_view::npos)
+        pairs.emplace_back(std::string(pair), std::string());
+      else
+        pairs.emplace_back(std::string(pair.substr(0, eq)), std::string(pair.substr(eq + 1)));
+    }
+    if (comma == props.size())
+      break;
+    pos = comma + 1;
+  }
+  bool replaced = false;
+  for (auto& pair : pairs) {
+    if (pair.first == key) {
+      pair.second = std::string(value);
+      replaced = true;
+    }
+  }
+  if (!replaced)
+    pairs.emplace_back(std::string(key), std::string(value));
+  // The table's form is key-sorted (`facing=north,lit=false`) and the lookup is a
+  // string compare, so the order has to match.
+  std::sort(pairs.begin(), pairs.end(),
+            [](const auto& a, const auto& b) { return a.first < b.first; });
+  std::string out;
+  for (const auto& pair : pairs) {
+    if (!out.empty())
+      out += ',';
+    out += pair.first;
+    out += '=';
+    out += pair.second;
+  }
+  return out;
 }
 
 std::optional<BlockPosKey> chest_partner_pos(const BlockPosKey& pos, std::string_view props) {
@@ -217,6 +265,39 @@ bool block_entity_at_pos(const nbt::Value& be, int x, int y, int z) {
 }
 
 namespace {
+// The chunk-local coordinate a legacy (pre-absolute-coordinate) record used for
+// an absolute world coordinate. Plain `%` keeps the sign of a negative value,
+// so normalize into 0..15 (matching floor division by 16).
+int legacy_local_coord(int v) {
+  const int m = v % 16;
+  return m < 0 ? m + 16 : m;
+}
+} // namespace
+
+bool block_entity_matches(const nbt::Value& be, int x, int y, int z) {
+  if (be.type != nbt::Tag::Compound)
+    return false;
+  auto read = [&](const char* name) -> int {
+    const nbt::Value* v = nbt::child(be, name);
+    if (v == nullptr)
+      return 0;
+    auto iv = nbt::as_int(*v);
+    return iv ? static_cast<int>(*iv) : 0;
+  };
+  if (read("y") != y)
+    return false;
+  const int rx = read("x");
+  const int rz = read("z");
+  // Vanilla (and this server now): absolute world coordinates.
+  if (rx == x && rz == z)
+    return true;
+  // Legacy: x/z relative to the owning chunk (a value in 0..15). Inside one
+  // chunk the two forms cannot collide: a nonzero chunk's absolute x/z are
+  // outside 0..15, and chunk 0's absolute x/z equal the local ones.
+  return rx == legacy_local_coord(x) && rz == legacy_local_coord(z);
+}
+
+namespace {
 
 // One `ItemStackWithSlot` entry: Slot, id, count, and the damage component when
 // the stack is worn.
@@ -302,6 +383,74 @@ nbt::Value make_container_block_entity(std::string_view id, const BlockPosKey& p
   Value be = make_compound(std::move(fields));
   write_block_entity_items(&be, items);
   return be;
+}
+
+namespace {
+
+// Sets (or adds) one field, keeping the record's order stable for everything
+// else it carries.
+void put_or_replace(nbt::Value* be, const char* name, nbt::Value value) {
+  for (auto& field : be->fields) {
+    if (field.first == name) {
+      field.second = std::move(value);
+      return;
+    }
+  }
+  be->fields.emplace_back(name, std::move(value));
+}
+
+} // namespace
+
+void read_block_entity_furnace(const nbt::Value& be, FurnaceState* state) {
+  if (state == nullptr || be.type != nbt::Tag::Compound)
+    return;
+  auto read_short = [&](const char* name, int fallback) -> int {
+    const nbt::Value* v = nbt::child(be, name);
+    if (v == nullptr)
+      return fallback;
+    auto iv = nbt::as_int(*v);
+    if (!iv)
+      return fallback;
+    // Vanilla stores these as Shorts, so a value out of that range cannot have
+    // come from a furnace; clamp rather than carry a bogus denominator.
+    return static_cast<int>(std::max<int64_t>(-32768, std::min<int64_t>(32767, *iv)));
+  };
+  state->cooking_timer = read_short("cooking_time_spent", 0);
+  state->cooking_total_time = read_short("cooking_total_time", 0);
+  state->lit_time_remaining = read_short("lit_time_remaining", 0);
+  state->lit_total_time = read_short("lit_total_time", 0);
+  state->recipes_used.clear();
+  const nbt::Value* used = nbt::child(be, "RecipesUsed");
+  if (used != nullptr && used->type == nbt::Tag::Compound) {
+    for (const auto& field : used->fields) {
+      auto crafts = nbt::as_int(field.second);
+      if (!crafts || *crafts <= 0)
+        continue;
+      // Vanilla keys the map by recipe resource *path* (the compound's key is
+      // the id's path, e.g. "oak_planks"), which is exactly the table's name.
+      state->recipes_used[field.first] = static_cast<int>(*crafts);
+    }
+  }
+  // The tick re-derives the total cook time from this; seeding it from the
+  // persisted input keeps a reloaded furnace from recomputing on the next tick.
+  state->last_input_item = kAirItemId;
+}
+
+void write_block_entity_furnace(nbt::Value* be, const FurnaceState& state) {
+  if (be == nullptr || be->type != nbt::Tag::Compound)
+    return;
+  using namespace nbt;
+  put_or_replace(be, "cooking_time_spent", make_short(static_cast<int16_t>(state.cooking_timer)));
+  put_or_replace(be, "cooking_total_time",
+                 make_short(static_cast<int16_t>(state.cooking_total_time)));
+  put_or_replace(be, "lit_time_remaining",
+                 make_short(static_cast<int16_t>(state.lit_time_remaining)));
+  put_or_replace(be, "lit_total_time", make_short(static_cast<int16_t>(state.lit_total_time)));
+  std::vector<std::pair<std::string, Value>> used;
+  for (const auto& entry : state.recipes_used)
+    if (entry.second > 0)
+      used.emplace_back(entry.first, make_int(entry.second));
+  put_or_replace(be, "RecipesUsed", make_compound(std::move(used)));
 }
 
 } // namespace mc::world

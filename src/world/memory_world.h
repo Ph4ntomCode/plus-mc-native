@@ -51,6 +51,9 @@ public:
   void mark_container_dirty(int, int, int) override {}
   std::vector<ItemStack> detach_container_part(int x, int y, int z,
                                                const BlockStateKey& state) override;
+  // Every live container (one entry per container, not per part), for the
+  // furnace tick.
+  std::vector<std::shared_ptr<BlockContainer>> live_containers() const override;
 
   // Drops every cached (possibly mutated) column. Used by tests and by a
   // future world-import path.

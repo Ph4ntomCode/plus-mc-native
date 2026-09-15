@@ -213,21 +213,19 @@ bool read_item_stack(mc::net::Reader& r, ItemStack* out) {
     uint32_t len = 0;
     if (!r.varint(&len))
       return false;
-    if (type_id == static_cast<uint32_t>(kComponentDamageId)) {
-      const size_t end = r.position() + len;
-      uint32_t value = 0;
-      if (!r.varint(&value))
-        return false;
-      damage = static_cast<int32_t>(value);
-      // Skip any trailing bytes of a component we only partly understand.
-      std::vector<uint8_t> skipped;
-      if (r.position() < end && !r.bytes(static_cast<uint32_t>(end - r.position()), &skipped))
-        return false;
-      continue;
-    }
-    std::vector<uint8_t> skipped;
-    if (!r.bytes(len, &skipped))
+    // Read exactly the delimited value bytes before looking inside them. This
+    // keeps the reader aligned for every component, even a hostile one whose
+    // inner varint claims more bytes than `len`: parsing from a slice can
+    // never consume into the next component's region.
+    std::vector<uint8_t> value;
+    if (!r.bytes(len, &value))
       return false;
+    if (type_id == static_cast<uint32_t>(kComponentDamageId)) {
+      mc::net::Reader value_reader(value);
+      uint32_t v = 0;
+      if (value_reader.varint(&v))
+        damage = static_cast<int32_t>(v);
+    }
   }
   for (uint32_t i = 0; i < removed; ++i) {
     uint32_t type_id = 0;

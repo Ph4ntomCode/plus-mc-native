@@ -91,6 +91,14 @@ public:
     return {};
   }
 
+  // Every live container, as a snapshot the caller owns (the shared_ptrs keep
+  // each one alive across the call, so the world lock is not held while a
+  // caller walks them). The server's tick loop uses this to advance the
+  // furnace family (milestone E); a world with no live containers returns none.
+  virtual std::vector<std::shared_ptr<BlockContainer>> live_containers() const {
+    return {};
+  }
+
   // Persistence (Milestone E). Default no-ops for worlds that have no backing
   // store (e.g. MemoryWorld). AnvilWorld overrides to flush dirty chunks to
   // region files and level.dat atomically.
