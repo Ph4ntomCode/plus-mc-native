@@ -220,8 +220,74 @@ int main() {
   expect_u64("add_entity y", spawn, 27, 0x4012000000000000ULL);
   expect_u64("add_entity z", spawn, 35, 0x3FF8000000000000ULL);
 
+  // --- Experience orbs (milestone E follow-up) ------------------------------
+  // Add Entity for an orb is an item's layout with the orb's own entity type
+  // (49), and the launch velocity lands in the LpVec3 field — the client starts
+  // integrating from there, so a zeroed velocity would leave the orb hanging in
+  // the air where it spawned.
+  uint8_t orb_uuid[16] = {0};
+  const auto orb_at_rest = mc::server::make_experience_orb_spawn(7, orb_uuid, 0.5, 4.5, 1.5);
+  const auto orb_launched =
+      mc::server::make_experience_orb_spawn(7, orb_uuid, 0.5, 4.5, 1.5, -0.1, 0.2, 0.0);
+  if (orb_at_rest[0] != 0x01 || orb_at_rest[1] != 0x07 || orb_at_rest[18] != 0x31) {
+    ++g_failures;
+    std::printf("FAIL: orb add_entity id/entity/type (type byte %02x, want 31)\n",
+                orb_at_rest.size() > 18 ? orb_at_rest[18] : 0);
+  }
+  // 2 header + 16 uuid + 1 type + 24 position + LpVec3 + 3 rotations + 1 data:
+  // a zero velocity is the single 0x00 form, a real one is 6 bytes.
+  if (orb_at_rest.size() != 48 || orb_launched.size() != 53) {
+    ++g_failures;
+    std::printf("FAIL: orb add_entity lengths %zu/%zu (want 48/53)\n", orb_at_rest.size(),
+                orb_launched.size());
+  }
+  expect_u64("orb add_entity x", orb_launched, 19, 0x3FE0000000000000ULL);
+  expect_u64("orb add_entity y", orb_launched, 27, 0x4012000000000000ULL);
+  expect_u64("orb add_entity z", orb_launched, 35, 0x3FF8000000000000ULL);
+
+  // Set Entity Data for the orb's value: DATA_VALUE is the orb's first accessor
+  // (index 8, Entity's eight values), carrying an INT (serializer 1), which is
+  // four raw bytes, big-endian — not a varint, and not little-endian.
+  const auto orb_data = mc::server::make_experience_orb_data(7, 3);
+  const std::vector<uint8_t> want_orb_data = {
+      0x63,                   // set_entity_data
+      0x07,                   // entity id
+      0x08,                   // DATA_VALUE index
+      0x01,                   // INT serializer
+      0x00, 0x00, 0x00, 0x03, // 3, big-endian i32
+      0xFF,                   // end of synched data
+  };
+  expect_bytes("orb set_entity_data bytes", orb_data, want_orb_data);
+
+  // sync_entity_position (0x23): the position and velocity as three f64 pairs,
+  // then two f32 rotations and the on-ground bool.
+  const auto sync = mc::server::make_entity_position_sync(7, 0.5, 4.5, 1.5, -0.1, 0.2, 0.0, true);
+  if (sync.size() != 59 || sync[0] != 0x23 || sync[1] != 0x07 || sync[58] != 0x01) {
+    ++g_failures;
+    std::printf("FAIL: sync_entity_position framing (len %zu)\n", sync.size());
+  }
+  expect_u64("sync x", sync, 2, 0x3FE0000000000000ULL);
+  expect_u64("sync y", sync, 10, 0x4012000000000000ULL);
+  expect_u64("sync z", sync, 18, 0x3FF8000000000000ULL);
+  expect_u64("sync vx", sync, 26, 0xBFB999999999999AULL);
+  expect_u64("sync vy", sync, 34, 0x3FC999999999999AULL);
+  expect_u64("sync vz", sync, 42, 0x0000000000000000ULL);
+
+  // take_item_entity (0x7c): three varints — the entity taken, the player that
+  // took it, and the amount (always 1 for an orb).
+  const auto take = mc::server::make_take_item_entity(7, 2, 1);
+  const std::vector<uint8_t> want_take = {0x7C, 0x07, 0x02, 0x01};
+  expect_bytes("take_item_entity bytes", take, want_take);
+
+  // remove_entities (0x4d): a count then one varint per entity, so a
+  // two-byte id round-trips.
+  const auto remove = mc::server::make_remove_entity_ids({7, 300});
+  const std::vector<uint8_t> want_remove = {0x4D, 0x02, 0x07, 0xAC, 0x02};
+  expect_bytes("remove_entities bytes", remove, want_remove);
+
   if (g_failures == 0) {
-    std::printf("PASS: drop-packet\t(add entity + set entity data byte layout)\n");
+    std::printf(
+        "PASS: drop-packet\t(add entity + set entity data + orb packets byte layout)\n");
     return 0;
   }
   std::printf("%d drop-packet check(s) failed\n", g_failures);

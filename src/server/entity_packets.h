@@ -59,7 +59,8 @@ inline std::vector<uint8_t> make_item_entity_data(int32_t eid, int32_t item_id, 
 // entity physics yet, so the entity rests where it spawned.
 inline std::vector<uint8_t> make_entity_spawn(int32_t eid, const uint8_t uuid[16],
                                               uint32_t entity_type_id, double x, double y,
-                                              double z) {
+                                              double z, double vx = 0.0, double vy = 0.0,
+                                              double vz = 0.0) {
   mc::net::Writer w;
   w.varint(static_cast<uint32_t>(mc::protocol::kPlaySpawnEntityId));
   w.varint(static_cast<uint32_t>(eid));
@@ -68,7 +69,10 @@ inline std::vector<uint8_t> make_entity_spawn(int32_t eid, const uint8_t uuid[16
   w.f64(x);
   w.f64(y);
   w.f64(z);
-  mc::protocol::write_lp_vec3(w, 0.0, 0.0, 0.0);
+  // ClientboundAddEntityPacket's velocity field is an LpVec3 (the packed
+  // 3-short form), not three floats: `writeLpVec3` writes a single 0x00 byte
+  // for a zero vector, which is what a stationary spawn sends.
+  mc::protocol::write_lp_vec3(w, vx, vy, vz);
   w.u8(0); // xRot
   w.u8(0); // yRot
   w.u8(0); // yHeadRot
@@ -105,10 +109,71 @@ inline std::vector<uint8_t> make_experience_orb_data(int32_t eid, int32_t value)
   return std::move(w).take();
 }
 
-// Add Entity for an experience orb.
+// Add Entity for an experience orb, carrying the launch velocity ExperienceOrb's
+// constructor gives it (the client integrates from there).
 inline std::vector<uint8_t> make_experience_orb_spawn(int32_t eid, const uint8_t uuid[16], double x,
-                                                     double y, double z) {
-  return make_entity_spawn(eid, uuid, mc::protocol::kExperienceOrbEntityTypeId, x, y, z);
+                                                     double y, double z, double vx = 0.0,
+                                                     double vy = 0.0, double vz = 0.0) {
+  return make_entity_spawn(eid, uuid, mc::protocol::kExperienceOrbEntityTypeId, x, y, z, vx, vy, vz);
+}
+
+// sync_entity_position (0x23, ClientboundEntityPositionSyncPacket): the
+// authoritative position *and* velocity of one entity, which is how an orb's
+// flight is kept in step with the client's own prediction:
+//
+//   varint entity id, then PositionMoveRotation (Vec3 position, Vec3 delta
+//   movement, f32 yRot, f32 xRot — three f64 per Vec3, straight Vec3.STREAM_CODEC
+//   and not an LpVec3), then a bool for `onGround`.
+inline std::vector<uint8_t> make_entity_position_sync(int32_t eid, double x, double y, double z,
+                                                      double vx, double vy, double vz, bool on_ground) {
+  mc::net::Writer w;
+  w.varint(static_cast<uint32_t>(mc::protocol::kPlayEntityTeleportId));
+  w.varint(static_cast<uint32_t>(eid));
+  w.f64(x);
+  w.f64(y);
+  w.f64(z);
+  w.f64(vx);
+  w.f64(vy);
+  w.f64(vz);
+  w.f32(0.0f); // yRot
+  w.f32(0.0f); // xRot
+  w.u8(on_ground ? 1 : 0);
+  return std::move(w).take();
+}
+
+// set_entity_motion (0x65, ClientboundSetEntityMotionPacket): [varint id][LpVec3
+// movement]. A single 0x00 byte for a stopped entity.
+inline std::vector<uint8_t> make_set_entity_motion(int32_t eid, double vx, double vy, double vz) {
+  mc::net::Writer w;
+  w.varint(static_cast<uint32_t>(mc::protocol::kPlaySetEntityMotionId));
+  w.varint(static_cast<uint32_t>(eid));
+  mc::protocol::write_lp_vec3(w, vx, vy, vz);
+  return std::move(w).take();
+}
+
+// take_item_entity (0x7c, ClientboundTakeItemEntityPacket): the pickup
+// animation for one entity, taken by one player: three varints — the entity
+// picked up, the player that took it, and the amount (always 1 for an orb,
+// because ExperienceOrb.playerTouch calls `take(this, 1)`).
+inline std::vector<uint8_t> make_take_item_entity(int32_t item_eid, int32_t player_eid,
+                                                  int32_t amount) {
+  mc::net::Writer w;
+  w.varint(static_cast<uint32_t>(mc::protocol::kPlayTakeItemEntityId));
+  w.varint(static_cast<uint32_t>(item_eid));
+  w.varint(static_cast<uint32_t>(player_eid));
+  w.varint(static_cast<uint32_t>(amount));
+  return std::move(w).take();
+}
+
+// remove_entities (0x4d): [varint count][varint id]... for entities the session
+// spawns itself (an orb that expires or is merged away).
+inline std::vector<uint8_t> make_remove_entity_ids(const std::vector<int32_t>& ids) {
+  mc::net::Writer w;
+  w.varint(static_cast<uint32_t>(mc::protocol::kPlayRemoveEntitiesId));
+  w.varint(static_cast<uint32_t>(ids.size()));
+  for (int32_t id : ids)
+    w.varint(static_cast<uint32_t>(id));
+  return std::move(w).take();
 }
 
 // ---- health, damage and death (Phase 3 milestone F) -------------------------

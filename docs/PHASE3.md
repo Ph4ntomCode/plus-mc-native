@@ -841,8 +841,10 @@ code path, because every piece of it is observable on the wire.
   furnace recorded: `take_cooking_awards` is `createExperience` (floor of
   crafts x xp, plus one when the fraction beats a single draw, one draw per
   recipe) and `FurnaceResultSlot.checkTakeAchievements` is the trigger (the
-  output slot's count dropping). `spawn_experience_orbs` splits the payout into
-  `ExperienceOrb.getExperienceValue`-sized orbs.
+  output slot's count dropping). `award_experience_orbs` splits the payout into
+  `ExperienceOrb.getExperienceValue`-sized orbs — see the milestone E follow-up
+  below, where they became real entities and the bar started moving on
+  collection instead of at the take.
 - **`/xp`** (`/experience`): `add|set <target> <amount> [points|levels]` and
   `query <target> <points|levels>`, with vanilla's refusal to set points above
   the current level's bar. Targeting is self-only for now (see the
@@ -913,11 +915,10 @@ code path, because every piece of it is observable on the wire.
   the player registry, so `@s` (`@p`, or your own name) works and another player
   gets a "not yet supported" answer — the same boundary `/gamemode` has.
   Selectors, `@a` and multiple targets are not parsed.
-- **The experience is credited directly.** `award_cooking_experience` spawns the
-  orbs *and* adds the points to the player's bar, because entity pickup is not
-  modelled (item drops rest where they spawn too). When pickup lands, the credit
-  moves to the orb and `spawn_experience_orbs`' note goes away — the two must not
-  both stand.
+- **~~The experience is credited directly.~~** *Fixed in the milestone E
+  follow-up below*: `award_cooking_experience` only drops orbs now, and the bar
+  moves when one is collected — vanilla's ordering. (`/xp add` still credits
+  directly, which is also what vanilla's command does.)
 - **The world tick runs on its own thread.** A click on a session thread and a
   tick on the server thread can both advance the same container revision, so a
   click that arrives in that window is answered with a full resync rather than
@@ -1071,3 +1072,110 @@ code path, because every piece of it is observable on the wire.
   from the middle of any handler.
 - **No knocked-off-your-feet animation, no death screen timing**: the client's
   own death screen is driven by `player_combat_kill`, which is sent once.
+
+## Milestone E follow-up — experience orbs as entities (done)
+
+The furnace's payout used to be a *number*: `award_cooking_experience` spawned
+the orbs for looks and credited the same points to the bar by hand, because
+nothing in the server could pick an entity up. The orbs are real entities now —
+they are dropped, they fall, they fly to the nearest player and they are
+collected — and the bar moves only where vanilla moves it
+(`ExperienceOrb.playerTouch` -> `Player.giveExperiencePoints`).
+
+### What landed
+
+- **`src/world/experience_orb.{h,cpp}` — the simulation, with no client.** An
+  `ExperienceOrb` (position, velocity, `value`, `count`, `age`, follower), an
+  `OrbPlayer`/`OrbEnvironment` snapshot and `tick_orbs`. Every branch is named
+  against the decompiled source: the 1..2477 `getExperienceValue` ladder and
+  `award`'s split, the constructor's random launch, gravity 0.03 and air drag
+  0.98 (x0.6 when resting on a block), the `-0.4` bounce below a surface, the
+  `(1 - d/8)^2 * 0.1` pull toward the middle of the player's eye box, the
+  8-block (then sticky) follower choice, the 6000-tick lifetime, the mod-40
+  merge groups with the 0.5-block reach, and `playerTouch` (one stack per touch,
+  AABB against the player's 0.6 x 1.8 box).
+- **`unstuckIfPossible` matters more than it looks.** A block entity hands its
+  payout to an orb centred in the *block*, and a furnace is solid: without the
+  unstuck step the orb sits inside the furnace for its whole lifetime and never
+  moves. Vanilla searches a `VoxelShape` for the closest free position; this
+  walks a small shell of candidate offsets, preferring the spot straight above.
+  (Found by the wire test: the orbs spawned, and then never moved again.)
+- **The orbs live in a registry on the server clock.** `g_orbs` is ticked by
+  `tick_world` beside the furnaces — an orb belongs to the world, not to the
+  session that earned it — and, deliberately, *before* the `if (!world)` early
+  return, because the void world still has orbs to fall, merge and expire.
+- **The packets**: `spawn_entity` (type 49) with the launch velocity in its
+  LpVec3, `set_entity_data` with the value, `sync_entity_position` (0x23) while
+  an orb moves, `take_item_entity` (0x7c) on a pickup and `remove_entities` for
+  an orb that expires or is merged away. Ids 0x23/0x4d/0x63 are the ones already
+  in use; `take_item_entity` (0x7c) came from the same ordered clientbound
+  template walk (`CLIENTBOUND_TAKE_ITEM_ENTITY`, between `tab_list` and
+  `teleport_entity`).
+- **`Player.take_xp_delay` and `Player.dead`** joined the registry, because the
+  tick is not inside a session: the two-tick pickup delay (`Player.takeXpDelay`,
+  set to 2 by the collector and ticked down here) is what paces a merged stack
+  out one orb at a time, and a corpse must not pull orbs in. `kill_player` sets
+  the dead flag and `respawn_player` clears it. The delay was written as
+  "read and decremented" first and never *set* — which silently disabled the
+  pacing, since a fresh field is 0 — so the collector is given it in the pickup
+  loop.
+- **A joining player is paired with the orbs already in the world**
+  (`send_live_orbs`, vanilla's `ServerEntity.sendPairingData`); nothing
+  else would tell a late client they exist.
+
+### What is approximated, and what is not there
+
+- **Collision is "not air and not a fluid".** The block registry carries names
+  and states, not shapes, so a flower or a torch stops a falling orb that
+  vanilla would let through, and there is no stepped collision resolution: the
+  orb is placed on the face it hit, axis by axis.
+- **Fluids, lava, buoyancy and the mending repair** are not modelled
+  (`setUnderwaterMovement`, the lava kick, `repairPlayerItems`). An orb in water
+  falls through it.
+- **Movement is authoritative rather than predicted.** Vanilla sends the launch
+  velocity and then lets the client integrate, correcting rarely; this sends a
+  `sync_entity_position` for every orb that moved, every tick (~80 bytes per orb
+  per tick). Orbs are few and short-lived, so it stays cheap — but an orb
+  falling forever in a void world is 20 packets a second until it expires.
+- **Orbs are not persisted.** They live in the process, so a restart drops them;
+  item drops have the same property (and still no body — they are spawned and
+  never ticked).
+- **The merge group is drawn the way vanilla draws it** (a random id residue
+  class), so which of two orbs absorbs the other is not predictable, and
+  `merge` can leave the absorbed orb's client-side entity gone while the
+  absorbing one silently carries its count — vanilla behaves the same way,
+  because `count` is not synched data.
+- **`/xp add` credits the bar directly**, exactly as vanilla's command does.
+  Only the furnace's payout goes through orbs, because only it has a place in
+  the world to drop them.
+
+### Verified
+
+- **`tests/xp_orb_test.cpp`** (new, in the default `ctest` run as `xp-orb`): the
+  ladder and the split, the launch, gravity/drag/landing (including the resting
+  orb that does not jitter and the void world that lets it fall), the pull's
+  exact velocity at 4 blocks, the out-of-range and spectator cases, the follower
+  lock, the AABB pickup box, stack draining with `takeXpDelay`, merging
+  (residue class, value, reach, the younger age winning), the lifetime — and a
+  measured end-to-end pull: an orb at rest 2 blocks away is collected after 11
+  ticks, 6 blocks away after 109.
+- **`tests/drop_packet_test.cpp`** pins the new packets byte-for-byte, the way
+  it already pinned the drop path: the orb's Add Entity (entity type 49, and the
+  launch velocity really in the LpVec3 — a zeroed one would leave the orb
+  hanging where it spawned), its Set Entity Data value (an INT, four raw
+  big-endian bytes, not a varint), `sync_entity_position`'s six doubles plus two
+  floats and the on-ground byte, `take_item_entity`'s three varints and a
+  two-entity `remove_entities`.
+- **`tests/furnace_test.py`** now follows the payout the whole way over the real
+  wire: the bar still reads `0 experience points` at the moment the output is
+  taken, the payout shows up as orbs (type 49, value in synched data, one
+  `take_item_entity` each, naming that orb and the bot's own entity id with
+  `amount 1`), and the bar afterwards holds *exactly* the orbs' worth — 2 points
+  for two 1-point orbs — which `/xp query @s points` then confirms. The bot also
+  builds a 9x9 floor and stands next to the furnace first: this world has no
+  terrain at all, and an orb whose pull is not already acting when it spawns is
+  carried off the floor by its own launch velocity before anything reaches it.
+  (Two bugs came out of this test: the missing `unstuck` step above, and a test
+  that threw away the drain window the pickup packet arrived in. The failure was
+  in the harness, not the server — the server was writing the packet and the
+  collector was being credited, as its debug trace showed.)

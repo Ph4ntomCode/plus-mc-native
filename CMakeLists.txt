@@ -156,6 +156,16 @@ if(BUILD_TESTING)
   add_test(NAME cooking
     COMMAND plusmc-cooking-test)
 
+  # Milestone E follow-up: experience orbs as entities — the value ladder, the
+  # launch, gravity/drag/landing, the pull, merging, the lifetime and pickup.
+  add_executable(plusmc-xp-orb-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/xp_orb_test.cpp)
+  target_link_libraries(plusmc-xp-orb-test PRIVATE plusmc-core)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(plusmc-xp-orb-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME xp-orb
+    COMMAND plusmc-xp-orb-test)
+
   # Milestone F: the survival layer — damage types, armour, the damage
   # pipeline, hunger, air, fall damage, eating and the packets they raise.
   add_executable(plusmc-survival-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/survival_test.cpp)

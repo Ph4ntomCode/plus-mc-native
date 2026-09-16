@@ -19,6 +19,7 @@ add_library(plusmc-core STATIC
   world/container.cpp
   world/cooking.cpp
   world/damage.cpp
+  world/experience_orb.cpp
   world/survival.cpp
   world/inventory.cpp
   world/item.cpp

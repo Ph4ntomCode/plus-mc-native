@@ -52,6 +52,14 @@ constexpr int kPlayBlockDestructionId = 0x05; // block break animation (progress
 constexpr int kPlayBlockUpdateId = 0x08;      // single block change
 constexpr int kPlaySpawnEntityId = 0x01;      // spawn_entity / Add Entity
 constexpr int kPlaySetEntityDataId = 0x63;    // set_entity_data (sync entity metadata)
+// --- Play (clientbound), experience orbs (Phase 3 milestone E follow-up) ---
+// Position in the same ordered clientbound template as the ids above (141
+// entries, 0x00 is the bundle delimiter). Both sit exactly where vanilla
+// registers them: CLIENTBOUND_SET_ENTITY_MOTION is the entry between
+// set_entity_link and set_equipment, CLIENTBOUND_TAKE_ITEM_ENTITY between
+// tab_list and teleport_entity.
+constexpr int kPlaySetEntityMotionId = 0x65;  // set_entity_motion (LpVec3)
+constexpr int kPlayTakeItemEntityId = 0x7c;   // take_item_entity (pickup animation)
 // --- Play (clientbound), window/menu protocol ---
 // Ids verified against the vanilla 26.2 protocol registration order
 // (GameProtocols.CLIENTBOUND_TEMPLATE): every value below sits exactly where
@@ -74,7 +82,7 @@ constexpr int kPlaySetCursorItemId = 0x60;       // set_cursor_item
 // ordered clientbound template as the recipe book's ids (0x00 is the bundle
 // delimiter packet, which is what shifts every entry by one).
 constexpr int kPlaySetExperienceId = 0x67;       // set_experience
-constexpr int kPlayEntityTeleportId = 0x23;      // sync_entity_position (entity teleport)
+constexpr int kPlayEntityTeleportId = 0x23;      // sync_entity_position (ClientboundEntityPositionSyncPacket)
 constexpr int kPlayChunkBatchStartId = 0x0c;
 constexpr int kPlayChunkBatchFinishedId = 0x0b;
 constexpr int kPlayGameEventId = 0x26;

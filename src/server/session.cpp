@@ -39,6 +39,7 @@
 #include "world/chunk.h"
 #include "world/cooking.h"
 #include "world/damage.h"
+#include "world/experience_orb.h"
 #include "world/inventory.h"
 #include "world/item.h"
 #include "world/item_registry.h"
@@ -100,6 +101,15 @@ struct Player {
   int xp_sent_level = -1;
   int xp_sent_total = -1;
   float xp_sent_progress = -1.0f;
+  // ---- experience orbs (Phase 3 milestone E follow-up) ----
+  // Player.takeXpDelay, decremented by the world tick: two ticks between two
+  // orbs collected by the same player, which is what paces a merged stack out
+  // one orb at a time instead of draining it in a single tick.
+  int take_xp_delay = 0;
+  // Player.isDeadOrDying. The survival state lives on the session (which the
+  // world tick cannot reach); this is the flag it needs — a dead player pulls
+  // no orbs in and collects none (ExperienceOrb.followNearbyPlayer).
+  bool dead = false;
 };
 
 std::mutex g_players_mutex;
@@ -116,6 +126,12 @@ std::vector<Player> g_players;
 // them safe: a session removes itself from g_players before its transport is
 // destroyed, so a broadcaster can never touch a torn-down stream.
 std::mutex g_write_mutex;
+
+// The world the tick loop advances. main.cpp owns it and set_server_world stores
+// it; the declarations live up here (rather than beside set_server_world) because
+// the tick and the mob spawn path both read it.
+std::mutex g_server_world_mutex;
+std::shared_ptr<mc::world::WorldInterface> g_server_world;
 
 std::atomic<int64_t> g_next_entity_id{1};
 std::atomic<uint64_t> g_session_counter{0};
@@ -161,6 +177,19 @@ uint8_t angle_to_byte(float degrees) {
   // Vanilla's Mth.packDegrees: (byte) floor(degrees * 256 / 360).
   const float v = degrees * 256.0f / 360.0f;
   return static_cast<uint8_t>(static_cast<int8_t>(std::floor(v)));
+}
+
+// A uuid to hang an entity this server invents on. The low half is the entity
+// id, so it is stable and unique; the tail differs per entity kind only so two
+// kinds that never share an id can still be told apart in a packet capture.
+void invent_uuid(int32_t entity_id, uint8_t tail_base, uint8_t uuid[16]) {
+  const uint64_t tag = static_cast<uint64_t>(static_cast<uint32_t>(entity_id));
+  for (int i = 0; i < 8; ++i)
+    uuid[i] = static_cast<uint8_t>(tag >> (8 * i));
+  for (int i = 0; i < 8; ++i)
+    uuid[8 + i] = static_cast<uint8_t>(tail_base + i);
+  uuid[6] = static_cast<uint8_t>((uuid[6] & 0x0F) | 0x40); // version 4 nibble
+  uuid[8] = static_cast<uint8_t>((uuid[8] & 0x3F) | 0x80); // RFC 4122 variant
 }
 
 // Clientbound Player Info Update (0x46): add/update one player on the tab
@@ -1081,52 +1110,56 @@ void give_experience_levels_raw(Player& pl, int amount) {
 
 // ServerPlayer.setExperienceValues(): `lastSentExp = -1` in vanilla — send only
 // when one of the three actually moved, so an idle player is not spammed.
-void maybe_send_experience(PlayState& st) {
+//
+// Called with g_players_mutex held (the caller already has the registry entry,
+// and the lock order is players -> write).
+void send_experience_if_changed(Player& pl) {
+  if (pl.xp_sent_level == pl.xp_level && pl.xp_sent_total == pl.xp_total &&
+      pl.xp_sent_progress == pl.xp_progress)
+    return;
+  pl.xp_sent_level = pl.xp_level;
+  pl.xp_sent_total = pl.xp_total;
+  pl.xp_sent_progress = pl.xp_progress;
   mc::net::Writer w;
-  bool changed = false;
-  with_me(st, [&](Player& pl) {
-    if (pl.xp_sent_level == pl.xp_level && pl.xp_sent_total == pl.xp_total &&
-        pl.xp_sent_progress == pl.xp_progress)
-      return;
-    pl.xp_sent_level = pl.xp_level;
-    pl.xp_sent_total = pl.xp_total;
-    pl.xp_sent_progress = pl.xp_progress;
-    w.varint(kPlaySetExperienceId);
-    w.f32(pl.xp_progress);
-    w.varint(static_cast<uint32_t>(pl.xp_level));
-    w.varint(static_cast<uint32_t>(pl.xp_total));
-    changed = true;
-  });
-  if (changed)
-    write(*st.io, st.threshold, std::move(w).take());
+  w.varint(kPlaySetExperienceId);
+  w.f32(pl.xp_progress);
+  w.varint(static_cast<uint32_t>(pl.xp_level));
+  w.varint(static_cast<uint32_t>(pl.xp_total));
+  write(*pl.io, pl.threshold, std::move(w).take());
+}
+
+void maybe_send_experience(PlayState& st) {
+  with_me(st, [](Player& pl) { send_experience_if_changed(pl); });
 }
 
 // Player.giveExperiencePoints: add to the bar, roll levels over, and cap the
 // lifetime total at what an int holds (Mth.clamp(..., 0, Integer.MAX_VALUE)).
-void give_experience_points(PlayState& st, int amount) {
-  with_me(st, [&](Player& pl) {
-    pl.xp_progress +=
-        static_cast<float>(amount) / static_cast<float>(xp_needed_for_next_level(pl.xp_level));
-    const int64_t total = static_cast<int64_t>(pl.xp_total) + amount;
-    pl.xp_total = static_cast<int>(std::max<int64_t>(0, std::min<int64_t>(INT32_MAX, total)));
-    while (pl.xp_progress < 0.0f) {
-      const float remaining = pl.xp_progress * static_cast<float>(xp_needed_for_next_level(pl.xp_level));
-      if (pl.xp_level > 0) {
-        give_experience_levels_raw(pl, -1);
-        pl.xp_progress =
-            1.0f + remaining / static_cast<float>(xp_needed_for_next_level(pl.xp_level));
-        continue;
-      }
+void give_experience_points_raw(Player& pl, int amount) {
+  pl.xp_progress +=
+      static_cast<float>(amount) / static_cast<float>(xp_needed_for_next_level(pl.xp_level));
+  const int64_t total = static_cast<int64_t>(pl.xp_total) + amount;
+  pl.xp_total = static_cast<int>(std::max<int64_t>(0, std::min<int64_t>(INT32_MAX, total)));
+  while (pl.xp_progress < 0.0f) {
+    const float remaining = pl.xp_progress * static_cast<float>(xp_needed_for_next_level(pl.xp_level));
+    if (pl.xp_level > 0) {
       give_experience_levels_raw(pl, -1);
-      pl.xp_progress = 0.0f;
-    }
-    while (pl.xp_progress >= 1.0f) {
       pl.xp_progress =
-          (pl.xp_progress - 1.0f) * static_cast<float>(xp_needed_for_next_level(pl.xp_level));
-      give_experience_levels_raw(pl, 1);
-      pl.xp_progress /= static_cast<float>(xp_needed_for_next_level(pl.xp_level));
+          1.0f + remaining / static_cast<float>(xp_needed_for_next_level(pl.xp_level));
+      continue;
     }
-  });
+    give_experience_levels_raw(pl, -1);
+    pl.xp_progress = 0.0f;
+  }
+  while (pl.xp_progress >= 1.0f) {
+    pl.xp_progress =
+        (pl.xp_progress - 1.0f) * static_cast<float>(xp_needed_for_next_level(pl.xp_level));
+    give_experience_levels_raw(pl, 1);
+    pl.xp_progress /= static_cast<float>(xp_needed_for_next_level(pl.xp_level));
+  }
+}
+
+void give_experience_points(PlayState& st, int amount) {
+  with_me(st, [&](Player& pl) { give_experience_points_raw(pl, amount); });
   maybe_send_experience(st);
 }
 
@@ -1169,47 +1202,257 @@ int experience_level(PlayState& st) {
   return level;
 }
 
-// ExperienceOrb.getExperienceValue: one orb holds at most the largest value on
-// this ladder that fits, so `award` splits a payout into orbs of these sizes.
-int orb_value_for(int max_value) {
-  static constexpr int kLadder[] = {2477, 1237, 617, 307, 149, 73, 37, 17, 7, 3, 1};
-  for (int v : kLadder)
-    if (max_value >= v)
-      return v;
-  return 1;
+// ---------------------------------------------------------------------------
+// Experience orbs as entities (Phase 3 milestone E follow-up)
+// ---------------------------------------------------------------------------
+//
+// Experience is not a number added to a bar: a payout is orbs, dropped where
+// the XP was earned, that fly to the nearest player and are *collected* there.
+// That is ExperienceOrb.award, and the bar moves in playerTouch ->
+// giveExperiencePoints and nowhere else.
+//
+// The registry below holds the live orbs, the simulation is in
+// world/experience_orb.{h,cpp} (unit-tested without a client) and the tick is
+// driven by tick_world beside the furnaces — an orb belongs to the world, not
+// to any one session, and the session that earned it may well disconnect
+// before it lands.
+//
+// Item drops are deliberately *not* in here: they are still spawn-and-forget
+// (see spawn_item_drop), so the two kinds of entity look alike on the wire
+// while only the orbs have a server-side body.
+
+std::mutex g_orbs_mutex;
+std::vector<mc::world::ExperienceOrb> g_orbs;
+
+// Chunk / local coordinates for a world position: what the world interface's
+// get_block_state wants (the same conversion the furnace tick uses).
+int tick_chunk_of(int v) {
+  return v >= 0 ? v / 16 : (v - 15) / 16;
+}
+int tick_local_of(int v) {
+  return static_cast<int>(static_cast<unsigned>(v) & 0xFU);
 }
 
-// ExperienceOrb.award: split `amount` into orbs and spawn each at the block.
-//
-// Vanilla's orbs then fly to the player and are *collected*, which is what
-// actually raises the bar. Entity pickup is not modelled yet (item drops rest
-// where they spawn too), so the XP is credited by the caller directly and these
-// orbs are the visual half — see award_cooking_experience. When pickup lands,
-// the credit moves to the orb and this note goes away.
-void spawn_experience_orbs(int bx, int by, int bz, int amount) {
-  const double dx = static_cast<double>(bx) + 0.5;
-  const double dy = static_cast<double>(by) + 0.5;
-  const double dz = static_cast<double>(bz) + 0.5;
+// The draws the launch velocity and the award-time merge group come from
+// (ExperienceOrb's constructor and tryMergeToExisting both call
+// level.getRandom()). Thread-local: a session awards an orb on its own thread
+// while the tick thread advances them.
+std::mt19937& orb_rng() {
+  static thread_local std::mt19937 rng{std::random_device{}()};
+  return rng;
+}
+double orb_unit() {
+  return std::uniform_real_distribution<double>(0.0, 1.0)(orb_rng());
+}
+
+// The stand-in for `!level.noCollision(box)`: does this block stop a falling
+// entity? The block registry carries names and states, not collision shapes, so
+// this is "not air and not a fluid" — a flower or a torch stops an orb that
+// vanilla would let fall through, and nothing here can be stepped around. The
+// mobs (milestone I) share it: it is the same question.
+bool entity_block_is_solid(const mc::world::WorldInterface& world, int x, int y, int z) {
+  const mc::world::BlockStateKey state =
+      world.get_block_state(tick_chunk_of(x), tick_chunk_of(z), tick_local_of(x), y,
+                            tick_local_of(z));
+  const std::string& name = state.name;
+  return !(name == "minecraft:air" || name == "minecraft:void_air" ||
+           name == "minecraft:cave_air" || name == "minecraft:water" ||
+           name == "minecraft:lava");
+}
+
+// AABB.ofSize(pos, 1, 1, 1) against an orb's own box: the query
+// ExperienceOrb.tryMergeToExisting runs before it spawns a new entity.
+bool orb_in_unit_box(const mc::world::ExperienceOrb& orb, double x, double y, double z) {
+  const mc::world::OrbBox box = mc::world::orb_box(orb);
+  return box.min_x < x + 0.5 && box.max_x > x - 0.5 && box.min_y < y + 0.5 &&
+         box.max_y > y - 0.5 && box.min_z < z + 0.5 && box.max_z > z - 0.5;
+}
+
+// ExperienceOrb.award: split `amount` into orbs at the block, merging each rung
+// into a live orb that can take it (same value, sharing a random id residue
+// class, inside a 1x1x1 box) before creating a new one. Broadcasts the orbs it
+// actually created; a merged orb needs no packet, because its count is not
+// synched data.
+void award_experience_orbs(int bx, int by, int bz, int amount) {
+  if (amount <= 0)
+    return;
+  const double x = static_cast<double>(bx) + 0.5;
+  const double y = static_cast<double>(by) + 0.5;
+  const double z = static_cast<double>(bz) + 0.5;
   std::vector<std::vector<uint8_t>> packets;
-  while (amount > 0) {
-    const int value = orb_value_for(amount);
-    amount -= value;
-    const int32_t eid = static_cast<int32_t>(g_next_entity_id.fetch_add(1));
-    uint8_t uuid[16];
-    const uint64_t tag = static_cast<uint64_t>(eid);
-    for (int i = 0; i < 8; ++i)
-      uuid[i] = static_cast<uint8_t>(tag >> (8 * i));
-    for (int i = 0; i < 8; ++i)
-      uuid[8 + i] = static_cast<uint8_t>(0x60 + i);
-    uuid[6] = static_cast<uint8_t>((uuid[6] & 0x0F) | 0x40); // version 4 nibble
-    uuid[8] = static_cast<uint8_t>((uuid[8] & 0x3F) | 0x80); // RFC 4122 variant
-    packets.push_back(make_experience_orb_spawn(eid, uuid, dx, dy, dz));
-    packets.push_back(make_experience_orb_data(eid, value));
+  {
+    std::lock_guard<std::mutex> lock(g_orbs_mutex);
+    for (int value : mc::world::split_orb_award(amount)) {
+      const int group = static_cast<int>(orb_rng()() % mc::world::kOrbGroupsPerArea);
+      bool merged = false;
+      for (mc::world::ExperienceOrb& orb : g_orbs) {
+        const int64_t diff = static_cast<int64_t>(orb.entity_id) - group;
+        if (orb.removed || orb.value != value || diff % mc::world::kOrbGroupsPerArea != 0 ||
+            !orb_in_unit_box(orb, x, y, z))
+          continue;
+        ++orb.count; // the stacked orb shares this entity
+        orb.age = 0; // `orb2.age = 0`: a merged orb gets its full lifetime back
+        merged = true;
+        break;
+      }
+      if (merged)
+        continue;
+      mc::world::ExperienceOrb orb;
+      orb.entity_id = static_cast<int32_t>(g_next_entity_id.fetch_add(1));
+      orb.x = x;
+      orb.y = y;
+      orb.z = z;
+      mc::world::orb_launch(orb, orb_unit(), orb_unit(), orb_unit());
+      orb.value = value;
+      uint8_t uuid[16];
+      invent_uuid(orb.entity_id, 0x60, uuid);
+      packets.push_back(make_experience_orb_spawn(orb.entity_id, uuid, orb.x, orb.y, orb.z, orb.vx,
+                                                 orb.vy, orb.vz));
+      packets.push_back(make_experience_orb_data(orb.entity_id, orb.value));
+      g_orbs.push_back(orb);
+    }
   }
+  if (packets.empty())
+    return;
   std::lock_guard<std::mutex> lock(g_players_mutex);
   for (const auto& p : g_players)
     for (const auto& payload : packets)
       write(*p.io, p.threshold, payload);
+}
+
+// Tells a joining (or re-syncing) client about the orbs already in the world,
+// the way ServerEntity.sendPairingData pairs a new viewer with the entities
+// around it. Without this a player that joins after a payout never sees them.
+void send_live_orbs(PlayState& st) {
+  std::lock_guard<std::mutex> lock(g_orbs_mutex);
+  for (const mc::world::ExperienceOrb& orb : g_orbs) {
+    uint8_t uuid[16];
+    invent_uuid(orb.entity_id, 0x60, uuid);
+    write(*st.io, st.threshold,
+          make_experience_orb_spawn(orb.entity_id, uuid, orb.x, orb.y, orb.z, orb.vx, orb.vy,
+                                    orb.vz));
+    write(*st.io, st.threshold, make_experience_orb_data(orb.entity_id, orb.value));
+  }
+}
+
+// The orb half of the world tick: advance every live orb, then tell the clients
+// what changed — the new position and velocity of each orb that moved, the
+// despawns, and the pickups, with the experience each was worth credited to the
+// player who took it. Runs on the server's tick thread while session threads
+// award orbs, hence the registry lock.
+void tick_experience_orbs(int64_t delta_ticks,
+                         const std::shared_ptr<mc::world::WorldInterface>& world) {
+  constexpr int64_t kMaxCatchUpTicks = 20; // one second, like the survival clock
+  if (delta_ticks > kMaxCatchUpTicks)
+    delta_ticks = kMaxCatchUpTicks;
+
+  // Everyone in play as an orb sees them. Player.takeXpDelay rides along on the
+  // copy — it is a *tick* countdown, so it is advanced by the sub-tick loop
+  // below and written back at the end of the batch, not once per batch.
+  mc::world::OrbEnvironment env;
+  {
+    std::lock_guard<std::mutex> lock(g_players_mutex);
+    for (const Player& p : g_players) {
+      env.players.push_back(mc::world::OrbPlayer{
+          p.entity_id, p.x, p.y, p.z,
+          /*can_collect=*/!p.dead && p.gamemode != 3, /*take_xp_delay=*/p.take_xp_delay});
+    }
+  }
+  if (world)
+    env.is_solid = [w = world](int x, int y, int z) { return entity_block_is_solid(*w, x, y, z); };
+
+  // One sync per orb per batch, not one per sub-tick.
+  struct OrbSync {
+    int32_t entity_id = 0;
+    double x = 0.0, y = 0.0, z = 0.0;
+    double vx = 0.0, vy = 0.0, vz = 0.0;
+    bool on_ground = false;
+  };
+  std::vector<OrbSync> syncs;
+  std::vector<mc::world::OrbCollection> collections;
+  std::vector<int32_t> removed;
+  {
+    std::lock_guard<std::mutex> lock(g_orbs_mutex);
+    if (g_orbs.empty())
+      return;
+    for (int64_t i = 0; i < delta_ticks; ++i) {
+      // Player.tick, once per tick: the pickup delay counts down here, so two
+      // ticks of it are two ticks however many a single batch covers.
+      for (mc::world::OrbPlayer& op : env.players)
+        if (op.take_xp_delay > 0)
+          --op.take_xp_delay;
+      const mc::world::OrbTickReport report = mc::world::tick_orbs(g_orbs, env);
+      // Player.takeXpDelay = 2 in playerTouch, set before the sub-tick loop can
+      // take a second orb out of the same merged stack.
+      for (const mc::world::OrbCollection& c : report.collections)
+        for (mc::world::OrbPlayer& op : env.players)
+          if (op.entity_id == c.player_entity_id)
+            op.take_xp_delay = mc::world::kOrbPickupDelay;
+      collections.insert(collections.end(), report.collections.begin(), report.collections.end());
+      removed.insert(removed.end(), report.removed.begin(), report.removed.end());
+      for (int32_t id : report.moved) {
+        for (const mc::world::ExperienceOrb& orb : g_orbs) {
+          if (orb.entity_id != id)
+            continue;
+          const OrbSync sync{orb.entity_id, orb.x, orb.y,  orb.z,
+                             orb.vx,        orb.vy, orb.vz, orb.on_ground};
+          bool replaced = false;
+          for (OrbSync& existing : syncs)
+            if (existing.entity_id == id) {
+              existing = sync;
+              replaced = true;
+              break;
+            }
+          if (!replaced)
+            syncs.push_back(sync);
+          break;
+        }
+      }
+    }
+  }
+  // The pickup delay the sub-tick loop ran has to go back to the player it came
+  // from, before the "nothing to send" exit: a batch whose only work was a
+  // countdown still has a delay to persist.
+  {
+    std::lock_guard<std::mutex> lock(g_players_mutex);
+    for (Player& p : g_players)
+      for (const mc::world::OrbPlayer& op : env.players)
+        if (op.entity_id == p.entity_id) {
+          p.take_xp_delay = op.take_xp_delay;
+          break;
+        }
+  }
+  if (syncs.empty() && collections.empty() && removed.empty())
+    return;
+
+  // The fan-out, under the registry lock (lock order players -> write), like
+  // every other broadcast in this file.
+  std::lock_guard<std::mutex> lock(g_players_mutex);
+  std::vector<uint8_t> despawn;
+  if (!removed.empty())
+    despawn = make_remove_entity_ids(removed);
+  for (const auto& p : g_players) {
+    for (const OrbSync& s : syncs)
+      write(*p.io, p.threshold,
+            make_entity_position_sync(s.entity_id, s.x, s.y, s.z, s.vx, s.vy, s.vz, s.on_ground));
+    if (!despawn.empty())
+      write(*p.io, p.threshold, despawn);
+    for (const mc::world::OrbCollection& c : collections)
+      write(*p.io, p.threshold,
+            make_take_item_entity(c.orb_entity_id, c.player_entity_id, 1));
+  }
+  // The experience itself: Player.giveExperiencePoints, which only the
+  // collector's own client is told about (set_experience is per-player).
+  for (const mc::world::OrbCollection& c : collections) {
+    for (Player& p : g_players) {
+      if (p.entity_id != c.player_entity_id)
+        continue;
+      give_experience_points_raw(p, c.value);
+      send_experience_if_changed(p);
+      log::debug(p.name, " picked up ", c.value, " experience (level ", p.xp_level, ")");
+      break;
+    }
+  }
 }
 
 // Mirrors this session's open window into the registry, which is how the world
@@ -1227,9 +1470,8 @@ void registry_set_open_window(PlayState& st,
 // FurnaceResultSlot.checkTakeAchievements ->
 // AbstractFurnaceBlockEntity.awardUsedRecipesAndPopExperience: taking the output
 // pays out every craft recorded since the last take, as orbs popped at the
-// furnace. Entity pickup is not modelled yet, so the same total is credited to
-// the player's bar here; in vanilla the orbs fly over and do it. The two must
-// not both stand once pickup lands (see spawn_experience_orbs).
+// furnace. The orbs are real entities (award_experience_orbs) and the bar moves
+// when the player collects them a moment later, not here.
 void award_cooking_experience(PlayState& st, mc::world::BlockContainer& c) {
   if (!c.is_cooking())
     return;
@@ -1247,8 +1489,7 @@ void award_cooking_experience(PlayState& st, mc::world::BlockContainer& c) {
   const int bx = c.parts.empty() ? 0 : c.parts[0].x;
   const int by = c.parts.empty() ? 0 : c.parts[0].y;
   const int bz = c.parts.empty() ? 0 : c.parts[0].z;
-  spawn_experience_orbs(bx, by, bz, total);
-  give_experience_points(st, total);
+  award_experience_orbs(bx, by, bz, total);
   // Clearing RecipesUsed is part of the block entity's state, so the chunk has
   // to be written again even though no slot moved.
   if (st.settings->world)
@@ -2216,13 +2457,7 @@ void spawn_item_drop(int bx, int by, int bz, const mc::world::BlockDrop& drop) {
   }
   const int32_t eid = static_cast<int32_t>(g_next_entity_id.fetch_add(1));
   uint8_t uuid[16];
-  const uint64_t tag = static_cast<uint64_t>(eid);
-  for (int i = 0; i < 8; ++i)
-    uuid[i] = static_cast<uint8_t>(tag >> (8 * i));
-  for (int i = 0; i < 8; ++i)
-    uuid[8 + i] = static_cast<uint8_t>(0x40 + i);
-  uuid[6] = static_cast<uint8_t>((uuid[6] & 0x0F) | 0x40); // version 4 nibble
-  uuid[8] = static_cast<uint8_t>((uuid[8] & 0x3F) | 0x80); // RFC 4122 variant
+  invent_uuid(eid, 0x40, uuid);
 
   const double dx = static_cast<double>(bx) + 0.5;
   const double dy = static_cast<double>(by) + 0.5;
@@ -3975,6 +4210,9 @@ void kill_player(PlayState& st, const mc::world::DamageSource& source) {
 
   st.survival.health = 0.0f;
   st.survival.dead = true;
+  // The world tick looks the player up in the registry, so death has to be
+  // visible there too: a corpse pulls no orbs in and collects none.
+  with_me(st, [](Player& pl) { pl.dead = true; });
   broadcast_entity_event(st, kEntityEventDeath);
   maybe_send_health(st);
   // An open container is closed: a dead player cannot keep clicking a furnace.
@@ -4080,6 +4318,7 @@ void respawn_player(PlayState& st) {
   // defaults *are* those values (including the lastSent* sentinels), so the
   // struct is simply replaced.
   st.survival = mc::world::SurvivalState{};
+  with_me(st, [](Player& pl) { pl.dead = false; });
   st.death_announced = false;
 
   CommonSpawnInfo info;
@@ -5406,6 +5645,10 @@ bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& setting
   // Tell everyone else what this player is wearing (ServerEntity.sendPairingData
   // sends Set Equipment next to the spawn packet).
   broadcast_equipment(st);
+  // The orbs already lying in the world, paired with this new viewer
+  // (ServerEntity.sendPairingData). A client that joins after a payout has no
+  // way to learn about them otherwise.
+  send_live_orbs(st);
   st.survival_tick_ms = monotonic_ms();
 
   std::thread ka_thread([&st] {
@@ -5552,16 +5795,8 @@ void advance_world_time(int64_t delta_ticks) {
 
 namespace {
 
-std::mutex g_server_world_mutex;
-std::shared_ptr<mc::world::WorldInterface> g_server_world;
-
-// Chunk / in-chunk coordinate split, as used by every other block write here.
-int tick_chunk_of(int v) {
-  return v >= 0 ? v / 16 : (v - 15) / 16;
-}
-int tick_local_of(int v) {
-  return static_cast<int>(static_cast<unsigned>(v) & 0xFU);
-}
+// `tick_chunk_of` / `tick_local_of` (the chunk / in-chunk split every block
+// read here uses) are defined with the experience-orb section above.
 
 // AbstractFurnaceBlockEntity.setLit: rewrite the `lit` property of the block at
 // `pos` and tell every player about it.
@@ -5662,6 +5897,11 @@ void tick_world(int64_t delta_ticks) {
     std::lock_guard<std::mutex> lock(g_server_world_mutex);
     world = g_server_world;
   }
+  // Experience orbs first, and *before* the world check: an orb is an entity,
+  // not a container, and the void world has nothing to land on but still has to
+  // let them fall, merge and expire. Passed as a shared_ptr so the tick holds
+  // the world alive while it probes blocks.
+  tick_experience_orbs(delta_ticks, world);
   if (!world)
     return;
   for (const auto& c : world->live_containers()) {

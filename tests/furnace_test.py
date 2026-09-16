@@ -12,8 +12,11 @@ server must then actually *cook*, over the real wire protocol:
     client draws the burning model,
   * `container_set_slot` (0x14) when the input is consumed and the result
     appears, each tagged with a fresh container revision,
-  * the experience: taking the output pays the crafts the furnace recorded, and
-    `/xp query @s points` reports a bar that is no longer zero.
+  * the experience: taking the output drops experience *orbs* — real entities,
+    spawned with their value in synched data — which are pulled to the player,
+    collected (`take_item_entity`) and only then move the bar. The bar must
+    therefore still read zero at the moment of the take, and `/xp query @s
+    points` must report the collected total afterwards.
 
 The cook is driven by the server's tick loop, which advances 20 ticks a second;
 PLUSMC_TICK_SCALE multiplies that so the test does not have to sit through ten
@@ -56,6 +59,16 @@ CB_OPEN_SCREEN = 0x3B
 CB_SYSTEM_CHAT = 0x79
 CB_KEEP_ALIVE = 0x2C
 SB_KEEP_ALIVE = 0x1C
+# Experience orbs (milestone E follow-up): the entities the payout arrives as.
+CB_SPAWN_ENTITY = 0x01
+CB_ENTITY_POSITION_SYNC = 0x23
+CB_SET_ENTITY_DATA = 0x63
+CB_SET_EXPERIENCE = 0x67
+CB_TAKE_ITEM = 0x7C
+ENTITY_TYPE_EXPERIENCE_ORB = 49
+SB_MOVE_POS = 0x1E
+SB_SET_CARRIED_ITEM = 0x35
+ITEM_STONE = 1
 
 MENU_FURNACE = 14
 FURNACE_SLOTS = 39
@@ -155,7 +168,11 @@ def read_packet(sock, threshold):
 
 
 def position(x, y, z):
-    return struct.pack(">q", ((x & 0x3FFFFFF) << 38) | ((z & 0x3FFFFFF) << 12) | (y & 0xFFF))
+    # x<<38 | z<<12 | y, packed as an *unsigned* 64-bit word: a negative x sets
+    # the top bits, which no signed pack would take (the floor the test lays is
+    # 5x5, so x and z go negative).
+    packed = (((x & 0x3FFFFFF) << 38) | ((z & 0x3FFFFFF) << 12) | (y & 0xFFF)) & 0xFFFFFFFFFFFFFFFF
+    return struct.pack(">Q", packed)
 
 
 def read_stack(body, pos):
@@ -197,6 +214,7 @@ class Bot:
         self.sock = socket.create_connection((HOST, port), timeout=10)
         self.sock.settimeout(10)
         self.threshold = -1
+        self.entity_id = 0
 
     def send(self, pid, body=b""):
         self.sock.sendall(make_frame(varint(pid) + body, self.threshold))
@@ -245,6 +263,9 @@ class Bot:
         while True:
             pid, body = self.recv()
             if pid == 0x31:
+                # ClientboundLoginPacket starts with [i32 entity id], which the
+                # orb packets name as the collecting player.
+                self.entity_id = struct.unpack(">i", body[:4])[0]
                 break
         for _ in range(400):
             pid, body = self.recv()
@@ -275,6 +296,71 @@ def find(packets, pid):
         if p == pid:
             return body
     return None
+
+
+def all_of(packets, pid):
+    return [body for p, body in packets if p == pid]
+
+
+def orb_spawns(packets):
+    """[(entity id, value)] for every experience orb spawned, pairing each Add
+    Entity with the Set Entity Data that carries its value (the value arrives in
+    a later packet, so the two are collected in two passes)."""
+    values = {}
+    for body in all_of(packets, CB_SET_ENTITY_DATA):
+        eid, i = rd_varint(body, 0)
+        index = body[i]
+        i += 1
+        serializer, i = rd_varint(body, i)
+        raw = struct.unpack(">i", body[i:i + 4])[0]
+        if index == 8 and serializer == 1:  # DATA_VALUE, the Int serializer
+            values[eid] = raw
+    out = []
+    for body in all_of(packets, CB_SPAWN_ENTITY):
+        eid, i = rd_varint(body, 0)
+        i += 16  # uuid
+        etype, i = rd_varint(body, i)
+        if etype == ENTITY_TYPE_EXPERIENCE_ORB:
+            out.append((eid, values.get(eid, 0)))
+    return out
+
+
+def take_item_entity(body):
+    """take_item_entity (0x7c): [varint entity][varint player][varint amount]."""
+    eid, i = rd_varint(body, 0)
+    player, i = rd_varint(body, i)
+    amount, i = rd_varint(body, i)
+    return (eid, player, amount)
+
+
+def read_set_experience(body):
+    """set_experience (0x67): [f32 progress][varint level][varint total]."""
+    progress = struct.unpack(">f", body[0:4])[0]
+    level, i = rd_varint(body, 4)
+    total, i = rd_varint(body, i)
+    return (progress, level, total)
+
+
+def read_position_sync(body):
+    """sync_entity_position (0x23): [varint entity][f64 x/y/z][f64 vx/vy/vz]
+    [f32 yRot][f32 xRot][u8 onGround]."""
+    eid, i = rd_varint(body, 0)
+    x, y, z = struct.unpack(">ddd", body[i:i + 24])
+    return (eid, x, y, z)
+
+
+def read_block_update_pos(body):
+    """block_update (0x08): [i64 packed position][varint state], the position
+    packed x<<38 | z<<12 | y with each field sign-extended from its width."""
+    raw = struct.unpack(">q", body[0:8])[0]
+    x = raw >> 38
+    z = (raw >> 12) & 0x3FFFFFF
+    y = raw & 0xFFF
+    if z >= 0x2000000:
+        z -= 0x4000000
+    if y >= 0x800:
+        y -= 0x1000
+    return (x, y, z)
 
 
 def wait_listening(proc, timeout=20):
@@ -374,14 +460,36 @@ def main():
                                              # the flame is still alive at the
                                              # end of the test whatever the
                                              # machine's timing
+        give(bot, 39, ITEM_STONE, 64)        # hotbar 3: the floor
         drain(bot, 0.5)
-        place(bot, 0, FURNACE_Y - 1, 0, 1, 1)
+        # This world has no terrain at all — chunks missing on disk fall back to
+        # the void emitter — and an orb that leaves the furnace would fall
+        # forever. A 9x9 floor at FURNACE_Y - 2 (so its top face is the block
+        # below the furnace) catches the launch drift and gives the player
+        # somewhere to stand inside the orbs' 8-block pull range.
+        bot.send(SB_SET_CARRIED_ITEM, struct.pack(">h", 3))
+        seq = 1
+        # The floor is 9x9 and the server's block interaction range reaches 5.5
+        # blocks from the eye to the block's box, so the bot walks to each row
+        # and lays that row — which is what a player building a platform does.
+        # Standing in one spot would only reach the cells around it.
+        for dz in range(-4, 5):
+            bot.send(SB_MOVE_POS, struct.pack(">ddd", 0.5, float(FURNACE_Y), dz + 0.5)
+                     + bytes([1]))
+            for dx in range(-4, 5):
+                place(bot, dx, FURNACE_Y - 2, dz, 1, seq)
+                seq += 1
+        drain(bot, 1.0)
+        bot.send(SB_SET_CARRIED_ITEM, struct.pack(">h", 0))
+        place(bot, 0, FURNACE_Y - 1, 0, 1, seq)
         packets = drain(bot, 2.0)
-        upd = find(packets, CB_BLOCK_UPDATE)
-        assert upd is not None, f"placing the furnace produced no block update: {[hex(p) for p, _ in packets]}"
-        cold_state, _ = rd_varint(upd, 8)
+        furnace_updates = [b for b in all_of(packets, CB_BLOCK_UPDATE)
+                           if read_block_update_pos(b) == (0, FURNACE_Y, 0)]
+        assert furnace_updates, (
+            f"placing the furnace produced no block update: {[hex(p) for p, _ in packets]}")
+        cold_state, _ = rd_varint(furnace_updates[0], 8)
         assert cold_state != 0, "the placed furnace must not be air"
-        print(f"  furnace placed (state {cold_state})")
+        print(f"  furnace placed on a 9x9 floor (state {cold_state})")
 
         # Right-click it: open_screen (menu 14) + the 39-slot content + the four
         # data slots, which the client has no other way to learn.
@@ -469,11 +577,7 @@ def main():
             elif p == CB_BLOCK_UPDATE:
                 # Block Update: [i64 position][varint state id], with the
                 # position packed x<<38 | z<<12 | y (see `position` above).
-                raw = struct.unpack(">q", b[0:8])[0]
-                x = raw >> 38
-                z = (raw >> 12) & 0x3FFFFFF
-                y = raw & 0xFFF
-                if x == 0 and y == FURNACE_Y and z == 0:
+                if read_block_update_pos(b) == (0, FURNACE_Y, 0):
                     lit_state, _ = rd_varint(b, 8)
         assert progress, f"the furnace never reported a data slot: {[hex(p) for p, _ in packets]}"
         assert progress.get(0, 0) > 0, f"the flame is not burning: {progress}"
@@ -502,6 +606,26 @@ def main():
         print("  3 iron ingots smelted, 0 ore, fuel unit consumed, flame still alight")
 
         # --- taking the output pays the experience the furnace recorded -------
+        # It pays it as *orbs*: real entities that fly to the nearest player and
+        # are collected there (ExperienceOrb.award -> playerTouch ->
+        # giveExperiencePoints). So the bar is still empty at the moment of the
+        # take and moves on its own once an orb reaches us.
+        #
+        # Stand next to the furnace *first* — which is what a player taking an
+        # output does, and the only setup that is deterministic: the pull has to
+        # be there from the orb's first tick, or the launch velocity carries it
+        # off the floor before anything reaches it.
+        stand = (0.5, float(FURNACE_Y), 1.5)
+        bot.send(SB_MOVE_POS, struct.pack(">ddd", *stand) + bytes([1]))
+        drain(bot, 0.5)
+        bot.send(0x09, varint(len("/xp query @s points")) + b"/xp query @s points")
+        packets = drain(bot, 2.0)
+        chats = [chat_text(b) for p, b in packets if p == CB_SYSTEM_CHAT]
+        assert any("experience points" in c for c in chats), f"unexpected /xp reply: {chats}"
+        assert any(re.search(r"\b0 experience points", c) for c in chats), (
+            f"nothing has been collected yet, so the bar must still be empty: {chats}")
+        print("  the bar is still empty before the take: the payout is not a credit")
+
         bot.send(SB_CONTAINER_CLICK, click_body(window, state, SLOT_RESULT, 0, 0))
         packets = drain(bot, 1.0)
         state = latest_state(packets, state)
@@ -509,16 +633,84 @@ def main():
         # the click is a swap), leaving the cursor empty again.
         bot.send(SB_CONTAINER_CLICK,
                  click_body(window, state, SLOT_HOTBAR_FIRST, 0, 0, (ITEM_IRON_INGOT, 3)))
-        drain(bot, 1.0)
+        packets += drain(bot, 1.0)
+        # Everything from the take onwards: the orbs are spawned by the click
+        # and collected by the tick a few ticks later, so the spawn, the position
+        # syncs, the pickup and the set_experience can all land inside the drain
+        # windows below. A drain that is thrown away loses them.
+        seen = list(packets)
+
+        # The orbs themselves: an experience_orb (entity type 49) spawned at the
+        # furnace, carrying its value in synched data. (Their flight — gravity,
+        # the pull, the position syncs — is pinned in tests/xp_orb_test.cpp and
+        # tests/drop_packet_test.cpp; here the question is what the wire pays.)
+        orbs = orb_spawns(packets)
+        assert orbs, f"taking the output must drop experience orbs: {[hex(p) for p, _ in packets]}"
+        assert all(v >= 1 for _, v in orbs), f"an orb worth nothing: {orbs}"
+        orb_ids = {eid for eid, _ in orbs}
+        worth = sum(v for _, v in orbs)
+        print(f"  the payout arrived as {len(orbs)} orb(s) worth {worth} points: {orbs}")
+
+        # Now wait for them to reach the player, and for the payout to finish.
+        #
+        # The wait is for the *bar* to settle rather than for a take count,
+        # because a split award can merge: ExperienceOrb.tryMergeToExisting
+        # takes the rung right after a fresh orb when it lands inside that orb's
+        # 1x1x1 box with the same value, and the `count` it adds is not on the
+        # wire (only DATA_VALUE is) — so one orb *entity* can take several
+        # pickups, two ticks apart (Player.takeXpDelay). Counting takes against
+        # spawns would therefore be wrong for exactly the payouts that merged.
+        deadline = time.time() + 12.0
+        took = []
+        bar = []
+        settled = -1
+        quiet = 0
+        while time.time() < deadline:
+            seen += drain(bot, 0.4)
+            took = [take_item_entity(b) for b in all_of(seen, CB_TAKE_ITEM)]
+            bar = [read_set_experience(b) for b in all_of(seen, CB_SET_EXPERIENCE)]
+            if took and bar and bar[-1][2] > 0:
+                if len(took) == settled:
+                    quiet += 1
+                    if quiet >= 3:  # three windows with no further pickup
+                        break
+                else:
+                    quiet = 0
+            settled = len(took)
+        assert took, "the orb was never collected (take_item_entity)"
+        assert all(amount == 1 for _e, _p, amount in took), (
+            f"an orb is taken one at a time: {took}")
+        assert all(player == bot.entity_id for _e, player, _a in took), (
+            f"the orbs must be taken by our own player ({bot.entity_id}): {took}")
+        assert {e for e, _p, _a in took} == orb_ids, (
+            f"every orb that spawned must be collected, and every take must name "
+            f"one of them: {took} vs {orbs}")
+        moved = [t for t in bar if t[2] > 0]
+        assert moved, f"collecting an orb must move the experience bar: {bar}"
+        # The bar is worth exactly the orbs, not the orbs plus a credit: this is
+        # the whole point of the change. Each take credits the value of the orb
+        # it names.
+        value_of = dict(orbs)
+        credited = sum(value_of[e] for e, _p, _a in took)
+        assert moved[-1][2] == credited, (
+            f"the bar must hold exactly what was collected ({credited}): {bar}")
+        # ...and that number is the furnace's own: three iron ingots at 0.7 xp
+        # is floor(2.1) = 2 (createExperience), plus the one the 0.1 fraction
+        # beats one time in ten, so 2 or 3 — never a figure that ignores the
+        # recipes. This is what makes the equality above a statement about the
+        # orbs rather than about the test's own arithmetic.
+        assert 2 <= moved[-1][2] <= 3, (
+            f"three smelted iron ingots are worth 2 or 3 experience, got {moved[-1][2]}")
+        print(f"  collected {len(took)} take(s) of {len(orbs)} orb(s) "
+              f"(a merged orb takes once per orb in its stack); the bar is now "
+              f"{moved[-1][2]}")
 
         bot.send(0x09, varint(len("/xp query @s points")) + b"/xp query @s points")
         packets = drain(bot, 2.0)
         chats = [chat_text(b) for p, b in packets if p == CB_SYSTEM_CHAT]
-        assert chats, f"/xp query said nothing: {chats}"
-        assert any("experience points" in c for c in chats), f"unexpected /xp reply: {chats}"
         assert any(re.search(r"\b[1-9]\d* experience points", c) for c in chats), (
-            f"three smelts must have paid experience points, got {chats}")
-        print(f"  xp after taking the output: {chats[-1]}")
+            f"the collected orbs must show in /xp query: {chats}")
+        print(f"  xp after collecting the orbs: {chats[-1]}")
 
         bot.close()
         print("PASS furnace")
