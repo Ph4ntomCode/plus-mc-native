@@ -1532,3 +1532,124 @@ premise it can rest on. The rule is applied where the damage is, which is:
   stand, a spectator), no projectile deflection and no enchantment scaling. The
   gate is only on the attack *packet*: `/damage` is an operator command and still
   applies its damage wherever it is aimed.
+
+## Serverbound packet audit — interaction ranges (done)
+
+The sword's missing wall check raised the general question, so the audit asked it
+of every serverbound handler in the play table: **what does this packet name, and
+is that place anywhere near where the player says it is?** The method was to read
+vanilla's own handler for each one — `build/_decomp/net/minecraft/server/network/ServerGamePacketListenerImpl.java`,
+`ServerPlayerGameMode.java`, `AbstractContainerMenu.java` — and compare the two
+position-by-position instead of guessing from the packet's shape.
+
+### What was missing
+
+| packet | vanilla checks | before | now |
+|---|---|---|---|
+| `block_place` (0x42) | `isWithinBlockInteractionRange(pos, 1.0)` (line 1316) **and** the cursor | neither | both, in vanilla's order |
+| `block_dig` (0x29) | `isWithinBlockInteractionRange(pos, 1.0)` (`handleBlockBreakAction` line 155) | nothing | both, for the three dig actions |
+| `container_click` (0x0e) / any open menu | `containerMenu.stillValid(player)` on every player tick (line 119), i.e. `isWithinBlockInteractionRange(pos, 4.0)` — 8.5 blocks | window id + state id only, which say nothing about *where* the player is | re-checked every survival tick and closed with the cursor returned |
+| `set_creative_slot` (0x38) | the whole body sits inside `player.hasInfiniteMaterials()` (`abilities.instabuild`, `Player.java:1197`) | no game-mode gate at all | refused unless the player is creative |
+
+**The block paths were the real hole.** A placement 40 blocks away — or from the
+void, with no world under the client at all — was accepted and written, and the
+dig path had no range test either, so a bot could mine a chunk it had never walked
+to. `handleUseItemOn`'s *second* check was missing as well: the hit location the
+packet carries has to sit on the block it claims (`|location - atCenterOf(pos)| <
+1.0000001` per axis, line 1321), which is what stops a client naming the block it
+*wishes* it had clicked while sending the coordinates of the one it actually
+clicked. Both refusals still ack the sequence, because vanilla calls
+`ackBlockChangesUpTo` *before* either check — a client's pending prediction is
+answered rather than left to hang.
+
+**The creative slot write was the sharpest one.** `handle_set_creative_slot`
+checked the slot range and the stack's own max size, but never *whose* client was
+speaking, so a survival client could conjure any item into any slot of its own
+inventory with one packet. Vanilla puts the entire handler body inside
+`hasInfiniteMaterials()`, and that is now the gate here.
+
+**And a menu was a place without a place.** `handle_window_click` validated the
+window id and the state id and nothing else, so a client that opened a chest and
+then walked a hundred blocks away could keep clicking it — with the block gone, in
+the end, because nothing re-checked that either. `AbstractContainerMenu.stillValid`
+is now modelled on the survival clock: the block must still be the one the menu
+opened, and the player within `isWithinBlockInteractionRange(pos, 4.0)` (8.5
+blocks, the menus' much looser buffer) of it, or the screen closes and the cursor
+comes home.
+
+### The shared geometry
+
+`world/interaction.h` holds it: `block_within_interaction_range` is
+`Player.isWithinBlockInteractionRange` — the distance from the **eye** to the
+*nearest point of the block's unit cube* (`AABB(pos).distanceToSqr(eye) <
+(range + buffer)^2`, `Player.java:1895`), never to its centre, so a block underfoot
+is 1.6 blocks away while its centre is 2.1. `cursor_within_block` is the
+`use_item_on` cursor rule. The constants carry their citations:
+`BLOCK_INTERACTION_RANGE` 4.5 and `ENTITY_INTERACTION_RANGE` 3.0
+(`Attributes.java:23,28`), the 1.0 lag buffer both block paths pass, the 3.0 the
+entity paths pass, and the menus' 4.0.
+
+### What the audit found already correct
+
+- **`attack` (0x01)** had its entity reach (`ENTITY_INTERACTION_RANGE` +
+  `handleAttack`'s 3.0 buffer = 6.0) and, since the previous section, line of
+  sight. Nothing to add.
+- **Everything else** in the play table either carries no place (`chat_message`,
+  `keep_alive`, `position*`, `arm_animation`, `player_input`, `client_command`,
+  `player_command`, the recipe-book packets) or is a command, which is an
+  operator's authority rather than a client's claim.
+- **There is no serverbound `interact` packet at all** — right-clicking an entity
+  is simply not implemented yet, so the `handleInteract` range rule has nothing to
+  apply to. When it lands, `world/interaction.h` already carries the constants for
+  it.
+
+### Verification
+
+- **`tests/interaction_test.cpp`** (new, `ctest -R interaction`): the geometry
+  alone, in vanilla's terms — a block beside the player at 0 blocks, a block on
+  the far side of the 5.5 limit refused, the eye-to-*box* distance rather than the
+  eye-to-centre one (the whole point), the 8.5-block menu buffer, and the cursor
+  rule's slack: every point of the block's own box passes, a hit location a block
+  and a half away does not.
+- **`tests/block_interact_test.py`**: a placement 40 blocks away is refused with
+  no block update and an ack carrying the refused sequence; a placement whose
+  cursor is 40 blocks off the block is refused the same way; a dig 40 blocks away
+  is refused. All three stand right next to the placement that *does* land, so the
+  refusals are statements about the distance and not about a broken packet.
+- **`tests/container_gui_test.py`**: the bot walks 40 blocks from its chest, the
+  menu closes by itself, and a click on the window it has dropped is answered with
+  nothing at all.
+- **`tests/mobs_test.py`**: a survival client's `set_creative_slot` is refused,
+  with a creative client's identical write as the positive control.
+- **Nine wire tests had to place their bots where they interact.** The gates are
+  measured from where the client says it is, so a harness that stood at spawn and
+  placed blocks or opened containers tens of blocks away — which is what every
+  fixture did, and what made the missing check invisible — now sends
+  `move_player_pos` (0x1e) first, the way a real client always has: the container
+  fixtures stand on the block they are about to click, `block_interact` stands
+  beside the blocks it places, and the furnace fixture lays its floor row by row,
+  walking to each row because one spot cannot reach a 9x9 platform inside 5.5
+  blocks. That churn is the clearest evidence the audit found something real.
+
+### Honest limitations
+
+- **There is no movement validation**, so the range is measured against a position
+  the client is still free to lie about. A hacked client can teleport next to a
+  chest and then legitimately reach it; what the gates close is the *remote*
+  packet, not teleportation. Server-side movement checks (speed, `moved wrongly`)
+  are their own milestone.
+- **The menu re-check rides the survival clock**, which is advanced by recognized
+  serverbound packets (`tick_survival_on_packet`) rather than by a free-running
+  tick: a player who walks away and then sends nothing keeps the screen open until
+  their next packet. The world tick that advances furnaces does not run it, because
+  it has no session to close a screen on.
+- **The cursor check keeps vanilla's own slack**: the tolerance is a full
+  half-block wider than the block's box on each side (float packing), so a client
+  may lie by up to a block about *where* on the block it hit. Vanilla's range is
+  measured from the block, not from the cursor, so no range test can do better —
+  and this one is deliberately not tightened past vanilla.
+- **`isWithinAttackRange`'s item component is not modelled**: a weapon with an
+  `ATTACK_RANGE` modifier would change the swing range in vanilla
+  (`AttackRange.defaultFor`), and here it is always `ENTITY_INTERACTION_RANGE` +
+  3.0. No current item carries one (the item generator emits damage and speed only,
+  and spears are not in the table).

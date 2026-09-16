@@ -632,6 +632,13 @@ def main():
         step("-> hotbar 0 = diamond sword, hotbar 1 = stone (creative slots)")
         bot.send(SB_SET_CREATIVE_SLOT, struct.pack(">h", 36) + varint(1)
                  + varint(ITEM_DIAMOND_SWORD) + b"\x00\x00")
+        # The stone for the wall goes into hotbar 1 *now*, while the player is
+        # still creative. It has to: the whole body of
+        # ServerGamePacketListenerImpl.handleSetCreativeModeSlot sits inside
+        # `if (this.player.hasInfiniteMaterials())`, so a survival client cannot
+        # write a slot at all. That is what the wall phase below honours by
+        # switching the *held* hotbar slot instead of conjuring the block into
+        # one, and it is why the sword can stay in hotbar 0 for the fight.
         bot.send(SB_SET_CREATIVE_SLOT, struct.pack(">h", 37) + varint(64)
                  + varint(ITEM_STONE) + b"\x00\x00")
         time.sleep(0.2)
@@ -661,6 +668,23 @@ def main():
         assert "survival" in feedback(packets).lower(), feedback(packets)
         step("  OK the player is in survival")
 
+        # ...and in survival a set_creative_slot is refused outright. The whole
+        # body of ServerGamePacketListenerImpl.handleSetCreativeModeSlot sits
+        # inside `if (this.player.hasInfiniteMaterials())` (Player.java:1197), so
+        # the packet that put the sword in hotbar 0 a moment ago must now do
+        # nothing at all: no slot echo, no inventory change. Without the gate a
+        # survival client could conjure any item into any of its own slots with
+        # one packet, which is the hole the audit closed.
+        step("-> the same set_creative_slot must now be refused")
+        bot.send(SB_SET_CREATIVE_SLOT, hotbar2_write)
+        packets = drain(bot, 0.8)
+        written = [read_set_slot_header(b) for b in all_of(packets, CB_CONTAINER_SET_SLOT)]
+        written = [s for s in written if s is not None and s[2] == 38]
+        assert not written, (
+            "a survival client's creative slot write must be refused, but the "
+            f"server echoed it: {written}")
+        # The write was byte-identical to the one echoed a moment ago in creative,
+        # so the silence here is the gate and not a truncated packet.
         step("  OK no slot echo (hotbar 2 left alone)")
 
         # --- 1. /summon -------------------------------------------------------
@@ -776,6 +800,10 @@ def main():
         # what this phase tests is the sight break, not the bearing.
         send_chat_command(bot, "tp 0.5 64.0 4.5")
         drain(bot, 0.3)
+        # Select the stone out of hotbar 1 rather than writing it into a slot:
+        # the player is in survival now, and a survival client's
+        # set_creative_slot is refused (handleSetCreativeModeSlot gates the whole
+        # body on hasInfiniteMaterials). The sword stays in hotbar 0.
         bot.send(SB_SET_CARRIED_ITEM, struct.pack(">h", 1))
         time.sleep(0.2)
         drain(bot, 0.2)

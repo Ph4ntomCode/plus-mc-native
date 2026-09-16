@@ -104,6 +104,12 @@ class Bot:
     def close(self):
         try: self.sock.close()
         except: pass
+    def move_to(self, x, y, z, ground=1):
+        # ServerboundMovePlayerPos (0x1e): feet x/y/z + on-ground flag. The
+        # server's block interaction range is measured from where the client says
+        # it is, so the bot has to stand next to the block it places; the world
+        # spawn (8.5, 100, 8.5) is nine blocks from the target below.
+        self.send(0x1e, struct.pack(">ddd", x, y, z) + bytes([ground]))
     def join(self):
         hs = (varint(0)+varint(PROTO)+varint(len(HOST))+HOST.encode()+struct.pack(">H",0)+varint(2))
         self.sock.sendall(make_frame(hs,-1))
@@ -196,6 +202,9 @@ def main():
         except (socket.timeout,EOFError):
             pass
         bot.sock.settimeout(10)
+        # Stand beside the block this test places, at (0, 100, 1).
+        bot.move_to(0.5, 101.0, 0.5)
+        time.sleep(0.2)
         # creative slot: menu slot 36 = hotbar slot 0, one stack of stone
         # ([count VarInt][item id VarInt][empty DataComponentPatch]);
         # see tests/block_interact_test.py for the layout notes.

@@ -198,6 +198,15 @@ class Bot:
         except OSError:
             pass
 
+    def move_to(self, x, y, z, ground=1):
+        """ServerboundMovePlayerPos (0x1e): feet x/y/z + on-ground flag.
+
+        The server measures its block interaction range (4.5 + a 1.0 lag buffer,
+        from the eye to the block's box) from where the client says it is, so a
+        bot has to stand next to what it clicks — as a real client always does.
+        """
+        self.send(0x1e, struct.pack(">ddd", x, y, z) + bytes([ground]))
+
     def join(self):
         hs = (varint(0) + varint(PROTO) + varint(len(HOST)) + HOST.encode()
               + struct.pack(">H", 0) + varint(2))
@@ -351,6 +360,11 @@ def main():
         bot = Bot("ChestBot1", port)
         bot.join()
         drain(bot, 1.0)
+        # Stand on top of the chest this bot is about to place: feet at
+        # CHEST_Y + 1 (the chest occupies CHEST_Y), which puts the eye within
+        # reach of both the block below it and the chest itself.
+        bot.move_to(0.5, CHEST_Y + 1.0, 0.5)
+        time.sleep(0.2)
 
         # Put a chest in hotbar slot 0 (creative slot 36 == menu hotbar 0) and
         # place it on top of (0, CHEST_Y-1, 0).
@@ -532,6 +546,46 @@ def main():
         assert slots[1] == (ITEM_DIRT, 64), f"dirt should land in slot 1, got {slots[1]}"
         print("  shift-click moved 64 dirt into chest slot 1 (container-only change)")
 
+        # --- AbstractContainerMenu.stillValid --------------------------------
+        # A menu is a *place*, and vanilla re-checks it on every player tick:
+        # `if (!this.containerMenu.stillValid(this)) closeContainer()`
+        # (ServerPlayer.doTick line 700), where stillValid is
+        # `isWithinBlockInteractionRange(pos, 4.0)` (AbstractContainerMenu line
+        # 119) — 8.5 blocks from the eye to the block. `handle_window_click`
+        # checks the window id and the state id instead, which says nothing about
+        # where the player is, so without this the chest stays clickable from
+        # anywhere in the world.
+        print("-> walking away from the chest must close it")
+        far_x = 40.5
+        for _ in range(4):
+            bot.move_to(far_x, CHEST_Y + 1.0, 0.5)
+            time.sleep(0.06)
+        packets = drain(bot, 1.0)
+        assert find(packets, CB_CONTAINER_CLOSE) is not None, (
+            f"walking 40 blocks away must close the chest: {[hex(p) for p, _ in packets]}")
+        print("  OK the chest closed once the player was out of range")
+        # ...and a click on the window we have dropped is ignored outright: no
+        # slot update, no content resync, no cursor. `handle_window_click`'s
+        # window-id check is what drops it (the window the client names is not the
+        # one we have open), and the resync the *stale*-revision path sends is
+        # deliberately not reached, so nothing at all comes back.
+        bot.send(SB_CONTAINER_CLICK, click(1, 0, 0, 0, 0))
+        packets = drain(bot, 1.0)
+        dropped = [b for p, b in packets
+                   if p in (CB_CONTAINER_SET_CONTENT, CB_CONTAINER_SET_SLOT)
+                   and rd_varint(b, 0)[0] == 1]
+        assert not dropped, f"a click on the closed window must be dropped: {dropped}"
+        print("  OK a click on the closed window was dropped (no answer for window 1)")
+        # Walk back for the persistence phase below, and reopen the chest.
+        for _ in range(3):
+            bot.move_to(0.5, CHEST_Y + 1.0, 0.5)
+            time.sleep(0.06)
+        drain(bot, 0.5)
+        place(bot, 0, CHEST_Y, 0, 1, 3)
+        packets = drain(bot, 2.0)
+        assert find(packets, CB_OPEN_SCREEN) is not None, "the chest must reopen"
+        print("  OK the chest reopened at home")
+
         # No close: the shutdown flush must persist the click on its own.
         bot.close()
         time.sleep(0.5)
@@ -585,6 +639,8 @@ def main():
             bot2 = Bot("ChestBot2", port2)
             bot2.join()
             drain(bot2, 1.0)
+            bot2.move_to(0.5, CHEST_Y + 1.0, 0.5)
+            time.sleep(0.2)
             # Place the *same* block state check: the chest is already there, so
             # just right-click it.
             place(bot2, 0, CHEST_Y, 0, 1, 1)

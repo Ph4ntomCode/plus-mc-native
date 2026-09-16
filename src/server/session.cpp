@@ -40,6 +40,7 @@
 #include "world/cooking.h"
 #include "world/damage.h"
 #include "world/experience_orb.h"
+#include "world/interaction.h"
 #include "world/inventory.h"
 #include "world/item.h"
 #include "world/item_registry.h"
@@ -2773,6 +2774,32 @@ bool is_y_in_world(int y, const SessionSettings& s) {
   return y >= min_y && y <= max_y;
 }
 
+// Defined with the rest of the player-state readers below; the block handlers need
+// the eye position for their range checks and are defined before it.
+void player_position(const PlayState& st, double* x, double* y, double* z);
+// Likewise, for the handlers whose vanilla body is gated on the game mode (the
+// creative-only slot write).
+uint8_t current_gamemode(const PlayState& st);
+
+// Player.getEyeY: where a range check measures from — the feet position plus the
+// standing eye height (PLAYER_DIMENSIONS eyeHeight 1.62).
+void player_eye_position(const PlayState& st, double* x, double* y, double* z) {
+  player_position(st, x, y, z);
+  *y += 1.62;
+}
+
+// Player.isWithinBlockInteractionRange(pos, 1.0), which *both* block paths check
+// first: `ServerGamePacketListenerImpl.handleUseItemOn` before it opens a menu or
+// places anything, and `ServerPlayerGameMode.handleBlockBreakAction` before it
+// starts, aborts or finishes a dig. A refused packet is acknowledged like any
+// other (vanilla acks the sequence either way) and changes nothing.
+bool block_in_reach(const PlayState& st, int bx, int by, int bz,
+                    double buffer = mc::world::kBlockInteractionBuffer) {
+  double ex = 0.0, ey = 0.0, ez = 0.0;
+  player_eye_position(st, &ex, &ey, &ez);
+  return mc::world::block_within_interaction_range(bx, by, bz, ex, ey, ez, buffer);
+}
+
 void handle_block_dig(PlayState& st, mc::net::Reader& r) {
   // ServerboundPlayerActionPacket: [action VarInt][position i64][face u8][sequence VarInt]
   uint32_t action = 0;
@@ -2784,6 +2811,15 @@ void handle_block_dig(PlayState& st, mc::net::Reader& r) {
 
   const BlockPos p = decode_block_pos(pos_raw);
   const int x = p.x, y = p.y, z = p.z;
+
+  // ServerPlayerGameMode.handleBlockBreakAction's first line: the block has to be
+  // inside the player's block interaction range. It applies to the three dig
+  // actions (the drop and release ones below carry a meaningless position).
+  if (action <= 2 && !block_in_reach(st, x, y, z)) {
+    log::debug(st.name, " dig refused: (", x, ", ", y, ", ", z, ") is out of reach");
+    write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(sequence)));
+    return;
+  }
 
   // Action enum (from decompiled ServerboundPlayerActionPacket$Action):
   // 0=START_DESTROY_BLOCK, 1=ABORT_DESTROY_BLOCK, 2=STOP_DESTROY_BLOCK,
@@ -3023,6 +3059,27 @@ void handle_block_place(PlayState& st, mc::net::Reader& r) {
 
   const BlockPos b = decode_block_pos(pos_raw);
   const int bx = b.x, by = b.y, bz = b.z;
+
+  // ServerGamePacketListenerImpl.handleUseItemOn's two sanity checks, in its own
+  // order (line 1316 then 1320), both before anything is opened or placed: the
+  // block has to be inside the player's block interaction range
+  // (`isWithinBlockInteractionRange(pos, 1.0)`), and the cursor has to sit on the
+  // block it claims to have hit (the per-axis `|location - atCenterOf(pos)| <
+  // 1.0000001` at line 1321, which is what stops a client from naming a block on
+  // the other side of the world). Both refusals still ack the sequence: vanilla
+  // calls `ackBlockChangesUpTo` *before* either check, so a client's pending
+  // prediction is always answered rather than left to hang.
+  if (!block_in_reach(st, bx, by, bz)) {
+    log::debug(st.name, " placement refused: (", bx, ", ", by, ", ", bz, ") is out of reach");
+    write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(sequence)));
+    return;
+  }
+  if (!mc::world::cursor_within_block(cursor_x, cursor_y, cursor_z)) {
+    log::debug(st.name, " placement refused: cursor (", cursor_x, ", ", cursor_y, ", ",
+               cursor_z, ") is not on ", bx, ", ", by, ", ", bz);
+    write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(sequence)));
+    return;
+  }
 
   // Right-clicking a container block opens its menu (vanilla's
   // ServerPlayerGameMode.useItemOn -> ChestBlock.useWithoutItem). Sneaking
@@ -3937,6 +3994,15 @@ void handle_set_creative_slot(PlayState& st, mc::net::Reader& r) {
   // Vanilla rejects a stack larger than its own max stack size.
   if (!stack.empty() && stack.count > stack.max_stack_size())
     return;
+  // ...and only a creative player may write one at all: the whole body of
+  // `ServerGamePacketListenerImpl.handleSetCreativeModeSlot` sits inside
+  // `if (this.player.hasInfiniteMaterials())`, i.e. `abilities.instabuild`
+  // (Player.java:1197), which is exactly what a creative game mode grants.
+  // Without this gate a survival client could conjure any item into any slot
+  // of its own inventory with one packet, since the slot and count checks above
+  // say nothing about *whose* client is allowed to speak.
+  if (current_gamemode(st) != 1)
+    return;
   // Only the creative inventory screen sends this packet (its
   // CreativeInventoryListener is the sole caller of handleCreativeModeItemAdd),
   // so if we still think a container is open, the client has already left it.
@@ -4247,7 +4313,8 @@ void player_position(const PlayState& st, double* x, double* y, double* z) {
 // .handleAttack: Attributes.ENTITY_INTERACTION_RANGE (3.0 — `AttackRange
 // .defaultFor(player)` uses it whenever the weapon has no ATTACK_RANGE component)
 // plus the 3.0-block buffer the handler passes for lag.
-constexpr double kPlayerAttackReach = 6.0;
+constexpr double kPlayerAttackReach =
+    mc::world::kPlayerEntityInteractionRange + mc::world::kPlayerInteractionLagBuffer;
 
 // The player's yaw in degrees, for the knockback direction (Player.attack
 // pushes along the attacker's look vector) and the mob's facing.
@@ -4872,6 +4939,28 @@ void step_survival(PlayState& st) {
     // A dead player is a corpse: nothing ticks but the clock.
     maybe_send_health(st);
     return;
+  }
+  // AbstractContainerMenu.stillValid, re-evaluated on every player tick
+  // (ServerPlayer.doTick line 700, and the same test in tick at line 644): the
+  // block the menu belongs to must still be there and the player within block
+  // interaction range plus the menus' own 4.0 buffer — 8.5 blocks — or vanilla
+  // closes the screen and hands the cursor back. `handle_window_click` checks
+  // the window id and its state id instead, which says nothing about *where* the
+  // player is: without this a client could stand in the void and keep clicking a
+  // chest it left a hundred blocks ago. The player menu (window 0) belongs to no
+  // block and is never closed this way.
+  if (st.block_menu() && st.settings->world) {
+    const std::string want =
+        st.open.container ? st.open.container->block : std::string(menu_block_name(st.menu_kind));
+    const bool there =
+        want.empty() ||
+        world_block_at(*st.settings, st.open.x, st.open.y, st.open.z).name == want;
+    if (!there || !block_in_reach(st, st.open.x, st.open.y, st.open.z,
+                                  mc::world::kContainerValidityBuffer)) {
+      log::debug(st.name, " window ", st.open.id, " closed: the block at (", st.open.x, ", ",
+                 st.open.y, ", ", st.open.z, ") is ", there ? "out of reach" : "gone");
+      close_open_window(st, true);
+    }
   }
   const mc::world::SurvivalContext ctx = survival_context(st);
   if (mc::world::tick_air(st.survival, ctx, 0.0))

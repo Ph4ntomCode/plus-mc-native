@@ -184,6 +184,15 @@ class Bot:
         except OSError:
             pass
 
+    def move_to(self, x, y, z, ground=1):
+        """ServerboundMovePlayerPos (0x1e): feet x/y/z + on-ground flag.
+
+        The server measures its block interaction range (4.5 + a 1.0 lag buffer,
+        from the eye to the block's box) from where the client says it is, so a
+        bot has to stand next to what it clicks — as a real client always does.
+        """
+        self.send(0x1e, struct.pack(">ddd", x, y, z) + bytes([ground]))
+
     def join(self):
         hs = (varint(0) + varint(PROTO) + varint(len(HOST)) + HOST.encode()
               + struct.pack(">H", 0) + varint(2))
@@ -384,6 +393,11 @@ def main():
         bot.join()
         drain(bot, 1.0)
         print("  joined")
+        # Stand on top of the stonecutter this bot places: feet at
+        # STONECUTTER_Y + 1, so both the block below it and the block itself are
+        # inside the interaction range.
+        bot.move_to(0.5, STONECUTTER_Y + 1.0, 0.5)
+        time.sleep(0.2)
 
         # Creative writes drop any open window, so the input stack goes into the
         # hotbar *before* the menu is opened.

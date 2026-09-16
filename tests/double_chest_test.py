@@ -240,6 +240,15 @@ class Bot:
         except OSError:
             pass
 
+    def move_to(self, x, y, z, ground=1):
+        """ServerboundMovePlayerPos (0x1e): feet x/y/z + on-ground flag.
+
+        The server measures its block interaction range (4.5 + a 1.0 lag buffer,
+        from the eye to the block's box) from where the client says it is, so a
+        bot has to stand next to what it clicks — as a real client always does.
+        """
+        self.send(0x1e, struct.pack(">ddd", x, y, z) + bytes([ground]))
+
     def join(self):
         """Runs the handshake; returns the number of chunk packets consumed.
 
@@ -431,6 +440,10 @@ def main():
             f"the 289-chunk burst must be paced, arrived in {burst_secs:.2f}s")
         print(f"  spawn burst: {chunks} chunks paced over {burst_secs:.1f}s")
         drain(bot, 1.0)
+        # Stand on top of the chest pair this bot places: feet at CHEST_Y + 1,
+        # between the two cells (0, CHEST_Y, 0) and (1, CHEST_Y, 0).
+        bot.move_to(0.5, CHEST_Y + 1.0, 0.5)
+        time.sleep(0.2)
 
         # --- 1. one chest goes down on its vanilla default state -------------
         give(bot, 36, ITEM_CHEST, 4)

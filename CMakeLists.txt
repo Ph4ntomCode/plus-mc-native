@@ -186,6 +186,17 @@ if(BUILD_TESTING)
   add_test(NAME mob
     COMMAND plusmc-mob-test)
 
+  # The serverbound packet audit: the interaction ranges every positional
+  # handler validates against (the block sphere, the box-vs-centre measurement
+  # and the cursor tolerance).
+  add_executable(plusmc-interaction-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/interaction_test.cpp)
+  target_link_libraries(plusmc-interaction-test PRIVATE plusmc-core)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(plusmc-interaction-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME interaction
+    COMMAND plusmc-interaction-test)
+
   # Milestone F: the survival layer — damage types, armour, the damage
   # pipeline, hunger, air, fall damage, eating and the packets they raise.
   add_executable(plusmc-survival-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/survival_test.cpp)

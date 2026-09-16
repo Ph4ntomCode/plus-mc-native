@@ -121,6 +121,15 @@ class Bot:
         try: self.sock.close()
         except OSError: pass
 
+    def move_to(self, x, y, z, ground=1):
+        """ServerboundMovePlayerPos (0x1e): feet x/y/z doubles + on-ground flag.
+
+        A real client sends this every tick, and the server measures its
+        interaction ranges from where it says it is (Player.isWithinBlockInteraction
+        Range), so a bot that wants to place or dig has to stand there first.
+        """
+        self.send(0x1e, struct.pack(">ddd", x, y, z) + bytes([ground]))
+
     def join(self):
         """Run handshake + login + configuration. Blocks until play phase."""
         # Handshake
@@ -262,6 +271,15 @@ def main():
         # Drain initial packets (chunks, etc.)
         drain_packets(bot1, timeout=1.0)
 
+        # Stand beside the blocks this test places and digs. The server's reach
+        # check is Player.isWithinBlockInteractionRange(pos, 1.0) — 5.5 blocks
+        # from the eye to the block's box — so "wherever the bot happens to be"
+        # no longer works: the placements below are at (0, 4, 1) and (0, 4, 3),
+        # and the world under them is void, so the bot stands on the y = 5 level
+        # beside them, exactly as a client that had walked over and built would.
+        bot1.move_to(0.5, 5.0, 1.5)
+        time.sleep(0.2)
+
         # Bot1: put stone in hotbar slot 0 via the creative inventory.
         # ServerboundSetCreativeModeSlot (0x38) is [slot i16][ItemStack]
         # where the slot is a *player menu* slot: vanilla accepts 1..45, and
@@ -341,12 +359,63 @@ def main():
         bot1.send(0x35, struct.pack(">h", 0))
         time.sleep(0.2)
 
+        # --- the interaction ranges (the serverbound packet audit) ----------
+        # A placement 40 blocks from the eye must change nothing. The server
+        # still acks the sequence — vanilla acks before it checks the range
+        # — so the client's pending prediction is answered rather than left to
+        # hang; what it must not do is place the block.
+        print("-> a placement out of reach must be refused")
+        far_place = (varint(0) + position(40, 4, 1) + varint(1)
+                     + struct.pack(">f", 0.5) + struct.pack(">f", 0.0) + struct.pack(">f", 0.5)
+                     + bytes([0]) + bytes([0]) + varint(7))
+        bot1.send(0x42, far_place)
+        packets_far = drain_packets(bot1, timeout=1.5)
+        assert not find_packet(packets_far, 0x08), (
+            "a placement 40 blocks away must not land: "
+            f"{[(hex(p), len(b)) for p, b in packets_far]}")
+        far_ack = find_packet(packets_far, 0x04)
+        assert far_ack is not None, "a refused placement must still be acked"
+        far_seq, _ = rd_varint(far_ack, 0)
+        assert far_seq == 7, f"the ack must carry the refused sequence, got {far_seq}"
+        print("  OK out-of-reach placement refused (no block update, sequence acked)")
+
+        # ...and the cursor check: a packet that names a block right beside the
+        # bot but carries a hit location 40 blocks away from it is refused too.
+        # That is what stops a client naming the block it wishes it had clicked.
+        print("-> a placement whose cursor is off the block must be refused")
+        bad_cursor = (varint(0) + position(0, 4, 2) + varint(1)
+                      + struct.pack(">f", 0.5) + struct.pack(">f", 0.0) + struct.pack(">f", 40.0)
+                      + bytes([0]) + bytes([0]) + varint(8))
+        bot1.send(0x42, bad_cursor)
+        packets_cursor = drain_packets(bot1, timeout=1.5)
+        assert not find_packet(packets_cursor, 0x08), (
+            "a cursor 40 blocks off the block must be refused: "
+            f"{[(hex(p), len(b)) for p, b in packets_cursor]}")
+        assert find_packet(packets_cursor, 0x04) is not None, "a refused placement must be acked"
+        print("  OK off-block cursor refused")
+
         # Connect bot2
         print("Connecting bot2...")
         bot2 = Bot("BlockBot2", port)
         bot2.join()
         print(f"  bot2 joined (threshold={bot2.threshold})")
         drain_packets(bot2, timeout=1.0)
+
+        # bot2 is the one that digs the block, so it has to be in reach of it too.
+        bot2.move_to(0.5, 5.0, 1.5)
+        time.sleep(0.2)
+
+        # A dig 40 blocks away is refused the same way (ServerPlayerGameMode
+        # .handleBlockBreakAction's first line), and its sequence is acked.
+        print("-> a dig out of reach must be refused")
+        far_dig = varint(0) + position(40, 4, 1) + varint(0) + varint(9)
+        bot2.send(0x29, far_dig)
+        packets_far_dig = drain_packets(bot2, timeout=1.5)
+        assert not find_packet(packets_far_dig, 0x08), (
+            "a dig 40 blocks away must not land: "
+            f"{[(hex(p), len(b)) for p, b in packets_far_dig]}")
+        assert find_packet(packets_far_dig, 0x04) is not None, "a refused dig must be acked"
+        print("  OK out-of-reach dig refused")
 
         # Bot2: break the placed block — block_dig STOP_DESTROY_BLOCK
         # ServerboundPlayerAction (0x29): [action VarInt=2][position i64][face VarInt=0][sequence VarInt]

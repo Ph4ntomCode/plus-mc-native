@@ -113,6 +113,13 @@ class Bot:
         try: self.sock.close()
         except OSError: pass
 
+    def move_to(self, x, y, z, ground=1):
+        # ServerboundMovePlayerPos (0x1e): feet x/y/z + on-ground flag. The
+        # server's block interaction range is measured from where the client says
+        # it is (eye to the block's box, 5.5 blocks), so the bot stands by the
+        # block it places rather than wherever it spawned.
+        self.send(0x1e, struct.pack(">ddd", x, y, z) + bytes([ground]))
+
     def join(self):
         hs = (varint(0) + varint(PROTO) + varint(len(HOST)) + HOST.encode() + struct.pack(">H", 0) + varint(2))
         self.sock.sendall(make_frame(hs, -1))
@@ -348,7 +355,9 @@ def main():
         print("  OK /give")
 
         # Verify block place now works (held_item was set by /give)
-        # Place at (1,4,1) face up -> actual (1,5,1)
+        # Place at (1,4,1) face up -> actual (1,5,1), from right beside it.
+        bot.move_to(1.5, 5.0, 1.5)
+        time.sleep(0.2)
         def position(x,y,z): return struct.pack(">q", ((x & 0x3FFFFFF)<<38)|((z & 0x3FFFFFF)<<12)|(y & 0xFFF))
         place = varint(0)+position(1,4,1)+varint(1)+struct.pack(">f",0.5)+struct.pack(">f",0.0)+struct.pack(">f",0.5)+bytes([0,0])+varint(1)
         bot.send(0x42, place)
