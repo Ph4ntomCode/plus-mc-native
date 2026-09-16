@@ -17,6 +17,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -39,6 +40,21 @@ std::vector<BlockDrop> resolve_block_drops(const BlockStateKey& state,
 // 2 = stone, 3 = iron, 4 = diamond, 5 = netherite. Mirrors the vanilla tool
 // tiers; only the mining tier matters here (there is no durability model yet).
 int held_pickaxe_tier(const std::string& held_item);
+
+// ---- mob drops (Phase 3 milestone I) ---------------------------------------
+//
+// What a killed mob leaves behind, from the generated table in
+// world/mob_loot_table.h (tools/gen_mob_loot.py flattens the vanilla entity
+// loot tables under a documented model: a healthy adult mob killed by a player,
+// bare-handed, no enchantments, not on fire).
+//
+// `killed_by_player` gates the pools that require it, so a mob that fell to its
+// death drops nothing. `roll` is one uniform draw in [0, 1) and decides the
+// chance pools and the count ranges, so the caller owns the randomness (and a
+// test can pin it). Items whose rolled count is non-positive are omitted — that
+// is how vanilla encodes "0 or 1 spider eye" as a uniform -1..1 count.
+std::vector<BlockDrop> resolve_mob_drops(const std::string& mob_name, bool killed_by_player,
+                                         const std::function<double()>& roll);
 
 // Minimum pickaxe tier a block needs to drop at all. 0 = drops bare-handed;
 // 1..5 = needs a pickaxe of that tier or better; 6 = the block requires a tool

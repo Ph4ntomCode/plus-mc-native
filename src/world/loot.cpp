@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "world/block_drops.h"
+#include "world/mob_loot_table.h"
 
 namespace mc::world {
 
@@ -155,6 +156,66 @@ std::vector<BlockDrop> resolve_block_drops(const BlockStateKey& state,
       count = 1;
     current = rule;
     out.push_back(BlockDrop{rule->item, count});
+  }
+  return out;
+}
+
+std::vector<BlockDrop> resolve_mob_drops(const std::string& mob_name, bool killed_by_player,
+                                        const std::function<double()>& roll) {
+  std::vector<BlockDrop> out;
+  for (int i = 0; i < kMobDropCount; ++i) {
+    const GeneratedMobDrop& rule = kMobDrops[i];
+    if (mob_name != rule.mob)
+      continue;
+    if (rule.player_kill && !killed_by_player)
+      continue;
+    if (rule.chance < 1.0f && (!roll || roll() >= static_cast<double>(rule.chance)))
+      continue;
+    // One of the pool's candidate items, chosen uniformly (every vanilla entity
+    // entry has weight 1).
+    const char* candidates[4] = {rule.item, rule.item2, rule.item3, rule.item4};
+    int count = 0;
+    for (const char* candidate : candidates)
+      if (candidate != nullptr)
+        ++count;
+    if (count == 0)
+      continue;
+    int pick = 0;
+    if (count > 1) {
+      const double unit = roll ? roll() : 0.0;
+      pick = static_cast<int>(unit * static_cast<double>(count));
+      if (pick >= count)
+        pick = count - 1;
+      if (pick < 0)
+        pick = 0;
+    }
+    const int span = static_cast<int>(rule.max_count) - static_cast<int>(rule.min_count) + 1;
+    int amount = static_cast<int>(rule.min_count);
+    if (span > 1) {
+      const double unit = roll ? roll() : 0.0;
+      int offset = static_cast<int>(unit * static_cast<double>(span));
+      if (offset >= span)
+        offset = span - 1;
+      if (offset < 0)
+        offset = 0;
+      amount += offset;
+    }
+    // A non-positive roll drops nothing (vanilla's set_count can produce 0, and
+    // the spider's eye pool rolls a uniform -1..1).
+    if (amount <= 0)
+      continue;
+    const char* chosen = nullptr;
+    int seen = 0;
+    for (const char* candidate : candidates) {
+      if (candidate == nullptr)
+        continue;
+      if (seen++ == pick) {
+        chosen = candidate;
+        break;
+      }
+    }
+    if (chosen != nullptr)
+      out.push_back(BlockDrop{chosen, amount});
   }
   return out;
 }

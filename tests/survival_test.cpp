@@ -508,14 +508,36 @@ void test_death_message() {
   message = death_message_for(source_of(*damage_type_by_name("starve")), "Steve");
   CHECK(message.key == "death.attack.starve");
 
+  // A cause entity — a player or a mob — uses the *bare* key with the attacker
+  // as the second argument. `death.attack.player.player` and
+  // `death.attack.mob.player` are not lang keys vanilla ever asks for
+  // (DamageSource.getLocalizedDeathMessage), and the old rule here invented
+  // `death.attack.mob.player` for every mob kill, which the client renders as
+  // the raw key.
   DamageSource by_player = source_of(*damage_type_by_name("player_attack"));
   by_player.causing_entity_id = 3;
   by_player.causing_name = "Alex";
-  CHECK(death_message_for(by_player, "Steve").key == "death.attack.player.player");
+  message = death_message_for(by_player, "Steve");
+  CHECK(message.key == "death.attack.player");
+  CHECK(message.has_attacker && message.attacker == "Alex");
 
-  DamageSource by_mob = by_player;
-  by_mob.causing_entity_id = -1;
-  CHECK(death_message_for(by_mob, "Steve").key == "death.attack.player.mob");
+  DamageSource by_mob = source_of(*damage_type_by_name("mob_attack"));
+  by_mob.causing_entity_id = 11;
+  by_mob.causing_name = "Zombie";
+  message = death_message_for(by_mob, "Steve");
+  CHECK(message.key == "death.attack.mob");
+  CHECK(message.has_attacker && message.attacker == "Zombie");
+
+  // No cause on the killing blow, but a kill credit: the `.player` fallback,
+  // which is the *only* place vanilla appends that suffix (`death.fell.*` is
+  // the other branch, above).
+  message = death_message_for(source_of(*damage_type_by_name("generic")), "Steve", "Zombie");
+  CHECK(message.key == "death.attack.generic.player");
+  CHECK(message.has_attacker && message.attacker == "Zombie");
+  // ... and with no credit, only the victim is named.
+  message = death_message_for(source_of(*damage_type_by_name("generic")), "Steve");
+  CHECK(message.key == "death.attack.generic");
+  CHECK(!message.has_attacker);
 }
 
 void test_packets() {

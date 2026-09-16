@@ -1,0 +1,726 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Mob simulation: see world/mob.h for what is mirrored and what is not.
+#include "world/mob.h"
+
+#include <algorithm>
+#include <cmath>
+
+#include "world/damage.h" // damage_after_absorb: CombatRules' armour step
+#include "world/item.h"   // normalize_item_name: the shared identifier normalizer
+
+namespace mc::world {
+namespace {
+
+constexpr double kPi = 3.14159265358979323846;
+constexpr double kRadToDeg = 180.0 / kPi;
+
+double unit(const MobEnvironment& env) {
+  return env.unit_random ? env.unit_random() : 0.0;
+}
+
+double ranged(const MobEnvironment& env, double lo, double hi) {
+  return lo + unit(env) * (hi - lo);
+}
+
+int ranged_int(const MobEnvironment& env, int lo, int hi) {
+  if (hi <= lo)
+    return lo;
+  const int v = lo + static_cast<int>(unit(env) * static_cast<double>(hi - lo + 1));
+  return std::min(v, hi);
+}
+
+bool solid_at(const MobEnvironment& env, int x, int y, int z) {
+  return env.is_solid && env.is_solid(x, y, z);
+}
+
+// Whether a mob-sized box at that position is clear of solid blocks. The box is
+// shrunk by a hair so a mob resting exactly on a block's top face (feet y on the
+// integer boundary) does not count the floor it stands on as a collision.
+bool mob_box_free(const MobEnvironment& env, double x, double y, double z, double half,
+                  double height) {
+  constexpr double kEps = 1.0e-7;
+  const int x0 = static_cast<int>(std::floor(x - half + kEps));
+  const int x1 = static_cast<int>(std::floor(x + half - kEps));
+  const int y0 = static_cast<int>(std::floor(y + kEps));
+  const int y1 = static_cast<int>(std::floor(y + height - kEps));
+  const int z0 = static_cast<int>(std::floor(z - half + kEps));
+  const int z1 = static_cast<int>(std::floor(z + half - kEps));
+  for (int bx = x0; bx <= x1; ++bx)
+    for (int by = y0; by <= y1; ++by)
+      for (int bz = z0; bz <= z1; ++bz)
+        if (solid_at(env, bx, by, bz))
+          return false;
+  return true;
+}
+
+// The yaw that faces a horizontal direction: MoveControl's
+// `(atan2(dz, dx) * 180/pi) - 90`, so the look vector (-sin yaw, 0, cos yaw)
+// points that way.
+float facing_yaw(double dx, double dz) {
+  if (dx == 0.0 && dz == 0.0)
+    return 0.0f;
+  return static_cast<float>(std::atan2(dz, dx) * kRadToDeg - 90.0);
+}
+
+NavEnvironment nav_env(const MobEnvironment& env, const GeneratedMob& type) {
+  return NavEnvironment{env.is_solid, static_cast<double>(type.height)};
+}
+
+const MobPlayer* find_player(const MobEnvironment& env, int32_t entity_id) {
+  if (entity_id < 0)
+    return nullptr;
+  for (const MobPlayer& p : env.players)
+    if (p.entity_id == entity_id)
+      return &p;
+  return nullptr;
+}
+
+// MeleeAttackGoal.getAttackReachSqr: (bbWidth * 2)^2 + target width.
+double attack_reach_sqr(const Mob& mob, const MobPlayer& p) {
+  const double reach = static_cast<double>(mob.type->width) * 2.0;
+  return reach * reach + static_cast<double>(p.width);
+}
+
+// MeleeAttackGoal's perceived distance: the gap between the mob's position and
+// the target's bounding box (0 inside it), squared.
+double perceived_distance_sqr(const Mob& mob, const MobPlayer& p) {
+  const double dx = std::max(0.0, std::abs(p.x - mob.x) - p.width * 0.5);
+  const double dz = std::max(0.0, std::abs(p.z - mob.z) - p.width * 0.5);
+  const double dy =
+      std::max(0.0, std::max(p.y - (mob.y + mob.body_height()), mob.y - (p.y + p.height)));
+  return dx * dx + dy * dy + dz * dz;
+}
+
+// One tick of physics: gravity, the drag, then the axis-separated collision
+// response (Entity.move resolves Y, then X, then Z). `dir_x`/`dir_z` is the unit
+// direction the AI wants to walk in; `walking` false means "coast to a stop".
+void move_mob(Mob& mob, const MobEnvironment& env, double dir_x, double dir_z, bool walking) {
+  const double half = mob.half_width();
+  const double height = mob.body_height();
+  const double speed = mob_speed_per_tick(*mob.type);
+
+  // The horizontal acceleration that makes the terminal speed exactly `speed`:
+  // each tick vanilla adds `amount` and then multiplies the whole delta by the
+  // friction, so the terminal value is amount / (1 - friction) and adding
+  // `speed * (1 - friction)` lands on `speed`. An airborne mob gets no push here
+  // (vanilla's flying speed, 0.02, is a twentieth of a walk).
+  const double friction = mob.on_ground ? kMobGroundFriction : kMobAirFriction;
+  if (walking && mob.on_ground) {
+    mob.vx += dir_x * speed * (1.0 - friction);
+    mob.vz += dir_z * speed * (1.0 - friction);
+  }
+  mob.vy = std::max(mob.vy - kMobGravity, -kMobTerminalVelocity);
+
+  // --- Y ---
+  // Entity.move sweeps the movement and stops at the first block it meets. This
+  // walks the same distance in sub-steps no larger than the smallest mob, so a
+  // fast fall cannot tunnel through a one-block floor, and then snaps to the
+  // surface it landed on (a mob rests *on* the block, not wherever the last
+  // free sub-step left it).
+  constexpr double kMaxSubStep = 0.5;
+  {
+    double remaining = mob.vy;
+    while (remaining != 0.0) {
+      const double step = std::max(-kMaxSubStep, std::min(kMaxSubStep, remaining));
+      // The fall starts at the y the mob last stood at, which is where this
+      // downward step began (Entity.fallDistance measures the whole drop).
+      if (step < 0.0 && !mob.falling) {
+        mob.falling = true;
+        mob.fall_start_y = mob.y;
+      }
+      const double next = mob.y + step;
+      if (mob_box_free(env, mob.x, next, mob.z, half, height)) {
+        mob.y = next;
+        remaining -= step;
+        mob.on_ground = false;
+        continue;
+      }
+      if (remaining < 0.0) {
+        mob.on_ground = true; // landed: snap down onto the block's top face
+        const double surface = std::floor(mob.y + 1.0e-7);
+        if (surface < mob.y && mob_box_free(env, mob.x, surface, mob.z, half, height))
+          mob.y = surface;
+      }
+      mob.vy = 0.0;
+      break;
+    }
+  }
+
+  // --- X and Z ---
+  mob.horizontal_collision = false;
+  if (mob.vx != 0.0) {
+    const double next = mob.x + mob.vx;
+    if (mob_box_free(env, next, mob.y, mob.z, half, height))
+      mob.x = next;
+    else {
+      mob.vx = 0.0;
+      mob.horizontal_collision = true;
+    }
+  }
+  if (mob.vz != 0.0) {
+    const double next = mob.z + mob.vz;
+    if (mob_box_free(env, mob.x, mob.y, next, half, height))
+      mob.z = next;
+    else {
+      mob.vz = 0.0;
+      mob.horizontal_collision = true;
+    }
+  }
+
+  // --- the drag ---
+  if (mob.on_ground) {
+    mob.vx *= kMobGroundFriction;
+    mob.vz *= kMobGroundFriction;
+  } else {
+    mob.vx *= kMobAirFriction;
+    mob.vz *= kMobAirFriction;
+  }
+  mob.vy *= kMobVerticalDrag;
+  if (mob.on_ground) {
+    if (std::abs(mob.vx) < 1.0e-4)
+      mob.vx = 0.0;
+    if (std::abs(mob.vz) < 1.0e-4)
+      mob.vz = 0.0;
+  }
+
+  // Entity.checkFallDamage spends the whole drop on the landing; the distance is
+  // the exact difference so rounding never turns a four-block fall into three.
+  if (mob.on_ground && mob.falling) {
+    mob.fall_distance = std::max(0.0, mob.fall_start_y - mob.y);
+    mob.falling = false;
+  }
+}
+
+// PathNavigation.followThePath + JumpControl: re-plan when the goal moved or the
+// plan aged out, then walk toward the current waypoint. `walk`/`dir_*` are the
+// movement input the caller gives the physics.
+//
+// `replan` is MeleeAttackGoal.tick's gate on *looking* for a new path —
+// `followingTargetEvenIfNotSeen || hasLineOfSight(target)` — so a blind mob
+// walks the path it already had. A stroll's goal is a fixed spot no one can
+// hide from, so it always passes true.
+void follow_path(Mob& mob, const MobEnvironment& env, double goal_x, double goal_y, double goal_z,
+                 bool replan, bool* walk, double* dir_x, double* dir_z) {
+  *walk = false;
+  *dir_x = 0.0;
+  *dir_z = 0.0;
+  const NavEnvironment nav = nav_env(env, *mob.type);
+  const NavCell goal = nav_cell_at(goal_x, goal_y, goal_z);
+
+  const double gx = mob.path_to_x - goal_x;
+  const double gy = mob.path_to_y - goal_y;
+  const double gz = mob.path_to_z - goal_z;
+  // MeleeAttackGoal.tick's `target.distanceToSqr(pathedTarget*) >= 1.0`.
+  const bool goal_moved =
+      !mob.has_path_goal || gx * gx + gy * gy + gz * gz >= kMobRepathDistance * kMobRepathDistance;
+  bool plan = false;
+  if (replan) {
+    plan = !mob.has_path_goal || mob.path_cooldown <= 0 || goal_moved ||
+           (mob.path.done() && nav_cell_at(mob.path_to_x, mob.path_to_y, mob.path_to_z) != goal);
+  } else {
+    // Blind: MeleeAttackGoal.canContinueToUse is `!navigation.isDone()`, so the
+    // goal only ends when the mob has walked the whole path — and canUse, whose
+    // `lastCanUseCheck` gate allows one start per twenty ticks, is the only way
+    // back in. That fresh path aims at the target's *current* position, since
+    // Navigation.createPath does not care about sight.
+    plan = mob.path.done() && mob.path_cooldown <= 0;
+  }
+  if (plan) {
+    mob.path = find_path(nav_cell_at(mob.x, mob.y, mob.z), goal, nav, nullptr);
+    mob.path_to_x = goal_x;
+    mob.path_to_y = goal_y;
+    mob.path_to_z = goal_z;
+    mob.has_path_goal = true;
+    // MeleeAttackGoal.tick's `4 + random.nextInt(7)`, or the twenty-tick restart
+    // gate when the mob is feeling its way blind.
+    mob.path_cooldown = replan ? ranged_int(env, kMobRepathMinInterval, kMobRepathMaxInterval)
+                               : kMobBlindRepathInterval;
+  }
+  if (mob.path.done())
+    return;
+
+  const NavCell* node = mob.path.current();
+  double tx = nav_cell_centre_x(*node);
+  double tz = nav_cell_centre_z(*node);
+  const double reach = std::max(kMobWaypointReach, mob.half_width() * 0.75);
+  if ((tx - mob.x) * (tx - mob.x) + (tz - mob.z) * (tz - mob.z) <= reach * reach) {
+    mob.path.advance();
+    if (mob.path.done())
+      return;
+    node = mob.path.current();
+    tx = nav_cell_centre_x(*node);
+    tz = nav_cell_centre_z(*node);
+  }
+  const double dx = tx - mob.x;
+  const double dz = tz - mob.z;
+  const double len = std::sqrt(dx * dx + dz * dz);
+  if (len > 1.0e-6) {
+    *dir_x = dx / len;
+    *dir_z = dz / len;
+    *walk = true;
+    mob.yaw = facing_yaw(*dir_x, *dir_z);
+  }
+  // JumpControl: a node above the mob's feet is a block to climb; a horizontal
+  // collision with the node level or above is a lip to get over.
+  const int feet = static_cast<int>(std::floor(mob.y + 1.0e-7));
+  if (mob.on_ground && (node->y > feet || (mob.horizontal_collision && node->y >= feet)))
+    mob.vy = kMobJumpVelocity;
+}
+
+// WaterAvoidingRandomStrollGoal: walk to a random spot a few blocks away, then
+// rest before choosing again.
+void stroll(Mob& mob, const MobEnvironment& env, bool* walk, double* dir_x, double* dir_z) {
+  *walk = false;
+  *dir_x = 0.0;
+  *dir_z = 0.0;
+  const bool walking_plan = mob.has_path_goal && !mob.path.done();
+  if (!walking_plan) {
+    const bool at_target =
+        mob.has_path_goal && (mob.x - mob.path_to_x) * (mob.x - mob.path_to_x) +
+                                     (mob.z - mob.path_to_z) * (mob.z - mob.path_to_z) <
+                                 1.0;
+    if (mob.has_path_goal && at_target)
+      mob.has_path_goal = false;
+    if (!mob.has_path_goal) {
+      if (mob.stray_cooldown > 0) {
+        --mob.stray_cooldown;
+        mob.goal = MobGoal::Idle;
+        return;
+      }
+      // A random spot 1..3 blocks away in a random direction.
+      const double angle = ranged(env, 0.0, 2.0 * kPi);
+      const double dist = ranged(env, 1.0, 3.0);
+      mob.path = NavPath{};
+      mob.path_cooldown = 0;
+      mob.path_to_x = mob.x + std::cos(angle) * dist;
+      mob.path_to_y = mob.y;
+      mob.path_to_z = mob.z + std::sin(angle) * dist;
+      mob.has_path_goal = true;
+      mob.stray_cooldown = ranged_int(env, kMobStrayMinDelay, kMobStrayMaxDelay);
+    }
+  }
+  mob.goal = MobGoal::Stroll;
+  follow_path(mob, env, mob.path_to_x, mob.path_to_y, mob.path_to_z, /*replan=*/true, walk, dir_x,
+              dir_z);
+}
+
+// --- the target selector (TargetGoal and its two subclasses) -----------------
+
+// TargetGoal.stop() plus MeleeAttackGoal.stop(): they share the TARGET and MOVE
+// flags in vanilla, so losing the target also clears the navigation and the mob
+// falls back to whatever else wants to move it — here, strolling.
+void drop_target(Mob& mob) {
+  mob.target_entity_id = -1;
+  mob.target_provoked = false;
+  mob.target_visible = false;
+  mob.unseen_ticks = 0;
+  mob.path = NavPath{};
+  mob.has_path_goal = false;
+}
+
+// TargetGoal.start() on a newly acquired target: the sight memory restarts, and
+// the goal that takes over builds a fresh path (MeleeAttackGoal.start calls
+// `navigation.moveTo`).
+void set_target(Mob& mob, int32_t entity_id, bool provoked) {
+  if (mob.target_entity_id != entity_id) {
+    mob.path = NavPath{};
+    mob.has_path_goal = false;
+    mob.path_cooldown = 0;
+  }
+  mob.target_entity_id = entity_id;
+  mob.target_provoked = provoked;
+  mob.unseen_ticks = 0;
+}
+
+// The target selector, in vanilla's priority order: HurtByTargetGoal (1) then
+// NearestAttackableTargetGoal (2). Both hold the TARGET flag, and GoalSelector
+// only asks a goal to start when none is running, so the scan below is reached
+// only when the mob has no target — which is why a mob does not switch to a
+// nearer player while it is chasing one it already has.
+void update_target(Mob& mob, const MobEnvironment& env) {
+  mob.target_visible = false;
+  if (!mob.hostile()) {
+    if (mob.target_entity_id >= 0)
+      drop_target(mob);
+    return;
+  }
+
+  // --- HurtByTargetGoal.canUse: a fresh `lastHurtByMob` timestamp, and
+  // `canAttack(target, HURT_BY_TARGETING)` whose conditions ignore line of sight
+  // and invisibility — so being hit is enough, even from out of sight. ---
+  if (mob.provoked_fresh) {
+    mob.provoked_fresh = false;
+    const MobPlayer* attacker = find_player(env, mob.provoked_entity_id);
+    if (attacker != nullptr && attacker->can_be_targeted)
+      set_target(mob, attacker->entity_id, /*provoked=*/true);
+    // No `return`: the retention below is what fills in `target_visible` for the
+    // brand new target, and the goal that takes over reads it this same tick.
+  }
+
+  const MobPlayer* target = find_player(env, mob.target_entity_id);
+  if (mob.target_entity_id >= 0 && target == nullptr)
+    drop_target(mob); // they left the world
+
+  // --- the running goal's TargetGoal.canContinueToUse ---
+  if (target != nullptr) {
+    if (!target->can_be_targeted) {
+      // Mob.getTarget() runs asValidTarget, so a target that turned creative,
+      // went spectator or died stops being a target at all.
+      drop_target(mob);
+    } else {
+      const double follow = mob.type->follow_range;
+      const double dx = target->x - mob.x;
+      const double dy = target->y - mob.y;
+      const double dz = target->z - mob.z;
+      const bool in_range = dx * dx + dy * dy + dz * dz <= follow * follow;
+      const bool seen =
+          mob_has_line_of_sight(mob, env, target->x, player_eye_y(*target), target->z);
+      mob.target_visible = seen;
+      if (!in_range) {
+        // The follow distance is a hard limit on the *running* goal too, so a
+        // target that walks out of FOLLOW_RANGE is forgotten at once.
+        drop_target(mob);
+      } else if (seen) {
+        // TargetGoal.canContinueToUse keeps the target it has — and the scan
+        // below is what "no goal is running" means, so a visible target must
+        // *not* fall through to it or a nearer player would steal the chase.
+        mob.unseen_ticks = 0;
+        return;
+      } else if (++mob.unseen_ticks > mob.unseen_memory_ticks()) {
+        // The unseen memory ran out: the goal stops and the mob forgets.
+        drop_target(mob);
+      } else {
+        return; // still after something it cannot see
+      }
+    }
+  }
+
+  // --- NearestAttackableTargetGoal.canUse: the nearest targetable player inside
+  // FOLLOW_RANGE that passes `TargetingConditions.forCombat()`, which for a
+  // `mustSee` goal is the line of sight test. The 1-in-10 random interval on the
+  // every-other-tick goal tick is about one scan per ten real ticks. ---
+  if (mob.target_scan_cooldown > 0)
+    return;
+  mob.target_scan_cooldown = kMobTargetScanInterval;
+  const double follow = mob.type->follow_range;
+  double best = follow * follow;
+  int32_t best_id = -1;
+  for (const MobPlayer& p : env.players) {
+    if (!p.can_be_targeted)
+      continue;
+    const double dx = p.x - mob.x;
+    const double dy = p.y - mob.y;
+    const double dz = p.z - mob.z;
+    const double d2 = dx * dx + dy * dy + dz * dz;
+    if (d2 >= best)
+      continue;
+    if (mob.must_see() && !mob_has_line_of_sight(mob, env, p.x, player_eye_y(p), p.z))
+      continue;
+    best = d2;
+    best_id = p.entity_id;
+  }
+  if (best_id >= 0)
+    set_target(mob, best_id, /*provoked=*/false);
+}
+
+} // namespace
+
+double mob_speed_per_tick(const GeneratedMob& type) {
+  return type.movement_speed * type.movement_speed * 43.1718 / 20.0;
+}
+
+double mob_eye_y(const Mob& mob) {
+  // Entity.getEyeY is `getY() + getEyeHeight()`, and EntityType.Builder.sized
+  // fills in EntityDimensions' eye height as `height * 0.85` for every mob.
+  return mob.y + mob.body_height() * 0.85;
+}
+
+double player_eye_y(const MobPlayer& player) {
+  // Player.getEyeHeight while standing (PLAYER_DIMENSIONS eyeHeight 1.62).
+  return player.y + player.eye_height;
+}
+
+bool eye_line_of_sight(const std::function<bool(int, int, int)>& is_solid, double from_x,
+                       double from_y, double from_z, double to_x, double to_y, double to_z) {
+  // LivingEntity.hasLineOfSight(target): the segment from this entity's eye to
+  // the other's reaches nothing on the way (`Block.COLLIDER`, fluids ignored),
+  // and it is refused outright past 128 blocks.
+  if (!is_solid)
+    return true;
+  const double dx = to_x - from_x;
+  const double dy = to_y - from_y;
+  const double dz = to_z - from_z;
+  const double distance = std::sqrt(dx * dx + dy * dy + dz * dz);
+  if (distance > kMobMaxSightDistance)
+    return false;
+  if (distance <= 1.0e-9)
+    return true;
+  // Vanilla clips the segment voxel by voxel; sampling it in half-block steps
+  // (a block is one wide) reaches the same answer for every block the segment
+  // crosses rather than corners, which is the approximation the rest of this
+  // module's collision also makes.
+  const int steps = static_cast<int>(std::ceil(distance / 0.5));
+  for (int i = 1; i < steps; ++i) {
+    const double t = static_cast<double>(i) / static_cast<double>(steps);
+    const int bx = static_cast<int>(std::floor(from_x + dx * t));
+    const int by = static_cast<int>(std::floor(from_y + dy * t));
+    const int bz = static_cast<int>(std::floor(from_z + dz * t));
+    if (is_solid(bx, by, bz))
+      return false;
+  }
+  return true;
+}
+
+bool mob_has_line_of_sight(const Mob& mob, const MobEnvironment& env, double target_x,
+                           double target_y, double target_z) {
+  return eye_line_of_sight(env.is_solid, mob.x, mob_eye_y(mob), mob.z, target_x, target_y,
+                           target_z);
+}
+
+void mob_place(Mob& mob, const GeneratedMob& type, const MobEnvironment& env, double x, double y,
+               double z, float yaw) {
+  mob.type = &type;
+  mob.x = x;
+  mob.y = y;
+  mob.z = z;
+  mob.vx = mob.vy = mob.vz = 0.0;
+  mob.yaw = yaw;
+  mob.health = type.max_health;
+  mob.invulnerable_time = 0.0f;
+  mob.last_hurt = 0.0f;
+  mob.on_ground = false;
+  mob.removed = false;
+  // A fresh entity has no target and no memory of being hurt.
+  mob.goal = MobGoal::Idle;
+  mob.target_entity_id = -1;
+  mob.target_provoked = false;
+  mob.target_visible = false;
+  mob.unseen_ticks = 0;
+  mob.provoked_entity_id = -1;
+  mob.provoked_fresh = false;
+  mob.path = NavPath{};
+  mob.has_path_goal = false;
+  mob.path_cooldown = 0;
+  mob.stray_cooldown = 0;
+  mob.attack_cooldown = 0;
+  // ExperienceOrb-style unstuck: a mob summoned into a block is lifted until its
+  // box is clear (bounded, so a mob summoned into solid rock is merely buried
+  // rather than teleported into the sky).
+  const double half = mob.half_width();
+  const double height = mob.body_height();
+  for (int i = 0; i < 4 && !mob_box_free(env, mob.x, mob.y, mob.z, half, height); ++i)
+    mob.y += 1.0;
+}
+
+MobHurtResult hurt_mob(Mob& mob, float damage, int32_t attacker_entity_id,
+                       std::string_view attacker_name, double knockback, double knockback_x,
+                       double knockback_z, bool bypasses_armor) {
+  MobHurtResult out;
+  if (mob.type == nullptr || !mob.is_alive() || damage <= 0.0f)
+    return out;
+
+  // LivingEntity.hurtServer's invulnerability window. The BYPASSES_COOLDOWN tag
+  // is empty in vanilla, so a hit inside the window only lands for the part that
+  // exceeds the previous one.
+  float landed = damage;
+  if (mob.invulnerable_time > kMobInvulnerableThreshold) {
+    if (landed <= mob.last_hurt)
+      return out;
+    landed -= mob.last_hurt;
+    mob.last_hurt = damage;
+    out.reduced = true;
+  } else {
+    mob.last_hurt = damage;
+    mob.invulnerable_time = kMobInvulnerableTicks;
+  }
+
+  // Mob.actuallyHurt: getDamageAfterArmorAbsorb, then the enchantment step (no
+  // enchantments here). A type that bypasses armour skips the whole thing.
+  const float after_armor =
+      bypasses_armor ? landed : damage_after_absorb(landed, mob.type->armor, 0.0f);
+  const float to_health = std::max(after_armor, 0.0f);
+  out.accepted = true;
+  if (to_health <= 0.0f)
+    return out;
+
+  if (attacker_entity_id >= 0) {
+    mob.last_attacker_entity_id = attacker_entity_id;
+    mob.last_attacker_name.assign(attacker_name);
+    mob.killed_by_player = true;
+    // LivingEntity.hurtServer's `setLastHurtByMob(attacker)`: the timestamp is
+    // what HurtByTargetGoal.canUse watches, and the target selector turns it into
+    // a target on the next tick — which is how a player's sword and a /damage
+    // both make a mob come looking for them.
+    mob.provoked_entity_id = attacker_entity_id;
+    mob.provoked_fresh = true;
+  }
+  mob.health = std::max(mob.health - to_health, 0.0f);
+  out.applied = to_health;
+
+  // LivingEntity.knockback.
+  if (knockback > 0.0) {
+    double dx = knockback_x;
+    double dz = knockback_z;
+    const double len = std::sqrt(dx * dx + dz * dz);
+    if (len > 1.0e-6) {
+      dx /= len;
+      dz /= len;
+    } else {
+      dx = 0.0;
+      dz = 0.0;
+    }
+    const double vertical = mob.on_ground ? std::min(0.4, mob.vy / 2.0 + knockback) : mob.vy;
+    mob.vx = mob.vx / 2.0 - dx * knockback;
+    mob.vz = mob.vz / 2.0 - dz * knockback;
+    mob.vy = vertical;
+    mob.on_ground = false;
+  }
+
+  if (!mob.is_alive()) {
+    mob.health = 0.0f;
+    out.died = true;
+    mob.path = NavPath{};
+    mob.has_path_goal = false;
+  }
+  return out;
+}
+
+bool mob_within_player_reach(const Mob& mob, double eye_x, double eye_y, double eye_z,
+                             double reach) {
+  const double half = mob.half_width();
+  const double dx = std::max(0.0, std::abs(eye_x - mob.x) - half);
+  const double dz = std::max(0.0, std::abs(eye_z - mob.z) - half);
+  const double dy = std::max(0.0, std::max(mob.y - eye_y, eye_y - (mob.y + mob.body_height())));
+  return dx * dx + dy * dy + dz * dz < reach * reach;
+}
+
+MobTickReport tick_mobs(std::vector<Mob>& mobs, const MobEnvironment& env) {
+  MobTickReport report;
+  // LivingEntity.die runs on the server's tick, not in the packet handler that
+  // landed the last hit: a mob whose health reached zero on another thread is
+  // therefore picked up here on the very next tick, and both paths share this.
+  const auto record_death = [&report](Mob& mob) {
+    MobDeath death;
+    death.entity_id = mob.entity_id;
+    death.type = mob.type;
+    death.x = mob.x;
+    death.y = mob.y;
+    death.z = mob.z;
+    death.killed_by_player = mob.killed_by_player;
+    death.killer_entity_id = mob.last_attacker_entity_id;
+    death.killer_name = mob.last_attacker_name;
+    report.deaths.push_back(std::move(death));
+    mob.removed = true;
+  };
+  for (Mob& mob : mobs) {
+    if (mob.type == nullptr || mob.removed)
+      continue;
+    if (!mob.is_alive()) {
+      record_death(mob);
+      continue;
+    }
+    const double before_x = mob.x, before_y = mob.y, before_z = mob.z;
+    const float before_yaw = mob.yaw;
+    ++mob.age;
+    if (mob.invulnerable_time > 0.0f)
+      mob.invulnerable_time = std::max(0.0f, mob.invulnerable_time - 1.0f);
+    if (mob.attack_cooldown > 0)
+      --mob.attack_cooldown;
+    if (mob.path_cooldown > 0)
+      --mob.path_cooldown;
+    if (mob.target_scan_cooldown > 0)
+      --mob.target_scan_cooldown;
+
+    // --- the target selector (HurtByTargetGoal, then the nearest-target
+    // scan) before the goals that read the target ---
+    update_target(mob, env);
+
+    // --- the goal ---
+    bool walk = false;
+    double dir_x = 0.0, dir_z = 0.0;
+    const MobPlayer* target = find_player(env, mob.target_entity_id);
+    if (mob.hostile() && target != nullptr) {
+      const bool in_reach =
+          perceived_distance_sqr(mob, *target) <= attack_reach_sqr(mob, *target);
+      if (in_reach) {
+        mob.goal = MobGoal::Attack;
+        mob.yaw = facing_yaw(target->x - mob.x, target->z - mob.z);
+        mob.path = NavPath{};
+        mob.has_path_goal = false; // PathNavigation.stop()
+        // MeleeAttackGoal's "reached the target" branch stops the mob and hits
+        // on the interval — and `canPerformAttack` wants line of sight as well,
+        // so a mob on the wrong side of a wall swings at nothing.
+        if (mob.attack_cooldown <= 0 && mob.target_visible) {
+          mob.attack_cooldown = kMobAttackInterval;
+          MobAttack attack;
+          attack.mob_entity_id = mob.entity_id;
+          attack.player_entity_id = target->entity_id;
+          attack.damage = mob.type->attack_damage;
+          attack.mob_name = mob.display_name();
+          report.attacks.push_back(std::move(attack));
+        }
+      } else {
+        mob.goal = MobGoal::Chase;
+        // MeleeAttackGoal.tick: re-plan the path while the target can be seen
+        // (or the goal was built with followingTargetEvenIfNotSeen), and walk
+        // the path already taken when it cannot.
+        follow_path(mob, env, target->x, target->y, target->z,
+                    mob.follows_target_unseen() || mob.target_visible, &walk, &dir_x, &dir_z);
+      }
+    } else {
+      stroll(mob, env, &walk, &dir_x, &dir_z);
+    }
+
+    move_mob(mob, env, dir_x, dir_z, walk);
+
+    // --- the landing (Entity.checkFallDamage) ---
+    // move_mob filled `fall_distance` in when the fall ended, so this is the
+    // "landed with a distance to spend" branch.
+    if (mob.on_ground && mob.fall_distance > 0.0) {
+      const double distance = mob.fall_distance;
+      mob.fall_distance = 0.0;
+      mob.falling = false;
+      const double damage = std::floor(std::max(0.0, distance - kMobSafeFallDistance));
+      // minecraft:fall bypasses armour (DamageTypeTags.BYPASSES_ARMOR).
+      if (damage > 0.0 && hurt_mob(mob, static_cast<float>(damage), -1, {}, 0.0, 0.0, 0.0,
+                                   /*bypasses_armor=*/true)
+                               .accepted)
+        report.hurt.push_back(mob.entity_id);
+    }
+
+    if (!mob.is_alive()) {
+      record_death(mob);
+      continue;
+    }
+
+    if (mob.x != before_x || mob.y != before_y || mob.z != before_z || mob.yaw != before_yaw)
+      report.moved.push_back(mob.entity_id);
+  }
+
+  // Drop the dead (their data lives on in the report).
+  mobs.erase(std::remove_if(mobs.begin(), mobs.end(), [](const Mob& m) { return m.removed; }),
+             mobs.end());
+  return report;
+}
+
+const GeneratedMob* mob_by_name(std::string_view name) {
+  // The same normalizer /give and /summon use for item and block names: case
+  // and the `minecraft:` prefix are both optional.
+  const std::string normalized = normalize_item_name(name);
+  if (normalized.empty())
+    return nullptr;
+  for (int i = 0; i < kMobTypeCount; ++i)
+    if (normalized == kMobs[i].name)
+      return &kMobs[i];
+  return nullptr;
+}
+
+const GeneratedMob* mob_by_entity_type_id(int32_t entity_type_id) {
+  for (int i = 0; i < kMobTypeCount; ++i)
+    if (kMobs[i].entity_type_id == entity_type_id)
+      return &kMobs[i];
+  return nullptr;
+}
+
+} // namespace mc::world

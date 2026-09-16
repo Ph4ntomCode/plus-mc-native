@@ -121,7 +121,8 @@ int fall_damage(double fall_distance, double safe_fall_distance, double fall_dam
   return static_cast<int>(std::floor(power * fall_damage_multiplier));
 }
 
-DeathMessage death_message_for(const DamageSource& source, std::string_view victim_name) {
+DeathMessage death_message_for(const DamageSource& source, std::string_view victim_name,
+                              std::string_view kill_credit) {
   DeathMessage message;
   message.victim.assign(victim_name);
   if (!source.type)
@@ -147,12 +148,24 @@ DeathMessage death_message_for(const DamageSource& source, std::string_view vict
     return message;
   }
   if (!source.has_cause()) {
-    message.key = base;
+    // DamageSource.getLocalizedDeathMessage's "no cause" branch: the victim's
+    // kill credit, if the server has one, names the attacker in a `.player`
+    // variant ("death.attack.fall.player" — "<victim> fell to their death while
+    // fighting <attacker>"); with no credit the bare key carries only the victim.
+    if (!kill_credit.empty()) {
+      message.key = base + ".player";
+      message.attacker.assign(kill_credit);
+      message.has_attacker = true;
+    } else {
+      message.key = base;
+    }
     return message;
   }
-  // DamageSource.getLocalizedDeathMessage keys off whether the cause is a
-  // player (".player") or anything else (".mob").
-  message.key = base + (source.causing_entity_id >= 0 ? ".player" : ".mob");
+  // A cause entity: the *bare* key with the attacker as the second argument,
+  // mobs and players alike. Vanilla only reaches for another suffix here when
+  // the attacker's held item has a custom name (`.item`, naming the weapon),
+  // which this server does not model — items here carry no custom names.
+  message.key = base;
   message.attacker = source.causing_name;
   message.has_attacker = true;
   return message;

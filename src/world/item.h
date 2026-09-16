@@ -90,6 +90,17 @@ struct ItemStack {
   // Whether the item carries a tool component (pickaxe/axe/shovel/hoe/shears/
   // sword). Vanilla damages these — and only these — when a block is broken.
   bool has_tool() const;
+
+  // The player's `minecraft:attack_damage` attribute while holding this stack:
+  // the base 1.0 plus the item's modifier (a diamond sword is 7.0, an iron axe
+  // 9.0). Player.attack's base damage, before the attack-strength scale and the
+  // critical multiplier.
+  float attack_damage() const;
+  // The player's `minecraft:attack_speed` attribute while holding this stack:
+  // the base 4.0 plus the item's (negative) modifier — a diamond sword reaches
+  // 1.6, which is what makes its swing take 12.5 ticks
+  // (Player.getCurrentItemAttackStrengthDelay).
+  float attack_speed() const;
   int max_damage() const;
   // The remaining durability, or -1 when the item is not damageable.
   int remaining_durability() const;

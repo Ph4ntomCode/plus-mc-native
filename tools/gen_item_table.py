@@ -43,7 +43,7 @@ FLAG_TOOL = 8
 FLAG_ALWAYS_EDIBLE = 16 # minecraft:food can_always_eat
 
 _TSV_HEADER = ("id\tname\tmax_stack_size\tmax_damage\tarmor\tarmor_toughness\tnutrition\t"
-               "saturation\tconsume_ticks\tflags")
+               "saturation\tconsume_ticks\tattack_damage\tattack_speed\tflags")
 
 # DataComponentPatch entries on the wire are keyed by the
 # minecraft:data_component_type registry id, so the handful of components the
@@ -93,6 +93,23 @@ def armor_toughness_value(components: dict) -> int:
         if mod.get("type") == "minecraft:armor_toughness":
             total += float(mod.get("amount", 0.0))
     return int(round(total))
+
+
+def attack_value(components: dict, attribute: str, default: float) -> float:
+    """The item's `minecraft:<attribute>` modifier sum (weapons only).
+
+    A sword's damage and its attack *speed* are both attribute modifiers on the
+    `mainhand` slot: a diamond sword adds +6.0 to `attack_damage` (the player's
+    base is 1.0) and -2.4 to `attack_speed` (the player's base is 4.0, so the
+    swing takes 20/1.6 ticks). Both are what Player.getAttackStrengthScale and
+    Player.attack read, so combat needs them for the *cooldown* and the
+    critical-hit window, not just for the number.
+    """
+    total = float(default)
+    for mod in components.get("minecraft:attribute_modifiers") or []:
+        if mod.get("type") == "minecraft:" + attribute:
+            total += float(mod.get("amount", 0.0))
+    return total
 
 
 def saturation_value(components: dict) -> float:
@@ -146,7 +163,9 @@ def rows_from_reports(reports: pathlib.Path):
         rows.append((int(meta["protocol_id"]), name, max_stack, max_damage,
                      armor_value(item_components), armor_toughness_value(item_components),
                      int(food.get("nutrition", 0)), saturation_value(item_components),
-                     consume_ticks_value(item_components), flags))
+                     consume_ticks_value(item_components),
+                     attack_value(item_components, "attack_damage", 0.0),
+                     attack_value(item_components, "attack_speed", 0.0), flags))
     rows.sort()
     return rows, component_ids
 
@@ -165,11 +184,11 @@ def rows_from_tsv(path: pathlib.Path):
             # '#<component name>\t<id>' — rebuilt into the header's constants.
             component_ids[parts[0][1:]] = int(parts[1])
             continue
-        if len(parts) != 10:
-            raise SystemExit(f"{path}:{i + 1}: expected 10 tab-separated fields")
+        if len(parts) != 12:
+            raise SystemExit(f"{path}:{i + 1}: expected 12 tab-separated fields")
         rows.append((int(parts[0]), parts[1], int(parts[2]), int(parts[3]),
                      int(parts[4]), int(parts[5]), int(parts[6]), float(parts[7]),
-                     int(parts[8]), int(parts[9])))
+                     int(parts[8]), float(parts[9]), float(parts[10]), int(parts[11])))
     rows.sort()
     return rows, component_ids
 
@@ -206,7 +225,10 @@ def render_header(rows, component_ids: dict[str, int]) -> str:
         "// minecraft:armor_toughness attribute modifiers (vanilla models both as",
         "// attribute modifiers rather than dedicated components); `nutrition` and",
         "// `saturation` come from minecraft:food; `consume_ticks` is how long `use`",
-        "// takes to eat the item (minecraft:consumable, 0 when absent).",
+        "// takes to eat the item (minecraft:consumable, 0 when absent);",
+        "// `attack_damage` / `attack_speed` are the item's minecraft:attack_damage /",
+        "// minecraft:attack_speed attribute modifiers, i.e. the bonus a weapon adds",
+        "// to the player's own 1.0 / 4.0 base values (0 for everything else).",
         "#pragma once",
         "",
         "#include <cstdint>",
@@ -243,19 +265,29 @@ def render_header(rows, component_ids: dict[str, int]) -> str:
         "  uint8_t nutrition;",
         "  float saturation;",
         "  uint8_t consume_ticks;",
+        "  float attack_damage;",
+        "  float attack_speed;",
         "  uint8_t flags;",
         "};",
         "",
         "// clang-format off",
         "inline constexpr GeneratedItem kItems[] = {",
     ]
+
+    def float_literal(value: float) -> str:
+        text = f"{value:.7g}"
+        if "." not in text and "e" not in text and "E" not in text:
+            text += ".0"
+        return text + "f"
+
     for row in rows:
-        iid, name, stack, damage, armor, toughness, nutrition, saturation, consume, flags = row
-        sat = f"{saturation:.7g}"
-        if "." not in sat and "e" not in sat and "E" not in sat:
-            sat += ".0"
+        (iid, name, stack, damage, armor, toughness, nutrition, saturation, consume,
+         attack_damage, attack_speed, flags) = row
+        sat = float_literal(saturation)
+        atk = float_literal(attack_damage)
+        speed = float_literal(attack_speed)
         lines.append(f'    {{"{name}", {iid}, {stack}, {damage}, {armor}, {toughness}, '
-                     f"{nutrition}, {sat}f, {consume}, {flags}}},")
+                     f"{nutrition}, {sat}, {consume}, {atk}, {speed}, {flags}}},")
     lines += [
         "};",
         f"inline constexpr int kItemCount = {len(rows)};",
@@ -297,10 +329,10 @@ def main() -> int:
     args.header.parent.mkdir(parents=True, exist_ok=True)
     args.header.write_text(render_header(rows, component_ids))
 
-    blocks = sum(1 for r in rows if r[9] & FLAG_BLOCK)
-    foods = sum(1 for r in rows if r[9] & FLAG_FOOD)
-    damageable = sum(1 for r in rows if r[9] & FLAG_DAMAGEABLE)
-    tools = sum(1 for r in rows if r[9] & FLAG_TOOL)
+    blocks = sum(1 for r in rows if r[11] & FLAG_BLOCK)
+    foods = sum(1 for r in rows if r[11] & FLAG_FOOD)
+    damageable = sum(1 for r in rows if r[11] & FLAG_DAMAGEABLE)
+    tools = sum(1 for r in rows if r[11] & FLAG_TOOL)
     print(f"wrote {args.header} ({len(rows)} items: {blocks} block, {foods} food, "
           f"{damageable} damageable, {tools} with a tool component)")
     return 0

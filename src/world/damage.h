@@ -146,6 +146,16 @@ struct DeathMessage {
   bool has_attacker = false;
 };
 
-DeathMessage death_message_for(const DamageSource& source, std::string_view victim_name);
+// `kill_credit` is `LivingEntity.getKillCredit()`: the name of whatever last hurt
+// the victim (within its 100-tick window), which the message falls back on when
+// the killing blow itself had no attacker — a fall right after a mob hit, say.
+// Empty means there is none.
+//
+// The distinction matters: vanilla appends `.player` only in that *no cause*
+// branch, so a zombie's killing blow is the bare `death.attack.mob` with
+// `[victim, "Zombie"]`, and `death.attack.mob.player` does not exist as a lang
+// key at all (DamageSource.getLocalizedDeathMessage).
+DeathMessage death_message_for(const DamageSource& source, std::string_view victim_name,
+                               std::string_view kill_credit = {});
 
 } // namespace mc::world

@@ -105,6 +105,25 @@ bool ItemStack::has_tool() const {
   return count > 0 && def && (def->flags & kItemHasTool) != 0;
 }
 
+float ItemStack::attack_damage() const {
+  // Attributes.ATTACK_DAMAGE's default base value is 2.0 for a *mob*; a player's
+  // is overridden to 1.0 in Player.createAttributes. Player.attack reads the
+  // player's, so 1.0 is the base an item modifier adds to.
+  const float base = 1.0f;
+  const GeneratedItem* def = ItemRegistry::instance().by_id(item);
+  if (empty() || def == nullptr)
+    return base;
+  return base + def->attack_damage;
+}
+
+float ItemStack::attack_speed() const {
+  const float base = 4.0f; // Attributes.DEFAULT_ATTACK_SPEED
+  const GeneratedItem* def = ItemRegistry::instance().by_id(item);
+  if (empty() || def == nullptr)
+    return base;
+  return base + def->attack_speed;
+}
+
 int ItemStack::max_damage() const {
   const GeneratedItem* def = ItemRegistry::instance().by_id(item);
   return def ? static_cast<int>(def->max_damage) : 0;

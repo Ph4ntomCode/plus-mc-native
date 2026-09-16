@@ -44,6 +44,7 @@
 #include "world/item.h"
 #include "world/item_registry.h"
 #include "world/loot.h"
+#include "world/mob.h"
 #include "world/recipe.h"
 #include "world/recipe_book.h"
 #include "world/registry.h"
@@ -951,6 +952,14 @@ struct PlayState {
   double last_x = 0.0, last_y = 0.0, last_z = 0.0;
   bool have_last_pos = false;
 
+  // ---- combat (Phase 3 milestone I) ----
+  // Player.attackStrengthTicker and Player.onGround. The ticker advances on the
+  // packet-driven survival clock and resets on every attack; the two together
+  // decide the damage scale (`0.2 + scale^2 * 0.8`) and whether the hit can be
+  // critical (a full charge, falling, not on the ground).
+  int attack_strength_ticks = 0;
+  bool on_ground = false;
+
   // ---- item use (eating) (Phase 3 milestone F) ----
   // LivingEntity.useItemRemaining + the stack the use started with. The use is
   // ticked from the packet-driven tick ("every packet" is the only clock a
@@ -973,6 +982,13 @@ struct PlayState {
   int32_t death_x = 0, death_y = 0, death_z = 0;
   // The source of the killing blow, for the death message.
   mc::world::DamageSource last_damage{};
+  // LivingEntity.lastHurtByMob / getKillCredit: the last *attacker* (a source
+  // with an entity behind it), and how many of this player's own ticks have run
+  // since. Vanilla clears the credit once 100 ticks pass, which is what stops a
+  // long-ago mob hit being blamed for a later fall.
+  mc::world::DamageSource last_attacker{};
+  bool has_last_attacker = false;
+  int ticks_since_last_attacker = 0;
 
   // ---- the packet-driven survival clock ----
   // Wall-clock milliseconds of the last survival tick plus the sub-tick
@@ -2471,6 +2487,270 @@ void spawn_item_drop(int bx, int by, int bz, const mc::world::BlockDrop& drop) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Mobs (Phase 3 milestone I)
+// ---------------------------------------------------------------------------
+//
+// The first entities in this engine that act. The simulation is
+// world/mob.{h,cpp} — pure, and unit-tested without a session — and the
+// pathfinder under it is world/pathfinding.{h,cpp}. This is the registry, the
+// wire fan-out, and the two places where the world tick and a session thread
+// have to meet:
+//
+//   * a mob's melee damage is *queued* (see PendingMobDamage) and applied by the
+//     victim's own session thread, because a player's health lives in
+//     PlayState::survival, which is deliberately owned by that one thread;
+//   * a player's attack runs on the session thread and mutates the mob registry
+//     under g_mobs_mutex.
+//
+// Lock order for this file, extended by the mobs: g_mobs_mutex -> g_orbs_mutex
+// -> g_players_mutex -> g_write_mutex. Nothing takes a mob lock while holding a
+// player lock, and the mob tick releases the registry before it raises any
+// packet or drops any loot.
+
+std::mutex g_mobs_mutex;
+std::vector<mc::world::Mob> g_mobs;
+
+// One queued mob-on-player hit. `mob_entity_id` is the *causing* entity of the
+// damage source, which is what the client's damage_event draws and what the
+// death message names.
+struct PendingMobDamage {
+  int32_t player_entity_id = 0;
+  int32_t mob_entity_id = 0;
+  float damage = 0.0f;
+  std::string mob_name;
+};
+std::mutex g_mob_damage_mutex;
+std::vector<PendingMobDamage> g_pending_mob_damage;
+
+// The simulation's randomness: the same thread-local generator shape the orbs
+// use, so a session's /summon and the tick thread do not share an engine.
+std::mt19937& mob_rng() {
+  static thread_local std::mt19937 rng{std::random_device{}()};
+  return rng;
+}
+double mob_unit() {
+  return std::uniform_real_distribution<double>(0.0, 1.0)(mob_rng());
+}
+int mob_between(int lo, int hi) {
+  if (hi <= lo)
+    return lo;
+  return lo + static_cast<int>(mob_rng()() % static_cast<uint32_t>(hi - lo + 1));
+}
+
+std::shared_ptr<mc::world::WorldInterface> server_world() {
+  std::lock_guard<std::mutex> lock(g_server_world_mutex);
+  return g_server_world;
+}
+
+// Everyone in play, as the simulation sees them. Creative and spectator
+// players are not targetable (EntitySelector.NO_CREATIVE_OR_SPECTATOR), and
+// neither is a corpse.
+mc::world::MobEnvironment mob_environment(const std::shared_ptr<mc::world::WorldInterface>& world) {
+  mc::world::MobEnvironment env;
+  {
+    std::lock_guard<std::mutex> lock(g_players_mutex);
+    env.players.reserve(g_players.size());
+    for (const Player& p : g_players) {
+      mc::world::MobPlayer mp;
+      mp.entity_id = p.entity_id;
+      mp.x = p.x;
+      mp.y = p.y;
+      mp.z = p.z;
+      mp.can_be_targeted = !p.dead && p.gamemode != 1 && p.gamemode != 3;
+      env.players.push_back(mp);
+    }
+  }
+  if (world)
+    env.is_solid = [w = world](int x, int y, int z) { return entity_block_is_solid(*w, x, y, z); };
+  env.unit_random = mob_unit;
+  return env;
+}
+
+mc::world::Mob* find_mob_locked(int32_t entity_id) {
+  for (mc::world::Mob& mob : g_mobs)
+    if (mob.entity_id == entity_id)
+      return &mob;
+  return nullptr;
+}
+
+void broadcast_mob_spawn(const mc::world::Mob& mob, bool* include_data) {
+  uint8_t uuid[16];
+  invent_uuid(mob.entity_id, 0x50, uuid);
+  std::lock_guard<std::mutex> lock(g_players_mutex);
+  for (const auto& p : g_players) {
+    write(*p.io, p.threshold,
+          make_mob_spawn(mob.entity_id, uuid, static_cast<uint32_t>(mob.type->entity_type_id),
+                         mob.x, mob.y, mob.z, mob.yaw, 0.0f, mob.yaw));
+    if (include_data && *include_data)
+      write(*p.io, p.threshold, make_mob_health(mob.entity_id, mob.health));
+  }
+}
+
+// Tells a joining client about the mobs already in the world, the way
+// ServerEntity.sendPairingData pairs a new viewer with the entities around it.
+void send_live_mobs(PlayState& st) {
+  std::lock_guard<std::mutex> lock(g_mobs_mutex);
+  for (const mc::world::Mob& mob : g_mobs) {
+    uint8_t uuid[16];
+    invent_uuid(mob.entity_id, 0x50, uuid);
+    write(*st.io, st.threshold,
+          make_mob_spawn(mob.entity_id, uuid, static_cast<uint32_t>(mob.type->entity_type_id),
+                         mob.x, mob.y, mob.z, mob.yaw, 0.0f, mob.yaw));
+    write(*st.io, st.threshold, make_mob_health(mob.entity_id, mob.health));
+  }
+}
+
+// Mob.getBaseExperienceReward (the type's xpReward or the 1..3 animal roll)
+// plus the drops, then the despawn. Called from both the world tick (a mob that
+// fell to its death) and a session thread (one a player killed), always with
+// the registry lock released.
+void resolve_mob_death(const mc::world::MobDeath& death) {
+  if (death.type == nullptr)
+    return;
+  const int bx = static_cast<int>(std::floor(death.x));
+  const int by = static_cast<int>(std::floor(death.y));
+  const int bz = static_cast<int>(std::floor(death.z));
+  for (const mc::world::BlockDrop& drop : mc::world::resolve_mob_drops(
+           death.type->name, death.killed_by_player, mob_unit))
+    spawn_item_drop(bx, by, bz, drop);
+  // ExperienceOrb.award at the death position: the same orbs a furnace or a
+  // player's own XP travels in, so the bar only moves on collection.
+  award_experience_orbs(bx, by, bz, mob_between(death.type->xp_min, death.type->xp_max));
+}
+
+// Spawns one mob of `type` at a position and tells everyone. Runs on a session
+// thread (a command); the tick thread picks the mob up on its next tick.
+int32_t spawn_mob(const mc::world::GeneratedMob& type, double x, double y, double z, float yaw) {
+  const auto world = server_world();
+  const mc::world::MobEnvironment env = mob_environment(world);
+  mc::world::Mob mob;
+  mob.entity_id = static_cast<int32_t>(g_next_entity_id.fetch_add(1));
+  mc::world::mob_place(mob, type, env, x, y, z, yaw);
+  {
+    std::lock_guard<std::mutex> lock(g_mobs_mutex);
+    g_mobs.push_back(mob);
+  }
+  bool include_data = true;
+  broadcast_mob_spawn(mob, &include_data);
+  log::info("summoned ", type.name, " as entity ", mob.entity_id, " at ", mob.x, " ", mob.y, " ",
+            mob.z);
+  return mob.entity_id;
+}
+
+// The mob half of the world tick: advance the population, then tell the clients
+// what changed — where the mobs are, who got hit, who died (and what they left
+// behind). Runs on the server's tick thread while sessions spawn and damage
+// mobs, hence the registry lock.
+void tick_mobs_world(int64_t delta_ticks, const std::shared_ptr<mc::world::WorldInterface>& world) {
+  constexpr int64_t kMaxCatchUpTicks = 20; // one second, like the orb clock
+  if (delta_ticks > kMaxCatchUpTicks)
+    delta_ticks = kMaxCatchUpTicks;
+  const mc::world::MobEnvironment env = mob_environment(world);
+
+  // One sync per mob per batch, not one per sub-tick.
+  struct MobSync {
+    int32_t entity_id = 0;
+    double x = 0.0, y = 0.0, z = 0.0;
+    double vx = 0.0, vy = 0.0, vz = 0.0;
+    float yaw = 0.0f;
+    bool on_ground = false;
+  };
+  std::vector<MobSync> syncs;
+  std::vector<int32_t> hurt;
+  std::vector<mc::world::MobAttack> attacks;
+  std::vector<mc::world::MobDeath> deaths;
+  {
+    std::lock_guard<std::mutex> lock(g_mobs_mutex);
+    if (g_mobs.empty())
+      return;
+    for (int64_t i = 0; i < delta_ticks; ++i) {
+      const mc::world::MobTickReport report = mc::world::tick_mobs(g_mobs, env);
+      hurt.insert(hurt.end(), report.hurt.begin(), report.hurt.end());
+      attacks.insert(attacks.end(), report.attacks.begin(), report.attacks.end());
+      deaths.insert(deaths.end(), report.deaths.begin(), report.deaths.end());
+      for (int32_t id : report.moved) {
+        const mc::world::Mob* mob = find_mob_locked(id);
+        if (mob == nullptr)
+          continue;
+        const MobSync sync{mob->entity_id, mob->x, mob->y,      mob->z,
+                           mob->vx,        mob->vy, mob->vz,    mob->yaw,
+                           mob->on_ground};
+        bool replaced = false;
+        for (MobSync& existing : syncs)
+          if (existing.entity_id == id) {
+            existing = sync;
+            replaced = true;
+            break;
+          }
+        if (!replaced)
+          syncs.push_back(sync);
+      }
+    }
+  }
+
+  // The dead leave loot and experience behind (never under the registry lock:
+  // both paths broadcast).
+  for (const mc::world::MobDeath& death : deaths)
+    resolve_mob_death(death);
+
+  // Queue the hits for the victims' own session threads, and drop anything owed
+  // to a player who has left (their id is never reused, so a stale entry would
+  // otherwise sit in the queue forever).
+  if (!attacks.empty()) {
+    std::lock_guard<std::mutex> lock(g_mob_damage_mutex);
+    for (const mc::world::MobAttack& attack : attacks) {
+      bool present = false;
+      for (const mc::world::MobPlayer& p : env.players)
+        if (p.entity_id == attack.player_entity_id) {
+          present = true;
+          break;
+        }
+      if (!present)
+        continue;
+      PendingMobDamage pending;
+      pending.player_entity_id = attack.player_entity_id;
+      pending.mob_entity_id = attack.mob_entity_id;
+      pending.damage = attack.damage;
+      pending.mob_name = attack.mob_name;
+      g_pending_mob_damage.push_back(std::move(pending));
+    }
+    for (auto it = g_pending_mob_damage.begin(); it != g_pending_mob_damage.end();) {
+      bool present = false;
+      for (const mc::world::MobPlayer& p : env.players)
+        if (p.entity_id == it->player_entity_id) {
+          present = true;
+          break;
+        }
+      it = present ? it + 1 : g_pending_mob_damage.erase(it);
+    }
+  }
+
+  if (syncs.empty() && hurt.empty() && deaths.empty())
+    return;
+
+  std::vector<uint8_t> despawn;
+  if (!deaths.empty()) {
+    std::vector<int32_t> ids;
+    ids.reserve(deaths.size());
+    for (const mc::world::MobDeath& death : deaths)
+      ids.push_back(death.entity_id);
+    despawn = make_remove_entity_ids(ids);
+  }
+  std::lock_guard<std::mutex> lock(g_players_mutex);
+  for (const auto& p : g_players) {
+    for (const MobSync& s : syncs)
+      write(*p.io, p.threshold,
+            make_entity_position_sync(s.entity_id, s.x, s.y, s.z, s.vx, s.vy, s.vz, s.on_ground));
+    for (int32_t id : hurt)
+      write(*p.io, p.threshold, make_hurt_animation(id, 0.0f));
+    for (const mc::world::MobDeath& death : deaths)
+      write(*p.io, p.threshold, make_entity_event(death.entity_id, kEntityEventDeath));
+    if (!despawn.empty())
+      write(*p.io, p.threshold, despawn);
+  }
+}
+
 struct BlockPos {
   int x, y, z;
 };
@@ -3963,6 +4243,126 @@ void player_position(const PlayState& st, double* x, double* y, double* z) {
   *z = st.settings->spawn_z;
 }
 
+// Player.isWithinAttackRange's reach in ServerGamePacketListenerImpl
+// .handleAttack: Attributes.ENTITY_INTERACTION_RANGE (3.0 — `AttackRange
+// .defaultFor(player)` uses it whenever the weapon has no ATTACK_RANGE component)
+// plus the 3.0-block buffer the handler passes for lag.
+constexpr double kPlayerAttackReach = 6.0;
+
+// The player's yaw in degrees, for the knockback direction (Player.attack
+// pushes along the attacker's look vector) and the mob's facing.
+float player_yaw(const PlayState& st) {
+  std::lock_guard<std::mutex> lock(g_players_mutex);
+  for (const auto& pl : g_players)
+    if (pl.io == st.io)
+      return pl.yaw;
+  return 0.0f;
+}
+
+// ---------------------------------------------------------------------------
+// Player -> mob (Phase 3 milestone I)
+// ---------------------------------------------------------------------------
+//
+// ServerboundAttackPacket (0x01) is just [varint entity id] — the client only
+// sends it when it believes it is in range and swinging at a living entity.
+// ServerGamePacketListenerImpl.handleAttack then checks the range and the
+// entity kind and calls Player.attack, which is what this mirrors:
+//
+//   * the reach gate: Player.isWithinAttackRange against the mob's box, with the
+//     same 3.0-block lag buffer the packet handler passes;
+//   * the sight gate: the swing only lands on a mob the player's own eyes reach
+//     (`eye_line_of_sight`, the same segment test the mobs use). Vanilla's
+//     *server* does not check this — `handleAttack` checks the range and the
+//     entity kind and nothing else, because the line of sight is enforced by the
+//     client's own crosshair raycast, which stops at the first block it meets.
+//     With no client worth trusting (this server's clients are bots and tests),
+//     the rule is applied where the damage is: stricter than vanilla's server,
+//     and equal to what vanilla's client does for an honest player;
+//   * the damage: the held stack's `minecraft:attack_damage` attribute (1.0 base
+//     plus the weapon's modifier), scaled by the attack charge —
+//     Player.baseDamageScaleFactor is `0.2 + scale^2 * 0.8`, so an uncharged
+//     swing does a fifth of the damage — and times 1.5 on a critical hit (a full
+//     charge, falling, off the ground); there is no enchantment boost because
+//     there are no enchantments;
+//   * the sprint knockback, and the reset of the attack ticker.
+//
+// The *death* is deliberately not handled here: it belongs to the world tick
+// (see world/mob.cpp's tick_mobs), so a mob killed here leaves its loot, its
+// experience and its despawn to the next tick, exactly like vanilla's
+// LivingEntity.die running on the server thread rather than in the packet
+// handler.
+void handle_attack(PlayState& st, mc::net::Reader& r) {
+  uint32_t target = 0;
+  if (!r.varint(&target))
+    return;
+  const int32_t player_eid = current_entity_id(st);
+  if (player_eid < 0 || st.survival.dead || st.death_announced)
+    return;
+  double px = 0.0, py = 0.0, pz = 0.0;
+  player_position(st, &px, &py, &pz);
+  // Player.getEyeY: the standing eye height (PLAYER_DIMENSIONS eyeHeight 1.62).
+  const double eye_y = py + 1.62;
+  const float yaw_degrees = player_yaw(st);
+  const double yaw = static_cast<double>(yaw_degrees) * 3.14159265358979323846 / 180.0;
+  const double knock_x = -std::sin(yaw);
+  const double knock_z = std::cos(yaw);
+
+  std::vector<std::vector<uint8_t>> packets;
+  {
+    std::lock_guard<std::mutex> lock(g_mobs_mutex);
+    mc::world::Mob* mob = find_mob_locked(static_cast<int32_t>(target));
+    if (mob == nullptr || mob->type == nullptr || !mob->is_alive())
+      return;
+    if (!mc::world::mob_within_player_reach(*mob, px, eye_y, pz, kPlayerAttackReach))
+      return;
+    // ...and it has to be able to see it. Without a world there is nothing to
+    // hide behind, so the gate is skipped rather than guessing.
+    if (st.settings->world) {
+      const std::shared_ptr<mc::world::WorldInterface>& world = st.settings->world;
+      const bool visible = mc::world::eye_line_of_sight(
+          [w = world](int x, int y, int z) { return entity_block_is_solid(*w, x, y, z); }, px,
+          eye_y, pz, mob->x, mc::world::mob_eye_y(*mob), mob->z);
+      if (!visible)
+        return;
+    }
+
+    const mc::world::ItemStack& held = held_stack(st);
+    const float delay = 20.0f / std::max(0.1f, held.attack_speed());
+    const float scale = std::min(
+        1.0f, std::max(0.0f, (static_cast<float>(st.attack_strength_ticks) + 0.5f) / delay));
+    const bool full_strength = scale > 0.9f;
+    float damage = held.attack_damage() * (0.2f + scale * scale * 0.8f);
+    const bool critical =
+        full_strength && !st.sprinting && st.survival.fall_distance > 0.0 && !st.on_ground;
+    if (critical)
+      damage *= 1.5f;
+    const double knockback = (st.sprinting && full_strength) ? 0.5 : 0.0;
+
+    // Player.attack's source is `damageSources().playerAttack(this)`.
+    const mc::world::GeneratedDamageType* type = mc::world::damage_type_by_name("player_attack");
+    const int32_t type_id = type ? mc::world::damage_type_id_of(*type) : -1;
+    const bool bypasses_armor =
+        type != nullptr && mc::world::damage_has_tag(*type, mc::world::kDamageTagBypassesArmor);
+    const mc::world::MobHurtResult result = mc::world::hurt_mob(
+        *mob, damage, player_eid, st.name, knockback, knock_x, knock_z, bypasses_armor);
+    if (!result.accepted)
+      return;
+    st.attack_strength_ticks = 0;
+
+    if (type_id >= 0)
+      packets.push_back(make_damage_event(mob->entity_id, type_id, player_eid, player_eid));
+    packets.push_back(make_hurt_animation(mob->entity_id, yaw_degrees));
+    packets.push_back(make_mob_health(mob->entity_id, mob->health));
+    log::debug(st.name, " hit ", mob->type->name, " for ", result.applied, " (", mob->health,
+               " left)");
+  }
+  // Level.broadcastDamageEvent sends the hit to everyone in play.
+  std::lock_guard<std::mutex> lock(g_players_mutex);
+  for (const auto& p : g_players)
+    for (const auto& payload : packets)
+      write(*p.io, p.threshold, payload);
+}
+
 // Everything the survival rules need from the world. The armour slots are read
 // fresh every tick so equipping a chestplate changes the next hit's numbers.
 mc::world::SurvivalContext survival_context(const PlayState& st) {
@@ -4191,7 +4591,9 @@ void kill_player(PlayState& st, const mc::world::DamageSource& source) {
   // The death message (CombatTracker.getDeathMessage -> the damage source's
   // localized message) as a translated component: the death screen for the
   // victim, and the same component in chat for everyone.
-  const mc::world::DeathMessage message = mc::world::death_message_for(source, st.name);
+  const mc::world::DeathMessage message = mc::world::death_message_for(
+      source, st.name, st.has_last_attacker ? std::string_view(st.last_attacker.causing_name)
+                                            : std::string_view{});
   std::vector<std::string> args{message.victim};
   if (message.has_attacker)
     args.push_back(message.attacker);
@@ -4254,6 +4656,13 @@ void damage_player(PlayState& st, const mc::world::DamageSource& source, float a
       mc::world::apply_damage(st.survival, source, amount, ctx);
   if (!result.accepted)
     return;
+  // LivingEntity.hurt records the attacker before the death runs, so the
+  // death-message fallback can name whoever last hit this player.
+  if (source.has_cause()) {
+    st.last_attacker = source;
+    st.has_last_attacker = true;
+    st.ticks_since_last_attacker = 0;
+  }
   // Vanilla announces the hit before it applies the death: the damage event
   // goes to everyone (Level.broadcastDamageEvent broadcasts *and* sends), and
   // the hurt animation only to the victim (ServerPlayer.indicateDamage).
@@ -4413,9 +4822,52 @@ void handle_use_item(PlayState& st, mc::net::Reader& r) {
 // then the invulnerability/hurt counters. The starvation and drowning damage
 // go back through the damage pipeline, because vanilla's do too (so armour,
 // absorption and the death path all still apply).
+// Applies the mob hits the world tick queued for this player (milestone I).
+// The tick thread cannot touch PlayState::survival — it belongs to this thread
+// — so the attack travels as data and lands here, on the same clock and through
+// the same damage sink as every other source of damage.
+void drain_mob_damage(PlayState& st) {
+  const int32_t eid = current_entity_id(st);
+  if (eid < 0)
+    return;
+  std::vector<PendingMobDamage> mine;
+  {
+    std::lock_guard<std::mutex> lock(g_mob_damage_mutex);
+    for (auto it = g_pending_mob_damage.begin(); it != g_pending_mob_damage.end();) {
+      if (it->player_entity_id != eid) {
+        ++it;
+        continue;
+      }
+      mine.push_back(*it);
+      it = g_pending_mob_damage.erase(it);
+    }
+  }
+  for (const PendingMobDamage& hit : mine) {
+    mc::world::DamageSource source;
+    source.type = mc::world::damage_type_by_name("mob_attack");
+    source.causing_entity_id = hit.mob_entity_id;
+    source.causing_name = hit.mob_name;
+    damage_player(st, source, hit.damage);
+  }
+}
+
 void step_survival(PlayState& st) {
   if (st.survival.invulnerable_time > 0.0f)
     --st.survival.invulnerable_time;
+  // Player.tick's `++attackStrengthTicker`, clamped to the current weapon's
+  // delay (Player.getCurrentItemAttackStrengthDelay uses the *held* item, so
+  // switching weapons mid-swing is what the client shows too).
+  {
+    const float delay = 20.0f / std::max(0.1f, held_stack(st).attack_speed());
+    if (static_cast<float>(st.attack_strength_ticks) < delay)
+      ++st.attack_strength_ticks;
+  }
+  // LivingEntity.tick: the kill credit ages out after 100 ticks.
+  if (st.has_last_attacker && ++st.ticks_since_last_attacker > 100) {
+    st.has_last_attacker = false;
+    st.last_attacker = mc::world::DamageSource{};
+  }
+  drain_mob_damage(st);
   if (st.death_announced) {
     // A dead player is a corpse: nothing ticks but the clock.
     maybe_send_health(st);
@@ -4462,6 +4914,8 @@ void tick_survival_on_packet(PlayState& st) {
 // sprinting costs 0.1 exhaustion a metre; the airborne and swimming branches
 // are skipped because there is no fluid or climbable model.
 void apply_movement_effects(PlayState& st, double x, double y, double z, bool on_ground) {
+  // The on-ground flag is Player.onGround: the critical-hit test reads it.
+  st.on_ground = on_ground;
   if (!st.have_last_pos) {
     st.last_x = x;
     st.last_y = y;
@@ -4492,6 +4946,9 @@ void apply_movement_effects(PlayState& st, double x, double y, double z, bool on
       mc::world::add_exhaustion(st.survival, static_cast<float>(0.1 * horizontal));
   }
 }
+
+// The mob names /summon accepts, for its usage and "unknown entity" messages.
+const char* mob_names_hint();
 
 bool handle_command(PlayState& st, const std::string& raw_line) {
   // raw_line includes the leading '/'. Strip it, then tokenize.
@@ -4982,8 +5439,120 @@ bool handle_command(PlayState& st, const std::string& raw_line) {
     log::info(st.name, " damage ", toks[2], " ", type->name);
     return true;
   }
+  if (cmd == "summon") {
+    // /summon <entity> [count] — the six mobs world/mob_table.h carries. Vanilla's
+    // command also takes a position and an NBT compound; this server has neither
+    // a spawn-position parser nor an entity-tag model, so `count` mobs land in a
+    // small ring around the summoner (which is also what makes the command
+    // testable from a wire test without knowing where the player stands).
+    if (toks.size() < 2) {
+      send_feedback(st, "Usage: /summon <" + std::string(mob_names_hint()) + "> [count]");
+      return true;
+    }
+    const mc::world::GeneratedMob* type = mc::world::mob_by_name(toks[1]);
+    if (type == nullptr) {
+      send_feedback(st, "Unknown entity '" + toks[1] + "' (known: " + mob_names_hint() + ")");
+      return true;
+    }
+    int count = 1;
+    if (toks.size() >= 3) {
+      errno = 0;
+      char* end = nullptr;
+      const long v = std::strtol(toks[2].c_str(), &end, 10);
+      if (end == toks[2].c_str() || *end != '\0' || errno == ERANGE || v < 1 || v > 16) {
+        send_feedback(st, "Invalid count '" + toks[2] + "' (1-16)");
+        return true;
+      }
+      count = static_cast<int>(v);
+    }
+    double px = 0.0, py = 0.0, pz = 0.0;
+    player_position(st, &px, &py, &pz);
+    const float yaw = player_yaw(st);
+    for (int i = 0; i < count; ++i) {
+      // A ring 2 blocks out, so a pack does not spawn inside one another.
+      const double angle = 2.0 * 3.14159265358979323846 * static_cast<double>(i) /
+                           static_cast<double>(count);
+      spawn_mob(*type, px + std::cos(angle) * 2.0, py, pz + std::sin(angle) * 2.0, yaw);
+    }
+    send_feedback(st, "Summoned " + std::to_string(count) + " " + type->name);
+    return true;
+  }
+  if (cmd == "mobs") {
+    // /mobs          — what is alive and how much of it
+    // /mobs kill     — despawn everything (vanilla's /kill @e[type=...] shaped
+    //                  for a server with no entity selector parsers)
+    bool kill = false;
+    if (toks.size() >= 2) {
+      const std::string sub = mc::server::cmd::lower_ascii(toks[1]);
+      if (sub != "kill") {
+        send_feedback(st, "Usage: /mobs [kill]");
+        return true;
+      }
+      kill = true;
+    }
+    std::vector<std::pair<std::string, int>> tally;
+    std::vector<int32_t> removed;
+    {
+      std::lock_guard<std::mutex> lock(g_mobs_mutex);
+      for (const mc::world::Mob& mob : g_mobs) {
+        if (!mob.type)
+          continue;
+        bool seen = false;
+        for (auto& entry : tally)
+          if (entry.first == mob.type->name) {
+            ++entry.second;
+            seen = true;
+            break;
+          }
+        if (!seen)
+          tally.emplace_back(mob.type->name, 1);
+        if (kill)
+          removed.push_back(mob.entity_id);
+      }
+      if (kill) {
+        const size_t total = g_mobs.size();
+        g_mobs.clear();
+        tally.clear();
+        // Every client keeps its own copy of the entities it was told about, so
+        // emptying the registry without a remove_entities would leave the mobs
+        // standing in the world (and hittable on the client) until it rejoined.
+        if (!removed.empty()) {
+          const std::vector<uint8_t> despawn = make_remove_entity_ids(removed);
+          std::lock_guard<std::mutex> players_lock(g_players_mutex);
+          for (const auto& p : g_players)
+            write(*p.io, p.threshold, despawn);
+        }
+        send_feedback(st, "Removed " + std::to_string(total) + " entities");
+        log::info(st.name, " /mobs kill removed ", total);
+        return true;
+      }
+    }
+    if (tally.empty()) {
+      send_feedback(st, "No mobs are loaded");
+      return true;
+    }
+    std::string text = "Mobs: ";
+    for (const auto& entry : tally)
+      text += entry.first + " x" + std::to_string(entry.second) + " ";
+    send_feedback(st, text);
+    return true;
+  }
   send_feedback(st, "Unknown command '/" + cmd + "'");
   return true;
+}
+
+// The mob names /summon accepts, for the usage and "unknown entity" messages.
+const char* mob_names_hint() {
+  static const std::string names = [] {
+    std::string out;
+    for (int i = 0; i < mc::world::kMobTypeCount; ++i) {
+      if (!out.empty())
+        out += ", ";
+      out += mc::world::kMobs[i].name;
+    }
+    return out;
+  }();
+  return names.c_str();
 }
 
 void handle_chat_message(PlayState& st, mc::net::Reader& r) {
@@ -5243,6 +5812,8 @@ constexpr PlayHandler kPlayHandlers[] = {
     {"block_dig", handle_block_dig},
     {"block_place", handle_block_place},
     {"arm_animation", handle_arm_animation},
+    // Combat (Phase 3 milestone I): the left-click on a living entity.
+    {"attack", handle_attack}, // 0x01 ServerboundAttackPacket
     // Creative inventory.
     {"set_creative_slot", handle_set_creative_slot},
     {"held_item_slot", handle_set_carried_item}, // ServerboundSetCarriedItem (0x35)
@@ -5649,6 +6220,7 @@ bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& setting
   // (ServerEntity.sendPairingData). A client that joins after a payout has no
   // way to learn about them otherwise.
   send_live_orbs(st);
+  send_live_mobs(st);
   st.survival_tick_ms = monotonic_ms();
 
   std::thread ka_thread([&st] {
@@ -5902,6 +6474,9 @@ void tick_world(int64_t delta_ticks) {
   // let them fall, merge and expire. Passed as a shared_ptr so the tick holds
   // the world alive while it probes blocks.
   tick_experience_orbs(delta_ticks, world);
+  // Mobs next, for the same reason: they are entities, not containers, so they
+  // tick (and fall) in the void world too.
+  tick_mobs_world(delta_ticks, world);
   if (!world)
     return;
   for (const auto& c : world->live_containers()) {

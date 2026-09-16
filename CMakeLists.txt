@@ -166,6 +166,26 @@ if(BUILD_TESTING)
   add_test(NAME xp-orb
     COMMAND plusmc-xp-orb-test)
 
+  # Milestone I: the ground pathfinder — walkability, detours, step up/down,
+  # partial paths and the bounded search.
+  add_executable(plusmc-pathfinding-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/pathfinding_test.cpp)
+  target_link_libraries(plusmc-pathfinding-test PRIVATE plusmc-core)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(plusmc-pathfinding-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME pathfinding
+    COMMAND plusmc-pathfinding-test)
+
+  # Milestone I: mobs — the stat table, the physics, the AI (target scan,
+  # chase, melee), the external hurt path, the loot table and the packets.
+  add_executable(plusmc-mob-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/mob_test.cpp)
+  target_link_libraries(plusmc-mob-test PRIVATE plusmc-core)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(plusmc-mob-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME mob
+    COMMAND plusmc-mob-test)
+
   # Milestone F: the survival layer — damage types, armour, the damage
   # pipeline, hunger, air, fall damage, eating and the packets they raise.
   add_executable(plusmc-survival-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/survival_test.cpp)
@@ -290,6 +310,13 @@ if(BUILD_TESTING)
         add_test(NAME health
           COMMAND ${Python3_EXECUTABLE}
                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/health_test.py
+                  $<TARGET_FILE:plusmc>)
+        # Milestone I: mobs over the real wire protocol — /summon, a hostile
+        # mob chasing and hitting the player, the player killing it for loot
+        # and collected orbs, and /mobs reporting the population.
+        add_test(NAME mobs
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/mobs_test.py
                   $<TARGET_FILE:plusmc>)
         # Milestone D: commands /gamemode /tp /give /time (chat + chat_command paths).
         add_test(NAME commands

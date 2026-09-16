@@ -176,6 +176,60 @@ inline std::vector<uint8_t> make_remove_entity_ids(const std::vector<int32_t>& i
   return std::move(w).take();
 }
 
+// ---- mobs (Phase 3 milestone I) ---------------------------------------------
+
+// Index of LivingEntity.DATA_HEALTH in synched-entity-data order: Entity
+// defines 8 values, then LivingEntity's own `defineId` order is
+// DATA_LIVING_ENTITY_FLAGS (0), DATA_HEALTH (1), DATA_EFFECT_PARTICLES,
+// DATA_EFFECT_AMBIENCE_ID, DATA_ARROW_COUNT_ID, DATA_STINGER_COUNT_ID,
+// SLEEPING_POS_ID — so health is the second one, at 8 + 1.
+constexpr uint8_t kLivingEntityHealthIndex = 9;
+// FLOAT serializer id: EntityDataSerializers registers BYTE, INT, LONG, FLOAT.
+constexpr uint32_t kFloatSerializerId = 3;
+
+// Mth.packDegrees: an angle in degrees as the byte Add Entity carries.
+inline uint8_t pack_degrees(float degrees) {
+  return static_cast<uint8_t>(static_cast<int8_t>(static_cast<int>(degrees * 256.0f / 360.0f)));
+}
+
+// Add Entity for a mob, with the rotation the client needs to draw it facing the
+// right way (Entity.setYRot / setXRot / setYHeadRot all travel as packed
+// degrees). The velocity is an LpVec3 like the item and orb spawns.
+inline std::vector<uint8_t> make_mob_spawn(int32_t eid, const uint8_t uuid[16],
+                                           uint32_t entity_type_id, double x, double y, double z,
+                                           float yaw, float pitch, float head_yaw,
+                                           double vx = 0.0, double vy = 0.0, double vz = 0.0) {
+  mc::net::Writer w;
+  w.varint(static_cast<uint32_t>(mc::protocol::kPlaySpawnEntityId));
+  w.varint(static_cast<uint32_t>(eid));
+  w.bytes(uuid, 16);
+  w.varint(entity_type_id);
+  w.f64(x);
+  w.f64(y);
+  w.f64(z);
+  mc::protocol::write_lp_vec3(w, vx, vy, vz);
+  w.u8(pack_degrees(pitch));
+  w.u8(pack_degrees(yaw));
+  w.u8(pack_degrees(head_yaw));
+  w.varint(0); // data (unused for these entities)
+  return std::move(w).take();
+}
+
+// Set Entity Data carrying one living entity's health. Vanilla sends it at
+// spawn because the synched default is 1.0 and a mob's real health is not, and
+// again on every change (LivingEntity.setHealth -> SynchedEntityData.set); the
+// client uses it for the damage/heal particles it draws on the mob.
+inline std::vector<uint8_t> make_mob_health(int32_t eid, float health) {
+  mc::net::Writer w;
+  w.varint(static_cast<uint32_t>(mc::protocol::kPlaySetEntityDataId));
+  w.varint(static_cast<uint32_t>(eid));
+  w.u8(kLivingEntityHealthIndex);
+  w.varint(kFloatSerializerId);
+  w.f32(health);
+  w.u8(0xFF); // end of synched data
+  return std::move(w).take();
+}
+
 // ---- health, damage and death (Phase 3 milestone F) -------------------------
 
 // set_health (0x68): [f32 health][varint food][f32 saturation]. There is no

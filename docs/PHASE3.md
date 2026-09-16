@@ -85,6 +85,8 @@ client is the only honest judge.
 | E | **Furnaces + XP/levels** | Smelting tick with fuel burn and XP yield, `set_experience`, `/xp`, level display; XP orbs | **done** |
 | F | **Survival loop B: health, hunger, damage, armour, death/respawn** | `set_health`, `update_attributes`, `damage_event`, `hurt_animation`, `entity_event`, `respawn`; damage types from `data/minecraft/damage_type`, armour points from the item table, fall/drowning/starvation; `/kill`, `/damage` | **done** |
 | G | **Status effects + enchantment basics** | `update_mob_effect` / `remove_mob_effect`, effect registry from data, `/effect`; enchantments from `data/minecraft/enchantment` with `/enchant` (the table itself lands in Phase 4) | planned |
+| I | **Mobs (off-track)** | The first entities the server *simulates*: six types (`zombie`, `spider`, `pig`, `cow`, `sheep`, `chicken`), A* pathing over walkable cells, gravity/collision/jump, a hostile `MeleeAttackGoal` and a passive stroll, mob→player attacks through the damage pipeline and player→mob attacks back, death with loot and experience orbs, `/summon` and `/mobs` | **done** |
+| J | **Serverbound packet audit** (off-track) | Every handler that names a *place* measured against where the player says it is: block interaction range on placement and digging (`isWithinBlockInteractionRange(pos, 1.0)`, 5.5 blocks), the `use_item_on` cursor check, `set_creative_mode_slot`'s `hasInfiniteMaterials` gate, and `AbstractContainerMenu.stillValid` closing a menu the player has walked away from | **done** |
 | H | **Tier A gate** | A scripted scenario suite covering the Tier-A list end-to-end, run in CI | planned |
 
 Sequencing note: A and B are the foundation — nothing else in Phase 3 (or the
@@ -1061,8 +1063,9 @@ code path, because every piece of it is observable on the wire.
   never breaks. Absorption hearts exist in the state and are spent by the
   pipeline, but nothing grants them yet (a golden apple's `on_consume_effects`
   is milestone G).
-- **Mobs do not exist**, so the only attacker the damage pipeline can name is a
-  player: `DamageSource.causing_entity_id` is always our own id from `/damage`'s
+- **Nothing but a player can attack you in this milestone.** A mob is the first
+  attacker the pipeline can name, and it lands here as milestone I below — until
+  then `DamageSource.causing_entity_id` was always our own id, from `/damage`'s
   optional clauses (`at <location>`, `by <entity>`) that are not parsed.
 - **`/kill` and `/damage` target yourself only** (the same boundary `/gamemode`
   and `/xp` have): the survival state is the session's, not the registry's.
@@ -1179,3 +1182,353 @@ collected — and the bar moves only where vanilla moves it
   that threw away the drain window the pickup packet arrived in. The failure was
   in the harness, not the server — the server was writing the packet and the
   collector was being credited, as its debug trace showed.)
+
+## Milestone I — mobs: hostile and passive, with pathing (done)
+
+Until this milestone nothing in the world could *act*. The damage pipeline
+milestone F built had one attacker in it — the player pointed at itself with
+`/damage` — and the world tick only ever advanced containers. Mobs are the first
+entities this server simulates: they are spawned, they walk, they hit, they are
+hit, and they die leaving loot and experience behind.
+
+### What landed
+
+- **`src/world/pathfinding.{h,cpp}`** — A* over the cells a mob can stand in,
+  with `LivingEntity`'s step-up/step-down rules (a 1-block rise is a step, a
+  1-block drop is a step down, 2 blocks of either is a wall), the corner-cut
+  rules (`PathFinder`'s "no squeezing through a diagonal gap"), a cost that
+  prefers walking straight, and a bounded search so a target across a ravine
+  fails fast instead of scanning the chunk. It takes a `std::function<bool(int,
+  int, int)>` for solidity, so the algorithm is testable against a picture of a
+  world without any world being there.
+- **`src/world/mob_table.h`** — six types with their dimensions, health,
+  movement speed, attack damage, follow range, armour and XP reward, each row
+  citing the decompiled `createAttributes()` / `EntityType.Builder.sized` call
+  it was transcribed from: `zombie`, `spider`, `pig`, `cow`, `sheep`, `chicken`.
+  This table is **hand-written**, unlike the item/block/recipe tables, because
+  those numbers are compiled into the game rather than shipped in a data report.
+- **`src/world/mob.{h,cpp}`** — the simulation. Gravity 0.08, the 0.91 air drag
+  and the 0.6 block friction under it, jump strength 0.42 against step height
+  0.6, terminal velocity 3.0, the axis-separated collision response with a
+  sub-stepped fall so a fast drop cannot tunnel a one-block floor, and
+  `checkFallDamage` measured from the y the fall started at (so a four-block drop
+  always costs exactly one point). The AI is a *target selector* over
+  `HurtByTargetGoal` and `NearestAttackableTargetGoal` plus `MeleeAttackGoal`
+  (walk to the target, hit when inside `getAttackReachSqr` **and** in line of
+  sight, a 20-tick cooldown between hits) for the hostile types, and
+  `WaterAvoidingRandomStrollGoal` (walk to a random nearby spot, rest, repeat)
+  for the passive ones — the selector's memory and its sight rules are the
+  milestone I follow-up below. `hurt_mob` runs `LivingEntity.hurtServer`'s
+  invulnerability window and `Mob.actuallyHurt`'s armour step.
+- **`tools/gen_mob_loot.py` → `src/world/mob_loot_table.h`** — the entity loot
+  tables read out of `data/vanilla/26.2/vanilla/loot_table/entities/*.json`
+  (count ranges, chances, the "killed by player" gate), resolved by
+  `resolve_mob_drops()` in `src/world/loot.cpp`.
+- **The items grew weapons.** `tools/gen_item_table.py` now carries the
+  `minecraft:attribute_modifiers` component's `attack_damage` / `attack_speed`, so
+  `ItemStack::attack_damage()` is the *held* weapon's (a diamond sword is 7.0 =
+  the 1.0 player base plus its 6.0 modifier) and `attack_speed()` feeds
+  `Player.getCurrentItemAttackStrengthDelay` — which is what makes the swing take
+  12.5 ticks and a full-charge hit really land 6.888 against a zombie's ARMOUR 2.
+- **The session wiring** — a mob registry ticked from `tick_world` beside the
+  furnaces and the orbs, `spawn_entity` + `set_entity_data` (health) on `/summon`
+  and to a joining player, `sync_entity_position` while they move, the
+  serverbound attack handler for a player hitting a mob, and the *queued*
+  mob→player damage (a mob hit is raised by the tick thread but applied on the
+  victim's own packet clock, because a `PlayState` belongs to one thread).
+  `/summon <mob> [count]` and `/mobs` / `/mobs kill` drive it from chat, and a
+  kill resolves on the tick: the death `entity_event`, `remove_entities`, the
+  loot item entities and the experience orbs, which are the same orbs the
+  furnace pays out with — so the bar only moves when they are collected.
+
+### Bugs found while verifying
+
+- **`/mobs kill` emptied the registry and told nobody.** The command collected
+  the ids, cleared `g_mobs`, printed "Removed N entities" — and threw the ids
+  away (`(void)removed;`). The mobs vanished from the server's simulation but
+  stayed standing in every client's world until it reconnected. It now
+  broadcasts one `remove_entities` for the whole population, which is what the
+  wire test asserts.
+- **The mob hit does not land until the victim's own clock runs.** Milestone F
+  puts every survival tick on the packet clock, and the queued mob damage rides
+  it — so a client that only *listens* never takes the hit. This is the same
+  boundary milestone F documented, and the test now drives it the way a real
+  client does (a flying packet per 5 ticks).
+- **A mob kill sent a death message key that does not exist.** The first version
+  of `death_message_for` read `DamageSource.getLocalizedDeathMessage` as "a
+  causing entity means `.player`, no causing entity means `.mob`" and keyed off
+  `causing_entity_id >= 0`. Vanilla is the other way round: when there *is* a
+  cause the key is the **bare** `death.attack.<msgId>` with the attacker as the
+  second argument, and the `.player` suffix belongs to the *no cause* branch,
+  where the victim's kill credit is named instead. The old rule therefore
+  asked the client for `death.attack.mob.player`, which no lang file contains,
+  so a player killed by a zombie was shown the raw key rather than "Steve was
+  slain by Zombie". The rule is now written out with the decompiled branch
+  beside it, `LivingEntity.getKillCredit`'s 100-tick window is modelled on the
+  session's survival clock (`last_attacker` / `ticks_since_last_attacker`), and
+  the unit test pins both branches — including that
+  `death.attack.player.player` is not something vanilla ever asks for.
+
+### Verification
+
+- **`tests/pathfinding_test.cpp`** (new, `ctest` name `pathfinding`): the straight
+  line, the step-up and the step-down, the wall it must route around, the
+  diagonal it must not cut, the unreachable goal, the already-there case and the
+  search bound.
+- **`tests/mob_test.cpp`** (new, `ctest` name `mob`): `mob_speed_per_tick` from
+  the vanilla attribute, the gravity/drag/landing arithmetic (a four-block drop
+  costs exactly 1.0), the step-up against a real one-block ledge, the collision
+  response, `hurt_mob`'s invulnerability window and armour step, knockback, the
+  fall-damage spend, the hostile target scan (creative and dead players are not
+  targetable), the melee reach and cooldown, the passive stroll, and the merge of
+  `resolve_mob_drops` against pinned rolls.
+- **`tests/mobs_test.py`** (new, `ctest` name `mobs`) drives the whole thing over
+  the real wire protocol against a void world, with the 9x9 stone floor built by
+  the test itself out of 81 real `use_item_on` packets: `/summon zombie` answers
+  with Add Entity (type 151) and the mob's health data; the player crosses to the
+  far corner and the zombie *walks 5.65 blocks* to follow it; it hits the player
+  for exactly **3.0** through `minecraft:mob_attack` (damage type 28, the mob as
+  the causing entity, with the hurt animation and a real set_health); a
+  full-charge diamond sword takes exactly **6.888** off the mob's health and the
+  third hit kills it; the kill sends the death entity event, `remove_entities`,
+  the loot and the experience orbs, which are collected (0x7c) for a bar total of
+  exactly **5**; `/mobs` reports the population and `/mobs kill` broadcasts the
+  despawn; a pig never raises `mob_attack` and always drops porkchop; and a
+  second zombie is left to finish the player off, which it does — the death
+  sequence reports 0 health, plays the death entity event, and the
+  `player_combat_kill` component reads `death.attack.mob` with
+  `[MobBot, Zombie]`, the assertion that caught the message-key bug above.
+- The full `ctest` suite is green (see the run recorded with the commit), and the
+  build is warning-clean. The follow-up below adds six more `mob` cases for the
+  target goals and a new walled-off phase to `mobs`.
+
+### Honest limitations
+
+- **No fluids, so no swimming, floating, drowning or burning.** A mob that walks
+  into water keeps falling; lava is not impassable, it is simply not modelled.
+- **No collision *shapes*.** A block is solid or it is not ("not air and not a
+  fluid"), so slabs, stairs, fences, doors and trapdoors are all full cubes: a
+  mob cannot walk through a doorway, and cannot be trapped by a trapdoor either.
+- **No spawn cycles, despawns, breeding, babies, status effects, sunlight
+  burning, equipment or mob-specific goals** (door breaking, climbing, ranged
+  attacks, explosions, riding). Mobs exist because `/summon` made them; nothing
+  spawns them on its own and nothing removes them but a kill, `/mobs kill` or the
+  server stopping.
+- **No client-side prediction for mobs.** The server owns and sends the position
+  and velocity every tick (`sync_entity_position`) instead of vanilla's small
+  `entity_move` deltas with client interpolation.
+- **A mob's speed is the vanilla `MOVEMENT_SPEED` *attribute* converted into
+  blocks per tick** by the measured `m/s = attribute^2 * 43.1718` (the linear
+  `* 43.1` only holds for the player and horses — Minecraft Wiki, Talk:Attribute),
+  divided by 20. A zombie's 0.23 therefore walks 0.114 blocks a tick, 2.28 a
+  second. It is a conversion of the attribute, not a per-mob fudge, but a mob
+  whose real movement comes from something else (`WaterAvoidingRandomStrollGoal`'s
+  speed modifier, a rider, a potion) is not modelled.
+- **The aggro memory is small.** *Updated by the milestone I follow-up below*:
+  the memory is now the vanilla one (`TargetGoal.unseenMemoryTicks`, and
+  `HurtByTargetGoal`'s 300), and what remains unmodelled — vanilla's goal
+  selector priorities beyond the two goals, `.alertOthers()`, `mustReach` — is
+  listed with the rest of the follow-up's limits.
+- **The mobs are not persisted.** A restart is an empty world; only the blocks a
+  mob stood on survive.
+
+## Milestone I follow-up — target persistence and line of sight (done)
+
+Milestone I's AI asked one question — *where is the nearest player?* — re-asked
+it every ten ticks, and wrote the answer straight into the mob's target. So a
+player who stepped outside `FOLLOW_RANGE` was forgotten on the spot, a nearer
+player stole a chase already under way, and a mob needed no line of sight at all
+to hunt through walls and hills. Vanilla runs a target *selector* over two goals
+and gives whichever one wins a memory, and `MeleeAttackGoal` gates its re-planning
+and its swing on what the mob can see. That is what this milestone installs.
+
+### What landed
+
+- **`HurtByTargetGoal` (target selector priority 1).** `LivingEntity.hurtServer`
+  already recorded who last hurt the mob — for the death message — and `hurt_mob`
+  now records it as `provoked_entity_id` / `provoked_name` / `provoked_fresh` as
+  well, which is `Mob.setLastHurtByMob` and is what the goal's `canUse` watches.
+  Its conditions are `HURT_BY_TARGETING` (forCombat, `.ignoreLineOfSight()`,
+  `.ignoreInvisibilityTesting()`), so a hit is enough: the target is taken even
+  from behind a wall, and `HurtByTargetGoal.start`'s `unseenMemoryTicks = 300`
+  keeps it for fifteen seconds of not seeing them.
+- **`NearestAttackableTargetGoal` (priority 2), now with `mustSee`.**
+  Acquisition runs `TargetingConditions.forCombat()`, which for a must-see goal is
+  the line of sight test — a zombie behind a wall is not a target
+  (`Zombie.java:130`), and the spider's `SpiderTargetGoal` is the same
+  (`Spider.java:207`). Their melee goals differ, though: the zombie's
+  `ZombieAttackGoal` is `MeleeAttackGoal(this, 1.0, false)` and the spider's
+  `SpiderAttackGoal` is `(this, 1.0, true)` (`Spider.java:187`), which is exactly
+  the `kMobFollowsUnseen` flag the table now carries.
+- **`TargetGoal.canContinueToUse`.** A target already held is kept while it is
+  inside `FOLLOW_RANGE` and for `unseenMemoryTicks` (60) of not being seen — and
+  the scan is only reached when *no* goal is running, because vanilla's
+  `GoalSelector` consults `canUse` only when the TARGET flag is free, so a nearer
+  player cannot steal a chase under way. `Mob.asValidTarget` is honoured too: a
+  target that turns creative or spectator, or dies, stops being a target.
+- **`MeleeAttackGoal`'s two sight gates.** `tick` re-plans the path only while
+  `followingTargetEvenIfNotSeen || hasLineOfSight` — so a blind mob walks the path
+  it already had, toward where it last saw the player, and a fresh path only
+  happens once that one runs out (through the goal's twenty-tick `lastCanUseCheck`
+  restart). And `canPerformAttack` wants `hasLineOfSight` as well as
+  `isWithinMeleeAttackRange`, so a mob on the wrong side of a wall swings at
+  nothing.
+- **`mob_eye_y` / `player_eye_y` / `mob_has_line_of_sight`.** `Entity.getEyeY`
+  (the dimensions' eye height is `height * 0.85` for every `sized()` mob) and
+  `LivingEntity.hasLineOfSight(target)`: the segment from this entity's eye to the
+  other's eye, refused past 128 blocks, blocked by anything the mob cannot walk
+  through, and ignored — as vanilla ignores it — by fluids.
+
+### Bugs found while verifying
+
+- **A visible target fell through the retention test into the scan.** The first
+  version of `update_target` returned early only for the *unseen* branch, so a
+  target the mob could see fell out of `TargetGoal.canContinueToUse` and into
+  `NearestAttackableTargetGoal.findTarget` on the next ten-tick scan — which meant
+  the one thing the memory was there to prevent, a nearer player stealing the
+  chase, still happened. `test_target_is_not_swapped` caught it on its first run:
+  the mob was chasing a player six blocks away and switched to one that spawned
+  two blocks away. The seen branch now `return`s with the target it has.
+- **`kMobFollowsUnseen` was missing from the table, and the table's flags were not
+  set on any row.** The interrupted state on disk declared the accessor, the row
+  comments and the scan, but the constant was not defined anywhere — so the tree
+  did not compile. Every row now carries the flags its decompiled goals imply.
+
+### Verification
+
+- **`tests/mob_test.cpp`** gained six cases, none of which the old scan (or its
+  API) satisfies: `test_line_of_sight` (the eye arithmetic, a block at eye level, the
+  128-block refusal), `test_target_needs_sight` (a player behind a wall is never
+  acquired), `test_target_memory_after_line_of_sight_breaks` (a wall goes up
+  mid-chase: the target is held for exactly `kMobUnseenMemoryTicks`, the mob keeps
+  closing on where it last saw the player the whole time, and the tick after the
+  memory runs out it forgets and goes back to wandering),
+  `test_hurt_provokes_the_chase` (a hit through a wall takes the target with no
+  line of sight, 300 unseen ticks of memory, still held twenty ticks past the
+  scan's 60), `test_target_is_not_swapped` (the nearer player does not win, and
+  does once the held one is gone), and `test_blind_mob_cannot_hit` (a spider in
+  reach of a player with a block at eye level between them never lands a blow, and
+  lands one the instant the block is gone).
+- **`tests/mobs_test.py`** grew a walled-off phase over the real wire. The player
+  crosses the floor and the test then places a two-high stone wall across it out of
+  18 real `use_item_on` packets, mid-chase: the zombie *keeps walking* — the
+  assertion is the distance its own `entity_position_sync` packets record after
+  the wall went up, 2.29 blocks in the run recorded here — and stops against the
+  wall. The player then stands directly in front of it on the far side, and the
+  test computes `getAttackReachSqr` in the server's own terms (1.07 against the
+  zombie's 2.04) to prove the zombie is *in reach* before asserting that not one
+  `damage_event` lands. That is the difference between the two gates: the chase
+  survives losing sight, the swing does not.
+- Build warning-clean; the full `ctest` suite is green.
+
+### Honest limitations
+
+- **One target slot, not a goal selector.** `HurtByTargetGoal` beating the
+  nearest-target scan is modelled (the provoked branch runs first), and so is
+  "the running goal keeps its target", but the rest of vanilla's target selector
+  is not: `.alertOthers()` (a zombified piglin's pack alert), the villager / iron
+  golem / turtle / baby-turtle entries a zombie's selector also carries, and
+  `TargetGoal.mustReach`'s `canReach` path cache.
+- **The unseen counter is one per tick, not one per checked tick.** Vanilla halves
+  it (`reducedTickDelay`) because the selector only runs every other tick, so
+  `kMobUnseenMemoryTicks = 60` and `kMobProvokedMemoryTicks = 300` are stated as
+  real ticks: sixty unseen ticks are remembered and the sixty-first forgets.
+- **No light levels, so no spider sunlight rules.** `SpiderTargetGoal.canUse`'s
+  `getLightLevelDependentMagicValue() >= 0.5f` gate and `SpiderAttackGoal`'s
+  one-in-a-hundred random forget in the light (both `Spider.java`) are not
+  modelled. Neither is invisibility, `PlayerTeam` friendly-fire, or
+  `Player.isSpectator` beyond the one `can_be_targeted` flag.
+- **Line of sight is a sampled segment** (half-block steps) rather than vanilla's
+  exact voxel clip, so a block the segment only clips at a corner can be missed.
+  With no collision *shapes* (milestone I's limit) a slab or a fence is an
+  ordinary solid block to it.
+- **`MeleeAttackGoal`'s restart is modelled as a path trigger, not a timer.** A
+  blind mob re-plans when the path it is walking runs out and the twenty-tick
+  gate has expired, which is what `canContinueToUse == !navigation.isDone()` plus
+  `canUse`'s `lastCanUseCheck` come to in practice; the `ticksUntilNextPathRecalculation`
+  bonus for a far target (`+10` past 1024 blocks squared, `+5` past 256) and the
+  5% random re-path are not modelled.
+- **`isWithinMeleeAttackRange` is still milestone I's older formula**
+  (`(2 * bbWidth)^2 + target width`) rather than 26.2's `ATTACK_RANGE` component
+  and `getAttackBoundingBox` intersection, so a reach here is not that reach; the
+  `hasLineOfSight` gate added on top of it is the new part.
+
+## Milestone I follow-up — the player's sword respects line of sight (done)
+
+Mobs learned to look before they swing (the previous section); players did not.
+`handle_attack` checked the reach and the entity kind and then applied the damage,
+so a player standing on one side of a wall could farm a zombie on the other side
+of it. The same segment test now runs for the sword.
+
+### What landed
+
+- **`eye_line_of_sight(is_solid, from_x, from_y, from_z, to_x, to_y, to_z)`** in
+  `world/mob.{h,cpp}` — the geometry of `Entity.hasLineOfSight` on its own,
+  factored out of `mob_has_line_of_sight`, which is now a two-line call to it with
+  the mob's own eye at the near end. It is deliberately direction-free, because
+  both sides of a fight want it: a mob decides what it may hit by its own eyes,
+  and so does a player (the session passes the player's eye and `mob_eye_y`).
+- **The gate in `handle_attack`** runs after the reach check and before any damage
+  arithmetic, with the same `entity_block_is_solid` predicate the mob tick and the
+  orb tick use. A rejected swing writes nothing: no `damage_event`, no hurt
+  animation, no health update, and it does not reset the attack ticker — exactly
+  what the reach gate already did. With no world (a test harness's void server)
+  there is nothing to hide behind, so the gate is skipped rather than guessed at.
+
+### Vanilla does not do this — and that is the honest framing
+
+`ServerGamePacketListenerImpl.handleAttack` checks `isWithinAttackRange(mainHandItem,
+targetBounds, 3.0)`, the entity kind, the world border and the item's cooldown, and
+then calls `Player.attack`; `Player.attack`'s `cannotAttack` is only
+`!entity.isAttackable() || entity.skipAttackInteraction(this)`. **There is no line
+of sight test anywhere in vanilla's server-side melee path.** What stops a player
+swinging through a wall in vanilla is the *client*: it only sends the attack packet
+when its crosshair raycast reaches the entity, and that raycast stops at the first
+block it meets.
+
+So this milestone is a deliberate deviation, and the right one here: this server's
+clients are bots and tests, so "the client promised it could see it" is not a
+premise it can rest on. The rule is applied where the damage is, which is:
+
+- **stricter than vanilla's server** — a hacked client can hit through a wall in
+  vanilla and cannot here;
+- **equal to what vanilla's client enforces** for an honest player, with one
+  difference in *where* it looks: the client tests the crosshair ray against the
+  target's bounding box from the eye, this tests the eye-to-eye segment. A swing
+  aimed at the far edge of a mob's box round a corner can therefore be accepted by
+  a vanilla server and refused by this one.
+
+### Verification
+
+- **`tests/mob_test.cpp`**: `test_line_of_sight` now also asserts the raw segment
+  from the *player's* end — clear across open air, blocked by the same eye-level
+  block that blocks a mob's — that it agrees with `mob_has_line_of_sight`, and that
+  a missing predicate (no world) reads as clear.
+- **`tests/mobs_test.py`**: the walled-off phase now swings back. With the wall
+  between them the player charges a full swing (14 ticking packets against the
+  diamond sword's 12.5-tick delay) at a zombie 1.5 blocks away — well inside the
+  6.0-block attack reach — and the test asserts **no `damage_event`** and that the
+  mob's synched health is still 20.0. The very next step of the same test kills
+  that same mob with that same sword and asserts the first hit takes exactly
+  6.888, which is what makes the refusal a statement about the wall rather than
+  about the attack.
+- The pig phase had to grow: its pig wanders, and a pig that strolls behind the
+  wall the previous phase built cannot be hit from the middle of the floor any
+  more. The player now walks to the pig's last synced position in the same packet
+  batch as the swing — which is what a real player does, and it makes the phase
+  independent of where the pig wandered.
+- Build warning-clean; the full `ctest` suite is green.
+
+### Honest limitations
+
+- **The sight test is a segment, not the client's box ray.** An eye-to-eye sample
+  can disagree with the crosshair ray at a box edge or a corner (see above), and it
+  samples in half-block steps rather than clipping exactly.
+- **Blocks are the only occluders**, and they are "not air and not a fluid" — so a
+  fence, a slab or a trapdoor blocks a sword as if it were a stone wall (milestone
+  I's collision-shape limit), and water does not.
+- **Nothing else about a swing changed**: no sweep attack, no
+  `PIERCING_WEAPON` refusal, no `skipAttackInteraction` (a dead mob, an armour
+  stand, a spectator), no projectile deflection and no enchantment scaling. The
+  gate is only on the attack *packet*: `/damage` is an operator command and still
+  applies its damage wherever it is aimed.
