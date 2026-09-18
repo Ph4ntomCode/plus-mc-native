@@ -269,6 +269,21 @@ struct AnvilWorld::Impl {
       }
   }
 
+  // Reads a position's persisted brewing counters the same way: a record with
+  // neither `BrewTime` nor `Fuel` leaves an idle stand.
+  void be_brewing_locked(int x, int y, int z, BrewingState* state) {
+    int cx = 0, cz = 0, lx = 0, lz = 0;
+    chunk_of(x, z, &cx, &cz, &lx, &lz);
+    auto chunk = load_locked(cx, cz);
+    if (!chunk)
+      return;
+    for (const nbt::Value& be : chunk->block_entities)
+      if (block_entity_matches(be, x, y, z)) {
+        read_block_entity_brewing(be, state);
+        return;
+      }
+  }
+
   // Registers a live container under every position it occupies (a double
   // chest registers under both halves, each in its own chunk's set).
   void register_container_locked(const std::shared_ptr<BlockContainer>& c) {
@@ -323,9 +338,12 @@ struct AnvilWorld::Impl {
         if (block_entity_matches(be, pos.x, pos.y, pos.z)) {
           write_block_entity_items(&be, items);
           // A cooking container's block entity carries its four timers and the
-          // RecipesUsed map as well as the items (milestone E).
+          // RecipesUsed map as well as the items (milestone E); a brewing
+          // stand's carries `BrewTime` and `Fuel`.
           if (c.is_cooking())
             write_block_entity_furnace(&be, c.furnace);
+          if (c.is_brewing())
+            write_block_entity_brewing(&be, c.brewing);
           // Normalize a legacy local-coordinate record in place: the x/z fields
           // become absolute (vanilla's form), everything else survives.
           set_block_entity_pos(&be, pos);
@@ -337,6 +355,8 @@ struct AnvilWorld::Impl {
         nbt::Value record = make_container_block_entity(c.block, pos, items);
         if (c.is_cooking())
           write_block_entity_furnace(&record, c.furnace);
+        if (c.is_brewing())
+          write_block_entity_brewing(&record, c.brewing);
         chunk->block_entities.push_back(std::move(record));
       }
     }
@@ -982,6 +1002,8 @@ std::shared_ptr<BlockContainer> AnvilWorld::container_at(int x, int y, int z,
   // state: `existing` already carries what the last save has not written yet.
   if (spec->cooking && existing == nullptr)
     impl_->be_furnace_locked(parts[0].x, parts[0].y, parts[0].z, &container->furnace);
+  if (spec->brewing && existing == nullptr)
+    impl_->be_brewing_locked(parts[0].x, parts[0].y, parts[0].z, &container->brewing);
   if (existing)
     impl_->unregister_container_locked(*existing);
   // Any single container the new parts used to have is absorbed by this one.

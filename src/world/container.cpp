@@ -65,7 +65,10 @@ constexpr Entry kContainers[] = {
     {"minecraft:furnace", {3, kMenuFurnace, 0, "Furnace", true}},
     {"minecraft:blast_furnace", {3, kMenuBlastFurnace, 0, "Blast Furnace", true}},
     {"minecraft:smoker", {3, kMenuSmoker, 0, "Smoker", true}},
-    {"minecraft:brewing_stand", {5, kMenuBrewingStand, 0, "Brewing Stand"}},
+    // A brewing stand: three bottle slots, an ingredient and a fuel, with a
+    // 400-tick brew timer (see brewing.h) — `brewing` is what makes the record
+    // carry `BrewTime`/`Fuel` and the menu carry its two data slots.
+    {"minecraft:brewing_stand", {5, kMenuBrewingStand, 0, "Brewing Stand", false, true}},
 };
 
 } // namespace
@@ -451,6 +454,38 @@ void write_block_entity_furnace(nbt::Value* be, const FurnaceState& state) {
     if (entry.second > 0)
       used.emplace_back(entry.first, make_int(entry.second));
   put_or_replace(be, "RecipesUsed", make_compound(std::move(used)));
+}
+
+void read_block_entity_brewing(const nbt::Value& be, BrewingState* state) {
+  if (state == nullptr || be.type != nbt::Tag::Compound)
+    return;
+  auto read_number = [&](const char* name, int fallback) -> int {
+    const nbt::Value* v = nbt::child(be, name);
+    if (v == nullptr)
+      return fallback;
+    auto iv = nbt::as_int(*v);
+    return iv ? static_cast<int>(*iv) : fallback;
+  };
+  // `BrewTime` is a Short and `Fuel` a Byte, so an out-of-range value is not
+  // something this block entity could have written: clamp rather than carry a
+  // countdown that outlasts any real brew. The timer is also *re-derived* from
+  // the ingredient slot, exactly like loadAdditional: a running brew belongs to
+  // the item sitting in slot 3, and an empty slot cancels it on the next tick.
+  state->brew_time =
+      static_cast<int>(std::max<int64_t>(0, std::min<int64_t>(32767, read_number("BrewTime", 0))));
+  state->fuel =
+      static_cast<int>(std::max<int64_t>(0, std::min<int64_t>(127, read_number("Fuel", 0))));
+  state->ingredient_item = kAirItemId;
+  state->bottles_known = false;
+  state->bottles[0] = state->bottles[1] = state->bottles[2] = false;
+}
+
+void write_block_entity_brewing(nbt::Value* be, const BrewingState& state) {
+  if (be == nullptr || be->type != nbt::Tag::Compound)
+    return;
+  using namespace nbt;
+  put_or_replace(be, "BrewTime", make_short(static_cast<int16_t>(state.brew_time)));
+  put_or_replace(be, "Fuel", make_byte(static_cast<int8_t>(state.fuel)));
 }
 
 } // namespace mc::world

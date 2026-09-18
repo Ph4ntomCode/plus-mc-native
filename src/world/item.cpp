@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "world/item.h"
 
+#include <algorithm>
 #include <array>
 #include <cctype>
 #include <cstdio>
+#include <utility>
+#include <vector>
 
 namespace mc::world {
 
@@ -100,6 +103,19 @@ bool ItemRegistry::is_damageable(int32_t id) const {
   return item && (item->flags & kItemIsDamageable) != 0;
 }
 
+int32_t crafting_remainder_item(int32_t item) {
+  const ItemRegistry& registry = ItemRegistry::instance();
+  const std::string_view name = registry.name_of(item);
+  // The five items `Items.java` sets `craftRemainder` on, by name. `name_of` is
+  // an array index, so this is cheaper than four id lookups per call.
+  if (name == "minecraft:water_bucket" || name == "minecraft:lava_bucket" ||
+      name == "minecraft:milk_bucket")
+    return registry.id_of("minecraft:bucket").value_or(kAirItemId);
+  if (name == "minecraft:dragon_breath" || name == "minecraft:honey_bottle")
+    return registry.id_of("minecraft:glass_bottle").value_or(kAirItemId);
+  return kAirItemId;
+}
+
 bool ItemStack::has_tool() const {
   const GeneratedItem* def = ItemRegistry::instance().by_id(item);
   return count > 0 && def && (def->flags & kItemHasTool) != 0;
@@ -153,6 +169,37 @@ bool ItemStack::max_damaged() const {
   return left == 0;
 }
 
+int ItemStack::enchantment_level(int32_t enchantment) const {
+  for (const ItemEnchantment& entry : enchantments)
+    if (entry.enchantment == enchantment)
+      return entry.level;
+  return 0;
+}
+
+void ItemStack::set_enchantment(int32_t enchantment, int32_t level) {
+  for (size_t i = 0; i < enchantments.size(); ++i) {
+    if (enchantments[i].enchantment != enchantment)
+      continue;
+    if (level <= 0) {
+      enchantments.erase(enchantments.begin() + static_cast<long>(i));
+      return;
+    }
+    enchantments[i].level = level;
+    return;
+  }
+  if (level <= 0)
+    return;
+  ItemEnchantment entry;
+  entry.enchantment = enchantment;
+  entry.level = level;
+  // Sorted by id, which is the order the wire form and `same_item` both assume.
+  enchantments.push_back(entry);
+  std::sort(enchantments.begin(), enchantments.end(),
+            [](const ItemEnchantment& a, const ItemEnchantment& b) {
+              return a.enchantment < b.enchantment;
+            });
+}
+
 int ItemStack::grow(int n) {
   if (n <= 0 || empty())
     return 0;
@@ -188,6 +235,163 @@ ItemStack ItemStack::of(std::string_view name, int32_t count) {
   return of_id(*id, count);
 }
 
+namespace {
+
+// The number of components write_item_stack emits for a stack. Kept next to the
+// writes themselves so a component added in one place cannot be forgotten in
+// the other: the patch's leading count is the only length the client trusts.
+int added_component_count(const ItemStack& stack) {
+  int count = 0;
+  if (stack.damage > 0)
+    ++count;
+  if (stack.has_enchantments())
+    ++count;
+  if (stack.potion_contents)
+    ++count;
+  return count;
+}
+
+// MobEffectInstance.STREAM_CODEC: `MobEffect.STREAM_CODEC` (the effect's own
+// registry id, a plain varint) and then `Details`.
+void write_effect_instance(mc::net::Writer& w, const MobEffectInstance& instance);
+
+// MobEffectInstance.Details.STREAM_CODEC: amplifier, duration, ambient,
+// showParticles, showIcon, then an optional nested Details for the hidden
+// effect. Two details of the order are easy to get wrong: the amplifier comes
+// *before* the duration, and the instance's `visible` is Details' showParticles
+// (the wire name is `show_particles`, the field this server calls visible). The
+// nested layer carries no effect id at all, because a hidden effect is always
+// the same effect as the instance hiding it.
+//
+// `showIcon` is written explicitly rather than left to the codec's fallback, so
+// what a client reads back is what was written.
+void write_effect_details(mc::net::Writer& w, const MobEffectInstance& instance) {
+  w.varint(static_cast<uint32_t>(instance.amplifier));
+  w.varint(static_cast<uint32_t>(instance.duration));
+  w.u8(instance.ambient ? 1 : 0);
+  w.u8(instance.visible ? 1 : 0);
+  w.u8(instance.show_icon ? 1 : 0);
+  const bool has_hidden = !instance.hidden.empty();
+  w.u8(has_hidden ? 1 : 0);
+  if (has_hidden)
+    write_effect_details(w, instance.hidden.front());
+}
+
+void write_effect_instance(mc::net::Writer& w, const MobEffectInstance& instance) {
+  w.varint(static_cast<uint32_t>(instance.effect));
+  write_effect_details(w, instance);
+}
+
+// Details.STREAM_CODEC, read side. `depth` counts the hidden layers already
+// descended, because the codec is recursive and a client's stack decides how
+// deep it goes: vanilla would recurse as far as the packet nests, which is a
+// stack overflow waiting to happen, so this refuses past
+// kMaxHiddenEffectLayers rather than following it.
+bool read_effect_details(mc::net::Reader& r, int depth, MobEffectInstance* out) {
+  uint32_t amplifier = 0, duration = 0;
+  uint8_t ambient = 0, visible = 0, show_icon = 0, has_hidden = 0;
+  if (!r.varint(&amplifier) || !r.varint(&duration) || !r.u8(&ambient) || !r.u8(&visible) ||
+      !r.u8(&show_icon) || !r.u8(&has_hidden))
+    return false;
+  out->amplifier = static_cast<int32_t>(amplifier);
+  out->duration = static_cast<int32_t>(duration);
+  out->ambient = ambient != 0;
+  out->visible = visible != 0;
+  out->show_icon = show_icon != 0;
+  if (has_hidden == 0)
+    return true;
+  if (depth + 1 >= kMaxHiddenEffectLayers)
+    return false;
+  MobEffectInstance hidden;
+  // The nested layer carries no effect of its own: a hidden effect is always
+  // the same effect as the instance hiding it.
+  hidden.effect = out->effect;
+  if (!read_effect_details(r, depth + 1, &hidden))
+    return false;
+  out->hidden.push_back(std::move(hidden));
+  return true;
+}
+
+bool read_effect_instance(mc::net::Reader& r, MobEffectInstance* out) {
+  uint32_t effect = 0;
+  if (!r.varint(&effect))
+    return false;
+  out->effect = static_cast<int32_t>(effect);
+  return read_effect_details(r, 0, out);
+}
+
+// PotionContents.STREAM_CODEC from one delimited component value. The custom
+// colour and the custom name are parsed rather than skipped, because the effects
+// list sits between them: a value that stopped early would take the next
+// component's bytes with it.
+bool read_potion_contents(const std::vector<uint8_t>& value, StackPotionContents* out) {
+  mc::net::Reader r(value);
+  uint8_t has_potion = 0;
+  if (!r.u8(&has_potion))
+    return false;
+  StackPotionContents contents;
+  if (has_potion != 0) {
+    uint32_t potion = 0;
+    if (!r.varint(&potion))
+      return false;
+    contents.potion = static_cast<int32_t>(potion);
+  }
+  uint8_t has_color = 0;
+  if (!r.u8(&has_color))
+    return false;
+  if (has_color != 0) {
+    uint32_t color = 0;
+    if (!r.varint(&color))
+      return false;
+  }
+  uint32_t count = 0;
+  if (!r.varint(&count))
+    return false;
+  // The count is whatever the client claims; the slice bounds it, but not
+  // before the vector would have reserved that much.
+  if (count > kMaxPotionCustomEffects)
+    return false;
+  contents.custom_effects.reserve(count);
+  for (uint32_t i = 0; i < count; ++i) {
+    MobEffectInstance instance;
+    if (!read_effect_instance(r, &instance))
+      return false;
+    contents.custom_effects.push_back(std::move(instance));
+  }
+  uint8_t has_name = 0;
+  if (!r.u8(&has_name))
+    return false;
+  if (has_name != 0) {
+    std::string name;
+    if (!r.string(&name))
+      return false;
+  }
+  *out = std::move(contents);
+  return true;
+}
+
+} // namespace
+
+// PotionContents.STREAM_CODEC, which is the four fields in this order:
+// `Potion.STREAM_CODEC.apply(optional)` (a presence flag, then the potion's
+// registry id), `ByteBufCodecs.INT.apply(optional)` (custom_color),
+// `MobEffectInstance.STREAM_CODEC.apply(list)` (custom_effects) and
+// `ByteBufCodecs.STRING_UTF8.apply(optional)` (custom_name). The two display-only
+// fields are written as absent: this server keeps neither, so a stack that
+// arrived with a custom colour or name goes back out with the colour its
+// effects imply and no name (docs/PHASE3.md).
+void write_potion_contents(mc::net::Writer& w, const StackPotionContents& contents) {
+  const bool has_potion = contents.potion >= 0;
+  w.u8(has_potion ? 1 : 0);
+  if (has_potion)
+    w.varint(static_cast<uint32_t>(contents.potion));
+  w.u8(0); // custom_color, absent
+  w.varint(static_cast<uint32_t>(contents.custom_effects.size()));
+  for (const MobEffectInstance& instance : contents.custom_effects)
+    write_effect_instance(w, instance);
+  w.u8(0); // custom_name, absent
+}
+
 void write_item_stack(mc::net::Writer& w, const ItemStack& stack) {
   if (stack.empty()) {
     w.varint(0); // count 0 == empty, nothing else
@@ -195,15 +399,28 @@ void write_item_stack(mc::net::Writer& w, const ItemStack& stack) {
   }
   w.varint(static_cast<uint32_t>(stack.count));
   w.varint(static_cast<uint32_t>(stack.item));
+  // DataComponentPatch: the added entries, none removed.
+  w.varint(static_cast<uint32_t>(added_component_count(stack)));
+  w.varint(0); // removed
   if (stack.damage > 0) {
-    // DataComponentPatch: one added entry, none removed.
-    w.varint(1); // added
-    w.varint(0); // removed
     w.varint(static_cast<uint32_t>(kComponentDamageId));
     w.varint(static_cast<uint32_t>(stack.damage)); // DataComponents.DAMAGE: VAR_INT
-  } else {
-    w.varint(0); // added
-    w.varint(0); // removed
+  }
+  if (stack.has_enchantments()) {
+    // DataComponents.ENCHANTMENTS is an ItemEnchantments, whose STREAM_CODEC is
+    // ByteBufCodecs.map(ENCHANTMENT holder, VAR_INT): a varint count, then one
+    // [varint holder id][varint level] pair per entry. The map holds 1..255
+    // levels, so a 0 here would be rejected by the client's own codec.
+    w.varint(static_cast<uint32_t>(kComponentEnchantmentsId));
+    w.varint(static_cast<uint32_t>(stack.enchantments.size()));
+    for (const ItemEnchantment& entry : stack.enchantments) {
+      w.varint(static_cast<uint32_t>(entry.enchantment));
+      w.varint(static_cast<uint32_t>(entry.level));
+    }
+  }
+  if (stack.potion_contents) {
+    w.varint(static_cast<uint32_t>(kComponentPotionContentsId));
+    write_potion_contents(w, *stack.potion_contents);
   }
 }
 
@@ -225,6 +442,8 @@ bool read_item_stack(mc::net::Reader& r, ItemStack* out) {
   if (!r.varint(&added) || !r.varint(&removed))
     return false;
   int32_t damage = 0;
+  std::vector<ItemEnchantment> enchantments;
+  std::optional<StackPotionContents> potion_contents;
   for (uint32_t i = 0; i < added; ++i) {
     uint32_t type_id = 0;
     if (!r.varint(&type_id))
@@ -244,6 +463,36 @@ bool read_item_stack(mc::net::Reader& r, ItemStack* out) {
       uint32_t v = 0;
       if (value_reader.varint(&v))
         damage = static_cast<int32_t>(v);
+    } else if (type_id == static_cast<uint32_t>(kComponentEnchantmentsId)) {
+      // ItemEnchantments.STREAM_CODEC inside the delimited value. The count is
+      // whatever the client claims, so it is capped before it is trusted: the
+      // reader is already bounded by `len`, and stopping at the cap keeps a
+      // hostile 2^31-entry map from turning into 2^31 vector growth.
+      mc::net::Reader value_reader(value);
+      uint32_t entries = 0;
+      if (value_reader.varint(&entries)) {
+        if (entries > kMaxEnchantmentsPerStack)
+          return false;
+        enchantments.reserve(entries);
+        for (uint32_t i = 0; i < entries; ++i) {
+          uint32_t id = 0, level = 0;
+          if (!value_reader.varint(&id) || !value_reader.varint(&level))
+            return false;
+          ItemEnchantment entry;
+          entry.enchantment = static_cast<int32_t>(id);
+          entry.level = static_cast<int32_t>(level);
+          enchantments.push_back(entry);
+        }
+        std::sort(enchantments.begin(), enchantments.end(),
+                  [](const ItemEnchantment& a, const ItemEnchantment& b) {
+                    return a.enchantment < b.enchantment;
+                  });
+      }
+    } else if (type_id == static_cast<uint32_t>(kComponentPotionContentsId)) {
+      StackPotionContents contents;
+      if (!read_potion_contents(value, &contents))
+        return false;
+      potion_contents = std::move(contents);
     }
   }
   for (uint32_t i = 0; i < removed; ++i) {
@@ -255,6 +504,8 @@ bool read_item_stack(mc::net::Reader& r, ItemStack* out) {
   out->item = static_cast<int32_t>(item);
   out->count = static_cast<int32_t>(count);
   out->damage = damage;
+  out->enchantments = std::move(enchantments);
+  out->potion_contents = std::move(potion_contents);
   return true;
 }
 

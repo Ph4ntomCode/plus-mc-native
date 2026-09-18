@@ -189,6 +189,77 @@ if(BUILD_TESTING)
   # The serverbound packet audit: the interaction ranges every positional
   # handler validates against (the block sphere, the box-vs-centre measurement
   # and the cursor tolerance).
+  add_executable(plusmc-effect-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/effect_test.cpp)
+  target_link_libraries(plusmc-effect-test PRIVATE plusmc-core)
+  if(WARNINGS_AS_ERRORS OR PLUSMC_WERROR)
+    target_compile_options(plusmc-effect-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME effect
+    COMMAND plusmc-effect-test)
+
+  # The milestone G follow-up: `minecraft:consumable`'s on_consume_effects list
+  # — the generated table, the probability gate, applying/removing/clearing and
+  # LivingEntity.randomTeleport's landing search.
+  add_executable(plusmc-consume-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/consume_test.cpp)
+  target_link_libraries(plusmc-consume-test PRIVATE plusmc-core)
+  if(WARNINGS_AS_ERRORS OR PLUSMC_WERROR)
+    target_compile_options(plusmc-consume-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME consume
+    COMMAND plusmc-consume-test)
+
+  add_executable(plusmc-use-components-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/use_components_test.cpp)
+  target_link_libraries(plusmc-use-components-test PRIVATE plusmc-core)
+  if(WARNINGS_AS_ERRORS OR PLUSMC_WERROR)
+    target_compile_options(plusmc-use-components-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME use-components
+    COMMAND plusmc-use-components-test)
+
+  # The milestone G follow-up: drinking a potion — the generated
+  # minecraft:potion table, the minecraft:potion_contents component (both
+  # wire directions) and PotionContents.applyToLivingEntity's instant/lasting
+  # split, plus /give's item[potion_contents={...}] argument form.
+  add_executable(plusmc-potion-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/potion_test.cpp)
+  target_link_libraries(plusmc-potion-test PRIVATE plusmc-core)
+  if(WARNINGS_AS_ERRORS OR PLUSMC_WERROR)
+    target_compile_options(plusmc-potion-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME potion
+    COMMAND plusmc-potion-test)
+
+  # The milestone G follow-up: thrown potions — `ThrowablePotionItem.use`'s
+  # launch, `ThrowableProjectile.tick`'s gravity/drag/clip, the three impact
+  # branches (a water bottle, a splash potion's 4 x 2 x 4 falloff, a lingering
+  # potion's cloud) and `AreaEffectCloud.serverTick`.
+  add_executable(plusmc-potion-projectile-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/potion_projectile_test.cpp)
+  target_link_libraries(plusmc-potion-projectile-test PRIVATE plusmc-core)
+  if(WARNINGS_AS_ERRORS OR PLUSMC_WERROR)
+    target_compile_options(plusmc-potion-projectile-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME potion-projectile
+    COMMAND plusmc-potion-projectile-test)
+
+  # The milestone G follow-up: brewing a potion in world — the generated
+  # brewing table (PotionBrewing.addVanillaMixes), its lookups and `mix`, the
+  # brewing stand's 400-tick serverTick, the `has_bottle_0..2` bits, the
+  # ingredient's crafting remainder and the block entity's NBT round-trip.
+  add_executable(plusmc-brewing-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/brewing_test.cpp)
+  target_link_libraries(plusmc-brewing-test PRIVATE plusmc-core)
+  if(WARNINGS_AS_ERRORS OR PLUSMC_WERROR)
+    target_compile_options(plusmc-brewing-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME brewing
+    COMMAND plusmc-brewing-test)
+
+  add_executable(plusmc-enchantment-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/enchant_test.cpp)
+  target_link_libraries(plusmc-enchantment-test PRIVATE plusmc-core)
+  if(WARNINGS_AS_ERRORS OR PLUSMC_WERROR)
+    target_compile_options(plusmc-enchantment-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME enchant
+    COMMAND plusmc-enchantment-test)
+
   add_executable(plusmc-interaction-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/interaction_test.cpp)
   target_link_libraries(plusmc-interaction-test PRIVATE plusmc-core)
   if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
@@ -321,6 +392,48 @@ if(BUILD_TESTING)
         add_test(NAME health
           COMMAND ${Python3_EXECUTABLE}
                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/health_test.py
+                  $<TARGET_FILE:plusmc>)
+        # Milestone G: status effects and enchantment protection over the wire —
+        # update_mob_effect/remove_mob_effect and their flags, the effect's own
+        # attribute modifiers, /effect and /enchant, Resistance and Protection
+        # turning a real hit aside, and the effect set ending with the player.
+        add_test(NAME effects
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/effects_test.py
+                  $<TARGET_FILE:plusmc>)
+        # The milestone G follow-up: minecraft:consumable's on_consume_effects
+        # over the wire — a golden apple granting Absorption and Regeneration
+        # (with the absorption points eating a real hit), a milk bucket clearing
+        # everything, a honey bottle removing poison alone, a chorus fruit hop
+        # and a silent ominous bottle.
+        add_test(NAME consume-wire
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/consume_test.py
+                  $<TARGET_FILE:plusmc>)
+        # The milestone G follow-up: drinking a potion — the potion_contents
+        # component over the wire (given, decoded off the menu, and supplied by a
+        # creative client), instant vs lasting effects, the glass bottle, and the
+        # argument form's refusals.
+        add_test(NAME potion-wire
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/potion_test.py
+                  $<TARGET_FILE:plusmc>)
+        # Milestone G follow-up: brewing over the wire — the brewing stand menu
+        # (41 slots, two data slots), three real brews (water bottles to awkward,
+        # gunpowder to splash, dragon's breath to lingering), the has_bottle
+        # block states, the level_event sound, the dropped crafting remainder
+        # and the one-item cap on a bottle slot.
+        add_test(NAME brewing-wire
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/brewing_test.py
+                  $<TARGET_FILE:plusmc>)
+        # The milestone G follow-up: a thrown potion over the wire — the throw's
+        # spawn packet, the bottle consumed, the flight, the break's level event,
+        # the splash's falloff on the thrower and on a mob, and the lingering
+        # cloud that keeps applying at a quarter duration.
+        add_test(NAME thrown-potion-wire
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/thrown_potion_test.py
                   $<TARGET_FILE:plusmc>)
         # Milestone I: mobs over the real wire protocol — /summon, a hostile
         # mob chasing and hitting the player, the player killing it for loot

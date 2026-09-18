@@ -86,6 +86,12 @@ constexpr int kPlayEntityTeleportId = 0x23;      // sync_entity_position (Client
 constexpr int kPlayChunkBatchStartId = 0x0c;
 constexpr int kPlayChunkBatchFinishedId = 0x0b;
 constexpr int kPlayGameEventId = 0x26;
+// level_event (ClientboundLevelEventPacket): the block-animation packet that
+// carries the brewing stand's brew sound and particles. 0x2e is its protocol id
+// in the 26.2 data generator's packets report.
+constexpr int kPlayLevelEventId = 0x2e;
+// LevelEvent.BREWING_STAND_BREW: what BrewingStandBlockEntity.doBrew raises.
+constexpr int kLevelEventBrewingStandBrew = 1035;
 // ClientboundGameEventPacket reason ids. The packet body is [u8 reason][f32
 // param] (ClientboundGameEventPacket.write). LEVEL_CHUNKS_LOAD_START is what
 // releases the client's "Loading terrain" screen: ClientPacketListener
@@ -139,6 +145,13 @@ constexpr uint32_t kItemEntityTypeId = 71;
 // orbs). Also from the 26.2 registries report, which agrees with the observed
 // wire ids for item (71) and player (156).
 constexpr uint32_t kExperienceOrbEntityTypeId = 49;
+
+// Index of minecraft:area_effect_cloud, minecraft:splash_potion and
+// minecraft:lingering_potion in the same registry (the throwable potions and the
+// cloud a lingering one leaves). Same source as the three above.
+constexpr uint32_t kAreaEffectCloudEntityTypeId = 3;
+constexpr uint32_t kSplashPotionEntityTypeId = 105;
+constexpr uint32_t kLingeringPotionEntityTypeId = 106;
 constexpr int kPlayPingCbId = 0x3d; // ping
 constexpr int kPlayPongCbId = 0x3e; // pong_response
 
@@ -154,10 +167,36 @@ constexpr int kPlayRespawnId = 0x52;            // respawn
 constexpr int kPlaySetEquipmentId = 0x66;       // set_equipment
 constexpr int kPlaySetHealthId = 0x68;          // set_health
 constexpr int kPlayUpdateAttributesId = 0x83;   // update_attributes
+// --- Play (clientbound), status effects (Phase 3 milestone G) ---
+// Same derivation as the ids above (position in the ordered clientbound
+// template). remove_mob_effect sits between remove_entities (0x4d) and
+// respawn (0x52); update_mob_effect is the entry just before update_recipes
+// (0x85).
+constexpr int kPlayRemoveMobEffectId = 0x4e;    // remove_mob_effect
+constexpr int kPlayUpdateMobEffectId = 0x84;    // update_mob_effect
+
+// --- Play (clientbound), item cooldowns (Phase 3 milestone G follow-up) ---
+// Same derivation as the ids above: CLIENTBOUND_COOLDOWN is the 23rd entry of
+// the ordered clientbound template (0x00 is the bundle delimiter packet), the
+// one between CLIENTBOUND_COOKIE_REQUEST (0x15) and
+// CLIENTBOUND_CUSTOM_CHAT_COMPLETIONS (0x17).
+//
+// The server sends it from ServerItemCooldowns: the full duration when a
+// cooldown starts, and a duration of 0 the tick the range runs out.
+constexpr int kPlayCooldownId = 0x16; // cooldown (the wiki's set_cooldown)
+
+// ClientboundUpdateMobEffectPacket's flag bits.
+constexpr uint8_t kMobEffectFlagAmbient = 1;
+constexpr uint8_t kMobEffectFlagVisible = 2;
+constexpr uint8_t kMobEffectFlagShowIcon = 4;
+constexpr uint8_t kMobEffectFlagBlend = 8;
 
 // EntityEvent ids that matter here (EntityEvent: the byte of entity_event).
 constexpr uint8_t kEntityEventHurt = 2;
 constexpr uint8_t kEntityEventDeath = 3;
+// LivingEntity.randomTeleport's own event on a successful teleport (the client
+// bursts portal particles): broadcastEntityEvent(this, (byte)46).
+constexpr uint8_t kEntityEventTeleportParticles = 46;
 constexpr uint8_t kEntityEventDrownParticles = 67; // "air bubbles" burst
 
 // ClientboundRespawnPacket.dataToKeep bits.

@@ -84,7 +84,7 @@ client is the only honest judge.
 | D | **Recipe engine + crafting** | Load the 1585 `recipe/*.json` (`crafting_shaped`/`shapeless`/`transmute`, `smelting`/`blasting`/`smoking`/`campfire_cooking`, `stonecutting`, `smithing_transform`/`trim`); crafting-table menu with a derived result slot; auto-craft matching | **done** (core + D2 recipe book) |
 | E | **Furnaces + XP/levels** | Smelting tick with fuel burn and XP yield, `set_experience`, `/xp`, level display; XP orbs | **done** |
 | F | **Survival loop B: health, hunger, damage, armour, death/respawn** | `set_health`, `update_attributes`, `damage_event`, `hurt_animation`, `entity_event`, `respawn`; damage types from `data/minecraft/damage_type`, armour points from the item table, fall/drowning/starvation; `/kill`, `/damage` | **done** |
-| G | **Status effects + enchantment basics** | `update_mob_effect` / `remove_mob_effect`, effect registry from data, `/effect`; enchantments from `data/minecraft/enchantment` with `/enchant` (the table itself lands in Phase 4) | planned |
+| G | **Status effects + enchantment basics** | `update_mob_effect` / `remove_mob_effect`, effect registry from data, `/effect`; enchantments from  `data/minecraft/enchantment` with `/enchant` (the table itself lands in Phase 4); the follow-ups wire `minecraft:consumable` end to end — `on_consume_effects` (a golden apple's Absorption and Regeneration), the `use_remainder` / `use_cooldown` pair (a stew hands its bowl back, a chorus fruit cannot be spammed) and `minecraft:potion_contents` (a drunk potion applies its effects — instant ones at once, lasting ones installed — and leaves the glass bottle behind) — add a brewing stand with the real mixes (a potion can be *made*, not only `/give`n), and give the two thrown potions a real entity: a splash breaks and applies its effects in a 4 x 2 x 4 box with distance falloff, a lingering one leaves a cloud that keeps ticking | **done** |
 | I | **Mobs (off-track)** | The first entities the server *simulates*: six types (`zombie`, `spider`, `pig`, `cow`, `sheep`, `chicken`), A* pathing over walkable cells, gravity/collision/jump, a hostile `MeleeAttackGoal` and a passive stroll, mob→player attacks through the damage pipeline and player→mob attacks back, death with loot and experience orbs, `/summon` and `/mobs` | **done** |
 | J | **Serverbound packet audit** (off-track) | Every handler that names a *place* measured against where the player says it is: block interaction range on placement and digging (`isWithinBlockInteractionRange(pos, 1.0)`, 5.5 blocks), the `use_item_on` cursor check, `set_creative_mode_slot`'s `hasInfiniteMaterials` gate, and `AbstractContainerMenu.stillValid` closing a menu the player has walked away from | **done** |
 | H | **Tier A gate** | A scripted scenario suite covering the Tier-A list end-to-end, run in CI | planned |
@@ -149,8 +149,9 @@ recipe and durability interaction is expressed as slot mutations.
   source of truth for the inventory contents, which is correct for creative but
   not for survival edits).
 - Only the damage component is modelled; every other component on a stack is
-  skipped on read and dropped on write (enchantments, custom names, potion
-  contents follow with their milestones).
+  skipped on read and dropped on write (enchantments, custom names and potion
+  contents arrived with their milestones — the last of the three with the fourth
+  milestone G follow-up below; custom names are still dropped).
 
 ## Milestone B — window protocol (done)
 
@@ -1061,8 +1062,10 @@ code path, because every piece of it is observable on the wire.
 - **Knockback, shields, totems, the resistance effect and armour durability are
   not modelled**, so a fight is "whoever runs out of health first" and armour
   never breaks. Absorption hearts exist in the state and are spent by the
-  pipeline, but nothing grants them yet (a golden apple's `on_consume_effects`
-  is milestone G).
+  pipeline: nothing granted them when this milestone landed (the Resistance
+  effect and the `MAX_ABSORPTION` clamp arrived with milestone G, and the item
+  that hands them out — a golden apple's `on_consume_effects` — with the
+  follow-up below).
 - **Nothing but a player can attack you in this milestone.** A mob is the first
   attacker the pipeline can name, and it lands here as milestone I below — until
   then `DamageSource.causing_entity_id` was always our own id, from `/damage`'s
@@ -1653,3 +1656,1047 @@ entity paths pass, and the menus' 4.0.
   (`AttackRange.defaultFor`), and here it is always `ENTITY_INTERACTION_RANGE` +
   3.0. No current item carries one (the item generator emits damage and speed only,
   and spears are not in the table).
+
+## Milestone G — status effects + enchantment basics (done)
+
+The phase outcome names "status effects; enchantment basics", and milestone F
+left two hooks waiting for them: `apply_damage` passed a hardcoded `0.0f` to the
+enchantment-protection step, and `SurvivalState` had nowhere to keep an effect.
+This milestone fills both, with the two registries generated from vanilla data
+rather than typed out.
+
+### What landed
+
+**The two registries, generated from vanilla's own data.**
+
+- `tools/gen_effect_table.py` writes `src/world/effect_table.h` — the 40
+  `minecraft:mob_effect` entries. `minecraft:mob_effect` is a *built-in*
+  registry, so the wire id in an `update_mob_effect` packet is the
+  `protocol_id` from the data generator's `reports/registries.json` (the script
+  asserts the ids are dense `0..N-1` so the table index *is* the id). Its
+  colour, category, `is_instantaneous` and attribute modifiers are constructor
+  arguments in vanilla, not data, so they are extracted from the decompiled
+  `MobEffects.java` — the one table in this project whose numbers come from Java
+  rather than JSON, and the header says so.
+- `tools/gen_enchantment_table.py` writes `src/world/enchantment_table.h` — the
+  43 `minecraft:enchantment` entries. This one is a *datapack* registry: the id
+  is the index in the order the client was told during configuration, so the
+  script uses the captured `clientconfig/registries/enchantment.txt` order
+  rather than any built-in registration order. Each entry carries its
+  `max_level`, its slot mask, its resolved `supported_items` (the tag flattened
+  to ascending item ids) and its `exclusive_set`.
+
+**`world/effect.{h,cpp}`** — the registry lookups, `MobEffectInstance`,
+`ActiveEffects`, the tick, and the attribute side:
+
+- `MobEffectInstance::update` is `MobEffectInstance.update` line for line,
+  **including the hidden-effect chain**: a shorter strong instance is remembered
+  underneath a longer weak one, so `/effect give @s speed 5 3` on top of an
+  infinite Speed I leaves 100 ticks of Speed IV *hiding* an infinite Speed I, and
+  what is left when the strong one runs out is the old effect. Vanilla's field is
+  a self-referential `@Nullable MobEffectInstance`; here it is a `vector` that
+  never holds more than one element, which keeps the type copyable and the chain
+  exactly as deep as vanilla's.
+- `ActiveEffects` is `LivingEntity.activeEffects`: `add` (with the immediate
+  `onEffectStarted` side effect), `remove`, `remove_all`, and `tick`. It is kept
+  **ordered by effect id** — vanilla's is a map keyed by holder and has no order
+  of its own — so a join sync, a packet sequence and a test all read the same
+  list every time.
+- The per-tick behaviour covers seven classes — eight tick *kinds*, counting the
+  plain base: Regeneration (`50 >> amplifier`), Poison (`25 >> amplifier`, and
+  never below 1 health), Wither (`40 >> amplifier`, no health gate), Hunger,
+  Saturation, Instant Health/Damage (`4 << amp` / `6 << amp`, two effects), and
+  Absorption (whose tick is a *liveness* check that removes the effect once its
+  hearts are gone). The other 32 of the 40 effects are `kEffectPlain` —
+  `MobEffect.applyEffectTick` returning `true` and doing nothing, which is what
+  an effect with no server-visible behaviour ticks on — and the six
+  spawn-flavoured subclasses (Oozing, Weaving, Infested, Bad Omen, ...) are
+  deliberately in that set, because they need spawning this server cannot do.
+- Damage an effect deals does **not** subtract from health directly: it leaves
+  as an `EffectEvent` and the session routes it through `damage_player`, so a
+  Wither effect is armour-absorbed, protection-reduced, absorption-eaten and a
+  real killer, exactly like any other source. Healing is a direct number because
+  `LivingEntity.heal` is not part of that pipeline.
+- Attribute modifiers are folded in through `AttributeInstance.calculateValue`
+  (sum `ADD_VALUE`, add the base scaled by `ADD_MULTIPLIED_BASE`, multiply by
+  `1 + each ADD_MULTIPLIED_TOTAL`), which is what makes Speed's `+20%` a level,
+  Strength's melee damage, Health Boost's cap and Absorption's `MAX_ABSORPTION`
+  real numbers rather than decoration. The modifier ids are vanilla's
+  `minecraft:effect.<name>` form so the client *replaces* rather than stacks them.
+
+**`world/enchantment.{h,cpp}`** — the registry lookups, applicability
+(`canEnchant`, `matchingSlot`, `isEnchantmentCompatible`) and the one effect
+component the damage pipeline needs:
+
+- `getDamageProtection` is `EnchantmentHelper.getDamageProtection` ->
+  `runIterationOnEquipment` -> per-slot `runIterationOnItem`: an enchantment only
+  contributes in a slot its `matchingSlot` accepts, and a
+  `minecraft:damage_protection` entry is a `minecraft:linear` value
+  (`base + per_level_above_first * (level - 1)`) gated by a damage-source
+  predicate. That single pair is what separates Protection (covers everything,
+  excluding `bypasses_invulnerability`) from Blast Protection (must *also* be
+  `minecraft:is_explosion`), so Blast Protection IV is `2 + 2*3 = 8` and not
+  `2*4`.
+
+**The item's enchantments are on the stack, and on the wire.**
+`ItemStack.enchantments` holds the `minecraft:enchantments` component, read and
+written, and included in `same_item`. This is not bookkeeping: the client draws
+the glint and lists the enchantment from that component, so an `/enchant` that
+only changed server state would be invisible to the player — which is why
+`/enchant` re-sends the slot.
+
+**The damage pipeline is complete.** `damage.h` now splits the old
+`damage_after_magic_absorb` into `combat_rules_magic_absorb` (the
+`damage * (1 - clamp(protection, 0, 20) / 25)` step) and a whole-pipeline
+`damage_after_magic_absorb(type, damage, protection, resistance_multiplier)`
+that is `LivingEntity.getDamageAfterMagicAbsorb` gate by gate, in vanilla's
+order: nothing at all for a `BYPASSES_EFFECTS` type, then Resistance (skipped by
+`BYPASSES_RESISTANCE`), then nothing more for `BYPASSES_ENCHANTMENTS`, then the
+enchantment total. `survival_context` fills the per-hit inputs — the six
+equipment slots that can carry an enchantment, the Resistance multiplier from
+the active effects — because the total depends on the damage *type*.
+
+**The packets.** `update_mob_effect` (`0x84`) and `remove_mob_effect` (`0x4e`),
+both derived from their position in the ordered clientbound template. The flags
+are `ClientboundUpdateMobEffectPacket`'s own bits, and `blend` is the one that is
+*not* read off the instance: vanilla passes true from `onEffectAdded` and false
+from `onEffectUpdated` and from the join sync, which is what makes a fresh effect
+blend in but a refreshed one not.
+
+**The commands.** `/effect clear [targets] [effect]` and
+`/effect give <targets> <effect> [seconds|infinite] [amplifier] [hideParticles]`,
+and `/enchant <targets> <enchantment> [level]`, both self-only (the effect set
+and the inventory are the session's state, the same boundary `/kill` and `/xp`
+have). The three refusals are vanilla's, in vanilla's order — a level above
+`max_level`, an item the enchantment does not list, and an item already carrying
+an *incompatible* enchantment — and the compatibility rule keeps vanilla's sharp
+edge: an item that already has the enchantment counts as incompatible with
+itself, so re-running `/enchant` at a higher level is refused.
+
+**The session wiring.** `step_survival` ticks the effects right where
+`LivingEntity.tick` does (after `baseTick`'s air block, before `FoodData.tick`),
+`apply_effect_outcome` turns what a tick or an `add` produced into packets and
+through the same sinks as every other source, and any change to the effect set
+re-sends the player attributes, because a change to the set is a change to the
+numbers (`onEffectUpdated`'s `doRefreshAttributes`). Death clears them: the
+remove packets are sent *before* the state reset, at the point
+`Player.restoreFrom(old, false)` drops them.
+
+### Bugs found while verifying
+
+- **The absorption ceiling was missing, and it was not cosmetic.**
+  `actuallyHurt` spends absorption and then writes the remainder back through
+  `setAbsorptionAmount`, which clamps to the `MAX_ABSORPTION` attribute — whose
+  base is **0**, so without the Absorption effect's own modifier no absorption
+  hearts can exist at all. The F milestone wrote back an unclamped remainder, so
+  a stale absorption number could survive as health-that-isn't. It now clamps,
+  and `tests/survival_test.cpp` pins both halves: a normal spend, and a spend
+  whose result the ceiling pulls back to 0.
+- **`MobEffectInstance.tickDownDuration` only modelled half of `mapDuration`.**
+  Vanilla's every duration write goes through `mapDuration`, which refuses to
+  decrement an infinite duration **and** refuses to move a duration already at
+  0. Only the first was implemented. It is unreachable today — `tickServer`
+  guards on `hasRemainingDuration()` before ticking down, and a hidden layer is
+  only ever created with a *longer* duration than the layer above it — but the
+  trap is a bad one: `-1` is the infinite sentinel, so a single decrement of a 0
+  would have turned an expired instance into a permanent effect.
+- **A test fixture was lying about the wire format.** The first
+  `tests/enchant_test.cpp` wrote a `minecraft:enchantments` value with the
+  enchantment id but *not* the level varint, so it passed for the wrong reason
+  until the fixture was corrected against `ItemEnchantments.STREAM_CODEC`
+  (`[varint count][varint enchantment][varint level]`).
+
+### Verification
+
+- **`tests/effect_test.cpp`** (new, `ctest -R effect`) — the module alone:
+  the registry and its ids, `shouldApplyEffectTickThisTick` per class, `add`'s
+  merge and the *changed* return, the hidden-effect chain (a strong-short over a
+  weak-long, and the downgrade back), every modelled tick behaviour, the
+  attribute modifiers through `calculateValue`, the water-breathing and
+  Resistance gates, and the ordering guarantee.
+- **`tests/enchant_test.cpp`** (new, `ctest -R enchant`) — the registry, the
+  slot mask, `canEnchant`, the compatibility rule including the
+  incompatible-with-itself case, a single piece's protection against several
+  damage types (Protection vs Blast vs Feather Falling), the `BYPASSES_EFFECTS`
+  / `BYPASSES_RESISTANCE` / `BYPASSES_ENCHANTMENTS` gates on the whole step, and
+  the component's wire form.
+- **`tests/effects_test.py`** (new, over a socket, `ctest -R effects`) — the
+  whole feature from a client's seat: `/effect give` produces the
+  `update_mob_effect` with the right id, amplifier, duration and blend flag; a
+  *weaker* repeat is refused and a longer one refreshes without blend; the
+  hideParticles flag; `/effect clear` of one and of all; Resistance II turning 10
+  damage into 6; an enchanted chestplate arriving through `set_creative_slot`
+  with the component on it; a worn diamond chestplate (8 armour, 2 toughness)
+  plus Protection IV cutting 10 damage to 7.056 — `10 * (1 - 4/25)` through the
+  armour, then `* (1 - 4/25)` again through the enchantment; the three
+  `/enchant` refusals; an effect
+  expiring to a `remove_mob_effect`; and `/kill` + respawn clearing the effect
+  set before the new life starts.
+- **40/40 tests pass** (21 unit, 19 wire), warning-clean build.
+- **One caveat on how they were run.** The first `ctest -j4` over the wire
+  tests reported four failures — `join-churn`, `block-interact`,
+  `container-gui`, `double-chest` — and every one of them passed when re-run,
+  alone and then as a group at the same `-j4`. They are four servers starting at
+  once against fixed in-test waits, so the failures are contention, not
+  assertions; `container-gui` alone takes 154 s, which is what the waits are
+  sized for. This is worth catching before milestone H wires a CI gate to the
+  suite, because a gate that flakes is worse than no gate.
+
+### Honest limitations
+
+- **Exactly one of the 31 enchantment effect components is applied.**
+  `minecraft:damage_protection` is modelled; `minecraft:attributes`
+  (Depth Strider's water movement), `minecraft:damage` (Sharpness), the
+  `minecraft:post_attack` family (Fire Aspect, Knockback) and the rest are
+  recorded in the table's `effects` bitmask but not executed, so they are
+  *visible* as unimplemented rather than silently inert. Most are gated on
+  predicates this server has no registry for — entity-type properties for Smite,
+  the attacker's projectile for Power — which is why the boundary sits here.
+  The generated header lists which enchantment carries which bits.
+- **Mob effects are modelled on the player only.** Vanilla puts them on any
+  `LivingEntity`; this server's mobs have their own damage model and no effect
+  ticking, so a `/effect` on a mob is not a thing that exists.
+- **`on_consume_effects` was not wired when this milestone landed**, so a golden
+  apple granted nothing even though `add_player_effect` and `apply_damage`'s
+  Absorption path were both ready to hand the effects out. It arrived as the
+  milestone G follow-up below (all eleven items, all five kinds), which is where
+  the remaining gaps in it — the one kind this server cannot perform at all, and
+  the two collision tests it approximates — are written down.
+- **`/effect` and `/enchant` target yourself only**, and there is no
+  enchanting table: the table, its menu, the three-slot layout and the
+  `enchantment_slot` costs are Phase 4. `/enchant` writes the enchantment
+  directly, which is what vanilla's command does too.
+- **At this milestone the command was the only source of an effect.** The
+  consumables arrived with the follow-up below; what is still missing is the
+  other half of vanilla's supply — an attacker that inflicts one (a cave
+  spider's poison, a wither's decay). (The brewing stand arrived as the
+  milestone G follow-up at the end of this file, so an in-world supply of
+  potions exists as of then.)
+- **The effect tick rides the survival clock**, so its fidelity is exactly F's:
+  it is advanced by recognized serverbound packets, and a client that stops
+  sending entirely stops ticking. The world tick does not run it, because it has
+  no session's effects to advance.
+- **A `%600` re-send also re-sends the attributes**, where vanilla's
+  `onEffectUpdated(effect, false, ...)` does not. It is one redundant attribute
+  packet per effect per 30 seconds, and strictly a superset of what the client
+  needs.
+- **`MobEffectInstance`'s `ambient` asymmetry is modelled but never exercised.**
+  The `(!takeOver.ambient && this.ambient) || changed` branch — the one place
+  vanilla's merge is *not* symmetric — cannot be reached from play, because
+  `/effect` is the only thing that creates an instance and it passes
+  `ambient = false`; and `tests/effect_test.cpp` does not construct one either,
+  so the branch is currently dead in both directions.
+- **`EquipmentSlot.BODY` and `SADDLE` are not in the protection lookup.** The
+  six slots are the two hands and the four armour pieces; wolf armour and a
+  horse's saddle are the two vanilla slots nothing here can equip.
+- **The generated tables come from the decompiled Java for the values that are
+  not data** (effect colour, category, instantaneous flag, and the attribute
+  templates). That is the one place in this project where a number's source is
+  `MobEffects.java` rather than a JSON report, so a version bump needs that
+  source re-read — the script says so in its own header.
+
+## Milestone G follow-up — `minecraft:consumable`'s `on_consume_effects` (done)
+
+Milestone G closed with one reachable gap written down rather than fixed: eleven
+items carry an `on_consume_effects` list and nothing read it, so a golden apple
+granted nothing, a milk bucket cured nothing and a chorus fruit did not move
+you. This closes it.
+
+The hook is `Consumable.onConsume`, and its *order* is the part worth stating:
+the item's own `ConsumableListener` components first (for food that is
+`FoodProperties` -> `FoodData.add(nutrition, saturation)`), then
+`on_consume_effects`, then `ItemStack.consume(1)`. A poisonous potato therefore
+gains its nutrition before its poison, which is an order a player can feel.
+
+### What landed
+
+- **The table.** `tools/gen_consume_effect_table.py` writes
+  `src/world/consume_effect_table.h` plus the flattened extraction
+  `data/vanilla/26.2/consume_effects.tsv`, from the same vanilla reports
+  `gen_item_table.py` reads the item and food columns from: **11 items, all 5
+  kinds, 13 status entries, 1 removal.** The kind column is the
+  `minecraft:consume_effect_type` *protocol id* (the registry's own registration
+  order), checked against `registries.json` in `--reports` mode. The generator
+  refuses to run on the two shapes 26.2 does not contain — a `hidden_effect` on a
+  status entry and a `#tag` HolderSet — because dropping either silently would be
+  wrong rather than merely incomplete. A `play_sound` row carries its sound id so
+  the table shows *what* an ominous bottle asks for, and nothing reads it.
+- **The runtime**: `src/world/consume.{h,cpp}` — the row lookup (the table is
+  sorted by item id with an item's rows adjacent, which the unit test pins rather
+  than trusts), `ApplyStatusEffectsConsumeEffect`'s probability gate, applying /
+  removing / clearing through `ActiveEffects`, and `LivingEntity.randomTeleport`'s
+  landing search as a query the caller owns.
+- **The session**: `complete_item_use` runs the three steps in that order. The
+  effects go to the same sinks every other effect does — `apply_effect_outcome`
+  for the packets and the attribute refresh, so a golden apple's Absorption shows
+  up as an icon *and* in the `MAX_ABSORPTION` attribute — and a chorus fruit's hop
+  goes through `do_teleport`, so every viewer sees it, followed by `entity_event`
+  46 (the particle burst `randomTeleport` broadcasts).
+- `synchronize_player_position` is the same packet a `/tp` sends, teleport id and
+  all: a chorus-fruit hop is an ordinary teleport, not a special case.
+
+### Bugs found while verifying
+
+1. **A consumable with no `minecraft:food` could not be consumed on a full
+   stomach.** `Consumable.canConsume` consults `Player.canEat` only when the stack
+   *has* a food component (`if (foodProperties != null && user instanceof
+   Player)`); `handle_use_item` applied the gate to every consumable, so a milk
+   bucket (nutrition 0) and an ominous bottle were refused at food 20 — which is
+   exactly when a milk bucket is drunk. Fixed: the gate is the food one now, and
+   the wire test drinks milk on a full bar to hold it. (Milestone F tested that a
+   *beef* is refused while full, which is right; nothing tested the other half.)
+2. **The probability comparison was float-against-double.**
+   `ApplyStatusEffectsConsumeEffect.apply` refuses the whole list when
+   `nextFloat() >= probability`, and both sides are floats: 0.3 is
+   0.30000001192, so a *double* roll of 0.3 compares below it and fires where
+   vanilla refuses. The roll is narrowed to a float now, and the unit test pins
+   the boundary — 0.3 refuses, 0.2999 fires, and a refused roll changes nothing
+   at all (not a short instance, not one entry of the list).
+
+### Verification
+
+- **Unit — `tests/consume_test.cpp` (`ctest -R consume`):** the table's shape
+  (11 items, all five kinds present, ids that resolve in the item *and*
+  mob_effect registries, an item's rows adjacent, spans inside their arrays), the
+  golden apple's two entries exactly as the data has them (Regeneration II for
+  100 ticks, Absorption I for 2400) in the order they apply, the probability
+  boundary, the `onEffectStarted` Absorption event (`max(current, 4 * (1 +
+  amplifier))`), merging a second apple (nothing changes: `update` only ever
+  strengthens), the honey bottle's single removal, the milk bucket's clear-all,
+  and the landing search's arithmetic — the descent that keeps the candidate's
+  fraction, the refusal at `getMinY`, and all three gates including a block in
+  the box's footprint that is *not* in the descent's own column.
+- **Wire — `tests/consume_test.py` (`ctest -R consume-wire`):** eating driven the
+  way a client drives it (`use_item` 0x43, the use ticked out over
+  `consume_ticks` on the packet clock) with the results read off the packets. The
+  food bar is drained first with a Hunger effect, because with a full bar and
+  full health the eat moves nothing that `ServerPlayer.doTick`'s guard watches:
+  food 9 -> 13 and saturation 0 -> 9.6 are then asserted *in the same drain* as
+  the two `update_mob_effect` packets (0x84) with the data's own amplifiers,
+  durations and visible+show_icon+blend flags. Then: 10 damage lands as 6, so the
+  4 absorption points are real; Absorption removes itself on the tick after its
+  hearts are spent while the 100-tick Regeneration reports itself at 100; a milk
+  bucket takes two effects away, one `remove_mob_effect` each, with Speed's
+  attribute modifier gone from the same drain; a honey bottle removes poison and
+  leaves Hunger; a chorus fruit hops the player into a *copy* of the fixture
+  chunk's terrain (the rest of the world is air, where the search rightly
+  refuses) and broadcasts event 46; and an ominous bottle is consumed with
+  nothing observable at all, which is the honest shape of the one kind that
+  cannot be performed.
+- The fixture region is copied, never symlinked: a world that could write into
+  `tests/fixtures/ow3region` would edit a file `tests/encode_ow3_test.cpp`
+  compares byte-for-byte.
+- **42/42 ctest green**, build warning-clean (`-Wall -Wextra`).
+
+### Honest limitations
+
+- **`play_sound` is a no-op**, and not because of this list: the server has no
+  sound registry and sends no sound packets at all — eating is silent too, which
+  milestone F already recorded — so an ominous bottle is silent by construction.
+  Its row carries the sound id so the gap is visible in the data.
+- **`Level.hasChunkAt(pos)` has no counterpart.** This server's world answers
+  every coordinate and generates nothing (a chunk with no region data is air), so
+  there is no "unloaded" answer to refuse. The rest of `randomTeleport` is there:
+  the descent to the first block that stops motion, `getMinY` as the floor of the
+  search, the `noCollision` box test and the `containsAnyLiquid` test.
+- **`blocksMotion` and `noCollision` are the same crude predicate** — "not air
+  and not a fluid", the stand-in this project uses everywhere (`milestone F`,
+  orbs, mobs). A flower or a torch is solid here, so a landing beside one is
+  refused where vanilla would allow it, and the fluid half is a block-name test
+  (water/lava) rather than `FluidState`.
+- **The probability rolls come from a `thread_local std::mt19937`**, like the orb
+  and mob rolls, not from the world's `RandomSource`: a seed cannot reproduce
+  which chicken gave you Hunger.
+- **`use_remainder` and `use_cooldown` are still not modelled** (unchanged from
+  milestone F): a stew does not give its bowl back, and an ominous bottle does not
+  start its cooldown. *Both arrived with the second milestone G follow-up below*
+  — where it turns out the ominous bottle has no `use_cooldown` component at all
+  in 26.2, so the item this sentence named was never the one with a cooldown.
+- **The chorus fruit's hop is the only `on_consume_effects` behaviour with a
+  movement side effect**, and it lands the player at the candidate's own height
+  less the blocks it descended, not snapped to the surface — that is vanilla's
+  own arithmetic (`y -= 1.0` per empty block), and the entity then falls the
+  difference under its own gravity, which this server does not simulate for a
+  client-driven player.
+
+## Milestone G follow-up — `use_remainder` and `use_cooldown` (done)
+
+The follow-up above closed with the rest of `minecraft:consumable` named but not
+written: a stew did not give its bowl back, and an ominous bottle could not be
+spammed. Both are the two components that run *around* a use rather than during
+it — `ItemStack.finishUsingItem` applies `ItemStack
+.applyAfterUseComponentSideEffects` once `Consumable.onConsume` has returned:
+
+```java
+ItemStack stackBeforeUse = this.copy();
+ItemStack result = this.getItem().finishUsingItem(this, level, user);
+return result.applyAfterUseComponentSideEffects(user, stackBeforeUse);
+```
+
+Two details of that shape decide the whole feature, and both are the kind that
+look like they do not matter until they do: the components are read from the
+stack as it was *before* the use (so a stack that shrank to nothing still knows
+it had a remainder), and the remainder is decided by comparing the result's count
+against the pre-use count — which is also what makes a creative player's stew
+leave no bowl behind, without a separate creative check for the remainder.
+
+### The data
+
+- `tools/gen_item_table.py` grew two columns each way: `remainder_item` /
+  `remainder_count` (minecraft:use_remainder, an ItemStackTemplate) and
+  `cooldown_ticks` / `cooldown_group` (minecraft:use_cooldown, with a null group
+  meaning "this item's own registry key", which is what
+  `ItemCooldowns.getCooldownGroup` falls back to). The generator refuses the two
+  shapes 26.2 does not contain — a template that carries `components`, and a
+  cooldown group that is not an identifier — rather than dropping either.
+- **What the columns say, in the whole 26.2 table:** exactly **7** items have a
+  remainder (mushroom/rabbit/suspicious stew and beetroot soup -> a bowl; milk
+  bucket -> a bucket; potion and honey bottle -> a glass bottle) and exactly
+  **3** have a cooldown (**ender pearl 20 ticks, wind charge 10, chorus fruit
+  20**). *No item carries an explicit cooldown group*, so every one of them
+  falls back to its own name, which is also the string the packet carries.
+- **The ominous bottle has no `use_cooldown` component in 26.2 at all.** Its one
+  consumable component is a `play_sound` row, so nothing paces it but its 1.6 s
+  drink. The request that produced this work named the ominous bottle as the
+  cooldown case; the data says otherwise, and the test pins that rather than the
+  expectation. Its `use_remainder` is absent too — it is one of the four
+  consumables that leave nothing behind.
+- The extraction round-trips: `--reports` then `--tsv` produces a byte-identical
+  header, which is how the one generator bug below was caught.
+
+### What landed
+
+- **`src/world/use_components.{h,cpp}`** — the pure half: `convert_into_remainder`
+  (all four branches of `UseRemainder.convertIntoRemainder`, including the
+  creative early return) and `ItemCooldowns` (the group-keyed map, the player's
+  own tick counter, `isOnCooldown`/`getCooldownPercent`, `addCooldown` replacing a
+  running range, and a `tick()` that *returns* the groups it dropped so the
+  caller can send each one its zero duration).
+- **The packet.** `cooldown` (0x16): `[string group][varint duration]`, sent from
+  `ServerItemCooldowns` — the full duration when a range starts and 0 when it
+  ends. It is the 23rd entry of the ordered clientbound template, between
+  `cookie_request` (0x15) and `custom_chat_completions` (0x17); the derivation is
+  the same one `ids.h` already documents, and it was checked against **all 47
+  clientbound ids already in that file** — every one of them lands exactly where
+  `GameProtocols.CLIENTBOUND_TEMPLATE` registers it, which is what makes this
+  method of deriving a new id trustworthy rather than a guess.
+- **The session.** `handle_use_item` gates on the cooldown *before* the item does
+  anything (vanilla's `ServerPlayerGameMode.useItem` order), `complete_item_use`
+  applies the remainder and then the cooldown after Consumable's three steps, and
+  the survival tick runs `Player.tick`'s `cooldowns.tick()` and sends the expiry
+  packets. A respawn clears the map, because `ServerPlayer.restoreFrom` does not
+  carry it over and the client built a fresh `LocalPlayer` for the same reason.
+
+### Bugs found while implementing
+
+1. **The generator wrote Python's `None` into the TSV's group column.** The new
+   column was the first one in this table that is not a number, so
+   `"\t".join(str(v) ...)` turned the absent group into the *string* `None` —
+   which `--tsv` mode would then have read back as an explicit group named
+   `"None"`, giving a regenerated header a bogus identifier nobody could see in
+   the reports. `-` is the absent marker now, and the two modes produce
+   byte-identical headers.
+2. **The wire test's assumption that `/give` lands in the selected slot was
+   false as soon as a remainder existed.** The bowl, bucket or bottle the *last*
+   use left behind is still sitting in the selected slot, so the next `/give`
+   cannot merge into it and goes to the first empty slot instead — meaning a use
+   driven the way this test drives one acted on the wrong item. The test now
+   selects the hotbar slot the stack actually landed in, with a real
+   `set_carried_item` (0x35), which is what a client does when a player scrolls
+   to an item.
+3. **A `max_stack_size` of 1 makes the "stack survived" branch unreachable for
+   most of the items that have a remainder.** A stew, a milk bucket and a potion
+   all stack to one, so they can only ever hit the emptied-stack branch; the
+   honey bottle (16) is the only item in 26.2 that can reach
+   `handleExtraItemsCreatedOnUse`. The test uses it for that branch now, which is
+   also why that branch's assertion counts the *total* bottles in the menu rather
+   than looking for a `(glass_bottle, 1)` stack: the extra bottle merges into the
+   one the previous drink left.
+
+### Verification
+
+- **Unit — `tests/use_components_test.cpp` (`ctest -R use-components`):** the
+  generated columns (7 remainders with the right target item, 3 cooldowns with
+  the right tick counts, no explicit group anywhere, and the counts themselves so
+  a regenerated column cannot quietly gain rows); the fallback that makes a group
+  an item's own name, and the fact that it *is* a fallback; all four
+  `convertIntoRemainder` branches, including a template count of 2 and the
+  degenerate 0; `ItemCooldowns` across a range's exactly-20-ticks life with the
+  percentages at 10/10.5 ticks, a re-add mid-range putting it back to 100%, two
+  groups expiring independently, `remove`, and `clear` leaving the player's clock
+  alone; and the packet's bytes against an explicit expectation plus the
+  duration-0 form.
+- **Wire — `tests/consume_test.py` (`ctest -R consume-wire`):** the empty stack
+  handing the bowl to the hand (a stew stacks to one, so the bowl really does end
+  up where the stew was — and with no menu resync, because the remainder never
+  left the slot); a surviving stack handing the bottle to the inventory with the
+  menu resynced and the stack keeping its slot; a milk bucket leaving a bucket
+  and a honey bottle a bottle; a chorus fruit's cooldown (`minecraft:chorus_fruit`,
+  20) landing in the same drain as the eat that started it, a second `use_item`
+  inside the window refused *silently* (no teleport, no second cooldown, not even
+  a slot resync), the range cleared 20 ticks later with a duration of 0, and the
+  fruit usable again afterwards; and an ominous bottle starting no cooldown at
+  all.
+- **43/43 ctest**, build warning-clean under `-Wall -Wextra -Werror`.
+- One honest note about the suite itself: `mobs` failed twice inside a parallel
+  (`-j2`) run and passed alone, and the failure is its own wall-clock budget
+  ("the zombie never finished the player off" — a 90-iteration loop that ran out
+  because the machine was busy). That is the same contention the milestone G
+  record already listed for four other socket tests, and it is worth stating
+  plainly: **these tests are load-sensitive by construction**, because the
+  survival clock they tick is driven by packets and wall time, not by a fixed
+  tick thread. On a loaded CI box that is a flaky gate, not a broken assertion.
+
+### Honest limitations
+
+- **Only the chorus fruit's cooldown is reachable.** An ender pearl and a wind
+  charge carry one too, but this server has no projectile entities: their `use`
+  throws, throwing is not modelled, so nothing ever calls `finishUsingItem` for
+  them and no cooldown is ever applied. The table records their durations anyway,
+  because they are part of the component's data.
+- **The cooldown clock is the packet clock**, like every other clock in Phase 3:
+  a client that stops sending stops ticking, and the 20 ticks are 20 ticks of the
+  server's own packet-driven clock rather than of wall time. (The wire test leans
+  on this: it had to replace a fixed drain window with a quiet one, because a
+  1.2 s drain of wall time is 24 game ticks — longer than the whole cooldown it
+  was testing.)
+- **`use_item_on`'s cooldown gate is not modelled.** Vanilla's `useItemOn`
+  refuses `itemStack.useOn(...)` while the item is on cooldown; this server's
+  block-interaction path places blocks directly and never calls the item's
+  `useOn`, so there is nothing there to gate — and no item that reaches it
+  carries a `use_cooldown` component anyway.
+- **The inventory branch resyncs the whole menu** rather than the one slot the
+  remainder landed in, because `Inventory.add` reports only how much it could not
+  fit, not which slots it touched. It needs a stack of two or more consumables in
+  hand, which in 26.2 means a honey bottle or nothing, so one extra
+  `container_set_content` is cheaper than tracking slot movement.
+- **A full inventory drops the remainder at the player's block position**, the
+  same approximation `/give`'s overflow and the death drops already use — vanilla
+  spawns it at the player's eye height with a small velocity.
+- **The creative branch is not exercised by a test.** `convert_into_remainder`'s
+  creative early return is unit-tested, but no wire test eats in creative mode,
+  so the end-to-end "a creative stew leaves no bowl" path is only reasoned
+  through.
+- **A cooldown group is modelled as the string the packet carries**, not as a
+  registry-resolved identifier, and `ItemCooldowns` is a small vector rather than
+  vanilla's hash map. Nothing in 26.2 names an explicit group, so the only
+  observable difference would be iteration order on a tick that ends two ranges at
+  once — which the vector makes deterministic instead of unspecified.
+
+## Milestone G follow-up — `minecraft:potion_contents`: drinking a potion (done)
+
+Drinking a potion did nothing at all before this: a potion is not a consumable
+whose effects live in `on_consume_effects`. They live on the *stack*, in the
+`minecraft:potion_contents` component, and the component applies them itself,
+because `PotionContents implements ConsumableListener` and
+`Consumable.onConsume` runs the stack's listeners *before* its own effect list:
+
+    stack.getAllOfType(ConsumableListener.class).forEach(c -> c.onConsume(...))
+    this.onConsumeEffects.forEach(action -> action.apply(...))
+    stack.consume(1, user)
+
+`FoodProperties` is the other `ConsumableListener`, which is why the food step
+and a potion's effects occupy the same slot in that order — and why a stack has
+at most one of the two. `complete_item_use` now runs that listener for a stack
+carrying the component, ahead of `apply_consume_effects`.
+
+### The data
+
+- `tools/gen_potion_table.py` (new) generates `src/world/potion_table.h` and the
+  extraction `data/vanilla/26.2/potions.tsv`: **46 potions, 45 effects**. The ids
+  come from the data generator's `registries.json`; the effects come from the
+  decompiled `Potions.java`, because `new Potion("healing", new
+  MobEffectInstance(MobEffects.INSTANT_HEALTH, 1))` is a constructor argument
+  rather than data. The registry *key* is read from `PotionIds.java` instead of the
+  `Potion` constructor's display name — which is why `long_night_vision` and
+  `strong_healing` keep their own keys while `Potion.name()` reports
+  `night_vision` — and the two files are cross-checked both ways: a potion one
+  knows and the other does not fails the generator, and so does a registry whose
+  ids are not dense `0..N-1` (the header indexes the table by the wire id).
+- **What the data says:** the four potions with no effects at all (water,
+  mundane, thick, awkward) are written as `new MobEffectInstance[0]` — a shape the
+  parser had to learn, and the reason a `potion_contents` can name potion 0 and
+  still apply nothing. `turtle_master` is the only potion with two effects
+  (Slowness III then Resistance II, in that order, and the order is the order they
+  land in). The instantaneous ones are exactly `healing`, `strong_healing`,
+  `harming` and `strong_harming`, all at duration 1 and amplifier 0 or 1.
+
+### What landed
+
+- **`src/world/potion.{h,cpp}`** — `potion_by_name` / `potion_by_id` /
+  `potion_id_of`, `potion_all_effects` (`getAllEffects`: the named potion's own list
+  and then the stack's custom effects, each instance built with
+  `MobEffectInstance`'s constructor defaults) and `apply_potion_contents`
+  (`applyToLivingEntity` minus the level): an instantaneous effect through
+  `MobEffect.applyInstantaneousEffect`, everything else through
+  `LivingEntity.addEffect`, so a lasting effect already running is *merged and
+  refreshed* rather than duplicated.
+- **`apply_instant_effect` in `world/effect.{h,cpp}`** — the *applied* path, as
+  opposed to the ticked one an `/effect give` of a duration-1 instance takes. The
+  numbers are the same (`4 << amplifier` health, `6 << amplifier` damage) and the
+  damage type is not, which is why the function takes it: a ticked instant effect
+  hurts with `damageSources().magic()`, a drunk potion with
+  `damageSources().indirectMagic(source, owner)` — `indirect_magic`, the drinker
+  being both source and owner. The tick path now calls the same function, so the
+  two paths cannot drift.
+- **`minecraft:potion_contents` on `ItemStack`** (`world/item.{h,cpp}`) — the
+  potion holder (an id, -1 for absent, since `PotionContents.potion` is an
+  `Optional<Holder<Potion>>`) and the custom effects, kept as `MobEffectInstance`s
+  so a custom effect's amplifier, duration and flags are the component's own. The
+  component is parsed on read *and* written on write, so a bottle a creative client
+  sends keeps its contents and the client is told which potion it holds. The two
+  display-only fields, `custom_color` and `custom_name`, are parsed and dropped.
+  `same_item` compares the component (a potion of healing is not a water bottle)
+  and `clear()` drops it, which is what makes the bottle the remainder leaves
+  behind a plain one.
+- **The component id is generated, not hand-written.** `tools/gen_item_table.py`'s
+  `_WIRE_COMPONENTS` grew `potion_contents`, so `kComponentPotionContentsId = 51`
+  is emitted from the same registry dump as the other component ids.
+- **The bottle back is the `use_remainder` column that already existed** — a
+  potion's remainder is a glass bottle (the previous follow-up's table), and since
+  a potion stacks to one, the bottle takes the emptied slot. No new code: the drink
+  calls the same `apply_after_use_components` a stew does, and the wire test now
+  pins the potion case, which the earlier work could not reach.
+- **`/give` learned the item-argument form** for the one component this server
+  can build: `potion[potion_contents={potion:"minecraft:healing"}]`. Without it the
+  feature would be reachable only from a real client's creative inventory — nothing
+  this project's tests or a console user can do. `parse_item_with_potion` refuses
+  any other component, a second field inside the braces, a malformed value and an
+  unknown potion, each *with a message*, rather than silently dropping the part it
+  did not understand.
+
+### Two things the tests corrected, and one the codec did
+
+1. **A hidden-effect layer carries no effect id.** The first draft of
+   `write_effect_instance` repeated the effect before the nested
+   `MobEffectInstance.Details`, which is not the codec: `Details` is amplifier,
+   duration, ambient, showParticles, showIcon and then an *optional nested
+   `Details`*, and a hidden effect is by construction the same effect as the
+   instance hiding it. The nested writer/reader is now split out, and the unit
+   test pins the bytes of a two-layer chain.
+2. **Re-drinking a potion is often *invisible*, and that is vanilla.** The unit
+   test's first expectation — that a second identical drink sends an
+   `onEffectUpdated` — was wrong twice over: an identical instance returns false
+   from `MobEffectInstance.update` (both branches unchanged), and a *weaker*
+   instance pushed under a stronger one returns false too, because all it does is
+   fill the hidden chain, which `update_mob_effect` has no field for. So the test
+   now pins three cases: a drink that extends a running effect (an update), a
+   stronger drink taking over (an update, with the weaker instance kept
+   underneath), and a weaker or identical one sending nothing at all.
+3. **The trusted patch has no component lengths.** The wire test's first decoder
+   read `[varint id][varint length][value]` for every component — which is the
+   *delimited* form a **client** sends (`read_item_stack`), not the trusted form
+   the server writes (`write_item_stack`), where each value is parsed by knowing
+   it. The test now decodes `potion_contents` inline and *asserts* on any other
+   component, so a future component cannot be silently skipped into
+   misalignment. (The same investigation surfaced a sharp edge in the harness
+   itself: `mc::net::Reader` holds a *reference* to its bytes, so a test that
+   binds one to a temporary decodes garbage rather than failing to compile.)
+
+### Verification
+
+- **Unit — `tests/potion_test.cpp` (`ctest -R potion`):** the table's 46 potions
+  with dense ids, the four with no effects, the long/strong durations and
+  amplifiers, `turtle_master`'s two effects in order, and every effect id
+  resolving in the effect table (the property the shared registry earns);
+  `getAllEffects`' potion-then-custom order and the constructor defaults;
+  the instant path (Healing 4, Strong Healing 8, Harming 6 as `indirect_magic`,
+  Strong Harming 12, a custom instant effect taking the same branch, and *no*
+  entry in the effect set); the lasting path (Swiftness landing with the table's
+  3600/0, Turtle Master's two, the three merge cases above, and the
+  potion-then-custom event order); the nothing-at-all cases (a water bottle, no
+  potion, an out-of-range potion, and a water bottle *with* a custom effect,
+  which does apply); the component's codec both ways (a byte-exact trusted patch
+  for a plain and a two-layer custom stack, a delimited value carrying the custom
+  colour and name that have to be parsed to stay aligned, an empty stack, every
+  truncation of the value, a hostile effect count and a 40-layer hidden chain
+  refused by the recursion cap); `same_item`; and the `/give` argument form with
+  its eight refusals and their messages.
+- **Wire — `tests/potion_test.py` (`ctest -R potion-wire`):** the component the
+  server hands out, decoded off the menu resync; Healing I healing exactly
+  `10.0 -> 14.0` with **no** `update_mob_effect` for it and the emptied slot
+  holding `minecraft:glass_bottle`; Strong Healing `4.0 -> 12.0` (the amplifier
+  reaching the instant path); Swiftness installing Speed for 3600 ticks with the
+  visible+show_icon+blend flags *and* `minecraft:effect.speed` on
+  `movement_speed`; Harming reporting `damage_event` type 23 with a `/damage ...
+  magic` control proving type 27 apart, and exactly 6 off the health bar; a water
+  bottle applying nothing and changing nothing while still leaving its bottle; a
+  bottle whose `custom_effects` came from a *client* (`set_creative_slot` in
+  creative, then fought in survival) healing 4 and landing Speed II for 200 ticks
+  with the amplifier the client asked for; and the three refused argument forms
+  giving nothing.
+- **45/45 ctest** — 23 native unit tests plus the ones that drive a real server
+  — and the build is warning-clean under a fresh `-Werror -Wall -Wextra`
+  configure.
+- One load note, unchanged from the last two records: `mobs` failed inside a
+  parallel run (139 s) and passed alone (63 s). It is the same wall-clock
+  sensitivity, not a regression from this work.
+
+### Honest limitations
+
+- **A potion can only be *built* with a named potion.** `custom_effects` are
+  parsed and honoured (the wire test proves it with a client-written stack), but
+  `/give` spells only `potion:"<name>"` — there is no `/potion` command, and no
+  witch loot table for this server's mobs. The brewing stand below is the
+  in-world source, and it can only ever produce *named* potions, so the
+  custom-effect half of the component is still reachable only from a client.
+- **`minecraft:potion_duration_scale` is not modelled.** `applyToLivingEntity`
+  scales every duration by it (`withScaledDuration`); at its default 1.0 that is
+  the identity for a finite duration, which is why the declared durations are the
+  applied ones here. A stack carrying the component would be drunk at full
+  length.
+- **`custom_color` and `custom_name` are parsed and dropped**, so a bottle with
+  either goes back to the client with the colour its effects imply and no name.
+  This is the same class of gap as every other unmodelled component, with the
+  difference that these two *are* understood well enough to stay aligned.
+- **Splash and lingering potions are untouched.** They carry no
+  `minecraft:consumable` at all — their `potion_contents` are thrown, and this
+  server has no projectile entities — so `use` does nothing for them, exactly as
+  before.
+- **Effects are still modelled on the player only**, unchanged from milestone G:
+  a potion cannot be drunk by a mob (mobs have no effect ticking at all).
+- **The creative *drink* path is still not wire-tested.** `hasInfiniteMaterials`
+  is what skips `stack.consume(1, user)` and therefore the remainder, and it is
+  unit-tested through `convert_into_remainder`'s creative branch; the wire test
+  writes its client-supplied potion in creative and then fights in survival to
+  drink it, so the interesting half of that branch remains reasoned-through
+  rather than driven.
+- **`Consumable.animation`'s game event is not modelled.** Vanilla raises
+  `GameEvent.DRINK` (rather than `EAT`) on the user, which is what a sculk sensor
+  would listen for; this server has no game-event model and no sculk sensors, so
+  drinking is silent in that sense too — the client animates from its own copy of
+  the synced component, so the bottle is drunk rather than eaten on screen.
+- **The custom-effect comparison in `same_item` is field-by-field** where
+  vanilla's record comparison falls back to the identity of the un-`equals`ed
+  `MobEffectInstance`. Two stacks with equal custom effects therefore count as the
+  same item here. Potions stack to one, so nothing observable follows from it
+  today; it is a deliberate divergence rather than an oversight.
+
+## Milestone G follow-up — the brewing stand: making potions (done)
+
+A brewing stand could be placed and opened before this and did nothing: its five
+slots were an ordinary grid, so the three bottle slots, the ingredient and the
+fuel were four slots of storage with a flame drawn next to them. Brewing is the
+half of a potion's life cycle that was missing — until now the only way to hold
+one was `/give`.
+
+Like fuel, **brewing is code rather than a datapack** in 26.2:
+`PotionBrewing.addVanillaMixes` builds three lists out of items and `Potions`
+fields —
+
+    builder.addMix(Potions.AWKWARD, Items.GOLDEN_CARROT, Potions.NIGHT_VISION);
+    builder.addStartMix(Items.SUGAR, Potions.SWIFTNESS);
+    builder.addContainerRecipe(Items.POTION, Items.GUNPOWDER, Items.SPLASH_POTION);
+
+— and `BrewingStandBlockEntity.serverTick` runs a 400-tick timer against them,
+taking its fuel from the `minecraft:brewing_fuel` item tag. All of that is now
+modelled, and the menu's own slot rules came with it.
+
+### The data
+
+- `tools/gen_brewing_table.py` (new) generates `src/world/brewing_table.h` and
+the extraction `data/vanilla/26.2/brewing.tsv`: **3 containers, 2 container
+mixes, 63 potion mixes and 1 fuel**, in registration order, which is also lookup
+order (`hasMix` and `mix` take the first entry whose `from` *and* `ingredient`
+both match).
+- `Builder.addStartMix(ingredient, potion)` registers **two** entries: `water +
+  ingredient -> mundane` and `awkward + ingredient -> potion`. Eleven start
+  mixes contribute 22 of the 63 rows, which is why the table has **twelve
+  `water -> mundane` rows** (the eleven from the start mixes plus the explicit
+  `addMix(WATER, REDSTONE, MUNDANE)`) rather than one — and why they are not
+  redundant: the lookup matches the ingredient too, so water plus any of those
+twelve becomes mundane and water plus anything else does not.
+- The fuel comes from the item tag rather than the Java, because that is what
+  `FuelSlot.mayPlaceItem` tests. The generator refuses a tag whose values are
+  not plain items (a nested reference would mean the table is stale, not that the
+  entry should be dropped) and cross-checks every item and potion name against
+  the item table and `registries.json`. `--reports` and `--tsv` modes produce a
+  byte-identical header.
+
+### What landed
+
+- **`src/world/brewing.{h,cpp}`** — `brewing_is_container` (the three potion
+  items), `brewing_is_ingredient` (either half of the mix list),
+  `brewing_is_fuel`, `brewing_is_bottle_slot_item` (`PotionSlot.mayPlaceItem`:
+  the three potions *and* a plain glass bottle), `brewing_has_mix`,
+  `brewing_mix`, and `tick_brewing` — `BrewingStandBlockEntity.serverTick`,
+  including the fuel branch that loads 20 *uses* out of one unit and the
+  ingredient-mismatch cancel (`ingredient.is(entity.ingredient)`), which drops a
+  running brew rather than pausing it.
+- **A mix replaces the whole stack.** `PotionContents.createItemStack` builds a
+  fresh single-item stack, so a brewed bottle loses both its count past one and
+  its `custom_effects` — vanilla's behaviour, and the reason a brewed potion can
+  only ever carry the named potion's effects.
+- **`BrewingState` on the container** (`BrewTime` as a Short, `Fuel` as a Byte,
+  the ingredient item re-derived on load, and the last `has_bottle_*` bits) plus
+  `ContainerSpec.brewing` and `is_timed()`, so the persistence path reads,
+  writes and re-seeds both timed block entities through one predicate.
+- **The session** — the stand's slot rules (`menu_slot_accepts`), a
+  `BrewingStandMenu.quickMoveStack` that sends a stack to the fuel slot, then
+  the ingredient slot, then a bottle slot, and only shuffles main <-> hotbar
+  when none of them takes it; the two data slots (brew ticks, fuel uses) on open
+  and on every tick that moves them; and the world tick, which brews, writes the
+  `has_bottle_0..2` properties, raises `level_event` 1035 for the sound, and
+  spawns a **real item entity** for an ingredient's crafting remainder that had
+  nowhere to go.
+- **`world/item.h` gained `crafting_remainder_item`** — `Item.getCraftingRemainder`
+  is an `Item.Properties` *constructor* value rather than a data component in
+  26.2 (`Items.java` sets it on exactly five items: a water, lava or milk bucket
+  leaves a bucket, and dragon's breath or a honey bottle leaves a glass bottle),
+  so it is code and not a column in the generated item table. `cooking.h`'s
+  `fuel_remainder_item` is now that lookup rather than a private copy of it,
+  since it is the same property and a lava bucket is still the one fuel that has
+  any.
+
+### Two bugs the menu rules exposed, and one thing my expectations got wrong
+
+1. **The bottle slots cap at one, and the click path did not know it.**
+   `BrewingStandMenu.PotionSlot.getMaxStackSize` returns 1 — a glass bottle
+   stacks to 64, so a bottle slot is the one slot in the menus this server
+   models whose cap is below its item's own. Every place a click decided how
+   much to insert used the *item's* limit, so a cursor of 64 glass bottles went
+   into one slot on the server while the client, capping at 1, predicted one:
+   the revision check would have caught the disagreement as a perpetual resync,
+   not as a silent difference. It is now `menu_slot_capacity` (vanilla keeps
+   `mayPlace` and `getMaxStackSize` on the same `Slot` object; a `SlotRef` is
+   only a place in a menu, so both are functions of the menu) at the four sites
+   that insert — place-all splits at the cap, merge and right-click-merge stop at
+   it, creative CLONE hands out one — and the quick-move's bottle fill places one
+   per empty slot, so six glass bottles fill three slots and leave three in the
+   source instead of burying a stack in the first.
+2. **The furnace's block-state writer had to become general.** The furnace
+   rewrote exactly one property (`lit`); the brewing stand writes three that
+   move together (`has_bottle_0..2`, which is where the client gets the three
+   bottle models). Both now go through one `set_block_property`, and the
+   original guard is intact: a block that has been replaced by one without those
+   properties is left alone rather than turned into an invalid state.
+3. **Two of my own expectations were wrong, in an interesting direction.**
+   `water + sugar` *is* a mix (that is what a start mix means: water plus the
+   ingredient is mundane), and `water bottle + gunpowder` *is* a mix (a container
+   mix ignores which potion the bottle holds, so any potion can be made splash).
+   The first wire run also had the fuel slot asserted to still hold the powder
+   after the click that put it there: the slot is empty by then, because the tick
+   immediately burns the unit into 20 uses. That is the behaviour, not a
+   regression — but it is worth stating, because "the fuel slot holds fuel" is
+   the intuitive reading of a slot labelled fuel.
+
+### Verification
+
+- **Unit — `tests/brewing_test.cpp` (`ctest -R brewing`):** the table's shape and
+  counts, the start-mix expansion (sugar giving both mundane and swiftness, the
+  12 water-to-mundane rows), the long/strong variants, and the fuel being exactly
+  blaze powder; the lookups, including the two mixtures above; `mix`'s container
+  and potion branches, the loss of `custom_effects` and of a count past one, and
+  the unchanged returns; the tick's fuel branch (one unit burned for 20 uses, not
+  two), the 400-tick timer, the **401-tick** brew (the starting tick sets the
+  timer and does not count it down), the cancel on an ingredient swap plus the
+  non-restart when the replacement has no mix and the *restart* when it does, the
+  `has_bottle_*` bits being written on the first tick and only then, the
+  dragon's-breath remainder going into the emptied slot versus being dropped when
+  the slot is not emptied, and an idle batch costing one tick; the crafting
+  remainder for all five items; and the block entity's NBT round-trip.
+- **Wire — `tests/brewing_test.py` (`ctest -R brewing-wire`):** a bot places two
+  stands on a floor it lays itself, opens the first and finds menu **11** with
+  **41 slots** and two cold data slots; feeds three water bottles, a nether wart
+  and a blaze powder with ordinary clicks and watches **three real brews** —
+  water to **awkward**, gunpowder to **splash**, dragon's breath to **lingering**,
+  with the potion inside carried through each container mix; the timer running a
+  long way down to **0** and the fuel counter 20 -> 19 -> 18 and stopping there;
+  `block_update` for the stand's `has_bottle_*` state ending at **9452** (three
+  bottles, from **9459** with none); `level_event` type **1035** at the stand's
+  position; the leftover dragon's breath dropping its glass bottle as a real item
+  entity;
+  and the slot cap on the second stand — six glass bottles shift-clicked fill
+  **one per slot** with three left in the source, and the same shift again
+  changes nothing.
+- **47/47 ctest**, and the build is warning-clean under a fresh
+  `-Werror -Wall -Wextra` configure.
+
+### Honest limitations
+
+- **A stand brews only while somebody has it open.** Like the furnace family,
+  the world tick walks the *live* containers, and a container becomes live when
+  a player opens it — this server has no chunk tick loop. A brew left in a stand
+  nobody is looking at therefore does not advance, and the block entity is not
+  ticked for the sake of a player who never walks past it.
+- **There is no brewing recipe book on the wire.** `PotionBrewing.isBrewablePotion`
+  is what such a book would grey an entry with, and it has no caller anywhere in
+  the decompiled tree either, so it is deliberately not modelled rather than
+  half-modelled: the stand accepts what a mix names and nothing else.
+- **Splash and lingering potions could be brewed and not used** *as of this
+  milestone* — they had no projectile entity to break on and no cloud. The
+  follow-up after this one (`## Milestone G follow-up — thrown potions`, below)
+  adds both, so what remains missing is only what its own limitations list.
+- **The fuel cannot be supplied automatically**, because there are no hoppers —
+  the tag's rules (`canPlaceItem(4)`, `canTakeItemThroughFace`) are modelled only
+  through the player's own clicks.
+- **There is still no `/potion` and no witch loot**, so a potion that is not one
+  of the 46 named ones — anything with `custom_effects` — can only come from a
+  client. Brewing can only ever produce the named potions, which is exactly the
+  gap the previous record's first limitation describes.
+- **A brewed bottle loses its display components.** `custom_color` and
+  `custom_name` are dropped on the way in (they are not modelled at all), and
+  a brew replaces the stack anyway, so a dyed or renamed bottle cannot survive a
+  trip through a stand.
+
+## Milestone G follow-up — thrown potions: splash and lingering (done)
+
+A splash potion could be brewed and it did nothing. `SplashPotionItem` is not a
+consumable: `use` never starts a use at all, it spawns an `AbstractThrownPotion`
+and consumes the bottle. The three outcomes that entity can have — a water
+bottle dousing what it lands on, a splash potion applying its effects in a
+4 x 2 x 4 box, a lingering potion leaving an `AreaEffectCloud` behind — were the
+other half of the potion life cycle, and they are what this milestone adds.
+
+### The data
+
+- `minecraft:potion_duration_scale` is now a column of the generated item table
+  (`data/vanilla/26.2/item_components.tsv` → `GeneratedItem
+  .potion_duration_scale`): an item's *prototype* value, 1.0 for everything that
+  does not set it and **0.25 for `minecraft:lingering_potion`**, which is why a
+  cloud's effects are a quarter as long as the potion's.
+- `minecraft:inverted_healing_and_harm` became `kMobInvertedHealAndHarm` in
+  `world/mob_table.h`, set on the one mob of our six the tag covers. The tag is
+  `#minecraft:undead` (skeletons and zombies, plus the wither and the phantom),
+  which is why the **zombie** is the interesting case: instant health *damages*
+  it and instant damage heals it — and the amounts flip with it, `4 << amplifier`
+  when the target heals against `6 << amplifier` when it is hurt, so a potion of
+  healing hurts a zombie for 6 rather than healing it for 4.
+- Entity type ids 3 / 105 / 106 (`area_effect_cloud`, `splash_potion`,
+  `lingering_potion`) joined `protocol/ids.h`.
+
+### What landed
+
+- **`src/world/potion_projectile.{h,cpp}`** — the whole flight and both impacts,
+  pure and session-free:
+  - `throw_potion` is `ThrowablePotionItem.use`'s `spawnProjectileFromRotation(...,
+    -20.0f, 0.5f, 1.0f)`: the spawn 0.1 below the thrower's eye height, the
+    -20° pitch offset that makes a throw arc (which is why a potion does not land
+    where a bare yaw/pitch would put it), the 0.5 power, the `0.0172275 *
+    triangle()` uncertainty draw per axis, and the thrower's own momentum with its
+    vertical part gated on being airborne.
+  - `tick_potions` is `ThrowableProjectile.tick`: gravity 0.05 and air drag 0.99
+    applied to the velocity *before* the move, then
+    `ProjectileUtil.getHitResultOnMoveVector` — the block clip shortens the
+    segment and the nearest entity hit along it **wins over the block**, so a
+    bottle breaks on the mob it flies into and not on the floor behind it — plus
+    `Projectile.leftOwner` and `computeMargin`, so a potion cannot hit the player
+    who threw it until it has left their box.
+  - The block clip is an Amanatides & Woo grid walk that reports the parameter at
+    which the segment *enters* the solid cell — the face of the block — and the
+    impact point is that parameter's point on the segment. The impact point is
+    also what the splash box is centred on and what the break's level event floors
+    into a block position.
+  - `onHitAsPotion`'s three branches, and `AreaEffectCloud.serverTick` line for
+    line: radius 3 shrinking by `-3 / 600` a tick, the 10-tick start delay, an
+    application every 5 ticks but at most one per victim per 20, the *horizontal*
+    radius gate on a box that is `radius * 2` wide and 0.5 tall, the 0.5 scale on
+    an instantaneous effect, `radius_on_use = -0.5` per victim shrinking (and
+    below 0.5 discarding) the cloud, and the age-out.
+- **`src/world/effect.{h,cpp}`** — `instant_effect_amount(harm, amplifier,
+  scale)` was factored out of the drink path so that a splash, a cloud and a
+  drunk potion all compute the same number, and the harm/heal direction is
+  resolved against the target's `isInvertedHealAndHarm` where the target is known.
+- **The wire** (`server/entity_packets.h`) — `make_potion_spawn` (Add Entity with
+  the initial velocity and the `Projectile.shoot` rotation), `make_throwable_item_data`
+  (the Set Entity Data carrying the stack, `potion_contents` and all),
+  `make_cloud_spawn` and `make_cloud_data` (radius, waiting flag, the
+  `ENTITY_EFFECT` particle colour `ARGB.opaque(getColor())`), plus the flight's
+  position syncs, the break's level event — **2007** when the potion has an
+  instantaneous effect and **2002** otherwise, on `blockPosition()`'s block — and
+  the despawn.
+- **The session** (`server/session.cpp`) — the throw hangs off `handle_use_item`
+  *above* the `minecraft:consumable` gate (a potion with no food and no
+  consumable still throws, which is why it is not a consume path), the throw uses
+  the angles the *use packet* reported rather than the last movement packet's, a
+  spectator's use is a PASS and a creative player keeps the bottle.
+  `tick_potions_world` runs on the tick thread after the mobs — the same ordering
+  the sword path needs, because a potion's harm can kill a mob and `tick_mobs`
+  resolves that death on the next batch — and fans the effects out to two sinks: a
+  **player**'s applications are queued and drained by that session's own tick into
+  `apply_effect_outcome`, the same sink a drunk potion or `/effect give` uses
+  (armour, enchantment protection, absorption, the effect set and the effect
+  packets are therefore identical), and a **mob**'s go through `hurt_mob` under
+  the mobs lock. `send_live_potions` mirrors the bottles and clouds already in the
+  world to a client that joins mid-flight.
+
+### Three bugs the work turned up
+
+1. **The block clip named the wrong cell.** The impact point was taken half a
+   voxel *back* along the segment, which names the cell the potion came from
+   rather than the one it entered — so a bottle thrown at a wall reported the face
+   above the block it actually hit, and the level event's block (and the client's
+   splash on it) was one step off. The walk now returns the entry parameter and
+   the impact point is that point on the segment.
+2. **A lingering potion's cloud was born at a block corner.**
+   `ThrowableProjectile.tick` calls `setPos(hitResult.getLocation())` *before*
+   `onHit`, so `new AreaEffectCloud(level, this.getX(), this.getY(), this.getZ())`
+   is the impact point — not a block corner with a half-block lift, which is what
+   the first draft spawned. A cloud placed half a block high covers a different
+   set of feet; the unit test pins the cloud at the impact point and the wire test
+   pins the spawn packet.
+3. **The thrower was not threaded through the effect application.** Vanilla's
+   harm is `damageSources().indirectMagic(source, owner)`, so the *owner* is the
+   causing entity — which is what draws the hit and what writes the death message.
+   The first draft carried only the victim, so a splash kill would have been
+   anonymous. `PotionApplication::owner_entity_id` now carries it, and both sinks
+   use it.
+
+A fourth finding is a limit of the *wire* rather than of the code, and it shaped
+the test: the position a client last heard for a moving mob is rate-limited
+(vanilla's `ServerEntity` sends a position update at most every other tick), so a
+pig that is still settling when a bottle breaks can be up to a tick of motion
+away from the position its last sync named. The wire test therefore asserts the
+*shape* of the result — a mob two blocks out costs strictly less than the
+full-strength 6 the thrower takes at zero, and still costs something — while the
+exact curve is pinned in the unit test, where the geometry is the test's own.
+
+### Verification
+
+- **Unit — `tests/potion_projectile_test.cpp` (`ctest -R potion-projectile`):**
+  `throwable_potion_kind` (only the two `ThrowablePotionItem` classes throw), the
+  launch's geometry and spread, gravity/drag, the block clip, the entity clip and
+  `leftOwner`, the splash box and its falloff (6 at zero distance, 3 at two
+  blocks, a corner target the box reaches but the squared-distance gate drops,
+  nothing at four), the water bottle, the 20-tick skip, the cloud's radius curve
+  and per-victim timing, and both discards.
+- **Wire — `tests/thrown_potion_test.py` (`ctest -R thrown-potion-wire`):** a
+  splash potion thrown from a tower, with its own flight followed to the break
+  (the Add Entity, the stack the entity data carries, the position syncs, the
+  level event, the despawn); the thrower then stands on the block it broke on and
+  takes the full 6 as `indirect_magic` **caused by** themselves; a pig two blocks
+  out takes a weakened share and a hurt animation; a lingering potion leaves a
+  cloud spawned at the impact point, shrinking toward nothing, re-applying speed
+  at a quarter duration; and a creative throw leaves the bottle in hand.
+- **`49/49` ctest**, and a from-scratch build with `-Wall -Wextra` that emits no
+  warning.
+
+### Honest limitations
+
+- **Collision shapes are still solid-or-not.** A potion breaks on anything that
+  is not air and not a fluid, so it stops on the grass and the torch vanilla
+  would let it pass through, and it can never break on a partial box.
+- **Fluids.** A potion in water keeps its air drag instead of 0.8 and spawns no
+  bubble-column particles. The water branch's block half (dousing `minecraft:fire`,
+  candles and campfires) and its entity half (extinguishing, `isSensitiveToWater`)
+  are implemented but unfalsifiable here: nothing in this server can be on fire
+  and none of the six mobs is water-sensitive, so a water bottle splashes and does
+  nothing. The predicates hang off `PotionEnvironment` so a fire model can switch
+  them on.
+- **A mob holds no lasting effects.** A splash potion's *instantaneous* effects
+  land on any living entity, but a mob has no effect set to hold the rest — the
+  boundary `world/effect.h` already documents — so poison or slowness thrown at a
+  zombie is dropped. The application says which sink it is meant for
+  (`is_player`).
+- **Only the item's `potion_duration_scale` is read**, not the component on the
+  stack — which is what every real potion uses anyway (0.25 for the lingering
+  potion, 1.0 for the rest).
+- **The rotation is sent once.** Vanilla re-derives a projectile's rotation every
+  tick and pushes the change through the rotation-only move packets; this server
+  sends the spawn rotation and then position only, so a bottle keeps the angle it
+  was thrown at while its position follows the arc.
+- **Nothing is deflected.** `Projectile.leftOwner` keeps a potion from hitting
+  its thrower, but there is no shield or blocking model at all, so a throw that
+  vanilla would bounce back passes through.
+- **A cloud's contents are fixed at the spawn**, since nothing here can add a
+  custom effect to one after it lands.

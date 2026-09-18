@@ -197,7 +197,7 @@ void test_armor() {
   twenty.toughness = 8.0f;
   CHECK_NEAR(damage_after_armor(*damage_type_by_name("fall"), 10.0f, twenty), 10.0f, 1e-5);
   CHECK_NEAR(damage_after_armor(*damage_type_by_name("player_attack"), 10.0f, twenty), 3.0f, 1e-3);
-  CHECK_NEAR(damage_after_magic_absorb(10.0f, 20.0f), 2.0f, 1e-5);
+  CHECK_NEAR(combat_rules_magic_absorb(10.0f, 20.0f), 2.0f, 1e-5);
 }
 
 void test_damage_pipeline() {
@@ -243,15 +243,33 @@ void test_damage_pipeline() {
   CHECK_NEAR(plated.applied, 3.0f, 1e-3); // 10 * (1 - 17.5/25)
   CHECK_NEAR(armoured.health, 17.0f, 1e-3);
 
-  // Absorption hearts eat the damage before the health bar.
+  // Absorption hearts eat the damage before the health bar. The ceiling matters:
+  // `LivingEntity.setAbsorptionAmount` clamps to the MAX_ABSORPTION attribute,
+  // whose base is 0, so absorption only exists alongside the modifier the
+  // Absorption effect contributes.
   SurvivalState absorbed;
+  SurvivalContext with_absorption = unarmoured;
+  with_absorption.max_absorption = 4.0f;
   absorbed.absorption = 4.0f;
-  const DamageResult a = hit(absorbed, attack, 3.0f, unarmoured);
+  const DamageResult a = hit(absorbed, attack, 3.0f, with_absorption);
   CHECK(a.accepted);
   CHECK_NEAR(a.applied, 0.0f, 1e-5);
   CHECK_NEAR(a.absorbed, 3.0f, 1e-5);
   CHECK_NEAR(absorbed.health, 20.0f, 1e-5);
   CHECK_NEAR(absorbed.absorption, 1.0f, 1e-5);
+
+  // ...and the ceiling is applied *after* the hearts are spent, exactly where
+  // LivingEntity.actuallyHurt puts `setAbsorptionAmount` (which is what
+  // clamps). A starting absorption above the ceiling is unreachable in play,
+  // because every write goes through that same clamp; the point here is that
+  // the clamp never turns spent absorption back into health.
+  SurvivalState no_ceiling;
+  no_ceiling.absorption = 4.0f;
+  const DamageResult clamped = hit(no_ceiling, attack, 3.0f, unarmoured);
+  CHECK(clamped.accepted);
+  CHECK_NEAR(clamped.applied, 0.0f, 1e-5);
+  CHECK_NEAR(clamped.absorbed, 3.0f, 1e-5);
+  CHECK_NEAR(no_ceiling.absorption, 0.0f, 1e-5);
 
   // Creative (abilities.invulnerable) takes nothing except the types that
   // bypass invulnerability — which is exactly what /kill uses.

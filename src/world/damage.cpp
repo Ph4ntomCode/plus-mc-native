@@ -97,7 +97,7 @@ float damage_after_absorb(float damage, float armor, float toughness) {
   return damage * (1.0f - fraction);
 }
 
-float damage_after_magic_absorb(float damage, float protection) {
+float combat_rules_magic_absorb(float damage, float protection) {
   const float real_armor = std::clamp(protection, 0.0f, 20.0f);
   return damage * (1.0f - real_armor / 25.0f);
 }
@@ -106,6 +106,27 @@ float damage_after_armor(const GeneratedDamageType& type, float damage, const Ar
   if (damage_has_tag(type, kDamageTagBypassesArmor))
     return damage;
   return damage_after_absorb(damage, armor.points, armor.toughness);
+}
+
+float damage_after_magic_absorb(const GeneratedDamageType& type, float damage,
+                               float protection, float resistance_multiplier) {
+  // LivingEntity.getDamageAfterMagicAbsorb, gate by gate. The order is what
+  // matters: Resistance is an *effect*, so a type that bypasses effects skips
+  // it as well as the enchantments, and a type that bypasses enchantments still
+  // gets to resist.
+  if (damage_has_tag(type, kDamageTagBypassesEffects))
+    return damage;
+  if (resistance_multiplier != 1.0f && !damage_has_tag(type, kDamageTagBypassesResistance))
+    damage = std::max(damage * resistance_multiplier, 0.0f);
+  if (damage <= 0.0f)
+    return 0.0f;
+  if (damage_has_tag(type, kDamageTagBypassesEnchantments))
+    return damage;
+  // `if (enchantmentArmor > 0.0f)`: a negative total (which no enchantment in
+  // the data produces) is left alone rather than clamping the damage upward.
+  if (protection > 0.0f)
+    return combat_rules_magic_absorb(damage, protection);
+  return damage;
 }
 
 int fall_damage(double fall_distance, double safe_fall_distance, double fall_damage_multiplier,

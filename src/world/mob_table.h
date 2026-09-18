@@ -53,6 +53,14 @@ constexpr uint8_t kMobMustSee = 2;
 // 20-tick `lastCanUseCheck` gate), so a blind zombie commits to the last place it
 // saw its target while a blind spider keeps correcting toward it.
 constexpr uint8_t kMobFollowsUnseen = 4;
+// LivingEntity.isInvertedHealAndHarm, i.e. membership of the
+// `minecraft:inverted_healing_and_harm` entity-type tag — which 26.2 defines as
+// `#minecraft:undead` (`data/minecraft/tags/entity_type/`), so a thrown instant
+// health *damages* this mob and an instant damage heals it. It also flips the
+// amounts: `HealOrHarmMobEffect` is `4 << amplifier` when the target heals and
+// `6 << amplifier` when it is hurt, so a Healing potion hurts a zombie for 6
+// rather than healing it for 4.
+constexpr uint8_t kMobInvertedHealAndHarm = 8;
 
 struct GeneratedMob {
   const char* name;         // "minecraft:zombie"
@@ -79,8 +87,8 @@ inline constexpr GeneratedMob kMobs[] = {
     // *not* track a target it cannot see — with
     // `NearestAttackableTargetGoal<Player>(this, Player.class, true)`
     // (Zombie.java:128-130), so must_see without following the unseen.
-    {"minecraft:zombie", "Zombie", 151, kMobHostile | kMobMustSee, 0.6f, 1.95f, 20.0f, 0.23, 3.0f, 35.0,
-     2.0f, 5, 5},
+    {"minecraft:zombie", "Zombie", 151, kMobHostile | kMobMustSee | kMobInvertedHealAndHarm, 0.6f, 1.95f,
+     20.0f, 0.23, 3.0f, 35.0, 2.0f, 5, 5},
     // Spider: MAX_HEALTH 16 and MOVEMENT_SPEED 0.3, ATTACK_DAMAGE left at the
     // Monster default of 2.0 (Spider.java:98); dimension 1.4 x 0.9
     // (EntityTypes.java:289); xpReward 5. Goals: `SpiderAttackGoal` is a

@@ -46,7 +46,10 @@ bool is_fuel(int32_t item) {
 }
 
 int32_t fuel_remainder_item(int32_t item) {
-  return item == lava_bucket_item() ? bucket_item() : kAirItemId;
+  // The same `Item.getCraftingRemainder` a brew consults (world/item.h) — a
+  // lava bucket is the one fuel that has one, and no other item with one is a
+  // fuel, so the lookup is the whole answer here too.
+  return crafting_remainder_item(item);
 }
 
 int fuel_slot_max_stack(int32_t item, int item_max_stack) {

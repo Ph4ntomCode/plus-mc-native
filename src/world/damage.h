@@ -15,9 +15,9 @@
 //   * the invulnerability window (LivingEntity.hurt's `invulnerableTime > 10`
 //     branch, which is why a fast flurry of hits does not stack);
 //   * absorption hearts;
-//   * enchantment protection is *not* modelled (there are no enchantments),
-//     so getDamageAfterMagicAbsorb only ever sees the 0 the caller passes;
-//   * knockback, shields, totems and the resistance effect are not modelled.
+//   * enchantment protection and the Resistance effect, both of which feed
+//     getDamageAfterMagicAbsorb's magic-armour number (milestone G);
+//   * knockback, shields and totems are not modelled.
 #pragma once
 
 #include <cstdint>
@@ -113,13 +113,26 @@ void armor_modifiers(const ItemStack* slots, int count, std::vector<ArmorModifie
 // raw armour value.
 float damage_after_absorb(float damage, float armor, float toughness);
 
-// CombatRules.getDamageAfterMagicAbsorb (enchantment protection; 0 today).
-float damage_after_magic_absorb(float damage, float protection);
+// CombatRules.getDamageAfterMagicAbsorb: the enchantment-protection step on
+// its own, `damage * (1 - clamp(protection, 0, 20) / 25)`. A full set of
+// Protection IV is 16 points, which is why protection alone caps out at 64%.
+float combat_rules_magic_absorb(float damage, float protection);
 
 // getDamageAfterArmorAbsorb: the whole armour step, including the
 // BYPASSES_ARMOR gate (`minecraft:fall` and `minecraft:drown` skip it).
 float damage_after_armor(const GeneratedDamageType& type, float damage,
                          const ArmorValues& armor);
+
+// LivingEntity.getDamageAfterMagicAbsorb: the *whole* post-armour step, in
+// vanilla's order — nothing at all for a BYPASSES_EFFECTS type, then
+// Resistance (skipped by BYPASSES_RESISTANCE), then nothing more for a
+// BYPASSES_ENCHANTMENTS type, then the enchantment protection through
+// combat_rules_magic_absorb. `resistance_multiplier` comes from
+// effect.h's resistance_damage_multiplier and is 1.0 with no Resistance
+// effect; EnchantmentHelper.getDamageProtection supplies `protection` (see
+// world/enchantment.h).
+float damage_after_magic_absorb(const GeneratedDamageType& type, float damage,
+                               float protection, float resistance_multiplier);
 
 // LivingEntity.calculateFallDamage: floor((fallDistance - safeFallDistance) *
 // multiplier * fallDamageMultiplier), never negative. `may_fly` mirrors

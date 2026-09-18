@@ -11,19 +11,18 @@
 // them are vanilla's own (FoodData, LivingEntity, CombatRules, Entity).
 //
 // Deliberately out of scope, and why:
-//   * enchantment protection (no enchantments yet) — getDamageAfterMagicAbsorb
-//     is implemented and called with 0;
-//   * status effects (milestone G): resistance, water breathing, hunger,
-//     absorption from golden apples;
 //   * shields/totems/knockback (no combat), armour durability (no armour
 //     damage model), fire and freezing;
-//   * mob damage, so the only attacker that can appear is a player.
+//   * mob effects on anything but a player: the ActiveEffects container below is
+//     the player's, and this server's mobs have their own damage model.
 #pragma once
 
 #include <cstdint>
 
 #include "world/damage.h"
 #include "world/damage_table.h"
+#include "world/effect.h"
+#include "world/enchantment.h"
 
 namespace mc::world {
 
@@ -58,6 +57,11 @@ struct SurvivalState {
   float invulnerable_time = 0.0f;
   float last_hurt = 0.0f;
   bool dead = false;
+  // LivingEntity.activeEffects. The status effects on this player, which the
+  // survival tick advances and the damage pipeline reads (Resistance). Reset
+  // with the rest of the struct on respawn, which is what
+  // `Player.restoreFrom(old, false)` does to a dead player's effects.
+  ActiveEffects effects;
 
   // ServerPlayer's field defaults, which are deliberately absurd sentinels so
   // the first comparison always fails and a fresh join always sends one packet
@@ -110,6 +114,22 @@ struct SurvivalContext {
   // oxygen_bonus; > 0 makes the air supply drain probabilistically.
   double oxygen_bonus = 0.0;
   ArmorValues armor{};
+  // EnchantmentHelper.getDamageProtection's input: the equipment slots that can
+  // carry an enchantment. It is a *per-hit* input rather than a per-tick one,
+  // because the total depends on the damage *type* — Feather Falling protects
+  // against a fall and Blast Protection against an explosion — so the sum is
+  // taken inside apply_damage, where the type is known.
+  EquipmentEntry equipment[6];
+  int equipment_count = 0;
+  // MobEffectUtil / Resistance: 1.0 with no Resistance effect. A per-hit input
+  // for the same reason (the type's own tags decide whether it applies).
+  float resistance_multiplier = 1.0f;
+  // Attributes whose value the effects change and the survival layer reads:
+  // Health Boost's MAX_HEALTH, Absorption's MAX_ABSORPTION (which is the clamp
+  // `LivingEntity.setAbsorptionAmount` applies — with a base of 0, absorption
+  // hearts cannot exist at all without the effect's modifier), and Jump Boost's
+  // SAFE_FALL_DISTANCE.
+  float max_absorption = 0.0f;
 };
 
 // One tick's worth of decisions, so the session only has to raise packets for

@@ -53,10 +53,9 @@ bool is_fuel(int32_t item);
 // The item left behind when one unit of `item` is consumed
 // (Item.getCraftingRemainder), or kAirItemId for none.
 //
-// The item model has no component table yet, so this models the one remainder
-// the furnace family can observe: a lava bucket burns down to a bucket. Every
-// other fuel has no remainder in vanilla either, so nothing else is missing
-// here; item-level remainders arrive with the component work.
+// This is the general item-level lookup (world/item.h): a lava bucket burns
+// down to a bucket, which is the one remainder the furnace family can observe,
+// because it is the only fuel that has one.
 int32_t fuel_remainder_item(int32_t item);
 
 // The fuel slot's stack limit: 1 for a bucket or a lava bucket, the item's

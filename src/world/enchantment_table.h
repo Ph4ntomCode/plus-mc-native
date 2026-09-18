@@ -1,0 +1,465 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// The 43 26.2 minecraft:enchantment entries, in wire order
+// (generated — do not hand-edit).
+//
+// minecraft:enchantment is a *datapack* registry, so the id is the index
+// the captured wire order (clientconfig/registries/enchantment.txt)
+// assigns; that index is what the `minecraft:enchantments` item component
+// carries on the wire.
+//
+// `effects` is a bitmask over minecraft:enchantment_effect_component_type,
+// keyed by that registry's own protocol id (reports/registries.json), so
+// the bits line up with the component names rather than with a local
+// ordering. Exactly one of them is modelled:
+//   kEffectComponentDamageProtection (bit 0): the
+//     minecraft:damage_protection entries this header carries.
+// The other 30 components (minecraft:attributes, minecraft:damage,
+// minecraft:post_attack, ...) are recorded so the bits can be *tested* —
+// see docs/PHASE3.md for what that means for each enchantment.
+//
+// A `minecraft:damage_protection` entry is a `minecraft:linear` value
+// (base + per_level_above_first * (level - 1)) gated by a
+// `damage_source_properties` damage-type tag predicate. required_tags must
+// all be set on the damage type and excluded_tags must all be clear, which
+// is how Protection covers everything while Blast Protection covers only
+// minecraft:is_explosion.
+//
+// Regenerate with tools/gen_enchantment_table.py.
+#pragma once
+
+#include <cstdint>
+
+#include "world/damage_table.h"
+
+namespace mc::world {
+
+// EquipmentSlotGroup, as a bit per equipment slot. The mask exists only to
+// answer Enchantment.matchingSlot / EquipmentSlotGroup.test: which slots an
+// enchantment's effects apply in.
+constexpr uint8_t kEnchantSlotMainhand = 1 << 0;
+constexpr uint8_t kEnchantSlotOffhand = 1 << 1;
+constexpr uint8_t kEnchantSlotFeet = 1 << 2;
+constexpr uint8_t kEnchantSlotLegs = 1 << 3;
+constexpr uint8_t kEnchantSlotChest = 1 << 4;
+constexpr uint8_t kEnchantSlotHead = 1 << 5;
+constexpr uint8_t kEnchantSlotBody = 1 << 6;
+constexpr uint8_t kEnchantSlotSaddle = 1 << 7;
+constexpr uint8_t kEnchantSlotHand = kEnchantSlotMainhand | kEnchantSlotOffhand;
+constexpr uint8_t kEnchantSlotArmor = kEnchantSlotFeet | kEnchantSlotLegs |
+                                          kEnchantSlotChest | kEnchantSlotHead;
+constexpr uint8_t kEnchantSlotAny = 0xFF;
+
+// The one enchantment effect component this server models.
+constexpr int kEffectComponentDamageProtection = 0;
+
+struct GeneratedProtection {
+  float base;                    // LevelBasedValue.linear base
+  float per_level_above_first;   // ...and its per_level_above_first
+  uint64_t required_tags;        // every kDamageTag* bit must be set
+  uint64_t excluded_tags;        // ...and every one here must be clear
+};
+
+struct GeneratedEnchantment {
+  const char* name;              // minecraft:protection
+  uint8_t max_level;             // Enchantment.getMaxLevel
+  uint8_t slots;                 // kEnchantSlot* mask
+  uint32_t effects;              // bit per effect component protocol id
+  const GeneratedProtection* protections;
+  int protection_count;
+  const uint32_t* items;         // supported_items, as item registry ids
+  int item_count;
+  const uint32_t* exclusive_set; // exclusive_set, as enchantment ids
+  int exclusive_count;
+};
+
+// clang-format off
+inline constexpr uint32_t kAquaAffinityItems[] = {
+    915, 982, 986, 990, 994, 998, 1002, 1006,
+};
+// clang-format on
+// clang-format off
+inline constexpr uint32_t kBaneOfArthropodsItems[] = {
+    939, 942, 944, 947, 949, 952, 954, 957, 959, 962, 964, 967,
+    969, 972, 1253, 1326, 1327, 1328, 1329, 1330, 1331, 1332,
+};
+// clang-format on
+// clang-format off
+inline constexpr uint32_t kBaneOfArthropodsExclusive[] = {1, 4, 6, 15, 33, 35,};
+// clang-format on
+// clang-format off
+inline constexpr uint32_t kBindingCurseItems[] = {
+    385, 890, 915, 982, 983, 984, 985, 986, 987, 988, 989, 990,
+    991, 992, 993, 994, 995, 996, 997, 998, 999, 1000, 1001, 1002,
+    1003, 1004, 1005, 1006, 1007, 1008, 1009, 1263, 1264, 1265, 1266, 1267,
+    1268, 1269,
+};
+// clang-format on
+// clang-format off
+inline constexpr GeneratedProtection kBlastProtectionProtections[] = {
+    {2.0f, 2.0f, 0x0000000000040000ull, 0x0000000000000400ull},
+};
+// clang-format on
+// clang-format off
+inline constexpr uint32_t kBlastProtectionItems[] = {
+    915, 982, 983, 984, 985, 986, 987, 988, 989, 990, 991, 992,
+    993, 994, 995, 996, 997, 998, 999, 1000, 1001, 1002, 1003, 1004,
+    1005, 1006, 1007, 1008, 1009,
+};
+// clang-format on
+// clang-format off
+inline constexpr uint32_t kBlastProtectionExclusive[] = {3, 11, 27, 28,};
+// clang-format on
+// clang-format off
+inline constexpr uint32_t kBreachItems[] = {
+    1253,
+};
+// clang-format on
+// clang-format off
+inline constexpr uint32_t kBreachExclusive[] = {1, 4, 6, 15, 33, 35,};
+// clang-format on
+// clang-format off
+inline constexpr uint32_t kChannelingItems[] = {
+    1362,
+};
+// clang-format on
+// clang-format off
+inline constexpr uint32_t kDensityItems[] = {
+    1253,
+};
+// clang-format on
+// clang-format off
+inline constexpr uint32_t kDensityExclusive[] = {1, 4, 6, 15, 33, 35,};
+// clang-format on
+// clang-format off
+inline constexpr uint32_t kDepthStriderItems[] = {
+    985, 989, 993, 997, 1001, 1005, 1009,
+};
+// clang-format on
+// clang-format off
+inline constexpr uint32_t kDepthStriderExclusive[] = {7, 14,};
+// clang-format on
+// clang-format off
+inline constexpr uint32_t kEfficiencyItems[] = {
+    940, 941, 942, 943, 945, 946, 947, 948, 950, 951, 952, 953,
+    955, 956, 957, 958, 960, 961, 962, 963, 965, 966, 967, 968,
+    970, 971, 972, 973, 1134,
+};
+// clang-format on
+// clang-format off
+inline constexpr GeneratedProtection kFeatherFallingProtections[] = {
+    {3.0f, 3.0f, 0x0000000000080000ull, 0x0000000000000400ull},
+};
+// clang-format on
+// clang-format off
+inline constexpr uint32_t kFeatherFallingItems[] = {
+    985, 989, 993, 997, 1001, 1005, 1009,
+};
+// clang-format on
+// clang-format off
+inline constexpr uint32_t kFireAspectItems[] = {
+    939, 944, 949, 954, 959, 964, 969, 1253, 1326, 1327, 1328, 1329,
+    1330, 1331, 1332,
+};
+// clang-format on
+// clang-format off
+inline constexpr GeneratedProtection kFireProtectionProtections[] = {
+    {2.0f, 2.0f, 0x0000000000100000ull, 0x0000000000000400ull},
+};
+// clang-format on
+// clang-format off
+inline constexpr uint32_t kFireProtectionItems[] = {
+    915, 982, 983, 984, 985, 986, 987, 988, 989, 990, 991, 992,
+    993, 994, 995, 996, 997, 998, 999, 1000, 1001, 1002, 1003, 1004,
+    1005, 1006, 1007, 1008, 1009,
+};
+// clang-format on
+// clang-format off
+inline constexpr uint32_t kFireProtectionExclusive[] = {3, 11, 27, 28,};
+// clang-format on
+// clang-format off
+inline constexpr uint32_t kFlameItems[] = {
+    922,
+};
+// clang-format on
+// clang-format off
+inline constexpr uint32_t kFortuneItems[] = {
+    940, 941, 942, 943, 945, 946, 947, 948, 950, 951, 952, 953,
+    955, 956, 957, 958, 960, 961, 962, 963, 965, 966, 967, 968,
+    970, 971, 972, 973,
+};
+// clang-format on
+// clang-format off
+inline constexpr uint32_t kFortuneExclusive[] = {13, 34,};
+// clang-format on
+// clang-format off
+inline constexpr uint32_t kFrostWalkerItems[] = {
+    985, 989, 993, 997, 1001, 1005, 1009,
+};
+// clang-format on
+// clang-format off
+inline constexpr uint32_t kFrostWalkerExclusive[] = {7, 14,};
+// clang-format on
+// clang-format off
+inline constexpr uint32_t kImpalingItems[] = {
+    1362,
+};
+// clang-format on
+// clang-format off
+inline constexpr uint32_t kImpalingExclusive[] = {1, 4, 6, 15, 33, 35,};
+// clang-format on
+// clang-format off
+inline constexpr uint32_t kInfinityItems[] = {
+    922,
+};
+// clang-format on
+// clang-format off
+inline constexpr uint32_t kInfinityExclusive[] = {16, 23,};
+// clang-format on
+// clang-format off
+inline constexpr uint32_t kKnockbackItems[] = {
+    939, 944, 949, 954, 959, 964, 969, 1326, 1327, 1328, 1329, 1330,
+    1331, 1332,
+};
+// clang-format on
+// clang-format off
+inline constexpr uint32_t kLootingItems[] = {
+    939, 944, 949, 954, 959, 964, 969, 1326, 1327, 1328, 1329, 1330,
+    1331, 1332,
+};
+// clang-format on
+// clang-format off
+inline constexpr uint32_t kLoyaltyItems[] = {
+    1362,
+};
+// clang-format on
+// clang-format off
+inline constexpr uint32_t kLuckOfTheSeaItems[] = {
+    1082,
+};
+// clang-format on
+// clang-format off
+inline constexpr uint32_t kLungeItems[] = {
+    1326, 1327, 1328, 1329, 1330, 1331, 1332,
+};
+// clang-format on
+// clang-format off
+inline constexpr uint32_t kLureItems[] = {
+    1082,
+};
+// clang-format on
+// clang-format off
+inline constexpr uint32_t kMendingItems[] = {
+    887, 888, 890, 915, 919, 922, 939, 940, 941, 942, 943, 944,
+    945, 946, 947, 948, 949, 950, 951, 952, 953, 954, 955, 956,
+    957, 958, 959, 960, 961, 962, 963, 964, 965, 966, 967, 968,
+    969, 970, 971, 972, 973, 982, 983, 984, 985, 986, 987, 988,
+    989, 990, 991, 992, 993, 994, 995, 996, 997, 998, 999, 1000,
+    1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008, 1009, 1082, 1134, 1253,
+    1325, 1326, 1327, 1328, 1329, 1330, 1331, 1332, 1362, 1370, 1457,
+};
+// clang-format on
+// clang-format off
+inline constexpr uint32_t kMultishotItems[] = {
+    1370,
+};
+// clang-format on
+// clang-format off
+inline constexpr uint32_t kMultishotExclusive[] = {24, 25,};
+// clang-format on
+// clang-format off
+inline constexpr uint32_t kPiercingItems[] = {
+    1370,
+};
+// clang-format on
+// clang-format off
+inline constexpr uint32_t kPiercingExclusive[] = {24, 25,};
+// clang-format on
+// clang-format off
+inline constexpr uint32_t kPowerItems[] = {
+    922,
+};
+// clang-format on
+// clang-format off
+inline constexpr GeneratedProtection kProjectileProtectionProtections[] = {
+    {2.0f, 2.0f, 0x0000000001000000ull, 0x0000000000000400ull},
+};
+// clang-format on
+// clang-format off
+inline constexpr uint32_t kProjectileProtectionItems[] = {
+    915, 982, 983, 984, 985, 986, 987, 988, 989, 990, 991, 992,
+    993, 994, 995, 996, 997, 998, 999, 1000, 1001, 1002, 1003, 1004,
+    1005, 1006, 1007, 1008, 1009,
+};
+// clang-format on
+// clang-format off
+inline constexpr uint32_t kProjectileProtectionExclusive[] = {3, 11, 27, 28,};
+// clang-format on
+// clang-format off
+inline constexpr GeneratedProtection kProtectionProtections[] = {
+    {1.0f, 1.0f, 0x0000000000000000ull, 0x0000000000000400ull},
+};
+// clang-format on
+// clang-format off
+inline constexpr uint32_t kProtectionItems[] = {
+    915, 982, 983, 984, 985, 986, 987, 988, 989, 990, 991, 992,
+    993, 994, 995, 996, 997, 998, 999, 1000, 1001, 1002, 1003, 1004,
+    1005, 1006, 1007, 1008, 1009,
+};
+// clang-format on
+// clang-format off
+inline constexpr uint32_t kProtectionExclusive[] = {3, 11, 27, 28,};
+// clang-format on
+// clang-format off
+inline constexpr uint32_t kPunchItems[] = {
+    922,
+};
+// clang-format on
+// clang-format off
+inline constexpr uint32_t kQuickChargeItems[] = {
+    1370,
+};
+// clang-format on
+// clang-format off
+inline constexpr uint32_t kRespirationItems[] = {
+    915, 982, 986, 990, 994, 998, 1002, 1006,
+};
+// clang-format on
+// clang-format off
+inline constexpr uint32_t kRiptideItems[] = {
+    1362,
+};
+// clang-format on
+// clang-format off
+inline constexpr uint32_t kRiptideExclusive[] = {5, 19,};
+// clang-format on
+// clang-format off
+inline constexpr uint32_t kSharpnessItems[] = {
+    939, 942, 944, 947, 949, 952, 954, 957, 959, 962, 964, 967,
+    969, 972, 1326, 1327, 1328, 1329, 1330, 1331, 1332,
+};
+// clang-format on
+// clang-format off
+inline constexpr uint32_t kSharpnessExclusive[] = {1, 4, 6, 15, 33, 35,};
+// clang-format on
+// clang-format off
+inline constexpr uint32_t kSilkTouchItems[] = {
+    940, 941, 942, 943, 945, 946, 947, 948, 950, 951, 952, 953,
+    955, 956, 957, 958, 960, 961, 962, 963, 965, 966, 967, 968,
+    970, 971, 972, 973,
+};
+// clang-format on
+// clang-format off
+inline constexpr uint32_t kSilkTouchExclusive[] = {13, 34,};
+// clang-format on
+// clang-format off
+inline constexpr uint32_t kSmiteItems[] = {
+    939, 942, 944, 947, 949, 952, 954, 957, 959, 962, 964, 967,
+    969, 972, 1253, 1326, 1327, 1328, 1329, 1330, 1331, 1332,
+};
+// clang-format on
+// clang-format off
+inline constexpr uint32_t kSmiteExclusive[] = {1, 4, 6, 15, 33, 35,};
+// clang-format on
+// clang-format off
+inline constexpr uint32_t kSoulSpeedItems[] = {
+    985, 989, 993, 997, 1001, 1005, 1009,
+};
+// clang-format on
+// clang-format off
+inline constexpr uint32_t kSweepingEdgeItems[] = {
+    939, 944, 949, 954, 959, 964, 969,
+};
+// clang-format on
+// clang-format off
+inline constexpr uint32_t kSwiftSneakItems[] = {
+    984, 988, 992, 996, 1000, 1004, 1008,
+};
+// clang-format on
+// clang-format off
+inline constexpr uint32_t kThornsItems[] = {
+    915, 982, 983, 984, 985, 986, 987, 988, 989, 990, 991, 992,
+    993, 994, 995, 996, 997, 998, 999, 1000, 1001, 1002, 1003, 1004,
+    1005, 1006, 1007, 1008, 1009,
+};
+// clang-format on
+// clang-format off
+inline constexpr uint32_t kUnbreakingItems[] = {
+    887, 888, 890, 915, 919, 922, 939, 940, 941, 942, 943, 944,
+    945, 946, 947, 948, 949, 950, 951, 952, 953, 954, 955, 956,
+    957, 958, 959, 960, 961, 962, 963, 964, 965, 966, 967, 968,
+    969, 970, 971, 972, 973, 982, 983, 984, 985, 986, 987, 988,
+    989, 990, 991, 992, 993, 994, 995, 996, 997, 998, 999, 1000,
+    1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008, 1009, 1082, 1134, 1253,
+    1325, 1326, 1327, 1328, 1329, 1330, 1331, 1332, 1362, 1370, 1457,
+};
+// clang-format on
+// clang-format off
+inline constexpr uint32_t kVanishingCurseItems[] = {
+    385, 887, 888, 890, 915, 919, 922, 939, 940, 941, 942, 943,
+    944, 945, 946, 947, 948, 949, 950, 951, 952, 953, 954, 955,
+    956, 957, 958, 959, 960, 961, 962, 963, 964, 965, 966, 967,
+    968, 969, 970, 971, 972, 973, 982, 983, 984, 985, 986, 987,
+    988, 989, 990, 991, 992, 993, 994, 995, 996, 997, 998, 999,
+    1000, 1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008, 1009, 1063, 1082,
+    1134, 1253, 1263, 1264, 1265, 1266, 1267, 1268, 1269, 1325, 1326, 1327,
+    1328, 1329, 1330, 1331, 1332, 1362, 1370, 1457,
+};
+// clang-format on
+// clang-format off
+inline constexpr uint32_t kWindBurstItems[] = {
+    1253,
+};
+// clang-format on
+
+// clang-format off
+// The table index is the wire id.
+inline constexpr GeneratedEnchantment kEnchantments[] = {
+    {"minecraft:aqua_affinity", 1, 32, 0x01000000u, nullptr, 0, kAquaAffinityItems, 8, nullptr, 0},
+    {"minecraft:bane_of_arthropods", 5, 1, 0x00000044u, nullptr, 0, kBaneOfArthropodsItems, 22, kBaneOfArthropodsExclusive, 6},
+    {"minecraft:binding_curse", 1, 60, 0x20000000u, nullptr, 0, kBindingCurseItems, 38, nullptr, 0},
+    {"minecraft:blast_protection", 4, 60, 0x01000001u, kBlastProtectionProtections, 1, kBlastProtectionItems, 29, kBlastProtectionExclusive, 4},
+    {"minecraft:breach", 4, 1, 0x00000020u, nullptr, 0, kBreachItems, 1, kBreachExclusive, 6},
+    {"minecraft:channeling", 1, 1, 0x00000140u, nullptr, 0, kChannelingItems, 1, nullptr, 0},
+    {"minecraft:density", 5, 1, 0x00000008u, nullptr, 0, kDensityItems, 1, kDensityExclusive, 6},
+    {"minecraft:depth_strider", 3, 4, 0x01000000u, nullptr, 0, kDepthStriderItems, 7, kDepthStriderExclusive, 2},
+    {"minecraft:efficiency", 5, 1, 0x01000000u, nullptr, 0, kEfficiencyItems, 29, nullptr, 0},
+    {"minecraft:feather_falling", 4, 60, 0x00000001u, kFeatherFallingProtections, 1, kFeatherFallingItems, 7, nullptr, 0},
+    {"minecraft:fire_aspect", 2, 1, 0x00000040u, nullptr, 0, kFireAspectItems, 15, nullptr, 0},
+    {"minecraft:fire_protection", 4, 60, 0x01000001u, kFireProtectionProtections, 1, kFireProtectionItems, 29, kFireProtectionExclusive, 4},
+    {"minecraft:flame", 1, 1, 0x00008000u, nullptr, 0, kFlameItems, 1, nullptr, 0},
+    {"minecraft:fortune", 3, 1, 0x00000000u, nullptr, 0, kFortuneItems, 28, kFortuneExclusive, 2},
+    {"minecraft:frost_walker", 2, 4, 0x00000802u, nullptr, 0, kFrostWalkerItems, 7, kFrostWalkerExclusive, 2},
+    {"minecraft:impaling", 5, 1, 0x00000004u, nullptr, 0, kImpalingItems, 1, kImpalingExclusive, 6},
+    {"minecraft:infinity", 1, 1, 0x00002000u, nullptr, 0, kInfinityItems, 1, kInfinityExclusive, 2},
+    {"minecraft:knockback", 2, 1, 0x00000010u, nullptr, 0, kKnockbackItems, 14, nullptr, 0},
+    {"minecraft:looting", 3, 1, 0x00000400u, nullptr, 0, kLootingItems, 14, nullptr, 0},
+    {"minecraft:loyalty", 3, 1, 0x00040000u, nullptr, 0, kLoyaltyItems, 1, nullptr, 0},
+    {"minecraft:luck_of_the_sea", 3, 1, 0x00100000u, nullptr, 0, kLuckOfTheSeaItems, 1, nullptr, 0},
+    {"minecraft:lunge", 3, 3, 0x00000080u, nullptr, 0, kLungeItems, 7, nullptr, 0},
+    {"minecraft:lure", 3, 1, 0x00080000u, nullptr, 0, kLureItems, 1, nullptr, 0},
+    {"minecraft:mending", 1, 255, 0x00800000u, nullptr, 0, kMendingItems, 83, nullptr, 0},
+    {"minecraft:multishot", 1, 1, 0x00030000u, nullptr, 0, kMultishotItems, 1, kMultishotExclusive, 2},
+    {"minecraft:piercing", 4, 1, 0x00004000u, nullptr, 0, kPiercingItems, 1, kPiercingExclusive, 2},
+    {"minecraft:power", 5, 1, 0x00000004u, nullptr, 0, kPowerItems, 1, nullptr, 0},
+    {"minecraft:projectile_protection", 4, 60, 0x00000001u, kProjectileProtectionProtections, 1, kProjectileProtectionItems, 29, kProjectileProtectionExclusive, 4},
+    {"minecraft:protection", 4, 60, 0x00000001u, kProtectionProtections, 1, kProtectionItems, 29, kProtectionExclusive, 4},
+    {"minecraft:punch", 2, 1, 0x00000010u, nullptr, 0, kPunchItems, 1, nullptr, 0},
+    {"minecraft:quick_charge", 3, 3, 0x06000000u, nullptr, 0, kQuickChargeItems, 1, nullptr, 0},
+    {"minecraft:respiration", 3, 32, 0x01000000u, nullptr, 0, kRespirationItems, 8, nullptr, 0},
+    {"minecraft:riptide", 3, 3, 0x48000000u, nullptr, 0, kRiptideItems, 1, kRiptideExclusive, 2},
+    {"minecraft:sharpness", 5, 1, 0x00000004u, nullptr, 0, kSharpnessItems, 21, kSharpnessExclusive, 6},
+    {"minecraft:silk_touch", 1, 1, 0x00200000u, nullptr, 0, kSilkTouchItems, 28, kSilkTouchExclusive, 2},
+    {"minecraft:smite", 5, 1, 0x00000004u, nullptr, 0, kSmiteItems, 22, kSmiteExclusive, 6},
+    {"minecraft:soul_speed", 3, 4, 0x00001800u, nullptr, 0, kSoulSpeedItems, 7, nullptr, 0},
+    {"minecraft:sweeping_edge", 3, 1, 0x01000000u, nullptr, 0, kSweepingEdgeItems, 7, nullptr, 0},
+    {"minecraft:swift_sneak", 3, 8, 0x01000000u, nullptr, 0, kSwiftSneakItems, 7, nullptr, 0},
+    {"minecraft:thorns", 3, 255, 0x00000040u, nullptr, 0, kThornsItems, 29, nullptr, 0},
+    {"minecraft:unbreaking", 3, 255, 0x00000200u, nullptr, 0, kUnbreakingItems, 83, nullptr, 0},
+    {"minecraft:vanishing_curse", 1, 255, 0x10000000u, nullptr, 0, kVanishingCurseItems, 92, nullptr, 0},
+    {"minecraft:wind_burst", 3, 1, 0x00000040u, nullptr, 0, kWindBurstItems, 1, nullptr, 0},
+};
+inline constexpr int kEnchantmentCount = 43;
+// clang-format on
+
+} // namespace mc::world

@@ -17,9 +17,15 @@
 // skip components it does not model — see read_item_stack.
 //
 // Components are modelled as far as the engine needs them for Phase 3: the
-// damage (durability) component only. Everything else on a stack is carried as
-// opaque bytes when reading and dropped when writing; that is a documented
-// limitation, not an accident (docs/PHASE3.md).
+// damage (durability) component, the enchantments component and the
+// potion_contents component. Everything else on a stack is carried as opaque
+// bytes when reading and dropped when writing; that is a documented limitation,
+// not an accident (docs/PHASE3.md).
+//
+// The enchantments component matters on the wire rather than only internally:
+// `ItemStack.isEnchanted()` is what makes the client draw the glint and list
+// the enchantment in the tooltip, and it reads the component, so `/enchant`
+// that only changed server-side state would be invisible to the player.
 #pragma once
 
 #include <cstdint>
@@ -27,8 +33,10 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <vector>
 
 #include "net/byte_buffer.h"
+#include "world/effect.h"
 #include "world/item_registry.h"
 
 namespace mc::world {
@@ -36,9 +44,41 @@ namespace mc::world {
 // minecraft:air. A stack with this item (or count 0) is empty.
 constexpr int32_t kAirItemId = 0;
 
+// The most enchantment entries a single stack will hold, whether they arrived
+// from `/enchant` or from a client's item-stack patch. Vanilla has no such cap
+// (`ItemEnchantments` is an unbounded map, and the data-driven enchantment set
+// is finite), so this exists only so a hostile packet cannot ask for unbounded
+// growth; 32 is far past the six an exclusive-set-grouped item can carry.
+constexpr size_t kMaxEnchantmentsPerStack = 32;
+
+// The most custom effects one stack's minecraft:potion_contents will hold, and
+// the most hidden-effect layers one instance's Details will nest.
+//
+// Vanilla caps neither: custom_effects is an unbounded list and Details is a
+// recursive codec, so a client decides both. 32 is past the 45 effect entries
+// the whole potion registry holds (no potion plus its custom effects exceeds
+// it), and the hidden chain is one layer deep in every state this server can
+// produce — what the cap really stops is a packet that nests Details until the
+// reader runs out of stack.
+constexpr size_t kMaxPotionCustomEffects = 32;
+constexpr int kMaxHiddenEffectLayers = 8;
+
 // "stone" / "minecraft:stone" / "STONE" -> "minecraft:stone". Anything that is
 // not a plain identifier is rejected by returning an empty string.
 std::string normalize_item_name(std::string_view raw);
+
+// `Item.getCraftingRemainder`: the item one unit of `item` turns into when a
+// craft, a brew or a furnace consumes it, or kAirItemId for none.
+//
+// In 26.2 this is an Item *property* (`Item.Properties.craftRemainder`) rather
+// than a data component, so it is code and lives here instead of in the
+// generated item table: `Items.java` sets it on exactly five items — a water,
+// lava or milk bucket leaves a bucket, and dragon's breath or a honey bottle
+// leaves a glass bottle. (The `minecraft:use_remainder` component the item
+// table does carry — `use_components.h` — is the *other* one: the item a
+// consumable leaves behind when it is eaten, which is why a stew has a
+// use_remainder and no crafting remainder.)
+int32_t crafting_remainder_item(int32_t item);
 
 // Lookups over the generated table. The table's ids are registry indices and
 // are dense (pinned by the item-table test), so id -> entry is an array index.
@@ -65,6 +105,36 @@ private:
   std::unordered_map<std::string_view, int32_t> by_name_;
 };
 
+// One entry of the minecraft:enchantments component.
+struct ItemEnchantment {
+  int32_t enchantment = 0; // the enchantment registry id (its table index)
+  int32_t level = 1;
+};
+
+// The minecraft:potion_contents component (id 51) of a stack: which potion it
+// holds and any effects it adds on top of that potion's own.
+//
+// `potion` is `PotionContents.potion`, an `Optional<Holder<Potion>>` — absent
+// for a component that names no potion at all (a plain bottle carries no
+// component; a bottle with one and no potion is what a water bottle's contents
+// look like), and otherwise the potion registry id of potion_table.h.
+//
+// `custom_effects` is `PotionContents.customEffects`, applied *after* the
+// potion's own list (getAllEffects concatenates the two).
+//
+// The component's other two fields are display-only and are not kept:
+// `custom_color` tints the bottle and `custom_name` renames it, so dropping
+// them changes what the bottle looks like and never what drinking it does
+// (docs/PHASE3.md).
+struct StackPotionContents {
+  int32_t potion = -1;
+  std::vector<MobEffectInstance> custom_effects;
+
+  bool empty() const {
+    return potion < 0 && custom_effects.empty();
+  }
+};
+
 // A stack of items: the unit every inventory slot, container and recipe
 // interaction works in.
 struct ItemStack {
@@ -72,6 +142,16 @@ struct ItemStack {
   int32_t count = 0;
   // The minecraft:damage component (durability used); 0 for a fresh item.
   int32_t damage = 0;
+  // The minecraft:enchantments component (DataComponents.ENCHANTMENTS, which is
+  // what ItemEnchantments.STREAM_CODEC puts on the wire). Empty for an
+  // unenchanted stack. Kept sorted by enchantment id, so the wire form is
+  // deterministic and `same_item` is a straight comparison — vanilla's is an
+  // Object2IntOpenHashMap with no order of its own, but nothing reads it in a
+  // way that makes order observable.
+  std::vector<ItemEnchantment> enchantments;
+  // The minecraft:potion_contents component, absent for a stack that has none
+  // (a /give'd potion is exactly that: a bottle with no contents).
+  std::optional<StackPotionContents> potion_contents;
 
   bool empty() const {
     return count <= 0 || item == kAirItemId;
@@ -80,7 +160,21 @@ struct ItemStack {
     item = kAirItemId;
     count = 0;
     damage = 0;
+    enchantments.clear();
+    potion_contents.reset();
   }
+  // EnchantmentHelper.getItemEnchantmentLevel: 0 when the stack does not carry
+  // that enchantment.
+  int enchantment_level(int32_t enchantment) const;
+  bool has_enchantments() const {
+    return !enchantments.empty();
+  }
+  // ItemStack.enchant / EnchantmentHelper.updateEnchantments: a level of 0 or
+  // less removes the entry (which is how the anvil clears one).
+  void set_enchantment(int32_t enchantment, int32_t level);
+  // The summed minecraft:damage_protection the *item's own* enchantments
+  // contribute against `type`; see world/enchantment.h for the equipment-wide
+  // lookup that calls this per slot.
   int max_stack_size() const {
     return ItemRegistry::instance().max_stack_size(item);
   }
@@ -109,9 +203,38 @@ struct ItemStack {
   // (the caller should clear the slot); a non-damageable stack never changes.
   bool damage_by(int amount);
 
-  // Two stacks merge only when they are the same item in the same state.
+  // Two stacks merge only when they are the same item in the same state —
+  // which in 1.20.5+ means `isSameItemSameComponents`, so an enchanted sword
+  // does not stack with a plain one.
   bool same_item(const ItemStack& other) const {
-    return item == other.item && damage == other.damage;
+    if (item != other.item || damage != other.damage)
+      return false;
+    if (enchantments.size() != other.enchantments.size())
+      return false;
+    for (size_t i = 0; i < enchantments.size(); ++i)
+      if (enchantments[i].enchantment != other.enchantments[i].enchantment ||
+          enchantments[i].level != other.enchantments[i].level)
+        return false;
+    // isSameItemSameComponents compares the components: a potion of healing is
+    // not the same item as a water bottle, and a stack with no component at all
+    // is not the same as one carrying an empty one. The custom effects are
+    // compared field by field (MobEffectInstance has no equals of its own in
+    // vanilla either, where the record's List comparison falls back to identity
+    // — and two effect instances that differ in no field are the same effect).
+    if (potion_contents.has_value() != other.potion_contents.has_value())
+      return false;
+    if (potion_contents) {
+      if (potion_contents->potion != other.potion_contents->potion)
+        return false;
+      if (potion_contents->custom_effects.size() !=
+          other.potion_contents->custom_effects.size())
+        return false;
+      for (size_t i = 0; i < potion_contents->custom_effects.size(); ++i)
+        if (!same_effect_instance(potion_contents->custom_effects[i],
+                                  other.potion_contents->custom_effects[i]))
+          return false;
+    }
+    return true;
   }
   bool can_merge_with(const ItemStack& other) const {
     return !empty() && !other.empty() && same_item(other) && count < max_stack_size();

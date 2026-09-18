@@ -37,8 +37,12 @@
 #include "world/attribute_table.h"
 #include "world/block_states.h"
 #include "world/chunk.h"
+#include "world/brewing.h"
 #include "world/cooking.h"
 #include "world/damage.h"
+#include "world/consume.h"
+#include "world/effect.h"
+#include "world/enchantment.h"
 #include "world/experience_orb.h"
 #include "world/interaction.h"
 #include "world/inventory.h"
@@ -46,10 +50,13 @@
 #include "world/item_registry.h"
 #include "world/loot.h"
 #include "world/mob.h"
+#include "world/potion.h"
+#include "world/potion_projectile.h"
 #include "world/recipe.h"
 #include "world/recipe_book.h"
 #include "world/registry.h"
 #include "world/survival.h"
+#include "world/use_components.h"
 
 namespace mc::server {
 
@@ -948,6 +955,13 @@ struct PlayState {
   // not in the global registry, where the furnace tick's thread would have to
   // share it.
   mc::world::SurvivalState survival;
+  // Entity.tickCount. An *infinite* status effect ticks against this rather
+  // than against its own duration (MobEffectInstance.tickServer), so a
+  // `/effect give <x> regeneration infinite` heals on the same 50-tick cadence
+  // as a timed one. Advanced once per survival tick, and deliberately not reset
+  // by death: it is the entity's lifetime counter, not part of the health
+  // state.
+  int64_t tick_count = 0;
   // The last position the server saw, for the fall/fall-damage bookkeeping and
   // for drop placement (registry stance is only updated on movement packets).
   double last_x = 0.0, last_y = 0.0, last_z = 0.0;
@@ -969,6 +983,12 @@ struct PlayState {
   int32_t use_item_id = mc::world::kAirItemId;
   int use_hotbar_slot = -1;
   int64_t use_remaining_ms = 0; // the fraction of a tick the use still owes
+
+  // ---- item cooldowns (minecraft:use_cooldown) ----
+  // Player's own ItemCooldowns (ServerItemCooldowns on the server side), keyed
+  // by cooldown group rather than by item. Ticked once per player tick, and
+  // emptied on respawn because ServerPlayer.restoreFrom does not carry it over.
+  mc::world::ItemCooldowns cooldowns;
 
   // The four armour stacks this session last told its own client and the
   // others about, in inventory order. The equipment update is a *diff* against
@@ -1964,19 +1984,29 @@ bool send_container_data(PlayState& st, int data_slot, int value) {
   return write(*st.io, st.threshold, std::move(w).take());
 }
 
-// The furnace family's four data slots (milestone E): the flame, then the
-// progress bar, in the block entity's ContainerData order. Sent when a cooking
-// container opens — the client has no other way to learn them, and a furnace
-// that was mid-burn when the player looked shows its real flame and progress
-// rather than an empty bar.
-void send_cooking_data(PlayState& st) {
-  if (!st.open.container || !st.open.container->is_cooking())
+// The data slots of the two menus that have any: the furnace family's four
+// (milestone E — the flame, then the progress bar, in the block entity's
+// ContainerData order) and the brewing stand's two (the brew ticks remaining,
+// then the fuel uses remaining). Sent when the container opens, because the
+// client has no other way to learn them: a furnace that was mid-burn when the
+// player looked shows its real flame and progress rather than an empty bar, and
+// a stand mid-brew shows a half-filled progress bar.
+void send_container_timers(PlayState& st) {
+  if (!st.open.container)
     return;
-  const mc::world::FurnaceState& f = st.open.container->furnace;
-  send_container_data(st, mc::world::kFurnaceDataLitRemaining, f.lit_time_remaining);
-  send_container_data(st, mc::world::kFurnaceDataLitTotal, f.lit_total_time);
-  send_container_data(st, mc::world::kFurnaceDataCookingSpent, f.cooking_timer);
-  send_container_data(st, mc::world::kFurnaceDataCookingTotal, f.cooking_total_time);
+  if (st.open.container->is_cooking()) {
+    const mc::world::FurnaceState& f = st.open.container->furnace;
+    send_container_data(st, mc::world::kFurnaceDataLitRemaining, f.lit_time_remaining);
+    send_container_data(st, mc::world::kFurnaceDataLitTotal, f.lit_total_time);
+    send_container_data(st, mc::world::kFurnaceDataCookingSpent, f.cooking_timer);
+    send_container_data(st, mc::world::kFurnaceDataCookingTotal, f.cooking_total_time);
+    return;
+  }
+  if (st.open.container->is_brewing()) {
+    const mc::world::BrewingState& b = st.open.container->brewing;
+    send_container_data(st, mc::world::kBrewingDataBrewTime, b.brew_time);
+    send_container_data(st, mc::world::kBrewingDataFuel, b.fuel);
+  }
 }
 
 // The open window's menu slot that shows a player *inventory* slot, or -1 when
@@ -2196,7 +2226,7 @@ void open_container_window(PlayState& st,
     st.open.z = z;
     send_container_content(st);
     send_cursor_item(st);
-    send_cooking_data(st);
+    send_container_timers(st);
     registry_set_open_window(st, st.open.container, st.open.id);
     return;
   }
@@ -2218,7 +2248,7 @@ void open_container_window(PlayState& st,
   send_open_screen(st, st.open.id, container->menu_id(), container->spec.title);
   send_container_content(st);
   send_cursor_item(st);
-  send_cooking_data(st);
+  send_container_timers(st);
   registry_set_open_window(st, st.open.container, st.open.id);
 }
 
@@ -2747,6 +2777,518 @@ void tick_mobs_world(int64_t delta_ticks, const std::shared_ptr<mc::world::World
       write(*p.io, p.threshold, make_hurt_animation(id, 0.0f));
     for (const mc::world::MobDeath& death : deaths)
       write(*p.io, p.threshold, make_entity_event(death.entity_id, kEntityEventDeath));
+    if (!despawn.empty())
+      write(*p.io, p.threshold, despawn);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Thrown potions and lingering clouds (Phase 3 milestone G follow-up)
+// ---------------------------------------------------------------------------
+//
+// A splash potion is not a consumable: `use` throws an entity and the entity is
+// what applies the effects. The simulation is world/potion_projectile.{h,cpp}
+// — pure, and unit-tested without a session — and this is the registry, the two
+// spawn paths (a throw, and the cloud a lingering one leaves), the world tick
+// and the wire fan-out.
+//
+// Effects land in two different places, and the difference is the same one the
+// mobs have: a *player*'s effects live in PlayState::survival, which belongs to
+// that player's session thread, so an application for a player is queued and
+// applied by the session's own tick (drain_potion_effects, beside
+// drain_mob_damage); a *mob* has no effect set at all, so its instantaneous
+// effects are applied on the tick thread, under g_mobs_mutex, through the same
+// hurt_mob a sword goes through.
+
+// Defined with the rest of the player-state readers, far below; the throw needs
+// all three and is defined up here with the rest of the potion state.
+void player_position(const PlayState& st, double* x, double* y, double* z);
+void player_eye_position(const PlayState& st, double* x, double* y, double* z);
+void player_rotation(const PlayState& st, float* yaw, float* pitch);
+int32_t current_entity_id(const PlayState& st);
+// The effect sink (its save is beside the survival tick) and the level-event
+// fan-out: a broken potion's splash sound and colour go out through the same
+// broadcast the brewing stand's brew does.
+void apply_effect_outcome(PlayState& st, const mc::world::EffectOutcome& outcome);
+void broadcast_level_event(int event, int x, int y, int z, int data);
+
+// The two thrown-potion items. `SplashPotionItem` and `LingeringPotionItem` are
+// item *classes* rather than data, so no report names them; these are the same
+// registry lookups every other item id in this file uses.
+int32_t splash_potion_item_id() {
+  return mc::world::ItemRegistry::instance().id_of("minecraft:splash_potion").value_or(0);
+}
+int32_t lingering_potion_item_id() {
+  return mc::world::ItemRegistry::instance().id_of("minecraft:lingering_potion").value_or(0);
+}
+
+std::mutex g_potions_mutex;
+std::vector<mc::world::PotionProjectile> g_projectiles;
+std::vector<mc::world::AreaEffectCloud> g_clouds;
+
+// The synched data last sent per cloud, so `SynchedEntityData.set`'s "only when
+// the value differs" is reproduced rather than approximated: a cloud that is
+// merely shrinking must not re-send its radius every tick, and the waiting flag
+// must not flicker. Keyed by entity id.
+struct CloudSentData {
+  float radius = 0.0f;
+  bool waiting = false;
+  bool sent = false;
+};
+std::unordered_map<int32_t, CloudSentData> g_cloud_sent;
+
+// One queued effect for a player, applied by their own session thread.
+struct PendingPotionEffect {
+  int32_t player_entity_id = 0;
+  mc::world::PotionApplication application;
+};
+std::mutex g_potion_effect_mutex;
+std::vector<PendingPotionEffect> g_pending_potion_effects;
+
+// The draws a throw's uncertainty triangle spread consumes (three axes, two
+// `nextDouble` calls each). Thread-local, like the orb and mob rolls.
+std::mt19937& potion_rng() {
+  static thread_local std::mt19937 rng{std::random_device{}()};
+  return rng;
+}
+double potion_unit() {
+  return std::uniform_real_distribution<double>(0.0, 1.0)(potion_rng());
+}
+
+// Whether a thrown potion (or a cloud) may see this player: `alive` is
+// LivingEntity.isAffectedByPotions. A creative or spectator player is a valid
+// victim — a splash potion is not a *target* scan, so NO_CREATIVE_OR_SPECTATOR
+// does not apply here (only the mobs' targeting uses that selector).
+void append_player_targets(std::vector<mc::world::PotionTarget>* out) {
+  std::lock_guard<std::mutex> lock(g_players_mutex);
+  for (const Player& p : g_players)
+    out->push_back(mc::world::PotionTarget{p.entity_id, /*is_player=*/true, p.x, p.y, p.z,
+                                           0.3, 1.8, /*alive=*/!p.dead});
+}
+
+// The mobs a potion can reach. `inverted_heal_and_harm` is the type's own tag
+// (the zombie is the one mob here in `minecraft:inverted_healing_and_harm`), and
+// `alive` is the same is_alive the mob tick uses.
+void append_mob_targets(std::vector<mc::world::PotionTarget>* out) {
+  std::lock_guard<std::mutex> lock(g_mobs_mutex);
+  for (const mc::world::Mob& mob : g_mobs) {
+    if (mob.type == nullptr)
+      continue;
+    mc::world::PotionTarget target;
+    target.entity_id = mob.entity_id;
+    target.is_player = false;
+    target.x = mob.x;
+    target.y = mob.y;
+    target.z = mob.z;
+    target.half_width = mob.half_width();
+    target.height = mob.body_height();
+    target.alive = mob.is_alive();
+    target.inverted_heal_and_harm =
+        (mob.type->flags & mc::world::kMobInvertedHealAndHarm) != 0;
+    out->push_back(target);
+  }
+}
+
+// Everyone a potion may reach, players first (the order only decides which
+// application is reported first).
+mc::world::PotionEnvironment potion_environment(
+    const std::shared_ptr<mc::world::WorldInterface>& world) {
+  mc::world::PotionEnvironment env;
+  append_player_targets(&env.targets);
+  append_mob_targets(&env.targets);
+  // The same stand-in for `ClipContext.Block.COLLIDER` the orbs and mobs use: a
+  // block is solid or it is not, so a potion breaks on a torch (see the header).
+  if (world)
+    env.is_solid = [w = world](int x, int y, int z) { return entity_block_is_solid(*w, x, y, z); };
+  return env;
+}
+
+// Spawns a thrown potion at the thrower's eyes and tells everyone. Runs on the
+// thrower's session thread; the tick thread picks it up next tick.
+//
+// `yaw`/`pitch` are the *use packet's* own angles, which is what vanilla throws
+// with: `handleUseItem` snaps the player to them (`absSnapRotationTo`) before it
+// calls `useItem`, so the bottle leaves along the look the client just reported
+// rather than along the last movement packet's. The thrower's velocity is not
+// modelled (this server tracks position and ground state, not per-tick movement
+// — see docs/PHASE3.md), so only their `on_ground` flag contributes.
+int32_t throw_potion_entity(PlayState& st, const mc::world::StackPotionContents& contents,
+                            mc::world::PotionProjectileKind kind, float duration_scale, float yaw,
+                            float pitch) {
+  double px = 0.0, py = 0.0, pz = 0.0;
+  player_eye_position(st, &px, &py, &pz);
+  mc::world::PotionProjectile projectile;
+  projectile.entity_id = static_cast<int32_t>(g_next_entity_id.fetch_add(1));
+  const double draws[6] = {potion_unit(), potion_unit(), potion_unit(),
+                           potion_unit(), potion_unit(), potion_unit()};
+  mc::world::throw_potion(projectile, kind, contents, duration_scale,
+                          /*owner_entity_id=*/current_entity_id(st), px, py, pz, yaw, pitch,
+                          /*owner_vx=*/0.0, /*owner_vy=*/0.0, /*owner_vz=*/0.0,
+                          /*owner_on_ground=*/st.on_ground, draws);
+  float spawn_yaw = 0.0f, spawn_pitch = 0.0f;
+  mc::world::potion_spawn_rotation(projectile, &spawn_yaw, &spawn_pitch);
+  uint8_t uuid[16];
+  invent_uuid(projectile.entity_id, 0x70, uuid);
+  const uint32_t type_id = kind == mc::world::PotionProjectileKind::kLingering
+                               ? mc::protocol::kLingeringPotionEntityTypeId
+                               : mc::protocol::kSplashPotionEntityTypeId;
+  mc::world::ItemStack thrown;
+  const mc::world::ItemStack& held = held_stack(st);
+  thrown.item = held.item;
+  thrown.count = 1;
+  thrown.potion_contents = contents;
+  std::vector<std::vector<uint8_t>> packets;
+  packets.push_back(make_potion_spawn(projectile.entity_id, uuid, type_id, projectile.x,
+                                      projectile.y, projectile.z, spawn_yaw, spawn_pitch,
+                                      projectile.vx, projectile.vy, projectile.vz));
+  packets.push_back(make_throwable_item_data(projectile.entity_id, thrown));
+  {
+    std::lock_guard<std::mutex> lock(g_potions_mutex);
+    g_projectiles.push_back(projectile);
+  }
+  std::lock_guard<std::mutex> lock(g_players_mutex);
+  for (const auto& p : g_players)
+    for (const auto& payload : packets)
+      write(*p.io, p.threshold, payload);
+  return projectile.entity_id;
+}
+
+// Spawns a lingering potion's cloud where the bottle broke and tells everyone.
+int32_t spawn_effect_cloud(const mc::world::PotionImpact& impact) {
+  // `new AreaEffectCloud(level, this.getX(), this.getY(), this.getZ())`: the
+  // potion's own position at the break, which `setPos(hitResult.getLocation())`
+  // has already moved onto the impact point — so the cloud sits *on the face of
+  // the block the bottle broke on*, not at a block corner.
+  mc::world::AreaEffectCloud cloud = mc::world::make_lingering_cloud(
+      static_cast<int32_t>(g_next_entity_id.fetch_add(1)), impact.x, impact.y, impact.z,
+      impact.contents, impact.duration_scale, impact.owner_entity_id);
+  uint8_t uuid[16];
+  invent_uuid(cloud.entity_id, 0x80, uuid);
+  const std::vector<uint8_t> spawn = make_cloud_spawn(cloud.entity_id, uuid, cloud.x, cloud.y,
+                                                     cloud.z);
+  const std::vector<uint8_t> data = make_cloud_data(
+      cloud.entity_id, cloud.radius, cloud.waiting, mc::world::cloud_particle_color(cloud.contents));
+  {
+    std::lock_guard<std::mutex> lock(g_potions_mutex);
+    g_clouds.push_back(cloud);
+    g_cloud_sent[cloud.entity_id] = CloudSentData{cloud.radius, cloud.waiting, true};
+  }
+  std::lock_guard<std::mutex> lock(g_players_mutex);
+  for (const auto& p : g_players) {
+    write(*p.io, p.threshold, spawn);
+    write(*p.io, p.threshold, data);
+  }
+  return cloud.entity_id;
+}
+
+// Tells a joining (or re-syncing) client about the potions already in flight and
+// the clouds still standing, the way ServerEntity.sendPairingData pairs a new
+// viewer with the entities around it.
+void send_live_potions(PlayState& st) {
+  std::lock_guard<std::mutex> lock(g_potions_mutex);
+  for (const mc::world::PotionProjectile& projectile : g_projectiles) {
+    float yaw = 0.0f, pitch = 0.0f;
+    mc::world::potion_spawn_rotation(projectile, &yaw, &pitch);
+    uint8_t uuid[16];
+    invent_uuid(projectile.entity_id, 0x70, uuid);
+    const uint32_t type_id = projectile.kind == mc::world::PotionProjectileKind::kLingering
+                                 ? mc::protocol::kLingeringPotionEntityTypeId
+                                 : mc::protocol::kSplashPotionEntityTypeId;
+    mc::world::ItemStack thrown;
+    thrown.item = projectile.kind == mc::world::PotionProjectileKind::kLingering
+                      ? lingering_potion_item_id()
+                      : splash_potion_item_id();
+    thrown.count = 1;
+    thrown.potion_contents = projectile.contents;
+    write(*st.io, st.threshold,
+          make_potion_spawn(projectile.entity_id, uuid, type_id, projectile.x, projectile.y,
+                            projectile.z, yaw, pitch, projectile.vx, projectile.vy,
+                            projectile.vz));
+    write(*st.io, st.threshold, make_throwable_item_data(projectile.entity_id, thrown));
+  }
+  for (const mc::world::AreaEffectCloud& cloud : g_clouds) {
+    uint8_t uuid[16];
+    invent_uuid(cloud.entity_id, 0x80, uuid);
+    write(*st.io, st.threshold,
+          make_cloud_spawn(cloud.entity_id, uuid, cloud.x, cloud.y, cloud.z));
+    write(*st.io, st.threshold,
+          make_cloud_data(cloud.entity_id, cloud.radius, cloud.waiting,
+                          mc::world::cloud_particle_color(cloud.contents)));
+  }
+}
+
+// The name of the player behind an entity id, or "" when the id is not one of
+// them. A thrown potion's harm is credited to its *thrower* (vanilla's
+// `indirectMagic(source, owner)`), which is what `killed_by_player` and the
+// loot gate read. Lock order: called with at most g_mobs_mutex held, and
+// mobs -> players is the file's order.
+std::string player_name_for_entity(int32_t entity_id) {
+  if (entity_id < 0)
+    return {};
+  std::lock_guard<std::mutex> lock(g_players_mutex);
+  for (const Player& p : g_players)
+    if (p.entity_id == entity_id)
+      return p.name;
+  return {};
+}
+
+// Applies one application to a *mob*, on the tick thread, with the mob registry
+// lock already held. A *lasting* effect is dropped: a mob has no effect set
+// (world/effect.h's boundary), so only the instantaneous half — the harm or the
+// heal of an instant damage or health effect — can land.
+//
+// A *death* is deliberately not resolved here: it belongs to the world tick
+// (world/mob.cpp's tick_mobs), exactly as a sword kill's does, so the loot, the
+// experience and the despawn all take the one path.
+void apply_potion_to_mob_locked(const mc::world::PotionApplication& application,
+                                int32_t attacker_entity_id, std::string_view attacker_name,
+                                std::vector<std::vector<uint8_t>>* packets) {
+  mc::world::Mob* mob = find_mob_locked(application.entity_id);
+  if (mob == nullptr || mob->type == nullptr || !mob->is_alive())
+    return;
+  if (!application.instantaneous)
+    return; // no effect set to hold it
+  if (!application.harm) {
+    // `MobEffect.applyInstantaneousEffect`'s heal half. HealOrHarmMobEffect's
+    // `heal` branch is the only instant heal in vanilla, so there is nothing to
+    // call into: the mob's health moves here, clamped at its own maximum.
+    mob->health = std::min(mob->health + application.amount, mob->type->max_health);
+    packets->push_back(make_mob_health(mob->entity_id, mob->health));
+    return;
+  }
+  // The harm half goes through hurt_mob, so armour, the invulnerability window
+  // and the death path are the same ones a sword uses.
+  const mc::world::MobHurtResult result =
+      mc::world::hurt_mob(*mob, application.amount, attacker_entity_id, attacker_name,
+                          /*knockback=*/0.0, 0.0, 0.0, /*bypasses_armor=*/false);
+  if (!result.accepted)
+    return;
+  packets->push_back(make_hurt_animation(mob->entity_id, 0.0f));
+  packets->push_back(make_mob_health(mob->entity_id, mob->health));
+}
+
+// Queues one application for a *player*. Their health and effect set live in
+// PlayState::survival, which belongs to that one session thread, so the tick
+// thread only ever hands the data over; the session's own tick calls
+// drain_potion_effects below, next to drain_mob_damage and on the same clock.
+void queue_potion_effect(int32_t player_entity_id,
+                         const mc::world::PotionApplication& application) {
+  PendingPotionEffect pending;
+  pending.player_entity_id = player_entity_id;
+  pending.application = application;
+  std::lock_guard<std::mutex> lock(g_potion_effect_mutex);
+  g_pending_potion_effects.push_back(std::move(pending));
+}
+
+// Applies the applications the world tick queued for this player, through the
+// same sink every other effect uses (`apply_effect_outcome`), so armour,
+// enchantment protection, absorption, the effect set and the effect packets are
+// all identical to a drunk potion's or an `/effect give`'s.
+void drain_potion_effects(PlayState& st) {
+  const int32_t eid = current_entity_id(st);
+  if (eid < 0)
+    return;
+  std::vector<mc::world::PotionApplication> mine;
+  {
+    std::lock_guard<std::mutex> lock(g_potion_effect_mutex);
+    for (auto it = g_pending_potion_effects.begin(); it != g_pending_potion_effects.end();) {
+      if (it->player_entity_id != eid) {
+        ++it;
+        continue;
+      }
+      mine.push_back(it->application);
+      it = g_pending_potion_effects.erase(it);
+    }
+  }
+  for (const mc::world::PotionApplication& application : mine) {
+    if (st.death_announced)
+      return; // a corpse takes no effects (isAffectedByPotions)
+    mc::world::EffectOutcome outcome;
+    if (application.instantaneous) {
+      // `applyInstantaneousEffect`: the harm is a damage source of the type the
+      // potion carries (`indirect_magic`, with the thrower as its cause) and the
+      // heal is `LivingEntity.heal` — the same two events `apply_potion_contents`
+      // produces for a drink.
+      mc::world::EffectEvent event;
+      event.effect = application.effect;
+      event.amount = application.amount;
+      event.kind = application.harm ? mc::world::EffectEventKind::kDamage
+                                    : mc::world::EffectEventKind::kHeal;
+      event.damage_type = application.harm ? application.damage_type : nullptr;
+      // `indirectMagic(source, owner)`: the *thrower* is the cause, so the hit
+      // names them and their death message comes from the potion.
+      if (application.harm) {
+        event.causing_entity_id = application.owner_entity_id;
+        event.causing_name = player_name_for_entity(application.owner_entity_id);
+      }
+      outcome.events.push_back(event);
+    } else if (!st.survival.effects.add(application.instance, outcome)) {
+      continue; // an identical or weaker instance under a stronger one: nothing to report
+    }
+    apply_effect_outcome(st, outcome);
+  }
+}
+
+// Routes one application to the sink its target has. The caller owns the mob
+// registry lock decision: the mob half is taken *inside* this function, per
+// application, so a batch of impacts never holds the lock across a broadcast.
+void apply_potion_application(const mc::world::PotionApplication& application) {
+  if (application.is_player) {
+    queue_potion_effect(application.entity_id, application);
+    return;
+  }
+  // The thrower is the *causing* entity of the harm (vanilla's
+  // `indirectMagic(source, owner)`), so it is only resolved for a hit that
+  // actually hurts.
+  const std::string attacker_name =
+      application.harm ? player_name_for_entity(application.owner_entity_id) : std::string();
+  const int32_t attacker_entity_id =
+      (application.harm && !attacker_name.empty()) ? application.owner_entity_id : -1;
+  std::vector<std::vector<uint8_t>> packets;
+  {
+    std::lock_guard<std::mutex> lock(g_mobs_mutex);
+    apply_potion_to_mob_locked(application, attacker_entity_id, attacker_name, &packets);
+  }
+  if (packets.empty())
+    return;
+  std::lock_guard<std::mutex> lock(g_players_mutex);
+  for (const auto& p : g_players)
+    for (const auto& payload : packets)
+      write(*p.io, p.threshold, payload);
+}
+
+// One broken bottle: the splash sound and the potion's own colour, the despawn,
+// the effects (a splash's, or the cloud a lingering one leaves behind instead)
+// and the water branch, which is empty for everything this server can make.
+void handle_potion_impact(const mc::world::PotionImpact& impact) {
+  // `AbstractThrownPotion.onHit`: `level.levelEvent(2002/2007, blockPosition,
+  // PotionContents.getColor(...))` and then `discard()`.
+  broadcast_level_event(static_cast<int>(impact.level_event), impact.block_x, impact.block_y,
+                        impact.block_z, static_cast<int>(impact.color));
+  std::lock_guard<std::mutex> lock(g_players_mutex);
+  for (const auto& p : g_players)
+    write(*p.io, p.threshold,
+          make_remove_entity_ids({impact.projectile_entity_id}));
+}
+
+// The potion half of the world tick: advance every bottle in flight and every
+// cloud still standing, then tell the clients what moved, what broke and which
+// effects landed. Runs on the server's tick thread, and — like the mobs — after
+// the entity work, because a potion's harm can kill a mob and a mob's death is
+// resolved by tick_mobs on the *next* batch, exactly as a sword kill's is.
+void tick_potions_world(int64_t delta_ticks,
+                        const std::shared_ptr<mc::world::WorldInterface>& world) {
+  constexpr int64_t kMaxCatchUpTicks = 20; // one second, like the orb and mob clocks
+  if (delta_ticks > kMaxCatchUpTicks)
+    delta_ticks = kMaxCatchUpTicks;
+  if (delta_ticks <= 0)
+    return;
+  {
+    std::lock_guard<std::mutex> lock(g_potions_mutex);
+    if (g_projectiles.empty() && g_clouds.empty())
+      return;
+  }
+  const mc::world::PotionEnvironment env = potion_environment(world);
+
+  struct ProjectileSync {
+    int32_t entity_id = 0;
+    double x = 0.0, y = 0.0, z = 0.0;
+    double vx = 0.0, vy = 0.0, vz = 0.0;
+  };
+  struct CloudSync {
+    int32_t entity_id = 0;
+    float radius = 0.0f;
+    bool waiting = false;
+    uint32_t color = 0;
+  };
+  std::vector<ProjectileSync> syncs;
+  std::vector<int32_t> removed;
+  std::vector<mc::world::PotionImpact> impacts;
+  std::vector<mc::world::PotionApplication> applications;
+  std::vector<CloudSync> cloud_syncs;
+  std::vector<int32_t> clouds_removed;
+
+  for (int64_t i = 0; i < delta_ticks; ++i) {
+    mc::world::PotionTickReport potion_report;
+    mc::world::CloudTickReport cloud_report;
+    {
+      std::lock_guard<std::mutex> lock(g_potions_mutex);
+      potion_report = mc::world::tick_potions(g_projectiles, env);
+      // Entity.tick's `++tickCount` runs before serverTick, which is why the
+      // cloud's age advances here rather than inside the simulation.
+      for (mc::world::AreaEffectCloud& cloud : g_clouds)
+        ++cloud.age;
+      cloud_report = mc::world::tick_clouds(g_clouds, env);
+      for (int32_t id : potion_report.moved) {
+        for (const mc::world::PotionProjectile& projectile : g_projectiles) {
+          if (projectile.entity_id != id)
+            continue;
+          ProjectileSync sync;
+          sync.entity_id = id;
+          sync.x = projectile.x;
+          sync.y = projectile.y;
+          sync.z = projectile.z;
+          sync.vx = projectile.vx;
+          sync.vy = projectile.vy;
+          sync.vz = projectile.vz;
+          syncs.push_back(sync);
+          break;
+        }
+      }
+      // SynchedEntityData.set only fires when the value differs from what was
+      // last sent, so a cloud that is merely shrinking quietly is not re-sent
+      // every tick. The particle colour is recomputed rather than tracked: it is
+      // a pure function of the contents, so it never changes for one cloud and
+      // re-sending it with the pair is idempotent.
+      for (const mc::world::AreaEffectCloud& cloud : g_clouds) {
+        CloudSentData& sent = g_cloud_sent[cloud.entity_id];
+        if (sent.sent && sent.radius == cloud.radius && sent.waiting == cloud.waiting)
+          continue;
+        sent.radius = cloud.radius;
+        sent.waiting = cloud.waiting;
+        sent.sent = true;
+        cloud_syncs.push_back(CloudSync{cloud.entity_id, cloud.radius, cloud.waiting,
+                                        mc::world::cloud_particle_color(cloud.contents)});
+      }
+      for (int32_t id : cloud_report.removed) {
+        clouds_removed.push_back(id);
+        g_cloud_sent.erase(id);
+      }
+    }
+    removed.insert(removed.end(), potion_report.removed.begin(), potion_report.removed.end());
+    impacts.insert(impacts.end(), potion_report.impacts.begin(), potion_report.impacts.end());
+    applications.insert(applications.end(), cloud_report.applications.begin(),
+                        cloud_report.applications.end());
+  }
+
+  // The broken bottles: the sound, the despawn, the effects and any cloud,
+  // resolved with the potion registry lock released (spawn_effect_cloud and the
+  // mob paths both take locks of their own).
+  for (const mc::world::PotionImpact& impact : impacts) {
+    handle_potion_impact(impact);
+    if (impact.spawns_cloud)
+      spawn_effect_cloud(impact);
+    for (const mc::world::PotionApplication& application : impact.applications)
+      apply_potion_application(application);
+  }
+  for (const mc::world::PotionApplication& application : applications)
+    apply_potion_application(application);
+
+  if (syncs.empty() && cloud_syncs.empty() && removed.empty() && clouds_removed.empty())
+    return;
+  std::vector<int32_t> gone = removed;
+  gone.insert(gone.end(), clouds_removed.begin(), clouds_removed.end());
+  std::vector<uint8_t> despawn =
+      gone.empty() ? std::vector<uint8_t>() : make_remove_entity_ids(gone);
+  std::lock_guard<std::mutex> lock(g_players_mutex);
+  for (const auto& p : g_players) {
+    for (const ProjectileSync& sync : syncs)
+      write(*p.io, p.threshold,
+            make_entity_position_sync(sync.entity_id, sync.x, sync.y, sync.z, sync.vx, sync.vy,
+                                      sync.vz, /*on_ground=*/false));
+    for (const CloudSync& sync : cloud_syncs)
+      write(*p.io, p.threshold,
+            make_cloud_data(sync.entity_id, sync.radius, sync.waiting, sync.color));
     if (!despawn.empty())
       write(*p.io, p.threshold, despawn);
   }
@@ -3459,7 +4001,38 @@ bool menu_slot_accepts(const PlayState& st, const SlotRef& ref, const mc::world:
              (mc::world::is_bucket_item(stack.item) && !slot_holds_bucket);
     }
   }
+  // The brewing stand's three slot kinds (milestone G follow-up). A bottle slot
+  // takes the three potions and a plain glass bottle (BrewingStandMenu
+  // .PotionSlot, which is how a bottle is put in to be filled), the ingredient
+  // slot only what a mix names, and the fuel slot only the brewing fuel tag.
+  if (st.open.container && st.open.container->is_brewing() &&
+      ref.inv == &st.open.container->inventory) {
+    if (ref.index < mc::world::kBrewingBottleSlots)
+      return mc::world::brewing_is_bottle_slot_item(stack.item);
+    if (ref.index == mc::world::kBrewingIngredientSlot)
+      return mc::world::brewing_is_ingredient(stack.item);
+    if (ref.index == mc::world::kBrewingFuelSlot)
+      return mc::world::brewing_is_fuel(stack.item);
+  }
   return true;
+}
+
+// Vanilla keeps `mayPlace` and `getMaxStackSize` on the same Slot object; this
+// server's SlotRef is only a place in a menu, so the cap is a second function of
+// the menu.
+//
+// Only one slot in the menus we model caps below its item's own stack limit: a
+// brewing stand's bottle slots, which are `PotionSlot`s and report 1
+// (BrewingStandMenu.PotionSlot.getMaxStackSize). That is observable, not
+// cosmetic — a glass bottle stacks to 64, and without the cap the server would
+// let a click put 64 of them in one slot while the client, which caps it at 1,
+// predicts one and then disagrees about what the slot holds on the next
+// revision check.
+int menu_slot_capacity(const PlayState& st, const SlotRef& ref, int32_t item) {
+  if (st.open.container && st.open.container->is_brewing() &&
+      ref.inv == &st.open.container->inventory && ref.index < mc::world::kBrewingBottleSlots)
+    return 1;
+  return mc::world::ItemRegistry::instance().max_stack_size(item);
 }
 
 void apply_window_click(PlayState& st, int slot, int button, int click_type, bool creative,
@@ -3521,12 +4094,26 @@ void apply_window_click(PlayState& st, int slot, int button, int click_type, boo
       } else if (stack.empty()) {
         if (!menu_slot_accepts(st, here, st.cursor))
           return; // mayPlace is false: the click is a no-op, like vanilla
-        here.inv->set(here.index, st.cursor);
-        st.cursor.clear();
+        // `carried.split(slot.getMaxStackSize())`: a slot that caps below the
+        // item's own stack limit (a brewing stand's bottle slots) takes that
+        // many and leaves the rest on the cursor.
+        const int room = menu_slot_capacity(st, here, st.cursor.item);
+        if (st.cursor.count > room) {
+          mc::world::ItemStack placed = st.cursor;
+          placed.count = room;
+          here.inv->set(here.index, placed);
+          st.cursor.count -= room;
+        } else {
+          here.inv->set(here.index, st.cursor);
+          st.cursor.clear();
+        }
       } else if (stack.can_merge_with(st.cursor)) {
         if (!menu_slot_accepts(st, here, st.cursor))
           return;
-        const int move = std::min(stack.max_stack_size() - stack.count, st.cursor.count);
+        const int move =
+            std::min(menu_slot_capacity(st, here, stack.item) - stack.count, st.cursor.count);
+        if (move <= 0)
+          return; // the slot is full at its own cap, not the item's
         stack.count += move;
         st.cursor.count -= move;
         if (st.cursor.count <= 0)
@@ -3557,7 +4144,8 @@ void apply_window_click(PlayState& st, int slot, int button, int click_type, boo
         st.cursor.count -= 1;
         if (st.cursor.count <= 0)
           st.cursor.clear();
-      } else if (stack.can_merge_with(st.cursor) && stack.count < stack.max_stack_size()) {
+      } else if (stack.can_merge_with(st.cursor) &&
+                 stack.count < menu_slot_capacity(st, here, stack.item)) {
         if (!menu_slot_accepts(st, here, st.cursor))
           return;
         stack.count += 1;
@@ -3577,7 +4165,45 @@ void apply_window_click(PlayState& st, int slot, int button, int click_type, boo
     if (stack.empty())
       return;
     int remaining = stack.count;
-    if (st.open.container) {
+    if (st.open.container && st.open.container->is_brewing()) {
+      // BrewingStandMenu.quickMoveStack. A stand slot goes to the player's
+      // storage. An inventory item goes to the one stand slot that accepts it —
+      // the fuel slot first, then the ingredient slot (a fuel that is also an
+      // ingredient, blaze powder, fills both), then a bottle slot — and only a
+      // stack no stand slot takes shuffles main <-> hotbar, which is what the
+      // nested conditionals in vanilla amount to.
+      mc::world::Inventory& stand = st.open.container->inventory;
+      if (here.inv != &st.inventory) {
+        remaining = move_to_player_storage(st, stack);
+      } else if (mc::world::brewing_is_fuel(stack.item)) {
+        remaining = stand.add_in_range(mc::world::kBrewingFuelSlot, 1, stack);
+        if (remaining > 0) {
+          mc::world::ItemStack rest = stack;
+          rest.count = remaining;
+          remaining = stand.add_in_range(mc::world::kBrewingIngredientSlot, 1, rest);
+        }
+      } else if (mc::world::brewing_is_ingredient(stack.item)) {
+        remaining = stand.add_in_range(mc::world::kBrewingIngredientSlot, 1, stack);
+      } else if (mc::world::brewing_is_bottle_slot_item(stack.item)) {
+        // A bottle slot holds exactly one item (PotionSlot.getMaxStackSize), so
+        // each empty slot takes one and a stack of glass bottles fills up to
+        // three of them rather than all 64 into the first.
+        for (int s = 0; s < mc::world::kBrewingBottleSlots && remaining > 0; ++s) {
+          if (!stand.get(s).empty())
+            continue; // a slot that already holds one is at its cap: no merge
+          mc::world::ItemStack one = stack;
+          one.count = 1;
+          stand.set(s, one);
+          remaining -= 1;
+        }
+      } else {
+        remaining =
+            here.index < mc::world::kMainFirstSlot
+                ? st.inventory.add_in_range(mc::world::kMainFirstSlot, mc::world::kMainSlots, stack)
+                : st.inventory.add_in_range(mc::world::kHotbarFirstSlot, mc::world::kHotbarSlots,
+                                            stack);
+      }
+    } else if (st.open.container) {
       if (here.inv == &st.inventory) {
         // Player slot -> the container grid.
         remaining =
@@ -3693,7 +4319,9 @@ void apply_window_click(PlayState& st, int slot, int button, int click_type, boo
     mc::world::ItemStack stack = here.inv->get(here.index);
     if (stack.empty())
       return;
-    stack.count = stack.max_stack_size();
+    // `Slot.safeClone` hands out `slot.getMaxStackSize()`, so a middle-clicked
+    // bottle slot gives one bottle rather than a full stack of glass bottles.
+    stack.count = menu_slot_capacity(st, here, stack.item);
     st.cursor = stack;
     return;
   }
@@ -4326,6 +4954,33 @@ float player_yaw(const PlayState& st) {
   return 0.0f;
 }
 
+// The player's whole rotation, for the teleports that have to preserve it:
+// `do_teleport` writes the registry stance from the angles it is given, so a
+// caller that passed anything other than the current ones would be forcing a
+// look direction on the player.
+void player_rotation(const PlayState& st, float* yaw, float* pitch) {
+  std::lock_guard<std::mutex> lock(g_players_mutex);
+  for (const auto& pl : g_players)
+    if (pl.io == st.io) {
+      *yaw = pl.yaw;
+      *pitch = pl.pitch;
+      return;
+    }
+  *yaw = 0.0f;
+  *pitch = 0.0f;
+}
+
+// The status-effect modifiers on one attribute, as AttributeInstance
+// .calculateValue wants them. Kept next to the attack path because that is the
+// first place to read an attribute this way; survival_context below does the
+// same lookup inline for the attributes it reads.
+std::vector<mc::world::EffectAttributeModifier> effect_modifiers_for(const PlayState& st,
+                                                                    const char* attribute) {
+  std::vector<mc::world::EffectAttributeModifier> out;
+  mc::world::effect_attribute_modifiers(st.survival.effects, attribute, &out);
+  return out;
+}
+
 // ---------------------------------------------------------------------------
 // Player -> mob (Phase 3 milestone I)
 // ---------------------------------------------------------------------------
@@ -4345,12 +5000,14 @@ float player_yaw(const PlayState& st) {
 //     With no client worth trusting (this server's clients are bots and tests),
 //     the rule is applied where the damage is: stricter than vanilla's server,
 //     and equal to what vanilla's client does for an honest player;
-//   * the damage: the held stack's `minecraft:attack_damage` attribute (1.0 base
-//     plus the weapon's modifier), scaled by the attack charge —
-//     Player.baseDamageScaleFactor is `0.2 + scale^2 * 0.8`, so an uncharged
-//     swing does a fifth of the damage — and times 1.5 on a critical hit (a full
-//     charge, falling, off the ground); there is no enchantment boost because
-//     there are no enchantments;
+//   * the damage: the *entity's* `minecraft:attack_damage` attribute — the 1.0
+//     base, the weapon's modifier and a Strength/Weakness effect's — scaled by
+//     the attack charge (Player.baseDamageScaleFactor is `0.2 + scale^2 * 0.8`,
+//     so an uncharged swing does a fifth of the damage) and times 1.5 on a
+//     critical hit (a full charge, falling, off the ground). Vanilla's
+//     `magicBoost` term — EnchantmentHelper.modifyDamage, i.e. Sharpness — is
+//     not here: its entries all gate on entity-type or projectile predicates
+//     this server has no registry for (docs/PHASE3.md);
 //   * the sprint knockback, and the reset of the attack ticker.
 //
 // The *death* is deliberately not handled here: it belongs to the world tick
@@ -4394,11 +5051,20 @@ void handle_attack(PlayState& st, mc::net::Reader& r) {
     }
 
     const mc::world::ItemStack& held = held_stack(st);
-    const float delay = 20.0f / std::max(0.1f, held.attack_speed());
+    // Player.attack reads the two attributes off the *entity*, so a Strength
+    // effect's +3 a level and a Weakness's -4 land on the weapon's damage and a
+    // Haste's +10% attack speed shortens the swing. The held item's own modifier
+    // is ADD_VALUE and ItemStack::attack_damage/attack_speed already folded it
+    // into the base, so the effects are applied on top of that.
+    const double attack_damage = mc::world::apply_attribute_modifiers(
+        held.attack_damage(), effect_modifiers_for(st, "minecraft:attack_damage"));
+    const double attack_speed = mc::world::apply_attribute_modifiers(
+        held.attack_speed(), effect_modifiers_for(st, "minecraft:attack_speed"));
+    const float delay = 20.0f / std::max(0.1f, static_cast<float>(attack_speed));
     const float scale = std::min(
         1.0f, std::max(0.0f, (static_cast<float>(st.attack_strength_ticks) + 0.5f) / delay));
     const bool full_strength = scale > 0.9f;
-    float damage = held.attack_damage() * (0.2f + scale * scale * 0.8f);
+    float damage = static_cast<float>(attack_damage) * (0.2f + scale * scale * 0.8f);
     const bool critical =
         full_strength && !st.sprinting && st.survival.fall_distance > 0.0 && !st.on_ground;
     if (critical)
@@ -4431,11 +5097,25 @@ void handle_attack(PlayState& st, mc::net::Reader& r) {
 }
 
 // Everything the survival rules need from the world. The armour slots are read
-// fresh every tick so equipping a chestplate changes the next hit's numbers.
+// fresh every tick so equipping a chestplate changes the next hit's numbers,
+// and every attribute an active effect modifies is folded in through
+// AttributeInstance.calculateValue — which is why Strength lands on the melee
+// damage and Health Boost on the health cap rather than being decorative.
 mc::world::SurvivalContext survival_context(const PlayState& st) {
   const uint8_t gamemode = current_gamemode(st);
+  const mc::world::ActiveEffects& effects = st.survival.effects;
+  // AttributeInstance.calculateValue for one attribute: the base with the
+  // effects' modifiers applied. Every attribute the survival layer reads goes
+  // through here, so an effect's numbers land wherever vanilla's would.
+  const auto attribute_with_effects = [&effects](const char* attribute, double base) {
+    std::vector<mc::world::EffectAttributeModifier> modifiers;
+    mc::world::effect_attribute_modifiers(effects, attribute, &modifiers);
+    return mc::world::apply_attribute_modifiers(base, modifiers);
+  };
   mc::world::SurvivalContext ctx;
-  ctx.max_health = mc::world::kDefaultMaxHealth;
+  // Attributes.max_health's base, plus Health Boost's +4 a level.
+  ctx.max_health = static_cast<float>(
+      attribute_with_effects("minecraft:max_health", mc::world::kDefaultMaxHealth));
   ctx.difficulty = st.settings->difficulty;
   // Player abilities: creative and spectator are invulnerable, and may fly
   // (which is what skips fall damage in Player.causeFallDamage).
@@ -4444,6 +5124,34 @@ mc::world::SurvivalContext survival_context(const PlayState& st) {
   mc::world::ItemStack slots[mc::world::kArmorSlots];
   armor_slots(st, slots);
   ctx.armor = mc::world::armor_values(slots, mc::world::kArmorSlots);
+
+  // Attributes.max_absorption: 0 without the Absorption effect, which is what
+  // makes `setAbsorptionAmount`'s clamp 0 and absorption hearts impossible.
+  ctx.max_absorption = static_cast<float>(
+      attribute_with_effects("minecraft:max_absorption", 0.0));
+  // Attributes.safe_fall_distance: 3.0 plus Jump Boost's +1 a level.
+  ctx.safe_fall_distance = attribute_with_effects("minecraft:safe_fall_distance", 3.0);
+  // MobEffectUtil.hasWaterBreathing: Water Breathing or Conduit Power. This is
+  // what finally makes the drowning branch reachable in play rather than only
+  // in a unit test — and, with it as the *only* gate, what makes taking it away
+  // while submerged start the air draining again.
+  ctx.can_breathe_underwater = mc::world::effects_grant_water_breathing(effects);
+  ctx.resistance_multiplier = mc::world::resistance_damage_multiplier(effects);
+
+  // EnchantmentHelper.runIterationOnEquipment's slots. Feet/legs/chest/head are
+  // in inventory order; a sword with Protection does not exist, but a
+  // mainhand enchanted book's enchantments would still be consulted exactly as
+  // vanilla consults them, so both hands are carried too.
+  static constexpr uint8_t kSlotBits[mc::world::kArmorSlots] = {
+      mc::world::kEnchantSlotFeet, mc::world::kEnchantSlotLegs,
+      mc::world::kEnchantSlotChest, mc::world::kEnchantSlotHead};
+  ctx.equipment_count = 0;
+  ctx.equipment[ctx.equipment_count++] = {mc::world::kEnchantSlotMainhand, held_stack(st)};
+  ctx.equipment[ctx.equipment_count++] = {
+      mc::world::kEnchantSlotOffhand, st.inventory.get(mc::world::kOffhandSlot)};
+  for (int i = 0; i < mc::world::kArmorSlots; ++i)
+    ctx.equipment[ctx.equipment_count++] = {
+        kSlotBits[i], st.inventory.get(mc::world::kArmorFirstSlot + i)};
   return ctx;
 }
 
@@ -4537,13 +5245,34 @@ void send_player_attributes(PlayState& st) {
       source = &armor_points;
     else if (value.id == attribute_id("minecraft:armor_toughness"))
       source = &armor_toughness;
-    if (!source)
-      continue;
-    for (const mc::world::ArmorModifier& modifier : *source) {
-      AttributeModifierValue entry;
-      entry.id = modifier.id;
-      entry.amount = modifier.amount;
-      value.modifiers.push_back(std::move(entry));
+    if (source) {
+      for (const mc::world::ArmorModifier& modifier : *source) {
+        AttributeModifierValue entry;
+        entry.id = modifier.id;
+        entry.amount = modifier.amount;
+        value.modifiers.push_back(std::move(entry));
+      }
+    }
+    // Status effects ride along on the same attribute — LivingEntity
+    // .onEffectAdded calls `effect.addAttributeModifiers(getAttributes(),
+    // amplifier)` and ServerEntity sends the whole syncable set — which is how
+    // the client's own movement speed learns Speed's +20% a level. The base is
+    // deliberately left alone: an ADD_MULTIPLIED_TOTAL modifier multiplies the
+    // *client's* value, exactly as it does the server's.
+    for (const PlayerAttribute& attribute : kPlayerAttributes) {
+      if (attribute_id(attribute.name) != value.id)
+        continue;
+      std::vector<mc::world::EffectAttributeModifier> effect_modifiers;
+      mc::world::effect_attribute_modifiers(st.survival.effects, attribute.name,
+                                            &effect_modifiers);
+      for (const mc::world::EffectAttributeModifier& modifier : effect_modifiers) {
+        AttributeModifierValue entry;
+        entry.id = modifier.id;
+        entry.amount = modifier.amount;
+        entry.operation = modifier.operation;
+        value.modifiers.push_back(std::move(entry));
+      }
+      break;
     }
   }
   write(*st.io, st.threshold, make_update_attributes(eid, values));
@@ -4764,6 +5493,10 @@ void apply_fall_damage(PlayState& st, double dy, bool on_ground) {
 // the client needs them. The inventory is dropped *here* (see kill_player), and
 // the whole menu is re-sent because the client threw its copy away when the
 // screen appeared.
+// Defined with the rest of the effect plumbing, further down: respawn is the
+// first thing that has to take a set of effects away.
+void send_all_effects_removed(PlayState& st);
+
 void respawn_player(PlayState& st) {
   if (!st.survival.dead && st.survival.is_alive())
     return; // vanilla refuses to respawn a living player
@@ -4783,16 +5516,27 @@ void respawn_player(PlayState& st) {
   }
   st.inventory.clear_all();
   st.cursor.clear();
+  // A respawned player is a *new* ServerPlayer, so the cooldown map starts
+  // empty (restoreFrom copies the attributes, the inventory and the effects and
+  // nothing else). The client's own map is empty for the same reason — it built
+  // a new LocalPlayer — so nothing needs to be sent for it.
+  st.cooldowns.clear();
   for (mc::world::Inventory* extra : {&st.craft2x2, &st.craft3x3, &st.craft_result, &st.smith_inputs,
                                       &st.stonecutter_input})
     extra->clear_all();
   st.use_ticks_left = 0;
 
+  // Player.restoreFrom(oldPlayer, false) is the respawn path that does *not*
+  // carry the effects across (`restoreAll` is the one that copies them), so the
+  // dead player's status effects end here. They are announced before the reset
+  // because the remove packets carry the ids: a client that kept the icons would
+  // show a Strength bonus the server no longer applies.
+  send_all_effects_removed(st);
   // Health, food, air and the cooldown window back to full; "keep inventory" is
   // not modelled, so the reset is the plain one (Player.restoreFrom(old,
   // false) -> setHealth(getMaxHealth) with a fresh FoodData). The SurvivalState
-  // defaults *are* those values (including the lastSent* sentinels), so the
-  // struct is simply replaced.
+  // defaults *are* those values (including the lastSent* sentinels and the empty
+  // effect set), so the struct is simply replaced.
   st.survival = mc::world::SurvivalState{};
   with_me(st, [](Player& pl) { pl.dead = false; });
   st.death_announced = false;
@@ -4830,15 +5574,202 @@ void respawn_player(PlayState& st) {
 // In 26.2 eating runs through `minecraft:consumable`, not `minecraft:food`:
 // `use` starts the consume (Consumable.startConsuming -> Player.startUsingItem),
 // the use is ticked down over `consumeTicks()`, and completing it runs
-// Consumable.onConsume -> ItemStack.consume(1) -> FoodData.eat. The distinction
-// matters: the four fish buckets carry food values and no consumable, so they
-// are not edible, which is exactly what the item table's `consume_ticks` column
-// records (0 = `use` does nothing).
+// Consumable.onConsume. The distinction matters: the four fish buckets carry
+// food values and no consumable, so they are not edible, which is exactly what
+// the item table's `consume_ticks` column records (0 = `use` does nothing).
 //
-// Not modelled: the eating animation and sound (both client-side), the
-// on_consume_effects list (a golden apple's absorption/regeneration arrive with
-// status effects in milestone G), the use remainder (a stew does not give its
-// bowl back) and the use_cooldown component.
+// Not modelled: the eating animation and sound (both client-side). The two
+// components that run *around* the consume are modelled: the cooldown that gates
+// it (`minecraft:use_cooldown`, checked in handle_use_item below) and the use
+// remainder it leaves behind (`minecraft:use_remainder`, applied by
+// apply_after_use_components).
+//
+// `Consumable.onConsume` fires three things in a fixed order and all three are
+// here, because a poisonous potato's poison landing after its nutrition is an
+// order a player notices:
+//
+//   1. the `ConsumableListener` components — for food that is FoodProperties,
+//      i.e. FoodData.eat;
+//   2. `on_consume_effects` (world/consume.h), which is where a golden apple's
+//      Absorption and Regeneration come from;
+//   3. `ItemStack.consume(1, user)`, the stack shrinking.
+//
+// A fourth step belongs to `ItemStack.finishUsingItem` rather than to
+// `onConsume` and runs after all three: `applyAfterUseComponentSideEffects`, the
+// remainder and the cooldown (world/use_components.h).
+
+// `player.getRandom()`, for the probability roll an apply_effects row is gated
+// on and for the sixteen rolls a chorus fruit's teleport makes. Thread-local
+// and unseeded per call, like the orb and mob rolls, because the consume path
+// runs on the session's own thread.
+std::mt19937& consume_rng() {
+  static thread_local std::mt19937 rng{std::random_device{}()};
+  return rng;
+}
+
+// One `RandomSource.nextFloat()`: a float in [0, 1), which is what the
+// probability gate is compared against (see world/consume.h).
+double consume_unit() {
+  return std::uniform_real_distribution<float>(0.0f, 1.0f)(consume_rng());
+}
+
+// Player.PLAYER_DIMENSIONS: the box a teleport has to fit in.
+constexpr double kPlayerHalfWidth = 0.3;
+constexpr double kPlayerHeight = 1.8;
+
+// TeleportRandomlyConsumeEffect.apply (the chorus fruit hop): sixteen rolls
+// across the effect's diameter, each handed to `LivingEntity.randomTeleport`,
+// stopping at the first that finds a landing — the search itself is
+// world/consume.h's `random_teleport`. What is left here is the player's own
+// state: the y clamp the effect applies before it teleports, the fall distance a
+// teleport resets (`user.resetFallDistance`), and the particle event vanilla
+// broadcasts to everyone tracking the entity.
+bool consume_random_teleport(PlayState& st, float diameter) {
+  if (!st.settings->world || st.death_announced)
+    return false;
+  double px = 0.0, py = 0.0, pz = 0.0;
+  player_position(st, &px, &py, &pz);
+  const int min_y = st.settings->world->min_section_y() * 16;
+  const int max_y = min_y + st.settings->world->section_count() * 16 - 1;
+  const std::shared_ptr<mc::world::WorldInterface>& world = st.settings->world;
+  mc::world::RandomTeleportQuery query;
+  query.min_y = min_y;
+  query.blocks_motion = [w = world](int x, int y, int z) {
+    return entity_block_is_solid(*w, x, y, z);
+  };
+  // `Level.containsAnyLiquid`: the two fluid blocks this world has.
+  query.liquid = [w = world](int x, int y, int z) {
+    const std::string& name = w->get_block_state(tick_chunk_of(x), tick_chunk_of(z),
+                                                 tick_local_of(x), y, tick_local_of(z)).name;
+    return name == "minecraft:water" || name == "minecraft:lava";
+  };
+  for (int attempt = 0; attempt < 16; ++attempt) {
+    const double x = px + (consume_unit() - 0.5) * static_cast<double>(diameter);
+    const double y = std::clamp(py + (consume_unit() - 0.5) * static_cast<double>(diameter),
+                                static_cast<double>(min_y), static_cast<double>(max_y));
+    const double z = pz + (consume_unit() - 0.5) * static_cast<double>(diameter);
+    mc::world::RandomTeleportTarget target;
+    if (!mc::world::random_teleport(query, x, y, z, kPlayerHalfWidth, kPlayerHeight, &target))
+      continue;
+    st.survival.fall_distance = 0.0;
+    float yaw = 0.0f, pitch = 0.0f;
+    player_rotation(st, &yaw, &pitch);
+    do_teleport(st, target.x, target.y, target.z, yaw, pitch);
+    broadcast_entity_event(st, mc::protocol::kEntityEventTeleportParticles);
+    log::debug(st.name, " teleported to ", target.x, " ", target.y, " ", target.z,
+               " after ", attempt + 1, " attempt(s)");
+    return true;
+  }
+  return false;
+}
+
+// Defined with the rest of the effect plumbing, further down: the effects a
+// consume granted go to the same sinks every other effect does, and the packet
+// builders live next to the state they describe.
+void apply_effect_outcome(PlayState& st, const mc::world::EffectOutcome& outcome);
+void send_effect_removed(PlayState& st, int32_t effect);
+
+// `Consumable.onConsume`'s step 2: the item's `on_consume_effects`. Each row goes
+// through the same sinks every other effect does — the set operations land in the
+// effect set and the packets come out of apply_effect_outcome, and a chorus
+// fruit's hop goes through do_teleport, so every viewer sees it. `play_sound` is
+// the one kind with nothing to do: this server has no sound registry and sends no
+// sound packets, so an ominous bottle is silent by construction (docs/PHASE3.md).
+void apply_consume_effects(PlayState& st, int32_t item) {
+  const mc::world::GeneratedConsumeEffect* rows = nullptr;
+  const int count = mc::world::consume_effects_for_item(item, &rows);
+  for (int i = 0; i < count; ++i) {
+    const mc::world::GeneratedConsumeEffect& effect = rows[i];
+    switch (effect.kind) {
+      case mc::world::kConsumeKindApplyEffects: {
+        // The probability roll is inside this call, because vanilla refuses the
+        // whole list — not one entry of it — when the roll fails.
+        mc::world::EffectOutcome outcome;
+        mc::world::apply_consume_status_effects(effect, consume_unit(), st.survival.effects,
+                                                outcome);
+        apply_effect_outcome(st, outcome);
+        break;
+      }
+      case mc::world::kConsumeKindRemoveEffects: {
+        std::vector<int32_t> removed;
+        mc::world::remove_consume_status_effects(effect, st.survival.effects, &removed);
+        for (int32_t id : removed)
+          send_effect_removed(st, id);
+        if (!removed.empty())
+          send_player_attributes(st);
+        break;
+      }
+      case mc::world::kConsumeKindClearAllEffects: {
+        std::vector<int32_t> removed;
+        // removeAllEffects reports what it took away and *then* empties the set,
+        // so the ids are read off the set while they are still in it.
+        if (mc::world::clear_all_consume_effects(st.survival.effects, &removed)) {
+          for (int32_t id : removed)
+            send_effect_removed(st, id);
+          send_player_attributes(st);
+        }
+        break;
+      }
+      case mc::world::kConsumeKindTeleportRandomly:
+        consume_random_teleport(st, effect.value);
+        break;
+      case mc::world::kConsumeKindPlaySound:
+        break; // no sound model; the row's sound is carried in the table only
+      default:
+        break;
+    }
+  }
+}
+
+// cooldown (0x16). ServerItemCooldowns is the entire send path: the full
+// duration when a range starts, and 0 when it runs out. Per player, like the
+// effect packets — an item cooldown is nobody else's business.
+void send_cooldown(PlayState& st, const std::string& group, int32_t duration) {
+  write(*st.io, st.threshold, make_cooldown(group, duration));
+}
+
+// `ItemStack.applyAfterUseComponentSideEffects`, which `ItemStack
+// .finishUsingItem` runs after `Consumable.onConsume` has returned: the use
+// remainder and then the cooldown. Both are read from the stack as it was
+// *before* the use, which is why the caller passes the pre-use count and the
+// table row for the item rather than re-reading the (now shrunken) stack.
+//
+// `used` is the stack as it stands after Consumable's own three steps.
+void apply_after_use_components(PlayState& st, const mc::world::GeneratedItem& info,
+                                int slot, int count_before, bool infinite,
+                                const mc::world::ItemStack& used) {
+  if (info.remainder_item != 0) {
+    const mc::world::RemainderResult remainder =
+        mc::world::convert_into_remainder(used, count_before, infinite, info.remainder_item,
+                                          info.remainder_count);
+    // Either the used stack unchanged or the remainder that took its place; in
+    // the first case this writes back exactly what is already there.
+    st.inventory.set(slot, remainder.hand);
+    if (!remainder.extra.empty()) {
+      // ServerPlayer.handleExtraItemsCreatedOnUse: the remainder goes into the
+      // inventory, or onto the ground when there is no room for it. The slot it
+      // lands in is wherever `Inventory.add` found space, so the whole menu is
+      // resynced rather than guessed at — this path needs a stack of two or
+      // more consumables in hand, so it is rare enough that one extra packet is
+      // cheaper than tracking which slots moved.
+      const int leftover = st.inventory.add(remainder.extra, slot);
+      if (leftover > 0)
+        drop_from_player(st, std::string(mc::world::ItemRegistry::instance().name_of(
+                                             remainder.extra.item)),
+                         leftover);
+      send_container_content(st);
+    }
+  }
+  if (info.cooldown_ticks > 0) {
+    // UseCooldown.apply: the range is added on the *player*, keyed by the
+    // item's cooldown group, and the client is told the full duration so it can
+    // draw the sweep.
+    const std::string group = mc::world::cooldown_group_of(info);
+    st.cooldowns.add(group, info.cooldown_ticks);
+    send_cooldown(st, group, info.cooldown_ticks);
+  }
+}
+
 void complete_item_use(PlayState& st) {
   const int slot = st.use_hotbar_slot;
   const int32_t item = st.use_item_id;
@@ -4852,9 +5783,36 @@ void complete_item_use(PlayState& st) {
   const mc::world::GeneratedItem* info = mc::world::ItemRegistry::instance().by_id(item);
   if (!info || info->consume_ticks == 0)
     return;
+  const int count_before = stack.count;
   mc::world::eat(st.survival, info->nutrition, info->saturation);
-  stack.shrink(1);
+  // `Consumable.onConsume`'s step 1 is the stack's own `ConsumableListener`
+  // components, and a potion's contents are one of them: `FoodProperties` is
+  // the other, and a stack has at most one of the two — so a drink takes the
+  // same place in the order as the eat above, and its `on_consume_effects` list
+  // (an ominous bottle's play_sound, a honey bottle's poison removal) still runs
+  // after it. The contents are read off the stack *before* the shrink below,
+  // which is where vanilla reads them too.
+  if (stack.potion_contents) {
+    mc::world::EffectOutcome outcome;
+    mc::world::apply_potion_contents(*stack.potion_contents, st.survival.effects, outcome);
+    // `damageSources().indirectMagic(source, owner)` with the *drinker* as both:
+    // a drunk potion's harm names them as its causing entity.
+    for (mc::world::EffectEvent& event : outcome.events)
+      if (event.kind == mc::world::EffectEventKind::kDamage) {
+        event.causing_entity_id = current_entity_id(st);
+        event.causing_name = st.name;
+      }
+    apply_effect_outcome(st, outcome);
+  }
+  apply_consume_effects(st, item);
+  // Consumable.onConsume's last step is `stack.consume(1, user)`, which a
+  // creative player's instabuild ability skips — and that skipped shrink is
+  // also what makes the remainder below not appear for them.
+  const bool infinite = current_gamemode(st) == 1;
+  if (!infinite)
+    stack.shrink(1);
   st.inventory.set(slot, stack);
+  apply_after_use_components(st, *info, slot, count_before, infinite, stack);
   sync_slot(st, slot);
   maybe_send_health(st);
   log::debug(st.name, " ate ", info->name, " (food ", st.survival.food, ")");
@@ -4874,10 +5832,53 @@ void handle_use_item(PlayState& st, mc::net::Reader& r) {
   if (held.empty())
     return;
   const mc::world::GeneratedItem* info = mc::world::ItemRegistry::instance().by_id(held.item);
-  if (!info || info->consume_ticks == 0)
-    return; // not a consumable
+  if (!info)
+    return;
+  // ServerPlayerGameMode.useItem's cooldown gate, which vanilla evaluates before
+  // the item gets to do anything at all: while the held stack's cooldown group
+  // is locked the use is refused (the client is drawing a sweep over the icon,
+  // and the item really is unusable until it finishes).
+  if (st.cooldowns.is_on_cooldown(mc::world::cooldown_group_of(*info)))
+    return;
   const uint8_t gamemode = current_gamemode(st);
-  if (!mc::world::can_eat(st.survival, (info->flags & mc::world::kItemCanAlwaysEat) != 0,
+  // `ThrowablePotionItem.use`: a splash or a lingering potion is not *drunk*, it
+  // is thrown — the item spawns an `AbstractThrownPotion` along the player's
+  // rotation and then consumes the bottle. This is the one item path that
+  // reaches the world before `minecraft:consumable` is consulted, which is why
+  // it sits above the consume_ticks gate, and why a potion with no food and no
+  // consumable still does something here.
+  if (const std::optional<mc::world::PotionProjectileKind> thrown =
+          mc::world::throwable_potion_kind(info->name)) {
+    // ServerPlayerGameMode.useItem's first gate: a spectator's use is a PASS.
+    if (gamemode == 3)
+      return;
+    // The component is read off the stack before the shrink, which is where
+    // vanilla reads it (`createPotion(level, owner, itemStack)`).
+    mc::world::StackPotionContents contents;
+    if (held.potion_contents)
+      contents = *held.potion_contents;
+    throw_potion_entity(st, contents, *thrown, info->potion_duration_scale, yaw, pitch);
+    // `itemStack.consume(1, player)` — and `ItemStack.consume` is a no-op for a
+    // player with infinite materials, so a creative throw leaves the stack
+    // alone. There is no remainder: neither thrown potion carries one.
+    if (gamemode != 1) {
+      mc::world::ItemStack stack = held;
+      stack.shrink(1);
+      st.inventory.set(st.held_slot, stack);
+      sync_slot(st, st.held_slot);
+    }
+    return;
+  }
+  if (info->consume_ticks == 0)
+    return; // not a consumable
+  // Consumable.canConsume's gate is the *food* one, and it exists only when the
+  // stack has a food component: `FoodProperties food = stack.get(FOOD); if (food
+  // != null && user instanceof Player) return player.canEat(food
+  // .canAlwaysEat()); return true;`. A consumable with no food — a milk bucket,
+  // an ominous bottle — is therefore drinkable on a full stomach, which is
+  // exactly what a milk bucket is for.
+  if ((info->flags & mc::world::kItemIsFood) != 0 &&
+      !mc::world::can_eat(st.survival, (info->flags & mc::world::kItemCanAlwaysEat) != 0,
                           gamemode == 1 || gamemode == 3))
     return; // Player.canEat: full and not always-edible
   st.use_ticks_left = info->consume_ticks;
@@ -4918,23 +5919,129 @@ void drain_mob_damage(PlayState& st) {
   }
 }
 
+// --- status effects (Phase 3 milestone G) ---
+//
+// ServerPlayer.onEffectAdded / onEffectUpdated / onEffectsRemoved each send
+// their packet to *this player only*, and that is not a shortcut: another
+// client learns about someone else's effect from the entity data the particle
+// list rides in (DATA_EFFECT_PARTICLES), not from an effect list of its own.
+// Nothing here broadcasts.
+void send_mob_effect(PlayState& st, const mc::world::MobEffectInstance& instance, bool blend) {
+  const int32_t eid = current_entity_id(st);
+  if (eid < 0 || !instance.def())
+    return;
+  write(*st.io, st.threshold,
+        make_update_mob_effect(eid, instance.effect, instance.amplifier, instance.duration,
+                               instance.ambient, instance.visible, instance.show_icon, blend));
+}
+
+void send_effect_removed(PlayState& st, int32_t effect) {
+  const int32_t eid = current_entity_id(st);
+  if (eid < 0)
+    return;
+  write(*st.io, st.threshold, make_remove_mob_effect(eid, effect));
+}
+
+// onEffectsRemoved: one remove packet per active effect. Called *before* the
+// set is cleared, because the ids are what the packets carry.
+void send_all_effects_removed(PlayState& st) {
+  for (const mc::world::MobEffectInstance& instance : st.survival.effects.all())
+    send_effect_removed(st, instance.effect);
+}
+
+// Applies everything an effect tick — or an effect landing — asked for, then the
+// packets that describe it. Damage goes through damage_player so armour,
+// enchantment protection, absorption and death all still apply: a Wither effect
+// is a real killer, not a number subtracted off the health field.
+void apply_effect_outcome(PlayState& st, const mc::world::EffectOutcome& outcome) {
+  const mc::world::SurvivalContext attributes = survival_context(st);
+  for (const mc::world::EffectEvent& event : outcome.events) {
+    switch (event.kind) {
+      case mc::world::EffectEventKind::kHeal:
+        mc::world::heal(st.survival, event.amount, attributes.max_health);
+        break;
+      case mc::world::EffectEventKind::kDamage:
+        // An unknown name yields a source apply_damage refuses, so a typo in the
+        // effect's damage type cannot turn into free damage.
+        if (event.damage_type) {
+          mc::world::DamageSource source = source_of_type(event.damage_type);
+          source.causing_entity_id = event.causing_entity_id;
+          source.causing_name = event.causing_name;
+          damage_player(st, source, event.amount);
+        }
+        break;
+      case mc::world::EffectEventKind::kEat:
+        mc::world::eat(st.survival, event.food, event.saturation);
+        break;
+      case mc::world::EffectEventKind::kExhaustion:
+        mc::world::add_exhaustion(st.survival, event.amount);
+        break;
+      case mc::world::EffectEventKind::kAbsorb:
+        // AbsorptionMobEffect.onEffectStarted -> setAbsorptionAmount, which
+        // clamps to the MAX_ABSORPTION attribute the same effect contributes.
+        st.survival.absorption =
+            std::min(std::max(st.survival.absorption, event.amount), attributes.max_absorption);
+        break;
+    }
+  }
+  if (!outcome.added.empty() || !outcome.updated.empty() || !outcome.removed.empty()) {
+    // A change to the effect set can change any attribute an effect modifies,
+    // so the client is told the new numbers alongside the new icons
+    // (onEffectUpdated's `doRefreshAttributes`).
+    send_player_attributes(st);
+  }
+  for (int32_t effect : outcome.added)
+    if (const mc::world::MobEffectInstance* instance = st.survival.effects.get(effect))
+      send_mob_effect(st, *instance, /*blend=*/true);
+  for (int32_t effect : outcome.updated)
+    if (const mc::world::MobEffectInstance* instance = st.survival.effects.get(effect))
+      send_mob_effect(st, *instance, /*blend=*/false);
+  for (int32_t effect : outcome.removed)
+    send_effect_removed(st, effect);
+}
+
+// LivingEntity.addEffect, packet side included: the instance lands, its
+// onEffectStarted side effects are applied, and the client is told.
+bool add_player_effect(PlayState& st, const mc::world::MobEffectInstance& instance) {
+  mc::world::EffectOutcome outcome;
+  const bool changed = st.survival.effects.add(instance, outcome);
+  apply_effect_outcome(st, outcome);
+  return changed;
+}
+
 void step_survival(PlayState& st) {
+  // Entity.baseTick's `++tickCount`, the counter an infinite status effect
+  // ticks against. It advances even for a corpse, because it is the entity's
+  // age rather than part of its health.
+  ++st.tick_count;
   if (st.survival.invulnerable_time > 0.0f)
     --st.survival.invulnerable_time;
   // Player.tick's `++attackStrengthTicker`, clamped to the current weapon's
   // delay (Player.getCurrentItemAttackStrengthDelay uses the *held* item, so
   // switching weapons mid-swing is what the client shows too).
   {
-    const float delay = 20.0f / std::max(0.1f, held_stack(st).attack_speed());
+    const float attack_speed = static_cast<float>(mc::world::apply_attribute_modifiers(
+        held_stack(st).attack_speed(), effect_modifiers_for(st, "minecraft:attack_speed")));
+    const float delay = 20.0f / std::max(0.1f, attack_speed);
     if (static_cast<float>(st.attack_strength_ticks) < delay)
       ++st.attack_strength_ticks;
   }
+  // Player.tick's `this.cooldowns.tick()`, which advances the player's cooldown
+  // clock and drops the ranges that have run out. Each dropped group takes its
+  // sweep off this client's hotbar icon (`ServerItemCooldowns.onCooldownEnded`
+  // sends a duration of 0). A dead player's clock keeps running, exactly as
+  // vanilla's does — the death check below is further down.
+  for (const std::string& expired : st.cooldowns.tick())
+    send_cooldown(st, expired, 0);
   // LivingEntity.tick: the kill credit ages out after 100 ticks.
   if (st.has_last_attacker && ++st.ticks_since_last_attacker > 100) {
     st.has_last_attacker = false;
     st.last_attacker = mc::world::DamageSource{};
   }
   drain_mob_damage(st);
+  // The splash potions that broke near this player, on the same clock and
+  // through the same sink as everything else.
+  drain_potion_effects(st);
   if (st.death_announced) {
     // A dead player is a corpse: nothing ticks but the clock.
     maybe_send_health(st);
@@ -4965,6 +6072,26 @@ void step_survival(PlayState& st) {
   const mc::world::SurvivalContext ctx = survival_context(st);
   if (mc::world::tick_air(st.survival, ctx, 0.0))
     damage_player(st, source_of_type("drown"), 2.0f, kEntityEventDrownParticles);
+  // LivingEntity.tick's `tickEffects()`, which runs after baseTick's air block
+  // and before ServerPlayer.doTick's FoodData.tick. Each instance decides for
+  // itself whether this is its tick; what it asks for then goes through the same
+  // sinks as every other source of healing and damage.
+  {
+    const mc::world::EffectTickContext effect_ctx{st.survival.health, ctx.max_health,
+                                                 st.survival.absorption};
+    mc::world::EffectOutcome outcome;
+    st.survival.effects.tick(static_cast<int>(st.tick_count), effect_ctx, outcome);
+    apply_effect_outcome(st, outcome);
+    // An effect that vanished this tick takes its attributes with it, and
+    // LivingEntity.onAttributeUpdated clamps what the attribute bounds: health
+    // to the dropped MAX_HEALTH, absorption to the dropped MAX_ABSORPTION.
+    if (!outcome.added.empty() || !outcome.removed.empty()) {
+      const mc::world::SurvivalContext after = survival_context(st);
+      if (st.survival.health > after.max_health)
+        st.survival.health = after.max_health;
+      st.survival.absorption = std::min(st.survival.absorption, after.max_absorption);
+    }
+  }
   if (mc::world::tick_food(st.survival, ctx).starve_due)
     damage_player(st, source_of_type("starve"), 1.0f);
   maybe_send_health(st);
@@ -5038,6 +6165,62 @@ void apply_movement_effects(PlayState& st, double x, double y, double z, bool on
 
 // The mob names /summon accepts, for its usage and "unknown entity" messages.
 const char* mob_names_hint();
+
+// `/effect` and `/enchant` print an element's name in their feedback. Vanilla
+// sends the translatable `effect.minecraft.<name>` / `enchantment.minecraft
+// .<name>` component and lets the client localise it; the feedback channel here
+// is plain text, so the honest equivalent is the identifier, prettified.
+std::string prettify_identifier(std::string name) {
+  const size_t colon = name.find(':');
+  if (colon != std::string::npos)
+    name = name.substr(colon + 1);
+  for (char& c : name)
+    if (c == '_')
+      c = ' ';
+  if (!name.empty())
+    name[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(name[0])));
+  return name;
+}
+
+std::string effect_display_name(const mc::world::GeneratedMobEffect& effect) {
+  return prettify_identifier(effect.name);
+}
+
+// Enchantment.getFullname: the description, plus the level when it is not the
+// only level the enchantment has ("Sharpness V", but a bare "Mending").
+std::string enchantment_display_name(const mc::world::GeneratedEnchantment& enchantment,
+                                     int level) {
+  std::string name = prettify_identifier(enchantment.name);
+  if (level != 1 || enchantment.max_level != 1)
+    name += " " + std::to_string(level);
+  return name;
+}
+
+// Whether `target` names another player that is actually connected, so the
+// "not yet supported" and "not found" messages stay distinct. Every command
+// that is self-only repeats this shape.
+bool other_player_connected(const std::string& target) {
+  std::lock_guard<std::mutex> lock(g_players_mutex);
+  for (const auto& pl : g_players)
+    if (mc::server::cmd::name_equals_ci(pl.name, target))
+      return true;
+  return false;
+}
+
+// Parses a base-10 integer token, rejecting trailing junk and overflow.
+bool parse_int_tok(const std::string& s, int* out) {
+  if (s.empty())
+    return false;
+  errno = 0;
+  char* end = nullptr;
+  const long v = std::strtol(s.c_str(), &end, 10);
+  if (end == s.c_str() || *end != '\0' || errno == ERANGE)
+    return false;
+  if (v < INT32_MIN || v > INT32_MAX)
+    return false;
+  *out = static_cast<int>(v);
+  return true;
+}
 
 bool handle_command(PlayState& st, const std::string& raw_line) {
   // raw_line includes the leading '/'. Strip it, then tokenize.
@@ -5206,12 +6389,18 @@ bool handle_command(PlayState& st, const std::string& raw_line) {
         send_feedback(st, "Giving to other players is not yet supported");
       return true;
     }
-    std::string norm = mc::server::cmd::normalize_id(toks[2]);
+    // The item argument, including the one component this server can build:
+    // `potion[potion_contents={potion:"minecraft:healing"}]`. The registry name
+    // the feedback below prints is the resolved item's, so a component argument
+    // reports the item it names rather than the whole bracket expression.
     int32_t iid = -1;
-    if (!resolve_item_id(norm, &iid)) {
-      send_feedback(st, "Unknown item '" + toks[2] + "'");
+    std::optional<mc::world::StackPotionContents> contents;
+    std::string argument_error;
+    if (!mc::world::parse_item_with_potion(toks[2], &iid, &contents, &argument_error)) {
+      send_feedback(st, argument_error);
       return true;
     }
+    const std::string norm(mc::world::ItemRegistry::instance().name_of(iid));
     int count = 1;
     if (toks.size() >= 4) {
       auto c = mc::server::cmd::parse_count(toks[3]);
@@ -5225,6 +6414,10 @@ bool handle_command(PlayState& st, const std::string& raw_line) {
     // tells the player what did not fit. The slot sync to the client arrives
     // with the window protocol (milestone B).
     mc::world::ItemStack stack = mc::world::ItemStack::of_id(iid, count);
+    // The component the argument named, if any. A potion with no contents is
+    // what a plain bottle is, which is why an absent component is not an error.
+    if (contents)
+      stack.potion_contents = std::move(contents);
     const int leftover = st.inventory.add(stack, st.held_slot);
     // Several slots may have changed (stacked into one, spilled into others),
     // so resend the content rather than guess which ones.
@@ -5526,6 +6719,208 @@ bool handle_command(PlayState& st, const std::string& raw_line) {
     }
     send_feedback(st, "Applied " + toks[2] + " damage to " + st.name);
     log::info(st.name, " damage ", toks[2], " ", type->name);
+    return true;
+  }
+  if (cmd == "effect") {
+    // EffectCommands: `/effect clear [targets] [effect]` and
+    // `/effect give <targets> <effect> [seconds|infinite] [amplifier]
+    // [hideParticles]`. Targeting is self-only for the same reason /xp and
+    // /kill are — the effect set is the session's own state.
+    //
+    // Two refusals are vanilla's own and both are worth having:
+    //   * `give` fails when `LivingEntity.addEffect` reports that nothing
+    //     changed, which is what makes a *weaker or shorter* repeat a no-op
+    //     rather than a downgrade (MobEffectInstance.update only ever
+    //     strengthens an instance);
+    //   * `clear` fails when there was nothing to remove.
+    if (toks.size() < 2) {
+      send_feedback(st, "Usage: /effect <clear|give> ...");
+      return true;
+    }
+    const std::string sub = mc::server::cmd::lower_ascii(toks[1]);
+    // `clear [targets] [effect]`: the target may be omitted (vanilla's
+    // `clearEffects` runs on the source entity).
+    auto take_self_target = [&](size_t index) -> bool {
+      if (toks.size() <= index)
+        return true;
+      if (mc::server::cmd::target_is_self(toks[index], st.name))
+        return true;
+      send_feedback(st, other_player_connected(toks[index])
+                            ? "Changing another player's effects is not yet supported"
+                            : "Player '" + toks[index] + "' not found");
+      return false;
+    };
+    if (sub == "clear") {
+      if (toks.size() >= 3 && !take_self_target(2))
+        return true;
+      // `/effect clear <targets> <effect>` names one; `/effect clear [targets]`
+      // takes them all. (A bare third token is parsed as *targets*, exactly as
+      // brigadier's EntityArgument would — `/effect clear speed` is a player
+      // lookup, not an effect name.)
+      if (toks.size() >= 4) {
+        const mc::world::GeneratedMobEffect* effect =
+            mc::world::mob_effect_by_name(toks[3]);
+        if (!effect) {
+          send_feedback(st, "Unknown effect '" + toks[3] + "'");
+          return true;
+        }
+        const int32_t id = mc::world::mob_effect_id_of(*effect);
+        if (!st.survival.effects.remove(id)) {
+          send_feedback(st, st.name + " does not have " + effect_display_name(*effect));
+          return true;
+        }
+        send_effect_removed(st, id);
+        send_player_attributes(st);
+        send_feedback(st, "Removed " + effect_display_name(*effect) + " from " + st.name);
+        return true;
+      }
+      if (st.survival.effects.empty()) {
+        send_feedback(st, "There are no effects to remove from " + st.name);
+        return true;
+      }
+      send_all_effects_removed(st);
+      st.survival.effects.remove_all();
+      send_player_attributes(st);
+      send_feedback(st, "Removed every effect from " + st.name);
+      return true;
+    }
+    if (sub != "give") {
+      send_feedback(st, "Unknown /effect subcommand '" + toks[1] + "' (clear|give)");
+      return true;
+    }
+    if (toks.size() < 4) {
+      send_feedback(st, "Usage: /effect give <targets> <effect> [seconds|infinite] [amplifier] "
+                        "[hideParticles]");
+      return true;
+    }
+    if (!take_self_target(2))
+      return true;
+    const mc::world::GeneratedMobEffect* effect = mc::world::mob_effect_by_name(toks[3]);
+    if (!effect) {
+      send_feedback(st, "Unknown effect '" + toks[3] + "'");
+      return true;
+    }
+    // `seconds` is absent, `infinite`, or 1..1000000. -2 is "absent"; -1 is
+    // infinite, which is the one value the grammar cannot spell out.
+    int seconds = -2;
+    if (toks.size() >= 5) {
+      if (mc::server::cmd::lower_ascii(toks[4]) == "infinite") {
+        seconds = -1;
+      } else if (!parse_int_tok(toks[4], &seconds) || seconds < 1 || seconds > 1000000) {
+        send_feedback(st, "Invalid seconds '" + toks[4] + "' (1-1000000 or infinite)");
+        return true;
+      }
+    }
+    int amplifier = 0;
+    if (toks.size() >= 6) {
+      if (!parse_int_tok(toks[5], &amplifier) || amplifier < 0 ||
+          amplifier > mc::world::kMaxEffectAmplifier) {
+        send_feedback(st, "Invalid amplifier '" + toks[5] + "' (0-" +
+                              std::to_string(mc::world::kMaxEffectAmplifier) + ")");
+        return true;
+      }
+    }
+    bool visible = true;
+    if (toks.size() >= 7) {
+      const std::string flag = mc::server::cmd::lower_ascii(toks[6]);
+      if (flag != "true" && flag != "false") {
+        send_feedback(st, "Invalid hideParticles '" + toks[6] + "' (true|false)");
+        return true;
+      }
+      visible = flag != "true";
+    }
+    // EffectCommands.giveEffect's duration ladder. Note the instantaneous
+    // branch: a *positive* seconds is taken as ticks rather than x20 because an
+    // instantaneous effect fires once, and 1 is the duration vanilla gives it
+    // when no seconds are named at all.
+    int duration = 0;
+    if (seconds == -2)
+      duration = effect->instantaneous ? 1 : 600;
+    else if (seconds == -1)
+      duration = mc::world::kInfiniteEffectDuration;
+    else
+      duration = effect->instantaneous ? seconds : seconds * 20;
+
+    mc::world::MobEffectInstance instance;
+    instance.effect = mc::world::mob_effect_id_of(*effect);
+    instance.duration = duration;
+    instance.amplifier = amplifier;
+    instance.ambient = false;
+    instance.visible = visible;
+    instance.show_icon = visible;
+    if (!add_player_effect(st, instance)) {
+      send_feedback(st, "Unable to apply effect to " + st.name);
+      return true;
+    }
+    log::info(st.name, " effect ", effect->name, " ", duration, "t amp ", amplifier);
+    send_feedback(st, "Applied " + effect_display_name(*effect) + " to " + st.name + " for " +
+                          std::to_string(duration / 20) + " seconds");
+    return true;
+  }
+  if (cmd == "enchant") {
+    // EnchantCommand: `/enchant <targets> <enchantment> [level]`, self-only.
+    // The three refusals are vanilla's, in vanilla's order: a level above the
+    // enchantment's own max_level, an item the enchantment does not list in its
+    // supported_items, and an item already carrying an incompatible
+    // enchantment. A level of 0 is legal and *removes* the enchantment —
+    // `ItemEnchantments.Mutable.set` is a set, not an add.
+    //
+    // Note the compatibility rule's sharp edge, straight from
+    // Enchantment.areCompatible: an item that already has the enchantment
+    // counts as incompatible with itself, so re-running `/enchant` with a
+    // *higher* level is refused (`commands.enchant.failed.incompatible`).
+    if (toks.size() < 3) {
+      send_feedback(st, "Usage: /enchant <targets> <enchantment> [level]");
+      return true;
+    }
+    if (!mc::server::cmd::target_is_self(toks[1], st.name)) {
+      send_feedback(st, other_player_connected(toks[1])
+                            ? "Enchanting another player's item is not yet supported"
+                            : "Player '" + toks[1] + "' not found");
+      return true;
+    }
+    const mc::world::GeneratedEnchantment* enchantment =
+        mc::world::enchantment_by_name(toks[2]);
+    if (!enchantment) {
+      send_feedback(st, "Unknown enchantment '" + toks[2] + "'");
+      return true;
+    }
+    int level = 1;
+    if (toks.size() >= 4 && (!parse_int_tok(toks[3], &level) || level < 0)) {
+      send_feedback(st, "Invalid level '" + toks[3] + "' (0 or more)");
+      return true;
+    }
+    if (level > enchantment->max_level) {
+      send_feedback(st, std::to_string(level) + " is higher than the maximum level of " +
+                            std::to_string(enchantment->max_level) +
+                            " supported by that enchantment");
+      return true;
+    }
+    const int inv_slot = st.held_slot;
+    const mc::world::ItemStack& held = st.inventory.get(inv_slot);
+    if (held.empty()) {
+      send_feedback(st, st.name + " is not holding any item");
+      return true;
+    }
+    const std::string item_name = item_name_of(held);
+    if (!mc::world::enchantment_supports_item(*enchantment, held.item) ||
+        !mc::world::enchantment_compatible_with(held, *enchantment)) {
+      send_feedback(st, "[" + item_name + "] cannot support that enchantment");
+      return true;
+    }
+    mc::world::ItemStack enchanted = held;
+    enchanted.set_enchantment(mc::world::enchantment_id_of(*enchantment), level);
+    st.inventory.set(inv_slot, enchanted);
+    // The `minecraft:enchantments` component is what the client draws the glint
+    // from, so the slot has to be re-sent — a changed server-side stack that no
+    // packet mentions is an enchantment the player never sees. Window 0 is the
+    // right address even with a container open: the client maps container id 0
+    // to its own InventoryMenu whatever screen is up (the same reason
+    // handleSetCreativeModeSlot writes through it).
+    sync_player_slot(st, inv_slot);
+    log::info(st.name, " enchant ", enchantment->name, " ", level);
+    send_feedback(st, "Applied enchantment " + enchantment_display_name(*enchantment, level) +
+                          " to " + st.name + "'s item");
     return true;
   }
   if (cmd == "summon") {
@@ -6310,6 +7705,7 @@ bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& setting
   // way to learn about them otherwise.
   send_live_orbs(st);
   send_live_mobs(st);
+  send_live_potions(st);
   st.survival_tick_ms = monotonic_ms();
 
   std::thread ka_thread([&st] {
@@ -6466,22 +7862,49 @@ namespace {
 // than turned into an invalid state: `with_property` adds the key when it is
 // missing, so a lookup for the patched state fails and nothing is written —
 // vanilla's `state.hasProperty(LIT)` check by another route.
-void set_furnace_lit(mc::world::WorldInterface& world, const mc::world::BlockPosKey& pos,
-                     bool lit) {
-  const mc::world::BlockStateKey state =
+void set_block_property(mc::world::WorldInterface& world, const mc::world::BlockPosKey& pos,
+                        const std::vector<std::pair<std::string, std::string>>& properties) {
+  mc::world::BlockStateKey next =
       world.get_block_state(tick_chunk_of(pos.x), tick_chunk_of(pos.z), tick_local_of(pos.x),
                             pos.y, tick_local_of(pos.z));
-  const std::string props =
-      mc::world::with_property(state.properties, "lit", lit ? "true" : "false");
-  if (props == state.properties)
-    return; // already in that state (or the block has no `lit` property)
-  const mc::world::BlockStateKey next{state.name, props};
+  const std::string before = next.properties;
+  for (const auto& property : properties)
+    next.properties = mc::world::with_property(next.properties, property.first, property.second);
+  if (next.properties == before)
+    return; // already in that state (or the block has no such property)
   const auto id = mc::world::full_block_states().lookup(next);
   if (!id)
-    return; // not a furnace any more: the block was broken or replaced
+    return; // not that block any more: it was broken or replaced
   world.set_block_state(tick_chunk_of(pos.x), tick_chunk_of(pos.z), tick_local_of(pos.x), pos.y,
                         tick_local_of(pos.z), next);
   broadcast_block_update(pos.x, pos.y, pos.z, *id);
+}
+
+void set_furnace_lit(mc::world::WorldInterface& world, const mc::world::BlockPosKey& pos,
+                     bool lit) {
+  set_block_property(world, pos, {{"lit", lit ? "true" : "false"}});
+}
+
+// level_event to every player, for a block animation the world tick produces
+// (the brewing stand's brew sound). The payload is built once and reused.
+void broadcast_level_event(int event, int x, int y, int z, int data) {
+  const std::vector<uint8_t> payload = mc::server::make_level_event(event, x, y, z, data);
+  std::lock_guard<std::mutex> lock(g_players_mutex);
+  for (const auto& p : g_players)
+    write(*p.io, p.threshold, payload);
+}
+
+// BrewingStandBlockEntity.serverTick's tail: the `has_bottle_0..2` properties,
+// which are what the client draws the stand's three bottle models from. All
+// three are written together because they are one visual state, and a stand
+// whose block was replaced is left alone (the lookup fails and nothing is
+// written).
+void set_brewing_bottles(mc::world::WorldInterface& world, const mc::world::BlockPosKey& pos,
+                         const bool bottles[3]) {
+  set_block_property(world, pos,
+                     {{"has_bottle_0", bottles[0] ? "true" : "false"},
+                      {"has_bottle_1", bottles[1] ? "true" : "false"},
+                      {"has_bottle_2", bottles[2] ? "true" : "false"}});
 }
 
 // container_set_slot (0x14) addressed to one session's window, with the
@@ -6509,7 +7932,7 @@ bool send_viewer_data(const Player& p, int data_slot, int value) {
   return write(*p.io, p.threshold, std::move(w).take());
 }
 
-// Pushes what one tick moved to every player looking at this furnace:
+// Pushes what one tick moved to every player looking at this container:
 // AbstractContainerMenu.broadcastChanges, on the server's tick thread.
 //
 // The revision is advanced once for the batch and every packet carries the new
@@ -6518,8 +7941,8 @@ bool send_viewer_data(const Player& p, int data_slot, int value) {
 // one it saw, so sending the same value for three slots is equivalent — and it
 // keeps this thread's increments fewer, which matters because a click on a
 // *session* thread may bump the same counter concurrently.)
-void sync_cooking_container(const std::shared_ptr<mc::world::BlockContainer>& c,
-                           bool items_changed, bool data_changed) {
+void sync_timed_container(const std::shared_ptr<mc::world::BlockContainer>& c,
+                          bool items_changed, bool data_changed) {
   std::lock_guard<std::mutex> lock(g_players_mutex);
   for (const auto& p : g_players) {
     const auto open = p.open_container.lock();
@@ -6532,13 +7955,71 @@ void sync_cooking_container(const std::shared_ptr<mc::world::BlockContainer>& c,
           break; // transport gone: the session removes itself on its own thread
     }
     if (data_changed) {
-      const mc::world::FurnaceState& f = c->furnace;
-      send_viewer_data(p, mc::world::kFurnaceDataLitRemaining, f.lit_time_remaining);
-      send_viewer_data(p, mc::world::kFurnaceDataLitTotal, f.lit_total_time);
-      send_viewer_data(p, mc::world::kFurnaceDataCookingSpent, f.cooking_timer);
-      send_viewer_data(p, mc::world::kFurnaceDataCookingTotal, f.cooking_total_time);
+      if (c->is_cooking()) {
+        const mc::world::FurnaceState& f = c->furnace;
+        send_viewer_data(p, mc::world::kFurnaceDataLitRemaining, f.lit_time_remaining);
+        send_viewer_data(p, mc::world::kFurnaceDataLitTotal, f.lit_total_time);
+        send_viewer_data(p, mc::world::kFurnaceDataCookingSpent, f.cooking_timer);
+        send_viewer_data(p, mc::world::kFurnaceDataCookingTotal, f.cooking_total_time);
+      } else if (c->is_brewing()) {
+        const mc::world::BrewingState& b = c->brewing;
+        send_viewer_data(p, mc::world::kBrewingDataBrewTime, b.brew_time);
+        send_viewer_data(p, mc::world::kBrewingDataFuel, b.fuel);
+      }
     }
   }
+}
+
+// One brewing stand's slice of the world tick, the way the loop below does a
+// furnace's: advance up to `delta_ticks` and stop as soon as nothing moves, so
+// an idle stand costs one tick per batch rather than `delta_ticks`.
+//
+// The brew sound is `broadcast_level_event` (BrewingStandBlockEntity.doBrew's
+// `level.levelEvent(1035, pos, 0)`), and the two block states it can rewrite —
+// `has_bottle_0..2` — go through `set_brewing_bottles`. A remainder that had
+// nowhere to go in the ingredient slot becomes a real item entity, because by
+// the time the tick runs the slot holds something else (a dragon's breath that
+// was not the last one in its stack).
+void tick_one_brewing_stand(mc::world::WorldInterface& world,
+                            const std::shared_ptr<mc::world::BlockContainer>& c,
+                            int64_t delta_ticks) {
+  mc::world::Inventory& slots = c->inventory;
+  mc::world::ItemStack last[mc::world::kBrewingSlotCount];
+  for (int s = 0; s < mc::world::kBrewingSlotCount; ++s)
+    last[s] = slots.get(s);
+  const mc::world::BlockPosKey* pos = c->parts.empty() ? nullptr : &c->parts[0];
+  bool items = false, data = false;
+  for (int64_t i = 0; i < delta_ticks; ++i) {
+    const mc::world::BrewingTickResult r = mc::world::tick_brewing(c->brewing, slots);
+    // tick_brewing reports the counters and the block-state flips; the five
+    // slots are compared here, because only the caller knows what they were.
+    bool moved = false;
+    for (int s = 0; s < mc::world::kBrewingSlotCount && !moved; ++s)
+      moved = !(slots.get(s).same_item(last[s]) && slots.get(s).count == last[s].count);
+    if (!r.changed && !moved)
+      break; // idle and no bottles changed: nothing to do for the rest of the batch
+    data = data || r.data_changed;
+    items = items || moved;
+    for (int s = 0; s < mc::world::kBrewingSlotCount; ++s)
+      last[s] = slots.get(s);
+    if (pos == nullptr)
+      continue;
+    if (r.bottle_bits_changed)
+      set_brewing_bottles(world, *pos, r.bottles);
+    if (r.brewed)
+      broadcast_level_event(mc::protocol::kLevelEventBrewingStandBrew, pos->x, pos->y, pos->z, 0);
+    if (!r.drop_remainder.empty()) {
+      mc::world::BlockDrop drop;
+      drop.item = std::string(mc::world::ItemRegistry::instance().name_of(r.drop_remainder.item));
+      drop.count = r.drop_remainder.count;
+      spawn_item_drop(pos->x, pos->y, pos->z, drop);
+    }
+  }
+  if (!items && !data)
+    return;
+  if (pos != nullptr)
+    world.mark_container_dirty(pos->x, pos->y, pos->z);
+  sync_timed_container(c, items, data);
 }
 
 } // namespace
@@ -6566,11 +8047,19 @@ void tick_world(int64_t delta_ticks) {
   // Mobs next, for the same reason: they are entities, not containers, so they
   // tick (and fall) in the void world too.
   tick_mobs_world(delta_ticks, world);
+  // Then the thrown potions and their clouds — last of the entities, because a
+  // potion's harm can kill a mob and a death is resolved by the *next* batch's
+  // tick_mobs, which is exactly how a sword kill's is deferred.
+  tick_potions_world(delta_ticks, world);
   if (!world)
     return;
   for (const auto& c : world->live_containers()) {
-    if (!c || !c->is_cooking())
+    if (!c || !c->is_timed())
       continue;
+    if (c->is_brewing()) {
+      tick_one_brewing_stand(*world, c, delta_ticks);
+      continue;
+    }
     const mc::world::RecipeKind kind = mc::world::cooking_kind_for_block(c->block);
     if (kind == mc::world::RecipeKind::Special)
       continue;
@@ -6597,7 +8086,7 @@ void tick_world(int64_t delta_ticks) {
       continue;
     if (!c->parts.empty())
       world->mark_container_dirty(c->parts[0].x, c->parts[0].y, c->parts[0].z);
-    sync_cooking_container(c, items, data);
+    sync_timed_container(c, items, data);
   }
 }
 

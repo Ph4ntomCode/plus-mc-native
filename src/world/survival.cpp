@@ -23,9 +23,12 @@ constexpr int kAirSupplyDamageThreshold = -20;
 } // namespace
 
 void heal(SurvivalState& state, float amount, float max_health) {
+  // LivingEntity.heal: `if (getHealth() > 0)` then setHealth, which itself
+  // clamps to [0, maxHealth]. A negative amount is *not* damage — nothing in
+  // vanilla calls heal with one.
   if (!state.is_alive())
     return;
-  state.health = std::min(state.health + amount, max_health);
+  state.health = std::min(std::max(state.health + amount, 0.0f), max_health);
 }
 
 void add_exhaustion(SurvivalState& state, float amount) {
@@ -168,12 +171,20 @@ DamageResult apply_damage(SurvivalState& state, const DamageSource& source, floa
     state.invulnerable_time = 20.0f;
   }
 
-  // actuallyHurt: armour, then enchantment protection, then absorption.
+  // actuallyHurt: armour, then effects and enchantment protection, then
+  // absorption. The protection total is summed here rather than taken from the
+  // context because it depends on the damage type.
   const float after_armor = damage_after_armor(type, landed, ctx.armor);
-  const float after_magic = damage_after_magic_absorb(after_armor, 0.0f);
+  const float protection = damage_protection(ctx.equipment, ctx.equipment_count, type);
+  const float after_magic =
+      damage_after_magic_absorb(type, after_armor, protection, ctx.resistance_multiplier);
   const float to_health = std::max(after_magic - state.absorption, 0.0f);
   out.absorbed = after_magic - to_health;
-  state.absorption = std::max(state.absorption - after_magic, 0.0f);
+  // LivingEntity.setAbsorptionAmount clamps to [0, getMaxAbsorption()], not to
+  // zero: with the base max_absorption of 0 nothing can be absorbed at all,
+  // which is exactly why the Absorption effect's MAX_ABSORPTION modifier is what
+  // makes absorption hearts exist.
+  state.absorption = std::min(std::max(state.absorption - after_magic, 0.0f), ctx.max_absorption);
   out.accepted = true;
   if (to_health <= 0.0f)
     return out;

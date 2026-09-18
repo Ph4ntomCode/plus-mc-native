@@ -43,7 +43,9 @@ FLAG_TOOL = 8
 FLAG_ALWAYS_EDIBLE = 16 # minecraft:food can_always_eat
 
 _TSV_HEADER = ("id\tname\tmax_stack_size\tmax_damage\tarmor\tarmor_toughness\tnutrition\t"
-               "saturation\tconsume_ticks\tattack_damage\tattack_speed\tflags")
+               "saturation\tconsume_ticks\tattack_damage\tattack_speed\tflags\t"
+               "remainder\tremainder_count\tcooldown_ticks\tcooldown_group\t"
+               "potion_duration_scale")
 
 # DataComponentPatch entries on the wire are keyed by the
 # minecraft:data_component_type registry id, so the handful of components the
@@ -60,6 +62,7 @@ _WIRE_COMPONENTS = [
     "equippable",
     "enchantments",
     "custom_model_data",
+    "potion_contents",
 ]
 _COMPONENT_REGISTRY = "minecraft:data_component_type"
 
@@ -118,6 +121,64 @@ def saturation_value(components: dict) -> float:
     return float(food.get("saturation", 0.0))
 
 
+def use_remainder_value(components: dict, items: dict) -> tuple:
+    """`minecraft:use_remainder` -> (item id, count), or (0, 0) when absent.
+
+    The component is an ItemStackTemplate: `{"id": "minecraft:bowl"}` with an
+    optional `count` (ItemStackTemplate.CODEC, whose default is 1). A template
+    that carries `components` is refused rather than dropped — no 26.2 item has
+    one, and a remainder that lost an enchantment or a custom name would be
+    wrong rather than merely incomplete.
+    """
+    template = components.get("minecraft:use_remainder")
+    if not template:
+        return 0, 0
+    if template.get("components"):
+        raise SystemExit(f"use_remainder with components is not modelled: {template}")
+    name = template["id"]
+    if name not in items:
+        raise SystemExit(f"use_remainder names unknown item {name}")
+    return int(items[name]["protocol_id"]), int(template.get("count", 1))
+
+
+def use_cooldown_value(components: dict) -> tuple:
+    """`minecraft:use_cooldown` -> (ticks, group or None), (0, None) when absent.
+
+    UseCooldown.ticks() is `(int)(seconds * 20)` — what `finishUsingItem` puts
+    the item on cooldown for. The group is an optional Identifier, and
+    ItemCooldowns.getCooldownGroup falls back to the item's own registry id, so
+    None here means "this item's own name".
+    """
+    cooldown = components.get("minecraft:use_cooldown")
+    if not cooldown:
+        return 0, None
+    ticks = int(float(cooldown["seconds"]) * 20.0)
+    if not 0 < ticks <= 65535:
+        raise SystemExit(f"use_cooldown {cooldown} is outside the table's range")
+    group = cooldown.get("cooldown_group")
+    if group is not None and not isinstance(group, str):
+        raise SystemExit(f"use_cooldown group is not an identifier: {group!r}")
+    return ticks, group
+
+
+def potion_duration_scale_value(components: dict) -> float:
+    """`minecraft:potion_duration_scale` -> the item's own default, 1.0 when absent.
+
+    A stack's component list falls back to the *item's* prototype components, so
+    this column is what `stack.getOrDefault(POTION_DURATION_SCALE, 1.0f)` returns
+    for a stack that does not override it — and the one item that carries a
+    non-default value is the lingering potion, at 0.25. That is not a display
+    detail: `AreaEffectCloud.applyComponentsFromItemStack` takes it as the
+    cloud's own `potionDurationScale`, and the cloud scales every effect it
+    applies by it, so a lingering potion's cloud grants a quarter of the
+    duration the bottle's data declares.
+    """
+    value = components.get("minecraft:potion_duration_scale")
+    if value is None:
+        return 1.0
+    return float(value)
+
+
 def consume_ticks_value(components: dict) -> int:
     """How long `use` takes to consume the item, in ticks.
 
@@ -160,12 +221,16 @@ def rows_from_reports(reports: pathlib.Path):
             flags |= FLAG_TOOL
         if food.get("can_always_eat"):
             flags |= FLAG_ALWAYS_EDIBLE
+        remainder_item, remainder_count = use_remainder_value(item_components, items)
+        cooldown_ticks, cooldown_group = use_cooldown_value(item_components)
         rows.append((int(meta["protocol_id"]), name, max_stack, max_damage,
                      armor_value(item_components), armor_toughness_value(item_components),
                      int(food.get("nutrition", 0)), saturation_value(item_components),
                      consume_ticks_value(item_components),
                      attack_value(item_components, "attack_damage", 0.0),
-                     attack_value(item_components, "attack_speed", 0.0), flags))
+                     attack_value(item_components, "attack_speed", 0.0), flags,
+                     remainder_item, remainder_count, cooldown_ticks, cooldown_group,
+                     potion_duration_scale_value(item_components)))
     rows.sort()
     return rows, component_ids
 
@@ -184,11 +249,13 @@ def rows_from_tsv(path: pathlib.Path):
             # '#<component name>\t<id>' — rebuilt into the header's constants.
             component_ids[parts[0][1:]] = int(parts[1])
             continue
-        if len(parts) != 12:
-            raise SystemExit(f"{path}:{i + 1}: expected 12 tab-separated fields")
+        if len(parts) != 17:
+            raise SystemExit(f"{path}:{i + 1}: expected 17 tab-separated fields")
         rows.append((int(parts[0]), parts[1], int(parts[2]), int(parts[3]),
                      int(parts[4]), int(parts[5]), int(parts[6]), float(parts[7]),
-                     int(parts[8]), float(parts[9]), float(parts[10]), int(parts[11])))
+                     int(parts[8]), float(parts[9]), float(parts[10]), int(parts[11]),
+                     int(parts[12]), int(parts[13]), int(parts[14]),
+                     None if parts[15] == "-" else parts[15], float(parts[16])))
     rows.sort()
     return rows, component_ids
 
@@ -202,6 +269,13 @@ def validate(rows) -> None:
         if row[1] in seen:
             raise SystemExit(f"duplicate item name {row[1]}")
         seen.add(row[1])
+
+
+def tsv_row(row) -> str:
+    """One TSV row. The cooldown group is the one None-able cell: '-' is the
+    "no group" the header's `nullptr` renders, so a row never contains the Python
+    repr of an absent value."""
+    return "\t".join("-" if v is None else str(v) for v in row)
 
 
 def render_header(rows, component_ids: dict[str, int]) -> str:
@@ -229,6 +303,12 @@ def render_header(rows, component_ids: dict[str, int]) -> str:
         "// `attack_damage` / `attack_speed` are the item's minecraft:attack_damage /",
         "// minecraft:attack_speed attribute modifiers, i.e. the bonus a weapon adds",
         "// to the player's own 1.0 / 4.0 base values (0 for everything else).",
+        "// `remainder_item` / `remainder_count` are minecraft:use_remainder — the",
+        "// ItemStackTemplate handed back when the stack is emptied (0 for none) — and",
+        "// `cooldown_ticks` / `cooldown_group` are minecraft:use_cooldown, with a null",
+        "// group meaning the item's own name. `potion_duration_scale` is",
+        "// minecraft:potion_duration_scale — the item's prototype value, which is 1.0",
+        "// for everything except the lingering potion (0.25).",
         "#pragma once",
         "",
         "#include <cstdint>",
@@ -268,6 +348,18 @@ def render_header(rows, component_ids: dict[str, int]) -> str:
         "  float attack_damage;",
         "  float attack_speed;",
         "  uint8_t flags;",
+        "  // minecraft:use_remainder: the template left behind when this stack is",
+        "  // emptied (a stew's bowl), or 0 for no remainder.",
+        "  int32_t remainder_item;",
+        "  uint8_t remainder_count;",
+        "  // minecraft:use_cooldown: ticks the item is locked for after use, and the",
+        "  // group those ticks are shared under (nullptr = this item alone).",
+        "  int32_t cooldown_ticks;",
+        "  const char* cooldown_group;",
+        "  // minecraft:potion_duration_scale: the item's own default scale for the",
+        "  // effects of a potion it carries (1.0 for everything but the lingering",
+        "  // potion, whose 0.25 is what makes a cloud last a quarter as long).",
+        "  float potion_duration_scale;",
         "};",
         "",
         "// clang-format off",
@@ -282,12 +374,16 @@ def render_header(rows, component_ids: dict[str, int]) -> str:
 
     for row in rows:
         (iid, name, stack, damage, armor, toughness, nutrition, saturation, consume,
-         attack_damage, attack_speed, flags) = row
+         attack_damage, attack_speed, flags, remainder_item, remainder_count,
+         cooldown_ticks, cooldown_group, duration_scale) = row
         sat = float_literal(saturation)
         atk = float_literal(attack_damage)
         speed = float_literal(attack_speed)
+        scale = float_literal(duration_scale)
+        group = "nullptr" if cooldown_group is None else f'"{cooldown_group}"'
         lines.append(f'    {{"{name}", {iid}, {stack}, {damage}, {armor}, {toughness}, '
-                     f"{nutrition}, {sat}, {consume}, {atk}, {speed}, {flags}}},")
+                     f"{nutrition}, {sat}, {consume}, {atk}, {speed}, {flags}, "
+                     f"{remainder_item}, {remainder_count}, {cooldown_ticks}, {group}, {scale}}},")
     lines += [
         "};",
         f"inline constexpr int kItemCount = {len(rows)};",
@@ -322,8 +418,7 @@ def main() -> int:
         comment = [f"#{name}\t{component_ids[name]}" for name in _WIRE_COMPONENTS
                    if name in component_ids]
         args.tsv.parent.mkdir(parents=True, exist_ok=True)
-        args.tsv.write_text("\n".join(comment + [_TSV_HEADER] +
-                                     ["\t".join(str(v) for v in row) for row in rows]) + "\n")
+        args.tsv.write_text("\n".join(comment + [_TSV_HEADER] + [tsv_row(row) for row in rows]) + "\n")
         print(f"wrote {args.tsv} ({len(rows)} items)")
 
     args.header.parent.mkdir(parents=True, exist_ok=True)

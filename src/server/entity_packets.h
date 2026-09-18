@@ -230,6 +230,99 @@ inline std::vector<uint8_t> make_mob_health(int32_t eid, float health) {
   return std::move(w).take();
 }
 
+// ---- thrown potions and their clouds (Phase 3 milestone G follow-up) --------
+//
+// A thrown potion is an `AbstractThrownPotion` (its Add Entity type is
+// splash_potion or lingering_potion) whose synched item stack is the bottle, so
+// the client draws the right colour; a lingering potion leaves an
+// `AreaEffectCloud`, whose radius, waiting flag and particle are all synched
+// data.
+
+// Index of ThrowableItemProjectile.DATA_ITEM_STACK. A throwable item projectile
+// extends Entity (eight values: flags, air supply, custom name, name visible,
+// silent, no gravity, pose, frozen ticks) exactly as ItemEntity does, so its
+// first accessor is 8 as well — the *same* index, a different entity.
+constexpr uint8_t kThrowableItemStackIndex = 8;
+
+// Add Entity for a thrown potion. `Projectile.shoot` sets the entity's rotation
+// to the direction of flight (yRot from x/z, xRot from y against the horizontal
+// distance), and that is what the client orients the bottle with — the layout is
+// the one make_mob_spawn writes, so it delegates rather than repeating it.
+inline std::vector<uint8_t> make_potion_spawn(int32_t eid, const uint8_t uuid[16],
+                                             uint32_t entity_type_id, double x, double y, double z,
+                                             float yaw, float pitch, double vx, double vy,
+                                             double vz) {
+  return make_mob_spawn(eid, uuid, entity_type_id, x, y, z, yaw, pitch, yaw, vx, vy, vz);
+}
+
+// Set Entity Data carrying one throwable projectile's item stack. The stack is
+// the thrown bottle *with its components* — the `potion_contents` is what the
+// client tints the bottle and its trail with — so this writes the real stack
+// rather than the count-and-item pair make_item_entity_data uses.
+inline std::vector<uint8_t> make_throwable_item_data(int32_t eid,
+                                                     const mc::world::ItemStack& stack) {
+  mc::net::Writer w;
+  w.varint(static_cast<uint32_t>(mc::protocol::kPlaySetEntityDataId));
+  w.varint(static_cast<uint32_t>(eid));
+  w.u8(kThrowableItemStackIndex);
+  w.varint(kItemStackSerializerId);
+  mc::world::write_item_stack(w, stack);
+  w.u8(0xFF); // end of synched data
+  return std::move(w).take();
+}
+
+// Index of AreaEffectCloud's three accessors. Entity defines the same eight
+// values, so the cloud's own defineId order — DATA_RADIUS, DATA_WAITING,
+// DATA_PARTICLE — starts at 8.
+constexpr uint8_t kAreaEffectCloudRadiusIndex = 8;
+constexpr uint8_t kAreaEffectCloudWaitingIndex = 9;
+constexpr uint8_t kAreaEffectCloudParticleIndex = 10;
+
+// BOOLEAN and PARTICLE serializer ids. EntityDataSerializers registers BYTE,
+// INT, LONG, FLOAT, STRING, COMPONENT, OPTIONAL_COMPONENT, ITEM_STACK (7),
+// BOOLEAN (8), ROTATIONS, BLOCK_POS, OPTIONAL_BLOCK_POS, DIRECTION,
+// OPTIONAL_LIVING_ENTITY_REFERENCE, BLOCK_STATE, OPTIONAL_BLOCK_STATE, PARTICLE
+// (16) — so the two the cloud needs are 8 and 16, not the neighbours of the
+// ITEM_STACK id above.
+constexpr uint32_t kBooleanSerializerId = 8;
+constexpr uint32_t kParticleSerializerId = 16;
+// minecraft:entity_effect in the minecraft:particle_type registry, the type
+// `ColorParticleOption.create(ParticleTypes.ENTITY_EFFECT, color)` names; its
+// stream codec is one INT (the ARGB colour), not a nested particle.
+constexpr uint32_t kEntityEffectParticleId = 28;
+
+// Add Entity for an area effect cloud. Its dimensions come from its radius, so
+// the box is whatever the synched-data packet below says; the spawn itself is a
+// plain zero-velocity one.
+inline std::vector<uint8_t> make_cloud_spawn(int32_t eid, const uint8_t uuid[16], double x,
+                                             double y, double z) {
+  return make_entity_spawn(eid, uuid, mc::protocol::kAreaEffectCloudEntityTypeId, x, y, z);
+}
+
+// Set Entity Data for one cloud: its radius, whether it is still waiting out its
+// warm-up, and the colour particle the client draws it with (`updateParticle`
+// runs on every setPotionContents, so vanilla always sends all three together at
+// least once). The entries are in ascending index order, which is the order
+// SynchedEntityData packs them in.
+inline std::vector<uint8_t> make_cloud_data(int32_t eid, float radius, bool waiting,
+                                            uint32_t color) {
+  mc::net::Writer w;
+  w.varint(static_cast<uint32_t>(mc::protocol::kPlaySetEntityDataId));
+  w.varint(static_cast<uint32_t>(eid));
+  w.u8(kAreaEffectCloudRadiusIndex);
+  w.varint(kFloatSerializerId);
+  w.f32(radius);
+  w.u8(kAreaEffectCloudWaitingIndex);
+  w.varint(kBooleanSerializerId);
+  w.u8(waiting ? 1 : 0);
+  w.u8(kAreaEffectCloudParticleIndex);
+  w.varint(kParticleSerializerId);
+  w.varint(kEntityEffectParticleId);
+  w.u32(color);
+  w.u8(0xFF); // end of synched data
+  return std::move(w).take();
+}
+
 // ---- health, damage and death (Phase 3 milestone F) -------------------------
 
 // set_health (0x68): [f32 health][varint food][f32 saturation]. There is no
@@ -241,6 +334,71 @@ inline std::vector<uint8_t> make_set_health(float health, int32_t food, float sa
   w.f32(health);
   w.varint(static_cast<uint32_t>(food));
   w.f32(saturation);
+  return std::move(w).take();
+}
+
+// update_mob_effect (0x84), the packet that puts an icon in the client's effect
+// list:
+//
+//   varint entity id
+//   varint effect id                 (holderRegistry -> minecraft:mob_effect)
+//   varint amplifier
+//   varint duration in ticks         (-1 for infinite)
+//   u8     flags
+//
+// The flags are ClientboundUpdateMobEffectPacket's own bits
+// (ambient|visible|show_icon|blend). `blend` is the one that is *not* read off
+// the instance: vanilla passes true from ServerPlayer.onEffectAdded and false
+// from onEffectUpdated and from the join sync (PlayerList.sendActiveEffects),
+// which is what makes a fresh effect blend in but a refreshed one not.
+inline std::vector<uint8_t> make_update_mob_effect(int32_t eid, int32_t effect_id,
+                                                   int32_t amplifier, int32_t duration,
+                                                   bool ambient, bool visible,
+                                                   bool show_icon, bool blend) {
+  uint8_t flags = 0;
+  if (ambient)
+    flags |= mc::protocol::kMobEffectFlagAmbient;
+  if (visible)
+    flags |= mc::protocol::kMobEffectFlagVisible;
+  if (show_icon)
+    flags |= mc::protocol::kMobEffectFlagShowIcon;
+  if (blend)
+    flags |= mc::protocol::kMobEffectFlagBlend;
+  mc::net::Writer w;
+  w.varint(static_cast<uint32_t>(mc::protocol::kPlayUpdateMobEffectId));
+  w.varint(static_cast<uint32_t>(eid));
+  w.varint(static_cast<uint32_t>(effect_id));
+  w.varint(static_cast<uint32_t>(amplifier));
+  w.varint(static_cast<uint32_t>(duration));
+  w.u8(flags);
+  return std::move(w).take();
+}
+
+// remove_mob_effect (0x4e): [varint entity id][varint effect id]. It clears the
+// client's icon, which is why it has to be sent when an effect expires — the
+// server's own expiry is invisible to the client otherwise.
+inline std::vector<uint8_t> make_remove_mob_effect(int32_t eid, int32_t effect_id) {
+  mc::net::Writer w;
+  w.varint(static_cast<uint32_t>(mc::protocol::kPlayRemoveMobEffectId));
+  w.varint(static_cast<uint32_t>(eid));
+  w.varint(static_cast<uint32_t>(effect_id));
+  return std::move(w).take();
+}
+
+// cooldown (0x16), the packet that draws the item's cooldown sweep over the
+// hotbar icon:
+//
+//   string cooldown group      (Identifier.STREAM_CODEC: a UTF-8 string)
+//   varint duration in ticks
+//
+// ServerItemCooldowns sends it twice per cooldown: once when it starts, carrying
+// the full duration `UseCooldown.ticks()` asked for, and once when the range
+// runs out, carrying 0 — the duration is never the remaining time.
+inline std::vector<uint8_t> make_cooldown(const std::string& group, int32_t duration) {
+  mc::net::Writer w;
+  w.varint(static_cast<uint32_t>(mc::protocol::kPlayCooldownId));
+  w.string(group);
+  w.varint(static_cast<uint32_t>(duration));
   return std::move(w).take();
 }
 
@@ -394,6 +552,29 @@ inline std::vector<uint8_t> make_set_equipment(int32_t eid,
 inline uint64_t pack_block_pos(int32_t x, int32_t y, int32_t z) {
   return (static_cast<uint64_t>(x & 0x3FFFFFF) << 38) |
          (static_cast<uint64_t>(z & 0x3FFFFFF) << 12) | static_cast<uint64_t>(y & 0xFFF);
+}
+
+// level_event (0x2e), which is how a brewing stand tells the client to play its
+// brew sound and the bubble particles (BrewingStandBlockEntity.doBrew's
+// `level.levelEvent(1035, pos, 0)`):
+//
+//   i32 event id
+//   BlockPos position    (a *packed long*, not three ints — ClientboundLevelEvent
+//                         Packet.write calls FriendlyByteBuf.writeBlockPos)
+//   i32 event data
+//   bool global event
+//
+// The event id and the data are both fixed 4-byte ints; the data is 0 for every
+// brewing sound, and `global` is false so only players close enough hear it.
+inline std::vector<uint8_t> make_level_event(int32_t event, int32_t x, int32_t y, int32_t z,
+                                             int32_t data, bool global = false) {
+  mc::net::Writer w;
+  w.varint(static_cast<uint32_t>(mc::protocol::kPlayLevelEventId));
+  w.u32(static_cast<uint32_t>(event));
+  w.u64(pack_block_pos(x, y, z));
+  w.u32(static_cast<uint32_t>(data));
+  w.u8(global ? 1 : 0);
+  return std::move(w).take();
 }
 
 // CommonPlayerSpawnInfo — the tail of Login and the whole body of Respawn. Both

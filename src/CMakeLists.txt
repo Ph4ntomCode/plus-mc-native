@@ -15,19 +15,26 @@ add_library(plusmc-core STATIC
   server/status.cpp
   server/void_chunk.cpp
   world/anvil.cpp
+  world/brewing.cpp
   world/chunk.cpp
+  world/consume.cpp
   world/container.cpp
   world/cooking.cpp
   world/damage.cpp
+  world/effect.cpp
+  world/enchantment.cpp
   world/experience_orb.cpp
   world/mob.cpp
   world/pathfinding.cpp
   world/survival.cpp
+  world/use_components.cpp
   world/inventory.cpp
   world/item.cpp
   world/loot.cpp
   world/memory_world.cpp
   world/nbt.cpp
+  world/potion.cpp
+  world/potion_projectile.cpp
   world/recipe.cpp
   world/recipe_book.cpp
   world/registry.cpp)

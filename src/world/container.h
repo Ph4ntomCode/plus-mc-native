@@ -40,6 +40,11 @@ struct ContainerSpec {
   // tells a persisted record to carry the timers and which menus have data
   // slots (milestone E).
   bool cooking = false;
+  // The brewing stand: five slots (three bottles, an ingredient, a fuel) whose
+  // block entity brews on a 400-tick timer. `brewing.h` owns the tick; like
+  // `cooking` this is what makes a persisted record carry its timers and the
+  // menu carry its data slots.
+  bool brewing = false;
 };
 
 // A cooking container's live state: exactly the fields
@@ -62,6 +67,30 @@ struct FurnaceState {
   // (`setItem` slot 0). Vanilla does it on the write; a session writes slots
   // directly, so the tick does it before cooking. Same trigger, same result.
   int32_t last_input_item = kAirItemId;
+};
+
+// A brewing stand's live state: exactly the fields BrewingStandBlockEntity
+// keeps beyond its five slots, under vanilla's own NBT names (`BrewTime`, a
+// Short, and `Fuel`, a Byte). Only `brewing` containers use it.
+struct BrewingState {
+  // `BrewTime`: ticks left in the current brew, 0 when idle. Counts down from
+  // kBrewingTimeTicks (400) and is the menu's first data slot.
+  int brew_time = 0;
+  // `Fuel`: brew *uses* left, not ticks. One unit of the brewing fuel tag is
+  // worth kBrewingFuelUses (20) and one use is spent to start each brew. The
+  // menu's second data slot.
+  int fuel = 0;
+  // The item the running brew started from (`BrewingStandBlockEntity.ingredient`).
+  // Vanilla stores it in a field rather than in NBT: it re-derives it from the
+  // ingredient slot on load, and only ever compares it to notice that the
+  // ingredient was swapped mid-brew (which cancels the brew).
+  int32_t ingredient_item = kAirItemId;
+  // The `has_bottle_0..2` block properties the block entity last wrote, so the
+  // tick only rewrites the block state when a bottle slot gained or lost a
+  // stack. Vanilla starts this at null and therefore writes on the first tick;
+  // `known` is that null.
+  bool bottles_known = false;
+  bool bottles[3] = {false, false, false};
 };
 
 // The spec for a block id, or nullopt when the block does not host a
@@ -151,6 +180,9 @@ struct BlockContainer {
   // The furnace family's counters. Unused (and never persisted) unless
   // spec.cooking; see cooking.h for the tick that advances them.
   FurnaceState furnace;
+  // The brewing stand's counters, likewise unused unless spec.brewing; see
+  // brewing.h for the tick that advances them.
+  BrewingState brewing;
 
   BlockContainer(std::string block_id, ContainerSpec s, std::vector<BlockPosKey> p)
       : block(std::move(block_id)), spec(s), inventory(s.slots * static_cast<int>(p.size())),
@@ -160,6 +192,16 @@ struct BlockContainer {
   // furnace or smoker).
   bool is_cooking() const {
     return spec.cooking;
+  }
+  // True for the block whose block entity brews (a brewing stand).
+  bool is_brewing() const {
+    return spec.brewing;
+  }
+  // True for a container whose block entity has a tick of its own and counters
+  // that persist with it — the furnace family and the brewing stand, which is
+  // what the world tick walks the live containers for.
+  bool is_timed() const {
+    return spec.cooking || spec.brewing;
   }
 
   int total_slots() const {
@@ -221,5 +263,17 @@ void read_block_entity_furnace(const nbt::Value& be, FurnaceState* state);
 // Replaces (or adds) those fields on a furnace record, leaving everything else
 // (a custom name, a lock, ...) untouched.
 void write_block_entity_furnace(nbt::Value* be, const FurnaceState& state);
+
+// --- brewing block-entity NBT (BrewingStandBlockEntity, 26.2) ----------------
+//
+// `BrewTime` (Short) and `Fuel` (Byte). A record without them reads as an idle,
+// unlit stand, which is what a hand-written record means too. The ingredient
+// the brew started from is not a persisted field in vanilla either: it is
+// re-derived from slot 3 when `BrewTime > 0`, and a stand with no ingredient
+// left under a running brew simply cancels it on the next tick.
+void read_block_entity_brewing(const nbt::Value& be, BrewingState* state);
+
+// Replaces (or adds) those two fields on a brewing-stand record.
+void write_block_entity_brewing(nbt::Value* be, const BrewingState& state);
 
 } // namespace mc::world

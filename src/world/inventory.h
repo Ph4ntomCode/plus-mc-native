@@ -115,6 +115,24 @@ constexpr int kFurnaceDataLitTotal = 1;
 constexpr int kFurnaceDataCookingSpent = 2;
 constexpr int kFurnaceDataCookingTotal = 3;
 
+// --- brewing stand menu (BrewingStandMenu) ----------------------------------
+// Its five own slots first, in the block entity's index order (bottles 0..2,
+// then the ingredient, then the fuel), then the standard 36: INV_SLOT_START is
+// 5 and USE_ROW_SLOT_START 32, so the window is 41 slots. MenuType.BREWING_STAND
+// is the 12th entry of the static menu registry, so its wire id is 11.
+constexpr int kBrewingBottleSlots = 3;
+constexpr int kBrewingIngredientSlot = 3;
+constexpr int kBrewingFuelSlot = 4;
+constexpr int kBrewingSlotCount = kBrewingFuelSlot + 1;                              // 5
+constexpr int kBrewingMenuMainFirstSlot = kBrewingSlotCount;                         // 5
+constexpr int kBrewingMenuHotbarFirstSlot = kBrewingMenuMainFirstSlot + kMainSlots;  // 32
+constexpr int kBrewingMenuSize = kBrewingMenuHotbarFirstSlot + kHotbarSlots;         // 41
+// BrewingStandMenu.DATA_COUNT = 2, in the block entity's ContainerData order:
+// the brew ticks remaining (0..400) and the fuel *uses* remaining (0..20).
+constexpr int kBrewingDataCount = 2;
+constexpr int kBrewingDataBrewTime = 0;
+constexpr int kBrewingDataFuel = 1;
+
 // Menu slot -> player inventory slot, or -1 for the crafting result/grid
 // (which are backed by the menu's own 5-slot craft area, not the inventory).
 int menu_slot_to_inventory_slot(int menu_slot);
