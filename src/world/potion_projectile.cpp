@@ -100,14 +100,21 @@ bool clip_box(const PotionBox& box, double from_x, double from_y, double from_z,
   return true;
 }
 
-// Where one potion broke on a block. Only the *point* is kept, because that is
-// all the impact needs: vanilla's level event names `this.blockPosition()`, the
-// floor of the potion's own position after `setPos(hitResult.getLocation())`,
-// not the `BlockHitResult`'s own `blockPos` (which the water branch's douse half
-// would have wanted, and which nothing here models).
+// Where one potion broke on a block: the point it broke on, plus the cell it
+// entered and the face it came through. The point is what the level event needs
+// (vanilla names `this.blockPosition()`, the floor of the potion's own position
+// after `setPos(hitResult.getLocation())`, not the `BlockHitResult`'s own
+// `blockPos`), and the cell and face are what the water branch's douse half
+// needs — `blockHitPos` and `getDirection()`.
 struct BlockHit {
   bool hit = false;
   double x = 0.0, y = 0.0, z = 0.0;
+  // The solid cell the segment entered.
+  int block_x = 0, block_y = 0, block_z = 0;
+  // The face it entered through, as the Direction ordinal the wire uses (0
+  // down, 1 up, 2 north, 3 south, 4 west, 5 east): the *opposite* of the step
+  // taken into the cell, because a face points back at where the ray came from.
+  int face = 1;
 };
 
 // `Level.clip` for a voxel world we only know as solid-or-not: the Amanatides &
@@ -165,6 +172,14 @@ BlockHit clip_blocks(const PotionEnvironment& env, double from_x, double from_y,
     result.x = from[0] + delta[0] * t;
     result.y = from[1] + delta[1] * t;
     result.z = from[2] + delta[2] * t;
+    result.block_x = cell[0];
+    result.block_y = cell[1];
+    result.block_z = cell[2];
+    // Stepping *up* into a cell means the ray came through that cell's socket
+    // on the low side, which is the `Direction` pointing the other way:
+    // +x -> WEST, -x -> EAST, +y -> DOWN, -y -> UP, +z -> NORTH, -z -> SOUTH.
+    static const int kEnteredFace[3][2] = {{4, 5}, {0, 1}, {2, 3}};
+    result.face = kEnteredFace[axis][step[axis] > 0 ? 0 : 1];
     return result;
   }
   return result;
@@ -303,10 +318,11 @@ void splash_applications(const PotionEnvironment& env, const StackPotionContents
   }
 }
 
-// `AbstractThrownPotion.onHitAsWater`'s entity half. Both of its predicates are
-// false for everything this server can create (see the header), so this reports
-// the empty list vanilla would — but the shape is kept, so a fire model or a
-// water-sensitive mob is a one-line change.
+// `AbstractThrownPotion.onHitAsWater`'s entity half: everyone inside the 4 x 2
+// x 4 box that is water-sensitive *or* on fire, within 16 squared blocks of the
+// bottle. A water-sensitive one is hurt for 1.0 `indirect_magic`; a burning one
+// is extinguished — and both can be true of the same entity, in that order
+// (vanilla's `if (isSensitiveToWater) hurt; if (isOnFire) extinguishFire`).
 std::vector<PotionApplication> water_applications(const PotionEnvironment& env, int32_t owner_entity_id,
                                                   double x, double y, double z) {
   std::vector<PotionApplication> out;
@@ -324,19 +340,27 @@ std::vector<PotionApplication> water_applications(const PotionEnvironment& env, 
     const double dz = target.z - z;
     if (!(dx * dx + dy * dy + dz * dz < kPotionSplashRangeSq))
       continue;
-    if (!target.sensitive_to_water)
-      continue; // on fire but not water-sensitive: only the douse half, and
-                // this server has nothing that burns
-    PotionApplication application;
-    application.entity_id = target.entity_id;
-    application.owner_entity_id = owner_entity_id;
-    application.is_player = target.is_player;
-    application.inverted_heal_and_harm = target.inverted_heal_and_harm;
-    application.instantaneous = true;
-    application.harm = true; // `hurtServer(..., indirectMagic, 1.0f)`
-    application.amount = 1.0f;
-    application.damage_type = kPotionHarmDamageType;
-    out.push_back(std::move(application));
+    const auto base = [&](PotionApplication* application) {
+      application->entity_id = target.entity_id;
+      application->owner_entity_id = owner_entity_id;
+      application->is_player = target.is_player;
+      application->inverted_heal_and_harm = target.inverted_heal_and_harm;
+    };
+    if (target.sensitive_to_water) {
+      PotionApplication application;
+      base(&application);
+      application.instantaneous = true;
+      application.harm = true; // `hurtServer(..., indirectMagic, 1.0f)`
+      application.amount = 1.0f;
+      application.damage_type = kPotionHarmDamageType;
+      out.push_back(std::move(application));
+    }
+    if (target.on_fire) {
+      PotionApplication application;
+      base(&application);
+      application.extinguish = true;
+      out.push_back(std::move(application));
+    }
   }
   return out;
 }
@@ -578,6 +602,13 @@ PotionTickReport tick_potions(std::vector<PotionProjectile>& projectiles,
       impact.x = hit_x;
       impact.y = hit_y;
       impact.z = hit_z;
+      impact.hit_block = block.hit;
+      if (block.hit) {
+        impact.block_hit_x = block.block_x;
+        impact.block_hit_y = block.block_y;
+        impact.block_hit_z = block.block_z;
+        impact.hit_face = block.face;
+      }
       // `AbstractThrownPotion.onHit`'s `this.blockPosition()`: the floor of the
       // potion's own position, not the block it hit.
       impact.block_x = static_cast<int>(std::floor(hit_x));
@@ -591,6 +622,11 @@ PotionTickReport tick_potions(std::vector<PotionProjectile>& projectiles,
       impact.level_event = potion_has_instant_effects(projectile.contents) ? 2007 : 2002;
       if (potion_contents_is_water(projectile.contents)) {
         impact.as_water = true;
+        // `onHitBlock`'s douse only runs for a *block* hit, and reports the six
+        // positions rather than writing them: this module has no world.
+        if (impact.hit_block)
+          impact.douse = fire_douse_positions(block.block_x, block.block_y, block.block_z,
+                                              block.face);
         impact.applications =
             water_applications(env, projectile.owner_entity_id, hit_x, hit_y, hit_z);
       } else if (potion_has_effects(projectile.contents)) {

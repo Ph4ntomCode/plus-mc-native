@@ -64,6 +64,7 @@
 #include <vector>
 
 #include "world/effect.h"
+#include "world/fire.h"
 #include "world/item.h"
 
 namespace mc::world {
@@ -257,6 +258,11 @@ struct PotionApplication {
   int32_t effect = 0;
   const char* damage_type = nullptr;
   MobEffectInstance instance;
+  // `AbstractThrownPotion.onHitAsWater`'s *other* half: a target that is on
+  // fire is extinguished (which is not a damage at all, so this can be the only
+  // thing an application carries). Vanilla hurts first and extinguishes second,
+  // which is the order the water path emits them in.
+  bool extinguish = false;
 };
 
 // One potion breaking. `level_event` is 2007 for a potion with an instantaneous
@@ -278,10 +284,23 @@ struct PotionImpact {
   // AbstractThrownPotion's blockPosition() for the level event: the floor of the
   // potion's own position, not the block it hit.
   int block_x = 0, block_y = 0, block_z = 0;
+  // True when the bottle broke on a *block* (rather than on an entity), which
+  // is the only case `onHitBlock` runs in.
+  bool hit_block = false;
+  // `BlockHitResult.getBlockPos()` and `getDirection()`: the cell the bottle
+  // entered and the face it came through, as the Direction ordinal the wire
+  // uses. `douse` below is those six positions; they are kept as well because
+  // they are what a caller (and a test) reads the geometry from.
+  int block_hit_x = 0, block_hit_y = 0, block_hit_z = 0;
+  int hit_face = 1;
   int32_t level_event = 2002;
   uint32_t color = 0;
   bool as_water = false;
   bool spawns_cloud = false;
+  // `AbstractThrownPotion.onHitBlock`'s four-way douse: the six positions a
+  // water bottle puts fire out at, reported rather than applied because this
+  // module has no world to write to. Only a block hit fills it.
+  std::vector<FireBlockPos> douse;
   // Handed to a spawned cloud, so it applies exactly what a splash would have.
   StackPotionContents contents;
   float duration_scale = 1.0f;

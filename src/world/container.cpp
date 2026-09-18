@@ -114,6 +114,10 @@ std::string prop_value(std::string_view props, std::string_view key) {
 }
 } // namespace
 
+std::string block_property(std::string_view props, std::string_view key) {
+  return prop_value(props, key);
+}
+
 bool chest_type_is(std::string_view props, std::string_view type) {
   return prop_value(props, "type") == type;
 }

@@ -44,6 +44,7 @@
 #include "world/effect.h"
 #include "world/enchantment.h"
 #include "world/experience_orb.h"
+#include "world/fire.h"
 #include "world/interaction.h"
 #include "world/inventory.h"
 #include "world/item.h"
@@ -119,6 +120,11 @@ struct Player {
   // world tick cannot reach); this is the flag it needs — a dead player pulls
   // no orbs in and collects none (ExperienceOrb.followNearbyPlayer).
   bool dead = false;
+  // The same mirroring for `Entity.isOnFire`: the burning countdown belongs to
+  // the session's survival state, but the world tick needs the flag to decide
+  // whether a water bottle extinguishes this player. The session keeps it in
+  // step with the shared flag it sends.
+  bool on_fire = false;
 };
 
 std::mutex g_players_mutex;
@@ -1018,6 +1024,12 @@ struct PlayState {
   // needs no thread of its own (and no lock: it runs on the session thread).
   int64_t survival_tick_ms = 0;
   int64_t survival_remainder_ms = 0;
+
+  // The on-fire bit this player's client was last told about. `Entity
+  // .setSharedFlagOnFire` writes the shared flags through
+  // `SynchedEntityData.set`, which only sends on a *change*, so the packet that
+  // draws the flames is a diff and this is the other half of it.
+  bool fire_flag_sent = false;
 };
 
 // The stack in the player's selected hotbar slot. Placement uses it as the
@@ -1065,6 +1077,22 @@ bool damage_main_hand_tool(PlayState& st) {
     return false;
   const bool broke = stack.damage_by(1);
   st.inventory.set(st.held_slot, stack);
+  return broke;
+}
+
+// ItemStack.hurtAndBreak(1, player, slot) for the slot the client used, for an
+// item that is damageable without being a *tool* — flint and steel is the one
+// such use this server has (the mining path's damage_main_hand_tool asks the
+// FLAG_TOOL bit, which a flint and steel does not set). Returns true when the
+// item broke. A creative player's items never wear (`hasInfiniteMaterials`),
+// which is the caller's gate, as it is for mining.
+bool damage_item_at(PlayState& st, int slot) {
+  mc::world::ItemStack stack = st.inventory.get(slot);
+  const mc::world::GeneratedItem* info = mc::world::ItemRegistry::instance().by_id(stack.item);
+  if (stack.empty() || info == nullptr || (info->flags & mc::world::kItemIsDamageable) == 0)
+    return false;
+  const bool broke = stack.damage_by(1);
+  st.inventory.set(slot, stack);
   return broke;
 }
 
@@ -1295,6 +1323,22 @@ bool entity_block_is_solid(const mc::world::WorldInterface& world, int x, int y,
   return !(name == "minecraft:air" || name == "minecraft:void_air" ||
            name == "minecraft:cave_air" || name == "minecraft:water" ||
            name == "minecraft:lava");
+}
+
+// The world as the fire rules read it (world/fire.h): the block at a position,
+// and `BlockState.isFaceSturdy(..., UP)` answered with the same "not air and not
+// a fluid" predicate the mobs, orbs and potions collide with.
+//
+// The returned struct holds references to `world`, so it must not outlive it
+// (every caller uses it immediately).
+mc::world::FireWorld fire_world_for(const mc::world::WorldInterface& world) {
+  mc::world::FireWorld fire;
+  fire.get_block = [&world](int x, int y, int z) {
+    return world.get_block_state(tick_chunk_of(x), tick_chunk_of(z), tick_local_of(x), y,
+                                 tick_local_of(z));
+  };
+  fire.is_sturdy = [&world](int x, int y, int z) { return entity_block_is_solid(world, x, y, z); };
+  return fire;
 }
 
 // AABB.ofSize(pos, 1, 1, 1) against an orb's own box: the query
@@ -2592,8 +2636,15 @@ mc::world::MobEnvironment mob_environment(const std::shared_ptr<mc::world::World
       env.players.push_back(mp);
     }
   }
-  if (world)
+  if (world) {
     env.is_solid = [w = world](int x, int y, int z) { return entity_block_is_solid(*w, x, y, z); };
+    // The fire a mob is standing in (world/fire.h), read through the same
+    // world.
+    env.get_block = [w = world](int x, int y, int z) {
+      return w->get_block_state(tick_chunk_of(x), tick_chunk_of(z), tick_local_of(x), y,
+                                tick_local_of(z));
+    };
+  }
   env.unit_random = mob_unit;
   return env;
 }
@@ -2689,6 +2740,14 @@ void tick_mobs_world(int64_t delta_ticks, const std::shared_ptr<mc::world::World
   };
   std::vector<MobSync> syncs;
   std::vector<int32_t> hurt;
+  // The flames a burning mob is drawn with: one entry per mob whose shared
+  // on-fire flag changed, carrying the value to send (the flag is read here,
+  // under the registry lock, because the mob may be gone by broadcast time).
+  struct FireSync {
+    int32_t entity_id = 0;
+    bool on_fire = false;
+  };
+  std::vector<FireSync> fire_syncs;
   std::vector<mc::world::MobAttack> attacks;
   std::vector<mc::world::MobDeath> deaths;
   {
@@ -2698,6 +2757,21 @@ void tick_mobs_world(int64_t delta_ticks, const std::shared_ptr<mc::world::World
     for (int64_t i = 0; i < delta_ticks; ++i) {
       const mc::world::MobTickReport report = mc::world::tick_mobs(g_mobs, env);
       hurt.insert(hurt.end(), report.hurt.begin(), report.hurt.end());
+      for (int32_t id : report.caught_fire) {
+        const mc::world::Mob* mob = find_mob_locked(id);
+        if (mob == nullptr)
+          continue;
+        const FireSync sync{id, mob->burning.on_fire()};
+        bool replaced = false;
+        for (FireSync& existing : fire_syncs)
+          if (existing.entity_id == id) {
+            existing = sync;
+            replaced = true;
+            break;
+          }
+        if (!replaced)
+          fire_syncs.push_back(sync);
+      }
       attacks.insert(attacks.end(), report.attacks.begin(), report.attacks.end());
       deaths.insert(deaths.end(), report.deaths.begin(), report.deaths.end());
       for (int32_t id : report.moved) {
@@ -2757,7 +2831,7 @@ void tick_mobs_world(int64_t delta_ticks, const std::shared_ptr<mc::world::World
     }
   }
 
-  if (syncs.empty() && hurt.empty() && deaths.empty())
+  if (syncs.empty() && hurt.empty() && fire_syncs.empty() && deaths.empty())
     return;
 
   std::vector<uint8_t> despawn;
@@ -2775,6 +2849,9 @@ void tick_mobs_world(int64_t delta_ticks, const std::shared_ptr<mc::world::World
             make_entity_position_sync(s.entity_id, s.x, s.y, s.z, s.vx, s.vy, s.vz, s.on_ground));
     for (int32_t id : hurt)
       write(*p.io, p.threshold, make_hurt_animation(id, 0.0f));
+    // The flames a caught mob is drawn with (Entity.setSharedFlagOnFire).
+    for (const FireSync& s : fire_syncs)
+      write(*p.io, p.threshold, make_shared_flags(s.entity_id, s.on_fire));
     for (const mc::world::MobDeath& death : deaths)
       write(*p.io, p.threshold, make_entity_event(death.entity_id, kEntityEventDeath));
     if (!despawn.empty())
@@ -2861,9 +2938,13 @@ double potion_unit() {
 // does not apply here (only the mobs' targeting uses that selector).
 void append_player_targets(std::vector<mc::world::PotionTarget>* out) {
   std::lock_guard<std::mutex> lock(g_players_mutex);
-  for (const Player& p : g_players)
-    out->push_back(mc::world::PotionTarget{p.entity_id, /*is_player=*/true, p.x, p.y, p.z,
-                                           0.3, 1.8, /*alive=*/!p.dead});
+  for (const Player& p : g_players) {
+    mc::world::PotionTarget target{p.entity_id, /*is_player=*/true, p.x, p.y, p.z,
+                                   0.3, 1.8, /*alive=*/!p.dead};
+    // `LivingEntity.isOnFire`, mirrored from the session thread that owns it.
+    target.on_fire = p.on_fire;
+    out->push_back(target);
+  }
 }
 
 // The mobs a potion can reach. `inverted_heal_and_harm` is the type's own tag
@@ -2883,6 +2964,7 @@ void append_mob_targets(std::vector<mc::world::PotionTarget>* out) {
     target.half_width = mob.half_width();
     target.height = mob.body_height();
     target.alive = mob.is_alive();
+    target.on_fire = mob.burning.on_fire();
     target.inverted_heal_and_harm =
         (mob.type->flags & mc::world::kMobInvertedHealAndHarm) != 0;
     out->push_back(target);
@@ -3046,6 +3128,16 @@ void apply_potion_to_mob_locked(const mc::world::PotionApplication& application,
   mc::world::Mob* mob = find_mob_locked(application.entity_id);
   if (mob == nullptr || mob->type == nullptr || !mob->is_alive())
     return;
+  // A water bottle's extinguish: `LivingEntity.extinguishFire`, and the shared
+  // flag the client draws the flames from (a mob has no effect set, so this is
+  // the whole application).
+  if (application.extinguish) {
+    if (mob->burning.on_fire()) {
+      mob->burning.extinguish();
+      packets->push_back(make_shared_flags(mob->entity_id, false));
+    }
+    return;
+  }
   if (!application.instantaneous)
     return; // no effect set to hold it
   if (!application.harm) {
@@ -3103,6 +3195,23 @@ void drain_potion_effects(PlayState& st) {
   for (const mc::world::PotionApplication& application : mine) {
     if (st.death_announced)
       return; // a corpse takes no effects (isAffectedByPotions)
+    // A water bottle's extinguish (`LivingEntity.extinguishFire`): the countdown
+    // and the shared flag the client draws the flames from, on this session's
+    // own stream.
+    if (application.extinguish) {
+      if (st.survival.burning.on_fire()) {
+        st.survival.burning.extinguish();
+        st.fire_flag_sent = false;
+        if (st.settings->world) {
+          std::lock_guard<std::mutex> lock(g_players_mutex);
+          for (Player& p : g_players)
+            if (p.entity_id == eid)
+              p.on_fire = false;
+        }
+        write(*st.io, st.threshold, mc::server::make_shared_flags(eid, false));
+      }
+      continue;
+    }
     mc::world::EffectOutcome outcome;
     if (application.instantaneous) {
       // `applyInstantaneousEffect`: the harm is a damage source of the type the
@@ -3157,14 +3266,65 @@ void apply_potion_application(const mc::world::PotionApplication& application) {
       write(*p.io, p.threshold, payload);
 }
 
+// `AbstractThrownPotion.onHitBlock`'s douse: a water bottle puts out the fire at
+// each of the six positions the module reported. A fire block is destroyed
+// (`Level.destroyBlock(pos, false, this)` — no drops), a lit campfire takes the
+// 1009 level event and has its `lit` cleared, and a candle just loses `lit`.
+void douse_potion_blocks(const std::shared_ptr<mc::world::WorldInterface>& world,
+                         const std::vector<mc::world::FireBlockPos>& positions) {
+  if (!world)
+    return;
+  for (const mc::world::FireBlockPos& pos : positions) {
+    const mc::world::BlockStateKey state = world->get_block_state(
+        tick_chunk_of(pos.x), tick_chunk_of(pos.z), tick_local_of(pos.x), pos.y,
+        tick_local_of(pos.z));
+    switch (mc::world::fire_douse_kind(state)) {
+    case mc::world::DouseKind::kNone:
+      break;
+    case mc::world::DouseKind::kFire: {
+      world->set_block_state(tick_chunk_of(pos.x), tick_chunk_of(pos.z), tick_local_of(pos.x),
+                             pos.y, tick_local_of(pos.z), {"minecraft:air", ""});
+      broadcast_block_update(pos.x, pos.y, pos.z, air_state_id());
+      break;
+    }
+    case mc::world::DouseKind::kCampfire: {
+      // `level.levelEvent(null, 1009, pos, 0)` then `setBlockAndUpdate(lit=false)`.
+      broadcast_level_event(1009, pos.x, pos.y, pos.z, 0);
+      const mc::world::BlockStateKey doused = mc::world::fire_doused_state(state);
+      if (auto id = mc::world::full_block_states().lookup(doused)) {
+        world->set_block_state(tick_chunk_of(pos.x), tick_chunk_of(pos.z), tick_local_of(pos.x),
+                               pos.y, tick_local_of(pos.z), doused);
+        broadcast_block_update(pos.x, pos.y, pos.z, *id);
+      }
+      break;
+    }
+    case mc::world::DouseKind::kCandle: {
+      const mc::world::BlockStateKey doused = mc::world::fire_doused_state(state);
+      if (auto id = mc::world::full_block_states().lookup(doused)) {
+        world->set_block_state(tick_chunk_of(pos.x), tick_chunk_of(pos.z), tick_local_of(pos.x),
+                               pos.y, tick_local_of(pos.z), doused);
+        broadcast_block_update(pos.x, pos.y, pos.z, *id);
+      }
+      break;
+    }
+    }
+  }
+}
+
 // One broken bottle: the splash sound and the potion's own colour, the despawn,
-// the effects (a splash's, or the cloud a lingering one leaves behind instead)
-// and the water branch, which is empty for everything this server can make.
-void handle_potion_impact(const mc::world::PotionImpact& impact) {
+// the effects (a splash's, a lingering potion's cloud instead, or a water
+// bottle's douse and extinguish).
+void handle_potion_impact(const mc::world::PotionImpact& impact,
+                          const std::shared_ptr<mc::world::WorldInterface>& world) {
   // `AbstractThrownPotion.onHit`: `level.levelEvent(2002/2007, blockPosition,
   // PotionContents.getColor(...))` and then `discard()`.
   broadcast_level_event(static_cast<int>(impact.level_event), impact.block_x, impact.block_y,
                         impact.block_z, static_cast<int>(impact.color));
+  // `onHitBlock` runs *before* the level event above in vanilla's call order
+  // (the block hit is resolved first), which matters only for the packet order a
+  // client sees: the douse goes out first here too.
+  if (impact.as_water && !impact.douse.empty())
+    douse_potion_blocks(world, impact.douse);
   std::lock_guard<std::mutex> lock(g_players_mutex);
   for (const auto& p : g_players)
     write(*p.io, p.threshold,
@@ -3265,7 +3425,7 @@ void tick_potions_world(int64_t delta_ticks,
   // resolved with the potion registry lock released (spawn_effect_cloud and the
   // mob paths both take locks of their own).
   for (const mc::world::PotionImpact& impact : impacts) {
-    handle_potion_impact(impact);
+    handle_potion_impact(impact, world);
     if (impact.spawns_cloud)
       spawn_effect_cloud(impact);
     for (const mc::world::PotionApplication& application : impact.applications)
@@ -3686,7 +3846,66 @@ void handle_block_place(PlayState& st, mc::net::Reader& r) {
         yaw = pl.yaw;
         break;
       }
-  } // The block comes from the stack in the hand the client used (or the other
+  }
+  if (!st.settings->world) {
+    write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(sequence)));
+    return;
+  }
+  // `FlintAndSteelItem.useOn`, which is not a block placement at all: it lights
+  // the block it clicked when that block can be lit, and otherwise puts *fire*
+  // in the cell past the face — and either way it wears the flint and steel out
+  // by one rather than consuming it. It sits above the placement path because
+  // flint and steel is not a placeable block and would be refused there, and it
+  // reads the *hand the client used* rather than `placement_source_slot` below
+  // because that helper only ever returns a slot holding a block item — which
+  // flint and steel is not.
+  const int use_slot = hand == 1 ? mc::world::kOffhandSlot : st.held_slot;
+  const std::string use_item = item_name_of(st.inventory.get(use_slot));
+  if (use_item == "minecraft:flint_and_steel") {
+    mc::world::WorldInterface& world = *st.settings->world;
+    auto floor_div16 = [](int v) -> int { return v >= 0 ? v / 16 : (v - 15) / 16; };
+    auto local_coord = [](int v) -> int {
+      return static_cast<int>(static_cast<unsigned>(v) & 0xFU);
+    };
+    const mc::world::BlockStateKey clicked =
+        world.get_block_state(floor_div16(bx), floor_div16(bz), local_coord(bx), by,
+                              local_coord(bz));
+    // A campfire or a candle lights in place (`state.setValue(LIT, true)`);
+    // nothing else here can be lit, so the fire branch is next. Vanilla plays
+    // the strike sound either way, which this server has no packet for.
+    if (mc::world::fire_can_light(clicked)) {
+      const mc::world::BlockStateKey lit = mc::world::fire_lit_state(clicked);
+      if (auto id = mc::world::full_block_states().lookup(lit)) {
+        world.set_block_state(floor_div16(bx), floor_div16(bz), local_coord(bx), by,
+                              local_coord(bz), lit);
+        broadcast_block_update(bx, by, bz, *id);
+        if (cur_gm != 1) {
+          damage_item_at(st, use_slot);
+          sync_slot(st, use_slot);
+        }
+      }
+      write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(sequence)));
+      return;
+    }
+    const mc::world::FireWorld fire = fire_world_for(world);
+    if (mc::world::fire_can_be_placed_at(fire, px, py, pz)) {
+      const mc::world::BlockStateKey state = mc::world::fire_placement_state(fire, px, py, pz);
+      if (auto id = mc::world::full_block_states().lookup(state)) {
+        world.set_block_state(floor_div16(px), floor_div16(pz), local_coord(px), py,
+                              local_coord(pz), state);
+        broadcast_block_update(px, py, pz, *id);
+        if (cur_gm != 1) {
+          damage_item_at(st, use_slot);
+          sync_slot(st, use_slot);
+        }
+      }
+    }
+    // `InteractionResult.FAIL` still acknowledges, or the client's predictor
+    // stalls on a click that placed nothing.
+    write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(sequence)));
+    return;
+  }
+  // The block comes from the stack in the hand the client used (or the other
   // hand, when that one cannot place) — not from a global "held item" string.
   // Non-block items cannot be placed, and in creative the stack is not consumed.
   const int src_slot = placement_source_slot(st, hand);
@@ -3695,10 +3914,6 @@ void handle_block_place(PlayState& st, mc::net::Reader& r) {
     return;
   }
   const std::string place_item = item_name_of(st.inventory.get(src_slot));
-  if (!st.settings->world) {
-    write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(sequence)));
-    return;
-  }
   // Resolve the held item to the state vanilla would place: the block's
   // default state, plus the properties placement computes (chest facing/type/
   // waterlogged, and the neighbour that joins the pair).
@@ -6072,6 +6287,50 @@ void step_survival(PlayState& st) {
   const mc::world::SurvivalContext ctx = survival_context(st);
   if (mc::world::tick_air(st.survival, ctx, 0.0))
     damage_player(st, source_of_type("drown"), 2.0f, kEntityEventDrownParticles);
+  // Entity.baseTick's fire block, then `applyEffectsFromBlocks`'s pass over the
+  // block the player is standing in — vanilla's order, and the reason a player
+  // standing in fire takes `in_fire` from the first tick but does not *catch*
+  // until the countdown has climbed its 20 ticks of immunity. Both damages go
+  // through the one sink every other source uses.
+  if (st.settings->world) {
+    double px = 0.0, py = 0.0, pz = 0.0;
+    player_position(st, &px, &py, &pz);
+    if (st.survival.burning.tick(/*fire_immune=*/false))
+      damage_player(st, source_of_type("on_fire"), 1.0f);
+    float fire_damage = 0.0f;
+    bool ignited = false;
+    if (mc::world::fire_entity_inside(
+            fire_world_for(*st.settings->world), px - kPlayerHalfWidth, py,
+            pz - kPlayerHalfWidth, px + kPlayerHalfWidth, py + kPlayerHeight,
+            pz + kPlayerHalfWidth, &fire_damage)) {
+      // `nextInt(1, 3)`: one or two ticks added, which a player sees as the
+      // countdown jumping rather than climbing.
+      ignited = mc::world::fire_ignite(
+          st.survival.burning, /*fire_immune=*/false, /*is_player=*/true,
+          mc::world::kFireMinTicksToAdd +
+              static_cast<int>(consume_unit() *
+                               static_cast<double>(mc::world::kFireMaxTicksToAdd -
+                                                   mc::world::kFireMinTicksToAdd)));
+      damage_player(st, source_of_type("in_fire"), fire_damage);
+    }
+    st.survival.burning.reset_if_not_burning(ignited);
+    // The flames the client draws: one packet per change, like vanilla's
+    // SynchedEntityData, on the player's own stream.
+    const bool on_fire = st.survival.burning.on_fire();
+    if (on_fire != st.fire_flag_sent) {
+      st.fire_flag_sent = on_fire;
+      const int32_t eid = current_entity_id(st);
+      if (eid >= 0) {
+        write(*st.io, st.threshold, mc::server::make_shared_flags(eid, on_fire));
+        // ...and the registry's copy, which is what a water bottle thrown by
+        // someone else reads on the tick thread.
+        std::lock_guard<std::mutex> lock(g_players_mutex);
+        for (Player& p : g_players)
+          if (p.entity_id == eid)
+            p.on_fire = on_fire;
+      }
+    }
+  }
   // LivingEntity.tick's `tickEffects()`, which runs after baseTick's air block
   // and before ServerPlayer.doTick's FoodData.tick. Each instance decides for
   // itself whether this is its tick; what it asks for then goes through the same

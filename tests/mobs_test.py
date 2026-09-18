@@ -1088,18 +1088,34 @@ def main():
         packets = drain(bot, 1.2)
         killer = next((read_spawn(b) for b in all_of(packets, CB_SPAWN_ENTITY)), None)
         assert killer is not None and killer["type"] == ET_ZOMBIE, killer
+        # The kill can already have landed in the *summon's* own drain: the mob
+        # tick runs on the server's real 50 ms clock while the player's damage
+        # only lands on the packet clock (`drain_mob_damage`), so a zombie that
+        # closes in during that 1.2 s has its hits queued and the first of them
+        # is applied by the first packet the test sends afterwards. A player left
+        # low by the fight with the first zombie can be finished off by it, and
+        # both death packets are one-shot: a batch read and thrown away takes
+        # them with it, and no later drain will ever see them again.
         kill = None
         dead = False
-        for _ in range(90):
-            tick(bot, 12)
-            packets = drain(bot, 0.15)
-            for body in all_of(packets, CB_PLAYER_COMBAT_KILL):
+        healths = [read_set_health(b) for b in all_of(packets, CB_SET_HEALTH)]
+
+        def scan(batch):
+            """Fold one batch into the kill/death/health state above."""
+            nonlocal kill, dead
+            healths.extend(read_set_health(b) for b in all_of(batch, CB_SET_HEALTH))
+            for body in all_of(batch, CB_PLAYER_COMBAT_KILL):
                 kill = read_player_combat_kill(body)
-            for eid, event in [read_entity_event(b) for b in all_of(packets, CB_ENTITY_EVENT)]:
+            for eid, event in [read_entity_event(b) for b in all_of(batch, CB_ENTITY_EVENT)]:
                 if eid == bot.entity_id and event == ENTITY_EVENT_DEATH:
                     dead = True
+
+        scan(packets)
+        for _iter in range(90):
             if kill is not None and dead:
                 break
+            tick(bot, 12)
+            scan(drain(bot, 0.15))
         assert kill is not None, "the zombie never finished the player off"
         pid, key, args = kill
         # DamageSource.getLocalizedDeathMessage: with a cause entity the key is the
@@ -1110,8 +1126,7 @@ def main():
         assert pid == bot.entity_id and key == "death.attack.mob", kill
         assert args == [bot.name, "Zombie"], kill
         assert dead, "the death must also play the entity event"
-        health = [read_set_health(b) for b in all_of(packets, CB_SET_HEALTH)]
-        assert health and health[-1][0] == 0.0, f"death must report 0 health: {health}"
+        assert healths and healths[-1][0] == 0.0, f"death must report 0 health: {healths}"
         step(f"  OK the zombie killed the player: {key}{tuple(args)}")
 
         bot.close()

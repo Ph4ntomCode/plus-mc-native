@@ -280,8 +280,7 @@ int main() {
 
     // A potion with no visible effect of its own is drawn with BASE_POTION_COLOR.
     CHECK_EQ(potion_color(contents_of("minecraft:water")), kBasePotionColor);
-    CHECK((potion_color(contents_of("minecraft:harming")) & 0xFF000000) ==
-          static_cast<int32_t>(0xFF000000));
+    CHECK((potion_color(contents_of("minecraft:harming")) & 0xFF000000u) == 0xFF000000u);
     // The colour a cloud's particle carries is `ARGB.opaque(getColor())`.
     CHECK_EQ(cloud_particle_color(contents_of("minecraft:water")),
              static_cast<uint32_t>(0xFF000000) | static_cast<uint32_t>(kBasePotionColor));

@@ -184,7 +184,9 @@ inline std::vector<uint8_t> make_remove_entity_ids(const std::vector<int32_t>& i
 // DATA_EFFECT_AMBIENCE_ID, DATA_ARROW_COUNT_ID, DATA_STINGER_COUNT_ID,
 // SLEEPING_POS_ID — so health is the second one, at 8 + 1.
 constexpr uint8_t kLivingEntityHealthIndex = 9;
-// FLOAT serializer id: EntityDataSerializers registers BYTE, INT, LONG, FLOAT.
+// BYTE serializer id, and FLOAT's: EntityDataSerializers registers BYTE, INT,
+// LONG, FLOAT, ... in that order.
+constexpr uint32_t kByteSerializerId = 0;
 constexpr uint32_t kFloatSerializerId = 3;
 
 // Mth.packDegrees: an angle in degrees as the byte Add Entity carries.
@@ -226,6 +228,27 @@ inline std::vector<uint8_t> make_mob_health(int32_t eid, float health) {
   w.u8(kLivingEntityHealthIndex);
   w.varint(kFloatSerializerId);
   w.f32(health);
+  w.u8(0xFF); // end of synched data
+  return std::move(w).take();
+}
+
+// Index of `Entity.DATA_SHARED_FLAGS_ID` in synched-entity-data order: it is the
+// *first* accessor Entity defines, so 0.
+constexpr uint8_t kSharedFlagsIndex = 0;
+// `Entity.FLAG_ONFIRE`, the bit the client draws a burning entity's flames from.
+constexpr uint8_t kSharedFlagOnFire = 0x01;
+
+// Set Entity Data carrying the shared flags of any entity — for fire, the
+// on-fire bit. `Entity.setSharedFlagOnFire` writes it through
+// `SynchedEntityData.set`, so vanilla only sends this when the value *changes*;
+// the caller is the one that remembers what it last sent.
+inline std::vector<uint8_t> make_shared_flags(int32_t eid, bool on_fire) {
+  mc::net::Writer w;
+  w.varint(static_cast<uint32_t>(mc::protocol::kPlaySetEntityDataId));
+  w.varint(static_cast<uint32_t>(eid));
+  w.u8(kSharedFlagsIndex);
+  w.varint(kByteSerializerId);
+  w.u8(on_fire ? kSharedFlagOnFire : 0x00);
   w.u8(0xFF); // end of synched data
   return std::move(w).take();
 }

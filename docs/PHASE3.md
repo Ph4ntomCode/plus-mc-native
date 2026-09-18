@@ -84,7 +84,7 @@ client is the only honest judge.
 | D | **Recipe engine + crafting** | Load the 1585 `recipe/*.json` (`crafting_shaped`/`shapeless`/`transmute`, `smelting`/`blasting`/`smoking`/`campfire_cooking`, `stonecutting`, `smithing_transform`/`trim`); crafting-table menu with a derived result slot; auto-craft matching | **done** (core + D2 recipe book) |
 | E | **Furnaces + XP/levels** | Smelting tick with fuel burn and XP yield, `set_experience`, `/xp`, level display; XP orbs | **done** |
 | F | **Survival loop B: health, hunger, damage, armour, death/respawn** | `set_health`, `update_attributes`, `damage_event`, `hurt_animation`, `entity_event`, `respawn`; damage types from `data/minecraft/damage_type`, armour points from the item table, fall/drowning/starvation; `/kill`, `/damage` | **done** |
-| G | **Status effects + enchantment basics** | `update_mob_effect` / `remove_mob_effect`, effect registry from data, `/effect`; enchantments from  `data/minecraft/enchantment` with `/enchant` (the table itself lands in Phase 4); the follow-ups wire `minecraft:consumable` end to end — `on_consume_effects` (a golden apple's Absorption and Regeneration), the `use_remainder` / `use_cooldown` pair (a stew hands its bowl back, a chorus fruit cannot be spammed) and `minecraft:potion_contents` (a drunk potion applies its effects — instant ones at once, lasting ones installed — and leaves the glass bottle behind) — add a brewing stand with the real mixes (a potion can be *made*, not only `/give`n), and give the two thrown potions a real entity: a splash breaks and applies its effects in a 4 x 2 x 4 box with distance falloff, a lingering one leaves a cloud that keeps ticking | **done** |
+| G | **Status effects + enchantment basics** | `update_mob_effect` / `remove_mob_effect`, effect registry from data, `/effect`; enchantments from  `data/minecraft/enchantment` with `/enchant` (the table itself lands in Phase 4); the follow-ups wire `minecraft:consumable` end to end — `on_consume_effects` (a golden apple's Absorption and Regeneration), the `use_remainder` / `use_cooldown` pair (a stew hands its bowl back, a chorus fruit cannot be spammed) and `minecraft:potion_contents` (a drunk potion applies its effects — instant ones at once, lasting ones installed — and leaves the glass bottle behind) — add a brewing stand with the real mixes (a potion can be *made*, not only `/give`n), and give the two thrown potions a real entity: a splash breaks and applies its effects in a 4 x 2 x 4 box with distance falloff, a lingering one leaves a cloud that keeps ticking; and make *fire* real — flint and steel places `minecraft:fire` (and lights campfires and candles), a living entity standing in it catches for eight seconds and burns, and a thrown water bottle douses the block and puts the entity out | **done** |
 | I | **Mobs (off-track)** | The first entities the server *simulates*: six types (`zombie`, `spider`, `pig`, `cow`, `sheep`, `chicken`), A* pathing over walkable cells, gravity/collision/jump, a hostile `MeleeAttackGoal` and a passive stroll, mob→player attacks through the damage pipeline and player→mob attacks back, death with loot and experience orbs, `/summon` and `/mobs` | **done** |
 | J | **Serverbound packet audit** (off-track) | Every handler that names a *place* measured against where the player says it is: block interaction range on placement and digging (`isWithinBlockInteractionRange(pos, 1.0)`, 5.5 blocks), the `use_item_on` cursor check, `set_creative_mode_slot`'s `hasInfiniteMaterials` gate, and `AbstractContainerMenu.stillValid` closing a menu the player has walked away from | **done** |
 | H | **Tier A gate** | A scripted scenario suite covering the Tier-A list end-to-end, run in CI | planned |
@@ -2677,12 +2677,11 @@ exact curve is pinned in the unit test, where the geometry is the test's own.
   is not air and not a fluid, so it stops on the grass and the torch vanilla
   would let it pass through, and it can never break on a partial box.
 - **Fluids.** A potion in water keeps its air drag instead of 0.8 and spawns no
-  bubble-column particles. The water branch's block half (dousing `minecraft:fire`,
-  candles and campfires) and its entity half (extinguishing, `isSensitiveToWater`)
-  are implemented but unfalsifiable here: nothing in this server can be on fire
-  and none of the six mobs is water-sensitive, so a water bottle splashes and does
-  nothing. The predicates hang off `PotionEnvironment` so a fire model can switch
-  them on.
+  bubble-column particles. The water branch's `isSensitiveToWater` half is still
+  unreachable — none of the six mobs is in
+  `#minecraft:sensitive_to_water` — so a water bottle hurts nobody; its two other
+  halves are real: the fire/candle/campfire douse and the entity extinguish both
+  act, now that fire exists (see the fire section below).
 - **A mob holds no lasting effects.** A splash potion's *instantaneous* effects
   land on any living entity, but a mob has no effect set to hold the rest — the
   boundary `world/effect.h` already documents — so poison or slowness thrown at a
@@ -2700,3 +2699,154 @@ exact curve is pinned in the unit test, where the geometry is the test's own.
   vanilla would bounce back passes through.
 - **A cloud's contents are fixed at the spawn**, since nothing here can add a
   custom effect to one after it lands.
+
+## Milestone G follow-up — fire, burning and dousing (done)
+
+Fire existed only as a *predicate*. A water bottle knew that a target could be
+"on fire" and that a block could be doused, but nothing in the world could be on
+fire and nothing could burn, so `AbstractThrownPotion.onHitBlock`'s six-position
+douse and `onHitAsWater`'s `extinguishFire` were code nobody could reach. This
+milestone gives `minecraft:fire` real placement and survival rules, gives a
+living entity a real `remainingFireTicks`, and puts both halves of the water
+bottle on the wire.
+
+### The data
+
+- **`tools/gen_fire_table.py`** transcribes `FireBlock.bootStrap()` — 175 blocks
+  with their `igniteOdds` and `burnOdds` — into
+  `data/vanilla/26.2/fire_flammability.tsv` and `src/world/fire_table.h`. It is
+  code, not a datapack in 26.2, so there is no report to read it from.
+  `canBurn` — the ignite odds being non-zero — is what decides where fire may
+  *exist*; the burn odds are the half that spreading would need and are carried
+  unused.
+
+### What landed
+
+- **`src/world/fire.{h,cpp}`** — the rules, pure and session-free:
+  - `fire_placement_state` is `BaseFireBlock.getState` / `FireBlock
+    .getStateForPlacement`: soul fire over `#minecraft:soul_fire_base_blocks`
+    (soul sand, soul soil), else fire at age 0 — the default state when the block
+    below is burnable or sturdy, or with its five connection properties answering
+    which neighbour burns when it is not;
+  - `fire_can_survive` is `FireBlock.canSurvive`: a sturdy block below *or* a
+    burning neighbour, with the soul-fire case answered by its base block;
+    `fire_can_be_placed_at` adds `Level.isEmptyBlock`;
+  - `fire_entity_inside` is `BaseFireBlock.entityInside`: the box walked cell by
+    cell with its bounds pulled in by 1e-7 (so a box resting exactly on a cell
+    boundary does not reach into it), 1.0 damage for fire and 2.0 for soul fire,
+    and vanilla's "the block the box was checked through last wins";
+  - `fire_douse_positions` is `onHitBlock`'s four-way douse, as data: the six
+    positions — the cell the bottle was in, the block it hit, and that cell's four
+    horizontals — in vanilla's own order, with `DouseKind` saying what each one is
+    (a fire to destroy, a lit campfire, a lit candle);
+  - **`Burning`** is `Entity.remainingFireTicks` and the four things vanilla reads
+    it for, shared by the player and the mobs because `baseTick`, the block pass
+    and `fireIgnite` are the same code for both. The countdown is *signed* and that
+    is the whole trick: it idles at `-getFireImmuneTicks()` (a player's 20, a
+    mob's 0), `fireIgnite` walks it up one tick at a time, and it is the reason a
+    player gets a full second of standing in a fire before they catch while a mob
+    catches on the first tick.
+- **The item** — `FlintAndSteelItem.useOn` in `handle_block_place`: light a
+  campfire or a candle in place (`state.setValue(LIT, true)`), else place fire in
+  the cell past the clicked face when `canBePlacedAt` allows it. Either way the
+  flint and steel is *damaged*, not consumed, and a creative player's is not.
+- **The entity half** — the player's fire tick in the packet-driven survival
+  clock and a mob's in `tick_mobs`, in `LivingEntity.tick`'s own order:
+  `baseTick`'s 1.0 `minecraft:on_fire` every 20 ticks (through `hurtServer`, so
+  armour does not apply — `on_fire` bypasses it), then the block the entity is
+  standing in (`BaseFireBlock.entityInside`: ignite, then `minecraft:in_fire`,
+  which armour *does* reduce), then `reset_if_not_burning`. The flames the client
+  draws are the shared on-fire flag, sent as a diff on both paths — the session's
+  own stream for the player, and `tick_mobs_world`'s fire syncs for a mob — and
+  mirrored into the player registry, where the potion tick reads it.
+- **The water bottle's two live halves** — `douse_potion_blocks` destroys a fire
+  block, unlights a campfire (with vanilla's `levelEvent 1009`) and unlights a
+  candle at the six positions the module reported; the extinguish clears the
+  countdown and the shared flag, on the player's own session tick and on the tick
+  thread for a mob, so `AbstractThrownPotion.onHitAsWater` is now observable end
+  to end.
+
+### Three bugs the work turned up
+
+1. **A mob's fire pass was switched off.** The block pass inside the mob tick was
+   guarded by `if (false && env.get_block)` — a leftover from a first draft that
+   made every mob fire path unreachable: no ignition, no flames, no
+   `caught_fire` report and no `in_fire` damage. The wire test could not have
+   caught it (nothing lights a mob on fire over the wire), so the guard is now
+   the real condition, and `tests/mob_test.cpp`'s fire coverage is what pins it.
+2. **The bare candle was not a candle.** `#minecraft:candles` and
+   `#minecraft:candle_cakes` are 17 members each: the dyed ones *and* the bare
+   `minecraft:candle` / `minecraft:candle_cake`. The first draft's
+   `ends_with("_candle")` suffix rule matched the sixteen and missed the two, so
+   the plain candle could not be lit, doused or — since `fire_douse_kind` runs in
+   the same family — ever recognise itself. Caught by the unit test's own
+   membership table.
+3. **The flint and steel branch was dead code.** `handle_block_place` resolved
+   the placement stack with `placement_source_slot`, which only ever returns a
+   slot holding a **block** item — and flint and steel is not one, so the branch
+   below it could never run: a survival client clicking flint and steel got an ack
+   and nothing else. It now resolves the *hand the client used* (main hand or
+   offhand) and sits above the placement path, which is also what the offhand case
+   needs.
+
+A fourth finding is in the test rather than the code, and it is worth recording
+because it cost two debugging sessions: `tests/mobs_test.py`'s last step lost the
+death packets. The mob tick runs on the server's real 50 ms clock, so the mobs the
+test summons keep attacking while the *player's* damage only lands on the packet
+clock the test drives — and by step 8 a player left low by the earlier zombie
+fight can be finished off by the first hit the summon's own `drain` advances. Both
+death packets (`player_combat_kill` and the death `entity_event`) are one-shot, so
+a batch read and thrown away takes them with it, and the loop that followed waited
+forever for something that had already arrived. It now folds that batch into the
+same scan as the loop's own.
+
+### Verification
+
+- **Unit — `tests/fire_test.cpp` (`ctest -R fire`):** the 175-row flammability
+  table's sortedness and spot odds, the waterlogged refusal, the names and
+  `Level.isEmptyBlock`, the placement state's soul-fire and connection-property
+  branches, `canSurvive`/`canBePlacedAt`, `Direction`'s six steps and the douse's
+  six positions in order, all three douse kinds plus the unlit/none cases, the
+  `lit` flipping for campfires and candles, the whole signed countdown (grace
+  period, the 1.0 tick, lava, fire immunity, `clearFire`, the idle reset, and
+  `fireIgnite` on a player against a mob), and `entityInside`'s box walk with its
+  1e-7 pull-in and soul fire's 2.0.
+- **Wire — `tests/fire_test.py` (`ctest -R fire-wire`):** a 3x3 stone floor laid
+  with real `use_item_on` packets, then flint and steel on the block below the
+  player's own feet, which puts `minecraft:fire` (state 3406) in the cell they are
+  standing in *and* wears the tool by one rather than consuming it; the player
+  then burns — `minecraft:in_fire` on the first tick with its health drop and
+  `minecraft:on_fire` once the countdown reaches zero, plus the shared-flags
+  packet that draws the flames — and a thrown splash water bottle breaks on the
+  fire block, raises level event 2002, douses it back to air, sends the flags
+  again with the bit clear and ends the `in_fire` damage.
+- **`51/51` ctest**, and a from-scratch build with `-Wall -Wextra` that emits no
+  warning.
+
+### Honest limitations
+
+- **Fire does not spread, age out or burn blocks down.** `FireBlock.tick` is a
+  random *block* tick, which needs the per-chunk block-tick loop this server does
+  not have (the same reason a furnace only ticks while it is open) and the
+  burn-odds half of the same table. A fire that is lit therefore stays lit, on
+  whatever it was lit on, until something douses or breaks it.
+- **Nothing is fire-immune.** `Entity.fireImmune()` is a property of the entity
+  *type* and neither a player nor any of the six mobs sets it, so the parameter is
+  threaded through for correctness and is always false in play — which also means
+  a mob standing in fire simply burns to death.
+- **The `burning_time` attribute is not applied.** `LivingEntity.igniteForTicks`
+  scales by it, and it is only ever modified by equipment this server does not
+  model, so it stays 1.0.
+- **Fire's portal branch is missing.** `BaseFireBlock.getState` and `onPlace` look
+  for a portal shape in an obsidian frame; nothing here can build one, so an
+  obsidian frame lights no portal. `canBePlacedAt`'s answer is unaffected — the
+  portal case only ever widens what is allowed.
+- **Soul fire's light, and every sound and particle, are absent.** This server
+  sends no sound packets at all, so flint and steel's strike, a candle's
+  extinguish and a player's own fire break (`levelEvent 1009` from
+  `playerWillDestroy`) are silent; the water douse's 1009 for a campfire *is*
+  sent, because that one is the potion's own packet. Candle smoke is not spawned.
+- **`is_sturdy` is still "not air and not a fluid".** There are no collision
+  shapes, so fire's survival rule inherits the same approximation the mobs, orbs
+  and potions collide with: a fence, a slab or a torch counts as a full supporting
+  face.

@@ -622,7 +622,20 @@ MobTickReport tick_mobs(std::vector<Mob>& mobs, const MobEnvironment& env) {
     }
     const double before_x = mob.x, before_y = mob.y, before_z = mob.z;
     const float before_yaw = mob.yaw;
+    const bool was_on_fire = mob.burning.on_fire();
     ++mob.age;
+    // Entity.baseTick's fire block: the countdown, and the 1.0 `minecraft:on_fire`
+    // damage every 20 ticks of it. A mob's `getFireImmuneTicks` is 0, so unlike a
+    // player it has no grace period at all before it catches.
+    if (mob.burning.tick(/*fire_immune=*/false)) {
+      // `minecraft:on_fire` is in DamageTypeTags.BYPASSES_ARMOR.
+      if (hurt_mob(mob, 1.0f, -1, {}, 0.0, 0.0, 0.0, /*bypasses_armor=*/true).accepted)
+        report.hurt.push_back(mob.entity_id);
+      if (!mob.is_alive()) {
+        record_death(mob);
+        continue;
+      }
+    }
     if (mob.invulnerable_time > 0.0f)
       mob.invulnerable_time = std::max(0.0f, mob.invulnerable_time - 1.0f);
     if (mob.attack_cooldown > 0)
@@ -689,10 +702,41 @@ MobTickReport tick_mobs(std::vector<Mob>& mobs, const MobEnvironment& env) {
         report.hurt.push_back(mob.entity_id);
     }
 
+    // --- the block the mob is standing in (`LivingEntity.tick` ->
+    // `applyEffectsFromBlocks`) ---
+    // BaseFireBlock.entityInside: ignite, then take the block's own damage (1.0
+    // for fire, 2.0 for soul fire) on every tick the box overlaps it. A mob has
+    // no `nextInt(1, 3)` — that is a player's — and its idle countdown is 0, so
+    // the eight-second ignite lands on the first tick.
+    {
+      float fire_damage = 0.0f;
+      bool ignited = false;
+      if (env.get_block) {
+        mc::world::FireWorld fire;
+        fire.get_block = env.get_block;
+        const double half = mob.half_width();
+        if (mc::world::fire_entity_inside(fire, mob.x - half, mob.y, mob.z - half, mob.x + half,
+                                          mob.y + mob.body_height(), mob.z + half,
+                                          &fire_damage)) {
+          ignited = mc::world::fire_ignite(mob.burning, /*fire_immune=*/false,
+                                           /*is_player=*/false, 0);
+          // `minecraft:in_fire` is *not* in DamageTypeTags.BYPASSES_ARMOR.
+          if (hurt_mob(mob, fire_damage, -1, {}, 0.0, 0.0, 0.0).accepted)
+            report.hurt.push_back(mob.entity_id);
+        }
+      }
+      mob.burning.reset_if_not_burning(ignited);
+    }
+
     if (!mob.is_alive()) {
       record_death(mob);
       continue;
     }
+
+    // The flames the clients draw (Entity.setSharedFlagOnFire through
+    // SynchedEntityData.set, which only fires on a change).
+    if (mob.burning.on_fire() != was_on_fire)
+      report.caught_fire.push_back(mob.entity_id);
 
     if (mob.x != before_x || mob.y != before_y || mob.z != before_z || mob.yaw != before_yaw)
       report.moved.push_back(mob.entity_id);

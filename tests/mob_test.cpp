@@ -15,6 +15,11 @@
 //     chase that ignores line of sight, and a blind mob cannot land a blow,
 //   * hurt_mob: the armour step, the invulnerability window, knockback, death
 //     attribution and the death report,
+//   * fire: a mob standing in a `minecraft:fire` block catches on the first tick
+//     (it has no `getFireImmuneTicks` to walk up from) for the full eight
+//     seconds, reports the flame flag on the change, takes `minecraft:in_fire`
+//     while it is inside, and then burns down for eight `minecraft:on_fire`
+//     ticks once it is out,
 //   * the entity loot table (resolve_mob_drops) and the mob packets' bytes.
 #include <cmath>
 #include <cstdio>
@@ -38,6 +43,15 @@ static int failures = 0;
   do {                                                                                             \
     if (!(cond)) {                                                                                 \
       std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);                         \
+      ++failures;                                                                                  \
+    }                                                                                              \
+  } while (0)
+
+#define CHECK_EQ(a, b)                                                                             \
+  do {                                                                                             \
+    const long long va = static_cast<long long>(a), vb = static_cast<long long>(b);                \
+    if (va != vb) {                                                                                \
+      std::fprintf(stderr, "FAIL %s:%d: %s == %lld, want %lld\n", __FILE__, __LINE__, #a, va, vb);  \
       ++failures;                                                                                  \
     }                                                                                              \
   } while (0)
@@ -524,6 +538,74 @@ void test_hurt_then_tick_reports_hurt() {
   CHECK(saw_hurt); // the landing raised a hurt animation
 }
 
+void test_fire_burns_a_mob() {
+  // A mob standing in a fire block. `LivingEntity.tick -> applyEffectsFromBlocks`
+  // runs `BaseFireBlock.entityInside` for it every tick: the mob catches on the
+  // *first* one (its `getFireImmuneTicks` is 0, where a player's is 20) for the
+  // full eight seconds, takes `minecraft:in_fire` while it is inside, and reports
+  // the flame-flag change exactly once.
+  auto lit = std::make_shared<bool>(true);
+  MobEnvironment env = flat_world();
+  env.get_block = [lit](int, int y, int) {
+    if (*lit && y == 1)
+      return BlockStateKey{"minecraft:fire", "age=0"};
+    return BlockStateKey{"minecraft:air", ""};
+  };
+  std::vector<Mob> mobs{make_mob("zombie", 0.5, 1.0, 0.5)};
+  CHECK(mobs[0].health == 20.0f);
+  CHECK(!mobs[0].burning.on_fire());
+
+  int flames_on = 0;
+  bool took_fire_damage = false;
+  for (int i = 0; i < 3; ++i) {
+    const MobTickReport report = tick_mobs(mobs, env);
+    CHECK(!mobs.empty());
+    if (!report.hurt.empty())
+      took_fire_damage = true;
+    for (int32_t id : report.caught_fire) {
+      CHECK(id == mobs[0].entity_id);
+      CHECK(mobs[0].burning.on_fire());
+      ++flames_on;
+    }
+  }
+  CHECK(took_fire_damage); // `minecraft:in_fire` landed
+  CHECK_EQ(flames_on, 1);  // `setSharedFlagOnFire` only sends on the change
+  CHECK(mobs[0].burning.on_fire());
+  CHECK_EQ(mobs[0].burning.remaining_ticks, 160); // `igniteForSeconds(8.0f)`
+  CHECK(mobs[0].health < 20.0f);
+
+  // Out of the fire, the eight seconds burn down: `minecraft:on_fire` every 20
+  // ticks (it bypasses armour, so each is a full 1.0) and the flag flips back
+  // once at the end. A mob's idle countdown is 0, not a player's -20.
+  *lit = false;
+  const float before = mobs[0].health;
+  int flames_off = 0;
+  int on_fire_hits = 0;
+  for (int i = 0; i < 200; ++i) {
+    const MobTickReport report = tick_mobs(mobs, env);
+    CHECK(!mobs.empty());
+    for (int32_t id : report.hurt)
+      if (id == mobs[0].entity_id)
+        ++on_fire_hits;
+    for (int32_t id : report.caught_fire) {
+      CHECK(id == mobs[0].entity_id);
+      CHECK(!mobs[0].burning.on_fire());
+      ++flames_off;
+    }
+  }
+  CHECK(!mobs[0].burning.on_fire());
+  CHECK_EQ(mobs[0].burning.remaining_ticks, 0);
+  CHECK_EQ(flames_off, 1);
+  // The countdown is 160 ticks and `baseTick` hurts on the twentieth, so eight
+  // ticks of the burn are due. The *first* of them can still fall inside the
+  // tail of the last `in_fire` hit's ten-tick cooldown
+  // (`LivingEntity.hurtServer`'s `invulnerableTime > 10` gate), which swallows
+  // it — so the hits that land are counted from the report rather than assumed,
+  // and each is a full point because `minecraft:on_fire` bypasses armour.
+  CHECK(on_fire_hits >= 6);
+  CHECK_NEAR(before - mobs[0].health, static_cast<float>(on_fire_hits), 1e-3);
+}
+
 void test_attack_reach() {
   Mob mob = make_mob("zombie", 0.5, 1.0, 0.5);
   // Eye position at the mob's own feet: always in reach.
@@ -653,6 +735,7 @@ int main() {
   test_hurt_knockback_and_death();
   test_fall_damage_kills();
   test_hurt_then_tick_reports_hurt();
+  test_fire_burns_a_mob();
   test_attack_reach();
   test_mob_loot();
   test_packets();

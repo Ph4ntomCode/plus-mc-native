@@ -138,6 +138,12 @@ bool chest_waterlogged(std::string_view props);
 // e.g. chest_props("north", "left", false) -> "facing=north,type=left,waterlogged=false".
 std::string chest_props(std::string_view facing, std::string_view type, bool waterlogged);
 
+// The value of `key` in a canonical "a=1,b=2" properties string, or an empty
+// string when the property is absent. The reader `with_property`'s comment
+// describes below, for the callers that only want to *ask* (is this campfire
+// lit, is this block waterlogged).
+std::string block_property(std::string_view props, std::string_view key);
+
 // `props` with `key` set to `value`, added when absent, kept in the canonical
 // key-sorted form the block-state table stores (so the result looks up). This
 // is how the world tick flips a furnace's `lit` property while leaving its

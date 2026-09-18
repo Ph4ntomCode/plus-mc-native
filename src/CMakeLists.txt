@@ -24,6 +24,7 @@ add_library(plusmc-core STATIC
   world/effect.cpp
   world/enchantment.cpp
   world/experience_orb.cpp
+  world/fire.cpp
   world/mob.cpp
   world/pathfinding.cpp
   world/survival.cpp

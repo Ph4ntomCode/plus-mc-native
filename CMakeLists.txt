@@ -240,6 +240,17 @@ if(BUILD_TESTING)
   add_test(NAME potion-projectile
     COMMAND plusmc-potion-projectile-test)
 
+  # The milestone G follow-up: fire — the generated flammability table, the
+  # placement/survival rules, the water bottle's douse, the burning countdown
+  # and `BaseFireBlock.entityInside`'s box walk.
+  add_executable(plusmc-fire-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/fire_test.cpp)
+  target_link_libraries(plusmc-fire-test PRIVATE plusmc-core)
+  if(WARNINGS_AS_ERRORS OR PLUSMC_WERROR)
+    target_compile_options(plusmc-fire-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME fire
+    COMMAND plusmc-fire-test)
+
   # The milestone G follow-up: brewing a potion in world — the generated
   # brewing table (PotionBrewing.addVanillaMixes), its lookups and `mix`, the
   # brewing stand's 400-tick serverTick, the `has_bottle_0..2` bits, the
@@ -434,6 +445,14 @@ if(BUILD_TESTING)
         add_test(NAME thrown-potion-wire
           COMMAND ${Python3_EXECUTABLE}
                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/thrown_potion_test.py
+                  $<TARGET_FILE:plusmc>)
+        # The milestone G follow-up: fire over the real wire protocol —
+        # flint and steel lighting real fire (and wearing out, not consumed),
+        # the player catching fire and burning, and a thrown water bottle
+        # dousing the block and extinguishing the player.
+        add_test(NAME fire-wire
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/fire_test.py
                   $<TARGET_FILE:plusmc>)
         # Milestone I: mobs over the real wire protocol — /summon, a hostile
         # mob chasing and hitting the player, the player killing it for loot

@@ -57,6 +57,7 @@
 #include <string_view>
 #include <vector>
 
+#include "world/fire.h"
 #include "world/mob_table.h"
 #include "world/pathfinding.h"
 
@@ -145,6 +146,10 @@ struct MobEnvironment {
   // Whether the block at those world coordinates stops a mob. May be empty (the
   // void world): then nothing is solid, no cell is walkable and mobs simply fall.
   std::function<bool(int, int, int)> is_solid;
+  // The block at those coordinates, for the fire a mob is standing in
+  // (world/fire.h). Empty means no block is fire, which is what a bare unit test
+  // wants.
+  std::function<mc::world::BlockStateKey(int, int, int)> get_block;
   // One uniform draw in [0, 1): target scans, stroll directions and attack
   // timing. The caller owns the randomness so a test can pin it.
   std::function<double()> unit_random;
@@ -163,6 +168,9 @@ enum class MobGoal : uint8_t {
 struct Mob {
   int32_t entity_id = 0;
   const GeneratedMob* type = nullptr;
+  // Entity.remainingFireTicks (world/fire.h). A mob's `getFireImmuneTicks` is
+  // 0, so this idles at 0 rather than at a player's -20.
+  Burning burning;
   // Position of the feet centre, delta movement in blocks per tick, yaw in
   // degrees (Entity.getYRot; 0 faces +z, and the look vector is
   // (-sin yaw, 0, cos yaw)).
@@ -316,6 +324,7 @@ struct MobTickReport {
   std::vector<int32_t> moved;   // position and/or yaw changed: send a sync
   std::vector<MobAttack> attacks;
   std::vector<int32_t> hurt;    // took damage: play the hurt animation
+  std::vector<int32_t> caught_fire; // `setSharedFlagOnFire` changed: send the flag
   std::vector<MobDeath> deaths;
 };
 

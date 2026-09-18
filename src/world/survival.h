@@ -12,9 +12,13 @@
 //
 // Deliberately out of scope, and why:
 //   * shields/totems/knockback (no combat), armour durability (no armour
-//     damage model), fire and freezing;
+//     damage model), freezing;
 //   * mob effects on anything but a player: the ActiveEffects container below is
 //     the player's, and this server's mobs have their own damage model.
+//
+// Fire *is* modelled now, but not here: `SurvivalState::burning` is the
+// countdown (world/fire.h) and the session drives it, because the tick that
+// ignites an entity is the block it is standing in.
 #pragma once
 
 #include <cstdint>
@@ -23,6 +27,7 @@
 #include "world/damage_table.h"
 #include "world/effect.h"
 #include "world/enchantment.h"
+#include "world/fire.h"
 
 namespace mc::world {
 
@@ -57,6 +62,10 @@ struct SurvivalState {
   float invulnerable_time = 0.0f;
   float last_hurt = 0.0f;
   bool dead = false;
+  // Entity.remainingFireTicks, owed to a different method than everything else
+  // here (Entity.baseTick rather than LivingEntity), and started at a player's
+  // idle depth of -20 rather than at zero.
+  Burning burning = player_burning();
   // LivingEntity.activeEffects. The status effects on this player, which the
   // survival tick advances and the damage pipeline reads (Resistance). Reset
   // with the rest of the struct on respawn, which is what
