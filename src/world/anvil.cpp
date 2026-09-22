@@ -16,11 +16,13 @@
 #include <set>
 #include <tuple>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
 #include "core/log.h"
 #include "world/nbt.h"
+#include "world/world_light.h"
 
 namespace mc::world {
 
@@ -740,27 +742,125 @@ std::optional<Chunk> AnvilWorld::load_chunk(int cx, int cz) const {
   return impl_->load_locked(cx, cz);
 }
 
+const Chunk* AnvilWorld::cached_chunk_locked(int cx, int cz) const {
+  const std::pair<int, int> key = std::make_pair(cx, cz);
+  // A dirty (mutated, not yet saved) column is authoritative.
+  auto dit = impl_->dirty_store.find(key);
+  if (dit != impl_->dirty_store.end())
+    return &dit->second;
+  auto it = impl_->lru_map.find(key);
+  if (it != impl_->lru_map.end()) {
+    if (!it->second->second)
+      return nullptr; // cached miss: the chunk is known absent on disk
+    impl_->lru_order.splice(impl_->lru_order.begin(), impl_->lru_order, it->second);
+    return &*it->second->second;
+  }
+  // A miss populates the LRU (or caches the miss); the entry then stays put
+  // until the caller releases the lock. `load_locked` may evict a *different*
+  // column, never this one, so the pointer is stable for the caller's use.
+  impl_->load_locked(cx, cz);
+  it = impl_->lru_map.find(key);
+  if (it == impl_->lru_map.end() || !it->second->second)
+    return nullptr;
+  return &*it->second->second;
+}
+
 BlockStateKey AnvilWorld::get_block_state(int cx, int cz, int x, int y, int z) const {
   static const BlockStateKey kAir{"minecraft:air", ""};
   if (!valid_)
     return kAir;
   std::lock_guard<std::mutex> lock(impl_->mu);
-  const std::pair<int, int> key = std::make_pair(cx, cz);
-  // A dirty (mutated, not yet saved) column is authoritative.
-  auto dit = impl_->dirty_store.find(key);
-  if (dit != impl_->dirty_store.end())
-    return dit->second.block_state_at(x, y, z);
-  auto it = impl_->lru_map.find(key);
-  if (it != impl_->lru_map.end()) {
-    if (!it->second->second)
-      return kAir; // cached miss: chunk is known absent on disk
-    impl_->lru_order.splice(impl_->lru_order.begin(), impl_->lru_order, it->second);
-    return it->second->second->block_state_at(x, y, z);
-  }
-  auto chunk = impl_->load_locked(cx, cz);
-  if (!chunk)
+  const Chunk* chunk = cached_chunk_locked(cx, cz);
+  if (chunk == nullptr)
     return kAir;
   return chunk->block_state_at(x, y, z);
+}
+
+uint64_t AnvilWorld::random_tick_sections(int cx, int cz) const {
+  if (!valid_)
+    return 0;
+  std::lock_guard<std::mutex> lock(impl_->mu);
+  const Chunk* chunk = cached_chunk_locked(cx, cz);
+  if (chunk == nullptr)
+    return 0;
+  uint64_t mask = 0;
+  const int count = std::min(section_count(), 64);
+  for (int i = 0; i < count; ++i) {
+    if (static_cast<size_t>(i) < chunk->sections.size() &&
+        chunk->sections[static_cast<size_t>(i)].random_tick_blocks > 0)
+      mask |= (1ull << i);
+  }
+  return mask;
+}
+
+bool AnvilWorld::has_chunk_light(int cx, int cz) const {
+  if (!valid_)
+    return false;
+  std::lock_guard<std::mutex> lock(impl_->mu);
+  const Chunk* chunk = cached_chunk_locked(cx, cz);
+  return chunk != nullptr && chunk_has_light(*chunk);
+}
+
+int AnvilWorld::raw_brightness(int x, int y, int z, int sky_darken) const {
+  if (!valid_)
+    return 0;
+  const int cx = x >= 0 ? x / 16 : (x - 15) / 16;
+  const int cz = z >= 0 ? z / 16 : (z - 15) / 16;
+  std::lock_guard<std::mutex> lock(impl_->mu);
+  const Chunk* chunk = cached_chunk_locked(cx, cz);
+  if (chunk == nullptr)
+    return 0;
+  return chunk_raw_brightness(*chunk, x - cx * 16, y, z - cz * 16, sky_darken);
+}
+
+int AnvilWorld::light_level(LightLayer layer, int x, int y, int z) const {
+  if (!valid_)
+    return 0;
+  const int cx = x >= 0 ? x / 16 : (x - 15) / 16;
+  const int cz = z >= 0 ? z / 16 : (z - 15) / 16;
+  std::lock_guard<std::mutex> lock(impl_->mu);
+  const Chunk* chunk = cached_chunk_locked(cx, cz);
+  if (chunk == nullptr)
+    return 0;
+  return chunk_light_level(*chunk, x - cx * 16, y, z - cz * 16, layer);
+}
+
+int AnvilWorld::motion_blocking_height(int x, int z) const {
+  const int min_y = min_section_y_ * 16;
+  if (!valid_)
+    return min_y;
+  const int cx = x >= 0 ? x / 16 : (x - 15) / 16;
+  const int cz = z >= 0 ? z / 16 : (z - 15) / 16;
+  std::lock_guard<std::mutex> lock(impl_->mu);
+  const Chunk* chunk = cached_chunk_locked(cx, cz);
+  if (chunk == nullptr)
+    return min_y; // no column on disk: the fallback emitter's all-air column
+  return chunk_motion_blocking_height(*chunk, x - cx * 16, z - cz * 16);
+}
+
+int AnvilWorld::world_surface_height(int x, int z) const {
+  const int min_y = min_section_y_ * 16;
+  if (!valid_)
+    return min_y;
+  const int cx = x >= 0 ? x / 16 : (x - 15) / 16;
+  const int cz = z >= 0 ? z / 16 : (z - 15) / 16;
+  std::lock_guard<std::mutex> lock(impl_->mu);
+  const Chunk* chunk = cached_chunk_locked(cx, cz);
+  if (chunk == nullptr)
+    return min_y;
+  return chunk_world_surface_height(*chunk, x - cx * 16, z - cz * 16);
+}
+
+std::string AnvilWorld::biome_name_at(int x, int y, int z) const {
+  if (!valid_)
+    return "minecraft:the_void";
+  const int cx = x >= 0 ? x / 16 : (x - 15) / 16;
+  const int cz = z >= 0 ? z / 16 : (z - 15) / 16;
+  std::lock_guard<std::mutex> lock(impl_->mu);
+  const Chunk* chunk = cached_chunk_locked(cx, cz);
+  if (chunk == nullptr)
+    return "minecraft:the_void";
+  return chunk_biome_at(*chunk, x - cx * 16, y, z - cz * 16);
 }
 
 std::optional<std::reference_wrapper<Chunk>> AnvilWorld::modify_chunk(int cx, int cz) {
@@ -768,7 +868,13 @@ std::optional<std::reference_wrapper<Chunk>> AnvilWorld::modify_chunk(int cx, in
     return std::nullopt;
   std::lock_guard<std::mutex> lock(impl_->mu);
   const std::pair<int, int> key = std::make_pair(cx, cz);
-  // If dirty already, return it
+  // The chunk a reader is answered with: `dirty_store` wins when it holds the
+  // case (`cached_chunk_locked`, `load_locked`), the LRU entry otherwise. The
+  // caller mutates *through the returned reference*, so it has to address that
+  // same object — a reference into the LRU *mirror* would be written and then
+  // dropped the next time the mirror is resynced from the dirty copy, which is
+  // what a relight would have looked like: a change reported every tick that
+  // never reaches a reader.
   auto dit = impl_->dirty_store.find(key);
   if (dit != impl_->dirty_store.end()) {
     auto it = impl_->lru_map.find(key);
@@ -787,14 +893,13 @@ std::optional<std::reference_wrapper<Chunk>> AnvilWorld::modify_chunk(int cx, in
       }
       impl_->lru_order.emplace_front(key, dit->second);
       impl_->lru_map[key] = impl_->lru_order.begin();
-      auto lit = impl_->lru_map[key];
-      if (lit->second)
-        return std::ref(*lit->second);
-      return std::optional<std::reference_wrapper<Chunk>>{};
+    } else {
+      impl_->lru_order.splice(impl_->lru_order.begin(), impl_->lru_order, it->second);
+      it->second->second = dit->second;
     }
-    impl_->lru_order.splice(impl_->lru_order.begin(), impl_->lru_order, it->second);
-    it->second->second = dit->second;
-    return std::ref(*it->second->second);
+    // A `std::map` node, so this reference survives later insertions; it is the
+    // world's own copy of the column, not the LRU's.
+    return std::ref(dit->second);
   }
   auto it = impl_->lru_map.find(key);
   if (it == impl_->lru_map.end()) {
@@ -820,10 +925,8 @@ std::optional<std::reference_wrapper<Chunk>> AnvilWorld::modify_chunk(int cx, in
       // Mark dirty creation
       impl_->dirty_store[key] = fresh;
       impl_->dirty_keys.insert(key);
-      auto lit2 = impl_->lru_map[key];
-      if (lit2->second)
-        return std::ref(*lit2->second);
-      return std::optional<std::reference_wrapper<Chunk>>{};
+      // The dirty copy again: it is what a reader is answered with from here on.
+      return std::ref(impl_->dirty_store[key]);
     }
     // Found on disk: insert
     if (impl_->lru_map.size() >= Impl::kMaxCachedChunks) {
@@ -1061,10 +1164,14 @@ std::vector<std::shared_ptr<BlockContainer>> AnvilWorld::live_containers() const
   std::lock_guard<std::mutex> lock(impl_->mu);
   out.reserve(impl_->containers.size());
   // One entry per *container*: a double chest is registered under both halves,
-  // so the same shared_ptr turns up twice.
+  // so the same shared_ptr turns up twice. Dedup by raw pointer in a hash set
+  // rather than a linear scan of `out` — the tick calls this every tick, and a
+  // scan made it O(containers^2) on the world mutex.
+  std::unordered_set<const BlockContainer*> seen;
+  seen.reserve(impl_->containers.size());
   for (const auto& entry : impl_->containers) {
     const std::shared_ptr<BlockContainer>& c = entry.second;
-    if (std::find(out.begin(), out.end(), c) == out.end())
+    if (seen.insert(c.get()).second)
       out.push_back(c);
   }
   return out;

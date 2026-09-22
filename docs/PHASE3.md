@@ -84,10 +84,10 @@ client is the only honest judge.
 | D | **Recipe engine + crafting** | Load the 1585 `recipe/*.json` (`crafting_shaped`/`shapeless`/`transmute`, `smelting`/`blasting`/`smoking`/`campfire_cooking`, `stonecutting`, `smithing_transform`/`trim`); crafting-table menu with a derived result slot; auto-craft matching | **done** (core + D2 recipe book) |
 | E | **Furnaces + XP/levels** | Smelting tick with fuel burn and XP yield, `set_experience`, `/xp`, level display; XP orbs | **done** |
 | F | **Survival loop B: health, hunger, damage, armour, death/respawn** | `set_health`, `update_attributes`, `damage_event`, `hurt_animation`, `entity_event`, `respawn`; damage types from `data/minecraft/damage_type`, armour points from the item table, fall/drowning/starvation; `/kill`, `/damage` | **done** |
-| G | **Status effects + enchantment basics** | `update_mob_effect` / `remove_mob_effect`, effect registry from data, `/effect`; enchantments from  `data/minecraft/enchantment` with `/enchant` (the table itself lands in Phase 4); the follow-ups wire `minecraft:consumable` end to end — `on_consume_effects` (a golden apple's Absorption and Regeneration), the `use_remainder` / `use_cooldown` pair (a stew hands its bowl back, a chorus fruit cannot be spammed) and `minecraft:potion_contents` (a drunk potion applies its effects — instant ones at once, lasting ones installed — and leaves the glass bottle behind) — add a brewing stand with the real mixes (a potion can be *made*, not only `/give`n), and give the two thrown potions a real entity: a splash breaks and applies its effects in a 4 x 2 x 4 box with distance falloff, a lingering one leaves a cloud that keeps ticking; and make *fire* real — flint and steel places `minecraft:fire` (and lights campfires and candles), a living entity standing in it catches for eight seconds and burns, and a thrown water bottle douses the block and puts the entity out | **done** |
+| G | **Status effects + enchantment basics** | `update_mob_effect` / `remove_mob_effect`, effect registry from data, `/effect`; enchantments from  `data/minecraft/enchantment` with `/enchant` (the table itself lands in Phase 4); the follow-ups wire `minecraft:consumable` end to end — `on_consume_effects` (a golden apple's Absorption and Regeneration), the `use_remainder` / `use_cooldown` pair (a stew hands its bowl back, a chorus fruit cannot be spammed) and `minecraft:potion_contents` (a drunk potion applies its effects — instant ones at once, lasting ones installed — and leaves the glass bottle behind) — add a brewing stand with the real mixes (a potion can be *made*, not only `/give`n), and give the two thrown potions a real entity: a splash breaks and applies its effects in a 4 x 2 x 4 box with distance falloff, a lingering one leaves a cloud that keeps ticking; and make *fire* real — flint and steel places `minecraft:fire` (and lights campfires and candles), a living entity standing in it catches for eight seconds and burns, and a thrown water bottle douses the block and puts the entity out — and, through a new per-chunk block-tick loop, a lit fire spreads into its flammable neighbours, ages up to `MAX_AGE` and burns the block it is sitting on down | **done** |
 | I | **Mobs (off-track)** | The first entities the server *simulates*: six types (`zombie`, `spider`, `pig`, `cow`, `sheep`, `chicken`), A* pathing over walkable cells, gravity/collision/jump, a hostile `MeleeAttackGoal` and a passive stroll, mob→player attacks through the damage pipeline and player→mob attacks back, death with loot and experience orbs, `/summon` and `/mobs` | **done** |
 | J | **Serverbound packet audit** (off-track) | Every handler that names a *place* measured against where the player says it is: block interaction range on placement and digging (`isWithinBlockInteractionRange(pos, 1.0)`, 5.5 blocks), the `use_item_on` cursor check, `set_creative_mode_slot`'s `hasInfiniteMaterials` gate, and `AbstractContainerMenu.stillValid` closing a menu the player has walked away from | **done** |
-| H | **Tier A gate** | A scripted scenario suite covering the Tier-A list end-to-end, run in CI | planned |
+| H | **Tier A gate** | A scripted scenario suite covering the Tier-A list end-to-end, run in CI | **done** (`tier-a-gate`) |
 
 Sequencing note: A and B are the foundation — nothing else in Phase 3 (or the
 plugin phases) can be honest without a real inventory, because every container,
@@ -1050,7 +1050,7 @@ code path, because every piece of it is observable on the wire.
   starving, regenerating and drowning (its banked time still fires, capped at
   one second, on the next packet it does send). A real client sends an input
   packet a tick, so this is only reachable by a silent or hung connection — and
-  the socket's 15 s receive timeout drops that client anyway.
+  the socket's receive timeout (30 s, docs/PHASE1.md) drops that client anyway.
 - **Drowning is implemented but unreachable in play.** There is no fluid model
   yet, so nothing can tell the session that an eye is in water:
   `SurvivalContext::eye_in_water` is only ever true in unit tests. The same
@@ -1312,11 +1312,14 @@ hit, and they die leaving loot and experience behind.
 - **No collision *shapes*.** A block is solid or it is not ("not air and not a
   fluid"), so slabs, stairs, fences, doors and trapdoors are all full cubes: a
   mob cannot walk through a doorway, and cannot be trapped by a trapdoor either.
-- **No spawn cycles, despawns, breeding, babies, status effects, sunlight
-  burning, equipment or mob-specific goals** (door breaking, climbing, ranged
-  attacks, explosions, riding). Mobs exist because `/summon` made them; nothing
-  spawns them on its own and nothing removes them but a kill, `/mobs kill` or the
-  server stopping.
+- **No breeding, babies, status effects, sunlight burning, equipment or
+  mob-specific goals** (door breaking, climbing, ranged attacks, explosions,
+  riding). Phase 4 milestone C added the two halves this bullet used to name:
+  `NaturalSpawner` puts mobs in the world on its own (world/mob_spawn.h, driven by
+  server/session.cpp) and `Mob.checkDespawn` takes them out again, and
+  `PLUSMC_MOB_SPAWNING=0` turns the pass off for a world where mobs only exist
+  because `/summon` made them (and nothing removes them but a kill, `/mobs kill`
+  or the server stopping).
 - **No client-side prediction for mobs.** The server owns and sends the position
   and velocity every tick (`sync_entity_position`) instead of vanilla's small
   `entity_move` deltas with client interpolation.
@@ -2006,7 +2009,13 @@ gains its nutrition before its poison, which is an order a player can feel.
   (water/lava) rather than `FluidState`.
 - **The probability rolls come from a `thread_local std::mt19937`**, like the orb
   and mob rolls, not from the world's `RandomSource`: a seed cannot reproduce
-  which chicken gave you Hunger.
+  which chicken gave you Hunger. The *shape* of each draw is vanilla's, though,
+  and the two methods are not interchangeable: an `apply_effects` row's gate is
+  one `nextFloat()` (and the comparison narrows to float, because a probability
+  of 0.3 is `0.30000001192`), while `TeleportRandomlyConsumeEffect`'s three rolls
+  per attempt are `nextDouble()`. Sampling the hop with a float would quantise a
+  landing position to 24 bits, which nothing here could notice — but it is not
+  what vanilla draws, so it is not what this draws.
 - **`use_remainder` and `use_cooldown` are still not modelled** (unchanged from
   milestone F): a stew does not give its bowl back, and an ominous bottle does not
   start its cooldown. *Both arrived with the second milestone G follow-up below*
@@ -2135,7 +2144,9 @@ leave no bowl behind, without a separate creative check for the remainder.
   20) landing in the same drain as the eat that started it, a second `use_item`
   inside the window refused *silently* (no teleport, no second cooldown, not even
   a slot resync), the range cleared 20 ticks later with a duration of 0, and the
-  fruit usable again afterwards; and an ominous bottle starting no cooldown at
+  fruit usable again afterwards — proved by the second use's own re-lock and by
+  the hand it empties, not by a hop, because a hop is not deterministic in this
+  world (see the note below); and an ominous bottle starting no cooldown at
   all.
 - **43/43 ctest**, build warning-clean under `-Wall -Wextra -Werror`.
 - One honest note about the suite itself: `mobs` failed twice inside a parallel
@@ -2146,6 +2157,9 @@ leave no bowl behind, without a separate creative check for the remainder.
   plainly: **these tests are load-sensitive by construction**, because the
   survival clock they tick is driven by packets and wall time, not by a fixed
   tick thread. On a loaded CI box that is a flaky gate, not a broken assertion.
+  (*Retired later:* `mobs_test` now runs on `PLUSMC_SURVIVAL_CLOCK=packet`, so
+  its survival ticks are its own packets and its idle seconds are nothing — see
+  "The wire-test harness: one reader, and a clock a test can own" below.)
 
 ### Honest limitations
 
@@ -2157,9 +2171,10 @@ leave no bowl behind, without a separate creative check for the remainder.
 - **The cooldown clock is the packet clock**, like every other clock in Phase 3:
   a client that stops sending stops ticking, and the 20 ticks are 20 ticks of the
   server's own packet-driven clock rather than of wall time. (The wire test leans
-  on this: it had to replace a fixed drain window with a quiet one, because a
-  1.2 s drain of wall time is 24 game ticks — longer than the whole cooldown it
-  was testing.)
+  on this: it drains quietly rather than for a fixed window, and it turns the
+  clock into a *packet* clock — `PLUSMC_SURVIVAL_CLOCK=packet` — so that 1.2 s of
+  an idle drain cannot become 24 game ticks, which is longer than the whole
+  cooldown being tested. See "The wire-test harness" at the end of this file.)
 - **`use_item_on`'s cooldown gate is not modelled.** Vanilla's `useItemOn`
   refuses `itemStack.useOn(...)` while the item is on cooldown; this server's
   block-interaction path places blocks directly and never calls the item's
@@ -2330,7 +2345,10 @@ carrying the component, ahead of `apply_consume_effects`.
   configure.
 - One load note, unchanged from the last two records: `mobs` failed inside a
   parallel run (139 s) and passed alone (63 s). It is the same wall-clock
-  sensitivity, not a regression from this work.
+  sensitivity, not a regression from this work. (*Retired later:* `mobs_test`
+  runs on `PLUSMC_SURVIVAL_CLOCK=packet` now, so its fight is measured in ticks
+  the test sends and not in the wall time its drains spent — see "The wire-test
+  harness: one reader, and a clock a test can own" below.)
 
 ### Honest limitations
 
@@ -2642,14 +2660,39 @@ other half of the potion life cycle, and they are what this milestone adds.
    anonymous. `PotionApplication::owner_entity_id` now carries it, and both sinks
    use it.
 
-A fourth finding is a limit of the *wire* rather than of the code, and it shaped
-the test: the position a client last heard for a moving mob is rate-limited
-(vanilla's `ServerEntity` sends a position update at most every other tick), so a
-pig that is still settling when a bottle breaks can be up to a tick of motion
-away from the position its last sync named. The wire test therefore asserts the
-*shape* of the result — a mob two blocks out costs strictly less than the
-full-strength 6 the thrower takes at zero, and still costs something — while the
-exact curve is pinned in the unit test, where the geometry is the test's own.
+A fourth finding is a limit of the *wire* rather than of the code: the position a
+client last heard for a moving mob is rate-limited (vanilla's `ServerEntity`
+sends a position update at most every other tick), so a mob that is still
+settling when a bottle breaks can be up to a tick of motion away from the
+position its last sync named. The wire test's first answer was to assert the
+*shape* of the result instead of a value — a mob two blocks out costs strictly
+less than the full-strength 6 the thrower takes at zero, and still costs
+something — and that turned out to be **not an answer at all**: the mob walks.
+
+In a 29-servers-at-once load run the pig strolled under the falling bottle and
+took the full 6, and the step passed a range that the falloff's own value and no
+falloff at all both satisfy. A range over a free mob cannot tell a bug from a
+stroll. The same order-of-operations thinking that fixed `tnt-wire` fixed it
+here: the mob's position is what the assertion is *about*, so it is now the
+test's, not a sample. Step 5 builds the scene out of `/setblock` — a stone
+footing for the thrower, and a 1 x 1 x 1 cell (floor, ceiling, four walls) at
+the ring's landing spot, with the spawn packet checked against the cell's own
+centre — and then the throw comes from `THROW_OFFSET_X` into the next cell
+along, which is 2.15 blocks of box-to-box distance. That is deliberately the
+middle of the band in which `(int)((1 - d / 4) * 6 + 0.5)` is 3: the band is 2/3
+of a block wide, `potion_entity_margin` can widen the victim's box by up to 0.3
+and the pig can shuffle 0.05 inside its cell, and only the middle holds one
+integer for all of that. The step now asserts the exact 3 (the unit test's own
+number for two blocks) from the fixture's geometry rather than from the wire, and
+six concurrent runs and four sequential ones all read 3 — where before, three
+sequential runs read 4, 5 and 2. Two pieces of the *scene* had to become the
+test's as well, and both are the same lesson at a smaller scale: the probe
+throw's column is only as stable as the bottle's 0.017-block spread (a thrower
+teleported to `x = -24.0` puts the impact's `floor` on either side of a block
+boundary, and the fixture's two candidate columns differ by seven blocks of
+height), and the summon ring is measured from where the *server* last saw the
+player, which is where step 3's splash pushed them rather than where the test
+last teleported them — so step 5 re-teleports before it summons.
 
 ### Verification
 
@@ -2664,8 +2707,10 @@ exact curve is pinned in the unit test, where the geometry is the test's own.
   splash potion thrown from a tower, with its own flight followed to the break
   (the Add Entity, the stack the entity data carries, the position syncs, the
   level event, the despawn); the thrower then stands on the block it broke on and
-  takes the full 6 as `indirect_magic` **caused by** themselves; a pig two blocks
-  out takes a weakened share and a hurt animation; a lingering potion leaves a
+  takes the full 6 as `indirect_magic` **caused by** themselves; a pig walled into
+  a cell two blocks out takes exactly the falloff's 3 and a hurt animation — the
+  scene built with `/setblock` rather than borrowed from the terrain, so the
+  distance is a block and not a sample; a lingering potion leaves a
   cloud spawned at the impact point, shrinking toward nothing, re-applying speed
   at a quarter duration; and a creative throw leaves the bottle in hand.
 - **`49/49` ctest**, and a from-scratch build with `-Wall -Wextra` that emits no
@@ -2825,11 +2870,10 @@ same scan as the loop's own.
 
 ### Honest limitations
 
-- **Fire does not spread, age out or burn blocks down.** `FireBlock.tick` is a
-  random *block* tick, which needs the per-chunk block-tick loop this server does
-  not have (the same reason a furnace only ticks while it is open) and the
-  burn-odds half of the same table. A fire that is lit therefore stays lit, on
-  whatever it was lit on, until something douses or breaks it.
+- **Fire was inert when this milestone shipped.** `FireBlock.tick` needs a
+  block-tick loop to hold its schedule and this server had none, so a lit fire
+  stayed lit, on whatever it was lit on, until something doused or broke it. The
+  follow-up below closes it.
 - **Nothing is fire-immune.** `Entity.fireImmune()` is a property of the entity
   *type* and neither a player nor any of the six mobs sets it, so the parameter is
   threaded through for correctness and is always false in play — which also means
@@ -2850,3 +2894,1192 @@ same scan as the loop's own.
   shapes, so fire's survival rule inherits the same approximation the mobs, orbs
   and potions collide with: a fence, a slab or a torch counts as a full supporting
   face.
+
+## Milestone G follow-up — the block-tick loop: fire spreads, ages and burns (done)
+
+The fire milestone shipped one honest limitation: a lit fire was inert. The
+reason it recorded — "`FireBlock.tick` is a random *block* tick" — was wrong in
+an instructive way, and the correction is the shape of this milestone.
+
+`FireBlock` overrides neither `isRandomlyTicking` nor `randomTick`: fire is not a
+randomly-ticking block at all. It is a *scheduled* tick. `FireBlock.onPlace`
+schedules the block's first tick at `30 + nextInt(10)`, and `tick` then
+reschedules itself first thing, so a lit fire keeps its own clock running
+forever. A random-tick pass would have sampled a given cell once per ~1365 ticks
+(3 draws per 4096-cell section) and never reached it. What fire needs is a queue.
+
+### What landed
+
+- **`src/world/block_tick.{h,cpp}`** — `BlockTickQueue`, `Level.scheduleTick`'s
+  queue: positions bucketed per chunk, one pending entry per position
+  (`LevelChunkTicks.schedule` replaces an existing entry rather than stacking a
+  second), a due clock advanced one tick at a time, and `advance()` returning
+  whatever comes due. Nothing in it is fire-specific; fire is simply its first
+  tenant.
+- **`fire_tick`** in `world/fire.{h,cpp}` — the whole of `FireBlock.tick`:
+  - the unconditional self-reschedule at `30 + nextInt(10)`;
+  - `canSurvive`'s removal, then the `nextInt(3) / 2` ageing clamped to
+    `MAX_AGE`, written with `notify=false` — vanilla's flags 260, whose
+    `UPDATE_CLIENTS` bit is clear, so a fire ageing up is invisible on the wire;
+  - the age-15 dead-end (`nextInt(4) == 0` with nothing burnable below);
+  - `checkBurnOut` on all six neighbours, 300 for a horizontal one and 250 for
+    the one above or below, against the burn odds the generated table has carried
+    unused since the previous milestone — a survivor of the roll becomes a fresh
+    fire, a loser is removed;
+  - the spread itself: every cell in the `-1..1 x -1..1 z -1..4 y` box whose own
+    six neighbours are flammable, at `(igniteOdds + 40 + difficulty * 7) /
+    (age + 30)` against a rate that starts at 100 and grows 100 per block above
+    the second one up.
+- **`FireLevel`** — the mutable view `FireBlock.tick` writes through:
+  `get_block` / `is_sturdy` (the same reads `FireWorld` gives the placement
+  rules) plus `set_block` (with the one flag the tick's calls ever differ on —
+  whether the client is told) and `schedule_tick`. The world write and the client
+  broadcast are the session's callbacks, so the rules stay session-free and
+  unit-testable.
+- **The `onPlace` rule, in one place.** A fire written over a *different* block
+  schedules its first tick (`FireBlock.onPlace`'s `oldState.is(state.getBlock())`
+  guard); one written over another fire — the age-only write — does not. Soul
+  fire never schedules itself at all: `SoulFireBlock` inherits
+  `BaseFireBlock.onPlace`, which has no `scheduleTick` call. So flint and steel's
+  placement and a spread both schedule, and a slightly aged fire does not tick
+  twice as fast.
+- **The loop** — `tick_block_ticks` in `session.cpp`, wired into `tick_world`
+  after the thrown potions (so a water bottle thrown this tick douses a fire
+  before the fire gets to spread out of the cell it was doused in). It drains the
+  queue once per world tick, capped at one second of catch-up like the orb and mob
+  clocks, and drops any position whose block is no longer `minecraft:fire` —
+  which is `LevelTicks` refusing a scheduled tick whose block has since changed,
+  and also what keeps a doused fire from leaving a live entry behind.
+
+### Deliberate omissions
+
+- **No weather *at the time*.** `FireBlock.tick`'s two `isRaining()` branches
+  (the `0.2f + age * 0.03f` removal and the same gate on a spread) were dead when
+  this milestone landed, because `Level.isRaining()` was a constant false. The
+  next milestone — weather — made them live; `FireLevel::is_raining` and
+  `is_raining_at` are the two hooks it fills, and the branches themselves were
+  written here.
+- **No gamerules.** `canSpreadFireAround`'s `FIRE_SPREAD_RADIUS_AROUND_PLAYER`
+  is the -1 "no limit" value everywhere and `increased_fire_burnout` its false
+  default, so neither is threaded through; the six chances are the plain 300/250.
+- **No TNT priming *at the time*.** `checkBurnOut`'s TNT branch is here (the
+  consumed block is handed to `FireLevel::prime_tnt`), but the engine's hook was
+  still empty: TNT burned away through the generic branch until the TNT
+  milestone filled it.
+- **The difficulty is the server's one value** (normal), as everywhere else the
+  damage pipeline already documents.
+
+### Verification
+
+- **Unit — `tests/fire_test.cpp` (`ctest -R fire`):** the burn-odds column and
+  its waterlogged refusal, `infiniburn`'s two names, `fire_age_of`, the queue's
+  due clock / one-entry-per-position / per-chunk bucketing (including a negative
+  coordinate's floor division), and `fire_tick` with every draw scripted: the
+  reschedule and its delay, a stale entry and soul fire both ignored, the
+  `nextInt(3) / 2` ageing (and its `notify=false` write), the `MAX_AGE` ceiling,
+  the removal when `canSurvive` fails, burn-out both ways (the block consumed
+  becomes fire, or is removed), a spread into a cell beside a flammable block, the
+  infiniburn reprieve and the difficulty's effect on the spread odds.
+- **Wire — `tests/fire_spread_test.py` (`ctest -R fire-spread-wire`):** a 3x3 hay
+  platform laid and lit with real packets, then observed with *nothing sent* — the
+  block updates that follow can only be the loop's own. In practice a hay block is
+  consumed or fire lands in an unlit cell inside the first couple of real ticks at
+  `PLUSMC_TICK_SCALE=20`.
+- **`52/52` ctest**, and a from-scratch build with `-Wall -Wextra -Werror` that
+  emits no warning.
+
+### Honest limitations
+
+- **The loop only ever holds fire and leaves.** It is a general scheduled-tick
+  queue, and a leaf's `updateShape` now schedules into it (milestone J), so a
+  distance update propagates at the one-tick-per-layer rate vanilla's ticks give
+  it. No fluid tick has been moved onto it, and `Level.tickChunk`'s *random* tick
+  pass — the other half of the same question — was still absent until milestone
+  J, which is where it landed.
+- **Burn-out leaves no drops.** A consumed block is simply gone, as
+  `removeBlock(pos, false)` says.
+- **A fire's age is not synced.** Vanilla's flags-260 write means the client's
+  copy of a fire block keeps the age it was placed with; nothing renders
+  differently for it, but a client-side read of that block state would disagree.
+
+## Milestone H — weather: rain, thunder and precipitation (done)
+
+The fire milestone's two rain branches were the point of this one. Until
+`Level.isRaining()` could be true, three things were unreachable rather than
+merely untested: `FireBlock.tick`'s `isNearRain` removal (the `0.2 + age * 0.03`
+draw) and its twin on the spread, `Entity.applyEffectsFromBlocks`'s
+`isInRain` -> `clearFire` (the half of a burn a fire cannot end by itself), and
+`CauldronBlock.handlePrecipitation`.
+
+### What landed
+
+- **`src/world/weather.{h,cpp}`** — `WeatherData`'s cycle
+  (`advanceWeatherCycle`'s clear/rain/thunder countdowns against
+  `RAIN_DELAY` / `RAIN_DURATION` / `THUNDER_DELAY` / `THUNDER_DURATION`) and the
+  rain/thunder *level* ramp — 0.01 a tick, clamped to 0..1 — that
+  `Level.isRaining` / `isThundering` read against the 0.2 / 0.9 thresholds, which
+  is why a flip takes a second to show. Plus `MinecraftServer
+  .setWeatherParameters`'s two entry points for `/weather`, and
+  `Level.precipitationAt` / `isRainingAt`: the column's motion-blocking height,
+  the generated biome table, and the sky/below question a rain out or a cauldron
+  fill turns on.
+- **`tickChunk`'s precipitation half** — the `nextInt(48)` sample per chunk per
+  random-tick draw, `Level.getBlockRandomPos`'s LCG for the column, and the
+  block's own `handlePrecipitation` (a cauldron's rain and snow branches, at
+  vanilla's 0.05 and 0.1). `PLUSMC_RANDOM_TICK_SPEED` is the test knob, because
+  vanilla's own rate means an hour of in-game rain for one cauldron.
+- **`src/world/biome_table.h`** and `tools/gen_biome_table.py` — every vanilla
+  biome's precipitation flag and base temperature, generated from
+  `data/minecraft/worldgen/biome`, which is what makes rain *per cell* rather
+  than per world.
+- **`src/world/collision_table.h`** and `tools/gen_collision_table.py` —
+  `blocksMotion()`, generated from the decompiled `Blocks.java`, because the old
+  "not air and not a fluid" stand-in made a fire its own roof: `canSeeSky` never
+  answered true for the cell the fire was in, so the douse could not be reached.
+- **The wiring** — the level's weather in `session.cpp`, the four game events
+  (`START_RAINING` / `STOP_RAINING` / the two level changes), the join burst's
+  level info, every player chunk's precipitation pass, and rain's own
+  `clearFire` for a burning player or mob.
+
+### Honest limitations
+
+All of them are in `src/world/weather.h`'s own header: no snow layers or ice
+(there is no light engine to gate `shouldSnow`), no Perlin noise in the height
+adjusted temperature, no lightning entity behind a thunderstorm, `canSeeSky`
+answered by the motion-blocking heightmap rather than by sky light, and the
+weather is not persisted — a restart begins clear.
+
+## The TNT follow-up — the block, the fuse and the blast (done)
+
+The fire milestone left one honest limitation behind it: `checkBurnOut` primes a
+TNT block it consumes, and nothing could be primed. That hook was filled here,
+which is what makes a fire genuinely dangerous and what finally exercises
+`ServerExplosion` — a piece of vanilla that had a generated resistance table and
+no caller.
+
+### What landed
+
+- **`src/world/tnt.{h,cpp}`** — the rules, unit-tested without a session:
+  `PrimedTnt`'s fuse, gravity, drag and collide-and-slide move;
+  `getRandomShortFuse` (`nextInt(max(1, fuse/4)) + fuse/8`);
+  `ServerExplosion.calculateExplodedPositions` — the 16^3 shell's 1352 rays
+    marched 0.3 at a time, each spending `(resistance + 0.3) * 0.3` against a
+    `0.7 + 0.6r` jittered power, with the generated per-block resistance table;
+  `getSeenPercent`'s exposure sample; `getEntityDamageAmount`'s `((p^2 + p) / 2)
+    * 7 * 2r + 1`; the knockback; and `ApplyExplosionDecay`'s per-item
+  `nextFloat() <= 1/radius`.
+- **The priming.** Three of `TntBlock`'s paths: flint and steel
+  (`useItemOn` — prime, air, wear the item by one), `FireBlock.checkBurnOut`
+  (through `FireLevel::prime_tnt`, which the fire milestone had already built the
+  hook for), and `TntBlock.wasExploded` — a block a blast destroys is primed with
+  a *short* fuse instead, which is a chain reaction. Redstone is the path that is
+  missing, because there is no redstone.
+- **The entity on the wire** — entity type 133 (`minecraft:tnt`),
+  `Add Entity` carrying the constructor's launch velocity, and `Set Entity Data`
+  for the fuse (accessor 8, INT) and the block state (accessor 9, `BLOCK_STATE`
+  serializer 8). The fuse is re-synced whenever it changes, which is every tick —
+  `SynchedEntityData.set`'s own behaviour — a position sync per tick, and
+  `remove_entities` at zero. A client joining mid-fuse is paired with it by
+  `send_live_tnt`, at the fuse it has left.
+- **The blast** — `explode_tnt` runs the three steps of `ServerExplosion
+  .explode()` in order: the ray-cast, the entities, the blocks. Blocks: air plus
+  a `block_update` per cell, the drops thinned by the decay rule, a chained TNT
+  primed instead of dropped. A *mob* is hurt on the tick thread under
+  `g_mobs_mutex`, exactly as a potion's harm is; a *player*'s health belongs to
+  their own session thread, so the hit is queued and lands in that thread's tick
+  — through the same `damage_player` sink as everything else; and another
+  primed TNT is pushed but never hurt, because `PrimedTnt.hurtServer` is false
+  for the one entity nothing in the game can damage.
+
+### The two things the blast had to say about vanilla
+
+- **The damage type is `player_explosion` when the TNT had an owner.**
+  `DamageSources.explosion` picks `PLAYER_EXPLOSION` only when *both* the direct
+  entity and the cause are non-null, i.e. when a player lit it; a fire's TNT is
+  plain `minecraft:explosion`. Both are asserted, the second implicitly by the
+  fire-primed blast hurting nobody while the player was creative.
+- **The knockback travels as `set_entity_motion`, not the explode packet.**
+  Vanilla's `ClientboundExplodePacket` carries the centre, the radius, the block
+  count, the player's knockback *and* two particle and sound holders — and this
+  server has neither registry, so the packet cannot be built. The push is a
+  velocity change, so it goes out as the packet that means exactly that, and the
+  explosion is drawn by nothing. `ServerExplosion`'s own particle and sound are
+  the honest gap here, not the physics.
+
+### Verification
+
+- **Unit — `tests/tnt_test.cpp` (`ctest -R tnt`):** the resistance table's
+  lookups, the ray count and reach for a jittered and an unjittered blast, the
+  exposure grid, the damage and knockback formulas, the primed entity's fall
+  (including that a four-block drop lands exactly on the floor), the fuse's 80
+  ticks and the short-fuse range, and the drop-decay boundary (`<=`, one draw per
+  item, a radius of 0 leaving the stack alone).
+- **Wire — `tests/tnt_wire_test.py` (`ctest -R tnt-wire`):** a fire priming a TNT
+  block (and the entity arriving at fuse 80, which is what separates that path
+  from a chain), a second client joining mid-fuse and being told, flint and steel
+  sending the block to air and the fuse counting 80 -> 2 over 35 syncs, the blast
+  destroying cells and hitting the player as `player_explosion` with the primed
+  entity direct and themselves as the cause, and two adjacent blocks chaining.
+  The creative half of the test is the control for the damage: the same blasts
+  around the same invulnerable player send no damage event at all. The chained
+  pair's placement is asserted over the two cells it clicked rather than over
+  everything in its drain window: the fire lit earlier in the test is still
+  burning in its own corner there, and a spread landing in this window made the
+  assertion fail about one run in three under ASan.
+
+### Honest limitations
+
+- **No explosion particles or sound**, and therefore no `explode` packet: its
+  wire format carries particle and sound registry holders this server has no
+  registries for (docs/PHASE1.md's rule about unverified ids). A vanilla client
+  sees the blocks vanish without the bang.
+- **No redstone, so no `neighborChanged` priming.** TNT only lights from flint
+  and steel, fire, or another explosion.
+- **The `TNT_EXPLODES` / `BLOCK_EXPLOSION_DROP_DECAY` gamerules are their
+  defaults, hard-wired**: this server has no gamerule model at all, so TNT always
+  explodes and explosion drops are always decayed. The rest of
+  `ServerExplosion`'s drop path is there: `ApplyExplosionDecay`'s per-item roll,
+  and `StackCollector`'s 16-capped combine (`addOrAppendStack`, `tryMerge`'s
+  `areMergable` bounded by the *input's* own max stack size, then
+  `MAX_DROPS_PER_COMBINED_STACK`), popped at the position of the cell that opened
+  each stack. `Util.shuffle` is modelled too — the target list is shuffled from
+  the same stream the 1352 rays drew from, so which cell a combined stack pops
+  from is random rather than sorted. *This bullet used to say the opposite on
+  both counts* ("each cell drops on its own", "the order is replaced by a sorted
+  one"); the merge and the shuffle landed afterwards and the sentence was not
+  updated with them.
+- **The blast's block interaction is the TNT one.** `Block.onExplosionHit`'s
+  per-block overrides are not modelled (nothing here is blast-proof in a way
+  vanilla's resistance table does not already say), and `createFire` is
+  unreachable because a TNT blast passes `fire = false`.
+- **A player's push is not added to their existing motion.** The server does not
+  track a player's delta movement (their every move arrives from the client), so
+  the packet carries the blast's push alone where vanilla's `Entity.push` adds to
+  it.
+
+## Milestone J — the per-chunk random-tick pass: crops grow, leaves fall (done)
+
+The block-tick loop's own honest limitation named this milestone: it had built a
+*scheduled*-tick queue, and `Level.tickChunk`'s other half — the *random* tick
+pass that samples a chunk section and lets a block tick itself — was absent. That
+absence is why the engine had no growing crop, no decaying leaf, and no tenant at
+all for the 445 randomly-ticking blocks the registry carries.
+
+### The two questions vanilla's pass asks, and where each one lives
+
+`ServerLevel.tickChunk` asks one question per *section* and one per *position*,
+and the whole shape of the pass falls out of that split:
+
+    for (section : sections)                      // LevelChunkSection
+        if (!section.isRandomlyTicking()) continue;   // a per-cell COUNT
+        for (i = 0; i < randomTickSpeed; ++i) {
+            pos = getBlockRandomPos(...);             // the level's own LCG
+            state = section.getBlockState(pos);
+            if (state.isRandomlyTicking())            // state-DEPENDENT
+                state.randomTick(this, pos, this.random);
+        }
+
+- **The section gate is a count, not a flag.** `LevelChunkSection.tickingBlockCount`
+  is maintained by `setBlockState` and rebuilt by `recalcBlockCounts` (which a
+  chunk parse runs once), and `Chunk`'s own sections now carry it
+  (`world/chunk.h`), with `WorldInterface::random_tick_sections` reporting a
+  chunk's sections as one bitmask. A section of stone and air is never sampled.
+- **The position gate is state-dependent**, exactly where vanilla's is: a crop
+  ticks while it is below its last age, a leaf while it is a distance-7
+  non-persistent one, and every *other* randomly-ticking block reports true — which
+  can only cost a sample, never a wrong tick.
+
+### What landed
+
+- **`tools/gen_block_tags.py` → `world/block_tag_table.h` + `world/block_tags.{h,cpp}`**
+  — the two block tags the pass asks about, resolved: `#minecraft:grows_crops`
+  (one block) and `#minecraft:prevents_nearby_leaf_decay` (44, which is
+  `#minecraft:logs`, itself `#logs_that_burn` plus the two stem tags). One
+  bitmask per block, because a tick-time lookup wants membership and nothing
+  else.
+- **`tools/gen_random_tick_table.py` → `world/random_tick_table.h`** — all 445
+  randomly-ticking blocks of 26.2, each with the family its `randomTick` belongs
+  to (`crop`, `leaves`, or `other` — sampled, ticked, nothing done) and, for a
+  crop, its own `getMaxAge` (wheat/carrots/potatoes 7, beetroots 3, torchflower 1).
+- **`src/world/random_tick.{h,cpp}`** — the state predicate, the property helpers
+  (`state_prop_int`/`state_prop_bool`/`state_with_prop_value`, which is what makes
+  every one of these rules a "read one property, write it back" edit), and
+  `tick_chunk_random_blocks`: the section walk, the per-section sample count, the
+  `getBlockRandomPos` bounds and the dispatch. The draws go through the level's
+  own LCG (world/weather.h's `BlockRandomPos`), so the precipitation sample and
+  the block samples of one tick are consecutive draws from one stream — which is
+  what `Level.randValue` being a single field means.
+- **`src/world/crop.{h,cpp}`** — `CropBlock`: `getGrowthSpeed` in full (the three
+  below the crop at a *quarter* each, the centre below at full, 3.0 for hydrated
+  farmland instead of 1.0, halved once when the crop is crowded on both axes or
+  on a diagonal), the `getRawBrightness(pos, 0) >= 9` gate, the
+  `nextInt((int)(25 / speed) + 1) == 0` roll, and the `setBlock(..., age + 1, 2)`
+  write. A lone crop on dry farmland grows at 1-in-26 a tick; a crop in a field
+  of hydrated farmland at 1-in-3.
+- **`src/world/leaves.{h,cpp}`** — `LeavesBlock`: the distance property and
+  `getDistanceAt` (0 for `#logs`, the leaf's own distance for a leaf, 7 for
+  everything else, which is what makes a canopy with no wood under it decay),
+  `decaying` and the random tick that drops and removes, `updateDistance`'s single
+  relaxation step over the six neighbours, `updateShape`'s schedule, the
+  scheduled tick that writes it, and `getStateForPlacement` — a *placed* leaf is
+  persistent, so it is placed at its own distance from the wood around it and
+  never decays.
+- **The neighbour half of `setBlock(..., 3)`, spelled out.** With no general
+  neighbour-update pass in the engine, `leaves_notify_neighbours_of_change` *is*
+  the leaf half of that flag, and every writer that lands a block runs it: the
+  break path, `/setblock`, block *placement* (`BlockItem.place`), the cells an
+  explosion destroys (`ServerExplosion` writes air with flag 3), the block a
+  fire consumes (`Level.removeBlock`, which is flag 3 as well — while the age-up
+  write is flag 260, neither clients nor neighbours, and so is gated off), and
+  the leaves module's own writes. That chain — break a log, the leaf beside it
+  schedules a tick, the tick writes a larger distance and notifies *its*
+  neighbours — is what makes a chopped tree fall apart a layer per tick.
+  *Two of those five were missing at first* (placement and the explosion), which
+  made a log placed by a player fail to anchor a decaying canopy and left the
+  leaves of a trunk a blast had removed hanging in the air; both are vanilla
+  behaviour and both are now covered by the wire test.
+- **The pass in the session** (`tick_random_ticks`, wired into `tick_world`):
+  every chunk a player has loaded, `randomTickSpeed` samples per ticking section,
+  capped at one second of catch-up like the orb, mob and fire clocks. The leaf
+  scheduled tick is drained by the existing block-tick loop, so the two halves of
+  this milestone share the queue the previous one built.
+- **`RandomTickLevel::raw_brightness`.** `Level.getRawBrightness(pos, 0)` is
+  `max(blockLight, skyLight - skyDarken)`. Milestone A of Phase 4 wrote the light
+  engine and milestone B wired it in, so this is now the real thing — the
+  caller reads the chunk's own light arrays through `WorldInterface::raw_brightness`
+  with the level's clock-and-weather darken (`sky_darken_for`) — and the stand-in
+  this section used to describe ("at or above the column's motion-blocking height
+  is daylight, below it is dark", wrong for a torch-lit crop underground) is
+  gone. See `docs/PHASE4.md`; the one wire test that depended on the stand-in's
+  answer (a crop under a single stone roof "in the dark") now seals its control
+  in a pocket instead, because with real light a one-block roof over air leaks 13.
+- **The decay path's loot.** The generated block-drop table grew a `chance`
+  column and `world/loot.h` a *rolled* resolver that honours it for every pool —
+  which is `Level.dropResources` as vanilla really resolves it, and what a
+  decayed leaf leaves behind (a 5% sapling, a 2% stick, a 0.5% apple — not the
+  guaranteed sapling the deterministic break-path resolver reports).
+- **`/setblock`** (`SetBlockCommand`: `<x> <y> <z>` with `~`/`~N`, a
+  `<block>[key=value,...]` argument, and `replace`/`destroy`/`keep`). It resolves
+  the block argument against the *default* state, so `/setblock <pos> oak_leaves`
+  writes the state world generation writes — non-persistent, distance 7, the one
+  that decays — rather than the persistent leaf a player places. That distinction
+  is also what makes this milestone testable without a world generator, and it is
+  why the crop and leaf module headers already pointed at the command.
+
+### The two things worth naming
+
+- **The pass shares the level's single LCG with the weather.** `Level.randValue`
+  is one field in vanilla, so the precipitation sample and a chunk's block
+  samples are consecutive draws of one stream rather than two independent ones.
+  Modelling them as one `BlockRandomPos` is not a detail: two streams would make
+  a field's crops grow faster when it rains.
+- **A fine-grained distinction the sampling makes load-bearing.**
+  `isRandomlyTicking` is asked *twice* per position and the two answers differ for
+  the same block — once per section (a count, maintained on every write) and once
+  per sampled position (state-dependent). A mature crop must stop counting towards
+  its section; a leaf at distance 1 must stop counting too, or a chunk of
+  finished crops would keep being sampled forever.
+
+### Verification
+
+- **Unit — `tests/random_tick_test.cpp` (`ctest -R random_tick`):** the generated
+  table and the state-level question it answers (a crop below its last age, a
+  distance-7 non-persistent leaf, anything else), the property helpers,
+  `getGrowthSpeed` (the nine below-cells, the hydrated bonus, the crowding
+  halving), the light gate and the 25/speed roll, `LeavesBlock`'s distance
+  predicates and `updateDistance`'s one step, `updateShape`'s schedule, the
+  scheduled tick's write and the decay's drop-plus-remove, the section gate and
+  per-section sample count, `getBlockRandomPos`'s bounds and the dispatch, the
+  per-section count the gate reads (a chunk write, the parser's rebuild and the
+  world's mask), and the rolled drop resolver.
+- **Wire — `tests/random_tick_wire_test.py` (`ctest -R random-tick-wire`):**
+  the world is set up with `/setblock` and then observed with *nothing sent*, so
+  every block update is the pass's own writing. A wheat crop is planted with a
+  real `use_item_on` of `minecraft:wheat_seeds` on a 3x3 hydrated field — the
+  block-item table's own path, not a shortcut — and grows through every age
+  (`5311 -> 5312 -> ... -> 5318`) to the state a `wheat[age=7]` control was
+  given. Two controls' cells are never written again: the mature one, which is
+  not randomly ticking at all, and the same crop sealed in a stone pocket, which
+  is sampled and refused by the light gate — so the wire test covers that gate as
+  well as the growth. (The pocket replaced a single stone roof when Phase 4
+  milestone B made the gate real: light walks in from the open columns beside one
+  block and leaves 13, so a one-block roof is not dark.) Then a lone non-persistent leaf decays to air, a
+  persistent leaf's distance follows a log placed beside it and back when the log
+  is removed, and `/setblock`'s four refusals (unknown block, unknown property,
+  impossible value, `keep` over a non-air cell) all leave the world unwritten.
+  The server runs at `PLUSMC_TICK_SCALE=20` with `PLUSMC_RANDOM_TICK_SPEED=256`,
+  which is what makes a 1-in-3 growth roll observable in about a second; the
+  test's client reads on a background thread, because a read that gave up
+  mid-frame on a short timeout loses the rest of that frame and desynchronises
+  the stream.
+- **`58/58` ctest.** This milestone's own runs also carried the `consume-wire`
+  intermittent recorded below; it is fixed in "The wire-test harness" at the end
+  of this file, which is where the cause (idle wall time feeding the survival
+  clock) and the fix (a packet-driven clock, `PLUSMC_SURVIVAL_CLOCK=packet`) are
+  written up.
+- **A warning-free build of every unit this milestone touched**, verified by
+  recompiling each with `-Werror` against the tree's own `-Wall -Wextra`
+  command line.
+
+### Honest limitations
+
+- **The light model is the column's height, not a light engine.** A crop is lit
+  when it is at or above its column's motion-blocking height, so a torch-lit
+  crop underground does not grow and nothing dims at night. (The sky-darken term
+  is absent with it, which is why the daylight cycle cannot make a difference
+  either way.)
+- **No neighbour-update pass, so `canSurvive` never runs.** A crop whose
+  farmland is broken survives standing in the air; a leaf's `updateShape` is the
+  one neighbour reaction modelled, and it is called explicitly by the writers
+  that land a block rather than by the world. A writer whose block cannot anchor
+  anything does not call it: a chest re-typing its other half, a cauldron filling,
+  a campfire being doused.
+- **429 of the 445 randomly-ticking blocks are sampled and do nothing.** They
+  count towards their section's tick count (so a field of copper does not make a
+  crop grow faster) and a sampled one ticks nothing: no bamboo, no nether wart,
+  no weathering copper, no growing plants.
+- **No bone meal.** `BonemealableBlock.performBonemeal` needs the item-use path
+  to dispatch on the target block, which nothing here does.
+- **A decayed leaf drops what bare hands would.** `dropResources` with no tool, so
+  shears and silk touch are absent — as they are everywhere in this engine — and
+  a leaf broken by hand honours the player's tool through the break path while a
+  leaf that decays does not.
+- **`/setblock` takes one state.** No `#tag` block arguments, no `/fill`, and no
+  `BlockStateParser` niceties like a propertyless match beyond the default state.
+
+## Milestone H — the Tier-A gate (done)
+
+Phase 3's exit criterion (`docs/PLAN.md` §3.1) is not a feature, it is a status:
+**Tier A green**. The 58 tests before this one each prove one item of the list in
+depth; what was missing was proof that they still compose — that opening a chest
+and then crafting, or dying after a furnace smelt, leaves the session in a state
+the next feature can use. A regression that only shows up when two features meet
+passes every per-feature test there is.
+
+### What landed
+
+- **`tests/tier_a_gate_test.py`** — one client, one world, one session, and the
+  whole Tier-A list walked in order: join/spawn, movement, chat, commands, day
+  cycle, inventories, block place, block break, drops, containers, crafting,
+  furnaces, XP/levels, death/respawn. It drives the real wire protocol through
+  the shared client (`craft_test`'s `Bot`/`Menu`, so the container revision and
+  the carried stack are tracked the way a real client tracks them), and every
+  step asserts the *wire* consequence of the feature rather than a log line.
+- **`GateBot`** — a `Bot` that records the packets its own `join()` consumed.
+  The join burst (Join Game, the spawn position, the chunk batch) is read
+  sequentially inside `join`, so no later drain can see it; recording it is the
+  only way to assert on the spawn.
+- **The `tier-a` CTest label** and a named CI step (`ctest -L tier-a`), so the
+  gate is required *by name* rather than left to the aggregate `ctest` run.
+
+### Two things the gate pinned about vanilla
+
+- **A furnace consumes its fuel as it lights.** The first draft asserted the
+  coal block was still in the fuel slot after feeding it; it was empty, and the
+  server was right — `AbstractFurnaceBlockEntity.serverTick` does
+  `fuel.shrink(1)` in the same branch that sets `litTime`, so the slot empties
+  and the burn lives in the counter. The test now asserts the *flame* (data slot
+  0 > 0) and the lit block update.
+- **A survival break drops, a creative break does not.** The step switches to
+  survival for the dig precisely so the item entity it asserts is the drop and
+  not something else.
+
+### Verified
+
+- **`tier-a-gate` green four runs in a row** (three via CTest, one direct), and
+  the whole suite is **59/59**.
+
+## Vanilla-fidelity pass (off-track)
+
+Two places where the engine's own shortcuts diverged from vanilla in a way that
+changes play, both fixed against the decompiled 26.2 source in `build/_decomp`.
+
+- **Entity collision asks `blocksMotion()`, not "not air and not a fluid".**
+  `session.cpp`'s `entity_block_is_solid` — the predicate the mobs, experience
+  orbs, thrown potions, primed TNT and fire's `is_sturdy` all share — used a
+  hand-rolled name test that made a torch, a flower, grass, a sapling, a rail,
+  redstone wire, a button, a crop, fire, a ladder and a cobweb all full cubes:
+  an entity could stand on a torch. It now asks the generated
+  `BlockState.blocksMotion()` table (`world/collision_table.h`) that the
+  motion-blocking heightmaps are already built from. What a boolean still cannot
+  model is a *partial* shape — a snow layer is passable here where vanilla lets
+  an entity stand on it — which is a shape table's problem, not this one's.
+- **An explosion's drops combine into 16-capped stacks.**
+  `ServerExplosion.interactWithBlocks` collects every drop into `StackCollector`s
+  and pops them at the end, so drops of the same item from different cells merge
+  into one stack of at most `MAX_DROPS_PER_COMBINED_STACK` (16). The blast here
+  spawned each cell's drops on the spot, leaving a blast over a field of stone
+  with one item entity per block instead of one per sixteen. The collector
+  (`explosion_collect_drop`, mirroring `addOrAppendStack` +
+  `ItemEntity.areMergable`/`merge`) now reproduces vanilla's merge, including
+  the quirk that `areMergable` bounds the total by the *input* stack's max size.
+
+### Still to do on this front
+
+- **`Util.shuffle` is still a sorted order.** Vanilla shuffles the target block
+  list with the level's random, which changes which cell a combined stack spawns
+  at (and the grouping). The order is sorted here so the drop positions stay
+  reproducible for tests; the *counts* are now vanilla's.
+- **No `createFire`.** A TNT blast passes `fire = false`, so vanilla's
+  `createFire` is unreachable — correctly.
+
+## The wire-test harness: one reader, and a clock a test can own (done)
+
+Two failures that had nothing to do with the feature under test, both in the
+per-test client every wire test had grown its own copy of.
+
+**The desync.** Every socket test's `drain` read the socket itself inside its
+window, and every one of them framed a packet the same way: `recv_exact` loops
+over `sock.recv` accumulating bytes until it has the length the frame header
+promised. A `socket.timeout` in the middle of that loop throws the accumulator
+away — the bytes are already off the socket — so the *next* read resumes in the
+middle of a packet and every packet after it is garbage. That is a function of
+where the window happens to fall and how loaded the machine is, which is why it
+presented as an intermittent rather than a reproducible failure. Two tests
+(`weather`, `tnt`) had already hand-rolled a reader thread to escape it, but both
+polled the socket with a 0.1 s timeout and `continue`d on it, so they could still
+abandon a frame — and `random_tick_wire` had a third variant of the same idea.
+
+**The measurement.** The session's survival clock is "any recognized serverbound
+packet advances the survival tick by however many whole 50 ms game ticks have
+elapsed since the last one". A real client sends one packet per game tick, so
+that is the 20 Hz player tick — but it also means a test's *idle seconds* are
+game ticks, up to a 20-tick cap per packet. `consume-wire` measures durations in
+that clock (a Golden Apple's 100-tick Regeneration, a Chorus Fruit's 20-tick
+cooldown) and asserted that no ticks had passed between two uses because it sent
+none, which the wall clock had quietly stopped being true of: the packet that
+*arrives* after a gap is the one that banks the gap.
+
+### What landed
+
+- **`tests/wire_client.py`** — the framing (`recv_exact`, `recv_varint_bytes`,
+  `make_frame`, `read_frame`, `read_packet`) in one place, and `Reader`: a daemon
+  thread that reads **whole frames on a blocking socket** into a queue, answers
+  keep-alives from wherever they arrive, and serializes every write to the socket
+  through one lock (two threads writing to a socket can interleave their bytes).
+  A frame is delivered complete or not at all, so a window that closes early
+  loses nothing and the next drain resumes exactly at the next packet boundary;
+  `drain` pops what is there, and `quiet` returns as soon as the conversation
+  stops instead of waiting out a fixed window.
+- **Every play-session client uses it** — the 21 tests that had the copy-pasted
+  codec, plus `join_test` (whose one `settimeout(1.0)` window is the only place it
+  could lose a frame), which also removes it from `churn_test`'s consumers of it
+  and from `recipe_book_test`, which subclasses `craft_test`'s `Bot`. The
+  three hand-rolled readers were deleted in favour of the shared one, so there is
+  now one implementation instead of four.
+- **A stale health seed the reader conversion left behind, found and explained.**
+  `mobs_test`'s step 3 measures a zombie's melee as the gap between the bar the
+  client last read and the bar behind the `damage_event`, and it seeded that
+  baseline from a module-level `HEALTHS` log that the old windowed `drain()`
+  appended to — which the conversion to `wire_client.drain` stopped writing, so
+  the seed silently became the constant `20.0` (the full bar). The melee is 3.0
+  (`mob_test` pins `report.attacks[0].damage == 3.0`; `Mob.doHurtTarget` has no
+  `f/2 + nextInt(f)` roll to justify anything else), so the `4.5` that failure
+  reported was never a blow: vanilla's fast bar heals `min(saturation, 6) / 6` a
+  step (`FoodData.tick`), which puts the bar on fractions like 18.5, and
+  `20.0 - 15.5` is the drop from *full health* rather than the size of the hit.
+  The step now takes its baseline from a bar the client actually read (never a
+  remembered number), refuses a gap holding more than one `mob_attack` event, and
+  refuses a paired packet that is not a drop; the failure message prints what the
+  full-bar arithmetic would have said. Evidence, from a probe that logged every
+  pairing: five consecutive blows each took `3.000` (then the bar clamped at
+  death), while the full-bar reading of those same blows was `6.667, 9.167,
+  11.833, 14.667, 17.667` — and the pair `18.5 -> 15.5` is exactly the reported
+  4.5. Re-hard-coding the baseline to `20.0` still fails loudly (`took 6.667 off
+  a bar at 20.0`), which is what makes the assertion load-bearing.
+- **`PLUSMC_SURVIVAL_CLOCK=packet`** (session.h) — the clock counts *packets*,
+  one tick each, with no wall-time catch-up. A vanilla client already sends one
+  packet per tick, so this is the same 20 Hz with the one property a test needs:
+  idle wall time contributes nothing. `consume_test` set it first and no longer
+  sleeps between its ticks, which is also why the test got faster (67 s -> 46 s);
+  and since this pass every play-session test does too (see "The rest of the wire
+  tests, moved onto that clock" below).
+- **`mobs_test` moved onto that clock too**, and it is the harder case: it is
+  the one wire test whose subject is not a survival duration but a *fight*, and
+  almost every number in it is a survival-tick quantity — a zombie's blow lands
+  on `drain_mob_damage` (one packet tick), the diamond sword's full charge is
+  12.5 packets since the last accepted swing, and both invulnerability windows
+  count down a tick per packet. Under the wall clock those were wall-time
+  artefacts: the 0.4 s sleep between swings and the 0.3 s drain windows on
+  either side of an attempt banked ~34 ticks per swing where the charge needs
+  12.5, and a loaded machine shortened the stretch that mattered. The test now
+  sets `PLUSMC_SURVIVAL_CLOCK=packet`, its `tick()` sends packets with no sleep
+  at all (a swing's charge is exactly 14 ticks, two of them in reserve), and the
+  world clock stays real — which is what the fight loops' explicit
+  `time.sleep(0.4)` and drain windows are for, since a mob's attack interval,
+  its path, and an orb's flight are the server's own 50 ms tick and not the
+  player's. The wall-clock removal also had to be *paid for* in one place: the
+  "it is in reach and still lands nothing through the wall" loop used to get
+  ~1.2 s of world time from the sleep inside `tick`, and a mob swings once per
+  20 real ticks, so its three windows were widened to 0.5 s — otherwise the loop
+  could pass without ever giving the zombie a chance to be refused, which is the
+  only thing that step asserts.
+- **A ping/pong barrier, so a duration is a count and not a window.**
+  `handle_ping_request` echoes its payload, so a ping cannot be answered until
+  the server has processed every packet sent before it, and TCP keeps the order:
+  `consume_test`'s `barrier(bot, n)` spends `n` ticks and hands back exactly what
+  they produced. That turned "Regeneration is gone somewhere in this drain" into
+  a two-sided claim: after 99 of its 100 ticks only Absorption's removal has
+  arrived, and after the 100th exactly Regeneration's has. The same for the
+  Chorus Fruit, whose cooldown is silent at 19 of its 20 ticks and reported over
+  at 20 — and for the second fruit's own 32-tick drink, which must not have
+  finished one tick early. (The ping is itself a recognized packet, so `barrier`
+  counts it as the last of its ticks — it is the *one* thing in that helper a
+  reader has to know.)
+
+### One more thing the wire test had to change: the hop is a coin toss here
+
+`consume_test`'s second chorus fruit used to assert a position packet — "the fruit
+must be usable again" was read off a hop. It failed about one run in ten, and the
+trace says why: `TeleportRandomlyConsumeEffect` rolls **sixteen** candidates and
+`LivingEntity.randomTeleport` refuses every one with no floor under it or a box
+that is not free, so a hop is only as reliable as the terrain's willingness to
+accept it. This fixture is **one chunk** of dark forest: the first fruit's window
+sits entirely inside it and always lands, but the first landing is anywhere in
+±8, so the *second* hop's window is centred near a chunk edge — and a traced
+failure showed all sixteen candidates refused, thirteen of them for having no
+floor (they had rolled into the neighbouring chunks, which are air) and three for
+landing inside a hill, a canopy or a pool.
+
+That is vanilla, not a bug: the effect's false return does not undo the consume,
+so a chorus fruit eaten over a void is swallowed and goes nowhere. The test now
+asserts what the cooldown gate actually controls — the second use ran (`UseCooldown
+.apply` re-locked the item for its full 20 ticks) and consumed the stack (the hand
+is empty) — and leaves the hop to the first fruit, which lands. The alternative
+was to soften the server to make a test pass, which is the one thing this project
+does not do.
+
+### Two things the tests had to change, and why
+
+- **A drain that no longer banks ticks changes where a packet arrives.**
+  `consume_test`'s "drain the bar with a Hunger effect" step read its health sync
+  out of the `/effect clear` command's drain, because the wall clock banked the
+  window's worth of ticks on that packet. Under a packet clock the clear banks
+  one tick, so the step now collects the *tick* drain and the command drain
+  together — which is what the assertion was always about. The hunger also had to
+  be given forty ticks: amplifier-255 hunger is 1.28 exhaustion a tick, and the
+  bar's five saturation points (4 exhaustion each) have to be burned before the
+  food number moves at all.
+- **`craft_test`'s `Menu.pump`** applies the window's packets to the menu's own
+  view of window/state/slots/cursor, so it reads the queue and then applies, in
+  the same order — the ordering is the point of that class and the reader
+  preserves it.
+
+### The rest of the wire tests, moved onto that clock
+
+First the seven whose subject *is* a *survival*-tick quantity — `health`,
+`effects`, `potion-wire`, `brewing-wire`, `fire-wire`, `weather-wire` and
+`tnt-wire` — and then, in a second pass, every other test that reaches the play
+state: `commands`, `craft`, `furnace`, `stonecutter`, `container-gui`,
+`block-interact`, `double-chest`, `persistence`, `hosting`, `join`,
+`recipe-book-join`, `random-tick-wire`, `fire-spread-wire`,
+`thrown-potion-wire`, `tier-a-gate`, `world-join` and `join-churn`, plus
+`join-online`, whose premium case consumes packets as far as Join Game. All of
+them start the server with `PLUSMC_SURVIVAL_CLOCK=packet` now, which is **27 of
+the 29 socket-driven tests**: the two that do not are `status-ping` and
+`login-plugin`, which never leave the status and login/config states, where no
+survival clock exists to pin. In the three whose `tick()` used to sleep
+between its `flying` packets (`health`, `effects`, `potion-wire`) the sleep is
+gone — `health`'s helper says why, and `effects`' and `potion`'s are deleted
+outright — while `fire-wire`, `weather-wire` and `tnt-wire` keep theirs, now
+named in the helper's docstring as the *world* clock (a fire's ageing, a thrown
+bottle's flight, the fuse, the blast) that no packet can drive. The seventeen
+that came second carry no `tick()` at all — they never drove the clock
+explicitly — so there was nothing to remove there.
+
+- **Where a duration is a count, it is two-sided.** Four of the first seven
+  assert a duration that is a survival-tick quantity, and all four now assert it
+  from both sides with `wire_client.barrier`:
+  - `health`'s eat. Cooked beef's `consume_seconds` is 1.6 s = 32 ticks, and
+    `LivingEntity.updateUsingItem` finishes the use on the tick the countdown
+    reaches zero: at 31 ticks there is no `set_health` and the beef is still in
+    the hand's slot, and the 32nd tick carries both the bar (`20.0, 20, 12.8`)
+    and the emptied slot. The old step sent 36 ticks and hoped.
+  - `effects`' Speed. Twenty ticks after `/effect ..., 20`: at 19 the removal has
+    not arrived, and on the 20th it has.
+  - `potion`'s drink. Every drink in that file is a 32-tick use, so
+    `Harness.drink` bounds it the same way the eat is bounded: one tick short,
+    nothing has been applied (no heal, no `update_mob_effect`, no bottle in the
+    slot), and the 32nd tick carries the whole of it.
+  - And one that is neither a use nor an effect: `fire`'s catch. `BaseFireBlock`
+    walks a player's countdown up one tick at a time from `-20`, so nineteen
+    ticks in the fire leave them merely *in* it, the twentieth sets the on-fire
+    bit and `ignite_seconds(8)`, and the twenty-first lands the first `on_fire`
+    damage because `burning.tick()` reads the countdown at the *start* of a tick.
+    The loop that used to assert this sent forty-eight packets and let the wall
+    clock supply the ticks, so it could not have told “sixteen” from “twenty”.
+- **Where the wall clock had been quietly paying a bill, the test pays it.**
+  `health` and `effects` both assert the *size* of a hit, and
+  `LivingEntity.hurtServer` opens a 20-tick window on one: inside it a second hit
+  lands only for what exceeds the first one's raw damage, which is not what
+  either step is about. Under the wall clock that window expired on its own while
+  the test clicked through inventories; under the packet clock the ticks are the
+  test's, so both tests spend them deliberately (`health` with a
+  `barrier(bot, 20)`, `effects` with `Harness.settle`) and fold the health those
+  ticks synced into the baseline the next hit is measured against. `health`'s
+  Hunger step changed for the same reason: amplifier-255 hunger is 1.28
+  exhaustion a tick and the barrier hands back exactly what its 25 ticks
+  produced, so the food number is those ticks rather than the drain's wall time.
+- **Three of the seven cannot use a barrier at all, and say so.** What a barrier
+  bounds is a *survival*-tick count, and these three measure the world's:
+  - `brewing-wire` is a world-clock test outright — one brew is
+    `PotionBrewing.BREWING_TIME_SECONDS` = 401 world ticks, compressed by
+    `PLUSMC_TICK_SCALE=20` — so its dead `tick()` copy is deleted, the clock is
+    pinned only so no later edit inherits a wall-clock survival tick, and nothing
+    in the file asserts a survival-tick quantity. The bot brews in creative.
+  - `weather-wire` measures the rain ramp (0.01 a tick), a fire's spread delay
+    and a 160-tick burn, all on the server's 50 ms loop; its claims are *states*
+    (alight, put out, still alight) read from everything the client has been
+    told, and its loops are capped-until rather than fixed-count on purpose. The
+    packet clock is set for a smaller reason: so the burning countdown cannot
+    drift behind those state claims.
+  - `tnt-wire` measures the fuse, the entity's fall and the blast, compressed by
+    `PLUSMC_TICK_SCALE=2`. The packet clock is what makes `tick(bot, 12)` twelve
+    ticks and not however long its drain took, but the queued blast damage cannot
+    be bounded by a ping: `remove_entities` is written *before* `explode_tnt`
+    runs, so the wire cannot say which world tick filled the queue.
+- **The eighteen with no duration to bound get the clock and nothing else.**
+  Pin the clock is all that happened to them; not one needed a barrier, a step
+  rewritten or an assertion changed, because none of them measures the player's
+  tick. What each one asserts is a *state*: a block update (`block-interact`,
+  `fire-spread-wire`, `random-tick-wire`), a menu's slots and data slots
+  (`craft`, `stonecutter`, `furnace`, `container-gui`, `double-chest`,
+  `recipe-book-join`), a command's effect (`commands`), a chunk batch
+  (`join`, `world-join`), a region read back after a restart (`persistence`),
+  a boot's config (`hosting`), the gate's whole list walked in order
+  (`tier-a-gate`), or the values a cloud wrote into `update_mob_effect`
+  (`thrown-potion-wire` — a duration read off the packet, not watched counting
+  down). No file among them sends a duration-bearing `use_item`: the fifteen
+  `use_item_on` senders place blocks, and the one `use_item` sender,
+  `thrown-potion-wire`, throws, which `ThrowablePotionItem.use` performs at once.
+  So the pin is inert on the assertions and worth doing for one reason: it makes
+  the *claim* true by construction. Under the wall clock an idle drain banks game
+  ticks in whichever packet arrives next, so a step's wall-time cost was silently
+  a survival-tick quantity — which is exactly the bug that produced `mobs`' 4.5.
+- **Each converted file now says which clock its subject rides.** For the
+  world-clock ones that is the comment that matters: `fire-spread-wire` (the
+  scheduled block ticks and the random pass), `random-tick-wire` (the pass's
+  sample rate), `furnace` (`AbstractFurnaceBlockEntity.serverTick`),
+  `thrown-potion-wire` (the flight, the break, the cloud's re-apply interval),
+  and `hosting` (the day cycle, which is the world clock and stays real).
+  `tier-a-gate`'s comment claimed the survival clock was packet-driven while
+  nothing in its `env` set it — the one place where this pass turned a comment
+  into a fact rather than the other way round.
+- **`join-churn` is the exception worth naming.** It is a concurrency stress
+  client, not a measurement, and one packet per tick is also the shape a real
+  client drives, so pinning the clock makes its movement stream hit the
+  per-packet survival path instead of whatever a drain banked. Its time did not
+  move (`16.33 s` before the change, `16.26 s` after).
+
+### Verified
+
+- **`59/59` ctest** — the whole suite including the Tier-A gate — and every
+  touched unit recompiles warning-free under the tree's own `-Wall -Wextra`.
+- **`consume-wire` three times concurrently, green each time** (`46 s` each,
+  racing one another), which is the direct test of the claim: under the wall
+  clock that same load was enough to expire the cooldown mid-assertion. Three
+  repeats through `ctest --repeat until-fail:3` also pass.
+- **The exact-tick assertions are load-bearing, checked by mutation.** Three
+  copies of the test, each shifted by one tick — the Regeneration barrier one
+  tick later, the cooldown barrier onto its own 20th tick, and the second fruit's
+  use allowed to finish a tick early — all failed, each on the assertion it was
+  built to break, and all three passed again once restored.
+- **`mobs` three times concurrently, green each time** (`~58 s` each, racing one
+  another), and — the point of the change — every number an assertion is about
+  came out identical in all three: *"zombie hit for 3.0"*, *"health 20.0 -> 0.0
+  (3 hits recorded, 6.888 the first)"*, *"the zombie killed the player:
+  death.attack.mob('MobBot', 'Zombie')"*. Under the wall clock that same
+  three-way load is what produced the `mobs` failure recorded under milestone G
+  (a 90-iteration step that ran out); the blow sizes and the kill no longer
+  depend on it at all. One number still moves between runs and is worth naming:
+  the *bar* the first blow lands on read 17.83 in two runs and 19.00 in the
+  third, because which packet drains the zombie's queued swing is the world
+  clock's business — a mob swings on its own 20-tick interval, in real time, on
+  a loaded box or an idle one. That is exactly why step 3 asserts the *drop*
+  (3.0, exact) from a bar the client actually read, rather than the bar.
+- **All eighteen converted tests run green**, each one also run alone
+  (`join` 4.3 s, `block-interact` 19.7 s, `double-chest` 41.2 s, `craft` 33.2 s,
+  `recipe-book-join` 9.5 s, `stonecutter` 13.4 s, `furnace` 23.3 s, `commands`
+  35.7 s, `persistence` 6.6 s, `thrown-potion-wire` 25.8 s, `fire-spread-wire`
+  7.0 s, `random-tick-wire` 13.6 s, `hosting` 15.2 s, `tier-a-gate` 45.1 s,
+  `container-gui` 94.3 s, `world-join` 1.9 s, `join-churn` 16.3 s, `join-online`
+  0.8 s), and the whole suite **`59/59` under `ctest -j4`** twice afterwards — the
+  second time after a clean rebuild of all 32 targets, which printed no warning
+  from the tree's own `-Wall -Wextra`.
+- **The seven converted tests run green, sequentially and at once.** All seven in
+  one `ctest` run (`health` 25.6 s, `effects` 37.8 s, `potion-wire` 34.4 s,
+  `brewing-wire` 41.3 s, `fire-wire` 21.3 s, `weather-wire` 40.5 s, `tnt-wire`
+  18.5 s), all seven again inside `ctest -j4`, and — the direct test of the
+  claim — six servers racing one another (three `potion-wire`, three `health`),
+  green each time and with every number an assertion is about identical across
+  the three: *"ate the beef on the 32nd tick: (20.0, 20, 12.8)"*, *"hunger:
+  food 18, saturation 0.0"*, *"custom effects applied: 5.0 -> 9.0 health and
+  speed amp 2 for 200 ticks"*. `tnt-wire` was also run three times concurrently
+  and green each time, and the placement step that follows was made self-proving
+  while the failure below was being chased.
+
+### One failure this work did isolate: the placement that never was
+
+The `tnt-wire` flake recorded just above is diagnosed, not left as "flaky by a
+route the work did not isolate". An earlier run of `tnt-wire` failed on *"the
+TNT blocks did not land: [(4, -60, 18), (5, -60, 18)]"*, and the cause was not a
+refused placement: it was the *evidence*. Re-run against a stream sabotaged the
+way that failure's stream must have been, the server's log reads
+`placed minecraft:tnt at (4, -60, 20)` and `placed minecraft:tnt at (4, -60,
+18)` — both clicks landed — while the assertion reports that neither did.
+
+The probe that proves it drops **one byte** from the socket, and that is enough:
+a `block_update` body is a packed position and a state id, so a stream shifted by
+a byte decodes cells that were never written, in exactly the shape of the real
+ones. `(5, -60, 18)` is one of those decodes — one block east of a cell that *had*
+been placed in. That is also a statement about the old drain, because a one-byte
+loss is what it left behind whenever its window closed mid-frame. The probe drew
+the boundary precisely too: a wrapper that *withholds* a byte desynchronises
+nothing at all, since `recv_exact` retries a short read by design — only a byte
+*lost off the socket* shifts the stream, and that is what the shared reader keys
+on (whole frames, on a blocking socket, one frame at a time).
+
+The lesson generalises past this file, and it is why the fix is in the
+assertions rather than in the server: **a set comparison over a drain is not
+evidence about a placement.** It cannot confirm one (foreign writes and garbage
+decodes both pollute the set) and it cannot refute one (the same pollution hides
+the real update). So `tnt-wire`'s three placements and its `light` click now
+identify each click instead of inferring it. `handle_block_place` acks the
+click's sequence on *every* path it can take, the reach and cursor refusals
+included, so an ack is proof the server *processed* the click — a missing ack
+means the read side is broken, not that the placement was refused. And the cell
+the click aimed at must then itself carry a block, checked per cell with every
+other cell in the window ignored on purpose, because the fire lit in step 2 keeps
+writing in its own corner of the world while the later scenes are built.
+
+Re-run with the sabotage probe in place, the chain step now fails as *"the server
+never acked click(s) [1, 2], so this is a broken read side and not a refused
+placement"* — naming the suspect correctly instead of blaming the block. Without
+it, three concurrent runs are green and the placements' own step lines report the
+cells they proved (`OK both chained-pair TNT blocks landed at (12, -60, 4) and
+(13, -60, 4)`), as are six concurrent runs of the file as a whole and the `-j4`
+suite.
+
+### A failure you can read back: the transcript, and the replay with no server
+
+A wire test's failure is an assertion about what the *server* said, and by the
+time the traceback prints the server is gone. Re-running reproduces the
+machine's load, not the packet that was misread — which is the whole story of
+the two flakes above. So the shared client now records the run and can re-ask
+the question offline: `tests/wire_client.py` carries a transcript of every
+packet a test's client sent or received, and a socket that serves one back.
+
+**Three lines put a test on it, and all three are inert unless asked for.** A
+test opens its socket with `wire_client.transport(HOST, port)` instead of
+`socket.create_connection`, boots its server with `wire_client.start_server(args,
+its_own_port_reader, env=…)` instead of `subprocess.Popen`, and calls
+`wire_client.record(client)` once the client exists (before its join, while the
+reader is still idle). Then:
+
+```
+PLUSMC_TRANSCRIPT_DIR=/tmp/t   # write /tmp/t/<test>-<pid>.jsonl per run
+PLUSMC_TRANSCRIPT=/tmp/t/x.jsonl  # ... or one file, named outright
+PLUSMC_REPLAY=/tmp/t/x.jsonl   # re-run the same test against that file
+PLUSMC_REPLAY_STRICT=0         # ... without comparing what it sends
+PLUSMC_REPLAY_TRACE=1          # print each read window as the replay opens it
+```
+
+`PLUSMC_REPLAY_TRACE=1` also prints which recorded stream each client was handed
+(`[replay] connection 3 of 6 recorded`). That line is worth its noise: a replay
+that answers the wrong question is usually reading the wrong stream. `hosting`
+replayed with one sub-test's client missing reported a *whitelisted-out* player
+where the ops gate should have been — a connection-numbering symptom, not a
+whitelist one.
+
+The file is JSON Lines, one packet per line, and is written at interpreter exit
+either way — a run that *fails* leaves its transcript behind, which is the point.
+Each line carries the direction, the packet id, the body (hex), the compression
+threshold it was framed at, the connection index, and `w`, the **read window**
+that returned it. `w` is what makes a replay a re-examination rather than a new
+run, and it is discussed below. A handshake frame that never reached the Bot's
+framing (the login handshake goes straight to the socket) is kept raw, so a
+replay can compare it too.
+
+Reading one back needs no test at all:
+`python3 tests/wire_client.py FILE [--dir C|S] [--conn N] [--id 0x4c] [--bytes
+N] [--limit N]` prints the header (test, events, connections, duration) and then
+the packets: time, direction, id, length, threshold, window, body. Ids stay
+numeric — an id only means something in a state (login, config, play) and the
+state is not in the file, which is precisely why the replaying client, not the
+dumper, is what says what a body means.
+
+#### The replay serves the windows the recording read, not the clock
+
+`transport` hands the client a `ReplaySocket` instead of a connection when
+`PLUSMC_REPLAY` is set, and everything above it — the Bot, its `Reader`,
+`read_packet`, `barrier`, `drain`, the test's own steps — runs unchanged.
+`PLUSMC_REPLAY=... python3 tests/tnt_wire_test.py` starts no server at all (the
+script no longer needs a binary on that path).
+
+A replay hands over each packet only when the replayed client asks for the
+window it arrived in. A window is one *read attempt* — a `Reader.pop`/`collect`
+call, the set a drain returned — and `record` reports each one to the socket as
+it happens, so the packets of window *k* become readable when the client asks for
+window *k*. (A client with no reader reads the socket itself, and then a read is
+the window; the counter is shared, so both paths number one sequence. That
+refinement came from the last nine conversions and is described under *Every
+socket test is on it*.) That is the design that survived contact with the tests,
+and the two that did not are worth naming:
+
+- **Dumping everything at once fails the first window-based step it meets.**
+  The first replay attempt ran the whole join and then died at step 1,
+  *"nothing was primed, so nothing may spawn"* — because the replayed join drain
+  saw every spawn of the run, TNT that in the real run had not been placed yet.
+  This is not a re-examination of the failure; it is a new, wrong one.
+- **Timing the packets back to their recorded arrival is not enough either.**
+  That was the second attempt: serve each packet at the offset the recording
+  received it. It gets much further (the login, both placements, the fire, the
+  viewer at fuse 74) and then splits a burst the live run did not split. `place`
+  clicks two blocks and the server writes their two `block_update`s **0.4 ms
+  apart**; whether one drain catches both depends on where the client's own
+  0.2 s and 0.3 s sleeps land, and in a replay those land differently by tens of
+  milliseconds — the live client's progress had been gated by real round trips
+  that a replay does not have. Window grouping has no such seam: the partition
+  *is* the recording rather than a re-race of it.
+
+Because a window is opened by the client's own read call, a replay is
+deterministic: no packet's arrival is timed, a loaded machine cannot split a
+burst differently, and **control flow is reproduced too** — a loop that reads
+until it sees a packet (this test's `watch`, and every `barrier`) sees that
+packet in the same window it did live, so it iterates the same number of times.
+Each connection replays its own stream, so a test with a viewer replays both.
+
+What a replay compares is the other direction: what the client *sends* is checked
+against the recorded serverbound stream, because a replayed test that takes a
+different action is no longer examining the recorded failure. Decoded sends are
+re-inflated and compared packet by packet, raw ones byte for byte, and a
+divergence names the first difference and stops the replay (`PLUSMC_REPLAY_STRICT=0`
+replays anyway and keeps them in `.divergences`). What it does **not** know is the
+server: the transcript holds the packets the server sent and nothing about why,
+so a replayed failure is a failure of the *reading*, not a reproduction of the
+server's behaviour. And a replay needs the client to ask for the same *sequence*
+of reads — fine for the tests here, where a loop's termination is a packet, but
+`PLUSMC_REPLAY_TRACE=1` is how you see a window that was empty live and is not
+here, which is a read-pattern difference rather than a server one. Two whole
+classes of send are outside that comparison on purpose: a keep-alive ack
+(counted, never compared — the reader thread's race, see below) and, in
+`online-join`, the AES layer itself (skipped, see below).
+
+#### Verified
+
+`tnt-wire` is wired up (it is the test whose flakes started this, and it has two
+connections). Recorded live and then replayed with no server, its step lines
+are **identical** to the live run's, timings aside — every number of the live
+run, from the cells to the fuse to the knockback: same cells acked and landed,
+same fuse 74 for the joiner, same *"the fuse ran 80 -> 2 over 38 sync
+packet(s)"*, same damage and knockback, and the closing summary reads
+*"connection 1: served 1026 of 1026 clientbound packet(s), compared 41 send(s), 0
+divergence(s); connection 2: served 962 of 962, compared 6, 0"*. Sabotaging the
+transcript — two bytes of one `block_update`, in a copy of the file — makes the
+replay fail exactly where the original flake did, and with the same shape:
+*"click(s) acked and nothing landed in [(4, -60, 18)]: the updates were [(4,
+-60, 20), (4, -60, 21)]"*, the same one-block-east decode as the historical
+`(5, -60, 18)`. That is the diagnosis the probe was written for, now available
+from a file.
+
+**Every converted test was run both ways.** Each one live, then replaying a
+recording of that same live run with no server, and the closing summary line is
+the evidence: `hosting` 6 connections, `served 143-363 of 143-363`,
+`compared 2-7 send(s)` each, `0 divergence(s)`; `persistence` *phase 1 replayed:
+place, ack* with `served 353 of 353, compared 9, 1 keep-alive ack(s) not
+compared, 0`; `status-ping` `2 of 2, 3, 0`; `login-plugin` `4 of 4, 5, 0`;
+`world-join` `97 of 97, 6, 2 acks, 0`; `recipe-book-join` `357 of 357, 15, 11
+acks, 0`; `tier-a-gate` `552 of 552, 46, 44 acks, 0`; and `tnt-wire`'s two
+connections `1003 of 1003, 41, 0` and `936 of 936, 6, 0`. Two of them printed
+their step lines identically to the live run, including `hosting`'s day-cycle
+SetTime sequence and `tier-a-gate`'s thirteen-step Tier-A list.
+
+The whole suite is **60/60 under `ctest -j4`** (with `transcript` among them,
+1.6 s) after the conversions, run once clean from a *rebuilt* tree. One earlier
+run of that same command failed `thrown-potion-wire`, and that failure is now
+diagnosed and fixed rather than filed under load sensitivity: it was the pig in
+the splash step walking into the blast (see *a fourth finding* above), a mob
+position the test had asserted a *range* about. Its step 5 now builds its own
+cell and stand with `/setblock` and asserts the falloff's exact integer, and six
+concurrent runs of the file all read the same 3.
+
+#### The layer's own tests, and the two bugs the replay found in it
+
+The `transcript` ctest target (`tests/transcript_test.py`, no binary, ~1.6 s,
+now 14 cases) covers recording both ends of a bot exactly once each (including
+the keep-alive ack the reader's own thread sends), the save/load round trip with
+compression thresholds, whole-frame serving and the exhaustion that cannot split
+a frame, window gating, the serverbound comparison, the failed-run write, the
+CLI, and junk being refused. The nine conversions above added four cases: the
+`send_pkt`/`read_pkt` client shape being wrapped (and a client with neither pair
+refused by name, at the call rather than inside a replay), a direct read being
+its own window — recorded through a socket pair, then read back through a replay
+by the same client shape, which is the `persistence` bug above as a unit test —
+keep-alive acks counted in both directions and in both framings, and
+`RawClient`'s handshake (protocol, host, and the zero port) plus the two mode
+helpers.
+
+Both of the following were found by the *end-to-end* replay rather than by those
+tests, which is the argument for having done the end-to-end replay at all:
+
+- **`decode_frame` mis-sliced every compressed frame.** `rd_varint` returns the
+  position after the varint, not its length, and the mirror of `read_frame` used
+  it as a length — one byte off the body of every frame above the threshold. The
+  first replay died on the login acknowledgement (a 3-byte frame) with an
+  `IndexError` from an empty payload. The unit test now compares a compressed
+  *send*, which is the shape every play-state packet has; with the bug restored
+  the test fails with `zlib.error: incorrect header check`, and the comparison
+  reports such a frame as a divergence instead of a traceback.
+- **The window queue was not per connection.** Clientbound packets were queued
+  for tagging in read order and tagged by the next pop, with both clients in one
+  queue — so the viewer's join burst (39 packets) was tagged into the bot's
+  windows and every window after it shifted. The live trace is what pinned it: a
+  click's ack was recorded in window 15 while the replay opened window 11 for it,
+  and the replay failed *"the server never acked the light click"* even though
+  the ack was in the file. `Transcript._pending` is now a map keyed by
+  connection, and the same replay is clean.
+
+#### Every socket test is on it
+
+All **29** of the socket-driven tests take their socket from `transport`, hand
+their client to `record`, and boot their server through `start_server` (which
+starts none when replaying, returning a `NoServer` stand-in with the surface a
+`Popen` has). Whatever a failing run of any of them was, its packets are in a
+file, and `PLUSMC_REPLAY=<that file> python3 tests/<test>.py` re-runs it with no
+binary on the command line and no server at all.
+
+The last nine to be converted are the ones that are not mostly about packets, and
+what each of them does with a replay is the useful part of this section — three
+different answers, chosen per test rather than uniformly:
+
+- **`hosting`, `persistence`, `recipe-book-join`, `tier-a-gate`, `world-join`**
+  replay *most* of themselves. Their protocol (status response, logins,
+  abilities, the command gate's chat, the placement and its acks, the recipe
+  book's state, the whole Tier-A list, the chunk batch a view distance produces)
+  is re-executed in full, and the parts that are the *server's own side* are
+  named out loud instead of passing quietly: `skip_server_check("…")` prints
+  `[replay] not checked: … (a transcript holds the wire, and this run has no
+  server)` and the assertion is skipped. In practice that is the property files
+  and the bootstrapped world, `server-port` as the server was told it (not the
+  port a replay connects to), the eula gate (no client connects to a server that
+  refuses to start), the SIGTERM exit code, the save on shutdown and the region
+  file read back out of it, a session liveness check after the book packet, and
+  the session server's `hasJoined` query.
+- **`status-ping` and `login-plugin`** replay *entirely* — their exchange is five
+  and nine events — with only the SIGTERM exit-code check skipped. Both were
+  hand-rolled clients with their own varints, their own `read_packet`, and the
+  real port written into the handshake; they now use `wire_client.RawClient`,
+  the smallest client that speaks the wire (`send(pid, body)`, `recv()`,
+  `handshake(next_state)`). `RawClient`'s handshake writes a **zero port**: a
+  server ignores that field, and a transcript carrying the live port could not be
+  replayed on a machine that picked a different one.
+- **`churn`** records and then **refuses to replay**, loudly (`refuse_replay`).
+  Its subject is fourteen clients joining, moving and disconnecting *at once* —
+  the interleaving is the test — and a transcript holds each connection's packets
+  but not that interleaving, so a replay would re-drive every connection
+  sequentially and pass without having tested anything. A refusal with a reason
+  is the honest outcome; a vacuous pass is not.
+
+`online_join` is a fourth answer and is described below, because an encrypted
+connection needed two real changes rather than a guard.
+
+#### Three things the last nine taught the layer
+
+**Windows are numbered by read attempt, on one counter per connection.** The
+first eight conversions recorded the join's direct reads as window 0 — "the
+client asking for the next packet" — and every later window from the `Reader`'s
+pops. That works for a `Bot`, and it does not for a client that never starts a
+reader: `persistence`, `churn`, `status-ping` and `login-plugin` read the socket
+directly for their whole session, so *every* clientbound packet was window 0,
+window 0 is always open, and a replayed `drain` was handed the rest of the
+session at once. The symptom was specific and confusing: `persistence`'s
+placement assertions reported `got_ack=False got_update=False` while the closing
+summary said `served 353 of 353 clientbound packet(s)` — the packets had been
+read, one drain too early, before the block was even placed. A direct read *is* a
+read, so it is now window *n* of the connection (the `n`th read attempt), the
+`Reader` carries the same counter on from the join, and a `pop` that times out
+consumes a number in both directions, which reproduces the gaps as well as the
+groups. The replayed read of window *n* is therefore the live read of window *n*
+by construction, not by timing.
+
+**A keep-alive ack is counted, not compared.** The reader thread answers each
+clientbound keep-alive as it arrives, so whether that ack lands before or after
+the test's own next send is a race between two threads — the one entry in the
+serverbound stream that is not part of the path being re-examined. `record` now
+marks it in the transcript (`"a": true`), `serverbound_frames` returns it as
+`("ack", …)`, and the replay steps over the recorded ones when aligning and
+counts its own instead of comparing them. Before that, a correct replay of
+correct work stopped dead: `persistence` sent its keep-alive ack one send earlier
+than the recording had it and got *"replay divergence at send #7: sent 0x1c (8
+bytes) where the transcript recorded 0x1e (25 bytes)"*. Every other send is still
+compared in order, and the summary says which acks were left out:
+`compared 41 send(s), 2 keep-alive ack(s) not compared, 0 divergence(s)`.
+
+**An encrypted connection replays as its plaintext.** `online_join` needed two
+changes to be replayable at all, and both are stated rather than hidden. The
+cipher's state is per-run, and the transcript stores the packets the client
+*read* — after decryption — so on a replay `EncryptedClient.enable_encryption`
+returns immediately and the recorded packets arrive as the plaintext they were
+recorded as; what a replay re-examines is everything above AES, not AES itself,
+which is the honest boundary (`PLUSMC_REPLAY` cannot prove the cipher did its
+job, only that the protocol over it did). The second change is the opposite: the
+encryption response *is* still sent and still compared, because
+`cryptography`'s `public_key.encrypt` randomises its padding — one message
+encrypts to different bytes every run — which would have left the two encrypted
+legs replayable only with the send comparison switched off. `rsa_encrypt_fixed`
+builds the PKCS#1 v1.5 block by hand instead (`0x00 0x02`, non-zero padding,
+`0x00`, message) and raises it to the public exponent, so the server's
+`RSA_PKCS1_PADDING` decrypt sees exactly what it saw before while the bytes are
+stable across runs. That one piece of hand-rolled crypto is checked by
+`check_fixed_rsa` **before** the `cryptography` gate: a 256-bit two-prime
+modulus, encrypt with `e`, decrypt with `d`, then assert the recovered block
+really has the shape OpenSSL insists on. The online test skips in this
+environment (`cryptography` is not installed), so that check is what actually
+runs here — and it runs in CI too, where the package is not installed either.
+
+The `hasJoined` digest assertion is the third kind of thing a transcript cannot
+hold, and it is skipped for a different reason than the log checks: the lookup is
+the *server's* HTTP call to the session server, not a packet this client sent or
+received. A replay has no server, so no lookup happens and `fake.requests` stays
+empty (`[replay] not checked: the session server's hasJoined query and the digest
+it carried (the lookup is the server's own HTTP call, not a packet)`).
+
+### Honest limitations
+
+- **The two login-only clients are on no clock at all.** `status-ping` and
+  `login-plugin` never leave the status and login/config states, so there is no
+  survival clock to pin and no play-state packet to count. (Their framing choice
+  is two bullets down. `join-online` is not one of them: its premium case
+  consumes packets as far as Join Game, so it pins the clock like the rest.)
+- **The packet clock does not make the suite load-proof.** It removes one class —
+  wall time leaking into a survival-tick measurement — and leaves the others.
+  The milestone-G `-j4` note about `join-churn`, `block-interact`,
+  `container-gui` and `double-chest` is a different animal: those are fixed
+  in-test *waits* against four servers starting at once, and no clock change
+  touches them. `container-gui` alone takes 94 s green in isolation, and what its
+  waits are sized for is a busy machine.
+- **The login-path clients keep their own framing.** `status_ping` and
+  `login_plugin` never reach the play state, and `online_join`'s encrypted case
+  reads a strict sequence of its own as far as Join Game: their reads have no
+  window to fall into, and their only failure mode is a timeout that fails the
+  test loudly, so a reader thread would be apparatus without a purpose.
+  `churn_test` needs none either —
+  its `read_pkt` is an incremental *byte-buffer* parser that only consumes a
+  complete frame from `self.buf`, which is the same guarantee by another route.
+  All four are on the transcript path anyway: a client with no reader numbers its
+  windows by read attempt (above), so its replay is gated exactly as a Bot's is.
+- **A transcript holds the wire, and only the wire.** The server's log, its exit
+  code, the files it wrote, and the HTTP calls it made are not in it — a replay
+  has no server — so the tests that check those say so (`skip_server_check`) or
+  refuse outright (`churn`, whose subject is a concurrency a single-threaded
+  re-drive destroys). A test with one foot in each is only *partly* replayable:
+  `persistence` re-examines its placement and its acks, not the region file that
+  outlives it.
+- **The reader is started after the join's own reads**, so a keep-alive cannot be
+  answered during login (the configuration state's keep-alive is a different id)
+  — and a keep-alive that a test also acks by hand is harmless, because
+  `handle_keep_alive` only clears a pending id when the payload matches. That is
+  exactly what `join_test`'s `settle_play` does.
+- **`Reader` reports a dead session instead of hanging**: the thread records the
+  error, puts a sentinel on the queue, and a later `pop` raises it. A malformed
+  frame therefore fails a test with the real exception rather than a timeout.

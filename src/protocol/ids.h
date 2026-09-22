@@ -102,9 +102,18 @@ constexpr int kLevelEventBrewingStandBrew = 1035;
 // drops the connection.
 constexpr int kGameEventChangeGameMode = 3;
 constexpr int kGameEventLevelChunksLoadStart = 13;
+// The weather's four reasons, in vanilla's numbering: the two flips carry 0.0
+// and the two level changes carry the new level (0..1). `advanceWeatherCycle`
+// sends them level-wide, and `PlayerList.sendLevelInfo` sends the three rain
+// ones at join when it is already raining.
+constexpr int kGameEventStartRaining = 1;
+constexpr int kGameEventStopRaining = 2;
+constexpr int kGameEventRainLevelChange = 7;
+constexpr int kGameEventThunderLevelChange = 8;
 constexpr int kPlayJoinGameId = 0x31; // "login" (play)
 constexpr int kPlayKeepAliveCbId = 0x2c;
 constexpr int kPlayChunkDataId = 0x2d; // level_chunk_with_light
+constexpr int kPlayLightUpdateId = 0x30; // light_update
 constexpr int kPlayPlayerAbilitiesId = 0x40;
 constexpr int kPlayPlayerChatId = 0x41; // player_chat (signed chat display)
 constexpr int kPlayPlayerInfoRemoveId = 0x45;
@@ -152,6 +161,14 @@ constexpr uint32_t kExperienceOrbEntityTypeId = 49;
 constexpr uint32_t kAreaEffectCloudEntityTypeId = 3;
 constexpr uint32_t kSplashPotionEntityTypeId = 105;
 constexpr uint32_t kLingeringPotionEntityTypeId = 106;
+
+// Index of minecraft:tnt in the same registry (the entity a primed TNT block
+// becomes). Cross-checked rather than quoted: the tail of the registry is
+// alphabetical from `tnt` to `zombified_piglin`, and that run holds exactly 18
+// entries before `zombie` — which this server pins at 151 above — so
+// `tnt = 151 - 18 = 133` for any 26.x registry that does not add an entity
+// whose name sorts between them.
+constexpr uint32_t kPrimedTntEntityTypeId = 133;
 constexpr int kPlayPingCbId = 0x3d; // ping
 constexpr int kPlayPongCbId = 0x3e; // pong_response
 

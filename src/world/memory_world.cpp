@@ -3,11 +3,13 @@
 
 #include <algorithm>
 #include <memory>
+#include <unordered_set>
 #include <vector>
 
 #include "world/block_states.h"
 #include "world/chunk.h"
 #include "world/item.h"
+#include "world/world_light.h"
 
 namespace mc::world {
 
@@ -80,6 +82,86 @@ BlockStateKey MemoryWorld::get_block_state(int cx, int cz, int x, int y, int z) 
     return BlockStateKey{"minecraft:air", ""}; // generated-but-unmodified = air
   lru_tick_[key(cx, cz)] = ++lru_clock_;
   return it->second.block_state_at(x, y, z);
+}
+
+uint64_t MemoryWorld::random_tick_sections(int cx, int cz) const {
+  std::lock_guard<std::mutex> lock(mu_);
+  auto it = chunks_.find(key(cx, cz));
+  if (it == chunks_.end())
+    return 0; // generated-but-unmodified = air, which never ticks
+  lru_tick_[key(cx, cz)] = ++lru_clock_;
+  uint64_t mask = 0;
+  const int count = std::min(section_count_, 64);
+  for (int i = 0; i < count; ++i) {
+    if (static_cast<size_t>(i) < it->second.sections.size() &&
+        it->second.sections[static_cast<size_t>(i)].random_tick_blocks > 0)
+      mask |= (1ull << i);
+  }
+  return mask;
+}
+
+bool MemoryWorld::has_chunk_light(int cx, int cz) const {
+  std::lock_guard<std::mutex> lock(mu_);
+  auto it = chunks_.find(key(cx, cz));
+  if (it == chunks_.end())
+    return false; // generated-but-unmodified = air, which carries no light
+  lru_tick_[key(cx, cz)] = ++lru_clock_;
+  return chunk_has_light(it->second);
+}
+
+int MemoryWorld::raw_brightness(int x, int y, int z, int sky_darken) const {
+  const int cx = floor_div16(x);
+  const int cz = floor_div16(z);
+  std::lock_guard<std::mutex> lock(mu_);
+  auto it = chunks_.find(key(cx, cz));
+  if (it == chunks_.end())
+    return 0; // generated-but-unmodified = air, which carries no light
+  lru_tick_[key(cx, cz)] = ++lru_clock_;
+  return chunk_raw_brightness(it->second, x - cx * 16, y, z - cz * 16, sky_darken);
+}
+
+int MemoryWorld::light_level(LightLayer layer, int x, int y, int z) const {
+  const int cx = floor_div16(x);
+  const int cz = floor_div16(z);
+  std::lock_guard<std::mutex> lock(mu_);
+  auto it = chunks_.find(key(cx, cz));
+  if (it == chunks_.end())
+    return 0; // generated-but-unmodified = air, which carries no light
+  lru_tick_[key(cx, cz)] = ++lru_clock_;
+  return chunk_light_level(it->second, x - cx * 16, y, z - cz * 16, layer);
+}
+
+int MemoryWorld::motion_blocking_height(int x, int z) const {
+  const int cx = floor_div16(x);
+  const int cz = floor_div16(z);
+  std::lock_guard<std::mutex> lock(mu_);
+  auto it = chunks_.find(key(cx, cz));
+  if (it == chunks_.end())
+    return min_section_y_ * 16; // generated-but-unmodified = all air
+  lru_tick_[key(cx, cz)] = ++lru_clock_;
+  return chunk_motion_blocking_height(it->second, x - cx * 16, z - cz * 16);
+}
+
+int MemoryWorld::world_surface_height(int x, int z) const {
+  const int cx = floor_div16(x);
+  const int cz = floor_div16(z);
+  std::lock_guard<std::mutex> lock(mu_);
+  auto it = chunks_.find(key(cx, cz));
+  if (it == chunks_.end())
+    return min_section_y_ * 16;
+  lru_tick_[key(cx, cz)] = ++lru_clock_;
+  return chunk_world_surface_height(it->second, x - cx * 16, z - cz * 16);
+}
+
+std::string MemoryWorld::biome_name_at(int x, int y, int z) const {
+  const int cx = floor_div16(x);
+  const int cz = floor_div16(z);
+  std::lock_guard<std::mutex> lock(mu_);
+  auto it = chunks_.find(key(cx, cz));
+  if (it == chunks_.end())
+    return "minecraft:the_void"; // the generated column's own biome
+  lru_tick_[key(cx, cz)] = ++lru_clock_;
+  return chunk_biome_at(it->second, x - cx * 16, y, z - cz * 16);
 }
 
 bool MemoryWorld::set_block_state(int cx, int cz, int x, int y, int z, const BlockStateKey& key) {
@@ -219,9 +301,13 @@ std::vector<std::shared_ptr<BlockContainer>> MemoryWorld::live_containers() cons
   std::vector<std::shared_ptr<BlockContainer>> out;
   std::lock_guard<std::mutex> lock(mu_);
   out.reserve(containers_.size());
+  // Hash-set dedup, not a linear scan (see AnvilWorld::live_containers): the
+  // tick calls this every tick and a scan is O(containers^2).
+  std::unordered_set<const BlockContainer*> seen;
+  seen.reserve(containers_.size());
   for (const auto& entry : containers_) {
     const std::shared_ptr<BlockContainer>& c = entry.second;
-    if (std::find(out.begin(), out.end(), c) == out.end())
+    if (seen.insert(c.get()).second)
       out.push_back(c);
   }
   return out;

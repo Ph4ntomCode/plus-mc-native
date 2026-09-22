@@ -22,18 +22,29 @@ namespace mc::net {
 
 namespace {
 
-constexpr int kReceiveTimeoutSeconds = 15;
+// `Connection.configureSerialization`: vanilla puts a netty `ReadTimeoutHandler`
+// of 30 seconds on every channel, so half a minute of silence is what ends a
+// session there. This server's own keep-alive is the *other* half of that
+// arrangement (15 s apart in vanilla, and a session whose keep-alive goes
+// unanswered is dropped when the next one is due) — the read timeout only has to
+// be longer than the client's chance to answer one.
+constexpr int kReceiveTimeoutSeconds = 30;
+// The write bound has no vanilla counterpart and is not a timeout in the same
+// sense: nothing legitimate holds a send for 15 seconds, and a peer that stops
+// reading must not be able to stall a write (and, with it, the shared broadcast
+// machinery).
+constexpr int kSendTimeoutSeconds = 15;
 constexpr int kListenBacklog = 128;
 
 } // namespace
 
 Connection::Connection(int fd) : fd_(fd) {
-  timeval timeout{};
-  timeout.tv_sec = kReceiveTimeoutSeconds;
-  setsockopt(fd_, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
-  // Bound writes too: a peer that stops reading must not be able to stall a
-  // send (and, with it, the shared broadcast machinery) indefinitely.
-  setsockopt(fd_, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+  timeval recv_timeout{};
+  recv_timeout.tv_sec = kReceiveTimeoutSeconds;
+  setsockopt(fd_, SOL_SOCKET, SO_RCVTIMEO, &recv_timeout, sizeof(recv_timeout));
+  timeval send_timeout{};
+  send_timeout.tv_sec = kSendTimeoutSeconds;
+  setsockopt(fd_, SOL_SOCKET, SO_SNDTIMEO, &send_timeout, sizeof(send_timeout));
 }
 
 Connection::~Connection() {

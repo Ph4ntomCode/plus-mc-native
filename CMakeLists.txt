@@ -251,6 +251,72 @@ if(BUILD_TESTING)
   add_test(NAME fire
     COMMAND plusmc-fire-test)
 
+  # Phase 4 milestone D: fluid state heights, vanilla water/lava drop-off,
+  # downward and lateral spreading, waterlogging and the fluid tick queue.
+  add_executable(plusmc-fluid-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/fluid_test.cpp)
+  target_link_libraries(plusmc-fluid-test PRIVATE plusmc-core)
+  if(WARNINGS_AS_ERRORS OR PLUSMC_WERROR)
+    target_compile_options(plusmc-fluid-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME fluid
+    COMMAND plusmc-fluid-test)
+
+  # Phase 4 milestone E seed: deterministic redstone attenuation and bounded
+  # connected-component recomputation.
+  add_executable(plusmc-redstone-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/redstone_test.cpp)
+  target_link_libraries(plusmc-redstone-test PRIVATE plusmc-core)
+  if(WARNINGS_AS_ERRORS OR PLUSMC_WERROR)
+    target_compile_options(plusmc-redstone-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME redstone
+    COMMAND plusmc-redstone-test)
+
+  # TNT: the generated blast-resistance table, the explosion ray-cast, the
+  # visibility sample, the damage and knockback, and the primed entity's own
+  # fall and fuse (world/tnt.{h,cpp}).
+  add_executable(plusmc-tnt-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/tnt_test.cpp)
+  target_link_libraries(plusmc-tnt-test PRIVATE plusmc-core)
+  if(WARNINGS_AS_ERRORS)
+    target_compile_options(plusmc-tnt-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME tnt
+    COMMAND plusmc-tnt-test)
+
+  # Milestone J: the random-tick pass — the generated randomly-ticking table,
+  # the crop's growth speed and light gate, the leaf's distance and decay, the
+  # per-section tick count and the pass's own sampling (world/random_tick.h,
+  # world/crop.h, world/leaves.h).
+  add_executable(plusmc-random-tick-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/random_tick_test.cpp)
+  target_link_libraries(plusmc-random-tick-test PRIVATE plusmc-core)
+  if(WARNINGS_AS_ERRORS OR PLUSMC_WERROR)
+    target_compile_options(plusmc-random-tick-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME random_tick
+    COMMAND plusmc-random-tick-test)
+
+  # Phase 4 milestone C: natural spawning — the generated biome spawn lists and
+  # their renormalization, `SpawnState`'s caps and charges, the light/placement/
+  # distance gates, the pass over a dark and a lit platform, and
+  # `Mob.checkDespawn`.
+  add_executable(plusmc-mob-spawn-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/mob_spawn_test.cpp)
+  target_link_libraries(plusmc-mob-spawn-test PRIVATE plusmc-core)
+  if(WARNINGS_AS_ERRORS OR PLUSMC_WERROR)
+    target_compile_options(plusmc-mob-spawn-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME mob_spawn
+    COMMAND plusmc-mob-spawn-test)
+
+  # Milestone H: weather — the generated biome climate table, the rain/thunder
+  # cycle and its levels, `Level.precipitationAt`, the cauldron's
+  # `handlePrecipitation` and `tickChunk`'s one-in-48 sample.
+  add_executable(plusmc-weather-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/weather_test.cpp)
+  target_link_libraries(plusmc-weather-test PRIVATE plusmc-core)
+  if(WARNINGS_AS_ERRORS OR PLUSMC_WERROR)
+    target_compile_options(plusmc-weather-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME weather
+    COMMAND plusmc-weather-test)
+
   # The milestone G follow-up: brewing a potion in world — the generated
   # brewing table (PotionBrewing.addVanillaMixes), its lookups and `mix`, the
   # brewing stand's 400-tick serverTick, the `has_bottle_0..2` bits, the
@@ -278,6 +344,32 @@ if(BUILD_TESTING)
   endif()
   add_test(NAME interaction
     COMMAND plusmc-interaction-test)
+
+  # Phase 4 milestone A: the light engine — the occluding/emitting tables, the
+  # nibble packing, skylight and its column search, block light's propagation,
+  # and the strongest check available: whether it reproduces the light a real
+  # vanilla chunk carries on disk.
+  add_executable(plusmc-light-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/light_test.cpp)
+  target_link_libraries(plusmc-light-test PRIVATE plusmc-core)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(plusmc-light-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME light
+    COMMAND plusmc-light-test
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures)
+
+  # Phase 4 milestone B: the engine's bridge to a living world — the light
+  # section index a packet uses, which writes mark which chunks, what a relight
+  # of a real overworld column costs and reports, and the clock-and-weather sky
+  # darken the random-tick pass's light gate reads.
+  add_executable(plusmc-world-light-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/world_light_test.cpp)
+  target_link_libraries(plusmc-world-light-test PRIVATE plusmc-core)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(plusmc-world-light-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME world_light
+    COMMAND plusmc-world-light-test
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures)
 
   # Milestone F: the survival layer — damage types, armour, the damage
   # pipeline, hunger, air, fall damage, eating and the packets they raise.
@@ -314,6 +406,11 @@ if(BUILD_TESTING)
     COMMAND plusmc-drop-packet-test)
   find_package(Python3 COMPONENTS Interpreter)
   if(Python3_Interpreter_FOUND)
+    # The wire client's transcript layer (tests/wire_client.py): record a run's
+    # packets to a file, replay them without a server. No binary, no fixtures.
+    add_test(NAME transcript
+      COMMAND ${Python3_EXECUTABLE}
+              ${CMAKE_CURRENT_SOURCE_DIR}/tests/transcript_test.py)
     add_test(NAME vanilla-data-smoke
       COMMAND ${Python3_EXECUTABLE}
               ${CMAKE_CURRENT_SOURCE_DIR}/tests/vanilla_data_smoke.py
@@ -346,6 +443,14 @@ if(BUILD_TESTING)
         add_test(NAME world-join
           COMMAND ${Python3_EXECUTABLE}
                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/world_join_test.py
+                  $<TARGET_FILE:plusmc>
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures)
+        # Phase 4 milestone C: `NaturalSpawner` over the wire — a flat plains
+        # chunk spawns nothing in daylight, monsters at midnight, and nothing at
+        # all inside the player's own 24 blocks.
+        add_test(NAME spawn-wire
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/spawn_wire_test.py
                   $<TARGET_FILE:plusmc>
                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures)
         # Join/leave churn + concurrent movement (registry broadcast safety;
@@ -454,6 +559,39 @@ if(BUILD_TESTING)
           COMMAND ${Python3_EXECUTABLE}
                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/fire_test.py
                   $<TARGET_FILE:plusmc>)
+        # The milestone G follow-up: the per-chunk block-tick loop — a real fire
+        # that spreads into a flammable neighbour and burns the hay it was lit on
+        # down, observed through nothing but the block updates the loop sends.
+        add_test(NAME fire-spread-wire
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/fire_spread_test.py
+                  $<TARGET_FILE:plusmc>)
+        # Milestone H: weather over the real wire protocol — /weather rain and
+        # clear and the four game events, a player joining into a storm, the
+        # rain putting a burning player out, a lit fire rained out, and a
+        # cauldron filling.
+        add_test(NAME weather-wire
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/weather_test.py
+                  $<TARGET_FILE:plusmc>)
+        # The TNT follow-up over the real wire protocol — a fire priming a TNT
+        # block, flint and steel priming one, the fuse counting down as
+        # set_entity_data, the discard and the blast (block destruction, the
+        # damage and knockback on a player in the blast) and two adjacent TNT
+        # blocks chaining with a short fuse.
+        add_test(NAME tnt-wire
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/tnt_wire_test.py
+                  $<TARGET_FILE:plusmc>)
+        # Milestone J: the per-chunk random-tick pass over the real wire
+        # protocol — a wheat crop growing through every age to maturity on
+        # hydrated farmland (with a mature crop as the control), a lone
+        # non-persistent leaf decaying, and a persistent leaf's distance
+        # relaxing to a log placed beside it and back when the log goes.
+        add_test(NAME random-tick-wire
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/random_tick_wire_test.py
+                  $<TARGET_FILE:plusmc>)
         # Milestone I: mobs over the real wire protocol — /summon, a hostile
         # mob chasing and hitting the player, the player killing it for loot
         # and collected orbs, and /mobs reporting the population.
@@ -476,6 +614,36 @@ if(BUILD_TESTING)
           COMMAND ${Python3_EXECUTABLE}
                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/hosting_test.py
                   $<TARGET_FILE:plusmc>)
+        # Milestone H — the Tier-A gate (docs/PLAN.md §3.1). Not another
+        # per-feature test: one session walks the whole Tier-A list in order
+        # (join/spawn, movement, chat, blocks, day cycle, drops, inventories,
+        # containers, crafting, furnaces, XP, death/respawn, commands), so a
+        # regression that only appears when two features meet fails here. It is
+        # labelled `tier-a` so CI can require it as a single, named gate.
+        add_test(NAME tier-a-gate
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/tier_a_gate_test.py
+                  $<TARGET_FILE:plusmc>)
+        set_tests_properties(tier-a-gate PROPERTIES LABELS "tier-a")
+
+        # The load-stability proof (docs/PHASE3.md): every socket test at once,
+        # three times, with each run's log kept and each test's printed steps
+        # compared between repeats. Deliberately NOT `add_test`: it is minutes
+        # long and is meant to be asked on purpose, not on every gate.
+        #
+        #   cmake --build build --target load-stability
+        #
+        # The target takes no arguments, because Ninja does not forward `--`
+        # extras to a custom command. Anything else the harness does — more
+        # repeats, a `--filter` to hammer one suspicious test — is the script
+        # called directly, which is how the docs quote its runs:
+        #   python3 tests/load_stability.py build --repeats 6 --filter '^mobs$'
+        add_custom_target(load-stability
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/load_stability.py
+                  ${CMAKE_BINARY_DIR} --repeats 3
+          WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
+          USES_TERMINAL)
       endif()
     endif()
   else()

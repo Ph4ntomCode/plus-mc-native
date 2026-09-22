@@ -43,9 +43,13 @@
 //     fluid"), so slabs, stairs, fences and doors are all full cubes here —
 //     which is why a mob cannot walk through a doorway but also cannot be
 //     trapped by a trapdoor;
-//   * sunlight burning, despawning, spawn cycles, breeding, babies, mob
-//     equipment, status effects, and every mob-specific goal (door breaking,
-//     climbing, ranged attacks, explosions, riding);
+//   * sunlight burning, spawn cycles (the *creation* half is world/mob_spawn.h),
+//     breeding, babies, mob equipment, status effects, and every mob-specific
+//     goal (door breaking, climbing, ranged attacks, explosions, riding);
+//   * `Mob.checkDespawn`'s PEACEFUL branch: it is keyed on a server-wide
+//     difficulty this engine fixes at normal (the same constant the world tick's
+//     fire odds read — see world/mob_spawn.h's own note). The discard itself
+//     *is* modelled; see `check_despawn`.
 //   * the client's own prediction: this server owns the mob's position every
 //     tick and sends it, instead of integrating the client-side step and only
 //     correcting it (vanilla sends small `entity_move` deltas).
@@ -122,6 +126,12 @@ constexpr double kMobMaxSightDistance = 128.0;
 // WaterAvoidingRandomStrollGoal's interval between strolls.
 constexpr int kMobStrayMinDelay = 40;
 constexpr int kMobStrayMaxDelay = 160;
+// `Mob.checkDespawn`'s slow branch: a mob that has done nothing for 600 ticks
+// and is further than its category's no-despawn distance away is discarded on a
+// 1-in-800 roll. `nextInt(800) == 0` is a uniform 1/800, which is what the
+// caller's unit random is compared against.
+constexpr int kMobDespawnTicks = 600;
+constexpr double kMobDespawnChance = 1.0 / 800.0;
 // PathNavigation.followThePath's node reach: bbWidth * 0.75, floored at 0.5.
 constexpr double kMobWaypointReach = 0.5;
 
@@ -139,6 +149,12 @@ struct MobPlayer {
   float height = 1.8f;
   float eye_height = 1.62f;
   bool can_be_targeted = true;
+  // `Player.isSpectator()`, which is the *only* thing `Mob.checkDespawn`'s
+  // `Level.getNearestPlayer(this, -1.0)` filters on (NO_SPECTATORS — a creative
+  // player still keeps the mobs around them alive). `can_be_targeted` is a
+  // different, narrower question (NO_CREATIVE_OR_SPECTATOR), so the two cannot
+  // share a flag.
+  bool spectator = false;
 };
 
 struct MobEnvironment {
@@ -150,6 +166,10 @@ struct MobEnvironment {
   // (world/fire.h). Empty means no block is fire, which is what a bare unit test
   // wants.
   std::function<mc::world::BlockStateKey(int, int, int)> get_block;
+  // `Level.isRainingAt(pos)` (world/weather.h): rain puts a burning mob out via
+  // `Entity.applyEffectsFromBlocks`'s `isInRain` -> `clearFire`. Empty means no
+  // weather, which leaves a mob burning exactly as it did before there was any.
+  std::function<bool(int, int, int)> is_raining_at;
   // One uniform draw in [0, 1): target scans, stroll directions and attack
   // timing. The caller owns the randomness so a test can pin it.
   std::function<double()> unit_random;
@@ -186,6 +206,16 @@ struct Mob {
   // uses it to decide a jump, like PathNavigation.followThePath).
   bool horizontal_collision = false;
   int age = 0;
+  // `LivingEntity.noActionTime`: bumped once a tick by `Mob.serverAiStep`, and
+  // zeroed by `checkDespawn` itself whenever the mob is within its category's
+  // no-despawn distance. It is what the slow despawn branch counts.
+  int no_action_time = 0;
+  // `Mob.isPersistenceRequired()`: a mob that must not despawn however far it
+  // wanders. Nothing in the engine sets it yet (a name tag, a spawn egg, a mob
+  // that picked something up all would), but the field is read by both
+  // `check_despawn` and the natural spawner's population scan, so it has to
+  // exist for either to be complete.
+  bool persistence_required = false;
   // Entity.fallDistance, computed exactly: the fall starts at the last y the mob
   // was standing at (`fall_start_y`) and the distance is the difference when it
   // lands, so a four-block drop costs exactly one point of fall damage.
@@ -326,12 +356,27 @@ struct MobTickReport {
   std::vector<int32_t> hurt;    // took damage: play the hurt animation
   std::vector<int32_t> caught_fire; // `setSharedFlagOnFire` changed: send the flag
   std::vector<MobDeath> deaths;
+  // `Mob.checkDespawn` discarded these: `Entity.discard`, so the client is told
+  // to forget the entity and *nothing else happens* — no death event, no loot,
+  // no experience.
+  std::vector<int32_t> despawned;
 };
 
-// Advances every mob by one tick: the target scan, the goal, the path, the
-// movement, the fall damage and the melee attack. Mobs that died are erased
-// from `mobs` (their data survives in the report).
+// Advances every mob by one tick: the despawn check, the target scan, the goal,
+// the path, the movement, the fall damage and the melee attack. Mobs that died
+// or despawned are erased from `mobs` (a death's data survives in the report;
+// a despawn's is a bare entity id, because nothing follows it).
 MobTickReport tick_mobs(std::vector<Mob>& mobs, const MobEnvironment& env);
+
+// `Mob.checkDespawn`: whether this mob should be discarded right now. Called for
+// every mob at the top of its tick, before the AI (vanilla's `ServerLevel` runs
+// it in its entity forEach, ahead of `entity.tick()`). A mob further than its
+// category's despawn distance from the nearest non-spectator player goes at
+// once — unless the type is one of the animals that `removeWhenFarAway` keeps
+// (`kMobNoFarDespawn`) — and one that has done nothing for 600 ticks and is
+// beyond the 32-block no-despawn distance goes on a 1-in-800 roll. Nothing
+// follows a discard: the caller is told the id and no more.
+bool check_despawn(Mob& mob, const MobEnvironment& env);
 
 // ---- damage from outside (a player's attack, /damage, fall damage) ----------
 

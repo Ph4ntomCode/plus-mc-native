@@ -23,10 +23,12 @@ Layout notes (26.2 codecs, see docs/PHASE3.md):
   * stonecutter menu slots: 0 input, 1 result, 2..28 main, 29..37 hotbar (38).
   * serverbound container_button_click (0x11): [varint container id][varint button id]
 """
-import os, socket, struct, sys, time, subprocess, re, tempfile, zlib, shutil
+import os, socket, struct, sys, time, subprocess, re, tempfile, shutil
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from nbt_component import chat_text  # noqa: E402
+import wire_client
+from wire_client import make_frame, read_packet
 
 PROTO = 776
 HOST = "127.0.0.1"
@@ -86,54 +88,6 @@ def rd_string(buf, pos=0):
     return buf[pos:pos + ln].decode("utf-8"), pos + ln
 
 
-def recv_exact(sock, n):
-    chunks, got = [], 0
-    while got < n:
-        c = sock.recv(n - got)
-        if not c:
-            raise EOFError(f"EOF {got}/{n}")
-        chunks.append(c)
-        got += len(c)
-    return b"".join(chunks)
-
-
-def recv_varint_bytes(sock):
-    out = b""
-    while True:
-        c = recv_exact(sock, 1)
-        out += c
-        if not (c[0] & 0x80):
-            return out
-
-
-def make_frame(payload, threshold):
-    if threshold < 0:
-        return varint(len(payload)) + payload
-    if len(payload) < threshold:
-        body = varint(0) + payload
-    else:
-        body = varint(len(payload)) + zlib.compress(payload)
-    return varint(len(body)) + body
-
-
-def read_frame(sock, threshold):
-    ln, _ = rd_varint(recv_varint_bytes(sock))
-    if threshold < 0:
-        return recv_exact(sock, ln)
-    dl_raw = recv_varint_bytes(sock)
-    data_len, nbytes = rd_varint(dl_raw)
-    data = recv_exact(sock, ln - nbytes)
-    if data_len != 0:
-        data = zlib.decompress(data)
-    return data
-
-
-def read_packet(sock, threshold):
-    frame = read_frame(sock, threshold)
-    pid, off = rd_varint(frame)
-    return pid, frame[off:]
-
-
 def position(x, y, z):
     return struct.pack(">q", ((x & 0x3FFFFFF) << 38) | ((z & 0x3FFFFFF) << 12) | (y & 0xFFF))
 
@@ -168,15 +122,23 @@ def hashed_stack(item, count):
 class Bot:
     def __init__(self, name, port):
         self.name = name
-        self.sock = socket.create_connection((HOST, port), timeout=10)
+        self.sock = wire_client.transport(HOST, port, timeout=10)
         self.sock.settimeout(10)
         self.threshold = -1
+        # The read side belongs to a thread from the first drain after the join
+        # (`wire_client.Reader`): a windowed drain that reads the socket itself
+        # can abandon a half-taken packet when its window closes, which leaves
+        # every packet after it garbage, and it can also miss a keep-alive.
+        self.reader = wire_client.Reader(self.sock, self)
 
     def send(self, pid, body=b""):
-        self.sock.sendall(make_frame(varint(pid) + body, self.threshold))
+        self.reader.send(pid, body)
 
     def recv(self):
         return read_packet(self.sock, self.threshold)
+
+    def start_reader(self):
+        self.reader.start()
 
     def close(self):
         try:
@@ -240,19 +202,9 @@ class Bot:
 
 
 def drain(bot, timeout=1.5):
-    packets = []
-    end = time.time() + timeout
-    while time.time() < end:
-        try:
-            pid, body = bot.recv()
-            packets.append((pid, body))
-            if pid == CB_KEEP_ALIVE:
-                bot.send(SB_KEEP_ALIVE, body[:8])
-        except (socket.timeout, EOFError):
-            break
-    return packets
-
-
+    """Every packet the reader thread queued in the next `timeout`
+    seconds."""
+    return wire_client.drain(bot, timeout)
 def find(packets, pid):
     for p, body in packets:
         if p == pid:
@@ -367,29 +319,34 @@ def data_updates(packets):
 
 
 def main():
-    if len(sys.argv) < 2:
+    if len(sys.argv) < 2 and not wire_client.replaying():
         print(f"Usage: {sys.argv[0]} /path/to/plusmc", file=sys.stderr)
+        print(f"   or: PLUSMC_REPLAY=transcript.jsonl {sys.argv[0]}"
+              "  (no binary needed)", file=sys.stderr)
         return 1
-    binary = os.path.realpath(sys.argv[1])
+    binary = os.path.realpath(sys.argv[1]) if len(sys.argv) > 1 else ""
     data_root = os.path.join(os.path.dirname(__file__), "..", "data", "vanilla")
     world = tempfile.mkdtemp(prefix="plusmc-stonecutter-")
     env = dict(os.environ)
     env["PLUSMC_KEEPALIVE_MS"] = "1200"
     env["PLUSMC_KEEPALIVE_TIMEOUT_MS"] = "4000"
     env["PLUSMC_DAY_CYCLE"] = "0"
+    # The survival tick counts packets (one tick each, no wall-time catch-up), so
+    # a drain banks no ticks. A stonecutter asserts its menu's recipes and the
+    # result stack they produce — states and writes, not durations.
+    env["PLUSMC_SURVIVAL_CLOCK"] = "packet"
     STONECUTTER_Y = 70
 
     proc = None
     try:
         print(f"world dir: {world}")
-        proc = subprocess.Popen(
+        proc, port = wire_client.start_server(
             [binary, "--host", "127.0.0.1", "--port", "0", "--motd", "stonecutter test",
              "--offline-mode", "--gamemode", "1", "--data", data_root,
-             "--world", world, "--no-flat-world"],
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
-        port = wait_listening(proc)
+             "--world", world, "--no-flat-world"], wait_listening, env=env)
 
         bot = Bot("CutterBot", port)
+        wire_client.record(bot, note="stonecutter: the menu, its recipe list and the result")
         bot.join()
         drain(bot, 1.0)
         print("  joined")

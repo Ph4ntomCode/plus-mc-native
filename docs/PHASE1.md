@@ -314,10 +314,22 @@ Login slice (online mode):
 
 Remaining risks are documented interim design limits, not bugs: one global
 write lock (per-connection locks + the reactor arrive in Phase 5 §6.2), a
-kicked-but-uncooperative client lingers up to the 15 s receive timeout before
+kicked-but-uncooperative client lingers up to the receive timeout before
 its registry entry is dropped, and pre-play TCP handshake spam can still spawn
 one thread per connection (no admission control before the async networking
 phase).
+
+The receive timeout is **30 s**, which is vanilla's own
+(`Connection.configureSerialization` puts a netty `ReadTimeoutHandler(30)` on
+every channel). It used to be 15 s, which was wrong in a way only a quiet client
+could see: half a minute of silence is survivable in vanilla, and nothing about a
+session is dead at 15 s — a client that is merely not sending (a test watching
+the world, a client whose OS suspended it) was dropped mid-session. The tests
+that watch the world without talking found it: `weather-wire` spends up to 24 s
+idle in its rain step and was disconnected about half the time, which read as
+"`/weather clear` does nothing". The *write* bound stays at 15 s; it has no
+vanilla counterpart and exists so a peer that stops reading cannot stall a send
+(and with it the shared broadcast machinery).
 
 ## Manual acceptance runbook
 

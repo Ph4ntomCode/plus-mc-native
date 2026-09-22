@@ -12,7 +12,7 @@ scale, vanilla fidelity, and plugin compatibility, the way PumpkinMC is in Rust 
   score / port Paper-Bukkit plugins) → **embedded-JVM bridge** to run unmodified Paper/Spigot/
   Bukkit `.jar` plugins (PatchBukkit-style) → **Pumpkin WASM plugin** compatibility.
 
-> **Status:** Phase 0 ✅ (data tool + CI) · **Phase 1 in progress** — `plusmc` builds and
+> **Status:** Phase 0 ✅ (data tool + CI) · **Phase 1 done** — `plusmc` builds and
 > serves **server list ping** and a full **join → play** flow for the current version
 > (26.2 / protocol 776): login (**premium by default — `--offline-mode` for local/LAN;
 > online verifies via RSA encryption + Yggdrasil auth**), known-packs negotiation, registry data, a void world with spawn
@@ -25,7 +25,7 @@ scale, vanilla fidelity, and plugin compatibility, the way PumpkinMC is in Rust 
 > hardened framing against hostile length claims, and added a join/leave churn
 > stress test, all clean under ASan/UBSan (~270k fuzz inputs).
 >
-> **Phase 2 (world & blocks) in progress — milestones A–F done:** Anvil
+> **Phase 2 (world & blocks) done — milestones A–F:** Anvil
 > read/write round-trips (byte-verified against vanilla 26.2), chunk streaming
 > from a real world (and on demand when a player moves), block place/break with
 > full block-state ids, `/gamemode` `/tp` `/give` `/time`, world persistence
@@ -35,15 +35,27 @@ scale, vanilla fidelity, and plugin compatibility, the way PumpkinMC is in Rust 
 > code-side `requiresCorrectToolForDrops` flag). **16/16 ctest green** in
 > Release and ASan. Premium/online mode is the default (`--offline-mode` for
 > local/LAN).
-> Progress trackers: `docs/PHASE1.md`, `docs/PHASE2.md`. Manual-acceptance
-> runbook: `docs/MANUAL_ACCEPTANCE.md`. Roadmap: `docs/PLAN.md`.
+>
+> **Phase 3 (content depth) done — milestones A–J, gate green:** item registry +
+> inventories, the full window protocol, block containers and block entities,
+> the recipe engine + recipe book, furnaces + XP (as real orbs), the survival
+> loop (health, hunger, armour, damage, death/respawn), status effects,
+> enchantments, consumables/potions/brewing, fire (spreading and ageing on a
+> scheduled block-tick queue), weather, mobs (pathing, melee, loot), crops and
+> leaves on a per-chunk random-tick pass, and TNT (fuse, blast, chain reaction).
+> Every rule is taken from the decompiled 26.2 source and pinned by a test: the
+> exit criterion — **Tier A green** (`docs/PLAN.md` §3.1) — is a single
+> end-to-end scenario (`ctest -L tier-a`) walking the whole Tier-A list in one
+> session, and the full suite is **59/59** in Release and under ASan/UBSan.
+> Progress trackers: `docs/PHASE1.md`, `docs/PHASE2.md`, `docs/PHASE3.md`.
+> Manual-acceptance runbook: `docs/MANUAL_ACCEPTANCE.md`. Roadmap: `docs/PLAN.md`.
 
 ## Layout
 
 ```
-docs/PLAN.md              # the master plan (read this first)
-docs/PHASE1.md            # Phase-1 task list / progress
-docs/PHASE2.md            # Phase-2 (world & blocks) task list / progress
+docs/PLAN.md              # the master plan (read this first)docs/PHASE1.md             # Phase-1 task list / progress
+docs/PHASE2.md             # Phase-2 (world & blocks) task list / progress
+docs/PHASE3.md             # Phase-3 (content depth) task list / progress
 src/                      # the engine (net/ protocol/ server/ world/)
 tools/vanilla-data/       # Phase 0 data tool (C++)
 tests/                    # ctest integration tests

@@ -10,6 +10,7 @@ fix, a broadcaster could touch another session's transport after it tore down
 
 Usage: churn_test.py /path/to/plusmc [cycles]
 """
+import os
 import pathlib
 import re
 import socket
@@ -19,6 +20,9 @@ import sys
 import threading
 import time
 import zlib
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import wire_client  # noqa: E402  (the shared client: transport, record, drain)
 
 BIN = pathlib.Path(sys.argv[1]).resolve()
 CYCLES = int(sys.argv[2]) if len(sys.argv) > 2 else 6
@@ -79,18 +83,21 @@ def recvn(sock, n):
 
 class Client:
     def __init__(self, port):
-        self.s = socket.create_connection((HOST, port), timeout=5)
-        self.s.settimeout(1.5)
+        # The socket comes from the shared client module so this file sits on the
+        # transcript path with every other socket test (`record` below), and
+        # `wire_client.drain`'s keep-alive handling is available to the bots.
+        self.sock = wire_client.transport(HOST, port, timeout=5)
+        self.sock.settimeout(1.5)
         self.threshold = -1
         self.buf = b""
 
     def send_pkt(self, pid, body=b""):
         payload = varint(pid) + body
         if self.threshold < 0:
-            self.s.sendall(varint(len(payload)) + payload)
+            self.sock.sendall(varint(len(payload)) + payload)
         else:
             inner = varint(0) + payload
-            self.s.sendall(varint(len(inner)) + inner)
+            self.sock.sendall(varint(len(inner)) + inner)
 
     def read_pkt(self):
         """Blocking frame read (compression-aware). Returns (pid, body)."""
@@ -104,7 +111,7 @@ class Client:
                 return pid, body
             # Single bounded recv: returns whatever is available now (may be
             # fewer than 64 KiB); recvn() would block until the buffer fills.
-            c = self.s.recv(65536)
+            c = self.sock.recv(65536)
             if not c:
                 raise AssertionError("unexpected EOF")
             self.buf += c
@@ -188,7 +195,7 @@ class Client:
 
     def drain_acks(self, budget=0.6):
         """Read what arrives for up to `budget` seconds, answering keep-alives."""
-        self.s.settimeout(0.05)
+        self.sock.settimeout(0.05)
         end = time.time() + budget
         try:
             while time.time() < end:
@@ -200,11 +207,11 @@ class Client:
                     payload, _ = rd_varint(body)
                     self.send_pkt(0x1c, varint(payload))  # keep-alive ack
         finally:
-            self.s.settimeout(1.5)
+            self.sock.settimeout(1.5)
 
     def close(self):
         try:
-            self.s.close()
+            self.sock.close()
         except OSError:
             pass
 
@@ -212,6 +219,7 @@ class Client:
 def steady_bot(port, tag, failures):
     try:
         c = Client(port)
+        wire_client.record(c, note=f"churn: the steady bot S{tag}")
         c.join_to_play(f"S{tag}")
         end = time.time() + 16
         while time.time() < end:
@@ -222,18 +230,10 @@ def steady_bot(port, tag, failures):
         failures.append(f"steady S{tag}: {e!r}")
 
 
-def main() -> None:
-    # Client-config assets live under the repo's data/vanilla; pass an absolute
-    # path so the server finds them regardless of the caller's cwd (ctest runs
-    # tests from the build directory).
-    data_root = pathlib.Path(__file__).resolve().parent.parent / "data" / "vanilla"
-    proc = subprocess.Popen(
-        [str(BIN), "--host", HOST, "--port", "0", "--motd", "churn", "--offline-mode", "--data", str(data_root)],
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-    )
+def wait_listening(proc, timeout=15):
+    """The port from the server's own 'listening on <host>:<port>' log line."""
     assert proc.stdout is not None
-    port = None
-    deadline = time.time() + 15
+    deadline = time.time() + timeout
     while time.time() < deadline:
         line = proc.stdout.readline()
         if not line:
@@ -242,9 +242,34 @@ def main() -> None:
             continue
         m = re.search(rb"listening on [\d.]+:(\d+)", line)
         if m:
-            port = int(m.group(1))
-            break
-    assert port is not None
+            return int(m.group(1))
+    raise AssertionError("plusmc did not report a listening port in time")
+
+
+def main() -> None:
+    # This file's subject is *concurrency*: fourteen clients joining, moving and
+    # disconnecting at once, with the server's locking under it. A transcript
+    # holds each connection's packets, but not the interleaving that this test
+    # exists to stress — replaying it would re-drive every connection
+    # sequentially and pass without having tested anything. So it refuses.
+    wire_client.refuse_replay(
+        "its subject is the concurrent join/leave interleaving, which a "
+        "transcript does not hold: replaying would re-drive each connection "
+        "one at a time and pass vacuously")
+    # Client-config assets live under the repo's data/vanilla; pass an absolute
+    # path so the server finds them regardless of the caller's cwd (ctest runs
+    # tests from the build directory).
+    data_root = pathlib.Path(__file__).resolve().parent.parent / "data" / "vanilla"
+    # The survival tick counts packets (one tick each, no wall-time catch-up),
+    # which is also the shape a real client drives: the movement packets the
+    # steady bots stream are exactly one tick each, so this churn hits the
+    # per-packet survival path rather than whatever a drain's wall time banked.
+    # Nothing is asserted here but a clean run (and a clean ASan one).
+    proc, port = wire_client.start_server(
+        [str(BIN), "--host", HOST, "--port", "0", "--motd", "churn", "--offline-mode", "--data", str(data_root)],
+        wait_listening,
+        env=dict(os.environ, PLUSMC_SURVIVAL_CLOCK="packet"),
+    )
 
     failures = []
     steadies = [threading.Thread(target=steady_bot, args=(port, t, failures), daemon=True)
@@ -258,6 +283,7 @@ def main() -> None:
             churners = []
             for i in range(CHURN):
                 c = Client(port)
+                wire_client.record(c, note=f"churn: the cycle {cyc} bot C{cyc}-{i}")
                 c.join_to_play(f"C{cyc}-{i}")
                 c.move(cyc * CHURN + i)
                 churners.append(c)

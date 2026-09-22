@@ -5,7 +5,9 @@ Two bots join a flat world. Bot1 places a stone block at (0, 4, 1) and
 verifies the server acks the sequence. Bot2 verifies it receives the
 block update. Bot1 then breaks the block and both verify the update.
 """
-import os, socket, struct, sys, time, zlib
+import os, socket, struct, sys, time
+import wire_client
+from wire_client import make_frame, read_packet, recv_exact
 
 # ── helpers ──────────────────────────────────────────────────────────────────
 
@@ -32,22 +34,6 @@ def rd_string(buf, pos=0):
     ln, pos = rd_varint(buf, pos)
     return buf[pos:pos+ln].decode("utf-8"), pos+ln
 
-def recv_exact(sock, n):
-    chunks, got = [], 0
-    while got < n:
-        c = sock.recv(n - got)
-        if not c: raise EOFError(f"EOF {got}/{n}")
-        chunks.append(c); got += len(c)
-    return b"".join(chunks)
-
-def recv_varint_bytes(sock):
-    out = b""
-    while True:
-        c = recv_exact(sock, 1)
-        out += c
-        if not (c[0] & 0x80):
-            return out
-
 def recv_varint(sock):
     result, shift = 0, 0
     for _ in range(5):
@@ -55,35 +41,6 @@ def recv_varint(sock):
         result |= (b & 0x7F) << shift; shift += 7
         if not (b & 0x80): return result
     raise ValueError("VarInt too long")
-
-def make_frame(payload, threshold):
-    """Build a wire frame, honoring compression threshold (like join_test.py)."""
-    if threshold < 0:
-        return varint(len(payload)) + payload
-    if len(payload) < threshold:
-        body = varint(0) + payload
-    else:
-        body = varint(len(payload)) + zlib.compress(payload)
-    return varint(len(body)) + body
-
-def read_frame(sock, threshold):
-    """Read one compressed frame, returning raw packet bytes (like join_test.py)."""
-    ln_raw = recv_varint_bytes(sock)
-    ln, _ = rd_varint(ln_raw)
-    if threshold < 0:
-        return recv_exact(sock, ln)
-    dl_raw = recv_varint_bytes(sock)
-    data_len, nbytes = rd_varint(dl_raw)
-    data = recv_exact(sock, ln - nbytes)
-    if data_len != 0:
-        data = zlib.decompress(data)
-    return data
-
-def read_packet(sock, threshold):
-    """Read one packet, return (pid, body)."""
-    frame = read_frame(sock, threshold)
-    pid, off = rd_varint(frame)
-    return pid, frame[off:]
 
 def position(x, y, z):
     # Vanilla protocol: x=bits[63:38], z=bits[37:12], y=bits[11:0]
@@ -106,16 +63,23 @@ class Bot:
 
     def __init__(self, name, port):
         self.name = name
-        self.sock = socket.create_connection((HOST, port), timeout=10)
+        self.sock = wire_client.transport(HOST, port, timeout=10)
         self.sock.settimeout(10)
         self.threshold = -1
+        # The read side goes to a thread at the end of the join (`start_reader`):
+        # a drain window that reads the socket directly can lose a packet it has
+        # half-taken when the window closes, and every packet after it is then
+        # garbage. See tests/wire_client.py.
+        self.reader = wire_client.Reader(self.sock, self)
 
     def send(self, pkt_id, body=b""):
-        payload = varint(pkt_id) + body
-        self.sock.sendall(make_frame(payload, self.threshold))
+        self.reader.send(pkt_id, body)
 
     def recv(self):
         return read_packet(self.sock, self.threshold)
+
+    def start_reader(self):
+        self.reader.start()
 
     def close(self):
         try: self.sock.close()
@@ -193,22 +157,14 @@ class Bot:
                 self.send(0x0B, varint(batch_size))  # Chunk Batch Received
                 break
 
+        # The join's own reads are done; from here the reader thread collects.
+        self.start_reader()
         return True
 
 
 def drain_packets(bot, timeout=1.0):
-    """Read all pending packets, responding to keep-alives. Returns list of (pid, body)."""
-    packets = []
-    start = time.time()
-    while time.time() - start < timeout:
-        try:
-            pid, body = bot.recv()
-            packets.append((pid, body))
-            if pid == 0x2C:  # ClientboundKeepAlive → ServerboundKeepAlive
-                bot.send(0x1C, body[:8])
-        except (socket.timeout, EOFError):
-            break
-    return packets
+    """Every packet the reader queued in the next `timeout` seconds."""
+    return wire_client.drain(bot, timeout)
 
 
 def find_packet(packets, target_pid):
@@ -221,10 +177,12 @@ def find_packet(packets, target_pid):
 # ── main test ────────────────────────────────────────────────────────────────
 
 def main():
-    if len(sys.argv) < 2:
+    if len(sys.argv) < 2 and not wire_client.replaying():
         print(f"Usage: {sys.argv[0]} /path/to/plusmc", file=sys.stderr)
+        print(f"   or: PLUSMC_REPLAY=transcript.jsonl {sys.argv[0]}"
+              "  (no binary needed)", file=sys.stderr)
         return 1
-    binary = os.path.realpath(sys.argv[1])
+    binary = os.path.realpath(sys.argv[1]) if len(sys.argv) > 1 else ""
     data_root = os.path.join(os.path.dirname(__file__), "..", "data", "vanilla")
 
     # Start the server
@@ -232,39 +190,47 @@ def main():
     env = dict(os.environ)
     env["PLUSMC_KEEPALIVE_MS"] = "1200"
     env["PLUSMC_KEEPALIVE_TIMEOUT_MS"] = "4000"
-    proc = subprocess.Popen(
+    # The survival tick counts packets — one recognized packet is one tick, and
+    # idle wall time contributes none — so no step below can be paced by how
+    # long a drain happened to run. This file asserts block states and menu
+    # contents, never a survival-tick duration (the bot is creative, so nothing
+    # is burning, starving or on cooldown); pinning the clock is what keeps that
+    # true rather than accidental.
+    env["PLUSMC_SURVIVAL_CLOCK"] = "packet"
+    def wait_listening(proc, timeout=20):
+        """The port from the server's own "listening on host:port" line."""
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            line = proc.stdout.readline().decode(errors="replace")
+            if line:
+                sys.stderr.write(line)
+                m = re.search(r"listening on.*:(\d+)", line)
+                if m:
+                    return int(m.group(1))
+        print("FAIL: server did not start", file=sys.stderr)
+        return None
+
+    proc, port = wire_client.start_server(
         [binary, "--host", "127.0.0.1", "--port", "0", "--motd", "block test",
          "--offline-mode", "--gamemode", "1", "--data", data_root],
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
-
-    # Wait for "listening" line
-    deadline = time.time() + 15
-    detected_port = None
-    while time.time() < deadline:
-        line = proc.stdout.readline().decode(errors="replace")
-        if line:
-            sys.stderr.write(line)
-            m = re.search(r"listening on.*:(\d+)", line)
-            if m:
-                detected_port = int(m.group(1))
-                break
-    if detected_port is None:
-        print("FAIL: server did not start", file=sys.stderr)
+        wait_listening, env=env)
+    if port is None:
         proc.kill(); proc.wait(); return 1
-    port = detected_port
 
-    # Wait for port to be reachable
-    for _ in range(20):
-        try:
-            s = socket.create_connection(("127.0.0.1", port), timeout=1)
-            s.close(); break
-        except OSError:
-            time.sleep(0.1)
+    # Wait for port to be reachable (nothing to reach when replaying).
+    if not wire_client.replaying():
+        for _ in range(20):
+            try:
+                s = socket.create_connection(("127.0.0.1", port), timeout=1)
+                s.close(); break
+            except OSError:
+                time.sleep(0.1)
 
     try:
         # Connect bot1
         print("Connecting bot1...")
         bot1 = Bot("BlockBot1", port)
+        wire_client.record(bot1, note="block-interact: place, break, reach and cursors")
         bot1.join()
         print(f"  bot1 joined (threshold={bot1.threshold})")
 
@@ -397,6 +363,7 @@ def main():
         # Connect bot2
         print("Connecting bot2...")
         bot2 = Bot("BlockBot2", port)
+        wire_client.record(bot2, note="block-interact: the second client of the session")
         bot2.join()
         print(f"  bot2 joined (threshold={bot2.threshold})")
         drain_packets(bot2, timeout=1.0)

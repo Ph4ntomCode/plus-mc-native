@@ -8,6 +8,8 @@
 #include <algorithm>
 #include <cmath>
 
+#include "world/axis_step.h"
+
 namespace mc::world {
 namespace {
 
@@ -308,10 +310,14 @@ OrbTickReport tick_orbs(std::vector<ExperienceOrb>& orbs, const OrbEnvironment& 
     if (target != nullptr)
       apply_pull(orb, *target);
 
-    // Entity.move(MoverType.SELF, getDeltaMovement()), axis by axis.
-    move_axis(orb, env, 0);
-    move_axis(orb, env, 1);
-    move_axis(orb, env, 2);
+    // Entity.move(MoverType.SELF, getDeltaMovement()), axis by axis, in
+    // `Direction.axisStepOrder`'s order — Y first, then the horizontal axis the
+    // orb is travelling along harder.
+    int step_order[3];
+    axis_step_order(orb.vx, orb.vz, step_order);
+    move_axis(orb, env, step_order[0]);
+    move_axis(orb, env, step_order[1]);
+    move_axis(orb, env, step_order[2]);
 
     // `friction = getAirDrag()` (x the block friction when on the ground),
     // then `setDeltaMovement(getDeltaMovement().scale(friction))`.

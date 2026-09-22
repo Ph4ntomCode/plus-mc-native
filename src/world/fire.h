@@ -20,6 +20,12 @@
 //   * `FireBlock.canSurvive` — the block below is sturdy, or a neighbour burns.
 //     `FireBlock.canBurn` reads the generated flammability table
 //     (src/world/fire_table.h);
+//   * `FireBlock.tick`, both halves of the table's use: the spread into a cell
+//     whose neighbours are flammable (`(igniteOdds + 40 + difficulty * 7) /
+//     (age + 30)` against a distance-scaled rate), the `nextInt(3) / 2` ageing
+//     up to `MAX_AGE`, the age-15 dead-end, and the six-neighbour burn-out that
+//     consumes what the fire is actually sitting on. The tick reschedules itself
+//     through the block-tick loop (world/block_tick.h) — see `fire_tick` below;
 //   * `BaseFireBlock.entityInside` — a living entity whose box overlaps a fire
 //     block is ignited for 8 seconds (`fireIgnite`) and takes that block's own
 //     damage (1.0 for fire, 2.0 for soul fire) on every tick it is inside;
@@ -31,13 +37,25 @@
 //     that cell's four horizontal neighbours.
 //
 // What is NOT modelled, and why:
-//   * **fire does not spread, age out or burn blocks down.** `FireBlock.tick` is
-//     a random *block* tick: it needs a per-chunk block-tick loop this server
-//     does not have (the same reason a furnace only ticks while it is open) and
-//     the burn-odds half of the same table. The ignite odds are generated and
-//     used — they decide where fire may exist at all — while the burn odds are
-//     carried unused. A fire that is lit therefore stays lit, on whatever it was
-//     lit on, until something douses or breaks it;
+//   * **fire's rain branches need weather to be real.** `FireBlock.tick`'s two
+//     rain branches (the `isRaining() && isNearRain(...)` removal at
+//     `0.2f + age * 0.03f`, and the same gate on a spread) and `checkBurnOut`'s
+//     `!isRainingAt(pos)` are all implemented and are asked of `FireLevel`'s
+//     `is_raining` / `is_raining_at` (world/weather.h supplies both). A caller
+//     that leaves them null gets "not raining", which is what a unit test
+//     without weather wants. Note this also means rain is *per cell*: it takes
+//     a biome that precipitates (world/biome_table.h) for fire to be rained out
+//     at all — in the default in-memory world (`minecraft:the_void`) it never
+//     is, and that is vanilla's own answer for that biome;
+//   * **`canSpreadFireAround`'s `FIRE_SPREAD_RADIUS_AROUND_PLAYER` gamerule** is
+//     always the -1 "no limit" value and `increased_fire_burnout` is always its
+//     false default, so neither is threaded through;
+//   * **the priming itself is the caller's.** `checkBurnOut`'s TNT branch is
+//     real: the block it just consumed is handed to `FireLevel::prime_tnt`, and
+//     the engine fills that hook (the session's `prime_tnt_block`,
+//     world/tnt.h's rules) with a lit entity that has no owner — a fire is
+//     nobody's flint and steel. A caller that leaves the hook null gets a world
+//     with vanilla's *absence* of primeable TNT, where the block burns away;
 //   * **nothing is fire-immune.** `Entity.fireImmune()` is a property of the
 //     entity *type*, and neither a player nor any of the six mobs here sets it,
 //     so the parameter is threaded through for correctness and is always false
@@ -68,6 +86,15 @@
 namespace mc::world {
 
 // ---- vanilla constants ------------------------------------------------------
+
+// `FireBlock.MAX_AGE`: the state's `age` ceiling, and the point the burn-out
+// rule starts removing fire that has nothing left to feed on.
+constexpr int kFireMaxAge = 15;
+// `FireBlock.getFireTickDelay`: `30 + random.nextInt(10)`. A fire block ticks
+// itself on this delay and reschedules at the top of every tick, which is the
+// cadence the block-tick loop (world/block_tick.h) runs it at.
+constexpr int kFireTickMinDelay = 30;
+constexpr int kFireTickDelaySpread = 10;
 
 // `FireBlock`'s and `SoulFireBlock`'s own `fireDamage` constructor arguments.
 constexpr float kFireBlockDamage = 1.0f;
@@ -102,6 +129,17 @@ bool fire_is_air(const BlockStateKey& state);
 // state answering 0 whatever its block would say.
 int fire_ignite_odds(std::string_view block_name);
 bool fire_block_can_burn(const BlockStateKey& state);
+// The table's other half: `FireBlock.getBurnOdds(state)` — how readily fire
+// consumes the block once it is alight next to it. 0 for an unknown block and
+// for a waterlogged state (`getBurnOdds`'s own `WATERLOGGED` check).
+int fire_burn_odds(const BlockStateKey& state);
+// `state.is(level.dimensionType().infiniburn())`: netherrack and magma block
+// (`#minecraft:infiniburn_overworld`), the two blocks a fire standing on top of
+// never ages out or spreads from. This server only has the overworld.
+bool fire_is_infiniburn(const BlockStateKey& state);
+// `state.getValue(FireBlock.AGE)` for a fire state, 0 for anything else or a
+// state whose `age` property is unreadable.
+int fire_age_of(const BlockStateKey& state);
 
 // ---- the world the rules read -----------------------------------------------
 
@@ -126,6 +164,61 @@ bool fire_can_survive(const FireWorld& world, int x, int y, int z);
 // `BaseFireBlock.canBePlacedAt`: the cell is empty and the state fire would take
 // there can survive. The portal branch is the one documented omission.
 bool fire_can_be_placed_at(const FireWorld& world, int x, int y, int z);
+
+// ---- the block's own tick ----------------------------------------------------
+
+// The world `FireBlock.tick` mutates. `get_block` and `is_sturdy` are the same
+// read-only surface `FireWorld` exposes; `set_block` is `Level.setBlock` with its
+// update flags reduced to the one thing fire's calls ever differ on — whether the
+// *client* is told (`UPDATE_CLIENTS`). The age-only write in `tick` uses flags
+// 260, whose `UPDATE_CLIENTS` bit is clear, so a fire ageing up is invisible on
+// the wire; the spread, burn-out and removal writes all use flags 3 and are sent.
+// `schedule_tick` is `Level.scheduleTick`, i.e. `BlockTickQueue::schedule`.
+struct FireLevel : FireWorld {
+  std::function<void(int, int, int, const BlockStateKey&, bool notify)> set_block;
+  std::function<void(int, int, int, int delay)> schedule_tick;
+  // `Level.isRaining()` and `Level.isRainingAt(pos)`: the two questions the rain
+  // branches below ask. Both may be null (a test with no weather), and a null
+  // one reads as "not raining" — the answer this module gave before the weather
+  // existed. `is_raining_at` is the *per cell* one: it is true only where the
+  // biome precipitates and nothing roofs the cell, so a fire in the nether, in
+  // a cave, or in the `the_void` world is never rained out.
+  std::function<bool()> is_raining;
+  std::function<bool(int, int, int)> is_raining_at;
+  // `TntBlock.prime(level, pos)`: the block `checkBurnOut` just consumed — or
+  // replaced with fire — was TNT, so it becomes a primed entity instead of
+  // simply vanishing. Called with vanilla's argument (the position, and no
+  // source: a fire is nobody's flint and steel). A null hook leaves the TNT to
+  // burn away through the generic branch, which is what a test without a TNT
+  // registry wants.
+  std::function<void(int, int, int)> prime_tnt;
+};
+
+// The draws `FireBlock.tick` takes, in call order: `next_int(bound)` is
+// `RandomSource.nextInt(bound)`, uniform in [0, bound), and `next_float()` is
+// `RandomSource.nextFloat()` (the rain douse's `0.2f + age * 0.03f` chance).
+// Passed in (rather than owned) so a test can script the tick's every branch.
+struct FireRandom {
+  std::function<int(int bound)> next_int;
+  std::function<float()> next_float;
+};
+
+// `FireBlock.tick`, the whole of it.
+//
+// It reschedules itself first (so a surviving fire keeps ticking), removes itself
+// when `canSurvive` fails, and then — unless it is standing on an infiniburn
+// block — runs vanilla's three rain branches: the douse (raining, a rained-on
+// neighbour, and a `0.2 + age * 0.03` float draw, which removes the block and
+// returns before the ageing), the same `isNearRain` gate on each spread, and
+// `checkBurnOut`'s choice to remove the block rather than leave the fire behind
+// when it is raining on it. Otherwise it ages by `nextInt(3) / 2` up to
+// `MAX_AGE` and checks six neighbours for burn-out plus its whole
+// `-1..1 x -1..1 z -1..4` box for a spread. Water-logged and unknown blocks
+// contribute nothing.
+//
+// `difficulty` is `level.getDifficulty().getId()` (0..3) and only scales the
+// spread odds. The caller provides it; this server has a single difficulty.
+void fire_tick(FireLevel& level, const FireRandom& rng, int difficulty, int x, int y, int z);
 
 // ---- the water bottle's douse ----------------------------------------------
 
@@ -241,11 +334,15 @@ struct Burning {
     return hurt;
   }
 
-  // `applyEffectsFromBlocks`'s tail: an entity that is not on fire and was not
-  // ignited by this tick's block pass has its countdown reset to
-  // `-getFireImmuneTicks()`. (Vanilla also clears fire in rain here; this server
-  // has no weather.)
-  void reset_if_not_burning(bool ignited_this_tick) {
+  // `applyEffectsFromBlocks`'s tail: an entity standing in rain is put out
+  // first (`if (this.isInRain()) this.clearFire()`), and then an entity that is
+  // not on fire and was not ignited by this tick's block pass has its countdown
+  // reset to `-getFireImmuneTicks()`. `in_rain` is `Entity.isInRain()`:
+  // `isRainingAt(feet)` or `isRainingAt(box top)`, so a player under a roof is
+  // not put out by the storm above it.
+  void reset_if_not_burning(bool ignited_this_tick, bool in_rain = false) {
+    if (in_rain)
+      clear();
     if (!on_fire() && !ignited_this_tick)
       remaining_ticks = -immune_ticks;
   }

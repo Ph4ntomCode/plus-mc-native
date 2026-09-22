@@ -1,10 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "world/chunk.h"
 
+#include "world/collision_table.h"
+#include "world/occlusion_table.h"
+
 #include <algorithm>
 #include <string>
+#include <vector>
 
 #include "net/byte_buffer.h"
+#include "world/random_tick.h"
 
 namespace mc::world {
 
@@ -168,6 +173,14 @@ bool is_leaves_key(const BlockStateKey& k) {
   return n.size() >= 7 && n.compare(n.size() - 7, 7, "_leaves") == 0;
 }
 
+// `FluidState.isEmpty()`: the block is a fluid. Both fluid blocks are
+// `noCollision()` in vanilla, so the fluid half of what follows is the only
+// thing that makes a water or lava cell motion-blocking — which is exactly how
+// the heightmap counts an ocean surface.
+bool is_fluid_key(const BlockStateKey& k) {
+  return k.name == "minecraft:water" || k.name == "minecraft:lava";
+}
+
 bool is_opaque_for(HeightmapType t, const BlockStateKey& k) {
   if (is_air_key(k))
     return false;
@@ -175,15 +188,13 @@ bool is_opaque_for(HeightmapType t, const BlockStateKey& k) {
   case HeightmapType::WorldSurface:
     return true; // NOT_AIR
   case HeightmapType::OceanFloor:
+    // `MATERIAL_MOTION_BLOCKING` is `blocksMotion()` alone — no fluid half.
+    return block_blocks_motion(k.name);
   case HeightmapType::MotionBlocking:
-    // MATERIAL_MOTION_BLOCKING: blocksMotion || fluid not empty.
-    // Approximation: every non-air is considered motion-blocking except
-    // we already know air is excluded. Tall grass etc. is slightly
-    // over-counted but far better than stale heightmaps; the exact
-    // blocksMotion table would need per-block data from the jar.
-    return true;
+    // `blocksMotion() || !fluidState.isEmpty()`.
+    return block_blocks_motion(k.name) || is_fluid_key(k);
   case HeightmapType::MotionBlockingNoLeaves:
-    return !is_leaves_key(k);
+    return (block_blocks_motion(k.name) || is_fluid_key(k)) && !is_leaves_key(k);
   }
   return true;
 }
@@ -273,6 +284,45 @@ void recompute_column_heightmaps(Chunk& chunk, int col_x, int col_z) {
 }
 
 } // namespace
+
+bool block_blocks_motion(std::string_view block_name) {
+  // A binary search over the generated table (world/collision_table.h), whose
+  // names are sorted. A name the table does not carry is a block that collides
+  // — the table lists the minority that does not.
+  size_t lo = 0;
+  size_t hi = static_cast<size_t>(kNonMotionBlockingCount);
+  while (lo < hi) {
+    const size_t mid = lo + (hi - lo) / 2;
+    const int cmp = block_name.compare(kNonMotionBlocking[mid]);
+    if (cmp == 0)
+      return false;
+    if (cmp < 0)
+      hi = mid;
+    else
+      lo = mid + 1;
+  }
+  return true;
+}
+
+bool block_no_occlusion(std::string_view block_name) {
+  // The same binary search over the generated occlusion table
+  // (world/occlusion_table.h), whose names are sorted: the *other* half of
+  // `isSolidRender()`, and what keeps glass and ice transparent to light while
+  // stone is not (`light_is_opaque` in world/light.h).
+  size_t lo = 0;
+  size_t hi = static_cast<size_t>(kNoOcclusionCount);
+  while (lo < hi) {
+    const size_t mid = lo + (hi - lo) / 2;
+    const int cmp = block_name.compare(kNoOcclusion[mid]);
+    if (cmp == 0)
+      return true;
+    if (cmp < 0)
+      hi = mid;
+    else
+      lo = mid + 1;
+  }
+  return false;
+}
 
 bool parse_chunk_nbt(const nbt::Value& root, int min_section_y, int section_count, Chunk* out) {
   const nbt::Value* xc = nbt::child(root, "xPos");
@@ -396,6 +446,11 @@ bool parse_chunk_nbt(const nbt::Value& root, int min_section_y, int section_coun
     if (const auto* bl = bl_child ? nbt::as_bytes(*bl_child) : nullptr)
       s.block_light = std::vector<uint8_t>(bl->begin(), bl->end());
   }
+
+  // Every section's randomly-ticking count, which the random-tick pass reads as
+  // its section gate (`LevelChunkSection.recalcBlockCounts`; the disk format has
+  // no counter to trust).
+  chunk_recount_random_tick_blocks(*out);
 
   // Block entities are kept verbatim (see Chunk::block_entities): only the
   // list shape is validated, the compounds themselves are stored as parsed.
@@ -715,6 +770,19 @@ encode_chunk_body(const Chunk& chunk, const BlockStateTable& blocks, const Biome
   if (lit) {
     const int min_light_y = chunk.min_section_y - 1;
     int top_light_y = highest_block_section + 1;
+    // ...and as far up as the column holds *light*, whichever is higher. A
+    // chunk read from disk carries light for the sections the file stored, which
+    // is what the captured 26.2 body for the ow3 fixture shows (its 12 light
+    // slots end exactly at one past the highest block section — a coincidence of
+    // that chunk's save, and the reason the reference bytes pin the loop above).
+    // A chunk the light engine *computed* holds an array for every one of its
+    // sections, and its sky-lit air above the terrain is exactly what a client
+    // needs to render: without this the sky above a column's terrain would read 0
+    // on the client, and a block-less column (the in-memory world) would carry no
+    // light at all.
+    for (const Section& s : chunk.sections)
+      if ((s.sky_light || s.block_light) && s.y > top_light_y)
+        top_light_y = s.y;
     const int max_light_y = chunk.min_section_y + static_cast<int>(chunk.sections.size());
     if (top_light_y > max_light_y)
       top_light_y = max_light_y;
@@ -767,25 +835,60 @@ encode_chunk_body(const Chunk& chunk, const BlockStateTable& blocks, const Biome
   return std::move(w).take();
 }
 
-BlockStateKey Chunk::block_state_at(int x, int y, int z) const {
-  static const BlockStateKey kAir{"minecraft:air", ""};
+Chunk::CellIndex Chunk::cell_index_at(int x, int y, int z) const {
   if (x < 0 || x >= 16 || z < 0 || z >= 16)
-    return kAir;
+    return {};
   const int sec_y = (y >= 0) ? y / 16 : (y - 15) / 16;
   const int sec_idx = sec_y - min_section_y;
   if (sec_idx < 0 || sec_idx >= static_cast<int>(sections.size()))
-    return kAir;
+    return {};
   const Section& s = sections[static_cast<size_t>(sec_idx)];
   if (!s.has_blocks || s.block_palette.empty() || s.block_cells.empty())
-    return kAir;
+    return {sec_idx, -1};
   const int local_y = static_cast<int>(static_cast<unsigned>(y) & 0xFU);
   const int cell = ((local_y * 16) + z) * 16 + x;
   if (cell < 0 || static_cast<size_t>(cell) >= s.block_cells.size())
-    return kAir;
+    return {sec_idx, -1};
   const int pi = s.block_cells[static_cast<size_t>(cell)];
   if (pi < 0 || static_cast<size_t>(pi) >= s.block_palette.size())
+    return {sec_idx, -1};
+  return {sec_idx, pi};
+}
+
+BlockStateKey Chunk::block_state_at(int x, int y, int z) const {
+  static const BlockStateKey kAir{"minecraft:air", ""};
+  const CellIndex index = cell_index_at(x, y, z);
+  if (index.section < 0 || index.palette < 0)
     return kAir;
-  return s.block_palette[static_cast<size_t>(pi)];
+  return sections[static_cast<size_t>(index.section)]
+      .block_palette[static_cast<size_t>(index.palette)];
+}
+
+bool chunk_has_light(const Chunk& chunk) {
+  for (const Section& s : chunk.sections)
+    if (s.sky_light || s.block_light)
+      return true;
+  return false;
+}
+
+void chunk_recount_random_tick_blocks(Chunk& chunk) {
+  for (Section& s : chunk.sections) {
+    if (!s.has_blocks || s.block_palette.empty()) {
+      s.random_tick_blocks = 0;
+      continue;
+    }
+    // One predicate call per *palette entry* rather than per cell: the palette
+    // is the distinct states of the section (a few dozen at most), the cells
+    // are 4096.
+    std::vector<char> ticking(s.block_palette.size(), 0);
+    for (size_t i = 0; i < s.block_palette.size(); ++i)
+      ticking[i] = block_is_randomly_ticking(s.block_palette[i]) ? 1 : 0;
+    int count = 0;
+    for (const int32_t index : s.block_cells)
+      if (index >= 0 && static_cast<size_t>(index) < ticking.size() && ticking[static_cast<size_t>(index)] != 0)
+        ++count;
+    s.random_tick_blocks = count;
+  }
 }
 
 bool Chunk::set_block_state(int x, int y, int z, const BlockStateKey& key) {
@@ -811,6 +914,13 @@ bool Chunk::set_block_state(int x, int y, int z, const BlockStateKey& key) {
   const int cell = ((local_y * 16) + z) * 16 + x;
   if (cell < 0 || cell >= kBlockCellsPerSection)
     return false;
+  // The state this cell held, read before the palette can grow (a push_back may
+  // reallocate it), for the section's ticking count.
+  const int32_t old_palette_idx = s.block_cells[static_cast<size_t>(cell)];
+  const bool old_ticking =
+      old_palette_idx >= 0 && static_cast<size_t>(old_palette_idx) < s.block_palette.size() &&
+      block_is_randomly_ticking(s.block_palette[static_cast<size_t>(old_palette_idx)]);
+  const bool new_ticking = block_is_randomly_ticking(key);
   int palette_idx = -1;
   for (size_t i = 0; i < s.block_palette.size(); ++i) {
     if (s.block_palette[i] == key) {
@@ -823,9 +933,68 @@ bool Chunk::set_block_state(int x, int y, int z, const BlockStateKey& key) {
     s.block_palette.push_back(key);
   }
   s.block_cells[static_cast<size_t>(cell)] = palette_idx;
+  // `LevelChunkSection.setBlockState`'s tickingBlockCount: the old state stops
+  // ticking and the new one starts (or the same one does neither).
+  if (old_ticking != new_ticking)
+    s.random_tick_blocks += new_ticking ? 1 : -1;
   // Keep heightmaps fresh (mirrors Heightmap.update / primeHeightmaps).
   recompute_column_heightmaps(*this, x, z);
   return true;
+}
+
+// The one reader both heightmap questions share: the column's stored entry,
+// decoded at the bit width `recompute_column_heightmaps` writes with.
+static int chunk_heightmap_height(const Chunk& chunk, HeightmapType type, int x, int z) {
+  const int min_y = chunk.min_section_y * 16;
+  if (x < 0 || x >= 16 || z < 0 || z >= 16)
+    return min_y;
+  const std::vector<int64_t>* longs = find_heightmap(chunk, type);
+  if (longs == nullptr || longs->empty())
+    return min_y;
+  // The stored entry is the height relative to min_y (0 = nothing in the
+  // column), at the same bit width `recompute_column_heightmaps` writes with.
+  const int height = static_cast<int>(chunk.sections.size()) * 16;
+  const int bits = heightmap_bits_for_height(height);
+  const int per_long = 64 / bits;
+  const int idx = z * 16 + x;
+  const size_t li = static_cast<size_t>(idx / per_long);
+  if (li >= longs->size())
+    return min_y;
+  const int off = (idx % per_long) * bits;
+  const uint64_t mask = (bits >= 64 ? ~0ULL : ((1ULL << bits) - 1ULL));
+  const uint64_t value = (static_cast<uint64_t>((*longs)[li]) >> off) & mask;
+  return min_y + static_cast<int>(value);
+}
+
+int chunk_motion_blocking_height(const Chunk& chunk, int x, int z) {
+  return chunk_heightmap_height(chunk, HeightmapType::MotionBlocking, x, z);
+}
+
+int chunk_world_surface_height(const Chunk& chunk, int x, int z) {
+  return chunk_heightmap_height(chunk, HeightmapType::WorldSurface, x, z);
+}
+
+std::string chunk_biome_at(const Chunk& chunk, int x, int y, int z) {
+  static const std::string kVoidBiome = "minecraft:the_void";
+  if (x < 0 || x >= 16 || z < 0 || z >= 16)
+    return kVoidBiome;
+  const int section_number = y >= 0 ? y / 16 : (y - 15) / 16;
+  const int sec_idx = section_number - chunk.min_section_y;
+  if (sec_idx < 0 || sec_idx >= static_cast<int>(chunk.sections.size()))
+    return kVoidBiome;
+  const Section& s = chunk.sections[static_cast<size_t>(sec_idx)];
+  if (!s.has_biomes || s.biome_palette.empty())
+    return kVoidBiome;
+  // `PalettedContainer`'s biome index: half resolution, x innermost
+  // ((y << 4) | (z << 2) | x).
+  const int cell = (((y & 15) >> 2) * 16) + (((z & 15) >> 2) * 4) + ((x & 15) >> 2);
+  if (cell < 0 || cell >= kBiomeCellsPerSection ||
+      s.biome_cells.size() < static_cast<size_t>(kBiomeCellsPerSection))
+    return kVoidBiome;
+  const int32_t palette_idx = s.biome_cells[static_cast<size_t>(cell)];
+  if (palette_idx < 0 || static_cast<size_t>(palette_idx) >= s.biome_palette.size())
+    return kVoidBiome;
+  return s.biome_palette[static_cast<size_t>(palette_idx)];
 }
 
 } // namespace mc::world

@@ -78,6 +78,27 @@ public:
   // copy the whole column just to inspect one cell.
   BlockStateKey get_block_state(int cx, int cz, int x, int y, int z) const override;
 
+  // The same direct read for weather's two level questions — the column's
+  // motion-blocking height and the biome at a position — both of which the
+  // weather tick and fire's rain branches ask repeatedly.
+  int motion_blocking_height(int x, int z) const override;
+  int world_surface_height(int x, int z) const override;
+  std::string biome_name_at(int x, int y, int z) const override;
+
+  // The random-tick pass's section gate, from the cached column rather than a
+  // copy of it (see the note on WorldInterface::random_tick_sections).
+  uint64_t random_tick_sections(int cx, int cz) const override;
+  // The chunk-send path's light question, from the cached column: a chunk read
+  // off disk carries whatever light the file stored, and one only this server
+  // has touched carries light once the light engine has computed it.
+  bool has_chunk_light(int cx, int cz) const override;
+  // And the same for the random-tick pass's light gate, which asks per sampled
+  // crop cell (see the note on WorldInterface::raw_brightness).
+  int raw_brightness(int x, int y, int z, int sky_darken) const override;
+  // One layer's own value, for the natural spawner's light gate (see the note on
+  // WorldInterface::light_level): the same cached column, read per layer.
+  int light_level(LightLayer layer, int x, int y, int z) const override;
+
   // Mutable access to a loaded chunk (for block mutation).  Returns nullopt
   // when the chunk is absent.  The returned reference is valid until the
   // next load/modify on any thread (callers must serialize mutation +
@@ -144,6 +165,11 @@ private:
   // both halves of a chest whose partner is really there (callers hold the
   // world lock).
   std::vector<BlockPosKey> container_parts_locked(int x, int y, int z, const BlockStateKey& state);
+  // The cached column at (cx, cz) with its LRU position refreshed, or nullptr
+  // when the column is absent on disk (a cached miss) or unreadable. Mirrors
+  // `get_block_state`'s lookup order: a dirty (mutated, not yet saved) column is
+  // authoritative. Callers hold `impl_->mu`.
+  const Chunk* cached_chunk_locked(int cx, int cz) const;
   std::shared_ptr<Impl> impl_;
   bool valid_ = false;
   std::filesystem::path region_dir_;

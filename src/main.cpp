@@ -27,6 +27,7 @@
 #include "server/session.h"
 #include "world/anvil.h"
 #include "world/memory_world.h"
+#include "world/world_light.h"
 
 namespace fs = std::filesystem;
 
@@ -413,6 +414,11 @@ int main(int argc, char** argv) {
   if (const char* kt = std::getenv("PLUSMC_KEEPALIVE_TIMEOUT_MS"))
     if (auto v = parse_clamped_int(kt, 500, 300000))
       settings.keep_alive_timeout_ms = static_cast<int>(*v);
+  // PLUSMC_SURVIVAL_CLOCK=packet makes the survival clock count packets rather
+  // than wall time (one tick each, no catch-up), so a test that measures tick
+  // durations is not at the mercy of its own idle seconds. See session.h.
+  if (const char* sc = std::getenv("PLUSMC_SURVIVAL_CLOCK"))
+    settings.survival_clock_packet = std::string(sc) == "packet";
   // Chunk-send budget (chunks per 50 ms tick). Tests raise this to keep the
   // suite fast; 0 or a missing value keeps the default.
   if (const char* ct = std::getenv("PLUSMC_CHUNKS_PER_TICK"))
@@ -465,6 +471,13 @@ int main(int argc, char** argv) {
     // work in the flat/void mode.
     settings.world = std::make_shared<mc::world::MemoryWorld>();
   }
+  // Phase 4 milestone B: wrap the world in the light recorder. Every block write
+  // the server makes goes through the world interface, so wrapping it here — once,
+  // around either world — is what lets the light pass see *every* write (a
+  // placement, a break, a fire spreading, a leaf decaying, a blast) without each
+  // of those call sites having to remember to say so. See world/world_light.h for
+  // what a write marks and world/light.h for the engine it feeds.
+  settings.world = std::make_shared<mc::world::LightWorld>(settings.world);
   // Advertised worldgen/biome order feeds the chunk encoder's biome lookups.
   // The registry id string depends on the clientconfig filename naming, so
   // select by content (the only listing that contains biome names).
@@ -514,6 +527,25 @@ int main(int argc, char** argv) {
   if (const char* ts = std::getenv("PLUSMC_TICK_SCALE"))
     if (auto v = parse_clamped_int(ts, 1, 1000))
       tick_scale = *v;
+  // The `randomTickSpeed` gamerule (vanilla's default 3), which is how many
+  // precipitation samples a chunk draws per tick. Vanilla's one-in-48 gate per
+  // draw means a cauldron takes about an hour of in-game rain to fill, so this
+  // is the knob a test uses to watch the weather actually do something — the
+  // same kind of knob as PLUSMC_TICK_SCALE, without a second implementation of
+  // the tick.
+  if (const char* rts = std::getenv("PLUSMC_RANDOM_TICK_SPEED"))
+    if (auto v = parse_clamped_int(rts, 0, 4096))
+      mc::server::set_random_tick_speed(*v);
+  // Natural spawning (`NaturalSpawner`, Phase 4 milestone C) is on by default —
+  // the same floor vanilla's `SPAWN_MOBS` gamerule defaults to — and
+  // PLUSMC_MOB_SPAWNING=0 turns the pass off entirely. A test that wants to
+  // observe a spawn pass without the rest of the world's mob traffic turns it
+  // off elsewhere; a test that measures a spawn pass turns it on.
+  if (const char* ms = std::getenv("PLUSMC_MOB_SPAWNING"))
+    mc::server::set_natural_spawning(std::string(ms) != "0" && !std::string(ms).empty());
+  // The world spawn point the spawn pass keeps clear (it comes from level.dat
+  // when the world has one, else the built-in default).
+  mc::server::set_server_spawn(settings.spawn_x, settings.spawn_y, settings.spawn_z);
   mc::server::set_server_world(settings.world);
   auto last_tick = std::chrono::steady_clock::now();
   int64_t tick_remainder_us = 0;

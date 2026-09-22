@@ -41,10 +41,12 @@ end against the real server, from a real terrain fixture the bottle can break on
 
 Run: thrown_potion_test.py /path/to/plusmc
 """
-import math, os, re, shutil, socket, struct, subprocess, sys, tempfile, threading, time, zlib
+import math, os, re, shutil, socket, struct, subprocess, sys, tempfile, threading, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from nbt_component import chat_text  # noqa: E402
+import wire_client
+from wire_client import make_frame, read_packet
 
 PROTO = 776
 HOST = "127.0.0.1"
@@ -125,6 +127,18 @@ POTION_HEIGHT = 0.25
 PIG_HALF_WIDTH = 0.45
 PIG_HEIGHT = 0.9
 
+# Where step 5's thrower stands, as an offset from the block the *summon* ring
+# is measured from. `/summon` lands a mob at `player + 2` in x, so the thrower's
+# own column is two blocks from the mob's cell; this offset then puts the
+# box-to-box distance at 2.15 blocks — the middle of the band in which
+# `(int)((1 - d / 4) * 6 + 0.5)` is the integer 3. The band is 2/3 of a block
+# wide and the bottle's own age can widen the victim's box by up to 0.3
+# (`potion_entity_margin`'s clamp), so only the middle holds a fixed integer.
+THROW_OFFSET_X = -0.225
+# The fixture's own commands are one drain each, and none of them needs a long
+# window: the "/setblock" confirmation and its block update are the whole reply.
+PLACE_TIMEOUT = 0.3
+
 # Menu slots: a fresh session has hotbar 0 selected, which /give fills first.
 SLOT_MENU_HOTBAR_FIRST = 36
 MENU_HOTBAR_SLOTS = 9
@@ -164,53 +178,6 @@ def rd_varint(buf, pos=0):
 def rd_string(buf, pos=0):
     length, pos = rd_varint(buf, pos)
     return buf[pos:pos + length].decode(), pos + length
-
-
-def recv_exact(sock, n):
-    out = b""
-    while len(out) < n:
-        chunk = sock.recv(n - len(out))
-        if not chunk:
-            raise EOFError
-        out += chunk
-    return out
-
-
-def recv_varint_bytes(sock):
-    out = b""
-    while True:
-        b = recv_exact(sock, 1)
-        out += b
-        if not (b[0] & 0x80):
-            return out
-
-
-def make_frame(payload, threshold):
-    if threshold < 0:
-        return varint(len(payload)) + payload
-    if len(payload) < threshold:
-        body = varint(0) + payload
-    else:
-        body = varint(len(payload)) + zlib.compress(payload)
-    return varint(len(body)) + body
-
-
-def read_frame(sock, threshold):
-    ln, _ = rd_varint(recv_varint_bytes(sock))
-    if threshold < 0:
-        return recv_exact(sock, ln)
-    dl_raw = recv_varint_bytes(sock)
-    data_len, nbytes = rd_varint(dl_raw)
-    data = recv_exact(sock, ln - nbytes)
-    if data_len != 0:
-        data = zlib.decompress(data)
-    return data
-
-
-def read_packet(sock, threshold):
-    raw = read_frame(sock, threshold)
-    pid, pos = rd_varint(raw, 0)
-    return pid, raw[pos:]
 
 
 # --- decoding ---------------------------------------------------------------
@@ -496,14 +463,19 @@ def use_item(bot, pitch=PITCH_DOWN, yaw=0.0):
 class Bot:
     def __init__(self, name, port):
         self.name = name
-        self.sock = socket.create_connection((HOST, port), timeout=10)
+        self.sock = wire_client.transport(HOST, port, timeout=10)
         self.sock.settimeout(10)
         self.threshold = -1
+        # The read side belongs to a thread from the first drain after the join
+        # (`wire_client.Reader`): a windowed drain that reads the socket itself
+        # can abandon a half-taken packet when its window closes, which leaves
+        # every packet after it garbage, and it can also miss a keep-alive.
+        self.reader = wire_client.Reader(self.sock, self)
         self.entity_id = None
         self.position = None
 
     def send(self, pid, body=b""):
-        self.sock.sendall(make_frame(varint(pid) + body, self.threshold))
+        self.reader.send(pid, body)
 
     def recv(self):
         pid, body = read_packet(self.sock, self.threshold)
@@ -511,6 +483,10 @@ class Bot:
             _, pos = rd_varint(body, 0)
             self.position = struct.unpack(">ddd", body[pos:pos + 24])
         return pid, body
+
+    def start_reader(self):
+        self.reader.start()
+
 
     def close(self):
         try:
@@ -566,22 +542,9 @@ class Bot:
 
 
 def drain(bot, timeout=1.2):
-    packets = []
-    end = time.time() + timeout
-    while time.time() < end:
-        try:
-            bot.sock.settimeout(max(0.05, end - time.time()))
-            pid, body = bot.recv()
-            packets.append((pid, body))
-            if pid == CB_KEEP_ALIVE:
-                bot.send(SB_KEEP_ALIVE, body[:8])
-        except (socket.timeout, EOFError):
-            break
-        finally:
-            bot.sock.settimeout(10)
-    return packets
-
-
+    """Every packet the reader thread queued in the next `timeout`
+    seconds."""
+    return wire_client.drain(bot, timeout)
 def settle(bot, seconds):
     """Collect for `seconds`, sending one game tick between reads: the *world*
     tick (which flies the bottle and ticks the cloud) runs on the server's own
@@ -678,6 +641,21 @@ class Harness:
         send_chat_command(self.bot, text)
         return self.observe(drain(self.bot, timeout))
 
+    def setblock(self, x, y, z, block):
+        """`/setblock <x> <y> <z> <block>`, confirmed by its own feedback line.
+
+        Step 5 builds its own ground and its own cell with this, because the
+        generated surface is not a place to measure a distance on: its height
+        changes from column to column, and the column the probe throw lands in is
+        itself only as stable as the bottle's spread (`pos.x` draws within
+        0.017 of the thrower, which is enough to pick either side of a block
+        boundary). The confirmation is the command's own reply rather than the
+        block update it broadcasts, so a cell that was *already* in the state
+        being asked for is still a success.
+        """
+        packets = self.command(f"setblock {x} {y} {z} {block}", timeout=PLACE_TIMEOUT)
+        assert "Changed the block at" in feedback(packets), feedback(packets)
+
     def select(self, slot):
         assert SLOT_MENU_HOTBAR_FIRST <= slot < SLOT_MENU_HOTBAR_FIRST + MENU_HOTBAR_SLOTS, \
             f"menu slot {slot} is outside the hotbar"
@@ -708,10 +686,12 @@ class Harness:
 
 
 def main():
-    if len(sys.argv) < 2:
+    if len(sys.argv) < 2 and not wire_client.replaying():
         print(f"Usage: {sys.argv[0]} /path/to/plusmc", file=sys.stderr)
+        print(f"   or: PLUSMC_REPLAY=transcript.jsonl {sys.argv[0]}"
+              "  (no binary needed)", file=sys.stderr)
         return 1
-    binary = os.path.realpath(sys.argv[1])
+    binary = os.path.realpath(sys.argv[1]) if len(sys.argv) > 1 else ""
     data_root = os.path.join(os.path.dirname(__file__), "..", "data", "vanilla")
     world = tempfile.mkdtemp(prefix="plusmc-thrown-potion-")
     # Chunk (-2, -1) of this fixture is real terrain — stone under a grass
@@ -722,18 +702,23 @@ def main():
     env["PLUSMC_KEEPALIVE_MS"] = "60000"
     env["PLUSMC_KEEPALIVE_TIMEOUT_MS"] = "300000"
     env["PLUSMC_DAY_CYCLE"] = "0"
+    # The bottle's flight, its break and the cloud's own re-apply interval are
+    # the *world* clock (compressed by PLUSMC_TICK_SCALE); the durations asserted
+    # below are the values the cloud wrote into update_mob_effect, not countdowns
+    # this test watches. The survival tick is pinned to packets — one tick each,
+    # no wall-time catch-up — so nothing here can come to depend on wall time.
+    env["PLUSMC_SURVIVAL_CLOCK"] = "packet"
 
     proc = None
     try:
         step(f"world dir: {world}")
-        proc = subprocess.Popen(
+        proc, port = wire_client.start_server(
             [binary, "--host", "127.0.0.1", "--port", "0", "--motd", "thrown potion test",
              "--offline-mode", "--gamemode", "0", "--data", data_root, "--world", world,
-             "--no-flat-world"],
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
-        port = wait_listening(proc)
+             "--no-flat-world"], wait_listening, env=env)
 
         bot = Bot("TossBot", port)
+        wire_client.record(bot, note="thrown-potion-wire: the throw, the break, the cloud")
         bot.join()
         h = Harness(bot)
         join_packets = h.observe(drain(bot, 1.2))
@@ -757,7 +742,11 @@ def main():
         step(f"  OK the menu stack is a splash potion carrying potion {potion}")
 
         # --- 2. a throw is a spawn, not a drink ------------------------------
-        packets = h.throw(slot, seconds=2.0)
+        # The fixture floor is roughly 37 blocks below the player's eyes; at
+        # vanilla projectile gravity, two seconds only captures the first part
+        # of the arc. Wait for the deterministic impact rather than asserting
+        # against a wall-clock window that can end mid-flight.
+        packets = h.throw(slot, seconds=5.0)
         spawns = [read_spawn(b) for b in all_of(packets, CB_SPAWN_ENTITY)]
         thrown = next((s for s in spawns if s["type"] == ET_SPLASH_POTION), None)
         assert thrown is not None, f"no splash potion spawn: {[s['type'] for s in spawns]}"
@@ -870,61 +859,16 @@ def main():
         step(f"  OK splashed for 6 (indirect_magic, caused by the thrower): 20.0 -> "
              f"{healths[0][0]}")
 
-        # --- 4. a mob is a victim too, and at a distance ----------------------
-        # `/summon` puts its mob two blocks out in +x, at the summoner's own y.
-        # The bottle still breaks on the floor (the pig's box does not reach the
-        # potion's path), so the pig is reached by the 4 x 2 x 4 box — with the
-        # falloff applied rather than at full strength.
-        h.command("summon minecraft:pig 1")
-        slot = h.give_thrown("splash_potion", "minecraft:harming")
-        packets = h.throw(slot, seconds=2.0)
-        hurt = [read_hurt_animation(b) for b in all_of(packets, CB_HURT_ANIMATION)]
-        mob_healths = []
-        for body in all_of(packets, CB_SET_ENTITY_DATA):
-            read = read_entity_data(body)
-            if read is None:
-                continue
-            eid, values = read
-            if LIVING_HEALTH_INDEX in values:
-                mob_healths.append((eid, values[LIVING_HEALTH_INDEX]))
-        pig_hits = [(eid, hp) for eid, hp in mob_healths if eid != bot.entity_id]
-        assert pig_hits, f"the pig must take splash damage: {mob_healths}"
-        pig_eid, pig_health = pig_hits[-1]
-        assert pig_eid in [eid for eid, _ in hurt], (hurt, mob_healths)
-        # *How much* is where the wire runs out: the last position the server
-        # reported for a moving mob is rate-limited (vanilla's `ServerEntity`
-        # sends a position update at most every other tick), and the pig is
-        # still settling onto the terrain beside the thrower when the bottle
-        # breaks — so the sync the test can see may name a position the splash
-        # did not use. The exact curve is unit-tested in
-        # `potion_projectile_test.cpp` (full strength inside the potion's own
-        # box, `1 - sqrt(d) / 4` at a distance, a corner target the 4 x 2 x 4 box
-        # reaches but the squared-distance gate drops); here the assertion is
-        # the *shape* of the result over the wire: two blocks out costs strictly
-        # less than the full-strength 6 the thrower takes at zero, and still
-        # costs something.
-        pig_damage = 10.0 - pig_health
-        assert 1 <= pig_damage <= 5, (
-            f"a pig two blocks out must take a weakened share of 6: it took "
-            f"{pig_damage} (health {pig_health}, {mob_healths})")
-        # The pig's own last reported position, for the log line only.
-        break_at = max(i for i, (pid, _) in enumerate(packets) if pid == CB_LEVEL_EVENT)
-        pig_at = (feet[0] + 2.0, feet[1], feet[2])  # the /summon ring, if it never moved
-        for i, (pid, body) in enumerate(packets):
-            if pid != CB_ENTITY_POSITION_SYNC or i > break_at:
-                continue
-            sync = read_position_sync(body)
-            if sync["entity"] == pig_eid:
-                pig_at = (sync["x"], sync["y"], sync["z"])
-        at_that_position = splash_amount(
-            (feet[0], impact_y, feet[2]),
-            mob_box(pig_at[0], pig_at[1], pig_at[2], PIG_HALF_WIDTH, PIG_HEIGHT))
-        step(f"  OK the pig (entity {pig_eid}) took a splash hit for {pig_damage:g} "
-             f"two blocks out — the curve at the last position the wire reported, "
-             f"{pig_at}, would give {at_that_position} — so health {pig_health} and a "
-             f"hurt animation")
-
-        # --- 5. a lingering potion leaves a cloud that keeps ticking -----------
+        # --- 4. a lingering potion leaves a cloud that keeps ticking -----------
+        # *This* step comes before the mob one on purpose, and now for two
+        # reasons. Its claim is an exact position — the cloud is spawned where the
+        # bottle stopped — and a wandering passive mob breaks that claim: a
+        # 29-servers-at-once load run had the pig summoned below walk under the
+        # falling bottle, whose entity clip then stopped it on the pig's own box
+        # top (feet + Pig's 0.9 height, where that run's cloud sat). And the
+        # cloud's own radius is 3.0 against the cell's 2.15 blocks, so a pig
+        # already in the cell would be granted the swiftness this step reads off
+        # the thrower, mixing a second entity's rows into the assertion.
         slot = h.give_thrown("lingering_potion", "minecraft:swiftness")
         packets = h.throw(slot, seconds=3.5)
         clouds = [s for s in (read_spawn(b) for b in all_of(packets, CB_SPAWN_ENTITY))
@@ -976,6 +920,98 @@ def main():
         step(f"  OK the cloud granted speed for {speed[0][3]} ticks (3600 * 0.25), "
              f"re-applied {len(speed) - 1} time(s)")
 
+        # --- 5. a mob is a victim too, and at a distance ----------------------
+        # `/summon` puts its mob two blocks out in +x, at the summoner's own y,
+        # and this step is about the *distance* — so both ends of the throw are
+        # built here rather than borrowed from the terrain.
+        #
+        # Why a cell: a pig is free to walk, and in the seconds a `/give` + throw
+        # take it crosses the whole falloff curve. A 29-servers-at-once load run
+        # had it stroll under the falling bottle and take the full six, which is
+        # exactly what a *range* assertion cannot tell from a falloff bug. The
+        # cell — a floor, a ceiling (a ground mob jumps a full block: see
+        # `pathfinding.cpp`'s step-up) and four walls — fixes the mob's box to
+        # the block, so the amount becomes a number rather than a sample.
+        #
+        # The geometry, in the probe's own frame: the thrower's block is
+        # (gx, gy, gz), the cell is the ring's landing spot (gx + 2, gy, gz), and
+        # the throw comes from `THROW_OFFSET_X` into the cell next door, which is
+        # the 2.15 blocks the module's constant explains.
+        gx, gy, gz = ground
+        cell = (gx + 2, gy, gz)
+        throw_x = gx + THROW_OFFSET_X
+        step(f"-> a cell at {cell} for the pig, and a stand at ({throw_x}, {gy}, {gz})")
+        for x, y, z, block in (
+                # The thrower's own footing (the neighbouring column is not
+                # necessarily at this height) and the space they stand in.
+                (gx - 1, gy - 1, gz, "stone"),
+                (gx - 1, gy, gz, "air"), (gx - 1, gy + 1, gz, "air"),
+                # The cell: floor, interior, ceiling, and a wall on each side.
+                (cell[0], gy - 1, cell[2], "stone"),
+                (cell[0], gy, cell[2], "air"),
+                (cell[0], gy + 1, cell[2], "stone"),
+                (cell[0] + 1, gy, cell[2], "stone"),
+                (cell[0] - 1, gy, cell[2], "stone"),
+                (cell[0], gy, cell[2] + 1, "stone"),
+                (cell[0], gy, cell[2] - 1, "stone")):
+            h.setblock(x, y, z, block)
+        step("  OK the cell and the stand are the server's own blocks")
+
+        # Back onto the summoning spot before the summon: step 3's splash left
+        # the player where the hit pushed them, and the ring is measured from
+        # where the *server* last saw the player, not from where this test last
+        # put them.
+        stand = (gx + 0.5, float(gy), gz + 0.5)
+        h.command(f"tp {stand[0]} {stand[1]} {stand[2]}")
+        assert bot.position == stand, (bot.position, stand)
+        spawns = [read_spawn(b) for b in all_of(h.command("summon minecraft:pig 1"),
+                                               CB_SPAWN_ENTITY)]
+        pig = next((s for s in spawns if s["type"] == ET_PIG), None)
+        assert pig is not None, f"no pig spawn: {[s['type'] for s in spawns]}"
+        # The fixture is only worth its commands if the ring really lands the mob
+        # *in* the cell, so the spawn packet is checked against the cell rather
+        # than the other way round.
+        assert (abs(pig["x"] - (cell[0] + 0.5)) < 1e-6 and abs(pig["y"] - gy) < 1e-6
+                and abs(pig["z"] - (cell[2] + 0.5)) < 1e-6), (
+            f"the ring must land the pig at the cell's own centre "
+            f"({cell[0] + 0.5}, {gy}, {cell[2] + 0.5}), not "
+            f"({pig['x']:.3f}, {pig['y']:.3f}, {pig['z']:.3f})")
+        step(f"  OK the ring landed the pig (entity {pig['entity']}) in the cell, "
+             f"at ({pig['x']:.2f}, {pig['y']:.2f}, {pig['z']:.2f})")
+
+        h.command(f"tp {throw_x} {gy} {gz + 0.5}")
+        assert bot.position == (throw_x, float(gy), gz + 0.5), bot.position
+        slot = h.give_thrown("splash_potion", "minecraft:harming")
+        packets = h.throw(slot, seconds=2.0)
+        hurt = [read_hurt_animation(b) for b in all_of(packets, CB_HURT_ANIMATION)]
+        mob_healths = []
+        for body in all_of(packets, CB_SET_ENTITY_DATA):
+            read = read_entity_data(body)
+            if read is None:
+                continue
+            eid, values = read
+            if LIVING_HEALTH_INDEX in values:
+                mob_healths.append((eid, values[LIVING_HEALTH_INDEX]))
+        pig_hits = [(eid, hp) for eid, hp in mob_healths if eid == pig["entity"]]
+        assert pig_hits, f"the pig must take splash damage: {mob_healths}"
+        pig_health = pig_hits[-1][1]
+        assert pig["entity"] in [eid for eid, _ in hurt], (hurt, mob_healths)
+        # What the falloff owes at the fixture's own geometry, rather than at
+        # whatever position the wire last named for the pig: a moving mob's syncs
+        # are rate-limited (vanilla's `ServerEntity` sends one at most every other
+        # tick), which is the half of this the cell does not fix — so the amount
+        # is read against the cell and the thrower, both of which are blocks.
+        expected = splash_amount((throw_x, float(gy), gz + 0.5),
+                                 mob_box(cell[0] + 0.5, float(gy), cell[2] + 0.5,
+                                         PIG_HALF_WIDTH, PIG_HEIGHT))
+        pig_damage = 10.0 - pig_health
+        assert pig_damage == expected, (
+            f"a pig two blocks out must take the falloff's own {expected}: it took "
+            f"{pig_damage} (health {pig_health}, {mob_healths})")
+        step(f"  OK the pig (entity {pig['entity']}) took {pig_damage:g} at the "
+             f"fixture's 2.15 blocks, against the thrower's full 6 at zero — so "
+             f"health {pig_health} and a hurt animation")
+
         # --- 6. a creative throw does not consume the bottle -------------------
         h.command("gamemode creative TossBot")
         slot = h.give_thrown("splash_potion", "minecraft:swiftness")
@@ -994,7 +1030,7 @@ def main():
         if proc is not None:
             proc.terminate()
             try:
-                proc.wait(timeout=5)
+                proc.wait(timeout=15)
             except subprocess.TimeoutExpired:
                 proc.kill()
         shutil.rmtree(world, ignore_errors=True)

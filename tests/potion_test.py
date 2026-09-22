@@ -31,12 +31,23 @@ This test drives that end to end:
     its lasting one lands with the amplifier and duration the client asked for;
   * and the argument form refuses what it does not understand.
 
+Every drink in here is a 32-tick use, and the survival clock *counts packets*
+(`PLUSMC_SURVIVAL_CLOCK=packet`): one recognized serverbound packet is exactly
+one game tick, and idle wall time contributes none. So `Harness.drink` can
+bound the use rather than outlast it — one tick short of 32 nothing has been
+applied, and the 32nd tick carries the whole effect — and the food bar's
+exhaustion spend (the precondition that keeps regeneration out of the deltas
+this test asserts) is the packets the test sends rather than its drains' wall
+time.
+
 Run: potion_test.py /path/to/plusmc
 """
-import os, re, shutil, socket, struct, subprocess, sys, tempfile, threading, time, zlib
+import os, re, shutil, socket, struct, subprocess, sys, tempfile, threading, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from nbt_component import chat_text  # noqa: E402
+import wire_client
+from wire_client import make_frame, read_packet
 
 PROTO = 776
 HOST = "127.0.0.1"
@@ -82,7 +93,6 @@ CB_UPDATE_ATTRIBUTES = 0x83
 CB_UPDATE_MOB_EFFECT = 0x84
 
 SB_CHAT_COMMAND = 0x07
-SB_FLYING = 0x21
 SB_KEEP_ALIVE = 0x1C
 SB_SET_CARRIED_ITEM = 0x35
 SB_SET_CREATIVE_SLOT = 0x38
@@ -95,9 +105,6 @@ MENU_HOTBAR_SLOTS = 9
 
 # Infinite duration is written as a varint of -1, i.e. the unsigned maximum.
 UNSIGNED_MAX = 0xFFFFFFFF
-
-# The packet clock: one recognized serverbound packet per game tick.
-TICK_MS = 0.055
 
 
 # --- framing ----------------------------------------------------------------
@@ -129,53 +136,6 @@ def rd_varint(buf, pos=0):
 def rd_string(buf, pos=0):
     length, pos = rd_varint(buf, pos)
     return buf[pos:pos + length].decode(), pos + length
-
-
-def recv_exact(sock, n):
-    out = b""
-    while len(out) < n:
-        chunk = sock.recv(n - len(out))
-        if not chunk:
-            raise EOFError
-        out += chunk
-    return out
-
-
-def recv_varint_bytes(sock):
-    out = b""
-    while True:
-        b = recv_exact(sock, 1)
-        out += b
-        if not (b[0] & 0x80):
-            return out
-
-
-def make_frame(payload, threshold):
-    if threshold < 0:
-        return varint(len(payload)) + payload
-    if len(payload) < threshold:
-        body = varint(0) + payload
-    else:
-        body = varint(len(payload)) + zlib.compress(payload)
-    return varint(len(body)) + body
-
-
-def read_frame(sock, threshold):
-    ln, _ = rd_varint(recv_varint_bytes(sock))
-    if threshold < 0:
-        return recv_exact(sock, ln)
-    dl_raw = recv_varint_bytes(sock)
-    data_len, nbytes = rd_varint(dl_raw)
-    data = recv_exact(sock, ln - nbytes)
-    if data_len != 0:
-        data = zlib.decompress(data)
-    return data
-
-
-def read_packet(sock, threshold):
-    raw = read_frame(sock, threshold)
-    pid, pos = rd_varint(raw, 0)
-    return pid, raw[pos:]
 
 
 # --- decoding ---------------------------------------------------------------
@@ -381,20 +341,29 @@ def read_position(body):
 class Bot:
     def __init__(self, name, port):
         self.name = name
-        self.sock = socket.create_connection((HOST, port), timeout=10)
+        self.sock = wire_client.transport(HOST, port, timeout=10)
         self.sock.settimeout(10)
         self.threshold = -1
+        # The read side belongs to a thread from the first drain after the join
+        # (`wire_client.Reader`): a windowed drain that reads the socket itself
+        # can abandon a half-taken packet when its window closes, which leaves
+        # every packet after it garbage, and it can also miss a keep-alive.
+        self.reader = wire_client.Reader(self.sock, self)
         self.entity_id = None
         self.position = None
 
     def send(self, pid, body=b""):
-        self.sock.sendall(make_frame(varint(pid) + body, self.threshold))
+        self.reader.send(pid, body)
 
     def recv(self):
         pid, body = read_packet(self.sock, self.threshold)
         if pid == CB_PLAYER_POSITION:
             self.position = read_position(body)
         return pid, body
+
+    def start_reader(self):
+        self.reader.start()
+
 
     def close(self):
         try:
@@ -450,42 +419,9 @@ class Bot:
 
 
 def drain(bot, timeout=1.2):
-    packets = []
-    end = time.time() + timeout
-    while time.time() < end:
-        try:
-            bot.sock.settimeout(max(0.05, end - time.time()))
-            pid, body = bot.recv()
-            packets.append((pid, body))
-            if pid == CB_KEEP_ALIVE:
-                bot.send(SB_KEEP_ALIVE, body[:8])
-        except (socket.timeout, EOFError):
-            break
-        finally:
-            bot.sock.settimeout(10)
-    return packets
-
-
-def drain_quiet(bot, quiet=0.15, limit=2.0):
-    """Drain until the server has been quiet for `quiet` seconds. Wall time is
-    not free here: the packet-driven survival clock turns idle seconds into game
-    ticks, and the food bar regenerates on those ticks."""
-    packets = []
-    deadline = time.time() + limit
-    while time.time() < deadline:
-        try:
-            bot.sock.settimeout(quiet)
-            pid, body = bot.recv()
-        except (socket.timeout, EOFError):
-            break
-        finally:
-            bot.sock.settimeout(10)
-        packets.append((pid, body))
-        if pid == CB_KEEP_ALIVE:
-            bot.send(SB_KEEP_ALIVE, body[:8])
-    return packets
-
-
+    """Every packet the reader thread queued in the next `timeout`
+    seconds."""
+    return wire_client.drain(bot, timeout)
 def all_of(packets, pid):
     return [b for p, b in packets if p == pid]
 
@@ -524,10 +460,11 @@ def last_health(packets, fallback):
     return healths[-1] if healths else fallback
 
 
-def tick(bot, count):
-    for _ in range(count):
-        bot.send(SB_FLYING, bytes([1]))
-        time.sleep(TICK_MS)
+# (There is deliberately no `tick` helper here. Every tick this test wants is
+# part of something it is *measuring* — a 32-tick drink, ten ticks of hunger —
+# so each one goes through `wire_client.barrier`, which spends the count and
+# hands back exactly what it produced. A bare "send N flying packets" helper
+# would only invite an assertion that cannot say how many ticks it saw.)
 
 
 def use_item(bot):
@@ -627,12 +564,26 @@ class Harness:
         raise AssertionError(f"the potion is nowhere in the menu: {self.slots}")
 
     def drink(self, slot):
-        """Select `slot`, use it, and tick the 32-tick drink out. Returns the
-        drain's packets."""
+        """Select `slot`, use it, and spend the 32-tick drink, returning the
+        packets the *finishing* tick produced.
+
+        A potion's `consumable.consume_seconds` is 1.6 s = 32 ticks and
+        `LivingEntity.updateUsingItem` finishes the use on the tick the countdown
+        reaches zero, so the duration is bounded rather than outlasted: one tick
+        short nothing has happened at all — no slot resync, no effect, no heal —
+        and the 32nd tick carries the whole of it. `wire_client.barrier` is what
+        makes that two-sided; the old `tick(...)` outlasted the 32 ticks on the
+        wall clock and could not have told the difference.
+        """
         self.select(slot)
         use_item(self.bot)
-        tick(self.bot, TICKS_DRINK)
-        packets = drain(self.bot, 1.2)
+        early = wire_client.barrier(self.bot, TICKS_DRINK - 1)
+        assert not all_of(early, CB_CONTAINER_SET_SLOT), \
+            f"a {TICKS_DRINK}-tick drink must not finish a tick early: " \
+            f"{[hex(p) for p, _ in early]}"
+        assert effects_of(early) == [] and not all_of(early, CB_DAMAGE_EVENT), \
+            f"nothing may be applied before the drink finishes: {early}"
+        packets = wire_client.barrier(self.bot, 1)
         self.health = last_health(packets, self.health)
         return packets
 
@@ -650,10 +601,12 @@ class Harness:
 
 
 def main():
-    if len(sys.argv) < 2:
+    if len(sys.argv) < 2 and not wire_client.replaying():
         print(f"Usage: {sys.argv[0]} /path/to/plusmc", file=sys.stderr)
+        print(f"   or: PLUSMC_REPLAY=transcript.jsonl {sys.argv[0]}"
+              "  (no binary needed)", file=sys.stderr)
         return 1
-    binary = os.path.realpath(sys.argv[1])
+    binary = os.path.realpath(sys.argv[1]) if len(sys.argv) > 1 else ""
     data_root = os.path.join(os.path.dirname(__file__), "..", "data", "vanilla")
     world = tempfile.mkdtemp(prefix="plusmc-potion-")
     # The same fixture chunk the consume test copies: potions need no terrain,
@@ -661,22 +614,26 @@ def main():
     shutil.copytree(os.path.join(os.path.dirname(__file__), "fixtures", "ow3region"),
                     os.path.join(world, "region"))
     env = dict(os.environ)
-    # Only this test's own packets may advance the survival clock.
+    # Only this test's own packets may advance the survival clock, and they
+    # advance it by exactly one tick each (`PLUSMC_SURVIVAL_CLOCK=packet`). That
+    # is what makes a 32-tick drink and the food bar's exhaustion spend counts
+    # rather than guesses: a keep-alive every 60 s is the clamped maximum, and
+    # the day cycle is frozen so nothing else ticks.
     env["PLUSMC_KEEPALIVE_MS"] = "60000"
     env["PLUSMC_KEEPALIVE_TIMEOUT_MS"] = "300000"
     env["PLUSMC_DAY_CYCLE"] = "0"
+    env["PLUSMC_SURVIVAL_CLOCK"] = "packet"
 
     proc = None
     try:
         step(f"world dir: {world}")
-        proc = subprocess.Popen(
+        proc, port = wire_client.start_server(
             [binary, "--host", "127.0.0.1", "--port", "0", "--motd", "potion test",
              "--offline-mode", "--gamemode", "0", "--data", data_root, "--world", world,
-             "--no-flat-world"],
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
-        port = wait_listening(proc)
+             "--no-flat-world"], wait_listening, env=env)
 
         bot = Bot("PotBot", port)
+        wire_client.record(bot, note="potion-wire: drinking a potion's own effects")
         bot.join()
         h = Harness(bot)
         join_packets = drain(bot, 1.2)
@@ -700,10 +657,15 @@ def main():
         step("-> drain the food bar so no regeneration runs while drinking")
         h.command("effect give PotBot hunger 30 255")
         for _ in range(8):
-            tick(bot, 10)
-            drain_quiet(bot)
-            packets = h.command("effect clear PotBot hunger")
-            _, food, saturation = last_health(packets, h.health)
+            # The health syncs the hunger produces arrive on the *tick* packets,
+            # not on the command's, so both are collected (the barrier hands back
+            # exactly what its ten ticks produced) and folded in order — the
+            # command's drain last, because it is the newest.
+            packets = wire_client.barrier(bot, 10)
+            packets += h.command("effect clear PotBot hunger")
+            latest = last_health(packets, h.health)
+            h.health = latest
+            _, food, saturation = latest
             if 0 < food <= 10 and saturation == 0.0:
                 break
             h.command("effect give PotBot hunger 30 255")
@@ -865,7 +827,7 @@ def main():
         bot.close()
     finally:
         proc.terminate()
-        proc.wait(timeout=5)
+        proc.wait(timeout=15)
     print("\nPASS: potion test")
     return 0
 

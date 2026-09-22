@@ -1,0 +1,699 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// The light engine (Phase 4 milestone A). See world/light.h for what is modelled
+// and where the boundary sits; this file is the tables and the flood.
+#include "world/light.h"
+
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <cstdlib>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace mc::world {
+namespace {
+
+// The light region is the 3x3 chunks around the one being computed: 15 blocks
+// of reach fit inside it, which is why vanilla keeps the same shape.
+constexpr int kRegionWidth = 48;
+
+// ---- the canonical property string ------------------------------------------
+//
+// `BlockStateKey::properties` is the sorted "k=v,k=v" form the chunk parser
+// normalizes to, so a lookup is a substring scan for "k=" at a key boundary.
+std::string_view property_value(std::string_view props, std::string_view key) {
+  size_t pos = 0;
+  while (pos < props.size()) {
+    const size_t end = props.find(',', pos);
+    const std::string_view entry = props.substr(pos, end == std::string_view::npos
+                                                         ? std::string_view::npos
+                                                         : end - pos);
+    const size_t eq = entry.find('=');
+    if (eq != std::string_view::npos && entry.substr(0, eq) == key)
+      return entry.substr(eq + 1);
+    if (end == std::string_view::npos)
+      break;
+    pos = end + 1;
+  }
+  return {};
+}
+
+bool property_is_true(std::string_view props, std::string_view key) {
+  return property_value(props, key) == "true";
+}
+
+int property_int(std::string_view props, std::string_view key, int fallback) {
+  const std::string_view v = property_value(props, key);
+  if (v.empty())
+    return fallback;
+  int value = 0;
+  for (const char c : v) {
+    if (c < '0' || c > '9')
+      return fallback;
+    value = value * 10 + (c - '0');
+  }
+  return value;
+}
+
+bool ends_with(std::string_view s, std::string_view suffix) {
+  return s.size() >= suffix.size() && s.compare(s.size() - suffix.size(), suffix.size(), suffix) == 0;
+}
+
+// Vanilla `LeavesBlock` (all "*_leaves") and the two fluid blocks, which the
+// generated tables deliberately do not classify: leaves are `noOcclusion()` yet
+// still cost a level (`LeavesBlock.getLightDampening` is 1), and water and lava
+// are collision-less fluids (`LiquidBlock.propagatesSkylightDown` is false).
+bool is_leaves(std::string_view name) {
+  return ends_with(name, "_leaves");
+}
+
+bool is_fluid(std::string_view name) {
+  return name == "minecraft:water" || name == "minecraft:lava";
+}
+
+// ---- emission ---------------------------------------------------------------
+//
+// Transcribed from the decompiled 26.2 `Blocks.java`, where each block is
+// registered with a `lightLevel(...)`; the `lit`-conditional rows are
+// `Blocks.litBlockEmission(n)` (`state.getValue(LIT) != false ? n : 0`) and the
+// scaled ones are the state-shaped forms named in `light_emission` below.
+//
+// A row belongs here only if its level is the *state-independent* one. Partly
+// conditional rows live in `light_emission`: `CaveVines.emission(14)`,
+// `GlowLichenBlock.emission(7)`, `TrialSpawnerState.lightLevel()`,
+// `VaultState.LightLevel`, the lightLevels that read one integer property
+// (`LightBlock`, `RespawnAnchorBlock.getScaledChargeLevel`), and the four
+// families whose level is a formula over a property (candles, sea pickles,
+// candle cakes, copper bulbs).
+struct Emission {
+  const char* name;
+  int level;
+};
+
+// A constant `lightLevel(state -> n)`.
+constexpr Emission kEmission[] = {
+    {"minecraft:amethyst_cluster", 5},
+    {"minecraft:beacon", 15},
+    {"minecraft:brewing_stand", 1},
+    {"minecraft:brown_mushroom", 1},
+    {"minecraft:conduit", 15},
+    {"minecraft:crying_obsidian", 10},
+    {"minecraft:dragon_egg", 1},
+    {"minecraft:enchanting_table", 7},
+    {"minecraft:end_gateway", 15},
+    {"minecraft:end_portal", 15},
+    {"minecraft:end_portal_frame", 1},
+    {"minecraft:end_rod", 14},
+    {"minecraft:fire", 15},
+    {"minecraft:firefly_bush", 2},
+    {"minecraft:glowstone", 15},
+    {"minecraft:jack_o_lantern", 15},
+    {"minecraft:large_amethyst_bud", 4},
+    {"minecraft:lava", 15},
+    {"minecraft:lava_cauldron", 15},
+    {"minecraft:magma_block", 3},
+    {"minecraft:medium_amethyst_bud", 2},
+    {"minecraft:nether_portal", 11},
+    {"minecraft:ochre_froglight", 15},
+    {"minecraft:pearlescent_froglight", 15},
+    {"minecraft:sculk_catalyst", 6},
+    {"minecraft:sculk_sensor", 1},
+    {"minecraft:sea_lantern", 15},
+    {"minecraft:shroomlight", 15},
+    {"minecraft:small_amethyst_bud", 1},
+    {"minecraft:soul_fire", 10},
+    {"minecraft:soul_lantern", 10},
+    {"minecraft:soul_torch", 10},
+    {"minecraft:soul_wall_torch", 10},
+    {"minecraft:torch", 14},
+    {"minecraft:verdant_froglight", 15},
+    {"minecraft:wall_torch", 14},
+    {"minecraft:copper_torch", 14},
+    {"minecraft:copper_wall_torch", 14},
+};
+
+// `Blocks.litBlockEmission(n)`: emission only while the `lit` property is true.
+constexpr Emission kEmissionLit[] = {
+    {"minecraft:blast_furnace", 13},
+    {"minecraft:campfire", 15},
+    {"minecraft:candle_cake", 3},
+    {"minecraft:deepslate_redstone_ore", 9},
+    {"minecraft:furnace", 13},
+    {"minecraft:redstone_lamp", 15},
+    {"minecraft:redstone_ore", 9},
+    {"minecraft:redstone_torch", 7},
+    {"minecraft:redstone_wall_torch", 7},
+    {"minecraft:smoker", 13},
+    {"minecraft:soul_campfire", 10},
+};
+
+// The candle family is registered through a property factory
+// (`Blocks.candleProperties`), one block per dye, all with
+// `lightLevel(CandleBlock.LIGHT_EMISSION)`:
+//
+//     lit ? 3 * candles : 0
+//
+// so `candles=1..4` is 3, 6, 9, 12.
+int candle_emission(const BlockStateKey& state) {
+  if (!property_is_true(state.properties, "lit"))
+    return 0;
+  return 3 * property_int(state.properties, "candles", 1);
+}
+
+// `SeaPickleBlock`: `isDead ? 0 : 3 + 3 * pickles`.
+int sea_pickle_emission(const BlockStateKey& state) {
+  if (property_is_true(state.properties, "dead"))
+    return 0;
+  return 3 + 3 * property_int(state.properties, "pickles", 1);
+}
+
+// `LightBlock.LIGHT_EMISSION`: the `level` property, 0..15.
+int light_block_emission(const BlockStateKey& state) {
+  return std::clamp(property_int(state.properties, "level", 15), 0, kMaxLightLevel);
+}
+
+// `RespawnAnchorBlock.getScaledChargeLevel(state, 15)`: `floor(charge / 4 * 15)`
+// — 0, 3, 7, 11, 15.
+int respawn_anchor_emission(const BlockStateKey& state) {
+  return property_int(state.properties, "charge", 0) * 15 / 4;
+}
+
+// `CaveVines.emission(14)`: `state -> state.getValue(BERRIES) != false ? 14 : 0`.
+// Both halves of the plant carry the property — the head (`cave_vines`, with an
+// `age`) and the body (`cave_vines_plant`) — and only a cell carrying berries
+// emits. A cave's glow comes from the berries, which is why a picked vine is
+// dark: the fixture chunk caught exactly that (berries=false cells the table
+// called 14 while the disk said 8..13 from their neighbours).
+int cave_vines_emission(const BlockStateKey& state) {
+  return property_is_true(state.properties, "berries") ? 14 : 0;
+}
+
+// `MultifaceBlock.hasAnyFace(state)`: at least one of the six faces is true.
+bool multiface_has_any_face(const BlockStateKey& state) {
+  for (const char* face : {"down", "up", "north", "south", "west", "east"})
+    if (property_is_true(state.properties, face))
+      return true;
+  return false;
+}
+
+// `GlowLichenBlock.emission(7)`: `hasAnyFace(state) ? 7 : 0`. The 64-face
+// blockstate has 63 members that emit and one (no face at all) that cannot be
+// placed and does not.
+int glow_lichen_emission(const BlockStateKey& state) {
+  return multiface_has_any_face(state) ? 7 : 0;
+}
+
+// `TrialSpawnerState.lightLevel()`: `inactive` and `cooldown` are 0,
+// `waiting_for_players` is 4 and the three states that have a mob out are 8.
+int trial_spawner_emission(const BlockStateKey& state) {
+  const std::string_view value = property_value(state.properties, "trial_spawner_state");
+  if (value == "waiting_for_players")
+    return 4;
+  if (value == "active" || value == "waiting_for_reward_ejection" || value == "ejecting_reward")
+    return 8;
+  return 0; // inactive, cooldown, or a state this code does not know
+}
+
+// `VaultState.LightLevel`: `HALF_LIT(6)` while inactive, `LIT(12)` once it is
+// working (`active`, `unlocking`, `ejecting`).
+int vault_emission(const BlockStateKey& state) {
+  const std::string_view value = property_value(state.properties, "vault_state");
+  if (value == "active" || value == "unlocking" || value == "ejecting")
+    return 12;
+  if (value == "inactive")
+    return 6;
+  return 0;
+}
+
+} // namespace
+
+int light_nibble_index(int x, int y, int z) {
+  return (y << 8) | (z << 4) | x;
+}
+
+int light_nibble(const std::vector<uint8_t>& data, int x, int y, int z) {
+  const int index = light_nibble_index(x, y, z);
+  const size_t byte = static_cast<size_t>(index) >> 1;
+  if (byte >= data.size())
+    return 0;
+  return (data[byte] >> (4 * (index & 1))) & 0xF;
+}
+
+void set_light_nibble(std::vector<uint8_t>& data, int x, int y, int z, int level) {
+  const int index = light_nibble_index(x, y, z);
+  const size_t byte = static_cast<size_t>(index) >> 1;
+  if (byte >= data.size())
+    return;
+  const int shift = 4 * (index & 1);
+  data[byte] = static_cast<uint8_t>((data[byte] & ~(0xF << shift)) | ((level & 0xF) << shift));
+}
+
+bool light_is_opaque(const BlockStateKey& state) {
+  // `LeavesBlock.getLightDampening` is 1 and `TintedGlassBlock`'s is 15, both
+  // overriding `isSolidRender`.
+  if (is_leaves(state.name) || state.name == "minecraft:tinted_glass")
+    return state.name == "minecraft:tinted_glass";
+  // `isSolidRender()` = `isShapeFullBlock(occlusionShape)`: a full cube that
+  // occludes. Both halves are generated tables (see the header).
+  return block_blocks_motion(state.name) && !block_no_occlusion(state.name);
+}
+
+int light_dampening(const BlockStateKey& state) {
+  if (is_leaves(state.name))
+    return 1; // `LeavesBlock`
+  if (state.name == "minecraft:tinted_glass")
+    return 15; // `TintedGlassBlock`
+  if (block_blocks_motion(state.name) && !block_no_occlusion(state.name))
+    return 15; // `isSolidRender()`
+  // `propagatesSkylightDown(state)` = "not a full block *and* no fluid", so a
+  // cell holding a fluid (or a waterlogged block) costs one level where plain
+  // air costs none. `LiquidBlock`/`PipeBlock`/`WallBlock`'s overrides are the
+  // fluid half as the block state expresses it.
+  if (is_fluid(state.name) || property_is_true(state.properties, "waterlogged"))
+    return 1;
+  return 0;
+}
+
+int light_emission(const BlockStateKey& state) {
+  const std::string_view name = state.name;
+  // The scaled forms first: their names collide with nothing, and the candle
+  // family is 16 blocks wide.
+  if (name == "minecraft:candle" || ends_with(name, "_candle"))
+    return candle_emission(state);
+  if (name == "minecraft:sea_pickle")
+    return sea_pickle_emission(state);
+  if (name == "minecraft:light")
+    return light_block_emission(state);
+  if (name == "minecraft:respawn_anchor")
+    return respawn_anchor_emission(state);
+  if (name == "minecraft:cave_vines" || name == "minecraft:cave_vines_plant")
+    return cave_vines_emission(state);
+  if (name == "minecraft:glow_lichen")
+    return glow_lichen_emission(state);
+  if (name == "minecraft:trial_spawner")
+    return trial_spawner_emission(state);
+  if (name == "minecraft:vault")
+    return vault_emission(state);
+  if (ends_with(name, "_candle_cake")) {
+    // `CANDLE_CAKE` and the 16 dyed ones: `litBlockEmission(3)`.
+    return property_is_true(state.properties, "lit") ? 3 : 0;
+  }
+  if (name == "minecraft:copper_bulb" || ends_with(name, "_copper_bulb")) {
+    // `lightLevel(litBlockEmission(unaffected 15, exposed 12, weathered 8,
+    // oxidized 4))`, and the waxed variants are copies of the same four.
+    const bool lit = property_is_true(state.properties, "lit");
+    if (!lit)
+      return 0;
+    if (name.find("oxidized") != std::string_view::npos)
+      return 4;
+    if (name.find("weathered") != std::string_view::npos)
+      return 8;
+    if (name.find("exposed") != std::string_view::npos)
+      return 12;
+    return 15;
+  }
+  for (const Emission& row : kEmissionLit) {
+    if (name == row.name && property_is_true(state.properties, "lit"))
+      return row.level;
+  }
+  for (const Emission& row : kEmission) {
+    if (name == row.name)
+      return row.level;
+  }
+  return 0;
+}
+
+namespace {
+
+// The propagation is a level-ordered flood: vanilla's `LightEngine` keeps one
+// queue per level, so a cell is only expanded once it can no longer be
+// out-shadowed. Buckets of (x, y, z) per level, processed 15 down to 1.
+struct Flood {
+  using Cell = std::array<int, 3>;
+  std::array<std::vector<Cell>, kMaxLightLevel + 1> buckets;
+
+  void push(int x, int y, int z, int level) {
+    if (level <= 0 || level > kMaxLightLevel)
+      return;
+    buckets[static_cast<size_t>(level)].push_back({x, y, z});
+  }
+};
+
+// A 3x3 region of light stores, indexed by world coordinates: the centre chunk
+// is the one that gets written out, and the ring is read (and written) so a
+// source across a border lights the cells it reaches. Vanilla keeps the same
+// 3x3 region for the same reason — 15 blocks of reach fit inside it.
+struct RegionStore {
+  int base_x = 0; // the region's world x of local 0
+  int base_z = 0;
+  int min_y = 0;
+  int section_count = 0;
+  // [chunk index 0..8][section][layer] nibble arrays.
+  std::vector<std::vector<uint8_t>> layers;
+
+  // `ci` indexes the region's 3x3 chunks in row order: 0..2 is the south row,
+  // 3..5 the middle and 6..8 the north one. (The caller passes the *offset*
+  // from `base_x`/`base_z`, so it is already 0..2.)
+  static int chunk_index(int cx, int cz) { return cz * 3 + cx; }
+
+  bool contains(int x, int y, int z) const {
+    if (x < base_x || x >= base_x + kRegionWidth || z < base_z || z >= base_z + kRegionWidth)
+      return false;
+    const int section = y >> 4;
+    return section >= min_y && section < min_y + section_count;
+  }
+
+  std::vector<uint8_t>* at(int x, int y, int z, LightLayer layer) {
+    if (!contains(x, y, z))
+      return nullptr;
+    const int ci = chunk_index((x - base_x) >> 4, (z - base_z) >> 4);
+    const int section = (y >> 4) - min_y;
+    const size_t slot = (static_cast<size_t>(ci) * static_cast<size_t>(section_count) +
+                         static_cast<size_t>(section)) * 2 +
+                        static_cast<size_t>(layer);
+    return &layers[slot];
+  }
+
+  int get(int x, int y, int z, LightLayer layer) {
+    std::vector<uint8_t>* data = at(x, y, z, layer);
+    if (data == nullptr)
+      return 0;
+    return light_nibble(*data, x & 15, y & 15, z & 15);
+  }
+
+  void set(int x, int y, int z, LightLayer layer, int level) {
+    std::vector<uint8_t>* data = at(x, y, z, layer);
+    if (data != nullptr)
+      set_light_nibble(*data, x & 15, y & 15, z & 15, level);
+  }
+};
+
+// A cell's two engine-facing facts, packed into one byte so a cell read is a
+// single array index: low nibble `light_dampening`, high nibble
+// `light_emission`.
+struct SectionKinds {
+  std::vector<uint8_t> by_palette;
+};
+
+} // namespace
+
+void compute_chunk_light(Chunk& chunk, const LightEnvironment& env) {
+  const int base_x = chunk.x * 16;
+  const int base_z = chunk.z * 16;
+  const int min_y = chunk.min_section_y * 16;
+  const int section_count = static_cast<int>(chunk.sections.size());
+  if (section_count <= 0)
+    return;
+
+  const int section_top = min_y + section_count * 16;
+  RegionStore region;
+  region.base_x = base_x - 16;
+  region.base_z = base_z - 16;
+  region.min_y = min_y / 16;
+  region.section_count = section_count;
+  region.layers.assign(static_cast<size_t>(9 * section_count * 2),
+                       std::vector<uint8_t>(kLightArrayBytes, 0));
+
+  // The region's nine chunks in `RegionStore`'s own slot order (`chunk_index`:
+  // x fastest, so slot `((z - base_z) >> 4) * 3 + ((x - base_x) >> 4)`). A slot
+  // outside the caller's region is "no chunk", which reads as air — the halo
+  // the header documents as unmodelled.
+  std::array<const Chunk*, 9> slot_chunks{};
+  if (env.region != nullptr) {
+    for (int dz = -1; dz <= 1; ++dz)
+      for (int dx = -1; dx <= 1; ++dx)
+        slot_chunks[static_cast<size_t>((dz + 1) * 3 + (dx + 1))] =
+            env.region->at(dx, dz);
+  }
+  const auto slot_of = [&](int x, int z) {
+    if (x < region.base_x || x >= region.base_x + kRegionWidth || z < region.base_z ||
+        z >= region.base_z + kRegionWidth)
+      return -1;
+    return ((z - region.base_z) >> 4) * 3 + ((x - region.base_x) >> 4);
+  };
+
+  // `light_dampening` and `light_emission` are both table searches: the generated
+  // collision and occlusion tables are binary searches over block *names*, and
+  // the emission rows are name comparisons. Asking them per *cell* is what made a
+  // full-height chunk cost ~120 ms — a region scan is a few hundred thousand
+  // cells and each one paid two searches. A section has a few dozen palette
+  // entries and 4096 cells, so both are memoized per palette index exactly the
+  // way `chunk_recount_random_tick_blocks` memoizes its own predicate, built on
+  // a slot's first use (a scan touches only some of the nine).
+  std::array<std::vector<SectionKinds>, 9> slot_kinds;
+  std::array<bool, 9> slot_kinds_ready{};
+  const auto kinds_for = [&](int slot) -> const std::vector<SectionKinds>& {
+    if (!slot_kinds_ready[static_cast<size_t>(slot)]) {
+      slot_kinds_ready[static_cast<size_t>(slot)] = true;
+      const Chunk* c = slot_chunks[static_cast<size_t>(slot)];
+      std::vector<SectionKinds>& out = slot_kinds[static_cast<size_t>(slot)];
+      if (c != nullptr) {
+        out.resize(c->sections.size());
+        for (size_t i = 0; i < c->sections.size(); ++i) {
+          const Section& s = c->sections[i];
+          std::vector<uint8_t>& table = out[i].by_palette;
+          table.resize(s.block_palette.size(), 0);
+          for (size_t p = 0; p < s.block_palette.size(); ++p) {
+            const BlockStateKey& state = s.block_palette[p];
+            table[p] = static_cast<uint8_t>((light_emission(state) << 4) |
+                                            (light_dampening(state) & 0xF));
+          }
+        }
+      }
+    }
+    return slot_kinds[static_cast<size_t>(slot)];
+  };
+
+  // The two ways the engine reads a cell: through the caller's 3x3 region when
+  // it has one (the memoized palette lookup above), or through `env.get_block`
+  // (which for a server is a lock and a virtual call per cell, so the region is
+  // the path that matters in production). `kind_at` returns the packed dampening
+  // and emission; `dampening_at` is only the fallback's own form.
+  const auto kind_at = [&](int x, int y, int z) -> uint8_t {
+    if (env.region == nullptr) {
+      const BlockStateKey state =
+          env.get_block ? env.get_block(x, y, z) : BlockStateKey{"minecraft:air", ""};
+      return static_cast<uint8_t>((light_emission(state) << 4) | (light_dampening(state) & 0xF));
+    }
+    const int slot = slot_of(x, z);
+    if (slot < 0)
+      return 0; // the halo beyond the ring
+    const Chunk* c = slot_chunks[static_cast<size_t>(slot)];
+    const Chunk::CellIndex index =
+        c != nullptr ? c->cell_index_at(x & 15, y, z & 15) : Chunk::CellIndex{};
+    if (index.section < 0 || index.palette < 0)
+      return 0;
+    const std::vector<uint8_t>& table =
+        kinds_for(slot)[static_cast<size_t>(index.section)].by_palette;
+    const size_t p = static_cast<size_t>(index.palette);
+    return p < table.size() ? table[p] : 0;
+  };
+  const auto dampening_at = [&](int x, int y, int z) {
+    return static_cast<int>(kind_at(x, y, z) & 0xF);
+  };
+  // `Heightmap.Types.MOTION_BLOCKING` for a column: from the region when there
+  // is one, otherwise the caller's own answer.
+  const auto height_at = [&](int x, int z) {
+    const int slot = slot_of(x, z);
+    if (slot >= 0) {
+      const Chunk* c = slot_chunks[static_cast<size_t>(slot)];
+      if (c != nullptr)
+        return chunk_motion_blocking_height(*c, x & 15, z & 15);
+    }
+    if (env.region != nullptr)
+      return min_y;
+    return env.height ? env.height(x, z) : min_y;
+  };
+  // The region's highest cell worth looking at. Every *block* above a column's
+  // motion-blocking height is either motion-blocking itself (leaves, a floating
+  // platform — so it is in the height) or a shape with no collision (a torch, a
+  // flower, fire), so `height + 1` bounds the region tightly instead of running
+  // the flood over 384 empty cells per column.
+  int top_y = min_y;
+  for (int x = region.base_x; x < region.base_x + 48; ++x)
+    for (int z = region.base_z; z < region.base_z + 48; ++z)
+      top_y = std::max(top_y, height_at(x, z) + 1);
+  top_y = std::clamp(top_y, min_y, section_top);
+
+  // ---- `ChunkSkyLightSources`: what stops each column ----------------------
+  //
+  // Vanilla does not decrement sky light on the way *down*: it finds, per
+  // column, the lowest y from which the sky is unbroken (`lowestSourceY`) and
+  // then declares every cell at or above it a full 15. That single rule is what
+  // makes a shaft lit to its floor, a column under a canopy 0 at the canopy and
+  // leaving it to the flood, and everything in the open 15 without the flood
+  // touching it.
+  //
+  // `ChunkSkyLightSources.isEdgeOccluded(top, bottom)` stops the walk when the
+  // bottom cell's `getLightDampening()` is not 0, or when the two cells' faces
+  // occlude each other (a block with a full face between them). Only the first
+  // half is data the engine has; the face half is the documented shape
+  // approximation, folded into `light_dampening` (a colliding shape reads 15
+  // there, so it stops a column the way a slab or a stair does).
+  const auto cell_index = [&](int x, int z) {
+    return static_cast<size_t>((z - region.base_z) * kRegionWidth + (x - region.base_x));
+  };
+  std::vector<int> source_y(static_cast<size_t>(kRegionWidth) * kRegionWidth, min_y);
+  for (int x = region.base_x; x < region.base_x + kRegionWidth; ++x) {
+    for (int z = region.base_z; z < region.base_z + kRegionWidth; ++z) {
+      for (int y = top_y - 1; y >= min_y; --y) {
+        if ((kind_at(x, y, z) & 0xF) != 0) {
+          source_y[cell_index(x, z)] = y + 1;
+          break;
+        }
+      }
+    }
+  }
+  // A cell outside the 3x3 region was never scanned and never lit; `min_y`
+  // makes the sky's own guard below skip it, and the halo beyond the ring is
+  // the same "unmodelled" cell (see the header).
+  const auto source_at = [&](int x, int z) {
+    if (x < region.base_x || x >= region.base_x + kRegionWidth || z < region.base_z ||
+        z >= region.base_z + kRegionWidth)
+      return min_y;
+    return source_y[cell_index(x, z)];
+  };
+
+  // ---- seed the sky --------------------------------------------------------
+  //
+  // The cells at and above each column's source are set to 15. Only the ones
+  // that can leak into a neighbour still in that neighbour's shadow are queued
+  // (vanilla's `addSourcesAbove` skips the rest): a cell at or above every
+  // neighbour's source is surrounded by 15 and can raise nothing.
+  Flood sky_flood;
+  const auto neighbour_source_max = [&](int x, int z) {
+    return std::max(std::max(source_at(x - 1, z), source_at(x + 1, z)),
+                    std::max(source_at(x, z - 1), source_at(x, z + 1)));
+  };
+  for (int x = region.base_x; x < region.base_x + kRegionWidth; ++x) {
+    for (int z = region.base_z; z < region.base_z + kRegionWidth; ++z) {
+      const int source = source_at(x, z);
+      const int neighbour_max = neighbour_source_max(x, z);
+      for (int y = source; y < top_y; ++y) {
+        region.set(x, y, z, LightLayer::kSky, kMaxLightLevel);
+        if (y == source || y < neighbour_max)
+          sky_flood.push(x, y, z, kMaxLightLevel);
+      }
+    }
+  }
+
+  // ---- seed the emitters ---------------------------------------------------
+  Flood block_flood;
+  for (int x = region.base_x; x < region.base_x + kRegionWidth; ++x) {
+    for (int z = region.base_z; z < region.base_z + kRegionWidth; ++z) {
+      for (int y = min_y; y < top_y; ++y) {
+        const int emission = kind_at(x, y, z) >> 4;
+        if (emission > 0) {
+          region.set(x, y, z, LightLayer::kBlock, emission);
+          block_flood.push(x, y, z, emission);
+        }
+      }
+    }
+  }
+
+  // ---- flood ---------------------------------------------------------------
+  // `LightEngine.propagateIncrease`: a step costs `max(1, getLightDampening())`
+  // of the cell entered, 16 (blocked) when the two cells' faces occlude —
+  // which is the same 15 the dampening table gives a colliding shape, so one
+  // test covers both.
+  const int dx[6] = {0, 0, -1, 1, 0, 0};
+  const int dy[6] = {1, -1, 0, 0, 0, 0};
+  const int dz[6] = {0, 0, 0, 0, -1, 1};
+  const auto propagate = [&](LightLayer layer, Flood& flood) {
+    for (int level = kMaxLightLevel; level >= 1; --level) {
+      std::vector<Flood::Cell>& bucket = flood.buckets[static_cast<size_t>(level)];
+      for (size_t i = 0; i < bucket.size(); ++i) {
+        const Flood::Cell cell = bucket[i];
+        // The cell may have been raised since it was queued (a brighter path
+        // found it first); expand at the level it actually holds.
+        const int here = region.get(cell[0], cell[1], cell[2], layer);
+        if (here != level)
+          continue;
+        for (int dir = 0; dir < 6; ++dir) {
+          const int nx = cell[0] + dx[dir];
+          const int ny = cell[1] + dy[dir];
+          const int nz = cell[2] + dz[dir];
+          // A sky cell at or above its column's source is already 15 by the
+          // rule above: nothing the flood could say about it is brighter.
+          if (layer == LightLayer::kSky && ny >= source_at(nx, nz))
+            continue;
+          const int cost = std::max(1, dampening_at(nx, ny, nz));
+          if (cost >= kMaxLightLevel)
+            continue; // opaque: the light stops here (the covering cell itself
+                      // may still emit, and does, from the emitter seeding)
+          const int next = here - cost;
+          if (next <= 0 || next <= region.get(nx, ny, nz, layer))
+            continue;
+          region.set(nx, ny, nz, layer, next);
+          flood.push(nx, ny, nz, next);
+        }
+      }
+      bucket.clear();
+    }
+  };
+  propagate(LightLayer::kSky, sky_flood);
+  propagate(LightLayer::kBlock, block_flood);
+
+  // ---- write the centre chunk out ------------------------------------------
+  // Read back through the region (which owns the ring as well) so a source
+  // across a border has already had its say, and apply the sky rule one last
+  // time: a cell at or above its column's source is 15 even where the region
+  // never stored it — which is every cell above `top_y`.
+  for (int index = 0; index < section_count; ++index) {
+    Section& section = chunk.sections[static_cast<size_t>(index)];
+    const int section_bottom = min_y + index * 16;
+    for (const LightLayer layer : {LightLayer::kSky, LightLayer::kBlock}) {
+      std::vector<uint8_t> computed(kLightArrayBytes, 0);
+      for (int y = 0; y < 16; ++y) {
+        for (int z = 0; z < 16; ++z) {
+          for (int x = 0; x < 16; ++x) {
+            const int world_x = base_x + x;
+            const int world_z = base_z + z;
+            const int world_y = section_bottom + y;
+            int level = region.get(world_x, world_y, world_z, layer);
+            if (layer == LightLayer::kSky && world_y >= source_at(world_x, world_z))
+              level = kMaxLightLevel;
+            if (level > 0)
+              set_light_nibble(computed, x, y, z, level);
+          }
+        }
+      }
+      const bool all_zero = std::all_of(computed.begin(), computed.end(),
+                                        [](uint8_t b) { return b == 0; });
+      std::optional<std::vector<uint8_t>>& out =
+          layer == LightLayer::kSky ? section.sky_light : section.block_light;
+      // An all-zero layer is dropped rather than stored: the chunk encoder
+      // treats "absent" and "all zero" identically (an empty section on the
+      // wire), and the Anvil writer skips what is not there.
+      out = all_zero ? std::nullopt : std::optional<std::vector<uint8_t>>(std::move(computed));
+    }
+  }
+}
+
+int chunk_light_level(const Chunk& chunk, int x, int y, int z, LightLayer layer) {
+  if (x < 0 || x > 15 || z < 0 || z > 15)
+    return 0;
+  // Floor division, not `/`: half the overworld's build height is negative
+  // (sections below y = 0), and `-60 / 16` truncates to -3 where the section is
+  // -4. `Chunk::cell_index_at` divides the same way, so a cell read through this
+  // function and one read through the chunk agree on which section they mean.
+  const int index = (y >= 0 ? y / 16 : (y - 15) / 16) - chunk.min_section_y;
+  if (index < 0 || index >= static_cast<int>(chunk.sections.size()))
+    return 0;
+  const Section& section = chunk.sections[static_cast<size_t>(index)];
+  const std::optional<std::vector<uint8_t>>& data =
+      layer == LightLayer::kSky ? section.sky_light : section.block_light;
+  if (!data)
+    return 0;
+  return light_nibble(*data, x, y & 15, z);
+}
+
+int chunk_raw_brightness(const Chunk& chunk, int x, int y, int z, int sky_darken) {
+  const int block = chunk_light_level(chunk, x, y, z, LightLayer::kBlock);
+  const int sky = chunk_light_level(chunk, x, y, z, LightLayer::kSky);
+  return std::max(block, sky - sky_darken);
+}
+
+} // namespace mc::world

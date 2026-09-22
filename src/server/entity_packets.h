@@ -11,10 +11,14 @@
 
 #include <string>
 
+#include <algorithm>
+#include <optional>
+
 #include "net/byte_buffer.h"
 #include "protocol/ids.h"
 #include "protocol/lp_vec.h"
 #include "world/item.h"
+#include "world/world_light.h"
 
 namespace mc::server {
 
@@ -249,6 +253,58 @@ inline std::vector<uint8_t> make_shared_flags(int32_t eid, bool on_fire) {
   w.u8(kSharedFlagsIndex);
   w.varint(kByteSerializerId);
   w.u8(on_fire ? kSharedFlagOnFire : 0x00);
+  w.u8(0xFF); // end of synched data
+  return std::move(w).take();
+}
+
+// ---- primed TNT (Phase 3 follow-up) -----------------------------------------
+//
+// A primed TNT block is a `PrimedTnt` entity: the client draws the TNT block
+// out of its synched data and counts the fuse down itself, so the two values
+// vanilla syncs are the fuse and the block state.
+
+// Index of `PrimedTnt.DATA_FUSE_ID` and `PrimedTnt.DATA_BLOCK_STATE_ID`.
+// PrimedTnt extends Entity (whose own eight values end at 7) and declares the
+// fuse before the block state, so they land on 8 and 9 — the same slot
+// ItemEntity's stack and a throwable's stack occupy, which is why the index
+// alone means nothing without the entity it belongs to.
+constexpr uint8_t kPrimedTntFuseIndex = 8;
+constexpr uint8_t kPrimedTntBlockStateIndex = 9;
+
+// BLOCK_STATE's serializer id: EntityDataSerializers registers BYTE, INT, LONG,
+// FLOAT, STRING, COMPONENT, OPTIONAL_COMPONENT, ITEM_STACK, BLOCK_STATE, ... in
+// that order, so the block state is the ninth (8) — one past ITEM_STACK's 7.
+constexpr uint32_t kBlockStateSerializerId = 8;
+
+// Add Entity for a primed TNT. Vanilla's constructor gives it the launch the
+// client integrates from (`Vec3(-sin(rot) * 0.02, 0.2, -cos(rot) * 0.02)`) and
+// no rotation of its own, so this writes a zero yaw and pitch around the
+// velocity make_mob_spawn's layout already carries.
+inline std::vector<uint8_t> make_primed_tnt_spawn(int32_t eid, const uint8_t uuid[16], double x,
+                                                  double y, double z, double vx, double vy,
+                                                  double vz) {
+  return make_mob_spawn(eid, uuid, mc::protocol::kPrimedTntEntityTypeId, x, y, z, 0.0f, 0.0f,
+                        0.0f, vx, vy, vz);
+}
+
+// Set Entity Data carrying a primed TNT's fuse and its block state, which is
+// how `PrimedTnt.setFuse` and its `defineSynchedData` default travel. Both
+// entries ride one packet because vanilla's initial sync sends the non-default
+// values together (`ServerEntity.sendPairingData`); a later fuse change is sent
+// on its own, which is what the caller's second call to this builder is for.
+inline std::vector<uint8_t> make_primed_tnt_data(int32_t eid, int32_t fuse, int32_t block_state_id,
+                                                 bool with_block_state = true) {
+  mc::net::Writer w;
+  w.varint(static_cast<uint32_t>(mc::protocol::kPlaySetEntityDataId));
+  w.varint(static_cast<uint32_t>(eid));
+  w.u8(kPrimedTntFuseIndex);
+  w.varint(kIntSerializerId);
+  w.varint(static_cast<uint32_t>(fuse));
+  if (with_block_state) {
+    w.u8(kPrimedTntBlockStateIndex);
+    w.varint(kBlockStateSerializerId);
+    w.varint(static_cast<uint32_t>(block_state_id));
+  }
   w.u8(0xFF); // end of synched data
   return std::move(w).take();
 }
@@ -636,6 +692,85 @@ inline void write_common_spawn_info(mc::net::Writer& w, const CommonSpawnInfo& i
   }
   w.varint(static_cast<uint32_t>(info.portal_cooldown));
   w.varint(static_cast<uint32_t>(info.sea_level));
+}
+
+// light_update (0x30): the sections of one chunk whose light moved.
+//
+//   varint chunk x, varint chunk z,
+//   bitset skyYMask, bitset blockYMask, bitset emptySkyYMask, bitset emptyBlockYMask,
+//   collection<byte[2048]> skyUpdates, collection<byte[2048]> blockUpdates
+//
+// `FriendlyByteBuf.writeBitSet` is a varint long count followed by the longs,
+// big-endian, low word first — the same shape the chunk packet's masks use, and
+// the reason `emit_mask` in world/chunk.cpp and this agree byte for byte. A
+// bitset with nothing set writes a count of 0.
+//
+// Slot `i` is the light section at `first_section_y + i`, and only slots whose
+// light actually moved are named: a section the client already has the right
+// value for is left out of *both* masks, which is how vanilla's
+// `skyChangedLightSectionFilter` works. An all-zero array goes in the empty mask
+// instead of the update list — the client paints that as dark either way, and
+// vanilla writes absent and empty identically.
+inline void write_light_bitset(mc::net::Writer& w, const std::vector<uint64_t>& words) {
+  size_t used = words.size();
+  while (used > 0 && words[used - 1] == 0)
+    --used;
+  w.varint(static_cast<uint32_t>(used));
+  for (size_t i = 0; i < used; ++i)
+    w.i64(static_cast<int64_t>(words[i]));
+}
+
+inline std::vector<uint8_t> make_light_update(int cx, int cz, const mc::world::Chunk& chunk,
+                                              const mc::world::LightChange& change) {
+  std::vector<uint64_t> sky_real(change.sky_changed.size(), 0);
+  std::vector<uint64_t> block_real(change.block_changed.size(), 0);
+  std::vector<uint64_t> sky_empty(change.sky_changed.size(), 0);
+  std::vector<uint64_t> block_empty(change.block_changed.size(), 0);
+  std::vector<const std::vector<uint8_t>*> sky_arrays;
+  std::vector<const std::vector<uint8_t>*> block_arrays;
+  const auto all_zero = [](const std::vector<uint8_t>& data) {
+    return std::all_of(data.begin(), data.end(), [](uint8_t b) { return b == 0; });
+  };
+  const auto take = [&](bool is_sky, int slot) {
+    const int index = change.first_section_y + slot - chunk.min_section_y;
+    const std::optional<std::vector<uint8_t>>* data = nullptr;
+    if (index >= 0 && index < static_cast<int>(chunk.sections.size())) {
+      const mc::world::Section& section = chunk.sections[static_cast<size_t>(index)];
+      data = is_sky ? &section.sky_light : &section.block_light;
+    }
+    const bool empty = data == nullptr || !*data || all_zero(**data);
+    std::vector<uint64_t>& mask = is_sky ? (empty ? sky_empty : sky_real)
+                                         : (empty ? block_empty : block_real);
+    mask[static_cast<size_t>(slot / 64)] |= (1ULL << (slot % 64));
+    if (!empty)
+      (is_sky ? sky_arrays : block_arrays).push_back(&**data);
+  };
+  for (int slot = 0; slot < change.slot_count; ++slot) {
+    if (change.sky_at(slot))
+      take(true, slot);
+    if (change.block_at(slot))
+      take(false, slot);
+  }
+
+  mc::net::Writer w;
+  w.reserve(2048 * (sky_arrays.size() + block_arrays.size()) + 64);
+  w.varint(static_cast<uint32_t>(mc::protocol::kPlayLightUpdateId));
+  w.varint(static_cast<uint32_t>(cx));
+  w.varint(static_cast<uint32_t>(cz));
+  write_light_bitset(w, sky_real);
+  write_light_bitset(w, block_real);
+  write_light_bitset(w, sky_empty);
+  write_light_bitset(w, block_empty);
+  const auto write_arrays = [&](const std::vector<const std::vector<uint8_t>*>& arrays) {
+    w.varint(static_cast<uint32_t>(arrays.size()));
+    for (const std::vector<uint8_t>* data : arrays) {
+      w.varint(static_cast<uint32_t>(data->size()));
+      w.bytes(*data);
+    }
+  };
+  write_arrays(sky_arrays);
+  write_arrays(block_arrays);
+  return std::move(w).take();
 }
 
 // respawn (0x52): the spawn info plus ClientboundRespawnPacket's dataToKeep

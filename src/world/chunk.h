@@ -24,6 +24,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "world/nbt.h"
@@ -70,6 +71,14 @@ struct Section {
   // Light data: present when the disk section carried a 2048-byte array.
   std::optional<std::vector<uint8_t>> sky_light;
   std::optional<std::vector<uint8_t>> block_light;
+
+  // How many of the 4096 cells hold a randomly-ticking block — `LevelChunkSection
+  // .tickingBlockCount`, which is what `isRandomlyTicking()` reads and therefore
+  // what lets the random-tick pass skip a section of stone without reading it.
+  // Maintained by `Chunk::set_block_state` and counted by `parse_chunk_nbt`
+  // (world/random_tick.h's `block_is_randomly_ticking` answers per *state*, so a
+  // mature crop does not count and a leaf at distance 7 does).
+  int random_tick_blocks = 0;
 };
 
 // One cell per 16x16x16 block section.
@@ -107,7 +116,34 @@ struct Chunk {
   // synthetic air state for cells in an all-air section (which store no
   // block_states container) and for coordinates outside the column.
   BlockStateKey block_state_at(int x, int y, int z) const;
+
+  // Where a cell's state lives, for a caller that memoizes an answer per
+  // *palette entry* instead of asking per cell: the section's index in
+  // `sections`, and the palette index within it. Both are -1 for a cell outside
+  // the column or in a section carrying no block container (which reads air).
+  // This is the cheap half of `block_state_at`, and what that function is
+  // written in terms of, so the two cannot drift apart.
+  struct CellIndex {
+    int section = -1;
+    int palette = -1;
+  };
+  CellIndex cell_index_at(int x, int y, int z) const;
 };
+
+// Does this chunk carry light of its own — a 2048-byte light array in any of
+// its sections? A column read from disk answers with whatever the file stored
+// (`SerializableChunkData` writes only the sections that had light); a column
+// this server created answers false until the light engine computes it
+// (world/world_light.h owns that step). An all-zero array counts as absent:
+// the encoder writes both as an empty section, so nothing downstream can tell
+// them apart.
+bool chunk_has_light(const Chunk& chunk);
+
+// Rebuilds every section's `random_tick_blocks` count from its cells. The parse
+// path calls this for each section it decodes (a column from disk has no
+// counter to trust), and it is what a test that builds a section by hand wants
+// before asking `WorldInterface::random_tick_sections` about it.
+void chunk_recount_random_tick_blocks(Chunk& chunk);
 
 // Extracts a Chunk from parsed chunk NBT. `min_section_y`/`section_count` come
 // from the dimension type (overworld: -4 and 24). Returns false when the NBT
@@ -153,5 +189,46 @@ public:
 // captures must either match this order or normalize heightmap order.
 std::optional<std::vector<uint8_t>>
 encode_chunk_body(const Chunk& chunk, const BlockStateTable& blocks, const BiomeNameTable& biomes);
+
+// `BlockState.blocksMotion()` for a block name — the predicate the two
+// MOTION_BLOCKING heightmaps (and `OCEAN_FLOOR`'s MATERIAL_MOTION_BLOCKING) are
+// built from, generated from the vanilla registry into world/collision_table.h.
+//
+// It is the answer to "does this block stop the rain", which is what the
+// weather asks through the motion-blocking height: a fire, a torch, a flower or
+// a carpet of grass is not a roof, so a rained-on fire is one this reports
+// false for. A name the table does not carry collides, with the one residual
+// approximation the generated header documents (a small collision shape whose
+// block sets neither `forceSolidOn` nor `forceSolidOff`).
+bool block_blocks_motion(std::string_view block_name);
+
+// `BlockState.canOcclude()` is FALSE: the block was registered `noOcclusion()`
+// (generated table, world/occlusion_table.h). This is the other half of
+// `isSolidRender()` — a full cube that does not occlude (glass, ice, a closed
+// shulker box) passes light where a full cube that does (stone) stops it — which
+// is what the light engine's dampening asks, in world/light.cpp.
+bool block_no_occlusion(std::string_view block_name);
+
+// `LevelReader.getHeight(Heightmap.Types.MOTION_BLOCKING, x, z)`: the y one past
+// the highest motion-blocking block of the column, i.e. the first cell rain
+// reaches — the dimension's min build height for an all-air column, which is
+// what `Heightmap` answers with no entry. Read from the chunk's *own*
+// heightmap, which `Chunk::set_block_state` recomputes on every write, so this
+// is both O(1) and the same value the client was sent. Local x/z are 0..15.
+int chunk_motion_blocking_height(const Chunk& chunk, int x, int z);
+
+// `LevelReader.getHeight(Heightmap.Types.WORLD_SURFACE, x, z)`: the y one past
+// the highest *non-air* block of the column (a plant counts, where the
+// motion-blocking map ignores it), or the min build height for an all-air
+// column. This is the height natural spawning's random position is drawn up to
+// (`NaturalSpawner.getRandomPosWithin`) — not a sky/rain question, so it is not
+// the same number `motion_blocking_height` answers.
+int chunk_world_surface_height(const Chunk& chunk, int x, int z);
+
+// `Level.getBiome(pos).value()`: the biome name at a position, from the
+// section's 4x4x4 biome container (local x/z 0..15, absolute y). Precipitation —
+// and therefore rain, snow, a rained-out fire and a filling cauldron — is a
+// property of this biome (world/biome_table.h).
+std::string chunk_biome_at(const Chunk& chunk, int x, int y, int z);
 
 } // namespace mc::world

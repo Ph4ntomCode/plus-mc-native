@@ -35,9 +35,10 @@ import uuid
 import zlib
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import wire_client  # noqa: E402  (the shared frame reader)
 from nbt_component import chat_text  # noqa: E402  (text components are network NBT)
 
-BIN = pathlib.Path(sys.argv[1]).resolve()
+BIN = pathlib.Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else None
 HOST = "127.0.0.1"
 PROTO = 776
 PLAYER_A = "PlayerA"
@@ -232,12 +233,21 @@ def make_frame(payload: bytes, threshold: int) -> bytes:
 
 
 def recvn(sock, n):
+    """`n` bytes, or EOFError if the peer closed first.
+
+    EOF is an EOF, not an assertion: at login or in a drain it fails the test
+    just the same (the exception propagates), while on the background reader's
+    read path it is the ordinary way a session ends, and `Reader._loop` treats it
+    as such. Raising `AssertionError` here made the reader thread die with a
+    printed traceback whenever a session closed while it was parked in `recv`,
+    which is a *passing* test's log carrying a crash.
+    """
     chunks = []
     got = 0
     while got < n:
         c = sock.recv(n - got)
         if not c:
-            raise AssertionError(f"unexpected EOF (wanted {n}, got {got})")
+            raise EOFError(f"unexpected EOF (wanted {n}, got {got})")
         chunks.append(c)
         got += len(c)
     return b"".join(chunks)
@@ -278,19 +288,36 @@ def read_packet(sock, threshold: int):
 class Client:
     def __init__(self, name: str, port: int):
         self.name = name
-        self.sock = socket.create_connection((HOST, port), timeout=10)
+        self.sock = wire_client.transport(HOST, port, timeout=10)
         self.sock.settimeout(10)
         self.threshold = -1
         self.entity_id = None  # the server's id for this player's own entity
+        # From the end of the join, a background thread owns the read side and
+        # `read_pkt` takes packets off its queue. A drain that reads the socket
+        # itself can lose a packet it has half-taken when its window closes, and
+        # every packet after that one is garbage; the thread reads whole frames
+        # on a blocking socket, so a window that closes early loses nothing and
+        # a keep-alive is answered wherever it arrives. See tests/wire_client.py.
+        self.reader = wire_client.Reader(self.sock, self)
 
     def send_pkt(self, pkt_id: int, body: bytes = b""):
-        payload = varint(pkt_id) + body
-        self.sock.sendall(make_frame(payload, self.threshold))
+        self.reader.send(pkt_id, body)
 
-    def read_pkt(self):
+    def recv(self):
+        """The raw read: the join's own reads and the reader thread's."""
         return read_packet(self.sock, self.threshold)
 
+    def read_pkt(self, timeout: float = 10.0):
+        """One packet, waiting up to `timeout` seconds for it."""
+        if not self.reader.started:
+            return self.recv()
+        try:
+            return self.reader.pop(timeout)
+        except TimeoutError as exc:  # the socket's own spelling, for callers
+            raise socket.timeout(str(exc)) from None
+
     def close(self):
+        self.reader.stop()
         try:
             self.sock.close()
         except OSError:
@@ -382,6 +409,9 @@ class Client:
             pid, body = self.read_pkt()
             if pid == 0x31:
                 self.entity_id = decode_login_body(body)["entity_id"]
+                # Join Game is the last of the join's own sequential reads; the
+                # play stream from here belongs to the reader thread.
+                self.reader.start()
                 return body, flags, saw_compression
 
 
@@ -434,10 +464,9 @@ def settle_play(client: "Client", label: str, want_ka: bool):
             assert body == b"", "batch start must be empty"
             seen["batch_start"] = True
         elif pid == 0x2D:
-            x, z = struct.unpack(">ii", body[:8])
-            assert len(body) == 1104, f"chunk body {len(body)} != 1104"
-            assert -1 <= x <= 1 and -1 <= z <= 1, (x, z)
-            seen["chunk_coords"].add((x, z))
+            chunk = assert_lit_void_chunk(body)
+            assert -1 <= chunk["x"] <= 1 and -1 <= chunk["z"] <= 1, (chunk["x"], chunk["z"])
+            seen["chunk_coords"].add((chunk["x"], chunk["z"]))
             seen["chunks"] += 1
         elif pid == 0x0B:
             n, _ = rd_varint(body)
@@ -473,6 +502,85 @@ def settle_play(client: "Client", label: str, want_ka: bool):
             note(pid, body)
         assert seen["ka"] >= 1, f"{label}: no keep-alive observed"
     return seen
+
+
+# The spawn chunks of the in-memory world: all-air columns, so the light engine's
+# answer for them is exact and worth pinning rather than merely reading back.
+#
+# The world is 24 sections tall from y = -4 (min_section_y), and its columns hold
+# nothing at all, so every section has a full-sky array; the one *padding* light
+# section below the world (slot 0, y = -5) and both block-light layers are empty.
+SKY_SECTION_SLOTS = 24
+LIGHT_ARRAY_BYTES = 2048
+# The same body before Phase 4 milestone B wired the engine in: 1104 bytes, of
+# which the light half was four zero masks and two empty array lists (6 bytes).
+UNLIT_VOID_BODY = 1104
+LIT_VOID_BODY = UNLIT_VOID_BODY - 6 + 28 + (1 + SKY_SECTION_SLOTS * (2 + LIGHT_ARRAY_BYTES)) + 1
+
+
+def decode_chunk_light(body: bytes) -> dict:
+    """The light half of a clientbound level_chunk_with_light (0x2d) body.
+
+    Walks every field up to the light data — x, z, the heightmaps, the section
+    blob, the block entities — then decodes what follows: the four masks (each a
+    varint-counted i64 array, big-endian, so slot `i` of the sky mask is the
+    light section at `min_section_y - 1 + i`), then the two array lists (a varint
+    count of varint-length byte arrays). The tail must be consumed exactly, so a
+    slip in the walk cannot hide behind a prefix that happens to look sane.
+    """
+    (x, z) = struct.unpack(">ii", body[0:8])
+    pos = 8
+    n_heightmaps, pos = rd_varint(body, pos)
+    for _ in range(n_heightmaps):
+        _, pos = rd_varint(body, pos)  # the heightmap type
+        n_longs, pos = rd_varint(body, pos)
+        pos += 8 * n_longs
+    section_bytes, pos = rd_varint(body, pos)
+    pos += section_bytes
+    n_block_entities, pos = rd_varint(body, pos)
+    assert n_block_entities == 0, f"a void chunk held {n_block_entities} block entities"
+    masks = {}
+    for name in ("sky", "block", "empty_sky", "empty_block"):
+        bits = 0
+        n_longs, pos = rd_varint(body, pos)
+        for i in range(n_longs):
+            (word,) = struct.unpack(">Q", body[pos:pos + 8])
+            pos += 8
+            bits |= word << (64 * i)
+        masks[name] = bits
+    arrays = {}
+    for name in ("sky", "block"):
+        n, pos = rd_varint(body, pos)
+        out = []
+        for _ in range(n):
+            length, pos = rd_varint(body, pos)
+            out.append(body[pos:pos + length])
+            pos += length
+        arrays[name] = out
+    assert pos == len(body), (
+        f"chunk body not consumed exactly: {len(body) - pos} trailing byte(s)")
+    return {"x": x, "z": z, "masks": masks, **arrays}
+
+
+def assert_lit_void_chunk(body: bytes) -> dict:
+    """A spawn chunk carries full sky light and no block light, exactly."""
+    assert len(body) == LIT_VOID_BODY, (
+        f"chunk body {len(body)} != {LIT_VOID_BODY} (the lit all-air body)")
+    chunk = decode_chunk_light(body)
+    assert len(chunk["sky"]) == SKY_SECTION_SLOTS, (
+        f"{len(chunk['sky'])} sky arrays, expected one per section")
+    assert all(a == b"\xff" * LIGHT_ARRAY_BYTES for a in chunk["sky"]), (
+        "an open-sky all-air column must be 15 everywhere")
+    assert chunk["block"] == [], "an all-air column emits no block light"
+    # Slot 0 is the padding light section under the world; slots 1..24 are the
+    # world's own sections, every one of them real.
+    assert chunk["masks"]["sky"] == ((1 << (SKY_SECTION_SLOTS + 1)) - 2), (
+        f"sky mask {chunk['masks']['sky']:#x} is not slots 1..{SKY_SECTION_SLOTS}")
+    assert chunk["masks"]["empty_sky"] == 1, "only the padding section is empty above"
+    assert chunk["masks"]["block"] == 0, "an all-air chunk has no non-empty block light"
+    assert chunk["masks"]["empty_block"] == ((1 << (SKY_SECTION_SLOTS + 1)) - 1), \
+        "every block-light section is empty"
+    return chunk
 
 
 def decode_login_body(body: bytes) -> dict:
@@ -571,33 +679,38 @@ def main() -> None:
         env = dict(os.environ)
         env["PLUSMC_KEEPALIVE_MS"] = "1200"
         env["PLUSMC_KEEPALIVE_TIMEOUT_MS"] = "4000"
+        # The join burst is read sequentially (and its keep-alives acked by
+        # hand), so nothing here is paced by survival ticks; the clock is pinned
+        # — one packet, one tick, no wall-time catch-up — so that stays true of
+        # any step added later.
+        env["PLUSMC_SURVIVAL_CLOCK"] = "packet"
         # --view-distance 1 keeps the spawn burst at 3x3 so the chunk-batch
         # assertions below stay tight and fast; the burst is always the full
         # advertised radius (see world_join_test for the view-distance path).
-        proc = subprocess.Popen(
+        proc, port = wire_client.start_server(
             [str(BIN), "--host", HOST, "--port", "0", "--motd", "join test",
              "--offline-mode", "--view-distance", "1", "--data", str(data_root)],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            env=env,
-        )
-        port = wait_for_listen_line(proc, time.time() + 15)
+            lambda p: wait_for_listen_line(p, time.time() + 15), env=env)
     try:
-        deadline = time.time() + 10
-        while True:
-            try:
-                s = socket.create_connection((HOST, port), timeout=3)
-                s.close()
-                break
-            except OSError:
-                if proc is not None and proc.poll() is not None:
-                    raise AssertionError("plusmc exited early")
-                if time.time() > deadline:
-                    raise AssertionError("could not reach plusmc")
-                time.sleep(0.05)
+        # A replay has no server to reach: `transport` serves the recording.
+        if not wire_client.replaying():
+            deadline = time.time() + 10
+            while True:
+                try:
+                    s = socket.create_connection((HOST, port), timeout=3)
+                    s.close()
+                    break
+                except OSError:
+                    if proc is not None and proc.poll() is not None:
+                        raise AssertionError("plusmc exited early")
+                    if time.time() > deadline:
+                        raise AssertionError("could not reach plusmc")
+                    time.sleep(0.05)
 
         a = Client(PLAYER_A, port)
+        wire_client.record(a, note="join: the login/config/play handshake, step by step")
         b = Client(PLAYER_B, port)
+        wire_client.record(b, note="join: the second client of the same session")
         a_join, a_flags, a_comp = a.join()
         a_eid, a_dims = decode_join_game(a_join, expect_online=0)
         assert a_flags["brand"] and a_flags["flags"] and a_flags["packs"] and \
@@ -675,13 +788,11 @@ def main() -> None:
         # with deltas 0.5 * 4096 = 2048.
         mv = struct.pack(">ddd", 8.5, 100.0, 8.5) + struct.pack(">ff", 0.0, 0.0) + b"\x01"
         a.send_pkt(0x1F, mv)
-        a.sock.settimeout(1.0)
         try:
-            pid, _ = a.read_pkt()  # must not raise EOF; any packet is fine
+            pid, _ = a.read_pkt(1.0)  # must not raise EOF; any packet is fine
             assert pid != 0x20, "server sent a play disconnect"
         except socket.timeout:
             pass  # nothing sent back: fine
-        a.sock.settimeout(10.0)
 
         pid, body = scan_for(b, "B sees A's small move", lambda p, b: p == 0x35)
         eid, dx, dy, dz, ground = decode_rel_move(body)

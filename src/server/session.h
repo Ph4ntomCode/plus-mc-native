@@ -60,6 +60,17 @@ struct SessionSettings {
   // (PLUSMC_KEEPALIVE_MS / PLUSMC_KEEPALIVE_TIMEOUT_MS).
   int keep_alive_ms = 10000;
   int keep_alive_timeout_ms = 15000;
+  // How the session's survival clock counts. A real client sends one packet per
+  // game tick, so "any recognized serverbound packet advances the clock by the
+  // wall time since the last one" is the 20 Hz player tick — but it also turns a
+  // test's *idle* seconds into game ticks, which makes anything measured in
+  // ticks (an effect's duration, an item cooldown) a function of how loaded the
+  // machine is. PLUSMC_SURVIVAL_CLOCK=packet counts packets instead: exactly one
+  // tick each and no catch-up, so idle wall time contributes nothing and a test
+  // that sends N ticks gets N ticks. Every test that reaches the play state sets
+  // it (status_ping and login_plugin never leave the login states and so have no
+  // survival clock to pin); a real session keeps the wall clock.
+  bool survival_clock_packet = false;
   // Chunk delivery budget: chunks written per vanilla tick (50 ms) before the
   // send loop pauses. Vanilla's server sends `desiredChunksPerTick` chunks and
   // then waits for the client's ServerboundChunkBatchReceivedPacket (the
@@ -113,6 +124,23 @@ int64_t world_time_ticks();
 // shared_ptr to every session *and* registers it here: the furnace tick is a
 // server-wide job, not a per-session one. Passing nullptr unregisters.
 void set_server_world(std::shared_ptr<mc::world::WorldInterface> world);
+
+// The `randomTickSpeed` gamerule (vanilla's default 3), which is how many
+// precipitation samples `ServerLevel.tickChunk` draws per chunk per tick.
+// main.cpp sets it from PLUSMC_RANDOM_TICK_SPEED, so a test can make the sample
+// dense enough to observe without waiting out vanilla's one-in-48 gate.
+void set_random_tick_speed(int speed);
+
+// The natural-spawning switch (vanilla's `SPAWN_MOBS` gamerule). main.cpp sets
+// it from PLUSMC_MOB_SPAWNING; the pass is on by default, and off means no
+// `NaturalSpawner` work at all (no state, no candidate chunks).
+void set_natural_spawning(bool enabled);
+
+// `LevelData.RespawnData`: the world spawn point, published by main.cpp from
+// the world it opened (level.dat, or the defaults for a world without one). The
+// natural spawn pass keeps 24 blocks around it clear, exactly as
+// `isRightDistanceToPlayerAndSpawnPoint` does.
+void set_server_spawn(double x, double y, double z);
 
 // Runs `delta_ticks` game ticks of world simulation: today the furnace family
 // (fuel burn, cook progress, the `lit` property, the experience owed). Called

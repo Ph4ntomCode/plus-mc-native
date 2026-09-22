@@ -37,12 +37,21 @@ placements:
     0 health, plays the death entity event, and the player_combat_kill (0x44)
     component reads `death.attack.mob` with `[MobBot, Zombie]`.
 
+The server runs with `PLUSMC_SURVIVAL_CLOCK=packet` (see the note in
+`main()`), so the player's survival clock is this test's own packets: one tick
+each, and not one tick while the test is idle. That is what keeps the blows,
+the swing charges and the death from being a function of how loaded the machine
+is; the *world* clock (the mobs' AI, the orbs' flight) is still real time and is
+paced by the drains and the explicit sleeps, exactly as a live server is.
+
 Run: mobs_test.py /path/to/plusmc
 """
-import math, os, re, socket, struct, subprocess, sys, tempfile, threading, time, zlib
+import math, os, re, socket, struct, subprocess, sys, tempfile, threading, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from nbt_component import chat_text, rd_nbt_translate  # noqa: E402
+import wire_client
+from wire_client import make_frame, read_packet
 
 PROTO = 776
 HOST = "127.0.0.1"
@@ -96,8 +105,6 @@ ENTITY_EVENT_DEATH = 3
 MOB_HEALTH_INDEX = 9
 FLOAT_SERIALIZER = 3
 
-TICK_MS = 0.055
-
 
 def varint(n):
     out = bytearray()
@@ -126,55 +133,6 @@ def rd_varint(buf, pos=0):
 def rd_string(buf, pos=0):
     ln, pos = rd_varint(buf, pos)
     return buf[pos:pos + ln].decode("utf-8"), pos + ln
-
-
-def recv_exact(sock, n):
-    chunks, got = [], 0
-    while got < n:
-        c = sock.recv(n - got)
-        if not c:
-            raise EOFError(f"EOF {got}/{n}")
-        chunks.append(c)
-        got += len(c)
-    return b"".join(chunks)
-
-
-def recv_varint_bytes(sock):
-    out = b""
-    while True:
-        c = recv_exact(sock, 1)
-        out += c
-        if not (c[0] & 0x80):
-            return out
-
-
-def make_frame(payload, threshold):
-    if threshold < 0:
-        return varint(len(payload)) + payload
-    if len(payload) < threshold:
-        body = varint(0) + payload
-    else:
-        body = varint(len(payload)) + zlib.compress(payload)
-    return varint(len(body)) + body
-
-
-def read_frame(sock, threshold):
-    ln_raw = recv_varint_bytes(sock)
-    ln, _ = rd_varint(ln_raw)
-    if threshold < 0:
-        return recv_exact(sock, ln)
-    dl_raw = recv_varint_bytes(sock)
-    data_len, nbytes = rd_varint(dl_raw)
-    data = recv_exact(sock, ln - nbytes)
-    if data_len != 0:
-        data = zlib.decompress(data)
-    return data
-
-
-def read_packet(sock, threshold):
-    frame = read_frame(sock, threshold)
-    pid, off = rd_varint(frame)
-    return pid, frame[off:]
 
 
 def position(x, y, z):
@@ -337,16 +295,24 @@ def read_set_health(body):
 class Bot:
     def __init__(self, name, port):
         self.name = name
-        self.sock = socket.create_connection((HOST, port), timeout=10)
+        self.sock = wire_client.transport(HOST, port, timeout=10)
         self.sock.settimeout(10)
         self.threshold = -1
+        # The read side belongs to a thread from the first drain after the join
+        # (`wire_client.Reader`): a windowed drain that reads the socket itself
+        # can abandon a half-taken packet when its window closes, which leaves
+        # every packet after it garbage, and it can also miss a keep-alive.
+        self.reader = wire_client.Reader(self.sock, self)
         self.entity_id = None
 
     def send(self, pid, body=b""):
-        self.sock.sendall(make_frame(varint(pid) + body, self.threshold))
+        self.reader.send(pid, body)
 
     def recv(self):
         return read_packet(self.sock, self.threshold)
+
+    def start_reader(self):
+        self.reader.start()
 
     def close(self):
         try:
@@ -404,33 +370,10 @@ class Bot:
         self.send(SB_POSITION, struct.pack(">ddd", x, y, z) + bytes([ground]))
 
 
-# Every set_health any drain has seen, in order. A hit's arithmetic is the gap
-# from the health *before* it to the health after, and the packet carrying the
-# "before" may arrive during a wait that is looking for something else entirely
-# (the food bar heals between hits, so "the max minus the new value" is not the
-# hit). This log is what step 3 pairs the damage_event against.
-HEALTHS = []
-
-
 def drain(bot, timeout=1.5):
-    packets = []
-    end = time.time() + timeout
-    while time.time() < end:
-        try:
-            bot.sock.settimeout(max(0.05, end - time.time()))
-            pid, body = bot.recv()
-            packets.append((pid, body))
-            if pid == CB_SET_HEALTH:
-                HEALTHS.append(read_set_health(body))
-            if pid == CB_KEEP_ALIVE:
-                bot.send(SB_KEEP_ALIVE, body[:8])
-        except (socket.timeout, EOFError):
-            break
-        finally:
-            bot.sock.settimeout(10)
-    return packets
-
-
+    """Every packet the reader thread queued in the next `timeout`
+    seconds."""
+    return wire_client.drain(bot, timeout)
 def all_of(packets, pid):
     return [b for p, b in packets if p == pid]
 
@@ -486,10 +429,22 @@ def wait_for_xp(bot, min_total, timeout=10.0, settle=1.0):
 
 
 def tick(bot, count):
-    """Advance the server's packet-driven clock: one flying packet per 50 ms."""
+    """Advance the player's survival clock by exactly `count` game ticks.
+
+    The server runs with `PLUSMC_SURVIVAL_CLOCK=packet`, so the clock *is* these
+    packets — one tick each, and nothing at all while the test is not sending.
+    There is deliberately no sleep between them: with the wall clock each idle
+    second was another twenty ticks, which made a swing's charge (12.5 ticks for
+    the diamond sword) and the invulnerability windows a function of how busy
+    the machine was.
+
+    The *world* clock is not this one. The mobs' AI, the orbs' flight and the
+    furnaces run on the server's own 50 ms tick in real time, so a step that
+    needs the world to advance paces itself with a drain window or an explicit
+    `time.sleep` — see the fight loops below.
+    """
     for _ in range(count):
         bot.send(SB_FLYING, bytes([1]))
-        time.sleep(TICK_MS)
 
 
 def send_chat_command(bot, command):
@@ -575,32 +530,45 @@ def build_floor(bot, radius=5, y=FLOOR_Y):
 
 
 def main():
-    if len(sys.argv) < 2:
+    if len(sys.argv) < 2 and not wire_client.replaying():
         print(f"Usage: {sys.argv[0]} /path/to/plusmc", file=sys.stderr)
+        print(f"   or: PLUSMC_REPLAY=transcript.jsonl {sys.argv[0]}"
+              "  (no binary needed)", file=sys.stderr)
         return 1
-    binary = os.path.realpath(sys.argv[1])
+    binary = os.path.realpath(sys.argv[1]) if len(sys.argv) > 1 else ""
     data_root = os.path.join(os.path.dirname(__file__), "..", "data", "vanilla")
     world = tempfile.mkdtemp(prefix="plusmc-mobs-")
     env = dict(os.environ)
-    # The mob tick rides the *server* clock (one batch per main-loop tick), so
-    # nothing here depends on the packet clock except the player's own survival
-    # tick; keep the keep-alive noise out of the way.
+    # The mob tick rides the *server* clock (one batch per main-loop tick)
+    # rather than the survival clock, so the packet clock set below changes the
+    # player's tick without touching the mobs' AI; keep the keep-alive noise out
+    # of the way.
     env["PLUSMC_KEEPALIVE_MS"] = "60000"
     env["PLUSMC_KEEPALIVE_TIMEOUT_MS"] = "300000"
     env["PLUSMC_DAY_CYCLE"] = "0"
+    # The player's survival clock counts *this test's own packets*: one game tick
+    # each, with no wall-time catch-up (`tick_survival_on_packet`, session.h).
+    # Every survival-tick quantity in here is otherwise a function of idle wall
+    # time — the zombie's blows land on `drain_mob_damage`, the swing charge is
+    # the packets sent since the last one, and the invulnerability windows count
+    # themselves down a tick per packet — so on a loaded machine the assertions
+    # below would measure the load. Under this clock the test decides the ticks:
+    # `tick(bot, 14)` is fourteen of them whether the machine is idle or busy.
+    # The world clock (mobs, orbs, furnaces) stays real, and is what the fight
+    # loops' `time.sleep(0.4)` and drain windows pace.
+    env["PLUSMC_SURVIVAL_CLOCK"] = "packet"
 
     proc = None
     try:
         step(f"world dir: {world}")
-        proc = subprocess.Popen(
+        proc, port = wire_client.start_server(
             [binary, "--host", HOST, "--port", "0", "--motd", "mobs test",
              "--offline-mode", "--gamemode", "1", "--data", data_root, "--world", world,
-             "--no-flat-world"],
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
-        port = wait_listening(proc)
+             "--no-flat-world"], wait_listening, env=env)
         step(f"server listening on {port}")
 
         bot = Bot("MobBot", port)
+        wire_client.record(bot, note="mobs: a zombie chasing, hitting, and dying to the player")
         bot.join()
         packets = drain(bot, 1.2)
         for body in all_of(packets, 0x83):  # update_attributes carries the entity id
@@ -745,13 +713,33 @@ def main():
         player_health = []
         hurt = []
         # damage_player writes the event, then the hurt animation, then the new
-        # health, in that order on this session's own stream, so the hit's
-        # arithmetic is read off by pairing the event with the *next* health — a
-        # food bar that is full keeps healing in between, and a bare "the health
-        # went down" comparison would fold that regeneration into the hit.
+        # health, in that order on this session's own stream, so one blow's size
+        # is the gap between the bar the client last *read* and the bar that
+        # arrives right behind the event. Two traps make a looser reading lie:
+        # this step fell into the first, and the second is why it must not:
+        #
+        #   * a remembered "full bar" is not the pre-hit bar. The food bar heals
+        #     between blows, and vanilla's fast bar heals
+        #     `min(saturation, 6) / 6` a step (`FoodData.tick`), so the bar sits on
+        #     fractions like 18.5 — and reading a 3.0 blow off 20.0 reports
+        #     20.0 - 15.5 = 4.5. That is exactly what the harness's old `HEALTHS`
+        #     seed did once the windowed drain that wrote it was replaced by
+        #     `wire_client`'s reader: the seed became the constant 20.0, and the
+        #     "zombie hits for 4.5" it produced was the drop from full health,
+        #     not the blow. (The unit test pins the number on the server side too:
+        #     mob_test's `report.attacks[0].damage == 3.0`.)
+        #   * two blows inside one drain would fold into one gap. The pairing
+        #     therefore counts the `mob_attack` events that fall between the
+        #     baseline packet and the packet it measures against, and accepts
+        #     exactly one.
+        #
+        # The first gap with a baseline in front of it is the one measured, so a
+        # blow the zombie landed while it was still walking the chase above (whose
+        # health packet is the first thing this loop reads) only establishes the
+        # baseline.
         landed = None
-        pending_hit = False
-        seen_health = HEALTHS[-1][0] if HEALTHS else 20.0
+        blows_in_gap = 0
+        seen_health = None
         for _ in range(40):
             tick(bot, 5)
             packets = drain(bot, 0.2)
@@ -760,13 +748,13 @@ def main():
                     event = read_damage_event(body)
                     if event["entity"] == bot.entity_id:
                         events.append(event)
-                        pending_hit = True
+                        blows_in_gap += 1
                 elif pid == CB_SET_HEALTH:
                     health = read_set_health(body)
                     player_health.append(health)
-                    if pending_hit:
-                        landed = seen_health - health[0]
-                        pending_hit = False
+                    if seen_health is not None and blows_in_gap:
+                        landed = (seen_health, health[0], blows_in_gap)
+                    blows_in_gap = 0
                     seen_health = health[0]
                 elif pid == CB_HURT_ANIMATION:
                     hurt.append(read_hurt_animation(body))
@@ -777,12 +765,19 @@ def main():
         assert events[0]["cause"] == mob["entity"], (
             f"the attacking mob should be the causing entity: {events[0]}")
         assert landed is not None, f"the player's health never dropped: {player_health}"
-        assert abs(landed - 3.0) < 0.01, (
-            f"a zombie hits for exactly 3.0, landed {landed}: {player_health}")
-        assert seen_health > 6.0, f"the player must survive one hit to fight: {seen_health}"
+        before, after, blows = landed
+        assert blows == 1, (
+            f"the measured gap holds {blows} blows, not one: {player_health}")
+        assert after < before, (
+            f"the packet behind the hit is not a drop ({before} -> {after}): {player_health}")
+        took = before - after
+        assert abs(took - 3.0) < 0.01, (
+            f"a zombie hits for exactly 3.0, took {took} off a bar at {before} "
+            f"(a full-bar baseline would have read {20.0 - after}): {player_health}")
+        assert after > 6.0, f"the player must survive one hit to fight: {after}"
         assert any(eid == bot.entity_id for eid, _ in hurt), f"no player hurt animation: {hurt}"
-        step(f"  OK zombie hit for {landed:.1f} through minecraft:mob_attack "
-             f"(cause entity {events[0]['cause']}, health {seen_health:.1f})")
+        step(f"  OK zombie hit for {took:.1f} off a bar at {before:.2f} through "
+             f"minecraft:mob_attack (cause entity {events[0]['cause']}, health {after:.1f})")
 
         # --- 3b. line of sight: the chase persists, the blow does not --------
         # TargetGoal.unseenMemoryTicks versus MeleeAttackGoal.canPerformAttack,
@@ -842,9 +837,18 @@ def main():
         drain(bot, 0.4)
         hits = []
         last = stalled
+        # The loop is paced in *both* clocks, on purpose. The survival ticks are
+        # the packets — five each, which is what charges the player's swing and
+        # decays the invulnerability windows — and the world clock is the drain
+        # window, because the mob's swing is MeleeAttackGoal's 20-tick interval
+        # on the server's own tick. Three 0.5 s windows put at least one of those
+        # attempts inside the loop; a shorter one would pass without ever giving
+        # the zombie the chance to be refused, which is the only thing this
+        # assertion is about. (Under the wall clock the sleep inside `tick` was
+        # silently paying for this.)
         for _ in range(3):
             tick(bot, 5)
-            packets = drain(bot, 0.12)
+            packets = drain(bot, 0.5)
             for body in all_of(packets, CB_DAMAGE_EVENT):
                 event = read_damage_event(body)
                 if event["entity"] == bot.entity_id:

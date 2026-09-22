@@ -36,6 +36,22 @@ struct BlockDrop {
 std::vector<BlockDrop> resolve_block_drops(const BlockStateKey& state,
                                            const std::string& held_item);
 
+// The same table with *every* pool's chance honoured: one roll per pool, each
+// pool's own rule dropping when `roll()` (one uniform draw in [0, 1)) passes its
+// generated `chance`. This is `Level.dropResources` as vanilla really resolves
+// it, and it is what a *decayed* leaf leaves behind — a 5% sapling, a 2% stick
+// and a 0.5% apple, not the guaranteed sapling the deterministic resolver above
+// reports for the break path (world/leaves.h's `drop_resources` calls this).
+//
+// The pool model is the same as the deterministic resolver's, including its one
+// limitation: the generated order puts a pool's certain rule before its chance
+// ones, so a pool that holds both drops its certain rule whatever the roll says
+// (gravel's 10% flint stays out). Every pool whose *only* satisfiable rule is a
+// chance one — which is what the leaves' three pools are — honours it exactly.
+std::vector<BlockDrop> resolve_block_drops_rolled(const BlockStateKey& state,
+                                                  const std::string& held_item,
+                                                  const std::function<double()>& roll);
+
 // Pickaxe tier an item provides: 0 = not a pickaxe, 1 = wooden/golden,
 // 2 = stone, 3 = iron, 4 = diamond, 5 = netherite. Mirrors the vanilla tool
 // tiers; only the mining tier matters here (there is no durability model yet).

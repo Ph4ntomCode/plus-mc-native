@@ -17,18 +17,30 @@ add_library(plusmc-core STATIC
   world/anvil.cpp
   world/brewing.cpp
   world/chunk.cpp
+  world/block_items.cpp
+  world/block_tags.cpp
   world/consume.cpp
   world/container.cpp
   world/cooking.cpp
+  world/crop.cpp
   world/damage.cpp
   world/effect.cpp
   world/enchantment.cpp
   world/experience_orb.cpp
   world/fire.cpp
+  world/fluid.cpp
+  world/leaves.cpp
+  world/light.cpp
+  world/world_light.cpp
   world/mob.cpp
+  world/mob_spawn.cpp
+  world/random_tick.cpp
+  world/redstone.cpp
   world/pathfinding.cpp
   world/survival.cpp
   world/use_components.cpp
+  world/weather.cpp
+  world/tnt.cpp
   world/inventory.cpp
   world/item.cpp
   world/loot.cpp

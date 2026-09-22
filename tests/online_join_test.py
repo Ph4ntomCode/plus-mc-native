@@ -16,7 +16,20 @@ speaks the full encryption handshake:
 Requires the python 'cryptography' package for client-side RSA + AES/CFB8
 (the vanilla client would otherwise do this). Skips when it is unavailable.
 
+Every client here takes its socket from `wire_client.transport` and is handed to
+`wire_client.record`, so a failing run leaves a transcript:
+
 Usage: online_join_test.py /path/to/plusmc
+   or: PLUSMC_REPLAY=transcript.jsonl online_join_test.py   (no binary needed)
+
+Replaying re-runs all three cases with no server. Two things are said out loud
+rather than passed quietly: the hasJoined lookup is the *server's* call to the
+session server (a transcript does not hold it, and a replay has no server to
+make it), and the AES layer is skipped — the transcript stores the packets the
+client read, i.e. after decryption, so what a replay re-examines is everything
+above the cipher. The RSA step is made byte-stable on purpose
+(`rsa_encrypt_fixed`) so the encrypted *serverbound* packets still compare
+exactly.
 """
 import base64
 import http.server
@@ -32,7 +45,9 @@ import threading
 import time
 import zlib
 
-import join_test as JT  # login/config decoding helpers (same dir)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import join_test as JT  # noqa: E402  (login/config decoding helpers)
+import wire_client  # noqa: E402  (the shared client: transport, record)
 
 try:
     from cryptography.hazmat.primitives import serialization
@@ -42,7 +57,7 @@ try:
 except ImportError:  # pragma: no cover - environment dependent
     HAVE_CRYPTO = False
 
-BIN = pathlib.Path(sys.argv[1]).resolve()
+BIN = pathlib.Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else None
 HOST = "127.0.0.1"
 PROTO = 776
 PREMIUM_UUID = "069a79f4-44e9-4726-a5be-fca90e38aaf5"
@@ -164,11 +179,12 @@ class Enc:
 class Client:
     def __init__(self, name: str, port: int):
         self.name = name
-        self.sock = socket.create_connection((HOST, port), timeout=10)
+        self.sock = wire_client.transport(HOST, port, timeout=10)
         self.sock.settimeout(10)
         self.threshold = -1
         self.enc = None
         self._plain = b""
+        wire_client.record(self, note=f"online-join: the {name} login")
 
     def _feed(self, n: int) -> bytes:
         while len(self._plain) < n:
@@ -216,6 +232,14 @@ class Client:
 
 class EncryptedClient(Client):
     def enable_encryption(self, secret: bytes):
+        if wire_client.replaying():
+            # The recorded stream is what this client *read* — the decoded
+            # packets — so in a replay it arrives already decrypted and the
+            # cipher must be skipped, or every packet would be decrypted twice.
+            # What a replay re-examines is therefore the protocol above AES, not
+            # AES itself; the reply that establishes it is still sent and still
+            # compared (see `rsa_encrypt_fixed`).
+            return
         self.enc = Enc(secret)
 
 
@@ -241,11 +265,75 @@ def expect_encryption_request(client: EncryptedClient):
     return pub_der, token
 
 
+def rsa_encrypt_numbers(modulus: int, exponent: int, message: bytes) -> bytes:
+    """PKCS#1 v1.5 RSA encryption, with *deterministic* padding.
+
+    `cryptography`'s `public_key.encrypt` randomises the padding block, so one
+    message encrypts to different bytes on every run — which would make the
+    encryption response the single serverbound packet a replayed run could not
+    reproduce, and would leave the encrypted legs replayable only with the send
+    comparison switched off. The padding is built by hand instead (0x00 0x02,
+    nonzero padding, 0x00, message) and the RSA step is the same textbook
+    computation, so the server decrypts it identically while the bytes stay
+    stable across runs.
+
+    Kept on plain integers so `check_fixed_rsa` below can verify the block —
+    including the round trip through a private exponent — on a machine where
+    the `cryptography` package is not installed at all.
+    """
+    size = (modulus.bit_length() + 7) // 8
+    if len(message) > size - 11:
+        raise ValueError(f"{len(message)} bytes will not fit in {size}")
+    block = b"\x00\x02" + b"\xff" * (size - len(message) - 3) + b"\x00" + message
+    return pow(int.from_bytes(block, "big"), exponent, modulus).to_bytes(size, "big")
+
+
+def rsa_encrypt_fixed(pub_der: bytes, message: bytes) -> bytes:
+    """`rsa_encrypt_numbers` against a DER SubjectPublicKeyInfo."""
+    numbers = serialization.load_der_public_key(pub_der).public_numbers()
+    return rsa_encrypt_numbers(numbers.n, numbers.e, message)
+
+
+# A two-prime modulus small enough to check by hand and large enough for a
+# PKCS#1 block (32 bytes) to hold the 16-byte shared secret.
+_SMALL_P = 312876260060401910193112047967301532737
+_SMALL_Q = 288828914180538290462582050619044333279
+_SMALL_N = _SMALL_P * _SMALL_Q
+_SMALL_E = 65537
+
+
+def check_fixed_rsa() -> None:
+    """Verify the deterministic RSA block without needing `cryptography`.
+
+    Encrypts with the public exponent and decrypts with the private one, then
+    checks the recovered block really has the 0x00 0x02 / nonzero padding /
+    0x00 / message shape an OpenSSL `RSA_PKCS1_PADDING` decrypt insists on. This
+    runs before the `cryptography` gate, so the one hand-rolled piece of crypto
+    is exercised on every machine the test runs on rather than only where the
+    package happens to be installed.
+    """
+    phi = (_SMALL_P - 1) * (_SMALL_Q - 1)
+    private = pow(_SMALL_E, -1, phi)
+    message = b"\x5e" * 16
+    ciphertext = rsa_encrypt_numbers(_SMALL_N, _SMALL_E, message)
+    assert len(ciphertext) == 32, len(ciphertext)
+    recovered = pow(int.from_bytes(ciphertext, "big"), private,
+                    _SMALL_N).to_bytes(32, "big")
+    assert recovered[:2] == b"\x00\x02", recovered[:2].hex()
+    separator = recovered.index(b"\x00", 2)
+    padding = recovered[2:separator]
+    assert len(padding) >= 8, len(padding)
+    assert b"\x00" not in padding, "PKCS#1 padding must contain no zero byte"
+    assert recovered[separator + 1:] == message, recovered[separator + 1:].hex()
+    # And the same message twice really is the same bytes (that is the point).
+    assert rsa_encrypt_numbers(_SMALL_N, _SMALL_E, message) == ciphertext
+    print("deterministic PKCS#1 padding: OK (hand-checked round trip)")
+
+
 def send_encryption_response(client: EncryptedClient, pub_der: bytes, token: bytes) -> bytes:
-    pub = serialization.load_der_public_key(pub_der)
     secret = b"\x5e" * 16  # fixed secret makes failures reproducible
-    ct_secret = pub.encrypt(secret, padding.PKCS1v15())
-    ct_token = pub.encrypt(token, padding.PKCS1v15())
+    ct_secret = rsa_encrypt_fixed(pub_der, secret)
+    ct_token = rsa_encrypt_fixed(pub_der, token)
     client.send_pkt(0x01, varint(len(ct_secret)) + ct_secret + varint(len(ct_token)) + ct_token)
     client.enable_encryption(secret)
     return secret
@@ -429,10 +517,9 @@ def bad_token_join(port: int):
     c = EncryptedClient("BadToken", port)
     handshake_and_login_start(c)
     pub_der, token = expect_encryption_request(c)
-    pub = serialization.load_der_public_key(pub_der)
     secret = b"\x99" * 16
-    ct_secret = pub.encrypt(secret, padding.PKCS1v15())
-    ct_token = pub.encrypt(b"\x00" * len(token), padding.PKCS1v15())  # wrong token
+    ct_secret = rsa_encrypt_fixed(pub_der, secret)
+    ct_token = rsa_encrypt_fixed(pub_der, b"\x00" * len(token))  # wrong token
     c.send_pkt(0x01, varint(len(ct_secret)) + ct_secret + varint(len(ct_token)) + ct_token)
     c.enable_encryption(secret)
     try:
@@ -457,8 +544,8 @@ def not_joined(port: int) -> str:
     return text
 
 
-def wait_for_listen_line(proc, deadline):
-    assert proc.stdout is not None
+def wait_listening_line(proc, timeout=15):
+    deadline = time.time() + timeout
     while time.time() < deadline:
         line = proc.stdout.readline()
         if not line:
@@ -472,9 +559,15 @@ def wait_for_listen_line(proc, deadline):
 
 
 def main() -> None:
+    check_fixed_rsa()
     if not HAVE_CRYPTO:
         print("SKIP: python 'cryptography' not importable")
         return
+    if BIN is None and not wire_client.replaying():
+        print(f"Usage: {sys.argv[0]} /path/to/plusmc", file=sys.stderr)
+        print(f"   or: PLUSMC_REPLAY=transcript.jsonl {sys.argv[0]}"
+              "  (no binary needed)", file=sys.stderr)
+        return 1
     data_root = pathlib.Path(__file__).resolve().parent.parent / "data" / "vanilla"
     assert data_root.is_dir(), "no data/vanilla extraction present; run tools/vanilla-data"
 
@@ -482,30 +575,34 @@ def main() -> None:
     fake.start()
     env = dict(os.environ)
     env["PLUSMC_AUTH_URL"] = f"http://{HOST}:{fake.port}/session/minecraft/hasJoined"
+    # This file's first case *does* reach the play state (it consumes packets
+    # until Join Game), so the survival tick is pinned here too: one recognized
+    # packet is one tick and idle wall time is none, which keeps the encrypted
+    # join's own burst from being paced by however long the login took. The two
+    # cases that never reach play are the bad-token disconnect and the
+    # hasJoined-204 refusal, and they see no survival tick at all.
+    env["PLUSMC_SURVIVAL_CLOCK"] = "packet"
     # --view-distance 1 keeps the spawn burst at 3x3: this test is about the
     # premium auth/encryption path, not chunk volume (world_join_test covers
     # the full-radius burst).
-    proc = subprocess.Popen(
+    proc, port = wire_client.start_server(
         [str(BIN), "--host", HOST, "--port", "0", "--online-mode", "--view-distance", "1",
          "--data", str(data_root)],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        env=env,
-    )
+        wait_listening_line, env=env)
     try:
-        port = wait_for_listen_line(proc, time.time() + 15)
-        deadline = time.time() + 10
-        while True:
-            try:
-                s = socket.create_connection((HOST, port), timeout=3)
-                s.close()
-                break
-            except OSError:
-                if proc.poll() is not None:
-                    raise AssertionError("plusmc exited early")
-                if time.time() > deadline:
-                    raise AssertionError("could not reach plusmc")
-                time.sleep(0.05)
+        if not wire_client.replaying():
+            deadline = time.time() + 10
+            while True:
+                try:
+                    s = socket.create_connection((HOST, port), timeout=3)
+                    s.close()
+                    break
+                except OSError:
+                    if proc.poll() is not None:
+                        raise AssertionError("plusmc exited early")
+                    if time.time() > deadline:
+                        raise AssertionError("could not reach plusmc")
+                    time.sleep(0.05)
 
         uuid_raw, name, nprops, comp, flags, pub_der, secret = premium_join(port)
         expected = bytes.fromhex("069a79f444e94726a5befca90e38aaf5")
@@ -523,23 +620,30 @@ def main() -> None:
 
         # The fake server must have seen a hasJoined query carrying the auth
         # digest. Cross-check the digest against an independent Python
-        # implementation of the Java-style signed hex SHA-1.
-        hits = [p for p in fake.requests if "PremiumBob" in p and "serverId=" in p]
-        assert len(hits) == 1, f"expected one hasJoined hit, saw {fake.requests}"
-        assert "username=PremiumBob" in hits[0]
-        import urllib.parse
+        # implementation of the Java-style signed hex SHA-1. (The query is the
+        # *server's* HTTP call — not a packet this client sent or received — so
+        # a replay has nothing to re-examine here: no server, no lookup.)
+        if not wire_client.skip_server_check(
+                "the session server's hasJoined query and the digest it carried "
+                "(the lookup is the server's own HTTP call, not a packet)"):
+            hits = [p for p in fake.requests if "PremiumBob" in p and "serverId=" in p]
+            assert len(hits) == 1, f"expected one hasJoined hit, saw {fake.requests}"
+            assert "username=PremiumBob" in hits[0]
+            import urllib.parse
 
-        sent_hash = urllib.parse.parse_qs(hits[0].split("?", 1)[1])["serverId"][0]
-        expect_hash = mc_hexdigest(secret, pub_der)
-        assert sent_hash == expect_hash, f"digest {sent_hash} != reference {expect_hash}"
-        print("hasJoined digest: OK (", sent_hash[:24], "...)")
+            sent_hash = urllib.parse.parse_qs(hits[0].split("?", 1)[1])["serverId"][0]
+            expect_hash = mc_hexdigest(secret, pub_der)
+            assert sent_hash == expect_hash, f"digest {sent_hash} != reference {expect_hash}"
+            print("hasJoined digest: OK (", sent_hash[:24], "...)")
 
-        proc.terminate()
-        rc = proc.wait(timeout=5)
-        assert rc == 0, f"expected clean exit on SIGTERM, got {rc}"
-        print("graceful shutdown: OK")
+        if not wire_client.skip_server_check(
+                "the SIGTERM exit code (this run has no server process)"):
+            proc.terminate()
+            rc = proc.wait(timeout=5)
+            assert rc == 0, f"expected clean exit on SIGTERM, got {rc}"
+            print("graceful shutdown: OK")
     except BaseException:
-        if proc.poll() is None:
+        if proc is not None and proc.poll() is None:
             proc.kill()
             proc.wait()
         raise
@@ -547,7 +651,8 @@ def main() -> None:
         fake.stop()
 
     print("PASS")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main() or 0)

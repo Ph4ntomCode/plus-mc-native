@@ -194,8 +194,12 @@ void test_pull() {
   std::vector<ExperienceOrb> locked_orbs{make_orb(4, 0.5, 2.0, 0.5)};
   tick_orbs(locked_orbs, locked);
   CHECK(locked_orbs[0].following == 100);
-  locked.players.push_back(player_at(0.6, 2.0, 0.5, 101));
+  // Closer than the first player (1.8 blocks vs 4.1) but *not* overlapping the
+  // orb: a player standing on it would collect it, which would empty the vector
+  // and make the assertion below read out of bounds.
+  locked.players.push_back(player_at(2.0, 1.0, 0.5, 101));
   tick_orbs(locked_orbs, locked);
+  CHECK(locked_orbs.size() == 1);
   CHECK(locked_orbs[0].following == 100);
 }
 

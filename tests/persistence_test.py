@@ -11,8 +11,19 @@ Steps:
 We implement this by: start server A, place, shutdown, start server B on same world,
 join and inspect chunk contents (decode chunk or wait for chunk data containing stone).
 Simplified: we directly inspect the region file's NBT after shutdown using python.
+
+Usage: persistence_test.py /path/to/plusmc
+   or: PLUSMC_REPLAY=transcript.jsonl persistence_test.py   (no binary needed)
+
+The socket comes from `wire_client.transport` and the client is handed to
+`record`, so a failing run leaves a transcript. Replaying it re-runs phase 1 —
+the join, the placement, its ack and its block update — with no server, and says
+out loud that phase 2 (the save, the region file, the reload) is the server's own
+side and is not in a transcript.
 """
 import os, socket, struct, sys, time, zlib, pathlib, shutil, signal, subprocess, re, tempfile
+import wire_client
+from wire_client import make_frame, read_packet
 
 PROTO = 776
 HOST = "127.0.0.1"
@@ -37,22 +48,6 @@ def rd_string(buf, pos=0):
     ln, pos = rd_varint(buf, pos)
     return buf[pos:pos+ln].decode("utf-8"), pos+ln
 
-def recv_exact(sock, n):
-    chunks, got = [], 0
-    while got < n:
-        c = sock.recv(n - got)
-        if not c: raise EOFError(f"EOF {got}/{n}")
-        chunks.append(c); got += len(c)
-    return b"".join(chunks)
-
-def recv_varint_bytes(sock):
-    out = b""
-    while True:
-        c = recv_exact(sock, 1)
-        out += c
-        if not (c[0] & 0x80):
-            return out
-
 def rd_varint_bytes(buf):
     v,p=rd_varint(buf)
     # also need length
@@ -62,45 +57,25 @@ def rd_varint_bytes(buf):
         if not (buf[l-1] & 0x80): break
     return v,l
 
-def make_frame(payload, threshold):
-    if threshold < 0:
-        return varint(len(payload)) + payload
-    if len(payload) < threshold:
-        body = varint(0) + payload
-    else:
-        body = varint(len(payload)) + zlib.compress(payload)
-    return varint(len(body)) + body
-
-def read_frame(sock, threshold):
-    ln_raw = recv_varint_bytes(sock)
-    ln, _ = rd_varint(ln_raw)
-    if threshold < 0:
-        return recv_exact(sock, ln)
-    dl_raw = recv_varint_bytes(sock)
-    data_len, nbytes = rd_varint(dl_raw)
-    data = recv_exact(sock, ln - nbytes)
-    if data_len != 0:
-        data = zlib.decompress(data)
-    return data
-
-def read_packet(sock, threshold):
-    frame = read_frame(sock, threshold)
-    pid, off = rd_varint(frame)
-    return pid, frame[off:]
-
 def position(x, y, z):
     return struct.pack(">q", ((x & 0x3FFFFFF) << 38) | ((z & 0x3FFFFFF) << 12) | (y & 0xFFF))
 
 class Bot:
     def __init__(self, name, port):
         self.name=name
-        self.sock=socket.create_connection((HOST,port),timeout=10)
+        self.sock=wire_client.transport(HOST,port,timeout=10)
         self.sock.settimeout(10)
         self.threshold=-1
+        # The read side goes to a thread from the first drain after the join
+        # (`wire_client.Reader`): a windowed drain that reads the socket itself
+        # can abandon a half-taken packet when its window closes.
+        self.reader=wire_client.Reader(self.sock, self)
     def send(self, pid, body=b""):
-        self.sock.sendall(make_frame(varint(pid)+body, self.threshold))
+        self.reader.send(pid, body)
     def recv(self):
         return read_packet(self.sock, self.threshold)
+    def start_reader(self):
+        self.reader.start()
     def close(self):
         try: self.sock.close()
         except: pass
@@ -172,36 +147,35 @@ def wait_listening(proc, timeout=15):
     return port
 
 def main():
-    if len(sys.argv)<2:
+    if len(sys.argv)<2 and not wire_client.replaying():
         print(f"Usage: {sys.argv[0]} /path/to/plusmc",file=sys.stderr)
+        print(f"   or: PLUSMC_REPLAY=transcript.jsonl {sys.argv[0]}"
+              "  (no binary needed)",file=sys.stderr)
         return 1
-    binary=os.path.realpath(sys.argv[1])
+    binary=os.path.realpath(sys.argv[1]) if len(sys.argv)>1 else ""
     data_root=os.path.join(os.path.dirname(__file__),"..","data","vanilla")
     tmpdir=tempfile.mkdtemp(prefix="plusmc-persist-")
     try:
         env=dict(os.environ)
         env["PLUSMC_KEEPALIVE_MS"]="1200"
         env["PLUSMC_KEEPALIVE_TIMEOUT_MS"]="4000"
+        # The survival tick counts packets (one tick each, no wall-time
+        # catch-up): what this file asserts is a block read back out of a region
+        # after a restart, so nothing here is a survival-tick duration.
+        env["PLUSMC_SURVIVAL_CLOCK"]="packet"
         # Use short autosave to test path, but we also do explicit save on shutdown
         env["PLUSMC_AUTOSAVE_SECS"]="1"
         print(f"world dir: {tmpdir}")
-        proc=subprocess.Popen([binary,"--host","127.0.0.1","--port","0","--motd","persist test","--offline-mode","--gamemode","1","--data",data_root,"--world",tmpdir],
-                              stdout=subprocess.PIPE,stderr=subprocess.STDOUT,env=env)
-        port=wait_listening(proc)
+        proc,port=wire_client.start_server(
+            [binary,"--host","127.0.0.1","--port","0","--motd","persist test","--offline-mode","--gamemode","1","--data",data_root,"--world",tmpdir],
+            wait_listening, env=env)
         bot=Bot("PersistBot1",port)
+        wire_client.record(bot, note="persistence: the block placed and the acks for it")
         bot.join()
         # give time for chunks
         time.sleep(0.5)
         # consume pending
-        bot.sock.settimeout(0.5)
-        try:
-            while True:
-                pid,body=bot.recv()
-                if pid==0x2C:
-                    bot.send(0x1C,body[:8])
-        except (socket.timeout,EOFError):
-            pass
-        bot.sock.settimeout(10)
+        wire_client.drain(bot, 0.5)
         # Stand beside the block this test places, at (0, 100, 1).
         bot.move_to(0.5, 101.0, 0.5)
         time.sleep(0.2)
@@ -215,29 +189,32 @@ def main():
         place = varint(0)+position(0,100,1)+varint(1)+struct.pack(">f",0.5)+struct.pack(">f",0.0)+struct.pack(">f",0.5)+bytes([0])+bytes([0])+varint(1)
         bot.send(0x42, place)
         # wait for ack
-        bot.sock.settimeout(5)
         got_ack=False
         got_update=False
-        end=time.time()+5
-        while time.time()<end:
-            try:
-                pid,body=bot.recv()
-                if pid==0x2C:
-                    bot.send(0x1C,body[:8])
-                elif pid==0x04:
+        deadline=time.time()+5
+        while time.time()<deadline and not (got_ack and got_update):
+            for pid,body in wire_client.drain(bot, 0.2):
+                if pid==0x04:
                     got_ack=True
                 elif pid==0x08:
                     got_update=True
-                    if got_ack and got_update:
-                        break
-            except socket.timeout:
-                break
         print(f"got_ack={got_ack} got_update={got_update}")
         if not (got_ack and got_update):
             print("FAIL: did not get block place ack/update",file=sys.stderr)
             proc.terminate(); proc.wait(timeout=5)
             return 1
         bot.close()
+        # --- phase 2: restart, read the block back off disk -------------------
+        # The whole of what is left is the server's own side: the shutdown that
+        # flushes the region file, the file itself, the second boot that reloads
+        # it. A transcript holds the wire — the join, the placement, the acks,
+        # all of which have just been replayed — and a replay has no server to
+        # flush, write or reload anything.
+        if wire_client.skip_server_check(
+                "the restart: the save on shutdown, the region file it wrote and "
+                "the block read back out of it"):
+            print("\nPASS: persistence test (phase 1 replayed: place, ack)")
+            return 0
         # graceful shutdown via SIGTERM so save_all flushes
         time.sleep(1.2) # let autosave trigger
         proc.send_signal(signal.SIGTERM)
@@ -261,10 +238,12 @@ def main():
         env2=dict(os.environ)
         env2["PLUSMC_KEEPALIVE_MS"]="1200"
         env2["PLUSMC_KEEPALIVE_TIMEOUT_MS"]="4000"
-        proc2=subprocess.Popen([binary,"--host","127.0.0.1","--port","0","--motd","persist test2","--offline-mode","--gamemode","1","--data",data_root,"--world",tmpdir],
-                               stdout=subprocess.PIPE,stderr=subprocess.STDOUT,env=env2)
-        port2=wait_listening(proc2)
+        env2["PLUSMC_SURVIVAL_CLOCK"]="packet"
+        proc2,port2=wire_client.start_server(
+            [binary,"--host","127.0.0.1","--port","0","--motd","persist test2","--offline-mode","--gamemode","1","--data",data_root,"--world",tmpdir],
+            wait_listening, env=env2)
         bot2=Bot("PersistBot2",port2)
+        wire_client.record(bot2, note="persistence: the reload after the restart")
         bot2.join()
         # After join, decode chunk? We can just ask server to send chunk again: bot is at spawn near (8,100,8) which is in chunk (0,0)
         # The chunk should already have stone. We verify by breaking at (0,101,1)?? Actually placement offset: we placed at (0,100,1) target pos, face 1 => block at (0,101,1)? Wait decode: use_item_on at (0,100,1) face 1 (up) places at y+1. Code: px = bx + dy. So (0,101,1). Let's check both.

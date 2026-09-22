@@ -12,6 +12,14 @@ a server root) and checks:
   5. ops.json                       — once ops exist, non-ops are denied commands
 
 Usage: hosting_test.py /path/to/plusmc
+   or: PLUSMC_REPLAY=transcript.jsonl hosting_test.py   (no binary needed)
+
+Replaying re-runs the parts of this file that are *the wire* — the status
+response, logins, abilities, the command gate's chat — over a recorded run, and
+says out loud which parts it did not re-examine: the server's own boot, its
+exit codes, the files it wrote under the config directory, and the log lines it
+reported its port in. Those are the server's side of hosting, and a transcript
+holds only what crossed the socket.
 """
 import json
 import os
@@ -26,10 +34,12 @@ import zlib
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from nbt_component import chat_text  # noqa: E402  (text components are network NBT)
+import wire_client
+from wire_client import make_frame, read_packet
 
 PROTO = 776
 HOST = "127.0.0.1"
-BIN = pathlib.Path(sys.argv[1]).resolve()
+BIN = pathlib.Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else None
 DATA_ROOT = os.path.join(os.path.dirname(__file__), "..", "data", "vanilla")
 
 FAILURES = []
@@ -73,53 +83,6 @@ def rd_string(buf, pos=0):
     return buf[pos:pos + ln].decode("utf-8", "replace"), pos + ln
 
 
-def recv_exact(sock, n):
-    chunks, got = [], 0
-    while got < n:
-        c = sock.recv(n - got)
-        if not c:
-            raise EOFError(f"EOF {got}/{n}")
-        chunks.append(c)
-        got += len(c)
-    return b"".join(chunks)
-
-
-def recv_varint_bytes(sock):
-    out = b""
-    while True:
-        c = recv_exact(sock, 1)
-        out += c
-        if not (c[0] & 0x80):
-            return out
-
-
-def make_frame(payload, threshold):
-    if threshold < 0:
-        return varint(len(payload)) + payload
-    if len(payload) < threshold:
-        body = varint(0) + payload
-    else:
-        body = varint(len(payload)) + zlib.compress(payload)
-    return varint(len(body)) + body
-
-
-def read_frame(sock, threshold):
-    ln, _ = rd_varint(recv_varint_bytes(sock))
-    if threshold < 0:
-        return recv_exact(sock, ln)
-    data_len, nbytes = rd_varint(recv_varint_bytes(sock))
-    data = recv_exact(sock, ln - nbytes)
-    if data_len != 0:
-        data = zlib.decompress(data)
-    return data
-
-
-def read_packet(sock, threshold):
-    frame = read_frame(sock, threshold)
-    pid, off = rd_varint(frame)
-    return pid, frame[off:]
-
-
 def free_port():
     s = socket.socket()
     s.bind(("127.0.0.1", 0))
@@ -131,15 +94,23 @@ def free_port():
 class Bot:
     def __init__(self, name, port):
         self.name = name
-        self.sock = socket.create_connection((HOST, port), timeout=10)
+        self.sock = wire_client.transport(HOST, port, timeout=10)
         self.sock.settimeout(2.0)
         self.threshold = -1
+        # The read side belongs to a thread from the first drain after the join
+        # (`wire_client.Reader`): a windowed drain that reads the socket itself
+        # can abandon a half-taken packet when its window closes, which leaves
+        # every packet after it garbage, and it can also miss a keep-alive.
+        self.reader = wire_client.Reader(self.sock, self)
 
     def send(self, pid, body=b""):
-        self.sock.sendall(make_frame(varint(pid) + body, self.threshold))
+        self.reader.send(pid, body)
 
     def recv(self):
         return read_packet(self.sock, self.threshold)
+
+    def start_reader(self):
+        self.reader.start()
 
     def close(self):
         try:
@@ -193,19 +164,13 @@ class Bot:
                 n, _ = rd_varint(body)
                 self.send(0x0B, varint(n))
                 break
+        # The join's own reads are done; from here the reader thread collects.
+        self.start_reader()
         return seen
 
     def drain(self, timeout=1.5):
-        out, end = [], time.time() + timeout
-        while time.time() < end:
-            try:
-                pid, body = self.recv()
-                out.append((pid, body))
-                if pid == 0x2C:
-                    self.send(0x1C, body[:8])
-            except (socket.timeout, EOFError, TimeoutError):
-                break
-        return out
+        """Every packet the reader thread queued in the next `timeout` seconds."""
+        return wire_client.drain(self, timeout)
 
 
 def write_config(dirpath, properties, *, eula=True, whitelist=None, ops=None):
@@ -220,18 +185,49 @@ def write_config(dirpath, properties, *, eula=True, whitelist=None, ops=None):
         (dirpath / "ops.json").write_text(json.dumps(ops, indent=2))
 
 
+def wait_listening(proc, timeout=20):
+    """The port from the server's own 'listening on <host>:<port>' log line."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        line = proc.stdout.readline()
+        if not line:
+            if proc.poll() is not None:
+                fail("server exited before listening")
+                return None
+            continue
+        m = re.search(r"listening on .*:(\d+)", line)
+        if m:
+            return int(m.group(1))
+    proc.kill()
+    proc.wait()
+    fail("server never reported a listening port")
+    return None
+
+
 def boot(config_dir, extra=(), env_extra=None, expect_exit=None):
     env = dict(os.environ)
     env["PLUSMC_KEEPALIVE_MS"] = "1500"
     env["PLUSMC_KEEPALIVE_TIMEOUT_MS"] = "6000"
+    # Every boot gets the packet clock: the survival tick counts packets (one
+    # tick each, no wall-time catch-up), so no server booted here can hand a
+    # later assertion a survival-tick quantity that wall time produced. The day
+    # cycle this file exercises is the *world* clock and is untouched.
+    env["PLUSMC_SURVIVAL_CLOCK"] = "packet"
     if env_extra:
         env.update(env_extra)
-    proc = subprocess.Popen(
-        [str(BIN), "--host", HOST, "--config-dir", str(config_dir),
-         "--protocol", str(PROTO), "--version-name", "26.2-test",
-         "--data", DATA_ROOT, "--offline-mode", *extra],
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, text=True, bufsize=1)
+    args = [str(BIN), "--host", HOST, "--config-dir", str(config_dir),
+            "--protocol", str(PROTO), "--version-name", "26.2-test",
+            "--data", DATA_ROOT, "--offline-mode", *extra]
     if expect_exit is not None:
+        # A boot that is *supposed* to fail is the server's own start-up: no
+        # client connects to it, so there is nothing in a transcript to replay.
+        if wire_client.skip_server_check(
+                f"the boot that must exit {expect_exit} (no client connects "
+                f"to a server that refuses to start)"):
+            return None, None
+        proc = subprocess.Popen(args, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, env=env, text=True,
+                                bufsize=1)
         try:
             rc = proc.wait(timeout=10)
         except subprocess.TimeoutExpired:
@@ -242,37 +238,23 @@ def boot(config_dir, extra=(), env_extra=None, expect_exit=None):
         if rc != expect_exit:
             fail(f"server exit code {rc}, wanted {expect_exit}")
         return proc, None
-    deadline = time.time() + 20
-    while time.time() < deadline:
-        line = proc.stdout.readline()
-        if not line:
-            if proc.poll() is not None:
-                fail("server exited before listening")
-                return proc, None
-            continue
-        m = re.search(r"listening on .*:(\d+)", line)
-        if m:
-            return proc, int(m.group(1))
-    proc.kill()
-    proc.wait()
-    fail("server never reported a listening port")
-    return proc, None
+    return wire_client.start_server(args, wait_listening, env=env, text=True,
+                                   bufsize=1)
 
 
 def status_motd(port):
     """Returns (motd, max_players) from the status response."""
-    sock = socket.create_connection((HOST, port), timeout=5)
-    sock.settimeout(5)
-    with sock:
-        addr = b"localhost"
-        sock.sendall(make_frame(
-            varint(0) + varint(PROTO) + varint(len(addr)) + addr +
-            struct.pack(">H", port) + varint(1), -1))
-        sock.sendall(make_frame(varint(0), -1))
-        pid, body = read_packet(sock, -1)
+    client = wire_client.RawClient(HOST, port, timeout=5)
+    wire_client.record(client, note="hosting: the status response a panel reads")
+    try:
+        client.handshake(1, PROTO, host="localhost")
+        client.send(0x00)
+        pid, body = client.recv()
         assert pid == 0x00, f"expected status response, got {pid}"
         status = json.loads(rd_string(body)[0])
         return status["description"]["text"], status["players"]["max"]
+    finally:
+        client.close()
 
 
 def stop(proc):
@@ -302,24 +284,32 @@ def test_properties_and_day_cycle():
             "level-name": "world",
         })
         proc, got_port = boot(d, env_extra={"PLUSMC_DAY_CYCLE": "1"})
-        if not proc or not got_port:
+        if proc is None:
+            # The boot itself was skipped (a replay of a server that refuses to
+            # start): no client connects to one, so there is nothing on the wire
+            # for this sub-test either.
             return
         try:
-            # level-name names a real, persistent world: the server bootstraps
-            # the 26.2 layout (vanilla generates the level too).
-            level_dat = d / "world" / "level.dat"
-            if not level_dat.is_file():
-                fail("level-name property did not bootstrap a world (no level.dat)")
-            elif not (d / "world" / "dimensions" / "minecraft" / "overworld").is_dir():
-                fail("bootstrapped world is missing the 26.2 dimension layout")
-            if got_port != port:
-                fail(f"server-port property ignored: listening {got_port}, wanted {port}")
+            if not wire_client.skip_server_check(
+                    "the world files the level-name property bootstrapped"):
+                # level-name names a real, persistent world: the server
+                # bootstraps the 26.2 layout (vanilla generates the level too).
+                level_dat = d / "world" / "level.dat"
+                if not level_dat.is_file():
+                    fail("level-name property did not bootstrap a world (no level.dat)")
+                elif not (d / "world" / "dimensions" / "minecraft" / "overworld").is_dir():
+                    fail("bootstrapped world is missing the 26.2 dimension layout")
+            if not wire_client.skip_server_check(
+                    "the server-port property (the port it was told to listen on)"):
+                if got_port != port:
+                    fail(f"server-port property ignored: listening {got_port}, wanted {port}")
             motd, maxp = status_motd(got_port)
             if motd != "hosting motd test":
                 fail(f"motd property ignored: {motd!r}")
             if maxp != 7:
                 fail(f"max-players property ignored: {maxp}")
             bot = Bot("HostTester", got_port)
+            wire_client.record(bot, note="hosting: creative abilities and the day cycle")
             seen = bot.login()
             # gamemode=creative -> Abilities flags include allow-flying (0x04).
             abilities = [b for p, b in seen if p == 0x40]
@@ -329,17 +319,12 @@ def test_properties_and_day_cycle():
             times = []
             end = time.time() + 3.5
             while time.time() < end:
-                try:
-                    pid, body = bot.recv()
-                except (socket.timeout, EOFError, TimeoutError):
-                    continue
-                if pid == 0x2C:
-                    bot.send(0x1C, body[:8])
-                elif pid == 0x71:
-                    cnt, pos = rd_varint(body, 8)
-                    holder, pos = rd_varint(body, pos)
-                    total, pos = rd_varlong(body, pos)
-                    times.append((holder, total))
+                for pid, body in bot.drain(0.2):
+                    if pid == 0x71:
+                        cnt, pos = rd_varint(body, 8)
+                        holder, pos = rd_varint(body, pos)
+                        total, pos = rd_varlong(body, pos)
+                        times.append((holder, total))
             if len(times) < 2:
                 fail(f"day cycle did not re-sync the clock (SetTime x{len(times)})")
             elif times[-1][1] <= times[0][1]:
@@ -351,6 +336,10 @@ def test_properties_and_day_cycle():
 
 def test_eula_gate():
     print("-> eula.txt gate")
+    if wire_client.skip_server_check(
+            "the eula gate (no client connects to a server that refuses to "
+            "start: the sub-test is its exit code and the eula.txt it writes)"):
+        return
     import tempfile
     with tempfile.TemporaryDirectory() as tmp:
         d = pathlib.Path(tmp)
@@ -386,10 +375,11 @@ def test_whitelist():
                      whitelist=[{"uuid": "11111111-1111-1111-1111-111111111111",
                                  "name": "SomeoneElse"}])
         proc, port = boot(d)
-        if not proc or not port:
+        if proc is None:
             return
         try:
             bot = Bot("HostTester", port)
+            wire_client.record(bot, note="hosting: the whitelist's refusal")
             try:
                 bot.login()
                 fail("whitelisted-out player was allowed to join")
@@ -399,6 +389,7 @@ def test_whitelist():
             bot.close()
             # The listed name still joins.
             ok = Bot("SomeoneElse", port)
+            wire_client.record(ok, note="hosting: the listed name's login")
             ok.login()
             ok.close()
         finally:
@@ -415,10 +406,11 @@ def test_ops_gate():
                            "name": "SomeOperator", "level": 4,
                            "bypassesPlayerLimit": False}])
         proc, port = boot(d)
-        if not proc or not port:
+        if proc is None:
             return
         try:
             bot = Bot("HostTester", port)
+            wire_client.record(bot, note="hosting: a non-op's command")
             bot.login()
             bot.drain(0.7)
             cmd = "time query daytime"
@@ -431,6 +423,7 @@ def test_ops_gate():
                 fail(f"non-op command actually ran: {chat}")
             # The listed operator can run it.
             op = Bot("SomeOperator", port)
+            wire_client.record(op, note="hosting: the operator's command")
             op.login()
             op.drain(0.7)
             op.send(0x07, varint(len(cmd)) + cmd.encode())
@@ -445,6 +438,11 @@ def test_ops_gate():
 
 
 def main():
+    if BIN is None and not wire_client.replaying():
+        print(f"Usage: {sys.argv[0]} /path/to/plusmc", file=sys.stderr)
+        print(f"   or: PLUSMC_REPLAY=transcript.jsonl {sys.argv[0]}"
+              "  (no binary needed)", file=sys.stderr)
+        return 1
     test_properties_and_day_cycle()
     test_eula_gate()
     test_whitelist()

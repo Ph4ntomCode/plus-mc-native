@@ -6,8 +6,10 @@
 #include <algorithm>
 #include <cmath>
 
-#include "world/damage.h" // damage_after_absorb: CombatRules' armour step
-#include "world/item.h"   // normalize_item_name: the shared identifier normalizer
+#include "world/axis_step.h" // Entity.move's Direction.axisStepOrder
+#include "world/damage.h"    // damage_after_absorb: CombatRules' armour step
+#include "world/item.h"      // normalize_item_name: the shared identifier normalizer
+#include "world/mob_category.h" // MobCategory's despawn distances (check_despawn)
 
 namespace mc::world {
 namespace {
@@ -93,8 +95,10 @@ double perceived_distance_sqr(const Mob& mob, const MobPlayer& p) {
 }
 
 // One tick of physics: gravity, the drag, then the axis-separated collision
-// response (Entity.move resolves Y, then X, then Z). `dir_x`/`dir_z` is the unit
-// direction the AI wants to walk in; `walking` false means "coast to a stop".
+// response, in `Entity.move`'s order — Y first (`Direction.axisStepOrder`,
+// world/axis_step.h), then whichever of X and Z the mob is moving along harder.
+// `dir_x`/`dir_z` is the unit direction the AI wants to walk in; `walking` false
+// means "coast to a stop".
 void move_mob(Mob& mob, const MobEnvironment& env, double dir_x, double dir_z, bool walking) {
   const double half = mob.half_width();
   const double height = mob.body_height();
@@ -147,23 +151,27 @@ void move_mob(Mob& mob, const MobEnvironment& env, double dir_x, double dir_z, b
     }
   }
 
-  // --- X and Z ---
+  // --- X and Z, in `Direction.axisStepOrder`'s order ---
+  // Not X-then-Z: `collideWithShapes` walks whichever horizontal axis carries
+  // the larger movement first, and which one wins decides the corner a mob
+  // walking diagonally slides around. Read from the delta before either axis is
+  // resolved.
+  int step_order[3];
+  axis_step_order(mob.vx, mob.vz, step_order);
   mob.horizontal_collision = false;
-  if (mob.vx != 0.0) {
-    const double next = mob.x + mob.vx;
-    if (mob_box_free(env, next, mob.y, mob.z, half, height))
-      mob.x = next;
+  for (int slot = 1; slot < 3; ++slot) {
+    const int axis = step_order[slot];
+    double* const pos = axis == 0 ? &mob.x : &mob.z;
+    double* const vel = axis == 0 ? &mob.vx : &mob.vz;
+    if (*vel == 0.0)
+      continue;
+    const double next = *pos + *vel;
+    const bool free = axis == 0 ? mob_box_free(env, next, mob.y, mob.z, half, height)
+                                : mob_box_free(env, mob.x, mob.y, next, half, height);
+    if (free)
+      *pos = next;
     else {
-      mob.vx = 0.0;
-      mob.horizontal_collision = true;
-    }
-  }
-  if (mob.vz != 0.0) {
-    const double next = mob.z + mob.vz;
-    if (mob_box_free(env, mob.x, mob.y, next, half, height))
-      mob.z = next;
-    else {
-      mob.vz = 0.0;
+      *vel = 0.0;
       mob.horizontal_collision = true;
     }
   }
@@ -504,6 +512,9 @@ void mob_place(Mob& mob, const GeneratedMob& type, const MobEnvironment& env, do
   mob.path_cooldown = 0;
   mob.stray_cooldown = 0;
   mob.attack_cooldown = 0;
+  // A fresh entity has never been idle and is not persistent.
+  mob.no_action_time = 0;
+  mob.persistence_required = false;
   // ExperienceOrb-style unstuck: a mob summoned into a block is lifted until its
   // box is clear (bounded, so a mob summoned into solid rock is merely buried
   // rather than teleported into the sky).
@@ -595,6 +606,55 @@ bool mob_within_player_reach(const Mob& mob, double eye_x, double eye_y, double 
   return dx * dx + dy * dy + dz * dz < reach * reach;
 }
 
+bool check_despawn(Mob& mob, const MobEnvironment& env) {
+  if (mob.type == nullptr)
+    return false;
+  // `if (level.getDifficulty() == PEACEFUL && !type.isAllowedInPeaceful())
+  // discard();` — the server has no difficulty (world/mob_spawn.h documents the
+  // same boundary), so this branch is unreachable here.
+  //
+  // `if (isPersistenceRequired() || requiresCustomPersistence()) {
+  // noActionTime = 0; return; }` — nothing in the engine requires custom
+  // persistence (no passengers, no leads), so only the flag is left.
+  if (mob.persistence_required) {
+    mob.no_action_time = 0;
+    return false;
+  }
+  // `Level.getNearestPlayer(this, -1.0)`: unbounded, spectators excluded.
+  double nearest = -1.0;
+  for (const MobPlayer& player : env.players) {
+    if (player.spectator)
+      continue;
+    const double dx = player.x - mob.x;
+    const double dy = player.y - mob.y;
+    const double dz = player.z - mob.z;
+    const double d2 = dx * dx + dy * dy + dz * dz;
+    if (nearest < 0.0 || d2 < nearest)
+      nearest = d2;
+  }
+  if (nearest < 0.0)
+    return false; // nobody around: `getNearestPlayer` answered null
+  const MobCategoryStats& stats = mob_category_stats(mob.type->category);
+  // `removeWhenFarAway(distSqr)`: false for every Animal, true for everything
+  // else this engine has (world/mob_table.h's kMobNoFarDespawn).
+  const bool removes_when_far = (mob.type->flags & kMobNoFarDespawn) == 0;
+  const double despawn_sqr =
+      static_cast<double>(stats.despawn_distance) * static_cast<double>(stats.despawn_distance);
+  if (nearest > despawn_sqr && removes_when_far)
+    return true;
+  const double no_despawn_sqr = static_cast<double>(stats.no_despawn_distance) *
+                                static_cast<double>(stats.no_despawn_distance);
+  // `noActionTime > 600 && random.nextInt(800) == 0 && distSqr > 32^2 &&
+  // removeWhenFarAway(distSqr)` — the draw happens only once the activity
+  // counter has run out, and `nextInt(800) == 0` is a uniform 1 in 800.
+  if (mob.no_action_time > kMobDespawnTicks && env.unit_random &&
+      env.unit_random() < kMobDespawnChance && nearest > no_despawn_sqr && removes_when_far)
+    return true;
+  if (nearest < no_despawn_sqr)
+    mob.no_action_time = 0;
+  return false;
+}
+
 MobTickReport tick_mobs(std::vector<Mob>& mobs, const MobEnvironment& env) {
   MobTickReport report;
   // LivingEntity.die runs on the server's tick, not in the packet handler that
@@ -620,10 +680,19 @@ MobTickReport tick_mobs(std::vector<Mob>& mobs, const MobEnvironment& env) {
       record_death(mob);
       continue;
     }
+    // `ServerLevel`'s entity forEach calls `checkDespawn` *before* `entity.tick`,
+    // so a mob that is gone is gone before it can move, hit or catch fire.
+    if (check_despawn(mob, env)) {
+      report.despawned.push_back(mob.entity_id);
+      mob.removed = true;
+      continue;
+    }
     const double before_x = mob.x, before_y = mob.y, before_z = mob.z;
     const float before_yaw = mob.yaw;
     const bool was_on_fire = mob.burning.on_fire();
     ++mob.age;
+    // `Mob.serverAiStep`: the activity counter the slow despawn branch reads.
+    ++mob.no_action_time;
     // Entity.baseTick's fire block: the countdown, and the 1.0 `minecraft:on_fire`
     // damage every 20 ticks of it. A mob's `getFireImmuneTicks` is 0, so unlike a
     // player it has no grace period at all before it catches.
@@ -709,6 +778,17 @@ MobTickReport tick_mobs(std::vector<Mob>& mobs, const MobEnvironment& env) {
     // no `nextInt(1, 3)` — that is a player's — and its idle countdown is 0, so
     // the eight-second ignite lands on the first tick.
     {
+      // `Entity.isInRain`: the feet cell or the cell at the top of the box, so a
+      // mob under a roof is not put out by the storm above it. This runs even
+      // with no fire block in reach — vanilla's `clearFire` is unconditional.
+      bool in_rain = false;
+      if (env.is_raining_at) {
+        const int fx = static_cast<int>(std::floor(mob.x));
+        const int fz = static_cast<int>(std::floor(mob.z));
+        in_rain = env.is_raining_at(fx, static_cast<int>(std::floor(mob.y)), fz) ||
+                  env.is_raining_at(fx, static_cast<int>(std::floor(mob.y + mob.body_height())),
+                                    fz);
+      }
       float fire_damage = 0.0f;
       bool ignited = false;
       if (env.get_block) {
@@ -725,7 +805,7 @@ MobTickReport tick_mobs(std::vector<Mob>& mobs, const MobEnvironment& env) {
             report.hurt.push_back(mob.entity_id);
         }
       }
-      mob.burning.reset_if_not_burning(ignited);
+      mob.burning.reset_if_not_burning(ignited, in_rain);
     }
 
     if (!mob.is_alive()) {

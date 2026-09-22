@@ -25,19 +25,34 @@
 // `m/s = attribute^2 * 43.1718` (Minecraft Wiki, Talk:Attribute — the linear
 // `* 43.1` only holds for the player and horses).
 //
+// `category` is the type's `MobCategory`, which since Phase 4 milestone C is
+// what natural spawning filters and caps on (world/mob_spawn.h) and what
+// `Mob.checkDespawn` measures distances against (world/mob_category.h). It is
+// written as the generated `MobSpawnCategory` constant so the two tables cannot
+// drift, and a unit test pins each row's category *by name*.
+//
+// `flags`' `kMobNoFarDespawn` is `removeWhenFarAway(distSqr) == false`: true for
+// every `Animal` (`Animal.java:133`) and false for every `Mob` unless overridden,
+// which is why the four farm animals are the rows that carry it. It is the gate
+// `Mob.checkDespawn`'s 128-block branch asks before discarding a mob.
+//
 // What a row cannot express, and why — all of it is "not modelled yet", none of
 // it is silently wrong:
-//   * `MobCategory` / spawn rules (light level, biome, spawn caps): mobs exist
-//     here because `/summon` made them, so there is no spawn-cycle model at all;
-//   * `EquipmentSlot`/`DropChances` (`getBaseExperienceReward`'s +0..2 XP per
+//   * equipment, `DropChances` (`getBaseExperienceReward`'s +0..2 XP per
 //     equipped piece) — no mob equipment;
-//   * baby variants (half size, 2.5x zombie XP), `notInPeaceful`, fire immunity,
-//     riders, breeding, and every mob-specific goal (door breaking, climbing,
-//     ranged attacks, explosions).
+//   * baby variants (half size, 2.5x zombie XP), `notInPeaceful`, fire immunity
+//     (which `magma_block`'s spawn rule would need), riders, breeding, and every
+//     mob-specific goal (door breaking, climbing, ranged attacks, explosions);
+//   * `Mob.finalizeSpawn`'s group data (a zombie's reinforcements, a slime's
+//     size), `getMaxSpawnClusterSize` (4 for all six, `Mob.java:851`) and the
+//     per-biome spawn costs, which are keyed by type name against the generated
+//     table rather than by anything a row holds.
 #pragma once
 
 #include <cstdint>
 #include <string_view>
+
+#include "world/biome_spawn_table.h" // MobSpawnCategory (the `category` column)
 
 namespace mc::world {
 
@@ -61,11 +76,17 @@ constexpr uint8_t kMobFollowsUnseen = 4;
 // `6 << amplifier` when it is hurt, so a Healing potion hurts a zombie for 6
 // rather than healing it for 4.
 constexpr uint8_t kMobInvertedHealAndHarm = 8;
+// `Mob.removeWhenFarAway(distSqr)` is false, i.e. this mob is *not* discarded
+// for being far from every player: every `Animal` returns false
+// (`Animal.java:133`), every other `Mob` inherits `Mob.java:710`'s true. It
+// gates only `Mob.checkDespawn`'s 128-block branch, not the slow one.
+constexpr uint8_t kMobNoFarDespawn = 16;
 
 struct GeneratedMob {
   const char* name;         // "minecraft:zombie"
   const char* display_name; // "Zombie" (the death message's attacker name)
   int32_t entity_type_id;   // minecraft:entity_type protocol id (wire spawn)
+  uint8_t category;         // MobSpawnCategory (EntityType.Builder.of(.., category))
   uint8_t flags;
   float width;              // EntityType.Builder.sized
   float height;
@@ -87,32 +108,39 @@ inline constexpr GeneratedMob kMobs[] = {
     // *not* track a target it cannot see — with
     // `NearestAttackableTargetGoal<Player>(this, Player.class, true)`
     // (Zombie.java:128-130), so must_see without following the unseen.
-    {"minecraft:zombie", "Zombie", 151, kMobHostile | kMobMustSee | kMobInvertedHealAndHarm, 0.6f, 1.95f,
-     20.0f, 0.23, 3.0f, 35.0, 2.0f, 5, 5},
+    {"minecraft:zombie", "Zombie", 151, kSpawnMonster,
+     kMobHostile | kMobMustSee | kMobInvertedHealAndHarm, 0.6f, 1.95f, 20.0f, 0.23, 3.0f, 35.0,
+     2.0f, 5, 5},
     // Spider: MAX_HEALTH 16 and MOVEMENT_SPEED 0.3, ATTACK_DAMAGE left at the
     // Monster default of 2.0 (Spider.java:98); dimension 1.4 x 0.9
     // (EntityTypes.java:289); xpReward 5. Goals: `SpiderAttackGoal` is a
     // MeleeAttackGoal built with followingTargetEvenIfNotSeen **true**
     // (Spider.java:187) and its `SpiderTargetGoal` is a must-see nearest-target
     // scan (Spider.java:207). The sunlight gate on that scan
-    // (`getLightLevelDependentMagicValue() >= 0.5f`) is not modelled: this
-    // engine has no light levels.
-    {"minecraft:spider", "Spider", 124, kMobHostile | kMobMustSee | kMobFollowsUnseen, 1.4f, 0.9f, 16.0f,
-     0.3, 2.0f, 16.0, 0.0f, 5, 5},
+    // (`getLightLevelDependentMagicValue() >= 0.5f`) is not modelled: the engine
+    // has light (Phase 4 milestone B) but the *goal* that reads it — a scan that
+    // only acquires a target in the dark — is not one this engine carries.
+    {"minecraft:spider", "Spider", 124, kSpawnMonster,
+     kMobHostile | kMobMustSee | kMobFollowsUnseen, 1.4f, 0.9f, 16.0f, 0.3, 2.0f, 16.0, 0.0f, 5,
+     5},
     // Pig: Animal.createAnimalAttributes() with MAX_HEALTH 10 and
     // MOVEMENT_SPEED 0.25 (Pig.java:104); dimension 0.9 x 0.9
     // (EntityTypes.java:265); no attack damage (passive).
-    {"minecraft:pig", "Pig", 100, 0, 0.9f, 0.9f, 10.0f, 0.25, 0.0f, 16.0, 0.0f, 1, 3},
+    {"minecraft:pig", "Pig", 100, kSpawnCreature, kMobNoFarDespawn, 0.9f, 0.9f, 10.0f, 0.25, 0.0f,
+     16.0, 0.0f, 1, 3},
     // Cow: MAX_HEALTH 10 and MOVEMENT_SPEED 0.2, on AbstractCow so the
     // mooshroom shares them (AbstractCow.java:63); dimension 0.9 x 1.4
     // (EntityTypes.java:195).
-    {"minecraft:cow", "Cow", 30, 0, 0.9f, 1.4f, 10.0f, 0.2, 0.0f, 16.0, 0.0f, 1, 3},
+    {"minecraft:cow", "Cow", 30, kSpawnCreature, kMobNoFarDespawn, 0.9f, 1.4f, 10.0f, 0.2, 0.0f,
+     16.0, 0.0f, 1, 3},
     // Sheep: MAX_HEALTH 8 and MOVEMENT_SPEED 0.23 (Sheep.java:115); dimension
     // 0.9 x 1.3 (EntityTypes.java:276).
-    {"minecraft:sheep", "Sheep", 111, 0, 0.9f, 1.3f, 8.0f, 0.23, 0.0f, 16.0, 0.0f, 1, 3},
+    {"minecraft:sheep", "Sheep", 111, kSpawnCreature, kMobNoFarDespawn, 0.9f, 1.3f, 8.0f, 0.23, 0.0f,
+     16.0, 0.0f, 1, 3},
     // Chicken: MAX_HEALTH 4 and MOVEMENT_SPEED 0.25 (Chicken.java:119);
     // dimension 0.4 x 0.7 (EntityTypes.java:191).
-    {"minecraft:chicken", "Chicken", 26, 0, 0.4f, 0.7f, 4.0f, 0.25, 0.0f, 16.0, 0.0f, 1, 3},
+    {"minecraft:chicken", "Chicken", 26, kSpawnCreature, kMobNoFarDespawn, 0.4f, 0.7f, 4.0f, 0.25,
+     0.0f, 16.0, 0.0f, 1, 3},
 };
 // clang-format on
 

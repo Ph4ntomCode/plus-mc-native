@@ -193,11 +193,24 @@ def consume_ticks_value(components: dict) -> int:
     return int(round(float(consumable.get("consume_seconds", 1.6)) * 20.0))
 
 
+def block_items():
+    """Every item that places a block, from tools/gen_block_item_table.py.
+
+    An item is a block item when it is *built* as one in `Items.java`, which is
+    not the same as its name matching a block: `minecraft:wheat_seeds` places
+    `minecraft:wheat`, and the item `minecraft:wheat` places nothing.
+    """
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+    import gen_block_item_table as gen
+
+    return set(gen.block_item_pairs())
+
+
 def rows_from_reports(reports: pathlib.Path):
     """Returns (item rows, wire component ids) from the generator's reports."""
     registries = json.loads((reports / "registries.json").read_text())
     items = registries[_ITEM]["entries"]
-    blocks = set(registries[_BLOCK]["entries"].keys())
+    block_item_names = block_items()
     comp_types = registries[_COMPONENT_REGISTRY]["entries"]
     component_ids = {name.split(":", 1)[1]: meta["protocol_id"]
                      for name, meta in comp_types.items()}
@@ -211,7 +224,7 @@ def rows_from_reports(reports: pathlib.Path):
         max_damage = int(_component(item_components, "max_damage") or 0)
         food = _component(item_components, "food") or {}
         flags = 0
-        if name in blocks:
+        if name in block_item_names:
             flags |= FLAG_BLOCK
         if food:
             flags |= FLAG_FOOD

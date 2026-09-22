@@ -42,6 +42,27 @@ public:
   // copying it (breaks happen on the session path).
   BlockStateKey get_block_state(int cx, int cz, int x, int y, int z) const override;
 
+  // The same in-place read for weather's two level questions: a chunk never
+  // mutated is the generated (all-air, the_void) column, so both answer from
+  // the generator's defaults without materialising a chunk.
+  int motion_blocking_height(int x, int z) const override;
+  int world_surface_height(int x, int z) const override;
+  std::string biome_name_at(int x, int y, int z) const override;
+  // The random-tick pass's section gate, from the stored column (a chunk that
+  // was never mutated is generated air, so nothing ticks in it).
+  uint64_t random_tick_sections(int cx, int cz) const override;
+  // In-place read for the chunk-send path's light question: a stored column
+  // holds light only once the light engine has computed it, and a column that
+  // was never mutated is generated air, which has none.
+  bool has_chunk_light(int cx, int cz) const override;
+  // And the same in-place read for the random-tick pass's light gate: a column
+  // that was never mutated is generated air, whose light is the sky above it and
+  // nothing else.
+  int raw_brightness(int x, int y, int z, int sky_darken) const override;
+  // One layer's own value, for the natural spawner's light gate (see the note on
+  // WorldInterface::light_level).
+  int light_level(LightLayer layer, int x, int y, int z) const override;
+
   // Block-backed containers (Phase 3 milestone C). MemoryWorld has no region
   // file to write back to, so the live map is the whole story: a chest keeps
   // its contents for the process lifetime even though its column is

@@ -19,18 +19,24 @@ One survival bot joins and the server has to *actually* run the survival layer:
   * the food bar drains from sprinting (exhaustion -> saturation -> food) and an
     eaten cooked beef refills it — including the refusal to eat while full.
 
-The survival tick is the *packet* clock: every recognized serverbound packet
-advances it by however many 50 ms game ticks have elapsed, which is how a real
-client's one-packet-a-tick drive becomes a 20 Hz tick here. The test drives it
-with one-byte `flying` packets spaced 55 ms apart, so one game tick lands per
-packet.
+The survival tick is the packet clock, and the server is told to *count packets*
+rather than wall time (`PLUSMC_SURVIVAL_CLOCK=packet`): one recognized serverbound
+packet is exactly one game tick, and idle wall time contributes none. So the
+test decides every tick it asserts about — the food bar's exhaustion spend, a
+cooked beef's 32-tick eat — instead of relying on its own drain windows to have
+banked enough of them. Where a tick count *is* the assertion,
+`wire_client.barrier` (a ping whose pong cannot be written until the server has
+processed every packet sent before it) makes it two-sided: one tick short of the
+32 does not finish the eat, the next one does.
 
 Run: health_test.py /path/to/plusmc
 """
-import os, re, socket, struct, subprocess, sys, tempfile, threading, time, zlib
+import os, re, socket, struct, subprocess, sys, tempfile, threading, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from nbt_component import chat_text, chat_translate, rd_nbt_translate  # noqa: E402
+import wire_client
+from wire_client import make_frame, read_packet
 
 PROTO = 776
 HOST = "127.0.0.1"
@@ -83,9 +89,6 @@ SLOT_MENU_HOTBAR_FIRST = 36
 EQUIPMENT_CHEST = 4
 ENTITY_EVENT_DEATH = 3
 
-# The survival clock: one tick per packet spaced at least this far apart.
-TICK_MS = 0.055
-
 
 def varint(n):
     out = bytearray()
@@ -114,55 +117,6 @@ def rd_varint(buf, pos=0):
 def rd_string(buf, pos=0):
     ln, pos = rd_varint(buf, pos)
     return buf[pos:pos + ln].decode("utf-8"), pos + ln
-
-
-def recv_exact(sock, n):
-    chunks, got = [], 0
-    while got < n:
-        c = sock.recv(n - got)
-        if not c:
-            raise EOFError(f"EOF {got}/{n}")
-        chunks.append(c)
-        got += len(c)
-    return b"".join(chunks)
-
-
-def recv_varint_bytes(sock):
-    out = b""
-    while True:
-        c = recv_exact(sock, 1)
-        out += c
-        if not (c[0] & 0x80):
-            return out
-
-
-def make_frame(payload, threshold):
-    if threshold < 0:
-        return varint(len(payload)) + payload
-    if len(payload) < threshold:
-        body = varint(0) + payload
-    else:
-        body = varint(len(payload)) + zlib.compress(payload)
-    return varint(len(body)) + body
-
-
-def read_frame(sock, threshold):
-    ln_raw = recv_varint_bytes(sock)
-    ln, _ = rd_varint(ln_raw)
-    if threshold < 0:
-        return recv_exact(sock, ln)
-    dl_raw = recv_varint_bytes(sock)
-    data_len, nbytes = rd_varint(dl_raw)
-    data = recv_exact(sock, ln - nbytes)
-    if data_len != 0:
-        data = zlib.decompress(data)
-    return data
-
-
-def read_packet(sock, threshold):
-    frame = read_frame(sock, threshold)
-    pid, off = rd_varint(frame)
-    return pid, frame[off:]
 
 
 # --- decoders ---------------------------------------------------------------
@@ -354,16 +308,24 @@ def click_body(window, state, slot, button, mode, carried=(0, 0)):
 class Bot:
     def __init__(self, name, port):
         self.name = name
-        self.sock = socket.create_connection((HOST, port), timeout=10)
+        self.sock = wire_client.transport(HOST, port, timeout=10)
         self.sock.settimeout(10)
         self.threshold = -1
+        # The read side belongs to a thread from the first drain after the join
+        # (`wire_client.Reader`): a windowed drain that reads the socket itself
+        # can abandon a half-taken packet when its window closes, which leaves
+        # every packet after it garbage, and it can also miss a keep-alive.
+        self.reader = wire_client.Reader(self.sock, self)
         self.entity_id = None
 
     def send(self, pid, body=b""):
-        self.sock.sendall(make_frame(varint(pid) + body, self.threshold))
+        self.reader.send(pid, body)
 
     def recv(self):
         return read_packet(self.sock, self.threshold)
+
+    def start_reader(self):
+        self.reader.start()
 
     def close(self):
         try:
@@ -419,22 +381,9 @@ class Bot:
 
 
 def drain(bot, timeout=1.5):
-    packets = []
-    end = time.time() + timeout
-    while time.time() < end:
-        try:
-            bot.sock.settimeout(max(0.05, end - time.time()))
-            pid, body = bot.recv()
-            packets.append((pid, body))
-            if pid == CB_KEEP_ALIVE:
-                bot.send(SB_KEEP_ALIVE, body[:8])
-        except (socket.timeout, EOFError):
-            break
-        finally:
-            bot.sock.settimeout(10)
-    return packets
-
-
+    """Every packet the reader thread queued in the next `timeout`
+    seconds."""
+    return wire_client.drain(bot, timeout)
 def find(packets, pid):
     for p, body in packets:
         if p == pid:
@@ -497,11 +446,17 @@ def health_around_damage(packets):
 
 
 def tick(bot, count):
-    """Advance the server's packet-driven survival clock by `count` game ticks:
-    one `flying` packet per 50 ms tick."""
+    """Advance the survival clock by exactly `count` game ticks: one `flying`
+    packet each, which under `PLUSMC_SURVIVAL_CLOCK=packet` is one tick each.
+
+    There is no sleep between them, because there is nothing to wait for: this
+    test's world is empty (no mob, orb, furnace or weather ticks on the server's
+    own clock), so the survival tick is the only clock it has to pace. Where a
+    tick count is asserted, `wire_client.barrier` is used instead of this, so the
+    assertion can be two-sided.
+    """
     for _ in range(count):
         bot.send(SB_FLYING, bytes([1]))
-        time.sleep(TICK_MS)
 
 
 def send_chat_command(bot, command):
@@ -577,38 +532,42 @@ def check_join(bot, packets):
 
 
 def main():
-    if len(sys.argv) < 2:
+    if len(sys.argv) < 2 and not wire_client.replaying():
         print(f"Usage: {sys.argv[0]} /path/to/plusmc", file=sys.stderr)
+        print(f"   or: PLUSMC_REPLAY=transcript.jsonl {sys.argv[0]}"
+              "  (no binary needed)", file=sys.stderr)
         return 1
-    binary = os.path.realpath(sys.argv[1])
+    binary = os.path.realpath(sys.argv[1]) if len(sys.argv) > 1 else ""
     data_root = os.path.join(os.path.dirname(__file__), "..", "data", "vanilla")
     world = tempfile.mkdtemp(prefix="plusmc-health-")
     env = dict(os.environ)
-    # The survival clock is the *packet* clock: a game tick only happens when a
-    # recognized serverbound packet turns banked wall time into one (capped at
-    # 20 per packet). Keep-alives are slowed to their clamped maximum so the
-    # only clock this test drives is its own explicit tick() calls; where the
-    # remaining drift (a full food bar regenerates 5/6 of a heart every ten
-    # ticks) can reach an assertion, the assertion is on a *delta*.
+    # The survival clock counts *packets*: one game tick each, with no wall-time
+    # catch-up. A game tick used to happen whenever a recognized packet turned
+    # banked wall time into one (up to twenty per packet), which made the food
+    # bar's exhaustion spend, a 32-tick eat and the regeneration between two
+    # observations a function of how long the test spent draining. Under this
+    # clock they are the packets the test sends. Keep-alives are slowed to their
+    # clamped maximum so the only clock in play is the test's own.
     env["PLUSMC_KEEPALIVE_MS"] = "60000"
     env["PLUSMC_KEEPALIVE_TIMEOUT_MS"] = "300000"
     env["PLUSMC_DAY_CYCLE"] = "0"
+    env["PLUSMC_SURVIVAL_CLOCK"] = "packet"
 
     proc = None
     try:
         step(f"world dir: {world}")
-        proc = subprocess.Popen(
+        proc, port = wire_client.start_server(
             [binary, "--host", "127.0.0.1", "--port", "0", "--motd", "health test",
              "--offline-mode", "--gamemode", "0", "--data", data_root, "--world", world,
-             "--no-flat-world"],
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
-        port = wait_listening(proc)
+             "--no-flat-world"], wait_listening, env=env)
 
         bot = Bot("HealthBot", port)
+        wire_client.record(bot, note="health: damage, armour, food and respawn")
         bot.join()
         check_join(bot, drain(bot, 1.2))
 
         viewer = Bot("HealthViewer", port)
+        wire_client.record(viewer, note="health: the client that watches the fight")
         viewer.join()
         drain(viewer, 1.0)
         step("  viewer joined")
@@ -685,6 +644,20 @@ def main():
         step(f"  OK set_equipment to the viewer: {entries}")
 
         # --- 3. armour turns the same hit down -------------------------------
+        # The 20-tick window `LivingEntity.hurtServer` opens on a hit is spent
+        # *here*, deliberately: inside it a second hit only lands for the part
+        # that exceeds the first one's raw damage (`10 - 6 = 4` before armour,
+        # not 10), which is not what this step is about. Under the wall clock the
+        # window expired on its own while the test drained the inventory clicks
+        # above; under the packet clock the ticks are the test's, and banking
+        # them keeps the claim about armour rather than about the window. The
+        # ticks also advance the food bar's regeneration, so the health they
+        # synced is carried forward.
+        window = wire_client.barrier(bot, 20)
+        synced = [read_set_health(b) for b in all_of(window, CB_SET_HEALTH)]
+        if synced:
+            last_health = synced[-1][0]
+        step(f"-> 20 ticks past the first hit (bar now {last_health})")
         step("-> /damage HealthBot 10 player_attack (with the chestplate on)")
         send_chat_command(bot, "damage HealthBot 10 player_attack")
         packets = drain(bot, 1.5)
@@ -697,8 +670,8 @@ def main():
         assert after_hit is not None, \
             f"the armoured hit must report health: {[hex(p) for p, _ in packets]}"
         # The value just before the hit is whatever the regeneration had reached
-        # (a full food bar heals 5/6 of a heart every ten ticks, and every
-        # banked packet-tick spends one), so the assertion is on the *delta*.
+        # (a full food bar heals 5/6 of a heart every ten ticks, which the ticks
+        # above spend), so the assertion is on the *delta*.
         from_health = before_hit[0] if before_hit is not None else last_health
         landed = from_health - after_hit[0]
         assert abs(landed - 8.4) < 0.01, \
@@ -799,8 +772,11 @@ def main():
         for _ in range(7):
             x += 50.0
             bot.send(0x1E, struct.pack(">ddd", x, 64.0, 0.0) + bytes([1]))
-        tick(bot, 25)
-        packets = drain(bot, 0.8)
+        # The hunger effect spends the exhaustion four points a tick, and the
+        # barrier hands back exactly what its twenty-five ticks produced — so
+        # "food 18" below is the result of these ticks and not of the drain's
+        # wall time.
+        packets = wire_client.barrier(bot, 25)
         bot.send(SB_PLAYER_COMMAND, varint(bot.entity_id) + varint(2) + varint(0))
         healths = [read_set_health(b) for b in all_of(packets, CB_SET_HEALTH)]
         assert healths, f"the food bar must move: {[hex(p) for p, _ in packets]}"
@@ -809,16 +785,27 @@ def main():
         step(f"  OK hunger: food {healths[-1][1]}, saturation {healths[-1][2]}")
 
         # --- 9. and eating brings it back ------------------------------------
-        step("-> eating the beef restores the food bar")
+        # Cooked beef's `consumable.consume_seconds` is 1.6 s = 32 ticks, and
+        # `LivingEntity.updateUsingItem` finishes the use on the tick the
+        # countdown reaches zero — so this duration can be *bounded* now rather
+        # than merely outlasted: one tick short of 32 the beef is still in the
+        # hand and the bar has not moved, and the 32nd tick does both.
+        step("-> eating the beef restores the food bar (32-tick use, bounded)")
         bot.send(SB_USE_ITEM, varint(0) + varint(0) + struct.pack(">ff", 0.0, 0.0))
-        tick(bot, 36)  # cooked beef takes 32 ticks to consume
-        packets = drain(bot, 0.8)
+        early = wire_client.barrier(bot, 31)
+        assert not all_of(early, CB_SET_HEALTH), \
+            f"a 32-tick use must not finish at 31: {all_of(early, CB_SET_HEALTH)}"
+        early_slots = [decode_set_slot(s) for s in all_of(early, CB_CONTAINER_SET_SLOT)]
+        assert not [s for s in early_slots if s[2] == SLOT_MENU_HOTBAR_FIRST and s[3] == (0, 0)], \
+            f"the beef must still be in the hand at 31 of 32 ticks: {early_slots}"
+        step("  OK one tick short: nothing eaten")
+        packets = wire_client.barrier(bot, 1)
         healths = [read_set_health(b) for b in all_of(packets, CB_SET_HEALTH)]
         assert healths and healths[-1] == (20.0, 20, 12.8), f"after eating: {healths}"
         eaten = [decode_set_slot(s) for s in all_of(packets, CB_CONTAINER_SET_SLOT)]
         assert any(slot == SLOT_MENU_HOTBAR_FIRST and stack == (0, 0)
                    for _, _, slot, stack in eaten), f"the beef should be gone: {eaten}"
-        step(f"  OK ate the beef: {healths[-1]}")
+        step(f"  OK ate the beef on the 32nd tick: {healths[-1]}")
 
         bot.close()
         viewer.close()

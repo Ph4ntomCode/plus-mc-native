@@ -11,10 +11,12 @@ Each is also exercised via the Play chat_command packet (0x07).
 A second bot verifies that a SetTime broadcast reaches both players.
 """
 
-import os, socket, struct, sys, time, zlib, re, subprocess, pathlib
+import os, socket, struct, sys, time, re, subprocess, pathlib
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from nbt_component import chat_text  # noqa: E402
+import wire_client
+from wire_client import make_frame, read_packet
 
 PROTO = 776
 HOST = "127.0.0.1"
@@ -55,59 +57,27 @@ def rd_string(buf, pos=0):
     ln, pos = rd_varint(buf, pos)
     return buf[pos:pos+ln].decode("utf-8"), pos+ln
 
-def recv_exact(sock, n):
-    chunks, got = [], 0
-    while got < n:
-        c = sock.recv(n - got)
-        if not c: raise EOFError(f"EOF {got}/{n}")
-        chunks.append(c); got += len(c)
-    return b"".join(chunks)
-
-def recv_varint_bytes(sock):
-    out = b""
-    while True:
-        c = recv_exact(sock, 1)
-        out += c
-        if not (c[0] & 0x80): return out
-
-def make_frame(payload, threshold):
-    if threshold < 0:
-        return varint(len(payload)) + payload
-    if len(payload) < threshold:
-        body = varint(0) + payload
-    else:
-        body = varint(len(payload)) + zlib.compress(payload)
-    return varint(len(body)) + body
-
-def read_frame(sock, threshold):
-    ln_raw = recv_varint_bytes(sock)
-    ln, _ = rd_varint(ln_raw)
-    if threshold < 0:
-        return recv_exact(sock, ln)
-    dl_raw = recv_varint_bytes(sock)
-    data_len, nbytes = rd_varint(dl_raw)
-    data = recv_exact(sock, ln - nbytes)
-    if data_len != 0:
-        data = zlib.decompress(data)
-    return data
-
-def read_packet(sock, threshold):
-    frame = read_frame(sock, threshold)
-    pid, off = rd_varint(frame)
-    return pid, frame[off:]
-
 class Bot:
     def __init__(self, name, port):
         self.name = name
-        self.sock = socket.create_connection((HOST, port), timeout=10)
+        self.sock = wire_client.transport(HOST, port, timeout=10)
         self.sock.settimeout(2.0)
         self.threshold = -1
+        # The read side belongs to a thread from the first drain after the join
+        # (`wire_client.Reader`): a windowed drain that reads the socket itself
+        # can abandon a half-taken packet when its window closes, which leaves
+        # every packet after it garbage, and it can also miss a keep-alive.
+        self.reader = wire_client.Reader(self.sock, self)
 
     def send(self, pkt_id, body=b""):
-        self.sock.sendall(make_frame(varint(pkt_id) + body, self.threshold))
+        self.reader.send(pkt_id, body)
 
     def recv(self):
         return read_packet(self.sock, self.threshold)
+
+    def start_reader(self):
+        self.reader.start()
+
 
     def close(self):
         try: self.sock.close()
@@ -161,18 +131,9 @@ class Bot:
         return True
 
 def drain(bot, timeout=2.0):
-    out=[]
-    end=time.time()+timeout
-    while time.time() < end:
-        try:
-            pid, body = bot.recv()
-            out.append((pid, body))
-            if pid == 0x2C:
-                bot.send(0x1C, body[:8])
-        except (socket.timeout, EOFError):
-            break
-    return out
-
+    """Every packet the reader thread queued in the next `timeout`
+    seconds."""
+    return wire_client.drain(bot, timeout)
 def has_pid(packets, pid): return any(p==pid for p,_ in packets)
 
 
@@ -232,34 +193,50 @@ def parse_set_time(body):
     return gameT, cnt, holder, total
 
 def main():
-    if len(sys.argv) < 2:
+    if len(sys.argv) < 2 and not wire_client.replaying():
         print(f"Usage: {sys.argv[0]} /path/to/plusmc", file=sys.stderr)
+        print(f"   or: PLUSMC_REPLAY=transcript.jsonl {sys.argv[0]}"
+              "  (no binary needed)", file=sys.stderr)
         return 1
-    binary = os.path.realpath(sys.argv[1])
+    binary = os.path.realpath(sys.argv[1]) if len(sys.argv) > 1 else ""
     data_root = os.path.join(os.path.dirname(__file__), "..", "data", "vanilla")
     # The day/night cycle advances the world clock continuously; freeze it so
     # the /time assertions stay exact (the cycle has its own test, hosting).
     env = dict(os.environ); env["PLUSMC_KEEPALIVE_MS"]="1200"; env["PLUSMC_KEEPALIVE_TIMEOUT_MS"]="4000"
     env["PLUSMC_DAY_CYCLE"]="0"
-    proc = subprocess.Popen([binary,"--host","127.0.0.1","--port","0","--motd","cmd test","--offline-mode","--gamemode","0","--data",data_root],
-                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
-    deadline=time.time()+15; detected=None
-    while time.time() < deadline:
-        line=proc.stdout.readline().decode(errors="replace")
-        if line: sys.stderr.write(line)
-        m=re.search(r"listening on.*:(\d+)", line)
-        if m: detected=int(m.group(1)); break
-    if detected is None:
-        print("FAIL: server did not start", file=sys.stderr); proc.kill(); proc.wait(); return 1
-    port=detected
-    for _ in range(20):
-        try:
-            s=socket.create_connection(("127.0.0.1",port),timeout=1); s.close(); break
-        except OSError: time.sleep(0.1)
+    # The survival tick counts packets rather than wall time (one tick each, no
+    # catch-up), so a command's drain banks no ticks. Everything asserted here
+    # is the command's own effect — a block update, a game event, a chat line —
+    # and none of it is a survival-tick duration; pinning the clock keeps a
+    # later edit from inheriting a wall-clock one.
+    env["PLUSMC_SURVIVAL_CLOCK"]="packet"
+    def wait_listening(proc, timeout=20):
+        """The port from the server's own "listening on host:port" line."""
+        deadline=time.time()+timeout
+        while time.time() < deadline:
+            line=proc.stdout.readline().decode(errors="replace")
+            if line: sys.stderr.write(line)
+            m=re.search(r"listening on.*:(\d+)", line)
+            if m: return int(m.group(1))
+        print("FAIL: server did not start", file=sys.stderr)
+        return None
+
+    proc, port = wire_client.start_server(
+        [binary,"--host","127.0.0.1","--port","0","--motd","cmd test","--offline-mode","--gamemode","0","--data",data_root],
+        wait_listening, env=env)
+    if port is None:
+        proc.kill(); proc.wait(); return 1
+    if not wire_client.replaying():
+        for _ in range(20):
+            try:
+                s=socket.create_connection(("127.0.0.1",port),timeout=1); s.close(); break
+            except OSError: time.sleep(0.1)
 
     try:
         print("Connecting bot1 (CmdTester)...")
-        bot = Bot("CmdTester", port); bot.join(); print(f"  joined threshold={bot.threshold}")
+        bot = Bot("CmdTester", port)
+        wire_client.record(bot, note="commands: /gamemode /tp /give /time and the chat paths")
+        bot.join(); print(f"  joined threshold={bot.threshold}")
         # drain the initial SetTime after join
         pkts = drain(bot,1.0)
         assert has_pid(pkts, 0x71), f"expected initial SetTime 0x71, got {[hex(p) for p,_ in pkts][:10]}"
@@ -430,7 +407,9 @@ def main():
 
         # Second bot: verify broadcast of /time set is seen by both
         print("Connecting bot2...")
-        bot2 = Bot("CmdViewer", port); bot2.join(); drain(bot2,1.0)
+        bot2 = Bot("CmdViewer", port)
+        wire_client.record(bot2, note="commands: the second client of the session")
+        bot2.join(); drain(bot2,1.0)
         print("  bot2 joined, setting time to 6000 and checking both see it")
         send_chat("/time set 6000")
         p1 = drain(bot,2.0); p2 = drain(bot2,2.0)

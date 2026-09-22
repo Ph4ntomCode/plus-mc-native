@@ -85,8 +85,21 @@ int main() {
   check(damageable_stacks_to_one, "a damageable item must stack to 1");
 
   // --- Spot values the engine depends on ------------------------------------
-  expect_item("minecraft:air", 0, 64, 0, 0, 0, kItemIsBlock);
+  // Air is *not* a block item: `Items.AIR` is registered as an `AirItem`, which
+  // extends `Item`, not `BlockItem` (the generator reads the registration, not
+  // the name). It matters for a placement made with a block in the offhand.
+  expect_item("minecraft:air", 0, 64, 0, 0, 0, 0);
   expect_item("minecraft:stone", 1, 64, 0, 0, 0, kItemIsBlock);
+  // The seed/crop split: `minecraft:wheat_seeds` places `minecraft:wheat` and is
+  // a block item, while the item named `minecraft:wheat` — the harvest, whose
+  // name *is* a block — places nothing.
+  expect_item("minecraft:wheat_seeds", 979, 64, 0, 0, 0, kItemIsBlock);
+  expect_item("minecraft:wheat", 980, 64, 0, 0, 0, 0);
+  // The item whose name is not the block it places, in the item table's own
+  // terms: the redstone dust places `minecraft:redstone_wire`.
+  expect_item("minecraft:redstone", 745, 64, 0, 0, 0, kItemIsBlock);
+  // A plantable food keeps both bits.
+  expect_item("minecraft:carrot", 1257, 64, 0, 0, 3, kItemIsFood | kItemIsBlock);
   // Tools: durability + the tool component, and never a block item.
   expect_item("minecraft:diamond_pickaxe", 966, 1, 1561, 0, 0, kItemIsDamageable | kItemHasTool);
   expect_item("minecraft:netherite_pickaxe", 971, 1, 2031, 0, 0, kItemIsDamageable | kItemHasTool);

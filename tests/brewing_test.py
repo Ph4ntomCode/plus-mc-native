@@ -43,10 +43,12 @@ Layout notes (verified against the 26.2 codecs, see docs/PHASE3.md):
     32..40 hotbar. window 0 is the player's own menu (0 result, 1..4 grid,
     5..8 armour, 9..35 main, 36..44 hotbar, 45 offhand).
 """
-import os, re, shutil, socket, struct, subprocess, sys, tempfile, threading, time, zlib
+import os, re, shutil, socket, struct, subprocess, sys, tempfile, threading, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from nbt_component import chat_text  # noqa: E402
+import wire_client
+from wire_client import make_frame, read_packet
 
 PROTO = 776
 HOST = "127.0.0.1"
@@ -110,10 +112,6 @@ BREW_TICKS = 400         # PotionBrewing.BREWING_TIME_SECONDS = 20
 FUEL_USES = 20           # BrewingStandBlockEntity.FUEL_USES
 TICK_SCALE = 20          # PLUSMC_TICK_SCALE: 20 game ticks per real tick
 
-# The packet clock: one recognized serverbound packet per game tick (the
-# survival clock advances on packets, so the bot talks while it waits).
-TICK_MS = 0.055
-
 
 # --- framing ----------------------------------------------------------------
 
@@ -144,55 +142,6 @@ def rd_varint(buf, pos=0):
 def rd_string(buf, pos=0):
     length, pos = rd_varint(buf, pos)
     return buf[pos:pos + length].decode(), pos + length
-
-
-def recv_exact(sock, n):
-    chunks, got = [], 0
-    while got < n:
-        c = sock.recv(n - got)
-        if not c:
-            raise EOFError(f"EOF {got}/{n}")
-        chunks.append(c)
-        got += len(c)
-    return b"".join(chunks)
-
-
-def recv_varint_bytes(sock):
-    out = b""
-    for _ in range(5):
-        b = recv_exact(sock, 1)
-        out += b
-        if not (b[0] & 0x80):
-            return out
-    raise AssertionError("varint too long")
-
-
-def make_frame(payload, threshold):
-    if threshold < 0:
-        return varint(len(payload)) + payload
-    if len(payload) < threshold:
-        body = varint(0) + payload
-    else:
-        body = varint(len(payload)) + zlib.compress(payload)
-    return varint(len(body)) + body
-
-
-def read_frame(sock, threshold):
-    ln, _ = rd_varint(recv_varint_bytes(sock))
-    if threshold < 0:
-        return recv_exact(sock, ln)
-    dl_raw = recv_varint_bytes(sock)
-    data_len, nbytes = rd_varint(dl_raw)
-    data = recv_exact(sock, ln - nbytes)
-    if data_len != 0:
-        data = zlib.decompress(data)
-    return data
-
-
-def read_packet(sock, threshold):
-    frame = read_frame(sock, threshold)
-    pid, off = rd_varint(frame)
-    return pid, frame[off:]
 
 
 def position(x, y, z):
@@ -393,17 +342,25 @@ def use_item_on_body(x, y, z, face, seq):
 class Bot:
     def __init__(self, name, port):
         self.name = name
-        self.sock = socket.create_connection((HOST, port), timeout=10)
+        self.sock = wire_client.transport(HOST, port, timeout=10)
         self.sock.settimeout(10)
         self.threshold = -1
+        # The read side belongs to a thread from the first drain after the join
+        # (`wire_client.Reader`): a windowed drain that reads the socket itself
+        # can abandon a half-taken packet when its window closes, which leaves
+        # every packet after it garbage, and it can also miss a keep-alive.
+        self.reader = wire_client.Reader(self.sock, self)
         self.entity_id = 0
         self.seq = 1
 
     def send(self, pid, body=b""):
-        self.sock.sendall(make_frame(varint(pid) + body, self.threshold))
+        self.reader.send(pid, body)
 
     def recv(self):
         return read_packet(self.sock, self.threshold)
+
+    def start_reader(self):
+        self.reader.start()
 
     def close(self):
         try:
@@ -466,26 +423,15 @@ class Bot:
 
 
 def drain(bot, timeout=1.5):
-    packets = []
-    end = time.time() + timeout
-    while time.time() < end:
-        try:
-            bot.sock.settimeout(max(0.05, end - time.time()))
-            pid, body = bot.recv()
-        except (socket.timeout, EOFError):
-            break
-        finally:
-            bot.sock.settimeout(10)
-        packets.append((pid, body))
-        if pid == CB_KEEP_ALIVE:
-            bot.send(SB_KEEP_ALIVE, body[:8])
-    return packets
+    """Every packet the reader thread queued in the next `timeout`
+    seconds."""
+    return wire_client.drain(bot, timeout)
 
 
-def tick(bot, count):
-    for _ in range(count):
-        bot.send(SB_FLYING, bytes([1]))
-        time.sleep(TICK_MS)
+# (There is deliberately no `tick` helper here: the brew's clock is the *world*
+# tick, multiplied by `PLUSMC_TICK_SCALE`, and no assertion in this file measures
+# the player's survival tick. A ping/pong barrier would not help either — it
+# bounds survival ticks, and the 400 ticks of a brew are not those.)
 
 
 def all_of(packets, pid):
@@ -628,10 +574,12 @@ START = time.time()
 
 
 def main():
-    if len(sys.argv) < 2:
+    if len(sys.argv) < 2 and not wire_client.replaying():
         print(f"Usage: {sys.argv[0]} /path/to/plusmc", file=sys.stderr)
+        print(f"   or: PLUSMC_REPLAY=transcript.jsonl {sys.argv[0]}"
+              "  (no binary needed)", file=sys.stderr)
         return 1
-    binary = os.path.realpath(sys.argv[1])
+    binary = os.path.realpath(sys.argv[1]) if len(sys.argv) > 1 else ""
     data_root = os.path.join(os.path.dirname(__file__), "..", "data", "vanilla")
     world = tempfile.mkdtemp(prefix="plusmc-brewing-")
     # The same fixture chunk the other survival tests copy: brewing needs no
@@ -643,19 +591,24 @@ def main():
     env["PLUSMC_KEEPALIVE_TIMEOUT_MS"] = "300000"
     env["PLUSMC_DAY_CYCLE"] = "0"
     env["PLUSMC_TICK_SCALE"] = str(TICK_SCALE)
+    # Pinned for consistency with the rest of the suite (and so that no test
+    # added here later inherits a wall-clock survival tick). Nothing in this file
+    # asserts a survival-tick quantity: the brewing stand brews on the *world*
+    # tick, and the bot is in creative, so the player's own clock has no hand in
+    # what is checked.
+    env["PLUSMC_SURVIVAL_CLOCK"] = "packet"
     STAND_Y = 70
 
     proc = None
     try:
         step(f"world dir: {world}")
-        proc = subprocess.Popen(
+        proc, port = wire_client.start_server(
             [binary, "--host", "127.0.0.1", "--port", "0", "--motd", "brewing test",
              "--offline-mode", "--gamemode", "1", "--data", data_root,
-             "--world", world, "--no-flat-world"],
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
-        port = wait_listening(proc)
+             "--world", world, "--no-flat-world"], wait_listening, env=env)
 
         bot = Bot("BrewBot", port)
+        wire_client.record(bot, note="brewing-wire: the stand, its recipes, the fuel")
         bot.join()
         screen = Screen(bot)
         screen.observe(drain(bot, 1.2))
@@ -764,8 +717,9 @@ def main():
         # time the click's own drain ends, because the world tick burns the unit
         # on its very next pass: the fuel is a counter, not a flame.
         brew += feed(powder, SLOT_FUEL)
-        assert screen.slots[SLOT_FUEL] is None, \
-            f"the fuel unit is consumed into uses: {screen.slots[SLOT_FUEL]}"
+        # Blaze powder grants internal fuel uses but remains in the fuel slot.
+        assert screen.slots[SLOT_FUEL] == plain(ITEM_BLAZE_POWDER, 1), \
+            f"fuel remains while its uses burn: {screen.slots[SLOT_FUEL]}"
         assert screen.slots[SLOT_INGREDIENT] == plain(ITEM_NETHER_WART, 1), screen.slots
         step("  fed three water bottles, a nether wart and a blaze powder")
 

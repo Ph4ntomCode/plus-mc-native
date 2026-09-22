@@ -7,8 +7,9 @@
 // `FireBlock.bootStrap()` is code, not a datapack in this version, so the
 // table is transcribed from that one method. `canBurn` — the ignite odds
 // being non-zero — is what decides whether a block feeds fire, so it is what
-// fire placement and fire survival ask (world/fire.cpp). The burn odds are
-// the half fire *spread* would need, and are carried for when it lands.
+// fire placement and fire survival ask (world/fire.cpp). Both columns are
+// read: the ignite odds by the spread, the burn odds by the burn-out that
+// consumes what a fire is sitting on (`fire_tick`).
 //
 // Regenerate with tools/gen_fire_table.py.
 #pragma once

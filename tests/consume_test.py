@@ -42,10 +42,12 @@ packets that describe them:
 
 Run: consume_test.py /path/to/plusmc
 """
-import os, re, shutil, socket, struct, subprocess, sys, tempfile, threading, time, zlib
+import os, re, shutil, socket, struct, subprocess, sys, tempfile, threading, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from nbt_component import chat_text  # noqa: E402
+import wire_client
+from wire_client import make_frame, read_packet
 
 PROTO = 776
 HOST = "127.0.0.1"
@@ -77,6 +79,12 @@ COOLDOWN_CHORUS_FRUIT = 20  # UseCooldown.ticks() for its 1.0 second
 TICKS_DEFAULT = 32
 TICKS_HONEY_BOTTLE = 40
 
+# The duration the Golden Apple's Regeneration is granted with, which is the
+# number the update_mob_effect packet this test reads carries (the item's own
+# `on_consume_effects`). With the packet clock it is also a number the test can
+# land on exactly.
+REGEN_TICKS = 100
+
 # ClientboundUpdateMobEffectPacket's flag bits (src/protocol/ids.h).
 FLAG_VISIBLE = 2
 FLAG_SHOW_ICON = 4
@@ -89,6 +97,7 @@ CB_DAMAGE_EVENT = 0x19
 CB_ENTITY_EVENT = 0x22
 CB_KEEP_ALIVE = 0x2C
 CB_PLAYER_POSITION = 0x48
+CB_PONG = 0x3E
 CB_REMOVE_MOB_EFFECT = 0x4E
 CB_SET_HEALTH = 0x68
 CB_SYSTEM_CHAT = 0x79
@@ -98,6 +107,7 @@ CB_UPDATE_MOB_EFFECT = 0x84
 SB_CHAT_COMMAND = 0x07
 SB_FLYING = 0x21
 SB_KEEP_ALIVE = 0x1C
+SB_PING_REQUEST = 0x26
 SB_SET_CARRIED_ITEM = 0x35
 SB_USE_ITEM = 0x43
 
@@ -107,9 +117,6 @@ SLOT_MENU_HOTBAR_FIRST = 36
 
 # Infinite duration is written as a varint of -1, i.e. the unsigned maximum.
 UNSIGNED_MAX = 0xFFFFFFFF
-
-# The packet clock: one recognized serverbound packet per game tick.
-TICK_MS = 0.055
 
 
 # --- framing ----------------------------------------------------------------
@@ -141,54 +148,6 @@ def rd_varint(buf, pos=0):
 def rd_string(buf, pos=0):
     ln, pos = rd_varint(buf, pos)
     return buf[pos:pos + ln].decode("utf-8"), pos + ln
-
-
-def recv_exact(sock, n):
-    chunks, got = [], 0
-    while got < n:
-        c = sock.recv(n - got)
-        if not c:
-            raise EOFError(f"EOF {got}/{n}")
-        chunks.append(c)
-        got += len(c)
-    return b"".join(chunks)
-
-
-def recv_varint_bytes(sock):
-    out = b""
-    while True:
-        c = recv_exact(sock, 1)
-        out += c
-        if not (c[0] & 0x80):
-            return out
-
-
-def make_frame(payload, threshold):
-    if threshold < 0:
-        return varint(len(payload)) + payload
-    if len(payload) < threshold:
-        body = varint(0) + payload
-    else:
-        body = varint(len(payload)) + zlib.compress(payload)
-    return varint(len(body)) + body
-
-
-def read_frame(sock, threshold):
-    ln, _ = rd_varint(recv_varint_bytes(sock))
-    if threshold < 0:
-        return recv_exact(sock, ln)
-    dl_raw = recv_varint_bytes(sock)
-    data_len, nbytes = rd_varint(dl_raw)
-    data = recv_exact(sock, ln - nbytes)
-    if data_len != 0:
-        data = zlib.decompress(data)
-    return data
-
-
-def read_packet(sock, threshold):
-    frame = read_frame(sock, threshold)
-    pid, off = rd_varint(frame)
-    return pid, frame[off:]
 
 
 # --- decoders ---------------------------------------------------------------
@@ -318,9 +277,14 @@ def read_entity_event(body):
 class Bot:
     def __init__(self, name, port):
         self.name = name
-        self.sock = socket.create_connection((HOST, port), timeout=10)
+        self.sock = wire_client.transport(HOST, port, timeout=10)
         self.sock.settimeout(10)
         self.threshold = -1
+        # The read side belongs to a thread from the first drain after the join
+        # (`wire_client.Reader`): a windowed drain that reads the socket itself
+        # can abandon a half-taken packet when its window closes, which leaves
+        # every packet after it garbage, and it can also miss a keep-alive.
+        self.reader = wire_client.Reader(self.sock, self)
         self.entity_id = None
         # The last synchronize_player_position the server sent, which is the
         # only place the client is told where the server thinks it is: the join
@@ -329,13 +293,17 @@ class Bot:
         self.position = None
 
     def send(self, pid, body=b""):
-        self.sock.sendall(make_frame(varint(pid) + body, self.threshold))
+        self.reader.send(pid, body)
 
     def recv(self):
         pid, body = read_packet(self.sock, self.threshold)
         if pid == CB_PLAYER_POSITION:
             self.position = read_position(body)
         return pid, body
+
+    def start_reader(self):
+        self.reader.start()
+
 
     def close(self):
         try:
@@ -391,44 +359,18 @@ class Bot:
 
 
 def drain(bot, timeout=1.5):
-    packets = []
-    end = time.time() + timeout
-    while time.time() < end:
-        try:
-            bot.sock.settimeout(max(0.05, end - time.time()))
-            pid, body = bot.recv()
-            packets.append((pid, body))
-            if pid == CB_KEEP_ALIVE:
-                bot.send(SB_KEEP_ALIVE, body[:8])
-        except (socket.timeout, EOFError):
-            break
-        finally:
-            bot.sock.settimeout(10)
-    return packets
-
-
+    """Every packet the reader thread queued in the next `timeout`
+    seconds."""
+    return wire_client.drain(bot, timeout)
 def drain_quiet(bot, quiet=0.15, limit=2.0):
     """Drain until the server has been quiet for `quiet` seconds.
 
-    The fixed window `drain` above sits on the socket for its whole window even
-    when the server has already said everything it is going to say, and wall time
-    is not free here: the packet-driven survival clock turns every idle second
-    into 20 game ticks, which is exactly the length of a chorus fruit's cooldown.
+    The fixed window `drain` above waits out its whole window even when the
+    server has already said everything it is going to say, and wall time is not
+    free here: the packet-driven survival clock turns idle seconds into game
+    ticks, which is exactly the length of a chorus fruit's cooldown.
     """
-    packets = []
-    deadline = time.time() + limit
-    while time.time() < deadline:
-        try:
-            bot.sock.settimeout(quiet)
-            pid, body = bot.recv()
-        except (socket.timeout, EOFError):
-            break  # quiet for the whole window: the server is done
-        finally:
-            bot.sock.settimeout(10)
-        packets.append((pid, body))
-        if pid == CB_KEEP_ALIVE:
-            bot.send(SB_KEEP_ALIVE, body[:8])
-    return packets
+    return wire_client.drain_quiet(bot, quiet, limit)
 
 
 def all_of(packets, pid):
@@ -502,10 +444,53 @@ def last_health(packets, fallback):
 
 
 def tick(bot, count):
-    """Advance the packet-driven survival clock by `count` game ticks."""
+    """Advance the survival clock by exactly `count` game ticks.
+
+    The server runs with `PLUSMC_SURVIVAL_CLOCK=packet`, so the clock *is* these
+    packets: one tick each, and nothing at all while the test is not sending.
+    That is what makes the durations in this file measurements rather than
+    guesses. With the wall clock, every second spent waiting on a packet was
+    another twenty ticks, so a loaded machine shortened the effect under test —
+    which is why this test used to fail intermittently on a busy one.
+    """
     for _ in range(count):
         bot.send(SB_FLYING, bytes([1]))
-        time.sleep(TICK_MS)
+
+
+_PING_PAYLOAD = 0x1000
+
+
+def barrier(bot, ticks, timeout=2.0):
+    """Advance the clock exactly `ticks` and hand back everything the server
+    sent for them, in order — and nothing generated after them.
+
+    `handle_ping_request` echoes its payload, so a ping is a barrier: the pong
+    cannot be written until the server has processed every packet sent before
+    it, and TCP keeps the order. That is what lets a duration be asserted as an
+    exact tick count rather than "somewhere in this window" — the packets above
+    are counted, not timed, so neither a slow machine nor a fast one moves the
+    answer. The ping is itself a recognized serverbound packet and so is the
+    *last* of the `ticks` counted here (the survival clock's
+    `PLUSMC_SURVIVAL_CLOCK=packet` advances on every one of them).
+    """
+    global _PING_PAYLOAD
+    assert ticks >= 1, "a barrier is at least its own ping"
+    tick(bot, ticks - 1)
+    _PING_PAYLOAD += 1
+    payload = _PING_PAYLOAD
+    bot.reader.start()  # idempotent: the reader may not have been needed yet
+    bot.send(SB_PING_REQUEST, struct.pack(">i", payload))
+    out = []
+    deadline = time.time() + timeout
+    while True:
+        try:
+            pid, body = bot.reader.pop(max(0.05, deadline - time.time()))
+        except TimeoutError:
+            raise AssertionError(f"no pong for {payload:#x}: "
+                                 f"{[hex(p) for p, _ in out]}") from None
+        out.append((pid, body))
+        if pid == CB_PONG and struct.unpack(">i", body[:4])[0] == payload:
+            return out
 
 
 def use_item(bot):
@@ -647,10 +632,12 @@ class Harness:
 
 
 def main():
-    if len(sys.argv) < 2:
+    if len(sys.argv) < 2 and not wire_client.replaying():
         print(f"Usage: {sys.argv[0]} /path/to/plusmc", file=sys.stderr)
+        print(f"   or: PLUSMC_REPLAY=transcript.jsonl {sys.argv[0]}"
+              "  (no binary needed)", file=sys.stderr)
         return 1
-    binary = os.path.realpath(sys.argv[1])
+    binary = os.path.realpath(sys.argv[1]) if len(sys.argv) > 1 else ""
     data_root = os.path.join(os.path.dirname(__file__), "..", "data", "vanilla")
     world = tempfile.mkdtemp(prefix="plusmc-consume-")
     # One fixture chunk of real terrain is copied into the world, because the
@@ -664,18 +651,21 @@ def main():
     env["PLUSMC_KEEPALIVE_MS"] = "60000"
     env["PLUSMC_KEEPALIVE_TIMEOUT_MS"] = "300000"
     env["PLUSMC_DAY_CYCLE"] = "0"
+    # One tick per packet: this test measures tick durations (an effect's 100
+    # ticks, a 20-tick cooldown), so idle wall time must not be able to move the
+    # clock behind its assertions.
+    env["PLUSMC_SURVIVAL_CLOCK"] = "packet"
 
     proc = None
     try:
         step(f"world dir: {world}")
-        proc = subprocess.Popen(
+        proc, port = wire_client.start_server(
             [binary, "--host", "127.0.0.1", "--port", "0", "--motd", "consume test",
              "--offline-mode", "--gamemode", "0", "--data", data_root, "--world", world,
-             "--no-flat-world"],
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
-        port = wait_listening(proc)
+             "--no-flat-world"], wait_listening, env=env)
 
         bot = Bot("EatBot", port)
+        wire_client.record(bot, note="consume-wire: on_consume_effects, remainder, cooldown")
         bot.join()
         h = Harness(bot)
         join_packets = drain(bot, 1.2)
@@ -698,11 +688,17 @@ def main():
         # (health, food, or saturation crossing zero), so it syncs nothing.
         step("-> /effect give EatBot hunger 30 255, then let it drain the bar")
         h.command("effect give EatBot hunger 30 255")
-        tick(bot, 10)
-        drain(bot, 1.0)
-        # Clearing the effect is what stops the drain; the ticks its own command
-        # banks are the last of it.
-        packets = h.command("effect clear EatBot hunger")
+        # Forty ticks of amplifier-255 hunger: the effect's 1.28 exhaustion a
+        # tick has to burn the bar's five saturation points (4 exhaustion each)
+        # before the food number itself moves at all.
+        tick(bot, 40)
+        # The ticks above are what drain the bar, so their packets are part of
+        # this measurement; clearing the effect is what *stops* the drain. Which
+        # of the two drains carries the set_health is a question of the clock:
+        # with the packet clock the clear banks nothing of its own, and with the
+        # wall clock it used to bank a whole window of catch-up.
+        packets = drain(bot, 1.0)
+        packets += h.command("effect clear EatBot hunger")
         healths = [read_set_health(b) for b in all_of(packets, CB_SET_HEALTH)]
         assert healths, f"the drained bar must be synced: {[hex(p) for p, _ in packets]}"
         _, food_before, saturation_before = healths[-1]
@@ -744,23 +740,41 @@ def main():
         step(f"  OK 10 damage landed as {landed} (4 absorbed)")
 
         # --- 3. both effects report themselves, on their own clocks ----------
-        step("-> tick 100 and watch both come off")
-        tick(bot, 100)
-        packets = drain(bot, 1.5)
+        # Regeneration was granted with exactly 100 ticks, and the clock is the
+        # packet count (`PLUSMC_SURVIVAL_CLOCK=packet`), so "100 ticks" is a
+        # number this test can land on instead of a window it hopes to see the
+        # packet in: 99 packets must leave it running and the 100th must end it.
+        # The barrier says which side of the count each removal fell on.
+        #
+        # The count starts at the tick the eat granted it (the last packet of
+        # `h.eat`'s own batch); the /damage in step 2 is the one packet sent
+        # since, so the barrier below has to leave one tick for the removal.
+        since_grant = 1
+        step(f"-> tick {REGEN_TICKS - 1}: Absorption gone, Regeneration alive")
+        packets = barrier(bot, REGEN_TICKS - since_grant - 1)
         removed = removals(packets)
-        assert (bot.entity_id, EFFECT_REGENERATION) in removed, \
-            f"Regeneration must expire after its 100 ticks: {removed}"
         # Absorption is not on a countdown at all: AbsorptionMobEffect's tick
         # removes it the tick it finds no absorption hearts left, and the hit
-        # above spent all four. So its removal lands on the *first* tick of this
-        # batch, a full 2400 ticks before the duration it was granted with.
-        assert (bot.entity_id, EFFECT_ABSORPTION) in removed, \
-            f"Absorption must remove itself once spent: {removed}"
-        assert removed.index((bot.entity_id, EFFECT_ABSORPTION)) < \
-            removed.index((bot.entity_id, EFFECT_REGENERATION)), removed
+        # above spent all four — so it is gone on the *first* tick of the batch,
+        # a full 2400 ticks before the duration it was granted with, and
+        # Regeneration is still running 99 ticks in.
+        assert removed == [(bot.entity_id, EFFECT_ABSORPTION)], \
+            f"only Absorption may be gone at tick {REGEN_TICKS - 1} of " \
+            f"{REGEN_TICKS}: {removed}"
+        h.health = last_health(packets, h.health)
+
+        step(f"-> tick {REGEN_TICKS}: Regeneration comes off, not a tick earlier")
+        packets = barrier(bot, 1)
+        removed = removals(packets)
+        # One packet after the last: the duration reaching zero is what removes
+        # it (MobEffectInstance.tickDownDuration), so the 100th tick after the
+        # grant is the one that reports the removal and the 99th does not.
+        assert removed == [(bot.entity_id, EFFECT_REGENERATION)], \
+            f"Regeneration must expire on exactly its {REGEN_TICKS}th tick, " \
+            f"never before: {removed}"
         h.health = last_health(packets, h.health)
         step("  OK Absorption removed itself where the hearts ran out, Regeneration "
-             "at 100 ticks")
+             f"on exactly the {REGEN_TICKS}th tick")
 
         # --- 4. a milk bucket clears everything ------------------------------
         step("-> /effect give EatBot speed 30 1")
@@ -809,7 +823,7 @@ def main():
         # use is refused outright and nothing below would happen at all.
         step("-> drain the bar again (a stew is refused at a full one)")
         h.command("effect give EatBot hunger 30 255")
-        tick(bot, 10)
+        tick(bot, 40)
         drain(bot, 1.0)
         h.command("effect clear EatBot hunger")
 
@@ -924,22 +938,57 @@ def main():
 
         # ...and the server clears it on its own clock: the range ends `ticks`
         # ticks after it started, and the client is told with a duration of 0
-        # (ServerItemCooldowns.onCooldownEnded).
-        step(f"-> tick {COOLDOWN_CHORUS_FRUIT} and watch the cooldown be cleared")
-        tick(bot, COOLDOWN_CHORUS_FRUIT)
-        packets = drain(bot, 1.2)
+        # (ServerItemCooldowns.onCooldownEnded). Both halves of that are exact
+        # here: `ItemCooldowns.add` sets `end = tickCount + 20` and `tick`
+        # reports the group the tick it reaches it, so tick 19 must still be
+        # silent and tick 20 must clear it. The refused use above is the one
+        # packet sent since it started, which is the count the barrier is
+        # measured against.
+        since_start = 1
+        step(f"-> tick {COOLDOWN_CHORUS_FRUIT - 1}: still on cooldown")
+        packets = barrier(bot, COOLDOWN_CHORUS_FRUIT - 1 - since_start)
+        ends = [read_cooldown(b) for b in all_of(packets, CB_COOLDOWN)]
+        assert ends == [], \
+            f"the cooldown must still be running at {COOLDOWN_CHORUS_FRUIT - 1} " \
+            f"of {COOLDOWN_CHORUS_FRUIT} ticks: {ends}"
+        step(f"-> tick {COOLDOWN_CHORUS_FRUIT}: the client is told it is over")
+        packets = barrier(bot, 1)
         ends = [read_cooldown(b) for b in all_of(packets, CB_COOLDOWN)]
         assert ends == [(CHORUS_FRUIT_GROUP, 0)], ends
-        # Now the fruit works again, which is the other half of the gate.
+        # Now the fruit works again, which is the other half of the gate — and
+        # the second use is `consume_ticks` long on the same clock, so one tick
+        # short of it the fruit must still be un-eaten.
         step("-> use the second fruit, now that the cooldown is over")
         use_item(bot)
-        tick(bot, TICKS_DEFAULT)
-        packets = drain(bot, 1.2)
-        assert find(packets, CB_PLAYER_POSITION) is not None, \
-            f"the fruit must be usable again: {[hex(p) for p, _ in packets]}"
+        packets = barrier(bot, TICKS_DEFAULT - 1)
+        assert find(packets, CB_PLAYER_POSITION) is None, \
+            f"a {TICKS_DEFAULT}-tick use must not finish one tick early: " \
+            f"{[hex(p) for p, _ in packets]}"
+        assert not all_of(packets, CB_COOLDOWN), "and must not have re-locked yet"
+        packets = barrier(bot, 1)
+        # What the gate guarantees is that the use *ran*, and that is what is
+        # asserted: `UseCooldown.apply` re-locks the item for its full duration
+        # and `ItemStack.consume(1, user)` empties the hand. The hop itself is
+        # deliberately not asserted here, because it is not deterministic in
+        # this world. `TeleportRandomlyConsumeEffect` rolls sixteen candidates
+        # and `LivingEntity.randomTeleport` refuses every one of them with no
+        # floor under it or a box that is not free — and this fixture is a single
+        # chunk of dark forest, so two thirds of a *second* hop's candidates fall
+        # in the air beside it, and most of the rest land inside a hill, a canopy
+        # or a pool. The first fruit above already proves the hop lands when the
+        # world has ground under the roll; here the fruit can legitimately be
+        # eaten without going anywhere, which is exactly what vanilla does (the
+        # effect's return value does not undo the consume).
         assert [read_cooldown(b) for b in all_of(packets, CB_COOLDOWN)] == \
-            [(CHORUS_FRUIT_GROUP, COOLDOWN_CHORUS_FRUIT)], "and re-lock itself"
-        step("  OK cleared at 20 ticks, and the second fruit was eaten")
+            [(CHORUS_FRUIT_GROUP, COOLDOWN_CHORUS_FRUIT)], \
+            f"the second use must run and re-lock: {[hex(p) for p, _ in packets]}"
+        sets = all_of(packets, CB_CONTAINER_SET_SLOT)
+        assert sets, f"and consume the stack: {[hex(p) for p, _ in packets]}"
+        _, _, emptied_slot, stack = decode_set_slot(sets[-1])
+        assert emptied_slot == slot and stack is None, \
+            f"the last fruit must empty the hand: {emptied_slot} {stack}"
+        step(f"  OK cleared on exactly tick {COOLDOWN_CHORUS_FRUIT}, and the second "
+             f"fruit was eaten on its {TICKS_DEFAULT}th")
 
         # --- 8. an ominous bottle is consumed and silent ---------------------
         step("-> /give EatBot minecraft:ominous_bottle 1 (play_sound only)")
@@ -961,7 +1010,7 @@ def main():
         bot.close()
     finally:
         proc.terminate()
-        proc.wait(timeout=5)
+        proc.wait(timeout=15)
     print("\nPASS: consume test")
     return 0
 

@@ -29,6 +29,7 @@ import os, socket, struct, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import craft_test as ct
+import wire_client
 from craft_test import (Bot, Menu, drain, find, give, rd_string, rd_varint,
                         varint, wait_listening, CB_CONTAINER_SET_CONTENT,
                         CB_KEEP_ALIVE)
@@ -287,29 +288,35 @@ class BookBot(Bot):
 
 
 def main():
-    if len(sys.argv) < 2:
+    if len(sys.argv) < 2 and not wire_client.replaying():
         print(f"Usage: {sys.argv[0]} /path/to/plusmc", file=sys.stderr)
+        print(f"   or: PLUSMC_REPLAY=transcript.jsonl {sys.argv[0]}"
+              "  (no binary needed)", file=sys.stderr)
         return 1
-    binary = os.path.realpath(sys.argv[1])
+    binary = os.path.realpath(sys.argv[1]) if len(sys.argv) > 1 else ""
     data_root = os.path.join(os.path.dirname(__file__), "..", "data", "vanilla")
     world = tempfile.mkdtemp(prefix="plusmc-recipe-book-")
     env = dict(os.environ)
     env["PLUSMC_KEEPALIVE_MS"] = "1200"
     env["PLUSMC_KEEPALIVE_TIMEOUT_MS"] = "4000"
     env["PLUSMC_DAY_CYCLE"] = "0"
+    # The survival tick counts packets (one tick each, no wall-time catch-up), so
+    # a drain banks no ticks. This file's subject is the recipe book's own state —
+    # placed recipes, settings, seen recipes, the ghost recipe in the grid — and
+    # no step in it is a survival-tick duration.
+    env["PLUSMC_SURVIVAL_CLOCK"] = "packet"
 
     proc = None
     try:
         print(f"world dir: {world}")
-        proc = subprocess.Popen(
+        proc, port = wire_client.start_server(
             [binary, "--host", "127.0.0.1", "--port", "0", "--motd", "recipe book test",
              "--offline-mode", "--gamemode", "1", "--data", data_root,
-             "--world", world],
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
-        port = wait_listening(proc)
+             "--world", world], wait_listening, env=env)
 
         print("Connecting bot...")
         bot = BookBot("BookBot", port)
+        wire_client.record(bot, note="recipe-book-join: the book's state and its writes")
         bot.join()
         join_packets = list(bot.seen)
 
@@ -512,7 +519,13 @@ def main():
         bot.send(SB_RECIPE_BOOK_SEEN_RECIPE, varint(display_id))
         bot.send(0x00, varint(0))  # an empty chat message keeps the socket honest
         drain(bot, 0.6)
-        assert bot.sock.fileno() != -1, "the session dropped after a book packet"
+        # The session must still be up after the book packet. Live that is the
+        # socket's own answer (`fileno() == -1` once the server has closed it);
+        # a replay has no socket to ask, so it says so instead of passing.
+        if not wire_client.skip_server_check(
+                "the session liveness check after the book packet (a replay has "
+                "no socket to ask)"):
+            assert bot.sock.fileno() != -1, "the session dropped after a book packet"
         print("  recipe_book / displayed_recipe were accepted without dropping the session")
 
         print("OK — the recipe book is sent at join and place_recipe fills the grid")

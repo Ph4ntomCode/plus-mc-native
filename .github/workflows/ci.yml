@@ -56,6 +56,13 @@ jobs:
       - name: "Test (ctest: smoke + fixture + integration where data is present)"
         run: ctest --test-dir build --output-on-failure
 
+      # The Tier-A gate (docs/PLAN.md §3.1) is the criterion Phase 3 is judged
+      # against, so it is required by name rather than left to the aggregate
+      # run above. It is one session walking the whole Tier-A list in order —
+      # a regression that only appears when two features meet fails here.
+      - name: "Tier-A gate (phase-3 exit criterion)"
+        run: ctest --test-dir build -L tier-a --output-on-failure
+
   fuzz:
     name: fuzz (protocol parsing, 120s budget)
     runs-on: ubuntu-latest

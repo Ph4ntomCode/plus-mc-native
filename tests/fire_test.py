@@ -32,12 +32,23 @@ test lays itself with real `use_item_on` packets:
   * ...and extinguishes the player who was standing in it: a second shared-flags
     packet with the on-fire bit clear, and no further `in_fire` damage.
 
+Fire has two clocks and this test uses both. The player's own burning countdown
+is a *survival*-tick quantity, and the server counts packets for it
+(`PLUSMC_SURVIVAL_CLOCK=packet`): one recognized serverbound packet is one tick
+and idle wall time is none, so the twenty ticks between catching fire and the
+in_fire hit that starts it are a count `wire_client.barrier` can bound on both
+sides. The fire *block* (its ageing and spread) and the thrown bottle's flight
+run on the server's own 50 ms world tick, which is real time — `tick()` gives
+that clock the same wall time it always did, and is documented as doing so.
+
 Run: fire_test.py /path/to/plusmc
 """
-import os, re, shutil, socket, struct, subprocess, sys, tempfile, threading, time, zlib
+import os, re, shutil, socket, struct, subprocess, sys, tempfile, threading, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from nbt_component import chat_text  # noqa: E402
+import wire_client
+from wire_client import make_frame, read_packet
 
 PROTO = 776
 HOST = "127.0.0.1"
@@ -140,55 +151,6 @@ def rd_varint(buf, pos=0):
 def rd_string(buf, pos=0):
     ln, pos = rd_varint(buf, pos)
     return buf[pos:pos + ln].decode("utf-8"), pos + ln
-
-
-def recv_exact(sock, n):
-    chunks, got = [], 0
-    while got < n:
-        c = sock.recv(n - got)
-        if not c:
-            raise EOFError(f"EOF {got}/{n}")
-        chunks.append(c)
-        got += len(c)
-    return b"".join(chunks)
-
-
-def recv_varint_bytes(sock):
-    out = b""
-    while True:
-        c = recv_exact(sock, 1)
-        out += c
-        if not (c[0] & 0x80):
-            return out
-
-
-def make_frame(payload, threshold):
-    if threshold < 0:
-        return varint(len(payload)) + payload
-    if len(payload) < threshold:
-        body = varint(0) + payload
-    else:
-        body = varint(len(payload)) + zlib.compress(payload)
-    return varint(len(body)) + body
-
-
-def read_frame(sock, threshold):
-    ln_raw = recv_varint_bytes(sock)
-    ln, _ = rd_varint(ln_raw)
-    if threshold < 0:
-        return recv_exact(sock, ln)
-    dl_raw = recv_varint_bytes(sock)
-    data_len, nbytes = rd_varint(dl_raw)
-    data = recv_exact(sock, ln - nbytes)
-    if data_len != 0:
-        data = zlib.decompress(data)
-    return data
-
-
-def read_packet(sock, threshold):
-    frame = read_frame(sock, threshold)
-    pid, off = rd_varint(frame)
-    return pid, frame[off:]
 
 
 def position(x, y, z):
@@ -386,25 +348,46 @@ def read_shared_flags(body, wanted):
     return values
 
 
+def on_fire_bits(packets, eid):
+    """Every shared-flags byte this drain carried for `eid`, in order.
+    `Entity.setSharedFlagOnFire` publishes the on-fire bit on change only, so
+    the *last* one is the current state and the sequence is the transitions."""
+    bits = []
+    for body in all_of(packets, CB_SET_ENTITY_DATA):
+        read = read_shared_flags(body, eid)
+        if read is not None and SHARED_FLAGS_INDEX in read:
+            bits.append(read[SHARED_FLAGS_INDEX])
+    return bits
+
+
 # --- the client -------------------------------------------------------------
 
 class Bot:
     def __init__(self, name, port):
         self.name = name
-        self.sock = socket.create_connection((HOST, port), timeout=10)
+        self.sock = wire_client.transport(HOST, port, timeout=10)
         self.sock.settimeout(10)
         self.threshold = -1
+        # The read side belongs to a thread from the first drain after the join
+        # (`wire_client.Reader`): a windowed drain that reads the socket itself
+        # can abandon a half-taken packet when its window closes, which leaves
+        # every packet after it garbage, and it can also miss a keep-alive.
+        self.reader = wire_client.Reader(self.sock, self)
         self.entity_id = None
         self.position = None
 
     def send(self, pid, body=b""):
-        self.sock.sendall(make_frame(varint(pid) + body, self.threshold))
+        self.reader.send(pid, body)
 
     def recv(self):
         pid, body = read_packet(self.sock, self.threshold)
         if pid == CB_PLAYER_POSITION:
             self.position = struct.unpack(">ddd", body[0:24])
         return pid, body
+
+    def start_reader(self):
+        self.reader.start()
+
 
     def close(self):
         try:
@@ -463,28 +446,21 @@ class Bot:
 
 
 def drain(bot, timeout=1.2):
-    packets = []
-    end = time.time() + timeout
-    while time.time() < end:
-        try:
-            bot.sock.settimeout(max(0.05, end - time.time()))
-            pid, body = bot.recv()
-            packets.append((pid, body))
-            if pid == CB_KEEP_ALIVE:
-                bot.send(SB_KEEP_ALIVE, body[:8])
-        except (socket.timeout, EOFError):
-            break
-        finally:
-            bot.sock.settimeout(10)
-    return packets
-
-
+    """Every packet the reader thread queued in the next `timeout`
+    seconds."""
+    return wire_client.drain(bot, timeout)
 def tick(bot, count):
-    """Advance the server's packet-driven clock: one flying packet per 50 ms.
+    """Advance the survival clock by exactly `count` game ticks and give the
+    world clock `count` packets' worth of real time.
 
-    The *survival* tick (which is what burns the player) rides this clock, while
-    the *world* tick that flies a thrown bottle runs on the server's own 50 ms
-    main loop.
+    The server runs with `PLUSMC_SURVIVAL_CLOCK=packet`, so the survival tick
+    (which is what burns the player) advances one tick per `flying` packet and
+    the sleep below no longer has any hand in it. The sleep is here for the
+    *world* clock the rest of this test leans on: the fire block's ageing and
+    spread, and the flight of the thrown water bottle, run on the server's own
+    50 ms main loop, which is real time. Where a survival-tick count is asserted
+    (`wire_client.barrier`) the sleep is not used — those steps need no world
+    time at all.
     """
     for _ in range(count):
         bot.send(SB_FLYING, bytes([1]))
@@ -606,27 +582,33 @@ def wait_listening(proc, timeout=20):
 
 
 def main():
-    if len(sys.argv) < 2:
+    if len(sys.argv) < 2 and not wire_client.replaying():
         print(f"Usage: {sys.argv[0]} /path/to/plusmc", file=sys.stderr)
+        print(f"   or: PLUSMC_REPLAY=transcript.jsonl {sys.argv[0]}"
+              "  (no binary needed)", file=sys.stderr)
         return 1
-    binary = os.path.realpath(sys.argv[1])
+    binary = os.path.realpath(sys.argv[1]) if len(sys.argv) > 1 else ""
     data_root = os.path.join(os.path.dirname(__file__), "..", "data", "vanilla")
     world = tempfile.mkdtemp(prefix="plusmc-fire-")
     env = dict(os.environ)
     env["PLUSMC_KEEPALIVE_MS"] = "60000"
     env["PLUSMC_KEEPALIVE_TIMEOUT_MS"] = "300000"
     env["PLUSMC_DAY_CYCLE"] = "0"
+    # The player's burning countdown is a survival-tick quantity, and this makes
+    # those ticks the test's own packets (one each, no wall-time catch-up) — see
+    # the module docstring. The world clock is untouched by it.
+    env["PLUSMC_SURVIVAL_CLOCK"] = "packet"
 
     proc = None
     try:
         step(f"world dir: {world}")
-        proc = subprocess.Popen(
+        proc, port = wire_client.start_server(
             [binary, "--host", HOST, "--port", "0", "--motd", "fire test",
              "--offline-mode", "--gamemode", "1", "--data", data_root, "--world", world],
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
-        port = wait_listening(proc)
+            wait_listening, env=env)
 
         bot = Bot("FireBot", port)
+        wire_client.record(bot, note="fire-wire: flint and steel, burning, dousing")
         bot.join()
         h = Harness(bot)
         join_packets = h.observe(drain(bot, 1.2))
@@ -701,10 +683,24 @@ def main():
         # walks the countdown up one tick at a time from `-getFireImmuneTicks()`
         # (a player's 20), so `in_fire` lands at once while catching takes a
         # full second; both are the same damage sink every other source uses.
-        packets = []
-        for _ in range(4):
-            tick(bot, 12)
-            packets += h.observe(drain(bot, 0.2))
+        #
+        # That second is twenty *survival* ticks, and the packet clock makes them
+        # a count: nineteen of them leave the countdown on -1 and the player
+        # merely *in* fire, and the twentieth reaches zero — which `fire_ignite`
+        # answers with `ignite_seconds(8)` (160 ticks) and the on-fire bit of the
+        # shared flags. Both sides of that are asserted below. (The loop this
+        # replaced sent forty-eight packets and let the wall clock supply the
+        # ticks, so it could not have told "sixteen" from "twenty".)
+        packets = h.observe(wire_client.barrier(bot, 19))
+        assert not [b for b in on_fire_bits(packets, bot.entity_id) if b & FLAG_ON_FIRE], \
+            f"the player must not be alight 19 ticks into the fire: {packets}"
+        packets += h.observe(wire_client.barrier(bot, 1))
+        assert [b for b in on_fire_bits(packets, bot.entity_id) if b & FLAG_ON_FIRE], \
+            f"the twentieth tick in fire ignites the player: {packets}"
+        # ...and the `on_fire` damage itself lands one tick later, because
+        # `burning.tick()` reads the countdown at the *start* of a tick (a player
+        # who catches at the end of tick 20 takes the first `on_fire` on 21).
+        packets += h.observe(wire_client.barrier(bot, 1))
         events = [read_damage_event(b) for b in all_of(packets, CB_DAMAGE_EVENT)]
         mine = [e for e in events if e["entity"] == bot.entity_id]
         in_fire = [e for e in mine if e["type"] == DMG_IN_FIRE]

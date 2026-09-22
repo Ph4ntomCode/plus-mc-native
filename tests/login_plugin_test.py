@@ -14,18 +14,28 @@ through login:
 No client-config assets are needed: the connection ends right after the
 login-acknowledged ack (the server's configuration read then fails cleanly).
 
+The client is `wire_client.RawClient` — the packet pair and a socket from
+`wire_client.transport` — and it is handed to `wire_client.record`, so a failing
+run leaves a transcript that can be replayed with no server:
+
 Usage: login_plugin_test.py /path/to/plusmc
+   or: PLUSMC_REPLAY=transcript.jsonl login_plugin_test.py   (no binary needed)
+
+A replay re-runs the whole exchange and says that the SIGTERM exit code is the
+server process's, not the wire's.
 """
 import os
 import pathlib
 import re
-import socket
 import struct
 import subprocess
 import sys
 import time
 
-BIN = pathlib.Path(sys.argv[1]).resolve()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import wire_client  # noqa: E402  (the shared client: transport, record, RawClient)
+
+BIN = pathlib.Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else None
 HOST = "127.0.0.1"
 PROTO = 776
 NAME = "PluginBot"
@@ -62,54 +72,9 @@ def rd_string(b: bytes, i: int = 0):
     return b[i:i + ln].decode("utf-8"), i + ln
 
 
-def recvn(sock, n):
-    chunks = []
-    got = 0
-    while got < n:
-        c = sock.recv(n - got)
-        if not c:
-            raise AssertionError(f"unexpected EOF (wanted {n}, got {got})")
-        chunks.append(c)
-        got += len(c)
-    return b"".join(chunks)
-
-
-def read_packet(sock, threshold: int):
-    raw = b""
-    while True:
-        c = recvn(sock, 1)
-        raw += c
-        if not (c[0] & 0x80):
-            break
-    ln, _ = rd_varint(raw)
-    if threshold < 0:
-        body = recvn(sock, ln)
-    else:
-        dl_raw = b""
-        while True:
-            c = recvn(sock, 1)
-            dl_raw += c
-            if not (c[0] & 0x80):
-                break
-        data_len, nbytes = rd_varint(dl_raw)
-        data = recvn(sock, ln - nbytes)
-        if data_len != 0:
-            import zlib
-            data = zlib.decompress(data)
-        body = data
-    pid, off = rd_varint(body)
-    return pid, body[off:]
-
-
-def make_frame(payload: bytes, threshold: int) -> bytes:
-    if threshold < 0:
-        return varint(len(payload)) + payload
-    body = varint(0) + payload
-    return varint(len(body)) + body
-
-
-def wait_for_listen_line(proc, deadline):
+def wait_listening(proc, timeout=15):
     assert proc.stdout is not None
+    deadline = time.time() + timeout
     while time.time() < deadline:
         line = proc.stdout.readline()
         if not line:
@@ -123,22 +88,22 @@ def wait_for_listen_line(proc, deadline):
 
 
 def main() -> None:
-    proc = subprocess.Popen(
+    if BIN is None and not wire_client.replaying():
+        print(f"Usage: {sys.argv[0]} /path/to/plusmc", file=sys.stderr)
+        print(f"   or: PLUSMC_REPLAY=transcript.jsonl {sys.argv[0]}"
+              "  (no binary needed)", file=sys.stderr)
+        return 1
+    proc, port = wire_client.start_server(
         [str(BIN), "--host", HOST, "--port", "0", "--motd", "plugin test", "--offline-mode"] +
         [arg for ch in CHANNELS for arg in ("--login-plugin-request", ch)],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-    )
-    port = wait_for_listen_line(proc, time.time() + 15)
+        wait_listening)
     try:
-        s = socket.create_connection((HOST, port), timeout=5)
-        s.settimeout(10)
-        threshold = -1
+        client = wire_client.RawClient(HOST, port, timeout=10)
+        wire_client.record(client, note="login-plugin: two sequential plugin requests")
 
         # Handshake -> Login Start.
-        s.sendall(make_frame(varint(0) + varint(PROTO) + varint(len(HOST)) + HOST.encode() +
-                             struct.pack(">H", port) + varint(2), -1))
-        s.sendall(make_frame(varint(0x00) + varint(len(NAME)) + NAME.encode() + b"\x00" * 16, -1))
+        client.handshake(2, PROTO, host=HOST)
+        client.send(0x00, varint(len(NAME)) + NAME.encode() + b"\x00" * 16)
 
         # The server sends one Login Plugin Request (0x04) per channel, message
         # ids 1..N, before Set Compression. The exchange is sequential: each
@@ -146,7 +111,7 @@ def main() -> None:
         # success + 2 bytes of data, request 2 refused.
         requests = []
         for want_id, want_channel in [(1, CHANNELS[0]), (2, CHANNELS[1])]:
-            pid, body = read_packet(s, threshold)
+            pid, body = client.recv()
             assert pid == 0x04, f"expected Login Plugin Request 0x04, got 0x{pid:02x}"
             msg_id, i = rd_varint(body)
             channel, i = rd_string(body, i)
@@ -154,10 +119,9 @@ def main() -> None:
             assert msg_id == want_id and channel == want_channel, (msg_id, channel)
             requests.append((msg_id, channel))
             if want_id == 1:
-                s.sendall(make_frame(varint(0x02) + varint(want_id) + b"\x01" +
-                                     varint(2) + b"ok", -1))
+                client.send(0x02, varint(want_id) + b"\x01" + varint(2) + b"ok")
             else:
-                s.sendall(make_frame(varint(0x02) + varint(want_id) + b"\x00", -1))
+                client.send(0x02, varint(want_id) + b"\x00")
         assert requests == [(1, CHANNELS[0]), (2, CHANNELS[1])], requests
         print("login plugin: two sequential requests answered (message ids + channels OK)")
 
@@ -165,10 +129,9 @@ def main() -> None:
         saw_compression = False
         saw_success = False
         for _ in range(4):
-            pid, body = read_packet(s, threshold)
+            pid, body = client.recv()
             if pid == 0x03 and not saw_compression:  # Set Compression (login)
-                t, _ = rd_varint(body)
-                threshold = t
+                client.threshold, _ = rd_varint(body)
                 saw_compression = True
             elif pid == 0x02:  # Login Success
                 u = body[:16]
@@ -182,23 +145,26 @@ def main() -> None:
         assert saw_compression and saw_success, (saw_compression, saw_success)
         print("login plugin: server proceeded to Set Compression + Login Success")
 
-        s.sendall(make_frame(varint(0x03), threshold))  # login acknowledged
-        s.close()
+        client.send(0x03)  # login acknowledged (framed at the new threshold)
+        client.close()
         print("login plugin: OK")
 
-        proc.terminate()
-        rc = proc.wait(timeout=5)
-        assert rc == 0, f"expected clean exit on SIGTERM, got {rc}"
-        print("graceful shutdown: OK")
+        if not wire_client.skip_server_check(
+                "the SIGTERM exit code (this run has no server process)"):
+            proc.terminate()
+            rc = proc.wait(timeout=5)
+            assert rc == 0, f"expected clean exit on SIGTERM, got {rc}"
+            print("graceful shutdown: OK")
     except BaseException:
-        if proc.poll() is None:
+        if proc is not None and proc.poll() is None:
             proc.kill()
             proc.wait()
         log = proc.stdout.read().decode("utf-8", "replace") if proc.stdout else ""
         sys.stderr.write("--- plusmc log ---\n" + log + "\n------------------\n")
         raise
     print("PASS")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main() or 0)

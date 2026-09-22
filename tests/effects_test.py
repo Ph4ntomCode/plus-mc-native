@@ -20,16 +20,25 @@ Status effects and enchantment protection, driven as a client drives them:
   * an effect that runs out sends remove_mob_effect on its own, and dying takes
     the effect set with it (the remove packet arrives before the respawn).
 
-The survival clock is the *packet* clock: one recognized serverbound packet
-turns banked wall time into game ticks. The test drives it with one-byte
-`flying` packets spaced 55 ms apart, so roughly one game tick lands per packet.
+The survival clock *counts packets* (`PLUSMC_SURVIVAL_CLOCK=packet`): one
+recognized serverbound packet is exactly one game tick, and idle wall time
+contributes none. Two things follow, and both are the point. A hit's size is
+only the number this test asserts when the 20-tick invulnerability window
+`LivingEntity.hurtServer` opens is *spent* beforehand — `Harness.settle` does
+that explicitly, where the wall clock used to expire it during the drains. And
+a duration is a count: `wire_client.barrier` (a ping whose pong cannot be
+written until the server has processed everything sent before it) lets the
+20-tick Speed effect be asserted two-sidedly — one tick short it is still
+there, on the 20th tick the removal arrives.
 
 Run: effects_test.py /path/to/plusmc
 """
-import os, re, socket, struct, subprocess, sys, tempfile, threading, time, zlib
+import os, re, socket, struct, subprocess, sys, tempfile, threading, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from nbt_component import chat_text  # noqa: E402
+import wire_client
+from wire_client import make_frame, read_packet
 
 PROTO = 776
 HOST = "127.0.0.1"
@@ -58,7 +67,6 @@ CB_UPDATE_ATTRIBUTES = 0x83
 CB_UPDATE_MOB_EFFECT = 0x84
 CB_KEEP_ALIVE = 0x2C
 
-SB_FLYING = 0x21
 SB_CLIENT_COMMAND = 0x0C
 SB_CONTAINER_CLICK = 0x12
 SB_CHAT = 0x09
@@ -78,8 +86,6 @@ SLOT_MENU_HOTBAR_FIRST = 36
 
 # Infinite duration is written as a varint of -1, i.e. the unsigned maximum.
 UNSIGNED_MAX = 0xFFFFFFFF
-
-TICK_MS = 0.055
 
 
 def varint(n):
@@ -109,54 +115,6 @@ def rd_varint(buf, pos=0):
 def rd_string(buf, pos=0):
     ln, pos = rd_varint(buf, pos)
     return buf[pos:pos + ln].decode("utf-8"), pos + ln
-
-
-def recv_exact(sock, n):
-    chunks, got = [], 0
-    while got < n:
-        c = sock.recv(n - got)
-        if not c:
-            raise EOFError(f"EOF {got}/{n}")
-        chunks.append(c)
-        got += len(c)
-    return b"".join(chunks)
-
-
-def recv_varint_bytes(sock):
-    out = b""
-    while True:
-        c = recv_exact(sock, 1)
-        out += c
-        if not (c[0] & 0x80):
-            return out
-
-
-def make_frame(payload, threshold):
-    if threshold < 0:
-        return varint(len(payload)) + payload
-    if len(payload) < threshold:
-        body = varint(0) + payload
-    else:
-        body = varint(len(payload)) + zlib.compress(payload)
-    return varint(len(body)) + body
-
-
-def read_frame(sock, threshold):
-    ln, _ = rd_varint(recv_varint_bytes(sock))
-    if threshold < 0:
-        return recv_exact(sock, ln)
-    dl_raw = recv_varint_bytes(sock)
-    data_len, nbytes = rd_varint(dl_raw)
-    data = recv_exact(sock, ln - nbytes)
-    if data_len != 0:
-        data = zlib.decompress(data)
-    return data
-
-
-def read_packet(sock, threshold):
-    frame = read_frame(sock, threshold)
-    pid, off = rd_varint(frame)
-    return pid, frame[off:]
 
 
 # --- decoders ---------------------------------------------------------------
@@ -291,16 +249,24 @@ def click_body(window, state, slot, button, mode, carried=(0, 0)):
 class Bot:
     def __init__(self, name, port):
         self.name = name
-        self.sock = socket.create_connection((HOST, port), timeout=10)
+        self.sock = wire_client.transport(HOST, port, timeout=10)
         self.sock.settimeout(10)
         self.threshold = -1
+        # The read side belongs to a thread from the first drain after the join
+        # (`wire_client.Reader`): a windowed drain that reads the socket itself
+        # can abandon a half-taken packet when its window closes, which leaves
+        # every packet after it garbage, and it can also miss a keep-alive.
+        self.reader = wire_client.Reader(self.sock, self)
         self.entity_id = None
 
     def send(self, pid, body=b""):
-        self.sock.sendall(make_frame(varint(pid) + body, self.threshold))
+        self.reader.send(pid, body)
 
     def recv(self):
         return read_packet(self.sock, self.threshold)
+
+    def start_reader(self):
+        self.reader.start()
 
     def close(self):
         try:
@@ -356,22 +322,9 @@ class Bot:
 
 
 def drain(bot, timeout=1.5):
-    packets = []
-    end = time.time() + timeout
-    while time.time() < end:
-        try:
-            bot.sock.settimeout(max(0.05, end - time.time()))
-            pid, body = bot.recv()
-            packets.append((pid, body))
-            if pid == CB_KEEP_ALIVE:
-                bot.send(SB_KEEP_ALIVE, body[:8])
-        except (socket.timeout, EOFError):
-            break
-        finally:
-            bot.sock.settimeout(10)
-    return packets
-
-
+    """Every packet the reader thread queued in the next `timeout`
+    seconds."""
+    return wire_client.drain(bot, timeout)
 def all_of(packets, pid):
     return [b for p, b in packets if p == pid]
 
@@ -437,13 +390,6 @@ def health_around_damage(packets):
             else:
                 before = read_set_health(body)
     return before, after
-
-
-def tick(bot, count):
-    """Advance the packet-driven survival clock by `count` game ticks."""
-    for _ in range(count):
-        bot.send(SB_FLYING, bytes([1]))
-        time.sleep(TICK_MS)
 
 
 def send_chat_command(bot, command):
@@ -518,9 +464,32 @@ class Harness:
             self.state = state
         return packets
 
+    def settle(self, ticks=20):
+        """Spend `ticks` survival ticks and fold what they synced into this
+        harness's view of the player, exactly as `command` does for a drain.
+
+        Under the packet clock this is how the 20-tick invulnerability window
+        `LivingEntity.hurtServer` opens on a *hit* gets spent before the next
+        one: inside it a second hit only lands for the part that exceeds the
+        first's raw damage, which would quietly turn "Resistance II takes 40%
+        off" into a statement about the window. The wall clock used to expire it
+        during the drains between two steps; the ticks are the test's now, so
+        they are spent on purpose.
+        """
+        packets = wire_client.barrier(self.bot, ticks)
+        healths = [read_set_health(b) for b in all_of(packets, CB_SET_HEALTH)]
+        if healths:
+            self.last_health = healths[-1][0]
+        return packets
+
     def hit(self, damage=10, type_name="player_attack"):
         """One /damage and the *delta* it took off the health bar, measured
-        across the damage_event so a regenerating player does not confuse it."""
+        across the damage_event so a regenerating player does not confuse it.
+
+        The window is spent first, so the delta is this hit and not what is left
+        of it after the previous one.
+        """
+        self.settle(20)
         # The health before the command ran: `command` below folds this drain's
         # own set_health back into the tracker, so the *prior* value has to be
         # taken first.
@@ -536,31 +505,35 @@ class Harness:
 
 
 def main():
-    if len(sys.argv) < 2:
+    if len(sys.argv) < 2 and not wire_client.replaying():
         print(f"Usage: {sys.argv[0]} /path/to/plusmc", file=sys.stderr)
+        print(f"   or: PLUSMC_REPLAY=transcript.jsonl {sys.argv[0]}"
+              "  (no binary needed)", file=sys.stderr)
         return 1
-    binary = os.path.realpath(sys.argv[1])
+    binary = os.path.realpath(sys.argv[1]) if len(sys.argv) > 1 else ""
     data_root = os.path.join(os.path.dirname(__file__), "..", "data", "vanilla")
     world = tempfile.mkdtemp(prefix="plusmc-effects-")
     env = dict(os.environ)
     # Only this test's own packets may advance the survival clock: a keep-alive
     # every 60 s is the clamped maximum, and the day cycle is frozen so nothing
-    # else ticks.
+    # else ticks. The clock counts *packets* (one tick each, no wall-time
+    # catch-up), so an effect's duration and the invulnerability window between
+    # two hits are the packets the test sends — not how long it spent draining.
     env["PLUSMC_KEEPALIVE_MS"] = "60000"
     env["PLUSMC_KEEPALIVE_TIMEOUT_MS"] = "300000"
     env["PLUSMC_DAY_CYCLE"] = "0"
+    env["PLUSMC_SURVIVAL_CLOCK"] = "packet"
 
     proc = None
     try:
         step(f"world dir: {world}")
-        proc = subprocess.Popen(
+        proc, port = wire_client.start_server(
             [binary, "--host", "127.0.0.1", "--port", "0", "--motd", "effects test",
              "--offline-mode", "--gamemode", "0", "--data", data_root, "--world", world,
-             "--no-flat-world"],
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
-        port = wait_listening(proc)
+             "--no-flat-world"], wait_listening, env=env)
 
         bot = Bot("EffBot", port)
+        wire_client.record(bot, note="effects-wire: /effect, /enchant, the expiry countdown")
         bot.join()
         h = Harness(bot)
         join_packets = drain(bot, 1.2)
@@ -705,15 +678,24 @@ def main():
         step(f"  OK armour and Protection IV turned 10 damage into {landed}")
 
         # --- 9. an effect that runs out reports itself -----------------------
-        step("-> /effect give EffBot speed 1 (20 ticks) then let it expire")
+        # `/effect give EffBot speed 1` is 20 ticks, and `MobEffectInstance
+        # .tickServer` spends one of them a tick and reports the expiry on the
+        # tick the countdown reaches zero — so the duration is a count this test
+        # can bound on both sides rather than a window it hopes was long enough.
+        step("-> /effect give EffBot speed 1 (20 ticks), then 19, then 1")
         packets = h.command("effect give EffBot speed 1")
         assert effects_of(packets)[-1][3] == 20, effects_of(packets)
-        tick(bot, 25)
-        packets = drain(bot, 1.0)
+        early = wire_client.barrier(bot, 19)
+        assert (bot.entity_id, EFFECT_SPEED) not in removals(early), \
+            f"the effect is still running at 19 of its 20 ticks: {removals(early)}"
+        assert speed_modifiers(early) == [], \
+            "and no modifier packet has left with it"
+        step("  OK still applied one tick short of its 20")
+        packets = wire_client.barrier(bot, 1)
         assert (bot.entity_id, EFFECT_SPEED) in removals(packets), \
             f"an expired effect must be removed on the wire: {removals(packets)}"
         assert speed_modifiers(packets) == [], "the modifier leaves with the effect"
-        step("  OK the effect expired and remove_mob_effect arrived")
+        step("  OK the effect expired on the 20th tick and remove_mob_effect arrived")
 
         # --- 10. dying takes the effect set with it --------------------------
         step("-> /effect give EffBot strength 10 1, then /kill")

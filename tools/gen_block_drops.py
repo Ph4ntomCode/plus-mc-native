@@ -121,6 +121,34 @@ def eval_conditions(conds):
     return ok, chance, reqs
 
 
+def cond_probability(cond):
+    """The probability a *chance* condition passes at fortune 0 (else 1.0).
+
+    `table_bonus` carries one probability per fortune level and the first is the
+    unenchanted one, which is what the model assumes everywhere else;
+    `random_chance` carries its one. `any_of` takes the best of its terms (the
+    chance sits on one branch of it, as `leaves`' sapling pool does).
+    """
+    name = cond.get("condition")
+    if name == "minecraft:table_bonus":
+        chances = cond.get("chances", [])
+        return float(chances[0]) if chances else 1.0
+    if name == "minecraft:random_chance":
+        return float(cond.get("chance", 1.0))
+    if name == "minecraft:any_of":
+        values = [cond_probability(term) for term in cond.get("terms", [])]
+        return max(values) if values else 1.0
+    return 1.0
+
+
+def eval_probability(conds):
+    """The product of a condition list's chance terms (1.0 when there are none)."""
+    probability = 1.0
+    for cond in conds:
+        probability *= cond_probability(cond)
+    return probability
+
+
 def set_count(functions):
     """(base_count, alt_count, alt_requirements) from a `set_count` function."""
     base = 1
@@ -167,8 +195,10 @@ def flatten(block, table):
         pool_ok, pool_chance, pool_reqs = eval_conditions(pool.get("conditions", []))
         if not pool_ok:
             continue
+        pool_probability = eval_probability(pool.get("conditions", []))
         certain, chancy = [], []
-        for entry, chance, reqs in candidates(pool.get("entries", []), pool_chance):
+        for entry, chance, reqs in candidates(pool.get("entries", []), pool_chance,
+                                              pool_probability):
             item = entry.get("name")
             if not item or item == "minecraft:air":
                 continue
@@ -179,11 +209,15 @@ def flatten(block, table):
                 "count": max(base, 1),
                 "alt_count": alt,
                 "pool": pool_index,
-                "flags": FLAG_CHANCE if chance else 0,
+                # The chance this rule fires when its pool rolls: 1.0 for a
+                # guaranteed drop, the table's first (unenchanted) probability
+                # for a chance one.
+                "chance": chance,
+                "flags": FLAG_CHANCE if chance < 1.0 else 0,
                 "reqs": pool_reqs + reqs,
                 "alt_reqs": alt_reqs,
             }
-            (chancy if chance else certain).append(rule)
+            (chancy if chance < 1.0 else certain).append(rule)
         for rule in certain + chancy:
             rule["seq"] = sequence
             sequence += 1
@@ -191,32 +225,37 @@ def flatten(block, table):
     return rules
 
 
-def candidates(entries, inherited_chance):
-    """Expands an entry list into ordered (item_entry, chance, reqs) candidates.
+def candidates(entries, inherited_chance, inherited_probability=1.0):
+    """Expands an entry list into ordered (item_entry, probability, reqs) candidates.
 
     Vanilla's `alternatives` take the first child whose conditions hold, so a
     dynamic (property-based) child cannot be decided at generation time: emit
     every satisfiable child in order and let the runtime requirement check pick
     the right one.
+
+    The probability is carried down the nesting (`inherited_probability`), so a
+    chance condition on a group applies to the items inside it.
     """
     out = []
     for entry in entries:
         etype = entry.get("type")
-        ok, chance, reqs = eval_conditions(entry.get("conditions", []))
+        ok, _chance, reqs = eval_conditions(entry.get("conditions", []))
         if not ok:
             continue
-        chance = chance or inherited_chance
+        probability = eval_probability(entry.get("conditions", [])) * inherited_probability
         if etype == "minecraft:alternatives":
-            for sub, sub_chance, sub_reqs in candidates(entry.get("children", []), chance):
+            for sub, sub_chance, sub_reqs in candidates(entry.get("children", []), False,
+                                                        probability):
                 out.append((sub, sub_chance, reqs + sub_reqs))
             continue
         if etype == "minecraft:group" or etype == "minecraft:sequence":
-            for sub, sub_chance, sub_reqs in candidates(entry.get("children", []), chance):
+            for sub, sub_chance, sub_reqs in candidates(entry.get("children", []), False,
+                                                        probability):
                 out.append((sub, sub_chance, reqs + sub_reqs))
             continue
         if etype != "minecraft:item":
             raise Unsupported(f"entry type {etype}")
-        out.append((entry, chance, reqs))
+        out.append((entry, probability, reqs))
     return out
 
 
@@ -331,6 +370,12 @@ def main():
         "// block's first pool, so secondary chance pools (sapling/apple/stick",
         "// from leaves) never turn into guaranteed drops.",
         "//",
+        "// `chance` is that rule's own probability (1.0 for a guaranteed drop, a",
+        "// `table_bonus`'s first entry -- fortune 0 -- for a chance one), which the",
+        "// rolled resolver (world/loot.h's resolve_block_drops_rolled) honours for",
+        "// *every* pool. The deterministic resolver above deliberately does not:",
+        "// it exists for the break path's guaranteed drops.",
+        "//",
         "// `alt_count`/`alt_requires` handle a conditional stack size (the double",
         "// slab); when `alt_requires` matches the state the count is `alt_count`,",
         "// otherwise `count`.",
@@ -358,6 +403,7 @@ def main():
         "  int16_t alt_count;         // stack size when alt_requires matches (0 = none)",
         "  int16_t pool;              // vanilla loot pool index",
         "  uint8_t flags;             // kDropFlagChance for chance-based rules",
+        "  float chance;              // probability when the rule's pool rolls",
         "};",
         "",
         f"inline constexpr GeneratedBlockDrop kBlockDrops[] = {{",
@@ -367,7 +413,8 @@ def main():
         alt = prop_str(r["alt_reqs"])
         lines.append(
             f'    {{"{r["block"]}", "{r["item"]}", "{reqs}", "{alt}", '
-            f'{r["count"]}, {r["alt_count"]}, {r["pool"]}, {r["flags"]}}},')
+            f'{r["count"]}, {r["alt_count"]}, {r["pool"]}, {r["flags"]}, '
+            f'{r["chance"]!r}f}},')
     lines += [
         "};",
         f"inline constexpr int kBlockDropCount = {len(rules)};",

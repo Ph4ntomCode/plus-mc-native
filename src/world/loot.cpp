@@ -160,6 +160,52 @@ std::vector<BlockDrop> resolve_block_drops(const BlockStateKey& state,
   return out;
 }
 
+std::vector<BlockDrop> resolve_block_drops_rolled(const BlockStateKey& state,
+                                                  const std::string& held_item,
+                                                  const std::function<double()>& roll) {
+  if (state.name == "minecraft:air" || state.name == "minecraft:cave_air" ||
+      state.name == "minecraft:void_air")
+    return {};
+
+  const int required = block_min_pickaxe_tier(state.name);
+  if (required > 0 && held_pickaxe_tier(held_item) < required)
+    return {};
+
+  const auto it = drop_index().find(state.name);
+  if (it == drop_index().end())
+    return {};
+  const RuleRange& range = it->second;
+
+  // Every pool rolls, and a chance rule rolls its own draw. Within a pool the
+  // first rule whose state requirements match decides it (the generator emits
+  // vanilla's alternatives order, certain entries before chance ones), and a
+  // chance rule whose draw fails leaves that pool empty.
+  std::vector<BlockDrop> out;
+  int16_t current_pool = -1;
+  const GeneratedBlockDrop* current = nullptr;
+  for (const GeneratedBlockDrop* rule = range.begin; rule != range.end; ++rule) {
+    if (rule->pool != current_pool) {
+      current_pool = rule->pool;
+      current = nullptr;
+    }
+    if (current != nullptr)
+      continue;
+    if (!requirements_match(rule->requires_state, state.properties))
+      continue;
+    if ((rule->flags & kDropFlagChance) != 0 &&
+        (!roll || roll() >= static_cast<double>(rule->chance)))
+      continue;
+    int32_t count = rule->count;
+    if (rule->alt_count > 0 && requirements_match(rule->alt_requires, state.properties))
+      count = rule->alt_count;
+    if (count <= 0)
+      count = 1;
+    current = rule;
+    out.push_back(BlockDrop{rule->item, count});
+  }
+  return out;
+}
+
 std::vector<BlockDrop> resolve_mob_drops(const std::string& mob_name, bool killed_by_player,
                                         const std::function<double()>& roll) {
   std::vector<BlockDrop> out;

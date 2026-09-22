@@ -30,13 +30,15 @@ import tempfile
 import time
 
 import join_test as JT  # helper client, framing + login/config flow (same dir)
+import wire_client  # noqa: E402
 
-FIXTURES = pathlib.Path(sys.argv[2]).resolve()
+FIXTURES = pathlib.Path(sys.argv[2]).resolve() if len(sys.argv) > 2 else \
+    pathlib.Path(__file__).resolve().parent / "fixtures"
 REPO = FIXTURES.parent.parent
 sys.path.insert(0, str(REPO / "tools"))
 import chunk_decode as CD  # independent decoder
 
-BIN = pathlib.Path(sys.argv[1]).resolve()
+BIN = pathlib.Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else None
 HOST = "127.0.0.1"
 PLAYER = "WorldBob"
 
@@ -58,19 +60,18 @@ def main() -> None:
         env = dict(os.environ)
         env["PLUSMC_KEEPALIVE_MS"] = "1200"
         env["PLUSMC_KEEPALIVE_TIMEOUT_MS"] = "4000"
+        # The survival tick counts packets (one tick each, no wall-time
+        # catch-up), so a drain banks no ticks. What this file asserts is the
+        # chunk batch a given view distance produces — states, not durations.
+        env["PLUSMC_SURVIVAL_CLOCK"] = "packet"
         # A small view distance keeps the streaming assertions tractable.
-        proc = subprocess.Popen(
+        proc, port = wire_client.start_server(
             [str(BIN), "--host", HOST, "--port", "0", "--world", str(world),
              "--offline-mode", "--view-distance", "2", "--data", str(data_root)],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            env=env,
-        )
+            lambda p: JT.wait_for_listen_line(p, time.time() + 15), env=env)
         try:
-            port = JT.wait_for_listen_line(proc, time.time() + 15)
-            # Wait until the server reports it is serving the world (startup
-            # ordering vs the listen line is benign either way).
             a = JT.Client(PLAYER, port)
+            wire_client.record(a, note="world-join: the chunk batch a view distance produces")
             join_body, flags, comp = a.join()
             eid, dims = JT.decode_join_game(join_body, expect_online=0)
             assert flags["brand"] and flags["registry"] >= 20 and flags["tags"], flags

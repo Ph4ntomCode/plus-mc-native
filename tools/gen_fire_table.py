@@ -14,11 +14,9 @@ block, and both of `FireBlock`'s readers go through them:
 next to or above something burnable) and the spread loop all ask. So the
 authoritative source is that one method, transcribed here in its exact order.
 
-Only the ignite odds have a caller in this server today: fire does not spread
-and does not age, because spread needs a random *block* tick loop over loaded
-chunks (see docs/PHASE3.md). The burn odds are carried anyway — they are the
-half the spread loop would consume, and transcribing them here is the difference
-between one generator run and re-reading the Java later.
+Both columns have a caller: world/fire.cpp's `fire_tick` (the port of
+`FireBlock.tick`) reads the ignite odds for the spread and the burn odds for the
+six-neighbour burn-out that consumes what the fire is sitting on.
 
 Usage:
     tools/gen_fire_table.py --java-dir build/_decomp/net/minecraft/world/level/block
@@ -98,8 +96,9 @@ def write_header(path, rows):
     out.append("// `FireBlock.bootStrap()` is code, not a datapack in this version, so the")
     out.append("// table is transcribed from that one method. `canBurn` — the ignite odds")
     out.append("// being non-zero — is what decides whether a block feeds fire, so it is what")
-    out.append("// fire placement and fire survival ask (world/fire.cpp). The burn odds are")
-    out.append("// the half fire *spread* would need, and are carried for when it lands.")
+    out.append("// fire placement and fire survival ask (world/fire.cpp). Both columns are")
+    out.append("// read: the ignite odds by the spread, the burn odds by the burn-out that")
+    out.append("// consumes what a fire is sitting on (`fire_tick`).")
     out.append("//")
     out.append("// Regenerate with tools/gen_fire_table.py.")
     out.append("#pragma once")

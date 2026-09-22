@@ -13,6 +13,7 @@
 #include <mutex>
 #include <random>
 #include <optional>
+#include <set>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -36,6 +37,7 @@
 #include "world/anvil.h"
 #include "world/attribute_table.h"
 #include "world/block_states.h"
+#include "world/block_tick.h"
 #include "world/chunk.h"
 #include "world/brewing.h"
 #include "world/cooking.h"
@@ -44,20 +46,29 @@
 #include "world/effect.h"
 #include "world/enchantment.h"
 #include "world/experience_orb.h"
+#include "world/block_items.h"
+#include "world/crop.h"
 #include "world/fire.h"
+#include "world/fluid.h"
+#include "world/leaves.h"
+#include "world/random_tick.h"
 #include "world/interaction.h"
 #include "world/inventory.h"
 #include "world/item.h"
 #include "world/item_registry.h"
 #include "world/loot.h"
 #include "world/mob.h"
+#include "world/mob_spawn.h"
 #include "world/potion.h"
 #include "world/potion_projectile.h"
 #include "world/recipe.h"
 #include "world/recipe_book.h"
 #include "world/registry.h"
 #include "world/survival.h"
+#include "world/tnt.h"
 #include "world/use_components.h"
+#include "world/weather.h"
+#include "world/world_light.h"
 
 namespace mc::server {
 
@@ -67,6 +78,11 @@ using namespace mc::protocol; // packet id constants
 using mc::core::json_escape;
 
 void send_disconnect_json(mc::net::Stream& stream, int threshold, const std::string& reason);
+
+// The light recorder main.cpp wrapped the served world in (world/world_light.h),
+// defined beside `set_server_world` far below; the chunk-send path asks for it
+// and the light pass drains it.
+std::shared_ptr<mc::world::LightWorld> light_world();
 // ---------------------------------------------------------------------------
 // Global player registry (interim single-machine broadcast).
 // ---------------------------------------------------------------------------
@@ -125,6 +141,10 @@ struct Player {
   // whether a water bottle extinguishes this player. The session keeps it in
   // step with the shared flag it sends.
   bool on_fire = false;
+  // The player's view distance in chunks. The weather tick samples the chunks
+  // around each player, and this is the square the session was sent in its spawn
+  // burst (`SessionSettings::view_distance`), so the two agree by construction.
+  int view_distance = 8;
 };
 
 std::mutex g_players_mutex;
@@ -147,6 +167,15 @@ std::mutex g_write_mutex;
 // the tick and the mob spawn path both read it.
 std::mutex g_server_world_mutex;
 std::shared_ptr<mc::world::WorldInterface> g_server_world;
+
+// The light recorder, when the registered world is wrapped in one: main.cpp
+// wraps every world it serves (world/world_light.h), so every block write — a
+// placement, a break, a fire spreading, a blast, a crop ageing — marks the
+// chunks whose light it can move, and the light pass drains that set once a
+// tick. Null when a world was registered bare (a test handing over a plain
+// MemoryWorld), in which case nothing records and nothing relights. Set under
+// `g_server_world_mutex`, with `g_server_world`, before any connection exists.
+std::shared_ptr<mc::world::LightWorld> g_light_world;
 
 std::atomic<int64_t> g_next_entity_id{1};
 std::atomic<uint64_t> g_session_counter{0};
@@ -189,9 +218,21 @@ bool write(mc::net::Stream& stream, int threshold, const std::vector<uint8_t>& p
 }
 
 uint8_t angle_to_byte(float degrees) {
-  // Vanilla's Mth.packDegrees: (byte) floor(degrees * 256 / 360).
-  const float v = degrees * 256.0f / 360.0f;
-  return static_cast<uint8_t>(static_cast<int8_t>(std::floor(v)));
+  // `Mth.packDegrees`: `(byte) Mth.floor(degrees * 256.0f / 360.0f)` — a double
+  // narrowed to an int and then to Java's *signed* byte, where both narrowings
+  // wrap. Writing that as `static_cast<int8_t>` is undefined behaviour in C++
+  // whenever the value lands outside the signed byte, and the value is a float
+  // straight off the wire: yaw 180 is the everyday 128, and a client can as
+  // easily send a NaN or a 1e30. So both steps are spelled out — clamp into int
+  // range the way Java's `(int)` cast does, then keep the low eight bits, which
+  // is exactly what `(byte)` keeps.
+  const double v = static_cast<double>(degrees) * 256.0 / 360.0;
+  const double floored = std::floor(v);
+  if (std::isnan(floored))
+    return 0; // Java: `(int) NaN` is 0
+  const double clamped =
+      std::min(std::max(floored, -2147483648.0), 2147483647.0);
+  return static_cast<uint8_t>(static_cast<int32_t>(clamped) & 0xFF);
 }
 
 // A uuid to hang an entity this server invents on. The low half is the entity
@@ -1062,6 +1103,8 @@ int placement_source_slot(const PlayState& st, uint32_t hand) {
   const int order[2] = {first, second};
   for (int slot : order) {
     const mc::world::ItemStack& stack = st.inventory.get(slot);
+    // `is_block_item` is the item table's own flag, which the generator takes
+    // from this same block-item table, so the two agree by construction.
     if (!stack.empty() && mc::world::ItemRegistry::instance().is_block_item(stack.item))
       return slot;
   }
@@ -1310,19 +1353,25 @@ double orb_unit() {
   return std::uniform_real_distribution<double>(0.0, 1.0)(orb_rng());
 }
 
-// The stand-in for `!level.noCollision(box)`: does this block stop a falling
+// The stand-in for `!level.noCollision(box)`: does this block stop a moving
 // entity? The block registry carries names and states, not collision shapes, so
-// this is "not air and not a fluid" — a flower or a torch stops an orb that
-// vanilla would let fall through, and nothing here can be stepped around. The
-// mobs (milestone I) share it: it is the same question.
+// this asks the generated `BlockState.blocksMotion()` table
+// (world/collision_table.h) — the predicate the motion-blocking heightmaps are
+// built from and the closest boolean that data can answer.
+//
+// It is a real improvement on the old "not air and not a fluid" test: a torch, a
+// flower, grass, a sapling, a rail, redstone wire, a button, a crop, fire, a
+// ladder and a cobweb are all things vanilla lets an entity through, and the old
+// test made every one of them a full cube — a torch you could stand on. What no
+// boolean can model is a *partial* shape (a snow layer is passable here where
+// vanilla lets an entity stand on it), which is a shape table's problem, not
+// this one's. The mobs (milestone I), orbs, potions, TNT and fire's `is_sturdy`
+// share it: it is the same question.
 bool entity_block_is_solid(const mc::world::WorldInterface& world, int x, int y, int z) {
   const mc::world::BlockStateKey state =
       world.get_block_state(tick_chunk_of(x), tick_chunk_of(z), tick_local_of(x), y,
                             tick_local_of(z));
-  const std::string& name = state.name;
-  return !(name == "minecraft:air" || name == "minecraft:void_air" ||
-           name == "minecraft:cave_air" || name == "minecraft:water" ||
-           name == "minecraft:lava");
+  return mc::world::block_blocks_motion(state.name);
 }
 
 // The world as the fire rules read it (world/fire.h): the block at a position,
@@ -2379,11 +2428,55 @@ void handle_player_input(PlayState& st, mc::net::Reader& r) {
 // Handlers run with `r` positioned right after the packet id varint.
 // Clientbound chunk-data body for (cx, cz): the real chunk from the world
 // encoder when a world is configured, else the byte-validated void body.
+// A chunk the server sends has to carry light: the client renders what the
+// packet says and asks for nothing (there is no client-side light computation).
+// A column read from disk carries whatever light the file stored; a column this
+// server created — the in-memory world, a chunk the void fallback answers for,
+// or one a write materialised — has none at all until the engine computes it.
+// So this is the "give a chunk light when it has none" half of the milestone,
+// and the check is what keeps it to *once* per chunk: the result is written into
+// the world's own column, where every later send (and every relight) sees it.
+//
+void schedule_fluid_tick(int x, int y, int z, mc::world::FluidKind kind, int delay);
+
+// It costs one full recompute of the chunk and the 3x3 ring around it (~7 ms for
+// a full-height overworld column, near-free for the void world's air), which is
+// why it is here on the send path, once, rather than anywhere a tick repeats.
+void ensure_chunk_light(int cx, int cz) {
+  const std::shared_ptr<mc::world::LightWorld> light = light_world();
+  if (!light || light->has_chunk_light(cx, cz))
+    return;
+  mc::world::relight_world_chunk(cx, cz, *light->inner());
+}
+
+void schedule_fluids_in_chunk(const mc::world::Chunk& chunk) {
+  for (const mc::world::Section& section : chunk.sections) {
+    if (!section.has_blocks || section.block_cells.size() != mc::world::kBlockCellsPerSection)
+      continue;
+    for (int cell = 0; cell < mc::world::kBlockCellsPerSection; ++cell) {
+      const int palette_index = section.block_cells[static_cast<size_t>(cell)];
+      if (palette_index < 0 || static_cast<size_t>(palette_index) >= section.block_palette.size())
+        continue;
+      const mc::world::BlockStateKey& state = section.block_palette[static_cast<size_t>(palette_index)];
+      const mc::world::FluidState fluid = mc::world::fluid_state_of(state);
+      if (!fluid.empty())
+        schedule_fluid_tick(chunk.x * 16 + (cell & 15), section.y * 16 + (cell / 256),
+                            chunk.z * 16 + ((cell / 16) & 15), fluid.kind,
+                            mc::world::fluid_tick_delay(fluid.kind));
+    }
+  }
+}
+
 std::vector<uint8_t> chunk_body_for(int cx, int cz, const SessionSettings& settings,
                                     const std::string& who) {
   if (settings.world) {
+    ensure_chunk_light(cx, cz);
     const auto chunk = settings.world->load_chunk(cx, cz);
     if (chunk) {
+      // Materialised Anvil fluids need their first LevelTicks entry too; queue
+      // them while the chunk is already in hand. The queue deduplicates this
+      // when several viewers receive the same column.
+      schedule_fluids_in_chunk(*chunk);
       mc::world::NameListBiomeTable biomes(settings.biome_registry);
       const auto& blocks = mc::world::full_block_states();
       if (auto body = mc::world::encode_chunk_body(*chunk, blocks, biomes))
@@ -2394,6 +2487,8 @@ std::vector<uint8_t> chunk_body_for(int cx, int cz, const SessionSettings& setti
   }
   return make_air_chunk_body(cx, cz);
 }
+
+void schedule_fluid_tick(int x, int y, int z, mc::world::FluidKind kind, int delay);
 
 // Chunk-send pacing. Vanilla's server sends `desiredChunksPerTick` chunks and
 // waits for the client's ServerboundChunkBatchReceivedPacket before the next
@@ -2618,6 +2713,150 @@ std::shared_ptr<mc::world::WorldInterface> server_world() {
   return g_server_world;
 }
 
+// ---------------------------------------------------------------------------
+// The world's weather
+//
+// Weather is a *level* property, not a session's: one `Weather` is the whole
+// server (world/weather.h), the tick thread advances it, and sessions read it
+// from their own threads — the fire tick's `isRainingAt`, a player's or a mob's
+// `isInRain`, the `/weather` command — which is what the lock is for.
+//
+// The two world questions precipitation asks (`motion_blocking_height` and
+// `biome_name_at`) are built as callbacks per call rather than held, because
+// `set_server_world` can swap the world between ticks.
+// ---------------------------------------------------------------------------
+
+std::mutex g_weather_mutex;
+mc::world::Weather g_weather;
+// `Level.randValue`: the LCG `Level.getBlockRandomPos` advances, so the sampled
+// columns are the level's own sequence rather than the tick's RNG. Seeded from
+// the weather's random on the first tick, like vanilla's `random.nextInt()` at
+// level construction.
+mc::world::BlockRandomPos g_weather_rand;
+bool g_weather_rand_seeded = false;
+// The `randomTickSpeed` gamerule: how many precipitation samples a chunk draws
+// per tick (vanilla's default of 3, its one-in-48 gate each).
+std::atomic<int> g_random_tick_speed{3};
+
+// The weather's own RNG, thread-local like the orb and fire ones.
+std::mt19937& weather_rng() {
+  static thread_local std::mt19937 rng{std::random_device{}()};
+  return rng;
+}
+
+int weather_next_int(int bound) {
+  if (bound <= 0)
+    return 0;
+  return static_cast<int>(std::uniform_int_distribution<int>(0, bound - 1)(weather_rng()));
+}
+
+float weather_next_float() {
+  return std::uniform_real_distribution<float>(0.0f, 1.0f)(weather_rng());
+}
+
+mc::world::WeatherRandom weather_random_source() {
+  return mc::world::WeatherRandom{weather_next_int, weather_next_float};
+}
+
+// The level's weather, copied out under the lock. A `Weather` is a handful of
+// scalars, and a reader that needs several answers (a fire tick's five
+// `isRainingAt`s, a player's feet and head) should take one snapshot rather
+// than lock once per call.
+mc::world::Weather weather_snapshot() {
+  std::lock_guard<std::mutex> lock(g_weather_mutex);
+  return g_weather;
+}
+
+// `Level.isRaining()`.
+bool weather_is_raining() {
+  std::lock_guard<std::mutex> lock(g_weather_mutex);
+  return g_weather.is_raining();
+}
+
+// The two level questions `Level.precipitationAt` asks.
+mc::world::PrecipitationQuery precipitation_query_for(
+    const std::shared_ptr<mc::world::WorldInterface>& world) {
+  mc::world::PrecipitationQuery query;
+  query.motion_blocking_height = [world](int x, int z) {
+    return world->motion_blocking_height(x, z);
+  };
+  query.biome_at = [world](int x, int y, int z) { return world->biome_name_at(x, y, z); };
+  return query;
+}
+
+// `ServerLevel.tickPrecipitation`'s world: the same two reads plus the block
+// it lands in and the write that fills a cauldron.
+mc::world::PrecipitationLevel precipitation_level_for(
+    const std::shared_ptr<mc::world::WorldInterface>& world) {
+  mc::world::PrecipitationLevel level;
+  level.motion_blocking_height = [world](int x, int z) {
+    return world->motion_blocking_height(x, z);
+  };
+  level.biome_at = [world](int x, int y, int z) { return world->biome_name_at(x, y, z); };
+  level.get_block = [world](int x, int y, int z) {
+    return world->get_block_state(tick_chunk_of(x), tick_chunk_of(z), tick_local_of(x), y,
+                                  tick_local_of(z));
+  };
+  level.set_block = [world](int x, int y, int z, const mc::world::BlockStateKey& state) {
+    const std::optional<int32_t> id = mc::world::full_block_states().lookup(state);
+    if (!id)
+      return;
+    world->set_block_state(tick_chunk_of(x), tick_chunk_of(z), tick_local_of(x), y,
+                           tick_local_of(z), state);
+    // `Level.setBlockAndUpdate`: a precipitation write is always sent.
+    broadcast_block_update(x, y, z, *id);
+  };
+  return level;
+}
+
+// `Level.isRainingAt(pos)`, for the entity and fire paths (which run on their
+// own threads). The weather is snapshotted first and the world is then only
+// asked outside that lock.
+bool weather_is_raining_at(const std::shared_ptr<mc::world::WorldInterface>& world, int x, int y,
+                           int z) {
+  if (!world)
+    return false;
+  const mc::world::Weather weather = weather_snapshot();
+  if (!weather.is_raining())
+    return false; // cheap out: no biome read while the sky is clear
+  return mc::world::is_raining_at(weather, precipitation_query_for(world),
+                                  mc::world::kOverworldSeaLevel, x, y, z);
+}
+
+// Clientbound Game Event: `[varint id][u8 reason][f32 param]`
+// (ClientboundGameEventPacket.write).
+std::vector<uint8_t> make_game_event_packet(int event, float value) {
+  mc::net::Writer w;
+  w.varint(kPlayGameEventId);
+  w.u8(static_cast<uint8_t>(event));
+  w.f32(value);
+  return std::move(w).take();
+}
+
+// That packet to every player in play: the weather is the level's, so there is
+// no range to limit it to (vanilla broadcasts it to the whole dimension).
+void broadcast_game_event(int event, float value) {
+  const std::vector<uint8_t> bytes = make_game_event_packet(event, value);
+  std::lock_guard<std::mutex> lock(g_players_mutex);
+  for (const Player& p : g_players)
+    if (p.io)
+      write(*p.io, p.threshold, bytes);
+}
+
+// `WeatherCommand.getDuration` when no duration was given: the mode's own
+// distribution samples one (`UniformInt.sample`).
+int weather_sample_default(int min, int max) {
+  return min + weather_next_int(max - min + 1);
+}
+
+// `MinecraftServer.setWeatherParameters`: what `/weather` writes. The level
+// itself changes over the following ticks, as the ramped levels climb — which is
+// what makes `/weather rain` take a second to look like rain.
+void set_weather_parameters(int clear_time, int weather_time, bool raining, bool thundering) {
+  std::lock_guard<std::mutex> lock(g_weather_mutex);
+  g_weather.set_parameters(clear_time, weather_time, raining, thundering);
+}
+
 // Everyone in play, as the simulation sees them. Creative and spectator
 // players are not targetable (EntitySelector.NO_CREATIVE_OR_SPECTATOR), and
 // neither is a corpse.
@@ -2643,6 +2882,11 @@ mc::world::MobEnvironment mob_environment(const std::shared_ptr<mc::world::World
     env.get_block = [w = world](int x, int y, int z) {
       return w->get_block_state(tick_chunk_of(x), tick_chunk_of(z), tick_local_of(x), y,
                                 tick_local_of(z));
+    };
+    // Whether rain reaches a cell (world/weather.h): a burning mob is put out by
+    // it, and a fire it stands in cannot spread there.
+    env.is_raining_at = [w = world](int x, int y, int z) {
+      return weather_is_raining_at(w, x, y, z);
     };
   }
   env.unit_random = mob_unit;
@@ -2750,6 +2994,9 @@ void tick_mobs_world(int64_t delta_ticks, const std::shared_ptr<mc::world::World
   std::vector<FireSync> fire_syncs;
   std::vector<mc::world::MobAttack> attacks;
   std::vector<mc::world::MobDeath> deaths;
+  // `Mob.checkDespawn`'s discards: no death event, no loot, no experience — just
+  // the id, for the remove_entities the deaths share below.
+  std::vector<int32_t> despawned;
   {
     std::lock_guard<std::mutex> lock(g_mobs_mutex);
     if (g_mobs.empty())
@@ -2774,6 +3021,7 @@ void tick_mobs_world(int64_t delta_ticks, const std::shared_ptr<mc::world::World
       }
       attacks.insert(attacks.end(), report.attacks.begin(), report.attacks.end());
       deaths.insert(deaths.end(), report.deaths.begin(), report.deaths.end());
+      despawned.insert(despawned.end(), report.despawned.begin(), report.despawned.end());
       for (int32_t id : report.moved) {
         const mc::world::Mob* mob = find_mob_locked(id);
         if (mob == nullptr)
@@ -2831,15 +3079,16 @@ void tick_mobs_world(int64_t delta_ticks, const std::shared_ptr<mc::world::World
     }
   }
 
-  if (syncs.empty() && hurt.empty() && fire_syncs.empty() && deaths.empty())
+  if (syncs.empty() && hurt.empty() && fire_syncs.empty() && deaths.empty() && despawned.empty())
     return;
 
   std::vector<uint8_t> despawn;
-  if (!deaths.empty()) {
+  if (!deaths.empty() || !despawned.empty()) {
     std::vector<int32_t> ids;
-    ids.reserve(deaths.size());
+    ids.reserve(deaths.size() + despawned.size());
     for (const mc::world::MobDeath& death : deaths)
       ids.push_back(death.entity_id);
+    ids.insert(ids.end(), despawned.begin(), despawned.end());
     despawn = make_remove_entity_ids(ids);
   }
   std::lock_guard<std::mutex> lock(g_players_mutex);
@@ -2857,6 +3106,267 @@ void tick_mobs_world(int64_t delta_ticks, const std::shared_ptr<mc::world::World
     if (!despawn.empty())
       write(*p.io, p.threshold, despawn);
   }
+}
+
+// ---------------------------------------------------------------------------
+// Natural spawning (Phase 4 milestone C)
+// ---------------------------------------------------------------------------
+//
+// `NaturalSpawner` itself is world/mob_spawn.{h,cpp} — pure, and unit-tested
+// without a session — so what is left here is the driver
+// `ServerChunkCache.tickChunks` is: once a tick, build the `SpawnState` from
+// every entity, filter the categories by the difficulty and the 400-tick
+// persistent pass, walk the candidate chunks a player is watching, create what
+// the spawner decided, and tell every client.
+//
+// The candidate chunks are `ChunkMap.collectSpawningChunks`'s: the chunks within
+// `SPAWN_DISTANCE_CHUNK` of a player — the same geometric square
+// `DistanceManager.getNaturalSpawnChunkCount` counts, which is what the global
+// cap scales by — kept only where the world really has that column to tick
+// (vanilla's `holder.getTickingChunk() != null`) and some non-spectator player is
+// within `SPAWN_DISTANCE_BLOCK` of its middle. Vanilla shuffles them and so does
+// this: when the per-category cap runs out mid-pass, the order decides which
+// chunks got an attempt and which did not.
+
+// The server-wide switch: vanilla's `SPAWN_MOBS` gamerule. main.cpp sets it from
+// PLUSMC_MOB_SPAWNING; on by default.
+std::atomic<bool> g_natural_spawning{true};
+// `LevelData.RespawnData`: the world spawn point, which the spawn pass keeps
+// clear to 24 blocks. main.cpp publishes the world's own spawn here — the same
+// three numbers every session is spawned at.
+std::atomic<double> g_server_spawn_x{8.0};
+std::atomic<double> g_server_spawn_y{100.0};
+std::atomic<double> g_server_spawn_z{8.0};
+
+// `Level.random.nextInt(bound)` for this pass, from the mobs' own generator.
+int spawn_next_int(int bound) {
+  if (bound <= 0)
+    return 0;
+  return static_cast<int>(std::uniform_int_distribution<int>(0, bound - 1)(mob_rng()));
+}
+
+// Everyone in play, as `NaturalSpawner.createState` and
+// `ChunkMap.collectSpawningChunks` see them. `spectator` is the only player
+// question either asks of this list: NO_SPECTATORS skips them without also
+// skipping a creative player, who counts for spawning exactly as they do in
+// vanilla.
+std::vector<mc::world::SpawnPlayer> spawn_players() {
+  std::lock_guard<std::mutex> lock(g_players_mutex);
+  std::vector<mc::world::SpawnPlayer> players;
+  players.reserve(g_players.size());
+  for (const Player& p : g_players) {
+    mc::world::SpawnPlayer sp;
+    sp.x = p.x;
+    sp.y = p.y;
+    sp.z = p.z;
+    sp.spectator = p.gamemode == 3;
+    players.push_back(sp);
+  }
+  return players;
+}
+
+// The world a spawn pass reads, as a `SpawnEnvironment`: every member is a
+// `ServerLevel` question this server answers from the world interface.
+mc::world::SpawnEnvironment spawn_environment_for(
+    const std::shared_ptr<mc::world::WorldInterface>& world) {
+  mc::world::SpawnEnvironment env;
+  env.get_block = [w = world](int x, int y, int z) {
+    return w->get_block_state(tick_chunk_of(x), tick_chunk_of(z), tick_local_of(x), y,
+                              tick_local_of(z));
+  };
+  // `Level.getBrightness(LightLayer, pos)`, per layer.
+  env.light_level = [w = world](mc::world::LightLayer layer, int x, int y, int z) {
+    return w->light_level(layer, x, y, z);
+  };
+  env.biome_name = [w = world](int x, int y, int z) { return w->biome_name_at(x, y, z); };
+  // `chunk.getHeight(Heightmap.Types.WORLD_SURFACE, x, z)` — the *non-air*
+  // heightmap, which the engine keeps on disk and refreshes on every write, so
+  // the y a spawn attempt is drawn up to is the same one vanilla draws up to (a
+  // flower raises it where the motion-blocking map would not).
+  env.world_surface_height = [w = world](int x, int z) { return w->world_surface_height(x, z); };
+  // `Level.canSeeSky(pos)` is `getBrightness(LightLayer.SKY, pos) >= 15`, not a
+  // heightmap question, so it is the light engine's answer here too.
+  env.can_see_sky = [w = world](int x, int y, int z) {
+    return w->light_level(mc::world::LightLayer::kSky, x, y, z) >= 15;
+  };
+  // `ServerLevel.canSpawnEntitiesInChunk(pos)`: vanilla asks the distance
+  // manager whether the chunk is ticking for entities. This engine has no
+  // tickets, so the honest test is whether the world holds the column at all —
+  // a chunk it generated or loaded can tick, one it does not have cannot.
+  env.can_spawn_entities_in_chunk = [w = world](int cx, int cz) {
+    return w->load_chunk(cx, cz).has_value();
+  };
+  env.spawn_point_x = g_server_spawn_x.load();
+  env.spawn_point_y = g_server_spawn_y.load();
+  env.spawn_point_z = g_server_spawn_z.load();
+  env.min_y = world->min_section_y() * 16;
+  const mc::world::Weather weather = weather_snapshot();
+  env.thundering = weather.is_thundering();
+  env.sky_darken = mc::world::sky_darken_for(world_time_ticks(), weather.rain_level_at(1.0f),
+                                             weather.thunder_level_at(1.0f));
+  env.next_int = spawn_next_int;
+  env.unit_random = mob_unit;
+  return env;
+}
+
+// `collectSpawningChunks` and `getNaturalSpawnChunkCount` in one walk of the
+// same square: the count is the geometric union of every player's
+// `SPAWN_DISTANCE_CHUNK` square (what the tracker holds, whether or not the
+// world has the column), and the candidates are the deduplicated part of it the
+// world can tick (that half is asked per candidate, where the world is in
+// hand) and a non-spectator player is close enough to.
+struct SpawnChunks {
+  int spawnable_chunk_count = 0;
+  std::vector<std::pair<int, int>> candidates;
+};
+
+SpawnChunks collect_spawn_chunks(const std::vector<mc::world::SpawnPlayer>& players) {
+  SpawnChunks out;
+  std::set<std::pair<int, int>> tracked;
+  std::set<std::pair<int, int>> candidates;
+  for (const mc::world::SpawnPlayer& p : players) {
+    const int pcx = tick_chunk_of(static_cast<int>(std::floor(p.x)));
+    const int pcz = tick_chunk_of(static_cast<int>(std::floor(p.z)));
+    for (int dx = -mc::world::kSpawnDistanceChunk; dx <= mc::world::kSpawnDistanceChunk; ++dx) {
+      for (int dz = -mc::world::kSpawnDistanceChunk; dz <= mc::world::kSpawnDistanceChunk; ++dz) {
+        const std::pair<int, int> key{pcx + dx, pcz + dz};
+        tracked.insert(key);
+        if (p.spectator)
+          continue;
+        // `playerIsCloseEnoughForSpawning`:
+        // `ChunkMap.euclideanDistanceSquared(pos, player.position()) < 128^2`,
+        // measured from the chunk's middle in x/z only.
+        const double centre_x = static_cast<double>(key.first * 16 + 8);
+        const double centre_z = static_cast<double>(key.second * 16 + 8);
+        const double ddx = centre_x - p.x;
+        const double ddz = centre_z - p.z;
+        if (ddx * ddx + ddz * ddz >=
+            static_cast<double>(mc::world::kSpawnDistanceBlock) *
+                static_cast<double>(mc::world::kSpawnDistanceBlock))
+          continue;
+        candidates.insert(key);
+      }
+    }
+  }
+  out.spawnable_chunk_count = static_cast<int>(tracked.size());
+  out.candidates.assign(candidates.begin(), candidates.end());
+  // `Util.shuffle(spawningChunks, level.getRandom())`.
+  std::shuffle(out.candidates.begin(), out.candidates.end(), mob_rng());
+  return out;
+}
+
+// Creates the mobs one pass produced and tells every client, in one broadcast
+// per player rather than one per mob (`ServerEntity.sendPairingData`'s spawn +
+// its first health update, which is what `/summon` writes too).
+void spawn_natural_mobs(const std::vector<mc::world::SpawnedMob>& spawns) {
+  if (spawns.empty())
+    return;
+  const auto world = server_world();
+  const mc::world::MobEnvironment menv = mob_environment(world);
+  struct Created {
+    int32_t entity_id = 0;
+    const mc::world::GeneratedMob* type = nullptr;
+    double x = 0.0, y = 0.0, z = 0.0;
+    float yaw = 0.0f;
+  };
+  std::vector<Created> created;
+  created.reserve(spawns.size());
+  {
+    std::lock_guard<std::mutex> lock(g_mobs_mutex);
+    for (const mc::world::SpawnedMob& spawn : spawns) {
+      if (spawn.type == nullptr)
+        continue;
+      mc::world::Mob mob;
+      mob.entity_id = static_cast<int32_t>(g_next_entity_id.fetch_add(1));
+      mc::world::mob_place(mob, *spawn.type, menv, spawn.x, spawn.y, spawn.z, spawn.yaw);
+      Created c;
+      c.entity_id = mob.entity_id;
+      c.type = mob.type;
+      c.x = mob.x;
+      c.y = mob.y;
+      c.z = mob.z;
+      c.yaw = mob.yaw;
+      created.push_back(c);
+      g_mobs.push_back(mob);
+    }
+  }
+  if (created.empty())
+    return;
+  std::lock_guard<std::mutex> lock(g_players_mutex);
+  for (const auto& p : g_players) {
+    if (!p.io)
+      continue;
+    for (const Created& c : created) {
+      uint8_t uuid[16];
+      invent_uuid(c.entity_id, 0x50, uuid);
+      write(*p.io, p.threshold,
+            make_mob_spawn(c.entity_id, uuid, static_cast<uint32_t>(c.type->entity_type_id), c.x,
+                           c.y, c.z, c.yaw, 0.0f, c.yaw));
+      write(*p.io, p.threshold, make_mob_health(c.entity_id, c.type->max_health));
+    }
+  }
+}
+
+// One tick of `ServerChunkCache.tickChunks`' spawning half. Called once per
+// tick from the world tick, not once per catch-up tick: vanilla skips lost
+// ticks outright, and running a lag batch's twenty ticks of spawning back to
+// back would dump twenty times the population into the world in one step.
+void tick_natural_spawning(const std::shared_ptr<mc::world::WorldInterface>& world) {
+  if (!world || !g_natural_spawning.load())
+    return;
+  const std::vector<mc::world::SpawnPlayer> players = spawn_players();
+  bool any_watcher = false;
+  for (const mc::world::SpawnPlayer& p : players)
+    if (!p.spectator)
+      any_watcher = true;
+  if (!any_watcher)
+    return;
+  const SpawnChunks chunks = collect_spawn_chunks(players);
+  if (chunks.candidates.empty())
+    return;
+
+  // `NaturalSpawner.createState`: the population the caps and the spawn costs
+  // are measured against, taken from every entity the world holds.
+  std::vector<mc::world::SpawnEntity> entities;
+  {
+    std::lock_guard<std::mutex> lock(g_mobs_mutex);
+    entities.reserve(g_mobs.size());
+    for (const mc::world::Mob& mob : g_mobs) {
+      if (mob.type == nullptr)
+        continue;
+      mc::world::SpawnEntity e;
+      e.type_name = mob.type->name;
+      e.category = mob.type->category;
+      e.x = static_cast<int>(std::floor(mob.x));
+      e.y = static_cast<int>(std::floor(mob.y));
+      e.z = static_cast<int>(std::floor(mob.z));
+      e.persistence_required = mob.persistence_required;
+      entities.push_back(e);
+    }
+  }
+  const mc::world::SpawnEnvironment env = spawn_environment_for(world);
+  mc::world::SpawnState state =
+      mc::world::SpawnState::build(chunks.spawnable_chunk_count, entities, players, env);
+  // `this.level.getGameTime() % 400L == 0L`: the pass the persistent categories
+  // (CREATURE) ride. `spawn_enemies` is always true: this engine's server-wide
+  // difficulty is fixed at normal — the same `kDifficultyNormal` the world tick's
+  // fire odds read, and what every session is configured with — so the PEACEFUL
+  // gate never fires (world/mob_spawn.h's own note).
+  const bool persistent_pass = world_time_ticks() % 400 == 0;
+  const std::vector<uint8_t> categories =
+      mc::world::filtered_spawning_categories(state, /*spawn_enemies=*/true, persistent_pass);
+  if (categories.empty())
+    return;
+
+  std::vector<mc::world::SpawnedMob> spawned;
+  for (const std::pair<int, int>& chunk : chunks.candidates) {
+    if (!env.can_spawn_entities_in_chunk(chunk.first, chunk.second))
+      continue;
+    std::vector<mc::world::SpawnedMob> here =
+        mc::world::spawn_for_chunk(state, categories, chunk.first, chunk.second, env);
+    spawned.insert(spawned.end(), here.begin(), here.end());
+  }
+  spawn_natural_mobs(spawned);
 }
 
 // ---------------------------------------------------------------------------
@@ -3266,6 +3776,528 @@ void apply_potion_application(const mc::world::PotionApplication& application) {
       write(*p.io, p.threshold, payload);
 }
 
+// ---- the block-tick loop -----------------------------------------------------
+//
+// `FireBlock.tick` is a *scheduled* tick: the block schedules its own next tick
+// at `30 + nextInt(10)` and reschedules at the top of every one, so a lit fire
+// needs a queue to sit in. `g_block_ticks` is that queue (world/block_tick.h),
+// bucketed by chunk, and `tick_block_ticks` is the loop that drains it once per
+// world tick. Sessions schedule into it from their own threads (lighting fire),
+// which is what the mutex is for.
+std::mutex g_block_ticks_mutex;
+mc::world::BlockTickQueue g_block_ticks;
+// Fluids use a separate queue because LevelTicks stores the fluid type with the
+// position; a block may carry a waterlogged fluid while its own block tick is
+// also scheduled.
+std::mutex g_fluid_ticks_mutex;
+mc::world::FluidTickQueue g_fluid_ticks;
+
+// The draws a fire tick takes. Thread-local, like the orb RNG: the tick thread
+// owns the simulation.
+std::mt19937& fire_rng() {
+  static thread_local std::mt19937 rng{std::random_device{}()};
+  return rng;
+}
+
+// `RandomSource.nextInt(bound)`. The tick's draws all come through here so the
+// module stays free of any one RNG.
+int fire_next_int(int bound) {
+  if (bound <= 0)
+    return 0;
+  return static_cast<int>(std::uniform_int_distribution<int>(0, bound - 1)(fire_rng()));
+}
+
+// `RandomSource.nextFloat()`, which only the rain douse takes.
+float fire_next_float() {
+  return std::uniform_real_distribution<float>(0.0f, 1.0f)(fire_rng());
+}
+
+// The draws `FireBlock.tick` takes (world/fire.h's `FireRandom`).
+mc::world::FireRandom fire_random_source() {
+  return mc::world::FireRandom{fire_next_int, fire_next_float};
+}
+
+// `Level.scheduleTick`. Called from a session thread as well as the tick thread.
+void schedule_block_tick(int x, int y, int z, int delay) {
+  std::lock_guard<std::mutex> lock(g_block_ticks_mutex);
+  g_block_ticks.schedule(x, y, z, delay);
+}
+
+// `FireBlock.onPlace`'s scheduling, for a fire the session places itself (flint
+// and steel) rather than one the module writes during a tick.
+void schedule_new_fire(int x, int y, int z) {
+  schedule_block_tick(x, y, z, mc::world::kFireTickMinDelay +
+                                  fire_next_int(mc::world::kFireTickDelaySpread));
+}
+
+void schedule_fluid_tick(int x, int y, int z, mc::world::FluidKind kind, int delay) {
+  std::lock_guard<std::mutex> lock(g_fluid_ticks_mutex);
+  g_fluid_ticks.schedule(x, y, z, kind, delay);
+}
+
+// `TntBlock.prime`, defined with the rest of the TNT section far below: the fire
+// tick's TNT branch needs it here, and so does flint and steel.
+void prime_tnt_block(double x, double y, double z, int32_t owner_entity_id,
+                     int fuse = mc::world::kPrimedTntFuse);
+
+// The world a random tick mutates, defined with the rest of the random-tick pass
+// below: the scheduled-tick loop's leaf branch needs it here.
+mc::world::RandomTickLevel random_tick_level_for(
+    const std::shared_ptr<mc::world::WorldInterface>& world);
+
+// The world a fire tick mutates (world/fire.h's FireLevel): the same reads
+// `fire_world_for` gives the placement rules, plus the write that lands the block
+// in the world and tells the clients (when the tick asks for it — the age-only
+// write does not) and the schedule that keeps the block ticking.
+//
+// The returned struct holds the `shared_ptr` by value, so it stays valid for the
+// whole tick; every caller uses it immediately.
+mc::world::FireLevel fire_level_for(std::shared_ptr<mc::world::WorldInterface> world) {
+  mc::world::FireLevel level;
+  level.get_block = [world](int x, int y, int z) {
+    return world->get_block_state(tick_chunk_of(x), tick_chunk_of(z), tick_local_of(x), y,
+                                  tick_local_of(z));
+  };
+  level.is_sturdy = [world](int x, int y, int z) { return entity_block_is_solid(*world, x, y, z); };
+  level.set_block = [world](int x, int y, int z, const mc::world::BlockStateKey& state, bool notify) {
+    const std::optional<int32_t> id = mc::world::full_block_states().lookup(state);
+    if (!id)
+      return;
+    const int cx = tick_chunk_of(x), cz = tick_chunk_of(z);
+    const int lx = tick_local_of(x), lz = tick_local_of(z);
+    // `Level.setBlock` reaches its neighbour updates only when the block really
+    // changed, and only a flag-3 write asks for them: the age-up write is
+    // vanilla's flag 260 (`UPDATE_SKIP_BLOCK_ENTITY_SIDEEFFECTS |
+    // UPDATE_INVISIBLE`), which touches neither the clients nor the neighbours —
+    // which is why `notify` is the gate here. The one neighbour with a state that
+    // depends on this one is a leaf (world/leaves.h): a log a fire consumes stops
+    // anchoring the canopy, so the leaves around it have to be told to re-derive
+    // their distance.
+    const bool notify_neighbours =
+        notify && world->get_block_state(cx, cz, lx, y, lz).name != state.name;
+    world->set_block_state(cx, cz, lx, y, lz, state);
+    if (notify)
+      broadcast_block_update(x, y, z, *id);
+    if (notify_neighbours)
+      mc::world::leaves_notify_neighbours_of_change(random_tick_level_for(world), x, y, z, state);
+  };
+  level.schedule_tick = [](int x, int y, int z, int delay) {
+    schedule_block_tick(x, y, z, delay);
+  };
+  // The weather the rain branches ask (world/weather.h), read at call time
+  // rather than captured: a fire tick is instantaneous, so the snapshot it sees
+  // is the level's current one. `is_raining_at` is the *per cell* half — a fire
+  // is only rained out where the biome precipitates and nothing roofs it.
+  level.is_raining = []() { return weather_is_raining(); };
+  level.is_raining_at = [world](int x, int y, int z) {
+    return weather_is_raining_at(world, x, y, z);
+  };
+  // `FireBlock.checkBurnOut`'s last branch: a TNT neighbour it consumed (or
+  // replaced with fire) is primed. `TntBlock.prime` takes the block's centre
+  // and no source — a fire is nobody's flint and steel — and the block itself
+  // is already gone by the time this runs.
+  level.prime_tnt = [](int x, int y, int z) {
+    prime_tnt_block(static_cast<double>(x) + 0.5, static_cast<double>(y),
+                    static_cast<double>(z) + 0.5, /*owner_entity_id=*/-1);
+  };
+  return level;
+}
+
+// One pass of the per-chunk block-tick loop: drain everything due this tick and
+// run `FireBlock.tick` on each. A position whose block is no longer fire is
+// dropped, which is `LevelTicks` refusing a scheduled tick whose block has since
+// changed (`level.getBlockState(pos).is(tick.type())`) — it is also what keeps a
+// doused fire from leaving a live entry behind.
+void tick_block_ticks(int64_t delta_ticks, const std::shared_ptr<mc::world::WorldInterface>& world) {
+  if (!world)
+    return;
+  constexpr int64_t kMaxCatchUpTicks = 20; // one second, like the orb clock
+  if (delta_ticks > kMaxCatchUpTicks)
+    delta_ticks = kMaxCatchUpTicks;
+  // The server's difficulty, as every session reports it (the fire spread odds
+  // are the only thing here that reads it; see world/survival.h).
+  const int difficulty = mc::world::kDifficultyNormal;
+  for (int64_t i = 0; i < delta_ticks; ++i) {
+    std::vector<mc::world::BlockTickPos> due;
+    {
+      std::lock_guard<std::mutex> lock(g_block_ticks_mutex);
+      due = g_block_ticks.advance();
+    }
+    if (due.empty())
+      continue;
+    mc::world::FireLevel level = fire_level_for(world);
+    mc::world::RandomTickLevel tick_level = random_tick_level_for(world);
+    for (const mc::world::BlockTickPos& pos : due) {
+      const mc::world::BlockStateKey state = level.get_block(pos.x, pos.y, pos.z);
+      // `LevelTicks.run` drops an entry whose block is no longer the one that
+      // scheduled it, so a position is dispatched by what is there *now*: a
+      // fire ticks as fire, a leaf as a leaf, anything else is dropped.
+      if (mc::world::fire_is_fire(state))
+        mc::world::fire_tick(level, fire_random_source(), difficulty, pos.x, pos.y, pos.z);
+      else if (mc::world::leaves_is_leaves(state.name))
+        mc::world::leaves_scheduled_tick(tick_level, state, pos.x, pos.y, pos.z);
+    }
+  }
+}
+
+// `FlowingFluid.tick`, drained beside LevelTicks. Fluid writes use the same
+// broadcast path as placement and fire, and the queue is bounded by one entry
+// per fluid position so a source cannot fan out duplicate work.
+void tick_fluid_ticks(int64_t delta_ticks, const std::shared_ptr<mc::world::WorldInterface>& world) {
+  if (!world) return;
+  if (delta_ticks > 20) delta_ticks = 20;
+  mc::world::FluidLevel level;
+  level.get_block = [world](int x, int y, int z) {
+    return world->get_block_state(tick_chunk_of(x), tick_chunk_of(z), tick_local_of(x), y, tick_local_of(z));
+  };
+  level.can_hold_fluid = [](const mc::world::BlockStateKey& state) {
+    if (state.name == "minecraft:air" || state.name == "minecraft:water" || state.name == "minecraft:lava" || state.name == "minecraft:bubble_column") return true;
+    return mc::world::block_property(state.properties, "waterlogged") == "false" &&
+           !mc::world::block_blocks_motion(state.name);
+  };
+  level.set_block = [world](int x, int y, int z, const mc::world::BlockStateKey& state) {
+    const int cx = tick_chunk_of(x), cz = tick_chunk_of(z), lx = tick_local_of(x), lz = tick_local_of(z);
+    if (world->get_block_state(cx, cz, lx, y, lz) == state) return;
+    world->set_block_state(cx, cz, lx, y, lz, state);
+    if (auto id = mc::world::full_block_states().lookup(state)) broadcast_block_update(x, y, z, *id);
+  };
+  level.schedule_tick = [](int x, int y, int z, int delay) {
+    // The kind is supplied by the outer dispatch; this callback is rebound below.
+    (void)x; (void)y; (void)z; (void)delay;
+  };
+  for (int64_t tick = 0; tick < delta_ticks; ++tick) {
+    std::vector<std::pair<mc::world::FluidKind, mc::world::FluidTickPos>> due;
+    {
+      std::lock_guard<std::mutex> lock(g_fluid_ticks_mutex);
+      due = g_fluid_ticks.advance();
+    }
+    for (const auto& [kind, pos] : due) {
+      const mc::world::FluidKind tick_kind = kind;
+      level.schedule_tick = [tick_kind](int x, int y, int z, int delay) {
+        schedule_fluid_tick(x, y, z, tick_kind, delay);
+      };
+      mc::world::fluid_tick(level, kind, pos.x, pos.y, pos.z);
+    }
+  }
+}
+
+// ---- the random-tick pass ----------------------------------------------------
+//
+// `ServerLevel.tickChunk`'s other half (world/random_tick.h): the `randomTickSpeed`
+// samples per randomly-ticking chunk section. It sits next to the scheduled-tick
+// loop above and runs after it, which is vanilla's own order inside a tick
+// (`LevelTicks.tick` in `ServerLevel.tick`, then `ServerChunkCache.tickChunks` ->
+// `tickChunk`).
+//
+// The two halves of `tickChunk` share `Level.randValue` in vanilla, and they do
+// here too: `g_weather_rand` is that stream (see the weather section), seeded
+// once. What does *not* match vanilla is the granularity — the precipitation half
+// runs for every chunk, then this half does, where vanilla does both per chunk —
+// so the two halves' draws interleave differently than a vanilla server's would.
+std::mt19937& random_tick_rng() {
+  static thread_local std::mt19937 rng{std::random_device{}()};
+  return rng;
+}
+
+int random_tick_next_int(int bound) {
+  if (bound <= 0)
+    return 0;
+  return static_cast<int>(std::uniform_int_distribution<int>(0, bound - 1)(random_tick_rng()));
+}
+
+float random_tick_next_float() {
+  return std::uniform_real_distribution<float>(0.0f, 1.0f)(random_tick_rng());
+}
+
+double random_tick_roll() {
+  return std::uniform_real_distribution<double>(0.0, 1.0)(random_tick_rng());
+}
+
+mc::world::RandomTickRandom random_tick_random_source() {
+  return mc::world::RandomTickRandom{random_tick_next_int, random_tick_next_float};
+}
+
+// `Level.randValue`, the one LCG `Level.getBlockRandomPos` reads: seeded lazily
+// from the level's random (`RandomSource.createThreadLocalInstance().nextInt()`)
+// and then advanced one step per sampled position, whichever half of `tickChunk`
+// asks.
+mc::world::BlockRandomPos& level_rand() {
+  if (!g_weather_rand_seeded) {
+    g_weather_rand.value = weather_next_int(INT32_MAX);
+    g_weather_rand_seeded = true;
+  }
+  return g_weather_rand;
+}
+
+// The chunks a player has loaded: the view square around each player's own
+// chunk, deduplicated. The weather tick samples these columns and the
+// random-tick pass samples these chunks, and both are the same set vanilla ticks
+// (the chunks with a player in range).
+// A sorted, deduplicated vector rather than a std::set: the two tick passes
+// call this for every player's view square (up to (2d+1)^2 chunks each), so the
+// set's per-node allocation dominated the construction. Sorting one packed
+// vector is the same dedup for a fraction of the cost.
+std::vector<std::pair<int, int>> player_view_chunks() {
+  std::vector<std::pair<int, int>> chunks;
+  std::lock_guard<std::mutex> lock(g_players_mutex);
+  size_t count = 0;
+  for (const Player& p : g_players) {
+    const size_t side = static_cast<size_t>(2 * p.view_distance + 1);
+    count += side * side;
+  }
+  chunks.reserve(count);
+  for (const Player& p : g_players) {
+    const int cx = static_cast<int>(std::floor(p.x / 16.0));
+    const int cz = static_cast<int>(std::floor(p.z / 16.0));
+    for (int dx = -p.view_distance; dx <= p.view_distance; ++dx)
+      for (int dz = -p.view_distance; dz <= p.view_distance; ++dz)
+        chunks.emplace_back(cx + dx, cz + dz);
+  }
+  std::sort(chunks.begin(), chunks.end());
+  chunks.erase(std::unique(chunks.begin(), chunks.end()), chunks.end());
+  return chunks;
+}
+
+// The world a random tick mutates (world/random_tick.h's `RandomTickLevel`),
+// built the same way `fire_level_for` is.
+//
+// `raw_brightness` is the crop's light gate, and it is now the real thing:
+// `Level.getRawBrightness(pos, 0)` = `max(blockLight, skyLight - skyDarken)`,
+// read from the chunk's own light arrays (world/world_light.h's bridge), with
+// the sky darken the level's clock and weather imply. Before milestone B this
+// was modelled from the column's motion-blocking height — "at or above it is
+// daylight, below it is dark" — which put a torch-lit cave crop and an open
+// field at night on the wrong side of the gate. The darken is sampled once per
+// level built rather than per cell: it is a property of the level's clock and
+// weather, and the gate is asked for every sampled crop cell in every loaded
+// chunk.
+mc::world::RandomTickLevel random_tick_level_for(
+    const std::shared_ptr<mc::world::WorldInterface>& world) {
+  mc::world::RandomTickLevel level;
+  level.min_section_y = world->min_section_y();
+  level.section_count = world->section_count();
+  level.ticking_sections = [world](int cx, int cz) { return world->random_tick_sections(cx, cz); };
+  level.get_block = [world](int x, int y, int z) {
+    return world->get_block_state(tick_chunk_of(x), tick_chunk_of(z), tick_local_of(x), y,
+                                  tick_local_of(z));
+  };
+  level.set_block = [world](int x, int y, int z, const mc::world::BlockStateKey& state,
+                            bool notify) {
+    const std::optional<int32_t> id = mc::world::full_block_states().lookup(state);
+    if (!id)
+      return;
+    world->set_block_state(tick_chunk_of(x), tick_chunk_of(z), tick_local_of(x), y,
+                           tick_local_of(z), state);
+    if (notify)
+      broadcast_block_update(x, y, z, *id);
+  };
+  {
+    const mc::world::Weather weather = weather_snapshot();
+    const int sky_darken = mc::world::sky_darken_for(world_time_ticks(), weather.rain_level_at(1.0f),
+                                                     weather.thunder_level_at(1.0f));
+    level.raw_brightness = [world, sky_darken](int x, int y, int z) {
+      return world->raw_brightness(x, y, z, sky_darken);
+    };
+  }
+  level.schedule_tick = [](int x, int y, int z, int delay) {
+    schedule_block_tick(x, y, z, delay);
+  };
+  // `Level.dropResources(state, pos)`: what a decayed leaf leaves behind. The
+  // rolled resolver is the decay's (world/loot.h): vanilla rolls every pool, so a
+  // leaf drops its sapling 5% of the time rather than always.
+  level.drop_resources = [world](int x, int y, int z, const mc::world::BlockStateKey& state) {
+    for (const mc::world::BlockDrop& drop :
+         mc::world::resolve_block_drops_rolled(state, "", random_tick_roll)) {
+      if (drop.count > 0)
+        spawn_item_drop(x, y, z, drop);
+    }
+  };
+  return level;
+}
+
+// The pass itself: every tick, every sampled position of every chunk a player
+// has loaded. `randomTickSpeed` 0 turns it off entirely (the gamerule's off
+// state, and the tests' deterministic one).
+void tick_random_ticks(int64_t delta_ticks,
+                       const std::shared_ptr<mc::world::WorldInterface>& world) {
+  if (!world)
+    return;
+  const int tick_speed = g_random_tick_speed.load(std::memory_order_relaxed);
+  if (tick_speed <= 0)
+    return;
+  constexpr int64_t kMaxCatchUpTicks = 20; // one second, like the other clocks
+  if (delta_ticks > kMaxCatchUpTicks)
+    delta_ticks = kMaxCatchUpTicks;
+  const std::vector<std::pair<int, int>> chunks = player_view_chunks();
+  if (chunks.empty())
+    return;
+  const mc::world::RandomTickLevel level = random_tick_level_for(world);
+  for (int64_t i = 0; i < delta_ticks; ++i) {
+    for (const auto& [cx, cz] : chunks)
+      mc::world::tick_chunk_random_blocks(level, random_tick_random_source(), level_rand(),
+                                          tick_speed, cx, cz);
+  }
+}
+
+// ---- the light pass (Phase 4 milestone B) ------------------------------------
+//
+// The engine (world/light.h) recomputes *one chunk* from scratch; the bridge
+// (world/world_light.h) is the caller that loads the 3x3 it reads, writes the
+// result into the world's own column, and reports what moved in packet terms.
+// This is the server half: which chunks a tick relights, and who hears about it.
+//
+// **Why a set and a budget rather than a relight per write.** Vanilla keeps an
+// incremental light engine with per-section queues; this engine is the whole-vo
+// recompute, so the cost of a change is the cost of a chunk (measured on the
+// fixture overworld column at ~7 ms, after the per-palette memo in `light.cpp`).
+// A player digging through a wall writes several blocks a tick, and each of
+// those writes can reach five chunks, so relighting every marked chunk the
+// moment it was marked would put a multiple of a tick's budget inside a tick.
+// Instead the recorder (`LightWorld`) deduplicates the chunks a tick's writes
+// reached and this drains them under a per-tick cap, keeping the rest for the
+// next tick. The latency is invisible (light lands within a few ticks of an
+// edit) and the tick stays bounded, which is the same trade vanilla makes when
+// it spends a limited budget on its own queued light updates.
+//
+// The set is a `std::set` inside the recorder, so a chunk written twenty times
+// in one tick costs one relight.
+constexpr int kLightChunksPerTick = 2;
+
+// The chunks a tick's budget could not reach, carried to the next tick. Only the
+// tick loop ever touches this (the recorder's own set is the hand-off, and it is
+// thread-safe), and it is a set for the same reason that one is: a chunk written
+// again while it waits is still one relight.
+std::set<std::pair<int, int>> g_light_pending;
+
+// The clientbound light update: the four masks and the arrays, built by
+// `make_light_update` in server/entity_packets.h (where the byte layout is
+// pinned by a unit test). Sent to every player whose view distance covers the
+// chunk, which is the same set the chunk itself was sent to (`sent_chunks`
+// prunes on the same radius) — a player who has not received the chunk has
+// nothing to apply the light to.
+void broadcast_light_update(int cx, int cz, const mc::world::Chunk& chunk,
+                            const mc::world::LightChange& change) {
+  const std::vector<uint8_t> payload = make_light_update(cx, cz, chunk, change);
+  std::lock_guard<std::mutex> lock(g_players_mutex);
+  for (const auto& p : g_players) {
+    // The player's own chunk, from the stance the movement packets keep up to
+    // date — the same square `player_view_chunks` walks for the weather tick.
+    const int pcx = tick_chunk_of(static_cast<int>(std::floor(p.x)));
+    const int pcz = tick_chunk_of(static_cast<int>(std::floor(p.z)));
+    if (std::abs(pcx - cx) > p.view_distance || std::abs(pcz - cz) > p.view_distance)
+      continue;
+    write(*p.io, p.threshold, payload);
+  }
+}
+
+// One tick's worth of relighting: drain up to `kLightChunksPerTick` of the
+// chunks the recorder marked, send each one's diff, and push the rest back for
+// the next tick.
+void tick_light(int64_t delta_ticks, const std::shared_ptr<mc::world::LightWorld>& light) {
+  (void)delta_ticks; // the cap is per tick, not per game tick: see above
+  if (!light)
+    return;
+  for (const auto& pos : light->take_dirty_chunks())
+    g_light_pending.insert(pos);
+  if (g_light_pending.empty())
+    return;
+  const auto& world = light->inner();
+  int done = 0;
+  for (auto it = g_light_pending.begin(); it != g_light_pending.end() && done < kLightChunksPerTick;) {
+    const int cx = it->first, cz = it->second;
+    it = g_light_pending.erase(it);
+    ++done;
+    const mc::world::LightChange change = mc::world::relight_world_chunk(cx, cz, *world);
+    if (!change.any())
+      continue;
+    // The packet carries the sections that moved, so it needs the arrays the
+    // relight just wrote: one more load of the column, taken *after* the world
+    // lock the relight held has been released. The copy is the price of not
+    // holding a live chunk reference across a world operation (see the note on
+    // `modify_chunk` in world/world_interface.h).
+    const auto chunk = world->load_chunk(cx, cz);
+    if (!chunk)
+      continue;
+    broadcast_light_update(cx, cz, *chunk, change);
+  }
+}
+
+// ---- the weather tick --------------------------------------------------------
+//
+// `ServerLevel.tick`'s two weather steps. `advanceWeatherCycle` first, and the
+// clients hear about every change: the rain and thunder levels ramp one step a
+// tick for a hundred ticks, so a fade is a hundred small packets (exactly what a
+// vanilla client receives, and what lets it interpolate the sky). Then
+// `tickChunk`'s precipitation sample, over every chunk a player has loaded.
+//
+// The sample is per chunk, not per position: `tickChunk` draws
+// `randomTickSpeed` times a tick and only one draw in 48 reaches
+// `tickPrecipitation`. That rarity is vanilla's own — a cauldron takes about an
+// hour of in-game rain to fill — so `PLUSMC_RANDOM_TICK_SPEED` exists to make
+// the path observable in a test without waiting it out.
+void tick_player_chunk_precipitation(const std::shared_ptr<mc::world::WorldInterface>& world,
+                                     const std::vector<std::pair<int, int>>& chunks) {
+  const mc::world::Weather weather = weather_snapshot();
+  if (!weather.is_raining())
+    return;
+  const int tick_speed = g_random_tick_speed.load(std::memory_order_relaxed);
+  if (tick_speed <= 0)
+    return;
+  // The chunks the players have loaded: the view square around each player's
+  // own chunk, which is exactly the set its session sent in the spawn burst and
+  // keeps in step on every boundary crossing. A chunk two players share is
+  // sampled once (vanilla ticks each chunk of its tick distance once too). The
+  // caller builds the list once per tick and reuses it across catch-up ticks.
+  if (chunks.empty())
+    return;
+  const mc::world::PrecipitationLevel level = precipitation_level_for(world);
+  std::lock_guard<std::mutex> lock(g_weather_mutex);
+  for (const auto& [cx, cz] : chunks)
+    mc::world::tick_chunk_precipitation(level, weather_random_source(), weather, level_rand(),
+                                        mc::world::kOverworldSeaLevel, tick_speed, cx, cz);
+}
+
+// One tick of the level's weather: the cycle, the three broadcasts, and the
+// precipitation pass. Runs on the server's tick thread, before the block ticks
+// so a fire that this tick rains out is doused before it spreads.
+void tick_weather(int64_t delta_ticks, const std::shared_ptr<mc::world::WorldInterface>& world) {
+  constexpr int64_t kMaxCatchUpTicks = 20; // one second, like the other clocks
+  if (delta_ticks > kMaxCatchUpTicks)
+    delta_ticks = kMaxCatchUpTicks;
+  // Built once for the whole batch: the view squares cannot change between the
+  // catch-up ticks of one call, so re-reading every player's position per tick
+  // was pure waste.
+  const std::vector<std::pair<int, int>> chunks =
+      world ? player_view_chunks() : std::vector<std::pair<int, int>>{};
+  for (int64_t i = 0; i < delta_ticks; ++i) {
+    mc::world::Weather::Advance change;
+    {
+      std::lock_guard<std::mutex> lock(g_weather_mutex);
+      // Seeds `Level.randValue` on first use; both halves of `tickChunk` draw
+      // from it (see `level_rand`).
+      (void)level_rand();
+      change = g_weather.advance(weather_random_source());
+    }
+    // `advanceWeatherCycle`'s broadcasts, in its order: the two level changes
+    // whenever a level moved, then the start/stop flip with its own three
+    // packets (the flip re-sends both levels, which is what vanilla does).
+    if (change.rain_level_changed)
+      broadcast_game_event(kGameEventRainLevelChange, change.rain_level);
+    if (change.thunder_level_changed)
+      broadcast_game_event(kGameEventThunderLevelChange, change.thunder_level);
+    if (change.rain_started || change.rain_stopped) {
+      broadcast_game_event(change.rain_started ? kGameEventStartRaining : kGameEventStopRaining,
+                           0.0f);
+      broadcast_game_event(kGameEventRainLevelChange, change.rain_level);
+      broadcast_game_event(kGameEventThunderLevelChange, change.thunder_level);
+    }
+    if (world)
+      tick_player_chunk_precipitation(world, chunks);
+  }
+}
+
+
+
 // `AbstractThrownPotion.onHitBlock`'s douse: a water bottle puts out the fire at
 // each of the six positions the module reported. A fire block is destroyed
 // (`Level.destroyBlock(pos, false, this)` — no drops), a lit campfire takes the
@@ -3454,6 +4486,517 @@ void tick_potions_world(int64_t delta_ticks,
   }
 }
 
+// ---------------------------------------------------------------------------
+// TNT (Phase 3 follow-up)
+// ---------------------------------------------------------------------------
+//
+// `TntBlock`'s priming rules, `PrimedTnt`'s fuse and `ServerExplosion`'s blast.
+// The rules themselves are world/tnt.{h,cpp} — pure, and unit-tested without a
+// session — and this is the entity registry, the wire (the spawn, the fuse, a
+// position sync per tick, a block update per destroyed cell), the drops and the
+// damage. A *mob* is hurt on the tick thread under g_mobs_mutex, exactly as a
+// potion's harm is; a *player*'s health lives in PlayState::survival, which
+// belongs to that player's own session thread, so the hit is queued (see
+// PendingExplosionDamage) and lands in that thread's tick.
+//
+// The explosion runs with no TNT lock held, because a blast can prime more TNT
+// (chained TNT is a short fuse, not a queued one) and each of those takes the
+// registry. The file's lock order extended by this section:
+// g_tnt_mutex -> g_players_mutex -> g_write_mutex, with g_mobs_mutex never
+// nested inside g_tnt_mutex (and vice versa).
+std::mutex g_tnt_mutex;
+std::vector<mc::world::PrimedTnt> g_primed_tnt;
+
+// The fuse last sent per primed entity, so `SynchedEntityData.set`'s "only when
+// the value differs" is reproduced instead of a packet every tick of a batch.
+std::unordered_map<int32_t, int32_t> g_tnt_fuse_sent;
+
+// One queued explosion hit on a player (`ServerExplosion.hurtEntities`). The
+// blast computes both halves on the tick thread: the damage, and the knockback
+// vanilla hands the client in the explode packet — which this server sends as a
+// set_entity_motion instead (the packet's particle and sound registries do not
+// exist here; docs/PHASE3.md).
+struct PendingExplosionDamage {
+  int32_t player_entity_id = 0;
+  int32_t tnt_entity_id = 0;
+  // The player whose TNT it was, or -1: vanilla's `explosion(source, cause)`
+  // chooses `player_explosion` only when both are non-null.
+  int32_t owner_entity_id = -1;
+  std::string owner_name;
+  float damage = 0.0f;
+  double push_x = 0.0, push_y = 0.0, push_z = 0.0;
+};
+std::mutex g_explosion_damage_mutex;
+std::vector<PendingExplosionDamage> g_pending_explosion_damage;
+
+// The simulation's own randomness, the same thread-local shape the orbs, the
+// mobs and the fire use, so a session's flint and steel and the tick thread do
+// not share an engine.
+std::mt19937& tnt_rng() {
+  static thread_local std::mt19937 rng{std::random_device{}()};
+  return rng;
+}
+double tnt_unit() {
+  return std::uniform_real_distribution<double>(0.0, 1.0)(tnt_rng());
+}
+// `RandomSource.nextInt(bound)`.
+int tnt_int(int bound) {
+  if (bound <= 0)
+    return 0;
+  return static_cast<int>(std::uniform_int_distribution<int>(0, bound - 1)(tnt_rng()));
+}
+
+// The block state the client draws a primed TNT as (`Blocks.TNT
+// .defaultBlockState()`, i.e. `unstable=false`). Looked up once.
+int32_t tnt_block_state_id() {
+  static const int32_t id = [] {
+    const std::optional<int32_t> found =
+        mc::world::full_block_states().lookup(mc::world::BlockStateKey{"minecraft:tnt", "unstable=false"});
+    return found.value_or(0);
+  }();
+  return id;
+}
+
+// `EntityTypeTags.REDIRECTABLE_PROJECTILE`-style pushes aside: `ServerExplosion
+// .hurtEntities`' last step is `entity.push(knockback)`, which is a velocity
+// change and nothing else. A mob's delta movement is ours to write; a player's
+// travels as set_entity_motion (see the drain).
+//
+// `TntBlock.prime`: the block at (x, y, z) becomes a primed entity at the
+// block's centre. `owner_entity_id` is the player whose flint and steel lit it
+// (`PrimedTnt.getOwner`), or -1 for a fire or another explosion; `fuse` is 80
+// for everything except a block a blast caught, which gets
+// `getRandomShortFuse` instead.
+//
+// The caller removes the block: vanilla's three callers each do it themselves
+// (flint and steel writes air, `checkBurnOut` has already consumed the block,
+// and an explosion destroys it), which is why nothing here touches the world.
+void prime_tnt_block(double x, double y, double z, int32_t owner_entity_id, int fuse) {
+  mc::world::PrimedTnt tnt;
+  tnt.entity_id = static_cast<int32_t>(g_next_entity_id.fetch_add(1));
+  tnt.owner_entity_id = owner_entity_id;
+  tnt.x = x;
+  tnt.y = y;
+  tnt.z = z;
+  // `PrimedTnt`'s constructor: `nextDouble() * 2pi` into the launch.
+  mc::world::primed_tnt_launch(tnt, tnt_unit() * 6.283185307179586);
+  tnt.fuse = fuse;
+  uint8_t uuid[16];
+  invent_uuid(tnt.entity_id, 0x60, uuid);
+  const std::vector<uint8_t> spawn =
+      make_primed_tnt_spawn(tnt.entity_id, uuid, tnt.x, tnt.y, tnt.z, tnt.vx, tnt.vy, tnt.vz);
+  const std::vector<uint8_t> data =
+      make_primed_tnt_data(tnt.entity_id, tnt.fuse, tnt_block_state_id());
+  {
+    std::lock_guard<std::mutex> lock(g_tnt_mutex);
+    g_primed_tnt.push_back(tnt);
+    g_tnt_fuse_sent[tnt.entity_id] = tnt.fuse;
+  }
+  std::lock_guard<std::mutex> lock(g_players_mutex);
+  for (const auto& p : g_players) {
+    write(*p.io, p.threshold, spawn);
+    write(*p.io, p.threshold, data);
+  }
+}
+
+// `Entity.distanceToSqr(Vec3)` from an entity's feet position to the centre.
+double explosion_distance_sqr(double x, double y, double z, double center_x, double center_y,
+                              double center_z) {
+  const double dx = x - center_x;
+  const double dy = y - center_y;
+  const double dz = z - center_z;
+  return dx * dx + dy * dy + dz * dz;
+}
+
+// `ServerExplosion.getSeenPercent`'s clip: nothing solid (a Block.COLLIDER in
+// vanilla) on the segment from a sample point of the entity's box to the blast
+// centre. Empty for a null world, which reads as "fully exposed" — the same
+// answer `eye_line_of_sight` gives with no predicate.
+std::function<bool(double, double, double, double, double, double)> explosion_clip_miss(
+    const std::shared_ptr<mc::world::WorldInterface>& world) {
+  if (!world)
+    return {};
+  return [world](double from_x, double from_y, double from_z, double to_x, double to_y,
+                 double to_z) {
+    return mc::world::eye_line_of_sight(
+        [w = world](int x, int y, int z) { return entity_block_is_solid(*w, x, y, z); }, from_x,
+        from_y, from_z, to_x, to_y, to_z);
+  };
+}
+
+// `ServerExplosion.MAX_DROPS_PER_COMBINED_STACK`: the cap a blast's combined
+// drop stack fills to (`ItemEntity.merge(stack, input, 16)`).
+constexpr int kExplosionMaxDropsPerCombinedStack = 16;
+
+// One `ServerExplosion.StackCollector`: a combined drop stack and the position
+// of the block that created it (the first one, which is where vanilla pops it).
+struct ExplosionDropStack {
+  mc::world::BlockPosKey pos;
+  std::string item;
+  int count = 0;
+};
+
+// `ServerExplosion.addOrAppendStack`. `StackCollector.tryMerge` is
+// `ItemEntity.areMergable(stack, input)` — which bounds the total by the
+// *input's* max stack size — followed by `ItemEntity.merge(stack, input, 16)`, so
+// a collector fills to 16 and a full one sends the remainder to the next; the
+// leftover opens a new collector at `pos`.
+void explosion_collect_drop(std::vector<ExplosionDropStack>& stacks, const std::string& item,
+                            int count, const mc::world::BlockPosKey& pos) {
+  if (count <= 0)
+    return;
+  const mc::world::ItemRegistry& items = mc::world::ItemRegistry::instance();
+  const std::optional<int32_t> id = items.id_of(item);
+  // A name the registry does not carry can still be dropped; 64 is the vanilla
+  // default it would have had.
+  const int max_stack = id ? items.max_stack_size(*id) : 64;
+  for (ExplosionDropStack& collector : stacks) {
+    if (collector.item != item)
+      continue; // ItemStack.isSameItemSameComponents
+    if (count + collector.count > max_stack)
+      continue; // ItemEntity.areMergable: the input's max stack size bounds it
+    const int delta = std::min(
+        std::min(max_stack, kExplosionMaxDropsPerCombinedStack) - collector.count, count);
+    if (delta > 0) {
+      collector.count += delta;
+      count -= delta;
+    }
+    if (count == 0)
+      return;
+  }
+  stacks.push_back(ExplosionDropStack{pos, item, count});
+}
+
+// One explosion, the three steps of `ServerExplosion.explode()` in order: the
+// ray-cast, the entities, the blocks. The wire is a block update per destroyed
+// cell and an item entity per surviving drop; the chained TNT is primed rather
+// than destroyed (`TntBlock.wasExploded`).
+void explode_tnt(const std::shared_ptr<mc::world::WorldInterface>& world, double center_x,
+                 double center_y, double center_z, float power, int32_t tnt_entity_id,
+                 int32_t owner_entity_id, const std::string& owner_name) {
+  // 1. `calculateExplodedPositions`: the 1352 shell rays, then vanilla's
+  //    `Util.shuffle(targetBlocks, level.random)` over the cells they marked.
+  std::vector<mc::world::BlockPosKey> blown;
+  if (world) {
+    mc::world::ExplosionLevel level;
+    level.get_block = [world](int x, int y, int z) {
+      return world->get_block_state(tick_chunk_of(x), tick_chunk_of(z), tick_local_of(x), y,
+                                    tick_local_of(z));
+    };
+    const int min_y = world->min_section_y() * 16;
+    const int max_y = min_y + world->section_count() * 16 - 1;
+    level.in_bounds = [min_y, max_y](int x, int y, int z) {
+      return y >= min_y && y <= max_y && x >= -30000000 && x <= 30000000 && z >= -30000000 &&
+             z <= 30000000;
+    };
+    level.next_float = tnt_unit;
+    blown = mc::world::explosion_blocks(level, center_x, center_y, center_z, power);
+    // `interactWithBlocks` shuffles the target list before it walks it, so the
+    // cell a combined drop stack pops from is random rather than the lowest
+    // coordinate. The shuffle draws from the same stream the rays did, and
+    // after them, exactly as `level.random` is consumed in vanilla.
+    mc::world::explosion_shuffle(blown, tnt_int);
+  }
+
+  // 2. `hurtEntities`. The reach is the two-radius cube around the centre, and
+  //    the exposure sample is the module's `explosion_seen_percent`.
+  if (power >= 1.0e-5f) {
+    const double double_radius = power * 2.0;
+    const auto clip_miss = explosion_clip_miss(world);
+    const double min_x = center_x - double_radius - 1.0;
+    const double max_x = center_x + double_radius + 1.0;
+    const double min_y = center_y - double_radius - 1.0;
+    const double max_y = center_y + double_radius + 1.0;
+    const double min_z = center_z - double_radius - 1.0;
+    const double max_z = center_z + double_radius + 1.0;
+
+    // The players, queued for their own session threads. `getEyePosition` is
+    // the push's origin, the feet position the distance. A creative or
+    // spectator player is skipped the way `Player.isSpectator` and the flying
+    // creative case are: vanilla still pushes them, so the push is queued
+    // either way and the damage sink is what refuses it.
+    {
+      std::lock_guard<std::mutex> lock(g_players_mutex);
+      for (const Player& p : g_players) {
+        if (p.dead)
+          continue;
+        if (p.x < min_x || p.x > max_x || p.y < min_y || p.y > max_y || p.z < min_z || p.z > max_z)
+          continue;
+        const double dist_sqr = explosion_distance_sqr(p.x, p.y, p.z, center_x, center_y, center_z);
+        if (std::sqrt(dist_sqr) / double_radius > 1.0)
+          continue;
+        const double eye_y = p.y + 1.62;
+        const float exposure = mc::world::explosion_seen_percent(
+            p.x - 0.3, p.y, p.z - 0.3, p.x + 0.3, p.y + 1.8, p.z + 0.3, center_x, center_y,
+            center_z, clip_miss);
+        const mc::world::ExplosionPush push = mc::world::explosion_knockback(
+            center_x, center_y, center_z, p.x, eye_y, p.z, dist_sqr, power, exposure,
+            /*knockback_resistance=*/0.0);
+        PendingExplosionDamage pending;
+        pending.player_entity_id = p.entity_id;
+        pending.tnt_entity_id = tnt_entity_id;
+        pending.owner_entity_id = owner_entity_id;
+        pending.owner_name = owner_name;
+        pending.damage = mc::world::explosion_entity_damage(power, dist_sqr, exposure);
+        pending.push_x = push.x;
+        pending.push_y = push.y;
+        pending.push_z = push.z;
+        std::lock_guard<std::mutex> damage_lock(g_explosion_damage_mutex);
+        g_pending_explosion_damage.push_back(std::move(pending));
+      }
+    }
+
+    // The primed TNT the blast reaches. `PrimedTnt.hurtServer` is `false` — it
+    // is the one entity here nothing can hurt — but `Entity.push` still applies,
+    // so a blast shoves the TNT beside it off its block. Its own origin is its
+    // position (`getEntityDamageAmount`'s `entity instanceof PrimedTnt ?
+    // entity.position() : entity.getEyePosition()`), and the push is applied
+    // outside the mob lock, since g_tnt_mutex never nests inside g_mobs_mutex.
+    {
+      std::lock_guard<std::mutex> lock(g_tnt_mutex);
+      for (mc::world::PrimedTnt& other : g_primed_tnt) {
+        if (other.entity_id == tnt_entity_id)
+          continue;
+        const double dist_sqr =
+            explosion_distance_sqr(other.x, other.y, other.z, center_x, center_y, center_z);
+        if (std::sqrt(dist_sqr) / double_radius > 1.0)
+          continue;
+        const float exposure = mc::world::explosion_seen_percent(
+            other.x - mc::world::kPrimedTntHalfWidth, other.y,
+            other.z - mc::world::kPrimedTntHalfWidth, other.x + mc::world::kPrimedTntHalfWidth,
+            other.y + mc::world::kPrimedTntHeight, other.z + mc::world::kPrimedTntHalfWidth,
+            center_x, center_y, center_z, clip_miss);
+        const mc::world::ExplosionPush push = mc::world::explosion_knockback(
+            center_x, center_y, center_z, other.x, other.y, other.z, dist_sqr, power, exposure,
+            /*knockback_resistance=*/0.0);
+        other.vx += push.x;
+        other.vy += push.y;
+        other.vz += push.z;
+      }
+    }
+
+    // The mobs, on this thread. A mob's death is not resolved here: it belongs
+    // to the world tick, exactly as a sword kill's does.
+    std::vector<std::vector<uint8_t>> packets;
+    {
+      std::lock_guard<std::mutex> lock(g_mobs_mutex);
+      for (mc::world::Mob& mob : g_mobs) {
+        if (mob.type == nullptr || !mob.is_alive())
+          continue;
+        if (mob.x < min_x || mob.x > max_x || mob.y < min_y || mob.y > max_y || mob.z < min_z ||
+            mob.z > max_z)
+          continue;
+        const double dist_sqr = explosion_distance_sqr(mob.x, mob.y, mob.z, center_x, center_y,
+                                                       center_z);
+        if (std::sqrt(dist_sqr) / double_radius > 1.0)
+          continue;
+        const double half = mob.half_width();
+        const double height = mob.body_height();
+        const float exposure = mc::world::explosion_seen_percent(
+            mob.x - half, mob.y, mob.z - half, mob.x + half, mob.y + height, mob.z + half,
+            center_x, center_y, center_z, clip_miss);
+        // `LivingEntity.hurtServer(level, damageSource, getEntityDamageAmount(...))
+        // with no knockback of its own: the blast's push is applied below, the
+        // way `Entity.push` does it.
+        const mc::world::MobHurtResult result = mc::world::hurt_mob(
+            mob, mc::world::explosion_entity_damage(power, dist_sqr, exposure), owner_entity_id,
+            owner_name, /*knockback=*/0.0, 0.0, 0.0, /*bypasses_armor=*/false);
+        const mc::world::ExplosionPush push = mc::world::explosion_knockback(
+            center_x, center_y, center_z, mob.x, mc::world::mob_eye_y(mob), mob.z, dist_sqr, power,
+            exposure, /*knockback_resistance=*/0.0);
+        mob.vx += push.x;
+        mob.vy += push.y;
+        mob.vz += push.z;
+        mob.on_ground = false;
+        if (!result.accepted)
+          continue;
+        packets.push_back(make_hurt_animation(mob.entity_id, 0.0f));
+        packets.push_back(make_mob_health(mob.entity_id, mob.health));
+      }
+    }
+    if (!packets.empty()) {
+      std::lock_guard<std::mutex> lock(g_players_mutex);
+      for (const auto& p : g_players)
+        for (const auto& payload : packets)
+          write(*p.io, p.threshold, payload);
+    }
+  }
+
+  // 3. The blocks. `interactWithBlocks` destroys every marked cell (the air
+  //    cells the ray also marked are skipped here — there is nothing to break
+  //    or to drop), `TntBlock.wasExploded` primes a caught block instead, and
+  //    `ApplyExplosionDecay` thins every dropped stack.
+  //
+  //    The drops are *collected* first and popped at the end, which is what
+  //    combines same-item drops from different cells into 16-capped stacks
+  //    (`ServerExplosion.StackCollector`). Spawning each cell's drops on the
+  //    spot — what this did before — left a blast over a field of stone with one
+  //    item entity per block rather than one per sixteen.
+  if (!world)
+    return;
+  std::vector<mc::world::BlockPosKey> chained;
+  std::vector<ExplosionDropStack> stacks;
+  const mc::world::RandomTickLevel tick_level = random_tick_level_for(world);
+  for (const mc::world::BlockPosKey& pos : blown) {
+    const mc::world::BlockStateKey state = world->get_block_state(
+        tick_chunk_of(pos.x), tick_chunk_of(pos.z), tick_local_of(pos.x), pos.y,
+        tick_local_of(pos.z));
+    if (state.name == "minecraft:air" || state.name == "minecraft:cave_air" ||
+        state.name == "minecraft:void_air")
+      continue; // nothing there, and nothing to drop
+    const bool tnt_block = state.name == "minecraft:tnt";
+    // `dropFromExplosion` is false for TNT (and only TNT here), so a chained
+    // block yields nothing to drop.
+    if (!tnt_block) {
+      for (const mc::world::BlockDrop& drop : mc::world::resolve_block_drops(state, "")) {
+        const int kept = mc::world::explosion_drop_count(drop.count, power, tnt_unit);
+        if (kept > 0)
+          explosion_collect_drop(stacks, drop.item, kept, pos);
+      }
+    }
+    world->set_block_state(tick_chunk_of(pos.x), tick_chunk_of(pos.z), tick_local_of(pos.x),
+                           pos.y, tick_local_of(pos.z), mc::world::BlockStateKey{"minecraft:air", ""});
+    broadcast_block_update(pos.x, pos.y, pos.z, air_state_id());
+    // The neighbour half of that write (`ServerExplosion` destroys through
+    // `Level.setBlock(..., 3)`): a trunk a blast takes out stops anchoring its
+    // canopy, so the leaves around this cell learn about it here and start their
+    // own countdown. The level is the loop's, built once rather than per cell.
+    mc::world::leaves_notify_neighbours_of_change(tick_level, pos.x, pos.y, pos.z,
+                                                  mc::world::BlockStateKey{"minecraft:air", ""});
+    if (tnt_block)
+      chained.push_back(pos);
+  }
+  // `for (StackCollector stack : stacks) Block.popResource(level, stack.pos, stack.stack)`.
+  for (const ExplosionDropStack& stack : stacks)
+    spawn_item_drop(stack.pos.x, stack.pos.y, stack.pos.z,
+                    mc::world::BlockDrop{stack.item, stack.count});
+  // The chained blasts, primed after the destruction so the new entities land in
+  // a world that has already been rearranged. `TntBlock.wasExploded` gives each
+  // a `getRandomShortFuse` instead of the full 80, and the owner is the blast's
+  // own indirect source.
+  for (const mc::world::BlockPosKey& pos : chained) {
+    const int short_fuse = mc::world::primed_tnt_short_fuse(mc::world::kPrimedTntFuse,
+                                                            tnt_int(20));
+    prime_tnt_block(pos.x + 0.5, pos.y, pos.z + 0.5, owner_entity_id, short_fuse);
+  }
+}
+
+// One tick of every primed TNT: `PrimedTnt.tick` (gravity, the collide-and-slide
+// move, the drag, the fuse) and, for any that reached zero, the discard and the
+// explosion. The batch runs with the registry lock held only for the simulation
+// — the fan-out and the blasts take it again on their own.
+struct TntSync {
+  int32_t entity_id = 0;
+  double x = 0.0, y = 0.0, z = 0.0, vx = 0.0, vy = 0.0, vz = 0.0;
+  bool on_ground = false;
+};
+struct TntFuseSync {
+  int32_t entity_id = 0;
+  int32_t fuse = 0;
+};
+
+void tick_primed_tnt_world(int64_t delta_ticks,
+                           const std::shared_ptr<mc::world::WorldInterface>& world) {
+  constexpr int64_t kMaxTntCatchUpTicks = 20; // one second, like the orb clock
+  if (delta_ticks > kMaxTntCatchUpTicks)
+    delta_ticks = kMaxTntCatchUpTicks;
+  if (delta_ticks <= 0)
+    return;
+  std::vector<mc::world::PrimedTnt> blasts;
+  std::vector<TntSync> syncs;
+  std::vector<TntFuseSync> fuses;
+  {
+    std::lock_guard<std::mutex> lock(g_tnt_mutex);
+    if (g_primed_tnt.empty())
+      return;
+    mc::world::TntEnvironment env;
+    if (world)
+      env.is_solid = [world](int x, int y, int z) {
+        return entity_block_is_solid(*world, x, y, z);
+      };
+    env.unit_random = tnt_unit;
+    std::vector<mc::world::PrimedTnt> alive;
+    alive.reserve(g_primed_tnt.size());
+    for (mc::world::PrimedTnt tnt : g_primed_tnt) {
+      bool fired = false;
+      for (int64_t i = 0; i < delta_ticks; ++i)
+        if (mc::world::tick_primed_tnt(tnt, env)) {
+          fired = true;
+          break;
+        }
+      if (fired) {
+        blasts.push_back(tnt);
+        g_tnt_fuse_sent.erase(tnt.entity_id);
+        continue;
+      }
+      TntSync sync;
+      sync.entity_id = tnt.entity_id;
+      sync.x = tnt.x;
+      sync.y = tnt.y;
+      sync.z = tnt.z;
+      sync.vx = tnt.vx;
+      sync.vy = tnt.vy;
+      sync.vz = tnt.vz;
+      sync.on_ground = false;
+      syncs.push_back(sync);
+      const auto sent = g_tnt_fuse_sent.find(tnt.entity_id);
+      if (sent == g_tnt_fuse_sent.end() || sent->second != tnt.fuse) {
+        g_tnt_fuse_sent[tnt.entity_id] = tnt.fuse;
+        fuses.push_back(TntFuseSync{tnt.entity_id, tnt.fuse});
+      }
+      alive.push_back(tnt);
+    }
+    g_primed_tnt = std::move(alive);
+  }
+
+  {
+    std::vector<int32_t> gone;
+    gone.reserve(blasts.size());
+    for (const mc::world::PrimedTnt& tnt : blasts)
+      gone.push_back(tnt.entity_id);
+    // A bomb's discard is `Entity.discard` (remove_entities), then the blast:
+    // the block updates that follow must not race the corpse.
+    const std::vector<uint8_t> despawn =
+        gone.empty() ? std::vector<uint8_t>() : make_remove_entity_ids(gone);
+    std::lock_guard<std::mutex> lock(g_players_mutex);
+    for (const auto& p : g_players) {
+      for (const TntSync& s : syncs)
+        write(*p.io, p.threshold,
+              make_entity_position_sync(s.entity_id, s.x, s.y, s.z, s.vx, s.vy, s.vz,
+                                        s.on_ground));
+      for (const TntFuseSync& f : fuses)
+        write(*p.io, p.threshold,
+              make_primed_tnt_data(f.entity_id, f.fuse, 0, /*with_block_state=*/false));
+      if (!despawn.empty())
+        write(*p.io, p.threshold, despawn);
+    }
+  }
+
+  for (const mc::world::PrimedTnt& tnt : blasts) {
+    const std::string owner_name = player_name_for_entity(tnt.owner_entity_id);
+    // `PrimedTnt.explode`: `getY(0.0625)` is the centre of the 0.98-high cube.
+    explode_tnt(world, tnt.x, tnt.y + 0.0625 * mc::world::kPrimedTntHeight, tnt.z,
+                mc::world::kTntExplosionPower, tnt.entity_id,
+                owner_name.empty() ? -1 : tnt.owner_entity_id, owner_name);
+  }
+}
+
+// Tells a joining client about the TNT already fizzing in the world, the way
+// ServerEntity.sendPairingData pairs a new viewer with the entities around it —
+// at the fuse it has left, not at 80.
+void send_live_tnt(PlayState& st) {
+  std::lock_guard<std::mutex> lock(g_tnt_mutex);
+  for (const mc::world::PrimedTnt& tnt : g_primed_tnt) {
+    uint8_t uuid[16];
+    invent_uuid(tnt.entity_id, 0x60, uuid);
+    write(*st.io, st.threshold,
+          make_primed_tnt_spawn(tnt.entity_id, uuid, tnt.x, tnt.y, tnt.z, tnt.vx, tnt.vy,
+                                tnt.vz));
+    write(*st.io, st.threshold,
+          make_primed_tnt_data(tnt.entity_id, tnt.fuse, tnt_block_state_id()));
+  }
+}
+
 struct BlockPos {
   int x, y, z;
 };
@@ -3578,6 +5121,13 @@ void handle_block_dig(PlayState& st, mc::net::Reader& r) {
     st.settings->world->set_block_state(floor_div16(bx), floor_div16(bz), local_coord(bx), by,
                                         local_coord(bz), {"minecraft:air", ""});
     broadcast_block_update(bx, by, bz, air_state_id());
+    // The neighbour half of that write (`Level.setBlock(..., 3)`): with no
+    // general neighbour-update pass, a leaf next to the block that just went away
+    // learns about it here and schedules its own distance update — which is how a
+    // chopped trunk's canopy starts coming down (world/leaves.h).
+    mc::world::leaves_notify_neighbours_of_change(
+        random_tick_level_for(st.settings->world), bx, by, bz,
+        mc::world::BlockStateKey{"minecraft:air", ""});
     // Un-pair the surviving half: vanilla's ChestBlock.updateShape turns a
     // chest back into a single one when the block its connected direction
     // points at is gone (Containers.updateNeighboursAfterDestroy).
@@ -3685,11 +5235,38 @@ mc::world::BlockStateKey world_block_at(const SessionSettings& s, int x, int y, 
 // false when the item is not a block the registry knows.
 bool compute_placement_state(const SessionSettings& s, const std::string& item, int px, int py,
                              int pz, float yaw, PlacementState* out) {
-  auto def = mc::world::default_block_state(item);
+  // The item resolves to the block it is an item *of* (world/block_items.h):
+  // `minecraft:wheat_seeds` places `minecraft:wheat`, `minecraft:carrot` places
+  // `minecraft:carrots`, and the item named `minecraft:wheat` places nothing.
+  const std::string_view block_name = mc::world::block_item_block(item);
+  if (block_name.empty())
+    return false;
+  // A leaf placed by a player is PERSISTENT: it is a decoration, not a canopy,
+  // so `LeavesBlock.getStateForPlacement` sets the flag and the leaf then takes
+  // its distance from the wood around it and never decays (world/leaves.h). The
+  // default state's `persistent=false, distance=7` would otherwise start
+  // decaying the moment it landed.
+  if (s.world && mc::world::leaves_is_leaves(block_name)) {
+    out->key =
+        mc::world::leaves_placement_state(random_tick_level_for(s.world), block_name, px, py, pz);
+    if (auto id = mc::world::full_block_states().lookup(out->key))
+      out->id = *id;
+    return true;
+  }
+  auto def = mc::world::default_block_state(std::string(block_name));
   if (!def)
     return false;
   out->key = def->key;
   out->id = def->id;
+  // `LiquidBlockContainer` placement preserves a fluid already occupying the
+  // target. Every generated waterloggable default carries waterlogged=false;
+  // flip it before resolving the network id, not only for chests.
+  if (world_block_at(s, px, py, pz).name == "minecraft:water" &&
+      mc::world::block_property(out->key.properties, "waterlogged") == "false") {
+    out->key.properties = mc::world::with_property(out->key.properties, "waterlogged", "true");
+    if (auto waterlogged_id = mc::world::full_block_states().lookup(out->key))
+      out->id = *waterlogged_id;
+  }
   if (!mc::world::is_double_block(out->key.name))
     return true;
 
@@ -3705,7 +5282,10 @@ bool compute_placement_state(const SessionSettings& s, const std::string& item, 
     int dx = 0, dz = 0;
     mc::world::horizontal_step(dir, &dx, &dz);
     const mc::world::BlockStateKey nb = world_block_at(s, px + dx, py, pz + dz);
-    if (nb.name != item || !mc::world::chest_type_is(nb.properties, "single"))
+    // Compared against the *block* the item places, not the item's own name:
+    // every item in this family shares its name with its block today, but
+    // `minecraft:wheat_seeds` already shows the two can diverge.
+    if (nb.name != block_name || !mc::world::chest_type_is(nb.properties, "single"))
       return "";
     return mc::world::chest_facing(nb.properties);
   };
@@ -3729,7 +5309,7 @@ bool compute_placement_state(const SessionSettings& s, const std::string& item, 
   mc::world::horizontal_step(partner_dir, &dx, &dz);
   const int nx = px + dx, nz = pz + dz;
   const mc::world::BlockStateKey nb = world_block_at(s, nx, py, nz);
-  if (nb.name == item && mc::world::chest_type_is(nb.properties, "single") &&
+  if (nb.name == block_name && mc::world::chest_type_is(nb.properties, "single") &&
       mc::world::chest_facing(nb.properties) == facing) {
     out->retype = true;
     out->rx = nx;
@@ -3870,6 +5450,26 @@ void handle_block_place(PlayState& st, mc::net::Reader& r) {
     const mc::world::BlockStateKey clicked =
         world.get_block_state(floor_div16(bx), floor_div16(bz), local_coord(bx), by,
                               local_coord(bz));
+    // `TntBlock.useItemOn`: flint and steel (or a fire charge) on TNT primes it
+    // and takes the block away, wearing the item by one — this is checked
+    // *before* the lit/fire branches, because a TNT block is neither of them.
+    // The client's predictor has already put air there, and the block update is
+    // what tells every other viewer.
+    if (clicked.name == "minecraft:tnt") {
+      prime_tnt_block(static_cast<double>(bx) + 0.5, static_cast<double>(by),
+                      static_cast<double>(bz) + 0.5, current_entity_id(st),
+                      mc::world::kPrimedTntFuse);
+      world.set_block_state(floor_div16(bx), floor_div16(bz), local_coord(bx), by,
+                            local_coord(bz), mc::world::BlockStateKey{"minecraft:air", ""});
+      broadcast_block_update(bx, by, bz, air_state_id());
+      if (cur_gm != 1) {
+        damage_item_at(st, use_slot);
+        sync_slot(st, use_slot);
+      }
+      log::info(st.name, " primed TNT at (", bx, ", ", by, ", ", bz, ")");
+      write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(sequence)));
+      return;
+    }
     // A campfire or a candle lights in place (`state.setValue(LIT, true)`);
     // nothing else here can be lit, so the fire branch is next. Vanilla plays
     // the strike sound either way, which this server has no packet for.
@@ -3894,11 +5494,21 @@ void handle_block_place(PlayState& st, mc::net::Reader& r) {
         world.set_block_state(floor_div16(px), floor_div16(pz), local_coord(px), py,
                               local_coord(pz), state);
         broadcast_block_update(px, py, pz, *id);
+        // `FireBlock.onPlace`: the fire starts its own clock, 30 + nextInt(10)
+        // ticks out. Soul fire never schedules itself, so it is left inert.
+        if (state.name == mc::world::kFireBlock)
+          schedule_new_fire(px, py, pz);
         if (cur_gm != 1) {
           damage_item_at(st, use_slot);
           sync_slot(st, use_slot);
         }
       }
+    }
+    else {
+      // Neither the clicked block can be lit nor the cell past its face take a
+      // fire. Vanilla answers `InteractionResult.FAIL` here, silently.
+      log::debug(st.name, " flint and steel: ", clicked.name, " at (", bx, ",", by, ",", bz,
+                 ") cannot be lit and no fire can go at (", px, ",", py, ",", pz, ")");
     }
     // `InteractionResult.FAIL` still acknowledges, or the client's predictor
     // stalls on a click that placed nothing.
@@ -3937,6 +5547,15 @@ void handle_block_place(PlayState& st, mc::net::Reader& r) {
   st.settings->world->set_block_state(floor_div16(px), floor_div16(pz), local_coord(px), py,
                                       local_coord(pz), key);
   broadcast_block_update(px, py, pz, state_id);
+  if (key.name == "minecraft:water" || key.name == "minecraft:lava")
+    schedule_fluid_tick(px, py, pz, mc::world::fluid_state_of(key).kind,
+                        mc::world::fluid_tick_delay(mc::world::fluid_state_of(key).kind));
+  // The neighbour half of that write (`BlockItem.place` lands a block through
+  // `Level.setBlock(..., 3)`): a log placed beside a canopy is a new anchor, so
+  // the leaves around it re-derive their distance instead of decaying on their
+  // next random tick (world/leaves.h).
+  mc::world::leaves_notify_neighbours_of_change(random_tick_level_for(st.settings->world), px, py,
+                                               pz, key);
   // The neighbour that joins a double block re-types itself (vanilla's
   // ChestBlock.updateShape), so the client can draw both halves as one chest
   // and a later open reaches the combined container.
@@ -5828,6 +7447,14 @@ double consume_unit() {
   return std::uniform_real_distribution<float>(0.0f, 1.0f)(consume_rng());
 }
 
+// One `RandomSource.nextDouble()`, which is the *other* method the consume path
+// reads: `TeleportRandomlyConsumeEffect` rolls `user.getRandom().nextDouble()`
+// for each of the three coordinates, so the hop samples a double and not the
+// float the probability gate does.
+double consume_unit_double() {
+  return std::uniform_real_distribution<double>(0.0, 1.0)(consume_rng());
+}
+
 // Player.PLAYER_DIMENSIONS: the box a teleport has to fit in.
 constexpr double kPlayerHalfWidth = 0.3;
 constexpr double kPlayerHeight = 1.8;
@@ -5859,10 +7486,10 @@ bool consume_random_teleport(PlayState& st, float diameter) {
     return name == "minecraft:water" || name == "minecraft:lava";
   };
   for (int attempt = 0; attempt < 16; ++attempt) {
-    const double x = px + (consume_unit() - 0.5) * static_cast<double>(diameter);
-    const double y = std::clamp(py + (consume_unit() - 0.5) * static_cast<double>(diameter),
+    const double x = px + (consume_unit_double() - 0.5) * static_cast<double>(diameter);
+    const double y = std::clamp(py + (consume_unit_double() - 0.5) * static_cast<double>(diameter),
                                 static_cast<double>(min_y), static_cast<double>(max_y));
-    const double z = pz + (consume_unit() - 0.5) * static_cast<double>(diameter);
+    const double z = pz + (consume_unit_double() - 0.5) * static_cast<double>(diameter);
     mc::world::RandomTeleportTarget target;
     if (!mc::world::random_teleport(query, x, y, z, kPlayerHalfWidth, kPlayerHeight, &target))
       continue;
@@ -6134,6 +7761,48 @@ void drain_mob_damage(PlayState& st) {
   }
 }
 
+// Applies the explosion hits the world tick queued for this player, on the same
+// clock and through the same sink as a mob's melee. `ServerExplosion`'s blast
+// resolves the damage and the knockback together, and both land here: the damage
+// through `damage_player` (armour, absorption, the death path), the push as the
+// set_entity_motion vanilla's `Entity.push` would have marked for sync.
+//
+// The damage *type* is vanilla's `Explosion.getDefaultDamageSource` choice:
+// `minecraft:player_explosion` — the one with a death message that names the
+// player — only when the primed TNT had an owner, which is exactly the
+// `cause != null && entity != null` test in `DamageSources.explosion`.
+void drain_explosion_damage(PlayState& st) {
+  const int32_t eid = current_entity_id(st);
+  if (eid < 0)
+    return;
+  std::vector<PendingExplosionDamage> mine;
+  {
+    std::lock_guard<std::mutex> lock(g_explosion_damage_mutex);
+    for (auto it = g_pending_explosion_damage.begin(); it != g_pending_explosion_damage.end();) {
+      if (it->player_entity_id != eid) {
+        ++it;
+        continue;
+      }
+      mine.push_back(*it);
+      it = g_pending_explosion_damage.erase(it);
+    }
+  }
+  for (const PendingExplosionDamage& hit : mine) {
+    const bool owned = hit.owner_entity_id >= 0 && !hit.owner_name.empty();
+    mc::world::DamageSource source;
+    source.type =
+        mc::world::damage_type_by_name(owned ? "player_explosion" : "explosion");
+    source.direct_entity_id = hit.tnt_entity_id;
+    source.causing_entity_id = owned ? hit.owner_entity_id : -1;
+    source.causing_name = hit.owner_name;
+    damage_player(st, source, hit.damage);
+    if (st.death_announced)
+      continue; // a corpse is not pushed anywhere
+    write(*st.io, st.threshold,
+          make_set_entity_motion(eid, hit.push_x, hit.push_y, hit.push_z));
+  }
+}
+
 // --- status effects (Phase 3 milestone G) ---
 //
 // ServerPlayer.onEffectAdded / onEffectUpdated / onEffectsRemoved each send
@@ -6254,6 +7923,10 @@ void step_survival(PlayState& st) {
     st.last_attacker = mc::world::DamageSource{};
   }
   drain_mob_damage(st);
+  // The explosion hits the tick thread queued for this player, on the same
+  // clock: a blast that caught them this tick lands here, before their own
+  // survival tick below.
+  drain_explosion_damage(st);
   // The splash potions that broke near this player, on the same clock and
   // through the same sink as everything else.
   drain_potion_effects(st);
@@ -6313,7 +7986,18 @@ void step_survival(PlayState& st) {
                                                    mc::world::kFireMinTicksToAdd)));
       damage_player(st, source_of_type("in_fire"), fire_damage);
     }
-    st.survival.burning.reset_if_not_burning(ignited);
+    // `Entity.isInRain`: the feet cell or the cell the head reaches, so a player
+    // under a roof stays alight through the storm above it. Rain puts the fire
+    // out here — the one way it ends that the player cannot end themselves —
+    // before the countdown's tail runs.
+    const int rain_x = static_cast<int>(std::floor(px));
+    const int rain_z = static_cast<int>(std::floor(pz));
+    const bool in_rain =
+        weather_is_raining_at(st.settings->world, rain_x, static_cast<int>(std::floor(py)),
+                              rain_z) ||
+        weather_is_raining_at(st.settings->world, rain_x,
+                              static_cast<int>(std::floor(py + kPlayerHeight)), rain_z);
+    st.survival.burning.reset_if_not_burning(ignited, in_rain);
     // The flames the client draws: one packet per change, like vanilla's
     // SynchedEntityData, on the player's own stream.
     const bool on_fire = st.survival.burning.on_fire();
@@ -6360,6 +8044,18 @@ void step_survival(PlayState& st) {
 // however many whole 50 ms game ticks have elapsed, capped so a long stall (a
 // debugger, a suspended laptop) does not dump ten seconds of starvation at once.
 void tick_survival_on_packet(PlayState& st) {
+  // `PLUSMC_SURVIVAL_CLOCK=packet` (session.h) counts packets instead of wall
+  // time: one tick per packet, no catch-up. A vanilla client already sends one
+  // packet per game tick, so this is the same 20 Hz without the wall clock's
+  // dependence on how long the session happens to have been idle — which is
+  // what a test measuring an effect's duration or an item cooldown needs.
+  if (st.settings->survival_clock_packet) {
+    step_survival(st);
+    // An item use advances on the same clock (LivingEntity.updateUsingItem).
+    if (st.use_ticks_left > 0 && --st.use_ticks_left == 0)
+      complete_item_use(st);
+    return;
+  }
   const int64_t now = monotonic_ms();
   if (st.survival_tick_ms == 0) {
     st.survival_tick_ms = now;
@@ -6478,6 +8174,66 @@ bool parse_int_tok(const std::string& s, int* out) {
   if (v < INT32_MIN || v > INT32_MAX)
     return false;
   *out = static_cast<int>(v);
+  return true;
+}
+
+// `/setblock`'s `<block>[key=value,...]` token, resolved the way vanilla's
+// `BlockStateParser` resolves it: from the block's *default* state, so every
+// property the caller does not name keeps its default. That distinction is the
+// point of the command — `/setblock <pos> oak_leaves` writes the state world
+// generation writes (`persistent=false, distance=7`, which decays), while the
+// leaf a player *places* is persistent and never does.
+//
+// A property the block does not carry is an error rather than a no-op: vanilla
+// fails the parse, and silently ignoring it would let a typo produce a state the
+// caller did not ask for and cannot see.
+bool parse_block_state_token(const std::string& token, mc::world::BlockStateKey* out,
+                             int32_t* out_id) {
+  const size_t bracket = token.find('[');
+  std::string name = bracket == std::string::npos ? token : token.substr(0, bracket);
+  std::string props;
+  if (bracket != std::string::npos) {
+    if (token.size() < bracket + 2 || token.back() != ']')
+      return false;
+    props = token.substr(bracket + 1, token.size() - bracket - 2);
+  }
+  if (name.find(':') == std::string::npos)
+    name = "minecraft:" + name;
+  const std::optional<mc::world::DefaultBlockState> def = mc::world::default_block_state(name);
+  if (!def)
+    return false;
+  mc::world::BlockStateKey key = def->key;
+  size_t pos = 0;
+  while (pos < props.size()) {
+    const size_t comma = props.find(',', pos);
+    const std::string pair =
+        props.substr(pos, comma == std::string::npos ? std::string::npos : comma - pos);
+    const size_t eq = pair.find('=');
+    if (eq == std::string::npos)
+      return false;
+    const std::string prop = pair.substr(0, eq);
+    std::string value = mc::server::cmd::lower_ascii(pair.substr(eq + 1));
+    const std::optional<int> is_int = mc::world::state_prop_int(key.properties, prop);
+    const std::optional<bool> is_bool = mc::world::state_prop_bool(key.properties, prop);
+    if (!is_int && !is_bool)
+      return false;
+    if (is_bool) {
+      if (value != "true" && value != "false")
+        return false;
+    } else {
+      if (value.empty() || value.find_first_not_of("0123456789") != std::string::npos)
+        return false;
+    }
+    key = mc::world::state_with_prop_value(key, prop, value);
+    if (comma == std::string::npos)
+      break;
+    pos = comma + 1;
+  }
+  const std::optional<int32_t> id = mc::world::full_block_states().lookup(key);
+  if (!id)
+    return false;
+  *out = key;
+  *out_id = *id;
   return true;
 }
 
@@ -6888,6 +8644,66 @@ bool handle_command(PlayState& st, const std::string& raw_line) {
     send_feedback(st, "Unknown /xp subcommand '" + toks[1] + "'");
     return true;
   }
+  if (cmd == "weather") {
+    // WeatherCommand: `/weather <clear|rain|thunder> [duration]`. The duration
+    // is in game ticks (vanilla's TimeArgument; a plain integer is ticks, and
+    // the `d`/`s` suffixes parse_time_value knows are its other units). With no
+    // duration the mode's own distribution samples one — a clear spell from
+    // RAIN_DELAY, rain from RAIN_DURATION, thunder from THUNDER_DURATION, which
+    // is vanilla's own choice of default per mode.
+    if (toks.size() < 2) {
+      send_feedback(st, "Usage: /weather <clear|rain|thunder> [duration]");
+      return true;
+    }
+    std::string mode = toks[1];
+    for (char& c : mode)
+      c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    int duration = 0;
+    bool have_duration = false;
+    if (toks.size() >= 3) {
+      const auto v = mc::server::cmd::parse_time_value(toks[2]);
+      if (!v || *v <= 0) {
+        send_feedback(st, "Invalid duration '" + toks[2] + "'");
+        return true;
+      }
+      duration = static_cast<int>(std::min<int64_t>(*v, INT32_MAX));
+      have_duration = true;
+    }
+    // `setClear` / `setRain` / `setThunder`: (clearTime, weatherTime, raining,
+    // thundering). Thunder also rains, in vanilla and here.
+    if (mode == "clear") {
+      const int ticks = have_duration
+                            ? duration
+                            : weather_sample_default(mc::world::kRainDelayMin,
+                                                     mc::world::kRainDelayMax);
+      set_weather_parameters(ticks, 0, /*raining=*/false, /*thundering=*/false);
+      send_feedback(st, "Set the weather to clear");
+      log::info(st.name, " weather -> clear for ", ticks, " ticks");
+      return true;
+    }
+    if (mode == "rain") {
+      const int ticks = have_duration
+                            ? duration
+                            : weather_sample_default(mc::world::kRainDurationMin,
+                                                     mc::world::kRainDurationMax);
+      set_weather_parameters(0, ticks, /*raining=*/true, /*thundering=*/false);
+      send_feedback(st, "Set the weather to rain");
+      log::info(st.name, " weather -> rain for ", ticks, " ticks");
+      return true;
+    }
+    if (mode == "thunder") {
+      const int ticks = have_duration
+                            ? duration
+                            : weather_sample_default(mc::world::kThunderDurationMin,
+                                                     mc::world::kThunderDurationMax);
+      set_weather_parameters(0, ticks, /*raining=*/true, /*thundering=*/true);
+      send_feedback(st, "Set the weather to thunder");
+      log::info(st.name, " weather -> thunder for ", ticks, " ticks");
+      return true;
+    }
+    send_feedback(st, "Unknown weather '" + toks[1] + "'");
+    return true;
+  }
   if (cmd == "kill") {
     // KillCommand: `/kill [targets]`. `LivingEntity.kill` is
     // `hurtServer(damageSources().genericKill(), Float.MAX_VALUE)`, which is why
@@ -7180,6 +8996,85 @@ bool handle_command(PlayState& st, const std::string& raw_line) {
     log::info(st.name, " enchant ", enchantment->name, " ", level);
     send_feedback(st, "Applied enchantment " + enchantment_display_name(*enchantment, level) +
                           " to " + st.name + "'s item");
+    return true;
+  }
+  if (cmd == "setblock") {
+    // SetBlockCommand: `/setblock <x> <y> <z> <block>[properties]
+    // [replace|destroy|keep]`. The coordinates may be `~`/`~N` relative to the
+    // player, like vanilla's; the mode is `replace` unless named.
+    //
+    // This is the command that makes the randomly ticking blocks reachable
+    // without a world generator: `/setblock <pos> oak_leaves` writes the state
+    // world generation writes, non-persistent and at distance 7, which is the
+    // state that *decays* (world/leaves.h).
+    if (toks.size() < 5) {
+      send_feedback(st, "Usage: /setblock <x> <y> <z> <block>[properties]"
+                        " [replace|destroy|keep]");
+      return true;
+    }
+    if (!st.settings->world) {
+      send_feedback(st, "No world loaded");
+      return true;
+    }
+    double sx = 0.0, sy = 0.0, sz = 0.0;
+    player_position(st, &sx, &sy, &sz);
+    const std::optional<double> tx = mc::server::cmd::parse_coord(toks[1], sx);
+    const std::optional<double> ty = mc::server::cmd::parse_coord(toks[2], sy);
+    const std::optional<double> tz = mc::server::cmd::parse_coord(toks[3], sz);
+    if (!tx || !ty || !tz) {
+      send_feedback(st, "Invalid position");
+      return true;
+    }
+    const int bx = static_cast<int>(std::floor(*tx));
+    const int by = static_cast<int>(std::floor(*ty));
+    const int bz = static_cast<int>(std::floor(*tz));
+    if (!is_y_in_world(by, *st.settings) || bx < -30000000 || bx > 30000000 || bz < -30000000 ||
+        bz > 30000000) {
+      send_feedback(st, "That position is outside the world");
+      return true;
+    }
+    std::string mode = "replace";
+    if (toks.size() >= 6) {
+      mode = mc::server::cmd::lower_ascii(toks[5]);
+      if (mode != "replace" && mode != "destroy" && mode != "keep") {
+        send_feedback(st, "Unknown mode '" + toks[5] + "' (replace, destroy or keep)");
+        return true;
+      }
+    }
+    mc::world::BlockStateKey key;
+    int32_t state_id = -1;
+    if (!parse_block_state_token(toks[4], &key, &state_id)) {
+      send_feedback(st, "Unknown block or property: '" + toks[4] + "'");
+      return true;
+    }
+    const mc::world::BlockStateKey previous = world_block_at(*st.settings, bx, by, bz);
+    // `keep` only writes into air (SetBlockCommand's KEEP mode), and answers
+    // with the failure vanilla reports.
+    if (mode == "keep" && previous.name != "minecraft:air") {
+      send_feedback(st, "Could not set the block: it is not air");
+      return true;
+    }
+    st.settings->world->set_block_state(tick_chunk_of(bx), tick_chunk_of(bz), tick_local_of(bx),
+                                        by, tick_local_of(bz), key);
+    broadcast_block_update(bx, by, bz, state_id);
+    // The neighbour half of `Level.setBlock(..., 3)`: with no general
+    // neighbour-update pass, a leaf next to the change learns about it here and
+    // schedules its own distance update (world/leaves.h). A fire written this
+    // way also starts its own scheduled clock (`FireBlock.onPlace`).
+    mc::world::leaves_notify_neighbours_of_change(random_tick_level_for(st.settings->world), bx,
+                                                 by, bz, key);
+    if (key.name == mc::world::kFireBlock)
+      schedule_new_fire(bx, by, bz);
+    if (mode == "destroy" && previous.name != "minecraft:air") {
+      for (const mc::world::BlockDrop& drop : mc::world::resolve_block_drops(previous, "")) {
+        if (drop.count > 0)
+          spawn_item_drop(bx, by, bz, drop);
+      }
+    }
+    send_feedback(st, "Changed the block at " + std::to_string(bx) + ", " + std::to_string(by) +
+                          ", " + std::to_string(bz) + " to " + key.name);
+    log::info(st.name, " setblock ", key.name, "[", key.properties, "] at (", bx, ",", by, ",",
+              bz, ")");
     return true;
   }
   if (cmd == "summon") {
@@ -7747,6 +9642,7 @@ bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& setting
             0,
             0};
   std::memcpy(me.uuid, uuid, 16); // Player's own identity; the leave path reuses it
+  me.view_distance = settings.view_distance;
   {
     // Register, then announce presence. Writes to other players happen under
     // the registry lock (lock order players -> write) so a recipient cannot
@@ -7793,6 +9689,24 @@ bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& setting
   // drops mid-join, and the guard is what keeps the registry free of dangling
   // transports in that case.
   RegistryEntry presence{&io, me};
+
+  // `PlayerList.sendLevelInfo`'s rain block, which sits between the default
+  // spawn position and the chunk-load-start event below: a player who joins into
+  // a storm is told the level before the first chunk arrives, so the sky renders
+  // wet from the first frame. Vanilla sends nothing when the sky is clear (a
+  // client's default), and neither do we.
+  {
+    const mc::world::Weather weather = weather_snapshot();
+    if (weather.is_raining()) {
+      if (!write(io, threshold,
+                 make_game_event_packet(kGameEventStartRaining, 0.0f)) ||
+          !write(io, threshold, make_game_event_packet(
+                                    kGameEventRainLevelChange, weather.rain_level_at(1.0f))) ||
+          !write(io, threshold, make_game_event_packet(kGameEventThunderLevelChange,
+                                                       weather.thunder_level_at(1.0f))))
+        return false;
+    }
+  }
 
   // Game Event: level chunks load start. Vanilla sends this in sendLevelInfo()
   // immediately after the default spawn position, and the client's
@@ -7965,6 +9879,7 @@ bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& setting
   send_live_orbs(st);
   send_live_mobs(st);
   send_live_potions(st);
+  send_live_tnt(st);
   st.survival_tick_ms = monotonic_ms();
 
   std::thread ka_thread([&st] {
@@ -8281,13 +10196,46 @@ void tick_one_brewing_stand(mc::world::WorldInterface& world,
   sync_timed_container(c, items, data);
 }
 
+// The recorder, under the same lock every other reader of the world uses.
+std::shared_ptr<mc::world::LightWorld> light_world() {
+  std::lock_guard<std::mutex> lock(g_server_world_mutex);
+  return g_light_world;
+}
+
 } // namespace
 
 // Registers the world the tick loop advances (main.cpp owns the world; this is
 // the same pointer every session gets in its SessionSettings).
 void set_server_world(std::shared_ptr<mc::world::WorldInterface> world) {
+  // The recorder is the same object when main.cpp wrapped the world, and null
+  // when it did not: the cast is how the light pass finds it, and it is done
+  // once here rather than per tick.
+  auto light = std::dynamic_pointer_cast<mc::world::LightWorld>(world);
   std::lock_guard<std::mutex> lock(g_server_world_mutex);
+  g_light_world = std::move(light);
   g_server_world = std::move(world);
+}
+
+// The `randomTickSpeed` gamerule (vanilla's 3): how many precipitation samples
+// a chunk draws per tick. main.cpp sets it from PLUSMC_RANDOM_TICK_SPEED, and 0
+// turns the precipitation sample off entirely.
+void set_random_tick_speed(int speed) {
+  g_random_tick_speed.store(speed < 0 ? 0 : speed, std::memory_order_relaxed);
+}
+
+// The natural-spawning switch (`SPAWN_MOBS` in vanilla). main.cpp sets it from
+// PLUSMC_MOB_SPAWNING; off means no pass at all.
+void set_natural_spawning(bool enabled) {
+  g_natural_spawning.store(enabled, std::memory_order_relaxed);
+}
+
+// `LevelData.RespawnData`: the world spawn point the spawn pass keeps clear.
+// main.cpp publishes the world's own spawn (from level.dat) once, before any
+// session exists.
+void set_server_spawn(double x, double y, double z) {
+  g_server_spawn_x.store(x, std::memory_order_relaxed);
+  g_server_spawn_y.store(y, std::memory_order_relaxed);
+  g_server_spawn_z.store(z, std::memory_order_relaxed);
 }
 
 void tick_world(int64_t delta_ticks) {
@@ -8306,10 +10254,44 @@ void tick_world(int64_t delta_ticks) {
   // Mobs next, for the same reason: they are entities, not containers, so they
   // tick (and fall) in the void world too.
   tick_mobs_world(delta_ticks, world);
+  // Then the natural spawn pass: `ServerChunkCache.tickChunks` runs it after the
+  // world's own ticks, and the state it builds is measured against the mobs this
+  // tick just finished moving. Once per call, not once per catch-up tick — see
+  // the note on the pass itself.
+  tick_natural_spawning(world);
   // Then the thrown potions and their clouds — last of the entities, because a
   // potion's harm can kill a mob and a death is resolved by the *next* batch's
-  // tick_mobs, which is exactly how a sword kill's is deferred.
+  // tick_mobs, which is exactly how a sword kill's is deferred. Ordering them
+  // before the block ticks also means a water bottle thrown this tick douses a
+  // fire before the fire gets to spread from the cell it was doused out of.
   tick_potions_world(delta_ticks, world);
+  // The primed TNT, after the potions for the same reason the potions follow
+  // the mobs: a blast's harm to a mob is resolved by the next batch's tick_mobs.
+  // A blast's *block* destruction precedes the block ticks below, and a blast
+  // that primes a chained TNT is primed by the end of this call.
+  tick_primed_tnt_world(delta_ticks, world);
+  // The weather before the block ticks: a fire that this tick's rain puts out is
+  // doused *before* its own tick could have spread it out of the cell.
+  tick_weather(delta_ticks, world);
+  // Then the scheduled block ticks (fire's own clock, and a leaf's distance
+  // update). It guards its own null world, so it runs before the `if (!world)`
+  // below.
+  tick_block_ticks(delta_ticks, world);
+  // Fluids are LevelTicks entries too, but carry their fluid type separately
+  // from the block tick queue. They run before random ticks so crops and leaves
+  // observe the same world state as a vanilla ServerLevel tick.
+  tick_fluid_ticks(delta_ticks, world);
+  // And the random-tick pass last: `LevelTicks.tick` precedes
+  // `ServerChunkCache.tickChunks` in vanilla's own tick, and a crop or leaf that
+  // a scheduled tick just changed is sampled against that change.
+  tick_random_ticks(delta_ticks, world);
+  // The light pass closes the tick: every block this tick wrote — a placement
+  // from a session thread, a fire spreading, a leaf decaying, a blast — is in
+  // the recorder's set by now, and draining it here means one relight per chunk
+  // rather than one per write. Reading light is what the pass *before* this one
+  // does (the crop gate), so a crop grows against the light as of the previous
+  // tick's light pass; vanilla's own light updates are queued the same way.
+  tick_light(delta_ticks, light_world());
   if (!world)
     return;
   for (const auto& c : world->live_containers()) {

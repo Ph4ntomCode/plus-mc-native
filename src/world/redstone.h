@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <functional>
+#include <vector>
+
+namespace mc::world {
+
+// The six neighbouring block positions in vanilla Direction order.
+struct RedstoneNeighbours {
+  int direct[6] = {0, 0, 0, 0, 0, 0};
+  int wire[6] = {0, 0, 0, 0, 0, 0};
+};
+
+struct RedstoneRules {
+  // The ordinary side signal is separate from the direct values supplied in
+  // RedstoneNeighbours because vanilla exposes getSignal and getDirectSignal
+  // as distinct queries.
+  std::function<int(int, int, int, int)> side_signal;
+};
+
+int clamp_redstone_power(int value);
+
+// The signal a block receives from its six neighbours. Wire power loses one per
+// edge and never powers through a wire's own strongest side twice.
+int redstone_received_signal(const RedstoneRules& rules, int x, int y, int z,
+                             const RedstoneNeighbours& neighbours);
+
+// Vanilla's wire attenuation: a wire's next power is max(source, neighbouring
+// wire - 1), capped to 15. The caller supplies a source signal and six adjacent
+// wire powers in Direction order.
+int redstone_wire_power(int source, const std::array<int, 6>& adjacent_wire_power);
+
+// Recompute a connected wire component after a source or wire changes. The
+// callback owns block-state writes and may schedule the next update; this pure
+// traversal is bounded by max_nodes to avoid an adversarial redstone loop
+// monopolising the server tick.
+struct RedstoneUpdate {
+  int x = 0, y = 0, z = 0, power = 0;
+};
+std::vector<RedstoneUpdate> recompute_redstone_component(
+    int origin_x, int origin_y, int origin_z,
+    const std::function<bool(int, int, int)>& is_wire,
+    const std::function<int(int, int, int)>& source_signal,
+    const std::function<int(int, int, int)>& current_power,
+    int max_nodes = 4096);
+
+} // namespace mc::world

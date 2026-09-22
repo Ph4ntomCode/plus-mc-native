@@ -1,0 +1,147 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "world/random_tick.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cstdlib>
+
+#include "world/crop.h"
+#include "world/leaves.h"
+
+namespace mc::world {
+namespace {
+
+const GeneratedRandomTickBlock* find_block(std::string_view name) {
+  const GeneratedRandomTickBlock* begin = kRandomTickBlocks;
+  const GeneratedRandomTickBlock* end = kRandomTickBlocks + kRandomTickBlockCount;
+  const GeneratedRandomTickBlock* it =
+      std::lower_bound(begin, end, name, [](const GeneratedRandomTickBlock& entry,
+                                            std::string_view key) {
+        return std::string_view(entry.name) < key;
+      });
+  if (it == end || std::string_view(it->name) != name)
+    return nullptr;
+  return it;
+}
+
+// The bounds of `key`'s value inside a canonical properties string, or
+// nullopt. `key` only ever matches at the start of the string or right after a
+// comma, so `age` cannot match inside `stage`.
+std::optional<std::pair<size_t, size_t>> find_value(const std::string& properties,
+                                                    std::string_view key) {
+  size_t pos = 0;
+  while (pos <= properties.size()) {
+    const size_t comma = properties.find(',', pos);
+    const size_t end = comma == std::string::npos ? properties.size() : comma;
+    const size_t eq = properties.find('=', pos);
+    if (eq != std::string::npos && eq < end && eq - pos == key.size() &&
+        properties.compare(pos, key.size(), key) == 0)
+      return std::make_pair(eq + 1, end);
+    if (comma == std::string::npos)
+      break;
+    pos = comma + 1;
+  }
+  return std::nullopt;
+}
+
+} // namespace
+
+std::optional<int> state_prop_int(const std::string& properties, std::string_view key) {
+  const std::optional<std::pair<size_t, size_t>> value = find_value(properties, key);
+  if (!value)
+    return std::nullopt;
+  const std::string text = properties.substr(value->first, value->second - value->first);
+  if (text.empty())
+    return std::nullopt;
+  for (const char c : text)
+    if (!std::isdigit(static_cast<unsigned char>(c)))
+      return std::nullopt;
+  return std::atoi(text.c_str());
+}
+
+std::optional<bool> state_prop_bool(const std::string& properties, std::string_view key) {
+  const std::optional<std::pair<size_t, size_t>> value = find_value(properties, key);
+  if (!value)
+    return std::nullopt;
+  const std::string_view text(properties.data() + value->first, value->second - value->first);
+  if (text == "true")
+    return true;
+  if (text == "false")
+    return false;
+  return std::nullopt;
+}
+
+BlockStateKey state_with_prop_value(const BlockStateKey& state, std::string_view key,
+                                   std::string_view value) {
+  const std::optional<std::pair<size_t, size_t>> found = find_value(state.properties, key);
+  if (!found)
+    return state;
+  BlockStateKey out = state;
+  out.properties.replace(found->first, found->second - found->first, value);
+  return out;
+}
+
+BlockStateKey state_with_prop_int(const BlockStateKey& state, std::string_view key, int value) {
+  return state_with_prop_value(state, key, std::to_string(value));
+}
+
+RandomTickKind random_tick_kind(std::string_view block_name) {
+  const GeneratedRandomTickBlock* entry = find_block(block_name);
+  return entry == nullptr ? kRandomTickNone : static_cast<RandomTickKind>(entry->kind);
+}
+
+bool block_is_randomly_ticking(const BlockStateKey& state) {
+  switch (random_tick_kind(state.name)) {
+    case kRandomTickNone:
+      return false;
+    case kRandomTickCrop:
+      return crop_is_randomly_ticking(state);
+    case kRandomTickLeaves:
+      return leaves_is_randomly_ticking(state);
+    case kRandomTickOther:
+      return true;
+  }
+  return false;
+}
+
+void tick_chunk_random_blocks(const RandomTickLevel& level, const RandomTickRandom& rng,
+                              BlockRandomPos& rand, int tick_speed, int chunk_x, int chunk_z) {
+  if (tick_speed <= 0 || !level.ticking_sections || !level.get_block)
+    return;
+  const uint64_t mask = level.ticking_sections(chunk_x, chunk_z);
+  if (mask == 0)
+    return;
+  const int min_x = chunk_x * 16;
+  const int min_z = chunk_z * 16;
+  const int sections = std::min(level.section_count, 64);
+  for (int index = 0; index < sections; ++index) {
+    if ((mask & (1ull << index)) == 0)
+      continue;
+    const int min_y = (level.min_section_y + index) * 16;
+    for (int i = 0; i < tick_speed; ++i) {
+      int x = 0, y = 0, z = 0;
+      // `Level.getBlockRandomPos(minX, minYInSection, minZ, 15)`.
+      rand.next(min_x, min_y, min_z, 15, &x, &y, &z);
+      const BlockStateKey state = level.get_block(x, y, z);
+      if (!block_is_randomly_ticking(state))
+        continue;
+      random_tick_block(level, rng, state, x, y, z);
+    }
+  }
+}
+
+bool random_tick_block(const RandomTickLevel& level, const RandomTickRandom& rng,
+                       const BlockStateKey& state, int x, int y, int z) {
+  switch (random_tick_kind(state.name)) {
+    case kRandomTickCrop:
+      return crop_random_tick(level, rng, state, x, y, z);
+    case kRandomTickLeaves:
+      return leaves_random_tick(level, rng, state, x, y, z);
+    case kRandomTickNone:
+    case kRandomTickOther:
+      break;
+  }
+  return false;
+}
+
+} // namespace mc::world
