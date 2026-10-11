@@ -14,8 +14,14 @@
 // world/chunk.h). The only fields the server reads or writes are the item list
 // ("Items"), which vanilla stores as `ContainerHelper.saveAllItems` ->
 // `ItemStackWithSlot.CODEC`: `[{Slot: byte, id: string, count: int,
-// components: {"minecraft:damage": int}}]`. Everything else in the compound is
-// passed through untouched.
+// components: {...}}]`. Every component an ItemStack models is carried in
+// vanilla's own NBT shape: `minecraft:damage` (int), `minecraft:enchantments`
+// (the map of enchantment id -> level), `minecraft:potion_contents` (with its
+// custom effects and their hidden-effect chains) and `minecraft:trim`
+// ({material, pattern}). Each is written by resource location where vanilla
+// names a registry entry, so a record written by vanilla reads back onto the
+// same registry ids (and vice versa). A component the engine does not model is
+// still dropped. Everything else in the compound is passed through untouched.
 #pragma once
 
 #include <map>

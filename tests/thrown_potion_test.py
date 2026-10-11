@@ -113,6 +113,10 @@ SER_FLOAT = 3
 SER_ITEM_STACK = 7
 SER_BOOLEAN = 8
 SER_PARTICLE = 16
+SER_PARTICLES = 17
+# minecraft:entity_effect, the one particle type an effect's particle list
+# carries a payload for (the ARGB colour).
+PARTICLE_ENTITY_EFFECT = 28
 
 UNSIGNED_MAX = 0xFFFFFFFF
 
@@ -191,9 +195,14 @@ def read_spawn(body):
     etype, pos = rd_varint(body, pos)
     x, y, z = struct.unpack(">ddd", body[pos:pos + 24])
     pos += 24
-    # LpVec3: a single zero byte is the zero vector; anything else is a
-    # three-short packed one.
-    pos += 1 if body[pos] == 0 else 6
+    # LpVec3 (src/protocol/lp_vec.h): a single zero byte is the zero vector;
+    # otherwise two marker bytes, a big-endian u32, and — when the marker's low
+    # three bits say the scale did not fit — a scale varint on the end. A flat
+    # six bytes mis-frames the pitch/yaw/data that follow it.
+    first = body[pos]
+    pos += 1 if first == 0 else 6
+    if first & 0x4:
+        _, pos = rd_varint(body, pos)
     pitch, yaw, head = body[pos], body[pos + 1], body[pos + 2]
     pos += 3
     data, pos = rd_varint(body, pos)
@@ -312,6 +321,21 @@ def read_entity_data(body, wanted=None):
             colour = struct.unpack(">I", body[pos:pos + 4])[0]
             pos += 4
             values[index] = (particle, colour)
+        elif serializer == SER_PARTICLES:
+            # `LivingEntity.DATA_EFFECT_PARTICLES` (index 10 on a living entity,
+            # and a different value at the same index on the cloud above): a
+            # varint count, then each entry's particle type id and that type's
+            # own payload.
+            count, pos = rd_varint(body, pos)
+            particles = []
+            for _ in range(count):
+                ptype, pos = rd_varint(body, pos)
+                colour = None
+                if ptype == PARTICLE_ENTITY_EFFECT:
+                    colour = struct.unpack(">I", body[pos:pos + 4])[0]
+                    pos += 4
+                particles.append((ptype, colour))
+            values[index] = particles
         else:
             raise AssertionError(f"entity data index {index}: serializer {serializer}")
     assert pos == len(body), f"set_entity_data: {len(body) - pos} trailing byte(s)"
@@ -544,7 +568,11 @@ class Bot:
 def drain(bot, timeout=1.2):
     """Every packet the reader thread queued in the next `timeout`
     seconds."""
-    return wire_client.drain(bot, timeout)
+    # A reply window ends when the server has been quiet for `quiet` seconds
+    # rather than always burning the whole window; `timeout` stays the bound a
+    # missing reply is judged against. Requires the reader (started after each
+    # join below).
+    return wire_client.drain_quiet(bot, quiet=0.3, limit=timeout)
 def settle(bot, seconds):
     """Collect for `seconds`, sending one game tick between reads: the *world*
     tick (which flies the bottle and ticks the cloud) runs on the server's own
@@ -702,6 +730,15 @@ def main():
     env["PLUSMC_KEEPALIVE_MS"] = "60000"
     env["PLUSMC_KEEPALIVE_TIMEOUT_MS"] = "300000"
     env["PLUSMC_DAY_CYCLE"] = "0"
+    # Natural spawning off: every geometric claim in this file is exact — the
+    # face a bottle breaks on, the block the thrower stands on, the falloff
+    # that lands on their own feet — and the one thing that can move any of
+    # them is a mob wandering into the fall: its box top stops the bottle a
+    # block above the ground (a cow's is 1.4 up) and its own body takes a slice
+    # of the splash. The fixture carries no mob save, so with the pass off the
+    # only entities a run can meet are the ones it summons itself (the celled
+    # pig in step 5).
+    env["PLUSMC_MOB_SPAWNING"] = "0"
     # The bottle's flight, its break and the cloud's own re-apply interval are
     # the *world* clock (compressed by PLUSMC_TICK_SCALE); the durations asserted
     # below are the values the cloud wrote into update_mob_effect, not countdowns
@@ -720,6 +757,7 @@ def main():
         bot = Bot("TossBot", port)
         wire_client.record(bot, note="thrown-potion-wire: the throw, the break, the cloud")
         bot.join()
+        bot.start_reader()
         h = Harness(bot)
         join_packets = h.observe(drain(bot, 1.2))
         attrs = all_of(join_packets, CB_UPDATE_ATTRIBUTES)
@@ -829,7 +867,9 @@ def main():
         # scans every living entity in the box, the thrower included. Only a
         # *direct* hit on them is what `Projectile.leftOwner` gates, and the
         # trajectory never touches them (they are inside their own collision
-        # range the whole way down).
+        # range the whole way down) — and with natural spawning off (see `env`
+        # above) the thrower is the only entity near the fall, so the break
+        # below is the ground's own face and not another box's top.
         slot = h.give_thrown("splash_potion", "minecraft:harming")
         packets = h.throw(slot, seconds=2.0)
         events = [read_level_event(b) for b in all_of(packets, CB_LEVEL_EVENT)]

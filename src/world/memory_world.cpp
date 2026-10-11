@@ -8,8 +8,10 @@
 
 #include "world/block_states.h"
 #include "world/chunk.h"
+#include "world/generated_chunk.h"
 #include "world/item.h"
 #include "world/world_light.h"
+#include "world/worldgen_chunk.h"
 
 namespace mc::world {
 
@@ -52,27 +54,72 @@ Chunk make_air_chunk(int cx, int cz, int min_section_y, int section_count) {
 } // namespace
 
 std::optional<Chunk> MemoryWorld::load_chunk(int cx, int cz) const {
-  std::lock_guard<std::mutex> lock(mu_);
-  auto it = chunks_.find(key(cx, cz));
-  if (it != chunks_.end()) {
-    lru_tick_[key(cx, cz)] = ++lru_clock_;
-    return it->second;
+  const int64_t k = key(cx, cz);
+  {
+    std::lock_guard<std::mutex> lock(mu_);
+    auto it = chunks_.find(k);
+    if (it != chunks_.end()) {
+      lru_tick_[k] = ++lru_clock_;
+      // The copy escapes (the wire encoder, the light ring) and carries
+      // heightmaps current with its blocks — `Chunk::snapshot` is that boundary
+      // everywhere.
+      return it->second.snapshot();
+    }
   }
-  return make_air_chunk(cx, cz, min_section_y_, section_count_);
+  if (generator_ == nullptr)
+    return make_air_chunk(cx, cz, min_section_y_, section_count_);
+  // A generated column nobody has needed yet: built as a value (outside the
+  // lock, unlike the map hit above) and not stored — a load is a read, and the
+  // first write to the position, or the send path's relight taking a live
+  // reference, is what stores it (see the header note on load_chunk).
+  return generate_chunk(cx, cz);
 }
 
 std::optional<std::reference_wrapper<Chunk>> MemoryWorld::modify_chunk(int cx, int cz) {
+  if (Chunk* stored = stored_chunk(cx, cz))
+    return *stored;
+  Chunk fresh = fresh_chunk(cx, cz);
   std::lock_guard<std::mutex> lock(mu_);
-  auto k = key(cx, cz);
+  // The reference is *live*: a marked column answers through the query helpers
+  // (chunk.h), which is the one place it comes current.
+  return *store_or_find_locked(key(cx, cz), std::move(fresh));
+}
+
+Chunk* MemoryWorld::stored_chunk(int cx, int cz) {
+  const int64_t k = key(cx, cz);
+  std::lock_guard<std::mutex> lock(mu_);
   auto it = chunks_.find(k);
-  if (it == chunks_.end()) {
-    evict_if_needed_locked();
-    auto [ins, _] = chunks_.emplace(k, make_air_chunk(cx, cz, min_section_y_, section_count_));
-    lru_tick_[k] = ++lru_clock_;
-    return ins->second;
-  }
+  if (it == chunks_.end())
+    return nullptr;
+  // The newest tick, which is also what makes the returned pointer safe to use
+  // after a caller re-takes the lock for its write: eviction takes the
+  // LRU-oldest entry, and this one was just moved to the front.
   lru_tick_[k] = ++lru_clock_;
-  return it->second;
+  return &it->second;
+}
+
+Chunk* MemoryWorld::store_or_find_locked(int64_t k, Chunk&& fresh) {
+  auto it = chunks_.find(k);
+  if (it != chunks_.end()) {
+    lru_tick_[k] = ++lru_clock_;
+    return &it->second;
+  }
+  evict_if_needed_locked();
+  auto [ins, _] = chunks_.emplace(k, std::move(fresh));
+  lru_tick_[k] = ++lru_clock_;
+  return &ins->second;
+}
+
+Chunk MemoryWorld::generate_chunk(int cx, int cz) const {
+  Chunk chunk;
+  fill_generated_chunk(*generator_, cx, cz, chunk);
+  return chunk;
+}
+
+Chunk MemoryWorld::fresh_chunk(int cx, int cz) const {
+  if (generator_ != nullptr)
+    return generate_chunk(cx, cz);
+  return make_air_chunk(cx, cz, min_section_y_, section_count_);
 }
 
 BlockStateKey MemoryWorld::get_block_state(int cx, int cz, int x, int y, int z) const {
@@ -82,6 +129,53 @@ BlockStateKey MemoryWorld::get_block_state(int cx, int cz, int x, int y, int z) 
     return BlockStateKey{"minecraft:air", ""}; // generated-but-unmodified = air
   lru_tick_[key(cx, cz)] = ++lru_clock_;
   return it->second.block_state_at(x, y, z);
+}
+
+// The same read as `get_block_state` with the value left in the palette: the
+// cell is found the same way (`Chunk::cell_index_at`, the cheap half of
+// `block_state_at`) and the palette entry's kinds are answered in place, so
+// nothing is copied and nothing beyond the entry's own strings is touched.
+// The two answers cannot drift: this is the read's state with `light_kinds`
+// applied to it, and every branch that answers air below answers the read's
+// synthetic air state.
+int MemoryWorld::light_kinds_at(int cx, int cz, int x, int y, int z) const {
+  static const BlockStateKey kAir{"minecraft:air", ""};
+  std::lock_guard<std::mutex> lock(mu_);
+  auto it = chunks_.find(key(cx, cz));
+  if (it == chunks_.end())
+    return light_kinds(kAir); // generated-but-unmodified = air
+  lru_tick_[key(cx, cz)] = ++lru_clock_;
+  const Chunk& chunk = it->second;
+  const Chunk::CellIndex index = chunk.cell_index_at(x, y, z);
+  if (index.section < 0 || index.palette < 0)
+    return light_kinds(kAir);
+  return light_kinds(chunk.sections[static_cast<size_t>(index.section)]
+                         .block_palette[static_cast<size_t>(index.palette)]);
+}
+
+// The stored-column question, without the generation `load_chunk` does for a
+// chunk it does not have.  In the void mode a column this world has never been
+// asked to mutate is generated air, which is what a caller that reads "no
+// column" as air already expects; with a generator there is real terrain at
+// every position, so the same caller must build the column instead of skipping
+// it (world/world_interface.h's `has_chunk` note, world/world_light.cpp's
+// light ring).
+bool MemoryWorld::has_chunk(int cx, int cz) const {
+  std::lock_guard<std::mutex> lock(mu_);
+  const int64_t k = key(cx, cz);
+  if (chunks_.find(k) == chunks_.end())
+    return generator_ != nullptr;
+  lru_tick_[k] = ++lru_clock_;
+  return true;
+}
+
+// `load_chunk` fabricates the generated column whenever the map has nothing at
+// (cx, cz) — `make_air_chunk` cannot fail — so a load yields a column at every
+// position, which is the constant this answers with (world/world_interface.h).
+// It is *not* `has_chunk`: that asks whether a column is stored, and for terrain
+// this world was never asked to mutate the two answers differ.
+bool MemoryWorld::can_load_chunk(int /*cx*/, int /*cz*/) const {
+  return true;
 }
 
 uint64_t MemoryWorld::random_tick_sections(int cx, int cz) const {
@@ -134,23 +228,26 @@ int MemoryWorld::light_level(LightLayer layer, int x, int y, int z) const {
 int MemoryWorld::motion_blocking_height(int x, int z) const {
   const int cx = floor_div16(x);
   const int cz = floor_div16(z);
+  const int64_t k = key(cx, cz);
   std::lock_guard<std::mutex> lock(mu_);
-  auto it = chunks_.find(key(cx, cz));
-  if (it == chunks_.end())
+  // The refreshable borrow: the read brings a marked column current (chunk.h).
+  Chunk* chunk = refreshable_chunk_locked(k);
+  if (chunk == nullptr)
     return min_section_y_ * 16; // generated-but-unmodified = all air
-  lru_tick_[key(cx, cz)] = ++lru_clock_;
-  return chunk_motion_blocking_height(it->second, x - cx * 16, z - cz * 16);
+  lru_tick_[k] = ++lru_clock_;
+  return chunk_motion_blocking_height(*chunk, x - cx * 16, z - cz * 16);
 }
 
 int MemoryWorld::world_surface_height(int x, int z) const {
   const int cx = floor_div16(x);
   const int cz = floor_div16(z);
+  const int64_t k = key(cx, cz);
   std::lock_guard<std::mutex> lock(mu_);
-  auto it = chunks_.find(key(cx, cz));
-  if (it == chunks_.end())
+  Chunk* chunk = refreshable_chunk_locked(k); // the same refreshable borrow
+  if (chunk == nullptr)
     return min_section_y_ * 16;
-  lru_tick_[key(cx, cz)] = ++lru_clock_;
-  return chunk_world_surface_height(it->second, x - cx * 16, z - cz * 16);
+  lru_tick_[k] = ++lru_clock_;
+  return chunk_world_surface_height(*chunk, x - cx * 16, z - cz * 16);
 }
 
 std::string MemoryWorld::biome_name_at(int x, int y, int z) const {
@@ -158,34 +255,43 @@ std::string MemoryWorld::biome_name_at(int x, int y, int z) const {
   const int cz = floor_div16(z);
   std::lock_guard<std::mutex> lock(mu_);
   auto it = chunks_.find(key(cx, cz));
-  if (it == chunks_.end())
-    return "minecraft:the_void"; // the generated column's own biome
+  if (it == chunks_.end()) {
+    // The unstored column's own answer: with a generator that is the biome
+    // source's answer for the cell this block falls in (`QuartPos.fromBlock`,
+    // then the block origin of that cell), which the climate alone decides —
+    // no terrain needed. Without one it is the void column's
+    // `minecraft:the_void`.
+    return generator_ != nullptr ? generator_->biome_at_quart(x >> 2, y >> 2, z >> 2)
+                                 : "minecraft:the_void";
+  }
   lru_tick_[key(cx, cz)] = ++lru_clock_;
   return chunk_biome_at(it->second, x - cx * 16, y, z - cz * 16);
 }
 
 bool MemoryWorld::set_block_state(int cx, int cz, int x, int y, int z, const BlockStateKey& key) {
+  const int64_t k = MemoryWorld::key(cx, cz);
+  // Phase one: the stored column, or the fresh one the write lands on (built
+  // outside the lock; see the header note on `stored_chunk` for why the
+  // pointer stays valid across the re-lock below).  With a generator the fresh
+  // column is real terrain, so a write into a region nobody has visited yet
+  // lands on the surface instead of at the bottom of an air column.
+  Chunk* chunk = stored_chunk(cx, cz);
+  std::optional<Chunk> fresh;
+  if (chunk == nullptr)
+    fresh = fresh_chunk(cx, cz);
   std::lock_guard<std::mutex> lock(mu_);
-  const int64_t k = this->key(cx, cz);
-  auto it = chunks_.find(k);
-  if (it == chunks_.end()) {
-    evict_if_needed_locked();
-    auto [ins, _] = chunks_.emplace(k, make_air_chunk(cx, cz, min_section_y_, section_count_));
-    ins->second.set_block_state(x, y, z, key);
-    lru_tick_[k] = ++lru_clock_;
-    return true;
-  }
+  if (chunk == nullptr)
+    chunk = store_or_find_locked(k, std::move(*fresh));
   // A real block change removes any container that lived there (vanilla drops
   // the block entity with the block); re-typing the same block keeps it.
-  const BlockStateKey previous = it->second.block_state_at(x, y, z);
+  const BlockStateKey previous = chunk->block_state_at(x, y, z);
   if (previous.name != key.name) {
     const BlockPosKey bep{cx * 16 + x, y, cz * 16 + z};
     auto cit = containers_.find(bep);
     if (cit != containers_.end())
       unregister_container_locked(*cit->second);
   }
-  lru_tick_[k] = ++lru_clock_;
-  return it->second.set_block_state(x, y, z, key);
+  return chunk->set_block_state(x, y, z, key);
 }
 
 void MemoryWorld::register_container_locked(const std::shared_ptr<BlockContainer>& c) {

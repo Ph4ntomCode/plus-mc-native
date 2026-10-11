@@ -6,6 +6,8 @@
 #include <algorithm>
 #include <cstring>
 
+#include "world/trim.h"
+
 namespace mc::world {
 namespace {
 
@@ -238,6 +240,40 @@ std::optional<CraftingMatch> find_smithing_recipe(const ItemStack& template_stac
         !ingredient_accepts(cells[1], base.item) || !ingredient_accepts(cells[2], addition.item))
       continue;
     return CraftingMatch{&recipe, recipe.result_count};
+  }
+  return std::nullopt;
+}
+
+std::optional<SmithingTrimMatch> find_smithing_trim_recipe(const ItemStack& template_stack,
+                                                           const ItemStack& base,
+                                                           const ItemStack& addition) {
+  // `SmithingRecipe.matches` tests each ingredient against its stack, and an
+  // empty stack is in no ingredient's item set — so an empty input is no match.
+  if (template_stack.empty() || base.empty() || addition.empty())
+    return std::nullopt;
+  // `applyTrim` reads the material off the addition stack and returns an empty
+  // result when it has none: resolving it here is what keeps a matched recipe
+  // from claiming a material it does not provide.
+  const int32_t material = trim_material_for_item(addition.item);
+  if (material < 0)
+    return std::nullopt;
+  // The pattern rides the template item rather than the recipe table (see
+  // world/trim.h): the generator pins the two to each other, so a recipe that
+  // matches here is that pattern's recipe.
+  const int32_t pattern = trim_pattern_for_template(template_stack.item);
+  if (pattern < 0)
+    return std::nullopt;
+  for (uint32_t i = 0; i < kRecipeCount; ++i) {
+    const GeneratedRecipe& recipe = kRecipes[i];
+    if (recipe.kind != RecipeKind::SmithingTrim || recipe.ing_count != 3)
+      continue;
+    const GeneratedIngredient* cells = recipe_cells(recipe);
+    if (cells[0].item_count == 0 || cells[1].item_count == 0 || cells[2].item_count == 0)
+      continue;
+    if (!ingredient_accepts(cells[0], template_stack.item) ||
+        !ingredient_accepts(cells[1], base.item) || !ingredient_accepts(cells[2], addition.item))
+      continue;
+    return SmithingTrimMatch{&recipe, material, pattern};
   }
   return std::nullopt;
 }

@@ -20,31 +20,33 @@ std::optional<int32_t> StaticBlockStateTable::lookup(const BlockStateKey& key) c
 }
 
 namespace {
-// Hash table over the complete generated registry. Key = name + '\0' + props
-// (neither field can contain NUL); 32366 entries built once at first use.
+// Hash table over the complete generated registry, split over two levels so a
+// lookup never builds a key: the outer map is the block *name* and the inner
+// one that name's property strings, both of which the caller already holds.
+// The single-level form had to concatenate `name + '\0' + props` into a fresh
+// std::string per call — a heap allocation per lookup (block names outgrow the
+// small-string buffer), on paths that resolve a state per block write and per
+// palette entry. Splitting also stops the name from being stored once per
+// state: only the (much shorter) property strings repeat.
 class HashBlockStateTable final : public BlockStateTable {
 public:
   HashBlockStateTable() {
-    map_.reserve(kBlockStateCount * 2);
-    for (const GeneratedBlockState& e : kBlockStates) {
-      std::string key(e.name);
-      key.push_back('\0');
-      key += e.props;
-      map_.emplace(std::move(key), e.id);
-    }
+    by_name_.reserve(kBlockStateCount / 8);
+    for (const GeneratedBlockState& e : kBlockStates)
+      by_name_[std::string(e.name)].emplace(std::string(e.props), e.id);
   }
   std::optional<int32_t> lookup(const BlockStateKey& key) const override {
-    std::string k(key.name);
-    k.push_back('\0');
-    k += key.properties;
-    const auto it = map_.find(k);
-    if (it == map_.end())
+    const auto name = by_name_.find(key.name);
+    if (name == by_name_.end())
       return std::nullopt;
-    return it->second;
+    const auto props = name->second.find(key.properties);
+    if (props == name->second.end())
+      return std::nullopt;
+    return props->second;
   }
 
 private:
-  std::unordered_map<std::string, int32_t> map_;
+  std::unordered_map<std::string, std::unordered_map<std::string, int32_t>> by_name_;
 };
 } // namespace
 

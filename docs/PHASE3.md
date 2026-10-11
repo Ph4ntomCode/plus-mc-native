@@ -148,10 +148,10 @@ recipe and durability interaction is expressed as slot mutations.
 - Slot *sync* back to the client is milestone B (the client is currently the
   source of truth for the inventory contents, which is correct for creative but
   not for survival edits).
-- Only the damage component is modelled; every other component on a stack is
-  skipped on read and dropped on write (enchantments, custom names and potion
-  contents arrived with their milestones — the last of the three with the fourth
-  milestone G follow-up below; custom names are still dropped).
+- The components modelled on a stack are the damage, the enchantments, the
+  potion contents and the trim (each arrived with its own milestone — the trim
+  with D2 below); every other component is skipped on read and dropped on write,
+  and custom names still are.
 
 ## Milestone B — window protocol (done)
 
@@ -270,9 +270,35 @@ block-entity list.
 - **Chunk block entities are kept verbatim.** `Chunk::block_entities` holds the
   raw `nbt::Value` compounds the region record carried, so a sign's text or a
   spawner's data survives a load/save round-trip; only the `Items` list of the
-  container records is read or written. The layout is `ContainerHelper`'s:
-  `[{Slot: byte, id: string, count: int, components: {"minecraft:damage": int}}]`
-  (`ItemStackWithSlot.CODEC` over `ItemStack.MAP_CODEC`).
+  container records is read or written. The layout is `ContainerHelper`'s
+  (`ItemStackWithSlot.CODEC` over `ItemStack.MAP_CODEC`):
+  `[{Slot: byte, id: string, count: int, components: {...}}]`. Every component
+  an `ItemStack` models is written and read in vanilla's own NBT shape, each by
+  resource location where vanilla names a registry entry, so a record vanilla
+  wrote lands on the same registry ids:
+
+  * `minecraft:damage` — the durability used, an int;
+  * `minecraft:enchantments` — the component *is* the map
+    (`ItemEnchantments.CODEC`), `{"minecraft:sharpness": 3, ...}` with levels
+    in vanilla's 1..255, read back sorted by registry id the way a stack keeps
+    them;
+  * `minecraft:potion_contents` — `{potion, custom_effects}` (the display-only
+    `custom_color` and `custom_name` are read past and not kept), where each
+    custom effect is a `MobEffectInstance`: `id` plus `Details`' `amplifier`,
+    `duration`, `ambient`, `show_particles`, `show_icon` and an optional nested
+    `hidden_effect` — a Details with no id of its own, because a hidden effect is
+    always the same effect as the instance hiding it. `show_icon` defaults to
+    `show_particles` when absent, which is `Details.create`'s fallback. The
+    codec's *alternative* form (a bare potion id) reads too;
+  * `minecraft:trim` — `{material, pattern}`, two resource locations.
+
+  A component the engine cannot represent — an unknown name, a level outside its
+  range, an amplifier past a byte, a hidden chain deeper than the wire reader's
+  cap, an effect id that is not the hiding instance's own — is dropped rather
+  than half-read, the same rule the trim follows. A component the engine does
+  not model at all — a custom name, and the rest of 26.2's data-component set —
+  is still dropped on the way through, which is the container codec's remaining
+  limit.
 - **The live container map is authoritative.** `AnvilWorld` keeps
   `position -> shared_ptr<BlockContainer>` (and a per-chunk index), created on
   first access and seeded from the persisted record. Two players who open the
@@ -462,10 +488,24 @@ backpressure in the read loop.
 ### Verified
 
 - **`container`** (C++ unit): the spec table; the item codec in both directions
-  including the damage component; malformed entries (out-of-range slot, unknown
-  item) are skipped rather than fatal; `count` defaults to 1; unknown fields
-  survive a rewrite; the `Chunk` -> NBT -> `Chunk` round-trip keeps both a
-  container record and a sign record (with its `Text1`).
+  including every component an `ItemStack` models — the damage, the
+  enchantments map (names, levels 1..255, sorted by id, and a map with an
+  unknown name, a level outside the range, or more entries than a stack holds
+  dropped whole), the potion contents (the compound and the bare-id alternative,
+  a custom effect's `Details` with its flags and a nested hidden effect, the
+  `show_icon`-follows-`show_particles` default, and an unknown potion, an
+  unknown effect, an effect without an id or an amplifier past a byte dropping
+  the component) and the trim (`minecraft:trim` as the two resource locations
+  vanilla writes, with an unknown or malformed one leaving the piece untrimmed,
+  and a half-set trim never reaching the NBT at all); malformed
+  entries (out-of-range slot, unknown item) are skipped rather than fatal;
+  `count` defaults to 1; unknown fields survive a rewrite; the `Chunk` -> NBT ->
+  `Chunk` round-trip keeps both a container record and a sign record (with its
+  `Text1`) and carries one chest stack holding **all four** components — its
+  damage, two enchantments, potion contents with an effect that hides another,
+  and a trim — byte-for-byte (`same_item` plus each field named, and the
+  component names asserted in the serialized bytes, so a component the writer
+  never emitted cannot pass).
 - **`container-gui`** (integration, and under ASan): place a chest, right-click
   it, assert `open_screen` with menu 2 + window 1 and a 63-slot
   `container_set_content`; then open and close it **30 more times**, asserting on
@@ -481,6 +521,25 @@ backpressure in the read loop.
   down **with the window still open**; restart on the same world directory and
   assert a second bot reopens the chest with both stacks — plus a direct
   region-file check that the chunk's block entity carries the `Items` list.
+  The same run then carries **every component a stack can carry** down that
+  path: an enchanted, damaged and trimmed iron chestplate and a potion whose
+  custom effect hides a shorter one are handed over through the creative slot
+  (the *delimited* patch form, the only one a client may send) and shift-clicked
+  into chest slots 2 and 3. Each one is asserted three times — on the
+  clientbound echo of the write, the one place a *whole* four-component patch is
+  decoded off the wire; in the block entity's bytes by component name
+  (`minecraft:enchantments`, `minecraft:trim` with its material and pattern,
+  `minecraft:potion_contents`, `hidden_effect`); and again off the wire after
+  the restart, component by component, so the trim and the hidden effect have to
+  survive the whole save/load rather than just the encode.
+
+  Fixing that decode turned up a shared test-side bug: a clientbound patch
+  *value* has no length and no 4-byte hash in front of it, so the `pos += 4`
+  "value hash" skip those decoders used could only ever misread a stack that
+  carried a component. `double-chest`, `furnace`, `health`, `item-pickup-wire`,
+  `stonecutter` and `recipe-book-join` now read both patch counts up front and
+  assert an *empty* patch, the way the advancement tests already did, so a
+  component they do not model is a loud failure instead of a silent one.
 
 - **`double-chest`** (integration): a placed chest must be
   `facing=north,type=single,waterlogged=false` (3988 — *not* the waterlogged
@@ -497,7 +556,7 @@ backpressure in the read loop.
   at the other half after a close is still one 9x6 menu with the stone at menu
   slot 27.
 
-Eight regression locks were proved load-bearing by disabling the code:
+Nine regression locks were proved load-bearing by disabling the code:
 removing `inject_containers_locked` fails with `the chest's block entity must
 carry its Items list`; removing the use-handler's container branch fails with
 `no open_screen: ['0x8', '0x4', '0x2c', '0x2c']`; removing the click
@@ -513,7 +572,9 @@ with `a creative slot write must sync on the player menu (0), got window 2`
 clicked *position* rather than the container fails with `the other half of a
 double chest must not open a new window: ['0x11', '0x3b', '0x12', '0x60', ...]`
 — the close + open pair that made the screen flash on every step between the
-halves.
+halves; and dropping the trim from the container's NBT write fails with `the
+block entity must carry minecraft:trim by name`, i.e. the component round trip
+is what the new slot assertions are reading.
 
 And the `open_screen` field order is covered from both ends. Swapping the two
 ids back fails at the very first open with `expected generic_9x3 (2), got menu 1`
@@ -564,9 +625,51 @@ packets (milestone B), so no recipe-specific protocol was needed.
   and must match every cell with pattern gaps really empty; the mirrored pattern
   is tried as well. *Shapeless*: a bipartite assignment of ingredients to cells.
   *Transmute*: exactly one input plus `material_min..material_max` material
-  stacks, refusing the single-item no-op. Cooking, stonecutting, smithing and the
-  code-driven `crafting_special_*` are recorded with their kind but **never
-  matched**, so an unimplemented recipe cannot craft something wrong.
+  stacks, refusing the single-item no-op. The other families never match a
+  crafting grid — each has its own menu and matcher (a furnace or campfire for
+  the cooking kinds, the stonecutter's input, `find_smithing_recipe` and
+  `find_smithing_trim_recipe` for the smithing table) — and the code-driven
+  `crafting_special_*` is matched nowhere, so an unimplemented recipe cannot
+  craft something wrong.
+- **Armor trims are applied.** The smithing table's `smithing_trim` family is
+  real: a pattern's template, a trimmable armor piece and a *material* derive the
+  *base piece* with a `minecraft:trim` component, assembled the way
+  `SmithingTrimRecipe.applyTrim` does it — the material is the addition stack's
+  own `minecraft:provides_trim_material`, the pattern is the template's, and the
+  base's damage and enchantments ride along into the result. The result is
+  re-derived on every click that touches an input, so the slot and the client's
+  tooltip are right before anything is taken; taking it consumes one of each
+  input like any smithing recipe, and re-trimming a piece with the trim it
+  already wears derives *nothing* (vanilla's `Objects.equals` on the old and new
+  `ArmorTrim`), while re-trimming it differently replaces the trim.
+- **`src/world/trim_table.h`** (generated by `tools/gen_trim_table.py`) carries
+  the two trim registries — 11 materials and 18 patterns, in the client's own
+  registry order (`clientconfig/registries/trim_material.txt` and
+  `trim_pattern.txt`) — plus the two links the smithing table needs: the item
+  that *provides* each material (from the data generator's component report,
+  cross-checked against `#minecraft:trim_materials`) and each pattern's template
+  item (resolved from the 18 `smithing_trim` recipes and pinned 1:1 — each
+  pattern has exactly one recipe, its `template` names exactly one item, and no
+  two patterns share one, which is what lets the matcher resolve a matched
+  recipe's pattern from the template stack). The `minecraft:trim` component (id
+  56) is `[material + 1][pattern + 1]` on the wire (`ArmorTrim` stores Holders),
+  and `world/item.{h,cpp}` carries it on a stack, writes it, reads it back from a
+  client's delimited patch (a direct holder is dropped rather than half-read) and
+  compares it in `same_item`, so a trimmed piece neither merges with a plain one
+  nor loses its trim moving through an inventory. The container codec stores the
+  trim the way the client's own NBT does (`{material: <trim_material>,
+  pattern: <trim_pattern>}`, world/trim.h's name lookups both ways), so a
+  trimmed piece parked in a chest is still trimmed after the world reloads.
+- **A trim is in the recipe book too.** `SmithingTrimRecipe.display()` gives a
+  trim a `SmithingRecipeDisplay` whose *result* is a base + material + pattern
+  demo (`SlotDisplay.SmithingTrimDemoSlotDisplay`) rather than an item: the
+  trimmed piece is whatever base the player supplies, so no single stack can
+  stand for it. `recipe_book_displays()` builds those 18 entries (the pattern is
+  the one whose template item the recipe's template cell names) and the writer
+  emits the demo slot — the recipe's own base and addition ingredients plus the
+  pattern as a Holder (`id + 1`). The smithing table's menu is not a
+  `RecipeBookMenu`, so no client ever *shows* them; they are sent because vanilla
+  sends every known recipe's display.
 - **The player menu (window 0)** now carries `InventoryMenu`'s real craft area:
   the result at menu slot 0 and the 2x2 grid at 1..4. It lives for the whole
   session, so its grid survives closing the inventory, exactly as vanilla's menu
@@ -624,6 +727,31 @@ packets (milestone B), so no recipe-specific protocol was needed.
   sticks from two stacked planks in the player's own 2x2, then deposit them. The
   bot tracks and echoes its cursor (a click carries a HashedStack the server
   compares against its own), so it exercises the same path a real client does.
+- **`trim`** (C++ unit): the registries' shape (11 materials, 18 patterns, dense
+  ids, one item per material and per template, the eleven material items
+  vanilla's `Items.java` tags, and names outside those sets resolving to
+  nothing); the two registry name lookups the NBT form needs, both ways and never
+  across namespaces; the matcher (all 18 trim recipes match from their own three
+  ingredients and resolve to their own pattern, and an empty input, a
+  non-material addition, a non-template template, a non-trimmable base and a
+  netherite upgrade all refuse); the component's bytes both ways (the trusted
+  `[count][item][1][0][56][gold + 1][bolt + 1]` form and the delimited patch a
+  client sends, a direct holder being dropped); and `same_item` on a differently
+  trimmed, differently patterned and plainly untrimmed stack. `craft` drives the
+  whole registry over the wire: all 18 patterns are swept, cycling the material
+  through the 11 entries, so each (material, pattern) pair is placed in the
+  smithing slots and the derived *chestplate* (not the material, which is what a
+  transform-shaped bug would produce) must carry trim components
+  `(material + 1, pattern + 1)` read off the `container_set_content` bytes, the
+  take must consume one template, the chestplate and one material, and the
+  `update_advancements` flush must show that pattern's own `recipe_crafted`
+  criterion *obtained* (read from the criterion's flag, not its name — the
+  packet names all eighteen either way). One chestplate carries the sweep, so the
+  run also proves a different (material, pattern) replaces the trim in place
+  while the identical pair derives no result at all (vanilla's `applyTrim`
+  no-op); the eighth exclusive pattern completes
+  `trim_with_all_exclusive_armor_patterns`, whose AND-group criteria the same
+  flush shows obtained.
 
 Three locks were proved load-bearing by disabling the code: making
 `current_window_id` ignore the crafting menu fails with `container_set_content
@@ -657,10 +785,13 @@ output must craft repeatedly; the first main slot should hold 4 + 12 planks, got
   `TransmuteRecipe.display()` emits one display per legal material count; the
   server builds them all, but `placementInfo` is per-recipe in vanilla, so the
   entry's `craftingRequirements` always names the maximum material count.
-- **`smithing_trim` and `crafting_special_*` get no display.** A trim's result
-  is a base + material + pattern demo the item model cannot express yet, and
-  the code-driven specials have no display in vanilla either. `update_recipes`
-  and `place_recipe` are unaffected.
+- **`crafting_special_*` get no display.** The code-driven specials (banner
+  copying, fireworks, map extending, ...) have no display in vanilla either:
+  `Recipe.display()` defaults to empty, so they are absent from the book on both
+  sides. `smithing_trim` *does* have one — a base + material + pattern demo (see
+  "A trim is in the recipe book too" above) — although no menu of this server
+  shows it: the smithing table has no recipe book in vanilla, and `place_recipe`
+  refuses a smithing display for the same reason (it is not a `RecipeBookMenu`).
 - **An ingredient with a crafting remainder is shown as the plain item.**
   Vanilla wraps it in `SlotDisplay.WithRemainder`; remainders are not in the item
   table yet, so the book draws the item without its "+ bucket" hint. Placement is
@@ -709,7 +840,10 @@ vanilla's `PlayerList.placeNewPlayer` then `ServerRecipeBook
   (`recipe_book_display`). Every display kind is encoded from the recipe's own
   data: `crafting_shaped` (width, height, one slot display per pattern cell with
   gaps as `empty`), `crafting_shapeless`, `furnace` (with the recipe's cook time
-  and experience), `stonecutter` and `smithing`.
+  and experience), `stonecutter`, `smithing_transform` (the three inputs and the
+  result stack) and `smithing_trim`, whose *result* is the base + material +
+  pattern demo instead of a stack: one display cannot name a trimmed item,
+  because which item it is depends on the base the player supplies.
 - **A recipe's ingredients are sent as a `Composite` of item displays**, and the
   entry's `craftingRequirements` are the recipe's `PlacementInfo.ingredients()`:
   the distinct *uses* in cell order for a shapeless/smithing recipe, the present
@@ -768,19 +902,25 @@ That closed two real bugs on the menu's own slot paths:
 ### Verification
 
 - `tests/recipe_book_test.cpp` (unit) drives the encoder and the placement maths
-  directly: the display list over the whole table, the property sets, every
-  display kind's bytes, the shaped/shapeless/transmute placement rules, the
-  clear-grid and ghost paths, and the id lookup.
+  directly: the display list over the whole table (1785 over 13 categories), the
+  property sets, every display kind's bytes — including the 18 smithing trims,
+  whose decoded demo has to agree with the trim registry the smithing table
+  itself uses — the shaped/shapeless/transmute placement rules, the clear-grid
+  and ghost paths, and the id lookup.
 - `tests/recipe_book_test.py` (`recipe-book-join`) is the wire test. It joins with
   the crafting test's harness and decodes `update_recipes` (7 property sets, a
   non-empty `furnace_input`, a non-empty stonecutter list), `recipe_book_settings`
-  (8 bytes of defaults) and `recipe_book_add` (1767 entries, replace = 1) with an
+  (8 bytes of defaults) and `recipe_book_add` (1785 entries, replace = 1) with an
   independent decoder that requires every byte to be consumed, then finds the
   oak-log -> 4-oak-planks display and sends `place_recipe` naming its id. The
   server must fill the 2x2 and derive 4 planks; a stale window and an id past the
   end of the list must change nothing; `use_max_items` must move all four logs;
   and a one-cell recipe the bot cannot craft must clear the grid and come back as
-  `place_ghost_recipe` carrying the display itself.
+  `place_ghost_recipe` carrying the display itself. The trim entries are decoded
+  too: all 18 carry a base + material demo whose base and material are the
+  recipe's own cells, whose pattern is the one the recipe's template item names —
+  each of the 18 exactly once — and whose three crafting requirements are the
+  placement's ingredients.
 
 The packet ids, registry orders and every field order above were read off the
 decompiled 26.2 codecs (`RecipeDisplays`/`SlotDisplays`/`RecipeBookCategories`
@@ -3384,6 +3524,28 @@ passes every per-feature test there is.
   survival for the dig precisely so the item entity it asserts is the drop and
   not something else.
 
+### A third thing the gate pinned — about its own world, not vanilla
+
+**A drop is only collectable while something holds it up.** The world the gate
+serves is *empty*: a temp directory and no generator, so the `GROUND_Y = 3` the
+step 8 comment called "the flat world's surface" was never there. The item entity
+the survival break drops therefore fell out of the bot's pickup area within a
+handful of world ticks — the box reaches 1.3 blocks per axis and half a block
+down, and the drop cleared it in about four ticks — and an item below the world
+is gone, not late: no wait can recover it. The step passed only while a take
+happened to land in those first ticks (the bot's box at `STAND` touches the
+drop's spawn position *exactly* at its lower edge), which is why it read one
+failure in three runs on an **idle** box and worse under a loaded `ctest -j4`.
+
+The step now lays the ground its drop lands on — a five-by-five `/setblock`
+patch a block below the drop's cell, wide enough for the destroy launch's own
+sideways drift (measured at up to a block: the drop rested at x 0.62, 0.71 and
+1.45 from a spawn at 0.5) — and waits for each cell's own block update, never
+for a number of seconds — a patch that spans negative x and z deliberately, as
+the wire check for the position decode (the first reader written here masked z
+without putting its sign back and read z = -1 as 67108863; the packet was right,
+the reader was not). The `-j4` section of `docs/PHASE4.md` has the measurements.
+
 ### Verified
 
 - **`tier-a-gate` green four runs in a row** (three via CTest, one direct), and
@@ -3902,6 +4064,45 @@ the splash step walking into the blast (see *a fourth finding* above), a mob
 position the test had asserted a *range* about. Its step 5 now builds its own
 cell and stand with `/setblock` and asserts the falloff's exact integer, and six
 concurrent runs of the file all read the same 3.
+
+The same test's *splash* step failed the same way in a later load run, and that
+one is a mob too. Its level event carried `(-25, 74, -9)` where the thrower stood
+in `(-25, 73, -9)` — one block high — and nothing was in flight before the
+throw, so `tick_potions_world` built its environment *after* it:
+`Projectile.leftOwner` refuses the thrower a direct hit until the bottle has left
+their box (plus a block of padding), and a bottle thrown straight down lands
+before that can happen. What is left that can stop it a block up is *another*
+entity's box, and the two that reach are the two whose tops clear 74: a cow's at
+1.4 (74.4) and a sheep's at 1.3 (74.3); a chicken's 0.7 floors to 73 and moves
+nothing. Transcripts kept from runs that passed show them doing exactly that
+walk — cows 1.56 and 2.80 blocks from the site, sheep inside 2.83, all natural
+spawns. The file now starts the server with `PLUSMC_MOB_SPAWNING=0` (the switch
+`main.cpp` documents for a test that does not want the world's mob traffic), and
+the fixture ships no mob save, so with the pass off the only entities the run can
+meet are the ones it summons itself — the celled pig of step 5. Three runs under
+the load that produced the failure pass, and their transcripts hold no mobspawn at all: the potions, the cloud and the pig are the whole population.
+
+That one-file fix is now the harness's default, so the next test does not have
+to rediscover it. `wire_client.start_server` boots **every** wire test in a
+mob-free world unless the test asks for the spawner: it puts
+`PLUSMC_MOB_SPAWNING=0` in the child's environment — a *copy* of the caller's,
+with `setdefault`, so a test that set the variable itself keeps its value
+(`server_env`/`MOB_FREE`). The test whose subject *is* the natural pass keeps it
+on explicitly; `spawn_wire_test.py` sets `PLUSMC_MOB_SPAWNING=1` and is the only
+file that does. Closing the whole class rather than the one instance is the
+point: it is the same nondeterminism whether a cow lands under a thrown potion
+or an extra mob moves the population `/mobs` reports, and it is not something a
+longer window can absorb — the entity is simply not part of the statement the
+test is making. `tests/load_stability.py`'s header already names the files this
+class had produced.
+
+The one remaining wall-clock bound the socket tests carried was
+`online_join_test.py`'s 10-second socket timeout: a loaded box could exceed it
+while the server was merely busy, and the expiry then read as a transport
+failure instead of a slow success. It is a named `READ_TIMEOUT` now (60 s),
+documented as bounding a *failure* and not a success — every read returns the
+moment its bytes land, so the constant only decides how long a genuinely silent
+server waits before the test calls it broken.
 
 #### The layer's own tests, and the two bugs the replay found in it
 

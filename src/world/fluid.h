@@ -7,6 +7,8 @@
 
 #include <cstdint>
 #include <functional>
+#include <iterator>
+#include <list>
 #include <string>
 #include <map>
 #include <unordered_map>
@@ -67,12 +69,58 @@ public:
   size_t size() const;
   int64_t now() const { return now_; }
 private:
-  struct Pending { int64_t due; FluidKind kind; FluidTickPos pos; };
+  struct Pending;
+  // Insertion-ordered per chunk: delivery walks map order, then list order —
+  // exactly the old vector's order — so same-tick fluid updates stay
+  // deterministic across platforms (an unordered walk made replayed fluid
+  // updates vary with the process hash seed). A list, not a vector, because
+  // the dedupe index below holds iterators into it across push_back.
+  using Bucket = std::list<Pending>;
+  // The dedupe key is vanilla's scheduled-tick identity: the cell *and* the
+  // fluid on it, so a lava entry and a water entry at one position coexist the
+  // way the old per-bucket scan allowed.
+  struct CellKey {
+    int x, y, z;
+    FluidKind kind;
+    bool operator==(const CellKey&) const = default;
+  };
+  struct CellHash {
+    size_t operator()(const CellKey& c) const {
+      uint64_t h = static_cast<uint32_t>(c.x);
+      h = (h ^ (static_cast<uint64_t>(static_cast<uint32_t>(c.y)) * 0x9E3779B97F4A7C15ull)) *
+          0x9E3779B97F4A7C15ull;
+      h = (h ^ (static_cast<uint64_t>(static_cast<uint32_t>(c.z)) * 0xC2B2AE3D27D4EB4Full)) *
+          0x9E3779B97F4A7C15ull;
+      h ^= static_cast<uint64_t>(c.kind) + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2);
+      return static_cast<size_t>(h ^ (h >> 32));
+    }
+  };
+  using Index = std::unordered_map<CellKey, typename Bucket::iterator, CellHash>;
+  struct Pending {
+    int64_t due;
+    FluidKind kind;
+    FluidTickPos pos;
+    // The entry's slot in the dedupe index, so `advance` unlinks it in O(1)
+    // without re-hashing the key — the emission path stays as cheap as the
+    // old vector drain despite the index.
+    typename Index::iterator slot;
+  };
   int64_t now_ = 0;
   // Ordered buckets make same-tick delivery deterministic across platforms;
   // vanilla's scheduled tick queue is priority ordered too, and an unordered
   // chunk map made replayed fluid updates vary with the process hash seed.
-  std::map<int64_t, std::vector<Pending>> buckets_;
+  std::map<int64_t, Bucket> buckets_;
+  // One entry per pending tick: schedule's "vanilla retains the earliest tick"
+  // is a hash lookup instead of a scan of the chunk's whole pending list — a
+  // scan that grew linearly with the queue and so quadratically in the number
+  // of schedules, while storms held tens of thousands of cells. Never walked:
+  // delivery order comes from buckets_.
+  Index queued_;
+  // Nodes spliced out of the buckets as their ticks come due, held rather than
+  // freed: `schedule` pops one back, so a live queue cycles the same handful
+  // of nodes with no per-tick allocation — the property the old vector had by
+  // keeping its capacity.
+  Bucket reclaim_;
   static int64_t chunk_key(int x, int z);
 };
 

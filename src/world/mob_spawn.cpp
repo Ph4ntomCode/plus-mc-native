@@ -197,10 +197,11 @@ bool block_is_valid_spawn(const BlockStateKey& below, const GeneratedMob& type) 
     return std::string_view(type.name) == "minecraft:ocelot" ||
            std::string_view(type.name) == "minecraft:parrot";
   case kSpawnRuleFireImmune:
-    // `entityType.fireImmune()`: no row in world/mob_table.h is fire immune, and
-    // the table has no column for it, so the honest answer is no — a magma block
-    // refuses every mob this engine has, as it does in vanilla for all six.
-    return false;
+    // `entityType.fireImmune()`: the table's own column, straight from the probe
+    // — a magma block (`Blocks.MAGMA_BLOCK`'s `isValidSpawn`) admits a blaze, a
+    // magma cube, a strider and every other type the game marks immune, and
+    // refuses the rest.
+    return type.fire_immune;
   case kSpawnRuleDefault:
   default:
     return default_is_valid_spawn(below);
@@ -220,12 +221,12 @@ bool is_valid_empty_spawn_block(const SpawnEnvironment& env, int x, int y, int z
     return false; // fluidState is not empty
   if (block_has_tag(kBlockTagPreventMobSpawningInside, state.name))
     return false; // BlockTags.PREVENT_MOB_SPAWNING_INSIDE (the rails)
-  if (block_is_burning(state)) {
-    // `!type.fireImmune() && isBurningBlock(state)`: every row in
-    // world/mob_table.h is fire immune exactly when vanilla's type is, i.e.
-    // never, so a burning block is dangerous to *this* mob and the type is only
-    // consulted to say so.
-    (void)type;
+  if (block_is_burning(state) && !type.fire_immune) {
+    // `EntityType.isBlockDangerous`'s `!this.fireImmune && isBurningBlock(state)`
+    // — the same `fire_immune` column the magma block's spawn rule reads, so a
+    // fire-immune type may stand in the flames and nothing else may. (Vanilla
+    // checks the type's `immuneTo` block tag before this; that tag is a further
+    // column the table does not carry yet, and the header lists it as such.)
     return false;
   }
   if (state.name == "minecraft:wither_rose" || state.name == "minecraft:sweet_berry_bush" ||

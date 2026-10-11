@@ -66,6 +66,28 @@ public:
     return chunk->block_state_at(x, y, z);
   }
 
+  // The light engine's question about a cell — what `light_kinds` answers for
+  // the state there, packed as `(emission << 4) | dampening`, 0 for a cell in a
+  // column this world does not hold (air) — *without* materialising that state.
+  //
+  // It exists because the read above returns a value: two `std::string`s copied
+  // out of the section's palette entry, which allocates once per name or
+  // property list past a short-string buffer (a redstone wire's is both). The
+  // light engine's write gate asks this one question about the cell it is
+  // about to overwrite and needs nothing else from it — whether a write can move
+  // light is a property of the two states' kinds, not of the states (world/
+  // world_light.h) — so for the caller that asks it, on every block write, the
+  // copy is pure overhead. Any caller that compares what it read, or asks about
+  // dampening or emission alone, has the same shape.
+  //
+  // The default asks the read, so a world that cannot answer more cheaply stays
+  // correct; a world that owns a column cache should answer from the palette
+  // entry in place (both stores do). Defined out of line (world/world_light.cpp)
+  // for the same reason `raw_brightness` is: it needs `world/light.h`, which
+  // cannot be included here (that header includes `world/anvil.h`, which
+  // includes this one).
+  virtual int light_kinds_at(int cx, int cz, int x, int y, int z) const;
+
   // `LevelReader.getHeight(Heightmap.Types.MOTION_BLOCKING, x, z)`: the y one
   // past the highest motion-blocking block of the column (the dimension's min
   // build height for an all-air column, which is what `Heightmap` answers with
@@ -77,7 +99,9 @@ public:
   virtual int motion_blocking_height(int x, int z) const {
     const int cx = x >= 0 ? x / 16 : (x - 15) / 16;
     const int cz = z >= 0 ? z / 16 : (z - 15) / 16;
-    const auto chunk = load_chunk(cx, cz);
+    // Non-const: the copy is ours and the read brings a marked column current
+    // (the query takes the mutable form on purpose, chunk.h).
+    auto chunk = load_chunk(cx, cz);
     if (!chunk)
       return min_section_y() * 16;
     return chunk_motion_blocking_height(*chunk, x - cx * 16, z - cz * 16);
@@ -91,7 +115,7 @@ public:
   virtual int world_surface_height(int x, int z) const {
     const int cx = x >= 0 ? x / 16 : (x - 15) / 16;
     const int cz = z >= 0 ? z / 16 : (z - 15) / 16;
-    const auto chunk = load_chunk(cx, cz);
+    auto chunk = load_chunk(cx, cz);
     if (!chunk)
       return min_section_y() * 16;
     return chunk_world_surface_height(*chunk, x - cx * 16, z - cz * 16);
@@ -120,6 +144,45 @@ public:
   // also defined out of line for the same reason.
   virtual int light_level(LightLayer layer, int x, int y, int z) const;
 
+  // Does the world *hold* a column at (cx, cz), as opposed to generating one on
+  // demand? `load_chunk` is not the same question: a world that generates
+  // terrain for a chunk it has never seen answers with a full column either way
+  // (the in-memory void world's air column: 24 sections, ~100 KiB, allocated and
+  // then dropped by a caller that only wanted to know whether anything is
+  // there). The light engine's 3x3 read region asks this once per neighbour —
+  // eight times per relight — and reads a column it does not hold as air
+  // (world/light.h: a null region entry is air, and an all-air column is air
+  // with a min_y height, which is the same answer), so a world that can answer
+  // without materialising the column should: the default below loads it.  A
+  // world whose miss means *real terrain nobody has built yet* answers true
+  // instead — MemoryWorld with an overworld generator does — because the light
+  // ring's whole question there is "build this neighbour or read it as air",
+  // and the answer must be build.
+  virtual bool has_chunk(int cx, int cz) const {
+    return load_chunk(cx, cz).has_value();
+  }
+
+  // Whether a load at (cx, cz) would yield a column — the answer
+  // `load_chunk(cx, cz).has_value()` gives — without materialising the column to
+  // find out. This is deliberately *not* `has_chunk` above: a world that
+  // generates terrain on demand fabricates a column for a position it holds
+  // nothing at, so it holds nothing and *still* loads a column, and the two
+  // questions have different answers there. (The in-memory world is the one that
+  // behaves that way: it answers a load everywhere, so this is constant true for
+  // it — where `has_chunk` is false for void terrain it has never been asked to
+  // mutate, and true for a generated world's unbuilt terrain, whose miss really
+  // is real terrain.)
+  //
+  // It exists because the read above returns a *value*: one overworld column is
+  // ~400 KiB, spread over ~100 allocations, and the natural-spawn pass asks this
+  // question once per candidate chunk per tick — `canSpawnEntitiesInChunk`,
+  // standing in for the chunk tickets this engine has none of (session.cpp) —
+  // wants nothing but the boolean, and a world that can answer without the value
+  // should: the default below loads it.
+  virtual bool can_load_chunk(int cx, int cz) const {
+    return load_chunk(cx, cz).has_value();
+  }
+
   // Does chunk (cx, cz) carry light of its own — a light array in any of its
   // sections? A column read from disk answers with whatever the file stored; a
   // column this server created answers false until the light engine computes it
@@ -130,6 +193,19 @@ public:
     const auto chunk = load_chunk(cx, cz);
     return chunk && chunk_has_light(*chunk);
   }
+
+  // A token for chunk (cx, cz) that stays equal while the bytes `load_chunk`
+  // would return for it stay equal, and moves whenever a write changes them —
+  // `LightWorld`'s per-chunk content tokens (world/world_light.h). Zero means
+  // "this world cannot say".
+  //
+  // It exists so one built chunk body can be shared between every viewer of the
+  // same chunk: the body is a pure function of the column, so the only thing
+  // that can make a cached one wrong is a write to that chunk. The default
+  // answers 0, which makes a caller that keys on it cache nothing at all — the
+  // correct answer for a world that does not record its writes. Non-const
+  // because recording them is.
+  virtual uint64_t chunk_content_token(int /*cx*/, int /*cz*/) { return 0; }
 
   // `LevelChunkSection.isRandomlyTicking()` for every section of chunk
   // (cx, cz), as a bitmask over that chunk's section *indices* (bit i = the

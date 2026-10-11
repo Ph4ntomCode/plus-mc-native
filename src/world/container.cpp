@@ -11,6 +11,11 @@
 
 #include "world/item.h"
 
+#include "world/effect.h"
+#include "world/enchantment.h"
+#include "world/potion.h"
+#include "world/trim.h"
+
 namespace mc::world {
 namespace {
 
@@ -306,20 +311,303 @@ bool block_entity_matches(const nbt::Value& be, int x, int y, int z) {
 
 namespace {
 
-// One `ItemStackWithSlot` entry: Slot, id, count, and the damage component when
-// the stack is worn.
+// ---- the `components` patch -------------------------------------------------
+//
+// `ContainerHelper.saveAllItems` writes `ItemStackWithSlot`, whose `components`
+// field is the same `ItemStack.MAP_CODEC` patch the wire carries — in the
+// *NBT* shapes of the component codecs. The four this engine models are
+// written, each by resource location where vanilla names a registry entry, so a
+// record reads back onto the same registry ids (and a record vanilla wrote
+// reads back here). A component the engine does not model is dropped, which is
+// the documented limit of the container codec (docs/PHASE3.md).
+
+// The Details half of `MobEffectInstance.CODEC`, appended to the instance's own
+// compound: the codec groups `MobEffect.CODEC.fieldOf("id")` with
+// `Details.MAP_CODEC`, so `amplifier` (an unsigned byte), `duration` (an int),
+// `ambient`, `show_particles`, `show_icon` and an optional nested
+// `hidden_effect` sit beside `id`.
+bool append_effect_details(const MobEffectInstance& instance, int depth,
+                           std::vector<std::pair<std::string, nbt::Value>>* fields) {
+  // `Details.MAP_CODEC`'s amplifier is `ExtraCodecs.UNSIGNED_BYTE`, so a value
+  // it cannot carry is a component this codec cannot represent — refused rather
+  // than truncated into a different amplifier.
+  if (instance.amplifier < 0 || instance.amplifier > 255)
+    return false;
+  fields->emplace_back("amplifier", nbt::make_byte(static_cast<int8_t>(instance.amplifier)));
+  fields->emplace_back("duration", nbt::make_int(instance.duration));
+  fields->emplace_back("ambient", nbt::make_byte(instance.ambient ? 1 : 0));
+  fields->emplace_back("show_particles", nbt::make_byte(instance.visible ? 1 : 0));
+  fields->emplace_back("show_icon", nbt::make_byte(instance.show_icon ? 1 : 0));
+  if (instance.hidden.empty())
+    return true;
+  // The same depth cap the wire reader enforces: a chain this server can only
+  // have built one layer deep is not a state worth representing at any depth.
+  if (depth + 1 >= kMaxHiddenEffectLayers)
+    return false;
+  std::vector<std::pair<std::string, nbt::Value>> hidden;
+  if (!append_effect_details(instance.hidden.front(), depth + 1, &hidden))
+    return false;
+  fields->emplace_back("hidden_effect", nbt::make_compound(std::move(hidden)));
+  return true;
+}
+
+// One `MobEffectInstance.CODEC` value, or an empty Value (Tag::End) when the
+// effect is one this table cannot name — a hidden effect's id is the instance's
+// own, so a nameless effect makes the whole instance unwritable.
+nbt::Value effect_instance_to_nbt(const MobEffectInstance& instance) {
+  const GeneratedMobEffect* def = mob_effect_by_id(instance.effect);
+  if (def == nullptr)
+    return nbt::Value{};
+  std::vector<std::pair<std::string, nbt::Value>> fields;
+  fields.emplace_back("id", nbt::make_string(def->name));
+  if (!append_effect_details(instance, 0, &fields))
+    return nbt::Value{};
+  return nbt::make_compound(std::move(fields));
+}
+
+// One `ItemStackWithSlot` entry: Slot, id, count, and the component patch the
+// stack actually carries (its damage, its enchantments, its potion contents and
+// its trim).
 nbt::Value item_to_nbt(const ItemStack& stack, int slot) {
   using namespace nbt;
   std::vector<std::pair<std::string, Value>> fields;
   fields.emplace_back("Slot", make_byte(static_cast<int8_t>(slot)));
   fields.emplace_back("id", make_string(std::string(ItemRegistry::instance().name_of(stack.item))));
   fields.emplace_back("count", make_int(stack.count));
-  if (stack.damage > 0) {
-    std::vector<std::pair<std::string, Value>> comps;
+  std::vector<std::pair<std::string, Value>> comps;
+  if (stack.damage > 0)
     comps.emplace_back("minecraft:damage", make_int(stack.damage));
-    fields.emplace_back("components", make_compound(std::move(comps)));
+  // `ItemEnchantments.CODEC` is an unbounded map of `Enchantment.CODEC`
+  // (a resource location) to a level in 1..255 — the component *is* the map,
+  // there is no wrapper field around it.
+  if (stack.has_enchantments()) {
+    std::vector<std::pair<std::string, Value>> levels;
+    levels.reserve(stack.enchantments.size());
+    for (const ItemEnchantment& entry : stack.enchantments) {
+      const GeneratedEnchantment* def = enchantment_by_id(entry.enchantment);
+      if (def == nullptr)
+        continue; // an id the table cannot name is left out of the map
+      levels.emplace_back(def->name, make_int(entry.level));
+    }
+    if (!levels.empty())
+      comps.emplace_back("minecraft:enchantments", make_compound(std::move(levels)));
   }
+  // `PotionContents.CODEC`'s compound: `potion`, `custom_color`,
+  // `custom_effects` and `custom_name`, all optional. The two display-only
+  // fields are not modelled (world/item.h), so what goes out is the potion, its
+  // custom effects, or — for a component that names neither — an empty compound,
+  // which is a bottle with nothing in it rather than an absent component.
+  if (stack.potion_contents) {
+    const StackPotionContents& contents = *stack.potion_contents;
+    const GeneratedPotion* potion = contents.potion >= 0 ? potion_by_id(contents.potion) : nullptr;
+    std::vector<Value> effects;
+    effects.reserve(contents.custom_effects.size());
+    bool representable = contents.potion < 0 || potion != nullptr;
+    for (const MobEffectInstance& instance : contents.custom_effects) {
+      Value value = effect_instance_to_nbt(instance);
+      if (value.type != Tag::Compound) {
+        representable = false;
+        break;
+      }
+      effects.push_back(std::move(value));
+    }
+    if (representable) {
+      std::vector<std::pair<std::string, Value>> potion_fields;
+      if (potion != nullptr)
+        potion_fields.emplace_back("potion", make_string(potion->name));
+      if (!effects.empty())
+        potion_fields.emplace_back("custom_effects", make_list(Tag::Compound, std::move(effects)));
+      comps.emplace_back("minecraft:potion_contents", make_compound(std::move(potion_fields)));
+    }
+  }
+  // `ArmorTrim.CODEC`: {material, pattern} as two resource locations (the parts
+  // are Holders, and a RegistryFileCodec writes an id by name). Dropping this
+  // is what made a trimmed piece go plain on its way through a chest.
+  if (stack.trim && stack.trim->complete()) {
+    const char* material = trim_material_name(stack.trim->material);
+    const char* pattern = trim_pattern_name(stack.trim->pattern);
+    if (material != nullptr && pattern != nullptr)
+      comps.emplace_back("minecraft:trim", make_compound({{"material", make_string(material)},
+                                                          {"pattern", make_string(pattern)}}));
+  }
+  if (!comps.empty())
+    fields.emplace_back("components", make_compound(std::move(comps)));
   return make_compound(std::move(fields));
+}
+
+// ---- reading the patch back -------------------------------------------------
+
+// `ItemEnchantments.CODEC`: the component *is* the map of names to levels. A
+// name or a level this engine cannot hold makes the whole component
+// unrepresentable, so it is dropped rather than read in part.
+bool enchantments_from_nbt(const nbt::Value& value, std::vector<ItemEnchantment>* out) {
+  if (value.type != nbt::Tag::Compound)
+    return false;
+  for (const auto& field : value.fields) {
+    const GeneratedEnchantment* def = enchantment_by_name(field.first);
+    if (def == nullptr)
+      return false;
+    const std::optional<int64_t> level = nbt::as_int(field.second);
+    if (!level || *level < 1 || *level > 255)
+      return false; // LEVEL_CODEC is intRange(1, 255)
+    if (out->size() >= kMaxEnchantmentsPerStack)
+      return false;
+    out->push_back(ItemEnchantment{enchantment_id_of(*def), static_cast<int32_t>(*level)});
+  }
+  // An ItemStack keeps its enchantments sorted by id (world/item.h), which is
+  // the order the wire form carries too, so a record and a packet agree.
+  std::sort(out->begin(), out->end(), [](const ItemEnchantment& a, const ItemEnchantment& b) {
+    return a.enchantment < b.enchantment;
+  });
+  return true;
+}
+
+// `MobEffectInstance.Details.MAP_CODEC` read back. `out->effect` is already
+// set: a hidden layer carries no id of its own, because a hidden effect is
+// always the same effect as the instance hiding it.
+bool effect_details_from_nbt(const nbt::Value& value, int depth, MobEffectInstance* out) {
+  if (value.type != nbt::Tag::Compound)
+    return false;
+  if (const nbt::Value* amplifier = nbt::child(value, "amplifier")) {
+    const std::optional<int64_t> v = nbt::as_int(*amplifier);
+    if (!v || *v < 0 || *v > 255)
+      return false;
+    out->amplifier = static_cast<int32_t>(*v);
+  }
+  if (const nbt::Value* duration = nbt::child(value, "duration")) {
+    const std::optional<int64_t> v = nbt::as_int(*duration);
+    if (!v)
+      return false;
+    out->duration = static_cast<int32_t>(*v);
+  }
+  if (const nbt::Value* ambient = nbt::child(value, "ambient")) {
+    const std::optional<int64_t> v = nbt::as_int(*ambient);
+    if (!v)
+      return false;
+    out->ambient = *v != 0;
+  }
+  if (const nbt::Value* particles = nbt::child(value, "show_particles")) {
+    const std::optional<int64_t> v = nbt::as_int(*particles);
+    if (!v)
+      return false;
+    out->visible = *v != 0;
+  }
+  if (const nbt::Value* icon = nbt::child(value, "show_icon")) {
+    const std::optional<int64_t> v = nbt::as_int(*icon);
+    if (!v)
+      return false;
+    out->show_icon = *v != 0;
+  } else {
+    // `show_icon` is optional and falls back to `show_particles`
+    // (Details.create), not to true.
+    out->show_icon = out->visible;
+  }
+  const nbt::Value* hidden = nbt::child(value, "hidden_effect");
+  if (hidden == nullptr)
+    return true;
+  if (depth + 1 >= kMaxHiddenEffectLayers)
+    return false; // the same cap the wire reader enforces
+  MobEffectInstance nested;
+  nested.effect = out->effect;
+  if (!effect_details_from_nbt(*hidden, depth + 1, &nested))
+    return false;
+  out->hidden.push_back(std::move(nested));
+  return true;
+}
+
+bool effect_instance_from_nbt(const nbt::Value& value, MobEffectInstance* out) {
+  if (value.type != nbt::Tag::Compound)
+    return false;
+  const nbt::Value* id = nbt::child(value, "id");
+  if (id == nullptr)
+    return false;
+  const std::optional<std::string_view> name = nbt::as_string(*id);
+  if (!name)
+    return false;
+  const GeneratedMobEffect* def = mob_effect_by_name(*name);
+  if (def == nullptr)
+    return false;
+  out->effect = mob_effect_id_of(*def);
+  return effect_details_from_nbt(value, 0, out);
+}
+
+// `PotionContents.CODEC`: the compound, or the codec's alternative form — a
+// bare potion id. `custom_color` and `custom_name` are display-only and not
+// modelled, so they are read past whatever type they carry (world/item.h).
+bool potion_contents_from_nbt(const nbt::Value& value, StackPotionContents* out) {
+  StackPotionContents contents;
+  if (const std::optional<std::string_view> name = nbt::as_string(value)) {
+    const GeneratedPotion* def = potion_by_name(*name);
+    if (def == nullptr)
+      return false;
+    contents.potion = potion_id_of(*def);
+    *out = std::move(contents);
+    return true;
+  }
+  if (value.type != nbt::Tag::Compound)
+    return false;
+  if (const nbt::Value* potion = nbt::child(value, "potion")) {
+    const std::optional<std::string_view> name = nbt::as_string(*potion);
+    if (!name)
+      return false;
+    const GeneratedPotion* def = potion_by_name(*name);
+    if (def == nullptr)
+      return false;
+    contents.potion = potion_id_of(*def);
+  }
+  if (const nbt::Value* effects = nbt::child(value, "custom_effects")) {
+    if (effects->type != nbt::Tag::List)
+      return false;
+    for (const nbt::Value& item : effects->items) {
+      if (contents.custom_effects.size() >= kMaxPotionCustomEffects)
+        return false;
+      MobEffectInstance instance;
+      if (!effect_instance_from_nbt(item, &instance))
+        return false;
+      contents.custom_effects.push_back(std::move(instance));
+    }
+  }
+  *out = std::move(contents);
+  return true;
+}
+
+// The `components` patch of one `ItemStackWithSlot` entry. Every component this
+// engine models is read on its own; one it cannot represent is dropped, never
+// half-read into the stack.
+void apply_components(const nbt::Value& comps, ItemStack* stack) {
+  if (comps.type != nbt::Tag::Compound)
+    return;
+  if (const nbt::Value* dmg = nbt::child(comps, "minecraft:damage"); dmg != nullptr) {
+    if (const std::optional<int64_t> v = nbt::as_int(*dmg))
+      stack->damage = static_cast<int32_t>(*v);
+  }
+  if (const nbt::Value* enchantments = nbt::child(comps, "minecraft:enchantments");
+      enchantments != nullptr) {
+    std::vector<ItemEnchantment> read;
+    if (enchantments_from_nbt(*enchantments, &read))
+      stack->enchantments = std::move(read);
+  }
+  if (const nbt::Value* contents = nbt::child(comps, "minecraft:potion_contents");
+      contents != nullptr) {
+    StackPotionContents read;
+    if (potion_contents_from_nbt(*contents, &read))
+      stack->potion_contents = std::move(read);
+  }
+  // A trim reads back by name so a record written by vanilla lands on the same
+  // registry ids: an unknown name (a pattern this table does not carry) leaves
+  // the stack untrimmed rather than half-trimmed.
+  const nbt::Value* trim = nbt::child(comps, "minecraft:trim");
+  const nbt::Value* material = trim != nullptr ? nbt::child(*trim, "material") : nullptr;
+  const nbt::Value* pattern = trim != nullptr ? nbt::child(*trim, "pattern") : nullptr;
+  if (trim != nullptr && trim->type == nbt::Tag::Compound && material != nullptr &&
+      pattern != nullptr) {
+    const std::optional<std::string_view> material_name = nbt::as_string(*material);
+    const std::optional<std::string_view> pattern_name = nbt::as_string(*pattern);
+    const int32_t material_id = material_name ? trim_material_for_name(*material_name) : -1;
+    const int32_t pattern_id = pattern_name ? trim_pattern_for_name(*pattern_name) : -1;
+    if (material_id >= 0 && pattern_id >= 0)
+      stack->trim = StackArmorTrim{material_id, pattern_id};
+  }
 }
 
 } // namespace
@@ -349,13 +637,8 @@ std::vector<ItemStack> read_block_entity_items(const nbt::Value& be, int size) {
       if (auto c = nbt::as_int(*cv); c && *c > 0)
         stack.count = static_cast<int32_t>(*c);
     }
-    if (const nbt::Value* comps = nbt::child(entry, "components");
-        comps != nullptr && comps->type == nbt::Tag::Compound) {
-      if (const nbt::Value* dmg = nbt::child(*comps, "minecraft:damage"); dmg != nullptr) {
-        if (auto d = nbt::as_int(*dmg))
-          stack.damage = static_cast<int32_t>(*d);
-      }
-    }
+    if (const nbt::Value* comps = nbt::child(entry, "components"))
+      apply_components(*comps, &stack);
     out[static_cast<size_t>(*slot)] = stack;
   }
   return out;

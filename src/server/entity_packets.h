@@ -17,7 +17,9 @@
 #include "net/byte_buffer.h"
 #include "protocol/ids.h"
 #include "protocol/lp_vec.h"
+#include "world/effect.h"
 #include "world/item.h"
+#include "world/trade.h"
 #include "world/world_light.h"
 
 namespace mc::server {
@@ -84,10 +86,13 @@ inline std::vector<uint8_t> make_entity_spawn(int32_t eid, const uint8_t uuid[16
   return std::move(w).take();
 }
 
-// Add Entity for a dropped item stack.
+// Add Entity for a dropped item stack. A drop spawns with ItemEntity's own
+// launch velocity (`random.nextDouble() * 0.2 - 0.1` on x and z, a flat 0.2 up),
+// which the client integrates from until the first authoritative position sync.
 inline std::vector<uint8_t> make_item_entity_spawn(int32_t eid, const uint8_t uuid[16], double x,
-                                                   double y, double z) {
-  return make_entity_spawn(eid, uuid, mc::protocol::kItemEntityTypeId, x, y, z);
+                                                   double y, double z, double vx = 0.0,
+                                                   double vy = 0.0, double vz = 0.0) {
+  return make_entity_spawn(eid, uuid, mc::protocol::kItemEntityTypeId, x, y, z, vx, vy, vz);
 }
 
 // ---- experience orbs (Phase 3 milestone E) ----------------------------------
@@ -182,16 +187,64 @@ inline std::vector<uint8_t> make_remove_entity_ids(const std::vector<int32_t>& i
 
 // ---- mobs (Phase 3 milestone I) ---------------------------------------------
 
-// Index of LivingEntity.DATA_HEALTH in synched-entity-data order: Entity
-// defines 8 values, then LivingEntity's own `defineId` order is
+// Index of LivingEntity.DATA_LIVING_ENTITY_FLAGS in synched-entity-data order:
+// Entity defines 8 values, then LivingEntity's own `defineId` order is
 // DATA_LIVING_ENTITY_FLAGS (0), DATA_HEALTH (1), DATA_EFFECT_PARTICLES,
 // DATA_EFFECT_AMBIENCE_ID, DATA_ARROW_COUNT_ID, DATA_STINGER_COUNT_ID,
-// SLEEPING_POS_ID — so health is the second one, at 8 + 1.
+// SLEEPING_POS_ID — so the item-use flags are the first one, at 8.
+constexpr uint8_t kLivingEntityFlagsIndex = 8;
+// Its bits, as `setLivingEntityFlag` writes them (it ORs the *mask* in) and
+// vanilla's own readers read them: `isUsingItem` (0x01), `getUsedItemHand`
+// (0x02) and `isAutoSpinAttack` (0x04). The last two have no writer here: an
+// offhand use is refused (`handle_use_item`) and there is no kinetic weapon.
+constexpr uint8_t kLivingEntityFlagUsingItem = 0x01;
+constexpr uint8_t kLivingEntityFlagOffHand = 0x02;
+constexpr uint8_t kLivingEntityFlagAutoSpinAttack = 0x04;
+
+// Index of LivingEntity.DATA_HEALTH in the same order — the second one, at 8 + 1.
 constexpr uint8_t kLivingEntityHealthIndex = 9;
+// ...and of LivingEntity.DATA_EFFECT_PARTICLES, the third one, at 8 + 2. It is
+// the only carrier of a *living entity's* status-effect swirls to anyone but the
+// effect's owner: update_mob_effect goes to the owner alone
+// (`ServerPlayer.onEffectAdded` / `onEffectUpdated`), so what every other client
+// draws comes from this list.
+constexpr uint8_t kLivingEntityEffectParticlesIndex = 10;
+// ...and of `LivingEntity.DATA_EFFECT_AMBIENCE_ID`, the fourth one, at 8 + 3:
+// the boolean `updateSynchronizedMobEffectParticles` writes beside the list,
+// `areAllEffectsAmbient`'s answer (see `effects_all_ambient`). Its codec is
+// EntityDataSerializers.BOOLEAN's, `ByteBufCodecs.BOOL` — one byte, and the same
+// serializer id an area effect cloud carries its bits with.
+constexpr uint8_t kLivingEntityEffectAmbienceIndex = 11;
 // BYTE serializer id, and FLOAT's: EntityDataSerializers registers BYTE, INT,
 // LONG, FLOAT, ... in that order.
 constexpr uint32_t kByteSerializerId = 0;
 constexpr uint32_t kFloatSerializerId = 3;
+
+// `LivingEntity.DATA_LIVING_ENTITY_FLAGS` packed from the bits above. One
+// builder, for the same reason as the shared flags': the bits share a byte, so a
+// caller that carries one and assumes the others clear erases them.
+inline uint8_t living_entity_flags_byte(bool using_item, bool off_hand = false,
+                                        bool auto_spin_attack = false) {
+  return static_cast<uint8_t>((using_item ? kLivingEntityFlagUsingItem : 0x00) |
+                              (off_hand ? kLivingEntityFlagOffHand : 0x00) |
+                              (auto_spin_attack ? kLivingEntityFlagAutoSpinAttack : 0x00));
+}
+
+// Set Entity Data carrying `LivingEntity.DATA_LIVING_ENTITY_FLAGS` — the byte
+// that tells every *other* client what this entity is holding up (`startUsingItem`
+// and `stopUsingItem` write it through `SynchedEntityData.set`, so it is a diff
+// like the shared flags and the caller remembers what it last sent). The client
+// animates its *own* use locally; this is the half everyone else sees.
+inline std::vector<uint8_t> make_living_entity_flags(int32_t eid, uint8_t flags) {
+  mc::net::Writer w;
+  w.varint(static_cast<uint32_t>(mc::protocol::kPlaySetEntityDataId));
+  w.varint(static_cast<uint32_t>(eid));
+  w.u8(kLivingEntityFlagsIndex);
+  w.varint(kByteSerializerId);
+  w.u8(flags);
+  w.u8(0xFF); // end of synched data
+  return std::move(w).take();
+}
 
 // Mth.packDegrees: an angle in degrees as the byte Add Entity carries.
 inline uint8_t pack_degrees(float degrees) {
@@ -221,11 +274,18 @@ inline std::vector<uint8_t> make_mob_spawn(int32_t eid, const uint8_t uuid[16],
   return std::move(w).take();
 }
 
-// Set Entity Data carrying one living entity's health. Vanilla sends it at
-// spawn because the synched default is 1.0 and a mob's real health is not, and
-// again on every change (LivingEntity.setHealth -> SynchedEntityData.set); the
-// client uses it for the damage/heal particles it draws on the mob.
-inline std::vector<uint8_t> make_mob_health(int32_t eid, float health) {
+// Set Entity Data carrying one living entity's health word
+// (`LivingEntity.DATA_HEALTH_ID`, synched-data index 9). Vanilla sends it at
+// spawn because the synched default is 1.0 and a real health is not — the
+// `LivingEntity` constructor writes the value, leaving the item dirty for the
+// first tracker send — and again on every change (`LivingEntity.setHealth` ->
+// `SynchedEntityData.set`), to the players tracking the entity *and* to the
+// entity's own client (`ServerEntity.sendDirtyEntityData` ->
+// `sendToTrackingPlayersAndSelf`, which has no player-specific arm: a player's
+// word reaches the other clients exactly as a mob's does). A mob's readers use
+// it for the damage/heal particles they draw on it; for a player it is the same
+// answer for every client but the owner, whose bar is the separate set_health.
+inline std::vector<uint8_t> make_health_word(int32_t eid, float health) {
   mc::net::Writer w;
   w.varint(static_cast<uint32_t>(mc::protocol::kPlaySetEntityDataId));
   w.varint(static_cast<uint32_t>(eid));
@@ -236,23 +296,75 @@ inline std::vector<uint8_t> make_mob_health(int32_t eid, float health) {
   return std::move(w).take();
 }
 
+// Index of `Player.DATA_PLAYER_ABSORPTION_ID` in synched-entity-data order:
+// Entity defines 0..7, LivingEntity 8..14 (health's 9 among them), Avatar the
+// main-hand arm at 15 and the skin-layer mask at 16, then Player's own first
+// accessor — absorption — at 17. Its default is 0.0
+// (`Player.defineSynchedData`), and `Player.setAbsorptionAmount` writes it
+// through `SynchedEntityData.set`, so it is a diff like the health word's.
+constexpr uint8_t kPlayerAbsorptionIndex = 17;
+
+// Set Entity Data carrying one player's absorption word
+// (`Player.DATA_PLAYER_ABSORPTION_ID`). Vanilla sends it on every change
+// (`Player.setAbsorptionAmount` -> `SynchedEntityData.set`) through the same
+// tracker flush the health word rides (`ServerEntity.sendDirtyEntityData` ->
+// `sendToTrackingPlayersAndSelf`), and there is *no* other packet that carries
+// it: `ClientboundSetHealthPacket` is health, food and saturation, which is why
+// the entity's own client is in the fan-out. The client draws the yellow hearts
+// over the bar from this number alone.
+inline std::vector<uint8_t> make_absorption_word(int32_t eid, float absorption) {
+  mc::net::Writer w;
+  w.varint(static_cast<uint32_t>(mc::protocol::kPlaySetEntityDataId));
+  w.varint(static_cast<uint32_t>(eid));
+  w.u8(kPlayerAbsorptionIndex);
+  w.varint(kFloatSerializerId);
+  w.f32(absorption);
+  w.u8(0xFF); // end of synched data
+  return std::move(w).take();
+}
+
 // Index of `Entity.DATA_SHARED_FLAGS_ID` in synched-entity-data order: it is the
 // *first* accessor Entity defines, so 0.
 constexpr uint8_t kSharedFlagsIndex = 0;
-// `Entity.FLAG_ONFIRE`, the bit the client draws a burning entity's flames from.
+// The bits of that one byte this server can derive, in `Entity`'s own numbering:
+// `FLAG_ONFIRE` 0, `FLAG_SHIFT_KEY_DOWN` 1, `FLAG_SPRINTING` 3, `FLAG_INVISIBLE`
+// 5, `FLAG_GLOWING` 6. Each has its own derivation — the burning countdown
+// (`setSharedFlagOnFire`), the input packet's sneak
+// (`ServerGamePacketListenerImpl.handlePlayerInput` -> `setShiftKeyDown`), the
+// sprint command (`handlePlayerCommand`'s START/STOP_SPRINTING ->
+// `LivingEntity.setSprinting`), and the effect set
+// (`LivingEntity.updateInvisibilityStatus` for bit 5 and `updateGlowingStatus`
+// for bit 6) — and each is written by the same `Entity.setSharedFlag`. Bits 4
+// (swimming) and 7 (fall flying) have no state to derive from here: nothing in
+// this server makes a player swim or glide, so nothing sets them.
 constexpr uint8_t kSharedFlagOnFire = 0x01;
+constexpr uint8_t kSharedFlagShiftKeyDown = 0x02;
+constexpr uint8_t kSharedFlagSprinting = 0x08;
+constexpr uint8_t kSharedFlagInvisible = 0x20;
+constexpr uint8_t kSharedFlagGlowing = 0x40;
 
-// Set Entity Data carrying the shared flags of any entity — for fire, the
-// on-fire bit. `Entity.setSharedFlagOnFire` writes it through
-// `SynchedEntityData.set`, so vanilla only sends this when the value *changes*;
-// the caller is the one that remembers what it last sent.
-inline std::vector<uint8_t> make_shared_flags(int32_t eid, bool on_fire) {
+// `Entity.DATA_SHARED_FLAGS_ID` packed from the bits above. One builder for the
+// whole byte, so a caller cannot carry one bit and assume another is clear: they
+// share the byte, and a sender that guesses erases what it did not carry.
+inline uint8_t shared_flags_byte(bool on_fire, bool glowing, bool invisible = false,
+                                 bool shift_key_down = false, bool sprinting = false) {
+  return static_cast<uint8_t>((on_fire ? kSharedFlagOnFire : 0x00) |
+                              (glowing ? kSharedFlagGlowing : 0x00) |
+                              (invisible ? kSharedFlagInvisible : 0x00) |
+                              (shift_key_down ? kSharedFlagShiftKeyDown : 0x00) |
+                              (sprinting ? kSharedFlagSprinting : 0x00));
+}
+
+// Set Entity Data carrying the shared flags of any entity. Every derivation
+// above writes through `SynchedEntityData.set`, so vanilla only sends this when
+// the byte *changes*; the caller is the one that remembers what it last sent.
+inline std::vector<uint8_t> make_shared_flags(int32_t eid, uint8_t flags) {
   mc::net::Writer w;
   w.varint(static_cast<uint32_t>(mc::protocol::kPlaySetEntityDataId));
   w.varint(static_cast<uint32_t>(eid));
   w.u8(kSharedFlagsIndex);
   w.varint(kByteSerializerId);
-  w.u8(on_fire ? kSharedFlagOnFire : 0x00);
+  w.u8(flags);
   w.u8(0xFF); // end of synched data
   return std::move(w).take();
 }
@@ -350,6 +462,8 @@ inline std::vector<uint8_t> make_throwable_item_data(int32_t eid,
   return std::move(w).take();
 }
 
+// Index of `AbstractArrow`'s three accessors. `Projectile` defines none of its
+// own, so an arrow's defineSynchedData order — ID_FLAGS, PIERCE_LEVEL,
 // Index of AreaEffectCloud's three accessors. Entity defines the same eight
 // values, so the cloud's own defineId order — DATA_RADIUS, DATA_WAITING,
 // DATA_PARTICLE — starts at 8.
@@ -365,10 +479,72 @@ constexpr uint8_t kAreaEffectCloudParticleIndex = 10;
 // ITEM_STACK id above.
 constexpr uint32_t kBooleanSerializerId = 8;
 constexpr uint32_t kParticleSerializerId = 16;
+// ...and PARTICLES (17), the *list* of them `LivingEntity.DATA_EFFECT_PARTICLES`
+// carries. Its codec is `ParticleTypes.STREAM_CODEC.apply(ByteBufCodecs.list())`:
+// a varint count, then for each entry the particle type's registry id followed
+// by that type's own payload (the ARGB colour for minecraft:entity_effect,
+// nothing at all for a bare SimpleParticleType).
+constexpr uint32_t kParticlesSerializerId = 17;
 // minecraft:entity_effect in the minecraft:particle_type registry, the type
 // `ColorParticleOption.create(ParticleTypes.ENTITY_EFFECT, color)` names; its
 // stream codec is one INT (the ARGB colour), not a nested particle.
 constexpr uint32_t kEntityEffectParticleId = 28;
+
+// Index of `AgeableMob.DATA_BABY_ID` in synched-entity-data order (Phase 4
+// milestone I): Entity's own 0..7, LivingEntity's 8..14 (`DATA_HEALTH` is 9 —
+// the *field declaration* order assigns these, see the absorption word's note),
+// Mob's own `DATA_MOB_FLAGS_ID` at 15, and then AgeableMob's first accessor —
+// the baby bit — at 16, with AGE_LOCKED at 17.
+constexpr uint8_t kAgeableMobBabyIndex = 16;
+
+// Set Entity Data carrying `AgeableMob.DATA_BABY_ID`. `AgeableMob.setBaby` and
+// `setAge` write it through `SynchedEntityData.set`, and it is the *only* thing
+// that tells a client a child is a child: Add Entity's trailing `data` int is
+// not synched data, and the box it draws comes from the bit alone. It is a diff
+// like the health word's, so the caller sends it when it flips — on a newborn's
+// spawn, and again when the age crosses 0 and the mob grows up. (The BOOLEAN
+// serializer id is the one just above, 8.)
+inline std::vector<uint8_t> make_baby_word(int32_t eid, bool baby) {
+  mc::net::Writer w;
+  w.varint(static_cast<uint32_t>(mc::protocol::kPlaySetEntityDataId));
+  w.varint(static_cast<uint32_t>(eid));
+  w.u8(kAgeableMobBabyIndex);
+  w.varint(kBooleanSerializerId);
+  w.u8(baby ? 1 : 0);
+  w.u8(0xFF); // end of synched data
+  return std::move(w).take();
+}
+
+// Index of `AbstractArrow`'s three accessors. `Projectile` defines none of its
+// own, so an arrow's defineSynchedData order — ID_FLAGS, PIERCE_LEVEL,
+// IN_GROUND — starts at the same 8 Entity's eight values end at (the cloud and
+// the throwable item stack are the same offset for the same reason).
+constexpr uint8_t kArrowFlagsIndex = 8;
+constexpr uint8_t kArrowPierceIndex = 9;
+constexpr uint8_t kArrowInGroundIndex = 10;
+// `AbstractArrow.FLAG_CRIT`, the one bit of ID_FLAGS the client draws (the crit
+// particles a fully drawn bow's arrow trails).
+constexpr uint8_t kArrowFlagCrit = 0x01;
+
+// Set Entity Data for an arrow: whether it is a critical one and whether it has
+// buried itself. Both go through SynchedEntityData.set in vanilla, so the caller
+// is the one that decides when to send them; they travel together because each
+// is written the moment it changes (`setCritArrow` at the spawn and
+// `setInGround` at the bury). PIERCE_LEVEL is deliberately not sent: nothing the
+// client draws reads it (see the milestone H limitations).
+inline std::vector<uint8_t> make_arrow_data(int32_t eid, bool critical, bool in_ground) {
+  mc::net::Writer w;
+  w.varint(static_cast<uint32_t>(mc::protocol::kPlaySetEntityDataId));
+  w.varint(static_cast<uint32_t>(eid));
+  w.u8(kArrowFlagsIndex);
+  w.varint(kByteSerializerId);
+  w.u8(critical ? kArrowFlagCrit : 0);
+  w.u8(kArrowInGroundIndex);
+  w.varint(kBooleanSerializerId);
+  w.u8(in_ground ? 1 : 0);
+  w.u8(0xFF); // end of synched data
+  return std::move(w).take();
+}
 
 // Add Entity for an area effect cloud. Its dimensions come from its radius, so
 // the box is whatever the synched-data packet below says; the spawn itself is a
@@ -399,6 +575,208 @@ inline std::vector<uint8_t> make_cloud_data(int32_t eid, float radius, bool wait
   w.varint(kEntityEffectParticleId);
   w.u32(color);
   w.u8(0xFF); // end of synched data
+  return std::move(w).take();
+}
+
+// The `LivingEntity.DATA_EFFECT_PARTICLES` entry (index 10) as it appears inside
+// a Set Entity Data: the index, the PARTICLES serializer, then the codec — a
+// varint count and for each entry the particle type's registry id followed by
+// that type's own payload. One writer, because a packet that carries this list
+// beside other values (the join burst, or the ambience byte `make_effect_data`
+// writes with it) has to write exactly what the list alone would be.
+inline void write_effect_particles_entry(
+    mc::net::Writer& w, const std::vector<mc::world::EffectParticle>& particles) {
+  w.u8(kLivingEntityEffectParticlesIndex);
+  w.varint(kParticlesSerializerId);
+  w.varint(static_cast<uint32_t>(particles.size()));
+  for (const mc::world::EffectParticle& p : particles) {
+    w.varint(p.particle_type);
+    if (p.has_color)
+      w.u32(p.color);
+  }
+}
+
+// The `LivingEntity.DATA_EFFECT_AMBIENCE_ID` entry (index 11) as it appears
+// inside a Set Entity Data: the index, the BOOLEAN serializer, then one byte
+// (`ByteBufCodecs.BOOL` writes `true` as 1). One writer, for the same reason the
+// list's is one: the join burst and the change packet have to write the value
+// the same way.
+inline void write_effect_ambience_entry(mc::net::Writer& w, bool ambience) {
+  w.u8(kLivingEntityEffectAmbienceIndex);
+  w.varint(kBooleanSerializerId);
+  w.u8(ambience ? 1 : 0);
+}
+
+// Set Entity Data carrying the two values
+// `LivingEntity.updateSynchronizedMobEffectParticles` writes — the particle list
+// (index 10) a client draws a living entity's status-effect swirls from, and the
+// ambience byte (index 11) it draws them *sparsely* from. One method writes
+// both, so both belong in one packet when both moved: `SynchedEntityData.set`
+// marks each value dirty as it changes and `sendDirtyEntityData` flushes them
+// together.
+//
+// Each half is optional because that diff is: `send_particles` is false when the
+// client already holds the list, and an *empty* list is a real value (it is how
+// the last swirl is taken down: `removeEffectParticles` writes exactly it), so
+// the caller sends it on a change rather than only when it is non-empty.
+// `send_ambience` is false when vanilla did not write it at all — the list's
+// take-down runs on an empty set, and `removeEffectParticles` sets the list
+// alone, so a client keeps the last answer a non-empty set gave.
+inline std::vector<uint8_t> make_effect_data(
+    int32_t eid, bool send_particles,
+    const std::vector<mc::world::EffectParticle>& particles, bool send_ambience,
+    bool ambience) {
+  mc::net::Writer w;
+  w.varint(static_cast<uint32_t>(mc::protocol::kPlaySetEntityDataId));
+  w.varint(static_cast<uint32_t>(eid));
+  if (send_particles)
+    write_effect_particles_entry(w, particles);
+  if (send_ambience)
+    write_effect_ambience_entry(w, ambience);
+  w.u8(0xFF); // end of synched data
+  return std::move(w).take();
+}
+
+// ---- villagers (Phase 4 milestone L) ---------------------------------------
+//
+// Three synched-data values and one packet, all defined by `Villager` and
+// `MerchantMenu`. The index/order arithmetic, since it is the same trap the
+// ambience byte had:
+//
+//   Entity defines 0..7; LivingEntity 8..14 (health 9, effect particles 10,
+//   ambience 11, ...); Mob's DATA_MOB_FLAGS_ID is 15; AgeableMob defines *two* —
+//   DATA_BABY_ID 16 and AGE_LOCKED 17; AbstractVillager's DATA_UNHAPPY_COUNTER
+//   is 18; and then Villager's own two: DATA_VILLAGER_DATA 19 and
+//   DATA_VILLAGER_DATA_FINALIZED 20.
+constexpr uint8_t kAbstractVillagerUnhappyIndex = 18;
+constexpr uint8_t kVillagerDataIndex = 19;
+constexpr uint8_t kVillagerDataFinalizedIndex = 20;
+// VILLAGER_DATA's serializer id: the registration order is BYTE, INT, LONG,
+// FLOAT, STRING, COMPONENT, OPTIONAL_COMPONENT, ITEM_STACK, BOOLEAN, ROTATIONS,
+// BLOCK_POS, OPTIONAL_BLOCK_POS, DIRECTION, OPTIONAL_LIVING_ENTITY_REFERENCE,
+// BLOCK_STATE, OPTIONAL_BLOCK_STATE, PARTICLE, PARTICLES, VILLAGER_DATA — the
+// nineteenth entry, id 18.
+constexpr uint32_t kVillagerDataSerializerId = 18;
+
+// The `VillagerData.STREAM_CODEC` payload: the type's registry id, the
+// profession's, and the level, all varints. Both registries are the game's
+// static ones (their bootstrap order is `world/trade.h`'s enum), not the
+// synchronised kind, so the ids on the wire are their registration indices.
+inline void write_villager_data_entry(mc::net::Writer& w, uint8_t type, uint8_t profession,
+                                      int level) {
+  w.u8(kVillagerDataIndex);
+  w.varint(kVillagerDataSerializerId);
+  w.varint(static_cast<uint32_t>(type));
+  w.varint(static_cast<uint32_t>(profession));
+  w.varint(static_cast<uint32_t>(level));
+}
+
+// `Villager.DATA_VILLAGER_DATA_FINALIZED` (a BOOLEAN word, index 20).
+inline void write_villager_finalized_entry(mc::net::Writer& w, bool finalized) {
+  w.u8(kVillagerDataFinalizedIndex);
+  w.varint(kBooleanSerializerId);
+  w.u8(finalized ? 1 : 0);
+}
+
+// Set Entity Data carrying `Villager.DATA_VILLAGER_DATA`. Vanilla writes it at
+// spawn (the field's default is a plains level-1 none) and again whenever
+// `setVillagerData` runs — a profession assignment, or a level-up.
+inline std::vector<uint8_t> make_villager_data_word(int32_t eid, uint8_t type, uint8_t profession,
+                                                    int level) {
+  mc::net::Writer w;
+  w.varint(static_cast<uint32_t>(mc::protocol::kPlaySetEntityDataId));
+  w.varint(static_cast<uint32_t>(eid));
+  write_villager_data_entry(w, type, profession, level);
+  w.u8(0xFF); // end of synched data
+  return std::move(w).take();
+}
+
+// Set Entity Data carrying `Villager.DATA_VILLAGER_DATA_FINALIZED`. A villager
+// finalises its data in `finalizeVillagerType`, which every spawn reaches, so a
+// spawned villager's bit is true; it exists so a client knows the type/profession
+// will not be re-rolled.
+inline std::vector<uint8_t> make_villager_finalized_word(int32_t eid, bool finalized) {
+  mc::net::Writer w;
+  w.varint(static_cast<uint32_t>(mc::protocol::kPlaySetEntityDataId));
+  w.varint(static_cast<uint32_t>(eid));
+  write_villager_finalized_entry(w, finalized);
+  w.u8(0xFF); // end of synched data
+  return std::move(w).take();
+}
+
+// Set Entity Data carrying `AbstractVillager.DATA_UNHAPPY_COUNTER` — what
+// `Villager.setUnhappy` sets to 40 when a player right-clicks a villager with
+// nothing to sell. The word is an INT, i.e. a varint (EntityDataSerializers.INT
+// is `forValueType(ByteBufCodecs.VAR_INT)`), not a fixed four bytes. The client
+// draws the head shake from it; the server-side one-tick decrement changes no
+// drawing and is not sent.
+inline std::vector<uint8_t> make_villager_unhappy_word(int32_t eid, int counter) {
+  mc::net::Writer w;
+  w.varint(static_cast<uint32_t>(mc::protocol::kPlaySetEntityDataId));
+  w.varint(static_cast<uint32_t>(eid));
+  w.u8(kAbstractVillagerUnhappyIndex);
+  w.varint(kIntSerializerId);
+  w.varint(static_cast<uint32_t>(counter));
+  w.u8(0xFF); // end of synched data
+  return std::move(w).take();
+}
+
+// merchant_offers (0x34, ClientboundMerchantOffersPacket):
+//
+//   varint container id
+//   varint offer count
+//     per offer (MerchantOffer.STREAM_CODEC):
+//       ItemCost  buy      [varint item id][varint count][DataComponentExactPredicate]
+//       ItemStack sell     (the trusted stream codec)
+//       optional ItemCost buyB  [bool][ItemCost when true]
+//       bool  is exhausted
+//       i32   uses
+//       i32   max uses
+//       i32   xp
+//       i32   special price diff
+//       f32   price multiplier
+//       i32   demand
+//   varint villager level
+//   varint villager xp
+//   bool   show progress (the trade screen's xp bar)
+//   bool   can restock
+//
+// The predicate is `DataComponentExactPredicate.STREAM_CODEC`: a count-prefixed
+// list of typed components, which is one `varint 0` for the empty predicate
+// every trade in the pack carries. The seven fields from `uses` on are fixed
+// big-endian (`FriendlyByteBuf.writeInt`/`writeFloat`), unlike the varints
+// around them.
+inline void write_item_cost(mc::net::Writer& w, const mc::world::TradeCost& cost) {
+  w.varint(static_cast<uint32_t>(cost.item));
+  w.varint(static_cast<uint32_t>(cost.count));
+  w.varint(0); // DataComponentExactPredicate: no expected components
+}
+
+inline std::vector<uint8_t> make_merchant_offers(
+    int container_id, const std::vector<mc::world::MerchantOffer>& offers, int villager_level,
+    int villager_xp, bool show_progress, bool can_restock) {
+  mc::net::Writer w;
+  w.varint(static_cast<uint32_t>(mc::protocol::kPlayMerchantOffersId));
+  w.varint(static_cast<uint32_t>(container_id));
+  w.varint(static_cast<uint32_t>(offers.size()));
+  for (const mc::world::MerchantOffer& offer : offers) {
+    write_item_cost(w, offer.cost_a);
+    mc::world::write_item_stack(w, offer.result);
+    w.u8(offer.has_cost_b ? 1 : 0);
+    if (offer.has_cost_b)
+      write_item_cost(w, offer.cost_b);
+    w.u8(offer.is_out_of_stock() ? 1 : 0);
+    w.u32(static_cast<uint32_t>(offer.uses));
+    w.u32(static_cast<uint32_t>(offer.max_uses));
+    w.u32(static_cast<uint32_t>(offer.xp));
+    w.u32(static_cast<uint32_t>(offer.special_price_diff));
+    w.f32(offer.price_multiplier);
+    w.u32(static_cast<uint32_t>(offer.demand));
+  }
+  w.varint(static_cast<uint32_t>(villager_level));
+  w.varint(static_cast<uint32_t>(villager_xp));
+  w.u8(show_progress ? 1 : 0);
+  w.u8(can_restock ? 1 : 0);
   return std::move(w).take();
 }
 

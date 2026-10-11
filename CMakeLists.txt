@@ -43,6 +43,16 @@ endif()
 add_subdirectory(src)
 
 # ---------------------------------------------------------------------------
+# Tool: biome map — render the worldgen biome stage over a large area (needs
+# the engine, so it is defined after the core library above)
+# ---------------------------------------------------------------------------
+add_executable(plusmc-biome-map tools/biome_map.cpp)
+target_link_libraries(plusmc-biome-map PRIVATE plusmc-core)
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+  target_compile_options(plusmc-biome-map PRIVATE -Wall -Wextra)
+endif()
+
+# ---------------------------------------------------------------------------
 # Fuzz targets (opt-in; need the protocol core built above)
 # ---------------------------------------------------------------------------
 option(PLUSMC_BUILD_FUZZERS "Build protocol fuzz targets" OFF)
@@ -136,6 +146,16 @@ if(BUILD_TESTING)
   add_test(NAME recipe
     COMMAND plusmc-recipe-test)
 
+  # Milestone D2: armor trims — the generated trim registries, the
+  # smithing_trim matcher and the minecraft:trim component on the wire.
+  add_executable(plusmc-trim-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/trim_test.cpp)
+  target_link_libraries(plusmc-trim-test PRIVATE plusmc-core)
+  if(NOT MSVC)
+    target_compile_options(plusmc-trim-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME trim
+    COMMAND plusmc-trim-test)
+
   # Milestone D2: the recipe book — the display list over the whole table, the
   # update_recipes / recipe_book_add / settings / ghost bodies, and place_recipe.
   add_executable(plusmc-recipe-book-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/recipe_book_test.cpp)
@@ -165,6 +185,18 @@ if(BUILD_TESTING)
   endif()
   add_test(NAME xp-orb
     COMMAND plusmc-xp-orb-test)
+
+  # Phase 4 follow-up: dropped items as real server entities — the launch, the
+  # box and the generous pickup area (Player.aiStep's inflate(1.0, 0.5, 1.0)),
+  # the merge rule, gravity/drag, the move gate, the bounce, the 6000-tick
+  # lifetime and the pickup report (world/item_entity.{h,cpp}).
+  add_executable(plusmc-item-entity-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/item_entity_test.cpp)
+  target_link_libraries(plusmc-item-entity-test PRIVATE plusmc-core)
+  if(WARNINGS_AS_ERRORS OR PLUSMC_WERROR)
+    target_compile_options(plusmc-item-entity-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME item_entity
+    COMMAND plusmc-item-entity-test)
 
   # Milestone I: the ground pathfinder — walkability, detours, step up/down,
   # partial paths and the bounded search.
@@ -271,6 +303,38 @@ if(BUILD_TESTING)
   add_test(NAME redstone
     COMMAND plusmc-redstone-test)
 
+  # Phase 4 milestone F: piston movement, sticky pulls, and the twelve-block
+  # push limit over pure world callbacks.
+  add_executable(plusmc-piston-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/piston_test.cpp)
+  target_link_libraries(plusmc-piston-test PRIVATE plusmc-core)
+  if(WARNINGS_AS_ERRORS OR PLUSMC_WERROR)
+    target_compile_options(plusmc-piston-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME piston
+    COMMAND plusmc-piston-test)
+
+  # Phase 4 milestone G core: attack charge/critical/sweep/knockback formulas
+  # and shield damage gating.
+  add_executable(plusmc-combat-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/combat_test.cpp)
+  target_link_libraries(plusmc-combat-test PRIVATE plusmc-core)
+  if(WARNINGS_AS_ERRORS OR PLUSMC_WERROR)
+    target_compile_options(plusmc-combat-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME combat
+    COMMAND plusmc-combat-test)
+
+  # Phase 4 milestone H core: the bow's charge curve, the arrow's launch, its
+  # tick order (move, then drag, then gravity), the bury and the 1200-tick
+  # despawn, the damage/Power/critical/pierce/Punch rules, and the three thrown
+  # items (world/projectile.{h,cpp}).
+  add_executable(plusmc-projectile-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/projectile_test.cpp)
+  target_link_libraries(plusmc-projectile-test PRIVATE plusmc-core)
+  if(WARNINGS_AS_ERRORS OR PLUSMC_WERROR)
+    target_compile_options(plusmc-projectile-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME projectile
+    COMMAND plusmc-projectile-test)
+
   # TNT: the generated blast-resistance table, the explosion ray-cast, the
   # visibility sample, the damage and knockback, and the primed entity's own
   # fall and fuse (world/tnt.{h,cpp}).
@@ -281,6 +345,81 @@ if(BUILD_TESTING)
   endif()
   add_test(NAME tnt
     COMMAND plusmc-tnt-test)
+
+  # Phase 4 milestone L: villager trading — the generated trade table, the
+  # offer arithmetic (modified cost, uses, demand, special prices), the
+  # without-duplicates pick and the villager's xp/level bookkeeping
+  # (world/trade.{h,cpp}).
+  add_executable(plusmc-trade-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/trade_test.cpp)
+  target_link_libraries(plusmc-trade-test PRIVATE plusmc-core)
+  if(WARNINGS_AS_ERRORS OR PLUSMC_WERROR)
+    target_compile_options(plusmc-trade-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME trade
+    COMMAND plusmc-trade-test)
+
+  # Phase 4 milestone M: statistics and the scoreboard — the two registry
+  # orders (the nine stat types, the 77 custom stats), the criterion names,
+  # and the scoreboard's objectives/scores/display slots/teams with their
+  # change log (world/stats.{h,cpp}, world/scoreboard.{h,cpp}).
+  add_executable(plusmc-stats-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/stats_test.cpp)
+  target_link_libraries(plusmc-stats-test PRIVATE plusmc-core)
+  if(WARNINGS_AS_ERRORS OR PLUSMC_WERROR)
+    target_compile_options(plusmc-stats-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME stats
+    COMMAND plusmc-stats-test)
+
+  add_executable(plusmc-scoreboard-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/scoreboard_test.cpp)
+  target_link_libraries(plusmc-scoreboard-test PRIVATE plusmc-core)
+  if(WARNINGS_AS_ERRORS OR PLUSMC_WERROR)
+    target_compile_options(plusmc-scoreboard-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME scoreboard
+    COMMAND plusmc-scoreboard-test)
+
+  # ...and the milestone's packets: the award-stats, objective, score, reset,
+  # display-slot and team builders pinned byte-for-byte against the 26.2
+  # codecs (server/scoreboard_packets.h).
+  add_executable(plusmc-scoreboard-packets-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/scoreboard_packets_test.cpp)
+  target_link_libraries(plusmc-scoreboard-packets-test PRIVATE plusmc-core)
+  if(WARNINGS_AS_ERRORS OR PLUSMC_WERROR)
+    target_compile_options(plusmc-scoreboard-packets-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME scoreboard-packets
+    COMMAND plusmc-scoreboard-packets-test)
+
+  # Milestone N: the advancement registry, the progress/requirements model, the
+  # trigger events, the visibility walk and the flush (world/advancement.h).
+  add_executable(plusmc-advancement-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/advancement_test.cpp)
+  target_link_libraries(plusmc-advancement-test PRIVATE plusmc-core)
+  if(WARNINGS_AS_ERRORS OR PLUSMC_WERROR)
+    target_compile_options(plusmc-advancement-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME advancement
+    COMMAND plusmc-advancement-test)
+
+  # ...and the milestone's packets: update_advancements and
+  # select_advancements_tab pinned byte-for-byte against the 26.2 codecs
+  # (server/advancement_packets.h).
+  add_executable(plusmc-advancement-packets-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/advancement_packets_test.cpp)
+  target_link_libraries(plusmc-advancement-packets-test PRIVATE plusmc-core)
+  if(WARNINGS_AS_ERRORS OR PLUSMC_WERROR)
+    target_compile_options(plusmc-advancement-packets-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME advancement-packets
+    COMMAND plusmc-advancement-packets-test)
+
+  # ...and the store's save codec: the progress rows and known recipes
+  # round-tripping through the file's NBT, the reload a fresh model adopts, and
+  # the rows a reader must skip (world/advancement_save.{h,cpp}).
+  add_executable(plusmc-advancement-save-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/advancement_save_test.cpp)
+  target_link_libraries(plusmc-advancement-save-test PRIVATE plusmc-core)
+  if(WARNINGS_AS_ERRORS OR PLUSMC_WERROR)
+    target_compile_options(plusmc-advancement-save-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME advancement-save
+    COMMAND plusmc-advancement-save-test)
 
   # Milestone J: the random-tick pass — the generated randomly-ticking table,
   # the crop's growth speed and light gate, the leaf's distance and decay, the
@@ -305,6 +444,19 @@ if(BUILD_TESTING)
   endif()
   add_test(NAME mob_spawn
     COMMAND plusmc-mob-spawn-test)
+
+  # Phase 4: the mob population's save codec — entity ids and the animal state
+  # that references them (`Mate`, `Parent`, the love clocks) round-tripping
+  # through the file's NBT, the id counter never falling behind its own rows,
+  # a villager's rebuilt offers, and the rows a reader must skip
+  # (world/mob_save.{h,cpp}).
+  add_executable(plusmc-mob-save-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/mob_save_test.cpp)
+  target_link_libraries(plusmc-mob-save-test PRIVATE plusmc-core)
+  if(WARNINGS_AS_ERRORS OR PLUSMC_WERROR)
+    target_compile_options(plusmc-mob-save-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME mob_save
+    COMMAND plusmc-mob-save-test)
 
   # Milestone H: weather — the generated biome climate table, the rain/thunder
   # cycle and its levels, `Level.precipitationAt`, the cauldron's
@@ -358,6 +510,33 @@ if(BUILD_TESTING)
     COMMAND plusmc-light-test
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures)
 
+  # Phase 4 milestone K: the overworld world generator against a real vanilla
+  # dump — the seed stack, all 63 noise parameter sets, `base_3d_noise`, the
+  # router's splines, `getInterpolatedNoiseValue`, and two whole noise-stage
+  # chunks byte-for-byte (16 x 16 x 384 cells each). The fixtures come from
+  # tools/gen_worldgen_dump.py, which boots the server jar's own registries.
+  add_executable(plusmc-worldgen-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/worldgen_test.cpp)
+  target_link_libraries(plusmc-worldgen-test PRIVATE plusmc-core)
+  if(NOT MSVC)
+    target_compile_options(plusmc-worldgen-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME worldgen
+    COMMAND plusmc-worldgen-test
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/worldgen)
+
+  # Phase 4 milestone K's feature stage: the carried worldgen registries
+  # (configured/placed features, carvers, structures, structure sets and the
+  # full living-entity registry) and the ore decoration pass that consumes the
+  # feature registry. Needs no fixtures — the generator is compiled in.
+  add_executable(plusmc-worldgen-feature-test
+                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/worldgen_feature_test.cpp)
+  target_link_libraries(plusmc-worldgen-feature-test PRIVATE plusmc-core)
+  if(NOT MSVC)
+    target_compile_options(plusmc-worldgen-feature-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME worldgen-feature
+    COMMAND plusmc-worldgen-feature-test)
+
   # Phase 4 milestone B: the engine's bridge to a living world — the light
   # section index a packet uses, which writes mark which chunks, what a relight
   # of a real overworld column costs and reports, and the clock-and-weather sky
@@ -369,6 +548,20 @@ if(BUILD_TESTING)
   endif()
   add_test(NAME world_light
     COMMAND plusmc-world-light-test
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures)
+
+  # The world stores' height reads, on both backends: a write is visible to the
+  # very next height question through the const interface (the read that used to
+  # bind a stale overload and answer a file-backed world's pre-write height), a
+  # live `modify_chunk` reference, the raw arrays of the copy `load_chunk` hands
+  # the wire encoder, and a column read back from disk after a flush.
+  add_executable(plusmc-heightmap-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/heightmap_test.cpp)
+  target_link_libraries(plusmc-heightmap-test PRIVATE plusmc-core)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(plusmc-heightmap-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME heightmap
+    COMMAND plusmc-heightmap-test
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures)
 
   # Milestone F: the survival layer — damage types, armour, the damage
@@ -404,6 +597,19 @@ if(BUILD_TESTING)
   endif()
   add_test(NAME drop-packet
     COMMAND plusmc-drop-packet-test)
+
+  # Phase-1 follow-up: the generated packet-id tables — table shape, every
+  # clientbound constant resolved back to its canonical name and id, and the
+  # hand-written serverbound dispatch table cross-checked id for id against
+  # vanilla's own 776 registration order.
+  add_executable(plusmc-protocol-ids-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/protocol_ids_test.cpp)
+  target_link_libraries(plusmc-protocol-ids-test PRIVATE plusmc-core)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(plusmc-protocol-ids-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME protocol-ids
+    COMMAND plusmc-protocol-ids-test)
+
   find_package(Python3 COMPONENTS Interpreter)
   if(Python3_Interpreter_FOUND)
     # The wire client's transcript layer (tests/wire_client.py): record a run's
@@ -445,6 +651,28 @@ if(BUILD_TESTING)
                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/world_join_test.py
                   $<TARGET_FILE:plusmc>
                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures)
+        # Phase-4 milestone K integration: --worldgen streams the built-in
+        # generator's overworld; the streamed chunks (0,0) and (-1,-1) are
+        # cell-for-cell the vanilla noise-stage dumps, with their heightmaps,
+        # biomes and light.
+        add_test(NAME worldgen-wire
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/worldgen_wire_test.py
+                  $<TARGET_FILE:plusmc>
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures)
+        # Phase 4's Tier-C ledger: measures how many of the 26.2 pack's biome,
+        # worldgen-feature/carver/structure, enchantment, advancement and mob
+        # registries this engine actually carries (docs/PLAN.md §3.1's "Tier C
+        # >= 90% measured"). It reads the pack and the generated tables, so it
+        # needs no server and opens no socket; `--check` asserts the ledger is
+        # well-formed, and the run prints the item- and category-weighted
+        # numbers into the log. It deliberately does not assert the 90%
+        # threshold — that is the phase gate, and the ledger is what says how
+        # far away it is.
+        add_test(NAME tier-coverage
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tools/tier_c_coverage.py
+                  --check --repo ${CMAKE_CURRENT_SOURCE_DIR})
         # Phase 4 milestone C: `NaturalSpawner` over the wire — a flat plains
         # chunk spawns nothing in daylight, monsters at midnight, and nothing at
         # all inside the player's own 24 blocks.
@@ -509,6 +737,17 @@ if(BUILD_TESTING)
           COMMAND ${Python3_EXECUTABLE}
                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/health_test.py
                   $<TARGET_FILE:plusmc>)
+        # The milestone F follow-up, and the thing a survival world is
+        # unplayable without: a broken block's drop is a *real entity* over the
+        # wire — it falls and rests on the floor, two drops merge into one
+        # stack (the survivor's Set Entity Data goes to 2 and the absorbed one
+        # is despawned), nothing is collected from three blocks away, and
+        # walking into the drop sends take_item_entity and puts the stack in
+        # the player's own menu.
+        add_test(NAME item-pickup-wire
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/item_pickup_test.py
+                  $<TARGET_FILE:plusmc>)
         # Milestone G: status effects and enchantment protection over the wire —
         # update_mob_effect/remove_mob_effect and their flags, the effect's own
         # attribute modifiers, /effect and /enchant, Resistance and Protection
@@ -525,6 +764,38 @@ if(BUILD_TESTING)
         add_test(NAME consume-wire
           COMMAND ${Python3_EXECUTABLE}
                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/consume_test.py
+                  $<TARGET_FILE:plusmc>)
+
+        # Fluid resumption: a block removed beside settled fluid schedules the
+        # fluid ticks that can now flow into the opening (the shared
+        # block-removal neighbour fan-out), and nothing flows while the wall
+        # stands. Complements consume-wire above: that one runs the fluid tick,
+        # this one proves a break can start it.
+        add_test(NAME fluid-resume-wire
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/fluid_resume_test.py
+                  $<TARGET_FILE:plusmc>)
+        # The live redstone graph: a redstone block beside a wire run settles it
+        # through the command's own neighbour pass, the run reads the vanilla
+        # 15, 14, 13 ... ladder one wire per step, a lamp beside the first wire
+        # lights while one past the fifteenth step stays dark, and cutting the
+        # source relaxes the run back. The bug it pins fed a wire's own power
+        # back in as its neighbour's source, so every run read 15.
+        add_test(NAME redstone-wire
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/redstone_wire_test.py
+                  $<TARGET_FILE:plusmc>)
+        # The drain direction of the same fan-out: cutting off a stream's
+        # source retracts the downstream cells, in cascade order.
+        add_test(NAME fluid-retract-wire
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/fluid_retract_test.py
+                  $<TARGET_FILE:plusmc>)
+        # The explosion half: a blast that opens a cell beside a pool owes it
+        # a scheduled tick, and the water fills the crater.
+        add_test(NAME explosion-fluid-wire
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/explosion_fluid_test.py
                   $<TARGET_FILE:plusmc>)
         # The milestone G follow-up: drinking a potion — the potion_contents
         # component over the wire (given, decoded off the menu, and supplied by a
@@ -583,6 +854,15 @@ if(BUILD_TESTING)
           COMMAND ${Python3_EXECUTABLE}
                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/tnt_wire_test.py
                   $<TARGET_FILE:plusmc>)
+        # Milestone H: arrows and thrown items over the real wire protocol —
+        # the bow's draw on the session clock and the 0.1 power gate, the
+        # charge curve's two ends, the arrow's move-before-drag tick order, the
+        # `minecraft:arrow` damage event and the armour step behind it, the
+        # three throwables' fixed 1.5, and the ender pearl's teleport and 5.0.
+        add_test(NAME projectile-wire
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/projectile_wire_test.py
+                  $<TARGET_FILE:plusmc>)
         # Milestone J: the per-chunk random-tick pass over the real wire
         # protocol — a wheat crop growing through every age to maturity on
         # hydrated farmland (with a mature crop as the control), a lone
@@ -598,6 +878,89 @@ if(BUILD_TESTING)
         add_test(NAME mobs
           COMMAND ${Python3_EXECUTABLE}
                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/mobs_test.py
+                  $<TARGET_FILE:plusmc>)
+        # Milestone I, roster half: every mob the generated table carries is
+        # summoned over the real wire protocol and must arrive with the row's own
+        # entity-type id, ring position and max_health — then despawn on /mobs
+        # kill, so the whole 90-row table is exercised one entity at a time.
+        add_test(NAME mob-roster
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/mob_roster_test.py
+                  $<TARGET_FILE:plusmc>)
+        # Milestone I, breeding half: the right-click on an animal over the real
+        # wire protocol — the range and food gates, setInLove and its heart
+        # event, the held stack really shrinking, a birth (Add Entity + the
+        # child's DATA_BABY_ID bit, the parents' orbs and heart burst), the
+        # parents' 6000-tick cooldown refusing the next feeding, a baby fed up
+        # and grown out of the bit by the natural tick, and — the follow-up — the
+        # newborn watched for a long window against two parents at different
+        # distances: the one the child is not with killed with real sword swings,
+        # the survivor held still by a stone in its own head cell, and a fresh
+        # adult summoned seven and a half blocks past it (the test is about a
+        # minute and a half).
+        add_test(NAME breeding-wire
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/breeding_test.py
+                  $<TARGET_FILE:plusmc>)
+        # Phase 4 persistence: the mob population across a restart — two held
+        # cows fed into love and paired (seen through /mobs list), a shutdown
+        # that writes mobs.dat, a second boot on the same world dir that shows
+        # the same entity ids, the same still-running love clocks and the same
+        # reciprocal mate links, and a fresh summon that takes a brand-new id.
+        add_test(NAME mob-persistence-wire
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/mob_persistence_test.py
+                  $<TARGET_FILE:plusmc>)
+        # Phase 4 milestone L: villager trading on the wire — a summoned
+        # villager's synched data, the merchant window's offers, a trade's
+        # payment and reward, and the xp/level-up that follows.
+        add_test(NAME villager-wire
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/villager_test.py
+                  $<TARGET_FILE:plusmc>)
+        # Phase 4 milestone M: the scoreboard and the statistics screen over
+        # the real protocol — an objective and its scores appear on a client
+        # only once a display slot shows them, the six by-value criteria move
+        # on the player tick, and mining/placing/a Q-drop move the item stats.
+        add_test(NAME scoreboard-wire
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/scoreboard_wire_test.py
+                  $<TARGET_FILE:plusmc>)
+        # Phase 4 milestone N: advancements over the real protocol — a fresh
+        # join is told nothing, the TICK trigger's one recipe helper arrives as
+        # display-less nodes behind a reset, `/give cobblestone` reveals the
+        # story branch with its DisplayInfo decoded field by field, the
+        # already-visible root's completion is a progress-only flush, the
+        # challenge's reward reaches totalExperience, and `seen_advancements`
+        # drives `select_advancements_tab`.
+        add_test(NAME advancement-wire
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/advancement_wire_test.py
+                  $<TARGET_FILE:plusmc>)
+        # Phase 4 milestone N's persistence: the store across a restart — the
+        # tick row and the story branch earned on the wire, an autosave and a
+        # shutdown that write <world>/advancements.dat, a disconnect whose
+        # progress has to outlive the session, and a second boot that hands each
+        # player back exactly their own rows with their own instants.
+        add_test(NAME advancement-persistence-wire
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/advancement_persistence_test.py
+                  $<TARGET_FILE:plusmc>)
+        # ...and the order that store (and the mob population beside it) has to
+        # be read in: `load_mob_population` and `load_advancement_state` both
+        # document that they must run before the listener starts, and a server
+        # that opened the listener first served joins whose adoption found an
+        # empty store — a rejoining player's restored rows were then missing for
+        # the whole session. There is no client in this one: it reads the
+        # server's own log up to the port line, which is the only place that
+        # order is visible (the window closes long before a client could
+        # connect) — booting twice, against an unreadable `mobs.dat` and
+        # `advancements.dat` and then against a real store with a row and one
+        # mob, so the loads that fail *and* the loads that succeed are both
+        # pinned to the near side of the listener.
+        add_test(NAME startup-order
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/startup_order_test.py
                   $<TARGET_FILE:plusmc>)
         # Milestone D: commands /gamemode /tp /give /time (chat + chat_command paths).
         add_test(NAME commands
@@ -625,6 +988,32 @@ if(BUILD_TESTING)
                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/tier_a_gate_test.py
                   $<TARGET_FILE:plusmc>)
         set_tests_properties(tier-a-gate PROPERTIES LABELS "tier-a")
+        # Phase 4's gate: the Tier-B list (docs/PLAN.md §3.1) walked in one
+        # session — the tier-a-gate twin for mechanics depth. Labelled `tier-b`
+        # so CI can require it as one named gate. It deliberately does not walk
+        # "raid/boss basics": this engine has neither a raid nor a boss fight
+        # (docs/PHASE4.md classifies those as product gaps), and the test's own
+        # docstring says so rather than pretending. The Tier-C ledger
+        # (`tier-coverage`) is what measures the rest of the content surface.
+        add_test(NAME tier-b-gate
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/tier_b_gate_test.py
+                  $<TARGET_FILE:plusmc>)
+        set_tests_properties(tier-b-gate PROPERTIES LABELS "tier-b")
+        # The suite's long, load-sensitive wire tests: `tier-a-gate` and
+        # `join-online` drive one long (or reconnecting) socket session, and
+        # `breeding-wire` watches a mob's *world*-clock walk for most of a
+        # minute — a clock no test can turn into packets. Run against the other
+        # three servers of a packed slice, any of them can be starved past its
+        # own poll deadlines and pass when re-run alone (`docs/PHASE4.md`, "Run
+        # with `-j4` the two socket-heavy tests … can lose packets to machine
+        # load"; and the loaded `-j4` runs behind this change). Their waits
+        # already poll to a deadline, so the missing piece is not a longer wait
+        # but not sharing four cores with three other servers. `RUN_SERIAL`
+        # gives each of these the machine to itself while ctest still runs the
+        # other ~93 tests in parallel, so the gate as a whole stays a `-j4` gate.
+        set_tests_properties(join-online tier-a-gate tier-b-gate breeding-wire
+                             PROPERTIES RUN_SERIAL TRUE)
 
         # The load-stability proof (docs/PHASE3.md): every socket test at once,
         # three times, with each run's log kept and each test's printed steps

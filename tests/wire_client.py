@@ -100,6 +100,42 @@ def varint(value):
             return bytes(out)
 
 
+def pack_block_pos(x, y, z):
+    """BlockPos.asLong, 26 bits of x | 26 of z | 12 of y, as the 8 wire bytes.
+
+    Written unsigned on purpose: masking a *negative* x leaves a value above
+    2**63 and `">q"` refuses it (`struct.error`), while `">Q"` writes the same
+    eight bytes for every cell that fits — negative ones included.
+    """
+    packed = ((x & 0x3FFFFFF) << 38) | ((z & 0x3FFFFFF) << 12) | (y & 0xFFF)
+    return struct.pack(">Q", packed & 0xFFFFFFFFFFFFFFFF)
+
+
+def unpack_block_pos(raw):
+    """BlockPos.getX/getY/getZ — the inverse of `pack_block_pos`, signs and all.
+
+    Java's reading of the packed long is `(int)((l << 38) >> 38)` per field, so
+    this masks each field out and then puts its sign back. Both halves matter:
+    `(raw >> 12) & 0x3FFFFFF` answers 67108863 for z = -1, and a plain
+    `raw >> 38` is only right for x because it relies on Python's arithmetic
+    shift — passing an unsigned (`">Q"`) read to it would answer billions. The
+    first line normalises the argument so either read is fine, which is why the
+    failing `tier-a-gate` floor check (four cells reported still air that had
+    been set) cannot come back through a different reader.
+    """
+    raw &= 0xFFFFFFFFFFFFFFFF
+    x = (raw >> 38) & 0x3FFFFFF
+    z = (raw >> 12) & 0x3FFFFFF
+    y = raw & 0xFFF
+    if x & (1 << 25):
+        x -= 1 << 26
+    if z & (1 << 25):
+        z -= 1 << 26
+    if y & (1 << 11):
+        y -= 1 << 12
+    return x, y, z
+
+
 def recv_exact(sock, n):
     chunks, got = [], 0
     while got < n:
@@ -1301,6 +1337,35 @@ class NoServer:
         return "<no server: this run is replaying a transcript>"
 
 
+# Natural spawning (`NaturalSpawner`, Phase 4 milestone C) is on by default in
+# the server — vanilla's own `SPAWN_MOBS` floor — but a wire test is a statement
+# about the feature it exercises, and a mob that spawns on its own is not part
+# of that statement. It is a real source of nondeterminism: a cow that wanders
+# under a thrown potion moves the break one block up (which is how
+# `thrown-potion-wire` went red once per few runs before it turned spawning
+# off), a natural spawn takes an entity id a test may be counting, and a mob can
+# stand in the cell a test walks into or the block a test walks over. `start_server`
+# therefore starts every wire test in a **mob-free world by default**: it puts
+# `PLUSMC_MOB_SPAWNING=0` in the child's environment unless the caller set that
+# variable itself. A test whose subject *is* the spawner asks for it the way
+# `spawn_wire_test.py` does (`env["PLUSMC_MOB_SPAWNING"] = "1"`), and the knob
+# is the one `src/main.cpp` documents. See also `tests/load_stability.py`.
+MOB_FREE = "PLUSMC_MOB_SPAWNING"
+
+
+def server_env(env):
+    """The environment a wire-test server is started with: the caller's, with
+    natural spawning off unless the caller chose otherwise (`MOB_FREE`).
+
+    A copy is returned, so the caller's own dict is left as it was, and the
+    default is installed with `setdefault`, so a test that turned spawning on
+    keeps it on.
+    """
+    env = dict(os.environ if env is None else env)
+    env.setdefault(MOB_FREE, "0")
+    return env
+
+
 def start_server(args, wait_listening, env=None, **popen_kwargs):
     """`(proc, port)` for a test's server: a real plusmc, or a stand-in when
     this run is replaying a transcript.
@@ -1312,15 +1377,19 @@ def start_server(args, wait_listening, env=None, **popen_kwargs):
     be re-run — assertions and all — with no server at all, which is the point
     of the transcript (`docs/PHASE3.md`, "A failure you can read back").
 
-    `popen_kwargs` goes to `subprocess.Popen` (a test that reads its server's log
-    as text passes `text=True`); `stdout`/`stderr`/`env` are this function's.
+    `env` is the caller's environment, with natural spawning turned off by
+    default (`server_env`/`MOB_FREE`); a test that wants the spawner passes its
+    own `PLUSMC_MOB_SPAWNING`. `popen_kwargs` goes to `subprocess.Popen` (a test
+    that reads its server's log as text passes `text=True`); `stdout`/`stderr`
+    are this function's.
     """
     if replaying():
         print(f"[replay] no server will start; replaying {replay_path()}",
               file=sys.stderr, flush=True)
         return NoServer(), 0
     proc = subprocess.Popen(args, stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT, env=env, **popen_kwargs)
+                            stderr=subprocess.STDOUT, env=server_env(env),
+                            **popen_kwargs)
     return proc, wait_listening(proc)
 
 

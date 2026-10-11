@@ -139,3 +139,62 @@ def chat_text(body):
         f"system_chat component left {len(body) - 1 - pos} byte(s) before the "
         f"overlay (body={len(body)}, consumed={pos})")
     return text
+
+
+def rd_nbt_tree(body, pos=0):
+    """Decodes a network-NBT text component of *any* shape into a dict.
+
+    Returns ``(node, new_pos)`` where ``node`` holds whichever fields the
+    component carries — ``text``/``translate``/``color`` as strings and
+    ``with``/``extra`` as lists of child nodes. This is the general form the
+    flat ``rd_nbt_component`` and ``rd_nbt_translate`` deliberately are not: an
+    advancement announcement nests a translatable title inside a coloured,
+    bracketed component, which neither flat decoder can express.
+    """
+    tag = body[pos]
+    pos += 1
+    if tag == 0x08:  # TAG_String -> Component.literal(text)
+        n = struct.unpack(">H", body[pos:pos + 2])[0]
+        pos += 2
+        return {"text": body[pos:pos + n].decode()}, pos + n
+    assert tag == 0x0A, (
+        f"component: tag {tag} is not a component (a length byte? that is the "
+        f"length-prefixed-string bug)")
+    node = {}
+    while True:
+        t = body[pos]
+        pos += 1
+        if t == 0x00:  # TAG_End
+            break
+        nl = struct.unpack(">H", body[pos:pos + 2])[0]
+        pos += 2
+        name = body[pos:pos + nl].decode()
+        pos += nl
+        if t == 0x08:  # TAG_String
+            vl = struct.unpack(">H", body[pos:pos + 2])[0]
+            pos += 2
+            node[name] = body[pos:pos + vl].decode()
+            pos += vl
+        elif t == 0x09:  # TAG_List of compounds (`with`, `extra`)
+            elem = body[pos]
+            pos += 1
+            assert elem == 0x0A, f"{name!r} element type {elem} is not a compound"
+            count = struct.unpack(">i", body[pos:pos + 4])[0]
+            pos += 4
+            children = []
+            for _ in range(count):
+                child, pos = rd_nbt_tree(body, pos)
+                children.append(child)
+            node[name] = children
+        else:
+            raise AssertionError(f"component field {name!r}: tag {t} unsupported")
+    return node, pos
+
+
+def chat_tree(body):
+    """SystemChat (0x79) body -> the whole component tree, overlay checked."""
+    node, pos = rd_nbt_tree(body, 0)
+    assert pos == len(body) - 1, (
+        f"system_chat component left {len(body) - 1 - pos} byte(s) before the "
+        f"overlay (body={len(body)}, consumed={pos})")
+    return node

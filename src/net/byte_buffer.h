@@ -21,6 +21,20 @@ int encode_varlong(uint64_t value, std::vector<uint8_t>& out);
 // and returns true; on truncation or overflow returns false (pos untouched).
 bool decode_varint(const std::vector<uint8_t>& data, size_t* pos, uint32_t* out);
 
+// A text component tree, for the shapes the two simple writers below cannot
+// express: a component that *nests* — an announcement wraps a translatable
+// title inside a coloured bracket component. It mirrors the fields
+// `ComponentSerialization`'s NBT codec reads: `text` for a literal, `translate`
+// (with `with`) for a translatable, `color` for a style colour, and `extra` for
+// the children a component appends. A field left empty is simply not written.
+struct ComponentNode {
+  std::string text;                  // literal text (when `translate` is empty)
+  std::string translate;             // lang key (when `text` is empty)
+  std::string color;                 // a style colour name ("green", "dark_purple")
+  std::vector<ComponentNode> with;   // a translatable's arguments
+  std::vector<ComponentNode> extra;  // appended children
+};
+
 // Growable writer. Appends length-prefixed strings (VarInt length + UTF-8).
 class Writer {
 public:
@@ -97,6 +111,28 @@ public:
   // This is Component.translatable(key, args) — the death messages are built
   // from one of these, which is why the wording comes from the client's own
   // language file and why an unknown key renders as the key itself.
+  // A whole component *tree* (`ComponentNode`): the general form the two above
+  // are special cases of. Recursive, so a child can nest as deeply as the
+  // component it mirrors — an announcement's bracketed title is the one shape
+  // in the tree today.
+  void component(const ComponentNode& node) {
+    buf_.push_back(kTagCompound);
+    if (!node.translate.empty())
+      named_string("translate", node.translate);
+    else
+      named_string("text", node.text);
+    if (!node.color.empty())
+      named_string("color", node.color);
+    if (!node.with.empty())
+      named_components("with", node.with);
+    if (!node.extra.empty())
+      named_components("extra", node.extra);
+    buf_.push_back(0x00); // TAG_End of the root compound
+  }
+  // A translatable component: {translate: <key>, with: [{text: <arg>}...]}.
+  // This is Component.translatable(key, args) — the death messages are built
+  // from one of these, which is why the wording comes from the client's own
+  // language file and why an unknown key renders as the key itself.
   void component_translate(const std::string& key, const std::vector<std::string>& args) {
     buf_.push_back(kTagCompound);
     named_string("translate", key);
@@ -133,6 +169,20 @@ private:
   static constexpr uint8_t kTagCompound = 0x0A;
   // A TAG_String payload length is a u16.
   static constexpr size_t kMaxComponentString = 65535;
+
+  // One NBT list of components under `name` — a translatable's `with`, or a
+  // component's `extra`: `u8 tag id` + `u16 name len` + name + `u8 elem type`
+  // + `i32 count` + each element (a compound).
+  void named_components(const char* name, const std::vector<ComponentNode>& nodes) {
+    const std::string_view view(name);
+    buf_.push_back(kTagList);
+    u16(static_cast<uint16_t>(view.size()));
+    buf_.insert(buf_.end(), view.begin(), view.end());
+    buf_.push_back(kTagCompound); // the list's element type
+    u32(static_cast<uint32_t>(nodes.size()));
+    for (const ComponentNode& node : nodes)
+      component(node);
+  }
 
   // A bare (nameless) entry name: `u16 length` + bytes, used inside TAG_List.
   void named(std::string_view name) {

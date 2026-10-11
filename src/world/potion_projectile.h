@@ -44,10 +44,11 @@
 //     bubble-column particles are not spawned;
 //   * the water branch's block half (dousing `minecraft:fire`, candles and
 //     campfires) and its entity half (extinguishing, `isSensitiveToWater`) are
-//     *implemented* but unfalsifiable here: nothing in this server can be on
-//     fire and none of the six mobs is water-sensitive, so a water bottle
-//     splashes and does nothing. The predicates are in the environment so a fire
-//     model can turn them on;
+//     *implemented* but unfalsifiable here: the table carries no water-
+//     sensitivity column, so no mob here is water-sensitive (vanilla's snow
+//     golem is the one type in the table that overrides `isSensitiveToWater`),
+//     and a water bottle splashes and does nothing to a mob. The predicates are
+//     in the environment so a water model can turn them on;
 //   * lasting effects on a **mob**: a splash potion's instantaneous effects land
 //     on any living entity (the harm or the heal), but a mob has no effect set
 //     to hold the others — the boundary world/effect.h already documents. The

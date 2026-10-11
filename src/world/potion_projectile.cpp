@@ -12,6 +12,7 @@
 
 #include "world/effect_table.h"
 #include "world/potion.h"
+#include "world/voxel_clip.h"
 
 namespace mc::world {
 namespace {
@@ -100,89 +101,14 @@ bool clip_box(const PotionBox& box, double from_x, double from_y, double from_z,
   return true;
 }
 
-// Where one potion broke on a block: the point it broke on, plus the cell it
-// entered and the face it came through. The point is what the level event needs
-// (vanilla names `this.blockPosition()`, the floor of the potion's own position
-// after `setPos(hitResult.getLocation())`, not the `BlockHitResult`'s own
-// `blockPos`), and the cell and face are what the water branch's douse half
-// needs — `blockHitPos` and `getDirection()`.
-struct BlockHit {
-  bool hit = false;
-  double x = 0.0, y = 0.0, z = 0.0;
-  // The solid cell the segment entered.
-  int block_x = 0, block_y = 0, block_z = 0;
-  // The face it entered through, as the Direction ordinal the wire uses (0
-  // down, 1 up, 2 north, 3 south, 4 west, 5 east): the *opposite* of the step
-  // taken into the cell, because a face points back at where the ray came from.
-  int face = 1;
-};
-
-// `Level.clip` for a voxel world we only know as solid-or-not: the Amanatides &
-// Woo grid walk, keeping the parameter at which the ray crosses the next voxel
-// boundary in each axis and taking the smallest each step. The voxel the segment
-// *starts* in is not tested — vanilla's clip reports a cell the segment enters,
-// and nothing here un-sticks an entity that spawned inside a block (the same gap
-// world/experience_orb.h and world/mob.h document).
-BlockHit clip_blocks(const PotionEnvironment& env, double from_x, double from_y, double from_z,
+// The block clip is the shared walk (world/voxel_clip.h): the point a potion
+// broke on is what the level event needs (vanilla names `this.blockPosition()`,
+// the floor of the potion's own position after `setPos(hitResult.getLocation())`,
+// not the `BlockHitResult`'s own `blockPos`), and the cell and face are what the
+// water branch's douse half needs — `blockHitPos` and `getDirection()`.
+SolidHit clip_blocks(const PotionEnvironment& env, double from_x, double from_y, double from_z,
                      double dx, double dy, double dz) {
-  BlockHit result;
-  if (!env.is_solid || (dx == 0.0 && dy == 0.0 && dz == 0.0))
-    return result;
-  const double from[3] = {from_x, from_y, from_z};
-  const double delta[3] = {dx, dy, dz};
-  int cell[3] = {static_cast<int>(std::floor(from_x)), static_cast<int>(std::floor(from_y)),
-                 static_cast<int>(std::floor(from_z))};
-  int step[3] = {0, 0, 0};
-  double t_delta[3] = {0.0, 0.0, 0.0};
-  double t_max[3] = {0.0, 0.0, 0.0};
-  const double kInfinity = std::numeric_limits<double>::infinity();
-  for (int axis = 0; axis < 3; ++axis) {
-    if (delta[axis] > 0.0) {
-      step[axis] = 1;
-      t_delta[axis] = 1.0 / delta[axis];
-      t_max[axis] = (static_cast<double>(cell[axis]) + 1.0 - from[axis]) / delta[axis];
-    } else if (delta[axis] < 0.0) {
-      step[axis] = -1;
-      t_delta[axis] = -1.0 / delta[axis];
-      t_max[axis] = (static_cast<double>(cell[axis]) - from[axis]) / delta[axis];
-    } else {
-      t_delta[axis] = kInfinity;
-      t_max[axis] = kInfinity;
-    }
-  }
-  // The guard bounds a pathological delta (a NaN sanitized into a huge number)
-  // rather than the common case: a movement is at most a few voxels.
-  for (int guard = 0; guard < 1024; ++guard) {
-    int axis = 0;
-    if (t_max[1] < t_max[0])
-      axis = 1;
-    if (t_max[2] < t_max[axis])
-      axis = 2;
-    const double t = t_max[axis];
-    if (!(t <= 1.0))
-      break;
-    cell[axis] += step[axis];
-    t_max[axis] += t_delta[axis];
-    if (!env.is_solid(cell[0], cell[1], cell[2]))
-      continue;
-    result.hit = true;
-    // `t` is the parameter at which the segment *enters* `cell`, i.e. the face
-    // of the solid block it was stopped by (a segment that starts inside one
-    // yields `from` itself).
-    result.x = from[0] + delta[0] * t;
-    result.y = from[1] + delta[1] * t;
-    result.z = from[2] + delta[2] * t;
-    result.block_x = cell[0];
-    result.block_y = cell[1];
-    result.block_z = cell[2];
-    // Stepping *up* into a cell means the ray came through that cell's socket
-    // on the low side, which is the `Direction` pointing the other way:
-    // +x -> WEST, -x -> EAST, +y -> DOWN, -y -> UP, +z -> NORTH, -z -> SOUTH.
-    static const int kEnteredFace[3][2] = {{4, 5}, {0, 1}, {2, 3}};
-    result.face = kEnteredFace[axis][step[axis] > 0 ? 0 : 1];
-    return result;
-  }
-  return result;
+  return clip_solids(env.is_solid, from_x, from_y, from_z, dx, dy, dz);
 }
 
 // The nearest entity the segment from -> to passes through, within `margin`.
@@ -582,7 +508,7 @@ PotionTickReport tick_potions(std::vector<PotionProjectile>& projectiles,
     // segment, and the nearest entity along the *shortened* segment replaces it
     // outright — which is why a potion can hit a mob standing against a wall and
     // can never hit one behind it.
-    const BlockHit block = clip_blocks(env, projectile.x, projectile.y, projectile.z, dx, dy, dz);
+    const SolidHit block = clip_blocks(env, projectile.x, projectile.y, projectile.z, dx, dy, dz);
     const double to_x = block.hit ? block.x : projectile.x + dx;
     const double to_y = block.hit ? block.y : projectile.y + dy;
     const double to_z = block.hit ? block.z : projectile.z + dz;

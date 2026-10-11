@@ -13,21 +13,19 @@
 // to are noted where they differ.
 //
 // Coverage is "everything the Phase-1 server recognizes": handled packets plus
-// the ones it must accept silently (movement, acks). Full coverage including
-// clientbound ids and codecs arrives with schema codegen (docs/PHASE1.md).
+// the ones it must accept silently (movement, acks). The complete serverbound
+// template (all 69 play packets, every other state) and the clientbound side
+// are generated from vanilla's own registration order into
+// protocol/packet_ids.generated.h; this file keeps only the recognized subset
+// and the minecraft-data names dispatch keys on. A test cross-checks every row
+// here against the generated 776 table (tests/protocol_ids_test.cpp).
 #pragma once
 
 #include <cstdint>
 
-#include "protocol/ids.h"
+#include "protocol/packet_ids.h"
 
 namespace mc::protocol {
-
-// One row of a serverbound table.
-struct PacketEntry {
-  uint32_t id;      // wire id in the table's protocol version (776 today)
-  const char* name; // canonical snake_case name (stable contract)
-};
 
 // Looks up a serverbound packet by connection state + wire id. Returns the
 // entry, or nullptr when the id is unknown in this state.

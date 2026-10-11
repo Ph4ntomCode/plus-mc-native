@@ -199,6 +199,23 @@ bool is_opaque_for(HeightmapType t, const BlockStateKey& k) {
   return true;
 }
 
+// Does a block change move *any* heightmap? Every predicate above reads only the
+// state's *name*, so a same-name retype (a property change — the common case)
+// provably moves none, and for a name change the four vanilla maps are the whole
+// question. One loop, so a new map cannot be forgotten here.
+bool heightmap_predicates_differ(const BlockStateKey& before, const BlockStateKey& after) {
+  if (before.name == after.name)
+    return false;
+  static constexpr HeightmapType kAllHeightmapTypes[] = {
+      HeightmapType::WorldSurface, HeightmapType::OceanFloor, HeightmapType::MotionBlocking,
+      HeightmapType::MotionBlockingNoLeaves};
+  for (const HeightmapType t : kAllHeightmapTypes) {
+    if (is_opaque_for(t, before) != is_opaque_for(t, after))
+      return true;
+  }
+  return false;
+}
+
 int heightmap_bits_for_height(int height) {
   int bits = 0;
   // bits = ceil(log2(height+1)) – matches Heightmap(<height+1>).
@@ -223,6 +240,20 @@ void set_heightmap_entry(std::vector<int64_t>& longs, int idx, int value, int bi
   longs[static_cast<size_t>(li)] = static_cast<int64_t>(w);
 }
 
+// The column's stored entry, decoded at the bit width `recompute_column_heightmaps`
+// writes with. The one decode: `chunk_heightmap_height` answers through it too.
+int chunk_heightmap_value(const std::vector<int64_t>& longs, int idx, int bits) {
+  if (longs.empty())
+    return 0;
+  const int per_long = 64 / bits;
+  const size_t li = static_cast<size_t>(idx / per_long);
+  if (li >= longs.size())
+    return 0;
+  const int off = (idx % per_long) * bits;
+  const uint64_t mask = (bits >= 64 ? ~0ULL : ((1ULL << bits) - 1ULL));
+  return static_cast<int>((static_cast<uint64_t>(longs[li]) >> off) & mask);
+}
+
 const BlockStateKey* get_state_at(const Chunk& chunk, int x, int y, int z) {
   // Returns nullptr for air/out-of-range; caller treats nullptr as air.
   const int sec_y = (y >= 0 ? y / 16 : (y - 15) / 16);
@@ -244,12 +275,16 @@ const BlockStateKey* get_state_at(const Chunk& chunk, int x, int y, int z) {
   return &s.block_palette[static_cast<size_t>(pi)];
 }
 
-void recompute_column_heightmaps(Chunk& chunk, int col_x, int col_z) {
+// `changed_top` is the relative code (`y + 1 - min_y`) of the highest cell a
+// heightmap-moving write touched since this column was last current — the one
+// cell the search may not start below. It comes from the write that marked the
+// column (`Chunk::mark_heightmap_dirty`), and with it the search starts at the
+// column's own previous answer instead of at the top of the section stack.
+void recompute_column_heightmaps(Chunk& chunk, int col_x, int col_z, int changed_top) {
   if (col_x < 0 || col_x >= 16 || col_z < 0 || col_z >= 16)
     return;
   const int min_y = chunk.min_section_y * 16;
   const int height = static_cast<int>(chunk.sections.size()) * 16;
-  const int max_y = min_y + height - 1;
   const int bits = heightmap_bits_for_height(height);
   const int idx = col_z * 16 + col_x;
 
@@ -265,12 +300,26 @@ void recompute_column_heightmaps(Chunk& chunk, int col_x, int col_z) {
   // Also ensure OCEAN_FLOOR is present if it was on disk – keep it fresh.
   // If absent, we leave it absent (client never sees it).
 
+  static const BlockStateKey kAir{"minecraft:air", ""};
   for (auto& [type, longs] : chunk.heightmaps) {
+    // Where the search may start: the stored entry is the *previous* first
+    // opaque cell, and every cell above the highest write since is known not to
+    // have changed — so the answer is at or below `max(stored, changed_top)`, and
+    // a column whose surface did not move is found on the first cell instead of
+    // after walking the air above it. A stored 0 means nothing opaque was ever
+    // found (a fresh column, or a column of air) or the array has only just been
+    // created, and both walk from the top exactly as before.
+    const int stored = chunk_heightmap_value(longs, idx, bits);
+    int start_rel = height;
+    if (stored != 0) {
+      start_rel = stored;
+      if (changed_top > start_rel)
+        start_rel = changed_top;
+    }
     int found_y = -1000000;
-    for (int y = max_y; y >= min_y; --y) {
+    for (int y = min_y + start_rel - 1; y >= min_y; --y) {
       const BlockStateKey* key = get_state_at(chunk, col_x, y, col_z);
-      BlockStateKey air{"minecraft:air", ""};
-      const BlockStateKey& k = key ? *key : air;
+      const BlockStateKey& k = key ? *key : kAir;
       if (is_opaque_for(type, k)) {
         found_y = y;
         break;
@@ -917,10 +966,17 @@ bool Chunk::set_block_state(int x, int y, int z, const BlockStateKey& key) {
   // The state this cell held, read before the palette can grow (a push_back may
   // reallocate it), for the section's ticking count.
   const int32_t old_palette_idx = s.block_cells[static_cast<size_t>(cell)];
+  const bool has_old =
+      old_palette_idx >= 0 && static_cast<size_t>(old_palette_idx) < s.block_palette.size();
   const bool old_ticking =
-      old_palette_idx >= 0 && static_cast<size_t>(old_palette_idx) < s.block_palette.size() &&
-      block_is_randomly_ticking(s.block_palette[static_cast<size_t>(old_palette_idx)]);
+      has_old && block_is_randomly_ticking(s.block_palette[static_cast<size_t>(old_palette_idx)]);
   const bool new_ticking = block_is_randomly_ticking(key);
+  // Heightmaps move with the write only lazily: mark the column where this write
+  // can move a height, and let the next reader (or the copy that escapes a
+  // store, or the flush's serializer) recompute once for all the writes since.
+  if (has_old && heightmap_predicates_differ(s.block_palette[static_cast<size_t>(old_palette_idx)],
+                                             key))
+    mark_heightmap_dirty(x, z, y);
   int palette_idx = -1;
   for (size_t i = 0; i < s.block_palette.size(); ++i) {
     if (s.block_palette[i] == key) {
@@ -937,13 +993,71 @@ bool Chunk::set_block_state(int x, int y, int z, const BlockStateKey& key) {
   // ticking and the new one starts (or the same one does neither).
   if (old_ticking != new_ticking)
     s.random_tick_blocks += new_ticking ? 1 : -1;
-  // Keep heightmaps fresh (mirrors Heightmap.update / primeHeightmaps).
-  recompute_column_heightmaps(*this, x, z);
+  // Heightmaps: marked above only where a write can move one. The rule's two
+  // public ways in are `height_at` (a read) and `snapshot` (a copy).
   return true;
 }
 
-// The one reader both heightmap questions share: the column's stored entry,
-// decoded at the bit width `recompute_column_heightmaps` writes with.
+void Chunk::mark_heightmap_dirty(int x, int z, int y) {
+  if (x < 0 || x >= 16 || z < 0 || z >= 16)
+    return;
+  // The heightmap's own relative code for the cell that moved: the refresh
+  // starts its search there, so the record is "how high up did a write reach",
+  // not just "this column is behind".
+  const int rel = y + 1 - min_section_y * 16;
+  if (rel <= 0) // below the column: cannot move a height
+    return;
+  int16_t& top = heightmap_dirty_top[static_cast<size_t>(z * 16 + x)];
+  if (rel > top)
+    top = static_cast<int16_t>(rel);
+}
+
+void Chunk::refresh_heightmap_column(int x, int z) {
+  if (x < 0 || x >= 16 || z < 0 || z >= 16)
+    return;
+  int16_t& top = heightmap_dirty_top[static_cast<size_t>(z * 16 + x)];
+  if (top == 0)
+    return; // clean: one load, no work
+  const int changed_top = top;
+  top = 0;
+  recompute_column_heightmaps(*this, x, z, changed_top);
+}
+
+void Chunk::refresh_heightmaps() {
+  // The clean columns cost one load each, so the whole-chunk form is the
+  // per-column form 256 times — one implementation of the rule, two ways in.
+  for (int i = 0; i < 256; ++i)
+    refresh_heightmap_column(i & 15, i >> 4);
+}
+
+void Chunk::rebuild_after_bulk_write() {
+  // A bulk write reaches every column, so every column is behind: record the
+  // top of the column as the highest cell that moved, the same record a single
+  // `set_block_state` makes through `mark_heightmap_dirty`. The refresh then
+  // starts its search there — and on a column whose array does not exist yet,
+  // `recompute_column_heightmaps` creates it — exactly as it would after a
+  // series of writes, so a generated column carries the same heightmaps a
+  // hand-built one does.
+  const int height = static_cast<int>(sections.size()) * 16;
+  const int16_t top = static_cast<int16_t>(height);
+  for (int i = 0; i < 256; ++i)
+    heightmap_dirty_top[static_cast<size_t>(i)] = top;
+  refresh_heightmaps();
+  // The ticking counts are the write path's other derived store; a bulk write
+  // has no per-cell accounting of them either.
+  chunk_recount_random_tick_blocks(*this);
+}
+
+// The one copy boundary every store uses: the copy carries the refresh, so the
+// column it came from keeps whatever marks it had.
+Chunk Chunk::snapshot() const {
+  Chunk copy = *this;
+  copy.refresh_heightmaps();
+  return copy;
+}
+
+// The column's stored entry, decoded at the bit width `recompute_column_heightmaps`
+// writes with.
 static int chunk_heightmap_height(const Chunk& chunk, HeightmapType type, int x, int z) {
   const int min_y = chunk.min_section_y * 16;
   if (x < 0 || x >= 16 || z < 0 || z >= 16)
@@ -955,23 +1069,26 @@ static int chunk_heightmap_height(const Chunk& chunk, HeightmapType type, int x,
   // column), at the same bit width `recompute_column_heightmaps` writes with.
   const int height = static_cast<int>(chunk.sections.size()) * 16;
   const int bits = heightmap_bits_for_height(height);
-  const int per_long = 64 / bits;
   const int idx = z * 16 + x;
-  const size_t li = static_cast<size_t>(idx / per_long);
-  if (li >= longs->size())
-    return min_y;
-  const int off = (idx % per_long) * bits;
-  const uint64_t mask = (bits >= 64 ? ~0ULL : ((1ULL << bits) - 1ULL));
-  const uint64_t value = (static_cast<uint64_t>((*longs)[li]) >> off) & mask;
-  return min_y + static_cast<int>(value);
+  return min_y + chunk_heightmap_value(*longs, idx, bits);
 }
 
-int chunk_motion_blocking_height(const Chunk& chunk, int x, int z) {
-  return chunk_heightmap_height(chunk, HeightmapType::MotionBlocking, x, z);
+// The one height-read rule: bring the column current, then answer from it. There
+// is no const form to bind by accident (see the note in chunk.h) — a caller that
+// holds the column const has to say so at the borrow boundary instead, where the
+// refresh belongs — and no second caller of the refresh, because the primitives
+// are private and this is the only public way in.
+int Chunk::height_at(HeightmapType type, int x, int z) {
+  refresh_heightmap_column(x, z); // a write only marks the column: bring it current
+  return chunk_heightmap_height(*this, type, x, z);
 }
 
-int chunk_world_surface_height(const Chunk& chunk, int x, int z) {
-  return chunk_heightmap_height(chunk, HeightmapType::WorldSurface, x, z);
+int chunk_motion_blocking_height(Chunk& chunk, int x, int z) {
+  return chunk.height_at(HeightmapType::MotionBlocking, x, z);
+}
+
+int chunk_world_surface_height(Chunk& chunk, int x, int z) {
+  return chunk.height_at(HeightmapType::WorldSurface, x, z);
 }
 
 std::string chunk_biome_at(const Chunk& chunk, int x, int y, int z) {

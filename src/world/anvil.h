@@ -77,6 +77,11 @@ public:
   // on the block-break path: the default WorldInterface implementation would
   // copy the whole column just to inspect one cell.
   BlockStateKey get_block_state(int cx, int cz, int x, int y, int z) const override;
+  // The light kinds of a cell, from the cached column's palette entry, without
+  // the copy `get_block_state` makes of it (world/world_interface.h says why
+  // this exists). Same lookup, so a cell with no column behind it answers air's
+  // kinds exactly as the read answers the synthetic air state.
+  int light_kinds_at(int cx, int cz, int x, int y, int z) const override;
 
   // The same direct read for weather's two level questions — the column's
   // motion-blocking height and the biome at a position — both of which the
@@ -92,6 +97,14 @@ public:
   // off disk carries whatever light the file stored, and one only this server
   // has touched carries light once the light engine has computed it.
   bool has_chunk_light(int cx, int cz) const override;
+  // Whether the world holds a column, answered from the cache/region file
+  // without copying it out (see the note on WorldInterface::has_chunk).
+  bool has_chunk(int cx, int cz) const override;
+  // And whether a *load* yields one: a column present on disk or in the cache
+  // answers yes and so does this, but the column is left where it is instead of
+  // being copied out for a caller that only wants the boolean (see the note on
+  // WorldInterface::can_load_chunk).
+  bool can_load_chunk(int cx, int cz) const override;
   // And the same for the random-tick pass's light gate, which asks per sampled
   // crop cell (see the note on WorldInterface::raw_brightness).
   int raw_brightness(int x, int y, int z, int sky_darken) const override;
@@ -168,8 +181,15 @@ private:
   // The cached column at (cx, cz) with its LRU position refreshed, or nullptr
   // when the column is absent on disk (a cached miss) or unreadable. Mirrors
   // `get_block_state`'s lookup order: a dirty (mutated, not yet saved) column is
-  // authoritative. Callers hold `impl_->mu`.
+  // authoritative. A *read-only* borrow: only the two height reads need a column
+  // they may refresh, and they go through `refreshable_chunk_locked` below.
+  // Callers hold `impl_->mu`.
   const Chunk* cached_chunk_locked(int cx, int cz) const;
+  // The same borrow for the two height reads, which owe the column's lazy
+  // heightmaps a refresh before they answer (chunk.h). Nothing else calls it, so
+  // the compiler keeps every other reader from writing into a cached column.
+  // Callers hold `impl_->mu`.
+  Chunk* refreshable_chunk_locked(int cx, int cz) const;
   std::shared_ptr<Impl> impl_;
   bool valid_ = false;
   std::filesystem::path region_dir_;

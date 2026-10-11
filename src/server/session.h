@@ -14,6 +14,7 @@
 #pragma once
 
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <vector>
@@ -147,5 +148,34 @@ void set_server_spawn(double x, double y, double z);
 // by main.cpp's loop, and independent of the day/night cycle (a test that
 // freezes the clock still wants a furnace to cook).
 void tick_world(int64_t delta_ticks);
+
+// The mob population's save file (`<world_dir>/mobs.dat`, world/mob_save.h):
+// where the entity ids of every live mob and the animal state that references
+// them (a baby's parent, a breeding pair's partner, the love countdown) survive
+// a restart, so a goal that holds a mob id does not die with the process.
+//
+// `load` must run before the listener starts (it replaces the population), and
+// `save` may run from the tick loop's autosave and on shutdown; both are
+// thread-safe against the tick thread (the copy happens under the mob lock) and
+// return false only on I/O problems. A world with no file yet loads as an empty
+// population. Only a disk-backed world has a save file: the void and `--worldgen`
+// worlds live for the process.
+bool load_mob_population(const std::filesystem::path& world_dir);
+bool save_mob_population(const std::filesystem::path& world_dir);
+
+// The advancement store's save file (`<world_dir>/advancements.dat`,
+// world/advancement_save.h): every player's advancement progress and known
+// recipes, online or not — a registry entry lives only as long as its session,
+// so this is what makes the tree survive a reconnect and a restart both. A join
+// adopts the player's rows into the fresh entry, a disconnect copies them back
+// out, and these two move the whole store to and from disk.
+//
+// `load` must run before the listener starts (it replaces the store), and `save`
+// may run from the tick loop's autosave and on shutdown; both are thread-safe
+// against sessions (the copy happens under the player registry lock). A world
+// with no file yet loads as an empty store, and only a disk-backed world has a
+// save file at all. Returns false only on I/O or structural problems.
+bool load_advancement_state(const std::filesystem::path& world_dir);
+bool save_advancement_state(const std::filesystem::path& world_dir);
 
 } // namespace mc::server

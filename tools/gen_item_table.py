@@ -41,6 +41,7 @@ FLAG_FOOD = 2
 FLAG_DAMAGEABLE = 4
 FLAG_TOOL = 8
 FLAG_ALWAYS_EDIBLE = 16 # minecraft:food can_always_eat
+FLAG_SWORD = 32 # #minecraft:swords (Player.isSweepAttack's ItemTags.SWORDS test)
 
 _TSV_HEADER = ("id\tname\tmax_stack_size\tmax_damage\tarmor\tarmor_toughness\tnutrition\t"
                "saturation\tconsume_ticks\tattack_damage\tattack_speed\tflags\t"
@@ -63,6 +64,7 @@ _WIRE_COMPONENTS = [
     "enchantments",
     "custom_model_data",
     "potion_contents",
+    "trim",
 ]
 _COMPONENT_REGISTRY = "minecraft:data_component_type"
 
@@ -206,11 +208,25 @@ def block_items():
     return set(gen.block_item_pairs())
 
 
-def rows_from_reports(reports: pathlib.Path):
+def sword_names(tags_dir: pathlib.Path) -> set:
+    """`#minecraft:swords`: the item names Player.isSweepAttack tests for."""
+    path = tags_dir / "swords.json"
+    if not path.exists():
+        raise SystemExit(f"{path}: missing (pass --tags at data/minecraft/tags/item)")
+    out = set()
+    for value in json.loads(path.read_text())["values"]:
+        if value.startswith("#"):
+            raise SystemExit(f"{path}: nested tag {value!r} is not modelled")
+        out.add(value if isinstance(value, str) else value["id"])
+    return out
+
+
+def rows_from_reports(reports: pathlib.Path, tags_dir: pathlib.Path):
     """Returns (item rows, wire component ids) from the generator's reports."""
     registries = json.loads((reports / "registries.json").read_text())
     items = registries[_ITEM]["entries"]
     block_item_names = block_items()
+    swords = sword_names(tags_dir)
     comp_types = registries[_COMPONENT_REGISTRY]["entries"]
     component_ids = {name.split(":", 1)[1]: meta["protocol_id"]
                      for name, meta in comp_types.items()}
@@ -234,6 +250,8 @@ def rows_from_reports(reports: pathlib.Path):
             flags |= FLAG_TOOL
         if food.get("can_always_eat"):
             flags |= FLAG_ALWAYS_EDIBLE
+        if name in swords:
+            flags |= FLAG_SWORD
         remainder_item, remainder_count = use_remainder_value(item_components, items)
         cooldown_ticks, cooldown_group = use_cooldown_value(item_components)
         rows.append((int(meta["protocol_id"]), name, max_stack, max_damage,
@@ -347,6 +365,9 @@ def render_header(rows, component_ids: dict[str, int]) -> str:
         "constexpr uint8_t kItemHasTool = 8;",
         "// minecraft:food's can_always_eat: edible even with a full food bar.",
         "constexpr uint8_t kItemCanAlwaysEat = 16;",
+        "// In #minecraft:swords. Player.isSweepAttack asks for this tag, so a",
+        "// fully charged swing sweeps with a sword and nothing else.",
+        "constexpr uint8_t kItemIsSword = 32;",
         "",
         "struct GeneratedItem {",
         "  const char* name;",
@@ -416,13 +437,16 @@ def main() -> int:
     parser.add_argument("--tsv", type=pathlib.Path,
                         default=pathlib.Path("data/vanilla/26.2/item_components.tsv"),
                         help="flattened extraction (written in --reports mode)")
+    parser.add_argument("--tags", type=pathlib.Path,
+                        default=pathlib.Path("data/vanilla/26.2/data/minecraft/tags/item"),
+                        help="item tags (#minecraft:swords, for the flags column)")
     parser.add_argument("--header", type=pathlib.Path,
                         default=pathlib.Path("src/world/item_registry.h"),
                         help="generated header")
     args = parser.parse_args()
 
     if args.reports:
-        rows, component_ids = rows_from_reports(args.reports)
+        rows, component_ids = rows_from_reports(args.reports, args.tags)
     else:
         rows, component_ids = rows_from_tsv(args.tsv)
     validate(rows)

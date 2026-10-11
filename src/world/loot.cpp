@@ -215,53 +215,71 @@ std::vector<BlockDrop> resolve_mob_drops(const std::string& mob_name, bool kille
       continue;
     if (rule.player_kill && !killed_by_player)
       continue;
-    if (rule.chance < 1.0f && (!roll || roll() >= static_cast<double>(rule.chance)))
-      continue;
+    // `rolls_min`/`rolls_max` repeat the whole draw: one for every entity pool
+    // but the witch's 1..3 (see the generated table's header). Each repetition
+    // re-rolls the pool's conditions, which is how vanilla's `LootPool` works.
+    int rolls = static_cast<int>(rule.rolls_min);
+    const int roll_span = static_cast<int>(rule.rolls_max) - rolls + 1;
+    if (roll_span > 1) {
+      const double unit = roll ? roll() : 0.0;
+      int offset = static_cast<int>(unit * static_cast<double>(roll_span));
+      if (offset >= roll_span)
+        offset = roll_span - 1;
+      if (offset < 0)
+        offset = 0;
+      rolls += offset;
+    }
     // One of the pool's candidate items, chosen uniformly (every vanilla entity
-    // entry has weight 1).
-    const char* candidates[4] = {rule.item, rule.item2, rule.item3, rule.item4};
+    // entry has weight 1). Six is the widest pool in the game (the witch's
+    // glowstone/sugar/redstone/stick/gunpowder/spider-eye draw).
+    const char* candidates[6] = {rule.item, rule.item2,   rule.item3,
+                                 rule.item4, rule.item5, rule.item6};
     int count = 0;
     for (const char* candidate : candidates)
       if (candidate != nullptr)
         ++count;
     if (count == 0)
       continue;
-    int pick = 0;
-    if (count > 1) {
-      const double unit = roll ? roll() : 0.0;
-      pick = static_cast<int>(unit * static_cast<double>(count));
-      if (pick >= count)
-        pick = count - 1;
-      if (pick < 0)
-        pick = 0;
-    }
-    const int span = static_cast<int>(rule.max_count) - static_cast<int>(rule.min_count) + 1;
-    int amount = static_cast<int>(rule.min_count);
-    if (span > 1) {
-      const double unit = roll ? roll() : 0.0;
-      int offset = static_cast<int>(unit * static_cast<double>(span));
-      if (offset >= span)
-        offset = span - 1;
-      if (offset < 0)
-        offset = 0;
-      amount += offset;
-    }
-    // A non-positive roll drops nothing (vanilla's set_count can produce 0, and
-    // the spider's eye pool rolls a uniform -1..1).
-    if (amount <= 0)
-      continue;
-    const char* chosen = nullptr;
-    int seen = 0;
-    for (const char* candidate : candidates) {
-      if (candidate == nullptr)
+    for (int repetition = 0; repetition < rolls; ++repetition) {
+      if (rule.chance < 1.0f && (!roll || roll() >= static_cast<double>(rule.chance)))
         continue;
-      if (seen++ == pick) {
-        chosen = candidate;
-        break;
+      int pick = 0;
+      if (count > 1) {
+        const double unit = roll ? roll() : 0.0;
+        pick = static_cast<int>(unit * static_cast<double>(count));
+        if (pick >= count)
+          pick = count - 1;
+        if (pick < 0)
+          pick = 0;
       }
+      const int span = static_cast<int>(rule.max_count) - static_cast<int>(rule.min_count) + 1;
+      int amount = static_cast<int>(rule.min_count);
+      if (span > 1) {
+        const double unit = roll ? roll() : 0.0;
+        int offset = static_cast<int>(unit * static_cast<double>(span));
+        if (offset >= span)
+          offset = span - 1;
+        if (offset < 0)
+          offset = 0;
+        amount += offset;
+      }
+      // A non-positive roll drops nothing (vanilla's set_count can produce 0,
+      // and the spider's eye pool rolls a uniform -1..1).
+      if (amount <= 0)
+        continue;
+      const char* chosen = nullptr;
+      int seen = 0;
+      for (const char* candidate : candidates) {
+        if (candidate == nullptr)
+          continue;
+        if (seen++ == pick) {
+          chosen = candidate;
+          break;
+        }
+      }
+      if (chosen != nullptr)
+        out.push_back(BlockDrop{chosen, amount});
     }
-    if (chosen != nullptr)
-      out.push_back(BlockDrop{chosen, amount});
   }
   return out;
 }

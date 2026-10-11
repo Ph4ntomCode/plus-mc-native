@@ -94,6 +94,20 @@ constexpr int kMenuStonecutterTypeId = 24;
 // StonecutterMenu's one data slot carries the selected recipe index.
 constexpr int kStonecutterSelectedRecipeDataSlot = 0;
 
+// --- merchant menu (MerchantMenu) -------------------------------------------
+// The two payment slots and the *derived* result (a MerchantResultSlot, which
+// `mayPlace` refuses), then the standard 36: INV_SLOT_START is 3, so the window
+// is 39 slots. MenuType.MERCHANT is the 20th entry of the static menu registry
+// — the same order three existing ids pin down (brewing_stand 11, crafting 12,
+// smithing 21) — so its wire id is 19.
+constexpr int kMerchantPaymentSlots = 2;
+constexpr int kMerchantPaymentFirstSlot = 0;
+constexpr int kMerchantResultSlot = 2;
+constexpr int kMerchantMenuMainFirstSlot = kMerchantResultSlot + 1;                // 3
+constexpr int kMerchantMenuHotbarFirstSlot = kMerchantMenuMainFirstSlot + kMainSlots; // 30
+constexpr int kMerchantMenuSize = kMerchantMenuHotbarFirstSlot + kHotbarSlots;      // 39
+constexpr int kMenuMerchantTypeId = 19;
+
 // --- furnace family menu (AbstractFurnaceMenu) ------------------------------
 // The three block slots first (ingredient, fuel, result), then the standard 36
 // player slots, exactly like the crafting table's "own slots then player". The

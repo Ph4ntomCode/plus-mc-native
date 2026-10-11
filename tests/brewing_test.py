@@ -425,7 +425,11 @@ class Bot:
 def drain(bot, timeout=1.5):
     """Every packet the reader thread queued in the next `timeout`
     seconds."""
-    return wire_client.drain(bot, timeout)
+    # A reply window ends when the server has been quiet for `quiet` seconds
+    # rather than always burning the whole window; `timeout` stays the bound a
+    # missing reply is judged against. Requires the reader (started after each
+    # join below).
+    return wire_client.drain_quiet(bot, quiet=0.3, limit=timeout)
 
 
 # (There is deliberately no `tick` helper here: the brew's clock is the *world*
@@ -610,6 +614,7 @@ def main():
         bot = Bot("BrewBot", port)
         wire_client.record(bot, note="brewing-wire: the stand, its recipes, the fuel")
         bot.join()
+        bot.start_reader()
         screen = Screen(bot)
         screen.observe(drain(bot, 1.2))
         step("  joined")
@@ -717,9 +722,12 @@ def main():
         # time the click's own drain ends, because the world tick burns the unit
         # on its very next pass: the fuel is a counter, not a flame.
         brew += feed(powder, SLOT_FUEL)
-        # Blaze powder grants internal fuel uses but remains in the fuel slot.
-        assert screen.slots[SLOT_FUEL] == plain(ITEM_BLAZE_POWDER, 1), \
-            f"fuel remains while its uses burn: {screen.slots[SLOT_FUEL]}"
+        # The world tick converts the powder into its 20 uses on its next pass
+        # (the note above), so the fuel slot holds nothing again — the uses are
+        # a counter, not an item the slot keeps. This is what tick_brewing's
+        # `shrink_one(kBrewingFuelSlot)` does, pinned by brewing_test.cpp too.
+        assert screen.slots[SLOT_FUEL] is None, \
+            f"the powder was consumed into its uses: {screen.slots[SLOT_FUEL]}"
         assert screen.slots[SLOT_INGREDIENT] == plain(ITEM_NETHER_WART, 1), screen.slots
         step("  fed three water bottles, a nether wart and a blaze powder")
 
@@ -799,24 +807,30 @@ def main():
         assert menu == MENU_BREWING_STAND and window == 2, (window, menu)
         assert all(s is None for s in screen.slots[:5]), "the second stand is fresh"
         # A bottle slot holds *one* item (PotionSlot.getMaxStackSize), so a
-        # shift-clicked stack of six glass bottles fills the three slots with one
-        # each and leaves the other three in the source slot, rather than putting
-        # all six into the first slot.
+        # shift-clicked stack of glass bottles fills the three slots with one
+        # each and leaves the rest in the source slot, rather than putting them
+        # all into the first slot.
+        #
+        # Seven, not six: the seventh is the bottle the *first* stand dropped in
+        # phase 4 (the surplus dragon's breath's remainder), which is a real item
+        # entity now and which this bot walked over on its way to the second
+        # stand (`ItemEntity.playerTouch`). The spawn reached the whole stack in
+        # hotbar 0, so the pickup merged into it rather than opening a slot.
         source = screen.slots[brewing_menu_slot(bottles)]
-        assert source == plain(ITEM_GLASS_BOTTLE, 6), source
+        assert source == plain(ITEM_GLASS_BOTTLE, 7), source
         screen.click(brewing_menu_slot(bottles), 0, 1)  # QUICK_MOVE
         for i in SLOT_BOTTLES:
             assert screen.slots[i] == plain(ITEM_GLASS_BOTTLE, 1), \
                 f"bottle slot {i} must take exactly one: {screen.slots[i]}"
-        assert screen.slots[brewing_menu_slot(bottles)] == plain(ITEM_GLASS_BOTTLE, 3), \
-            "three went in, three stayed: " + str(screen.slots[brewing_menu_slot(bottles)])
+        assert screen.slots[brewing_menu_slot(bottles)] == plain(ITEM_GLASS_BOTTLE, 4), \
+            "three went in, four stayed: " + str(screen.slots[brewing_menu_slot(bottles)])
         # The same shift again changes nothing: the slots are all at their cap,
         # and a potion slot does not merge past it.
         before = [screen.slots[i] for i in SLOT_BOTTLES]
         screen.click(brewing_menu_slot(bottles), 0, 1)
         assert [screen.slots[i] for i in SLOT_BOTTLES] == before, "the cap was exceeded"
-        assert screen.slots[brewing_menu_slot(bottles)]["count"] == 3, screen.slots
-        step("  six glass bottles filled the three slots one apiece, and no more")
+        assert screen.slots[brewing_menu_slot(bottles)]["count"] == 4, screen.slots
+        step("  the glass bottles filled the three slots one apiece, and no more")
 
         step("  OK the brewing stand brews what the 26.2 data says it brews")
         return 0

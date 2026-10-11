@@ -105,8 +105,11 @@ struct RecipeBookDisplay {
 
 // Every display the server sends, in id order. Everything the table can
 // describe except `crafting_special_*` (vanilla gives those no display at all —
-// `Recipe.display()` defaults to empty) and `smithing_trim` (its result is a
-// base + material + pattern demo, which the item model cannot express yet).
+// `Recipe.display()` defaults to empty). A `smithing_trim` display is a
+// smithing one whose *result* slot is a base + material + pattern demo rather
+// than an item stack (`SlotDisplay.SmithingTrimDemoSlotDisplay`), the way
+// `SmithingTrimRecipe.display()` builds it: the trimmed piece is whatever base
+// the player supplies, so no single item can stand for the result.
 const std::vector<RecipeBookDisplay>& recipe_book_displays();
 
 // The display behind a RecipeDisplayId, or nullptr when the id is not ours.
@@ -121,8 +124,8 @@ void write_update_recipes(mc::net::Writer& w);
 
 // ClientboundRecipeBookAddPacket: `ids` as entries with `flags`, or every
 // display when `ids` is empty, then the replace flag.
-void write_recipe_book_add(mc::net::Writer& w, const std::vector<int32_t>& ids,
-                           uint8_t flags, bool replace);
+void write_recipe_book_add(mc::net::Writer& w, const std::vector<int32_t>& ids, uint8_t flags,
+                           bool replace);
 
 // ClientboundRecipeBookSettingsPacket: CRAFTING, FURNACE, BLAST_FURNACE and
 // SMOKER, each an (open, filtering) pair. Only the crafting book is modelled,

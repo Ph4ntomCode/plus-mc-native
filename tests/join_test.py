@@ -163,8 +163,11 @@ def decode_entity_data(body: bytes):
     """Decodes Set Entity Data (0x63) into (entity id, {index: (serializer, value)}).
 
     Layout is [varint eid] then repeated [u8 index][varint serializer][value]
-    terminated by 0xFF. Only the BYTE serializer (id 0) is modelled, which is
-    all this server sends; anything else is an error rather than a guess.
+    terminated by 0xFF. The BYTE serializer (id 0) is what this server derives
+    for a player, the FLOAT one (id 3) is the words it sends with another
+    player's synched data, and PARTICLES (id 17) is the status-effect particle
+    list at index 10 (``LivingEntity.DATA_EFFECT_PARTICLES``); anything else is
+    an error rather than a guess.
     """
     eid, i = rd_varint(body, 0)
     data = {}
@@ -172,9 +175,28 @@ def decode_entity_data(body: bytes):
         index = body[i]
         i += 1
         ser, i = rd_varint(body, i)
-        assert ser == 0, f"unexpected synched-data serializer {ser} at index {index}"
-        data[index] = (ser, body[i])
-        i += 1
+        assert ser in (0, 3, 17), \
+            f"unexpected synched-data serializer {ser} at index {index}"
+        if ser == 0:
+            data[index] = (ser, body[i])
+            i += 1
+        elif ser == 3:
+            data[index] = (ser, struct.unpack(">f", body[i:i + 4])[0])
+            i += 4
+        else:
+            # PARTICLES: a varint count, then each entry's particle type id and
+            # that type's own payload — the ARGB colour for
+            # minecraft:entity_effect, nothing for a bare SimpleParticleType.
+            count, i = rd_varint(body, i)
+            particles = []
+            for _ in range(count):
+                ptype, i = rd_varint(body, i)
+                color = None
+                if ptype == 28:
+                    color = int.from_bytes(body[i:i + 4], "big")
+                    i += 4
+                particles.append((ptype, color))
+            data[index] = (ser, particles)
     assert i == len(body) - 1, \
         f"set entity data: {len(body) - 1 - i} byte(s) before/after the 0xFF terminator"
     return eid, data
@@ -486,6 +508,9 @@ def settle_play(client: "Client", label: str, want_ka: bool):
     # renders every player with no cape and no outer skin layer at all.
     assert seen["self_data"] is not None, \
         f"{label}: no Set Entity Data for the local player (entity {client.entity_id})"
+    # ...and no health word (index 9) alongside it: the local client's health is
+    # its own set_health, so the burst it is sent about itself leaves the word to
+    # the *other* clients' copy of it.
     assert seen["self_data"] == {16: (0, 0x7F)}, \
         f"{label}: local DATA_PLAYER_MODE_CUSTOMISATION must be serializer 0 value " \
         f"0x7F (all second-skin layers, cape included); got {seen['self_data']}"
@@ -724,6 +749,30 @@ def main() -> None:
         assert a_seen["ka"] >= 1
         assert a_seen["info"] == [PLAYER_A], a_seen["info"]
 
+        # A carries absorption *before* B arrives. The synched data a joining
+        # client is sent about a player already in the world is vanilla's
+        # `ServerEntity.sendPairingData` — every value that differs from its
+        # default — and absorption's default is 0 (`Player.defineSynchedData`),
+        # so a client that joins while the hearts are up has to be told about
+        # them. Without the pairing entry its copy stays at 0 until the number
+        # next changes, which for a player who is not being hit is never; the
+        # *change* path is the other test (health_test's step 10).
+        cmd = f"effect give {PLAYER_A} absorption 100 0"
+        a.send_pkt(0x07, varint(len(cmd)) + cmd.encode())
+        word = None
+        for _ in range(40):
+            pid, body = a.read_pkt()
+            if pid == 0x2C:
+                unpack_keepalive(a, body)
+            elif pid == 0x63:
+                eid, data = decode_entity_data(body)
+                if eid == a_eid and 17 in data:
+                    word = data[17]
+                    break
+        assert word == (3, 4.0), \
+            f"A's own client must be told its 4.0 absorption (index 17): {word}"
+        print("pairing: A carries 4.0 absorption before B joins")
+
         # B joins while A is in play. B must be told about A (tab entry +
         # spawn) and about itself; A must receive B's entry + spawn too.
         b_join, b_flags, b_comp = b.join()
@@ -737,8 +786,19 @@ def main() -> None:
         s_eid, s_uuid, s_type = b_seen["spawns"][0]
         assert s_type == 156, f"spawn type must be player (156), got {s_type}"
         # The existing player's synched data must follow its spawn, or A renders
-        # for B with no cape and no outer skin layer.
-        assert b_seen["other_data"] == [(s_eid, {16: (0, 0x7F)})], b_seen["other_data"]
+        # for B with no cape and no outer skin layer — and it carries A's health
+        # *and absorption* words, which is how a newcomer learns a bar and the
+        # hearts over it: `ServerEntity.sendPairingData` packs every non-default
+        # value (health's default is 1.0, absorption's is 0.0; the *change* path
+        # is the same words). Index 10 is the status-effect particle list, which
+        # is the same kind of pairing entry and carries the effect A is standing
+        # under: `update_mob_effect` went to A's own client and is long gone, so
+        # this list is the only thing that tells B there is anything to draw.
+        # (minecraft:entity_effect, id 28, tinted with Absorption's colour
+        # 0x2552A5 under the 255 alpha MobEffect's own factory uses.)
+        assert b_seen["other_data"] == [
+            (s_eid, {9: (3, 20.0), 10: (17, [(28, 0xFF2552A5)]),
+                     16: (0, 0x7F), 17: (3, 4.0)})], b_seen["other_data"]
         assert s_eid == a_eid and s_uuid == offline_uuid(PLAYER_A), (s_eid, a_eid, s_uuid)
         print("presence: B sees A in tab + spawned")
 

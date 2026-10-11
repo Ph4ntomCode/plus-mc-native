@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 #include "world/axis_step.h" // Entity.move's Direction.axisStepOrder
 #include "world/damage.h"    // damage_after_absorb: CombatRules' armour step
@@ -102,7 +103,10 @@ double perceived_distance_sqr(const Mob& mob, const MobPlayer& p) {
 void move_mob(Mob& mob, const MobEnvironment& env, double dir_x, double dir_z, bool walking) {
   const double half = mob.half_width();
   const double height = mob.body_height();
-  const double speed = mob_speed_per_tick(*mob.type);
+  // `PathNavigation.followThePath`'s `speedModifier * mob.getSpeed()`: the
+  // modifier is whatever the last `moveTo` set (`follow_path` writes it here),
+  // 1.0 for every goal this engine carries except `FollowParentGoal`.
+  const double speed = mob_speed_per_tick(*mob.type) * mob.move_speed_scale;
 
   // The horizontal acceleration that makes the terminal speed exactly `speed`:
   // each tick vanilla adds `amount` and then multiplies the whole delta by the
@@ -209,7 +213,11 @@ void move_mob(Mob& mob, const MobEnvironment& env, double dir_x, double dir_z, b
 // walks the path it already had. A stroll's goal is a fixed spot no one can
 // hide from, so it always passes true.
 void follow_path(Mob& mob, const MobEnvironment& env, double goal_x, double goal_y, double goal_z,
-                 bool replan, bool* walk, double* dir_x, double* dir_z) {
+                 bool replan, double speed, bool* walk, double* dir_x, double* dir_z) {
+  // `PathNavigation.moveTo` sets the speed modifier the path follower scales the
+  // mob's own speed by: every caller here passes its goal registration's number
+  // — 1.0 for the stroll, the chase and the breed, 1.1/1.25 for the follow.
+  mob.move_speed_scale = speed;
   *walk = false;
   *dir_x = 0.0;
   *dir_z = 0.0;
@@ -284,33 +292,34 @@ void stroll(Mob& mob, const MobEnvironment& env, bool* walk, double* dir_x, doub
   *dir_z = 0.0;
   const bool walking_plan = mob.has_path_goal && !mob.path.done();
   if (!walking_plan) {
-    const bool at_target =
-        mob.has_path_goal && (mob.x - mob.path_to_x) * (mob.x - mob.path_to_x) +
-                                     (mob.z - mob.path_to_z) * (mob.z - mob.path_to_z) <
-                                 1.0;
-    if (mob.has_path_goal && at_target)
-      mob.has_path_goal = false;
-    if (!mob.has_path_goal) {
-      if (mob.stray_cooldown > 0) {
-        --mob.stray_cooldown;
-        mob.goal = MobGoal::Idle;
-        return;
-      }
-      // A random spot 1..3 blocks away in a random direction.
-      const double angle = ranged(env, 0.0, 2.0 * kPi);
-      const double dist = ranged(env, 1.0, 3.0);
-      mob.path = NavPath{};
-      mob.path_cooldown = 0;
-      mob.path_to_x = mob.x + std::cos(angle) * dist;
-      mob.path_to_y = mob.y;
-      mob.path_to_z = mob.z + std::sin(angle) * dist;
-      mob.has_path_goal = true;
-      mob.stray_cooldown = ranged_int(env, kMobStrayMinDelay, kMobStrayMaxDelay);
+    // The walk is over — either the spot was reached, or the path could not be
+    // finished — and both end the stroll (`Navigation.isDone` is the goal's own
+    // `canContinueToUse`) — so the target is dropped and a fresh one is picked
+    // off the cooldown. A done path with the spot still away must drop it too:
+    // nothing walks a finished path, and holding the target would leave the mob
+    // standing for the rest of its life. A path another goal left behind — the
+    // breed's partner, the chase's target, the follow's parent — is exactly that
+    // shape when the goal that owns it stops mid-walk.
+    mob.has_path_goal = false;
+    if (mob.stray_cooldown > 0) {
+      --mob.stray_cooldown;
+      mob.goal = MobGoal::Idle;
+      return;
     }
+    // A random spot 1..3 blocks away in a random direction.
+    const double angle = ranged(env, 0.0, 2.0 * kPi);
+    const double dist = ranged(env, 1.0, 3.0);
+    mob.path = NavPath{};
+    mob.path_cooldown = 0;
+    mob.path_to_x = mob.x + std::cos(angle) * dist;
+    mob.path_to_y = mob.y;
+    mob.path_to_z = mob.z + std::sin(angle) * dist;
+    mob.has_path_goal = true;
+    mob.stray_cooldown = ranged_int(env, kMobStrayMinDelay, kMobStrayMaxDelay);
   }
   mob.goal = MobGoal::Stroll;
-  follow_path(mob, env, mob.path_to_x, mob.path_to_y, mob.path_to_z, /*replan=*/true, walk, dir_x,
-              dir_z);
+  follow_path(mob, env, mob.path_to_x, mob.path_to_y, mob.path_to_z, /*replan=*/true, /*speed=*/1.0,
+              walk, dir_x, dir_z);
 }
 
 // --- the target selector (TargetGoal and its two subclasses) -----------------
@@ -348,7 +357,10 @@ void set_target(Mob& mob, int32_t entity_id, bool provoked) {
 // nearer player while it is chasing one it already has.
 void update_target(Mob& mob, const MobEnvironment& env) {
   mob.target_visible = false;
-  if (!mob.hostile()) {
+  // A mob that neither hunts (hostile) nor retaliates (HurtByTargetGoal) has no
+  // targeting goal this engine models at all — a passive animal is not merely a
+  // hostile with an empty scan, it is a separate selector.
+  if (!mob.hostile() && !mob.retaliates()) {
     if (mob.target_entity_id >= 0)
       drop_target(mob);
     return;
@@ -408,6 +420,12 @@ void update_target(Mob& mob, const MobEnvironment& env) {
   // FOLLOW_RANGE that passes `TargetingConditions.forCombat()`, which for a
   // `mustSee` goal is the line of sight test. The 1-in-10 random interval on the
   // every-other-tick goal tick is about one scan per ten real ticks. ---
+  //
+  // Only a *hostile* mob has this goal: a retaliator's targeting selector holds
+  // HurtByTargetGoal and nothing else, so a dropped provocation leaves it with
+  // no target rather than falling through to a hunt.
+  if (!mob.hostile())
+    return;
   if (mob.target_scan_cooldown > 0)
     return;
   mob.target_scan_cooldown = kMobTargetScanInterval;
@@ -606,6 +624,26 @@ bool mob_within_player_reach(const Mob& mob, double eye_x, double eye_y, double 
   return dx * dx + dy * dy + dz * dz < reach * reach;
 }
 
+bool mob_in_sweep_range(const Mob& target, const Mob& other) {
+  // Player.doSweepAttack: `entity.getBoundingBox().inflate(1.0, 0.25, 1.0)`,
+  // with `Level.getEntitiesOfClass` having already kept the boxes that
+  // intersect it. AABB.intersects is an overlap on all three axes.
+  const double reach_x = target.half_width() + 1.0 + other.half_width();
+  const double reach_z = reach_x;
+  const double low = target.y - 0.25;
+  const double high = target.y + target.body_height() + 0.25;
+  if (std::abs(other.x - target.x) > reach_x || std::abs(other.z - target.z) > reach_z)
+    return false;
+  if (other.y + other.body_height() <= low || other.y >= high)
+    return false;
+  // `!(this.distanceToSqr(nearby) < 9.0)`: Entity.distanceToSqr measures between
+  // the two positions (the feet centres), not between their boxes.
+  const double dx = other.x - target.x;
+  const double dy = other.y - target.y;
+  const double dz = other.z - target.z;
+  return dx * dx + dy * dy + dz * dz < 9.0;
+}
+
 bool check_despawn(Mob& mob, const MobEnvironment& env) {
   if (mob.type == nullptr)
     return false;
@@ -655,6 +693,287 @@ bool check_despawn(Mob& mob, const MobEnvironment& env) {
   return false;
 }
 
+// ---- animal feeding + breeding (Phase 4 milestone I) ------------------------
+
+bool mob_eats(const Mob& mob, std::string_view item_name) {
+  if (!mob.animal())
+    return false;
+  const char* mob_name = mob.type->name;
+  // Eleven rows, walked in one pass: `Animal.isFood` is one `is(tag)` call per
+  // right-click, and the table is already sorted by (mob, item) for a reader.
+  for (int i = 0; i < kAnimalFoodCount; ++i) {
+    if (std::string_view(kAnimalFoods[i].mob) != mob_name)
+      continue;
+    if (std::string_view(kAnimalFoods[i].item) == item_name)
+      return true;
+  }
+  return false;
+}
+
+// `Animal.getSpeedUpSecondsWhenFeeding(ticksUntilAdult)`: the whole seconds a
+// feeding takes off, `(int)((ticksUntilAdult / 20) * 0.1f)`. The integer
+// division happens *before* the tenth, which is what keeps the amount below the
+// remainder: for `ticksUntilAdult = 24000` that is 120 seconds (2400 ticks),
+// and the last feeding before adulthood (`ticksUntilAdult < 20`) is zero.
+int animal_speed_up_seconds(int ticks_until_adult) {
+  return static_cast<int>(static_cast<float>(ticks_until_adult / 20) * 0.1f);
+}
+
+void mob_age_up(Mob& mob, int seconds, bool forced) {
+  const int old_age = mob.breed_age;
+  int age = old_age + seconds * 20;
+  if (age > 0)
+    age = 0;
+  const int delta = age - old_age;
+  mob.breed_age = age;
+  if (forced)
+    mob.forced_age += delta;
+  if (mob.breed_age == 0)
+    mob.breed_age = mob.forced_age;
+}
+
+MobFeedResult feed_mob(Mob& mob, bool is_food, std::string_view love_cause) {
+  MobFeedResult out;
+  if (!is_food || !mob.animal())
+    return out;
+  // `Animal.mobInteract` reads the age *once*, before either branch.
+  const int age = mob.breed_age;
+  // The adult branch is `age == 0 && this.canFallInLove()`: an adult that is
+  // already in love is not fed a second time (the stack is not spent and no
+  // second heart burst is broadcast), and an adult on its post-breeding
+  // cooldown has an age that is not 0, so it is refused here too.
+  if (age == 0 && mob.can_fall_in_love()) {
+    mob.in_love = kAnimalInLoveTicks;
+    // `setInLove(player)`: the cause is recorded beside the countdown, and only
+    // the adult branch has one to record.
+    mob.love_cause = std::string(love_cause);
+    out.consumed = true;
+    out.fell_in_love = true;
+    return out;
+  }
+  // The baby branch: `canAgeUp()` — a baby fed its food grows a tenth of the
+  // way up, and a baby whose age has stalled below the feeding floor (see
+  // `animal_speed_up_seconds`) is still fed: vanilla spends the item and adds
+  // nothing. There is no love to clear here (`Animal.aiStep` clears it for any
+  // age that is not 0).
+  if (mob.can_age_up()) {
+    mob_age_up(mob, animal_speed_up_seconds(-age), /*forced=*/true);
+    out.consumed = true;
+    out.aged_up = true;
+  }
+  return out;
+}
+
+namespace {
+
+// The mob a mate id refers to, or nullptr. The population is a vector the whole
+// breed step already walks, so this is a lookup rather than an index.
+Mob* find_mob(std::vector<Mob>& mobs, int32_t entity_id) {
+  if (entity_id < 0)
+    return nullptr;
+  for (Mob& mob : mobs)
+    if (mob.entity_id == entity_id)
+      return &mob;
+  return nullptr;
+}
+
+// `Mob.serverAiStep` and the goal selector's cadence: the full selector tick is
+// `(tickCount + id) % 2 == 0 || tickCount <= 1`, and the goals that do not
+// `requiresUpdateEveryTick` (BreedGoal among them) only get their `canUse` and
+// `tick` on those ticks. The engine's goal step runs every tick, so this is the
+// gate the *observable* part of the cadence uses: `love_time` advances and a
+// partner is looked for only on the vanilla parity.
+bool goal_selector_tick(const Mob& mob) {
+  return ((mob.age + mob.entity_id) % 2) == 0 || mob.age <= 1;
+}
+
+// `BreedGoal`, for one mob: acquire the nearest same-species animal that can
+// mate inside the eight-block partner range, walk to it, and breed once the
+// goal has run its thirty goal ticks (sixty real ticks) inside three blocks.
+//
+// Both parents are mutated here — `finalizeSpawnChildFromBreeding` sets *their*
+// age to 6000 and clears *both* loves — and the child is reported rather than
+// created: the module owns no population, so the caller makes the entity (see
+// `MobBirth`).
+void breed_step(Mob& mob, std::vector<Mob>& mobs, const MobEnvironment& env, bool goal_tick,
+                MobTickReport* report, bool* walk, double* dir_x, double* dir_z) {
+  *walk = false;
+  *dir_x = 0.0;
+  *dir_z = 0.0;
+  Mob* partner = find_mob(mobs, mob.mate_entity_id);
+  // `BreedGoal.canContinueToUse`: the partner must still be alive and in love
+  // (this engine has no panic state, so the decomp's `!isPanicking()` is
+  // vacuously true), and the goal has not run its raw sixty goal ticks.
+  if (partner != nullptr && !(partner->is_alive() && mob.can_mate_with(*partner) &&
+                              mob.love_time < kAnimalLoveContinueTime))
+    partner = nullptr;
+  if (partner == nullptr) {
+    // `GoalSelector.tick`'s cleanup runs `stop()` on a goal whose
+    // `canContinueToUse` said no — partner cleared, loveTime back to 0.
+    mob.mate_entity_id = -1;
+    mob.love_time = 0;
+    if (!goal_tick)
+      return; // `canUse` is only consulted on a full selector tick
+    // `BreedGoal.canUse` → `getFreePartner`: the nearest animal of the same
+    // class in `getBoundingBox().inflate(8.0)` that this mob `canMate`s. The
+    // partner conditions are `forNonCombat().range(8.0)`, so the search is an
+    // eight-block distance test (there is no line-of-sight condition to
+    // evaluate — `ignoreLineOfSight`).
+    double best = kAnimalBreedRange * kAnimalBreedRange;
+    for (Mob& other : mobs) {
+      if (other.removed || !mob.can_mate_with(other))
+        continue;
+      const double dx = other.x - mob.x;
+      const double dy = other.y - mob.y;
+      const double dz = other.z - mob.z;
+      const double d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 <= best) {
+        best = d2;
+        partner = &other;
+      }
+    }
+    if (partner == nullptr)
+      return;
+    mob.mate_entity_id = partner->entity_id;
+  }
+  // `BreedGoal.tick`: look at the partner and `navigation.moveTo(partner, 1.0)`
+  // — every goal tick, so the path follower is asked to re-plan on its own
+  // cadence (the engine's one path follower). A mob already inside the
+  // waypoint reach stands still and turns.
+  follow_path(mob, env, partner->x, partner->y, partner->z, /*replan=*/true, /*speed=*/1.0, walk,
+              dir_x, dir_z);
+  if (!*walk)
+    mob.yaw = facing_yaw(partner->x - mob.x, partner->z - mob.z);
+  if (goal_tick)
+    ++mob.love_time;
+  const double dx = partner->x - mob.x;
+  const double dy = partner->y - mob.y;
+  const double dz = partner->z - mob.z;
+  if (mob.love_time >= kAnimalBreedLoveTime &&
+      dx * dx + dy * dy + dz * dz < kAnimalBreedDistanceSqr) {
+    // `Animal.spawnChildFromBreeding` + `finalizeSpawnChildFromBreeding`. The
+    // child is `setBaby(true)` and `snapTo`'d at the initiator's own position
+    // (`this` is the mob whose goal bred); the caller creates it.
+    MobBirth birth;
+    birth.parent_entity_id = mob.entity_id;
+    birth.partner_entity_id = partner->entity_id;
+    birth.type = mob.type;
+    // `finalizeSpawnChildFromBreeding`'s cause: this mob's own love cause, or
+    // the partner's when only the partner was fed by hand.
+    birth.love_cause = mob.love_cause.empty() ? partner->love_cause : mob.love_cause;
+    birth.x = mob.x;
+    birth.y = mob.y;
+    birth.z = mob.z;
+    birth.yaw = 0.0f;
+    report->births.push_back(birth);
+    mob.breed_age = kAnimalParentAgeAfterBreeding;
+    partner->breed_age = kAnimalParentAgeAfterBreeding;
+    // `resetLove()`: the countdown and the cause go together.
+    mob.in_love = 0;
+    partner->in_love = 0;
+    mob.love_cause.clear();
+    partner->love_cause.clear();
+    mob.mate_entity_id = -1;
+    mob.love_time = 0;
+    partner->mate_entity_id = -1;
+    partner->love_time = 0;
+  }
+}
+
+// `FollowParentGoal`, for one mob: a baby looks for the nearest *adult* of its
+// own class whose box touches its own inflated by (8, 4, 8), and walks to it —
+// refusing the goal while the nearest of them is still inside three blocks, and
+// letting a parent go again past sixteen. The parent is held by entity id across
+// ticks, and the goal asks the navigation for a path once every five of its own
+// ticks (`adjustedTickDelay(10)`); the one path follower walks the path it was
+// given in between.
+//
+// Returns whether the goal is running — and so owns the movement this tick. A
+// baby with no parent in range falls through to the stroll, which is what
+// `GoalSelector` does when this goal's `canUse` says no.
+bool follow_parent_step(Mob& mob, std::vector<Mob>& mobs, const MobEnvironment& env, bool goal_tick,
+                        bool* walk, double* dir_x, double* dir_z) {
+  *walk = false;
+  *dir_x = 0.0;
+  *dir_z = 0.0;
+  Mob* parent = find_mob(mobs, mob.parent_entity_id);
+  if (parent != nullptr) {
+    // `canContinueToUse`: a baby (the grow-up crossing is what ends it), a
+    // parent that is still alive, and a gap that has neither closed under three
+    // blocks nor opened past sixteen.
+    const double dx = parent->x - mob.x;
+    const double dy = parent->y - mob.y;
+    const double dz = parent->z - mob.z;
+    const double d2 = dx * dx + dy * dy + dz * dz;
+    if (!(mob.baby() && parent->is_alive() && !(d2 < kAnimalFollowMinDistanceSqr) &&
+          !(d2 > kAnimalFollowMaxDistanceSqr)))
+      parent = nullptr; // `GoalSelector.tick`'s cleanup -> `stop()`
+  }
+  if (parent == nullptr) {
+    // `stop()`: the parent is dropped, and the goal can only come back through
+    // `canUse`, which is a question for the selector's full ticks.
+    mob.parent_entity_id = -1;
+    mob.follow_repath = 0;
+    if (!goal_tick || !mob.baby())
+      return false;
+    // `canUse`: the same-class adults the inflated box touches (the query is a
+    // *box* query, so `AABB.intersects` — strict on every axis — is the test),
+    // the nearest of those by `distanceToSqr`, and a nearest that is still
+    // closer than three blocks refuses the goal outright. A candidate of the
+    // class that is itself a baby is skipped (`parent.getAge() < 0`), which is
+    // also what skips the baby's own box: it intersects its own query.
+    const auto in_box = [&mob](const Mob& other) {
+      const double reach = kAnimalFollowHorizontalRange + mob.half_width() + other.half_width();
+      if (std::abs(other.x - mob.x) >= reach || std::abs(other.z - mob.z) >= reach)
+        return false;
+      return other.y + other.body_height() > mob.y - kAnimalFollowVerticalRange &&
+             other.y < mob.y + mob.body_height() + kAnimalFollowVerticalRange;
+    };
+    double closest = std::numeric_limits<double>::max();
+    for (Mob& other : mobs) {
+      // A dead or removed entity is not in the level's entity list any more
+      // (`LivingEntity.die` removes it), so the query cannot return it.
+      if (other.removed || !other.is_alive() || other.type != mob.type || other.baby() ||
+          !in_box(other))
+        continue;
+      const double dx = other.x - mob.x;
+      const double dy = other.y - mob.y;
+      const double dz = other.z - mob.z;
+      const double d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 <= closest) { // `> closestDistSqr` skips, so a tie keeps the later one
+        closest = d2;
+        parent = &other;
+      }
+    }
+    if (parent == nullptr || closest < kAnimalFollowMinDistanceSqr)
+      return false;
+    // `start()`: the countdown starts at zero, so the run's first tick plans at
+    // once.
+    mob.parent_entity_id = parent->entity_id;
+    mob.follow_repath = 0;
+  }
+  // `tick()`: `if (--this.timeToRecalcPath > 0) return; this.timeToRecalcPath =
+  // this.adjustedTickDelay(10); this.animal.getNavigation().moveTo(parent,
+  // this.speedModifier);`. The countdown moves only on the goal's own ticks,
+  // and the early return skips only the *re-plan* — the path follower walks the
+  // path every tick either way. The speed modifier is the goal registration's
+  // own (1.1 for the pig, sheep and chicken, 1.25 for the cow).
+  bool replan = false;
+  if (goal_tick) {
+    --mob.follow_repath;
+    if (mob.follow_repath <= 0) {
+      mob.follow_repath = kAnimalFollowRepathTicks;
+      replan = true;
+    }
+  }
+  mob.goal = MobGoal::FollowParent;
+  follow_path(mob, env, parent->x, parent->y, parent->z, replan,
+              static_cast<double>(mob.type->follow_parent_speed), walk, dir_x, dir_z);
+  return true;
+}
+
+} // namespace
+
 MobTickReport tick_mobs(std::vector<Mob>& mobs, const MobEnvironment& env) {
   MobTickReport report;
   // LivingEntity.die runs on the server's tick, not in the packet handler that
@@ -690,13 +1009,16 @@ MobTickReport tick_mobs(std::vector<Mob>& mobs, const MobEnvironment& env) {
     const double before_x = mob.x, before_y = mob.y, before_z = mob.z;
     const float before_yaw = mob.yaw;
     const bool was_on_fire = mob.burning.on_fire();
+    const bool was_glowing = mob.glowing;
     ++mob.age;
     // `Mob.serverAiStep`: the activity counter the slow despawn branch reads.
     ++mob.no_action_time;
     // Entity.baseTick's fire block: the countdown, and the 1.0 `minecraft:on_fire`
     // damage every 20 ticks of it. A mob's `getFireImmuneTicks` is 0, so unlike a
-    // player it has no grace period at all before it catches.
-    if (mob.burning.tick(/*fire_immune=*/false)) {
+    // player it has no grace period at all before it catches — and a fire-immune
+    // type clears instead of counting down, because `Burning::tick` is
+    // `Entity.isInvulnerableTo`'s `IS_FIRE` refusal in countdown form.
+    if (mob.burning.tick(mob.type->fire_immune)) {
       // `minecraft:on_fire` is in DamageTypeTags.BYPASSES_ARMOR.
       if (hurt_mob(mob, 1.0f, -1, {}, 0.0, 0.0, 0.0, /*bypasses_armor=*/true).accepted)
         report.hurt.push_back(mob.entity_id);
@@ -704,6 +1026,18 @@ MobTickReport tick_mobs(std::vector<Mob>& mobs, const MobEnvironment& env) {
         record_death(mob);
         continue;
       }
+    }
+    // `Entity.baseTick`'s `checkBelowWorld()`, right after the fire block: an
+    // entity whose feet fall more than 64 blocks under the dimension's min
+    // build height is taken by `onBelowWorld()` -> `discard()` — the client is
+    // told to forget it and nothing else follows (no death event, no loot, no
+    // experience), exactly like `checkDespawn`'s discard above. The overworld's
+    // min build height is -64, so a mob falling through the void goes at
+    // y = -128 instead of falling forever.
+    if (mob.y < static_cast<double>(env.min_y - 64)) {
+      report.despawned.push_back(mob.entity_id);
+      mob.removed = true;
+      continue;
     }
     if (mob.invulnerable_time > 0.0f)
       mob.invulnerable_time = std::max(0.0f, mob.invulnerable_time - 1.0f);
@@ -713,6 +1047,68 @@ MobTickReport tick_mobs(std::vector<Mob>& mobs, const MobEnvironment& env) {
       --mob.path_cooldown;
     if (mob.target_scan_cooldown > 0)
       --mob.target_scan_cooldown;
+    // `LivingEntity.tick` -> `tickEffects()`, on the same clock as the rest of
+    // the living tick: the lasting effects age here and the one bit the wire
+    // shows (the glowing flag) is refreshed from the set the tick just pruned.
+    mob_tick_effects(mob);
+
+    // --- `Villager.customServerAiStep`'s merchant block (milestone L) ---
+    // The 40-tick countdown `rewardTradeXp` arms. It only runs while nobody is
+    // trading (`!this.isTrading()`, which is `tradingPlayer == null`), so a
+    // player who leaves the trade screen open keeps the villager at its old
+    // level; at zero `increaseMerchantCareer` raises the level and appends the
+    // new level's offers. The regeneration the same branch adds is a real
+    // effect on the mob; the raid/gossip lines above it have no state here, and
+    // the `lastTradedPlayer` branch below is what `villager_traded` reports.
+    if (mob.is_villager()) {
+      if (mob.villager.trading_player < 0 && mob.villager.update_merchant_timer > 0) {
+        --mob.villager.update_merchant_timer;
+        if (mob.villager.update_merchant_timer <= 0) {
+          if (mob.villager.increase_level_on_update) {
+            villager_increase_career(&mob.villager, mob.entity_id);
+            mob.villager.increase_level_on_update = false;
+            report.villager_leveled.push_back(mob.entity_id);
+          }
+          // `addEffect(new MobEffectInstance(REGENERATION, 200, 0))`: ten
+          // seconds at level one, on the mob's own effect set.
+          if (const GeneratedMobEffect* regeneration =
+                  mob_effect_by_name("minecraft:regeneration")) {
+            MobEffectInstance instance;
+            instance.effect = mob_effect_id_of(*regeneration);
+            instance.duration = 200;
+            mob_add_effect(mob, instance);
+          }
+        }
+      }
+      // `if (this.lastTradedPlayer != null)`: the trade's reputation event
+      // (unmodelled) and a happy-villager burst for every client tracking the
+      // villager, then the field is cleared — so each trade raises exactly one
+      // event, on the first tick after it.
+      if (mob.villager.last_traded_player >= 0) {
+        mob.villager.last_traded_player = -1;
+        report.villager_traded.push_back(mob.entity_id);
+      }
+    }
+
+    // --- the animal half of `LivingEntity.aiStep` (milestone I) ---
+    // `AgeableMob.aiStep`'s server branch: a baby grows a tick, and an adult's
+    // post-breeding age counts down. Then `Animal.aiStep`/`customServerAiStep`:
+    // love does not survive an age that is not 0 — a baby and a parent on its
+    // cooldown both clear it — and a love that does lasts one tick less.
+    if (mob.animal()) {
+      const bool was_baby = mob.baby();
+      if (mob.can_age_up())
+        ++mob.breed_age;
+      else if (mob.breed_age > 0)
+        --mob.breed_age;
+      if (mob.breed_age != 0)
+        mob.in_love = 0;
+      if (mob.in_love > 0)
+        --mob.in_love;
+      // `AgeableMob.setAge` flips `DATA_BABY_ID` exactly on the crossing.
+      if (was_baby && !mob.baby())
+        report.grew_up.push_back(mob.entity_id);
+    }
 
     // --- the target selector (HurtByTargetGoal, then the nearest-target
     // scan) before the goals that read the target ---
@@ -722,7 +1118,7 @@ MobTickReport tick_mobs(std::vector<Mob>& mobs, const MobEnvironment& env) {
     bool walk = false;
     double dir_x = 0.0, dir_z = 0.0;
     const MobPlayer* target = find_player(env, mob.target_entity_id);
-    if (mob.hostile() && target != nullptr) {
+    if ((mob.hostile() || mob.retaliates()) && target != nullptr) {
       const bool in_reach =
           perceived_distance_sqr(mob, *target) <= attack_reach_sqr(mob, *target);
       if (in_reach) {
@@ -732,8 +1128,11 @@ MobTickReport tick_mobs(std::vector<Mob>& mobs, const MobEnvironment& env) {
         mob.has_path_goal = false; // PathNavigation.stop()
         // MeleeAttackGoal's "reached the target" branch stops the mob and hits
         // on the interval — and `canPerformAttack` wants line of sight as well,
-        // so a mob on the wrong side of a wall swings at nothing.
-        if (mob.attack_cooldown <= 0 && mob.target_visible) {
+        // so a mob on the wrong side of a wall swings at nothing. A mob with no
+        // ATTACK_DAMAGE attribute at all (a ghast, a shulker, the dragon, a
+        // sulfur cube) closes in and never swings: its real attack is one of the
+        // unmodelled abilities the table's header names.
+        if (mob.attack_cooldown <= 0 && mob.target_visible && mob.type->attack_damage > 0.0f) {
           mob.attack_cooldown = kMobAttackInterval;
           MobAttack attack;
           attack.mob_entity_id = mob.entity_id;
@@ -748,9 +1147,27 @@ MobTickReport tick_mobs(std::vector<Mob>& mobs, const MobEnvironment& env) {
         // (or the goal was built with followingTargetEvenIfNotSeen), and walk
         // the path already taken when it cannot.
         follow_path(mob, env, target->x, target->y, target->z,
-                    mob.follows_target_unseen() || mob.target_visible, &walk, &dir_x, &dir_z);
+                    mob.follows_target_unseen() || mob.target_visible, /*speed=*/1.0, &walk, &dir_x,
+                    &dir_z);
       }
+    } else if (mob.animal() && mob.is_in_love()) {
+      // `BreedGoal` outranks `FollowParentGoal` and `WaterAvoidingRandomStrollGoal`
+      // (priority 2 or 3 against 4/5 and 5/6), and a mob only ever acquires a
+      // partner while in love. A baby is never in love — `Animal.aiStep` clears
+      // it for any age that is not 0 — so the breed and follow goals cannot both
+      // want the mob.
+      breed_step(mob, mobs, env, goal_selector_tick(mob), &report, &walk, &dir_x, &dir_z);
+    } else if (mob.animal() && follow_parent_step(mob, mobs, env, goal_selector_tick(mob), &walk,
+                                                  &dir_x, &dir_z)) {
+      // `FollowParentGoal` is running: the baby is walking to its parent and the
+      // stroll is outranked while that holds. It already set the movement.
     } else {
+      // A mob that is not in love has no running breed goal (`canUse` fails),
+      // and `GoalSelector.tick`'s cleanup stops one that was running: the
+      // partner and the love clock go with it. A baby with no parent in range
+      // reaches this branch the same way, and strolls like any other animal.
+      mob.mate_entity_id = -1;
+      mob.love_time = 0;
       stroll(mob, env, &walk, &dir_x, &dir_z);
     }
 
@@ -798,10 +1215,14 @@ MobTickReport tick_mobs(std::vector<Mob>& mobs, const MobEnvironment& env) {
         if (mc::world::fire_entity_inside(fire, mob.x - half, mob.y, mob.z - half, mob.x + half,
                                           mob.y + mob.body_height(), mob.z + half,
                                           &fire_damage)) {
-          ignited = mc::world::fire_ignite(mob.burning, /*fire_immune=*/false,
-                                           /*is_player=*/false, 0);
-          // `minecraft:in_fire` is *not* in DamageTypeTags.BYPASSES_ARMOR.
-          if (hurt_mob(mob, fire_damage, -1, {}, 0.0, 0.0, 0.0).accepted)
+          const bool fire_immune = mob.type->fire_immune;
+          ignited = mc::world::fire_ignite(mob.burning, fire_immune, /*is_player=*/false, 0);
+          // `Entity.isInvulnerableTo` refuses `minecraft:in_fire` for a
+          // fire-immune type (`source.is(DamageTypeTags.IS_FIRE) &&
+          // this.fireImmune()`), on top of `fireIgnite`'s own early return — so a
+          // blaze in a fire is neither lit nor scratched. `minecraft:in_fire` is
+          // also *not* in DamageTypeTags.BYPASSES_ARMOR.
+          if (!fire_immune && hurt_mob(mob, fire_damage, -1, {}, 0.0, 0.0, 0.0).accepted)
             report.hurt.push_back(mob.entity_id);
         }
       }
@@ -813,10 +1234,12 @@ MobTickReport tick_mobs(std::vector<Mob>& mobs, const MobEnvironment& env) {
       continue;
     }
 
-    // The flames the clients draw (Entity.setSharedFlagOnFire through
-    // SynchedEntityData.set, which only fires on a change).
-    if (mob.burning.on_fire() != was_on_fire)
-      report.caught_fire.push_back(mob.entity_id);
+    // The flags the clients draw, both of them through SynchedEntityData.set
+    // (which only fires on a change): the flames of `setSharedFlagOnFire` and
+    // the outline of `updateGlowingStatus`. They share one byte, so either bit
+    // moving resends it with both.
+    if (mob.burning.on_fire() != was_on_fire || mob.glowing != was_glowing)
+      report.flags_changed.push_back(mob.entity_id);
 
     if (mob.x != before_x || mob.y != before_y || mob.z != before_z || mob.yaw != before_yaw)
       report.moved.push_back(mob.entity_id);
@@ -826,6 +1249,26 @@ MobTickReport tick_mobs(std::vector<Mob>& mobs, const MobEnvironment& env) {
   mobs.erase(std::remove_if(mobs.begin(), mobs.end(), [](const Mob& m) { return m.removed; }),
              mobs.end());
   return report;
+}
+
+bool mob_add_effect(Mob& mob, const MobEffectInstance& instance) {
+  // The outcome's `events` are dropped on purpose (see the header): what a mob
+  // can do with an effect today is hold it and show the glowing bit.
+  EffectOutcome outcome;
+  const bool changed = mob.effects.add(instance, outcome);
+  mob.glowing = effects_glow(mob.effects);
+  return changed;
+}
+
+bool mob_tick_effects(Mob& mob) {
+  const bool was_glowing = mob.glowing;
+  const EffectTickContext ctx{mob.health,
+                             mob.type ? static_cast<float>(mob.type->max_health) : mob.health,
+                             /*absorption=*/0.0f};
+  EffectOutcome outcome;
+  mob.effects.tick(mob.age, ctx, outcome);
+  mob.glowing = effects_glow(mob.effects);
+  return mob.glowing != was_glowing;
 }
 
 const GeneratedMob* mob_by_name(std::string_view name) {

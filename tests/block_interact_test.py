@@ -44,7 +44,7 @@ def recv_varint(sock):
 
 def position(x, y, z):
     # Vanilla protocol: x=bits[63:38], z=bits[37:12], y=bits[11:0]
-    return struct.pack(">q", ((x & 0x3FFFFFF) << 38) | ((z & 0x3FFFFFF) << 12) | (y & 0xFFF))
+    return wire_client.pack_block_pos(x, y, z)
 
 def parse_position(raw):
     v = struct.unpack(">q", raw)[0]
@@ -289,6 +289,36 @@ def main():
         else:
             print("  FAIL: bot1 did not receive block_changed_ack")
             return 1
+
+        # ...and a cell at a *negative* coordinate keeps its sign on the wire.
+        # BlockPos packs x | z | y into one i64 and z sits in the middle 26 bits:
+        # a reader that masks z (`& 0x3FFFFFF`) without putting the sign back
+        # reads -1 as 67108863, a cell sixty-seven million blocks away — while
+        # the packet itself is right, because the server's own `decode_block_pos`
+        # sign-extends x, z and y. This step is the wire-level check for that:
+        # the reader below must agree with the shared codec, cell for cell.
+        print("-> a placement at a negative coordinate keeps its sign on the wire")
+        place_neg = (varint(0) + position(-1, 4, -1) + varint(1)
+                     + struct.pack(">f", 0.5) + struct.pack(">f", 0.0) + struct.pack(">f", 0.5)
+                     + bytes([0]) + bytes([0]) + varint(2))
+        bot1.send(0x42, place_neg)
+        packets_neg = drain_packets(bot1, timeout=1.5)
+        neg = find_packet(packets_neg, 0x08)
+        assert neg is not None, ("a placement at (-1, 4, -1) must answer with a block "
+                                 f"update: {[(hex(p), len(b)) for p, b in packets_neg]}")
+        raw = struct.unpack(">q", neg[:8])[0]
+        nx, ny, nz = parse_position(neg[:8])
+        state_neg, _ = rd_varint(neg, 8)
+        print(f"  packed {raw:#018x} -> ({nx},{ny},{nz}) state={state_neg}, and the "
+              f"shared codec says {wire_client.unpack_block_pos(raw)}")
+        assert (nx, nz) == (-1, -1), (
+            f"the update must name the clicked cell with its sign: got ({nx},{ny},{nz}); "
+            f"a masked read is ({raw >> 38},{raw & 0xFFF},{(raw >> 12) & 0x3FFFFFF})")
+        assert parse_position(neg[:8]) == wire_client.unpack_block_pos(raw), (
+            f"this file's decoder and the shared one must agree: "
+            f"{parse_position(neg[:8])} vs {wire_client.unpack_block_pos(raw)}")
+        assert state_neg != 0, "the negative-coordinate placement is not stone"
+        print("  OK negative x and z survive the wire and both decoders")
 
         # The block comes from the *selected* hotbar slot: put dirt in hotbar
         # slot 1 (menu slot 37), select it with set_carried_item, and place

@@ -1,4 +1,4 @@
-# +MC (PlusMC) — Master Plan
+ # +MC (PlusMC) — Master Plan
 
 A Minecraft **Java Edition** server written from scratch in C++, designed for speed, scale,
 vanilla fidelity, and plugin compatibility.
@@ -618,16 +618,23 @@ chunk batch, keep-alives, chat relay, **player presence** (tab list + in-world
 spawn/despawn), **live movement relay** (rel moves / look / teleport), online-mode
 **skins**, and **login plugin request/response** (`--login-plugin-request`, for modded
 servers / proxies) — byte-validated against live single- and two-player vanilla 26.2
-captures, online flow tested against a stubbed session server. Serverbound dispatch is
-**table-driven** (T0 codec architecture: `protocol/packet_table.*` resolves ids to
-canonical names; no per-version id switches in session logic). A protocol **fuzz target**
-runs in CI under a time budget. A **bugfix + hardening pass** closed a use-after-free race
+captures, online flow tested against a stubbed session server. **Dispatch is table-driven
+in both directions** (T0 codec architecture): serverbound ids resolve to canonical names
+(`protocol/packet_table.*`), and the clientbound ids the send paths use are derived from
+tables generated out of vanilla's own 776 registration order
+(`tools/gen_protocol_table.py` -> `protocol/packet_ids.generated.h`; every `ids.h`
+constant is a compile-time lookup that fails the build on a name that is not there) —
+no per-version id switches in session logic and no hand-transcribed clientbound ids. A
+protocol **fuzz target** runs in CI under a time budget. A **bugfix + hardening pass** closed a use-after-free race
 in the presence/movement broadcasts (all registry writes now happen under the registry
 lock), added `SO_SNDTIMEO`, atomic max-players enforcement, a live status player count,
 and a join/leave churn stress test (`join-churn`, clean under repeated ASan/UBSan runs;
-~270k fuzz inputs, no crashes). Remaining: manual acceptance with a real client / premium
-account (runbook in `docs/MANUAL_ACCEPTANCE.md`), clientbound codec data tables
-(tracker in `docs/PHASE1.md`).
+~270k fuzz inputs, no crashes). The generated tables also cross-check the hand-written
+serverbound table id for id (`tests/protocol_ids_test.cpp`, ctest `protocol-ids`), which
+retires the 775-era "re-verify" notes on its rows. Remaining: manual acceptance with a
+real client / premium account (runbook in `docs/MANUAL_ACCEPTANCE.md`) — the last
+non-code item; packet *field layouts* are still hand-written code (only the ids are data
+today), which is the codec-codegen work tracked in `docs/PHASE1.md`.
 
 **Phase 2 complete** — modern Anvil read/write round-trips (byte-verified against a live
 26.2 server: flat 7280 B, real overworld 38945 B), chunk streaming from a served world
@@ -639,6 +646,57 @@ clock, and vanilla-faithful block drops (loot tables flattened + the code-side
 `requiresCorrectToolForDrops` tool gate). Premium/online mode is the default. Tracker:
 `docs/PHASE2.md`; **16/16 ctest green in Release and ASan**. Next: Phase 3 (content
 depth — inventories/containers/crafting/XP/combat).
+
+**Phase 3 complete — milestones A–J, gate green.** Item registry and inventories, the
+full window protocol, block containers and block entities, the recipe engine and
+recipe book, furnaces and XP, the survival loop (health, hunger, armour, damage,
+death/respawn), status effects, enchantments, consumables/potions/brewing, fire,
+weather, mobs (pathing, melee, loot), crops and leaves on a configured random-tick
+pass, and TNT — each pinned by a test, with the phase's exit criterion
+(`ctest -L tier-a`) one session walking the whole Tier-A list in order. Tracker:
+`docs/PHASE3.md`.
+
+**Phase 4 in progress — mechanics depth.** Done: the light engine and its in-world
+wiring, natural mob spawning, fluids, redstone and piston cores, combat depth,
+projectiles, mob breeding, the full **90-type mob roster** (generated from a Java probe
+of the 26.2 server jar and the vanilla data, not hand-written), **villagers and
+trading** (the pack's `villager_trade` registry, the merchant screen and the trade
+itself), **statistics and scoreboards** (the stat registry and `award_stats`, the
+scoreboard model and its packets), **advancements** (every
+`advancement/**/*.json` in the pack as generated data — 1,688 advancements, 3,689
+criteria, 126 displays — the progress model, the visibility walk, and
+`update_advancements` on the wire), dropped items as real entities (gravity, merge,
+lifetime, pickup), the **world generator**'s noise, biome and surface stages, and the
+mob population's own save file
+(`<world>/mobs.dat`: every live mob's entity id and the animal state that
+references it — a breeding pair's partner, a baby's parent, the love clocks —
+survives a restart), and the advancement store beside it
+(`<world>/advancements.dat`: every player's advancement progress and known
+recipes, adopted on a join and written on the autosave, the shutdown and a
+disconnect). The generator compiles
+`noise_settings/overworld.json` into `src/world/worldgen_table.h` (330 density-function
+nodes, 63 noise parameter sets, 118 splines) and reproduces the real 26.2 server's own
+noise-stage chunks **byte-identically** (98,304 cells each), and its surface stage
+reproduces twelve biome-shaped post-surface chunks — 1,179,648 cells —
+**state-identically**: `ctest -R worldgen` passes all 151,571 of its fixture checks.
+The biome stage
+places the real overworld biomes from the multi-noise preset (7,594 parameter points
+dumped from the game's own registry, searched with a port of the game's RTree), and
+the generator is wired into chunk streaming: `--worldgen <seed>` serves a generated
+overworld, and `ctest -R worldgen-wire` joins a client and judges the streamed chunks
+against the same vanilla dumps cell-for-cell. The generator now also carries the
+pack's feature, placed-feature, carver and structure registries as generated tables
+(`tools/gen_worldgen_registry_table.py`: 226 configured features, 262 placed features,
+4 carvers, 54 structures/sets) and applies the **ore** feature kind
+(`ctest -R worldgen-feature`: the eleven decoration steps, the placement modifiers and
+`OreFeature.doPlace`); the streamed world is still noise, biome and surface. Still open
+for the phase: the *application* of the remaining feature kinds and of the carvers and
+structure pieces. The phase's **gate machinery exists**: `ctest -R tier-b-gate` walks
+§3.1's Tier-B list in one session (labelled `tier-b`; it names the one item it cannot
+walk — raid/boss basics, which this engine does not have), and `ctest -R tier-coverage`
+measures Tier C against the pack's own registries and prints the number — **100.0%
+item-weighted, 100.0% category-weighted** on 26.2, meeting Tier C's ≥90% target.
+Tracker: `docs/PHASE4.md`.
 
 A Phase 0–2 audit (see the commit that added this note) also repaired the CI
 workflow itself: it was **invalid YAML** — an unquoted `:` inside a step name —

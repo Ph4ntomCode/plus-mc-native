@@ -51,7 +51,7 @@ static int failures = 0;
   do {                                                                                             \
     const long long va = static_cast<long long>(a), vb = static_cast<long long>(b);                \
     if (va != vb) {                                                                                \
-      std::fprintf(stderr, "FAIL %s:%d: %s == %lld, want %lld\n", __FILE__, __LINE__, #a, va, vb);  \
+      std::fprintf(stderr, "FAIL %s:%d: %s == %lld, want %lld\n", __FILE__, __LINE__, #a, va, vb); \
       ++failures;                                                                                  \
     }                                                                                              \
   } while (0)
@@ -60,7 +60,7 @@ static int failures = 0;
   do {                                                                                             \
     const double va = (a), vb = (b);                                                               \
     if (std::fabs(va - vb) > (eps)) {                                                              \
-      std::fprintf(stderr, "FAIL %s:%d: %s == %f, want %f\n", __FILE__, __LINE__, #a, va, vb);      \
+      std::fprintf(stderr, "FAIL %s:%d: %s == %f, want %f\n", __FILE__, __LINE__, #a, va, vb);     \
       ++failures;                                                                                  \
     }                                                                                              \
   } while (0)
@@ -106,7 +106,10 @@ void test_table() {
   CHECK(zombie != nullptr && std::strcmp(zombie->name, "minecraft:zombie") == 0);
   CHECK(mob_by_name("Minecraft:ZOMBIE") == zombie);
   CHECK(mob_by_name("minecraft:zombie") == zombie);
-  CHECK(mob_by_name("creeper") == nullptr); // not in the table
+  // The table now carries every living entity type, so the six Phase-3 mobs and
+  // everything else resolve; only a name no entity type has stays unknown.
+  CHECK(mob_by_name("creeper") != nullptr);
+  CHECK(mob_by_name("minecraft:not_a_mob") == nullptr);
   CHECK(mob_by_entity_type_id(151) == zombie);
   CHECK(mob_by_entity_type_id(124) != nullptr);
   CHECK(mob_by_entity_type_id(9999) == nullptr);
@@ -132,6 +135,61 @@ void test_table() {
   CHECK_NEAR(mob_speed_per_tick(*zombie), 0.23 * 0.23 * 43.1718 / 20.0, 1e-9);
   CHECK_NEAR(mob_speed_per_tick(*zombie), 0.1142, 1e-3);
   CHECK_NEAR(mob_speed_per_tick(*spider), 0.194, 1e-3);
+
+  // Every living entity type the 26.2 server registers is in the table (the
+  // player, the armour stand and the mannequin are the three the generator
+  // drops), each row is self-consistent, and names and ids are unique.
+  CHECK_EQ(kMobTypeCount, 90);
+  for (int i = 0; i < kMobTypeCount; ++i) {
+    const GeneratedMob& m = kMobs[i];
+    CHECK(std::strncmp(m.name, "minecraft:", 10) == 0);
+    CHECK(m.display_name != nullptr && m.display_name[0] != '\0');
+    CHECK(m.entity_type_id > 0);
+    CHECK(m.category < kSpawnCategoryCount);
+    CHECK(m.width > 0.0f && m.height > 0.0f);
+    CHECK(m.max_health > 0.0f);
+    CHECK(m.movement_speed > 0.0);
+    CHECK(m.attack_damage >= 0.0f);
+    CHECK(m.follow_range >= 0.0);
+    CHECK(m.xp_min >= 0 && m.xp_max >= m.xp_min);
+    // Only an `Animal` has a baby box, and a baby that cannot be sized cannot
+    // be born — so every animal row must have one.
+    if ((m.flags & kMobAnimal) != 0)
+      CHECK(m.baby_width > 0.0f && m.baby_height > 0.0f);
+    CHECK(mob_by_entity_type_id(m.entity_type_id) == &kMobs[i]);
+    for (int j = i + 1; j < kMobTypeCount; ++j) {
+      CHECK(std::strcmp(m.name, kMobs[j].name) != 0);
+      CHECK(m.entity_type_id != kMobs[j].entity_type_id);
+    }
+  }
+
+  // The families the expansion added, one probe each: a retaliating animal
+  // (wolf), an undead archer (skeleton), a neutral golem, a non-hostile
+  // villager, and the two rows whose numbers are not 20 / 5.
+  const GeneratedMob* wolf = mob_by_name("wolf");
+  CHECK(wolf != nullptr && (wolf->flags & kMobAnimal) != 0 && (wolf->flags & kMobRetaliates) != 0 &&
+        (wolf->flags & kMobHostile) == 0);
+  const GeneratedMob* skeleton = mob_by_name("skeleton");
+  CHECK(skeleton != nullptr && (skeleton->flags & kMobHostile) != 0 &&
+        (skeleton->flags & kMobInvertedHealAndHarm) != 0);
+  const GeneratedMob* golem = mob_by_name("iron_golem");
+  CHECK(golem != nullptr && (golem->flags & kMobHostile) == 0 &&
+        (golem->flags & kMobRetaliates) != 0 && golem->max_health == 100.0f);
+  const GeneratedMob* villager = mob_by_name("villager");
+  CHECK(villager != nullptr && (villager->flags & kMobHostile) == 0 &&
+        (villager->flags & kMobAnimal) == 0);
+  const GeneratedMob* warden = mob_by_name("warden");
+  CHECK(warden != nullptr && warden->max_health == 500.0f &&
+        (warden->flags & kMobNoFarDespawn) != 0);
+  const GeneratedMob* dragon = mob_by_name("ender_dragon");
+  CHECK(dragon != nullptr && (dragon->flags & kMobHostile) != 0 && dragon->xp_max == 0);
+  // Fire immunity is the game's own column (`EntityType.fireImmune()`): the
+  // nether types are immune, the overworld's ordinary ones are not — and the
+  // strider is both an `Animal` and immune, so the two are independent.
+  CHECK(mob_by_name("blaze")->fire_immune && mob_by_name("magma_cube")->fire_immune &&
+        mob_by_name("strider")->fire_immune && mob_by_name("ender_dragon")->fire_immune);
+  CHECK(!mob_by_name("zombie")->fire_immune && !mob_by_name("cow")->fire_immune &&
+        !mob_by_name("iron_golem")->fire_immune);
 }
 
 void test_place_and_gravity() {
@@ -237,9 +295,7 @@ void test_target_memory_after_line_of_sight_breaks() {
   // sight, instead of forgetting them the moment it cannot be seen.
   bool wall = false;
   MobEnvironment env;
-  env.is_solid = [&wall](int x, int y, int) {
-    return y <= 0 || (wall && x == 15 && y >= 1);
-  };
+  env.is_solid = [&wall](int x, int y, int) { return y <= 0 || (wall && x == 15 && y >= 1); };
   env.unit_random = [] { return 0.5; };
   env.players.push_back(player_at(20.5, 1.0, 0.5));
   std::vector<Mob> mobs{make_mob("zombie", 0.5, 1.0, 0.5)};
@@ -303,6 +359,64 @@ void test_hurt_provokes_the_chase() {
   CHECK(mobs[0].target_entity_id == -1);
 }
 
+void test_retaliation() {
+  // A wolf is an `Animal`, not a `Monster`: its target selector holds
+  // HurtByTargetGoal and nothing else, so a player standing in the open is
+  // never acquired by a scan...
+  MobEnvironment env = flat_world();
+  env.players.push_back(player_at(6.5, 1.0, 0.5));
+  std::vector<Mob> mobs{make_mob("wolf", 0.5, 1.0, 0.5)};
+  for (int i = 0; i < 100; ++i)
+    CHECK(tick_mobs(mobs, env).attacks.empty());
+  CHECK(mobs[0].target_entity_id == -1);
+  CHECK(mobs[0].goal != MobGoal::Chase);
+
+  // ...but the player who hits it becomes its target, sight unseen, exactly
+  // like the zombie's provoked chase — and the swing carries the wolf's own
+  // attack damage rather than a zombie's 3.0.
+  hurt_mob(mobs[0], 4.0f, 100, "Steve", 0.0, 0.0, 0.0);
+  tick_mobs(mobs, env);
+  CHECK(mobs[0].target_entity_id == 100);
+  CHECK(mobs[0].target_provoked);
+  CHECK(mobs[0].goal == MobGoal::Chase);
+  int attacks = 0;
+  for (int i = 0; i < 200; ++i) {
+    for (const MobAttack& attack : tick_mobs(mobs, env).attacks) {
+      ++attacks;
+      CHECK(attack.mob_name == "Wolf");
+      CHECK_NEAR(attack.damage, 4.0, 1e-6);
+    }
+  }
+  CHECK(attacks > 3);
+
+  // The other retaliation family: an iron golem is not hostile either, but it
+  // answers a hit with its own 15.0 (and has no far-despawn, per its row).
+  MobEnvironment yard = flat_world();
+  yard.players.push_back(player_at(3.0, 1.0, 0.5));
+  std::vector<Mob> golems{make_mob("iron_golem", 0.5, 1.0, 0.5)};
+  hurt_mob(golems[0], 1.0f, 100, "Steve", 0.0, 0.0, 0.0);
+  bool golem_hit = false;
+  for (int i = 0; i < 100 && !golem_hit; ++i)
+    for (const MobAttack& attack : tick_mobs(golems, yard).attacks) {
+      golem_hit = true;
+      CHECK(attack.mob_name == "Iron Golem");
+      CHECK_NEAR(attack.damage, 15.0, 1e-6);
+    }
+  CHECK(golem_hit);
+
+  // A pig has no targeting goal at all: `hurt_mob` records the blow, but the
+  // selector never turns it into a target and no swing ever comes.
+  MobEnvironment pen = flat_world();
+  pen.players.push_back(player_at(1.0, 1.0, 0.5));
+  std::vector<Mob> pigs{make_mob("pig", 0.5, 1.0, 0.5)};
+  hurt_mob(pigs[0], 1.0f, 100, "Steve", 0.0, 0.0, 0.0);
+  CHECK(pigs[0].provoked_fresh); // the hit set lastHurtByMob
+  for (int i = 0; i < 40; ++i)
+    CHECK(tick_mobs(pigs, pen).attacks.empty());
+  CHECK(pigs[0].target_entity_id == -1);
+  CHECK(pigs[0].goal != MobGoal::Chase);
+}
+
 void test_target_is_not_swapped() {
   // GoalSelector only asks a goal to start when none is running, so a second,
   // much nearer player does not steal a target the mob already has. Once the
@@ -332,9 +446,7 @@ void test_blind_mob_cannot_hit() {
   // block is gone.
   bool blocked = true;
   MobEnvironment env;
-  env.is_solid = [&blocked](int x, int y, int) {
-    return y <= 0 || (blocked && x == 1 && y == 2);
-  };
+  env.is_solid = [&blocked](int x, int y, int) { return y <= 0 || (blocked && x == 1 && y == 2); };
   env.unit_random = [] { return 0.5; };
   env.players.push_back(player_at(2.0, 1.0, 0.5));
   std::vector<Mob> mobs{make_mob("spider", 0.5, 1.0, 0.5)};
@@ -376,9 +488,9 @@ void test_hostile_chase_and_attack() {
     }
   }
   CHECK(!mobs.empty());
-  CHECK(mobs[0].x > start);                 // it closed the distance
-  CHECK(mobs[0].x < 6.5);                   // and stayed outside the player
-  CHECK(attacks > 3);                       // 200 ticks / 20-tick interval
+  CHECK(mobs[0].x > start); // it closed the distance
+  CHECK(mobs[0].x < 6.5);   // and stayed outside the player
+  CHECK(attacks > 3);       // 200 ticks / 20-tick interval
   CHECK(first_attack_tick >= 0 && first_attack_tick < 100);
 
   // The melee interval is 20 ticks: no two attacks closer than that.
@@ -526,6 +638,57 @@ void test_fall_damage_kills() {
   CHECK_NEAR(mobs[0].health, 20.0f - 12.0f, 1e-3); // floor(15 - 3)
 }
 
+void test_below_world_discard() {
+  // `Entity.checkBelowWorld`, in `Entity.baseTick` just after the fire block: a
+  // mob whose feet fall more than 64 blocks under the dimension's min build
+  // height is taken by `onBelowWorld()` -> `discard()`. The overworld's min
+  // build height is -64, so the floor is y = -128 — a mob that falls off the
+  // world is removed there instead of falling forever. The discard is a bare
+  // removal: no death event, no loot, no experience, exactly like a despawn.
+  MobEnvironment void_world; // nothing is solid: the mob falls freely
+  void_world.unit_random = [] { return 0.5; };
+  CHECK_EQ(void_world.min_y, -64); // the overworld's floor is the default
+
+  // Falling from the sky, the mob is gone within a bounded number of ticks, and
+  // the tick that takes it is a discard (one entry in `despawned`, no death) —
+  // it never falls forever.
+  std::vector<Mob> mobs{make_mob("zombie", 0.5, 100.0, 0.5)};
+  bool discarded = false;
+  for (int i = 0; i < 3000 && !mobs.empty(); ++i) {
+    const MobTickReport report = tick_mobs(mobs, void_world);
+    if (!report.despawned.empty()) {
+      CHECK_EQ(report.despawned.size(), 1u);
+      CHECK_EQ(report.despawned[0], 1);
+      CHECK(report.deaths.empty()); // a discard is not a death
+      discarded = true;
+    }
+  }
+  CHECK(discarded);
+  CHECK(mobs.empty());
+
+  // The boundary is strict, exactly like the `<` in `checkBelowWorld`: y = -128
+  // is still in the world, and the first position under it is not. The check
+  // runs at the top of the tick (the previous tick's landing position), so a
+  // mob dropped straight past the line goes on the next tick.
+  std::vector<Mob> edge{make_mob("zombie", 0.5, -128.0, 0.5)};
+  CHECK_EQ(tick_mobs(edge, void_world).despawned.size(), 0u);
+  CHECK_EQ(edge.size(), 1u);
+  edge[0].y = -128.5;
+  CHECK_EQ(tick_mobs(edge, void_world).despawned.size(), 1u);
+  CHECK(edge.empty());
+
+  // The line moves with the dimension: a level whose min build height is 0
+  // discards below -64, not -128 — and a mob above that floor stays.
+  MobEnvironment raised = void_world;
+  raised.min_y = 0;
+  std::vector<Mob> deep{make_mob("pig", 0.5, -70.0, 0.5)};
+  CHECK_EQ(tick_mobs(deep, raised).despawned.size(), 1u);
+  CHECK(deep.empty());
+  std::vector<Mob> shallow{make_mob("pig", 0.5, -60.0, 0.5)};
+  CHECK_EQ(tick_mobs(shallow, raised).despawned.size(), 0u);
+  CHECK_EQ(shallow.size(), 1u);
+}
+
 void test_hurt_then_tick_reports_hurt() {
   MobEnvironment env = flat_world();
   std::vector<Mob> mobs{make_mob("chicken", 0.5, 8.0, 0.5)};
@@ -562,7 +725,7 @@ void test_fire_burns_a_mob() {
     CHECK(!mobs.empty());
     if (!report.hurt.empty())
       took_fire_damage = true;
-    for (int32_t id : report.caught_fire) {
+    for (int32_t id : report.flags_changed) {
       CHECK(id == mobs[0].entity_id);
       CHECK(mobs[0].burning.on_fire());
       ++flames_on;
@@ -587,7 +750,7 @@ void test_fire_burns_a_mob() {
     for (int32_t id : report.hurt)
       if (id == mobs[0].entity_id)
         ++on_fire_hits;
-    for (int32_t id : report.caught_fire) {
+    for (int32_t id : report.flags_changed) {
       CHECK(id == mobs[0].entity_id);
       CHECK(!mobs[0].burning.on_fire());
       ++flames_off;
@@ -604,6 +767,82 @@ void test_fire_burns_a_mob() {
   // and each is a full point because `minecraft:on_fire` bypasses armour.
   CHECK(on_fire_hits >= 6);
   CHECK_NEAR(before - mobs[0].health, static_cast<float>(on_fire_hits), 1e-3);
+
+  // A fire-immune type standing in the same flames is neither lit nor hurt:
+  // `BaseFireBlock.fireIgnite` returns at once for it and
+  // `Entity.isInvulnerableTo` refuses `minecraft:in_fire` (`IS_FIRE`), so the
+  // health bar never moves and no flame flag is ever raised.
+  std::vector<Mob> immune{make_mob("blaze", 0.5, 1.0, 0.5)};
+  *lit = true;
+  for (int i = 0; i < 60; ++i) {
+    const MobTickReport report = tick_mobs(immune, env);
+    CHECK(immune.size() == 1);
+    CHECK(report.hurt.empty());
+    CHECK(report.flags_changed.empty());
+  }
+  CHECK(!immune[0].burning.on_fire());
+  CHECK_EQ(immune[0].burning.remaining_ticks, 0);
+  CHECK_NEAR(immune[0].health, immune[0].type->max_health, 1e-6);
+}
+
+void test_spectral_glow_on_a_mob() {
+  // `SpectralArrow.doPostHurtEffects` -> `mob.addEffect(new MobEffectInstance(
+  // MobEffects.GLOWING, this.duration, 0))`, `DEFAULT_DURATION = 200`. The
+  // effect is real state on the mob (`ActiveEffects`, the container the players
+  // already use) and the mob's own tick is what ages it and what reports the one
+  // bit a client can see for a mob — `LivingEntity.updateGlowingStatus`'s
+  // shared-flag byte (flag 6), which is *only* sent on a change.
+  MobEnvironment env = flat_world();
+  std::vector<Mob> mobs{make_mob("zombie", 0.5, 1.0, 0.5)};
+  const int32_t glowing = glowing_effect_id();
+  CHECK(glowing >= 0);
+  CHECK_EQ(glowing_effect_id(), glowing); // resolved once, stable after
+  CHECK(!mobs[0].glowing);
+  CHECK(mobs[0].effects.empty());
+
+  MobEffectInstance arrow_effect;
+  arrow_effect.effect = glowing;
+  arrow_effect.duration = 200; // kSpectralArrowGlowTicks (projectile_test pins it)
+  CHECK(mob_add_effect(mobs[0], arrow_effect));
+  CHECK(mobs[0].glowing);
+  CHECK(mobs[0].effects.has(glowing));
+  CHECK_EQ(mobs[0].effects.all().size(), 1);
+  // A second, weaker add changes nothing and does not move the bit.
+  CHECK(!mob_add_effect(mobs[0], arrow_effect));
+  CHECK(mobs[0].glowing);
+
+  // The tick does *not* report the change the hit made: the bit moved outside
+  // the tick, and the code that moved it (the impact sink, which is also where
+  // the effect was added) is what sends the byte — the same way it sends the
+  // on-fire byte it flips. What the tick reports is a move that happens *within*
+  // it, which is the expiry below.
+  //
+  // The effect ages one tick per tick (`MobEffectInstance.tickServer`), so the
+  // 199 ticks up to the expiry hold the bit — and a flag that has not changed is
+  // a byte that must not be resent, once per tick.
+  for (int i = 0; i < 199; ++i) {
+    CHECK(tick_mobs(mobs, env).flags_changed.empty());
+    CHECK(!mobs.empty());
+    CHECK(mobs[0].glowing);
+  }
+  const MobEffectInstance* held = mobs[0].effects.get(glowing);
+  CHECK(held != nullptr);
+  CHECK_EQ(held == nullptr ? -1 : held->duration, 1); // 199 of the 200 spent
+
+  // The two-hundredth tick is the expiry: the instance is dropped, the bit
+  // falls with it and that fall is reported exactly once.
+  int glow_reports = 0;
+  {
+    const MobTickReport report = tick_mobs(mobs, env);
+    for (int32_t id : report.flags_changed) {
+      CHECK(id == mobs[0].entity_id);
+      ++glow_reports;
+    }
+  }
+  CHECK_EQ(glow_reports, 1);
+  CHECK(!mobs.empty());
+  CHECK(!mobs[0].glowing);
+  CHECK(mobs[0].effects.empty());
 }
 
 void test_attack_reach() {
@@ -676,7 +915,616 @@ void test_mob_loot() {
   CHECK(porkchop); // uniform 1..3 at 0.9 -> 3
   for (const char* mob : {"minecraft:cow", "minecraft:chicken"})
     CHECK(!resolve_mob_drops(mob, true, mid).empty());
-  CHECK(resolve_mob_drops("minecraft:creeper", true, mid).empty());
+  // The expansion's poster child: a creeper's table is gunpowder (0..2), and a
+  // mob with a genuinely empty table — an allay drops nothing in vanilla —
+  // still resolves to no items.
+  const std::vector<BlockDrop> creeper = resolve_mob_drops("minecraft:creeper", true, mid);
+  CHECK(creeper.size() == 1 && creeper[0].item == "minecraft:gunpowder" && creeper[0].count == 1);
+  CHECK(resolve_mob_drops("minecraft:allay", true, mid).empty());
+}
+
+// ---- animal breeding (Phase 4 milestone I) ---------------------------------
+
+void test_animal_food_table() {
+  const GeneratedMob* cow = mob_by_name("cow");
+  const GeneratedMob* pig = mob_by_name("pig");
+  const GeneratedMob* sheep = mob_by_name("sheep");
+  const GeneratedMob* chicken = mob_by_name("chicken");
+  CHECK(cow && pig && sheep && chicken);
+
+  // The generated rows, out of the item tags: `AbstractCow`/`Sheep` are
+  // #cow_food/#sheep_food (wheat), `Pig` is #pig_food, `Chicken` is
+  // #chicken_food — and every other `kMobAnimal` row has its own class's tag.
+  // 137 (mob, item) memberships over 32 animals in all (a parrot and a polar
+  // bear declare no food tag at all: `Animal.isFood`'s own default is false).
+  CHECK_EQ(kAnimalFoodCount, 137);
+  const Mob cow_mob = make_mob("cow", 0.5, 1.0, 0.5);
+  const Mob pig_mob = make_mob("pig", 0.5, 1.0, 0.5);
+  const Mob sheep_mob = make_mob("sheep", 0.5, 1.0, 0.5);
+  const Mob chicken_mob = make_mob("chicken", 0.5, 1.0, 0.5);
+  CHECK(mob_eats(cow_mob, "minecraft:wheat"));
+  CHECK(!mob_eats(cow_mob, "minecraft:carrot"));
+  CHECK(mob_eats(sheep_mob, "minecraft:wheat"));
+  CHECK(!mob_eats(sheep_mob, "minecraft:wheat_seeds"));
+  CHECK(mob_eats(pig_mob, "minecraft:carrot"));
+  CHECK(mob_eats(pig_mob, "minecraft:potato"));
+  CHECK(mob_eats(pig_mob, "minecraft:beetroot"));
+  CHECK(!mob_eats(pig_mob, "minecraft:wheat"));
+  CHECK(mob_eats(chicken_mob, "minecraft:wheat_seeds"));
+  CHECK(mob_eats(chicken_mob, "minecraft:melon_seeds"));
+  CHECK(mob_eats(chicken_mob, "minecraft:torchflower_seeds"));
+  CHECK(mob_eats(chicken_mob, "minecraft:pitcher_pod"));
+  CHECK(!mob_eats(chicken_mob, "minecraft:wheat"));
+  // The expansion, one probe per family: a wolf by #wolf_food (raw and cooked
+  // meat and fish), a horse by #horse_food, a panda by bamboo, a turtle by
+  // seagrass, and the two 26.2 oddities the tags really carry — a camel husk by
+  // a rabbit's foot and an armadillo by a spider eye.
+  const Mob wolf_mob = make_mob("wolf", 0.5, 1.0, 0.5);
+  CHECK(mob_eats(wolf_mob, "minecraft:beef"));
+  CHECK(mob_eats(wolf_mob, "minecraft:cooked_beef"));
+  CHECK(!mob_eats(wolf_mob, "minecraft:wheat"));
+  const Mob horse_mob = make_mob("horse", 0.5, 1.0, 0.5);
+  CHECK(mob_eats(horse_mob, "minecraft:golden_apple"));
+  CHECK(mob_eats(horse_mob, "minecraft:hay_block"));
+  const Mob panda_mob = make_mob("panda", 0.5, 1.0, 0.5);
+  CHECK(mob_eats(panda_mob, "minecraft:bamboo"));
+  const Mob turtle_mob = make_mob("turtle", 0.5, 1.0, 0.5);
+  CHECK(mob_eats(turtle_mob, "minecraft:seagrass"));
+  const Mob camel_husk_mob = make_mob("camel_husk", 0.5, 1.0, 0.5);
+  CHECK(mob_eats(camel_husk_mob, "minecraft:rabbit_foot"));
+  const Mob armadillo_mob = make_mob("armadillo", 0.5, 1.0, 0.5);
+  CHECK(mob_eats(armadillo_mob, "minecraft:spider_eye"));
+  // A parrot's `isFood` is false — its seeds are a *taming* item, and feeding one
+  // is not the breeding path this table is for.
+  const Mob parrot_mob = make_mob("parrot", 0.5, 1.0, 0.5);
+  CHECK(!mob_eats(parrot_mob, "minecraft:wheat_seeds"));
+  // Not an `Animal`, so no food at all — `isFood` is the class's own override.
+  const GeneratedMob* zombie = mob_by_name("zombie");
+  CHECK(zombie && !mob_eats(make_mob("zombie", 0.5, 1.0, 0.5), "minecraft:wheat"));
+  // The table is sorted by (mob, item), which is what `mob_eats`' one-pass walk
+  // and a human reader both rely on.
+  for (int i = 1; i < kAnimalFoodCount; ++i) {
+    const std::string a = std::string(kAnimalFoods[i - 1].mob) + "\x01" + kAnimalFoods[i - 1].item;
+    const std::string b = std::string(kAnimalFoods[i].mob) + "\x01" + kAnimalFoods[i].item;
+    CHECK(a < b);
+  }
+
+  // The baby boxes are the four animals' own, and the zombie has none.
+  CHECK(!(zombie->flags & kMobAnimal));
+  CHECK((cow->flags & kMobAnimal) && (pig->flags & kMobAnimal) && (sheep->flags & kMobAnimal) &&
+        (chicken->flags & kMobAnimal));
+  CHECK_NEAR(cow->baby_width, 0.45, 1e-6);
+  CHECK_NEAR(cow->baby_height, 0.7, 1e-6);
+  CHECK_NEAR(pig->baby_width, 0.45, 1e-6);
+  CHECK_NEAR(pig->baby_height, 0.45, 1e-6);
+  CHECK_NEAR(sheep->baby_width, 0.45, 1e-6);
+  CHECK_NEAR(sheep->baby_height, 0.65, 1e-6);
+  CHECK_NEAR(chicken->baby_width, 0.3, 1e-6);
+  CHECK_NEAR(chicken->baby_height, 0.4, 1e-6);
+  CHECK_NEAR(zombie->baby_width, 0.0, 1e-6);
+
+  // `getDefaultDimensions`: the baby box is what the physics and the reach
+  // gates read while the age is negative, and the adult box comes back at 0.
+  Mob baby = make_mob("cow", 0.5, 1.0, 0.5);
+  baby.breed_age = kAnimalBabyStartAge;
+  CHECK_NEAR(baby.half_width(), 0.225, 1e-6);
+  CHECK_NEAR(baby.body_height(), 0.7, 1e-6);
+  baby.breed_age = 0;
+  CHECK_NEAR(baby.half_width(), 0.45, 1e-6);
+  CHECK_NEAR(baby.body_height(), 1.4, 1e-6);
+}
+
+void test_feeding() {
+  // `Animal.getSpeedUpSecondsWhenFeeding`: the floored tenth, integer division
+  // first — 24000 ticks is 120 seconds (2400 ticks), and under twenty ticks to
+  // go the feeding is worth nothing at all.
+  CHECK_EQ(animal_speed_up_seconds(24000), 120);
+  CHECK_EQ(animal_speed_up_seconds(2400), 12);
+  CHECK_EQ(animal_speed_up_seconds(19), 0);
+  CHECK_EQ(animal_speed_up_seconds(0), 0);
+
+  // An adult at age 0 that can fall in love: 600 ticks of love and one item
+  // spent. A second feeding is refused (already in love — `canFallInLove` is
+  // `inLove <= 0`), and nothing is spent.
+  Mob cow = make_mob("cow", 0.5, 1.0, 0.5);
+  MobFeedResult fed = feed_mob(cow, /*is_food=*/true, "Alice");
+  CHECK(fed.consumed && fed.fell_in_love && !fed.aged_up);
+  CHECK_EQ(cow.in_love, kAnimalInLoveTicks);
+  // `setInLove(player)` records the cause beside the countdown; it is what the
+  // eventual birth awards `animals_bred` and `bred_animals` to.
+  CHECK(cow.love_cause == "Alice");
+  MobFeedResult again = feed_mob(cow, /*is_food=*/true);
+  CHECK(!again.consumed && !again.fell_in_love && !again.aged_up);
+  CHECK_EQ(cow.in_love, kAnimalInLoveTicks);
+  // A non-food is never consumed, whatever the age — and a feeding with no
+  // player behind it (the engine's own tests) records no cause.
+  Mob carrotless = make_mob("cow", 0.5, 1.0, 0.5);
+  CHECK(!feed_mob(carrotless, /*is_food=*/false).consumed);
+  CHECK(feed_mob(carrotless, /*is_food=*/true).fell_in_love);
+  CHECK(carrotless.love_cause.empty());
+
+  // The love runs out after 600 ticks and the mob can fall in love again; a
+  // parent on its post-breeding age cannot, because the age is not 0.
+  cow.in_love = 0;
+  CHECK(cow.can_fall_in_love());
+  CHECK(feed_mob(cow, true).fell_in_love);
+  cow.breed_age = kAnimalParentAgeAfterBreeding;
+  cow.in_love = 0;
+  CHECK(!feed_mob(cow, true).consumed);
+
+  // A baby is fed to grow: a tenth of its remaining ticks, the amount banked in
+  // `forcedAge`, and it was never in love.
+  Mob baby = make_mob("cow", 0.5, 1.0, 0.5);
+  baby.breed_age = kAnimalBabyStartAge;
+  MobFeedResult grew = feed_mob(baby, /*is_food=*/true);
+  CHECK(grew.consumed && grew.aged_up && !grew.fell_in_love);
+  CHECK_EQ(baby.breed_age, -21600);
+  CHECK_EQ(baby.forced_age, 2400);
+  CHECK_EQ(baby.in_love, 0);
+  CHECK(baby.baby() && baby.can_age_up());
+
+  // `ageUp`'s clamp, and the jump at its end: an age that lands exactly on 0 is
+  // replaced by the banked `forcedAge` (`AgeableMob.ageUp`'s own last line).
+  Mob clamped = make_mob("cow", 0.5, 1.0, 0.5);
+  clamped.breed_age = -100;
+  mob_age_up(clamped, 10, /*forced=*/false);
+  CHECK_EQ(clamped.breed_age, 0);
+  CHECK_EQ(clamped.forced_age, 0);
+  CHECK(!clamped.baby());
+
+  // The feeding path cannot reach that line: every feeding is
+  // `floor(remaining / 200)` seconds — the integer division by 20 happens
+  // *before* the tenth-of-a-second floor — which for `remaining >= 200` is
+  // strictly less than the remainder and for `remaining < 200` is zero. Feeding
+  // a baby to adulthood therefore never happens — the age stalls below two
+  // hundred ticks (ten seconds) and the *natural* growth finishes it. This is
+  // why `forced_age` never fires in play, and it is pinned here rather than
+  // asserted in a comment.
+  Mob stalled = make_mob("cow", 0.5, 1.0, 0.5);
+  stalled.breed_age = kAnimalBabyStartAge;
+  int feeds = 0;
+  while (true) {
+    const int before = stalled.breed_age;
+    CHECK(feed_mob(stalled, true).consumed);
+    ++feeds;
+    CHECK(stalled.breed_age != 0); // a feeding never lands on adulthood
+    // `forced_age` accumulates exactly the progress the feedings bought.
+    CHECK_EQ(stalled.forced_age, stalled.breed_age - kAnimalBabyStartAge);
+    if (stalled.breed_age == before)
+      break;
+  }
+  CHECK(stalled.baby());
+  CHECK(feeds > 1 && feeds < 200); // food bites, then stops biting
+  CHECK(stalled.breed_age < 0 && stalled.breed_age > -200);
+  // ...and the tick's own `++age` is what grows it up from there.
+  std::vector<Mob> finishing{stalled};
+  MobEnvironment env = flat_world();
+  int ticks = 0;
+  while (finishing[0].baby() && ticks < 1000) {
+    tick_mobs(finishing, env);
+    ++ticks;
+  }
+  CHECK(!finishing[0].baby());
+  CHECK_EQ(ticks, -stalled.breed_age);
+}
+
+void test_growth_and_love_in_the_tick() {
+  Mob baby = make_mob("cow", 0.5, 1.0, 0.5, /*id=*/7);
+  baby.breed_age = -3;
+  MobEnvironment env = flat_world();
+  std::vector<Mob> mobs{baby};
+  // `AgeableMob.setAge` flips the baby bit exactly on the crossing, so the
+  // report carries `grew_up` once — on the tick the age reaches 0.
+  for (int i = 0; i < 2; ++i) {
+    const MobTickReport report = tick_mobs(mobs, env);
+    CHECK(report.grew_up.empty());
+    CHECK(mobs[0].breed_age == -2 + i);
+  }
+  const MobTickReport crossed = tick_mobs(mobs, env);
+  CHECK_EQ(crossed.grew_up.size(), 1u);
+  CHECK_EQ(crossed.grew_up[0], 7);
+  CHECK_EQ(mobs[0].breed_age, 0);
+  CHECK(!mobs[0].baby());
+  CHECK(tick_mobs(mobs, env).grew_up.empty());
+
+  // An adult's post-breeding age counts down one tick at a time and never
+  // reports a crossing (it was never a baby in this run).
+  Mob parent = make_mob("cow", 0.5, 1.0, 0.5, /*id=*/8);
+  parent.breed_age = 3;
+  parent.in_love = kAnimalInLoveTicks;
+  std::vector<Mob> parents{parent};
+  for (int i = 0; i < 3; ++i)
+    CHECK(tick_mobs(parents, env).grew_up.empty());
+  CHECK_EQ(parents[0].breed_age, 0);
+  // `Animal.aiStep` cleared the love on the first tick (the age was not 0).
+  CHECK_EQ(parents[0].in_love, 0);
+
+  // Love itself is a 600-tick countdown while the age is 0.
+  Mob lover = make_mob("cow", 0.5, 1.0, 0.5, /*id=*/9);
+  lover.in_love = 3;
+  std::vector<Mob> lovers{lover};
+  for (int i = 0; i < 3; ++i)
+    tick_mobs(lovers, env);
+  CHECK_EQ(lovers[0].in_love, 0);
+  CHECK(!lovers[0].is_in_love());
+}
+
+// One run of the pair: how many births the tick reports and where the parents
+// end up. The pair walks toward each other (the goal's own navigation), so the
+// test only supplies the two animals and the flat world.
+struct BreedingRun {
+  std::vector<MobTickReport> reports;
+  std::vector<Mob> mobs;
+};
+
+BreedingRun run_pair(std::vector<Mob> mobs, int ticks) {
+  BreedingRun run;
+  run.mobs = std::move(mobs);
+  MobEnvironment env = flat_world();
+  for (int i = 0; i < ticks; ++i)
+    run.reports.push_back(tick_mobs(run.mobs, env));
+  return run;
+}
+
+void test_breeding() {
+  // Two in-love cows two blocks apart: `BreedGoal` runs its thirty goal ticks
+  // (sixty real ticks on the selector's parity), finds the pair inside three
+  // blocks, and `spawnChildFromBreeding` puts a baby at the initiator's own
+  // position. Both parents take the 6000-tick age and lose their love.
+  Mob a = make_mob("cow", 0.5, 1.0, 0.5, /*id=*/1);
+  Mob b = make_mob("cow", 2.5, 1.0, 0.5, /*id=*/2);
+  a.in_love = kAnimalInLoveTicks;
+  b.in_love = kAnimalInLoveTicks;
+  // Only the initiator was fed by hand: the birth carries that one cause
+  // (`getLoveCause().or(partner::getLoveCause)`).
+  a.love_cause = "Alice";
+  // Tick only until the birth, so the parents can be inspected on the breeding
+  // tick itself — `finalizeSpawnChildFromBreeding`'s `setAge(6000)`.
+  BreedingRun run;
+  run.mobs = {a, b};
+  MobEnvironment env = flat_world();
+  int breed_tick = -1;
+  for (int i = 0; i < 200 && breed_tick < 0; ++i) {
+    run.reports.push_back(tick_mobs(run.mobs, env));
+    if (!run.reports.back().births.empty())
+      breed_tick = i;
+  }
+  CHECK(breed_tick >= 0);
+  CHECK_EQ(run.reports[breed_tick].births.size(), 1u);
+  const MobBirth birth = run.reports[breed_tick].births[0];
+  CHECK(birth.type == mob_by_name("cow"));
+  CHECK(birth.love_cause == "Alice");
+  CHECK(birth.parent_entity_id == 1 || birth.parent_entity_id == 2);
+  CHECK(birth.partner_entity_id != birth.parent_entity_id);
+  CHECK(std::fabs(birth.x - 0.5) < 2.5 && std::fabs(birth.z - 0.5) < 2.5);
+  CHECK(std::fabs(birth.y - 1.0) < 0.5); // `snapTo(this)` at the initiator's feet
+  for (const Mob& mob : run.mobs) {
+    CHECK_EQ(mob.breed_age, kAnimalParentAgeAfterBreeding);
+    CHECK_EQ(mob.in_love, 0);
+    // `resetLove()` clears the cause with the countdown.
+    CHECK(mob.love_cause.empty());
+    CHECK_EQ(mob.mate_entity_id, -1);
+    CHECK(!mob.baby());
+  }
+  // Their love is gone and the 6000-tick cooldown is what blocks a second
+  // birth; the child is the *caller's* to create, so the population is still
+  // two, and the rest of the run only counts the cooldown down.
+  for (int i = breed_tick + 1; i < 200; ++i) {
+    run.reports.push_back(tick_mobs(run.mobs, env));
+    CHECK(run.reports.back().births.empty());
+  }
+  CHECK_EQ(run.mobs.size(), 2u);
+  CHECK_EQ(run.mobs[0].breed_age, kAnimalParentAgeAfterBreeding - (199 - breed_tick));
+  CHECK_EQ(run.mobs[1].breed_age, kAnimalParentAgeAfterBreeding - (199 - breed_tick));
+
+  // Love expires: the same pair twenty blocks apart never mates, and both
+  // clocks run out. (`BreedGoal.canContinueToUse`'s own give-up needs a partner
+  // that stops being in love; with none acquired there is nothing to stop.)
+  Mob far_a = make_mob("cow", 0.5, 1.0, 0.5, /*id=*/3);
+  Mob far_b = make_mob("cow", 20.5, 1.0, 0.5, /*id=*/4);
+  far_a.in_love = kAnimalInLoveTicks;
+  far_b.in_love = kAnimalInLoveTicks;
+  BreedingRun far = run_pair({far_a, far_b}, 700);
+  for (const MobTickReport& report : far.reports)
+    CHECK(report.births.empty());
+  for (const Mob& mob : far.mobs) {
+    CHECK_EQ(mob.in_love, 0);
+    CHECK_EQ(mob.mate_entity_id, -1);
+    CHECK_EQ(mob.breed_age, 0);
+  }
+
+  // `canMate` is same-class only: a cow and a pig in love beside each other
+  // never breed, and neither does a lone cow.
+  Mob cow = make_mob("cow", 0.5, 1.0, 0.5, /*id=*/5);
+  Mob pig = make_mob("pig", 2.5, 1.0, 0.5, /*id=*/6);
+  cow.in_love = kAnimalInLoveTicks;
+  pig.in_love = kAnimalInLoveTicks;
+  for (const MobTickReport& report : run_pair({cow, pig}, 200).reports)
+    CHECK(report.births.empty());
+  Mob lone = make_mob("cow", 0.5, 1.0, 0.5, /*id=*/10);
+  lone.in_love = kAnimalInLoveTicks;
+  for (const MobTickReport& report : run_pair({lone}, 200).reports)
+    CHECK(report.births.empty());
+  CHECK_EQ(run_pair({lone}, 200).mobs[0].mate_entity_id, -1);
+
+  // One in love and one not: `canMate` wants both, at acquisition and at
+  // continuation.
+  Mob lover = make_mob("cow", 0.5, 1.0, 0.5, /*id=*/11);
+  Mob cold = make_mob("cow", 2.5, 1.0, 0.5, /*id=*/12);
+  lover.in_love = kAnimalInLoveTicks;
+  for (const MobTickReport& report : run_pair({lover, cold}, 200).reports)
+    CHECK(report.births.empty());
+
+  // A partner that loses its love mid-approach stops the goal: the one in love
+  // drops its partner and never breeds. (Ten blocks apart so the walk cannot
+  // reach the three-block breed distance before the short love runs out.)
+  Mob seeker = make_mob("cow", 0.5, 1.0, 0.5, /*id=*/13);
+  Mob quitter = make_mob("cow", 10.5, 1.0, 0.5, /*id=*/14);
+  seeker.in_love = kAnimalInLoveTicks;
+  quitter.in_love = 5;
+  for (const MobTickReport& report : run_pair({seeker, quitter}, 100).reports)
+    CHECK(report.births.empty());
+
+  // A mob that is not an `Animal` cannot breed however it is marked up.
+  Mob zombie_a = make_mob("zombie", 0.5, 1.0, 0.5, /*id=*/15);
+  Mob zombie_b = make_mob("zombie", 2.5, 1.0, 0.5, /*id=*/16);
+  zombie_a.in_love = kAnimalInLoveTicks;
+  zombie_b.in_love = kAnimalInLoveTicks;
+  for (const MobTickReport& report : run_pair({zombie_a, zombie_b}, 200).reports)
+    CHECK(report.births.empty());
+}
+
+// `FollowParentGoal` (Phase 4 milestone I's follow-up): the same-class adult a
+// baby walks to, the three-block refusal that starts and ends the goal, the
+// box the candidate query lives in, the grow-up/death/range rules that let the
+// parent go, the five-goal-tick re-plan countdown, and the goal's own speed
+// modifier.
+void test_follow_parent() {
+  // The registration's speedModifier is per animal, not one shared default:
+  // `new FollowParentGoal(this, 1.1)` for the pig, sheep and chicken against
+  // the cow's 1.25 (1.1 is the stroll's own number, so only the cow would be
+  // distinguishable by watching a walk).
+  CHECK_NEAR(mob_by_name("cow")->follow_parent_speed, 1.25, 1e-6);
+  CHECK_NEAR(mob_by_name("pig")->follow_parent_speed, 1.1, 1e-6);
+  CHECK_NEAR(mob_by_name("sheep")->follow_parent_speed, 1.1, 1e-6);
+  CHECK_NEAR(mob_by_name("chicken")->follow_parent_speed, 1.1, 1e-6);
+  // A mob that has no follow goal carries no modifier at all.
+  CHECK_NEAR(mob_by_name("zombie")->follow_parent_speed, 0.0, 1e-6);
+
+  MobEnvironment env = flat_world();
+  const auto gap_sqr = [](const Mob& a, const Mob& b) {
+    const double dx = a.x - b.x;
+    const double dy = a.y - b.y;
+    const double dz = a.z - b.z;
+    return dx * dx + dy * dy + dz * dz;
+  };
+  // A baby cow with an adult five blocks east. The adult holds its stroll on a
+  // long cooldown so only the baby moves.
+  const auto make_baby = [](double x, int32_t id) {
+    Mob mob = make_mob("cow", x, 1.0, 0.5, id);
+    mob.breed_age = kAnimalBabyStartAge;
+    return mob;
+  };
+  const auto make_parent = [](double x, int32_t id) {
+    Mob mob = make_mob("cow", x, 1.0, 0.5, id);
+    mob.stray_cooldown = 1000;
+    return mob;
+  };
+
+  // --- acquisition and the three-block stop --------------------------------
+  // Entity id 0 makes the first tick (age 1) a full selector tick, so the goal
+  // acquires its parent there and plans its first path; `start()` zeroes the
+  // countdown, so that same tick re-plans and the countdown reads five.
+  {
+    std::vector<Mob> mobs{make_baby(0.5, 0), make_parent(5.5, 1)};
+    const MobTickReport first = tick_mobs(mobs, env);
+    CHECK_EQ(mobs[0].parent_entity_id, 1);
+    CHECK(mobs[0].goal == MobGoal::FollowParent);
+    CHECK_EQ(mobs[0].follow_repath, kAnimalFollowRepathTicks);
+    CHECK(mobs[0].has_path_goal);
+    CHECK_NEAR(mobs[0].path_to_x, 5.5, 1e-9);
+    CHECK(first.moved.size() == 1u && first.moved[0] == 0);
+    // Walking east, to the parent: the first tick only turns the mob (it was
+    // not `on_ground` for the acceleration yet), the second carries it.
+    tick_mobs(mobs, env);
+    CHECK(mobs[0].x > 0.5);
+    // An adult never follows: it has no parent, whatever a baby does.
+    CHECK_EQ(mobs[1].parent_entity_id, -1);
+    CHECK(mobs[1].goal != MobGoal::FollowParent);
+
+    // The baby closes the five blocks, the goal drops the parent at the same
+    // three-block line that refused `canUse`, and the stroll that takes over is
+    // pulled back once it carries the baby out past three again — the goal runs
+    // while the gap is in [3, 16]. Every stroll here runs west (the pinned
+    // `unit_random`), so the cycle is the two-block leg, a hundred-tick rest and
+    // another leg out before the goal engages again.
+    bool stopped_inside_three = false;
+    bool reacquired = false;
+    for (int i = 0; i < 240; ++i) {
+      tick_mobs(mobs, env);
+      if (gap_sqr(mobs[0], mobs[1]) < kAnimalFollowMinDistanceSqr && mobs[0].parent_entity_id == -1)
+        stopped_inside_three = true;
+      if (stopped_inside_three && mobs[0].goal == MobGoal::FollowParent)
+        reacquired = true;
+    }
+    CHECK(stopped_inside_three);
+    CHECK(reacquired);
+    CHECK(gap_sqr(mobs[0], mobs[1]) < 5.0 * 5.0);
+  }
+
+  // --- the nearest candidate is what the three-block line measures ---------
+  // Two adults, the near one inside three blocks and the far one six out: the
+  // nearest wins the scan and refuses the goal outright, so the baby does not
+  // "skip" to the one it *may* follow. The refusal hands the tick to the
+  // stroll, which is what carries the baby away until a parent is out of the
+  // three blocks again.
+  {
+    std::vector<Mob> mobs{make_baby(0.5, 0), make_parent(3.0, 1), make_parent(6.5, 2)};
+    tick_mobs(mobs, env);
+    CHECK_EQ(mobs[0].parent_entity_id, -1);
+    CHECK(mobs[0].goal == MobGoal::Stroll);
+  }
+  // The same pair with the near adult moved out to four blocks: the near one is
+  // the parent, not the far one.
+  {
+    std::vector<Mob> mobs{make_baby(0.5, 0), make_parent(4.5, 1), make_parent(7.5, 2)};
+    tick_mobs(mobs, env);
+    CHECK_EQ(mobs[0].parent_entity_id, 1);
+  }
+
+  // --- what counts as a parent ---------------------------------------------
+  // Another animal is not a parent (the query is `animal.getClass()`): a pig.
+  {
+    Mob pig = make_mob("pig", 4.5, 1.0, 0.5, /*id=*/1);
+    pig.stray_cooldown = 1000;
+    std::vector<Mob> mobs{make_baby(0.5, 0), pig};
+    tick_mobs(mobs, env);
+    CHECK_EQ(mobs[0].parent_entity_id, -1);
+  }
+  // Nor is a baby: `parent.getAge() < 0` skips every candidate that is not an
+  // adult — which is also what skips the baby's own box in the query.
+  {
+    std::vector<Mob> mobs{make_baby(0.5, 0), make_baby(4.5, 1)};
+    tick_mobs(mobs, env);
+    CHECK_EQ(mobs[0].parent_entity_id, -1);
+  }
+  // ... and neither is one that is already gone: a removed adult is not in the
+  // level's entity list, and neither is a dead one.
+  {
+    Mob adult = make_parent(4.5, 1);
+    adult.removed = true;
+    std::vector<Mob> mobs{make_baby(0.5, 0), adult};
+    tick_mobs(mobs, env);
+    CHECK_EQ(mobs[0].parent_entity_id, -1);
+  }
+
+  // --- the box the query lives in ------------------------------------------
+  // Horizontal: `getBoundingBox().inflate(8.0, 4.0, 8.0)` against the adult's
+  // own box is a reach of 8 + both half widths — 8.675 for two cows — and
+  // `AABB.intersects` is strict, so 8.5 blocks of gap is in and 8.8 is out.
+  {
+    std::vector<Mob> mobs{make_baby(0.5, 0), make_parent(9.0, 1)};
+    tick_mobs(mobs, env);
+    CHECK_EQ(mobs[0].parent_entity_id, 1);
+  }
+  {
+    std::vector<Mob> mobs{make_baby(0.5, 0), make_parent(9.3, 1)};
+    tick_mobs(mobs, env);
+    CHECK_EQ(mobs[0].parent_entity_id, -1);
+  }
+  // Vertical: the top of the query is the *baby's* own height (0.7) plus four,
+  // so feet 4.0 above the baby's are in and 4.8 are out.
+  {
+    Mob adult = make_parent(4.5, 1);
+    adult.y = 5.0;
+    std::vector<Mob> mobs{make_baby(0.5, 0), adult};
+    tick_mobs(mobs, env);
+    CHECK_EQ(mobs[0].parent_entity_id, 1);
+  }
+  {
+    Mob adult = make_parent(4.5, 1);
+    adult.y = 5.8;
+    std::vector<Mob> mobs{make_baby(0.5, 0), adult};
+    tick_mobs(mobs, env);
+    CHECK_EQ(mobs[0].parent_entity_id, -1);
+  }
+
+  // --- the rules that let a held parent go ---------------------------------
+  // Each run acquires its parent on the first tick and then breaks one rule.
+  {
+    // Back inside three blocks (`distSqr < 9.0`) — the same line that refuses
+    // `canUse`: the parent is dropped and the stroll takes the tick.
+    std::vector<Mob> mobs{make_baby(0.5, 0), make_parent(5.5, 1)};
+    tick_mobs(mobs, env);
+    CHECK_EQ(mobs[0].parent_entity_id, 1);
+    mobs[1].x = 2.0; // a gap of 1.5
+    tick_mobs(mobs, env);
+    CHECK_EQ(mobs[0].parent_entity_id, -1);
+    CHECK(mobs[0].goal == MobGoal::Stroll);
+  }
+  {
+    // Past sixteen blocks (`distSqr > 256.0`), which is also past the query's
+    // box, so the goal cannot come back on the same tick.
+    std::vector<Mob> mobs{make_baby(0.5, 0), make_parent(5.5, 1)};
+    tick_mobs(mobs, env);
+    CHECK_EQ(mobs[0].parent_entity_id, 1);
+    mobs[1].x = 20.5; // a gap of 20
+    tick_mobs(mobs, env);
+    CHECK_EQ(mobs[0].parent_entity_id, -1);
+  }
+  {
+    // A dead parent (`!parent.isAlive()`): the death is recorded on that tick
+    // and the baby's goal lets the parent go on the same one.
+    std::vector<Mob> mobs{make_baby(0.5, 0), make_parent(5.5, 1)};
+    tick_mobs(mobs, env);
+    CHECK_EQ(mobs[0].parent_entity_id, 1);
+    mobs[1].health = 0.0f;
+    const MobTickReport dead = tick_mobs(mobs, env);
+    CHECK_EQ(dead.deaths.size(), 1u);
+    CHECK_EQ(mobs.size(), 1u); // the death erased it from the population
+    CHECK_EQ(mobs[0].parent_entity_id, -1);
+  }
+  {
+    // The grow-up crossing: both `canUse` and `canContinueToUse` want an age
+    // below zero, so the tick the age reaches 0 is the tick the goal stops.
+    std::vector<Mob> mobs{make_baby(0.5, 0), make_parent(5.5, 1)};
+    tick_mobs(mobs, env);
+    CHECK_EQ(mobs[0].parent_entity_id, 1);
+    mobs[0].breed_age = -1; // the next `++age` crosses 0
+    const MobTickReport grown = tick_mobs(mobs, env);
+    CHECK_EQ(grown.grew_up.size(), 1u);
+    CHECK(!mobs[0].baby());
+    CHECK_EQ(mobs[0].parent_entity_id, -1);
+    CHECK(mobs[0].goal == MobGoal::Stroll);
+  }
+
+  // --- the re-plan countdown ------------------------------------------------
+  // `tick()` is `if (--timeToRecalcPath > 0) return; timeToRecalcPath =
+  // adjustedTickDelay(10); navigation.moveTo(parent, speed)`. Entity id 0 makes
+  // the selector's full ticks land on age 1 and then every even age, and a
+  // re-plan shows itself: `path_to_x` is the position the path was built
+  // toward, so a parent that moves without one leaves it where it was.
+  {
+    std::vector<Mob> mobs{make_baby(0.5, 0), make_parent(7.5, 1)};
+    tick_mobs(mobs, env); // age 1: the acquisition and the run's first `moveTo`
+    CHECK_EQ(mobs[0].follow_repath, kAnimalFollowRepathTicks);
+    CHECK_NEAR(mobs[0].path_to_x, 7.5, 1e-9);
+    mobs[1].x = 9.5; // two blocks further out: inside the sixteen, past the box
+    for (int age = 2; age <= 9; ++age) {
+      tick_mobs(mobs, env);
+      CHECK_NEAR(mobs[0].path_to_x, 7.5, 1e-9); // no `moveTo` yet
+    }
+    CHECK_EQ(mobs[0].follow_repath, 1); // the then-current plan is spent
+    tick_mobs(mobs, env);               // age 10: the fifth goal tick re-plans
+    CHECK_EQ(mobs[0].follow_repath, kAnimalFollowRepathTicks);
+    CHECK_NEAR(mobs[0].path_to_x, 9.5, 1e-9);
+  }
+
+  // --- the walk is at the registration's speed ------------------------------
+  // `MoveControl` walks at `speedModifier * getSpeed()`, the goal's own
+  // registration being where the modifier comes from, and `move_mob`'s
+  // acceleration is sized so the distance the mob *covers* per tick settles on
+  // that speed: a straight walk along +x reads it back after a settle-in.
+  const auto walk_speed = [&env](const char* animal) {
+    Mob baby = make_mob(animal, 0.5, 1.0, 0.5, /*id=*/0);
+    baby.breed_age = kAnimalBabyStartAge;
+    // Eight blocks out: inside the scan's box and well clear of the three the
+    // goal stops at, so the whole measured stretch is a follow.
+    Mob parent = make_mob(animal, 8.5, 1.0, 0.5, /*id=*/1);
+    parent.stray_cooldown = 1000;
+    std::vector<Mob> mobs{baby, parent};
+    for (int i = 0; i < 20; ++i)
+      tick_mobs(mobs, env);
+    const double before = mobs[0].x;
+    for (int i = 0; i < 10; ++i)
+      tick_mobs(mobs, env);
+    CHECK_EQ(mobs[0].parent_entity_id, 1);
+    return (mobs[0].x - before) / 10.0;
+  };
+  CHECK_NEAR(walk_speed("cow"), mob_speed_per_tick(*mob_by_name("cow")) * 1.25, 2e-4);
+  CHECK_NEAR(walk_speed("pig"), mob_speed_per_tick(*mob_by_name("pig")) * 1.1, 2e-4);
+  CHECK_NEAR(walk_speed("sheep"), mob_speed_per_tick(*mob_by_name("sheep")) * 1.1, 2e-4);
+  CHECK_NEAR(walk_speed("chicken"), mob_speed_per_tick(*mob_by_name("chicken")) * 1.1, 2e-4);
 }
 
 void test_packets() {
@@ -687,8 +1535,8 @@ void test_packets() {
   CHECK(mc::server::pack_degrees(270.0f) == 192);
 
   uint8_t uuid[16] = {0};
-  const std::vector<uint8_t> spawn = mc::server::make_mob_spawn(
-      7, uuid, 151, 1.5, 2.5, 3.5, 90.0f, -30.0f, 90.0f);
+  const std::vector<uint8_t> spawn =
+      mc::server::make_mob_spawn(7, uuid, 151, 1.5, 2.5, 3.5, 90.0f, -30.0f, 90.0f);
   // varint packet id (0x01), varint entity id, uuid, varint type, three f64,
   // LpVec3 (one 0x00 byte), pitch, yaw, head yaw, varint data.
   CHECK(spawn.size() == 2 + 16 + 2 + 24 + 1 + 3 + 1);
@@ -702,7 +1550,7 @@ void test_packets() {
 
   // set_entity_data carrying health: LivingEntity.DATA_HEALTH is index 9 and the
   // value is a FLOAT (serializer 3), then the 0xFF terminator.
-  const std::vector<uint8_t> health = mc::server::make_mob_health(7, 17.5f);
+  const std::vector<uint8_t> health = mc::server::make_health_word(7, 17.5f);
   CHECK(health.size() == 1 + 1 + 1 + 1 + 4 + 1);
   CHECK(health[0] == mc::protocol::kPlaySetEntityDataId);
   CHECK(health[1] == 7);
@@ -714,6 +1562,60 @@ void test_packets() {
   CHECK(health[5] == 0x8C);
   CHECK(health[6] == 0x00);
   CHECK(health[7] == 0x00);
+
+  // The shared flags byte: `Entity.DATA_SHARED_FLAGS_ID` is index 0 and the
+  // bit that matters here is `Entity.FLAG_ONFIRE` (0), with `FLAG_GLOWING` (6)
+  // on a mob that has Glowing. They live in *one* byte — as do the bits a player
+  // can raise and a mob cannot (`FLAG_SHIFT_KEY_DOWN` 1, `FLAG_SPRINTING` 3,
+  // `FLAG_INVISIBLE` 5) — so a sender that knows about only one of them erases
+  // the others, and the byte is built in one place (`shared_flags_byte`).
+  CHECK_EQ(static_cast<int>(mc::server::kSharedFlagOnFire), 1 << 0);
+  CHECK_EQ(static_cast<int>(mc::server::kSharedFlagShiftKeyDown), 1 << 1);
+  CHECK_EQ(static_cast<int>(mc::server::kSharedFlagSprinting), 1 << 3);
+  CHECK_EQ(static_cast<int>(mc::server::kSharedFlagInvisible), 1 << 5);
+  CHECK_EQ(static_cast<int>(mc::server::kSharedFlagGlowing), 1 << 6);
+  const std::vector<uint8_t> flags =
+      mc::server::make_shared_flags(7, mc::server::shared_flags_byte(true, true, true, true, true));
+  CHECK_EQ(flags.size(), 1u + 1u + 1u + 1u + 1u + 1u); // id, entity id, index, type, byte, end
+  CHECK(flags[0] == mc::protocol::kPlaySetEntityDataId);
+  CHECK(flags[1] == 7);
+  CHECK(flags[2] == mc::server::kSharedFlagsIndex);
+  CHECK(flags[3] == mc::server::kByteSerializerId);
+  CHECK(flags[4] == 0x6B); // on fire, sneak, sprint, invisible and glowing together
+  CHECK(flags[5] == 0xFF);
+  auto byte = [](bool on_fire, bool glowing, bool invisible = false, bool sneak = false,
+                 bool sprinting = false) {
+    return mc::server::make_shared_flags(
+        7, mc::server::shared_flags_byte(on_fire, glowing, invisible, sneak, sprinting))[4];
+  };
+  CHECK(byte(false, true) == 0x40);
+  CHECK(byte(true, false) == 0x01);
+  CHECK(byte(false, false) == 0x00);
+  CHECK(byte(false, false, true) == 0x20);
+  CHECK(byte(false, false, false, true) == 0x02);
+  CHECK(byte(false, false, false, false, true) == 0x08);
+
+  // The other byte of a LivingEntity's synched data:
+  // `DATA_LIVING_ENTITY_FLAGS` is the *first* of LivingEntity's own values, so
+  // 8, one ahead of health — and the one bit this server can raise is
+  // `isUsingItem`'s (0x01); 0x02 (which hand) and 0x04 (the mace's spin) have no
+  // writer here.
+  CHECK_EQ(static_cast<int>(mc::server::kLivingEntityFlagsIndex), 8);
+  CHECK_EQ(static_cast<int>(mc::server::kLivingEntityFlagsIndex + 1),
+           static_cast<int>(mc::server::kLivingEntityHealthIndex));
+  CHECK_EQ(static_cast<int>(mc::server::kLivingEntityFlagUsingItem), 1);
+  CHECK(mc::server::living_entity_flags_byte(false) == 0x00);
+  CHECK(mc::server::living_entity_flags_byte(true) == 0x01);
+  CHECK(mc::server::living_entity_flags_byte(false, true, true) == 0x06);
+  const std::vector<uint8_t> using_item =
+      mc::server::make_living_entity_flags(7, mc::server::living_entity_flags_byte(true));
+  CHECK_EQ(using_item.size(), 1u + 1u + 1u + 1u + 1u + 1u);
+  CHECK(using_item[0] == mc::protocol::kPlaySetEntityDataId);
+  CHECK(using_item[1] == 7);
+  CHECK(using_item[2] == mc::server::kLivingEntityFlagsIndex);
+  CHECK(using_item[3] == mc::server::kByteSerializerId);
+  CHECK(using_item[4] == 0x01); // the shield is up
+  CHECK(using_item[5] == 0xFF); // end of synched data
 }
 
 } // namespace
@@ -726,6 +1628,7 @@ int main() {
   test_target_needs_sight();
   test_target_memory_after_line_of_sight_breaks();
   test_hurt_provokes_the_chase();
+  test_retaliation();
   test_target_is_not_swapped();
   test_blind_mob_cannot_hit();
   test_hostile_chase_and_attack();
@@ -734,10 +1637,17 @@ int main() {
   test_hurt_armour_and_window();
   test_hurt_knockback_and_death();
   test_fall_damage_kills();
+  test_below_world_discard();
   test_hurt_then_tick_reports_hurt();
   test_fire_burns_a_mob();
+  test_spectral_glow_on_a_mob();
   test_attack_reach();
   test_mob_loot();
+  test_animal_food_table();
+  test_feeding();
+  test_growth_and_love_in_the_tick();
+  test_breeding();
+  test_follow_parent();
   test_packets();
   if (failures == 0)
     std::printf("mob: all checks passed\n");

@@ -8,7 +8,11 @@ once, several times, with every run's output kept so a failure can be read
 instead of guessed at. `ctest -j4` on a loaded box has produced flakes in several
 different files over this project's life (four in the milestone-G record, then
 `mobs`, `consume-wire`, `tnt-wire` and `thrown-potion-wire`), and each one needed
-the *evidence* to decide whether it was the feature or the harness.
+the *evidence* to decide whether it was the feature or the harness. The
+natural-spawn class among them is closed at the source now: every wire test's
+server is started mob-free by default (`wire_client.server_env`), so a run this
+script starts has no natural mobs in it either — the population a test sees is
+the population it created.
 
 Two things are measured, not just one:
 

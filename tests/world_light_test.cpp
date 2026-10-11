@@ -542,6 +542,424 @@ void test_world_raw_brightness() {
   CHECK(world->raw_brightness(0, -4096, 0, 0) == 0);
 }
 
+// ---- the write gate ---------------------------------------------------------
+
+// A stable digest of a chunk's own light arrays, the same mix the bench tools
+// use: enough to tell "these arrays moved" from "they did not" without keeping a
+// copy of them.
+uint64_t light_hash(const mc::world::Chunk& chunk) {
+  uint64_t h = 1469598103934665603ull;
+  for (const auto& section : chunk.sections) {
+    for (const std::optional<std::vector<uint8_t>>* layer : {&section.sky_light, &section.block_light}) {
+      if (!*layer) {
+        h = (h ^ 0xFFull) * 1099511628211ull;
+        continue;
+      }
+      for (const uint8_t b : **layer)
+        h = (h ^ b) * 1099511628211ull;
+    }
+  }
+  return h;
+}
+
+// `LightWorld::set_block_state` marks a chunk only when the written state's
+// *kinds* (dampening and emission) differ from the state it replaced. That is a
+// claim about the engine — two states with the same kinds cannot move any light
+// — and this is its falsification test at the real entry point: apply the write,
+// relight, and compare the chunk's own arrays with what they held. Light that
+// moved while nothing was marked is a chunk the client keeps reading stale until
+// some unrelated write happens to relight it.
+void test_the_write_gate_against_the_light_itself() {
+  struct Case {
+    const char* what;
+    const char* before;
+    const char* after;
+    // Whether the light must move. A state swap the engine cannot tell apart by
+    // dampening and emission must not; everything else here must, and the emitter
+    // cases are the ones that catch a seeding bound that is too low.
+    bool moves;
+  };
+  // A swap at one mid-air cell (y 20) of a column whose only other block is a
+  // stone floor at y 0. The first two are the gate's bread and butter; then the
+  // writes `light_kinds` does *not* describe — a full cube that blocks motion
+  // but not light (glass, ice), one that does neither (a torch) — and the shadow
+  // of a block that is both. y 20 is above the whole region's motion-blocking
+  // height (the floor's 1), which is what makes the emitter cases adversarial.
+  const Case cases[] = {
+      {"air->glowstone (emission)", "minecraft:air", "minecraft:glowstone", true},
+      {"glowstone->air (removal)", "minecraft:glowstone", "minecraft:air", true},
+      {"stone->dirt (same kinds)", "minecraft:stone", "minecraft:dirt", false},
+      {"stone->glass (dampening)", "minecraft:stone", "minecraft:glass", true},
+      {"glass->stone (dampening)", "minecraft:glass", "minecraft:stone", true},
+      {"air->glass (motion only)", "minecraft:air", "minecraft:glass", false},
+      {"air->ice (motion only)", "minecraft:air", "minecraft:ice", false},
+      {"air->stone (shadow)", "minecraft:air", "minecraft:stone", true},
+      {"air->oak_leaves (dampening 1)", "minecraft:air", "minecraft:oak_leaves", true},
+      {"air->torch (emitter, no collision)", "minecraft:air", "minecraft:torch", true},
+      {"air->soul_torch (emitter, no collision)", "minecraft:air", "minecraft:soul_torch", true},
+      {"air->fire (emitter, no collision)", "minecraft:air", "minecraft:fire", true},
+  };
+  std::printf("-- the write gate against the light itself\n");
+
+  // A four-section world whose chunk (0,0) is a stone floor at y 0 and nothing
+  // else: its whole heightmap is the floor's 1, so an emitter anywhere above
+  // stands above the entire region's heightmap.
+  const auto floored = [] {
+    auto world = std::make_shared<mc::world::MemoryWorld>(/*min_section_y=*/0, /*section_count=*/4);
+    auto light = std::make_shared<mc::world::LightWorld>(world);
+    for (int x = 0; x < 16; ++x)
+      for (int z = 0; z < 16; ++z)
+        light->set_block_state(0, 0, x, 0, z, key("minecraft:stone"));
+    return std::pair{world, light};
+  };
+  // Relight chunk (0,0) and answer it as the world holds it.
+  const auto relit = [](mc::world::MemoryWorld& world) {
+    mc::world::relight_world_chunk(0, 0, world);
+    return world.load_chunk(0, 0);
+  };
+  // One cell of a chunk that came back — -1 for a chunk that did not, so a
+  // missing chunk fails a check instead of crashing on it.
+  const auto level = [](const std::optional<mc::world::Chunk>& chunk, int x, int y, int z,
+                        mc::world::LightLayer layer) {
+    return chunk ? mc::world::chunk_light_level(*chunk, x, y, z, layer) : -1;
+  };
+
+  for (const Case& c : cases) {
+    auto [world, light] = floored();
+    if (std::string(c.before) != "minecraft:air")
+      light->set_block_state(0, 0, 8, 20, 8, key(c.before));
+    light->take_dirty_chunks();
+    // The world's light is current before the write under test, so a difference
+    // afterwards can only come from that write.
+    mc::world::relight_world_chunk(0, 0, *world);
+    const auto before_chunk = world->load_chunk(0, 0);
+    const uint64_t before_hash = before_chunk ? light_hash(*before_chunk) : 0;
+
+    light->set_block_state(0, 0, 8, 20, 8, key(c.after));
+    const bool marked = !light->take_dirty_chunks().empty();
+    mc::world::relight_world_chunk(0, 0, *world);
+    const auto after_chunk = world->load_chunk(0, 0);
+    const uint64_t after_hash = after_chunk ? light_hash(*after_chunk) : 0;
+    const bool moved = before_hash != after_hash;
+
+    std::printf("  %-42s kinds %3d->%3d  %-8s %s\n", c.what,
+                mc::world::light_kinds(key(c.before)), mc::world::light_kinds(key(c.after)),
+                marked ? "marked" : "unmarked", moved ? "MOVED" : "same");
+    if (moved && !marked)
+      std::printf("  MISSED MARK: %s moved the light without marking the chunk\n", c.what);
+    if (moved != c.moves)
+      std::printf("  %s: expected the light to %s\n", c.what, c.moves ? "move" : "stay");
+    CHECK(!moved || marked);
+    CHECK(moved == c.moves);
+  }
+
+  // The level that light has to be, not merely that it moved: a torch's own cell
+  // is its emission (14) and air a step from it is 13, which only a seeding that
+  // found the torch *and* a flood that carried it can produce. The pair straddles
+  // the old bound exactly — the floor's height is 1, so `top_y` was 2, which made
+  // the torch at y 1 the last cell that scan asked and the one at y 2 the first
+  // it never did.
+  {
+    auto [world, light] = floored();
+    light->set_block_state(0, 0, 8, 1, 8, key("minecraft:torch"));
+    light->set_block_state(0, 0, 8, 2, 8, key("minecraft:torch"));
+    const auto centre = relit(*world);
+    CHECK(level(centre, 8, 1, 8, mc::world::LightLayer::kBlock) == 14);
+    CHECK(level(centre, 8, 2, 8, mc::world::LightLayer::kBlock) == 14);
+    CHECK(level(centre, 8, 3, 8, mc::world::LightLayer::kBlock) == 13);
+    CHECK(level(centre, 9, 1, 8, mc::world::LightLayer::kBlock) == 13);
+    // A torch does not stop the sky, so its own cell keeps the 15 above it.
+    CHECK(level(centre, 8, 2, 8, mc::world::LightLayer::kSky) == 15);
+  }
+
+  // The new bound's clamp: an emitter in the world's topmost cell (y 63 is the
+  // last of a 4-section world), where the section's own top and the region's
+  // coincide. A torch, not a glowstone, for the reason above — a glowstone is
+  // motion-blocking, so it is in the column's own height and `top_y` finds it
+  // with no ceiling at all.
+  {
+    auto [world, light] = floored();
+    light->set_block_state(0, 0, 8, 63, 8, key("minecraft:torch"));
+    const auto centre = relit(*world);
+    CHECK(level(centre, 8, 63, 8, mc::world::LightLayer::kBlock) == 14);
+    CHECK(level(centre, 9, 63, 8, mc::world::LightLayer::kBlock) == 13);
+  }
+
+  // And its region-wide half: the ceiling is the highest emitting section over
+  // all nine slots, so a torch in a *neighbour* — one cell west of this chunk's
+  // edge and 39 cells above its heightmap — is found, and lights this chunk's
+  // own edge cells. Both halves of this one matter: the neighbour's heightmap is
+  // not this chunk's (that column's own `top_y` is 1), and neither is its
+  // section list.
+  {
+    auto [world, light] = floored();
+    CHECK(light->set_block_state(-1, 0, 15, 40, 8, key("minecraft:torch")));
+    const auto centre = relit(*world);
+    CHECK(level(centre, 0, 40, 8, mc::world::LightLayer::kBlock) == 13);
+    CHECK(level(centre, 1, 40, 8, mc::world::LightLayer::kBlock) == 12);
+  }
+}
+
+// ---- the lazy heightmap refresh ---------------------------------------------
+
+// A four-section all-air column at chunk (0,0), the same shape `MemoryWorld`
+// generates: enough for the heightmap path, which needs only sections.
+mc::world::Chunk air_column() {
+  mc::world::Chunk chunk;
+  chunk.x = 0;
+  chunk.z = 0;
+  chunk.min_section_y = 0;
+  chunk.sections.resize(4);
+  for (int i = 0; i < 4; ++i) {
+    mc::world::Section& section = chunk.sections[static_cast<size_t>(i)];
+    section.y = i;
+    section.has_blocks = true;
+    section.block_palette = {key("minecraft:air")};
+    section.block_cells.assign(mc::world::kBlockCellsPerSection, 0);
+  }
+  return chunk;
+}
+
+// `Chunk::set_block_state` marks a column for a heightmap refresh only where
+// `heightmap_predicates_differ` says a height can move, and the refresh then
+// starts its search at the highest cell a write reached. Both halves are the
+// sort of optimization that fails quietly — a missed mark leaves the column
+// answering its *previous* surface, and a stale search start leaves it answering
+// a plausible wrong one — and the light engine reads these same maps for its sky
+// source. So each step of a sequence that raises, drops and raises the column
+// again is compared against a column built from nothing but the same final
+// blocks, and the two names the engine reads are also checked as concrete
+// numbers rather than another run of the same machinery.
+void test_the_lazy_heightmap_refresh_reaches_the_truth() {
+  struct Move {
+    int y;
+    const char* block;
+  };
+  // The heights that matter are the section joins (15/16) and the world's own
+  // ends, where an off-by-one still answers something plausible.
+  const Move moves[] = {
+      {1, "minecraft:stone"},  {63, "minecraft:stone"},      {63, "minecraft:air"},
+      {40, "minecraft:glass"}, {40, "minecraft:air"},        {16, "minecraft:water"},
+      {16, "minecraft:air"},   {16, "minecraft:oak_leaves"}, {15, "minecraft:stone"},
+      {1, "minecraft:air"},
+  };
+  std::printf("-- the lazy heightmap refresh against a column built from scratch\n");
+  mc::world::Chunk lazy = air_column();
+  std::array<std::string, 64> column{}; // the cells still set, by y
+  for (size_t i = 0; i < std::size(moves); ++i) {
+    lazy.set_block_state(8, moves[i].y, 8, key(moves[i].block));
+    column[static_cast<size_t>(moves[i].y)] = moves[i].block;
+
+    // Read in place, which is the path a marked column comes current through
+    // (`Chunk::height_at`) and the one the light engine's sky source takes on a
+    // stored column. Reading a `snapshot` instead would refresh only the copy,
+    // leaving this column's own answer at 0 — and `start_rel` for a stored 0 is
+    // the top of the section stack, so the copy would walk the whole column and
+    // never exercise the search start at all.
+    const int got_motion = mc::world::chunk_motion_blocking_height(lazy, 8, 8);
+    const int got_surface = mc::world::chunk_world_surface_height(lazy, 8, 8);
+
+    // The oracle shares no history with it: the same blocks, in the same order,
+    // into a chunk that has never carried a heightmap, read the same way.
+    mc::world::Chunk oracle = air_column();
+    for (size_t j = 0; j <= i; ++j)
+      oracle.set_block_state(8, moves[j].y, 8, key(moves[j].block));
+    mc::world::chunk_motion_blocking_height(oracle, 8, 8);
+
+    // And the rule itself, stated once here rather than asked of the same
+    // machinery again: `MOTION_BLOCKING` is one past the highest cell
+    // `blocksMotion()` or a fluid occupies, the world surface one past the
+    // highest non-air cell.
+    int want_motion = 0;
+    int want_surface = 0;
+    for (int y = 0; y < 64; ++y) {
+      const std::string& block = column[static_cast<size_t>(y)];
+      if (block.empty() || block == "minecraft:air")
+        continue;
+      want_surface = y + 1;
+      const bool fluid = block == "minecraft:water" || block == "minecraft:lava";
+      if (mc::world::block_blocks_motion(block) || fluid)
+        want_motion = y + 1;
+    }
+    if (got_motion != want_motion || got_surface != want_surface ||
+        lazy.heightmaps != oracle.heightmaps)
+      std::printf("  diverged after move %zu (%s at y %d): motion %d/%d, surface %d/%d\n", i,
+                  moves[i].block, moves[i].y, got_motion, want_motion, got_surface, want_surface);
+    CHECK(got_motion == want_motion);
+    CHECK(got_surface == want_surface);
+    CHECK(lazy.heightmaps == oracle.heightmaps);
+  }
+}
+
+// ---- what the write-out reads -----------------------------------------------
+
+// The write-out emits each of the centre chunk's layer arrays from one array it
+// takes once per (section, layer), instead of asking the 3x3 region for every
+// one of the 4096 cells. That array is the centre chunk's own only because the
+// region's index for a centre-chunk cell *is* the centre chunk's own slot — an
+// identity with two independent terms, which chunk and which section. This pins
+// both: a wrong chunk term would write a neighbour's light into this chunk and a
+// wrong section term another section's, and neither mistake is visible in a
+// world whose nine chunks hold the same terrain, so each case below gives the
+// region somewhere *else* the value could have come from.
+void test_write_out_reads_the_centre() {
+  std::printf("-- the write-out reads the centre chunk's own arrays\n");
+
+  // The chunk term. A glowstone in the west neighbour at that chunk's local x 0
+  // is 16 cells west of this chunk, one past the 15 a level reaches, so no cell
+  // here can see it — while the region's own array for the neighbour holds its
+  // 15 at the same (section, local y, local z) this write-out reads. A slot
+  // built from the wrong chunk index would carry it across.
+  {
+    auto world = std::make_shared<mc::world::MemoryWorld>(/*min_section_y=*/0, /*section_count=*/4);
+    CHECK(world->set_block_state(-1, 0, 0, 16, 8, key("minecraft:glowstone")));
+    // The emitter really is where the distance was measured from.
+    CHECK(world->get_block_state(-1, 0, 0, 16, 8).name == "minecraft:glowstone");
+    mc::world::relight_world_chunk(0, 0, *world);
+    const auto centre = world->load_chunk(0, 0);
+    CHECK(centre.has_value());
+    if (centre) {
+      CHECK(mc::world::chunk_light_level(*centre, 0, 16, 8, mc::world::LightLayer::kBlock) == 0);
+      // Every section of this chunk, not just that one: nothing in it is lit.
+      for (const auto& section : centre->sections)
+        CHECK(!section.block_light.has_value());
+    }
+  }
+
+  // The section term. A glowstone at the bottom of the top section is 17 cells
+  // above the top of section 1, so sections 0 and 1 hold no block light at all
+  // while 2 and 3 do. One array per section, taken with that section's index:
+  // an array reused across the loop (or indexed by a stale section) would put
+  // section 3's light into 0 and 1.
+  {
+    auto world = std::make_shared<mc::world::MemoryWorld>(/*min_section_y=*/0, /*section_count=*/4);
+    CHECK(world->set_block_state(0, 0, 8, 48, 8, key("minecraft:glowstone")));
+    mc::world::relight_world_chunk(0, 0, *world);
+    const auto centre = world->load_chunk(0, 0);
+    CHECK(centre.has_value());
+    if (centre) {
+      CHECK(!centre->sections[0].block_light.has_value());
+      CHECK(!centre->sections[1].block_light.has_value());
+      CHECK(centre->sections[2].block_light.has_value());
+      CHECK(centre->sections[3].block_light.has_value());
+      CHECK(mc::world::chunk_light_level(*centre, 8, 48, 8, mc::world::LightLayer::kBlock) == 15);
+      CHECK(mc::world::chunk_light_level(*centre, 9, 48, 8, mc::world::LightLayer::kBlock) == 14);
+      // The sky rule's own two ends, in the section the source is in: an opaque
+      // block's cell is written dark and the air beside it stays full sky.
+      CHECK(mc::world::chunk_light_level(*centre, 8, 48, 8, mc::world::LightLayer::kSky) == 0);
+      CHECK(mc::world::chunk_light_level(*centre, 9, 48, 8, mc::world::LightLayer::kSky) == 15);
+    }
+  }
+
+  // The smallest region there is: one section, whose centre slot is the last one
+  // the region has (its layer arrays are 9 * 1 * 2 long). Arithmetic sized for
+  // the overworld's 24 would run off the end of this one.
+  {
+    auto world = std::make_shared<mc::world::MemoryWorld>(/*min_section_y=*/0, /*section_count=*/1);
+    CHECK(world->set_block_state(0, 0, 8, 8, 8, key("minecraft:glowstone")));
+    mc::world::relight_world_chunk(0, 0, *world);
+    const auto centre = world->load_chunk(0, 0);
+    CHECK(centre.has_value());
+    if (centre) {
+      CHECK(centre->sections.size() == 1);
+      CHECK(mc::world::chunk_light_level(*centre, 8, 8, 8, mc::world::LightLayer::kBlock) == 15);
+      CHECK(mc::world::chunk_light_level(*centre, 9, 8, 8, mc::world::LightLayer::kBlock) == 14);
+      CHECK(centre->sections[0].block_light.has_value());
+      CHECK(centre->sections[0].sky_light.has_value());
+    }
+  }
+
+  // Empty input: a world with no sections at all. There is no light to compute
+  // and nothing to write out — the caller's own early return, so the loop that
+  // would index an empty region never runs.
+  {
+    auto world = std::make_shared<mc::world::MemoryWorld>(/*min_section_y=*/0, /*section_count=*/0);
+    const mc::world::LightChange nothing =    mc::world::relight_world_chunk(0, 0, *world);
+    CHECK(!nothing.any());
+    const auto centre = world->load_chunk(0, 0);
+    CHECK(!centre.has_value() || centre->sections.empty());
+  }
+}
+
+// ---- the region scratch between relights ------------------------------------
+
+// One layer's arrays, as the world holds them, for a byte-for-byte comparison.
+std::vector<std::optional<std::vector<uint8_t>>> light_arrays(const mc::world::Chunk& chunk,
+                                                             mc::world::LightLayer layer) {
+  std::vector<std::optional<std::vector<uint8_t>>> out;
+  out.reserve(chunk.sections.size());
+  for (const mc::world::Section& section : chunk.sections)
+    out.push_back(layer == mc::world::LightLayer::kSky ? section.sky_light : section.block_light);
+  return out;
+}
+
+// The engine no longer builds its region from scratch on every relight: the
+// light arrays live in one per-thread scratch that survives between calls and is
+// re-sized and re-cleared for whichever chunk comes next. So a relight's answer
+// must not depend on what the *previous* relight left in those bytes — including
+// a previous relight of a chunk with a different section count, which sizes the
+// same buffer differently. This pins both halves through the real entry point:
+// a column relit, then a differently-shaped one, then the first again must come
+// out identical to a column that never shared the scratch; and two same-shaped
+// columns in a row must not leak the first one's light into the second.
+void test_the_region_scratch_between_relights() {
+  std::printf("-- the region scratch is rebuilt for every relight\n");
+  const auto made = [](int sections, const char* block, int y) {
+    auto world = std::make_shared<mc::world::MemoryWorld>(/*min_section_y=*/0, sections);
+    if (block != nullptr)
+      world->set_block_state(0, 0, 8, y, 8, key(block));
+    return world;
+  };
+
+  // A four-section column with a source in its bottom section.
+  auto tall = made(4, "minecraft:glowstone", 8);
+  mc::world::relight_world_chunk(0, 0, *tall);
+  const auto tall_first = tall->load_chunk(0, 0);
+  CHECK(tall_first.has_value());
+  CHECK(mc::world::chunk_light_level(*tall_first, 8, 8, 8, mc::world::LightLayer::kBlock) == 15);
+  CHECK(mc::world::chunk_light_level(*tall_first, 13, 8, 8, mc::world::LightLayer::kBlock) == 10);
+  const auto tall_sky_first = light_arrays(*tall_first, mc::world::LightLayer::kSky);
+  const auto tall_block_first = light_arrays(*tall_first, mc::world::LightLayer::kBlock);
+
+  // The one-section column: the same source, a different section count, so the
+  // shared buffer is re-sized down and re-cleared.
+  auto small = made(1, "minecraft:glowstone", 8);
+  mc::world::relight_world_chunk(0, 0, *small);
+  const auto small_chunk = small->load_chunk(0, 0);
+  CHECK(small_chunk.has_value() && small_chunk->sections.size() == 1);
+  CHECK(mc::world::chunk_light_level(*small_chunk, 8, 8, 8, mc::world::LightLayer::kBlock) == 15);
+  CHECK(mc::world::chunk_light_level(*small_chunk, 9, 8, 8, mc::world::LightLayer::kBlock) == 14);
+
+  // Back to the tall column: every section of both layers, byte for byte.
+  mc::world::relight_world_chunk(0, 0, *tall);
+  const auto tall_again = tall->load_chunk(0, 0);
+  CHECK(tall_again.has_value());
+  CHECK(light_arrays(*tall_again, mc::world::LightLayer::kSky) == tall_sky_first);
+  CHECK(light_arrays(*tall_again, mc::world::LightLayer::kBlock) == tall_block_first);
+
+  // And the oracle: the same column in a world that never shared the scratch.
+  // Its first relight has to equal the interleaved one, so the checks above pin
+  // the *right* answer and not merely that relighting twice agrees with itself.
+  auto oracle = made(4, "minecraft:glowstone", 8);
+  mc::world::relight_world_chunk(0, 0, *oracle);
+  const auto oracle_chunk = oracle->load_chunk(0, 0);
+  CHECK(oracle_chunk.has_value());
+  CHECK(light_arrays(*oracle_chunk, mc::world::LightLayer::kSky) == tall_sky_first);
+  CHECK(light_arrays(*oracle_chunk, mc::world::LightLayer::kBlock) == tall_block_first);
+
+  // Same section count, different content, one after the other. The bytes belong
+  // to the region and not to the world, so a relight that re-sized the buffer
+  // but did not clear it would carry the lit column's light into the dark one.
+  auto lit = made(4, "minecraft:glowstone", 8);
+  auto dark = made(4, nullptr, 0);
+  mc::world::relight_world_chunk(0, 0, *lit);
+  mc::world::relight_world_chunk(0, 0, *dark);
+  const auto dark_chunk = dark->load_chunk(0, 0);
+  CHECK(dark_chunk.has_value());
+  for (const mc::world::Section& section : dark_chunk->sections)
+    CHECK(!section.block_light.has_value());
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -561,6 +979,10 @@ int main(int argc, char** argv) {
   test_sky_darken();
   test_light_update_packet();
   test_world_raw_brightness();
+  test_the_write_gate_against_the_light_itself();
+  test_the_lazy_heightmap_refresh_reaches_the_truth();
+  test_write_out_reads_the_centre();
+  test_the_region_scratch_between_relights();
   test_relight_after_a_write();
   test_relight_against_a_real_chunk(fixtures);
 

@@ -33,6 +33,13 @@ bool get_bit(const std::vector<uint64_t>& words, int bit) {
   return (words[static_cast<size_t>(word)] & (1ULL << (bit % 64))) != 0;
 }
 
+// Chunk coordinates as one map key: x in the high 32 bits, z in the low. Signed
+// coordinates pack straight through `uint32_t` and the pair is unique.
+uint64_t token_key(int cx, int cz) {
+  return (static_cast<uint64_t>(static_cast<uint32_t>(cx)) << 32) |
+         static_cast<uint32_t>(cz);
+}
+
 // The light a chunk holds now, per section: the diff's "before" side.
 std::vector<std::optional<std::vector<uint8_t>>> snapshot_light(const Chunk& chunk,
                                                                LightLayer layer) {
@@ -135,6 +142,13 @@ int WorldInterface::raw_brightness(int x, int y, int z, int sky_darken) const {
   return chunk_raw_brightness(*chunk, x - cx * 16, y, z - cz * 16, sky_darken);
 }
 
+int WorldInterface::light_kinds_at(int cx, int cz, int x, int y, int z) const {
+  // The fallback for a world that cannot read its own palette in place: the
+  // same answer as the read, through the read (see the note on the declaration,
+  // world/world_interface.h).
+  return light_kinds(get_block_state(cx, cz, x, y, z));
+}
+
 int WorldInterface::light_level(LightLayer layer, int x, int y, int z) const {
   const int cx = x >= 0 ? x / 16 : (x - 15) / 16;
   const int cz = z >= 0 ? z / 16 : (z - 15) / 16;
@@ -195,22 +209,54 @@ void copy_chunk_light(const Chunk& from, Chunk& to) {
 // The 3x3 region a chunk is computed over, held as an object so a caller can
 // build it *before* taking a live reference to the centre chunk: the world's
 // own rule is that a `modify_chunk` reference lasts only until the next world
-// operation, and loading the neighbours is one.
+// operation, and borrowing the neighbours is eight more of them.
+//
+// The eight neighbours are *borrowed* from the world, not copied out of it.
+// What the engine reads through a region entry is the cell's palette index
+// (`cell_index_at`), the kinds of that palette entry (`kinds_for`) and the
+// column's motion-blocking height (`chunk_motion_blocking_height`, which may
+// bring a marked column's lazy heightmaps current) — never a neighbour's light
+// arrays: the recompute seeds from the sources it scans, not from what a
+// neighbour already holds. All three live in the stored column, so the ring
+// points at the stored column. `load_chunk` would hand out `Chunk::snapshot()`
+// instead — a ~400 KiB, ~100-allocation copy per neighbour per relight — and,
+// because a snapshot refreshes the *copy* and leaves the store's own marks
+// where they were, the same marked column would pay its heightmap recompute
+// again on every relight that copied it (see `bench_reload`).
+//
+// The loan is `modify_chunk`, the same live reference `relight_world_chunk`
+// already takes for the centre, and it is stable for the ring's lifetime: both
+// stores answer with a column they hold, the loan touches that column's
+// recency, and eviction only happens at a store's 4096-column capacity and
+// always takes its *oldest* residence — never one of the nine just touched. A
+// world that does not hold a column is skipped, exactly as before: the region
+// answers air for it (see the note on `WorldInterface::has_chunk`). A world
+// with a real generator answers that question true for terrain it has not built
+// yet, and that is the point: the eight neighbours' blocks are what this
+// chunk's edge light is computed against, and each neighbour is built and
+// stored once — work the send path was about to do for it anyway.
 class LightRegionRing {
 public:
-  LightRegionRing(int cx, int cz, const WorldInterface& world) {
+  LightRegionRing(int cx, int cz, WorldInterface& world) {
     region_.centre_x = cx;
     region_.centre_z = cz;
-    neighbours_.reserve(8);
     for (int dz = -1; dz <= 1; ++dz) {
       for (int dx = -1; dx <= 1; ++dx) {
         if (dx == 0 && dz == 0)
           continue;
-        auto neighbour = world.load_chunk(cx + dx, cz + dz);
-        if (!neighbour)
+        // Ask before borrowing: a void world that *fabricates* a column for a
+        // chunk it has never seen would otherwise build and *store* nine full
+        // columns per relight, and every cell and column height it fabricates
+        // is the answer this region already gives for an absent neighbour —
+        // air, and the dimension's minimum. A generator world answers true
+        // here instead, on purpose: its miss is real terrain, and the ring is
+        // the caller that has to build it (see `WorldInterface::has_chunk`).
+        if (!world.has_chunk(cx + dx, cz + dz))
           continue;
-        neighbours_.push_back(std::move(*neighbour));
-        region_.set(dx, dz, &neighbours_.back());
+        const auto borrowed = world.modify_chunk(cx + dx, cz + dz);
+        if (!borrowed)
+          continue;
+        region_.set(dx, dz, &borrowed->get());
       }
     }
   }
@@ -219,11 +265,10 @@ public:
   LightRegion& region() { return region_; }
 
 private:
-  std::vector<Chunk> neighbours_;
   LightRegion region_;
 };
 
-LightChange compute_light_against(Chunk& chunk, const WorldInterface& world) {
+LightChange compute_light_against(Chunk& chunk, WorldInterface& world) {
   LightChange change;
   if (chunk.sections.empty())
     return change;
@@ -277,6 +322,9 @@ LightChange relight_world_chunk(int cx, int cz, WorldInterface& world) {
 }
 
 void LightWorld::note_write(int cx, int cz, int lx, int lz, bool whole_chunk) {
+  // (Bumping the content token is deliberately not here: `note_write` is only
+  // reached when the write moved the *light*, and a body carries the blocks
+  // too. `set_block_state` bumps for every write it lands.)
   // Vanilla re-lights a 3x3 *light section* region around a change; the same
   // reach in chunks is this one. A neighbour is only marked when the change is
   // within `kMaxLightLevel - 1` cells of it — a cell 15 steps away can only hold
@@ -296,6 +344,54 @@ void LightWorld::note_write(int cx, int cz, int lx, int lz, bool whole_chunk) {
         dirty_.emplace(cx + dx, cz + dz);
     }
   }
+}
+
+uint64_t LightWorld::token_for_locked(uint64_t key) {
+  const auto it = content_token_.find(key);
+  if (it != content_token_.end())
+    return it->second; // a real token, or 0 for a reference that escaped
+  const uint64_t token = next_token_++;
+  store_token_locked(key, token);
+  return token;
+}
+
+void LightWorld::store_token_locked(uint64_t key, uint64_t token) {
+  content_token_[key] = token;
+  content_token_order_.push_back(key);
+  // The order holds each key at most once: `store_token_locked` is only reached
+  // for an absent key or the one withdraw that can reinstate an evicted one, and
+  // every other move updates an entry that already has its place.
+  while (content_token_order_.size() > kContentTokenEntries) {
+    const uint64_t oldest = content_token_order_.front();
+    content_token_order_.pop_front();
+    content_token_.erase(oldest);
+  }
+}
+
+uint64_t LightWorld::chunk_content_token(int cx, int cz) {
+  std::lock_guard<std::mutex> lock(mu_);
+  return token_for_locked(token_key(cx, cz));
+}
+
+void LightWorld::bump_content_token(int cx, int cz) {
+  std::lock_guard<std::mutex> lock(mu_);
+  const uint64_t key = token_key(cx, cz);
+  const uint64_t token = next_token_++;
+  const auto it = content_token_.find(key);
+  if (it == content_token_.end())
+    store_token_locked(key, token);
+  else
+    it->second = token;
+}
+
+void LightWorld::withdraw_content_token(int cx, int cz) {
+  std::lock_guard<std::mutex> lock(mu_);
+  const uint64_t key = token_key(cx, cz);
+  const auto it = content_token_.find(key);
+  if (it == content_token_.end())
+    store_token_locked(key, 0);
+  else
+    it->second = 0;
 }
 
 std::vector<std::pair<int, int>> LightWorld::take_dirty_chunks() {

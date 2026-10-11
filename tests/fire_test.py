@@ -274,8 +274,14 @@ def read_spawn(body):
     etype, pos = rd_varint(body, pos)
     x, y, z = struct.unpack(">ddd", body[pos:pos + 24])
     pos += 24
+    # LpVec3 (src/protocol/lp_vec.h): a single zero byte is the zero vector;
+    # otherwise two marker bytes, a big-endian u32, and — when the marker's low
+    # three bits say the scale did not fit — a scale varint on the end. A flat
+    # six bytes mis-frames the pitch/yaw/data that follow it.
     first = body[pos]
     pos += 1 if first == 0 else 6
+    if first & 0x4:
+        _, pos = rd_varint(body, pos)
     pitch, yaw, head = body[pos], body[pos + 1], body[pos + 2]
     pos += 3
     data, pos = rd_varint(body, pos)

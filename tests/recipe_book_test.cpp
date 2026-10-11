@@ -22,6 +22,7 @@
 #include "world/item.h"
 #include "world/recipe.h"
 #include "world/recipe_book.h"
+#include "world/trim_table.h"
 
 using namespace mc::world;
 
@@ -79,6 +80,12 @@ struct SlotView {
   std::vector<int32_t> items; // Item / Composite members
   int32_t stack_item = 0;
   int stack_count = 0;
+  // A SmithingTrim demo (kind 8): the base and material it trims, as the item
+  // sets their own displays name, and the pattern holder id the wire carries
+  // (the pattern registry id + 1, since a Holder is written as id + 1).
+  std::vector<int32_t> demo_base;
+  std::vector<int32_t> demo_material;
+  int pattern = -1;
 };
 
 bool read_slot_display(mc::net::Reader& r, SlotView* out) {
@@ -104,6 +111,18 @@ bool read_slot_display(mc::net::Reader& r, SlotView* out) {
     out->stack_item = static_cast<int32_t>(id);
     out->stack_count = static_cast<int>(count);
     return added == 0 && removed == 0; // every result we send carries no components
+  }
+  case 8: { // SmithingTrim (SlotDisplay.SmithingTrimDemoSlotDisplay)
+    SlotView base, material;
+    if (!read_slot_display(r, &base) || !read_slot_display(r, &material))
+      return false;
+    uint32_t pattern = 0;
+    if (!r.varint(&pattern))
+      return false;
+    out->demo_base = base.items;
+    out->demo_material = material.items;
+    out->pattern = static_cast<int>(pattern);
+    return true;
   }
   case 10: { // Composite
     uint32_t n = 0;
@@ -266,6 +285,7 @@ bool read_entry(mc::net::Reader& r, EntryView* out) {
 void test_display_list() {
   const std::vector<RecipeBookDisplay>& all = recipe_book_displays();
   int shaped = 0, shapeless = 0, transmute = 0, furnace = 0, stonecutter = 0, smithing = 0;
+  int smithing_trim = 0;
   for (size_t i = 0; i < all.size(); ++i) {
     const RecipeBookDisplay& display = all[i];
     CHECK(display.recipe != nullptr);
@@ -276,7 +296,12 @@ void test_display_list() {
     CHECK(recipe_book_display(static_cast<int32_t>(i)) == &display);
     const GeneratedRecipe& recipe = *display.recipe;
     CHECK(static_cast<int>(recipe.book_category) <= static_cast<int>(BookCategory::Campfire));
-    CHECK(recipe.result_item != kAirItemId && recipe.result_count >= 1);
+    if (recipe.kind == RecipeKind::SmithingTrim)
+      // A trim recipe has no result item: its result is the base the player
+      // supplies with the pattern's trim component (the demo display).
+      CHECK(recipe.result_item == kAirItemId);
+    else
+      CHECK(recipe.result_item != kAirItemId && recipe.result_count >= 1);
     switch (recipe.kind) {
     case RecipeKind::Shaped:
       ++shaped;
@@ -311,6 +336,10 @@ void test_display_list() {
       CHECK(display.kind == DisplayKind::Smithing);
       break;
     case RecipeKind::SmithingTrim:
+      ++smithing_trim;
+      CHECK(display.kind == DisplayKind::Smithing);
+      CHECK(display.material_count == 0);
+      break;
     case RecipeKind::Special:
       CHECK(false); // never given a display (recipe_book.h)
       break;
@@ -319,15 +348,16 @@ void test_display_list() {
   // Pinned to the table, so a generator change cannot quietly empty the book:
   // 733 shaped, 323 shapeless, 33 transmute recipes (each expanding to one
   // display per material count — 8 apiece in 26.2), 73 + 25 + 9 + 9 cooking,
-  // 319 stonecutting and 12 smithing transforms. The 18 smithing_trim recipes
-  // and the 31 code-driven specials have no display.
+  // 319 stonecutting, 12 smithing transforms and 18 smithing trims. The 31
+  // code-driven specials have no display in vanilla either.
   CHECK(shaped == 733);
   CHECK(shapeless == 323);
   CHECK(transmute == 264);
   CHECK(furnace == 116);
   CHECK(stonecutter == 319);
   CHECK(smithing == 12);
-  CHECK(all.size() == 1767);
+  CHECK(smithing_trim == 18);
+  CHECK(all.size() == 1785);
   CHECK(kRecipeCount == 1585);
 
   // A transmute recipe gets exactly one display per legal material count.
@@ -351,8 +381,9 @@ void test_display_list() {
   CHECK(recipe_book_display(-1) == nullptr);
   CHECK(recipe_book_display(static_cast<int32_t>(all.size())) == nullptr);
   std::printf("  displays: %zu (shaped %d, shapeless %d, transmute %d, furnace %d, stonecutter %d, "
-              "smithing %d)\n",
-              all.size(), shaped, shapeless, transmute, furnace, stonecutter, smithing);
+              "smithing %d + %d trims)\n",
+              all.size(), shaped, shapeless, transmute, furnace, stonecutter, smithing,
+              smithing_trim);
 }
 
 // ---- update_recipes --------------------------------------------------------
@@ -367,8 +398,8 @@ void test_update_recipes() {
   CHECK(r.varint(&sets));
   CHECK(sets == 7);
   static const char* kExpectedKeys[] = {
-      "minecraft:smithing_base",     "minecraft:smithing_template",   "minecraft:smithing_addition",
-      "minecraft:furnace_input",     "minecraft:blast_furnace_input", "minecraft:smoker_input",
+      "minecraft:smithing_base",  "minecraft:smithing_template",   "minecraft:smithing_addition",
+      "minecraft:furnace_input",  "minecraft:blast_furnace_input", "minecraft:smoker_input",
       "minecraft:campfire_input",
   };
   std::vector<int32_t> furnace_input;
@@ -433,8 +464,8 @@ void test_update_recipes() {
     server_side.push_back(recipe->result_item);
   CHECK(!server_side.empty());
   CHECK(stone_results == server_side);
-  std::printf("  update_recipes: 7 property sets, %u stonecutter recipes (%zu for stone)\n", decoded,
-              server_side.size());
+  std::printf("  update_recipes: 7 property sets, %u stonecutter recipes (%zu for stone)\n",
+              decoded, server_side.size());
 }
 
 // ---- recipe_book_add -------------------------------------------------------
@@ -490,16 +521,116 @@ void test_recipe_book_add() {
   CHECK(r.u8(&replace));
   CHECK(replace == 1);
   CHECK(r.at_end());
+  // Every smithing_trim entry, decoded: the result slot is a demo (the base and
+  // the material it trims, plus the pattern holder), and the pattern each entry
+  // writes is the one whose template item its recipe's template cell names. The
+  // 18 patterns have to come out exactly once each — that is what makes the
+  // book's trim page the trim table rather than 18 copies of one pattern.
+  {
+    int trims = 0;
+    bool seen_pattern[18] = {false};
+    for (uint32_t i = 0; i < all.size(); ++i) {
+      const GeneratedRecipe& recipe = *all[i].recipe;
+      if (recipe.kind != RecipeKind::SmithingTrim)
+        continue;
+      ++trims;
+      mc::net::Writer one;
+      write_recipe_book_add(one, {static_cast<int32_t>(i)}, 0, false);
+      const std::vector<uint8_t> entry_bytes = std::move(one).take();
+      mc::net::Reader er(entry_bytes);
+      uint32_t n = 0;
+      CHECK(er.varint(&n));
+      CHECK(n == 1);
+      EntryView entry;
+      CHECK(read_entry(er, &entry));
+      CHECK(entry.category == static_cast<int>(BookCategory::Smithing));
+      const DisplayView& d = entry.display;
+      CHECK(d.kind == static_cast<int>(DisplayKind::Smithing));
+      CHECK(d.station == item("minecraft:smithing_table"));
+      const GeneratedIngredient* cells = recipe_cells(recipe);
+      CHECK(d.ingredients.size() == 3);
+      if (d.ingredients.size() == 3) {
+        CHECK(d.ingredients[0].items == ingredient_items(cells[0])); // template
+        CHECK(d.ingredients[1].items == ingredient_items(cells[1])); // base
+        CHECK(d.ingredients[2].items == ingredient_items(cells[2])); // addition
+      }
+      // The demo: this recipe's base and addition ingredients again, and a
+      // pattern holder that resolves to the pattern whose template item the
+      // recipe's template cell holds.
+      CHECK(d.result.kind == static_cast<int>(SlotKind::SmithingTrim));
+      CHECK(d.result.demo_base == ingredient_items(cells[1]));
+      CHECK(d.result.demo_material == ingredient_items(cells[2]));
+      CHECK(contains(d.result.demo_base, item("minecraft:iron_chestplate")));
+      CHECK(contains(d.result.demo_material, item("minecraft:gold_ingot")));
+      const std::vector<int32_t> template_items = ingredient_items(cells[0]);
+      CHECK(template_items.size() == 1); // a pattern has exactly one template item
+      const int32_t template_item = template_items.empty() ? -1 : template_items.front();
+      int32_t expected = -1;
+      for (uint32_t p = 0; p < kTrimPatternCount; ++p)
+        if (kTrimPatterns[p].template_item == template_item)
+          expected = kTrimPatterns[p].id;
+      CHECK(expected >= 0);
+      CHECK(d.result.pattern == expected + 1); // a Holder is written id + 1
+      if (expected >= 0 && expected < 18)
+        seen_pattern[static_cast<size_t>(expected)] = true;
+      // Three requirement ingredients, the placement's own order.
+      CHECK(entry.requirements.size() == 3);
+      if (entry.requirements.size() == 3) {
+        CHECK(entry.requirements[0] == ingredient_items(cells[0]));
+        CHECK(entry.requirements[1] == ingredient_items(cells[1]));
+        CHECK(entry.requirements[2] == ingredient_items(cells[2]));
+      }
+      uint8_t trim_replace = 1;
+      CHECK(er.u8(&trim_replace));
+      CHECK(trim_replace == 0);
+      CHECK(er.at_end());
+    }
+    CHECK(trims == 18);
+    for (int p = 0; p < 18; ++p)
+      CHECK(seen_pattern[p]);
+  }
+
+  // A transform and a trim share the display kind but not the result slot: the
+  // transform names an item, the trim can only name a demo.
+  {
+    int transforms = 0, demos = 0;
+    for (uint32_t i = 0; i < all.size(); ++i) {
+      if (all[i].recipe->kind != RecipeKind::SmithingTransform &&
+          all[i].recipe->kind != RecipeKind::SmithingTrim)
+        continue;
+      mc::net::Writer one;
+      write_recipe_book_add(one, {static_cast<int32_t>(i)}, 0, false);
+      const std::vector<uint8_t> entry_bytes = std::move(one).take();
+      mc::net::Reader er(entry_bytes);
+      uint32_t n = 0;
+      CHECK(er.varint(&n));
+      CHECK(n == 1);
+      EntryView entry;
+      CHECK(read_entry(er, &entry));
+      if (all[i].recipe->kind == RecipeKind::SmithingTransform) {
+        ++transforms;
+        CHECK(entry.display.result.kind == static_cast<int>(SlotKind::ItemStack));
+        CHECK(entry.display.result.stack_item == all[i].recipe->result_item);
+        CHECK(entry.display.result.stack_count == all[i].recipe->result_count);
+      } else {
+        ++demos;
+        CHECK(entry.display.result.kind == static_cast<int>(SlotKind::SmithingTrim));
+      }
+    }
+    CHECK(transforms == 12);
+    CHECK(demos == 18);
+  }
+
   // The categories have to land in the tabs the crafting book lists, or the
   // client drops the entries without a word: 733 + 323 + 264 crafting, 116
-  // furnace, 25 blasting, 9 smoker, 319 stonecutter, 12 smithing, 9 campfire.
+  // furnace, 25 blasting, 9 smoker, 319 stonecutter, 30 smithing, 9 campfire.
   CHECK(per_category[0] + per_category[1] + per_category[2] + per_category[3] == 1320);
   // Furnace tabs are smelting only: each cooking family has its own tab.
   CHECK(per_category[4] + per_category[5] + per_category[6] == 73);
   CHECK(per_category[7] + per_category[8] == 25);
   CHECK(per_category[9] == 9);
   CHECK(per_category[10] == 319);
-  CHECK(per_category[11] == 12);
+  CHECK(per_category[11] == 30); // 12 transforms + 18 trims
   CHECK(per_category[12] == 9);
 
   // One recipe, the way a later (newly unlocked) entry would arrive.

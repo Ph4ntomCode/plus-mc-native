@@ -186,35 +186,43 @@ SpawnPlayer watcher(double x, double y, double z, bool spectator = false) {
 const GeneratedMob& mob(const char* name) {
   const GeneratedMob* t = mob_by_name(name);
   CHECK(t != nullptr);
-  static const GeneratedMob fallback{"minecraft:?",
-                                     "?",
-                                     0,
-                                     kSpawnMonster,
-                                     0,
-                                     0.6f,
-                                     1.8f,
-                                     20.0f,
-                                     0.23,
-                                     3.0f,
-                                     16.0,
-                                     0.0f,
-                                     5,
-                                     5};
+  // The CHECK above fails the run for a name this table does not know; the
+  // fallback only keeps the caller alive, and it is written field-for-field so a
+  // new column cannot silently shift it.
+  static const GeneratedMob fallback{.name = "minecraft:?",
+                                     .display_name = "?",
+                                     .entity_type_id = 0,
+                                     .category = kSpawnMonster,
+                                     .flags = 0,
+                                     .fire_immune = false,
+                                     .width = 0.6f,
+                                     .height = 1.8f,
+                                     .baby_width = 0.0f,
+                                     .baby_height = 0.0f,
+                                     .max_health = 20.0f,
+                                     .movement_speed = 0.23,
+                                     .attack_damage = 3.0f,
+                                     .follow_range = 16.0,
+                                     .follow_parent_speed = 0.0f,
+                                     .armor = 0.0f,
+                                     .xp_min = 5,
+                                     .xp_max = 5};
   return t ? *t : fallback;
 }
 
 // ---- the generated tables ---------------------------------------------------
 
 void test_generated_tables() {
-  // `minecraft:plains`'s monster list: nine entries in the data pack, of which
-  // exactly two (spider, zombie) are types world/mob_table.h can create — so the
-  // weight total the pick renormalizes over is 100 + 90, not the pack's 615.
+  // `minecraft:plains`'s monster list: nine entries in the data pack, and every
+  // one of them is now a type world/mob_table.h can create (the table carries
+  // every living entity type), so the weight total the pick renormalizes over is
+  // the pack's own sum: 100 + 90 + 5 + 5 + 100 + 100 + 100 + 10 + 5 = 515.
   const BiomeSpawnList monsters = biome_spawn_list("minecraft:plains", kSpawnMonster);
   CHECK_EQ(monsters.count, 9);
-  CHECK_EQ(monsters.weight_total, 190);
+  CHECK_EQ(monsters.weight_total, 515);
   const BiomeSpawnList animals = biome_spawn_list("minecraft:plains", kSpawnCreature);
   CHECK_EQ(animals.count, 6);
-  CHECK_EQ(animals.weight_total, 40); // sheep 12 + pig 10 + chicken 10 + cow 8
+  CHECK_EQ(animals.weight_total, 46); // sheep 12 + pig 10 + chicken 10 + cow 8 + horse 5 + donkey 1
   // A category the biome does not list, and a biome that lists nothing at all.
   CHECK(biome_spawn_list("minecraft:plains", kSpawnWaterCreature).empty());
   CHECK(biome_spawn_list("minecraft:the_void", kSpawnMonster).empty());
@@ -229,14 +237,29 @@ void test_generated_tables() {
   }
   CHECK(!biome_spawn_cost("minecraft:plains", "minecraft:zombie").has_value());
 
-  // `SpawnPlacements`: the registration for each of the six mobs this engine has.
+  // `SpawnPlacements`: the registration for a type is only *usable* when its
+  // spawn-rule predicate is one this engine implements — the mob table now
+  // carries every living entity type, so the check is over both halves: the
+  // shared predicates resolve and the mob-specific ones stay refused.
   CHECK_EQ(spawn_placement_of(mob("minecraft:zombie"))->placement, kPlacementOnGround);
   CHECK_EQ(spawn_placement_of(mob("minecraft:zombie"))->rule, kSpawnRuleMonster);
   CHECK_EQ(spawn_placement_of(mob("minecraft:spider"))->rule, kSpawnRuleMonster);
+  CHECK_EQ(spawn_placement_of(mob("minecraft:skeleton"))->rule, kSpawnRuleMonster);
+  CHECK_EQ(spawn_placement_of(mob("minecraft:creeper"))->rule, kSpawnRuleMonster);
+  CHECK_EQ(spawn_placement_of(mob("minecraft:enderman"))->rule, kSpawnRuleMonster);
+  CHECK_EQ(spawn_placement_of(mob("minecraft:zombie_villager"))->rule, kSpawnRuleMonster);
   CHECK_EQ(spawn_placement_of(mob("minecraft:pig"))->rule, kSpawnRuleAnimal);
   CHECK_EQ(spawn_placement_of(mob("minecraft:cow"))->placement, kPlacementOnGround);
   CHECK_EQ(spawn_placement_of(mob("minecraft:chicken"))->rule, kSpawnRuleAnimal);
   CHECK_EQ(spawn_placement_of(mob("minecraft:sheep"))->rule, kSpawnRuleAnimal);
+  CHECK_EQ(spawn_placement_of(mob("minecraft:horse"))->rule, kSpawnRuleAnimal);
+  CHECK_EQ(spawn_placement_of(mob("minecraft:villager"))->rule, kSpawnRuleMob);
+  CHECK_EQ(spawn_placement_of(mob("minecraft:iron_golem"))->rule, kSpawnRuleMob);
+  // The mob-specific predicates are carried for provenance and refused: a
+  // slime, a wolf and a bat do not spawn until their own rules are written.
+  CHECK_EQ(spawn_placement_of(mob("minecraft:slime"))->rule, kSpawnRuleUnmodelled);
+  CHECK_EQ(spawn_placement_of(mob("minecraft:wolf"))->rule, kSpawnRuleUnmodelled);
+  CHECK_EQ(spawn_placement_of(mob("minecraft:bat"))->rule, kSpawnRuleUnmodelled);
 
   // `BlockState.isValidSpawn`'s default: a block that collides is a valid ground.
   CHECK(block_is_valid_spawn(state("minecraft:stone"), mob("minecraft:zombie")));
@@ -253,6 +276,11 @@ void test_generated_tables() {
   // A registered override still wins over the default: a carved pumpkin is an
   // unconditional yes in Blocks.java however it glows.
   CHECK(block_is_valid_spawn(state("minecraft:carved_pumpkin"), mob("minecraft:zombie")));
+  // A magma block's own `isValidSpawn` is `entityType.fireImmune()` — the
+  // generated `kSpawnRuleFireImmune`, now resolved off the table's own column:
+  // it admits a magma cube and refuses a zombie.
+  CHECK(block_is_valid_spawn(state("minecraft:magma_block"), mob("minecraft:magma_cube")));
+  CHECK(!block_is_valid_spawn(state("minecraft:magma_block"), mob("minecraft:zombie")));
 
   // `NaturalSpawner.isValidEmptySpawnBlock`: air is empty, a signal source, a
   // fluid, a rail and a burning block are not.
@@ -268,6 +296,11 @@ void test_generated_tables() {
   CHECK(!is_valid_empty_spawn_block(with_block("minecraft:water"), 0, 0, 0, mob("minecraft:zombie")));
   CHECK(!is_valid_empty_spawn_block(with_block("minecraft:rail"), 0, 0, 0, mob("minecraft:zombie")));
   CHECK(!is_valid_empty_spawn_block(with_block("minecraft:fire"), 0, 0, 0, mob("minecraft:zombie")));
+  // ...but a fire-immune type may stand in it (`EntityType.isBlockDangerous`).
+  // Fire is the one burning block with no collision and no fluid, so it is the
+  // only one that ever reaches this check; a magma block or a lava cauldron is
+  // refused a step earlier, immune or not.
+  CHECK(is_valid_empty_spawn_block(with_block("minecraft:fire"), 0, 0, 0, mob("minecraft:blaze")));
   CHECK(!is_valid_empty_spawn_block(with_block("minecraft:cactus"), 0, 0, 0, mob("minecraft:zombie")));
   CHECK(!is_valid_empty_spawn_block(with_block("minecraft:oak_button"), 0, 0, 0,
                                     mob("minecraft:zombie")));
@@ -590,6 +623,9 @@ void test_the_pass() {
   // chunk is a valid spawn position, so the pass must find monsters — and only
   // monsters, because the biome lists them and the light refuses nothing.
   const auto plains = [](int, int, int) { return std::string("minecraft:plains"); };
+  // The list the pick draws from, so the spawn can be held to the biome's own
+  // entries rather than to a hard-coded pair of names.
+  const BiomeSpawnList plains_monsters = biome_spawn_list("minecraft:plains", kSpawnMonster);
   {
     Seeded seeded;
     const SpawnEnvironment env = platform_env(seeded, /*floor_y=*/-61, /*sky=*/0,
@@ -602,8 +638,9 @@ void test_the_pass() {
     const std::vector<uint8_t> categories =
         filtered_spawning_categories(state, /*spawn_enemies=*/true, /*spawn_persistent=*/false);
     // Every category but the persistent one is in the list, in `values()` order:
-    // the plains biome's ambient and water lists name mobs this engine cannot
-    // create, so only MONSTER can actually produce anything here.
+    // the plains biome's ambient and water entries resolve to spawn-rule
+    // predicates this engine does not model (a bat's, a glow squid's), so only
+    // MONSTER can actually produce anything here.
     CHECK_EQ(categories.size(), size_t(6));
     CHECK_EQ(categories[0], kSpawnMonster);
 
@@ -614,8 +651,12 @@ void test_the_pass() {
         ++spawned;
         CHECK(m.type != nullptr);
         CHECK_EQ(m.type->category, kSpawnMonster);
-        CHECK((m.type->name == std::string("minecraft:zombie") ||
-               m.type->name == std::string("minecraft:spider")));
+        // The type is one of the plains list's own entries — the pick cannot
+        // invent a mob the biome does not name.
+        bool listed = false;
+        for (int i = 0; i < plains_monsters.count; ++i)
+          listed = listed || m.type->name == std::string(plains_monsters.entries[i].entity);
+        CHECK(listed);
         // The spawn always lands on the floor's first air cell. The *walk* can
         // leave the starting chunk (vanilla's group walks up to five cells per
         // axis), so x/z are deliberately not bounded to the chunk here.

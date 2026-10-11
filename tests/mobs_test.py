@@ -33,9 +33,29 @@ placements:
   * `/mobs` reports the population and `/mobs kill` empties it *and* broadcasts
     the remove_entities,
   * a passive mob never raises mob_attack, and a pig always drops porkchop,
+  * the melee enchantment hooks (Phase 4 milestone G), read off the health bar:
+    the same full-charge sword takes 6.888 off a zombie, and 9.84 once
+    `/enchant MobBot sharpness 5` has put the 3.0 the level's linear value is
+    worth on it,
+  * a full-charge sword swing *sweeps*: a second zombie sharing the target's own
+    box (Player.doSweepAttack's `getBoundingBox().inflate(1.0, 0.25, 1.0)`) is
+    hit in the same packet handler, for    the sweep's flat 1.0 — 0.94 through
+    the zombie's ARMOR 2.0 — and for 1.0 + the weapon's own Sharpness after the
+    enchantment lands,
+  * the critical gate is Player.canCriticalAttack's own, read off the state it
+    reads: a full-charge swing made in a real fall (the move packets' own dy and
+    on-ground flag) takes the ×1.5 — 10.332 off a zombie where the standing
+    swing takes 6.888 — and the identical swing with `/effect give MobBot
+    blindness infinite` does not, which is the gate's `!isMobilityRestricted()`
+    clause live,
   * a second zombie is left to finish the player off: the death sequence reports
     0 health, plays the death entity event, and the player_combat_kill (0x44)
-    component reads `death.attack.mob` with `[MobBot, Zombie]`.
+    component reads `death.attack.mob` with `[MobBot, Zombie]`,
+  * a mob that falls out of the world is *discarded*: a pig summoned over the
+    void (off the platform's edge, so there is nothing under it to land on) is
+    gone by a remove_entities some four seconds later — `Entity.checkBelowWorld`
+    `discard()`ing it at y = -128, the overworld's `minY - 64` — with no death
+    entity event and no loot or experience.
 
 The server runs with `PLUSMC_SURVIVAL_CLOCK=packet` (see the note in
 `main()`), so the player's survival clock is this test's own packets: one tick
@@ -66,10 +86,13 @@ ET_EXPERIENCE_ORB = 49
 # minecraft:damage_type wire ids (damage_table.h).
 DMG_PLAYER_ATTACK = 34  # minecraft:player_attack, index 34 in kDamageTypes
 DMG_MOB_ATTACK = 28     # minecraft:mob_attack, index 28 in kDamageTypes
+DMG_MACE_SMASH = 26     # minecraft:mace_smash, index 26 in kDamageTypes
+DMG_FALL = 10           # minecraft:fall, index 10 in kDamageTypes
 
 ITEM_STONE = 1
 ITEM_DIAMOND = 926
 ITEM_DIAMOND_SWORD = 964  # +6.0 attack damage, -2.4 attack speed
+ITEM_MACE = 1253         # +5.0 attack damage, -3.4 attack speed (a 33-tick charge)
 
 # Clientbound packet ids.
 CB_SPAWN_ENTITY = 0x01
@@ -82,6 +105,7 @@ CB_HURT_ANIMATION = 0x2A
 CB_REMOVE_ENTITIES = 0x4D
 CB_CONTAINER_SET_SLOT = 0x14
 CB_SET_ENTITY_DATA = 0x63
+CB_SET_ENTITY_MOTION = 0x65
 CB_SET_EXPERIENCE = 0x67
 CB_SET_HEALTH = 0x68
 CB_TAKE_ITEM_ENTITY = 0x7C
@@ -100,6 +124,8 @@ SB_SET_CARRIED_ITEM = 0x35
 SB_SET_CREATIVE_SLOT = 0x38
 SB_USE_ITEM_ON = 0x42
 SB_KEEP_ALIVE = 0x1C
+# ServerboundPlayerAbilitiesPacket: one bitfield byte, FLAG_FLYING = 2.
+SB_PLAYER_ABILITIES = 0x28
 
 ENTITY_EVENT_DEATH = 3
 MOB_HEALTH_INDEX = 9
@@ -166,13 +192,17 @@ def read_spawn(body):
     etype, pos = rd_varint(body, pos)
     x, y, z = struct.unpack(">ddd", body[pos:pos + 24])
     pos += 24
-    # LpVec3: a single 0 byte means a zero vector; anything else is a 3-short
-    # packed vector whose low bit tells the scale.
+    # LpVec3 (src/protocol/lp_vec.h): a single 0 byte means a zero vector;
+    # otherwise two marker bytes, a big-endian u32, and — when the marker's low
+    # three bits say the scale did not fit — a scale varint on the end. A flat
+    # six bytes mis-frames everything after it for a spawn velocity of 3 or more.
     first = body[pos]
     if first == 0:
         pos += 1
     else:
         pos += 6
+        if first & 0x4:
+            _, pos = rd_varint(body, pos)
     pitch, yaw, head = body[pos], body[pos + 1], body[pos + 2]
     pos += 3
     data, pos = rd_varint(body, pos)
@@ -290,6 +320,46 @@ def read_set_health(body):
     health = struct.unpack(">f", body[0:4])[0]
     food, pos = rd_varint(body, 4)
     return round(health, 3), food
+
+
+def read_lp_vec3(body, pos):
+    """LpVec3 (src/protocol/lp_vec.h), decoded the way the encoder packs it: a
+    zero vector is one 0x00 byte, otherwise two marker bytes and a u32 holding
+    three 15-bit components, plus a scale varint when the first byte's low three
+    bits say the scale did not fit.
+
+    The six bytes are `u8(buffer) | u8(buffer >> 8) | u32(buffer >> 16)`, so the
+    four after the first two are the buffer's high half *big-endian*: reading
+    all six as one little-endian integer swaps the middle two bytes of the u32
+    with its ends, which is enough to scramble every component.
+    """
+    first = body[pos]
+    if first == 0:
+        return (0.0, 0.0, 0.0), pos + 1
+    assert pos + 6 <= len(body), "lp_vec3: truncated marker bytes"
+    markers = first & 0x7
+    packed = (first | (body[pos + 1] << 8)
+              | (struct.unpack(">I", body[pos + 2:pos + 6])[0] << 16))
+    pos += 6
+    if markers & 0x4:
+        extra, pos = rd_varint(body, pos)
+        scale = (extra << 2) | (markers & 0x3)
+    else:
+        scale = markers
+
+    def unpack(bits):
+        return (bits / 32766.0 * 2.0 - 1.0) * scale
+
+    return (unpack((packed >> 3) & 0x7FFF), unpack((packed >> 18) & 0x7FFF),
+            unpack((packed >> 33) & 0x7FFF)), pos
+
+
+def read_motion(body):
+    """set_entity_motion: [varint eid][LpVec3] -> (eid, (vx, vy, vz))."""
+    eid, pos = rd_varint(body, 0)
+    velocity, pos = read_lp_vec3(body, pos)
+    assert pos == len(body), f"set_entity_motion: {len(body) - pos} trailing byte(s)"
+    return eid, velocity
 
 
 class Bot:
@@ -1077,7 +1147,694 @@ def main():
         step(f"  OK no mob_attack from the pig; killed for {len(pork)} porkchop and "
              f"{len(orb_spawns)} experience orb(s)")
 
-        # --- 8. the mob can kill the player ----------------------------------
+        # --- 8. the melee enchantment hooks, and the sweep -------------------
+        # Player.attack's two enchantment hooks from the far side of the wire, and
+        # Player.doSweepAttack. Both are read off the *mob's* health bar, which is
+        # the only place a damage number is observable at all — and both are read
+        # against a weapon whose numbers this test knows.
+        #
+        # The player is put in creative for the whole scenario, and that is what
+        # makes the numbers deterministic rather than merely likely: a creative
+        # player is not an attackable target (EntitySelector.NO_CREATIVE_OR_
+        # SPECTATOR), and even a zombie the swing provokes lands nothing on one
+        # (ServerPlayer.hurtServer refuses an `abilities.invulnerable` victim). The
+        # zombies below therefore never touch the bar the assertions read, and the
+        # only damage in play is the damage this test computes.
+        step("-> /gamemode creative, then a fresh zombie pair and one swing")
+        send_chat_command(bot, "gamemode creative")
+        packets = drain(bot, 0.8)
+        assert "creative" in feedback(packets).lower(), feedback(packets)
+
+        def fresh_pair():
+            """Two zombies still inside each other's sweep box, sword selected.
+
+            Summoned one at a time on purpose: /summon's ring spreads a *count*
+            evenly around the summoner, so `summon zombie 2` would put the pair
+            two blocks apart on opposite sides of the player — outside each
+            other's sweep box. Two single summons land both at the same ring
+            cell.
+
+            How long they stay there is the whole difficulty of this step. A mob
+            with no target *strolls* — WaterAvoidingRandomStrollGoal is the
+            no-target branch of the goal selector for every mob, monsters
+            included — and each stroll is its own random walk of 1..3 blocks, so
+            two mobs summoned together drift apart at about a block a second
+            (measured: 1.7 and 1.95 blocks in the 1.8 s the first draft spent
+            reading the pair before swinging).
+            The swing therefore follows the second summon by a quarter of a
+            second, which is the most a drain can be cut to and still read the
+            spawn; the separation the pair has *reported* by then is checked
+            against the sweep box, so a pair that did drift fails with the
+            positions rather than with a mystery.
+            """
+            send_chat_command(bot, "tp 0.5 64.0 0.5")
+            drain(bot, 0.2)
+            # The sword first: the connection is ordered, so the swing that
+            # follows the summons has nothing left to wait for. The ring puts the
+            # pair two blocks out, well inside the 6.0 attack range.
+            bot.send(SB_SET_CARRIED_ITEM, struct.pack(">h", 0))
+            pair = []
+            # The bar each zombie arrives with, so a hit can be read as the gap
+            # between two of its own health updates rather than as an absolute.
+            health = {}
+            at = {}
+            for _ in range(2):
+                send_chat_command(bot, "summon zombie 1")
+                batch = drain(bot, 0.25)
+                spawned = [read_spawn(b) for b in all_of(batch, CB_SPAWN_ENTITY)]
+                spawned = [s for s in spawned if s["type"] == ET_ZOMBIE]
+                assert spawned, "no zombie spawn"
+                pair.append(spawned[0])
+                at[spawned[0]["entity"]] = (spawned[0]["x"], spawned[0]["z"])
+                for body in all_of(batch, CB_SET_ENTITY_DATA):
+                    parsed = read_entity_data(body, spawned[0]["entity"])
+                    if parsed and MOB_HEALTH_INDEX in parsed[1]:
+                        health[spawned[0]["entity"]] = [parsed[1][MOB_HEALTH_INDEX]]
+                # A stroll's first step is already a position sync, and it is the
+                # truthful answer about where the mob is now.
+                for body in all_of(batch, CB_ENTITY_POSITION_SYNC):
+                    sync = read_position_sync(body)
+                    if sync["entity"] == spawned[0]["entity"]:
+                        at[sync["entity"]] = (sync["x"], sync["z"])
+            assert all(len(v) == 1 for v in health.values()), health
+            (ax, az), (bx, bz) = at[pair[0]["entity"]], at[pair[1]["entity"]]
+            # The box is the target's own box inflated by (1.0, 0.25, 1.0): two
+            # 0.6-wide mobs overlap it while they are within 1.6 blocks in x and
+            # in z, and Player.doSweepAttack's own test wants 3.0 between centres.
+            assert abs(ax - bx) <= 1.5 and abs(az - bz) <= 1.5, (
+                f"the pair drifted apart before the swing: {at}")
+            return pair, health
+
+        def swing(target, health):
+            """One full-charge swing at `target`, folding the bars and events in."""
+            events = {}
+            tick(bot, 14)  # >= the sword's 12.5-tick delay: a full charge
+            bot.send(CB_SB_ATTACK, varint(target["entity"]))
+            batch = drain(bot, 0.6)
+            for body in all_of(batch, CB_DAMAGE_EVENT):
+                event = read_damage_event(body)
+                events.setdefault(event["entity"], []).append(event)
+            for body in all_of(batch, CB_SET_ENTITY_DATA):
+                for eid in health:
+                    parsed = read_entity_data(body, eid)
+                    if parsed and MOB_HEALTH_INDEX in parsed[1]:
+                        health[eid].append(parsed[1][MOB_HEALTH_INDEX])
+            return events
+
+        def drop(health, eid):
+            """The one hit that landed on `eid`: its pre-hit and post-hit bars."""
+            values = health.get(eid, [])
+            assert len(values) == 2, f"{eid} needs exactly one hit's two bars: {health}"
+            return values[0] - values[1]
+
+        pair, health = fresh_pair()
+        target, bystander = pair[0], pair[1]
+        step(f"  OK zombies {target['entity']} and {bystander['entity']} both at "
+             f"({target['x']:.2f}, {target['z']:.2f})")
+        events = swing(target, health)
+        # A full-charge diamond sword against ARMOR 2.0 is the same 6.888 step 4
+        # pins, and the sweep is `1.0 + ratio * baseDamage` with no Sweeping Edge
+        # at all: the flat 1.0 vanilla adds — which the intuitive `ratio *
+        # baseDamage` would make 0 — through the same armour. At 1.0 damage the
+        # absorb term is `clamp(2 - 1/2, 2/5, 20)` = 1.5, so 1.0 * (1 - 1.5/25).
+        assert abs(drop(health, target["entity"]) - 6.888) < 0.02, health
+        assert [e["type"] for e in events.get(target["entity"], [])] == [DMG_PLAYER_ATTACK], \
+            events
+        assert abs(drop(health, bystander["entity"]) - 0.94) < 0.02, (
+            f"the swept zombie took {drop(health, bystander['entity'])}: {health}")
+        assert [e["type"] for e in events.get(bystander["entity"], [])] == [DMG_PLAYER_ATTACK], \
+            events
+        step(f"  OK the target took {drop(health, target['entity']):.3f} and the swept "
+             f"bystander {drop(health, bystander['entity']):.3f} (the sweep's flat 1.0)")
+
+        # --- 8b. the critical gate, and Blindness ---------------------------
+        # Player.canCriticalAttack is eight clauses, and the one this server
+        # could get wrong without anyone noticing is `!isMobilityRestricted()`,
+        # whose whole body is `hasEffect(BLINDNESS)` (Player.java): the effect
+        # table carries minecraft:blindness and `/effect` applies it, so a
+        # blinded player used to land the 1.5x critical on a falling swing.
+        #
+        # Both halves are proved on the state the gate actually reads, not on a
+        # test-side flag. The fall distance is Entity.checkFallDamage's own
+        # accumulation of the move packets' dy and the on-ground flag is the
+        # packet's own (`apply_movement_effects`), so a descent sent with
+        # ground=0 is a genuine airborne swing — the player is two blocks above
+        # the floor when the blow lands. And the sword is still the plain one
+        # from the swing above, so the only thing that differs from the 6.888
+        # pinned there is the critical.
+        step("-> a falling swing is the ×1.5 critical; a blinded one is not")
+
+        def summon_one():
+            """One zombie on the ring, with the one bar it arrives with."""
+            send_chat_command(bot, "mobs kill")
+            drain(bot, 0.4)
+            send_chat_command(bot, "summon zombie 1")
+            batch = drain(bot, 0.3)
+            spawned = [read_spawn(b) for b in all_of(batch, CB_SPAWN_ENTITY)]
+            spawned = [s for s in spawned if s["type"] == ET_ZOMBIE]
+            assert spawned, "no zombie spawn"
+            zombie = spawned[0]
+            health = []
+            for body in all_of(batch, CB_SET_ENTITY_DATA):
+                parsed = read_entity_data(body, zombie["entity"])
+                if parsed and MOB_HEALTH_INDEX in parsed[1]:
+                    health.append(parsed[1][MOB_HEALTH_INDEX])
+            assert len(health) == 1, health
+            return zombie, health
+
+        def falling_swing(zombie, health):
+            """One full-charge swing made in mid-air, and the hit's two bars."""
+            # Stand tall, then fall: the descent has to be the last thing the
+            # server heard about where the player is, or it is a landing that
+            # spent the fall distance rather than a fall.
+            bot.move_to(0.5, 69.0, 0.5, ground=1)
+            drain(bot, 0.15)
+            tick(bot, 14)  # >= the sword's 12.5-tick delay: a full charge
+            bot.move_to(0.5, 66.0, 0.5, ground=0)  # three blocks down, airborne
+            bot.send(CB_SB_ATTACK, varint(zombie["entity"]))
+            batch = drain(bot, 0.6)
+            events = []
+            for body in all_of(batch, CB_DAMAGE_EVENT):
+                event = read_damage_event(body)
+                if event["entity"] == zombie["entity"]:
+                    events.append(event)
+            for body in all_of(batch, CB_SET_ENTITY_DATA):
+                parsed = read_entity_data(body, zombie["entity"])
+                if parsed and MOB_HEALTH_INDEX in parsed[1]:
+                    health.append(parsed[1][MOB_HEALTH_INDEX])
+            # Land, and spend the fall distance while the player is still
+            # creative: Player.causeFallDamage skips a mayfly player outright,
+            # so the landing is free and the next step starts from the floor.
+            bot.move_to(0.5, 64.0, 0.5, ground=1)
+            drain(bot, 0.2)
+            return events
+
+        # Down to the floor *before* the summon, so the ring puts the zombie at
+        # the floor's own y (step 1's rule) rather than up in the air with the
+        # player that is about to fall past it.
+        bot.move_to(0.5, 64.0, 0.5, ground=1)
+        drain(bot, 0.2)
+        zombie, health = summon_one()
+        events = falling_swing(zombie, health)
+        # 7.0 at full charge with the critical's 1.5 on top is 10.5, which the
+        # zombie's ARMOR 2.0 takes to 10.5 * (1 - clamp(2 - 10.5/2, 0.4, 20)/25)
+        # = 10.332. The swing above pins 6.888 for the same sword *standing*, so
+        # the 3.444 between them is the critical and nothing else.
+        assert [e["type"] for e in events] == [DMG_PLAYER_ATTACK], events
+        assert len(health) == 2, f"the falling swing must land once: {health}"
+        crit_drop = health[0] - health[1]
+        assert abs(crit_drop - 10.332) < 0.02, (
+            f"a falling full-charge diamond sword is the 1.5x critical: {health}")
+        step(f"  OK the falling swing took {crit_drop:.3f} "
+             f"(the standing 6.888, ×1.5)")
+
+        # ...and the same swing, blinded, must not. `/effect give` is what puts
+        # it there, so this is the live surface a player has — the effect is
+        # really in the set, ticked and sent to the client, not a flag.
+        step("-> /effect give MobBot blindness infinite, then the same fall")
+        send_chat_command(bot, "effect give MobBot blindness infinite")
+        packets = drain(bot, 0.8)
+        assert "Blindness" in feedback(packets), feedback(packets)
+        zombie, health = summon_one()
+        events = falling_swing(zombie, health)
+        assert [e["type"] for e in events] == [DMG_PLAYER_ATTACK], events
+        assert len(health) == 2, f"the blinded swing must land once: {health}"
+        # Blinded, the gate's `!isMobilityRestricted()` is false, so the hit is
+        # the plain 7.0 the swing above pins at 6.888: the critical is absent.
+        blind_drop = health[0] - health[1]
+        assert abs(blind_drop - 6.888) < 0.02, (
+            f"a blinded swing must not be a critical: {health}")
+        step(f"  OK blinded it took {blind_drop:.3f}: no critical")
+
+        # Leave the effect set as it was found, so the steps after this one are
+        # not silently blinded too.
+        send_chat_command(bot, "effect clear MobBot")
+        packets = drain(bot, 0.5)
+        assert "Removed" in feedback(packets), feedback(packets)
+        send_chat_command(bot, "mobs kill")
+        drain(bot, 0.6)
+
+        # ...and the same swing once the sword carries the hook. Sharpness V is
+        # the linear 1.0 + 0.5 * (5 - 1) = 3.0, so the target takes 10.0 and the
+        # sweep reaches the bystander as `1.0 + 3.0` — the enchantment resolves
+        # against *each* victim the sweep lands on, not once for the swing.
+        step("-> /enchant MobBot sharpness 5, then the same pair and swing")
+        send_chat_command(bot, "enchant MobBot sharpness 5")
+        packets = drain(bot, 0.8)
+        assert "Applied enchantment" in feedback(packets), feedback(packets)
+        send_chat_command(bot, "mobs kill")
+        drain(bot, 0.8)
+        pair, health = fresh_pair()
+        target, bystander = pair[0], pair[1]
+        events = swing(target, health)
+        assert abs(drop(health, target["entity"]) - 9.84) < 0.02, (
+            f"sharpness 5 is 7.0 + 3.0 through the armour: {health}")
+        assert abs(drop(health, bystander["entity"]) - 3.936) < 0.02, (
+            f"the sweep is 1.0 + 3.0 through the armour: {health}")
+        step(f"  OK sharpness 5: the target took {drop(health, target['entity']):.3f} "
+             f"and the swept bystander {drop(health, bystander['entity']):.3f}")
+
+        send_chat_command(bot, "mobs kill")
+        drain(bot, 0.8)
+
+        # --- 8c. the mace's smash --------------------------------------------
+        # MaceItem is the one item whose getAttackDamageBonus is not 0.0f, and
+        # its smash is four things at once: the `minecraft:mace_smash` damage
+        # type in place of player_attack, the fall-distance curve (4 a block to
+        # three, 2 a block to eight, 1 after) added to the mace's own 6.0,
+        # Density's `smash_damage_per_fallen_block` scaled by the same distance,
+        # and a 3.5-block knockback sweep around the victim. This step reads the
+        # first three off the wire; the sweep is step 8d's.
+        #
+        # The fall is deliberately the *least* a smash can be: 1.6 blocks, sent
+        # as one move packet, so the fall distance the server accumulates is
+        # exactly 1.6. The target is a 20-HP zombie and the numbers have to stay
+        # under the bar, which is why two of the runs are blinded —
+        # MaceItem.canSmashAttack does not read the effect, but
+        # Player.canCriticalAttack does, and 6.0 + 6.4 fits under 20 where
+        # (6.0 + 6.4) x 1.5 does not.
+        step("-> hotbar 1 = minecraft:mace, then a standing hit and a 1.6-block fall")
+        bot.send(SB_SET_CREATIVE_SLOT, struct.pack(">h", 37) + varint(1) + varint(ITEM_MACE)
+                 + b"\x00\x00")
+        drain(bot, 0.3)
+        bot.send(SB_SET_CARRIED_ITEM, struct.pack(">h", 1))
+        drain(bot, 0.3)
+
+        def mace_swing(zombie, fall, bars, before_attack=None):
+            """One full-charge mace swing from `fall` blocks up, run from the
+            floor: the hit's damage events, the batch, and `bars` grown by the
+            target's own health update (which is how the arrival bar the summon
+            already read stays in the list).
+
+            The mace's attack speed is 0.6, a 33.3-tick delay, so the charge is
+            34 flying packets — sent while standing at the top of the drop. The
+            descent then has to be the last word on where the player is, or a
+            landing spends the fall distance and there is no smash left to make
+            (`Entity.checkFallDamage`: it accumulates on descent and is spent on
+            the ground).
+
+            `before_attack`, when given, runs after that descent and immediately
+            before the attack packet: the last moment at which a bystander can be
+            re-placed against a victim that has strolled since setup.
+            """
+            bot.move_to(0.5, 64.0 + fall, 0.5, ground=1)
+            drain(bot, 0.15)
+            tick(bot, 34)
+            if fall:
+                bot.move_to(0.5, 64.0, 0.5, ground=0)
+            if before_attack is not None:
+                before_attack()
+            bot.send(CB_SB_ATTACK, varint(zombie["entity"]))
+            batch = drain(bot, 0.6)
+            events = []
+            for body in all_of(batch, CB_DAMAGE_EVENT):
+                event = read_damage_event(body)
+                if event["entity"] == zombie["entity"]:
+                    events.append(event)
+            for body in all_of(batch, CB_SET_ENTITY_DATA):
+                parsed = read_entity_data(body, zombie["entity"])
+                if parsed and MOB_HEALTH_INDEX in parsed[1]:
+                    bars.append(parsed[1][MOB_HEALTH_INDEX])
+            # Land, so the next run starts from the floor. In creative the
+            # landing itself costs nothing; what it does here is spend whatever
+            # fall distance is left.
+            bot.move_to(0.5, 64.0, 0.5, ground=1)
+            drain(bot, 0.2)
+            return events, batch
+
+        def one_bar(bars):
+            assert len(bars) == 2, f"the swing must land exactly once: {bars}"
+            return bars[0] - bars[1]
+
+        zombie, bars = summon_one()
+        events, _ = mace_swing(zombie, 0.0, bars)
+        assert [e["type"] for e in events] == [DMG_PLAYER_ATTACK], events
+        standing_drop = one_bar(bars)
+        # The mace is 6.0 (the player's base 1.0 plus its 5.0), and standing there
+        # is no smash at all: through the zombie's ARMOR 2.0 that is 6.0 x 0.984.
+        assert abs(standing_drop - 5.904) < 0.03, (
+            f"a standing mace is a plain 6.0 weapon: {bars}")
+        step(f"  OK standing: {standing_drop:.3f} and damage type "
+             f"{DMG_PLAYER_ATTACK} (player_attack)")
+
+        step("-> /effect give blindness, then the 1.6-block fall with and without Density V")
+        send_chat_command(bot, "effect give MobBot blindness infinite")
+        packets = drain(bot, 0.8)
+        assert "Blindness" in feedback(packets), feedback(packets)
+        zombie, bars = summon_one()
+        events, _ = mace_swing(zombie, 1.6, bars)
+        assert [e["type"] for e in events] == [DMG_MACE_SMASH], events
+        smash_drop = one_bar(bars)
+        # 6.0 + 4 x 1.6 = 12.4, through the same armour: 12.4 x 0.984, and the
+        # event itself is the proof of the damage *type* switch — the standing
+        # hit above arrived as player_attack.
+        assert abs(smash_drop - 12.2016) < 0.03, (
+            f"a blinded 1.6-block smash is 6.0 + 6.4: {bars}")
+        step(f"  OK the smash took {smash_drop:.3f} and arrived as mace_smash "
+             f"({DMG_MACE_SMASH}), not player_attack")
+
+        # Density goes on the *held* mace through /enchant, which is also what
+        # proves the generated items of #minecraft:enchantable/mace really are
+        # the mace's id.
+        send_chat_command(bot, "enchant MobBot density 5")
+        packets = drain(bot, 0.8)
+        assert "Applied enchantment" in feedback(packets), feedback(packets)
+        zombie, bars = summon_one()
+        events, _ = mace_swing(zombie, 1.6, bars)
+        assert [e["type"] for e in events] == [DMG_MACE_SMASH], events
+        density_drop = one_bar(bars)
+        # Density V is the linear 0.5 + 0.5 x 4 = 2.5 a block fallen, so the
+        # bonus grows by 2.5 x 1.6 = 4.0 and the hit by 4.0 x 0.984. The gap
+        # between the two blind runs is the enchantment's whole share.
+        assert abs(density_drop - 16.1376) < 0.03, (
+            f"Density V adds 2.5 x 1.6 to the smash: {bars}")
+        assert abs((density_drop - smash_drop) - 3.936) < 0.03, (density_drop, smash_drop)
+        step(f"  OK Density V took it to {density_drop:.3f} "
+             f"(+{density_drop - smash_drop:.3f} over the same fall)")
+
+        send_chat_command(bot, "effect clear MobBot")
+        packets = drain(bot, 0.5)
+        assert "Removed" in feedback(packets), feedback(packets)
+
+        # With the effect gone the same swing is a critical as well: the smash's
+        # gate does not ask, and Player.canCriticalAttack answers yes on exactly
+        # the state a smash is made from. Player.attack's order is why the number
+        # is (6.0 + 6.4) x 1.5 and not 6.0 x 1.5 + 6.4 — the add is at line 910,
+        # the multiplier at 913.
+        #
+        # The creative slot is written again first: an enchantment lives on the
+        # *stack*, so replacing it is how a control run gets a plain mace back
+        # (there is no /unenchant).
+        bot.send(SB_SET_CREATIVE_SLOT, struct.pack(">h", 37) + varint(1) + varint(ITEM_MACE)
+                 + b"\x00\x00")
+        drain(bot, 0.4)
+        zombie, bars = summon_one()
+        events, _ = mace_swing(zombie, 1.6, bars)
+        assert [e["type"] for e in events] == [DMG_MACE_SMASH], events
+        crit_drop = one_bar(bars)
+        assert abs(crit_drop - 18.3024) < 0.03, (
+            f"an unblinded 1.6-block smash is (6.0 + 6.4) x 1.5: {bars}")
+        step(f"  OK unblinded: {crit_drop:.3f}, the smash and the critical together")
+
+        # --- 8d. the smash's 3.5-block knockback -----------------------------
+        # MaceItem.knockback pushes every living entity inside 3.5 blocks of the
+        # *victim* — the victim and the attacker excepted — with
+        # `(3.5 - distance) * 0.7` away from it and a flat 0.7 upward (doubled
+        # only past five blocks of fall). The pair step 8 built is the shape to
+        # watch: the bystander takes no damage at all, so its own position syncs
+        # are the only trace the push leaves on the wire — and a mob standing on
+        # the flat floor reports y = 64.0 every time, which is what makes "y went
+        # up" a launch rather than a walk.
+        step("-> two zombies together, one smashed: the bystander must be launched")
+        send_chat_command(bot, "mobs kill")
+        drain(bot, 0.5)
+        pair, _ = fresh_pair()
+        target, bystander = pair[0], pair[1]
+        # fresh_pair stages the *sword* in hotbar 0; the smash needs the mace.
+        bot.send(SB_SET_CARRIED_ITEM, struct.pack(">h", 1))
+        drain(bot, 0.2)
+        events, packets = mace_swing(target, 1.6, [])
+        assert [e["type"] for e in events] == [DMG_MACE_SMASH], events
+        launched = [read_position_sync(b)
+                    for b in all_of(packets, CB_ENTITY_POSITION_SYNC)]
+        launched = [s for s in launched if s["entity"] == bystander["entity"]]
+        assert launched, "the bystander never reported a position: no push at all"
+        assert any(s["y"] > 64.05 for s in launched), (
+            f"the bystander was never launched off the floor: {launched}")
+        step(f"  OK the bystander was pushed: {len(launched)} sync(s), y up to "
+             f"{max(s['y'] for s in launched):.2f} from 64.00")
+
+        send_chat_command(bot, "mobs kill")
+        drain(bot, 0.8)
+
+        # --- 8e. the sweep reaches players, and creative flight is exempt ----
+        # MaceItem.knockback's predicate is `!nearby.isSpectator() && nearby !=
+        # attacker && nearby != entity && ... && !(nearby instanceof Player &&
+        # isCreative() && abilities.flying)`. Step 8d proved two of those clauses
+        # on a *mob*; the ones only a player can answer are the exemption's two
+        # halves, and this is where a second connection answers them. What makes
+        # a player a different population is only where the push *lands*: a mob's
+        # velocity is the server's to write and a player's belongs to its own
+        # client, so here the packet is the whole evidence.
+        step("-> a second client joins; the smash pushes it, then leaves it alone once it flies")
+        bot2 = Bot("SmashViewer", port)
+        wire_client.record(bot2, note="mobs: the second client the smash sweeps")
+        bot2.join()
+        packets = drain(bot2, 1.2)
+        for body in all_of(packets, 0x83):  # update_attributes carries the entity id
+            bot2.entity_id, _ = rd_varint(body, 0)
+        assert bot2.entity_id is not None, "the second client must see its own attributes"
+        step(f"  joined as entity {bot2.entity_id}")
+
+        def smash_with_bystander():
+            """One mace smash from 1.6 blocks up with the second client parked
+            beside the victim: (the smasher's damage events, everything the
+            second client was sent while the blow landed).
+
+            The victim is what the 3.5 blocks are measured from, so the second
+            client is placed against it — by its own position packet, which the
+            server applies as sent. A block to the side rather than on the same
+            cell, so the direction is a real one: two entities at one point are
+            pushed straight up and nothing else.
+            """
+            zombie, _ = summon_one()
+            bot2.move_to(zombie["x"] + 1.0, 64.0, zombie["z"])
+            drain(bot2, 0.8)
+
+            def repark():
+                # The sweep is measured from where the victim stands *at the
+                # blow*, and the victim strolls: the park above is stale by the
+                # time the 34-packet charge ends. Re-park against the freshest
+                # position the attacker itself has been sent — the position
+                # syncs already buffered are at most a tick or two old — and let
+                # that move land before the sweep reads it.
+                zx, zz = zombie["x"], zombie["z"]
+                for body in all_of(drain(bot, 0.05), CB_ENTITY_POSITION_SYNC):
+                    sync = read_position_sync(body)
+                    if sync["entity"] == zombie["entity"]:
+                        zx, zz = sync["x"], sync["z"]
+                bot2.move_to(zx + 1.0, 64.0, zz)
+                drain(bot2, 0.15)
+
+            events, _ = mace_swing(zombie, 1.6, [], before_attack=repark)
+            return events, drain(bot2, 0.6)
+
+        def smash_until(want_push):
+            """One smash whose blow actually landed *and* whose sweep gave the
+            answer asked for, retried while the stroll parked the bystander out
+            of the 3.5 blocks entirely (a setup miss, not a result to assert
+            on). Whether the push is expected is still the caller's assertion:
+            the flying case asks for its absence, the other two for its
+            presence.
+            """
+            events, seen = None, None
+            for _ in range(3):
+                events, seen = smash_with_bystander()
+                if [e["type"] for e in events] != [DMG_MACE_SMASH]:
+                    continue
+                if (push_for(seen) is not None) == want_push:
+                    break
+            return events, seen
+
+        def push_for(seen):
+            """The velocity the second client's own motion packet carried, or
+            None when the sweep left it out."""
+            for body in all_of(seen, CB_SET_ENTITY_MOTION):
+                eid, velocity = read_motion(body)
+                if eid == bot2.entity_id:
+                    return velocity
+            return None
+
+        events, seen = smash_until(want_push=True)
+        assert [e["type"] for e in events] == [DMG_MACE_SMASH], events
+        push = push_for(seen)
+        assert push is not None, (
+            f"the smash must push the other player: {[hex(p) for p, _ in seen]}")
+        # The vertical is MaceItem's flat 0.7 for every entity the sweep reaches,
+        # however far out — which is what makes it the push's fingerprint. The
+        # horizontal is `(3.5 - distance) * 0.7` away from the *victim*, and the
+        # victim is a strolling zombie, so it is bounded rather than pinned.
+        horizontal = math.hypot(push[0], push[2])
+        assert abs(push[1] - 0.7) < 0.02, push
+        assert 0.0 < horizontal < 2.45, push
+        step(f"  OK the smash pushed the other player: vy {push[1]:.3f}, "
+             f"horizontal {horizontal:.3f}")
+
+        # ...and the same client, one abilities packet later, is skipped. The
+        # packet's flying bit is the only place the server can learn the second
+        # half of `isCreative() && abilities.flying`; the first half is the
+        # gamemode it joined with.
+        bot2.send(SB_PLAYER_ABILITIES, bytes([0x02]))
+        drain(bot2, 0.3)
+        events, seen = smash_until(want_push=False)
+        assert [e["type"] for e in events] == [DMG_MACE_SMASH], events
+        assert push_for(seen) is None, (
+            f"a creative player who is flying must be left out of the sweep: {seen}")
+        step("  OK flying in creative: no motion packet at all")
+
+        # The bit is the variable, not the client: clearing it brings the push
+        # back, which is what keeps the assertion above from passing because
+        # nothing was pushed for some other reason.
+        bot2.send(SB_PLAYER_ABILITIES, bytes([0x00]))
+        drain(bot2, 0.3)
+        events, seen = smash_until(want_push=True)
+        assert [e["type"] for e in events] == [DMG_MACE_SMASH], events
+        assert push_for(seen) is not None, "clearing the flying bit restores the push"
+        step("  OK not flying again: the push is back")
+
+        bot2.close()
+        send_chat_command(bot, "mobs kill")
+        drain(bot, 0.5)
+        send_chat_command(bot, "gamemode survival")
+        packets = drain(bot, 0.8)
+        assert "survival" in feedback(packets).lower(), feedback(packets)
+
+        # --- 8f. postHurtEnemy's fall-distance reset --------------------------
+        # MaceItem.postHurtEnemy is `if (canSmashAttack(attacker))
+        # attacker.resetFallDistance()`, and it is the half of the smash that no
+        # damage number shows: it is only visible where a landing costs
+        # something, which is a survival player. The control is the *same*
+        # descent with no smash at all — a 6-block fall is floor(6 - 3) = 3
+        # damage through minecraft:fall — and the smash run is that fall with
+        # the blow thrown in the middle of it. Creative cannot answer this
+        # question at all: Player.causeFallDamage skips a mayfly player.
+        step("-> in survival a 6-block fall costs 3; the same fall with a smash costs 0")
+
+        def land_from(height):
+            """Drop `height` blocks to the floor and land: the landing's own
+            packets, fall damage and all."""
+            bot.move_to(0.5, 64.0 + height, 0.5, ground=1)
+            drain(bot, 0.15)
+            bot.move_to(0.5, 64.0, 0.5, ground=0)  # Entity.checkFallDamage accumulates
+            bot.move_to(0.5, 64.0, 0.5, ground=1)  # ...and the landing spends it
+            return drain(bot, 0.6)
+
+        def fall_hits(batch):
+            """The minecraft:fall hits this batch reports against the player."""
+            return [e for e in (read_damage_event(b) for b in all_of(batch, CB_DAMAGE_EVENT))
+                    if e["entity"] == bot.entity_id and e["type"] == DMG_FALL]
+
+        def healths_in(batch):
+            """The bars this batch carried (set_health is sent whenever health,
+            food or the saturation-zero flag moved, so a landing has exactly
+            one)."""
+            return [read_set_health(b)[0] for b in all_of(batch, CB_SET_HEALTH)]
+
+        # The fight steps left the player short of full health, and both landings
+        # below have to be survived, so the bar goes back to 20 the way a player
+        # would put it there: instant_health's onEffectStarted heal, which is the
+        # same path a potion takes. The food bar is left alone, and that is what
+        # keeps natural regeneration out of the arithmetic — at the 17 those
+        # fights left it at, both of FoodData.tick's gates are closed (`food >=
+        # 18` for the slow bar, `food >= 20` behind saturation for the fast one),
+        # so the only thing that moves health between the two landings is the
+        # fall.
+        step("-> /effect give MobBot instant_health, then two identical 6-block falls")
+        send_chat_command(bot, "effect give MobBot instant_health 3 10")
+        healed = drain(bot, 0.6)
+        assert "Applied Instant health" in feedback(healed), feedback(healed)
+        assert all(h <= 20.0 for h in healths_in(healed)), healths_in(healed)
+
+        first = land_from(6.0)
+        # LivingEntity.hurt's invulnerability window: a second hit inside ten
+        # ticks only lands the part that exceeds the previous one, and two
+        # identical 3-damage landings exceed nothing. Twelve ticks with nothing
+        # moving — the flying packet has no handler, so these are the survival
+        # clock and nothing else — is what lets the second landing land at all.
+        tick(bot, 12)
+        second = land_from(6.0)
+        for batch in (first, second):
+            assert len(fall_hits(batch)) == 1, (
+                f"a 6-block landing is exactly one minecraft:fall hit: {batch}")
+        # The heal's own bar can be the first thing in the first window, so each
+        # landing is read as the *last* bar its window left behind.
+        bars = [healths_in(b)[-1] for b in (first, second)]
+        assert abs((bars[0] - bars[1]) - 3.0) < 0.01, (
+            f"floor(6 + 1e-6 - 3) = 3 damage a landing: {bars}")
+        step(f"  OK each plain fall took {bars[0] - bars[1]:.1f}: "
+             f"{bars[0]} -> {bars[1]}")
+
+        # The same six blocks, with the blow thrown in the middle of the descent:
+        # the charge happens standing at the top, the descent is the last word on
+        # where the player is (`Entity.checkFallDamage` accumulates on the way
+        # down and spends on the ground), and the attack is sent from the bottom
+        # of it, which is the only place a smash can be made from.
+        zombie, _ = summon_one()
+        bot.move_to(0.5, 70.0, 0.5, ground=1)
+        drain(bot, 0.15)
+        tick(bot, 34)  # the mace's full charge, still standing at the top
+        bot.move_to(0.5, 64.0, 0.5, ground=0)
+        bot.send(CB_SB_ATTACK, varint(zombie["entity"]))
+        smashed_at = drain(bot, 0.6)
+        assert DMG_MACE_SMASH in [read_damage_event(b)["type"]
+                                  for b in all_of(smashed_at, CB_DAMAGE_EVENT)], smashed_at
+        # The victim goes before the landing, so the only thing left in the
+        # landing's window is the landing: a zombie that got a hit in first would
+        # otherwise be read as the fall damage this step is looking for.
+        send_chat_command(bot, "mobs kill")
+        removed = drain(bot, 0.5)
+        # A zombie that got a hit in before it was removed is folded in here, so
+        # that the landing below is judged against the health it actually starts
+        # from rather than against the control's.
+        seen_bars = healths_in(smashed_at) + healths_in(removed)
+        before = seen_bars[-1] if seen_bars else bars[-1]
+        assert before > 0.0, f"the smasher must survive its own smash: {seen_bars}"
+        bot.move_to(0.5, 64.0, 0.5, ground=1)
+        landed = drain(bot, 0.6)
+        assert not fall_hits(landed), (
+            f"postHurtEnemy resets the fall distance, so the landing is free: {landed}")
+        after = healths_in(landed)
+        assert all(h >= before for h in after), (
+            f"the landing must cost nothing: {before} -> {after}")
+        step(f"  OK the same 6-block fall after a smash: no minecraft:fall, "
+             f"health still {before}")
+
+        # --- 8b. a mob that falls out of the world is discarded ---------------
+        # `Entity.checkBelowWorld`, in `Entity.baseTick` just after the fire
+        # block: an entity whose feet fall more than 64 blocks under the
+        # dimension's min build height is taken by `onBelowWorld()` ->
+        # `discard()`. The overworld's min build height is -64, so the floor is
+        # y = -128. This world is the void (the only solid cells are the 9x9 the
+        # test laid), so a mob summoned off its edge falls freely — and the
+        # discard is silent: a remove_entities and nothing else, no death entity
+        # event, no loot, no experience.
+        step("-> a mob summoned over the void is discarded below y = -128")
+        # Stand clear of the platform: `/summon` places the mob on a ring two
+        # blocks from the player at the player's own y, so from out here the ring
+        # is over the void and the mob has nothing to land on.
+        send_chat_command(bot, "tp 20.5 64.0 0.5")
+        drain(bot, 0.4)
+        send_chat_command(bot, "summon pig 1")
+        packets = drain(bot, 1.2)
+        faller = next((read_spawn(b) for b in all_of(packets, CB_SPAWN_ENTITY)), None)
+        assert faller is not None and faller["type"] == ET_PIG, faller
+        assert faller["y"] > 0.0, f"the pig must start in the air: {faller}"
+        step(f"  summoned a pig at y {faller['y']:.1f}; watching it fall out")
+        # The world clock is real time, and the pig reaches y = -128 in about
+        # four seconds at the 3.0-block terminal velocity. Poll until the
+        # remove_entities lands; a discard carries no death event and no drops.
+        removed = []
+        death_events = []
+        drops = []
+        deadline = time.time() + 20.0
+        while time.time() < deadline and faller["entity"] not in removed:
+            batch = drain(bot, 0.4)
+            for body in all_of(batch, CB_REMOVE_ENTITIES):
+                removed.extend(read_remove_entities(body))
+            for body in all_of(batch, CB_ENTITY_EVENT):
+                eid, event = read_entity_event(body)
+                if eid == faller["entity"]:
+                    death_events.append(event)
+            drops.extend(read_spawn(b) for b in all_of(batch, CB_SPAWN_ENTITY))
+        assert faller["entity"] in removed, (
+            f"the pig fell out of the world but was never removed: {removed}")
+        assert not death_events, (
+            f"a below-world discard is not a death: entity event(s) {death_events}")
+        assert not any(d["type"] in (ET_ITEM, ET_EXPERIENCE_ORB) for d in drops), (
+            f"a discard leaves no loot or orbs: {[d['type'] for d in drops]}")
+        step("  OK the fallen pig was discarded (remove_entities, no death, no drops)")
+
+        # --- 9. the mob can kill the player ----------------------------------
         # The other half of "players can fight": a hostile mob that keeps landing
         # hits ends the player, and the death message names it. The hits arrive on
         # the victim's packet clock, so this loop is the same shape as step 3's.

@@ -17,10 +17,10 @@
 // skip components it does not model — see read_item_stack.
 //
 // Components are modelled as far as the engine needs them for Phase 3: the
-// damage (durability) component, the enchantments component and the
-// potion_contents component. Everything else on a stack is carried as opaque
-// bytes when reading and dropped when writing; that is a documented limitation,
-// not an accident (docs/PHASE3.md).
+// damage (durability) component, the enchantments component, the
+// potion_contents component and the trim component. Everything else on a stack
+// is carried as opaque bytes when reading and dropped when writing; that is a
+// documented limitation, not an accident (docs/PHASE3.md).
 //
 // The enchantments component matters on the wire rather than only internally:
 // `ItemStack.isEnchanted()` is what makes the client draw the glint and list
@@ -135,6 +135,30 @@ struct StackPotionContents {
   }
 };
 
+// The minecraft:trim component (id 56, DataComponents.TRIM) of a stack: which
+// trim material and pattern an armor piece wears, both as registry ids (see
+// world/trim.h for the tables and the item -> material link).
+//
+// Vanilla's `ArmorTrim` is `(Holder<TrimMaterial>, Holder<TrimPattern>)` with no
+// optionality inside the record, so a stack either carries no component at all
+// or a complete one; `StackArmorTrim` is the complete one, and an ItemStack
+// holds it in a std::optional for exactly that reason. The record has no other
+// field: the tooltip and the armor layer texture are both derived from the two
+// holders by the client, so this server needs nothing else to make a trimmed
+// piece render trimmed.
+struct StackArmorTrim {
+  int32_t material = -1; // minecraft:trim_material registry id
+  int32_t pattern = -1;  // minecraft:trim_pattern registry id
+
+  // Both fields are always set on a component that exists (the vanilla record
+  // holds no optional inside), so a negative id here is a bug in the producer,
+  // not a stack shape to interpret: the writer emits `id + 1` and a 0 would be
+  // a *direct* holder to the client, i.e. a different component entirely.
+  bool complete() const {
+    return material >= 0 && pattern >= 0;
+  }
+};
+
 // A stack of items: the unit every inventory slot, container and recipe
 // interaction works in.
 struct ItemStack {
@@ -152,6 +176,8 @@ struct ItemStack {
   // The minecraft:potion_contents component, absent for a stack that has none
   // (a /give'd potion is exactly that: a bottle with no contents).
   std::optional<StackPotionContents> potion_contents;
+  // The minecraft:trim component, absent for an untrimmed armor piece.
+  std::optional<StackArmorTrim> trim;
 
   bool empty() const {
     return count <= 0 || item == kAirItemId;
@@ -162,6 +188,7 @@ struct ItemStack {
     damage = 0;
     enchantments.clear();
     potion_contents.reset();
+    trim.reset();
   }
   // EnchantmentHelper.getItemEnchantmentLevel: 0 when the stack does not carry
   // that enchantment.
@@ -184,6 +211,22 @@ struct ItemStack {
   // Whether the item carries a tool component (pickaxe/axe/shovel/hoe/shears/
   // sword). Vanilla damages these — and only these — when a block is broken.
   bool has_tool() const;
+  // Whether the item is in `#minecraft:swords`. Player.isSweepAttack asks this
+  // of the main-hand stack, which is what makes a sweep a sword's move alone.
+  bool is_sword() const;
+  // Whether the item is `minecraft:mace`. MaceItem is the one item whose
+  // getAttackDamageBonus is not 0.0f — the smash — so this is what tells the
+  // session that the fall distance it tracks is a weapon's damage.
+  bool is_mace() const;
+  // Whether the item carries the `minecraft:weapon` component —
+  // `ItemStack.has(DataComponents.WEAPON)` in vanilla, and the gate
+  // `ItemStack.hurtEnemy` awards `Stats.ITEM_USED` on. The component and the
+  // item's `minecraft:attack_damage` modifiers are installed by the same
+  // `Item.Properties` tool/sword call (ToolMaterial.applyToolProperties /
+  // applySwordProperties), so this table's positive attack-damage modifier is
+  // the component's stand-in: a shield or a fishing rod has neither, a sword,
+  // an axe, a shovel, a trident and a mace all have both.
+  bool is_weapon() const;
 
   // The player's `minecraft:attack_damage` attribute while holding this stack:
   // the base 1.0 plus the item's modifier (a diamond sword is 7.0, an iron axe
@@ -234,6 +277,12 @@ struct ItemStack {
                                   other.potion_contents->custom_effects[i]))
           return false;
     }
+    // The trim is a component like any other: a gold-trimmed chestplate is not
+    // the same item as the plain one (nor as a differently trimmed one).
+    if (trim.has_value() != other.trim.has_value())
+      return false;
+    if (trim && (trim->material != other.trim->material || trim->pattern != other.trim->pattern))
+      return false;
     return true;
   }
   bool can_merge_with(const ItemStack& other) const {

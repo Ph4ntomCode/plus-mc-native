@@ -69,7 +69,7 @@ queue time of a blast (see step 5) is a world-tick event. The server does count
 packets for the player's survival tick (`PLUSMC_SURVIVAL_CLOCK=packet`), which is
 what makes `tick(bot, 12)` twelve ticks and not however long the drain took.
 """
-import os, re, shutil, socket, struct, subprocess, sys, tempfile, threading, time
+import math, os, re, shutil, socket, struct, subprocess, sys, tempfile, threading, time
 import wire_client
 from wire_client import make_frame, read_packet
 
@@ -99,6 +99,7 @@ CB_KEEP_ALIVE = 0x2C
 CB_REMOVE_ENTITIES = 0x4D
 CB_SET_ENTITY_DATA = 0x63
 CB_SET_ENTITY_MOTION = 0x65
+CB_ENTITY_POSITION_SYNC = 0x23
 CB_SET_HEALTH = 0x68
 CB_PLAYER_POSITION = 0x48
 CB_PLAYER_COMBAT_KILL = 0x44
@@ -149,6 +150,14 @@ BLAST_STAND = (4.5, float(ON_Y), 9.0)
 # Far enough that a power-4 blast cannot reach: the query is a 9-block box and
 # the damage gate is 8.
 CLEAR_STAND = (12.5, float(ON_Y), 13.5)
+
+# The blast's own numbers (src/world/tnt.h). `kTntExplosionPower` is the 4.0
+# `PrimedTnt` explodes with, `PrimedTnt.explode` takes its centre
+# `getY(0.0625)` up the entity's 0.98-high cube, and the knockback's origin is
+# `Entity.getEyePosition`, i.e. the player's feet plus the standing eye height.
+TNT_POWER = 4.0
+TNT_CENTRE_LIFT = 0.0625 * 0.98
+EYE_HEIGHT = 1.62
 
 # 2 game ticks per real tick: an 80-tick fuse is ~2 s and a fire's own tick
 # (30..40 game ticks) about a second.
@@ -215,13 +224,23 @@ def read_lp_vec3(body, pos):
     zero vector is one 0x00 byte, otherwise two marker bytes and a u32 holding
     three 15-bit components, plus a scale varint when the first byte's low three
     bits say the scale did not fit. (`pos += 6` would be right only for a scale
-    of 1..3, which is why this decodes it rather than skipping it.)"""
+    of 1..3, which is why this decodes it rather than skipping it.)
+
+    The six bytes are *not* a little-endian integer. The writer is
+    `u8(buffer) | u8(buffer >> 8) | u32(buffer >> 16)`, so the four bytes after
+    the first two are the buffer's high half, big-endian; reading all six
+    little-endian swaps the middle two bytes of the u32 with its ends, which
+    scrambles every component into a different plausible vector. The decoded
+    numbers are asserted below rather than merely read, because that is the kind
+    of wrong a test cannot notice by looking at it.
+    """
     first = body[pos]
     if first == 0:
         return (0.0, 0.0, 0.0), pos + 1
     assert pos + 6 <= len(body), "lp_vec3: truncated marker bytes"
-    packed = struct.unpack("<Q", body[pos:pos + 6] + b"\x00\x00")[0]
     markers = first & 0x7
+    packed = (first | (body[pos + 1] << 8)
+              | (struct.unpack(">I", body[pos + 2:pos + 6])[0] << 16))
     pos += 6
     if markers & 0x4:
         extra, pos = rd_varint(body, pos)
@@ -234,6 +253,22 @@ def read_lp_vec3(body, pos):
 
     return (unpack((packed >> 3) & 0x7FFF), unpack((packed >> 18) & 0x7FFF),
             unpack((packed >> 33) & 0x7FFF)), pos
+
+
+def read_position_sync(body):
+    """sync_entity_position: [varint eid][f64 x y z][f64 vx vy vz][f32 yRot]
+    [f32 xRot][bool onGround]. The authoritative position *and* velocity of one
+    entity, which the world tick writes once per tick for every primed TNT."""
+    eid, pos = rd_varint(body, 0)
+    x, y, z, vx, vy, vz = struct.unpack(">dddddd", body[pos:pos + 48])
+    pos += 48
+    yaw, pitch = struct.unpack(">ff", body[pos:pos + 8])
+    pos += 8
+    ground = bool(body[pos])
+    pos += 1
+    assert pos == len(body), f"position_sync: {len(body) - pos} trailing byte(s)"
+    return {"entity": eid, "x": x, "y": y, "z": z, "vx": vx, "vy": vy, "vz": vz,
+            "yaw": yaw, "pitch": pitch, "ground": ground}
 
 
 def read_block_update(body):
@@ -883,11 +918,46 @@ def main():
         assert hp[-1][0] > 0.0, f"4.5 blocks away is not lethal: {hp[-1]}"
         assert not [b for p, b in session.seen if p == CB_PLAYER_COMBAT_KILL], \
             "the blast must not be lethal here"
+        # ...and the impulse is a number, not just "nonzero".
+        # `ServerExplosion.hurtEntities` pushes `normalize(origin - center) * p`,
+        # where `origin` is the player's eye, `center` is the primed entity's own
+        # position lifted by `getY(0.0625)` on its 0.98 cube, and
+        # `p = (1 - distance / 2r) * exposure`. Both halves are things this run
+        # knows: the entity's position arrives as a `sync_entity_position` every
+        # tick, so the last one for it is where the blast found it, and `p` is the
+        # fall-off the *damage* came out of — `explosion_entity_damage` puts it
+        # through `(p^2 + p) / 2 * 7 * 2r + 1` and `explosion_knockback` scales
+        # the unit direction by it, so reading it back off the health is what
+        # keeps this from being a fitted constant (and the health is still not
+        # asserted to a number of its own).
         pushed = [v for eid, v in session.motions() if eid == bot.entity_id]
-        assert pushed and any(abs(c) > 0.0 for c in pushed[-1]), \
-            f"the blast must push the player: {pushed}"
+        assert pushed, f"the blast must push the player: {pushed}"
+        push = pushed[-1]
+        tnt_at = [read_position_sync(b) for p, b in session.seen
+                  if p == CB_ENTITY_POSITION_SYNC]
+        tnt_at = [s for s in tnt_at if s["entity"] == tnt_eid]
+        assert tnt_at, "the world tick syncs a primed entity's position every tick"
+        # The lowest bar is the one the blast itself sent: the player is at full
+        # health until here, and the tick *after* a hit can heal a fraction of a
+        # point out of saturation (the last bar of this run is 0.8333 higher),
+        # so "the health after the blast" is the minimum rather than the latest.
+        damage = 20.0 - min(h for h, _, _ in hp)
+        last = tnt_at[-1]
+        centre = (last["x"], last["y"] + TNT_CENTRE_LIFT, last["z"])
+        eye = (BLAST_STAND[0], BLAST_STAND[1] + EYE_HEIGHT, BLAST_STAND[2])
+        direction = [eye[i] - centre[i] for i in range(3)]
+        length = math.sqrt(sum(c * c for c in direction))
+        # `damage - 1 = 28 * (p^2 + p)` for the power-4 blast (28 = 7 * 2r / 2),
+        # so the fall-off is the positive root of `p^2 + p - (damage - 1) / 28`,
+        # i.e. `(-1 + sqrt(1 + (damage - 1) / 7)) / 2`.
+        power = (-1.0 + math.sqrt(1.0 + (damage - 1.0) / 7.0)) / 2.0
+        want = tuple(c / length * power for c in direction)
+        assert all(abs(a - b) < 2e-3 for a, b in zip(push, want)), \
+            f"the blast's impulse is normalize(eye - centre) * p = {want} " \
+            f"(p {power:.4f} for {damage:.4f} damage): got {push}"
         step(f"  OK player_explosion: direct {hit['direct']}, cause {hit['cause']}, "
-             f"health {hp[-1][0]}, push {tuple(round(c, 3) for c in pushed[-1])}")
+             f"health {20.0 - damage:.4f} ({damage:.4f} damage), push "
+             f"{tuple(round(c, 3) for c in push)}, fall-off {power:.4f}")
 
         bot.close()
         viewer.close()

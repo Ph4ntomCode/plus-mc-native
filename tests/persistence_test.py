@@ -58,7 +58,7 @@ def rd_varint_bytes(buf):
     return v,l
 
 def position(x, y, z):
-    return struct.pack(">q", ((x & 0x3FFFFFF) << 38) | ((z & 0x3FFFFFF) << 12) | (y & 0xFFF))
+    return wire_client.pack_block_pos(x, y, z)
 
 class Bot:
     def __init__(self, name, port):

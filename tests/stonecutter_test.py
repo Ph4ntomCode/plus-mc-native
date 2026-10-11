@@ -89,7 +89,7 @@ def rd_string(buf, pos=0):
 
 
 def position(x, y, z):
-    return struct.pack(">q", ((x & 0x3FFFFFF) << 38) | ((z & 0x3FFFFFF) << 12) | (y & 0xFFF))
+    return wire_client.pack_block_pos(x, y, z)
 
 
 def read_stack(body, pos):
@@ -97,13 +97,14 @@ def read_stack(body, pos):
     if count <= 0:
         return (0, 0), pos
     item, pos = rd_varint(body, pos)
+    # The two patch counts come first, then the entries. A component *value* has
+    # no length on the wire, so a reader that does not model one cannot skip it:
+    # an empty patch is asserted rather than skipped, so a component-carrying
+    # stack is a failure here instead of a misread one
+    # (container_gui_test.read_stack_full decodes them).
     added, pos = rd_varint(body, pos)
-    for _ in range(added):
-        _, pos = rd_varint(body, pos)
-        pos += 4
     removed, pos = rd_varint(body, pos)
-    for _ in range(removed):
-        _, pos = rd_varint(body, pos)
+    assert added == 0 and removed == 0, f"unmodelled stack component patch {added}/{removed}"
     return (item, count), pos
 
 

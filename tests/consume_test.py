@@ -361,7 +361,11 @@ class Bot:
 def drain(bot, timeout=1.5):
     """Every packet the reader thread queued in the next `timeout`
     seconds."""
-    return wire_client.drain(bot, timeout)
+    # A reply window ends when the server has been quiet for `quiet` seconds
+    # rather than always burning the whole window; `timeout` stays the bound a
+    # missing reply is judged against. Requires the reader (started after each
+    # join below).
+    return wire_client.drain_quiet(bot, quiet=0.3, limit=timeout)
 def drain_quiet(bot, quiet=0.15, limit=2.0):
     """Drain until the server has been quiet for `quiet` seconds.
 
@@ -667,6 +671,7 @@ def main():
         bot = Bot("EatBot", port)
         wire_client.record(bot, note="consume-wire: on_consume_effects, remainder, cooldown")
         bot.join()
+        bot.start_reader()
         h = Harness(bot)
         join_packets = drain(bot, 1.2)
         healths = [read_set_health(b) for b in all_of(join_packets, CB_SET_HEALTH)]

@@ -60,6 +60,7 @@ CB_PLAYER_COMBAT_KILL = 0x44
 CB_PLAYER_POSITION = 0x48
 CB_RESPAWN = 0x52
 CB_SET_EQUIPMENT = 0x66
+CB_SET_ENTITY_DATA = 0x63
 CB_SET_HEALTH = 0x68
 CB_SPAWN_ENTITY = 0x01
 CB_SYSTEM_CHAT = 0x79
@@ -75,6 +76,7 @@ SB_CONTAINER_CLICK = 0x12
 SB_CHAT = 0x09
 SB_CHAT_COMMAND = 0x07
 SB_KEEP_ALIVE = 0x1C
+SB_SET_CARRIED_ITEM = 0x35
 
 # Attribute ids (minecraft:attribute registration order, attribute_table.h).
 ATTR_ARMOR = 1
@@ -87,7 +89,20 @@ SLOT_MENU_CHEST = 6
 SLOT_MENU_HOTBAR_FIRST = 36
 
 EQUIPMENT_CHEST = 4
+EQUIPMENT_MAINHAND = 0
 ENTITY_EVENT_DEATH = 3
+
+# Synched-data serializers and the health word's index (LivingEntity's accessors
+# are 8..14, and DATA_HEALTH_ID is the second of them).
+SER_BYTE = 0
+SER_FLOAT = 3
+SER_PARTICLES = 17
+# minecraft:entity_effect, the one particle type in an effect's particle list
+# whose codec carries a payload (the ARGB colour).
+PARTICLE_ENTITY_EFFECT = 28
+HEALTH_WORD_INDEX = 9
+# Player's own first accessor, after Avatar's two (main hand 15, skin mask 16).
+ABSORPTION_INDEX = 17
 
 
 def varint(n):
@@ -127,13 +142,14 @@ def read_stack(body, pos):
     if count <= 0:
         return (0, 0), pos
     item, pos = rd_varint(body, pos)
+    # The two patch counts come first, then the entries. A component *value* has
+    # no length on the wire, so a reader that does not model one cannot skip it:
+    # an empty patch is asserted rather than skipped, so a component-carrying
+    # stack is a failure here instead of a misread one
+    # (container_gui_test.read_stack_full decodes them).
     added, pos = rd_varint(body, pos)
-    for _ in range(added):
-        _, pos = rd_varint(body, pos)
-        pos += 4
     removed, pos = rd_varint(body, pos)
-    for _ in range(removed):
-        _, pos = rd_varint(body, pos)
+    assert added == 0 and removed == 0, f"unmodelled stack component patch {added}/{removed}"
     return (item, count), pos
 
 
@@ -214,8 +230,16 @@ def read_equipment(body):
 
 
 def unpack_block_pos(packed):
-    """BlockPos.asLong: 26 bits of x, 12 of y, 26 of z, in that order."""
-    x = packed >> 38
+    """BlockPos.getX/getY/getZ: 26 bits of x, 12 of y, 26 of z, signs included.
+
+    Masking each field out and *then* putting its sign back is what Java's
+    `(int)((l << 38) >> 38)` does. Doing the bit test without the mask is wrong
+    for a negative x — Python's `-1 & (1 << 25)` is truthy, so x = -1 came back
+    as -67108865 — and reading x straight off the shift only works while the
+    argument is the signed (`">q"`) read. The shared codec
+    (`wire_client.unpack_block_pos`) is the reference; this one matches it."""
+    packed &= 0xFFFFFFFFFFFFFFFF
+    x = (packed >> 38) & 0x3FFFFFF
     z = (packed >> 12) & 0x3FFFFFF
     y = packed & 0xFFF
     if x & (1 << 25):
@@ -317,6 +341,9 @@ class Bot:
         # every packet after it garbage, and it can also miss a keep-alive.
         self.reader = wire_client.Reader(self.sock, self)
         self.entity_id = None
+        # Every packet `join` read, handshake included: the newcomer's
+        # first view of the world is inside it (see `join`).
+        self.join_packets = []
 
     def send(self, pid, body=b""):
         self.reader.send(pid, body)
@@ -334,12 +361,27 @@ class Bot:
             pass
 
     def join(self):
+        """The full offline join: login, configuration, then the first play
+        packets — which is where the burst a newcomer is sent about the world
+        lives: the tab entries, spawns, synched data and equipment of every
+        player already in it (`PlayerList.placeNewPlayer`). That burst is read
+        *here* (this loop ends at the chunk batch's finish), so it is kept in
+        `join_packets` rather than discarded — a test asserting on a joining
+        client's first view of an existing player has no other place to look,
+        because the next drain starts with the recipe book and the player menu,
+        which the server sends later.
+        """
+        def read():
+            pid, body = self.recv()
+            self.join_packets.append((pid, body))
+            return pid, body
+
         hs = (varint(0) + varint(PROTO) + varint(len(HOST)) + HOST.encode()
               + struct.pack(">H", 0) + varint(2))
         self.sock.sendall(make_frame(hs, -1))
         self.send(0x00, varint(len(self.name)) + self.name.encode() + b"\x00" * 16)
         while True:
-            pid, body = self.recv()
+            pid, body = read()
             if pid == 0x03:
                 self.threshold, _ = rd_varint(body)
             elif pid == 0x02:
@@ -348,7 +390,7 @@ class Bot:
             else:
                 raise AssertionError(f"unexpected login packet 0x{pid:02x}")
         while True:
-            pid, body = self.recv()
+            pid, body = read()
             if pid == 0x0E:
                 npacks, i = rd_varint(body)
                 packs = []
@@ -366,11 +408,11 @@ class Bot:
                 self.send(0x03)
                 break
         while True:
-            pid, _ = self.recv()
+            pid, _ = read()
             if pid == 0x31:  # store cookie? (config finished marker)
                 break
         for _ in range(400):
-            pid, body = self.recv()
+            pid, body = read()
             if pid == 0x2C:  # keep-alive during configuration
                 self.send(0x1C, body[:8])
             elif pid == 0x0B:  # finish configuration
@@ -383,7 +425,11 @@ class Bot:
 def drain(bot, timeout=1.5):
     """Every packet the reader thread queued in the next `timeout`
     seconds."""
-    return wire_client.drain(bot, timeout)
+    # A reply window ends when the server has been quiet for `quiet` seconds
+    # rather than always burning the whole window; `timeout` stays the bound a
+    # missing reply is judged against. Requires the reader (started after each
+    # join below).
+    return wire_client.drain_quiet(bot, quiet=0.3, limit=timeout)
 def find(packets, pid):
     for p, body in packets:
         if p == pid:
@@ -443,6 +489,71 @@ def health_around_damage(packets):
             else:
                 before = read_set_health(body)
     return before, after
+
+
+def float_words(packets, eid, wanted):
+    """Every FLOAT `set_entity_data` carried for `eid` at synched-data `wanted`.
+
+    An entry this decoder does not know is a failure rather than a guess.
+    """
+    out = []
+    for body in all_of(packets, CB_SET_ENTITY_DATA):
+        got, pos = rd_varint(body, 0)
+        if got != eid:
+            continue
+        while True:
+            index = body[pos]
+            pos += 1
+            if index == 0xFF:
+                break
+            serializer, pos = rd_varint(body, pos)
+            if serializer == SER_BYTE:
+                pos += 1
+            elif serializer == SER_FLOAT:
+                value = struct.unpack(">f", body[pos:pos + 4])[0]
+                pos += 4
+                if index == wanted:
+                    out.append(value)
+            elif serializer == SER_PARTICLES:
+                # `LivingEntity.DATA_EFFECT_PARTICLES` (index 10): a varint count,
+                # then each entry's particle type id and that type's own payload
+                # — the ARGB colour for minecraft:entity_effect (28), nothing at
+                # all for a bare SimpleParticleType. This file grants absorption,
+                # which is a visible effect, so its list is on the wire here.
+                count, pos = rd_varint(body, pos)
+                for _ in range(count):
+                    ptype, pos = rd_varint(body, pos)
+                    if ptype == PARTICLE_ENTITY_EFFECT:
+                        pos += 4
+            else:
+                raise AssertionError(f"entity data index {index}: serializer {serializer}")
+        assert pos == len(body), f"set_entity_data: {len(body) - pos} trailing byte(s)"
+    return out
+
+
+def health_words(packets, eid):
+    """Every health word (`LivingEntity.DATA_HEALTH_ID`, index 9) `packets`
+    carried for `eid`, in order.
+
+    A living entity's health is synched data, and vanilla's tracker flushes it
+    to the players watching the entity (`ServerEntity.sendDirtyEntityData` ->
+    `sendToTrackingPlayersAndSelf`, with no player-specific arm) and packs the
+    same non-default values for a new viewer (`sendPairingData`). So this is
+    where one player's health reaches another; the owner's own bar is the
+    separate set_health.
+    """
+    return float_words(packets, eid, HEALTH_WORD_INDEX)
+
+
+def absorption_words(packets, eid):
+    """Every absorption word (`Player.DATA_PLAYER_ABSORPTION_ID`, index 17)
+    `packets` carried for `eid`, in order.
+
+    The same mechanism as the health word, and the *only* packet that carries
+    this number: set_health is health, food and saturation, so the client's own
+    yellow hearts come from here.
+    """
+    return float_words(packets, eid, ABSORPTION_INDEX)
 
 
 def tick(bot, count):
@@ -564,12 +675,13 @@ def main():
         bot = Bot("HealthBot", port)
         wire_client.record(bot, note="health: damage, armour, food and respawn")
         bot.join()
+        bot.start_reader()
         check_join(bot, drain(bot, 1.2))
 
         viewer = Bot("HealthViewer", port)
         wire_client.record(viewer, note="health: the client that watches the fight")
         viewer.join()
-        drain(viewer, 1.0)
+        viewer.start_reader()
         step("  viewer joined")
 
         # --- 1. a plain hit, no armour ---------------------------------------
@@ -590,6 +702,35 @@ def main():
 
         # The guard: exactly one set_health per hit, not one per tick.
         assert len(healths) == 1, f"the health packet must fire once, got {len(healths)}"
+        # The owner is not sent the word: its own copy of the number is the bar
+        # above (vanilla's only self-writer of this value), so index 9 on this
+        # stream would be a second writer of one value.
+        assert health_words(packets, bot.entity_id) == [], \
+            "the health word is for the other clients; the owner's bar is set_health"
+        # The viewer's own arrival is on the *bot's* stream: the clients already
+        # in the world are sent an arriving player's synched values — vanilla's
+        # `ServerEntity.sendPairingData` packs every value that differs from its
+        # default, and health's default is 1.0 — so both directions of the
+        # pairing are the same packet, and the spawn that precedes it names the
+        # entity. (The newcomer's own view of the player already here is pinned
+        # in tests/join_test.py, whose client keeps the join burst this test's
+        # `Bot.join` consumes.)
+        spawn = find(packets, CB_SPAWN_ENTITY)
+        assert spawn is not None, \
+            f"the bot must be told the viewer spawned: {[hex(p) for p, _ in packets]}"
+        viewer_eid, _ = rd_varint(spawn, 0)
+        assert viewer_eid != bot.entity_id, "the spawn in this window is the viewer's"
+        words = health_words(packets, viewer_eid)
+        assert words == [20.0], \
+            f"the arriving player's health word must reach the clients already here: {words}"
+        step(f"  OK the bot was told the arriving player's health ({words[0]})")
+        # ...and the watcher, which has no bar for this player at all: the only
+        # health it holds is the synched word, and the hit has to move it.
+        viewer_packets = drain(viewer, 1.0)
+        words = health_words(viewer_packets, bot.entity_id)
+        assert words and words[-1] == 14.0, \
+            f"the watcher must be sent the player's new health: {words}"
+        step(f"  OK the watcher's copy of the health moved with the hit: {words}")
         # From here on the food bar pays for natural regeneration (5/6 of a
         # heart every ten ticks, which every banked packet-tick spends), so the
         # later assertions compare *deltas* against the last health the server
@@ -642,6 +783,92 @@ def main():
         assert eid == bot.entity_id, f"equipment for entity {eid}, wanted {bot.entity_id}"
         assert (EQUIPMENT_CHEST, (ITEM_DIAMOND_CHESTPLATE, 1)) in entries, entries
         step(f"  OK set_equipment to the viewer: {entries}")
+
+        # --- 2b. the *held* item, the equipment packet's other half ----------
+        # `LivingEntity.detectEquipmentUpdates` diffs `EquipmentSlot.VALUES` —
+        # mainhand and offhand first, then the four armour slots — and
+        # `handleEquipmentChanges` sends the changed entries to the tracking
+        # players; `ServerEntity.sendPairingData` sends the same set to a new one.
+        # The item in another player's hand is carried by that packet and by
+        # nothing else: the held stack is not in synched data (`Avatar.
+        # DATA_PLAYER_MAIN_HAND`, index 15, is which *arm* is the main one). This
+        # server's equipment sync covered the armour slots and nothing more, so
+        # `kEquipmentMainHand` was a named constant with no writer and a hotbar
+        # switch was invisible to everyone but the player who made it.
+        step("-> /give a beef into hotbar 0 and a chestplate into hotbar 1, then switch")
+        send_chat_command(bot, "give HealthBot minecraft:cooked_beef 1")
+        packets = drain(bot, 1.0)
+        contents = all_of(packets, CB_CONTAINER_SET_CONTENT)
+        assert contents, f"/give must resync the inventory: {[hex(p) for p, _ in packets]}"
+        window, state, slots, cursor = decode_content(contents[-1])
+        assert slots[SLOT_MENU_HOTBAR_FIRST] == (ITEM_COOKED_BEEF, 1), \
+            f"the beef should be in hotbar 0: {slots[SLOT_MENU_HOTBAR_FIRST]}"
+        send_chat_command(bot, "give HealthBot minecraft:diamond_chestplate 1")
+        packets = drain(bot, 1.0)
+        contents = all_of(packets, CB_CONTAINER_SET_CONTENT)
+        assert contents, f"/give must resync the inventory: {[hex(p) for p, _ in packets]}"
+        window, state, slots, cursor = decode_content(contents[-1])
+        assert slots[SLOT_MENU_HOTBAR_FIRST + 1] == (ITEM_DIAMOND_CHESTPLATE, 1), \
+            f"the chestplate should be in hotbar 1: {slots[SLOT_MENU_HOTBAR_FIRST + 1]}"
+        drain(viewer, 0.3)  # whatever the two gives themselves published
+        # The switch moves the inventory not at all: the only thing that changed
+        # is which hotbar slot is selected, so the only thing that can tell the
+        # viewer is the equipment push the carried-item handler makes.
+        bot.send(SB_SET_CARRIED_ITEM, struct.pack(">h", 1))
+        viewer_packets = drain(viewer, 1.0)
+        equipment = all_of(viewer_packets, CB_SET_EQUIPMENT)
+        assert equipment, \
+            f"switching the held slot must tell the other player: " \
+            f"{[hex(p) for p, _ in viewer_packets]}"
+        held = []
+        for body in equipment:
+            seen_eid, seen_entries = read_equipment(body)
+            assert seen_eid == bot.entity_id, f"equipment for entity {seen_eid}"
+            held += [e for e in seen_entries if e[0] == EQUIPMENT_MAINHAND]
+        assert (EQUIPMENT_MAINHAND, (ITEM_DIAMOND_CHESTPLATE, 1)) in held, held
+        step(f"  OK the other player sees the held item: {held[-1]}")
+        # Leave the selection where the rest of this file expects it: the eating
+        # steps below use whatever is in the held slot, without selecting one.
+        bot.send(SB_SET_CARRIED_ITEM, struct.pack(">h", 0))
+        drain(viewer, 0.5)
+
+        # --- 2c. the same six slots, to a client that arrives later ----------
+        # `ServerEntity.sendPairingData` is this packet's *other* send: when a
+        # tracker starts tracking an entity that already exists, vanilla packs
+        # the non-default synched values (the health word's other half) and the
+        # one Set Equipment holding what that entity wears and carries. The
+        # change path (`broadcast_equipment`) cannot cover it — it fires on a
+        # slot *moving*, and nothing moves for a client that was not there to
+        # see it — so without the pairing a newcomer drew every player already
+        # in the world empty-handed and unarmoured until a slot next changed.
+        # This file's `Bot.join` keeps the packets it read (`join_packets`) for
+        # exactly this assertion: the presence burst is consumed by the join and
+        # is in no later drain.
+        step("-> a third client joins and must be told what HealthBot wears and holds")
+        latecomer = Bot("HealthLatecomer", port)
+        wire_client.record(latecomer, note="health: the client that arrives after the equipment")
+        latecomer.join()
+        latecomer.start_reader()
+        paired = []
+        for body in all_of(latecomer.join_packets, CB_SET_EQUIPMENT):
+            seen_eid, entries = read_equipment(body)
+            if seen_eid == bot.entity_id:
+                paired += entries
+        assert (EQUIPMENT_MAINHAND, (ITEM_COOKED_BEEF, 1)) in paired, \
+            f"the newcomer must be told the held item: {paired}"
+        assert (EQUIPMENT_CHEST, (ITEM_DIAMOND_CHESTPLATE, 1)) in paired, \
+            f"...and the armour: {paired}"
+        step(f"  OK the newcomer's burst carries the hands and the armour: {paired}")
+        # Nothing *changes* after the join, so nothing may say it again: the
+        # burst above is the pairing path, not a change arriving late.
+        late = drain(latecomer, 0.5)
+        assert not [b for b in all_of(late, CB_SET_EQUIPMENT)
+                    if read_equipment(b)[0] == bot.entity_id], \
+            "the equipment must be in the join burst, not a later packet"
+        # The newcomer's own arrival is on both streams; drain it so the windows
+        # below hold only what they assert about.
+        drain(bot, 0.3)
+        drain(viewer, 0.3)
 
         # --- 3. armour turns the same hit down -------------------------------
         # The 20-tick window `LivingEntity.hurtServer` opens on a hit is spent
@@ -747,8 +974,16 @@ def main():
         contents = all_of(packets, CB_CONTAINER_SET_CONTENT)
         assert contents, "the beef must reach the client"
         window, state, slots, _ = decode_content(contents[-1])
+        # One, and not the two a collected death drop would give: the beef the
+        # player died with *is* a real item entity now, but this test's world is
+        # an empty Anvil world — the scripted bot hovers at the spawn point in
+        # mid-air, and by the time `LivingEntity.createItemStackToDrop`'s forty
+        # ticks are up the drop has fallen out of the inflated player box. The
+        # collectable-drop path is `item-pickup-wire`'s subject; here the /give
+        # stands alone.
         assert slots[SLOT_MENU_HOTBAR_FIRST] == (ITEM_COOKED_BEEF, 1), \
-            f"the beef should be in hotbar 0: {slots[SLOT_MENU_HOTBAR_FIRST]}"
+            f"the given beef should be alone in hotbar 0: " \
+            f"{slots[SLOT_MENU_HOTBAR_FIRST]}"
 
         bot.send(SB_USE_ITEM, varint(0) + varint(0) + struct.pack(">ff", 0.0, 0.0))
         tick(bot, 40)
@@ -766,6 +1001,11 @@ def main():
         # apart add 6 * 5.0 = 30 exhaustion; the tick spends 4 at a time, five
         # on the saturation bar and two on the food level: food 20 -> 18, with
         # 2 exhaustion left over.
+        # Clear the watcher's stream first: the assertion after the sprint is
+        # about this window, and the food-only change in it must not resend the
+        # health word (the word is a diff of *health*; step 8 leaves health at
+        # the full bar while the food bar drains).
+        drain(viewer, 0.3)
         step("-> sprinting 300 blocks must drain the food bar")
         bot.send(SB_PLAYER_COMMAND, varint(bot.entity_id) + varint(1) + varint(0))
         x = 0.0
@@ -783,6 +1023,16 @@ def main():
         assert healths[-1][1] == 18, f"expected food 18 after 30 exhaustion, got {healths}"
         assert healths[-1][2] == 0.0, f"saturation should be spent first: {healths}"
         step(f"  OK hunger: food {healths[-1][1]}, saturation {healths[-1][2]}")
+        viewer_hunger = drain(viewer, 1.0)
+        words = health_words(viewer_hunger, bot.entity_id)
+        assert words == [], \
+            f"a food-only change must not move the health word: {words}"
+        # ...and the same for the absorption word, which is a diff of its own
+        # number: no absorption here has not *changed* at any point in this
+        # window, so nothing may be said about it.
+        words = absorption_words(viewer_hunger, bot.entity_id)
+        assert words == [], \
+            f"a food-only change must not move the absorption word either: {words}"
 
         # --- 9. and eating brings it back ------------------------------------
         # Cooked beef's `consumable.consume_seconds` is 1.6 s = 32 ticks, and
@@ -807,8 +1057,39 @@ def main():
                    for _, _, slot, stack in eaten), f"the beef should be gone: {eaten}"
         step(f"  OK ate the beef on the 32nd tick: {healths[-1]}")
 
+        # --- 10. absorption hearts: the number no bar carries ---------------
+        # `Player.DATA_PLAYER_ABSORPTION_ID` (index 17) is a synched FLOAT like
+        # the health word, written by `Player.setAbsorptionAmount` and flushed
+        # by the same tracker send — but its fan-out includes the player's
+        # *own* client, because set_health (health, food, saturation) does not
+        # carry it and the yellow hearts over the bar are drawn from this number
+        # alone. The Absorption effect's modifier is what makes any absorption
+        # exist at all (`MAX_ABSORPTION` is 0 without it).
+        step("-> /effect give HealthBot absorption 100 0")
+        send_chat_command(bot, "effect give HealthBot absorption 100 0")
+        packets = drain(bot, 1.0)
+        words = absorption_words(packets, bot.entity_id)
+        assert words == [4.0], \
+            f"the owner's own absorption must reach its client: {words}"
+        viewer_absorb = drain(viewer, 1.0)
+        words = absorption_words(viewer_absorb, bot.entity_id)
+        assert words == [4.0], f"and the watcher's copy of it: {words}"
+        step("  OK both clients were told 4.0 absorption points")
+        # ...and the number falling again: the hearts eat the hit first
+        # (`Player.actuallyHurt`'s absorption floor), so 6 damage spends all 4
+        # and 2 reach the bar.
+        step("-> /damage HealthBot 6 player_attack (the hearts are spent first)")
+        send_chat_command(bot, "damage HealthBot 6 player_attack")
+        packets = drain(bot, 1.5)
+        healths = [read_set_health(b) for b in all_of(packets, CB_SET_HEALTH)]
+        assert healths and healths[-1][0] == 18.0, f"2 of the 6 reach the bar: {healths}"
+        words = absorption_words(packets, bot.entity_id)
+        assert words == [0.0], f"spending the hearts must move the word: {words}"
+        step(f"  OK the hearts ate 4 and the word followed them down {words}")
+
         bot.close()
         viewer.close()
+        latecomer.close()
     finally:
         proc.terminate()
         proc.wait(timeout=5)

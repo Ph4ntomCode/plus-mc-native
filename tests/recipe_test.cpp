@@ -425,13 +425,18 @@ void test_smithing() {
   CHECK(!find_smithing_recipe(stack("minecraft:coal"), stack("minecraft:diamond_sword"),
                               stack("minecraft:netherite_ingot")));
 
-  // A trim combination has no smithing_transform behind it, and a trim is never
-  // reported (its result is the base plus a trim component we do not model).
+  // A trim combination has no smithing_transform behind it: the transform
+  // matcher refuses it, and `find_smithing_trim_recipe` is what reports it (its
+  // own test, `trim`, sweeps all 18).
   const int32_t trim_template = item("minecraft:coast_armor_trim_smithing_template");
   CHECK(is_smithing_slot_item(SmithingSlot::Template, trim_template));
   CHECK(!find_smithing_recipe(stack("minecraft:coast_armor_trim_smithing_template"),
                               stack("minecraft:diamond_chestplate"),
                               stack("minecraft:iron_ingot")));
+  CHECK(find_smithing_trim_recipe(stack("minecraft:coast_armor_trim_smithing_template"),
+                                  stack("minecraft:diamond_chestplate"),
+                                  stack("minecraft:iron_ingot"))
+            .has_value());
 
   // The gate must accept every recipe's item for its cell, so a sweep over the
   // table's smithing recipes pins that nothing is silently unsupported.

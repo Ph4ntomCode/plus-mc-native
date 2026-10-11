@@ -18,7 +18,17 @@ Layout notes (all verified against the 26.2 codecs, see docs/PHASE3.md):
         [varint ContainerInput][varint changed count]{[i16 slot][HashedStack]}
         [HashedStack carried]
   * serverbound close_window (0x13): [varint id]
-  * a stack is [varint count]; when count > 0, [varint item id][DataComponentPatch]
+  * a stack is [varint count]; when count > 0, [varint item id][DataComponentPatch];
+    a patch entry is [varint type id][the component's own stream codec value].
+    A *clientbound* value carries no length; the untrusted form a client sends is
+    length-prefixed (`DataComponentPatch.DELIMITED_STREAM_CODEC`), which is what
+    lets the server skip a component it does not model.
+
+The test also puts a stack's *components* through the whole path: an enchanted,
+damaged and trimmed piece and a potion with a custom effect that hides another
+go into the chest and have to come back out of the reloaded region file with
+every one of them (`read_stack_full` decodes, `write_stack_components` writes
+the delimited form the creative slot carries).
 """
 import os, socket, struct, sys, time, zlib, pathlib, shutil, signal, subprocess, re, tempfile
 import wire_client
@@ -31,6 +41,22 @@ HOST = "127.0.0.1"
 ITEM_STONE = 1
 ITEM_DIRT = 55
 ITEM_CHEST = 359
+ITEM_IRON_CHESTPLATE = 995
+ITEM_POTION = 1150
+# ...and the component-carrying registries the ids below come from, each named
+# with the lookup that produced it.
+ENCH_PROTECTION = 28          # enchantment_by_name("minecraft:protection")
+ENCH_UNBREAKING = 40          # enchantment_by_name("minecraft:unbreaking")
+POTION_WATER = 0              # potion_by_name("minecraft:water")
+EFFECT_POISON = 18            # mob_effect_by_name("minecraft:poison")
+TRIM_MATERIAL_NETHERITE = 7   # trim_material_for_name("minecraft:netherite")
+TRIM_PATTERN_EYE = 3          # trim_pattern_for_name("minecraft:eye")
+
+# DataComponentType ids (src/world/item_registry.h).
+COMPONENT_DAMAGE = 3
+COMPONENT_ENCHANTMENTS = 13
+COMPONENT_POTION_CONTENTS = 51
+COMPONENT_TRIM = 56
 
 # Packet ids.
 SB_SET_CREATIVE_SLOT = 0x38
@@ -108,29 +134,184 @@ def parse_open_screen(body):
 
 
 def position(x, y, z):
-    return struct.pack(">q", ((x & 0x3FFFFFF) << 38) | ((z & 0x3FFFFFF) << 12) | (y & 0xFFF))
+    return wire_client.pack_block_pos(x, y, z)
+
+
+def rd_bool(body, pos):
+    return body[pos] != 0, pos + 1
+
+
+def rd_effect_details(body, pos):
+    """MobEffectInstance.Details.STREAM_CODEC -> ({...}, new_pos).
+
+    [varint amplifier][varint duration][bool ambient][bool show_particles]
+    [bool show_icon][bool has_hidden][nested Details]. The nested layer carries
+    no effect id of its own: a hidden effect is always the same effect as the
+    instance hiding it.
+    """
+    details = {}
+    details["amplifier"], pos = rd_varint(body, pos)
+    details["duration"], pos = rd_varint(body, pos)
+    details["ambient"], pos = rd_bool(body, pos)
+    details["show_particles"], pos = rd_bool(body, pos)
+    details["show_icon"], pos = rd_bool(body, pos)
+    has_hidden, pos = rd_bool(body, pos)
+    if has_hidden:
+        details["hidden_effect"], pos = rd_effect_details(body, pos)
+    return details, pos
+
+
+def rd_effect_instance(body, pos):
+    """MobEffectInstance.STREAM_CODEC -> ({...}, new_pos): the id, then Details."""
+    effect, pos = rd_varint(body, pos)
+    details, pos = rd_effect_details(body, pos)
+    details["effect"] = effect
+    return details, pos
+
+
+def read_potion_contents(body, pos):
+    """PotionContents.STREAM_CODEC -> ({...}, new_pos).
+
+    A presence flag and a potion id, the display-only custom colour, the effects
+    list, then the custom name — the fields are in that order, so a decoder that
+    skipped the middle ones would lose its place.
+    """
+    contents = {}
+    has_potion, pos = rd_bool(body, pos)
+    if has_potion:
+        contents["potion"], pos = rd_varint(body, pos)
+    has_color, pos = rd_bool(body, pos)
+    if has_color:
+        contents["custom_color"], pos = rd_varint(body, pos)
+    count, pos = rd_varint(body, pos)
+    contents["custom_effects"] = []
+    for _ in range(count):
+        effect, pos = rd_effect_instance(body, pos)
+        contents["custom_effects"].append(effect)
+    has_name, pos = rd_bool(body, pos)
+    if has_name:
+        contents["custom_name"], pos = rd_string(body, pos)
+    return contents, pos
+
+
+def read_stack_full(body, pos):
+    """ItemStack.STREAM_CODEC -> ({...}, new_pos); count 0 = an empty stack.
+
+    Every component a stack can carry is decoded, not skipped, because skipping
+    is exactly what a clientbound patch does not allow: a value has no length in
+    front of it, so an unknown type id is a hard failure here rather than a
+    silently misread stack.
+    """
+    count, pos = rd_varint(body, pos)
+    if count <= 0:
+        return {"count": 0}, pos
+    item, pos = rd_varint(body, pos)
+    stack = {"item": item, "count": count}
+    # Both counts come first, then the added entries, then the removed type ids.
+    added, pos = rd_varint(body, pos)
+    removed, pos = rd_varint(body, pos)
+    for _ in range(added):
+        type_id, pos = rd_varint(body, pos)
+        if type_id == COMPONENT_DAMAGE:
+            stack["damage"], pos = rd_varint(body, pos)
+        elif type_id == COMPONENT_ENCHANTMENTS:
+            n, pos = rd_varint(body, pos)
+            levels = {}
+            for _ in range(n):
+                enchantment, pos = rd_varint(body, pos)
+                levels[enchantment], pos = rd_varint(body, pos)
+            stack["enchantments"] = levels
+        elif type_id == COMPONENT_POTION_CONTENTS:
+            stack["potion_contents"], pos = read_potion_contents(body, pos)
+        elif type_id == COMPONENT_TRIM:
+            # Both holders are written as id + 1; 0 would be a *direct* holder,
+            # which this server never writes, so it is a decode error here.
+            material, pos = rd_varint(body, pos)
+            pattern, pos = rd_varint(body, pos)
+            assert material != 0 and pattern != 0, "a trim holder id is id + 1"
+            stack["trim"] = (material - 1, pattern - 1)
+        else:
+            raise AssertionError(
+                f"component type {type_id}: a clientbound patch has no value "
+                "length, so this decoder cannot skip what it does not know")
+    for _ in range(removed):
+        _, pos = rd_varint(body, pos)
+    return stack, pos
 
 
 def read_stack(body, pos):
     """Returns ((item_id, count), new_pos). count 0 = empty stack."""
-    count, pos = rd_varint(body, pos)
-    if count <= 0:
-        return (0, 0), pos
-    item, pos = rd_varint(body, pos)
-    added, pos = rd_varint(body, pos)
-    for _ in range(added):
-        _, pos = rd_varint(body, pos)          # component type id
-        pos += 4                               # i32 value hash
-    removed, pos = rd_varint(body, pos)
-    for _ in range(removed):
-        _, pos = rd_varint(body, pos)          # component type id
-    return (item, count), pos
+    stack, pos = read_stack_full(body, pos)
+    return (stack.get("item", 0), stack.get("count", 0)), pos
 
 
-def write_stack(item, count):
+def write_effect_details(amplifier=0, duration=0, ambient=False,
+                         show_particles=True, show_icon=True, hidden=None):
+    out = varint(amplifier) + varint(duration)
+    out += bytes([1 if ambient else 0, 1 if show_particles else 0,
+                  1 if show_icon else 0])
+    out += bytes([1 if hidden else 0])
+    if hidden:
+        out += write_effect_details(**hidden)
+    return out
+
+
+def write_effect_instance(effect, amplifier=0, duration=0, ambient=False,
+                          show_particles=True, show_icon=True, hidden=None):
+    """MobEffectInstance.STREAM_CODEC bytes: the effect id, then Details."""
+    return varint(effect) + write_effect_details(
+        amplifier, duration, ambient, show_particles, show_icon, hidden)
+
+
+def component_damage(damage):
+    return COMPONENT_DAMAGE, varint(damage)
+
+
+def component_enchantments(entries):
+    value = varint(len(entries))
+    for enchantment, level in entries:
+        value += varint(enchantment) + varint(level)
+    return COMPONENT_ENCHANTMENTS, value
+
+
+def component_potion_contents(potion=None, effects=()):
+    value = bytes([1 if potion is not None else 0])
+    if potion is not None:
+        value += varint(potion)
+    value += b"\x00"                        # custom_color, absent
+    value += varint(len(effects))
+    for effect in effects:
+        value += write_effect_instance(
+            effect["effect"], effect.get("amplifier", 0), effect.get("duration", 0),
+            effect.get("ambient", False), effect.get("show_particles", True),
+            effect.get("show_icon", True), effect.get("hidden"))
+    value += b"\x00"                        # custom_name, absent
+    return COMPONENT_POTION_CONTENTS, value
+
+
+def component_trim(material, pattern):
+    return COMPONENT_TRIM, varint(material + 1) + varint(pattern + 1)
+
+
+def write_stack_components(item, count, *components):
+    """ItemStack.OPTIONAL_UNTRUSTED_STREAM_CODEC: what a client may send.
+
+    The same [added][removed] patch layout, but each added value is
+    length-prefixed (`DataComponentPatch.DELIMITED_STREAM_CODEC`), which is how
+    a server can skip a component it does not model.
+    """
+    out = varint(count) + varint(item)
+    out += varint(len(components)) + varint(0)
+    for type_id, value in components:
+        out += varint(type_id) + varint(len(value)) + value
+    return out
+
+
+def write_stack(item, count, *components):
+    """A bare stack, or one with the given (type id, value) components."""
     if count <= 0:
         return varint(0)
-    return varint(count) + varint(item) + varint(0) + varint(0)
+    return write_stack_components(item, count, *components)
 
 
 class Bot:
@@ -216,9 +397,15 @@ class Bot:
 
 
 def drain(bot, timeout=1.5):
-    """Every packet the reader thread queued in the next `timeout`
-    seconds."""
-    return wire_client.drain(bot, timeout)
+    """The packets the server sends before it goes quiet, up to `timeout`.
+
+    A container reply is synchronous, so a window here is a *reply* window: it
+    ends when the server has been quiet for `quiet` seconds (the reader's own
+    queue makes that observable) with `timeout` kept as the upper bound a
+    missing reply is judged against. The bots below start their readers so this
+    is the queue path; without one, `drain_quiet` falls back to a full window.
+    """
+    return wire_client.drain_quiet(bot, quiet=0.3, limit=timeout)
 def find(packets, pid):
     for p, body in packets:
         if p == pid:
@@ -249,17 +436,24 @@ def wait_listening(proc, timeout=20):
     return port
 
 
-def decode_content(body):
-    """Decodes container_set_content -> (window, state, [stacks], cursor)."""
+def decode_content_full(body):
+    """container_set_content -> (window, state, [stack dicts], cursor dict)."""
     window = body[0]
     state, i = rd_varint(body, 1)
     n, i = rd_varint(body, i)
     stacks = []
     for _ in range(n):
-        stack, i = read_stack(body, i)
+        stack, i = read_stack_full(body, i)
         stacks.append(stack)
-    cursor, i = read_stack(body, i)
+    cursor, i = read_stack_full(body, i)
     return window, state, stacks, cursor
+
+
+def decode_content(body):
+    """The same, with each stack as an (item id, count) pair."""
+    window, state, stacks, cursor = decode_content_full(body)
+    return (window, state, [(s.get("item", 0), s.get("count", 0)) for s in stacks],
+            (cursor.get("item", 0), cursor.get("count", 0)))
 
 
 def click(window, state, slot, button, mode):
@@ -276,8 +470,8 @@ def place(bot, x, y, z, face, seq):
     bot.send(SB_USE_ITEM_ON, body)
 
 
-def give(bot, menu_slot, item, count):
-    body = struct.pack(">h", menu_slot) + write_stack(item, count)
+def give(bot, menu_slot, item, count, *components):
+    body = struct.pack(">h", menu_slot) + write_stack(item, count, *components)
     bot.send(SB_SET_CREATIVE_SLOT, body)
 
 
@@ -317,6 +511,7 @@ def main():
         bot = Bot("ChestBot1", port)
         wire_client.record(bot, note="container-gui: a chest over the wire, reopened after a restart")
         bot.join()
+        bot.start_reader()
         drain(bot, 1.0)
         # Stand on top of the chest this bot is about to place: feet at
         # CHEST_Y + 1 (the chest occupies CHEST_Y), which puts the eye within
@@ -504,6 +699,96 @@ def main():
         assert slots[1] == (ITEM_DIRT, 64), f"dirt should land in slot 1, got {slots[1]}"
         print("  shift-click moved 64 dirt into chest slot 1 (container-only change)")
 
+        # --- every component a stack can carry ---------------------------------
+        # A stack is more than an id and a count: its damage, its enchantments,
+        # its potion contents and its trim all ride in the DataComponentPatch,
+        # and the container codec has to keep each one. The creative slot write
+        # is the lever here because its patch values are length-prefixed, which
+        # is the shape a *client* sends (see write_stack_components).
+        print("-> an enchanted, damaged, trimmed piece must persist with its trim")
+        piece = (component_damage(42),
+                 component_enchantments([(ENCH_PROTECTION, 4), (ENCH_UNBREAKING, 3)]),
+                 component_trim(TRIM_MATERIAL_NETHERITE, TRIM_PATTERN_EYE))
+        give(bot, 36, ITEM_IRON_CHESTPLATE, 1, *piece)
+        packets = drain(bot, 1.5)
+        slot_upd = find(packets, CB_CONTAINER_SET_SLOT)
+        assert slot_upd is not None, "the enchanted give produced no set_slot"
+        # The echo is the *clientbound* form of the very same patch, so decoding
+        # it here checks the writing side of each component against what this
+        # test chose, before any of it reaches the disk.
+        _, i = rd_varint(slot_upd, 1)
+        assert struct.unpack(">h", slot_upd[i:i + 2])[0] == 36, "hotbar 0 is menu slot 36"
+        echoed, _ = read_stack_full(slot_upd, i + 2)
+        assert echoed == {
+            "item": ITEM_IRON_CHESTPLATE, "count": 1, "damage": 42,
+            "enchantments": {ENCH_PROTECTION: 4, ENCH_UNBREAKING: 3},
+            "trim": (TRIM_MATERIAL_NETHERITE, TRIM_PATTERN_EYE),
+        }, f"the enchanted give echoed {echoed}"
+        print("  the piece echoed with its damage, both enchantments and its trim")
+
+        # The write dropped our window, so reopen the chest and shift-click the
+        # piece in: the chest takes it in its first empty slot, which is 2.
+        place(bot, 0, CHEST_Y, 0, 1, 6)
+        packets = drain(bot, 2.0)
+        opened = find(packets, CB_OPEN_SCREEN)
+        assert opened is not None, "the chest must reopen after the enchanted give"
+        window, _, _ = parse_open_screen(opened)
+        content = find(packets, CB_CONTAINER_SET_CONTENT)
+        assert content is not None, "reopening the chest produced no content"
+        _, state, slots, _ = decode_content_full(content)
+        assert slots[2].get("count", 0) == 0, f"chest slot 2 must be free, got {slots[2]}"
+        bot.send(SB_CONTAINER_CLICK, click(window, state, 54, 0, 1))
+        packets = drain(bot, 2.0)
+        content = find(packets, CB_CONTAINER_SET_CONTENT)
+        assert content is not None, "the enchanted shift-click must resync the menu"
+        _, _, slots, _ = decode_content_full(content)
+        assert slots[2].get("damage") == 42, f"the piece lost its damage: {slots[2]}"
+        assert slots[2].get("trim") == (TRIM_MATERIAL_NETHERITE, TRIM_PATTERN_EYE), (
+            f"chest slot 2 must hold the trimmed piece, got {slots[2]}")
+        print("  shift-click moved the piece into chest slot 2, trim and all")
+
+        # A potion with a custom effect that hides a shorter one: the nested
+        # Details is the part of the component that a shallow codec drops.
+        print("-> a potion's custom effects (and the layer one hides) must persist")
+        brew = (component_potion_contents(
+            potion=POTION_WATER,
+            effects=[{"effect": EFFECT_POISON, "amplifier": 1, "duration": 200,
+                      "ambient": True, "show_particles": False, "show_icon": True,
+                      "hidden": {"amplifier": 0, "duration": 60}}]),)
+        give(bot, 36, ITEM_POTION, 1, *brew)
+        packets = drain(bot, 1.5)
+        slot_upd = find(packets, CB_CONTAINER_SET_SLOT)
+        assert slot_upd is not None, "the potion give produced no set_slot"
+        _, i = rd_varint(slot_upd, 1)
+        echoed, _ = read_stack_full(slot_upd, i + 2)
+        assert echoed.get("potion_contents") == {
+            "potion": POTION_WATER,
+            "custom_effects": [{
+                "effect": EFFECT_POISON, "amplifier": 1, "duration": 200,
+                "ambient": True, "show_particles": False, "show_icon": True,
+                "hidden_effect": {"amplifier": 0, "duration": 60, "ambient": False,
+                                  "show_particles": True, "show_icon": True},
+            }],
+        }, f"the potion give echoed {echoed}"
+        print("  the potion echoed with its custom effect and its hidden layer")
+        place(bot, 0, CHEST_Y, 0, 1, 7)
+        packets = drain(bot, 2.0)
+        opened = find(packets, CB_OPEN_SCREEN)
+        assert opened is not None, "the chest must reopen after the potion give"
+        window, _, _ = parse_open_screen(opened)
+        content = find(packets, CB_CONTAINER_SET_CONTENT)
+        assert content is not None, "reopening the chest produced no content"
+        _, state, slots, _ = decode_content_full(content)
+        assert slots[3].get("count", 0) == 0, f"chest slot 3 must be free, got {slots[3]}"
+        bot.send(SB_CONTAINER_CLICK, click(window, state, 54, 0, 1))
+        packets = drain(bot, 2.0)
+        content = find(packets, CB_CONTAINER_SET_CONTENT)
+        assert content is not None, "the potion shift-click must resync the menu"
+        _, _, slots, _ = decode_content_full(content)
+        assert slots[3].get("potion_contents") is not None, (
+            f"chest slot 3 must hold the potion, got {slots[3]}")
+        print("  shift-click moved the potion into chest slot 3")
+
         # --- AbstractContainerMenu.stillValid --------------------------------
         # A menu is a *place*, and vanilla re-checks it on every player tick:
         # `if (!this.containerMenu.stillValid(this)) closeContainer()`
@@ -581,9 +866,18 @@ def main():
             found_chunk = True
             assert b"Items" in nbt_bytes, "the chest's block entity must carry its Items list"
             assert b"minecraft:stone" in nbt_bytes, "the stone must be in the block entity"
+            # The components are in the block entity in vanilla's own NBT shapes,
+            # by resource location — which is also what ties the registry ids
+            # written over the wire to the names they actually mean.
+            for needle in (b"minecraft:enchantments", b"minecraft:protection",
+                           b"minecraft:unbreaking", b"minecraft:trim",
+                           b"minecraft:netherite", b"minecraft:eye",
+                           b"minecraft:potion_contents", b"hidden_effect"):
+                assert needle in nbt_bytes, (
+                    f"the block entity must carry {needle.decode()} by name")
             break
         assert found_chunk, "no chunk in the region file holds a chest block entity"
-        print("  region file carries the chest block entity with its items")
+        print("  region file carries the chest block entity with its items and components")
 
         # Second boot on the same world: the chest must still hold the stone.
         print("Restarting the server on the same world...")
@@ -595,6 +889,7 @@ def main():
             bot2 = Bot("ChestBot2", port2)
             wire_client.record(bot2, note="container-gui: the client that rejoins after the restart")
             bot2.join()
+            bot2.start_reader()
             drain(bot2, 1.0)
             bot2.move_to(0.5, CHEST_Y + 1.0, 0.5)
             time.sleep(0.2)
@@ -611,7 +906,28 @@ def main():
                 f"the chest must survive a restart with 64 stone, got {slots[0]}")
             assert slots[1] == (ITEM_DIRT, 64), (
                 f"the container-only change must also survive, got {slots[1]}")
-            print("  chest contents survived the restart")
+            # ...and the component-carrying stacks came back whole: the same
+            # bytes, decoded one level deeper (each component, not just the id
+            # and the count).
+            _, _, slots, _ = decode_content_full(content)
+            assert slots[2].get("damage") == 42, (
+                f"the damage must survive the restart, got {slots[2]}")
+            assert slots[2].get("enchantments") == {ENCH_PROTECTION: 4, ENCH_UNBREAKING: 3}, (
+                f"the enchantments must survive the restart, got {slots[2]}")
+            assert slots[2].get("trim") == (TRIM_MATERIAL_NETHERITE, TRIM_PATTERN_EYE), (
+                f"the trim must survive the restart, got {slots[2]}")
+            assert slots[3].get("item") == ITEM_POTION, (
+                f"the potion must survive the restart, got {slots[3]}")
+            assert slots[3].get("potion_contents") == {
+                "potion": POTION_WATER,
+                "custom_effects": [{
+                    "effect": EFFECT_POISON, "amplifier": 1, "duration": 200,
+                    "ambient": True, "show_particles": False, "show_icon": True,
+                    "hidden_effect": {"amplifier": 0, "duration": 60, "ambient": False,
+                                      "show_particles": True, "show_icon": True},
+                }],
+            }, f"the potion contents must survive the restart, got {slots[3]}"
+            print("  chest contents survived the restart, components included")
             bot2.close()
         finally:
             proc2.terminate()
@@ -630,7 +946,7 @@ def main():
                 proc.wait()
         shutil.rmtree(world, ignore_errors=True)
 
-    print("\nPASS: container (open, click, persist across restart)")
+    print("\nPASS: container (open, click, components, persist across restart)")
     return 0
 
 

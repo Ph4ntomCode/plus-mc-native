@@ -367,7 +367,9 @@ void test_against_a_real_chunk(const std::string& fixtures_dir) {
     std::printf("  SKIP ow3region fixture missing (%s)\n", region.c_str());
     return;
   }
-  const auto chunk = world->load_chunk(-2, -1);
+  // Non-const: the height read below brings a marked column current, and the
+  // one query form takes the mutable column on purpose (world/chunk.h).
+  auto chunk = world->load_chunk(-2, -1);
   if (!chunk) {
     std::printf("  FAIL the fixture chunk (-2, -1) did not load\n");
     ++failures;

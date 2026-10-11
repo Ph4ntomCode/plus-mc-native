@@ -29,9 +29,17 @@
 // Out of scope, and why: the effects with no per-tick behaviour this server can
 // *do* (Bad Omen and Raid Omen need raid spawning, Oozing/Weaving/Infested need
 // to spawn entities, Levitation/Nausea/Blindness are client-side) tick as
-// no-ops, which is what `kEffectPlain` means. Effects are modelled on the
-// player only: vanilla puts them on any LivingEntity, but this server's mobs
-// have their own damage model and no effect ticking (docs/PHASE3.md).
+// no-ops, which is what `kEffectPlain` means.
+//
+// A mob holds the same `ActiveEffects` and ticks it on its own clock
+// (`mob_add_effect` / `mob_tick_effects` in world/mob.h), because vanilla puts
+// an effect on any LivingEntity and a spectral arrow's 200 ticks of Glowing land
+// on one. What a mob does *not* yet do with them is the two things that would
+// have to leave this module: an effect *event* (a mob's poison or regeneration
+// would have to travel world/mob.h's own `hurt_mob`, not a player's survival
+// sink) and attribute modifiers (a mob's Speed or Strength is not read by the
+// AI). The set is kept whole so the effects that raise a shared flag — the
+// glowing bit today — are exact.
 #pragma once
 
 #include <cstdint>
@@ -52,6 +60,13 @@ const GeneratedMobEffect* mob_effect_by_name(std::string_view name);
 const GeneratedMobEffect* mob_effect_by_id(int32_t id);
 // Registry index (== the wire id), or -1.
 int32_t mob_effect_id_of(const GeneratedMobEffect& effect);
+
+// `MobEffects.GLOWING`'s registry id, resolved on the first call. -1 only if the
+// table has no such effect, which the generated rows make unreachable. One
+// lookup for every entity that can hold it: the bit
+// `LivingEntity.updateGlowingStatus` writes into the shared flags is
+// `hasEffect(MobEffects.GLOWING)` whether the entity is a mob or a player.
+int32_t glowing_effect_id();
 
 // --- MobEffectInstance ------------------------------------------------------
 
@@ -196,6 +211,89 @@ private:
   int index_of(int32_t effect) const;
   std::vector<MobEffectInstance> effects_;
 };
+
+// `LivingEntity.hasEffect(MobEffects.GLOWING)` over any entity's effect set —
+// the answer the shared flags' glowing bit (flag 6) carries. It is a derivation
+// rather than a stored bit so that a set which ticks its own durations (a mob's
+// and a player's both do) cannot disagree with the flag the client is drawn from.
+bool effects_glow(const ActiveEffects& effects);
+
+// `LivingEntity.updateInvisibilityStatus`'s answer over the same set:
+// `hasEffect(MobEffects.INVISIBILITY)`, the shared flags' invisibility bit
+// (flag 5). Its empty-set branch (`removeEffectParticles(); setInvisible(false);
+// return;`) is what `has` says over an empty set anyway, so the set stays the
+// only truth here too: `/effect clear`, an expiry and a death all take the bit
+// down by taking the instance out, with nothing to remember. The id is resolved
+// inside effect.cpp — unlike Glowing's, nothing has to *write* an invisibility
+// instance by hand, so the lookup is not part of this header.
+bool effects_invisible(const ActiveEffects& effects);
+
+// --- the particle list every client draws (DATA_EFFECT_PARTICLES) -----------
+
+// One entry of `LivingEntity.DATA_EFFECT_PARTICLES`: the particle a client draws
+// an effect's swirl with. `particle_type` is a minecraft:particle_type registry
+// id; `has_color` is whether that type's own stream codec carries the u32
+// colour, which only ColorParticleOption's does.
+struct EffectParticle {
+  uint32_t particle_type = 0;
+  bool has_color = false;
+  uint32_t color = 0;
+  bool operator==(const EffectParticle&) const = default;
+};
+
+// `LivingEntity.updateSynchronizedMobEffectParticles` over a set —
+// `MobEffectInstance.getParticleOptions()` for every *visible* instance, in the
+// set's own (id-ordered) order:
+//
+//   activeEffects.values().stream().filter(MobEffectInstance::isVisible)
+//                              .map(MobEffectInstance::getParticleOptions)
+//
+// That factory is `MobEffect.createParticleOptions`, and every effect in the
+// registry but two is built with MobEffect's two-argument constructor, whose
+// factory tints minecraft:entity_effect with `ARGB.color(ambient ? 38 : 255,
+// color)` — the effect's own colour and `AMBIENT_ALPHA = Mth.floor(38.25f)`.
+// The two exceptions are the omens, built with an explicit ParticleOptions: a
+// bare SimpleParticleType whose codec carries no colour at all, and one that is
+// not the effect's own colour (minecraft:raid_omen, minecraft:trial_omen).
+//
+// The list is only one of the *two* values that method writes: it writes
+// `DATA_EFFECT_AMBIENCE_ID` (index 11) beside it, which is
+// effects_all_ambient's — see just below.
+std::vector<EffectParticle> effect_particles(const ActiveEffects& effects);
+
+// --- the ambience byte beside that list (DATA_EFFECT_AMBIENCE_ID) -----------
+
+// `LivingEntity.areAllEffectsAmbient`, the value `DATA_EFFECT_AMBIENCE_ID`
+// (index 11, a boolean) carries: *no visible, non-ambient effect in the set*.
+// Spelled the way vanilla spells it, because it is not the same question as
+// "every effect is ambient" — both hidden halves skip the entry that decides:
+//
+//   for (MobEffectInstance effect : effects) {
+//     if (!effect.isVisible() || effect.isAmbient()) continue;
+//     return false;
+//   }
+//   return true;
+//
+// An all-invisible set therefore answers true as well, and that is the half this
+// server can reach: an effect can be made invisible here (`/effect give ...
+// true`), while no code path creates an *ambient* instance (no beacon, no
+// conduit, and every generated consume row is `ambient = false`). An ambient
+// instance would take exactly this path — the same predicate over the same set.
+//
+// The reader is a client: `LivingEntity.tick`'s client branch multiplies the
+// divisor it draws a swirl with by 5 when this is true, so the swirls of a set
+// that answers true appear five times as sparsely. It is a value of its own
+// rather than something derivable from the particle list above, precisely
+// because a set of hidden effects has an empty list and still answers true.
+//
+// One thing this predicate deliberately does *not* do is answer for an empty
+// set: it says true (the loop runs zero times), but vanilla never writes that
+// answer — `updateInvisibilityStatus`'s empty branch calls
+// `removeEffectParticles`, which sets the *list* alone, so the byte keeps the
+// last answer a non-empty set gave. Keeping that stale is the caller's job (see
+// `publish_player_effects`), because it is about what has been sent rather than
+// about what the set is.
+bool effects_all_ambient(const ActiveEffects& effects);
 
 // --- tick behaviour ---------------------------------------------------------
 

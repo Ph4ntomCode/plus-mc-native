@@ -22,6 +22,7 @@ add_library(plusmc-core STATIC
   world/consume.cpp
   world/container.cpp
   world/cooking.cpp
+  world/combat.cpp
   world/crop.cpp
   world/damage.cpp
   world/effect.cpp
@@ -29,20 +30,40 @@ add_library(plusmc-core STATIC
   world/experience_orb.cpp
   world/fire.cpp
   world/fluid.cpp
+  world/generated_chunk.cpp
   world/leaves.cpp
   world/light.cpp
   world/world_light.cpp
+  world/worldgen_biome.cpp
+  world/worldgen_chunk.cpp
+  world/worldgen_density.cpp
+  world/worldgen_feature.cpp
+  world/worldgen_noise.cpp
+  world/worldgen_random.cpp
+  world/worldgen_surface.cpp
+  world/worldgen_state.cpp
   world/mob.cpp
+  world/mob_save.cpp
   world/mob_spawn.cpp
   world/random_tick.cpp
   world/redstone.cpp
+  world/piston.cpp
   world/pathfinding.cpp
   world/survival.cpp
   world/use_components.cpp
+  world/voxel_clip.cpp
+  world/projectile.cpp
   world/weather.cpp
   world/tnt.cpp
+  world/trade.cpp
+  world/trim.cpp
+  world/advancement.cpp
+  world/advancement_save.cpp
+  world/stats.cpp
+  world/scoreboard.cpp
   world/inventory.cpp
   world/item.cpp
+  world/item_entity.cpp
   world/loot.cpp
   world/memory_world.cpp
   world/nbt.cpp
@@ -65,4 +86,20 @@ target_link_libraries(plusmc PRIVATE plusmc-core)
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
   target_compile_options(plusmc-core PRIVATE -Wall -Wextra)
   target_compile_options(plusmc PRIVATE -Wall -Wextra)
+endif()
+
+# The world generator is bit-exact against a real vanilla dump, and FMA
+# contraction is the one compiler freedom that can break that: Java evaluates
+# `a * b + c` as two rounded operations, and an -march/-mcpu that has fused
+# multiply-add would fold them into one. Pin contraction off for these five
+# translation units only (noise, density, chunk fill, biome selection, surface).
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+  set_source_files_properties(
+    world/worldgen_noise.cpp
+    world/worldgen_density.cpp
+    world/worldgen_chunk.cpp
+    world/worldgen_biome.cpp
+    world/worldgen_surface.cpp
+    world/worldgen_feature.cpp
+    PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 endif()

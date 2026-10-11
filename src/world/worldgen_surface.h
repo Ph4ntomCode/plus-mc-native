@@ -1,0 +1,110 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// The surface stage of the overworld: `SurfaceSystem` over the default
+// overworld rule set, the step `ChunkGenerator.fillFromNoise` is followed by
+// in vanilla (`NoiseBasedChunkGenerator.buildSurface`).
+//
+// The noise stage leaves every column as stone/air/water/lava/ore; this stage
+// walks each column from its world-surface height down and rewrites the stone
+// near the top into the biome's own materials — grass and dirt, sand and
+// sandstone, terracotta bands, podzol, mycelium, snow and ice — exactly as the
+// game's own rule tree does. The rule tree itself is transcribed from
+// `SurfaceRuleData.overworldLike(biomes, true, false, true)` in
+// worldgen_surface.cpp; the engine that evaluates it (`SurfaceRules`'
+// conditions and the `SurfaceSystem` helpers they read) is ported there too.
+//
+// The block-state codes this stage writes are the noise stage's own ten codes
+// plus the surface materials, so a caller can start from `fill_noise_chunk`'s
+// array and rewrite it in place.
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+
+#include "world/worldgen_state.h"
+
+namespace mc::world {
+
+// The block states the surface stage can produce, in a fixed order: 0..9 are
+// `WgNoiseBlock`'s own codes (unchanged cells pass through), and 10.. are the
+// materials the overworld rule tree writes.
+enum class WgSurfaceBlock : uint8_t {
+  kAir = 0,
+  kStone = 1,
+  kWater = 2,
+  kLava = 3,
+  kGranite = 4,
+  kCopperOre = 5,
+  kRawCopperBlock = 6,
+  kTuff = 7,
+  kDeepslateIronOre = 8,
+  kRawIronBlock = 9,
+  kBedrock = 10,
+  kDeepslate = 11,
+  kDirt = 12,
+  kGrassBlock = 13,
+  kPodzol = 14,
+  kCoarseDirt = 15,
+  kMycelium = 16,
+  kCalcite = 17,
+  kGravel = 18,
+  kSand = 19,
+  kSandstone = 20,
+  kRedSand = 21,
+  kRedSandstone = 22,
+  kTerracotta = 23,
+  kWhiteTerracotta = 24,
+  kOrangeTerracotta = 25,
+  kYellowTerracotta = 26,
+  kBrownTerracotta = 27,
+  kLightGrayTerracotta = 28,
+  kPackedIce = 29,
+  kSnowBlock = 30,
+  kMud = 31,
+  kPowderSnow = 32,
+  kIce = 33,
+  kCinnabar = 34,
+  kSulfur = 35,
+  kRedTerracotta = 36,
+};
+
+inline constexpr size_t kWgSurfaceBlockCount =
+    static_cast<size_t>(WgSurfaceBlock::kRedTerracotta) + 1;
+
+// The block state each code means, for the chunk bridge and for tests that
+// compare against a fixture dump. `properties` is the canonical
+// `a=b,c=d` string (sorted) the state keys use.
+struct WgSurfaceState {
+  const char* name;
+  const char* properties;
+};
+const WgSurfaceState& wg_surface_state(uint8_t code);
+
+// One chunk's inputs. `codes` points at 16 x 16 x `height` cells in the noise
+// stage's layout (`(x*16 + z) * height + (y - min_y)`); `out` receives the same
+// layout and may alias `codes`. The two callbacks are the reads the surface
+// system makes on the live chunk and the biome source: the noise chunk's
+// `preliminarySurfaceLevel`, and `BiomeManager.NoiseBiomeSource.getNoiseBiome`
+// for the bare `MultiNoiseBiomeSource` (the manager's fuzzy lookup is applied
+// on top, in this file).
+struct WgSurfaceChunk {
+  int32_t chunk_x = 0;
+  int32_t chunk_z = 0;
+  int32_t min_y = -64;
+  int32_t height = 384;
+  int32_t sea_level = 63;
+  bool use_legacy_random = false;
+  const uint8_t* codes = nullptr;
+  uint8_t* out = nullptr;
+  void* user = nullptr;
+  int32_t (*preliminary_surface_level)(void* user, int32_t x, int32_t z) = nullptr;
+  const char* (*biome_at_quart)(void* user, int32_t quart_x, int32_t quart_y,
+                                int32_t quart_z) = nullptr;
+};
+
+// Applies the default overworld surface rule set to one chunk. Deterministic:
+// the same generator, chunk and inputs always produce the same codes.
+void wg_apply_overworld_surface(const WgRandomState& state, int64_t seed,
+                                const WgSurfaceChunk& chunk);
+
+} // namespace mc::world

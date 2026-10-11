@@ -128,10 +128,17 @@ def read_spawn(body):
     etype, pos = rd_varint(body, pos)
     x, y, z = struct.unpack(">ddd", body[pos:pos + 24])
     pos += 24
-    if body[pos] == 0:
+    # LpVec3 (src/protocol/lp_vec.h): a single 0 byte is the zero vector;
+    # otherwise two marker bytes, a big-endian u32, and — when the marker's low
+    # three bits say the scale did not fit — a scale varint on the end. A flat
+    # six bytes mis-frames the pitch/yaw/data that follow it.
+    first = body[pos]
+    if first == 0:
         pos += 1
     else:
         pos += 6
+        if first & 0x4:
+            _, pos = rd_varint(body, pos)
     pos += 3
     _, pos = rd_varint(body, pos)
     assert pos == len(body), f"spawn_entity: {len(body) - pos} trailing byte(s)"

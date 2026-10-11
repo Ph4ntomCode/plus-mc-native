@@ -121,6 +121,31 @@ bool ItemStack::has_tool() const {
   return count > 0 && def && (def->flags & kItemHasTool) != 0;
 }
 
+bool ItemStack::is_sword() const {
+  const GeneratedItem* def = ItemRegistry::instance().by_id(item);
+  return count > 0 && def && (def->flags & kItemIsSword) != 0;
+}
+
+bool ItemStack::is_mace() const {
+  // By name rather than by a generated flag: the mace is a Java *class* rather
+  // than a tag, and the item table has no bit for it. Being the only member of
+  // #minecraft:enchantable/mace in 26.2 is a coincidence of the data, not the
+  // definition — MaceItem.getAttackDamageBonus is what makes the item special.
+  const GeneratedItem* def = ItemRegistry::instance().by_id(item);
+  return count > 0 && def != nullptr && std::string_view(def->name) == "minecraft:mace";
+}
+
+// The `minecraft:weapon` component's stand-in: the item's own attack-damage
+// modifier. `ToolMaterial.applyToolProperties` installs both the component and
+// the attributes in one call, so an item that grants attack damage is an item
+// with the component, and the table's default of 0.0 leaves a non-weapon at
+// zero. (`DataComponents.WEAPON` also carries the per-hit durability cost, which
+// is what `postHurtEnemy` spends; that half is not asked for here.)
+bool ItemStack::is_weapon() const {
+  const GeneratedItem* def = ItemRegistry::instance().by_id(item);
+  return count > 0 && def != nullptr && def->attack_damage > 0.0f;
+}
+
 float ItemStack::attack_damage() const {
   // Attributes.ATTACK_DAMAGE's default base value is 2.0 for a *mob*; a player's
   // is overridden to 1.0 in Player.createAttributes. Player.attack reads the
@@ -248,7 +273,37 @@ int added_component_count(const ItemStack& stack) {
     ++count;
   if (stack.potion_contents)
     ++count;
+  if (stack.trim && stack.trim->complete())
+    ++count;
   return count;
+}
+
+// ArmorTrim.STREAM_CODEC, whose two fields are `TrimMaterial.STREAM_CODEC` and
+// `TrimPattern.STREAM_CODEC`. Both are `ByteBufCodecs.holder`: `Holder` writes
+// `id + 1` as a varint, reserving 0 for a *direct* holder (the value inline
+// instead of a registry reference). This server only ever writes references, so
+// a trim of registry ids [material][pattern] goes out as [material + 1]
+// [pattern + 1].
+void write_armor_trim(mc::net::Writer& w, const StackArmorTrim& trim) {
+  w.varint(static_cast<uint32_t>(trim.material + 1));
+  w.varint(static_cast<uint32_t>(trim.pattern + 1));
+}
+
+// The same codec from one delimited component value. A 0 holder id is a direct
+// holder: its payload is a `TrimMaterial`/`TrimPattern` *definition* (asset
+// names and a text component), which this engine does not model, so such a
+// component is dropped rather than half-read — the value's bytes are already
+// consumed as a whole, so nothing downstream desyncs.
+bool read_armor_trim(const std::vector<uint8_t>& value, StackArmorTrim* out) {
+  mc::net::Reader r(value);
+  uint32_t material = 0, pattern = 0;
+  if (!r.varint(&material) || !r.varint(&pattern))
+    return false;
+  if (material == 0 || pattern == 0)
+    return false;
+  out->material = static_cast<int32_t>(material) - 1;
+  out->pattern = static_cast<int32_t>(pattern) - 1;
+  return true;
 }
 
 // MobEffectInstance.STREAM_CODEC: `MobEffect.STREAM_CODEC` (the effect's own
@@ -422,6 +477,13 @@ void write_item_stack(mc::net::Writer& w, const ItemStack& stack) {
     w.varint(static_cast<uint32_t>(kComponentPotionContentsId));
     write_potion_contents(w, *stack.potion_contents);
   }
+  // A trim with either id unset is not a component *at all* rather than an
+  // emitted `[0, 0]`: 0 is a direct holder to the client, so writing one would
+  // desync the packet instead of dropping a malformed component.
+  if (stack.trim && stack.trim->complete()) {
+    w.varint(static_cast<uint32_t>(kComponentTrimId));
+    write_armor_trim(w, *stack.trim);
+  }
 }
 
 bool read_item_stack(mc::net::Reader& r, ItemStack* out) {
@@ -444,6 +506,7 @@ bool read_item_stack(mc::net::Reader& r, ItemStack* out) {
   int32_t damage = 0;
   std::vector<ItemEnchantment> enchantments;
   std::optional<StackPotionContents> potion_contents;
+  std::optional<StackArmorTrim> trim;
   for (uint32_t i = 0; i < added; ++i) {
     uint32_t type_id = 0;
     if (!r.varint(&type_id))
@@ -493,6 +556,10 @@ bool read_item_stack(mc::net::Reader& r, ItemStack* out) {
       if (!read_potion_contents(value, &contents))
         return false;
       potion_contents = std::move(contents);
+    } else if (type_id == static_cast<uint32_t>(kComponentTrimId)) {
+      StackArmorTrim arm_trim;
+      if (read_armor_trim(value, &arm_trim))
+        trim = arm_trim;
     }
   }
   for (uint32_t i = 0; i < removed; ++i) {
@@ -506,6 +573,7 @@ bool read_item_stack(mc::net::Reader& r, ItemStack* out) {
   out->damage = damage;
   out->enchantments = std::move(enchantments);
   out->potion_contents = std::move(potion_contents);
+  out->trim = std::move(trim);
   return true;
 }
 

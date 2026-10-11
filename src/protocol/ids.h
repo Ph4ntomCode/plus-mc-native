@@ -1,95 +1,139 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Clientbound packet IDs for protocol 776 (Minecraft 26.2), the canonical
-// version, plus the connection-state enum.
+// Clientbound packet ids for protocol 776 (Minecraft 26.2), the canonical
+// version, derived from the generated tables in
+// protocol/packet_ids.generated.h (docs/PHASE1.md, T0 packet-table dispatch).
 //
-// Serverbound packet ids are NOT here: they live in the data-driven packet
-// table (protocol/packet_table.h/.cpp) so session dispatch keys off canonical
-// packet *names*, not per-version numeric ids (T0 codec architecture,
-// docs/PLAN.md §6.1). The clientbound ids below are used by the send paths;
-// they will move into data tables too when the codecs are generated.
+// No id here is transcribed by hand any more: each constant is
+// `checked_packet_id(clientbound_id(State::X, "name"))`, so it is evaluated at
+// compile time from the table the generator produced out of vanilla's own
+// protocol registration order, and a name that no longer exists is a build
+// error. Refreshing for a new release is `python3 tools/gen_protocol_table.py`
+// plus the renames the compiler reports.
 //
-// All ids are derived from the minecraft.wiki "Java Edition protocol/Packets"
-// tables for 776 (table position == packet id) and cross-validated against a
-// byte-level capture of a real vanilla 26.2 join.
+// Serverbound packet ids are NOT here at all: dispatch keys off canonical names
+// resolved by protocol/packet_table.cpp, and the generated serverbound template
+// (protocol/packet_ids.h) is the ground truth a test checks that table against.
+//
+// Ids that are not packet ids (entity-type indices, game-event reasons, effect
+// flags, ...) stay literal below; they are registry or enum data, not packet
+// registration order.
 #pragma once
+
+#include <cstdint>
+
+#include "protocol/packet_ids.h"
 
 namespace mc::protocol {
 
-// Connection states (wire semantics).
-enum class State : int {
-  Handshake = 0,
-  Status = 1,
-  Login = 2,
-  Configuration = 3,
-  Play = 4,
-};
-
 // --- Status (clientbound) ---
-constexpr int kStatusResponseId = 0x00;
-constexpr int kStatusPongId = 0x01;
+constexpr int kStatusResponseId =
+    checked_packet_id(clientbound_id(State::Status, "status_response"));
+constexpr int kStatusPongId = checked_packet_id(clientbound_id(State::Status, "pong_response"));
 
 // --- Login (clientbound) ---
-constexpr int kLoginDisconnectId = 0x00;
-constexpr int kLoginEncryptionRequestId = 0x01; // encryption_begin (server)
-constexpr int kLoginSuccessId = 0x02;
-constexpr int kLoginSetCompressionId = 0x03;
-constexpr int kLoginPluginRequestId = 0x04; // login plugin request (server)
+constexpr int kLoginDisconnectId =
+    checked_packet_id(clientbound_id(State::Login, "login_disconnect"));
+constexpr int kLoginEncryptionRequestId =
+    checked_packet_id(clientbound_id(State::Login, "hello")); // encryption_begin (server)
+constexpr int kLoginSuccessId = checked_packet_id(clientbound_id(State::Login, "login_finished"));
+constexpr int kLoginSetCompressionId =
+    checked_packet_id(clientbound_id(State::Login, "login_compression"));
+constexpr int kLoginPluginRequestId = checked_packet_id(
+    clientbound_id(State::Login, "custom_query")); // login plugin request (server)
 
 // --- Configuration (clientbound) ---
-constexpr int kConfigPluginMessageId = 0x01; // custom_payload
-constexpr int kConfigFinishId = 0x03;        // Finish Configuration
-constexpr int kConfigRegistryDataId = 0x07;
-constexpr int kConfigFeatureFlagsId = 0x0c;
-constexpr int kConfigTagsId = 0x0d;         // Update Tags
-constexpr int kConfigKnownPacksCbId = 0x0e; // "select_known_packs" (server -> client)
+constexpr int kConfigPluginMessageId =
+    checked_packet_id(clientbound_id(State::Configuration, "custom_payload"));
+constexpr int kConfigFinishId =
+    checked_packet_id(clientbound_id(State::Configuration, "finish_configuration"));
+constexpr int kConfigRegistryDataId =
+    checked_packet_id(clientbound_id(State::Configuration, "registry_data"));
+constexpr int kConfigFeatureFlagsId =
+    checked_packet_id(clientbound_id(State::Configuration, "update_enabled_features"));
+constexpr int kConfigTagsId =
+    checked_packet_id(clientbound_id(State::Configuration, "update_tags"));
+constexpr int kConfigKnownPacksCbId =
+    checked_packet_id(clientbound_id(State::Configuration, "select_known_packs"));
 
 // --- Play (clientbound) ---
-constexpr int kPlayBundleDelimiterId = 0x00;
-constexpr int kPlayAnimateId = 0x02;          // animate (clientbound arm swing)
-constexpr int kPlayBlockChangedAckId = 0x04;  // sequence acknowledgment
-constexpr int kPlayBlockDestructionId = 0x05; // block break animation (progress)
-constexpr int kPlayBlockUpdateId = 0x08;      // single block change
-constexpr int kPlaySpawnEntityId = 0x01;      // spawn_entity / Add Entity
-constexpr int kPlaySetEntityDataId = 0x63;    // set_entity_data (sync entity metadata)
-// --- Play (clientbound), experience orbs (Phase 3 milestone E follow-up) ---
-// Position in the same ordered clientbound template as the ids above (141
-// entries, 0x00 is the bundle delimiter). Both sit exactly where vanilla
-// registers them: CLIENTBOUND_SET_ENTITY_MOTION is the entry between
-// set_entity_link and set_equipment, CLIENTBOUND_TAKE_ITEM_ENTITY between
-// tab_list and teleport_entity.
-constexpr int kPlaySetEntityMotionId = 0x65;  // set_entity_motion (LpVec3)
-constexpr int kPlayTakeItemEntityId = 0x7c;   // take_item_entity (pickup animation)
+constexpr int kPlayBundleDelimiterId = checked_packet_id(clientbound_id(State::Play, "bundle"));
+constexpr int kPlaySpawnEntityId =
+    checked_packet_id(clientbound_id(State::Play, "add_entity")); // Add Entity
+constexpr int kPlayAnimateId =
+    checked_packet_id(clientbound_id(State::Play, "animate")); // arm swing
+constexpr int kPlayBlockChangedAckId =
+    checked_packet_id(clientbound_id(State::Play, "block_changed_ack"));
+constexpr int kPlayBlockDestructionId =
+    checked_packet_id(clientbound_id(State::Play, "block_destruction"));
+constexpr int kPlayBlockUpdateId = checked_packet_id(clientbound_id(State::Play, "block_update"));
+constexpr int kPlaySetEntityDataId =
+    checked_packet_id(clientbound_id(State::Play, "set_entity_data"));
+constexpr int kPlaySetEntityMotionId =
+    checked_packet_id(clientbound_id(State::Play, "set_entity_motion"));
+constexpr int kPlayTakeItemEntityId =
+    checked_packet_id(clientbound_id(State::Play, "take_item_entity"));
 // --- Play (clientbound), window/menu protocol ---
-// Ids verified against the vanilla 26.2 protocol registration order
-// (GameProtocols.CLIENTBOUND_TEMPLATE): every value below sits exactly where
-// vanilla registers it, cross-checked against the constants above.
-constexpr int kPlayContainerCloseId = 0x11;      // container_close
-constexpr int kPlayContainerSetContentId = 0x12; // container_set_content
-constexpr int kPlayContainerSetDataId = 0x13;    // container_set_data
-constexpr int kPlayContainerSetSlotId = 0x14;    // container_set_slot
-constexpr int kPlayOpenScreenId = 0x3b;          // open_screen
-// Recipe book (Phase 3 milestone D2). Ids from the full ordered clientbound
-// template (GameProtocols.CLIENTBOUND_TEMPLATE, 141 entries 0x00..0x8c):
-// place_ghost_recipe 0x3f, recipe_book_add 0x4a, recipe_book_remove 0x4b,
-// recipe_book_settings 0x4c, update_recipes 0x85.
-constexpr int kPlayPlaceGhostRecipeId = 0x3f;   // place_ghost_recipe
-constexpr int kPlayRecipeBookAddId = 0x4a;      // recipe_book_add
-constexpr int kPlayRecipeBookSettingsId = 0x4c; // recipe_book_settings
-constexpr int kPlayUpdateRecipesId = 0x85;      // update_recipes
-constexpr int kPlaySetCursorItemId = 0x60;       // set_cursor_item
-// set_experience 0x67 (Player XP bar; milestone E), computed from the same
-// ordered clientbound template as the recipe book's ids (0x00 is the bundle
-// delimiter packet, which is what shifts every entry by one).
-constexpr int kPlaySetExperienceId = 0x67;       // set_experience
-constexpr int kPlayEntityTeleportId = 0x23;      // sync_entity_position (ClientboundEntityPositionSyncPacket)
-constexpr int kPlayChunkBatchStartId = 0x0c;
-constexpr int kPlayChunkBatchFinishedId = 0x0b;
-constexpr int kPlayGameEventId = 0x26;
-// level_event (ClientboundLevelEventPacket): the block-animation packet that
-// carries the brewing stand's brew sound and particles. 0x2e is its protocol id
-// in the 26.2 data generator's packets report.
-constexpr int kPlayLevelEventId = 0x2e;
+constexpr int kPlayContainerCloseId =
+    checked_packet_id(clientbound_id(State::Play, "container_close"));
+constexpr int kPlayContainerSetContentId =
+    checked_packet_id(clientbound_id(State::Play, "container_set_content"));
+constexpr int kPlayContainerSetDataId =
+    checked_packet_id(clientbound_id(State::Play, "container_set_data"));
+constexpr int kPlayContainerSetSlotId =
+    checked_packet_id(clientbound_id(State::Play, "container_set_slot"));
+constexpr int kPlayOpenScreenId = checked_packet_id(clientbound_id(State::Play, "open_screen"));
+// merchant_offers: the trade list MerchantMenu's screen draws, sent when the
+// villager's window opens (and on a restock, which is not modelled yet).
+constexpr int kPlayMerchantOffersId =
+    checked_packet_id(clientbound_id(State::Play, "merchant_offers"));
+// --- Play (clientbound), statistics and scoreboard (Phase 4 milestone M) ---
+// award_stats: the client's statistics screen asks for the deltas through
+// `client_command` REQUEST_STATS and this answers.
+constexpr int kPlayAwardStatsId = checked_packet_id(clientbound_id(State::Play, "award_stats"));
+constexpr int kPlaySetObjectiveId = checked_packet_id(clientbound_id(State::Play, "set_objective"));
+constexpr int kPlaySetScoreId = checked_packet_id(clientbound_id(State::Play, "set_score"));
+constexpr int kPlayResetScoreId = checked_packet_id(clientbound_id(State::Play, "reset_score"));
+constexpr int kPlaySetDisplayObjectiveId =
+    checked_packet_id(clientbound_id(State::Play, "set_display_objective"));
+constexpr int kPlaySetPlayerTeamId =
+    checked_packet_id(clientbound_id(State::Play, "set_player_team"));
+// --- Play (clientbound), advancements (Phase 4 milestone N) ---
+// update_advancements: the tree's additions, removals and progress, one packet
+// per flush; the `reset` bit drops the client's stale copy on the first one.
+constexpr int kPlayUpdateAdvancementsId =
+    checked_packet_id(clientbound_id(State::Play, "update_advancements"));
+// select_advancements_tab: which tab a `seen_advancements` click selected
+// (absent = the client's screen closed).
+constexpr int kPlaySelectAdvancementsTabId =
+    checked_packet_id(clientbound_id(State::Play, "select_advancements_tab"));
+// ServerboundClientCommandPacket.Action: PERFORM_RESPAWN 0, REQUEST_STATS 1,
+// REQUEST_GAMERULE_VALUES 2.
+constexpr int kClientCommandRequestStats = 1;
+// Recipe book (Phase 3 milestone D2).
+constexpr int kPlayPlaceGhostRecipeId =
+    checked_packet_id(clientbound_id(State::Play, "place_ghost_recipe"));
+constexpr int kPlayRecipeBookAddId =
+    checked_packet_id(clientbound_id(State::Play, "recipe_book_add"));
+constexpr int kPlayRecipeBookSettingsId =
+    checked_packet_id(clientbound_id(State::Play, "recipe_book_settings"));
+constexpr int kPlayUpdateRecipesId =
+    checked_packet_id(clientbound_id(State::Play, "update_recipes"));
+constexpr int kPlaySetCursorItemId =
+    checked_packet_id(clientbound_id(State::Play, "set_cursor_item"));
+constexpr int kPlaySetExperienceId =
+    checked_packet_id(clientbound_id(State::Play, "set_experience"));
+// sync_entity_position (ClientboundEntityPositionSyncPacket).
+constexpr int kPlayEntityTeleportId =
+    checked_packet_id(clientbound_id(State::Play, "entity_position_sync"));
+constexpr int kPlayChunkBatchStartId =
+    checked_packet_id(clientbound_id(State::Play, "chunk_batch_start"));
+constexpr int kPlayChunkBatchFinishedId =
+    checked_packet_id(clientbound_id(State::Play, "chunk_batch_finished"));
+constexpr int kPlayGameEventId = checked_packet_id(clientbound_id(State::Play, "game_event"));
+// level_event: the block-animation packet that carries the brewing stand's brew
+// sound and particles.
+constexpr int kPlayLevelEventId = checked_packet_id(clientbound_id(State::Play, "level_event"));
 // LevelEvent.BREWING_STAND_BREW: what BrewingStandBlockEntity.doBrew raises.
 constexpr int kLevelEventBrewingStandBrew = 1035;
 // ClientboundGameEventPacket reason ids. The packet body is [u8 reason][f32
@@ -110,31 +154,94 @@ constexpr int kGameEventStartRaining = 1;
 constexpr int kGameEventStopRaining = 2;
 constexpr int kGameEventRainLevelChange = 7;
 constexpr int kGameEventThunderLevelChange = 8;
-constexpr int kPlayJoinGameId = 0x31; // "login" (play)
-constexpr int kPlayKeepAliveCbId = 0x2c;
-constexpr int kPlayChunkDataId = 0x2d; // level_chunk_with_light
-constexpr int kPlayLightUpdateId = 0x30; // light_update
-constexpr int kPlayPlayerAbilitiesId = 0x40;
-constexpr int kPlayPlayerChatId = 0x41; // player_chat (signed chat display)
-constexpr int kPlayPlayerInfoRemoveId = 0x45;
-constexpr int kPlayPlayerInfoUpdateId = 0x46;
-constexpr int kPlayRemoveEntitiesId = 0x4d;
-constexpr int kPlayPlayerPositionId = 0x48; // synchronize player position
-constexpr int kPlaySystemChatId = 0x79;
-constexpr int kPlaySetDefaultSpawnId = 0x61;     // set_default_spawn_position
-constexpr int kPlaySetCenterChunkId = 0x5e;      // set_chunk_cache_center
-constexpr int kPlaySetChunkCacheRadiusId = 0x5f; // set_chunk_cache_radius (view distance)
-constexpr int kPlayRelEntityMoveId = 0x35;       // entity_move (rel; per live capture)
-constexpr int kPlayEntityMoveLookId = 0x36;
-constexpr int kPlayEntityLookId = 0x38;
-constexpr int kPlaySetHeldSlotId = 0x69;
-constexpr int kPlaySetTimeId = 0x71;    // set_time
-constexpr int kPlayUpdateTagsId = 0x86; // update_tags (play; 0x86 in 26.2 reports)
-constexpr int kPlayDisconnectId = 0x20; // disconnect (play)
+constexpr int kPlayJoinGameId = checked_packet_id(clientbound_id(State::Play, "login"));
+constexpr int kPlayKeepAliveCbId = checked_packet_id(clientbound_id(State::Play, "keep_alive"));
+constexpr int kPlayChunkDataId =
+    checked_packet_id(clientbound_id(State::Play, "level_chunk_with_light"));
+constexpr int kPlayLightUpdateId = checked_packet_id(clientbound_id(State::Play, "light_update"));
+constexpr int kPlayPlayerAbilitiesId =
+    checked_packet_id(clientbound_id(State::Play, "player_abilities"));
+constexpr int kPlayPlayerChatId = checked_packet_id(clientbound_id(State::Play, "player_chat"));
+constexpr int kPlayPlayerInfoRemoveId =
+    checked_packet_id(clientbound_id(State::Play, "player_info_remove"));
+constexpr int kPlayPlayerInfoUpdateId =
+    checked_packet_id(clientbound_id(State::Play, "player_info_update"));
+constexpr int kPlayRemoveEntitiesId =
+    checked_packet_id(clientbound_id(State::Play, "remove_entities"));
+// synchronize player position.
+constexpr int kPlayPlayerPositionId =
+    checked_packet_id(clientbound_id(State::Play, "player_position"));
+constexpr int kPlaySystemChatId = checked_packet_id(clientbound_id(State::Play, "system_chat"));
+constexpr int kPlaySetDefaultSpawnId =
+    checked_packet_id(clientbound_id(State::Play, "set_default_spawn_position"));
+constexpr int kPlaySetCenterChunkId =
+    checked_packet_id(clientbound_id(State::Play, "set_chunk_cache_center"));
+// set_chunk_cache_radius (view distance).
+constexpr int kPlaySetChunkCacheRadiusId =
+    checked_packet_id(clientbound_id(State::Play, "set_chunk_cache_radius"));
+constexpr int kPlayRelEntityMoveId =
+    checked_packet_id(clientbound_id(State::Play, "move_entity_pos"));
+constexpr int kPlayEntityMoveLookId =
+    checked_packet_id(clientbound_id(State::Play, "move_entity_pos_rot"));
+constexpr int kPlayEntityLookId = checked_packet_id(clientbound_id(State::Play, "move_entity_rot"));
+constexpr int kPlaySetHeldSlotId = checked_packet_id(clientbound_id(State::Play, "set_held_slot"));
+constexpr int kPlaySetTimeId = checked_packet_id(clientbound_id(State::Play, "set_time"));
+constexpr int kPlayUpdateTagsId = checked_packet_id(clientbound_id(State::Play, "update_tags"));
+constexpr int kPlayDisconnectId = checked_packet_id(clientbound_id(State::Play, "disconnect"));
+constexpr int kPlayPingCbId = checked_packet_id(clientbound_id(State::Play, "ping"));
+constexpr int kPlayPongCbId = checked_packet_id(clientbound_id(State::Play, "pong_response"));
 
-// Play (serverbound) ids deliberately live only in protocol/packet_table.cpp:
-// dispatch keys off canonical packet names, and a second copy here drifts from
-// the table (the removed kSbContainer* constants had, and disagreed on names).
+// --- Play (clientbound), survival / combat (Phase 3 milestone F) ---
+constexpr int kPlayChangeDifficultyId =
+    checked_packet_id(clientbound_id(State::Play, "change_difficulty"));
+constexpr int kPlayDamageEventId = checked_packet_id(clientbound_id(State::Play, "damage_event"));
+constexpr int kPlayEntityEventId = checked_packet_id(clientbound_id(State::Play, "entity_event"));
+constexpr int kPlayHurtAnimationId =
+    checked_packet_id(clientbound_id(State::Play, "hurt_animation"));
+constexpr int kPlayPlayerCombatKillId =
+    checked_packet_id(clientbound_id(State::Play, "player_combat_kill"));
+constexpr int kPlayRespawnId = checked_packet_id(clientbound_id(State::Play, "respawn"));
+constexpr int kPlaySetEquipmentId = checked_packet_id(clientbound_id(State::Play, "set_equipment"));
+constexpr int kPlaySetHealthId = checked_packet_id(clientbound_id(State::Play, "set_health"));
+constexpr int kPlayUpdateAttributesId =
+    checked_packet_id(clientbound_id(State::Play, "update_attributes"));
+// --- Play (clientbound), status effects (Phase 3 milestone G) ---
+constexpr int kPlayRemoveMobEffectId =
+    checked_packet_id(clientbound_id(State::Play, "remove_mob_effect"));
+constexpr int kPlayUpdateMobEffectId =
+    checked_packet_id(clientbound_id(State::Play, "update_mob_effect"));
+// --- Play (clientbound), item cooldowns (Phase 3 milestone G follow-up) ---
+// The server sends it from ServerItemCooldowns: the full duration when a
+// cooldown starts, and a duration of 0 the tick the range runs out.
+constexpr int kPlayCooldownId = checked_packet_id(clientbound_id(State::Play, "cooldown"));
+
+// ClientboundUpdateMobEffectPacket's flag bits.
+constexpr uint8_t kMobEffectFlagAmbient = 1;
+constexpr uint8_t kMobEffectFlagVisible = 2;
+constexpr uint8_t kMobEffectFlagShowIcon = 4;
+constexpr uint8_t kMobEffectFlagBlend = 8;
+
+// EntityEvent ids that matter here (EntityEvent: the byte of entity_event).
+constexpr uint8_t kEntityEventHurt = 2;
+constexpr uint8_t kEntityEventDeath = 3;
+// `Animal.setInLove` and `Animal.finalizeSpawnChildFromBreeding` both raise this
+// on the animal: the client answers with the heart burst above it.
+constexpr uint8_t kEntityEventLove = 18;
+// `Villager.customServerAiStep`: one happy-villager burst per trade, raised on
+// the tick that spends its `lastTradedPlayer` (the client answers event 14 with
+// ParticleTypes.HAPPY_VILLAGER). 13 is the angry burst that same class raises
+// when a *player* hits it, which this server never sends: the mob hurt paths are
+// not a villager's to touch.
+constexpr uint8_t kEntityEventHappyVillager = 14;
+// LivingEntity.randomTeleport's own event on a successful teleport (the client
+// bursts portal particles): broadcastEntityEvent(this, (byte)46).
+constexpr uint8_t kEntityEventTeleportParticles = 46;
+constexpr uint8_t kEntityEventDrownParticles = 67; // "air bubbles" burst
+
+// ClientboundRespawnPacket.dataToKeep bits.
+constexpr uint8_t kRespawnKeepAttributeModifiers = 1;
+constexpr uint8_t kRespawnKeepEntityData = 2;
+constexpr uint8_t kRespawnKeepAllData = 3;
 
 // The player inventory menu always uses container id 0 (InventoryMenu has the
 // reserved id 0; no server-opened container ever reuses it).
@@ -162,6 +269,19 @@ constexpr uint32_t kAreaEffectCloudEntityTypeId = 3;
 constexpr uint32_t kSplashPotionEntityTypeId = 105;
 constexpr uint32_t kLingeringPotionEntityTypeId = 106;
 
+// The projectiles of Phase 4 milestone H in the same registry: the arrow a bow
+// fires, the spectral arrow (its own type, identical in flight here), and the
+// three thrown items. From the same `build/_dl/boot/generated/reports/
+// registries.json` the six above come from, and cross-checked against the ids
+// that report agrees with *on the wire* (player 156, item 71, tnt 133, splash
+// 105, lingering 106, area_effect_cloud 3 and experience_orb 49 are all pinned
+// elsewhere in this file and all match it exactly).
+constexpr uint32_t kArrowEntityTypeId = 6;
+constexpr uint32_t kSpectralArrowEntityTypeId = 123;
+constexpr uint32_t kSnowballEntityTypeId = 120;
+constexpr uint32_t kEggEntityTypeId = 39;
+constexpr uint32_t kEnderPearlEntityTypeId = 44;
+
 // Index of minecraft:tnt in the same registry (the entity a primed TNT block
 // becomes). Cross-checked rather than quoted: the tail of the registry is
 // alphabetical from `tnt` to `zombified_piglin`, and that run holds exactly 18
@@ -169,56 +289,5 @@ constexpr uint32_t kLingeringPotionEntityTypeId = 106;
 // `tnt = 151 - 18 = 133` for any 26.x registry that does not add an entity
 // whose name sorts between them.
 constexpr uint32_t kPrimedTntEntityTypeId = 133;
-constexpr int kPlayPingCbId = 0x3d; // ping
-constexpr int kPlayPongCbId = 0x3e; // pong_response
-
-// --- Play (clientbound), survival / combat (Phase 3 milestone F) ---
-// Same derivation as the ids above: position in the ordered clientbound
-// template (141 entries, 0x00 is the bundle delimiter packet).
-constexpr int kPlayChangeDifficultyId = 0x0a;   // change_difficulty
-constexpr int kPlayDamageEventId = 0x19;        // damage_event
-constexpr int kPlayEntityEventId = 0x22;        // entity_event
-constexpr int kPlayHurtAnimationId = 0x2a;      // hurt_animation
-constexpr int kPlayPlayerCombatKillId = 0x44;   // player_combat_kill
-constexpr int kPlayRespawnId = 0x52;            // respawn
-constexpr int kPlaySetEquipmentId = 0x66;       // set_equipment
-constexpr int kPlaySetHealthId = 0x68;          // set_health
-constexpr int kPlayUpdateAttributesId = 0x83;   // update_attributes
-// --- Play (clientbound), status effects (Phase 3 milestone G) ---
-// Same derivation as the ids above (position in the ordered clientbound
-// template). remove_mob_effect sits between remove_entities (0x4d) and
-// respawn (0x52); update_mob_effect is the entry just before update_recipes
-// (0x85).
-constexpr int kPlayRemoveMobEffectId = 0x4e;    // remove_mob_effect
-constexpr int kPlayUpdateMobEffectId = 0x84;    // update_mob_effect
-
-// --- Play (clientbound), item cooldowns (Phase 3 milestone G follow-up) ---
-// Same derivation as the ids above: CLIENTBOUND_COOLDOWN is the 23rd entry of
-// the ordered clientbound template (0x00 is the bundle delimiter packet), the
-// one between CLIENTBOUND_COOKIE_REQUEST (0x15) and
-// CLIENTBOUND_CUSTOM_CHAT_COMPLETIONS (0x17).
-//
-// The server sends it from ServerItemCooldowns: the full duration when a
-// cooldown starts, and a duration of 0 the tick the range runs out.
-constexpr int kPlayCooldownId = 0x16; // cooldown (the wiki's set_cooldown)
-
-// ClientboundUpdateMobEffectPacket's flag bits.
-constexpr uint8_t kMobEffectFlagAmbient = 1;
-constexpr uint8_t kMobEffectFlagVisible = 2;
-constexpr uint8_t kMobEffectFlagShowIcon = 4;
-constexpr uint8_t kMobEffectFlagBlend = 8;
-
-// EntityEvent ids that matter here (EntityEvent: the byte of entity_event).
-constexpr uint8_t kEntityEventHurt = 2;
-constexpr uint8_t kEntityEventDeath = 3;
-// LivingEntity.randomTeleport's own event on a successful teleport (the client
-// bursts portal particles): broadcastEntityEvent(this, (byte)46).
-constexpr uint8_t kEntityEventTeleportParticles = 46;
-constexpr uint8_t kEntityEventDrownParticles = 67; // "air bubbles" burst
-
-// ClientboundRespawnPacket.dataToKeep bits.
-constexpr uint8_t kRespawnKeepAttributeModifiers = 1;
-constexpr uint8_t kRespawnKeepEntityData = 2;
-constexpr uint8_t kRespawnKeepAllData = 3;
 
 } // namespace mc::protocol

@@ -11,8 +11,9 @@
 // them are vanilla's own (FoodData, LivingEntity, CombatRules, Entity).
 //
 // Deliberately out of scope, and why:
-//   * shields/totems/knockback (no combat), armour durability (no armour
-//     damage model), freezing;
+//   * totems/armour durability (no armour damage model), freezing; shields are
+//     represented by the combat-state gate and damage tag, while orientation
+//     and durability remain follow-up work;
 //   * mob effects on anything but a player: the ActiveEffects container below is
 //     the player's, and this server's mobs have their own damage model.
 //
@@ -133,6 +134,9 @@ struct SurvivalContext {
   // MobEffectUtil / Resistance: 1.0 with no Resistance effect. A per-hit input
   // for the same reason (the type's own tags decide whether it applies).
   float resistance_multiplier = 1.0f;
+  // Whether the player is actively using a shield. The session owns the
+  // hand/use packet state; damage types decide whether the shield is bypassed.
+  bool shield_blocking = false;
   // Attributes whose value the effects change and the survival layer reads:
   // Health Boost's MAX_HEALTH, Absorption's MAX_ABSORPTION (which is the clamp
   // `LivingEntity.setAbsorptionAmount` applies — with a base of 0, absorption

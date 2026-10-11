@@ -4,6 +4,7 @@
 // canonical version. The advertised version/protocol come from the vanilla
 // data extracted by tools/vanilla-data (data-driven, docs/PLAN.md §7) with a
 // CLI override for environments without extracted data.
+#include <algorithm>
 #include <cctype>
 #include <cerrno>
 #include <chrono>
@@ -28,6 +29,7 @@
 #include "world/anvil.h"
 #include "world/memory_world.h"
 #include "world/world_light.h"
+#include "world/worldgen_chunk.h"
 
 namespace fs = std::filesystem;
 
@@ -63,6 +65,9 @@ struct Config {
   // Join Game "is flat"; true matches the void/superflat worlds, false a
   // regular overworld (--no-flat-world when serving one).
   bool flat_world = true;
+  // --worldgen: build the overworld from this seed with the in-tree noise
+  // generator instead of serving a world directory or the void column.
+  std::optional<int64_t> worldgen_seed;
   // Hosting-panel files (Phase-2 milestone F) live in this directory:
   // server.properties / eula.txt / whitelist.json / ops.json. Defaults to the
   // working directory (where a host launches the server), overridable with
@@ -98,6 +103,10 @@ void print_usage() {
               "                       dimensions/minecraft/overworld/region). Spawn chunks\n"
               "                       stream from disk; chunks missing from disk fall back\n"
               "                       to the void emitter. Default: the void world\n"
+              "  --worldgen <seed>   Generate the overworld from <seed> (a 64-bit integer)\n"
+              "                       with the built-in noise world generator; the spawn\n"
+              "                       point is searched from the terrain. Mutually\n"
+              "                       exclusive with --world\n"
               "  --gamemode <n>      Default gamemode: 0=Survival 1=Creative 2=Adventure\n"
               "                       3=Spectator (default 0)\n"
               "  --view-distance <n> Chunk radius streamed around a player (1..32, default 8)\n"
@@ -244,8 +253,23 @@ std::optional<uint16_t> parse_port(const std::string& s) {
   return static_cast<uint16_t>(*v);
 }
 
+// A world seed is the full signed 64-bit range (the seed stack hashes it), so
+// this is `strtoll` rather than `parse_clamped_int`.
+std::optional<int64_t> parse_seed(const std::string& s) {
+  if (s.empty())
+    return std::nullopt;
+  errno = 0;
+  char* end = nullptr;
+  const long long v = std::strtoll(s.c_str(), &end, 10);
+  if (errno == ERANGE || end == s.c_str() || *end != '\0')
+    return std::nullopt;
+  return static_cast<int64_t>(v);
+}
+
 Config parse_args(int argc, char** argv, Config cfg) {
   std::vector<std::string> args(argv + 1, argv + argc);
+  bool world_flag = false;
+  bool worldgen_flag = false;
   for (size_t i = 0; i < args.size(); ++i) {
     const std::string& a = args[i];
     auto next = [&](const char* what) -> std::string {
@@ -290,6 +314,15 @@ Config parse_args(int argc, char** argv, Config cfg) {
       cfg.online_mode = false;
     } else if (a == "--world") {
       cfg.world_dir = next("--world");
+      world_flag = true;
+    } else if (a == "--worldgen") {
+      auto v = parse_seed(next("--worldgen"));
+      if (!v) {
+        log::error("invalid --worldgen seed (expected a 64-bit integer)");
+        std::exit(2);
+      }
+      cfg.worldgen_seed = *v;
+      worldgen_flag = true;
     } else if (a == "--view-distance") {
       auto v = parse_clamped_int(next("--view-distance"), 1, 32);
       if (!v) {
@@ -323,7 +356,47 @@ Config parse_args(int argc, char** argv, Config cfg) {
       std::exit(2);
     }
   }
+  if (world_flag && worldgen_flag) {
+    log::error("--world and --worldgen are mutually exclusive: --world serves an existing "
+               "world directory, --worldgen builds one from a seed");
+    std::exit(2);
+  }
   return cfg;
+}
+
+// The spawn of a generated world, standing in for vanilla's `setInitialSpawn`
+// search: walk chunks in rings around the origin and take the first column
+// whose motion-blocking surface is dry land — above the noise stage's sea
+// level, with a block that is not a fluid under it. Seed 42's origin chunk is
+// open ocean, so the default column is not good enough. Each chunk the search
+// reaches is materialised (the player streams it anyway) and read from its own
+// live column; nullopt when the whole searched square is water, which leaves
+// the caller's default spawn in place.
+std::optional<std::tuple<int, int, int>> generated_world_spawn(mc::world::MemoryWorld& world) {
+  for (int radius = 0; radius <= 6; ++radius) {
+    for (int cx = -radius; cx <= radius; ++cx) {
+      for (int cz = -radius; cz <= radius; ++cz) {
+        if (std::max(std::abs(cx), std::abs(cz)) != radius)
+          continue; // the ring only; inner chunks were scanned
+        const auto borrowed = world.modify_chunk(cx, cz);
+        if (!borrowed)
+          continue;
+        mc::world::Chunk& chunk = borrowed->get();
+        for (int lz = 0; lz < 16; ++lz) {
+          for (int lx = 0; lx < 16; ++lx) {
+            const int height = mc::world::chunk_motion_blocking_height(chunk, lx, lz);
+            if (height <= mc::world::kWgSeaLevel)
+              continue;
+            const mc::world::BlockStateKey top = chunk.block_state_at(lx, height - 1, lz);
+            if (top.name == "minecraft:water" || top.name == "minecraft:lava")
+              continue;
+            return std::make_tuple(cx * 16 + lx, height, cz * 16 + lz);
+          }
+        }
+      }
+    }
+  }
+  return std::nullopt;
 }
 
 } // namespace
@@ -442,11 +515,36 @@ int main(int argc, char** argv) {
     log::warn("no client config assets found under ", cfg.data_root.string(),
               "/clientconfig — clients will not be able to join (see docs/PHASE1.md)");
 
-  // Phase-2 milestone A: serve an existing Anvil world. The overworld region
-  // folder resolves per the 26.2 world layout; the spawn point comes from
-  // level.dat when present (else the defaults below, which sit inside chunk
-  // (0,0) so a fresh/trimmed world still shows terrain).
-  if (!cfg.world_dir.empty()) {
+  // The directory this world's save files live in: the mob population (Phase 4:
+  // entity ids that survive a restart, world/mob_save.h) and the advancement
+  // store (advancement progress and known recipes, world/advancement_save.h).
+  // Only a disk-backed `--world` has one; the void and `--worldgen` worlds live
+  // for the process and keep no save.
+  fs::path save_dir;
+
+  // Phase-4 milestone K's integration: --worldgen serves the built-in overworld
+  // noise stage. It goes through the same in-memory store as the void world
+  // (`MemoryWorld` with a generator: mutations live for the process), and its
+  // spawn has no level.dat to come from, so the search above derives one from
+  // the terrain itself.
+  if (cfg.worldgen_seed) {
+    auto world = std::make_shared<mc::world::MemoryWorld>(
+        mc::world::kOverworldMinSectionY, mc::world::kOverworldSectionCount,
+        std::make_shared<mc::world::WgOverworldGenerator>(*cfg.worldgen_seed));
+    if (auto spawn = generated_world_spawn(*world)) {
+      settings.spawn_x = std::get<0>(*spawn);
+      settings.spawn_y = std::get<1>(*spawn);
+      settings.spawn_z = std::get<2>(*spawn);
+    }
+    settings.flat_world = false;
+    settings.world = std::move(world);
+    log::info("worldgen: seed ", *cfg.worldgen_seed, "; spawn ", settings.spawn_x, ",",
+              settings.spawn_y, ",", settings.spawn_z);
+  } else if (!cfg.world_dir.empty()) {
+    // Phase-2 milestone A: serve an existing Anvil world. The overworld region
+    // folder resolves per the 26.2 world layout; the spawn point comes from
+    // level.dat when present (else the defaults below, which sit inside chunk
+    // (0,0) so a fresh/trimmed world still shows terrain).
     auto anvil = mc::world::AnvilWorld::open_world(cfg.world_dir, mc::world::kOverworldMinSectionY,
                                                    mc::world::kOverworldSectionCount);
     if (!anvil) {
@@ -455,6 +553,7 @@ int main(int argc, char** argv) {
       return 1;
     }
     settings.world = anvil;
+    save_dir = anvil->world_root();
     log::info("serving world ", cfg.world_dir.string(), " (regions under ",
               anvil->region_dir().string(), ")");
     if (auto spawn = anvil->world_spawn()) {
@@ -467,8 +566,8 @@ int main(int argc, char** argv) {
                 settings.spawn_y, ",", settings.spawn_z);
     }
   } else {
-    // No --world: create an in-memory mutable world so block place/break
-    // work in the flat/void mode.
+    // No --world/--worldgen: create an in-memory mutable world so block
+    // place/break work in the flat/void mode.
     settings.world = std::make_shared<mc::world::MemoryWorld>();
   }
   // Phase 4 milestone B: wrap the world in the light recorder. Every block write
@@ -503,10 +602,6 @@ int main(int argc, char** argv) {
     mc::server::serve_connection(conn, settings);
   };
 
-  if (!server.start(std::move(opts)))
-    return 1;
-
-  log::info("listening on ", cfg.host, ":", server.port());
   // Autosave every 60s (600 ticks vanilla) — env-tunable for tests.
   int autosave_s = 60;
   if (const char* as = std::getenv("PLUSMC_AUTOSAVE_SECS"))
@@ -547,6 +642,31 @@ int main(int argc, char** argv) {
   // when the world has one, else the built-in default).
   mc::server::set_server_spawn(settings.spawn_x, settings.spawn_y, settings.spawn_z);
   mc::server::set_server_world(settings.world);
+  // The population load sits between the world registration and the listener:
+  // nothing has spawned yet, so the file's mobs and id counter can be adopted
+  // whole. A file that cannot be read is not fatal — the world still serves,
+  // starting with an empty population (the read already logged why).
+  if (!save_dir.empty() && !mc::server::load_mob_population(save_dir))
+    log::warn("mobs: could not read the mob population; starting empty");
+  // The advancement store is the player-scope twin of that: see session.h.
+  if (!save_dir.empty() && !mc::server::load_advancement_state(save_dir))
+    log::warn("advancements: could not read the store; starting empty");
+  // Only now does the listener start. A connection thread can reach a join's
+  // advancement adoption (and its mob population lookups) the instant the
+  // socket is accepted, so a listener opened before these loads lets a fast
+  // client join against a half-loaded process: `adopt_saved_advancements`
+  // finds no row and the rejoining player's restored tree is silently missing
+  // for the whole session. Whether it happens is a race, and under load it
+  // happens often — the load is a gzip inflate plus an NBT parse, and the
+  // client only has to reach its first join packet first. `load_*` documents
+  // that it "must run before the listener starts"; this is that order. The
+  // spawn point, the world and the tick env above are registered ahead of the
+  // listener for the same reason: a session must never be served by a process
+  // that has not finished becoming the world it advertises.
+  if (!server.start(std::move(opts)))
+    return 1;
+
+  log::info("listening on ", cfg.host, ":", server.port());
   auto last_tick = std::chrono::steady_clock::now();
   int64_t tick_remainder_us = 0;
   auto last_save = std::chrono::steady_clock::now();
@@ -572,6 +692,16 @@ int main(int argc, char** argv) {
           log::info("autosave: flushed");
         else
           log::warn("autosave: flush failed (will retry)");
+        // The population rides the same cadence as the chunks: an entity id a
+        // crash loses is a reference a goal holds, so the two are kept fresh
+        // together. Serializing the whole population is not free at scale,
+        // which is why it shares the autosave interval and does not run per
+        // tick.
+        if (!save_dir.empty() && !mc::server::save_mob_population(save_dir))
+          log::warn("autosave: mob population save failed");
+        // ...and the players' progress rides the same cadence.
+        if (!save_dir.empty() && !mc::server::save_advancement_state(save_dir))
+          log::warn("autosave: advancement store save failed");
       }
     }
   }
@@ -582,6 +712,16 @@ int main(int argc, char** argv) {
       log::info("shutdown: world saved");
     else
       log::warn("shutdown: world save failed");
+  }
+  if (!save_dir.empty()) {
+    if (mc::server::save_mob_population(save_dir))
+      log::info("shutdown: mob population saved");
+    else
+      log::warn("shutdown: mob population save failed");
+    if (mc::server::save_advancement_state(save_dir))
+      log::info("shutdown: advancement store saved");
+    else
+      log::warn("shutdown: advancement store save failed");
   }
   server.shutdown();
   log::info("bye");

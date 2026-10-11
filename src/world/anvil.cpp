@@ -188,11 +188,13 @@ void write_be32(uint8_t* p, uint32_t v) {
 // MiB; serving from memory keeps chunk loads allocation-light). Thread
 // safety is provided by the AnvilWorld mutex around all Impl state.
 struct AnvilWorld::Impl {
+  // ---- configuration: fixed when the world is opened, read-only after ----
   std::filesystem::path region_dir;
   std::optional<std::filesystem::path> world_root; // set by open_world
   int min_section_y = 0;
   int section_count = 0;
   std::mutex mu;
+  // ---- region-file bytes: the on-disk read cache (IO concern) ----
   // Region coordinate -> whole-file bytes (loaded on first chunk access).
   std::map<std::pair<int, int>, std::vector<uint8_t>> regions;
 
@@ -201,14 +203,19 @@ struct AnvilWorld::Impl {
   // with players exploring far from spawn.
   static constexpr size_t kMaxCachedChunks = 4096;
   using LruKey = std::pair<int, int>;
-  using LruList = std::list<std::pair<LruKey, std::optional<Chunk>>>;
+  // A null residence is a cached miss: the column is known absent on disk.
+  // Dirty columns are *shared*, never copied: dirty_store below holds the same
+  // object the LRU residence (when present) points at, so a write mutates one
+  // Chunk in place, an LRU eviction can never destroy a dirty column, and
+  // there is no second copy to keep in sync.
+  using LruList = std::list<std::pair<LruKey, std::shared_ptr<Chunk>>>;
   LruList lru_order; // front = most recent
   std::map<LruKey, LruList::iterator> lru_map;
 
   // Dirty tracking (Milestone E): mutated chunks not yet flushed to disk.
-  // We keep a full copy in dirty_store so an LRU eviction never loses data.
-  std::map<LruKey, Chunk> dirty_store;
-  std::set<LruKey> dirty_keys;
+  // Presence in this map IS the dirty flag — one owner for both the data and
+  // the dirtiness, so readers, writers and the flusher cannot disagree.
+  std::map<LruKey, std::shared_ptr<Chunk>> dirty_store;
 
   // ---- block-backed containers (Phase 3 milestone C) ----------------------
   // Live containers by absolute block position. This map — not the chunk copy —
@@ -222,6 +229,7 @@ struct AnvilWorld::Impl {
   // block was mutated (a chest can be emptied without the block changing).
   std::set<LruKey> container_dirty_chunks;
 
+  // ---- coordinates and the lock-free single-cell reads (callers hold mu) -
   // Splits a world position into its chunk + local coordinates.
   static void chunk_of(int x, int z, int* cx, int* cz, int* lx, int* lz) {
     *cx = floor_div(x, 16);
@@ -286,6 +294,7 @@ struct AnvilWorld::Impl {
       }
   }
 
+  // ---- container registry (callers hold mu) -------------------------------
   // Registers a live container under every position it occupies (a double
   // chest registers under both halves, each in its own chunk's set).
   void register_container_locked(const std::shared_ptr<BlockContainer>& c) {
@@ -364,35 +373,40 @@ struct AnvilWorld::Impl {
     }
   }
 
-  std::optional<Chunk> load_locked(int cx, int cz) {
+  // ---- chunk cache: the one eviction rule + reads (callers hold mu) ------
+
+  // The eviction rule, extracted from the five hand-rolled copies of this
+  // loop that used to live at every insert site. When the cache is full, drop
+  // the least-recently-used column that is *not* dirty — a null cached-miss
+  // residence counts as evictable — falling back to the oldest entry when
+  // every resident is dirty. A dirty victim loses only its residence:
+  // dirty_store below holds the same object (shared, never copied), so the
+  // data survives and the next access finds it there — the dirty-store-ownership
+  // invariant, untouched. Callers must hold `mu`.
+  void evict_lru_locked() {
+    if (lru_map.size() < kMaxCachedChunks)
+      return;
+    auto victim = std::prev(lru_order.end());
+    for (auto rit = lru_order.rbegin(); rit != lru_order.rend(); ++rit) {
+      if (dirty_store.find(rit->first) == dirty_store.end()) {
+        victim = std::prev(rit.base());
+        break;
+      }
+    }
+    lru_map.erase(victim->first);
+    lru_order.erase(victim);
+  }
+
+  // Returns the shared column; null is a cached miss (known absent on disk).
+  // Touches recency and never copies — a dirty residence *is* the dirty_store
+  // object, so the read path no longer resyncs a mirror per block read.
+  std::shared_ptr<Chunk> load_locked(int cx, int cz) {
     const std::pair<int, int> key = std::make_pair(cx, cz);
-    // If we have a dirty pending version, it is authoritative.
     auto dit = dirty_store.find(key);
     if (dit != dirty_store.end()) {
-      // Also ensure LRU has it (so subsequent accesses are fast).
       auto it = lru_map.find(key);
-      if (it != lru_map.end()) {
-        // Update LRU's copy to match dirty store's latest.
-        it->second->second = dit->second;
+      if (it != lru_map.end())
         lru_order.splice(lru_order.begin(), lru_order, it->second);
-        return it->second->second;
-      }
-      // Insert into LRU
-      // Check eviction space first (evict non-dirty victims preferentially).
-      if (lru_map.size() >= kMaxCachedChunks) {
-        // Find LRU victim that is not dirty to evict; if all dirty, evict LRU.
-        auto victim = std::prev(lru_order.end());
-        for (auto rit = lru_order.rbegin(); rit != lru_order.rend(); ++rit) {
-          if (dirty_keys.find(rit->first) == dirty_keys.end()) {
-            victim = std::prev(rit.base());
-            break;
-          }
-        }
-        lru_map.erase(victim->first);
-        lru_order.erase(victim);
-      }
-      lru_order.emplace_front(key, dit->second);
-      lru_map[key] = lru_order.begin();
       return dit->second;
     }
     auto it = lru_map.find(key);
@@ -400,25 +414,17 @@ struct AnvilWorld::Impl {
       lru_order.splice(lru_order.begin(), lru_order, it->second);
       return it->second->second;
     }
-    std::optional<Chunk> found = load_from_disk(cx, cz);
+    std::shared_ptr<Chunk> found;
+    if (std::optional<Chunk> disk = load_from_disk(cx, cz))
+      found = std::make_shared<Chunk>(std::move(*disk));
     // Evict if needed (prefer clean victims)
-    if (lru_map.size() >= kMaxCachedChunks) {
-      auto victim = std::prev(lru_order.end());
-      for (auto rit = lru_order.rbegin(); rit != lru_order.rend(); ++rit) {
-        if (dirty_keys.find(rit->first) == dirty_keys.end()) {
-          victim = std::prev(rit.base());
-          break;
-        }
-      }
-      // If dirty_store still holds victim, just drop LRU entry (dirty copy remains).
-      lru_map.erase(victim->first);
-      lru_order.erase(victim);
-    }
+    evict_lru_locked();
     lru_order.emplace_front(key, found);
     lru_map[key] = lru_order.begin();
     return found;
   }
 
+  // ---- region IO: file bytes in, records out (callers hold mu) -----------
   // Reads + parses chunk (cx, cz) without consulting the chunk cache.
   std::optional<Chunk> load_from_disk(int cx, int cz) {
     const int rx = floor_div(cx, kRegionSize);
@@ -514,8 +520,12 @@ struct AnvilWorld::Impl {
   }
 
   // Rebuild one region file atomically from dirty chunks + existing file's other records.
-  // `dirty_for_region`: map from local chunk index (0..1023) to Chunk to write.
-  bool rebuild_region_locked(int rx, int rz, const std::map<int, Chunk>& dirty_for_region) {
+  // `dirty_for_region`: map from local chunk index (0..1023) to the column to
+  // write, by reference — the flush holds this mutex for the whole rebuild, so
+  // the `with_entities` copy below is the one each column pays (the old
+  // by-value grouping paid a staging copy on top of it).
+  bool rebuild_region_locked(int rx, int rz,
+                             const std::map<int, const Chunk*>& dirty_for_region) {
     ensure_region_loaded_locked(rx, rz);
     auto rkey = std::make_pair(rx, rz);
     const std::vector<uint8_t>& old_file = regions[rkey];
@@ -586,15 +596,16 @@ struct AnvilWorld::Impl {
     // fine).
     std::map<int, std::vector<uint8_t>> final_recs = existing_recs;
     for (auto& [idx, chunk] : dirty_for_region) {
-      // Fresh copy so the injected block entities stay out of the caller's
-      // dirty_store snapshot (which the flush clears afterwards).
-      Chunk with_entities = chunk;
+      // The one copy the flush pays: the injected block entities must stay out
+      // of the caller's column (which the flush clears afterwards), and
+      // `snapshot` makes the serializer's Heightmaps match the blocks it writes.
+      Chunk with_entities = chunk->snapshot();
       const int cx = rx * kRegionSize + (idx % kRegionSize);
       const int cz = rz * kRegionSize + (idx / kRegionSize);
       inject_containers_locked(cx, cz, &with_entities);
       std::vector<uint8_t> rec;
       if (!build_record(with_entities, &rec)) {
-        log::error("anvil: failed to serialize chunk ", chunk.x, ",", chunk.z);
+        log::error("anvil: failed to serialize chunk ", chunk->x, ",", chunk->z);
         return false;
       }
       final_recs[idx] = std::move(rec);
@@ -739,7 +750,12 @@ std::optional<Chunk> AnvilWorld::load_chunk(int cx, int cz) const {
   if (!valid_)
     return std::nullopt;
   std::lock_guard<std::mutex> lock(impl_->mu);
-  return impl_->load_locked(cx, cz);
+  std::shared_ptr<Chunk> chunk = impl_->load_locked(cx, cz);
+  if (!chunk)
+    return std::nullopt;
+  // The copy escapes (the wire encoder, the light ring) and carries heightmaps
+  // current with its blocks — `Chunk::snapshot` is that boundary everywhere.
+  return chunk->snapshot();
 }
 
 const Chunk* AnvilWorld::cached_chunk_locked(int cx, int cz) const {
@@ -747,7 +763,7 @@ const Chunk* AnvilWorld::cached_chunk_locked(int cx, int cz) const {
   // A dirty (mutated, not yet saved) column is authoritative.
   auto dit = impl_->dirty_store.find(key);
   if (dit != impl_->dirty_store.end())
-    return &dit->second;
+    return dit->second.get();
   auto it = impl_->lru_map.find(key);
   if (it != impl_->lru_map.end()) {
     if (!it->second->second)
@@ -765,6 +781,15 @@ const Chunk* AnvilWorld::cached_chunk_locked(int cx, int cz) const {
   return &*it->second->second;
 }
 
+// The borrow for the two height reads, which bring the column's lazy heightmaps
+// current before they answer (chunk.h) — the only two callers, so a pure reader
+// still cannot write into a cached column through `cached_chunk_locked`. The cast
+// is sound: the column is the world's own mutable state, reached under `mu`
+// exactly as `mu` itself is.
+Chunk* AnvilWorld::refreshable_chunk_locked(int cx, int cz) const {
+  return const_cast<Chunk*>(cached_chunk_locked(cx, cz));
+}
+
 BlockStateKey AnvilWorld::get_block_state(int cx, int cz, int x, int y, int z) const {
   static const BlockStateKey kAir{"minecraft:air", ""};
   if (!valid_)
@@ -774,6 +799,26 @@ BlockStateKey AnvilWorld::get_block_state(int cx, int cz, int x, int y, int z) c
   if (chunk == nullptr)
     return kAir;
   return chunk->block_state_at(x, y, z);
+}
+
+// The same read as `get_block_state` with the value left in the cached column:
+// the same `valid_` test, the same lock, the same `cached_chunk_locked` lookup
+// and the same air fallback, then the palette entry's kinds in place instead of
+// a copy of its two strings (world/world_interface.h).
+int AnvilWorld::light_kinds_at(int cx, int cz, int x, int y, int z) const {
+  static const BlockStateKey kAir{"minecraft:air", ""};
+  if (!valid_)
+    return light_kinds(kAir);
+  std::lock_guard<std::mutex> lock(impl_->mu);
+  const Chunk* chunk = cached_chunk_locked(cx, cz);
+  if (chunk == nullptr)
+    return light_kinds(kAir);
+  const Chunk::CellIndex index = chunk->cell_index_at(x, y, z);
+  if (index.section < 0 || index.palette < 0)
+    return light_kinds(kAir);
+  return light_kinds(
+      chunk->sections[static_cast<size_t>(index.section)]
+          .block_palette[static_cast<size_t>(index.palette)]);
 }
 
 uint64_t AnvilWorld::random_tick_sections(int cx, int cz) const {
@@ -799,6 +844,31 @@ bool AnvilWorld::has_chunk_light(int cx, int cz) const {
   std::lock_guard<std::mutex> lock(impl_->mu);
   const Chunk* chunk = cached_chunk_locked(cx, cz);
   return chunk != nullptr && chunk_has_light(*chunk);
+}
+
+// Whether a column is held, without the copy `load_chunk` makes of it: the same
+// cached-column lookup, so a caller that only wants the answer never pays for
+// the value (world/world_interface.h).
+bool AnvilWorld::has_chunk(int cx, int cz) const {
+  if (!valid_)
+    return false;
+  std::lock_guard<std::mutex> lock(impl_->mu);
+  return cached_chunk_locked(cx, cz) != nullptr;
+}
+
+// Whether a load at (cx, cz) yields a column, answered by the load's own first
+// two steps and none of its last: the same `valid_` test and the same
+// `load_locked` (which reads the region file on a miss, populates the cache and
+// touches recency exactly as the load does), then the column is dropped instead
+// of copied out. So this is `load_chunk(cx, cz).has_value()` by construction —
+// every branch of the load that answers has a column is the same branch here —
+// minus the ~400 KiB copy and the ~100 allocations that answering the question
+// out of the value costs (world/world_interface.h).
+bool AnvilWorld::can_load_chunk(int cx, int cz) const {
+  if (!valid_)
+    return false;
+  std::lock_guard<std::mutex> lock(impl_->mu);
+  return impl_->load_locked(cx, cz) != nullptr;
 }
 
 int AnvilWorld::raw_brightness(int x, int y, int z, int sky_darken) const {
@@ -832,7 +902,9 @@ int AnvilWorld::motion_blocking_height(int x, int z) const {
   const int cx = x >= 0 ? x / 16 : (x - 15) / 16;
   const int cz = z >= 0 ? z / 16 : (z - 15) / 16;
   std::lock_guard<std::mutex> lock(impl_->mu);
-  const Chunk* chunk = cached_chunk_locked(cx, cz);
+  // The refreshable borrow: the read brings a marked column current (chunk.h) —
+  // the very read that used to answer a file-backed world's pre-write height.
+  Chunk* chunk = refreshable_chunk_locked(cx, cz);
   if (chunk == nullptr)
     return min_y; // no column on disk: the fallback emitter's all-air column
   return chunk_motion_blocking_height(*chunk, x - cx * 16, z - cz * 16);
@@ -845,7 +917,7 @@ int AnvilWorld::world_surface_height(int x, int z) const {
   const int cx = x >= 0 ? x / 16 : (x - 15) / 16;
   const int cz = z >= 0 ? z / 16 : (z - 15) / 16;
   std::lock_guard<std::mutex> lock(impl_->mu);
-  const Chunk* chunk = cached_chunk_locked(cx, cz);
+  Chunk* chunk = refreshable_chunk_locked(cx, cz); // the same refreshable borrow
   if (chunk == nullptr)
     return min_y;
   return chunk_world_surface_height(*chunk, x - cx * 16, z - cz * 16);
@@ -869,86 +941,58 @@ std::optional<std::reference_wrapper<Chunk>> AnvilWorld::modify_chunk(int cx, in
   std::lock_guard<std::mutex> lock(impl_->mu);
   const std::pair<int, int> key = std::make_pair(cx, cz);
   // The chunk a reader is answered with: `dirty_store` wins when it holds the
-  // case (`cached_chunk_locked`, `load_locked`), the LRU entry otherwise. The
-  // caller mutates *through the returned reference*, so it has to address that
-  // same object — a reference into the LRU *mirror* would be written and then
-  // dropped the next time the mirror is resynced from the dirty copy, which is
-  // what a relight would have looked like: a change reported every tick that
-  // never reaches a reader.
+  // case (`cached_chunk_locked`, `load_locked`), the LRU entry otherwise. With
+  // shared residences those are the *same object*, so the reference handed to
+  // the caller can never be dropped by a later mirror resync — the hazard this
+  // function used to document.
+  //
+  // The reference is *live*, and heights stay someone else's job: a column a
+  // write marked answers through the query helpers (chunk.h), which is the one
+  // place a marked column comes current. Only a snapshot that leaves the store
+  // is refreshed at its own boundary (`load_chunk`, the flush's serializer
+  // copy); refreshing here too would be a third, redundant application.
   auto dit = impl_->dirty_store.find(key);
   if (dit != impl_->dirty_store.end()) {
     auto it = impl_->lru_map.find(key);
     if (it == impl_->lru_map.end()) {
       // Need space
-      if (impl_->lru_map.size() >= Impl::kMaxCachedChunks) {
-        auto victim = std::prev(impl_->lru_order.end());
-        for (auto rit = impl_->lru_order.rbegin(); rit != impl_->lru_order.rend(); ++rit) {
-          if (impl_->dirty_keys.find(rit->first) == impl_->dirty_keys.end()) {
-            victim = std::prev(rit.base());
-            break;
-          }
-        }
-        impl_->lru_map.erase(victim->first);
-        impl_->lru_order.erase(victim);
-      }
+      impl_->evict_lru_locked();
       impl_->lru_order.emplace_front(key, dit->second);
       impl_->lru_map[key] = impl_->lru_order.begin();
     } else {
       impl_->lru_order.splice(impl_->lru_order.begin(), impl_->lru_order, it->second);
-      it->second->second = dit->second;
     }
-    // A `std::map` node, so this reference survives later insertions; it is the
-    // world's own copy of the column, not the LRU's.
-    return std::ref(dit->second);
+    return std::ref(*dit->second);
   }
   auto it = impl_->lru_map.find(key);
   if (it == impl_->lru_map.end()) {
     // Load from disk
     auto found = impl_->load_from_disk(cx, cz);
+    std::shared_ptr<Chunk> ptr;
     // If absent, synthesize a fresh empty chunk so mutation can proceed (new column)
     if (!found) {
-      Chunk fresh = make_fresh_chunk(cx, cz, impl_->min_section_y, impl_->section_count);
+      ptr = std::make_shared<Chunk>(
+          make_fresh_chunk(cx, cz, impl_->min_section_y, impl_->section_count));
       // Insert as present
-      if (impl_->lru_map.size() >= Impl::kMaxCachedChunks) {
-        auto victim = std::prev(impl_->lru_order.end());
-        for (auto rit = impl_->lru_order.rbegin(); rit != impl_->lru_order.rend(); ++rit) {
-          if (impl_->dirty_keys.find(rit->first) == impl_->dirty_keys.end()) {
-            victim = std::prev(rit.base());
-            break;
-          }
-        }
-        impl_->lru_map.erase(victim->first);
-        impl_->lru_order.erase(victim);
-      }
-      impl_->lru_order.emplace_front(key, fresh);
+      impl_->evict_lru_locked();
+      impl_->lru_order.emplace_front(key, ptr);
       impl_->lru_map[key] = impl_->lru_order.begin();
-      // Mark dirty creation
-      impl_->dirty_store[key] = fresh;
-      impl_->dirty_keys.insert(key);
-      // The dirty copy again: it is what a reader is answered with from here on.
-      return std::ref(impl_->dirty_store[key]);
+      // Mark dirty creation — the same object, shared, not copied.
+      impl_->dirty_store[key] = ptr;
+      return std::ref(*ptr);
     }
     // Found on disk: insert
-    if (impl_->lru_map.size() >= Impl::kMaxCachedChunks) {
-      auto victim = std::prev(impl_->lru_order.end());
-      for (auto rit = impl_->lru_order.rbegin(); rit != impl_->lru_order.rend(); ++rit) {
-        if (impl_->dirty_keys.find(rit->first) == impl_->dirty_keys.end()) {
-          victim = std::prev(rit.base());
-          break;
-        }
-      }
-      impl_->lru_map.erase(victim->first);
-      impl_->lru_order.erase(victim);
-    }
-    impl_->lru_order.emplace_front(key, found);
+    impl_->evict_lru_locked();
+    ptr = std::make_shared<Chunk>(std::move(*found));
+    impl_->lru_order.emplace_front(key, ptr);
     impl_->lru_map[key] = impl_->lru_order.begin();
     it = impl_->lru_map.find(key);
   }
   impl_->lru_order.splice(impl_->lru_order.begin(), impl_->lru_order, it->second);
-  auto& opt_chunk = it->second->second;
-  if (!opt_chunk)
+  auto& resident = it->second->second;
+  if (!resident)
     return std::nullopt;
-  return std::ref(*opt_chunk);
+  return std::ref(*resident);
 }
 
 bool AnvilWorld::set_block_state(int cx, int cz, int x, int y, int z, const BlockStateKey& key) {
@@ -956,27 +1000,42 @@ bool AnvilWorld::set_block_state(int cx, int cz, int x, int y, int z, const Bloc
     return false;
   std::lock_guard<std::mutex> lock(impl_->mu);
   const std::pair<int, int> ckey = std::make_pair(cx, cz);
-  // Ensure chunk is in cache (prefer dirty version)
-  std::optional<Chunk> cur;
+  // Resolve the one object for this column: dirty_store's when already dirty,
+  // otherwise the LRU residence (loading from disk or synthesizing a fresh
+  // column on a miss). Nothing is copied — the mutation below lands in place
+  // and "marking dirty" is sharing the pointer into dirty_store.
+  std::shared_ptr<Chunk> ptr;
   auto dit = impl_->dirty_store.find(ckey);
   if (dit != impl_->dirty_store.end()) {
-    cur = dit->second;
+    ptr = dit->second;
+    auto it = impl_->lru_map.find(ckey);
+    if (it != impl_->lru_map.end())
+      impl_->lru_order.splice(impl_->lru_order.begin(), impl_->lru_order, it->second);
   } else {
     auto it = impl_->lru_map.find(ckey);
     if (it != impl_->lru_map.end() && it->second->second) {
       impl_->lru_order.splice(impl_->lru_order.begin(), impl_->lru_order, it->second);
-      cur = it->second->second;
+      ptr = it->second->second;
     } else {
-      cur = impl_->load_from_disk(cx, cz);
-      if (!cur) {
+      if (std::optional<Chunk> disk = impl_->load_from_disk(cx, cz))
+        ptr = std::make_shared<Chunk>(std::move(*disk));
+      else
         // Create fresh column for previously ungenerated chunk
-        cur = make_fresh_chunk(cx, cz, impl_->min_section_y, impl_->section_count);
+        ptr = std::make_shared<Chunk>(
+            make_fresh_chunk(cx, cz, impl_->min_section_y, impl_->section_count));
+      if (it != impl_->lru_map.end()) {
+        it->second->second = ptr; // replace a cached miss
+        impl_->lru_order.splice(impl_->lru_order.begin(), impl_->lru_order, it->second);
+      } else {
+        impl_->evict_lru_locked();
+        impl_->lru_order.emplace_front(ckey, ptr);
+        impl_->lru_map[ckey] = impl_->lru_order.begin();
       }
     }
   }
-  if (!cur)
+  if (!ptr)
     return false;
-  Chunk mutated = *cur;
+  Chunk& mutated = *ptr;
   // Vanilla swaps the block entity only when the *block* changes: re-typing one
   // half of a chest into a pair (chest -> chest with another `type`) keeps its
   // items, while chest -> air drops them with the block.
@@ -1002,30 +1061,10 @@ bool AnvilWorld::set_block_state(int cx, int cz, int x, int y, int z, const Bloc
     }
   }
 
-  // Update LRU
-  auto it = impl_->lru_map.find(ckey);
-  if (it == impl_->lru_map.end()) {
-    if (impl_->lru_map.size() >= Impl::kMaxCachedChunks) {
-      auto victim = std::prev(impl_->lru_order.end());
-      for (auto rit = impl_->lru_order.rbegin(); rit != impl_->lru_order.rend(); ++rit) {
-        if (impl_->dirty_keys.find(rit->first) == impl_->dirty_keys.end()) {
-          victim = std::prev(rit.base());
-          break;
-        }
-      }
-      impl_->lru_map.erase(victim->first);
-      impl_->lru_order.erase(victim);
-    }
-    impl_->lru_order.emplace_front(ckey, mutated);
-    impl_->lru_map[ckey] = impl_->lru_order.begin();
-  } else {
-    impl_->lru_order.splice(impl_->lru_order.begin(), impl_->lru_order, it->second);
-    it->second->second = mutated;
-  }
-
-  // Mark dirty
-  impl_->dirty_store[ckey] = mutated;
-  impl_->dirty_keys.insert(ckey);
+  // Mark dirty by sharing the object just mutated — no copy, and any LRU
+  // residence already points at it, so readers see the change immediately.
+  if (dit == impl_->dirty_store.end())
+    impl_->dirty_store[ckey] = ptr;
   return true;
 }
 
@@ -1195,25 +1234,31 @@ bool AnvilWorld::save_chunk(int cx, int cz) {
     return false;
   std::lock_guard<std::mutex> lock(impl_->mu);
   const auto key = std::make_pair(cx, cz);
-  const bool block_dirty = impl_->dirty_keys.find(key) != impl_->dirty_keys.end();
+  const bool block_dirty = impl_->dirty_store.find(key) != impl_->dirty_store.end();
   const bool container_dirty =
       impl_->container_dirty_chunks.find(key) != impl_->container_dirty_chunks.end();
   if (!block_dirty && !container_dirty) {
     // Nothing to save; if chunk exists in LRU but not dirty, consider it clean.
     return true;
   }
-  Chunk chunk;
+  // Hand the rebuild the column itself: grouping is by reference, so the
+  // flush takes one copy per column at the injection boundary (rebuild's
+  // `with_entities`) instead of snapshotting it into a staging map as well.
+  // The lock is held until rebuild returns, so `src` cannot be evicted or
+  // cleared under it.
+  const Chunk* src = nullptr;
+  std::shared_ptr<Chunk> loaded_keep;
   if (block_dirty) {
     auto it = impl_->dirty_store.find(key);
     if (it == impl_->dirty_store.end())
       return false;
-    chunk = it->second;
+    src = it->second.get();
   } else {
     // Only the block entities changed: rewrite the on-disk column unchanged.
-    auto loaded = impl_->load_locked(cx, cz);
-    if (!loaded)
+    loaded_keep = impl_->load_locked(cx, cz);
+    if (!loaded_keep)
       return true; // nothing persisted yet, nothing to rewrite
-    chunk = *loaded;
+    src = loaded_keep.get();
   }
 
   int rx = floor_div(cx, kRegionSize);
@@ -1221,12 +1266,11 @@ bool AnvilWorld::save_chunk(int cx, int cz) {
   int lx = cx - rx * kRegionSize;
   int lz = cz - rz * kRegionSize;
   int idx = lz * kRegionSize + lx;
-  std::map<int, Chunk> one;
-  one[idx] = std::move(chunk);
+  std::map<int, const Chunk*> one;
+  one[idx] = src;
   if (!impl_->rebuild_region_locked(rx, rz, one))
     return false;
   impl_->dirty_store.erase(key);
-  impl_->dirty_keys.erase(key);
   impl_->container_dirty_chunks.erase(key);
   return true;
 }
@@ -1241,7 +1285,14 @@ bool AnvilWorld::save_all() {
   std::lock_guard<std::mutex> lock(impl_->mu);
   if (impl_->dirty_store.empty() && impl_->container_dirty_chunks.empty())
     return true;
-  std::map<std::pair<int, int>, std::map<int, Chunk>> by_region;
+  // Group by reference, not by value: the rebuild serializes from these
+  // pointers under this same lock, so each column's one copy happens at the
+  // injection boundary instead of in a staging map first. The container-only
+  // loads are kept alive by shared ownership until the rebuilds finish (they
+  // hold no lock of their own, and the columns are read, never written).
+  std::map<std::pair<int, int>, std::map<int, const Chunk*>> by_region;
+  std::vector<std::shared_ptr<Chunk>> keepalive;
+  keepalive.reserve(impl_->container_dirty_chunks.size());
   for (auto& [ckey, chunk] : impl_->dirty_store) {
     int cx = ckey.first, cz = ckey.second;
     int rx = floor_div(cx, kRegionSize);
@@ -1249,7 +1300,7 @@ bool AnvilWorld::save_all() {
     int lx = cx - rx * kRegionSize;
     int lz = cz - rz * kRegionSize;
     int idx = lz * kRegionSize + lx;
-    by_region[{rx, rz}][idx] = chunk;
+    by_region[{rx, rz}][idx] = chunk.get();
   }
   // Container-only changes still need their column rewritten.
   for (const auto& ckey : impl_->container_dirty_chunks) {
@@ -1264,7 +1315,8 @@ bool AnvilWorld::save_all() {
     int lx = cx - rx * kRegionSize;
     int lz = cz - rz * kRegionSize;
     int idx = lz * kRegionSize + lx;
-    by_region[{rx, rz}][idx] = *loaded;
+    by_region[{rx, rz}][idx] = loaded.get();
+    keepalive.push_back(std::move(loaded));
   }
   for (auto& [rkey, chunks] : by_region) {
     if (!impl_->rebuild_region_locked(rkey.first, rkey.second, chunks)) {
@@ -1284,7 +1336,6 @@ bool AnvilWorld::save_all() {
       int cz = rz * kRegionSize + lz;
       auto k = std::make_pair(cx, cz);
       impl_->dirty_store.erase(k);
-      impl_->dirty_keys.erase(k);
       impl_->container_dirty_chunks.erase(k);
     }
   }

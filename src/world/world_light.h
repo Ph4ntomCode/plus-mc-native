@@ -6,10 +6,13 @@
 // `LightEnvironment`; this is the caller. It answers the three questions the
 // engine has and the server has to answer for it:
 //
-//   * **where does the world come from?** `compute_light_against` loads the 3x3
-//     chunks the engine reads, hands the engine a `LightRegion` over them so it
-//     never takes a lock per cell, and writes the result into the chunk's own
-//     arrays — the same arrays the chunk packet and the region file carry.
+//   * **where does the world come from?** `compute_light_against` borrows the
+//     3x3 columns the engine reads — the centre column and its eight
+//     neighbours, which the world lends rather than copies out (see
+//     `LightRegionRing` in world/world_light.cpp) — hands the engine a
+//     `LightRegion` over them so it never takes a lock per cell, and writes the
+//     result into the chunk's own arrays — the same arrays the chunk packet and
+//     the region file carry.
 //   * **what moved?** `LightChange` is the diff of those arrays against what
 //     they were, in *packet* terms: slot `i` is the light section at
 //     `chunk_light_section_range(chunk).first_section_y + i`, which is exactly
@@ -31,10 +34,12 @@
 #pragma once
 
 #include <cstdint>
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <set>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -91,9 +96,12 @@ struct LightChange {
 };
 
 // Recomputes `chunk`'s light in place, reading `world` for the 3x3 region around
-// it. `chunk` must be the chunk at (`chunk.x`, `chunk.z`); only its own arrays
-// are written.
-LightChange compute_light_against(Chunk& chunk, const WorldInterface& world);
+// it: the neighbours are borrowed from the world rather than copied out of it
+// (see `LightRegionRing` in world/world_light.cpp), so `world` is the mutable
+// world a relight goes through — never the `LightWorld` recorder, which would
+// read a borrow as a write and mark the chunk it is about to relight. `chunk`
+// must be the chunk at (`chunk.x`, `chunk.z`); only its own arrays are written.
+LightChange compute_light_against(Chunk& chunk, WorldInterface& world);
 
 // The same, for a chunk the world owns: the world's chunk is recomputed and left
 // holding the new light, and the diff (against what it held) comes back.
@@ -117,13 +125,56 @@ public:
   // forever.
   const std::shared_ptr<WorldInterface>& inner() const { return inner_; }
 
+  // A token for chunk (cx, cz) that stays equal while the column stays equal and
+  // moves whenever a write changes it. Zero means "this recorder will not say",
+  // which a caller must read as "assume changed".
+  //
+  // It exists so the server can hand one built chunk body to every player
+  // streaming that chunk: the body is a pure function of the column (`load_chunk`
+  // hands the encoder a *copy* of it, so the sharing also skips that copy), and
+  // the only thing that can make a cached body wrong is a write to the chunk.
+  //
+  // Every block write in the process funnels through this class — the server,
+  // the tick and the commands all call `set_block_state` below — and the bump
+  // happens *after* that write lands, so a reader that takes the token before
+  // building from the column can never pair a body with a token the write has
+  // already moved past.
+  //
+  // One write this class cannot see: a relight. The light engine is handed the
+  // *inner* world (`inner()` above) so that its own reads are not recorded as
+  // writes, which means a chunk's light arrays can change behind this class's
+  // back. Whoever performs that relight must call `note_relight` below once the
+  // light has landed — server/session.cpp's two relight sites do.
+  uint64_t chunk_content_token(int cx, int cz) override;
+
+  // A relight's half of the contract above, and the reason it must *move* the
+  // token rather than only drop the cached body: a body being built while the
+  // relight runs took its token before the light changed, and it stores itself
+  // after — so an invalidate can land in between and be undone by that store,
+  // leaving the pre-relight light to be served. Moving the token here makes
+  // every such store hold a value the next reader no longer sees. Called after
+  // the relight's own write, so a build that reads the *new* token also reads
+  // the new light.
+  void note_relight(int cx, int cz) { bump_content_token(cx, cz); }
+
   std::optional<Chunk> load_chunk(int cx, int cz) const override {
     return inner_->load_chunk(cx, cz);
   }
   std::optional<std::reference_wrapper<Chunk>> modify_chunk(int cx, int cz) override {
     auto ref = inner_->modify_chunk(cx, cz);
-    if (ref)
+    if (ref) {
+      // A live reference is a write this class cannot *time*: the caller may
+      // change the column at any point after this returns, so a token handed out
+      // now could be older than a body built from the column later, and a cache
+      // holding that body would keep serving it. Withdraw the chunk's token
+      // instead (`content_token_` entry 0): nothing is cached for it and no
+      // cached body is served until a `set_block_state` lands, which is a write
+      // this class does see complete. Nothing in the server writes through this
+      // reference — the light engine borrows the *inner* world on purpose — so
+      // today this only closes the hole for a future caller.
+      withdraw_content_token(cx, cz);
       note_write(cx, cz, 0, 0, /*whole_chunk=*/true);
+    }
     return ref;
   }
   bool set_block_state(int cx, int cz, int x, int y, int z, const BlockStateKey& key) override {
@@ -131,11 +182,22 @@ public:
     // it emits. A write that leaves both where they were cannot move any light,
     // so it does not mark anything — which is what keeps a floor of dirt over a
     // floor of stone (both opaque, neither emitting) free.
-    const BlockStateKey before = inner_->get_block_state(cx, cz, x, y, z);
+    //
+    // The cell's own two are asked for as the pair directly (`light_kinds_at`),
+    // not as a state to compare afterwards: the read returns two strings by
+    // value and this is the one question it would be asked, on every block write
+    // (world/world_interface.h).
+    const int before = inner_->light_kinds_at(cx, cz, x, y, z);
     if (!inner_->set_block_state(cx, cz, x, y, z, key))
       return false;
-    if (light_dampening(before) != light_dampening(key) ||
-        light_emission(before) != light_emission(key))
+    // The chunk's content moved, whatever it was: the body a viewer is sent
+    // carries the blocks as well as the light, so a write that leaves the light
+    // where it was — a stone floor replaced by a dirt one — still invalidates it.
+    // Bumped after the write has landed, which is what makes a token read before
+    // a build safe to store with that build (see `chunk_content_token`).
+    bump_content_token(cx, cz);
+    // The pair comes from one lookup per state (`light_kinds`), not four.
+    if (before != light_kinds(key))
       note_write(cx, cz, x, z, /*whole_chunk=*/false);
     return true;
   }
@@ -144,6 +206,9 @@ public:
   int section_count() const override { return inner_->section_count(); }
   BlockStateKey get_block_state(int cx, int cz, int x, int y, int z) const override {
     return inner_->get_block_state(cx, cz, x, y, z);
+  }
+  int light_kinds_at(int cx, int cz, int x, int y, int z) const override {
+    return inner_->light_kinds_at(cx, cz, x, y, z);
   }
   int motion_blocking_height(int x, int z) const override {
     return inner_->motion_blocking_height(x, z);
@@ -157,6 +222,8 @@ public:
   bool has_chunk_light(int cx, int cz) const override {
     return inner_->has_chunk_light(cx, cz);
   }
+  bool has_chunk(int cx, int cz) const override { return inner_->has_chunk(cx, cz); }
+  bool can_load_chunk(int cx, int cz) const override { return inner_->can_load_chunk(cx, cz); }
   int raw_brightness(int x, int y, int z, int sky_darken) const override {
     return inner_->raw_brightness(x, y, z, sky_darken);
   }
@@ -186,10 +253,26 @@ public:
 
 private:
   void note_write(int cx, int cz, int lx, int lz, bool whole_chunk);
+  // The three ways a chunk's content token moves: `bump` for a write that has
+  // landed, `withdraw` for a live reference this class cannot time, and the
+  // lazy assignment `chunk_content_token` makes on first ask.
+  void bump_content_token(int cx, int cz);
+  void withdraw_content_token(int cx, int cz);
+  uint64_t token_for_locked(uint64_t key);
+  void store_token_locked(uint64_t key, uint64_t token);
 
   std::shared_ptr<WorldInterface> inner_;
   std::mutex mu_;
   std::set<std::pair<int, int>> dirty_;
+  // One content token per chunk written (or asked about) since the server
+  // started, bounded so a long run's map cannot grow with the world. Evicting an
+  // entry is safe: the next ask re-assigns a *higher* token from `next_token_`,
+  // so a cached body still holding the old one is a mismatch and is rebuilt. The
+  // bound is what makes this cost kb rather than the world's size.
+  static constexpr std::size_t kContentTokenEntries = 1024;
+  std::unordered_map<uint64_t, uint64_t> content_token_;
+  std::deque<uint64_t> content_token_order_;
+  uint64_t next_token_ = 1;
 };
 
 } // namespace mc::world

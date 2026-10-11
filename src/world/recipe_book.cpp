@@ -11,6 +11,8 @@
 #include <string_view>
 #include <vector>
 
+#include "world/trim.h"
+
 namespace mc::world {
 namespace {
 
@@ -55,6 +57,23 @@ int transmute_max_materials(const GeneratedRecipe& recipe) {
 
 int transmute_result_count(const GeneratedRecipe& recipe, int materials) {
   return (recipe.material_max & 0x80) != 0 ? materials + recipe.result_count : recipe.result_count;
+}
+
+// The pattern a `smithing_trim` recipe applies, or -1 when its template cell
+// names no template item. The generated table pins the 18 pairs 1:1 (each
+// pattern's template appears in exactly one trim recipe, world/trim.h), so this
+// is the pattern the recipe is *about* — and the one number the display of such
+// a recipe carries that its three ingredients do not.
+int32_t trim_pattern_of(const GeneratedRecipe& recipe) {
+  const GeneratedIngredient* cells = recipe_cells(recipe);
+  if (recipe.ing_count < 1)
+    return -1;
+  for (int32_t item : ingredient_items(cells[0])) {
+    const int32_t pattern = trim_pattern_for_template(item);
+    if (pattern >= 0)
+      return pattern;
+  }
+  return -1;
 }
 
 // ---- slot displays ---------------------------------------------------------
@@ -165,7 +184,27 @@ void write_recipe_display(mc::net::Writer& w, const RecipeBookDisplay& display) 
     write_ingredient_slot(w, cells[0]); // template
     write_ingredient_slot(w, cells[1]); // base
     write_ingredient_slot(w, cells[2]); // addition
-    write_stack_slot(w, recipe.result_item, recipe.result_count);
+    if (recipe.kind == RecipeKind::SmithingTrim) {
+      // SmithingTrimRecipe.display(): the result of a trim is not one item but
+      // a *demo* — SlotDisplay.SmithingTrimDemoSlotDisplay, the client applies
+      // the pattern to every (base, material) pair — because the trimmed piece
+      // is whatever base the player puts in, carrying the `minecraft:trim`
+      // component (docs/PHASE3.md). The pattern goes out as a Holder, id + 1.
+      const int32_t pattern = trim_pattern_of(recipe);
+      if (pattern >= 0) {
+        write_slot_kind(w, SlotKind::SmithingTrim);
+        write_ingredient_slot(w, cells[1]); // base
+        write_ingredient_slot(w, cells[2]); // material
+        w.varint(static_cast<uint32_t>(pattern + 1));
+      } else {
+        // Unreachable for the generated table (build_displays drops such a
+        // recipe): an empty slot still reads as a complete display, whereas
+        // the id of -1 + 1 = 0 would announce a *direct* holder and desync.
+        write_slot_kind(w, SlotKind::Empty);
+      }
+    } else {
+      write_stack_slot(w, recipe.result_item, recipe.result_count);
+    }
     write_item_slot(w, station);
     break;
   }
@@ -264,10 +303,17 @@ std::vector<RecipeBookDisplay> build_displays() {
       out.push_back({&recipe, DisplayKind::Smithing, 0});
       break;
     case RecipeKind::SmithingTrim:
+      // A trim's display is the transform display with a base + material +
+      // pattern demo in the result slot (recipe_book.h). A recipe whose
+      // template cell names no template item cannot be drawn at all, and the
+      // generated table has none.
+      if (trim_pattern_of(recipe) >= 0)
+        out.push_back({&recipe, DisplayKind::Smithing, 0});
+      break;
     case RecipeKind::Special:
-      // No display this server can draw honestly: a trim's result is a
-      // base + material + pattern demo (recipe_book.h) and the code-driven
-      // specials have no display in vanilla either.
+      // No display this server can draw honestly: the code-driven specials
+      // have no display in vanilla either (`Recipe.display()` defaults to
+      // empty).
       break;
     }
   }
@@ -613,9 +659,8 @@ PlaceOutcome place_recipe_from_book(const RecipeBookDisplay& display, int grid_w
       continue;
     int remaining = amount;
     while (remaining > 0) {
-      const int taken =
-          move_into_cell(inv, grid, static_cast<int>(cell), chosen[static_cast<size_t>(ingredient)],
-                         remaining);
+      const int taken = move_into_cell(inv, grid, static_cast<int>(cell),
+                                       chosen[static_cast<size_t>(ingredient)], remaining);
       if (taken <= 0)
         break;
       remaining -= taken;

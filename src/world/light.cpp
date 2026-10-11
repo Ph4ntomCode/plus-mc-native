@@ -12,6 +12,9 @@
 #include <string_view>
 #include <vector>
 
+#include "world/block_states.h"
+#include "world/registry.h"
+
 namespace mc::world {
 namespace {
 
@@ -233,21 +236,37 @@ int light_nibble_index(int x, int y, int z) {
   return (y << 8) | (z << 4) | x;
 }
 
-int light_nibble(const std::vector<uint8_t>& data, int x, int y, int z) {
+namespace {
+
+// The nibble accessors over raw bytes. A region's light lives in one flat
+// buffer (`RegionStore`), so its per-cell reads and writes go through these;
+// the vector forms below are the same two functions with a container in front
+// of them.
+int nibble_get(const uint8_t* data, size_t size, int x, int y, int z) {
   const int index = light_nibble_index(x, y, z);
   const size_t byte = static_cast<size_t>(index) >> 1;
-  if (byte >= data.size())
+  if (byte >= size)
     return 0;
   return (data[byte] >> (4 * (index & 1))) & 0xF;
 }
 
-void set_light_nibble(std::vector<uint8_t>& data, int x, int y, int z, int level) {
+void nibble_set(uint8_t* data, size_t size, int x, int y, int z, int level) {
   const int index = light_nibble_index(x, y, z);
   const size_t byte = static_cast<size_t>(index) >> 1;
-  if (byte >= data.size())
+  if (byte >= size)
     return;
   const int shift = 4 * (index & 1);
   data[byte] = static_cast<uint8_t>((data[byte] & ~(0xF << shift)) | ((level & 0xF) << shift));
+}
+
+} // namespace
+
+int light_nibble(const std::vector<uint8_t>& data, int x, int y, int z) {
+  return nibble_get(data.data(), data.size(), x, y, z);
+}
+
+void set_light_nibble(std::vector<uint8_t>& data, int x, int y, int z, int level) {
+  nibble_set(data.data(), data.size(), x, y, z, level);
 }
 
 bool light_is_opaque(const BlockStateKey& state) {
@@ -260,7 +279,10 @@ bool light_is_opaque(const BlockStateKey& state) {
   return block_blocks_motion(state.name) && !block_no_occlusion(state.name);
 }
 
-int light_dampening(const BlockStateKey& state) {
+// The direct computation, kept for the memo below to prime itself from and for
+// keys the generated registry does not carry (a synthetic state a test
+// invents answers exactly as it always did).
+int direct_dampening(const BlockStateKey& state) {
   if (is_leaves(state.name))
     return 1; // `LeavesBlock`
   if (state.name == "minecraft:tinted_glass")
@@ -276,7 +298,7 @@ int light_dampening(const BlockStateKey& state) {
   return 0;
 }
 
-int light_emission(const BlockStateKey& state) {
+int direct_emission(const BlockStateKey& state) {
   const std::string_view name = state.name;
   // The scaled forms first: their names collide with nothing, and the candle
   // family is 16 blocks wide.
@@ -325,6 +347,74 @@ int light_emission(const BlockStateKey& state) {
   return 0;
 }
 
+// ---- the memo ----------------------------------------------------------------
+//
+// The flood asks these per palette entry per section, and LightWorld's write
+// path asks four times per block — each answer above a chain of string
+// comparisons and, for emission, a linear walk of the tables above (the
+// non-emitting common case pays every row). The generated registry interns
+// every state anyway, so compute both values per *state* once, on first use
+// (one pass over kBlockStates), and answer later calls with one registry hash
+// and two array reads.
+struct LightMemo {
+  std::vector<int8_t> dampening;
+  std::vector<int8_t> emission;
+};
+
+const LightMemo& light_memo() {
+  static const LightMemo memo = [] {
+    LightMemo m;
+    size_t states = 0;
+    for (const auto& row : kBlockStates)
+      if (row.id >= 0 && static_cast<size_t>(row.id) + 1 > states)
+        states = static_cast<size_t>(row.id) + 1;
+    m.dampening.assign(states, -1);
+    m.emission.assign(states, -1);
+    for (const auto& row : kBlockStates) {
+      if (row.id < 0 || m.dampening[row.id] >= 0)
+        continue;
+      const BlockStateKey key{std::string(row.name), std::string(row.props)};
+      m.dampening[row.id] = static_cast<int8_t>(direct_dampening(key));
+      m.emission[row.id] = static_cast<int8_t>(direct_emission(key));
+    }
+    return m;
+  }();
+  return memo;
+}
+
+int light_dampening(const BlockStateKey& state) {
+  if (const auto id = full_block_states().lookup(state)) {
+    const LightMemo& m = light_memo();
+    if (*id >= 0 && static_cast<size_t>(*id) < m.dampening.size() &&
+        m.dampening[static_cast<size_t>(*id)] >= 0)
+      return m.dampening[static_cast<size_t>(*id)];
+  }
+  return direct_dampening(state);
+}
+
+int light_emission(const BlockStateKey& state) {
+  if (const auto id = full_block_states().lookup(state)) {
+    const LightMemo& m = light_memo();
+    if (*id >= 0 && static_cast<size_t>(*id) < m.emission.size() &&
+        m.emission[static_cast<size_t>(*id)] >= 0)
+      return m.emission[static_cast<size_t>(*id)];
+  }
+  return direct_emission(state);
+}
+
+int light_kinds(const BlockStateKey& state) {
+  if (const auto id = full_block_states().lookup(state)) {
+    const LightMemo& m = light_memo();
+    const size_t i = static_cast<size_t>(*id);
+    // Both arrays are filled in the same pass (see light_memo), so a valid
+    // entry has both values; `-1` means "no state with this id".
+    if (*id >= 0 && i < m.dampening.size() && i < m.emission.size() && m.dampening[i] >= 0 &&
+        m.emission[i] >= 0)
+      return (static_cast<int>(m.emission[i]) << 4) | (static_cast<int>(m.dampening[i]) & 0xF);
+  }
+  return (direct_emission(state) << 4) | (direct_dampening(state) & 0xF);
+}
+
 namespace {
 
 // The propagation is a level-ordered flood: vanilla's `LightEngine` keeps one
@@ -350,13 +440,39 @@ struct RegionStore {
   int base_z = 0;
   int min_y = 0;
   int section_count = 0;
-  // [chunk index 0..8][section][layer] nibble arrays.
-  std::vector<std::vector<uint8_t>> layers;
+  // Every (chunk, section, layer) nibble array, back to back in one buffer of
+  // `9 * section_count * 2 * kLightArrayBytes` bytes, carved into views by
+  // `offset()`. One buffer cleared in one pass, instead of 432 vectors
+  // allocated and zeroed per relight. The bytes are owned by a per-thread
+  // scratch (see `compute_chunk_light`) so they survive from one relight to the
+  // next; this pointer is a plain view into them, which is what keeps the
+  // flood's per-cell read a pointer dereference rather than a `thread_local`
+  // lookup.
+  uint8_t* arena = nullptr;
+  // The write-out's buffer, one light array reused for every (section, layer)
+  // of every relight: the nibbles are built here and only then handed to the
+  // section, so a layer that comes out empty costs no allocation at all.
+  std::array<uint8_t, static_cast<size_t>(kLightArrayBytes)> computed{};
 
   // `ci` indexes the region's 3x3 chunks in row order: 0..2 is the south row,
   // 3..5 the middle and 6..8 the north one. (The caller passes the *offset*
   // from `base_x`/`base_z`, so it is already 0..2.)
   static int chunk_index(int cx, int cz) { return cz * 3 + cx; }
+
+  // Point the region at `bytes` (the per-thread scratch) sized for `sections`
+  // sections, with every byte back at zero. `assign` keeps the vector's
+  // existing buffer whenever it is already large enough, so after the first
+  // relight this is one bulk clear and nothing else.
+  void prepare(std::vector<uint8_t>& bytes, int bx, int bz, int min_section_y, int sections) {
+    base_x = bx;
+    base_z = bz;
+    min_y = min_section_y;
+    section_count = sections;
+    bytes.assign(static_cast<size_t>(9) * static_cast<size_t>(sections) * 2 *
+                     static_cast<size_t>(kLightArrayBytes),
+                 static_cast<uint8_t>(0));
+    arena = bytes.data();
+  }
 
   bool contains(int x, int y, int z) const {
     if (x < base_x || x >= base_x + kRegionWidth || z < base_z || z >= base_z + kRegionWidth)
@@ -365,28 +481,42 @@ struct RegionStore {
     return section >= min_y && section < min_y + section_count;
   }
 
-  std::vector<uint8_t>* at(int x, int y, int z, LightLayer layer) {
+  // Where one (chunk, section, layer) array starts: chunks in `chunk_index`
+  // order, sections within the chunk, then the two layers. The one place that
+  // knows the packing, because its callers arrive from different directions — a
+  // world coordinate and a chunk-and-section — and neither should re-derive it.
+  size_t offset(int ci, int section, LightLayer layer) const {
+    const size_t index =
+        static_cast<size_t>(ci) * static_cast<size_t>(section_count) + static_cast<size_t>(section);
+    return (index * 2 + static_cast<size_t>(layer)) * static_cast<size_t>(kLightArrayBytes);
+  }
+
+  // The centre chunk's own array for `section` (its index within that chunk) and
+  // `layer`. The region's slot for a cell of the centre chunk *is* the centre
+  // chunk's own slot, which is what lets the write-out take the array once for
+  // its 4096 cells.
+  const uint8_t* centre(int section, LightLayer which) const {
+    return arena + offset(chunk_index(1, 1), section, which);
+  }
+
+  uint8_t* at(int x, int y, int z, LightLayer which) {
     if (!contains(x, y, z))
       return nullptr;
     const int ci = chunk_index((x - base_x) >> 4, (z - base_z) >> 4);
-    const int section = (y >> 4) - min_y;
-    const size_t slot = (static_cast<size_t>(ci) * static_cast<size_t>(section_count) +
-                         static_cast<size_t>(section)) * 2 +
-                        static_cast<size_t>(layer);
-    return &layers[slot];
+    return arena + offset(ci, (y >> 4) - min_y, which);
   }
 
   int get(int x, int y, int z, LightLayer layer) {
-    std::vector<uint8_t>* data = at(x, y, z, layer);
+    const uint8_t* data = at(x, y, z, layer);
     if (data == nullptr)
       return 0;
-    return light_nibble(*data, x & 15, y & 15, z & 15);
+    return nibble_get(data, static_cast<size_t>(kLightArrayBytes), x & 15, y & 15, z & 15);
   }
 
   void set(int x, int y, int z, LightLayer layer, int level) {
-    std::vector<uint8_t>* data = at(x, y, z, layer);
+    uint8_t* data = at(x, y, z, layer);
     if (data != nullptr)
-      set_light_nibble(*data, x & 15, y & 15, z & 15, level);
+      nibble_set(data, static_cast<size_t>(kLightArrayBytes), x & 15, y & 15, z & 15, level);
   }
 };
 
@@ -395,6 +525,19 @@ struct RegionStore {
 // `light_emission`.
 struct SectionKinds {
   std::vector<uint8_t> by_palette;
+  // Whether any entry in `by_palette` emits (its high nibble is non-zero). One
+  // palette serves all 4096 cells of a section, so a section with no emitting
+  // entry answers "emission 0" for every cell in it — which is what lets the
+  // emitter scan below skip the section whole instead of asking each of its
+  // 4096 cells. It is the same shape as the count `random_tick_blocks` keeps
+  // per section (chunk.h): a per-section summary of a per-state predicate,
+  // there to let a scan pass over a section of stone without reading it.
+  bool any_emitter = false;
+  // The same summary for the low nibble: whether any entry dampens (is not
+  // clear). The sky-source walk below reads *down* a column looking for the
+  // first cell that stops the sky, so a section whose palette cannot stop it
+  // (pure air, pure glass, a column of nothing) is skipped whole too.
+  bool any_dampening = false;
 };
 
 } // namespace
@@ -408,19 +551,19 @@ void compute_chunk_light(Chunk& chunk, const LightEnvironment& env) {
     return;
 
   const int section_top = min_y + section_count * 16;
+  // ~864 KiB of light arrays for the region, kept between relights (per thread)
+  // so a relight is one bulk clear instead of 432 fresh, zeroed vectors. The
+  // store itself is a local pointing into those bytes, so the flood below reads
+  // a plain pointer member and not a `thread_local` lookup per cell.
+  static thread_local std::vector<uint8_t> region_arena_scratch;
   RegionStore region;
-  region.base_x = base_x - 16;
-  region.base_z = base_z - 16;
-  region.min_y = min_y / 16;
-  region.section_count = section_count;
-  region.layers.assign(static_cast<size_t>(9 * section_count * 2),
-                       std::vector<uint8_t>(kLightArrayBytes, 0));
+  region.prepare(region_arena_scratch, base_x - 16, base_z - 16, min_y / 16, section_count);
 
   // The region's nine chunks in `RegionStore`'s own slot order (`chunk_index`:
   // x fastest, so slot `((z - base_z) >> 4) * 3 + ((x - base_x) >> 4)`). A slot
   // outside the caller's region is "no chunk", which reads as air — the halo
   // the header documents as unmodelled.
-  std::array<const Chunk*, 9> slot_chunks{};
+  std::array<Chunk*, 9> slot_chunks{};
   if (env.region != nullptr) {
     for (int dz = -1; dz <= 1; ++dz)
       for (int dx = -1; dx <= 1; ++dx)
@@ -456,9 +599,14 @@ void compute_chunk_light(Chunk& chunk, const LightEnvironment& env) {
           std::vector<uint8_t>& table = out[i].by_palette;
           table.resize(s.block_palette.size(), 0);
           for (size_t p = 0; p < s.block_palette.size(); ++p) {
-            const BlockStateKey& state = s.block_palette[p];
-            table[p] = static_cast<uint8_t>((light_emission(state) << 4) |
-                                            (light_dampening(state) & 0xF));
+            // One lookup for the pair, not two: this walks every palette entry
+            // of every section in the 3x3 region.
+            const uint8_t kinds = static_cast<uint8_t>(light_kinds(s.block_palette[p]));
+            table[p] = kinds;
+            if ((kinds >> 4) != 0)
+              out[i].any_emitter = true;
+            if ((kinds & 0xF) != 0)
+              out[i].any_dampening = true;
           }
         }
       }
@@ -475,7 +623,7 @@ void compute_chunk_light(Chunk& chunk, const LightEnvironment& env) {
     if (env.region == nullptr) {
       const BlockStateKey state =
           env.get_block ? env.get_block(x, y, z) : BlockStateKey{"minecraft:air", ""};
-      return static_cast<uint8_t>((light_emission(state) << 4) | (light_dampening(state) & 0xF));
+      return static_cast<uint8_t>(light_kinds(state));
     }
     const int slot = slot_of(x, z);
     if (slot < 0)
@@ -498,7 +646,8 @@ void compute_chunk_light(Chunk& chunk, const LightEnvironment& env) {
   const auto height_at = [&](int x, int z) {
     const int slot = slot_of(x, z);
     if (slot >= 0) {
-      const Chunk* c = slot_chunks[static_cast<size_t>(slot)];
+      // Through the one height read, which refreshes a marked column.
+      Chunk* c = slot_chunks[static_cast<size_t>(slot)];
       if (c != nullptr)
         return chunk_motion_blocking_height(*c, x & 15, z & 15);
     }
@@ -535,13 +684,47 @@ void compute_chunk_light(Chunk& chunk, const LightEnvironment& env) {
   const auto cell_index = [&](int x, int z) {
     return static_cast<size_t>((z - region.base_z) * kRegionWidth + (x - region.base_x));
   };
+  //
+  // The walk asks the same per-cell question as the emitter scan below — the
+  // cell's palette entry's dampening — so it takes the same section-level
+  // shortcut: a section with no dampening entry cannot stop the walk anywhere,
+  // and is stepped over instead of read cell by cell. `top_y` is the highest
+  // surface of the whole 3x3 region, so a column whose own ground is far below a
+  // neighbour's hill would otherwise read every cell between the two.
   std::vector<int> source_y(static_cast<size_t>(kRegionWidth) * kRegionWidth, min_y);
   for (int x = region.base_x; x < region.base_x + kRegionWidth; ++x) {
     for (int z = region.base_z; z < region.base_z + kRegionWidth; ++z) {
-      for (int y = top_y - 1; y >= min_y; --y) {
-        if ((kind_at(x, y, z) & 0xF) != 0) {
-          source_y[cell_index(x, z)] = y + 1;
-          break;
+      const int slot = slot_of(x, z);
+      const Chunk* column = slot >= 0 ? slot_chunks[static_cast<size_t>(slot)] : nullptr;
+      const std::vector<SectionKinds>* kinds = slot >= 0 ? &kinds_for(slot) : nullptr;
+      bool found = false;
+      for (int y = top_y - 1; y >= min_y && !found;) {
+        const int section_bottom = (y >> 4) * 16;
+        const int bottom = section_bottom > min_y ? section_bottom : min_y;
+        // A summary is only sound for a cell the *region* answers: without one
+        // `kind_at` goes through `env.get_block` and every cell must be asked.
+        // With one, a missing column is air and a section can be skipped when
+        // its palette cannot stop the walk.
+        bool dampens = true;
+        if (env.region != nullptr) {
+          dampens = false;
+          if (column != nullptr) {
+            const Chunk::CellIndex index = column->cell_index_at(x & 15, y, z & 15);
+            dampens = index.section >= 0 && kinds != nullptr &&
+                      static_cast<size_t>(index.section) < kinds->size() &&
+                      (*kinds)[static_cast<size_t>(index.section)].any_dampening;
+          }
+        }
+        if (!dampens) {
+          y = bottom - 1;
+          continue;
+        }
+        for (; y >= bottom; --y) {
+          if ((kind_at(x, y, z) & 0xF) != 0) {
+            source_y[cell_index(x, z)] = y + 1;
+            found = true;
+            break;
+          }
         }
       }
     }
@@ -580,14 +763,79 @@ void compute_chunk_light(Chunk& chunk, const LightEnvironment& env) {
   }
 
   // ---- seed the emitters ---------------------------------------------------
+  //
+  // Every cell below `emitter_top` is asked for its emission, but the answer only
+  // depends on the cell's *palette entry*, and a section carries at most a few
+  // dozen of those for its 4096 cells. So a section whose palette holds no
+  // emitting entry — stone, dirt, air, water, every plant — is skipped whole:
+  // its cells cannot answer anything but 0. On a full-height overworld column
+  // that turns the scan from "every cell of the 3x3 region below the highest
+  // surface" into "the cells of the few sections that hold a torch, a lava cell
+  // or a glowing block", and the cells visited are visited in the same order.
+  //
+  // The bound is `top_y` *or* the top of the highest section that holds an
+  // emitter, whichever is higher, because `top_y` alone is the region's
+  // *motion-blocking* height and an emitter need not block motion: a torch, a
+  // soul torch, a candle and fire are all in `kNonMotionBlocking`, so a torch
+  // standing on a slab in the open sits one cell above the whole region's
+  // heightmap and a scan bounded by `top_y` never asks it — it would light
+  // nothing. The per-section summary the skip below already uses answers where
+  // emitters can be at all, so the higher bound costs nine short scans per
+  // relight. With no region there is no summary to ask (a fixture's own height
+  // is all the caller gave us), and the scan keeps `top_y`.
+  int emitter_top = top_y;
+  if (env.region != nullptr) {
+    for (int slot = 0; slot < 9; ++slot) {
+      const Chunk* column = slot_chunks[static_cast<size_t>(slot)];
+      if (column == nullptr)
+        continue;
+      const std::vector<SectionKinds>& kinds = kinds_for(slot);
+      for (size_t s = kinds.size(); s > 0; --s) {
+        if (!kinds[s - 1].any_emitter)
+          continue;
+        // Section `s - 1` of that chunk is `min_section_y + s - 1`, so it ends
+        // at `min_section_y + s` blocks.
+        const int top = (column->min_section_y + static_cast<int>(s)) * 16;
+        emitter_top = std::max(emitter_top, std::min(top, section_top));
+        break;
+      }
+    }
+  }
   Flood block_flood;
   for (int x = region.base_x; x < region.base_x + kRegionWidth; ++x) {
     for (int z = region.base_z; z < region.base_z + kRegionWidth; ++z) {
-      for (int y = min_y; y < top_y; ++y) {
-        const int emission = kind_at(x, y, z) >> 4;
-        if (emission > 0) {
-          region.set(x, y, z, LightLayer::kBlock, emission);
-          block_flood.push(x, y, z, emission);
+      const int slot = slot_of(x, z);
+      const Chunk* column = slot >= 0 ? slot_chunks[static_cast<size_t>(slot)] : nullptr;
+      const std::vector<SectionKinds>* kinds = slot >= 0 ? &kinds_for(slot) : nullptr;
+      int y = min_y;
+      while (y < emitter_top) {
+        // Sections are 16 cells tall and aligned, so this is the y one past the
+        // one `y` is in, clamped to the scan's own top.
+        const int section_top = ((y >> 4) + 1) * 16;
+        const int end = section_top < emitter_top ? section_top : emitter_top;
+        // The section by the same rule `kind_at` uses, so the skip is exactly
+        // "this section cannot answer anything but emission 0". As in the sky
+        // walk above, a cell with no region behind it is asked cell by cell.
+        bool emitters = true;
+        if (env.region != nullptr) {
+          emitters = false;
+          if (column != nullptr) {
+            const Chunk::CellIndex index = column->cell_index_at(x & 15, y, z & 15);
+            emitters = index.section >= 0 && kinds != nullptr &&
+                       static_cast<size_t>(index.section) < kinds->size() &&
+                       (*kinds)[static_cast<size_t>(index.section)].any_emitter;
+          }
+        }
+        if (!emitters) {
+          y = end;
+          continue;
+        }
+        for (; y < end; ++y) {
+          const int emission = kind_at(x, y, z) >> 4;
+          if (emission > 0) {
+            region.set(x, y, z, LightLayer::kBlock, emission);
+            block_flood.push(x, y, z, emission);
+          }
         }
       }
     }
@@ -645,29 +893,42 @@ void compute_chunk_light(Chunk& chunk, const LightEnvironment& env) {
     Section& section = chunk.sections[static_cast<size_t>(index)];
     const int section_bottom = min_y + index * 16;
     for (const LightLayer layer : {LightLayer::kSky, LightLayer::kBlock}) {
-      std::vector<uint8_t> computed(kLightArrayBytes, 0);
+      std::array<uint8_t, static_cast<size_t>(kLightArrayBytes)>& computed = region.computed;
+      std::fill(computed.begin(), computed.end(), static_cast<uint8_t>(0));
+      // Every cell of this loop is in the centre chunk's own section, so its
+      // array is taken from the region once (`RegionStore::centre`) instead of
+      // re-derived per cell the way the flood's cross-chunk steps must.
+      const uint8_t* stored = region.centre(index, layer);
+      bool any = false;
       for (int y = 0; y < 16; ++y) {
         for (int z = 0; z < 16; ++z) {
           for (int x = 0; x < 16; ++x) {
             const int world_x = base_x + x;
             const int world_z = base_z + z;
             const int world_y = section_bottom + y;
-            int level = region.get(world_x, world_y, world_z, layer);
+            int level = nibble_get(stored, static_cast<size_t>(kLightArrayBytes), x, y, z);
             if (layer == LightLayer::kSky && world_y >= source_at(world_x, world_z))
               level = kMaxLightLevel;
-            if (level > 0)
-              set_light_nibble(computed, x, y, z, level);
+            if (level > 0) {
+              nibble_set(computed.data(), static_cast<size_t>(kLightArrayBytes), x, y, z, level);
+              any = true;
+            }
           }
         }
       }
-      const bool all_zero = std::all_of(computed.begin(), computed.end(),
-                                        [](uint8_t b) { return b == 0; });
       std::optional<std::vector<uint8_t>>& out =
           layer == LightLayer::kSky ? section.sky_light : section.block_light;
       // An all-zero layer is dropped rather than stored: the chunk encoder
       // treats "absent" and "all zero" identically (an empty section on the
-      // wire), and the Anvil writer skips what is not there.
-      out = all_zero ? std::nullopt : std::optional<std::vector<uint8_t>>(std::move(computed));
+      // wire), and the Anvil writer skips what is not there. A layer that does
+      // carry light keeps the section's own array when it already has one of
+      // the right size, so the steady state allocates nothing here either.
+      if (!any)
+        out.reset();
+      else if (out && out->size() == static_cast<size_t>(kLightArrayBytes))
+        std::copy(computed.begin(), computed.end(), out->begin());
+      else
+        out = std::vector<uint8_t>(computed.begin(), computed.end());
     }
   }
 }

@@ -45,6 +45,7 @@ constexpr int32_t kComponentEquippableId = 32;
 constexpr int32_t kComponentEnchantmentsId = 13;
 constexpr int32_t kComponentCustomModelDataId = 17;
 constexpr int32_t kComponentPotionContentsId = 51;
+constexpr int32_t kComponentTrimId = 56;
 
 // ItemFlags bit values (uint8_t flags column).
 constexpr uint8_t kItemIsBlock = 1;
@@ -53,6 +54,9 @@ constexpr uint8_t kItemIsDamageable = 4;
 constexpr uint8_t kItemHasTool = 8;
 // minecraft:food's can_always_eat: edible even with a full food bar.
 constexpr uint8_t kItemCanAlwaysEat = 16;
+// In #minecraft:swords. Player.isSweepAttack asks for this tag, so a
+// fully charged swing sweeps with a sword and nothing else.
+constexpr uint8_t kItemIsSword = 32;
 
 struct GeneratedItem {
   const char* name;
@@ -1022,37 +1026,37 @@ inline constexpr GeneratedItem kItems[] = {
     {"minecraft:gold_ingot", 936, 64, 0, 0, 0, 0, 0.0f, 0, 0.0f, 0.0f, 0, 0, 0, 0, nullptr, 1.0f},
     {"minecraft:netherite_ingot", 937, 64, 0, 0, 0, 0, 0.0f, 0, 0.0f, 0.0f, 0, 0, 0, 0, nullptr, 1.0f},
     {"minecraft:netherite_scrap", 938, 64, 0, 0, 0, 0, 0.0f, 0, 0.0f, 0.0f, 0, 0, 0, 0, nullptr, 1.0f},
-    {"minecraft:wooden_sword", 939, 1, 59, 0, 0, 0, 0.0f, 0, 3.0f, -2.4f, 12, 0, 0, 0, nullptr, 1.0f},
+    {"minecraft:wooden_sword", 939, 1, 59, 0, 0, 0, 0.0f, 0, 3.0f, -2.4f, 44, 0, 0, 0, nullptr, 1.0f},
     {"minecraft:wooden_shovel", 940, 1, 59, 0, 0, 0, 0.0f, 0, 1.5f, -3.0f, 12, 0, 0, 0, nullptr, 1.0f},
     {"minecraft:wooden_pickaxe", 941, 1, 59, 0, 0, 0, 0.0f, 0, 1.0f, -2.8f, 12, 0, 0, 0, nullptr, 1.0f},
     {"minecraft:wooden_axe", 942, 1, 59, 0, 0, 0, 0.0f, 0, 6.0f, -3.2f, 12, 0, 0, 0, nullptr, 1.0f},
     {"minecraft:wooden_hoe", 943, 1, 59, 0, 0, 0, 0.0f, 0, 0.0f, -3.0f, 12, 0, 0, 0, nullptr, 1.0f},
-    {"minecraft:copper_sword", 944, 1, 190, 0, 0, 0, 0.0f, 0, 4.0f, -2.4f, 12, 0, 0, 0, nullptr, 1.0f},
+    {"minecraft:copper_sword", 944, 1, 190, 0, 0, 0, 0.0f, 0, 4.0f, -2.4f, 44, 0, 0, 0, nullptr, 1.0f},
     {"minecraft:copper_shovel", 945, 1, 190, 0, 0, 0, 0.0f, 0, 2.5f, -3.0f, 12, 0, 0, 0, nullptr, 1.0f},
     {"minecraft:copper_pickaxe", 946, 1, 190, 0, 0, 0, 0.0f, 0, 2.0f, -2.8f, 12, 0, 0, 0, nullptr, 1.0f},
     {"minecraft:copper_axe", 947, 1, 190, 0, 0, 0, 0.0f, 0, 8.0f, -3.2f, 12, 0, 0, 0, nullptr, 1.0f},
     {"minecraft:copper_hoe", 948, 1, 190, 0, 0, 0, 0.0f, 0, 0.0f, -2.0f, 12, 0, 0, 0, nullptr, 1.0f},
-    {"minecraft:stone_sword", 949, 1, 131, 0, 0, 0, 0.0f, 0, 4.0f, -2.4f, 12, 0, 0, 0, nullptr, 1.0f},
+    {"minecraft:stone_sword", 949, 1, 131, 0, 0, 0, 0.0f, 0, 4.0f, -2.4f, 44, 0, 0, 0, nullptr, 1.0f},
     {"minecraft:stone_shovel", 950, 1, 131, 0, 0, 0, 0.0f, 0, 2.5f, -3.0f, 12, 0, 0, 0, nullptr, 1.0f},
     {"minecraft:stone_pickaxe", 951, 1, 131, 0, 0, 0, 0.0f, 0, 2.0f, -2.8f, 12, 0, 0, 0, nullptr, 1.0f},
     {"minecraft:stone_axe", 952, 1, 131, 0, 0, 0, 0.0f, 0, 8.0f, -3.2f, 12, 0, 0, 0, nullptr, 1.0f},
     {"minecraft:stone_hoe", 953, 1, 131, 0, 0, 0, 0.0f, 0, 0.0f, -2.0f, 12, 0, 0, 0, nullptr, 1.0f},
-    {"minecraft:golden_sword", 954, 1, 32, 0, 0, 0, 0.0f, 0, 3.0f, -2.4f, 12, 0, 0, 0, nullptr, 1.0f},
+    {"minecraft:golden_sword", 954, 1, 32, 0, 0, 0, 0.0f, 0, 3.0f, -2.4f, 44, 0, 0, 0, nullptr, 1.0f},
     {"minecraft:golden_shovel", 955, 1, 32, 0, 0, 0, 0.0f, 0, 1.5f, -3.0f, 12, 0, 0, 0, nullptr, 1.0f},
     {"minecraft:golden_pickaxe", 956, 1, 32, 0, 0, 0, 0.0f, 0, 1.0f, -2.8f, 12, 0, 0, 0, nullptr, 1.0f},
     {"minecraft:golden_axe", 957, 1, 32, 0, 0, 0, 0.0f, 0, 6.0f, -3.0f, 12, 0, 0, 0, nullptr, 1.0f},
     {"minecraft:golden_hoe", 958, 1, 32, 0, 0, 0, 0.0f, 0, 0.0f, -3.0f, 12, 0, 0, 0, nullptr, 1.0f},
-    {"minecraft:iron_sword", 959, 1, 250, 0, 0, 0, 0.0f, 0, 5.0f, -2.4f, 12, 0, 0, 0, nullptr, 1.0f},
+    {"minecraft:iron_sword", 959, 1, 250, 0, 0, 0, 0.0f, 0, 5.0f, -2.4f, 44, 0, 0, 0, nullptr, 1.0f},
     {"minecraft:iron_shovel", 960, 1, 250, 0, 0, 0, 0.0f, 0, 3.5f, -3.0f, 12, 0, 0, 0, nullptr, 1.0f},
     {"minecraft:iron_pickaxe", 961, 1, 250, 0, 0, 0, 0.0f, 0, 3.0f, -2.8f, 12, 0, 0, 0, nullptr, 1.0f},
     {"minecraft:iron_axe", 962, 1, 250, 0, 0, 0, 0.0f, 0, 8.0f, -3.1f, 12, 0, 0, 0, nullptr, 1.0f},
     {"minecraft:iron_hoe", 963, 1, 250, 0, 0, 0, 0.0f, 0, 0.0f, -1.0f, 12, 0, 0, 0, nullptr, 1.0f},
-    {"minecraft:diamond_sword", 964, 1, 1561, 0, 0, 0, 0.0f, 0, 6.0f, -2.4f, 12, 0, 0, 0, nullptr, 1.0f},
+    {"minecraft:diamond_sword", 964, 1, 1561, 0, 0, 0, 0.0f, 0, 6.0f, -2.4f, 44, 0, 0, 0, nullptr, 1.0f},
     {"minecraft:diamond_shovel", 965, 1, 1561, 0, 0, 0, 0.0f, 0, 4.5f, -3.0f, 12, 0, 0, 0, nullptr, 1.0f},
     {"minecraft:diamond_pickaxe", 966, 1, 1561, 0, 0, 0, 0.0f, 0, 4.0f, -2.8f, 12, 0, 0, 0, nullptr, 1.0f},
     {"minecraft:diamond_axe", 967, 1, 1561, 0, 0, 0, 0.0f, 0, 8.0f, -3.0f, 12, 0, 0, 0, nullptr, 1.0f},
     {"minecraft:diamond_hoe", 968, 1, 1561, 0, 0, 0, 0.0f, 0, 0.0f, 0.0f, 12, 0, 0, 0, nullptr, 1.0f},
-    {"minecraft:netherite_sword", 969, 1, 2031, 0, 0, 0, 0.0f, 0, 7.0f, -2.4f, 12, 0, 0, 0, nullptr, 1.0f},
+    {"minecraft:netherite_sword", 969, 1, 2031, 0, 0, 0, 0.0f, 0, 7.0f, -2.4f, 44, 0, 0, 0, nullptr, 1.0f},
     {"minecraft:netherite_shovel", 970, 1, 2031, 0, 0, 0, 0.0f, 0, 5.5f, -3.0f, 12, 0, 0, 0, nullptr, 1.0f},
     {"minecraft:netherite_pickaxe", 971, 1, 2031, 0, 0, 0, 0.0f, 0, 5.0f, -2.8f, 12, 0, 0, 0, nullptr, 1.0f},
     {"minecraft:netherite_axe", 972, 1, 2031, 0, 0, 0, 0.0f, 0, 9.0f, -3.0f, 12, 0, 0, 0, nullptr, 1.0f},

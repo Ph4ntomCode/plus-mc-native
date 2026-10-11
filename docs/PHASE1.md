@@ -3,9 +3,11 @@
 > **Status:** every machine-verifiable Phase-1 item is done and covered by the
 > ctest suite. What remains is not code: **manual acceptance** with a real 26.x
 > client and a premium account against Mojang's live session server (runbook:
-> `docs/MANUAL_ACCEPTANCE.md`), plus the deferred **clientbound codec data
-> tables** (clientbound ids still live in `src/protocol/ids.h`; the serverbound
-> side is already table-driven).
+> `docs/MANUAL_ACCEPTANCE.md`). The **packet-table dispatch** is complete in
+> both directions: serverbound ids resolve to canonical names, and clientbound
+> ids are now *derived* from tables generated out of vanilla's own 776
+> registration order (`tools/gen_protocol_table.py` ->
+> `src/protocol/packet_ids.generated.h`), so no packet id is hand-transcribed.
 
 Goal (from `PLAN.md` §11): the latest client (26.x) completes handshake/auth
 (online + offline), joins an empty world, moves, chats, sees other players; clean
@@ -149,8 +151,21 @@ untouched code).
       `State`); adding a packet = one protocol-table row + one handler row
 - [x] Play ping request (0x26) now echoes the int32 payload schema-correctly
       (previously echoed the raw tail), covered by the join test
-- [ ] Clientbound ids still live in `ids.h` as constants — they move into data
-      tables with codegen (codecs for both directions)
+- [x] Clientbound ids moved into data tables: `protocol/packet_ids.h` resolves
+      names/ids over the generated tables
+      (`protocol/packet_ids.generated.h`, produced by
+      `tools/gen_protocol_table.py` from the decompiled 26.2
+      `*Protocols.java` templates — registration order *is* the id), and every
+      constant in `ids.h` is `checked_packet_id(clientbound_id(...))`, i.e. a
+      compile-time lookup that fails the build on a name the table does not
+      have. The generated tables also cross-check the hand-written serverbound
+      dispatch table id for id (`tests/protocol_ids_test.cpp`, ctest
+      `protocol-ids`), which retires the "re-verify on first real-client
+      observation" notes on the 775-era rows: all 69 play rows, the login,
+      status, configuration and handshake rows are 776-correct.
+      Remaining for a future codec pass: the *field layouts* are still code
+      (only the ids are data today), and the regenerated tables are for the
+      canonical version only (T1..T9 translation tables come with Phase 9)
 
 ## Player presence / tab list (DONE for protocol 776, validated)
 

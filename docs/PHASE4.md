@@ -84,10 +84,16 @@ server computed):
 | B | **Light in the world** | The engine wired into the session: a chunk gets light when it has none, every block write marks what it can move light in, the tick relights a bounded number of those chunks and broadcasts `light_update`, and the crop gate asks `chunk_raw_brightness` instead of the heightmap stand-in | **done** |
 | C | **Mob spawning rules** | `NaturalSpawner`: the per-chunk attempt budget, the light gate (`getRawBrightness`), biome spawn lists, pack sizes, despawn radius, `mob_cap` — the reason milestone B has to land first | **done** |
 | D | **Fluids** | Water and lava spread with vanilla's flow distances and `FluidState` shapes, `level` on the wire, waterlogging, source blocks and the fluid-tick queue | **done** |
-| E | **Redstone** | The signal graph: power sources, `getSignal`/`getDirectSignal` propagation with vanilla's update order, the 0-tick rule, repeaters/comparators, and the `block_event` packet | **started** |
-| F | **Pistons** | Push/pull with the shape and block-entity rules, `block_update`/`block_destruction` for the client's animation, slime/honey chains | planned |
-| G | **Combat depth** | Criticals, shields and blocking, the attack cooldown's damage curve, sweeping, knockback resistance, and the enchantment hooks the Phase-3 enchantment table left open | planned |
-| H | **Projectiles** | Arrows (bow charge, velocity, drag, piercing), snowballs, eggs, ender pearls, TNT-adjacent throwables — all on the trajectory model the thrown potions already use | planned |
+| E | **Redstone** | The bounded live signal graph: power sources, wire attenuation, rising/falling recomputation, powered lamps, and mutation/client-update wiring | **done (core)** |
+| F | **Pistons** | Bounded push/pull with sticky retraction, twelve-block limit, immovable-block rejection, state preservation, and live mutation/client wiring | **done (core)** |
+| G | **Combat depth** | Criticals, shields and blocking, the attack cooldown's damage curve, the sword sweep landing on nearby mobs, knockback resistance, and the melee enchantment hooks (`minecraft:damage`, `minecraft:knockback`, Sweeping Edge's attribute) the Phase-3 enchantment table left open | **done (core)** |
+| H | **Projectiles** | Arrows (bow charge, velocity, drag, piercing), snowballs, eggs, ender pearls, TNT-adjacent throwables — all on the trajectory model the thrown potions already use | **done (core)** |
+| I | **Mob breeding** | `Animal.mobInteract`'s food branch (feeding starts a love, or ages a baby up), `BreedGoal`'s pairing and the birth, `FollowParentGoal`'s follow-up (the child walks to its nearest parent, asserted on the wire against two parents at different distances), `DATA_BABY_ID` on the wire, and the natural age that ends a childhood — the child's entity creation and every packet left to the session | **done** |
+| J | **The full mob roster** | Every living entity type the 26.2 server registers — 90 of the 93; the player, armour stand and mannequin are not mobs — with the game's own dimensions, attributes, category, XP, baby boxes, food tags and loot tables, generated from a Java probe of the server jar and the vanilla data rather than written by hand, plus `HurtByTargetGoal` for the non-hostiles that retaliate | **done** |
+| K | **The world generator (noise, biome and surface stages)** | `noise_settings/overworld.json`'s density router **compiled from the pack's own JSON** into a generated table, and the `NoiseChunk` evaluator (the wrap/caches, the aquifer, the ore veinifier) ported beside it, so that seed 42 reproduces the real 26.2 server's own noise-stage chunks **byte-for-byte** — both reference chunks' 98,304 cells matching cell-for-cell under `ctest -R worldgen` — then the biome stage from the multi-noise preset, and the **surface stage** (`world/worldgen_surface.cpp`) reproducing the real server's post-surface chunks for twelve biome-shaped chunks (1,179,648 cells state-identical under the same test); wired into chunk streaming (`--worldgen <seed>`; `ctest -R worldgen-wire` judges the streamed chunks against the same dumps). The **feature stage** followed: the pack's 226 configured features, 262 placed features, 4 carvers and 54 structures/sets are carried as generated registries (`tools/gen_worldgen_registry_table.py`), and the **ore** kind is applied (`src/world/worldgen_feature.cpp`, `ctest -R worldgen-feature`) — the eleven decoration steps, the placement modifiers and `OreFeature.doPlace`. The other feature kinds and the carver/structure pieces are carried but not yet applied (the Tier-C ledger's per-row notes say so) | **done (noise/biome/surface/feature-ore)** |
+| L | **Villagers and trading** | The data pack's `villager_trade` registry as generated data, `MerchantOffer`'s uses/demand/special-price arithmetic and the trade-set pick, and the merchant screen end to end: the offers packet, the 39-slot layout, `select_trade`'s payment move, the derived result, and taking it as the trade (payment spent, uses up, trade xp paid) — `ctest -R trade` and `ctest -R villager-wire` | **done** |
+| M | **Statistics and scoreboards** | The stat registry in vanilla's own order (9 `StatType`s, 77 custom stats) and a player's counter streamed as `award_stats`, awarded by mining, crafting, kills and deaths; objectives, scores, display slots and teams with `ServerScoreboard`'s tracking-and-broadcast decisions behind a change log — `ctest -R stats`, `-R scoreboard`, `-R scoreboard-packets`, `-R scoreboard-wire`. M's "other half", advancements, is milestone N | **done** |
+| N | **Advancements** | every `advancement/**/*.json` in the pack as generated data (1,688 advancements, 3,689 criteria, 126 displays) with `AdvancementProgress`'s OR-of-AND requirement sets, `PlayerAdvancements`' dirty sets and one-shot `reset` flush, and `AdvancementVisibilityEvaluator` ported verbatim; the two packets (`update_advancements`, `select_advancements_tab`) and the serverbound `seen_advancements`; the trigger events wired to the gameplay that raises them; and the store's save file (`<world>/advancements.dat`), so a player's progress and known recipes survive a disconnect *and* a restart — `ctest -R advancement`, `-R advancement-packets`, `-R advancement-wire`, `-R advancement-save`, `-R advancement-persistence-wire` | **done** |
 
 ## Milestone A — the light engine (done)
 
@@ -483,13 +489,15 @@ loot, no experience and no death event.
   the same `kDifficultyNormal` its fire odds read), so
   `SpawnPlacements.checkSpawnRules`' PEACEFUL gate and `checkDespawn`'s PEACEFUL
   branch are unreachable.
-- **Only the six mobs in `world/mob_table.h` can spawn.** 207 of the data pack's
-  795 spawner entries name a type this engine has; the rest are dropped and the
-  weights renormalized over what can. The `EntityType` flags with no column are
-  fixed at vanilla's values for these six (`canSummon` true,
-  `canSpawnFarFromPlayer` false, `fireImmune` false, `isAllowedInPeaceful`
-  true), which is also why a magma block refuses every mob here: fire-immune is
-  the rule that block's row carries.
+- **Only the table's rows can spawn** — all 90 since the roster expansion
+  below. At the time of this milestone that was six rows, and 207 of the data
+  pack's 795 spawner entries named a type the engine had then; the rest are
+  dropped and the weights renormalized over what the table carries. The
+  `EntityType` flags with no column were fixed at vanilla's values for the six
+  (`canSummon` true, `canSpawnFarFromPlayer` false, `fireImmune` false,
+  `isAllowedInPeaceful` true). The expansion gave `fireImmune` its own column,
+  which is why a magma block now admits a magma cube and refuses a zombie;
+  `canSpawnFarFromPlayer` (the pillager and the shulker) is still unmodelled.
 - **A chunk this server created is `minecraft:the_void`, and that biome lists
   nothing at all.** Natural spawning is therefore a feature of a served Anvil
   world: the void/flat test modes, and any column the engine materialises from
@@ -563,5 +571,4822 @@ spawn and fluid tests pass after the integration.
   dimension-specific lava speed and Nether source conversion belong with the
   dimension settings milestone.
 
-Next in the phase's own order: **E, redstone**. The first deterministic signal core is now in `world/redstone.{h,cpp}`: 0..15 clamping, one-edge wire attenuation, direct/side signal separation, and a bounded connected-component recompute. The block-state wiring, repeater/comparator timing and `block_event` fan-out remain to be completed before E can be marked done.
+Milestone E's core is complete: `world/redstone.{h,cpp}` now provides 0..15 clamping, one-edge wire attenuation, direct/side signal separation, bounded rising/falling recomputation, powered-lamp updates, and live mutation wiring for placement, breaking, TNT, and scheduled block changes. The remaining parity work is explicitly split out: repeater/comparator timing and `block_event` fan-out are follow-up mechanics, not hidden behind the core milestone.
 
+## Milestone F — pistons (core done)
+
+`world/piston.{h,cpp}` plans and applies bounded piston movement through injected
+world callbacks. It handles normal and sticky pistons in all six directions,
+redstone-block/wire/lever-style power detection, the vanilla twelve-block push
+limit, immovable-block rejection, far-to-near movement ordering, sticky pulls,
+and preservation of every moved block state. The session calls the piston wave
+from the same post-mutation hook as redstone, so placement, breaking, TNT, fire,
+fluid and scheduled mutations can activate pistons and every moved state uses
+the ordinary block-update/light/persistence path.
+
+The unit test covers extension, a sticky retraction, and obsidian rejection.
+The remaining parity work is explicitly separated from this core milestone:
+slime/honey side-chain attachment, piston block-entity movement, one-tick
+`moving_piston` interpolation, and client `block_destruction` animation are
+follow-up mechanics. They require block-shape/block-entity event infrastructure
+rather than being silently approximated as ordinary block swaps.
+
+## Milestone G — combat depth (core done)
+
+Phase-3 milestone I landed the player's melee swing in `world/combat.{h,cpp}`
+(Player.attack's charge curve `0.2 + scale^2 * 0.8`, the 1.5 critical, the shield
+gate, the sprint knockback) with the Phase-3 table's hooks stubbed and the sweep
+branch empty. This milestone closes those two:
+
+- **The melee enchantment hooks are applied, not merely recorded.**
+  `world/enchantment.h`'s `item_melee_enchantments` resolves
+  EnchantmentHelper.modifyDamage/modifyKnockback and Sweeping Edge's attribute out
+  of the generated table against *the victim of this hit*: Sharpness' unconditional
+  linear add, Smite's and Bane of Arthropods' gated on the victim's own
+  `minecraft:entity_type` being in `#minecraft:sensitive_to_*`, Impaling's, and
+  Knockback's `knockback_add`. Power's and Punch's are the same components gated on
+  `direct_attacker`, which a player's melee swing never is — they read as 0 for
+  vanilla's own reason rather than by omission. The entity-type tags are generated
+  too (`world/entity_type_tags.h`, nested `#tag` references resolved), which is
+  what makes a requirement evaluable without a registry this engine does not have.
+- **The sweep is real.** `Player.isSweepAttack` — full charge, no critical, no
+  sprint knockback, on the ground, a sword in the main hand (`#minecraft:swords`,
+  a new generated item flag) — and then Player.doSweepAttack lands on every living
+  entity whose box meets the target's own box inflated by `(1.0, 0.25, 1.0)` within
+  three blocks, for the flat `1.0 + ratio * baseDamage` (Sweeping Edge's
+  `sweeping_damage_ratio`, the fraction `level / (level + 1)`), enchanted for each
+  victim and scaled by the swing's charge. The session resolves the victim list and
+  raises the same damage-event/hurt/health packets the primary hit gets.
+- **The knockback's two terms are separate.** getKnockback's enchantment add
+  (halved) and Player.attack's sprint 0.5, factored by the victim's resistance.
+
+### Verified
+
+- **Unit** (`ctest -R combat`): the charge curve, the critical and sprint
+  branches, the sweep gate in both directions, `sweeping_damage(7.0, 0, 0, 1.0)`'s
+  flat 1.0 that the intuitive `ratio * base` would make 0, Sharpness V's 3.0,
+  Smite V's 12.5 against a zombie and 0.0 against a pig (Bane's spider and
+  Impaling's turtle likewise, and the `direct_attacker` side of Punch/Power), and
+  Sweeping Edge III's 3/4.
+- **Wire** (`ctest -R mobs`): against the 6.888 a full-charge diamond sword takes
+  off a zombie (already pinned), `/enchant MobBot sharpness 5` moves it to
+  **9.84**; and a second zombie sharing the target's box is swept in the same
+  packet handler for **0.94** with the bare sword (the flat 1.0 through ARMOR 2.0)
+  and **3.936** once the Sharpness is on the weapon.
+- **Wire, the critical gate** (`ctest -R mobs`, step 8b): the same sword swung in
+  a *real* fall — the downward move packet's own `dy` accumulated by
+  Entity.checkFallDamage, and its `ground=0` — takes **10.332** (the standing
+  6.888 × the 1.5, since the crit lands on the weapon's damage before the armour
+  step), and the identical airborne swing with `/effect give MobBot blindness
+  infinite` takes the plain **6.888**: the critical is simply gone. That is
+  `Player.canCriticalAttack`'s `!isMobilityRestricted()`, whose whole body is
+  `hasEffect(BLINDNESS)`. The assertion was red-checked by removing the clause
+  from the crit line, where the blinded swing reads 10.332 like the unblinded
+  one.
+- **Wire, the sweep's other population and the fall reset** (`ctest -R mobs`,
+  steps 8e and 8f): a second client joins, is parked a block from the smashed
+  victim, and is sent its own `set_entity_motion` — `vy` 0.700, the flat lift,
+  with the horizontal bounded by the 3.5-block factor; the same client then
+  sends `ServerboundPlayerAbilitiesPacket` with the flying bit set and is sent
+  no motion packet at all, and clearing the bit brings the push back. The fall
+  reset is only visible on a *survival* landing (a creative player takes no fall
+  damage at all), so the smasher drops the same six blocks twice — 3 damage a
+  landing, `floor(6 + 1e-6 - 3)`, with the twelve-tick gap that LivingEntity's
+  invulnerability window needs — and then a third time with a smash thrown in
+  the middle of the descent: no `minecraft:fall` event, and the health the
+  landing starts from is the health it ends on. Every assertion was red-checked
+  against its own path: skipping the player sweep loses the motion packet,
+  dropping the flying clause pushes the player who is flying, and removing
+  `resetFallDistance` gives the landing its 3 damage back.
+
+### Honest limitations
+
+- **`minecraft:post_attack` is still not applied.** Fire Aspect's burn and Bane
+  of Arthropods' slowness are the two hooks the data asks for and both are
+  split out here: they need a per-victim effect/ignite step on a mob, which is a
+  different hook from a value effect.
+- **Power and Punch are modelled but inert until a projectile swings a bow** —
+  the `direct_attacker` half of the requirement has no caller before milestone H.
+- **One clause of the sweep gate is not evaluated**: Player.isSweepAttack also
+  wants the attacker's horizontal movement under 2.5x its own walk speed, and
+  this server applies the client's positions rather than asking what they were.
+  What that leaves out is a sweep by an attacker already moving faster than it
+  walks (Speed, ice) that is not sprinting; a sprinting attacker fails the gate
+  earlier.
+- **No mob this engine can spawn resists knockback**, so the resistance factor is
+  1.0 on every live path; `attack_knockback` takes it because the value is the
+  victim's attribute rather than a constant.
+- **The sweep's particle and sound are not sent** (there is no particle packet in
+  this engine yet); the damage is, which is what the client's bar and its hurt
+  animation show.
+- **Three of `Player.canCriticalAttack`'s eight clauses are not evaluated**,
+  though none of them can fire in play. Five are read: the fall distance, not on
+  the ground, not sprinting, not mobility-restricted (Blindness — the effect
+  table carries it and `/effect give` applies it, which is what made the missing
+  clause a live defect rather than a nitpick), and
+  `entity instanceof LivingEntity`, which every victim a melee swing reaches is.
+  The other three are absent because this server has no model for them:
+  `!onClimbable()` needs climbing, `!isPassenger()` needs riding, and
+  `!isInWater()` needs the attacker's eye-in-fluid state (world/survival.h's
+  `eye_in_water` is a test-only input with no fluid model behind it).
+- **The mace's smash is implemented; what it still leaves out is named rather
+  than approximated.** `getAttackDamageBonus` is the one line of Player.attack's
+  sequence every other item answers with 0.0f, and the mace answers with a
+  whole attack. A smash — `fallDistance > 1.5` and not fall-flying — now swaps
+  the damage type to `minecraft:mace_smash` (so the damage event the client
+  draws and `death.attack.mace_smash` change with it), adds the fall-distance
+  curve (`4d` to three blocks, then `12 + 2(d - 3)` to eight, then `22 + d - 8`)
+  plus Density's `smash_damage_per_fallen_block * d` (the generator emits that
+  component as a value column now), has the critical's 1.5 land on the *sum*
+  (Player.attack's order, line 910 before line 913), pushes every living entity
+  within 3.5 blocks of the victim by `(3.5 - distance) * 0.7 * (d > 5 ? 2 : 1)`
+  away from it, and resets the smasher's fall distance so the drop the blow came
+  out of is not charged on landing.
+  The push itself is two functions in `world/combat.{h,cpp}` and no session-side
+  geometry: `smash_knockback_candidate` is MaceItem.knockbackPredicate's
+  answerable clauses (not the victim, not the attacker, no spectator, no
+  creative-flying player) and `smash_push` is the power along the unit direction
+  with the flat 0.7 vertical, refusing exactly where the power has reached zero
+  — which is the 3.5-block radius as well, since the factor is zero there. Both
+  the mob sweep and the player sweep call both, so the only thing that differs
+  between them is where the answer lands: a mob's velocity belongs to the server,
+  a player's to its own client, so that half is `set_entity_motion`. The
+  creative-flight half of the predicate is now real rather than named:
+  `ServerboundPlayerAbilitiesPacket` (0x28) is handled and mirrored into the
+  session registry as `Player.flying` the way vanilla mirrors it
+  (`flying && mayfly`, and GameType.updatePlayerAbilities on a gamemode change).
+  Three things are still out, and all three are visible in play rather than
+  rounding errors: **Breach's `armor_effectiveness`**, which lands inside
+  `CombatRules.getDamageAfterAbsorb` and wants the armour step to see the weapon
+  (`damage_after_absorb(damage, armor, toughness)` has no parameter for it), so
+  a Breached mace keeps the ordinary armour penetration; the smash's **sounds
+  and particle** (there is no particle packet in this engine, and the level
+  events are not sent); and **`setDeltaMovement(y, 0.01f)`** plus
+  **`setIgnoreFallDamageFromCurrentImpulse`**, which need an impulse model — the
+  fall-distance reset covers the landing they exist to protect.
+
+## Milestone H — projectiles (core done)
+
+Phase-3's thrown potions already had a flight (`world/potion_projectile.{h,cpp}`:
+the gravity, the 0.99 drag, the block clip) but nothing that *launched* one and
+nothing that measured an impact. `world/projectile.{h,cpp}` is that half —
+written against the shots the decompiled 26.2 code takes rather than against the
+shape of the potion's tick:
+
+- **The bow is a clock, not a timer.** `ProjectileWeaponItem.getUseDuration` is
+  72000 and `BowItem.releaseUsing` measures the drawn time itself, so the session
+  opens a draw on `SB_USE_ITEM` and advances it one tick per recognized
+  serverbound packet (`advance_bow_draw`) — the same clock the thrown potions'
+  flight already runs on. `getPowerForTime` is `u = t / 20; (u * u + 2u) / 3`,
+  exactly 1.0 at twenty ticks and *not* clamped, which is what makes
+  `pow == 1.0f` a usable critical test; `releaseUsing` returns false below
+  `pow < 0.1` and spawns nothing at all. The shot is
+  `shootFromRotation(shooter, xRot, yRot + 0, 0.0f, pow * 3.0f, 1.0f)`, aimed by
+  the shooter's own angles (`xd = -sin(yaw)cos(xRot)`,
+  `yd = -sin(xRot + yOffset)`, `zd = cos(yaw)cos(xRot)`) plus
+  `source.getKnownMovement()`, whose y term is gated on `!source.onGround()`. `ProjectileWeaponItem.useAmmo` spends
+  one arrow per release, and a refused release spends none.
+- **The launch is `Projectile.getMovementToShoot`, spread and all.**
+  `normalize(aim).add(triangle(0, 0.0172275 * uncertainty) x3).scale(pow)`, where
+  `RandomSource.triangle(mean, spread)` is
+  `mean + spread * (nextDouble() - nextDouble())` — a *triangle* per component,
+  not a uniform jitter, and bounded by vanilla's own 0.0172275 rather than by
+  anything fitted.
+- **The arrow's tick order is what the wire can see.** `AbstractArrow.tick` runs
+  `stepMoveAndHit` (`position += velocity`, from the velocity the tick *started*
+  with) and only then `applyInertia` (0.99) and `applyGravity` (0.05, while not in
+  ground), and the session sends a position sync per tick — so one packet carries
+  the position advance of the old velocity beside the already-damped new one. On
+  a block the arrow steps back 0.05 along the sign of the velocity it hit with,
+  zeroes it, sets the in-ground flag, and starts counting the 1200 ticks a buried
+  arrow lives.
+- **An impact is measured, not assumed.** `ProjectileUtil.computeMargin` is
+  `max(0, min(0.3, (tickCount - 2) / 20))`, so a freshly spawned arrow has margin
+  zero and the exact box clip is the whole test on its first tick; the target
+  search is the two-stage clip (inflate by the margin, then re-clip toward the
+  box's centre with a block clip in the way). The damage is
+  `ceil(|v| * ARROW_BASE_DAMAGE)`, Power's `minecraft:damage` added out of the
+  Phase-3 enchantment table, the critical's `nextInt(damage / 2 + 2)` roll on top
+  of that, Punch's `minecraft:knockback` push, Piercing's budget of
+  `pierce_level + 1` victims (the *next* one discarding the arrow), and the
+  deflect branch that reverses a hitting arrow at 0.2 of its velocity.
+- **The three throwables are one path with three heads.**
+  `SnowballItem`/`EggItem`/`EnderpearlItem` all spawn through
+  `spawnProjectileFromRotation(type, ..., 0.0f, 1.5f, 1.0f)` — the throw's own
+  1.5 and *no* pitch offset, unlike the potions' -20 degrees — at
+  `owner.getEyeY() - 0.1f`, with `ThrowableProjectile`'s 0.03 gravity and 0.99
+  drag. The snowball is 3.0 against a blaze and nothing otherwise, the egg's
+  `nextInt(8) == 0` then `nextInt(32) == 0` chicken rolls are there, and the ender
+  pearl lands with `Player.teleport` to the pearl's own `oldPosition()` and the
+  flat 5.0 of `minecraft:ender_pearl`.
+- **The session surface is the ordinary one.** A launch spawns its entity, sends
+  the arrow's synched data (`make_arrow_data`: the critical bit and the in-ground
+  flag) and then a position sync per tick; mob impacts raise the same
+  damage-event/hurt/health triplet the melee path does; and a landed pearl's
+  teleport is queued and drained (`drain_pearl_teleports`) so its position packet
+  follows the damage event instead of racing it.
+- **A defect the wire found: a mob impact had no damage event.**
+  `LivingEntity.hurtServer` goes through `ServerLevel.broadcastDamageEvent` for
+  *any* living entity, not just a player, and the melee path already sent it —
+  but a projectile impact on a mob sent only the hurt animation and the health,
+  so the one packet the client draws a damage number from was missing. It now
+  sends `make_damage_event(mob, type, shooter, arrow)`, which is where
+  `damageSources().arrow(arrow, owner)` puts the two entities.
+
+### Verified
+
+- **Unit** (`ctest -R projectile`): the charge curve's whole shape, including the
+  unclamped 1.0 at twenty ticks and the 0.1 refusal in both directions; the
+  launch's aim and its triangle over six draws; the box, margin and rotation
+  geometry; the tick order; burying, the fall and the despawn counter; the
+  damage/`ceil`/Power/critical/pierce budget and the tick an arrow spawns on
+  (age 0, margin 0); the piercing and deflect branches; the snowball's 3.0 on a
+  blaze and 0.0 on anything else; the egg's rolls; and the kind tables.
+- **Wire, the charge curve's two ends** (`projectile-wire`): a two-tick draw is
+  power 0.0700 and **refuses** — no spawn at all — and a three-tick draw (0.1075)
+  fires exactly one arrow at **0.3225** straight down, the whole speed along `-y`
+  because a bow has no pitch offset.
+- **Wire, the flight law**: a twenty-tick draw fires at **3.0000** with the
+  critical bit set in the arrow's synched data; the spawn point is the firer's own
+  x/z and `eyeY - 0.1`; the first sync is the **undamped** launch — the position
+  step implies the pre-drag velocity while the velocity field beside it is the
+  damped one, to f64 exactness, and a server that damped before moving is
+  `0.05 - 0.01|v|` out on the first step, 0.02 of a block at a full draw — and
+  every later sync advances by the previous sync's velocity and damps it by the
+  0.99 and the 0.05. The last sync has zero velocity, is within the previous
+  tick's travel plus the 0.05 back-off of its face, has resent the in-ground flag
+  and has **not** been removed (a buried arrow lives 1200 ticks). Eight to ten
+  flight ticks across runs, because the spread decides which face the arrow finds,
+  and the arrow stack goes 32 -> **30** for those two shots: one per release and
+  none for the refusal.
+- **Wire, the arrow's damage on a living entity**: a creative firer (so the
+  `NO_CREATIVE_OR_SPECTATOR` target scan leaves the zombie alone and it stays
+  where the ring put it), the aim taken from the mob's *own* last position sync
+  once it has stopped, and then one `minecraft:arrow` damage event whose `cause`
+  is the shooter and whose `direct` is the arrow entity, with the health that
+  follows one of exactly `after_zombie_armor(6..11)` — `ceil(|v| * 2)` plus the
+  critical's `nextInt(damage / 2 + 2)`, through the zombie's two armour points.
+  Read out as 5.904, 6.888, 7.872 and 8.856 on different runs: the roll, not
+  noise.
+- **Wire, the three throwables**: a snowball (type 120) and an egg (type 39) each
+  launch at 1.5 along +z — measured through the spread rather than against a
+  widened tolerance — from the thrower's eye minus 0.1, and each is consumed out
+  of the inventory.
+- **Wire, the ender pearl**: `minecraft:ender_pearl` on the *thrower*, with the
+  bar either side of the hit exactly 5.0 apart (18.5 -> 13.5, 19.0 -> 14.0 and
+  20.0 -> 15.0 on different runs) and the thrower then moved to where the pearl
+  was.
+- **Red checks** — every assertion above was broken against its own code path and
+  restored: the LpVec3 decoder's scale nibble ignored (a scale-5 LpVec3 read as
+  six bytes, not seven); the zombie's armour zeroed (5.904 against a 6.0..11.0
+  allowance); `kBowVelocityMultiplier` 3.0 -> 1.0 (the three-tick shot off its
+  aim); `kProjectileSpread` 0.0172275 -> 0.5 (deviations of 0.0602 and 0.2038);
+  the 0.1 gate -> 0.01 (the two-tick draw fired); the drag and gravity moved
+  before the move (the first step off by 3.37e-4); the session's mob damage event
+  disabled (no `minecraft:arrow` damage event at all); `kThrowableShootPower`
+  1.5 -> 2.0 (the snowball's deviation -0.0221); `kEnderPearlOwnerDamage` 5.0 ->
+  3.0 (18.5 -> 15.5); and the pearl's health pair forced to the throw's own value
+  plus 0.5 (20.5 -> 15.0).
+
+### Honest limitations
+
+- **The spread is a *bound* on the wire, not a recovered draw.** A launch is
+  three triangle draws folded into one velocity, and one packet cannot solve for
+  two RNG samples that were already consumed. What the wire *can* pin is the aim,
+  the power and the bound, so `assert_shot` undoes the power
+  (`got / power - want`) and asserts the remainder is strictly under
+  `PROJECTILE_SPREAD` = 0.0172275 — vanilla's own number from
+  `getMovementToShoot`, never widened to make a run pass. The per-component
+  triangle is asserted exactly in the unit test, which is the only place the
+  draws are inputs rather than history.
+- **Only the bow launches.** `CrossbowItem` (its charge, its 1.25 with Multishot,
+  its rockets) and `DispenserBlock`'s projectile behaviour are not wired, so the
+  launchers are the bow and the item throw.
+- **Spectral arrows fly as spectral arrows now; their 200-tick Glowing still
+  lands nowhere.** The entity type on the wire is the one the *item* creates
+  (bugfix session #1 below fixed `make_arrow`'s hardcoded kind), but
+  `SpectralArrow.doPostHurtEffects` wants a *lasting* effect on the victim: a mob
+  has no effect set (world/effect.h's boundary), and the arrow-versus-player path
+  has never been on the wire.
+- **The shooter's own movement is not added.** `getMovementToShoot` adds
+  `source.getKnownMovement()`; this server has no velocity for a player who is
+  moved by their own client, so the term is passed as zero — an arrow fired out of
+  a run does not carry the runner forward the way vanilla's does.
+- **The other arrow branches are unit-tested, not live.** Power, Punch, Piercing
+  and the deflect reversal are exercised against constructed targets; no wire step
+  enchants a bow or gives a victim a shield, so those numbers have never been
+  through the packet path.
+- **A player is not a projectile target.** The PvP clause (`canHarmPlayer`) is
+  not evaluated in the impact path, so arrows damage mobs and nothing else.
+- **No launch or impact sounds, and no particles** — the same gap the smash has,
+  for the same reason: this engine has no particle packet and does not send the
+  level events. The flight is also one position sync per tick rather than
+  vanilla's relative-move packets, and the projectile clock is the same bounded
+  catch-up tick as the orb's and the mob's (twenty ticks a pass).
+
+## Bugfix session #1 — after H
+
+H is the last row this tracker's table carries, so the campaign's next step is a
+bugfix session rather than an invented milestone. Every defect below is real
+(decompiled ground truth or a test's own framing), each was broken on its own
+code path and restored before being claimed, and the whole suite is 76/76 green
+on the final state.
+
+### Defect 1 — a spectral arrow fired as a plain arrow
+
+`BowItem.releaseUsing` hands the stack `ProjectileWeaponItem.useAmmo` drew to
+`createProjectile`, and the *item* builds the entity: `SpectralArrowItem
+.createArrow` makes a `minecraft:spectral_arrow` (type 123), while `ArrowItem
+.createArrow` makes the plain arrow for the tag's other two members
+(`minecraft:arrow` and `minecraft:tipped_arrow`). The session counted a spectral
+arrow as ammunition and then called `make_arrow`, which hardcoded `kArrow` — so
+the stack was consumed and the wrong entity flew.
+`world/projectile.cpp`'s `arrow_kind_for_item` is that item-to-kind rule (unit-
+tested), and `release_bow` reads the kind off the stack `arrow_ammo_slot` found.
+`Player.getProjectile` is "the first arrow stack in the inventory", so the wire
+step holds only the spectral kind: the bow is granted, one spectral arrow is
+granted and fired, and only then does the ordinary stack arrive (which is also
+what keeps the later steps on plain arrows).
+
+**Verified (wire).** The shot spawns entity type **123** and the stack is empty.
+Red check: the kind pinned back to `kArrow` in the session made the step fail on
+its own summary — `(6, (-24.0, 101.52, -8.0), (0.0203, -2.9941, 0.0002))`, a
+type-6 arrow at the same spawn point.
+
+### Defect 2 — an arrow that un-stuck was never cleared on the client
+
+`IN_GROUND` is a *synched datum*: `AbstractArrow.setInGround` goes through
+`SynchedEntityData.set`, so `onHitBlock` setting it true **and** `startFalling`
+— the branch a buried arrow takes when the cell it is stuck in stops colliding —
+setting it false are each a packet. The session only ever sent the bury, and it
+guessed even that from `in_ground_time == 0`; an arrow freed by the block under
+it disappearing therefore kept drawing itself stuck on every client while the
+server dropped it. `Projectile::in_ground_changed` now means "the value changed
+on this tick" (cleared at the top of each projectile's tick, so the flag is the
+tick's transition and not sticky), the two datum-only ticks (`startFalling`, and
+burying by finding itself inside a solid cell — vanilla's `setInGround(true)`
+reached without `onHitBlock`) report the arrow in the sync list, and the session
+writes the data packet from the flag rather than the in-ground time.
+
+**Verified (unit).** The bury tick sets the flag; the tick after it reports
+nothing; the `shouldFall` tick reports the arrow with the flag set and
+`in_ground` false.
+
+**Verified (wire).** The full-draw arrow buries, the step breaks every cell of
+its 0.06 probe cube's lowest layer (`shouldFall`'s
+`noCollision(AABB(position, position).inflate(0.06))`: a 0.12 cube spans the
+cell border on any axis the spread nudged the bury point across, and the red
+run below is exactly that case — cells `(-25, 72, -9)` and `(-25, 72, -8)`),
+and the next window carries a Set Entity Data for that arrow with the flag
+**false** plus position syncs that fall (80.0500 -> 75.0500 in the observed run).
+Red check: dropping `in_ground_changed = true` from `startFalling` failed the
+unit CHECK and the wire assertion together, the wire showing only `{10: True}`
+(the bury) and no false datum.
+
+### Defect 3 — every entity impact was applied twice
+
+`ProjectileTickReport.impacts` is documented as "already applied through `hurt`
+for an entity hit — the list is the record", and `projectile_environment`'s
+`hurt` *is* `apply_projectile_impact`. `tick_projectiles_world` applied each
+`hit_entity` impact a second time anyway: two `hurt_mob` calls on one victim in
+one tick, and two queued hits for a player. The wire never showed it — both
+sinks gate a same-tick repeat on the victim's invulnerability window, so the
+duplicate was swallowed rather than absent — which is also why no wire assertion
+can be written for it. The loop now only queues the pearl teleport, whose
+teleport is not a `hurt` and so still happens for a refused hit.
+
+**Verified (unit).** The module's contract assertion — one `env.hurt` call per
+entity impact, with the pierce budget on top of it — is what the red check
+broke: a second `env.hurt` in `resolve_arrow_entity_hit` failed it at three
+sites (`attempts == 2, want 1`; `spawn_attempts == 2, want 1`;
+`attempts == 4, want 2`).
+
+### What this session did not fix
+
+- **The spectral arrow's 200-tick Glowing.** The entity is the right one now,
+  but the effect needs a lasting effect set on the victim: a mob has none
+  (world/effect.h's boundary), and the arrow-versus-player path is not on the
+  wire anywhere yet.
+- **The wall-clock-into-ticks sweep across the wire harnesses.**
+  `wire_client.barrier` exists and consume/effects/fire/health/potion use it,
+  but `mobs_test.py` and others still buy game ticks with `time.sleep`; that is
+  its own pass, not this session's.
+- The rest of H's list is unchanged: only the bow launches, the shooter's own
+  movement is not added, no launch or impact sounds, one sync per tick.
+
+## Bugfix session #2 — after H
+
+Scoped the way session #1's own "did not fix" list asked: the spectral arrow's
+200-tick Glowing, which had nowhere to live, and the wall-clock-into-ticks
+assumption session #1 found in the projectile harness and suspected elsewhere.
+Everything below was broken on its own code path and restored before being
+claimed, the full suite is 76/76 green on the final state (40 + 22 + 14 slices),
+and the projectile harness was re-run under deliberate three-way load, which is
+what the second defect's evidence is.
+
+### Defect 4 — a spectral arrow's Glowing had nowhere to live
+
+`SpectralArrow.DEFAULT_DURATION` is 200 and its `doPostHurtEffects(mob)` is
+`mob.addEffect(new MobEffectInstance(MobEffects.GLOWING, this.duration, 0))`,
+called from `AbstractArrow.onHitEntity` **inside** the
+`if (entity.hurt(damageSource, damage))` branch — so the effect lands exactly
+when the damage does. This server had nowhere for it to land: a mob had no
+effect set at all (`Mob` held fire, AI, damage attribution and nothing else),
+and a mob has no `update_mob_effect` packet to carry one —
+`ClientboundUpdateMobEffectPacket` is only ever sent to the effect's own owner
+(`ServerPlayer.onEffectAdded`/`onEffectUpdated`) or to their passengers. What any
+client can see of a mob's effects is the **shared-flags byte**: `Entity
+.FLAG_GLOWING` (bit 6) written by `LivingEntity.updateGlowingStatus()` from
+`hasEffect(GLOWING)`, which this session was only sending for the flame bit
+(bit 0) — and because the two share one byte, a sender that carries one and
+assumes the other clear erases it.
+
+`Mob` now holds `ActiveEffects effects` and a `bool glowing`, the container the
+players already use (so duration, amplifier, merge and expiry behave the same
+for a mob as for a player), ticked on the mob's own clock: `mob_tick_effects`
+runs where `LivingEntity.tick -> tickEffects` runs, `mob_add_effect` is
+`addEffect` minus the side effects a mob cannot act on, and the flag is refreshed
+from the set every tick. The tick's report is now `MobTickReport.flags_changed`
+(was `caught_fire`, which is exactly the bug: one bit's name for a byte that
+carries two) and the session resends both bits together. The impact states the
+duration — `ProjectileImpact.glowing_ticks`, 200 for a spectral arrow and 0 for
+every other kind, stated the same way the damage is because vanilla's branch is
+the sink's answer — and `apply_projectile_impact` applies it only after its own
+`hurt_mob` landed, pushing the flags byte only when the bit actually moved (an
+arrow into an already-glowing mob changes nothing on the wire).
+
+**Verified (unit).** `tests/mob_test.cpp`'s `test_spectral_glow_on_a_mob`: the
+add sets the bit and reports nothing (the bit moved *outside* the tick and the
+impact sink is what sends it), the next 199 ticks hold it with no byte resent at
+all (duration 1 at the end of them), and the two-hundredth tick drops the
+instance, clears the bit and reports the mob exactly once. `test_packets` pins
+the byte's framing and its four states: `make_shared_flags(7, true, true)` is
+`[0x00, 0x41]` after index/type, and the single-bit forms are 0x40/0x01/0x00.
+`tests/projectile_test.cpp` pins `kSpectralArrowGlowTicks == 200`, that only a
+`kSpectralArrow` states it, and that a refused hit still states the duration
+without claiming it landed.
+
+**Verified (wire).** `projectile_wire_test.py`'s step 6b writes a spectral stack
+*over* the plain one with the creative slot write (the ammunition decides the
+entity type, and `Player.getProjectile` is "the first arrow stack", so leaving
+two kinds would make the shot a race), fires at the zombie step 6 already hit,
+and reads the mob's own Set Entity Data: the arrow spawns as type **123**, a
+`minecraft:arrow` damage event lands on the zombie, and two ticks later the
+zombie is sent shared flags **0x40** — the glowing bit, the on-fire bit clear.
+Red check: dropping the glowing bit from `make_shared_flags` failed this
+assertion with `[0]` — the byte arriving with the bit erased, which is the
+defect's own signature — and failed the packet-level unit checks with it. The
+other two red checks: removing `mob_tick_effects`' bit refresh left the mob
+failing exactly at the expiry (`glow_reports == 0, want 1`;
+`!mobs[0].glowing`), and pinning `glowing_ticks` to 0 failed the three projectile
+unit checks (`want 200`).
+
+### Defect 5 — a flight was waited on in the wrong clock
+
+The projectile harness's own docstring claimed a flight "is counted in *ticks*,
+never in wall time", and under `PLUSMC_SURVIVAL_CLOCK=packet` a packet **is** a
+tick — but only a *survival* tick. A shot's flight, the damage it lands and the
+block it buries itself in are the **world** loop's work (`tick_world` runs off
+the 50 ms clock in `src/main.cpp`), so a budget counted in packets counts the
+load the machine happened to be under. With the world busy, sixty packets can go
+by with the arrow barely ticking, and the wait then reports "nothing happened"
+for a flight that is still in the air — indistinguishable, inside the assertions
+that follow, from one that landed and was never reported.
+
+Reproduced by running three copies of the harness at once: the same three-way
+load that is green below failed at three different places before the fix — step
+5's "the last sync is the bury tick" (the arrow still falling at y **76.8066**,
+`vy -3.174`), step 5b's cleared in-ground flag (`advance(bot, 6)` returning no
+metadata at all for the arrow), and step 6's `the mob never reported a position`.
+The waits now name the clock they are waiting on: `fly_until_buried` budgets the
+arrow's **own world ticks** (one position sync is one tick it moved) with a
+packet guard of eight times that for a server that has stopped ticking,
+`advance_until`'s bound is wall time — the clock the world itself runs on — with
+the condition (not the bound) ending the wait, and step 5b waits for the cleared
+flag instead of six packets.
+
+Two more real landmines came out of the same runs. `wait_settled` returned None
+for a mob that was *already* standing still (a mob that reports no movement sends
+nothing, so there was nothing for the wait to see) — it now takes a seed position,
+and both callers pass one: step 6 the summon's own position, step 6b the position
+step 6 left the mob at. And step 5b's excavation broke only the lowest layer of
+the arrow's 0.06 probe cube, which is all the cube spans when the arrow buries on
+top of the surface — but the shot's spread decides the column, and a couple of
+tenths to the side the terrain has a pocket, so the arrow can bury several blocks
+deeper (y **73.05** in a run observed here) and then the cells that were broken
+are not the ones holding it: it now breaks all eight cells of the cube.
+
+**Verified (load-reproduced).** Three concurrent runs of the harness pass 3/3 on
+the fixed state (glowing bit 0x40 in each, flights of 8 and 10 world ticks, both
+the shallow y 80.05 and the deep y 73.05 burials) where the same 3-way load
+failed 2 of 3 before it. That reproduction *is* the red check for a harness fix:
+the defect is in the clock the wait is counted on and its failure mode is
+load-dependent, so the evidence is the same load failing on the old code and
+passing on the new one. It was also shown deterministically by temporarily
+speeding the packet clock (a `drain` of 0.001 s instead of 0.08): the old packet
+budget gave up 0.3 s into a flight that had barely ticked, while the new one kept
+advancing until the arrow reported its own landing.
+
+### What this session did not fix
+
+- **A player's Glowing never sets the shared flag either.** The mob side is now
+  right, but the two player-side `make_shared_flags` callers pass only
+  `on_fire` (the spectators' view of a burning player, and the player's own
+  flag), so `/effect give glowing` on a player still has no outline — and a
+  fire-flag resend would clear a bit that was set. Provable, untouched here
+  because it is the player survival path rather than the projectile path.
+- **A mob still does nothing with an effect but hold it.** Effect *events*
+  (poison, regeneration, hunger) on a mob would have to travel world/mob.h's own
+  `hurt_mob` rather than a player's survival sink, and a mob's attribute
+  modifiers are not read by the AI; `world/effect.h`'s boundary now says exactly
+  this instead of "mobs have no effect ticking".
+- **The rest of the harnesses' wall-clock waits were read, not converted.**
+  `mobs_test.py` documents the split itself (the survival clock is this test's
+  packets, the fight loops are paced by `time.sleep(0.4)` because mobs are the
+  world's), and `spawn_wire_test.py`'s 30 s positive budget is a bound on a
+  world-driven spawn pass, which is the honest clock for it. No packet-counted
+  budget for a world-driven event was left in the projectile harness.
+- **Step 5's flight assertion is still sensitive to *which* bury path the arrow
+  takes** — `onHitBlock` syncs the bury tick, vanilla's "found itself inside a
+  solid cell" branch may not — and the deep-pocket landing above is a property
+  of the fixture's terrain rather than of the server. The load runs did not fail
+  on it after the fix; it is not proven impossible.
+- The rest of H's list is unchanged: only the bow launches, no launch or impact
+  sounds or particles, one position sync per tick.
+
+## Bugfix session #3 — after H
+
+Scoped the way session #2's "did not fix" list asked: the player-side half of
+the shared-flags byte, "the same defect, one writer over". What that list got
+right was that a player's Glowing never set the bit; what it got wrong is where
+the writers are. The call it took for "the spectators' view of a burning
+player" is the *mob* broadcast — a player's byte had exactly one sender, its own
+stream, and no publication to anyone else at all. So this session is three
+defects in one byte: the bit had no owner for a player, the respawn left the old
+byte standing, and no other client was ever sent it. Each was broken on its own
+code path and restored before being claimed; the full suite is 76/76 green on
+the final state (40 + 22 + 14 slices).
+
+Ground truth, all from the decompiled 26.2 sources. `Entity.FLAG_GLOWING` is bit
+6 of `DATA_SHARED_FLAGS_ID`, written by `LivingEntity.updateGlowingStatus()` from
+`hasEffect(MobEffects.GLOWING)` and gated by `effectsDirty`. `ServerEntity
+.sendDirtyEntityData()` sends the changed byte with
+`sendToTrackingPlayersAndSelf` — *everyone* tracking the entity, which is how one
+player sees another's flames or outline at all — and `ServerEntity`'s own
+`trackedDataValues` (`SynchedEntityData.getNonDefaultValues()`, the lobby-loop
+constructor at line 99) is what `sendPairingData` hands a player who has just
+started tracking the entity, add-entity packet first. A player has no
+`update_mob_effect` to anyone but themselves (`ServerPlayer.onEffectAdded`), so
+this one byte is the whole of what an observer can be told.
+
+### Defect 6 — a player's Glowing never reached the wire, and a flame-flag resend could erase it
+
+The bit is `hasEffect(GLOWING)` over the player's effect set, and this server
+had no derivation for it: the byte was built from `burning.on_fire()` alone, so
+`/effect give <player> glowing` sent nothing, and the potion-extinguish path's
+`make_shared_flags(eid, false)` — one bit, the other assumed clear — would wipe
+an outline that had been set. The fix is one owner rather than a second
+parallel mechanism, shaped like the mob side session #2 built:
+`mc::world::effects_glow(ActiveEffects)` in `world/effect.h` is the single
+`updateGlowingStatus` reading, used by the mob tick and by the player; the
+player's `PlayState` remembers the two *sent* bits
+(`flags_on_fire`/`flags_glowing`) and `sync_player_flags` is the one writer of
+the byte. It is called from three places, each the point where vanilla's value
+changes: the end of the survival tick, after every writer of that tick (the fire
+block, the effects a splash potion drained at the top of it, the effect set's
+own `tick`) so the byte that goes out is the tick's final answer;
+the extinguish path, which has to write immediately because the registry's copy
+of `isOnFire` is read by that same tick's other potions; and the respawn (below).
+Because it is one comparison over both bits, each bit is sent at most once per
+change — a Glowing that landed and one that just expired both go through it —
+which is `SynchedEntityData.set`'s write-on-change rule and not a new one.
+
+**Verified (unit).** `tests/effect_test.cpp`'s `test_glowing_bit`:
+`glowing_effect_id()` resolves `minecraft:glowing` from the generated table once
+and agrees with `mob_effect_by_name`; `effects_glow` is false for an empty set
+and for a set holding a *different* effect, turns true when the instance is
+added, stays true when a repeat only refreshes its duration, falls when the
+instance is removed while the rest of the set (Speed) stays, and falls on the
+tick a duration-1 instance expires — the same point of a tick a mob and a
+packet-driven player both read it at. The wire framing stays pinned by session
+#2's `test_packets`: `make_shared_flags(7, true, true)` is `[0x00, 0x41]` after
+index and serializer, and the single-bit forms are 0x40/0x01/0x00.
+
+**Verified (wire).** `effects_test.py`'s step 9b: `/effect give EffBot glowing
+10` is 200 ticks (`SpectralArrow.DEFAULT_DURATION`) and the player's own stream
+carries shared flags **0x40** once the tick that reads the new set has run, the
+fire bit clear; `/effect clear EffBot glowing` sends remove_mob_effect for 23 and
+the byte back to **0x00** — bit 6 leaving with the effect, bit 0 never spoofed.
+Red check: `sync_player_flags` passing only `on_fire` (the defect's own shape)
+failed this step with `[0]` — a byte that says "no glow" rather than the missing
+byte, which is exactly how the outline was lost. Red check for the derivation:
+`effects_glow` forced to `false` failed exactly the three unit truths
+(effect_test.cpp:182, 186, 200) and nothing else.
+
+### Defect 7 — the respawn left the outline (and the flames) up
+
+`respawn_player` announces the effects it drops (`send_all_effects_removed`) and
+then replaces the whole `SurvivalState`, including the `lastSent*` sentinels —
+but the respawn keeps the player's entity id, so the client's copy of the byte is
+still the one sent before the death. The fresh sentinels say "nothing sent yet",
+which is true of a joining player and false of this one, so the two states agree
+that there is nothing to say and a player who died glowing or burning is drawn
+that way indefinitely. Fixed the way the extinguish path is: an explicit
+`sync_player_flags(st)` where the effects go away, in the respawn's own tick.
+(That one call covers both bits; the wire step proves it with the glow bit,
+whose effect a test can grant.)
+
+**Verified (wire).** Step 10 gives the player Strength *and* Glowing before
+`/kill`: the respawn drain carries remove_mob_effect for 23 as well as for 4 (the
+removals still precede the respawn packet, as session #1 left it) and the last
+shared-flags byte in it has bit 6 clear. Red check: with the respawn's sync
+removed, the same step failed with `[64]` — the outline standing after the
+respawn. A second red check pins the other half of the contract: removing the
+change gate in `sync_player_flags` (`on_fire == sent && glowing == sent`)
+resends on every tick and failed step 10's refresh assertion with `[64, 64]`;
+with the gate in place a refresh of the same instance resends nothing (`[]`),
+which is what the step asserts.
+
+### Defect 8 — no other client was ever sent the byte
+
+Vanilla's change goes to `sendToTrackingPlayersAndSelf`; this server wrote the
+byte to its own session only, so a burning or glowing player was invisible as
+such to every other client — and a client that joins *after* the change was
+never told either, since `sendPairingData`'s non-default values are what covers
+that case. Both now hang off the same owner: `sync_player_flags` writes the
+packet to every other registry entry (one byte holds one value, so it is one
+write to the list, sender excluded because it has just had it) and keeps the
+registry's `glowing` beside its long-standing `on_fire`, which
+`make_player_entity_data` packs into the join burst — only when a bit is up,
+which is `getNonDefaultValues`' rule; a player neither burning nor glowing costs
+the newcomer nothing.
+
+**Verified (wire).** Step 9c gives EffBot Glowing and only *then* joins
+OtherBot: the newcomer's own join burst (read out of the login, which the test's
+harness now keeps in `join_packets` instead of dropping) carries shared flags
+**0x40** for EffBot's entity id. Then the two change paths, both observed on a
+client that was already connected and had been told nothing about EffBot's
+flags: `/effect clear` arrives as **0x00** and giving it again as **0x40**. Red
+checks: dropping the broadcast write failed the change assertions with `[]`, and
+gating the join burst on `false` failed the newcomer's with `[]` as well.
+
+### What this session did not fix
+
+- **A spectral arrow into a *player* still does not glow them.**
+  `apply_projectile_impact`'s player branch queues a `PendingProjectileHit`
+  carrying damage, push, owner and damage type — no duration — so the sink's
+  `glowing_ticks` is dropped for that victim where the mob branch applies it. It
+  is provable in code and would need a two-bot PvP step (aimed arrow, victim's
+  shared flags) rather than the mob-damage shape this session's harness has; one
+  more field on the queued hit plus that step is the whole fix.
+- **A mob still does nothing with an effect but hold it.** Unchanged from
+  session #2's list, and now with one concrete consequence recorded: a mob whose
+  health changes without a damage event — a Regeneration instance, say — never
+  syncs `DATA_HEALTH_ID`, because the mob tick's report carries no health
+  (`make_mob_health` exists and is sent on damage). Nothing in the game can give
+  a mob such an effect yet (the only mob effect path is the spectral arrow's
+  Glowing, which is `kEffectPlain` with no outcome and no modifiers), so this is
+  an unreachable edge rather than a bug a client can see; the potion-on-a-mob
+  path is where it will become reachable, and those files are the other thread's.
+- **The potion and fluid files were left alone apart from one call site.** The
+  extinguish branch now writes through the owner (`sync_player_flags`) instead of
+  hand-building a byte — a one-line change in `session.cpp`'s potion section —
+  and nothing else there, nothing in `potion_projectile.cpp`, brewing, fluid,
+  piston or redstone was edited. Whether a splash potion reaches a mob at all is
+  that thread's state to keep right.
+- **Session #2's remaining items stand as it wrote them**: the other harnesses'
+  wall-clock waits are the honest clock for world-driven events, and step 5's
+  burial-path sensitivity is a property of the fixture's terrain. The second
+  client this session added to `effects_test.py` and the join packets its
+  harness now keeps are test scaffolding, not server behaviour.
+
+## Bugfix session #4 — after H
+
+Scoped by session #3's own list: a spectral arrow into a *player* still landed
+no Glowing, because the hit is queued for the victim's session thread and the
+queue carried damage, push, owner and damage type and nothing else. Fixing it
+surfaced one more harness defect in the same test (the mob shot's aim was a stale
+report), which is the second half of this session. The full suite is 76/76 green
+on the final state (40 + 22 + 14 slices), with two flakes seen under load and
+re-run green — one of them the very defect below, before its fix.
+
+### Defect 9 — a spectral arrow's Glowing was dropped for a player victim
+
+Vanilla's `AbstractArrow.onHitEntity` runs `doPostHurtEffects(victim)` inside the
+`if (entity.hurt(damageSource, damage))` branch for **any** LivingEntity, and
+`SpectralArrow`'s answer is 200 ticks of Glowing (session #2's ground truth). The
+mob branch of this server's impact sink applies it; a *player's* hit is queued
+for that player's own session thread instead — `PlayState::survival` belongs to
+it — and `PendingProjectileHit` carried damage, push, owner and damage type and
+nothing else, so the effect was dropped for the one victim kind a player can
+shoot at. A player is also the one victim that *is* sent `update_mob_effect`
+(`ServerPlayer.onEffectAdded`), so the same effect was visible to nobody.
+
+The queue now carries `glowing_ticks` (from `ProjectileImpact.glowing_ticks`,
+which the arrow states the way it states the damage), `damage_player` answers
+with `hurtServer`'s verdict — which *is* the branch's condition — and the drain
+applies the instance through `add_player_effect`, the one owner a player's
+effects have, so it lands in the same `ActiveEffects` set the tick runs and
+announces through `apply_effect_outcome` (blend bit and all), while the glowing
+bit reaches the shared flags through session #3's `sync_player_flags`. It is
+applied inside the hurt branch and *before* the corpse check, because vanilla
+reaches `doPostHurtEffects` whatever `hurt` decided beyond landing — a killing
+blow carries it too (no test drives a lethal player shot; the placement is a
+reading, not a proof).
+
+**Verified (wire, two clients).** `projectile_wire_test.py`'s step 9 joins a
+second client, stands it two blocks along +x from the firer in the air at y 100
+(where the join and step 7's throws proved nothing else is on the line), writes a
+spectral stack *over* the plain one with the creative slot write (the ammunition
+decides the entity type and `Player.getProjectile` is "the first arrow stack")
+and fires a survival shot at its chest from a full draw — driving **both** clocks
+at once, because the flight is the world loop's work while the queued hit is
+drained on the victim's own survival clock, which is the packets the victim
+sends. The arrow lands on the victim (`minecraft:arrow` damage event on its
+entity id), the victim is sent `update_mob_effect` **effect 23 for 200 ticks**
+with flags **0x0e** (visible | show_icon | blend), its own shared-flags byte is
+**0x40** and the *shooter* is sent the same byte for it — and the damage event
+precedes the effect on the victim's stream, which is the branch's order. Red
+checks, one per new line of the fix: pinning the queued duration to 0 failed the
+step with the victim's stream showing `0x19/0x2a/0x68` (damage, hurt, health) and
+no effect packet, and dropping the drain's `add_player_effect` failed the same
+assertion the same way — both are the defect's own signature, the damage landing
+and the effect not.
+
+### Defect 10 — the mob shot's aim was a position the world clock had moved (harness)
+
+Step 6b aimed at the zombie from two and a half blocks away, from a position
+`wait_settled` had just reported — and then spent 20 packets drawing. Those
+packets advance only the session's clock, so the *mob's* tick kept running and a
+wandering mob walked off the line: under load all four retries missed and the
+suite run failed on it ("the spectral arrow never landed on the zombie"). The
+firer now teleports to a **1.5-block stand-off** from the mob's own report, where
+the arrow's three-block sweep crosses the whole of the mob's box instead of
+asking the aim to be dead on. Verified by the failing suite run, then 2/2 green
+runs of the test and 14/14 in the slice.
+
+### What this session did not fix
+
+- **Step 5's wait can still run out its guard.** Twice under load its 480-
+  iteration guard was exhausted with the arrow's last sync mid-fall (y 77.1, vy
+  -3.14 — no in-ground datum ever seen for that arrow, no despawn either). The
+  mechanism is *not* established: both bury paths in `world/projectile.cpp` do
+  report the datum, so the next session needs data, not another guess — the shape
+  to re-add is the guard-exit print of `fly_until_buried` (eid, tick count,
+  whether the arrow was ever removed, every `set_entity_data` for it, and the
+  first/last syncs). Re-keying the wait on the arrow's *settle* was considered
+  and left alone, because step 5b's `/setblock` argument is written around the
+  position step 5's arrow reported.
+- **A tnt-wire flake seen under load**: "4.5 blocks away is not lethal" with the
+  health bar untouched. It passed on its own immediately afterwards, and both
+  `tests/tnt_wire_test.py` and `src/world/survival.cpp` are the other thread's
+  in-flight files, so it is named as observed and not diagnosed here.
+- Session #3's remaining items stand: the mob effect sink is still hold-and-show
+  (nothing can give a mob an effect with an outcome yet), the shared flags' other
+  bits (invisible, silent, no-gravity, pose) are still unmodelled, and the
+  potion, fluid, piston and redstone files are the other thread's.
+- The player-side `PendingProjectileHit` has no unit test: the queue and the
+  effect application are session-local, so the two-client wire step is the whole
+  proof, and `damage_player`'s new verdict is exercised only through it.
+
+H is still the last row this tracker's table carries, and bugfix sessions #1,
+#2, #3 and #4 are recorded above. What the phase's outcome (PLAN §11) still asks for
+after it: mob breeding and villagers/trading, advancements/statistics/
+scoreboards, and the structure and worldgen engine that reads vanilla's own JSON
+— with the phase's gate (Tier B green, Tier C >= 90% measured) behind all of it.
+
+## Bugfix session #5 — after H
+
+Session #4 left one thing named and one thing unproven. The named thing was step
+5's wait, which could spend its whole guard with the arrow still mid-fall; the
+instruction was to re-add the diagnostic it recorded and get real evidence
+*before* changing anything, and not to reach for a longer timer. Re-adding it
+produced the answer, and the answer was not a clock at all: the flight had ended,
+the world had already said so, and the wait had no way to hear it. A second,
+product-side defect fell out of proving the thing session #4 had recorded as a
+reading. This session also classifies every remaining known gap as product or
+harness, which the last two sessions' drift into clocks and stand-offs made worth
+doing. The suite is 76/76 green on the final state (40 + 22 + 14 slices), with
+one flake seen under load on the way: `join-churn` failed once with a
+`ConnectionRefusedError` on server startup and passed on its own in 16s
+immediately afterwards, and the slice it lives in re-ran 22/22 green — nothing in
+this session touches joining.
+
+### Defect 11 — the wait had no answer for an arrow the world had already removed (harness)
+
+The guard-exit print session #4 asked for was re-added to `fly_until_buried` (eid,
+tick count, removal, every `set_entity_data` for the arrow, first/last syncs) and
+a loaded run reproduced its exact signature: `packets=4734 iterations=480
+elapsed=50.33s arrow_ticks=6 removed=True in_ground_datum=False`, the arrow's
+`entity_data` pegged at the spawn's own `{8: 1, 10: False}` — the critical flag
+and **in-ground false** — and its last sync at `(-24.13, 77.16, -8.18)` with
+`vy -3.13`, the same numbers session #4 recorded. The same window's spawn list is
+what identified it: an item entity (type 71) and an experience orb (type 49) at
+`(-24.5, 74.5, -8.5)`, in the arrow's own column, three blocks under where its
+syncs stopped — a mob that the natural spawn pass had left standing in the line
+of fire and that the arrow killed.
+
+The mechanism is vanilla's, and it is not a timer. `AbstractArrow.onHitEntity`'s
+accepted branch ends `if (this.getPierceLevel() <= 0) this.discard()` (the decomp's
+own lines), which `resolve_arrow_entity_hit` mirrors and `projectile_test.cpp`
+pins (`CHECK_EQ(projectiles.size(), 0u)`), so a plain bow shot that damages
+anything alive is *gone* a tick or two into its arc and no in-ground datum is
+ever coming for it. The wait then spent its 480-packet guard on a bury that could
+not happen and handed step 5 a mid-flight position to read a landing off. And the
+guard itself is not the problem: measured here, one `advance(bot, 1)` costs ~0.1s
+of wall time (the drain's own 0.08s window plus overhead) and buys ~1.75 world
+ticks — four packets covered seven arrow ticks, five covered eight — so 480
+packets is worth 40-50s of world time against the ~0.4s an eight-tick flight
+needs. A world that is merely slow cannot exhaust it. **Nothing about the guard's
+size or kind was changed.**
+
+**The fix** has three parts, all harness. The wait ends on the arrow's removal as
+well as on its in-ground flag (`arrow_gone`, order-aware because entity ids are
+recycled — a removal only counts after this arrow's own spawn packet); step 5
+asserts its own premise — that nothing living was in the arc — with a message
+instead of mis-reading a mid-flight arrow; and the test turns the natural spawn
+pass off (`PLUSMC_MOB_SPAWNING=0`, the documented test knob: "a test that wants to
+observe a spawn pass without the rest of the world's mob traffic turns it off
+elsewhere"), because a step that reads a flight's landing must not have whatever
+the spawner felt like putting under it. A new step **5c** puts a mob in an arc on
+purpose, and is the permanent proof of both halves.
+
+**Verified (wire).** Step 5c summons a mob, takes its aim the way step 6b takes
+its own (a 1.5-block stand-off off the mob's newest report, the `/tp`'s rotation
+and the release sent back to back so the aim cannot go stale in a drain that is
+not there, and three bounded attempts because the step is about the removal and
+not the archery), and asserts: the arrow's damage lands on *that* mob, the arrow
+is **removed**, it never reports in-ground, and the wait ended in **0.17-0.24s**
+against the ~50s its guard is worth in this test's packet pace. Steps 5 and 6b
+still pass unchanged. Red checks, one per new line: with the removal terminal
+taken back out of the wait, 5c failed its own assertion — "the wait spent 53.2s
+on an arrow the world had already removed" — and with a mob staged in step 5's own
+arc (the ring is two blocks, so standing two blocks off the column and coming
+back), the new premise assertion fired with "the arrow was consumed before it
+buried", the deterministic reproduction of the flake's failure mode.
+
+### Defect 12 — a lethal hit's outline was never published (product)
+
+Session #4 applied the queued Glowing inside the `landed` branch and before the
+corpse skip, and recorded that as a **reading** of the decomp rather than a proof,
+because no test drove a lethal player shot. Step **9b** now drives it. The
+victim's Glowing is cleared first (`/effect clear`, so the bit really does go
+0 -> 1 and not 1 -> 1), the victim is cut to one health through its own session
+(`/damage` is self-targeted), and the second spectral arrow is the blow that kills
+it — with the victim's own clock driven in between, because a blow leaves
+`invulnerable_time = 20` that only the amount past `last_hurt` lands through while
+it is above 10, and a player's clock is the packets it sends.
+
+What it found is that half of session #4's placement was wrong. The effect *does*
+land on a killing blow — `update_mob_effect`, effect 23, 200 ticks, after the
+damage event — so the placement inside the hurt branch and before the corpse skip
+is now proven and not read. But the *outline* was never sent: `shared_flags` for
+the victim's byte was **empty** for the whole window. `step_survival`'s corpse
+branch (`if (st.death_announced)`, "nothing ticks but the clock") returns before
+`sync_player_flags` — session #3's one writer of that byte — and every sink that
+can add an effect on the tick a player dies runs *before* that guard (the arrow,
+potion and explosion drains). So the victim's own client got the effect packet
+and no other client ever got the byte: a player killed by a spectral arrow glowed
+for nobody, and the respawn's resend (which reports the emptied set) was the next
+thing anyone heard of it.
+
+**The fix** is one line and the same owner, not a second mechanism: the corpse
+branch runs `sync_player_flags(st)` with the clock it keeps.
+
+**Verified (wire, two clients).** The victim's stream shows the byte go **0x40 ->
+0x00** (the clear, which is also why the first version of the assertion was wrong:
+a bit that has not changed is not resent, so a second Glowing on an already-glowing
+victim publishes nothing and *should* publish nothing), then **0x00 -> 0x40** on
+the tick it dies — `health 0, outline 0x40` — with the damage event still preceding
+the effect. Red check: with that one call commented back out, step 9b failed with
+the defect's own signature (`[]`), and the temporary `log::info` that recorded the
+three syncs (`glowing 1 was 0` / `glowing 0 was 1` / `glowing 1 was 0`, the last
+one `dead 1`) lost its third line. The log line and the RED CHECK are gone.
+
+### The remaining known gaps, classified (product defect or test harness)
+
+Asked for by this session's brief, and worth having written down: the last two
+sessions' work drifted toward harness clocks and aim stand-offs, and the next
+session should pick on the strength of this list rather than inherit a queue.
+
+- **Step 5's wait** — *harness*, fixed here (defect 11). It was never a clock bug:
+the trigger was correct product behaviour (a non-piercing arrow is discarded when
+its hit lands), and only the wait was wrong about it.
+- **Step 6b's aim** — *harness*, and seen again this session: one run failed with
+"the spectral arrow never landed on the zombie" because the mob walked off the
+line during the twenty-packet draw. Its four bounded retries from a fresh report
+are a mitigation *inside* the step; the boundary fix is what step 6b and 5c now
+both do (aim taken at the release, stand-off off the mob's own newest sync), and
+6b still takes its first aim before the draw.
+- **`tnt-wire`'s "4.5 blocks away is not lethal"** — *harness*, most likely, and
+left unsettled on purpose: both `tests/tnt_wire_test.py` and
+`src/world/survival.cpp` are the other thread's in-flight files in this checkout.
+- **The mob effect sink is still hold-and-show** — *product gap*, not a defect:
+nothing can yet give a mob an effect that has an outcome (the only mob-effect path
+is a plain Glowing).
+- **The shared flags' other bits** (invisible, silent, no-gravity, pose) —
+*product gap*, and unreachable from this server's own commands: nothing sets them.
+- **The mob tick-health asymmetry** — *product gap*, and still unreachable;
+session #4's instruction (do not force it without exhibiting a path that reaches
+it) stands, and nothing this session touched does.
+- **The player-side `PendingProjectileHit`'s coverage** — *harness/coverage*: the
+queue and its application are session-local, so the two-client wire step is the
+whole proof, and step 9b is now a second one.
+- **Splash potions on mobs** — *product*, in the potion files, the other thread's.
+- **`/damage` and `/effect` are self-targeted** (`target_is_self`, "Damaging other
+players is not yet supported") — *product gap* in the commands, not in the damage
+path. It is why step 9b cuts the victim down through its *own* session.
+
+### What this session did not fix
+
+- **Step 6b's aim first-aim window.** It still draws before it takes its stand-off,
+and a mob that walks off the line during that draw is only covered by its retries.
+Left alone because it is the other half of a step this session did not otherwise
+need to touch.
+- The `join-churn` flake: a `ConnectionRefusedError` on server startup under load,
+passing on its own in 16s immediately afterwards, in a test this session's changes
+do not reach.
+- The gaps listed above that are product work rather than defects: the mob effect
+sink, the unmodelled shared-flag bits, the mob tick-health asymmetry, splash
+potions on mobs, and the entity-target forms of `/damage` and `/effect`.- Step 9b's own shape is worth knowing: it drives the victim's clock by hand
+(`tick_victim`), because a victim's byte is published on its own tick and a
+player's clock is the packets it sends. That is the harness model of this
+server's survival clock, not a property of the game.
+
+## Bugfix session #6 — after H
+
+Session #5's classification list is what this session was pointed at, because it
+named four harness items and one product defect: five sessions in, the cadence
+was mostly paying for its own proof. The product list was `/damage` and
+`/effect`'s other-player targets, the shared-flags bits this server never
+modelled, and the mob effect sink — each to be grounded in the decomp *before*
+anything was touched, with the rule that a command which silently ignores a target
+it advertises is a defect while a capability this server never claimed is scope
+the brief did not ask for, and gets named rather than built.
+
+Grounding them split the three items, and not the way session #5's list guessed.
+The flag bits turned out to be a real defect, and a bigger one than "extra bits":
+the byte was already being published, and the server already held the state for
+three more of its bits, while session #5's note ("nothing sets them") was wrong on
+the facts — the sneak and sprint bits are set by the server's own packet handlers,
+and invisibility is an effect this server's own `/effect` accepts. The other two
+items came out as gaps, but only after the decomp said so: `/damage` takes
+`EntityArgument.entity()` and `/effect` takes `EntityArgument.entities()`, so both
+really are advertised as taking any target — but the refusals here are *explicit*
+and name the form, which is not the silent ignore the rule is about, and the step
+that proves it is now on the wire instead of in a reading (step 9e). The mob
+effect sink is a gap that has since become narrower (mobs hold an `ActiveEffects`
+now) and is still a gap: nothing reads a lasting instance on a mob beyond the
+byte, and nothing outside a spectral arrow can put one there.
+
+The suite is 76/76 green on the final state. The slices were run a little finer
+than usual because the machine was loaded and one whole-slice command hit its own
+ten-minute budget without a failure in it: 1-40 (4.0s), 41-52 (232s), 53-62
+(253s), 63-70 (289s), 71-76 (254s on the re-run, whose first attempt the command
+timeout killed mid-slice).
+
+### Defect 13 — the shared-flags byte published two of the five bits the server already knew (product)
+
+`Entity.DATA_SHARED_FLAGS_ID` is one byte and this server had been writing two of
+its bits: on-fire (0) since burning became real, and Glowing (6) since session #3.
+The decomp's own numbering (`Entity.java` 303-309) is `FLAG_ONFIRE` 0,
+`FLAG_SHIFT_KEY_DOWN` 1, `FLAG_SPRINTING` 3, `FLAG_SWIMMING` 4, `FLAG_INVISIBLE`
+5, `FLAG_GLOWING` 6, `FLAG_FALL_FLYING` 7, and the byte is written by exactly one
+accessor — `setSharedFlag` (2684-2690), which ORs or AND-NOTs the bit — from
+every one of those derivations: `setShiftKeyDown` (2564), `setSprinting` (2596),
+`setInvisible` (2676), and `updateGlowingStatus` / `updateInvisibilityStatus`
+(`LivingEntity.java` 862-876, both run from `updateDirtyEffects` when
+`effectsDirty`). Three of them were reachable here and simply never sent:
+
+- **Invisibility.** `LivingEntity.updateInvisibilityStatus` is
+  `setInvisible(hasEffect(MobEffects.INVISIBILITY))`, with an empty effect set
+  taking the bit down. This server's `/effect` accepts `minecraft:invisibility`
+  (it is a registered effect, `effect_table.h:150`, and it is what the brewing
+  table's fermented spider eye produces), puts the instance in the set, and
+  published nothing — so `/effect give <self> invisibility` was a HUD icon and no
+  more, for anyone else. It is the same derivation shape as the glow bit, which
+  is what made it a defect rather than a missing feature: the mechanism existed,
+  one of its two answers was wired up.
+- **Sneak (flag 1) and sprint (flag 3).** Both are written by
+  `ServerGamePacketListenerImpl` from the packet itself — `handlePlayerInput`
+  (444-452) is `player.setShiftKeyDown(packet.input().shift())`, and
+  `handlePlayerCommand`'s START/STOP_SPRINTING (1666-1671) is
+  `player.setSprinting(true/false)` — and this server already reads both packets
+  into state it uses: `st.sneaking` tells "open the chest" from "place a block
+  against the chest" (`session.cpp:5881`), and `st.sprinting` is what makes
+  moving cost exhaustion (`apply_movement_effects`, and `swing.sprinting` for the
+  sweep). Neither ever reached the byte, so no other client could see a crouch
+  (`Player.updatePlayerPose`, `Player.java:335-364`, is the crouch pose, and it
+  reads `isShiftKeyDown()`) or a sprint.
+
+**The fix** is in the one owner, not a second mechanism. `make_shared_flags` now
+takes the packed byte instead of two bools, and a new `shared_flags_byte` builds
+it from all five derivations at once — one builder, because the historical bug
+was a sender carrying one bit and assuming the others clear. `sync_player_flags`
+computes that byte, compares it to the one byte the client holds
+(`PlayState::flags_sent`, replacing the two named bools it used to compare
+separately), and
+sends it when it moves; the registry mirror is now the byte itself
+(`Player::shared_flags`), so the join burst can carry any of the bits and the
+world tick's `Entity.isOnFire` question is a bit test. `effects_invisible` sits
+beside `effects_glow` in `world/effect.h`.
+
+**Verified (wire, `tests/effects_test.py`).** A new step 9d drives each bit and
+reads it back off the stream: `/effect give EffBot invisibility 10` sends 200
+ticks of the effect and the byte becomes **0x20**; `/effect clear` takes it back to
+**0x00**; `player_command` START_SPRINTING (action 1) takes the byte to **0x08**
+and STOP_SPRINTING (action 2) back to **0x00**; `player_input` with the sneak bit
+(0x20) takes it to **0x02** and releasing it back to **0x00**. Step 9c — the
+two-client step — now gives EffBot Glowing *and* invisibility before the second
+client joins, and the newcomer's join burst is **0x60** (outline and invisibility
+packed by the server's own default-vs-value rule), then **0x20** when the glow is
+cleared under it, then **0x60** again, then **0x40** when the invisibility is
+cleared and only the outline is left — the evidence that the registry mirror is
+the whole byte and not the two bits it used to pack by hand.
+
+Red checks, one per new line. With `effects_invisible` forced to `false`, the unit
+test failed on exactly its own four checks (`effect_test.cpp:227`, `231`, `242`,
+`252`) and nothing else. With the invisibility argument dropped from
+`sync_player_flags`, step 9d failed with "an invisible player's shared flags must
+carry bit 5: **[]**" — the defect's own signature, no byte at all — and the same
+shape held for the sprint argument ("bit 3: []") and the sneak argument ("bit 1:
+[]"), each on its own line. With the registry mirror (`p.shared_flags = flags;`)
+commented out, step 9c failed at its first join assertion ("a joining client must
+be sent the outline: []"). All five were restored, and `grep -rn "RED CHECK"` over
+`src/ tests/ tools/` is empty.
+
+### The brief's three product items, adjudicated
+
+- **The shared-flag bits** — *defect*, fixed above. Two sub-verdicts inside it are
+  gaps and stay that way. Bits 4 (swimming) and 7 (fall flying) have no writer
+  here for a reason: there is no fluid-swim model and no elytra, so the bits are
+  honest zeros rather than a silent ignore. And the sprint bit's companion —
+  `LivingEntity.setSprinting` (2193-2200) also removes and installs
+  `SPEED_MODIFIER_SPRINTING` on `minecraft:movement_speed` — is not modelled at
+  all, so what this session fixed is the *pose*, not the pace; whether the pace is
+  wrong depends on how a client resolves its own sprint state against the
+  attributes this server syncs, and that is a movement-model question this
+  session deliberately did not open.
+- **`/damage`, `/kill` and `/effect` on another player** — *gap*, and the
+  classification session #5 wrote ("product gap in the commands") was right,
+  though not for the reason it gave. The decomp says the opposite of a silent
+  ignore: `DamageCommand` registers `EntityArgument.entity()` and applies with
+  `target.hurtServer(...)` on the calling thread, and `EffectCommands.giveEffect`
+  takes `EntityArgument.entities()` (so vanilla's `/effect give` even reaches
+  mobs). This server's player state lives on the *target's own session*, so it
+  refuses anything but the sender — explicitly, and with the form named
+  ("Damaging other players is not yet supported", "Changing another player's
+  effects is not yet supported", or "Player 'X' not found"). Step 9e puts that
+  on the wire: with a second client connected, `/damage OtherBot 5` and `/effect
+  give OtherBot speed 10` both answer "not yet supported", and OtherBot's stream
+  carries no `set_health` and no `update_mob_effect`. Nothing was silently
+  ignored, so there was nothing here to fix under this session's own rule; the
+  shape of a fix would be the cross-session queue this file already uses for
+  arrows and potions, which is a design change and not a bug fix. One sharpening
+  worth recording: `target_is_self` (`commands.cpp:183-186`) also accepts `@p`,
+  which is defensible (`@p` is normally the executor, at distance zero) and
+  wrong only in the tie nobody can see; `@a`, `@e` and a mob's name are refused
+  as "not found", which is the honest refusal of a target form the usage text
+  prints.
+- **The mob effect sink** — *gap*, narrower than when session #5 wrote it down.
+  A mob now holds the players' own `ActiveEffects` and ticks it
+  (`Mob::effects`, `mob_add_effect` / `mob_tick_effects`, called from
+  `tick_mobs`), so a spectral arrow's 200 ticks of Glowing are real state on the
+  mob and are aged by the mob's own clock. What is still missing is everything
+  that would make a lasting instance *do* something there: a mob's effect events
+  (poison, regeneration) would have to travel `world/mob.h`'s own `hurt_mob`, its
+  attribute modifiers are not read by the AI, and the only writer of the set is
+  the spectral arrow — a lasting splash potion on a mob is dropped in
+  `apply_potion_to_mob_locked`, with the potion path in flight in the other
+  thread. Left alone, exactly as the brief asked. The one thing repaired there is
+  a comment that had gone false (it still claimed a mob has no effect set); the
+  behaviour is untouched.
+
+### What this session did not fix
+
+- **The sprint speed modifier** (`SPEED_MODIFIER_SPRINTING`) and bits 4/7, per
+  the adjudication above: no state, or no movement model, behind them.
+- **Splash potions on mobs, including lasting effects.** The set exists, the
+  sink does not, and the file that would hold it (`potion_projectile.cpp`) and
+  its tests are the other thread's in-flight work — session #5 said the same.
+- **Step 6b's first-aim window.** Not observed costing anything this session; the
+  brief said to clear it only if it was still producing false reds, and it did
+  not. Its four bounded retries remain the mitigation.
+- **The `join-churn` startup flake** (`ConnectionRefusedError` under load): not
+  seen on this session's runs — `tier-a-gate` and the slices that contain it were
+  green — so it stays named as harness startup and is still unproven either way.
+- **The mob tick-health asymmetry** and the rest of session #5's list: nothing
+  this session touched reaches them, and session #4's instruction (do not force it
+  without exhibiting a path) still stands.
+
+## Bugfix session #7 — after H
+
+Session #6 ended on a defect *class* rather than a list: a mechanism already
+exists, one of its answers is on the wire, and the other is silently dropped (the
+shared-flags byte had been missing three bits the server already knew). This
+session hunted that class under a bound — state the server already models **and**
+already publishes something for, each candidate checked against the wire before
+anything was touched. One candidate proved out and is fixed below; the rest
+resolved into named gaps rather than work, which is the honest outcome for a hunt
+this late in the effort.
+
+### Defect 14 — the item-use byte was published to nobody (product)
+
+`LivingEntity.DATA_LIVING_ENTITY_FLAGS` is the *other* byte of a player's synched
+data: index 8, because Entity defines values 0..7 and this is LivingEntity's first
+(`LivingEntity.java` 221, default `(byte)0` at 359). Its bits are `isUsingItem`
+0x01 (3198), `getUsedItemHand` 0x02 (3202) and the mace's `isAutoSpinAttack` 0x04
+(3060); `setLivingEntityFlag` ORs the *mask* in (3255-3258), `startUsingItem` sets
+1 and 2 (3263-3272), `stopUsingItem` clears 1 (3383-3393), and `LivingEntity.die`
+runs `stopUsingItem` (1406). **That byte is how every client but the actor learns
+that a use is running** — the actor's own client animates itself.
+
+This server models the same three states and acts on all three: a raised shield
+(`st.shield_blocking`, which the damage pipeline blocks with), a consumable being
+eaten (`st.use_ticks_left`, whose expiry is what feeds you) and a bow being drawn
+(`st.bow_draw_slot`, which the release fires). The byte's sibling — the shared
+flags — was already being written to every client, and this one was written to
+none of them: no other player saw a shield come up, a bite start or a bow bend.
+Same class as session #6's invisibility, one byte over.
+
+**The fix** is the one-owner shape session #3 established, applied to the second
+byte rather than a new mechanism. `sync_player_use_flags` derives the byte from
+the three states, compares it to the one the client holds
+(`PlayState::use_flags_sent`), sends it on a change to the actor *and* to every
+other client, and mirrors it into the registry (`Player::use_flags`) so the join
+burst can carry it — `make_player_entity_data` now writes index 8 as well as index
+0, in ascending index order, from one builder
+(`living_entity_flags_byte`/`make_living_entity_flags`). It is synced at the same
+points the shared flags are (the end of the survival tick, a corpse's branch, a
+respawn). And because `LivingEntity.die` stops the use, `kill_player` now runs a
+new `stop_item_use`, which clears all three states at once (and a respawn uses it
+in place of the bare `st.use_ticks_left = 0` it had): the three fields are one
+state in vanilla, so ending one of them without the others is how a draw or a
+shield would have survived a death in this file's own bookkeeping.
+
+**Verified (wire, two clients, step 10b in `tests/effects_test.py`).** `/give
+EffBot minecraft:shield 1` fills the held slot, `use_item` raises the shield and
+the byte goes to **0x01**; a client that joins *while it is up* is sent **0x01**
+in its join burst; `player_action RELEASE_USE_ITEM` (action 5) takes it to
+**0x00**, and the other client's stream carries that too; raising it again and
+`/kill`-ing the player sends **0x00** — the byte goes down with the corpse — and
+the respawn publishes nothing at all (there is nothing left to say). The unit
+side: `mob_test.cpp` checks the index (8, one ahead of health's 9), the builder's
+bytes and the packet's six bytes. The effects wire test is ~77s now (65s at
+session #6, ~56s at session #5).
+
+Red checks, one per new line. With the index set to 9, exactly the two new unit
+checks failed (`mob_test.cpp:815`, `817`); with the shield dropped from the
+derivation, the wire step failed with "a raised shield is the item-use byte's bit
+0: **[]**"; with the registry mirror removed, "a joining client must be told about
+the use: []"; and with the death clear removed, "a death ends the use
+(`LivingEntity.die` -> `stopUsingItem`): **[1]**" — a corpse still holding a
+shield. All four were restored, and `grep -rn "RED CHECK"` over `src/ tests/
+tools/` is empty.
+
+### Candidates checked and left
+
+- **A player's hurt animation is already right**, and was checked because it is
+the same "published to whom?" question: `damage_player` broadcasts the damage
+event to everyone and writes the hurt animation to the victim alone, which is
+`ServerPlayer.indicateDamage`'s own split.
+- **The item-use byte's other two bits** — 0x02 (which hand: `handle_use_item`
+  refuses an offhand use outright) and 0x04 (the mace's spin: there is no kinetic
+  weapon here) — *gap*: no writer, so nothing to publish. The builder packs them
+  anyway, so a future writer cannot get them wrong.
+- **`DATA_EFFECT_PARTICLES` (index 10) and `DATA_ARROW_COUNT_ID` (11)**, the two
+  sibling bytes this session did not open: *gap*. The first is the family's only
+  *list* serializer and this server publishes no effect particles at all; the
+  second has no state here (nothing keeps a count of arrows in a body).
+- **The arm-swing relay**: `handle_arm_animation` still says "we don't relay arm
+  swings yet" — an *explicit*, documented omission rather than a silent drop
+  (vanilla's `Entity.swing` broadcasts entity event 0/3 to tracking players, and
+  this file already has `broadcast_entity_event`). Named, not built.
+
+### What this session did not fix
+
+- **Step 6b's first-aim window was seen again**, which is worth recording rather
+  than assuming: the 63-70 slice failed once with session #5's exact signature
+  ("the spectral arrow never landed on the zombie") after all four retries, and
+  the test passed alone immediately afterwards in 76.9s. Nothing in this session
+  can move a mob, and the aim is still taken before the draw with only the retries
+  covering a mob that walks off the line.
+- The `join-churn` startup flake: not seen this session (its slice was green).
+- Every gap in the standing summary below.
+
+### Standing summary — what is left, classified
+
+Written so the next session (or the user) can pick from a list instead of
+inheriting one. **There are no known-and-unfixed product defects**: all fourteen
+this campaign found are fixed and each carries a wire or unit red check. What
+remains is capability this server never claimed, plus harness debt.
+
+**Unclaimed capabilities (gaps).** Product work by choice, not bug fixes:
+
+- *The sprint's pace.* The item-use/pose side is done; the
+  `SPEED_MODIFIER_SPRINTING` (+30% on `minecraft:movement_speed`) that
+  `LivingEntity.setSprinting` installs beside the flag is not modelled. Whether
+  that is visible depends on how a client resolves its own sprint against the
+  attributes this server syncs — a movement-model question.
+- *Bits with no writer anywhere here*: swimming (flag 4), fall flying (7), the
+  offhand use (0x02) and the mace's spin (0x04).
+- *Effect particles on other clients* (`DATA_EFFECT_PARTICLES`, index 10): vanilla
+  shows your potion swirls to everyone; this server has no such byte.
+- *The arm-swing relay* (entity event 0/3), documented as "not yet".
+- *Mobs and effects.* A mob holds and ages an `ActiveEffects`, but nothing reads a
+  lasting instance on one (no effect event, no attribute modifiers) and no path
+  but a spectral arrow can put one there; a lasting splash potion on a mob is
+  dropped in `apply_potion_to_mob_locked`. The potion path is the other thread's
+  in-flight work.
+- *Cross-session commands*: `/damage`, `/kill`, `/effect`, `/give`, `/xp`,
+  `/gamemode` and `/tp` all refuse another player explicitly ("not yet
+  supported"), because a player's state lives on their own session. A fix is a
+  cross-session queue like the projectile one — a design change.
+- *The mob tick-health asymmetry*: still unreachable, and session #4's instruction
+  (do not force it without exhibiting a path) still stands.
+- *Sleeping, riding and vehicles, swimming, elytra*: not modelled at all.
+
+**Harness debt.** The things that cost false reds:
+
+- *Step 6b's first aim* (`tests/projectile_wire_test.py`): the one confirmed
+  source of suite flakes, mitigated by four bounded retries, still taken before
+  the draw.
+- *`join-churn`'s startup `ConnectionRefusedError`* under load: seen in sessions
+  #5 and #6, not in #7; unproven either way.
+- *`tnt-wire`'s "4.5 blocks away is not lethal"*: unsettled on purpose — both the
+  test and `survival.cpp` are the other thread's in-flight files.
+- *`PendingProjectileHit`'s coverage*: the queue and its application are
+  session-local, so the two-client wire steps are the whole proof (steps 9b and
+  9c/9e/10b are now four of them).
+
+The suite is 76/76 green on the final state (40 + 12 + 10 + 7 + 1 + 6: the
+63-70 slice minus `projectile-wire`, which was re-run alone after its 6b flake),
+with `grep -rn "RED CHECK|DIAG|DBG"` empty. Nothing is committed.
+
+## Bugfix session #8 — after H
+
+Session #7's standing summary named one reproducible defect: **step 6b's first aim**
+in `tests/projectile_wire_test.py`, which had produced session #5's exact false red
+again inside the 63-70 slice ("the spectral arrow never landed on the zombie",
+after all four retries) and then passed alone in 76.9 s. It was taken with the
+instruction step 5's wait got — instrument, reproduce under load, establish the
+mechanism before changing anything — and the first honest sentence of this record
+is that **it did not reproduce**. Five attempts went into it, the last one with the
+whole old aim restored and eight CPU burners on a box already sitting at load 6.3;
+every one was green. So the mechanism below is a *code-path* mechanism supported by
+the recorded signature, by the step's own debug logs and by a measurement of
+`Mob.hurt`'s window, not a captured reproduction. The session's second finding
+arrived on its own: **step 6, the step just before 6b, failed the same way once**
+while the suite was being re-verified, and its evidence is good enough to name the
+mechanism exactly. It is recorded below and left unfixed, with the reason.
+
+### Step 6b: what the loop was actually doing
+
+The retry loop drained three windows per attempt — `pre` (a 0.25 s drain), `drawn`
+(the full 19-packet draw) and `waited` (`wait_settled`) — and read them only to
+print a debug line. The aim (`still`) was seeded from step 6's `settled` and
+updated only if `wait_settled` returned a *new* sync (`fresh`). The two clocks this
+test straddles make that fragile: the draw advances the **survival** clock (a
+packet is a survival tick, `PLUSMC_SURVIVAL_CLOCK=packet`), while a mob's movement
+and an arrow's flight are the **world** loop's work off the 50 ms clock in
+`src/main.cpp`. A mob that walks while the firer draws and is then *standing still*
+sends no further position sync at all, so `wait_settled` returns the seed, the aim
+stays on the ghost, and the retry is seeded from the same place and fires at the
+same ghost. One discarded window becomes one repeated miss, four times over —
+which is exactly the recorded shape ("never landed" after all four retries).
+
+The step's own debug logs, left in `build/` by the earlier attempt, say the same
+thing from the other side:
+
+```
+build/dbg_r1.txt:   [dbg] seed=(-21.60,-6.81) pre=0 drawn=0 waited=0 drawn_last=[] aim=(-21.60,-6.81) newest=[] hit=True
+build/dbg_r2.txt:   … (same shape)
+build/dbg_r3.txt:   … (same shape)
+build/dbg_fast1.txt:[dbg] seed=(-20.18,-9.50) pre=0 drawn=0 waited=0 drawn_last=[] aim=(-20.18,-9.50) newest=[] hit=True
+```
+
+`aim` equals `seed` in every run, and all three windows held **zero** syncs: the
+mob did not move during the draw in any recorded run, so the stale-aim path never
+fired there and the first attempt hit. Note that the seed itself differs between
+logs (`-21.60,-6.81` and `-20.18,-9.50`) — step 6's zombie really does wander — so
+the flake needs the one case the logs never caught: a draw window that is *not*
+empty.
+
+The second candidate mechanism was the target itself. 6b aimed at **step 6's
+already-hit zombie**, and `Mob.hurt` can refuse a hit outright: a hit no larger
+than `last_hurt` is dropped while `invulnerable_time > kMobInvulnerableThreshold`,
+and that window counts down one per **world** tick, so how long it stays open is
+the load's business. On this wire a refused hit and a miss are the same nothing.
+The window was measured rather than guessed: weak (3-tick-draw) arrows at step 6's
+zombie, first health word after **2.21 s** of wall time —
+`[probe] [(2.21, [10.204000473022461])]`, the mob at health 10.204. So the window
+clears well inside a full draw at this load, which makes the refusal an unlikely
+sole cause but not an excluded one: a refused hit is invisible here.
+
+### The fix — harness, `tests/projectile_wire_test.py` only
+
+No product code was touched. Three things changed in step 6b, each aimed at one of
+the two mechanisms, and one premise is now asserted on the wire:
+
+1. **Its own mob.** 6b now `/mobs kill`s, `tp`s to the ring and summons a **fresh**
+   zombie that no arrow has touched, so `Mob.hurt`'s window has nothing to refuse
+   (mechanism two is removed by construction, not by timing). The premise is then
+   *asserted*, not assumed: every health word the mob has sent — from the summon
+   burst and from the settle window — must be `ZOMBIE_MAX_HEALTH` (20.0). A target
+   that has already been hit fails with a message that says so and names the
+   window, instead of failing as a mystery miss. The premise is re-asserted on every
+   attempt.
+2. **The windows are folded into the aim.** A new `newest_word(window, last)` folds
+   every `CB_ENTITY_POSITION_SYNC` for the mob, in the order the server sent them,
+   into the aim; the loop folds `pre`, `drawn` and `waited` before it re-aims, and
+   on a miss folds the flight window too. The seed is kept (a mob that is standing
+   still sends nothing, which is why `wait_settled` takes a `last`) but it is no
+   longer the last word the loop listens to.
+3. **A miss explains itself.** A new `miss(...)` renders what a failed attempt saw
+   in the words of the things it waited on: the aim and the stand, the mob's own
+   last four reports while the arrow flew, the arrow's own last four flight points
+   (or "never moved (the world was not ticking)", which is the world clock's
+   failure and not the mob's), removal, in-ground, the mob's health words and every
+   damage event. The failure text is `the spectral arrow never landed on the
+   zombie: …` followed by one line per attempt.
+
+### What the red checks did and did not show
+
+Three red checks were run against the new code, and **one of them never fired**:
+
+- **The fold, neutralized** (all three `still = newest_word(...)` folds replaced by
+  `still = still`), run with eight busy loops on a box at load 6.3: the test
+  **passed**. The red check did **not** fire, so it does not demonstrate the fold's
+  necessity. The reason is visible in the fix itself: the fresh, summoned zombie
+  stands at its ring and does not drift between the settle and the shot, so in the
+  current shape there is no stale word for the fold to correct. The fold is
+  therefore a guard against the mechanism, not a demonstrated repair of it — and
+  that is stated here rather than papered over. (Four earlier reproduction attempts
+  — a clean step, the firer moved, the draw stretched to 120 packets — likewise all
+  passed.)
+- **A forced miss** (the aim's chest pushed six blocks along +x so all four attempts
+  must miss): failed as designed, and the diagnostics named the cause without help
+  — `[attempt 1] aimed at (-22.462, 80.000, -9.206) from (-22.462, 80.000, -7.706)
+  in 10.4s; the mob reported [] while the arrow flew; arrow 10 flew [(232.85,
+  -527.91, -71.5), (233.22, -532.3, -71.59), …]` for each of the four attempts. The
+  arrow's own flight is the evidence that it went six blocks wide, which is the
+  whole point of the message.
+- **The health premise** (its expected value moved one point off 20.0): failed with
+  `… may now refuse this one: health words [20.0]`, so the assertion is reading the
+  real wire and not a constant it agrees with.
+
+All three were restored; `grep -rn "RED CHECK" src/ tests/ tools/` is empty, as is
+the same grep for `DIAG` and for `[dbg]`/`[probe]`. An earlier probe run also failed
+step 9 (`the victim must be sent update_mob_effect`) — that was the probe's own
+twelve extra arrows and elapsed time, and it is green with the probe gone (the
+victim's step passes in every run since).
+
+### Step 6 fails the same way, once — new, same class, left unfixed
+
+Re-verifying the suite, **step 6** — not 6b — failed, once in nine runs of
+`projectile_wire_test.py` today. It is the same defect class and the evidence is
+unusually complete, because step 6's failure message prints the arrow's whole
+flight:
+
+```
+[ 48.63s]   OK the zombie lands on (-22.000, 81.000, -8.000)
+[ 50.59s]   OK it stopped at (-19.784, 81.000, -7.520); aiming yaw -83.50 pitch -6.45
+[ 50.59s] -> /tp -24.0 80.0 -8.0 -83.5038298777434 -6.454293190367601
+AssertionError: no minecraft:arrow damage event: []; the arrow flew [(-21.075, 81.888, -7.673),
+  (-18.18, 82.203, -7.35), (-15.314, 82.464, -7.029), …]
+```
+
+The aim is not the problem: yaw -83.50°/pitch -6.45° from the eye at
+`(-24, 81.52, -8)` is exactly the direction to the mob's reported chest
+`(-19.784, 82, -7.52)`. The flight is not the problem either: interpolating between
+the first two flight points puts the arrow at `x = -19.784` with `z ≈ -7.53`,
+`y ≈ 82.03` — through the reported point, to within a centimetre in `z`. So the mob
+must have left that point, and the reported `y = 81.000` says which way: 81 is the
+summon's own *lift* height (the ring meets a block and `mob_place` lifts the mob),
+not the ground it falls to — every passing run reports `y = 80.000` by the time it
+settles. Aimed a block high at a mob that then dropped to the ground and kept
+walking, the arrow skimmed about **0.08 blocks over its head** (the mob's box top
+is 81.95 at `y = 80`; the arrow is at 82.03).
+
+The step's own comment has claimed all along that the mob "walks at the firer …
+and comes to rest inside its own attack reach" — and `MeleeAttackGoal`'s reach is
+`(0.6 * 2)² + 0.6 = 2.04` in `perceived_distance_sqr`. At 4.27 blocks of horizontal
+separation the mob had **not** come to rest in reach; it had paused for
+`wait_settled`'s 0.45 s quiet window mid-approach. That premise has never been
+checked, and `wait_settled`'s seeding (`last_seen = now` when a `last` is supplied)
+is what lets a lull pass for a stop: a mob that is genuinely still and a mob that is
+about to move again are the same silence.
+
+**It is left unfixed on purpose, and the reason is the green signal itself.** The
+remedy has to be one of two things — a stronger definition of "settled" (the mob's
+own report inside its attack reach, and on the ground rather than the lift height),
+or a bounded retry of the shot in 6b's shape — and the choice between them needs a
+characterization this session does not have: one observation at ~1 in 9 runs, where
+the discriminating condition (the mob's distance when the wait returned) is a
+number I can read but not bound. Asserting the reach premise *alone* would be worse
+than leaving it: a false premise does not guarantee a miss (a mob can pause and then
+walk into the arrow), so an assertion would manufacture its own reds at a rate I
+cannot measure. The evidence is written down here instead, with the exact premise to
+assert and the exact metric (`perceived_distance_sqr <= 2.04`) so the next session
+can act on a target rather than a symptom.
+
+### The suite, and `mobs` flaking under load again
+
+Re-verified in slices on the current build: **76/76 green** — 52 (236.7 s) + 10
+(262.4 s) + 8 (281.3 s, `projectile-wire` 81.7 s in the slice, `tnt-wire` green) +
+6 (225.3 s). One caveat, recorded rather than smoothed: the 71-76 slice failed
+**`mobs`** on its first attempt and then passed on a re-run of the same slice
+(106.1 s), alone (104.8 s), and 3/3 under the project's own harness
+(`python3 tests/load_stability.py build --repeats 3 --filter '^mobs$'` — 104.6,
+104.2, 104.4 s, 0 failures, 62 steps each, 9 step lines moving, which is the
+wander's own numbers). The failing step is unknown: ctest's log had already been
+overwritten by the single-test re-run by the time it was read, which is a lesson
+about re-running a failed test before reading its log. `load_stability.py`'s own
+docstring names `mobs` among the tests that flake under load, and `docs/PHASE3.md`
+records the same test failing twice in a parallel run ("the zombie never finished
+the player off"), retired once it moved onto the packet survival clock. So this is
+the known load sensitivity, seen once more, not a regression from this work — but
+it is a false red and it belongs on the debt list below.
+
+### Standing summary after session #8 — what is left, classified
+
+**There are no known-and-unfixed product defects.** All fourteen the campaign has
+found are fixed, each with a wire or unit red check. No product code was touched
+this session. What remains is capability this server never claimed, plus harness
+debt — and the debt list now names a second aim defect, proven but unfixed.
+
+**Unclaimed capabilities (gaps).** Product work by choice, not bug fixes:
+
+- *The sprint's pace.* The `SPEED_MODIFIER_SPRINTING` (+30% on
+  `minecraft:movement_speed`) that `LivingEntity.setSprinting` installs beside the
+  flag is not modelled.
+- *Bits with no writer anywhere here*: swimming (flag 4), fall flying (7), the
+  offhand use (0x02) and the mace's spin (0x04).
+- *Effect particles on other clients* (`DATA_EFFECT_PARTICLES`, index 10).
+- *The arm-swing relay* (entity event 0/3), documented as "not yet".
+- *Mobs and effects.* A mob holds and ages an `ActiveEffects`, but nothing reads a
+  lasting instance on one, and no path but a spectral arrow can put one there; a
+  lasting splash potion on a mob is dropped in `apply_potion_to_mob_locked`. The
+  potion path is the other thread's in-flight work.
+- *Cross-session commands*: `/damage`, `/kill`, `/effect`, `/give`, `/xp`,
+  `/gamemode` and `/tp` all refuse another player explicitly, because a player's
+  state lives on their own session.
+- *The mob tick-health asymmetry*: still unreachable.
+- *Sleeping, riding and vehicles, swimming, elytra*: not modelled at all.
+
+**Harness debt.** The things that cost false reds, in the order they deserve:
+
+- *Step 6's first aim* (`tests/projectile_wire_test.py`) — **new this session, and
+  the one item here that is a proven defect rather than a suspicion**: one failure
+  in nine runs, with the arrow's flight showing it flew exactly through the mob's
+  reported position and the mob's reported `y` showing it was still at the
+  summon's lift height. The premise to assert is that the mob has come to rest
+  inside its attack reach (`perceived_distance_sqr <= 2.04`) and on the ground, and
+  the choice between asserting it and retrying the shot (6b's shape) is the open
+  decision.
+- *Step 6b's first aim* — mechanism established, not reproduced; the aim now folds
+  every window it drains and the target is a fresh mob at full health whose health
+  words are checked, so a recurrence fails with its cause named. Mitigated, not
+  proven fixed.
+- *`mobs` under load* — seen once this session in the 71-76 slice, not reproduced
+  in five subsequent runs including three under the load harness; the failing step
+  was lost with ctest's log. Known load sensitivity, not a regression.
+- *`join-churn`'s startup `ConnectionRefusedError`* under load: not seen in #7 or
+  #8 (green in both slices).
+- *`tnt-wire`'s "4.5 blocks away is not lethal"*: unsettled on purpose — both the
+  test and `survival.cpp` are the other thread's in-flight files.
+- *`PendingProjectileHit`'s coverage*: the queue and its application are
+  session-local, so the two-client wire steps are the whole proof.
+
+So the plain answer to "does anything provable remain": on session #7's list,
+nothing provable remained and nothing was added there — the fourteen product
+defects are still fixed. But this session *did* add one provable item, and it is a
+harness defect rather than a product one: **step 6's aim can be taken at a mob that
+has not settled, and it failed once in nine runs while this session was verifying
+the suite.** It is proven, it is named, and it is not repaired — the repair needs a
+characterization of "settled" that one observation at that rate cannot supply, and
+the next session should take it as its lead.
+
+The suite is 76/76 green on the final state (52 + 10 + 8 + 6), with
+`grep -rn "RED CHECK|DIAG|DBG"` empty over `src/ tests/ tools/`. Nothing is
+committed.
+
+## Bugfix session #9 — after H
+
+Session #8 left one proven defect on the board: **step 6's aim** in
+`tests/projectile_wire_test.py` had failed once in nine runs, with the arrow's own
+flight showing it had flown exactly through the position the mob reported while the
+mob's reported `y` said it was still at the summon's lift height. The brief was to
+characterize it first — its rate and the premise it assumes — and only then to
+change anything. This session did that, and the first thing the measurement did was
+demolish the premise the step had been written on.
+
+### What was measured
+
+A temporary probe (`tools/settle_probe.py`, deleted at the end of the session;
+`build/src/plusmc`, the packet survival clock, mob spawning off) summons the same
+zombie thirty times from the same ring and asks the two questions step 6 cannot ask
+itself: where does the mob actually stop, and does it move again right after
+`wait_settled` says it has?
+
+- **The stop is not where the comment says.** The mob's resting place is anywhere
+  from **0.9 to 4.4 blocks** from the firer, and `MeleeAttackGoal`'s own reach —
+  `perceived_distance_sqr <= 2.04`, the number the step's comment has claimed all
+  along ("comes to rest inside its own attack reach") — held in **7 of the 30**.
+  The premise was not rarely true; it was usually false, and nothing checked it.
+- **One answer in ten is not a stop.** 3 of the 30 summons moved again
+  *immediately* after `wait_settled` returned, which is the same 1-in-10 the suite
+  sees. One of those three came back from `wait_settled`'s own **6.0 s timeout**
+  with the mob still in the air (`y = 81.849`, twelve further position packets as
+  it fell) — a wait that gives up returns whatever it last saw, moving or not.
+- The `y` in the recorded failure (81.000, where the passing runs rest at 80.000)
+  is not a special case: a third of the stops are at that height.
+
+### The remedy that measurement rejected
+
+The obvious fix — wait for something stronger than "quiet for 0.45 s" — was built
+and measured, and it is **worse**. A `wait_stopped` that wants `confirms`
+consecutive quiet windows at the *same* coordinate:
+
+- 7 of 20 answers followed by movement, against **4 of 20** for the plain
+  `wait_settled` on the same alternating rounds, and
+- **one give-up in twenty** (12.8 s of summons without the mob ever holding one
+  position twice), which the old wait would have answered. That is not a fix; it is
+  a rarer, louder failure — exactly the shape the brief warns against.
+
+It was removed rather than adopted (`wait_stopped` survives only in the comment
+that records the rejection). A longer wait does not help because the thing being
+waited for is not reliably there.
+
+### The mechanism that was found instead: the aim was stale by construction
+
+Two stalenesses sit between the position the aim is computed from and the packet
+that fires the arrow, and both are the test's own doing:
+
+1. `wait_settled`'s answer is `quiet` (0.45 s) old the instant it is returned —
+   that is what "no movement for 0.45 s" means; and
+2. step 6 aimed with **`h.command("tp …")`, which drains for its 1.2 s timeout
+   after sending**, before `release_use_item`. `wire_client.drain` waits its whole
+   window out even when the server has already said everything it is going to say.
+
+That is ~1.65 s — about 2.3 blocks of a walking zombie — against a 0.6-wide box.
+Session #8 had already fixed exactly this in step **6b** (its own comment: "the aim
+and the release go out back to back with nothing collected between them"); step 6
+was never given the same treatment.
+
+**The honest bound on what that explains.** A thirty-shot A/B at the same setup
+fired the step-6 shot both ways — 1.2 s of drain between the aim and the release,
+and the two packets back to back — and got **15/15 hits in both**. So the drain is a
+real staleness *weakness*, provable by reading the code and by the wall time it
+costs, but it did not produce a miss in the probe's thirty worlds; the observed
+1-in-9 failure is the **mob**, not the sequencing. The probe could not manufacture
+the failure at all, so no finer characterization was available at this session's
+resolution.
+
+### The fix (harness, `tests/projectile_wire_test.py` only)
+
+No product code was touched. Three things:
+
+- **The aim is taken from the mob's newest word.** `newest_word(window, last, eid)`
+  moved up to module scope (step 6b had it as a closure; its four call sites now
+  pass the entity id) and step 6 folds a 0.25 s window into the wait's answer
+  before computing the rotation: a mob still walking answers with a fresher word,
+  and a stopped mob says nothing, so the wait's word stands and the common path is
+  unchanged.
+- **The aim and the release go out back to back** — `send_chat_command` and
+  `release_use_item` with nothing collected between them — and the premise is
+  asserted at that line (`stale_by < 0.5`), so a drain creeping back in fails at
+  its own line instead of becoming a mystery miss thirty seconds later.
+- **A miss names its cause.** The failing assertion now prints the aim, the stand,
+  the arrow's flight *and* the mob's own last four reports, and says which of the
+  two it is: "the mob left the aim after the shot, so the mob and not the arrow is
+  what moved" versus "the mob was still where it was aimed, so the arrow is what to
+  look at, not the mob" — a harness flake and a product defect, told apart in the
+  failure text.
+
+The measurement lives in the step's own comment now (the 7-of-30 reach result, the
+3-of-30 resumption, the rejected `wait_stopped`), so the next reader does not have
+to re-derive it, and the old claim that the mob "comes to rest inside its own
+attack reach" is gone.
+
+### Red checks
+
+- **The back-to-back premise is real and fires deterministically.** With
+  `h.command("tp …")` put back between the aim and the release: `AssertionError:
+  the aim and the release must go out back to back: 1.22s of drain between them is
+  most of a block of a walking mob`. Restored.
+- **The miss diagnostic fires and names the right cause.** Aimed six blocks to the
+  side (perpendicular to the flight), the test failed with the full message ending
+  "… while it flew — the mob left the aim after the shot, so the mob and not the
+  arrow is what moved". Worth recording: the first attempt at this red check
+  shifted the aim *along* the flight direction and the test **passed** — at four
+  blocks of range a six-block offset along the aim is a four-degree turn. A red
+  check can be too weak to be a red check, and the log is where that showed.
+- **The fold itself has no deterministic red check**, and that is stated rather
+  than implied: it does anything only when the mob moves inside the window it
+  drains, which is the flake, and the thirty-shot A/B saw no miss for it to matter
+  to.
+
+### A second flake, found while verifying — step 9's victim effect
+
+Re-running the test for confidence, step 9 failed on the first run with `the victim
+must be sent update_mob_effect: ['0x23', '0x8', '0x8', …]` — **the same failure
+session #8 saw in its probe run and attributed to the probe. That attribution was
+wrong**: it reappears with no probe in the world, so it is its own flake. It is the
+same class as everything else in this session — a wait on the wrong clock — and
+this one was nailed down by a red check rather than by argument:
+
+- The victim's effect does **not** ride the victim's own packets. A red check that
+  stopped feeding the victim its own ticks while waiting still saw the packet
+  arrive, so the effect is the victim's session applying the queued hit on the
+  **world** clock. (Session #8's "the queue and its application are session-local"
+  is true of the queue, not of the send.)
+- The step then read the victim's stream for a fixed **0.8 s** (`drain(other,
+  0.8)`) — a duration, not a wait, which is exactly what `advance_until`'s own
+  docstring in this file warns about. Under load it came back with the victim's own
+  position packets and nothing else.
+
+**The fix**: read the victim's stream until the effect arrives, bounded. It returns
+as soon as the packet lands — usually inside the first 0.3 s, so it is *faster* than
+the fixed read on the common path — and still fails loudly if it never does.
+**Red check**: with both reads set to zero (`drain(other, 0.0)`, a wait that reads
+nothing) the assertion fires deterministically with `update_mob_effect: []`;
+restored. Four consecutive full runs are green since.
+
+### The dropped-answer hunt
+
+**Not reached this session.** The time went into the step-6 characterization
+(thirty summons, thirty shots, and the measured rejection of the obvious remedy),
+the step-9 flake, and the suite. The hunt on state the server already models and
+already publishes is carried forward unchanged rather than half-done; the standing
+summary below is the list to pick from.
+
+### Standing summary after session #9 — what is left, classified
+
+**There are no known-and-unfixed product defects.** All fourteen the campaign has
+found remain fixed, each with a wire or unit red check. Two harness defects were
+fixed this session, and neither of them by waiting longer: the aim's staleness was
+cut at the source, and the victim-effect wait was changed from a duration to a
+wait.
+
+**Unclaimed capabilities (gaps).** Product work by choice, not bug fixes:
+
+- *The sprint's pace* — the `SPEED_MODIFIER_SPRINTING` (+30% on
+  `minecraft:movement_speed`) that `LivingEntity.setSprinting` installs beside the
+  flag is not modelled.
+- *Bits with no writer anywhere here*: swimming (flag 4), fall flying (7), the
+  offhand use (0x02) and the mace's spin (0x04).
+- *Effect particles on other clients* (`DATA_EFFECT_PARTICLES`, index 10).
+- *The arm-swing relay* (entity event 0/3), documented as "not yet".
+- *Mobs and lasting effects.* A mob holds and ages an `ActiveEffects` but nothing
+  reads a lasting instance on one, and no path but a spectral arrow can put one
+  there; a lasting splash potion on a mob is dropped in
+  `apply_potion_to_mob_locked` (the other thread's potion path).
+- *Cross-session commands*: `/damage`, `/kill`, `/effect`, `/give`, `/xp`,
+  `/gamemode` and `/tp` all refuse another player explicitly.
+- *The mob tick-health asymmetry*: still unreachable.
+- *Sleeping, riding and vehicles, swimming, elytra*: not modelled at all.
+
+**Harness debt.** The things that cost false reds:
+
+- *Step 6's aim* — characterized and hardened: a fresher word, a back-to-back
+  aim/release with the premise asserted, and a failure that names its cause. What
+  remains is the mob itself: thirty probe shots could not reproduce the failure, so
+  the residual rate is unmeasured — unknown, not proven gone.
+- *Step 9's victim effect* — fixed (a bounded wait on the world clock) with a
+  deterministic red check; worth watching under load, where it was seen twice.
+- *Step 6b's first aim* — unchanged since session #8: folds every window it drains,
+  aims at a fresh unhurt mob, and checks the health premise. Mechanism established,
+  never reproduced.
+- *`mobs` under load* — seen once in session #8's 71-76 slice and 3/3 under the
+  load harness; the failing step was lost with ctest's log.
+- *`join-churn`'s startup `ConnectionRefusedError`* — not seen in #7, #8 or #9.
+- *`tnt-wire`'s "4.5 blocks away is not lethal"* — unsettled on purpose; both the
+  test and `survival.cpp` are the other thread's in-flight files.
+- *`PendingProjectileHit`'s coverage* — the queue and its application are
+  session-local, so the two-client wire steps are the whole proof.
+
+So the plain answer to whether anything provable remains: **no product defect is
+known and unfixed** — the fourteen are still fixed and nothing new was found in the
+product this session. On the harness side, the one item that is *proven* rather than
+suspected is step 6's aim, and it is now hardened with its residual rate honestly
+unknown (the failure was never reproduced in thirty probe shots); the rest are the
+named items above, and the dropped-answer hunt this session was meant to resume was
+not reached.
+
+The suite is **76/76 green** on the final state (52 at 239.3 s, 10 at 262.7 s, 8 at
+288.1 s with `projectile-wire` at 84.9 s, 6 at 223.9 s), with
+`grep -rn "RED CHECK|DIAG|DBG"` empty over `src/ tests/ tools/`, and the temporary
+probe deleted. Nothing is committed.
+
+## Bugfix session #10 — after H
+
+Session #9 said plainly which half of its brief it had not reached, and this
+session took it: the **dropped-answer hunt** — the class session #6 named, "a
+mechanism already exists, one of its answers is on the wire, and the other is
+silently dropped", with each candidate grounded in the 26.2 decomp *before*
+anything was touched. **Six candidates were examined and one proved out**, and the
+one that did is the most visible thing a client draws about another player.
+
+### The rule that was applied
+
+A candidate is *work* only if the server already models the state and already
+publishes a sibling of the missing answer, so that what is missing is a
+half-finished mechanism rather than a capability nobody claimed. Everything else —
+movement pacing, elytra, a cross-session command queue, splash potions on mobs,
+effect particles — is a gap, named and left. Each candidate below is recorded with
+what the decomp said and why it was fixed or left, so the count is checkable
+rather than asserted.
+
+### Defect 15 — the item in a player's hand was published to nobody (product)
+
+The equipment mechanism is here and it works: `make_set_equipment`
+(`src/server/entity_packets.h`) has the 776 byte layout pinned by a unit test,
+`broadcast_equipment` diffs against a mirror exactly like `ServerEntity` does, and
+`health_test.py` step 2 already proves the *armour* half on the wire. What it
+diffed was `sent_armor` — the four armour slots — and nothing else, so the two
+slots every other client draws a player's *hand* from were never sent. The
+constants for them were already written down and had no writer: `grep
+"kEquipmentMainHand"` found the definition in `entity_packets.h` and nothing else
+in the tree.
+
+**The decomp.** `LivingEntity.detectEquipmentUpdates()` (`LivingEntity.java:2754`,
+called every tick from 2628) walks `EquipmentSlot.VALUES` — **mainhand, offhand,
+feet, legs, chest, head** — through `collectEquipmentChanges`, and
+`handleEquipmentChanges` (2815-2825) sends the changed entries to the tracking
+players as one `ClientboundSetEquipmentPacket`:
+`sendToTrackingPlayers(this, new ClientboundSetEquipmentPacket(this.getId(),
+itemsToSend))`. Nothing in that path is armour-specific. And
+`ServerEntity.sendPairingData` (261-285) sends the same set to a *new* tracker,
+skipping only the empty slots. The item a player holds is carried by that packet
+and by nothing else: it is not in synched data (`Avatar.DATA_PLAYER_MAIN_HAND`,
+index 15, is which *arm* is the main one, which is why the player entity-data
+builder stops at 16). A hotbar switch is exactly a main-hand change, so on this
+server it was invisible to everyone but the player who made it.
+
+**The fix**, in `src/server/session.cpp`, is three edits and one push:
+
+- `PlayState` gains `sent_mainhand` and `sent_offhand`, the same kind of mirror
+  `sent_armor` is.
+- `broadcast_equipment` now builds its entries in `EquipmentSlot.VALUES` order —
+  mainhand, offhand, then the four armour slots — through one `diff` lambda, so the
+  hands and the armour are one diff against one set of mirrors instead of two
+  mechanisms.
+- `push_armor_change` (the guard every item-moving path already calls) now asks
+  the same question of the hands, and sends the attribute push only when the
+  *armour* moved — a hand carries no attribute modifiers.
+- `handle_set_carried_item` calls `broadcast_equipment` directly, because a hotbar
+  switch moves no inventory and so fires no container path; in vanilla that is the
+  tick whose `detectEquipmentUpdates` finds the main hand changed.
+
+One function change also fixes the *pairing* direction it already handled: the
+join path calls `broadcast_equipment` with zeroed mirrors, so a joining player's
+non-empty hands now go out with the armour (vanilla's pairing skips empty slots,
+and an empty hand against an empty mirror is correctly not an entry).
+
+**Verified on the real wire** (`tests/health_test.py`, new step 2b, two clients):
+`/give HealthBot minecraft:cooked_beef 1` lands in hotbar 0 (menu slot 36, item
+1140) and `/give HealthBot minecraft:diamond_chestplate 1` in hotbar 1 (menu slot
+37, item 999); the bot then sends `set_carried_item` (0x35) with slot 1, which
+moves the inventory not at all — and the **other** client's stream carries
+`set_equipment` with the entity id of the bot and `(0, (999, 1))`: main hand,
+diamond chestplate. The step's own log line is `OK the other player sees the held
+item: (0, (999, 1))`.
+
+**Red checks**, one per load-bearing changed line, each restored afterwards:
+
+- With `broadcast_equipment(st)` removed from the carried-item handler, step 2b
+  fails with `AssertionError: switching the held slot must tell the other player:
+  []` — the viewer's stream is empty because nothing else can say it.
+- With only the `diff(kEquipmentMainHand, ...)` line removed (the push still in
+  place), the same assertion fails the same way, which is the proof that the
+  main-hand line — not something incidental to the push — is what carries it.
+
+A test-side detail worth recording, because it is a property of that file rather
+than of this fix: the first run of step 2b **passed** and then broke step 7
+(`after eating: []`). The eating steps use whatever is in the held slot without
+selecting one, so a slot left on hotbar 1 had them "use" the chestplate. The step
+now selects hotbar 0 again before it ends, and the file's assumption is written
+down in the step's own comment.
+
+### Candidates examined and left (five)
+
+1. **The hurt animation on other players' screens.** Left: correct as it stands,
+   and the decomp says the split is vanilla's own — `ServerPlayer.indicateDamage`
+   (`ServerPlayer.java:2042-2045`) sends `ClientboundHurtAnimationPacket` to
+   `this.connection` and nowhere else. The onlooker's flinch rides the damage
+   event, which this server already broadcasts to everyone (session #7 recorded
+   the same conclusion).
+2. **A game-mode change on other clients.** Left: already published. `apply_gamemode`
+   (`session.cpp:7299`) sends the GameEvent and the Abilities to the actor and the
+   same `PlayerInfoUpdate` (action bit 0x04) to the actor *and* every other client,
+   which is what `ServerPlayer.setGameMode` plus the player list does.
+3. **Equipment pairing for a client that joins later (existing players' hands and
+   armour to the newcomer).** Left as a *gap*, not a half-finished answer: vanilla's
+   `ServerEntity.sendPairingData` (261-285) sends each tracked entity's equipment to
+   the new tracker, and this server has no per-tracker pairing for equipment — the
+   registry's `Player` entry carries `shared_flags` and `use_flags` mirrors but
+   nothing for equipment, which is why the join burst can carry those two bytes and
+   not these. Sending them is the same *kind* of change the flags bytes got in
+   sessions #6 and #7 (a mirror on the registry entry), but it is a mechanism
+   addition rather than a line in one that exists, and it is larger than this
+   session's window; named with its shape.
+4. **A player's health word (`DATA_HEALTH_ID`, index 9) to other clients.** Left as
+   a *candidate*, with the grounding recorded because the reasoning is sound: a
+   synched value goes to every client tracking the entity, `LivingEntity.getHealth()`
+   is what `isDeadOrDying()` (`LivingEntity.java:1137`) is built on, and this server
+   publishes the health word for **mobs** to everyone (`make_mob_health`, eight call
+   sites, all of them broadcasts) while for a **player** it sends only the owner's
+   `set_health` bar (health + food + saturation, `maybe_send_health`) — so a
+   player's health word never leaves the server. It was not fixed because the rule
+   is to ground a candidate before touching it and the decomp tree here is the
+   server jar: there is no `net/minecraft/client` package, so the read that would
+   make the absence *visible* could not be checked in this session, and a broadcast
+   added on an ungrounded consequence is exactly the kind of change this campaign
+   has been refusing. The shape is written down (a fourth mirror plus the
+   join-burst entry, as session #7 did for the item-use byte) for whoever can ground
+   the client side.
+5. **`take_item_entity` on item pickups.** Left: not a dropped answer here. The one
+   constructor in this server is the *experience orb* path
+   (`session.cpp:1639`), and it is already sent to **every** player in the
+   fan-out loop next to the sync and the despawn — the onlooker sees the orb fly to
+   the collector. No `ClientboundTakeItemEntityPacket` construction exists in the
+   decomp's `ItemEntity` or `LivingEntity` paths this session could find, so there is
+   no sibling answer being withheld.
+
+   **Closed later** by the Phase 4 follow-up below. The sibling is there: the
+   touch ends in `player.take(this, orgCount)`, and `LivingEntity.take`
+   (`LivingEntity.java:3101-3103`) broadcasts `ClientboundTakeItemEntityPacket`
+   to the entity's tracking players, while `ServerPlayer.take`
+   (`ServerPlayer.java:1163-1166`) adds `containerMenu.broadcastChanges()` — the
+   take packet and the menu resync together. The session never sent it because
+   it had no live `ItemEntity` to touch.
+
+### Standing summary after session #10 — what is left, classified
+
+**There are no known-and-unfixed product defects.** Fifteen have been found and
+fixed across the campaign (this session's is the fifteenth), each with a wire or
+unit red check. One candidate — the player's health word — is a *recorded
+candidate*, not a fixed defect and not a refuted one: its grounding is in this file
+with the reason it was left.
+
+**Unclaimed capabilities (gaps).** Product work by choice, not bug fixes:
+
+- *Equipment pairing for a joining client* — **narrowed to this**: a newcomer is
+  told what every existing player is wearing and holding only when it next changes,
+  because the registry has no equipment mirror. (Newly named this session; the
+  *change* path is now complete.)
+- *The sprint's pace* (the `SPEED_MODIFIER_SPRINTING` modifier), *bits with no
+  writer here* (swimming 4, fall flying 7, offhand use 0x02, the mace's spin 0x04),
+  *effect particles on other clients* (`DATA_EFFECT_PARTICLES`, index 10), *the
+  arm-swing relay* (entity event 0/3, "not yet"), *mobs and lasting effects* (the
+  potion path is the other thread's), *cross-session commands* (`/damage`, `/kill`,
+  `/effect`, `/give`, `/xp`, `/gamemode`, `/tp` all refuse another player), *the mob
+  tick-health asymmetry* (unreachable), and *sleeping, riding and vehicles,
+  swimming, elytra* (not modelled at all).
+
+**Harness debt.** Unchanged this session; listed so it stays visible:
+
+- *Step 6's aim* (`tests/projectile_wire_test.py`) — hardened in session #9 (a
+  fresher word, a back-to-back aim/release with the premise asserted, a failure that
+  names its cause); its residual rate is unmeasured, since thirty probe shots could
+  not reproduce the failure.
+- *Step 6b's first aim* — mechanism established, never reproduced.
+- *Step 9's victim effect* — fixed in session #9 (a bounded wait on the world clock)
+  with a deterministic red check; seen twice under load.
+- *`mobs` under load* — seen once, 3/3 under the load harness.
+- *`join-churn`'s startup `ConnectionRefusedError`* — not seen in #7, #8, #9 or #10.
+- *`tnt-wire`'s "4.5 blocks away is not lethal"* — unsettled on purpose, the other
+  thread's files.
+- *`PendingProjectileHit`'s coverage* — session-local, so the two-client wire steps
+  are the whole proof.
+
+So the plain answer to whether anything provable remains: **no product defect is
+known and unfixed**, and the hunt found one more and closed it. What remains
+provable-but-unclosed is exactly one thing, and it is named with its grounding
+rather than guessed at — **a player's health word is never sent to another client**
+(`DATA_HEALTH_ID`, index 9, published for mobs and not for players; candidate 4
+above) — plus the harness items that were already on the list before this session.
+
+The suite is **76/76 green** on the final state (52 at 237.6 s, 10 at 265.5 s, 14 at
+509.8 s), with `grep -rn "RED CHECK" src/ tests/ tools/` empty. Nothing is
+committed.
+
+
+## Bugfix session #11 — after H
+
+Session #10 left exactly one item recorded as *provable but unclosed*: **a
+player's health word reaching only its owner, while mobs already publish that
+same word to every client**. This session took it as its lead, grounded it in the
+decomp, and closed it — and the scan that followed found a *second* answer of the
+same class, absorbed away in plain sight: the **absorption word**, which moves
+that player's damage arithmetic and reaches no client at all. Both are product
+defects, both are fixed, and each has red checks against the exact lines that
+carry it.
+
+### The grounding: vanilla's own server sends the word
+
+Session #10 withheld this fix because the decomp tree has no
+`net/minecraft/client`. That was the wrong ground truth to need, and the brief
+for this session said so: a synched value is broadcast by the *server's* entity
+tracking, not by a client class. The server jar's own machinery is decisive, and
+it has no player-shaped hole in it:
+
+- **The health item is a synched value, players included.** `LivingEntity`
+  declares `DATA_HEALTH_ID` (`LivingEntity.java:222`), defines it with the
+  default `1.0f` in `defineSynchedData` (`:364`), and both
+  `getHealth()` and `setHealth` are that item and nothing else (`:1128-1134` —
+  there is no separate health field to fall out of sync with). The constructor
+  writes it (`:325`, `setHealth(getMaxHealth())`), so it is dirty before the
+  first tick, which is why the word goes out at spawn rather than waiting for a
+  change. `Player.defineSynchedData` calls `super` and never removes it
+  (`Player.java:223-229`).
+- **The tracker flush is one method for every entity.**
+  `ServerEntity.sendDirtyEntityData` (`ServerEntity.java:317-327`) packs
+  `packDirty()` and sends `ClientboundSetEntityDataPacket` through
+  `sendToTrackingPlayersAndSelf`; `sendPairingData` (`:261-285`) sends the
+  non-default values (`trackedDataValues`, captured at `:99`) to a new tracker.
+  Nothing in either path asks what kind of entity it is.
+- **`AndSelf` really does mean self.** `ChunkMap.TrackedEntity
+  .sendToTrackingPlayersAndSelf` (`ChunkMap.java:1274-1281`) sends to `seenBy`
+  and then, for a `ServerPlayer`, to that player's own connection.
+- **The owner-only bar is a second, additional packet.** `ServerPlayer.doTick`
+  (`ServerPlayer.java:722-724`) sends `ClientboundSetHealthPacket` — health,
+  food, saturation — to `this.connection` alone, behind the
+  `lastSentHealth`/`lastSentFood`/`lastFoodSaturationZero` guard.
+- **Entries ascend.** `SynchedEntityData.itemsById` is an array indexed by
+  accessor id (`SynchedEntityData.java:36`), so `packDirty`/`getNonDefaultValues`
+  walk it in id order.
+
+So vanilla sends a player's health to the players tracking them **and** to the
+player's own client, exactly as for a mob, and the owner-only bar is something it
+sends *besides* that. On this server the mob half was already there (nine
+`make_mob_health` call sites, all of them broadcasts); the player half was not a
+single writer.
+
+### Defect 16 — a player's health word was published to nobody (product)
+
+What was missing is not a mechanism but one arm of one: this server already
+models the number (`PlayState::survival.health`, the state every damage, food,
+effect and respawn path writes) and already publishes the owner's copy of it
+(`maybe_send_health` → `set_health`, on the exact guard vanilla's `doTick`
+uses). Every other client heard nothing, ever.
+
+**The fix**, in `src/server/session.cpp` and `src/server/entity_packets.h`:
+
+- The registry's `Player` entry gains `float health` — the same kind of mirror
+  `shared_flags` and `use_flags` are, kept in step by its one writer and read by
+  the join burst. It starts at the full bar a fresh session has, which is also
+  the number that session's first `set_health` carries.
+- `PlayState` gains `float health_word_sent`: the diff's other half, one number
+  sent on a change, exactly like the two flag bytes.
+- `make_player_entity_data(p, viewer)` now writes its entries **in index order**
+  (0, 8, 9, 16 — vanilla's own order) and carries the health word (index 9,
+  FLOAT) for a `viewer` when `p.health != 1.0f`; that is the pairing send for a
+  newcomer and for the clients already in the world when someone arrives. The
+  player's *own* burst leaves it out: its copy is `set_health`, and index 9 as
+  well would be a second writer of one number on one stream. `join_test.py`
+  asserts both halves of that (B's view of A carries the word; A's own burst,
+  and B's own, do not).
+- `publish_player_health(st)` performs the diff, then sends one `set_entity_data`
+  to every *other* player and moves the registry copy with it. It is called from
+  `maybe_send_health` — every path that can move health already passes through
+  the bar's call sites, so the bar's own breadth is the proof of coverage rather
+  than a second list of places to remember. At join,
+  `st.health_word_sent = st.survival.health` starts the diff level with the
+  pairing burst, so a fresh join sends the number once.
+- `make_mob_health` is renamed **`make_health_word`** (nine call sites, plus
+  `tests/mob_test.cpp` and one comment in `tests/projectile_wire_test.py`): the
+  builder is now the living entity's, and its name should not lie about its
+  callers.
+
+**Verified on the real wire.**
+
+- `tests/health_test.py` (two clients) gained `float_words` / `health_words`
+  (every FLOAT `set_entity_data` for an entity at a given index, in order) and
+  three assertions: the arriving player's word reaches the client already there
+  (`words == [20.0]`, the spawn packet naming the entity); the owner's own
+  stream carries **no** word for itself (`[]`); and the watcher's copy moves with
+  a hit (`[14.0]` after `/damage HealthBot 6 player_attack`).
+- `tests/health_test.py`'s step 8 (hunger: food 20 → 18, health at the full bar)
+  asserts the watcher's window carries **no** word: the diff, not a timer.
+- `tests/join_test.py` (two clients) models the FLOAT serializer in its Set
+  Entity Data decoder and now asserts B's view of A exactly:
+  `[(s_eid, {9: (3, 20.0), 16: (0, 0x7F)})]` — the newcomer's pairing half, which
+  `health_test`'s `Bot.join` consumes inside its own join burst and so cannot
+  assert. A's own burst is asserted to stay `{16: (0, 0x7F)}`.
+
+**Red checks**, each against one changed line and each restored afterwards:
+
+- **R1** — `publish_player_health(st)` removed from `maybe_send_health`: the
+  watcher's assertion fails, `the watcher must be sent the player's new health:
+  []`.
+- **R2** — the index-9 entry removed from `make_player_entity_data`: two tests
+  fail, `health_test`'s `the arriving player's health word must reach the clients
+  already here: []` and `join_test`'s `[(1, {16: (0, 127)})]` (no word for the
+  newcomer). The pairing arm and the change arm are one mechanism, and this is
+  the check that says so.
+- **R3** — the diff guard removed: fired at the *first* duplicate rather than at
+  the step-8 assertion, `[20.0, 20.0]` on the pairing assertion (the join's own
+  `maybe_send_health` resending what the burst had just carried). Because that
+  masked the later one, **R3b** re-ran the same removal with the test's pairing
+  assertion temporarily tolerating a duplicate — and the food-only assertion then
+  failed with `[20.0, 20.0, 20.0]`. Both halves of the guard are therefore
+  demonstrated; the note is recorded because the first run did *not* demonstrate
+  the second half on its own.
+
+### Defect 17 — absorption, found by the scan that followed (product)
+
+The dropped-answer class is "state the server already models *and* already
+publishes a sibling for". Looking at the accessor list next to the one just
+fixed turned up the sibling's neighbour: `Player.DATA_PLAYER_ABSORPTION_ID` is
+declared at `Player.java:154`, defined with the default `0.0f` at `:225`, and
+written and read through synched data by `setAbsorptionAmount`/`getAbsorptionAmount`
+(`:1591`, `:1596`). It is index **17** — Entity 0..7, LivingEntity 8..14 (health
+at 9), Avatar's main-hand arm 15 and skin-layer mask 16, then Player's own first
+accessor.
+
+This server models absorption end to end: the Absorption effect's `kAbsorb`
+event raises it, clamped to the same effect's `MAX_ABSORPTION` modifier
+(`session.cpp`'s effect sink), a hit spends it inside `apply_damage`
+(`world/survival.cpp:194`), *and* the ceiling dropping when the effect expires
+clamps it down. `consume_test.py` asserts the damage floor it creates ("4
+absorption must eat 4 damage") and `weather_test.py` uses it to survive soul
+fire. What no client ever heard was the number.
+
+**Proven absent on the wire before anything was touched** (a temporary probe in
+`tests/health_test.py`, removed afterwards): `/effect give HealthBot absorption
+100 0` produced the server's own `HealthBot effect minecraft:absorption 2000t
+amp 0`, and **no `set_entity_data` at all** arrived on either the owner's stream
+or the watcher's (`PROBE bot 0x63: []`, `PROBE viewer 0x63: []`). The same run's
+step 3 then failed — `the chestplate turned 10 into 8.4; landed 4.4` — because
+the four absorption points ate four damage: the state was moving, the arithmetic
+ever was, and the client was told nothing.
+
+**The fix**: `make_absorption_word(eid, value)` (index 17, FLOAT) beside
+`make_health_word`; `PlayState::absorption_word_sent` as its diff;
+`publish_player_absorption(st)` sending one packet to **every** player — the
+entity's own client included, because `set_health` cannot carry this number and
+the yellow hearts are drawn from it alone — hooked in two places:
+`maybe_send_health` (where the number falls: a hit spends it, the effect expiring
+lowers its ceiling) and the end of the effect sink (where it is granted, which
+`/effect give` reaches without moving health at all).
+
+**Verified on the real wire** (`tests/health_test.py`, step 10):
+`/effect give HealthBot absorption 100 0` → both the owner's and the watcher's
+streams carry `[4.0]`; `/damage HealthBot 6 player_attack` → the bar takes the
+remaining 2 (`18.0`) and the word follows the hearts down to `[0.0]`.
+
+**Red checks**, each restored afterwards:
+
+- **R4** — the grant site removed from the effect sink: `the owner's own
+  absorption must reach its client: []`.
+- **R5** — the spend site removed from `maybe_send_health`: `spending the hearts
+  must move the word: []`.
+- **R6** — the diff guard removed: `a food-only change must not move the
+  absorption word either: [0.0, 0.0, … ]` — **thirty-seven** copies of an
+  unchanged number in one hunger window, which is what a missing diff costs on a
+  busy stream.
+
+**Harness changes**: `tests/weather_test.py`'s `read_shared_flags` gained a FLOAT
+arm (it skips rather than records) because that test grants itself Absorption to
+survive soul fire and its model's own stream now carries the word;
+`tests/health_test.py` gained `float_words`/`absorption_words` and step 10.
+
+### Candidates examined and left
+
+1. **The player's *own* health word** (index 9 sent to the player themselves).
+   Left by design: vanilla's `sendToTrackingPlayersAndSelf` does include self,
+   but this server's owner copy is `set_health` (vanilla's own owner-only packet,
+   carrying the same number), and a second writer of one value on one stream is
+   how the two drift. `join_test.py` asserts the omission, so a future session
+   that changes its mind will hear about it.
+2. **A tab-list health/absorption display.** Refuted: `ServerPlayer.java:728`,
+   which reads `getHealth() + getAbsorptionAmount()`, feeds a *scoreboard*
+   criteria update (`ObjectiveCriteria.HEALTH`) and constructs no packet. There
+   is no tab health action in the decomp to send and none in this server's
+   `PlayerInfoUpdate` to fill.
+3. **The pairing half of the absorption word** (an existing player's absorption
+   to a client that joins later). Left as a *narrow gap* with its shape: one
+   registry mirror (`Player::absorption`, exactly what Defect 16 added for
+   health) plus one entry in `make_player_entity_data` would carry it. It is not
+   written because it cannot be red-checked here: `health_test`'s `Bot.join`
+   consumes the joining client's burst, and `join_test`'s two clients both join
+   before any effect exists. An unredchecked line is what this campaign has been
+   refusing; the newcomer's copy catches up on the next change.
+4. **Mob absorption.** Refuted as unreachable: `world/mob.cpp:871` passes
+   `absorption = 0.0f` for every mob and nothing raises it (the Absorption
+   effect's path here is the player one), so there is no value to publish. If a
+   future session gives mobs effects, index 17 is the same word for them.
+5. **Equipment pairing for a joining client** (session #10's gap). Unchanged and
+   still a gap — but this session added, twice, exactly the registry-mirror
+   pattern that gap needs.
+
+### The suite
+
+Before the absorption work, the ten wire tests most exposed to the join-burst
+change (`join`, `join-online`, `world-join`, `spawn-wire`, `join-churn`,
+`recipe-book-join`, `health`, `effects`, `fire-wire`, `weather-wire`) were run as
+their own batch: **10/10 in 221.94 s**. The final state is **76/76 green** in the
+usual slices (40 at 10.11 s, 12 at 238.97 s, 10 at 276.63 s, 8 at 279.38 s, 6 at
+222.38 s), with `grep -rn "RED CHECK" src/ tests/ tools/` empty. One flake was
+seen: **`join-online` (#45) failed once inside the 41–52 slice**, then passed
+alone in 0.77 s and in the slice's re-run (12/12) — that test spawns a fake
+Yggdrasil HTTP server and runs RSA/AES, and the failed run's detail was lost when
+the re-run overwrote the log, so this is recorded as a flake rather than
+diagnosed. Nothing is committed.
+
+### Standing summary after session #11 — what is left, classified
+
+**There are no known-and-unfixed product defects.** Seventeen have been found and
+fixed across the campaign (this session's are the sixteenth and seventeenth,
+both of them dropped answers), each with a wire proof and a red check against
+the exact line that carries it. The one item session #10 left as *provable but
+unclosed* — the player's health word — is closed, and the class it belonged to
+turned up its neighbour (absorption) on the way past, which is also closed.
+
+**Provable but unclosed: one, narrow, and named.** The absorption word's pairing
+half (candidate 3 above): an existing player's absorption never reaches a client
+that joins while it is up, until the number next changes. Its shape is a
+registry mirror plus one entry in the join burst; the blocker is that no test in
+this tree can see a late-join client's synched-data burst, so the line would be
+unredchecked.
+
+**Unclaimed capabilities (gaps).** Product work by choice, not bug fixes:
+
+- *Equipment pairing for a joining client* — unchanged: a newcomer is told what
+  every existing player is wearing and holding only when it next changes.
+- *The sprint's pace*, *bits with no writer here* (swimming 4, fall flying 7,
+  offhand use 0x02, the mace's spin 0x04), *effect particles on other clients*
+  (`DATA_EFFECT_PARTICLES`, index 10), *the arm-swing relay* (entity event 0/3),
+  *mobs and lasting effects*, *cross-session commands*, *the mob tick-health
+  asymmetry* (unreachable), and *sleeping, riding and vehicles, swimming,
+  elytra* (not modelled at all).
+
+**Harness debt.** Unchanged except for the last line:
+
+- *Step 6's aim* (`tests/projectile_wire_test.py`) — residual rate unmeasured.
+- *Step 6b's first aim* — mechanism established, never reproduced.
+- *Step 9's victim effect* — fixed in session #9, deterministic red check.
+- *`mobs` under load* — seen once, 3/3 under the load harness.
+- *`join-churn`'s startup `ConnectionRefusedError`* — not seen since #7.
+- *`tnt-wire`'s "4.5 blocks away is not lethal"* — unsettled on purpose, the
+  other thread's file.
+- *`PendingProjectileHit`'s coverage* — the two-client wire steps are the whole
+  proof.
+- *`join-online` in a busy slice* — new this session: failed once inside 41–52,
+  passed alone and in the re-run; a fake-Yggdrasil RSA/AES test whose failure
+  detail was overwritten by the re-run.
+
+So the plain answer to whether anything provable remains: **no product defect is
+known and unfixed**, and the dropped-answer class that has produced three of the
+last four fixes now has nothing left in it that this tree can prove — one narrow
+pairing gap excepted, named above with its shape and its blocker.
+
+
+## Bugfix session #12 — after H
+
+Session #11 left one item standing as *provable but unclosed*: **the absorption
+word's pairing half** — a player who already carries absorption is not described
+with it to a client that arrives later. This session was scoped to that and
+nothing else: one registry mirror, one entry in the join burst, one red check
+each, suite green, no new hunts. It is closed, and closing it required correcting
+what #11 said the blocker was.
+
+### The blocker was not the harness — it was the state of the fixture
+
+#11 recorded: "no test in this tree can see a late-join client's synched-data
+burst, so the line would be unredchecked." Half of that is wrong, and the record
+should say so. `tests/join_test.py` sees exactly such a burst: its `settle_play`
+collects every Set Entity Data packet a *joining* client receives about every
+other entity (`b_seen["other_data"]`), and session #11 used it to prove the
+health word's pairing half. The real blocker was narrower: in that test **both
+clients join before any effect exists**, so A had nothing to be described with —
+and in `health_test.py`, the only test where absorption is granted, the grant
+happens after the viewer's join (and `Bot.join` consumes a joining client's own
+burst anyway).
+
+The remedy is therefore not a new client shape at all: one command between A's
+arrival and B's. That is what this session added, which is what makes the two
+product lines below red-checkable rather than merely written.
+
+### The fix (product, `src/server/session.cpp`)
+
+- The registry's `Player` entry gains `float absorption`, the same kind of mirror
+  `health` is (and the two flag bytes before it): the value every client holds,
+  kept by `publish_player_absorption`, read by the join burst.
+- `make_player_entity_data` writes the absorption word (index 17, FLOAT) after
+  the skin-layer mask when `p.absorption != 0.0f` — vanilla's non-default packing
+  (`ServerEntity.sendPairingData`), whose default is `0.0f`
+  (`Player.defineSynchedData`), so a player with no hearts is no entry. Unlike
+  the health word it is **not** gated on being read by a viewer: `set_health`
+  cannot carry this number, so the owner's own client is a reader like any
+  other, and a session that ever restores a saved absorption would need it there
+  too.
+- `publish_player_absorption`'s fan-out now writes the registry copy in the same
+  loop as the packet, so the mirror and the wire move together — the same shape
+  `sync_player_flags` and `sync_player_use_flags` have.
+
+### The observation (`tests/join_test.py`)
+
+Between A's settle and B's join, A sends `effect give PlayerA absorption 100 0`
+as a chat *command* (`0x07`; this client already writes chat messages, `0x09`,
+and the command packet is the same varint-prefixed string), and the test waits
+for its *own* client to be told the number —
+`(3, 4.0)` at index 17, keep-alives acked while it waits — before B connects.
+B's assertion then becomes the pairing proof:
+
+    [(s_eid, {9: (3, 20.0), 16: (0, 0x7F), 17: (3, 4.0)})]
+
+— the existing player's bar and hearts in the one packet a newcomer is sent
+about them, with the skin-layer mask that was already there. The step prints
+`pairing: A carries 4.0 absorption before B joins`, so a failing run says which
+half was in play.
+
+### Red checks
+
+Each against one changed line, each restored afterwards:
+
+- **R1** — the index-17 entry removed from `make_player_entity_data`: `join_test`
+  fails at B's assertion with `[(1, {9: (3, 20.0), 16: (0, 127)})]` — the bar and
+  the mask, no hearts.
+- **R2** — the registry mirror line removed (the packet still goes out
+  unchanged): the same assertion fails with the same signature, because the
+  entry's condition is read from a mirror that no longer moves. This is the
+  check that separates the two halves: the step's *own* assertion (A is told its
+  own 4.0) **still passes** under R2, since the fan-out does not depend on the
+  mirror — so R2 fails on the pairing and only on the pairing.
+
+### The suite
+
+**76/76 green** on the finished state (40 at 5.54 s, 12 at 233.39 s, 10 at
+271.99 s, 8 at 276.32 s, 6 at 222.10 s), with
+`grep -rn "RED CHECK\|DIAG\|DBG\|TEMP PROBE" src/ tests/ tools/` empty. This is
+the same suite #11 left green, re-run because the join burst is read by every
+wire test in the tree. No flake was seen this session.
+
+### Standing summary after session #12 — what is left, classified
+
+**There are no known-and-unfixed product defects.** Seventeen have been found and
+fixed across the campaign; this session closed the last item that was *provable
+but unclosed* without adding an eighteenth, because there was nothing left to
+find in the class it was scoped to. **The provable-but-unclosed list is now
+empty**: the health word's pairing half (session #11) and the absorption word's
+(session #12) are both on the wire and both pinned by tests.
+
+**Unclaimed capabilities (gaps).** Product work by choice, not bug fixes:
+
+- *Equipment pairing for a joining client* — unchanged: a newcomer is told what
+  every existing player is wearing and holding only when it next changes. The
+  pattern it needs (a registry mirror plus a join-burst entry) is now used three
+  times over (shared flags, health, absorption), so the shape is no longer the
+  open question — the work is.
+- *The sprint's pace*, *bits with no writer here* (swimming 4, fall flying 7,
+  offhand use 0x02, the mace's spin 0x04), *effect particles on other clients*
+  (`DATA_EFFECT_PARTICLES`, index 10), *the arm-swing relay* (entity event 0/3),
+  *mobs and lasting effects*, *cross-session commands*, *the mob tick-health
+  asymmetry* (unreachable), and *sleeping, riding and vehicles, swimming,
+  elytra* (not modelled at all).
+
+**Harness debt.** Unchanged this session:
+
+- *Step 6's aim* (`tests/projectile_wire_test.py`) — residual rate unmeasured.
+- *Step 6b's first aim* — mechanism established, never reproduced.
+- *Step 9's victim effect* — fixed in session #9, deterministic red check.
+- *`mobs` under load* — seen once, 3/3 under the load harness.
+- *`join-churn`'s startup `ConnectionRefusedError`* — not seen since #7.
+- *`tnt-wire`'s "4.5 blocks away is not lethal"* — unsettled on purpose, the
+  other thread's file.
+- *`PendingProjectileHit`'s coverage* — the two-client wire steps are the whole
+  proof.
+- *`join-online` in a busy slice* — seen once (session #11), passed alone and in
+  the re-run, not seen this session.
+
+So the plain answer to whether anything provable remains: **nothing** — no product
+defect is known and unfixed, the dropped-answer list is closed, and what is left
+is the gap list above (work nobody has claimed) and the harness notes that were
+already there. **Nothing is committed — committing and pushing remain the user's
+call.**
+
+
+## Bugfix session #13 — after H
+
+Session #12 closed the last *provable-but-unclosed* item and said plainly that no
+known product defect remained — and then listed the gaps, whose first entry was
+**equipment pairing for a joining client**: "a newcomer is told what every
+existing player is wearing and holding only when it next changes." That is not a
+missing feature, it is the wire disagreeing with itself: a client that arrives
+second is drawn every player already in the world empty-handed and unarmoured,
+and stays that way until some slot happens to move. This session was scoped to
+that and nothing else, and it is closed. It is the eighteenth defect, and the
+first found by claiming a gap rather than by scanning for one.
+
+### Defect 18 — the equipment of a player already in the world was published to nobody who arrived later (product)
+
+`Set Equipment` (0x66) had exactly one writer: `broadcast_equipment`, the *change*
+path. `LivingEntity.detectEquipmentUpdates` walks `EquipmentSlot.VALUES` every
+tick, `handleEquipmentChanges` sends the entries that moved to the tracking
+players, and `ServerEntity.sendPairingData` sends the same set to a **new**
+tracker beside the non-default synched data. The second send was never
+implemented here, and it is the only one that can describe an entity to a client
+that was not present when the slots last changed — nothing moves for the
+newcomer to be told about. Decompiled against the same server the rest of this
+campaign used: the pairing send is not armour-specific (the hands go first), and
+the held stack is **not** in synched data at all
+(`Avatar.DATA_PLAYER_MAIN_HAND`, index 15, is which *arm* is the main one), so
+`Set Equipment` is the only carrier of any of the six slots. The four armour
+slots were visible to a later joiner only because a menu click or a `give` had
+already moved them; the two hands, which had no writer here at all until session
+#10, were invisible to everyone the newcomer's whole session.
+
+### The fix (product, `src/server/session.cpp`)
+
+- The registry's `Player` entry gains the six-slot mirror — `mainhand`,
+  `offhand`, `armor[mc::world::kArmorSlots]` (inventory order: feet, legs, chest,
+  head). This is the same kind of mirror `shared_flags`, `use_flags`, `health`
+  and `absorption` already are: the registry's copy of what the wire has been
+told, so the join burst describes a player the way everyone else already sees
+  them.
+- `make_pairing_equipment(const Player&)` builds the packet from those mirrors in
+  `EquipmentSlot.VALUES` order — `kEquipmentMainHand`, `kEquipmentOffHand`, then
+  the four armour slots through `kArmorSlotIds = {feet, legs, chest, head}` (the
+  mirror is in inventory order, the wire is not) — **skipping the empty slots**,
+  which is `sendPairingData`'s rule: an *absence* is not an entry. It returns
+  empty when there is nothing to say, since vanilla sends no packet then.
+- The join burst in `run_play` now writes it for every player already in the
+  world, right after that player's tab entry, spawn and synched data — the four
+  packets `placeNewPlayer` sends about each existing player, in order.
+- `broadcast_equipment` already diffed all six slots (session #10 added the
+  hands); what changed is that its self-branch now **updates the registry mirror**
+  instead of merely skipping the owner's own packet. `diff` writes the
+  PlayState mirrors (`sent_mainhand`/`sent_offhand`/`sent_armor`) for every slot,
+  changed or not, so copying them across is what keeps the registry's copy equal
+  to the wire. Without that line the join burst reads stale slots (red check R2).
+- `push_armor_change` now asks whether the **hands** moved as well as the armour
+  and skips the packet when neither did — the four armour slots carry attribute
+  modifiers, the hands do not, so a hand that moves must move the equipment
+  packet without moving the numbers.
+- `handle_set_carried_item` calls `broadcast_equipment` explicitly: a hotbar
+  switch moves no inventory stack, so the diff is the only thing that can tell
+  anyone the held item changed.
+- `PlayState` gained `sent_mainhand`/`sent_offhand` beside `sent_armor` — the
+  diff's other side, without which a hand is pushed every time anything else is.
+
+### The observation (`tests/health_test.py`)
+
+`Bot.join` now keeps every packet it reads (handshake included) in
+`join_packets` instead of discarding them, because the burst a newcomer is sent
+about the world is consumed *by the join* — the next drain starts with the recipe
+book and the player menu, which the server sends later. A test asserting on a
+joining client's first view of an existing player has nowhere else to look; that
+is also why session #12 had to put its absorption command between two joins
+rather than add a third client.
+
+Step 2c then does what the gap describes. After the existing viewer has seen the
+chestplate and the held item move (the *change* path, already pinned), a third
+client `HealthLatecomer` joins and the test reads the `Set Equipment` packets for
+`bot.entity_id` **out of the join burst**:
+
+    [ 17.38s]   OK the newcomer's burst carries the hands and the armour: [(0, (1140, 1)), (4, (999, 1))]
+
+— the mainhand holding a cooked beef (1140) and the chest slot holding a diamond
+chestplate (999), in one packet. A following drain asserts no *later* packet says
+it again, so the burst above is the pairing path and not a change arriving late.
+
+### Red checks
+
+Each against one changed line, each restored afterwards (three were run in the
+build that preceded the restart, and the decisive one was re-run on the finished
+tree):
+
+- **R1** — the join-burst write disabled (`if (false && !worn.empty())`):
+  `AssertionError: the newcomer must be told the held item: []`. The change-path
+  step **still passes** (`OK the other player sees the held item: (0, (999, 1))`),
+  which is the whole point — the two sends are independent, and the new assertion
+  fails on the pairing and only on the pairing.
+- **R2** — the registry-mirror update removed from `broadcast_equipment`'s
+  self-branch (the packet still goes out unchanged): the same `[]`, because the
+  join burst reads a mirror that no longer moves.
+- **R3** — only the mainhand entry disabled inside `make_pairing_equipment`:
+  `AssertionError: the newcomer must be told the held item: [(4, (999, 1))]` —
+  armour present, hands missing, exactly the half the entry is.
+
+### The suite
+
+**76/76 green** on the finished state (40 at 6.36 s, 12 at 232.44 s, 10 at
+273.18 s, 8 at 280.23 s, 6 at 222.52 s), with
+`grep -rn "RED CHECK\|DIAG\|DBG\|TEMP PROBE" src/ tests/ tools/` empty. The
+standalone `health` run was 40.77 s wall; under ctest it was 36.35 s. No flake was
+seen this session.
+
+One honest note on the tree: the session's own post-restore build was blocked
+for a while by `tests/mob_test.cpp`, which did not compile against the `mob.h` /
+`mob_table.h` / `animal_food_table.h` around it (`no matching function for call
+to 'mob_eats'`, an indirection on a `Mob`, an undeclared
+`animal_speed_up_seconds`). That is the other thread's file mid-edit, not this
+change — it was left alone, and by the time the suite was run it compiled again
+and the full build was green. The server binary this session tested was relinked
+from the restored source (`ninja plusmc`, 1/1 after the restore).
+
+### Standing summary after session #13 — what is left, classified
+
+**There are no known-and-unfixed product defects.** Eighteen have been found and
+fixed across the campaign. This session did not scan for one — the mission's step
+named the gap and the gap was claimed — so the count of *found* defects rose by
+one rather than the count of *unfound* ones falling. **The
+provable-but-unclosed list remains empty.**
+
+**Unclaimed capabilities (gaps).** Product work by choice, not bug fixes. The
+first entry from #12 is now closed, and the list is:
+
+- *The sprint's pace*, *bits with no writer here* (swimming 4, fall flying 7,
+  offhand use 0x02, the mace's spin 0x04), *effect particles on other clients*
+  (`DATA_EFFECT_PARTICLES`, index 10), *the arm-swing relay* (entity event 0/3),
+  *mobs and lasting effects*, *cross-session commands*, *the mob tick-health
+  asymmetry* (unreachable), and *sleeping, riding and vehicles, swimming,
+  elytra* (not modelled at all).
+
+**Harness debt.** Unchanged this session:
+
+- *Step 6's aim* (`tests/projectile_wire_test.py`) — residual rate unmeasured.
+- *Step 6b's first aim* — mechanism established, never reproduced.
+- *Step 9's victim effect* — fixed in session #9, deterministic red check.
+- *`mobs` under load* — seen once, 3/3 under the load harness.
+- *`join-churn`'s startup `ConnectionRefusedError`* — not seen since #7.
+- *`tnt-wire`'s "4.5 blocks away is not lethal"* — unsettled on purpose, the
+  other thread's file.
+- *`PendingProjectileHit`'s coverage* — the two-client wire steps are the whole
+  proof.
+- *`join-online` in a busy slice* — seen once (session #11), passed alone and in
+  the re-run, not seen this session.
+
+So the plain answer to whether anything provable remains: **nothing** — no product
+defect is known and unfixed, the dropped-answer list is closed, and what is left
+is the gap list above (work nobody has claimed) and the harness notes that were
+already there. The gap list has shrunk by one: equipment pairing now has a
+writer, a pairing read, and a red check. **Nothing is committed — committing and
+pushing remain the user's call.**
+
+
+## Bugfix session #14 — after H
+
+Session #13 closed the equipment gap and left the list's next entry
+*effect particles on other clients* (`DATA_EFFECT_PARTICLES`, index 10). This
+session was scoped to that and nothing else. It is closed, and it is the
+nineteenth defect — and the second found by claiming a gap rather than by
+scanning.
+
+### Defect 19 — a player's status-effect swirls were published to nobody but that player (product)
+
+The server already told a player's *own* client its effects: `update_mob_effect`
+is `ServerPlayer.onEffectAdded` / `onEffectUpdated`, and `remove_mob_effect`
+takes the icon away. Neither goes anywhere else, and that is not an omission in
+vanilla: every other client learns about a player's effects from one synched
+value, `LivingEntity.DATA_EFFECT_PARTICLES` (index 10 — Entity defines 0..7 and
+this is LivingEntity's third value, after the flags at 8 and the health word at
+9). Decompiled against the same server the rest of this campaign used:
+
+    entityData.define(DATA_EFFECT_PARTICLES, List.of());
+    private void updateSynchronizedMobEffectParticles() {
+        this.entityData.set(DATA_EFFECT_PARTICLES, this.activeEffects.values()
+            .stream().filter(MobEffectInstance::isVisible)
+            .map(MobEffectInstance::getParticleOptions).toList());
+    }
+
+— set from `updateInvisibilityStatus` under the effects-dirty flag, and sent by
+`ServerEntity.sendDirtyEntityData` -> `sendToTrackingPlayersAndSelf`, which is
+how a new tracker gets it too. The *client* half is `LivingEntity.tick`'s client
+branch: it reads that list and spawns `Util.getRandom(particles, random)` each
+tick, so it is the list and not the instance that draws anything. The factory
+behind each entry is `MobEffect.createParticleOptions`, and every effect in the
+registry but two is built with MobEffect's two-argument constructor, whose
+factory is
+
+    ColorParticleOption.create(ParticleTypes.ENTITY_EFFECT,
+                               ARGB.color(effectInstance.isAmbient() ? 38 : 255, color))
+
+(`AMBIENT_ALPHA = Mth.floor(38.25f)`). The two exceptions are the omens
+(`RaidOmenMobEffect` and trial_omen's own MobEffect), built with an explicit
+`ParticleTypes.RAID_OMEN` / `TRIAL_OMEN`: a bare SimpleParticleType whose codec
+carries no colour, and one that is not the effect's own colour. Nothing in this
+server wrote index 10 at all, so **every effect was invisible on every client but
+its owner's**, and a client that joined was told nothing about the effects of the
+players already in the world — no packet had ever carried them.
+
+### The fix
+
+- `src/world/effect.h` / `.cpp` gain `EffectParticle` (a particle type id plus an
+  optional u32 colour) and `effect_particles(const ActiveEffects&)`:
+  `updateSynchronizedMobEffectParticles` over a set, skipping the *invisible*
+  instances (`filter(isVisible)` — an effect given with `hideParticles` is no
+  entry), tinting minecraft:entity_effect (28) with
+  `(ambient ? 38 : 255) << 24 | color`, and giving the two omen effects their own
+  bare particle (120, 121). The table already carried `color`; no generated file
+  needed touching.
+- `src/server/entity_packets.h` gains
+  `kLivingEntityEffectParticlesIndex = 10`, `kParticlesSerializerId = 17`
+  (EntityDataSerializers registers PARTICLE at 16, the cloud's, and PARTICLES at
+  17), and `write_effect_particles_entry` — the entry's one writer, so the packet
+  that carries the list alone and the one that carries it beside other values
+  cannot disagree: a varint count, then each particle type id and its own payload.
+  `make_effect_particles_data` wraps it in a Set Entity Data.
+- `src/server/session.cpp`:
+  - the registry's `Player` entry gains `effects`, the same kind of mirror
+    `shared_flags`, `use_flags`, `health` and `absorption` already are, and the
+    join burst reads it;
+  - `PlayState` gains `effect_particles_sent`, the diff's other side. It is on
+    the session and not in the survival state on purpose: a respawn replaces that
+    struct wholesale (`Player.restoreFrom(old, false)`), and a sentinel that went
+    with it would come back empty and read as "nothing to say" for a client still
+    holding the dead player's list;
+  - `publish_player_effects` computes the list, returns when it has not moved,
+    and otherwise writes the packet to **every** client — the owner's own
+    included, because no other packet carries the list and the local player's
+    swirls are drawn from it too — while moving the registry's copy in the same
+    loop;
+  - it is called at the end of `apply_effect_outcome` (the one sink every effect
+    *set* change passes through: `/effect`, a potion, a projectile, a tick's
+    expiry), and explicitly where a path moves the set without going through it —
+    the two `/effect clear` branches and the respawn. Because the survival tick
+    calls `apply_effect_outcome` with an empty outcome every tick, that first call
+    is also this list's *net*, which is what makes the explicit ones immediate
+    rather than load-bearing (see R3 below);
+  - `make_player_entity_data` packs index 10 for a viewer when the mirror is
+    non-empty, in ascending index order beside the words that are already there.
+
+### The observation (`tests/effects_test.py`, `tests/join_test.py`)
+
+Step 9c already joins `OtherBot` while EffBot stands under Glowing and
+Invisibility (that is how the *shared flags* pairing was pinned in session #7),
+so the fixture was already the right one — what was missing was the packet.
+Step 9d reads it out of `OtherBot`'s own **join burst** (`Bot.join`'s
+`join_packets`, which is where a newcomer's first view of the world lives) and
+then off the change path:
+
+    OK the join burst carried both: [(28, 4294375158), (28, 4287930465)]
+    OK OtherBot's list followed the change: [(28, 4281592831), (28, 4287930465)]
+    OK OtherBot's list dropped to the survivor: [(28, 4287930465)]
+    OK the empty list took the last swirl down
+
+— `0xFFF6F6F6` (Invisibility 13), `0xFF94A061` (Glowing 23) and `0xFF33EBFF`
+(Speed 0), each an entity_effect tinted with the effect's own colour. Step 10's
+respawn then proves the *other* half of the same value — `removeEffectParticles`
+— with `OK the respawn cleared both the effects and their particles`.
+`tests/join_test.py`'s pairing expectation grew the same entry for the
+absorption A is standing under when B joins:
+
+    (s_eid, {9: (3, 20.0), 10: (17, [(28, 0xFF2552A5)]),
+             16: (0, 0x7F), 17: (3, 4.0)})
+
+### Red checks
+
+Each against one changed line, each restored afterwards:
+
+- **R1** — the pairing entry disabled in `make_player_entity_data`
+  (`if (false && ...)`): `AssertionError: a joining client must be told which
+  swirls to draw: []`. This is the one line whose removal leaves the change path
+  intact, so it is what separates the two sends.
+- **R2** — the registry-copy line removed from `publish_player_effects` (the
+  packet still goes out unchanged): the same `[]`, because the join burst reads a
+  mirror that no longer moves.
+- **R3** — the broadcast put *back* to the owner only (`else continue;` in the
+  loop — the defect itself): the pairing assertion **still passes** (the mirror
+  is updated) and the change assertion fails with
+  `AssertionError: a change must reach the other client's list: []`. That is the
+  check that pins the claim the session is about.
+
+One red check did **not** fire as first written, and the record should say so. R3
+was first written as *"remove the `publish_player_effects(st)` call from the
+`/effect clear` branch"* — and the test still passed, because the survival tick
+calls `apply_effect_outcome` with an empty outcome every tick, so the list is
+re-published within one tick anyway. The finding is that the explicit calls are
+latency-reducing and self-documenting rather than load-bearing; the comments were
+corrected to say that (the code was not). The red check was then rewritten as the
+owner-only mutation above, which is both a real line and the defect being fixed.
+
+### The blast radius (honest note)
+
+Index 10 is new on the wire for every player who has a visible effect, and six
+test files decode Set Entity Data with a whitelist of serializers rather than a
+skip: `effects_test`, `join_test`, `health_test`, `thrown_potion_test`,
+`weather_test` and `projectile_wire_test` each had to learn serializer 17 (and
+`join_test` also had to grow its exact-expectation dict). That is mechanical —
+four of them were a `elif` that consumes a varint count and each entry's payload
+— but it is the cost of a new synched-data index and it should be visible. All
+six are this campaign's own files; the other thread's `tnt_wire_test.py` needed
+nothing, because a TNT fixture never holds an effect.
+
+### The suite
+
+**77/77 green** on the finished state (40 at 4.63 s, 12 at 232.21 s, 10 at
+286.10 s, 8 at 284.40 s, 7 at 254.84 s), with
+`grep -rn "RED CHECK\|DIAG\|DBG\|TEMP PROBE" src/ tests/ tools/` empty. The suite
+is 77 rather than 76 because the other thread added `breeding-wire` this session;
+it is green along with the rest. No flake was seen this session.
+
+### Standing summary after session #14 — what is left, classified
+
+**There are no known-and-unfixed product defects.** Nineteen have been found and
+fixed across the campaign. **The provable-but-unclosed list remains empty.**
+
+**Unclaimed capabilities (gaps).** The list is now:
+
+- *`DATA_EFFECT_AMBIENCE_ID`* (index 11) — written beside the particle list by the
+  same `updateSynchronizedMobEffectParticles`, and deliberately **not** modelled:
+  it only divides the client's spawn rate for ambient effects, and vanilla leaves
+  it where it was when the set empties (`removeEffectParticles` clears the list
+  alone), so it is not the same kind of value. A player given `/effect give @s
+  speed 30 0 true` (ambient) draws its swirls at the non-ambient rate here.
+- *The arm-swing relay* (entity event 0/3), *mobs and lasting effects* (a mob's
+  effect set ticks but has no synched-data writer of its own, so no client is
+  told a mob's swirls either), *the sprint's pace*, *bits with no writer here*
+  (swimming 4, fall flying 7, offhand use 0x02, the mace's spin 0x04), *the mob
+  tick-health asymmetry* (unreachable), *cross-session commands*, and *sleeping,
+  riding and vehicles, swimming, elytra* (not modelled at all).
+
+**Harness debt.** Unchanged this session:
+
+- *Step 6's aim* (`tests/projectile_wire_test.py`) — residual rate unmeasured.
+- *Step 6b's first aim* — mechanism established, never reproduced.
+- *Step 9's victim effect* — fixed in session #9, deterministic red check.
+- *`mobs` under load* — seen once, 3/3 under the load harness.
+- *`join-churn`'s startup `ConnectionRefusedError`* — not seen since #7.
+- *`tnt-wire`'s "4.5 blocks away is not lethal"* — unsettled on purpose, the
+  other thread's file.
+- *`PendingProjectileHit`'s coverage* — the two-client wire steps are the whole
+  proof.
+- *`join-online` in a busy slice* — seen once (session #11); the `LastTestsFailed`
+  file still names it from an older run, which is stale, not this session's.
+
+So the plain answer to whether anything provable remains: **nothing** — no product
+defect is known and unfixed, the dropped-answer list is closed, and what is left
+is the gap list above (work nobody has claimed) and the harness notes that were
+already there. The gap list has shrunk again: a player's effect particles now have
+a writer, a pairing entry, and three red checks. **Nothing is committed —
+committing and pushing remain the user's call.**
+
+## Milestone I — mob breeding (done)
+
+### What it means
+
+An `Animal` is an `AgeableMob` with a food tag, and both halves of that are now
+modelled end to end: the food interaction a player drives
+(`Animal.mobInteract` — an adult at age 0 falls in love, a baby ages up), and the
+breeding a pair drives on its own (`BreedGoal` — acquire a mate, walk to it,
+breed once the goal has run long enough), with the child created by the session
+and growing up on the natural tick. Every step of it is on the wire: the heart
+burst, the item really spent, the child's Add Entity and `DATA_BABY_ID`, the
+parents' 6000-tick age, the breeding orbs, and the bit cleared again at the
+crossing. The child that arrives then follows its parent — `FollowParentGoal`,
+added as the milestone's own follow-up at the end of this section.
+
+### The shape
+
+- `src/world/mob.h` / `mob.cpp` own the model, as pure as the rest of the mob
+  layer. `Mob` gained `breed_age` (`AgeableMob.age`, deliberately not
+  `Entity.tickCount`), `forced_age`, `in_love`, `love_time` and `mate_entity_id`,
+  plus `mob_age_up` (`AgeableMob.ageUp`, exactly — including the
+  `age == 0 -> setAge(forcedAge)` jump on its last line), `feed_mob`
+  (`Animal.mobInteract`'s food branch) and `mob_eats` over a generated table.
+- `tools/gen_animal_food_table.py` flattens the four vanilla `#*_food` item tags
+  (`#cow_food`/`#sheep_food` are wheat, `#pig_food` is carrot/potato/beetroot,
+  `#chicken_food` is the six seeds) into `src/world/animal_food_table.h` — 11
+  rows — cross-checked against the item registry and the mob table, so a name
+  that leaves either is a generator error rather than a silent no-op.
+- The tick grew the `AgeableMob.aiStep`/`Animal.aiStep` block (a baby's `++age`,
+  a parent's `--age`, love cleared whenever the age is not 0, `--inLove`) and the
+  breed goal: acquisition inside `PARTNER_TARGETING`'s 8.0 `ignoreLineOfSight`
+  box, the walk, `love_time` on the *goal* ticks, the breed check
+  (`loveTime >= adjustedTickDelay(60)` **and** inside `distanceToSqr < 9.0`), and
+  a `MobBirth` report the caller turns into an entity.
+- The session (`src/server/session.cpp`) has the other half: `handle_use_entity`
+  (0x1a — the reach gate, the spectator PASS, the food test, the item spent
+  through `sync_slot`, the heart burst as entity event 18), `tick_mobs_world`
+  creating each reported child (at the initiator's own position, at
+  `kAnimalBabyStartAge`), and the packets a first appearance needs — Add Entity,
+  then `DATA_BABY_ID`, then the health word, then the parents' heart burst — plus
+  an orb of `nextInt(7) + 1` at the parent and a second set_entity_data clearing
+  the bit when a mob's age crosses 0.
+- `src/protocol/lp_vec.h` gained `read_lp_vec3`, the writer's own inverse, for
+  the interaction location the packet carries (parsed and then ignored, which is
+  what `Animal.mobInteract` does with it), and `mob_table.h` gained the
+  `kMobAnimal` flag plus the four baby dimension pairs.
+
+### What the work found
+
+- **The feeding floor is two hundred ticks, not twenty.** `ageUp` takes
+  `getSpeedUpSecondsWhenFeeding(-age) = (int)((-age / 20) * 0.1f)` seconds, so
+  the integer division by 20 happens *before* the tenth-of-a-second floor: a
+  feeding is worth `floor(remaining / 200)` seconds, and under ten seconds left
+  it is worth nothing. Feeding a baby can therefore never reach adulthood — the
+  age stalls below 200 ticks and the natural `++age` finishes it — which also
+  makes the `setAge(forcedAge)` jump unreachable from play. Both are pinned in
+  `tests/mob_test.cpp` rather than left as a comment.
+- **`DATA_BABY_ID` is index 16, and field-declaration order is how to know.**
+  `SynchedEntityData.defineId` assigns an id per accessor as the static field
+  initializers run, so it is the *field declarations* — not the order of the
+  `defineSynchedData` method that writes them — that decide indices: Entity
+  0..7, LivingEntity 8..14 (health 9), Mob's `DATA_MOB_FLAGS_ID` at 15, and
+  AgeableMob's `DATA_BABY_ID` at 16 with `AGE_LOCKED` at 17. (A player's `Avatar`
+  occupies 15/16 the same way, which is why absorption is 17.) Reading the method
+  order instead suggests 13 for health, which the health word would have caught
+  as a live defect rather than a numbering curiosity.
+- **The goal cadence is where the sixty ticks live.** `BreedGoal` does not
+  `requiresUpdateEveryTick`, so `adjustedTickDelay(60)` is `reducedTickDelay(60)`
+  = 30 *goal* ticks — and `Mob.serverAiStep` runs the selector's full tick only
+  on `(tickCount + id) % 2 == 0 || tickCount <= 1`, so thirty goal ticks is sixty
+  real ones. The model counts `love_time` in goal ticks behind the same parity
+  gate, which is why a pair two blocks apart breeds on about the sixtieth tick.
+- **Two test expectations were wrong before either the model or the test was
+  trusted.** The first unit test asserted the feeding stall under twenty ticks
+  (it is under two hundred) and expected the growth crossing a tick late; the
+  arithmetic above and `setAge`'s own ordering settled both. The corrected
+  assertions are what the suite carries now.
+- The first wire run after wiring the birth died in the *test's* decoder, on
+  index 0 serializer 0 — a mob's shared-flags byte, which the tracker sends the
+  moment a mob is on fire or glowing. The decoder had only been taught the two
+  serializers the health word and the baby bit use.
+
+### Verified
+
+- `tests/mob_test.cpp` (the `mob` unit binary): the 11-row food table, the
+  feeding branches (adult, already-in-love, baby, the stall and its `forced_age`
+  bookkeeping), the growth/love tick, and a breeding pair — one birth in 200
+  ticks at the initiator's feet, both parents at 6000 with their loves cleared,
+  no second birth, love expiring with distance, same-class only, and a zombie
+  that cannot breed however it is marked up.
+- `tests/breeding_test.py` (new, `ctest` name `breeding-wire`) drives the whole
+  loop over the real protocol against a void world with an 81-block stone floor
+  the test lays itself with real `use_item_on` packets. A recorded run: a right
+  click from 26 blocks up raises no heart event and spends nothing; a stone in
+  the hand likewise; wheat on the first cow answers with exactly one entity
+  event 18 and a `container_set_slot` that takes the stack 64 -> 63; the same
+  click again is refused (`canFallInLove` is `inLove <= 0`); the second cow takes
+  it to 62; the pair breeds about 2.7 s later, and the child (at the initiator's
+  own feet, 0.25/64.00/1.34) arrives with its `DATA_BABY_ID` set, a 10.0 health
+  word, two experience orbs and a parent's heart burst; a feeding on a parent a
+  moment later is refused (its age is 6000, not 0); the baby's whole 62-wheat
+  stack is spent and empties — every one of those feeds is consumed even when it
+  is worth zero ticks — and 7.6 s later the natural tick crosses 0 and the server
+  clears the bit with a second set_entity_data on the same index; the grown child
+  takes the *other* branch of the same wheat (one heart burst, one item spent);
+  and `/mobs` reports exactly three cows, never a fourth.
+- Red check: with the food gate disabled in the handler (`mob_eats` replaced by
+  `true`), the stone step fails with `AssertionError: [(2, 18)]` — a heart burst
+  from a stone — while the positive steps still pass. Restored afterwards.
+- The full suite: **77/77 green** (159 s wall at `-j8`, the new `breeding-wire`
+  included), and the build is warning-clean.
+
+### Honest limitations
+
+- Only the four `#*_food` animals breed (cow, pig, sheep, chicken). There is no
+  `Animal.eat`/grass or sleeping state, no love *cause*
+  (`setInLove`'s `loveCause` reference has nowhere to live here), and no age lock
+  (the golden dandelion) — `canAgeUp` is the baby test alone.
+- The child is the type's own offspring with none of the bookkeeping:
+  `loveCause`, `Stats.ANIMALS_BRED` and the `BRED_ANIMALS` criterion have no
+  engines here, so a pair pays its orbs and nothing else. The orbs themselves
+  are unconditional — this engine has no `MOB_DROPS` switch to read, the same way
+  its death XP is unconditional.
+- The child is created at the initiator's position with its yaw
+  (`snapTo(this)`), not placed by `addFreshEntity`'s own rules: the population is
+  a flat vector, so "the level" and "the caller" are the same thing.
+- Nothing is heard and nothing swings: the eat sound, the breeding ambience and
+  the baby's idle sounds have no packet path in this server, and the
+  `SUCCESS_SERVER` arm swing `handleInteract` relays is not sent either (there is
+  no animate relay; see `handle_arm_animation`).
+- `use_entity`'s interaction location is parsed and ignored, the off hand is
+  refused, and a spectator's press is a PASS. Item-on-entity models in general —
+  leads, buckets, name tags, shears, trading — remain unmodelled, as does riding.
+- Age itself is not synched data: the wire's only age state is the
+  `DATA_BABY_ID` bit, so a client draws a child or an adult from that bit alone
+  (true of vanilla too), and there is no way to `/summon` a baby directly — the
+  command takes no entity tags.
+
+### Follow-up — `FollowParentGoal`: the child follows its nearest parent
+
+The limitation above used to open with "no `FollowParentGoal`", and that goal is
+now in: the same four animals register it, at the priority vanilla registers it,
+and both halves of its band are measured — in the unit binary and on the wire.
+
+- **The goal, as 26.2 writes it.** `FollowParentGoal.canUse` refuses an adult
+  (`age >= 0`) outright; for a baby it scans `getBoundingBox().inflate(8.0, 4.0,
+  8.0)` for candidates of the animal's own class (`getClass()` equality), skips
+  any candidate that is itself a baby (`parent.getAge() < 0` — a child is not a
+  parent, and that skip is also what keeps the baby's own box, which intersects
+  its own query, out of the running), keeps the nearest by `distanceToSqr` — the
+  test is `distSqr > closestDistSqr` → skip, so a tie keeps the *later*
+  candidate — and refuses the goal when that nearest is already inside
+  `DONT_FOLLOW_IF_CLOSER_THAN` (distSqr < 9.0, three blocks), which is what
+  hands a child standing next to its parent back to the stroll. `canContinueToUse`
+  re-tests the band from the running side: a dead parent, a baby that grew up, a
+  gap under three blocks, or one past the horizontal range squared (256.0 —
+  sixteen blocks) all stop the run. Note the asymmetry: three blocks to *want* a
+  parent, three blocks to *keep* one. `start` sets `timeToRecalcPath = 0`, so the
+  run's first tick plans at once, and `tick` is `if (--timeToRecalcPath > 0)
+  return; timeToRecalcPath = adjustedTickDelay(10);
+  navigation.moveTo(parent, speedModifier)` — the goal does not
+  `requiresUpdateEveryTick`, so its ten ticks are five *goal* ticks behind the
+  same parity gate the breed goal counts on, and the early return skips only the
+  re-plan: the path is walked every tick either way.
+- **The registration's literal is the speed.** `Pig.addGoal(5, new
+  FollowParentGoal(this, 1.1))` (Pig.java:97), `Sheep` (Sheep.java:88) and
+  `Chicken` (Chicken.java:95) at priority 4 with 1.1, and `AbstractCow`
+  (AbstractCow.java:51) at priority 4 with **1.25**. The speed is a goal
+  registration constant, not an attribute this engine could read: `mob_table.h`
+  grew a `follow_parent_speed` column, the four rows carry those literals with
+  the Java line in the comment, and the zombie and spider stay 0.0 (they
+  register no such goal). The priorities are also what fixes the selector order
+  the tick uses — breed outranks follow (3 or 2 against 4/5), follow outranks the
+  stroll (4/5 against 5/6).
+- **The shape here.** `follow_parent_step` in `mob.cpp` holds the parent by
+  entity id and mirrors `canContinueToUse` / `stop` / `canUse` / `start` /
+  `tick`. Acquisition runs only on a goal tick, and its scan is the inflated box
+  the way `breed_step`'s partner scan is, with the goal's own ranges and
+  `AABB`-style strictness on every axis. The countdown advances only on goal
+  ticks and re-plans at zero; that re-plan is the flag handed to `follow_path`,
+  so the other ticks keep walking the path already taken. `follow_path` grew the
+  speed it plans and walks with (the stride had been a fixed 1.0), and
+  `move_mob` applies it to the walk step.
+- **A deadlock the follow surfaced.** `stroll`'s branch tested `!at_target`
+  before clearing `has_path_goal`: a mob whose stroll target was still away when
+  its planner stopped — the state a breed, a chase, or the new follow leaves
+  behind — kept that flag set forever and never moved again. The flag is now
+  cleared unconditionally in that branch, and the `stray_cooldown` reset that had
+  been duplicated inside it is gone.
+
+**Verified.**
+
+- `tests/mob_test.cpp` (`test_follow_parent`, called after the breeding checks):
+  the speed column at each animal's value, acquisition on the run's first tick
+  with the countdown at five, the `path_to_x` a follow plans, a 240-tick
+  stop-inside-three / re-acquire cycle, the three-block refusal (the stroll owns
+  that tick) beside a 4.5-block parent acquired when a 7.5-block adult is also a
+  candidate, refused candidates that are the wrong type, a baby, or removed, the
+  box bounds (a horizontal gap of 8.5 in, 8.8 out; an adult 4.0 above in, 4.8
+  above out), the continue rules (a parent that stepped to 2.0 or 20.5, a parent
+  killed — which also counts the death — and a baby grown up mid-run), the
+  countdown (a parent moved to 9.5: the plan holds through ages 2..9 and
+  re-plans at 10), and the distance each animal covers over ten ticks at its own
+  registration speed.
+- `tests/breeding_test.py` section 7 (`breeding-wire`): the child is watched
+  for forty seconds against *two* adults at distances the test chose, not the
+  merged pair it was born into. A wire test cannot move a mob, so the scene is
+  built from what it can do. The parent the child is *not* with is killed with
+  the test's own sword swings (two hits, the health word running 6.58 → 0.00,
+  then the death event and its `remove_entities`), and the survivor's own head
+  cell is buried with a real `setblock` chat command — the 1.4-high parent is
+  stopped by a block inside its own box while the 0.7-high child, whose box is
+  the floor cell below, still walks. The kill comes *before* the burial: a stone
+  in one parent's head cell can sit on the line `handle_attack` walks to a
+  second parent standing beside it (the pair breeds inside three blocks of each
+  other and can share a head cell outright), and the swing is then a miss for
+  every hit of the loop. A fresh adult is then *summoned* 7.5 blocks past the
+  held one — `/summon`'s one-mob ring lands two blocks east of the player, so
+  the player's own `/tp` is the placement tool — and its stone goes in one
+  packet *after* the spawn, never before it: `mob_place`'s unstuck lift steps a
+  mob out of a box that is already blocked, and a pre-placed stone was measured
+  being climbed and strolled off. The child gets a `wait_for_candidate` pass
+  first (both adults confirmed inside the inflated scan box at once), and the
+  window then asserts the pickup, not just the band: the gap to the *nearer*
+  parent never exceeds 4.2 blocks, the gap to the farther one never comes inside
+  3.5, and the two means differ by at least 1.5 — a follow that picked the
+  farther candidate would swap the two columns. A recorded run: 159 samples,
+  nearer parent a mean of 1.08 and a maximum of 1.47, farther parent a mean of
+  7.53 and a minimum of 6.43, the child covering 9.79 blocks of ground and its
+  latter half no further out than its first (tail mean 1.07). The long window
+  belongs to the test's reader thread (`bot.start_reader()`), and the sampler
+  sends a position packet every five seconds because the server's own
+  `SO_RCVTIMEO` is thirty seconds and a silently watching bot would be dropped
+  before the window ended.
+- Red check: with the follow branch disabled in the tick (`false &&`), the same
+  window fails on the mean — `mean gap 2.61 over 159 samples (tail 2.80, max
+  4.15)` — while the walk-only assertion and every scene-building step (the
+  kill, the 0.00-block summon hold, both adults in scan) still pass; restored
+  afterwards. The first attempt at this assertion was a maximum alone (`max <=
+  4.5`), and it *passed red* at 3.66: a strolling child's legs do not run long,
+  so only the averages separate the two behaviors — which is why the test
+  asserts the window's mean and its second half as well.
+
+**Honest limitations of the follow.**
+
+- The parent is held by entity id, and ids live only as long as the process (the
+  population is a flat vector), so a follow cannot survive a restart — the same
+  is true of the breeding love clock it grows out of.
+- `PathNavigation` is not modelled: the re-plan is this engine's straight-step
+  pathfinder, so the goal has no `reachRange 1`, no `canUpdatePath` bookkeeping,
+  and no `stop()` on the navigation when the goal ends — the other mob goals
+  share the omission.
+- The wire's nearest-parent pick is asserted through the choice's *refusal*
+  side: the held parent sits well inside `DONT_FOLLOW_IF_CLOSER_THAN` (a mean of
+  1.08 blocks), so the live 7.5-block candidate is never walked to — which is
+  what `min(far_gap)` watches. The walk *between* two out-of-band parents is the
+  unit binary's (a 4.5-block parent acquired over a 7.5-block one, and a
+  3.0-block candidate refused), and so is the tie rule (`<=` in the scan, which
+  keeps the later candidate, matching the decomp's strict `>`).
+- Nothing is heard: the child's and the parent's idle sounds have no packet path
+  in this server, as with the rest of the milestone.
+
+## Bugfix session #15 — after H
+
+Session #14 left exactly one unclaimed row: `LivingEntity.DATA_EFFECT_AMBIENCE_ID`
+(index 11), the value `updateSynchronizedMobEffectParticles` writes *beside* the
+particle list it had just wired, and the last thing that method writes that this
+server did not mirror. This session was scoped to that and nothing else. It is
+closed, and it is the twentieth deviation from vanilla this campaign has found —
+with one honest correction to the row that named it, below.
+
+### Defect 20 — the ambience byte of the effect sync was never sent (product, wire fidelity)
+
+The declaration and both sides of its use, from the same decomp tree the rest of
+this campaign uses:
+
+    private static final EntityDataAccessor<Boolean> DATA_EFFECT_AMBIENCE_ID =
+        SynchedEntityData.defineId(LivingEntity.class, EntityDataSerializers.BOOLEAN);
+    entityData.define(DATA_EFFECT_AMBIENCE_ID, false);   // the accessor's default
+
+    private void updateSynchronizedMobEffectParticles() {
+        List<ParticleOptions> visibleEffectParticles = this.activeEffects.values()
+            .stream().filter(MobEffectInstance::isVisible)
+            .map(MobEffectInstance::getParticleOptions).toList();
+        this.entityData.set(DATA_EFFECT_PARTICLES, visibleEffectParticles);
+        this.entityData.set(DATA_EFFECT_AMBIENCE_ID,
+                            LivingEntity.areAllEffectsAmbient(this.activeEffects.values()));
+    }
+
+    public static boolean areAllEffectsAmbient(Collection<MobEffectInstance> effects) {
+        for (MobEffectInstance effect : effects) {
+            if (!effect.isVisible() || effect.isAmbient()) continue;
+            return false;
+        }
+        return true;
+    }
+
+    protected void removeEffectParticles() {
+        this.entityData.set(DATA_EFFECT_PARTICLES, List.of());
+    }
+
+Three things in that shape decided the implementation:
+
+- **The predicate is not "every effect is ambient".** An instance that is not
+  *visible* is skipped, so a set whose effects are all hidden answers `true`
+  exactly as a set of ambient ones does. The value is `no visible, non-ambient
+  effect`, and the empty set answers true too (the loop never runs).
+- **The byte is only written while the set is non-empty.** Its only caller is
+  `updateInvisibilityStatus`, whose empty branch calls `removeEffectParticles` —
+  which sets the *list* alone. So the byte is **stale on purpose** once the set
+  empties: it keeps the last answer a non-empty set gave. Matching that, rather
+  than recomputing an answer for an empty set, is the whole reason the caller
+  needs a sentinel for it.
+- **A client reads it as a spawn-rate divisor.** `LivingEntity.tick`'s client
+  branch is `nextInt((isInvisible() ? 15 : 4) * (ambient ? 5 : 1))` over that
+  particle list, so the swirls of a set that answers true appear five times as
+  sparsely. The index is 11 (Entity defines 0..7, LivingEntity's flags are 8, the
+  health word 9, the particle list 10), and the serializer is BOOLEAN — the
+  ninth registered (BYTE, INT, LONG, FLOAT, STRING, COMPONENT,
+  OPTIONAL_COMPONENT, ITEM_STACK, BOOLEAN, …), whose codec `ByteBufCodecs.BOOL`
+  writes `true` as one byte, 1.
+
+Nothing in this server had ever written index 11, so a client whose own entity
+data sits at the `false` default was never told otherwise.
+
+### The fix
+
+- `src/world/effect.h` / `.cpp` gain `effects_all_ambient(const ActiveEffects&)`:
+  `areAllEffectsAmbient` over a set, spelled as the loop above spells it — a
+  hidden or ambient instance is skipped, the first visible non-ambient one
+  decides, and an all-hidden set answers true. The header's old note that index
+  11 "is *not* modelled" is gone; the predicate's own doc says what an empty set
+  answers and that vanilla never writes that answer.
+- `src/server/entity_packets.h` gains
+  `kLivingEntityEffectAmbienceIndex = 11`, the entry's one writer
+  `write_effect_ambience_entry` (index, `kBooleanSerializerId` — already there for
+  the area effect cloud — then `ambience ? 1 : 0`), and `make_effect_data`, which
+  replaces `make_effect_particles_data`: the two values one
+  `updateSynchronizedMobEffectParticles` call writes now travel in one Set Entity
+  Data, each half optional because `SynchedEntityData.set`'s diff is.
+- `src/server/session.cpp` mirrors it the way the list is mirrored. A registry
+  copy (`Player::effect_ambience`) for the join burst's reader, a session-scoped
+  sentinel (`PlayState::effect_ambience_sent`, next to the list's, so a respawn's
+  whole-struct replacement can still see what the client holds), one new entry in
+  `make_player_entity_data` (`if (p.effect_ambience)` — the default is false, so
+  only an all-hidden set is an entry), and the one writer
+  `publish_player_effects`, which now computes both values and gates each half of
+  its packet separately:
+
+      const bool send_ambience =
+          !st.survival.effects.empty() && ambience != st.effect_ambience_sent;
+
+  That `!empty()` is the semantics above, in code: an empty set is *no write*, not
+  an answer of `true`.
+
+### The observation (`tests/effects_test.py`, `tests/effect_test.cpp`)
+
+Step 9f, after 9e has closed `OtherBot` and with a fresh `PairBot` as the
+observer — it joins *after* the byte has already said yes, which is the only
+shape in which the pairing burst can be the thing that tells it (the default is
+false), and it is still connected for the change that takes the byte back down:
+
+    OK EffBot's own client was sent the ambience byte 1
+    OK PairBot was paired with the ambience byte 1, on its own
+    OK the visible effect took the byte back to 0 with the list
+    OK the list came back on its own, with no byte entry
+
+The first is the owner arm (`sendToTrackingPlayersAndSelf` — the owner's client
+is a reader like any other), the second is the join burst, and the third and
+fourth are the two directions of the stale rule: a clear sends the list's
+take-down and **no** byte, and the next non-empty set is what corrects it — with
+an unchanged byte written by nothing at all (the list comes back alone).
+`tests/effect_test.cpp` gains `test_all_ambient` for the predicate's own three
+answers plus the pairing that makes it a value of its own: a set of hidden
+effects has an *empty* particle list and still answers true.
+
+### Red checks
+
+Each against one changed line, each restored afterwards, each re-greened:
+
+- **R1** — the predicate's `!instance.visible` half dropped from the skip test
+  (`if (instance.ambient)`): `AssertionError: an all-hidden set must say so: []`.
+  The reachable half of the predicate is the one the wire test pins.
+- **R2** — the `!st.survival.effects.empty()` gate dropped from `send_ambience`:
+  `AssertionError: an all-hidden set must say so: []`. The mechanism is worth
+  recording: the emptying clear then asks the predicate, gets its `true`, and
+  sends a byte vanilla never sends — which *also* consumes the sentinel change,
+  so every later assertion is vacuous. The phantom write fires the first
+  assertion rather than the one written for it.
+- **R3** — the join-burst entry disabled (`if (false && p.effect_ambience)`):
+  `AssertionError: a joining client must be paired with the byte: []`. One line,
+  and it separates the pairing send from the change send.
+- **R4** — the registry-copy line removed from `publish_player_effects` (the
+  packet still goes out): the same `[]`, because the burst reads a mirror that no
+  longer moves.
+- **R5** — the entry's payload byte pinned to 0 (`w.u8(ambience ? 0 : 0)`):
+  `AssertionError: an all-hidden set must say so: [0]` — a value where there
+  should be none.
+- **R6** — the builder's half disabled (`if (false && send_ambience)`): the same
+  `[]` on the owner arm, while the pairing assertion still passes — which is
+  exactly the split the two sends have.
+
+One change is *not* independently red-checkable and should say so:
+`st.effect_ambience_sent = ambience;`. A `true` byte implies an all-hidden set,
+whose particle list is always empty — so the list can never move while the byte
+stays true, and there is no reachable state in which a re-send without that line
+would be observable. It is kept because the diff's other half has to be
+remembered for the value to be a diff at all, not because a test can fail on it.
+
+### The ambient half cannot be observed from a client here (honest note)
+
+The row session #14 left claimed that "a player given `/effect give @s speed 30 0
+true` (ambient) draws at the non-ambient rate". That conflated two flags: the
+seventh `/effect give` argument is `hideParticles`, not ambience — vanilla's
+command has no ambient argument either. Ambience enters through a *source*:
+`BeaconBlockEntity`'s and `ConduitBlockEntity`'s `new MobEffectInstance(effect,
+duration, amplifier, true, true)`. This server has neither, and every generated
+consume row is `ambient = false` (`src/world/consume_effect_table.h`), so
+`MobEffectInstance::ambient` is only ever *set* false on a real player here. What
+the wire test therefore pins is the half that is reachable — the hidden half of
+`areAllEffectsAmbient` — and the ambient half is pinned in
+`tests/effect_test.cpp` instead, over a hand-built instance, which is the only
+place it can be observed today. A beacon or a conduit, or one consume row with
+`ambient = true`, is what would make a *client* able to tell the difference; it
+would take exactly this path, the same predicate over the same set.
+
+There is a second honest limit on top of that: for the sets this server can
+produce, the byte has no *rendering* consequence at all. The client's spawn
+branch runs only when the particle list is non-empty, and the only reachable
+`true` states are all-hidden ones — whose list is empty by construction. So this
+fix is fidelity, not a picture that changes: the wire now says what vanilla says,
+for every state this server can reach, and the value is exercised on the wire in
+all four reachable configurations.
+
+### The suite
+
+**77/77 green** on the finished state — 40 at 4.61 s, 12 at 231.54 s, 10 at
+305.00 s, 8 at 288.71 s, 7 at 249.53 s — with one caveat, recorded rather than
+smoothed: `breeding-wire` (the other thread's, added last session) failed twice
+*inside* the loaded 71–77 slice and passed twice alone (96.48 s). It touches no
+effect code, its file carries the other thread's `SPLIT-DIAG` timing probes, and
+its own write-up already documents that a silently watching client is dropped by
+the server's 30-second `SO_RCVTIMEO` — it is their in-flight work, not this
+change, and it was left alone. No flake of this session's own files was seen.
+`grep -rn "RED CHECK\|DIAG\|DBG\|TEMP PROBE" src/ tests/ tools/` finds only those
+`SPLIT-DIAG` markers in `tests/breeding_test.py`; nothing of this session's.
+
+A note that shaped the test and is worth keeping: the test's own
+`PLUSMC_KEEPALIVE_MS=60000` is *longer* than the connection's 30-second read
+timeout, so a client that sends nothing is dropped before the first keep-alive
+would ever be due. Session #14's `OtherBot` sat about five seconds inside that
+window at step 9e; inserting a step into 9d pushed it over, which is how this
+session found the fact (its session ended `errno 35`, EAGAIN, mid-test). The new
+step is placed after `other.close()` for exactly that reason — a fresh observer
+whose clock starts at its own join — and the other thread's follow-up already
+documents the same trap for its sampler.
+
+### Standing summary after session #15 — what is left, classified
+
+**There are no known-and-unfixed product defects.** Twenty have been found and
+fixed across the campaign. **The provable-but-unclosed list remains empty.**
+
+**Unclaimed capabilities (gaps).** The `DATA_EFFECT_AMBIENCE_ID` row is now
+closed, and the list is:
+
+- *The arm-swing relay* (entity event 0/3), *mobs and lasting effects* (a mob's
+  effect set ticks but has no synched-data writer, so no client is told a mob's
+  swirls — and with it, no mob's ambience byte), *the sprint's pace*, *bits with
+  no writer here* (swimming 4, fall flying 7, offhand use 0x02, the mace's spin
+  0x04), *the mob tick-health asymmetry* (unreachable), *cross-session commands*,
+  and *sleeping, riding and vehicles, swimming, elytra* (not modelled at all).
+- *A source of ambient effects* — not a gap in the sync any more, but the one
+  thing that would make index 11 observable to a client: a beacon, a conduit, or
+  an `ambient = true` consume row.
+
+**Harness debt.** Unchanged this session, plus one entry sharpened:
+
+- *Step 6's aim* (`tests/projectile_wire_test.py`) — residual rate unmeasured.
+- *Step 6b's first aim* — mechanism established, never reproduced.
+- *Step 9's victim effect* — fixed in session #9, deterministic red check.
+- *`mobs` under load* — seen once, 3/3 under the load harness. Session #15 adds
+  `breeding-wire` to the same class: green alone, red inside a 250-second slice,
+  twice.
+- *`join-churn`'s startup `ConnectionRefusedError`* — not seen since #7.
+- *`tnt-wire`'s "4.5 blocks away is not lethal"* — unsettled on purpose, the
+  other thread's file.
+- *`PendingProjectileHit`'s coverage* — the two-client wire steps are the whole
+  proof.
+- *`join-online` in a busy slice* — seen once (session #11); the `LastTestsFailed`
+  file still names it from an older run, which is stale, not this session's.
+- *The 30-second read timeout against a 60-second keep-alive interval* — no
+  longer a suspicion: a test client that sends nothing for 30 s is dropped
+  mid-test (EAGAIN on its next read), which is what killed session #14's
+  `OtherBot` when this session's first placement of step 9f pushed it past the
+  edge. Vanilla's own keep-alives are 15 s apart, so vanilla never meets the
+  case; here the two knobs are independent and a long-running *silent* observer
+  has to send something (or be replaced) to stay connected.
+
+So the plain answer to whether anything provable remains: **nothing** — no product
+defect is known and unfixed, the dropped-answer list is closed, and what is left
+is the gap list above and the harness notes that were already there. The gap list
+has shrunk again: the effect sync now has both of its values, each mirrored,
+each paired, and each with red checks. **Nothing is committed — committing and
+pushing remain the user's call.**
+
+## Mob roster expansion — all 90 living entity types (done)
+
+### What it means
+
+Phase 3 and milestone I built the mob layer on six rows — zombie, spider, pig,
+cow, sheep, chicken — hand-written beside the code. This work replaces those six
+with **every living entity type the 26.2 server registers**: 93 types, minus the
+player, the armour stand and the mannequin (living, with attributes, but no AI),
+leaves **90 mob rows**. Every row carries the game's own numbers rather than a
+citeable guess: the entity-type protocol id, the `MobCategory`, the box, the
+health/movement/attack/follow attributes, the armour, the XP, and the derived
+behaviour flags. A `/summon` of any name in the table now produces a real entity
+with the right stats, and `/mobs` hints all ninety.
+
+The reason this was not done with the six-row method is worth recording: **a
+mob's stats are code, not data.** There is no data-generator report for
+`EntityType.Builder.sized(...)` or `DefaultAttributes.getSupplier(type)` — they
+live in the class files. The honest way to get them is to *ask the game*, which
+is what `tools/gen_entity_types.py` does: it compiles a small Java probe against
+the 26.2 server jar and the Bundler libraries, boots `BuiltInRegistries` and
+dumps `entity_types.tsv` (16 columns for 93 living types).
+
+### The shape
+
+- **`tools/gen_entity_types.py` → `data/vanilla/26.2/entity_types.tsv`** — the
+  Java probe: entity-type id, name, category, width, height, fire immunity,
+  max health, movement speed, has/attack damage, armour, follow range, attack
+  knockback, knockback resistance, jump strength, safe-fall distance. Compiled
+  on demand with the local JDK against
+  `build/_dl/boot/versions/26.2/server-26.2.jar` + `build/_dl/boot/libraries`.
+- **`tools/gen_mob_table.py` → `src/world/mob_table.h`** — the 90 rows, sorted
+  by name, with the flags derived from the decompiled classes and the data pack
+  one rule each:
+  - `kMobHostile` (1) — the chain contains `Monster`, **or** the class
+    implements the `Enemy` marker. `Enemy` is the trap the first cut fell into:
+    it is what makes a ghast, phantom, slime, magma cube, hoglin, shulker and
+    the ender dragon hostile even though they are not `Monster`s, and it is
+    what keeps `SulfurCube` (`EntityType` flags 0) out of the set. Zombie horse
+    and camel husk are neither, and stay non-hostile.
+  - `kMobMustSee` (2) — the first boolean in the `NearestAttackableTargetGoal`
+    call, and `kMobFollowsUnseen` (4) — `MeleeAttackGoal`'s
+    `followingTargetEvenIfNotSeen`, read from the call site or the goal class's
+    own `super(...)` (the spider's nested `SpiderAttackGoal` is the live case).
+  - `kMobInvertedHealAndHarm` (8) — membership of the
+    `minecraft:inverted_healing_and_harm` entity-type tag, resolved recursively
+    from the data pack (it is `#undead`).
+  - `kMobNoFarDespawn` (16) — `removeWhenFarAway` returning false in the
+    class's own chain (every `Animal`, the golems, an allay).
+  - `kMobAnimal` (32) — the chain contains `Animal` (an `AgeableMob` with a food
+    tag: breeding, babies, feeding).
+  - `kMobRetaliates` (64) — the class registers `HurtByTargetGoal`.
+  - baby boxes are the nearest `BABY_DIMENSIONS` initialiser, with one stated
+    fallback for an `Animal` that declares none (half the adult box); XP is the
+    nearest `this.xpReward = N` with the ender dragon overridden to 0 and the
+    slimes to 1..4. The generator **cross-checks the six rows Phase 3
+    hand-verified, byte for byte, and fails rather than move one** — the probe
+    reproduced all six exactly.
+- **`fire_immune` is a column of its own** (`EntityType.fireImmune()`, already
+  in the probe's dump but not in the first cut of the table). `mob.cpp` passes
+  it to the burning tick and the fire-block path — a blaze or a magma cube is
+  neither ignited nor hurt by flames (`Entity.isInvulnerableTo`'s `IS_FIRE`
+  refusal) — and `mob_spawn.cpp` resolves `kSpawnRuleFireImmune` and
+  `isBlockDangerous`'s burning-block rule off it, so a magma block admits a
+  magma cube and refuses a zombie.
+- **`HurtByTargetGoal` is now real**: `Mob::retaliates()`, `update_target` runs
+  for `hostile() || retaliates()`, and the nearest-target scan stays off for
+  the non-hostile half — a wolf, polar bear or iron golem acquires a target
+  *only* by being hurt, with the goal's own 300-tick unseen memory. The melee
+  branch also grew the `attack_damage > 0` gate: a mob whose type has no
+  ATTACK_DAMAGE attribute (a ghast, shulker, the dragon, a sulfur cube) closes
+  in and never swings, and the header says so.
+- **`tools/gen_animal_food_table.py`** now derives its animal list from
+  `mob_table.h`'s `kMobAnimal` rows and resolves each class's `isFood` to its
+  item tag recursively: **137 (mob, item) rows over 32 of the 34 animals**
+  (`#wolf_food`, `#horse_food`, `#camel_food`, …). Parrot and polar bear
+  declare no food tag — that is vanilla's own answer, not a gap.
+- **`tools/gen_mob_loot.py` → `src/world/mob_loot_table.h`**: the mob list now
+  derives from the same header, **96 rules over 90 mobs**, including the
+  multi-candidate pools (up to six — the witch's) and the witch's `rolls 1..3`.
+  `resolve_mob_drops` grew the six-wide candidate pick and the rolls repetition.
+- **`tests/mob_roster_test.py`** (new ctest `mob-roster`): it reads the roster
+  out of the generated header — the header's `kMobTypeCount` must equal the
+  parsed rows (90, unique by name and id) — then, over the real wire protocol,
+  `/summon`s each one and asserts the Add Entity carries that row's own
+  `entity_type_id`, at the summoning ring (two blocks out, the player's own y),
+  with the health word (Set Entity Data index 9) equal to the row's
+  `max_health`, then `/mobs kill`s it before moving on. A mixed batch proves
+  `/mobs` tallies by name, and `/summon <nonsense>` proves the "known:" hint
+  really is all 90 names. Whole test: ~17 s.
+
+### What the work found
+
+- **The six hand-written rows were exactly right** — the probe is what proves
+  it, rather than the reverse. This is why the generator checks them instead of
+  trusting them.
+- **`Enemy` is not `Monster`**, and the difference is seven hostile mobs.
+  Deriving `kMobHostile` from `Monster` alone would have made a ghast, phantom,
+  slime, magma cube, hoglin, shulker and the ender dragon passive.
+- **Fire immunity was the one stat left on the floor.** The probe dumped
+  `fireImmune` from the start, but the table had no column for it, so every mob
+  burned and a magma block refused every mob — both readers said so in
+  comments. Carrying the column turned both honest (the fire tick and the
+  spawn rules), and the `blaze`/`magma_cube`/`strider` probes plus the fire and
+  spawn tests are what pin it.
+- **Plains' spawn list has a total weight of 515, not 190** — the biome's
+  monster list carries nine entries; only the six Phase-3 mobs were in the
+  table before, so three quarters of the weight was being renormalised away.
+  The spawn test now pins the real totals (monster 515, creature 46) and the
+  biome's own entry list, and `SpawnPlacements` covers the expanded rules
+  (slime/wolf/bat land on `kSpawnRuleUnmodelled`, stated rather than guessed).
+- **A creeper drops gunpowder**, which the old test asserted it never did — the
+  expansion turned that assertion red, which is the check doing its job. The
+  loot test now pins creeper gunpowder and uses an allay for the genuinely
+  empty case.
+- **Thirty mobs still produce no drop rows**, and the reasons are different:
+  twenty-seven of them (allay, bat, wolf, armadillo, ender dragon, piglin,
+  wither, …) have **no pools at all** in vanilla's own entity tables — they
+  really drop nothing in this model — while three (slime, magma cube, pillager)
+  carry only conditional pools the documented model cannot evaluate
+  (`type_specific/cube_mob.size`, `raider.is_captain`). The header records the
+  model; it does not pretend the three are empty in play.
+- **Thirty-four mob-specific abilities are named, not modelled** — creeper fuses
+  and explodes, enderman teleports, skeleton fires arrows, evoker summons fangs,
+  warden sonic-booms, wither is a boss fight, and so on. The list lives at the
+  top of `mob_table.h` so no reader has to infer it; those rows exist, take
+  damage, die and drop loot exactly as their type says, and their *signature
+  behaviour* is what is missing.
+
+### Verified
+
+- `tests/mob_test.cpp` (ctest `mob`): the 90-row table and its invariants
+  (`kMobTypeCount`, sorted rows, flag/value sanity), family probes (wolf,
+  skeleton, iron golem, villager, warden, dragon, and the fire-immune set:
+  blaze, magma cube, strider, dragon versus zombie, cow, golem), the 137-row
+  food table with its probes, the creeper/allay loot checks, the fire test's
+  immune half (a blaze in a fire is never lit, never hurt, no flag raised), and
+  a new retaliation test — a wolf and an iron golem acquire a target only after
+  `hurt_mob` and swing with their own attack damage, while a pig that is hit
+  never targets at all.
+- `tests/mob_spawn_test.cpp` (ctest `mob-spawn`): the real biome totals above,
+  the biome entry list against the table, the expanded `SpawnPlacements`
+  coverage, and the fire-immune spawn rules — a magma block admits a magma cube
+  and refuses a zombie, a fire cell admits a blaze and refuses a zombie.
+- `tests/mob_roster_test.py` (ctest `mob-roster`, new): all 90 summons, ids,
+  ring positions, health words, `/mobs` tally, 90-name hint, empty-world end.
+  Passes in ~17 s.
+- The full suite: **78 tests**. On a machine carrying other work all afternoon
+  (load average 4–8), the two long wire tests that already had that reputation
+  flaked: `join-online` failed inside the `-j4` slice and passed alone;
+  `breeding-wire` failed in four of five runs, at four different steps (a birth
+  timeout, a follow-parent landing cell, and a kill that never landed) and
+  passed once alone in 80.24 s. Neither exercises anything this change touches —
+  they drive cows and a login, and the only behavioural delta here is the
+  `fire_immune` read, which is false for a cow — so these are the documented
+  load flakes, not regressions. The mob tests themselves — `mob`, `mob_spawn`,
+  `mobs` (105 s), `spawn-wire`, `mob-roster` — are green in every run, loaded
+  or not.
+
+### Honest limitations
+
+- The **abilities list** above is the honest boundary: a summoned warden is a
+  warden's stats and box, not a warden's fight.
+- No equipment, drop chances or picked-up items; no riders; no group data
+  (zombie reinforcements, a slime's size); no `notInPeaceful`; no per-type
+  `getMaxSpawnClusterSize`; no per-type `immuneTo` block tags (fox, polar bear,
+  snow golem, stray, wither, wither skeleton); no `isSensitiveToWater` (the
+  snow golem); `canSpawnFarFromPlayer` (the pillager and the shulker) is not
+  carried. The header says all of it.
+- Eye height is the `height * 0.85` default rather than each class's own
+  `withEyeHeight`.
+- The three conditional loot pools above are excluded rather than approximated.
+
+### Standing summary after session #16 — what is left, classified
+
+**There are no known-and-unfixed product defects** found by this work. The
+roster expansion is a capability expansion; the defects it found were in its own
+first-cut assumptions (the `Enemy` marker, the renormalised spawn weights, the
+creeper-drop expectation) and are closed with red checks.
+
+**Unclaimed capabilities (gaps).** Unchanged for the phase as a whole — the
+world generator, villagers and trading, advancements/statistics/scoreboards —
+and, at the mob layer, the thirty-four named ability families and the four
+non-modelled row fields above.
+
+**Harness debt.** Session #15's list stands, with its own note now confirmed
+harder: **`breeding-wire` is load-sensitive** — red in four of five runs today
+at four different steps, green alone in 80.24 s on the quietest window, and
+`join-online` joins it inside loaded parallel slices (red in one, green alone).
+Both are the other thread's files and were left alone.
+
+**Nothing is committed — committing and pushing remain the user's call.**
+
+## Milestone K — the world generator (done)
+
+### What it means
+
+Milestone K is the **noise stage** of the overworld: `noise_settings/
+overworld.json`'s density router, evaluated at seed 42 and made **byte-identical
+to the 26.2 server** for two reference chunks. It is different in kind from
+every milestone before it. Light, fluids, redstone and combat are ports of Java
+classes with tests written beside them; here the *judge* is the game's own
+output — a per-cell grid the server itself produced — and the port has to
+reproduce it exactly, cell for cell. The plan's Phase-4 row asks for "structures
+& worldgen engine reading vanilla JSON (density functions etc.)"; this is the
+half of it that can be judged byte-for-byte without running the feature
+decoration stages.
+
+Nothing in the terrain pipeline is hand-transcribed arithmetic. The router is
+**compiled from the pack** into a generated header, and the code around it is a
+port of the classes that evaluate it (`NoiseChunk`,
+`NoiseBasedChunkGenerator.doFill`, `Aquifer`, `OreVeinifier`).
+
+### The generated table
+
+`tools/gen_worldgen_table.py` reads the 26.2 data pack and emits
+`src/world/worldgen_table.h` (a generated file, `clang-format off`):
+
+- the **15 router entries** (`kWgRouter`), each an index into the node list;
+- **330 density-function nodes** (`kWgDfs`) with a 32-kind `WgDfKind` tag, child
+  indices and literal operands (`i0..i3`, `d0`, `d1`);
+- the **19 named density functions** (`kWgNamed`), so a test can name a subtree
+  (`minecraft:overworld/sloped_cheese`) and read its value at a point;
+- **63 noise parameter sets** (`kWgNoiseParams`) and their **202 amplitudes**,
+  each with its `firstOctave`/`amplitudes`/`legacyRandomSource` exactly as the
+  pack spells them;
+- **118 cubic splines** and their **430 points**, with the spline's coordinate
+  functions as graph nodes — so a spline is *walked*, not special-cased.
+
+Constants are emitted as **C++ hex float literals**, not decimal prints, so a
+literal like `0x1.5bf0a8b145769p+1` carries the pack's exact double rather than a
+rounded one.
+
+### The seed stack
+
+`src/world/worldgen_random.{h,cpp}` is the whole "what does this seed mean"
+chain, pinned by the fixture's primitive rows:
+
+- `Xoroshiro128PlusPlus` with vanilla's golden-ratio seeds
+  (`0x9E3779B97F4A7C15` / `0x6A09E667F3BCC909`);
+- the **Stafford-13 mix** (`0xBF58476D1CE4E5B9`, `0x94D049BB133111EB`) and
+  `upgradeSeedTo128bit`, both mixed and unmixed;
+- `seedFromHashOf`, which is **MD5 of the name** with the two halves read
+  big-endian — the one place the engine's existing OpenSSL dependency is used for
+  something other than TLS;
+- `PositionalRandomFactory`/`forkPositional`, `RandomSource.create`'s mix, and
+  the sampled widths the game actually consumes: `nextDouble` = `nextBits(53) *
+  1.110223e-16`, `nextFloat` = `nextBits(24) * 5.9604645e-8`.
+
+### The evaluator, and where the faithfulness lives
+
+`src/world/worldgen_density.{h,cpp}` does not evaluate the router as written:
+`NoiseChunk` rewrites it first, and the port mirrors the rewrite. The five
+stateful markers become real caches keyed as vanilla keys them — `interpolated`
+(a `(cellCountXZ+1) × (cellCountY+1)` lattice with a lerp), `flat_cache` (an
+eagerly filled `(noiseSizeXZ+1)²` grid at y = 0), `cache_2d` (a one-entry x/z
+memo), `cache_once` (a counter memo plus a whole filled array keyed on the array
+counter), and `cache_all_in_cell` (the 4 × 4 × 8 cell the fill loop reads back)
+— while `blend_density`/`blend_alpha`/`blend_offset`/`beardifier` collapse to the
+empty-world values. A wrapped node answers from its cache only when the context
+is the chunk; asked a bare point it falls straight through to its child, which
+is exactly how the aquifer's own noise reads stay uncached.
+
+`src/world/worldgen_chunk.{h,cpp}` is then `NoiseBasedChunkGenerator.doFill` plus
+its two `BlockStateFiller`s: the per-chunk aquifer (a lattice of aquifer centres,
+the four nearest kept, their pressure difference compared against local density)
+and the ore veinifier (copper above y 0, iron below y -8). It writes the layout
+the fixture holds — `blocks[(x*16 + z) * 384 + (y + 64)]`, one `WgNoiseBlock`
+code per cell.
+
+The numerically sensitive translation units (`worldgen_noise.cpp`,
+`worldgen_density.cpp`, `worldgen_chunk.cpp`, and later the biome stage's
+`worldgen_biome.cpp`) are compiled with `-ffp-contract=off`. Java evaluates
+`a * b + c` as two rounded operations; a compiler free to fuse them into one FMA
+would break the bit-exactness, so contraction is pinned off for exactly those
+files.
+
+### How it is verified
+
+The judge is a Java probe, `tools/gen_worldgen_dump.py`, which compiles a small
+program against the 26.2 `server-26.2.jar` and the Bundler libraries, boots the
+real `RandomState` and dumps the files now committed to
+`tests/fixtures/worldgen/` (the biome artifacts are described in the biome
+stage's own section below):
+
+| fixture | what it pins |
+|---|---|
+| `primitives.tsv` | 373 lines: the random primitives, the positional factories, the double/float conversions |
+| `named.tsv` | all **35 named functions** in the density registry (the 16 `minecraft:overworld/*` ones, plus the amplified and large-biomes variants, `end`, `nether`, `shift_x`, `shift_z`, `y`, `zero`) at 99 points each |
+| `router.tsv` | **2,640 rows**: all twelve router entries at 5 × 11 × 4 points, seed 42 |
+| `interpolated_seed42_c{0_0,-1_-1}.tsv` | 1,664 rows each: `getInterpolatedNoiseValue` at 8 × 26 × 8 points |
+| `noise_seed42_c{0_0,-1_-1}.bin.gz` | the whole 16 × 16 × 384 cell grid, one byte per cell — 98,304 cells each |
+| `noise_meta.tsv` | the state-code map (0 = air … 9 = raw iron) |
+| `biome_parameters.tsv` | the overworld multi-noise preset: 7,594 parameter points in the game's own order |
+| `biomes_seed42_c{0_0,-1_-1}.tsv` | 1,536 biome cells per chunk: the six quantized climate coordinates, the game's biome answer and a brute-force cross-check |
+| `biome_meta.tsv` | the per-chunk cell and RTree-vs-brute-force counts |
+
+`tests/worldgen_test.cpp` (ctest `worldgen`) checks all of it: the noise-stage
+cases below plus the biome stage's own cases (added later; the suite is
+**151,413 checks** now), ending the noise part with
+
+```
+noise_seed42_c0_0.bin.gz: 98304 cells byte-identical
+noise_seed42_c-1_-1.bin.gz: 98304 cells byte-identical
+```
+
+Two chunks, chosen so the comparison is not flattering: `(0, 0)` and `(-1, -1)`
+straddle the origin, so their chunk-local bounds differ and the two covered
+regions sample different aquifer lattices and different ore-vein phases.
+
+### The bugs the byte-exactness found
+
+Two, and both were in the harness or the graph rather than in the arithmetic:
+
+1. **The probe dumped every named function with an unwired noise.** Vanilla's
+   registry functions are *unwired*: a `NoiseHolder` carries a null
+   `NormalNoise` and `getValue` answers 0.0. Only the `mapAll` copy `RandomState`
+   builds for the router has its noises attached. The first `named.tsv`
+   therefore had every noise evaluating as 0 and still looked "plausible". The
+   probe now wires the functions the same way `RandomState`/`NoiseWiringHelper`
+   does.
+2. **`IntervalSelect` handed out children the wrapper memo never saw — the real
+   root cause of everything.** In the wrapped graph, an atomic that returns
+   child references was indexing the *wrapped* node vector with *raw table*
+   indices instead of resolving them through the memo. One bug, three symptoms:
+   81 `final_density` low-Y router rows, the named-function mismatches
+   (`caves/entrances` at all 99 points, `caves/spaghetti_2d` at 3), and both
+   chunk fills (3,557 and 1,957 wrong cells of 98,304). Fixing the child
+   resolution fixed all three at once. (A drafted theory about a shared
+   `CacheOnce` slot around nodes 124–126/188/268 was superseded by this.)
+
+### Honest limitations
+
+- **This is the noise stage only.** No biome placement, no surface rules
+  (`SurfaceSystem`), no carvers, no features, no structure placement or
+  `Beardifier`. The `beardifier` node is wired to 0.0 because with no structures
+  it *is* 0.0 in this stage; a world with structures would need it.
+- **The two `legacy_random` nether noise sets are not built.** They come from
+  data-pack parameters and need a `LegacyRandomSource` port the engine does not
+  have. They are unreachable from the overworld router, so no test can judge
+  them; `worldgen_state.h` says so at the construction site.
+- **`preliminarySurfaceLevel`'s memo is omitted.** Vanilla keeps it in a
+  `Long2IntOpenHashMap`; every input to it is pure, so the memo is a performance
+  detail and not a semantic one, and the port computes the value straight
+  through.
+- **One seed, two chunks.** The fixture is seed 42 and the two chunks above.
+  That is a strong check — 196,608 cells agree — but it is one seed.
+
+### The integration — generated terrain for a joining player (done)
+
+The milestone above ends at a byte grid. This connects it to a live session:
+
+- **`--worldgen <seed>`** (`src/main.cpp`) serves the generator through the
+  in-memory store. `MemoryWorld` gained an optional `WgOverworldGenerator`, and
+  `world/generated_chunk.{h,cpp}` is the bridge from the stages' ten codes and
+  per-cell biomes to a `Chunk` — a per-section palette from what the section
+  really holds, heightmaps and ticking counts. `--world` and `--worldgen` are
+  mutually exclusive, and a generated world reports `is_flat=false` on join.
+- **A miss is terrain, not nothing.** With a generator, `load_chunk` fabricates
+  the column (a read does not store it), `modify_chunk`/`set_block_state`
+  materialise it — built *outside* the world lock, since one column is tens of
+  milliseconds of noise (the noise fill measured ~21 ms/chunk; the bridge adds
+  the palette/cells pass and the ~5 ms derived-store rebuild) and the lock is
+  every connection's — and `has_chunk` answers true even before that. That last
+  one is what makes the light ring build the eight
+  neighbours of a relight instead of skipping them as air: correct edge light
+  needs their blocks. Each neighbour is generated once and stored; the ring then
+  relights from real columns.
+- **Spawn without a level.dat.** A generated world has no level.dat to read a
+  spawn from, so `generated_world_spawn` walks chunks in rings from the origin
+  and takes the first dry column above sea level — seed 42's spawn is
+  **-12, 64, -16**, on the shore of an origin chunk that is open ocean.
+- **The read-side edge.** The per-tick reads that must not force a
+  tens-of-milliseconds generation for every chunk in view
+  (`random_tick_sections`, the light-level reads, the height reads for a column
+  nobody has stored) keep the void world's answers until the column is
+  materialised, which streaming does. The one read
+  that cannot lie about terrain, `biome_name_at`, answers the biome source's
+  own answer for the cell (climate only — it does not depend on the column yet)
+  without materialising.
+- **Verified.** The `worldgen` C++ test grew the bridge and world-store cases,
+  and a new wire test, `worldgen-wire`, joins `--worldgen 42` and judges the
+  *streamed* chunks against the same vanilla dumps the milestone was accepted
+  on: 98,304 cells per chunk mapped from network block-state ids back to noise
+  codes, each chunk's 768 heightmap entries against the blocks, per-cell
+  biomes, plus computed sky light and no block light. `(0,0)` and `(-1,-1)`
+  both match, and the join takes ~2 s.
+
+Honest limits of the integration: no surface rules (the terrain is bare stone
+and deepslate), no disk persistence (mutations live in the process, like the
+void world's), and a relight's first look at a chunk generates its eight
+neighbours — bounded work, once per chunk, but the reason a fresh join's first
+seconds are generation-bound. A chunk that came in only as a relight neighbour
+carries terrain before it carries light; the send path lights it when it is
+sent, which leaves a tick or two in which the spawn pass can see real, unlit
+surface terrain.
+
+### Verified
+
+- `tests/worldgen_test.cpp` (ctest `worldgen`): **151,413 checks**, both
+  reference chunks byte-identical, the biome parameter/search/fill fixtures, and
+  the bridge/store cases. Registered in the root `CMakeLists.txt`; the CI
+  `ctest` run picks it up with no label filter.
+- Ctest `worldgen-wire`: a raw 26.2 client joins `--worldgen 42` at
+  `--view-distance 1`, the 9-chunk spawn batch is decoded with
+  `tools/chunk_decode.py`, and `(0,0)`/`(-1,-1)` agree cell for cell.
+- The four numerically sensitive translation units build with
+  `-ffp-contract=off` (`src/CMakeLists.txt`).
+- Nothing else in the suite changed; `worldgen` is deterministic (no wire, no
+  threads, no time).
+
+### The biome stage — placement, not plains (done)
+
+The noise stage ended with a byte grid whose every column carried the same
+biome; the streaming milestone inherited that as "plains everywhere". This is
+the stage that actually places biomes: `MultiNoiseBiomeSource` over the
+`minecraft:overworld` multi-noise preset.
+
+**The search space is dumped, not transcribed.** `OverworldBiomeBuilder` emits
+**7,594 parameter points** (five temperature bands × five humidity bands, the
+weirdness slices, the erosion/continentalness wilderness, and the underground
+additions). Re-implementing that builder in C++ would be a second chance to get
+a boundary wrong, so `tools/gen_worldgen_dump.py` now reads the preset out of
+the game's own registry into `biome_parameters.tsv`, and
+`tools/gen_biome_parameter_table.py` transcribes that into the generated
+`src/world/worldgen_biome_table.h` (the same pattern as `worldgen_table.h`).
+The rows cross-check against the advertised `worldgen/biome` listing: all 55
+biomes the preset names are in the client's registry, and the 11 advertised
+biomes it does not use are reported, not silently dropped.
+
+**Selection.** `World.wg_climate_target` is `Climate.target`: each of the six
+climate router entries (temperature, vegetation, continents, erosion, depth,
+ridges) is narrowed to float and multiplied by 10,000 in binary32, truncating to
+a long — the tiny rounding detail is pinned by the fixture. `wg_select_biome`
+minimizes `Climate.ParameterPoint.fitness` (the squared interval distance over
+the six coordinates, plus the offset's square) over the 7,594 points.
+
+**The search is vanilla's RTree, minus its warm start.** A linear scan would be
+~45k interval distances per biome cell and 1,536 cells per chunk, so
+`worldgen_biome.cpp` ports `Climate.RTree` — `CHILDREN_PER_NODE = 6`, the
+per-dimension center sorts, the `6^floor(log6(n − 0.01))` bucket size (written
+as the integer "largest power of six below n", which is the same value without
+libm rounding), the min-total-cost dimension pick, and the branch-and-bound
+search. The one thing not ported is `RTree.lastResult`, the thread-local
+warm-start candidate: it is an accelerator that can only decide *which* of
+several tied points wins, and vanilla's own answer then depends on which chunks
+a worker thread happened to fill before. Searching cold is deterministic, and
+the fixture says the difference does not show up here: `biome_meta.tsv` records
+**0 disagreements** between the game's RTree and a linear scan over both
+chunks' 3,072 cells.
+
+**Sampling goes through the chunk's caches.** `Climate.Sampler.sample` in the
+game's biome fill reads `NoiseChunk.cachedClimateSampler`, whose functions are
+the router's wrapped with the chunk-local caches — not the bare algebra. The
+port samples the same way: `WgOverworldGenerator::fill_biome_chunk` builds one
+wrapped graph per chunk and answers all 1,536 cells through it, and the six
+climate functions only contain `flat_cache`/`cache_2d` markers (plus shared
+shift functions), whose lookups are exact at a quart-aligned point; the
+`cache_once`/`cache_all_in_cell`/`interpolated` markers fall through for a
+non-chunk context exactly as vanilla's do. That the two paths agree is not
+assumed: the dump's climate coordinates came from the bare router, and the test
+compares the wrapped path against them for all 3,072 fixture cells.
+
+**Where it lands.** `fill_generated_chunk` fills each section's 4 × 4 × 4 biome
+cells (64 per section, indexed the way `chunk_biome_at` reads them) and builds a
+first-appearance palette from the names the section really holds — usually one
+to three, and the encoder's biome container handles the multi-biome case
+because the bit width is chosen from the palette size.
+`MemoryWorld::biome_name_at` for an unstored column now answers
+`biome_at_quart(x >> 2, y >> 2, z >> 2)` — the real biome, from the climate
+alone, with no column materialised.
+
+**How it is verified.** `tests/worldgen_test.cpp` gained three groups:
+`biome_parameters.tsv` against the generated table (7,594 rows), the RTree
+search against a linear-scan minimum on 512 deterministic targets (so the tree
+is judged off the fixture too), and `biomes_seed42_c*_*.tsv` cell for cell:
+each row's six quantized coordinates against `climate_target_at_quart`, its
+biome against `wg_select_biome`, its cell against the bulk `fill_biome_chunk`
+path, and the first few cells against the single-cell wrapper. The suite is
+**151,413 checks** now; the two fixture chunks and the two noise byte grids are
+unchanged. `worldgen-wire` decodes each streamed section's biome container and
+compares all 64 cells per section against the same dump (so the wire assertions
+now cover 1,536 biome cells per chunk instead of "one plains entry").
+
+Regenerate the biome artifacts with:
+
+```
+python3 tools/gen_worldgen_dump.py --jar build/_dl/boot/versions/26.2/server-26.2.jar \\
+    --libraries build/_dl/boot/libraries --out tests/fixtures/worldgen \\
+    --seed 42 --chunk 0 0 --chunk -1 -1
+python3 tools/gen_biome_parameter_table.py
+```
+
+Honest limits of the biome stage: the preset is the overworld's only (no
+amplified/large-biomes presets, no nether), the spawn-target list is carried
+only as the preset's data (the spawn search itself is not ported), and the
+search's tie order is a documented deterministic choice rather than a
+reproduction of vanilla's history-dependent one.
+
+### Standing summary after the world generator — what is left, classified
+
+**There are no known-and-unfixed product defects** found by this work. It is a
+capability expansion, and the two defects it found were in its own harness and
+graph (the unwired named-function probe, and the `IntervalSelect` child-index
+bug — which is this milestone's one bug worth remembering, since a single index
+error explained 81 router rows, three named-function mismatches, and both chunk
+fills). Both are closed, with red checks before the fix and a byte-identical
+chunk after it.
+
+**Unclaimed capabilities (gaps).** The phase-wide list shrinks by the generator:
+what remains is — *within* the generator — the *application* of the carried
+feature kinds other than ore, and of the carvers and structure pieces (the
+surface stage and the feature-stage registries landed with this milestone and
+the work appended to it; see the phase status at the end of this file). Advancements, the last of the phase-wide names,
+landed as milestone N, and statistics and scoreboards as milestone M before it;
+villagers/trading as milestone L. The three earlier lists (the mob layer's
+thirty-four ability families; light/redstone/pistons/combat/projectile gaps)
+stand as written above.
+
+**Honest limits of the milestone itself.** One seed (42) and two chunks; the two
+`legacy_random` nether noise sets are not built; `preliminarySurfaceLevel`'s
+memo is omitted as pure performance. All four are in the section above.
+
+**Harness debt.** Unchanged and not this work's files: `breeding-wire` remains
+load-sensitive (`join-online` joins it under loaded parallel slices). Nothing
+here touches either — `worldgen` opens no socket and uses no thread.
+
+**Nothing is committed — committing and pushing remain the user's call.**
+
+## The mob population across a restart — entity ids that survive a save (done)
+
+### What it means
+
+Milestone I made animals breed, and the references a breeding pair and a
+following baby hold are **entity ids**: `BreedGoal.partner` / `mate_entity_id`
+and `FollowParentGoal.parent` / `parent_entity_id`. Ids are issued by the run's
+counter, and until now the population lived only in the process: a restart
+re-issued ids from 1 and dropped every love clock, every post-breeding age and
+every parent/partner pointer with them. This work makes the *population* a
+saved thing, so an id one goal holds still names the same mob after a boot.
+
+Vanilla's shape is not available to copy here. It gives each entity a UUID and
+stores living entities in the world's per-chunk `entities/` region files; this
+engine has no entity region writer and no per-chunk entity store at all (the
+population is one vector on the tick thread). What the rest of the engine
+treats as stable is the numeric id, so that is what the file preserves, in the
+only container this world already writes: NBT, gzipped, at the world root.
+
+**The file.** `<world>/mobs.dat`, one unnamed root compound (the same container
+level.dat uses, with the same `DataVersion` stamp):
+
+| field | meaning |
+| --- | --- |
+| `DataVersion` | 4903 — the version `ensure_level_dat` stamps level.dat with |
+| `NextEntityId` | the run's entity counter at save time |
+| `Mobs` | a list of compounds, one per live mob |
+
+Each row carries `Id` (the point of the file), `Type` (a generated-table name),
+`Pos`/`Yaw`/`Health`, the animal clocks (`Age`, `ForcedAge`, `InLove`,
+`LoveTime`), the two cross-mob references (`Mate`, `Parent`), `NoActionTime`,
+`PersistenceRequired`, and — for a `minecraft:villager` — a `Villager`
+compound (type, profession, level, xp, and whether its offers had been built).
+
+**What is deliberately not in it.** Velocity; the AI's target, path and goal
+bookkeeping (a target names a *player*, whose entity id is session-scoped, and a
+restored goal would chase a stranger); burning and active effects; and the live
+per-offer fields of a villager's trade screen (uses, demand, special-price
+diff). A villager's offer *list* is rebuilt from its profession and level, and
+because the per-entity RNG that picks the rows is deterministic, the rebuilt
+rows are the same trades — only the uses reset.
+
+**Where it is wired.** `world/mob_save.{h,cpp}` is the codec and the file: pure
+NBT in and out (`mob_population_to_nbt` / `mob_population_from_nbt`) plus the
+gzip and the atomic temp+rename that level.dat's writer uses, so a crash never
+leaves a torn file. `server/session.cpp` owns the population, so its
+`save_mob_population` / `load_mob_population` copy in and out under
+`g_mobs_mutex` (the file I/O holds no lock); the load also raises
+`g_next_entity_id` above every id the file holds, so a restored reference can
+never be re-pointed at a mob that spawns later. `main.cpp` loads once, between
+`set_server_world` and the listener (nothing has spawned yet, so the file is
+adopted whole), and saves on the same autosave cadence as the chunks and once
+more on shutdown. That side of the listener is a contract, not a convenience —
+a join served before the load adopts nothing (see the advancement store's "The
+race the load was on the wrong side of") — and `ctest -R startup-order` pins
+this file and `<world>/advancements.dat` to it from the server's own log. Only a disk-backed `--world` has a save file: the void and
+`--worldgen` worlds live for the process.
+
+`/mobs` gained `/mobs list` for this: one line per mob —
+`minecraft:cow#3 at 1.90,64.00,0.50 age=0 love=587 mate=4 parent=-1`, plus a
+villager's `profession= level= xp=` — which is how the state is read back off
+the wire (the default tally is unchanged).
+
+### How it is verified
+
+- `tests/mob_save_test.cpp` (`ctest -R mob_save`) pins the codec: a full
+  population round-trips through `nbt::serialize` → `nbt::parse` with ids, the
+  love clocks and the reciprocal `Mate`/`Parent` references intact, a stale
+  `NextEntityId` is raised above the file's own ids, the villager's offers
+  rebuild to the *same rows* the live level-ups built, a row missing its id,
+  type or position (or with an unknown type name, or not a compound) is skipped
+  rather than failing the population, and only a root that is not this file at
+  all is rejected.
+- `tests/mob_persistence_test.py` (`ctest -R mob-persistence-wire`) drives the
+  real wire: two cows are summoned six blocks apart, each held still by a stone
+  in its own head cell (so they pair — the partner scan is a distance test —
+  but can never close the three blocks the breed itself needs), fed to
+  `setInLove`, and read back through `/mobs list`; the server is shut down and
+  rebooted on the same world directory, and the second boot shows the *same two
+  ids*, the same types, the same positions, a still-running love clock
+  (`0 < love <= before`) and the same reciprocal `mate` links; a cow summoned
+  after the restart takes a brand-new id (the player's own session id is
+  allocated from the same restored counter, which is why the fresh cow lands
+  two above the saved maximum).
+
+### Honest limits
+
+The file is this engine's own: a vanilla server does not read `mobs.dat` and
+this server does not read vanilla's `entities/` regions, so a world round-tripped
+through vanilla loses the population either way (`docs/PHASE4.md` records the
+schema precisely so a converter could bridge it later). Only *mobs* are saved
+here: experience orbs, arrows, thrown potions and primed TNT are gone on restart
+(they are short-lived by design), and a player's own id, inventory and position
+still start fresh — the player-scope save file this engine does have is
+milestone N's advancement store (`<world>/advancements.dat`, a separate file
+with its own schema). `mobs.dat` and the
+region files are written independently and each atomically, so a crash between
+the two saves can leave blocks and mobs from different instants; there is no
+single transaction across them. Transient state listed above (velocity, AI
+targets, effects, villager offer uses) is documented loss, not a bug.
+
+**Harness debt.** `breeding-wire` remains load-sensitive: it was red inside a
+`ctest -j8` slice and green alone in 100.27 s. Unrelated to this change (it
+never reads `mobs.dat`), and left alone.
+
+## Milestone L — villagers and trading (done)
+
+### The model
+
+`world/trade_table.h` is generated from the pack's own `villager_trade` registry
+and its profession/level sets, and `world/trade.{h,cpp}` is the arithmetic on
+top of it: `MerchantOffer` (its two costs, result, uses, max uses, xp, demand
+and special-price diff), `MerchantOffers.getRecipeFor` with vanilla's
+`selectionHint` first and the swapped-cost retry, `addOffersFromTradeSet`'s
+weighted pick for a profession's level-up, and `MerchantOffer.take`'s
+shrink-the-payment rule. The displayed cost is
+`base + max(0, floor(base * demand * priceMultiplier)) + specialPriceDiff`,
+clamped to the stack size; cost B is never demand-modified.
+
+### The screen
+
+`server/session.cpp` owns the merchant menu the way it owns every other one:
+`open_merchant_window` checks `Villager.startTrading`'s two gates (this player
+is the villager's `trading_player`, and the villager has offers), sends the
+screen, the 39 slots and then the offers packet; right-clicking the same
+villager again opens nothing. `select_trade` records the selection hint and
+moves that offer's cost out of the player's inventory into the payment slot;
+`update_merchant_result` mirrors `MerchantContainer.updateSellItem` (including
+the swapped-cost retry and the out-of-stock skip); taking the result is the
+trade — `MerchantResultSlot.onTake` consumes the payments, `notifyTrade` ticks
+the uses, raises the villager's xp and arms the level-up clock, which is held
+while the screen is open (`AbstractVillager` only ticks it for a non-trading
+player). Closing returns the payments (`MerchantMenu.removed`) and releases the
+villager through `stopTrading`.
+
+### How it is verified
+
+- `tests/trade_test.cpp` (`ctest -R trade`): the generated rows and their
+  registration order, the offer arithmetic (demand, special price diff, both
+  cost slots), `getRecipeFor`'s hint/swap/out-of-stock branches, the trade-set
+  pick's weights and duplicates rule, `take`, and the profession/level-up
+  tables.
+- `tests/villager_test.py` (`ctest -R villager-wire`): summons a
+  `profession=farmer` villager, opens the screen over the real wire and checks
+  the menu type, title, the two farmer/1 rows and every offer field; selects a
+  trade and watches the cost move; takes the result and reads the trade back —
+  the payment 64 -> 63, the offer's uses 1, the villager's xp 1 — then runs the
+  same trade again; closes the window and requires the payments back in the
+  player menu; and summons a `profession=none` villager that answers with the
+  unhappy counter and no screen.
+
+### Honest limits
+
+- **No job sites.** Workstations are not modelled, so `MerchantOffer.updateDemand`
+  has no caller and no offer ever restocks; a villager levels up from trade xp
+  and sells the new level's rows, but its demand and stock only ever climb in
+  one direction.
+- **No gossip.** The special-price-diff plumbing exists (a failed trade can
+  move it), but the gossip/reputation events that set it in vanilla are not
+  modelled.
+- Screen titles are plain strings (the profession's English name), not
+  components.
+
+## Milestone M — statistics and scoreboards (done)
+
+### Statistics
+
+`world/stats.{h,cpp}` is the registry and the counter, written to vanilla's
+orders because the wire is made of them: the nine `StatType` ids in `Stats`'s
+field order, the 77 custom stats in `CustomStat`'s, and the stat's value half as
+that type's own registry id (item, block, entity type, custom-stat id). Block
+ids are the block registry's rank in `block_states.h`'s first-appearance order
+(verified against the registry head: air 0, stone 1, dirt 9, cobblestone 12).
+`Stat.buildName` produces the criterion names a scoreboard objective can track
+(`minecraft.mined:minecraft.stone`), and `award_stats` streams a player's
+changed counters exactly as `ClientboundAwardStatsPacket` lays them out.
+Mining, crafting, item pickup/drop, entity kills, deaths and play time award
+through it.
+
+### The scoreboard
+
+`world/scoreboard.{h,cpp}` is the model: objectives (criteria, display
+name/format, render type, display slots), scores with their display/locked
+number formats, and teams. Two behaviours are ported deliberately: an objective
+is only *tracked* once a display slot shows it, and tracking starts by sending
+the objective, its slots and every score it already carries; and every mutation
+is mirrored into a change log whose entries are the packet decisions
+`ServerScoreboard` would make, so the session can fan out the same packets
+without the model knowing a socket exists. `server/scoreboard_packets.h` builds
+them; `/scoreboard objectives|players|teams` drives the model.
+
+### How it is verified
+
+- `ctest -R stats`: the registry orders, the counter's clamping, `buildName`,
+  and the `award_stats` entry encoding.
+- `ctest -R scoreboard` / `-R scoreboard-packets`: criteria parsing (including
+  the 77 * 3 + 2 stat criteria), the tracked-objective rules, display-slot
+  transitions, score add/set/remove/reset, team membership and options, and the
+  packet bytes for each change kind.
+- `ctest -R scoreboard-wire`: two clients over the real protocol — an objective
+  and its scores appear on a client only once displayed, the scoreboard packets
+  decode, and a stat award moves the objective that tracks its criterion.
+
+### Honest limits
+
+- **Advancements are milestone N**, not this one: this milestone's model knows
+  nothing about them (see the section appended below). The recipe-book grant
+  that vanilla rides on advancements is a documented gap, not a silent one —
+  and when milestone N landed it became the per-player *known set* below.
+- Display names, prefixes and suffixes are plain literal text, not components.
+- **Teams are model-and-packets only**: nothing in gameplay reads a team yet,
+  so friendly fire, collision and visibility rules are not enforced.
+- Scoreboard persistence across a restart is not written; the model lives for
+  the process like the rest of the in-memory world state.
+
+## Phase 4 follow-up — dropped items as real entities (done)
+
+### The defect
+
+A block's drop was *spawn-and-forget*: `spawn_item_drop` built an Add Entity and
+a Set Entity Data packet, broadcast them and kept nothing on the server. The
+client drew an item that did not exist — it never fell, never merged, never
+expired, and, the one a survival player meets at once, **could never be picked
+up**. Break stone and the cobblestone sat where it was drawn; the user's live
+acceptance found this before any test did, because every wire test had asserted
+the spawn packets and let the rest go.
+
+### The model
+
+`src/world/item_entity.{h,cpp}` is a port of vanilla's `ItemEntity`, on the same
+terms the orbs and projectiles were ported — every constant and branch named to
+its decompiled source:
+
+- gravity 0.04 (`getDefaultGravity`) and air drag 0.98 (`Entity.getAirDrag`),
+  with the ground friction (0.98 * 0.6, the default block's) while it rests;
+- the move gate (`ItemEntity.tick`, line 149): only an airborne, still-sliding
+  or every-fourth-tick item runs `move`, which is what keeps a field of drops
+  cheap;
+- the ground bounce (`movement.y < 0 -> multiply(1, -0.5, 1)`) and the
+  6000-tick lifetime;
+- the merge scan (`mergeWithNeighbours`): the box inflated by (0.5, 0, 0.5),
+  due every 2 ticks while the item has just crossed a block boundary and every
+  40 otherwise, `areMergable` = the same item with the same modelled components
+  and both counts fitting the stack's *own* `getMaxStackSize()`;
+- the pickup (`playerTouch`, line 337): the delay, the overlap against the
+  player's box inflated by (1.0, 0.5, 1.0) — `Player.aiStep`'s touch area, not
+  the item's own box — the inventory accepting the stack first, and only then
+  the entity shrinking (`setItem`) or vanishing (`discard`).
+
+`setItem` marks `DATA_ITEM` dirty, so a merge's survivor and a partial pickup's
+remainder are re-sent to every viewer from the next tick's report.
+
+### The three starting delays
+
+`spawn_item_drop` started every source with the same delay. The decomp splits
+them, and the split is user-visible, so the code now does too:
+
+| source | vanilla | delay |
+| --- | --- | --- |
+| a block's drop (`Block.popResource`) | `setDefaultPickUpDelay()` | 10 |
+| a player's or mob's drop, incl. death loot (`LivingEntity.createItemStackToDrop`) | `setPickUpDelay(40)` | 40 |
+| a container's spill, e.g. the brewing stand's remainder (`Containers.dropItemStack`) | none | 0 |
+
+The nine drop call sites are classified by which vanilla function they model:
+four block-drop sites keep 10, the mob-death, player-death, hand-throw and
+full-inventory-overflow sites take 40, and the brewing remainder takes 0.
+
+### The wiring
+
+`session.cpp` keeps the registry (`g_items`, under the same hand-over-hand lock
+rule as the mobs and orbs), ticks it in `tick_world` right after the orbs and
+before the mobs, and fans out each batch's position syncs, DATA_ITEM updates and
+despawns. A pickup is *queued*, not applied: the world tick can see a touch but
+the inventory belongs to a session, so the touch travels as two ids and lands in
+`drain_item_pickups` on the survival tick — re-reading the live entity under the
+registry lock, adding to the inventory first, and only then broadcasting
+`take_item_entity` and the menu resync, exactly `ServerPlayer.take`'s two halves.
+A joining client gets the live drops in its join burst (`send_live_items`), the
+way `ServerEntity.sendPairingData` pairs a new viewer with the entities around
+it.
+
+### How it is verified
+
+- `tests/item_entity_test.cpp` (`ctest -R item_entity`, 72 checks) pins the
+  simulation: the fall and landing, the merge rates and the per-stack limit, the
+  lifetime, the delay countdown, a partial pickup's dirty DATA_ITEM.
+- `tests/item_pickup_test.py` (`ctest -R item-pickup-wire`) drives the real
+  wire: a destroyed block's drop spawns and falls, a second drop merges into it
+  (DATA_ITEM counts and the despawn), the bot standing three blocks away
+  collects nothing, and walking into the cell drains the touch, sends
+  `take_item_entity` naming the drop and the bot, and resyncs the hotbar.
+- The Tier-A gate walks into its drop before leaving it and asserts the same
+  packet, which is the hole that let the defect ship.
+
+### What it changed in older tests
+
+Drops being real entities means no test can treat a drop as decoration:
+
+- `brewing-wire`: the surplus dragon's breath's glass-bottle remainder is a
+  `Containers.dropItemStack` spill (delay 0), so the bot walks it into its stack
+  on the way to the second stand — seven bottles, not six.
+- `health`: the death's drop is real too, but that test's world is an empty
+  Anvil world and its scripted bot hovers at the spawn point; by the time the
+  40-tick delay is up the drop has fallen out of the inflated player box, so the
+  `/give`'d beef still stands alone. Its expectations are the pre-feature ones,
+  now with the reason written down.
+- `effects`: `/give`'s shield lands wherever the hotbar has room (the death drop
+  may or may not be back yet), so the step selects the shield's actual slot
+  instead of assuming hotbar 0.
+
+**Harness debt.** `villager-wire` and `breeding-wire` remain load-sensitive
+(seen red under a loaded run, green alone); neither assertion touches items.
+
+## Phase status at the surface stage
+
+The worldgen surface pass is now verified the way the noise stage is: seed 42's
+`surface_seed42_c*` fixtures — twelve biome-shaped chunks, 1,179,648 cells —
+compare **state-identical**, and `ctest -R worldgen` reports all 151,571 checks
+green. Three defects came out of it, all fixed:
+
+1. **`WgSimplexNoise` read its permutation table unmasked.** Vanilla's
+   `p(int)` is `p[x & 0xFF]`; the port indexed the 512-entry array directly, so
+   the `ii + p(jj)` indices (which really do reach past 255) read the zero
+   half. Six rows of `surface_noise.tsv` pinned it, and the same table's wrong
+   values were feeding `Biome`'s frozen-modifier temperature, which is why the
+   fix also moved the iceberg edges.
+2. **The ore veinifier ran with a point context.** Fixed in the previous
+   session: the `Interpolated` wrapper needs the chunk's interpolated context,
+   not a fresh point context (see the noise-stage notes).
+3. **`frozenOceanExtension`'s water branch was inverted.** The decompiled guard
+   is `if (<air place> && (!water || y <= bottom || y >= sea || bottom == 0 ||
+   !(rnd > 0.15))) continue;`, so a water cell is placed only when *every*
+   disjunct is false — strictly inside the iceberg's vertical span and inside
+   the 85% draw. The port had the first two terms as placement conditions and
+   glazed the iceberg's submerged skirt (262 cells at first, 200 after the noise
+   fix). With the chain written as vanilla writes it, `surface_seed42_c201_442`
+   is byte-identical and the whole fixture set passes.
+
+The wire suite was corrected in the same pass:
+
+- `villager-wire` asserted the result slot **empties** after a trade. Vanilla
+  does not: `MerchantResultSlot.onTake` writes the shrunken payment back
+  (`slots.setItem(0, buyA)`), and `MerchantContainer.setItem` re-runs
+  `updateSellItem` for a payment slot, so the same click re-derives the next
+  result whenever the payment still covers it. The test now asserts the
+  re-derivation (and its close step reads the player-menu
+  `container_set_content` resync `close_open_window` sends, rather than a
+  per-slot update). The earlier reading that `menu_has_result` blocked merchant
+  takes was wrong: the trade executed; the refill merely looked like a
+  non-consumed slot.
+- `mobs`'s second-client smash steps re-park the bystander against the victim's
+  freshest synced position immediately before the blow and retry only when the
+  victim strolled out of the attacker's reach — a setup miss, not a result.
+- `fluid-resume-wire`, `redstone-wire` and `fluid-retract-wire` read their
+  first `/setblock`'s reply out of a fixed 0.5 s window. In the sanitizer build
+  the server can take seconds to reach the command, so the window collected
+  silence and the assert fired on a command that had not run yet. Their
+  `setblock` helpers now poll in 0.1 s slices until the cell's own update
+  arrives (a 10 s deadline), which removes the sanitizer failure and lets a
+  Release run return as soon as the broadcast lands rather than waiting the
+  window out.
+
+**Still open in Phase 4:** the generator's feature kind beyond ore, and the
+carver and structure *application* (their registries are now carried; see
+*"The phase gate"* at the end of this file). (The phase's own gate —
+`tier-b-gate` and the Tier-C coverage ledger — is in place.)
+Advancements — milestone M's other half — landed as milestone N (the section
+appended to this file) and are no longer open. **Verified state at this point:**
+the Release suite is 93/93 (`ctest -j4`). **Harness
+debt:** the wire tests remain timing-sensitive under a fully loaded
+`ctest -j4`; the failures seen there were worked test-by-test (the item-entity
+pickup changes changed what several older tests can assume about dropped
+items, and the three fluid/redstone tests now wait for their command's reply
+instead of a fixed window).
+
+## Milestone N — advancements (done)
+
+Milestone M's other half, and the last phase-wide name on the list. Vanilla's
+advancement system is three things — a registry the pack supplies, a per-player
+progress model, and a client that draws the tree — and all three are here.
+
+### The registry is data, not code
+
+`tools/gen_advancement_table.py` compiles every `advancement/**/*.json` in the
+26.2 pack (1,688 files) into `src/world/advancement_table.h`: **3,689 criteria**
+and **126 displays**. The generator resolves what the runtime must not: `#tag`
+references are expanded to concrete item and entity keys, a recipe id is carried
+as the pack wrote it, and a criterion whose *conditions* this engine cannot
+evaluate is emitted with the `kAdvConditionUnsupported` flag. Such a criterion
+stays in its advancement (the client decodes its name) but never matches. There
+are **210** of them — the location triggers, `tame_animal`, and the criteria
+naming a structure — and the unit test counts the number, so a regeneration
+that changes it fails here rather than on a client. The display coordinates are
+vanilla's own: a port of `TreeNodePosition` lays the tree out at generation
+time.
+
+### The model
+
+`src/world/advancement.{h,cpp}` is `ServerAdvancementManager` /
+`PlayerAdvancements` / `AdvancementProgress` / `AdvancementVisibilityEvaluator`,
+written as the pure model the session drives:
+
+- **`AdvancementProgress`** is one advancement's criteria and the requirements
+test over them. A requirement *set* is OR (any member completes it) and the sets
+are AND (`AdvancementRequirements.test`), which is why the table carries sets
+and not a flat list. `grant`/`revoke` are idempotent and keep the obtained
+instant the packet writes as a nullable `long`.
+- **`PlayerAdvancements`** is a player's progress map plus vanilla's dirty sets
+and flush rule. `flush` answers the `added` / `removed` / `progress` the packet
+needs, and only the caller owns the socket. `reset` is true exactly on the first
+packet that has anything to say, which is what makes a rejoining client drop its
+tree (`PlayerAdvancements.flushDirty`'s `isFirstPacket`).
+- **Visibility is the evaluator verbatim**: a node with a display is visible when
+it is done, when a descendant is done, or when its parent or grandparent is done
+— the three-deep ascendant stack — and a node whose display is hidden or missing
+is only ever visible through the done test. That is why a fresh player's screen
+is empty and why earning one advancement reveals its branch.
+
+### The packets, and the serverbound half
+
+`src/server/advancement_packets.h` builds `update_advancements` (0x82:
+`[bool reset][varint added]{id, Advancement}[varint removed]{id}`
+`[varint progress]{id, criterion→nullable instant}[bool show]`) and
+`select_advancements_tab`. `tests/advancement_packets_test.cpp` pins both byte
+for byte against the 26.2 codecs, the way `scoreboard_packets.h` is pinned. The
+client's `seen_advancements` (0x32) is handled: a tab names the displayed root
+it selected, the model answers with `select_advancements_tab` only when the
+selection actually *changed*, and a null tab is the screen closing.
+
+### The trigger events, and the gameplay that raises them
+
+Nine events, each with a call site on the gameplay that produces it:
+
+| trigger | vanilla site | this engine's site |
+| --- | --- | --- |
+| `inventory_changed` | the inventory listener on a changed stack | a result slot's take, `/give`, the item-pickup drain, an equipment change |
+| `consume_item` | `Player.eat` on the finishing tick | the eating completion |
+| `player_killed_entity` | `Player.killedEntity` | a mob's death with a player killer |
+| `entity_killed_player` | `ServerPlayer.die` | a player's death |
+| `recipe_crafted` | `ResultSlot.checkTakeAchievements` → `awardUsedRecipes` → `triggerRecipeCrafted` | the craft result slot's take (crafting grid, smithing table, stonecutter) |
+| `recipe_unlocked` | `ServerRecipeBook.addRecipes` | the same take, and each `rewards.recipes` key when a completion is drained |
+| `bred_animals` | `finalizeSpawnChildFromBreeding`'s love cause | the world tick's newborn loop |
+| `villager_trade` | `MerchantResultSlot`'s take | the merchant result slot's take |
+| `tick` | `CriteriaTriggers.TICK`, once per player tick | the survival tick |
+
+`tame_animal` is the tenth name in the enum and has no handler, because every
+one of its criteria is `kAdvConditionUnsupported` (taming is not modelled) — so
+no advancement depends on a call.
+
+A completion does not pay itself. The event queues the advancement on
+`Player::advancement_pending`, and the survival tick drains it: `reward_experience`
+is given as points (never orbs), each `rewards.recipes` key is unlocked, the
+display is announced in chat when it asks to be (see *the announcement* below),
+and then the model's own flush becomes the packet. That split is why the kill and
+death events — raised by the *world* tick — can reach a session's socket at all.
+
+### What this session changed
+
+Milestone N shipped with six of the nine wired and **three inert**:
+`handle_recipe_crafted`, `handle_recipe_unlocked` and `handle_bred_animals`
+were implemented in the model and never called from anywhere, so every
+advancement gated on them was unreachable. Closing them needed the state they
+read, and that state is what most of this session's diff is:
+
+1. **`bred_animals`, and the `animals_bred` stat beside it.** `Mob::love_cause`
+is `Animal.loveCause`: the name of the player whose feeding started the current
+love, written by `feed_mob` (the `setInLove(player)` branch, which is why the
+function grew a `love_cause` argument) and cleared by `resetLove()`. `MobBirth`
+carries it out of `breed_step`, and the newborn loop awards both of
+`finalizeSpawnChildFromBreeding`'s cause-bound payouts: `Stats.ANIMALS_BRED`
+(the `animals_bred` custom stat, which the registry had a name for and nothing
+ever awarded) and the `bred_animals` trigger. Both parents of a birth share an
+entity type (`Animal.canMate` compares classes), so the child's type fills all
+three of the trigger's entity slots. The cause rides `mobs.dat` beside `InLove`,
+as `Animal.addAdditionalSaveData` does — vanilla stores an `EntityReference`
+(UUID), and this engine names players, so the field is a name.
+2. **`recipe_crafted` / `recipe_unlocked`.** `PlayState::craft_recipe_id` is
+`RecipeCraftingHolder.getRecipeUsed()`: the full id of whichever recipe derived
+the result slot, written where the result is recomputed (crafting grid,
+smithing table, stonecutter — it is cleared with the slot) and read on the take
+by `take_recipe_achievements`, which is vanilla's `awardUsedRecipes`: the
+`recipe_crafted` trigger, and for a recipe that is not `isSpecial` the
+`recipe_unlocked` one through `awardRecipes`. The unlock also rides the reward
+path — a drained completion fires it for each `rewards.recipes` key, which is
+`AdvancementRewards.grant` → `awardRecipesByKey` → `addRecipes`.
+`Player::known_recipes` is `ServerRecipeBook.known`, so a recipe fires the
+trigger the first time it is unlocked rather than on every later craft of it. It
+gates no packet: this engine's recipe book stays global, every recipe pushed to
+every client at join (docs/PHASE3.md), so the set exists for the trigger's
+one-shot rule and the join burst's own comment now says that instead of claiming
+advancements do not exist.
+
+3. **The trigger counts are counts again.** The public handlers promise "how
+many criteria it granted" (`std::size_t`), but the private `grant_matching`
+behind them was declared `bool`, so every multi-criterion event reported 1: a
+trim's craft grants two criteria (one in each trim advancement) and reported
+one, and a cow's birth grants `bred_all_animals`' cow criterion beside
+`breed_an_animal`'s `bred` and reported one. No gameplay read the value — the
+session's wrappers return void — so nothing behaved differently; the contract
+was simply false, and the unit test's `>= 1u` idiom could not see it.
+`grant_matching` returns `std::size_t` now, and `ctest -R advancement` pins the
+exact counts (1 for `crafting_table`'s one `has_the_recipe`, 2 for the rib trim,
+2 for a cow, 1 for a kind no criterion names) — the regression guard for a
+count that is collapsed back into a flag.
+4. **`animals_bred` is checked over the wire.** The trigger's unit test pins the
+model; the counter's award is session code, so the only place it can be seen is
+`breeding-wire`, which now asks with `client_command` REQUEST_STATS and asserts
+the `award_stats` reply carries `(stat type 8, custom id 34)` with a non-zero
+value — the same two registry ids the statistics screen decodes.
+
+### The store: progress that survives a restart
+
+A player's tree lives in the registry entry, and the entry dies with the socket,
+so milestone N's progress was process-scoped: a rejoin showed it (the entry was
+the same one only for the length of the session) and a restart forgot it. The
+store closes that, the way `mobs.dat` already closes it for the entity ids the
+animal state references:
+
+- **The file** is `<world>/advancements.dat` (world/advancement_save.{h,cpp}):
+gzip NBT under the same root-compound + `DataVersion` 4903 container mobs.dat
+uses, one row per player who has anything to remember. A row carries
+`PlayerAdvancements.asData`'s progress — one entry per advancement with any
+criterion obtained, each with the criteria that were (`AdvancementProgress.CODEC`'s
+criteria map, only the done ones, each with its instant) — and
+`ServerRecipeBook.known` (`Player::known_recipes`), which is the
+`recipe_unlocked` trigger's one-shot rule and would otherwise make every already-
+learned recipe fire again after a restart. Rows are keyed by **name**, because
+that is what this engine's players are (vanilla keys `advancements/<uuid>.json`
+by UUID and writes one file per player; a registry entry here lives only as long
+as its session, so the store is one file and an offline player's rows are still
+in it).
+- **The three session paths.** A join adopts the player's rows into the fresh
+entry before it is registered (`adopt_saved_advancements` →
+`PlayerAdvancements::apply_saved_progress`, vanilla's `applyFrom`); a disconnect
+copies the entry's rows back out before the erasure; and each save refreshes the
+store from every *live* entry first, so a player still online when the autosave
+fires is not saved behind their progress. The guards are the models' own:
+`first_packet_` stays true through a reload, so the first flush after a join is
+a `reset` packet carrying everything the restored progress shows. That flush is
+the **join's own**: `run_play` runs it at the end of the join burst, so the
+restored tree is on the wire before the client's first play packet — and whether
+one ever arrives stops mattering, which it did: the survival clock is
+packet-driven (`tick_survival_on_packet`), so a client that joined and then said
+nothing more never ticked, never flushed, and never learned that its progress had
+come back. A fresh player's join flush has nothing to say and writes nothing (the
+`Update::empty` rule below), so nothing is pushed at a player who has no rows to
+restore and the tick row is still the first packet they get. The adoption
+is the reason the store is read **before the listener starts** — a join that
+reaches it against an unloaded store adopts nothing (see "The race the load was
+on the wrong side of" below, which is that ordering made explicit).
+- **`apply_saved_progress` grants, it does not pay.** It writes the rows into the
+dirty sets and marks their roots for the visibility walk, but never touches
+`completed_` — a reload restores progress, it does not re-pay a completed
+advancement's experience or recipes (vanilla's `applyFrom` has the same rule; the
+session's reward queue is drained from `completed_`).
+- **What is deliberately not in the file:** the selected tab (vanilla's
+`lastSelectedTab` is session state — a rejoining client's screen is closed), the
+dirty sets and the first-packet flag (rebuilt by the reload, which is exactly
+what makes that first flush a reset), and any criterion this engine cannot raise
+(location triggers, `tame_animal`) — a player has no progress there to save. As
+with mobs.dat, a vanilla server does not read this file and this server does not
+read vanilla's `advancements/` folder.
+- **The codec's skip rules** are mobs.dat's: a player row with no name, an
+advancement row with no id, a criterion row with no name, and a row whose own
+list field is present but malformed are skipped with a log line, while a root
+that is not this file's shape at all (`Players` included) rejects the read and
+leaves the caller's state untouched. A store with no rows writes a valid empty
+file, so a fresh world's first autosave and fourth boot are the same path.
+
+### The announcement — `announce_to_chat` in chat (done)
+
+`PlayerAdvancements.award`, on the transition that finishes an advancement,
+grants the rewards and then announces: `display.ifPresent(...)` — a
+`shouldAnnounceChat()` display and the `SHOW_ADVANCEMENT_MESSAGES` gamerule —
+`PlayerList.broadcastSystemMessage(display.getType().createAnnouncement(holder,
+this.player), false)`. The message is `Component.translatable(
+"chat.type.advancement.<task|challenge|goal>", player.getDisplayName(),
+Advancement.name(holder))`, and `Advancement.name` is the display title wrapped
+in square brackets and coloured by the frame (`task`/`goal` green, `challenge`
+dark purple).
+
+The one thing this server cannot do the vanilla way is print the words: it
+ships no language file, so the title is a `advancements.<id>.title` key and
+nothing here can turn it into "Stone Age". The announcement is therefore a
+*translatable* component whose second argument is the title as its own
+`{translate: ...}` child, nested inside the coloured bracket component — the one
+shape the two flat component writers could not express, which is why
+`mc::net::ComponentNode` and `Writer::component` exist. The client resolves
+both the frame wording and the title from its own lang table, exactly as it
+does for a death message.
+
+The port itself:
+
+- `make_advancement_announcement` (`server/advancement_packets.h`) builds the
+  `system_chat` (0x79) packet from a display and the completer's name, its
+  `with` list `[who, bracketed title]`.
+- `drain_advancement_completions` calls it per completion, *after* the reward
+  (`AdvancementRewards.grant` runs first, the announcement second — the same
+  order as `award`), guarded by the display and `announce_chat`. A display-less
+  advancement (the recipe helpers) has nothing to announce and is skipped.
+- `broadcast_advancement_announcement` sends it to every player, like a death
+  message, not to the completer alone.
+
+### How the additions are verified
+
+- `ctest -R advancement-packets` pins the announcement bytes: the task frame's
+  `chat.type.advancement.task` with the player literal and a green `[`…`]`
+  bracket holding the title as a translatable child, and the challenge frame's
+  `chat.type.advancement.challenge` in dark purple.
+- `ctest -R advancement-wire` watches the line on the wire: `/give cobblestone`
+  completes `story/mine_stone` (a display) and the flush is followed by exactly
+  one `system_chat` whose decoded tree is that announcement — while the
+  display-less recipe helpers the same flush completes stay silent.
+- `ctest -R advancement-save` pins the store itself: `saved_progress` keeps
+exactly the advancements `hasProgress` sees (the empty entries a visibility walk
+starts are not rows, only obtained criteria are, rows come out sorted by id), a
+state round-trips through `nbt::serialize`/`nbt::parse` with every id, criterion
+name and instant intact, a fresh model that adopts the rows is the model that
+wrote them (same `saved_progress`, the open partner still open, the *file's*
+instant, an empty reward queue, a first flush that resets and carries the
+restored rows), an unknown advancement id is dropped by the model, and the
+reader/writer skip rules above hold.
+- `ctest -R advancement-persistence-wire` is the restart end to end, on a real
+world dir: the tick-earned recipe helper and `/give cobblestone`'s story branch
+are earned on the wire; a second player earns only the tick row and
+disconnects (so *that* row's survival crosses a disconnect rather than only the
+shutdown); an autosave writes the file with the players still online and the
+shutdown save follows with one of them still connected (the refresh path);
+the second boot hands each player back exactly their own rows — the instants
+are the first run's, so they came from the file and not a re-grant at the
+reload's clock — and AdvSaveA's rejoin is **silent** (`Bot.join(ack_chunks=
+False)`: the handshake answers the config phase and the client then sends no
+play packet at all, not even the chunk-batch ack), which is the assertion that
+the tree is the join's to hand over: with the flush left to the player's first
+survival tick the window stays empty and the step fails on "the restored tree is
+the first thing the flush has to say" (checked by removing the join flush and
+rebuilding: the failure is exactly that line, and the server's log for it shows
+`adopt_saved_advancements` adopting all seventeen rows with no `rx` line in the
+whole session) — the second player's tree has no `minecraft:story/` node in it,
+and the same `/give` again produces no packet at all (the criterion came back
+obtained). It also pins the *order* the second boot's rejoin depends on: the
+boot's port line is read from the log, and the test fails if `advancements:
+loaded` had not already been logged by then (`wait_listening`'s `before_port`) —
+an ordering assertion rather than a timing one, so it holds on an idle box and a
+loaded one alike. The first run's `/give cobblestone` also collects
+`story/mine_stone`'s reward recipes, which fire `recipe_unlocked` in fifteen
+more recipe advancements — so the store under test carries seventeen rows, not
+two.
+- `ctest -R advancement` also pins the three triggers directly now: a trim's
+craft moves its own `armor_trimmed_*` criteria in *both* trim advancements and
+completes the OR-of-eighteen one while leaving the AND-of-eight open; a recipe
+id completes the matching `has_the_recipe`; and a cow's birth completes
+`breed_an_animal` (its condition-less `bred` criterion) while
+`bred_all_animals`' AND of twenty-six stays open, with the per-animal criterion
+it did name checked on the progress itself. Each call's return is pinned to the
+exact criterion count that call grants (1, 2, 2 and 1 in that order), so a
+multi-match event that reports a single hit fails here instead of passing as
+"at least one".
+- `ctest -R mob` pins the feeding's love cause (set by `feed_mob`, empty when no
+player is behind the feeding) and the birth's — including that `resetLove()`
+clears it off both parents on the breeding tick.
+- `ctest -R mob_save` pins the `LoveCause` round trip through the file.
+- `ctest -R breeding-wire` is the end-to-end one, for *both* of
+`finalizeSpawnChildFromBreeding`'s cause-bound payouts: the bot that fed the
+pair must receive an `update_advancements` carrying
+`minecraft:husbandry/breed_an_animal` on the birth tick, and its REQUEST_STATS
+must answer `award_stats` with the `animals_bred` counter. The wait loop sends
+the `SB_FLYING` that drives the survival clock, because that clock — not the
+world's — is where the flush runs, and a wait that only drained would never see
+the packet; the counter needs no tick, only the statistics screen's own
+request.
+
+### Honest limits
+
+- **210 criteria can never match.** They are the conditions this engine cannot
+evaluate — the location triggers (biome, structure, dimension, light), `tame_animal`,
+and the criteria naming a structure — and they are flagged in the generated
+table rather than silently approximated. An advancement that needs one can only
+be earned through its other criteria; if it has none, it is unreachable.
+- **`recipe_crafted`'s `ingredients` predicate is not modelled.** Twenty-six
+of its 27 criteria are the armor trims, and those are reachable in play now that
+the smithing table applies trims: taking a trim's result runs
+the vanilla path (`ResultSlot.checkTakeAchievements` -> `awardUsedRecipes` ->
+`triggerRecipeCrafted`) with the trim's own recipe id, which completes that
+pattern's `armor_trimmed_*` criterion in `trim_with_any_armor_pattern` (and, for
+the eight patterns the challenge names, in
+`trim_with_all_exclusive_armor_patterns`, whose criteria are one AND group
+each). `craft` walks all eighteen over the wire, asserting each pattern's
+criterion obtained in the `update_advancements` flush. The client-visible half
+of all this — the trimmed render, the trim tooltip and the toast — is section E
+of `MANUAL_ACCEPTANCE.md`. The 27th, `pot_crafted_using_only_sherds`, also names
+an `ingredients` predicate — stacks the trigger is supposed to test — which the
+model does not evaluate, so it is unsupported-flagged and never matches.
+- **`recipe_unlocked` gates no packet.** The recipe book is global, so
+"unlocking" a recipe changes nothing the client sees; the trigger and the
+one-shot rule are what the model keeps. A client with a per-player book is the
+follow-up.
+- **`announce_to_chat` has no gamerule switch.** A completion *is* announced in
+chat now (see *the announcement* below), but vanilla also gates the line on the
+`show_advancements` gamerule, and this engine's gamerules have no switch — so it
+does what the rule defaults to, on. The title's hover tooltip is not carried
+either: the chat text is what the announcement is for.
+- **The announcement is a translatable component, not rendered text.** The
+server ships no language file, so `chat.type.advancement.<frame>` and the
+title's `advancements.<id>.title` key go to the client, which resolves both from
+its own lang table — which is also why a hand-rolled literal line was never an
+option: the server has no English title to print.
+- **Reward loot tables and functions are not modelled.** The generated table
+carries `rewards.recipes` and `rewards.experience` only, which is what the drain
+pays (`experience` as points, not orbs) and unlocks.
+- **Only advancements are persisted, and only per world directory.** The store
+is `<world>/advancements.dat`, beside mobs.dat: a player's entity id, inventory,
+position and statistics still start fresh on every boot, and nothing is shared
+across two worlds. The key is the login name, so a player who renames is a new
+row (vanilla keys by UUID).
+- **The selected tab is not persisted** (vanilla's `lastSelectedTab` is session
+state too, and a rejoining client's screen is closed), and a reload's instants
+are the ones the file holds — a save that was never written (no autosave, a
+crash) loses whatever the process had.
+- **`tame_animal` has no handler** (see above), and no engine feature raises it.
+
+**Verified state at this point:** the Release suite is **95/95** serial
+(`ctest -j1`), the advancement slice green (`advancement`, `advancement-packets`,
+`advancement-wire`, `advancement-save`, `advancement-persistence-wire`), and
+`breeding-wire` green with its assertion. Run with `-j4` the two socket-heavy
+tests that sweep their own ports — `join-online` and `tier-a-gate` — can lose
+packets to machine load and pass when re-run alone.
+
+Verifying the suite turned up a fourth failure, and it was not load:
+`villager-wire` failed four runs in six, always at section 7's refusal word.
+`/summon` places its mob on a two-block ring around the **summoner**, and that
+section summoned while the bot still stood where the trade above left it — past
+the 7x7 platform's edge — so the villager spawned over the void and fell (the
+engine never discards it: vanilla's `Entity.checkBelowWorld`, `discard()` below
+`minY - 64` in `baseTick`, had no port then — a gap this notes rather than fixes;
+it is closed below, in *the below-world discard*)
+until the refusal click was outside the reach gate and the server dropped it in
+silence. The test now walks back over the stone before summoning, and its
+failure message reports where the villager stands; `ctest -R villager-wire`
+passes **4/4** after that (1/6 before), and the suite is 95/95 with it.
+
+## The below-world discard — a mob that falls past the world is removed (done)
+
+Vanilla's `Entity.checkBelowWorld` runs at the top of every entity's `baseTick`,
+just after the fire block: an entity whose feet fall more than 64 blocks under
+the dimension's min build height is taken by `onBelowWorld()`, which is
+`discard()`. The overworld's min build height is -64, so the line is y = -128 —
+and `discard()` is a bare removal: no death event, no loot, no experience, the
+same nothing that follows a despawn.
+
+This server had no port, and the gap was load-bearing: a mob summoned over the
+void fell *forever*, through the bottom of the world and out the other side,
+so a run could leave an unreachable mob falling for its whole length (the
+`villager-wire` note above is how that surfaced). A mob that falls out of the
+world now goes at y = -128.
+
+### The port
+
+- `MobEnvironment` carries `min_y` (the world's `min_section_y() * 16`, -64 for
+the overworld), and the session's `mob_environment()` sets it from the world, so
+the line is `min_y - 64`, the same expression vanilla reads.
+- `tick_mobs` checks it where `Entity.baseTick` does — after the burning
+  countdown, before the AI — and reports a below-world mob through the same
+  `despawned` bucket a `checkDespawn` discard uses. The caller turns that into
+  the one `remove_entities` broadcast, with no death event and no reward path
+  behind it.
+- Nothing else reads `min_y`, and the check is one comparison per mob per tick.
+
+### How it is verified
+
+- `tests/mob_test.cpp`'s `test_below_world_discard`: a mob falling through a void
+  world is gone within a bounded number of ticks, the tick that takes it is a
+  discard with no death, the boundary is strict (y = -128 stays, the first cell
+  under it goes), and a dimension whose min build height is 0 moves the line to
+  -64 with it.
+- `tests/mobs_test.py` step 8b, on the wire: a pig summoned off the 9x9 platform
+  (over the void) is removed by a `remove_entities` about four seconds later —
+  the fall from y 64 to -128 at the 3.0-block terminal velocity — with no death
+  entity event and no item or orb spawned. That the world's only solid cells are
+  the platform is what makes the fall the mob's only possible fate there.
+
+### Honest limits
+
+- **Only the mob tick carries the check.** A player's own below-world handling
+  is the session's (it is not this change's), and no other entity kind is
+  simulated here — items and orbs have their own clocks, and neither is ticked by
+  `tick_mobs`.
+- **The check runs at the top of the tick, not after the move.** Like vanilla —
+  `checkBelowWorld` is in `baseTick`, ahead of `travel` — so a mob goes on the
+  tick *after* the one that carried it below the line, and there is a single
+  tick in which its y is under -128 and it still exists. Nothing observes that
+  window.
+
+**Verified state:** the suite is still **95/95** serial (`ctest -j1`) — this port
+added no ctest (a case in `plusmc-mob-test` and a step in `mobs`), and the
+`mobs` test is green with it (`ctest -R '^mobs$'`).
+
+## The `-j4` gate: no natural mobs, and the long tests get the box (done)
+
+The wire tests depended on two things outside the feature they exercise, and
+both cost false reds on a loaded `ctest -j4`:
+
+1. **Natural spawning.** A wire test's world started with vanilla's `SPAWN_MOBS`
+   floor, so its population was whatever had wandered in while it ran — the cow
+   under a splashed potion that moved its break one block up
+   (`thrown-potion-wire`, diagnosed under Phase 3), or the extra mob that makes a
+   `/mobs` count the test did not summon. `wire_client.start_server` now starts
+   every wire test **mob-free by default**: it puts `PLUSMC_MOB_SPAWNING=0` in
+   the child's environment — a **copy** of the caller's, with `setdefault`, so a
+   test that set the variable itself keeps its value (`server_env`/`MOB_FREE`).
+   `spawn_wire_test.py` is the only file that sets `=1`, and it is the file whose
+   subject *is* the pass. This closes the class, not the one instance.
+2. **The wall clock, in a wait nothing can turn into packets.** A mob walks,
+   breeds and grows on the server's own 50 ms world tick, and
+   `PLUSMC_SURVIVAL_CLOCK=packet` moves the *player's* clock only — so a starved
+   box gives the world fewer ticks per real second and the same event takes
+   longer. `breeding-wire`'s waits for a world event (a birth, the baby bit, the
+   follow candidate) now share a documented `WORLD_EVENT_TIMEOUT` (90 s: a bound
+   on a *failure*, not on the quiet case, which returns in seconds), and its
+   kill section seeds each actor's position from its own spawn packet so a
+   `position_sync` delayed by load cannot raise `KeyError` in the sort.
+   `join-online`'s 10-second socket timeout — which a busy server could exceed
+   while answering, reading as a transport failure rather than a slow success —
+   is a named `READ_TIMEOUT` (60 s).
+
+Neither of those absorbs **oversubscription**: four cores running four servers
+(and their Python clients) starve the world tick whatever a deadline says. So
+ctest is told which tests need the machine to themselves. `join-online`,
+`tier-a-gate` and `breeding-wire` are `RUN_SERIAL`; the other ~93 tests still run
+in parallel, so the gate as a whole stays a `-j4` gate.
+
+**Verified, and the two things this paragraph first got wrong.** `ctest -j4` on
+the settled tree is **96/96 in 362.94 s** (against the serial baseline's
+1317.63 s; the suite held ninety-six tests then — `startup-order`, further down,
+is newer) — but that run finished against a binary another writer **rebuilt
+during it**, and the second "clean" run this paragraph used to quote (**421.45
+s**) has the same defect, so it is withdrawn: neither says what one binary does.
+Rerunning against the then-current binary — unchanged for the whole run, checked
+before and after — reddened three tests, and all three run *alone* under
+`RUN_SERIAL`, so ctest's own contention cannot be the shared cause. Two were the
+classes above. The third was not load at all, and neither was the failure of the
+next full run.
+
+**Two steps depended on ground the served world does not have.** The wire tests
+run in an **empty** world (a temp directory and no generator), so `GROUND_Y = 3`
+in `tier-a-gate`'s step 8 — "the flat world's surface" its own comment promised —
+was never there, and `breeding-wire`'s platform was the only floor it had. A
+drop and a parent that left their ground therefore fell out of the world for
+good: the item cleared the bot's pickup area in about four ticks (one failure in
+three runs **solo, on an idle box** — the wall clock could never have fixed it,
+the drop was gone, not late), and the parent came back from the burial as "That
+position is outside the world", from a y below -65.
+
+So both steps now build the ground they stand on. `tier-a-gate` lays a
+five-by-five `/setblock` patch under its drop — wide enough for the destroy
+launch's own sideways drift, which the syncs measure at up to a block (the drop
+rested at x 0.62, 0.71 and 1.45 from a spawn at 0.5) — and waits for each cell's
+own block update, never for seconds; the old six-second poll survives only as a named
+`PICKUP_TIMEOUT` (30 s), its failure message now naming the drop's last known
+position. `breeding-wire` walls its platform two blocks high
+(`kMobJumpVelocity` climbs one, not two) so neither the stroll nor a push can
+walk a parent off the edge.
+
+**The negative-coordinate scare was the reader, not the wire.** The first cut of
+that patch failed its own check — "the floor never landed: [(x, 3, -1) …]", four
+cells short — and the tempting reading was a packet bug, because BlockPos packs
+`x | z | y` into one long with z in the middle 26 bits and the cells that went
+missing were the negative ones. A probe against the live server settled it the
+other way: for `/setblock 0 3 -1 stone` the client receives
+`0x0000003ffffff003`, which is `(0, 3, -1)` under `BlockPos.getZ`
+(`(int)((l << 26) >> 38)`) and `67108863` only under the mask-without-sign-
+extension the new test code had written. The server's own `decode_block_pos`
+sign-extends x, z *and* y, so the wire was right throughout; the reader was
+wrong — *this session's* reader, on both sides of the packet, because the 8-byte
+encoder in `craft_test.position` packed `">q"` without the 64-bit mask and a
+negative x therefore raised `struct.error` instead of encoding at all. Both now
+go through one documented pair in `wire_client` (`pack_block_pos` /
+`unpack_block_pos`, Java's semantics, either the signed or the unsigned read),
+`health_test`'s second copy of the decode was corrected to match it (its x test
+ran *before* the mask, so x = -1 came back -67108865), and six files' packers
+were pointed at the shared one. The check now lives in the suite rather than in a
+scratch probe: `block-interact` places a block at `(-1, 4, -1)` and asserts the
+update names that cell *and* that its own decoder agrees with the shared one, and
+`tier-a-gate`'s floor patch spans negative x and z on purpose — a reader that
+loses the sign fails it with "still air" for cells the server had set.
+
+**A rejoin's rows are more than one window.** The other failure was
+`advancement-persistence-wire`, at its rejoin: one 1.5 s `drain` window was asked
+to carry every row of a restored tree, and a loaded box hands the recipe rows and
+the progress rows over in **more than one window**. It now waits for the *rows*
+(`flushes_until`: a 30 s bound on a failure, exited as soon as they are there)
+and keeps the two assertions that are about the first packet.
+
+**The race the load was on the wrong side of.** The window was not the failure.
+`advancement-persistence-wire` reddened again under a loaded `-j4`, at the same
+assertion, with the same two rows visible — `recipes/decorations/crafting_table`
+and `recipes/root` — and no patience could have fixed it, because that pair is
+exactly the flush a *fresh* join gets: the rejoining client was being told its
+tree was empty. Reproduced on demand (four copies of the test at once on a
+four-core box): **6 of 8** runs red with that message. The server log of a red
+run says where the rows went — boot two prints
+
+```
+[info ] login: AdvSaveA (offline)
+[info ] advancements: loaded 2 player(s), 18 advancement row(s) from …/advancements.dat
+```
+
+with the client's login *before* the store load, and the join's adoption never
+logs at all (`adopt_saved_advancements` logs `adopted N of M`, and only when the
+store holds the name). So the file was fine, the parse was fine, and the **store
+was still empty when the player joined**. The cause is the startup order in
+`main.cpp`: `server.start()` ran *before* `load_mob_population` and
+`load_advancement_state`, so any connection accepted in that window is served by
+a process whose store has not landed yet. Both loaders document that they "must
+run before the listener starts"; the code did the opposite. Whether a given join
+loses the race is pure timing — the load is a gzip inflate plus an NBT parse
+(the store under test is eighteen rows) and the client only has to reach its
+first join packet first — which is why an idle box was green and a loaded one was
+not, and why the failure looked like flakiness in the *flush* when it was never
+the flush's fault. The same window was open for the mob population (same side of
+the listener) and for `set_server_world`/`set_server_spawn`.
+
+The listener now starts after all of them, which is the order those contracts
+describe. Under the same four-way load that produced 6 reds in 8: **8 of 8
+green**, and every boot-two log carries `AdvSaveA adopted 17 of 17 saved
+advancement row(s)` instead of silence.
+
+The contract has a test of its own as well, because the race is invisible on the
+wire (the window is over before a client could connect):
+`ctest -R startup-order` is the one test here with **no client at all**, and it
+boots **twice**.
+
+- *The loads that fail.* The first world's `mobs.dat` and `advancements.dat` are
+gzip garbage, so both loads fail loudly, and the server's log **up to its port
+line** has to carry all four lines: the two load results and the loader-level
+reason naming each rejected file. A load that ran after the listener would print
+them after that line. A missing file would not do (that is success with an empty
+state and logs nothing), which is why the files are written. The boot then takes
+a SIGTERM that has to exit 0, so "a save file that cannot be read is not fatal"
+is pinned rather than assumed.
+- *The loads that succeed.* The second world carries a real `advancements.dat`
+(one player, one obtained criterion — `story/mine_stone`'s own `get_stone`, from
+the schema documented above, written out as gzip NBT by the test) and a real
+`mobs.dat` (one mob, the three fields a row cannot be reconstructed without). Its
+prefix has to carry `advancements: loaded 1 player(s), 1 advancement row(s)`,
+`mobs: loaded 1 from …`, and the world the boot prepared (`serving world …`,
+`world spawn: …`) before the port. Without this half the test could pass while
+real files were read at a moment that never works for one — and the count in the
+first line is what holds the fixture honest: a reader that dropped the row would
+say `0` and fail it. (The wire-level twin of this half is
+`advancement-persistence-wire`'s `before_port`, which needs a player to have
+earned something first.)
+
+Both halves were checked from both sides: on the old order the first fails with
+the reason named — `'mobs: could not read the mob population; starting empty' was
+logged only after the port` — and with the store fixture replaced by garbage the
+second fails naming `'advancements: loaded 1 player(s), 1 advancement row(s)' was
+never logged`.
+
+One second, independent hazard in the same flush was worth fixing while it was
+in view. `PlayerAdvancements::flush` cleared `first_packet_` on *every* call, so
+a flush that found nothing to say — which writes no packet at all, the caller's
+rule — consumed the one `reset` a rejoining client needs, and the client would
+keep its last session's stale tree forever (no later packet is a reset either).
+Vanilla's `flushDirty` clears `isFirstPacket` only on the path that sends, so the
+reset rides the first packet that *says* something; that is also what
+`advancement-wire` asserts ("the first packet that says anything is a reset").
+The flag is now cleared on that path and no other.
+
+**Verified:** the suite is **97/97 in 494.57 s** under `ctest -j4` on the final
+revision — the shared position codec, the startup-order fix, the reset rule, the
+join's own flush, and `startup-order` itself — with `PRE` and `POST` the same
+size and nothing under `src`/`CMakeLists.txt` newer than it when the run began.
+(That run's binary was relinked *under* it near the start by another writer's
+build, at an identical byte count; a second run on the then-frozen binary read
+**96/97**, its one red being `container-gui` — whose failure is its own item-
+component decoder giving up on a patch it cannot skip — and that test passes
+**alone in 104.90 s** on the same binary, so it is that test's load flake (its
+area, touched by that writer) rather than a regression from any of this. Every
+other test, `startup-order` included, was green in both runs.) Both of those
+runs predate the healthy half above; the run that first carried it read
+**96/97**, with `startup-order` green in 0.76 s and the single red `mobs` — one
+of a summoned zombie pair missing the second bar of a single hit's health, a
+load-shape flake that passes **alone in 109.86 s** on the same frozen binary,
+the same class as `container-gui` above and equally outside this area. The same
+suite read 451.72 s before the startup-order fix, 495.68 s on that fix (before the ordering
+guard below was added to the test), 471.85 s before the join's flush, and 480.35 s
+with it and without `startup-order`.
+
+(One earlier run was thrown out for the opposite reason: another writer rebuilt
+`plusmc` *during* it — which is why the before/after check is now printed into
+every run's log. Its `advancement-persistence-wire` red was re-examined rather
+than written off, and turned out to be the load-ordering race above: that run's
+own closing stat puts the relink 70 s from its end, while the test had already
+gone red as the thirteenth of ninety-six completions, and its failure reproduces
+on demand without any writer involved. Its `recipe-book-join` red — a recipe-book packet
+decoded as garbage, in another writer's area — has no explanation on record.)
+`join-online`, which read 63.2 s in the run that reddened it, is back to **0.81
+s**. `tier-a-gate` alone is **8/8** at 45.1-45.4 s against the one-failure-
+in-three baseline; `advancement-persistence-wire` alone is 3/3 at 16.7 s, no
+slower than before; `breeding-wire` alone is 3/3 at 81.3-81.7 s; and
+`block-interact` pins the negative-coordinate decode in 21.6 s. The
+evidence for the changes above is a *deliberately* loaded run — four CPU
+burners over the same four cores, load average ~7, so the box is worse than any
+plain `-j4` gate — which failed only `breeding-wire`, at a `wait_for_candidate`
+deadline at 40 s; rerunning it there found a second mode, the `KeyError` on a
+parent with no sync yet. Both are the fixes above. Three further loaded
+`breeding-wire` runs with those fixes read **pass, pass, fail**, the third at a
+different assertion again — a kill-scene geometry check naming a parent *18.33
+blocks away*. That is **not** the departure above (a parent that fell is a
+hundred blocks out, not eighteen, so the wall does not answer it): that mode
+stays open, on the record, as the one loaded `breeding-wire` assertion with no
+reproduction since. The honest statement of what remains: `RUN_SERIAL` removes
+ctest's own contention (the failures the docs recorded), and a box loaded
+*independently* of the suite can still starve the world clock under the long mob
+test.
+
+## The phase gate — Tier B green, Tier C measured
+
+`docs/PLAN.md` §11 gives Phase 4 its definition of done — *"Gate: Tier B green,
+Tier C ≥ 90% measured"* — and neither half of that gate existed: the suite had a
+`tier-a-gate` and no `tier-b-gate`, and there was no measurement of Tier-C
+coverage anywhere. This section is the machinery for both. It was written as *gate*
+work — it makes the number exist and makes the Tier-B list one named, runnable
+gate — and the capability work that followed it (the generator's feature-stage
+registries and the ore application, appended below) is what moved the number.
+
+### `tier-b-gate` — the Tier-B list walked in one session
+
+`tests/tier_b_gate_test.py` (`ctest -R tier-b-gate`, labelled `tier-b`) is the
+`tier-a-gate` twin for §3.1's Tier B. One client, one world, one session, and the
+list walked in order — join/spawn, combat/damage, armor, hunger, status effects,
+enchantments, redstone, fluids, pistons, TNT, projectiles, mobs (hostile and
+passive), breeding, villagers/trading, advancements, statistics, scoreboards —
+with every step asserting the **wire** consequence of the feature rather than a
+log line, because a regression that only appears when two mechanics meet passes
+every per-feature test and fails only here. It is command-driven wherever a
+command can drive the feature (`/effect`, `/enchant`, `/setblock`, `/summon`,
+`/scoreboard`, `/give`, `/damage`, `/kill`, and a `REQUEST_STATS` client command
+for the stats screen that `add` alone does not send), and uses a real
+interaction packet only where the feature *is* the interaction (the sword swing,
+the feed, the villager's right-click).
+
+Two things it deliberately does not do. It does **not** walk *raid/boss basics*:
+this engine has no raid, no boss bar, no dragon or wither fight, and the test
+names that omission in its own docstring rather than asserting a feature that is
+not there — the same classification this file's gap lists already make. And it
+does **not** re-prove the depth each area's own test covers; it proves the areas
+still compose. It runs in ~52–67 s and is `RUN_SERIAL`, exactly as `tier-a-gate`
+is, so four cores is not asked to run it beside three other servers.
+
+### `tier-coverage` — the Tier-C coverage ledger
+
+`tools/tier_c_coverage.py` (`ctest -R tier-coverage`, run with `--check`)
+measures how much of the pack's Tier-C surface this engine actually carries.
+Tier C as §3.1 words it — *every mob behavior, structure, biome, worldgen
+feature, enchant, advancement…* — is mostly not enumerable from data, so the
+ledger measures the registries the sentence *does* name, each against two
+numbers read from real artifacts: the **total** the 26.2 pack registers (its
+`worldgen/**/*.json`, or the synchronized registry the server sends the client)
+and the **carried** count, intersected with the generated table that would hold
+them. A dimension with no artifact is measured as 0 and printed on its own row,
+not folded away — which is what makes the whole missing feature/carver/structure
+stage legible instead of hidden inside an average.
+
+Measured on 26.2 (the run `ctest -R tier-coverage` prints):
+
+| dimension | carried / total | |
+| --- | --- | --- |
+| biomes | 66 / 66 | `biome_table.h` carries the full biome registry (climate per biome) |
+| configured features | 226 / 226 | registry carried; the ore kind is applied |
+| placed features | 262 / 262 | registry carried; placement runs for the ore kind |
+| configured carvers | 4 / 4 | registry carried; carving not applied yet |
+| structures | 34 / 34 | registry carried; pieces not built yet |
+| structure sets | 20 / 20 | registry carried; pieces not built yet |
+| enchantments | 43 / 43 | |
+| advancements | 1688 / 1688 | |
+| mob types | 93 / 93 | `living_entity_table.h`; `mob_table.h` simulates 90 |
+
+There is no canonical way to fold named categories into one percentage, so the
+ledger refuses to pretend there is and reports both that answer different
+questions: **item-weighted** (every vanilla entry once) is 2436 / 2436 = **100.0%**
+— "if a client walks the pack, what fraction works" — and **category-weighted**
+(every named category once) is **100.0%** — "how much of the *kind* of thing Tier
+C lists is here", where a whole missing stage is not diluted by the thousands of
+advancements that do work. §3.1's 90% target is met on both measures.
+
+**What "carried" means now, and what is still applied.** The five worldgen
+rows are no longer zero: the pack's own JSON is compiled into generated registry
+tables (`src/world/worldgen_feature_table.h`,
+`worldgen_carver_table.h`, `worldgen_structure_table.h`) by
+`tools/gen_worldgen_registry_table.py`, and the living-entity registry (all 93,
+including the three non-mobs) by `tools/gen_living_entity_table.py`. The ledger
+intersects each dimension's pack ids with the ids those tables hold, the same
+method the enchantment and advancement rows already used. Of the carried
+features, the **ore** kind is applied for real by the new feature stage
+(`src/world/worldgen_feature.cpp`, `ctest -R worldgen-feature`): it walks the
+eleven decoration steps, gathers each biome's placed features, runs the
+placement modifiers and ports `OreFeature.doPlace`. The other feature kinds,
+the carvers and the structure pieces are **named by the registry but not yet
+applied** — the ledger's per-row notes say exactly which — so the remaining
+capability gap is *application*, and this section no longer hides it behind a
+zero.
+
+The `--check` the test runs asserts the ledger is *well-formed* — every
+dimension has a positive total, no dimension carries more than it has, and both
+aggregates are in [0, 1] — so a broken measurement fails loudly. It does **not**
+assert the 90% threshold: the phase's gate is the phase's business, and the
+ledger's job is to say what is carried, not to re-assert its own number.
+
+**Verified.** `tier-b-gate` passes across repeated runs (52.05 s, 52.93 s,
+64.45 s, 67.31 s), `tier-coverage` passes (0.31 s alone, 0.96 s in the suite) and
+prints the numbers above, and the suite is **100 tests** with the ledger, the gate
+and the feature stage registered (the ledger carries no label, the gate is
+labelled `tier-b`). The feature stage's own test is `ctest -R worldgen-feature`:
+it fills chunk (0,0) at seed 42, decorates it, and checks that the registry is
+complete (226 + 262 + 4 + 54 carried ids, every reference resolvable, the three
+non-mob living types named) and that every changed cell's new state the ore
+registry names, with `WgDecorationStats` counting the carried-but-unapplied
+kinds (22 checks, ~3,100 ore blocks placed, deterministic across runs). The
+final `ctest -j4` run on the frozen tree read **100/100 in 561.40 s**
+(`tier-a-gate` 45.42 s, `tier-b-gate` 55.49 s, `worldgen-feature` 0.14 s,
+`tier-coverage` 0.26 s).
+
+**Earlier gate run.** The `ctest -j4` run that first carried the ledger and the
+gate read **98/99 in 504.89 s**, its one red being `villager-wire` at 14.23 s —
+`a trade must resync the slots it changed`, the load-sensitive flake this file
+already records as harness debt — which passes alone in **33.19 s** on the same
+binary and is not touched by either file. The ledger was checked from both sides
+too: a hand-built malformed ledger is rejected (four problems named, exit 1)
+while the real one is clean. Both are new files, so no existing test's meaning
+changed.

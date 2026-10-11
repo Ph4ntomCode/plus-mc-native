@@ -111,6 +111,11 @@ SB_KEEP_ALIVE = 0x1C
 SHARED_FLAGS_INDEX = 0
 FLAG_ON_FIRE = 0x01
 SER_BYTE = 0
+SER_FLOAT = 3
+SER_PARTICLES = 17
+# minecraft:entity_effect, the one particle type an effect's particle list
+# carries a payload for (the ARGB colour).
+PARTICLE_ENTITY_EFFECT = 28
 
 # The fixture world's flat floor: bedrock at -64, then dirt and grass, so the
 # surface is grass at -61. The platforms go on top of it, one block of hay at
@@ -222,10 +227,14 @@ def read_game_event(body):
 
 
 def read_shared_flags(body, wanted):
-    """Set Entity Data for *one* entity, whose only accessors are BYTE-serialized
-    (the shared flags this test watches). Another entity's packet returns None
-    before anything is read, so the packet's other serializers never reach this
-    decoder."""
+    """Set Entity Data for *one* entity: the BYTE accessors this test watches.
+    Another entity's packet returns None before anything is read, so the
+    packet's other serializers never reach this decoder — and the FLOAT arm
+    below is skipped rather than recorded, because the model's own stream also
+    carries its absorption word (`Player.DATA_PLAYER_ABSORPTION_ID`, index 17;
+    this test grants itself an Absorption effect to survive the fire) and the
+    particle list that effect is drawn from
+    (`LivingEntity.DATA_EFFECT_PARTICLES`, index 10)."""
     eid, pos = rd_varint(body, 0)
     if eid != wanted:
         return None
@@ -236,9 +245,19 @@ def read_shared_flags(body, wanted):
         if index == 0xFF:
             break
         serializer, pos = rd_varint(body, pos)
-        assert serializer == SER_BYTE, f"entity data index {index}: serializer {serializer}"
-        values[index] = body[pos]
-        pos += 1
+        if serializer == SER_BYTE:
+            values[index] = body[pos]
+            pos += 1
+        elif serializer == SER_FLOAT:
+            pos += 4
+        elif serializer == SER_PARTICLES:
+            count, pos = rd_varint(body, pos)
+            for _ in range(count):
+                ptype, pos = rd_varint(body, pos)
+                if ptype == PARTICLE_ENTITY_EFFECT:
+                    pos += 4
+        else:
+            raise AssertionError(f"entity data index {index}: serializer {serializer}")
     assert pos == len(body), f"set_entity_data: {len(body) - pos} trailing byte(s)"
     return values
 

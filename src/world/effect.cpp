@@ -215,6 +215,93 @@ int32_t mob_effect_id_of(const GeneratedMobEffect& effect) {
   return static_cast<int32_t>(index);
 }
 
+int32_t glowing_effect_id() {
+  // One lookup, the first time anything asks: the table is generated, so the id
+  // is its row index and never changes while the process runs.
+  static const int32_t id = [] {
+    const GeneratedMobEffect* effect = mob_effect_by_name("minecraft:glowing");
+    return effect == nullptr ? -1 : mob_effect_id_of(*effect);
+  }();
+  return id;
+}
+
+bool effects_glow(const ActiveEffects& effects) {
+  const int32_t id = glowing_effect_id();
+  return id >= 0 && effects.has(id);
+}
+
+namespace {
+// `MobEffects.INVISIBILITY`'s registry id, resolved on the first call: the table
+// is generated, so the id is its row index and never changes while the process
+// runs. File-local because no caller writes an invisibility instance by hand the
+// way the spectral arrow writes a Glowing one.
+int32_t invisibility_effect_id() {
+  static const int32_t id = [] {
+    const GeneratedMobEffect* effect = mob_effect_by_name("minecraft:invisibility");
+    return effect == nullptr ? -1 : mob_effect_id_of(*effect);
+  }();
+  return id;
+}
+} // namespace
+
+bool effects_invisible(const ActiveEffects& effects) {
+  const int32_t id = invisibility_effect_id();
+  return id >= 0 && effects.has(id);
+}
+
+std::vector<EffectParticle> effect_particles(const ActiveEffects& effects) {
+  // The three particle options any effect's factory names: minecraft:entity_effect
+  // (the tintable one) and the two the omens are built with, whose codecs carry
+  // no colour at all.
+  constexpr uint32_t kEntityEffectParticle = 28;
+  constexpr uint32_t kRaidOmenParticle = 120;
+  constexpr uint32_t kTrialOmenParticle = 121;
+  // MobEffect.AMBIENT_ALPHA = Mth.floor(38.25f).
+  constexpr uint32_t kAmbientAlpha = 38;
+  std::vector<EffectParticle> out;
+  for (const MobEffectInstance& instance : effects.all()) {
+    // `filter(MobEffectInstance::isVisible)`: an effect given with
+    // `hideParticles` (or one that is not visible for any other reason) draws
+    // nothing and is not in the list at all.
+    if (!instance.visible)
+      continue;
+    const GeneratedMobEffect* def = instance.def();
+    if (!def)
+      continue;
+    // The registry's only two explicit-particle constructors (`RaidOmenMobEffect`
+    // and trial_omen's own MobEffect): the particle is a constant that is not the
+    // effect's colour.
+    const std::string_view name(def->name);
+    if (name == "minecraft:raid_omen") {
+      out.push_back(EffectParticle{kRaidOmenParticle, false, 0});
+      continue;
+    }
+    if (name == "minecraft:trial_omen") {
+      out.push_back(EffectParticle{kTrialOmenParticle, false, 0});
+      continue;
+    }
+    // MobEffect's own factory: ARGB.color(alpha, color), i.e. the alpha byte
+    // over the effect's 24-bit colour.
+    const uint32_t alpha = instance.ambient ? kAmbientAlpha : 255u;
+    out.push_back(EffectParticle{kEntityEffectParticle, true,
+                                 (alpha << 24) | (def->color & 0xFFFFFFu)});
+  }
+  return out;
+}
+
+bool effects_all_ambient(const ActiveEffects& effects) {
+  // The first *visible, non-ambient* instance decides; a hidden one and an
+  // ambient one are both skipped, so a set of nothing but those answers true
+  // (the empty set among them — `areAllEffectsAmbient`'s own answer, which is
+  // only ever written while the set is non-empty; see the header).
+  for (const MobEffectInstance& instance : effects.all()) {
+    if (!instance.visible || instance.ambient)
+      continue;
+    return false;
+  }
+  return true;
+}
+
 // MobEffectInstance.isShorterDurationThan. Note it is *directional*, and
 // MobEffectInstance.update asks it in both directions: `takeOver.isShorter(this)`
 // when the new instance is stronger, and `this.isShorter(takeOver)` when it is

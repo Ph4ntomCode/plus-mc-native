@@ -122,7 +122,10 @@ login-affecting change.
 6. **Drops**: in survival with a wooden pickaxe, break stone → cobblestone
    drops as an item entity; break it bare-handed → nothing. Break dirt
    bare-handed → dirt. Give yourself a diamond pickaxe and break obsidian →
-   obsidian drops.
+   obsidian drops. Walk over a drop → it flies into your inventory
+   (`take_item_entity`, then the hotbar resync); a just-broken block refuses
+   for its ten-tick pickup delay first. Drop two of the same stack near each
+   other → they merge into one entity.
 
 ### Check off when
 - [ ] `server.properties` values are honoured (and a CLI flag overrides one)
@@ -131,12 +134,141 @@ login-affecting change.
 - [ ] Non-op is denied commands, op is allowed
 - [ ] Sky advances; `PLUSMC_DAY_CYCLE=0` freezes it
 - [ ] Stone drops cobblestone to a pickaxe only; leaves drop a sapling
+- [ ] A drop is collected by walking over it, and two alike drops merge
 
-## D. Regression triggers to re-run after any change
+## D. Advancements (Phase 4 milestone N)
+
+Advancements are one place where only a real client shows the result: the server
+sends the tree and the client draws the toast.
+
+1. **A fresh join shows nothing.** Open the advancement screen (Esc →
+   Advancements, or L on most keybinds). Expect an **empty** screen: the tree is
+   not pushed at login the way the recipe book is, so a new player has nothing
+   visible until something in it is done. (The first packet that has anything to
+   say carries the `reset` bit that drops a stale copy.)
+2. **Craft a crafting table.** This completes the one advancement the **tick**
+   trigger owns, `minecraft:recipes/decorations/crafting_table` — a
+   *display-less* node, so expect **no toast**; it is the recipe tree's plumbing
+   (its reward unlocks the recipe), and its own two criteria are the OR of
+   `has_the_recipe` and `unlock_right_away`. The screen stays empty.
+3. **Mine a stone block with a pickaxe.** Expect the **Stone Age** toast
+   (`advancements.story.mine_stone.title`) and, on the screen, the story branch:
+   `story/root` and the nodes within two generations of the one you earned.
+4. **Breed a pair.** Summon two cows, feed each a wheat, and wait. Expect the
+   breeding advancement (`advancements.husbandry.breed_an_animal.title`) for the
+   player who did the feeding — the cause is the feeder, not the mob — and the
+   `animals_bred` counter rising on the statistics screen. A second cow of the
+   same kind in the area is what it takes; the advancement is awarded on the
+   birth tick.
+5. **Give yourself a netherite hoe** (`/give <you> minecraft:netherite_hoe`).
+   Expect the **Serious Dedication** *challenge*
+   (`advancements.husbandry.netherite_hoe.title`) — a challenge's frame differs
+   from a task's — and **100 experience points**, the advancement's reward
+   (never as orbs).
+6. **Kill a mob.** Expect the kill advancement plus
+   `advancements.adventure.root`.
+7. **The tab round-trip.** Click a branch's tab, close the screen, and reopen
+   it. The server answers `select_advancements_tab` only when the selection
+   actually changed (visible in `--debug`), and reopening keeps the tab.
+8. **Restart on the same world.** Earn something (step 3 or 4 is the cheapest),
+   stop the server, start it again with the same `--world`, and rejoin under the
+   same name. Expect the tree you left: the same nodes, the same counts (a
+   partially-done advancement still reads `1/26`, not `0/26`), and the same
+   obtained times — the first packet after the join is a `reset` carrying
+   everything the restored progress shows. The file is
+   `<world>/advancements.dat`; deleting it starts a fresh tree, and a *different*
+   name on the same world starts fresh too (the store is per player). Progress
+   earned while the server runs is written by the autosave and again on
+   shutdown, so a crash costs at most the time since the last autosave.
+
+### Check off when
+- [ ] A fresh join shows an empty advancement screen (nothing is pushed at login)
+- [ ] Crafting a table completes its display-less node and shows no toast
+- [ ] Mining stone earns Stone Age and reveals its branch
+- [ ] Breeding a pair earns the breeding advancement for the player who fed them,
+      and `animals_bred` rises
+- [ ] The netherite hoe gives the challenge and its 100 experience points
+- [ ] A kill earns the kill advancements
+- [ ] The advancement tab selection round-trips
+- [ ] A restart on the same world hands the same tree, counts and times back,
+      and `<world>/advancements.dat` is on disk
+
+## E. Smithing table: armor trims (Phase 3 D + Phase 4 N)
+
+A trim is another thing only a real client draws: the server carries the
+`minecraft:trim` component on the armor stack, and the client turns it into the
+trim texture on the worn piece and the trim's own tooltip lines. The automated
+`trim` (unit) and `craft` (over the wire) tests pin those bytes; this is what a
+player sees.
+
+1. **Set up.** Give yourself the piece, a pattern, a material and a table:
+   ```
+   /give <you> minecraft:iron_chestplate
+   /give <you> minecraft:bolt_armor_trim_smithing_template
+   /give <you> minecraft:gold_ingot
+   /give <you> minecraft:smithing_table
+   ```
+   Place the table and right-click it. The screen titles itself **Upgrade Gear**
+   (vanilla's `container.upgrade`, sent as a translatable component, so a
+   non-English client shows its own wording) and shows the three inputs —
+   template, base, addition — above the result.
+2. **Assemble the trim.** Template in the first slot, chestplate in the second,
+   gold ingot in the third. Expect the **result slot** to show the *chestplate*
+   (not the ingot) wearing the bolt pattern, and hovering it to add the trim's
+   own tooltip lines under the item's: grey `Upgrade:`, then
+   ` Bolt Armor Trim` and ` Gold Material` in the material's colour
+   (`trim_pattern.minecraft.bolt` / `trim_material.minecraft.gold`, so a
+   non-English client shows its own translation). The result is re-derived on
+   every click that touches an input, so it is right before anything is taken.
+3. **Wear it.** Take the result out: one template, the chestplate and one ingot
+   are consumed, the cursor gets the trimmed chestplate, and its tooltip in the
+   inventory reads the same. Equip it (or press F5): the armor renders with the
+   **gold bolt trim**, on the worn layer and on the item icon.
+4. **The same trim again derives nothing.** Put a template, the *same* trimmed
+   chestplate and a gold ingot back in. The result slot stays **empty** (vanilla
+   compares the new `ArmorTrim` with the one the base already wears) and nothing
+   can be taken. That is the no-op, not a bug.
+5. **A different material re-trims.** Swap the ingot for a copper ingot: the
+   result comes back as the chestplate with the **copper** bolt pattern, and
+   taking it replaces the trim (damage and enchantments ride along).
+6. **A stored trim survives a restart.** Park the trimmed chestplate in a chest
+   (or a barrel, or a shulker box), wait out an autosave (60 s by default, or
+   `PLUSMC_AUTOSAVE_SECS`), stop the server, start it again and take the piece out:
+   the tooltip and the worn render are still the gold bolt trim. The trim travels
+   as vanilla's own NBT — `components: {"minecraft:trim": {material, pattern}}`,
+   two resource locations — so a container written by a real server reads back
+   too.
+7. **The advancement.** The take runs vanilla's
+   `ResultSlot.checkTakeAchievements` -> `awardUsedRecipes` ->
+   `triggerRecipeCrafted` with the trim recipe's own id, so expect the
+   **Crafting a New Look** toast
+   (`advancements.adventure.trim_with_any_armor_pattern.title`) — flushed on the
+   survival clock, so it can trail the click by a tick — and its node on the
+   adventure branch. One trim is enough for this one: its eighteen criteria are
+   a single OR group. The challenge above it,
+   `trim_with_all_exclusive_armor_patterns`, needs all eight of its own patterns
+   applied — a longer optional check:
+
+   *Optional challenge:* trim one piece with each of rib, silence, snout,
+   spire, tide, vex, ward and wayfinder (any material): expect **Smithing with
+   Style** and its **150 experience**, never as orbs.
+
+### Check off when
+- [ ] The smithing table opens with its three inputs and an empty result
+- [ ] Template + chestplate + gold ingot derives the trimmed chestplate
+- [ ] Its tooltip carries `Upgrade:` and the material-coloured pattern name
+- [ ] The worn piece renders the gold bolt trim
+- [ ] An identical re-trim derives no result
+- [ ] A copper re-trim replaces the gold one
+- [ ] A trimmed piece parked in a chest is still trimmed after a restart
+- [ ] The first trim earns Crafting a New Look
+- [ ] (optional) All eight exclusive patterns earn Smithing with Style + 150 XP
+
+## F. Regression triggers to re-run after any change
 
 ```bash
 cmake -S . -B build && cmake --build build -j
-ctest --test-dir build --output-on-failure          # 16/16
+ctest --test-dir build --output-on-failure          # 99 tests
 ASAN_OPTIONS=detect_leaks=0 ctest --test-dir build-asan --output-on-failure
 ```
 
@@ -146,4 +278,17 @@ Plus a fuzz pass (CI `fuzz` job, or locally):
 ## Reporting
 
 Record date, plusmc commit, client version, and pass/fail per checklist item
-in the Phase-1 completion notes when filing the milestone.
+in the Phase-1 completion notes when filing the milestone. Keep a result log
+here, one entry per section per run, so a later run can tell what a real client
+has and has not looked at:
+
+- **E. Armor trims** — 2026-10-11, `01de821` + the uncommitted armor-trim work:
+  **not run (pending)**. The machine this step was added on has no 26.2 client
+  profile (its launchers stop at 26.1.2 / 1.21.11), and the check is manual by
+  design: `trim` and `craft` pin the component's bytes, `container` pins the NBT
+  round trip behind step 6, and `container-gui` now pins the whole of it end to
+  end without a client (an enchanted, damaged and trimmed piece and a
+  custom-effect potion go over the wire into a chest, are read back by name out
+  of the region file, and come back out of a restarted server) — but only a real
+  client draws the trim tooltip, the trimmed armor and the screen's own title.
+  Replace this entry with the outcome once the section is run.

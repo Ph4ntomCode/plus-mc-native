@@ -125,7 +125,7 @@ def parse_open_screen(body):
 
 
 def position(x, y, z):
-    return struct.pack(">q", ((x & 0x3FFFFFF) << 38) | ((z & 0x3FFFFFF) << 12) | (y & 0xFFF))
+    return wire_client.pack_block_pos(x, y, z)
 
 
 def parse_position(raw):
@@ -147,13 +147,14 @@ def read_stack(body, pos):
     if count <= 0:
         return (0, 0), pos
     item, pos = rd_varint(body, pos)
+    # The two patch counts come first, then the entries. A component *value* has
+    # no length on the wire, so a reader that does not model one cannot skip it:
+    # an empty patch is asserted rather than skipped, so a component-carrying
+    # stack is a failure here instead of a misread one
+    # (container_gui_test.read_stack_full decodes them).
     added, pos = rd_varint(body, pos)
-    for _ in range(added):
-        _, pos = rd_varint(body, pos)
-        pos += 4
     removed, pos = rd_varint(body, pos)
-    for _ in range(removed):
-        _, pos = rd_varint(body, pos)
+    assert added == 0 and removed == 0, f"unmodelled stack component patch {added}/{removed}"
     return (item, count), pos
 
 
@@ -268,9 +269,14 @@ class Bot:
 
 
 def drain(bot, timeout=1.5):
-    """Every packet the reader thread queued in the next `timeout`
-    seconds."""
-    return wire_client.drain(bot, timeout)
+    """The packets the server sends before it goes quiet, up to `timeout`.
+
+    A container reply is synchronous, so a window here ends when the server has
+    been quiet for `quiet` seconds rather than always burning the whole window;
+    `timeout` stays the bound a missing reply is judged against. Requires the
+    reader (see `bot.start_reader()` after the join).
+    """
+    return wire_client.drain_quiet(bot, quiet=0.3, limit=timeout)
 def find(packets, pid):
     for p, body in packets:
         if p == pid:
@@ -392,6 +398,7 @@ def main():
         wire_client.record(bot, note="double-chest: two halves, one inventory, the join burst")
         t0 = time.time()
         chunks = bot.join()
+        bot.start_reader()
         burst_secs = time.time() - t0
         assert chunks == 17 * 17, f"the spawn burst must cover the view distance, got {chunks}"
         assert burst_secs >= 1.3, (

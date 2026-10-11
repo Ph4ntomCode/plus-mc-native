@@ -151,6 +151,111 @@ void test_registry() {
   CHECK(mob_effect_by_name("saturation")->kind == kEffectSaturation);
 }
 
+void test_glowing_bit() {
+  // `LivingEntity.updateGlowingStatus`'s answer over any entity's effect set:
+  // the shared flags' bit 6 is `hasEffect(MobEffects.GLOWING)`. It is one
+  // derivation for a mob and a player, so a set that ticks its own durations
+  // (both do) cannot disagree with the flag the client is drawn from.
+  const int32_t glowing = glowing_effect_id();
+  CHECK(glowing >= 0);
+  CHECK(glowing_effect_id() == glowing); // resolved once, stable after
+  CHECK(mob_effect_by_name("minecraft:glowing") == mob_effect_by_id(glowing));
+  // Glowing is a *plain* effect: its tick is a no-op, so the bit is the whole of
+  // what it does, and it is not instantaneous (a duration-1 instance from
+  // `/effect give` is ticked, not applied).
+  CHECK(mob_effect_by_id(glowing) != nullptr && !mob_effect_by_id(glowing)->instantaneous);
+  CHECK(mob_effect_by_id(glowing)->kind == kEffectPlain);
+
+  ActiveEffects effects;
+  CHECK(!effects_glow(effects)); // an empty set is both bits clear
+  EffectOutcome outcome;
+  MobEffectInstance speed;
+  speed.effect = mob_effect_id_of(*mob_effect_by_name("minecraft:speed"));
+  speed.duration = 100;
+  CHECK(effects.add(speed, outcome));
+  CHECK(!effects_glow(effects)); // some other effect is not a glow
+
+  MobEffectInstance glow;
+  glow.effect = glowing;
+  glow.duration = 200; // SpectralArrow.DEFAULT_DURATION
+  CHECK(effects.add(glow, outcome));
+  CHECK(effects_glow(effects));
+  // A merge that only refreshes the duration keeps the bit...
+  glow.duration = 400;
+  CHECK(effects.add(glow, outcome));
+  CHECK(effects_glow(effects));
+  // ...and removing the instance takes it with it, leaving the rest of the set.
+  CHECK(effects.remove(glowing));
+  CHECK(!effects_glow(effects));
+  CHECK(effects.has(speed.effect));
+
+  // The tick that expires the last instance is the tick the bit falls on, which
+  // is what lets a tick-driven entity (a mob) and a packet-driven one (a player)
+  // both read it at the same point of their own tick.
+  ActiveEffects ticking;
+  MobEffectInstance brief;
+  brief.effect = glowing;
+  brief.duration = 1;
+  CHECK(ticking.add(brief, outcome));
+  CHECK(effects_glow(ticking));
+  const EffectTickContext ctx{20.0f, 20.0f, 0.0f};
+  ticking.tick(/*entity_tick_count=*/0, ctx, outcome);
+  CHECK(ticking.size() == 0);
+  CHECK(ticking.empty());
+  CHECK(!effects_glow(ticking));
+}
+
+void test_invisibility_bit() {
+  // `LivingEntity.updateInvisibilityStatus`: `setInvisible(hasEffect(MobEffects
+  // .INVISIBILITY))`, the shared flags' flag 5 — and `setInvisible(false)` when
+  // the set is empty. The same derivation shape as the glow above, over the same
+  // container, and that is the point: the bit follows the set, so an expiry, a
+  // `/effect clear` and a death take it down with nothing left to remember.
+  ActiveEffects effects;
+  CHECK(!effects_invisible(effects)); // the empty-set branch, one answer
+  EffectOutcome outcome;
+  MobEffectInstance speed;
+  speed.effect = mob_effect_id_of(*mob_effect_by_name("minecraft:speed"));
+  speed.duration = 100;
+  CHECK(effects.add(speed, outcome));
+  CHECK(!effects_invisible(effects)); // some other effect is not invisibility
+
+  MobEffectInstance invisible;
+  invisible.effect = mob_effect_id_of(*mob_effect_by_name("minecraft:invisibility"));
+  invisible.duration = 200;
+  CHECK(effects.add(invisible, outcome));
+  CHECK(effects_invisible(effects));
+  // A merge that only refreshes the duration keeps the bit...
+  invisible.duration = 400;
+  CHECK(effects.add(invisible, outcome));
+  CHECK(effects_invisible(effects));
+  // ...and the instance leaving takes it, leaving the rest of the set.
+  CHECK(effects.remove(invisible.effect));
+  CHECK(!effects_invisible(effects));
+  CHECK(effects.has(speed.effect));
+  // The two bits are one byte: a set that raises both raises both.
+  MobEffectInstance glow;
+  glow.effect = glowing_effect_id();
+  glow.duration = 200;
+  CHECK(effects.add(glow, outcome));
+  CHECK(effects.add(invisible, outcome));
+  CHECK(effects_glow(effects) && effects_invisible(effects));
+
+  // The tick that expires the last instance is the tick the bit falls on — the
+  // same property the glow has, so a tick-driven entity (a mob) and a
+  // packet-driven one (a player) can both read it at the same point of a tick.
+  ActiveEffects ticking;
+  MobEffectInstance brief;
+  brief.effect = invisible.effect;
+  brief.duration = 1;
+  CHECK(ticking.add(brief, outcome));
+  CHECK(effects_invisible(ticking));
+  const EffectTickContext ctx{20.0f, 20.0f, 0.0f};
+  ticking.tick(/*entity_tick_count=*/0, ctx, outcome);
+  CHECK(ticking.empty());
+  CHECK(!effects_invisible(ticking));
+}
+
 void test_tick_predicate() {
   // RegenerationMobEffect: `50 >> amplification`, and the interval collapsing to
   // zero means every tick.
@@ -558,10 +663,74 @@ void test_ordering_and_copy() {
   CHECK(copy.hidden.front().amplifier == 0);
 }
 
+void test_all_ambient() {
+  // `LivingEntity.areAllEffectsAmbient`, the value DATA_EFFECT_AMBIENCE_ID
+  // carries: true when *no visible, non-ambient* effect is in the set. The
+  // hidden case is the one that makes it a value of its own rather than a
+  // reading of the particle list — a set of hidden effects has an *empty* list
+  // and still answers true, which is what `/effect give <player> speed 5 1 true`
+  // produces. The ambient case is the half no code path in this server can
+  // produce (no beacon, no conduit, every generated consume row is
+  // `ambient = false`), so a hand-built instance is the only way to observe it.
+  ActiveEffects effects;
+  EffectOutcome outcome;
+
+  // An empty set answers true (the loop never runs). Nothing *sends* that
+  // answer — vanilla's empty branch writes the list alone, so a caller keeps the
+  // last one a non-empty set gave — but the predicate itself is vanilla's.
+  CHECK(effects_all_ambient(effects));
+
+  // One visible ordinary effect is the only thing that makes it false.
+  effects.add(make("speed", 100, 0), outcome);
+  CHECK(!effects_all_ambient(effects));
+
+  ActiveEffects hidden;
+  MobEffectInstance hidden_speed = make("speed", 100, 0);
+  hidden_speed.visible = false;
+  hidden.add(hidden_speed, outcome);
+  CHECK(effects_all_ambient(hidden));
+  CHECK(effect_particles(hidden).empty());
+
+  // ...and ambient is skipped the same way: an ambient effect's own particle is
+  // drawn with alpha 38 rather than 255 (`MobEffect.createParticleOptions`), but
+  // the byte and the list still have to agree with each other, and here both say
+  // "skipped".
+  ActiveEffects ambient;
+  MobEffectInstance ambient_speed = make("speed", 100, 0);
+  ambient_speed.ambient = true;
+  ambient.add(ambient_speed, outcome);
+  CHECK(effects_all_ambient(ambient));
+  const std::vector<EffectParticle> ambient_swirl{
+      EffectParticle{28, true, 0x2633EBFFu}};
+  CHECK(effect_particles(ambient) == ambient_swirl);
+
+  // A visible non-ambient effect anywhere in the set decides, even beside an
+  // ambient one.
+  ambient.add(make("glowing", 100, 0), outcome);
+  CHECK(ambient.size() == 2);
+  CHECK(!effects_all_ambient(ambient));
+  ambient.remove(mob_effect_id_of(*mob_effect_by_name("glowing")));
+  CHECK(effects_all_ambient(ambient));
+
+  // Hidden and ambient together are still "all ambient": neither one is the
+  // entry that returns false.
+  ActiveEffects both;
+  MobEffectInstance hidden_glow = make("glowing", 100, 0);
+  hidden_glow.visible = false;
+  both.add(hidden_glow, outcome);
+  MobEffectInstance ambient_speed2 = make("speed", 100, 0);
+  ambient_speed2.ambient = true;
+  both.add(ambient_speed2, outcome);
+  CHECK(both.size() == 2);
+  CHECK(effects_all_ambient(both));
+}
+
 } // namespace
 
 int main() {
   test_registry();
+  test_glowing_bit();
+  test_invisibility_bit();
   test_tick_predicate();
   test_add_and_merge();
   test_hidden_effect_chain();
@@ -569,6 +738,7 @@ int main() {
   test_attribute_modifiers();
   test_resistance_and_breathing();
   test_ordering_and_copy();
+  test_all_ambient();
   if (failures != 0) {
     std::fprintf(stderr, "%d check(s) failed\n", failures);
     return 1;

@@ -56,10 +56,12 @@
 //     world/tnt.h's rules) with a lit entity that has no owner — a fire is
 //     nobody's flint and steel. A caller that leaves the hook null gets a world
 //     with vanilla's *absence* of primeable TNT, where the block burns away;
-//   * **nothing is fire-immune.** `Entity.fireImmune()` is a property of the
-//     entity *type*, and neither a player nor any of the six mobs here sets it,
-//     so the parameter is threaded through for correctness and is always false
-//     in play;
+//   * **a player is never fire-immune.** `Entity.fireImmune()` is a property of
+//     the entity *type*, so the parameter is the caller's: the mob tick passes
+//     the generated table's own `fire_immune` (a blaze, a magma cube, a strider
+//     and the rest of vanilla's immune types), and the player paths pass false;
+//     that flag is `Entity.isInvulnerableTo`'s `IS_FIRE` refusal as well — a
+//     fire-immune mob is not ignited and not hurt by the flames;
 //   * **the `burning_time` attribute** (`LivingEntity.igniteForTicks` scales the
 //     ticks by it) is not applied: it is only ever modified by equipment this
 //     server does not model, so it stays 1.0;

@@ -11,12 +11,23 @@
 // `effects` is a bitmask over minecraft:enchantment_effect_component_type,
 // keyed by that registry's own protocol id (reports/registries.json), so
 // the bits line up with the component names rather than with a local
-// ordering. Exactly one of them is modelled:
+// ordering. Four of them are modelled, as value effects with a linear
+// level term:
 //   kEffectComponentDamageProtection (bit 0): the
-//     minecraft:damage_protection entries this header carries.
-// The other 30 components (minecraft:attributes, minecraft:damage,
-// minecraft:post_attack, ...) are recorded so the bits can be *tested* —
-// see docs/PHASE3.md for what that means for each enchantment.
+//     minecraft:damage_protection entries this header carries;
+//   minecraft:damage and minecraft:knockback: the `damage_add` /
+//     `knockback_add` fields, the melee hooks Sharpness, Smite, Bane of
+//     Arthropods and Knockback are (world/combat.cpp applies them);
+//   minecraft:smash_damage_per_fallen_block: the `smash_damage_add`
+//     field, Density's damage per block fallen, which world/combat.cpp
+//     multiplies by the fall distance of a mace smash;
+//   minecraft:attributes: only `sweeping_damage_ratio`, as the
+//     `sweeping_num`/`sweeping_den` fraction Sweeping Edge scales the
+//     sweep with.
+// The other components (minecraft:post_attack's Fire Aspect and Bane's
+// slowness, minecraft:projectile_piercing, ...) are recorded so the bits
+// can be *tested* — see docs/PHASE3.md for what that means for each
+// enchantment.
 //
 // A `minecraft:damage_protection` entry is a `minecraft:linear` value
 // (base + per_level_above_first * (level - 1)) gated by a
@@ -50,14 +61,33 @@ constexpr uint8_t kEnchantSlotArmor = kEnchantSlotFeet | kEnchantSlotLegs |
                                           kEnchantSlotChest | kEnchantSlotHead;
 constexpr uint8_t kEnchantSlotAny = 0xFF;
 
-// The one enchantment effect component this server models.
+// The enchantment effect components this server models: the four value
+// effects with a linear level term (see above).
 constexpr int kEffectComponentDamageProtection = 0;
+constexpr int kEffectComponentDamage = 2;
+constexpr int kEffectComponentKnockback = 4;
+constexpr int kEffectComponentSmashDamagePerFallenBlock = 3;
+constexpr int kEffectComponentAttributes = 24;
 
 struct GeneratedProtection {
   float base;                    // LevelBasedValue.linear base
   float per_level_above_first;   // ...and its per_level_above_first
   uint64_t required_tags;        // every kDamageTag* bit must be set
   uint64_t excluded_tags;        // ...and every one here must be clear
+};
+
+// Which entity a minecraft:damage requirement tests its entity-type tag
+// against: Enchantment.damageContext's loot context carries both, and the
+// vanilla data uses both (Smite names `this`, Power `direct_attacker`).
+constexpr uint8_t kDamageTagEntityNone = 0;           // no requirement
+constexpr uint8_t kDamageTagEntityVictim = 1;         // entity: this
+constexpr uint8_t kDamageTagEntityDirectAttacker = 2; // entity: direct_attacker
+
+// A `minecraft:linear` level-based value: base + per_level_above_first x
+// (level - 1).
+struct GeneratedLinear {
+  float base;
+  float per_level_above_first;
 };
 
 struct GeneratedEnchantment {
@@ -71,6 +101,23 @@ struct GeneratedEnchantment {
   int item_count;
   const uint32_t* exclusive_set; // exclusive_set, as enchantment ids
   int exclusive_count;
+  // The modelled melee value effects; all-zero when the enchantment does
+  // not carry the component (see `effects`).
+  GeneratedLinear damage_add;    // minecraft:damage
+  const char* damage_tag;        // ...gated on an entity's type being in this
+                                 // tag; nullptr is unconditional
+  uint8_t damage_tag_entity;     // ...and which entity the tag is tested
+                                 // against (kDamageTagEntity*)
+  GeneratedLinear knockback_add; // minecraft:knockback
+  const char* knockback_tag;     // ...gated the same way as damage_add
+  uint8_t knockback_tag_entity;
+  // minecraft:smash_damage_per_fallen_block (Density): the damage per
+  // block fallen, which the mace's smash multiplies by the fall distance.
+  GeneratedLinear smash_damage_add;
+  const char* smash_damage_tag;  // ...gated like damage_add
+  uint8_t smash_damage_tag_entity;
+  GeneratedLinear sweeping_num;  // minecraft:attributes on
+  GeneratedLinear sweeping_den;  //   sweeping_damage_ratio, as a fraction
 };
 
 // clang-format off
@@ -415,49 +462,49 @@ inline constexpr uint32_t kWindBurstItems[] = {
 // clang-format off
 // The table index is the wire id.
 inline constexpr GeneratedEnchantment kEnchantments[] = {
-    {"minecraft:aqua_affinity", 1, 32, 0x01000000u, nullptr, 0, kAquaAffinityItems, 8, nullptr, 0},
-    {"minecraft:bane_of_arthropods", 5, 1, 0x00000044u, nullptr, 0, kBaneOfArthropodsItems, 22, kBaneOfArthropodsExclusive, 6},
-    {"minecraft:binding_curse", 1, 60, 0x20000000u, nullptr, 0, kBindingCurseItems, 38, nullptr, 0},
-    {"minecraft:blast_protection", 4, 60, 0x01000001u, kBlastProtectionProtections, 1, kBlastProtectionItems, 29, kBlastProtectionExclusive, 4},
-    {"minecraft:breach", 4, 1, 0x00000020u, nullptr, 0, kBreachItems, 1, kBreachExclusive, 6},
-    {"minecraft:channeling", 1, 1, 0x00000140u, nullptr, 0, kChannelingItems, 1, nullptr, 0},
-    {"minecraft:density", 5, 1, 0x00000008u, nullptr, 0, kDensityItems, 1, kDensityExclusive, 6},
-    {"minecraft:depth_strider", 3, 4, 0x01000000u, nullptr, 0, kDepthStriderItems, 7, kDepthStriderExclusive, 2},
-    {"minecraft:efficiency", 5, 1, 0x01000000u, nullptr, 0, kEfficiencyItems, 29, nullptr, 0},
-    {"minecraft:feather_falling", 4, 60, 0x00000001u, kFeatherFallingProtections, 1, kFeatherFallingItems, 7, nullptr, 0},
-    {"minecraft:fire_aspect", 2, 1, 0x00000040u, nullptr, 0, kFireAspectItems, 15, nullptr, 0},
-    {"minecraft:fire_protection", 4, 60, 0x01000001u, kFireProtectionProtections, 1, kFireProtectionItems, 29, kFireProtectionExclusive, 4},
-    {"minecraft:flame", 1, 1, 0x00008000u, nullptr, 0, kFlameItems, 1, nullptr, 0},
-    {"minecraft:fortune", 3, 1, 0x00000000u, nullptr, 0, kFortuneItems, 28, kFortuneExclusive, 2},
-    {"minecraft:frost_walker", 2, 4, 0x00000802u, nullptr, 0, kFrostWalkerItems, 7, kFrostWalkerExclusive, 2},
-    {"minecraft:impaling", 5, 1, 0x00000004u, nullptr, 0, kImpalingItems, 1, kImpalingExclusive, 6},
-    {"minecraft:infinity", 1, 1, 0x00002000u, nullptr, 0, kInfinityItems, 1, kInfinityExclusive, 2},
-    {"minecraft:knockback", 2, 1, 0x00000010u, nullptr, 0, kKnockbackItems, 14, nullptr, 0},
-    {"minecraft:looting", 3, 1, 0x00000400u, nullptr, 0, kLootingItems, 14, nullptr, 0},
-    {"minecraft:loyalty", 3, 1, 0x00040000u, nullptr, 0, kLoyaltyItems, 1, nullptr, 0},
-    {"minecraft:luck_of_the_sea", 3, 1, 0x00100000u, nullptr, 0, kLuckOfTheSeaItems, 1, nullptr, 0},
-    {"minecraft:lunge", 3, 3, 0x00000080u, nullptr, 0, kLungeItems, 7, nullptr, 0},
-    {"minecraft:lure", 3, 1, 0x00080000u, nullptr, 0, kLureItems, 1, nullptr, 0},
-    {"minecraft:mending", 1, 255, 0x00800000u, nullptr, 0, kMendingItems, 83, nullptr, 0},
-    {"minecraft:multishot", 1, 1, 0x00030000u, nullptr, 0, kMultishotItems, 1, kMultishotExclusive, 2},
-    {"minecraft:piercing", 4, 1, 0x00004000u, nullptr, 0, kPiercingItems, 1, kPiercingExclusive, 2},
-    {"minecraft:power", 5, 1, 0x00000004u, nullptr, 0, kPowerItems, 1, nullptr, 0},
-    {"minecraft:projectile_protection", 4, 60, 0x00000001u, kProjectileProtectionProtections, 1, kProjectileProtectionItems, 29, kProjectileProtectionExclusive, 4},
-    {"minecraft:protection", 4, 60, 0x00000001u, kProtectionProtections, 1, kProtectionItems, 29, kProtectionExclusive, 4},
-    {"minecraft:punch", 2, 1, 0x00000010u, nullptr, 0, kPunchItems, 1, nullptr, 0},
-    {"minecraft:quick_charge", 3, 3, 0x06000000u, nullptr, 0, kQuickChargeItems, 1, nullptr, 0},
-    {"minecraft:respiration", 3, 32, 0x01000000u, nullptr, 0, kRespirationItems, 8, nullptr, 0},
-    {"minecraft:riptide", 3, 3, 0x48000000u, nullptr, 0, kRiptideItems, 1, kRiptideExclusive, 2},
-    {"minecraft:sharpness", 5, 1, 0x00000004u, nullptr, 0, kSharpnessItems, 21, kSharpnessExclusive, 6},
-    {"minecraft:silk_touch", 1, 1, 0x00200000u, nullptr, 0, kSilkTouchItems, 28, kSilkTouchExclusive, 2},
-    {"minecraft:smite", 5, 1, 0x00000004u, nullptr, 0, kSmiteItems, 22, kSmiteExclusive, 6},
-    {"minecraft:soul_speed", 3, 4, 0x00001800u, nullptr, 0, kSoulSpeedItems, 7, nullptr, 0},
-    {"minecraft:sweeping_edge", 3, 1, 0x01000000u, nullptr, 0, kSweepingEdgeItems, 7, nullptr, 0},
-    {"minecraft:swift_sneak", 3, 8, 0x01000000u, nullptr, 0, kSwiftSneakItems, 7, nullptr, 0},
-    {"minecraft:thorns", 3, 255, 0x00000040u, nullptr, 0, kThornsItems, 29, nullptr, 0},
-    {"minecraft:unbreaking", 3, 255, 0x00000200u, nullptr, 0, kUnbreakingItems, 83, nullptr, 0},
-    {"minecraft:vanishing_curse", 1, 255, 0x10000000u, nullptr, 0, kVanishingCurseItems, 92, nullptr, 0},
-    {"minecraft:wind_burst", 3, 1, 0x00000040u, nullptr, 0, kWindBurstItems, 1, nullptr, 0},
+    {"minecraft:aqua_affinity", 1, 32, 0x01000000u, nullptr, 0, kAquaAffinityItems, 8, nullptr, 0, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, {0.0f, 0.0f}},
+    {"minecraft:bane_of_arthropods", 5, 1, 0x00000044u, nullptr, 0, kBaneOfArthropodsItems, 22, kBaneOfArthropodsExclusive, 6, {2.5f, 2.5f}, "minecraft:sensitive_to_bane_of_arthropods", kDamageTagEntityVictim, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, {0.0f, 0.0f}},
+    {"minecraft:binding_curse", 1, 60, 0x20000000u, nullptr, 0, kBindingCurseItems, 38, nullptr, 0, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, {0.0f, 0.0f}},
+    {"minecraft:blast_protection", 4, 60, 0x01000001u, kBlastProtectionProtections, 1, kBlastProtectionItems, 29, kBlastProtectionExclusive, 4, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, {0.0f, 0.0f}},
+    {"minecraft:breach", 4, 1, 0x00000020u, nullptr, 0, kBreachItems, 1, kBreachExclusive, 6, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, {0.0f, 0.0f}},
+    {"minecraft:channeling", 1, 1, 0x00000140u, nullptr, 0, kChannelingItems, 1, nullptr, 0, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, {0.0f, 0.0f}},
+    {"minecraft:density", 5, 1, 0x00000008u, nullptr, 0, kDensityItems, 1, kDensityExclusive, 6, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.5f, 0.5f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, {0.0f, 0.0f}},
+    {"minecraft:depth_strider", 3, 4, 0x01000000u, nullptr, 0, kDepthStriderItems, 7, kDepthStriderExclusive, 2, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, {0.0f, 0.0f}},
+    {"minecraft:efficiency", 5, 1, 0x01000000u, nullptr, 0, kEfficiencyItems, 29, nullptr, 0, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, {0.0f, 0.0f}},
+    {"minecraft:feather_falling", 4, 60, 0x00000001u, kFeatherFallingProtections, 1, kFeatherFallingItems, 7, nullptr, 0, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, {0.0f, 0.0f}},
+    {"minecraft:fire_aspect", 2, 1, 0x00000040u, nullptr, 0, kFireAspectItems, 15, nullptr, 0, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, {0.0f, 0.0f}},
+    {"minecraft:fire_protection", 4, 60, 0x01000001u, kFireProtectionProtections, 1, kFireProtectionItems, 29, kFireProtectionExclusive, 4, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, {0.0f, 0.0f}},
+    {"minecraft:flame", 1, 1, 0x00008000u, nullptr, 0, kFlameItems, 1, nullptr, 0, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, {0.0f, 0.0f}},
+    {"minecraft:fortune", 3, 1, 0x00000000u, nullptr, 0, kFortuneItems, 28, kFortuneExclusive, 2, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, {0.0f, 0.0f}},
+    {"minecraft:frost_walker", 2, 4, 0x00000802u, nullptr, 0, kFrostWalkerItems, 7, kFrostWalkerExclusive, 2, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, {0.0f, 0.0f}},
+    {"minecraft:impaling", 5, 1, 0x00000004u, nullptr, 0, kImpalingItems, 1, kImpalingExclusive, 6, {2.5f, 2.5f}, "minecraft:sensitive_to_impaling", kDamageTagEntityVictim, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, {0.0f, 0.0f}},
+    {"minecraft:infinity", 1, 1, 0x00002000u, nullptr, 0, kInfinityItems, 1, kInfinityExclusive, 2, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, {0.0f, 0.0f}},
+    {"minecraft:knockback", 2, 1, 0x00000010u, nullptr, 0, kKnockbackItems, 14, nullptr, 0, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {1.0f, 1.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, {0.0f, 0.0f}},
+    {"minecraft:looting", 3, 1, 0x00000400u, nullptr, 0, kLootingItems, 14, nullptr, 0, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, {0.0f, 0.0f}},
+    {"minecraft:loyalty", 3, 1, 0x00040000u, nullptr, 0, kLoyaltyItems, 1, nullptr, 0, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, {0.0f, 0.0f}},
+    {"minecraft:luck_of_the_sea", 3, 1, 0x00100000u, nullptr, 0, kLuckOfTheSeaItems, 1, nullptr, 0, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, {0.0f, 0.0f}},
+    {"minecraft:lunge", 3, 3, 0x00000080u, nullptr, 0, kLungeItems, 7, nullptr, 0, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, {0.0f, 0.0f}},
+    {"minecraft:lure", 3, 1, 0x00080000u, nullptr, 0, kLureItems, 1, nullptr, 0, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, {0.0f, 0.0f}},
+    {"minecraft:mending", 1, 255, 0x00800000u, nullptr, 0, kMendingItems, 83, nullptr, 0, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, {0.0f, 0.0f}},
+    {"minecraft:multishot", 1, 1, 0x00030000u, nullptr, 0, kMultishotItems, 1, kMultishotExclusive, 2, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, {0.0f, 0.0f}},
+    {"minecraft:piercing", 4, 1, 0x00004000u, nullptr, 0, kPiercingItems, 1, kPiercingExclusive, 2, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, {0.0f, 0.0f}},
+    {"minecraft:power", 5, 1, 0x00000004u, nullptr, 0, kPowerItems, 1, nullptr, 0, {1.0f, 0.5f}, "minecraft:arrows", kDamageTagEntityDirectAttacker, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, {0.0f, 0.0f}},
+    {"minecraft:projectile_protection", 4, 60, 0x00000001u, kProjectileProtectionProtections, 1, kProjectileProtectionItems, 29, kProjectileProtectionExclusive, 4, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, {0.0f, 0.0f}},
+    {"minecraft:protection", 4, 60, 0x00000001u, kProtectionProtections, 1, kProtectionItems, 29, kProtectionExclusive, 4, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, {0.0f, 0.0f}},
+    {"minecraft:punch", 2, 1, 0x00000010u, nullptr, 0, kPunchItems, 1, nullptr, 0, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {1.0f, 1.0f}, "minecraft:arrows", kDamageTagEntityDirectAttacker, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, {0.0f, 0.0f}},
+    {"minecraft:quick_charge", 3, 3, 0x06000000u, nullptr, 0, kQuickChargeItems, 1, nullptr, 0, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, {0.0f, 0.0f}},
+    {"minecraft:respiration", 3, 32, 0x01000000u, nullptr, 0, kRespirationItems, 8, nullptr, 0, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, {0.0f, 0.0f}},
+    {"minecraft:riptide", 3, 3, 0x48000000u, nullptr, 0, kRiptideItems, 1, kRiptideExclusive, 2, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, {0.0f, 0.0f}},
+    {"minecraft:sharpness", 5, 1, 0x00000004u, nullptr, 0, kSharpnessItems, 21, kSharpnessExclusive, 6, {1.0f, 0.5f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, {0.0f, 0.0f}},
+    {"minecraft:silk_touch", 1, 1, 0x00200000u, nullptr, 0, kSilkTouchItems, 28, kSilkTouchExclusive, 2, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, {0.0f, 0.0f}},
+    {"minecraft:smite", 5, 1, 0x00000004u, nullptr, 0, kSmiteItems, 22, kSmiteExclusive, 6, {2.5f, 2.5f}, "minecraft:sensitive_to_smite", kDamageTagEntityVictim, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, {0.0f, 0.0f}},
+    {"minecraft:soul_speed", 3, 4, 0x00001800u, nullptr, 0, kSoulSpeedItems, 7, nullptr, 0, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, {0.0f, 0.0f}},
+    {"minecraft:sweeping_edge", 3, 1, 0x01000000u, nullptr, 0, kSweepingEdgeItems, 7, nullptr, 0, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {1.0f, 1.0f}, {2.0f, 1.0f}},
+    {"minecraft:swift_sneak", 3, 8, 0x01000000u, nullptr, 0, kSwiftSneakItems, 7, nullptr, 0, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, {0.0f, 0.0f}},
+    {"minecraft:thorns", 3, 255, 0x00000040u, nullptr, 0, kThornsItems, 29, nullptr, 0, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, {0.0f, 0.0f}},
+    {"minecraft:unbreaking", 3, 255, 0x00000200u, nullptr, 0, kUnbreakingItems, 83, nullptr, 0, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, {0.0f, 0.0f}},
+    {"minecraft:vanishing_curse", 1, 255, 0x10000000u, nullptr, 0, kVanishingCurseItems, 92, nullptr, 0, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, {0.0f, 0.0f}},
+    {"minecraft:wind_burst", 3, 1, 0x00000040u, nullptr, 0, kWindBurstItems, 1, nullptr, 0, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, nullptr, kDamageTagEntityNone, {0.0f, 0.0f}, {0.0f, 0.0f}},
 };
 inline constexpr int kEnchantmentCount = 43;
 // clang-format on

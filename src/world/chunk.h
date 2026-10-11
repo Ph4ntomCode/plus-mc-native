@@ -21,6 +21,7 @@
 // longs on disk).
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -97,6 +98,26 @@ struct Chunk {
   // Heightmaps keyed by HeightmapType (disk raw long arrays; the wire takes
   // only the CLIENT subset).
   std::vector<std::pair<HeightmapType, std::vector<int64_t>>> heightmaps;
+  // Columns whose heightmaps are behind their blocks, and *how far* behind: the
+  // highest cell a heightmap-moving write touched since the column was last
+  // brought current, in the heightmap's own relative code (`y + 1 - min_y`), or
+  // 0 for a clean column. `set_block_state` records it only when a heightmap
+  // predicate (all name-based, see `is_opaque_for`) would answer differently.
+  // The heightmaps are a cache of the blocks and this is the only record of what
+  // the cache is behind on, so the *one* rule for bringing one current lives
+  // here (mark + `refresh_heightmap_*`, below) and every reader goes through the
+  // query helpers, which apply it. The two places a *copy* leaves a store
+  // (`load_chunk` in both of them, and the region flush's serializer snapshot)
+  // apply it too, so the arrays the wire encoder reads are current as well.
+  //
+  // The recorded cell is what makes the refresh cheap: the cached heights are the
+  // *previous* answer, so a cell that did not change cannot move one, and the
+  // search starts at the recorded cell instead of at the top of the world — a
+  // column whose surface sits 250 cells under the section ceiling used to walk
+  // those 250 air cells four times over on every refresh, and the light ring
+  // refreshes its whole 3x3 region on every relight. Index z*16+x; a clean
+  // column costs one load.
+  std::array<int16_t, 256> heightmap_dirty_top{};
 
   // Block entities, kept as the *verbatim* NBT compound the region record
   // carried. Container contents ("Items") are the only part the server reads
@@ -111,6 +132,31 @@ struct Chunk {
   // with milestone E). Returns false when (x,y,z) is out of column range.
   // The block is set to `key`; the palette is extended if needed.
   bool set_block_state(int x, int y, int z, const BlockStateKey& key);
+
+  // The one way a column leaves a store: a copy whose heightmaps are current
+  // with its blocks. Every boundary a column crosses — `load_chunk` in both
+  // world stores, and the flush's serializer copy — is this call, so a new
+  // store or a new copy point cannot skip the refresh the way a hand-written
+  // call could (and forgetting is the shape of the read bug this rule came from).
+  // Const, because the caller gets a *copy*: the refresh lands on that copy and
+  // the column it came from is left exactly as it was.
+  Chunk snapshot() const;
+
+  // The bulk-write counterpart of `set_block_state`, for a caller that writes
+  // whole sections directly instead of one cell at a time (the world
+  // generator's fill — 98k `set_block_state` calls per column is not a price a
+  // join can pay). It brings the column to exactly the state that series of
+  // writes would have left it in: every column's heightmaps current with the
+  // blocks and every section's `random_tick_blocks` recounted. The per-cell
+  // marks are the lazy version of the first half (`heightmap_dirty_top`), so
+  // this is those marks made all at once — one pass over 256 columns rather
+  // than one per cell — followed by the same refresh every reader uses.
+  void rebuild_after_bulk_write();
+
+  // The one height read: bring the column current and answer from it. Local x/z
+  // are 0..15; `chunk_motion_blocking_height` / `chunk_world_surface_height`
+  // below are the named questions callers ask, and both are this function.
+  int height_at(HeightmapType type, int x, int z);
 
   // Reads the block state at (x, y, z) with local x/z in 0..15. Returns a
   // synthetic air state for cells in an all-air section (which store no
@@ -128,6 +174,17 @@ struct Chunk {
     int palette = -1;
   };
   CellIndex cell_index_at(int x, int y, int z) const;
+
+private:
+  // The rule's primitives. Private on purpose: a column leaves a store through
+  // `snapshot` and a read asks through `height_at`, so no caller can re-derive
+  // the refresh — or forget it — the way the three hand-written sites and the
+  // two overloads these replaced could. `set_block_state` is the one write path
+  // that marks a column; every predicate is name-based, so it marks only where a
+  // height can really move (`heightmap_predicates_differ`).
+  void mark_heightmap_dirty(int x, int z, int y);
+  void refresh_heightmap_column(int x, int z);
+  void refresh_heightmaps();
 };
 
 // Does this chunk carry light of its own — a 2048-byte light array in any of
@@ -213,17 +270,29 @@ bool block_no_occlusion(std::string_view block_name);
 // the highest motion-blocking block of the column, i.e. the first cell rain
 // reaches — the dimension's min build height for an all-air column, which is
 // what `Heightmap` answers with no entry. Read from the chunk's *own*
-// heightmap, which `Chunk::set_block_state` recomputes on every write, so this
-// is both O(1) and the same value the client was sent. Local x/z are 0..15.
-int chunk_motion_blocking_height(const Chunk& chunk, int x, int z);
+// heightmap, through `Chunk::height_at`, so it is O(1) for a clean column (one
+// word test) and always the value the blocks imply: the client was sent it.
+//
+// This is the *only* way to read a height, which is deliberate: it used to come
+// in a `(const Chunk&)` form that answered the stale stored entry beside a
+// `(Chunk&)` form that refreshed, so correctness rested on which overload a
+// caller happened to bind — and the two world stores bound different ones (a
+// `mutable` map made MemoryWorld's const readers pick the refreshing form while
+// AnvilWorld's took the stale one). A caller holding only a `const Chunk&` must
+// now get a mutable one; the refresh is a cache update, and the three owners of
+// a column (both world stores under their lock, `LightRegion`) each hand out the
+// mutable reference they own — the two stores through the private
+// `refreshable_chunk_locked`. Local x/z are 0..15.
+int chunk_motion_blocking_height(Chunk& chunk, int x, int z);
 
 // `LevelReader.getHeight(Heightmap.Types.WORLD_SURFACE, x, z)`: the y one past
 // the highest *non-air* block of the column (a plant counts, where the
 // motion-blocking map ignores it), or the min build height for an all-air
 // column. This is the height natural spawning's random position is drawn up to
 // (`NaturalSpawner.getRandomPosWithin`) — not a sky/rain question, so it is not
-// the same number `motion_blocking_height` answers.
-int chunk_world_surface_height(const Chunk& chunk, int x, int z);
+// the same number `motion_blocking_height` answers. Single form, same rule, for
+// the same reason as above.
+int chunk_world_surface_height(Chunk& chunk, int x, int z);
 
 // `Level.getBiome(pos).value()`: the biome name at a position, from the
 // section's 4x4x4 biome container (local x/z 0..15, absolute y). Precipitation —

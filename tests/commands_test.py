@@ -131,9 +131,14 @@ class Bot:
         return True
 
 def drain(bot, timeout=2.0):
-    """Every packet the reader thread queued in the next `timeout`
-    seconds."""
-    return wire_client.drain(bot, timeout)
+    """The packets the server sends before it goes quiet, up to `timeout`.
+
+    A command's reply is synchronous, so a window here ends when the server has
+    been quiet for `quiet` seconds instead of always burning the whole window;
+    `timeout` stays the bound a missing reply is judged against. Both bots start
+    their readers, so this is the queue path.
+    """
+    return wire_client.drain_quiet(bot, quiet=0.3, limit=timeout)
 def has_pid(packets, pid): return any(p==pid for p,_ in packets)
 
 
@@ -236,7 +241,7 @@ def main():
         print("Connecting bot1 (CmdTester)...")
         bot = Bot("CmdTester", port)
         wire_client.record(bot, note="commands: /gamemode /tp /give /time and the chat paths")
-        bot.join(); print(f"  joined threshold={bot.threshold}")
+        bot.join(); bot.start_reader(); print(f"  joined threshold={bot.threshold}")
         # drain the initial SetTime after join
         pkts = drain(bot,1.0)
         assert has_pid(pkts, 0x71), f"expected initial SetTime 0x71, got {[hex(p) for p,_ in pkts][:10]}"
@@ -335,7 +340,7 @@ def main():
         # Place at (1,4,1) face up -> actual (1,5,1), from right beside it.
         bot.move_to(1.5, 5.0, 1.5)
         time.sleep(0.2)
-        def position(x,y,z): return struct.pack(">q", ((x & 0x3FFFFFF)<<38)|((z & 0x3FFFFFF)<<12)|(y & 0xFFF))
+        def position(x,y,z): return wire_client.pack_block_pos(x, y, z)
         place = varint(0)+position(1,4,1)+varint(1)+struct.pack(">f",0.5)+struct.pack(">f",0.0)+struct.pack(">f",0.5)+bytes([0,0])+varint(1)
         bot.send(0x42, place)
         pkts = drain(bot,2.0)
@@ -409,7 +414,7 @@ def main():
         print("Connecting bot2...")
         bot2 = Bot("CmdViewer", port)
         wire_client.record(bot2, note="commands: the second client of the session")
-        bot2.join(); drain(bot2,1.0)
+        bot2.join(); bot2.start_reader(); drain(bot2,1.0)
         print("  bot2 joined, setting time to 6000 and checking both see it")
         send_chat("/time set 6000")
         p1 = drain(bot,2.0); p2 = drain(bot2,2.0)

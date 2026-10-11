@@ -1,0 +1,678 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Integration test: advancements over the real wire protocol (Phase 4
+milestone N).
+
+`src/world/advancement.{h,cpp}` is the registry, the progress model and the
+visibility walk; `tests/advancement_test.cpp` pins them in isolation and
+`tests/advancement_packets_test.cpp` pins the two packet builders byte for
+byte. This test pins the half neither of them can: that the session's award
+sites really reach the model, that the flush's decisions turn into
+`update_advancements` a client can read, and that `seen_advancements` drives
+`select_advancements_tab`. Everything below is decoded off the wire, and every
+`update_advancements` is walked from its first byte to its last — a field-order
+or length slip anywhere in the tree is a hard failure rather than a silent
+misparse.
+
+What the sequence pins:
+
+  * nothing is earned at join, so nothing is sent. The file is *not* pushed at
+    login the way the recipe book is: the client's tree only appears once
+    something in it becomes visible, and the very first packet that has
+    anything to say carries `reset`, which is what drops the client's stale
+    copy (`PlayerAdvancements.flushDirty`'s `isFirstPacket`).
+
+  * the TICK trigger fires once per player tick, and exactly one advancement in
+    the 26.2 pack answers it: `recipes/decorations/crafting_table`, whose one
+    requirement set is the OR of `has_the_recipe` and `unlock_right_away`, the
+    latter being `minecraft:tick`. Completing it makes its display-less parent
+    `recipes/root` visible too (a node is visible when a descendant is done),
+    and nothing else — no story, no nether: a branch with nothing done in it
+    reveals nothing. Both added nodes arrive with no DisplayInfo at all, which
+    is the one shape the milestone-N packet builder has to get right.
+
+  * `/give <player> <item>` is the inventory_changed trigger's wire path
+    (`ItemStack` added to the player's inventory -> the trigger fires against
+    the changed stack). A cobblestone is in `#minecraft:stone_tool_materials`,
+    so `story/mine_stone` completes and reveals `story/root` with it. Both
+    nodes' DisplayInfo is decoded field by field — title/description
+    translation keys, the 26.2 icon stack template (item id *then* count, and
+    an empty component patch), the frame ordinal, the background flag and the
+    laid-out coordinates — and their progress carries the obtained criterion
+    with a real epoch-millisecond Instant.
+
+  * the same item again changes nothing (a grant is idempotent), and giving a
+    crafting table completes the already-visible `story/root`: the flush then
+    has `added` empty and carries *only* progress, which is the distinguishing
+    case for the packet's three lists.
+
+  * `husbandry/obtain_netherite_hoe` is a challenge reached through a
+    display-less-free path (`husbandry/root` -> `plant_seed` ->
+    `obtain_netherite_hoe`) whose unreached ancestors are revealed by the done
+    descendant. Its `rewards.experience` of 100 is paid on the session's tick,
+    and the `xp` scoreboard criterion — milestone M's own `totalExperience`
+    observable — is what reads it back.
+
+  * the screen's tab click (0x32, `advancement_tab` / 26.2 `seen_advancements`)
+    with OPENED_TAB answers `select_advancements_tab`
+    (0x55) only when the selection *changed*, only for a displayed root, and
+    CLOSED_SCREEN clears it; a non-root or an unknown id selects nothing.
+
+The server runs with `PLUSMC_SURVIVAL_CLOCK=packet`, so one recognized packet
+is one survival tick. A command's own effect is written by the *next* packet's
+tick (`tick_survival_on_packet` runs before the handler), so every step below
+sends a `set_carried_item` after the command that moves an advancement.
+
+Run: advancement_wire_test.py /path/to/plusmc
+   or: PLUSMC_REPLAY=transcript.jsonl advancement_wire_test.py  (no binary)
+"""
+import os
+import re
+import socket
+import struct
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from nbt_component import chat_tree, rd_nbt_translate  # noqa: E402
+import wire_client  # noqa: E402
+from wire_client import make_frame, read_packet  # noqa: E402
+
+PROTO = 776
+HOST = "127.0.0.1"
+
+# Clientbound packet ids (src/protocol/packet_ids.generated.h).
+CB_UPDATE_ADVANCEMENTS = 0x82
+CB_SELECT_ADVANCEMENTS_TAB = 0x55
+CB_SET_SCORE = 0x6E
+CB_SYSTEM_CHAT = 0x79
+CB_KEEP_ALIVE = 0x2C
+
+# Serverbound packet ids. 0x32 is the dispatch table's `advancement_tab`
+# (26.2's own name for it is `seen_advancements`; tests/protocol_ids_test.cpp
+# pins the crosswalk).
+SB_CHAT_COMMAND = 0x07
+SB_SET_CARRIED_ITEM = 0x35
+SB_SEEN_ADVANCEMENTS = 0x32
+
+# `seen_advancements` actions (ServerboundSeenAdvancementsPacket.Action).
+ACTION_OPENED_TAB = 0
+ACTION_CLOSED_SCREEN = 1
+
+# AdvancementType ordinals (server/advancement_packets.h).
+FRAME_TASK = 0
+FRAME_CHALLENGE = 1
+
+# The icon items this test reads back (src/world/item_registry.h).
+ITEM_GRASS_BLOCK = 54
+ITEM_WOODEN_PICKAXE = 941
+ITEM_NETHERITE_HOE = 973
+
+CB_DISPLAY_BACKGROUND = 1
+CB_DISPLAY_TOAST = 2
+CB_DISPLAY_HIDDEN = 4
+
+
+def varint(n):
+    out = bytearray()
+    while True:
+        b = n & 0x7F
+        n >>= 7
+        if n:
+            b |= 0x80
+        out.append(b)
+        if not n:
+            return bytes(out)
+
+
+def rd_varint(buf, pos=0):
+    val, shift = 0, 0
+    while pos < len(buf):
+        b = buf[pos]
+        pos += 1
+        val |= (b & 0x7F) << shift
+        shift += 7
+        if not (b & 0x80):
+            return val, pos
+    return None, pos
+
+
+def rd_string(buf, pos=0):
+    ln, pos = rd_varint(buf, pos)
+    return buf[pos:pos + ln].decode("utf-8"), pos + ln
+
+
+def rd_f32(buf, pos):
+    return struct.unpack(">f", buf[pos:pos + 4])[0], pos + 4
+
+
+def read_display(buf, pos):
+    """DisplayInfo.serializeToNetwork: [Component title][Component description]
+    [ItemStackTemplate icon: varint item, varint count, varint added, varint
+    removed][varint frame][u32 flags][utf background when bit 0][f32 x][f32 y].
+
+    The icon is the *template* codec — item id before count, the reverse of the
+    menu ItemStack — and the display always carries an empty component patch.
+    """
+    title, _, pos = rd_nbt_translate(buf, pos)
+    description, _, pos = rd_nbt_translate(buf, pos)
+    icon, pos = rd_varint(buf, pos)
+    icon_count, pos = rd_varint(buf, pos)
+    added, pos = rd_varint(buf, pos)
+    removed, pos = rd_varint(buf, pos)
+    assert added == 0 and removed == 0, f"DisplayInfo icon patch {added}/{removed}"
+    frame, pos = rd_varint(buf, pos)
+    flags = struct.unpack(">I", buf[pos:pos + 4])[0]
+    pos += 4
+    background = None
+    if flags & CB_DISPLAY_BACKGROUND:
+        background, pos = rd_string(buf, pos)
+    x, pos = rd_f32(buf, pos)
+    y, pos = rd_f32(buf, pos)
+    return {
+        "title": title,
+        "description": description,
+        "icon": icon,
+        "icon_count": icon_count,
+        "frame": frame,
+        "background": background,
+        "show_toast": bool(flags & CB_DISPLAY_TOAST),
+        "hidden": bool(flags & CB_DISPLAY_HIDDEN),
+        "x": x,
+        "y": y,
+    }, pos
+
+
+def read_advancement(buf, pos):
+    """Advancement.write: [bool + utf parent][bool + DisplayInfo]
+    [varint requirement sets]{varint count}{utf criterion}[bool telemetry].
+
+    The criteria and the rewards are *not* on the wire — the client needs the
+    tree's shape and the display, nothing else.
+    """
+    parent = None
+    if buf[pos]:
+        parent, pos = rd_string(buf, pos + 1)
+    else:
+        pos += 1
+    display = None
+    if buf[pos]:
+        display, pos = read_display(buf, pos + 1)
+    else:
+        pos += 1
+    set_count, pos = rd_varint(buf, pos)
+    requirements = []
+    for _ in range(set_count):
+        size, pos = rd_varint(buf, pos)
+        one = []
+        for _ in range(size):
+            name, pos = rd_string(buf, pos)
+            one.append(name)
+        requirements.append(one)
+    telemetry = bool(buf[pos])
+    pos += 1
+    return {"parent": parent, "display": display, "requirements": requirements,
+            "telemetry": telemetry}, pos
+
+
+def read_progress(buf, pos):
+    """`writeMap(criteria, writeUtf, CriterionProgress::serializeToNetwork)`:
+    [varint count]{[utf name][bool obtained][i64 epoch ms when obtained]}."""
+    count, pos = rd_varint(buf, pos)
+    out = {}
+    for _ in range(count):
+        name, pos = rd_string(buf, pos)
+        obtained = bool(buf[pos])
+        pos += 1
+        ms = None
+        if obtained:
+            ms = struct.unpack(">q", buf[pos:pos + 8])[0]
+            pos += 8
+        out[name] = (obtained, ms)
+    return out, pos
+
+
+def read_update_advancements(body):
+    """update_advancements (0x82): [bool reset]
+    [varint added]{[utf id][Advancement]}[varint removed]{[utf id]}
+    [varint progress]{[utf id][AdvancementProgress]}[bool show].
+
+    The whole body must be consumed, so a field that moved or a length that is
+    wrong fails here rather than leaving the rest of the test reading garbage.
+    """
+    reset = bool(body[0])
+    pos = 1
+    count, pos = rd_varint(body, pos)
+    added = []
+    for _ in range(count):
+        adv_id, pos = rd_string(body, pos)
+        advancement, pos = read_advancement(body, pos)
+        added.append((adv_id, advancement))
+    count, pos = rd_varint(body, pos)
+    removed = []
+    for _ in range(count):
+        adv_id, pos = rd_string(body, pos)
+        removed.append(adv_id)
+    count, pos = rd_varint(body, pos)
+    progress = []
+    for _ in range(count):
+        adv_id, pos = rd_string(body, pos)
+        entry, pos = read_progress(body, pos)
+        progress.append((adv_id, entry))
+    show = bool(body[pos])
+    pos += 1
+    assert pos == len(body), (
+        f"update_advancements: {len(body) - pos} trailing byte(s) of {len(body)}")
+    return {"reset": reset, "added": added, "removed": removed,
+            "progress": progress, "show": show}
+
+
+def read_select_tab(body):
+    """select_advancements_tab (0x55): [bool + utf tab]; absence = no tab."""
+    if not body[0]:
+        assert len(body) == 1, "a closed screen's tab packet carries no id"
+        return None
+    tab, pos = rd_string(body, 1)
+    assert pos == len(body), "select_advancements_tab: trailing bytes"
+    return tab
+
+
+class Bot:
+    def __init__(self, name, port):
+        self.name = name
+        self.sock = wire_client.transport(HOST, port, timeout=10)
+        self.sock.settimeout(10)
+        self.threshold = -1
+        self.reader = wire_client.Reader(self.sock, self)
+        self.entity_id = None
+
+    def send(self, pid, body=b""):
+        self.reader.send(pid, body)
+
+    def recv(self):
+        return read_packet(self.sock, self.threshold)
+
+    def start_reader(self):
+        self.reader.start()
+
+    def close(self):
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+    def join(self):
+        hs = (varint(0) + varint(PROTO) + varint(len(HOST)) + HOST.encode()
+              + struct.pack(">H", 0) + varint(2))
+        self.sock.sendall(make_frame(hs, -1))
+        self.send(0x00, varint(len(self.name)) + self.name.encode() + b"\x00" * 16)
+        while True:
+            pid, body = self.recv()
+            if pid == 0x03:
+                self.threshold, _ = rd_varint(body)
+            elif pid == 0x02:
+                self.send(0x03)
+                break
+            else:
+                raise AssertionError(f"unexpected login packet 0x{pid:02x}")
+        while True:
+            pid, body = self.recv()
+            if pid == 0x0E:
+                npacks, i = rd_varint(body)
+                packs = []
+                for _ in range(npacks):
+                    ns, i = rd_string(body, i)
+                    pk, i = rd_string(body, i)
+                    ver, i = rd_string(body, i)
+                    packs.append((ns, pk, ver))
+                out = varint(len(packs))
+                for ns, pk, ver in packs:
+                    out += (varint(len(ns)) + ns.encode() + varint(len(pk)) + pk.encode()
+                            + varint(len(ver)) + ver.encode())
+                self.send(0x07, out)
+            elif pid == 0x03:
+                self.send(0x03)
+                break
+        while True:
+            pid, _ = self.recv()
+            if pid == 0x31:
+                break
+        for _ in range(400):
+            pid, body = self.recv()
+            if pid == CB_KEEP_ALIVE:
+                self.send(0x1C, body[:8])
+            elif pid == 0x0B:
+                batch_size, _ = rd_varint(body)
+                self.send(0x0B, varint(batch_size))
+                break
+
+
+def drain(bot, timeout=1.5):
+    return wire_client.drain(bot, timeout)
+
+
+def all_of(packets, pid):
+    return [b for p, b in packets if p == pid]
+
+
+def send_command(bot, cmd_minus_slash):
+    bot.send(SB_CHAT_COMMAND, varint(len(cmd_minus_slash)) + cmd_minus_slash.encode())
+
+
+def tick(bot, times=1):
+    """Advance the survival clock by `times` packets (one tick each)."""
+    for _ in range(times):
+        bot.send(SB_SET_CARRIED_ITEM, struct.pack(">h", 0))
+
+
+def scores_of(packets, objective):
+    """Every set_score for `objective`, as {owner: value} (last one wins)."""
+    out = {}
+    for body in all_of(packets, CB_SET_SCORE):
+        owner, pos = rd_string(body, 0)
+        obj, pos = rd_string(body, pos)
+        value, _ = rd_varint(body, pos)
+        if obj == objective:
+            out[owner] = value
+    return out
+
+
+def flush_of(packets, what):
+    """The single update_advancements in `packets`, decoded — with the count
+    asserted, so a flush that sent twice (or not at all) is the failure."""
+    bodies = all_of(packets, CB_UPDATE_ADVANCEMENTS)
+    assert len(bodies) == 1, f"{what}: expected one update_advancements, got {len(bodies)}"
+    return read_update_advancements(bodies[0])
+
+
+def added_map(update):
+    return dict(update["added"])
+
+
+def progress_of(update, advancement_id):
+    for adv_id, entry in update["progress"]:
+        if adv_id == advancement_id:
+            return entry
+    return None
+
+
+def main():
+    if len(sys.argv) < 2 and not wire_client.replaying():
+        print(f"Usage: {sys.argv[0]} /path/to/plusmc", file=sys.stderr)
+        print(f"   or: PLUSMC_REPLAY=transcript.jsonl {sys.argv[0]}"
+              "  (no binary needed)", file=sys.stderr)
+        return 1
+    binary = os.path.realpath(sys.argv[1]) if len(sys.argv) > 1 else ""
+    data_root = os.path.join(os.path.dirname(__file__), "..", "data", "vanilla")
+    env = dict(os.environ)
+    env["PLUSMC_KEEPALIVE_MS"] = "60000"
+    env["PLUSMC_KEEPALIVE_TIMEOUT_MS"] = "300000"
+    env["PLUSMC_DAY_CYCLE"] = "0"
+    env["PLUSMC_SURVIVAL_CLOCK"] = "packet"
+    env["PLUSMC_MOB_SPAWNING"] = "0"
+
+    def wait_listening(proc, timeout=20):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            line = proc.stdout.readline().decode(errors="replace")
+            if line:
+                sys.stderr.write(line)
+            m = re.search(r"listening on.*:(\d+)", line)
+            if m:
+                return int(m.group(1))
+        print("FAIL: server did not start", file=sys.stderr)
+        return None
+
+    proc, port = wire_client.start_server(
+        [binary, "--host", HOST, "--port", "0", "--motd", "advancement test",
+         "--offline-mode", "--gamemode", "1", "--data", data_root],
+        wait_listening, env=env)
+    if port is None:
+        proc.kill()
+        proc.wait()
+        return 1
+    if not wire_client.replaying():
+        for _ in range(20):
+            try:
+                s = socket.create_connection((HOST, port), timeout=1)
+                s.close()
+                break
+            except OSError:
+                time.sleep(0.1)
+
+    try:
+        bot = Bot("AdvBot", port)
+        wire_client.record(bot, note="advancements: triggers, flush, tab selection")
+        bot.join()
+        bot.start_reader()
+
+        # --- 1. the first flush: the TICK trigger, and only what it completes -
+        # The tree is earned into existence, not pushed at join: the only
+        # advancement in the pack that answers `minecraft:tick` is the recipe
+        # helper, and the first play packet's tick is what completes it. The
+        # join's own last play packet ticks the clock too (the clock is
+        # packet-driven), so take the first flush from wherever it lands.
+        print("-> the first flush is a reset carrying the one TICK'ed advancement")
+        packets = drain(bot, 1.5)
+        updates = all_of(packets, CB_UPDATE_ADVANCEMENTS)
+        if not updates:
+            tick(bot, 1)
+            packets = drain(bot, 1.5)
+            updates = all_of(packets, CB_UPDATE_ADVANCEMENTS)
+        assert len(updates) == 1, (
+            f"the first flush is one packet, and nothing is earned before it: {len(updates)}")
+        update = read_update_advancements(updates[0])
+        assert update["reset"] and update["show"], (
+            "the first packet that says anything is a reset, and asks for toasts")
+        added = added_map(update)
+        assert set(added) == {"minecraft:recipes/root",
+                              "minecraft:recipes/decorations/crafting_table"}, (
+            f"the TICK trigger completes exactly one advancement: {sorted(added)}")
+        # Both are display-less helpers: the packet carries the tree shape and
+        # no DisplayInfo at all, which is the shape the builder must get right.
+        table = added["minecraft:recipes/decorations/crafting_table"]
+        assert table["parent"] == "minecraft:recipes/root"
+        assert table["display"] is None, "a recipe helper has no display"
+        assert table["requirements"] == [["has_the_recipe", "unlock_right_away"]] or \
+            [set(one) for one in table["requirements"]] == [
+                {"has_the_recipe", "unlock_right_away"}], table["requirements"]
+        assert table["telemetry"] is False
+        assert added["minecraft:recipes/root"]["parent"] is None
+        assert added["minecraft:recipes/root"]["display"] is None
+        assert [set(one) for one in added["minecraft:recipes/root"]["requirements"]] == [
+            {"impossible"}]
+        entry = progress_of(update, "minecraft:recipes/decorations/crafting_table")
+        assert entry is not None, "the completed helper's progress is sent"
+        assert entry["unlock_right_away"][0] is True
+        assert entry["unlock_right_away"][1] > 1_600_000_000_000, (
+            "an obtained criterion carries its epoch-millisecond Instant")
+        # ...and the completion pays its reward in the same breath: `award`
+        # calls `AdvancementRewards.grant`, whose `recipes` half goes
+        # `ServerPlayer.awardRecipesByKey` -> `ServerRecipeBook.addRecipes` ->
+        # `CriteriaTriggers.RECIPE_UNLOCKED` for `minecraft:crafting_table` —
+        # which is this node's *other* criterion, so both are obtained in the
+        # one flush. (The client's own recipe book is not told: the reward's
+        # unlock pushes no recipe_book_add, only the join's empty one.)
+        assert entry["has_the_recipe"][0] is True, (
+            f"the reward unlocks the recipe, and so this node's other criterion: {entry}")
+        assert entry["has_the_recipe"][1] > 1_600_000_000_000
+        assert progress_of(update, "minecraft:recipes/root") == {"impossible": (False, None)}
+        # A branch with nothing done in it reveals nothing: the story and nether
+        # roots are not sent just because they exist.
+        assert not [i for i in added if i.startswith(("minecraft:story/", "minecraft:nether/"))], (
+            f"only the recipes branch is done: {sorted(added)}")
+        print("  OK reset, 2 display-less nodes, and no story/nether branch")
+
+        # Neither completed node has a display, and vanilla has nothing to
+        # announce without one (`holder.value().display().ifPresent(...)`): the
+        # chat stays silent however many helpers the tick completes.
+        announced = [c for c in (chat_tree(b) for p, b in packets if p == CB_SYSTEM_CHAT)
+                     if str(c.get("translate", "")).startswith("chat.type.advancement.")]
+        assert not announced, f"a display-less advancement is not announced: {announced}"
+
+        print("-> a tick with nothing new sends no packet")
+        tick(bot, 3)
+        packets = drain(bot, 1.0)
+        assert not all_of(packets, CB_UPDATE_ADVANCEMENTS), (
+            "a grant is idempotent and an empty flush writes nothing")
+        print("  OK an empty flush is silence")
+
+        # --- 2. the inventory trigger reveals the story branch ----------------
+        print("-> /give cobblestone completes story/mine_stone")
+        send_command(bot, "give AdvBot cobblestone 1")
+        tick(bot, 1)
+        packets = drain(bot, 1.5)
+        update = flush_of(packets, "the cobblestone's flush")
+        assert not update["reset"], "only the first packet is a reset"
+        added = added_map(update)
+        assert {"minecraft:story/root", "minecraft:story/mine_stone"} <= set(added), (
+            f"a completed node reveals itself and its ancestors: {sorted(added)}")
+        # The same change completes every recipe advancement whose OR member
+        # `has_cobblestone` fires — the cascade the requirements sets describe.
+        # Their rewards then raise `has_the_recipe` on the same nodes (see the
+        # crafting-table flush above), which is server-side only: the recipe
+        # book the *client* sees is still the empty one the join sent.
+        assert "minecraft:recipes/building_blocks/cobblestone_stairs" in added, (
+            f"an inventory change unlocks the recipes that wanted it: {sorted(added)}")
+        assert not ({"minecraft:recipes/root",
+                     "minecraft:recipes/decorations/crafting_table"} & set(added)), (
+            "an already-sent node is not added again: the flush is a diff")
+        mine_stone = added["minecraft:story/mine_stone"]
+        assert mine_stone["parent"] == "minecraft:story/root"
+        display = mine_stone["display"]
+        assert display is not None, "a displayed advancement carries its DisplayInfo"
+        assert display["title"] == "advancements.story.mine_stone.title"
+        assert display["description"] == "advancements.story.mine_stone.description"
+        assert display["icon"] == ITEM_WOODEN_PICKAXE and display["icon_count"] == 1
+        assert display["frame"] == FRAME_TASK
+        assert display["background"] is None
+        assert display["show_toast"] is True and display["hidden"] is False
+        assert (display["x"], display["y"]) == (1.0, 1.75)
+        assert [set(one) for one in mine_stone["requirements"]] == [{"get_stone"}]
+        assert mine_stone["telemetry"] is True
+        root = added["minecraft:story/root"]["display"]
+        assert root["title"] == "advancements.story.root.title"
+        assert root["icon"] == ITEM_GRASS_BLOCK
+        assert root["background"] == "minecraft:gui/advancements/backgrounds/stone", (
+            "the background flag is what the client paints the tab with")
+        assert root["show_toast"] is False, "Vanilla's story root asks for no toast"
+        entry = progress_of(update, "minecraft:story/mine_stone")
+        assert entry is not None and entry["get_stone"][0] is True, (
+            f"the changed node's progress is sent: {entry}")
+        assert progress_of(update, "minecraft:story/root") == {"crafting_table": (False, None)}
+        # ...and the completion is announced in chat, to *every* player
+        # (`PlayerList.broadcastSystemMessage(message, false)`). The recipes that
+        # also completed in this flush are display-less and stay silent, so the
+        # one line here is mine_stone's: a task, its title in green brackets.
+        announced = [c for c in (chat_tree(b) for p, b in packets if p == CB_SYSTEM_CHAT)
+                     if str(c.get("translate", "")).startswith("chat.type.advancement.")]
+        assert len(announced) == 1, f"exactly one completion is announced: {announced}"
+        message = announced[0]
+        assert message["translate"] == "chat.type.advancement.task", message
+        who, name = message["with"]
+        assert who == {"text": "AdvBot"}, who
+        assert name["text"] == "[" and name["color"] == "green", name
+        assert name["extra"][0] == {"translate": "advancements.story.mine_stone.title"}, name
+        assert name["extra"][1] == {"text": "]"}, name
+        print("  OK story/root + story/mine_stone, decoded field by field")
+        print("  OK the completion was announced: chat.type.advancement.task"
+              " with the title bracketed in green")
+
+        # --- 3. an already-visible node's completion is progress only ---------
+        print("-> /give crafting_table completes the already-visible root")
+        send_command(bot, "give AdvBot crafting_table 1")
+        tick(bot, 1)
+        packets = drain(bot, 1.5)
+        update = flush_of(packets, "the crafting table's flush")
+        assert update["added"] == [], (
+            f"nothing new becomes visible: {[i for i, _ in update['added']]}")
+        entry = progress_of(update, "minecraft:story/root")
+        assert entry is not None and entry["crafting_table"][0] is True, (
+            f"a completed root is a progress-only packet: {update['progress']}")
+        print("  OK progress-only flush (added empty, progress carries the root)")
+
+        # --- 4. a challenge behind an unreached ancestor, and its reward ------
+        # The `xp` criterion is milestone M's `totalExperience` observable: the
+        # reward is paid on the session's tick, so the score moves a tick later.
+        print("-> the xp objective reads the reward back")
+        send_command(bot, "scoreboard objectives add xpt xp")
+        drain(bot, 0.6)
+        send_command(bot, "scoreboard objectives setdisplay sidebar xpt")
+        drain(bot, 0.8)
+        tick(bot, 2)
+        packets = drain(bot, 1.0)
+        # The criterion is written when its value moves; a player who has never
+        # earned a point has no score to send yet, so an absent one is zero.
+        before = scores_of(packets, "xpt").get("AdvBot", 0)
+        print(f"  OK xp before = {before}")
+
+        print("-> /give netherite_hoe completes husbandry/obtain_netherite_hoe")
+        send_command(bot, "give AdvBot netherite_hoe 1")
+        tick(bot, 1)
+        packets = drain(bot, 1.5)
+        update = flush_of(packets, "the netherite hoe's flush")
+        added = added_map(update)
+        assert "minecraft:husbandry/obtain_netherite_hoe" in added, (
+            f"the challenge itself is revealed: {sorted(added)}")
+        assert set(added) == {"minecraft:husbandry/root", "minecraft:husbandry/plant_seed",
+                             "minecraft:husbandry/obtain_netherite_hoe"}, (
+            f"the done node reveals its ancestors and nothing beside them: {sorted(added)}")
+        hoe = added["minecraft:husbandry/obtain_netherite_hoe"]
+        assert hoe["parent"] == "minecraft:husbandry/plant_seed"
+        assert hoe["display"]["frame"] == FRAME_CHALLENGE, "Serious Dedication is a challenge"
+        assert hoe["display"]["icon"] == ITEM_NETHERITE_HOE
+        assert progress_of(update, "minecraft:husbandry/root") is not None
+        tick(bot, 2)
+        packets = drain(bot, 1.5)
+        after = scores_of(packets, "xpt").get("AdvBot")
+        assert after == before + 100, (
+            f"rewards.experience 100 must reach totalExperience: {before} -> {after}")
+        print(f"  OK xp score {before} -> {after} (+100)")
+
+        # --- 5. seen_advancements -> select_advancements_tab ------------------
+        def seen_tab(tab_id, action=ACTION_OPENED_TAB):
+            body = varint(action)
+            if tab_id is not None:
+                body += varint(len(tab_id)) + tab_id.encode()
+            bot.send(SB_SEEN_ADVANCEMENTS, body)
+            return [read_select_tab(b) for b in all_of(drain(bot, 0.8),
+                                                      CB_SELECT_ADVANCEMENTS_TAB)]
+
+        print("-> OPENED_TAB on a displayed root answers with that tab")
+        assert seen_tab("minecraft:story/root") == ["minecraft:story/root"]
+        print("  OK select_advancements_tab = minecraft:story/root")
+
+        print("-> the same tab again changes nothing")
+        assert seen_tab("minecraft:story/root") == [], (
+            "vanilla sends the selection only when it changed")
+        print("  OK no packet for an unchanged selection")
+
+        print("-> a non-root selects nothing")
+        assert seen_tab("minecraft:story/mine_stone") == [None], (
+            "only a root with a display is a tab")
+        print("  OK the non-root cleared the selection")
+
+        print("-> an unknown id selects nothing either")
+        assert seen_tab("minecraft:story/root") == ["minecraft:story/root"]
+        assert seen_tab("minecraft:nope/root") == [None]
+        print("  OK an unknown id is not a tab")
+
+        print("-> CLOSED_SCREEN clears the selection")
+        assert seen_tab("minecraft:story/root") == ["minecraft:story/root"]
+        assert seen_tab(None, ACTION_CLOSED_SCREEN) == [None]
+        print("  OK closing the screen sends the absent form")
+        assert seen_tab(None, ACTION_CLOSED_SCREEN) == [], (
+            "closing an already-closed screen is not a change")
+
+        bot.close()
+    finally:
+        if proc is not None:
+            proc.kill()
+            proc.wait()
+
+    print("\nadvancement wire test: all checks passed")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

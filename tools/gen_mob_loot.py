@@ -21,9 +21,19 @@ Model, condition by condition:
     The one exception is the sheep's wool colour table, which is a chain of
     `entity_properties` predicates over the sheep's colour: the white child is
     taken, because white is the colour a summoned sheep has.
+  * `damage_source_properties` is not satisfiable either — every table that has
+    one gates on a death this model never produces: a ghast killed by a
+    deflected fireball, a magma cube eaten by a frog, a turtle struck by
+    lightning. The bare-handed player kill (or the fall) simply is not those.
   * `inverted`, `any_of`, `all_of` fold over their terms.
   * `match_tool` is never satisfied: no tool or enchantment makes a loot path
     fire in this model.
+  * a `loot_table` reference outside `entities/` (the guardian's
+    `gameplay/fishing/fish`) is not satisfiable: that table draws from a
+    biome-weighted fish list this flattener has no way to evaluate.
+  * a pool whose `rolls` is not 1 carries its range into the generated
+    `rolls_min`/`rolls_max` columns, and `resolve_mob_drops` rolls the pool that
+    many times (the witch's 1..3 glowstone/sugar/... picks).
 
 Functions: `set_count` gives the count range (a constant count is min == max; a
 `uniform` provider becomes min..max; a variable provider we cannot evaluate uses
@@ -43,13 +53,27 @@ Usage:
 
 import json
 import pathlib
+import re
 import sys
 
-# Mobs the engine models (src/world/mob_table.h). The generator only emits rules
-# for these, so the table stays small.
-MOBS = ["zombie", "spider", "pig", "cow", "sheep", "chicken"]
+# The mob list comes from src/world/mob_table.h (the generated table's rows), so
+# a type the engine can spawn is a type its loot is generated for — the two
+# cannot drift. The dependency is resolved at run time, not baked in here.
+MOB_HEADER = "src/world/mob_table.h"
 
-MAX_CANDIDATES = 4
+MAX_CANDIDATES = 6
+
+
+def mobs_from_header(path):
+    """The bare names ("zombie", ...) of every row in the mob table."""
+    out = []
+    for line in pathlib.Path(path).read_text(encoding="utf-8").splitlines():
+        match = re.search(r'\{"(minecraft:[a-z_]+)", "', line)
+        if match and line.lstrip().startswith("{"):
+            out.append(match.group(1).split(":", 1)[1])
+    if not out:
+        raise SystemExit(f"no mob rows found in {path}")
+    return out
 
 
 class Unsupported(Exception):
@@ -68,6 +92,8 @@ def cond_terms(cond, killed_by_player):
     if name == "minecraft:random_chance_with_enchanted_bonus":
         return True, float(cond["unenchanted_chance"]), None
     if name == "minecraft:entity_properties":
+        return False, None, None
+    if name == "minecraft:damage_source_properties":
         return False, None, None
     if name == "minecraft:match_tool":
         return False, None, None
@@ -149,8 +175,11 @@ def entry_candidates(entry, tables, killed_by_player, path):
         return [], 0, 0, 0.0, False
     if kind == "minecraft:loot_table":
         ref = entry["value"].split(":", 1)[-1]
-        if ref.startswith("entities/"):
-            ref = ref[len("entities/"):]
+        if not ref.startswith("entities/"):
+            # The guardian's `gameplay/fishing/fish` is a biome-weighted list;
+            # nothing else in the entity tables reaches outside entities/.
+            return [], 0, 0, 0.0, False
+        ref = ref[len("entities/"):]
         sub = tables.get(ref)
         if sub is None:
             raise Unsupported(f"loot_table reference {entry['value']}")
@@ -176,13 +205,23 @@ def entry_candidates(entry, tables, killed_by_player, path):
     raise Unsupported(f"entry type {kind}")
 
 
+def rolls_range(rolls):
+    """(min, max) for a pool's `rolls`: a number, or a uniform provider."""
+    if isinstance(rolls, (int, float)):
+        return int(rolls), int(rolls)
+    if isinstance(rolls, dict):
+        if rolls.get("type") == "minecraft:uniform":
+            return int(rolls["min"]), int(rolls["max"])
+        if "value" in rolls:
+            return int(rolls["value"]), int(rolls["value"])
+    raise Unsupported(f"rolls {rolls!r}")
+
+
 def pools_of(table, tables, killed_by_player, path=""):
     """Flattens a table into rules."""
     rules = []
     for index, pool in enumerate(table.get("pools", [])):
-        rolls = pool.get("rolls", 1)
-        if rolls != 1:
-            raise Unsupported(f"{path} pool {index}: rolls={rolls}")
+        rolls_min, rolls_max = rolls_range(pool.get("rolls", 1))
         ok, pool_chance, pool_kill = fold_conditions(pool.get("conditions"),
                                                      killed_by_player)
         if not ok:
@@ -213,14 +252,14 @@ def pools_of(table, tables, killed_by_player, path=""):
         if len(candidates) > MAX_CANDIDATES:
             raise Unsupported(f"{path} pool {index}: {len(candidates)} candidates")
         rules.append({"items": candidates, "min": lo, "max": hi, "chance": chance,
-                      "kill": kill})
+                      "kill": kill, "rolls_min": rolls_min, "rolls_max": rolls_max})
     return rules
 
 
 def main():
     loot_dir = pathlib.Path(sys.argv[1])
     out_path = pathlib.Path(sys.argv[2])
-    mobs = sys.argv[3:] or MOBS
+    mobs = sys.argv[3:] or mobs_from_header(MOB_HEADER)
 
     tables = {}
     ents = loot_dir / "entities"
@@ -228,12 +267,21 @@ def main():
         tables[str(path.relative_to(ents).with_suffix(""))] = json.loads(path.read_text())
 
     rows = []
+    unsupported = []
     for mob in mobs:
         table = tables.get(mob)
         if table is None:
-            raise SystemExit(f"no loot table for {mob}")
-        for rule in pools_of(table, tables, True, path=mob):
-            rows.append((mob, rule))
+            unsupported.append((mob, "no loot table"))
+            continue
+        try:
+            for rule in pools_of(table, tables, True, path=mob):
+                rows.append((mob, rule))
+        except Unsupported as error:
+            unsupported.append((mob, str(error)))
+    if unsupported:
+        for mob, why in unsupported:
+            print(f"UNSUPPORTED {mob}: {why}", file=sys.stderr)
+        raise SystemExit(f"{len(unsupported)} mob(s) could not be flattened")
 
     lines = []
     lines.append("// SPDX-License-Identifier: GPL-3.0-or-later")
@@ -249,7 +297,9 @@ def main():
     lines.append("// non-positive roll drops nothing, which is how vanilla encodes")
     lines.append("// \"0 or 1 spider eye\" as a uniform -1..1).  Up to four `item`")
     lines.append("// candidates mean vanilla's *one of these* pool: the drop is chosen")
-    lines.append("// uniformly among them.")
+    lines.append("// uniformly among them (up to six: the witch's pool).  `rolls_min`/")
+    lines.append("// `rolls_max` repeat the whole draw (1 for every entity pool but the")
+    lines.append("// witch's 1..3).")
     lines.append("#pragma once")
     lines.append("")
     lines.append("#include <cstdint>")
@@ -262,8 +312,14 @@ def main():
     lines.append("  const char* item2;")
     lines.append("  const char* item3;")
     lines.append("  const char* item4;")
+    lines.append("  const char* item5;")
+    lines.append("  const char* item6;")
     lines.append("  int8_t min_count;")
     lines.append("  int8_t max_count;")
+    lines.append("  // How many times the pool rolls (1 for every vanilla entity pool but")
+    lines.append("  // the witch's 1..3); `resolve_mob_drops` repeats the rule this many times.")
+    lines.append("  uint8_t rolls_min;")
+    lines.append("  uint8_t rolls_max;")
     lines.append("  float chance;")
     lines.append("  bool player_kill;")
     lines.append("};")
@@ -277,7 +333,8 @@ def main():
         if "." not in chance and "e" not in chance:
             chance += ".0"
         lines.append(f'    {{"minecraft:{mob}", {cells}, {rule["min"]}, {rule["max"]}, '
-                     f'{chance}f, {"true" if rule["kill"] else "false"}}},')
+                     f'{rule["rolls_min"]}, {rule["rolls_max"]}, {chance}f, '
+                     f'{"true" if rule["kill"] else "false"}}},')
     lines.append("};")
     lines.append(f"inline constexpr int kMobDropCount = {len(rows)};")
     lines.append("// clang-format on")

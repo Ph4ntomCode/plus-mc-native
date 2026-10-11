@@ -62,6 +62,16 @@ HOST = "127.0.0.1"
 PROTO = 776
 PREMIUM_UUID = "069a79f4-44e9-4726-a5be-fca90e38aaf5"
 
+# Every read in this file blocks on the socket, and this timeout bounds a
+# *failure* (a server that never answers), not a success: a read returns the
+# moment its bytes land. Under a loaded `ctest -j4` the server can be several
+# seconds behind the packet the client is waiting for, and a tight bound turns
+# "slow" into "the transport timed out" — a red test whose server was merely
+# busy. Ten seconds was tight enough to do exactly that; the bound is generous
+# now, and this test's own loops (the 2000-packet tab-entry wait) are what stop
+# it early when the server is healthy.
+READ_TIMEOUT = 60
+
 
 def varint(n: int) -> bytes:
     out = bytearray()
@@ -179,8 +189,8 @@ class Enc:
 class Client:
     def __init__(self, name: str, port: int):
         self.name = name
-        self.sock = wire_client.transport(HOST, port, timeout=10)
-        self.sock.settimeout(10)
+        self.sock = wire_client.transport(HOST, port, timeout=READ_TIMEOUT)
+        self.sock.settimeout(READ_TIMEOUT)
         self.threshold = -1
         self.enc = None
         self._plain = b""

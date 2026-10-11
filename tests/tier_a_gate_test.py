@@ -28,7 +28,9 @@ Every step asserts the *wire* consequence of the feature, not a log line:
   * day cycle       -> /time set day -> SetTime total 1000
   * inventories     -> a creative slot write echoes as container_set_slot
   * place/break     -> Block Update (block) then Block Update (air) + the ack
-  * drops           -> a survival break spawns an item entity
+  * drops           -> a survival break spawns an item entity, and the bot that
+                       broke the block *collects* it (take_item_entity + the
+                       stack in its own menu)
   * containers      -> open_screen (generic_9x3) + content, a click moves a
                        stack in, close
   * crafting        -> a crafting table's grid derives 4 planks from one log
@@ -50,6 +52,7 @@ from nbt_component import chat_text  # noqa: E402
 # --- packet ids (src/protocol/ids.h, all verified against the 26.2 codecs) ----
 CB_ADD_ENTITY = 0x01
 CB_BLOCK_UPDATE = 0x08
+CB_ENTITY_POSITION_SYNC = 0x23
 CB_CONTAINER_SET_CONTENT = 0x12
 CB_CONTAINER_SET_DATA = 0x13
 CB_CONTAINER_SET_SLOT = 0x14
@@ -65,8 +68,13 @@ SB_CHAT = 0x09
 SB_CHAT_COMMAND = 0x07
 SB_CLIENT_COMMAND = 0x0C
 SB_CLOSE_WINDOW = 0x13
+SB_FLYING = 0x21
 SB_PLAYER_ACTION = 0x29
 SB_SET_CARRIED_ITEM = 0x35
+CB_TAKE_ITEM_ENTITY = 0x7C
+CB_UPDATE_ATTRIBUTES = 0x83
+# minecraft:entity_type protocol id of a dropped item (src/protocol/ids.h).
+ENTITY_ITEM = 71
 
 # Menu layouts (MenuType registration order, docs/PHASE3.md).
 MENU_GENERIC_9X3 = 2
@@ -94,9 +102,25 @@ ITEM_RAW_IRON = 931
 ITEM_IRON_INGOT = 932
 
 CREATIVE_HOTBAR0 = 36     # a creative slot write addresses the player *menu*
-GROUND_Y = 3              # the flat world's surface: a placed block lands at 4
+# The world this test serves is **empty** (a temp dir and no generator), so
+# there is no surface to stand on: a block placed against (x, GROUND_Y, z)'s top
+# face lands at GROUND_Y + 1, and that face — y = 4.0 — is the only ground a
+# step gets unless it lays one itself. (The step 8 drop needs exactly that; see
+# `build_floor`.)
+GROUND_Y = 3
 STAND = (0.5, GROUND_Y + 2.0, 0.5)
 BOT_NAME = "GateBot"
+
+# The world tick that reports an item's touch is the server's own 50 ms clock —
+# `PLUSMC_SURVIVAL_CLOCK=packet` moves the *player*, not the world — so the same
+# wall-clock wait buys fewer ticks on a loaded box. This bounds a *failure*, not
+# a success: a drop resting in the bot's pickup area is reported on the next
+# world tick, and the poll below resolves it against an inventory on the next
+# packet, so a healthy server answers in well under a second.
+PICKUP_TIMEOUT = 30.0
+# The same bound for laying ground: a `/setblock` answers with its own block
+# update about a tick later, so the wait is on the updates (see `build_floor`).
+FLOOR_TIMEOUT = 30.0
 
 CB_JOIN_GAME = 0x31
 
@@ -141,8 +165,43 @@ def seq_bump(seq_holder):
 
 
 def unpack_pos(raw):
-    """BlockPos.asLong: x << 38 | z << 12 | y (a block update's position)."""
-    return raw >> 38, raw & 0xFFF, (raw >> 12) & 0x3FFFFFF
+    """BlockPos.asLong: x << 38 | z << 12 | y (a block update's position).
+
+    Delegates to the shared decoder. The local one this step first had masked z
+    and y without putting their sign back, so a cell at z = -1 came back as
+    z = 67108863: the *packet* was right (the server's own `decode_block_pos`
+    sign-extends all three), the reader was not."""
+    return wire_client.unpack_block_pos(raw)
+
+
+def spawns(packets):
+    """Add Entity decoded as far as the entity type: [varint eid][uuid 16]
+    [varint type]."""
+    out = []
+    for body in bodies(packets, CB_ADD_ENTITY):
+        eid, i = rd_varint(body, 0)
+        i += 16
+        type_id, i = rd_varint(body, i)
+        out.append((eid, type_id))
+    return out
+
+
+def read_take_item(body):
+    """take_item_entity (0x7c): [varint item][varint player][varint amount]."""
+    item, i = rd_varint(body, 0)
+    player, i = rd_varint(body, i)
+    amount, i = rd_varint(body, i)
+    return item, player, amount
+
+
+def read_position_sync(body):
+    """entity_position_sync (0x23): [varint eid][f64 x y z][f64 vx vy vz]
+    [f32 yRot][f32 xRot][bool onGround]. The drop's own position, so a step that
+    loses it can say *where* it went instead of listing packet ids."""
+    eid, pos = rd_varint(body, 0)
+    x, y, z, vx, vy, vz = struct.unpack(">dddddd", body[pos:pos + 48])
+    return {"entity": eid, "x": x, "y": y, "z": z,
+            "ground": bool(body[pos + 56])}
 
 
 def block_updates(packets):
@@ -213,6 +272,31 @@ def clear_hand(bot):
     drain(bot, 0.3)
 
 
+def build_floor(bot, cells):
+    """`/setblock` a patch of ground and wait for each cell's own block update.
+
+    The burst goes out unverified (one drain for the lot, not one per cell) and
+    the wait is for the updates themselves — never for a number of seconds, the
+    wall-clock guess this helper exists to avoid.
+
+    The patch spans negative x and z on purpose. Those columns are the wire
+    check for the position decode: `unpack_pos` had no sign extension when this
+    step was written, and read the z = -1 row back as z = 67108863 — reporting
+    cells still air that the server had in fact set (the broadcast was correct
+    all along; see `wire_client.unpack_block_pos`)."""
+    for x, y, z in cells:
+        command(bot, f"/setblock {x} {y} {z} stone", timeout=0.0)
+    wanted = set(cells)
+    placed = set()
+    deadline = time.time() + FLOOR_TIMEOUT
+    while placed != wanted and time.time() < deadline:
+        for cell, state in block_updates(drain(bot, 0.5)).items():
+            if cell in wanted and state != 0:
+                placed.add(cell)
+    missing = sorted(wanted - placed)
+    assert not missing, f"the floor never landed: {missing} still air"
+
+
 def main():
     if len(sys.argv) < 2 and not wire_client.replaying():
         print(f"Usage: {sys.argv[0]} /path/to/plusmc", file=sys.stderr)
@@ -263,10 +347,20 @@ def main():
             packets += drain(bot, 0.5)
         content = find(packets, CB_CONTAINER_SET_CONTENT)
         assert content is not None, "a join must sync the inventory menu"
-        window, state, slots, carried = decode_content(content)
+        window, state, slots, carried, _components = decode_content(content)
         assert window == 0 and len(slots) == PLAYER_MENU_SIZE and carried == (0, 0), \
             f"the player menu (0) is {PLAYER_MENU_SIZE} slots, got window {window}, {len(slots)}"
-        step(f"join/spawn: position synced, player menu {window} with {len(slots)} slots")
+        # The entity id this session was spawned with, from update_attributes
+        # (0x83): the take below names it, the way a real client would see its
+        # own id in a pickup animation.
+        deadline = time.time() + 5.0
+        while time.time() < deadline and find(packets, CB_UPDATE_ATTRIBUTES) is None:
+            packets += drain(bot, 0.3)
+        attrs = find(packets, CB_UPDATE_ATTRIBUTES)
+        assert attrs is not None, "the join must send update_attributes"
+        player_eid, _ = rd_varint(attrs, 0)
+        step(f"join/spawn: position synced, player menu {window} with {len(slots)} slots, "
+             f"entity {player_eid}")
 
         # --- 2. movement -------------------------------------------------------
         # The server measures block interaction range from where the client says
@@ -307,7 +401,7 @@ def main():
             _, i = rd_varint(b, 0)
             _, i = rd_varint(b, i)
             slot = struct.unpack(">h", b[i:i + 2])[0]
-            stack, _ = ct.read_stack(b, i + 2)
+            stack, _comps, _ = ct.read_stack(b, i + 2)
             if slot == CREATIVE_HOTBAR0 and stack == (ITEM_OAK_PLANKS, 8):
                 planks_synced = True
         assert planks_synced, \
@@ -325,14 +419,74 @@ def main():
 
         # --- 8. blocks: break + drops (survival) -------------------------------
         command(bot, "/gamemode survival")
+        # The drop needs something under it before it is made. An empty world
+        # has no floor here, and a drop with nothing to land on falls out of the
+        # bot's pickup area within a handful of world ticks — and does not come
+        # back, whatever a wait is set to. That is what made this step fail once
+        # in three runs on an *idle* box; the wall clock could never have fixed
+        # it. The patch is deliberately wider than the cell the drop spawns in:
+        # the block-destroy launch throws the drop up to a block sideways (the
+        # one measurement of it that matters is the syncs below — the drop rested
+        # at x 0.62, 0.71 and 1.45 across three runs, from a spawn at 0.5), and a
+        # five-by-five gives that drift a wide margin. A drop off the patch's
+        # edge is a drop that falls out of the world again.
+        build_floor(bot, [(fx, GROUND_Y, fz) for fx in range(-2, 3) for fz in range(-1, 4)])
         break_block(bot, 0, GROUND_Y + 1, 1, seq_bump(seq))
         packets = drain(bot, 2.0)
         updates = block_updates(packets)
         assert updates.get((0, GROUND_Y + 1, 1)) == 0, \
             f"breaking must write air: {updates}"
-        assert has(packets, CB_ADD_ENTITY), \
+        dropped = [eid for eid, type_id in spawns(packets) if type_id == ENTITY_ITEM]
+        assert dropped, \
             f"a survival break must drop an item entity: {[hex(p) for p, _ in packets]}"
-        step("drops: breaking in survival cleared the block and spawned the item entity")
+
+        # ...and the drop must be *collectable*, not just spawned. That was the
+        # hole a real client's acceptance run fell into: the drop never left the
+        # ground, so it could never be picked up. The bot steps into the drop's
+        # cell and drives the survival clock with the one `flying` packet per
+        # tick a real client sends (this test's clock is packets); the world tick
+        # reports the touch on its own clock, and the drain resolves it against
+        # the inventory.
+        drop_eid = dropped[0]
+        bot.move_to(0.5, 4.0, 1.5)
+        taken = None
+        content_after_take = False
+
+        def latest_take(batch):
+            """The take this player already got in `batch`, or None. Scanned
+            over everything received so far, not just the newest drain: the
+            player may already stand in the drop's pickup area when it lands
+            (the break's own 2 s wait is enough), and a take that arrived there
+            is the same proof."""
+            for b in bodies(batch, CB_TAKE_ITEM_ENTITY):
+                item, player, amount = read_take_item(b)
+                if player == player_eid:
+                    return item, amount
+            return None
+
+        deadline = time.time() + PICKUP_TIMEOUT
+        while time.time() < deadline and taken is None:
+            bot.send(SB_FLYING, bytes([1]))
+            more = drain(bot, 0.2)
+            packets += more
+            taken = latest_take(packets)
+            if taken is not None:
+                content_after_take = find(packets, CB_CONTAINER_SET_CONTENT) is not None
+        where = [(s["entity"], round(s["x"], 2), round(s["y"], 2), round(s["z"], 2))
+                 for s in (read_position_sync(b) for b in bodies(packets, CB_ENTITY_POSITION_SYNC))
+                 if s["entity"] == drop_eid]
+        assert taken is not None, \
+            (f"standing in the drop must collect it: the drop {drop_eid} was last "
+             f"seen at {where[-1] if where else 'nowhere'} ({len(where)} sync(s)); "
+             f"packets: {[hex(p) for p, _ in packets[-24:]]}")
+        assert taken == (drop_eid, 1), \
+            f"the take must name the drop ({drop_eid}) and one item, got {taken}"
+        # A drop that fits into a stack already in the inventory is synced as
+        # content; either way the take itself is the pickup, and the dropped
+        # entity is gone from the world's side of it.
+        step(f"drops: the survival break dropped entity {drop_eid} and the bot collected it "
+             f"(take_item_entity amount {taken[1]}"
+             f"{', inventory resynced' if content_after_take else ''})")
         command(bot, "/gamemode creative")
 
         # --- 9. containers -----------------------------------------------------

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "world/survival.h"
 
+#include "world/combat.h"
+
 #include <algorithm>
 
 namespace mc::world {
@@ -155,6 +157,11 @@ DamageResult apply_damage(SurvivalState& state, const DamageSource& source, floa
   if (ctx.invulnerable && !damage_has_tag(type, kDamageTagBypassesInvulnerability))
     return out;
   // A spectating player is invulnerable too; that is the same flag.
+  if (shield_blocks_damage(ctx.shield_blocking,
+                           damage_has_tag(type, kDamageTagBypassesShield))) {
+    out.accepted = true;
+    return out;
+  }
 
   // The invulnerability window (LivingEntity.hurt). The BYPASSES_COOLDOWN tag
   // is empty in vanilla, so a second hit inside the first ten ticks only lands

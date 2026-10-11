@@ -101,11 +101,30 @@ enum class SmithingSlot : int { Template = 0, Base = 1, Addition = 2 };
 bool is_smithing_slot_item(SmithingSlot slot, int32_t item);
 
 // The smithing_transform recipe these three inputs make, or nullopt. A
-// smithing_trim is deliberately not matched: its result is the base item plus a
-// trim component, which the item model does not carry yet, so claiming a result
-// would put the *untrimmed* item on the wire.
+// smithing_trim is not matched here — see find_smithing_trim_recipe — because
+// its result is the base stack with a trim component rather than a fixed item,
+// and only the caller holds the base stack.
 std::optional<CraftingMatch> find_smithing_recipe(const ItemStack& template_stack,
                                                   const ItemStack& base, const ItemStack& addition);
+
+// The smithing_trim recipe these three inputs make, or nullopt
+// (`SmithingTrimRecipe.matches`). `material` is the material the addition item
+// *provides* and `pattern` the pattern the template item names (world/trim.h);
+// the result stack is the caller's to assemble, because the base's other
+// components ride along into it (`applyTrim` copies the base and sets the trim).
+//
+// One triple can never match both families: a trim's template is its pattern's
+// template item and a transform's is the netherite upgrade template, and the two
+// sets are disjoint. So the order the caller asks in is unobservable.
+struct SmithingTrimMatch {
+  const GeneratedRecipe* recipe = nullptr;
+  int32_t material = -1;
+  int32_t pattern = -1;
+};
+
+std::optional<SmithingTrimMatch> find_smithing_trim_recipe(const ItemStack& template_stack,
+                                                           const ItemStack& base,
+                                                           const ItemStack& addition);
 
 // ---- stonecutting ----------------------------------------------------------
 //

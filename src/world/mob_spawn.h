@@ -71,9 +71,12 @@
 //     also the value every session is configured with. `spawn_enemies` is
 //     therefore always true and `isAllowedInPeaceful` never decides anything.
 //   * **`EntityType` flags with no column in world/mob_table.h**: `canSummon`
-//     (true for all six), `canSpawnFarFromPlayer` (false for all six),
-//     `fireImmune` (false for all six, which is what `kSpawnRuleFireImmune`
-//     resolves to) and `isAllowedInPeaceful` (true, for the reason above).
+//     (true for all 90), `canSpawnFarFromPlayer` (true for the pillager and the
+//     shulker alone in vanilla; not carried, and nothing here spawns far from a
+//     player anyway) and `isAllowedInPeaceful` (true, for the reason above).
+//     `fireImmune` now *has* its own column (the table's `fire_immune`) — the
+//     probe reads `EntityType.fireImmune()` — and that column is what
+//     `kSpawnRuleFireImmune` and the burning-block check resolve to.
 //   * **the entity half of `Mob.checkSpawnObstruction`.** Vanilla's is
 //     `!containsAnyLiquid(box) && level.isUnobstructed(this)`, and
 //     `isUnobstructed` refuses a box that overlaps another *entity* — a player

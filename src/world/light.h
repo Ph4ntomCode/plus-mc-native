@@ -85,6 +85,13 @@ bool light_is_opaque(const BlockStateKey& state);
 // `BlockState.getLightEmission()`.
 int light_emission(const BlockStateKey& state);
 
+// Both of the above, packed as `(emission << 4) | dampening`, from a *single*
+// registry lookup. They are independent functions in vanilla and independent
+// lookups here, but the callers that need the pair — the flood's per-palette
+// table and `LightWorld`'s "can this write move light?" — asked twice for the
+// same state.
+int light_kinds(const BlockStateKey& state);
+
 // A 3x3 block of chunks — the region the engine reads the world through, and
 // the same 3x3 vanilla keeps, because 15 cells of reach fit inside it.
 //
@@ -96,18 +103,22 @@ int light_emission(const BlockStateKey& state);
 // that does not exist is air as far as light is concerned, and so is the ring
 // beyond this one.
 struct LightRegion {
-  const Chunk* chunks[9] = {};
+  // Non-const because a column height read owes the lazy heightmaps a refresh
+  // (chunk.h). The region is a view over columns the caller owns — the centre
+  // chunk and the neighbours the ring borrowed from the world rather than
+  // copied out of it (world/world_light.cpp).
+  Chunk* chunks[9] = {};
   // The chunk the centre entry belongs to (so `at()` can be indexed by the
   // offset the engine computes from a world coordinate).
   int centre_x = 0;
   int centre_z = 0;
 
-  const Chunk* at(int dx, int dz) const {
+  Chunk* at(int dx, int dz) const {
     if (dx < -1 || dx > 1 || dz < -1 || dz > 1)
       return nullptr;
     return chunks[(dz + 1) * 3 + (dx + 1)];
   }
-  void set(int dx, int dz, const Chunk* chunk) { chunks[(dz + 1) * 3 + (dx + 1)] = chunk; }
+  void set(int dx, int dz, Chunk* chunk) { chunks[(dz + 1) * 3 + (dx + 1)] = chunk; }
 };
 
 // What `compute_chunk_light` reads the world through. `get_block` may be asked

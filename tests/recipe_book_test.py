@@ -13,6 +13,10 @@ crafting test uses and:
   * decodes `recipe_book_add` (0x4a) down to the RecipeDisplayEntry fields the
     client reads (display id, RecipeDisplay, group, RecipeBookCategory,
     crafting requirements, flags) and finds the oak-log -> oak-planks display;
+  * checks all 18 `smithing_trim` entries: each result slot is a
+    `SlotDisplay.SmithingTrimDemoSlotDisplay` carrying the recipe's own base and
+    addition ingredients and the pattern its template item names, and the 18
+    patterns arrive exactly once each;
   * sends `place_recipe` (0x27) naming that display in window 0 and asserts the
     server filled the player menu's 2x2 and derived the result slot, proving the
     ids in the pushed list are the ids `place_recipe` resolves;
@@ -114,9 +118,16 @@ def rd_slot_display(body, pos):
     """SlotDisplay.STREAM_CODEC. Only the kinds this server emits need payloads;
     the rest are here so a surprising entry fails on an assertion, not a crash."""
     kind, pos = rd_varint(body, pos)
-    if kind in (SLOT_EMPTY, SLOT_ANY_FUEL, SLOT_WITH_ANY_POTION, SLOT_TAG, SLOT_DYED,
-                SLOT_SMITHING_TRIM):
+    if kind in (SLOT_EMPTY, SLOT_ANY_FUEL, SLOT_WITH_ANY_POTION, SLOT_TAG, SLOT_DYED):
         return {"k": kind}, pos
+    if kind == SLOT_SMITHING_TRIM:
+        # SmithingTrimDemoSlotDisplay: the base and the material it trims, then
+        # the pattern as a Holder (registry id + 1).
+        base, pos = rd_slot_display(body, pos)
+        material, pos = rd_slot_display(body, pos)
+        pattern, pos = rd_varint(body, pos)
+        return ({"k": kind, "base": base, "material": material,
+                 "pattern": pattern}, pos)
     if kind == SLOT_ONLY_WITH_COMPONENT:
         _, pos = rd_varint(body, pos)
         inner, pos = rd_slot_display(body, pos)
@@ -127,13 +138,13 @@ def rd_slot_display(body, pos):
     if kind == SLOT_ITEM_STACK:
         item, pos = rd_varint(body, pos)
         count, pos = rd_varint(body, pos)
+        # `write_stack_slot` always writes an empty patch, and a clientbound
+        # value carries no length, so an empty patch is asserted rather than
+        # skipped: a display that ever gained a component must be decoded (see
+        # container_gui_test.read_stack_full) rather than misread.
         added, pos = rd_varint(body, pos)
-        for _ in range(added):
-            _, pos = rd_varint(body, pos)
-            pos += 4
         removed, pos = rd_varint(body, pos)
-        for _ in range(removed):
-            _, pos = rd_varint(body, pos)
+        assert added == 0 and removed == 0, f"display stack patch {added}/{removed}"
         return {"k": kind, "item": item, "count": count}, pos
     if kind == SLOT_WITH_REMAINDER:
         inner, pos = rd_slot_display(body, pos)
@@ -270,6 +281,10 @@ def all_primary_items(slot):
         return out
     if slot["k"] in (SLOT_WITH_REMAINDER, SLOT_ONLY_WITH_COMPONENT):
         return all_primary_items(slot.get("inner", slot.get("rem", {})))
+    if slot["k"] == SLOT_SMITHING_TRIM:
+        # A trim demo's items are whatever base it trims: the result is not a
+        # stack of its own.
+        return all_primary_items(slot["base"])
     return []
 
 
@@ -373,6 +388,61 @@ def main():
                             if e["display"]["kind"] in (DISPLAY_SHAPELESS, DISPLAY_SHAPED)]
         assert crafting_entries, "no crafting displays in the book at all"
 
+        # --- the trim entries ---------------------------------------------
+        # There is no smithing recipe book on the client (SmithingMenu is not a
+        # RecipeBookMenu), but vanilla still sends every known recipe's display,
+        # and a trim's is a *demo*: the base and material it trims plus the
+        # pattern, which the client resolves by applying the trim itself.
+        trim_entries = [e for e in entries
+                        if e["display"]["kind"] == DISPLAY_SMITHING
+                        and e["display"]["result"]["k"] == SLOT_SMITHING_TRIM]
+        assert len(trim_entries) == 18, (
+            f"the book must list all 18 smithing_trim displays, got {len(trim_entries)}")
+        material_items = sorted(item for _, _, item, _ in ct.TRIM_MATERIALS)
+        template_items = {template for _, _, template in ct.TRIM_PATTERNS}
+        seen_patterns = set()
+        for entry in trim_entries:
+            display = entry["display"]
+            assert entry["category"] == 11, (
+                f"every trim entry sits in the Smithing tab (11), got {entry['category']}")
+            template, base, addition = display["template"], display["base"], display["addition"]
+            result = display["result"]
+            # The demo repeats the recipe's own base and addition ingredients.
+            assert sorted(all_primary_items(result["base"])) == sorted(all_primary_items(base)), (
+                "the trim demo's base must be the recipe's base ingredient, got "
+                f"{result['base']} for {base}")
+            assert sorted(all_primary_items(result["material"])) == material_items, (
+                "the trim demo's material must be the 11 #minecraft:trim_materials "
+                f"items, got {all_primary_items(result['material'])}")
+            assert ct.ITEM_IRON_CHESTPLATE in all_primary_items(base), (
+                f"#minecraft:trimmable_armor must contain the iron chestplate, got {base}")
+            # The pattern is the one whose template this recipe's template cell is.
+            own_template = all_primary_items(template)
+            assert len(own_template) == 1 and own_template[0] in template_items, (
+                f"a trim recipe has exactly one template item, got {own_template}")
+            expected = [pid + 1 for _, pid, template_id in ct.TRIM_PATTERNS
+                        if template_id == own_template[0]]
+            assert len(expected) == 1, (
+                f"no 1:1 pattern for template {own_template[0]}")
+            assert result["pattern"] == expected[0], (
+                f"the demo must name the pattern {expected[0] - 1}, got "
+                f"{result['pattern'] - 1} ")
+            assert result["pattern"] not in seen_patterns, (
+                f"pattern {result['pattern'] - 1} appears twice in the book")
+            seen_patterns.add(result["pattern"])
+            # The placement's three ingredients, in the recipe's own order.
+            assert len(entry["requirements"]) == 3, (
+                f"a trim's placement is template + base + addition, got "
+                f"{len(entry['requirements'])}")
+            for requirement, slot in zip(entry["requirements"], (template, base, addition)):
+                assert sorted(requirement["items"]) == sorted(all_primary_items(slot)), (
+                    "each crafting requirement must be its ingredient, got "
+                    f"{requirement} for {slot}")
+        assert seen_patterns == {pid + 1 for _, pid, _ in ct.TRIM_PATTERNS}, (
+            f"the 18 trim entries must cover every pattern once, got {seen_patterns}")
+        print(f"  {len(trim_entries)} trim displays: every pattern once, each a "
+              f"base + material demo")
+
         # --- find the oak planks display -------------------------------------
         planks = None
         for entry in entries:
@@ -435,7 +505,7 @@ def main():
         assert content is not None, (
             "place_recipe produced no container_set_content, so the client's grid "
             "never filled")
-        w, _, slots, _ = ct.decode_content(content)
+        w, _, slots, _, _ = ct.decode_content(content)
         assert w == PLAYER_WINDOW, f"the content must name window 0, got {w}"
         assert len(slots) == PLAYER_MENU_SIZE, (
             f"the player menu has {PLAYER_MENU_SIZE} slots, got {len(slots)}")
@@ -454,7 +524,7 @@ def main():
         packets = place_recipe(PLAYER_WINDOW, display_id, True)
         content = find(packets, CB_CONTAINER_SET_CONTENT)
         assert content is not None, "the use-max-items place produced no content"
-        _, _, slots, _ = ct.decode_content(content)
+        _, _, slots, _, _ = ct.decode_content(content)
         assert slots[PM_GRID_FIRST] == (ITEM_OAK_LOG, 4), (
             "use max items must move all four logs into the grid, got "
             f"{slots[PM_GRID_FIRST]}")
@@ -492,7 +562,7 @@ def main():
         content = find(packets, CB_CONTAINER_SET_CONTENT)
         assert content is not None, (
             "the ghost path still resyncs the menu — the grid was emptied")
-        _, _, slots, _ = ct.decode_content(content)
+        _, _, slots, _, _ = ct.decode_content(content)
         assert slots[PM_GRID_FIRST] == (0, 0), (
             "the grid must be cleared before ghosting, got " f"{slots[PM_GRID_FIRST]}")
         assert slots[PM_RESULT] == (0, 0), "an empty grid derives nothing"
