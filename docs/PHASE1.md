@@ -351,9 +351,9 @@ phase).
 The receive timeout is **derived from the keep-alive**, with vanilla's 30 s as a
 floor: `keep_alive_ms + keep_alive_timeout_ms + 1 s`, never below 30 s
 (`Connection::kDefaultReceiveTimeoutMs`). The shipped 10 s keep-alive and 15 s
-reply window therefore give exactly 30 s — vanilla's own number, from
-`Connection.configureSerialization`'s netty `ReadTimeoutHandler(30)` — while a
-tuned cadence moves the backstop with it. A fixed 30 s was wrong the moment the
+reply window land below that floor, so the default is exactly 30 s — vanilla's
+own number, from `Connection.configureSerialization`'s netty
+`ReadTimeoutHandler(30)` — while a tuned cadence moves the backstop with it. A fixed 30 s was wrong the moment the
 cadence was raised: with `PLUSMC_KEEPALIVE_MS=60000` no keep-alive is even sent
 inside half a minute, so the socket closed under a client the keep-alive still
 considered alive (advancement-persistence-wire's silent rejoin was dropped at
