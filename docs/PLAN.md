@@ -577,6 +577,32 @@ The Parity Suite is the definition of "vanilla." Strategy:
    against vanilla (the community "Mineflayer"-style bot approach) generate expectations we
    commit as fixtures.
 6. **Performance gates:** the `bench/` suite (§8) fails CI on regressions.
+7. **Pins of our own streams:** where a subsystem's sequence is the port's rather
+   than vanilla's (the decoration stream of Phase 4's feature stage, the
+   random-tick pass's own `Level.randValue`, the natural spawner's `Level.random`
+   chain, the precipitation pass's gate and sampled column, the scheduled
+   block-tick loop's fire delays, the scheduled fluid-tick loop's own ladder),
+   there is no jar output to diff against, and property assertions (counts, legal
+   states, determinism) are exactly what a silent drift satisfies. So a small,
+   deliberate set of inputs is dumped and checked in, and the test replays the
+   subsystem and compares its output row for row:
+   `tests/fixtures/worldgen/feature_*`, `tests/fixtures/random_tick/`,
+   `tests/fixtures/mob_spawn/` (the natural spawner's `Level.random` chain),
+   `tests/fixtures/weather/` (the precipitation pass's 1-in-48 gate and its
+   sampled column), `tests/fixtures/block_tick/` (the scheduled-tick queue and
+   the drain that dispatches it) and `tests/fixtures/fluid_tick/` (the same shape
+   over the fluid queue — and the one pin that needs no seed, because
+   `fluid_tick` takes no draw at all; that pin also records the loop's own read
+   budget, one read per cell per dispatch, so a duplicated lookup lands as a
+   diff instead of a silent per-tick cost) and `tests/fixtures/region_tick/` (the
+   region-parallel drain's own snapshot: which entries a tick drains, the
+   canonical `(region, position)` order they are sorted into, the range each
+   region is handed, and the lane count's invisibility measured on the loop
+   rather than on a synthetic workload). All seven generators take `--diff`, which
+   writes nothing and prints the patch (`tools/fixture_diff.h`), so a
+   regeneration is a reviewable change rather than only a red test. These pins
+   freeze the stream — they say *that* something moved, not whether it was meant
+   to — so the rule is: read the patch before rewriting.
 
 The oracle/parity harness reuses `tools/vanilla-data` to fetch the exact vanilla server jar
 for the canonical version — vanilla is the control in every diff, and the fetch tool is
@@ -664,8 +690,10 @@ trading** (the pack's `villager_trade` registry, the merchant screen and the tra
 itself), **statistics and scoreboards** (the stat registry and `award_stats`, the
 scoreboard model and its packets), **advancements** (every
 `advancement/**/*.json` in the pack as generated data — 1,688 advancements, 3,689
-criteria, 126 displays — the progress model, the visibility walk, and
-`update_advancements` on the wire), dropped items as real entities (gravity, merge,
+criteria, 126 displays — the progress model, the visibility walk, the trigger
+events including the `location` trigger's biome predicate and the `enter_block`
+and `effects_changed` triggers, and `update_advancements` on the wire), dropped
+items as real entities (gravity, merge,
 lifetime, pickup), the **world generator**'s noise, biome and surface stages, and the
 mob population's own save file
 (`<world>/mobs.dat`: every live mob's entity id and the animal state that
@@ -678,25 +706,138 @@ disconnect). The generator compiles
 nodes, 63 noise parameter sets, 118 splines) and reproduces the real 26.2 server's own
 noise-stage chunks **byte-identically** (98,304 cells each), and its surface stage
 reproduces twelve biome-shaped post-surface chunks — 1,179,648 cells —
-**state-identically**: `ctest -R worldgen` passes all 151,571 of its fixture checks.
+**state-identically**: `ctest -R worldgen` passes all 152,191 of its fixture checks.
 The biome stage
 places the real overworld biomes from the multi-noise preset (7,594 parameter points
 dumped from the game's own registry, searched with a port of the game's RTree), and
-the generator is wired into chunk streaming: `--worldgen <seed>` serves a generated
-overworld, and `ctest -R worldgen-wire` joins a client and judges the streamed chunks
-against the same vanilla dumps cell-for-cell. The generator now also carries the
+the generator is wired into chunk streaming: `--worldgen <seed>` serves the
+generator's decorated overworld (the cave and canyon carvers cut out of the
+surface column, then the feature stage), and `ctest -R worldgen-wire` joins a
+client and judges the streamed chunks against the same vanilla post-carver dumps
+block for block (it asks the binary for the carved arm,
+`PLUSMC_WORLDGEN_STAGE=carved`, because the decoration stream is this port's own). The generator now also carries the
 pack's feature, placed-feature, carver and structure registries as generated tables
-(`tools/gen_worldgen_registry_table.py`: 226 configured features, 262 placed features,
-4 carvers, 54 structures/sets) and applies the **ore** feature kind
-(`ctest -R worldgen-feature`: the eleven decoration steps, the placement modifiers and
-`OreFeature.doPlace`); the streamed world is still noise, biome and surface. Still open
-for the phase: the *application* of the remaining feature kinds and of the carvers and
-structure pieces. The phase's **gate machinery exists**: `ctest -R tier-b-gate` walks
+(`tools/gen_worldgen_registry_table.py`: 226 configured features plus 16 inline selector
+definitions, 262 placed features, 4 carvers, 54 structures/sets) and applies **every
+configured feature kind except the two template-based fossils** (ore, scattered-ore,
+block-column, monster-room, freeze-top-layer, seagrass, fallen-tree, simple-block,
+block-pile, disk, spring, tree, the selectors, ice spike, geode and the rest)
+(`ctest -R worldgen-feature`: the eleven decoration steps, every placement modifier those
+kinds use, `OreFeature.doPlace`, `MonsterRoomFeature`, `SnowAndFreezeFeature`,
+`SeagrassFeature`, `FallenTreeFeature` (with its `trunk_vine` and
+`attached_to_logs` decorators) and the
+trunk/foliage placers); the
+streamed world is noise, biome, surface and carved. Still open for the phase: the two
+template-based fossils and the *application* of the structure pieces. The phase's **gate machinery exists**: `ctest -R tier-b-gate` walks
 §3.1's Tier-B list in one session (labelled `tier-b`; it names the one item it cannot
 walk — raid/boss basics, which this engine does not have), and `ctest -R tier-coverage`
 measures Tier C against the pack's own registries and prints the number — **100.0%
 item-weighted, 100.0% category-weighted** on 26.2, meeting Tier C's ≥90% target.
 Tracker: `docs/PHASE4.md`.
+
+**Phase 5 started — scale & ops.** Its first slice is measurement, because §8's
+targets are numbers a running server has to produce and none of them existed:
+`src/core/metrics.{h,cpp}` reports ticks/s, work per tick (average and peak),
+the busy fraction of a core and RSS on `--metrics-interval <s>`, the loop is now
+a deadline-scheduled fixed-timestep clock (it used to run ~19.70 TPS idle
+instead of 20.0, and repaid the drift in catch-up bursts), and `bench/soak.py`
+drives N real protocol clients against the binary (one thread of non-blocking
+sockets, `bench/botnet.py`) and reports idle, stationary and moving windows
+separately. Measured baseline on a 4-core box: startup 0.02–0.25 s, 20.0 TPS
+held throughout, **100 connected players at 1.7 ms per tick standing still
+against 13.4 ms with all of them moving** — the tick is dominated by movement
+relay, not entity simulation, which is the measured case for §6.2's region
+ownership and interest management — and RSS flat over a 45 s soak, with the
+per-view half measured against a *counted* chunk set rather than an assumed one
+(~460 KB per *resident* chunk, so the world store's budget — 4096 columns by
+default, or a byte ceiling, `PLUSMC_CHUNK_BUDGET_MB` — is what caps a spread
+population at ~2 GB while it is handed tens of thousands of distinct chunks;
+~1 MB per player; and given back to the store once the players leave — an idle
+release down to a small floor (`PLUSMC_CHUNK_FLOOR_COLUMNS`, 64 by default),
+measured on both page counters: the 1.8 GB a spread population streamed leaves
+the process's footprint (1.93 GB → 60 MB) and mostly stays in its resident set
+(24 MB back at the gesture, 288 MB over the following 45 s). A column's cell
+buffers are now their own page mappings (`core/page_alloc.h`), so a release
+returns those frames as well: 333 MB 45 s after the last bot against 1.94 GB
+before, and 1.82 GB with the same binary's `PLUSMC_PAGE_ALLOC_MIN_KB=17` — and
+the packed cell container that landed with it cut a generated column's cells
+from 384 KiB to ~10 KiB, below the mapping cutoff, so a packed store's remaining
+resident set is the heap's share and a generated 40-bot cell peaks near 139 MB —
+and the light half of that share now returns too: the arrays live in 2 KiB slots,
+two to a 4 KiB page, unmapped when both are free (`core/slab_pool.h`), so on the
+same binary and the same 960 released columns the leave window ends at 57.5 MB
+against 72.4 MB with `PLUSMC_LIGHT_ALLOC=0` — with the borrow handle
+(`ChunkLease`) pinning any column a caller is holding). Re-measured on the 18 Oct
+tree, where the send-time relight leaves the store full of unlit ring columns,
+the same release is a wash (70.8 against 71.2 MB, `docs/PHASE5.md` §4).
+Tracker:
+`docs/PHASE5.md` (the ordered remaining work, the harness's honest bounds, the
+corrected first baseline and what is still unexplained). Item 8's first slice
+landed with it: scheduled world snapshots with rotation (`--backup-interval`,
+`--backup-keep`) and a restore *drill* (`--restore-backup <name>`) that a ctest
+runs end to end by comparing the region file's bytes before and after it; its
+second half is the ops tooling — `--validate-config`, a read-only dry run of the
+startup checks (exit 0 valid, 1 refused, warnings never fail), and
+`--metrics-file`, which appends each metrics window as a JSON object per line
+for a host to tail or forward (`ctest -R 'config-validate|metrics-file'`). The
+item's last piece landed with those: `plusmc-restore` runs the same drill as a
+*command* (`--list`, `--restore <name>`, `--dry-run`) with no server, no world
+open and no config, sharing the drill's own validator so a dry run refuses in the
+copy's own words (`ctest -R restore-cli`), and the exported lines are written to
+a published schema, `docs/metrics.schema.json`, with the format version as each
+record's first key. Item 2's first 200-player point landed with it: 200
+standing-still clients cost 4.4 ms of a 50 ms tick at 20.0 TPS with no resyncs,
+and a paired 200-mover run puts the movement relay's fan-out at ~3.4x the rest
+of the mover cost. That soak also found and closed a real teardown bug: with
+players still connected the server aborted at shutdown, because its detached
+session threads outlived `main()`; `TcpServer::shutdown()` now drains them, and
+`ctest -R join-churn` pins the ordering. Item 5 is in CI as well:
+`ctest -R perf-gate` measures one idle server (startup, work per tick, a TPS
+floor and boot memory) against floors carried by a checked-in baseline record,
+so a sustained regression fails a build instead of living in a paragraph; the
+loaded curve stays `bench/soak.py`'s job.
+
+**Phase 6 started — the native plugin API.** §9.2's first working slice is the
+ABI and the loader, deliberately built so it assumes no unfinished mechanics:
+`src/pluginapi/plugin.h` is a versioned C ABI (ABI 1, `struct_size` on every
+struct so additive fields stay compatible) that a plugin compiles against and
+links nothing from the engine for; `src/pluginapi/plugin_host.{h,cpp}` discovers
+`<dir>/*/+mc-plugin.toml` manifests, dlopens each module, checks its descriptor's
+ABI and name, and runs `on_load` → `on_enable` → events → `on_disable` →
+`on_unload` (reverse load order; `tls_current` + caught exceptions keep one bad
+plugin from taking the process down). The surface is a **cancelable chat event**
+(a plugin answers the sender and can drop the broadcast), a **command registry**
+that is only offered the lines no built-in accepted — a plugin cannot shadow
+`/tp` — and a **tick scheduler** (`schedule`/`cancel`, 0 = next pump), with
+`--plugins <dir>` wired through `main.cpp`'s fixed-timestep loop and
+`session.cpp`'s chat/command paths. `examples/greeter/` is the checked-in
+example (chat filter, `/greet`, 20-tick heartbeat) and `ctest -R plugin-load`
+drives it over the real wire, including the wrong-ABI refusal and a bad
+`--plugins` path refusing the start. The honest limits (no world/player
+accessors, no permissions/config, no runtime unload, no ABI promise until a
+second engine version loads a first-version plugin) are written in
+`docs/PLUGIN_API.md`.
+
+**The crowded write path no longer has a global lock.** §8's 118.9 ms at 200
+clustered movers was four costs, not one: a single `g_write_mutex` for every
+socket, a chunk body compressed once per recipient, the compressed frame thrown
+away after each write, and a spawn packet rebuilt inside the recipient loop.
+Ordering is now per connection (`Connection::write_all`, plus `CipherStream`'s
+keystream lock), `framing` splits into `encode_frame`/`write_encoded_frame` so
+one compression can serve many connections with the bytes pinned equal by
+`ctest -R framing`, the chunk cache keeps the frame for its threshold and its
+default cap grew from 64/512 KiB to 384/6 MiB (one view: frame reuse 45.3 % →
+60.6 % on 24 clustered movers, for 7.6 MB of RSS), and `shutdown` drains
+sessions. What is **not** established: a tick-time win. The A/B is one binary
+and one environment variable (`PLUSMC_WRITE_LOCK`), three paired reps an arm,
+but the box sat at load 10–79 and the medians are neutral in both directions at
+60 and 200 movers — so the lock is removed on structure, and the number that
+would prove it needs a quiet box first (`docs/WRITE_PATH.md`, and review item
+#0). Item #0's other half did land: `ctest -R perf-gate-loaded` drives sixteen
+clustered movers for 12 s and holds two ratios that ambient load cannot move —
+chunk sends served from a shared body (`reuse_min`) and from a shared *compressed
+frame* (`frame_share_min`) — alongside §8's sustained-mspt ceiling, so turning
+the frame cache off fails a build instead of living in a paragraph.
 
 A Phase 0–2 audit (see the commit that added this note) also repaired the CI
 workflow itself: it was **invalid YAML** — an unquoted `:` inside a step name —

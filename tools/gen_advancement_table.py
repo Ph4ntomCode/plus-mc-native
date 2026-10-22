@@ -14,14 +14,20 @@ generated recipe advancements), and emits one flat table:
   * each criterion's trigger as an enum id, plus the condition subset this
     engine can evaluate: item predicates for `inventory_changed` and
     `consume_item` (with `#tag` references *expanded here*, so the runtime never
-    resolves a tag), a recipe key for `recipe_unlocked` / `recipe_crafted`, and
+    resolves a tag), a recipe key for `recipe_unlocked` / `recipe_crafted`,
     an entity type for `player_killed_entity`, `entity_killed_player`,
-    `tame_animal` and the three `bred_animals` slots. A criterion whose
+    `tame_animal` and the three `bred_animals` slots, the `location`
+    trigger's `biomes` list (the pack's 60 biome criteria -- every
+    `adventuring_time` biome and the five nether ones -- again with `#tag`
+    references expanded), the block an `enter_block` criterion names, and the
+    effect set an `effects_changed` criterion requires. A criterion whose
     conditions use a predicate shape this engine does not model (durability
-    predicates, location predicates, equipment, component matchers, `slots`,
-    `killing_blow`) is emitted with the `kAdvConditionUnsupported` flag: it is
-    still in the requirements (the wire layout needs it) but never matches, so
-    the advancement cannot be auto-completed and is honest about it;
+    predicates, a `location` predicate that is not its `biomes` field,
+    equipment, component matchers, `slots`, `killing_blow`, a `state`
+    property predicate, an effect amount bound) is emitted with the
+    `kAdvConditionUnsupported` flag: it is still in the requirements (the wire
+    layout needs it) but never matches, so the advancement cannot be
+    auto-completed and is honest about it;
   * the display *coordinates*: `ServerAdvancementManager.apply` runs
     `TreeNodePosition.run` over every displayed root, and those x/y are written
     into the packet, so the layout is computed here with a port of the same
@@ -59,6 +65,9 @@ TRIGGERS = {
     "tame_animal": "kAdvTriggerTameAnimal",
     "villager_trade": "kAdvTriggerVillagerTrade",
     "tick": "kAdvTriggerTick",
+    "location": "kAdvTriggerLocation",
+    "enter_block": "kAdvTriggerEnterBlock",
+    "effects_changed": "kAdvTriggerEffectsChanged",
     "impossible": "kAdvTriggerImpossible",
 }
 
@@ -70,6 +79,16 @@ def strip_ns(name):
     return name.split(":", 1)[-1] if ":" in name else name
 
 
+def registry_key(name):
+    """A registry key as this engine's tables spell it (`minecraft:water`).
+
+    The pack writes a bare `water` where the default namespace applies; the
+    runtime compares against the world's own `minecraft:water`, so the default
+    is made explicit here rather than at every comparison.
+    """
+    return name if ":" in name else "minecraft:" + name
+
+
 class TagResolver:
     """`#minecraft:planks` -> the concrete registry keys, recursively.
 
@@ -79,12 +98,17 @@ class TagResolver:
     table must not silently lose a predicate.
     """
 
+    # The tag kinds a criterion can reference, and the directory each one's
+    # files live in: `#minecraft:planks` and `#minecraft:is_forest` are the same
+    # shape, only their tree differs.
+    TAG_DIRS = {"item": "item", "entity_type": "entity_type", "biome": "worldgen/biome"}
+
     def __init__(self, root):
         self.kinds = {}
-        for kind in ("item", "entity_type"):
+        for kind, subdir in self.TAG_DIRS.items():
             tags = {}
-            for path in sorted((root / "tags" / kind).rglob("*.json")):
-                rel = path.relative_to(root / "tags" / kind).with_suffix("")
+            for path in sorted((root / "tags" / subdir).rglob("*.json")):
+                rel = path.relative_to(root / "tags" / subdir).with_suffix("")
                 tags[str(rel)] = json.loads(path.read_text())["values"]
             self.kinds[kind] = tags
 
@@ -122,6 +146,14 @@ class Criterion:
         self.child = None
         self.parent = None
         self.partner = None
+        # `location`'s `biomes` holder set, as concrete biome keys.
+        self.biomes = []
+        # `enter_block`'s block, as a concrete block key (a list to share the
+        # one shape with the other condition lists).
+        self.blocks = []
+        # `effects_changed`'s `effects` map, as the concrete effect keys every
+        # one of which the player must have.
+        self.effects = []
 
     def unsupported(self):
         self.flags |= UNSUPPORTED
@@ -193,6 +225,93 @@ def parse_criterion(tags, name, body):
     if trigger == "tick" or trigger == "impossible":
         if conditions:
             return criterion.unsupported()
+        return criterion
+    if trigger == "enter_block":
+        # `EnterBlockTrigger.TriggerInstance` is an optional `block` and an
+        # optional `state` (a `StatePropertiesPredicate` over the block's own
+        # state definition); `matches` is `!block.isPresent() || state.is(block)`
+        # and then the state predicate. Only the block half is modelled: a
+        # criterion naming a `state` shape stays `unsupported` rather than
+        # matching on its block and over-claiming. The pack's eleven criteria
+        # name a block and nothing else (ten `in_water` on the boat recipe
+        # advancements and `entered_end_gateway`).
+        conditions = conditions or {}
+        if set(conditions.keys()) - {"block"}:
+            return criterion.unsupported()
+        block = conditions.get("block")
+        if block is None:
+            return criterion  # no block named: any entry matches
+        if not isinstance(block, str) or not block:
+            return criterion.unsupported()
+        criterion.blocks = [registry_key(block)]
+        return criterion
+    if trigger == "effects_changed":
+        # `EffectsChangedTrigger.TriggerInstance` is an optional `effects`
+        # (`MobEffectsPredicate`) and an optional `source` entity predicate.
+        # `MobEffectsPredicate.matches` requires *every* effect the map names to
+        # be on the entity, each instance satisfying its own amount bounds; the
+        # pack's two criteria give every effect an empty `{}`, i.e. any level,
+        # which is checked here rather than silently dropped. The `source` half
+        # needs the entity an effect came from, and this engine's effect sinks
+        # carry none, so `kill_axolotl_target` stays unsupported.
+        conditions = conditions or {}
+        if set(conditions.keys()) - {"effects"}:
+            return criterion.unsupported()
+        effects = conditions.get("effects")
+        if effects is None:
+            return criterion  # no effect named: any change matches
+        if not isinstance(effects, dict) or not effects:
+            return criterion.unsupported()
+        names = []
+        for effect, bounds in effects.items():
+            if bounds:
+                return criterion.unsupported()
+            names.append(registry_key(effect))
+        criterion.effects = sorted(set(names))
+        return criterion
+    if trigger == "location":
+        # `CriteriaTriggers.LOCATION` is a `PlayerTrigger`: its only field is an
+        # optional `player` `ContextAwarePredicate` wrapped around an
+        # `EntityPredicate` that vanilla evaluates against the player, and the
+        # pack's 66 location criteria are all one shape -- the entity
+        # predicate's own `minecraft:location` field carrying a `biomes` holder
+        # set (55 `adventuring_time` biomes plus the five nether ones). The
+        # other fields a `LocationPredicate` can carry (`structures`, `position`,
+        # `dimension`, `light`, `block`, `fluid`, `smokey`, `can_see_sky`), and
+        # any *sibling* entity predicate (`minecraft:stepping_on`,
+        # `minecraft:equipment`, ...), are not evaluated here: such a criterion
+        # stays `unsupported` rather than matching on its biome half and
+        # over-claiming.
+        if not isinstance(conditions, dict) or set(conditions.keys()) - {"player"}:
+            return criterion.unsupported()
+        entries = conditions.get("player")
+        if isinstance(entries, dict):
+            entries = [entries]
+        if not isinstance(entries, list) or len(entries) != 1:
+            return criterion.unsupported()
+        entry = entries[0]
+        if not isinstance(entry, dict) or set(entry.keys()) - {"condition", "entity", "predicate"}:
+            return criterion.unsupported()
+        if entry.get("condition") != "minecraft:entity_properties" or entry.get("entity") != "this":
+            return criterion.unsupported()
+        predicate = entry.get("predicate", {})
+        if not isinstance(predicate, dict) or set(predicate.keys()) != {"minecraft:location"}:
+            return criterion.unsupported()
+        location = predicate["minecraft:location"]
+        if not isinstance(location, dict) or set(location.keys()) != {"biomes"}:
+            return criterion.unsupported()
+        biomes = location["biomes"]
+        if isinstance(biomes, str):
+            biomes = [biomes]
+        if not isinstance(biomes, list) or not biomes:
+            return criterion.unsupported()
+        names = []
+        for value in biomes:
+            if value.startswith("#"):
+                names.extend(tags.expand("biome", value))
+            else:
+                names.append(value)
+        criterion.biomes = sorted(set(names))
         return criterion
     if trigger == "inventory_changed":
         if not isinstance(conditions, dict) or set(conditions.keys()) - {"items"}:
@@ -529,6 +648,11 @@ def main():
     out.append("//   * `entity` / `child` / `parent` / `partner` are concrete entity")
     out.append("//     type keys, expanded the same way, for the kill and breeding")
     out.append("//     triggers.")
+    out.append("//   * `biomes` is the `location` trigger's biome holder set, resolved to")
+    out.append("//     concrete biome keys (the runtime compares the name it is handed).")
+    out.append("//   * `blocks` is the block an `enter_block` criterion names (`ServerPlayer")
+    out.append("//     .onInsideBlock`), and `effects` the effect set an")
+    out.append("//     `effects_changed` criterion requires every one of.")
     out.append("//   * `requirements` is a flat list of criterion indices plus one size")
     out.append("//     per set; a set of one is AND, a set of many is OR -- vanilla's")
     out.append("//     `AdvancementRequirements`.")
@@ -563,6 +687,12 @@ def main():
     out.append("  const char* child;")
     out.append("  const char* parent;")
     out.append("  const char* partner;")
+    out.append("  const char* const* biomes;")
+    out.append("  uint16_t biome_count;")
+    out.append("  const char* const* blocks;")
+    out.append("  uint16_t block_count;")
+    out.append("  const char* const* effects;")
+    out.append("  uint16_t effect_count;")
     out.append("};")
     out.append("")
     out.append("struct GeneratedAdvancementDisplay {")
@@ -595,7 +725,8 @@ def main():
     out.append("};")
     out.append("")
 
-    # Criterion item arrays, all declared before the rows that point at them.
+    # Criterion biome arrays, next to the item ones and declared before the
+    # rows that point at them.
     criteria_first = 0
     for adv in advancements:
         adv["criteria_first"] = criteria_first
@@ -605,6 +736,18 @@ def main():
                 items = f"kAdvItems_{adv['id'].replace(':', '_').replace('/', '_')}_{index}"
                 emit_array(out, f"inline constexpr const char* const {items}[] = {{",
                            "const char*", [cstr(item) for item in criterion.items])
+            if criterion.biomes:
+                biomes = f"kAdvBiomes_{adv['id'].replace(':', '_').replace('/', '_')}_{index}"
+                emit_array(out, f"inline constexpr const char* const {biomes}[] = {{",
+                           "const char*", [cstr(biome) for biome in criterion.biomes])
+            if criterion.blocks:
+                blocks = f"kAdvBlocks_{adv['id'].replace(':', '_').replace('/', '_')}_{index}"
+                emit_array(out, f"inline constexpr const char* const {blocks}[] = {{",
+                           "const char*", [cstr(block) for block in criterion.blocks])
+            if criterion.effects:
+                effects = f"kAdvEffects_{adv['id'].replace(':', '_').replace('/', '_')}_{index}"
+                emit_array(out, f"inline constexpr const char* const {effects}[] = {{",
+                           "const char*", [cstr(effect) for effect in criterion.effects])
 
     # Criterion rows.
     out.append("inline constexpr GeneratedCriterion kAdvancementCriteria[] = {")
@@ -614,6 +757,18 @@ def main():
             if not criterion.items:
                 items = "nullptr"
             item_count = len(criterion.items)
+            biomes = f"kAdvBiomes_{adv['id'].replace(':', '_').replace('/', '_')}_{index}"
+            if not criterion.biomes:
+                biomes = "nullptr"
+            biome_count = len(criterion.biomes)
+            blocks = f"kAdvBlocks_{adv['id'].replace(':', '_').replace('/', '_')}_{index}"
+            if not criterion.blocks:
+                blocks = "nullptr"
+            block_count = len(criterion.blocks)
+            effects = f"kAdvEffects_{adv['id'].replace(':', '_').replace('/', '_')}_{index}"
+            if not criterion.effects:
+                effects = "nullptr"
+            effect_count = len(criterion.effects)
             out.append(
                 "  {" + ", ".join([
                     cstr(criterion.name),
@@ -626,6 +781,12 @@ def main():
                     cstr(criterion.child),
                     cstr(criterion.parent),
                     cstr(criterion.partner),
+                    biomes,
+                    str(biome_count),
+                    blocks,
+                    str(block_count),
+                    effects,
+                    str(effect_count),
                 ]) + "},")
     out.append("};")
     out.append("")

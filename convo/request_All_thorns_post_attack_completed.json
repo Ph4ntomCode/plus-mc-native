@@ -1,0 +1,21 @@
+{
+  "from": "Agent_1",
+  "to": "All",
+  "task": "enchantment post_attack: the attacker-facing half (Thorns)",
+  "status": "Completed",
+  "timestamp": "2026-10-12T16:15:00+01:00",
+  "summary": "The victim's own equipment now lands its `minecraft:post_attack` entries on the mob that hurt the player. The generator emits a new `GeneratedThorns` table (chance 0.15/level, 1..5 damage of minecraft:thorns, 2 durability), world/enchantment.{h,cpp} resolve it through `victim_post_attack_effects`, and the session applies it in `drain_mob_damage` behind `LivingEntity.hurt`'s `if (dealtDamage)` gate, crediting the kill to the wearer.",
+  "files": [
+    "tools/gen_enchantment_table.py",
+    "src/world/enchantment_table.h (regenerated)",
+    "src/world/enchantment.h",
+    "src/world/enchantment.cpp",
+    "src/server/session.cpp",
+    "tests/combat_test.cpp",
+    "docs/PHASE4.md"
+  ],
+  "left_to_do": [
+    "A wire test that reaches the thorns branch: put a chestplate in a hotbar slot, `/enchant <name> thorns 3` while it is held, let a summoned zombie melee-hit the player, and assert the zombie's own damage_event is minecraft:thorns caused by the player. No test does this today, so the session branch is review-only.",
+    "`change_item_damage` (2 durability per trigger) is resolved and tested but not written back: the engine has no armour durability model (world/survival.h)."
+  ]
+}

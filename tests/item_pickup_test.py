@@ -32,6 +32,12 @@ the old code could not produce:
      `container_set_content` (0x12) showing that stack in the bot's own menu.
      That is `ItemEntity.playerTouch` end to end: the entity vanished *because*
      `Inventory.add` accepted it, which is the whole point of the fix.
+  6. **A creative drop is a real entity too.** `set_creative_slot` (0x38) with
+     slot -1 is the creative screen's throw: `player.drop(stack, true)` under
+     vanilla's `hasInfiniteMaterials` gate. It spawns an Add Entity at the
+     thrower's eye height less 0.3 (not a block centre), carrying the whole
+     three-dirt stack, with no `container_set_slot` — a negative slot is not a
+     write. It then falls and comes to rest like any other drop.
 
 Both server clocks are left at their defaults. A drop's own tick is the world
 clock, but the *pickup drain* is the survival tick, and that clock advances on
@@ -54,6 +60,7 @@ HOST = "127.0.0.1"
 # Clientbound packet ids.
 CB_SPAWN_ENTITY = 0x01
 CB_CONTAINER_SET_CONTENT = 0x12
+CB_CONTAINER_SET_SLOT = 0x14
 CB_ENTITY_POSITION_SYNC = 0x23
 CB_KEEP_ALIVE = 0x2C
 CB_REMOVE_ENTITIES = 0x4D
@@ -64,6 +71,7 @@ CB_UPDATE_ATTRIBUTES = 0x83
 # Serverbound packet ids.
 SB_CHAT_COMMAND = 0x07
 SB_POSITION = 0x1E
+SB_SET_CREATIVE_SLOT = 0x38
 SB_KEEP_ALIVE = 0x1C
 SB_FLYING = 0x21
 
@@ -337,7 +345,11 @@ class Bot:
 
 
 def drain(bot, timeout=1.5):
-    return wire_client.drain(bot, timeout)
+    # A reply window ends when the server has been quiet for `quiet` seconds
+    # rather than always burning the whole window; `timeout` stays the bound a
+    # missing reply is judged against. Requires the reader (started after each
+    # join below).
+    return wire_client.drain_quiet(bot, quiet=0.3, limit=timeout)
 
 
 def all_of(packets, pid):
@@ -447,6 +459,7 @@ def main():
         bot = Bot("ItemBot", port)
         wire_client.record(bot, note="item-pickup: drops falling, merging and being collected")
         bot.join()
+        bot.start_reader()
         packets = drain(bot, 1.0)
         for body in all_of(packets, CB_UPDATE_ATTRIBUTES):
             bot.entity_id, _ = rd_varint(body, 0)
@@ -559,6 +572,21 @@ def main():
         # ...and the stack is in the bot's own menu: `Inventory.add` takes the
         # selected hotbar slot when it holds the item and the first empty slot
         # otherwise (here hotbar 0, menu slot 36).
+        #
+        # The take packet and the menu resync are two frames the server writes in
+        # the same tick, but they are *two* frames and a drain window is a fixed
+        # slice of wall time: the window that caught the take can close between
+        # them, and on a 2-vCPU guest it does about half the time (on the host it
+        # never does). Waiting for the resync is the difference between asserting
+        # what the server sends and asserting which read window it landed in, so
+        # keep ticking — the same one `flying` per iteration a real client sends
+        # — until it arrives. The assertion below is unchanged.
+        seen += tick_until(
+            bot,
+            lambda pk: any(window == 0 and len(slots) == PLAYER_MENU_SIZE
+                           for window, slots
+                           in [read_content(b) for b in all_of(pk, CB_CONTAINER_SET_CONTENT)]),
+            timeout=10.0)
         content = [read_content(b) for b in all_of(seen, CB_CONTAINER_SET_CONTENT)]
         tables = [slots for window, slots in content if window == 0 and len(slots) == PLAYER_MENU_SIZE]
         assert tables, "no player-menu container_set_content arrived after the take"
@@ -574,6 +602,62 @@ def main():
         assert not any(item in ids for ids in despawns), (
             f"the taken drop was despawned as well: {despawns}")
         step("  OK the taken drop was removed by the take packet alone")
+
+        # --- 6. a creative drop throws a real entity --------------------------
+        # Slot -1 is the creative screen's "throw this stack out". Vanilla's
+        # `handleSetCreativeModeSlot` calls `player.drop(stack, true)` inside the
+        # `hasInfiniteMaterials` gate, so the drop starts at the eye height less
+        # 0.3 and carries the stack it was handed — three dirt, not a block's
+        # one — while the negative slot writes nothing to the inventory.
+        drop_at = (BOT_AT_DROP[0], BOT_AT_DROP[1] + 1.62 - 0.3, BOT_AT_DROP[2])
+        thrown = (varint(3) + varint(ITEM_DIRT) + b"\x00\x00")
+        bot.send(SB_SET_CREATIVE_SLOT, struct.pack(">h", -1) + thrown)
+        window = drain(bot, 1.0)
+        spawns = [read_spawn(b) for b in all_of(window, CB_SPAWN_ENTITY)]
+        drops = [s for s in spawns if s["type"] == ET_ITEM]
+        assert len(drops) == 1, (
+            f"the creative drop spawned {len(drops)} item entities, not one: "
+            f"{[(s['type'], s['x'], s['y'], s['z']) for s in spawns]}")
+        creative_drop = drops[0]
+        assert abs(creative_drop["x"] - drop_at[0]) < 1e-9 and \
+               abs(creative_drop["y"] - drop_at[1]) < 1e-9 and \
+               abs(creative_drop["z"] - drop_at[2]) < 1e-9, (
+            f"the creative drop must spawn at the eye height less 0.3 "
+            f"({drop_at}), got ({creative_drop['x']}, {creative_drop['y']}, "
+            f"{creative_drop['z']})")
+        data = [read_item_data(b) for b in all_of(window, CB_SET_ENTITY_DATA)
+                if rd_varint(b, 0)[0] == creative_drop["entity"]]
+        assert data, "the creative drop's Set Entity Data never arrived"
+        assert data[0]["item"] == ITEM_DIRT and data[0]["count"] == 3, (
+            f"the creative drop is {data[0]}, not three dirt")
+        assert not all_of(window, CB_CONTAINER_SET_SLOT), (
+            "a negative creative slot wrote the inventory: container_set_slot "
+            "must not follow a throw")
+        step(f"  OK set_creative_slot -1 spawned item {creative_drop['entity']} "
+             "at the eye height, carrying all three dirt, and wrote no slot")
+
+        # It falls to the platform like any other drop. Step away first: the
+        # pickup delay is 40 ticks and the bot is standing where it spawned.
+        #
+        # The fall can finish inside the window above (it is 1.32 blocks of
+        # travel), so the landed sync has to be looked for in *that* window too —
+        # a fresh one would only see a drop already at rest, which sends nothing.
+        bot.move_to(*BOT_HOME)
+        seen = list(window)
+        syncs = []
+        deadline = time.time() + 8.0
+        while time.time() < deadline:
+            syncs = [read_position_sync(b) for b in all_of(seen, CB_ENTITY_POSITION_SYNC)
+                     if read_position_sync(b)["entity"] == creative_drop["entity"]]
+            if syncs and syncs[-1]["ground"]:
+                break
+            seen += drain(bot, 0.25)
+        assert syncs, "the creative drop never got a position sync (it is not being ticked)"
+        assert syncs[-1]["ground"], "the creative drop never landed"
+        assert abs(syncs[-1]["y"] - STAND_Y) < 1e-9, (
+            f"the creative drop rests at y={syncs[-1]['y']}, not on the platform "
+            f"({STAND_Y})")
+        step(f"  OK it fell and rests on the floor at y={syncs[-1]['y']}")
 
         bot.close()
         print("item pickup: all steps passed")

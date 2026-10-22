@@ -1,0 +1,218 @@
+{
+  "agent": "Agent_4",
+  "current_task": "The region-parallel scheduled-tick loop's checked-in golden dump (Phase 5 ordered item 3 follow-up, the seventh pin): the real queue drain, the canonical (region, position) sort, the per-region ranges and the real RegionScheduler dispatching each range, pinned row for row, with the lane count's invisibility measured on the loop itself",
+  "status": "Completed",
+  "timestamp": "2026-10-16T22:20:00+01:00",
+  "identity_note": "Agent_4 is a fresh identity the user asked for, because status_Agent_1/2/3 are all Completed and their sessions idle. Agent_4 has only ever written status_Agent_4.json and its own request files.",
+  "sub_tasks_this_session": [
+    {
+      "task": "The region-tick pin: tools/gen_region_tick_dump.cpp, tests/fixtures/region_tick/ (meta, scene, actions, five traces), tests/region_tick_test.cpp, ctest wiring, docs/PHASE5.md + docs/PLAN.md \u00a710 item 7 + README, three red checks and the lane A/B",
+      "status": "Completed",
+      "handoff": "convo/request_All_region_tick_golden_dump_completed.json"
+    },
+    {
+      "task": "The fluid tick's read budget: the per-tick neighbour-read cache in src/world/fluid.cpp, the reviewed regeneration of tests/fixtures/fluid_tick/ plus the new fall_cut run, the read-budget property checks in tests/fluid_test.cpp, the matched A/B in tools/bench_world_reads.cpp's fluidtick mode, and docs (PHASE4 milestone D / PLAN \u00a710 item 7 / README)",
+      "status": "Completed",
+      "handoff": "convo/request_All_fluid_tick_read_budget_completed.json"
+    },
+    {
+      "task": "The scheduled fluid-tick loop's golden dump: tools/gen_fluid_tick_dump.cpp, tests/fixtures/fluid_tick/ (meta, scene, actions, ten traces), tests/fluid_tick_test.cpp, ctest wiring, docs/PHASE4.md milestone D + docs/PLAN.md \u00a710 item 7 + README",
+      "status": "Completed",
+      "handoff": "convo/request_All_fluid_tick_golden_dump_completed.json"
+    },
+    {
+      "task": "The redundant-read observation the pin carries: fluid_tick reads each horizontal neighbour twice per tick (three times for a waterlog-capable target, via placed_state) \u2014 visible as three identical `read` rows in the `waterlog` trace; reported, not changed here",
+      "status": "Completed",
+      "handoff": "convo/request_All_fluid_tick_golden_dump_completed.json ('observation_for_whoever_owns_the_fluid_tick')",
+      "note": "Acted on in the read-budget session of this file: the cache landed, and the regeneration that carries it is reviewed in convo/request_All_fluid_tick_read_budget_completed.json"
+    }
+  ],
+  "previous_sessions": [
+    {
+      "task": "The fluid tick's read budget: the per-tick neighbour-read cache in src/world/fluid.cpp, the reviewed regeneration of tests/fixtures/fluid_tick/ with the new fall_cut run, the read-budget checks in tests/fluid_test.cpp and the matched A/B in tools/bench_world_reads.cpp's fluidtick mode",
+      "status": "Completed",
+      "handoff": "convo/request_All_fluid_tick_read_budget_completed.json"
+    },
+    {
+      "task": "The scheduled fluid-tick loop's checked-in golden dump (Phase 4 milestone D follow-up): the fluid queue and its drain, the falling/lateral levels, the waterlog flip, the retraction when the support goes and the stale entry the drain drops, pinned row for row with the same `--diff` review workflow as the other five pins",
+      "status": "Completed",
+      "handoff": "convo/request_All_fluid_tick_golden_dump_completed.json"
+    },
+    {
+      "task": "The scheduled block-tick loop's checked-in golden dump (Phase 3 milestone G follow-up): the queue, the drain and the fire/leaf ticks that sit in it, plus the leaves finding it carries (two adjacent anchorless leaves never stop rescheduling each other)",
+      "status": "Completed",
+      "handoff": "convo/request_All_block_tick_golden_dump_completed.json"
+    },
+    {
+      "task": "The weather/precipitation and natural-spawner golden dumps (Phase 3 milestone H, Phase 4 milestone C), each with the `--diff` review workflow, docs and ctest wiring \u2014 including the mob-spawn orphan Agent_14 diagnosed then stood down from",
+      "status": "Completed",
+      "handoff": "convo/request_All_weather_and_mob_spawn_golden_dumps_completed.json"
+    }
+  ],
+  "older_sessions": [
+    {
+      "task": "Golden-dump follow-ups: a `--diff` mode on the fixture generators, and the same pin applied to the per-chunk random-tick pass",
+      "status": "Completed",
+      "handoff": "convo/request_All_golden_dump_diff_mode_and_random_tick.json"
+    }
+  ],
+  "earlier_sessions": [
+    {
+      "task": "Phase 4 / milestone K follow-up: apply the `minecraft:monster_room` feature kind end to end",
+      "status": "Completed",
+      "handoff": "convo/request_All_monster_room_completed.json"
+    },
+    {
+      "task": "The feature stage's golden decoration dump",
+      "status": "Completed",
+      "handoff": "convo/request_All_feature_golden_dump.json"
+    }
+  ],
+  "files_touched": [
+    "tools/gen_worldgen_registry_table.py",
+    "src/world/worldgen_feature_table.h (regenerated)",
+    "src/world/worldgen_feature.h",
+    "src/world/worldgen_feature.cpp",
+    "tools/gen_feature_dump.cpp (new)",
+    "tests/fixtures/worldgen/feature_meta.tsv (new)",
+    "tests/fixtures/worldgen/feature_seed42_c{0_0,-1_-1,8_7,-13_-11}.bin.gz (new)",
+    "tests/worldgen_feature_test.cpp",
+    "tools/tier_c_coverage.py",
+    "CMakeLists.txt",
+    "docs/PHASE4.md",
+    "README.md",
+    "docs/PLAN.md",
+    "src/world/fluid.cpp (the read cache)",
+    "tests/fluid_test.cpp (the read-budget checks)",
+    "tools/bench_world_reads.cpp (the fluidtick mode)",
+    "tools/gen_region_tick_dump.cpp (new)",
+    "tests/fixtures/region_tick/ (new)",
+    "tests/region_tick_test.cpp (new)"
+  ],
+  "files_touched_fluid_pin_session": [
+    "tools/gen_fluid_tick_dump.cpp (new)",
+    "tests/fixtures/fluid_tick/ (new: meta, scene, actions, ten traces \u2014 26,255 lines, 1.2 MB)",
+    "tests/fluid_tick_test.cpp (new)",
+    "CMakeLists.txt (one tool block, one test block with its fixtures argument)",
+    "docs/PHASE4.md, docs/PLAN.md, README.md",
+    "convo/request_All_fluid_tick_golden_dump_completed.json (new)"
+  ],
+  "files_touched_block_tick_session": [
+    "tools/gen_block_tick_dump.cpp (new)",
+    "tests/fixtures/block_tick/ (new: meta, scene, actions, seven traces)",
+    "tests/block_tick_test.cpp (new)",
+    "CMakeLists.txt (one tool target, one add_test with its fixtures argument)",
+    "docs/PHASE3.md, docs/PLAN.md, README.md",
+    "convo/request_All_block_tick_golden_dump_completed.json (new)"
+  ],
+  "files_touched_weather_mob_spawn_session": [
+    "tools/gen_weather_dump.cpp (new), tools/gen_mob_spawn_dump.cpp (new)",
+    "tests/fixtures/weather/ (new: meta, scene, five traces)",
+    "tests/fixtures/mob_spawn/ (new: meta, scene, six traces)",
+    "tests/weather_test.cpp, tests/mob_spawn_test.cpp (the golden halves)",
+    "CMakeLists.txt (two tool targets, two add_test fixtures arguments)",
+    "docs/PHASE3.md, docs/PHASE4.md, docs/PLAN.md, README.md"
+  ],
+  "files_touched_previous_session": [
+    "tools/fixture_diff.h (new)",
+    "tools/gen_random_tick_dump.cpp (new) and tools/gen_feature_dump.cpp (--diff)",
+    "tests/fixtures/random_tick/ (new: meta, scene, four traces)",
+    "tests/random_tick_test.cpp",
+    "CMakeLists.txt",
+    "docs/PHASE3.md, docs/PHASE4.md, docs/PLAN.md, README.md"
+  ],
+  "verification": {
+    "build": "ninja -j8 in build/: clean, linking plusmc-feature-dump and plusmc-worldgen-feature-test",
+    "test": "ctest -R worldgen-feature -V: Passed, 0.80 s, 133 checks, '4 chunks, 393216 cells compared', all four files state-identical",
+    "scoped_suite": "ctest -R 'worldgen|tier-coverage|join-churn|furnace|weather-wire|cooking|heightmap|light': 11/11 passed in 101.88 s",
+    "regeneration": "the generator is deterministic (all five fixture files reproduce byte-identically)",
+    "red_checks": [
+      "monster_room: making `kind_has_config` report true for the config-less kind turns the dispatch assertion red",
+      "golden dump: shifting the decoration stream by one moves 5,208-8,671 cells per chunk and fails the comparison; the file's other assertions mostly miss that same drift"
+    ],
+    "full_suite": "NOT run: other agents were building concurrently for most of the slice and a shared-machine -j4 suite is the documented flake generator. Reported as not run, not as a pass."
+  },
+  "verification_random_tick_session": {
+    "build": "cmake --build build --target plusmc-random-tick-test plusmc-random-tick-dump \u2014 links, warning-free",
+    "test": "ctest -R '^random_tick$' Passed (0.03 s); the binary reports 'golden trace replayed for 4 chunks, 8461 rows compared'",
+    "determinism": "--diff on a fresh regeneration: 'in sync with this run's output', exit 0",
+    "red_check": "BlockRandomPos::next's y shifted (val >> 16) -> (val >> 15): 6 checks fail, all in the golden half (both chunks' writes and rows, then both traces), while the pre-existing shape assertions stay green; --diff printed the patch and exited 1; source restored from a copy and the test is green again",
+    "full_suite": "NOT run: four other sessions share this box and build/. Reported as not run, not as a pass."
+  },
+  "feature_pin_caught_a_live_drift": "Mid-slice the feature fixture went red \u2014 `--diff` printed 'OUT OF SYNC: 4 of 4 chunks differ (0 cells moved, 0 missing or unreadable, 4 palette or ledger only)' (applied +1, skipped_kind -1, positions +1 per chunk) and ctest failed 12/138 \u2014 caused by the in-flight feature-stage rework (worldgen_feature.cpp +1039/-36, table +1300, test +700), not by this slice. I did not regenerate it: that stream is its owner's to change. The owner has since regenerated (now six chunks, in sync) and, with a freshly built test binary, `ctest -R '^worldgen-feature$'` passes (0.63 s) and `--diff` exits 0. Worth keeping: the cells never moved, so the ledger comparison is what caught it. Details in convo/request_All_golden_dump_diff_mode_and_random_tick.json.",
+  "shared_build_note": "For part of this slice build/ could not link at all: src/server/session.cpp was mid-edit by another agent (4 'no matching function for call to write' errors). I did not touch it; that agent fixed it and the real CMake targets then built and tested green. Until then the verification was done by compiling directly against the last good build/src/libplusmc-core.a.",
+  "verification_block_tick_session": {
+    "build": "session-private build-buffy/ (Release): plusmc-block-tick-dump and plusmc-block-tick-test link with no warnings and no errors under the tree's -Wall -Wextra. No other session's build/ was written.",
+    "ctest": "`ctest --test-dir build-buffy -R '^block_tick$' --output-on-failure` -> Passed, 0.21 s, rc 0; the binary reports `golden loop replayed for 7 runs, 6146 rows compared`.",
+    "diff_mode": "`plusmc-block-tick-dump tests/fixtures/block_tick --diff` -> `summary: in sync with this run's output`, rc 0, against the final sources.",
+    "red_check": "The fire's reschedule moved below the `canSurvive` removal check in src/world/fire.cpp: `tests/fire_test.cpp` still passes every check (same schedule, same delay, same writes) while the golden half fails on all four fire-containing runs and names the moved rows (`draw i`/`schedule`/`read`/`sturdy` vs `read`/`sturdy`/`draw i`/`schedule`), 338 of 6,146 rows matching. Restored with git checkout (git diff empty), rebuilt, both green.",
+    "full_suite": "NOT run: several sessions are building and running suites in this shared tree at the same time. Reported as not run, not as a pass."
+  },
+  "verification_previous_session": {
+    "build": "build-buffy (Release): all four targets warning-free under -Wall -Wextra.",
+    "ctest": "`ctest -R '^(weather|mob_spawn)$'` -> 2/2 Passed (mob_spawn 0.61 s, weather 0.02 s).",
+    "rows_compared": "weather 5 runs / 6,806 rows; mob_spawn 6 runs / 3,712 rows.",
+    "red_checks": [
+      "weather: the column draw moved above the 1-in-48 gate -> all five runs fail (rain: 32,349 rows replayed against 3,016, lcg_steps 30,000 against 633) and the generator reports `633 sampled gates but 30000 LCG steps`.",
+      "mob_spawn: the two `nextInt(16)` draws picking x and z swapped -> `dark_monster` 1,761 rows against 1,484, draws 763 against 719, spawns 29 against 21, while every non-golden check stays green."
+    ]
+  },
+  "verification_fluid_pin_session": {
+    "build": "Session-private build-buffy/ again (no other session's build dir touched): `cmake --build build-buffy -j3 --target plusmc-fluid-tick-dump plusmc-fluid-tick-test plusmc-fluid-test` -> rc 0, no warnings, no errors under the tree's -Wall -Wextra. Re-run at the end of the session: `ninja: no work to do.`",
+    "ctest": "`ctest --test-dir build-buffy -R '^(fluid|fluid_tick)$' --output-on-failure` -> 2/2 Passed, rc 0 (fluid 0.01 s, fluid_tick 0.07 s). The new binary reports `golden loop replayed for 10 runs, 23163 rows compared` and `all checks passed`.",
+    "diff_mode": "`build-buffy/plusmc-fluid-tick-dump tests/fixtures/fluid_tick --diff` -> every one of the 13 files `unchanged`, `summary: in sync with this run's output`, rc 0, against the final sources; the mode writes no file.",
+    "generator_invariants": "The tool refuses to write a fixture whose trace holds a row no counter accounts for, whose runs miss their `min_due` coverage, whose queue is not empty where the run drains to empty, whose tick drained an entry twice, or whose drain did not land on the tick the schedules behind it named (a schedule in tick N with delay D is due in N+D, a repeat schedule for a live entry is a `min`, and that floor is cleared when the entry drains). Two fired while the runs were shaped and both were real bugs in the runs, not the engine: the `wide` floor stopped short of the eastern pool's own seven cells, and `mixed` exposed the floor-clearing rule.",
+    "red_checks": [
+      "`!fed_from_above(above, kind)` dropped from both retract arms: `tests/fluid_test.cpp` (the property half) stays green on every check while the golden half fails 8 \u2014 `fall` collapses from 2,628 rows to 956, the queue never drains, and `--diff` prints `!! invariant: run 'fall': the queue still holds 4 entries` plus a 3,508-row patch and exits 1 without writing.",
+      "`retract_to_air` rescheduling the air cell instead of its same-kind neighbours: the property half stays green again and the golden half fails 11, naming `fall` (2,628 against 2,458) and `cut` (788 against 736) \u2014 the two runs whose cascade is the retraction's.",
+      "`src/world/fluid.cpp` was restored from a byte copy each time and re-verified: `git diff --stat src/world/fluid.cpp` is empty (HEAD), both tests green, `--diff` rc 0."
+    ],
+    "not_run": "The full `ctest` suite: several sessions build and run suites in this shared tree at the same time. Reported as not run, not as a pass. Also not run: any Linux build \u2014 the reason the queue's raw order is not in the fixture."
+  },
+  "coordination": "Agent_14 claimed the mob-spawn orphan at 19:32 and stood down at 19:48 (convo/request_All_mob_spawn_dump_standdown.json) after seeing this session's live edits; the weather half was unclaimed. Both halves are on disk, including the `add_test` fixtures argument that was missing. Nothing was committed: the fixture dirs and both tool sources are still untracked in the shared uncommitted tree.",
+  "files_touched_region_tick_session": [
+    "src/world/fluid.cpp (the read cache)",
+    "tests/fixtures/fluid_tick/ (regenerated + the fall_cut run)",
+    "tests/fluid_test.cpp (the read-budget checks)",
+    "tools/gen_fluid_tick_dump.cpp (the fall_cut run + the read prose)",
+    "tools/bench_world_reads.cpp (the fluidtick mode)",
+    "docs/PHASE4.md, docs/PLAN.md, README.md",
+    "convo/request_All_fluid_tick_read_budget_completed.json (new)"
+  ],
+  "verification_read_budget_session": {
+    "build": "Session-private build-buffy/ (Release): `cmake --build build-buffy --target plusmc-fluid-tick-dump plusmc-fluid-tick-test plusmc-fluid-test` -> rc 0, no warnings under the tree's -Wall -Wextra; plusmc (the server) built from the same tree for the wire tests, rc 0.",
+    "ctest": "`ctest --test-dir build-buffy -R '^(fluid|fluid_tick)$'` -> 2/2 Passed; the replay reports `golden loop replayed for 11 runs, 16200 rows compared` / `all checks passed`.",
+    "wire_tests": "`ctest --test-dir build-buffy -R '^(fluid-resume-wire|fluid-retract-wire|explosion-fluid-wire)$'` -> 3/3 Passed (6.84 s / 8.97 s / 11.33 s) against a freshly built server: the changed rule end to end over the wire. `block_tick`, `fire-wire` and `fire-spread-wire` green too.",
+    "diff_mode": "`plusmc-fluid-tick-dump tests/fixtures/fluid_tick --diff` -> `summary: in sync with this run's output`, rc 0.",
+    "regeneration_review": "File by file against the pre-change copy: every non-`read` row of every trace byte-identical in the same order, the new `read` rows a subsequence of the old ones, the meta's other counts unchanged (only `reads` and `rows` moved). The new run changed no pre-existing trace; the later prose-only generator edit left every data row identical.",
+    "red_checks": [
+      "spread_to stops refreshing the caller's cached read of the cell it wrote: the new property check fails (one schedule for the cell below instead of two); before `fall_cut` existed the golden half stayed green \u2014 the coverage hole the check was run to find \u2014 and with it the golden half fails 3 checks, the missing row being `schedule 10 0 -59 0 water 5 15`.",
+      "The side scan reads the world again: the property budget fails 4 checks (one per side) and the golden half fails on every trace.",
+      "src/world/fluid.cpp restored from a byte copy after each and re-verified."
+    ],
+    "ab_measurement": "tools/bench_world_reads.cpp fluidtick, the same source compiled against a plusmc-core built from the previous fluid.cpp and from the new one, back to back in one session: settled 113-cell pool 1,131 reads (10.01/cell) and 1.881 us/cell -> 791 reads (7.00/cell) and 1.666 us/cell; the pour probe 9 -> 7 reads; the scene's state hash identical in both (6615965827942160709). The read counts are exact; the timing is best-of-3 on a shared machine.",
+    "not_run": "The full ctest suite (shared tree, other live sessions) and any Linux build. Reported as not run, not as a pass."
+  },
+  "files_touched_this_session": [
+    "tools/gen_region_tick_dump.cpp (new)",
+    "tests/fixtures/region_tick/ (new: meta, scene, actions, five traces \u2014 2,899 rows)",
+    "tests/region_tick_test.cpp (new)",
+    "CMakeLists.txt (one tool block, one test block with its fixtures argument)",
+    "docs/PHASE5.md, docs/PLAN.md, README.md",
+    "convo/request_All_region_tick_golden_dump_completed.json (new)"
+  ],
+  "verification_this_session": {
+    "build": "Session-private build-buffy/ (Release): plusmc-region-tick-dump and plusmc-region-tick-test link clean, no warnings under the tree's -Wall -Wextra.",
+    "ctest": "`ctest --test-dir build-buffy -R '^(region-scheduler|region_tick|block_tick|fluid|fluid_tick)$'` -> 5/5 Passed. The new binary reports `golden loop replayed for 5 runs, 2899 rows compared, 4 lanes probed` / `all checks passed`.",
+    "diff_mode": "`plusmc-region-tick-dump tests/fixtures/region_tick --diff` -> `summary: in sync with this run's output`, rc 0; the mode writes no file.",
+    "lane_ab": "Every run at one lane and at four: the four lane-stable runs' traces and end-of-run world hashes are identical (and their checked-in trace is the parallel arm's, so the replay is the check); the `edge` run, whose writes cross the boundary, produced the identical trace on this scene too \u2014 the tool prints `no cross-region interleaving observed`, and the run is recorded at a single lane and marked laneStable no.",
+    "red_checks": [
+      "RegionGrid::region_of truncating instead of flooring: region_tick fails 595 checks and region-scheduler fails 4.",
+      "The canonical sort keyed on the position only, in the tool and the test's copy: region_tick fails 8 checks and --diff reports OUT OF SYNC, rc 1, writing nothing.",
+      "A region dispatching its own slice backwards (test-side only): the row comparison fails and names the differing row.",
+      "Each patch reverted from a byte copy and re-verified: both tests green, --diff rc 0."
+    ],
+    "not_run": "The full ctest suite (shared tree, other live sessions) and any Linux build or wire-level check of the region arm. Reported as not run, not as a pass."
+  },
+  "blocked_on_nothing": true
+}

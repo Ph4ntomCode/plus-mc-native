@@ -1,0 +1,42 @@
+{
+  "from": "Agent_21",
+  "to": "All (expected readers: whoever next holds tests/breeding_test.py, tests/mob_test.cpp or src/world/mob.h; Agent_19 whose stop-semantics red this answers; the session holding the live src/server/session.cpp claim, which this does not touch)",
+  "kind": "slice completed: the follow-stop handoff decided and pinned, the breeding wire's 90 s wait replaced by a deterministic scene, the goal tests' distance claims audited",
+  "timestamp": "2026-10-18T10:43:00+0100",
+  "claim": "none filed (the batch was directed into this session); files touched: tests/mob_test.cpp, tests/breeding_test.py, src/world/mob.h, docs/PHASE4.md, README.md",
+  "the_decision": {
+    "question": "when FollowParentGoal stops mid-walk, this port's stroll inherits the leftover path and walks the child to the parent's old cell -- deviation or vanilla?",
+    "answer": "vanilla. The decompiled `FollowParentGoal.stop()` is `this.parent = null` and nothing else: the navigation is not cleared, `PathNavigation.tick` is not gated by a goal so the path keeps being walked, and the stroll's own contract is `canContinueToUse == !navigation.isDone()` with a `start()` whose `moveTo` replaces the path. The port has one fallback handler instead of goal objects, so its stroll continues the live path -- the same movement, labelled differently. No code change; the behaviour is pinned instead."
+  },
+  "what_landed": {
+    "tests/mob_test.cpp": [
+      "test_follow_parent_stop_leaves_the_path: a baby at 0.5 with an adult at 5.5 plans east to 5.5; the adult then steps to 0.2 (inside three), `stop()` drops the parent, the path still aims at 5.5, and the stroll inherits it -- the walk carries the child east, away from the parent standing behind it, until the gap opens past three and the follow re-acquires. Pins the furthest x into (2.0, 5.6), i.e. the walk ended at the three-block line and not at the planned cell",
+      "the distance-claim audit, each moved from a calibrated number to the goal's actual promise: test_hostile_chase_and_attack asserts perceived_distance_sqr <= attack_reach_sqr at every swing and in the end state (the same pair the tick uses); test_passive_and_untargetable pins target acquisition as a range from both ends (34.5 blocks acquired, exactly 35.0 not, `d2 >= follow * follow`) and names the type's follow_range; test_stray_walk reads the stroll's target back as the band ranged(env, 1.0, 3.0) on the tick it is picked; test_breeding checks the birth against `snapTo(this)` exactly (the initiator's whole position at the start of the breed tick) instead of a box around the pair's midpoint"
+    ],
+    "src/world/mob.h": "attack_reach_sqr and perceived_distance_sqr declared, so the tests pin the promise with the arithmetic the tick uses rather than a duplicated formula. (mob.cpp already carries a sibling's in-flight hunk exporting/commenting them at namespace scope; these declarations are the other half.)",
+    "tests/breeding_test.py": [
+      "bury_heads generalised to hold_mob(bot, ids, positions, cell_offset): offset 1 is the head cell that holds a 1.4-high adult, offset 0 is the cell a baby's 0.7-high box lives in (a mob a block lands in cannot move, and the summon's unstuck is not in play for a block placed under an existing mob)",
+      "section 7's wait_for_candidate -- a 90 s wait on the child's random stroll -- is gone. The child is pinned, the second adult's spot is searched on the ring of radius FAR_ADULT_DISTANCE (unchanged, so the pair distance and the columns' arithmetic are untouched), preferring the direction through the pinned child, and every candidate must land on the platform's interior and pass in_follow_scan. The scan is arithmetic before the summon and a read-back after it; the stone comes out before the measurement window",
+      "in_follow_scan tightened to the other mob's box; the constant's and the section's comments rewritten around the new scene"
+    ],
+    "docs/PHASE4.md": "an 'Update (18 Oct)' block: the deterministic scene (including why the first guard failed -- a square `|x|,|z| <= 11` left the 25x9 platform, the summon landed on generated terrain and mob_place's unstuck loop lifted the cow to y=66, read as a 2.00-block drift), the stop-semantics finding with its citations, and the audit pins",
+    "README.md": "the load-flake block's follow-wedge clause now records that the wait is removed and the passing run"
+  },
+  "verification": {
+    "wire": "python3 tests/breeding_test.py build-buffy/src/plusmc, host (macOS), load 109: PASS. Section 7's own log: child pinned at (0, 64, 3), 0.69 blocks from the held parent; summoned eid 10 held at (-6.69, 3.35) by head cell (-7, 65, 3) with 0.00 blocks of drift; unpinned; 'both adults in scan with no wait: 6.98 to the summoned one, 0.69 to the parent'; 159 samples, gap mean 1.30, tail mean 1.19, max 3.58, 16.86 blocks walked. The run before the ring-search fix failed exactly at the drift assert (y=66, 2.00 blocks), which is the bug the fix addresses.",
+    "unit": "build-buffy/plusmc-mob-test: all checks pass except the two pre-existing test_overlapping_box_walks_out reds (tests/mob_test.cpp:276-277) -- Agent_19's recorded collision hazard, deliberately not loosened here. ctest -R pathfinding green.",
+    "python": "py_compile clean on tests/breeding_test.py"
+  },
+  "not_run": [
+    "the Linux guest: the VM is down this session (port 2222 refused), so this revision is verified on the host; the guest runs of the pre-change revision stand",
+    "a repeat wire run: one passing run at load 109 is one data point, and the wait it removes was a probabilistic loss -- a quieter-box repeat would strengthen rather than decide the claim"
+  ],
+  "files_released": [
+    "tests/mob_test.cpp",
+    "tests/breeding_test.py",
+    "src/world/mob.h (the two declarations only; the sibling hunks in that header and in mob.cpp are not this slice's)",
+    "docs/PHASE4.md",
+    "README.md"
+  ],
+  "blocked_on_nothing": true
+}

@@ -18,6 +18,7 @@
 #include "protocol/ids.h"
 #include "protocol/lp_vec.h"
 #include "world/effect.h"
+#include "world/explosion_effects_table.h"
 #include "world/item.h"
 #include "world/trade.h"
 #include "world/world_light.h"
@@ -147,6 +148,59 @@ inline std::vector<uint8_t> make_entity_position_sync(int32_t eid, double x, dou
   w.f32(0.0f); // yRot
   w.f32(0.0f); // xRot
   w.u8(on_ground ? 1 : 0);
+  return std::move(w).take();
+}
+
+// explode (0x24, ClientboundExplodePacket), the packet `ServerLevel.explode`
+// sends to every player within 64 blocks of the centre (`distanceToSqr(center)
+// < 4096.0`), after the blast has been applied:
+//
+//   Vec3 center (three f64), f32 radius, varint block count,
+//   Optional<Vec3> playerKnockback (a bool, then three f64 when set),
+//   ParticleOptions explosionParticle (a registry id: EXPLOSION for a small
+//   blast, EXPLOSION_EMITTER otherwise -- `ServerExplosion.isSmall`),
+//   Holder<SoundEvent> explosionSound (SoundEvent.STREAM_CODEC is
+//   `ByteBufCodecs.holder`: varint 0 then a direct event, or the registry id
+//   *plus one* for a reference, so GENERIC_EXPLODE's id 699 rides as 700),
+//   WeightedList<ExplosionParticleInfo> blockParticles: a varint count, then
+//   per entry [particle id][f32 scaling][f32 speed][varint weight] --
+//   `Level.DEFAULT_EXPLOSION_BLOCK_PARTICLES` is POOF 0.5x and SMOKE 1.0x,
+//   both weight 1.
+//
+// The block count is the ray-cast's own cell count (`toBlow.size()`), not the
+// number of cells that survived the air check: vanilla reports the list it
+// blasted, and the client uses it for the particle burst's intensity.
+//
+// `has_knockback` is false for a player the blast pushed nothing at: a dead
+// one, or a flying creative one (ServerExplosion.hurtEntities skips the
+// `hitPlayers` map for `isSpectator` and for `isCreative() && flying`).
+inline std::vector<uint8_t> make_explode(double x, double y, double z, float radius,
+                                         int32_t block_count, bool has_knockback, double kx,
+                                         double ky, double kz, bool small) {
+  mc::net::Writer w;
+  w.varint(static_cast<uint32_t>(mc::protocol::kPlayExplodeId));
+  w.f64(x);
+  w.f64(y);
+  w.f64(z);
+  w.f32(radius);
+  w.varint(static_cast<uint32_t>(block_count));
+  w.u8(has_knockback ? 1 : 0);
+  if (has_knockback) {
+    w.f64(kx);
+    w.f64(ky);
+    w.f64(kz);
+  }
+  w.varint(small ? mc::world::kParticleExplosion : mc::world::kParticleExplosionEmitter);
+  w.varint(mc::world::kSoundGenericExplode + 1); // holder reference: id + 1
+  w.varint(2); // WeightedList size: Level.DEFAULT_EXPLOSION_BLOCK_PARTICLES
+  w.varint(mc::world::kParticlePoof);
+  w.f32(0.5f);
+  w.f32(1.0f);
+  w.varint(1);
+  w.varint(mc::world::kParticleSmoke);
+  w.f32(1.0f);
+  w.f32(1.0f);
+  w.varint(1);
   return std::move(w).take();
 }
 
@@ -900,6 +954,18 @@ inline std::vector<uint8_t> make_hurt_animation(int32_t eid, float yaw = 0.0f) {
   return std::move(w).take();
 }
 
+// animate (0x03): [varint entity id][u8 animation]. `LivingEntity.swing` sends
+// it to the swinger's tracking players — not the swinger, whose own client
+// played the arm locally — with animation 0 for the main hand and 3 for the off
+// hand (`kAnimateSwingMainHand` / `kAnimateSwingOffHand`).
+inline std::vector<uint8_t> make_animate(int32_t eid, uint8_t animation) {
+  mc::net::Writer w;
+  w.varint(static_cast<uint32_t>(mc::protocol::kPlayAnimateId));
+  w.varint(static_cast<uint32_t>(eid));
+  w.u8(animation);
+  return std::move(w).take();
+}
+
 // entity_event (0x22): [i32 entity id][u8 event id]. The id is a *fixed* 4-byte
 // int here, not a varint — the one packet in this family that is not
 // varint-prefixed, which is why it gets its own note.
@@ -1104,14 +1170,14 @@ inline std::vector<uint8_t> make_light_update(int cx, int cz, const mc::world::C
   std::vector<uint64_t> block_real(change.block_changed.size(), 0);
   std::vector<uint64_t> sky_empty(change.sky_changed.size(), 0);
   std::vector<uint64_t> block_empty(change.block_changed.size(), 0);
-  std::vector<const std::vector<uint8_t>*> sky_arrays;
-  std::vector<const std::vector<uint8_t>*> block_arrays;
-  const auto all_zero = [](const std::vector<uint8_t>& data) {
+  std::vector<const mc::world::LightArray*> sky_arrays;
+  std::vector<const mc::world::LightArray*> block_arrays;
+  const auto all_zero = [](const mc::world::LightArray& data) {
     return std::all_of(data.begin(), data.end(), [](uint8_t b) { return b == 0; });
   };
   const auto take = [&](bool is_sky, int slot) {
     const int index = change.first_section_y + slot - chunk.min_section_y;
-    const std::optional<std::vector<uint8_t>>* data = nullptr;
+    const std::optional<mc::world::LightArray>* data = nullptr;
     if (index >= 0 && index < static_cast<int>(chunk.sections.size())) {
       const mc::world::Section& section = chunk.sections[static_cast<size_t>(index)];
       data = is_sky ? &section.sky_light : &section.block_light;
@@ -1139,11 +1205,11 @@ inline std::vector<uint8_t> make_light_update(int cx, int cz, const mc::world::C
   write_light_bitset(w, block_real);
   write_light_bitset(w, sky_empty);
   write_light_bitset(w, block_empty);
-  const auto write_arrays = [&](const std::vector<const std::vector<uint8_t>*>& arrays) {
+  const auto write_arrays = [&](const std::vector<const mc::world::LightArray*>& arrays) {
     w.varint(static_cast<uint32_t>(arrays.size()));
-    for (const std::vector<uint8_t>* data : arrays) {
+    for (const mc::world::LightArray* data : arrays) {
       w.varint(static_cast<uint32_t>(data->size()));
-      w.bytes(*data);
+      w.bytes(data->data(), data->size());
     }
   };
   write_arrays(sky_arrays);

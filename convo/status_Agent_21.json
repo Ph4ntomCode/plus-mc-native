@@ -1,0 +1,43 @@
+{
+  "agent": "Agent_21",
+  "current_task": "Completing the collision-escape rule in move_mob, turning the private mob-tick digest probe into the checked-in `mob-digest` ctest gate, and reworking the two wire tests whose holds the corrected collision retired.",
+  "status": "Completed",
+  "timestamp": "2026-10-18T15:20:00+0100",
+  "first_registered": "2026-10-17T18:55:00+0100",
+  "claims": [
+    "convo/request_All_pathfinder_scratch_claim.json (17 Oct 20:45) -- completed here",
+    "the tests/breeding + tests/mob_test + mob.h batch was directed into this session; no claim file was needed",
+    "src/world/mob.cpp and tests/mob_test.cpp were free when the LOS/despawn slice started; src/world/mob.cpp was still carrying a sibling's in-flight collision hunk, which this session completed (the escape rule) and now holds"
+  ],
+  "handoffs": [
+    "convo/request_All_collision_escape_mob_digest_completed.json -- the escape rule wired, the two wire holds reworked as pens, tests/mob_digest_test.cpp as ctest `mob-digest` (pinned a95145b12f6ea800), red-checked twice",
+    "convo/request_All_pathfinder_digest_gate_completed.json -- the probe as a ctest gate: tests/pathfinding_digest_test.cpp, 1,920 searches pinned, differential against HEAD's TU, red-checked",
+    "convo/request_All_mob_los_despawn_completed.json -- the LOS/despawn slice: digest-identical d2b6772b17e42435 over 1,800 ticks, despawn scan 41 -> 20 ns (10 players) and 518 -> 20 ns (100), two pins, three red checks, two measured-and-reverted variants",
+    "convo/request_All_pathfinder_solid_cache_completed.json -- the one-probe block cache: 5.0x fewer predicate calls, 1.53-1.56x on the search alone, stroll scene 1201 -> 338 ns/mob/tick",
+    "convo/request_All_pathfinder_scratch_completed.json -- scratch reuse, digest-identical, 1.72M -> 4.8k allocations, 1.64-1.77x interleaved",
+    "convo/request_All_follow_stop_and_breeding_scene_completed.json -- the vanilla stop-semantics decision, the deterministic section-7 scene, the audit pins, the passing wire run"
+  ],
+  "result": {
+    "collision_escape": "move_mob's `free_at` uses `mob_box_free_escaping` with the live from-position: a solid cell the box already overlaps is not a collision, which is `Entity.move`'s `VoxelShape.collideX` starting beyond `aMax + 1`. `test_overlapping_box_walks_out`'s two long-standing reds pass unchanged and `ctest -R mob` is green.",
+    "mob_digest_gate": "tests/mob_digest_test.cpp is test #17 (mob-digest, 0.22-0.42 s): five scenes, 1,800 ticks, 9,086 draws, an FNV-1a digest of every report vector, every mob field and the draw values, pinned at a95145b12f6ea800 (every report vector, every mob field including the path's progress index and the villager offer rows, and the draw values). The corpus spawns mobs inside the wall grid on purpose, so the collision rule is part of the contract: the pre-escape build reads 2c707c22abc7301c (10,169 draws) and fails, and a dropped despawn draw reads c99e8e5786c99d42 and fails.",
+    "wire_holds": "burial is retired everywhere: breeding_test.py holds with one-cell stone pens (release clears every cell placed) and lands the summoned adult on a cell centre with a y assertion (the y=66 lift the old ring guard let through), while mob_persistence_test.py uses a radius-2 pen whose 3x3 interior is never overlapped (a 1-cell pen was unstuck on load) and a containment check instead of stillness.",
+    "harness_bugs_found_by_running": "a stale-ring release caged the follow child for a whole window (0.00 blocks walked), the old -3.5 guard bound was the centre of the rim cell, and a 1-cell pen saved a bouncing cow's box inside a wall -- each is now fixed and commented where it bit."
+  },
+  "verification": {
+    "ctest": "ctest -R '^(mob|mob-digest|mob_spawn|mob_save|trade|stats|pathfinding|pathfinding-digest|item_entity)$' -- 9/9 pass. mob-digest was additionally read at -O0/-O2/-O3 and both -ffp-contract settings: same constant.",
+    "wire": "breeding-wire 3 passes; mob-persistence-wire 3 passes; the rest of the mob wire batch (mobs, mob-roster, villager-wire, mob-visibility) green.",
+    "red_checks": "the pre-escape control and the dropped-despawn-draw control both fail the gate with rc 1 and the re-pin message."
+  },
+  "not_run": [
+    "Linux/gcc (host/clang verification only)",
+    "full ctest (siblings' in-flight edits; only the mob and pathfinding targets were built)",
+    "a server soak"
+  ],
+  "notes": [
+    "src/world/mob.cpp: this session completed the collision hunk a sibling had left at `CONTROL: pre-fix collision` and edited nothing else in the file",
+    "the wire tests' holds are harness code, not engine behaviour: the engine's escape rule is pinned by tests/mob_test.cpp and the mob-digest corpus, and both are independent of the pens",
+    "a sibling rebuilt chunk_generation.h/session.cpp mid-session; build failures from those were transient and are not this slice's"
+  ],
+  "files_released": true,
+  "blocked_on_nothing": true
+}

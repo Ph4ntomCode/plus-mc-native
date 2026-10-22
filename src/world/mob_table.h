@@ -72,9 +72,12 @@
 //   * every mob-specific *ability*: the table's rows are spawned with their
 //     real stats and their family's generic goal (a monster chases and hits,
 //     anything else strolls), so the types whose signature behaviour is
-//     something else are named here and nowhere pretend to it:
+//     something else are named here and nowhere pretend to it. The one
+//     exception is the skeleton family's bow (`RangedBowAttackGoal`, in
+//     mob.cpp): those five rows stand at range and loose arrows through the
+//     same projectile entity a player's bow spawns.
 //       - blaze                  fires small fireballs and hovers;
-//       - bogged                 fires arrows (the ranged goal is not modelled);
+//       - bogged                 fires arrows (modelled: the skeleton family's bow);
 //       - breeze                 leaps and fires wind charges;
 //       - creeper                fuses and explodes;
 //       - elder_guardian         a laser beam and mining fatigue;
@@ -89,7 +92,7 @@
 //       - hoglin                 charges;
 //       - illusioner             blinds and fires its bow;
 //       - magma_cube             jumps and splits on death;
-//       - parched                fires arrows (the ranged goal is not modelled);
+//       - parched                fires arrows (modelled: the skeleton family's bow);
 //       - phantom                flies in swoops at night;
 //       - piglin                 ranged crossbow attacks and bartering;
 //       - piglin_brute           axes and no ranged attack;
@@ -97,15 +100,15 @@
 //       - ravager                charges and roars;
 //       - shulker                a bullet and levitation;
 //       - silverfish             infests blocks;
-//       - skeleton               fires arrows (the ranged goal is not modelled);
+//       - skeleton               fires arrows (modelled: the skeleton family's bow);
 //       - slime                  jumps and splits on death;
-//       - stray                  fires arrows (the ranged goal is not modelled);
+//       - stray                  fires arrows (modelled: the skeleton family's bow);
 //       - sulfur_cube            jumps and splits on death;
 //       - vex                    flies through walls;
 //       - warden                 a sonic boom and darkness;
 //       - witch                  throws splash potions;
 //       - wither                 a boss fight with phases;
-//       - wither_skeleton        fires arrows (the ranged goal is not modelled);
+//       - wither_skeleton        fires arrows (modelled: the skeleton family's bow);
 //       - zoglin                 charges;
 //     they exist, take damage, die and drop loot exactly as their type says,
 //     and the generic goal is what is missing.

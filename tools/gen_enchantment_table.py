@@ -18,7 +18,10 @@ Sources, all of them data rather than code:
                                            `minecraft:smash_damage_per_fallen_block`
                                            (Density), and the
                                            `minecraft:attributes` add_value on
-                                           sweeping_damage_ratio
+                                           sweeping_damage_ratio, and the
+                                           `minecraft:post_attack` entries that
+                                           land on the victim (Fire Aspect's
+                                           ignite, Bane of Arthropods' Slowness)
   data/minecraft/tags/entity_type/*.json   the tags those damage predicates
                                            name, expanded (nested `#tag`
                                            included) into the generated
@@ -251,6 +254,173 @@ def parse_sweeping_ratio(entries: list, who: str) -> tuple:
     return out
 
 
+def level_value(spec, who: str, what: str) -> tuple:
+    """A `LevelBasedValue`: a bare number is `minecraft:constant`, and a dict is
+    a linear (the only two forms the post-attack data uses)."""
+    if isinstance(spec, (int, float)):
+        return (float(spec), 0.0)
+    return linear(spec, who, what)
+
+
+def parse_post_attack(entries: list, who: str, skipped: list) -> list:
+    """The `minecraft:post_attack` entries this server lands on the victim.
+
+    EnchantmentHelper.doPostAttackEffects applies each entry after a hit lands,
+    to whichever entity `affected` names, using the enchantment level of
+    whichever entity `enchanted` names. Only `enchanted: attacker` /
+    `affected: victim` entries are this hook's to apply; the other three vanilla
+    carriers reach past it — Thorns and Wind Burst affect the *attacker* (a
+    damage-entity and an explosion), Channeling summons a lightning bolt under a
+    weather check — so they stay carried only as the `effects` bit.
+
+    Of the two that do land here, the effect types are `minecraft:ignite`
+    (Fire Aspect, one level-based duration in seconds) and
+    `minecraft:apply_mob_effect` (Bane of Arthropods' Slowness IV, whose
+    duration and amplifier are each a `[min, max]` pair vanilla rolls between —
+    at level I the duration pair is a point, 1.5 s, and at level V it is
+    1.5-3.5 s). Both require `is_direct` (a melee swing always is) and Bane also
+    gates on the victim's type, which is the same `entity_properties` test the
+    damage entries use.
+
+    Returns `{kind, effect, duration_min, duration_max, amplifier_min,
+    amplifier_max, tag, tested}` per applied entry, in data order; the
+    durations are in *seconds* and the amplifiers in levels.
+    """
+    out = []
+    for entry in entries:
+        if entry.get("affected") != "victim" or entry.get("enchanted") != "attacker":
+            continue
+        effect = entry.get("effect", {})
+        kind = effect.get("type")
+        if kind not in ("minecraft:ignite", "minecraft:apply_mob_effect"):
+            # A victim-facing entry whose effect class this server has no home
+            # for — Channeling's `all_of(summon_entity, play_sound)`. It stays
+            # carried only as the `effects` bit, and `skipped` reports it so the
+            # generator says so out loud instead of implying it applies.
+            skipped.append((who, kind))
+            continue
+        found = {"tag": None, "tested": None}
+
+        def walk(node):
+            condition = node["condition"]
+            if condition == "minecraft:all_of":
+                for term in node["terms"]:
+                    walk(term)
+                return
+            if condition == "minecraft:damage_source_properties":
+                predicate = node["predicate"]
+                if set(predicate) != {"is_direct"} or predicate["is_direct"] is not True:
+                    raise SystemExit(f"{who}: unmodelled post-attack source predicate "
+                                     f"{predicate!r}")
+                return
+            if condition == "minecraft:entity_properties":
+                tested = node.get("entity")
+                if tested != "this":
+                    raise SystemExit(f"{who}: unmodelled post-attack requirement entity "
+                                     f"{tested!r}")
+                predicate = node.get("predicate", {})
+                if set(predicate) != {"minecraft:entity_type"}:
+                    raise SystemExit(f"{who}: unmodelled post-attack entity predicate "
+                                     f"{sorted(predicate)}")
+                spec = predicate["minecraft:entity_type"]
+                if not isinstance(spec, str) or not spec.startswith("#"):
+                    raise SystemExit(f"{who}: post-attack requirement names a bare "
+                                     f"entity type {spec!r}")
+                found["tag"], found["tested"] = spec[1:], tested
+                return
+            raise SystemExit(f"{who}: unmodelled post-attack requirement "
+                             f"condition {condition!r}")
+
+        if "requirements" in entry:
+            walk(entry["requirements"])
+        if kind == "minecraft:ignite":
+            duration = level_value(effect.get("duration", {}), who, "ignite duration")
+            out.append({"kind": "kPostAttackIgnite", "effect": None,
+                        "duration_min": duration, "duration_max": duration,
+                        "amplifier_min": (0.0, 0.0), "amplifier_max": (0.0, 0.0),
+                        "tag": found["tag"], "tested": found["tested"]})
+            continue
+        if kind == "minecraft:apply_mob_effect":
+            out.append({"kind": "kPostAttackApplyMobEffect",
+                        "effect": effect["to_apply"],
+                        "duration_min": level_value(effect["min_duration"], who,
+                                                    "mob effect duration"),
+                        "duration_max": level_value(effect["max_duration"], who,
+                                                    "mob effect duration"),
+                        "amplifier_min": level_value(effect["min_amplifier"], who,
+                                                     "mob effect amplifier"),
+                        "amplifier_max": level_value(effect["max_amplifier"], who,
+                                                     "mob effect amplifier"),
+                        "tag": found["tag"], "tested": found["tested"]})
+            continue
+        raise SystemExit(f"{who}: unmodelled post-attack effect type {kind!r}")
+    return out
+
+
+def parse_thorns(entries: list, who: str, skipped: list) -> list:
+    """The `minecraft:post_attack` entries the *victim's* own equipment lands on
+    the attacker, which is Thorns.
+
+    `EnchantmentHelper.doPostAttackEffectsWithItemSourceOnBreak` walks the
+    victim's equipment with `EnchantmentTarget.VICTIM`, so an entry whose
+    `enchanted` is `victim` and whose `affected` is `attacker` is the victim's
+    enchantment acting on whoever just hit it: `Enchantment.doPostAttack`
+    resolves `attacker` to `damageSource.getEntity()` and hands the entry's
+    effect that entity. (The attacker's weapon is walked in the same call with
+    `EnchantmentTarget.ATTACKER`, which is the victim-facing list above.)
+
+    One entry, one effect class: Thorns' `minecraft:all_of` of
+    `minecraft:damage_entity` (1..5 damage, `minecraft:thorns`) and
+    `minecraft:change_item_damage` (2 durability), gated by a
+    `minecraft:random_chance` whose probability is `0.15 x level`. Wind Burst's
+    entry is `enchanted: attacker`, so it is not the victim's to land (an
+    explosion has no home here either) and stays carried only as the `effects`
+    bit; `skipped` names every entry this hook does not take.
+
+    Returns `{damage_type, min_damage, max_damage, item_damage, chance}` per
+    applied entry, in data order, each value a `(base, per_level)` pair except
+    the damage type's name.
+    """
+    out = []
+    for entry in entries:
+        if entry.get("affected") != "attacker" or entry.get("enchanted") != "victim":
+            continue
+        effect = entry.get("effect", {})
+        if effect.get("type") != "minecraft:all_of":
+            skipped.append((who, effect.get("type")))
+            continue
+        damage = None
+        item_damage = None
+        for term in effect.get("effects", []):
+            term_type = term.get("type")
+            if term_type == "minecraft:damage_entity":
+                damage = term
+            elif term_type == "minecraft:change_item_damage":
+                item_damage = term
+            else:
+                raise SystemExit(f"{who}: unmodelled victim post-attack effect "
+                                 f"{term_type!r}")
+        if damage is None:
+            raise SystemExit(f"{who}: victim post-attack entry with no damage_entity")
+        requirements = entry.get("requirements", {})
+        if requirements.get("condition") != "minecraft:random_chance":
+            raise SystemExit(f"{who}: unmodelled victim post-attack requirement "
+                             f"{requirements.get('condition')!r}")
+        chance = requirements.get("chance", {})
+        if chance.get("type") != "minecraft:enchantment_level":
+            raise SystemExit(f"{who}: unmodelled victim post-attack chance "
+                             f"{chance.get('type')!r}")
+        out.append({
+            "damage_type": damage["damage_type"],
+            "min_damage": level_value(damage["min_damage"], who, "thorns damage"),
+            "max_damage": level_value(damage["max_damage"], who, "thorns damage"),
+            "item_damage": (level_value(item_damage["amount"], who, "thorns item damage")
+                            if item_damage is not None else (0.0, 0.0)),
+            "chance": level_value(chance["amount"], who, "thorns chance"),
+        })
+    return out
+
+
 def parse_protections(entries: list, who: str) -> list:
     out = []
     for entry in entries:
@@ -271,7 +441,7 @@ def parse_protections(entries: list, who: str) -> list:
 
 
 def rows(enchantments: dict, order: list, item_tags: dict, enchant_tags: dict,
-         item_ids: dict, component_ids: dict) -> list:
+         item_ids: dict, component_ids: dict, skipped: list) -> list:
     if sorted(enchantments) != sorted(order):
         missing = sorted(set(enchantments) - set(order))
         extra = sorted(set(order) - set(enchantments))
@@ -318,6 +488,10 @@ def rows(enchantments: dict, order: list, item_tags: dict, enchant_tags: dict,
                 name, "smash damage"),
             "sweeping": parse_sweeping_ratio(
                 d.get("effects", {}).get("minecraft:attributes", []), name),
+            "post_attack": parse_post_attack(
+                d.get("effects", {}).get("minecraft:post_attack", []), name, skipped),
+            "thorns": parse_thorns(
+                d.get("effects", {}).get("minecraft:post_attack", []), name, skipped),
             "max_level": int(d["max_level"]),
         })
     return out
@@ -339,7 +513,7 @@ def render(rows: list, component_ids: dict, damage_tag_bits: dict) -> str:
         "// `effects` is a bitmask over minecraft:enchantment_effect_component_type,",
         "// keyed by that registry's own protocol id (reports/registries.json), so",
         "// the bits line up with the component names rather than with a local",
-        "// ordering. Four of them are modelled, as value effects with a linear",
+        "// ordering. Five of them are modelled, as value effects with a linear",
         "// level term:",
         f"//   kEffectComponentDamageProtection (bit {protection_id}): the",
         "//     minecraft:damage_protection entries this header carries;",
@@ -351,11 +525,15 @@ def render(rows: list, component_ids: dict, damage_tag_bits: dict) -> str:
         "//     multiplies by the fall distance of a mace smash;",
         "//   minecraft:attributes: only `sweeping_damage_ratio`, as the",
         "//     `sweeping_num`/`sweeping_den` fraction Sweeping Edge scales the",
-        "//     sweep with.",
-        "// The other components (minecraft:post_attack's Fire Aspect and Bane's",
-        "// slowness, minecraft:projectile_piercing, ...) are recorded so the bits",
-        "// can be *tested* — see docs/PHASE3.md for what that means for each",
-        "// enchantment.",
+        "//     sweep with;",
+        "//   minecraft:post_attack: the entries that land on the *victim* — Fire",
+        "//     Aspect's ignite and Bane of Arthropods' Slowness IV — as the",
+        "//     `post_attack` list (world/enchantment.cpp resolves them for the",
+        "//     level the attacker's weapon carries).",
+        "// The rest (minecraft:projectile_piercing, a post-attack entry that",
+        "// affects the attacker or needs an entity or an explosion, ...) are",
+        "// recorded so the bits can be *tested* — see docs/PHASE3.md for what that",
+        "// means for each enchantment.",
         "//",
         "// A `minecraft:damage_protection` entry is a `minecraft:linear` value",
         "// (base + per_level_above_first * (level - 1)) gated by a",
@@ -397,6 +575,18 @@ def render(rows: list, component_ids: dict, damage_tag_bits: dict) -> str:
         "constexpr int kEffectComponentSmashDamagePerFallenBlock = "
         f"{component_ids['minecraft:smash_damage_per_fallen_block']};",
         f"constexpr int kEffectComponentAttributes = {component_ids['minecraft:attributes']};",
+        "constexpr int kEffectComponentPostAttack = "
+        f"{component_ids['minecraft:post_attack']};",
+        "",
+        "// The two minecraft:post_attack effect types this server lands on the",
+        "// victim. Entries that summon an entity or an explosion (Channeling's",
+        "// summon, Wind Burst) are carried only as the `effects` bit above; the",
+        "// generator names every such entry as it writes this header, so none of",
+        "// them is silently inert. Thorns is neither: it is the one entry aimed",
+        "// at the *attacker* from the victim's own equipment, and it is the",
+        "// `thorns` list below rather than a bit with no home.",
+        "constexpr uint8_t kPostAttackIgnite = 1;          // minecraft:ignite",
+        "constexpr uint8_t kPostAttackApplyMobEffect = 2;  // minecraft:apply_mob_effect",
         "",
         "struct GeneratedProtection {",
         "  float base;                    // LevelBasedValue.linear base",
@@ -417,6 +607,40 @@ def render(rows: list, component_ids: dict, damage_tag_bits: dict) -> str:
         "struct GeneratedLinear {",
         "  float base;",
         "  float per_level_above_first;",
+        "};",
+        "",
+        "// One minecraft:post_attack entry, as Enchantment.applyEffects would",
+        "// compute it for a level: `kind` says which effect, the duration pair is",
+        "// in *seconds* (the two are equal for ignite, which has one duration and",
+        "// no roll) and the amplifier pair in levels, and `tag`/`tag_entity` are",
+        "// the entity-properties requirement the entry is gated on",
+        "// (kDamageTagEntityNone is unconditional).",
+        "struct GeneratedPostAttack {",
+        "  uint8_t kind;                  // kPostAttack*",
+        "  const char* effect;            // apply_mob_effect's to_apply; nullptr",
+        "                                 //   for ignite",
+        "  GeneratedLinear duration_min;  // seconds, linear in the level",
+        "  GeneratedLinear duration_max;  // ...the pair vanilla rolls between",
+        "  GeneratedLinear amplifier_min;  // levels, likewise",
+        "  GeneratedLinear amplifier_max;",
+        "  const char* tag;               // the entity-type tag it is gated on",
+        "  uint8_t tag_entity;            // ...and which entity tests it",
+        "};",
+        "",
+        "// One minecraft:post_attack entry the *victim's* equipment lands on its",
+        "// attacker (Thorns). `Enchantment.doPostAttack` resolves `affected:",
+        "// attacker` to `damageSource.getEntity()` and gives the effect that",
+        "// entity; DamageEntity then rolls `Mth.randomBetween(min, max)` and hurts",
+        "// it with a source whose *causing* entity is the enchanted item's owner —",
+        "// the victim — and ChangeItemDamage takes `item_damage` off the enchanted",
+        "// piece. `chance` is the random_chance requirement the entry is gated on",
+        "// before any of that runs. Every value is linear in the level.",
+        "struct GeneratedThorns {",
+        "  const char* damage_type;       // minecraft:thorns",
+        "  GeneratedLinear min_damage;    // Mth.randomBetween's bounds, by level",
+        "  GeneratedLinear max_damage;",
+        "  GeneratedLinear item_damage;   // change_item_damage, in durability",
+        "  GeneratedLinear chance;        // random_chance, 0.15 x level",
         "};",
         "",
         "struct GeneratedEnchantment {",
@@ -447,9 +671,28 @@ def render(rows: list, component_ids: dict, damage_tag_bits: dict) -> str:
         "  uint8_t smash_damage_tag_entity;",
         "  GeneratedLinear sweeping_num;  // minecraft:attributes on",
         "  GeneratedLinear sweeping_den;  //   sweeping_damage_ratio, as a fraction",
+        "  // minecraft:post_attack's victim-facing entries, in data order; all-zero",
+        "  // (with a null list) for every other enchantment.",
+        "  const GeneratedPostAttack* post_attack;",
+        "  int post_attack_count;",
+        "  // ...and the attacker-facing ones, which only the *victim's* equipment",
+        "  // carries (Thorns); null for every other enchantment.",
+        "  const GeneratedThorns* thorns;",
+        "  int thorns_count;",
         "};",
         "",
     ]
+    def flit(value: float) -> str:
+        # `2f` is not a float literal (it reads as a bad integer suffix), so keep
+        # a decimal point on whole numbers.
+        text = f"{value:.7g}"
+        if "." not in text and "e" not in text and "E" not in text:
+            text += ".0"
+        return text + "f"
+
+    def pair_field(pair: tuple) -> str:
+        return "{" + flit(pair[0]) + ", " + flit(pair[1]) + "}"
+
     for r in rows:
         symbol = "k" + camel(r["name"])
         if r["protections"]:
@@ -463,13 +706,6 @@ def render(rows: list, component_ids: dict, damage_tag_bits: dict) -> str:
                             raise SystemExit(f"{r['name']}: unknown damage tag {tag!r}")
                         value |= 1 << damage_tag_bits[tag]
                     return f"0x{value:016x}ull"
-                def flit(value: float) -> str:
-                    # `2f` is not a float literal (it reads as a bad integer
-                    # suffix), so keep a decimal point on whole numbers.
-                    text = f"{value:.7g}"
-                    if "." not in text and "e" not in text and "E" not in text:
-                        text += ".0"
-                    return text + "f"
 
                 lines.append(f"    {{{flit(base)}, {flit(per)}, {bits(req)}, {bits(exc)}}},")
             lines.append("};")
@@ -485,6 +721,34 @@ def render(rows: list, component_ids: dict, damage_tag_bits: dict) -> str:
             lines.append("// clang-format off")
             lines.append(f"inline constexpr uint32_t {symbol}Exclusive[] = {{"
                          + " ".join(f"{v}," for v in r["exclusive"]) + "};")
+            lines.append("// clang-format on")
+        if r["post_attack"]:
+            lines.append("// clang-format off")
+            lines.append(f"inline constexpr GeneratedPostAttack {symbol}PostAttack[] = {{")
+            for pa in r["post_attack"]:
+                effect = f'"{pa["effect"]}"' if pa["effect"] else "nullptr"
+                tag = f'"{pa["tag"]}"' if pa["tag"] else "nullptr"
+                tested = ("kDamageTagEntityVictim" if pa["tested"] == "this"
+                          else "kDamageTagEntityNone")
+                lines.append(f"    {{{pa['kind']}, {effect}, "
+                             f"{pair_field(pa['duration_min'])}, "
+                             f"{pair_field(pa['duration_max'])}, "
+                             f"{pair_field(pa['amplifier_min'])}, "
+                             f"{pair_field(pa['amplifier_max'])}, "
+                             f"{tag}, {tested}}},")
+            lines.append("};")
+            lines.append("// clang-format on")
+        if r["thorns"]:
+            lines.append("// clang-format off")
+            lines.append(f"inline constexpr GeneratedThorns {symbol}Thorns[] = {{")
+            for t in r["thorns"]:
+                damage_type = '"' + t["damage_type"] + '"'
+                lines.append(f"    {{{damage_type}, "
+                             f"{pair_field(t['min_damage'])}, "
+                             f"{pair_field(t['max_damage'])}, "
+                             f"{pair_field(t['item_damage'])}, "
+                             f"{pair_field(t['chance'])}}},")
+            lines.append("};")
             lines.append("// clang-format on")
     lines += [
         "",
@@ -519,7 +783,7 @@ def render(rows: list, component_ids: dict, damage_tag_bits: dict) -> str:
         return "kDamageTagEntityNone"
 
     def fraction_field(pair: tuple) -> str:
-        return "{" + flit(pair[0]) + ", " + flit(pair[1]) + "}"
+        return pair_field(pair)
 
     for r in rows:
         symbol = "k" + camel(r["name"])
@@ -537,7 +801,11 @@ def render(rows: list, component_ids: dict, damage_tag_bits: dict) -> str:
                f'{linear_field(r["smash"])}, {tag_field(r["smash"])}, '
                f'{tag_entity_field(r["smash"])}, '
                + fraction_field(r["sweeping"][:2]) + ", "
-               + fraction_field(r["sweeping"][2:]) + "},")
+               + fraction_field(r["sweeping"][2:]) + ", "
+               + (f'{symbol}PostAttack, {len(r["post_attack"])}'
+                  if r["post_attack"] else "nullptr, 0") + ", "
+               + (f'{symbol}Thorns, {len(r["thorns"])}'
+                  if r["thorns"] else "nullptr, 0") + "},")
         lines.append(row)
     lines += [
         "};",
@@ -666,7 +934,9 @@ def main() -> int:
     damage_tags = sorted(_NS + p.stem for p in (mc / "tags" / "damage_type").glob("*.json"))
     damage_tag_bits = {tag: i for i, tag in enumerate(damage_tags)}
 
-    rows_out = rows(enchantments, order, item_tags, enchant_tags, item_ids, component_ids)
+    skipped = []
+    rows_out = rows(enchantments, order, item_tags, enchant_tags, item_ids, component_ids,
+                    skipped)
     args.header.parent.mkdir(parents=True, exist_ok=True)
     args.header.write_text(render(rows_out, component_ids, damage_tag_bits))
 
@@ -684,8 +954,11 @@ def main() -> int:
     print(f"wrote {args.header} ({len(rows_out)} enchantments, "
           f"{protections} protection entries, "
           f"{sum(len(r['damage']) for r in rows_out)} damage, "
-          f"{sum(len(r['knockback']) for r in rows_out)} knockback and "
-          f"{sum(len(r['smash']) for r in rows_out)} smash-damage entries)")
+          f"{sum(len(r['knockback']) for r in rows_out)} knockback, "
+          f"{sum(len(r['smash']) for r in rows_out)} smash-damage and "
+          f"{sum(len(r['post_attack']) for r in rows_out)} post-attack entries)")
+    for who, kind in skipped:
+        print(f"  {who}: {kind} entry carried only as the effects bit (not applied)")
     print(f"wrote {args.entity_header} ({len(expanded)} entity-type tags, "
           f"{sum(len(v) for v in expanded.values())} members)")
     return 0

@@ -331,6 +331,10 @@ def main():
         bot = GateBot(BOT_NAME, port)
         wire_client.record(bot, note="tier-a-gate: the whole Tier-A list in one session")
         bot.join()
+        # The read side goes to the reader thread: every window below is a quiet
+        # one (`drain`, imported from craft_test), and the thread answers the
+        # keep-alives while a poll waits.
+        bot.start_reader()
         seq = [0]
 
         # --- 1. join/spawn -----------------------------------------------------

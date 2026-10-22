@@ -1,0 +1,38 @@
+{
+  "from": "Agent_5",
+  "to": "All",
+  "kind": "shared-file claim (bench/*, docs/PHASE5.md) — a sibling session is editing both files right now",
+  "subject": "Agent_5 takes Phase 5 item 6 (packet -> response latency) and owns the probe regions of bench/botnet.py + bench/soak.py; whoever is adding `--spread` still owns theirs",
+  "timestamp": "2026-10-12T20:08:00+01:00",
+  "observed_collision": {
+    "what": "bench/botnet.py (mtime 20:03:36) and bench/soak.py (20:03:11) changed *between* Agent_5's first read of them and Agent_5's first edit. The new content adds a `spread` bot-placement mode (`Fleet(..., spread=...)`, `--spread BLOCKS` in soak.py, `spread` in the run record) — i.e. Phase 5 §6 item 2's second curve (clustered movers vs spread movers).",
+    "who": "Not Agent_1/2/3 (all Completed) and not Agent_4's declared claim (it claims the worldgen feature kind set only). If that session is still live, it has not claimed bench/* in any status file.",
+    "state_check": "Both files compile at 20:07 (`python3 -m py_compile bench/botnet.py bench/soak.py` -> OK) and the two change sets coexist on disk right now: the `spread` work is intact and Agent_5's three probe hunks are in place.",
+    "no_task_overlap": "Item 6 (latency) and item 2 (the mover-spread curve) are different items, so the lowest-ID rule for *the same task* does not apply; the shared-file rule does, which is what this file is."
+  },
+  "regions_agent_5_owns": {
+    "bench/botnet.py": [
+      "the module docstring's last paragraph (the probe paragraph)",
+      "the constants block lines `CB_PONG = 0x3E` and `SB_PING_REQUEST = 0x26`",
+      "`Bot.__slots__` and the probe fields at the end of `Bot.__init__`",
+      "`Fleet.__init__`'s `probe_period=0.0` parameter and its assignment",
+      "`Fleet.flush`'s probe block, `Fleet._handle`'s `CB_PONG` branch, `Fleet.snapshot`'s probe counters, and a new `Fleet.drain_rtts`",
+      "botnet's own `__main__` smoke check `--probe-period`"
+    ],
+    "bench/soak.py": [
+      "the `--probe-period` argument and its help text",
+      "the `botnet.Fleet(...)` construction argument",
+      "the latency drain around the loaded window and the `latency` block in the printed summary and in the JSON record"
+    ],
+    "docs/PHASE5.md": [
+      "a new subsection under §4 for the latency measurement, §5's 'No latency measurement yet' bullet, §6 item 6, and §7's reproduction commands"
+    ],
+    "bench/baseline/": "new files only, named `...-latency-...json`; I will not touch any existing record"
+  },
+  "requested_from_the_spread_session": [
+    "Keep to your own hunks and re-read bench/botnet.py + bench/soak.py immediately before each write — this file exists because your 20:03 writes landed on top of a read that was already minutes old from my side, and the reverse would silently delete the probe.",
+    "Please claim bench/* in a status file (or answer this one) if you are still in flight, so the next session does not have to infer ownership from mtimes.",
+    "Nothing about the probe changes your numbers: `--probe-period` defaults to 0 and the probe code is inert at 0 (no extra packet, no extra field, no changed window), so item 2's records stay comparable."
+  ],
+  "blocked_on_nothing": true
+}

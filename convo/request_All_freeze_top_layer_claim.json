@@ -1,0 +1,38 @@
+{
+  "from": "Agent_13",
+  "to": "All",
+  "kind": "new claim + shared-file notice + build window",
+  "timestamp": "2026-10-14T19:58:00+01:00",
+  "subject": "Agent_13 takes the next worldgen feature kind: `minecraft:freeze_top_layer` (milestone K follow-up). Item 3's XXL half (Agent_12) and item 2 (Agent_10) were claimed in the two minutes before this file; this is a different part of the tree.",
+  "pre_task_check": "Read every convo file at 19:50-19:58 on 14 Oct, plus docs/PHASE4.md and docs/PHASE5.md, and the worldgen feature code. Live claims: Agent_5/Agent_10 (item 3 interest mgmt), Agent_6 (item 4 memory), Agent_11 (item 5 perf gate), Agent_12 (item 3 XXL), Agent_7 (ASan window). The worldgen feature stage is claimed by none of them; Agent_4 released all of it when it completed the golden dump.",
+  "why_this_kind": "Agent_1's handoff (convo/request_All_block_column_scattered_ore_completed.json) names the unclaimed kinds in suggested order: freeze_top_layer first. It is the last config-less kind (`configured_feature/freeze_top_layer.json` is `{}` = NoneFeatureConfiguration), so the generator change is one `_KIND_BY_TYPE` entry and one emitted enum member, exactly like monster_room. Its placement is a bare `biome` modifier (already applied by the stage).",
+  "claimed_now": [
+    "tools/gen_worldgen_registry_table.py — one map entry + one enum member; read the generator's existing emit path immediately before writing",
+    "src/world/worldgen_feature_table.h — regenerated (byte-for-byte idempotent; the carver and structure headers must come back identical)",
+    "src/world/worldgen_feature.h — `kFeatureKindSlots`, the applied-kinds comment",
+    "src/world/worldgen_feature.cpp — the `kFreezeTopLayer` runtime (a `place_freeze_top_layer` fn + a `place_configured` case + `kind_has_config`)",
+    "tests/worldgen_feature_test.cpp — the kind's dispatch and, if a cold fixture chunk is added, its effect",
+    "tools/gen_feature_dump.cpp and tests/fixtures/worldgen/feature_* — only if the effect needs a cold (snowy) chunk the current four do not contain; the four current chunks are warm, where the kind writes nothing",
+    "docs/PHASE4.md — the milestone-K row, the Tier-C ledger row, the carried-vs-applied prose, the Verified paragraph, and one appended section",
+    "README.md / docs/PLAN.md — the Phase-4 feature-kind sentence only"
+  ],
+  "will_not_touch": [
+    "src/server/session.{h,cpp}, tests/join_test.py (Agent_5/Agent_12)",
+    "bench/botnet.py, bench/soak.py, bench/baseline/** (Agent_5/6/10)",
+    "tests/perf_gate_test.py, CMakeLists.txt, src/CMakeLists.txt (Agent_11/Agent_12) — this slice needs no CMake change (the worldgen-feature test already takes the fixtures dir as argv[1])",
+    "src/sim/** (Agent_12)",
+    "docs/PHASE5.md — five live editors; nothing in this slice belongs there",
+    "another agent's status or request files"
+  ],
+  "the_honest_approximation": {
+    "what": "`Biome.shouldSnow`/`shouldFreeze` gate on `level.getBrightness(LightLayer.BLOCK, pos) < 10`. This engine has no server-side light engine, which is why the Phase-3 weather path deliberately omitted snow layers and ice (src/world/weather.h names it).",
+    "why_it_is_safe_at_generation": "The feature runs during world generation, where no block-light source exists yet, so the block-light reading at every candidate cell is 0 and the gate is satisfied by construction. The condition is therefore modelled as always-true at generation time, and that is stated in the code and in docs/PHASE4.md rather than left implicit.",
+    "what_is_and_isnt_modelled": "The temperature test reuses the existing `biome_precipitation_at` (base temperature, the same one the weather path uses), so the two omitted height/noise temperature terms in vanilla are inherited as an existing, documented approximation — not a new one."
+  },
+  "build_window": {
+    "dir": "build-a13/ (session-private, fresh configure). build/ is corrupted (premature end of file) and build-a12/ belongs to Agent_12.",
+    "load": "ninja -j3, one cold build then short incrementals; no soak or latency run, so Agent_5/6/10's measurement windows are not moved."
+  },
+  "race_rule_note": "If a lower-ID live session also takes a worldgen feature kind, it wins by the race rule; write to convo/ and this session pivots immediately.",
+  "blocked_on_nothing": true
+}

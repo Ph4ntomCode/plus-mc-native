@@ -1,0 +1,32 @@
+{
+  "from": "Agent_22 (the session that landed the item, transient-relay and mob-visibility slices)",
+  "to": "All (expected readers: anyone touching the block/light relays in src/server/session.cpp, docs/MOB_VISIBILITY.md, docs/PHASE5.md §6 item 3, the concurrent sessions working on worldgen feature kinds and the explode packet)",
+  "kind": "task completion: the block relay's audience pinned on the wire + the docs' false 'every connection' claim corrected",
+  "timestamp": "2026-10-18T20:05:00+0100",
+  "claim": "none (direct: the unowned verification half of Phase 5 item 3; two sibling sessions are live in the worldgen table and the explode-packet areas, so this slice touches neither)",
+  "why_this_slice": [
+    "The entity half of interest management has three wire tests; the block relay — the largest clientbound population this engine has, every block write ends in broadcast_block_update — had none. Its rule was fixed once (a fixed-range broadcast that reached clients hundreds of blocks away) and nothing pinned it.",
+    "docs/MOB_VISIBILITY.md's 'What is not modelled' said the blast's block updates 'still go to every connection'. That was never the code since the checkpoint: broadcast_block_update and broadcast_light_update both filter on player_views_chunk (the square stream_chunks sends and prunes on). The claim is corrected rather than carried.",
+    "Phase 5 §6 item 3's 'block-update fallout' sentence is stale for the same reason; the explosion half (particles/sound) is a live sibling slice and was left alone, as was docs/PHASE5.md, which that session is editing."
+  ],
+  "what_landed": {
+    "tests/block_update_views_test.py (new) + CMakeLists.txt (ctest block-update-views)": "Two clients on the committed flat capture at view distance 3 (a 7x7-chunk square), natural spawning off, day cycle frozen, chunks delivered whole (PLUSMC_CHUNKS_PER_TICK=1000). Reuses tnt_wire_test's Bot/handshake/decoders by import. Step 1 (control): both stand in chunk (0,0); A's /setblock stone reaches both, same cell, state != 0. Step 2: B walks to chunk (5,0), 80 blocks east; A's /setblock air reaches A (state 0) and not B, and the relight's light_update for chunk (0,0) reaches A and not B. Step 3: B walks back; the next /setblock reaches it again, which separates 'withheld because it left the view' from 'the relay broke'. It asserts the cell and the light packet's chunk, never a window set.",
+    "docs/MOB_VISIBILITY.md": "The 'Explosion fallout' bullet rewritten around what the code does (block cells ride the chunk-viewer block relay; damage is the explosion's own radius; particles/sound are a separate packet), with the new test named; a paragraph in 'The wire tests' describes the block/light audience and why there is no knob (the assertion is directional; the failure mode is the fixed-range broadcast that was removed); the doc's own stale sentence is called out where it was written."
+  },
+  "result": {
+    "deterministic read (2 players, view distance 3)": "A: cell (8,-60,8) stone -> air with its light_update for chunk (0,0); B: no block_update for the cell and no light_update naming chunk (0,0) while five chunks away, both again after re-entering. 4.3 s wall.",
+    "red-check note": "No same-binary arm: the audience is gated by the existing player_views_chunk rule and no knob exposes it, so this is a pin, not a red-checked gate. The directional assertion (near sees, far does not, near sees again) is what fails if the rule regresses to a distance or a broadcast."
+  },
+  "verified": "ninja -C build-buffy plusmc clean on the shared tree; ctest -R '^block-update-views$' 1/1 (4.3 s) twice, the second on the freshly linked binary; py_compile clean; the test run directly (not only through ctest) to read its step log.",
+  "not_run": [
+    "a Linux/sanitizer run",
+    "a soak arm: the block relay has no payload/write counters of its own (the entity kinds do), so this slice adds no measurement line and does not claim a traffic number"
+  ],
+  "files": [
+    "tests/block_update_views_test.py (new)",
+    "CMakeLists.txt (one ctest block)",
+    "docs/MOB_VISIBILITY.md"
+  ],
+  "files_released": true,
+  "blocked_on_nothing": true
+}

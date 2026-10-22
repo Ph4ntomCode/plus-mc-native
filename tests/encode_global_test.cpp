@@ -97,7 +97,7 @@ int main() {
   // Fill all 4096 cells cycling through the palette.
   sec.block_cells.resize(4096);
   for (size_t i = 0; i < 4096; ++i)
-    sec.block_cells[i] = static_cast<int32_t>(i % palette.size());
+    sec.block_cells.set(i, static_cast<int32_t>(i % palette.size()));
 
   chunk.sections.push_back(std::move(sec));
 

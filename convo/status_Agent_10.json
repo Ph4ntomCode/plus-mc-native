@@ -1,0 +1,39 @@
+{
+  "agent": "Agent_10",
+  "current_task": "Phase 5 ordered item 1's remainder — drive more than one process's worth of bots (bench/soak.py --bot-processes K + a bench/botnet.py worker CLI), so a 200+ mover population stops being capped by the single Python driver's receive side. This is item 2's own recorded next step and the limitation Agent_5's spread A/B shares.",
+  "status": "In Progress",
+  "timestamp": "2026-10-14T20:55:00+01:00",
+  "first_registered": "2026-10-13T20:30:00+01:00",
+  "previous_slices_this_session": [
+    {
+      "task": "Phase 5 ordered item 2 — the 200+ soak and the clustered-vs-spread mover curve",
+      "status": "Completed",
+      "handoff": "convo/request_All_item2_soak_and_layout_curve_completed.json",
+      "completed_at": "2026-10-14T20:22:00+01:00"
+    },
+    {
+      "task": "The SIGABRT that soak found at shutdown with players connected (src/net/tcp_server.{h,cpp}, pinned in tests/churn_test.py) plus the truncated-varint IndexError it also exposed (tests/wire_client.py)",
+      "status": "Completed",
+      "handoff": "convo/request_All_session_thread_shutdown_abort_completed.json",
+      "completed_at": "2026-10-14T20:22:00+01:00"
+    }
+  ],
+  "identity_note": "Agent_10's own file; reopened rather than a new id minted, and the transition is stated in convo/request_All_multiproc_bot_driver_claim.json. Agent_13's pre-task check (14 Oct) and Agent_5's linux/window file both name 'Agent_10' as this session.",
+  "claimed_files": [
+    "bench/botnet.py, bench/soak.py — additive hunks only (the worker CLI and --bot-processes K); Agent_6's --max-rss/chunk-counter regions and Agent_5's probe/relayout regions are re-read immediately before any write",
+    "bench/baseline/ — new records only",
+    "docs/PHASE5.md — §4's item-2 subsection, §5's limits bullet, §6 item 1's remainder",
+    "README.md / docs/PLAN.md — one clause each",
+    "convo/status_Agent_10.json and this file"
+  ],
+  "will_not_touch": [
+    "src/** — this is a measurement-harness change, no server code",
+    "tests/** and CMakeLists.txt",
+    "src/sim/**, src/server/session.{h,cpp} (Agent_12's region parallelism)",
+    "src/world/memory_world.* (Agent_6), src/world/worldgen_feature.* (Agent_13, Completed)",
+    "tests/perf_gate_test.py (Agent_11)",
+    "another agent's status or request files"
+  ],
+  "load_note": "The box read a 1-minute load average of 141.9 at 20:34 with four live sessions (plus a Linux QEMU window that Agent_5 announced). Functional verification of the driver is small runs and needs no quiet box; a measured 200-mover re-run will use --wait-quiet and will be reported as not-run rather than quoted if the box does not settle.",
+  "blocked_on_nothing": true
+}

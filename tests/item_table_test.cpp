@@ -102,10 +102,20 @@ int main() {
   expect_item("minecraft:carrot", 1257, 64, 0, 0, 3, kItemIsFood | kItemIsBlock);
   // Tools: durability + the tool component, and never a block item.
   expect_item("minecraft:diamond_pickaxe", 966, 1, 1561, 0, 0, kItemIsDamageable | kItemHasTool);
-  expect_item("minecraft:netherite_pickaxe", 971, 1, 2031, 0, 0, kItemIsDamageable | kItemHasTool);
-  // Armour: durability plus the minecraft:armor attribute modifiers.
-  expect_item("minecraft:netherite_chestplate", 1007, 1, 592, 8, 0, kItemIsDamageable);
-  expect_item("minecraft:diamond_leggings", 1000, 1, 495, 6, 0, kItemIsDamageable);
+  expect_item("minecraft:netherite_pickaxe", 971, 1, 2031, 0, 0,
+              kItemIsDamageable | kItemHasTool | kItemFireResistant);
+  // Armour: durability plus the minecraft:armor attribute modifiers, and the two
+  // flags the wear step reads — `damage_on_hurt` (every worn piece) and the
+  // netherite fire resistance of `ItemStack.canBeHurtBy`.
+  expect_item("minecraft:netherite_chestplate", 1007, 1, 592, 8, 0,
+              kItemIsDamageable | kItemDamageOnHurt | kItemFireResistant);
+  expect_item("minecraft:diamond_leggings", 1000, 1, 495, 6, 0,
+              kItemIsDamageable | kItemDamageOnHurt);
+  // `minecraft:elytra` is the item that makes `kItemDamageOnHurt` necessary: it
+  // is damageable and equippable in a player's chest slot, and the pack sets
+  // `damage_on_hurt: false` on it (the other eleven are the mount and nautilus
+  // armours, whose equippable slot is `body`).
+  expect_item("minecraft:elytra", 890, 1, 432, 0, 0, kItemIsDamageable);
   // Food carries nutrition.
   expect_item("minecraft:apple", 921, 64, 0, 0, 4, kItemIsFood);
   expect_item("minecraft:cooked_beef", 1140, 64, 0, 0, 8, kItemIsFood);
@@ -118,6 +128,20 @@ int main() {
   // Plain materials and their block counterparts.
   expect_item("minecraft:stick", 974, 64, 0, 0, 0, 0);
   expect_item("minecraft:oak_planks", 63, 64, 0, 0, 0, kItemIsBlock);
+
+  // --- The two armour flags, counted ----------------------------------------
+  // The counts are the pack's own (84 equippable components, 12 of them
+  // `damage_on_hurt: false`; 17 `damage_resistant`, 16 of them fire), so a
+  // regeneration that changes either fails here rather than on the armour path.
+  int damage_on_hurt = 0, fire_resistant = 0;
+  for (int i = 0; i < kItemCount; ++i) {
+    if (kItems[i].flags & kItemDamageOnHurt)
+      ++damage_on_hurt;
+    if (kItems[i].flags & kItemFireResistant)
+      ++fire_resistant;
+  }
+  check(damage_on_hurt == 72, "the pack's 84 equippable items, less the 12 whose damage_on_hurt is false");
+  check(fire_resistant == 16, "the pack's #minecraft:is_fire damage_resistant items (every netherite one)");
 
   if (g_failures == 0) {
     std::printf("PASS: item-table\t(%d items, ids dense, attributes pinned)\n", kItemCount);

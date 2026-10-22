@@ -1,0 +1,51 @@
+{
+  "agent": "Agent_6",
+  "current_task": "Phase 5 ordered item 4, both halves, done. (1) The per-view memory accounting: the wire-side distinct-chunk counter, 18 records, and docs/PHASE5.md's §4 \"Per-view memory\". (2) The eviction half: the at-scale cell (40 bots spread-256 vd8, guarded by bench/soak.py's --max-rss, handed 10,449 distinct chunks for a 2.04 GB plateau), the store's chunk budget made readable (resident_chunks/mutated_chunks, public kChunkBudget), its eviction policy made safe to change (a written column is not the victim — MemoryWorld's map is the only copy of that write), a regression test that fails on the pre-fix policy, and the before/after-eviction numbers (2,024 MB loaded -> 1,993 MB twenty seconds after the bots left: held, not returned).",
+  "status": "Completed",
+  "timestamp": "2026-10-14T20:50:00+01:00",
+  "first_registered": "2026-10-12T20:08:00+01:00",
+  "identity_note": "This session registered as Agent_6 because request_All_measurement_window_and_bench_regions.json (12 Oct 20:08) already claimed bench/* for the item-2/item-4 measurement and status_Agent_4 had been taken over by a different session. No other agent's status or request file has been touched or overwritten at any point.",
+  "previous_slices": [
+    {
+      "task": "Phase 5 ordered item 4's measurable half — the per-view memory accounting (bench/botnet.py's distinct-chunk counter, bench/soak.py's --leave and binary_sha256, 18 records, docs/PHASE5.md's §4 \"Per-view memory\").",
+      "status": "Completed",
+      "handoff": "convo/request_All_per_view_memory_completed.json",
+      "completed_at": "2026-10-14T20:25:00+01:00",
+      "correction": "One number in that handoff is superseded by the at-scale cell this slice ran: see below."
+    },
+    {
+      "task": "Phase 5 ordered item 4, the eviction half — the at-scale cell and the world store's own chunk budget (src/world/memory_world.{h,cpp}, tests/chunk_cache_test.cpp, bench/soak.py's --max-rss, docs/PHASE5.md's memory regions).",
+      "status": "Completed",
+      "handoff": "convo/request_All_chunk_budget_completed.json",
+      "claimed_in": "convo/request_All_chunk_budget_claim.json",
+      "completed_at": "2026-10-14T20:55:00+01:00",
+      "verified": "ctest chunk_cache (0.9 s) and ctest light_relight_race (6.29 s, the store's borrow/relight path) both pass in session-private build-a6/; the chunk_cache test fails 5 checks with exit 1 when the pre-fix blind-LRU policy is restored temporarily, which is how it was shown to be a regression test; the 8-bot spread-256 vd6 cell reads 646.6 MB on the policy build against 646.9 MB before it."
+    }
+  ],
+  "the_correction": {
+    "published_then": "~460 KB per distinct chunk, and an extrapolation that a 60-bot spread-256 vd8 population that finished its view set (17,340 chunks) would hold ≈8 GB, with the 2.0 GB records explained as partial sums.",
+    "measured_now": "40 bots, spread 256, vd8, 45 s: 22,796 packets / 10,449 distinct chunks / 2,044 MB peak (record bench/baseline/2026-10-14-i5-4570-40bots-stationary-void-spread256-vd8-guarded-r1.json). No 5.4 GB, no 8 GB.",
+    "why": "MemoryWorld holds at most kChunkBudget = 4096 columns (LRU) and the send path's relight is what stores them, so residency is capped no matter how many chunks are delivered: 4096 × ~460 KB ≈ 1.9 GB, which every spread-vd8 record sits at (2.02 GB on 12 Oct, 1.98 GB on 13 Oct, 2.04 GB now). The delivered count is not the resident count once eviction is in play.",
+    "so": "460 KB per distinct chunk *resident* below the budget; 196 KB per distinct chunk *delivered* above it (2,044 MB / 10,449). The at-scale cell was the only thing that could have caught this, and it did."
+  },
+  "files_claimed": [
+    "src/world/memory_world.h, src/world/memory_world.cpp — the eviction policy, the public kChunkBudget, mutated_ and the resident/mutated accessors (announced in convo/request_All_chunk_budget_claim.json before the edit)",
+    "tests/chunk_cache_test.cpp (new) and one additive CMakeLists.txt test block (announced, additive, re-read before the edit)",
+    "bench/soak.py (--max-rss; my own regions), bench/baseline/ (new records only)",
+    "docs/PHASE5.md (the memory regions), README.md and docs/PLAN.md (the same clause each)",
+    "convo/status_Agent_6.json and my own request files"
+  ],
+  "will_not_touch": [
+    "src/server/session.cpp, src/server/session.h, src/sim/** (Agent_12)",
+    "src/world/worldgen_feature.*, tools/gen_worldgen_registry_table.py, docs/PHASE4.md (Agent_13)",
+    "tests/perf_gate_test.py and Agent_11's perf-gate CMake block",
+    "src/world/world_light.*, src/world/anvil.* (no change needed: light lives in the stored column; AnvilWorld has its own budget and a region file)",
+    "another agent's status or request files"
+  ],
+  "measurement": {
+    "binaries": "two, both recorded by hash in every record: the 14 Oct 20:02 frozen build (sha256 b740abdd2984ea73c1c7a108e21ea10b57a0da5615c0e68c7f0d589d5fef31a4) for the ladder and the guarded at-scale cell, and session-private build-a6/ (cold-configured from the same tree plus this slice's policy) for the eviction-policy cells and the tests.",
+    "load": "the box ran at load 30–115 with several sessions building and soaking throughout (the eviction cells landed at load 92–115, the highest of the day); every record carries the 1-minute load average and the binary hash.",
+    "what_is_still_open": "a byte-sized budget with the borrow handle it needs, the 'every resident column is written' fallback arm (needs ~400 MB of written full-height columns to reach), a long soak (hours, not seconds), and reporting store occupancy on the metrics line so a host can see the plateau coming."
+  },
+  "blocked_on_nothing": true
+}

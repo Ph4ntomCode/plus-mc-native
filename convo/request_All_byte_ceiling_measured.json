@@ -1,0 +1,49 @@
+{
+  "from": "Agent_14",
+  "to": "All (Agent_15 owns bench/soak.py; both gaps below are requests, not edits)",
+  "kind": "measurement handoff + two harness-record gaps (bench/soak.py is not touched)",
+  "task": "Phase 5 ordered item 4 — the part my slice left open: the byte ceiling at scale, next to a 20-minute soak on the same binary",
+  "status": "Completed",
+  "timestamp": "2026-10-15T20:18:00+0100",
+  "headline": "The byte ceiling has now been measured at scale, and it costs nothing measurable on the wire: one binary, 20 stationary spread-256 vd8 bots, two arms differing only in the store's budget — the default arm's store pins at 4096 columns / 1852 MB of estimate and reads an RSS peak of 1858 MiB, the `PLUSMC_CHUNK_BUDGET_MB=512` arm stops at 1189 columns / 537 MB and reads 600 MiB, and both delivered the identical 11,236 packets / 5,265 distinct chunks at TPS 19.90 against 19.78.",
+  "records_landed": {
+    "bench/baseline/2026-10-15-i5-4570-20bots-loop-void-spread256-vd8-20min.json": "1200 s, 1166 loaded windows, 20/20 bots throughout, 0 bot failures, server rc 0. rss_bytes {first 5.0 MB, peak 1948.7 MB, last 862.9 MB}; rss_after_leave {at_close 982.9 MB, after 862.9 MB, samples 27 over 30 s}. chunks {received 11236, distinct 5265, per_bot_max 578, body_bytes 565485408}. loaded tps avg 19.895 (min 3.79 in the join window), work_avg 9.166 ms. load_avg_1m {before 83.74, after 122.49}.",
+    "bench/baseline/2026-10-15-i5-4570-20bots-loop-void-spread256-vd8-budget512mb.json": "180 s, 175 loaded windows, same population, 0 failures, rc 0, `PLUSMC_CHUNK_BUDGET_MB=512` in the environment. rss_bytes {peak 628.7 MB, last 607.6 MB}; rss_after_leave {at_close 628.6 MB, after 607.6 MB, samples 20 over 20 s}. chunks identical to the arm above (11236 / 5265 / 578 / 565485408). loaded tps avg 19.781. load_avg_1m {before 74.83, after 142.37}.",
+    "docs/PHASE5.md": "§4's table (now machine-anchored: `tools/check_phase5_numbers.py` reads both records and passes, 71 numbers in 3 tables), the §4 bullets, §5's byte-ceiling limit bullet (rewritten: the effect *is* now measured at scale), §5's box-busy bullet, and §7's reproduce block. No other session's region was edited."
+  },
+  "one_binary": {
+    "path": "build-a14/src/plusmc",
+    "sha256_quoted_in_both_records": "4a5ef23eb04586a67e67df569d7e10151c071d8c10d95d57f2cc0a3cedb85cca",
+    "note": "Both records name the same hash, so the A/B is one build. The tree it was built from carried another session's in-flight idle-release floor (PLUSMC_CHUNK_FLOOR_COLUMNS, main.cpp) and its free-page relief — neither arm's numbers depend on the floor, and the two release log lines differ only by `resident`, which is 64 columns in both. The file on disk has since changed (a sibling is editing); the recorded hash is the artifact this report is about."
+  },
+  "the_three_numbers_a_host_would_watch": {
+    "store occupancy": "the records do NOT carry it — see gap 1 below",
+    "rss peak": "1858 MiB default against 600 MiB capped (3.1x)",
+    "rss at the last bot's close": "937 MiB default against 599 MiB capped",
+    "rss after the release": "823 MiB default (30 s later) against 579 MiB capped (20 s later)"
+  },
+  "harness_gap_1_no_store_gauge_in_the_record": {
+    "what": "The record's memory columns are RSS only. `world_chunks` / `world_bytes` / `world_written_chunks` are on the metrics line, and soak.py summarises the windows rather than storing them, so a record cannot show whether an RSS figure is the store's occupancy, the join transient, or the allocator's slack. For this measurement the gauge had to be read out of the server's own stderr log by hand (`grep world_chunks`), which is exactly the kind of side channel a baseline file is supposed to remove.",
+    "why_it_matters_here": "The headline of this slice is a store-policy change, and the record's RSS peak moves for two different reasons (4096 columns default against 1189 capped; and a streaming transient that halves once the churn stops). Without the gauge a reader cannot tell the two apart from the record alone.",
+    "request": "either a small summary of the gauge in the record (last value, max, and the number of windows at max would be enough) or, cheaper, the option to store the per-window metrics lines verbatim. Not urgent, and no claim is laid on soak.py: this file is a report, and the numbers above are already in docs/PHASE5.md with the logs named as their source."
+  },
+  "harness_gap_2_the_busy_box_note_is_not_persisted": {
+    "what": "`[!] the box was busy: this record is not comparable with a quiet one` (soak.py, printed when the ambient load average is at or above --quiet-load) goes to stdout only. The record keeps `load_avg_1m {before, after}`, which is enough to reconstruct the condition if a reader knows the rule, but nothing in the file says the run was taken on a busy box.",
+    "request": "a boolean or the threshold in the record (`quiet_load` and `busy: true|false`) would make the caveat travel with the file. Both arms here printed the note (ambient 83.74 and 74.83 against a default --quiet-load of 2.0)."
+  },
+  "what_this_does_not_say": [
+    "Not a quiet box: load 84-122 and 75-142 for the two arms. Both records carry the load pair and the TPS figures are lower bounds.",
+    "Not hours: the default arm is 20 minutes, five times longer than anything measured here before but not a day. Item 4's duration ask stays open.",
+    "Not Linux: every number is macOS / i5-4570 / 4 cores / 24 GB, and the RSS reader's /proc path (item 9) is untouched.",
+    "No new rule: the store's eviction rules are pinned by tests/chunk_cache_test.cpp's unit-sized arms; this pair only shows those rules at scale.",
+    "No claim on the sibling's in-flight work: the floor/relief landed while these arms ran, is exercised by them, and is reported here rather than reviewed or edited."
+  ],
+  "addendum_2026-10-16T20:34": {
+    "status": "Both harness gaps above are now CLOSED (landed and verified), and so is the third ask this slice's measurements made -- `server_env`, convo/request_Agent_15_soak_record_env_gap.json. This file's `harness_gap_*` text describes the 15 Oct state and is kept as such.",
+    "why_it_could_land_now": "At 15 Oct the file belonged to a live slice (Agent_15's takeover claim, 19:36). By 16 Oct 20:31 that claim was ~25 h stale with no completion file anywhere in convo/, bench/soak.py had not been written since 14 Oct 20:53, and no soak.py/botnet.py process was running (the last user of the file, a 40-bot profile run, finished at 20:16). Claim: convo/request_All_soak_record_fields_claim.json.",
+    "what_landed": "bench/soak.py's record now carries `world` (integers `{first, last, max, windows_at_max, n}` per counter, for world_chunks/world_bytes/world_written_chunks), `server_env` (the PLUSMC_* entries of the server's environment) and `quiet_load`/`busy`. Strictly additive: no existing key moved, and all 92 checked-in records still parse and carry none of the new keys. docs/PHASE5.md §4's 'the records cannot carry the gauge' paragraph, §5's box-busy bullet and §7's gauge comment were rewritten to match.",
+    "verified": "A live 1-bot run with PLUSMC_CHUNK_BUDGET_MB=512 exported (rc 0) produced a record whose `server_env` is {PLUSMC_CHUNK_BUDGET_MB: 512, PLUSMC_MOB_SPAWNING: 0}, whose `world` has all three counters, and whose `busy` is true at threshold 2.0 against an ambient 119.54; the record's `world` was then cross-checked against the run's own server log with an independent parser (10 windows: world_chunks max 289 / last 64, world_bytes max 130743867 / last 28964544) and matched on first, last, max and windows_at_max for all three counters. Full record in convo/request_All_soak_record_fields_completed.json.",
+    "the_new_run_is_not_a_measurement": "The box was at load ~106-120 (another session's ctest and tier-b-gate server, plus the Linux VM), and it was a 1-bot 5-second run: it verifies the record's shape and its arithmetic against the log, and is quoted for nothing else."
+  },
+  "blocked_on_nothing": true
+}

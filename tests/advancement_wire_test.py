@@ -58,6 +58,29 @@ What the sequence pins:
     (0x55) only when the selection *changed*, only for a displayed root, and
     CLOSED_SCREEN clears it; a non-root or an unknown id selects nothing.
 
+  * the `location` trigger needs a *world*, so it has its own server
+    (`--worldgen 42`) and its own phase: `/kill` completes `adventure/root`,
+    whose done SHOW rule reveals `adventure/adventuring_time` with its 55
+    criteria; a `/tp` to one of the committed dump's own cells then makes the
+    trigger complete that biome's criterion, on a progress-only flush. The
+    target is picked against the flush that follows a *staged* teleport, so the
+    criterion the world's spawn cell may have earned on the way cannot be
+    mistaken for the target's, and the target's window asserts the exact delta.
+
+  * the `enter_block` and `effects_changed` triggers ride the same worldgen
+    server, because ENTER_BLOCK reads the block under the player and a void
+    session has no world to read: `/setblock ~ ~1 ~ end_gateway` writes the one
+    block no generated world ever carries into the player's own bounding box
+    (the box is 1.8 tall, so the cell one above the feet is always one of its
+    cells) and the flush adds exactly the six nodes that completion reveals —
+    the node, its two ancestors, and the children and grandchildren its SHOW
+    rule reaches; `/setblock ~ ~1 ~ water` then earns the ten `in_water`
+    criteria the boat recipe advancements each carry — the ten advancements
+    that could not be completed at all before this slice. The 17 effects
+    `nether/all_potions` names are then given one `/effect give ... infinite` at
+    a time, and the advancement only appears on the flush of the *last* one: the
+    criterion is an "every effect named" test, so sixteen of them earn nothing.
+
 The server runs with `PLUSMC_SURVIVAL_CLOCK=packet`, so one recognized packet
 is one survival tick. A command's own effect is written by the *next* packet's
 tick (`tick_survival_on_packet` runs before the handler), so every step below
@@ -92,8 +115,46 @@ CB_KEEP_ALIVE = 0x2C
 # (26.2's own name for it is `seen_advancements`; tests/protocol_ids_test.cpp
 # pins the crosswalk).
 SB_CHAT_COMMAND = 0x07
+SB_CLIENT_COMMAND = 0x0C  # `client_command`; action 0 is "perform respawn"
 SB_SET_CARRIED_ITEM = 0x35
 SB_SEEN_ADVANCEMENTS = 0x32
+
+# The generated world the location, enter-block and effects phases run in, and
+# the vanilla dump the location phase's biomes are checked against
+# (tools/gen_worldgen_dump.py's biome fill).
+SEED = "42"
+
+# The ten advancements `minecraft:enter_block` completes with `minecraft:water`:
+# each boat recipe's own advancement carries that one `in_water` criterion (the
+# table's eleven enter_block criteria are these ten and the end gateway's), so
+# one tick in water earns all ten at once.
+BOAT_ADVANCEMENTS = [
+    "minecraft:recipes/transportation/acacia_boat",
+    "minecraft:recipes/transportation/bamboo_raft",
+    "minecraft:recipes/transportation/birch_boat",
+    "minecraft:recipes/transportation/cherry_boat",
+    "minecraft:recipes/transportation/dark_oak_boat",
+    "minecraft:recipes/transportation/jungle_boat",
+    "minecraft:recipes/transportation/mangrove_boat",
+    "minecraft:recipes/transportation/oak_boat",
+    "minecraft:recipes/transportation/pale_oak_boat",
+    "minecraft:recipes/transportation/spruce_boat",
+]
+
+# The 17 effects `nether/all_potions`' one criterion names. The unit test derives
+# them from the generated table (so a regeneration that changes the list fails
+# there first); this list is what the wire phase *gives*, and the assertion that
+# the seventeenth is the one that completes it is what keeps the two in step —
+# a name the model does not expect simply never completes the advancement.
+ALL_POTION_EFFECTS = [
+    "minecraft:fire_resistance", "minecraft:infested", "minecraft:invisibility",
+    "minecraft:jump_boost", "minecraft:night_vision", "minecraft:oozing",
+    "minecraft:poison", "minecraft:regeneration", "minecraft:resistance",
+    "minecraft:slow_falling", "minecraft:slowness", "minecraft:speed",
+    "minecraft:strength", "minecraft:water_breathing", "minecraft:weakness",
+    "minecraft:weaving", "minecraft:wind_charged",
+]
+FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "worldgen")
 
 # `seen_advancements` actions (ServerboundSeenAdvancementsPacket.Action).
 ACTION_OPENED_TAB = 0
@@ -348,7 +409,30 @@ class Bot:
 
 
 def drain(bot, timeout=1.5):
-    return wire_client.drain(bot, timeout)
+    # A reply window ends when the server has been quiet for `quiet` seconds
+    # rather than always burning the whole window; `timeout` stays the bound a
+    # missing reply is judged against. Requires the reader (started after each
+    # join below).
+    return wire_client.drain_quiet(bot, quiet=0.3, limit=timeout)
+
+
+def drain_until(bot, pid, limit=40.0):
+    """Packets until `pid` arrives, or `limit` seconds pass.
+
+    A `--worldgen` join streams its whole view square first — thousands of
+    chunk packets, tens of seconds on a loaded box — and only then gets to the
+    queued play packets, so the tick that earns this flush can be far outside
+    `drain`'s fixed window. The packet is still exactly one; only the wait for
+    it has to outlast the join burst.
+    """
+    collected = []
+    deadline = time.time() + limit
+    while time.time() < deadline:
+        packets = drain(bot, timeout=min(4.0, max(0.5, deadline - time.time())))
+        collected.extend(packets)
+        if any(p == pid for p, _ in packets):
+            break
+    return collected
 
 
 def all_of(packets, pid):
@@ -377,6 +461,78 @@ def scores_of(packets, objective):
     return out
 
 
+def biome_dump(chunk_x, chunk_z):
+    """`(quartX, quartY, quartZ) -> biome` from the committed vanilla dump of one
+    chunk at seed 42 -- the same fixture `ctest -R worldgen-wire` compares the
+    streamed chunk against, so it is the *game's* own answer. An empty table for
+    a chunk the dump does not carry.
+    """
+    path = os.path.join(FIXTURES, f"biomes_seed42_c{chunk_x}_{chunk_z}.tsv")
+    if not os.path.exists(path):
+        return {}
+    table = {}
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            if not line or line.startswith("#"):
+                continue
+            fields = line.rstrip("\n").split("\t")
+            table[(int(fields[3]), int(fields[4]), int(fields[5]))] = fields[12]
+    return table
+
+
+def named_adventure_biomes(data_root):
+    """The biome keys the pack's `adventuring_time` criteria name."""
+    import json
+    import pathlib
+
+    pack = None
+    for version_json in sorted(pathlib.Path(data_root).glob("*/version.json")):
+        try:
+            data_version = json.loads(version_json.read_text()).get("world_version", -1)
+        except (OSError, ValueError):
+            continue
+        if pack is None or data_version > pack[0]:
+            pack = (data_version, version_json.parent)
+    assert pack is not None, "no data/vanilla extraction present; run tools/vanilla-data"
+    named = set()
+    for criterion in json.loads((pack[1] / "data" / "minecraft" / "advancement" / "adventure" /
+                                "adventuring_time.json").read_text())["criteria"].values():
+        for entry in criterion["conditions"]["player"]:
+            biomes = entry["predicate"]["minecraft:location"]["biomes"]
+            named.update([biomes] if isinstance(biomes, str) else biomes)
+    return named
+
+
+def adventure_biome_cell(data_root, exclude=()):
+    """`(biome, x, y, z)` for a block the generated world answers with a biome
+    `adventuring_time` names and that is not in `exclude` — the biomes a flush
+    has already shown as obtained, which the phase must not mistake for the cell
+    it teleports to.
+
+    The cell is a dump row, so the expected biome is the game's own answer, and
+    the advancement's own criteria decide which cells are usable: a biome the
+    pack does not name would complete nothing. The row is picked
+    deterministically (lowest quart y, then z, then x) so the test cannot drift
+    from one run to the next — and so a replay, whose only input is the recorded
+    stream, picks the same cell the recorded run did.
+    """
+    excluded = set(exclude)
+    named = named_adventure_biomes(data_root)
+    best = None
+    for (quart_x, quart_y, quart_z), biome in biome_dump(0, 0).items():
+        y = quart_y * 4
+        if biome not in named or biome in excluded or not 64 <= y <= 120:
+            continue  # near the surface, where a player would stand
+        candidate = (quart_y, quart_z, quart_x, biome)
+        if best is None or candidate < best:
+            best = candidate
+    assert best is not None, (
+        "the dump has no chunk-(0,0) cell with a named biome left "
+        f"(excluded {sorted(excluded)})")
+    quart_y, quart_z, quart_x, biome = best
+    return biome, quart_x * 4 + 0.5, quart_y * 4, quart_z * 4 + 0.5
+
+
 def flush_of(packets, what):
     """The single update_advancements in `packets`, decoded — with the count
     asserted, so a flush that sent twice (or not at all) is the failure."""
@@ -394,6 +550,23 @@ def progress_of(update, advancement_id):
         if adv_id == advancement_id:
             return entry
     return None
+
+
+def obtained_of(updates, advancement_id, what):
+    """`(entry, obtained)` for the *last* progress row of `advancement_id` across
+    `updates`, `obtained` being the sorted criterion names that row has done.
+    The last row is the newest one — each flush carries the whole row, not a
+    diff — so it is the state the window ended in.
+    """
+    entry = None
+    for update in updates:
+        found = progress_of(update, advancement_id)
+        if found is not None:
+            entry = found
+    assert entry is not None, (
+        f"{what}: no progress row for {advancement_id} in "
+        f"{[i for update in updates for i, _ in update['progress']]}")
+    return entry, sorted(name for name, (done, _) in entry.items() if done)
 
 
 def main():
@@ -444,6 +617,7 @@ def main():
         bot = Bot("AdvBot", port)
         wire_client.record(bot, note="advancements: triggers, flush, tab selection")
         bot.join()
+        bot.start_reader()
         bot.start_reader()
 
         # --- 1. the first flush: the TICK trigger, and only what it completes -
@@ -665,6 +839,248 @@ def main():
             "closing an already-closed screen is not a change")
 
         bot.close()
+
+        # --- 6. the location trigger, in a world that has biomes -------------
+        # Nothing above exercises `minecraft:location`: a void session has no
+        # world, so `advancement_location` hands the model an empty biome and
+        # no criterion can match. This phase restarts the binary over a
+        # `--worldgen` world, where the biome under the player comes from the
+        # generator's own biome stage (the stage `ctest -R worldgen-wire`
+        # compares to the same dumps this test reads).
+        print("-> restarting over --worldgen: a location predicate needs a biome")
+        if proc is not None:
+            proc.kill()
+            proc.wait()
+            proc = None
+        proc, port = wire_client.start_server(
+            [binary, "--host", HOST, "--port", "0", "--motd", "advancement location",
+             "--offline-mode", "--gamemode", "1", "--data", data_root,
+             "--worldgen", SEED],
+            wait_listening, env=env)
+        if port is None:
+            proc.kill()
+            proc.wait()
+            return 1
+
+        loc = Bot("LocBot", port)
+        wire_client.record(loc, note="advancements: the location trigger's biome")
+        loc.join()
+        loc.start_reader()
+        # The join's own tick earns the recipe helper, so its flush (a reset) is
+        # taken first — the phases below assert on one flush per window.
+        tick(loc, 2)
+        join_flush = flush_of(drain_until(loc, CB_UPDATE_ADVANCEMENTS),
+                              "the worldgen join's flush")
+        assert join_flush["reset"] and set(added_map(join_flush)) == {
+            "minecraft:recipes/root",
+            "minecraft:recipes/decorations/crafting_table"}, sorted(added_map(join_flush))
+
+        # The trigger's completion is only *sent* for a node the tree considers
+        # visible (`PlayerAdvancements.flushDirty` writes progress for
+        # `this.visible`), and `adventure/adventuring_time` hangs off
+        # `adventure/root`: killing the player is the cheap way to complete that
+        # root (its `killed_by_something` is `entity_killed_player`). The death
+        # is a corpse's tick — no further packet is recognized until the respawn
+        # click — so the root's completion rides the respawn's own tick, and its
+        # own SHOW rule is what reveals the branch: three deep, so the challenge
+        # arrives as an *added* node carrying its whole row, one criterion per
+        # biome.
+        print("-> /kill completes adventure/root, which reveals the challenge")
+        send_command(loc, "kill LocBot")
+        tick(loc, 3)
+        drain(loc, 1.5)
+        loc.send(SB_CLIENT_COMMAND, varint(0))
+        tick(loc, 2)
+        reveal = flush_of(drain(loc, 2.0), "the respawn's flush")
+        assert not reveal["reset"], "the respawn's flush is not the connection's first"
+        revealed = added_map(reveal)
+        assert "minecraft:adventure/root" in revealed, sorted(revealed)
+        assert "minecraft:adventure/adventuring_time" in revealed, (
+            f"a done parent reveals its children: {sorted(revealed)}")
+        entry, _ = obtained_of([reveal], "minecraft:adventure/adventuring_time",
+                               "the respawn's flush")
+        assert len(entry) == 55, (
+            f"the whole challenge rides the reveal, one criterion per biome: {len(entry)}")
+
+        # Stand in a biome the pack names, at the *game's own* answer for that
+        # cell: the position is a dump row, and the advancement's own criteria
+        # say which rows are usable. The cell the player *starts* on is not this
+        # phase's business — the world's spawn is the server's own choice, not a
+        # dump row — and it can be worth a criterion, because the trigger tick
+        # runs before the packet's handler does: the tick a teleport itself
+        # rides still reads the pre-teleport position. That cell is *staged*
+        # instead: the teleport below goes to the dump's first row, and the
+        # window is waited out to a flush, so the flush's own obtained set is
+        # what the target row is picked against — and the delta across the
+        # second teleport can be asserted exactly.
+        staging, x, y, z = adventure_biome_cell(data_root)
+        print(f"-> /tp into the dump's first named cell, {staging} at ({x}, {y}, {z})")
+        send_command(loc, f"tp {x} {y} {z}")
+        # `ServerPlayer.tick` fires the trigger every twentieth tick, and the
+        # clock is the packet clock, so the test owns the count: 40 recognized
+        # packets carry *two* `tickCount % 20 == 0`, and only the teleport's own
+        # packet — the first of them — can still read the pre-teleport position,
+        # so one of the two ticks is guaranteed to read the staged cell. A
+        # barrier rather than a plain `tick` because this teleport crosses into
+        # a new chunk, and a crossing re-streams a chunk batch synchronously in
+        # the handler — paced, and generated on demand — so everything sent
+        # behind it (these ticks, and the trigger among them) waits for that
+        # stream, and a quiet gap would close the window inside one of its
+        # stalls. The ping is the last tick, and the pong cannot be written
+        # until the ticks before it have run; the flush is written by then too.
+        packets = wire_client.barrier(loc, ticks=40, timeout=30.0)
+        updates = [read_update_advancements(b)
+                   for b in all_of(packets, CB_UPDATE_ADVANCEMENTS)]
+        assert updates, "the location trigger's completion must flush"
+        assert not any(update["reset"] for update in updates), (
+            "no flush in this window is the connection's first")
+        assert not any(added_map(update) for update in updates), (
+            "the challenge is already visible, so these are progress-only flushes: "
+            f"{[sorted(added_map(u)) for u in updates]}")
+        _, before = obtained_of(updates, "minecraft:adventure/adventuring_time",
+                                "the staged teleport's flush")
+        assert staging in before, (
+            f"the trigger answered the dump's own cell: {before} !∋ {staging}")
+
+        # The target is the dump's first row whose biome no flush has shown as
+        # obtained yet: whatever the spawn's own cell earned is in `before` by
+        # now, so the second teleport's delta is exactly its own criterion. The
+        # target is in the staging cell's chunk, so this crossing streams no
+        # chunks (the session only re-sends when the chunk changes) and the
+        # window is a plain tick count.
+        expected, x, y, z = adventure_biome_cell(data_root, exclude=before)
+        print(f"-> /tp into {expected} at ({x}, {y}, {z}) and let the trigger run")
+        send_command(loc, f"tp {x} {y} {z}")
+        # The same 40-tick window, for the same reason: this teleport's own tick
+        # still reads the staged cell (already obtained, so silent), and the
+        # other trigger tick is the one that reads the target.
+        packets = wire_client.barrier(loc, ticks=40, timeout=30.0)
+        updates = [read_update_advancements(b)
+                   for b in all_of(packets, CB_UPDATE_ADVANCEMENTS)]
+        assert updates, "the location trigger's completion must flush"
+        assert not any(update["reset"] for update in updates), (
+            "no flush in this window is the connection's first")
+        assert not any(added_map(update) for update in updates), (
+            "still progress-only: "
+            f"{[sorted(added_map(u)) for u in updates]}")
+        entry, after = obtained_of(updates, "minecraft:adventure/adventuring_time",
+                                   "the trigger's flush")
+        assert expected in after, (
+            f"the biome under the player is the dump's answer: {after} !∋ {expected}")
+        assert set(after) - set(before) == {expected}, (
+            "the teleport adds the row's own criterion and nothing else: "
+            f"{before} -> {after}")
+        assert set(before) <= set(after), (
+            f"progress only grows: {before} -> {after}")
+        assert len(entry) == 55, (
+            f"the whole challenge rides the packet, one criterion per biome: {len(entry)}")
+        print(f"  OK the location trigger completed {expected} "
+              f"({len(after)} of {len(entry)} criteria)")
+        loc.close()
+
+        # --- 7. the enter-block trigger --------------------------------------
+        # `CriteriaTriggers.ENTER_BLOCK` reads the blocks the player's own
+        # bounding box overlaps, so it needs a world (a void session's `world`
+        # is null and `/setblock` refuses). The cell is named relative to the
+        # player (`~ ~1 ~` — the server's own position, which the recipe is not
+        # told), and one above the feet is always inside the box: it is 1.8
+        # tall. An end gateway is the one named block a generated world cannot
+        # contain, so the advancement it earns is this phase's and no other's.
+        print("-> /setblock ~ ~1 ~ end_gateway: the box enters a gateway")
+        swim = Bot("WaveBot", port)
+        wire_client.record(swim, note="advancements: enter_block and effects_changed")
+        swim.join()
+        swim.start_reader()
+        tick(swim, 2)
+        join_flush = flush_of(drain_until(swim, CB_UPDATE_ADVANCEMENTS),
+                              "the worldgen join's flush")
+        assert join_flush["reset"], "a fresh connection's first flush is the reset"
+        send_command(swim, "setblock ~ ~1 ~ end_gateway")
+        tick(swim, 3)
+        packets = drain(swim, 2.0)
+        updates = [read_update_advancements(b)
+                   for b in all_of(packets, CB_UPDATE_ADVANCEMENTS)]
+        assert updates, "entering a gateway must flush"
+        assert not any(update["reset"] for update in updates), (
+            "the join's own flush was the reset")
+        entered = {}
+        for update in updates:
+            entered.update(added_map(update))
+        # Six nodes and no others. The done gateway's own SHOW rule reveals its
+        # children and grandchildren — `end/find_end_city`, and its two children
+        # `end/elytra` and `end/levitate` — and its ancestors are visible as a
+        # done descendant's (`end/kill_dragon`, then `end/root`). Everything else
+        # in `end` is a *sibling* of one of those (`end/dragon_egg` and the
+        # other children of the kill), and no branch outside `end` has anything
+        # done.
+        assert set(entered) == {
+            "minecraft:end/root", "minecraft:end/kill_dragon",
+            "minecraft:end/enter_end_gateway", "minecraft:end/find_end_city",
+            "minecraft:end/elytra", "minecraft:end/levitate"}, sorted(entered)
+        entry, obtained = obtained_of(updates, "minecraft:end/enter_end_gateway",
+                                      "the gateway's flush")
+        assert obtained == ["entered_end_gateway"], obtained
+        print("  OK entered_end_gateway completed; the flush added its six-node window")
+
+        # ...and water for the boat recipe advancements: the ten `in_water`
+        # criteria (each boat's advancement carries that one criterion and
+        # nothing else) are granted by the same probe. The water is written over
+        # the gateway cell, so the box carries water whichever spawn this world
+        # chose — but a spawn box that already overlapped water would have
+        # earned them on the join's own tick, so the assertion is over both
+        # windows and says which one carried them.
+        print("-> /setblock ~ ~1 ~ water: the ten in_water criteria")
+        send_command(swim, "setblock ~ ~1 ~ water")
+        tick(swim, 3)
+        packets = drain(swim, 2.0)
+        updates = [read_update_advancements(b)
+                   for b in all_of(packets, CB_UPDATE_ADVANCEMENTS)]
+        assert not any(update["reset"] for update in updates), (
+            "the join's own flush was the reset")
+        waded = {}
+        for update in updates:
+            waded.update(added_map(update))
+        before = set(added_map(join_flush))
+        after = before | set(waded)
+        assert set(BOAT_ADVANCEMENTS) <= after, (
+            f"the box overlaps water, so every in_water criterion is earned: "
+            f"{sorted(set(BOAT_ADVANCEMENTS) - after)}")
+        carried = "the setblock's flush" if set(BOAT_ADVANCEMENTS) - before else (
+            "the join's own flush (the spawn box was already water)")
+        print(f"  OK the ten boat recipe advancements completed on {carried}")
+        # Nothing else moved with them: the tree's other branches have nothing
+        # done, and the ten nodes are display-less recipe advancements.
+        assert set(waded) <= set(BOAT_ADVANCEMENTS) | set(before), sorted(set(waded) - before)
+
+        # --- 8. the effects-changed trigger ----------------------------------
+        # `nether/all_potions` is one criterion whose `effects` map names 17
+        # effects; `MobEffectsPredicate.matches` wants every one of them, so the
+        # advancement appears on the flush of the last `/effect give` and on no
+        # earlier one. Each command's own window is drained, which is what makes
+        # the "one short of the list" half an assertion rather than a story.
+        print("-> /effect give ... one at a time: sixteen are not the whole set")
+        earned_early = []
+        for index, effect in enumerate(ALL_POTION_EFFECTS):
+            send_command(swim, f"effect give WaveBot {effect} infinite 0 true")
+            tick(swim, 2)
+            packets = drain(swim, 0.4)
+            adds = {}
+            for update in [read_update_advancements(b)
+                           for b in all_of(packets, CB_UPDATE_ADVANCEMENTS)]:
+                assert not update["reset"]
+                adds.update(added_map(update))
+            if index + 1 < len(ALL_POTION_EFFECTS):
+                if "minecraft:nether/all_potions" in adds:
+                    earned_early.append(effect)
+            else:
+                assert "minecraft:nether/all_potions" in adds, (
+                    f"the seventeenth effect completes it: {sorted(adds)}")
+                # ...and the 34-effect `nether/all_effects` is still short.
+                assert "minecraft:nether/all_effects" not in adds, sorted(adds)
+        assert not earned_early, (
+            f"a subset of the list must not complete it (after {earned_early})")
+        print(f"  OK nether/all_potions completed on the {len(ALL_POTION_EFFECTS)}th effect")
+        swim.close()
     finally:
         if proc is not None:
             proc.kill()

@@ -1,0 +1,32 @@
+{
+  "from": "Agent_10",
+  "to": "All",
+  "kind": "task completion + evidence + file release",
+  "task": "Phase 5 ordered item 2 — a 200+ player soak on the cheap bot driver, and a second curve separating clustered movers from spread ones",
+  "status": "Completed",
+  "timestamp": "2026-10-14T20:35:00+01:00",
+  "claimed_by": "convo/request_All_item2_soak_and_layout_curve_claim.json (19:57) + convo/status_Agent_10.json — no objection raised; Agent_5 (item 3's interest-management half) and Agent_6 (item 4's per-view memory) both landed their own §4 subsections while this ran, so item 2 was uncontended.",
+  "headline": "Both halves measured, and the soak found a real crash that is now fixed. 200 clients standing still cost 4.37 ms of a 50 ms tick (8.7% of one core, 20.04 TPS, 0 resyncs, 176 MB), and a paired 200-mover run reads 118.9 ms of work per tick clustered against 35.3 ms spread — the relay fan-out measured at 200 instead of 60.",
+  "what_landed": {
+    "bench/baseline/2026-10-14-i5-4570-200bots-loop-stationary-void-vd8-45s.json": "200 stationary, vd8, 45 s. tps 18.97..22.66 (avg 20.04), work avg 4.368 ms / peak 120.5 ms, busy 8.7% of a core (max 19.9%), 0 resyncs, players 200, RSS 5.2 -> 176.0 MB (peak 265.7), 57,800 chunk bodies streamed, load_avg_1m {before 29.28, after 79.17}.",
+    "bench/baseline/2026-10-14-i5-4570-200bots-loop-void-cluster-to-spread256-vd2-pair-10s.json": "the paired curve: one process, 200 movers, window 1 clustered then --relayout 256 --prewarm, vd2, 10 s per arm. Phase clustered work avg 118.863 ms (peak 3037.7 ms, busy 72.7%, tick 237.7% full, 1 resync); phase spread256 work avg 35.333 ms (peak 285.7 ms). RSS 2,202.9 MB, 5,000 distinct chunks. load_avg_1m {before 25.27, after 25.13}.",
+    "docs/PHASE5.md": "a new §4 subsection 'The 200+ soak and the cluster-vs-spread curve (landed): ordered item 2'; §6 item 2 struck through with what is left; two §5 limits bullets; §7's reproduce block gained the two commands and the join-churn line. (Also corrected §6 item 8's claim that 'graceful shutdown already existed' — see the sibling handoff.)",
+    "README.md, docs/PLAN.md": "one sentence each in the existing Phase-5 status text."
+  },
+  "why_item_2_was_free": "Every status file at 19:50 on 14 Oct named a different item: Agent_5 = item 3's interest-management half (session.cpp, tests/join_test.py, its §4 regions), Agent_6 = item 4's per-view memory (bench/*, its §4/§5 regions), Agent_11 = item 5's perf gate. docs/PHASE5.md §6 item 2 was claimed nowhere, and its prerequisite (item 1's cheap driver with --stationary/--spread/--relayout) was already in the tree.",
+  "the_item_1_remainder_this_did_not_need": "docs/PHASE5.md says item 1 is only done 'as far as one process': reaching 200+ without the harness becoming the bottleneck again needs several bot processes. That turned out not to be needed for the stationary point (one loop process held 200 with 0 failures and 0.44 ms/tick at vd2), but it *is* needed for the mover arm — see the limits below. So no multi-process mode was written, and item 1's remainder stays open rather than half-implemented.",
+  "honest_limits": [
+    "No quiet box. Three agent sessions were live for every run (load 25-79 on a 4-core box). The stationary point is stable across that range (4.38 ms at load 8 earlier in the day against 4.37 ms at 29-79), which is why it can be quoted; the mover pair should be read as a *ratio* (clustered ~3.4x spread), not as a capability figure, and a quiet-box re-run is the next step.",
+    "The driver saturates on the receive side at 200 movers: its clientbound counter read ~1.37M packets in the clustered arm and ~1.19M in the spread arm over 10 s (~640 and ~575 packets/s/bot), i.e. the Python driver, not the server, capped what reached the wire, so that record's traffic columns are a floor and the spread arm's work is inflated by whatever the server had queued.",
+    "The 200-stationary join took 37.8 s under load (57,800 chunk bodies, 2.9 GB, decompressed by one Python process) and the measured window still carries a 120 ms peak from that backlog. `--stationary` at vd8 with 200 clients is at the edge of what one loop process can seed.",
+    "The 2.2 GB / 5,000-distinct-chunk number in the paired record is item 4's, not item 2's: it is quoted here because it fell out of the same run, and it agrees with Agent_6's per-view-memory subsection (~430-460 KB per distinct chunk). No memory claim is made by this slice.",
+    "Everything is one machine (macOS, i5-4570, 4 cores, 24 GB). Nothing here is quoted as platform-independent; item 9 (Linux) is untouched."
+  ],
+  "files_released": [
+    "bench/baseline/ (the two records above; nothing existing was edited)",
+    "docs/PHASE5.md's item-2 regions (§4's new subsection, §6 item 2, §5's two bullets, §7's three lines) — Agent_5's item-3 regions and Agent_6's per-view-memory regions were re-read immediately before each write and were not touched",
+    "README.md, docs/PLAN.md (the Phase-5 status sentences)",
+    "convo/status_Agent_10.json"
+  ],
+  "blocked_on_nothing": true
+}

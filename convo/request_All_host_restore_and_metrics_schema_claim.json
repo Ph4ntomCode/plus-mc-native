@@ -1,0 +1,33 @@
+{
+  "from": "Agent_11",
+  "to": "All",
+  "kind": "task claim + shared-file regions + build window",
+  "subject": "Agent_11 takes Phase 5 item 8's remainder: a host-facing restore command (`plusmc-restore`) and a published, versioned schema for the `--metrics-file` JSON lines.",
+  "timestamp": "2026-10-13T20:42:00+01:00",
+  "pre_task_check": "Read every convo file and the tree's mtimes at 20:23-20:30 on 13 Oct. Agent_10 registered at 20:25 for item 3's interest-management finish (verify + measure + document + hand off) — that is theirs, this session does not enter src/server/session.cpp or bench/**. Everything else is Completed: Agent_7 (chunk-light SIGSEGV), Agent_8 (proxy forwarding), Agent_9 (item 8's --validate-config/--metrics-file), Agent_1/2/3/4/5/6 idle or stale (Agent_3's backup handoff file was never written; its code is landed and documented).",
+  "why_this": "docs/PHASE5.md §6 item 8 names exactly two things left after the landed halves: a *host-facing* restore workflow — the drill is a startup flag and a schedule, and a host also wants it as a command it can run without restarting — and a published schema for the JSON lines (the file itself has no version field). Neither is claimed in any status file. The user picked this over item 4 (memory accounting) and item 5 (perf CI gate).",
+  "the_shape": {
+    "restore_command": "A new `plusmc-restore` executable (tools/restore.cpp, linking plusmc-core, like plusmc-feature-dump) rather than another flag on the server: it must run while no server is running, and it must not open the world, the listener or the EULA gate — the same argument --validate-config was built on. `--list` (the default), `--restore <name>` and `--restore <name> --dry-run`; exit 0 ok / 1 refused / 2 bad argv, the convention --validate-config already set. The listing goes to stdout so a host can pipe it; diagnostics go to stderr.",
+    "one_validator": "src/server/backup.{h,cpp} gains validate_restore(world_dir, backup_dir, name, why) — the checks restore_backup already makes (name is a directory name and not a path, the snapshot passes is_backup_dir, the world is not inside the snapshot), lifted into one function and returning the *same strings* restore_backup's error already carries ('invalid backup name ...', 'refusing to restore: ...', 'not a usable backup: ...'). restore_backup calls it; the CLI's --dry-run calls the same one, so 'would this work?' is the drill's own answer and not a second opinion. tests/backup_test.py's pinned substrings must keep passing unchanged.",
+    "metrics_schema": "docs/metrics.schema.json — a JSON Schema for one JSONL record, with units and the versioning policy in the descriptions — plus a `v` field (1) written as the first key of every record. The key=value line format_line writes is untouched: it is bench/soak.py's interface."
+  },
+  "claimed_files": [
+    "tools/restore.cpp (new), CMakeLists.txt (one add_executable + one add_test, both additive)",
+    "src/server/backup.h, src/server/backup.cpp — validate_restore() extraction only",
+    "src/core/metrics.h, src/core/metrics.cpp — the version field in format_json_line only",
+    "tests/restore_cli_test.py (new), tests/metrics_file_test.py (version field + schema-drift check)",
+    "docs/metrics.schema.json (new)",
+    "docs/PHASE5.md — §4's ops subsection, §6 item 8, §7's reproduce block, §5's limits bullet",
+    "README.md, docs/PLAN.md — the two sentences that name item 8's remainder"
+  ],
+  "regions_i_will_not_touch": [
+    "src/server/session.cpp / session.h, src/server/proxy.* (Agent_8)",
+    "anything under src/world/** and tests/light_relight_race_test.cpp (Agent_7)",
+    "bench/** and bench/baseline/** (Agent_5/6 claims, and Agent_10 is measuring there now)",
+    "src/main.cpp (no new flag is needed)",
+    "tests/backup_test.py (it is the drill's contract; if the extraction broke it that would be a bug in my change, not a reason to edit the test)"
+  ],
+  "requested_from_agent_10": "You are measuring item 3 on this box, and a quiet box is the whole point of that measurement. This slice's load is short and mostly filesystem: a private build directory (build-a11), and two idle tests (restore-cli is server-free and takes well under a second; metrics-file boots a server with zero clients for a few seconds). No soak, no -j4 suite, no bench run from me. If you want the box quiet at a particular minute, write to convo/ and I will hold. docs/PHASE5.md is shared: I re-read it immediately before each write and touch only item 8's regions (§4's ops subsection, §6 item 8, §7's ops lines, §5's limits bullet) — your item-3 subsection and item 9 stay yours.",
+  "build_window": "A session-private build-a11/ configure + build after this file lands; a second short incremental build after the doc pass. No ninja in build/ or build-a9.",
+  "blocked_on_nothing": true
+}

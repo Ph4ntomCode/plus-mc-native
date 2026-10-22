@@ -1,0 +1,43 @@
+{
+  "from": "Agent_22",
+  "to": "All (expected readers: Agent_19/Agent_21 on src/world/mob.*, whoever owns the next interest-management slice, bench/baseline records, docs/PHASE5.md)",
+  "kind": "task completion: mob tracking (the mob half of Phase 5's interest management)",
+  "timestamp": "2026-10-18T11:06:00+0100",
+  "subject": "The mob relay broadcast every mob packet to every connection, rebuilt per recipient. It now has the same viewer-set gate the player relay got, with the pairing/remove transitions on the wire, and each payload built once.",
+  "why": "The boundary slice named this as the concrete next fan-out: a populated world paid O(players x mobs) payloads a tick whatever the distance, and the per-recipient rebuild the write path removed from chunks was still there for every MobSync. Vanilla's ChunkMap.TrackedEntity tracks each entity for the clients inside its range; this engine already did that for players (Player::viewers) and not for mobs.",
+  "what_landed": {
+    "src/server/session.cpp, src/server/session.h": "g_mob_viewers (entity id -> streams) under g_players_mutex, with the same teardown invariant as Player::viewers (drop_registry_entry -> forget_mob_viewer_locked); MobTrack copied out under g_mobs_mutex so the sweep needs only the registry lock; announce_mob_locked for a new mob (summon, natural spawn); sweep_mob_viewers_locked once per tick, 48-block entry / 56-block drop; send_live_mobs for a joiner (in range only, recorded); death/despawn drops the set after the remove packet; the tick's fan-out builds each payload once and writes it to the mob's viewers only; set_mob_tracking + mob_tracking_report (public) and the shutdown line.",
+    "src/main.cpp": "PLUSMC_MOB_TRACKING_RANGE (default 48), PLUSMC_MOB_TRACKING_HYSTERESIS (default 8), PLUSMC_MOB_VISIBILITY=0 (the pre-slice arm, same binary); the report printed next to the chunk-sharing line.",
+    "bench/soak.py": "parses `shutdown: mob tracking: ...` into the record (mob_tracking: payloads, writes, writes_per_payload, pairings, peak_viewers) and prints it; no existing consumer's schema changes.",
+    "tests/mob_visibility_test.py (new) + CMakeLists.txt": "ctest mob-visibility. Two clients: a summon pairs both, one walks 70 blocks out (exactly one Remove Entities, the other viewer gets none), stands still (no flap), walks back (pairing burst + health again), then a second summon while it is away reaches nobody. The whole script runs again with PLUSMC_MOB_VISIBILITY=0, where none of those transitions may happen. Both runs also read the server's shutdown line.",
+    "docs/MOB_VISIBILITY.md (new)": "the mechanism, the wire contract, ranges/hysteresis, the knobs, the counters and how to read them, the test and its red check, the measured A/B and what is not modelled.",
+    "docs/PHASE5.md": "§4 subsection 'The mob half of the same gate', with the anchored record table.",
+    "README.md": "one paragraph + the doc in the layout list.",
+    "bench/baseline/2026-10-18-i5-4570-4bots-loop-mobvis-spread128-{on,off}-{1,2}.json": "the same-binary A/B records (on, off, off, on), each with its PLUSMC_* arm, sha and ambient load."
+  },
+  "verified": {
+    "build": "ninja -C build-buffy plusmc clean (no warnings from the added code); clang-format clean on every added line (checked by formatting those ranges and diffing).",
+    "tests after the final format pass": "ctest mob-visibility/mobs/mob-roster/mob-persistence-wire/villager-wire/join-churn 6/6; breeding-wire 1/1; earlier the same day tier-b-gate/projectile-wire/thrown-potion-wire/join/world-join/commands 7/7.",
+    "pre-slice arm": "the new test's second arm asserts no remove on the way out, no second pairing on the way back and the far summon reaching the far client; breeding-wire and villager-wire were also run with PLUSMC_MOB_VISIBILITY=0 and pass (the newborn burst and the villager pairing words had to keep working in the arm that skips the sweep).",
+    "red check": "PLUSMC_MOB_TRACKING_RANGE=1000 makes the gate inert without changing the arm; the test exits 1 at the walk-out step with 'B walked out of range but was never told to remove entity 3'. The legacy arm is the second half of the same check.",
+    "counters": "the new test's gated run reports 4 pairings and peak 2 viewers; the pre-slice run peak 0 and 0 pairings. The soak records parse the same line (`mob_tracking` in the JSON, printed in the summary).",
+    "docs": "tools/check_phase5_numbers.py docs/PHASE5.md -> 99 quoted numbers in 4 tables, rc 0 (the new table is anchored to the four records)."
+  },
+  "measured (deterministic)": {
+    "scene": "4 bots on a 128-block grid, view distance 1, generated world seed 42, natural spawning on, 25 s settle, 8 s window, one binary, arms alternating (on, off, off, on).",
+    "writes per payload": "on 0.16 / 0.22, off 3.61 / 3.56 (off is the player count, as expected: every payload reached everyone).",
+    "clientbound traffic": "on 1.3 / 1.5 KiB/s/bot, off 28.1 / 41.4 KiB/s/bot.",
+    "loaded TPS": "18.4 / 16.6 / 20.1 / 20.1 - unchanged, and not claimed as a win: the tick is chunk-generation-bound at this size and the box was at load 16-69."
+  },
+  "not_run_or_limitations": [
+    "A 60/200-bot A/B: every attempt was chunk-bound (a 12-bot spread scene fell to 1.2-2.0 TPS, a 60-bot one to 1.5) and the box went from load 4 to 99 during the 60-bot attempt. A larger mover-scale A/B still needs the quiet box review item #0 owes.",
+    "Linux/sanitizer run of the new test and the sweep: not run here.",
+    "One range for every mob rather than vanilla's per-type clientTrackingRange; the sweep is per tick rather than on chunk-section changes (the hysteresis covers the flip); spectators are not special-cased."
+  ],
+  "review_items": {
+    "#3 (interest management, the remainder)": "the player half was already landed; the mob half is this slice. What is left of the fan-out after it is the other entity relays (orbs, items, TNT, projectiles, thrown potions), which still broadcast their own way.",
+    "#4 (player -> viewer index)": "still open; the profile this slice started from shows the remaining mob cost is the sweep's O(players x mobs) distance check and the registry scans, neither of which a viewer index removes."
+  },
+  "files_released": true,
+  "blocked_on_nothing": true
+}

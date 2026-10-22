@@ -16,6 +16,7 @@
 //     vanilla's order,
 //   * the minecraft:enchantments item component: the value type, the sorting,
 //     same_item's isSameItemSameComponents rule, and the wire bytes both ways.
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <string>

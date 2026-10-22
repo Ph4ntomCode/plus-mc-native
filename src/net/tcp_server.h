@@ -18,10 +18,13 @@
 #endif
 
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <functional>
+#include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_set>
 
 #include "net/stream.h"
 
@@ -38,6 +41,15 @@ public:
   // Reads exactly `n` bytes. Returns false on EOF, timeout, or error.
   bool read_exact(uint8_t* out, size_t n) override;
   // Writes all `n` bytes. Returns false on error / closed peer.
+  //
+  // Serialized per connection: two threads writing this socket (a session
+  // thread answering and a tick thread relaying) must not interleave frame
+  // bytes, and there are hundreds of sockets — one mutex for all of them (the
+  // server used to hold a single global write lock in session.cpp) made every
+  // connection queue behind every other. The lock lives here, so every writer
+  // is covered whether it goes through the engine's write() helper or calls
+  // the framing layer directly. `read_exact` does not take it: only one thread
+  // reads a connection, and the send side never blocks a receive.
   bool write_all(const uint8_t* data, size_t n) override;
 
   void close();
@@ -47,6 +59,7 @@ public:
 
 private:
   int fd_ = -1;
+  std::mutex write_mu_;
 };
 
 // Accept loop. One handler call per accepted connection; each handler runs on
@@ -70,8 +83,19 @@ public:
   uint16_t port() const {
     return port_;
   }
-  // Stops the accept loop. In-flight handler threads are not joined (they end
-  // when their session finishes or the process exits).
+  // Stops the accept loop, then drains the in-flight handler threads before
+  // returning: it force-closes every still-registered connection (which is the
+  // event each session's read loop already handles) and waits for the handler
+  // threads to leave the registry.
+  //
+  // The wait is not a formality. The handler threads are detached and main()
+  // returns straight after this call, so with sessions still running static
+  // destruction would tear down the mutexes (and the world) they are still
+  // using — an abort, not a clean exit. A 200-bot mover soak reproduced exactly
+  // that ('mutex lock failed: Invalid argument', SIGABRT, main already back in
+  // its caller); the drain is what makes the shutdown graceful at scale. If a
+  // thread does not drain within the bound the old ordering is preserved and a
+  // warning is logged rather than hanging a host.
   void shutdown();
 
 private:
@@ -87,6 +111,15 @@ private:
   int wake_write_ = -1;
   std::atomic<bool> running_{false};
   std::thread accept_thread_;
+  // The connections whose handler threads are still running, and the fds they
+  // own. Registration happens in the accept loop *before* the handler thread is
+  // spawned and the erase happens under the same mutex *as* the close, so an fd
+  // in this set is always an open fd owned by a live thread — shutdown() can
+  // safely force it closed and then wait for the set to empty. Guarded by
+  // conns_mu_ (which shutdown() also waits on, via conns_cv_).
+  std::mutex conns_mu_;
+  std::condition_variable conns_cv_;
+  std::unordered_set<int> live_conns_;
 };
 
 } // namespace mc::net

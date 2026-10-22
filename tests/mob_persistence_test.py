@@ -8,9 +8,9 @@ to `<world>/mobs.dat` on save and adopted whole on load (world/mob_save.h), so a
 `BreedGoal`'s partner or a `FollowParentGoal`'s parent — both entity ids — does
 not die with the process. What this test drives over the real wire protocol:
 
-  * two cows are summoned, held still (a stone in each head cell: the same
-    technique breeding_test.py's follow section uses), fed to `setInLove`, and
-    pair;
+  * two cows are summoned, walled into their own cells (a one-block-thick stone
+    pen, the same technique breeding_test.py's follow section uses), fed to
+    `setInLove`, and pair;
   * `/mobs list` — this engine's own listing, one line per mob — shows each
     cow's entity id, its `love` countdown and `mate=` the *other* cow's id;
   * the server is shut down and restarted on the same world directory, and
@@ -21,10 +21,13 @@ not die with the process. What this test drives over the real wire protocol:
     `NextEntityId`), so an id the file holds can never be re-issued to a
     stranger while a restored goal still names it.
 
-The cows are held still on purpose: a buried pair can pair (the partner scan is
+The cows are held still on purpose: a penned pair can pair (the partner scan is
 an eight-block distance test and needs no movement) but can never close inside
 the three blocks `BreedGoal.tick` needs to breed, so the state under test cannot
-race into a birth during the restart. `PLUSMC_MOB_SPAWNING=0` keeps the natural
+race into a birth during the restart. The pen is not a burial: `Entity.move`
+lets a mob whose box overlaps a block walk out of it, so the hold is a ring of
+unwalkable neighbours (the stroll has nowhere to path), not a stone inside the
+mob's own box. `PLUSMC_MOB_SPAWNING=0` keeps the natural
 spawner out, so the population is exactly what this test summoned.
 
 Run: mob_persistence_test.py /path/to/plusmc
@@ -330,38 +333,82 @@ def gap(a, b):
     return ((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2) ** 0.5
 
 
-def hold_still(bot, eids, positions, rounds=3):
-    """A stone block in each mob's own *head* cell, then confirm it stopped.
+def pen_cells(center, levels, radius=2):
+    """The stone ring that walls the cell at `center` off: the outermost cells
+    at `radius` around it, at each of `levels` body cells, and nothing inside.
+
+    The default radius is 2, so the mob has a 3x3 interior to stand in and its
+    box never overlaps a wall: this save/load test reads the same position back
+    from a restart, and a mob whose box overlapped a wall at the save instant
+    would be unstuck on load (measured: a 1-cell pen lifted the cow to y=66).
+    The ring still stops the *pathfinder* — the partner outside is unreachable,
+    and the mob paces its interior — and it was a burial the collision rule
+    retired: `Entity.move` clips an axis only against the shape slices beyond
+    the box's leading face, so a block the box already overlaps is not a
+    collision at all and a buried mob walks out of its own cell
+    (tests/mob_test.cpp's `test_overlapping_box_walks_out` pins that).
+    """
+    cx, cy, cz = center
+    return [(cx + dx, cy + level, cz + dz)
+            for level in range(levels)
+            for dx in range(-radius, radius + 1)
+            for dz in range(-radius, radius + 1)
+            if max(abs(dx), abs(dz)) == radius]
+
+
+def place_cells(bot, cells, block="minecraft:stone"):
+    """Send one `/setblock` per cell and wait for every answer."""
+    for (bx, by, bz) in cells:
+        send_chat_command(bot, f"setblock {bx} {by} {bz} {block}")
+    packets = []
+    deadline = time.time() + 20.0
+    while feedback(packets).count("Changed the block") < len(cells) and time.time() < deadline:
+        packets += drain(bot, 0.3)
+    got = feedback(packets).count("Changed the block")
+    assert got == len(cells), f"{len(cells)} setblocks, {got} answers: {feedback(packets)}"
+    return packets
+
+
+def inside_pen(pos, cell, radius=2):
+    """Whether a mob stands inside the ring's interior (not "still": an in-love
+    cow keeps a live path to the partner outside and paces the pen, and against a
+    1-cell ring it bounces, so the claim to check is containment)."""
+    cx, cy, cz = cell
+    reach = radius - 0.5 - 0.45 + 0.05  # interior half-width minus the box
+    return (abs(pos[0] - (cx + 0.5)) <= reach and
+            abs(pos[2] - (cz + 0.5)) <= reach and
+            -0.05 <= pos[1] - cy <= 1.6)
+
+
+def hold_still(bot, eids, positions, levels=2, radius=2, rounds=3):
+    """Wall each mob into its own pen, then confirm it stayed inside.
 
     The cell comes from the mob's last position (`/summon`'s spawn packet, or a
-    position sync) and may be a fraction stale, so this buries, watches for two
-    seconds and re-buries anything still moving (up to `rounds`). A held pair
-    can still *pair* — the BreedGoal partner scan
-    is a distance test with no line-of-sight condition — but it can never close
-    inside the three blocks the breed itself needs, so no birth can race the
-    restart.
+    position sync) and may be a fraction stale, so this pens, watches for two
+    seconds and re-pens anything that left its ring (up to `rounds`). The ring
+    leaves the mob its interior air, so its box overlaps no wall and
+    `mob_place`'s unstuck pass is not in play; a held pair can still *pair* —
+    the BreedGoal partner scan is a distance test with no line-of-sight
+    condition — but with the rings six blocks apart and each interior three
+    wide, the closest the pair can stand is still outside the three blocks the
+    breed itself needs, so no birth can race the restart. The stone is part of
+    the saved world, so the pair is still penned after the restart too.
     """
-    buried = {}
+    pens = {}
     for _ in range(rounds):
-        changed = 0
         for eid in eids:
             pos = positions[eid]
-            cell = (math.floor(pos[0]), math.floor(pos[1]) + 1, math.floor(pos[2]))
-            if buried.get(eid) == cell:
+            cell = (math.floor(pos[0]), math.floor(pos[1]), math.floor(pos[2]))
+            if pens.get(eid) == cell:
                 continue
-            send_chat_command(bot, f"setblock {cell[0]} {cell[1]} {cell[2]} minecraft:stone")
-            buried[eid] = cell
-            changed += 1
-        packets = drain(bot, 0.8)
-        assert feedback(packets).count("Changed the block") == changed, (
-            f"every burial must land: {feedback(packets)}")
-        before = {eid: positions[eid] for eid in eids}
+            place_cells(bot, pen_cells(cell, levels, radius))
+            pens[eid] = cell
         deadline = time.time() + 2.0
         while time.time() < deadline:
             note_positions(drain(bot, 0.25), positions)
-        if all(gap(before[eid], positions[eid]) < 0.05 for eid in eids):
-            return buried
-    assert False, f"could not hold the mobs still: {positions} (buried {buried})"
+        if all(inside_pen(positions[eid], pens[eid], radius) for eid in eids):
+            return pens
+    assert False, (f"could not pen the mobs: {positions} (pens {pens})")
 
 
 def paired(mobs, a, b):
@@ -445,8 +492,8 @@ def main():
         # where the cow lands (`/summon`'s ring starts at +2 x), so the pair is
         # six blocks apart: comfortably outside the three blocks the breed
         # itself needs, which is what keeps the state under test from racing
-        # into a birth across the restart. The burial follows each summon at
-        # once, before the cow can stroll (`hold_still` re-buries if it did).
+        # into a birth across the restart. The pen follows each summon at
+        # once, before the cow can stroll (`hold_still` re-pens if it did).
         step("-> /summon cow 1, twice, six blocks apart")
         cows = []
         for player_x in (PLAYER_X, -5.5):
@@ -461,7 +508,7 @@ def main():
 
         # --- 2. hold them still, then feed both -------------------------------
         hold_still(bot, ids, positions)
-        step("-> a stone in each cow's head cell: paired but unable to close")
+        step("-> a stone pen around each cow: paired but unable to close")
         for eid in ids:
             # The player has to stand beside the cow it feeds: the interaction
             # range is 3.0 from the eyes to the box, and the pair is six apart.
@@ -541,11 +588,14 @@ def main():
             assert mobs2[eid]["age"] == 0, (mobs2[eid], before[eid])
             assert mobs2[eid]["mate"] == before[eid]["mate"], (
                 f"the breed partner reference must survive: {mobs2[eid]} vs {before[eid]}")
-            # The same mob stands in the same place: a fresh spawn (or a mob
-            # that fell through the reloaded floor) would not.
+            # The same mob stands in the same pen: it is in love and paces the
+            # three-wide interior its ring leaves (and bounces against the wall
+            # on the ticks the jump control fires), so the exact position is not
+            # a constant -- but a fresh spawn at the world spawn, or a mob that
+            # fell through the reloaded floor, would not be within a few blocks.
             moved = gap((mobs2[eid]["x"], mobs2[eid]["y"], mobs2[eid]["z"]),
                         (before[eid]["x"], before[eid]["y"], before[eid]["z"]))
-            assert moved < 0.25, (
+            assert moved < 3.0, (
                 f"eid {eid} moved {moved:.2f} blocks across the restart: "
                 f"{mobs2[eid]} vs {before[eid]}")
         step(f"  OK same ids {ids}, love {mobs2[ids[0]]['love']}/{mobs2[ids[1]]['love']}, "

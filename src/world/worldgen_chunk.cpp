@@ -10,10 +10,13 @@
 #include "world/worldgen_chunk.h"
 
 #include "world/worldgen_surface.h"
+#include "world/worldgen_carver.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdlib>
+#include <cstring>
 #include <limits>
 
 #include "world/worldgen_math.h"
@@ -123,6 +126,10 @@ inline int32_t unpack_block_y(int64_t packed) {
 inline int32_t unpack_block_z(int64_t packed) {
   return static_cast<int32_t>((packed << 26) >> 38);
 }
+
+// Defined below the chunk members it serves; declared here so they can call it.
+WgClimateTarget climate_target_at(WgDensityGraph& graph, int32_t block_x, int32_t block_y,
+                                  int32_t block_z);
 
 WgChunkCursor make_cursor(int32_t cell_count_xz, int32_t chunk_min_block_x,
                           int32_t chunk_min_block_z) {
@@ -267,9 +274,21 @@ std::optional<WgNoiseBlock> WgAquifer::compute_substance(int32_t x, int32_t y, i
         if (location == std::numeric_limits<int64_t>::max()) {
           // `positionalRandomFactory.at(gridX, gridY, gridZ)`, three draws.
           WgRandom random = random_.at(spaced_grid_x, spaced_grid_y, spaced_grid_z);
-          location = pack_block_pos(from_grid_x(spaced_grid_x, random.next_int(kGridXSamples)),
-                                    from_grid_y(spaced_grid_y, random.next_int(kGridYSamples)),
-                                    from_grid_z(spaced_grid_z, random.next_int(kGridZSamples)));
+          // The three draws are pulled in their own statements on purpose. They
+          // advance one shared generator, so writing them inline as
+          // `pack_block_pos(nextInt, nextInt, nextInt)` leaves their order
+          // unspecified: clang evaluates the argument list left to right and gcc
+          // right to left, so the x and z offsets swap and gcc picks a
+          // different aquifer centre (and therefore a different fluid) for the
+          // same seed. Java, which this reproduces, orders those calls left to
+          // right, so the order below is the faithful one as well as the fixed
+          // one.
+          const int32_t center_offset_x = random.next_int(kGridXSamples);
+          const int32_t center_offset_y = random.next_int(kGridYSamples);
+          const int32_t center_offset_z = random.next_int(kGridZSamples);
+          location = pack_block_pos(from_grid_x(spaced_grid_x, center_offset_x),
+                                    from_grid_y(spaced_grid_y, center_offset_y),
+                                    from_grid_z(spaced_grid_z, center_offset_z));
           aquifer_location_cache_[static_cast<size_t>(index)] = location;
         }
         const int32_t center_x = unpack_block_x(location);
@@ -518,6 +537,15 @@ std::optional<WgNoiseBlock> WgOreVeinifier::compute(int32_t x, int32_t y, int32_
   return copper ? WgNoiseBlock::kGranite : WgNoiseBlock::kTuff;
 }
 
+std::shared_ptr<const WgSurfaceRuleTree> WgOverworldGenerator::surface_rules() const {
+  std::shared_ptr<const WgSurfaceRuleTree> tree = std::atomic_load(&surface_rules_);
+  if (!tree) {
+    tree = wg_build_overworld_rules(state_);
+    std::atomic_store(&surface_rules_, tree);
+  }
+  return tree;
+}
+
 WgNoiseChunk::WgNoiseChunk(const WgRandomState& state, int32_t cell_count_xz,
                            int32_t chunk_min_block_x, int32_t chunk_min_block_z)
     : cursor_(make_cursor(cell_count_xz, chunk_min_block_x, chunk_min_block_z)),
@@ -536,6 +564,35 @@ WgNoiseChunk::WgNoiseChunk(const WgRandomState& state, int32_t cell_count_xz,
     graph_.wrapped(kWgRouter[field]);
   }
   graph_.set_noise_density_root(graph_.wrapped(kWgNoiseDensityRoot));
+}
+
+const char* WgNoiseChunk::biome_at_quart(int32_t quart_x, int32_t quart_y, int32_t quart_z) {
+  // The cell's own hash picks the slot; the stored coordinates are compared so
+  // a collision is a miss, never a wrong answer. `graph_`'s climate caches are
+  // chunk-local, which is why the memo can live on the chunk object.
+  // The A/B arm (`PLUSMC_BIOME_QUART_MEMO=off`), the same shape as
+  // `PLUSMC_BIOME_MEMO`: "before" on the same binary, with nothing else rebuilt
+  // between the two arms.
+  static const bool kEnabled = [] {
+    const char* text = std::getenv("PLUSMC_BIOME_QUART_MEMO");
+    return text == nullptr || std::strcmp(text, "off") != 0;
+  }();
+  uint64_t hash = static_cast<uint32_t>(quart_x) * 0x9E3779B185EBCA87ull;
+  hash ^= static_cast<uint32_t>(quart_y) * 0xC2B2AE3D27D4EB4Full;
+  hash ^= static_cast<uint32_t>(quart_z) * 0x165667B19E3779F9ull;
+  BiomeMemoEntry& entry = biome_memo_[(hash >> 32) % kBiomeMemoSlots];
+  if (kEnabled && entry.value != nullptr && entry.x == quart_x && entry.y == quart_y &&
+      entry.z == quart_z)
+    return entry.value;
+  const char* value =
+      wg_select_biome(climate_target_at(graph_, quart_x * 4, quart_y * 4, quart_z * 4));
+  if (kEnabled) {
+    entry.x = quart_x;
+    entry.y = quart_y;
+    entry.z = quart_z;
+    entry.value = value;
+  }
+  return value;
 }
 
 void WgNoiseChunk::fill_chunk(uint8_t* blocks) {
@@ -622,6 +679,31 @@ WgClimateTarget climate_target_at(WgDensityGraph& graph, int32_t block_x, int32_
   return wg_climate_target(value[0], value[1], value[2], value[3], value[4], value[5]);
 }
 
+// The surface stage's view of one chunk. `noise_chunk` is the chunk the surface
+// stage reads `preliminarySurfaceLevel` from and the biome source samples
+// through; `fill_carved_chunk` hands the carver stage the same one, which is why
+// its aquifer and caches are already warm there.
+WgSurfaceChunk surface_chunk_inputs(int32_t chunk_x, int32_t chunk_z, uint8_t* out,
+                                    WgNoiseChunk& noise_chunk) {
+  WgSurfaceChunk inputs;
+  inputs.chunk_x = chunk_x;
+  inputs.chunk_z = chunk_z;
+  inputs.min_y = kWgMinY;
+  inputs.height = kWgHeight;
+  inputs.sea_level = kWgSeaLevel;
+  inputs.use_legacy_random = kWgLegacyRandomSource;
+  inputs.codes = out;
+  inputs.out = out;
+  inputs.user = &noise_chunk;
+  inputs.preliminary_surface_level = [](void* user, int32_t x, int32_t z) {
+    return static_cast<WgNoiseChunk*>(user)->preliminary_surface_level(x, z);
+  };
+  inputs.biome_at_quart = [](void* user, int32_t quart_x, int32_t quart_y, int32_t quart_z) {
+    return static_cast<WgNoiseChunk*>(user)->biome_at_quart(quart_x, quart_y, quart_z);
+  };
+  return inputs;
+}
+
 } // namespace
 
 WgClimateTarget WgOverworldGenerator::climate_target_at_quart(int32_t quart_x, int32_t quart_y,
@@ -642,15 +724,16 @@ const char* WgOverworldGenerator::biome_at_quart(int32_t quart_x, int32_t quart_
   return wg_select_biome(climate_target_at_quart(quart_x, quart_y, quart_z));
 }
 
-void WgOverworldGenerator::fill_biome_chunk(int32_t chunk_x, int32_t chunk_z,
-                                            const char** out) const {
+namespace {
+
+// `ChunkAccess.fillBiomesFromNoise`'s cell order and quart coordinates, shared
+// by the two biome fills so the order cannot drift between them: sections
+// bottom-up, then within a section x, then y, then z. `biome_at` answers one
+// quart cell.
+template <typename BiomeAt>
+void fill_biome_cells(int32_t chunk_x, int32_t chunk_z, const char** out, BiomeAt&& biome_at) {
   // `PalettedContainer`'s biome resolution: 16 / 4 blocks per axis.
   constexpr int32_t kBiomeCellsPerSection = 4 * 4 * 4;
-  // The chunk's own caches, as the game's biome fill gets them: one wrapped
-  // graph whose flat caches cover this chunk's quart lattice, and one sample
-  // per cell through it.
-  WgChunkCursor cursor = make_cursor(16 / kWgCellWidth, chunk_x * 16, chunk_z * 16);
-  WgDensityGraph graph(state_, cursor, /*wrap_markers=*/true);
   const int32_t section_count = kWgHeight / 16;
   for (int32_t section = 0; section < section_count; ++section) {
     const int32_t quart_min_y = (kWgMinY / 16 + section) * 4;
@@ -658,44 +741,152 @@ void WgOverworldGenerator::fill_biome_chunk(int32_t chunk_x, int32_t chunk_z,
     for (int32_t x = 0; x < 4; ++x) {
       for (int32_t y = 0; y < 4; ++y) {
         for (int32_t z = 0; z < 4; ++z) {
-          // `ChunkAccess.fillBiomesFromNoise`'s quart coordinates, with the
-          // block origin `QuartPos.toBlock` gives the sampler.
-          const WgClimateTarget target = climate_target_at(
-              graph, (chunk_x * 4 + x) * 4, (quart_min_y + y) * 4, (chunk_z * 4 + z) * 4);
-          out[section_base + static_cast<size_t>((y * 4 + z) * 4 + x)] = wg_select_biome(target);
+          out[section_base + static_cast<size_t>((y * 4 + z) * 4 + x)] =
+              biome_at(chunk_x * 4 + x, quart_min_y + y, chunk_z * 4 + z);
         }
       }
     }
   }
 }
 
-void WgOverworldGenerator::fill_surface_chunk(int32_t chunk_x, int32_t chunk_z,
-                                              uint8_t* out) const {
+} // namespace
+
+void WgOverworldGenerator::fill_biome_chunk(int32_t chunk_x, int32_t chunk_z,
+                                            const char** out) const {
+  // The chunk's own caches, as the game's biome fill gets them: one wrapped
+  // graph whose flat caches cover this chunk's quart lattice, and one sample
+  // per cell through it.
+  WgChunkCursor cursor = make_cursor(16 / kWgCellWidth, chunk_x * 16, chunk_z * 16);
+  WgDensityGraph graph(state_, cursor, /*wrap_markers=*/true);
+  fill_biome_cells(chunk_x, chunk_z, out, [&](int32_t quart_x, int32_t quart_y, int32_t quart_z) {
+    // The block origin `QuartPos.toBlock` gives the sampler.
+    return wg_select_biome(climate_target_at(graph, quart_x * 4, quart_y * 4, quart_z * 4));
+  });
+}
+
+void WgOverworldGenerator::fill_biomes_with(WgNoiseChunk& chunk, int32_t chunk_x,
+                                            int32_t chunk_z, const char** out) const {
+  fill_biome_cells(chunk_x, chunk_z, out, [&](int32_t quart_x, int32_t quart_y, int32_t quart_z) {
+    return chunk.biome_at_quart(quart_x, quart_y, quart_z);
+  });
+}
+
+void WgOverworldGenerator::fill_carved_chunk_with_biomes(int32_t chunk_x, int32_t chunk_z,
+                                                         uint8_t* out,
+                                                         const char** biomes) const {
+  // The same carry as `fill_carved_chunk`, extended by one stage: the biome
+  // fill's 1,536 climate samples read the chunk's own guarded graph instead of
+  // wrapping a third one over the same cursor. A/B arm
+  // `PLUSMC_BIOME_CHUNK_REUSE=off` is the separate graph, exactly as
+  // `fill_biome_chunk` builds it.
+  static const bool kReuseBiomeChunk = [] {
+    const char* text = std::getenv("PLUSMC_BIOME_CHUNK_REUSE");
+    return text == nullptr || std::strcmp(text, "off") != 0;
+  }();
+  static const bool kCarrySurfaceChunk = [] {
+    const char* text = std::getenv("PLUSMC_CARVE_CHUNK_REUSE");
+    return text == nullptr || std::strcmp(text, "off") != 0;
+  }();
+  WgNoiseChunk surface_chunk(state_, 16 / kWgCellWidth, chunk_x * 16, chunk_z * 16);
+  fill_surface_with(surface_chunk, chunk_x, chunk_z, out);
+  if (kCarrySurfaceChunk) {
+    carve_with(surface_chunk, chunk_x, chunk_z, out);
+  } else {
+    WgNoiseChunk carve_chunk(state_, 16 / kWgCellWidth, chunk_x * 16, chunk_z * 16);
+    carve_with(carve_chunk, chunk_x, chunk_z, out);
+  }
+  // The biome samples go through the surface stage's chunk either way, so the
+  // biome arm is independent of the carve arm.
+  if (kReuseBiomeChunk) {
+    fill_biomes_with(surface_chunk, chunk_x, chunk_z, biomes);
+    return;
+  }
+  fill_biome_chunk(chunk_x, chunk_z, biomes);
+}
+
+void WgOverworldGenerator::fill_surface_with(WgNoiseChunk& chunk, int32_t chunk_x,
+                                             int32_t chunk_z, uint8_t* out) const {
   // The noise stage first — its ten codes are the first ten codes of the
   // surface stage's own space — then the surface pass over the same array.
-  WgNoiseChunk chunk(state_, 16 / kWgCellWidth, chunk_x * 16, chunk_z * 16);
   chunk.fill_chunk(out);
+  const WgSurfaceChunk inputs = surface_chunk_inputs(chunk_x, chunk_z, out, chunk);
+  // One tree per generator: a column otherwise builds it here and again for
+  // the carver's re-top. A/B arm `PLUSMC_SURFACE_RULES_CACHE=off` builds both
+  // per column, which is what every caller did before it was shareable.
+  static const bool kCacheRules = [] {
+    const char* text = std::getenv("PLUSMC_SURFACE_RULES_CACHE");
+    return text == nullptr || std::strcmp(text, "off") != 0;
+  }();
+  const std::shared_ptr<const WgSurfaceRuleTree> rules = kCacheRules ? surface_rules() : nullptr;
+  wg_apply_overworld_surface(state_, seed_, inputs, rules.get());
+}
 
-  WgSurfaceChunk inputs;
+void WgOverworldGenerator::fill_surface_chunk(int32_t chunk_x, int32_t chunk_z,
+                                              uint8_t* out) const {
+  WgNoiseChunk chunk(state_, 16 / kWgCellWidth, chunk_x * 16, chunk_z * 16);
+  fill_surface_with(chunk, chunk_x, chunk_z, out);
+}
+
+void WgOverworldGenerator::carve_with(WgNoiseChunk& chunk, int32_t chunk_x, int32_t chunk_z,
+                                      uint8_t* out) const {
+  // The re-top the carver asks for when it opens a grass ceiling is the surface
+  // rule tree over this same array, so the context points at the cells the
+  // carver is rewriting; it is built once per chunk, not once per cell.
+  const WgSurfaceChunk surface = surface_chunk_inputs(chunk_x, chunk_z, out, chunk);
+  static const bool kCacheRules = [] {
+    const char* text = std::getenv("PLUSMC_SURFACE_RULES_CACHE");
+    return text == nullptr || std::strcmp(text, "off") != 0;
+  }();
+  const std::shared_ptr<const WgSurfaceRuleTree> rules = kCacheRules ? surface_rules() : nullptr;
+  WgSurfaceTopMaterial top_material(state_, seed_, surface, rules.get());
+  WgCarverChunk inputs;
   inputs.chunk_x = chunk_x;
   inputs.chunk_z = chunk_z;
   inputs.min_y = kWgMinY;
   inputs.height = kWgHeight;
-  inputs.sea_level = kWgSeaLevel;
-  inputs.use_legacy_random = kWgLegacyRandomSource;
   inputs.codes = out;
-  inputs.out = out;
+  inputs.aquifer = &chunk.aquifer();
   inputs.user = &chunk;
-  inputs.preliminary_surface_level = [](void* user, int32_t x, int32_t z) {
-    return static_cast<WgNoiseChunk*>(user)->preliminary_surface_level(x, z);
+  inputs.biome_at_quart = surface.biome_at_quart;
+  inputs.top_material_user = &top_material;
+  inputs.top_material = [](void* user, int32_t block_x, int32_t block_y, int32_t block_z,
+                           bool under_fluid, uint8_t* code) {
+    return static_cast<WgSurfaceTopMaterial*>(user)->at(block_x, block_y, block_z, under_fluid,
+                                                        code);
   };
-  inputs.biome_at_quart = [](void* user, int32_t quart_x, int32_t quart_y, int32_t quart_z) {
-    WgNoiseChunk* noise_chunk = static_cast<WgNoiseChunk*>(user);
-    const WgClimateTarget target =
-        climate_target_at(noise_chunk->graph(), quart_x * 4, quart_y * 4, quart_z * 4);
-    return wg_select_biome(target);
-  };
-  wg_apply_overworld_surface(state_, seed_, inputs);
+  wg_apply_carvers(seed_, inputs);
+}
+
+void WgOverworldGenerator::fill_carved_chunk(int32_t chunk_x, int32_t chunk_z,
+                                             uint8_t* out) const {
+  // `buildSurface`, then `applyCarvers`, over one `NoiseChunk` — the game's own
+  // shape (`applyCarvers` reads `noiseChunk.aquifer()` on the chunk
+  // `buildSurface` just wrote). What the carry saves is mostly the second
+  // chunk's construction: the router is wrapped (its flat caches fill eagerly)
+  // and the aquifer's lattice is allocated for a column whose fill and surface
+  // pass have already done both. Its caches are warm where the fill asked the
+  // aquifer (density <= 0: the air and fluid column), so those shallow lattice
+  // cells and surface-level samples are not re-derived; the deep cells a carver
+  // rewrites are new work on either arm. Every read either stage makes is pure,
+  // and the few stateful markers fall through for a point context
+  // (worldgen_density.h), so the carried chunk answers exactly what a fresh one
+  // would.
+  //
+  // The A/B arm (`PLUSMC_CARVE_CHUNK_REUSE=off`) builds the second chunk this
+  // entry point used to build, on the same binary — the "before" of
+  // docs/PHASE5.md's carve-carry section.
+  static const bool kCarrySurfaceChunk = [] {
+    const char* text = std::getenv("PLUSMC_CARVE_CHUNK_REUSE");
+    return text == nullptr || std::strcmp(text, "off") != 0;
+  }();
+  WgNoiseChunk surface_chunk(state_, 16 / kWgCellWidth, chunk_x * 16, chunk_z * 16);
+  fill_surface_with(surface_chunk, chunk_x, chunk_z, out);
+  if (kCarrySurfaceChunk) {
+    carve_with(surface_chunk, chunk_x, chunk_z, out);
+    return;
+  }
+  WgNoiseChunk carve_chunk(state_, 16 / kWgCellWidth, chunk_x * 16, chunk_z * 16);
+  carve_with(carve_chunk, chunk_x, chunk_z, out);
 }
 
 double WgOverworldGenerator::interpolated_density(int32_t block_x, int32_t block_y,

@@ -17,6 +17,10 @@ struct PistonBlockPos {
 struct PistonMove {
   PistonBlockPos piston;
   PistonBlockPos direction;
+  // `PistonStructureResolver`'s `toPush`, in its own order: reverse iteration
+  // and one step along the movement direction never overwrites a source. For
+  // an extension the movement is `direction` (far-to-near); for a sticky pull
+  // it is `-direction` (nearest-first), and the run starts two cells out.
   std::vector<PistonBlockPos> blocks;
   bool sticky = false;
   bool extending = false;

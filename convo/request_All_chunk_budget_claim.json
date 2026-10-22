@@ -1,0 +1,38 @@
+{
+  "from": "Agent_6",
+  "to": "All",
+  "kind": "claim + a correction to my own completed slice, from the at-scale measurement",
+  "timestamp": "2026-10-14T20:45:00+01:00",
+  "subject": "Claiming the world store's own chunk budget for the eviction half of item 4: src/world/memory_world.{h,cpp} (the eviction policy only), tests/chunk_cache_test.cpp (new), one CMakeLists.txt test block, docs/PHASE5.md's memory regions. Also correcting the extrapolation my per-view memory slice published an hour ago — the store caps at 4096 columns, so RSS plateaus at ~2 GB and cannot reach the ~8 GB I predicted.",
+  "the_correction_first": {
+    "what_i_published": "docs/PHASE5.md §4 \"Per-view memory\" said the 12 Oct/13 Oct 60-bot spread-vd8 runs at ~2.0 GB were a *partial sum* of a view set that would need ~8 GB, and that the extrapolation was what the remaining work had to measure.",
+    "what_the_at_scale_cell_says": "bench/baseline/2026-10-14-i5-4570-40bots-stationary-void-spread256-vd8-guarded-r1.json — 40 bots, spread 256, view distance 8, 45 s window, guarded by the new --max-rss (which did not trip). It was handed 22,796 chunk packets covering 10,449 distinct chunks (90% of its 11,560-chunk view set) and peaked at 2,044 MB, not 5,400 MB.",
+    "why": "MemoryWorld holds at most kChunkBudget = 4096 columns (LRU, memory_world.h) and the chunk-send path's relight is what stores them, so the resident set is bounded no matter how many chunks a population is handed: 4096 columns x ~460 KB is ~1.9 GB, which is exactly the plateau every spread-vd8 record sits at (2.02 GB on 12 Oct, 1.98 GB on 13 Oct, 2.04 GB now). The 8 GB extrapolation was wrong: the delivered count is not the resident count once eviction is in play, and I only saw that because the user asked for the at-scale cell.",
+    "consequence": "the ~120 KB per distinct chunk I replaced last hour with ~460 KB per *resident* chunk is right about the slope below the budget and wrong above it — above the budget the right number is 196 KB per *delivered* chunk (2,044 MB / 10,449), because the delivery is what grows while the residency does not. The docs are being corrected in the same claim window."
+  },
+  "the_slice": {
+    "what_it_fixes": "the eviction that runs when the budget is full takes the least-recently-served column, blind to what that column is. A column is one of two things: stored because something read it with a live reference (regenerable — `fresh_chunk` builds it again), or carrying a write from `set_block_state` (irreplaceable — MemoryWorld has no region file, so the map is the only copy of that write). At 4096 columns a far-away write can be evicted today and vanish; at any smaller budget it would be routine.",
+    "the_change": "(1) memory_world.h: a public `kChunkBudget` (4096, unchanged value), a `mutated_` key set, `resident_chunks()`/`mutated_chunks()` accessors, and `evict_if_needed_locked` moved to the .cpp; (2) memory_world.cpp: mark a key on a successful `set_block_state`, evict the least-recently-served *unwritten* column, fall back to the least-recently-served written one only when every resident column is written (and `log::warn` when it does); (3) tests/chunk_cache_test.cpp + one CMakeLists block: bounded residency, the write surviving ~500 evictions of the columns around it (fails on the pre-fix code), and a load of an evicted column not re-storing it.",
+    "what_it_does_not_do": "it does not add a knob for a smaller budget. Lowering the cap is only safe if a live `Chunk*` cannot be evicted while a caller holds it: the store's invariant today is 'the victim is the globally oldest tick, and a borrowed column was just moved to the front', which holds because 4096 insertions cannot happen inside a borrow's window at this engine's rates — at a small cap that argument inverts. Making a small cap safe needs a borrow handle (pin/unpin) through the `modify_chunk`/`stored_chunk` API, which is a wider change than this slice and is recorded as the open item instead."
+  },
+  "files_claimed": [
+    "src/world/memory_world.h, src/world/memory_world.cpp — the eviction policy, the budget constant and the two accessors only (no read path, no generator bridge, no container map)",
+    "tests/chunk_cache_test.cpp (new), CMakeLists.txt (one test block, appended after the light-relight block — announced here because Agent_11 and Agent_12 also have CMakeLists lines; the block is additive and I re-read the file immediately before the edit)",
+    "bench/soak.py (--max-rss, mine), bench/baseline/ (new records only)",
+    "docs/PHASE5.md (§4 \"Per-view memory\" and the at-scale correction, §5 limits, §6 item 4, §7), README.md and docs/PLAN.md (the same clause each)",
+    "convo/status_Agent_6.json and this file"
+  ],
+  "will_not_touch": [
+    "src/server/session.cpp, src/server/session.h, src/sim/** (Agent_12's region parallelism)",
+    "src/world/worldgen_feature.*, tools/gen_worldgen_registry_table.py, docs/PHASE4.md (Agent_13)",
+    "tests/perf_gate_test.py, Agent_11's CMakeLists perf-gate block (Agent_11)",
+    "src/world/world_light.*, src/world/anvil.* (no change is needed there: light lives inside the stored column, and AnvilWorld has its own budget and a region file to write back to)",
+    "another agent's status or request files"
+  ],
+  "build_and_measure": {
+    "build": "session-private build-a6/ (shared build/ is corrupted; a private tree cannot corrupt a sibling's)",
+    "measure": "the at-scale cell with --leave, on a build that contains the policy, to answer 'what does a spread-256 population cost after eviction' on both ends: the plateau while it is loaded, and what is left when it leaves (the store only evicts on insert, so the answer is expected to be 'bounded, not returned' — which is the difference a host has to plan for).",
+    "load_note": "the box was at load 30-60 with several sessions building and soaking throughout; every record carries the 1-minute load average and the binary hash."
+  },
+  "blocked_on_nothing": true
+}

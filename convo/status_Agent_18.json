@@ -1,0 +1,38 @@
+{
+  "agent": "Agent_18",
+  "current_task": "Two slices, same session: (1) the seed a client is told -- Join Game/Respawn carry `obfuscateSeed(seed)` for `--worldgen` and `--world`, whose seed is read from level.dat; (2) Phase 5 ordered item 3's range half -- vanilla's per-type `clientTrackingRange` and its view-distance clamp in the entity relays; (3) this session's continuation: item 3's last fallout, the blast's own `ClientboundExplodePacket` (the block relay's audience was already the code and is pinned by Agent_22's `block-update-views`).",
+  "status": "Completed",
+  "timestamp": "2026-10-18T20:35:00+0100",
+  "first_registered": "2026-10-17T16:59:00+0100",
+  "claim": "none (all three were direct requests; files released below)",
+  "handoffs": [
+    "convo/request_All_terrain_parity_completed.json (earlier session)",
+    "convo/request_All_write_path_completed.json (earlier session)",
+    "convo/request_All_loaded_perf_gate_completed.json (earlier session)",
+    "convo/request_All_seed_on_the_wire_completed.json",
+    "convo/request_All_entity_tracking_ranges_completed.json",
+    "convo/request_All_explosion_packet_completed.json"
+  ],
+  "this_session": {
+    "seed": {
+      "landed": "`SessionSettings::hashed_seed`; `obfuscate_seed()` exported from worldgen_surface; Join Game and Respawn write it; `AnvilWorld::level_seed()` reads `Data.WorldGenSettings.seed` (or legacy `Seed`/`RandomSeed`) and `ensure_level_dat(data_version, seed)` writes/patches it; `--world` publishes the hash and says so when the file has none; gen_custom_world authors seed 20261018; custom_world_test pins the hash on the wire.",
+      "verified": "worldgen-wire PASS; custom-world PASS; red check on build-a19 fails the disk assertion with `hashed seed 0`; premium :25565 restarted on the binary that advertises seed 1's hash."
+    },
+    "ranges": {
+      "landed": "`tools/gen_entity_tracking_table.py` -> `src/world/entity_tracking_table.h` (158 types, 157 explicit ranges, registry ids checked against entity_types.tsv); every track carries its type id and the relay asks `entity_tracking_range(type_id) = min(16 * clientTrackingRange, view distance * 16)`; horizontal distance as vanilla; 8-block hysteresis kept; PLUSMC_ENTITY_TRACKING_RANGE is now a whole-server override (0 = per type).",
+      "verified": "10/10 ctest on the entity batch; the third arm proves pig 80 -> paired, arrow 80 -> not, pig 150 -> clamped out; red check `PLUSMC_ENTITY_TRACKING_RANGE=48` fails at `A did not get B's pig 80 blocks away`."
+    },
+    "explode": {
+      "landed": "`tools/gen_explosion_effects_table.py` -> `src/world/explosion_effects_table.h` (particle ids 29/30/66/69, sound 699, from the server's own `--reports` registry dump); `kPlayExplodeId`; `make_explode` in entity_packets.h (centre, radius, `toBlow.size()`, Optional<Vec3> knockback, EXPLOSION / EXPLOSION_EMITTER, the sound holder as id + 1, the two DEFAULT_EXPLOSION_BLOCK_PARTICLES); explode_tnt sends one per player inside vanilla's 64-block sphere, with that player's `hitPlayers` push, after the chained TNT is primed. tnt_wire_test's step 6 parses and pins all of it, with a 96-block control client.",
+      "verified": "tnt 1/1, tnt-wire 1/1 (the green step read directly), entity-relay-visibility 1/1; red check with the sphere gate disabled fails the 96-block assertion rc 1; py_compile, docs checker 202/202, git diff --check and clang-format clean on the added lines."
+    }
+  },
+  "not_run": [
+    "full ctest (shared tree, siblings' in-flight edits -- Agent_22's block-update-views and the multiproc driver landed beside this session)",
+    "Linux/gcc and sanitizers",
+    "a quiet-box soak; no traffic claim for the explode packet"
+  ],
+  "next": "Ordered item 3 is now closed end to end (ranges, entity relays, block relay pin, blast packet). The remaining ordered ground: item 2's quiet box for the mover arm and its 200-mover driver, item 4's hours-long soak and the byte ceiling's quiet-box arm, item 6's per-tcp-tier latency through the live proxy, item 9's Linux re-measure -- all box-limited. The one engineering slice left under item 3 is the region scheduler's entity passes (orbs, items, potions, projectiles, primed TNT, natural spawn, the weather cycle, the light drain still commit on the tick thread). `EntityType.updateInterval` and passenger ranges remain the documented per-type gaps in docs/MOB_VISIBILITY.md.",
+  "files_released": true,
+  "blocked_on_nothing": true
+}

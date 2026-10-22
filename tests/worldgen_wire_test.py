@@ -2,32 +2,48 @@
 """Phase-4 milestone-K integration test: --worldgen streams real overworld
 terrain to a joining client.
 
-The server generates chunks from its own noise-stage port (seed 42); a raw
-26.2 client joins and the spawn chunk batch is decoded with the independent
-Python decoder (tools/chunk_decode.py). Assertions:
+The server serves the post-carver overworld column (noise, biomes, the surface
+rules and `applyCarvers` — the stage `NoiseBasedChunkGenerator.applyCarvers`
+leaves behind); a raw 26.2 client joins and the spawn chunk batch is decoded
+with the independent Python decoder (tools/chunk_decode.py). Assertions:
 
-  1. login + configuration proceed as in the other join tests, and the batch is
-     the advertised view square (--view-distance 1 -> 9 chunks)
+  1. login + configuration proceed as in the other join tests, the batch is
+     the advertised view square (--view-distance 1 -> 9 chunks), and Join
+     Game's `hashedSeed` is `obfuscateSeed(42)` (the hash, not the seed, which
+     is what vanilla advertises and what the client's biome manager samples by)
   2. every body is real terrain (not the 1104-byte void fallback) and parses
   3. chunks (0,0) and (-1,-1) are *cell for cell* the committed vanilla dumps
-     (tests/fixtures/worldgen/noise_seed42_*.bin.gz): 16 x 16 x 384 cells each,
-     mapped from network block-state ids back to the fixture's noise codes
+     (tests/fixtures/worldgen/carved_seed42_*.bin.gz): 16 x 16 x 384 cells
+     each, every network block-state id resolved through the server's own
+     table (src/world/block_states.h) back to the canonical state name the
+     dump recorded — same block, same properties, block for block
   4. their three client heightmaps are the heights the blocks imply, column for
      column (the derived store is current on the wire, not a stale zero array)
   5. every section's 4 x 4 x 4 biome cells are the biome source's own answers
      (tests/fixtures/worldgen/biomes_seed42_*.tsv), cell for cell, with the
-     network ids looked up in the same advertised registry the server reads
+     network ids looked up in the same advertised registry the server reads —
+     same biome, cell for cell
   6. light is computed for the streamed terrain: sky light fills the open air
-     above the ocean, and no block light is emitted (nothing in the stage
-     glows)
+     above the ocean, and no block light is emitted (the only emissive state
+     the carve stage writes is lava, below the carvers' lava level, and
+     neither fixture chunk carries any)
   7. keep-alives flow and SIGTERM -> clean exit 0
+
+The parity boundary is vanilla's post-carver chunk, not its final decorated
+one: the server's default world is the decorated one (ore, trees, lakes), and
+this test asks the same binary for the carved arm (`PLUSMC_WORLDGEN_STAGE=carved`)
+because this port's decoration stream is its own and has no vanilla dump to
+compare against. `docs/WORLDGEN_PARITY.md` records that gap; the blocks the
+carved arm serves — caves included — are byte-for-byte the game's own.
 
 Usage: worldgen_wire_test.py /path/to/plusmc /path/to/tests/fixtures
 """
 import gzip
+import hashlib
 import json
 import os
 import pathlib
+import re
 import struct
 import subprocess
 import sys
@@ -47,14 +63,22 @@ HOST = "127.0.0.1"
 PLAYER = "GenBob"
 SEED = "42"
 VIEW_DISTANCE = 1
-HEIGHT = 384  # the noise stage's cell height; fixture layout below
+HEIGHT = 384  # the column height; fixture layout below
 
-# Network block-state id -> the noise code the fixture dump uses.  The ids are
-# the full table's own (world/block_states.h): air 0, stone 1, granite 2,
-# water level=0 86, lava level=0 102, deepslate iron ore 132, tuff 23452,
-# copper ore 27790, raw iron block 32070, raw copper block 32071.
-ID_TO_CODE = {0: 0, 1: 1, 86: 2, 102: 3, 2: 4, 27790: 5, 32071: 6, 23452: 7,
-              132: 8, 32070: 9}
+# The canonical state name -> clientbound network id, read from the table the
+# server itself encodes with (src/world/block_states.h, generated from the 26.2
+# server jar).  Reading it instead of listing the surface states by hand keeps
+# the comparison honest when the surface stage gains a material: a state with no
+# entry fails the test rather than being silently skipped.
+def block_state_ids() -> dict:
+    text = (REPO / "src" / "world" / "block_states.h").read_text()
+    entries = re.findall(r'\{"([^"]+)", "([^"]*)", (\d+)\}', text)
+    assert len(entries) == 32366, f"block state table parse: {len(entries)} entries"
+    table = {}
+    for name, properties, state_id in entries:
+        key = name if not properties else f"{name}[{properties}]"
+        table[key] = int(state_id)
+    return table
 
 
 def read_fixture(name: str) -> bytes:
@@ -65,6 +89,27 @@ def read_fixture(name: str) -> bytes:
 def fixture_code(data: bytes, x: int, y: int, z: int) -> int:
     """`[(x*16 + z)*HEIGHT + (y - -64)]`, the dump's own layout."""
     return data[(x * 16 + z) * HEIGHT + (y + 64)]
+
+
+def stage_fixture(stage: str, chunk_x: int, chunk_z: int):
+    """The committed dump for one stage and chunk, plus its own code ->
+    canonical state name map (`<stage>_meta.tsv` row, code assigned in first
+    appearance order so it only decodes its own file)."""
+    with open(FIXTURES / "worldgen" / f"{stage}_meta.tsv", encoding="utf-8") as f:
+        for line in f:
+            if not line or line.startswith("#"):
+                continue
+            fields = line.rstrip("\n").split("\t")
+            if (int(fields[1]), int(fields[2])) != (chunk_x, chunk_z):
+                continue
+            code_names = {}
+            for pair in fields[8].split(","):
+                code, name = pair.split("=", 1)
+                code_names[int(code)] = name
+            data = read_fixture(f"{stage}_seed42_c{chunk_x}_{chunk_z}.bin.gz")
+            assert len(data) == 16 * 16 * HEIGHT, len(data)
+            return data, code_names
+    raise AssertionError(f"no {stage}_meta.tsv row for chunk ({chunk_x},{chunk_z})")
 
 
 def decode_cells(section: dict) -> list:
@@ -162,15 +207,22 @@ def compare_biomes(dec: dict, biomes: dict, ids: dict, chunk_x: int, chunk_z: in
     print(f"{label}: 1536 biome cells match the vanilla dump")
 
 
-def compare_cells(dec: dict, fixture: bytes, label: str) -> None:
+def compare_cells(dec: dict, fixture: bytes, code_names: dict, ids: dict,
+                  label: str) -> None:
+    """Every one of the chunk's 98304 cells, as canonical state names.  The
+    wire's palette carries network ids; the fixture carries its own codes.  Both
+    sides name a state, and the names are what must agree: same seed, same
+    block, same properties."""
+    id_names = {state_id: name for name, state_id in ids.items()}
+    assert len(id_names) == len(ids), "block state table has duplicate ids"
     mismatches = 0
     unknown = 0
     first = []
     for sy, section in enumerate(dec["sections"]):
         cells = decode_cells(section)
         for i, block_id in enumerate(cells):
-            code = ID_TO_CODE.get(block_id)
-            if code is None:
+            got = id_names.get(block_id)
+            if got is None:
                 unknown += 1
                 if len(first) < 5:
                     first.append(f"state {block_id}")
@@ -178,30 +230,34 @@ def compare_cells(dec: dict, fixture: bytes, label: str) -> None:
             local_y, rem = divmod(i, 256)
             z, x = divmod(rem, 16)
             y = -64 + sy * 16 + local_y
-            if code != fixture_code(fixture, x, y, z):
+            want = code_names[fixture_code(fixture, x, y, z)]
+            if got != want:
                 mismatches += 1
                 if len(first) < 5:
-                    first.append(f"({x},{y},{z}) got code {code} want "
-                                 f"{fixture_code(fixture, x, y, z)}")
+                    first.append(f"({x},{y},{z}) got {got} want {want}")
     assert unknown == 0, f"{label}: unknown block states {first}"
     assert mismatches == 0, f"{label}: {mismatches}/98304 cells differ: {first}"
-    print(f"{label}: 98304 cells match the vanilla dump")
+    print(f"{label}: 98304 blocks match the vanilla dump, state for state")
 
 
-def compare_heightmaps(dec: dict, fixture: bytes, label: str) -> None:
+def compare_heightmaps(dec: dict, fixture: bytes, code_names: dict, label: str) -> None:
     # The encoder's committed order: MOTION_BLOCKING_NO_LEAVES, MOTION_BLOCKING,
     # WORLD_SURFACE (types 5, 4, 1).
     assert [t for t, _ in dec["heightmaps"]] == [5, 4, 1], [t for t, _ in dec["heightmaps"]]
     # 384 cells -> 9 bits per entry (Heightmap(<height+1>)).
     values = {t: decode_heightmap(longs, 9) for t, longs in dec["heightmaps"]}
-    # Both fixture chunks carry only air, stone and water, all of which count
-    # for all three maps (stone blocks motion, water is a fluid, neither is
-    # air), so each map's expected value is the column's top non-air cell + 1.
+    # Every non-air state the surface and carve stages write either blocks
+    # motion or is a fluid (water, lava), so all three maps agree with each
+    # other here and each expected value is the column's top non-air cell + 1.
     checked = 0
+    def is_air(x: int, y: int, z: int) -> bool:
+        # A code's meaning is per-file (0 is air in the noise dumps, bedrock in
+        # the surface and carved ones), so the name, not the code, decides.
+        return code_names[fixture_code(fixture, x, y, z)] == "minecraft:air"
+
     for z in range(16):
         for x in range(16):
-            top = max((y for y in range(-64, 320) if fixture_code(fixture, x, y, z)),
-                      default=None)
+            top = max((y for y in range(-64, 320) if not is_air(x, y, z)), default=None)
             want = 0 if top is None else top + 1 + 64  # relative to min_y
             for t in (5, 4, 1):
                 got = values[t][z * 16 + x]
@@ -214,12 +270,49 @@ def main() -> None:
     data_root = REPO / "data" / "vanilla"
     assert data_root.is_dir(), "no data/vanilla extraction present; run tools/vanilla-data"
     biome_ids = biome_registry(data_root)
+    block_ids = block_state_ids()
 
-    ocean_fixture = read_fixture("noise_seed42_c0_0.bin.gz")
-    land_fixture = read_fixture("noise_seed42_c-1_-1.bin.gz")
+    # The post-carver dumps: the same stage the server serves.  Comparing
+    # against the raw noise dumps would pass only if the surface rules were
+    # skipped, so the fixture choice is itself the "not bare noise" assertion;
+    # comparing against the *surface* dumps would pass only if the carve stage
+    # were skipped, which is why the served boundary moved with the fixtures.
+    ocean_fixture, ocean_names = stage_fixture("carved", 0, 0)
+    land_fixture, land_names = stage_fixture("carved", -1, -1)
     assert len(ocean_fixture) == len(land_fixture) == 16 * 16 * HEIGHT
+    # Both fixture chunks must actually exercise the surface pass, or the
+    # comparison below could be satisfied by the noise stage alone, and at least
+    # one must have cells the carve rewrote, or it could be satisfied by the
+    # surface stage alone.
+    assert set(ocean_names.values()) >= {"minecraft:water[level=0]",
+                                         "minecraft:dirt"}, ocean_names
+    assert "minecraft:grass_block[snowy=false]" in set(land_names.values()), land_names
+    surface_ocean, surface_ocean_names = stage_fixture("surface", 0, 0)
+    surface_land, surface_land_names = stage_fixture("surface", -1, -1)
+    # Each carved dump must differ from its post-surface dump, or this test
+    # would silently accept a carve that rewrote nothing (the failure mode
+    # `docs/WORLDGEN_PARITY.md` records from the uncommitted tag).  The counts
+    # are pinned per chunk so a carve that stops halfway also fails.
+    rewritten = {}
+    for (chunk_x, chunk_z), carved, carved_names, surface, surface_names in (
+            ((0, 0), ocean_fixture, ocean_names, surface_ocean, surface_ocean_names),
+            ((-1, -1), land_fixture, land_names, surface_land, surface_land_names)):
+        rewritten[(chunk_x, chunk_z)] = sum(
+            1 for i, code in enumerate(carved)
+            if carved_names[code] != surface_names[surface[i]])
+        assert rewritten[(chunk_x, chunk_z)] > 0, \
+            f"chunk ({chunk_x},{chunk_z}): carved dump equals the surface dump"
+        print(f"carved fixture ({chunk_x},{chunk_z}): "
+              f"{rewritten[(chunk_x, chunk_z)]} cells rewritten by the carvers")
+    assert rewritten[(0, 0)] == 3060 and rewritten[(-1, -1)] == 962, rewritten
+    print(f"fixtures: {sum(rewritten.values())} cells differ between the surface "
+          f"and carved dumps")
 
     env = dict(os.environ)
+    # The served world is the decorated one; the only stage this engine can
+    # compare against a vanilla dump is the post-carver one (its decoration
+    # stream is its own), so this test asks the same binary for that arm.
+    env["PLUSMC_WORLDGEN_STAGE"] = "carved"
     env["PLUSMC_KEEPALIVE_MS"] = "1200"
     env["PLUSMC_KEEPALIVE_TIMEOUT_MS"] = "4000"
     # The survival tick counts packets (no wall-time catch-up), so a drain
@@ -238,6 +331,17 @@ def main() -> None:
         assert flags["brand"] and flags["registry"] >= 20 and flags["tags"], flags
         assert comp and dims[:1] == ["minecraft:overworld"], dims
         assert eid > 0
+        # Join Game's `hashedSeed`: vanilla sends `BiomeManager.obfuscateSeed(
+        # level.getSeed())`, not the seed -- SHA-256 of the seed's little-endian
+        # bytes, the first eight read back little-endian. Recomputed here rather
+        # than imported from the server's own helper, so the field is pinned
+        # against the game's formula and not against the code that sends it.
+        login = JT.decode_login_body(join_body)
+        expected_seed = int.from_bytes(
+            hashlib.sha256(struct.pack("<q", int(SEED))).digest()[:8], "little",
+            signed=True)
+        assert login["seed"] == expected_seed, (login["seed"], expected_seed)
+        print(f"join game: hashed seed {login['seed']} == obfuscateSeed({SEED})")
 
         seen = {"chunks": {}, "batch_size": None, "ka": 0}
         for _ in range(400):
@@ -264,19 +368,21 @@ def main() -> None:
             assert len(body) > 1104, (x, z, len(body))  # not the void fallback
         print(f"spawn batch: {(2 * radius + 1) ** 2} chunks, all real terrain")
 
-        for (x, z), fixture, biome_file in (
-                ((0, 0), ocean_fixture, "biomes_seed42_c0_0.tsv"),
-                ((-1, -1), land_fixture, "biomes_seed42_c-1_-1.tsv")):
+        for (x, z), fixture, code_names, biome_file in (
+                ((0, 0), ocean_fixture, ocean_names, "biomes_seed42_c0_0.tsv"),
+                ((-1, -1), land_fixture, land_names, "biomes_seed42_c-1_-1.tsv")):
             label = f"chunk ({x},{z})"
             dec = CD.decode(seen["chunks"][(x, z)])
             assert len(dec["sections"]) == 24, len(dec["sections"])
-            compare_cells(dec, fixture, label)
-            compare_heightmaps(dec, fixture, label)
+            compare_cells(dec, fixture, code_names, block_ids, label)
+            compare_heightmaps(dec, fixture, code_names, label)
             compare_biomes(dec, load_biome_fixture(biome_file), biome_ids, x, z, label)
 
             # The ocean is open to the sky, so a fully-lit sky array must be
-            # present; the noise stage has no light sources, so no block light
-            # is emitted at all (all-zero arrays are omitted by the encoder).
+            # present; neither fixture chunk carries lava (the only emissive
+            # state the carve stage can write, below its lava level), so no
+            # block light is emitted at all (all-zero arrays are omitted by
+            # the encoder).
             assert any(arr and all(b == 0xFF for b in arr) for arr in dec["sky"]), \
                 f"{label}: no fully-lit sky section"
             for arr in dec["block"]:

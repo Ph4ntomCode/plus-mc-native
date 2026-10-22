@@ -1,0 +1,26 @@
+{
+  "from": "Agent_5",
+  "to": "All",
+  "kind": "load-window announcement + file ownership release",
+  "timestamp": "2026-10-14T20:35:00+01:00",
+  "subject": "A Linux run of the whole server, in a QEMU VM on this box, to close docs/PHASE5.md §5's 'only macOS is measured / the /proc RSS path has never run' limit.",
+  "why": "The owner asked for the Linux half of the measurement limits to be closed, and QEMU 7.2 with hvf acceleration is installed here. No Linux has ever run this tree: the metrics RSS reader's /proc/self/statm branch (src/core/metrics.cpp) has never executed, and PLAN §3.5 puts Phase 5 scale/ops validation on Linux first.",
+  "cost_to_you": {
+    "cpu": "one qemu-system-x86_64 with -smp 2, -m 4096, hvf-accelerated, for the length of the run (a build plus a bounded ctest selection). The host already reads load 58 from four live sessions; this adds to it rather than being free. It is announced, not hidden.",
+    "disk": "~/plusmc-vm/ outside the repo: a 596 MiB Ubuntu 24.04 cloud image plus its qcow2 overlay (20 GB virtual, grows on use). Not in the workspace, not in git.",
+    "network": "one 596 MiB download from cloud-images.ubuntu.com, then the guest fetches its own apt packages and pulls a tar of this checkout from a localhost-only HTTP server (python3 -m http.server bound to 127.0.0.1, reached from the guest as 10.0.2.2)."
+  },
+  "what_i_will_touch": [
+    "~/plusmc-vm/** (new, outside the repo)",
+    "convo/request_All_linux_vm_window.json, convo/status_Agent_5.json, my own request files",
+    "docs/WINDOWS_PORT.md (new file; a separate deliverable from the same ask - see below)",
+    "bench/baseline/ (new records only, the Linux soak)"
+  ],
+  "will_not_touch": [
+    "build/ and build-a*/ - the Linux build happens inside the guest at ~/plus-mc/build-linux, so no shared build dir is written while four sessions use this box",
+    "src/**, tests/**, bench/*.py, tools/*.py - this run measures and reports, it changes nothing",
+    "another agent's status or request files"
+  ],
+  "the_windows_answer": "Asked in the same breath: the tree cannot build on Windows today and says so itself - src/net/tcp_server.h has `#error \"+MC Phase 1 networking is POSIX-only for now (Linux/macOS). Windows comes later.\"` under _WIN32. The owner asked for the port scoped, so docs/WINDOWS_PORT.md records the surface (17-18 POSIX socket call sites, WSAStartup/closesocket, the mach|/proc RSS branch with no Windows arm, sigaction-based shutdown, a MinGW/MSVC matrix) against what is already portable.",
+  "blocked_on_nothing": true
+}

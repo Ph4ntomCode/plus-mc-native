@@ -112,11 +112,46 @@ public:
   // WorldInterface::light_level): the same cached column, read per layer.
   int light_level(LightLayer layer, int x, int y, int z) const override;
 
+  // The light engine's exclusion (world/world_interface.h): the relight borrows
+  // nine live cached columns and writes one of them, so it must hold the same
+  // mutex every reader here takes — for the whole borrow-and-write. Re-entrant,
+  // because the relight's own borrows (`has_chunk`/`modify_chunk`, which may load
+  // a column off disk) come straight back through the same mutex. Defined out of
+  // line because `Impl` is incomplete here.
+  void lock_relight() override;
+  void unlock_relight() override;
+
+  // The light-input version (world/world_interface.h): so a relight of an
+  // on-disk world gets the same two-phase commit the in-memory store does —
+  // copy the 3x3 inputs under the exclusion, compute with it released, commit
+  // only if every column still carries the version it was copied with. A
+  // resident column answers its version (minted on first ask); a column that is
+  // not resident answers 0, as does one whose residence is a cached miss, so the
+  // relight warms it (through the interface's default `ensure_chunk_stored`)
+  // and asks again. An evicted column drops its version, so a re-read mints a
+  // new one even though the blocks are the same — a retry is cheap next to
+  // serving light for a column the relight can no longer prove it copied.
+  uint64_t chunk_content_version(int cx, int cz) const override;
+  // This store's identity, for the relight's cross-call copy reuse
+  // (world/world_interface.h's `content_store_token`). Unique per instance for
+  // the process' lifetime, so a copy taken from a world that has since closed
+  // can never be mistaken for a copy of this one.
+  uint64_t content_store_token() const override;
+
   // Mutable access to a loaded chunk (for block mutation).  Returns nullopt
   // when the chunk is absent.  The returned reference is valid until the
   // next load/modify on any thread (callers must serialize mutation +
   // re-encode). Prefer set_block_state for cross-thread safety.
-  std::optional<std::reference_wrapper<Chunk>> modify_chunk(int cx, int cz) override;
+  //
+  // The lease this hands back carries no pin, which is the one place the two
+  // stores differ (see `ChunkLease`, world/world_interface.h). It does not need
+  // one: this world's cache is backed by region files and its eviction rule
+  // already prefers a clean victim, so a column it drops is a *reread*, and the
+  // callers that hold a reference across other world operations are the relight
+  // and the spawn search, both of which take `lock_relight`'s mutex for the
+  // whole borrow. MemoryWorld is the store with no file behind it, and the pin
+  // is what makes a budget safe there.
+  std::optional<ChunkLease> modify_chunk(int cx, int cz) override;
   bool set_block_state(int cx, int cz, int x, int y, int z, const BlockStateKey& key) override;
 
   // Block-backed containers (Phase 3 milestone C): the live container at a
@@ -138,6 +173,14 @@ public:
   // file exists; returns nullopt otherwise.
   std::optional<std::tuple<double, double, double>> world_spawn() const;
 
+  // Reads the seed the world was generated from out of the same level.dat
+  // (`Data.WorldGenSettings.seed`, or the legacy `Data.Seed` / `Data.RandomSeed`).
+  // This is the number Join Game's `hashedSeed` is `obfuscate_seed()` of, and the
+  // reason a `--world` server reads it at all: without it a client's biome
+  // manager samples its unloaded-chunk fallback from the wrong seed. Nullopt
+  // when the file is absent or carries no seed (e.g. one this server wrote).
+  std::optional<int64_t> level_seed() const;
+
   // Persistence (Milestone E): flush dirty chunks to region files. Thread-safe
   // via the Impl mutex. save_chunk flushes one column; save_all flushes every
   // dirty column and level.dat. Both perform an atomic temp+rename per region
@@ -149,8 +192,11 @@ public:
     return save_all();
   }
   // Ensures level.dat exists (creating a minimal one when missing). Returns
-  // false only on I/O error. Called on world creation; idempotent.
-  bool ensure_level_dat(int data_version = 4903);
+  // false only on I/O error. Called on world creation; idempotent. When a seed
+  // is given, the minimal file also carries `WorldGenSettings.seed`, so the
+  // world's own generator seed is on disk and `level_seed()` reads it back
+  // (an existing level.dat is never rewritten).
+  bool ensure_level_dat(int data_version = 4903, std::optional<int64_t> seed = std::nullopt);
 
   bool valid() const {
     return valid_;

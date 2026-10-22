@@ -774,6 +774,38 @@ std::string canonical_state(const WgSurfaceState& state) {
   return text;
 }
 
+std::string canonical_state(const BlockStateKey& state) {
+  std::string text = state.name;
+  if (!state.properties.empty()) {
+    text += '[';
+    text += state.properties;
+    text += ']';
+  }
+  return text;
+}
+
+// `surface_meta.tsv` / `noise_meta.tsv`'s `stateCodes` column: the file's own
+// code -> canonical state name, assigned in first-appearance order so it only
+// decodes its own dump.
+std::vector<std::string> parse_state_codes(const std::string& text) {
+  std::vector<std::string> names;
+  size_t start = 0;
+  while (true) {
+    const size_t comma = text.find(',', start);
+    const std::string pair =
+        comma == std::string::npos ? text.substr(start) : text.substr(start, comma - start);
+    const size_t equals = pair.find('=');
+    const size_t code = static_cast<size_t>(parse_int(pair.substr(0, equals)));
+    if (code >= names.size())
+      names.resize(code + 1);
+    names[code] = pair.substr(equals + 1);
+    if (comma == std::string::npos)
+      break;
+    start = comma + 1;
+  }
+  return names;
+}
+
 void test_surface_chunks() {
   // Each row of `surface_meta.tsv` names a chunk the probe dumped *after*
   // running the game's own surface pass, with its state-code map (assigned in
@@ -791,24 +823,7 @@ void test_surface_chunks() {
     CHECK(fields[6] == kWgDefaultBlock);
     CHECK_EQ(parse_int(fields[7]), kWgSeaLevel);
 
-    std::vector<std::string> expected_names;
-    {
-      const std::string text = fields[8];
-      size_t start = 0;
-      while (true) {
-        const size_t comma = text.find(',', start);
-        const std::string pair =
-            comma == std::string::npos ? text.substr(start) : text.substr(start, comma - start);
-        const size_t equals = pair.find('=');
-        const size_t code = static_cast<size_t>(parse_int(pair.substr(0, equals)));
-        if (code >= expected_names.size())
-          expected_names.resize(code + 1);
-        expected_names[code] = pair.substr(equals + 1);
-        if (comma == std::string::npos)
-          break;
-        start = comma + 1;
-      }
-    }
+    const std::vector<std::string> expected_names = parse_state_codes(fields[8]);
 
     const std::string file = std::string("surface_seed42_c") + std::to_string(chunk_x) + "_" +
                              std::to_string(chunk_z) + ".bin.gz";
@@ -861,6 +876,115 @@ void test_surface_chunks() {
   });
   CHECK_EQ(chunks, 12);
   std::printf("  surface chunks: %d chunks, %zu cells compared\n", chunks, cells_total);
+}
+
+// The post-carver column, against the game's own `applyCarvers` output. The
+// fixture is the same chunk the surface fixture is cut from, so a difference
+// here is the carve stage and nothing above it: the probe applies the surface
+// pass first and then lets the server's own `CaveWorldCarver`/`CanyonWorldCarver`
+// rewrite the cells.
+void test_carved_chunks() {
+  int chunks = 0;
+  size_t cells_total = 0;
+  for_each_row("carved_meta.tsv", [&](const std::vector<std::string>& fields) {
+    CHECK_EQ(parse_int(fields[0]), 42);
+    const int32_t chunk_x = parse_int(fields[1]);
+    const int32_t chunk_z = parse_int(fields[2]);
+    CHECK_EQ(parse_int(fields[3]), kWgMinY);
+    CHECK_EQ(parse_int(fields[4]), kWgHeight);
+    const size_t cells = static_cast<size_t>(16) * 16 * kWgHeight;
+    CHECK_EQ(parse_int(fields[5]), static_cast<int32_t>(cells));
+    CHECK(fields[6] == kWgDefaultBlock);
+    CHECK_EQ(parse_int(fields[7]), kWgSeaLevel);
+
+    const std::vector<std::string> expected_names = parse_state_codes(fields[8]);
+    const std::string file = std::string("carved_seed42_c") + std::to_string(chunk_x) + "_" +
+                             std::to_string(chunk_z) + ".bin.gz";
+    const std::vector<uint8_t> expected = read_gzip(file);
+    CHECK_EQ(expected.size(), static_cast<long long>(cells));
+    if (expected.size() != cells)
+      return;
+
+    // A carved dump that says nothing happened is the failure this fixture has
+    // already had once. `tools/gen_worldgen_dump.py` decodes the carvers with
+    // the pack's static tags visible, but until it *commits* them
+    // (`Registry.PendingTags.apply`) `CarverConfiguration.replaceable` is an
+    // unbound `HolderSet.Named`: `WorldCarver.canReplaceBlock` matches nothing,
+    // every carve reports success and changes no cell, and the "after carving"
+    // dump is the surface dump under a second name. Pinning that the carve
+    // stage did change cells is what makes the byte comparison below a test of
+    // the carver rather than a test of `buildSurface` twice.
+    const std::string surface_file = std::string("surface_seed42_c") +
+                                     std::to_string(chunk_x) + "_" +
+                                     std::to_string(chunk_z) + ".bin.gz";
+    const std::vector<uint8_t> surface = read_gzip(surface_file);
+    CHECK_EQ(surface.size(), static_cast<long long>(cells));
+    if (surface.size() == cells) {
+      std::vector<std::string> surface_names;
+      for_each_row("surface_meta.tsv", [&](const std::vector<std::string>& row) {
+        if (surface_names.empty() && parse_int(row[1]) == chunk_x &&
+            parse_int(row[2]) == chunk_z)
+          surface_names = parse_state_codes(row[8]);
+      });
+      CHECK(!surface_names.empty());
+      if (!surface_names.empty()) {
+        size_t carved_cells = 0;
+        for (size_t i = 0; i < cells; ++i) {
+          if (surface[i] >= surface_names.size() || expected[i] >= expected_names.size()) {
+            ++carved_cells; // an out-of-range code is a mismatch too
+            continue;
+          }
+          if (surface_names[surface[i]] != expected_names[expected[i]])
+            ++carved_cells;
+        }
+        CHECK(carved_cells > 0);
+        std::printf("    %s: %zu cells rewritten by the carve stage\n", file.c_str(),
+                    carved_cells);
+      }
+    }
+
+    std::vector<uint8_t> actual(cells, 0);
+    WgOverworldGenerator generator(42);
+    generator.fill_carved_chunk(chunk_x, chunk_z, actual.data());
+
+    std::vector<std::string> actual_names(kWgSurfaceBlockCount);
+    for (size_t code = 0; code < kWgSurfaceBlockCount; ++code) {
+      actual_names[code] = canonical_state(wg_surface_state(static_cast<uint8_t>(code)));
+    }
+
+    size_t mismatches = 0;
+    for (size_t i = 0; i < cells; ++i) {
+      const uint8_t code = actual[i];
+      const std::string actual_name =
+          code < kWgSurfaceBlockCount ? actual_names[code] : std::string("<bad-code>");
+      const std::string want = expected[i] < expected_names.size()
+                                   ? expected_names[expected[i]]
+                                   : std::string("<bad-fixture-code>");
+      if (actual_name == want)
+        continue;
+      if (mismatches < 12) {
+        const size_t y = i % kWgHeight;
+        const size_t x = i / (kWgHeight * 16);
+        const size_t z = (i / kWgHeight) % 16;
+        std::fprintf(stderr, "FAIL %s (%zu, %lld, %zu): got %s want %s\n", file.c_str(), x,
+                     static_cast<long long>(y) + kWgMinY, z, actual_name.c_str(), want.c_str());
+      }
+      ++mismatches;
+      ++failures;
+    }
+    ++checks;
+    ++chunks;
+    cells_total += cells;
+    report(file, static_cast<int>(cells));
+    if (mismatches == 0) {
+      std::printf("    %s: %zu cells state-identical after carving\n", file.c_str(), cells);
+    } else {
+      std::printf("    %s: %zu/%zu cells differ after carving\n", file.c_str(), mismatches,
+                  cells);
+    }
+  });
+  CHECK_EQ(chunks, 2);
+  std::printf("  carved chunks: %d chunks, %zu cells compared\n", chunks, cells_total);
 }
 
 // ---------------------------------------------------------------------------
@@ -967,6 +1091,213 @@ void test_generated_chunk() {
 }
 
 // ---------------------------------------------------------------------------
+// The server's own column: the same dumps the stage-level tests just compared,
+// but through the bridge into a `Chunk` — the exact bridge `MemoryWorld`
+// fabricates a `--worldgen` column with, and the exact stage the encoder sends.
+// Every cell must be the dump's state (name *and* properties), and every biome
+// cell the biome source's own answer, so a palette or cell-ordering bug in the
+// bridge cannot hide behind the stage-level comparison above.
+//
+// Run twice: once for the twelve post-surface dumps through
+// `fill_generated_surface_chunk`, and once for the two post-carver dumps through
+// `fill_generated_carved_chunk` (the column `--worldgen` actually serves).  The
+// carved arm is the strongest parity the engine can claim; structures and
+// decoration are still absent (docs/WORLDGEN_PARITY.md).
+// ---------------------------------------------------------------------------
+
+void test_generated_stage(const char* stage, const char* meta_file, int expected_chunks,
+                          void (*fill)(const WgOverworldGenerator&, int, int, Chunk&)) {
+  WgOverworldGenerator generator(42);
+  int chunks = 0;
+  size_t cells_total = 0;
+  size_t biomes_total = 0;
+  for_each_row(meta_file, [&](const std::vector<std::string>& fields) {
+    const int32_t chunk_x = parse_int(fields[1]);
+    const int32_t chunk_z = parse_int(fields[2]);
+    const std::string file = std::string(stage) + "_seed42_c" + std::to_string(chunk_x) + "_" +
+                             std::to_string(chunk_z) + ".bin.gz";
+    const std::vector<uint8_t> expected = read_gzip(file);
+    CHECK_EQ(expected.size(), static_cast<long long>(16) * 16 * kWgHeight);
+    if (expected.size() != static_cast<size_t>(16) * 16 * kWgHeight)
+      return;
+    const std::vector<std::string> expected_names = parse_state_codes(fields[8]);
+
+    Chunk chunk;
+    fill(generator, chunk_x, chunk_z, chunk);
+    CHECK_EQ(chunk.sections.size(), static_cast<long long>(kWgHeight / 16));
+    CHECK_EQ(chunk.heightmaps.size(), 3);
+
+    size_t mismatches = 0;
+    for (int sy = 0; sy < static_cast<int>(chunk.sections.size()); ++sy) {
+      const Section& section = chunk.sections[static_cast<size_t>(sy)];
+      std::vector<std::string> actual_names;
+      actual_names.reserve(section.block_palette.size());
+      for (const BlockStateKey& key : section.block_palette)
+        actual_names.push_back(canonical_state(key));
+      const int min_y = (chunk.min_section_y + sy) * 16;
+      for (int ly = 0; ly < 16; ++ly) {
+        const int y = min_y + ly;
+        for (int z = 0; z < 16; ++z) {
+          for (int x = 0; x < 16; ++x) {
+            const int32_t palette_index =
+                section.block_cells[(static_cast<size_t>(ly) * 16 + z) * 16 + x];
+            const uint8_t code = expected[(static_cast<size_t>(x) * 16 + z) * kWgHeight +
+                                          static_cast<size_t>(y - kWgMinY)];
+            const std::string want =
+                code < expected_names.size() ? expected_names[code] : std::string("<bad-code>");
+            const std::string got =
+                palette_index >= 0 && static_cast<size_t>(palette_index) < actual_names.size()
+                    ? actual_names[static_cast<size_t>(palette_index)]
+                    : std::string("<bad-palette-index>");
+            if (got == want)
+              continue;
+            if (mismatches < 12) {
+              std::fprintf(stderr, "FAIL bridge %s (%d, %d, %d): got %s want %s\n", file.c_str(), x,
+                           y, z, got.c_str(), want.c_str());
+            }
+            ++mismatches;
+            ++failures;
+          }
+        }
+      }
+    }
+    ++checks;
+
+    // The biome half: every 4 x 4 x 4 cell of the chunk's biome container is
+    // the biome source's own answer for that quart, as the game dumped it.
+    std::vector<std::string> expected_biomes(static_cast<size_t>(kWgHeight / 4) * 16 * 16);
+    const std::string biome_file = std::string("biomes_seed42_c") + std::to_string(chunk_x) + "_" +
+                                   std::to_string(chunk_z) + ".tsv";
+    for_each_row(biome_file, [&](const std::vector<std::string>& biome_fields) {
+      const int32_t quart_x = parse_int(biome_fields[3]);
+      const int32_t quart_y = parse_int(biome_fields[4]);
+      const int32_t quart_z = parse_int(biome_fields[5]);
+      const size_t index = (static_cast<size_t>(quart_y - kWgMinY / 4) * 16 +
+                            static_cast<size_t>(quart_z - chunk_z * 4)) *
+                               16 +
+                           static_cast<size_t>(quart_x - chunk_x * 4);
+      expected_biomes[index] = biome_fields[12];
+    });
+    size_t biome_mismatches = 0;
+    for (int sy = 0; sy < static_cast<int>(chunk.sections.size()); ++sy) {
+      const Section& section = chunk.sections[static_cast<size_t>(sy)];
+      const int section_y = chunk.min_section_y + sy;
+      for (int y = 0; y < 4; ++y) {
+        for (int z = 0; z < 4; ++z) {
+          for (int x = 0; x < 4; ++x) {
+            const size_t cell = static_cast<size_t>((y * 4 + z) * 4 + x);
+            const int32_t palette_index = section.biome_cells[cell];
+            const size_t index = (static_cast<size_t>(section_y * 4 + y - kWgMinY / 4) * 16 +
+                                  static_cast<size_t>(z)) *
+                                     16 +
+                                 static_cast<size_t>(x);
+            const std::string want = expected_biomes[index];
+            const std::string got = palette_index >= 0 && static_cast<size_t>(palette_index) <
+                                                              section.biome_palette.size()
+                                        ? section.biome_palette[static_cast<size_t>(palette_index)]
+                                        : std::string("<bad-palette-index>");
+            if (got == want)
+              continue;
+            if (biome_mismatches < 12) {
+              std::fprintf(stderr, "FAIL bridge biome %s section %d (%d,%d,%d): got %s want %s\n",
+                           file.c_str(), section_y, x, y, z, got.c_str(), want.c_str());
+            }
+            ++biome_mismatches;
+            ++failures;
+          }
+        }
+      }
+    }
+    ++checks;
+    if (mismatches == 0 && biome_mismatches == 0) {
+      std::printf("    %s: %zu blocks and 1536 biomes state-identical\n", file.c_str(),
+                  static_cast<size_t>(16) * 16 * kWgHeight);
+    } else {
+      std::printf("    %s: %zu/%zu blocks and %zu/1536 biomes differ\n", file.c_str(), mismatches,
+                  static_cast<size_t>(16) * 16 * kWgHeight, biome_mismatches);
+    }
+    ++chunks;
+    cells_total += static_cast<size_t>(16) * 16 * kWgHeight;
+    biomes_total += 1536;
+  });
+  CHECK_EQ(chunks, expected_chunks);
+  std::printf("  generated %s chunks: %d chunks, %zu blocks and %zu biomes compared\n", stage,
+              chunks, cells_total, biomes_total);
+}
+
+void test_generated_surface_chunk() {
+  test_generated_stage("surface", "surface_meta.tsv", 12, fill_generated_surface_chunk);
+}
+
+void test_generated_carved_chunk() {
+  // The stage `MemoryWorld::generate_chunk` serves. Its two fixture chunks are
+  // the two the wire test sees, so a bridge bug that only shows up on the
+  // carved column (a stale heightmap over a cave mouth, say) fails here first.
+  test_generated_stage("carved", "carved_meta.tsv", 2, fill_generated_carved_chunk);
+
+  // The bridge must not quietly degrade to the surface column: a carved cell
+  // has to reach the chunk *as* its carved state, and a column whose carved top
+  // is lower than the surface top has to report the carved height in the
+  // derived store. (The stage test above already proves the codes differ; this
+  // proves the bridge passed the carved array through rather than rebuilding
+  // the surface column out of the same noise.)
+  WgOverworldGenerator generator(42);
+  const size_t cells = static_cast<size_t>(16) * 16 * kWgHeight;
+  size_t state_checked = 0;
+  size_t surface_moved = 0;
+  for (const auto& chunk_pos :
+       {std::pair<int, int>{0, 0}, std::pair<int, int>{-1, -1}}) {
+    const int chunk_x = chunk_pos.first;
+    const int chunk_z = chunk_pos.second;
+    std::vector<uint8_t> carved_codes(cells);
+    std::vector<uint8_t> surface_codes(cells);
+    generator.fill_carved_chunk(chunk_x, chunk_z, carved_codes.data());
+    generator.fill_surface_chunk(chunk_x, chunk_z, surface_codes.data());
+    Chunk chunk;
+    fill_generated_carved_chunk(generator, chunk_x, chunk_z, chunk);
+    for (size_t i = 0; i < cells; ++i) {
+      if (carved_codes[i] == surface_codes[i])
+        continue;
+      if (state_checked < 8) {
+        const size_t y = i % kWgHeight;
+        const size_t x = i / (kWgHeight * 16);
+        const size_t z = (i / kWgHeight) % 16;
+        CHECK(canonical_state(chunk.block_state_at(static_cast<int>(x),
+                                                   static_cast<int>(y) + kWgMinY,
+                                                   static_cast<int>(z))) ==
+              canonical_state(wg_surface_state(carved_codes[i])));
+        ++state_checked;
+      }
+    }
+    // The heightmap is checked on every column of both fixture chunks: a bridge
+    // that rebuilt it from the surface array would look right on a chunk whose
+    // carve stays underground, and only the (-1,-1) chunk has columns whose top
+    // the carve moved (the check below requires that at least one exists).
+    for (size_t col = 0; col < 256; ++col) {
+      const size_t x = col / 16;
+      const size_t z = col % 16;
+      int carved_top = kWgMinY - 1;
+      int surface_top = kWgMinY - 1;
+      for (size_t y = 0; y < kWgHeight; ++y) {
+        const size_t i = (x * 16 + z) * kWgHeight + y;
+        if (wg_surface_state(carved_codes[i]).name != std::string("minecraft:air"))
+          carved_top = static_cast<int>(y) + kWgMinY;
+        if (wg_surface_state(surface_codes[i]).name != std::string("minecraft:air"))
+          surface_top = static_cast<int>(y) + kWgMinY;
+      }
+      if (carved_top != surface_top)
+        ++surface_moved;
+      CHECK_EQ(chunk.height_at(HeightmapType::WorldSurface, static_cast<int>(x),
+                               static_cast<int>(z)),
+               carved_top + 1);
+    }
+  }
+  CHECK(state_checked > 0);
+  CHECK(surface_moved > 0);
+  std::printf("    carved bridge: %zu columns' surface top moved by the carve\n", surface_moved);
+}
+
+// ---------------------------------------------------------------------------
 // The world store: an unstored position is terrain this world fabricates on
 // demand, and a write lands on it.
 // ---------------------------------------------------------------------------
@@ -984,7 +1315,9 @@ void test_generated_world() {
   // forcing a ~20 ms generation for every chunk in view.
   auto loaded = world.load_chunk(0, 0);
   CHECK(loaded.has_value());
-  CHECK(loaded->block_state_at(8, -60, 8).name == "minecraft:stone");
+  // The served column is the post-carver one: deepslate below y 0, not the
+  // noise stage's bare stone, with the carvers' tunnels cut through it.
+  CHECK(loaded->block_state_at(8, -60, 8).name == "minecraft:deepslate");
   CHECK_EQ(world.motion_blocking_height(8, 8), -64);
   CHECK(world.get_block_state(0, 0, 8, -60, 8).name == "minecraft:air");
   // The biome is the biome source's own answer for the cell and needs no
@@ -996,20 +1329,25 @@ void test_generated_world() {
   // answered air for — is still there.
   CHECK(world.set_block_state(0, 0, 8, 200, 8, BlockStateKey{"minecraft:torch", ""}));
   CHECK(world.get_block_state(0, 0, 8, 200, 8).name == "minecraft:torch");
-  CHECK(world.get_block_state(0, 0, 8, -60, 8).name == "minecraft:stone");
+  CHECK(world.get_block_state(0, 0, 8, -60, 8).name == "minecraft:deepslate");
+  CHECK(world.get_block_state(0, 0, 8, 62, 8).name == "minecraft:water");
   CHECK_EQ(world.motion_blocking_height(8, 8), 63);
 
   // The mutation rides along with the generated column through a load.
   auto reloaded = world.load_chunk(0, 0);
   CHECK(reloaded.has_value());
   CHECK(reloaded->block_state_at(8, 200, 8).name == "minecraft:torch");
-  CHECK(reloaded->block_state_at(8, -60, 8).name == "minecraft:stone");
+  CHECK(reloaded->block_state_at(8, -60, 8).name == "minecraft:deepslate");
+  CHECK(reloaded->block_state_at(8, 62, 8).name == "minecraft:water");
 
   // modify_chunk stores the generated column too (the light ring's borrow), so
   // the light engine sees the same terrain the encoder will send.
   auto live = world.modify_chunk(-1, -1);
   CHECK(live.has_value());
-  CHECK(live->get().block_state_at(6, 64, 0).name == "minecraft:stone");
+  // The land fixture's column (6,0) is grass on dirt at y 64 after the
+  // surface pass — the block a vanilla client sees there.
+  CHECK(live->get().block_state_at(6, 64, 0).name == "minecraft:grass_block");
+  CHECK(live->get().block_state_at(6, 63, 0).name == "minecraft:dirt");
   CHECK(world.has_chunk(-1, -1));
   CHECK(world.biome_name_at(-10, 70, -16) == std::string(generator->biome_at_quart(-3, 17, -4)));
 
@@ -1083,7 +1421,10 @@ int main(int argc, char** argv) {
   test_biome_chunks();
   test_surface_noise();
   test_surface_chunks();
+  test_carved_chunks();
   test_generated_chunk();
+  test_generated_surface_chunk();
+  test_generated_carved_chunk();
   test_generated_world();
   test_table_shape();
 

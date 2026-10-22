@@ -103,7 +103,9 @@ const WgSurfaceState kSurfaceStates[kWgSurfaceBlockCount] = {
     {"minecraft:red_terracotta", ""},
 };
 
-constexpr uint8_t code_of(WgSurfaceBlock block) { return static_cast<uint8_t>(block); }
+constexpr uint8_t code_of(WgSurfaceBlock block) {
+  return static_cast<uint8_t>(block);
+}
 
 // ---- small math and table helpers ------------------------------------------
 
@@ -137,9 +139,10 @@ int32_t noise_index_by_name(const char* name) {
 
 // `Biome`'s three static legacy noises, built once from their fixed seeds.
 struct LegacyNoises {
-  WgPerlinSimplexNoise temperature;  // `new PerlinSimplexNoise(WorldgenRandom(LegacyRandomSource(1234)), [0])`
-  WgPerlinSimplexNoise frozen;       // seed 3456, octaves [-2, -1, 0]
-  WgPerlinSimplexNoise info;         // seed 2345, octaves [0]
+  WgPerlinSimplexNoise
+      temperature; // `new PerlinSimplexNoise(WorldgenRandom(LegacyRandomSource(1234)), [0])`
+  WgPerlinSimplexNoise frozen; // seed 3456, octaves [-2, -1, 0]
+  WgPerlinSimplexNoise info;   // seed 2345, octaves [0]
 };
 
 const LegacyNoises& legacy_noises() {
@@ -157,32 +160,6 @@ const LegacyNoises& legacy_noises() {
     return built;
   }();
   return noises;
-}
-
-// `BiomeManager.obfuscateSeed`: `Hashing.sha256().hashLong(seed).asLong()`.
-// Guava writes the long little-endian and `HashCode.asLong` reads the first
-// eight bytes back little-endian; both were checked against the game's own
-// answer for seed 42 (see the surface fixture's meta row).
-int64_t obfuscate_seed(int64_t seed) {
-  unsigned char input[8];
-  for (int i = 0; i < 8; ++i) {
-    input[i] = static_cast<unsigned char>((static_cast<uint64_t>(seed) >> (8 * i)) & 0xFF);
-  }
-  unsigned char digest[EVP_MAX_MD_SIZE];
-  unsigned int digest_len = 0;
-  EVP_MD_CTX* ctx = EVP_MD_CTX_new();
-  if (ctx == nullptr || EVP_DigestInit_ex(ctx, EVP_sha256(), nullptr) != 1 ||
-      EVP_DigestUpdate(ctx, input, sizeof(input)) != 1 ||
-      EVP_DigestFinal_ex(ctx, digest, &digest_len) != 1 || digest_len < 8) {
-    EVP_MD_CTX_free(ctx);
-    return 0;
-  }
-  EVP_MD_CTX_free(ctx);
-  uint64_t out = 0;
-  for (int i = 0; i < 8; ++i) {
-    out |= static_cast<uint64_t>(digest[i]) << (8 * i);
-  }
-  return static_cast<int64_t>(out);
 }
 
 // `LinearCongruentialGenerator.next(rval, c)`.
@@ -234,19 +211,23 @@ struct Anchor {
 
   int32_t resolve(int32_t min_y, int32_t height) const {
     switch (kind) {
-      case Kind::kAbsolute:
-        return value;
-      case Kind::kAboveBottom:
-        return min_y + value;
-      case Kind::kBelowTop:
-        return min_y + height - 1 - value;
+    case Kind::kAbsolute:
+      return value;
+    case Kind::kAboveBottom:
+      return min_y + value;
+    case Kind::kBelowTop:
+      return min_y + height - 1 - value;
     }
     return value;
   }
 };
 
-constexpr Anchor absolute(int32_t y) { return Anchor{Anchor::Kind::kAbsolute, y}; }
-constexpr Anchor above_bottom(int32_t offset) { return Anchor{Anchor::Kind::kAboveBottom, offset}; }
+constexpr Anchor absolute(int32_t y) {
+  return Anchor{Anchor::Kind::kAbsolute, y};
+}
+constexpr Anchor above_bottom(int32_t offset) {
+  return Anchor{Anchor::Kind::kAboveBottom, offset};
+}
 
 // The noise-instantiated `SurfaceSystem` fields, resolved once per call.
 struct SurfaceNoises {
@@ -302,9 +283,8 @@ struct ChunkBiomeManager {
       const double distance_x = x_even ? fract_x : fract_x - 1.0;
       const double distance_y = y_even ? fract_y : fract_y - 1.0;
       const double distance_z = z_even ? fract_z : fract_z - 1.0;
-      const double next =
-          get_fiddled_distance(zoom_seed, corner_x, corner_y, corner_z, distance_x, distance_y,
-                               distance_z);
+      const double next = get_fiddled_distance(zoom_seed, corner_x, corner_y, corner_z, distance_x,
+                                               distance_y, distance_z);
       if (min_distance > next) {
         min_i = i;
         min_distance = next;
@@ -325,12 +305,11 @@ float height_adjusted_temperature(int32_t block_x, int32_t block_y, int32_t bloc
   float temperature = climate.temperature;
   if (climate.frozen_modifier) {
     const LegacyNoises& noises = legacy_noises();
-    const double large_variation =
-        noises.frozen.get_value(static_cast<double>(block_x) * 0.05,
-                                static_cast<double>(block_z) * 0.05) *
-        7.0;
-    const double edge_variation =
-        noises.info.get_value(static_cast<double>(block_x) * 0.2, static_cast<double>(block_z) * 0.2);
+    const double large_variation = noises.frozen.get_value(static_cast<double>(block_x) * 0.05,
+                                                           static_cast<double>(block_z) * 0.05) *
+                                   7.0;
+    const double edge_variation = noises.info.get_value(static_cast<double>(block_x) * 0.2,
+                                                        static_cast<double>(block_z) * 0.2);
     if (large_variation + edge_variation < 0.3 &&
         noises.info.get_value(static_cast<double>(block_x) * 0.09,
                               static_cast<double>(block_z) * 0.09) < 0.8) {
@@ -342,12 +321,12 @@ float height_adjusted_temperature(int32_t block_x, int32_t block_y, int32_t bloc
     // The noise call's arguments are *float* divisions widened to double; the
     // scale and the subtraction below are float arithmetic (`0.05f / 40.0f`).
     const float noise_value = static_cast<float>(
-        legacy_noises().temperature.get_value(
-            static_cast<float>(block_x) / 8.0f, static_cast<float>(block_z) / 8.0f) *
+        legacy_noises().temperature.get_value(static_cast<float>(block_x) / 8.0f,
+                                              static_cast<float>(block_z) / 8.0f) *
         8.0);
     return temperature -
-           (noise_value + static_cast<float>(block_y) - static_cast<float>(snow_level)) *
-               0.05f / 40.0f;
+           (noise_value + static_cast<float>(block_y) - static_cast<float>(snow_level)) * 0.05f /
+               40.0f;
   }
   return temperature;
 }
@@ -487,7 +466,9 @@ struct SurfaceContext {
            static_cast<size_t>(y - min_y);
   }
 
-  uint8_t get(int32_t x, int32_t y, int32_t z) const { return codes[index_of(x, y, z)]; }
+  uint8_t get(int32_t x, int32_t y, int32_t z) const {
+    return codes[index_of(x, y, z)];
+  }
 
   // `BlockColumn.setBlock`: the write and the WORLD_SURFACE_WG heightmap
   // update `ProtoChunk.setBlockState` performs (`Heightmap.update`'s rules:
@@ -514,7 +495,9 @@ struct SurfaceContext {
     }
   }
 
-  int32_t height_at(int32_t x, int32_t z) const { return heights[x][z]; }
+  int32_t height_at(int32_t x, int32_t z) const {
+    return heights[x][z];
+  }
 
   // `SurfaceSystem.getBand`: the 192-entry clay table indexed by y plus the
   // clay-bands-offset noise's rounded contribution.
@@ -535,7 +518,9 @@ struct Condition {
 struct NotCondition final : Condition {
   ConditionPtr target;
   explicit NotCondition(ConditionPtr target) : target(std::move(target)) {}
-  bool test(SurfaceContext& context) const override { return !target->test(context); }
+  bool test(SurfaceContext& context) const override {
+    return !target->test(context);
+  }
 };
 
 struct BiomeCondition final : Condition {
@@ -572,8 +557,7 @@ struct YCondition final : Condition {
   bool add_stone_depth = false;
   bool test(SurfaceContext& context) const override {
     const int32_t y = context.block_y + (add_stone_depth ? context.stone_depth_above : 0);
-    return y >= anchor.resolve(context.min_y, context.height) +
-                    context.surface_depth * multiplier;
+    return y >= anchor.resolve(context.min_y, context.height) + context.surface_depth * multiplier;
   }
 };
 
@@ -645,7 +629,9 @@ struct SteepCondition final : Condition {
 };
 
 struct HoleCondition final : Condition {
-  bool test(SurfaceContext& context) const override { return context.surface_depth <= 0; }
+  bool test(SurfaceContext& context) const override {
+    return context.surface_depth <= 0;
+  }
 };
 
 struct AbovePreliminarySurfaceCondition final : Condition {
@@ -660,9 +646,8 @@ struct TemperatureCondition final : Condition {
     const BiomeClimate* climate = climate_of(context.biome());
     if (climate == nullptr)
       return false;
-    const float temperature =
-        height_adjusted_temperature(context.block_x, context.block_y, context.block_z,
-                                     context.sea_level, *climate);
+    const float temperature = height_adjusted_temperature(
+        context.block_x, context.block_y, context.block_z, context.sea_level, *climate);
     return !(temperature >= 0.15f);
   }
 };
@@ -746,18 +731,34 @@ ConditionPtr cond_vertical_gradient(const WgRandomState& state, const char* name
   return condition;
 }
 
-ConditionPtr cond_steep() { return std::make_unique<SteepCondition>(); }
-ConditionPtr cond_hole() { return std::make_unique<HoleCondition>(); }
+ConditionPtr cond_steep() {
+  return std::make_unique<SteepCondition>();
+}
+ConditionPtr cond_hole() {
+  return std::make_unique<HoleCondition>();
+}
 ConditionPtr cond_above_preliminary_surface() {
   return std::make_unique<AbovePreliminarySurfaceCondition>();
 }
-ConditionPtr cond_temperature() { return std::make_unique<TemperatureCondition>(); }
+ConditionPtr cond_temperature() {
+  return std::make_unique<TemperatureCondition>();
+}
 
-ConditionPtr on_floor() { return cond_stone_depth(0, false, 0, false); }
-ConditionPtr under_floor() { return cond_stone_depth(0, true, 0, false); }
-ConditionPtr deep_under_floor() { return cond_stone_depth(0, true, 6, false); }
-ConditionPtr very_deep_under_floor() { return cond_stone_depth(0, true, 30, false); }
-ConditionPtr on_ceiling() { return cond_stone_depth(0, false, 0, true); }
+ConditionPtr on_floor() {
+  return cond_stone_depth(0, false, 0, false);
+}
+ConditionPtr under_floor() {
+  return cond_stone_depth(0, true, 0, false);
+}
+ConditionPtr deep_under_floor() {
+  return cond_stone_depth(0, true, 6, false);
+}
+ConditionPtr very_deep_under_floor() {
+  return cond_stone_depth(0, true, 30, false);
+}
+ConditionPtr on_ceiling() {
+  return cond_stone_depth(0, false, 0, true);
+}
 
 // ---- rules (`SurfaceRules.RuleSource`) -------------------------------------
 
@@ -809,7 +810,9 @@ struct BandlandsRule final : Rule {
   }
 };
 
-RulePtr rule_state(WgSurfaceBlock block) { return std::make_unique<StateRule>(code_of(block)); }
+RulePtr rule_state(WgSurfaceBlock block) {
+  return std::make_unique<StateRule>(code_of(block));
+}
 
 RulePtr rule_if(ConditionPtr condition, RulePtr followup) {
   return std::make_unique<TestRule>(std::move(condition), std::move(followup));
@@ -819,13 +822,14 @@ RulePtr rule_sequence(std::vector<RulePtr> rules) {
   return std::make_unique<SequenceRule>(std::move(rules));
 }
 
-RulePtr rule_bandlands() { return std::make_unique<BandlandsRule>(); }
+RulePtr rule_bandlands() {
+  return std::make_unique<BandlandsRule>();
+}
 
 // `SurfaceRules.sequence(...)` with the arguments spelled out; a
 // `std::vector<std::unique_ptr<...>>` cannot be brace-initialised, so the
 // variadic form is what keeps the tree readable.
-template <typename... Rules>
-RulePtr rule_seq(Rules&&... rules) {
+template <typename... Rules> RulePtr rule_seq(Rules&&... rules) {
   std::vector<RulePtr> list;
   list.reserve(sizeof...(rules));
   (list.push_back(std::forward<Rules>(rules)), ...);
@@ -842,8 +846,7 @@ RulePtr build_overworld_rules(const WgRandomState& state) {
     return cond_is_biome(std::vector<const char*>(names));
   };
   const auto surface_noise_above = [](double threshold) {
-    return cond_noise2d("minecraft:surface", threshold / 8.25,
-                        std::numeric_limits<double>::max());
+    return cond_noise2d("minecraft:surface", threshold / 8.25, std::numeric_limits<double>::max());
   };
   const auto sand_or_sandstone_if_ceiling = [] {
     return rule_seq(rule_if(on_ceiling(), rule_state(WgSurfaceBlock::kSandstone)),
@@ -947,17 +950,19 @@ RulePtr build_overworld_rules(const WgRandomState& state) {
                 rule_seq(powder_snow_surface_rule(),
                          rule_if(cond_water_block(0, 0), rule_state(WgSurfaceBlock::kSnowBlock)))),
         common_surface_and_under_rules(),
-        rule_if(biome({"minecraft:windswept_savanna"}),
-                rule_seq(rule_if(surface_noise_above(1.75), rule_state(WgSurfaceBlock::kStone)),
-                         rule_if(surface_noise_above(-0.5), rule_state(WgSurfaceBlock::kCoarseDirt)))),
+        rule_if(
+            biome({"minecraft:windswept_savanna"}),
+            rule_seq(rule_if(surface_noise_above(1.75), rule_state(WgSurfaceBlock::kStone)),
+                     rule_if(surface_noise_above(-0.5), rule_state(WgSurfaceBlock::kCoarseDirt)))),
         rule_if(biome({"minecraft:windswept_gravelly_hills"}),
                 rule_seq(rule_if(surface_noise_above(2.0), gravel_or_stone_if_ceiling()),
                          rule_if(surface_noise_above(1.0), rule_state(WgSurfaceBlock::kStone)),
                          rule_if(surface_noise_above(-1.0), grass_or_dirt_if_underwater()),
                          gravel_or_stone_if_ceiling())),
-        rule_if(biome({"minecraft:old_growth_pine_taiga", "minecraft:old_growth_spruce_taiga"}),
-                rule_seq(rule_if(surface_noise_above(1.75), rule_state(WgSurfaceBlock::kCoarseDirt)),
-                         rule_if(surface_noise_above(-0.95), rule_state(WgSurfaceBlock::kPodzol)))),
+        rule_if(
+            biome({"minecraft:old_growth_pine_taiga", "minecraft:old_growth_spruce_taiga"}),
+            rule_seq(rule_if(surface_noise_above(1.75), rule_state(WgSurfaceBlock::kCoarseDirt)),
+                     rule_if(surface_noise_above(-0.95), rule_state(WgSurfaceBlock::kPodzol)))),
         rule_if(biome({"minecraft:ice_spikes"}),
                 rule_if(cond_water_block(0, 0), rule_state(WgSurfaceBlock::kSnowBlock))),
         rule_if(biome({"minecraft:mangrove_swamp"}), rule_state(WgSurfaceBlock::kMud)),
@@ -977,32 +982,24 @@ RulePtr build_overworld_rules(const WgRandomState& state) {
   main_rules.push_back(rule_if(
       on_floor(),
       rule_seq(
-          rule_if(
-              biome({"minecraft:wooded_badlands"}),
-              rule_if(
-                  cond_y_block(absolute(97), 2),
-                  rule_seq(rule_if(clay_band_1(), rule_state(WgSurfaceBlock::kCoarseDirt)),
-                           rule_if(clay_band_2(), rule_state(WgSurfaceBlock::kCoarseDirt)),
-                           rule_if(clay_band_3(), rule_state(WgSurfaceBlock::kCoarseDirt)),
-                           grass_or_dirt_if_underwater()))),
-          rule_if(
-              biome({"minecraft:swamp"}),
-              rule_if(
-                  cond_y_block(absolute(62), 0),
-                  rule_if(
-                      cond_not(cond_y_block(absolute(63), 0)),
-                      rule_if(cond_noise2d("minecraft:surface_swamp", 0.0,
-                                           std::numeric_limits<double>::max()),
-                              rule_state(WgSurfaceBlock::kWater))))),
-          rule_if(
-              biome({"minecraft:mangrove_swamp"}),
-              rule_if(
-                  cond_y_block(absolute(60), 0),
-                  rule_if(
-                      cond_not(cond_y_block(absolute(63), 0)),
-                      rule_if(cond_noise2d("minecraft:surface_swamp", 0.0,
-                                           std::numeric_limits<double>::max()),
-                              rule_state(WgSurfaceBlock::kWater))))))));
+          rule_if(biome({"minecraft:wooded_badlands"}),
+                  rule_if(cond_y_block(absolute(97), 2),
+                          rule_seq(rule_if(clay_band_1(), rule_state(WgSurfaceBlock::kCoarseDirt)),
+                                   rule_if(clay_band_2(), rule_state(WgSurfaceBlock::kCoarseDirt)),
+                                   rule_if(clay_band_3(), rule_state(WgSurfaceBlock::kCoarseDirt)),
+                                   grass_or_dirt_if_underwater()))),
+          rule_if(biome({"minecraft:swamp"}),
+                  rule_if(cond_y_block(absolute(62), 0),
+                          rule_if(cond_not(cond_y_block(absolute(63), 0)),
+                                  rule_if(cond_noise2d("minecraft:surface_swamp", 0.0,
+                                                       std::numeric_limits<double>::max()),
+                                          rule_state(WgSurfaceBlock::kWater))))),
+          rule_if(biome({"minecraft:mangrove_swamp"}),
+                  rule_if(cond_y_block(absolute(60), 0),
+                          rule_if(cond_not(cond_y_block(absolute(63), 0)),
+                                  rule_if(cond_noise2d("minecraft:surface_swamp", 0.0,
+                                                       std::numeric_limits<double>::max()),
+                                          rule_state(WgSurfaceBlock::kWater))))))));
 
   // The badlands branch, in `SurfaceRuleData`'s order: the top terracotta
   // levels, the mid-band rules (`bandlands()` over the clay table), the sand
@@ -1026,15 +1023,13 @@ RulePtr build_overworld_rules(const WgRandomState& state) {
                   rule_if(cond_not(cond_hole()), rule_state(WgSurfaceBlock::kOrangeTerracotta)),
                   rule_if(cond_water_start(-6, -1), rule_state(WgSurfaceBlock::kWhiteTerracotta)),
                   gravel_or_stone_if_ceiling())),
-          rule_if(
-              cond_y_start(absolute(63), -1),
-              rule_seq(
-                  rule_if(cond_y_block(absolute(63), 0),
-                          rule_if(cond_not(badlands_mid()),
-                                  rule_state(WgSurfaceBlock::kOrangeTerracotta))),
-                  rule_bandlands())),
-          rule_if(under_floor(),
-                  rule_if(cond_water_start(-6, -1), rule_state(WgSurfaceBlock::kWhiteTerracotta))))));
+          rule_if(cond_y_start(absolute(63), -1),
+                  rule_seq(rule_if(cond_y_block(absolute(63), 0),
+                                   rule_if(cond_not(badlands_mid()),
+                                           rule_state(WgSurfaceBlock::kOrangeTerracotta))),
+                           rule_bandlands())),
+          rule_if(under_floor(), rule_if(cond_water_start(-6, -1),
+                                         rule_state(WgSurfaceBlock::kWhiteTerracotta))))));
 
   // The floor rule: underwater surface material (the frozen-ocean hole ICE
   // special case first), then the biome surface rule.
@@ -1042,38 +1037,36 @@ RulePtr build_overworld_rules(const WgRandomState& state) {
       on_floor(),
       rule_if(
           cond_water_block(-1, 0),
-          rule_seq(
-              rule_if(biome({"minecraft:frozen_ocean", "minecraft:deep_frozen_ocean"}),
-                      rule_if(cond_hole(),
-                              rule_seq(rule_if(cond_water_block(0, 0), rule_state(WgSurfaceBlock::kAir)),
-                                       rule_if(cond_temperature(), rule_state(WgSurfaceBlock::kIce)),
-                                       rule_state(WgSurfaceBlock::kWater)))),
-              biome_surface_rule()))));
+          rule_seq(rule_if(biome({"minecraft:frozen_ocean", "minecraft:deep_frozen_ocean"}),
+                           rule_if(cond_hole(), rule_seq(rule_if(cond_water_block(0, 0),
+                                                                 rule_state(WgSurfaceBlock::kAir)),
+                                                         rule_if(cond_temperature(),
+                                                                 rule_state(WgSurfaceBlock::kIce)),
+                                                         rule_state(WgSurfaceBlock::kWater)))),
+                   biome_surface_rule()))));
 
   // The deep branch: lake floors, under-floor materials and the deep sandstone
   // of the sand biomes.
   main_rules.push_back(rule_if(
       cond_water_start(-6, -1),
-      rule_seq(
-          rule_if(on_floor(),
-                  rule_if(biome({"minecraft:frozen_ocean", "minecraft:deep_frozen_ocean"}),
-                          rule_if(cond_hole(), rule_state(WgSurfaceBlock::kWater)))),
-          rule_if(under_floor(), biome_under_surface_rule()),
-          rule_if(biome({"minecraft:warm_ocean", "minecraft:beach", "minecraft:snowy_beach"}),
-                  rule_if(deep_under_floor(), rule_state(WgSurfaceBlock::kSandstone))),
-          rule_if(biome({"minecraft:desert"}),
-                  rule_if(very_deep_under_floor(), rule_state(WgSurfaceBlock::kSandstone))))));
+      rule_seq(rule_if(on_floor(),
+                       rule_if(biome({"minecraft:frozen_ocean", "minecraft:deep_frozen_ocean"}),
+                               rule_if(cond_hole(), rule_state(WgSurfaceBlock::kWater)))),
+               rule_if(under_floor(), biome_under_surface_rule()),
+               rule_if(biome({"minecraft:warm_ocean", "minecraft:beach", "minecraft:snowy_beach"}),
+                       rule_if(deep_under_floor(), rule_state(WgSurfaceBlock::kSandstone))),
+               rule_if(biome({"minecraft:desert"}),
+                       rule_if(very_deep_under_floor(), rule_state(WgSurfaceBlock::kSandstone))))));
 
   // The last dispenser: bare rock for the peaks, sand for the warm oceans, and
   // gravel/stone everywhere else.
   main_rules.push_back(rule_if(
-      on_floor(),
-      rule_seq(rule_if(biome({"minecraft:frozen_peaks", "minecraft:jagged_peaks"}),
-                       rule_state(WgSurfaceBlock::kStone)),
-               rule_if(biome({"minecraft:warm_ocean", "minecraft:lukewarm_ocean",
-                              "minecraft:deep_lukewarm_ocean"}),
-                       sand_or_sandstone_if_ceiling()),
-               gravel_or_stone_if_ceiling())));
+      on_floor(), rule_seq(rule_if(biome({"minecraft:frozen_peaks", "minecraft:jagged_peaks"}),
+                                   rule_state(WgSurfaceBlock::kStone)),
+                           rule_if(biome({"minecraft:warm_ocean", "minecraft:lukewarm_ocean",
+                                          "minecraft:deep_lukewarm_ocean"}),
+                                   sand_or_sandstone_if_ceiling()),
+                           gravel_or_stone_if_ceiling())));
 
   RulePtr main_rule = rule_sequence(std::move(main_rules));
 
@@ -1083,8 +1076,9 @@ RulePtr build_overworld_rules(const WgRandomState& state) {
       rule_state(WgSurfaceBlock::kBedrock)));
   top.push_back(rule_if(cond_above_preliminary_surface(), std::move(main_rule)));
   top.push_back(rule_if(biome({"minecraft:sulfur_caves"}), sulfur_cave_bands()));
-  top.push_back(rule_if(cond_vertical_gradient(state, "minecraft:deepslate", absolute(0), absolute(8)),
-                        rule_state(WgSurfaceBlock::kDeepslate)));
+  top.push_back(
+      rule_if(cond_vertical_gradient(state, "minecraft:deepslate", absolute(0), absolute(8)),
+              rule_state(WgSurfaceBlock::kDeepslate)));
   return rule_sequence(std::move(top));
 }
 
@@ -1163,18 +1157,17 @@ bool is_stone_code(uint8_t code) {
 void eroded_badlands_extension(SurfaceContext& context, int32_t local_x, int32_t local_z,
                                int32_t block_x, int32_t block_z, int32_t height) {
   const double pillar_buffer = std::min(
-      std::abs(context.state.noise(context.noises.badlands_surface).get_value(block_x, 0.0,
-                                                                              block_z) *
-               8.25),
+      std::abs(
+          context.state.noise(context.noises.badlands_surface).get_value(block_x, 0.0, block_z) *
+          8.25),
       context.state.noise(context.noises.badlands_pillar)
               .get_value(block_x * 0.2, 0.0, block_z * 0.2) *
           15.0);
   if (pillar_buffer <= 0.0)
     return;
-  const double pillar_floor = std::abs(
-      context.state.noise(context.noises.badlands_pillar_roof)
-              .get_value(block_x * 0.75, 0.0, block_z * 0.75) *
-          1.5);
+  const double pillar_floor = std::abs(context.state.noise(context.noises.badlands_pillar_roof)
+                                           .get_value(block_x * 0.75, 0.0, block_z * 0.75) *
+                                       1.5);
   const double extension_top =
       64.0 + std::min(pillar_buffer * pillar_buffer * 2.5, std::ceil(pillar_floor * 50.0) + 24.0);
   const int32_t start_y = wg_floor(extension_top);
@@ -1202,24 +1195,22 @@ void eroded_badlands_extension(SurfaceContext& context, int32_t local_x, int32_t
 void frozen_ocean_extension(SurfaceContext& context, const char* biome_name, int32_t local_x,
                             int32_t local_z, int32_t block_x, int32_t block_z, int32_t height) {
   const double iceberg = std::min(
-      std::abs(context.state.noise(context.noises.iceberg_surface)
-                   .get_value(block_x, 0.0, block_z) *
-               8.25),
+      std::abs(
+          context.state.noise(context.noises.iceberg_surface).get_value(block_x, 0.0, block_z) *
+          8.25),
       context.state.noise(context.noises.iceberg_pillar)
               .get_value(block_x * 1.28, 0.0, block_z * 1.28) *
           15.0);
   if (iceberg <= 1.8)
     return;
-  const double iceberg_roof = std::abs(
-      context.state.noise(context.noises.iceberg_pillar_roof)
-              .get_value(block_x * 1.17, 0.0, block_z * 1.17) *
-          1.5);
+  const double iceberg_roof = std::abs(context.state.noise(context.noises.iceberg_pillar_roof)
+                                           .get_value(block_x * 1.17, 0.0, block_z * 1.17) *
+                                       1.5);
   double top = std::min(iceberg * iceberg * 1.2, std::ceil(iceberg_roof * 40.0) + 14.0);
   const BiomeClimate* climate = climate_of(biome_name);
   if (climate != nullptr) {
-    const float temperature =
-        height_adjusted_temperature(block_x, context.sea_level, block_z, context.sea_level,
-                                     *climate);
+    const float temperature = height_adjusted_temperature(block_x, context.sea_level, block_z,
+                                                          context.sea_level, *climate);
     if (temperature > 0.1f)
       top -= 2.0;
   }
@@ -1267,8 +1258,14 @@ void frozen_ocean_extension(SurfaceContext& context, const char* biome_name, int
 // `DimensionType.WAY_BELOW_MIN_Y`, the "no stone below found" sentinel.
 constexpr int32_t kWayBelowMinY = -2032 << 4;
 
+// The shared tree's root, dereferenced where the tree is incomplete (its
+// definition is below, after the rule types it owns). Null passes through, so
+// the callers read "the caller's tree, or build one".
+const Rule* rule_root_of(const WgSurfaceRuleTree* tree);
+
 // `SurfaceSystem.buildSurface`'s column loop, over one chunk.
-void apply_surface(const WgRandomState& state, int64_t seed, const WgSurfaceChunk& chunk) {
+void apply_surface(const WgRandomState& state, int64_t seed, const WgSurfaceChunk& chunk,
+                   const WgSurfaceRuleTree* tree) {
   SurfaceContext context{chunk, state};
   context.noises.resolve();
   context.min_y = chunk.min_y;
@@ -1283,7 +1280,14 @@ void apply_surface(const WgRandomState& state, int64_t seed, const WgSurfaceChun
   WgRandom bands_random = context.noise_random.from_hash_of("minecraft:clay_bands");
   context.clay_bands = generate_clay_bands(bands_random);
   init_heights(context);
-  const RulePtr rules = build_overworld_rules(state);
+  // The caller's shared tree when it has one; a fresh tree otherwise.
+  RulePtr own_rules;
+  const Rule* rules = nullptr;
+  rules = rule_root_of(tree);
+  if (rules == nullptr) {
+    own_rules = build_overworld_rules(state);
+    rules = own_rules.get();
+  }
 
   const std::optional<uint8_t> air = code_of(WgSurfaceBlock::kAir);
   const std::optional<uint8_t> water = code_of(WgSurfaceBlock::kWater);
@@ -1347,15 +1351,129 @@ void apply_surface(const WgRandomState& state, int64_t seed, const WgSurfaceChun
   }
 }
 
-}  // namespace
+// `SurfaceSystem.topMaterial`'s body: the chunk's rule tree plus the mutable
+// context the carver asks one cell at a time. `apply_surface` builds the same
+// two things for its column pass; this is the same construction without the
+// column loop, so a re-top sees exactly the context a column would have.
+struct TopMaterialState {
+  SurfaceContext context;
+  RulePtr own_rules;
+  const Rule* rules = nullptr;
+
+  TopMaterialState(const WgRandomState& state, int64_t seed, const WgSurfaceChunk& chunk,
+                   const WgSurfaceRuleTree* tree)
+      : context(chunk, state) {
+    context.noises.resolve();
+    context.min_y = chunk.min_y;
+    context.height = chunk.height;
+    context.sea_level = chunk.sea_level;
+    context.noise_random = state.root_random();
+    context.biome_manager = ChunkBiomeManager{&chunk, obfuscate_seed(seed)};
+    context.codes = chunk.out;
+    WgRandom bands_random = context.noise_random.from_hash_of("minecraft:clay_bands");
+    context.clay_bands = generate_clay_bands(bands_random);
+    rules = rule_root_of(tree);
+    if (rules == nullptr) {
+      own_rules = build_overworld_rules(state);
+      rules = own_rules.get();
+    }
+  }
+
+  bool at(int32_t block_x, int32_t block_y, int32_t block_z, bool under_fluid, uint8_t* out) {
+    context.update_xz(block_x, block_z);
+    context.update_y(1, 1,
+                     under_fluid ? block_y + 1 : std::numeric_limits<int32_t>::min(), block_y);
+    const std::optional<uint8_t> state = rules->try_apply(context, block_x, block_y, block_z);
+    if (!state.has_value())
+      return false;
+    *out = *state;
+    return true;
+  }
+};
+
+} // namespace
+
+// The rule tree's one owning handle, so the same built tree can be shared by
+// every chunk a generator produces.
+struct WgSurfaceRuleTree {
+  RulePtr root;
+};
+
+std::shared_ptr<const WgSurfaceRuleTree> wg_build_overworld_rules(const WgRandomState& state) {
+  auto tree = std::make_shared<WgSurfaceRuleTree>();
+  tree->root = build_overworld_rules(state);
+  return tree;
+}
+
+namespace {
+
+const Rule* rule_root_of(const WgSurfaceRuleTree* tree) {
+  return tree != nullptr ? tree->root.get() : nullptr;
+}
+
+} // namespace
+
+struct WgSurfaceTopMaterial::Impl {
+  TopMaterialState state;
+
+  Impl(const WgRandomState& state_in, int64_t seed, const WgSurfaceChunk& chunk,
+       const WgSurfaceRuleTree* rules)
+      : state(state_in, seed, chunk, rules) {}
+};
+
+WgSurfaceTopMaterial::WgSurfaceTopMaterial(const WgRandomState& state, int64_t seed,
+                                           const WgSurfaceChunk& chunk,
+                                           const WgSurfaceRuleTree* rules)
+    : impl_(std::make_unique<Impl>(state, seed, chunk, rules)) {}
+
+WgSurfaceTopMaterial::~WgSurfaceTopMaterial() = default;
+
+bool WgSurfaceTopMaterial::at(int32_t block_x, int32_t block_y, int32_t block_z,
+                              bool under_fluid, uint8_t* out) {
+  return impl_->state.at(block_x, block_y, block_z, under_fluid, out);
+}
+
+// `BiomeManager.obfuscateSeed`: `Hashing.sha256().hashLong(seed).asLong()`.
+// Guava writes the long little-endian and `HashCode.asLong` reads the first
+// eight bytes back little-endian; both were checked against the game's own
+// answer for seed 42 (see the surface fixture's meta row).
+//
+// Public because it is also what a client is told: Join Game carries this hash,
+// not the seed itself (`ServerPlayer.createCommonSpawnInfo`), and the client's
+// own biome manager samples its unloaded-chunk fallback through it.
+int64_t obfuscate_seed(int64_t seed) {
+  unsigned char input[8];
+  for (int i = 0; i < 8; ++i) {
+    input[i] = static_cast<unsigned char>((static_cast<uint64_t>(seed) >> (8 * i)) & 0xFF);
+  }
+  unsigned char digest[EVP_MAX_MD_SIZE];
+  unsigned int digest_len = 0;
+  EVP_MD_CTX* ctx = EVP_MD_CTX_new();
+  if (ctx == nullptr || EVP_DigestInit_ex(ctx, EVP_sha256(), nullptr) != 1 ||
+      EVP_DigestUpdate(ctx, input, sizeof(input)) != 1 ||
+      EVP_DigestFinal_ex(ctx, digest, &digest_len) != 1 || digest_len < 8) {
+    EVP_MD_CTX_free(ctx);
+    return 0;
+  }
+  EVP_MD_CTX_free(ctx);
+  uint64_t out = 0;
+  for (int i = 0; i < 8; ++i) {
+    out |= static_cast<uint64_t>(digest[i]) << (8 * i);
+  }
+  return static_cast<int64_t>(out);
+}
+
+const WgPerlinSimplexNoise& wg_biome_info_noise() {
+  return legacy_noises().info;
+}
 
 const WgSurfaceState& wg_surface_state(uint8_t code) {
   return kSurfaceStates[code < kWgSurfaceBlockCount ? code : 0];
 }
 
-void wg_apply_overworld_surface(const WgRandomState& state, int64_t seed,
-                                const WgSurfaceChunk& chunk) {
-  apply_surface(state, seed, chunk);
+void wg_apply_overworld_surface(const WgRandomState& state, int64_t seed, const WgSurfaceChunk& chunk,
+                                const WgSurfaceRuleTree* rules) {
+  apply_surface(state, seed, chunk, rules);
 }
 
-}  // namespace mc::world
+} // namespace mc::world

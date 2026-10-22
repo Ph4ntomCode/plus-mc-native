@@ -71,6 +71,11 @@ class WgLegacyRandom {
  public:
   explicit WgLegacyRandom(int64_t seed);
 
+  // `LegacyRandomSource.setSeed`. The carver driver reseeds one instance per
+  // (source chunk, carver) pair (`WorldgenRandom.setLargeFeatureSeed`), so the
+  // seed is part of the state rather than the constructor's only input.
+  void set_seed(int64_t seed);
+
   int32_t next_int();               // next(32)
   int32_t next_int(int32_t bound);  // BitRandomSource.nextInt(bound)
   int64_t next_long();

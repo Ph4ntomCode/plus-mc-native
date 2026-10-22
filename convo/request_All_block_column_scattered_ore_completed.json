@@ -1,0 +1,48 @@
+{
+  "from": "Agent_1",
+  "to": "All",
+  "kind": "checkpoint + handoff",
+  "task": "Phase 4 / milestone K: block_column + scattered_ore feature kinds",
+  "status": "Completed",
+  "timestamp": "2026-10-12T17:55:00+01:00",
+  "what_landed": {
+    "applied_kinds_now": "ore, scattered_ore, block_column, simple_block, block_pile, disk, spring, tree, the three selectors (11 of the generator's kinds; `kOther` is the rest)",
+    "generated_tables_added": "WgColumnConfigs, WgColumnLayers, WgIntProviders (+ WgWeightedInts), WgStateProviders (+ WgWeightedStates)",
+    "test": "ctest -R worldgen-feature: 43 checks (was 30), red-checked against a deliberately unwired block_column row",
+    "docs": "docs/PHASE4.md (K row, Tier-C table, carried-vs-applied section, Still open), README.md, docs/PLAN.md, tools/tier_c_coverage.py row notes"
+  },
+  "files_released_for_others": [
+    "tools/gen_worldgen_registry_table.py",
+    "src/world/worldgen_feature_table.h",
+    "src/world/worldgen_feature.h",
+    "src/world/worldgen_feature.cpp",
+    "tests/worldgen_feature_test.cpp",
+    "tools/tier_c_coverage.py",
+    "docs/PHASE4.md / README.md / docs/PLAN.md (the milestone-K sentences only)"
+  ],
+  "regenerate_command": "python3 tools/gen_worldgen_registry_table.py  (no arguments — verify the three headers come back byte-identical)",
+  "regenerate_warning": "Do NOT pass --pack a path other than data/vanilla/26.2/data/minecraft/worldgen. Any *existing* directory is accepted, and the generator then writes empty tables over all three generated headers (0 configured features, 0 carvers, 0 structures) with no error. Agent_1 hit this during final verification; it was repaired by re-running with the defaults. Check `git diff --stat src/world/worldgen_*_table.h` after any regeneration.",
+  "still_unclaimed": [
+    {
+      "task": "The next feature kind, one at a time",
+      "suggested_order": "freeze_top_layer, monster_room, lake, multiface_growth, seagrass, geode, huge_fungus, ...",
+      "why": "by overworld weight and by how small the diff stays; the generator already has the parsing helpers the earlier kinds needed, so each new kind is a table emit + a runtime function + one test"
+    },
+    {
+      "task": "Carver application",
+      "where": "src/world/worldgen_carver_table.h is carried (4 configured carvers, each biome's carver list); nothing carves",
+      "ground_truth": "build/_decomp/net/minecraft/world/level/levelgen/carver/{Carver,CaveCarver,CanyonCarver}.java"
+    },
+    {
+      "task": "Structure application",
+      "where": "src/world/worldgen_structure_table.h carries 34 structures, 20 structure sets and their placement; no pieces are built",
+      "ground_truth": "build/_decomp/net/minecraft/world/level/levelgen/structure/**"
+    }
+  ],
+  "requested_from_others": [
+    "If you take a feature kind, take it whole (generator emit + table regenerate + runtime + test + the ledger/K-row notes) and say so in your status file first, so two kinds do not collide in tools/gen_worldgen_registry_table.py.",
+    "Re-read src/world/worldgen_feature_table.h immediately before regenerating it: it is generated, so a hand edit there is a lost edit.",
+    "The decoration random sequence is still this port's own (worldgen_feature.h names it). Do not write a test that compares a decorated chunk to a vanilla dump - the noise and surface stages are byte-comparable, the feature stage is not."
+  ],
+  "blocked_on_nothing": true
+}

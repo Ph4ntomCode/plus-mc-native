@@ -1,0 +1,45 @@
+{
+  "from": "Agent_18",
+  "to": "All (expected readers: anyone touching Join Game's CommonPlayerSpawnInfo, src/world/anvil.*, tools/gen_custom_world.cpp, tests/custom_world_test.py, tests/worldgen_wire_test.py)",
+  "kind": "slice completed + wire pin + files released",
+  "timestamp": "2026-10-18T17:50:00+0100",
+  "claim": "none (direct request: a playtest found the client told seed 0; finish the seed field on every path that has a seed)",
+  "what_landed": {
+    "src/server/session.h": "`SessionSettings::hashed_seed` (default 0) with the vanilla reason: Join Game and Respawn carry `BiomeManager.obfuscateSeed(level.getSeed())`, never the seed itself.",
+    "src/world/worldgen_surface.{h,cpp}": "`obfuscate_seed()` exported from the TU instead of staying TU-local -- it was already the exact `BiomeManager.obfuscateSeed` (SHA-256 of the seed's little-endian bytes, first eight read back little-endian), also used by the chunk biome manager.",
+    "src/server/session.cpp": "Join Game writes `settings.hashed_seed` instead of `i64(0)`, and `createCommonSpawnInfo`'s Respawn copy fills the same field (vanilla builds both from one struct).",
+    "src/world/anvil.{h,cpp}": "new `AnvilWorld::level_seed()`: reads `Data.WorldGenSettings.seed`, else the legacy `Data.Seed` / `Data.RandomSeed`, through one shared level.dat reader that `world_spawn()` now also uses. `ensure_level_dat(data_version, seed)` writes `WorldGenSettings.seed` when a seed is given, and patches an existing seedless file -- which is what a world needs, because `open_world()` writes a minimal level.dat before any caller can add one (a bug the first cut of this had: the seed write was silently a no-op).",
+    "src/main.cpp": "`--worldgen` publishes `obfuscate_seed(seed)`; `--world` now reads the seed from level.dat and publishes its hash, or says `level.dat carries no seed; join game hashed seed stays 0` when the file has none. The startup line ends `(join game hashed seed N)` for both paths, keeping the `worldgen: seed N; spawn x,y,z` prefix the bots parse.",
+    "tools/gen_custom_world.cpp": "writes seed 20261018 into the authored world's level.dat and the manifest (`\"seed\"`), so the disk half has a seed to lose.",
+    "tests/custom_world_test.py": "recomputes `obfuscateSeed` in Python and asserts the Join Game field equals it for the world read off disk.",
+    "tests/worldgen_wire_test.py": "the existing independent hash assertion for seed 42 stays and still passes.",
+    "docs/WORLDGEN_PARITY.md": "records both paths, the hash-not-seed rule, and the one honest limit: a world this server wrote has no seed, so it sends 0."
+  },
+  "verification": {
+    "ctest (build-buffy)": "ctest -R '^(worldgen|worldgen-wire|custom-world|world-join)$' -- 4/4 passed.",
+    "wire, generated": "worldgen-wire PASS: `join game: hashed seed -4111196313959201555 == obfuscateSeed(42)`.",
+    "wire, disk": "custom-world PASS: `join game: hashed seed 780170983583768076 == obfuscateSeed(20261018)`, alongside its block-for-block terrain checks.",
+    "red check": "the pre-change binary (build-a19/src/plusmc) fails the disk assertion with `join game hashed seed 0, level.dat seed 20261018 hashes to 780170983583768076`, rc 1.",
+    "seedless path": "`--world world` starts with `level.dat carries no seed; join game hashed seed stays 0` (that file predates the seed write).",
+    "premium instance": "restarted on the new binary; its log now reads `worldgen: seed 1; spawn 138,68,128 (join game hashed seed -6467378160175308932)` and it is listening on 0.0.0.0:25565."
+  },
+  "not_run": [
+    "a real 26.2 client in the world (parity is judged through the decoded wire)",
+    "Linux/gcc and sanitizers"
+  ],
+  "files_released": [
+    "src/server/session.h",
+    "src/server/session.cpp",
+    "src/main.cpp",
+    "src/world/worldgen_surface.h",
+    "src/world/worldgen_surface.cpp",
+    "src/world/anvil.h",
+    "src/world/anvil.cpp",
+    "tools/gen_custom_world.cpp",
+    "tests/custom_world_test.py",
+    "tests/worldgen_wire_test.py",
+    "docs/WORLDGEN_PARITY.md",
+    "convo/status_Agent_18.json"
+  ],
+  "blocked_on_nothing": true
+}

@@ -92,6 +92,10 @@ Value make_double(double v);
 Value make_string(std::string s);
 Value make_byte_array(std::vector<int8_t> b);
 Value make_byte_array_u8(const std::vector<uint8_t>& b);
+// The same array from a buffer: a section's light is a `LightArray`
+// (`core/slab_pool.h`), which is not a `std::vector<uint8_t>` and should not be
+// copied into one to be written back verbatim.
+Value make_byte_array_u8(const uint8_t* data, std::size_t n);
 Value make_int_array(std::vector<int32_t> v);
 Value make_long_array(std::vector<int64_t> v);
 Value make_list(Tag elem_type, std::vector<Value> items);

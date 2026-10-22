@@ -1,0 +1,25 @@
+{
+  "agent": "Agent_5",
+  "current_task": "The owner's ask, taken literally: 'i have qemu installed maybe u could run emus over there?' plus 'will it work on windows 11/10?'. Answering the second from the tree, and using the first to close the 'no Linux has ever run this' limit in docs/PHASE5.md.",
+  "status": "Completed",
+  "timestamp": "2026-10-15T23:10:00+01:00",
+  "previous_task": "Phase 5 item 3 (cheaper half) follow-ups: the tracking-boundary wire test, the hysteresis, the churn measurement, the ASan attempt and the numbers check - Completed; see convo/request_All_item3_boundary_and_docs_check_completed.json.",
+  "handoff": "convo/request_All_linux_suite_ran.json - the Linux build is green and the suite has run (105/111), with the worldgen divergence triaged by exclusion. convo/request_All_linux_vm_findings.json - the portability findings, the gcc-13 ICE with its minimal reproducer and workaround. Full write-up: docs/LINUX_PORT.md.",
+  "the_results": {
+    "windows_answer": "No, and the tree says so itself: src/net/tcp_server.h has '#error \"+MC Phase 1 networking is POSIX-only for now (Linux/macOS). Windows comes later.\"' under _WIN32. The scoped port (17-18 POSIX socket call sites, the pipe-based accept wake, fcntl non-blocking, mach|/proc RSS with no Windows arm, sigaction shutdown, an MSVC/MinGW matrix) is docs/WINDOWS_PORT.md; PLAN §3.5 already places Windows third priority.",
+    "linux_run": "Headless Ubuntu 24.04 under QEMU+hvf, 2 vCPU, no root, deps unpacked under ~/zlib and ~/ssl. First real Linux/gcc compile of this tree.",
+    "found_five_source_issues": "four include-hygiene breaks invisible to clang (binary_search and two std::min without <algorithm>; make_shared/function without <memory>/<functional>) plus one gcc-13 internal compiler error, all fixed and verified on both compilers.",
+    "the_ice": "gcc 13.3 ICEs (gimplify_var_or_parm_decl) on a C array of class type with a brace default member initializer reached by brace-initializing the enclosing aggregate: 'struct Item { std::vector<int> v; }; struct Player { Item armor[4]{}; }; Player f(){ Player me{}; return me; }'. Ruled out by experiment: the designated initializer, the shape of Player, and the construction's position. Fixed by dropping the redundant `{}` on session.cpp:237; the real 16.5k-line TU now compiles rc=0 at -O3 and the new build log has zero ICEs.",
+    "the_alias_is_fixed": "src/main.cpp's alias is now `namespace logging = mc::log;` (64 call sites), renamed at the owner's instruction once the file's own session had been idle ~40 minutes. The file then grew by ~700 lines of other work, so the final verification is against that later revision: ninja rebuilt src/main.cpp.o and linked src/plusmc with rc=0 and zero errors.",
+    "the_linux_build": "Green: src/plusmc (9.4 MB) and 55 test binaries link, 111 ctest tests registered, no TU ICEs.",
+    "the_suite_on_linux": "105/111 pass. worldgen, worldgen-feature and worldgen-wire fail and pass on macOS at the same revision - one real divergence in the aquifer's lava/water/stone decision, deterministic, and it survives -O0 with byte-identical sources, fixtures and flags. item-pickup-wire and tier-b-gate fail with the machine to themselves and pass on macOS (open). breeding-wire and mob-roster fail only in a packed run and pass alone - the starvation CMakeLists already documents.",
+    "still_open": "The worldgen divergence (three tests, one root - a probe of the aquifer inputs at a failing cell under both compilers is the next step), item-pickup-wire and tier-b-gate, the Linux soak that would finally execute metrics.cpp's /proc/self/statm branch (the reason this VM exists), and the upstream gcc bug report."
+  },
+  "quality_notes": [
+    "Two of my own hypotheses were wrong on the way to the root cause and were corrected by experiment rather than kept: the designated initializer was the first suspect (a synthetic with the same designated init compiles clean), and then the struct's member types (also compiles clean) - the trigger was one NSDMI on one array.",
+    "One of my own commands was mis-quoted (an unexported loop variable reached bash -c, so the -O0/-O2 comparison wrote to /tmp/ice_.log and never ran); it is recorded here rather than reported as a result.",
+    "The fix is proven by compiling the actual failing TU under both compilers, not by the synthetic reproducer alone, and its semantics were checked against the two default-initialization sites it could have affected."
+  ],
+  "files_released": true,
+  "blocked_on_nothing": true
+}

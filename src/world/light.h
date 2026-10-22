@@ -73,9 +73,23 @@ constexpr int kMaxLightLevel = 15;
 // verbatim, which is why the engine computes into them instead of a parallel
 // store: a lit chunk is then saved lit and sent lit with no translation.
 constexpr int kLightArrayBytes = 2048;
+static_assert(kLightArrayBytes == static_cast<int>(LightArray::kBytes),
+              "a light array's byte view is 2,048 bytes whether or not it holds a buffer");
+static_assert(kLightArrayBytes == mc::core::LightSlabPool::kSlotBytes,
+              "the slab pool's slot is exactly one light array (core/slab_pool.h)");
 int light_nibble_index(int x, int y, int z);
-int light_nibble(const std::vector<uint8_t>& data, int x, int y, int z);
-void set_light_nibble(std::vector<uint8_t>& data, int x, int y, int z, int level);
+// The raw forms: any 2,048-byte buffer — a section's `LightArray` storage, a
+// region's flat light buffer, a disk NBT byte array.
+int light_nibble_bytes(const uint8_t* data, std::size_t size, int x, int y, int z);
+void set_light_nibble_bytes(uint8_t* data, std::size_t size, int x, int y, int z, int level);
+// The container forms, for every byte container the engine holds an array in:
+// `LightArray` (pool-backed, chunk.h) and a plain `std::vector<uint8_t>`.
+template <typename Bytes> int light_nibble(const Bytes& data, int x, int y, int z) {
+  return light_nibble_bytes(data.data(), data.size(), x, y, z);
+}
+template <typename Bytes> void set_light_nibble(Bytes& data, int x, int y, int z, int level) {
+  set_light_nibble_bytes(data.data(), data.size(), x, y, z, level);
+}
 
 // `BlockState.getLightDampening()`: the level a cell costs to pass through.
 int light_dampening(const BlockStateKey& state);
@@ -118,7 +132,9 @@ struct LightRegion {
       return nullptr;
     return chunks[(dz + 1) * 3 + (dx + 1)];
   }
-  void set(int dx, int dz, Chunk* chunk) { chunks[(dz + 1) * 3 + (dx + 1)] = chunk; }
+  void set(int dx, int dz, Chunk* chunk) {
+    chunks[(dz + 1) * 3 + (dx + 1)] = chunk;
+  }
 };
 
 // What `compute_chunk_light` reads the world through. `get_block` may be asked
@@ -137,6 +153,14 @@ struct LightEnvironment {
   const LightRegion* region = nullptr;
   int min_y = kOverworldMinSectionY * 16;
   int max_y = (kOverworldMinSectionY + kOverworldSectionCount) * 16;
+  // For a caller with no region that wants the chunk lit on its own — the
+  // generation-time fill is the one: every column outside the chunk is
+  // unmodelled, so it gets no source (nothing is seeded there) and the flood
+  // does not enter it. Without this the engine's fixed 48x48 read area treats
+  // the halo as columns that were never scanned but are fully open to the sky,
+  // seeds them 15, and lights the chunk's border from light no relight would
+  // put there. With a region the ring is real and this flag does nothing.
+  bool centre_only = false;
 };
 
 // Recomputes `chunk`'s light from scratch and writes it into the chunk's own

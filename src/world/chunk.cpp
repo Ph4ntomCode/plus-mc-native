@@ -5,6 +5,8 @@
 #include "world/occlusion_table.h"
 
 #include <algorithm>
+#include <cstdlib>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -19,33 +21,12 @@ namespace {
 // Disk container expansion (LSB-first packed longs, y-major cell order).
 // ---------------------------------------------------------------------------
 
-bool unpack_cells(const std::vector<int64_t>& longs, int bits, int count,
-                  std::vector<int32_t>* out) {
-  if (bits < 1 || bits > 31)
-    return false;
-  // 26.2 disk (and wire) use the legacy PackedIntegerArray layout: values
-  // are packed per-long with no straddling (values_per_long = floor(64/bits),
-  // the high bits of each long are unused when 64 % bits != 0). This wastes
-  // ~4 bits/long at 5 bits and ~4 bits/long at 6 bits but matches every
-  // captured region file (Y=1 pal 31 -> 342 longs, Y=4 pal 49 -> 410 longs).
-  // Heightmaps also show this (9 bits x 256 = 37 longs, not 36).
-  const int per_long = 64 / bits;
-  const size_t needed = static_cast<size_t>((count + per_long - 1) / per_long);
-  if (longs.size() < needed)
-    return false;
-  out->resize(static_cast<size_t>(count));
-  const uint64_t mask = (1ULL << bits) - 1;
-  for (size_t i = 0; i < needed; ++i) {
-    const uint64_t w = static_cast<uint64_t>(longs[i]);
-    for (int k = 0; k < per_long; ++k) {
-      const size_t cell = i * static_cast<size_t>(per_long) + static_cast<size_t>(k);
-      if (cell >= static_cast<size_t>(count))
-        break;
-      (*out)[cell] = static_cast<int32_t>((w >> (k * bits)) & mask);
-    }
-  }
-  return true;
-}
+// The disk (and wire) container layout, 26.2's legacy PackedIntegerArray:
+// values are packed per-long with no straddling (values_per_long =
+// floor(64/bits), the high bits of each long are unused when 64 % bits != 0).
+// This wastes ~4 bits/long at 5 bits and ~4 bits/long at 6 bits but matches
+// every captured region file (Y=1 pal 31 -> 342 longs, Y=4 pal 49 -> 410 longs).
+// Heightmaps also show this (9 bits x 256 = 37 longs, not 36).
 
 // ---------------------------------------------------------------------------
 // Wire container encoding (vanilla Strategy/Configuration bit widths).
@@ -89,7 +70,10 @@ size_t long_count_for(int cells, int bits) {
 
 constexpr int kBlockGlobalBits = 15;
 
-bool pack_cells(const std::vector<int32_t>& values, int bits, std::vector<int64_t>* out) {
+// The caller may hand a `SectionCells` (see the save path) or a plain
+// `std::vector<int32_t>`, and this only reads through `size()`/`operator[]`.
+template <typename Cells>
+bool pack_cells(const Cells& values, int bits, std::vector<int64_t>* out) {
   const int per_long = 64 / bits;
   const size_t nlongs = (values.size() + static_cast<size_t>(per_long) - 1) / per_long;
   std::vector<uint64_t> words(nlongs, 0);
@@ -139,7 +123,7 @@ const HeightmapType kClientHeightmaps[] = {HeightmapType::MotionBlockingNoLeaves
                                            HeightmapType::MotionBlocking,
                                            HeightmapType::WorldSurface};
 
-bool all_zero(const std::vector<uint8_t>& v) {
+template <typename Bytes> bool all_zero(const Bytes& v) {
   for (const uint8_t b : v)
     if (b != 0)
       return false;
@@ -301,34 +285,99 @@ void recompute_column_heightmaps(Chunk& chunk, int col_x, int col_z, int changed
   // If absent, we leave it absent (client never sees it).
 
   static const BlockStateKey kAir{"minecraft:air", ""};
+  // One downward walk for every heightmap the chunk carries. Asking them one at
+  // a time walked the tens of air cells above the surface once per map — 4 x
+  // 384 `get_state_at` calls and string compares per column on a generated
+  // chunk. The maps' answers are all "highest cell this map calls opaque", so
+  // the walk can start at the highest of their start bounds and stop as soon
+  // as each has answered; a cell shared by several maps is decoded once.
+  struct Pending {
+    std::vector<int64_t>* longs = nullptr;
+    HeightmapType type = HeightmapType::WorldSurface;
+    int start_rel = 0;
+    bool resolved = false;
+  };
+  std::vector<Pending> pending;
+  pending.reserve(chunk.heightmaps.size());
+  int max_start_rel = 0;
   for (auto& [type, longs] : chunk.heightmaps) {
     // Where the search may start: the stored entry is the *previous* first
     // opaque cell, and every cell above the highest write since is known not to
     // have changed — so the answer is at or below `max(stored, changed_top)`, and
     // a column whose surface did not move is found on the first cell instead of
-    // after walking the air above it. A stored 0 means nothing opaque was ever
-    // found (a fresh column, or a column of air) or the array has only just been
-    // created, and both walk from the top exactly as before.
+    // after walking the air above it. A stored 0 is the fresh column (nothing
+    // opaque found yet, or the array has only just been created), where
+    // `changed_top` is the only upper bound there is: a bulk writer that knows
+    // its highest non-air cell hands it over, and the walk starts there instead
+    // of at the top of the section stack. With no write since (`changed_top` 0)
+    // the walk still starts at the top.
     const int stored = chunk_heightmap_value(longs, idx, bits);
     int start_rel = height;
-    if (stored != 0) {
-      start_rel = stored;
-      if (changed_top > start_rel)
-        start_rel = changed_top;
+    if (stored != 0)
+      start_rel = std::max(stored, changed_top);
+    else if (changed_top > 0)
+      start_rel = changed_top;
+    if (start_rel > height)
+      start_rel = height;
+    pending.push_back(Pending{&longs, type, start_rel, false});
+    if (start_rel > max_start_rel)
+      max_start_rel = start_rel;
+  }
+  size_t unresolved = pending.size();
+  // The A/B arm for the combined walk (`PLUSMC_HEIGHTMAP_SINGLE_WALK=off`):
+  // each map walks the column on its own, which is what this function used to
+  // do — one `get_state_at` per cell per map, from each map's own start bound,
+  // with no shared decode. The numbers are in docs/PHASE5.md's heightmap
+  // section; the predicates and the start bounds are the same on both arms, so
+  // the answers are the separate walks' answers.
+  static const bool kSingleWalk = [] {
+    const char* text = std::getenv("PLUSMC_HEIGHTMAP_SINGLE_WALK");
+    return text == nullptr || std::strcmp(text, "off") != 0;
+  }();
+  if (!kSingleWalk) {
+    for (Pending& entry : pending) {
+      bool found = false;
+      for (int y = min_y + entry.start_rel - 1; y >= min_y; --y) {
+        const BlockStateKey* key = get_state_at(chunk, col_x, y, col_z);
+        const BlockStateKey& k = key ? *key : kAir;
+        if (is_opaque_for(entry.type, k)) {
+          set_heightmap_entry(*entry.longs, idx, y + 1 - min_y, bits);
+          found = true;
+          break;
+        }
+      }
+      if (!found)
+        set_heightmap_entry(*entry.longs, idx, 0, bits);
     }
-    int found_y = -1000000;
-    for (int y = min_y + start_rel - 1; y >= min_y; --y) {
-      const BlockStateKey* key = get_state_at(chunk, col_x, y, col_z);
-      const BlockStateKey& k = key ? *key : kAir;
-      if (is_opaque_for(type, k)) {
-        found_y = y;
-        break;
+    return;
+  }
+  // The run of air above a column is one palette entry repeated for dozens of
+  // cells; the opacity of the previous key is reused until the key changes.
+  const BlockStateKey* last_key = nullptr;
+  std::vector<uint8_t> last_mask(pending.size(), 0);
+  for (int y = min_y + max_start_rel - 1; y >= min_y && unresolved > 0; --y) {
+    const BlockStateKey* key = get_state_at(chunk, col_x, y, col_z);
+    const BlockStateKey& k = key ? *key : kAir;
+    const int rel = y + 1 - min_y;
+    if (key != last_key) {
+      for (size_t i = 0; i < pending.size(); ++i)
+        last_mask[i] = is_opaque_for(pending[i].type, k) ? 1 : 0;
+      last_key = key;
+    }
+    for (size_t i = 0; i < pending.size(); ++i) {
+      Pending& entry = pending[i];
+      if (entry.resolved || rel > entry.start_rel)
+        continue;
+      if (last_mask[i]) {
+        set_heightmap_entry(*entry.longs, idx, rel, bits);
+        entry.resolved = true;
+        --unresolved;
       }
     }
-    int value = 0;
-    if (found_y != -1000000)
-      value = found_y + 1 - min_y;
-    set_heightmap_entry(longs, idx, value, bits);
+  }
+  for (size_t i = 0; i < pending.size(); ++i) {
+    if (!pending[i].resolved)
+      set_heightmap_entry(*pending[i].longs, idx, 0, bits);
   }
 }
 
@@ -427,26 +476,37 @@ bool parse_chunk_nbt(const nbt::Value& root, int min_section_y, int section_coun
       s.has_blocks = true;
       const auto* palette = nbt::child(*bs, "palette");
       if (palette != nullptr && palette->type == nbt::Tag::List) {
+        s.block_palette.reserve(palette->items.size());
         for (const auto& entry : palette->items) {
           BlockStateKey key;
           const nbt::Value* nc = nbt::child(entry, "Name");
           if (auto n = nc ? nbt::as_string(*nc) : std::nullopt)
             key.name.assign(*n);
-          std::vector<std::pair<std::string, std::string>> props;
+          // The properties are sorted and joined into the canonical string, and
+          // the sort is the only reason this needs an intermediate at all. It
+          // names the tree's own strings (`string_view`) instead of copying them
+          // into a pair of `std::string`s: a palette entry carries a handful of
+          // properties with names past the short-string buffer, and the copy was
+          // the largest single item in a cold section parse.
+          std::vector<std::pair<std::string_view, std::string_view>> props;
           if (const auto* p = nbt::child(entry, "Properties");
               p != nullptr && p->type == nbt::Tag::Compound) {
+            props.reserve(p->fields.size());
             for (const auto& [k, v] : p->fields) {
-              auto vs = nbt::as_string(v);
-              props.emplace_back(k, vs ? std::string(*vs) : std::string());
+              const auto vs = nbt::as_string(v);
+              props.emplace_back(std::string_view(k), vs ? *vs : std::string_view());
             }
           }
           std::sort(props.begin(), props.end());
+          std::size_t joined = 0;
+          for (const auto& [k, v] : props)
+            joined += k.size() + v.size() + 2; // "k=v,"
+          key.properties.reserve(joined);
           for (size_t i = 0; i < props.size(); ++i) {
             if (i)
               key.properties.push_back(',');
-            key.properties += props[i].first;
-            key.properties.push_back('=');
-            key.properties += props[i].second;
+            key.properties.append(props[i].first).push_back('=');
+            key.properties.append(props[i].second);
           }
           s.block_palette.push_back(std::move(key));
         }
@@ -459,8 +519,13 @@ bool parse_chunk_nbt(const nbt::Value& root, int min_section_y, int section_coun
           return false;
         s.block_cells.assign(kBlockCellsPerSection, 0);
       } else {
-        if (data == nullptr || data->size() != long_count_for(kBlockCellsPerSection, dbits) ||
-            !unpack_cells(*data, dbits, kBlockCellsPerSection, &s.block_cells))
+        if (data == nullptr || data->size() != long_count_for(kBlockCellsPerSection, dbits))
+          return false;
+        // One bulk unpack at the container's declared width: `assign_packed`
+        // materialises the buffer once and stores each cell directly, where the
+        // per-cell `set` had to re-check uniformity and fit 4096 times per
+        // section (`SectionCells` says why that is the loader's hot loop).
+        if (!s.block_cells.assign_packed(data->data(), data->size(), dbits, kBlockCellsPerSection))
           return false;
       }
     }
@@ -469,6 +534,7 @@ bool parse_chunk_nbt(const nbt::Value& root, int min_section_y, int section_coun
       s.has_biomes = true;
       if (const auto* palette = nbt::child(*bio, "palette");
           palette != nullptr && palette->type == nbt::Tag::List) {
+        s.biome_palette.reserve(palette->items.size());
         for (const auto& entry : palette->items) {
           if (auto n = nbt::as_string(entry))
             s.biome_palette.emplace_back(*n);
@@ -483,17 +549,18 @@ bool parse_chunk_nbt(const nbt::Value& root, int min_section_y, int section_coun
         s.biome_cells.assign(kBiomeCellsPerSection, 0);
       } else {
         if (data == nullptr || data->size() != long_count_for(kBiomeCellsPerSection, dbits) ||
-            !unpack_cells(*data, dbits, kBiomeCellsPerSection, &s.biome_cells))
+            !s.biome_cells.assign_packed(data->data(), data->size(), dbits,
+                                         kBiomeCellsPerSection))
           return false;
       }
     }
 
     const auto* sky_child = nbt::child(sec, "SkyLight");
     if (const auto* sky = sky_child ? nbt::as_bytes(*sky_child) : nullptr)
-      s.sky_light = std::vector<uint8_t>(sky->begin(), sky->end());
+      s.sky_light = LightArray(sky->begin(), sky->end());
     const auto* bl_child = nbt::child(sec, "BlockLight");
     if (const auto* bl = bl_child ? nbt::as_bytes(*bl_child) : nullptr)
-      s.block_light = std::vector<uint8_t>(bl->begin(), bl->end());
+      s.block_light = LightArray(bl->begin(), bl->end());
   }
 
   // Every section's randomly-ticking count, which the random-tick pass reads as
@@ -582,8 +649,11 @@ nbt::Value serialize_chunk_nbt(const Chunk& chunk, int32_t data_version) {
       if (bits > 0) {
         std::vector<int64_t> packed;
         // Block cells are palette indices (0..palSize-1), safe at `bits` by construction.
-        std::vector<int32_t> cells = s.block_cells;
-        // If the caller mutated via set_block_state the cells are already normalized.
+        // A caller that mutated through `set_block_state` has already normalized them,
+        // so the cells are packed where they live: this used to copy them into a
+        // `std::vector<int32_t>` first, which is a 16 KiB allocation per section per
+        // save for no change in the bytes written.
+        const SectionCells& cells = s.block_cells;
         pack_cells(cells, bits, &packed);
         bs_fields.emplace_back("data", make_long_array(std::move(packed)));
       }
@@ -607,11 +677,20 @@ nbt::Value serialize_chunk_nbt(const Chunk& chunk, int32_t data_version) {
       sec_fields.emplace_back("biomes", make_compound(std::move(bio_fields)));
     }
 
-    if (s.sky_light) {
-      sec_fields.emplace_back("SkyLight", make_byte_array_u8(*s.sky_light));
+    // Light arrays are written only when they carry light. An all-zero array is
+    // the absence of light, which the format spells by leaving the field out
+    // (vanilla does the same: a section's light is written when it has any), and
+    // a generated column now keeps one uniform zero array for every section
+    // below its surface — 2 KiB of zeros per section that deflate turns into
+    // nothing but that no reader needs stored. The loader reads an absent array
+    // as `nullopt` and every reader treats that as 0, so the round-trip is
+    // unchanged.
+    if (s.sky_light && !all_zero(*s.sky_light)) {
+      sec_fields.emplace_back("SkyLight", make_byte_array_u8(s.sky_light->data(), s.sky_light->size()));
     }
-    if (s.block_light) {
-      sec_fields.emplace_back("BlockLight", make_byte_array_u8(*s.block_light));
+    if (s.block_light && !all_zero(*s.block_light)) {
+      sec_fields.emplace_back("BlockLight",
+                              make_byte_array_u8(s.block_light->data(), s.block_light->size()));
     }
     sec_list.push_back(make_compound(std::move(sec_fields)));
   }
@@ -815,7 +894,7 @@ encode_chunk_body(const Chunk& chunk, const BlockStateTable& blocks, const Biome
   }
   const bool lit = highest_block_section >= chunk.min_section_y || any_disk_light;
   int64_t sky_real = 0, block_real = 0, sky_empty = 0, block_empty = 0;
-  std::vector<const std::vector<uint8_t>*> sky_arrays, block_arrays;
+  std::vector<const LightArray*> sky_arrays, block_arrays;
   if (lit) {
     const int min_light_y = chunk.min_section_y - 1;
     int top_light_y = highest_block_section + 1;
@@ -871,37 +950,17 @@ encode_chunk_body(const Chunk& chunk, const BlockStateTable& blocks, const Biome
   emit_mask(block_real);
   emit_mask(sky_empty);
   emit_mask(block_empty);
-  auto emit_arrays = [&](const std::vector<const std::vector<uint8_t>*>& arrs) {
+  auto emit_arrays = [&](const std::vector<const LightArray*>& arrs) {
     w.varint(static_cast<uint32_t>(arrs.size()));
     for (const auto* a : arrs) {
       w.varint(static_cast<uint32_t>(a->size()));
-      w.bytes(*a);
+      w.bytes(a->data(), a->size());
     }
   };
   emit_arrays(sky_arrays);
   emit_arrays(block_arrays);
 
   return std::move(w).take();
-}
-
-Chunk::CellIndex Chunk::cell_index_at(int x, int y, int z) const {
-  if (x < 0 || x >= 16 || z < 0 || z >= 16)
-    return {};
-  const int sec_y = (y >= 0) ? y / 16 : (y - 15) / 16;
-  const int sec_idx = sec_y - min_section_y;
-  if (sec_idx < 0 || sec_idx >= static_cast<int>(sections.size()))
-    return {};
-  const Section& s = sections[static_cast<size_t>(sec_idx)];
-  if (!s.has_blocks || s.block_palette.empty() || s.block_cells.empty())
-    return {sec_idx, -1};
-  const int local_y = static_cast<int>(static_cast<unsigned>(y) & 0xFU);
-  const int cell = ((local_y * 16) + z) * 16 + x;
-  if (cell < 0 || static_cast<size_t>(cell) >= s.block_cells.size())
-    return {sec_idx, -1};
-  const int pi = s.block_cells[static_cast<size_t>(cell)];
-  if (pi < 0 || static_cast<size_t>(pi) >= s.block_palette.size())
-    return {sec_idx, -1};
-  return {sec_idx, pi};
 }
 
 BlockStateKey Chunk::block_state_at(int x, int y, int z) const {
@@ -930,12 +989,35 @@ void chunk_recount_random_tick_blocks(Chunk& chunk) {
     // is the distinct states of the section (a few dozen at most), the cells
     // are 4096.
     std::vector<char> ticking(s.block_palette.size(), 0);
-    for (size_t i = 0; i < s.block_palette.size(); ++i)
+    bool any_ticking = false;
+    for (size_t i = 0; i < s.block_palette.size(); ++i) {
       ticking[i] = block_is_randomly_ticking(s.block_palette[i]) ? 1 : 0;
+      any_ticking = any_ticking || ticking[i] != 0;
+    }
+    // The common section holds no ticking state at all — stone, deepslate, air,
+    // water, a single wood type — and then no cell can tick, so the 4096-cell
+    // walk answers 0 without happening. This is the load path's share of a cold
+    // read (every section of a parsed column asks), so it is worth the one flag.
     int count = 0;
-    for (const int32_t index : s.block_cells)
+    if (!any_ticking) {
+      s.random_tick_blocks = 0;
+      continue;
+    }
+    if (s.block_cells.uniform()) {
+      // One state in every cell: the count is all of them or none of them, which
+      // is the whole section for an air or stone column and costs one lookup
+      // instead of 4096.
+      const int32_t index = s.block_cells.uniform_value();
       if (index >= 0 && static_cast<size_t>(index) < ticking.size() && ticking[static_cast<size_t>(index)] != 0)
-        ++count;
+        count = static_cast<int>(s.block_cells.size());
+    } else {
+      for (size_t i = 0; i < s.block_cells.size(); ++i) {
+        const int32_t index = s.block_cells[i];
+        if (index >= 0 && static_cast<size_t>(index) < ticking.size() &&
+            ticking[static_cast<size_t>(index)] != 0)
+          ++count;
+      }
+    }
     s.random_tick_blocks = count;
   }
 }
@@ -988,7 +1070,7 @@ bool Chunk::set_block_state(int x, int y, int z, const BlockStateKey& key) {
     palette_idx = static_cast<int>(s.block_palette.size());
     s.block_palette.push_back(key);
   }
-  s.block_cells[static_cast<size_t>(cell)] = palette_idx;
+  s.block_cells.set(static_cast<size_t>(cell), palette_idx);
   // `LevelChunkSection.setBlockState`'s tickingBlockCount: the old state stops
   // ticking and the new one starts (or the same one does neither).
   if (old_ticking != new_ticking)
@@ -1030,22 +1112,57 @@ void Chunk::refresh_heightmaps() {
     refresh_heightmap_column(i & 15, i >> 4);
 }
 
-void Chunk::rebuild_after_bulk_write() {
+void Chunk::rebuild_after_bulk_write(const int16_t* column_tops) {
   // A bulk write reaches every column, so every column is behind: record the
   // top of the column as the highest cell that moved, the same record a single
   // `set_block_state` makes through `mark_heightmap_dirty`. The refresh then
   // starts its search there — and on a column whose array does not exist yet,
   // `recompute_column_heightmaps` creates it — exactly as it would after a
   // series of writes, so a generated column carries the same heightmaps a
-  // hand-built one does.
+  // hand-built one does. `column_tops` (from a writer that knows them) only
+  // narrows where the search starts; a `0` there is a column of air, and the
+  // `1` keeps the refresh running so the arrays are created as before.
   const int height = static_cast<int>(sections.size()) * 16;
-  const int16_t top = static_cast<int16_t>(height);
-  for (int i = 0; i < 256; ++i)
+  for (int i = 0; i < 256; ++i) {
+    int16_t top = static_cast<int16_t>(height);
+    if (column_tops != nullptr) {
+      top = column_tops[i];
+      if (top < 1)
+        top = 1;
+    }
     heightmap_dirty_top[static_cast<size_t>(i)] = top;
+  }
   refresh_heightmaps();
   // The ticking counts are the write path's other derived store; a bulk write
   // has no per-cell accounting of them either.
   chunk_recount_random_tick_blocks(*this);
+}
+
+// The column's own footprint, in round numbers of bytes (chunk.h says what is
+// counted and why an estimate is what this can be). The three string-shaped
+// parts are counted by their *contents*, because that is what the allocation
+// costs a short-string-buffer-past name; the fixed per-entry term is
+// `sizeof(std::string)`, so a palette full of "minecraft:air" is not free.
+std::size_t Chunk::estimated_bytes() const {
+  std::size_t bytes = sizeof(Chunk);
+  for (const Section& section : sections) {
+    bytes += section.block_cells.bytes();
+    bytes += section.biome_cells.bytes();
+    for (const BlockStateKey& state : section.block_palette)
+      bytes += sizeof(BlockStateKey) + state.name.size() + state.properties.size();
+    for (const std::string& biome : section.biome_palette)
+      bytes += sizeof(std::string) + biome.size();
+    // A uniform array costs the column nothing (world/chunk.h's `LightArray`):
+    // the bytes a reader sees come from the process-wide table, not from here.
+    if (section.sky_light)
+      bytes += section.sky_light->storage_bytes();
+    if (section.block_light)
+      bytes += section.block_light->storage_bytes();
+  }
+  for (const auto& [type, values] : heightmaps)
+    bytes += sizeof(type) + values.size() * sizeof(int64_t) + sizeof(std::pair<HeightmapType, std::vector<int64_t>>);
+  bytes += block_entities.size() * (sizeof(nbt::Value) + 32);
+  return bytes;
 }
 
 // The one copy boundary every store uses: the copy carries the refresh, so the

@@ -1,0 +1,32 @@
+{
+  "agent": "Buffy",
+  "current_task": "Cross-session commands: /gamemode, /kill, /damage and both /tp forms act on another player through that player's own session tick",
+  "status": "Completed",
+  "timestamp": "2026-10-22T16:12:00+0100",
+  "claim": "none (shared tree; edited in place and left uncommitted)",
+  "handoff": "convo/request_All_cross_session_commands_completed.json",
+  "landed_this_turn": {
+    "src/server/session.cpp": "`PendingPlayerAction` is one queued action addressed to a target entity id (teleport / kill / damage / gamemode) with the sender's id for the reply; `drain_player_actions` applies it on the target's own player tick beside `drain_pearl_teleports`, and `drain_command_replies` gives the line back to the sender on its tick. The four handlers queue instead of printing 'not yet supported'; `/tp <player>` (self to that player) reads the stance and needs no queue.",
+    "tests/commands_test.py": "the two-client session gained the cross-session steps, asserting the target's own packet family (GameEvent 3, PlayerPosition 0x48, health 17.0, player_combat_kill + health 0) and the sender's reply, plus the not-found path.",
+    "tests/effects_test.py": "step 9e now asserts that /damage lands on the other player and that /effect still refuses explicitly.",
+    "docs/PHASE4.md": "new section 'Cross-session commands — the other player's own session applies it (done, 22 Oct)'."
+  },
+  "verification": {
+    "build": "build/ Release, 214/214 targets",
+    "tests": "ctest -R '^(commands|effects|join|hosting|survival|tier-a-gate|tier-b-gate)$' -> 7/7 (commands 23.3 s, effects 40.5 s, tier-a 14.0 s, tier-b 21.4 s)",
+    "red_check": "drain removed -> commands fails at the first cross-session step; restored -> passes",
+    "format": "clang-format 21.1.8 produces no diff over the added block; git diff --check clean"
+  },
+  "not_run": [
+    "full 128-test suite (concurrent session was editing worldgen_feature.cpp / generated_chunk.cpp at 16:08-16:09)",
+    "sanitizers on the new queue path"
+  ],
+  "next": "The rest of the family shares this queue: /give and /enchant need a menu-aware action (inventory write + menu revision sync), /effect needs the effect container and its packet, /xp the level bar. `/tp <a> <b>` is a third form of the same action.",
+  "previous_slice": {
+    "task": "Per-column generation cost: carry the surface stage's WgNoiseChunk into the carve stage, and give the heightmap walk an A/B arm",
+    "status": "Completed",
+    "timestamp": "2026-10-21T20:55:00+0100"
+  },
+  "files_released": true,
+  "blocked_on_nothing": true
+}

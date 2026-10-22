@@ -35,6 +35,11 @@ constexpr int kReceiveTimeoutSeconds = 30;
 // machinery).
 constexpr int kSendTimeoutSeconds = 15;
 constexpr int kListenBacklog = 128;
+// How long shutdown() waits for in-flight session threads after force-closing
+// their sockets (see tcp_server.h). A session handles the resulting EOF in
+// milliseconds, so this bounds a wedged handler rather than describing a normal
+// wait; a thread still running at the bound is logged and left to the process.
+constexpr int kConnectionDrainSeconds = 10;
 
 } // namespace
 
@@ -70,6 +75,10 @@ bool Connection::read_exact(uint8_t* out, size_t n) {
 }
 
 bool Connection::write_all(const uint8_t* data, size_t n) {
+  // Per-connection, not global: frame ordering is a property of one socket.
+  // Held across the whole frame so two writers cannot interleave bytes, and
+  // released only when the frame is on its way (see tcp_server.h).
+  std::lock_guard<std::mutex> lock(write_mu_);
   size_t sent = 0;
   while (sent < n) {
     ssize_t r = send(fd_, data + sent, n - sent, MSG_NOSIGNAL);
@@ -210,11 +219,38 @@ void TcpServer::accept_loop() {
         int cflags = fcntl(client, F_GETFL, 0);
         if (cflags >= 0)
           fcntl(client, F_SETFL, cflags & ~O_NONBLOCK);
-        std::thread([client, handler] {
-          Connection conn(client);
-          handler(conn);
-          conn.close();
-        }).detach();
+        // Register the connection *before* its thread exists, and erase it and
+        // close the fd together under `conns_mu_`. That pairing is what makes
+        // the registry trustworthy: while an fd is in `live_conns_` it is open
+        // and owned by a running handler thread, so shutdown() may force it
+        // closed and then wait for the set to empty (see shutdown()).
+        {
+          std::lock_guard<std::mutex> lock(conns_mu_);
+          live_conns_.insert(client);
+        }
+        try {
+          std::thread([client, handler, this] {
+            Connection conn(client);
+            handler(conn);
+            {
+              std::lock_guard<std::mutex> lock(conns_mu_);
+              live_conns_.erase(client);
+              conn.close();
+            }
+            conns_cv_.notify_all();
+          }).detach();
+        } catch (const std::system_error& e) {
+          // Keep the registry honest if the thread could not start: an fd left
+          // in it would make shutdown() wait out its bound for a thread that
+          // never ran.
+          log::error("cannot start session thread: ", e.what());
+          {
+            std::lock_guard<std::mutex> lock(conns_mu_);
+            live_conns_.erase(client);
+          }
+          conns_cv_.notify_all();
+          ::close(client);
+        }
       }
     }
   }
@@ -247,6 +283,47 @@ void TcpServer::shutdown() {
   if (wake_write_ >= 0) {
     ::close(wake_write_);
     wake_write_ = -1;
+  }
+
+  // Drain the session threads. main() returns as soon as this function does,
+  // and the handler threads use the engine's namespace-scope mutexes and the
+  // world; letting them outlive main() means static destruction destroys those
+  // under them (SIGABRT, "mutex lock failed: Invalid argument" — the 200-bot
+  // mover soak hit it, and a host's Ctrl-C reaches it with far fewer players).
+  // The accept thread is already joined, so nothing new can register.
+  //
+  // Two passes, because the two ways a session parks are woken differently:
+  //  - `SHUT_RD` first: a session parked in recv() sees the ordinary EOF and
+  //    runs the teardown it runs for a disconnecting client. That is the clean
+  //    path — it is what leaves the session's own `disconnected` line in the
+  //    log, so a run can be read back afterwards.
+  //  - `SHUT_RDWR` for whatever is left: a session parked in a write (a client
+  //    that stopped reading, a broadcast backlog) is not woken by `SHUT_RD`,
+  //    and this is the part that actually guarantees no session outlives main().
+  //
+  // `::shutdown` and not `close`: the fd is the handler thread's, and the thread
+  // closes it under `conns_mu_` as it unregisters, so an fd in the set is
+  // always open and its number cannot have been reused.
+  {
+    std::lock_guard<std::mutex> lock(conns_mu_);
+    for (int fd : live_conns_)
+      ::shutdown(fd, SHUT_RD);
+  }
+  {
+    std::unique_lock<std::mutex> lock(conns_mu_);
+    conns_cv_.wait_for(lock, std::chrono::seconds(kConnectionDrainSeconds),
+                       [this] { return live_conns_.empty(); });
+  }
+  {
+    std::lock_guard<std::mutex> lock(conns_mu_);
+    for (int fd : live_conns_)
+      ::shutdown(fd, SHUT_RDWR);
+  }
+  std::unique_lock<std::mutex> lock(conns_mu_);
+  if (!conns_cv_.wait_for(lock, std::chrono::seconds(kConnectionDrainSeconds),
+                          [this] { return live_conns_.empty(); })) {
+    log::warn("shutdown: ", live_conns_.size(),
+              " session thread(s) still running; they end with the process");
   }
 }
 

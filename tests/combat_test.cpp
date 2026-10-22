@@ -13,6 +13,7 @@
 // end of it — the victim list, the packets — is tests/mobs_test.py's.
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 
 #include "world/combat.h"
 #include "world/damage.h"
@@ -341,6 +342,69 @@ int main() {
   // No modelled mob sets KNOCKBACK_RESISTANCE, but the factor is the victim's:
   // full resistance refuses the push outright.
   CHECK_NEAR(attack_knockback(0.5, 2.0f, 1.0), 0.0, 1e-6);
+
+  // --- the victim's own post-attack entries (Thorns) -------------------------
+  //
+  // The other half of `minecraft:post_attack`: the entry the *victim's*
+  // equipment lands on whoever hit it. Thorns' chance is the random_chance
+  // requirement, 0.15 a level (so III is 0.45), the damage is the 1..5 the
+  // entry rolls between, the damage type names the registry entry the hurt is
+  // credited to the wearer with, and the durability half is 2.
+  {
+    EquipmentEntry worn[1];
+    worn[0].slot = kEnchantSlotChest;
+    worn[0].stack = enchanted("minecraft:diamond_chestplate", "thorns", 3);
+    ThornsEffect effects[kMaxThorns];
+    const int count = victim_post_attack_effects(worn, 1, effects, kMaxThorns);
+    CHECK(count == 1);
+    CHECK(std::strcmp(effects[0].damage_type, "minecraft:thorns") == 0);
+    CHECK_NEAR(effects[0].chance, 0.45f, 1e-6);
+    CHECK_NEAR(effects[0].min_damage, 1.0f, 1e-6);
+    CHECK_NEAR(effects[0].max_damage, 5.0f, 1e-6);
+    CHECK_NEAR(effects[0].item_damage, 2.0f, 0.0);
+    CHECK(effects[0].slot == kEnchantSlotChest);
+  }
+  // The level scales the chance, not the damage: I is 0.15, II is 0.30, and
+  // both still roll between the same 1 and 5.
+  {
+    EquipmentEntry worn[2];
+    worn[0].slot = kEnchantSlotLegs;
+    worn[0].stack = enchanted("minecraft:diamond_leggings", "thorns", 1);
+    worn[1].slot = kEnchantSlotHead;
+    worn[1].stack = enchanted("minecraft:diamond_helmet", "thorns", 2);
+    ThornsEffect effects[kMaxThorns];
+    const int count = victim_post_attack_effects(worn, 2, effects, kMaxThorns);
+    CHECK(count == 2);
+    CHECK_NEAR(effects[0].chance, 0.15f, 1e-6);
+    CHECK_NEAR(effects[1].chance, 0.30f, 1e-6);
+    CHECK_NEAR(effects[1].min_damage, 1.0f, 1e-6);
+    CHECK_NEAR(effects[1].max_damage, 5.0f, 1e-6);
+    // Vanilla walks the equipment in slot order and so does the caller's list:
+    // each entry keeps the slot it came from.
+    CHECK(effects[0].slot == kEnchantSlotLegs);
+    CHECK(effects[1].slot == kEnchantSlotHead);
+  }
+  // A piece that carries no Thorns, and an empty slot, contribute nothing — and
+  // the clamp is honoured rather than overrun when a whole set is worn.
+  {
+    EquipmentEntry worn[4];
+    worn[0].slot = kEnchantSlotFeet;
+    worn[0].stack = enchanted("minecraft:diamond_boots", "thorns", 3);
+    worn[1].slot = kEnchantSlotLegs;
+    worn[1].stack = enchanted("minecraft:diamond_leggings", "thorns", 3);
+    worn[2].slot = kEnchantSlotChest;
+    worn[2].stack = enchanted("minecraft:diamond_chestplate", "protection", 4);
+    worn[3].slot = kEnchantSlotHead; // empty
+    ThornsEffect effects[kMaxThorns];
+    CHECK(victim_post_attack_effects(worn, 4, effects, kMaxThorns) == 2);
+    CHECK(victim_post_attack_effects(worn, 4, effects, 1) == 1);
+    CHECK(victim_post_attack_effects(nullptr, 0, effects, kMaxThorns) == 0);
+  }
+  // The weapon-side resolver does not pick Thorns up: the entry is the victim's
+  // (`enchanted: victim`), so a melee swing with a Thorns piece in hand adds
+  // nothing to the swing itself.
+  CHECK(melee(enchanted("minecraft:diamond_chestplate", "thorns", 3), "minecraft:zombie")
+            .post_attack_count == 0);
 
   // --- shields --------------------------------------------------------------
   CHECK(shield_blocks_damage(true, false));

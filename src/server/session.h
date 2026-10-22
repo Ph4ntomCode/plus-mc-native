@@ -23,6 +23,7 @@
 #include "server/client_config.h"
 #include "server/hosting.h"
 #include "world/anvil.h"
+#include "world/chunk_generation.h"
 
 namespace mc::server {
 
@@ -45,6 +46,14 @@ struct SessionSettings {
   // Join Game's "is flat" bit: true for the void world and superflat worlds,
   // false for regular overworlds (set via --no-flat-world when serving one).
   bool flat_world = true;
+  // Join Game's `hashedSeed`: vanilla sends `BiomeManager.obfuscateSeed(
+  // level.getSeed())`, not the seed (`ServerPlayer.createCommonSpawnInfo`). The
+  // client feeds it to its own biome manager for the sample it takes outside
+  // loaded chunks, so a client told a different number than the terrain was
+  // built from can disagree with the server about a biome near the view edge.
+  // 0 is what a world with no seed to advertise (an Anvil directory whose
+  // level.dat is not read here) keeps sending.
+  int64_t hashed_seed = 0;
   // Online (premium) mode: RSA encryption handshake + Yggdrasil verification
   // during login. On by default (premium-only) — pass --offline-mode to
   // disable (e.g. for local testing or LAN without auth).
@@ -53,6 +62,20 @@ struct SessionSettings {
   // protocols): one request per channel is sent during login before Set
   // Compression and its response awaited. Empty = no exchange (vanilla-like).
   std::vector<std::string> login_plugin_channels;
+  // Phase 5 ordered item 7 — proxy forwarding. Both off by default: a server
+  // that is not behind a proxy must not trust either one (the legacy form is
+  // client-controlled, and the modern form only means something with a secret
+  // both ends know). See server/proxy.h for the two wire formats.
+  //
+  // `proxy_legacy_forwarding`: accept BungeeCord's NUL-separated handshake
+  // address (`<host>\0<client ip>\0<uuid>[\0<properties>]`) and take the
+  // identity from it. A handshake without the extra data is treated as a
+  // direct connection (which is what `ip_forward: false` proxies send).
+  bool proxy_legacy_forwarding = false;
+  // `proxy_velocity_secret`: Velocity modern forwarding, enabled by a non-empty
+  // secret. The identity arrives in the signed `velocity:player_info` login
+  // plugin response and replaces whatever Login Start claimed.
+  std::string proxy_velocity_secret;
   double spawn_x = 8.0;
   double spawn_y = 100.0;
   double spawn_z = 8.0;
@@ -83,6 +106,25 @@ struct SessionSettings {
   // the reported rate (see docs/PHASE3.md); env-tunable for tests
   // (PLUSMC_CHUNKS_PER_TICK).
   int chunks_per_tick = 9;
+  // Interest management (Phase 5 ordered item 3): how far away another player
+  // still tracks this one as an in-world entity. This is vanilla's
+  // `EntityType.PLAYER.clientTrackingRange()`, in blocks — a viewer outside it
+  // is sent no entity packet for that player at all, and is told to remove the
+  // entity, the way `ChunkMap.TrackedEntity` does. Runtime rather than a
+  // constant so one binary can be measured both ways: a soak that compares a
+  // mover's fan-out needs the gate and the no-gate arm from the *same* build on
+  // the same box, with only whether a far viewer is sent the relay changing
+  // (PLUSMC_PLAYER_TRACKING_RANGE; a range wider than the world is the
+  // pre-slice behaviour, where every player relayed to every other).
+  double player_tracking_range = 48.0;
+  // The range at which tracking *stops*, deliberately wider than the range that
+  // starts it. The relay re-evaluates a pair on the mover's own movement packet —
+  // vanilla re-evaluates when the tracked entity's chunk section changes — so
+  // without a margin a player hovering on the 48-block line spawns and despawns
+  // once per packet. This is the equivalent protection for the finer-grained
+  // check; set to `player_tracking_range` for vanilla's exact single-threshold
+  // rule (PLUSMC_PLAYER_TRACKING_HYSTERESIS=0, the A/B arm).
+  double player_tracking_drop_range = 56.0;
   ClientConfigData client_config; // registry listings + tags for our version
   // Hosting-panel files (Phase 2 milestone F).
   // White-list gate: when enabled, only names (or uuids) listed in
@@ -101,6 +143,11 @@ struct SessionSettings {
   // from this Anvil world (chunks missing on disk fall back to the void
   // emitter). Null = the Phase-1 void world. Shared across connections.
   std::shared_ptr<mc::world::WorldInterface> world;
+  // Ahead-of-view generation (world/chunk_generation.h): the shared pool that
+  // builds the columns a session is about to stream, so the session thread
+  // sends instead of generating. Null = the engine's original inline path, which
+  // is exactly the `PLUSMC_GEN_THREADS=0` arm of the A/B.
+  std::shared_ptr<mc::world::ChunkGeneration> generation;
   // Advertised worldgen/biome registry order (from client_config); the chunk
   // encoder resolves biome names to these wire ids.
   std::vector<std::string> biome_registry;
@@ -111,6 +158,26 @@ void serve_connection(mc::net::Connection& conn, const SessionSettings& settings
 
 // Number of players currently in play (registry size; thread-safe).
 int online_player_count();
+
+// A copy of one registered player's state, for callers that cannot hold the
+// registry lock (the plugin host's `player_get`). The registry's `Player` is
+// static for the life of a connection, so a snapshot is exactly what a reader
+// needs: the live session keeps mutating the entry, and a copy cannot dangle.
+struct PlayerSnapshot {
+  std::string name;
+  double x = 0;
+  double y = 0;
+  double z = 0;
+  float yaw = 0;
+  float pitch = 0;
+  uint8_t gamemode = 0;
+  float health = 20.0f;
+  int32_t entity_id = 0;
+};
+
+// Looks a player up by name (case-insensitive) among those in play and copies
+// its snapshot. False when nobody of that name is connected. Thread-safe.
+bool lookup_player_snapshot(const std::string& name, PlayerSnapshot* out);
 
 // Advances the overworld world clock by `delta_ticks` and broadcasts the new
 // time (SetTime 0x71) to every player in play. Called by the server tick loop
@@ -162,6 +229,49 @@ void tick_world(int64_t delta_ticks);
 // worlds live for the process.
 bool load_mob_population(const std::filesystem::path& world_dir);
 bool save_mob_population(const std::filesystem::path& world_dir);
+
+// The write path's deterministic number (docs/WRITE_PATH.md): of every chunk
+// send this process made, how many reused a body another connection had built
+// and how many reused a whole compressed frame. Empty when nothing was sent,
+// so a shutdown of a server nobody joined does not print a zero line. Called
+// once from the shutdown path; the counters are atomic and may still be
+// moving while a session thread drains.
+std::string chunk_share_report();
+
+// Entity tracking — the same interest management (Phase 5's ordered item 3
+// covers players) applied to the entity relays: a mob's or a dropped item's
+// packets go only to the clients inside its tracking range, and the transitions
+// send the pairing burst and Remove Entities the way vanilla's
+// `ChunkMap.TrackedEntity` does. The two ranges are server-wide rather than in
+// `SessionSettings` because the per-tick sweep runs on the tick thread, which
+// has no session's settings to read; main.cpp publishes them once at boot.
+//
+// `range_override` 0 selects each type's own vanilla `clientTrackingRange * 16`
+// (world/entity_tracking_table.h); a positive value replaces every kind's range
+// (PLUSMC_ENTITY_TRACKING_RANGE, with the mob-era PLUSMC_MOB_TRACKING_RANGE
+// alias) for the A/B and the red check. `hysteresis` widens the drop line past
+// the entry line. `view_blocks` is the viewer's view distance in blocks: vanilla
+// clamps every type's range to it, so a range that reaches past the streamed
+// chunks still only pairs inside them. `enabled` false is the pre-slice arm
+// (PLUSMC_ENTITY_VISIBILITY=0, or its PLUSMC_MOB_VISIBILITY alias): every
+// tracked entity to every player, in the same binary.
+void set_entity_tracking(double range_override, int hysteresis, double view_blocks, bool enabled);
+
+// The load-independent numbers the entity relays report on shutdown: how many
+// payloads the tick built, how many client writes they became, how many
+// tracking relationships started, and the largest viewer set an entity ever had.
+// Each line is empty when no payload of that kind was ever built, so a server
+// with no mobs (or no drops) does not print a zero line. Called once from the
+// shutdown path, like `chunk_share_report`.
+std::string mob_tracking_report();
+std::string item_tracking_report();
+// ...and the later relays on the same map and the same line shape: experience
+// orbs, primed TNT, arrows/thrown items, thrown potions and their clouds.
+std::string orb_tracking_report();
+std::string tnt_tracking_report();
+std::string projectile_tracking_report();
+std::string potion_tracking_report();
+std::string cloud_tracking_report();
 
 // The advancement store's save file (`<world_dir>/advancements.dat`,
 // world/advancement_save.h): every player's advancement progress and known

@@ -39,6 +39,20 @@
 //     and `can_load_chunk` is the accessor that answers it without the column.
 //     Needs `-DHAVE_CAN_LOAD`; the equivalence walk over both worlds and the
 //     `LightWorld` wrapper runs either way.
+//   * `fluidtick` — the scheduled fluid tick's own reads, over a real
+//     `MemoryWorld` column: a source settled into a pool (the steady state a
+//     live server spends its ticks in) and a source pouring into air (the write
+//     path). Prints the reads one tick makes, its timed cost, and the scene's
+//     state hash. Those reads are the whole point: a tick asks about its own
+//     cell, the two above/below it and its four sides, and it used to ask about
+//     the sides three times over — the supply scan, the fan-out after a
+//     recomputed cell rewrites itself, and the spread loop, whose own write
+//     path read its target twice more. The matched A/B here is a *whole library*
+//     pair rather than a header pair, since the rule lives in `fluid.cpp`: the
+//     before side is built by swapping in the previous `world/fluid.cpp`,
+//     rebuilding `plusmc-core` and compiling this file against it. The state
+//     hash of the settled scene must not move between the two — the before side
+//     ran the same ticks and left the same world.
 //   * `probe` — walks the whole 32,366-state registry through one cell and
 //     asserts `light_kinds_at(x,y,z) == light_kinds(get_block_state(x,y,z))` for
 //     every state, hashing both sequences and counting allocations on each side.
@@ -51,14 +65,31 @@
 //   cmake --build build -j 8
 //   /usr/bin/c++ -I src -isystem /opt/local/libexec/openssl3/include \
 //     -O2 -g -DNDEBUG -std=c++20 -DHAVE_KINDS_AT -DHAVE_CAN_LOAD \
-//     tools/bench_world_reads.cpp \
-//     build/src/libplusmc-core.a -L/opt/local/lib -lz -o /tmp/bench_world_reads
+//     tools/bench_world_reads.cpp build/src/libplusmc-core.a \
+//     -L/opt/local/libexec/openssl3/lib -lcrypto -L/opt/local/lib -lz \
+//     -o /tmp/bench_world_reads
+//
+// The `fluidtick` A/B is a library pair, not a header pair — the rule is a
+// .cpp — so the before side is its own build:
+//
+//   cp src/world/fluid.cpp /tmp/fluid_after.cpp
+//   git show HEAD:src/world/fluid.cpp > src/world/fluid.cpp
+//   cmake --build build -j 8 --target plusmc-core
+//   /usr/bin/c++ ... -o /tmp/bench_before            # the same command as above
+//   cp /tmp/fluid_after.cpp src/world/fluid.cpp
+//   cmake --build build -j 8 --target plusmc-core
+//   /usr/bin/c++ ... -o /tmp/bench_after
+//
+// then run `/tmp/bench_before fluidtick` and `/tmp/bench_after fluidtick` back
+// to back: the reads per tick and the reads the pour path makes are exact, the
+// timings are best-of-3 from the same session, and the scene state hash must be
+// byte-identical between the two.
 //
 // The two `HAVE_*` guards only gate the *new* side of their A/B (the accessor
 // that exists once its change is in); with them off the file still builds and
 // prints the before side.
 //
-// Run: /tmp/bench_world_reads [reads|solid|loadchunk|relight|reload|ring|scratch|gate|gatepath|writes|probe|all]
+// Run: /tmp/bench_world_reads [reads|solid|loadchunk|relight|commit|reload|ring|scratch|fluidtick|gate|gatepath|writes|probe|all]
 //      (default: all; `loadchunk` takes the fixtures dir, default tests/fixtures)
 //
 // The old-gate side of the A/B: the gate is defined inline in `world_light.h`,
@@ -93,12 +124,14 @@
 #include "world/anvil.h"
 #include "world/block_states.h"
 #include "world/chunk.h"
+#include "world/fluid.h"
 #include "world/light.h"
 #include "world/memory_world.h"
 #include "world/mob_spawn.h"
 #include "world/registry.h"
 #include "world/world_interface.h"
 #include "world/world_light.h"
+#include "world/worldgen_chunk.h"
 
 // ---------------------------------------------------------------------------
 // Allocation counting: a global `operator new` that counts both the number of
@@ -446,6 +479,149 @@ void bench_load_chunk(const char* fixtures_dir) {
               static_cast<double>(candidates) * load_r.bytes_per_op / (1024.0 * 1024.0),
               static_cast<double>(candidates) * load_r.ms_per_million / 1e6,
               load_r.ms_per_million / 1000.0);
+}
+
+// ---------------------------------------------------------------------------
+// fluidtick: the fluid tick's own reads, over a real column. Everything a tick
+// asks about goes through the level's `get_block`, which is the session's own
+// `world->get_block_state` shape (chunk + local), so the reads counted here are
+// the reads a server pays.
+// ---------------------------------------------------------------------------
+int chunk_of(int v) { return v >= 0 ? v / 16 : (v - 15) / 16; }
+int local_of(int v) { return v - chunk_of(v) * 16; }
+
+void bench_fluid_tick() {
+  constexpr int kFloorY = -61;
+  constexpr int kAirY = -60;
+  const int cx = 0, cz = 0;
+  auto inner = std::make_shared<MemoryWorld>();
+  const mc::world::WorldInterface& w = *inner;
+  const BlockStateKey air = must_state("minecraft:air", "");
+  const BlockStateKey stone = must_state("minecraft:stone", "");
+  const BlockStateKey source = must_state("minecraft:water", "level=0");
+
+  // A one-chunk stone floor with a source at its middle: the fixture's `flat`
+  // scene, and the shape whose pool reaches full width (water runs seven cells).
+  for (int lx = 0; lx < 16; ++lx)
+    for (int lz = 0; lz < 16; ++lz)
+      inner->set_block_state(cx, cz, lx, kFloorY, lz, stone);
+  inner->set_block_state(cx, cz, 8, kAirY, 8, source);
+
+  int reads = 0;
+  int schedules = 0;
+  mc::world::FluidLevel level;
+  level.get_block = [&w, &reads](int x, int y, int z) {
+    ++reads;
+    return w.get_block_state(chunk_of(x), chunk_of(z), local_of(x), y, local_of(z));
+  };
+  level.set_block = [&inner](int x, int y, int z, const BlockStateKey& state) {
+    inner->set_block_state(chunk_of(x), chunk_of(z), local_of(x), y, local_of(z), state);
+  };
+  level.can_hold_fluid = [](const BlockStateKey& state) {
+    if (state.name == "minecraft:air" || state.name == "minecraft:water" ||
+        state.name == "minecraft:lava" || state.name == "minecraft:bubble_column")
+      return true;
+    return mc::world::block_property(state.properties, "waterlogged") == "false" &&
+           !mc::world::block_blocks_motion(state.name);
+  };
+  // Settle the pool through the real queue and the real dispatch, so the window
+  // below times a settled world rather than a scripted one. The level's
+  // schedule callback is the queue's (`run_fluid_tick_position`'s shape: the
+  // callback rebound to the entry's own kind before the rule runs) — without
+  // that the rules' own schedules would go nowhere and the pool would never
+  // grow past the source and its four first cells.
+  mc::world::FluidTickQueue queue;
+  mc::world::FluidKind tick_kind = mc::world::FluidKind::Water;
+  level.schedule_tick = [&queue, &tick_kind, &schedules](int x, int y, int z, int delay) {
+    ++schedules;
+    queue.schedule(x, y, z, tick_kind, delay);
+  };
+  queue.schedule(8, kAirY, 8, mc::world::FluidKind::Water, 5);
+  for (int tick = 0; tick < 45; ++tick) {
+    std::vector<std::pair<mc::world::FluidKind, mc::world::FluidTickPos>> due = queue.advance();
+    std::sort(due.begin(), due.end(),
+              [](const std::pair<mc::world::FluidKind, mc::world::FluidTickPos>& a,
+                 const std::pair<mc::world::FluidKind, mc::world::FluidTickPos>& b) {
+                if (a.second.x != b.second.x)
+                  return a.second.x < b.second.x;
+                if (a.second.y != b.second.y)
+                  return a.second.y < b.second.y;
+                if (a.second.z != b.second.z)
+                  return a.second.z < b.second.z;
+                return a.first < b.first;
+              });
+    for (const auto& [kind, pos] : due) {
+      tick_kind = kind;
+      mc::world::fluid_tick(level, kind, pos.x, pos.y, pos.z);
+    }
+  }
+  // Past the settle, the timed windows measure the rule alone: their schedules
+  // are counted, not queued (a queued entry per iteration would grow the queue
+  // to the iteration count and time that growth instead of the tick).
+  level.schedule_tick = [&schedules](int, int, int, int) { ++schedules; };
+
+  // The fluid cells the settled scene holds: one tick's dispatch in a live
+  // server is exactly this list, once a tick.
+  std::vector<std::tuple<int, int, int>> cells;
+  for (int lx = 0; lx < 16; ++lx)
+    for (int lz = 0; lz < 16; ++lz)
+      if (!mc::world::fluid_state_of(w.get_block_state(cx, cz, lx, kAirY, lz)).empty())
+        cells.push_back({lx, kAirY, lz});
+  std::printf("  settled scene: %zu fluid cells, queue %zu pending\n", cells.size(), queue.size());
+
+  // The read count per tick is deterministic, so it is taken from one clean pass
+  // outside the timed window; the timing is best-of-3 like every other window in
+  // this file.
+  reads = 0;
+  for (const auto& [x, y, z] : cells)
+    mc::world::fluid_tick(level, mc::world::FluidKind::Water, x, y, z);
+  const int reads_per_tick = reads;
+  const int kIters = 100000;
+  const Result settled = measure("fluidtick: settled pool, one dispatch", kIters, [&] {
+    for (int i = 0; i < kIters; ++i)
+      for (const auto& [x, y, z] : cells)
+        mc::world::fluid_tick(level, mc::world::FluidKind::Water, x, y, z);
+  });
+  std::printf("  -> settled: %d reads for %zu cells (%.2f per cell), %.3f us/cell\n",
+              reads_per_tick, cells.size(),
+              static_cast<double>(reads_per_tick) / static_cast<double>(cells.size()),
+              settled.ms_per_million / 1e3 / static_cast<double>(cells.size()));
+
+  // The write path: a source with air below it pours a falling state in and
+  // re-schedules it, which is the arm whose own reads shrank the most. The cell
+  // is reset each iteration so the probe is the same tick every time.
+  // The probe cell: a source over a hole, far enough from the pool that it is
+  // its own shape (the pool's own water stays inside x, z in [1, 15]).
+  inner->set_block_state(cx, cz, 15, kAirY, 15, source);
+  inner->set_block_state(cx, cz, 15, kFloorY, 15, air);
+  reads = 0;
+  schedules = 0;
+  mc::world::fluid_tick(level, mc::world::FluidKind::Water, 15, kAirY, 15);
+  const int reads_per_pour = reads;
+  const int schedules_per_pour = schedules;
+  const Result pour = measure("fluidtick: source pouring into air, one tick", kIters, [&] {
+    for (int i = 0; i < kIters; ++i) {
+      inner->set_block_state(cx, cz, 15, kFloorY, 15, air);
+      mc::world::fluid_tick(level, mc::world::FluidKind::Water, 15, kAirY, 15);
+    }
+  });
+  std::printf("  -> pour: %d reads and %d schedules for one tick, %.3f us/tick\n", reads_per_pour,
+              schedules_per_pour, pour.ms_per_million / 1e3);
+
+  // The scene's own state, hashed: the A/B runs the same ticks and must leave
+  // the same world behind. Every cell of the column the probe touched goes in.
+  inner->set_block_state(cx, cz, 15, kFloorY, 15, stone);
+  uint64_t hash = 1469598103934665603ULL;
+  for (int y = kFloorY - 1; y <= kAirY + 1; ++y) {
+    for (int lx = 0; lx < 16; ++lx) {
+      for (int lz = 0; lz < 16; ++lz) {
+        const BlockStateKey s = w.get_block_state(cx, cz, lx, y, lz);
+        hash = fnv1a(hash, s.name.data(), s.name.size());
+        hash = fnv1a(hash, s.properties.data(), s.properties.size());
+      }
+    }
+  }
+  std::printf("fluidtick: scene state hash %llu\n", static_cast<unsigned long long>(hash));
 }
 
 // ---------------------------------------------------------------------------
@@ -847,6 +1023,139 @@ void bench_ring(const char* fixtures_dir) {
 }
 
 // ---------------------------------------------------------------------------
+// commit: the two-phase relight against the one it replaced, on the shape the
+// server actually runs it in — a `MemoryWorld` with the overworld generator and
+// a 3x3 region already stored (the warm pass and the chunk sends get it there).
+//
+// Wall time is the smaller half of this A/B. What the two-phase protocol changes
+// is how long the store's mutex is *held*, because that is what serialises every
+// other connection: the compute (~7 ms for a full-height column) used to run
+// under it, and now only the copy and the commit do. A probe world times its own
+// exclusion spans, so the number is measured rather than inferred, and the two
+// arms run in the same process on the same scene, back to back (best-of-3 each,
+// like every other window here).
+//
+// The light is hashed after each arm: the arms may differ in cost, never in what
+// they compute.
+// ---------------------------------------------------------------------------
+class LockTimerWorld : public mc::world::MemoryWorld {
+public:
+  explicit LockTimerWorld(std::shared_ptr<const mc::world::WgOverworldGenerator> generator)
+      : mc::world::MemoryWorld(-4, 24, std::move(generator)) {}
+
+  void lock_relight() override {
+    mc::world::MemoryWorld::lock_relight();
+    locked_at_ = std::chrono::steady_clock::now();
+  }
+  void unlock_relight() override {
+    held_ns_ += std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now() - locked_at_)
+                    .count();
+    ++spans_;
+    mc::world::MemoryWorld::unlock_relight();
+  }
+
+  void reset_timer() {
+    held_ns_ = 0;
+    spans_ = 0;
+  }
+  double held_ms() const {
+    return static_cast<double>(held_ns_) / 1e6;
+  }
+  int spans() const {
+    return spans_;
+  }
+
+private:
+  std::chrono::steady_clock::time_point locked_at_{};
+  long long held_ns_ = 0;
+  int spans_ = 0;
+};
+
+// The in-lock arm: the same store, answering "cannot version", which is what
+// makes `relight_world_chunk` take the original path (copy the declaration of
+// `chunk_content_version` in world/world_interface.h).
+class NoVersionTimerWorld : public LockTimerWorld {
+public:
+  using LockTimerWorld::LockTimerWorld;
+  uint64_t chunk_content_version(int /*cx*/, int /*cz*/) const override {
+    return 0;
+  }
+};
+
+uint64_t hash_column_light(const mc::world::WorldInterface& world, int cx, int cz) {
+  uint64_t hash = 1469598103934665603ULL;
+  const auto chunk = world.load_chunk(cx, cz);
+  if (!chunk)
+    return hash;
+  for (const auto& section : chunk->sections) {
+    for (const auto* layer : {&section.sky_light, &section.block_light}) {
+      if (!*layer) {
+        hash = fnv_int(hash, -1);
+        continue;
+      }
+      hash = fnv_int(hash, static_cast<int64_t>((*layer)->size()));
+      hash = fnv1a(hash, (*layer)->data(), (*layer)->size());
+    }
+  }
+  return hash;
+}
+
+void bench_commit() {
+  const int cx = 0, cz = 0;
+  const auto make_generator = [] {
+    return std::make_shared<const mc::world::WgOverworldGenerator>(42);
+  };
+  const auto prepare = [&](mc::world::MemoryWorld& world) {
+    for (int dz = -1; dz <= 1; ++dz)
+      for (int dx = -1; dx <= 1; ++dx)
+        world.ensure_chunk_stored(cx + dx, cz + dz);
+    // Lit once, outside the timed window, so every timed call is a relight of a
+    // column that is already current (the shape the light pass runs in).
+    mc::world::relight_world_chunk(cx, cz, world);
+  };
+
+  // `PLUSMC_BENCH_ITERS` raises the window for a profiler (`sample` needs more
+  // than a fraction of a second of flood fill to attribute anything).
+  int kIters = 20;
+  if (const char* text = std::getenv("PLUSMC_BENCH_ITERS"))
+    kIters = std::atoi(text) > 0 ? std::atoi(text) : kIters;
+  constexpr double kPasses = 3.0; // `measure` takes best-of-3, each running the body
+
+  LockTimerWorld two_phase(make_generator());
+  prepare(two_phase);
+  two_phase.reset_timer();
+  const Result fast = measure("commit: two-phase (copy, compute, commit)", kIters, [&] {
+    for (int i = 0; i < kIters; ++i) {
+      const mc::world::LightChange change = mc::world::relight_world_chunk(cx, cz, two_phase);
+      g_sink = g_sink + (change.any() ? 1 : 0);
+    }
+  });
+  const uint64_t fast_hash = hash_column_light(two_phase, cx, cz);
+  std::printf("  -> two-phase: %.3f ms wall, %.3f ms under the exclusion, %.2f spans per relight\n",
+              fast.ms_per_million / 1e6,
+              two_phase.held_ms() / (kPasses * kIters), two_phase.spans() / (kPasses * kIters));
+
+  NoVersionTimerWorld in_lock(make_generator());
+  prepare(in_lock);
+  in_lock.reset_timer();
+  const Result locked = measure("commit: in-lock (the path it replaced)", kIters, [&] {
+    for (int i = 0; i < kIters; ++i) {
+      const mc::world::LightChange change = mc::world::relight_world_chunk(cx, cz, in_lock);
+      g_sink = g_sink + (change.any() ? 1 : 0);
+    }
+  });
+  const uint64_t locked_hash = hash_column_light(in_lock, cx, cz);
+  std::printf("  -> in-lock:   %.3f ms wall, %.3f ms under the exclusion, %.2f spans per relight\n",
+              locked.ms_per_million / 1e6, in_lock.held_ms() / (kPasses * kIters),
+              in_lock.spans() / (kPasses * kIters));
+  std::printf("  -> light hash two-phase %llu, in-lock %llu %s\n",
+              static_cast<unsigned long long>(fast_hash),
+              static_cast<unsigned long long>(locked_hash),
+              fast_hash == locked_hash ? "(identical)" : "(DIFFER)");
+}
+
+// ---------------------------------------------------------------------------
 // reload: what one `load_chunk` costs when the stored column's lazy heightmaps
 // are behind its blocks. `load_chunk` hands out `Chunk::snapshot()`, and the
 // light ring calls it nine times per relight (the centre column plus the eight
@@ -1037,6 +1346,10 @@ int main(int argc, char** argv) {
     std::printf("-- relight with the 3x3 ring present --\n");
     bench_ring(argc > 2 ? argv[2] : "tests/fixtures");
   }
+  if (all || mode == "commit") {
+    std::printf("-- two-phase relight vs in-lock --\n");
+    bench_commit();
+  }
   if (all || mode == "scratch") {
     std::printf("-- light region scratch --\n");
     bench_scratch();
@@ -1044,6 +1357,10 @@ int main(int argc, char** argv) {
   if (all || mode == "reload") {
     std::printf("-- column copy with lazy heightmaps behind --\n");
     bench_reload(argc > 2 ? argv[2] : "tests/fixtures");
+  }
+  if (all || mode == "fluidtick") {
+    std::printf("-- fluid tick reads --\n");
+    bench_fluid_tick();
   }
   if (all || mode == "gate") {
     std::printf("-- gate state read, old vs new --\n");

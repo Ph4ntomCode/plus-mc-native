@@ -126,6 +126,10 @@ constexpr int kPlaySetExperienceId =
 // sync_entity_position (ClientboundEntityPositionSyncPacket).
 constexpr int kPlayEntityTeleportId =
     checked_packet_id(clientbound_id(State::Play, "entity_position_sync"));
+// explode (ClientboundExplodePacket): the blast's own packet -- centre, radius,
+// block count, the viewer's knockback, the particle, the sound and the block
+// particles, all by registry id (world/explosion_effects_table.h).
+constexpr int kPlayExplodeId = checked_packet_id(clientbound_id(State::Play, "explode"));
 constexpr int kPlayChunkBatchStartId =
     checked_packet_id(clientbound_id(State::Play, "chunk_batch_start"));
 constexpr int kPlayChunkBatchFinishedId =
@@ -220,6 +224,13 @@ constexpr uint8_t kMobEffectFlagAmbient = 1;
 constexpr uint8_t kMobEffectFlagVisible = 2;
 constexpr uint8_t kMobEffectFlagShowIcon = 4;
 constexpr uint8_t kMobEffectFlagBlend = 8;
+
+// `ClientboundAnimatePacket`'s animation ids. `LivingEntity.swing(hand)`
+// broadcasts 0 for the main hand and 3 for the off hand to the swinger's
+// tracking players (`ChunkMap.broadcast`, which excludes the swinger: its own
+// client animated the arm locally).
+constexpr uint8_t kAnimateSwingMainHand = 0;
+constexpr uint8_t kAnimateSwingOffHand = 3;
 
 // EntityEvent ids that matter here (EntityEvent: the byte of entity_event).
 constexpr uint8_t kEntityEventHurt = 2;

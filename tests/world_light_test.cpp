@@ -15,6 +15,10 @@
 //     writes into the world, the diff it reports against what the world held,
 //     and its idempotence (a relight of an unchanged column reports nothing, so
 //     a tick with no light-relevant write sends no packet);
+//   * the seam the send path relies on: a freshly generated column carries sky
+//     light written at generation time, so this relights the same column and
+//     compares both layers cell for cell — the approximation's error as a
+//     measured count (the pinned per-chunk numbers below), not an assumption;
 //   * the production path's cost, measured on a real full-height overworld
 //     column rather than a synthetic one, because that number is what the
 //     server's per-tick budget in `src/server/session.cpp` is sized against;
@@ -23,15 +27,19 @@
 //
 // Usage: world_light_test /path/to/tests/fixtures
 
+#include "light_seam.h"
 #include "server/entity_packets.h"
 #include "world/anvil.h"
 #include "world/memory_world.h"
 #include "world/world_light.h"
+#include "world/worldgen_chunk.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <iterator>
 #include <memory>
 #include <string>
 #include <utility>
@@ -206,6 +214,16 @@ void test_relight_against_a_real_chunk(const std::string& fixtures_dir) {
   const mc::world::LightChange second = mc::world::relight_world_chunk(-2, -1, *light->inner());
   CHECK(!second.any()); // the world now holds the engine's own answer: a relight is idempotent
 
+  // The on-disk store supports the light-input version too, which is what makes
+  // that second relight take the two-phase commit rather than the in-lock
+  // fallback (world/world_interface.h's `chunk_content_version`). A resident
+  // column answers a non-zero version; 0 is "not resident, or this world cannot
+  // say", and the relight treats it as the old path. So this is the check that
+  // the fast path on AnvilWorld is live, and the idempotence above is its
+  // correctness: a copy that missed a neighbour's block would show up as light
+  // moving on a relight of an untouched column.
+  CHECK(world->chunk_content_version(-2, -1) != 0);
+
   // The range the diff reports in is the packet's own: the fixture column's light
   // sections start one below the world's minimum, and the padding slots at either
   // end of that range are never named — this engine computes no light outside the
@@ -214,6 +232,74 @@ void test_relight_against_a_real_chunk(const std::string& fixtures_dir) {
   CHECK(first.sky_at(first.slot_count - 1) == false);
   CHECK(first.block_at(0) == false);
   CHECK(first.block_at(first.slot_count - 1) == false);
+}
+
+// The on-disk store's half of the two-phase protocol: a resident column answers
+// a version, a write moves it, a relight does not (light is not a light *input*),
+// and an absent or evicted column answers 0 so the relight falls back rather than
+// trusting a copy it can no longer prove.
+void test_anvil_content_version(const std::string& fixtures_dir) {
+  std::printf("-- AnvilWorld's light-input versions\n");
+  if (fixtures_dir.empty()) {
+    std::printf("  SKIP no fixtures directory given on the command line\n");
+    return;
+  }
+  const std::string region = fixtures_dir + "/ow3region";
+  {
+    auto world = mc::world::AnvilWorld::open_region_dir(region);
+    if (!world) {
+      std::printf("  SKIP ow3region fixture missing (%s)\n", region.c_str());
+      return;
+    }
+    // A column the region file does not hold answers 0 and is not minted: the
+    // relight reads that as "no resident column", which is exactly what it is.
+    CHECK(world->chunk_content_version(1000, 1000) == 0);
+    CHECK(world->chunk_content_version(1000, 1000) == 0);
+
+    CHECK(world->load_chunk(-2, -1).has_value());
+    const uint64_t first = world->chunk_content_version(-2, -1);
+    CHECK(first != 0);
+    // Asking twice is not a write: the version is the column's content, not its
+    // recency (the LRU touch a read performs must not look like a change).
+    CHECK(world->load_chunk(-2, -1).has_value());
+    CHECK(world->chunk_content_version(-2, -1) == first);
+
+    // A relight rewrites the column's light arrays, which are not an input of
+    // the next compute, so it must leave the input version alone — otherwise a
+    // busy viewer's relights would invalidate every other relight's copy.
+    mc::world::relight_world_chunk(-2, -1, *world);
+    CHECK(world->chunk_content_version(-2, -1) == first);
+
+    // A block write is the event the version exists for: it must move, and to a
+    // value this column has never had (versions are minted, never reused).
+    CHECK(world->set_block_state(-2, -1, 8, -60, 8, key("minecraft:glowstone")));
+    const uint64_t second = world->chunk_content_version(-2, -1);
+    CHECK(second != 0);
+    CHECK(second != first);
+    CHECK(world->set_block_state(-2, -1, 8, -59, 8, key("minecraft:stone")));
+    CHECK(world->chunk_content_version(-2, -1) != second);
+  }
+
+  // Eviction drops the version with the column: a store that has forgotten the
+  // blocks cannot keep vouching for a copy of them. The fixture column is clean
+  // here (the block writes above belong to the world that just went away), so it
+  // is the first victim a flood of misses can take.
+  {
+    auto world = mc::world::AnvilWorld::open_region_dir(region);
+    if (!world)
+      return;
+    CHECK(world->load_chunk(-2, -1).has_value());
+    CHECK(world->chunk_content_version(-2, -1) != 0);
+    constexpr int kResident = 4096; // AnvilWorld::Impl::kMaxCachedChunks
+    for (int cz = 0; cz < 64; ++cz)
+      for (int cx = 0; cx < 64; ++cx)
+        (void)world->load_chunk(cx + 100, cz + 100); // absent, so each is a cheap miss
+    CHECK(world->chunk_content_version(-2, -1) == 0);
+    // ...and coming back is a fresh resident with a fresh number, not the old
+    // one: a relight holding the old copy can never match it.
+    CHECK(world->load_chunk(-2, -1).has_value());
+    CHECK(world->chunk_content_version(-2, -1) != 0);
+  }
 }
 
 // A real source in a column, and the light it must leave: a floor to stand on, a
@@ -402,11 +488,16 @@ struct PayloadReader {
     return bits;
   }
 
-  std::vector<std::vector<uint8_t>> arrays() {
-    std::vector<std::vector<uint8_t>> out;
+  // The arrays as the world holds them (`LightArray`, pool-backed): the packet's
+  // bytes and the section's must be the same bytes, so the comparison below is
+  // the container's own.
+  std::vector<mc::world::LightArray> arrays() {
+    std::vector<mc::world::LightArray> out;
     const int count = varint();
-    for (int i = 0; i < count; ++i)
-      out.push_back(bytes(varint()));
+    for (int i = 0; i < count; ++i) {
+      const std::vector<uint8_t> data = bytes(varint());
+      out.emplace_back(data.begin(), data.end());
+    }
     return out;
   }
 };
@@ -447,8 +538,8 @@ void test_light_update_packet() {
   const int64_t block_real = r.bitset();
   const int64_t sky_empty = r.bitset();
   const int64_t block_empty = r.bitset();
-  const std::vector<std::vector<uint8_t>> sky_arrays = r.arrays();
-  const std::vector<std::vector<uint8_t>> block_arrays = r.arrays();
+  const std::vector<mc::world::LightArray> sky_arrays = r.arrays();
+  const std::vector<mc::world::LightArray> block_arrays = r.arrays();
   CHECK(r.ok);
   // The framing is exact: nothing left over, nothing short.
   CHECK(r.pos == payload.size());
@@ -504,8 +595,8 @@ void test_light_update_packet() {
   const int64_t gone_block_real = g.bitset();
   const int64_t gone_sky_empty = g.bitset();
   const int64_t gone_block_empty = g.bitset();
-  const std::vector<std::vector<uint8_t>> gone_sky = g.arrays();
-  const std::vector<std::vector<uint8_t>> gone_block = g.arrays();
+  const auto gone_sky = g.arrays();
+  const auto gone_block = g.arrays();
   CHECK(g.ok && g.pos == gone_payload.size());
   CHECK(gone_block_real == 0);
   CHECK(gone_block_empty == 0b010);
@@ -550,7 +641,8 @@ void test_world_raw_brightness() {
 uint64_t light_hash(const mc::world::Chunk& chunk) {
   uint64_t h = 1469598103934665603ull;
   for (const auto& section : chunk.sections) {
-    for (const std::optional<std::vector<uint8_t>>* layer : {&section.sky_light, &section.block_light}) {
+    for (const std::optional<mc::world::LightArray>* layer :
+         {&section.sky_light, &section.block_light}) {
       if (!*layer) {
         h = (h ^ 0xFFull) * 1099511628211ull;
         continue;
@@ -884,9 +976,9 @@ void test_write_out_reads_the_centre() {
 // ---- the region scratch between relights ------------------------------------
 
 // One layer's arrays, as the world holds them, for a byte-for-byte comparison.
-std::vector<std::optional<std::vector<uint8_t>>> light_arrays(const mc::world::Chunk& chunk,
-                                                             mc::world::LightLayer layer) {
-  std::vector<std::optional<std::vector<uint8_t>>> out;
+std::vector<std::optional<mc::world::LightArray>> light_arrays(const mc::world::Chunk& chunk,
+                                                               mc::world::LightLayer layer) {
+  std::vector<std::optional<mc::world::LightArray>> out;
   out.reserve(chunk.sections.size());
   for (const mc::world::Section& section : chunk.sections)
     out.push_back(layer == mc::world::LightLayer::kSky ? section.sky_light : section.block_light);
@@ -960,6 +1052,140 @@ void test_the_region_scratch_between_relights() {
     CHECK(!section.block_light.has_value());
 }
 
+// ---- generation-time light against a relight ---------------------------------
+//
+// The send path no longer relights a freshly generated column:
+// `generated_chunk.cpp` runs the engine's own sky pass (the per-column source
+// rule and the flood) over the column's own terrain, with
+// `LightEnvironment::centre_only` set so the unmodelled halo is neither seeded
+// nor entered. It is exact wherever the light comes from the column itself, and
+// blind to light that crosses a chunk border from a neighbour's source. The
+// notes call that an approximation; this is where it stops being an assumption
+// about the size of the error and becomes a count.
+//
+// The comparison itself — generate, keep the light generation wrote, relight the
+// same column over its eight generated neighbours, walk both layers cell for
+// cell — is `tools/light_seam.h`, shared with `plusmc-light-seam` so this test's
+// pinned numbers and the benchmark's records cannot drift apart. The properties
+// asserted here are what the approximation claims:
+//   * above the column's own surface the two agree exactly: a cell there has an
+//     unobstructed column to the sky and the source rule writes 15 directly, so
+//     that half is the answer and not an approximation;
+//   * every disagreement is below the surface, and it is always *dimmer*: the
+//     pass is a subset of the engine's — the column's own sources, no halo — so
+//     it can miss spill a neighbour brings in, but it never invents light (the
+//     old one-step border shading did, and it put that light inside solid
+//     blocks);
+//   * the spill is concentrated on the chunk's edge and reaches at most 14
+//     blocks in, which is the reach of a level-15 source before it decays out.
+// The pinned numbers are on the two chunks the worldgen fixtures pin: ocean at
+// (0,0) and land at (-1,-1), on the store's decorated column (surface rules,
+// carvers and the feature stage). They live in `tools/light_seam.h` beside the
+// shared tally, and `plusmc-light-seam` cross-checks them too. A change to the
+// generator or to the light engine that moves them has to move them
+// deliberately.
+
+void print_seam_tally(const char* layer, const mc::bench::SeamTally& tally) {
+  std::printf("  %s: %lld/%lld cells agree; %lld too bright (max +%d), %lld too dim "
+              "(max -%d)\n",
+              layer, tally.agree, tally.cells, tally.brighter, tally.max_brighter, tally.dimmer,
+              tally.max_dimmer);
+  std::printf("    disagreements: %lld above the surface, %lld on the chunk edge, "
+              "%lld interior, %lld inside an opaque block\n",
+              tally.above_surface, tally.border, tally.interior, tally.in_opaque);
+}
+
+void test_generated_light_seam() {
+  std::printf("-- generation-time sky light against the engine's own relight\n");
+  // The same seed and the same two chunks the worldgen fixtures pin, so the
+  // terrain compared here is the terrain those tests describe: an ocean column
+  // and a land column.
+  const auto generator = std::make_shared<mc::world::WgOverworldGenerator>(mc::bench::kPinnedSeed);
+  const std::pair<int, int> cells[] = {{0, 0}, {-1, -1}};
+  static_assert(std::size(mc::bench::kPinnedSky) == std::size(cells),
+                "one pinned tally per column");
+  static_assert(std::size(mc::bench::kPinnedBlock) == std::size(cells),
+                "one pinned block tally per column");
+  mc::bench::SeamTally sky_total, block_total;
+  int moved_columns = 0;
+  for (std::size_t cell_index = 0; cell_index < std::size(cells); ++cell_index) {
+    const auto& [cx, cz] = cells[cell_index];
+    // A fresh world per cell, so neither column's relight can be influenced by
+    // the other's stored neighbours.
+    const mc::bench::SeamColumn measured = mc::bench::seam_measure(generator, cx, cz);
+    CHECK(measured.measured);
+    if (!measured.measured)
+      continue;
+    // The premise of the send-path shortcut (the column already carries light,
+    // so neither `chunk_has_light` nor the 3x3 ring runs). `relit_sky` is not
+    // asserted per column any more: the generation pass is exact on the ocean
+    // column, so its relight legitimately moves nothing. That the comparison is
+    // not a no-op is checked across the pair below.
+    CHECK(measured.generated_light);
+    moved_columns += measured.relit_sky ? 1 : 0;
+
+    std::printf(" chunk (%d, %d):\n", cx, cz);
+    const mc::bench::SeamTally& sky = measured.sky;
+    const mc::bench::SeamTally& block = measured.block;
+    print_seam_tally("sky", sky);
+    print_seam_tally("block", block);
+
+    // The two claims the fill makes, exactly.
+    CHECK(sky.above_surface == 0);
+    CHECK(block.above_surface == 0);
+    CHECK(sky.agree + sky.brighter + sky.dimmer == sky.cells);
+    CHECK(block.agree + block.brighter + block.dimmer == block.cells);
+    CHECK(sky.cells == static_cast<long long>(16) * 16 * 384);
+    CHECK(block.cells == static_cast<long long>(16) * 16 * 384);
+    // The generation pass seeds the column's own sources and nothing else, so
+    // it is a subset of the engine's answer: it can be dim at a border where a
+    // neighbour's light reaches in, but it can never be brighter anywhere.
+    CHECK(sky.brighter == 0);
+    // Generation writes the block layer too (the decorated stage leaves emitters
+    // a client must receive lit), so the same subset argument holds: it seeds and
+    // floods only the column's own sources and can be dim where a neighbour's
+    // light reaches in, never brighter.
+    CHECK(block.brighter == 0);
+    // The measured error, pinned per chunk so a change cannot move it between
+    // them and leave the aggregate unmoved.
+    const mc::bench::SeamPinnedSky& want = mc::bench::kPinnedSky[cell_index];
+    CHECK(sky.agree == want.agree);
+    CHECK(sky.brighter == want.brighter);
+    CHECK(sky.dimmer == want.dimmer);
+    // The split of that shortfall: the edge a neighbour's light crosses first,
+    // and the spill that reached further in. Pinned separately so a change
+    // cannot move cells between the two halves and leave the total unmoved.
+    CHECK(sky.border == want.border);
+    CHECK(sky.interior == want.interior);
+    CHECK(sky.in_opaque == want.in_opaque);
+
+    // The block layer, pinned per chunk for the same reason.
+    const mc::bench::SeamPinnedSky& want_block = mc::bench::kPinnedBlock[cell_index];
+    CHECK(block.agree == want_block.agree);
+    CHECK(block.brighter == want_block.brighter);
+    CHECK(block.dimmer == want_block.dimmer);
+    CHECK(block.border == want_block.border);
+    CHECK(block.interior == want_block.interior);
+    CHECK(block.in_opaque == want_block.in_opaque);
+
+    sky_total.add(sky);
+    block_total.add(block);
+  }
+  std::printf(" both chunks:\n");
+  print_seam_tally("sky", sky_total);
+  print_seam_tally("block", block_total);
+  // The comparison is not a no-op: at least one of the two columns has a cell
+  // where a neighbour's light crosses the border and the column-local pass does
+  // not know it.
+  CHECK(moved_columns >= 1);
+  // The worst cell either way: the pass never brightens a cell, and the worst
+  // shortfall is the decayed spill the ring would have brought in.
+  CHECK(sky_total.max_brighter == mc::bench::kPinnedMaxBrighter);
+  CHECK(sky_total.max_dimmer == mc::bench::kPinnedMaxDimmer);
+  CHECK(block_total.max_brighter == mc::bench::kPinnedMaxBrighter);
+  CHECK(block_total.max_dimmer == mc::bench::kPinnedMaxBlockDimmer);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -983,8 +1209,10 @@ int main(int argc, char** argv) {
   test_the_lazy_heightmap_refresh_reaches_the_truth();
   test_write_out_reads_the_centre();
   test_the_region_scratch_between_relights();
+  test_generated_light_seam();
   test_relight_after_a_write();
   test_relight_against_a_real_chunk(fixtures);
+  test_anvil_content_version(fixtures);
 
   if (failures == 0)
     std::printf("world_light_test: all checks passed\n");

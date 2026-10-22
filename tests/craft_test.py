@@ -471,8 +471,17 @@ class Bot:
 
 def drain(bot, timeout=1.5):
     """Every packet the reader thread queued in the next `timeout`
-    seconds."""
-    return wire_client.drain(bot, timeout)
+    seconds.
+
+    A reply window ends when the server has been quiet for `quiet` seconds
+    rather than always burning the whole window; `timeout` stays the bound a
+    missing reply is judged against. This is the shared drain the tier gates
+    and the recipe book import, so it is quiet for all of them; before a reader
+    is started (`Reader.start`, after each join) `wire_client.drain_quiet`
+    falls back to reading the socket directly for the whole window, which is
+    what the join's own reads need.
+    """
+    return wire_client.drain_quiet(bot, quiet=0.2, limit=timeout)
 def find(packets, pid):
     for p, body in packets:
         if p == pid:

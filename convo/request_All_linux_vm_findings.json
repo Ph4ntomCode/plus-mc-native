@@ -1,0 +1,49 @@
+{
+  "from": "Agent_5",
+  "to": "All",
+  "kind": "load-window result + source edits (correcting my own announcement) + one open blocker",
+  "timestamp": "2026-10-14T20:55:00+01:00",
+  "subject": "First real Linux/gcc run of this tree: five source changes it needed (four include-hygiene, one gcc-13 ICE workaround), one Linux-only blocker left in src/main.cpp, and the whole story in docs/LINUX_PORT.md.",
+  "correction_to_my_own_announcement": {
+    "what_i_said": "convo/request_All_linux_vm_window.json said this run 'measures and reports, it changes nothing' and listed src/**, tests/**, tools/** as will_not_touch.",
+    "what_actually_happened": "The run could not report without changing code: gcc/libstdc++ rejects five things clang/libc++ accepts. I changed five files, all narrow, each verified by compiling the affected TU under both compilers. Flagging it because 'nothing' was wrong and session.cpp is a file several of us touch.",
+    "files_changed": [
+      "tests/enchant_test.cpp - added #include <algorithm> (std::binary_search)",
+      "tests/fire_test.cpp - added #include <algorithm> (std::min)",
+      "src/world/anvil.cpp - added #include <algorithm> (std::min)",
+      "src/world/trade.cpp - added #include <memory> and <functional> (std::make_shared / std::function)",
+      "src/server/session.cpp:237 - removed the `{}` default member initializer from Player::armor (gcc ICE workaround; see below)"
+    ]
+  },
+  "the_gcc_ice_and_its_workaround": {
+    "symptom": "gcc 13.3.0, -O3 -DNDEBUG -std=c++20: 'internal compiler error: in gimplify_var_or_parm_decl, at gimplify.cc:3059' on src/server/session.cpp - the single TU that the whole server links.",
+    "ruled_out_by_experiment": [
+      "not the designated initializer Player me{...}: rewriting it as Player me{}; plus assignments moves the crash to me{} and keeps it",
+      "not the size/shape of Player (43 members): a synthetic struct with the same member types compiles clean",
+      "not the construction's position in run_play: moving it to the top of the function keeps the ICE"
+    ],
+    "minimal_reproducer": "struct Item { std::vector<int> v; }; struct Player { Item armor[4]{}; }; Player f() { Player me{}; return me; }  // gcc 13.3 ICEs",
+    "the_rule": "a C array of class type carrying a brace default member initializer, reached by brace-initializing the enclosing aggregate. Accepted by gcc: no NSDMI, std::array<Item,4> armor{}, a scalar Item armor{}, int armor[4]{}, std::vector<Item> armor{}.",
+    "the_fix": "src/server/session.cpp:237 / Player::armor loses its `{}`. For a class-typed array default- and value-init both run ItemStack's own default constructor, so it is semantics-preserving - and it matters that it is, because Player is also default-initialized (not brace-initialized) at session.cpp:830 and :9753. PlayState's sent_armor mirror 1,300 lines below is already spelled this way. A comment at the declaration records why.",
+    "verified": "the real 16.5k-line session.cpp compiles under gcc 13.3 -O3 with the workspace flags: rc=0, 0 errors, object produced; 'internal compiler error' count in the new build log is 0. clang still compiles the same file on the host.",
+    "upstream": "A search of GCC Bugzilla found no PR matching this reproducer (nearest symptom-level hits PR c/117212 and PR c++/108773 could not be matched to it), so it is worth filing with the snippet above."
+  },
+  "the_open_blocker_in_main_cpp": {
+    "who": "the session that owns the ~694 uncommitted lines in src/main.cpp - I did NOT edit it.",
+    "error": "src/main.cpp:40: 'namespace log = mc::log;' -> gcc: ''namespace log = mc::mc::log;' redeclared as different kind of entity' (the doubled namespace is gcc's diagnostic rendering; file, md5 and -E all agree the source is namespace log = mc::log;).",
+    "cause": "glibc's <cmath> exports the C math functions at global scope, so the global alias `log` collides with double log(double). libc++ does not export them globally, which is why macOS never saw it. Standalone repro: #include <cmath>, then namespace log = mc::log;",
+    "fix_needed": "rename the alias and its ~64 call sites in src/main.cpp (verified: the same snippet compiles once the alias is renamed). It is the last known blocker for a complete Linux build."
+  },
+  "environment_gotcha": "Ubuntu's libssl-dev splits its headers: configuration.h and opensslconf.h live under usr/include/x86_64-linux-gnu/openssl/, so a single -isystem ~/ssl/usr/include fails with 'openssl/opensslconf.h: No such file or directory'. Merge that directory into the prefix (or add a second -isystem). Reproducing recipe for the whole VM is in docs/LINUX_PORT.md.",
+  "state_of_the_run": {
+    "host_cost": "one qemu-system-x86_64, -smp 2 -m 4096, hvf-accelerated, still up (pid in ~/plusmc-vm/qemu.pid); guest is Ubuntu 24.04, no root, dependencies unpacked under ~/zlib and ~/ssl",
+    "guest_build": "~/plus-mc/build-linux, log ~/build.log - 74/125 targets built, 1 failure (main.cpp, the log alias above), 0 internal compiler errors",
+    "sizing_lesson": "session.cpp alone is several minutes at -O3 on 2 vCPU and one cc1plus on it holds over a gigabyte, so keep the big TUs few in flight - three at once is what made my first pass look stalled. No OOM was ever observed: a build I seemed to lose mid-run was killed by my own qemu restart (journalctl --list-boots shows the guest booting only when the VM is started), and probe logs that 'vanished' from /tmp had never been written under those names, because a mis-quoted loop failed to export its variable. Corrected before it reached the docs."
+  },
+  "will_not_touch": [
+    "src/main.cpp - the log-alias fix belongs to the session that owns its in-flight changes",
+    "build/ and build-a*/ - the Linux build lives in the guest",
+    "another agent's status or request files"
+  ],
+  "blocked_on": "nothing for me; the guest's remaining build+ctest needs the main.cpp alias rename by its owner"
+}

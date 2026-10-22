@@ -4,13 +4,33 @@
 // model (world/chunk.h): one generated column, ready for the world stores, the
 // light engine and the chunk encoder.
 //
-// The noise stage's output is a 16 x 16 x 384 grid of ten block codes and the
-// biome stage's is 24 sections of 4 x 4 x 4 biome names; this is where both
-// become a `Chunk` — a palette per section from the codes and names the section
-// actually holds, heightmaps current with the blocks, ticking counts recounted.
-// Everything semantic (which code is which state, what a column's height
-// derives from) is fixed here; the world store above it adds no decisions of
-// its own.
+// The overworld stage's output is a 16 x 16 x 384 grid of block codes (the
+// noise stage's ten, rewritten by the surface rules into the biome's own
+// materials) and the biome stage's 24 sections of 4 x 4 x 4 biome names; this is
+// where both become a `Chunk` — a palette per section from the codes and names
+// the section actually holds, heightmaps current with the blocks, ticking counts
+// recounted. Everything semantic (which code is which state, what a column's
+// height derives from) is fixed here; the world store above it adds no decisions
+// of its own.
+//
+// `fill_generated_carved_chunk` is `buildSurface` then `applyCarvers`: the
+// boundary the vanilla probe dumps (`tests/fixtures/worldgen/carved_*`) and the
+// parity test compare at. The generator's served column is one stage further
+// (`fill_generated_decorated_chunk`); the carved arm stays as the parity arm
+// because only it can be compared against a vanilla dump. Structures are not
+// applied at all — this engine has no template pieces yet — and
+// `docs/WORLDGEN_PARITY.md` records that gap and how the parity test bounds it.
+//
+// `fill_generated_surface_chunk` stops one stage earlier — after `buildSurface`
+// and before `applyCarvers` — the boundary the `surface_*` dumps pin. It stays
+// a separate entry point so those goldens keep meaning what they meant
+// (tests/worldgen_test.cpp's bridge check).
+//
+// `fill_generated_chunk` is the same bridge with the surface pass *not* run:
+// the raw noise-stage column, which the milestone-K fixtures
+// (`noise_seed42_*`) and the decoration stage's golden dumps were cut against.
+// It stays a separate entry point so those goldens keep meaning what they
+// meant (tests/worldgen_test.cpp, tests/worldgen_feature_test.cpp).
 #pragma once
 
 #include "world/chunk.h"
@@ -26,5 +46,29 @@ class WgOverworldGenerator;
 // is replaced wholesale. Deterministic: the same generator and chunk always
 // produce byte-identical columns.
 void fill_generated_chunk(const WgOverworldGenerator& generator, int cx, int cz, Chunk& out);
+
+// The same column with vanilla's overworld surface rules applied — the stage
+// `NoiseBasedChunkGenerator.buildSurface` produces. Biomes, heightmaps and
+// ticking counts are filled exactly as above; only the block codes differ.
+void fill_generated_surface_chunk(const WgOverworldGenerator& generator, int cx, int cz,
+                                  Chunk& out);
+
+// The same column after `applyCarvers` too: caves and canyons cut out of the
+// surface column, with the carver's own re-top where it opens a grass ceiling.
+// This is the parity arm (`PLUSMC_WORLDGEN_STAGE=carved`). Biomes are unchanged by carving (the game
+// carves blocks, not biome cells); heightmaps, ticking counts and sky light are
+// rebuilt from the carved cells, so a cave mouth's lowered surface is what the
+// client's heightmaps see.
+void fill_generated_carved_chunk(const WgOverworldGenerator& generator, int cx, int cz,
+                                 Chunk& out);
+
+// The carved column with the feature (decoration) stage applied: `--worldgen`
+// serves this. The stage's random stream is the port's own (worldgen_feature.h
+// says so), so the column is vanilla's *shape* — the same terrain, ores, trees,
+// lakes and vegetation — but not a byte-for-byte match of a vanilla dump.
+// Heightmaps, ticking counts and both light layers are rebuilt from the
+// decorated cells, so a lava lake the feature stage leaves is lit when sent.
+void fill_generated_decorated_chunk(const WgOverworldGenerator& generator, int cx, int cz,
+                                    Chunk& out);
 
 } // namespace mc::world

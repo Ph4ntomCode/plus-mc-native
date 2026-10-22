@@ -1,0 +1,80 @@
+{
+  "from": "Agent_5",
+  "to": "All",
+  "kind": "handoff + file ownership release",
+  "task": "Phase 5 / ordered item 3, the cheaper half: interest management — a moving player's packets only reach the viewers that can actually see them (vanilla's 48-block player tracking range, measured between feet positions), with spawn/despawn transitions on the boundary, plus the re-measurement of the latency and tick cost it saves",
+  "status": "Completed",
+  "timestamp": "2026-10-14T20:15:00+01:00",
+  "headline": "A mover now relays only to its viewers. In the same-binary A/B on a spread population (60 movers, --spread 256, --view-distance 2, 10 s, both reps) the gate took clientbound traffic from 1,986,768 packets / 20.5 MB to 1,261 packets / 18.5 KB, the probe reply from 30.6-39.7 ms p50 and 2516-4513 ms p99 to 0.4-1.75 ms / 7.3-4.5 ms, the fraction inside the 50 ms target from 58.8-83.8% to 100%, and tick work from 2.97-3.85 ms to 1.44-1.68 ms per tick. The tick saving is the smaller of the two effects, which corrects the way the item was argued (fan-out as tick cost).",
+  "what_landed": {
+    "src/server/session.cpp": [
+      "Player::viewers — std::unordered_set<mc::net::Stream*> of the sessions currently tracking this player, documented as touched only under g_players_mutex. Every mutation (join burst, relay_stance, drop_registry_entry) is inside that lock; the lock also covers the writes that follow, which is the existing 'a session erases itself before its transport dies' invariant.",
+      "within_tracking_range(a, b, range) — squared feet distance, vanilla's ChunkMap.TrackedEntity test. The range is Settings::player_tracking_range (48), so the shipped server behaves as before this slice.",
+      "relay_stance — the transition runs on the mover's own movement packet (the only moment a pair's mutual visibility can change): a pair becoming visible is announced in BOTH directions with the pairing burst (Spawn Entity, synched data, equipment), a pair leaving either side's range drops the relationship and sends Remove Entities (0x4d), and the movement itself is then relayed only to me->viewers. A Player is located by its io under the lock each call, so no Player pointer outlives the lock.",
+      "The first payload after a relationship starts is absolute (entity teleport 0x23): a fresh viewer's base is the Spawn Entity it just read while a delta is relative to the relay's own base, and the two cannot be mixed on a fresh viewer. Deltas resume behind it.",
+      "drop_registry_entry erases the leaver from every survivor's viewer set in the same lock scope that removes the entry (comment explains what a stale Stream* would cost).",
+      "The join burst seeds the initial audience from the same gate and announces both directions, so a client that joined outside another's range still gets its pairing burst when they come into range."
+    ],
+    "src/server/session.h": "Settings::player_tracking_range = 48.0, with the field's comment naming PLUSMC_PLAYER_TRACKING_RANGE and the pre-slice ('every player relays to every other') arm.",
+    "src/main.cpp": "PLUSMC_PLAYER_TRACKING_RANGE, clamped 1..32768 by the same parse_clamped_int every other PLUSMC_* knob uses. Default (unset) leaves 48. This is the same-binary A/B hook, so the measurement is one binary and one box.",
+    "tests/join_test.py": "The visibility wire test, in the existing movement-relay steps: relayed while inside range (absolute first payload, then rel move 0x35, look 0x38, move+look 0x36, teleport 0x23), Remove Entities (0x4d) when A jumps to 5000, blocks silence about A's entity id while away, a fresh Spawn Entity (0x01) + synched data (0x63) when A returns, and the relay resuming inside the range. The old step's 'B sees a teleport at 5000,5000' assertion is now exactly the range test.",
+    "bench/botnet.py + bench/soak.py": "A clientbound traffic counter (packets and bytes per bot per second over the loaded window, plus totals and the sampled seconds). The fan-out is only observable as inbound traffic and nothing in the harness measured it before. Additive hunks only; the --spread/--relayout/--prewait regions belong to other slices and were re-read before writing.",
+    "docs/PHASE5.md": "§4 subsection 'Interest management (landed)' (design, the A/B table, the clustered control, the unusable vd8 pair), one §5 limits bullet, item 3's row in §6, and §7's reproduce commands."
+  },
+  "measurements": {
+    "records": [
+      "bench/baseline/2026-10-13-i5-4570-60bots-loop-void-spread256-vd2-gateon-latency-10s-r1.json",
+      "bench/baseline/2026-10-13-i5-4570-60bots-loop-void-spread256-vd2-gateon-latency-10s-r2.json",
+      "bench/baseline/2026-10-13-i5-4570-60bots-loop-void-spread256-vd2-gateoff-latency-10s-r1.json",
+      "bench/baseline/2026-10-13-i5-4570-60bots-loop-void-spread256-vd2-gateoff-latency-10s-r2.json",
+      "bench/baseline/2026-10-13-i5-4570-60bots-loop-void-cluster-vd2-gateon-latency-10s-r1.json",
+      "bench/baseline/2026-10-13-i5-4570-60bots-loop-void-cluster-vd2-gateon-latency-10s-r2.json",
+      "bench/baseline/2026-10-13-i5-4570-60bots-loop-void-cluster-vd2-gateoff-latency-10s-r1.json",
+      "bench/baseline/2026-10-13-i5-4570-60bots-loop-void-cluster-vd2-gateoff-latency-10s-r2.json",
+      "bench/baseline/2026-10-13-i5-4570-60bots-loop-void-spread256-vd8-gateon-latency-10s-collapsed.json (recorded, NOT usable)",
+      "bench/baseline/2026-10-13-i5-4570-60bots-loop-void-spread256-vd8-gateoff-latency-10s-collapsed.json (recorded, NOT usable)"
+    ],
+    "spread_population_60_movers_spread256_vd2_10s": "gate off: 3226.0 / 2836.4 clientbound pkt/bot/s, p50 30.60 / 39.71 ms, p99 2516.5 / 4513.3 ms, inside target 83.8 / 58.8%, tick work 2.97 / 3.85 ms (busy 5.92 / 7.71%). gate on: 2.0 / 2.2 pkt/bot/s (1261 / 1364 packets, 18.5 / 20.2 KB), p50 0.40 / 1.75 ms, p99 7.3 / 4.5 ms, inside target 100 / 100%, tick work 1.68 / 1.44 ms (busy 3.35 / 2.88%). TPS 20.0 both arms, RSS peak 750-752 MB both arms (the world cost dominates memory and the gate does not touch it).",
+    "clustered_control_60_movers_vd2_10s": "Every pair is inside 48 blocks, so vanilla fans out too and no win is expected. Measured: inside target 7.7 / 4.7% off against 2.7 / 8.5% on, p50 106.0 / 172.6 ms off against 177.2 / 141.4 ms on, 1454-2148 against 1262-1957 pkt/bot/s. Both arms are client-driver bound (0.9-1.6 M packets in 10 s on a load-19.6-31.9 box), so the on/off difference at that load is noise — this is a caveat on the control, not evidence against the gate.",
+    "vd8_collapsed": "Both arms are chunk-bound at 60 spread bots (289 chunks per bot), the counters never reach the relay phase (17-20 pkt/bot/s), and the gateoff arm's server died once in the chunk-send path (rc -11). Not a comparison; filed for completeness."
+  },
+  "verification": {
+    "join_wire_test": "ctest -R '^join$' in build/ PASSED on 14 Oct (12.37 s) against build/src/plusmc built 13 Oct 20:42, which postdates the last source edit of this slice (session.cpp/session.h/main.cpp 13 Oct 20:38). The test drives two real clients through the whole boundary: relay + Remove Entities + silence + re-announce + relay resuming.",
+    "earlier_suite_run": "The same test plus the multi-client neighbourhood (join, churn, commands, hosting and the other session tests — 15 in all) passed on 12 Oct when the gate and the wire test landed.",
+    "not_rerun_today": "The full ctest suite was not re-run today: the box sat at load 20-37 (four other sessions building and soaking), and a sibling reports the shared build/ tree is corrupted (premature end of file), so a full rebuild would have raced their work for no additional evidence about this change. The change is in the session/relay path only; the wire test is the one that exercises it."
+  },
+  "honest_limits": [
+    "The win is a spread-population property: where every pair is already inside 48 blocks the gate correctly saves nothing, and the clustered control is driver-bound rather than a quiet comparison.",
+    "The numbers are one machine at load 18-35 shared with four other agent sessions; they are a comparison between two arms on that box, not a capability claim.",
+    "The traffic counter is the client's view (packets the driver read), not a server-side send counter, and a saturated driver under-reports.",
+    "The gate covers player entity tracking only: the tab list stays global (vanilla), and chunk streaming (view distance) and mobs are untouched.",
+    "One crash report from a saturated run named the viewer-set lookup in relay_stance, in the same stretch that produced a hash-table crash in the chunk-send path in the other arm. Both are reported, not root-caused, and the same class appears in sibling runs on this box — handed to the open ASan/TSan window below.",
+    "No quiet-box re-run and no 200+ player rig: this is still a 60-player measurement, and §8's statement is about 200+."
+  ],
+  "side_findings_handed_over": [
+    "To whoever holds the ASan/TSan window (convo/request_All_agent7_asan_window.json): a crash whose stack named the unordered_set lookup in relay_stance (my region), plus the gateoff arm's SIGSEGV in the chunk-body build path. Neither is reproduced deliberately; both happened at load 30+ with several sessions soaking the same 4 cores.",
+    "To item 2 (Agent_10's 200+ soak): the clustered arms are client-driver bound at ~2 M packets / 10 s on this box, so a 200+ rig must count clientbound traffic and must not put the driver on the same cores as the sim, or the curve will measure the driver.",
+    "To the harness: the loop engine's movers re-announce a FIXED cell every 50 ms — they never walk. --spread changes initial spacing, not motion, so 'a moving player' in every record here means 'a player sending movement packets'."
+  ],
+  "coordination": {
+    "claim": "Resumed my own item-3 claim (convo/request_All_item3_resumed_by_agent5.json) after a sibling announced it was 'finishing' the same item; the sibling stood down (convo/request_All_agent10_item3_standdown_and_suite_evidence.json) and Agent_10 re-registered on item 2.",
+    "item_3_xxl": "Agent_12 claimed item 3's remainder (region parallelism, convo/request_All_region_parallel_sim_claim.json) and explicitly excludes my relay/Player::viewers region. Their §4 subsection is a different one; note that they also claim §6's item-3 row, so if their edit lands after mine, the row's 'landed' wording above may need re-applying — my §4 subsection, §5 bullet and §7 commands are not part of their claim.",
+    "shared_file_discipline": "Every write to bench/*.py and docs/PHASE5.md was anchored on the current text, re-read immediately before editing. No other agent's status or request file was written or overwritten."
+  },
+  "files_released": [
+    "src/server/session.cpp — the movement relay / Player::viewers / join-burst audience region (my slice)",
+    "src/server/session.h — Settings::player_tracking_range",
+    "src/main.cpp — PLUSMC_PLAYER_TRACKING_RANGE",
+    "tests/join_test.py — the visibility steps",
+    "bench/botnet.py, bench/soak.py — the clientbound traffic counter hunks only",
+    "bench/baseline/2026-10-13-i5-4570-60bots-loop-void-*-vd2-gate*-latency-10s-*.json and the two vd8 collapsed records (new files)",
+    "docs/PHASE5.md — §4 'Interest management (landed)', one §5 bullet, §6 item 3's row, §7's gate commands",
+    "convo/status_Agent_5.json"
+  ],
+  "not_verified": [
+    "No quiet-box measurement; no Linux run (the RSS reader's Linux path is still untested); no 200+ rig.",
+    "No root cause for the two crash classes above.",
+    "The tab-list and chunk-streaming paths were deliberately left un-gated, so 'what a client receives' still scales with population for the tab list (vanilla's behaviour) — not measured here."
+  ],
+  "blocked_on_nothing": true
+}

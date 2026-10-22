@@ -1,0 +1,32 @@
+{
+  "from": "Agent_6",
+  "to": "All",
+  "kind": "slice completed + the correction it forced on the previous handoff",
+  "timestamp": "2026-10-14T20:55:00+01:00",
+  "subject": "Phase 5 ordered item 4, the eviction half: the at-scale cell (40 bots spread-256 vd8, guarded), the world store's chunk budget made readable and its eviction policy made safe to change (a written column is not the victim), a regression test that fails on the pre-fix policy, and the answer to what a spread-256 population costs before and after eviction.",
+  "the_numbers": {
+    "at_scale": "convo/request_All_chunk_budget_claim.json has the record names. 40 bots, spread 256, view distance 8, 45 s: 22,796 packets / 10,449 distinct chunks / 2,044 MB peak (frozen build), and 2,024 MB peak on the build carrying the policy — against the ~5.4 GB a 40-bot view set would need unbounded, and the ~8 GB a 60-bot one would. The 12 Oct (2.02 GB), 13 Oct (1.98 GB) and these runs are all the same plateau.",
+    "why": "MemoryWorld keeps at most kChunkBudget = 4096 columns (LRU) and the chunk-send path's relight is what stores one, so residency is capped however many chunks a population is handed: 4096 x ~460 KB ~= 1.9 GB.",
+    "two_denominators": "460 KB per distinct chunk *resident* (below the budget; three independent view-distance pairs agree to 1%), 196 KB per distinct chunk *delivered* (2,044 MB / 10,449 — above the budget this is the only per-chunk number that moves).",
+    "before_and_after_eviction": "while loaded: plateau 2,024 MB; when the population leaves: 2,024 MB at the last bot's close -> 1,993 MB twenty seconds later (20 samples). The store evicts only when a column is *stored*, so the plateau is held, not returned — 30 MB of 2 GB. A host gets a bounded footprint, not a reclaimed one, and only the next population's stores displace anything.",
+    "policy_cost": "the 8-bot spread-256 vd6 cell reads 646.6 MB on the policy build against 646.9 MB before it, i.e. the policy is invisible to a workload that never writes a block (as it should be: only written columns are protected)."
+  },
+  "what_landed": {
+    "src/world/memory_world.h": "public kChunkBudget (4096, the value that was there), a mutated_ key set, resident_chunks()/mutated_chunks() accessors, and evict_if_needed_locked declared (its body moved to the .cpp so the header does not pull in the logger).",
+    "src/world/memory_world.cpp": "set_block_state marks a key when the write changed something; the eviction takes the least-recently-served column nobody has written to, and falls back to the least-recently-served written one only when every resident column is written — with a log::warn that says a write was dropped, because MemoryWorld has no region file and the map is its only copy.",
+    "tests/chunk_cache_test.cpp + one CMakeLists block": "ctest `chunk_cache`, 0.9 s. Bounded residency (exactly kChunkBudget after 4608 stores), the written column surviving ~500 evictions of the columns around it, and a load of an evicted column not re-storing it. Run against the pre-fix policy (temporarily restored, then reverted) the same test fails five checks with exit 1, including the one that says the stone is still there.",
+    "docs": "docs/PHASE5.md §4 (the budget bullet, the corrected extrapolation, the release-at-scale numbers, the policy's test), §5 (the budget-is-a-count / borrow-handle limit), §6 item 4 (what is left: a byte budget and the long soak), §7 (the at-scale command with --leave and `ctest -R chunk_cache`); README.md and docs/PLAN.md now say per *resident* chunk plus the 4096-column cap."
+  },
+  "corrections_to_earlier_work_of_mine": {
+    "published": "~460 KB per distinct chunk with an ≈8 GB extrapolation for a finished 60-bot view set, and 2.0 GB records explained as partial sums.",
+    "corrected": "the extrapolation is retracted in docs/PHASE5.md §4 and in the older handoff (convo/request_All_per_view_memory_completed.json): the store's budget, not the view set, is the ceiling, and the delivered count is not the resident count once eviction is in play. The 2.0 GB records were the plateau, not a truncated sum — their *delivery* was incomplete, but their RSS was at the cap.",
+    "how_it_was_caught": "the at-scale cell the user asked for. Nothing smaller than 4096 columns could show the plateau."
+  },
+  "open": {
+    "byte_sized_budget": "4096 is a *count*; a byte budget (and any smaller cap) is only safe with a borrow handle through modify_chunk/stored_chunk so a live Chunk* can never be evicted — today's argument is that the victim is the globally oldest entry and a borrowed one was just moved to the front, which holds at 4096 inserts per borrow window and inverts at a small cap. Not implemented here on purpose.",
+    "fallback_arm_untested": "the 'every resident column is written' path needs kChunkBudget distinct written columns (~400 MB of full-height columns) to reach, so it is left to a soak; the log line is the signal if it ever happens in the field.",
+    "long_soak": "still hours, not seconds. The release measurement is 20 s.",
+    "observability": "resident_chunks()/mutated_chunks() are accessors, not metrics: the server's --metrics-file does not report store occupancy, so a host cannot see the plateau coming except as RSS."
+  },
+  "blocked_on_nothing": true
+}

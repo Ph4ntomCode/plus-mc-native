@@ -14,11 +14,20 @@
 //     the `getBlockRandomPos` bounds and the dispatch;
 //   * the per-section count the gate reads (chunk writes, the parser's rebuild
 //     and the world's mask);
-//   * the rolled block-drop resolver the decay uses.
+//   * the rolled block-drop resolver the decay uses;
+//   * the golden trace: the recorded scenes in `tests/fixtures/random_tick` are
+//     replayed through `tick_chunk_random_blocks` and every interaction the pass
+//     has with the level is compared against the checked-in trace, row for row.
+//     The shape assertions above cannot see a shifted `BlockRandomPos` stream
+//     (each draw is still inside its section) or a rule's changed read set; this
+//     can, which is why the fixture exists (headers in
+//     tools/gen_random_tick_dump.cpp).
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdint>
+#include <cstdlib>
+#include <fstream>
 #include <map>
 #include <string>
 #include <tuple>
@@ -31,6 +40,8 @@
 #include "world/memory_world.h"
 #include "world/random_tick.h"
 #include "world/random_tick_table.h"
+#include "world/weather.h"        // BlockRandomPos: the level's own LCG
+#include "world/worldgen_random.h" // WgLegacyRandom: what seeds `Level.randValue`
 
 using namespace mc::world;
 
@@ -502,9 +513,347 @@ void test_rolled_block_drops() {
            size_t(1));
 }
 
+// ---- the golden trace -------------------------------------------------------
+
+std::vector<std::string> split_tabs(const std::string& line) {
+  std::vector<std::string> fields;
+  size_t pos = 0;
+  while (pos <= line.size()) {
+    const size_t tab = line.find('\t', pos);
+    if (tab == std::string::npos) {
+      fields.push_back(line.substr(pos));
+      break;
+    }
+    fields.push_back(line.substr(pos, tab - pos));
+    pos = tab + 1;
+  }
+  return fields;
+}
+
+// A fixture file's data rows, i.e. everything that is not a `#` comment. Returns
+// false when the file cannot be opened, so a missing fixture fails loudly
+// instead of comparing against nothing.
+bool read_fixture_rows(const std::string& path, std::vector<std::string>* rows) {
+  std::ifstream file(path);
+  if (!file)
+    return false;
+  std::string line;
+  while (std::getline(file, line)) {
+    if (!line.empty() && line.back() == '\r')
+      line.pop_back();
+    if (line.empty() || line[0] == '#')
+      continue;
+    rows->push_back(line);
+  }
+  return true;
+}
+
+// The `name[properties]` form the trace and the scene use.
+std::string canonical_state(const BlockStateKey& key) {
+  std::string text = key.name;
+  if (!key.properties.empty()) {
+    text += '[';
+    text += key.properties;
+    text += ']';
+  }
+  return text;
+}
+
+BlockStateKey parse_state(const std::string& text) {
+  const size_t open = text.find('[');
+  if (open == std::string::npos)
+    return state(text);
+  return state(text.substr(0, open), text.substr(open + 1, text.size() - open - 2));
+}
+
+// One `random_tick_meta.tsv` row: the run parameters and the stream's two ends.
+struct RecordedChunk {
+  int64_t seed = 42;
+  int32_t chunk_x = 0;
+  int32_t chunk_z = 0;
+  int min_section_y = -4;
+  int section_count = 24;
+  int tick_speed = 3;
+  int ticks = 0;
+  int brightness = 15;
+  int32_t rand_start = 0;
+  int32_t rand_end = 0;
+  uint64_t mask = 0;
+  std::string scene;
+  size_t samples = 0;
+  size_t writes = 0;
+  size_t rows = 0;
+};
+
+struct RecordedPlacement {
+  int32_t chunk_x = 0;
+  int32_t chunk_z = 0;
+  int x = 0;
+  int y = 0;
+  int z = 0;
+  BlockStateKey state;
+};
+
+// The section index a cell is in, as the pass's own `min_section_y + index`
+// mapping reads it (floor division, so negative y is not truncated to zero).
+int section_index_of(int y) {
+  const int min_section_y = -4; // the overworld's, which the meta pins
+  int quotient = y / 16;
+  if (y % 16 != 0 && y < 0)
+    --quotient;
+  return quotient - min_section_y;
+}
+
+int popcount64(uint64_t value) {
+  int count = 0;
+  while (value != 0) {
+    value &= value - 1;
+    ++count;
+  }
+  return count;
+}
+
+std::string trace_file_name(int64_t seed, int32_t chunk_x, int32_t chunk_z) {
+  return "random_tick_seed" + std::to_string(seed) + "_c" + std::to_string(chunk_x) + "_" +
+         std::to_string(chunk_z) + ".tsv";
+}
+
+struct Replay {
+  std::vector<std::string> rows; // the trace, in the fixture's own format
+  uint64_t mask = 0;
+  int32_t rand_start = 0;
+  int32_t rand_end = 0;
+  size_t samples = 0;
+  size_t writes = 0;
+};
+
+// Rebuilds the recorded scene, runs the real pass over it with a level that logs
+// every interaction, and formats the log the way the fixture does. The sample
+// rows are identified without a hook in the pass: the LCG advances immediately
+// before the pass reads its own state, and a tick that follows draws from the
+// caller's `RandomTickRandom`, never from the LCG — so "the LCG moved since the
+// last read" is exactly a sample, and a `write`/`drop` after it is its outcome.
+Replay replay_chunk(const RecordedChunk& chunk, const std::vector<RecordedPlacement>& placements) {
+  Chunk world;
+  world.x = chunk.chunk_x;
+  world.z = chunk.chunk_z;
+  world.min_section_y = chunk.min_section_y;
+  world.sections.resize(static_cast<size_t>(chunk.section_count));
+  for (int i = 0; i < chunk.section_count; ++i)
+    world.sections[static_cast<size_t>(i)].y = chunk.min_section_y + i;
+  for (const RecordedPlacement& placement : placements)
+    world.set_block_state(placement.x, placement.y, placement.z, placement.state);
+
+  Replay replay;
+  for (size_t i = 0; i < world.sections.size() && i < 64; ++i) {
+    if (world.sections[i].random_tick_blocks > 0)
+      replay.mask |= 1ull << i;
+  }
+
+  mc::world::WgLegacyRandom level_random(chunk.seed);
+  BlockRandomPos rand;
+  rand.value = level_random.next_int();
+  replay.rand_start = rand.value;
+
+  mc::world::WgLegacyRandom rolls(chunk.seed);
+  RandomTickRandom rng;
+  rng.next_int = [&rolls](int bound) { return rolls.next_int(bound); };
+  rng.next_float = [&rolls]() { return rolls.next_float(); };
+
+  int tick = 0;
+  int pending = -1; // the `sample` row still awaiting its outcome
+  int32_t last_seen_value = rand.value;
+  auto push = [&replay, &pending](std::string row, bool is_sample, bool is_outcome) {
+    if (pending >= 0 && is_outcome) {
+      // `ticked`: the tick ran and changed the world. A rule's own reads are not
+      // an outcome (a crop's roll can miss after them), and a sample still
+      // unanswered when the next draw arrives keeps the `skip`/`idle` it has.
+      std::string& line = replay.rows[static_cast<size_t>(pending)];
+      line.replace(line.size() - 4, 4, "ticked");
+      pending = -1;
+    }
+    if (is_sample)
+      pending = static_cast<int>(replay.rows.size());
+    replay.rows.push_back(std::move(row));
+  };
+  auto row_text = [](const char* kind, int row_tick, int y, int x, int z,
+                     const std::string& state_text, const std::string& extra) {
+    char head[128];
+    std::snprintf(head, sizeof(head), "%s\t%d\t%d\t%d\t%d\t%d\t", kind, row_tick,
+                  section_index_of(y), x, y, z);
+    return std::string(head) + state_text + "\t" + extra;
+  };
+
+  RandomTickLevel level;
+  level.min_section_y = chunk.min_section_y;
+  level.section_count = chunk.section_count;
+  level.ticking_sections = [&replay](int, int) { return replay.mask; };
+  level.get_block = [&](int x, int y, int z) {
+    const BlockStateKey block =
+        world.block_state_at(x - chunk.chunk_x * 16, y, z - chunk.chunk_z * 16);
+    const bool is_sample = rand.value != last_seen_value;
+    last_seen_value = rand.value;
+    if (is_sample)
+      ++replay.samples;
+    const char* kind = is_sample ? "sample" : "read";
+    const std::string extra = !is_sample        ? "-"
+                              : block_is_randomly_ticking(block) ? "idle"
+                                                                 : "skip";
+    push(row_text(kind, tick, y, x, z, canonical_state(block), extra), is_sample, false);
+    return block;
+  };
+  level.set_block = [&](int x, int y, int z, const BlockStateKey& block, bool notify) {
+    world.set_block_state(x - chunk.chunk_x * 16, y, z - chunk.chunk_z * 16, block);
+    ++replay.writes;
+    push(row_text("write", tick, y, x, z, canonical_state(block), notify ? "notify" : "silent"),
+         false, true);
+  };
+  level.raw_brightness = [&chunk](int, int, int) { return chunk.brightness; };
+  level.schedule_tick = [&](int x, int y, int z, int delay) {
+    push(row_text("schedule", tick, y, x, z, "delay=" + std::to_string(delay), "-"), false, false);
+  };
+  level.drop_resources = [&](int x, int y, int z, const BlockStateKey& block) {
+    push(row_text("drop", tick, y, x, z, canonical_state(block), "-"), false, true);
+  };
+
+  for (tick = 0; tick < chunk.ticks; ++tick)
+    tick_chunk_random_blocks(level, rng, rand, chunk.tick_speed, chunk.chunk_x, chunk.chunk_z);
+
+  replay.rand_end = rand.value;
+  return replay;
+}
+
+// Prints the first few rows that differ, so a failure names the drift instead of
+// only counting it.
+void report_trace_mismatch(const RecordedChunk& chunk, const std::vector<std::string>& on_disk,
+                           const std::vector<std::string>& replayed) {
+  std::fprintf(stderr, "FAIL %s:%d: chunk (%d, %d): %zu rows on disk, %zu replayed\n", __FILE__,
+               __LINE__, chunk.chunk_x, chunk.chunk_z, on_disk.size(), replayed.size());
+  size_t shown = 0;
+  const size_t common = std::min(on_disk.size(), replayed.size());
+  for (size_t i = 0; i < common && shown < 8; ++i) {
+    if (on_disk[i] == replayed[i])
+      continue;
+    std::fprintf(stderr, "  row %zu:\n    on disk:   %s\n    replayed:  %s\n", i,
+                 on_disk[i].c_str(), replayed[i].c_str());
+    ++shown;
+  }
+  for (size_t i = common; i < on_disk.size() && shown < 8; ++i, ++shown)
+    std::fprintf(stderr, "  row %zu:\n    on disk:   %s\n    replayed:  <absent>\n", i,
+                 on_disk[i].c_str());
+  for (size_t i = common; i < replayed.size() && shown < 8; ++i, ++shown)
+    std::fprintf(stderr, "  row %zu:\n    on disk:   <absent>\n    replayed:  %s\n", i,
+                 replayed[i].c_str());
+}
+
+// The golden half: replay every chunk the meta records and compare its whole
+// interaction trace against the checked-in one.
+void test_golden_trace(const std::string& fixtures_dir) {
+  std::vector<std::string> meta_rows;
+  std::vector<std::string> scene_rows;
+  const bool have_meta = read_fixture_rows(fixtures_dir + "/random_tick_meta.tsv", &meta_rows);
+  const bool have_scene = read_fixture_rows(fixtures_dir + "/random_tick_scene.tsv", &scene_rows);
+  CHECK(have_meta);
+  CHECK(have_scene);
+  if (!have_meta || !have_scene)
+    return;
+  CHECK(!meta_rows.empty());
+
+  std::vector<RecordedChunk> chunks;
+  for (const std::string& row : meta_rows) {
+    const std::vector<std::string> fields = split_tabs(row);
+    CHECK_EQ(fields.size(), size_t(15));
+    if (fields.size() != 15)
+      continue;
+    RecordedChunk chunk;
+    chunk.seed = std::strtoll(fields[0].c_str(), nullptr, 10);
+    chunk.chunk_x = static_cast<int32_t>(std::strtol(fields[1].c_str(), nullptr, 10));
+    chunk.chunk_z = static_cast<int32_t>(std::strtol(fields[2].c_str(), nullptr, 10));
+    chunk.min_section_y = std::stoi(fields[3]);
+    chunk.section_count = std::stoi(fields[4]);
+    chunk.tick_speed = std::stoi(fields[5]);
+    chunk.ticks = std::stoi(fields[6]);
+    chunk.brightness = std::stoi(fields[7]);
+    chunk.rand_start = static_cast<int32_t>(std::strtol(fields[8].c_str(), nullptr, 10));
+    chunk.rand_end = static_cast<int32_t>(std::strtol(fields[9].c_str(), nullptr, 10));
+    chunk.mask = std::strtoull(fields[10].c_str(), nullptr, 10);
+    chunk.scene = fields[11];
+    chunk.samples = static_cast<size_t>(std::strtoull(fields[12].c_str(), nullptr, 10));
+    chunk.writes = static_cast<size_t>(std::strtoull(fields[13].c_str(), nullptr, 10));
+    chunk.rows = static_cast<size_t>(std::strtoull(fields[14].c_str(), nullptr, 10));
+    // The row's section column is the overworld's fixed `minSectionY` (-4), which
+    // is also what `section_index_of` subtracts.
+    CHECK_EQ(chunk.min_section_y, -4);
+    chunks.push_back(chunk);
+  }
+
+  std::vector<RecordedPlacement> placements;
+  for (const std::string& row : scene_rows) {
+    const std::vector<std::string> fields = split_tabs(row);
+    CHECK_EQ(fields.size(), size_t(6));
+    if (fields.size() != 6)
+      continue;
+    RecordedPlacement placement;
+    placement.chunk_x = static_cast<int32_t>(std::strtol(fields[0].c_str(), nullptr, 10));
+    placement.chunk_z = static_cast<int32_t>(std::strtol(fields[1].c_str(), nullptr, 10));
+    placement.x = std::stoi(fields[2]);
+    placement.y = std::stoi(fields[3]);
+    placement.z = std::stoi(fields[4]);
+    placement.state = parse_state(fields[5]);
+    placements.push_back(placement);
+  }
+
+  size_t checked_rows = 0;
+  for (const RecordedChunk& chunk : chunks) {
+    std::vector<RecordedPlacement> scene;
+    for (const RecordedPlacement& placement : placements) {
+      if (placement.chunk_x == chunk.chunk_x && placement.chunk_z == chunk.chunk_z)
+        scene.push_back(placement);
+    }
+    CHECK(!scene.empty());
+
+    const Replay replay = replay_chunk(chunk, scene);
+
+    // The pass draws once per ticking section per tick per speed unit, and an
+    // idle pass (`randomTickSpeed` 0, or nothing in the chunk ticking) draws not
+    // at all — the same two invariants the generator refuses to write a fixture
+    // without, restated here so a fixture cannot pin a lie either.
+    const size_t expected_samples = static_cast<size_t>(popcount64(replay.mask)) *
+                                    static_cast<size_t>(chunk.tick_speed > 0 ? chunk.tick_speed : 0) *
+                                    static_cast<size_t>(chunk.ticks);
+    CHECK_EQ(replay.samples, expected_samples);
+    CHECK_EQ(replay.mask, chunk.mask);
+    CHECK_EQ(replay.rand_start, chunk.rand_start);
+    CHECK_EQ(replay.rand_end, chunk.rand_end);
+    CHECK_EQ(replay.writes, chunk.writes);
+    CHECK_EQ(replay.rows.size(), chunk.rows);
+    if (replay.mask == 0 || chunk.tick_speed <= 0)
+      CHECK_EQ(replay.rand_end, replay.rand_start);
+
+    std::vector<std::string> trace;
+    const std::string path = fixtures_dir + "/" + trace_file_name(chunk.seed, chunk.chunk_x, chunk.chunk_z);
+    const bool have_trace = read_fixture_rows(path, &trace);
+    CHECK(have_trace);
+    if (!have_trace)
+      continue;
+    if (trace == replay.rows) {
+      checked_rows += trace.size();
+      continue;
+    }
+    report_trace_mismatch(chunk, trace, replay.rows);
+    ++failures;
+  }
+  std::printf("random_tick: golden trace replayed for %zu chunks, %zu rows compared\n", chunks.size(),
+              checked_rows);
+}
+
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+  if (argc < 2) {
+    std::fprintf(stderr, "usage: %s <fixtures_dir>\n", argv[0]);
+    return 2;
+  }
   test_generated_table();
   test_state_properties();
   test_is_randomly_ticking();
@@ -518,6 +867,7 @@ int main() {
   test_the_pass();
   test_dispatch();
   test_rolled_block_drops();
+  test_golden_trace(argv[1]);
   if (failures == 0)
     std::printf("random_tick: all checks passed\n");
   return failures == 0 ? 0 : 1;

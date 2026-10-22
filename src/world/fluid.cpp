@@ -23,17 +23,39 @@ FluidKind kind_from_name(std::string_view name) {
   return FluidKind::Empty;
 }
 
+// One cell's answer for one tick: the state the read named and the fluid it
+// holds. Both halves are worth keeping for the tick — a read is a session
+// `get_block` (a chunk lookup) and `fluid_state_of` parses the state's own
+// properties — and a tick asks about the same neighbour as many as three times
+// over (the supply scan, the recompute branch's fan-out, the spread loop, whose
+// own write path asks the target again). A write through `spread_to` refreshes
+// the entry it holds, because the retract's neighbour fan-out reads a cell the
+// same tick may just have written below it.
+struct CellRead {
+  BlockStateKey key;
+  FluidState fluid;
+};
+
+CellRead read_cell(const FluidLevel& level, int x, int y, int z) {
+  CellRead out;
+  out.key = level.get_block(x, y, z);
+  out.fluid = fluid_state_of(out.key);
+  return out;
+}
+
 // The fluid body's ONE write rule: may this fluid write `state`? Vanilla
 // never lets a spread overwrite a source of the same fluid — sources are
 // stable. Allowing it made a pool's backflow destroy its own sources, so both
 // sides rewrote and re-scheduled each other every tick and the queue could
 // never drain. A different fluid is not ours to touch; the level's hold
 // predicate is the rest of the answer (it is also what rules out writing a
-// fluid-empty cell of stone). Every spread site routes through here.
-bool can_replace(const FluidLevel& level, const BlockStateKey& state, FluidKind kind) {
-  const FluidState f = fluid_state_of(state);
-  if (!f.empty()) {
-    if (f.kind != kind || f.source()) return false;
+// fluid-empty cell of stone). Every spread site routes through here, and the
+// caller passes the fluid state it already read, so the rule never re-reads a
+// cell to ask its own question.
+bool can_replace(const FluidLevel& level, const BlockStateKey& state, const FluidState& fluid,
+                 FluidKind kind) {
+  if (!fluid.empty()) {
+    if (fluid.kind != kind || fluid.source()) return false;
   }
   return !level.can_hold_fluid || level.can_hold_fluid(state);
 }
@@ -53,23 +75,28 @@ inline bool fed_from_above(const FluidState& above, FluidKind kind) {
 // whose only "supply" was it, have to re-evaluate — that notification *is*
 // what drains a stream one cell after another. Only same-fluid neighbours are
 // scheduled: the queue dedupes, and air or stone beside a hole has nothing to
-// re-evaluate.
-void retract_to_air(FluidLevel& level, FluidKind kind, int x, int y, int z) {
+// re-evaluate. Its six neighbours are the ones the tick that decided to retract
+// has already read (`sides` in the tick's own +x, -x, +z, -z order), so the
+// fan-out takes them rather than reading the world a second time. The
+// schedule order is the offsets' own — +x, -x, +y, +z, -y, -z — and it is part
+// of the pin: the entry's bucket holds these in insertion order.
+void retract_to_air(FluidLevel& level, FluidKind kind, int x, int y, int z, const CellRead& below,
+                    const CellRead& above, const CellRead* sides) {
   level.set_block(x, y, z, BlockStateKey{"minecraft:air", ""});
   if (!level.schedule_tick) return;
   constexpr int rx[] = {1, -1, 0, 0, 0, 0};
   constexpr int ry[] = {0, 0, 1, 0, -1, 0};
   constexpr int rz[] = {0, 0, 0, 1, 0, -1};
+  const FluidState around[6] = {sides[0].fluid, sides[1].fluid, above.fluid,
+                                sides[2].fluid, below.fluid,  sides[3].fluid};
   const int delay = fluid_tick_delay(kind);
   for (int i = 0; i < 6; ++i) {
-    if (fluid_state_of(level.get_block(x + rx[i], y + ry[i], z + rz[i])).kind == kind)
+    if (around[i].kind == kind)
       level.schedule_tick(x + rx[i], y + ry[i], z + rz[i], delay);
   }
 }
 
-BlockStateKey placed_state(const FluidLevel& level, int x, int y, int z, FluidKind kind,
-                           int amount, bool falling) {
-  const BlockStateKey old = level.get_block(x, y, z);
+BlockStateKey placed_state(const BlockStateKey& old, FluidKind kind, int amount, bool falling) {
   if (block_property(old.properties, "waterlogged") == "false" && kind == FluidKind::Water)
     return BlockStateKey{old.name, with_property(old.properties, "waterlogged", "true")};
   return fluid_block_state(kind, amount, falling);
@@ -77,13 +104,17 @@ BlockStateKey placed_state(const FluidLevel& level, int x, int y, int z, FluidKi
 
 // Returns whether a block actually changed — the tick loop only re-queues a
 // cell that moved, so a settled fluid stops ticking instead of heartbeating
-// forever.
-bool spread_to(FluidLevel& level, FluidKind kind, int x, int y, int z, int amount, bool falling) {
-  const BlockStateKey old = level.get_block(x, y, z);
-  if (!can_replace(level, old, kind)) return false;
-  const BlockStateKey next = placed_state(level, x, y, z, kind, amount, falling);
-  if (next == old) return false;
+// forever. The target is the caller's own read of that cell, and the write puts
+// the new state back in it: the retract's fan-out reads the neighbours after a
+// write, so a cache left stale here would silently drop a schedule.
+bool spread_to(FluidLevel& level, FluidKind kind, int x, int y, int z, CellRead& target, int amount,
+               bool falling) {
+  if (!can_replace(level, target.key, target.fluid, kind)) return false;
+  const BlockStateKey next = placed_state(target.key, kind, amount, falling);
+  if (next == target.key) return false;
   level.set_block(x, y, z, next);
+  target.key = next;
+  target.fluid = fluid_state_of(next);
   if (level.schedule_tick) level.schedule_tick(x, y, z, fluid_tick_delay(kind));
   return true;
 }
@@ -132,30 +163,39 @@ void fluid_tick(FluidLevel& level, FluidKind kind, int x, int y, int z) {
   FluidState here = fluid_state_of(here_key);
   if (here.empty() || here.kind != kind) return;
 
-  const BlockStateKey below_key = level.get_block(x, y - 1, z);
-  const FluidState below = fluid_state_of(below_key);
+  CellRead below = read_cell(level, x, y - 1, z);
   // The vertical branch asks the same write rule the lateral spread asks:
   // can_replace's source protection is exactly "not an own-kind source", so
   // its formula — (empty or own-kind-not-source) and the hold predicate — is
   // case-for-case this branch: a source below is never open, and a fluid-empty
   // cell of *stone* is ruled out by the hold predicate. It goes through the
   // helper now instead of being re-derived by hand here.
-  const bool below_open = can_replace(level, below_key, kind);
-  const FluidState above = fluid_state_of(level.get_block(x, y + 1, z));
+  const bool below_open = can_replace(level, below.key, below.fluid, kind);
+  const CellRead above = read_cell(level, x, y + 1, z);
+  // The four sides, read once for the whole tick: the supply scan below, the
+  // recompute branch's own fan-out, the spread loop and the retract's neighbour
+  // fan-out all ask about these same four cells, and nothing between them
+  // writes one — the only writes in this tick go to this cell, the cell below,
+  // or a side cell in the spread loop, whose new state `spread_to` puts back in
+  // the cache.
+  constexpr int dx[] = {1, -1, 0, 0};
+  constexpr int dz[] = {0, 0, 1, -1};
+  CellRead sides[4];
+  for (int i = 0; i < 4; ++i)
+    sides[i] = read_cell(level, x + dx[i], y, z + dz[i]);
+
   // FlowingFluid.getNewLiquid: two source neighbours create a source when the
   // fluid supports source conversion (water; lava does not in the overworld).
   int highest = 0, sources = 0;
-  constexpr int dx[] = {1, -1, 0, 0};
-  constexpr int dz[] = {0, 0, 1, -1};
   for (int i = 0; i < 4; ++i) {
-    const FluidState side = fluid_state_of(level.get_block(x + dx[i], y, z + dz[i]));
+    const FluidState& side = sides[i].fluid;
     if (side.kind != kind || side.empty()) continue;
     highest = std::max(highest, side.amount);
     if (side.source()) ++sources;
   }
   FluidState next = here;
   if (!here.source() && sources >= 2 && kind == FluidKind::Water &&
-      (block_blocks_motion(below_key.name) || !below.empty()))
+      (block_blocks_motion(below.key.name) || !below.fluid.empty()))
     next = FluidState{kind, 9, false};
   else if (highest > 0 && !here.source()) {
     // A source never downgrades because of a same-fluid neighbour — vanilla's
@@ -186,8 +226,8 @@ void fluid_tick(FluidLevel& level, FluidKind kind, int x, int y, int z) {
   if (below_open) {
     // A downward flow is the full falling state. Do not replace a same-fluid
     // source: vanilla's source block is stable and cannot be downgraded.
-    if (below.empty() || !below.source())
-      changed = spread_to(level, kind, x, y - 1, z, 9, true);
+    if (below.fluid.empty() || !below.fluid.source())
+      changed = spread_to(level, kind, x, y - 1, z, below, 9, true);
     if (here.source() && sources < 3 && changed) {
       // A source that successfully flowed downward returns before spreading
       // sideways. If the cell below is already a source, however, vanilla may
@@ -196,8 +236,8 @@ void fluid_tick(FluidLevel& level, FluidKind kind, int x, int y, int z) {
       if (level.schedule_tick) level.schedule_tick(x, y, z, fluid_tick_delay(kind));
       return;
     }
-    if (!here.source() && next.empty() && !fed_from_above(above, kind)) {
-      retract_to_air(level, kind, x, y, z);
+    if (!here.source() && next.empty() && !fed_from_above(above.fluid, kind)) {
+      retract_to_air(level, kind, x, y, z, below, above, sides);
       return;
     }
   } else if (!next.empty() && next != here) {
@@ -211,19 +251,18 @@ void fluid_tick(FluidLevel& level, FluidKind kind, int x, int y, int z) {
     // toward empty when their source was cut.
     if (level.schedule_tick) level.schedule_tick(x, y, z, fluid_tick_delay(kind));
     for (int i = 0; i < 4; ++i) {
-      const int nx = x + dx[i], nz = z + dz[i];
-      if (fluid_state_of(level.get_block(nx, y, nz)).kind == kind)
-        level.schedule_tick(nx, y, nz, fluid_tick_delay(kind));
+      if (sides[i].fluid.kind == kind)
+        level.schedule_tick(x + dx[i], y, z + dz[i], fluid_tick_delay(kind));
     }
     return;
-  } else if (!here.source() && next.empty() && !fed_from_above(above, kind)) {
+  } else if (!here.source() && next.empty() && !fed_from_above(above.fluid, kind)) {
     // The floor-resting retract: the cell below is stone (closed), so the
     // `below_open` branch above is unreachable here, and without this arm an
     // unsupplied flowing cell whose feed was cut — a walled-in stream — had no
     // path to air at all and sat there forever. Vanilla sets air whenever
     // getNewLiquid comes back empty, whatever stands below; the
     // fed-from-above guard keeps a fed column's cell.
-    retract_to_air(level, kind, x, y, z);
+    retract_to_air(level, kind, x, y, z, below, above, sides);
     return;
   }
 
@@ -237,16 +276,14 @@ void fluid_tick(FluidLevel& level, FluidKind kind, int x, int y, int z) {
   // shape-less world every open side has equal distance, so all equally open
   // sides are selected without recursive scans.
   for (int i = 0; i < 4; ++i) {
-    const int nx = x + dx[i], nz = z + dz[i];
-    const BlockStateKey side_key = level.get_block(nx, y, nz);
-    if (!can_replace(level, side_key, kind)) continue;
+    if (!can_replace(level, sides[i].key, sides[i].fluid, kind)) continue;
     // The lateral spread advances into *empty* cells only. A same-fluid target
     // is levelled by the computed write above (supply-driven), never from
     // here: back-pumping a neighbour that then re-pumps you is the two-cell
     // oscillation that kept a settled channel broadcasting hundreds of times
     // instead of going quiet.
-    if (!fluid_state_of(side_key).empty()) continue;
-    if (spread_to(level, kind, nx, y, nz, side_amount, false)) changed = true;
+    if (!sides[i].fluid.empty()) continue;
+    if (spread_to(level, kind, x + dx[i], y, z + dz[i], sides[i], side_amount, false)) changed = true;
   }
   if (changed && !next.empty() && level.schedule_tick)
     level.schedule_tick(x, y, z, fluid_tick_delay(kind));

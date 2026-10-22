@@ -360,7 +360,11 @@ class Bot:
 def drain(bot, timeout=1.0):
     """Every packet the reader thread has queued in the next `timeout` seconds.
     Before the reader starts (the join itself) the socket is read directly."""
-    return wire_client.drain(bot, timeout)
+    # A reply window ends when the server has been quiet for `quiet` seconds
+    # rather than always burning the whole window; `timeout` stays the bound a
+    # missing reply is judged against. Requires the reader (started after each
+    # join below).
+    return wire_client.drain_quiet(bot, quiet=0.3, limit=timeout)
 
 
 def all_of(packets, pid):

@@ -444,7 +444,7 @@ void test_against_a_real_chunk(const std::string& fixtures_dir) {
           const bool deep = edge_distance >= kUnaffectedDistance;
           if (from_disk.sky_light) {
             ++compared;
-            const std::vector<uint8_t>& a = *from_disk.sky_light;
+            const auto& a = *from_disk.sky_light;
             const int b = computed.sky_light
                               ? mc::world::light_nibble(*computed.sky_light, x, y, z)
                               : 0;

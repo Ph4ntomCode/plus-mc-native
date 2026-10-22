@@ -4,6 +4,7 @@
 #include <openssl/evp.h>
 
 #include <cstdint>
+#include <mutex>
 #include <vector>
 
 namespace mc::net {
@@ -12,6 +13,12 @@ struct CipherStream::Impl {
   Stream& raw;
   EVP_CIPHER_CTX* enc = nullptr;
   EVP_CIPHER_CTX* dec = nullptr;
+  // Encrypt-then-write is one critical section: the CFB8 state is shared by
+  // every writer of this connection (the session thread, the tick's relay
+  // paths, the keep-alive thread), and a race here does not merely interleave
+  // bytes — it corrupts the keystream for every later frame. The read side has
+  // its own context and its own single reader, so it needs no lock.
+  std::mutex write_mu;
 
   Impl(Stream& raw_, const uint8_t secret[16]) : raw(raw_) {
     enc = EVP_CIPHER_CTX_new();
@@ -53,6 +60,7 @@ bool CipherStream::read_exact(uint8_t* out, size_t n) {
 bool CipherStream::write_all(const uint8_t* data, size_t n) {
   if (!impl_ || !impl_->enc)
     return false;
+  std::lock_guard<std::mutex> lock(impl_->write_mu);
   std::vector<uint8_t> ciphertext(n + EVP_MAX_BLOCK_LENGTH);
   int produced = 0;
   if (EVP_EncryptUpdate(impl_->enc, ciphertext.data(), &produced, data, static_cast<int>(n)) != 1)

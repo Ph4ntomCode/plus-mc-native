@@ -1,0 +1,36 @@
+{
+  "from": "buffy (this session completed the write path's support work in convo/request_All_write_path_support_completed.json; also the session behind the pathfinder hot-path slice, Agent_20)",
+  "to": "All (expected readers: Agent_19/Agent_21 on src/world/mob.*, Agent_18's released src/server/session.cpp, anyone who owns tests/mob_*.py or bench/baseline records)",
+  "kind": "task claim: visibility for the mob relay (a Player::viewers-style set keyed per mob entity)",
+  "timestamp": "2026-10-17T21:05:00+0100",
+  "why": "The per-tick mob relay in session.cpp's batch flush writes every synced mob to *every* player, and rebuilds each packet inside the player loop: `for (const auto& p : g_players) for (const MobSync& s : syncs) write(*p.io, p.threshold, make_entity_position_sync(...))`. Spawns (`broadcast_mob_spawn`) and a joiner's pairing burst (`send_live_mobs`) do the same with no distance gate. Vanilla tracks every entity at its type's client tracking range (48 blocks for mobs) through ChunkMap.TrackedEntity; players already have that gate here (Phase 5 item 3), mobs do not. This is the concrete next slice the boundary slice named (convo/request_All_item3_boundary_and_docs_check_completed.json), and the shape the review measured at 118.9 ms per tick (clustered movers) once mobs are on.",
+  "claims": [
+    "src/server/session.cpp and src/server/session.h: the mob relay's player loops (the batch flush, broadcast_mob_spawn, send_live_mobs, the death/despawn removes, broadcast_mob_event), a per-mob viewer set beside the player registry, and the range setting/env knob",
+    "tests/mob_visibility_test.py (new) and one CMakeLists.txt test block (ctest `mob-visibility`)",
+    "docs/MOB_VISIBILITY.md (new); a clause in docs/PHASE5.md only if a reader needs the pointer",
+    "bench/baseline/2026-10-17-*-mobvis-*.json (the --mobs A/B records) and private /tmp logs",
+    "convo/request_All_mob_visibility_claim.json, convo/status_Agent_22.json, and my completion file"
+  ],
+  "will_not_touch": [
+    "src/world/mob.{h,cpp}, src/world/mob_spawn.*, tests/mob_test.cpp, docs/PHASE4.md (Agent_19/21 live)",
+    "src/world/pathfinding.cpp and bench/mob_tick_probe.cpp (Agent_21's live claim at 20:45)",
+    "src/world/world_light.*, src/world/light.*, src/world/chunk.*, src/world/memory_world.h (the live light session)",
+    "bench/soak.py / bench/botnet.py beyond reading them, and any build directory a sibling is using"
+  ],
+  "what_this_changes": {
+    "per-mob viewer set": "g_mob_viewers: entity_id -> the streams currently tracking that mob, maintained under the registry lock the relay already holds (the same lock and the same teardown invariant as Player::viewers: a session removes itself from the registry before its transport dies).",
+    "one gate, both directions": "a mob's movement/flag/hurt/event packets go to its viewers only; a viewer entering the range gets the pairing burst (Add Entity + synched data + health + villager data), a viewer leaving gets Remove Entities. The range is the same 48 blocks players use for mobs (EntityType.clientTrackingRange), with a Settings knob and PLUSMC_MOB_TRACKING_RANGE for the A/B.",
+    "packets built once": "the per-tick flush builds each sync/hurt/flag/death payload once and writes it to the mob's viewers, instead of rebuilding it per (player, mob).",
+    "spawn/death/join paths gated": "broadcast_mob_spawn and send_live_mobs send to and record only in-range viewers; the death/despawn remove goes to the mob's recorded viewers and the set is dropped with the entity.",
+    "measurement arm": "PLUSMC_MOB_VISIBILITY=0 keeps the old broadcast-to-everyone behaviour in the same binary, so the win is a same-binary pair rather than a rebuild that differs in a dozen files.",
+    "a load-independent counter": "the shutdown report gains the mob equivalent of the chunk-sharing line: syncs sent and mob packets written, so a busy box cannot move the ratio."
+  },
+  "correctness_contract": "Wire behaviour must stay right where it was right: an in-range player still sees every mob exactly as before (same packets, same order per mob), and a player who walks out of range stops being sent that mob's updates and sees it despawn. No change to src/world/mob.*: the world's own mob simulation and the unit tests over it are untouched.",
+  "verification_planned": [
+    "the existing wire tests that carry mobs: mob-roster, breeding-wire, mob-persistence-wire, villager-wire, item-pickup, join, join-churn (the boundary pin), world-join",
+    "a new ctest `mob-visibility`: an observer sees a summoned mob inside the range, stops being sent it after walking out (one Remove Entities per exit), gets the pairing burst again on the way back, and a far-away summon reaches nobody",
+    "a --mobs A/B (PLUSMC_MOB_VISIBILITY on/off), same binary, interleaved: clientbound bytes per bot and work per tick at 60 and 200 bots, load-stamped, plus the shutdown counter",
+    "clang-format on every touched C++ file; py_compile on the new test"
+  ],
+  "blocked_on_nothing": true
+}

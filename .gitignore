@@ -19,6 +19,11 @@ data/vanilla/
 # Local test host (server.properties/eula.txt + a copy of a vanilla world)
 /run-local/
 
+# Local secrets — the Archil key lives in .env (see .env.example)
+.env
+.env.local
+!.env.example
+
 # Misc
 .cache/
 /Testing/

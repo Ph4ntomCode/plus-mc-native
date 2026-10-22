@@ -4,6 +4,7 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <vector>
 
 #include "world/chunk.h"
@@ -63,5 +64,35 @@ std::vector<RedstoneUpdate> update_redstone_area(
     const std::function<BlockStateKey(int, int, int)>& get,
     const std::function<void(int, int, int, const BlockStateKey&)>& write,
     int x, int y, int z, int max_nodes = 4096);
+
+// ---- the two redstone gates -------------------------------------------------
+//
+// A repeater and a comparator are not wires: they read one input (the repeater)
+// or three (the comparator's rear and two sides), latch it, and hand the result
+// out **only toward the face they point at**. `update_redstone_area` reads that
+// directionality through the same predicates these functions use
+// (`redstone.cpp`'s `emitted_from`), which is what keeps a settlement and a gate
+// tick from disagreeing.
+
+// `DiodeBlock.getInputSignal`: the signal the block behind the gate hands it.
+int redstone_gate_input(const std::function<BlockStateKey(int, int, int)>& get, int x, int y,
+                        int z);
+
+// How many game ticks a scheduled gate tick waits: `delay * 2` for a repeater
+// (RepeaterBlock.getDelay), two for a comparator.
+int redstone_gate_tick_delay(const BlockStateKey& state);
+
+// The state a due gate tick writes, or nullopt when the gate already agrees with
+// its inputs (or a repeater is locked).
+std::optional<BlockStateKey> redstone_gate_next_state(
+    const std::function<BlockStateKey(int, int, int)>& get, int x, int y, int z);
+
+// `ComparatorBlock.getOutputSignal`: the comparator's 0..15 answer.
+int redstone_comparator_output(const std::function<BlockStateKey(int, int, int)>& get, int x, int y,
+                               int z);
+
+// `Level.getBestNeighborSignal` for one cell: the strongest signal its six
+// neighbours hand it.
+int redstone_signal_into(const std::function<BlockStateKey(int, int, int)>& get, int x, int y, int z);
 
 } // namespace mc::world

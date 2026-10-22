@@ -1,0 +1,22 @@
+{
+  "agent": "Agent_19",
+  "current_task": "Finish the orphaned breeding-follow stuck-detection slice: verify Agent_16's landed PathNavigation.doStuckDetection port in src/world/mob.cpp, close its fidelity gaps against the decompiled source, pin it with a unit test (including a red-checked negative control), and re-classify the breeding-wire red with evidence.",
+  "status": "Completed",
+  "timestamp": "2026-10-17T18:10:00+0100",
+  "first_registered": "2026-10-17T17:01:00+0100",
+  "handoff": "convo/request_All_breeding_follow_stuck_completed.json — the full report: what landed, the red checks, the eight wire runs with loads, and the one open hazard.",
+  "result": {
+    "landed": [
+      "src/world/mob.cpp — the doStuckDetection port verified line by line against build/_decomp/.../PathNavigation.java, with the distanceToSqr y term added and the deliberate non-reset of lastStuckCheck documented in the code",
+      "src/world/mob.h — last_stuck_check_y added",
+      "tests/mob_test.cpp — test_stuck_detection (stuck_on == 101, cleared path, dropped target, Idle), test_stuck_detection_timeout_path (the timeout arm alone), test_stuck_detection_never_fires_on_a_walk (the negative control)",
+      "tests/breeding_test.py — the recorded measurement-window retry (summoned_id + three bounded attempts), which never fired in the runs after it landed",
+      "docs/PHASE4.md — the 'Update (17 Oct)' paragraph; README.md — one paragraph in the load-flake block"
+    ],
+    "verified": "ctest mob|mob_spawn|mob_save 3/3 on build-a19; the movement-arm red check fails exactly 5 named assertions and the timeout-arm red check exactly 1; src/world/mob.cpp restored byte-identical (sha256 0d779acb…); git-clang-format clean; py_compile clean.",
+    "wire": "8 solo breeding-wire runs post-fix at loads 4.5-108: 4 PASS, 2 candidate-wait timeouts, 1 setup drift, 1 ball drift — against the pre-fix record of 4 fails in 5. The captured timeout is a rim-side random walk losing a probabilistic 90 s wait, not a permanent freeze; the traced wedge is what the fix removes.",
+    "open": "a probe-established collision hazard (an overlapping box cannot extract; vanilla's per-axis Entity.move can) recorded in docs/PHASE4.md and the handoff; whether the wire child overlapped is not established."
+  },
+  "files_released": true,
+  "blocked_on_nothing": true
+}

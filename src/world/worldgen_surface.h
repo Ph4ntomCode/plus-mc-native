@@ -20,10 +20,19 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 
 #include "world/worldgen_state.h"
 
 namespace mc::world {
+
+class WgPerlinSimplexNoise;
+
+// `Biome.BIOME_INFO_NOISE` — the one `PerlinSimplexNoise` the surface system and
+// the decoration stage share (`seed 2345`, octaves `[0]`). `noise_threshold_count`
+// samples it at `(x / 200, z / 200)`. The surface stage already builds it; this
+// exposes the same instance rather than a second construction.
+const WgPerlinSimplexNoise& wg_biome_info_noise();
 
 // The block states the surface stage can produce, in a fixed order: 0..9 are
 // `WgNoiseBlock`'s own codes (unchanged cells pass through), and 10.. are the
@@ -102,9 +111,54 @@ struct WgSurfaceChunk {
                                 int32_t quart_z) = nullptr;
 };
 
+// The overworld rule tree, built once and shared. Constructing it allocates a
+// few hundred immutable condition and rule nodes from static data, and a
+// served column builds it twice — once for `buildSurface` and once for the
+// carver's own re-top context — so the generator keeps one tree for both. The
+// tree is a pure function of the random state (the `vertical_gradient`
+// conditions hold positional factories, not per-chunk state), so sharing it
+// across chunks and threads is exactly the per-chunk tree's answer.
+struct WgSurfaceRuleTree;
+std::shared_ptr<const WgSurfaceRuleTree> wg_build_overworld_rules(const WgRandomState& state);
+
 // Applies the default overworld surface rule set to one chunk. Deterministic:
-// the same generator, chunk and inputs always produce the same codes.
-void wg_apply_overworld_surface(const WgRandomState& state, int64_t seed,
-                                const WgSurfaceChunk& chunk);
+// the same generator, chunk and inputs always produce the same codes. `rules`
+// may be a tree from `wg_build_overworld_rules`; null builds one for this call
+// (what every caller did before the tree was shareable).
+void wg_apply_overworld_surface(const WgRandomState& state, int64_t seed, const WgSurfaceChunk& chunk,
+                                const WgSurfaceRuleTree* rules = nullptr);
+
+// `SurfaceSystem.topMaterial`: the same rule tree, asked for one cell instead
+// of a whole column. The carver stage calls this when a tunnel opens a grass
+// ceiling and vanilla re-tops the dirt underneath it. Building the tree and
+// resolving the system's noises is the expensive part, so one instance serves
+// every cell of a chunk; `chunk` must outlive it and must point at the live
+// block array (the rules read it, e.g. `stoneDepth` and the badlands bands).
+//
+// `at` follows vanilla's `CarvingContext.topMaterial`: `updateXZ` then
+// `updateY(1, 1, under_fluid ? y + 1 : MIN_VALUE, y)` and one `tryApply`. It
+// returns true and writes `out` when the rule produced a state; false is
+// vanilla's empty `Optional` (the cell keeps what the carver wrote).
+class WgSurfaceTopMaterial {
+ public:
+  WgSurfaceTopMaterial(const WgRandomState& state, int64_t seed, const WgSurfaceChunk& chunk,
+                       const WgSurfaceRuleTree* rules = nullptr);
+  ~WgSurfaceTopMaterial();
+  WgSurfaceTopMaterial(const WgSurfaceTopMaterial&) = delete;
+  WgSurfaceTopMaterial& operator=(const WgSurfaceTopMaterial&) = delete;
+
+  bool at(int32_t block_x, int32_t block_y, int32_t block_z, bool under_fluid, uint8_t* out);
+
+ private:
+  struct Impl;
+  std::unique_ptr<Impl> impl_;
+};
+
+// `BiomeManager.obfuscateSeed(seed)` — SHA-256 of the seed's little-endian
+// bytes, first eight bytes read back little-endian. This is the value vanilla
+// sends in Join Game's `hashedSeed` field (`ServerPlayer.createCommonSpawnInfo`),
+// so a client is told the hash and never the seed; the client's biome manager
+// uses it for the fallback sample outside loaded chunks.
+int64_t obfuscate_seed(int64_t seed);
 
 } // namespace mc::world

@@ -86,7 +86,8 @@ int main(int argc, char** argv) {
   CHECK(s0.has_blocks);
   int non_air = 0;
   bool has_grass = false, has_dirt = false, has_bedrock = false;
-  for (const int32_t cell : s0.block_cells) {
+  for (std::size_t i = 0; i < s0.block_cells.size(); ++i) {
+    const int32_t cell = s0.block_cells[i];
     if (static_cast<size_t>(cell) >= s0.block_palette.size()) {
       CHECK(false);
       break;

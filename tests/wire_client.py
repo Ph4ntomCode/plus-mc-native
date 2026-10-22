@@ -79,6 +79,14 @@ import zlib
 def rd_varint(buf, pos=0):
     result, shift = 0, 0
     for _ in range(5):
+        if pos >= len(buf):
+            # The buffer ends inside this varint, i.e. the frame is not all here
+            # yet. That is the same condition as "too long" for every caller —
+            # they catch ValueError and wait for more bytes (`bench/botnet.py`'s
+            # frame_of, the frame readers below) — so it must not surface as an
+            # IndexError, which nothing handles: 200 bots' worth of reads hit a
+            # split varint and took the soak harness down with it.
+            raise ValueError("varint truncated")
         b = buf[pos]
         pos += 1
         result |= (b & 0x7F) << shift

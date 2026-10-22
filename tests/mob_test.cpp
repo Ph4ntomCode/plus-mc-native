@@ -15,6 +15,10 @@
 //     chase that ignores line of sight, and a blind mob cannot land a blow,
 //   * hurt_mob: the armour step, the invulnerability window, knockback, death
 //     attribution and the death report,
+//   * path navigation's stuck detection: a mob that cannot move for a hundred
+//     ticks drops its path (so the goal that owns it re-targets), a held node
+//     whose walk overruns `timeoutLimit * 3` does the same, and a mob making
+//     normal progress is never flagged,
 //   * fire: a mob standing in a `minecraft:fire` block catches on the first tick
 //     (it has no `getFireImmuneTicks` to walk up from) for the full eight
 //     seconds, reports the flame flag on the change, takes `minecraft:in_fire`
@@ -34,6 +38,7 @@
 #include "server/entity_packets.h"
 #include "world/loot.h"
 #include "world/mob.h"
+#include "world/mob_category.h"
 
 using namespace mc::world;
 
@@ -241,6 +246,124 @@ void test_wall_stops_it() {
   CHECK(mobs[0].x < 2.0);                 // but never into it (box stops at 1.7)
 }
 
+void test_pen_rim_is_not_climbable() {
+  // The breeding scene's shape in one process: a floor slab, a two-block rim
+  // around it, animals left to stroll with no player, for forty-eight seconds
+  // of world clock. `kMobJumpVelocity` peaks under one block (0.42 against a
+  // 0.08 gravity step), so the rim's top is 2.0 above the floor and no stroll
+  // can reach it; `breeding_scene_soak.py` measures the same property from the
+  // wire (six twenty-second strolls, every sample's feet at the floor). The one
+  // way onto this rim is a `mob_place` lift out of a summoned overlap, which is
+  // a summon question, not a stroll one.
+  //
+  // Interior cells are x = -5..5 by z = -3..3; the rim fills the columns at
+  // x = +-6 and z = +-4, two blocks high.
+  MobEnvironment pen;
+  pen.is_solid = [](int x, int y, int z) {
+    if (y <= 0)
+      return true; // the floor slab the mobs stand on
+    const bool rim_column = std::abs(x) == 6 || std::abs(z) == 4;
+    const bool inside_footprint = std::abs(x) <= 6 && std::abs(z) <= 4;
+    return inside_footprint && rim_column && y <= 2;
+  };
+  // A real stream of rolls: a pinned `unit_random` sends every stroll the same
+  // way, and a cow that never reaches a wall is not a test of the wall.
+  uint64_t state = 0x9E3779B97F4A7C15ull;
+  pen.unit_random = [&state] {
+    state = state * 6364136223846793005ull + 1442695040888963407ull;
+    return static_cast<double>(state >> 11) * (1.0 / 9007199254740992.0);
+  };
+  std::vector<Mob> mobs;
+  for (int i = 0; i < 6; ++i) {
+    // Three columns across the interior, not the rim: the rim's own column is
+    // |x| = 6, so the old `* 3.0` put the third cow at 6.5 — inside the wall,
+    // where the first tick ended the stroll (`inside` is the loop's condition).
+    Mob cow = make_mob("cow", 0.5 + (i % 3) * 2.5, 1.0, 0.5 + (i / 3) * 2.0, /*id=*/i);
+    mobs.push_back(std::move(cow));
+  }
+  std::vector<double> start_x, start_z;
+  for (const Mob& mob : mobs) {
+    // The scene is what it claims to be before the first tick: nobody starts on
+    // the rim or in the air, so a containment failure below is a stroll's.
+    CHECK_NEAR(mob.y, 1.0, 1e-9);
+    CHECK(std::floor(mob.x) >= -5.0 && std::floor(mob.x) <= 5.0);
+    CHECK(std::floor(mob.z) >= -3.0 && std::floor(mob.z) <= 3.0);
+    start_x.push_back(mob.x);
+    start_z.push_back(mob.z);
+  }
+  bool on_floor = true;
+  bool inside = true;
+  double travelled = 0.0;
+  for (int tick = 0; tick < 2400 && on_floor && inside; ++tick) {
+    tick_mobs(mobs, pen);
+    for (size_t i = 0; i < mobs.size(); ++i) {
+      const Mob& mob = mobs[i];
+      if (std::fabs(mob.y - 1.0) > 1.0e-6)
+        on_floor = false; // feet off the floor: on the rim's top or falling
+      if (std::floor(mob.x) < -5.0 || std::floor(mob.x) > 5.0 || std::floor(mob.z) < -3.0 ||
+          std::floor(mob.z) > 3.0)
+        inside = false; // the feet cell left the interior: it is in the rim
+      travelled = std::max(travelled, std::hypot(mob.x - start_x[i], mob.z - start_z[i]));
+    }
+  }
+  CHECK(on_floor);
+  CHECK(inside);
+  // The scene is not vacuous: the strolls walked at least a block and a half.
+  CHECK(travelled > 1.5);
+}
+
+void test_overlapping_box_walks_out() {
+  // `Entity.move` clips each axis only against the shape slices beyond the box's
+  // *leading face* (`VoxelShape.collideX` starts at `aMax + 1`), so a block the
+  // box already intersects is not a collision for that step. A cow that ends up
+  // inside the ridge therefore walks back out — the port's target-box-only test
+  // would freeze it, because every candidate position still overlaps the wall.
+  MobEnvironment wall;
+  wall.is_solid = [](int x, int y, int) { return y <= 0 || (y == 1 && x >= 2); };
+  wall.unit_random = [] { return 0.5; };
+  Mob cow = make_mob("cow", 2.2, 1.0, 0.5, /*id=*/0);
+  // The box is [1.75, 2.65], so it overlaps the block cell x = 2 the ridge puts
+  // there. (`mob_place` nudges a mob out of blocks on placement; the wire case
+  // this mirrors is one that drifted in afterwards, so the test sets the
+  // position directly.)
+  CHECK(cow.x + cow.half_width() > 2.0 && cow.x - cow.half_width() < 2.0);
+  cow.stray_cooldown = 10000;
+  cow.has_path_goal = true;
+  cow.path_to_x = cow.x;
+  cow.path_to_y = cow.y;
+  cow.path_to_z = cow.z;
+  cow.path.points = {NavCell{-4, 1, 0}};
+  cow.path_cooldown = 100000;
+  cow.last_stuck_check_x = cow.x;
+  cow.last_stuck_check_y = cow.y;
+  cow.last_stuck_check_z = cow.z;
+  std::vector<Mob> mobs{std::move(cow)};
+  for (int i = 0; i < 40; ++i)
+    tick_mobs(mobs, wall);
+  CHECK(mobs[0].x + mobs[0].half_width() < 2.0); // clear of the cell it started in
+  CHECK(mobs[0].x < 1.8);                        // and it kept walking west
+
+  // The other half: a box that merely *touches* the ridge is still stopped. This
+  // is what keeps the escape rule from turning the ridge into a doorway.
+  Mob flush = make_mob("cow", 1.0, 1.0, 0.5, /*id=*/0);
+  flush.stray_cooldown = 10000;
+  flush.has_path_goal = true;
+  flush.path_to_x = flush.x;
+  flush.path_to_y = flush.y;
+  flush.path_to_z = flush.z;
+  flush.path.points = {NavCell{8, 1, 0}};
+  flush.path_cooldown = 100000;
+  flush.last_stuck_check_x = flush.x;
+  flush.last_stuck_check_y = flush.y;
+  flush.last_stuck_check_z = flush.z;
+  std::vector<Mob> walkers{std::move(flush)};
+  for (int i = 0; i < 60; ++i)
+    tick_mobs(walkers, wall);
+  // It walked up to the ridge, but never into it.
+  CHECK(walkers[0].x > 1.4);
+  CHECK(walkers[0].x + walkers[0].half_width() <= 2.0 + 1.0e-9);
+}
+
 void test_line_of_sight() {
   MobEnvironment open;
   open.is_solid = [](int, int y, int) { return y <= 0; };
@@ -321,6 +444,71 @@ void test_target_memory_after_line_of_sight_breaks() {
   CHECK(mobs[0].target_entity_id == -1);
   CHECK(mobs[0].goal == MobGoal::Stroll); // MeleeAttackGoal.stop() -> wandering
   CHECK(mobs[0].unseen_ticks == 0);
+}
+
+void test_line_of_sight_walk_is_the_documented_sampling() {
+  // `eye_line_of_sight` samples the segment in half-block steps — `steps =
+  // ceil(distance / 0.5)` samples at `t = i / steps` for `i = 1 .. steps - 1`,
+  // never the two endpoints — and asks the predicate about `floor(pos)` on each
+  // axis. That is the walk's contract, and it is the tick's LOS cost: one world
+  // lookup per sample. Pinned against a reference implementation over a seeded
+  // corpus of segments, so a cheaper traversal (a voxel walk, a cell cache, an
+  // early-out) has to keep every answer rather than only the common ones.
+  const auto world = [](int x, int y, int z) {
+    if (y <= 0)
+      return true;
+    return y <= 2 && (x % 7 == 0 || z % 7 == 0);
+  };
+  uint32_t state = 0x12345678u;
+  const auto next = [&state]() {
+    state = state * 1664525u + 1013904223u;
+    return static_cast<double>(state >> 8) / 16777216.0;
+  };
+  int disagreements = 0;
+  int blocked = 0;
+  for (int i = 0; i < 4000; ++i) {
+    const double fx = -20.0 + next() * 40.0;
+    const double fy = 1.0 + next() * 2.0;
+    const double fz = -20.0 + next() * 40.0;
+    const double tx = -20.0 + next() * 40.0;
+    const double ty = 1.0 + next() * 2.0;
+    const double tz = -20.0 + next() * 40.0;
+    const double dx = tx - fx, dy = ty - fy, dz = tz - fz;
+    const double distance = std::sqrt(dx * dx + dy * dy + dz * dz);
+    bool expected = true;
+    if (distance > kMobMaxSightDistance) {
+      expected = false;
+    } else if (distance > 1.0e-9) {
+      const int steps = static_cast<int>(std::ceil(distance / 0.5));
+      for (int s = 1; s < steps; ++s) {
+        const double t = static_cast<double>(s) / static_cast<double>(steps);
+        const int bx = static_cast<int>(std::floor(fx + dx * t));
+        const int by = static_cast<int>(std::floor(fy + dy * t));
+        const int bz = static_cast<int>(std::floor(fz + dz * t));
+        if (world(bx, by, bz)) {
+          expected = false;
+          break;
+        }
+      }
+    }
+    blocked += expected ? 0 : 1;
+    if (eye_line_of_sight(world, fx, fy, fz, tx, ty, tz) != expected)
+      ++disagreements;
+  }
+  CHECK_EQ(disagreements, 0);
+  // The corpus has to be worth checking: some segments are blocked by the grid.
+  CHECK(blocked > 250 && blocked < 3950);
+
+  // A segment out of reach is refused without asking the world at all, and the
+  // empty predicate means "no world" rather than "blocked".
+  int asked = 0;
+  const auto counting = [&asked](int, int, int) {
+    ++asked;
+    return false;
+  };
+  CHECK(!eye_line_of_sight(counting, 0.5, 2.0, 0.5, 200.5, 2.0, 0.5));
+  CHECK_EQ(asked, 0);
+  CHECK(eye_line_of_sight(std::function<bool(int, int, int)>(), 0.5, 2.0, 0.5, 200.5, 2.0, 0.5));
 }
 
 void test_hurt_provokes_the_chase() {
@@ -485,11 +673,22 @@ void test_hostile_chase_and_attack() {
       CHECK(report.attacks[0].player_entity_id == 100);
       CHECK_NEAR(report.attacks[0].damage, 3.0, 1e-6);
       CHECK(report.attacks[0].mob_name == "Zombie");
+      // A swing is only allowed from inside the goal's own stop line
+      // (`isWithinMeleeAttackRange`), whatever the mob's position on the tick.
+      CHECK(perceived_distance_sqr(mobs[0], env.players[0]) <=
+            attack_reach_sqr(mobs[0], env.players[0]));
     }
   }
   CHECK(!mobs.empty());
   CHECK(mobs[0].x > start); // it closed the distance
-  CHECK(mobs[0].x < 6.5);   // and stayed outside the player
+  // ... and stopped at its reach, not at a calibrated distance: the goal walks
+  // while `perceivedDistanceSqr > attackReachSqr` and swings from inside it, so
+  // the end state is the *band* `perceived <= reach` (both read from the same
+  // pair of helpers the tick uses) — inside the line, and short of the player
+  // rather than through them.
+  CHECK(perceived_distance_sqr(mobs[0], env.players[0]) <=
+        attack_reach_sqr(mobs[0], env.players[0]));
+  CHECK(mobs[0].x < env.players[0].x);
   CHECK(attacks > 3);       // 200 ticks / 20-tick interval
   CHECK(first_attack_tick >= 0 && first_attack_tick < 100);
 
@@ -528,12 +727,25 @@ void test_passive_and_untargetable() {
     CHECK(tick_mobs(mobs, creative).attacks.empty());
   CHECK(mobs[0].target_entity_id == -1);
 
-  // Out of FOLLOW_RANGE (35) is out of mind; inside it, found.
-  MobEnvironment far = flat_world();
-  far.players.push_back(player_at(60.5, 1.0, 0.5));
+  // The acquisition range is FOLLOW_RANGE (35), pinned as a *range* from both
+  // ends rather than from the far one alone: the scan skips a candidate whose
+  // `d2 >= follow * follow`, so 34.5 blocks of gap is acquired and exactly 35.0
+  // is not — the line is strict, and a reader of the old comment ("inside it,
+  // found") had nothing that checked the finding.
+  MobEnvironment range = flat_world();
+  range.players.push_back(player_at(35.0, 1.0, 0.5)); // a gap of 34.5
+  std::vector<Mob> inside{make_mob("zombie", 0.5, 1.0, 0.5)};
+  tick_mobs(inside, range);
+  CHECK(inside[0].target_entity_id == 100);
+  range.players[0] = player_at(35.5, 1.0, 0.5); // a gap of exactly 35.0
+  std::vector<Mob> edge{make_mob("zombie", 0.5, 1.0, 0.5)};
+  tick_mobs(edge, range);
+  CHECK(edge[0].target_entity_id == -1);
+  range.players[0] = player_at(60.5, 1.0, 0.5);
   std::vector<Mob> walkers{make_mob("zombie", 0.5, 1.0, 0.5)};
-  tick_mobs(walkers, far);
+  tick_mobs(walkers, range);
   CHECK(walkers[0].target_entity_id == -1);
+  CHECK_NEAR(mobs[0].type->follow_range, 35.0, 1e-9);
 }
 
 void test_stray_walk() {
@@ -543,13 +755,132 @@ void test_stray_walk() {
   env.unit_random = [] { return 0.25; };
   std::vector<Mob> pigs{make_mob("pig", 0.5, 1.0, 0.5)};
   bool moved = false;
+  bool picked = false;
   for (int i = 0; i < 120; ++i) {
+    // The tick's own start position, so the leg can be measured from where the
+    // spot was picked (the stroll runs before `move_mob`).
+    const double x_before = pigs[0].x;
+    const double z_before = pigs[0].z;
     tick_mobs(pigs, env);
+    if (pigs[0].has_path_goal && !picked) {
+      // The stroll's promise is a *band*, not a mean: `stroll` picks a spot
+      // `ranged(env, 1.0, 3.0)` blocks away, and that is what the target reads
+      // back (1.5 with the pinned 0.25 draw, the whole band is the claim).
+      const double leg = std::hypot(pigs[0].path_to_x - x_before, pigs[0].path_to_z - z_before);
+      CHECK(leg >= 1.0 && leg <= 3.0);
+      picked = true;
+    }
     if (std::abs(pigs[0].x - 0.5) + std::abs(pigs[0].z - 0.5) > 0.5)
       moved = true;
   }
   CHECK(moved);
+  CHECK(picked);
   CHECK_NEAR(pigs[0].y, 1.0, 1e-6);
+}
+
+void test_stuck_detection() {
+  // `PathNavigation.doStuckDetection`'s movement check: a mob that has moved
+  // less than `effectiveSpeed * 100 * 0.25` blocks in a hundred ticks has its
+  // navigation stopped, which is what ends the goal that owns it. A cow's 0.2
+  // movement attribute squares to 0.04, so the budget is exactly one block.
+  //
+  // The scene pins the shape the breeding wire test hit: a held path that
+  // points through a wall the physics will not let the mob pass. The cow starts
+  // flush against the ridge and pushes at it for the whole window, so the
+  // displacement is ~0.05 blocks, not the ~8.6 a walking cow covers.
+  MobEnvironment wall;
+  wall.is_solid = [](int x, int y, int) { return y <= 0 || (y == 1 && x >= 2); };
+  wall.unit_random = [] { return 0.5; };
+  Mob cow = make_mob("cow", 1.5, 1.0, 0.5, /*id=*/0);
+  cow.stray_cooldown = 10000; // the stroll keeps this held path (no new target)
+  cow.has_path_goal = true;
+  cow.path_to_x = cow.x;
+  cow.path_to_y = cow.y;
+  cow.path_to_z = cow.z;
+  cow.path.points = {NavCell{6, 1, 0}};
+  cow.path_cooldown = 100000;
+  // A path installed through `moveTo` seeds the window from the mob's position
+  // (the test assigns the path directly, so it does what moveTo would).
+  cow.last_stuck_check_x = cow.x;
+  cow.last_stuck_check_y = cow.y;
+  cow.last_stuck_check_z = cow.z;
+  std::vector<Mob> mobs{std::move(cow)};
+  int stuck_on = -1;
+  for (int i = 0; i < 110 && stuck_on < 0; ++i) {
+    tick_mobs(mobs, wall);
+    if (mobs[0].is_stuck)
+      stuck_on = i + 1;
+  }
+  // The check is `tick - lastStuckCheck > 100`, with nav_tick starting at 1 on
+  // the first navigation tick and the last check at 0.
+  CHECK_EQ(stuck_on, 101);
+  CHECK(mobs[0].path.done()); // `stop()` cleared it
+  CHECK(mobs[0].is_stuck);
+  // And a cleared path is what ends the stroll: the next tick drops the target
+  // and idles out the cooldown instead of holding the dead plan forever.
+  tick_mobs(mobs, wall);
+  CHECK(!mobs[0].has_path_goal);
+  CHECK(mobs[0].goal == MobGoal::Idle);
+}
+
+void test_stuck_detection_timeout_path() {
+  // `doStuckDetection`'s other arm: the same next node held for longer than
+  // three times the walk it should take. The movement check is pushed out of
+  // reach so this exercises `timeoutPath` alone. The node 0.95 blocks away is
+  // cached first, then accumulates `mob.age`; with a 0.2 attribute the limit is
+  // 0.95 / 0.2 * 20 = 95 ticks and the path must go just past 285.
+  MobEnvironment wall;
+  wall.is_solid = [](int x, int y, int) { return y <= 0 || (y == 1 && x >= 2); };
+  wall.unit_random = [] { return 0.5; };
+  Mob cow = make_mob("cow", 1.5, 1.0, 0.5, /*id=*/0);
+  cow.stray_cooldown = 10000;
+  cow.has_path_goal = true;
+  cow.path_to_x = cow.x;
+  cow.path_to_y = cow.y;
+  cow.path_to_z = cow.z;
+  cow.path.points = {NavCell{2, 1, 0}};
+  cow.path_cooldown = 100000;
+  cow.last_stuck_check_x = cow.x;
+  cow.last_stuck_check_y = cow.y;
+  cow.last_stuck_check_z = cow.z;
+  cow.last_stuck_check = 1000000; // only the timeout arm can fire
+  std::vector<Mob> mobs{std::move(cow)};
+  for (int i = 0; i < 250; ++i)
+    tick_mobs(mobs, wall);
+  CHECK(!mobs[0].path.done()); // still inside the budget
+  for (int i = 0; i < 80 && !mobs[0].path.done(); ++i)
+    tick_mobs(mobs, wall);
+  CHECK(mobs[0].path.done()); // `timeoutPath` stopped it
+  CHECK(!mobs[0].is_stuck);   // `resetStuckTimeout` clears the flag
+}
+
+void test_stuck_detection_never_fires_on_a_walk() {
+  // The negative control: a mob covering normal ground must never trip either
+  // arm. A cow walks ~0.086 blocks a tick, so a hundred-tick window carries it
+  // ~8.6 blocks against the one-block budget; the path is long enough that it
+  // is still walking at the end of the run.
+  MobEnvironment flat = flat_world();
+  Mob cow = make_mob("cow", 0.5, 1.0, 0.5, /*id=*/0);
+  cow.stray_cooldown = 10000;
+  cow.has_path_goal = true;
+  cow.path_to_x = cow.x;
+  cow.path_to_y = cow.y;
+  cow.path_to_z = cow.z;
+  for (int x = 1; x <= 60; ++x)
+    cow.path.points.push_back(NavCell{x, 1, 0});
+  cow.path_cooldown = 100000;
+  cow.last_stuck_check_x = cow.x;
+  cow.last_stuck_check_y = cow.y;
+  cow.last_stuck_check_z = cow.z;
+  std::vector<Mob> mobs{std::move(cow)};
+  bool flagged = false;
+  for (int i = 0; i < 400; ++i) {
+    tick_mobs(mobs, flat);
+    flagged = flagged || mobs[0].is_stuck;
+  }
+  CHECK(!flagged);
+  CHECK(mobs[0].x > 20.0);     // it really walked
+  CHECK(!mobs[0].path.done()); // and the plan was not cleared
 }
 
 void test_hurt_armour_and_window() {
@@ -687,6 +1018,123 @@ void test_below_world_discard() {
   std::vector<Mob> shallow{make_mob("pig", 0.5, -60.0, 0.5)};
   CHECK_EQ(tick_mobs(shallow, raised).despawned.size(), 0u);
   CHECK_EQ(shallow.size(), 1u);
+}
+
+void test_despawn_scan_order() {
+  // `Mob.checkDespawn`'s nearest-player scan only ever feeds two comparisons
+  // against the type's own radii, so it stops at the first player inside the
+  // no-despawn radius. That is a reorder of the scan, not a change of the rule:
+  // the discard, the counter reset and — the trap — the RNG draw all have to
+  // stay exactly as vanilla orders them.
+  int draws = 0;
+  MobEnvironment env = flat_world();
+  env.players.clear();
+  env.unit_random = [&draws] {
+    ++draws;
+    return 0.5;
+  };
+  for (int i = 0; i < 10; ++i) {
+    const double angle = 0.7 * i;
+    const double radius = 20.0 + i * 9.0; // the first is inside the 32-block radius
+    env.players.push_back(
+        player_at(std::cos(angle) * radius, 1.0, std::sin(angle) * radius, true, 100 + i));
+  }
+  Mob mob = make_mob("zombie", 0.5, 1.0, 0.5);
+  mob.no_action_time = kMobDespawnTicks + 1;
+  CHECK(!check_despawn(mob, env));
+  // `noActionTime > 600` draws `random.nextInt(800)` *before* the distance test
+  // short-circuits, so standing next to a player still costs the caller one draw
+  // per tick and the stream cannot shift under the early-out.
+  CHECK_EQ(draws, 1);
+  CHECK_EQ(mob.no_action_time, 0); // and the near branch is the reset
+
+  // The roll is only drawn once the activity counter has run out.
+  draws = 0;
+  mob.no_action_time = kMobDespawnTicks;
+  CHECK(!check_despawn(mob, env));
+  CHECK_EQ(draws, 0);
+
+  // Persistence comes first of all: no scan, no draw, and the counter is
+  // cleared (vanilla's `if (isPersistenceRequired()) { noActionTime = 0; }`).
+  draws = 0;
+  mob.persistence_required = true;
+  mob.no_action_time = 900;
+  CHECK(!check_despawn(mob, env));
+  CHECK_EQ(draws, 0);
+  CHECK_EQ(mob.no_action_time, 0);
+
+  // The far branch still discards at once, without a draw: 200 blocks from the
+  // only player is past a hostile's 128-block despawn distance.
+  draws = 0;
+  mob.persistence_required = false;
+  mob.no_action_time = 900;
+  MobEnvironment far = env;
+  far.players.clear();
+  far.players.push_back(player_at(200.5, 1.0, 0.5));
+  CHECK(check_despawn(mob, far));
+  CHECK_EQ(draws, 0);
+
+  // ...and the whole rule against a corpus of layouts and counters, with the
+  // nearest distance computed here: the reorder has to agree with it on every
+  // discard, every counter value and every draw.
+  uint32_t state = 0x9e3779b9u;
+  const auto next = [&state]() {
+    state = state * 1664525u + 1013904223u;
+    return static_cast<double>(state >> 8) / 16777216.0;
+  };
+  int checked = 0;
+  for (int round = 0; round < 500; ++round) {
+    const bool cow = (round % 3) == 0;
+    Mob m = make_mob(cow ? "cow" : "zombie", next() * 20.0, 1.0, next() * 20.0);
+    m.no_action_time = static_cast<int>(next() * 900.0);
+    m.persistence_required = next() < 0.2;
+    MobEnvironment e = flat_world();
+    e.players.clear();
+    const int count = static_cast<int>(next() * 7.0);
+    for (int i = 0; i < count; ++i) {
+      MobPlayer p = player_at(m.x + (next() - 0.5) * 300.0, 1.0, m.z + (next() - 0.5) * 300.0,
+                              true, 200 + i);
+      p.spectator = (i == 0 && count > 1 && next() < 0.3);
+      e.players.push_back(p);
+    }
+    int used = 0;
+    e.unit_random = [&used] {
+      ++used;
+      return 0.5; // the 1-in-800 roll never passes at 0.5
+    };
+    // The nearest non-spectator player, as vanilla's scan would find it.
+    double nearest = -1.0;
+    for (const MobPlayer& p : e.players) {
+      if (p.spectator)
+        continue;
+      const double dx = p.x - m.x, dy = p.y - m.y, dz = p.z - m.z;
+      const double d2 = dx * dx + dy * dy + dz * dz;
+      if (nearest < 0.0 || d2 < nearest)
+        nearest = d2;
+    }
+    const MobCategoryStats& stats = mob_category_stats(m.type->category);
+    const bool removes = (m.type->flags & kMobNoFarDespawn) == 0;
+    const double despawn_sqr = static_cast<double>(stats.despawn_distance) *
+                               static_cast<double>(stats.despawn_distance);
+    const double no_despawn_sqr = static_cast<double>(stats.no_despawn_distance) *
+                                  static_cast<double>(stats.no_despawn_distance);
+    const int before = m.no_action_time;
+    const bool expected_discard = !m.persistence_required && nearest >= 0.0 &&
+                                  nearest > despawn_sqr && removes;
+    const bool expected_draw = !m.persistence_required && !expected_discard && nearest >= 0.0 &&
+                               before > kMobDespawnTicks;
+    const bool discarded = check_despawn(m, e);
+    CHECK_EQ(discarded, expected_discard);
+    CHECK_EQ(used, expected_draw ? 1 : 0);
+    int expected_action = before;
+    if (m.persistence_required)
+      expected_action = 0;
+    else if (!discarded && nearest >= 0.0 && nearest < no_despawn_sqr)
+      expected_action = 0;
+    CHECK_EQ(m.no_action_time, expected_action);
+    ++checked;
+  }
+  CHECK_EQ(checked, 500);
 }
 
 void test_hurt_then_tick_reports_hurt() {
@@ -1184,10 +1632,23 @@ void test_breeding() {
   run.mobs = {a, b};
   MobEnvironment env = flat_world();
   int breed_tick = -1;
+  // The birth carries `snapTo(this)` — the initiator's own position at the
+  // breed moment — so the tick's *start* positions are what it is checked
+  // against. (The goal step runs before either parent's own `move_mob`, so a
+  // comparison after the tick would be off by a step.) A box around the pair's
+  // old midpoint would pass a child born at the wrong parent's feet; this does
+  // not.
+  Mob initiator_before;
   for (int i = 0; i < 200 && breed_tick < 0; ++i) {
+    const Mob first_before = run.mobs[0];
+    const Mob second_before = run.mobs[1];
     run.reports.push_back(tick_mobs(run.mobs, env));
-    if (!run.reports.back().births.empty())
+    if (!run.reports.back().births.empty()) {
       breed_tick = i;
+      const MobBirth& born = run.reports.back().births[0];
+      initiator_before = born.parent_entity_id == first_before.entity_id ? first_before
+                                                                        : second_before;
+    }
   }
   CHECK(breed_tick >= 0);
   CHECK_EQ(run.reports[breed_tick].births.size(), 1u);
@@ -1196,8 +1657,12 @@ void test_breeding() {
   CHECK(birth.love_cause == "Alice");
   CHECK(birth.parent_entity_id == 1 || birth.parent_entity_id == 2);
   CHECK(birth.partner_entity_id != birth.parent_entity_id);
-  CHECK(std::fabs(birth.x - 0.5) < 2.5 && std::fabs(birth.z - 0.5) < 2.5);
-  CHECK(std::fabs(birth.y - 1.0) < 0.5); // `snapTo(this)` at the initiator's feet
+  // `snapTo(this)`: the child stands exactly where the initiator stood when it
+  // bred — feet, box and all — not merely somewhere near the pair.
+  CHECK_EQ(birth.parent_entity_id, initiator_before.entity_id);
+  CHECK_NEAR(birth.x, initiator_before.x, 1e-12);
+  CHECK_NEAR(birth.y, initiator_before.y, 1e-12);
+  CHECK_NEAR(birth.z, initiator_before.z, 1e-12);
   for (const Mob& mob : run.mobs) {
     CHECK_EQ(mob.breed_age, kAnimalParentAgeAfterBreeding);
     CHECK_EQ(mob.in_love, 0);
@@ -1527,6 +1992,231 @@ void test_follow_parent() {
   CHECK_NEAR(walk_speed("chicken"), mob_speed_per_tick(*mob_by_name("chicken")) * 1.1, 2e-4);
 }
 
+// `FollowParentGoal`'s band, pinned as a *band* and not as a distance the goal
+// aims at. `tests/breeding_test.py` section 7 measures physical gaps over a
+// 40-second window and bounds the window's tail mean by three blocks; that is
+// only the right bound if the goal promises an interval for the child to live
+// in rather than a mean for it to approach. Three facts make it an interval, and
+// this test reads each one off the tick: inside three the goal is silent, at
+// exactly three it engages, and past sixteen it lets go. A window sampled in
+// the quiet part of the band is therefore a *resting distance* — the wire test's
+// parked 1.47 / 2.07 tails — and must never be read as a flat-mean drift claim.
+void test_follow_parent_band() {
+  // The band's own numbers: `DONT_FOLLOW_IF_CLOSER_THAN = 3` squared is 9.0, and
+  // `canContinueToUse`'s far end is 256.0 — sixteen blocks.
+  CHECK_NEAR(kAnimalFollowMinDistanceSqr, 9.0, 1e-12);
+  CHECK_NEAR(kAnimalFollowMaxDistanceSqr, 256.0, 1e-12);
+  CHECK_NEAR(std::sqrt(kAnimalFollowMinDistanceSqr), 3.0, 1e-12);
+  CHECK_NEAR(std::sqrt(kAnimalFollowMaxDistanceSqr), 16.0, 1e-12);
+
+  MobEnvironment env = flat_world();
+  const auto gap = [](const Mob& a, const Mob& b) {
+    const double dx = a.x - b.x;
+    const double dy = a.y - b.y;
+    const double dz = a.z - b.z;
+    return std::sqrt(dx * dx + dy * dy + dz * dz);
+  };
+  // The baby holds a stroll cooldown longer than any run here and starts with no
+  // path, so when the follow goal refuses — which is what it does inside three —
+  // the stroll only idles. Whatever the child does in these runs, the follow
+  // goal did it.
+  const auto baby_at = [](double x) {
+    Mob mob = make_mob("cow", x, 1.0, 0.5, /*id=*/0);
+    mob.breed_age = kAnimalBabyStartAge;
+    mob.stray_cooldown = 100000;
+    return mob;
+  };
+  const auto adult_at = [](double x, int32_t id) {
+    Mob mob = make_mob("cow", x, 1.0, 0.5, id);
+    mob.stray_cooldown = 100000;
+    return mob;
+  };
+
+  // --- inside three the goal is silent, and the child stays put -------------
+  // `canUse`'s `closestDistSqr < 9.0` refuses the goal outright, so the child is
+  // not walked anywhere at all: it stands at whatever distance it already had.
+  // Any of these is a legal, permanent state, and a window over it reads that
+  // number back exactly — 2.1 is the value a loaded wire run parked at. That is
+  // why the window statistic cannot be a drift claim: a mean falling near two
+  // blocks is the band's interior, not a trend toward anything.
+  const auto rests_inside_band = [&](double parked_gap) {
+    std::vector<Mob> mobs{baby_at(0.5), adult_at(0.5 + parked_gap, 1)};
+    const double start_x = mobs[0].x;
+    double sum = 0.0, worst = 0.0;
+    bool ever_followed = false;
+    for (int i = 0; i < 200; ++i) {
+      tick_mobs(mobs, env);
+      ever_followed = ever_followed || mobs[0].goal == MobGoal::FollowParent;
+      const double g = gap(mobs[0], mobs[1]);
+      sum += g;
+      worst = std::max(worst, std::fabs(g - parked_gap));
+    }
+    CHECK(!ever_followed);
+    CHECK_EQ(mobs[0].parent_entity_id, -1);
+    CHECK_NEAR(mobs[0].x, start_x, 1e-12);
+    CHECK_NEAR(sum / 200.0, parked_gap, 1e-9); // the window mean *is* the park
+    CHECK_NEAR(worst, 0.0, 1e-9);
+  };
+  rests_inside_band(2.99); // the near edge, from inside
+  rests_inside_band(2.1);
+  rests_inside_band(1.5);
+
+  // --- three itself is *in*, and the goal drops the parent below it --------
+  // `closest < 9.0` refuses and `!(d2 < 9.0)` continues, so the boundary is
+  // strict at three blocks: a child placed exactly there acquires the parent
+  // and walks. The walk is what stops at the same line — the moment a tick
+  // starts with the gap under three the held parent is dropped, so every tick
+  // the goal actually walked was outside the band and the drop lands just
+  // inside it.
+  {
+    std::vector<Mob> mobs{baby_at(0.5), adult_at(3.5, 1)};
+    tick_mobs(mobs, env);
+    CHECK_EQ(mobs[0].parent_entity_id, 1);
+    CHECK(mobs[0].goal == MobGoal::FollowParent);
+    bool dropped = false;
+    double gap_at_drop = 0.0;
+    for (int i = 0; i < 60 && !dropped; ++i) {
+      tick_mobs(mobs, env);
+      dropped = mobs[0].parent_entity_id == -1;
+      if (dropped)
+        gap_at_drop = gap(mobs[0], mobs[1]);
+    }
+    CHECK(dropped);               // it did cross the line and stop
+    CHECK(gap_at_drop < 3.0);     // dropped for being inside the band
+    CHECK(gap_at_drop > 2.0);     // by its own step, not a walk-through
+    CHECK(mobs[0].x > 0.5);       // and it was the goal that moved it
+    CHECK(mobs[0].x < mobs[1].x); // never past the parent
+  }
+
+  // --- the far end is strict too -------------------------------------------
+  // A held parent at exactly sixteen blocks is still held (`d2 > 256` drops),
+  // and a thousandth further it is gone. The far end is why the wire test's
+  // `max(gaps) <= 8.0` is a scan bound rather than the goal's own reach: the
+  // goal tolerates more than twice that before letting go.
+  {
+    std::vector<Mob> mobs{baby_at(0.5), adult_at(5.5, 1)};
+    tick_mobs(mobs, env);
+    CHECK_EQ(mobs[0].parent_entity_id, 1);
+    mobs[1].x = mobs[0].x + 16.0; // exactly one band-width out
+    tick_mobs(mobs, env);
+    CHECK_EQ(mobs[0].parent_entity_id, 1);
+    mobs[1].x = mobs[0].x + 16.001;
+    tick_mobs(mobs, env);
+    CHECK_EQ(mobs[0].parent_entity_id, -1);
+  }
+}
+
+// What `FollowParentGoal` leaves behind when it stops mid-walk. `stop()` is
+// `this.parent = null` and nothing else (decompiled
+// `FollowParentGoal.java`), so the navigation is *not* cleared: the path the
+// goal built is still walked after the goal is gone, and the low-priority
+// `WaterAvoidingRandomStrollGoal` inherits it — its `canContinueToUse` is
+// `!navigation.isDone()` and its own `stop()` is what eventually clears the
+// navigation (`RandomStrollGoal.stop() -> getNavigation().stop()`), or its
+// `start()`'s `moveTo` replaces the path. The port has no goal objects, so its
+// stroll is the fallback handler that sees the live path and continues it: the
+// handoff is vanilla-shaped, and this pins it rather than changing it. (An
+// earlier reading of the wire test's red-check called the child walking to its
+// parent's old cell a bug; it is what the decompiled stop() does.)
+void test_follow_parent_stop_leaves_the_path() {
+  MobEnvironment env = flat_world();
+  // Baby at 0.5, adult at 5.5: the follow plans a path to the adult's cell
+  // (5.5) on its first tick. The adult then steps in *behind* the baby, to 0.2 —
+  // inside three, so `canContinueToUse` fails and the goal stops on the next
+  // tick with that path still live and still aimed east at 5.5.
+  Mob baby = make_mob("cow", 0.5, 1.0, 0.5, /*id=*/0);
+  baby.breed_age = kAnimalBabyStartAge;
+  baby.stray_cooldown = 100000;
+  Mob adult = make_mob("cow", 5.5, 1.0, 0.5, /*id=*/1);
+  adult.stray_cooldown = 100000;
+  std::vector<Mob> mobs{std::move(baby), std::move(adult)};
+  tick_mobs(mobs, env);
+  CHECK_EQ(mobs[0].parent_entity_id, 1);
+  CHECK_NEAR(mobs[0].path_to_x, 5.5, 1e-9);
+  CHECK(mobs[0].has_path_goal);
+  mobs[1].x = 0.2; // a gap of 0.3, well inside `DONT_FOLLOW_IF_CLOSER_THAN`
+  tick_mobs(mobs, env);
+  CHECK_EQ(mobs[0].parent_entity_id, -1); // `stop()`: the parent goes
+  // ... and the path stays, which is the whole claim: `stop()` does not stop
+  // the navigation. The stroll takes the tick and inherits that path.
+  CHECK(mobs[0].has_path_goal);
+  CHECK_NEAR(mobs[0].path_to_x, 5.5, 1e-9);
+  CHECK(mobs[0].goal == MobGoal::Stroll);
+  // The walk carries the child east, toward the *planned* cell — away from the
+  // parent standing behind it — until the gap opens past three and the follow
+  // can take hold again, which is where the stroll's inherited walk ends.
+  double furthest = mobs[0].x;
+  bool reacquired = false;
+  for (int i = 0; i < 200 && !reacquired; ++i) {
+    tick_mobs(mobs, env);
+    furthest = std::max(furthest, mobs[0].x);
+    reacquired = mobs[0].goal == MobGoal::FollowParent;
+  }
+  CHECK(reacquired);
+  CHECK(furthest > 2.0);  // it really walked the inherited path out
+  CHECK(furthest < 5.6);  // and it is the three-block line that ended the walk
+}
+
+void test_place_nudges_a_mob_off_a_rim() {
+  // The breeding scene's containment, pinned as a mechanism. A cow summoned
+  // with its box inside a two-block rim column used to be lifted a block at a
+  // time until the box was clear — which put its feet on the rim's top, two
+  // blocks above the floor, where one stroll walked it off the outside. The
+  // unstuck search now prefers the nearest *supported* free cell on the summon's
+  // own level, so the same cow lands on the corridor floor one block inward.
+  MobEnvironment rim;
+  rim.is_solid = [](int, int y, int z) { return y <= 0 || (z == 4 && (y == 1 || y == 2)); };
+  Mob cow;
+  mob_place(cow, *mob_by_name("cow"), rim, 0.5, 1.0, 3.6, 0.0f);
+  CHECK_NEAR(cow.y, 1.0, 1e-9);                    // still on the floor
+  CHECK(cow.z + cow.half_width() <= 4.0 + 1.0e-9); // and clear of the rim
+  CHECK(cow.z < 3.6);                              // nudged inward, not out
+  // The vertical lift is still the fallback when no same-level cell is free:
+  // a mob placed with the whole level solid (the buried-pig case) goes up.
+  MobEnvironment sealed;
+  sealed.is_solid = [](int, int y, int) { return y <= 1; };
+  Mob buried;
+  mob_place(buried, *mob_by_name("cow"), sealed, 0.5, 1.0, 0.5, 0.0f);
+  CHECK_NEAR(buried.y, 2.0, 1e-9);
+}
+
+void test_id_lookup_after_a_death() {
+  // `tick_mobs` resolves a mate or a parent by entity id through a per-tick
+  // index (`MobIndex`), so the target's distance in the population must not
+  // matter: the baby here asks for an id that sits at the very end, behind
+  // sixty idle sheep. A dead parent must then resolve to nothing in the same
+  // tick it is erased, so the goal stops instead of walking to a stale slot.
+  MobEnvironment env = flat_world();
+  std::vector<Mob> mobs;
+  for (int i = 0; i < 60; ++i) {
+    Mob sheep = make_mob("sheep", 30.0 + i, 1.0, 30.0, /*id=*/1000 + i);
+    sheep.stray_cooldown = 1000000;
+    mobs.push_back(std::move(sheep));
+  }
+  Mob baby = make_mob("cow", 0.5, 1.0, 0.5, /*id=*/0);
+  baby.breed_age = kAnimalBabyStartAge;
+  mobs.push_back(std::move(baby));
+  Mob parent = make_mob("cow", 4.5, 1.0, 0.5, /*id=*/77);
+  parent.stray_cooldown = 1000000;
+  mobs.push_back(std::move(parent));
+  constexpr size_t kBaby = 60;
+  constexpr size_t kParent = 61;
+
+  tick_mobs(mobs, env);
+  CHECK_EQ(mobs[kBaby].parent_entity_id, 77);
+  CHECK(mobs[kBaby].goal == MobGoal::FollowParent);
+  tick_mobs(mobs, env);
+  CHECK(mobs[kBaby].x > 0.5); // it walks toward the parent it resolved
+
+  // Death is picked up on the next tick, and the erase takes the parent's slot
+  // with it; the baby's id must stop resolving that tick, not point at whatever
+  // entity inherited the slot.
+  mobs[kParent].health = 0.0f;
+  tick_mobs(mobs, env);
+  CHECK_EQ(mobs.size(), static_cast<size_t>(61));
+  CHECK_EQ(mobs[kBaby].parent_entity_id, -1);
+}
+
 void test_packets() {
   // Mth.packDegrees: 90 degrees is a quarter turn, 0 is 0, 180 is 128 (the wrap).
   CHECK(mc::server::pack_degrees(0.0f) == 0);
@@ -1620,11 +2310,100 @@ void test_packets() {
 
 } // namespace
 
+// `RangedBowAttackGoal`: the skeleton family stands inside fifteen blocks, aims
+// at the target's one-third height plus `horizontal * 0.2` (the arc), and looses
+// one arrow every twenty ticks. Everything here is the pure tick's report; the
+// session turns each `MobShot` into the same projectile entity a player's bow
+// spawns (`tests/skeleton_arrow_test.py` proves that half over the wire).
+void test_ranged_attack() {
+  MobEnvironment env = flat_world();
+  env.players.push_back(player_at(8.5, 1.0, 0.5));
+  std::vector<Mob> mobs{make_mob("skeleton", 0.5, 1.0, 0.5)};
+
+  // Tick 1 is the scan: the target is acquired but its visibility is filled in
+  // by the retention pass, so the goal reads it on tick 2 (`update_target`'s
+  // own ordering, not the ranged goal's).
+  const MobTickReport acquired = tick_mobs(mobs, env);
+  CHECK(acquired.shots.empty());
+  CHECK(mobs[0].target_entity_id == 100);
+  CHECK(mobs[0].goal == MobGoal::Chase);
+
+  const MobTickReport first = tick_mobs(mobs, env);
+  CHECK_EQ(first.shots.size(), 1);
+  CHECK(first.attacks.empty()); // a bow-armed mob never swings
+  CHECK(mobs[0].goal == MobGoal::RangedAttack);
+  CHECK_EQ(mobs[0].attack_cooldown, kMobBowInterval);
+  CHECK(mobs[0].target_entity_id == 100);
+  const MobShot& shot = first.shots[0];
+  CHECK_EQ(shot.mob_entity_id, 1);
+  // The aim is the shooter's eye, not its feet: an arrow is spawned from there
+  // (`AbstractArrow`'s `getEyeY() - 0.1`).
+  CHECK_NEAR(shot.y, mob_eye_y(mobs[0]), 1e-9);
+  CHECK_NEAR(shot.x, 0.5, 1e-9);
+  CHECK_NEAR(shot.z, 0.5, 1e-9);
+  // Look vector (-sin yaw, cos yaw): +x is yaw -90.
+  CHECK_NEAR(shot.yaw, -90.0, 1e-4);
+  // `d1 + d3 * 0.2` with d1 negative (the player's one-third height is below the
+  // skeleton's eye) but the 8-block arc larger, so the shot is angled *up*:
+  // negative pitch, the client's convention, which `shoot_arrow` consumes.
+  CHECK(shot.pitch < 0.0f);
+  CHECK_NEAR(shot.pitch, -3.65, 0.2);
+
+  // The interval: nineteen ticks of nothing, then the twentieth looses again
+  // (`attack_cooldown` is decremented before the goal reads it).
+  int shots = 0;
+  for (int i = 0; i < kMobBowInterval - 1; ++i)
+    shots += static_cast<int>(tick_mobs(mobs, env).shots.size());
+  CHECK_EQ(shots, 0);
+  CHECK_EQ(tick_mobs(mobs, env).shots.size(), 1);
+
+  // Out of the fifteen-block radius it chases instead of shooting (the player
+  // is still inside the skeleton's sixteen-block target scan, so the goal has
+  // a target and the radius check is what keeps the bow quiet).
+  MobEnvironment far = flat_world();
+  far.players.push_back(player_at(15.9, 1.0, 0.5));
+  std::vector<Mob> far_mobs{make_mob("skeleton", 0.5, 1.0, 0.5)};
+  for (int i = 0; i < 3; ++i)
+    CHECK(tick_mobs(far_mobs, far).shots.empty());
+  CHECK(far_mobs[0].target_entity_id == 100);
+  CHECK(far_mobs[0].goal == MobGoal::Chase);
+
+  // Losing sight mid-fight stops the bow: the running goal's `canContinueToUse`
+  // wants both the radius and the sight, so a wall turns the next shot into a
+  // chase (the target itself is kept for the unseen memory).
+  MobEnvironment walled = flat_world();
+  walled.players.push_back(player_at(8.5, 1.0, 0.5));
+  walled.is_solid = [](int x, int y, int) { return y <= 0 || (x == 4 && y >= 1 && y <= 3); };
+  std::vector<Mob> walled_mobs{make_mob("skeleton", 0.5, 1.0, 0.5)};
+  // Acquire while the wall is down: the scan on tick 1, the shot on tick 2.
+  MobEnvironment open = flat_world();
+  open.players = walled.players;
+  tick_mobs(walled_mobs, open);
+  CHECK_EQ(tick_mobs(walled_mobs, open).shots.size(), 1);
+  // ...then raise it: the shot that would be due next never comes.
+  int blocked = 0;
+  for (int i = 0; i < kMobBowInterval + 5; ++i)
+    blocked += static_cast<int>(tick_mobs(walled_mobs, walled).shots.size());
+  CHECK_EQ(blocked, 0);
+  CHECK(walled_mobs[0].target_entity_id == 100); // the memory still holds
+  CHECK(walled_mobs[0].goal == MobGoal::Chase);
+
+  // A pig holds no bow at all: the same scene produces no shot.
+  MobEnvironment pen = flat_world();
+  pen.players.push_back(player_at(5.5, 1.0, 0.5));
+  std::vector<Mob> pigs{make_mob("pig", 0.5, 1.0, 0.5)};
+  for (int i = 0; i < 40; ++i)
+    CHECK(tick_mobs(pigs, pen).shots.empty());
+}
+
 int main() {
   test_table();
   test_place_and_gravity();
   test_wall_stops_it();
+  test_pen_rim_is_not_climbable();
+  test_overlapping_box_walks_out();
   test_line_of_sight();
+  test_line_of_sight_walk_is_the_documented_sampling();
   test_target_needs_sight();
   test_target_memory_after_line_of_sight_breaks();
   test_hurt_provokes_the_chase();
@@ -1634,20 +2413,29 @@ int main() {
   test_hostile_chase_and_attack();
   test_passive_and_untargetable();
   test_stray_walk();
+  test_stuck_detection();
+  test_stuck_detection_timeout_path();
+  test_stuck_detection_never_fires_on_a_walk();
   test_hurt_armour_and_window();
   test_hurt_knockback_and_death();
   test_fall_damage_kills();
   test_below_world_discard();
+  test_despawn_scan_order();
   test_hurt_then_tick_reports_hurt();
   test_fire_burns_a_mob();
   test_spectral_glow_on_a_mob();
   test_attack_reach();
+  test_ranged_attack();
   test_mob_loot();
   test_animal_food_table();
   test_feeding();
   test_growth_and_love_in_the_tick();
   test_breeding();
   test_follow_parent();
+  test_follow_parent_band();
+  test_follow_parent_stop_leaves_the_path();
+  test_place_nudges_a_mob_off_a_rim();
+  test_id_lookup_after_a_death();
   test_packets();
   if (failures == 0)
     std::printf("mob: all checks passed\n");

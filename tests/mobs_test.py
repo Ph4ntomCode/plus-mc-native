@@ -88,11 +88,25 @@ DMG_PLAYER_ATTACK = 34  # minecraft:player_attack, index 34 in kDamageTypes
 DMG_MOB_ATTACK = 28     # minecraft:mob_attack, index 28 in kDamageTypes
 DMG_MACE_SMASH = 26     # minecraft:mace_smash, index 26 in kDamageTypes
 DMG_FALL = 10           # minecraft:fall, index 10 in kDamageTypes
+DMG_THORNS = 44         # minecraft:thorns, index 44 in kDamageTypes
 
 ITEM_STONE = 1
 ITEM_DIAMOND = 926
 ITEM_DIAMOND_SWORD = 964  # +6.0 attack damage, -2.4 attack speed
 ITEM_MACE = 1253         # +5.0 attack damage, -3.4 attack speed (a 33-tick charge)
+ITEM_DIAMOND_CHESTPLATE = 999  # 528 durability, 8 armour points, +2 toughness
+
+# minecraft:enchantment registry ids (enchantment_table.h; the same ids the
+# enchantments component carries on the wire).
+ENCHANT_THORNS = 39
+
+# minecraft:data_component_type ids (item_registry.h).
+COMPONENT_DAMAGE = 3
+COMPONENT_ENCHANTMENTS = 13
+
+# InventoryMenu slot numbers (world/inventory.h): 5..8 are the armour slots, in
+# head, chest, legs, feet order — the reverse of the inventory's own.
+MENU_CHEST_ARMOR = 6
 
 # Clientbound packet ids.
 CB_SPAWN_ENTITY = 0x01
@@ -181,6 +195,73 @@ def read_set_slot_header(body):
         return None
     slot = struct.unpack(">h", body[pos:pos + 2])[0]
     return cid, state, slot
+
+
+def read_stack_at(body, pos):
+    """The *clientbound* ItemStack at `pos`: [varint count][varint item] then a
+    DataComponentPatch written plainly (`ItemStack.STREAM_CODEC` — no per-value
+    length, unlike the delimited patch a client sends). Returns
+    (item, count, damage, enchantments, pos).
+
+    Only the two components this test's own stacks carry are decoded; anything
+    else is a packet this decoder was not written for, which is worth failing on
+    rather than skipping, because a skipped component would silently mis-frame
+    the next field.
+    """
+    count, pos = rd_varint(body, pos)
+    if count == 0:
+        return 0, 0, 0, [], pos
+    item, pos = rd_varint(body, pos)
+    added, pos = rd_varint(body, pos)
+    removed, pos = rd_varint(body, pos)
+    damage = 0
+    enchantments = []
+    for _ in range(added):
+        cid, pos = rd_varint(body, pos)
+        if cid == COMPONENT_DAMAGE:
+            damage, pos = rd_varint(body, pos)
+        elif cid == COMPONENT_ENCHANTMENTS:
+            entries, pos = rd_varint(body, pos)
+            for _ in range(entries):
+                enchant, pos = rd_varint(body, pos)
+                level, pos = rd_varint(body, pos)
+                enchantments.append((enchant, level))
+        else:
+            raise AssertionError(f"component id {cid} on a stack this test wrote")
+    for _ in range(removed):
+        _, pos = rd_varint(body, pos)
+    return item, count, damage, enchantments, pos
+
+
+def slot_stack(batch, menu_slot):
+    """(item, count, damage, enchantments) for the last container_set_slot in the
+    batch that names `menu_slot`, or None when the batch said nothing about it."""
+    latest = None
+    for body in all_of(batch, CB_CONTAINER_SET_SLOT):
+        header = read_set_slot_header(body)
+        if header is None or header[2] != menu_slot:
+            continue
+        _cid, pos = rd_varint(body, 0)
+        _state, pos = rd_varint(body, pos)
+        item, count, damage, enchantments, _end = read_stack_at(body, pos + 2)
+        latest = (item, count, damage, enchantments)
+    return latest
+
+
+def chest_wear(batch):
+    """The chestplate's cumulative `minecraft:damage` after this batch, or None
+    when the batch said nothing about the slot.
+
+    `ItemStack.hurtAndBreak` writes the new damage and the equipment sync pushes
+    the slot, so every point `Player.hurtArmor` takes off is visible in a
+    container_set_slot for the chest armour slot — there is no other read of a
+    player's own armour in this protocol.
+    """
+    stack = slot_stack(batch, MENU_CHEST_ARMOR)
+    if stack is None:
+        return None
+    item, count, damage, _ench = stack
+    return damage if count and item == ITEM_DIAMOND_CHESTPLATE else None
 
 
 def read_spawn(body):
@@ -443,7 +524,11 @@ class Bot:
 def drain(bot, timeout=1.5):
     """Every packet the reader thread queued in the next `timeout`
     seconds."""
-    return wire_client.drain(bot, timeout)
+    # A reply window ends when the server has been quiet for `quiet` seconds
+    # rather than always burning the whole window; `timeout` stays the bound a
+    # missing reply is judged against. Requires the reader (started after each
+    # join below).
+    return wire_client.drain_quiet(bot, quiet=0.3, limit=timeout)
 def all_of(packets, pid):
     return [b for p, b in packets if p == pid]
 
@@ -640,6 +725,7 @@ def main():
         bot = Bot("MobBot", port)
         wire_client.record(bot, note="mobs: a zombie chasing, hitting, and dying to the player")
         bot.join()
+        bot.start_reader()
         packets = drain(bot, 1.2)
         for body in all_of(packets, 0x83):  # update_attributes carries the entity id
             bot.entity_id, _ = rd_varint(body, 0)
@@ -1445,7 +1531,25 @@ def main():
             if before_attack is not None:
                 before_attack()
             bot.send(CB_SB_ATTACK, varint(zombie["entity"]))
-            batch = drain(bot, 0.6)
+            # Poll rather than assert on one 0.6 s window: on a loaded box the
+            # server can be more than a tick behind this test's clock, and the
+            # blow still lands. Read until its damage event arrives (or 2.5 s
+            # passes), then keep the window open a little longer for the
+            # knockback position syncs step 8d reads out of the same batch.
+            batch = []
+            deadline = time.time() + 2.5
+            seen_damage = False
+            while time.time() < deadline:
+                part = drain(bot, 0.25)
+                batch.extend(part)
+                for body in all_of(part, CB_DAMAGE_EVENT):
+                    event = read_damage_event(body)
+                    if event["entity"] == zombie["entity"]:
+                        seen_damage = True
+                        break
+                if seen_damage:
+                    batch.extend(drain(bot, 0.3))
+                    break
             events = []
             for body in all_of(batch, CB_DAMAGE_EVENT):
                 event = read_damage_event(body)
@@ -1580,6 +1684,7 @@ def main():
         bot2 = Bot("SmashViewer", port)
         wire_client.record(bot2, note="mobs: the second client the smash sweeps")
         bot2.join()
+        bot2.start_reader()
         packets = drain(bot2, 1.2)
         for body in all_of(packets, 0x83):  # update_attributes carries the entity id
             bot2.entity_id, _ = rd_varint(body, 0)
@@ -1833,6 +1938,150 @@ def main():
         assert not any(d["type"] in (ET_ITEM, ET_EXPERIENCE_ORB) for d in drops), (
             f"a discard leaves no loot or orbs: {[d['type'] for d in drops]}")
         step("  OK the fallen pig was discarded (remove_entities, no death, no drops)")
+
+        # --- 8h. armour durability, and the Thorns entry ----------------------
+        # `Player.hurtArmor` -> `LivingEntity.doHurtEquipment` was the one part of
+        # the damage pipeline with no model at all: a worn piece never lost a
+        # point, which is also why the Thorns post_attack entry's
+        # `change_item_damage` (2 durability) was resolved and tested but never
+        # written back (docs/PHASE4.md, milestone G). Both are live now, and this
+        # step reads them off the wire — the wear's own slot resync.
+        #
+        # The piece is equipped with a *creative* slot write rather than by
+        # clicking, which is also how it arrives already enchanted: the creative
+        # screen's armour slots are menu slots 5..8 (head, chest, legs, feet) and
+        # the patch that packet carries is the *delimited* one a real client sends
+        # (`ItemStack.OPTIONAL_UNTRUSTED_STREAM_CODEC`), so one packet is one
+        # worn, enchanted chestplate.
+        step("-> a Thorns III diamond chestplate, equipped through the chest slot")
+        send_chat_command(bot, "gamemode creative")
+        assert "creative" in feedback(drain(bot, 0.8)).lower(), "not creative"
+        enchantments = varint(1) + varint(ENCHANT_THORNS) + varint(3)
+        bot.send(SB_SET_CREATIVE_SLOT,
+                 struct.pack(">h", MENU_CHEST_ARMOR) + varint(1)
+                 + varint(ITEM_DIAMOND_CHESTPLATE) + varint(1) + varint(0)
+                 + varint(COMPONENT_ENCHANTMENTS) + varint(len(enchantments))
+                 + enchantments)
+        worn = drain(bot, 0.6)
+        equipped = slot_stack(worn, MENU_CHEST_ARMOR)
+        assert equipped is not None, f"the write must be echoed: {worn}"
+        item, count, damage, ench = equipped
+        assert (item, count, damage) == (ITEM_DIAMOND_CHESTPLATE, 1, 0), equipped
+        assert ench == [(ENCHANT_THORNS, 3)], f"the piece arrives enchanted: {ench}"
+        step("  OK worn at 0 damage, Thorns III, and the echo carries the component")
+
+        # --- the wear, on a number the test controls --------------------------
+        # `/damage` is the one damage path with no attacker, so nothing here can
+        # fire Thorns and the durability movement is `hurtArmor` alone.
+        step("-> /damage 5 takes one point, then a windowed 20 takes three more")
+        send_chat_command(bot, "gamemode survival")
+        assert "survival" in feedback(drain(bot, 0.8)).lower(), "not survival"
+        # The fight steps left the player short; Instant Health puts the bar back
+        # so the two hits below are not what kills this run.
+        send_chat_command(bot, "effect give MobBot instant_health 3 10")
+        assert "Applied Instant health" in feedback(drain(bot, 0.6)), "no heal"
+        send_chat_command(bot, "damage MobBot 5 minecraft:player_attack")
+        first = drain(bot, 0.6)
+        assert "Applied 5 damage" in feedback(first), feedback(first)
+        assert chest_wear(first) == 1, (
+            f"5 damage is (int)max(1, 5/4) = one point: {chest_wear(first)}")
+        # The second hit arrives inside the invulnerability window (the survival
+        # clock is one packet — `PLUSMC_SURVIVAL_CLOCK=packet` — and the command
+        # above was the only packet since), so LivingEntity.hurt lands only the
+        # excess and `getDamageAfterArmorAbsorb` charges hurtArmor *that* number:
+        # (20 - 5) / 4 = 3 more points, where the command's own 20/4 = 5 would be
+        # a fifth of nothing the health bar ever saw.
+        send_chat_command(bot, "damage MobBot 20 minecraft:player_attack")
+        second = drain(bot, 0.6)
+        assert "Applied 20 damage" in feedback(second), feedback(second)
+        assert chest_wear(second) == 4, (
+            f"a windowed 20 lands 15, i.e. three more points: {chest_wear(second)}")
+        step("  OK the chestplate went 0 -> 1 -> 4: 5 landed, then the 15 of a "
+             "windowed 20")
+
+        # --- the thorns branch, on a real mob's melee ------------------------
+        # This is the path no test reached before: `drain_mob_damage` applies the
+        # mob's hit through the damage sink and then runs the victim-side
+        # post_attack entries, so the zombie takes `minecraft:thorns` *and* the
+        # chestplate takes the entry's own `change_item_damage` of 2.
+        step("-> a zombie's melee: one point a landed hit, two more a Thorns trigger")
+        send_chat_command(bot, "tp 0.5 64.0 0.5")
+        drain(bot, 0.3)
+        # Resistance IV so the ledger below cannot be cut short by a death. The
+        # reduction lands *after* the armour step in vanilla's order
+        # (getDamageAfterMagicAbsorb), so it does not touch what the armour is
+        # charged — which is exactly what this step is measuring.
+        send_chat_command(bot, "effect give MobBot resistance 999 4")
+        assert "Applied Resistance" in feedback(drain(bot, 0.6)), "no resistance"
+
+        def armed_zombie():
+            """One zombie on the ring, with the batch it arrived in."""
+            send_chat_command(bot, "mobs kill")
+            drain(bot, 0.4)
+            send_chat_command(bot, "summon zombie 1")
+            batch = drain(bot, 0.6)
+            spawned = [s for s in (read_spawn(b) for b in all_of(batch, CB_SPAWN_ENTITY))
+                       if s["type"] == ET_ZOMBIE]
+            assert spawned, f"no zombie spawn: {batch}"
+            return spawned[0], batch
+
+        ledger = {"wear": 4, "hits": 0, "thorns": 0}
+        for _attempt in range(4):
+            if ledger["thorns"]:
+                break
+            zombie, batch = armed_zombie()
+            for _slice in range(60):
+                tick(bot, 6)
+                batch = drain(bot, 0.25)
+                landed = thorns = 0
+                for body in all_of(batch, CB_DAMAGE_EVENT):
+                    event = read_damage_event(body)
+                    if event["entity"] == bot.entity_id and event["type"] == DMG_MOB_ATTACK:
+                        landed += 1
+                    if event["entity"] == zombie["entity"] and event["type"] == DMG_THORNS:
+                        # `new DamageSource(type, item.owner())`: the wearer is the
+                        # *cause*, which is what credits the kill to the player.
+                        assert event["cause"] == bot.entity_id, event
+                        thorns += 1
+                if landed or thorns:
+                    got = chest_wear(batch)
+                    assert got is not None, (
+                        "the wear prints its own slot resync: no chest slot here")
+                    want = ledger["wear"] + landed + 2 * thorns
+                    assert got == want, (
+                        f"one point a landed hit and two a Thorns trigger: {got} "
+                        f"!= {want} ({landed} hit(s), {thorns} trigger(s))")
+                    ledger["wear"] = got
+                    ledger["hits"] += landed
+                    ledger["thorns"] += thorns
+                died = any(eid == zombie["entity"] and event == ENTITY_EVENT_DEATH
+                           for eid, event in (read_entity_event(b)
+                                              for b in all_of(batch, CB_ENTITY_EVENT)))
+                if ledger["thorns"] or died:
+                    break
+        send_chat_command(bot, "mobs kill")
+        drain(bot, 0.4)
+        assert ledger["hits"] >= 1, "the zombie never landed a hit on the player"
+        assert ledger["thorns"] >= 1, (
+            f"Thorns III (45% a hit) never fired in {ledger['hits']} hits — the "
+            f"session's branch is unreached")
+        step(f"  OK {ledger['hits']} mob hit(s), {ledger['thorns']} Thorns trigger(s): "
+             f"the chestplate is at {ledger['wear']} damage")
+
+        # Leave the run as it was found: the resistance and the chestplate would
+        # both change the death step below (a Thorns piece can kill the zombie
+        # before it finishes the player off).
+        step("-> strip the plate and clear the effects for the step below")
+        send_chat_command(bot, "effect clear MobBot")
+        assert "Removed every effect" in feedback(drain(bot, 0.6)), "effects left"
+        send_chat_command(bot, "gamemode creative")
+        drain(bot, 0.5)
+        bot.send(SB_SET_CREATIVE_SLOT, struct.pack(">h", MENU_CHEST_ARMOR) + varint(0))
+        stripped = drain(bot, 0.6)
+        assert slot_stack(stripped, MENU_CHEST_ARMOR) == (0, 0, 0, []), stripped
+        send_chat_command(bot, "gamemode survival")
+        assert "survival" in feedback(drain(bot, 0.8)).lower(), "not survival"
+        step("  OK no effects, nothing worn")
 
         # --- 9. the mob can kill the player ----------------------------------
         # The other half of "players can fight": a hostile mob that keeps landing

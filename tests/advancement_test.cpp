@@ -21,11 +21,28 @@
 //     handlers promise "how many criteria it granted", so a multi-criterion
 //     event (a trim's recipe names one in each trim advancement; a cow's birth
 //     also matches the condition-less `bred`) must report two, not one;
+//   * the `location` trigger: of the pack's 66 location criteria, 60 are a bare
+//     `location.biomes` list and are resolved by the generator while the other
+//     six (structures, or an equipment/stepping_on sibling) stay flagged; one
+//     biome completes that biome's criterion of `adventuring_time` without
+//     completing the AND-of-55 advancement, and walking every biome the
+//     generated lists name does complete it;
+//   * the `enter_block` trigger: the pack's eleven criteria all name one block
+//     (ten `in_water` on the boat recipe advancements, `entered_end_gateway`),
+//     entering one grants exactly the criteria that name it, and a block no
+//     criterion names — or no block at all — grants none;
+//   * the `effects_changed` trigger: `nether/all_potions`' 17 effects and
+//     `nether/all_effects`' 34 are an "every one of them" test, so a set one
+//     effect short of the list grants nothing and the set with all of them
+//     completes the advancement; the trigger's third criterion,
+//     `kill_axolotl_target`, names only a `source` entity and never matches;
 //   * the visibility walk and the flush: earning `story/mine_stone` reveals
 //     its branch (the root, itself and the two nodes within the two-generation
 //     window) with `reset` set, and the next flush has nothing to say.
 #include <cstdio>
 #include <string>
+#include <string_view>
+#include <vector>
 
 #include "world/advancement.h"
 #include "world/inventory.h"
@@ -149,13 +166,19 @@ int main() {
     CHECK_STR(stone.items[2], "minecraft:cobblestone");
   }
 
-  // An unmodelled criterion is marked and never matches: the location triggers
-  // are the big family (210 criteria in all).
+  // An unmodelled criterion is marked and never matches: 137 of the 3,689 —
+  // the unmodelled trigger families plus the condition shapes the generator
+  // dropped. The `location` family used to be the big one (66 criteria); its 60
+  // biome ones are evaluated now (the location block below), the eleven
+  // `enter_block` ones and `nether`'s two `effects_changed` ones are too, and
+  // the rest (five location criteria naming `structures`, the
+  // `equipment`/`stepping_on` sibling, `kill_axolotl_target`'s `source`, the
+  // unmodelled trigger families) stay flagged.
   int unsupported = 0;
   for (int i = 0; i < kAdvancementCriteriaCount; ++i)
     if ((kAdvancementCriteria[i].flags & kAdvConditionUnsupported) != 0)
       ++unsupported;
-  CHECK_EQ(unsupported, 210);
+  CHECK_EQ(unsupported, 137);
 
   // ---- progress and requirements ------------------------------------------
   {
@@ -418,6 +441,224 @@ int main() {
       CHECK(other.is_done(*breed));
     if (all_animals != nullptr)
       CHECK(!other.is_done(*all_animals));
+  }
+
+  // ---- the `location` trigger ----------------------------------------------
+  {
+    // The pack's 66 `location` criteria are all one shape: a `player`
+    // `entity_properties` predicate whose own `minecraft:location` field carries
+    // a `biomes` holder set. Sixty of them are exactly that (55
+    // `adventuring_time` biomes plus the five nether ones) and the generator
+    // resolves each to a concrete biome key; the other six name `structures`, or
+    // a sibling `equipment`/`stepping_on` predicate this engine does not
+    // evaluate, and stay `kAdvConditionUnsupported` — a criterion never matches
+    // on a part of its predicate.
+    int location_criteria = 0, location_supported = 0, location_flagged = 0;
+    for (int i = 0; i < kAdvancementCriteriaCount; ++i) {
+      const GeneratedCriterion& criterion = kAdvancementCriteria[i];
+      if (criterion.biome_count != 0)
+        CHECK(criterion.biomes != nullptr);
+      if (criterion.trigger != kAdvTriggerLocation)
+        continue;
+      ++location_criteria;
+      if ((criterion.flags & kAdvConditionUnsupported) != 0) {
+        ++location_flagged;
+        continue;
+      }
+      ++location_supported;
+      CHECK(criterion.biomes != nullptr);
+      CHECK(criterion.biome_count > 0);
+    }
+    CHECK_EQ(location_criteria, 66);
+    CHECK_EQ(location_supported, 60);
+    CHECK_EQ(location_flagged, 6);
+
+    // One biome completes that biome's *own* criterion and not the advancement:
+    // `adventuring_time`'s 55 requirement sets are an AND of one biome each, so
+    // its progress counts one completed requirement and it stays open.
+    const GeneratedAdvancement* adventuring =
+        advancement_by_id("minecraft:adventure/adventuring_time");
+    CHECK(adventuring != nullptr);
+    PlayerAdvancements advancements;
+    CHECK_EQ(advancements.handle_location("minecraft:badlands"), 1u);
+    if (adventuring != nullptr) {
+      CHECK(!advancements.is_done(*adventuring));
+      const AdvancementProgress* progress = advancements.progress_of(*adventuring);
+      CHECK(progress != nullptr && progress->criterion_done("minecraft:badlands"));
+      CHECK_EQ(progress->completed_requirements(), 1);
+    }
+    // The same biome again is idempotent, and a biome no criterion names grants
+    // nothing — including the empty name a session without a world hands it.
+    CHECK_EQ(advancements.handle_location("minecraft:badlands"), 0u);
+    CHECK_EQ(advancements.handle_location("minecraft:the_void"), 0u);
+    CHECK_EQ(advancements.handle_location(""), 0u);
+
+    // Walking every biome the criteria name completes the advancement: the
+    // generated lists are the only input, so a biome the generator had dropped
+    // would leave it open.
+    if (adventuring != nullptr) {
+      const GeneratedAdvancement& adv = *adventuring;
+      PlayerAdvancements walker;
+      std::size_t granted = 0;
+      for (int c = 0; c < adv.criteria_count; ++c) {
+        const GeneratedCriterion& criterion = kAdvancementCriteria[adv.criteria_first + c];
+        CHECK_EQ(criterion.biome_count, 1); // one biome per criterion in the pack
+        if (criterion.biome_count != 1)
+          continue;
+        granted += walker.handle_location(criterion.biomes[0]);
+      }
+      CHECK_EQ(granted, 55);
+      CHECK(walker.is_done(adv));
+    }
+
+    // The nether five are the same shape with an AND of five — and the walk's
+    // last one completes the advancement, which is what the session's pending
+    // queue announces.
+    const GeneratedAdvancement* explore_nether =
+        advancement_by_id("minecraft:nether/explore_nether");
+    CHECK(explore_nether != nullptr);
+    PlayerAdvancements nether;
+    CHECK_EQ(nether.handle_location("minecraft:nether_wastes"), 1u);
+    CHECK_EQ(nether.handle_location("minecraft:soul_sand_valley"), 1u);
+    CHECK_EQ(nether.handle_location("minecraft:crimson_forest"), 1u);
+    CHECK_EQ(nether.handle_location("minecraft:warped_forest"), 1u);
+    // Four of the five leaves the AND open, so nothing has completed yet.
+    CHECK(nether.completed().empty());
+    CHECK_EQ(nether.handle_location("minecraft:basalt_deltas"), 1u);
+    if (explore_nether != nullptr) {
+      CHECK(nether.is_done(*explore_nether));
+      CHECK_EQ(nether.completed().size(), 1u);
+      if (!nether.completed().empty())
+        CHECK(nether.completed()[0] == explore_nether);
+    }
+  }
+
+  // ---- the `enter_block` trigger -------------------------------------------
+  {
+    // The pack's eleven `enter_block` criteria all name one block and nothing
+    // else: ten `in_water` criteria on the boat recipe advancements (each boat's
+    // advancement has that one criterion) and `end/enter_end_gateway`'s
+    // `entered_end_gateway`. The generator models no other shape, so every one
+    // of them is earnable and none is flagged — before this slice the ten boat
+    // advancements could not be completed at all.
+    int enter_block_criteria = 0, enter_block_water = 0, enter_block_flagged = 0;
+    for (int i = 0; i < kAdvancementCriteriaCount; ++i) {
+      const GeneratedCriterion& criterion = kAdvancementCriteria[i];
+      if (criterion.block_count != 0)
+        CHECK(criterion.blocks != nullptr);
+      if (criterion.trigger != kAdvTriggerEnterBlock)
+        continue;
+      ++enter_block_criteria;
+      if ((criterion.flags & kAdvConditionUnsupported) != 0) {
+        ++enter_block_flagged;
+        continue;
+      }
+      CHECK_EQ(criterion.block_count, 1);
+      if (criterion.block_count == 1 && std::string(criterion.blocks[0]) == "minecraft:water")
+        ++enter_block_water;
+    }
+    CHECK_EQ(enter_block_criteria, 11);
+    CHECK_EQ(enter_block_flagged, 0);
+    CHECK_EQ(enter_block_water, 10);
+
+    // Entering water grants exactly the criteria that name water — the ten boat
+    // recipe advancements (each is one OR set of that one criterion) complete,
+    // and the end gateway's does not.
+    PlayerAdvancements advancements;
+    const std::string_view water[] = {"minecraft:water"};
+    CHECK_EQ(advancements.handle_enter_block(water), 10u);
+    const GeneratedAdvancement* oak_boat =
+        advancement_by_id("minecraft:recipes/transportation/oak_boat");
+    const GeneratedAdvancement* gateway = advancement_by_id("minecraft:end/enter_end_gateway");
+    CHECK(oak_boat != nullptr && gateway != nullptr);
+    if (oak_boat != nullptr)
+      CHECK(advancements.is_done(*oak_boat));
+    if (gateway != nullptr)
+      CHECK(!advancements.is_done(*gateway));
+    // The same block again is idempotent, a block no criterion names grants
+    // nothing, and neither does the empty set — the tick a box covers no
+    // non-air block, which vanilla's own `state.isAir()` skip turns into no
+    // `onInsideBlock` call at all.
+    CHECK_EQ(advancements.handle_enter_block(water), 0u);
+    const std::string_view stone[] = {"minecraft:stone", "minecraft:lava"};
+    CHECK_EQ(advancements.handle_enter_block(stone), 0u);
+    CHECK_EQ(advancements.handle_enter_block({}), 0u);
+    // A tick's set can hold both: entering water and an end gateway at once
+    // grants every criterion either block names.
+    const std::string_view both[] = {"minecraft:water", "minecraft:end_gateway"};
+    PlayerAdvancements pair;
+    CHECK_EQ(pair.handle_enter_block(both), 11u);
+    if (gateway != nullptr)
+      CHECK(pair.is_done(*gateway));
+  }
+
+  // ---- the `effects_changed` trigger ---------------------------------------
+  {
+    int effects_criteria = 0, effects_flagged = 0;
+    for (int i = 0; i < kAdvancementCriteriaCount; ++i) {
+      const GeneratedCriterion& criterion = kAdvancementCriteria[i];
+      if (criterion.effect_count != 0)
+        CHECK(criterion.effects != nullptr);
+      if (criterion.trigger != kAdvTriggerEffectsChanged)
+        continue;
+      ++effects_criteria;
+      if ((criterion.flags & kAdvConditionUnsupported) != 0)
+        ++effects_flagged;
+    }
+    CHECK_EQ(effects_criteria, 3);
+    CHECK_EQ(effects_flagged, 1); // kill_axolotl_target, whose only field is `source`
+
+    const GeneratedAdvancement* all_potions = advancement_by_id("minecraft:nether/all_potions");
+    const GeneratedAdvancement* all_effects = advancement_by_id("minecraft:nether/all_effects");
+    CHECK(all_potions != nullptr && all_effects != nullptr);
+    if (all_potions != nullptr && all_effects != nullptr) {
+      const GeneratedCriterion& potions = kAdvancementCriteria[all_potions->criteria_first];
+      CHECK_EQ(potions.trigger, kAdvTriggerEffectsChanged);
+      CHECK_EQ(potions.effect_count, 17);
+      // `MobEffectsPredicate.matches` is an "every effect named" test, so a set
+      // one short of the list matches nothing at all.
+      std::vector<std::string_view> active;
+      for (uint16_t i = 0; i + 1 < potions.effect_count; ++i)
+        active.push_back(potions.effects[i]);
+      PlayerAdvancements advancements;
+      CHECK_EQ(advancements.handle_effects_changed(active), 0u);
+      CHECK(!advancements.is_done(*all_potions));
+      active.push_back(potions.effects[potions.effect_count - 1]);
+      CHECK_EQ(advancements.handle_effects_changed(active), 1u);
+      CHECK(advancements.is_done(*all_potions));
+      CHECK_EQ(advancements.completed().size(), 1u);
+      if (!advancements.completed().empty())
+        CHECK(advancements.completed()[0] == all_potions);
+      // The same set again grants nothing (the criterion is already obtained),
+      // an empty set matches nothing, and these seventeen are not the
+      // thirty-four `nether/all_effects` wants.
+      CHECK_EQ(advancements.handle_effects_changed(active), 0u);
+      CHECK_EQ(advancements.handle_effects_changed({}), 0u);
+      CHECK(!advancements.is_done(*all_effects));
+
+      // The whole thirty-four completes `nether/all_effects` — and, in the same
+      // event, `nether/all_potions` too, because the seventeen that advancement
+      // names are a subset of the thirty-four (vanilla has the same two
+      // criteria on one event) — and still leaves `kill_axolotl_target` open:
+      // its only condition is the `source` entity no sink in this engine
+      // carries, so it is flagged and never matches.
+      const GeneratedCriterion& everything = kAdvancementCriteria[all_effects->criteria_first];
+      CHECK_EQ(everything.effect_count, 34);
+      const std::vector<std::string_view> full(everything.effects,
+                                               everything.effects + everything.effect_count);
+      PlayerAdvancements walker;
+      CHECK_EQ(walker.handle_effects_changed(full), 2u);
+      CHECK(walker.is_done(*all_effects));
+      CHECK(walker.is_done(*all_potions));
+      const GeneratedAdvancement* axolotl =
+          advancement_by_id("minecraft:husbandry/kill_axolotl_target");
+      CHECK(axolotl != nullptr);
+      if (axolotl != nullptr) {
+        CHECK(!walker.is_done(*axolotl));
+        CHECK((kAdvancementCriteria[axolotl->criteria_first].flags &
+               kAdvConditionUnsupported) != 0);
+      }
+    }
   }
 
   // ---- the selected tab ----------------------------------------------------

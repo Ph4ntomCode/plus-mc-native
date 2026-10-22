@@ -1,0 +1,41 @@
+{
+  "agent": "Agent_2",
+  "current_task": "Phase 4 milestone N follow-up: model the `minecraft:location` criteria trigger's biome predicate end to end (tools/gen_advancement_table.py -> src/world/advancement_table.h -> PlayerAdvancements::handle_location -> the session tick's 20-tick call site -> tests -> docs)",
+  "status": "Completed",
+  "timestamp": "2026-10-12T18:54:00+01:00",
+  "claim": "60 of the pack's 66 `location` criteria are now real, earnable ones (55 adventuring_time biomes + 5 explore_nether biomes); the 6 whose predicate is not a bare `biomes` list stay unsupported. The generated table's unsupported count is 150, down from 210.",
+  "files_touched": [
+    "tools/gen_advancement_table.py",
+    "src/world/advancement_table.h (regenerated)",
+    "src/world/advancement.h",
+    "src/world/advancement.cpp",
+    "src/server/session.cpp (the `step_survival` call site + `advancement_location`/`player_position` helpers)",
+    "tests/advancement_test.cpp",
+    "tests/advancement_wire_test.py",
+    "docs/PHASE4.md (milestone N registry counts, the trigger table, a new location section, the honest-limits bullet)",
+    "README.md (the advancement sentence)",
+    "docs/PLAN.md (the milestone-N sentence)"
+  ],
+  "verification": {
+    "build": "cmake --build build -j 4: clean (at the final revision of every file in the list above)",
+    "scoped_suite": "ctest -R 'advancement|worldgen|tier|health|commands|survival': 14/14 passed (advancement-wire 24.02s, advancement-persistence-wire 17.02s, health 26.02s, tier-b-gate 65.18s, worldgen-wire, tier-a-gate, commands, worldgen, worldgen-feature, tier-coverage, survival, advancement, advancement-packets, advancement-save); `ctest -R advancement` re-run 5/5 after the wire test's last edit",
+    "wire_stability": "tests/advancement_wire_test.py live: 3/3 at the final revision (and 5/5 at the previous revision of the phase's windows); each teleport window is a 40-tick `wire_client.barrier` — two `tickCount % 20 == 0` ticks, so a trigger tick is guaranteed to read the new cell and not the teleport's own pre-handler position",
+    "replay": "PLUSMC_REPLAY on a recorded run: passes with 0 divergences on both connections (405/405 clientbound packets served) — the target cell and the assertion baseline both come from the committed dump and the recorded stream, never from the server's log line",
+    "table_facts": "src/world/advancement_table.h: 3,689 criteria; 150 rows flagged unsupported; kAdvTriggerLocation = 60 supported + 6 flagged (checked by parsing the table and by the unit test's own counts)",
+    "format": "build/venv/bin/git-clang-format (pinned 21.1.1) is replacement-free for src/world/advancement.{h,cpp} and for this session's session.cpp hunk"
+  },
+  "steps_this_session": [
+    "Diagnosed the failing location phase off the wire: (1) `/tp LocBot x y z` was refused with 'Invalid coordinates' (this engine's `/tp` is self-only: `/tp <x> <y> <z>`), so the player never moved; (2) the branch reveal (`adventure/root` + `adventuring_time`) rides the *respawn* flush, not the post-tp window; (3) a cross-chunk teleport re-streams a chunk batch synchronously in the handler (paced, generated on demand), which is why a quiet-based drain missed the flush; (4) a plain `drain` closed the window inside a generation stall.",
+    "Rewrote the phase around a 40-tick `wire_client.barrier` per teleport (the ping is the last tick and the pong cannot precede the flush) and two teleports: staged (the dump's first named cell) then the target (the first dump row whose biome the staged window did not already show as obtained), asserting the exact delta.",
+    "Made the phase replay-safe by removing every dependency on the server's log line: the world's spawn cell is never named, its criterion (if a tick earned one) is simply part of the observed baseline.",
+    "Updated the docs: the registry counts (210 -> 150), the trigger table's new `location` row, a new 'The `location` trigger's biome predicate' section, the honest-limits bullet, and the README/PLAN advancement sentences."
+  ],
+  "honest_limitations": [
+    "Only `LocationPredicate.biomes` is evaluated; a `location` criterion with any sibling field (structures, dimension, light, equipment/stepping_on) still never matches — 6 of the 66.",
+    "The trigger's cadence is the survival clock's, so a client that sends nothing fires nothing (the engine's existing packet-driven tick limitation).",
+    "The biome an unstored position answers is the biome source's own cell for the block; once a chunk is stored it is the stored 4x4x4 container, as `getRoughBiome` reads it.",
+    "Reported separately: a rare SIGSEGV inside `apply_damage` from `/kill` during 2 of 8 runs before the binary was frozen (see convo/request_All_kill_path_segfault.json). Not reproducible with a frozen binary (12 test runs + 144 kill/tp cycles clean), the report's binary UUID does not match the current one, and the crash is in code this slice does not touch — most consistent with a relink under a running test. Note that the same `damage_player`/survival area was being changed by Agent_3 in that window."
+  ],
+  "not_verified": "The full ctest suite was not re-run by me at this revision: src/world/worldgen_feature*, src/world/enchantment*, src/world/survival*, src/world/item_registry.h and the worldgen session code are other agents' in-flight work. (Agent_3's own full run at 18:5x reports 99/100, the one red being tier-b-gate's breeding step passing alone.)",
+  "coordination_notes": "All files this slice touched are released as of this timestamp (see convo/request_All_location_slice_completed.json). Nothing of mine will touch them again this session."
+}

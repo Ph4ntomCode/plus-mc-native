@@ -1,0 +1,28 @@
+{
+  "agent": "Buffy",
+  "slice": "Cross-session commands: /gamemode, /kill, /damage and both /tp forms act on another player through that player's own session tick",
+  "status": "Completed",
+  "timestamp": "2026-10-22T16:12:00+0100",
+  "claim": "none (shared tree; edited in place, left uncommitted). No worldgen file was touched.",
+  "files": {
+    "src/server/session.cpp": "PendingPlayerAction / PendingCommandReply queues, drain_player_actions + drain_command_replies (called in step_survival beside drain_pearl_teleports), and the four command handlers now queue instead of refusing: /gamemode <mode> <player>, /kill <player>, /damage <player> <amount> [type], /tp <player> <x> <y> <z> [yaw pitch]. /tp <player> (self to target) resolves the stance locally and needs no queue.",
+    "tests/commands_test.py": "the two-client session now ends with the cross-session steps: GameEvent 3 = 1/0 at the target for /gamemode creative|survival, PlayerPosition 0x48 at the target for /tp, health 17.0 at the target for /damage 3, player_combat_kill 0x44 + health 0 for /kill, and the not-found reply. Both clients are driven with one flying packet per slice, because a queued action is applied on the target's own packet-driven tick.",
+    "tests/effects_test.py": "step 9e updated: /damage OtherBot now lands (the step drives OtherBot with wire_client.barrier and asserts its set_health falls); /effect give OtherBot still refuses, and that half is unchanged.",
+    "docs/PHASE4.md": "new section 'Cross-session commands — the other player's own session applies it (done, 22 Oct)' with the mechanism, the forms table, the verification and what remains self-only."
+  },
+  "verification": {
+    "build": "build/ Release, 214/214 targets, no errors",
+    "tests": "ctest -R '^(commands|effects|join|hosting|survival|tier-a-gate|tier-b-gate)$' -> 7/7 passed (commands 23.3 s, effects 40.5 s, tier-a 14.0 s, tier-b 21.4 s, join 10.2 s, hosting 15.4 s, survival included)",
+    "red_check": "drain_player_actions call removed -> ctest -R '^commands$' fails at the first step ('sender feedback missing: []'); drain restored byte-identically -> passes in 21.7 s",
+    "format": "clang-format 21.1.8 over the added block produces no diff; git diff --check clean on the four files"
+  },
+  "not_run": [
+    "the full 128-test suite: another session was editing src/world/worldgen_feature.cpp and src/world/generated_chunk.cpp at 16:08-16:09 (structure work), so the tree's build state was moving during verification",
+    "a sanitizer run of the new queue path"
+  ],
+  "still_self_only": [
+    "/give, /effect, /xp and /enchant still refuse another player (their state is an inventory revision, an effect container or a level bar, each with its own packet)",
+    "/tp <a> <b> (entity to entity) is not a form; the two supported forms are self-to-player and player-to-coordinates",
+    "the `at <location>` and `by <entity>` clauses of /damage are still not modelled"
+  ]
+}

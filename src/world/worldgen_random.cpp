@@ -111,7 +111,9 @@ constexpr uint64_t kLegacyMultiplier = 25214903917ull;
 constexpr uint64_t kLegacyIncrement = 11ull;
 }  // namespace
 
-WgLegacyRandom::WgLegacyRandom(int64_t seed) {
+WgLegacyRandom::WgLegacyRandom(int64_t seed) { set_seed(seed); }
+
+void WgLegacyRandom::set_seed(int64_t seed) {
   seed_ = (static_cast<uint64_t>(seed) ^ 0x5DEECE66Dull) & kLegacyModulusMask;
 }
 

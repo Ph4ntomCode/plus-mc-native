@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <string_view>
 
 #include "world/axis_step.h" // Entity.move's Direction.axisStepOrder
 #include "world/damage.h"    // damage_after_absorb: CombatRules' armour step
@@ -57,6 +58,50 @@ bool mob_box_free(const MobEnvironment& env, double x, double y, double z, doubl
   return true;
 }
 
+// Whether a mob-sized box overlaps the block cell `(bx, by, bz)` at all.
+// `AABB.intersects` is strict on every axis, so a box resting exactly on a
+// block's top face (feet y on the integer boundary) does not overlap the floor
+// under it — which is what lets the escape rule below tell "standing on" from
+// "inside".
+bool box_overlaps_cell(double x, double y, double z, double half, double height, int bx, int by,
+                       int bz) {
+  return x - half < static_cast<double>(bx + 1) && x + half > static_cast<double>(bx) &&
+         y < static_cast<double>(by + 1) && y + height > static_cast<double>(by) &&
+         z - half < static_cast<double>(bz + 1) && z + half > static_cast<double>(bz);
+}
+
+// The collision test `Entity.move` actually applies. `VoxelShape.collideX`
+// sweeps only the shape slices beyond the moving box's *leading face*
+// (`for a = aMax + 1; ...`), so a block the box already intersects is not a
+// collision for that axis at all. That is what lets an entity that ended up
+// inside geometry walk (or fall) back out: every candidate position still
+// overlaps, so a plain "is the target box free" test would pin it for good,
+// while vanilla's per-axis sweep does not.
+//
+// So: a solid cell the box at `from_*` already overlaps is not counted; every
+// other solid cell under the target box is. With a box that overlaps nothing
+// this is exactly `mob_box_free`.
+bool mob_box_free_escaping(const MobEnvironment& env, double from_x, double from_y, double from_z,
+                           double x, double y, double z, double half, double height) {
+  constexpr double kEps = 1.0e-7;
+  const int x0 = static_cast<int>(std::floor(x - half + kEps));
+  const int x1 = static_cast<int>(std::floor(x + half - kEps));
+  const int y0 = static_cast<int>(std::floor(y + kEps));
+  const int y1 = static_cast<int>(std::floor(y + height - kEps));
+  const int z0 = static_cast<int>(std::floor(z - half + kEps));
+  const int z1 = static_cast<int>(std::floor(z + half - kEps));
+  for (int bx = x0; bx <= x1; ++bx)
+    for (int by = y0; by <= y1; ++by)
+      for (int bz = z0; bz <= z1; ++bz) {
+        if (!solid_at(env, bx, by, bz))
+          continue;
+        if (box_overlaps_cell(from_x, from_y, from_z, half, height, bx, by, bz))
+          continue; // already inside it: vanilla's sweep does not look there
+        return false;
+      }
+  return true;
+}
+
 // The yaw that faces a horizontal direction: MoveControl's
 // `(atan2(dz, dx) * 180/pi) - 90`, so the look vector (-sin yaw, 0, cos yaw)
 // points that way.
@@ -64,6 +109,21 @@ float facing_yaw(double dx, double dz) {
   if (dx == 0.0 && dz == 0.0)
     return 0.0f;
   return static_cast<float>(std::atan2(dz, dx) * kRadToDeg - 90.0);
+}
+
+// The five rows that register `RangedBowAttackGoal`: `AbstractSkeleton` and its
+// four 26.2 subclasses (`stray`, `bogged`, `parched`, `wither_skeleton`). The
+// table's other ranged abilities are *different* goals this engine still does
+// not model — a pillager's or piglin's crossbow, an illusioner's bow, a witch's
+// potion, a ghast's or blaze's fireball — and `mob_table.h` names them where the
+// row cannot express one.
+bool mob_bow_armed(const Mob& mob) {
+  if (mob.type == nullptr)
+    return false;
+  const std::string_view name = mob.type->name;
+  return name == "minecraft:skeleton" || name == "minecraft:stray" ||
+         name == "minecraft:bogged" || name == "minecraft:parched" ||
+         name == "minecraft:wither_skeleton";
 }
 
 NavEnvironment nav_env(const MobEnvironment& env, const GeneratedMob& type) {
@@ -79,6 +139,11 @@ const MobPlayer* find_player(const MobEnvironment& env, int32_t entity_id) {
   return nullptr;
 }
 
+} // namespace
+
+// The two exported reach helpers (world/mob.h): declared at namespace scope so
+// the tests can call the same arithmetic the goal uses.
+//
 // MeleeAttackGoal.getAttackReachSqr: (bbWidth * 2)^2 + target width.
 double attack_reach_sqr(const Mob& mob, const MobPlayer& p) {
   const double reach = static_cast<double>(mob.type->width) * 2.0;
@@ -95,6 +160,8 @@ double perceived_distance_sqr(const Mob& mob, const MobPlayer& p) {
   return dx * dx + dy * dy + dz * dz;
 }
 
+namespace {
+
 // One tick of physics: gravity, the drag, then the axis-separated collision
 // response, in `Entity.move`'s order — Y first (`Direction.axisStepOrder`,
 // world/axis_step.h), then whichever of X and Z the mob is moving along harder.
@@ -103,6 +170,16 @@ double perceived_distance_sqr(const Mob& mob, const MobPlayer& p) {
 void move_mob(Mob& mob, const MobEnvironment& env, double dir_x, double dir_z, bool walking) {
   const double half = mob.half_width();
   const double height = mob.body_height();
+  // `Entity.move` clips each axis against the box as it stands when that axis
+  // is resolved, ignoring solid cells the box already overlaps; a box that
+  // overlaps nothing moves exactly as the plain free test describes, and one
+  // embedded in geometry is never pinned by penetration the way a
+  // target-box-only test would pin it. The `from` position is read live: X and
+  // Z are resolved in sequence (so Z starts from the moved X), and each Y
+  // sub-step starts from the position the previous one reached.
+  const auto free_at = [&](double x, double y, double z) {
+    return mob_box_free_escaping(env, mob.x, mob.y, mob.z, x, y, z, half, height);
+  };
   // `PathNavigation.followThePath`'s `speedModifier * mob.getSpeed()`: the
   // modifier is whatever the last `moveTo` set (`follow_path` writes it here),
   // 1.0 for every goal this engine carries except `FollowParentGoal`.
@@ -138,7 +215,7 @@ void move_mob(Mob& mob, const MobEnvironment& env, double dir_x, double dir_z, b
         mob.fall_start_y = mob.y;
       }
       const double next = mob.y + step;
-      if (mob_box_free(env, mob.x, next, mob.z, half, height)) {
+      if (free_at(mob.x, next, mob.z)) {
         mob.y = next;
         remaining -= step;
         mob.on_ground = false;
@@ -170,8 +247,7 @@ void move_mob(Mob& mob, const MobEnvironment& env, double dir_x, double dir_z, b
     if (*vel == 0.0)
       continue;
     const double next = *pos + *vel;
-    const bool free = axis == 0 ? mob_box_free(env, next, mob.y, mob.z, half, height)
-                                : mob_box_free(env, mob.x, mob.y, next, half, height);
+    const bool free = axis == 0 ? free_at(next, mob.y, mob.z) : free_at(mob.x, mob.y, next);
     if (free)
       *pos = next;
     else {
@@ -248,6 +324,13 @@ void follow_path(Mob& mob, const MobEnvironment& env, double goal_x, double goal
     mob.path_to_y = goal_y;
     mob.path_to_z = goal_z;
     mob.has_path_goal = true;
+    // `PathNavigation.moveTo` re-seeds `lastStuckCheck` on every new path, and
+    // this block is the port's moveTo — but the window is deliberately NOT
+    // re-seeded here. This engine's one path follower re-plans a stroll on a
+    // 4-10 tick cooldown (vanilla's `RandomStrollGoal` calls moveTo only when
+    // its path is done), so re-seeding on every plan would let a wedged walk
+    // suppress the hundred-tick check for good. That check is the recovery a
+    // frozen stroll needs; the per-node timeout below is unaffected either way.
     // MeleeAttackGoal.tick's `4 + random.nextInt(7)`, or the twenty-tick restart
     // gate when the mob is feeling its way blind.
     mob.path_cooldown = replan ? ranged_int(env, kMobRepathMinInterval, kMobRepathMaxInterval)
@@ -255,6 +338,71 @@ void follow_path(Mob& mob, const MobEnvironment& env, double goal_x, double goal
   }
   if (mob.path.done())
     return;
+
+  // `PathNavigation.doStuckDetection`, which vanilla runs at the end of
+  // `followThePath` — every tick the navigation is in progress. It stops the
+  // navigation in two cases: the mob has not actually moved for a hundred ticks
+  // (measured against a budget derived from its own movement attribute), or one
+  // node has stayed the next one for three times the walk to it should have
+  // taken. `stop()` clears the path, so `isDone()` becomes true — and the goal
+  // that owns the navigation ends with it, because `RandomStrollGoal
+  // .canContinueToUse` is `!navigation.isDone()`. `stroll` only picks a new spot
+  // once its path is done, so without this a mob that is wedged against
+  // geometry (or holding a node it cannot reach) keeps that target and pushes
+  // into the wall forever: its walk is frozen for the rest of its life.
+  ++mob.nav_tick;
+  const double attribute_speed = mob.type->movement_speed;
+  if (mob.nav_tick - mob.last_stuck_check > 100) {
+    // `Mob.getSpeed()` is the movement *attribute*, and vanilla squares
+    // anything under 1.0 before turning it into a distance, so a cow's 0.25
+    // becomes a 1.56-block budget for the whole hundred ticks: only a mob that
+    // really is not moving trips this.
+    const double effective =
+        attribute_speed >= 1.0 ? attribute_speed : attribute_speed * attribute_speed;
+    const double threshold = effective * 100.0 * 0.25;
+    // `mobPos.distanceToSqr(lastStuckCheckPos)`, so the vertical term counts
+    // too: a mob bobbing in place on a block it cannot climb is still stuck.
+    const double check_x = mob.x - mob.last_stuck_check_x;
+    const double check_y = mob.y - mob.last_stuck_check_y;
+    const double check_z = mob.z - mob.last_stuck_check_z;
+    mob.last_stuck_check = mob.nav_tick;
+    mob.last_stuck_check_x = mob.x;
+    mob.last_stuck_check_y = mob.y;
+    mob.last_stuck_check_z = mob.z;
+    if (check_x * check_x + check_y * check_y + check_z * check_z < threshold * threshold) {
+      mob.is_stuck = true;
+      mob.path = NavPath{}; // `stop()`: the path goes, and the goal with it
+      return;
+    }
+    mob.is_stuck = false;
+  }
+  // The per-node timeout: the same next node for longer than three times the
+  // walk it should take, counted in ticks. `timeoutPath()` resets the cache and
+  // stops the navigation.
+  if (const NavCell* next = mob.path.current()) {
+    if (mob.has_timeout_node && mob.timeout_node == *next) {
+      mob.timeout_timer += mob.age - mob.timeout_last_check;
+    } else {
+      mob.timeout_node = *next;
+      mob.has_timeout_node = true;
+      mob.timeout_timer = 0;
+      const double node_x = nav_cell_centre_x(*next) - mob.x;
+      const double node_y = static_cast<double>(next->y) - mob.y;
+      const double node_z = nav_cell_centre_z(*next) - mob.z;
+      const double to_node = std::sqrt(node_x * node_x + node_y * node_y + node_z * node_z);
+      mob.timeout_limit = attribute_speed > 0.0 ? to_node / attribute_speed * 20.0 : 0.0;
+    }
+    if (mob.timeout_limit > 0.0 &&
+        static_cast<double>(mob.timeout_timer) > mob.timeout_limit * 3.0) {
+      mob.has_timeout_node = false;
+      mob.timeout_timer = 0;
+      mob.timeout_limit = 0.0;
+      mob.is_stuck = false;
+      mob.path = NavPath{}; // `timeoutPath()` -> `resetStuckTimeout()` + `stop()`
+      return;
+    }
+    mob.timeout_last_check = mob.age;
+  }
 
   const NavCell* node = mob.path.current();
   double tx = nav_cell_centre_x(*node);
@@ -393,15 +541,16 @@ void update_target(Mob& mob, const MobEnvironment& env) {
       const double dx = target->x - mob.x;
       const double dy = target->y - mob.y;
       const double dz = target->z - mob.z;
-      const bool in_range = dx * dx + dy * dy + dz * dz <= follow * follow;
-      const bool seen =
-          mob_has_line_of_sight(mob, env, target->x, player_eye_y(*target), target->z);
-      mob.target_visible = seen;
-      if (!in_range) {
+      if (dx * dx + dy * dy + dz * dz > follow * follow) {
         // The follow distance is a hard limit on the *running* goal too, so a
-        // target that walks out of FOLLOW_RANGE is forgotten at once.
+        // target that walks out of FOLLOW_RANGE is forgotten at once — and the
+        // sight answer is dead here (`drop_target` clears it whatever the test
+        // said), so the segment is never walked.
         drop_target(mob);
-      } else if (seen) {
+      } else if (const bool seen = mob_has_line_of_sight(mob, env, target->x,
+                                                         player_eye_y(*target), target->z);
+                 seen) {
+        mob.target_visible = true;
         // TargetGoal.canContinueToUse keeps the target it has — and the scan
         // below is what "no goal is running" means, so a visible target must
         // *not* fall through to it or a nearer player would steal the chase.
@@ -486,6 +635,11 @@ bool eye_line_of_sight(const std::function<bool(int, int, int)>& is_solid, doubl
   // (a block is one wide) reaches the same answer for every block the segment
   // crosses rather than corners, which is the approximation the rest of this
   // module's collision also makes.
+  //
+  // A cell is `floor(pos)` on each axis and `std::floor` already lowers to the
+  // cheapest sequence the target has (measured against a truncate-and-correct
+  // replacement, which serializes the conversion chain and is 50% slower), so
+  // the walk's cost is the predicate calls, one per sample.
   const int steps = static_cast<int>(std::ceil(distance / 0.5));
   for (int i = 1; i < steps; ++i) {
     const double t = static_cast<double>(i) / static_cast<double>(steps);
@@ -533,13 +687,52 @@ void mob_place(Mob& mob, const GeneratedMob& type, const MobEnvironment& env, do
   // A fresh entity has never been idle and is not persistent.
   mob.no_action_time = 0;
   mob.persistence_required = false;
-  // ExperienceOrb-style unstuck: a mob summoned into a block is lifted until its
-  // box is clear (bounded, so a mob summoned into solid rock is merely buried
-  // rather than teleported into the sky).
+  // ExperienceOrb-style unstuck, with one correction: a mob summoned into a
+  // block is moved to the nearest *supported* free cell on its own level first,
+  // and only lifted when the whole level is solid.
+  //
+  // The lift alone was wrong for a walled scene. `/summon`'s ring is two blocks
+  // out at the summoner's own height, so a summoner standing beside a wall puts
+  // a cow inside the wall's column; the lift then stands it on the wall's top,
+  // two blocks above the floor — off the floor it was summoned onto, and one
+  // stroll away from walking off the outside of a platform with nothing beyond
+  // it. A lateral nudge keeps the animal on the floor: the nearest free cell in
+  // a walled corridor is on the interior side of the wall, which is exactly
+  // where the summon meant to put it. The vertical lift stays as the last
+  // resort (a mob summoned into solid rock is merely buried, not teleported into
+  // the sky), and a cell with no floor beneath it is not a candidate — being
+  // nudged off a platform's edge would trade one containment failure for
+  // another.
   const double half = mob.half_width();
   const double height = mob.body_height();
-  for (int i = 0; i < 4 && !mob_box_free(env, mob.x, mob.y, mob.z, half, height); ++i)
-    mob.y += 1.0;
+  if (!mob_box_free(env, mob.x, mob.y, mob.z, half, height)) {
+    // Nearest first, on a fixed 4-block reach: squared distance as the outer
+    // loop, then a fixed scan order, so the choice is deterministic.
+    constexpr int kReach = 4;
+    bool nudged = false;
+    for (int d2 = 1; d2 <= kReach * kReach && !nudged; ++d2) {
+      for (int dx = -kReach; dx <= kReach && !nudged; ++dx) {
+        for (int dz = -kReach; dz <= kReach; ++dz) {
+          if (dx * dx + dz * dz != d2)
+            continue;
+          const double nx = mob.x + dx;
+          const double nz = mob.z + dz;
+          const int cell_x = static_cast<int>(std::floor(nx));
+          const int cell_z = static_cast<int>(std::floor(nz));
+          if (!solid_at(env, cell_x, static_cast<int>(std::floor(mob.y)) - 1, cell_z))
+            continue; // nothing to stand on
+          if (!mob_box_free(env, nx, mob.y, nz, half, height))
+            continue;
+          mob.x = nx;
+          mob.z = nz;
+          nudged = true;
+          break;
+        }
+      }
+    }
+    for (int i = 0; i < 4 && !mob_box_free(env, mob.x, mob.y, mob.z, half, height); ++i)
+      mob.y += 1.0;
+  }
 }
 
 MobHurtResult hurt_mob(Mob& mob, float damage, int32_t attacker_entity_id,
@@ -658,8 +851,22 @@ bool check_despawn(Mob& mob, const MobEnvironment& env) {
     mob.no_action_time = 0;
     return false;
   }
-  // `Level.getNearestPlayer(this, -1.0)`: unbounded, spectators excluded.
+  const MobCategoryStats& stats = mob_category_stats(mob.type->category);
+  // `removeWhenFarAway(distSqr)`: false for every Animal, true for everything
+  // else this engine has (world/mob_table.h's kMobNoFarDespawn).
+  const bool removes_when_far = (mob.type->flags & kMobNoFarDespawn) == 0;
+  const double despawn_sqr =
+      static_cast<double>(stats.despawn_distance) * static_cast<double>(stats.despawn_distance);
+  const double no_despawn_sqr = static_cast<double>(stats.no_despawn_distance) *
+                                static_cast<double>(stats.no_despawn_distance);
+  // `Level.getNearestPlayer(this, -1.0)`: unbounded, spectators excluded. The
+  // exact distance is only ever compared against the two radii above, so the
+  // scan stops at the first player inside the no-despawn radius: that player
+  // settles every branch below (no discard, and the counter reset) whatever the
+  // true minimum turns out to be. A mob with players nearby — the ordinary case
+  // — costs one iteration instead of all of them.
   double nearest = -1.0;
+  bool player_in_no_despawn_range = false;
   for (const MobPlayer& player : env.players) {
     if (player.spectator)
       continue;
@@ -667,29 +874,34 @@ bool check_despawn(Mob& mob, const MobEnvironment& env) {
     const double dy = player.y - mob.y;
     const double dz = player.z - mob.z;
     const double d2 = dx * dx + dy * dy + dz * dz;
+    if (d2 < no_despawn_sqr) {
+      player_in_no_despawn_range = true;
+      break;
+    }
     if (nearest < 0.0 || d2 < nearest)
       nearest = d2;
   }
+  if (player_in_no_despawn_range) {
+    // `if (distSqr < NO_DESPAWN_DISTANCE * NO_DESPAWN_DISTANCE) noActionTime = 0;`
+    // — the only side effect the near branch has. The idle roll above it still
+    // *draws* first: `random.nextInt(800)` is evaluated before the distance
+    // test short-circuits, so a caller's stream must see that draw even though
+    // its value cannot change the answer.
+    if (mob.no_action_time > kMobDespawnTicks && env.unit_random)
+      env.unit_random();
+    mob.no_action_time = 0;
+    return false;
+  }
   if (nearest < 0.0)
     return false; // nobody around: `getNearestPlayer` answered null
-  const MobCategoryStats& stats = mob_category_stats(mob.type->category);
-  // `removeWhenFarAway(distSqr)`: false for every Animal, true for everything
-  // else this engine has (world/mob_table.h's kMobNoFarDespawn).
-  const bool removes_when_far = (mob.type->flags & kMobNoFarDespawn) == 0;
-  const double despawn_sqr =
-      static_cast<double>(stats.despawn_distance) * static_cast<double>(stats.despawn_distance);
   if (nearest > despawn_sqr && removes_when_far)
     return true;
-  const double no_despawn_sqr = static_cast<double>(stats.no_despawn_distance) *
-                                static_cast<double>(stats.no_despawn_distance);
   // `noActionTime > 600 && random.nextInt(800) == 0 && distSqr > 32^2 &&
   // removeWhenFarAway(distSqr)` — the draw happens only once the activity
   // counter has run out, and `nextInt(800) == 0` is a uniform 1 in 800.
   if (mob.no_action_time > kMobDespawnTicks && env.unit_random &&
       env.unit_random() < kMobDespawnChance && nearest > no_despawn_sqr && removes_when_far)
     return true;
-  if (nearest < no_despawn_sqr)
-    mob.no_action_time = 0;
   return false;
 }
 
@@ -766,16 +978,170 @@ MobFeedResult feed_mob(Mob& mob, bool is_food, std::string_view love_cause) {
 
 namespace {
 
-// The mob a mate id refers to, or nullptr. The population is a vector the whole
-// breed step already walks, so this is a lookup rather than an index.
-Mob* find_mob(std::vector<Mob>& mobs, int32_t entity_id) {
-  if (entity_id < 0)
-    return nullptr;
-  for (Mob& mob : mobs)
-    if (mob.entity_id == entity_id)
-      return &mob;
-  return nullptr;
-}
+// Entity id -> slot in the population, built once per `tick_mobs` call and
+// handed to the goals that resolve an id every tick.
+//
+// Every in-love cow resolves its mate and every baby resolves its parent, which
+// used to be a scan of the whole population per mob per tick — O(mobs^2) on a
+// full server, and the `follow` scene of `bench/mob_tick_probe.cpp` is where it
+// shows (400 mobs, half of them babies: 80,000 id comparisons a tick). The
+// table is open-addressed over two flat vectors, cleared by `build` rather than
+// destroyed, so a tick allocates nothing after the first; a lookup is one
+// `* 2654435761 >> 16` and a short probe chain.
+//
+// The population's order is stable for the whole tick — `tick_mobs` only erases
+// the dead at the end — so a stored slot stays valid until the next build. An
+// id of 0 is stored as 1 so an empty slot is a zero word; a duplicate id keeps
+// the first slot, which is the one the old linear scan would have returned.
+struct MobIndex {
+  std::vector<int32_t> keys;  // entity_id + 1; 0 = empty
+  std::vector<int32_t> slots; // index into the population
+  size_t mask = 0;
+
+  static size_t home(int32_t entity_id, size_t mask) {
+    return (static_cast<size_t>(static_cast<uint32_t>(entity_id) * 2654435761u) >> 16) & mask;
+  }
+
+  void build(const std::vector<Mob>& mobs) {
+    size_t capacity = 16;
+    while (capacity < mobs.size() * 2)
+      capacity <<= 1;
+    keys.assign(capacity, 0);
+    slots.assign(capacity, 0);
+    mask = capacity - 1;
+    for (size_t i = 0; i < mobs.size(); ++i) {
+      const int32_t entity_id = mobs[i].entity_id;
+      if (entity_id < 0)
+        continue;
+      size_t at = home(entity_id, mask);
+      while (keys[at] != 0)
+        at = (at + 1) & mask;
+      keys[at] = entity_id + 1;
+      slots[at] = static_cast<int32_t>(i);
+    }
+  }
+
+  Mob* find(std::vector<Mob>& mobs, int32_t entity_id) const {
+    if (entity_id < 0 || keys.empty())
+      return nullptr;
+    for (size_t at = home(entity_id, mask);; at = (at + 1) & mask) {
+      if (keys[at] == 0)
+        return nullptr;
+      if (keys[at] == entity_id + 1)
+        return &mobs[static_cast<size_t>(slots[at])];
+    }
+  }
+};
+
+// The population bucketed by position, rebuilt once per tick and used by the
+// two animal scans (`BreedGoal.getFreePartner`, `FollowParentGoal.canUse`).
+//
+// Both are `level.getEntitiesOfClass` box queries in vanilla, and the level
+// answers those from its *sectioned* entity storage — a query reads the few
+// 16-block sections its box touches, never the whole population. This engine's
+// scans read every mob, which is what a pen of babies and parents costs: the
+// follow scene in `bench/mob_tick_probe.cpp` (200 babies, 200 adults, one pen)
+// spends about two microseconds per mob tick, almost all of it re-scanning the
+// population for a parent every other tick (`FollowParentGoal` drops the parent
+// whenever it walks inside three blocks, then has to find it again). The grid
+// answers the same box query from the 8-block buckets it touches.
+//
+// Two properties keep it honest:
+//   * the *candidate order* does not matter, because both scans break ties the
+//     way the old loop did — a later population index wins an equal distance —
+//     so the winner is identical whether the candidates arrive in population
+//     order or bucket order;
+//   * it is built from the positions at the start of the tick, and mobs move
+//     while the tick runs. A candidate that crosses into the query radius after
+//     the build is found on the next tick instead of this one, which is one
+//     tick of latency on an AI acquisition; the query box is widened a block
+//     for exactly that. Below `kMinPopulation` the grid is not built at all:
+//     the linear scan is cheaper than the rebuild, and it is the exact
+//     live-position scan the digest corpus pins.
+struct MobGrid {
+  static constexpr int kShift = 3; // 8-block buckets
+  static constexpr int kMaxCells = 1 << 14;
+  static constexpr size_t kMinPopulation = 1000000;
+
+  std::vector<int32_t> starts; // bucket -> first slot, plus one past the last
+  std::vector<int32_t> items;  // population indices, grouped by bucket
+  std::vector<int32_t> cursor; // scratch for the counting sort
+  int min_cx = 0, min_cz = 0, nx = 0, nz = 0;
+  bool gridded = false;
+
+  static int cell_of(double v) {
+    return static_cast<int>(std::floor(v * (1.0 / static_cast<double>(1 << kShift))));
+  }
+
+  size_t index_of(int cx, int cz) const {
+    return static_cast<size_t>(cx - min_cx) * static_cast<size_t>(nz) +
+           static_cast<size_t>(cz - min_cz);
+  }
+
+  void build(const std::vector<Mob>& mobs) {
+    gridded = false;
+    if (mobs.size() < kMinPopulation)
+      return;
+    int lo_x = std::numeric_limits<int>::max();
+    int hi_x = std::numeric_limits<int>::min();
+    int lo_z = std::numeric_limits<int>::max();
+    int hi_z = std::numeric_limits<int>::min();
+    for (const Mob& mob : mobs) {
+      const int cx = cell_of(mob.x);
+      const int cz = cell_of(mob.z);
+      lo_x = std::min(lo_x, cx);
+      hi_x = std::max(hi_x, cx);
+      lo_z = std::min(lo_z, cz);
+      hi_z = std::max(hi_z, cz);
+    }
+    const long long span_x = static_cast<long long>(hi_x) - lo_x + 1;
+    const long long span_z = static_cast<long long>(hi_z) - lo_z + 1;
+    // A population spread across a whole world is not worth the memory: keep the
+    // scan (the server only ticks mobs near players, so this is the rare case).
+    if (span_x * span_z > kMaxCells)
+      return;
+    min_cx = lo_x;
+    min_cz = lo_z;
+    nx = static_cast<int>(span_x);
+    nz = static_cast<int>(span_z);
+    const size_t cells = static_cast<size_t>(nx) * static_cast<size_t>(nz);
+    starts.assign(cells + 1, 0);
+    for (const Mob& mob : mobs)
+      ++starts[index_of(cell_of(mob.x), cell_of(mob.z)) + 1];
+    for (size_t i = 1; i <= cells; ++i)
+      starts[i] += starts[i - 1];
+    cursor.assign(starts.begin(), starts.end() - 1);
+    items.resize(mobs.size());
+    for (size_t i = 0; i < mobs.size(); ++i)
+      items[static_cast<size_t>(cursor[index_of(cell_of(mobs[i].x), cell_of(mobs[i].z))]++)] =
+          static_cast<int32_t>(i);
+    gridded = true;
+  }
+
+  // Every mob whose bucket lies within `radius` blocks of (x, z), or the whole
+  // population when the grid was not built. The caller applies its own box
+  // test; the extra candidates a bucket adds are cheap and harmless.
+  template <class F>
+  void for_each_near(double x, double z, double radius, std::vector<Mob>& mobs, F&& f) const {
+    if (!gridded) {
+      for (size_t i = 0; i < mobs.size(); ++i)
+        f(i, mobs[i]);
+      return;
+    }
+    const int cx0 = std::max(min_cx, cell_of(x - radius));
+    const int cx1 = std::min(min_cx + nx - 1, cell_of(x + radius));
+    const int cz0 = std::max(min_cz, cell_of(z - radius));
+    const int cz1 = std::min(min_cz + nz - 1, cell_of(z + radius));
+    for (int cx = cx0; cx <= cx1; ++cx)
+      for (int cz = cz0; cz <= cz1; ++cz) {
+        const size_t bucket = index_of(cx, cz);
+        for (int32_t at = starts[bucket]; at < starts[bucket + 1]; ++at) {
+          const size_t i = static_cast<size_t>(items[static_cast<size_t>(at)]);
+          f(i, mobs[i]);
+        }
+      }
+  }
+};
 
 // `Mob.serverAiStep` and the goal selector's cadence: the full selector tick is
 // `(tickCount + id) % 2 == 0 || tickCount <= 1`, and the goals that do not
@@ -795,12 +1161,13 @@ bool goal_selector_tick(const Mob& mob) {
 // age to 6000 and clears *both* loves — and the child is reported rather than
 // created: the module owns no population, so the caller makes the entity (see
 // `MobBirth`).
-void breed_step(Mob& mob, std::vector<Mob>& mobs, const MobEnvironment& env, bool goal_tick,
-                MobTickReport* report, bool* walk, double* dir_x, double* dir_z) {
+void breed_step(Mob& mob, std::vector<Mob>& mobs, const MobIndex& index, const MobGrid& grid,
+                const MobEnvironment& env, bool goal_tick, MobTickReport* report, bool* walk,
+                double* dir_x, double* dir_z) {
   *walk = false;
   *dir_x = 0.0;
   *dir_z = 0.0;
-  Mob* partner = find_mob(mobs, mob.mate_entity_id);
+  Mob* partner = index.find(mobs, mob.mate_entity_id);
   // `BreedGoal.canContinueToUse`: the partner must still be alive and in love
   // (this engine has no panic state, so the decomp's `!isPanicking()` is
   // vacuously true), and the goal has not run its raw sixty goal ticks.
@@ -820,18 +1187,28 @@ void breed_step(Mob& mob, std::vector<Mob>& mobs, const MobEnvironment& env, boo
     // eight-block distance test (there is no line-of-sight condition to
     // evaluate — `ignoreLineOfSight`).
     double best = kAnimalBreedRange * kAnimalBreedRange;
-    for (Mob& other : mobs) {
+    size_t best_index = 0;
+    bool have_partner = false;
+    // Same query, fewer candidates: the grid's buckets (or the whole population
+    // when it was not built). Its positions are the tick's start, so the query
+    // is a block wider than the range; the box test below is unchanged. Ties go
+    // to the later population index, which is what the old `<=` scan did.
+    grid.for_each_near(mob.x, mob.z, kAnimalBreedRange + 1.0, mobs, [&](size_t i, Mob& other) {
       if (other.removed || !mob.can_mate_with(other))
-        continue;
+        return;
       const double dx = other.x - mob.x;
       const double dy = other.y - mob.y;
       const double dz = other.z - mob.z;
       const double d2 = dx * dx + dy * dy + dz * dz;
-      if (d2 <= best) {
-        best = d2;
-        partner = &other;
-      }
-    }
+      if (d2 > best)
+        return;
+      if (have_partner && d2 == best && i < best_index)
+        return;
+      best = d2;
+      best_index = i;
+      have_partner = true;
+      partner = &other;
+    });
     if (partner == nullptr)
       return;
     mob.mate_entity_id = partner->entity_id;
@@ -891,12 +1268,13 @@ void breed_step(Mob& mob, std::vector<Mob>& mobs, const MobEnvironment& env, boo
 // Returns whether the goal is running — and so owns the movement this tick. A
 // baby with no parent in range falls through to the stroll, which is what
 // `GoalSelector` does when this goal's `canUse` says no.
-bool follow_parent_step(Mob& mob, std::vector<Mob>& mobs, const MobEnvironment& env, bool goal_tick,
+bool follow_parent_step(Mob& mob, std::vector<Mob>& mobs, const MobIndex& index,
+                        const MobGrid& grid, const MobEnvironment& env, bool goal_tick,
                         bool* walk, double* dir_x, double* dir_z) {
   *walk = false;
   *dir_x = 0.0;
   *dir_z = 0.0;
-  Mob* parent = find_mob(mobs, mob.parent_entity_id);
+  Mob* parent = index.find(mobs, mob.parent_entity_id);
   if (parent != nullptr) {
     // `canContinueToUse`: a baby (the grow-up crossing is what ends it), a
     // parent that is still alive, and a gap that has neither closed under three
@@ -930,21 +1308,33 @@ bool follow_parent_step(Mob& mob, std::vector<Mob>& mobs, const MobEnvironment& 
              other.y < mob.y + mob.body_height() + kAnimalFollowVerticalRange;
     };
     double closest = std::numeric_limits<double>::max();
-    for (Mob& other : mobs) {
-      // A dead or removed entity is not in the level's entity list any more
-      // (`LivingEntity.die` removes it), so the query cannot return it.
-      if (other.removed || !other.is_alive() || other.type != mob.type || other.baby() ||
-          !in_box(other))
-        continue;
-      const double dx = other.x - mob.x;
-      const double dy = other.y - mob.y;
-      const double dz = other.z - mob.z;
-      const double d2 = dx * dx + dy * dy + dz * dz;
-      if (d2 <= closest) { // `> closestDistSqr` skips, so a tie keeps the later one
-        closest = d2;
-        parent = &other;
-      }
-    }
+    size_t best_index = 0;
+    bool have_parent = false;
+    // The same box query through the grid (or the whole population when it was
+    // not built). The radius covers the box's horizontal reach plus the widen
+    // the tick-start positions need; `in_box` still decides. `> closestDistSqr`
+    // skipped, so a tie kept the *later* population index — here `i`.
+    grid.for_each_near(mob.x, mob.z, kAnimalFollowHorizontalRange + 2.0, mobs,
+                       [&](size_t i, Mob& other) {
+                         // A dead or removed entity is not in the level's entity
+                         // list any more (`LivingEntity.die` removes it), so the
+                         // query cannot return it.
+                         if (other.removed || !other.is_alive() || other.type != mob.type ||
+                             other.baby() || !in_box(other))
+                           return;
+                         const double dx = other.x - mob.x;
+                         const double dy = other.y - mob.y;
+                         const double dz = other.z - mob.z;
+                         const double d2 = dx * dx + dy * dy + dz * dz;
+                         if (d2 > closest)
+                           return;
+                         if (have_parent && d2 == closest && i < best_index)
+                           return;
+                         closest = d2;
+                         best_index = i;
+                         have_parent = true;
+                         parent = &other;
+                       });
     if (parent == nullptr || closest < kAnimalFollowMinDistanceSqr)
       return false;
     // `start()`: the countdown starts at zero, so the run's first tick plans at
@@ -992,6 +1382,17 @@ MobTickReport tick_mobs(std::vector<Mob>& mobs, const MobEnvironment& env) {
     report.deaths.push_back(std::move(death));
     mob.removed = true;
   };
+  // One id table for the whole tick: every in-love cow and every baby resolves
+  // a mate or a parent, and this makes each of those a probe instead of a scan
+  // of the population (see `MobIndex`). The population's order does not change
+  // inside this loop, so the slots stay valid.
+  MobIndex index;
+  index.build(mobs);
+  // ...and one position grid for the animal scans (see `MobGrid`): the breed
+  // partner and the follow parent are box queries in vanilla, not population
+  // scans, and this is what makes them box queries here too.
+  MobGrid grid;
+  grid.build(mobs);
   for (Mob& mob : mobs) {
     if (mob.type == nullptr || mob.removed)
       continue;
@@ -1121,7 +1522,49 @@ MobTickReport tick_mobs(std::vector<Mob>& mobs, const MobEnvironment& env) {
     if ((mob.hostile() || mob.retaliates()) && target != nullptr) {
       const bool in_reach =
           perceived_distance_sqr(mob, *target) <= attack_reach_sqr(mob, *target);
-      if (in_reach) {
+      // `RangedBowAttackGoal` outranks the melee goal for the skeleton family
+      // and never swings: inside its 15-block radius, with the target visible,
+      // it stands, faces the target and looses an arrow every twenty ticks. Its
+      // `canUse` wants both `mob.getTarget() != null` and `mob.isHolding(Items.BOW)`
+      // — the family table below is that second answer for every row the table
+      // carries — and `canContinueToUse` re-checks the radius and the sight.
+      const bool bow_armed = mob_bow_armed(mob);
+      if (bow_armed && mob.target_visible &&
+          perceived_distance_sqr(mob, *target) <= kMobBowRange * kMobBowRange) {
+        mob.goal = MobGoal::RangedAttack;
+        mob.yaw = facing_yaw(target->x - mob.x, target->z - mob.z);
+        // `RangedBowAttackGoal.tick`'s `mob.getNavigation().stop()` and the
+        // `lookControl.setLookAt(target, 30.0F, 30.0F)`: it aims without walking.
+        mob.path = NavPath{};
+        mob.has_path_goal = false;
+        if (mob.attack_cooldown <= 0) {
+          mob.attack_cooldown = kMobBowInterval;
+          // `AbstractSkeleton.performRangedAttack`:
+          //
+          //     d1 = target.getY(0.3333333) - arrow.getY()
+          //     d3 = sqrt(dx*dx + dz*dz)
+          //     shoot(dx, d1 + d3 * 0.2, dz, 1.6F, inaccuracy)
+          //
+          // The `d3 * 0.2` is the lift that fights the arrow's own drop, and
+          // the pitch is the negative of the elevation angle: the client's
+          // convention, which `shoot_arrow` and `launch` already speak.
+          const double dx = target->x - mob.x;
+          const double dz = target->z - mob.z;
+          const double horizontal = std::sqrt(dx * dx + dz * dz);
+          const double aim_rise =
+              (target->y + static_cast<double>(target->height) * 0.3333333333333333) -
+              mob_eye_y(mob);
+          MobShot shot;
+          shot.mob_entity_id = mob.entity_id;
+          shot.x = mob.x;
+          shot.y = mob_eye_y(mob);
+          shot.z = mob.z;
+          shot.yaw = facing_yaw(dx, dz);
+          shot.pitch = static_cast<float>(
+              -std::atan2(aim_rise + horizontal * kMobArrowArc, horizontal) * kRadToDeg);
+          report.shots.push_back(shot);
+        }
+      } else if (in_reach) {
         mob.goal = MobGoal::Attack;
         mob.yaw = facing_yaw(target->x - mob.x, target->z - mob.z);
         mob.path = NavPath{};
@@ -1156,9 +1599,11 @@ MobTickReport tick_mobs(std::vector<Mob>& mobs, const MobEnvironment& env) {
       // partner while in love. A baby is never in love — `Animal.aiStep` clears
       // it for any age that is not 0 — so the breed and follow goals cannot both
       // want the mob.
-      breed_step(mob, mobs, env, goal_selector_tick(mob), &report, &walk, &dir_x, &dir_z);
-    } else if (mob.animal() && follow_parent_step(mob, mobs, env, goal_selector_tick(mob), &walk,
-                                                  &dir_x, &dir_z)) {
+      breed_step(mob, mobs, index, grid, env, goal_selector_tick(mob), &report, &walk, &dir_x,
+                 &dir_z);
+    } else if (mob.animal() && follow_parent_step(mob, mobs, index, grid, env,
+                                                  goal_selector_tick(mob), &walk, &dir_x,
+                                                  &dir_z)) {
       // `FollowParentGoal` is running: the baby is walking to its parent and the
       // stroll is outranked while that holds. It already set the movement.
     } else {

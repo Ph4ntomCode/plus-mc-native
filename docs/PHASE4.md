@@ -83,14 +83,14 @@ server computed):
 | A | **The light engine** | `getLightDampening`/`getLightEmission` as generated tables + the state-shaped forms, the nibble packing, the sky column search and block-light flood over a 3x3 read region, writing into the chunk's own arrays — verified cell-by-cell against a real vanilla chunk's stored light | **done** |
 | B | **Light in the world** | The engine wired into the session: a chunk gets light when it has none, every block write marks what it can move light in, the tick relights a bounded number of those chunks and broadcasts `light_update`, and the crop gate asks `chunk_raw_brightness` instead of the heightmap stand-in | **done** |
 | C | **Mob spawning rules** | `NaturalSpawner`: the per-chunk attempt budget, the light gate (`getRawBrightness`), biome spawn lists, pack sizes, despawn radius, `mob_cap` — the reason milestone B has to land first | **done** |
-| D | **Fluids** | Water and lava spread with vanilla's flow distances and `FluidState` shapes, `level` on the wire, waterlogging, source blocks and the fluid-tick queue | **done** |
+| D | **Fluids** | Water and lava spread with vanilla's flow distances and `FluidState` shapes, `level` on the wire, waterlogging, source blocks, the fluid-tick queue and bucket fill/empty | **done** |
 | E | **Redstone** | The bounded live signal graph: power sources, wire attenuation, rising/falling recomputation, powered lamps, and mutation/client-update wiring | **done (core)** |
-| F | **Pistons** | Bounded push/pull with sticky retraction, twelve-block limit, immovable-block rejection, state preservation, and live mutation/client wiring | **done (core)** |
-| G | **Combat depth** | Criticals, shields and blocking, the attack cooldown's damage curve, the sword sweep landing on nearby mobs, knockback resistance, and the melee enchantment hooks (`minecraft:damage`, `minecraft:knockback`, Sweeping Edge's attribute) the Phase-3 enchantment table left open | **done (core)** |
+| F | **Pistons** | Bounded push/pull with sticky retraction, the slime/honey side-chain rules, twelve-block limit, immovable-block rejection, state preservation, and live mutation/client wiring | **done (core)** |
+| G | **Combat depth** | Criticals, shields and blocking, the attack cooldown's damage curve, the sword sweep landing on nearby mobs, knockback resistance, and the melee enchantment hooks (`minecraft:damage`, `minecraft:knockback`, Sweeping Edge's attribute) the Phase-3 enchantment table left open — plus `minecraft:post_attack` on both sides: its victim-facing entries (Fire Aspect's ignite, Bane of Arthropods' Slowness IV) and its attacker-facing one (Thorns, from the victim's own equipment) | **done (core)** |
 | H | **Projectiles** | Arrows (bow charge, velocity, drag, piercing), snowballs, eggs, ender pearls, TNT-adjacent throwables — all on the trajectory model the thrown potions already use | **done (core)** |
 | I | **Mob breeding** | `Animal.mobInteract`'s food branch (feeding starts a love, or ages a baby up), `BreedGoal`'s pairing and the birth, `FollowParentGoal`'s follow-up (the child walks to its nearest parent, asserted on the wire against two parents at different distances), `DATA_BABY_ID` on the wire, and the natural age that ends a childhood — the child's entity creation and every packet left to the session | **done** |
 | J | **The full mob roster** | Every living entity type the 26.2 server registers — 90 of the 93; the player, armour stand and mannequin are not mobs — with the game's own dimensions, attributes, category, XP, baby boxes, food tags and loot tables, generated from a Java probe of the server jar and the vanilla data rather than written by hand, plus `HurtByTargetGoal` for the non-hostiles that retaliate | **done** |
-| K | **The world generator (noise, biome and surface stages)** | `noise_settings/overworld.json`'s density router **compiled from the pack's own JSON** into a generated table, and the `NoiseChunk` evaluator (the wrap/caches, the aquifer, the ore veinifier) ported beside it, so that seed 42 reproduces the real 26.2 server's own noise-stage chunks **byte-for-byte** — both reference chunks' 98,304 cells matching cell-for-cell under `ctest -R worldgen` — then the biome stage from the multi-noise preset, and the **surface stage** (`world/worldgen_surface.cpp`) reproducing the real server's post-surface chunks for twelve biome-shaped chunks (1,179,648 cells state-identical under the same test); wired into chunk streaming (`--worldgen <seed>`; `ctest -R worldgen-wire` judges the streamed chunks against the same dumps). The **feature stage** followed: the pack's 226 configured features, 262 placed features, 4 carvers and 54 structures/sets are carried as generated registries (`tools/gen_worldgen_registry_table.py`), and the **ore** kind is applied (`src/world/worldgen_feature.cpp`, `ctest -R worldgen-feature`) — the eleven decoration steps, the placement modifiers and `OreFeature.doPlace`. The other feature kinds and the carver/structure pieces are carried but not yet applied (the Tier-C ledger's per-row notes say so) | **done (noise/biome/surface/feature-ore)** |
+| K | **The world generator (noise, biome and surface stages)** | `noise_settings/overworld.json`'s density router **compiled from the pack's own JSON** into a generated table, and the `NoiseChunk` evaluator (the wrap/caches, the aquifer, the ore veinifier) ported beside it, so that seed 42 reproduces the real 26.2 server's own noise-stage chunks **byte-for-byte** — both reference chunks' 98,304 cells matching cell-for-cell under `ctest -R worldgen` — then the biome stage from the multi-noise preset, and the **surface stage** (`world/worldgen_surface.cpp`) reproducing the real server's post-surface chunks for twelve biome-shaped chunks (1,179,648 cells state-identical under the same test); wired into chunk streaming (`--worldgen <seed>` serves the post-carver column; `ctest -R worldgen-wire` judges the streamed chunks against the post-carver dumps). The carver stage landed after the feature stage: `world/worldgen_carver.cpp` ports `CaveWorldCarver` and `CanyonWorldCarver` and the 17 x 17 source-chunk driver, and reproduces the real server's `applyCarvers` output for both carved fixture chunks (196,608 cells state-identical, `ctest -R worldgen`), which `MemoryWorld::generate_chunk` now serves. The **feature stage** followed: the pack's configured features (226, plus 16 inline definitions hoisted out of the selectors), 262 placed features, 4 carvers and 54 structures/sets are carried as generated registries (`tools/gen_worldgen_registry_table.py`), and `src/world/worldgen_feature.cpp` **applies every configured feature kind in the pack except the two template-based fossils** — ore, scattered-ore, block-column, monster-room, freeze-top-layer, seagrass, fallen-tree, simple-block, block-pile, disk, spring, tree, the three selectors, ice spike, geode and the remaining structural kinds — the eleven decoration steps, every placement modifier those kinds use (`count`, `count_on_every_layer`, `rarity_filter`, `in_square`, `height_range`, `heightmap`, `biome`, `random_offset`, `surface_water_depth_filter`, `block_predicate_filter` over all nine predicate kinds, and `noise_threshold_count`) and the trunk/foliage shapes of all ten placers — pinned by `ctest -R worldgen-feature` (366 checks: 3,442 changed cells in one chunk, 284 leaves and logs, the block-column, monster-room, freeze-top-layer and seagrass kinds' own dispatch counters seen in the sample chunk, the fallen-tree kind pinned on a constructed `wooded_badlands` chunk because no generated chunk carries the soil its `would_survive` child needs, two seed-42 monster rooms built and footprint-checked, the two cold chunks' snow layers and ice, the `snowy=true` write pinned by a constructed column because no generated chunk reaches it, the two river chunks' cells planted with one- and two-block seagrass (the sample chunk is dispatched but plants nothing, its river being underground), **589,824 decorated cells compared against a checked-in golden dump of this runtime's own output**, deterministic, every changed cell's state one an applied kind names). The two template-based fossils are **counted** in `WgDecorationStats::skipped_kind`, not dropped (they need the same structure template engine the carried structures do, which is the remaining piece), and the structure pieces are still registry-carried only (the Tier-C ledger's per-row notes say so) | **done (noise/biome/surface/feature kinds)** |
 | L | **Villagers and trading** | The data pack's `villager_trade` registry as generated data, `MerchantOffer`'s uses/demand/special-price arithmetic and the trade-set pick, and the merchant screen end to end: the offers packet, the 39-slot layout, `select_trade`'s payment move, the derived result, and taking it as the trade (payment spent, uses up, trade xp paid) — `ctest -R trade` and `ctest -R villager-wire` | **done** |
 | M | **Statistics and scoreboards** | The stat registry in vanilla's own order (9 `StatType`s, 77 custom stats) and a player's counter streamed as `award_stats`, awarded by mining, crafting, kills and deaths; objectives, scores, display slots and teams with `ServerScoreboard`'s tracking-and-broadcast decisions behind a change log — `ctest -R stats`, `-R scoreboard`, `-R scoreboard-packets`, `-R scoreboard-wire`. M's "other half", advancements, is milestone N | **done** |
 | N | **Advancements** | every `advancement/**/*.json` in the pack as generated data (1,688 advancements, 3,689 criteria, 126 displays) with `AdvancementProgress`'s OR-of-AND requirement sets, `PlayerAdvancements`' dirty sets and one-shot `reset` flush, and `AdvancementVisibilityEvaluator` ported verbatim; the two packets (`update_advancements`, `select_advancements_tab`) and the serverbound `seen_advancements`; the trigger events wired to the gameplay that raises them; and the store's save file (`<world>/advancements.dat`), so a player's progress and known recipes survive a disconnect *and* a restart — `ctest -R advancement`, `-R advancement-packets`, `-R advancement-wire`, `-R advancement-save`, `-R advancement-persistence-wire` | **done** |
@@ -470,8 +470,49 @@ loot, no experience and no death event.
   population; `/mobs kill`'s `remove_entities` is a subset of the ids the session
   saw spawn; and with the player standing *on* the platform, midnight spawns
   nothing.
-- **Full suite: 64/64** (`ctest -j4`), with the pass running by default in every
-  one of the pre-existing wire tests.
+- **The golden dump** (`tools/gen_mob_spawn_dump.cpp`, built as
+  `plusmc-mob-spawn-dump`) — `tests/fixtures/mob_spawn/`: `mob_spawn_meta.tsv`,
+  `mob_spawn_scene.tsv` and one interaction trace per run
+  (`mob_spawn_seed42_{dark_monster,lit_monster,lit_creature,valley_monster,unwatched,
+  capped}.tsv`; 3,712 rows compared). `ctest -R mob_spawn` replays all six runs
+  through the real `SpawnState::build` / `filtered_spawning_categories` /
+  `spawn_for_chunk` and compares each trace row for row, and every row carries the
+  tick it happened in. What that pins is the half the scripted-draw assertions
+  above cannot: they hold each *branch* (which gate refuses, which list is drawn
+  from, where a mob may stand), while this holds the sequence a real stream
+  produces through the pick/walk/pack/cost chain.
+
+  **A run is `ticks` passes over one chunk through one `SpawnState`**, which is
+  what a caller does — the state carries the charges a spawn banks and the counts
+  the caps are read against, so tick 9 both draws differently and is allowed a
+  different mob than tick 0. That is also why the run shape had to be a loop: a
+  candidate's y is drawn from the whole world column
+  (`getRandomPosWithin`), so on a platform at the bottom of the world only one
+  draw in five lands on it, and the single-pass shape this fixture started as
+  could not reach a spawn at all — the tool's own invariants refused to write it
+  (`dark_monster: 0 spawns, and this run exists for at least 1`). The six runs
+  are 32/8/32/16/8/8 passes over `dark_monster` (the ordinary tick, 21 spawns),
+  `lit_monster` (the light gate refusing every column, 0 spawns but 135 draws —
+  the gate is still consulted), `lit_creature` (the persistent pass over
+  daylight grass, which spawns 12 and then stops logging at tick 14 because the
+  local cap is full — a trace that ends early is itself the assertion),
+  `valley_monster` (the soul-sand-valley spawn costs, 1 spawn in 16 ticks), and
+  the two ways a chunk is skipped before the random source is touched:
+  `unwatched` (no player within 128 blocks — a zero-row trace) and `capped` (the
+  monster cap already spent, so the filter's own answer in the meta drops the
+  category and nothing draws). The meta pins `categories`, the two draw counts,
+  the spawn count and the row count beside the environmental terms each predicate
+  read (`minY`, `skyDarken`, `thundering`, the spawn point), so a gate that stops
+  consulting the world fails even where it creates the same mobs.
+- **It was red-checked** by swapping the two `nextInt(16)` draws that pick the
+  attempt's x and z — a pure reorder of the stream, the same distribution and the
+  same legal outcomes. `dark_monster` replayed 1,761 rows against 1,484 on disk,
+  763 draws against 719 and 29 spawns against 21, and the report names the first
+  drifted rows (`surface 0 11 0` on disk, `surface 0 0 11` replayed) while every
+  check *outside* the golden half — the branch assertions, the tick-loop cases,
+  the measured cost — stayed green, so before this fixture the swap moved no
+  assertion in the unit test at all. Steady state: 3,712 rows replayed, `--diff`
+  in sync (`exit 0`).
 
 ### Honest limitations
 
@@ -557,6 +598,162 @@ covers conversion, exact heights, water/lava drop-off, downward and lateral
 flow, waterlogging, and earliest-tick deduplication; the focused fire/weather,
 spawn and fluid tests pass after the integration.
 
+### The golden dump (`tools/gen_fluid_tick_dump.cpp`, built as `plusmc-fluid-tick-dump`)
+
+The unit test above holds each branch of `fluid_tick` one call at a time and the
+queue's own dedupe rule; nothing held the *loop*. `tests/fixtures/fluid_tick/`
+now does — `fluid_tick_meta.tsv`, `fluid_tick_scene.tsv`,
+`fluid_tick_actions.tsv` (the caller's own placements and breaks, its own file
+because a scene serves more than one run) and one interaction trace per run,
+**11 runs and 16,200 rows compared** by `ctest -R fluid_tick` through the real
+queue and the real dispatch (`run_fluid_tick_position`'s shape: the schedule
+callback rebound to the entry's own kind, then the rule):
+
+- `spread`, `fall` — a source on flat ground, and the same floor under a
+  one-cell shaft so the source falls three levels first (the falling ladder: a
+  falling cell writes the cell below as falling, five ticks per level);
+- `fall_cut` — the same shaft with the source cut *mid-fall* (after tick 9, while
+  the column is still descending): the falling cell whose cell below is still dry
+  pours into it and then retracts in the same tick, so the retract's neighbour
+  fan-out reads a cell that very tick wrote. Nothing else here reaches that
+  shape, and it is the one a per-tick read cache can get wrong — see the read
+  budget below;
+- `two_chunks` — two pools 20 blocks apart in x, so both chunk buckets come due
+  in one tick;
+- `lava` — the other constants (`fluid_drop_off` 2, `fluid_tick_delay` 30), which
+  is a four-ring fan rather than a seven-ring one;
+- `cut` — a stream in a walled channel with its source removed at tick 120: the
+  whole channel retracts one cell per tick through `retract_to_air`'s fan-out;
+- `waterlog` — a spread into `minecraft:rail[waterlogged=false]`, which keeps its
+  name and flips the property instead of writing a water block
+  (`placed_state`'s waterlogged arm);
+- `resume` — a source settled against a wall, with the wall broken at tick 80:
+  the break's neighbour fan-out is what schedules the fluid into the opening;
+- `stale` — the source removed before its own entry comes due, so the dispatch
+  finds air;
+- `reschedule` — the same cell placed twice, which must keep the *earliest* tick
+  rather than let the second placement push the pending entry back;
+- `mixed` — water and then lava at one cell, the only way this queue holds two
+  entries for one position (its key is the cell **and** the fluid), with the water
+  entry stale by the time it comes due.
+
+**This is the one pin that needs no seed**, and that is a property of the
+subsystem rather than an omission: `fluid_tick` takes no draw at all — its whole
+stream is the world plus those two constants — so unlike the fire dump there is
+no level stream whose state belongs to the server, and what is checked in is the
+entire stream rather than the shape of one. What *is* deliberately not pinned is
+the queue's return order: `advance()` walks a `std::map` of per-chunk buckets, so
+its order is portable but not canonical, and the two session paths disagree about
+it (the serial arm dispatches it raw, the region arm sorts). Each tick's `due`
+rows are therefore written in the canonical order the region path dispatches —
+position, then fluid kind, the kind last because two entries at one cell tie on
+the position and `std::sort` is not stable — and what the fixture holds is *which*
+entries are due in which tick, plus everything each of them did. Every drain is
+checked against the arithmetic of the schedules behind it before the file is
+written (a schedule taken in tick N with delay D drains in N+D, and a repeat
+schedule for a live entry is a `min`), so the tool refuses to pin a drain that
+landed a tick late.
+
+**The red checks.** Two mutations of `src/world/fluid.cpp`, each built and run,
+each reverted with the source restored byte-identical (`git diff` empty):
+
+| mutation | property half (`ctest -R fluid`) | golden half (`ctest -R fluid_tick`) |
+| --- | --- | --- |
+| the `!fed_from_above(above, kind)` guard dropped from both retract arms | **green**, every check | 8 checks fail: `fall` collapses 2,628 rows to 956 and the queue never drains (the tool prints `invariant: run 'fall': the queue still holds 4 entries` and `--diff` exits 1) |
+| `retract_to_air` reschedules the air cell instead of its same-kind neighbours | **green**, every check | 11 checks fail, naming `fall` (2,628 rows against 2,458) and `cut` (788 against 736) |
+| `spread_to` stops refreshing the caller's cached read of the cell it wrote | **red**: the new read-budget check (a decaying cell over a hole must schedule the cell it just wrote — once by the write, once by the fan-out that has to see the write) | **green** when it was first run, which is the coverage gap that produced `fall_cut`; with that run in the fixture the same mutation fails 3 checks, the missing row being `schedule 10 0 -59 0 water 5 15` |
+
+The second is the interesting one: a maintainer reading `retract_to_air` could
+plausibly decide the cell that just went to air is the one that should keep
+ticking, and the unit test — which never runs a cascade — says nothing either
+way.
+
+### The read budget: one read per cell per tick (`fall_cut` and the A/B)
+
+The pin above holds the loop's shape; it also made visible what the loop pays. A
+settled cell was asked about three times over — the supply scan, the fan-out
+after a recomputed cell rewrites itself, and the spread loop, whose write path
+read its target twice more (`spread_to`'s own read of it and `placed_state`'s) —
+so the ten traces held 10.0 `read` rows per cell per dispatch where the rule
+needs 7. `fluid_tick` now reads its own cell, the two vertical neighbours and the
+four sides **once each** (`read_cell`), hands the write path the target it has
+already read (`spread_to` takes a `CellRead&` and puts the new state back into
+it, because the retract's fan-out reads a neighbour the same tick may just have
+written), and the retract's six-neighbour fan-out takes that same cache. Nothing
+else in the rule moved.
+
+The regeneration was reviewed row by row rather than just re-run. Adding the
+cache to the checked-in fixture (same ten runs) changed **only** `read` rows and
+the two meta counts that count them: every non-`read` row of every trace —
+`due`, `state`, `schedule`, `write`, `action`, `stale` — is byte-identical in the
+same order (checked file by file), the new `read` rows are a subsequence of the
+old ones, and `schedules`/`due`/`stales`/`writes`/`endNow`/`endPending` in
+`fluid_tick_meta.tsv` are untouched. 23,163 rows → 16,200; the `spread` run's own
+read rows 2,290 → 1,386. The one run the revision could not have covered is
+`fall_cut`, added with it: the red check above is what found that the shape was
+unreached, and the trace now holds the pair of `schedule` rows (one from the
+write, one from the fan-out reading it) that makes a stale cache visible.
+
+The property half gained the matching budget, so the shape is pinned at one call
+as well as in the loop: a tick reads at most its seven cells and reads each of
+them exactly once (per cell, not in total, so a tick that reads one cell twice
+and skips another still fails), and the decaying-droplet case above asserts the
+fan-out's schedule *and* the write's.
+
+The matched A/B comes from `tools/bench_world_reads.cpp`'s `fluidtick` mode (a
+scratch benchmark, not part of the build; its header has the recipe) — the same
+harness compiled against a `plusmc-core` built from the previous `fluid.cpp` and
+against the new one, run back to back in one session, on a 113-cell settled pool
+plus a source-pouring probe:
+
+| window | before | after |
+| --- | --- | --- |
+| one settled pool dispatch (113 cells) | 1,131 reads (10.01 per cell), 1.881 µs/cell | 791 reads (7.00 per cell), 1.666 µs/cell |
+| a source pouring into air, one tick | 9 reads, 2 schedules | 7 reads, 2 schedules |
+| the scene's state hash after both windows | `6615965827942160709` | `6615965827942160709` |
+
+The read counts are exact and the scene hash is the correctness half: the before
+side ran the same ticks and left the same world. The timings are best-of-3 from
+one session on a shared machine, so the ~11% wall-clock drop on the settled
+window is the honest number, not the ratio of the read counts — the reads are
+cheap here (short strings, no allocation) and much of the rest of the saving is
+that `fluid_state_of`'s parse is cached with the state instead of repeated per
+question.
+
+### Buckets (the fluid follow-up)
+
+`BucketItem.use` landed on the block-interaction path (`handle_block_place`),
+not on the generic placement path: a bucket is not a block item, and an empty
+one *reads* the world before it writes it. The two halves follow the decompiled
+26.2 rules:
+
+- **Empty bucket — pickup.** `BucketItem.getFluidContext` is `SOURCE_ONLY` for
+  an empty bucket and `LiquidBlock.pickupBlock` refuses a flowing cell, so only
+  a source (`level=0`, not falling) is taken: the cell becomes air, the ordinary
+  neighbour fan-out runs (water beside the opening flows in on its next tick),
+  and the held stack becomes `minecraft:water_bucket` or
+  `minecraft:lava_bucket`.
+- **Filled bucket — placement.** `BucketItem.emptyContents` puts the fluid in
+  the cell past the clicked face when that cell can be replaced (air, cave air,
+  void air, or the other fluid), writes a source (`level=0`), schedules its
+  fluid tick, and runs the redstone/neighbour hooks every block write runs. The
+  held stack becomes `minecraft:bucket`.
+- **`ItemUtils.createFilledResult` decides what the hand holds.** In creative
+  the used stack is kept and the new item is added only when the inventory does
+  not already contain one. Otherwise one is consumed from the used stack; if
+  that empties it the new item takes the slot, and if it does not (buckets stack
+  to sixteen in 26.2) the new item is added beside it, or dropped at the
+  player's feet when there is no room. `Stats.ITEM_USED` is awarded in both
+  modes.
+
+**Verified.** `ctest -R tier-b-gate` walks four cases in the fluid step's basin:
+empty bucket on a source (cell -> air, slot -> water bucket), water bucket on
+stone (source placed, slot -> bucket), the creative arm (source placed, slot
+still the water bucket), and a stack of two buckets (one bucket stays in the
+used slot and a filled one appears beside it). The basin is walled for the same
+reason the fluid step's is: an unwalled source would spread off the platform and
+leak block updates into every later step.
+
 ### Honest limitations
 
 - Collision and occlusion are still represented by the engine's generated
@@ -564,9 +761,10 @@ spawn and fluid tests pass after the integration.
   reduced to the equally open horizontal neighbours. This is deterministic and
   avoids a recursive scan on every source, but slabs and stairs are not yet
   exact fluid occlusion shapes.
-- Container-specific `LiquidBlockContainer` behaviours (cauldrons, bubble
-  columns and fluid pickup buckets) remain in the next block-interaction work;
-  ordinary waterlogging and water/lava block states are live now.
+- Buckets are the water/lava pair only. `LiquidBlockContainer` behaviours
+  (cauldrons, bubble columns, and the four fish buckets' entity content) are not
+  modelled; a click on one is the same FAIL the placement path gives. The Nether's
+  `WATER_EVAPORATES` branch has nothing to run in a world with one dimension.
 - Lava uses the overworld delays and source rules represented by this server;
   dimension-specific lava speed and Nether source conversion belong with the
   dimension settings milestone.
@@ -584,12 +782,31 @@ from the same post-mutation hook as redstone, so placement, breaking, TNT, fire,
 fluid and scheduled mutations can activate pistons and every moved state uses
 the ordinary block-update/light/persistence path.
 
-The unit test covers extension, a sticky retraction, and obsidian rejection.
+**Slime and honey attachment landed with it.** `plan_piston_move` now carries a
+port of `PistonStructureResolver`: a sticky block drags the movable blocks on its
+four perpendicular faces, a run of sticky blocks drags the run behind it, and the
+`addBlockLine` collision reorder handles a branch that meets a line already
+collected. `canStickToEachOther` is reproduced too — slime and honey do **not**
+stick to each other, while either sticks to an ordinary block. Retraction goes
+through the same resolver, so a sticky piston now pulls the whole sticky run in
+front of the head rather than only the cell adjacent to it; `PistonStructureResolver`'s
+retracting arm starts at `piston + 2 * facing` and walks toward the piston, which
+is why the list applies nearest-first instead of far-to-near. `isPushable` also
+learned the one state rule the name-only immovable check missed: an extended
+piston is immovable, an unextended one is an ordinary movable block.
+
+The unit test covers extension, a sticky retraction, obsidian rejection, a
+slime push chain (with a perpendicular branch), the slime/honey non-stick rule,
+the twelve-block limit at both sides of the boundary, a full sticky pull chain,
+and the extended-piston immovable case. It was red-checked by making
+`is_sticky` always false, which aborts on the push chain's expected three
+blocks.
+
 The remaining parity work is explicitly separated from this core milestone:
-slime/honey side-chain attachment, piston block-entity movement, one-tick
-`moving_piston` interpolation, and client `block_destruction` animation are
-follow-up mechanics. They require block-shape/block-entity event infrastructure
-rather than being silently approximated as ordinary block swaps.
+piston block-entity movement, one-tick `moving_piston` interpolation (and the
+`piston_head` cell the current direct-swap model does not place), and client
+`block_destruction` animation. They require block-shape/block-entity event
+infrastructure rather than being silently approximated as ordinary block swaps.
 
 ## Milestone G — combat depth (core done)
 
@@ -661,10 +878,21 @@ branch empty. This milestone closes those two:
 
 ### Honest limitations
 
-- **`minecraft:post_attack` is still not applied.** Fire Aspect's burn and Bane
-  of Arthropods' slowness are the two hooks the data asks for and both are
-  split out here: they need a per-victim effect/ignite step on a mob, which is a
-  different hook from a value effect.
+- **`minecraft:post_attack` is applied on both sides.** The victim-facing
+  entries (Fire Aspect's ignite, Bane of Arthropods' Slowness IV) land on the
+  struck mob and on every swept one — `world/enchantment.h`'s `PostAttackEffect`
+  list, resolved by `item_melee_enchantments` for the level the weapon carries
+  and rolled by the session. The attacker-facing entries — Thorns, the only one
+  in the 26.2 data — belong to the *victim's* equipment:
+  `victim_post_attack_effects` resolves the entry (a `0.15 x level` chance, 1..5
+  damage of `minecraft:thorns`, 2 durability) and the session damages the mob
+  that hit the player, with the source *caused by* the wearer, behind
+  `LivingEntity.hurt`'s `if (dealtDamage)` gate. Both of the entry's halves are
+  applied now — `change_item_damage` needed the armour durability model, which
+  landed afterwards (the section appended below) — and the branch is reached by a
+  live test: `ctest -R mobs` wears a Thorns III chestplate and reads the zone's
+  own `minecraft:thorns` damage event off the wire. Wind Burst's attacker-side
+  entry still needs an explosion and stays carried only as the `effects` bit.
 - **Power and Punch are modelled but inert until a projectile swings a bow** —
   the `direct_attacker` half of the requirement has no caller before milestone H.
 - **One clause of the sweep gate is not evaluated**: Player.isSweepAttack also
@@ -3315,6 +3543,24 @@ added as the milestone's own follow-up at the end of this section.
   ticks at the initiator's feet, both parents at 6000 with their loves cleared,
   no second birth, love expiring with distance, same-class only, and a zombie
   that cannot breed however it is marked up.
+- `tests/mob_digest_test.cpp` (new, `ctest` name `mob-digest`): the tick's
+  answer contract as one pinned digest. Five deterministic scenes (`los`,
+  `despawn`, `flee`, `still`, `mixed`; 1,800 ticks, 9,086 RNG draws) mix every
+  `MobTickReport` vector with its values, then every field of every surviving
+  mob in population order — position, velocity, yaw, health, timers, goal and
+  target state, the path with its waypoints *and* the follower's progress index,
+  stuck detection, effects, burning, damage attribution, and the villager state
+  down to the offer rows — then the number and values of the draws the tick
+  consumed, into an FNV-1a digest pinned as `kExpectedDigest`. The corpus
+  deliberately spawns several mobs inside the world's wall grid, so the
+  collision-escape behaviour is part of the contract, not a side story.
+  Red-checked both ways: a build with the pre-escape `free_at` reads
+  `2c707c22abc7301c` against the pinned `a95145b12f6ea800` (and consumes 1,083
+  more draws), and dropping the near-branch despawn draw — the bug the earlier
+  slice nearly shipped — reads `c99e8e5786c99d42`. Doubles are mixed at a fixed
+  1e-6 quantum and the draws come from the file's own xorshift, so the constant
+  is not one libm's or one standard library's: -O0, -O2, -O3 and both
+  `-ffp-contract` settings all read the same value.
 - `tests/breeding_test.py` (new, `ctest` name `breeding-wire`) drives the whole
   loop over the real protocol against a void world with an 81-block stone floor
   the test lays itself with real `use_item_on` packets. A recorded run: a right
@@ -3453,8 +3699,8 @@ and both halves of its band are measured — in the unit binary and on the wire.
   3.5, and the two means differ by at least 1.5 — a follow that picked the
   farther candidate would swap the two columns. A recorded run: 159 samples,
   nearer parent a mean of 1.08 and a maximum of 1.47, farther parent a mean of
-  7.53 and a minimum of 6.43, the child covering 9.79 blocks of ground and its
-  latter half no further out than its first (tail mean 1.07). The long window
+  7.53 and a minimum of 6.43, the child covering 9.79 blocks of ground, and its
+  last half still inside the same three-block ball (tail mean 1.07). The long window
   belongs to the test's reader thread (`bot.start_reader()`), and the sampler
   sends a position packet every five seconds because the server's own
   `SO_RCVTIMEO` is thirty seconds and a silently watching bot would be dropped
@@ -3467,6 +3713,86 @@ and both halves of its band are measured — in the unit binary and on the wire.
   4.5`), and it *passed red* at 3.66: a strolling child's legs do not run long,
   so only the averages separate the two behaviors — which is why the test
   asserts the window's mean and its second half as well.
+- **The birth's scene precondition, and the flake it caused.**
+  `BreedGoal.canUse` searches eight blocks for a partner, and a cow in love
+  that finds none has no movement goal at all: the breed goal outranks the
+  stroll, so `breed_step`'s early return stands it still while the love (600
+  ticks) counts down. The three gate steps before the feeding — the 26-block-up
+  right click, the stone, the refused second feeding — take about five seconds
+  in which the freshly summoned pair roams the corridor on its own, so the two
+  can be out of range before the second feeding lands, and then no later step
+  can repair it. That is the shape of the flake this test carried (roughly one
+  run in ten ended at the birth wait, the pair having never bred): the *scene*,
+  not the tick. Three things came out of it. The birth's timeout now dumps
+  `/mobs list` — age, love countdown, mate id, position per animal — into its
+  failure message, so the three ways the wait can lose are separable from the
+  log. The test measures the pair's gap (from that same listing) before the
+  first feeding and prints it every run; a healthy run reads `OK pair 4.58
+  blocks apart (the breed range is 8.0)`, and a second measurement is printed
+  just before the second feeding. And a pair outside 7.0 blocks (one block of
+  margin under the range, more than the sub-two-second window can close) is
+  replaced with a fresh `/summon cow 2` after a `/mobs kill`, because the gates
+  above are the thing under test, not two cows that happened to stroll. The
+  repair was forced once (`if _ and …` in the check's first iteration) to prove
+  it end to end: eids 4/5 replaced by a fresh pair measuring 4.63, and the
+  birth from the repaired pair arriving with its orbs and hearts. Ten
+  consecutive runs of the registered command on the final tree were green,
+  measuring 0.99 to 5.83 blocks at the gate (the pair only sometimes strolling
+  apart at all) and never needing the repair; a ten-run batch of the same test
+  before this check lost one run at the birth wait, which is what set this off.
+- `tests/breeding_scene_soak.py` (`breeding-scene-soak`, label `soak`,
+  `RUN_SERIAL`, about two minutes): the number above, measured rather than
+  inferred from a long test that failed once. Each of ten trials is a fresh
+  `/summon cow 2` in the same walled corridor, the same 5.4 s of free strolling
+  the gate steps take, `/mobs list` for the pair's gap, and — when the pair is
+  inside the range — a feed from arm's length (`/tp` to each animal first,
+  because a right click past `handleInteract`'s three blocks is refused for
+  range, which is a different question) and the birth. The report separates
+  three outcomes: `out of range` (the scene's fragility, printed as a rate, not
+  failed), `births` (an in-range pair that does not breed fails the run — the
+  tick's business, and what `breeding-wire` asserts), and `lost` (neither: the
+  listing did not carry both cows). A recorded run: 10/10 measured, gaps 2.14 to
+  8.43 (median 3.57), **1/10 outside the range** at 8.43 blocks, and 9/9
+  in-range pairs bred, each about 3.4 s after the feed. The registered test
+  repeated it exactly — 10/10 measured, gaps 0.73 to 8.30 (median 3.99), again
+  **1/10 outside**, 9/9 bred, 122 s — so two ten-trial samples agree on one pair
+  in ten drifting out, which is the same rate the pre-check test failed at and
+  is what makes the 7.0-block repair threshold the right shape rather than a
+  guess.
+- **What the soak taught the scene, and what it got wrong the first time.**
+  The earlier reading of the lost pairs — that a strolling cow climbed the
+  two-block rim one jump at a time — is **wrong**, and measured wrong: the
+  corridor's floor is at feet height 64 and the rim's top at 66, while
+  `kMobJumpVelocity` (0.42 against an 0.08 gravity step) peaks under one block,
+  so a stroll cannot land on the rim at all. Six trials of a fresh pair, each
+  sampled every half second for twenty seconds, read feet **64.00 at every
+  sample** (`tests/mob_test.cpp` now pins the same property in one process:
+  six cows in a two-block pen for 2400 ticks, feet on the floor and feet cells
+  interior throughout, with the strolls proved to have run).
+
+  The real leak is the **summon ring**. `/summon cow 2` places the pair two
+  blocks out along x at the summoner's own z (`session.cpp`'s `summon` branch),
+  so a player left near an end row puts one cow past the rim, over the void, and
+  one in the rim column, where `mob_place`'s unstuck loop lifts it a block at a
+  time until its box is clear — which is the cow that was "measured standing on
+  top of the rim" (the y=66 `mob_place` case this document already records for
+  the follow section's second adult). The first ten-trial run without a reset
+  lost five pairs in a row to exactly that chain, and the player was where the
+  previous feed had left them: standing on the last interior row.
+
+  `summon_cow_pair` now teleports the player back to the corridor's centre
+  before every summon and asserts both landings (`assert_inside_corridor`: feet
+  at 64, feet cell interior). The soak checks the invariant on every `/mobs
+  list` it reads — any mob whose feet are not on the floor is a `leak`, reported
+  and **failed**, never folded into the out-of-range count — so the scene can no
+  longer quietly lose a pair to a placement. A twelve-trial run after the
+  change: 12/12 measured, gaps 1.02 to 8.97 (median 3.57), 1/12 outside the
+  range, 11/11 in-range pairs bred about 3.4 s after the feed, zero leaks and
+  zero lost.
+
+  What the rim buys, then, is exactly what it looks like: a closed wall. Nothing
+  walks out of the corridor, and the only door — the summon — is now the one
+  place that checks where it put them.
 
 **Honest limitations of the follow.**
 
@@ -3922,6 +4248,51 @@ Both are the other thread's files and were left alone.
 
 **Nothing is committed — committing and pushing remain the user's call.**
 
+## The skeleton family's bow — `RangedBowAttackGoal` (done)
+
+The roster expansion gave every one of the 90 living types its real stats and
+its family's generic goal, and named the abilities a row cannot express — among
+them the five archers: `skeleton`, `stray`, `bogged`, `parched` and
+`wither_skeleton` all said "fires arrows (the ranged goal is not modelled)".
+They walked to the player and swung an empty hand.
+
+`world/mob.cpp` now runs vanilla's `RangedBowAttackGoal` as the sixth goal:
+
+- Inside **15 blocks** (`distanceToSqr`, the same perceived-distance measure the
+  melee reach uses), with the target **visible** (`Mob::target_visible`, which
+  the target selector already refreshes from `hasLineOfSight`), a bow-armed mob
+  stands still (`Navigation.stop`), faces the player and looses one arrow every
+  **20 ticks**. Losing the sight or leaving the radius turns the next tick back
+  into a chase; the target itself is kept for the unseen memory.
+- The aim is `AbstractSkeleton.performRangedAttack`'s: target the player's
+  one-third height, add `horizontal * 0.2` (the lift that fights the arrow's
+  drop), start at the shooter's eye, and shoot at **1.6**. The report carries
+the yaw/pitch; `session.cpp` builds the arrow.
+
+The arrow is *the same entity a player's bow spawns* — `shoot_arrow` with the
+mob as owner, `loosed.power = 1.6 / 3.0`, an exact aim (the inaccuracy roll is
+not modelled: this server carries no difficulty for `14 - difficulty * 4` to
+read). That shares the flight, the tracking gate, the ground bury and the
+impact; two things the owner id forced:
+- the damage source's name is resolved through a mob as well as a player
+  (`shooter_name_for_entity`), so a skeleton's kill reads "Skeleton";
+- `hurt_mob` attributes every named attacker as a player kill, which is true
+  for a player's arrow and false for a skeleton's: the projectile sink clears
+  `killed_by_player` when the owner is not a player.
+
+**Verified.** `tests/mob_test.cpp` (`test_ranged_attack`) pins the goal, the
+first shot's eye origin, yaw and upward pitch, the twenty-tick interval, the
+out-of-range chase, the sight break mid-fight and the pig negative control.
+`tests/skeleton_arrow_test.py` (`ctest -R skeleton-arrow-wire`) proves the wire
+half: a pig at the same distance never shoots, a summoned skeleton's Add Entity
+of type 6 starts at its eye, the arrow's position syncs advance, and the hit
+lands as a `set_health` drop after the player's packet clock applies it.
+
+**Limits.** The five names are a hand list in `mob.cpp` (the generated table has
+no "goal" column); the bow is not equipped as a visible item, so no client-side
+arm animation accompanies the shot; and the inaccuracy spread above is the one
+number the goal does not reproduce.
+
 ## Milestone K — the world generator (done)
 
 ### What it means
@@ -4112,26 +4483,50 @@ The milestone above ends at a byte grid. This connects it to a live session:
 - **Verified.** The `worldgen` C++ test grew the bridge and world-store cases,
   and a new wire test, `worldgen-wire`, joins `--worldgen 42` and judges the
   *streamed* chunks against the same vanilla dumps the milestone was accepted
-  on: 98,304 cells per chunk mapped from network block-state ids back to noise
-  codes, each chunk's 768 heightmap entries against the blocks, per-cell
-  biomes, plus computed sky light and no block light. `(0,0)` and `(-1,-1)`
-  both match, and the join takes ~2 s.
+  on: 98,304 cells per chunk mapped from network block-state ids back to the
+  game's own canonical state names (name and properties), each chunk's 768
+  heightmap entries against the blocks, per-cell biomes, plus computed sky
+  light (and no block light on those two chunks, whose carved terrain holds no
+  emitter). `(0,0)` and `(-1,-1)` both match, and the join takes ~2 s.
 
-Honest limits of the integration: no surface rules (the terrain is bare stone
-and deepslate), no disk persistence (mutations live in the process, like the
-void world's), and a relight's first look at a chunk generates its eight
-neighbours — bounded work, once per chunk, but the reason a fresh join's first
-seconds are generation-bound. A chunk that came in only as a relight neighbour
-carries terrain before it carries light; the send path lights it when it is
-sent, which leaves a tick or two in which the spawn pass can see real, unlit
-surface terrain.
+**The served column is the decorated one.** `MemoryWorld::generate_chunk`
+bridges `fill_generated_decorated_chunk`, so what a joining client receives is
+vanilla's `buildSurface` output with `applyCarvers` over it and this engine's
+feature stage on top: grass and dirt where the biome rules put them, sand and
+sandstone on beaches, snow and ice in the cold, deepslate below y 0, the cave
+and canyon systems — and the biome's own ores, trees, lakes and vegetation.
+Both light layers are computed from the decorated cells, so a lava lake the
+feature stage leaves reaches a client lit rather than dark.
+The C++ parity test still re-runs all twelve `surface_seed42_c*` dumps through
+`fill_generated_surface_chunk` (1,179,648 blocks and 18,432 biome cells
+state-identical) and both `carved_seed42_c*` dumps through
+`fill_generated_carved_chunk` (196,608 blocks and 3,072 biome cells). The wire
+test compares the two chunks the spawn batch carries against the carved dumps,
+which is why it asks the same binary for the carved arm
+(`PLUSMC_WORLDGEN_STAGE=carved`): the decoration stream is this port's own, so
+a decorated chunk has no vanilla dump to be compared against.
+`docs/WORLDGEN_PARITY.md` records what that boundary does and does not include.
+
+Honest limits of the integration: structures are not applied to a served column
+(so no villages or temples), the decoration stage's random stream is this
+port's own (so the ores and trees are shaped by the same rules but are not
+byte-identical to the game's), no disk persistence (mutations live in the
+process, like the void world's), and
+a relight's first look at a chunk generates its eight neighbours — bounded
+work, once per chunk, but the reason a fresh join's first seconds are
+generation-bound. A chunk that came in only as a relight neighbour carries
+terrain before it carries light; the send path lights it when it is sent,
+which leaves a tick or two in which the spawn pass can see real, unlit surface
+terrain.
 
 ### Verified
 
-- `tests/worldgen_test.cpp` (ctest `worldgen`): **151,413 checks**, both
-  reference chunks byte-identical, the biome parameter/search/fill fixtures, and
-  the bridge/store cases. Registered in the root `CMakeLists.txt`; the CI
-  `ctest` run picks it up with no label filter.
+- `tests/worldgen_test.cpp` (ctest `worldgen`): **152,191 checks**, both
+  reference chunks byte-identical, the biome parameter/search/fill fixtures,
+  all twelve post-surface dumps through the stage *and* through the server's
+  chunk bridge, both post-carver dumps through the carve stage *and* through
+  the bridge the served column uses, and the store cases. Registered in the root `CMakeLists.txt`;
+  the CI `ctest` run picks it up with no label filter.
 - Ctest `worldgen-wire`: a raw 26.2 client joins `--worldgen 42` at
   `--view-distance 1`, the 9-chunk spawn batch is decoded with
   `tools/chunk_decode.py`, and `(0,0)`/`(-1,-1)` agree cell for cell.
@@ -4332,16 +4727,23 @@ the wire (the default tally is unchanged).
   rather than failing the population, and only a root that is not this file at
   all is rejected.
 - `tests/mob_persistence_test.py` (`ctest -R mob-persistence-wire`) drives the
-  real wire: two cows are summoned six blocks apart, each held still by a stone
-  in its own head cell (so they pair — the partner scan is a distance test —
-  but can never close the three blocks the breed itself needs), fed to
-  `setInLove`, and read back through `/mobs list`; the server is shut down and
+  real wire: two cows are summoned six blocks apart, each walled into a stone
+  pen (so they pair — the partner scan is a distance test — but can never close
+  the three blocks the breed itself needs), fed to `setInLove`, and read back
+  through `/mobs list`; the server is shut down and
   rebooted on the same world directory, and the second boot shows the *same two
   ids*, the same types, the same positions, a still-running love clock
   (`0 < love <= before`) and the same reciprocal `mate` links; a cow summoned
   after the restart takes a brand-new id (the player's own session id is
   allocated from the same restored counter, which is why the fresh cow lands
   two above the saved maximum).
+- The persistence pen is deliberately two cells thick (a 3x3 interior): the
+  save/load round trip reads the position back, and a mob whose box overlapped a
+  wall at the save instant would be unstuck by the load (measured: a 1-cell pen
+  put the cow at y=66 after the restart). The hold check is therefore
+  containment inside the ring, not stillness — an in-love cow keeps a live path
+  to the partner outside and paces the interior — and the position clause is a
+  few-block neighbourhood, which a fresh spawn or a fall-through still fails.
 
 ### Honest limits
 
@@ -4552,6 +4954,30 @@ it.
 - The Tier-A gate walks into its drop before leaving it and asserts the same
   packet, which is the hole that let the defect ship.
 
+### The creative drop
+
+`set_creative_slot`'s negative slot is the creative screen's "throw this stack
+out" and it used to be discarded: the handler's range check returned before the
+slot could be read as anything but a write, so a creative client that dragged an
+item out of its inventory lost it. Vanilla's
+`ServerGamePacketListenerImpl.handleSetCreativeModeSlot` calls
+`player.drop(stack, true)` for `slot < 0`, and that is a real `ItemEntity` — the
+same body the block drops already spawn through.
+
+The throw keeps the whole stack (components included; a dropped enchanted book
+or potion is not a renamed plain one), starts at `getEyeY() - 0.3` rather than a
+block's centre, takes `Player.drop`'s scattered launch (a direction drawn from
+the full circle, a speed up to 0.5, a constant 0.2 up) and the 40-tick pickup
+delay every player drop gets. A negative slot writes no inventory slot, so no
+`container_set_slot` follows it. `spawn_stack_drop` is the new seam: an exact
+position, an explicit velocity and a whole `ItemStack`, with `spawn_item_drop`
+as its name/count block-drop shorthand.
+
+`ctest -R item-pickup-wire` now throws a three-dirt stack at slot -1 and pins
+the spawn's position (the eye height less 0.3, not a block centre), its
+DATA_ITEM (all three, not one), the absence of a slot write, and the fall and
+rest that follow — the same entity path the block drop takes.
+
 ### What it changed in older tests
 
 Drops being real entities means no test can treat a drop as decoration:
@@ -4575,7 +5001,7 @@ Drops being real entities means no test can treat a drop as decoration:
 
 The worldgen surface pass is now verified the way the noise stage is: seed 42's
 `surface_seed42_c*` fixtures — twelve biome-shaped chunks, 1,179,648 cells —
-compare **state-identical**, and `ctest -R worldgen` reports all 151,571 checks
+compare **state-identical**, and `ctest -R worldgen` reports all 152,191 checks
 green. Three defects came out of it, all fixed:
 
 1. **`WgSimplexNoise` read its permutation table unmasked.** Vanilla's
@@ -4620,9 +5046,9 @@ The wire suite was corrected in the same pass:
   Release run return as soon as the broadcast lands rather than waiting the
   window out.
 
-**Still open in Phase 4:** the generator's feature kind beyond ore, and the
-carver and structure *application* (their registries are now carried; see
-*"The phase gate"* at the end of this file). (The phase's own gate —
+**Still open in Phase 4:** the template-based fossil feature, and the
+structure *application* (the carvers are applied and served; the structure
+registries are carried; see *"The phase gate"* at the end of this file). (The phase's own gate —
 `tier-b-gate` and the Tier-C coverage ledger — is in place.)
 Advancements — milestone M's other half — landed as milestone N (the section
 appended to this file) and are no longer open. **Verified state at this point:**
@@ -4648,9 +5074,13 @@ references are expanded to concrete item and entity keys, a recipe id is carried
 as the pack wrote it, and a criterion whose *conditions* this engine cannot
 evaluate is emitted with the `kAdvConditionUnsupported` flag. Such a criterion
 stays in its advancement (the client decodes its name) but never matches. There
-are **210** of them — the location triggers, `tame_animal`, and the criteria
-naming a structure — and the unit test counts the number, so a regeneration
-that changes it fails here rather than on a client. The display coordinates are
+are **137** of them — the criteria of the trigger families this engine cannot
+see happen (`tame_animal`, `placed_block`, `item_used_on_block`,
+`player_generates_container_loot`, ...) plus the condition shapes the modelled
+triggers drop (a `location` predicate that is anything but a bare `biomes` list,
+an `effects_changed` criterion whose only field is a `source` entity, ...) — and
+the unit test counts the number, so a regeneration that changes it fails here
+rather than on a client. The display coordinates are
 vanilla's own: a port of `TreeNodePosition` lays the tree out at generation
 time.
 
@@ -4689,7 +5119,7 @@ selection actually *changed*, and a null tab is the screen closing.
 
 ### The trigger events, and the gameplay that raises them
 
-Nine events, each with a call site on the gameplay that produces it:
+Twelve events, each with a call site on the gameplay that produces it:
 
 | trigger | vanilla site | this engine's site |
 | --- | --- | --- |
@@ -4702,8 +5132,11 @@ Nine events, each with a call site on the gameplay that produces it:
 | `bred_animals` | `finalizeSpawnChildFromBreeding`'s love cause | the world tick's newborn loop |
 | `villager_trade` | `MerchantResultSlot`'s take | the merchant result slot's take |
 | `tick` | `CriteriaTriggers.TICK`, once per player tick | the survival tick |
+| `location` | `CriteriaTriggers.LOCATION`, every twentieth player tick | the survival tick's own `tickCount % 20 == 0`, against the biome at the player's position |
+| `enter_block` | `ServerPlayer.onInsideBlock`, once per non-air block `Entity.checkInsideBlocks` walks | the survival tick's own cell walk over the player's box, handed over as one set when that set changes |
+| `effects_changed` | `ServerPlayer.onEffectAdded` / `onEffectUpdated` / `onEffectsRemoved` | `apply_effect_outcome`, the one sink those three changes converge on |
 
-`tame_animal` is the tenth name in the enum and has no handler, because every
+`tame_animal` is the eleventh name in the enum and has no handler, because every
 one of its criteria is `kAdvConditionUnsupported` (taming is not modelled) — so
 no advancement depends on a call.
 
@@ -4768,6 +5201,108 @@ model; the counter's award is session code, so the only place it can be seen is
 the `award_stats` reply carries `(stat type 8, custom id 34)` with a non-zero
 value — the same two registry ids the statistics screen decodes.
 
+### The `location` trigger's biome predicate
+
+The registry carried the pack's 66 `location` criteria as data and matched none
+of them. Sixty of those 66 name **one thing**: a `biomes` list, which is the one
+`LocationPredicate` field the engine can answer — 55 of them are
+`adventure/adventuring_time`'s one-criterion-per-biome challenge and 5 are
+`nether/explore_nether`'s. Those 60 are modelled now, end to end:
+
+- **The generator** emits a bare-biome `location` criterion as its own
+  `kAdvTriggerLocation` carrying the list (an interned `const char*` array plus
+  its count, one array per criterion, so two criteria naming the same biome
+  share the string and nothing else); a `location` criterion that names a
+  structure, a dimension, a light level or an equipment predicate still carries
+  `kAdvConditionUnsupported` and never matches. These sixty are the difference
+  between the 137 the registry section above counts and the 210 it counted
+  before.
+- **The model** is `PlayerAdvancements::handle_location(biome)`:
+  `CriteriaTriggers.LOCATION`'s handler with vanilla's predicate step reduced to
+  `LocationPredicate.matches`' biome test — `biomes.contains(level.getBiome(pos))`
+  — so a criterion matches when its list holds this server's own name for the
+  biome the player stands in, and a criterion of this trigger with no list stays
+  unmatched rather than matching anything.
+- **The session** fires it from `step_survival`, right where the tick trigger
+  already is, behind `ServerPlayer.tick`'s own cadence
+  (`if (this.tickCount % 20 == 0) CriteriaTriggers.LOCATION.trigger(this)`). The
+  position is the registry's (a movement packet and a teleport both write it),
+  and the biome comes from `WorldInterface::biome_name_at` — for `--worldgen`
+  that is the biome stage's own answer for the cell, the same one
+  `worldgen-wire` checks against the dumps. A session with no world (the void)
+  hands the handler an empty name, which matches nothing.
+- **The tests.** `ctest -R advancement` pins the generated table's division (60
+  bare-biome criteria, the six that stay unsupported) and the handler (a name in
+  the list grants exactly its criterion, a repeated tick does not grant it
+  twice, an unlisted or empty name grants none). The end-to-end half is the last
+  phase of `advancement-wire`, which restarts the server over `--worldgen 42`:
+  `/kill` completes `adventure/root` (`killed_by_something` is
+  `entity_killed_player`, and the death's flush rides the respawn click because
+  a corpse's ticks recognize no packet), the done root's SHOW rule reveals the
+  challenge with its 55-criterion row, and a `/tp` into one of the committed
+  dump's own cells makes the trigger complete that biome's criterion — asserted
+  as a **progress-only** flush on the now-visible node.
+
+  The phase teleports **twice**, because the world's spawn is the server's own
+  choice rather than a dump row and the trigger tick runs *before* the packet's
+  handler: the tick a teleport itself rides still reads the pre-teleport
+  position, so a criterion for the spawn's own cell can arrive uninvited. The
+  first teleport goes to the dump's first named cell — staged — and its window
+  is waited out to a flush, so that flush's obtained set is the baseline; the
+  second goes to the first dump cell whose biome is not in it (a cell of the
+  same chunk, so no chunk batch is re-streamed), and the second window asserts
+  the *delta*: the target's criterion, and nothing else. Every choice a replay
+  has to repeat comes from the committed dump or from the recorded stream, so
+  the phase replays with no server at all — `PLUSMC_REPLAY` on a recorded run
+  reports 0 divergences on both connections.
+
+### The `enter_block` and `effects_changed` triggers
+
+The registry's flagged criteria count two families this engine had no handler for
+at all. Both are modelled end to end now, and both are worth naming because
+their vanilla sites are *sets*:
+
+- **`enter_block`** (11 criteria) is `CriteriaTriggers.ENTER_BLOCK.trigger(player,
+  state)`, fired by `ServerPlayer.onInsideBlock` — which
+  `Entity.checkInsideBlocks` calls once per non-air block the entity's bounding
+  box overlaps while it moves, with `visitedBlocks` deduping the positions inside
+  one tick. The eleven criteria are one shape, a bare `block`: ten `in_water` on
+  the boat recipe advancements and `entered_end_gateway`. All eleven are earnable
+  — before this slice the ten boat advancements could not be completed at all.
+  The generator keeps only that shape; a criterion naming a `state` property
+  predicate stays flagged. The session's half is `probe_enter_block`
+  (server/session.cpp), which walks the cells of the player's own 0.6 x 1.8 box
+  on the survival tick and hands the model *one set per tick* — the same answer
+  for a criterion, which can only compare block names — and only when that set
+  changes: a criterion that matches a set of names matches on the first tick that
+  set appears, and a grant is idempotent, so repeating the call could neither add
+  nor lose one. Keeping it off the repeat path is what stops a per-tick trigger
+  from re-scanning all 3,689 criteria twenty times a second per player.
+- **`effects_changed`** (2 of its 3 criteria) is
+  `CriteriaTriggers.EFFECTS_CHANGED.trigger(player, source)`, fired from
+  `ServerPlayer.onEffectAdded` / `onEffectUpdated` / `onEffectsRemoved` — once per
+  change, reading the effect set as that change left it. `nether/all_potions` and
+  `nether/all_effects` are one criterion each whose `effects` map
+  (`MobEffectsPredicate.matches`) names 17 and 34 effects, *every* one of which
+  must be on the player; the generator keeps an effect only when its entry is an
+  empty `{}` (any level), and the session fires the trigger from
+  `apply_effect_outcome`, the sink all three of those vanilla methods converge on
+  here. The trigger's third criterion, `husbandry/kill_axolotl_target`, names only
+  a `source` entity — the entity an effect came from — which no sink in this
+  engine is handed, so it stays flagged and never matches.
+
+Both are pinned the way `location` is. `ctest -R advancement` counts the table's
+division (11 enter_block criteria, ten of them naming water; 2 supported
+`effects_changed` criteria and 1 flagged; 137 unsupported overall) and the
+handler semantics (a water set grants exactly the ten boat criteria and nothing
+else; sixteen of `all_potions`' effects grant nothing and the seventeenth
+completes it). `advancement-wire` carries both over the wire in its
+`--worldgen` server: `/setblock ~ ~1 ~ end_gateway` completes
+`entered_end_gateway` with exactly the six nodes its completion reveals,
+`/setblock ~ ~1 ~ water` completes the ten boat advancements, and the
+seventeen `/effect give ... infinite` commands complete `nether/all_potions` on
+the last one and on no earlier one.
+
 ### The store: progress that survives a restart
 
 A player's tree lives in the registry entry, and the entry dies with the socket,
@@ -4817,7 +5352,8 @@ session's reward queue is drained from `completed_`).
 `lastSelectedTab` is session state — a rejoining client's screen is closed), the
 dirty sets and the first-packet flag (rebuilt by the reload, which is exactly
 what makes that first flush a reset), and any criterion this engine cannot raise
-(location triggers, `tame_animal`) — a player has no progress there to save. As
+(a `location` criterion with a non-biome predicate, `tame_animal`) — a player
+has no progress there to save. As
 with mobs.dat, a vanilla server does not read this file and this server does not
 read vanilla's `advancements/` folder.
 - **The codec's skip rules** are mobs.dat's: a player row with no name, an
@@ -4932,11 +5468,19 @@ request.
 
 ### Honest limits
 
-- **210 criteria can never match.** They are the conditions this engine cannot
-evaluate — the location triggers (biome, structure, dimension, light), `tame_animal`,
-and the criteria naming a structure — and they are flagged in the generated
+- **137 criteria can never match.** They are the conditions this engine cannot
+evaluate — the unmodelled trigger families (`tame_animal`, `placed_block`,
+`item_used_on_block`, `player_generates_container_loot`, ...), the `location`
+criteria whose predicate is not a bare `biomes` list (a structure, a dimension,
+a light level, an equipment predicate) and `effects_changed`'s one `source`
+criterion — and they are flagged in the generated
 table rather than silently approximated. An advancement that needs one can only
-be earned through its other criteria; if it has none, it is unreachable.
+be earned through its other criteria; if it has none, it is unreachable. The
+sixty bare-biome `location` criteria that *are* modelled have their own limits,
+and they are the trigger's: the cadence is the survival clock's, so a client
+that sends no packets fires no trigger, and the biome is whatever the world's
+`biome_name_at` answers — for `--worldgen`, the biome stage's own cell for the
+block under the player, which is also what the streamed chunk carries.
 - **`recipe_crafted`'s `ingredients` predicate is not modelled.** Twenty-six
 of its 27 criteria are the armor trims, and those are reachable in play now that
 the smithing table applies trims: taking a trim's result runs
@@ -5275,6 +5819,147 @@ ctest's own contention (the failures the docs recorded), and a box loaded
 *independently* of the suite can still starve the world clock under the long mob
 test.
 
+**Update (17 Oct): the child-follow wedge has a cause and a fix; one more mode
+is now on the record.** Agent_16 diagnosed the wire test's most common failure
+(a child that never wanders into the summoned adult's scan) as the port's
+missing `PathNavigation.doStuckDetection`: a baby whose stroll path wedged
+against geometry held that target and pushed at the wall for the rest of its
+life, because `RandomStrollGoal.canContinueToUse` is `!navigation.isDone()` and
+nothing in this port ever stopped the navigation. The vanilla mechanism is now
+ported into `world/mob.cpp`'s `follow_path` (the hundred-tick movement check
+with `Mob.getSpeed()`'s square-under-one budget, and the per-node `timeoutPath`
+at three times the walk), with `distanceToSqr`'s y term included. It is pinned by
+`tests/mob_test.cpp`'s `test_stuck_detection` / `test_stuck_detection_timeout_path`
+/ `test_stuck_detection_never_fires_on_a_walk`, and red-checked both ways: with
+the movement arm disabled the first test fails exactly its five assertions
+(`stuck_on == 101`, the cleared path, `is_stuck`, the dropped target, the Idle
+goal); with the timeout arm disabled the second fails its one. One deliberate
+deviation from vanilla is documented in the code: the port does not re-seed
+`lastStuckCheck` on every re-plan the way `moveTo` does, because this engine's
+single follower re-plans a stroll on a 4-10 tick cooldown (vanilla's stroll
+calls `moveTo` only when its path is done), which would suppress the check
+altogether.
+
+Eight solo `breeding-wire` runs after the fix (17 Oct, loads 4.5-108) read four
+passes, two `wait_for_candidate` failures, one setup drift and one ball drift — against the earlier record of four fails in five solo runs. The second timeout
+was captured with a temporary unconditional dump: the child had wandered west
+to the walled rim (`x = -7.13`), 9.6 blocks from its held parent and 17.0 from
+the summoned adult, when the 90 s expired — and it had been stationary for only
+the last ~0.75 s, with the stuck check (a hundred ticks) still ahead of it. So
+no permanent freeze is established: the traced wedge is gone, and what remains
+at this assertion is a probabilistic ninety-second wait that a rim-side random
+walk can still lose.
+
+The eighth run's "ball drift" reddens a **test** claim, not the goal. The window
+used to compare its two halves (`tail <= first-half + 0.6`), reasoning that a
+wander's mean grows while a follower's is flat — but a follower's mean is not
+flat: `FollowParentGoal` only plans while the nearest adult is *outside*
+`DONT_FOLLOW_IF_CLOSER_THAN` (3.0), so a child can spend a whole half parked at
+two blocks and the two halves then differ by more than 0.6 with every sample
+inside the band. A loaded guest run reddened exactly that way (first half 1.47,
+tail 2.07, the window's maximum 2.97). The head/tail comparison is therefore
+replaced by the bound the goal actually promises — the tail mean stays inside
+the same three-block ball — while the ball's own `max(near) <= 4.2` and "ninety
+per cent of samples within 3.5" clauses are untouched, so a child that walked
+away is still caught: it would have to stay inside three blocks of an adult for
+half a window to pass. Six solo runs on the Linux guest after the change read
+six passes (159 samples each; tail means 1.26-2.03, window maxima 1.98-3.12,
+6.9-16.5 blocks walked).
+
+The interval the window's bound assumes is now pinned on the tick, not inferred
+from a wire average: `tests/mob_test.cpp`'s `test_follow_parent_band` reads the
+three facts the bound rests on — inside three blocks the goal never starts and
+the child is not moved at all (a window there is a resting distance, and 2.1 is
+legal), at exactly three it engages and the walk stops the moment the gap
+crosses back under the same line, and a held parent is still held at exactly
+sixteen blocks and dropped a thousandth past it. The near-edge probe was
+red-checked the other way: moving it to 3.01 reddens four assertions in that
+test.
+
+A probe surfaced the related collision hazard this port had left open: a mob
+whose box already overlaps a wall block could not move at all, because every
+candidate position in `mob_box_free` still overlapped it — pinned, `is_stuck`
+true, a live path rebuilt into the same wall each re-plan. It is closed: vanilla
+resolves collisions per axis and `Entity.move` clips each axis only against the
+shape slices *beyond* the moving box's leading face, so
+`mob_box_free_escaping` ignores a solid cell the box at the axis's start already
+overlaps and the mob walks (or falls) back out. `tests/mob_test.cpp`'s
+`test_overlapping_box_walks_out` pins both halves — a cow embedded in the ridge
+walks clear of it, a cow that merely touches it is still stopped — and it no
+longer reds: `ctest -R mob` is green. The wire harness that had leaned on the
+freeze (a stone inside a mob's own box held it still) moved to stone pens; the
+18 Oct update below is that rework.
+
+**Update (18 Oct): the ninety-second wait is gone, and the follow handoff is
+pinned as vanilla.** Two claims here needed deciding rather than calibrating.
+
+Section 7's candidate wait was a probabilistic ninety seconds: the summoned
+adult went 7.5 blocks from the held parent on the child's side, and whether the
+child was inside the goal's own inflated box (8, 4, 8) depended on where its
+random stroll had carried it. A run could lose that wait with the child parked
+on the wrong side of its parent. The scene now *pins* the subject instead of
+racing it, and the pin is a stone pen rather than a stone burial: `hold_mob`
+walls a mob into its own cell with a one-cell-thick ring (two body cells for an
+adult, one for a baby). Not a burial — the collision rule above lets a buried
+mob walk out — but a ring whose every neighbouring cell is unwalkable, so the
+stroll has nowhere to path and the goal falls through to Idle while the mob's
+own box overlaps no wall and `mob_place`'s unstuck loop is never in play. Two
+hard lessons are in the code: `hold_mob` hands back *every* cell it placed, not
+just the last ring (an earlier cut cleared only the latest and left the child
+caged by the first for a whole 40 s window — 0.00 blocks walked), and the
+stillness check re-walls a mob that was mid-stride when the ring went up.
+
+The second adult's landing is a *cell centre*, and that is the y=66 case closed
+at the root. The old ring point was fractional, so it could sit 0.446 from a
+two-high rim on the z edge; the summon's own 0.9-wide box then reached into the
+rim cell and `mob_place`'s unstuck loop lifted the cow two blocks to `y = 66`,
+read by the drift assert as a 2.00-block miss. The old guard's `-3.5` bound was
+the *centre of the rim cell* — half a cell too generous on the negative edge,
+because a cell index is its floor. Cell centres remove the ambiguity (a 0.9-wide
+box reaches 0.45 from a centre and every cell face is 0.5 away), the candidate
+search checks the cell's own index (interior cells x = -11..11, z = -3..3), and
+the summon now asserts `stranger["y"] == target[1]`, so a lift can never be read
+as drift again. The adult's pen leaves its four corners open: the summon places
+it on the exact centre, so the cardinals pin it by collision, and the child gets
+a corner to stand on at 1.41 blocks instead of a closed ring's 2.0. That 2.0
+floor put the child's own stroll band across the 3.5-block line (84% of samples
+inside, where the goal's promise needs 90%), and the corner opening is what
+moved the band back.
+
+Two host runs of the whole test after the rework passed, and a third failed on
+the stale-ring race the clear-all fixed. The passing numbers: 159 samples, gap
+mean 2.13, tail 2.23, maximum 3.00, nearer-parent maximum 3.00, 10.87 blocks
+walked; and 157 samples, mean 1.91, tail 1.80, maximum 3.74, 14.14 blocks
+walked, farther-parent minimum 3.89.
+
+`FollowParentGoal`'s stop is `this.parent = null` and nothing else in the
+decompiled source, so the navigation is *not* cleared when the goal stops
+mid-walk. Vanilla walks that path anyway — `PathNavigation.tick` is not gated by
+a goal — and the stroll that takes the tick has `canContinueToUse ==
+!navigation.isDone()` and a `start()` whose `moveTo` replaces the path. This
+port has one fallback handler instead of goal objects, so its stroll continues
+the live path: the same movement, labelled differently. The handoff is therefore
+*correct*, not a bug, and `test_follow_parent_stop_leaves_the_path` pins it —
+after the parent steps inside three blocks the goal drops it, the path still
+aims at the parent's old cell, the stroll inherits it, and the walk it carries
+the child on is what opens the gap past three and re-acquires the follow. No
+code change was needed; what was missing was the pin.
+
+The distance claims in the other goal tests were audited the same way and moved
+from a calibrated single distance to the promise each goal actually makes: the
+melee tests now assert `perceived_distance_sqr(mob, player) <=
+attack_reach_sqr(mob, player)` at every swing and in the end state (the same two
+helpers the tick uses, exported from `world/mob.h`); target acquisition is
+pinned as a *range* from both ends (34.5 blocks acquired, exactly 35.0 —
+`d2 >= follow * follow` — not); the stroll's target is read back as the band
+`ranged(env, 1.0, 3.0)` on the tick it is picked; and the birth is checked
+against `snapTo(this)` exactly — the initiator's own position at the start of
+the breed tick — instead of a box around the pair's old midpoint. The two
+`test_overlapping_box_walks_out` reds (`x + half_width < 2.0`, `x < 1.8`) are
+gone: they were the collision hazard above, and the escape rule is the port
+matching vanilla rather than a claim loosened. The two checks are the same two
+lines, still exact.
+
 ## The phase gate — Tier B green, Tier C measured
 
 `docs/PLAN.md` §11 gives Phase 4 its definition of done — *"Gate: Tier B green,
@@ -5328,9 +6013,9 @@ Measured on 26.2 (the run `ctest -R tier-coverage` prints):
 | dimension | carried / total | |
 | --- | --- | --- |
 | biomes | 66 / 66 | `biome_table.h` carries the full biome registry (climate per biome) |
-| configured features | 226 / 226 | registry carried; the ore kind is applied |
-| placed features | 262 / 262 | registry carried; placement runs for the ore kind |
-| configured carvers | 4 / 4 | registry carried; carving not applied yet |
+| configured features | 226 / 226 | registry carried; ore/scattered-ore/block-column/monster-room/freeze-top-layer/seagrass/fallen-tree/simple-block/block-pile/disk/spring/tree/selector kinds applied |
+| placed features | 262 / 262 | registry carried; every placement modifier the applied kinds use runs |
+| configured carvers | 4 / 4 | applied: the carve stage is pinned by `carved_seed42_*` (both fixture chunks state-identical after `applyCarvers`) and served through `fill_generated_carved_chunk` |
 | structures | 34 / 34 | registry carried; pieces not built yet |
 | structure sets | 20 / 20 | registry carried; pieces not built yet |
 | enchantments | 43 / 43 | |
@@ -5353,14 +6038,33 @@ tables (`src/world/worldgen_feature_table.h`,
 including the three non-mobs) by `tools/gen_living_entity_table.py`. The ledger
 intersects each dimension's pack ids with the ids those tables hold, the same
 method the enchantment and advancement rows already used. Of the carried
-features, the **ore** kind is applied for real by the new feature stage
+features, the **ore, scattered-ore, block-column, monster-room, freeze-top-layer, seagrass,
+fallen-tree, simple-block, block-pile, disk, spring, tree and three selector** kinds are applied
+for real by the feature stage
 (`src/world/worldgen_feature.cpp`, `ctest -R worldgen-feature`): it walks the
-eleven decoration steps, gathers each biome's placed features, runs the
-placement modifiers and ports `OreFeature.doPlace`. The other feature kinds,
-the carvers and the structure pieces are **named by the registry but not yet
-applied** — the ledger's per-row notes say exactly which — so the remaining
-capability gap is *application*, and this section no longer hides it behind a
-zero.
+eleven decoration steps, gathers each biome's placed features, runs every
+placement modifier those kinds use, and ports `OreFeature.doPlace`,
+`ScatteredOreFeature.place` (the same targets at `size + 1` bounded triangular
+offsets), `BlockColumnFeature` (each layer's height provider, the column
+predicate at the tip or the base, and the layers' state providers),
+`SimpleBlockFeature`, `BlockPileFeature`, `DiskFeature`, `SpringFeature`,
+`MonsterRoomFeature` (the sanity scan and the carve, its two block entities not
+modelled), `SnowAndFreezeFeature` (a snow layer per column, the `snowy`
+property, and ice in place of surface water), `SeagrassFeature` (one candidate
+cell per application at the column's `OCEAN_FLOOR` height, a probability draw
+picking the tall two-block plant over the one-block one), `FallenTreeFeature`
+(the stump and its decorators, the horizontal fall with its `axis` retarget and
+its ground scan, and the logs' `attached_to_logs` mushrooms) and `TreeFeature`
+(all ten trunk/foliage placers) and the three selector features.
+Every `WgFeatureKind` but `kOther` is now dispatched.
+The feature kinds it does not model and the structure pieces are **named by the
+registry but not yet applied**; the carvers are applied, and the served column
+is the carved one (`WgOverworldGenerator::fill_carved_chunk` through
+`fill_generated_carved_chunk`, judged by `carved_seed42_*` and by the wire
+test) — the decoration stage itself still decorates the noise column, which is
+what its golden pins. The ledger's per-row notes say exactly which, and `WgDecorationStats::skipped_kind` counts every skipped
+application rather than dropping it — so the remaining capability gap is
+*application*, and this section no longer hides it behind a zero.
 
 The `--check` the test runs asserts the ledger is *well-formed* — every
 dimension has a positive total, no dimension carries more than it has, and both
@@ -5377,7 +6081,12 @@ it fills chunk (0,0) at seed 42, decorates it, and checks that the registry is
 complete (226 + 262 + 4 + 54 carried ids, every reference resolvable, the three
 non-mob living types named) and that every changed cell's new state the ore
 registry names, with `WgDecorationStats` counting the carried-but-unapplied
-kinds (22 checks, ~3,100 ore blocks placed, deterministic across runs). The
+kinds (281 checks: 3,442 changed cells, 284 leaves and logs, two seed-42 monster
+rooms built and footprint-checked, two cold chunks' snow and ice, the `snowy=true`
+write pinned by a constructed column, two river chunks' seagrass, the
+fallen-tree kind on a constructed `wooded_badlands` chunk, 589,824
+decorated cells compared against the golden dump below, deterministic across
+runs). The
 final `ctest -j4` run on the frozen tree read **100/100 in 561.40 s**
 (`tier-a-gate` 45.42 s, `tier-b-gate` 55.49 s, `worldgen-feature` 0.14 s,
 `tier-coverage` 0.26 s).
@@ -5390,3 +6099,853 @@ binary and is not touched by either file. The ledger was checked from both sides
 too: a hand-built malformed ledger is rejected (four problems named, exit 1)
 while the real one is clean. Both are new files, so no existing test's meaning
 changed.
+
+**The breeding step's load flake, and its root cause (fixed).** The one red that
+kept turning up in loaded full-suite runs was this gate's own breeding step ("two
+fed cows must breed a baby cow"), and it was never the machine. The gate runs its
+world clock twentyfold (`PLUSMC_TICK_SCALE=20` — 400 world ticks a second), so
+`Animal.setInLove`'s 600-*world*-tick love lasts about **1.5 s of real time**,
+and `BreedGoal` breeds only while *both* parents are in love at once. The step
+clicked one cow, walked to the other and clicked it (~1 s when idle, more when a
+sibling session shares the cores), and then waited thirty seconds for a birth
+that could no longer happen — with nothing asserting that either feed had landed.
+Two probes pinned it: two cows fed 0.6 s apart breed in 0.8 s, the same two fed
+2.8 s apart never breed in 10 s, and re-clicking them breeds in 0.63 s. The step
+now tracks each cow's own position syncs (a cow covers 3-5 blocks in the seconds
+a drain takes on this clock, against `mob_within_player_reach`'s 3 + 3 blocks) and
+**keeps the pair in love** by re-clicking on a 0.4 s cycle until the child
+arrives — a click on a cow already in love is refused and spends nothing. It
+asserts each cow's own heart burst (`entity_event` 18) *and* the child, which is
+strictly stronger than the old "two clicks were sent", and prints the positions,
+bursts and feedback when it fails.
+
+## Armour durability — `LivingEntity.doHurtEquipment` (milestone G follow-up)
+
+Milestone G left one hole it named itself: **nothing in the engine wore out**. A
+worn chestplate never lost a point, which is why the Thorns `minecraft:post_attack`
+entry's `change_item_damage` half was resolved and tested but never written back,
+and why `world/survival.h`'s own scope note said "no armour damage model". This
+section is that rule, and with it the second half of the Thorns entry.
+
+### The rule
+
+`LivingEntity.getDamageAfterArmorAbsorb` calls `hurtArmor(source, damage)` for
+every type *not* tagged `minecraft:bypasses_armor`, and does it **before** the
+armour absorbs anything; `Player.hurtArmor` hands that damage to
+`doHurtEquipment(source, damage, FEET, LEGS, CHEST, HEAD)`. Each of those four
+pieces wears only if three questions answer yes — `isDamageableItem()`, the
+equippable component's `damageOnHurt()`, and `ItemStack.canBeHurtBy(source)` —
+and the wear is `(int)Math.max(1.0f, damage / 4.0f)`.
+
+Three consequences of that order, and each is pinned rather than assumed:
+
+- **The wear is charged on the pre-absorb hit.** A chestplate that absorbed the
+  whole blow still takes its point, which is what the wire test below shows with
+  a Resistance IV player: the health barely moves and the plate does not care.
+- **It is charged on the damage that *landed*.** Inside
+  `LivingEntity.hurt`'s invulnerability window, `actuallyHurt` is handed the
+  excess over the previous hit, and that excess is what `hurtArmor` sees — so the
+  number the session uses is `DamageResult::landed` (new), not the argument it
+  passed in. A windowed 20 after a 5 is 15/4 = 3 points, where the command's own
+  20/4 = 5 is a fifth of nothing the health bar ever saw.
+- **A fully blocked hit wears nothing.** A shield leaves the damage at zero, and
+  `doHurtEquipment`'s own `damage <= 0` return is what says so — which is why
+  `landed` is zero on the port's shield branch and no piece moves.
+
+`armor_durability_damage` in `world/survival.{h,cpp}` is that arithmetic alone
+(with Java's *saturating* float→int cast, since `/damage` can carry 3.4e38), and
+the session owns the three data questions, because they are item data:
+`wear_armor_on_hit` walks the four armour slots in `doHurtEquipment`'s own order,
+and `hurt_armor_piece` is the `hurtAndBreak(amount, level, player, onBreak)`
+behaviour both wear paths share — the damage, the slot resync, the broken-item
+stat, and `processDurabilityChange`'s creative gate. Every caller of
+`damage_player` gets it, which is every damage path there is: mob hits, queued
+projectile hits, `/damage`, fall, drowning, starvation.
+
+### The item data it needed, and how it got it
+
+The three questions needed two facts the item table did not carry, and both come
+from the pack's own components rather than from a hard-coded list:
+`tools/gen_item_table.py` now emits `kItemDamageOnHurt` (bit 64,
+`minecraft:equippable`'s `damage_on_hurt`, whose component default is true) and
+`kItemFireResistant` (bit 128, `minecraft:damage_resistant` against
+`#minecraft:is_fire`). The first is what keeps the **elytra** out: it is
+damageable and sits in a player's chest slot, and the pack clears the flag on it
+and on the eleven mount/nautilus armours — a "damaged armour wears" shortcut
+would have quietly broken it. The second is `canBeHurtBy`'s fire half, i.e. why
+standing in lava wears everything but netherite.
+
+Regenerating the table moved exactly what the data says: 84 rows changed — 72
+`damage_on_hurt` items plus 16 fire-resistant ones, less the four netherite
+armour pieces that are both. `--reports` and `--tsv` still round-trip
+byte-identically, the 1537-item count and every other attribute are untouched,
+and `ctest -R item-table` counts both flags (72 and 16) so a regeneration that
+grows or shrinks either set fails there. `minecraft:nether_star`'s
+`#minecraft:is_explosion` resistance is the one `damage_resistant` tag the flags
+byte does not carry, and the generator *fails loudly* if the pack ever names a
+third tag; the nether star is equippable in the offhand and never reaches a
+player armour slot, so the two readings agree on every item that can.
+
+### The Thorns half, written back
+
+The entry is an `minecraft:all_of` of `damage_entity` and `change_item_damage`
+under one `random_chance` requirement (`0.15 x level`), so once the roll passes
+both terms run and in that order. `apply_thorns_to_attacker` now applies the item
+half to the stack the entry came from — `ThornsEffect::slot`, which is
+`EnchantedItemInUse`'s slot — before it hurts the attacker, because the item half
+does not depend on the attacker's own hurt landing. That also retires the
+resolver comment that said the number was carried rather than applied.
+
+### Verified
+
+- **Unit** (`ctest -R 'survival|item-table|combat'`): the amount's whole curve
+  (0 and negative to 0, 0.5..4 to 1, 5 to 1 by truncation, 8 to 2, 12 to 3, TNT's
+  20 to 5, 3.4e38 saturating at `INT_MAX`), `DamageResult::landed` across a whole
+  hit, a windowed one and a fully shielded one, the two item flags and their
+  counts, and the resolver's arithmetic as before.
+- **Wire** (`ctest -R mobs`, step 8h): a diamond chestplate with Thorns III is
+  equipped through the *chest* slot with one creative-slot packet (the delimited
+  component patch a real client sends), the echo proves the component arrived,
+  `/damage 5 minecraft:player_attack` takes it to 1 and a windowed `/damage 20`
+  to 4; then a zombie's own melee is fought with Resistance IV and every batch is
+  checked against the ledger `wear == previous + landed hits + 2 x Thorns
+  triggers`, with the trigger's `damage_event` asserted to name the *wearer* as
+  the cause. That is the branch milestone G recorded as reachable by review only.
+
+### Honest limitations
+
+- **Unbreaking is not modelled**, exactly as the tool path already did not model
+  it: `hurtAndBreak` runs `EnchantmentHelper.processDurabilityChange` first, and
+  this engine's wear is the raw amount. A chestplate with Unbreaking III
+  therefore wears out faster here than in vanilla.
+- **A *damaged* piece's new state is not republished to the other players.**
+  `push_armor_change`'s diff is the item's identity and count (the port's own
+  rule, written when no path could change a worn piece's damage), so another
+  client keeps drawing the durability bar it last saw until the piece *breaks* —
+  and that path now calls the push, because the slot really does go empty
+  (`ServerPlayer.onEquippedItemBroken`). Vanilla's
+  `LivingEntity.detectEquipmentUpdates` compares whole stacks, so it resends on
+  every wear; closing this means comparing the `minecraft:damage` component in
+  that diff too, which is a two-line change and a decision about packet volume
+  rather than about the rule above.
+- **`hurtHelmet`'s branch is not driven.** It runs for the three types in
+  `#minecraft:damages_helmet` (`falling_anvil`, `falling_block`,
+  `falling_stalactite`); this engine applies none of them, so nothing can reach
+  it. When falling blocks arrive, the head-only wear and its `damage *= 0.75`
+  belong with them.
+- **A mob's own equipment does not wear.** `doHurtEquipment` is a LivingEntity
+  method, but this engine's mobs carry no equipment, so every wear path here is
+  the player's four armour slots (Thorns' item half included).
+- **The wire step's Thorns trigger is a 45% roll.** The step attacks with up to
+  four zombies and stops at the first trigger; the ledger is exact once a
+  trigger has landed, and the test fails loudly if none does. It is a
+  probabilistic feature being asserted, not a probabilistic assertion.
+- **The tool path's `damage_by` semantics are unchanged**, including the break
+  (the stack is cleared and the broken-item stat awarded) — that behaviour was
+  already pinned by `ctest -R mobs`' mining step, and the wear paths reuse it.
+
+## Monster rooms — `MonsterRoomFeature` (milestone K follow-up)
+
+Milestone K's ledger named the feature kinds the stage still only counted, and
+`monster_room` was the heaviest of them by overworld weight: ten attempts per
+chunk in almost every surface biome (`monster_room_deep` adds four more at
+`above_bottom 6 .. absolute -1`). It is applied now, through the same generator ->
+table -> runtime path as the eleven kinds before it, and it is the **first
+applied kind with no config at all**: its configured feature carries `{}`
+(`NoneFeatureConfiguration`), so `tools/gen_worldgen_registry_table.py` emits the
+row as `kMonsterRoom` with `config = UINT32_MAX` and there is no per-kind config
+table to fill. That forced one runtime distinction worth naming: `UINT32_MAX`
+normally means "a config the generator could not flatten, so count the
+application as skipped", and here it means "there is nothing to flatten".
+`kind_has_config()` is the difference, and the test's dispatch counter
+(`applied_by_kind[kMonsterRoom] >= 1`) is what fails if the two are ever
+conflated again — red-checked by making the config-less kind look config-bearing,
+which turns the test red.
+
+### The rule
+
+`MonsterRoomFeature.place` is two passes. The **sanity scan** walks a box `xr + 1`
+wide on x and z (`xr` is `random.nextInt(2) + 2`, so 2 or 3) and `-1..4` on y, and
+rejects the whole attempt unless the floor (`dy == -1`) and the ceiling
+(`dy == 4`) are solid everywhere **and** one to five "holes" exist: cells on the
+box's wall line at `dy == 0` that are empty with an empty cell above them. The
+**carve** then walks the same box from `dy = 3` down to `-1`: the shell becomes
+cobblestone — mossy cobblestone for three of every four floor cells, the
+`random.nextInt(4) != 0` draw — except where nothing holds it up (that cell is
+set back to cave air), the interior becomes cave air, up to two chests go against
+a cell with exactly one solid side, and a spawner goes at the origin. Both passes
+write through `safeSetBlock`'s guard,
+`Feature.isReplaceable(#minecraft:features_cannot_replace)` — bedrock, spawners,
+chests, end portal frames, reinforced deepslate, trial spawners and vaults are
+never written over, taken from the pack's own tag file rather than from memory.
+
+### What it actually builds, and why that is rare here
+
+The hole requirement is the surprising half: a room is not carved out of solid
+rock, it is carved **where a cave has already opened a cell or two in its wall**.
+Vanilla can rely on that because the carver stage runs before decoration. This
+test decorates the noise column (`fill_generated_chunk`), which has no cave pass
+— the carvers run in the served bridge (`fill_generated_carved_chunk`), not in
+the noise stage — so the underground here is solid stone outside the noise
+stage's own aquifer pockets, and at seed 42 the feature finds somewhere to build
+in **two chunks of the 961-chunk square around the origin** (and not in chunk
+(0,0), the test's usual sample):
+
+| chunk | spawner | cobblestone | mossy | cave air | chests |
+| --- | --- | --- | --- | --- | --- |
+| (8, 7) | 1 at y = -7 | 113 | 51 | 145 | 0 |
+| (-13, -11) | 1 at y = -2 | 128 | 44 | 139 | 2 |
+
+Both are pinned by coordinate in `ctest -R worldgen-feature`, with assertions
+that make the check about the *rule* rather than about those counts: none of the
+feature's blocks exists in the chunk before decoration (every one of the five
+counts is zero in the noise/surface output), exactly one spawner appears, and
+every shell block sits inside `|dx|, |dz| <= 4` and `dy in [-1, 4]` of it — the
+footprint the algorithm allows, so a carve that leaked outside its box fails even
+though the block counts would still look plausible. The two chunks are why this
+kind's *effect* is testable at all; the dispatch counter alone is checked too.
+
+### Honest limits
+
+- **A room is confined to the chunk it decorates.** A cell outside it reads as
+  air, so a room whose floor or ceiling straddles a chunk boundary fails its own
+  sanity scan. That is the approximation the header already names for the whole
+  stage, and here it costs real rooms: the footprint is up to 9x9, so only
+  origins at least four cells inside the chunk can ever succeed.
+- **The block entities are not modelled.** A chest is placed with its default
+  state and **no loot table** (`BuiltInLootTables.SIMPLE_DUNGEON` is not
+  resolved), and the spawner is placed **empty** instead of taking one of the
+  feature's four mob ids (`Util.getRandom(MOBS)`). That draw is the last thing
+  the feature does, so skipping it cannot shift a block the room writes — but
+  until spawners carry an entity id, a room here is scenery, not a fight.
+- **`StructurePiece.reorient` is not modelled**: the chests keep their default
+  facing rather than turning away from the wall beside them.
+- **Rooms stay rare on the column this test decorates.** It is the noise stage,
+  which has no caves; the served column is carved, and the same code finds room
+  for them at vanilla density there. The two pinned chunks would move if this
+test's golden were re-cut against a carved column, and that is the change the
+  golden is meant to flag rather than absorb.
+
+## Freeze top layer — `SnowAndFreezeFeature` (milestone K follow-up)
+
+The next kind by overworld weight after the monster room, and the second and last
+config-less one: `configured_feature/freeze_top_layer.json` is `{}`
+(`NoneFeatureConfiguration`), its single placement's only modifier is the bare
+`biome` filter, and the feature consumes no random draws at all. So the whole
+diff is a map entry, an enum member and the algorithm — and, unlike every kind
+before it, adding it does **not** move a single cell of the four warm chunks'
+golden dump: only the ledger columns move (`applied` +1 and `skipped_kind` -1 per
+chunk). That is itself the evidence that a kind which draws no random numbers
+cannot perturb another feature's stream, and it is why the four warm chunks stay
+byte-identical while two cold ones are added beside them.
+
+### The rule
+
+`SnowAndFreezeFeature.place` ignores its origin's y and walks all 16x16 columns
+of the chunk. For each it takes the column's first free cell
+(`getHeight(MOTION_BLOCKING)` — note that vanilla's `MOTION_BLOCKING` predicate
+counts fluids, so an ocean column's top is one above the water, not one above the
+floor), fetches the biome **at that cell**, and asks that single biome about both
+cells:
+
+* `biome.shouldFreeze(level, belowPos, false)` — cold enough to snow, block
+  light < 10, and the cell is a `LiquidBlock` water source — replaces the water
+  with ice;
+* `biome.shouldSnow(level, topPos)` — precipitation SNOW at the top, block light
+  < 10, an air or snow cell, and `SnowLayerBlock.canSurvive` holds for the cell
+  below — places `minecraft:snow[layers=1]` and turns on `SnowyBlock.SNOWY` on
+  the block under it when that block carries the property (grass, podzol,
+  mycelium).
+
+The order matters and is kept: the ice is written first, so a frozen ocean's
+columns get ice and then **no** snow layer, because ice is one of the three
+blocks in `#minecraft:cannot_support_snow_layer`.
+
+### What it does and does not model
+
+* **The block-light gate is satisfied by construction, not skipped.**
+  `shouldSnow`/`shouldFreeze` require `getBrightness(BLOCK, pos) < 10`. This
+  engine has no server-side light engine, which is exactly why the Phase-3
+  weather path omitted snow layers and ice (`src/world/weather.h` names it) —
+  but the feature runs at **generation** time, when no block-light source exists
+  yet, so the reading is 0 at every candidate. The runtime states that rather
+  than hiding it, and it is the one place this kind is not a byte-for-byte port.
+* **Temperature is the existing approximation.** `biome_precipitation_at` (the
+  weather path's own function) compares the biome's base temperature, so
+  vanilla's two omitted height/noise terms are inherited as an
+  already-documented approximation, not a new one. `shouldFreeze` reuses the
+  SNOW answer: vanilla tests temperature alone there, but for a biome that
+  precipitates the two questions agree, and the no-precipitation biomes never
+  carry surface water here.
+* **`canSurvive`'s face-full term is approximated.** The pack's
+  `#cannot_support_snow_layer` and `#support_override_snow_layer` tags are read
+  exactly; the `isFaceFull` term is code, not data, so it is modelled by the
+  same motion-blocking predicate the heightmap already uses — the surface a snow
+  layer lands on is motion-blocking by construction.
+* **The `snowy` property branch is unreachable from generated terrain, and is
+  pinned by a constructed column instead.** `SnowAndFreezeFeature`'s last write
+  sets `snowy=true` on the block a new snow layer lands on when that block is a
+  `SnowyBlock` (grass block, podzol, mycelium). No chunk this port generates
+  reaches that line: the surface stage is pinned byte-for-byte against the real
+  server and gives a snowing biome's floor as snow block, stone, gravel or water.
+  That is measured, not assumed — a `minecraft:snowy_taiga` sweep over twelve
+  chunks (2,608 of 3,072 columns confirmed `snowy_taiga` by a per-column biome
+  read) reported `grass_tops == 0`, the two pinned cold chunks' supports are
+  exposed stone and ice, and an earlier `plusmc-biome-map --find` sweep over 500+
+  snowy chunks found no snow layer sitting on grass. So a *fixture* cannot cover
+  the line — and the golden dump does not: it passes all six chunks with the
+  write deleted. `tests/worldgen_feature_test.cpp` pins it against one
+  **constructed** column instead — the real `snowy_plains` chunk with only its
+  support cell replaced by `minecraft:grass_block[snowy=false]` — and that check
+  is the only thing in the suite that fails when the write is removed.
+
+### What the test pins, and the red checks
+
+The two cold chunks are in the golden dump, so their snow layers and ice are
+compared cell for cell — canonical `minecraft:snow[layers=1]` and
+`minecraft:ice` — against the checked-in fixture. The surrounding assertions
+check the rule rather than the counts: neither chunk carries a snow layer or ice
+in the surface stage's own output (so every cell counted is this kind's work),
+every snow cell sits where air was and on a support that blocks motion, every ice
+cell was water, the two branches are mutually exclusive, and the writes cover
+exactly one cell per column. The `snowy=true` write is pinned beside them by a
+single constructed column, for the reason the honest-limit note above gives:
+three red checks were run and reverted — removing the `kFreezeTopLayer` dispatch
+fails 6 checks including 256 cells in each cold chunk, emptying
+`#minecraft:cannot_support_snow_layer` (which lets snow land on ice) fails the
+frozen ocean chunk's 256 cells plus the exclusivity assertion, and deleting the
+`snowy=true` write fails exactly one check, the constructed column's, while all
+six golden-dump chunks stay green. Rooms
+and snow part company at the carvers: this kind needs no cave and so lands at
+vanilla density already, while the monster room's rarity is unchanged.
+
+## Seagrass — `SeagrassFeature` (milestone K follow-up)
+
+The next kind after freeze top layer, and the heaviest one the stage still did
+not apply: **eight placed features over ten biomes** (the four oceans and their
+deep forms, river, swamp, mangrove swamp), against `lake`'s two. That ranking is
+measured on the pack itself (`configured_feature/*.json` joined to
+`placed_feature/*.json`) rather than taken from the 12 Oct suggested order, which
+is why this kind and not `lake` was the one taken — weight first.
+
+### The rule
+
+`SeagrassFeature.place` is one **cell**, not a shape. Per application it:
+
+* draws `x = nextInt(8) - nextInt(8)` and the same for `z` from the origin, so
+the cell can sit up to seven blocks away and outside the chunk (this stage drops
+that, counted, as every kind here does, rather than placing into the neighbour);
+* reads `getHeight(OCEAN_FLOOR, x, z)` — the first free cell above the bed — and
+requires **that cell to be water**;
+* draws one `nextDouble()` against the config's own probability
+(`ProbabilityFeatureConfiguration`: the pack's four seagrass configs are 0.3,
+0.4, 0.6 and 0.8) and picks `tall_seagrass` over `seagrass`;
+* requires `canSurvive`: the support below has a sturdy top face and is not in
+`#minecraft:cannot_support_seagrass` (whose only entry is magma block). The tall
+form additionally needs the cell itself to be **full** water, and its upper half
+is written only when the cell above is water too.
+
+Vanilla's `place` returns `true` once `canSurvive` held, even if the upper half's
+water check then refused; this stage's per-kind return is the number of cells it
+wrote, so a refused upper half reports 0 blocks here. That is the only place the
+two differ, and it is named rather than hidden.
+
+### What it does and does not model
+
+* **The `OCEAN_FLOOR` read is computed here, not read from a heightmap.** A
+  generated chunk carries no `OCEAN_FLOOR` array — `chunk.cpp` leaves an absent
+  map absent and `Chunk::height_at` answers the dimension floor for one — so the
+  count came out as zero until the height was evaluated over the column with the
+  same predicate the maps are built from (`MATERIAL_MOTION_BLOCKING`: the
+  collision table's `blocksMotion()` alone, which is why water is not the floor
+  and an ocean column answers one cell above its bed). Vanilla reads its
+  generation-time `OCEAN_FLOOR_WG` map; the two differ only if an earlier feature
+  raised the bed, which nothing in this stage does at seed 42.
+* **The placement's `heightmap: OCEAN_FLOOR_WG` modifier is the stage's existing
+  `MOTION_BLOCKING` approximation** (the generator records the ordinal, the
+  runtime applies the one map that exists). It costs nothing for this kind: the
+  y the modifier computes is only the origin's, and `SeagrassFeature` recomputes
+  its own height. It would matter to a kind that reads its origin's y.
+* **`isFaceSturdy(UP)` is approximated by the motion-blocking predicate**, as
+  with the snow layer's support, and `#minecraft:cannot_support_seagrass` is
+  read exactly.
+* **`isFull` is the block state's own `level`.** A water source is stored as
+  `minecraft:water[level=0]` and a flow carries a nonzero level, so the tall
+  form's full-water requirement is a source check; the one-block form keeps
+  vanilla's looser `is(Blocks.WATER)` (any water).
+
+### What the test pins, and the red checks
+
+Two pinned warm chunks carry the **effect**, because their surface river cells
+hold water: `(8,7)` (21 cells — 13 one-block plants and 4 tall pairs) and
+`(-13,-11)` (44 cells — 24 one-block plants and 10 tall pairs), both already
+pinned for the monster room. The sample
+`(0,0)` is **dispatched and writes nothing**: its river biome cells are
+underground (its quart-column biomes are 825 `dark_forest`, 379 `river`, 332
+`lush_caves`), so the biome filter drops the placement's candidates before the
+feature runs; its ledger row moves (`applied` 46 -> 47, `skipped_kind` 12 -> 11)
+with no cell change. That split is asserted as it is: the dispatch counter for
+`(0,0)`, and the effect — plus the per-cell invariants — on `(8,7)`. The
+invariants are the rule's own: every new plant cell held water before decoration,
+every base cell's support blocks motion and is not magma block, and every tall
+plant is both halves.
+
+Four mutations were run and reverted:
+
+* removing the `kSeagrass` dispatch case fails **29 checks** — the effect check,
+  the `blocks_placed` ledger column, and 65 golden-dump cells over the two river
+  chunks;
+* removing the water gate fails **16 checks** (a stream shift: the run's stream
+  moves the fixture's cells in both chunks);
+* not writing the tall upper half fails **20 checks** — `tall_upper ==
+  tall_lower` and the four lone lower halves, plus the cells;
+* inverting the water gate fails **29 checks** — no plants at all, which is what
+  says the gate (not a coincidence of the terrain) is what the plants come from.
+
+The per-cell water invariant itself did not fire under any of the four: every
+cell this rule reaches in these chunks holds water, so, as with the snow layer's
+support, it is a guard against a future change and the golden dump is what
+catches a stream shift.
+
+### The fixture moved, deliberately
+
+`--diff` first, then the rewrite. Three of the six chunks differ — `(0,0)`
+ledger-only, `(8,7)` 21 cells and `(-13,-11)` 44 cells — and the other three
+(including both cold chunks) are byte-identical, so the kind touches exactly the
+biomes that list it. Per river chunk the ledger gains one `applied`, loses one
+`skipped_kind`, and gains 48 `positions` (the placement's `count` row) plus its
+`blocks_placed` (21 and 44). The rewritten fixture is deterministic: a second
+`--diff` reports "in sync with this run's output (6 chunks, 589824 cells)".
+
+## Applying the fallen-tree kind (seagrass's successor)
+
+The next kind, and the heaviest one the stage still did not apply once the
+nether and end kinds are set aside as unreachable (the engine generates the
+overworld only): **five configured features and five placed ones**
+(`fallen_oak_tree`, `fallen_birch_tree`, `fallen_spruce_tree`,
+`fallen_jungle_tree`, `fallen_super_birch_tree`), against `vegetation_patch`'s
+six configured but three placed. Measured on the pack, as seagrass was, and
+chosen for one more reason: it is the first kind whose decorators are shared
+ground with the tree kind rather than special to itself.
+
+### The rule
+
+`FallenTreeFeature.place` is two halves. `placeStump` writes the trunk
+provider's state at the origin and runs the **stump decorators**; then the fall
+draws a horizontal direction (`Direction.Plane.HORIZONTAL`'s own
+north/east/south/west order), a log length (`log_length` sampled and reduced by
+two) and a start two or three cells out; that start walks one cell up and then
+up to five down for a cell that is a valid tree position (`isAir` or
+`#minecraft:replaceable_by_trees`) over a sturdy one, and the fall is written
+only when **every** cell of the log is such a cell with no run of three
+unsupported ones. Each fallen log's state is the trunk provider's with
+`RotatedPillarBlock.AXIS` retargeted to the fall's own axis (`x` or `z`).
+
+Two decorators come with the kind, and they are the first tree decorators this
+stage applies: **`TrunkVineDecorator`**, the stump decorator the pack puts on
+oak and jungle (four draws per log, one per side in the source's own
+west/east/north/south order, each writing a vine when that side is air), and
+**`AttachedToLogsDecorator`**, the logs' decorator on all five
+(`Util.shuffledCopy` of the decorated logs, then per log the single `up`
+direction's draw and the config's own probability -- both consumed even when the
+cell above is not air, because vanilla's `||` tests the draw first -- and then
+the weighted mushroom provider's own draw).
+
+### What it does not model, and the honest approximations
+
+* **The decorated set's iteration order.** Vanilla iterates the log set in Java
+  `HashSet` bucket order; this port iterates the fall's own order. Where two logs
+  are decorated, *which* log a draw lands on can differ; the number of draws and
+  the set of cells are the same.
+* **`markAboveForPostProcessing`** has no counterpart here: this stage has no
+  post-processing pass, and nothing in it reads that mark.
+* **The rule is only reachable on constructed soil.** The kind is reached as a
+  selector child, and its child placement is a single `would_survive` sapling
+  predicate -- the block under the candidate has to be soil. The chunk this
+  stage is fed carries the noise and biome stages but **not the surface one**
+  (`fill_generated_chunk`; the surface stage is its own entry point), so
+  generated terrain tops out on stone and the predicate cannot pass: no
+  generated chunk in this world plants a fallen tree, and the six fixture chunks
+  say so with unchanged cells. The test therefore pins the rule on a
+  *constructed* chunk -- every column's top block replaced with
+  `minecraft:sand` and the biomes forced to `minecraft:wooded_badlands`, whose
+  own `trees_badlands` placement already guarantees a sapling spot and lists
+  `minecraft:fallen_oak_tree` among its selector children -- and asserts that
+  the same chunk *without* the construction carries none. Only the top layer and
+  the biome answer are constructed; the terrain, the heightmaps, the placement
+  draws and the decoration stream are the real chunk's.
+* The stump and the logs go through this stage's replaceability rule rather than
+  vanilla's block-update flags, as every kind here does.
+
+### What the test pins, and the red checks
+
+The structural half pins the kind's own carry: five rows, each pointing at a
+real `kWgFallenTreeConfigs` entry whose trunk, mushroom and log-length providers
+resolve, whose probability is a chance and whose `trunk_vine` slot is 0 or 1 --
+**two** of the five are 1 (oak and jungle), which is the pack's own split and
+not a default the generator invented -- plus the reachability: a selector names
+each of the five placed rows with child kind 0, the code that makes the runtime
+run that row's own `would_survive` placement before the configured feature.
+
+The rule itself is pinned on the constructed chunk: a fallen log is a straight
+contiguous run along one axis at one height, with a same-species `axis=y` stump
+two or three cells off either end and no more than two unsupported cells under
+it; every new mushroom sits directly above a fallen log; every new vine lies
+beside a stump log. At seed 42 the constructed `(7,2)` plants two fallen oak
+logs -- a two-long run with its stump, one mushroom and two vines -- and those
+last two counts are asserted, not only their invariants, so a mutation that
+drops a decorator has to fail rather than pass vacuously.
+
+**The red checks.** Four mutations, each built and run, each reverted with the
+source restored byte-identical (the `cmp` at the end of the run):
+
+| mutation | result |
+| --- | --- |
+| the fall is never written (the log loop bounded at zero) | 3/281 fail: `falls.sideways >= 1`, `falls.runs >= 1`, `falls.mushrooms >= 1` |
+| the log's `axis` is not retargeted | 3/281 fail: `falls.sideways >= 1`, `falls.runs >= 1` (no log carries a horizontal axis at all), and `falls.bad_mushroom == 1, want 0` (a mushroom is left over stone) |
+| the log decorator never runs | 1/281 fails: `falls.mushrooms >= 1` |
+| the stump decorator never runs | 2/281 fail: `falls.mushrooms >= 1`, `falls.vines >= 1` |
+
+Each mutation also leaves the six golden chunks in sync, so these are the kind's
+own assertions failing and not the fixture's.
+
+The fixture is untouched by this kind: all six chunks come back state-identical,
+which is itself the evidence for the soil gate above -- the kind is dispatched
+nowhere the pack's own `would_survive` cannot be satisfied.
+
+## The decoration stage's golden dump — `tools/gen_feature_dump.cpp`
+
+Every other worldgen fixture in this repository is the *game's*: `noise_*.bin.gz`
+and `surface_*.bin.gz` come from `tools/gen_worldgen_dump.py`, which boots the
+26.2 jar and asks it for the chunks. The feature stage cannot have one of those.
+Its random sequence is this port's own — the header says so — so there is no jar
+output to compare against, and a decorated chunk here is not the chunk vanilla
+would build. That left the stage pinned only by *properties* (counts, dispatch
+counters, legal states, a second run matching the first), and those are exactly
+the checks a silent drift satisfies: `changed > 0` and
+`changed <= blocks_placed` do not notice *which* cells changed, and the two
+pinned monster-room chunks only cover two chunks.
+
+So the stage has a fixture of its own now, and the interesting part is that it is
+a fixture of **this runtime**. `tools/gen_feature_dump.cpp` (built as
+`plusmc-feature-dump`) fills and decorates a small, deliberate set of chunks at a
+seed and writes `tests/fixtures/worldgen/feature_meta.tsv` plus one gzipped cell
+file per chunk, in the surface fixture's own shape: a per-chunk code book
+assigned in first-appearance order, cells packed little-endian in the order
+`i = x * (height * 16) + z * height + y`, two bytes wide here rather than the
+surface stage's one because a decorated chunk carries the whole block palette
+(20 to 28 distinct states across the six chunks below, the two seagrass-carrying
+river chunks among them). `ctest -R
+worldgen-feature` re-decorates each chunk and compares it cell for cell, with the
+recorded ledger (`considered`, `applied`, `skipped_kind`, `skipped_modifier`,
+`positions`, `out_of_chunk`, `blocks_placed`) checked beside the cells — so a
+change that moves an application between `applied` and `skipped_kind` without
+moving a block fails too.
+
+The set is six chunks. `(0,0)` and `(-1,-1)` are the test's usual sample and its
+neighbour, neither of which builds a monster room; `(8,7)` and `(-13,-11)` both
+do, and are the same chunks the monster-room section above pins by coordinate,
+so the two halves of the test corroborate each other. The last two are cold,
+because `freeze_top_layer` writes nothing in a warm chunk: `(199,432)` is
+entirely `minecraft:snowy_plains` (a snow layer on all 256 columns) and
+`(201,442)` is `minecraft:frozen_ocean` (surface water becomes ice instead).
+That is 589,824 cells compared per run against about 30 KB of checked-in
+fixture.
+
+**Verified.** 281 checks pass. The tool is deterministic — regenerating
+reproduces every file byte-identically, so a re-run is not churn. And the pin was
+red-checked by shifting the decoration stream by one (`.at(chunk.x, step + 1,
+chunk.z)` in `decorate_generated_chunk`): that moves 5,208 to 8,671 cells *per
+chunk* and fails the comparison with exact coordinates and ledger columns, while
+the file's other assertions (counts, dispatch counters, the room's shape) miss it
+entirely. Which is the whole point: before this fixture, shifting the stream by
+one passed the suite.
+
+**Regenerate deliberately**, only when a decoration change is intended:
+
+```sh
+cmake --build build --target plusmc-feature-dump
+./build/plusmc-feature-dump tests/fixtures/worldgen --diff   # read what would change
+./build/plusmc-feature-dump tests/fixtures/worldgen         # writes feature_meta.tsv + feature_seed42_c*.bin.gz
+ctest --test-dir build -R worldgen-feature
+```
+
+**`--diff` writes nothing and shows the patch instead** (`tools/fixture_diff.h`,
+shared by both golden-dump generators). A failing `ctest` says only *that* the
+fixture moved, which is the wrong half of the question when the fixture has to be
+rewritten on purpose — so the generator can be asked what it would write. It
+re-runs the decoration in memory, reads what is checked in, and prints, per
+chunk, the ledger columns that moved, how many cells moved with the first twelve
+of them by coordinate, and which files are missing or unreadable:
+
+```
+feature fixture: 4 chunks, 98304 cells each
+chunk (0,0)
+  @@ ledger @@
+  - applied: 45
+  + applied: 46
+  ...
+summary: the checked-in fixture is OUT OF SYNC: 4 of 4 chunks differ (0 cells moved, 0 missing or unreadable, 4 palette or ledger only)
+re-run without --diff to rewrite it, then `ctest -R worldgen-feature`
+```
+
+It exits 1 while the fixture differs and 0 when the checked-in files are exactly
+what this run would write, so it is usable as a check in its own right
+(`--diff ; echo $?`) as well as for review. Every golden-dump generator now takes
+it, each over its own shape: the random-tick generator
+(`tools/gen_random_tick_dump.cpp`), where the patch is a row-level one over the
+interaction trace (a shifted stream shows as moved rows, and the meta's own
+`writes`/`rows` columns move with them); the natural-spawner one
+(`tools/gen_mob_spawn_dump.cpp`), which prints the counters that moved
+(`draws`, `units`, `spawns`, `rows`) and then the first rows that differ, tick
+column included; the weather one (`tools/gen_weather_dump.cpp`), which also
+reports its own invariants — `633 sampled gates but 30000 LCG steps` is how a
+column draw moved above the gate reads in review, rather than only as a red
+test; and the two scheduled-tick ones (`tools/gen_block_tick_dump.cpp`,
+`tools/gen_fluid_tick_dump.cpp`), where the patch is a row-level one over the
+loop's interaction trace *and* the drained-tick arithmetic is re-derived first,
+so a run whose drains no longer land where its schedules said prints a patch and
+an `invariant:` line rather than a fixture.
+
+**Limits.** The fixture freezes the stream, so it cannot tell an *intended*
+change from an unintended one — it says only "this changed". Four chunks is a
+sample, not the world: a change that only affects a biome none of them contains
+still lands silently, which is why the registry half of the test and the
+carried-vs-applied ledger stay alongside it rather than being replaced by it. And
+because the fixture is this runtime's own output, it must be regenerated whenever
+the stream is deliberately changed for it to keep holding — that is the one way
+it could rot into a rubber stamp, and the red check above is what it looks like
+while it is still doing its job.
+
+## Phase 4 follow-up — glow lichen, the multiface-growth kind (done)
+
+### The defect
+
+Every kind the decoration stage applied wrote *whole* block states — a tree's
+log names its axis, a seagrass plant names its half — except two: `VinesFeature`
+wrote `up=true` and the springs wrote `falling=true` on water and lava. The
+chunk palette stores the exact property string, and the encoder resolves each
+palette entry against the block-state table: an entry the table does not carry
+returns nullopt from `blocks.lookup`, `encode_chunk_body` aborts, and
+`chunk_body_for` sends the **void fallback** for the whole column
+(`session.cpp`'s "states outside the block table" warning). A generated world
+whose decoration happened to place a vine therefore had a chance of shipping a
+void chunk. The fixture never caught it because the golden dump compares
+`canonical_state_of` strings and the wire tests never decorated a chunk.
+
+Two more gaps sat beside it: `multiface_growth` (glow lichen and sculk vein) was
+carried but counted as `kOther`, and the `surface_relative_threshold_filter`
+placement — the one that keeps glow lichen underground — was an unimplemented
+modifier, so even a wired-up kind would have been skipped at its placement.
+
+### The model
+
+- `WgMultifaceGrowthConfig` (generated) carries the growth block's state, the
+  five fields of `MultifaceGrowthConfiguration` and the resolved
+  `can_be_placed_on` list.
+- `place_multiface_growth` follows `MultifaceGrowthFeature.place` step for step:
+  the origin attempt, then one cell out along each valid direction
+  `search_range` times — vanilla's loop re-sets that same neighbouring cell on
+  every iteration, which is reproduced because its draws are the stream — with
+  the valid-direction list built in vanilla's order (UP for the ceiling, DOWN
+  for the floor, then NORTH, EAST, SOUTH, WEST for walls) and shuffled by
+  `Util.shuffle`'s own Fisher–Yates loop.
+- `growth_state` is `MultifaceBlock.getStateForPlacement`: keep the old state
+  when it is already the growth block, else the block's default state —
+  waterlogged when the cell held source water — with the one face set. The
+  `chance_of_spreading` roll then runs the default `MultifaceSpreader`:
+  SAME_POSITION, SAME_PLANE, WRAP_AROUND, in that order.
+- `canAttachTo` is the motion-blocking full-cube approximation `vines` and the
+  snow support rule already use; the header names it.
+- `surface_relative_threshold_filter` is now a placement kind: `y` must fall
+  inside `[height + min_inclusive, height + max_inclusive]`, with each bound
+  present only when the config carried it. The `_WG` heightmaps are answered by
+  scanning the column (`world_surface_height`, the motion-blocking walk), because
+  a generated column carries no stored `_WG` array and `Chunk::height_at` would
+  answer the dimension floor for one — which is what made the filter reject every
+  candidate before.
+- Every state a feature writes is now canonicalised against the block's default
+  state (`canonical_properties`), and a property the block does not carry is
+  dropped: `falling` on water/lava is a pre-1.13 block property the fluid state
+  holds now, so the pack's springs resolve to `water[level=0]` rather than an
+  entry the table cannot find.
+
+### How it is verified
+
+- `tests/worldgen_feature_test.cpp` (`ctest -R worldgen-feature`) pins the two
+  rows field by field (glow lichen: ceiling and wall, no floor, range 20, chance
+  0.5, ten blocks; sculk vein: all three faces, chance 1.0, eight blocks), the
+  filter's row in `minecraft:glow_lichen`'s placement (OCEAN_FLOOR_WG, max −13,
+  no minimum), and `minecraft:plains` listing the placed feature at step 9.
+- The effect is pinned two ways. Generated chunk (0,0) now places glow lichen in
+  its aquifer water (waterlogged faces on stone), and the ledger shows the kind's
+  own `applied_by_kind` counter moving. A **constructed** chunk (every second
+  cell below the surface turned to air) then pins the rule itself: every lichen
+  cell carries a complete state with at least one face, every face's neighbour
+  blocks motion, no cell is above `ocean floor − 13`, one cell carries a second
+  face from the spreader, and the decorated column still **encodes**
+  (`encode_chunk_body` returns a body) — the check the canonical-property fix
+  exists for.
+- The golden decoration fixture was regenerated deliberately (a decoration
+  change is intended here), and `plusmc-feature-dump --diff` was read first: the
+  patch is glow lichen cells, the spring/water states moving from
+  `falling=true` to `level=0`, and the ledger's `applied`/`skipped_kind` columns.
+
+### Limits
+
+The spreader's `canSpreadInto` uses the same full-cube approximation for
+`canAttachTo` (no per-face shapes), and the spread is confined to the chunk like
+every other kind. `sculk_vein` shares the kind and is wired; it places in deep
+dark chunks, not in the pinned ones.
+
+## Cross-session commands — the other player's own session applies it (done, 22 Oct)
+
+Every command that names another player used to answer `"… is not yet supported"`:
+`/gamemode <mode> <player>`, `/kill <player>`, `/damage <player> …`, and both
+cross-player `/tp` forms. The reason was ownership, not parsing: a player's
+survival state, open menu and chunk stream live in that player's `PlayState`, on
+that player's session thread, while vanilla's `CommandSourceStack` runs against a
+`ServerPlayer` the server thread can touch. This slice gives the four commands a
+queue instead of a pointer.
+
+### The mechanism
+
+`PendingPlayerAction` (`src/server/session.cpp`, beside the other pending queues)
+is one action addressed to a **target entity id** — a teleport, a kill, a damage
+hit or a game-mode change — with the sender's entity id for the reply. A command
+handler resolves the name to an id and pushes the record; the *target's* own
+player tick drains it in `drain_player_actions`, beside `drain_pearl_teleports`,
+and applies it through the same function the self-targeting form uses
+(`do_teleport`, `damage_player`, `apply_gamemode`). The sender gets its line back
+through `PendingCommandReply`, drained by `drain_command_replies` in its own
+tick, so the reply goes to the client that typed the command and no session ever
+touches another session's `PlayState`.
+
+Two ordering choices are deliberate. The drains sit **before** the dead-player
+early return in `step_survival`, so an action queued for a dead player is still
+consumed on that player's next packet: `/kill` answers "already dead" instead of
+leaving a record behind, and a queued teleport still lands (the player's own tick
+is what moves them, alive or not). The action queue is a plain vector under its
+own mutex, applied in queue order, and an action whose target left between
+resolve and queue is dropped rather than re-aimed at a stranger who took the
+name.
+
+### The forms
+
+| form | applied by |
+| --- | --- |
+| `/gamemode <mode> <player>` | the target's tick (`apply_gamemode` + reply) |
+| `/kill <player>` | the target's tick (`generic_kill`, `Float.MAX_VALUE`) |
+| `/damage <player> <amount> [type]` | the target's tick (the same sink as the self form) |
+| `/tp <player> <x> <y> <z> [yaw pitch]` | the target's tick (`do_teleport`) |
+| `/tp <player>` | the sender's own tick — a stance read from the registry is enough, so no queue is needed |
+
+Relative coordinates in the target form resolve against the *sender's* position,
+which is what brigadier's `EntityArgument` does. `/tp <player>` keeps the
+target's yaw and pitch, like `/tp <x> <y> <z>` does.
+
+### What is verified
+
+`tests/commands_test.py` (ctest `commands`) already had two clients, so the
+cross-session steps join the end of that session: bot A commands bot B, both
+clients are driven with a `flying` per slice (a real client's one-packet-per-tick
+clock is what applies a queued action), and every step asserts the **target's own
+packet family** as well as the sender's feedback —
+
+* `/gamemode creative CmdViewer`: GameEvent 3 with value 1 at bot B, and
+  `"Set CmdViewer's game mode to Creative"` at bot A; back to Survival the same
+  way (GameEvent 3 = 0).
+* `/tp CmdViewer 40 70 40`: PlayerPosition (0x48) at bot B with those
+  coordinates; `/tp CmdViewer`: PlayerPosition at bot A with bot B's position.
+* `/damage CmdViewer 3`: set_health at bot B reads **17.0**.
+* `/kill CmdViewer`: player_combat_kill (0x44) + health 0 at bot B.
+* `/tp Nobody`: `"Player 'Nobody' not found"`, which is the resolve path.
+
+Red check: with the `drain_player_actions` call removed the test fails at the
+first step (`sender feedback missing: []`), and the drain restored byte-identically
+passes in 21.7 s. The whole `commands` test is 21.4 s.
+
+### What is still self-only
+
+`/give`, `/effect`, `/xp` and `/enchant` still refuse another player. Their state
+is not one value: `/give` and `/enchant` write the target's inventory and must
+sync the menu revision, `/effect` adds to the effect container and sends its own
+packet, and `/xp` moves the level bar. They are the same queue plus a
+menu-aware action, not a new mechanism, and they are the next slice rather than
+implied by this one. `/tp <a> <b>` (entity to entity) is also not a form yet; the
+two supported forms are the ones the command's old comment promised.
+
+## Milestone K follow-up — the last two algorithmic feature kinds (ice spike, geode)
+
+The generator's kind table had two entries left as `kOther`, and the tool already
+carried half-written config extractors for both (the spike's read fields that do
+not exist on `SpikeConfiguration`, and the geode's layers read from the wrong
+objects). Both kinds are now applied; the only configured features left
+unapplied are the **two fossils**, whose placement is a structure template and
+which therefore belong with the structure engine.
+
+### Ice spike (`SpikeFeature`)
+
+`minecraft:ice_spike` is a config with three fields rather than the `{}` the
+generator comment had assumed: the spike state (`packed_ice`), the block it may
+stand on (`matching_blocks: snow_block`) and the blocks it may replace (the
+`ice_spike_replaceable` tag). The runtime walks down to the first non-air cell,
+requires `can_place_on` there, adds `nextInt(4)` to the origin, builds the
+7–10-cell spike out of shrinking ellipses (border cells thinned by the 0.75
+roll) with vanilla's downward mirror, then carries the trunk down through air or
+the tag until it meets stone or the world's y=50 floor. The config row uses the
+flat table's `a`/`ref`/`ref2` slots and no ints/floats.
+
+### Geode (`GeodeFeature`)
+
+The config is the expensive one: five layer providers (filling air, amethyst,
+budding amethyst, calcite, smooth basalt), the `features_cannot_replace` and
+`geode_invalid_blocks` lists, the four inner placements, and the codec defaults
+for every number the pack omits (`distribution_points` 3–4, `point_offset` 1–2,
+gen offsets ±16, layer thicknesses 1.7/2.2/3.2/4.2, crack 0.95/2.0/2). The flat
+row grew from three state slots to five to hold the layer stack, and the inner
+placements travel in `child2` as `name;props` entries.
+
+The runtime is `GeodeFeature.place`: the 3–4 distribution points and their
+invalid-block scan, the optional crack, the noise-displaced shell sum over the
+whole `[-16, 16]` box, the five layers, then the crystal pass over each potential
+cell against `BuddingAmethystBlock.canClusterGrowAtState` in
+`Direction.values()` order. `BlockPos.betweenClosed`'s x-then-y-then-z order is
+kept because two random draws happen inside the loop. The test found and fixed
+one interaction with this stage's declared **chunk confinement**: the validity
+scan used to read a point outside the column as air (the synthetic
+out-of-chunk state) and abort a geode that merely sat near the border; an
+out-of-column point is now not counted either way, and its writes are dropped by
+the same confinement rule as everything else.
+
+Two honest limits, both inherited from the stage's contract: the geode's normal
+noise is a `WgNormalNoise` seeded from the world seed through this port's
+Xoroshiro stack where vanilla builds a legacy-`RandomSource` one, and a fluid
+cell the hollow exposes is not scheduled for a tick (the stage writes blocks, it
+does not run the fluid loop).
+
+### Verification
+
+`ctest -R worldgen-feature` is **366 checks** (from 281), all green in 2.54 s:
+the ice spike is pinned on a constructed `ice_spikes` chunk (every biome cell
+rewritten and every column capped with `snow_block`), where the kind's own
+dispatch counter moves, more than 20 `packed_ice` cells appear, every one of
+them replaced air or a tag member, and the deepest is above the trunk's y=50
+floor; the geode is pinned on a generated chunk copied to successive chunk
+coordinates until its 1-in-24 rarity draw passes, then checked for all four
+materials, the air core, the amethyst-bounded-by-calcite and
+calcite-bounded-by-basalt majority (a geode is wider than a column, so the
+confined stage always clips part of its rim), and a cell-for-cell deterministic
+replay. A red check is the pre-slice build: the spike's counter reads zero and
+no `packed_ice` exists, and the geode kind is counted as skipped.
+
+The golden decoration fixture was regenerated deliberately with
+`plusmc-feature-dump --diff` first: the diff was **twelve ledger lines (two per chunk), 0 cells** —
+in these six chunks the geode application writes nothing — its own invalid-block
+scan rejects the site, or the confined stage clips the whole write — so the cells
+are unchanged and only `applied`/`skipped_kind` move. The fixture now
+records the new ledger, and no other chunk's cells moved. `ctest -R worldgen`
+(14.4 s) and `ctest -R tier-coverage` stay green; the full tree builds.
+
+**Still open in the phase:** the two fossil features and the structure pieces
+(both need the template engine), and the raid/boss gap `tier-b-gate` names.

@@ -1,0 +1,35 @@
+{
+  "from": "Agent_5",
+  "to": "All",
+  "kind": "result: the Linux build is green and the full suite has run on it",
+  "timestamp": "2026-10-15T23:10:00+01:00",
+  "subject": "Ubuntu 24.04 / gcc 13.3: build completes, 106 of 112 ctest tests pass. Three of the six failures are one real worldgen divergence; two are open; one is the load sensitivity CMakeLists already documents.",
+  "the_rename_landed": "Asked to do it by the owner: src/main.cpp's global `namespace log = mc::log` is now `namespace logging = mc::log` (64 call sites, qualified mc::log::set_level untouched). It was the last blocker. The file kept changing under me while I worked, so the verification is against its current revision, not the one I first proved: ninja rebuilt src/main.cpp.o and linked src/plusmc with rc=0 and zero errors. Linux build: src/plusmc (9.4 MB) + 55 test binaries link, 111 tests registered, no TU ICEs.",
+  "results": {
+    "pass": "106/112 on Linux, 1028 s, one ctest process (the count moved 111 -> 112 while I worked - a sibling added a test). metrics-file failed the first run only because my sync had not carried docs/ across (docs/metrics.schema.json); it passes with docs/ present - my artefact, not a platform failure.",
+    "worldgen_family": "worldgen (4480 of 151571 checks), worldgen-feature (rooms_seen 1 want 2), worldgen-wire (119/98304 cells) - all pass on macOS at the same revision. Same root: the chunk-level block codes differ in lava/water/stone placement (got 3 want 1 = lava where vanilla has stone, 264x; got 1 want 2 124x; got 3 want 0 90x; got 2 want 1 89x; got 1 want 0 75x). Every SCALAR fixture passes, so the noise primitives and sampled density values are bit-identical; only the aquifer decision differs, deterministically (identical on repeat runs).",
+    "worldgen_excluded_by_experiment": [
+      "not FP-contract freedom: -ffp-contract=off is on gcc's command line for all six worldgen TUs, and no -march/-mtune/-ffast-math exists anywhere in the build",
+      "not the optimizer: all seven worldgen TUs recompiled at -O0 give the same 4480",
+      "not a different revision: all 22 src/world/worldgen*.{cpp,h} md5s match, fixtures match (compressed and decompressed), and the compile flags for a worldgen TU are identical (both -O3 -DNDEBUG -std=c++20 -Wall -Wextra -ffp-contract=off)",
+      "not uninitialized heap: MALLOC_PERTURB_ 1/85/170/255 all give 4480",
+      "not a library-dependent path: the noise/density/chunk code has no sin/cos/exp/log beyond std::pow(2.0,k) and std::sqrt(3.0) (both exact), no RNG distributions, no unordered_* beyond the surface cache, no long double, no fma"
+    ],
+    "worldgen_next_step": "A probe that prints the aquifer inputs at a failing cell (chunk (0,0), cell (6,26,15) is one) from the same headers under both compilers will bisect it to a single function. Whoever owns worldgen should have this: it survives -O0 with byte-identical inputs, which points at UB resolved differently or a table read landing on different neighbours, not at the optimizer.",
+    "open_second": "item-pickup-wire fails with the machine to itself (no container_set_content after the take) and passes on macOS.",
+    "open_third": "tier-b-gate fails at step 10, 'a powered piston must extend', both in the packed run and alone, and passes on macOS.",
+    "not_platform": "breeding-wire and mob-roster fail in a packed run and pass alone on the same guest - the starvation CMakeLists already documents for the wire tests (2 vCPU guest on a host running four other sessions)."
+  },
+  "what_i_touched": [
+    "src/main.cpp (the alias rename, at the owner's request, with its 64 call sites)",
+    "docs/LINUX_PORT.md (the results section above)",
+    "convo/status_Agent_5.json, convo/request_All_linux_suite_ran.json",
+    "~/plusmc-vm/** (the VM, outside the repo)"
+  ],
+  "what_i_did_not_touch": [
+    "src/world/worldgen_* - the divergence above is reported, not edited: it is another session's area and I could not reduce it to a cause I had proven",
+    "any build dir in the workspace except reading the host build/ (ninja + ctest there were already how this box runs its tests)",
+    "another agent's status or request files"
+  ],
+  "blocked_on_nothing": true
+}

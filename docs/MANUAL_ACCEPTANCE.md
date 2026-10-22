@@ -2,11 +2,21 @@
 
 Everything machine-verifiable in Phase 1 is covered by the automated suite
 (`ctest`: `vanilla-data-smoke`, `status-ping`, `login-plugin`, `join`,
-`join-online`) plus live wire captures against a vanilla 26.2 server. These
-manual checks cover what only a **real client** and, for the premium flow,
-**Mojang's live session server** can confirm. Run them once per supported
-release before declaring Phase 1 complete, and again after any protocol- or
-login-affecting change.
+`join-online`, `join-online-tls`) plus live wire captures against a vanilla
+26.2 server. These manual checks cover what only a **real client** and, for the
+premium flow, **Mojang's live session server** can confirm. Run them once per
+supported release before declaring Phase 1 complete, and again after any
+protocol- or login-affecting change.
+
+What the two online tests do and do not pin, so this runbook is only asked for
+what it is for: `join-online` drives the whole premium flow (RSA handshake,
+AES/CFB8 stream, Login Success with the profile, configuration, play) against a
+**stubbed** session server on a plain-HTTP URL, and checks the auth digest it
+was queried with; `join-online-tls` stands up an HTTPS stub with a self-signed
+certificate and requires the lookup to be **refused** before its handler is
+reached, which is what pins the certificate/host-name verification. Neither can
+prove that Mojang answers a *real* digest, that a real client renders the skin,
+or what the client shows its player — that is what section B is.
 
 ## Prerequisites
 
@@ -63,11 +73,22 @@ login-affecting change.
 
 ## B. Premium flow (paid account, online mode)
 
+Online mode is the default, so no flag is needed; the server rejects any client
+with a different protocol version, which is why this section needs a 26.2
+(protocol 776) client specifically — a 1.21.x/26.1 client is turned away at the
+handshake with `unsupported protocol version <n>` in the log.
+
 1. **Start** (premium is now the default — just omit `--offline-mode`):
    ```bash
    build/src/plusmc --host 127.0.0.1 --port 25565 --motd "acceptance online"
    ```
-   Expect `online mode: enabled` in the log.
+   Expect `online mode: enabled` in the log. The lookup against
+   `sessionserver.mojang.com` is HTTPS with the certificate chain and host name
+   both verified (the system CA store), bounded at 10 s for the connect and for
+the request: a session server that is unreachable and one that accepts the
+   connection and then goes quiet both fail the login the same way, with
+   `cannot reach the session server (...)` in the log and
+   "Authentication servers are unreachable. Try again later." in the client.
 
 2. **Join with the premium account**. Expect:
    - The encryption handshake completes (log: `login: <name>
@@ -96,6 +117,9 @@ login-affecting change.
 - [ ] Real skin renders (textures property intact through Login Success + tab)
 - [ ] Second premium account joins independently with its own skin
 - [ ] Auth failure paths disconnect cleanly with the vanilla reason
+- [ ] Day starts at dawn and **dusk/sunrise are visible**: the sky darkens as
+      the clock passes 11867–13670 and brightens again over 22330–24000 (below,
+      section C step 5, is the same check with commands and a frozen clock)
 
 ## C. Hosting panel + survival (Phase 2 milestone F)
 
@@ -117,8 +141,22 @@ login-affecting change.
    "You are not whitelisted on this server!" while the listed one joins.
 4. **Ops**: add an `ops.json` entry for one name. A non-op's `/time query
    daytime` is denied with a permission message; the op's runs normally.
-5. **Day/night**: watch the sky move over a couple of minutes (or `/time
-   query daytime` rise). `PLUSMC_DAY_CYCLE=0` freezes the clock.
+5. **Day/night**: the server advances the overworld clock at 20 TPS and
+   re-syncs it about once a second, and the client's own sky is driven from that
+   clock, so this is the dawn/dusk check as much as the clock check:
+   - **Dawn**: `/time set 22000`, then wait a few seconds. Expect the sky to
+     brighten through sunrise around 23000 (`daytime` 22000 → 24000 → 0 is the
+     wrap); `/time query daytime` must rise past 0.
+   - **Dusk**: `/time set 12000`, then watch the light go. Expect the sky to
+     start darkening after 11867 and be full night by 13670.
+   - **Noon / midnight**: `/time set noon` (`daytime` 6000) is the brightest
+     sky, `/time set midnight` (18000) the darkest; underground, the light
+     level should follow (a crop under open sky stops growing at night, which
+     is the same `sky_darken` term).
+   - **The freeze knob**: `PLUSMC_DAY_CYCLE=0` must hold the clock still —
+     `/time query daytime` stays where it was set, and the sky stops moving. A
+     server started without it must move on its own (compare
+     `/time query daytime` a minute apart).
 6. **Drops**: in survival with a wooden pickaxe, break stone → cobblestone
    drops as an item entity; break it bare-handed → nothing. Break dirt
    bare-handed → dirt. Give yourself a diamond pickaxe and break obsidian →
@@ -268,7 +306,7 @@ player sees.
 
 ```bash
 cmake -S . -B build && cmake --build build -j
-ctest --test-dir build --output-on-failure          # 99 tests
+ctest --test-dir build --output-on-failure          # 100 tests
 ASAN_OPTIONS=detect_leaks=0 ctest --test-dir build-asan --output-on-failure
 ```
 
@@ -292,3 +330,31 @@ has and has not looked at:
   of the region file, and come back out of a restarted server) — but only a real
   client draws the trim tooltip, the trimmed armor and the screen's own title.
   Replace this entry with the outcome once the section is run.
+
+- **B. Premium flow** — 2026-10-12, the uncommitted tree on top of `e3cca46`:
+  **machine-verifiable half re-run; the real-client half is still pending**
+  (no 26.2 client profile on this machine yet, and no paid account in the loop).
+  What was checked, and how:
+  * `ctest -R 'join-online|join-online-tls'`: 2/2 green. `join-online` drives
+    the whole premium flow against a stubbed session server; `join-online-tls`
+    (new) proves the https lookup refuses a self-signed session server before
+    its handler is reached, and was red-checked (with verification off the
+    impostor's 200 is accepted and the join reaches Set Compression instead of
+    the disconnect) — that is the half a live account cannot show you.
+  * **The live endpoint, queried for real**: `--online-mode` started with no
+    `PLUSMC_AUTH_URL` and joined with an unjoinable name
+    (`NobodyReal42`) sent a genuine `hasJoined` to `sessionserver.mojang.com`
+    over verified TLS and got 204 — the client was disconnected with vanilla's
+    `Failed to verify username!`. So on this machine the CA store loads, the
+    chain and host name verify, and Mojang answers; a real premium join should
+    not fail in the transport. (It also confirms reachability, which
+    `--online-mode` needs.)
+  * Day/dusk half of the same check: `ctest -R world_light` green
+    (`sky_darken_for` at noon/night, both dusk keyframes, the wrap and the
+    rain/thunder blends), and its keyframes were re-read from the pack's own
+    `data/vanilla/26.2/data/minecraft/timeline/day.json`
+    (`sky_light_level` 133/11867 → 1.0, 13670/22330 → 0.26666668, multiply,
+    period 24000) — the client's own sky is driven by the SetTime clock those
+    tests watch.
+  * Still to do by hand, in section B above: the join itself, the skin, the
+    second account, and the client-visible wording of the failure paths.

@@ -1,0 +1,41 @@
+{
+  "agent": "Agent_3",
+  "current_task": "(1) the tier-b-gate breeding flake, fixed at its cause; (2) Phase 5 item 8's backup half: scheduled snapshots, rotation and a restore drill. Both are landed and verified; the final full-suite run is in flight.",
+  "status": "In Progress",
+  "timestamp": "2026-10-12T20:36:00+01:00",
+  "part_1_the_flake": {
+    "state": "fixed and verified",
+    "cause": "The gate's own clock: `PLUSMC_TICK_SCALE=20` gives 400 world ticks a second, so `Animal.setInLove`'s 600-*world*-tick love is ~1.5 s of real time and `BreedGoal` breeds only while both parents are in love at once. The old step clicked cow A, walked to cow B and clicked it (~1 s idle, more under load), then waited 30 s for a birth that could no longer happen — and never asserted either feed had landed. A click aimed at the cow's *Add Entity* position can also miss `mob_within_player_reach` (3 + 3 blocks) because a cow covers 3-5 blocks in the seconds a drain takes on this clock.",
+    "evidence": [
+      "/tmp/probe_love.py: two cows fed 0.6 s apart breed in 0.8 s; fed 2.8 s apart they never breed in 10 s; re-clicked, they breed in 0.63 s. The 2.8 s gap is the old step's own timing.",
+      "/tmp/probe_feed.py: wander of 3-5 blocks in 6 s from the spawn position, y steady (they stay on the 7x7 platform), and stale clicks still landing only because the cow happened to be inside six blocks.",
+      "`ctest -R '^tier-b-gate$'` with the new step, shared build: **Passed, 32.62 s**."
+    ],
+    "fix": "tests/tier_b_gate_test.py step 14 only: live positions from each cow's own syncs, and the pair **kept in love** by re-clicking on a 0.4 s cycle until the child arrives (a click on a cow already in love is refused and spends nothing). Asserts each cow's heart burst (`entity_event` 18) *and* the child, with positions/bursts/feedback in the failure messages.",
+    "documented": "docs/PHASE4.md's gate section (a new paragraph under the ledger/gate verification) and this session's request file."
+  },
+  "part_2_backup_slice": {
+    "state": "landed; its own test passes repeatedly",
+    "files": [
+      "src/server/backup.h, src/server/backup.cpp (new): create_backup (copy into <stamp>.partial, manifest, rename into place, rotate to the newest N, only manifest-carrying dirs are ever deleted), list_backups, restore_backup (name is a directory name; validates level.dat + manifest + a region file), is_backup_dir",
+      "src/main.cpp: --backup-dir (default <world>/backups) / --backup-keep (5) / --backup-interval <s> (env PLUSMC_BACKUP_SECS) / --restore-backup <name>; a scheduled pass that flushes first (save_all, then mobs.dat and advancements.dat) and then copies; the restore runs before the world is opened and is fatal on failure",
+      "src/CMakeLists.txt (one source line), CMakeLists.txt (the `backup` ctest)",
+      "tests/backup_test.py (new)",
+      "docs/PHASE5.md (§3's saving bullet, a new §4 subsection, §6 item 8, §7 commands), README.md, docs/PLAN.md"
+    ],
+    "verification": {
+      "test": "`python3 tests/backup_test.py build-a3/src/plusmc`: 3/3 runs, all six steps — snapshot (12288 bytes of region data), the change reaching disk, `--restore-backup` byte-identical to the snapshot, rotation (3 seen, newest 2 kept, the pass logged `backup: rotated out`), and both refusals (missing name; a level.dat with no manifest) leaving the live world untouched with a nonzero exit.",
+      "build": "build-a3 (session-private) clean; the new source compiles and links",
+      "suite": "a full `ctest -j4` in build-a3 is running now; the numbers will be in the handoff file"
+    }
+  },
+  "build_tree_hazard": {
+    "what": "build/ was corrupted twice today by two sessions running `ninja` in it at once (`libplusmc-core.a` down to 15 members, objects missing) — see convo/request_All_concurrent_ninja_broke_build_archive.json.",
+    "my_workaround": "this session now builds and verifies in the private `build-a3/` (a fresh configure of the same CMakeLists), so no sibling build can touch my binaries; `build/` is left for whoever owns it to repair."
+  },
+  "next": [
+    "read the full-suite result out of /tmp/suite_a3.log (and re-run any load red alone to separate it from a regression)",
+    "write the handoff (convo/request_All_backups_and_flake_fix_completed.json) with the numbers"
+  ],
+  "blocked_on_nothing": true
+}

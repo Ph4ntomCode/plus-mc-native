@@ -1200,8 +1200,9 @@ code path, because every piece of it is observable on the wire.
   charges it for jumping, attacking, mining and swimming;
   `ServerPlayer.checkMovementStatistics` is the only source wired here.
 - **Knockback, shields, totems, the resistance effect and armour durability are
-  not modelled**, so a fight is "whoever runs out of health first" and armour
-  never breaks. Absorption hearts exist in the state and are spent by the
+  not modelled** *at this milestone* — armour durability landed in Phase 4
+  (docs/PHASE4.md, "Armour durability") — so a fight is "whoever runs out of
+  health first" and armour never breaks. Absorption hearts exist in the state and are spent by the
   pipeline: nothing granted them when this milestone landed (the Resistance
   effect and the `MAX_ABSORPTION` clamp arrived with milestone G, and the item
   that hands them out — a golden apple's `on_consume_effects` — with the
@@ -1418,6 +1419,17 @@ hit, and they die leaving loot and experience behind.
   line, the step-up and the step-down, the wall it must route around, the
   diagonal it must not cut, the unreachable goal, the already-there case and the
   search bound.
+- **`tests/pathfinding_digest_test.cpp`** (new, `ctest` name `pathfinding-digest`,
+  added 18 Oct): the same module's *answer contract*, pinned as an FNV digest of
+  every `nav_nearest_walkable` / `nav_cell_walkable` / `find_path` answer over a
+  deterministic corpus — a seeded random family (the private differential
+  probe's own 20 x 3 x 30 cases, whose family digest is the 8fa1dbc7b6d10afa its
+  records quote) plus corner-cut, headroom, ledge, unreachable and buried-goal
+  families. It exists because the module has been optimised twice since it
+  landed and each time the correctness argument rested on a private probe; a
+  change that moves any path now fails `ctest -R pathfinding-digest` until the
+  constant is deliberately re-pinned. The pinned value was read off both the
+  optimised translation unit and HEAD's.
 - **`tests/mob_test.cpp`** (new, `ctest` name `mob`): `mob_speed_per_tick` from
   the vanilla attribute, the gravity/drag/landing arithmetic (a four-block drop
   costs exactly 1.0), the step-up against a real one-block ledge, the collision
@@ -3090,6 +3102,30 @@ forever. A random-tick pass would have sampled a given cell once per ~1365 ticks
   clocks, and drops any position whose block is no longer `minecraft:fire` —
   which is `LevelTicks` refusing a scheduled tick whose block has since changed,
   and also what keeps a doused fire from leaving a live entry behind.
+- **The golden dump** (`tools/gen_block_tick_dump.cpp`, built as
+  `plusmc-block-tick-dump`) — `tests/fixtures/block_tick/`: `block_tick_meta.tsv`,
+  `block_tick_scene.tsv`, `block_tick_actions.tsv` (the caller's own placements
+  and breaks — a scene can serve more than one run, so the work is its own file)
+  and one interaction trace per run, 6,146 rows compared across seven runs:
+  `one_fire` and `two_chunks` (a fire's own clock, and two fires in two chunks),
+  `wood` (fire spreads into a plank platform, its spread lands beside a hanging
+  leaf — which re-derives its distance through the fire's own write — and later
+  consumes the leaf's cell), `trunk` (a chop that settles: four non-adjacent
+  leaves schedule in one tick, recompute and drain to empty), `blob` (two
+  *adjacent* leaves, which do not settle — see the limitation below), `stale` (a
+  doused fire's entry coming due, dropped) and `relight` (the same cell placed
+  twice, which rewrites the pending entry rather than stacking one).
+  `ctest -R block_tick` replays all of it through the real queue and the real
+  dispatch and compares every trace row for row, tick column included; every
+  `due` row is checked against the arithmetic of the schedule that made it
+  pending, so a drain that lands a tick late cannot be pinned as if it were
+  intended. **The queue's own return order is deliberately not pinned**: it is
+  the `unordered_map`'s bucket layout, which differs between libstdc++ and
+  libc++, and the session's region path sorts it (region, then x, y, z) while the
+  serial path does not — so the fixture records the canonical order the region
+  path dispatches, and what it holds is which positions are due in which tick.
+  Regenerate deliberately, reading `--diff`'s patch first:
+  `./build/plusmc-block-tick-dump tests/fixtures/block_tick --diff`.
 
 ### Deliberate omissions
 
@@ -3125,6 +3161,18 @@ forever. A random-tick pass would have sampled a given cell once per ~1365 ticks
   block updates that follow can only be the loop's own. In practice a hay block is
   consumed or fire lands in an unlit cell inside the first couple of real ticks at
   `PLUSMC_TICK_SCALE=20`.
+- **Golden — `tests/block_tick_test.cpp` (`ctest -R block_tick`), read by
+  `tests/fixtures/block_tick/`:** the loop replayed tick by tick, 6,146 rows
+  compared, `--diff` in sync (`exit 0`). **Red-checked** by moving the fire's own
+  reschedule from the top of `fire_tick` to below the `canSurvive` removal check:
+  every assertion in `tests/fire_test.cpp` still passes — the schedule still
+  happens, the delay still draws the same value, the writes are the same writes —
+  while the golden half fails on all four runs that contain a fire tick
+  (`one_fire`, `two_chunks`, `wood`, `relight`) and names the first row that moved
+  (`draw i` / `schedule` / `read` / `sturdy` on disk against `read` / `sturdy` /
+  `draw i` / `schedule` replayed), 338 of 6,146 rows matching. That is the whole
+  claim of the pin: the scripted half holds each branch, and the loop's order is
+  what only a trace can hold.
 - **`52/52` ctest**, and a from-scratch build with `-Wall -Wextra -Werror` that
   emits no warning.
 
@@ -3141,6 +3189,24 @@ forever. A random-tick pass would have sampled a given cell once per ~1365 ticks
 - **A fire's age is not synced.** Vanilla's flags-260 write means the client's
   copy of a fire block keeps the age it was placed with; nothing renders
   differently for it, but a client-side read of that block state would disagree.
+- **Two adjacent leaves whose log is gone never stop rescheduling each other.**
+  This is the one finding the new golden dump carries rather than hides, and
+  `tests/fixtures/block_tick`'s `blob` run is what pins it. `LeavesBlock.tick`
+  writes `updateDistance`, and `leaves.cpp`'s `write_and_notify` runs the leaf
+  neighbour update for that write *whatever it was*; so when a recompute yields
+  the distance a leaf already had, the two leaves keep telling each other to
+  re-derive it — one unchanged `distance=7` write and one reschedule per tick,
+  forever. In vanilla the write is a no-op: `LevelChunk.setBlockState` returns
+  null when `oldState == state` (`build/_decomp`'s `LevelChunk.java:268`, with
+  `StateHolder.java:125` returning the canonical state object for an unchanged
+  value), and `Level.setBlock` then skips both the wire update and the neighbour
+  update entirely, which is why vanilla's cascade stops there. The trace shows the
+  chase that gets them to the ceiling first (1 → 3, 2 → 4, → 5, → 6, → 7, each
+  leaf recomputing from the other) and then the steady state above; the run is
+  recorded as it behaves, so a parity fix shows up as a reviewed `--diff` rather
+  than as a surprise. Nothing else in this milestone depends on it (a canopy that
+  still has its wood settles — `trunk`), but a floating leaf cluster is a standing
+  schedule load, and that is worth knowing before a forest is on fire.
 
 ## Milestone H — weather: rain, thunder and precipitation (done)
 
@@ -3180,6 +3246,33 @@ draw) and its twin on the spread, `Entity.applyEffectsFromBlocks`'s
   (`START_RAINING` / `STOP_RAINING` / the two level changes), the join burst's
   level info, every player chunk's precipitation pass, and rain's own
   `clearFire` for a burning player or mob.
+- **The golden dump** (`tools/gen_weather_dump.cpp`, built as
+  `plusmc-weather-dump`) — `tests/fixtures/weather/`: `weather_meta.tsv`,
+  `weather_scene.tsv` and one interaction trace per run
+  (`weather_seed42_{stream,rain,snow,clear,off}.tsv`, 6,806 rows in total).
+  `ctest -R weather` replays the five runs through the real
+  `tick_chunk_precipitation` and compares each trace row for row, and every row
+  carries the tick it happened in, so a query moved across a tick boundary is
+  visible too. What it pins is the half the scripted-draw assertions above cannot:
+  the 1-in-48 gate comes from `Level.random` and the column from
+  `Level.randValue`, both streams the level seeds itself, so this fixture is
+  **this runtime's** own output rather than a comparison against the jar, and the
+  five runs are the interesting shapes — `stream` (40 ticks with the gate logged
+  on every draw), `rain` and `snow` (10,000 ticks each, 633 samples, the cauldron
+  rolls and fills), `clear` (raining off: the gates still step the LCG, the height
+  query is never reached) and `off` (`randomTickSpeed` 0, which must end exactly
+  where it started). The meta pins the stream's two ends (`randStart`/`randEnd`),
+  `gates`/`sampledGates`/`lcgSteps`, `samples`/`rolls`/`fills` and `rows`, so a
+  pass that draws one step too early fails even where it fills the same cells.
+  **Red-checked** by moving the column draw above the gate (`rand.next` before
+  `nextInt(48)`): the golden half fails on both ends of the stream, the draw
+  counts and the row counts for all five runs, and the generator's own invariants
+  report it as `633 sampled gates but 30000 LCG steps`; the scripted-draw half
+  catches it too (one check), which is why the trace's value is the *sequence* it
+  adds — coordinates per tick, the LCG's own state after each step, and the
+  `randEnd` a wrong number of steps cannot hide. Regenerate deliberately, reading
+  `--diff`'s patch first: `./build/plusmc-weather-dump tests/fixtures/weather
+  --diff`.
 
 ### Honest limitations
 
@@ -3238,13 +3331,18 @@ no caller.
   entity and the cause are non-null, i.e. when a player lit it; a fire's TNT is
   plain `minecraft:explosion`. Both are asserted, the second implicitly by the
   fire-primed blast hurting nobody while the player was creative.
-- **The knockback travels as `set_entity_motion`, not the explode packet.**
-  Vanilla's `ClientboundExplodePacket` carries the centre, the radius, the block
-  count, the player's knockback *and* two particle and sound holders — and this
-  server has neither registry, so the packet cannot be built. The push is a
-  velocity change, so it goes out as the packet that means exactly that, and the
-  explosion is drawn by nothing. `ServerExplosion`'s own particle and sound are
-  the honest gap here, not the physics.
+- **The knockback travels twice: as `set_entity_motion` and in the explode
+  packet.** The push is this engine's own velocity change, so it goes out as the
+  packet that means exactly that; vanilla's `ClientboundExplodePacket` also
+  carries the same vector per player (`ServerExplosion.hitPlayers`) and its
+  client applies it to the local player, so the packet carries it too — the two
+  are one value sent twice, not two impulses, because both are assignments. The
+  packet landed later than the rest of the blast (Phase 5, ordered item 3's
+  block-update/explosion fallout): its particle, sound and block-particle names
+  are registry ids that came from the server's own `--reports` dump rather than
+  a hand count (`world/explosion_effects_table.h`,
+  `tools/gen_explosion_effects_table.py`), which is how the "no registries here"
+  objection above was answered.
 
 ### Verification
 
@@ -3260,6 +3358,15 @@ no caller.
   sending the block to air and the fuse counting 80 -> 2 over 35 syncs, the blast
   destroying cells and hitting the player as `player_explosion` with the primed
   entity direct and themselves as the cause, and two adjacent blocks chaining.
+  The blast's own `explode` packet is parsed and pinned: its centre is the
+  entity's last sync, its radius the power, its block count the ray list, its
+  particle and sound the registry ids (`29` and `700` = `GENERIC_EXPLODE` as a
+  holder reference `id + 1`), its block particles the two `Level` defaults, and
+  its knockback the same push the motion packet carried — to LpVec3's precision,
+  because that is all the motion packet carries. A second client walks 96 blocks
+  out of vanilla's fixed 64-block sphere and must receive no explode packet at
+  all; the same binary with the sphere check disabled fails exactly that
+  assertion (rc 1), which is the gate's red check.
   The creative half of the test is the control for the damage: the same blasts
   around the same invulnerable player send no damage event at all. The chained
   pair's placement is asserted over the two cells it clicked rather than over
@@ -3269,10 +3376,14 @@ no caller.
 
 ### Honest limitations
 
-- **No explosion particles or sound**, and therefore no `explode` packet: its
-  wire format carries particle and sound registry holders this server has no
-  registries for (docs/PHASE1.md's rule about unverified ids). A vanilla client
-  sees the blocks vanish without the bang.
+- **The blast's particles and sound are one packet, not two.** The packet is
+  `ClientboundExplodePacket` (landed in Phase 5): the client draws the
+  `EXPLOSION_EMITTER` sphere, plays `GENERIC_EXPLODE` and spits the default
+  block particles, while the server's own effect work is what it always was.
+  What is still unmodelled is the *client-side* follow-up a real client does
+  with the packet's block count, and the per-block `ExplosionParticleInfo` a
+  modded block state can override — this server sends the two `Level`
+  defaults.
 - **No redstone, so no `neighborChanged` priming.** TNT only lights from flint
   and steel, fire, or another explosion.
 - **The `TNT_EXPLODES` / `BLOCK_EXPLOSION_DROP_DECAY` gamerules are their
@@ -3452,6 +3563,29 @@ and the whole shape of the pass falls out of that split:
   test's client reads on a background thread, because a read that gave up
   mid-frame on a short timeout loses the rest of that frame and desynchronises
   the stream.
+- **Golden — `tests/fixtures/random_tick`, read by the same `ctest -R random_tick`:**
+  the four recorded scenes (`random_tick_scene.tsv`, 1,407 placements) are rebuilt,
+  `tick_chunk_random_blocks` is run over them with a level that logs *every*
+  interaction, and the whole trace is compared row for row against the checked-in
+  one — `random_tick_meta.tsv` plus `random_tick_seed42_c<0_0,1_0,2_0,3_0>.tsv`,
+  8,461 rows in total (7,200 draws, 953 rule reads, 20 writes, 7 drops, 11
+  schedules). The meta pins the run parameters, the per-section mask, the stream's
+  two ends (`randStart`/`randEnd`) and the draw/write/row counts, so a pass that
+  draws one step too many or too few fails even where it happens to sample the
+  same cells. This is the half the property assertions above cannot be: a shifted
+  `Level.randValue` stream, a changed y-mask or a changed draw count still lands
+  every sample inside its section, which is all *"every position inside the
+  ticking section"* can see. **Red-checked** by shifting
+  `BlockRandomPos::next`'s y from `val >> 16` to `val >> 15`: six checks fail on
+  both decorated chunks (their write and row counts, then both traces, row by
+  row), all of them the golden half, while the pre-existing shape, count and
+  dispatch assertions stay green. The vocabulary is the generator's own header
+  (`tools/gen_random_tick_dump.cpp`: `sample`, `read`, `write`, `drop`,
+  `schedule`, and `ticked`/`idle`/`skip` on a sample); the fixture is **this
+  runtime's** output, since the pass samples an LCG the level seeds itself, so
+  there is no jar dump to compare against — regenerate it deliberately with
+  `./build/plusmc-random-tick-dump tests/fixtures/random_tick`, reading
+  `--diff`'s patch first.
 - **`58/58` ctest.** This milestone's own runs also carried the `consume-wire`
   intermittent recorded below; it is fixed in "The wire-test harness" at the end
   of this file, which is where the cause (idle wall time feeding the survival

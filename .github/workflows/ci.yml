@@ -27,6 +27,10 @@ jobs:
     env:
       CC: ${{ matrix.cc }}
       CXX: ${{ matrix.cxx }}
+      # The seam benchmark is pinned to one recorded measurement rather than to
+      # whatever record is newest, so re-recording the baseline is an explicit
+      # edit here as well as a new file under bench/baseline/.
+      SEAM_BASELINE: bench/baseline/2026-10-22-i5-4570-light-seam-3seeds-r2.json
     steps:
       - uses: actions/checkout@v4
 
@@ -62,6 +66,23 @@ jobs:
       # a regression that only appears when two features meet fails here.
       - name: "Tier-A gate (phase-3 exit criterion)"
         run: ctest --test-dir build -L tier-a --output-on-failure
+
+      # The generation-time light seam, pinned to one recorded measurement.
+      # `plusmc-light-seam` regenerates 75 columns (seeds 42, 7 and 2026 x a 5x5
+      # grid each), relights every one over its eight neighbours and exits 1 on
+      # a broken structural claim (no light at generation, no disagreement
+      # anywhere in the run, a disagreement above the surface, a brighter cell
+      # off the border, invented block light). `seam_track.py` then diffs the
+      # tallies field by field against SEAM_BASELINE and exits 1 if any moved or
+      # if the run covers different columns — so a generator or light-engine
+      # change that shifts sky light has to re-record the baseline deliberately
+      # (`python3 bench/seam_track.py --save`) instead of drifting silently.
+      # The counts are light levels, not timings, so the record is
+      # machine-independent; `machine` in it is provenance, not compared.
+      - name: "Seam pin (sky light at generation vs the recorded baseline)"
+        run: >-
+          python3 bench/seam_track.py --binary build/plusmc-light-seam
+          --against "$SEAM_BASELINE" --fail-on-change
 
   fuzz:
     name: fuzz (protocol parsing, 120s budget)

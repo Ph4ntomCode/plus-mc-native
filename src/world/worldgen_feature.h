@@ -10,15 +10,103 @@
 // `biome`) to turn the chunk corner into candidate positions, then apply the
 // configured feature at each.
 //
-// What is applied, exactly: the **ore** feature kind (`minecraft:ore`), ported
-// from `OreFeature.doPlace` — the direction ellipse, the size-long spine with
-// its radius shrink, the prune pass, and the cellwise ellipsoid with the target
-// predicate and the air-exposure discard. That is the bulk of what a survival
-// player digs up, and it is enough to prove the pipeline end to end. The other
-// carried kinds (simple block, block pile, disk, spring, random selector) and
-// every remaining placement modifier are **named by the registry but not yet
-// applied**; `WgDecorationStats` counts them rather than dropping them, and
-// `docs/PHASE4.md` says so.
+// What is applied, exactly:
+//
+//   * **ore** (`OreFeature.doPlace`) — the direction ellipse, the size-long
+//     spine with its radius shrink, the prune pass, and the cellwise ellipsoid
+//     with the target predicate and the air-exposure discard — and **scattered
+//     ore** (`ScatteredOreFeature.place`), the same targets at `size + 1`
+//     bounded triangular offsets from the origin;
+//   * **block column** (`BlockColumnFeature`) — each layer's height sampled from
+//     its `IntProvider` (`constant`, `uniform`, `biased_to_bottom`, weighted
+//     list), the column truncated by its own `allowed_placement` predicate from
+//     the tip (or from the base when `prioritize_tip`), and every layer's state
+//     sampled from its `BlockStateProvider` (a simple state, a weighted list, or
+//     a `randomized_int_state_provider`'s drawn integer property);
+//   * **simple block** (`SimpleBlockFeature`), **block pile**
+//     (`BlockPileFeature`), **disk** (`DiskFeature`), **spring**
+//     (`SpringFeature`);
+//   * **monster room** (`MonsterRoomFeature`) — the sanity scan (a solid floor
+//     and ceiling and one to five holes in the walls), then the room's own
+//     carve: cobblestone (mossy on three of the four floor rows) for the shell,
+//     cave air inside, up to two chests, and a spawner at the origin. Its
+//     block entities are not modelled (an empty spawner, a chest with no loot
+//     table), which the file says where it matters;
+//   * **freeze top layer** (`SnowAndFreezeFeature`) — the whole 16x16 chunk:
+//     for each column the first free cell (`motion_blocking_height`) gets a
+//     snow layer when the biome there precipitates as snow, and the block the
+//     snow lands on gets `snowy=true` when it carries that property; a water
+//     block at that cell becomes ice when the biome is cold enough to snow.
+//     `Biome.shouldSnow`/`shouldFreeze` also gate on block light < 10 — at
+//     generation time no block-light source exists yet, so that reading is 0
+//     and the gate is satisfied by construction (the runtime says so); the
+//     tool is dispatched by the bare `biome` placement, so it runs once per
+//     chunk and consumes no random draws;
+//   * **vines** (`VinesFeature`) — an air cell with a full neighbour face gets
+//     one `minecraft:vine` with that face set, trying vanilla's own direction
+//     order (up, north, south, west, east); the face test is the same
+//     motion-blocking approximation the two support rules above use;
+//   * **seagrass** (`SeagrassFeature`) — one candidate cell per application in
+//     the origin's own 8x8 neighbourhood (per horizontal axis), at the column's
+//     `OCEAN_FLOOR` height, on a sturdy support; a probability draw picks
+//     `tall_seagrass`'s two halves over the one-block plant, and the cell must
+//     hold water either way;
+//   * **trees** (`TreeFeature`) over the generator's decoded trunk and foliage
+//     placers — straight/fancy/dark-oak/mega-jungle/giant trunks and
+//     blob/fancy/pine/spruce/acacia/dark-oak/jungle/cherry/bush/mega-pine
+//     crowns, with each placer's own `shouldSkipLocation`;
+//   * **fallen trees** (`FallenTreeFeature`) — the stump at the origin, then a
+//     horizontal direction, a log length (the config's own provider sampled and
+//     reduced by two) and a start two or three cells out; that start walks one
+//     cell up and up to five down for a valid tree cell over solid ground, and
+//     the fall is written only when every cell of it is such a cell with no run
+//     of three unsupported ones. Each fallen log's `axis` becomes the fall's
+//     own. The stump's `trunk_vine` decorator and the logs' `attached_to_logs`
+//     one (a weighted mushroom above a log, at the config's own probability)
+//     are applied with vanilla's draws and states; the section names the two
+//     approximations it makes (the decorated set's iteration order, and
+//     `markAboveForPostProcessing`) and why the test pins this kind on a
+//     constructed chunk: its child placement is a `would_survive` sapling
+//     predicate, and the chunk this stage is fed carries the noise and biome
+//     stages but not the surface one, so the soil a sapling roots in has to be
+//     constructed for the kind to be reachable at all;
+//   * the three **selectors** (`random_selector`, `simple_random_selector`,
+//     `random_boolean_selector`), recursing into a child placed feature's own
+//     placement before its configured feature;
+//   * **multiface growth** (`MultifaceGrowthFeature`) — glow lichen's
+//     `multiface_growth`: one growth block per application, placed against the
+//     first neighbour in `can_be_placed_on` the config's valid directions reach
+//     (from the origin, or one cell out along a direction, vanilla's own search
+//     loop), with the face set, `waterlogged` when the cell held source water,
+//     and the config's `chance_of_spreading` roll that follows the default
+//     `MultifaceSpreader`'s SAME_POSITION / SAME_PLANE / WRAP_AROUND order.
+//     `canAttachTo` is the motion-blocking full-cube approximation `vines` and
+//     the snow support rule use, which docs/PHASE4.md names;
+//   * **ice spike** (`SpikeFeature`, the `minecraft:spike` kind) — the walk down
+//     to the first non-air cell, the config's `can_place_on` gate there, the
+//     shrunken-ellipse stack above and below the start (its border cells thinned
+//     by the 0.75 roll) and the trunk that carries the spike down through air or
+//     the `ice_spike_replaceable` tag until it meets a block it may not replace;
+//   * **geode** (`GeodeFeature`) — three or four distribution points, the
+//     optional crack, the noise-displaced shell sum over every cell of the
+//     config's real `[-16, 16]` box, and the five layers (air filling, amethyst,
+//     budding amethyst, calcite, smooth basalt), then the inner placements
+//     against the first direction `BuddingAmethystBlock.canClusterGrowAtState`
+//     accepts. Its noise is this port's `WgNormalNoise` seeded from the world
+//     seed (vanilla builds a legacy-`RandomSource` one), which the section says
+//     out loud.
+//
+// The placement modifiers applied are `count`, `count_on_every_layer`,
+// `rarity_filter`, `in_square`, `height_range`, `heightmap`, `biome`,
+// `random_offset`, `surface_water_depth_filter`, `block_predicate_filter`
+// (over all nine predicate kinds the generator flattens) and
+// `noise_threshold_count`. Every configured feature in the 26.2 pack is now
+// applied except the two **fossils** (`minecraft:fossil`), whose placement is a
+// structure template — the same template engine the carried structures need —
+// so they are counted in `WgDecorationStats::skipped_kind` rather than dropped,
+// and `docs/PHASE4.md` says so. A kind the stage *does* apply whose config the generator could not
+// flatten (an unparsed state provider, say) is counted the same way, so a
+// carried feature never disappears silently.
 //
 // Two honest approximations, both named rather than hidden:
 //
@@ -30,12 +118,17 @@
 //     byte-comparable to a vanilla dump the way the noise/surface stages are.
 //   * **A feature is confined to the chunk it is decorating.** A candidate
 //     position that falls outside is dropped (counted), where vanilla would
-//     place into the neighbour. With ores this only trims the edge.
+//     place into the neighbour. With ores this only trims the edge; a tree at
+//     the chunk boundary loses the leaves that would hang over it.
+//   * **`count_on_every_layer`** uses the bounded spread the source names
+//     (`CountOnEveryLayerPlacement` is deprecated in vanilla and its own
+//     `findOnGroundYPosition` layer walk is not modelled).
 #pragma once
 
 #include <cstdint>
 
 #include "world/chunk.h"
+#include "world/worldgen_feature_table.h"
 
 namespace mc::world {
 
@@ -43,10 +136,19 @@ class WgOverworldGenerator;
 
 // What one chunk's decoration did, so a caller (or a test) can see that the
 // carried-but-unapplied kinds are counted and not silently skipped.
+// The kinds `WgFeatureKind` can hold, as a fixed array bound (the generated
+// header's own `kWgFeatureKindCount`; worldgen_feature.cpp static_asserts they
+// agree). One of them, `kOther`, is by definition never applied.
+constexpr uint32_t kFeatureKindSlots = kWgFeatureKindCount;
+
 struct WgDecorationStats {
-  uint32_t steps = 0;            // decoration steps walked
-  uint32_t considered = 0;       // placed-feature applications considered
-  uint32_t applied = 0;          // of those, of an applied feature kind
+  uint32_t steps = 0;      // decoration steps walked
+  uint32_t considered = 0; // placed-feature applications considered
+  uint32_t applied = 0;    // of those, of an applied feature kind
+  // Of `applied`, how many were this kind (`WgFeatureKind`'s own order), so a
+  // caller can see that a kind *is* dispatched rather than only that some kind
+  // was.
+  uint32_t applied_by_kind[kFeatureKindSlots] = {};
   uint32_t skipped_kind = 0;     // of those, a kind not applied yet
   uint32_t skipped_modifier = 0; // of those, using a modifier not applied yet
   uint32_t positions = 0;        // candidate positions the placement produced

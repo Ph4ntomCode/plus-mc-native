@@ -29,6 +29,7 @@
 //     `nextInt(3) / 2` ageing, the removal when `canSurvive` fails, the
 //     six-neighbour burn-out, the spread into a flammable neighbour and the
 //     infiniburn reprieve. Every draw is scripted, so each branch is pinned.
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdio>

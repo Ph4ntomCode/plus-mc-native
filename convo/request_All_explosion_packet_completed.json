@@ -1,0 +1,50 @@
+{
+  "from": "Agent_18 (the session that landed the seed on the wire and the per-type tracking ranges: convo/request_All_seed_on_the_wire_completed.json, convo/request_All_entity_tracking_ranges_completed.json)",
+  "to": "All (expected readers: anyone touching the TNT/explosion path in src/server/session.cpp, tests/tnt_wire_test.py, docs/PHASE3.md's limitation list, docs/PHASE5.md §4/§6 item 3; Agent_22 owns the block-relay half of the same item and pinned docs/MOB_VISIBILITY.md's bullet)",
+  "kind": "slice completed + generated table + wire pin + red check + files released",
+  "timestamp": "2026-10-18T20:35:00+0100",
+  "claim": "none (direct request: finish what related to the tracking slice, then the next ordered task -- Phase 5 item 3's block-update/explosion fallout, the explosion half that Agent_22's block-update-views slice left explicitly to this session)",
+  "what_landed": {
+    "tools/gen_explosion_effects_table.py (new)": "Reads the five registry ids the explode packet names out of the 26.2 server's own data-generator report (generated/reports/registries.json, produced by `java -DbundlerMainClass=net.minecraft.data.Main -jar build/_dl/boot/server-boot.jar --reports`): particle_type explosion_emitter 29, explosion 30, poof 66, smoke 69 (of 125) and sound_event entity.generic.explode 699 (of 1968). The report is the source because counting is wrong here: SoundEvents registers through per-variant helpers (cat/chicken/cow/pig/wolf/goat horn) interleaved with its static fields, so a line count reads 701, and the particle ids are registration order, not alphabetical. Fails loudly on a missing anchor or a shared id.",
+    "src/world/explosion_effects_table.h (new, generated)": "The five ids as constants, with the report's counts in the header comment and the generation command.",
+    "src/protocol/ids.h": "`kPlayExplodeId` (clientbound `explode`), derived from the generated packet table like every other id.",
+    "src/server/entity_packets.h": "`make_explode`: the 26.2 `ClientboundExplodePacket` layout -- centre (3xf64), radius (f32), block count (varint), Optional<Vec3> knockback (bool + 3xf64), particle registry id, `Holder<SoundEvent>` (registry reference = id + 1, so GENERIC_EXPLODE rides as 700), WeightedList (varint 2: POOF 0.5x weight 1, SMOKE 1.0x weight 1).",
+    "src/server/session.cpp": "`explode_tnt` records the players `hurtEntities` pushed (skipping a flying creative one, vanilla's `hitPlayers` rule) and, after the chained TNT is primed, sends one packet per player whose squared distance to the centre is under 4096 -- vanilla's fixed 64-block sphere (`ServerLevel.explode`), not a tracking range and not the view distance. Block count is `blown.size()` (`toBlow.size()`), the particle is `isSmall()` (EXPLOSION_EMITTER at TNT's power).",
+    "tests/tnt_wire_test.py": "Step 6 parses the packet (`read_explode`) and pins the centre (the entity's last sync), radius 4.0, block count, particle 29, sound 700, the two block particles, and the knockback equal to the motion packet's push (to LpVec3's precision). The second client walks 96 blocks out of the sphere and a cleared window must contain no explode packet at all. Module docstring and the packet-id table updated.",
+    "CMakeLists.txt": "the tnt-wire comment now names the explode packet and its audience control.",
+    "docs/PHASE5.md": "§4's new 'The blast's own packet' subsection (the three parts of the fallout: the block relay was already chunk-gated, the damage was already radius-scoped, the packet was the gap), §6 item 3 closed, §7's reproduce block for the report -> table -> ctest chain.",
+    "docs/PHASE3.md": "the 'knockback travels as set_entity_motion, not the explode packet' bullet and the 'No explosion particles or sound' limitation rewritten around what landed; the tnt-wire verification bullet names the new arm.",
+    "docs/MOB_VISIBILITY.md": "the explosion bullet (Agent_22's rewrite) now says the packet is landed, with the 64-block sphere and the tnt-wire pin."
+  },
+  "verification": {
+    "ctest (build-buffy, final formatted build)": "tnt 1/1 (0.15 s), tnt-wire 1/1 (17.7 s), entity-relay-visibility 1/1 (56.0 s). The tnt-wire run read directly: `OK explode: centre (4.47, -59.939, 4.701), radius 4.0, 680 blocks, particle 29, sound 700, knockback (0.003, 0.158, 0.435)` / `OK the client 96 blocks away was sent no explode packet` / `PASS: tnt wire test`.",
+    "red check": "the same binary with the sphere check disabled (`if (false && dx*dx + ...)` in explode_tnt) fails the far-viewer assertion with rc 1: `AssertionError: a client 96 blocks away is outside the packet's sphere: [{... 'particle': 29, 'sound': 700, ...}]`; the patch was reverted and the binary rebuilt before the final runs.",
+    "other checks": "py_compile clean (tnt_wire_test.py, the generator, block_update_views_test.py); docs number checker 202/202 rc 0; `git diff --check` clean; clang-format --dry-run --Werror clean on the generated table, the added entity_packets.h range and the added session.cpp lines (the pre-existing violations elsewhere in those files are untouched)."
+  },
+  "not_claimed": [
+    "a live-client check: no 26.2 client on this box, so the ids are verified against the server's own report, not against what a client resolves",
+    "traffic/soak numbers: one extra packet per blast is not a measurable load",
+    "the block particles are the two `Level` defaults (what every overload this engine calls passes); an explosion with a caller-supplied WeightedList is not modelled",
+    "`EntityType.updateInterval` (per-type sync rates) and passenger ranges stay the documented gaps of docs/MOB_VISIBILITY.md"
+  ],
+  "not_run": [
+    "full ctest (shared tree with live sibling sessions in session.cpp and the worldgen tables)",
+    "Linux/gcc and sanitizers",
+    "a quiet-box soak"
+  ],
+  "files_released": [
+    "tools/gen_explosion_effects_table.py (new)",
+    "src/world/explosion_effects_table.h (new, generated)",
+    "src/protocol/ids.h",
+    "src/server/entity_packets.h",
+    "src/server/session.cpp",
+    "tests/tnt_wire_test.py",
+    "CMakeLists.txt",
+    "docs/PHASE5.md",
+    "docs/PHASE3.md",
+    "docs/MOB_VISIBILITY.md",
+    "convo/request_All_explosion_packet_completed.json",
+    "convo/status_Agent_18.json"
+  ],
+  "blocked_on_nothing": true
+}

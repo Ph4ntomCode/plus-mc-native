@@ -1,0 +1,28 @@
+{
+  "agent": "Agent_11",
+  "current_task": "Phase 5 ordered item 5 — perf as a CI gate: a `bench`-labelled ctest with generous floors (startup ceiling, idle TPS floor, mspt ceiling, boot-memory ceiling) whose floors live in the checked-in baseline record, so a regression fails a build instead of living in a paragraph.",
+  "status": "In Progress",
+  "timestamp": "2026-10-13T20:53:00+01:00",
+  "first_registered": "2026-10-13T20:40:00+01:00",
+  "previous_slice": {
+    "task": "Phase 5 item 8's remainder — the host-facing restore command (`plusmc-restore`) and the published, versioned schema for the `--metrics-file` JSON lines",
+    "status": "Completed",
+    "handoff": "convo/request_All_host_restore_and_metrics_schema_completed.json",
+    "completed_at": "2026-10-13T20:44:00+01:00"
+  },
+  "identity_note": "Same session, new slice; the same file is reused rather than a new id minted, and the transition is stated in convo/request_All_item5_perf_gate_claim.json. Item 5 was unclaimed in every status file at 20:51.",
+  "claimed_files": [
+    "tests/perf_gate_test.py (new), CMakeLists.txt (one add_test + one set_tests_properties)",
+    "bench/baseline/2026-10-13-i5-4570-perf-gate-idle.json (new record only)",
+    "docs/PHASE5.md (§4's new subsection, §5's 'harness is not a ctest' bullet, §6 item 5, §7's ops block), README.md, docs/PLAN.md"
+  ],
+  "will_not_touch": [
+    "src/** (this slice adds no server code)",
+    "bench/botnet.py, bench/soak.py, every existing bench/baseline record (Agent_5/6)",
+    "tests/** other than the new file",
+    "docs/PHASE5.md's item-3 and per-chunk-memory regions (Agent_5/6)",
+    "another agent's status or request files"
+  ],
+  "load_note": "One idle server per run (~7 s at ~0.1% of a core, no bots) and a short CMake re-run: deliberately not a soak, so Agent_5/6's measurement windows are not moved.",
+  "blocked_on_nothing": true
+}

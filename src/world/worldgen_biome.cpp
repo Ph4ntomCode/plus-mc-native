@@ -22,9 +22,18 @@
 #include "world/worldgen_biome.h"
 
 #include <algorithm>
+#include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <limits>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "world/worldgen_biome_table.h"
@@ -44,6 +53,60 @@ WgClimateTarget wg_climate_target(float temperature, float humidity, float conti
 }
 
 namespace {
+
+// --- the memo's own accounting (docs/PHASE5.md, the biome memo) --------------
+//
+// A memo's win *is* its hit rate, and a hit rate is the one thing an outside
+// profiler cannot see: the search either runs or it does not, and a sample of a
+// storm shows the searches that happened without saying how many were answered
+// without one. So the memo counts itself, two relaxed increments on the hot
+// path, and each thread registers the counters it owns — *weakly*, so a thread
+// that has since exited cannot leave a dangling row behind for the report, and
+// so the report can say how the entries are spread across the threads that are
+// still doing the work.
+// The counters are atomic because the report is read from the main thread while
+// generation workers are still asking questions (shutdown prints it before the
+// pool is joined). Relaxed is enough: they are independent counters, and the
+// report is a snapshot whose exact boundary is not part of any contract — the
+// alternative, a plain `uint64_t` written by one thread and read by another, is
+// a data race on the one line this whole instrument exists to make trustworthy.
+struct BiomeMemoStats {
+  std::atomic<uint64_t> hits{0};    // answered from the memo
+  std::atomic<uint64_t> misses{0};  // cold `Climate.RTree` searches
+  std::atomic<uint64_t> refills{0}; // memo dropped because it was full (kMaxEntries)
+  std::atomic<size_t> entries{0};   // targets it holds right now
+};
+
+std::mutex& biome_memo_registry_mutex() {
+  static std::mutex mu;
+  return mu;
+}
+
+std::vector<std::weak_ptr<BiomeMemoStats>>& biome_memo_registry() {
+  static std::vector<std::weak_ptr<BiomeMemoStats>> rows;
+  return rows;
+}
+
+// This thread's counters, made and registered on first use. The registry is
+// pruned of expired rows here rather than only in the report: a long soak opens
+// one row per connection thread, and a report nobody ever asks for must not be
+// what keeps the list bounded.
+BiomeMemoStats& biome_memo_stats() {
+  static thread_local std::shared_ptr<BiomeMemoStats> mine = [] {
+    auto stats = std::make_shared<BiomeMemoStats>();
+    std::lock_guard<std::mutex> lock(biome_memo_registry_mutex());
+    auto& rows = biome_memo_registry();
+    if (rows.size() > 1024)
+      rows.erase(std::remove_if(rows.begin(), rows.end(),
+                                [](const std::weak_ptr<BiomeMemoStats>& row) {
+                                  return row.expired();
+                                }),
+                 rows.end());
+    rows.push_back(stats);
+    return stats;
+  }();
+  return *mine;
+}
 
 constexpr size_t kParameterCount = sizeof(kWgBiomeParameters) / sizeof(kWgBiomeParameters[0]);
 
@@ -111,7 +174,31 @@ public:
   // `Climate.RTree.search`, cold: no `lastResult` candidate (see the file
   // comment). The recursion mirrors `SubTree.search` including the detail that
   // a descendant leaf's distance is recomputed (not read from the child's box).
+  // The search is a pure function of the target and the (immutable) tree, so a
+  // memo of its answer cannot change any result — it is the same "cold search"
+  // the file comment pins as the deterministic one, just not recomputed. A
+  // generated column asks 1,536 biome questions and neighbouring cells quantise
+  // to the same 1e-4 target often enough that a per-thread memo is a large win
+  // (`sample` put `search` at ~4x the noise sampler in a join storm). Bounded:
+  // a thread that has asked more than `kMaxEntries` distinct targets drops the
+  // memo rather than letting it grow with the world it generated.
   size_t find_index(const WgClimateTarget& target) const {
+    // The A/B arm (`PLUSMC_BIOME_MEMO=off`), the same shape as the engine's
+    // other measurement knobs: "before" on the same binary, not a rebuild that
+    // differs in a dozen other files.
+    static const bool kEnabled = [] {
+      const char* text = std::getenv("PLUSMC_BIOME_MEMO");
+      return text == nullptr || std::strcmp(text, "off") != 0;
+    }();
+    static thread_local std::unordered_map<WgClimateTarget, size_t, TargetHash, TargetEqual> memo;
+    BiomeMemoStats& stats = biome_memo_stats();
+    if (kEnabled) {
+      const auto hit = memo.find(target);
+      if (hit != memo.end()) {
+        stats.hits.fetch_add(1, std::memory_order_relaxed);
+        return hit->second;
+      }
+    }
     const int64_t target_array[kDimensions] = {target.temperature,
                                                target.humidity,
                                                target.continentalness,
@@ -120,10 +207,41 @@ public:
                                                target.weirdness,
                                                0 /* `ParameterPoint.parameterSpace`'s offset */};
     const int32_t leaf = search(root_, target_array, -1);
-    return static_cast<size_t>(nodes_[static_cast<size_t>(leaf)].parameter);
+    const size_t index = static_cast<size_t>(nodes_[static_cast<size_t>(leaf)].parameter);
+    stats.misses.fetch_add(1, std::memory_order_relaxed);
+    if (kEnabled) {
+      if (memo.size() >= kMaxEntries) {
+        memo.clear();
+        stats.refills.fetch_add(1, std::memory_order_relaxed);
+      }
+      memo.emplace(target, index);
+      stats.entries.store(memo.size(), std::memory_order_relaxed);
+    }
+    return index;
   }
 
 private:
+  // The memo's key: the six quantized coordinates, hashed as authored.
+  struct TargetHash {
+    size_t operator()(const WgClimateTarget& t) const noexcept {
+      uint64_t h = 1469598103934665603ULL;
+      for (const int64_t value : {t.temperature, t.humidity, t.continentalness, t.erosion,
+                                  t.depth, t.weirdness}) {
+        h ^= static_cast<uint64_t>(value);
+        h *= 1099511628211ULL;
+      }
+      return static_cast<size_t>(h);
+    }
+  };
+  struct TargetEqual {
+    bool operator()(const WgClimateTarget& a, const WgClimateTarget& b) const noexcept {
+      return a.temperature == b.temperature && a.humidity == b.humidity &&
+             a.continentalness == b.continentalness && a.erosion == b.erosion &&
+             a.depth == b.depth && a.weirdness == b.weirdness;
+    }
+  };
+  static constexpr size_t kMaxEntries = 16384;
+
   int32_t add_leaf(size_t parameter) {
     SearchNode node{};
     for (int d = 0; d < 6; ++d) {
@@ -311,6 +429,75 @@ size_t wg_select_biome_index(const WgClimateTarget& target) {
 
 const char* wg_select_biome(const WgClimateTarget& target) {
   return kWgBiomeParameters[wg_select_biome_index(target)].biome;
+}
+
+std::string wg_biome_memo_report() {
+  std::lock_guard<std::mutex> lock(biome_memo_registry_mutex());
+  struct Row {
+    uint64_t hits = 0;
+    uint64_t misses = 0;
+    size_t entries = 0;
+  };
+  std::vector<Row> per_thread;
+  uint64_t hits = 0, misses = 0, refills = 0;
+  size_t threads = 0, entries = 0, most = 0;
+  auto& rows = biome_memo_registry();
+  for (auto it = rows.begin(); it != rows.end();) {
+    const std::shared_ptr<BiomeMemoStats> row = it->lock();
+    if (!row) {
+      it = rows.erase(it); // that thread has exited
+      continue;
+    }
+    const uint64_t row_hits = row->hits.load(std::memory_order_relaxed);
+    const uint64_t row_misses = row->misses.load(std::memory_order_relaxed);
+    hits += row_hits;
+    misses += row_misses;
+    refills += row->refills.load(std::memory_order_relaxed);
+    const size_t row_entries = row->entries.load(std::memory_order_relaxed);
+    entries += row_entries;
+    most = std::max(most, row_entries);
+    per_thread.push_back(Row{row_hits, row_misses, row_entries});
+    ++threads;
+    ++it;
+  }
+  if (hits + misses == 0)
+    return {}; // no biome question was asked in this process
+  const double rate = 100.0 * static_cast<double>(hits) /
+                      static_cast<double>(hits + misses);
+  // The counters are per thread because the memos are: a pool worker's memo is
+  // warm from the columns it built, a session thread's is cold from the one
+  // column it happened to build inline. `most` alone hides that spread, so the
+  // tail lists the largest memos with their own hit rate — that is the evidence
+  // that a win is hits and not a cheaper cold search, and it stays bounded on a
+  // 60-connection server (six rows and a count of the rest).
+  constexpr std::size_t kListed = 6;
+  std::sort(per_thread.begin(), per_thread.end(),
+            [](const Row& a, const Row& b) { return a.entries > b.entries; });
+  char tail[320];
+  int used = 0;
+  for (std::size_t i = 0; i < per_thread.size() && i < kListed; ++i) {
+    const Row& row = per_thread[i];
+    const uint64_t asked = row.hits + row.misses;
+    const double row_rate = asked ? 100.0 * static_cast<double>(row.hits) /
+                                        static_cast<double>(asked)
+                                  : 0.0;
+    used += std::snprintf(tail + used, sizeof(tail) - static_cast<std::size_t>(used),
+                          "%s%zue@%.1f%%", i ? " " : "", row.entries, row_rate);
+    if (used < 0 || static_cast<std::size_t>(used) >= sizeof(tail))
+      break;
+  }
+  if (per_thread.size() > kListed && used > 0 &&
+      static_cast<std::size_t>(used) < sizeof(tail))
+    std::snprintf(tail + used, sizeof(tail) - static_cast<std::size_t>(used),
+                  " +%zu more", per_thread.size() - kListed);
+  char line[640];
+  std::snprintf(line, sizeof(line),
+                "biome memo: %llu hits, %llu misses (%.1f%% hit rate), %zu entr(ies) across "
+                "%zu thread(s) (most %zu), %llu refill(s); threads %s",
+                static_cast<unsigned long long>(hits), static_cast<unsigned long long>(misses),
+                rate, entries, threads, most, static_cast<unsigned long long>(refills),
+                tail[0] ? tail : "none");
+  return std::string(line);
 }
 
 int64_t wg_biome_fitness(const WgClimateTarget& target, size_t parameter_index) {

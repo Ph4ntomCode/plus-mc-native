@@ -6,13 +6,17 @@
 #include <openssl/rand.h>
 #include <openssl/rsa.h>
 #include <openssl/ssl.h>
+#include <openssl/x509v3.h>
 
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <netdb.h>
+#include <sys/select.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
 #include <cerrno>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <optional>
@@ -102,6 +106,53 @@ std::optional<Url> parse_url(const std::string& text) {
   return url;
 }
 
+// How long one session-server request may take, connect included. Vanilla's
+// HTTP client bounds its own request too, and the point here is the player's
+// login: a session server that accepts the connection and then goes quiet must
+// fail the login the same way an unreachable one does, not pin the session
+// thread (and the client waiting on it) until the TCP stack gives up.
+constexpr int kAuthTimeoutSeconds = 10;
+
+// connect(2) with a deadline. The socket is switched to non-blocking for the
+// connect and back afterwards, so a dropped route or a peer that never
+// completes the handshake cannot hang the caller.
+bool connect_with_timeout(int fd, const sockaddr* addr, socklen_t addr_len) {
+  const int flags = fcntl(fd, F_GETFL, 0);
+  if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0)
+    return false;
+  bool connected = false;
+  if (connect(fd, addr, addr_len) == 0) {
+    connected = true;
+  } else if (errno == EINPROGRESS || errno == EALREADY) {
+    fd_set writable;
+    FD_ZERO(&writable);
+    FD_SET(fd, &writable);
+    timeval tv{};
+    tv.tv_sec = kAuthTimeoutSeconds;
+    if (select(fd + 1, nullptr, &writable, nullptr, &tv) > 0) {
+      int socket_error = 0;
+      socklen_t len = sizeof(socket_error);
+      connected =
+          getsockopt(fd, SOL_SOCKET, SO_ERROR, &socket_error, &len) == 0 && socket_error == 0;
+    }
+  }
+  // Back to blocking on the way out, whether or not the connect landed: the
+  // caller closes the socket on failure, and the request path below expects a
+  // blocking socket.
+  fcntl(fd, F_SETFL, flags);
+  return connected;
+}
+
+// SO_RCVTIMEO / SO_SNDTIMEO, the second half of the same bound: a read or write
+// that stalls gives up instead of waiting for the peer forever. The deadline in
+// the request loop is what keeps a trapped OpenSSL WANT_READ from spinning.
+void set_socket_timeout(int fd, int seconds) {
+  timeval tv{};
+  tv.tv_sec = seconds;
+  setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+  setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+}
+
 // Minimal blocking HTTP/1.1 client over a connected fd: sends `request`, reads
 // the full response (Content-Length when present, else until EOF), returns
 // the status code and body. `tls` wraps the fd in a TLS client connection.
@@ -115,6 +166,8 @@ HttpResponse http_request(const Url& url, const std::string& request) {
   HttpResponse resp;
   SSL_CTX* ssl_ctx = nullptr;
   SSL* ssl = nullptr;
+  const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::seconds(kAuthTimeoutSeconds);
 
   // Resolve + connect (dotted IPv4/IPv6 not assumed; use getaddrinfo).
   addrinfo hints{};
@@ -131,7 +184,7 @@ HttpResponse http_request(const Url& url, const std::string& request) {
     fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
     if (fd < 0)
       continue;
-    if (connect(fd, ai->ai_addr, ai->ai_addrlen) == 0)
+    if (connect_with_timeout(fd, ai->ai_addr, ai->ai_addrlen))
       break;
     ::close(fd);
     fd = -1;
@@ -141,6 +194,10 @@ HttpResponse http_request(const Url& url, const std::string& request) {
     resp.error = "connect failed";
     return resp;
   }
+  // A session server that accepts the connection and then stops talking must
+  // not pin this login thread forever: the same bound applies to the reads and
+  // writes below. Vanilla's HTTP client has its own request timeout.
+  set_socket_timeout(fd, kAuthTimeoutSeconds);
 
   auto cleanup = [&] {
     if (ssl)
@@ -172,8 +229,13 @@ HttpResponse http_request(const Url& url, const std::string& request) {
         const int err = ssl ? SSL_get_error(ssl, static_cast<int>(r)) : errno;
         if (err == EINTR)
           continue;
-        if (ssl && (err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE))
-          continue; // blocking socket: should not happen
+        // A blocking socket should not answer WANT_READ/WANT_WRITE, but the
+        // socket timeout makes it possible, and a peer that is not reading is
+        // exactly the case this bound exists for: retry only while there is
+        // time left.
+        if (ssl && (err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE) &&
+            std::chrono::steady_clock::now() < deadline)
+          continue;
       }
       return false;
     }
@@ -187,14 +249,43 @@ HttpResponse http_request(const Url& url, const std::string& request) {
       cleanup();
       return resp;
     }
+    // The certificate chain and the host name are both checked, which is what
+    // the vanilla server gets from the JVM's trust store. Without this the TLS
+    // connection proves only that *someone* completed a handshake: an on-path
+    // attacker could answer hasJoined with any name and uuid and this server
+    // would hand out that identity. The default OpenSSL paths are the system
+    // bundle (and, for Homebrew's OpenSSL, its own CA file).
+    if (SSL_CTX_set_default_verify_paths(ssl_ctx) != 1) {
+      resp.error = "cannot load the CA store: " + openssl_error_string();
+      cleanup();
+      return resp;
+    }
+    SSL_CTX_set_verify(ssl_ctx, SSL_VERIFY_PEER, nullptr);
     ssl = SSL_new(ssl_ctx);
     if (!ssl || SSL_set_fd(ssl, fd) != 1 || SSL_set_tlsext_host_name(ssl, url.host.c_str()) != 1) {
       resp.error = "TLS setup failed";
       cleanup();
       return resp;
     }
+    X509_VERIFY_PARAM* verify = SSL_get0_param(ssl);
+    X509_VERIFY_PARAM_set_hostflags(verify, X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS);
+    if (X509_VERIFY_PARAM_set1_host(verify, url.host.c_str(), url.host.size()) != 1) {
+      resp.error = "TLS host name check failed to configure";
+      cleanup();
+      return resp;
+    }
     if (SSL_connect(ssl) != 1) {
       resp.error = "TLS handshake failed: " + openssl_error_string();
+      cleanup();
+      return resp;
+    }
+    // SSL_VERIFY_PEER already fails SSL_connect on a bad chain, but the result
+    // is checked anyway so a build whose verify mode was changed elsewhere
+    // cannot silently accept anybody.
+    const long verify_result = SSL_get_verify_result(ssl);
+    if (verify_result != X509_V_OK) {
+      resp.error = std::string("TLS certificate verification failed: ") +
+                   X509_verify_cert_error_string(verify_result);
       cleanup();
       return resp;
     }
@@ -220,8 +311,12 @@ HttpResponse http_request(const Url& url, const std::string& request) {
     } else {
       if (ssl) {
         const int err = SSL_get_error(ssl, static_cast<int>(r));
-        if (err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE)
+        const bool retryable = err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE;
+        if (retryable && std::chrono::steady_clock::now() < deadline)
           continue;
+        resp.error = retryable ? "request timed out" : "read failed";
+        cleanup();
+        return resp;
       } else if (errno == EINTR) {
         continue;
       }

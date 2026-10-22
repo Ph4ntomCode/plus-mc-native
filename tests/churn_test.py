@@ -8,6 +8,18 @@ clean run under ASan/UBSan is the point: before the Phase-1 broadcast-locking
 fix, a broadcaster could touch another session's transport after it tore down
 (use-after-free) during this churn.
 
+The last step is the *other* half of the same teardown question, and it is the
+one a loaded box actually hit (Phase 5's 200-bot soak): the bots above
+disconnect before the server is signalled, so the session threads are already
+gone when `main` returns — but a host's Ctrl-C arrives with players still
+connected, and then the detached per-connection threads outlive `main` and
+static destruction destroys the mutexes they are still using. The server aborts
+(`std::system_error: mutex lock failed: Invalid argument`) instead of exiting.
+This step keeps two clients connected through the signal and pins the property
+TcpServer's shutdown drain exists for, in the log order: every live session logs
+`disconnected` *before* the server logs `bye`. Without the drain the sessions
+never see EOF, so that order cannot hold.
+
 Usage: churn_test.py /path/to/plusmc [cycles]
 """
 import os
@@ -296,6 +308,60 @@ def main() -> None:
         time.sleep(1.0)
         for th in steadies:
             th.join(timeout=25)
+
+        # ---- the shutdown drain (the 200-bot soak's finding) -----------------
+        # Two clients stay connected *through* the signal on purpose. The pipe
+        # is pumped from a thread because the server's log is the evidence, and
+        # it has to be read while the process is still writing it.
+        drain_lines = []
+
+        def pump_log():
+            assert proc.stdout is not None
+            for line in proc.stdout:
+                drain_lines.append(line.decode("utf-8", "replace"))
+
+        pumper = threading.Thread(target=pump_log, daemon=True)
+        pumper.start()
+        live = []
+        for i in range(2):
+            c = Client(port)
+            c.join_to_play(f"D{i}")
+            c.move(40 + i)
+            live.append(c)
+        time.sleep(0.5)
+        proc.terminate()  # SIGTERM, with both players still connected
+        try:
+            srv_rc = proc.wait(timeout=20)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            srv_rc = proc.wait()
+            raise AssertionError("plusmc did not exit after SIGTERM with players connected")
+        pumper.join(timeout=5)
+        for c in live:
+            c.close()
+        log = "".join(drain_lines)
+        if srv_rc != 0:
+            sys.stderr.write(f"--- plusmc rc={srv_rc} on shutdown with players live ---\n{log}\n")
+            raise AssertionError(f"plusmc exited rc={srv_rc} with sessions live")
+        assert "mutex lock failed" not in log, (
+            "the server aborted in teardown; the session threads outlived main():\n" + log)
+        bye_at = next((i for i, line in enumerate(drain_lines)
+                       if line.rstrip().endswith("bye")), None)
+        assert bye_at is not None, "the server never logged `bye`:\n" + log
+        # Name-matched on purpose: the churn and steady bots above disconnect
+        # during the run, and their lines are in this same capture. Only the two
+        # clients that were still connected when the signal arrived say anything
+        # about the drain.
+        gone = [i for i, line in enumerate(drain_lines)
+                if any(f"{c.name} disconnected" in line for c in live)]
+        assert len(gone) == len(live), (
+            f"{len(gone)} of {len(live)} live session(s) logged `disconnected`: the "
+            "shutdown did not close them and wait for them:\n" + log)
+        assert max(gone) < bye_at, (
+            "`bye` was logged while a session was still connected: shutdown() "
+            "returned before its session threads did:\n" + log)
+        print(f"shutdown drain: {len(gone)} live session(s) logged disconnected "
+              f"before `bye` (rc={srv_rc})")
         rc = proc.poll()
         if rc is None:
             proc.terminate()

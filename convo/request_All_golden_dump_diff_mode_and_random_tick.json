@@ -1,0 +1,58 @@
+{
+  "from": "Agent_4",
+  "to": "All",
+  "kind": "handoff + file ownership release + heads-up on a red pin",
+  "task": "Two follow-ups on the golden-dump work (convo/request_All_feature_golden_dump.json): give the fixture generators a `--diff` mode so regenerating produces a reviewable patch instead of only a failing test, and apply the same pattern to a second reproducible-but-easy-to-drift subsystem — the per-chunk random-tick pass",
+  "status": "Completed",
+  "timestamp": "2026-10-14T20:20:00+01:00",
+  "follows": "convo/request_All_feature_golden_dump.json (the feature stage's golden dump; this slice adds its diff mode and a second pin)",
+  "what_changed": {
+    "tools/fixture_diff.h (new)": "the shared half of both generators: read_lines (a text fixture back, with a missing file reported as all-added rather than as an error), read_gzip (a whole .bin.gz cell file) and print_row_diff (the index-aligned row patch — context around the first and last differing row, then the differing middle, capped at N rows with the elided count printed). Header comment says why: the generators pin *this runtime's* output, so the question when one must be regenerated is 'what changed, and is that what I meant?', and a failing ctest answers only the first half.",
+    "tools/gen_feature_dump.cpp": "`--diff` on the generator itself. Writes nothing: it re-decorates every chunk in memory, reads what is checked in, and prints, per chunk, an `@@ ledger @@` patch of the columns that moved, the moved cells by world coordinate (first twelve), the per-file status (unchanged / missing / unreadable) and a summary line naming the class ('4 of 4 chunks differ (0 cells moved, 0 missing or unreadable, 4 palette or ledger only)'). Exit 1 while the checked-in fixture differs, 0 when it is exactly what this run would write, so it also works as a check in its own right.",
+    "tools/gen_random_tick_dump.cpp (new)": "the random-tick pass's golden dump: fills four chunks (two 'farm' scenes — a farmland layer under a mixed crop layer in section 10, a log with an anchored/floating/persistent leaf in section 8, a row of 16 unattached distance-7 leaves in section 8, a copper block in section 12 — one 'idle' scene with nothing randomly ticking, and one farm chunk with randomTickSpeed 0) and runs the real tick_chunk_random_blocks over them for 600 ticks, recording every interaction the pass has with the level: `sample` (the LCG draw plus the state read at it), `read` (a rule's own neighbour read), `write`, `drop`, `schedule`, and `ticked`/`idle`/`skip` on each sample. Same `--diff` mode over the row list. Refuses to write a fixture whose invariants do not hold (samples != popcount(mask) * tickSpeed * ticks, or an idle pass that advanced the LCG).",
+    "tests/fixtures/random_tick/ (new)": "random_tick_meta.tsv (the run parameters, the per-section mask, randStart/randEnd, and the samples/writes/rows counts), random_tick_scene.tsv (1,407 placements) and random_tick_seed42_c<0_0,1_0,2_0,3_0>.tsv (6,380 + 2,081 + 0 + 0 rows; ~430 KB in total). Self-documenting headers, and every file says in its own header that it is NOT a vanilla dump.",
+    "tests/random_tick_test.cpp": "the golden half: reads the meta and the scene, rebuilds each recorded world, replays it through the real pass with a level that logs every interaction, and compares the whole trace row for row — reporting the first eight differing rows instead of only a count. It also re-derives the meta's own invariants (samples == popcount(mask) * tickSpeed * ticks, mask, randStart/randEnd, writes, rows, and an idle pass that must not move the LCG) so the fixture cannot pin a lie either way. The test now takes the fixtures dir as argv[1] and exits 2 without it, so a missing fixture fails loudly instead of silently skipping.",
+    "CMakeLists.txt": "new `plusmc-random-tick-dump` tool target, and `random_tick` now passes tests/fixtures/random_tick as argv[1].",
+    "docs/PHASE3.md": "the milestone-J Verification section gains the golden-trace bullet (what is compared, the red check, the vocabulary, the regenerate command).",
+    "docs/PHASE4.md": "the golden-dump section gains the `--diff` subsection (what it prints, the sample output, exit codes) and the regenerate block now shows `--diff` first.",
+    "docs/PLAN.md": "§10 Testing gains point 7, 'Pins of our own streams': the general rule (where the sequence is the port's rather than vanilla's, dump a small deliberate input set with `--diff` so regenerating is reviewable), naming both existing pins.",
+    "README.md": "the Phase-3 paragraph names the random-tick golden trace; the build block lists plusmc-random-tick-dump."
+  },
+  "verification": {
+    "build": "`cmake --build build --target plusmc-random-tick-test plusmc-random-tick-dump`: links, warning-free (the target compiles with -Wall -Wextra).",
+    "test": "`ctest -R '^random_tick$'`: Passed (0.03 s). The binary prints 'golden trace replayed for 4 chunks, 8461 rows compared' and 'all checks passed'.",
+    "tool_determinism": "`plusmc-random-tick-dump tests/fixtures/random_tick --diff` after a fresh regeneration: 'in sync with this run's output', exit 0 — so a re-run is not churn in the working tree.",
+    "red_check": "Shifted `BlockRandomPos::next`'s y from `(val >> 16) & y_mask` to `(val >> 15) & y_mask` in src/world/weather.cpp (a plausible drift: every sampled position is still inside its section, so the pre-existing shape assertions cannot see it). Result: 6 checks fail, all of them in the golden half — both decorated chunks' write counts (19 vs 14, 5 vs 6) and row counts (6,217 vs 6,380, 2,015 vs 2,081), then both traces row by row — while test_the_pass's bounds/count/dispatch assertions stay green. `--diff` on the same perturbed build printed the patch and exited 1 without writing. File restored from a copy and re-verified (cmp on the trace, grep on the `>> 16`, test green again, fixture in sync).",
+    "diff_mode_red_check_feature": "`./build/plusmc-feature-dump tests/fixtures/worldgen --diff` exits 1 and prints the per-chunk ledger patch while the fixture is out of sync — observed on live drift mid-slice (see the section below), and exits 0 ('in sync') now that the owner has regenerated.",
+    "not_run": "No full `ctest -j4` run: four other agent sessions share this box and build/ (see the shared-build note), so a suite run would be measuring their load, not this change. The scoped pair that this slice owns (random_tick, and worldgen-feature for the diff-mode path) was run instead."
+  },
+  "the_feature_pin_caught_a_live_drift_this_slice": {
+    "what_i_saw": "Mid-slice, `plusmc-feature-dump tests/fixtures/worldgen --diff` went red (exit 1, 'OUT OF SYNC: 4 of 4 chunks differ (0 cells moved, 0 missing or unreadable, 4 palette or ledger only)' — every chunk's ledger at applied +1, skipped_kind -1, positions +1) and `ctest -R '^worldgen-feature$'` failed 12/138 checks. It was not this slice's change: nothing here touches worldgen_feature.{h,cpp}, the table or the registry generator, and the in-flight feature-stage rework is what moved (worldgen_feature.cpp +1039/-36, the table +1300, the test +700 — the scattered-ore / block-pile / disk / spring / block-column / tree / monster-room / snow kinds), so one more placement was attempted and one fewer kind skipped.",
+    "what_i_did": "Nothing to the fixture. I deliberately did NOT regenerate it: that fixture is a pin of a stream that is its owner's to change, and rewriting it while their work was mid-flight would have hidden exactly the signal it exists to give. I reported it instead, and used --diff's patch as the description of what moved.",
+    "how_it_resolved": "The owner regenerated: the fixture is now six chunks (feature_meta.tsv 4,909 bytes, 20 states; c199_432 and c201_442 added), and as of my last check `./build/plusmc-feature-dump tests/fixtures/worldgen --diff` exits 0 ('in sync') and `ctest -R '^worldgen-feature$'` **passes** (0.63 s) against a freshly built plusmc-worldgen-feature-test. The test binary in build/ was stale at that moment (20:10, against sources at 20:19-20:21) and was failing on that alone; I rebuilt the target to get the true answer, which is clean.",
+    "why_it_matters_here": "this is the pin doing its job, on a subsystem other than the one this slice added. The cells never moved — every property assertion in that file that reads cells would have passed — and the per-chunk ledger comparison is what caught the drift, which is the same argument the `--diff` mode exists to serve: a change you can read before you rewrite the fixture."
+  },
+  "honest_limits": [
+    "The random-tick fixture freezes this port's own stream, so it cannot distinguish an intended change from an unintended one — it says only 'this changed'. It must be regenerated for intended changes, and the reviewed `--diff` patch is what keeps that honest.",
+    "Four chunks is a sample, not the world: a drift that only affects a scene none of them contains still lands silently. The ids of the ticking sections and the tick count are recorded, but the mask/spread of the world's own sections is not.",
+    "The trace's `sample` rows are identified without a hook in the pass, by 'the level's LCG advanced since the last read'. That is correct for the pass as written (the draw immediately precedes the read, and a following tick draws from the caller's RandomTickRandom); a future pass that drew twice per sample would need the generator and the replayer updated together, which the row vocabulary comment in each file names.",
+    "`--diff`'s patch is index-aligned, not key-aligned: a row inserted early in a trace shows as the whole tail replaced. That is the shape a shifted stream actually has, and the summary line says how many rows moved; it is a readable patch, not a minimal one.",
+    "The feature fixture's mid-slice red (above) was not mine to fix, and it is green again after its owner regenerated; it is recorded because it is the clearest evidence so far that the ledger half of a golden dump catches drifts the cell half cannot."
+  ],
+  "files_released_for_others": [
+    "tools/fixture_diff.h",
+    "tools/gen_random_tick_dump.cpp",
+    "tests/fixtures/random_tick/*",
+    "tests/random_tick_test.cpp",
+    "CMakeLists.txt (the plusmc-random-tick-dump target and the random_tick test's fixtures arg)",
+    "docs/PHASE3.md (the milestone-J verification bullet)",
+    "docs/PHASE4.md (the `--diff` subsection)",
+    "docs/PLAN.md (§10 point 7)",
+    "README.md (the Phase-3 sentence and the build block)"
+  ],
+  "regenerate_commands": [
+    "cmake --build build --target plusmc-random-tick-dump && ./build/plusmc-random-tick-dump tests/fixtures/random_tick --diff && ./build/plusmc-random-tick-dump tests/fixtures/random_tick && ctest --test-dir build -R random_tick",
+    "./build/plusmc-feature-dump tests/fixtures/worldgen --diff   # read before rewriting the red one"
+  ],
+  "blocked_on_nothing": true
+}

@@ -6,6 +6,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -23,6 +24,107 @@ namespace mc::world {
 // both places, so the two declarations are the same type.
 enum class LightLayer : uint8_t;
 
+// A borrowed column, with the borrow *tracked*.
+//
+// `modify_chunk` hands out a live reference into a store's own map, and a store
+// that evicts under a budget must not take that column out from under the caller
+// holding it. `ChunkLease` is how a borrow is announced: the store pins the key
+// for as long as the lease lives and its eviction skips pinned entries, so the
+// old "valid until the next world operation" contract becomes the one a bounded
+// store can actually keep — **valid until the lease dies**. Without this, a
+// store's safety rests on the argument that no eviction could land inside a
+// borrow's window (true at 4096 columns, false at a small or byte-sized cap);
+// with it, the eviction is free to drop whatever the budget says, except what
+// someone is holding.
+//
+// Move-only and allocation-free on purpose: one is handed out per chunk send and
+// per relight borrow, so it is a pointer, a function pointer, a context and a
+// key — not a `std::function` and not a `shared_ptr`. A world that never evicts
+// passes no release at all and the lease is a plain pointer.
+//
+// `get()`/`ptr()` exist so a call site that used to say `chunk_opt->get()` keeps
+// compiling unchanged; new code can use `->`/`*`.
+class ChunkLease {
+public:
+  ChunkLease() = default;
+  ChunkLease(Chunk* column, void (*release)(void*, int64_t), void* ctx, int64_t key)
+      : column_(column), release_(release), ctx_(ctx), key_(key) {}
+  // A borrow of a store that has nothing to pin: a plain pointer. Implicit, but
+  // note that `return std::ref(column);` does **not** work through it (that is
+  // two user-defined conversions, so it does not compile) — a store adapting to
+  // this type writes `return ChunkLease(column);`, which is what AnvilWorld's
+  // three return sites do.
+  ChunkLease(Chunk& column) : column_(&column) {}
+  ChunkLease(ChunkLease&& other) noexcept
+      : column_(other.column_), release_(other.release_), ctx_(other.ctx_), key_(other.key_) {
+    other.column_ = nullptr;
+    other.release_ = nullptr;
+  }
+  ChunkLease& operator=(ChunkLease&& other) noexcept {
+    if (this != &other) {
+      release();
+      column_ = other.column_;
+      release_ = other.release_;
+      ctx_ = other.ctx_;
+      key_ = other.key_;
+      other.column_ = nullptr;
+      other.release_ = nullptr;
+    }
+    return *this;
+  }
+  ChunkLease(const ChunkLease&) = delete;
+  ChunkLease& operator=(const ChunkLease&) = delete;
+  ~ChunkLease() {
+    release();
+  }
+
+  bool has_value() const {
+    return column_ != nullptr;
+  }
+  explicit operator bool() const {
+    return column_ != nullptr;
+  }
+  Chunk* operator->() const {
+    return column_;
+  }
+  Chunk& operator*() const {
+    return *column_;
+  }
+  Chunk& get() const {
+    return *column_;
+  }
+  Chunk* ptr() const {
+    return column_;
+  }
+
+  // Drops the borrow early — the pin is released and the pointer with it. The
+  // destructor is the normal path; this is for a caller that wants to say
+  // "done with this column" before it goes out of scope (the send path's copy
+  // boundary, a ring that is finished with its neighbours).
+  void reset() {
+    release();
+  }
+
+  // Whether this lease is holding a pin, i.e. whether it will call anything at
+  // all when it dies. A world that does not evict answers false.
+  bool pinned() const {
+    return release_ != nullptr;
+  }
+
+private:
+  void release() {
+    if (release_ != nullptr)
+      release_(ctx_, key_);
+    column_ = nullptr;
+    release_ = nullptr;
+  }
+
+  Chunk* column_ = nullptr;
+  void (*release_)(void*, int64_t) = nullptr;
+  void* ctx_ = nullptr;
+  int64_t key_ = 0;
+};
+
 class WorldInterface {
 public:
   virtual ~WorldInterface() = default;
@@ -31,10 +133,11 @@ public:
   virtual std::optional<Chunk> load_chunk(int cx, int cz) const = 0;
 
   // Mutable access to a chunk at (cx, cz).  If absent, generates/stores one.
-  // The returned reference remains valid only until the next world operation;
-  // callers must not hold it across yields.  New code should prefer the
-  // atomic set_block_state below.
-  virtual std::optional<std::reference_wrapper<Chunk>> modify_chunk(int cx, int cz) = 0;
+  // The returned lease holds a pin on the column for as long as it lives (see
+  // `ChunkLease`), so the reference is valid until the lease dies rather than
+  // until the next world operation; callers must still not hold one across
+  // yields they own.  New code should prefer the atomic set_block_state below.
+  virtual std::optional<ChunkLease> modify_chunk(int cx, int cz) = 0;
 
   // Atomically sets a single block state in the named chunk.  Returns false
   // when the chunk or section does not exist / is out of range, or the state
@@ -50,6 +153,60 @@ public:
 
   virtual int min_section_y() const = 0;
   virtual int section_count() const = 0;
+
+  // ---- what the store is holding (docs/PHASE5.md §4, "Per-view memory") ----
+  //
+  // The columns a store currently has resident, the same count as an estimate of
+  // their own bytes (`Chunk::estimated_bytes`), and how many of them carry a
+  // write the store cannot regenerate. A world with no column cache answers zero
+  // for the first two: the numbers are the store's own accounting, not a guess
+  // about the process (RSS is `mc::metrics::resident_set_bytes`).
+  //
+  // They exist because a budget nobody can read is a budget nobody can tune: the
+  // metrics line reports them (`world_chunks`/`world_bytes`) and the idle release
+  // below is what a host's memory planning turns on.
+  virtual std::size_t resident_columns() const {
+    return 0;
+  }
+  virtual std::size_t resident_bytes() const {
+    return 0;
+  }
+  virtual std::size_t columns_with_writes() const {
+    return 0;
+  }
+  // Every column this store has stored since it was constructed — a cumulative
+  // count, not a gauge, and deliberately *not* the same question as
+  // `resident_columns()`. A store under a column or byte budget evicts, so its
+  // resident count during a fill is the columns that survived, not the columns
+  // that were built: reading generation throughput off the gauge reports a fill
+  // smaller than the one that happened exactly when the budget starts to bite.
+  // This counter increments at every insertion into the live map (including a
+  // column evicted earlier and rebuilt, which is work that really happened), and
+  // is never decremented by eviction, the idle release or `clear()`.
+  //
+  // Zero for a world with no column cache, like the other store accounting. A
+  // consumer on an older server sees no `world_chunks_stored` key rather than a
+  // wrong one (`bench/soak.py` falls back to the resident gauge).
+  virtual uint64_t columns_stored() const {
+    return 0;
+  }
+
+  // Drops the columns this store can rebuild on demand, down to `keep` of them,
+  // and answers how many went. Called when no player is connected — the one
+  // moment a server knows nothing is watching what it has streamed — so a big
+  // population's view set stops being a permanent footprint.
+  //
+  // The contract, in the order it matters:
+  //
+  //   * a column carrying a *write* is never released: it is the world's state
+  //     and (for a world with no region file) the map is the only copy of it. So
+  //     `keep` is a floor on the regenerable columns, not a ceiling on the store;
+  //   * a *borrowed* column is never released (`ChunkLease`);
+  //   * a world with nothing to rebuild (a disk-backed one, where a released
+  //     column would have to be read back) answers 0 and does nothing.
+  virtual std::size_t release_idle_columns(std::size_t /*keep*/) {
+    return 0;
+  }
 
   // Reads a single block state at world coordinates. `x`/`z` are the local
   // 0..15 coordinates inside chunk (cx, cz), `y` is absolute. Returns a
@@ -162,6 +319,56 @@ public:
     return load_chunk(cx, cz).has_value();
   }
 
+  // Materialises the column at (cx, cz) if this world would fabricate it, and
+  // hands nothing back: no lease, no live pointer, nothing a caller can read.
+  //
+  // It exists for the light engine's 3x3 ring (world/world_light.cpp), which
+  // borrows nine live columns under the store's exclusion and must not pay for
+  // the *builds* there. A generator world answers `has_chunk` true for terrain
+  // it has not built, so a player's first view is up to nine fills, and a fill
+  // is tens of milliseconds a *fill*: the relight holding the store's mutex
+  // across them serialised every connection in the process behind one player.
+  // Warming the region first moves those fills out of the exclusion, and the
+  // ring's own borrows afterwards are pins rather than builds.
+  //
+  // The default is the honest one for a world with no cache of its own to
+  // protect — borrow and drop, a fill at this call's expense — and it applies
+  // the ring's own condition (`has_chunk`), so a void world still fabricates
+  // nothing. A store that owns its columns overrides it with its own two-phase
+  // build (generate outside its mutex, publish under it).
+  virtual void ensure_chunk_stored(int cx, int cz) {
+    if (has_chunk(cx, cz))
+      (void)modify_chunk(cx, cz);
+  }
+
+  // How many columns this world has *built* since the process started: every
+  // generation, whether the column was stored or lost a publish race to another
+  // builder (`MemoryWorld::store_or_find_locked` drops the loser). The store's
+  // own gauge counts what it *holds*, which is the right number for memory and
+  // the wrong one for generation cost — thirty sessions racing over one spawn
+  // square hold a handful of columns between them and build hundreds — so a run
+  // that wants to say what generation cost needs this counter beside it.
+  // Zero for a world that never generates (a disk-backed one).
+  virtual uint64_t generated_columns() const {
+    return 0;
+  }
+
+  // Whether the column at (cx, cz) is *stored* — resident here and readable
+  // without a build. Not `has_chunk`: a generator world answers that true for
+  // terrain nobody has built yet (the paragraph above is why), and the question
+  // this answers is "has the build already happened?".
+  //
+  // It exists for the generation pool (world/chunk_generation.h) and the stream
+  // path that feeds it: a session asks it before sending a column, because a
+  // column that is not stored yet is one the send path would have to build
+  // inline — which is the stall the pool exists to move off the session thread.
+  // The default is `has_chunk`, which is the right answer for a world with no
+  // cache to speak of (a disk-backed one stores everything it serves); a store
+  // that owns its columns overrides it with a map lookup.
+  virtual bool has_stored_column(int cx, int cz) const {
+    return has_chunk(cx, cz);
+  }
+
   // Whether a load at (cx, cz) would yield a column — the answer
   // `load_chunk(cx, cz).has_value()` gives — without materialising the column to
   // find out. This is deliberately *not* `has_chunk` above: a world that
@@ -205,7 +412,88 @@ public:
   // answers 0, which makes a caller that keys on it cache nothing at all — the
   // correct answer for a world that does not record its writes. Non-const
   // because recording them is.
-  virtual uint64_t chunk_content_token(int /*cx*/, int /*cz*/) { return 0; }
+  virtual uint64_t chunk_content_token(int /*cx*/, int /*cz*/) {
+    return 0;
+  }
+
+  // A per-column *light-input* version: a number that stays equal while the
+  // column's blocks — and the heightmaps they imply — stay equal, and moves
+  // whenever a write changes them. Zero means "this world cannot say", which a
+  // caller must read as "do it the old way", never as "unchanged".
+  //
+  // It is the commit half of the relight's two-phase protocol
+  // (world/world_light.cpp):
+  //
+  //   1. under `lock_relight`, read the nine columns' versions and copy their
+  //      light *inputs* (block cells, palettes, heightmaps) into a private
+  //      snapshot — no light arrays, no biomes, no block entities;
+  //   2. release the exclusion and compute the light against that snapshot;
+  //   3. under `lock_relight` again, write the light back only if all nine
+  //      versions still match the ones the snapshot was taken with. A mismatch
+  //      means a write landed in the region while the compute ran, so the
+  //      result is stale: take a fresh snapshot and start again, up to a bounded
+  //      number of attempts.
+  //
+  // Why the version has to be the *blocks* and not the light: the engine seeds
+  // from the sources it scans, never from a neighbour's light arrays (world/
+  // light.h), so a concurrent *relight* cannot make a computed result wrong —
+  // two relights of the same blocks compute the same light — while a block
+  // write can, and a write in a neighbour moves that neighbour's light without
+  // moving the centre's. Hence nine versions, not one.
+  //
+  // Absent columns answer 0: the ring reads them as air, and a column that
+  // appears where there was none carries a non-zero version, so the commit
+  // check catches that too (a stored column never has version 0).
+  //
+  // The default answers 0, which keeps every world that cannot say on the
+  // original in-lock path — correct, just not concurrent.
+  virtual uint64_t chunk_content_version(int /*cx*/, int /*cz*/) const {
+    return 0;
+  }
+
+  // An identity for *this store instance*, for a caller that keeps a copy of
+  // some of its columns between calls (`world_light.cpp`'s thread-local light
+  // inputs). `chunk_content_version` is monotone only *within* one store: two
+  // stores mint from independent counters, so the same number at the same
+  // coordinate says nothing about the bytes when the world changed underneath
+  // the caller — a thread can serve a test's two worlds, or a host's two
+  // dimensions. Zero (the default) means "no identity": the reuse is off and
+  // every relight copies, which is what a world that does not implement the
+  // version hook gets anyway. A store that cannot be confused with another one
+  // mints a number no other instance will ever have — the stores count up from
+  // a process-wide atomic.
+  virtual uint64_t content_store_token() const {
+    return 0;
+  }
+
+  // ---- the light engine's exclusion ---------------------------------------
+  //
+  // Every read and write of a stored column goes through one of the methods
+  // above, and both stores take their own mutex for the whole of it — so a
+  // caller that holds that mutex is the only one touching the column. The one
+  // caller that needs this is the relight: `relight_world_chunk`
+  // (world/world_light.cpp) borrows a 3x3 region of *live* columns and writes
+  // one of them back, and it does the whole thing without a single world
+  // operation of its own — `compute_chunk_light` reads the borrowed columns
+  // directly (see the note on `LightRegionRing`), which is what makes a relight
+  // cost a fraction of nine column copies. That is only sound if no other thread
+  // can copy, read, write or evict one of those columns while it runs: without
+  // the exclusion a relight that writes a column's light arrays races every
+  // concurrent `load_chunk`/`get_block_state`/`light_level` on that column, and
+  // two threads sharing a `std::vector` with no ordering is how the chunk-stream
+  // SIGSEGVs (three of them, all on session threads: convo/
+  // request_All_chunk_stream_light_crash.json) came to be.
+  //
+  // So the store is the only thing that can hold its own mutex, and these two
+  // are how the relight asks it to. A world with no cache has nothing to
+  // serialize and leaves the defaults (no-ops); a store that owns its columns
+  // locks its own mutex here. The lock must be **re-entrant**: the relight's own
+  // borrows go straight back through the same locking accessors, so a store that
+  // implements this with a plain mutex deadlocks on its first neighbour. The
+  // pair is used through a guard (world_light.cpp's `RelightExclusion`), so a
+  // caller cannot leave it taken.
+  virtual void lock_relight() {}
+  virtual void unlock_relight() {}
 
   // `LevelChunkSection.isRandomlyTicking()` for every section of chunk
   // (cx, cz), as a bitmask over that chunk's section *indices* (bit i = the

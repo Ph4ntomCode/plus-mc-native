@@ -60,6 +60,7 @@ ITEM_DIAMOND_CHESTPLATE = 999
 ITEM_SHIELD = 1325
 ENCHANTMENT_PROTECTION = 28
 ENCHANTMENT_FIRE_PROTECTION = 11
+COMPONENT_DAMAGE = 3
 COMPONENT_ENCHANTMENTS = 13
 ATTR_ARMOR = 1
 DMG_PLAYER_ATTACK = 34
@@ -265,9 +266,20 @@ def read_stack(body, pos):
                 level, pos = rd_varint(body, pos)
                 enchanted.append((ench, level))
             components.append((type_id, tuple(enchanted)))
+        elif type_id == COMPONENT_DAMAGE:
+            # `DataComponents.DAMAGE`: a VAR_INT, and the worn chestplate picks
+            # one up on the first hit it absorbs (LivingEntity.doHurtEquipment /
+            # Player.hurtArmor wear the piece, and the slot is re-sent). The
+            # *amount* is pinned by the durability model's own unit test
+            # (tests/survival_test.cpp); here the value only has to decode, so
+            # the assertion is that it is a positive, non-saturated number and
+            # that the stack's identity did not change with it.
+            damage, pos = rd_varint(body, pos)
+            assert damage > 0, "a damage component on the wire is never 0"
+            components.append((type_id, damage))
         else:
-            # Only the damage component can appear in this test, and no stack
-            # here is damaged; anything else would silently mis-read the patch.
+            # Anything else would silently mis-read the rest of the patch, which
+            # is worse than failing: the decoder refuses rather than guesses.
             raise AssertionError(f"unexpected item component {type_id} on the wire")
     return (item, count, tuple(components)), pos
 
@@ -1099,26 +1111,35 @@ def main():
         h.settle(1)
         drain(other, 1.5)
 
-        # --- 9e. the target forms the commands refuse ------------------------
-        # `/damage <target>` and `/effect give <targets> ...` print vanilla's
-        # usage, which advertises a target, and vanilla's `DamageCommand` /
-        # `EffectCommands` really do apply to any entity — from the main thread,
-        # where any entity's state is reachable. Here the player state lives on
-        # the target's *own* session, so both commands refuse a target that is
-        # not the sender. What makes the refusal honest rather than a silent
-        # ignore is that it is explicit and names the form: the named player's
-        # health and effect set are untouched and their stream carries nothing.
-        step("-> /damage OtherBot 5 and /effect give OtherBot speed 10")
+        # --- 9e. the target forms: /damage and /effect both land --------------
+        # A command that names another player addresses state on that player's
+        # *own* session, so the hit and the effect are queued for the target's
+        # tick rather than applied here (`tests/commands_test.py` owns the whole
+        # family: /tp, /gamemode, /kill, /damage, /give, /xp, /effect and
+        # /enchant with both clients driven). One packet per tick is what a real
+        # client sends, and what applies the queue.
+        step("-> /damage OtherBot 5 and /effect give OtherBot speed 10 both land")
+        # The target's health before the hit, read the same way the step reads
+        # it after, so a player who took damage earlier cannot pass for a hit
+        # that never landed.
+        wire_client.barrier(other, 20)
+        before = [read_set_health(b)[0] for b in all_of(drain(other, 1.5), CB_SET_HEALTH)]
+        baseline = before[-1] if before else 20.0
         packets = h.command("damage OtherBot 5")
-        assert "not yet supported" in feedback(packets), feedback(packets)
+        # The barrier's own return is where the tick's packets land; a drain
+        # after it would be reading the silence that follows the pong.
+        other_packets = wire_client.barrier(other, 20) + drain(other, 1.0)
+        healths = [read_set_health(b)[0] for b in all_of(other_packets, CB_SET_HEALTH)]
+        assert healths and healths[-1] < baseline, \
+            f"a cross-session /damage must reach the target: {baseline} -> {healths}"
+        # The effect set is queued the same way: the action carries the effect,
+        # its duration and its visibility, and the target's tick raises the same
+        # `update_mob_effect` the self form does.
         packets = h.command("effect give OtherBot speed 10")
-        assert "not yet supported" in feedback(packets), feedback(packets)
-        quiet = drain(other, 1.5)
-        assert not all_of(quiet, CB_SET_HEALTH), \
-            f"a refused target must not be damaged: {[hex(p) for p, _ in quiet]}"
-        assert not all_of(quiet, CB_UPDATE_MOB_EFFECT), \
-            f"and must not be given an effect: {[hex(p) for p, _ in quiet]}"
-        step("  OK both refusals were explicit and OtherBot was untouched")
+        other_packets = wire_client.barrier(other, 20) + drain(other, 1.0)
+        effects = all_of(other_packets, CB_UPDATE_MOB_EFFECT)
+        assert effects, f"a cross-session /effect must reach the target: {[hex(p) for p, _ in other_packets]}"
+        step("  OK /damage and /effect reached the target")
         other.close()
 
         # --- 9f. the ambience byte beside that list (index 11) ----------------

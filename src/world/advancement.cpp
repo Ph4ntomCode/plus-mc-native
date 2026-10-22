@@ -368,6 +368,71 @@ std::size_t PlayerAdvancements::handle_tick() {
   return grant_matching(kAdvTriggerTick, [](const GeneratedCriterion&) { return true; });
 }
 
+std::size_t PlayerAdvancements::handle_location(std::string_view biome) {
+  completed_.clear();
+  const std::string standing_in = normalize_id(biome);
+  if (standing_in.empty())
+    return 0;
+  return grant_matching(kAdvTriggerLocation, [&](const GeneratedCriterion& criterion) {
+    // `LocationPredicate.matches`' biome test: `biomes.contains(level.getBiome(pos))`.
+    // The generated list is already expanded to concrete biome keys, so this is
+    // one name comparison per entry. A criterion of this trigger with no list is
+    // a shape the generator never emits (it flags everything but the biome
+    // field `unsupported`), so it stays unmatched rather than matching anything.
+    for (uint16_t i = 0; i < criterion.biome_count; ++i) {
+      if (standing_in == criterion.biomes[i])
+        return true;
+    }
+    return false;
+  });
+}
+
+std::size_t PlayerAdvancements::handle_enter_block(std::span<const std::string_view> entered) {
+  completed_.clear();
+  if (entered.empty())
+    return 0;
+  return grant_matching(kAdvTriggerEnterBlock, [&](const GeneratedCriterion& criterion) {
+    // `EnterBlockTrigger.matches`' block test: `!block.isPresent() ||
+    // state.is(block)`. A criterion that names no block matches any entry --
+    // and every block that reaches here is one `Entity.checkInsideBlocks`
+    // walked (air returns before this set is built), which is the loop's own
+    // `state.isAir()` skip. The `state` property predicate is a shape the
+    // generator flags, so a criterion carrying one never reaches this lambda.
+    if (criterion.block_count == 0)
+      return true;
+    for (std::string_view block : entered)
+      for (uint16_t i = 0; i < criterion.block_count; ++i)
+        if (block == criterion.blocks[i])
+          return true;
+    return false;
+  });
+}
+
+std::size_t PlayerAdvancements::handle_effects_changed(std::span<const std::string_view> active) {
+  completed_.clear();
+  return grant_matching(kAdvTriggerEffectsChanged, [&](const GeneratedCriterion& criterion) {
+    // `MobEffectsPredicate.matches`: *every* effect the map names has to be on
+    // the entity (`entity.getEffect(key) != null` and the instance matching the
+    // entry's own amount bounds). The bounds are not modelled, which the
+    // generator checks: a criterion whose map gives an effect anything but an
+    // empty `{}` is flagged and never reaches this lambda. A criterion naming no
+    // effect at all is vanilla's absent-`effects` branch, which any change
+    // satisfies -- the loop below runs zero times and says true.
+    for (uint16_t i = 0; i < criterion.effect_count; ++i) {
+      bool present = false;
+      for (std::string_view effect : active) {
+        if (effect == criterion.effects[i]) {
+          present = true;
+          break;
+        }
+      }
+      if (!present)
+        return false;
+    }
+    return true;
+  });
+}
+
 bool PlayerAdvancements::award(const GeneratedAdvancement& advancement, std::string_view criterion,
                                int64_t obtained_ms) {
   completed_.clear();

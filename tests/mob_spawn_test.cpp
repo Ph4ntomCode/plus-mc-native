@@ -18,10 +18,13 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdint>
+#include <cstdlib>
 #include <deque>
+#include <fstream>
 #include <functional>
 #include <random>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include "world/memory_world.h"
@@ -29,6 +32,7 @@
 #include "world/mob_category.h"
 #include "world/mob_spawn.h"
 #include "world/mob_table.h"
+#include "world/worldgen_random.h" // WgLegacyRandom: the level's own stream
 
 using namespace mc::world;
 
@@ -1001,9 +1005,421 @@ void test_despawn() {
   }
 }
 
+// ---- the golden trace -------------------------------------------------------
+
+std::vector<std::string> split_tabs(const std::string& line) {
+  std::vector<std::string> fields;
+  size_t pos = 0;
+  while (pos <= line.size()) {
+    const size_t tab = line.find('\t', pos);
+    if (tab == std::string::npos) {
+      fields.push_back(line.substr(pos));
+      break;
+    }
+    fields.push_back(line.substr(pos, tab - pos));
+    pos = tab + 1;
+  }
+  return fields;
+}
+
+// A fixture file's data rows, i.e. everything that is not a `#` comment. Returns
+// false when the file cannot be opened, so a missing fixture fails loudly instead
+// of comparing against nothing.
+bool read_fixture_rows(const std::string& path, std::vector<std::string>* rows) {
+  std::ifstream file(path);
+  if (!file)
+    return false;
+  std::string line;
+  while (std::getline(file, line)) {
+    if (!line.empty() && line.back() == '\r')
+      line.pop_back();
+    if (line.empty() || line[0] == '#')
+      continue;
+    rows->push_back(line);
+  }
+  return true;
+}
+
+// The `name[properties]` form the scene file writes, back to a state.
+BlockStateKey parse_state(const std::string& text) {
+  const size_t open = text.find('[');
+  if (open == std::string::npos)
+    return state(text.c_str());
+  return BlockStateKey{text.substr(0, open), text.substr(open + 1, text.size() - open - 2)};
+}
+
+std::string canonical_state(const BlockStateKey& key) {
+  std::string text = key.name;
+  if (!key.properties.empty()) {
+    text += '[';
+    text += key.properties;
+    text += ']';
+  }
+  return text;
+}
+
+uint8_t category_of_name(const std::string& name) {
+  for (uint8_t i = 0; i < kSpawnCategoryCount; ++i)
+    if (name == kMobSpawnCategoryNames[i])
+      return i;
+  return kSpawnMisc;
+}
+
+struct RecordedRun {
+  int64_t seed = 42;
+  std::string name;
+  std::string scene;
+  int32_t chunk_x = 0;
+  int32_t chunk_z = 0;
+  uint8_t category = kSpawnMonster;
+  bool spawn_enemies = true;
+  bool spawn_persistent = false;
+  int ticks = 0; // passes over the chunk, each one a `spawnForChunk`, through one state
+  int spawnable_chunks = 289;
+  int min_y = -64;
+  int sky_darken = 0;
+  bool thundering = false;
+  bool can_see_sky = false;
+  double spawn_point_x = 0.0;
+  double spawn_point_y = 0.0;
+  double spawn_point_z = 0.0;
+  std::string categories;
+  size_t draws = 0;
+  size_t units = 0;
+  size_t spawns = 0;
+  size_t rows = 0;
+};
+
+struct RecordedScene {
+  std::string name;
+  std::string biome;
+  int default_surface = 0;
+  int default_sky = 0;
+  int default_block_light = 0;
+  bool can_see_sky = false;
+  std::vector<std::tuple<int, int, int, BlockStateKey>> blocks; // x, y, z, state
+  std::vector<std::tuple<bool, int, int, int, int>> lights;      // sky, x, y, z, level
+  // The population, built after every row is parsed: `SpawnEntity::type_name` is a
+  // pointer, so it has to point into a string list that is complete and will not
+  // be reallocated again.
+  std::vector<std::string> entity_types;
+  std::vector<std::tuple<uint8_t, int, int, int, bool>> entity_specs;
+  std::vector<SpawnEntity> entities;
+  std::vector<SpawnPlayer> players;
+
+  void finish_entities() {
+    entities.clear();
+    for (size_t i = 0; i < entity_specs.size(); ++i)
+      entities.push_back(SpawnEntity{entity_types[i].c_str(), std::get<0>(entity_specs[i]),
+                                     std::get<1>(entity_specs[i]), std::get<2>(entity_specs[i]),
+                                     std::get<3>(entity_specs[i]), std::get<4>(entity_specs[i])});
+  }
+};
+
+struct SpawnReplay {
+  std::vector<std::string> rows;
+  std::string categories;
+  size_t draws = 0;
+  size_t units = 0;
+  size_t spawns = 0;
+};
+
+std::string category_names(const std::vector<uint8_t>& categories) {
+  std::string text;
+  for (size_t i = 0; i < categories.size(); ++i) {
+    if (i != 0)
+      text += ',';
+    text += kMobSpawnCategoryNames[categories[i]];
+  }
+  return text;
+}
+
+// Replays one recorded run through the real pass, with the level's own stream
+// seeded the way the generator seeded it, logging every interaction the pass has
+// with the world and every draw it takes.
+SpawnReplay replay_spawn_run(const RecordedRun& run, const RecordedScene& scene) {
+  SpawnReplay replay;
+  // The tick every logger below stamps its rows with, moved by the loop at the
+  // end: the fixture's rows carry it, so a replay that ran a different number of
+  // ticks, or a gate that moved a row across a tick boundary, differs.
+  int tick = 0;
+  auto push = [&replay, &tick](const char* kind, const char* body) {
+    replay.rows.push_back(std::string(kind) + "\t" + std::to_string(tick) + "\t" + body);
+  };
+
+  WgLegacyRandom randomness(run.seed);
+  SpawnEnvironment env;
+  env.get_block = [&scene, &push](int x, int y, int z) {
+    BlockStateKey block = state("minecraft:air");
+    for (const auto& cell : scene.blocks)
+      if (std::get<0>(cell) == x && std::get<1>(cell) == y && std::get<2>(cell) == z)
+        block = std::get<3>(cell);
+    char text[320];
+    std::snprintf(text, sizeof(text), "%d\t%d\t%d\t%s", x, y, z,
+                  canonical_state(block).c_str());
+    push("read", text);
+    return block;
+  };
+  env.light_level = [&scene, &push](LightLayer layer, int x, int y, int z) {
+    int level = layer == LightLayer::kSky ? scene.default_sky : scene.default_block_light;
+    for (const auto& cell : scene.lights)
+      if (std::get<0>(cell) == (layer == LightLayer::kSky) && std::get<1>(cell) == x &&
+          std::get<2>(cell) == y && std::get<3>(cell) == z)
+        level = std::get<4>(cell);
+    char text[128];
+    std::snprintf(text, sizeof(text), "%s\t%d\t%d\t%d\t%d",
+                  layer == LightLayer::kSky ? "sky" : "block", x, y, z, level);
+    push("light", text);
+    return level;
+  };
+  env.biome_name = [&scene, &push](int x, int y, int z) {
+    char text[320];
+    std::snprintf(text, sizeof(text), "%d\t%d\t%d\t%s", x, y, z, scene.biome.c_str());
+    push("biome", text);
+    return scene.biome;
+  };
+  env.world_surface_height = [&scene, &push](int x, int z) {
+    char text[128];
+    std::snprintf(text, sizeof(text), "%d\t%d\t%d", x, z, scene.default_surface);
+    push("surface", text);
+    return scene.default_surface;
+  };
+  const bool can_see_sky = scene.can_see_sky;
+  env.can_see_sky = [can_see_sky](int, int, int) { return can_see_sky; };
+  env.can_spawn_entities_in_chunk = [&push](int cx, int cz) {
+    char text[128];
+    std::snprintf(text, sizeof(text), "%d\t%d\ttrue", cx, cz);
+    push("chunk", text);
+    return true;
+  };
+  env.spawn_point_x = run.spawn_point_x;
+  env.spawn_point_y = run.spawn_point_y;
+  env.spawn_point_z = run.spawn_point_z;
+  env.min_y = run.min_y;
+  env.sky_darken = run.sky_darken;
+  env.thundering = run.thundering;
+  env.next_int = [&randomness, &replay, &push](int bound) {
+    const int value = randomness.next_int(bound);
+    ++replay.draws;
+    char text[128];
+    std::snprintf(text, sizeof(text), "i\t%d\t%d", bound, value);
+    push("draw", text);
+    return value;
+  };
+  env.unit_random = [&randomness, &replay, &push]() {
+    const float value = randomness.next_float();
+    ++replay.units;
+    char text[64];
+    std::snprintf(text, sizeof(text), "u\t%.6f", static_cast<double>(value));
+    push("draw", text);
+    return static_cast<double>(value);
+  };
+
+  SpawnState state_now = SpawnState::build(run.spawnable_chunks, scene.entities, scene.players, env);
+  const std::vector<uint8_t> categories =
+      filtered_spawning_categories(state_now, run.spawn_enemies, run.spawn_persistent);
+  replay.categories = category_names(categories);
+  // One pass over the chunk per tick, through the one state, exactly as the
+  // generator ran it.
+  for (tick = 0; tick < run.ticks; ++tick) {
+    const std::vector<uint8_t> one{run.category};
+    const std::vector<SpawnedMob> spawned =
+        spawn_for_chunk(state_now, one, run.chunk_x, run.chunk_z, env);
+    for (const SpawnedMob& mob : spawned) {
+      ++replay.spawns;
+      char text[320];
+      std::snprintf(text, sizeof(text), "%s\t%.1f\t%d\t%.1f\t%.4f", mob.type->name, mob.x,
+                    static_cast<int>(mob.y), mob.z, static_cast<double>(mob.yaw));
+      push("spawn", text);
+    }
+  }
+  return replay;
+}
+
+// Prints the first few rows that differ, so a failure names the drift instead of
+// only counting it.
+void report_spawn_mismatch(const RecordedRun& run, const std::vector<std::string>& on_disk,
+                           const std::vector<std::string>& replayed) {
+  std::fprintf(stderr, "FAIL %s:%d: run '%s': %zu rows on disk, %zu replayed\n", __FILE__, __LINE__,
+               run.name.c_str(), on_disk.size(), replayed.size());
+  size_t shown = 0;
+  const size_t common = std::min(on_disk.size(), replayed.size());
+  for (size_t i = 0; i < common && shown < 8; ++i) {
+    if (on_disk[i] == replayed[i])
+      continue;
+    std::fprintf(stderr, "  row %zu:\n    on disk:   %s\n    replayed:  %s\n", i,
+                 on_disk[i].c_str(), replayed[i].c_str());
+    ++shown;
+  }
+  for (size_t i = common; i < on_disk.size() && shown < 8; ++i, ++shown)
+    std::fprintf(stderr, "  row %zu:\n    on disk:   %s\n    replayed:  <absent>\n", i,
+                 on_disk[i].c_str());
+  for (size_t i = common; i < replayed.size() && shown < 8; ++i, ++shown)
+    std::fprintf(stderr, "  row %zu:\n    on disk:   <absent>\n    replayed:  %s\n", i,
+                 replayed[i].c_str());
+}
+
+// The golden half: replay every run the meta records and compare its whole
+// interaction trace against the checked-in one, plus the meta's own counters and
+// the filter's answer — so a gate that stops consulting the world, or a draw
+// chain that shifts, fails here rather than only in the properties above.
+void test_golden_spawn(const std::string& fixtures_dir) {
+  std::vector<std::string> meta_rows;
+  std::vector<std::string> scene_rows;
+  const bool have_meta = read_fixture_rows(fixtures_dir + "/mob_spawn_meta.tsv", &meta_rows);
+  const bool have_scene = read_fixture_rows(fixtures_dir + "/mob_spawn_scene.tsv", &scene_rows);
+  CHECK(have_meta);
+  CHECK(have_scene);
+  if (!have_meta || !have_scene)
+    return;
+  CHECK(!meta_rows.empty());
+
+  std::vector<RecordedRun> runs;
+  for (const std::string& row : meta_rows) {
+    const std::vector<std::string> fields = split_tabs(row);
+    CHECK_EQ(fields.size(), size_t(22));
+    if (fields.size() != 22)
+      continue;
+    RecordedRun run;
+    run.seed = std::strtoll(fields[0].c_str(), nullptr, 10);
+    run.name = fields[1];
+    run.scene = fields[2];
+    run.chunk_x = static_cast<int32_t>(std::strtol(fields[3].c_str(), nullptr, 10));
+    run.chunk_z = static_cast<int32_t>(std::strtol(fields[4].c_str(), nullptr, 10));
+    run.category = category_of_name(fields[5]);
+    run.spawn_enemies = fields[6] == "true";
+    run.spawn_persistent = fields[7] == "true";
+    run.ticks = std::stoi(fields[8]);
+    run.spawnable_chunks = std::stoi(fields[9]);
+    run.min_y = std::stoi(fields[10]);
+    run.sky_darken = std::stoi(fields[11]);
+    run.thundering = fields[12] == "true";
+    run.can_see_sky = fields[13] == "true";
+    run.spawn_point_x = std::stod(fields[14]);
+    run.spawn_point_y = std::stod(fields[15]);
+    run.spawn_point_z = std::stod(fields[16]);
+    run.categories = fields[17];
+    run.draws = static_cast<size_t>(std::strtoull(fields[18].c_str(), nullptr, 10));
+    run.units = static_cast<size_t>(std::strtoull(fields[19].c_str(), nullptr, 10));
+    run.spawns = static_cast<size_t>(std::strtoull(fields[20].c_str(), nullptr, 10));
+    run.rows = static_cast<size_t>(std::strtoull(fields[21].c_str(), nullptr, 10));
+    runs.push_back(run);
+  }
+
+  std::vector<RecordedScene> scenes;
+  auto scene_for = [&scenes](const std::string& name) -> RecordedScene* {
+    for (RecordedScene& scene : scenes)
+      if (scene.name == name)
+        return &scene;
+    return nullptr;
+  };
+  for (const std::string& row : scene_rows) {
+    const std::vector<std::string> fields = split_tabs(row);
+    CHECK(fields.size() >= 3);
+    if (fields.size() < 3)
+      continue;
+    if (fields[0] == "default_biome" && fields.size() == 3) {
+      scenes.push_back(RecordedScene{});
+      scenes.back().name = fields[1];
+      scenes.back().biome = fields[2];
+    } else if (fields[0] == "default_surface" && fields.size() == 3) {
+      RecordedScene* scene = scene_for(fields[1]);
+      CHECK(scene != nullptr);
+      if (scene != nullptr)
+        scene->default_surface = std::stoi(fields[2]);
+    } else if (fields[0] == "default_light" && fields.size() == 4) {
+      RecordedScene* scene = scene_for(fields[1]);
+      CHECK(scene != nullptr);
+      if (scene != nullptr) {
+        const int level = std::stoi(fields[3]);
+        if (fields[2] == "sky")
+          scene->default_sky = level;
+        else
+          scene->default_block_light = level;
+      }
+    } else if (fields[0] == "default_can_see_sky" && fields.size() == 3) {
+      RecordedScene* scene = scene_for(fields[1]);
+      CHECK(scene != nullptr);
+      if (scene != nullptr)
+        scene->can_see_sky = fields[2] == "true";
+    } else if (fields[0] == "block" && fields.size() == 6) {
+      RecordedScene* scene = scene_for(fields[1]);
+      CHECK(scene != nullptr);
+      if (scene != nullptr)
+        scene->blocks.emplace_back(std::stoi(fields[2]), std::stoi(fields[3]), std::stoi(fields[4]),
+                                   parse_state(fields[5]));
+    } else if (fields[0] == "light" && fields.size() == 7) {
+      RecordedScene* scene = scene_for(fields[1]);
+      CHECK(scene != nullptr);
+      if (scene != nullptr)
+        scene->lights.emplace_back(fields[2] == "sky", std::stoi(fields[3]),
+                                   std::stoi(fields[4]), std::stoi(fields[5]),
+                                   std::stoi(fields[6]));
+    } else if (fields[0] == "entity" && fields.size() == 8) {
+      RecordedScene* scene = scene_for(fields[1]);
+      CHECK(scene != nullptr);
+      if (scene != nullptr) {
+        scene->entity_types.push_back(fields[2]);
+        scene->entity_specs.emplace_back(category_of_name(fields[3]), std::stoi(fields[4]),
+                                        std::stoi(fields[5]), std::stoi(fields[6]),
+                                        fields[7] == "true");
+      }
+    } else if (fields[0] == "player" && fields.size() == 6) {
+      RecordedScene* scene = scene_for(fields[1]);
+      CHECK(scene != nullptr);
+      if (scene != nullptr)
+        scene->players.push_back(watcher(std::stod(fields[2]), std::stod(fields[3]),
+                                         std::stod(fields[4]), fields[5] == "true"));
+    } else {
+      CHECK(false); // a kind this replayer does not know
+    }
+  }
+
+  for (RecordedScene& scene : scenes)
+    scene.finish_entities();
+
+  size_t checked_rows = 0;
+  for (const RecordedRun& run : runs) {
+    const RecordedScene* scene = scene_for(run.scene);
+    CHECK(scene != nullptr);
+    if (scene == nullptr)
+      continue;
+    // The meta and the scene have to agree about the environment the run was
+    // given, or one of the two is lying about what was replayed.
+    CHECK(run.can_see_sky == scene->can_see_sky);
+
+    const SpawnReplay replay = replay_spawn_run(run, *scene);
+    CHECK(replay.categories == run.categories);
+    CHECK_EQ(replay.draws, run.draws);
+    CHECK_EQ(replay.units, run.units);
+    CHECK_EQ(replay.spawns, run.spawns);
+    CHECK_EQ(replay.rows.size(), run.rows);
+
+    std::vector<std::string> trace;
+    const std::string path =
+        fixtures_dir + "/mob_spawn_seed" + std::to_string(run.seed) + "_" + run.name + ".tsv";
+    const bool have_trace = read_fixture_rows(path, &trace);
+    CHECK(have_trace);
+    if (!have_trace)
+      continue;
+    if (trace == replay.rows) {
+      checked_rows += trace.size();
+      continue;
+    }
+    report_spawn_mismatch(run, trace, replay.rows);
+    ++failures;
+  }
+  std::printf("mob_spawn: golden spawn replayed for %zu runs, %zu rows compared\n", runs.size(),
+              checked_rows);
+}
+
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+  if (argc < 2) {
+    std::fprintf(stderr, "usage: %s <fixtures_dir>\n", argv[0]);
+    return 2;
+  }
   test_generated_tables();
   test_caps();
   test_light_gate();
@@ -1011,6 +1427,7 @@ int main() {
   test_the_pass();
   test_pass_cost();
   test_despawn();
+  test_golden_spawn(argv[1]);
   if (failures == 0)
     std::printf("mob_spawn: all checks passed\n");
   return failures == 0 ? 0 : 1;

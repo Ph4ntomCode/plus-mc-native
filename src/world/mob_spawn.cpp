@@ -582,8 +582,16 @@ std::vector<SpawnedMob> spawn_category_for_position(SpawnState& state, uint8_t c
     // the group early.
     int max_attempts = static_cast<int>(std::ceil(env.unit_random() * 4.0));
     for (int attempt = 0; attempt < max_attempts; ++attempt) {
-      x += env.next_int(kSpawnWalkBound) - env.next_int(kSpawnWalkBound);
-      z += env.next_int(kSpawnWalkBound) - env.next_int(kSpawnWalkBound);
+      // `i += random.nextInt(5) - random.nextInt(5)` per axis, in vanilla's
+      // left-to-right order. The two draws share the generator, so inline they
+      // would take whichever order the compiler picked — and `-` would let it
+      // hand the first draw to the subtrahend and flip the step's sign.
+      const int walk_x_added = env.next_int(kSpawnWalkBound);
+      const int walk_x_subtracted = env.next_int(kSpawnWalkBound);
+      x += walk_x_added - walk_x_subtracted;
+      const int walk_z_added = env.next_int(kSpawnWalkBound);
+      const int walk_z_subtracted = env.next_int(kSpawnWalkBound);
+      z += walk_z_added - walk_z_subtracted;
       const double xx = static_cast<double>(x) + 0.5;
       const double zz = static_cast<double>(z) + 0.5;
       // `level.getNearestPlayer(xx, yStart, zz, -1.0, false)`: no distance bound,

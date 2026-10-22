@@ -3,6 +3,8 @@
 // Unit tests for the survival layer (Phase 3 milestone F):
 //   * the generated damage-type table, its tags and the death-message keys,
 //   * the armour lookup and CombatRules' two absorb formulas,
+//   * armour durability: `LivingEntity.doHurtEquipment`'s per-piece amount and
+//     the damage it is charged on (`DamageResult.landed`),
 //   * Player.hurtServer + LivingEntity.hurt + actuallyHurt: the creative gate,
 //     the invulnerability window, armour, absorption and exhaustion per hit,
 //   * FoodData.tick: saturation regeneration, the slow bar, starvation,
@@ -198,6 +200,54 @@ void test_armor() {
   CHECK_NEAR(damage_after_armor(*damage_type_by_name("fall"), 10.0f, twenty), 10.0f, 1e-5);
   CHECK_NEAR(damage_after_armor(*damage_type_by_name("player_attack"), 10.0f, twenty), 3.0f, 1e-3);
   CHECK_NEAR(combat_rules_magic_absorb(10.0f, 20.0f), 2.0f, 1e-5);
+}
+
+// Player.hurtArmor -> LivingEntity.doHurtEquipment: the amount one landed hit
+// charges each worn piece, and the number it is charged on — `DamageResult
+// .landed`, the window-reduced damage rather than the caller's argument.
+void test_armor_durability() {
+  // `(int)Math.max(1.0f, damage / 4.0f)`, with the method's own `damage <= 0`
+  // guard and Java's saturating float -> int cast.
+  CHECK(armor_durability_damage(0.0f) == 0);
+  CHECK(armor_durability_damage(-1.0f) == 0);
+  CHECK(armor_durability_damage(0.5f) == 1);
+  CHECK(armor_durability_damage(1.0f) == 1);
+  CHECK(armor_durability_damage(4.0f) == 1);
+  CHECK(armor_durability_damage(5.0f) == 1); // 1.25 truncates, like the cast
+  CHECK(armor_durability_damage(7.999f) == 1);
+  CHECK(armor_durability_damage(8.0f) == 2);
+  CHECK(armor_durability_damage(11.999f) == 2);
+  CHECK(armor_durability_damage(12.0f) == 3);
+  CHECK(armor_durability_damage(20.0f) == 5); // point-blank TNT
+  CHECK(armor_durability_damage(3.4028235e38f) == 2147483647); // Java's cast saturates
+
+  // What the wear is charged on: the whole hit when it lands whole...
+  const GeneratedDamageType& attack = *damage_type_by_name("player_attack");
+  const SurvivalContext bare = context_with(nullptr);
+  SurvivalState state;
+  const DamageResult first = hit(state, attack, 5.0f, bare);
+  CHECK(first.accepted);
+  CHECK_NEAR(first.landed, 5.0f, 1e-5);
+
+  // ...and the excess over the previous hit when the invulnerability window
+  // clips it: that is the number actuallyHurt hands getDamageAfterArmorAbsorb,
+  // and so the number the worn pieces are charged.
+  const DamageResult second = hit(state, attack, 8.0f, bare);
+  CHECK(second.accepted && second.reduced);
+  CHECK_NEAR(second.landed, 3.0f, 1e-5);
+
+  // A hit the window refuses outright lands nothing, so nothing wears.
+  CHECK(!hit(state, attack, 2.0f, bare).accepted);
+
+  // A shield that takes the whole hit leaves `landed` at zero, which is exactly
+  // why a fully blocked hit wears nothing (`doHurtEquipment`'s `damage <= 0`
+  // early return).
+  SurvivalContext blocking = bare;
+  blocking.shield_blocking = true;
+  SurvivalState blocked;
+  const DamageResult guarded = hit(blocked, attack, 20.0f, blocking);
+  CHECK(guarded.accepted);
+  CHECK_NEAR(guarded.landed, 0.0f, 1e-6);
 }
 
 void test_damage_pipeline() {
@@ -662,6 +712,7 @@ void test_packets() {
 int main() {
   test_damage_table();
   test_armor();
+  test_armor_durability();
   test_damage_pipeline();
   test_food_tick();
   test_air();

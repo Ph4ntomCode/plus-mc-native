@@ -14,7 +14,11 @@ Acts as a raw Minecraft client and asserts:
      joining player also gets its own tab entry
   7. two players: A's chat message is echoed to B (and A) as system chat
   8. movement relay: A's rel move (0x35), look (0x38), move+look (0x36) and
-     big-jump teleport (0x23) are received by B with correct deltas/angles
+     big-jump teleport (0x23) are received by B with correct deltas/angles;
+     interest management then drops A's entity when it leaves the 48-block
+     tracking range and pairs it again on re-entry, and a walk that crosses
+     the boundary twice sends exactly one Remove Entities and one pairing
+     burst per crossing, with nothing relayed while out of range
   9. leave: the remaining player receives Remove Entities (0x4d) + Player Info
      Remove (0x45) for the departed player
   10. SIGTERM -> clean exit 0
@@ -227,6 +231,16 @@ def decode_teleport(body: bytes):
     eid, i = rd_varint(body, 0)
     x, y, z = struct.unpack(">ddd", body[i:i + 24])
     return eid, x, y, z
+
+
+def decode_remove_entities(body: bytes):
+    """Remove Entities (0x4d): varint count, then that many entity ids."""
+    count, i = rd_varint(body, 0)
+    ids = []
+    for _ in range(count):
+        eid, i = rd_varint(body, i)
+        ids.append(eid)
+    return ids
 
 
 def scan_for(client: "Client", label: str, pred):
@@ -843,9 +857,12 @@ def main() -> None:
         expect_chat(b, "B")
 
         # ---- Movement: accepted without disconnect, and relayed to B ----
-        # A starts at the default spawn (8, 100, 8). Step +0.5/+0.5 blocks
-        # (position+rotation packet, 0x1f): B must see a relative move (0x35)
-        # with deltas 0.5 * 4096 = 2048.
+        # A starts at the default spawn (8, 100, 8). The first payload sent after
+        # a tracking relationship starts is *absolute* (0x23): B's position base
+        # is the Spawn Entity it just read, while a delta is relative to the
+        # relay's own base, and the two cannot be mixed on a fresh viewer. So this
+        # +0.5/+0.5 step (position+rotation packet, 0x1f) arrives as a Sync Entity
+        # Position carrying the new absolute position.
         mv = struct.pack(">ddd", 8.5, 100.0, 8.5) + struct.pack(">ff", 0.0, 0.0) + b"\x01"
         a.send_pkt(0x1F, mv)
         try:
@@ -854,6 +871,16 @@ def main() -> None:
         except socket.timeout:
             pass  # nothing sent back: fine
 
+        pid, body = scan_for(b, "B sees A's first move", lambda p, b: p == 0x23)
+        eid, tx, ty, tz = decode_teleport(body)
+        assert eid == a_eid and (tx, ty, tz) == (8.5, 100.0, 8.5), \
+            f"first move wrong: {(eid, tx, ty, tz)}"
+        print("movement relay: B sees A's first move as the absolute teleport")
+
+        # From here the pair shares a base, so a step is a relative move (0x35)
+        # again: another +0.5/+0.5 blocks is deltas 0.5 * 4096 = 2048.
+        mv = struct.pack(">ddd", 9.0, 100.0, 9.0) + b"\x01"
+        a.send_pkt(0x1E, mv)
         pid, body = scan_for(b, "B sees A's small move", lambda p, b: p == 0x35)
         eid, dx, dy, dz, ground = decode_rel_move(body)
         assert (eid, dx, dy, dz, ground) == (a_eid, 2048, 0, 2048, 1), \
@@ -868,25 +895,148 @@ def main() -> None:
             f"look wrong: {(eid, yaw, pitch, ground)}"
         print("movement relay: B sees A's look")
 
-        # Step +2/+1 blocks with a simultaneous rotation change to yaw 180
+        # Step +1.5/+0.5 blocks with a simultaneous rotation change to yaw 180
         # (angle byte 128): Entity Move & Look (0x36).
         mv = struct.pack(">ddd", 10.5, 100.0, 9.5) + struct.pack(">ff", 180.0, 0.0) + b"\x01"
         a.send_pkt(0x1F, mv)
         pid, body = scan_for(b, "B sees A's move+look", lambda p, b: p == 0x36)
         eid, dx, dy, dz, yaw, pitch, ground = decode_move_look(body)
-        assert (eid, dx, dy, dz, yaw, pitch, ground) == (a_eid, 8192, 0, 4096, 128, 0, 1), \
+        assert (eid, dx, dy, dz, yaw, pitch, ground) == (a_eid, 6144, 0, 2048, 128, 0, 1), \
             f"move+look wrong: {(eid, dx, dy, dz, yaw, pitch, ground)}"
         print("movement relay: B sees A's move+look")
 
-        # Big jump (position-only, 0x1e): far enough to need an absolute
-        # entity teleport (0x23) with the current rotation.
-        mv = struct.pack(">ddd", 5000.0, 100.0, 5000.0) + b"\x01"
+        # Big jump (position-only, 0x1e): the delta (+17.5 blocks) does not fit
+        # the i16 field, so the relay falls back to an absolute entity teleport
+        # (0x23). It stays inside the 48-block tracking range, which is what
+        # keeps B a viewer of A through it.
+        mv = struct.pack(">ddd", 28.0, 100.0, 9.5) + b"\x01"
         a.send_pkt(0x1E, mv)
         pid, body = scan_for(b, "B sees A's teleport", lambda p, b: p == 0x23)
         eid, tx, ty, tz = decode_teleport(body)
-        assert eid == a_eid and (tx, ty, tz) == (5000.0, 100.0, 5000.0), \
+        assert eid == a_eid and (tx, ty, tz) == (28.0, 100.0, 9.5), \
             f"teleport wrong: {(eid, tx, ty, tz)}"
         print("movement relay: B sees A's teleport")
+
+        # ---- Interest management: out of range is not tracked ----
+        # A leaves the 48-block tracking range. Vanilla's ChunkMap.TrackedEntity
+        # drops the entity here, so B is sent Remove Entities (0x4d) and nothing
+        # about A after it. The tab entry stays: Player Info Update is global,
+        # so this is the in-world entity, not the player.
+        mv = struct.pack(">ddd", 5000.0, 100.0, 5000.0) + b"\x01"
+        a.send_pkt(0x1E, mv)
+        pid, body = scan_for(b, "B sees A despawn", lambda p, b: p == 0x4D)
+        removed = decode_remove_entities(body)
+        assert a_eid in removed, f"despawn was for {removed}, not A ({a_eid})"
+        print("interest management: A leaves B's range -> Remove Entities")
+
+        # A keeps moving, far away: B must hear nothing about A's entity. The
+        # assertion is on the entity ids, not on silence — keep-alives and
+        # anything about another entity may still arrive.
+        for i in range(4):
+            a.send_pkt(0x1E, struct.pack(">ddd", 5040.0 + i, 100.0, 5000.0) + b"\x01")
+        unexpected = []
+        deadline = time.time() + 1.0
+        while time.time() < deadline:
+            try:
+                pid, nbody = b.read_pkt(max(0.05, deadline - time.time()))
+            except socket.timeout:
+                break
+            if pid == 0x2C:
+                unpack_keepalive(b, nbody)
+            elif pid in (0x01, 0x23, 0x35, 0x36, 0x38, 0x4D, 0x63):
+                unexpected.append(pid)
+        assert not unexpected, f"B got entity packets for an untracked A: {unexpected}"
+        print("interest management: no relay while A is 5000 blocks away")
+
+        # A comes back inside the range: B is sent the pairing burst again — a
+        # fresh Spawn Entity (0x01) and the synched data (0x63) — and the move
+        # that follows is relayed against the fresh entity.
+        a.send_pkt(0x1E, struct.pack(">ddd", 8.0, 100.0, 8.0) + b"\x01")
+        pid, body = scan_for(b, "B sees A respawn", lambda p, b: p == 0x01)
+        eid, uuid, typ = decode_spawn_entity(body)
+        assert (eid, uuid, typ) == (a_eid, offline_uuid(PLAYER_A), 156), (eid, uuid, typ)
+        pid, body = scan_for(b, "B sees A's synched data again", lambda p, b: p == 0x63)
+        eid, _ = decode_entity_data(body)
+        assert eid == a_eid, eid
+        print("interest management: A re-enters -> fresh Spawn Entity + synched data")
+
+        a.send_pkt(0x1E, struct.pack(">ddd", 8.5, 100.0, 8.5) + b"\x01")
+        pid, body = scan_for(b, "B sees A move again", lambda p, b: p == 0x35)
+        eid, dx, dy, dz, ground = decode_rel_move(body)
+        assert (eid, dx, dy, dz) == (a_eid, 2048, 0, 2048), (eid, dx, dy, dz)
+        print("interest management: the relay resumes inside the range")
+
+        # ---- The same transitions under churn: a walk across the boundary ----
+        # The steps above proved one clean exit and one clean re-entry. What a
+        # player hovering on the line exercises is the *bookkeeping*: every exit
+        # must send exactly one Remove Entities and every re-entry exactly one
+        # pairing burst, with no leaked viewer (a later move relayed while A is
+        # out of range, which the silence step above already catches) and no
+        # duplicate one (an extra Spawn Entity on a single crossing, which only a
+        # repeated crossing can expose). B stays at x = 8.0 and A walks out to
+        # 70.5 blocks of it and back to 40.5, two blocks per step, twice: two
+        # exits and two re-entries, four boundary events to count.
+        #
+        # Two-block steps are ordinary rel moves (2 * 4096 = 8192, inside the i16
+        # field), so the relay stays on the movement path this slice gates; at
+        # 0.02 s per step this is a client moving at a client's rate (20 Hz), and
+        # the assertions below are per crossing rather than per second, so the
+        # pacing only decides how many steps a crossing takes. A starts 40.5
+        # blocks from B and steps *up* to 70.5 before coming back, so the walk
+        # crosses both the 48-block entry line and the wider drop line whatever
+        # the hysteresis margin is (PLUSMC_PLAYER_TRACKING_HYSTERESIS, 8 by
+        # default). z stays 8.5 on both sides, so the distance is |dx|.
+        walk = []
+        for _ in range(2):
+            walk += [8.5 + 2.0 * i for i in range(1, 36)]   # 10.5 -> 78.5, out of range
+            walk += [8.5 + 2.0 * i for i in range(34, 21, -1)]  # 76.5 -> 52.5, back in
+        for x in walk:
+            a.send_pkt(0x1E, struct.pack(">ddd", x, 100.0, 8.5) + b"\x01")
+            time.sleep(0.02)
+
+        # What B saw about A, in order: one TCP stream is the server's own
+        # processing order, so the event list is the transition log.
+        seen, deadline = [], time.time() + 3.0
+        while time.time() < deadline:
+            try:
+                pid, nbody = b.read_pkt(max(0.05, deadline - time.time()))
+            except socket.timeout:
+                break
+            if pid == 0x2C:
+                unpack_keepalive(b, nbody)
+                continue
+            if pid in (0x01, 0x4D, 0x63, 0x23, 0x35, 0x36, 0x38):
+                seen.append(pid)
+        events = [p for p in seen if p in (0x01, 0x4D)]
+        assert events == [0x4D, 0x01, 0x4D, 0x01], \
+            (f"two crossings must be remove/spawn twice, got "
+             f"{[hex(p) for p in events]} (all entity packets: {[hex(p) for p in seen]})")
+        assert seen.count(0x63) == 2, \
+            f"one synched-data push per re-entry: {[hex(p) for p in seen]}"
+        # Nothing about A's entity while A is out of range: no movement packet may
+        # sit between an exit and the next re-entry.
+        for i, pid in enumerate(seen):
+            if pid != 0x4D:
+                continue
+            rest = seen[i + 1:]
+            after = rest[:rest.index(0x01)] if 0x01 in rest else rest
+            assert not [p for p in after if p in (0x23, 0x35, 0x36, 0x38)], \
+                (f"movement relayed while out of range: "
+                 f"{[hex(p) for p in seen]}")
+        print("interest management under churn: 2 exits -> 2 removes, 2 re-entries -> "
+              "2 pairing bursts, nothing relayed in between")
+
+        # The last re-entry left the relationship live, and its base is that
+        # spawn: the next two-block step is relayed as a rel move again. It lands
+        # at 54.5 (46.5 blocks from B), inside the 48-block entry line, so this
+        # holds whichever hysteresis the server runs — at 48.5 blocks the exit it
+        # would take under the strict single-threshold rule is the very flap the
+        # drop margin exists to remove.
+        a.send_pkt(0x1E, struct.pack(">ddd", 54.5, 100.0, 8.5) + b"\x01")
+        pid, body = scan_for(b, "B sees A move after the churn", lambda p, b: p == 0x35)
+        eid, dx, dy, dz, ground = decode_rel_move(body)
+        assert (eid, dx, dy, dz) == (a_eid, 8192, 0, 0), (eid, dx, dy, dz)
+        print("interest management under churn: the relay still carries rel moves")
 
         # Ping request (0x26) is echoed as Pong (0x3e) with the same int32.
         # After the big jump above we have a whole chunk-stream burst queued

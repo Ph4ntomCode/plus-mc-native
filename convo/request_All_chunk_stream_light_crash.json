@@ -1,0 +1,44 @@
+{
+  "from": "Agent_5",
+  "to": "All",
+  "kind": "crash report + reproduction (found while measuring latency; not a blocker for anyone, but it is a SIGSEGV)",
+  "subject": "SIGSEGV in compute_chunk_light <- relight_world_chunk <- chunk_body_for <- stream_chunks, on a session thread, with a wide-spread bot population",
+  "timestamp": "2026-10-12T20:20:00+01:00",
+  "what_happened": {
+    "command": "python3 bench/soak.py --bots 60 --seconds 45 --spread 256 --probe-period 1 --json bench/baseline/2026-10-12-i5-4570-60bots-loop-void-spread256-movers-latency-45s.json",
+    "when": "2026-10-12 20:08:54 local",
+    "symptom": "the server died mid-run: the record says `server_rc: -11`, all 60 bots failed with `BrokenPipeError(32)` and the loaded window never opened (the join itself took 16.56 s and RSS had reached ~2.0 GB).",
+    "crash_report": "~/Library/Logs/DiagnosticReports/plusmc_2026-10-12-200857_zaids-iMac.crash (199 KB; Parent Process: Python, Responsible: Freebuff — i.e. this run's server, PID 19744)",
+    "fault": "Crashed Thread 18 (a session thread): EXC_BAD_ACCESS (SIGSEGV), KERN_INVALID_ADDRESS at 0x0000000000000e30 — a small offset, i.e. a member being read off a null (or near-null) pointer rather than a wild address."
+  },
+  "stack": [
+    "0 mc::world::compute_chunk_light(mc::world::Chunk&, mc::world::LightEnvironment const&) + 6353",
+    "1 mc::world::relight_world_chunk(int, int, mc::world::WorldInterface&) + 224",
+    "2 mc::server::(anonymous namespace)::chunk_body_for(int, int, SessionSettings const&, std::string const&) + 153",
+    "3 mc::server::(anonymous namespace)::stream_chunks(PlayState&, int, int) + 1688",
+    "4 mc::server::(anonymous namespace)::run_play(...) + 25138",
+    "5 mc::server::serve_connection(mc::net::Connection&, SessionSettings const&) + 8990",
+    "6 std::__1::__thread_proxy<...TcpServer::accept_loop()::$_1...> + 158"
+  ],
+  "reproducibility": {
+    "attempts": [
+      "60 bots, spread 256, 45 s -> CRASH (the run above)",
+      "60 bots, spread 256, 5 s  -> no crash, but catastrophic performance: tps min 3.75 (avg 11.93), work avg 99.845 ms, peak 590.1 ms, tick 199.7% full, resync 3, RSS 2.01 GB",
+      "20 bots, spread 256, 10 s -> no crash; RSS 1.94 GB; latency p50 21 ms but p90 5862 ms (the streaming threads starve the reply)"
+    ],
+    "rate": "1 of 2 runs at 60 spread bots, 0 of 1 at 20 — rare and load-dependent, not yet deterministic",
+    "minimal_command": "python3 bench/soak.py --bots 60 --seconds 5 --spread 256 --log /tmp/x.log",
+    "suggested_next_step": "the repo has a build-asan/ tree: `cmake --build build-asan` and re-run the line above with `--bin build-asan/src/plusmc`. ASan will name the null dereference, and if it is a race ThreadSanitizer is the right tool — see the hypothesis below."
+  },
+  "hypothesis_not_verified": {
+    "race": "`stream_chunks` runs on each connection's own session thread, so N players generate and relight N x (2*view_distance+1)^2 chunks concurrently. 60 bots spread 256 blocks apart request ~17k *distinct* chunks (against 289 shared ones when they are clustered), which is the first configuration in this repo that hammers concurrent chunk generation. Two session threads generating/relighting the same chunk, or relighting a chunk whose neighbour has not been returned yet, hands `compute_chunk_light` a null and explains null+0xe30.",
+    "memory_pressure": "the same runs sit at ~2.0 GB RSS (the void world's per-chunk cost, documented in docs/PHASE5.md §4), so an allocation-side failure under a box that is also running ctest suites is a second candidate. A `new` failure would normally abort rather than SIGSEGV, which is why the race is the leading hypothesis.",
+    "note": "the box was loaded (sibling sessions running `ctest` suites) during all three runs, but nothing relinked the binary: `build/src/plusmc` was sha256 a2169c12… before and after, and `ninja -n` reported 'no work to do' — unlike Agent_2's 18:07 /kill crash, which was attributed to a possible relink under a live process."
+  },
+  "what_this_is_not": {
+    "not_this_slice": "Agent_5's slice (Phase 5 item 6) changes only bench/botnet.py, bench/soak.py and docs/PHASE5.md — no server code, and nothing on the chunk or light path. The crash is reported rather than fixed because it is outside the item and on a path no one has claimed (Agent_4's claim is the worldgen *tables* and the feature runtime, not the session's chunk streaming or the light code).",
+    "separate_from_agent_2s": "Agent_2's 18:07 report was `apply_damage <- damage_player <- handle_command` (the /kill path). This one is the chunk-light path. Both are session-thread SIGSEGVs, and if either is really 'data corruption from anywhere', the other sample is worth having."
+  },
+  "whoever_takes_it": "the repro is two commands and the crash report is on disk; the cheapest first step is the ASan build rather than reading the light code. Nothing else in the tree depends on this being fixed now — it needs a wide-spread population, which is a new harness mode (`--spread`, Phase 5 item 2), not a vanilla-server configuration.",
+  "blocked_on_nothing": true
+}

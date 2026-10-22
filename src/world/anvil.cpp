@@ -3,6 +3,8 @@
 
 #include <zlib.h>
 
+#include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -66,21 +68,34 @@ bool inflate_payload(uint8_t compression, const uint8_t* in, size_t in_len,
     return false;
   zs.next_in = const_cast<uint8_t*>(in);
   zs.avail_in = static_cast<uInt>(in_len);
-  std::vector<uint8_t> buf(1 << 16);
+  // Inflate straight into the caller's buffer, growing it 64 KiB at a time.
+  // Region NBT compresses about 5.5:1, so the reserve usually covers a chunk in
+  // one shot; the old loop inflated into a scratch block and copied it out on
+  // every 64 KiB, which is a second pass over the whole payload on the one path
+  // a joining player waits on.
+  constexpr size_t kStep = 1 << 16;
+  out->reserve(std::min(kMaxDecompressedBytes, in_len * 6 + kStep));
   int rc = Z_OK;
   while (rc == Z_OK) {
-    zs.next_out = buf.data();
-    zs.avail_out = static_cast<uInt>(buf.size());
+    const size_t filled = out->size();
+    out->resize(filled + kStep);
+    zs.next_out = out->data() + filled;
+    zs.avail_out = static_cast<uInt>(kStep);
     rc = inflate(&zs, Z_NO_FLUSH);
-    const size_t produced = buf.size() - zs.avail_out;
-    if (out->size() + produced > kMaxDecompressedBytes) {
+    const size_t produced = kStep - zs.avail_out;
+    if (filled + produced > kMaxDecompressedBytes) {
       inflateEnd(&zs);
+      out->clear();
       return false; // decompressed payload exceeds safety cap
     }
-    out->insert(out->end(), buf.data(), buf.data() + produced);
+    out->resize(filled + produced);
   }
   inflateEnd(&zs);
-  return rc == Z_STREAM_END;
+  if (rc != Z_STREAM_END) {
+    out->clear();
+    return false;
+  }
+  return true;
 }
 
 bool deflate_payload(const std::vector<uint8_t>& in, std::vector<uint8_t>* out, int window_bits) {
@@ -112,6 +127,27 @@ bool deflate_payload(const std::vector<uint8_t>& in, std::vector<uint8_t>* out, 
 
 bool zlib_compress(const std::vector<uint8_t>& in, std::vector<uint8_t>* out) {
   return deflate_payload(in, out, 15);
+}
+
+// A whole file in one read. The region and level.dat paths used
+// `istreambuf_iterator`, which pulls the file through one `sgetc` at a time; a
+// cold region open is the first thing a joining player pays for, so it is a
+// `seekg`/`tellg` and a single `read` instead. A failure leaves `*out` empty,
+// which every caller already reads as "no such file".
+void read_file_bytes(const std::filesystem::path& path, std::vector<uint8_t>* out) {
+  out->clear();
+  std::ifstream f(path, std::ios::binary | std::ios::ate);
+  if (!f)
+    return;
+  const std::streamoff size = f.tellg();
+  if (size <= 0)
+    return;
+  out->resize(static_cast<size_t>(size));
+  f.seekg(0, std::ios::beg);
+  f.read(reinterpret_cast<char*>(out->data()), size);
+  const std::streamsize got = f.gcount();
+  if (got < size)
+    out->resize(static_cast<size_t>(got < 0 ? 0 : got));
 }
 bool gzip_compress(const std::vector<uint8_t>& in, std::vector<uint8_t>* out) {
   return deflate_payload(in, out, 15 + 16);
@@ -193,7 +229,7 @@ struct AnvilWorld::Impl {
   std::optional<std::filesystem::path> world_root; // set by open_world
   int min_section_y = 0;
   int section_count = 0;
-  std::mutex mu;
+  std::recursive_mutex mu;
   // ---- region-file bytes: the on-disk read cache (IO concern) ----
   // Region coordinate -> whole-file bytes (loaded on first chunk access).
   std::map<std::pair<int, int>, std::vector<uint8_t>> regions;
@@ -216,6 +252,33 @@ struct AnvilWorld::Impl {
   // Presence in this map IS the dirty flag — one owner for both the data and
   // the dirtiness, so readers, writers and the flusher cannot disagree.
   std::map<LruKey, std::shared_ptr<Chunk>> dirty_store;
+
+  // The light-input versions (world/world_interface.h's
+  // `chunk_content_version`): one per resident column, minted on first ask and
+  // moved by every write that lands. They live beside the caches rather than in
+  // `Chunk` because a column can leave and re-enter the LRU: an evicted column
+  // drops its version (`evict_lru_locked`), and the re-read mints a new one —
+  // conservative on purpose, because the relight cannot know that the column it
+  // reads from disk is the one it copied.
+  std::map<LruKey, uint64_t> versions;
+  uint64_t next_version = 1;
+  // This store's identity for the relight's cross-call copy reuse
+  // (world/world_interface.h's `content_store_token`): unique for the process'
+  // lifetime, so a column copied from a store that has since gone away can
+  // never be mistaken for a copy of this one.
+  const uint64_t store_token = [] {
+    static std::atomic<uint64_t> next{1};
+    return next.fetch_add(1, std::memory_order_relaxed);
+  }();
+
+  uint64_t version_locked(const LruKey& key) {
+    const auto it = versions.find(key);
+    if (it != versions.end())
+      return it->second;
+    const uint64_t minted = next_version++;
+    versions.emplace(key, minted);
+    return minted;
+  }
 
   // ---- block-backed containers (Phase 3 milestone C) ----------------------
   // Live containers by absolute block position. This map — not the chunk copy —
@@ -393,6 +456,10 @@ struct AnvilWorld::Impl {
         break;
       }
     }
+    // The version goes with the column. A re-read mints a fresh one, so a
+    // relight that copied the evicted column can never match the re-read one
+    // (see `versions` above).
+    versions.erase(victim->first);
     lru_map.erase(victim->first);
     lru_order.erase(victim);
   }
@@ -437,14 +504,13 @@ struct AnvilWorld::Impl {
     if (rit == regions.end()) {
       const std::filesystem::path path =
           region_dir / ("r." + std::to_string(rx) + "." + std::to_string(rz) + ".mca");
-      std::ifstream f(path, std::ios::binary);
-      if (!f) {
+      std::vector<uint8_t> bytes;
+      read_file_bytes(path, &bytes);
+      if (bytes.empty()) {
         // No region file for this coordinate: the chunk does not exist.
         regions.emplace(rkey, std::vector<uint8_t>());
         return std::nullopt;
       }
-      std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(f)),
-                                 std::istreambuf_iterator<char>());
       regions.emplace(rkey, std::move(bytes));
       file = &regions.find(rkey)->second;
     } else {
@@ -491,13 +557,8 @@ struct AnvilWorld::Impl {
       return;
     std::filesystem::path path =
         region_dir / ("r." + std::to_string(rx) + "." + std::to_string(rz) + ".mca");
-    std::ifstream f(path, std::ios::binary);
-    if (!f) {
-      regions.emplace(rkey, std::vector<uint8_t>());
-      return;
-    }
-    std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(f)),
-                               std::istreambuf_iterator<char>());
+    std::vector<uint8_t> bytes;
+    read_file_bytes(path, &bytes);
     regions.emplace(rkey, std::move(bytes));
   }
 
@@ -524,8 +585,7 @@ struct AnvilWorld::Impl {
   // write, by reference — the flush holds this mutex for the whole rebuild, so
   // the `with_entities` copy below is the one each column pays (the old
   // by-value grouping paid a staging copy on top of it).
-  bool rebuild_region_locked(int rx, int rz,
-                             const std::map<int, const Chunk*>& dirty_for_region) {
+  bool rebuild_region_locked(int rx, int rz, const std::map<int, const Chunk*>& dirty_for_region) {
     ensure_region_loaded_locked(rx, rz);
     auto rkey = std::make_pair(rx, rz);
     const std::vector<uint8_t>& old_file = regions[rkey];
@@ -749,7 +809,7 @@ std::shared_ptr<AnvilWorld> AnvilWorld::open_region_dir(const std::filesystem::p
 std::optional<Chunk> AnvilWorld::load_chunk(int cx, int cz) const {
   if (!valid_)
     return std::nullopt;
-  std::lock_guard<std::mutex> lock(impl_->mu);
+  std::lock_guard<std::recursive_mutex> lock(impl_->mu);
   std::shared_ptr<Chunk> chunk = impl_->load_locked(cx, cz);
   if (!chunk)
     return std::nullopt;
@@ -794,7 +854,7 @@ BlockStateKey AnvilWorld::get_block_state(int cx, int cz, int x, int y, int z) c
   static const BlockStateKey kAir{"minecraft:air", ""};
   if (!valid_)
     return kAir;
-  std::lock_guard<std::mutex> lock(impl_->mu);
+  std::lock_guard<std::recursive_mutex> lock(impl_->mu);
   const Chunk* chunk = cached_chunk_locked(cx, cz);
   if (chunk == nullptr)
     return kAir;
@@ -809,22 +869,21 @@ int AnvilWorld::light_kinds_at(int cx, int cz, int x, int y, int z) const {
   static const BlockStateKey kAir{"minecraft:air", ""};
   if (!valid_)
     return light_kinds(kAir);
-  std::lock_guard<std::mutex> lock(impl_->mu);
+  std::lock_guard<std::recursive_mutex> lock(impl_->mu);
   const Chunk* chunk = cached_chunk_locked(cx, cz);
   if (chunk == nullptr)
     return light_kinds(kAir);
   const Chunk::CellIndex index = chunk->cell_index_at(x, y, z);
   if (index.section < 0 || index.palette < 0)
     return light_kinds(kAir);
-  return light_kinds(
-      chunk->sections[static_cast<size_t>(index.section)]
-          .block_palette[static_cast<size_t>(index.palette)]);
+  return light_kinds(chunk->sections[static_cast<size_t>(index.section)]
+                         .block_palette[static_cast<size_t>(index.palette)]);
 }
 
 uint64_t AnvilWorld::random_tick_sections(int cx, int cz) const {
   if (!valid_)
     return 0;
-  std::lock_guard<std::mutex> lock(impl_->mu);
+  std::lock_guard<std::recursive_mutex> lock(impl_->mu);
   const Chunk* chunk = cached_chunk_locked(cx, cz);
   if (chunk == nullptr)
     return 0;
@@ -841,7 +900,7 @@ uint64_t AnvilWorld::random_tick_sections(int cx, int cz) const {
 bool AnvilWorld::has_chunk_light(int cx, int cz) const {
   if (!valid_)
     return false;
-  std::lock_guard<std::mutex> lock(impl_->mu);
+  std::lock_guard<std::recursive_mutex> lock(impl_->mu);
   const Chunk* chunk = cached_chunk_locked(cx, cz);
   return chunk != nullptr && chunk_has_light(*chunk);
 }
@@ -852,7 +911,7 @@ bool AnvilWorld::has_chunk_light(int cx, int cz) const {
 bool AnvilWorld::has_chunk(int cx, int cz) const {
   if (!valid_)
     return false;
-  std::lock_guard<std::mutex> lock(impl_->mu);
+  std::lock_guard<std::recursive_mutex> lock(impl_->mu);
   return cached_chunk_locked(cx, cz) != nullptr;
 }
 
@@ -867,7 +926,7 @@ bool AnvilWorld::has_chunk(int cx, int cz) const {
 bool AnvilWorld::can_load_chunk(int cx, int cz) const {
   if (!valid_)
     return false;
-  std::lock_guard<std::mutex> lock(impl_->mu);
+  std::lock_guard<std::recursive_mutex> lock(impl_->mu);
   return impl_->load_locked(cx, cz) != nullptr;
 }
 
@@ -876,7 +935,7 @@ int AnvilWorld::raw_brightness(int x, int y, int z, int sky_darken) const {
     return 0;
   const int cx = x >= 0 ? x / 16 : (x - 15) / 16;
   const int cz = z >= 0 ? z / 16 : (z - 15) / 16;
-  std::lock_guard<std::mutex> lock(impl_->mu);
+  std::lock_guard<std::recursive_mutex> lock(impl_->mu);
   const Chunk* chunk = cached_chunk_locked(cx, cz);
   if (chunk == nullptr)
     return 0;
@@ -888,7 +947,7 @@ int AnvilWorld::light_level(LightLayer layer, int x, int y, int z) const {
     return 0;
   const int cx = x >= 0 ? x / 16 : (x - 15) / 16;
   const int cz = z >= 0 ? z / 16 : (z - 15) / 16;
-  std::lock_guard<std::mutex> lock(impl_->mu);
+  std::lock_guard<std::recursive_mutex> lock(impl_->mu);
   const Chunk* chunk = cached_chunk_locked(cx, cz);
   if (chunk == nullptr)
     return 0;
@@ -901,7 +960,7 @@ int AnvilWorld::motion_blocking_height(int x, int z) const {
     return min_y;
   const int cx = x >= 0 ? x / 16 : (x - 15) / 16;
   const int cz = z >= 0 ? z / 16 : (z - 15) / 16;
-  std::lock_guard<std::mutex> lock(impl_->mu);
+  std::lock_guard<std::recursive_mutex> lock(impl_->mu);
   // The refreshable borrow: the read brings a marked column current (chunk.h) —
   // the very read that used to answer a file-backed world's pre-write height.
   Chunk* chunk = refreshable_chunk_locked(cx, cz);
@@ -916,7 +975,7 @@ int AnvilWorld::world_surface_height(int x, int z) const {
     return min_y;
   const int cx = x >= 0 ? x / 16 : (x - 15) / 16;
   const int cz = z >= 0 ? z / 16 : (z - 15) / 16;
-  std::lock_guard<std::mutex> lock(impl_->mu);
+  std::lock_guard<std::recursive_mutex> lock(impl_->mu);
   Chunk* chunk = refreshable_chunk_locked(cx, cz); // the same refreshable borrow
   if (chunk == nullptr)
     return min_y;
@@ -928,17 +987,62 @@ std::string AnvilWorld::biome_name_at(int x, int y, int z) const {
     return "minecraft:the_void";
   const int cx = x >= 0 ? x / 16 : (x - 15) / 16;
   const int cz = z >= 0 ? z / 16 : (z - 15) / 16;
-  std::lock_guard<std::mutex> lock(impl_->mu);
+  std::lock_guard<std::recursive_mutex> lock(impl_->mu);
   const Chunk* chunk = cached_chunk_locked(cx, cz);
   if (chunk == nullptr)
     return "minecraft:the_void";
   return chunk_biome_at(*chunk, x - cx * 16, y, z - cz * 16);
 }
 
-std::optional<std::reference_wrapper<Chunk>> AnvilWorld::modify_chunk(int cx, int cz) {
+// The light engine's exclusion: the relight borrows nine live cached columns
+// and writes one of them, and every reader here takes `impl_->mu` for the whole
+// of its own call — so the relight must hold that same mutex for the whole of
+// its borrow-and-write (world/world_interface.h's
+// note on `lock_relight`). Re-entrant, because the borrows below (`has_chunk`,
+// `modify_chunk`) come straight back through it, and because a relight of a
+// column not in the cache loads it from disk inside the same thread.
+void AnvilWorld::lock_relight() {
+  impl_->mu.lock();
+}
+
+void AnvilWorld::unlock_relight() {
+  impl_->mu.unlock();
+}
+
+// The light-input version (world/world_interface.h). Only a resident column has
+// one: a miss is 0, which the relight reads as "the warm pass did not put this
+// column there" — and it warms through the interface's default
+// `ensure_chunk_stored` before trying again. `dirty_store` answers first because
+// a dirty column is authoritative over its LRU residence (they share the same
+// object anyway), and a cached miss (a null residence) answers 0 for the same
+// reason it reads as absent everywhere else in this store.
+uint64_t AnvilWorld::content_store_token() const {
+  return impl_->store_token;
+}
+
+uint64_t AnvilWorld::chunk_content_version(int cx, int cz) const {
+  if (!valid_)
+    return 0;
+  std::lock_guard<std::recursive_mutex> lock(impl_->mu);
+  const std::pair<int, int> key = std::make_pair(cx, cz);
+  if (impl_->dirty_store.find(key) != impl_->dirty_store.end())
+    return impl_->version_locked(key);
+  const auto it = impl_->lru_map.find(key);
+  if (it == impl_->lru_map.end() || !it->second->second)
+    return 0;
+  return impl_->version_locked(key);
+}
+
+// The lease this returns is unpinned on purpose (`ChunkLease` builds one with a
+// null release): this world evicts by count from a cache whose victims are
+// re-readable from the region file, and the callers that hold a live reference
+// across further world operations hold `lock_relight`'s mutex for the whole
+// borrow. The store that needed a pin is MemoryWorld, where the map is the only
+// copy.
+std::optional<ChunkLease> AnvilWorld::modify_chunk(int cx, int cz) {
   if (!valid_)
     return std::nullopt;
-  std::lock_guard<std::mutex> lock(impl_->mu);
+  std::lock_guard<std::recursive_mutex> lock(impl_->mu);
   const std::pair<int, int> key = std::make_pair(cx, cz);
   // The chunk a reader is answered with: `dirty_store` wins when it holds the
   // case (`cached_chunk_locked`, `load_locked`), the LRU entry otherwise. With
@@ -962,7 +1066,7 @@ std::optional<std::reference_wrapper<Chunk>> AnvilWorld::modify_chunk(int cx, in
     } else {
       impl_->lru_order.splice(impl_->lru_order.begin(), impl_->lru_order, it->second);
     }
-    return std::ref(*dit->second);
+    return ChunkLease(*dit->second);
   }
   auto it = impl_->lru_map.find(key);
   if (it == impl_->lru_map.end()) {
@@ -979,7 +1083,7 @@ std::optional<std::reference_wrapper<Chunk>> AnvilWorld::modify_chunk(int cx, in
       impl_->lru_map[key] = impl_->lru_order.begin();
       // Mark dirty creation — the same object, shared, not copied.
       impl_->dirty_store[key] = ptr;
-      return std::ref(*ptr);
+      return ChunkLease(*ptr);
     }
     // Found on disk: insert
     impl_->evict_lru_locked();
@@ -992,13 +1096,13 @@ std::optional<std::reference_wrapper<Chunk>> AnvilWorld::modify_chunk(int cx, in
   auto& resident = it->second->second;
   if (!resident)
     return std::nullopt;
-  return std::ref(*resident);
+  return ChunkLease(*resident);
 }
 
 bool AnvilWorld::set_block_state(int cx, int cz, int x, int y, int z, const BlockStateKey& key) {
   if (!valid_)
     return false;
-  std::lock_guard<std::mutex> lock(impl_->mu);
+  std::lock_guard<std::recursive_mutex> lock(impl_->mu);
   const std::pair<int, int> ckey = std::make_pair(cx, cz);
   // Resolve the one object for this column: dirty_store's when already dirty,
   // otherwise the LRU residence (loading from disk or synthesizing a fresh
@@ -1043,6 +1147,13 @@ bool AnvilWorld::set_block_state(int cx, int cz, int x, int y, int z, const Bloc
   const bool block_type_changed = previous.name != key.name;
   if (!mutated.set_block_state(x, y, z, key))
     return false;
+  // The light-input version moves after the write has landed, and only when it
+  // changed something: a relight that copied this column before the bump can
+  // never be committed over the new blocks (world/world_interface.h's
+  // `chunk_content_version`), while re-typing the same state leaves a copy
+  // valid. The write is under the same mutex the relight's exclusion takes, so
+  // the bump and the copy cannot interleave.
+  impl_->versions[ckey] = impl_->next_version++;
 
   // A real block change removes any block entity that lived there — vanilla
   // drops the block entity with the block, so a broken chest must not leave its
@@ -1107,7 +1218,7 @@ std::shared_ptr<BlockContainer> AnvilWorld::container_at(int x, int y, int z,
                                                          const BlockStateKey& state) {
   if (!valid_)
     return nullptr;
-  std::lock_guard<std::mutex> lock(impl_->mu);
+  std::lock_guard<std::recursive_mutex> lock(impl_->mu);
   auto spec = container_spec_for_block(state.name);
   if (!spec)
     return nullptr;
@@ -1162,7 +1273,7 @@ std::vector<ItemStack> AnvilWorld::detach_container_part(int x, int y, int z,
                                                          const BlockStateKey& state) {
   if (!valid_)
     return {};
-  std::lock_guard<std::mutex> lock(impl_->mu);
+  std::lock_guard<std::recursive_mutex> lock(impl_->mu);
   const BlockPosKey key{x, y, z};
   auto it = impl_->containers.find(key);
   if (it == impl_->containers.end()) {
@@ -1200,7 +1311,7 @@ std::vector<std::shared_ptr<BlockContainer>> AnvilWorld::live_containers() const
   std::vector<std::shared_ptr<BlockContainer>> out;
   if (!valid_)
     return out;
-  std::lock_guard<std::mutex> lock(impl_->mu);
+  std::lock_guard<std::recursive_mutex> lock(impl_->mu);
   out.reserve(impl_->containers.size());
   // One entry per *container*: a double chest is registered under both halves,
   // so the same shared_ptr turns up twice. Dedup by raw pointer in a hash set
@@ -1219,7 +1330,7 @@ std::vector<std::shared_ptr<BlockContainer>> AnvilWorld::live_containers() const
 void AnvilWorld::mark_container_dirty(int x, int y, int z) {
   if (!valid_)
     return;
-  std::lock_guard<std::mutex> lock(impl_->mu);
+  std::lock_guard<std::recursive_mutex> lock(impl_->mu);
   auto it = impl_->containers.find(BlockPosKey{x, y, z});
   if (it != impl_->containers.end()) {
     for (const BlockPosKey& p : it->second->parts)
@@ -1232,7 +1343,7 @@ void AnvilWorld::mark_container_dirty(int x, int y, int z) {
 bool AnvilWorld::save_chunk(int cx, int cz) {
   if (!valid_)
     return false;
-  std::lock_guard<std::mutex> lock(impl_->mu);
+  std::lock_guard<std::recursive_mutex> lock(impl_->mu);
   const auto key = std::make_pair(cx, cz);
   const bool block_dirty = impl_->dirty_store.find(key) != impl_->dirty_store.end();
   const bool container_dirty =
@@ -1282,7 +1393,7 @@ bool AnvilWorld::save_all() {
   // insert a new dirty entry between our snapshot and the post-flush clear.
   // Auto-save and game threads both route through this single mutex, so
   // blocking here is bounded (region rebuild is a few ms per region).
-  std::lock_guard<std::mutex> lock(impl_->mu);
+  std::lock_guard<std::recursive_mutex> lock(impl_->mu);
   if (impl_->dirty_store.empty() && impl_->container_dirty_chunks.empty())
     return true;
   // Group by reference, not by value: the rebuild serializes from these
@@ -1342,45 +1453,110 @@ bool AnvilWorld::save_all() {
   return true;
 }
 
-bool AnvilWorld::ensure_level_dat(int data_version) {
+namespace {
+
+// <world>/level.dat, inflated and parsed. Nullopt when the file is absent, is
+// not gzip/zlib NBT, or does not parse. ensure_level_dat(), world_spawn() and
+// level_seed() are the only readers, and all want the same root.
+std::optional<nbt::Value> read_level_dat(const std::filesystem::path& path) {
+  std::vector<uint8_t> raw;
+  read_file_bytes(path, &raw);
+  if (raw.empty())
+    return std::nullopt;
+  std::vector<uint8_t> nbt;
+  if (!inflate_payload(2, raw.data(), raw.size(), &nbt) &&
+      !inflate_payload(1, raw.data(), raw.size(), &nbt)) {
+    log::warn("anvil: level.dat is not gzip/zlib NBT");
+    return std::nullopt;
+  }
+  return nbt::parse(nbt.data(), nbt.size());
+}
+
+} // namespace
+
+bool AnvilWorld::ensure_level_dat(int data_version, std::optional<int64_t> seed) {
   if (!valid_ || !impl_->world_root)
     return false;
   std::filesystem::path path = *impl_->world_root / "level.dat";
   std::error_code ec;
-  if (std::filesystem::exists(path, ec))
-    return true;
-  // Build minimal level.dat
+  const bool existed = std::filesystem::exists(path, ec);
   // Root "" : compound { Data: compound { ... } }
   using namespace nbt;
-  std::vector<std::pair<std::string, Value>> data_fields;
-  data_fields.emplace_back("DataVersion", make_int(data_version));
-  data_fields.emplace_back("GameType", make_int(1)); // creative by default
-  data_fields.emplace_back("LevelName", make_string("world"));
-  data_fields.emplace_back("Time", make_long(0));
-  data_fields.emplace_back("DayTime", make_long(0));
-  data_fields.emplace_back("SpawnX", make_int(8));
-  data_fields.emplace_back("SpawnY", make_int(100));
-  data_fields.emplace_back("SpawnZ", make_int(8));
-  data_fields.emplace_back("SpawnAngle", make_float(0.0f));
-  // Modern spawn compound for 26.x
-  data_fields.emplace_back("spawn", make_compound({
-                                        {"pos", make_int_array({8, 100, 8})},
-                                        {"pitch", make_float(0.0f)},
-                                        {"yaw", make_float(0.0f)},
-                                        {"dimension", make_string("minecraft:overworld")},
-                                    }));
-  data_fields.emplace_back("Version", make_compound({
-                                          {"Id", make_int(data_version)},
-                                          {"Name", make_string("26.2")},
-                                          {"Series", make_string("main")},
-                                          {"Snapshot", make_byte(0)},
+  Value root;
+  if (existed) {
+    // An existing file is left alone except for one addition: a seed the caller
+    // supplies and the file does not carry. open_world() writes a minimal
+    // level.dat on open, so a world a tool has just authored has none yet — and
+    // without a seed the client's biome fallback samples the wrong world. A file
+    // that does not parse (or already has a seed) is not ours to rewrite.
+    if (!seed)
+      return true;
+    auto parsed = read_level_dat(path);
+    if (!parsed || level_seed())
+      return true;
+    root = std::move(*parsed);
+    // Both layouts keep the level fields under Data; a bare root is tolerated
+    // (world_spawn() reads that shape too).
+    Value* level = &root;
+    for (auto& field : root.fields) {
+      if (field.first == "Data" && field.second.type == Tag::Compound) {
+        level = &field.second;
+        break;
+      }
+    }
+    bool inserted = false;
+    for (auto& field : level->fields) {
+      if (field.first == "WorldGenSettings" && field.second.type == Tag::Compound) {
+        field.second.fields.emplace_back("seed", make_long(*seed));
+        inserted = true;
+        break;
+      }
+    }
+    if (!inserted)
+      level->fields.emplace_back("WorldGenSettings",
+                                 make_compound({{"seed", make_long(*seed)},
+                                                {"generate_features", make_byte(1)},
+                                                {"bonus_chest", make_byte(0)}}));
+  } else {
+    // Build minimal level.dat
+    std::vector<std::pair<std::string, Value>> data_fields;
+    data_fields.emplace_back("DataVersion", make_int(data_version));
+    data_fields.emplace_back("GameType", make_int(1)); // creative by default
+    data_fields.emplace_back("LevelName", make_string("world"));
+    data_fields.emplace_back("Time", make_long(0));
+    data_fields.emplace_back("DayTime", make_long(0));
+    data_fields.emplace_back("SpawnX", make_int(8));
+    data_fields.emplace_back("SpawnY", make_int(100));
+    data_fields.emplace_back("SpawnZ", make_int(8));
+    data_fields.emplace_back("SpawnAngle", make_float(0.0f));
+    // Modern spawn compound for 26.x
+    data_fields.emplace_back("spawn", make_compound({
+                                          {"pos", make_int_array({8, 100, 8})},
+                                          {"pitch", make_float(0.0f)},
+                                          {"yaw", make_float(0.0f)},
+                                          {"dimension", make_string("minecraft:overworld")},
                                       }));
-  data_fields.emplace_back("WasModded", make_byte(0));
-  data_fields.emplace_back("initialized", make_byte(1));
-  data_fields.emplace_back("allowCommands", make_byte(1));
-  data_fields.emplace_back("Difficulty", make_byte(1));
-  Value data_comp = make_compound(std::move(data_fields));
-  Value root = make_compound({{"Data", std::move(data_comp)}});
+    data_fields.emplace_back("Version", make_compound({
+                                            {"Id", make_int(data_version)},
+                                            {"Name", make_string("26.2")},
+                                            {"Series", make_string("main")},
+                                            {"Snapshot", make_byte(0)},
+                                        }));
+    // The seed the terrain came from, in 26.x's own place. Without it a file
+    // this server authored has no seed to advertise in Join Game's `hashedSeed`
+    // (see level_seed()); a caller that generated terrain writes it here.
+    if (seed)
+      data_fields.emplace_back("WorldGenSettings",
+                               make_compound({{"seed", make_long(*seed)},
+                                              {"generate_features", make_byte(1)},
+                                              {"bonus_chest", make_byte(0)}}));
+    data_fields.emplace_back("WasModded", make_byte(0));
+    data_fields.emplace_back("initialized", make_byte(1));
+    data_fields.emplace_back("allowCommands", make_byte(1));
+    data_fields.emplace_back("Difficulty", make_byte(1));
+    Value data_comp = make_compound(std::move(data_fields));
+    root = make_compound({{"Data", std::move(data_comp)}});
+  }
   std::vector<uint8_t> nbt_bytes = nbt::serialize(root, "");
   std::vector<uint8_t> gz;
   if (!gzip_compress(nbt_bytes, &gz)) {
@@ -1409,7 +1585,7 @@ bool AnvilWorld::ensure_level_dat(int data_version) {
       return false;
     }
   }
-  log::info("created ", path.string());
+  log::info(existed ? "updated " : "created ", path.string());
   return true;
 }
 
@@ -1423,18 +1599,7 @@ const std::filesystem::path& AnvilWorld::world_root() const {
 std::optional<std::tuple<double, double, double>> AnvilWorld::world_spawn() const {
   if (!valid_ || !impl_->world_root)
     return std::nullopt;
-  const std::filesystem::path path = *impl_->world_root / "level.dat";
-  std::ifstream f(path, std::ios::binary);
-  if (!f)
-    return std::nullopt;
-  std::vector<uint8_t> raw((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-  std::vector<uint8_t> nbt;
-  if (!inflate_payload(2, raw.data(), raw.size(), &nbt) &&
-      !inflate_payload(1, raw.data(), raw.size(), &nbt)) {
-    log::warn("anvil: level.dat is not gzip/zlib NBT");
-    return std::nullopt;
-  }
-  auto root = nbt::parse(nbt.data(), nbt.size());
+  auto root = read_level_dat(*impl_->world_root / "level.dat");
   if (!root)
     return std::nullopt;
   // Level data: the world-root compound is "Data" in both layouts; older
@@ -1463,6 +1628,37 @@ std::optional<std::tuple<double, double, double>> AnvilWorld::world_spawn() cons
     return std::nullopt;
   return std::tuple<double, double, double>(
       static_cast<double>(*sx) + 0.5, static_cast<double>(*sy), static_cast<double>(*sz) + 0.5);
+}
+
+std::optional<int64_t> AnvilWorld::level_seed() const {
+  if (!valid_ || !impl_->world_root)
+    return std::nullopt;
+  auto root = read_level_dat(*impl_->world_root / "level.dat");
+  if (!root)
+    return std::nullopt;
+  // The world's generator settings sit under "Data" in both layouts; a root
+  // that already carries them is tolerated, as world_spawn() does. 26.x writes
+  // Data.WorldGenSettings.seed; 1.16-1.17 wrote Data.Seed; pre-1.16 worlds wrote
+  // Data.RandomSeed. The first that parses as a long wins — the same seed the
+  // file's terrain was generated from, which is what Join Game hashes.
+  const nbt::Value* levels[2] = {&*root, nbt::child(*root, "Data")};
+  for (const nbt::Value* level : levels) {
+    if (level == nullptr)
+      continue;
+    if (const nbt::Value* settings = nbt::child(*level, "WorldGenSettings")) {
+      if (const nbt::Value* seed = nbt::child(*settings, "seed")) {
+        if (auto value = nbt::as_int(*seed))
+          return value;
+      }
+    }
+    for (const char* key : {"Seed", "RandomSeed"}) {
+      if (const nbt::Value* seed = nbt::child(*level, key)) {
+        if (auto value = nbt::as_int(*seed))
+          return value;
+      }
+    }
+  }
+  return std::nullopt;
 }
 
 std::optional<Chunk> AnvilWorld::parse_chunk_record(const uint8_t* nbt, size_t len,

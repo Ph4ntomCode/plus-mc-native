@@ -105,6 +105,19 @@ LightChange compute_light_against(Chunk& chunk, WorldInterface& world);
 
 // The same, for a chunk the world owns: the world's chunk is recomputed and left
 // holding the new light, and the diff (against what it held) comes back.
+//
+// This is the two-phase relight, and the reason `chunk_content_version` exists
+// (world/world_interface.h). Under the store's exclusion it copies the 3x3
+// region's light *inputs* (block cells, palettes, heightmaps — not the light
+// arrays), computes against that private copy with the exclusion released, and
+// writes the light back only if all nine columns still carry the versions the
+// copy was taken with. A write that lands in the region meanwhile makes the
+// result stale rather than wrong: the versions no longer match, the region is
+// copied again, and after `kRelightCommitAttempts` losses the call falls back to
+// computing under the exclusion. A world that answers 0 from
+// `chunk_content_version` (the default) always takes that in-lock fallback, so
+// this is a pure improvement where the store can support it and no change where
+// it cannot.
 LightChange relight_world_chunk(int cx, int cz, WorldInterface& world);
 
 // Copies the light arrays of `from` into `to` (one entry per section), for a
@@ -123,7 +136,9 @@ public:
   // `relight_world_chunk` calls `modify_chunk`, and calling it on *this* would
   // mark the chunk it is about to relight as dirty again, once per tick,
   // forever.
-  const std::shared_ptr<WorldInterface>& inner() const { return inner_; }
+  const std::shared_ptr<WorldInterface>& inner() const {
+    return inner_;
+  }
 
   // A token for chunk (cx, cz) that stays equal while the column stays equal and
   // moves whenever a write changes it. Zero means "this recorder will not say",
@@ -155,12 +170,20 @@ public:
   // every such store hold a value the next reader no longer sees. Called after
   // the relight's own write, so a build that reads the *new* token also reads
   // the new light.
-  void note_relight(int cx, int cz) { bump_content_token(cx, cz); }
+  void note_relight(int cx, int cz) {
+    bump_content_token(cx, cz);
+  }
 
   std::optional<Chunk> load_chunk(int cx, int cz) const override {
     return inner_->load_chunk(cx, cz);
   }
-  std::optional<std::reference_wrapper<Chunk>> modify_chunk(int cx, int cz) override {
+  // The relight's copy identity, through to the store (see the note on
+  // `WorldInterface::content_store_token`); a recorder relighting a real world
+  // must not look like a store with no identity.
+  uint64_t content_store_token() const override {
+    return inner_->content_store_token();
+  }
+  std::optional<ChunkLease> modify_chunk(int cx, int cz) override {
     auto ref = inner_->modify_chunk(cx, cz);
     if (ref) {
       // A live reference is a write this class cannot *time*: the caller may
@@ -202,8 +225,12 @@ public:
     return true;
   }
 
-  int min_section_y() const override { return inner_->min_section_y(); }
-  int section_count() const override { return inner_->section_count(); }
+  int min_section_y() const override {
+    return inner_->min_section_y();
+  }
+  int section_count() const override {
+    return inner_->section_count();
+  }
   BlockStateKey get_block_state(int cx, int cz, int x, int y, int z) const override {
     return inner_->get_block_state(cx, cz, x, y, z);
   }
@@ -222,8 +249,40 @@ public:
   bool has_chunk_light(int cx, int cz) const override {
     return inner_->has_chunk_light(cx, cz);
   }
-  bool has_chunk(int cx, int cz) const override { return inner_->has_chunk(cx, cz); }
-  bool can_load_chunk(int cx, int cz) const override { return inner_->can_load_chunk(cx, cz); }
+  bool has_chunk(int cx, int cz) const override {
+    return inner_->has_chunk(cx, cz);
+  }
+  bool can_load_chunk(int cx, int cz) const override {
+    return inner_->can_load_chunk(cx, cz);
+  }
+  // Building a column for the generation pool (world/chunk_generation.h) is not
+  // a write and must not be recorded as one. The interface's *default* would go
+  // through `modify_chunk` above — which withdraws the column's content token
+  // and marks it write-dirty for the light pass, once per generated column, for
+  // a column nothing wrote to — so the pool's two questions are forwarded to the
+  // store verbatim: the store answers them from its own map either way.
+  void ensure_chunk_stored(int cx, int cz) override {
+    inner_->ensure_chunk_stored(cx, cz);
+  }
+  bool has_stored_column(int cx, int cz) const override {
+    return inner_->has_stored_column(cx, cz);
+  }
+  // ...and the build counter with them: it is the store's account of what
+  // generation cost, which no write can move.
+  uint64_t generated_columns() const override {
+    return inner_->generated_columns();
+  }
+  // The store's exclusion is the store's (see the note on
+  // WorldInterface::lock_relight): a relight is performed on `inner()` on
+  // purpose, so nothing here is exclusive on its own — but a caller that does
+  // hand this recorder to `relight_world_chunk` still gets the real mutex taken
+  // rather than silence.
+  void lock_relight() override {
+    inner_->lock_relight();
+  }
+  void unlock_relight() override {
+    inner_->unlock_relight();
+  }
   int raw_brightness(int x, int y, int z, int sky_darken) const override {
     return inner_->raw_brightness(x, y, z, sky_darken);
   }
@@ -247,9 +306,38 @@ public:
   std::vector<std::shared_ptr<BlockContainer>> live_containers() const override {
     return inner_->live_containers();
   }
-  bool save_chunk(int cx, int cz) override { return inner_->save_chunk(cx, cz); }
-  bool save_all() override { return inner_->save_all(); }
-  bool flush() override { return inner_->flush(); }
+  bool save_chunk(int cx, int cz) override {
+    return inner_->save_chunk(cx, cz);
+  }
+  bool save_all() override {
+    return inner_->save_all();
+  }
+  bool flush() override {
+    return inner_->flush();
+  }
+
+  // The store's own accounting (docs/PHASE5.md §4, "Per-view memory"), through
+  // to the store that owns it: this recorder holds no columns, and the interface
+  // default answers zero, so without this forwarding the metrics line would
+  // report an empty world for every process whose world is wrapped here — which
+  // is every process (`main.cpp` wraps the world once, on purpose). The idle
+  // release is the same: it is the store's, and a host that asks this recorder
+  // to give the view set back must reach the columns.
+  std::size_t resident_columns() const override {
+    return inner_->resident_columns();
+  }
+  std::size_t resident_bytes() const override {
+    return inner_->resident_bytes();
+  }
+  std::size_t columns_with_writes() const override {
+    return inner_->columns_with_writes();
+  }
+  uint64_t columns_stored() const override {
+    return inner_->columns_stored();
+  }
+  std::size_t release_idle_columns(std::size_t keep) override {
+    return inner_->release_idle_columns(keep);
+  }
 
 private:
   void note_write(int cx, int cz, int lx, int lz, bool whole_chunk);

@@ -22,15 +22,178 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
+#include <iterator>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include "core/slab_pool.h"
 #include "world/nbt.h"
+#include "world/section_cells.h"
 
 namespace mc::world {
+
+// A section's light array — 4,096 nibbles, 2,048 bytes — **or**, when every
+// cell of the array holds the same level, just that level and no buffer at all
+// (derived light: the open-air sky of a generated column is one repeated byte,
+// and it is the majority of the arrays a lit column used to hold).
+//
+// The buffer, when there is one, is stored in a pool that packs two arrays into
+// one 4 KiB page and unmaps the page when both are free (`core/slab_pool.h` says
+// why, and measures the alternative).
+//
+// The uniform case is invisible to every reader: `size()` is still 2,048 and
+// `data()`/`begin()`/`end()` answer a pointer into a process-wide table of the
+// sixteen possible uniform patterns, so `light_nibble`, the packet encoders and
+// the Anvil writer take the same bytes they always took and allocate nothing for
+// them. What changes is the column's own footprint (`storage_bytes()` is 0 for a
+// uniform array) and the write-out in world/light.cpp, which produces a uniform
+// array directly instead of filling one. A caller that needs to *write* into the
+// array must not do it through `begin()` on a uniform one — the table is shared
+// and read-only — so the write path is `assign_from` (which re-detects
+// uniformity) rather than a raw copy.
+class LightArray {
+public:
+  using Buffer = std::vector<uint8_t, mc::core::LightSlabAllocator<uint8_t>>;
+  static constexpr std::size_t kBytes = 2048;
+
+  LightArray() = default;
+
+  // A real buffer of `count` bytes, always non-uniform: this is the shape the
+  // caller asked for (the slab-pool test asks for a 2 KiB slot and checks the
+  // page arithmetic), and compressing it to uniform would change what it means.
+  LightArray(std::size_t count, uint8_t value) : bytes_(std::make_shared<Buffer>(count, value)) {}
+
+  // From raw bytes (a disk array, a computed write-out, a decoded packet): a run
+  // that is one repeated byte becomes uniform, everything else is copied.
+  template <typename It>
+  LightArray(It first, It last) {
+    assign_from(first, last);
+  }
+
+  static LightArray uniform(uint8_t level) {
+    LightArray out;
+    out.is_uniform_ = true;
+    out.uniform_ = static_cast<uint8_t>(level & 0x0F);
+    return out;
+  }
+
+  bool uniform() const noexcept { return is_uniform_; }
+  uint8_t uniform_level() const noexcept { return uniform_; }
+
+  std::size_t size() const noexcept {
+    return is_uniform_ ? kBytes : (bytes_ ? bytes_->size() : 0);
+  }
+  bool empty() const noexcept { return size() == 0; }
+  const uint8_t* data() const noexcept {
+    return (bytes_ && !is_uniform_) ? bytes_->data() : uniform_bytes(uniform_);
+  }
+  const uint8_t* begin() const noexcept { return data(); }
+  const uint8_t* end() const noexcept { return data() + size(); }
+
+  // What this array costs the column: nothing when uniform, the buffer's own
+  // bytes otherwise (the store's budget counts this). A shared buffer is counted
+  // once per array that names it, like the estimate it feeds: the budget only
+  // has to move when the column does.
+  std::size_t storage_bytes() const noexcept {
+    return (is_uniform_ || !bytes_) ? 0 : bytes_->size();
+  }
+
+  // The one write path: replace the content with [first, last), re-detecting
+  // uniformity. The buffer is copy-on-write — a `Chunk` copy (every
+  // `load_chunk`) shares the arrays instead of copying 2 KiB each, and a relight
+  // that rewrites an array with this one as its only owner writes into the
+  // buffer it already has. A rewrite of a shared array detaches first, so the
+  // copy the caller already handed out keeps the light it was handed.
+  template <typename It>
+  void assign_from(It first, It last) {
+    const std::size_t count = static_cast<std::size_t>(std::distance(first, last));
+    if (count == 0) {
+      bytes_.reset();
+      is_uniform_ = false;
+      uniform_ = 0;
+      return;
+    }
+    const uint8_t first_byte = *first;
+    bool same = true;
+    for (It it = first; it != last; ++it) {
+      if (*it != first_byte) {
+        same = false;
+        break;
+      }
+    }
+    // One repeated byte is a uniform array only when its two nibbles agree:
+    // 0x0F is a level-0 cell beside a level-15 one, not a uniform level.
+    if (same && (first_byte >> 4) == (first_byte & 0x0F)) {
+      is_uniform_ = true;
+      uniform_ = static_cast<uint8_t>(first_byte & 0x0F);
+      bytes_.reset();
+      return;
+    }
+    is_uniform_ = false;
+    if (bytes_ && bytes_.use_count() == 1 && bytes_->size() == count) {
+      std::copy(first, last, bytes_->begin());
+    } else {
+      bytes_ = std::make_shared<Buffer>(first, last);
+    }
+  }
+
+  // Nibble-wise equality: a uniform array equals the byte array that spells the
+  // same levels, which is what makes a relight's diff (world_light.cpp) report
+  // nothing when a section's light changed representation but not content. Two
+  // arrays over the same buffer are equal without looking at it, which is the
+  // common case after a copy.
+  bool operator==(const LightArray& other) const {
+    if (is_uniform_ && other.is_uniform_)
+      return uniform_ == other.uniform_;
+    if (is_uniform_)
+      return other.all_bytes_equal_to(static_cast<uint8_t>(uniform_ | (uniform_ << 4)));
+    if (other.is_uniform_)
+      return all_bytes_equal_to(static_cast<uint8_t>(other.uniform_ | (other.uniform_ << 4)));
+    if (bytes_ == other.bytes_)
+      return true;
+    if (!bytes_ || !other.bytes_)
+      return size() == other.size();
+    return *bytes_ == *other.bytes_;
+  }
+  bool operator!=(const LightArray& other) const { return !(*this == other); }
+
+private:
+  bool all_bytes_equal_to(uint8_t byte) const {
+    if (is_uniform_)
+      return uniform_ == (byte & 0x0F);
+    if (!bytes_)
+      return false;
+    for (const uint8_t b : *bytes_)
+      if (b != byte)
+        return false;
+    return true;
+  }
+
+  // The sixteen uniform patterns as real bytes, built once: a reader that needs
+  // the array as bytes gets them without an allocation and without the writer
+  // ever materialising one. Plain heap (not the light pool) on purpose — this is
+  // one 32 KiB table for the whole process, not a per-column cost.
+  static const uint8_t* uniform_bytes(uint8_t level) {
+    static const std::array<std::vector<uint8_t>, 16> table = [] {
+      std::array<std::vector<uint8_t>, 16> out;
+      for (int level = 0; level < 16; ++level) {
+        const uint8_t byte = static_cast<uint8_t>(level | (level << 4));
+        out[static_cast<std::size_t>(level)] = std::vector<uint8_t>(kBytes, byte);
+      }
+      return out;
+    }();
+    return table[static_cast<std::size_t>(level & 0x0F)].data();
+  }
+
+  std::shared_ptr<Buffer> bytes_;
+  bool is_uniform_ = false;
+  uint8_t uniform_ = 0;
+};
 
 // Heightmap types kept on disk. Only the CLIENT subset (WORLD_SURFACE,
 // MOTION_BLOCKING, MOTION_BLOCKING_NO_LEAVES) goes on the wire.
@@ -52,6 +215,21 @@ struct BlockStateKey {
   bool operator==(const BlockStateKey&) const = default;
 };
 
+// A section's block cells: 4096 palette indices, stored packed — 4, 8 or 32 bits
+// each, or as no buffer at all when every cell is the same state
+// (world/section_cells.h is the type and its measurement; this used to be a flat
+// `int32_t` per cell, 384 KiB per full-height column and the largest single item
+// in the process).
+//
+// The buffer it does own comes from `core/page_alloc.h`'s page-granular
+// allocator, because a released column's bulk buffers have to be *returnable* to
+// the operating system, and a shared-heap block cannot be given back whole once
+// the store's own churn has left live allocations in every region around it
+// (measured; that header says what the unload returned before this change and
+// why). Sub-page buffers keep the default allocator on purpose — mapping a
+// 2048-byte light array alone would cost a whole resident page to save half of
+// one — and the packed widths land on both sides of that cutoff by design.
+
 // One 16x16x16 section of a chunk column. Cells are palette indices expanded
 // from the disk container at parse time: 4096 for blocks (y-major: index =
 // (y*16+z)*16+x), 64 for biomes (4^3, same indexing at half resolution).
@@ -62,16 +240,22 @@ struct Section {
   // omitted block_states entirely (pure air column).
   bool has_blocks = false;
   std::vector<BlockStateKey> block_palette;
-  std::vector<int32_t> block_cells; // 4096 palette indices
+  SectionCells block_cells; // 4096 palette indices, packed (world/section_cells.h)
 
-  // Biome container (4x4x4 = 64 cells).
+  // Biome container (4x4x4 = 64 cells). The cells use the same packed
+  // container as the blocks (`SectionCells`): 64 indices at 4 bits is 32 bytes
+  // where the old `std::vector<int32_t>` was 256, the second-largest per-section
+  // buffer in a column and one that every `load_chunk` copy paid for. The
+  // palette is at most a handful of entries, so 4 bits is also the width
+  // vanilla's own biome container would pick for a linear palette.
   bool has_biomes = false;
   std::vector<std::string> biome_palette;
-  std::vector<int32_t> biome_cells; // 64 palette indices
+  SectionCells biome_cells; // 64 palette indices, packed
 
-  // Light data: present when the disk section carried a 2048-byte array.
-  std::optional<std::vector<uint8_t>> sky_light;
-  std::optional<std::vector<uint8_t>> block_light;
+  // Light data: present when the section carries a 2048-byte array, and stored
+  // two-arrays-to-a-page (`LightArray` above, `core/slab_pool.h`).
+  std::optional<LightArray> sky_light;
+  std::optional<LightArray> block_light;
 
   // How many of the 4096 cells hold a randomly-ticking block — `LevelChunkSection
   // .tickingBlockCount`, which is what `isRandomlyTicking()` reads and therefore
@@ -142,6 +326,24 @@ struct Chunk {
   // the column it came from is left exactly as it was.
   Chunk snapshot() const;
 
+  // Roughly what this column's own buffers cost, in bytes — the unit the
+  // store's *byte* budget is kept in (world/memory_world.h's `ChunkBudget`).
+  //
+  // It counts what this object allocates for itself: the per-section block
+  // cells and palettes, the biome cells and palettes, the light arrays, the
+  // heightmap long arrays, and the block-entity list's own entries (their NBT
+  // payloads are not walked — the list is the server's, the trees inside it are
+  // the file's). Section headers and the vector's own slack are not counted.
+  //
+  // An *estimate* is deliberate. Exact accounting needs per-allocation
+  // bookkeeping and a stable allocator, and the budget does not need to be
+  // exact: it needs to be a bound a host can plan with and a number that moves
+  // when the column does, in the direction it moves. A column with its light
+  // arrays is ~5x what the same cells cost without them (measured: ~460 KB
+  // against ~95 KB for a full-height overworld column, docs/PHASE5.md §4), so a
+  // budget that ignored them would be off by the factor that matters most.
+  std::size_t estimated_bytes() const;
+
   // The bulk-write counterpart of `set_block_state`, for a caller that writes
   // whole sections directly instead of one cell at a time (the world
   // generator's fill — 98k `set_block_state` calls per column is not a price a
@@ -151,7 +353,14 @@ struct Chunk {
   // marks are the lazy version of the first half (`heightmap_dirty_top`), so
   // this is those marks made all at once — one pass over 256 columns rather
   // than one per cell — followed by the same refresh every reader uses.
-  void rebuild_after_bulk_write();
+  //
+  // `column_tops` is the caller's knowledge of the highest non-air cell in each
+  // column, relative (`y + 1 - min_section_y * 16`, indexed `z * 16 + x`). A
+  // bulk writer that walked every cell it wrote already knows it, and no
+  // heightmap can sit above it (its answer is an opaque cell, hence non-air), so
+  // the refresh starts there instead of at the top of the section stack. Null
+  // is the old shape: every column starts at the column's full height.
+  void rebuild_after_bulk_write(const int16_t* column_tops = nullptr);
 
   // The one height read: bring the column current and answer from it. Local x/z
   // are 0..15; `chunk_motion_blocking_height` / `chunk_world_surface_height`
@@ -173,7 +382,31 @@ struct Chunk {
     int section = -1;
     int palette = -1;
   };
-  CellIndex cell_index_at(int x, int y, int z) const;
+  // Inline, not merely because it is small: the light engine calls it once per
+  // cell of a 48x48x384 region (hundreds of thousands of times per relight),
+  // and as an out-of-line function in chunk.cpp every one of those was a call
+  // with its own argument setup and no chance to hoist the section index out of
+  // a row or a column walk. `sample` on the relight put it at roughly a fifth of
+  // the whole bench's leaf samples. The body is unchanged, checks included.
+  CellIndex cell_index_at(int x, int y, int z) const {
+    if (x < 0 || x >= 16 || z < 0 || z >= 16)
+      return {};
+    const int sec_y = (y >= 0) ? y / 16 : (y - 15) / 16;
+    const int sec_idx = sec_y - min_section_y;
+    if (sec_idx < 0 || sec_idx >= static_cast<int>(sections.size()))
+      return {};
+    const Section& s = sections[static_cast<size_t>(sec_idx)];
+    if (!s.has_blocks || s.block_palette.empty() || s.block_cells.empty())
+      return {sec_idx, -1};
+    const int local_y = static_cast<int>(static_cast<unsigned>(y) & 0xFU);
+    const int cell = ((local_y * 16) + z) * 16 + x;
+    if (cell < 0 || static_cast<size_t>(cell) >= s.block_cells.size())
+      return {sec_idx, -1};
+    const int pi = s.block_cells[static_cast<size_t>(cell)];
+    if (pi < 0 || static_cast<size_t>(pi) >= s.block_palette.size())
+      return {sec_idx, -1};
+    return {sec_idx, pi};
+  }
 
 private:
   // The rule's primitives. Private on purpose: a column leaves a store through

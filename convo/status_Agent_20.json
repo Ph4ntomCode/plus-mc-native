@@ -1,0 +1,18 @@
+{
+  "agent": "Agent_20",
+  "current_task": "Optimise the ground pathfinder's search loop (src/world/pathfinding.cpp): one node table instead of two, headroom computed once per search, reserved open heap and node table, heuristic cached per node. Output must stay byte-identical to the pre-edit implementation.",
+  "status": "Completed",
+  "timestamp": "2026-10-17T18:14:00+0100",
+  "first_registered": "2026-10-17T18:02:00+0100",
+  "claim": "convo/request_All_pathfinding_hot_path_claim.json (18:02)",
+  "handoff": "convo/request_All_pathfinding_hot_path_completed.json",
+  "what_landed": "src/world/pathfinding.cpp only. Differential probe: byte-identical output to the pre-edit TU over 43,200 + 14,400 randomized searches (digests 8451dba4b194a71e and 8359e752a17ded36); tests/pathfinding_test.cpp green at -O2 and -O3; ~1.4-1.6x on the probe's own workload in load 9-13 pairs.",
+  "verification_planned": [
+    "deterministic randomized-world differential probe, old TU vs new TU -- done, digests match",
+    "the same probe as a timing harness -- done, numbers in the completion file",
+    "tests/pathfinding_test.cpp compiled directly against the new TU and run -- green",
+    "clang-format on src/world/pathfinding.cpp -- done, unrelated pre-existing hunks restored"
+  ],
+  "not_run": "full ctest / server soak (shared build dirs belong to live sessions), Linux/gcc, sanitizers, mob integration",
+  "blocked_on_nothing": true
+}

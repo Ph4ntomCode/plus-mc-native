@@ -2,6 +2,9 @@
 # The include root is this directory, so engine code uses e.g.
 #   #include "core/log.h"     #include "net/tcp_server.h"
 add_library(plusmc-core STATIC
+  core/metrics.cpp
+  pluginapi/plugin_host.cpp
+  server/backup.cpp
   net/byte_buffer.cpp
   net/cipher_stream.cpp
   net/tcp_server.cpp
@@ -11,7 +14,9 @@ add_library(plusmc-core STATIC
   server/commands.cpp
   server/hosting.cpp
   server/online_auth.cpp
+  server/proxy.cpp
   server/session.cpp
+  sim/region_scheduler.cpp
   server/status.cpp
   server/void_chunk.cpp
   world/anvil.cpp
@@ -30,11 +35,13 @@ add_library(plusmc-core STATIC
   world/experience_orb.cpp
   world/fire.cpp
   world/fluid.cpp
+  world/chunk_generation.cpp
   world/generated_chunk.cpp
   world/leaves.cpp
   world/light.cpp
   world/world_light.cpp
   world/worldgen_biome.cpp
+  world/worldgen_carver.cpp
   world/worldgen_chunk.cpp
   world/worldgen_density.cpp
   world/worldgen_feature.cpp
@@ -78,7 +85,10 @@ target_include_directories(plusmc-core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 find_package(Threads REQUIRED)
 find_package(ZLIB REQUIRED)
 find_package(OpenSSL REQUIRED)
-target_link_libraries(plusmc-core PUBLIC Threads::Threads ZLIB::ZLIB OpenSSL::SSL OpenSSL::Crypto)
+target_link_libraries(plusmc-core PUBLIC Threads::Threads ZLIB::ZLIB OpenSSL::SSL OpenSSL::Crypto
+                                    ${CMAKE_DL_LIBS})
+# The plugin host reports this to plugins through pmc_host_api::server_version.
+target_compile_definitions(plusmc-core PRIVATE PLUSMC_VERSION_STRING="${PROJECT_VERSION}")
 
 add_executable(plusmc main.cpp)
 target_link_libraries(plusmc PRIVATE plusmc-core)
@@ -100,6 +110,7 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
     world/worldgen_chunk.cpp
     world/worldgen_biome.cpp
     world/worldgen_surface.cpp
+    world/worldgen_carver.cpp
     world/worldgen_feature.cpp
     PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 endif()

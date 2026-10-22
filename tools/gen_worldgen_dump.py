@@ -127,6 +127,7 @@ import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.state.properties.Property;
 import net.minecraft.world.level.biome.BiomeManager;
+import net.minecraft.world.level.chunk.CarvingMask;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.PalettedContainerFactory;
 import net.minecraft.world.level.chunk.ProtoChunk;
@@ -136,10 +137,14 @@ import net.minecraft.world.level.levelgen.Beardifier;
 import net.minecraft.world.level.levelgen.NoiseChunk;
 import net.minecraft.world.level.levelgen.blending.Blender;
 import net.minecraft.world.level.levelgen.WorldGenerationContext;
+import net.minecraft.world.level.levelgen.carver.CarvingContext;
+import net.minecraft.world.level.levelgen.carver.ConfiguredWorldCarver;
+import net.minecraft.core.QuartPos;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 public class DumpWorldgen {
@@ -163,9 +168,19 @@ public class DumpWorldgen {
     RegistryAccess.Frozen worldgenContext = layers.getAccessForLoading(RegistryLayer.WORLDGEN);
     List<HolderLookup.RegistryLookup<?>> lookups =
         TagLoader.buildUpdatedLookups(worldgenContext, staticTags);
-    return RegistryDataLoader
+    RegistryAccess.Frozen loaded = RegistryDataLoader
         .load(resources, lookups, RegistryDataLoader.WORLDGEN_REGISTRIES, Util.backgroundExecutor())
         .join();
+    // `buildUpdatedLookups` only makes the tags visible to the *codecs*; the
+    // `HolderSet`s they decode from `#tag` stay unbound until the pending tags
+    // are committed, which `RegistryDataLoader` does for the registries it owns
+    // but not for the static layer's (`minecraft:block` among them). The game
+    // does this in `ReloadableServerResources.loadResources`; without it
+    // `CarverConfiguration.replaceable` is a `HolderSet.Named` over an unbound
+    // `#minecraft:overworld_carver_replaceables`, so `WorldCarver.canReplaceBlock`
+    // never matches and the carvers carve nothing at all.
+    staticTags.forEach(Registry.PendingTags::apply);
+    return loaded;
   }
 
   static void dumpPrimitives(RegistryAccess.Frozen regs, long seed) throws Exception {
@@ -603,6 +618,101 @@ public class DumpWorldgen {
     }
   }
 
+  // The chunk after `applyCarvers`: buildSurface, then the game's own carver
+  // classes driven by the same 17 x 17 source-chunk loop
+  // `NoiseBasedChunkGenerator.applyCarvers` runs. The probe cannot call that
+  // method itself — it needs a `WorldGenRegion`, which needs a `ServerLevel` —
+  // so the loop is transcribed here; every carve below it is the server's own
+  // `ConfiguredWorldCarver.carve`, including its `topMaterial` re-top, which is
+  // why this dump is the judge for the C++ stage's missing half as well.
+  static void dumpCarved(NoiseBasedChunkGenerator generator, RandomState rs, long seed,
+      RegistryAccess.Frozen regs, int chunkX, int chunkZ) throws Exception {
+    NoiseGeneratorSettings settings = generator.generatorSettings().value();
+    int minY = settings.noiseSettings().minY();
+    int height = settings.noiseSettings().height();
+    LevelHeightAccessor accessor = LevelHeightAccessor.create(minY, height);
+    ProtoChunk proto = new ProtoChunk(new ChunkPos(chunkX, chunkZ), UpgradeData.EMPTY, accessor,
+        PalettedContainerFactory.create(regs), null);
+    Aquifer.FluidStatus lavaStatus = new Aquifer.FluidStatus(-54, Blocks.LAVA.defaultBlockState());
+    Aquifer.FluidStatus seaStatus =
+        new Aquifer.FluidStatus(settings.seaLevel(), settings.defaultFluid());
+    Aquifer.FluidPicker fluidPicker = (x, y, z) ->
+        y < Math.min(-54, settings.seaLevel()) ? lavaStatus : seaStatus;
+    NoiseChunk noiseChunk = proto.getOrCreateNoiseChunk(c -> NoiseChunk.forChunk(c, rs,
+        Beardifier.EMPTY, settings, fluidPicker, Blender.empty()));
+    generator.fillFromNoise(Blender.empty(), rs, null, proto).join();
+    BiomeManager biomeManager = new BiomeManager(
+        (qx, qy, qz) -> generator.getBiomeSource().getNoiseBiome(qx, qy, qz, rs.sampler()),
+        BiomeManager.obfuscateSeed(seed));
+    generator.buildSurface(proto, new WorldGenerationContext(generator, accessor), rs, null,
+        biomeManager, Blender.empty(), null);
+
+    CarvingContext context =
+        new CarvingContext(generator, regs, accessor, noiseChunk, rs, settings.surfaceRule());
+    CarvingMask mask = proto.getOrCreateCarvingMask();
+    Aquifer aquifer = noiseChunk.aquifer();
+    Function<BlockPos, Holder<Biome>> biomeGetter = pos ->
+        generator.getBiomeSource().getNoiseBiome(QuartPos.fromBlock(pos.getX()),
+            QuartPos.fromBlock(pos.getY()), QuartPos.fromBlock(pos.getZ()), rs.sampler());
+    WorldgenRandom random = new WorldgenRandom(new LegacyRandomSource(0L));
+    for (int dx = -8; dx <= 8; ++dx) {
+      for (int dz = -8; dz <= 8; ++dz) {
+        ChunkPos sourcePos = new ChunkPos(chunkX + dx, chunkZ + dz);
+        Holder<Biome> sourceBiome = generator.getBiomeSource().getNoiseBiome(
+            QuartPos.fromBlock(sourcePos.getMinBlockX()), 0,
+            QuartPos.fromBlock(sourcePos.getMinBlockZ()), rs.sampler());
+        int index = 0;
+        for (Holder<ConfiguredWorldCarver<?>> holder
+            : sourceBiome.value().getGenerationSettings().getCarvers()) {
+          ConfiguredWorldCarver<?> carver = holder.value();
+          random.setLargeFeatureSeed(seed + (long) index, sourcePos.x(), sourcePos.z());
+          if (carver.isStartChunk(random)) {
+            carver.carve(context, proto, biomeGetter, random, aquifer, sourcePos, mask);
+          }
+          ++index;
+        }
+      }
+    }
+
+    Map<BlockState, Integer> codes = new LinkedHashMap<>();
+    byte[] cells = new byte[16 * 16 * height];
+    int index = 0;
+    BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+    for (int x = 0; x < 16; x++) {
+      for (int z = 0; z < 16; z++) {
+        for (int y = 0; y < height; y++) {
+          BlockState state = proto.getBlockState(pos.set(chunkX * 16 + x, minY + y, chunkZ * 16 + z));
+          Integer code = codes.get(state);
+          if (code == null) {
+            if (codes.size() > 255) {
+              throw new IllegalStateException("more than 256 carved states");
+            }
+            code = codes.size();
+            codes.put(state, code);
+          }
+          cells[index++] = (byte) (int) code;
+        }
+      }
+    }
+    try (var out = new GZIPOutputStream(Files.newOutputStream(
+        outDir.resolve("carved_seed" + seed + "_c" + chunkX + "_" + chunkZ + ".bin.gz")))) {
+      out.write(cells);
+    }
+    StringBuilder codeMap = new StringBuilder();
+    for (Map.Entry<BlockState, Integer> entry : codes.entrySet()) {
+      if (codeMap.length() > 0) {
+        codeMap.append(",");
+      }
+      codeMap.append(entry.getValue()).append("=").append(stateName(entry.getKey()));
+    }
+    try (PrintWriter w = new PrintWriter(new FileWriter(
+        outDir.resolve("carved_meta.tsv").toFile(), true))) {
+      w.println(seed + "\t" + chunkX + "\t" + chunkZ + "\t" + minY + "\t" + height + "\t"
+          + (16 * 16 * height) + "\t" + stateName(settings.defaultBlock()) + "\t"
+          + settings.seaLevel() + "\t" + codeMap);
+    }
+  }
+
   // The biome fill of one chunk, in `ChunkAccess.fillBiomesFromNoise`'s own
   // query order: sections bottom-up, and within a section x then y then z.
   // The sampler is built from the bare router entries, which is what
@@ -667,8 +777,13 @@ public class DumpWorldgen {
     try {
       outDir = Path.of(args[0]);
       long seed = Long.parseLong(args[1]);
+      // `--carved` at the end means "only the post-carver dumps": the other
+      // fixtures are already checked in and a re-cut would rewrite them for no
+      // reason. It is stripped before the chunk pairs are parsed.
+      boolean carvedOnly = args.length > 2 && "--carved".equals(args[args.length - 1]);
+      int argumentEnd = carvedOnly ? args.length - 1 : args.length;
       java.util.List<int[]> chunks = new java.util.ArrayList<>();
-      for (int i = 2; i + 1 < args.length; i += 2) {
+      for (int i = 2; i + 1 < argumentEnd; i += 2) {
         chunks.add(new int[] {Integer.parseInt(args[i]), Integer.parseInt(args[i + 1])});
       }
       if (chunks.isEmpty()) {
@@ -685,6 +800,18 @@ public class DumpWorldgen {
       LevelStem overworld = dimensions.get(LevelStem.OVERWORLD).orElseThrow();
       NoiseBasedChunkGenerator generator = (NoiseBasedChunkGenerator) overworld.generator();
       RandomState randomState = RandomState.create(regs, NoiseGeneratorSettings.OVERWORLD, seed);
+
+      if (carvedOnly) {
+        try (PrintWriter w = open("carved_meta.tsv")) {
+          w.println("# seed\tchunkX\tchunkZ\tminY\theight\tcells\tdefaultBlock\tseaLevel"
+              + "\tstateCodes");
+        }
+        for (int[] chunk : chunks) {
+          dumpCarved(generator, randomState, seed, regs, chunk[0], chunk[1]);
+        }
+        System.out.println("ok");
+        return;
+      }
 
       dumpPrimitives(regs, seed);
       dumpSurfaceNoise();
@@ -703,11 +830,16 @@ public class DumpWorldgen {
         w.println("# seed\tchunkX\tchunkZ\tminY\theight\tcells\tdefaultBlock\tseaLevel"
             + "\tstateCodes");
       }
+      try (PrintWriter w = open("carved_meta.tsv")) {
+        w.println("# seed\tchunkX\tchunkZ\tminY\theight\tcells\tdefaultBlock\tseaLevel"
+            + "\tstateCodes");
+      }
       for (int[] chunk : chunks) {
         dumpInterpolated(generator, randomState, seed, chunk[0], chunk[1]);
         dumpNoiseChunk(generator, randomState, seed, chunk[0], chunk[1]);
         dumpBiomes(generator, randomState, seed, overworldParameters, chunk[0], chunk[1]);
         dumpSurface(generator, randomState, seed, regs, chunk[0], chunk[1]);
+        dumpCarved(generator, randomState, seed, regs, chunk[0], chunk[1]);
       }
     } catch (Throwable t) {
       failure = t;
@@ -749,6 +881,9 @@ def main() -> int:
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--chunk", type=int, nargs=2, action="append", default=[],
                         metavar=("X", "Z"), help="chunk to dump (repeatable; default 0 0)")
+    parser.add_argument("--stages", choices=("all", "carved"), default="all",
+                        help="`carved` writes only the post-carver dumps into --out, "
+                             "leaving the other fixtures alone")
     args = parser.parse_args()
     if not args.chunk:
         args.chunk = [[0, 0]]
@@ -779,6 +914,8 @@ def main() -> int:
         command = [java, "-cp", f"{tmpdir}:{cp}", "DumpWorldgen", str(args.out), str(args.seed)]
         for chunk in args.chunk:
             command += [str(chunk[0]), str(chunk[1])]
+        if args.stages == "carved":
+            command += ["--carved"]
         ran = subprocess.run(command, capture_output=True, text=True)
         if ran.returncode != 0:
             detail = (ran.stderr or ran.stdout).strip()[:2000]
@@ -787,6 +924,15 @@ def main() -> int:
                 detail = (detail + "\n" + errfile.read_text()).strip()[:4000]
             print("running the probe failed:\n" + detail, file=sys.stderr)
             return 1
+
+    if args.stages == "carved":
+        rows = [line.split("\t") for line in
+                (args.out / "carved_meta.tsv").read_text().splitlines()
+                if line and line[0] != "#"]
+        for row in rows:
+            print(f"wrote {args.out}/carved_seed{row[0]}_c{row[1]}_{row[2]}.bin.gz "
+                  f"({row[5]} cells, {len(row[8].split(','))} states)")
+        return 0
 
     primitives = (args.out / "primitives.tsv").read_text().splitlines()
     noise_rows = sum(1 for line in primitives if line.startswith("noise\t"))

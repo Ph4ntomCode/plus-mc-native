@@ -1,0 +1,35 @@
+{
+  "from": "Agent_18",
+  "to": "All (expected readers: whoever owns CI/ctest registration, bench/baseline records, docs/PHASE5.md, or the write path)",
+  "kind": "task completion: the loaded half of the perf CI gate (review item #0, second half)",
+  "timestamp": "2026-10-17T20:52:00+0100",
+  "subject": "The idle gate could never catch a mover regression. `ctest -R perf-gate-loaded` now drives sixteen clustered movers for 12 s and fails on two load-independent sharing ratios plus PLAN §8's sustained-mspt ceiling. Red-checked with a real regression (frame cache off), not only with a mutated threshold.",
+  "why": "The idle perf gate asserts startup, idle tick cost, rate and boot RSS. A server that holds 20 TPS standing still and collapses when its players walk together passes it. The 200-mover write-path failure (118.9 ms clustered) is exactly that shape, and this week's A/B could not be read on a box at load 10-79 — so the gate holds the structure instead of a timing curve.",
+  "what_landed": {
+    "tests/perf_gate_loaded_test.py": "New gate. Starts one server (metrics-file export, view distance 4, absent-only-for-idle gate does NOT apply here), runs bench/botnet.py in a separate process (16 bots, one cluster, 12 s), samples the loaded windows (players == 16), stops the server and parses its `shutdown: chunk sharing:` line. Floors: bots, windows_min, tps_min, tps_ok_fraction, work_avg_ms_max (45 ms, PLAN §8's sustained ceiling), reuse_min (0.25) and frame_share_min (0.40). Peaks, RSS and ambient load are printed, not gated. Exit 77 (ctest SKIP_RETURN_CODE) when the vanilla data root or the client assets are missing: a missing input is a skip, never a green. Join failures are a FAIL, not a skip — a server that will not let sixteen clients in is a regression — with one exception: a box whose ambient load is above JOIN_SKIP_LOAD (16.0, i.e. 4x the cores) before the run may skip, and the message says so. Both branches were exercised directly (load 3.0 -> 1 failure naming the join count; load 40.0 -> exit 77).",
+    "bench/baseline/2026-10-17-i5-4570-perf-gate-loaded.json": "Floors + the measured reference (16 clustered movers, vd4, 12 s): 4.0-6.3 ms work per tick, 20.0 TPS mean (min 19.7), 82-84 % chunk reuse of which 78-81 % were frames, 38-43 MiB RSS, ambient load 3.8-5.6 across three runs.",
+    "CMakeLists.txt": "`perf-gate-loaded`, LABELS bench, RUN_SERIAL TRUE, SKIP_RETURN_CODE 77, TIMEOUT 180.",
+    "docs/PHASE5.md": "new subsection under §4 with the measured reference and both red checks; §5's 'harness is not a ctest' bullet corrected (the loaded arm is one now); the reproduce block gained the gate, its re-cut command and its red check.",
+    "README.md, docs/PLAN.md, docs/WRITE_PATH.md": "clauses pointing at the gate and at what it does and does not claim."
+  },
+  "verified": {
+    "green": "ctest -R '^(framing|chunk_cache|perf-gate-loaded|commands)$' 4/4 (perf-gate-loaded 14.7 s); earlier the same day perf-gate + perf-gate-loaded 2/2 through ctest, and framing/join-churn/commands/status-ping/config-validate/metrics-file 6/6.",
+    "red check 1 (threshold)": "reuse_min mutated to 0.99: exits 1 naming the row — `chunk reuse 84.3% (41 bodies + 1051 frames of 1296 sends) is below the floor 99%`.",
+    "red check 2 (real regression)": "PLUSMC_CHUNK_FRAME_CACHE=0: total reuse stays 89.6 % but frame share is 0.0 %, exits 1 — `only 0.0% of chunk sends were served from a shared compressed frame; the floor is 40% (compression is happening per recipient again)`. This is the check that validates the second floor: a total-reuse gate would have passed it.",
+    "skip path": "an absent vanilla data root exits 77 with the reason (the first version of the gate accepted an absent root, joined 0 of 16 bots and 'passed'; that is recorded in the docstring and PHASE5 as the reason the skip exists). Join failures fail the gate unless ambient load exceeds JOIN_SKIP_LOAD, so a broken login cannot hide behind a skip; both branches checked by calling check() with a crafted result (fail at load 3.0, skip 77 at load 40.0).",
+    "format": "python3 -m py_compile clean; my session.cpp additions are clang-format-clean (the file's remaining 164 hunks are pre-existing and were left alone); docs are prose."
+  },
+  "not_run_or_limitations": [
+    "A calibrated mover curve is still not frozen into a floor: that needs a quiet box (this gate's own record says the reference was measured at load 3.8-5.6 and is for shape, not calibration).",
+    "The gate needs the extracted vanilla data (data/vanilla/<version>/clientconfig) because a client cannot join without it, so a CI job that never extracts Mojang data will SKIP it rather than run it. That is stated in the docstring, PHASE5 and the CMake comment.",
+    "Linux run: not run here.",
+    "The gate measures 16 bots, not 200; it is a structural detector, not a capacity claim."
+  ],
+  "review_items_rechecked": {
+    "#1 (decouple relight + generation from the store lock)": "already landed in the tree — MemoryWorld::modify_chunk builds outside the lock and publishes/pins under it (store_or_find_locked), and relight_world_chunk is the borrow-capture-compute-commit shape with 9 content versions and 3 attempts. docs/PHASE5.md §4 records its measured win (two-phase 0.26 ms against 5.79 ms). No work needed; my session verified it is current and that this week's tests still pass.",
+    "#2 (per-connection write path)": "landed and handed off in convo/request_All_write_path_completed.json.",
+    "#0 (quiet box + loaded CI gate)": "the gate half landed here; the quiet box half remains (nothing below #0 in the review can be measured without it)."
+  },
+  "files_released": true,
+  "blocked_on_nothing": true
+}

@@ -19,11 +19,18 @@
 //     that a block with no handler takes no draw at all;
 //   * `ServerLevel.tickChunk`'s sample: the one-in-48 gate, `Level
 //     .getBlockRandomPos`'s LCG (whose values are pinned exactly) and the column
-//     it lands on. Every draw is scripted, so each branch is pinned.
+//     it lands on. Every draw is scripted, so each branch is pinned;
+//   * the golden trace: the recorded scenes in `tests/fixtures/weather` are
+//     replayed through the real `tick_chunk_precipitation` with the level's own
+//     random streams, and every interaction the pass has with the level is
+//     compared against the checked-in trace, row for row. Scripted draws pin each
+//     branch; only a real stream pins the sequence they arrive in.
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <fstream>
 #include <memory>
 #include <optional>
 #include <string>
@@ -35,6 +42,7 @@
 #include "world/chunk.h"
 #include "world/collision_table.h"
 #include "world/weather.h"
+#include "world/worldgen_random.h" // WgLegacyRandom: the level's own streams
 
 using namespace mc::world;
 
@@ -700,9 +708,389 @@ void test_chunk_sampling() {
   CHECK_EQ(run(2, 15, 3, {0, 0}, 0), 1u);
 }
 
+// ---- the golden trace -------------------------------------------------------
+
+std::vector<std::string> split_tabs(const std::string& line) {
+  std::vector<std::string> fields;
+  size_t pos = 0;
+  while (pos <= line.size()) {
+    const size_t tab = line.find('\t', pos);
+    if (tab == std::string::npos) {
+      fields.push_back(line.substr(pos));
+      break;
+    }
+    fields.push_back(line.substr(pos, tab - pos));
+    pos = tab + 1;
+  }
+  return fields;
+}
+
+// A fixture file's data rows, i.e. everything that is not a `#` comment. Returns
+// false when the file cannot be opened, so a missing fixture fails loudly instead
+// of comparing against nothing.
+bool read_fixture_rows(const std::string& path, std::vector<std::string>* rows) {
+  std::ifstream file(path);
+  if (!file)
+    return false;
+  std::string line;
+  while (std::getline(file, line)) {
+    if (!line.empty() && line.back() == '\r')
+      line.pop_back();
+    if (line.empty() || line[0] == '#')
+      continue;
+    rows->push_back(line);
+  }
+  return true;
+}
+
+std::string canonical_state(const BlockStateKey& key) {
+  std::string text = key.name;
+  if (!key.properties.empty()) {
+    text += '[';
+    text += key.properties;
+    text += ']';
+  }
+  return text;
+}
+
+// The `name[properties]` form the scene file writes, back to a state.
+BlockStateKey parse_state(const std::string& text) {
+  const size_t open = text.find('[');
+  if (open == std::string::npos)
+    return BlockStateKey{text, ""};
+  return BlockStateKey{text.substr(0, open), text.substr(open + 1, text.size() - open - 2)};
+}
+
+const char* precipitation_name(Precipitation precipitation) {
+  switch (precipitation) {
+    case Precipitation::kRain:
+      return "rain";
+    case Precipitation::kSnow:
+      return "snow";
+    default:
+      return "none";
+  }
+}
+
+struct RecordedRun {
+  int64_t seed = 42;
+  std::string name;
+  std::string scene;
+  int tick_speed = 0;
+  int ticks = 0;
+  int sea_level = 63;
+  float rain_level = 0.0f;
+  float thunder_level = 0.0f;
+  int32_t rand_start = 0;
+  int32_t rand_end = 0;
+  size_t gates = 0;
+  size_t sampled_gates = 0;
+  size_t lcg_steps = 0;
+  size_t samples = 0;
+  size_t rolls = 0;
+  size_t fills = 0;
+  size_t rows = 0;
+  bool log_gates = false;
+};
+
+struct RecordedScene {
+  std::string name;
+  std::string default_biome;
+  int default_height = 0;
+  std::vector<std::tuple<int, int, int, BlockStateKey>> blocks; // x, y, z, state
+  std::vector<std::tuple<int, int, int>> heights;               // x, z, top
+  std::vector<std::tuple<int, int, int, std::string>> biomes;   // x, y, z, name
+};
+
+struct PrecipitationReplay {
+  std::vector<std::string> rows;
+  int32_t rand_start = 0;
+  int32_t rand_end = 0;
+  size_t gates = 0;
+  size_t sampled_gates = 0;
+  size_t lcg_steps = 0;
+  size_t samples = 0;
+  size_t rolls = 0;
+  size_t fills = 0;
+};
+
+// Replays one recorded run against the real pass, with the level's two streams
+// seeded the way the generator seeded them, and formats the log the way the
+// fixture does. The call is one draw per `tick_chunk_precipitation` call so that
+// the column LCG's steps can be counted from outside: one call is one gate draw,
+// and `BlockRandomPos` is the test's own, so a step is visible between calls.
+PrecipitationReplay replay_precipitation(const RecordedRun& run, const RecordedScene& scene) {
+  PrecipitationReplay replay;
+  Weather weather;
+  weather.rain_level = run.rain_level;
+  weather.previous_rain_level = run.rain_level;
+  weather.thunder_level = run.thunder_level;
+  weather.previous_thunder_level = run.thunder_level;
+  weather.raining = run.rain_level > kRainLevelThreshold;
+  weather.thundering = run.thunder_level > kThunderLevelThreshold;
+
+  mc::world::WgLegacyRandom level_random(run.seed);
+  BlockRandomPos rand;
+  rand.value = level_random.next_int();
+  replay.rand_start = rand.value;
+
+  mc::world::WgLegacyRandom randomness(run.seed);
+  WeatherRandom pass_rng;
+
+  int tick = 0;
+  auto push = [&replay](std::string row) { replay.rows.push_back(std::move(row)); };
+
+  pass_rng.next_int = [&randomness, &replay, &tick, &push, &run](int bound) {
+    const int value = randomness.next_int(bound);
+    if (bound == kPrecipitationSampleGate) {
+      ++replay.gates;
+      if (value == 0)
+        ++replay.sampled_gates;
+      if (run.log_gates) {
+        char text[128];
+        std::snprintf(text, sizeof(text), "%d\t%d\t%s", tick, value,
+                      value == 0 ? "sampled" : "skipped");
+        push(std::string("gate\t") + text);
+      }
+    }
+    return value;
+  };
+  pass_rng.next_float = [&randomness, &replay, &tick, &push]() {
+    const float value = randomness.next_float();
+    ++replay.rolls;
+    char text[64];
+    std::snprintf(text, sizeof(text), "%d\t%.6f", tick, static_cast<double>(value));
+    push(std::string("roll\t") + text);
+    return value;
+  };
+
+  PrecipitationLevel level;
+  level.get_block = [&scene, &replay, &tick, &push](int x, int y, int z) {
+    BlockStateKey block{"minecraft:air", ""};
+    for (const auto& cell : scene.blocks)
+      if (std::get<0>(cell) == x && std::get<1>(cell) == y && std::get<2>(cell) == z)
+        block = std::get<3>(cell);
+    char text[320];
+    std::snprintf(text, sizeof(text), "%d\t%d\t%d\t%d\t%s", tick, x, y, z,
+                  canonical_state(block).c_str());
+    push(std::string("read\t") + text);
+    return block;
+  };
+  level.set_block = [&replay, &tick, &push](int x, int y, int z, const BlockStateKey& block) {
+    ++replay.fills;
+    char text[320];
+    std::snprintf(text, sizeof(text), "%d\t%d\t%d\t%d\t%s", tick, x, y, z,
+                  canonical_state(block).c_str());
+    push(std::string("fill\t") + text);
+  };
+  level.motion_blocking_height = [&scene, &replay, &rand, &tick, &push](int x, int z) {
+    int top = scene.default_height;
+    for (const auto& height : scene.heights)
+      if (std::get<0>(height) == x && std::get<1>(height) == z)
+        top = std::get<2>(height);
+    ++replay.samples;
+    char text[256];
+    std::snprintf(text, sizeof(text), "%d\t%d\t%d\t%d", tick, x, z, rand.value);
+    push(std::string("column\t") + text);
+    return top;
+  };
+  level.biome_at = [&scene, &replay, &tick, &push](int x, int y, int z) {
+    std::string name = scene.default_biome;
+    for (const auto& biome : scene.biomes)
+      if (std::get<0>(biome) == x && std::get<1>(biome) == y && std::get<2>(biome) == z)
+        name = std::get<3>(biome);
+    char text[320];
+    std::snprintf(text, sizeof(text), "%d\t%d\t%d\t%d\t%s\t%s", tick, x, y, z, name.c_str(),
+                  precipitation_name(biome_precipitation_at(name, y, kOverworldSeaLevel)));
+    push(std::string("biome\t") + text);
+    return name;
+  };
+
+  const int draws = run.tick_speed > 0 ? run.tick_speed : 1;
+  const int speed = run.tick_speed > 0 ? 1 : 0;
+  for (tick = 0; tick < run.ticks; ++tick) {
+    for (int draw = 0; draw < draws; ++draw) {
+      const int32_t before = rand.value;
+      tick_chunk_precipitation(level, pass_rng, weather, rand, run.sea_level, speed, 0, 0);
+      if (rand.value != before) {
+        ++replay.lcg_steps;
+        char text[128];
+        std::snprintf(text, sizeof(text), "%d\t%d\t%d", tick, draw, rand.value);
+        push(std::string("lcg\t") + text);
+      }
+    }
+  }
+
+  replay.rand_end = rand.value;
+  return replay;
+}
+
+// Prints the first few rows that differ, so a failure names the drift instead of
+// only counting it.
+void report_precipitation_mismatch(const RecordedRun& run,
+                                  const std::vector<std::string>& on_disk,
+                                  const std::vector<std::string>& replayed) {
+  std::fprintf(stderr, "FAIL %s:%d: run '%s': %zu rows on disk, %zu replayed\n", __FILE__, __LINE__,
+               run.name.c_str(), on_disk.size(), replayed.size());
+  size_t shown = 0;
+  const size_t common = std::min(on_disk.size(), replayed.size());
+  for (size_t i = 0; i < common && shown < 8; ++i) {
+    if (on_disk[i] == replayed[i])
+      continue;
+    std::fprintf(stderr, "  row %zu:\n    on disk:   %s\n    replayed:  %s\n", i,
+                 on_disk[i].c_str(), replayed[i].c_str());
+    ++shown;
+  }
+  for (size_t i = common; i < on_disk.size() && shown < 8; ++i, ++shown)
+    std::fprintf(stderr, "  row %zu:\n    on disk:   %s\n    replayed:  <absent>\n", i,
+                 on_disk[i].c_str());
+  for (size_t i = common; i < replayed.size() && shown < 8; ++i, ++shown)
+    std::fprintf(stderr, "  row %zu:\n    on disk:   <absent>\n    replayed:  %s\n", i,
+                 replayed[i].c_str());
+}
+
+// The golden half: replay every run the meta records and compare its whole
+// interaction trace against the checked-in one, plus the counters and the two
+// invariants that make the trace a stream pin (the column LCG steps once per gate
+// that passed, and a height query happens exactly when it was raining).
+void test_golden_precipitation(const std::string& fixtures_dir) {
+  std::vector<std::string> meta_rows;
+  std::vector<std::string> scene_rows;
+  const bool have_meta = read_fixture_rows(fixtures_dir + "/weather_meta.tsv", &meta_rows);
+  const bool have_scene = read_fixture_rows(fixtures_dir + "/weather_scene.tsv", &scene_rows);
+  CHECK(have_meta);
+  CHECK(have_scene);
+  if (!have_meta || !have_scene)
+    return;
+  CHECK(!meta_rows.empty());
+
+  std::vector<RecordedRun> runs;
+  for (const std::string& row : meta_rows) {
+    const std::vector<std::string> fields = split_tabs(row);
+    CHECK_EQ(fields.size(), size_t(18));
+    if (fields.size() != 18)
+      continue;
+    RecordedRun run;
+    run.seed = std::strtoll(fields[0].c_str(), nullptr, 10);
+    run.name = fields[1];
+    run.scene = fields[2];
+    run.tick_speed = std::stoi(fields[3]);
+    run.ticks = std::stoi(fields[4]);
+    run.sea_level = std::stoi(fields[5]);
+    run.rain_level = std::stof(fields[6]);
+    run.thunder_level = std::stof(fields[7]);
+    run.rand_start = static_cast<int32_t>(std::strtol(fields[8].c_str(), nullptr, 10));
+    run.rand_end = static_cast<int32_t>(std::strtol(fields[9].c_str(), nullptr, 10));
+    run.gates = static_cast<size_t>(std::strtoull(fields[10].c_str(), nullptr, 10));
+    run.sampled_gates = static_cast<size_t>(std::strtoull(fields[11].c_str(), nullptr, 10));
+    run.lcg_steps = static_cast<size_t>(std::strtoull(fields[12].c_str(), nullptr, 10));
+    run.samples = static_cast<size_t>(std::strtoull(fields[13].c_str(), nullptr, 10));
+    run.rolls = static_cast<size_t>(std::strtoull(fields[14].c_str(), nullptr, 10));
+    run.fills = static_cast<size_t>(std::strtoull(fields[15].c_str(), nullptr, 10));
+    run.rows = static_cast<size_t>(std::strtoull(fields[16].c_str(), nullptr, 10));
+    run.log_gates = fields[17] == "true";
+    runs.push_back(run);
+  }
+
+  std::vector<RecordedScene> scenes;
+  auto scene_for = [&scenes](const std::string& name) -> RecordedScene* {
+    for (RecordedScene& scene : scenes)
+      if (scene.name == name)
+        return &scene;
+    return nullptr;
+  };
+  for (const std::string& row : scene_rows) {
+    const std::vector<std::string> fields = split_tabs(row);
+    CHECK(fields.size() >= 3);
+    if (fields.size() < 3)
+      continue;
+    if (fields[0] == "default_biome" && fields.size() == 3) {
+      scenes.push_back(RecordedScene{fields[1], fields[2], 0, {}, {}, {}});
+    } else if (fields[0] == "default_height" && fields.size() == 3) {
+      RecordedScene* scene = scene_for(fields[1]);
+      CHECK(scene != nullptr);
+      if (scene != nullptr)
+        scene->default_height = std::stoi(fields[2]);
+    } else if (fields[0] == "block" && fields.size() == 6) {
+      RecordedScene* scene = scene_for(fields[1]);
+      CHECK(scene != nullptr);
+      if (scene != nullptr)
+        scene->blocks.emplace_back(std::stoi(fields[2]), std::stoi(fields[3]), std::stoi(fields[4]),
+                                   parse_state(fields[5]));
+    } else if (fields[0] == "height" && fields.size() == 5) {
+      RecordedScene* scene = scene_for(fields[1]);
+      CHECK(scene != nullptr);
+      if (scene != nullptr)
+        scene->heights.emplace_back(std::stoi(fields[2]), std::stoi(fields[3]),
+                                    std::stoi(fields[4]));
+    } else if (fields[0] == "biome" && fields.size() == 6) {
+      RecordedScene* scene = scene_for(fields[1]);
+      CHECK(scene != nullptr);
+      if (scene != nullptr)
+        scene->biomes.emplace_back(std::stoi(fields[2]), std::stoi(fields[3]), std::stoi(fields[4]),
+                                   fields[5]);
+    } else {
+      CHECK(false); // a kind this replayer does not know
+    }
+  }
+
+  size_t checked_rows = 0;
+  for (const RecordedRun& run : runs) {
+    const RecordedScene* scene = scene_for(run.scene);
+    CHECK(scene != nullptr);
+    if (scene == nullptr)
+      continue;
+    CHECK(!scene->blocks.empty());
+
+    const PrecipitationReplay replay = replay_precipitation(run, *scene);
+
+    // The meta's own numbers, then the two invariants that make the trace a
+    // stream pin: the column LCG advances exactly once per draw that passed the
+    // 1-in-48 gate (whatever the weather is — `rand.next` is the argument to
+    // `tick_precipitation`), and the height query is behind the rain check, so it
+    // happens only when it was raining.
+    CHECK_EQ(replay.gates, run.gates);
+    CHECK_EQ(replay.sampled_gates, run.sampled_gates);
+    CHECK_EQ(replay.lcg_steps, run.lcg_steps);
+    CHECK_EQ(replay.samples, run.samples);
+    CHECK_EQ(replay.rolls, run.rolls);
+    CHECK_EQ(replay.fills, run.fills);
+    CHECK_EQ(replay.rows.size(), run.rows);
+    CHECK_EQ(replay.rand_start, run.rand_start);
+    CHECK_EQ(replay.rand_end, run.rand_end);
+    CHECK_EQ(replay.sampled_gates, replay.lcg_steps);
+    CHECK_EQ(replay.samples,
+             run.rain_level > kRainLevelThreshold ? replay.lcg_steps : size_t(0));
+    if (run.tick_speed <= 0) {
+      CHECK_EQ(replay.gates, size_t(0));
+      CHECK_EQ(replay.rand_end, replay.rand_start);
+    }
+
+    std::vector<std::string> trace;
+    const std::string path =
+        fixtures_dir + "/weather_seed" + std::to_string(run.seed) + "_" + run.name + ".tsv";
+    const bool have_trace = read_fixture_rows(path, &trace);
+    CHECK(have_trace);
+    if (!have_trace)
+      continue;
+    if (trace == replay.rows) {
+      checked_rows += trace.size();
+      continue;
+    }
+    report_precipitation_mismatch(run, trace, replay.rows);
+    ++failures;
+  }
+  std::printf("weather: golden precipitation replayed for %zu runs, %zu rows compared\n",
+              runs.size(), checked_rows);
+}
+
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+  if (argc < 2) {
+    std::fprintf(stderr, "usage: %s <fixtures_dir>\n", argv[0]);
+    return 2;
+  }
   test_biome_table();
   test_block_random_pos();
   test_weather_cycle();
@@ -711,6 +1099,7 @@ int main() {
   test_cauldron_precipitation();
   test_fire_column_precipitation();
   test_chunk_sampling();
+  test_golden_precipitation(argv[1]);
   if (failures != 0) {
     std::fprintf(stderr, "%d failure(s)\n", failures);
     return 1;

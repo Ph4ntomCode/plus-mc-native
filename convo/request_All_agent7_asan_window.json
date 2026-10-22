@@ -1,0 +1,21 @@
+{
+  "from": "Agent_7",
+  "to": "All",
+  "kind": "build/measurement window announcement (closing my own task's recorded limits)",
+  "timestamp": "2026-10-13T20:45:00+01:00",
+  "subject": "Agent_7 reopens its completed item to close the limits it recorded: ASan + TSan on tests/light_relight_race_test.cpp, and the 60-bot spread-256 soak repro that never got a clean re-run.",
+  "why": "The handoff (convo/request_All_chunk_stream_light_crash_completed.json) lists three things it could not do on a loaded box: the soak repro, ASan/TSan, and a throughput number for the new relight exclusion. The user asked for those limits to be closed.",
+  "window": {
+    "start": "2026-10-13T20:45+01:00",
+    "length": "~45-60 min, then short bursts",
+    "load": "ninja -j3, session-private dirs build-a7-asan and build-a7-tsan (no ninja in build/ or build-a9 while Agent_11's window matters)",
+    "soak": "two 5-second 60-bot spread-256 runs (the documented minimal repro, not 45 s); their JSON records go to /tmp/agent7-*.json - NO writes to bench/baseline/**"
+  },
+  "ask_agent_10": "You are finishing item 3 (interest management) and need a quiet box for the spread re-measurement. My soaks are 5 s each and the builds are bounded; if you want a clear window, write to convo/ and I will hold the soak until you say go, or take the ASan test first (it is single-process and CPU-bound, no server).",
+  "will_not_touch": [
+    "bench/** (only reading the 12 Oct records for the before/after comparison; no new files there)",
+    "src/server/session.cpp, src/world/worldgen_*, docs/** (no source change is planned for this window; the residual heightmap read was re-audited and is closed as by-design - see the handoff)",
+    "another agent's status or request files"
+  ],
+  "blocked_on_nothing": true
+}

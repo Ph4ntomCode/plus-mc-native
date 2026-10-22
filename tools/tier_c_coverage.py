@@ -30,8 +30,9 @@ feature, carver and structure dimensions read the generated registry tables
 living-entity dimension reads `living_entity_table.h` against the game's own
 `entity_types.tsv`. A dimension whose artifact were missing would measure 0 and
 say so on its own row rather than hiding the gap inside an average. The row's
-note then distinguishes a registry carried *and applied* (ore features) from
-one carried but not yet applied (carvers, structure pieces).
+note then distinguishes a registry carried *and applied* (the ore, scattered-ore,
+block-column, monster-room, freeze-top-layer, seagrass and fallen-tree features)
+from one carried but not yet applied (structure pieces).
 
 There is no canonical way to fold named categories into one percentage, so the
 ledger reports two and refuses to pretend either is *the* number:
@@ -154,13 +155,18 @@ def measure(repo, pack_version=PACK_VERSION):
     for key, subdir, label, artifact, note in [
         ("configured_features", "worldgen/configured_feature",
          "configured features", "src/world/worldgen_feature*.h",
-         "the registry is carried; the ore kind is applied (others carried-only)"),
+         "the registry is carried; ore, scattered ore, block column, monster room,"
+         " freeze top layer, seagrass, fallen tree, simple block, block pile, disk,"
+         " spring, tree and the three selector kinds are applied (the rest"
+         " carried-only)"),
         ("placed_features", "worldgen/placed_feature",
          "placed features", "src/world/worldgen_feature*.h",
-         "the registry is carried; placement runs for the applied kinds"),
+         "the registry is carried; every placement modifier the applied kinds"
+         " use runs"),
         ("carvers", "worldgen/configured_carver",
          "configured carvers", "src/world/worldgen_carver*.h",
-         "the registry is carried; carving is not applied yet"),
+         "the registry is carried and the cave/canyon overworld kinds carve"
+         " (the nether kind is table-carried only)"),
         ("structures", "worldgen/structure",
          "structures", "src/world/worldgen_structure*.h",
          "the registry is carried; pieces are not built yet"),

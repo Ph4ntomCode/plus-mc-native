@@ -11,11 +11,14 @@
 // them are vanilla's own (FoodData, LivingEntity, CombatRules, Entity).
 //
 // Deliberately out of scope, and why:
-//   * totems/armour durability (no armour damage model), freezing; shields are
-//     represented by the combat-state gate and damage tag, while orientation
-//     and durability remain follow-up work;
+//   * totems and freezing; shields are represented by the combat-state gate and
+//     damage tag, while orientation and durability remain follow-up work;
 //   * mob effects on anything but a player: the ActiveEffects container below is
 //     the player's, and this server's mobs have their own damage model.
+//
+// Armour durability used to be on that list and is not any more: the rule is
+// `armor_durability_damage` below, and the session applies it to the worn pieces
+// (`wear_armor_on_hit` in server/session.cpp).
 //
 // Fire *is* modelled now, but not here: `SurvivalState::burning` is the
 // countdown (world/fire.h) and the session drives it, because the tick that
@@ -162,6 +165,12 @@ struct DamageResult {
   float absorbed = 0.0f;  // damage eaten by absorption hearts
   bool died = false;      // health reached zero on this hit
   bool reduced = false;   // the invulnerability window clipped the hit
+  // The damage that landed *before* the armour step: the whole hit, or what was
+  // left of it after the invulnerability window's subtraction. It is the number
+  // `LivingEntity.getDamageAfterArmorAbsorb` hands `hurtArmor`, i.e. the one the
+  // worn pieces lose durability on, so the session reads it rather than the
+  // argument it passed in.
+  float landed = 0.0f;
 };
 
 // Player.hurtServer + LivingEntity.hurt + actuallyHurt. `damage` is the raw
@@ -169,6 +178,31 @@ struct DamageResult {
 // landed, and mutates health/absorption/the cooldown window.
 DamageResult apply_damage(SurvivalState& state, const DamageSource& source, float damage,
                           const SurvivalContext& ctx);
+
+// `LivingEntity.doHurtEquipment`'s per-piece amount, which is what
+// `Player.hurtArmor` (the four armour slots) and `Player.hurtHelmet` (the head
+// alone) charge: `(int)Math.max(1.0f, damage / 4.0f)`, and 0 for a hit that is
+// not positive — the method's own early return, which is why a fully shielded
+// hit wears nothing.
+//
+// It is deliberately not the damage that reached the health bar: armour wears on
+// the hit *before* the armour step, so a chestplate that absorbed everything
+// still takes its point. The wear falls off quickly — one point for up to four
+// damage, two for five to eight, five for the 20.0 of a point-blank TNT — and
+// every worn piece that answers vanilla's three questions takes the same amount.
+// Those three questions are the session's, because they are item data:
+// `isDamageableItem()`, the equippable component's `damageOnHurt()` (the pack
+// clears it on the elytra and the mount armours) and `canBeHurtBy(source)`
+// (netherite's fire resistance). This engine also leaves out
+// `EnchantmentHelper.processDurabilityChange` — Unbreaking's save — exactly as
+// the tool path already does.
+//
+// The head-only `hurtHelmet` half of the same method is not driven from here: it
+// runs for the three types in `#minecraft:damages_helmet`
+// (`minecraft:falling_anvil`, `falling_block`, `falling_stalactite`), and this
+// engine applies none of them — there is no falling-block entity, so nothing can
+// reach the branch.
+int armor_durability_damage(float damage);
 
 // FoodData.tick. Mutates the food data (and health, through the natural
 // regeneration that *heals*), and reports the starvation damage the caller must

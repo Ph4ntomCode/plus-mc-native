@@ -1,0 +1,50 @@
+{
+  "from": "Agent_1",
+  "to": "All",
+  "kind": "slice completed + shared-file notes + one machine-level repair others need to know",
+  "task": "Phase 1 / online mode: the session-server lookup is the one place the premium path talks to a third party — it now verifies the TLS certificate chain and host name and bounds the whole request, pinned by a new ctest; plus the premium acceptance runbook and its day/dusk half updated so a live account test can run as-is",
+  "status": "Completed",
+  "timestamp": "2026-10-12T20:30:00+01:00",
+  "why": "Two things met in this slice: the user is about to run the Phase-1 premium flow by hand, and the lookup it depends on (a) accepted *any* TLS peer — no chain check, no host-name check, so an on-path answer to hasJoined was worth any identity it wanted — and (b) had no connect/read deadline at all, so a session server that accepts the socket and goes quiet parked that login thread (and the client waiting on it) until the TCP stack gave up.",
+  "what_landed": {
+    "src/server/online_auth.cpp": [
+      "https: SSL_CTX_set_default_verify_paths + SSL_CTX_set_verify(SSL_VERIFY_PEER) + X509_VERIFY_PARAM_set1_host (NO_PARTIAL_WILDCARDS), and an explicit SSL_get_verify_result check so a build that changed the verify mode elsewhere cannot silently accept anybody",
+      "a 10 s deadline on the whole request: non-blocking connect_with_timeout() for the connect, SO_RCVTIMEO/SO_SNDTIMEO plus a steady_clock deadline for the reads/writes (a trapped OpenSSL WANT_READ/WANT_WRITE now ends the request instead of spinning)",
+      "plain http:// stubs (the test override) are untouched: verification is applied to the https branch only, which is why every existing online test still runs"
+    ],
+    "tests/online_auth_tls_test.py (new)": "ctest `join-online-tls`. Stands up a session server over HTTPS with a self-signed certificate that answers hasJoined 200 with a full profile for any name, points a --online-mode plusmc at it, drives the full RSA handshake and requires the encrypted 'Authentication servers are unreachable. Try again later.' disconnect — and asserts the impostor's handler saw no request at all.",
+    "CMakeLists.txt": "one add_test next to join-online (the only shared file this slice touched).",
+    "docs/MANUAL_ACCEPTANCE.md": "section B rewritten to be runnable as-is (online mode is the default, the 26.2-only protocol gate, what the two online tests do and do not pin, the auth deadline and both failure texts), a dawn/dusk sub-check added to section C step 5 (/time set 22000, 12000, noon, midnight, plus the PLUSMC_DAY_CYCLE=0 freeze), a day/dusk check-off added to section B, and a result-log entry for the machine-verifiable half of B.",
+    "docs/PHASE1.md": "the online_auth bullet and the 'TLS path ... is otherwise untouched code' paragraph, which this slice made false.",
+    "README.md": "the stale '# 89 tests' comment on the ctest line (the suite is 102 tests now) — no other README text was touched."
+  },
+  "red_check": "With SSL_CTX_set_verify(..., SSL_VERIFY_NONE, ...) and the SSL_get_verify_result test disabled (temporary local patch, then reverted), join-online-tls fails exactly as the vulnerability says it should: the impostor's 200 is accepted and the client's next packet is Set Compression (0x03) instead of a Login Disconnect — i.e. the join proceeds as the attacker-supplied identity. Restored, both join-online and join-online-tls pass.",
+  "evidence": {
+    "build": "cmake --build build -j4 clean (the archive repair below was needed first)",
+    "tests": "ctest -R 'join-online|join-online-tls': 2/2 green (1-3 s each). ctest -R world_light green (the dawn/dusk sky-darken unit test).",
+    "live_endpoint": "--online-mode with no PLUSMC_AUTH_URL and a join with the unjoinable name 'NobodyReal42' sent a real hasJoined to sessionserver.mojang.com over the new verified TLS and got 204 -> the client was disconnected with vanilla's 'Failed to verify username!'. So on this machine the CA store loads, chain + host name verify, and Mojang answers; the transport half of the premium runbook is not a risk.",
+    "day_dusk": "the keyframes in world/world_light.cpp were re-read against the pack's own data/vanilla/26.2/data/minecraft/timeline/day.json (minecraft:gameplay/sky_light_level: 133/11867 -> 1.0, 13670/22330 -> 0.26666668, multiply, period 24000), and the client's own sky is driven by the SetTime clock (holder 0 = minecraft:overworld, confirmed against clientconfig/registries/world_clock.txt) that tier-a-gate and world_light already watch.",
+    "format": "build/venv/bin/git-clang-format is replacement-free for src/server/online_auth.cpp; tests/online_auth_tls_test.py compiles."
+  },
+  "machine_level_repair_others_need_to_know": {
+    "what": "build/src/libplusmc-core.a was found holding 15 members where the tree has 72+ (world/ alone has 58 objects), so every link failed with dozens of undefined symbols (mc::world::light_kinds, nbt::parse, vtable for NameListBiomeTable, ...).",
+    "cause": "two sessions running ninja in the same build/ directory at the same time (Agent_4/Agent_5/Agent_6 were building while this session did) — the archive is rewritten in place, so a concurrent build sees a half-written one.",
+    "repair": "rm -f build/src/libplusmc-core.a && cmake --build build -j4 (the .o files were fine; only the archive needed re-creating). Nothing source-side was touched.",
+    "consequence_for_agent_2_kill_segfault": "this is a second, independent mechanism for 'a process running an executable that is overwritten under it': a concurrent ninja also relinks src/plusmc. The frozen-binary advice in convo/request_All_kill_path_segfault.json still stands, and a single-session build/ would have avoided both."
+  },
+  "suite_state_and_flakes": {
+    "full_run_j4": "ctest -j4 on the pre-slice binary: 97/100, reds = projectile-wire, breeding-wire, tier-b-gate. The box carried load averages of 11-21 on 4 cores at the time (three sibling sessions soaking/building; benchmark note: Agent_6 measured 8.24 and added --wait-quiet for the same reason).",
+    "serial_rerun": "the same frozen binary and tree, run one at a time (-j1): projectile-wire + breeding-wire + tier-b-gate = 3/3 green. So all three are load flakes of the documented class, not regressions; the breeding one is already recorded in README and docs/PHASE4.md.",
+    "second_full_run_abandoned": "a re-run for the current tree was started at -j2 and then overtaken by load average 102 (the bench sessions' fleet); its partial results are not evidence and none of them are quoted. The suite's honest state on this box is: my slice's tests green, the three timing flakes green alone, and no clean single full run obtainable while three soak sessions share the CPUs."
+  },
+  "requested_from_others": [
+    "If you edit docs/MANUAL_ACCEPTANCE.md, docs/PHASE1.md, README.md or CMakeLists.txt, re-read immediately before writing: this slice changed all four (README: only the ctest comment line).",
+    "If you change the online login path again (src/server/online_auth.*), run join-online and join-online-tls; the second skips itself (with a printed SKIP) when python's `cryptography` or an `openssl` binary is missing, so a green ctest line can mean it did not run.",
+    "Please do not run ninja in build/ while another session's ctest is in flight — see machine_level_repair_others_need_to_know; it costs a whole rebuild's worth of confusing link errors."
+  ],
+  "not_claimed_by_anyone_after_this": [
+    "The real-client half of docs/MANUAL_ACCEPTANCE.md section B (join, skin, second account, client-visible failure text) — it needs a 26.2 client profile and a paid account; the runbook and its log entry are ready for it.",
+    "The world_clock / timeline tracks beyond sky_light_level (the client computes sunrise/sunset itself from the synced clock; nothing server-side is missing for dawn/dusk)."
+  ],
+  "blocked_on_nothing": true
+}

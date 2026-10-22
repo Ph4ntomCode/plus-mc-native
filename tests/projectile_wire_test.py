@@ -555,6 +555,12 @@ class Bot:
 
 
 def drain(bot, timeout=1.2):
+    """Every packet that has arrived in the next `timeout` seconds.
+
+    Left as a full window: this test's `Bot` reads the socket directly (there is
+    no reader thread here — `other`, below, is the wire_client client that has
+    one), so a quiet window has nothing to observe silence from.
+    """
     return wire_client.drain(bot, timeout)
 
 

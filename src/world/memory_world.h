@@ -5,13 +5,14 @@
 // generates terrain on the fly but needs somewhere to persist block mutations;
 // MemoryWorld owns that generation and stores any modified chunk in an
 // in-memory map.  Without a generator the fabrication is the void air column
-// (void_chunk.cpp's world-side twin); with one it is the noise stage's real
-// terrain (world/generated_chunk.h).  The difference reaches every read that
+// (void_chunk.cpp's world-side twin); with one it is the post-carver
+// overworld column (world/generated_chunk.h).  The difference reaches every read that
 // used to answer "generated air": with a generator an unstored position is
 // terrain the world has not needed yet, so `has_chunk` says it is there and a
 // write builds it before applying.
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -19,6 +20,7 @@
 #include <optional>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 
 #include "world/chunk.h"
 #include "world/container.h"
@@ -28,14 +30,31 @@ namespace mc::world {
 
 class WgOverworldGenerator;
 
+// How many columns the store may hold, as a count and/or as a byte estimate
+// (`Chunk::estimated_bytes`). A zero in either field means that dimension is not
+// bounded, so a host can say "4096 columns", "2 GiB", or both.
+//
+// This is the knob the per-view memory measurements turned into: the default
+// (4096 columns, no byte ceiling) is what made a spread-256 population plateau
+// at ~2 GB on this engine, and a byte ceiling is the number a host actually
+// plans with — 4096 columns is ~1.9 GB for full-height overworld columns and a
+// fraction of that for the void mode's air columns, which is exactly the kind of
+// surprise a byte budget removes. `main.cpp` reads it from
+// PLUSMC_CHUNK_BUDGET_COLUMNS / PLUSMC_CHUNK_BUDGET_MB.
+struct ChunkBudget {
+  std::size_t columns = 4096;
+  std::size_t bytes = 0; // decimal bytes; 0 = this dimension is unbounded
+};
+
 class MemoryWorld : public WorldInterface {
 public:
   // `generator` is the overworld noise stage, when this world has one
   // (--worldgen).  The type lives in world/worldgen_chunk.h, which is why it
   // is passed as an incomplete shared_ptr here; the .cpp owns the bridge.
   MemoryWorld(int min_section_y = -4, int section_count = 24,
-              std::shared_ptr<const WgOverworldGenerator> generator = nullptr)
-      : min_section_y_(min_section_y), section_count_(section_count),
+              std::shared_ptr<const WgOverworldGenerator> generator = nullptr,
+              ChunkBudget budget = {})
+      : budget_(budget), min_section_y_(min_section_y), section_count_(section_count),
         generator_(std::move(generator)) {}
 
   // Whether this world fabricates real terrain (rather than air) at positions
@@ -51,7 +70,7 @@ public:
   // and is not stored — the first write to the position (or the send path's
   // relight, which takes a live reference) is what puts it in the map.
   std::optional<Chunk> load_chunk(int cx, int cz) const override;
-  std::optional<std::reference_wrapper<Chunk>> modify_chunk(int cx, int cz) override;
+  std::optional<ChunkLease> modify_chunk(int cx, int cz) override;
   bool set_block_state(int cx, int cz, int x, int y, int z, const BlockStateKey& key) override;
 
   int min_section_y() const override {
@@ -99,6 +118,50 @@ public:
   // WorldInterface::light_level).
   int light_level(LightLayer layer, int x, int y, int z) const override;
 
+  // The ring's warm pass (world/world_interface.h): build the column under the
+  // store's own two phases and hand out no lease. Deliberately *not* routed
+  // through `has_chunk`/`modify_chunk`: this is not a borrow, and a caller that
+  // instruments borrows (tests/light_relight_race_test.cpp) must not see one.
+  void ensure_chunk_stored(int cx, int cz) override;
+  // Whether the column is *in the map* — the one answer that separates "this
+  // world would build it" from "this world has built it" (world_interface.h).
+  // A generated column nobody has stored is not here, which is exactly what the
+  // stream path's `stored` question wants: it is about to be built, and the
+  // caller should ask the pool rather than pay for it inline.
+  bool has_stored_column(int cx, int cz) const override {
+    std::lock_guard<std::recursive_mutex> lock(mu_);
+    return chunks_.find(key(cx, cz)) != chunks_.end();
+  }
+  // Every generation, stored or lost to a publish race (world_interface.h).
+  uint64_t generated_columns() const override {
+    return generated_columns_.load(std::memory_order_relaxed);
+  }
+
+  // The light-input version (world/world_interface.h): a column's version moves
+  // on every write that lands on it, so a relight that copied the column can
+  // tell whether its copy is still what the store holds. A column nobody has
+  // written to keeps the version it was first asked for; a column that is not
+  // resident answers 0 (air, as the ring reads it), and so does the instant
+  // before a fresh column is first asked for — never a version another read
+  // returned, because `next_content_version_` only counts up.
+  //
+  // The one write it cannot see is a caller writing straight through a borrowed
+  // `Chunk` (`modify_chunk`'s lease, `chunk_cache_test.cpp` does this). That is
+  // deliberate: the hook is for the relight, and every write the *server* makes
+  // goes through `set_block_state` — the tick, the commands and the break/place
+  // path all do, with `LightWorld` in front of this store recording them. A
+  // caller that writes through a lease and then relies on this version is the
+  // one shape it does not cover, and it is not a shape the engine has.
+  uint64_t chunk_content_version(int cx, int cz) const override;
+  // This store's identity, for the relight's cross-call copy reuse
+  // (world/world_interface.h's `content_store_token`). Minted from a
+  // process-wide counter, so a destroyed store's number is never handed to the
+  // next one — which is what keeps a test's successive worlds apart even when
+  // the allocator reuses the address.
+  uint64_t content_store_token() const override {
+    return store_token_;
+  }
+
   // Whether a column is "there": stored, or — with a generator — terrain this
   // world would fabricate on demand.  In the void mode an unmodified chunk is
   // generated air, so a caller that only asks whether anything is there gets an
@@ -129,11 +192,63 @@ public:
   std::vector<std::shared_ptr<BlockContainer>> live_containers() const override;
 
   // Drops every cached (possibly mutated) column. Used by tests and by a
-  // future world-import path.
+  // future world-import path. This *does* drop mutations: the map is the only
+  // copy MemoryWorld keeps (there is no region file to write back to), which is
+  // exactly why the eviction policy below does not throw a written column away
+  // unless there is nothing else to take.
   void clear() {
-    std::lock_guard<std::mutex> lock(mu_);
+    std::lock_guard<std::recursive_mutex> lock(mu_);
     chunks_.clear();
     lru_tick_.clear();
+    mutated_.clear();
+    // No pins can be outstanding here: a lease outlives the call at the
+    // caller's peril (it would be pointing into a map that is gone), which is
+    // the same rule `clear()` has always had.
+    pin_counts_.clear();
+    content_version_.clear();
+    resident_bytes_ = 0;
+  }
+
+  // --- the store's own budget (docs/PHASE5.md §4, "Per-view memory") --------
+  // What the store is holding — columns, their estimated bytes, and how many of
+  // them carry a write this world cannot regenerate — and what its ceiling is.
+  // A budget nobody can read is a budget nobody can test: tests/chunk_cache_test
+  // .cpp asserts the count stays bounded while the written column survives, and
+  // the fan-out soaks report the occupancy through the metrics line so the
+  // plateau's cause is visible from the host rather than only as RSS.
+  std::size_t resident_columns() const override;
+  std::size_t resident_bytes() const override;
+  std::size_t columns_with_writes() const override;
+  // Every insertion into the map since construction (world_interface.h): the
+  // counter a budget cannot make smaller. `clear()` does not reset it either —
+  // it says how much this store has built, not what it is holding.
+  uint64_t columns_stored() const override {
+    return columns_stored_.load(std::memory_order_relaxed);
+  }
+  // Releases the regenerable columns when nothing is watching (see the note on
+  // WorldInterface::release_idle_columns): the LRU order says which ones were
+  // streamed longest ago, and the written set is kept whatever `keep` says.
+  std::size_t release_idle_columns(std::size_t keep) override;
+  const ChunkBudget& budget() const {
+    return budget_;
+  }
+  // The ceiling itself: 4096 columns, the same budget AnvilWorld's live map
+  // uses. At this engine's ~460 KB per expanded column (measured, docs/PHASE5.md
+  // §4) that is ~1.9 GB, and it is what a population whose views add up to more
+  // than that plateaus at. Public because it is part of what a test asserts
+  // against and part of the number a host has to plan for.
+  static constexpr std::size_t kChunkBudget = 4096;
+
+  // The light engine's exclusion (world/world_interface.h): the relight borrows
+  // nine live columns and writes one of them, so it must hold the same mutex
+  // every reader here takes — for the whole borrow-and-write, not per column.
+  // Re-entrant, because the relight's own borrows come straight back through
+  // `has_chunk`/`modify_chunk` below.
+  void lock_relight() override {
+    mu_.lock();
+  }
+  void unlock_relight() override {
+    mu_.unlock();
   }
 
 private:
@@ -144,7 +259,18 @@ private:
   // lock) stores it
   // or answers with the column that won the race.
   Chunk* stored_chunk(int cx, int cz);
-  Chunk* store_or_find_locked(int64_t k, Chunk&& fresh);
+  // `incoming_bytes` is the fresh column's `Chunk::estimated_bytes`, passed in
+  // because the byte ceiling has to be checked against what is *about* to be
+  // stored — evicting after the fact would leave the store over it for as long
+  // as it took to notice.
+  Chunk* store_or_find_locked(int64_t k, Chunk&& fresh, std::size_t incoming_bytes);
+  // Whether storing one more column of `incoming_bytes` would pass either
+  // ceiling. Both dimensions are opt-in: a zero field is unbounded.
+  bool over_budget_locked(std::size_t incoming_bytes) const;
+  // Whether the store is over a ceiling *right now*: the warning's episode state
+  // (`over_budget_warned_`) clears on this question, not on a borrow ending —
+  // see the note in `release_pin`.
+  bool over_budget_now_locked() const;
   // The fresh column a storing path stores when there is none: generated
   // terrain when this world has a generator, the air column otherwise.
   Chunk fresh_chunk(int cx, int cz) const;
@@ -152,12 +278,43 @@ private:
   // the column without storing it.
   Chunk generate_chunk(int cx, int cz) const;
 
+  // --- the borrow handle (world/world_interface.h's `ChunkLease`) -----------
+  // A lease over a stored column: the key is pinned in `pin_counts_` and the
+  // lease's release callback unpins it. `borrow_chunk_locked` is the body both
+  // the public `modify_chunk` and `set_block_state` go through, so every path
+  // that hands out or writes a live `Chunk*` is a path that pinned it first.
+  // `stored_chunk` (which returns a raw pointer for the storing paths) is the
+  // one deliberate exception and says so in its own note: its caller either
+  // takes the pin immediately afterwards or is about to publish a *new* column,
+  // which no eviction can reach because the pin is taken with the store lock
+  // held and nothing between the two calls can evict.
+  std::optional<ChunkLease> borrow_chunk_locked(int64_t k);
+  void release_pin(int64_t k);
+  static void release_pin_cb(void* ctx, int64_t k);
+
+  // Removes one column, keeping every index that mentions it in step. The two
+  // places that erase (`evict_if_needed_locked`, `release_idle_columns`) are
+  // this one call, so `resident_bytes_` cannot drift from the map.
+  void erase_column_locked(int64_t k);
+  // The version of a resident column, minted on first ask. Callers hold `mu_`.
+  uint64_t version_locked(int64_t k) const;
+  // Re-estimates one resident column (`Chunk::estimated_bytes`) and moves the
+  // sum by the difference. Called on the paths that can *grow* a column after it
+  // was stored — a block write, and any borrow (the relight's light arrays and a
+  // heightmap's lazy refresh both land on a borrowed column) — because the
+  // alternative is a budget that counts a column at its birth size forever and
+  // under-reports exactly the columns the light engine filled in (the ~100 KB of
+  // light arrays a full-height column gains after it is stored).
+  void note_column_bytes_locked(int64_t k);
+
   // Registers a live container under every position it occupies (callers hold
   // the lock).
   void register_container_locked(const std::shared_ptr<BlockContainer>& c);
   void unregister_container_locked(const BlockContainer& c);
 
-  mutable std::mutex mu_;
+  // Re-entrant: `lock_relight` above holds it across a relight whose borrows
+  // re-enter the same accessors (see its note).
+  mutable std::recursive_mutex mu_;
   // Not `mutable`: a const read only reads it (the copy a caller escapes with is
   // `Chunk::snapshot`, chunk.h), so the compiler keeps `get_block_state`, the
   // light and biome reads and `has_chunk` from writing into a stored column. The
@@ -165,10 +322,52 @@ private:
   std::unordered_map<int64_t, Chunk> chunks_;
   // Live containers by absolute block position (see container_at).
   std::map<BlockPosKey, std::shared_ptr<BlockContainer>> containers_;
-  // LRU eviction for unbounded worlds (same budget as AnvilWorld: 4096).
+  // LRU eviction for unbounded worlds (same budget as AnvilWorld: kChunkBudget).
   mutable std::unordered_map<int64_t, uint64_t> lru_tick_;
   mutable uint64_t lru_clock_ = 0;
-  static constexpr size_t kMaxChunks = 4096;
+  // Every key that has been written through `set_block_state` — the columns
+  // this world cannot regenerate. See `evict_if_needed_locked`.
+  std::unordered_set<int64_t> mutated_;
+  // Outstanding borrows per key. A key with a count is never evicted and is
+  // never released by the idle release: someone is holding a `Chunk*` into it.
+  // A count (rather than a set) because the same column can be borrowed twice
+  // in one call stack — the relight borrows its centre while a ring entry is
+  // already holding a neighbour's lease, and a re-entrant path may borrow the
+  // same column once per nesting level.
+  std::unordered_map<int64_t, int> pin_counts_;
+  // What each resident column is counted at (`Chunk::estimated_bytes`), and the
+  // sum of the values, so the byte budget can ask "am I over?" without walking
+  // the map (the walk would be ~470 KB of columns per insert at scale, which is
+  // the cost this store exists to avoid). Per key as well as in total because
+  // the sum has to be *moved* when a column grows.
+  std::unordered_map<int64_t, std::size_t> chunk_bytes_;
+  std::size_t resident_bytes_ = 0;
+  // The light-input versions (world/world_interface.h's `chunk_content_version`),
+  // per resident column, and the counter they are minted from. Kept beside the
+  // bytes rather than in `Chunk` because a column leaves and re-enters the map:
+  // an evicted column is dropped here too, and a rebuild mints a *new* number
+  // (the counter only counts up), so a relight holding the old one can never
+  // mistake the rebuilt column for the one it copied.
+  mutable std::unordered_map<int64_t, uint64_t> content_version_;
+  mutable uint64_t next_content_version_ = 1;
+  // This store's identity (world/world_interface.h's `content_store_token`).
+  static uint64_t mint_store_token();
+  const uint64_t store_token_ = mint_store_token();
+  // Relaxed: this is a report counter, not a synchronisation point, and it is
+  // read only after the world has stopped being written.
+  mutable std::atomic<uint64_t> generated_columns_{0};
+  // Insertions into `chunks_`, i.e. columns this store has stored — cumulative
+  // across evictions and the idle release (world_interface.h's `columns_stored`).
+  // Relaxed for the same reason as the counter above: it is a report number, not
+  // a synchronisation point.
+  mutable std::atomic<uint64_t> columns_stored_{0};
+  // Whether the over-budget warning has already been logged for this episode.
+  // The state it reports (every unpinned resident is written, or everything
+  // resident is pinned) persists across inserts, so warning per insert would be
+  // a log-flood, and staying silent would hide it.
+  bool over_budget_warned_ = false;
+  // The ceiling, from the constructor (see `ChunkBudget`).
+  ChunkBudget budget_;
   int min_section_y_;
   int section_count_;
   // Null for the void world; set for --worldgen (see the class comment).
@@ -184,21 +383,20 @@ private:
     return it == chunks_.end() ? nullptr : const_cast<Chunk*>(&it->second);
   }
 
-  void evict_if_needed_locked() {
-    if (chunks_.size() < kMaxChunks)
-      return;
-    // Evict LRU entry (linear scan over ticks; hits only when full).
-    int64_t victim = 0;
-    uint64_t best = UINT64_MAX;
-    for (const auto& [k, tick] : lru_tick_) {
-      if (tick < best) {
-        best = tick;
-        victim = k;
-      }
-    }
-    chunks_.erase(victim);
-    lru_tick_.erase(victim);
-  }
+  // Evicts columns, down to the budget, when another one is stored.
+  //
+  // A column that has been written to is not regenerable — MemoryWorld has no
+  // region file, so the map is the world's only copy of that write (the
+  // `clear()` note above says the same) — while a column that has only been
+  // *sent* (the relight path's live reference stores one, see the class note on
+  // `load_chunk`) is exactly what `fresh_chunk` would build again. A column
+  // someone is *holding* (`pin_counts_`) is not a candidate at all: the caller
+  // has a `Chunk*` into it. So the victim is the least-recently-served column
+  // that is neither written nor pinned, and a written one is taken only when
+  // every unpinned resident is written, which the log says out loud. Loops,
+  // because a byte budget can need more than one victim for one insert.
+  // Defined in the .cpp so this header does not pull in the logger.
+  void evict_if_needed_locked(std::size_t incoming_bytes);
   static int64_t key(int cx, int cz) {
     // Pack two int32 coords into an int64 without UB (shifting a negative
     // signed value is UB). Cast through uint32 first, then reinterpret.

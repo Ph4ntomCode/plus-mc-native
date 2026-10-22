@@ -42,6 +42,8 @@ FLAG_DAMAGEABLE = 4
 FLAG_TOOL = 8
 FLAG_ALWAYS_EDIBLE = 16 # minecraft:food can_always_eat
 FLAG_SWORD = 32 # #minecraft:swords (Player.isSweepAttack's ItemTags.SWORDS test)
+FLAG_DAMAGE_ON_HURT = 64 # minecraft:equippable's damage_on_hurt (absent = true)
+FLAG_FIRE_RESISTANT = 128 # minecraft:damage_resistant against #minecraft:is_fire
 
 _TSV_HEADER = ("id\tname\tmax_stack_size\tmax_damage\tarmor\tarmor_toughness\tnutrition\t"
                "saturation\tconsume_ticks\tattack_damage\tattack_speed\tflags\t"
@@ -71,6 +73,44 @@ _COMPONENT_REGISTRY = "minecraft:data_component_type"
 
 def _component(components: dict, key: str):
     return components.get("minecraft:" + key)
+
+
+def damage_on_hurt_value(components: dict) -> bool:
+    """`Equippable.damageOnHurt()`: whether being hurt wears this item.
+
+    `LivingEntity.doHurtEquipment` asks the *equippable* component, and the
+    component's own default is true — so the flag is set for every equippable
+    item that does not carry an explicit `damage_on_hurt: false`. The 26.2 data
+    sets it false on exactly twelve items: the eleven mount/nautilus armours
+    (equippable slot `body`) and `minecraft:elytra` (slot `chest`). The elytra
+    is why the flag has to exist: it is damageable and sits in a player armour
+    slot, so a hard-coded "armour wears" would break it.
+    """
+    equippable = _component(components, "equippable")
+    if not equippable:
+        return False
+    return equippable.get("damage_on_hurt", True) is not False
+
+
+def fire_resistant_value(components: dict) -> bool:
+    """`ItemStack.canBeHurtBy`: the item's `minecraft:damage_resistant` against
+    the damaging type.
+
+    The component carries a damage-type *tag*, and the whole pack has only two:
+    sixteen `#minecraft:is_fire` (every netherite item) and one
+    `#minecraft:is_explosion` (`minecraft:nether_star`). Only the fire half is
+    carried as a flag, and the only item the missing half could ever apply to is
+    the nether star, which is equippable in the offhand and never wear-gated in
+    the first place — so the two readings agree on every item a player can wear
+    into a hit. A tag this table does not know is a loud failure rather than a
+    silently wrong flag.
+    """
+    resistant = _component(components, "damage_resistant") or {}
+    types = resistant.get("types")
+    if types not in (None, "#minecraft:is_fire", "#minecraft:is_explosion"):
+        raise SystemExit(f"minecraft:damage_resistant against {types!r} is not modelled "
+                         "(only #minecraft:is_fire is carried as a flag)")
+    return types == "#minecraft:is_fire"
 
 
 def armor_value(components: dict) -> int:
@@ -252,6 +292,10 @@ def rows_from_reports(reports: pathlib.Path, tags_dir: pathlib.Path):
             flags |= FLAG_ALWAYS_EDIBLE
         if name in swords:
             flags |= FLAG_SWORD
+        if damage_on_hurt_value(item_components):
+            flags |= FLAG_DAMAGE_ON_HURT
+        if fire_resistant_value(item_components):
+            flags |= FLAG_FIRE_RESISTANT
         remainder_item, remainder_count = use_remainder_value(item_components, items)
         cooldown_ticks, cooldown_group = use_cooldown_value(item_components)
         rows.append((int(meta["protocol_id"]), name, max_stack, max_damage,
@@ -368,6 +412,14 @@ def render_header(rows, component_ids: dict[str, int]) -> str:
         "// In #minecraft:swords. Player.isSweepAttack asks for this tag, so a",
         "// fully charged swing sweeps with a sword and nothing else.",
         "constexpr uint8_t kItemIsSword = 32;",
+        "// minecraft:equippable's damage_on_hurt (the component's own default when",
+        "// the field is absent). LivingEntity.doHurtEquipment wears a piece only",
+        "// when this is set: the pack clears it on the eleven mount/nautilus",
+        "// armours and on minecraft:elytra.",
+        "constexpr uint8_t kItemDamageOnHurt = 64;",
+        "// minecraft:damage_resistant against #minecraft:is_fire, i.e.",
+        "// ItemStack.canBeHurtBy's fire half (every netherite item).",
+        "constexpr uint8_t kItemFireResistant = 128;",
         "",
         "struct GeneratedItem {",
         "  const char* name;",

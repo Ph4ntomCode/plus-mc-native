@@ -17,7 +17,10 @@
 // the value straight through.
 #pragma once
 
+#include <array>
+#include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <vector>
 
@@ -29,6 +32,7 @@
 
 namespace mc::world {
 
+struct WgSurfaceRuleTree;
 // The block states the overworld noise stage can produce, in the order the
 // reference dump codes them (`noise_meta.tsv`).
 enum class WgNoiseBlock : uint8_t {
@@ -174,11 +178,34 @@ public:
     return cursor_;
   }
 
+  // `NoiseChunk.aquifer()` for the carver stage: the carve state at a cell is
+  // this aquifer's answer at density 0.0 (the game's own query).
+  WgAquifer& aquifer() {
+    return aquifer_;
+  }
+
+  // `MultiNoiseBiomeSource.getNoiseBiome` at a quart cell, memoised for this
+  // chunk. A biome is a pure function of the quart position and this chunk's
+  // climate caches, and the surface stage asks for the same quart cell up to
+  // 64 times (once per block it covers), so the KD-tree search behind
+  // `wg_select_biome` is worth not repeating. The table is a small direct-mapped
+  // cache: a collision only recomputes.
+  const char* biome_at_quart(int32_t quart_x, int32_t quart_y, int32_t quart_z);
+
 private:
+  struct BiomeMemoEntry {
+    int32_t x = 0;
+    int32_t y = 0;
+    int32_t z = 0;
+    const char* value = nullptr;
+  };
+  static constexpr size_t kBiomeMemoSlots = 512;
+
   WgChunkCursor cursor_;
   WgDensityGraph graph_;
   WgAquifer aquifer_;
   WgOreVeinifier ore_veins_;
+  std::array<BiomeMemoEntry, kBiomeMemoSlots> biome_memo_{};
 };
 
 // The overworld generator, as far as the noise stage goes: a seed, and then
@@ -186,6 +213,12 @@ private:
 class WgOverworldGenerator {
 public:
   explicit WgOverworldGenerator(int64_t seed) : seed_(seed), state_(seed) {}
+
+  // The shared surface rule tree, built on first use. `std::atomic_load`/`store`
+  // rather than a `once_flag`: the generator is copied (it has to stay copyable)
+  // and generation runs on several pool threads, so a rare duplicate build is
+  // preferable to a copy that will not compile. Both trees are the same tree.
+  std::shared_ptr<const WgSurfaceRuleTree> surface_rules() const;
 
   const WgRandomState& state() const {
     return state_;
@@ -228,6 +261,17 @@ public:
   // `out` holds `(kWgHeight / 16) * 64` names; one bare graph serves them all.
   void fill_biome_chunk(int32_t chunk_x, int32_t chunk_z, const char** out) const;
 
+  // The carved column and its biomes over one `NoiseChunk`. `fill_carved_chunk`
+  // builds a chunk for the terrain stages and leaves it there; the biome fill
+  // then builds a third graph over the same chunk-local caches for its 1,536
+  // climate samples. This entry keeps the terrain chunk alive for that fill, so
+  // the samples read the router and flat caches the surface and carve stages
+  // already warmed (the biome memo in front of them is the surface stage's own).
+  // A/B arm `PLUSMC_BIOME_CHUNK_REUSE=off` builds the separate graph
+  // `fill_biome_chunk` builds, on the same binary.
+  void fill_carved_chunk_with_biomes(int32_t chunk_x, int32_t chunk_z, uint8_t* out,
+                                     const char** biomes) const;
+
   // `NoiseBasedChunkGenerator.buildSurface` for one chunk: the noise stage is
   // filled into `out` first, then the surface stage rewrites it in place. The
   // codes are `world/worldgen_surface.h`'s `WgSurfaceBlock` (the first ten are
@@ -235,9 +279,34 @@ public:
   // single pass per chunk rather than per column.
   void fill_surface_chunk(int32_t chunk_x, int32_t chunk_z, uint8_t* out) const;
 
+  // The same column with `NoiseBasedChunkGenerator.applyCarvers` run over it:
+  // the surface output in `out` is rewritten in place by the biome's configured
+  // cave and canyon carvers. One `WgNoiseChunk` serves both stages, which is
+  // vanilla's own shape (`applyCarvers` is handed the same `NoiseChunk`
+  // `buildSurface` read): the carve state asks that chunk's aquifer at every
+  // cell it replaces, and the aquifer's caches, the wrapped router's flat
+  // caches and the biome memo are all warm from the noise fill and the surface
+  // rules by then. A second chunk would be correct — every read is pure — but
+  // cold, and its 4 x 4 x 8 aquifer lattice plus the router it wraps are most
+  // of the carve stage's cost. A/B arm `PLUSMC_CARVE_CHUNK_REUSE=off` builds
+  // the second chunk, which is what this entry point used to do.
+  void fill_carved_chunk(int32_t chunk_x, int32_t chunk_z, uint8_t* out) const;
+
 private:
+  // The two halves of `fill_carved_chunk`, split so one chunk can carry both:
+  // the noise fill and surface pass into `out`, then the carvers over the same
+  // `out` and the same chunk.
+  void fill_surface_with(WgNoiseChunk& chunk, int32_t chunk_x, int32_t chunk_z,
+                         uint8_t* out) const;
+  void carve_with(WgNoiseChunk& chunk, int32_t chunk_x, int32_t chunk_z, uint8_t* out) const;
+  // The biome cells through one chunk's own `biome_at_quart` (the memo and the
+  // graph `fill_biome_chunk` would otherwise rebuild).
+  void fill_biomes_with(WgNoiseChunk& chunk, int32_t chunk_x, int32_t chunk_z,
+                        const char** out) const;
+
   int64_t seed_ = 0;
   WgRandomState state_;
+  mutable std::shared_ptr<const WgSurfaceRuleTree> surface_rules_;
 };
 
 } // namespace mc::world

@@ -8,7 +8,10 @@ One bot joins, then:
   /tp 10 80 10 -> client gets PlayerPosition (0x48) entity teleport
 Each is also exercised via the Play chat_command packet (0x07).
 
-A second bot verifies that a SetTime broadcast reaches both players.
+A second bot verifies that a SetTime broadcast reaches both players, and then
+takes the cross-session commands: /gamemode, /tp (both forms), /damage and
+/kill aimed at the second client, each applied by that client's own session
+tick and asserted on that client's packet family.
 """
 
 import os, socket, struct, sys, time, re, subprocess, pathlib
@@ -422,6 +425,166 @@ def main():
         st1 = parse_set_time([b for p,b in p1 if p==0x71][0])
         assert st1 and st1[3]==6000
         print("  OK broadcast")
+
+        # --- cross-session commands ------------------------------------------
+        # Every command below changes state that belongs to *bot2's* own session
+        # (its game mode, its position, its health). The action is queued for
+        # that session and applied on bot2's next packet, so a real client's
+        # one-packet-per-tick clock is what resolves it; the reply travels back
+        # to bot the same way. Both clients are driven, and each step asserts
+        # the target's own packet family, not just the sender's feedback.
+        def pump(seconds=1.0):
+            """Drive both clients' ticks and return (bot pkts, bot2 pkts)."""
+            first, second = [], []
+            deadline = time.time() + seconds
+            while time.time() < deadline:
+                bot.send(0x21, bytes([1]))
+                bot2.send(0x21, bytes([1]))
+                first += drain(bot, 0.1)
+                second += drain(bot2, 0.1)
+            return first, second
+
+        def game_events(pkts):
+            """game_event (0x26): [u8 event][f32 value]."""
+            return [(b[0], struct.unpack(">f", b[1:5])[0]) for p, b in pkts if p == 0x26]
+
+        def positions(pkts):
+            """player_position (0x48): [varint teleport id][f64 x y z]..."""
+            out = []
+            for p, b in pkts:
+                if p != 0x48:
+                    continue
+                _, i = rd_varint(b, 0)
+                out.append(struct.unpack(">ddd", b[i:i + 24]))
+            return out
+
+        def healths(pkts):
+            """set_health (0x68): [f32 health][varint food][f32 saturation]."""
+            return [round(struct.unpack(">f", b[0:4])[0], 3) for p, b in pkts if p == 0x68]
+
+        def said(pkts, needle):
+            """Chat lines containing `needle`. A SystemChat is not always a
+            literal component — the death broadcast is a translatable one — so a
+            line `chat_text` cannot decode is skipped rather than failing the
+            step that is looking for a different line."""
+            out = []
+            for p, b in pkts:
+                if p != 0x79:
+                    continue
+                try:
+                    text = chat_text(b)
+                except AssertionError:
+                    continue
+                if needle in text:
+                    out.append(text)
+            return out
+
+        print("-> /gamemode creative CmdViewer (the other session applies it)")
+        send_chat("/gamemode creative CmdViewer")
+        a_pkts, b_pkts = pump(1.5)
+        assert said(a_pkts, "Set CmdViewer's game mode to Creative"), \
+            f"sender feedback missing: {[chat_text(b) for p, b in a_pkts if p == 0x79]}"
+        events = game_events(b_pkts)
+        assert (3, 1.0) in events, f"CmdViewer did not get change_game_mode creative: {events}"
+        print("  OK /gamemode <mode> <player> (GameEvent 3 = 1 at the target)")
+
+        print("-> /gamemode survival CmdViewer (back, for the damage step)")
+        send_chat("/gamemode survival CmdViewer")
+        a_pkts, b_pkts = pump(1.5)
+        assert said(a_pkts, "Set CmdViewer's game mode to Survival")
+        assert (3, 0.0) in game_events(b_pkts), game_events(b_pkts)
+        print("  OK /gamemode <mode> <player> back to Survival")
+
+        print("-> /tp CmdViewer 40 70 40 (target teleports)")
+        send_chat("/tp CmdViewer 40 70 40")
+        a_pkts, b_pkts = pump(1.5)
+        assert said(a_pkts, "Teleported CmdViewer to 40"), \
+            f"sender feedback missing: {[chat_text(b) for p, b in a_pkts if p == 0x79]}"
+        dests = positions(b_pkts)
+        assert any(abs(x - 40) < 1e-6 and abs(y - 70) < 1e-6 and abs(z - 40) < 1e-6
+                   for x, y, z in dests), f"target not moved: {dests}"
+        print("  OK /tp <player> <x> <y> <z>")
+
+        print("-> /tp CmdViewer (self to that player)")
+        send_chat("/tp CmdViewer")
+        a_pkts, b_pkts = pump(1.5)
+        assert said(a_pkts, "Teleported CmdTester to CmdViewer"), \
+            f"sender feedback missing: {[chat_text(b) for p, b in a_pkts if p == 0x79]}"
+        dests = positions(a_pkts)
+        assert any(abs(x - 40) < 1e-6 and abs(z - 40) < 1e-6 for x, y, z in dests), \
+            f"sender not moved to the target: {dests}"
+        print("  OK /tp <player>")
+
+        print("-> /give CmdViewer minecraft:diamond_sword 1")
+        send_chat("/give CmdViewer minecraft:diamond_sword 1")
+        a_pkts, b_pkts = pump(1.5)
+        assert said(a_pkts, "Gave 1 [minecraft:diamond_sword] to CmdViewer"), \
+            f"sender feedback missing: {[chat_text(b) for p, b in a_pkts if p == 0x79]}"
+        menus = [decode_container_content(b) for p, b in b_pkts if p == 0x12]
+        assert menus and menus[-1][2][36] == (964, 1), \
+            f"target inventory did not receive the sword: {menus[-1][2][36] if menus else None}"
+        print("  OK /give <player> (menu content at the target)")
+
+        print("-> /xp add CmdViewer 5 levels, then /xp query CmdViewer levels")
+        send_chat("/xp add CmdViewer 5 levels")
+        a_pkts, _ = pump(1.5)
+        assert said(a_pkts, "Gave 5 experience levels to CmdViewer"), \
+            f"sender feedback missing: {[chat_text(b) for p, b in a_pkts if p == 0x79]}"
+        send_chat("/xp query CmdViewer levels")
+        a_pkts, _ = pump(1.5)
+        assert said(a_pkts, "CmdViewer has 5 experience levels"), \
+            f"query reply missing: {[chat_text(b) for p, b in a_pkts if p == 0x79]}"
+        print("  OK /xp add and /xp query on the other player")
+
+        print("-> /effect give CmdViewer speed 10 1")
+        send_chat("/effect give CmdViewer speed 10 1")
+        a_pkts, b_pkts = pump(1.5)
+        assert said(a_pkts, "Applied Speed to CmdViewer"), \
+            f"sender feedback missing: {[chat_text(b) for p, b in a_pkts if p == 0x79]}"
+        assert has_pid(b_pkts, 0x84), \
+            f"target got no update_mob_effect: {[hex(p) for p, _ in b_pkts]}"
+        print("  OK /effect give <player> (update_mob_effect at the target)")
+
+        print("-> /effect clear CmdViewer speed")
+        send_chat("/effect clear CmdViewer speed")
+        a_pkts, b_pkts = pump(1.5)
+        assert said(a_pkts, "Removed Speed from CmdViewer"), \
+            f"sender feedback missing: {[chat_text(b) for p, b in a_pkts if p == 0x79]}"
+        assert has_pid(b_pkts, 0x4E), f"target got no remove_mob_effect: {[hex(p) for p, _ in b_pkts]}"
+        print("  OK /effect clear <player> (remove_mob_effect at the target)")
+
+        print("-> /enchant CmdViewer sharpness 2")
+        send_chat("/enchant CmdViewer sharpness 2")
+        a_pkts, b_pkts = pump(1.5)
+        assert said(a_pkts, "Applied enchantment") and said(a_pkts, "CmdViewer's item"), \
+            f"sender feedback missing: {[chat_text(b) for p, b in a_pkts if p == 0x79]}"
+        assert has_pid(b_pkts, 0x14), f"target's slot was not re-sent: {[hex(p) for p, _ in b_pkts]}"
+        print("  OK /enchant <player> (enchantment component + slot resync at the target)")
+
+        print("-> /damage CmdViewer 3")
+        send_chat("/damage CmdViewer 3")
+        a_pkts, b_pkts = pump(1.5)
+        assert said(a_pkts, "damage to CmdViewer"), \
+            f"sender feedback missing: {[chat_text(b) for p, b in a_pkts if p == 0x79]}"
+        hp = healths(b_pkts)
+        assert hp and hp[-1] < 20.0, f"target health did not move: {hp}"
+        print(f"  OK /damage <player> (target health {hp[-1]})")
+
+        print("-> /kill CmdViewer")
+        send_chat("/kill CmdViewer")
+        a_pkts, b_pkts = pump(2.0)
+        assert said(a_pkts, "Killed CmdViewer"), \
+            f"sender feedback missing: {[chat_text(b) for p, b in a_pkts if p == 0x79]}"
+        assert has_pid(b_pkts, 0x44), f"target got no player_combat_kill: {[hex(p) for p, _ in b_pkts]}"
+        assert healths(b_pkts)[-1] == 0.0, healths(b_pkts)
+        print("  OK /kill <player> (combat kill + health 0 at the target)")
+
+        print("-> /tp Nobody (unknown target)")
+        send_chat("/tp Nobody")
+        a_pkts, _ = pump(1.0)
+        assert said(a_pkts, "Player 'Nobody' not found"), \
+            f"not-found feedback missing: {[chat_text(b) for p, b in a_pkts if p == 0x79]}"
+        print("  OK not-found reply")
 
         # Unknown command feedback
         print("-> /boguscmd should feedback unknown")

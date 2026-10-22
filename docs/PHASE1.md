@@ -111,7 +111,12 @@ earlier table-order guess of 0x86 was wrong and is unused on the wire anyway).
       PKCS#1 v1.5 private-key decrypt, the Java-style signed-hex SHA-1 digest
       over (server id ‖ secret ‖ pubkey), and the Yggdrasil `hasJoined` query
       (HTTPS via OpenSSL; `PLUSMC_AUTH_URL` env override, plain `http://` URLs
-      allowed so tests can stub the session server)
+      allowed so tests can stub the session server). The https lookup
+      **verifies the certificate chain and the host name** against the system
+      CA store (what vanilla gets from the JVM trust store — without it any
+      host that completes a handshake could answer for any player), and the
+      whole request is bounded at 10 s (connect, read and write), so a quiet
+      session server fails the login instead of pinning the session thread
 - [x] Login slice reworked into auth + finish: Encryption Request (server id,
       DER key, verify token, should-authenticate) → Encryption Response
       (RSA-encrypted secret + token) → token verify → hasJoined → enable
@@ -127,11 +132,20 @@ earlier table-order guess of 0x86 was wrong and is unused on the wire anyway).
       silently closed, a 204 player gets an encrypted "Failed to verify
       username!" disconnect, and the hasJoined digest is cross-checked against
       an independent Python implementation of the Java hexdigest
+- [x] `tests/online_auth_tls_test.py` (ctest `join-online-tls`): the other half
+      of the same lookup — a session server over **HTTPS with a self-signed
+      certificate** that would authenticate any name is refused (encrypted
+      "Authentication servers are unreachable. Try again later.") and the
+      impostor's handler is never reached. Red-checked: with
+      `SSL_CTX_set_verify(..., SSL_VERIFY_NONE, ...)` the same stub is accepted
+      and the join proceeds, which is the impersonation this pins shut
 
 Real-client manual acceptance against Mojang's live session server still needs a
 premium account (the encryption handshake + cipher stream are byte-exercised by
-the stub test above; the TLS path to sessionserver.mojang.com is otherwise
-untouched code).
+the stub test above, and `join-online-tls` pins the verification; what is left
+for a human is Mojang answering a *real* digest, the client's own rendering and
+its error text). The recorded run in `docs/MANUAL_ACCEPTANCE.md`'s log has the
+result of querying the live endpoint with an unjoinable name.
 
 ## T0 packet-table dispatch (DONE)
 

@@ -8,10 +8,17 @@ TNT exists so that three things that had nowhere to happen become observable:
   * `PrimedTnt` — the entity the block becomes: the spawn, the 80-tick fuse the
     client counts down, the gravity, and the discard at zero;
   * `ServerExplosion` — the blast: the blocks it destroys (a `block_update` per
-    cell), the entities it hurts (a `damage_event` plus the knockback, which
-    travels as `set_entity_motion` because the explode packet's particle and
-    sound registries do not exist here), and the *chained* TNT
-    (`TntBlock.wasExploded`), which primed with a short fuse instead of 80.
+    cell), the entities it hurts (a `damage_event` plus the knockback, as both
+    the packet that means exactly that — `set_entity_motion` — and the
+    `playerKnockback` the explode packet carries for the player it hit), and the
+    *chained* TNT (`TntBlock.wasExploded`), which primed with a short fuse
+    instead of 80.
+  * `ClientboundExplodePacket` — the blast's own packet: the centre, the radius,
+    the block count, the particle and sound registry ids (`EXPLOSION_EMITTER` and
+    `GENERIC_EXPLODE` for a power-4 blast) and the weighted block-particle list
+    (`DEFAULT_EXPLOSION_BLOCK_PARTICLES`: POOF at 0.5x, SMOKE at 1.0x). Its
+    audience is vanilla's fixed 64-block sphere, which the far viewer walks out
+    of in step 5 and must then receive nothing from.
 
 The world is the committed flat fixture and the test runs with
 `PLUSMC_TICK_SCALE=2`, so the 80-tick fuse is about two real seconds: long
@@ -100,6 +107,7 @@ CB_REMOVE_ENTITIES = 0x4D
 CB_SET_ENTITY_DATA = 0x63
 CB_SET_ENTITY_MOTION = 0x65
 CB_ENTITY_POSITION_SYNC = 0x23
+CB_EXPLODE = 0x24
 CB_SET_HEALTH = 0x68
 CB_PLAYER_POSITION = 0x48
 CB_PLAYER_COMBAT_KILL = 0x44
@@ -112,6 +120,15 @@ SB_SET_CARRIED_ITEM = 0x35
 SB_SET_CREATIVE_SLOT = 0x38
 SB_USE_ITEM_ON = 0x42
 SB_KEEP_ALIVE = 0x1C
+
+# Registry ids the explode packet names (src/world/explosion_effects_table.h,
+# read from the 26.2 server's own --reports registry dump: particle_type and
+# sound_event are built-in registries, so the ids are registration order).
+PARTICLE_EXPLOSION_EMITTER = 29
+PARTICLE_EXPLOSION = 30
+PARTICLE_POOF = 66
+PARTICLE_SMOKE = 69
+SOUND_GENERIC_EXPLODE = 699  # a Holder reference rides as id + 1
 
 # Synched-entity-data indices and serializers (src/server/entity_packets.h).
 FUSE_INDEX = 8
@@ -269,6 +286,37 @@ def read_position_sync(body):
     assert pos == len(body), f"position_sync: {len(body) - pos} trailing byte(s)"
     return {"entity": eid, "x": x, "y": y, "z": z, "vx": vx, "vy": vy, "vz": vz,
             "yaw": yaw, "pitch": pitch, "ground": ground}
+
+
+def read_explode(body):
+    """explode (0x24): [f64 x y z][f32 radius][varint block count]
+    [bool has knockback][f64 x y z when set][varint particle][varint sound]
+    [varint block-particle count], then per entry [varint particle][f32
+    scaling][f32 speed][varint weight]."""
+    x, y, z = struct.unpack(">ddd", body[0:24])
+    radius, = struct.unpack_from(">f", body, 24)
+    pos = 28
+    blocks, pos = rd_varint(body, pos)
+    has_knockback = bool(body[pos])
+    pos += 1
+    knockback = None
+    if has_knockback:
+        knockback = struct.unpack(">ddd", body[pos:pos + 24])
+        pos += 24
+    particle, pos = rd_varint(body, pos)
+    sound, pos = rd_varint(body, pos)
+    count, pos = rd_varint(body, pos)
+    block_particles = []
+    for _ in range(count):
+        pid, pos = rd_varint(body, pos)
+        scaling, speed = struct.unpack_from(">ff", body, pos)
+        pos += 8
+        weight, pos = rd_varint(body, pos)
+        block_particles.append((pid, round(scaling, 4), round(speed, 4), weight))
+    assert pos == len(body), f"explode: {len(body) - pos} trailing byte(s)"
+    return {"x": x, "y": y, "z": z, "radius": radius, "blocks": blocks,
+            "knockback": knockback, "particle": particle, "sound": sound,
+            "block_particles": block_particles}
 
 
 def read_block_update(body):
@@ -465,7 +513,11 @@ class Bot:
 def drain(bot, timeout=1.0):
     """Every packet that has arrived in the next `timeout` seconds. Before the
     reader thread starts (the join itself) the socket is read directly."""
-    return wire_client.drain(bot, timeout)
+    # A reply window ends when the server has been quiet for `quiet` seconds
+    # rather than always burning the whole window; `timeout` stays the bound a
+    # missing reply is judged against. Requires the reader (started after each
+    # join below).
+    return wire_client.drain_quiet(bot, quiet=0.3, limit=timeout)
 
 
 def use_item_on(bot, x, y, z, face, seq, cursor=(0.5, 0.5, 0.5)):
@@ -811,10 +863,16 @@ def main():
         wire_client.record(viewer, note="tnt-wire: the viewer that joins mid-fuse")
         viewer_join = viewer.join()
         viewer.start_reader()
-        viewer_join += drain(viewer, 0.8)
+        # A joiner is tracked from the position it logs in at, which is the
+        # world spawn and not this scene; the live-entity pairing is gated by
+        # distance like every other pairing now (docs/MOB_VISIBILITY.md). Walk
+        # it to the scene and let the five-tick sweep pair it with the entity
+        # that is still burning — the fuse it is sent is the fuse it has left.
+        viewer.move_to(6.0, float(ON_Y), 16.0)
+        viewer_join += drain(viewer, 1.0)
         live = [read_spawn(b) for p, b in viewer_join if p == CB_SPAWN_ENTITY
                 and read_spawn(b)["type"] == TYPE_PRIMED_TNT]
-        assert live, "the join burst must pair the client with the TNT already lit"
+        assert live, "the joiner was never paired with the TNT still burning in range"
         viewer_fuse = [read_entity_data(b, live[0]["entity"]) for p, b in viewer_join
                        if p == CB_SET_ENTITY_DATA]
         viewer_fuse = [v[FUSE_INDEX] for v in viewer_fuse if v is not None and FUSE_INDEX in v]
@@ -865,6 +923,16 @@ def main():
         step(f"  OK the blast chained entity {chained[0]['entity']} with a "
              f"{short[0]}-tick fuse, dropped nothing, and it exploded")
 
+        # The explode packet rides vanilla's fixed 64-block sphere
+        # (`ServerLevel.explode`: `distanceToSqr(center) < 4096.0`), not the
+        # entity tracking range: walk the second client out of it so the solo
+        # blast below has a control that must be told nothing. Its window is
+        # cleared first — the fire and chain blasts above were inside the sphere.
+        step("-> the viewer walks 96 blocks out of the blast's packet sphere")
+        viewer.move_to(6.0, float(ON_Y), 100.0)
+        drain(viewer, 0.6)
+        far_seen = []
+
         # --- 5. the fuse and the blast, in survival ----------------------------
         step(f"-> survival: a TNT {BLAST_STAND[2] - SOLO_TNT[2] - 0.5:.1f} blocks from the player")
         session.command("gamemode survival", timeout=1.0)
@@ -895,6 +963,7 @@ def main():
         # a tighter count would be a race rather than a claim.
         tick(bot, 12)
         session.observe(drain(bot, 0.8))
+        far_seen += drain(viewer, 0.8)
         fuses = session.fuses(tnt_eid)
         assert len(fuses) >= 4, f"the fuse must be synced as it counts down: {fuses}"
         assert all(fuses[i] >= fuses[i + 1] for i in range(len(fuses) - 1)), \
@@ -958,6 +1027,56 @@ def main():
         step(f"  OK player_explosion: direct {hit['direct']}, cause {hit['cause']}, "
              f"health {20.0 - damage:.4f} ({damage:.4f} damage), push "
              f"{tuple(round(c, 3) for c in push)}, fall-off {power:.4f}")
+
+        # --- 6. the blast's own packet ----------------------------------------
+        # `ServerLevel.explode`'s last step: one explode packet per player within
+        # 64 blocks, and this client is 4.5 of them from the centre. The packet
+        # names its particle, its sound and its block particles by *registry id*
+        # (src/world/explosion_effects_table.h, read from the 26.2 server's own
+        # `--reports` dump), so this is also what pins those numbers: a shifted
+        # table reads here immediately.
+        step("-> the blast's own packet: the particle, the sound and the knockback")
+        blasts = [read_explode(b) for p, b in session.seen if p == CB_EXPLODE]
+        # The primed entity drifts on its `TntBlock.prime` velocity (0.02 blocks
+        # a tick), so the blast's centre is the last position sync's, not the
+        # block's own cell centre: identify it against `centre`, the same place
+        # the knockback assertion above reads the TNT at.
+        solo = [e for e in blasts
+                if all(abs(e[axis] - value) < 0.01
+                       for axis, value in zip(("x", "y", "z"), centre))]
+        assert len(solo) == 1, f"the solo blast's own packet: {solo} of {blasts}"
+        explosion = solo[0]
+        assert abs(explosion["y"] - centre[1]) < 0.01, \
+            f"the packet's centre is the primed entity's: {explosion['y']} vs {centre[1]}"
+        assert explosion["radius"] == 4.0, f"a TNT's power is the radius: {explosion['radius']}"
+        assert explosion["blocks"] >= 3, \
+            f"the block count is `toBlow.size()`, the ray list: {explosion['blocks']}"
+        assert explosion["particle"] == PARTICLE_EXPLOSION_EMITTER, \
+            f"a power-4 blast is large (`!isSmall`): {explosion['particle']}"
+        assert explosion["particle"] != PARTICLE_EXPLOSION, "the small puff is the other arm"
+        assert explosion["sound"] == SOUND_GENERIC_EXPLODE + 1, \
+            f"GENERIC_EXPLODE as a holder reference (id + 1): {explosion['sound']}"
+        assert explosion["block_particles"] == [(PARTICLE_POOF, 0.5, 1.0, 1),
+                                                 (PARTICLE_SMOKE, 1.0, 1.0, 1)], \
+            f"DEFAULT_EXPLOSION_BLOCK_PARTICLES: {explosion['block_particles']}"
+        assert explosion["knockback"] is not None, \
+            "the player the blast hit carries the packet's Optional<Vec3>"
+        # The two carry the same vector, but only to LpVec3's precision: the
+        # motion packet quantizes it (`read_lp_vec3`), the explode packet sends
+        # three plain doubles.
+        assert all(abs(a - b) < 2e-3 for a, b in zip(explosion["knockback"], push)), \
+            f"the packet's knockback is the push the motion packet carried: " \
+            f"{explosion['knockback']} vs {push}"
+        step(f"  OK explode: centre {tuple(round(c, 3) for c in centre)}, radius "
+             f"{explosion['radius']}, {explosion['blocks']} blocks, particle "
+             f"{explosion['particle']}, sound {explosion['sound']}, knockback "
+             f"{tuple(round(c, 3) for c in explosion['knockback'])}")
+        # ...and the audience: vanilla's sphere is 64 blocks, so the client that
+        # walked out of it must have received no explode packet at all.
+        assert not [b for p, b in far_seen if p == CB_EXPLODE], \
+            f"a client 96 blocks away is outside the packet's sphere: " \
+            f"{[read_explode(b) for p, b in far_seen if p == CB_EXPLODE]}"
+        step("  OK the client 96 blocks away was sent no explode packet")
 
         bot.close()
         viewer.close()

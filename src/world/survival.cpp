@@ -37,6 +37,20 @@ void add_exhaustion(SurvivalState& state, float amount) {
   state.exhaustion = std::min(state.exhaustion + amount, kMaxExhaustion);
 }
 
+int armor_durability_damage(float damage) {
+  // `(int)Math.max(1.0f, damage / 4.0f)`: the `damage <= 0` case is the method's
+  // own early return, the max is what floors a light hit at one point, and the
+  // cast is Java's float -> int conversion, which *saturates* at Integer.MAX_VALUE
+  // (a `/damage` of 3.4e38 is reachable, and a C++ cast of that float would be
+  // undefined behaviour rather than a big number).
+  if (!(damage > 0.0f))
+    return 0;
+  const double quarter = static_cast<double>(damage) / 4.0;
+  if (quarter <= 1.0)
+    return 1;
+  return quarter >= 2147483647.0 ? 2147483647 : static_cast<int>(quarter);
+}
+
 bool can_eat(const SurvivalState& state, bool can_always_eat, bool invulnerable) {
   return invulnerable || can_always_eat || state.food < kDefaultFoodLevel;
 }
@@ -177,6 +191,9 @@ DamageResult apply_damage(SurvivalState& state, const DamageSource& source, floa
     state.last_hurt = damage;
     state.invulnerable_time = 20.0f;
   }
+  // The number the armour step sees — and, through `getDamageAfterArmorAbsorb`,
+  // the one the worn pieces lose durability on.
+  out.landed = landed;
 
   // actuallyHurt: armour, then effects and enchantment protection, then
   // absorption. The protection total is summed here rather than taken from the

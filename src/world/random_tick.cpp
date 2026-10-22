@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
+#include <string_view>
+#include <unordered_map>
 
 #include "world/crop.h"
 #include "world/leaves.h"
@@ -11,17 +13,23 @@
 namespace mc::world {
 namespace {
 
+// The generated table, indexed by name once: a cold chunk load asks this for
+// every palette entry of every section (a section's distinct states, ~184 on the
+// ocean fixture), and a binary search of ~500 long block names per ask was the
+// largest single item left in the parse. The map is read-only after its
+// thread-safe first use, and its keys point into the generated table's own
+// string literals, so it allocates nothing per lookup.
 const GeneratedRandomTickBlock* find_block(std::string_view name) {
-  const GeneratedRandomTickBlock* begin = kRandomTickBlocks;
-  const GeneratedRandomTickBlock* end = kRandomTickBlocks + kRandomTickBlockCount;
-  const GeneratedRandomTickBlock* it =
-      std::lower_bound(begin, end, name, [](const GeneratedRandomTickBlock& entry,
-                                            std::string_view key) {
-        return std::string_view(entry.name) < key;
-      });
-  if (it == end || std::string_view(it->name) != name)
-    return nullptr;
-  return it;
+  static const std::unordered_map<std::string_view, const GeneratedRandomTickBlock*> by_name = [] {
+    std::unordered_map<std::string_view, const GeneratedRandomTickBlock*> out;
+    out.reserve(static_cast<size_t>(kRandomTickBlockCount) * 2);
+    for (const GeneratedRandomTickBlock* entry = kRandomTickBlocks;
+         entry != kRandomTickBlocks + kRandomTickBlockCount; ++entry)
+      out.emplace(std::string_view(entry->name), entry);
+    return out;
+  }();
+  const auto it = by_name.find(name);
+  return it == by_name.end() ? nullptr : it->second;
 }
 
 // The bounds of `key`'s value inside a canonical properties string, or

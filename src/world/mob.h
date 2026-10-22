@@ -97,6 +97,21 @@ constexpr float kMobInvulnerableThreshold = 10.0f;
 // requiresUpdateEveryTick(), so the delay is *not* halved: twenty real ticks.
 constexpr int kMobAttackInterval = 20;
 
+// ---- ranged attacks (the skeleton family) ----------------------------------
+
+// `RangedBowAttackGoal<>(this, 1.0, 20, 15.0F)`: the attack radius (a *3D*
+// `distanceToSqr` in vanilla, kept here as the same squared bound the melee
+// reach uses) and the twenty-tick interval between shots. The goal's `see`
+// condition is the same line-of-sight answer the target selector already
+// carries in `Mob::target_visible`.
+constexpr double kMobBowRange = 15.0;
+constexpr int kMobBowInterval = 20;
+// `AbstractSkeleton.performRangedAttack`'s `shoot(dx, dy + horizontal * 0.2,
+// dz, 1.6F, ...)`: the velocity every skeleton-family arrow leaves at, and the
+// 20%-of-the-horizontal-distance lift that compensates the arrow's drop.
+constexpr double kMobArrowSpeed = 1.6;
+constexpr double kMobArrowArc = 0.2;
+
 // ---- animal breeding (Phase 4 milestone I) ---------------------------------
 
 // `Animal.setInLove`: the love countdown (`DEFAULT_IN_LOVE_TIME` is 0, so a
@@ -243,6 +258,7 @@ enum class MobGoal : uint8_t {
   FollowParent, // FollowParentGoal: a baby walking to the nearest adult
   Chase,     // MeleeAttackGoal, target out of reach
   Attack,    // MeleeAttackGoal, target inside reach
+  RangedAttack, // RangedBowAttackGoal, a bow-armed mob with a visible target in range
 };
 
 struct Mob {
@@ -366,6 +382,24 @@ struct Mob {
   // (MeleeAttackGoal.tick's `distanceToSqr(pathedTarget*) >= 1.0`).
   double path_to_x = 0.0, path_to_y = 0.0, path_to_z = 0.0;
   bool has_path_goal = false;
+  // ---- `PathNavigation`'s stuck detection ----
+  // `PathNavigation.tick`'s own counter plus the fields `doStuckDetection`
+  // keeps: the last movement check (`lastStuckCheck`, `lastStuckCheckPos`), the
+  // per-node timeout (`timeoutCachedNode`, `timeoutTimer`, `timeoutLimit`) and
+  // its own `isStuck` answer. Vanilla stops the navigation in either case, and
+  // a stopped navigation is what ends the goal that owns it
+  // (`RandomStrollGoal.canContinueToUse` is `!navigation.isDone()`), so a mob
+  // wedged against geometry picks a fresh target instead of pushing into it for
+  // the rest of its life. The check lives in `world/mob.cpp`'s `follow_path`.
+  int nav_tick = 0;
+  int last_stuck_check = 0;
+  double last_stuck_check_x = 0.0, last_stuck_check_y = 0.0, last_stuck_check_z = 0.0;
+  bool is_stuck = false;
+  NavCell timeout_node;
+  bool has_timeout_node = false;
+  int timeout_timer = 0;
+  int timeout_last_check = 0;
+  double timeout_limit = 0.0;
 
   // ---- villager state (Phase 4 milestone L) ----
   // `Villager`'s merchant half: the data-pack profession and type (some trades
@@ -489,9 +523,12 @@ bool mob_has_line_of_sight(const Mob& mob, const MobEnvironment& env, double tar
 // divided by the 20 ticks in a second.
 double mob_speed_per_tick(const GeneratedMob& type);
 
-// Gives `mob` a type, a position and full health, and lifts it out of a block
+// Gives `mob` a type, a position and full health, and moves it out of a block
 // it spawned inside (the experience orb's unstuck pass: `/summon` at a block
-// position would otherwise leave a mob buried for its whole life).
+// position would otherwise leave a mob buried for its whole life). The unstuck
+// search prefers the nearest supported free cell on the summon's own level and
+// only lifts when that level offers none — a lateral nudge keeps a mob summoned
+// against a wall on the floor, where a lift would stand it on the wall's top.
 void mob_place(Mob& mob, const GeneratedMob& type, const MobEnvironment& env, double x,
                double y, double z, float yaw);
 
@@ -535,6 +572,16 @@ struct MobBirth {
   std::string love_cause;
 };
 
+// A bow shot a mob wants this tick (`RangedBowAttackGoal.performRangedAttack`).
+// The module owns no projectile registry, so it reports the aim and the caller
+// creates the entity: `yaw`/`pitch` are the same degrees `shoot_arrow` takes,
+// computed from the shooter's eye to the target's own aim point plus the arc.
+struct MobShot {
+  int32_t mob_entity_id = 0;
+  double x = 0.0, y = 0.0, z = 0.0; // the shooter's eye position
+  float yaw = 0.0f, pitch = 0.0f;
+};
+
 struct MobTickReport {
   std::vector<int32_t> moved;   // position and/or yaw changed: send a sync
   // Children a breeding pair produced this tick. The caller creates each one
@@ -546,6 +593,9 @@ struct MobTickReport {
   // `DATA_BABY_ID` (index 16) there, so the client needs the bit cleared.
   std::vector<int32_t> grew_up;
   std::vector<MobAttack> attacks;
+  // Arrows this tick's bow-armed mobs want to loose. The caller spawns them
+  // through the same projectile registry a player's bow uses.
+  std::vector<MobShot> shots;
   std::vector<int32_t> hurt;    // took damage: play the hurt animation
   // The shared-flags byte changed: send it. It carries the on-fire bit
   // (`Entity.setSharedFlagOnFire`) and the glowing bit
@@ -670,6 +720,17 @@ MobHurtResult hurt_mob(Mob& mob, float damage, int32_t attacker_entity_id,
 // lag buffer in vanilla's `handleAttack`).
 bool mob_within_player_reach(const Mob& mob, double eye_x, double eye_y, double eye_z,
                              double reach);
+
+// The two lines `MeleeAttackGoal` stops at, exported so a test can pin the
+// *promise* rather than a calibrated distance: `attack_reach_sqr` is
+// `(2 * mob width)^2 + the player's own width` — Mob.getAttackBoundingBox's
+// inflate plus the target's width — and `perceived_distance_sqr` is the gap
+// between the mob's position and the player's *box* (0 inside it), squared. The
+// goal walks while the second is larger than the first and swings from inside
+// it, so "it stopped at its reach" is exactly
+// `perceived_distance_sqr(mob, p) <= attack_reach_sqr(mob, p)`.
+double attack_reach_sqr(const Mob& mob, const MobPlayer& player);
+double perceived_distance_sqr(const Mob& mob, const MobPlayer& player);
 
 // Player.doSweepAttack's victim test, for the mob the swing is aimed at:
 // `target.getBoundingBox().inflate(1.0, 0.25, 1.0)` around the target's own box,

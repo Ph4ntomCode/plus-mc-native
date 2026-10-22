@@ -1,0 +1,177 @@
+# Worldgen parity: what `--worldgen` is identical to
+
+`--worldgen <seed>` serves the overworld column the vanilla 26.2 server has
+**after `NoiseBasedChunkGenerator.applyCarvers`** — the noise stage, the biome
+stage, the surface rules and the carvers — and nothing later. In the
+twelve checked-in surface dumps, the two carved dumps and the two spawn chunks
+on the wire, every block and every biome cell is compared against the game's
+own output for seed 42. This note records the exact boundary so "identical to
+vanilla" is a claim with a measurable meaning rather than a resemblance.
+
+## The four stages that are identical
+
+| Stage | Port | What the fixtures pin |
+|---|---|---|
+| Density / noise | `world/worldgen_table.h` (330-node router compiled from the pack's `noise_settings/overworld.json`), `world/worldgen_density.*`, `world/worldgen_noise.*`, `world/worldgen_chunk.*` (wrap/caches, aquifer, ore veinifier) | `noise_seed42_c*`: the whole 16 x 16 x 384 noise grid, 98,304 cells per chunk, byte for byte |
+| Biome | `world/worldgen_biome.*` over the multi-noise preset (7,594 parameter points) | `biomes_seed42_c*`: 1,536 cells per chunk, each the biome source's own answer; `biome_parameters.tsv` / `biome_search` pin the search |
+| Surface | `world/worldgen_surface.*` (the default overworld rule tree, legacy noises, frozen-ocean extension) | `surface_seed42_c*`: 12 biome-shaped chunks, 1,179,648 cells, every state compared by canonical name and properties |
+| Carve | `world/worldgen_carver.*` (cave and canyon carvers, the 17 x 17 source-chunk driver, the aquifer's carved substance, the `topMaterial` re-top) | `carved_seed42_c*`: the same two chunks after the game's own `applyCarvers`, 196,608 cells — 3,060 of them rewritten by carving in `(0,0)` and 962 in `(-1,-1)` |
+
+The fixtures are written by `tools/gen_worldgen_dump.py`, which boots the
+server jar's own registries at seed 42 and dumps the chunk at that stage. They
+are the game's answers, not this port's.
+
+## The server's path is the tested path
+
+`MemoryWorld::generate_chunk` calls `world/generated_chunk.h`'s
+`fill_generated_carved_chunk`, the same bridge the test exercises. That bridge
+turns the stage's codes into a `Chunk` — per-section palettes, per-cell biomes,
+heightmaps and ticking counts — and the encoder sends that chunk unchanged.
+The surface and noise bridges stay as separate entry points so the milestone-K
+dumps keep pinning their own stage.
+
+Three checks cover it, at increasing distance from the generator:
+
+1. **Stage** — `ctest -R worldgen`: the twelve `surface_seed42_c*` dumps are
+   regenerated with `WgOverworldGenerator::fill_surface_chunk`, the two
+   `carved_seed42_c*` dumps with `fill_carved_chunk`, and each is compared cell
+   for cell.
+2. **Bridge** — the same twelve surface dumps run through
+   `fill_generated_surface_chunk` (**1,179,648 blocks**, **18,432 biome cells**)
+   and the two carved dumps through `fill_generated_carved_chunk`
+   (**196,608 blocks**, **3,072 biome cells**); the test walks the section
+   palettes and biome containers. It also pins that the carved bridge hands the
+   carved array through rather than rebuilding the surface column, and that
+   every column's `WORLD_SURFACE` heightmap is the carved column's top (not the
+   surface column's) — carving can move a top, and a stale heightmap over a
+   cave mouth is the bug this arm exists for. This catches a palette, cell-order
+   or biome-container bug the stage-level test cannot see.
+3. **Wire** — `ctest -R worldgen-wire`: a raw 26.2 client joins
+   `--worldgen 42` at `--view-distance 1`, the 9-chunk spawn batch is decoded
+   with `tools/chunk_decode.py`, and chunks `(0,0)` and `(-1,-1)` are compared
+   block for block against the `carved_seed42_c*` dumps and biome cell for
+   biome cell against the `biomes_seed42_c*` dumps. Network block-state ids are
+   resolved through the server's own generated table
+   (`src/world/block_states.h`), so a state the table does not know fails
+   instead of being skipped. The same run checks the 768 heightmap entries per
+   chunk against the blocks, sky light, the absence of block light on those two
+   chunks (their terrain holds no emitter), keep-alives and a clean SIGTERM
+   exit.
+
+All three pass on the current tree (`ctest -R '^(worldgen|worldgen-wire)$'`).
+
+## What "identical" excludes
+
+The served column is **not** vanilla's final chunk. Two stages are not
+applied, and this is deliberate rather than an oversight hidden by a loose
+comparison:
+
+- **Structures** (villages, temples, mineshafts, strongholds) are
+  registry-carried only; `docs/PHASE4.md` says outright that there are none.
+- **Decoration** is implemented for every configured feature kind except the two
+  template-based fossils (`world/worldgen_feature.cpp`) as a regression-pinned
+  stage of its own, but its random stream is this port's own approximation, not
+  the game's, as `tests/fixtures/worldgen/feature_meta.tsv` says. `--worldgen`
+  serves it (that is the world a player joins), while the parity test asks the
+  same binary for the carved arm (`PLUSMC_WORLDGEN_STAGE=carved`) because a
+  decorated chunk would be *less* comparable to vanilla, not more.
+
+Consequently the spawn area a client sees has vanilla's terrain shape, biome
+distribution, surface materials, cave/canyon systems — and this engine's own
+ores, trees and vegetation, which follow the pack's rules but are not the
+game's exact stream. It has no structures. Do not describe it as "identical to
+a vanilla world"; describe the *terrain* as identical to the game's post-carver
+chunk (which is what the fixtures prove) and the decoration as rule-parity.
+
+Two other limits are unrelated to parity but worth stating:
+
+- `--worldgen` worlds are in memory only; a restart regenerates the seed and
+  loses mutations. Only `--world` (a disk directory) persists.
+- The checked-in `bench/baseline/*worldgen42*` soak records were taken while the
+  served column was the bare noise stage. A chunk now also pays for the surface
+  pass, so those figures describe the earlier cost and are not directly
+  comparable with a current `--generated` run.
+- A relight's first look at an ungenerated chunk also generates its eight
+  neighbours, so the first seconds of a join are generation-bound.
+
+## Seeing it as a client
+
+`tools/bot_survey.py` joins an **offline twin** of the server (the premium
+instance rejects an unauthenticated bot), walks and looks around the spawn,
+renders a top-down PNG of every chunk the bot received, and — given a
+`tools/gen_worldgen_dump.py` output directory for the same seed — compares the
+wire chunks against the real game's post-carver dumps (falling back to
+post-surface dumps, and saying so, when a directory predates the carver dump):
+
+```
+python3 tools/bot_survey.py build/plusmc 1 /tmp/vanilla-seed1 preview.png 3
+```
+
+Seed 1 at view distance 3: 49 chunks received, spawn on gravel at y 68
+(stony shore), surface census 6,019 water / 2,598 stone / 1,974 grass / 1,473
+sand / 480 gravel, and **983,040 blocks plus 15,360 biome cells across 10
+chunks compared with zero mismatches**. That record was taken at the
+post-surface boundary, before the carver stage was served; the same command
+against a `--stages carved` dump now compares the served, carved column.
+
+Join Game carries `BiomeManager.obfuscateSeed(seed)`, the hash vanilla's
+`ServerPlayer.createCommonSpawnInfo` advertises — never the seed itself (seed 1
+hashes to `-6467378160175308932`). The client's own biome manager samples its
+unloaded-chunk fallback through that number, so `worldgen-wire` recomputes the
+hash independently and pins the wire field: a client is told the same seed the
+terrain was built from. Respawn carries it too, from the same settings.
+
+The `--world` path now does the same: `AnvilWorld::level_seed()` reads the seed
+out of `level.dat` (`Data.WorldGenSettings.seed`, or the legacy `Seed` /
+`RandomSeed`) and the Join Game field is its hash. A file with no seed — one this
+server wrote, since it neither generates nor needs a seed for a disk world —
+still sends 0, and the startup line says so. `tests/custom_world_test.py` pins
+the disk half: the world its authoring tool writes carries seed 20261018, and
+the client must be told `obfuscateSeed(20261018) = 780170983583768076`.
+
+## Reproducing
+
+```
+# 1,179,648 post-surface blocks + 196,608 post-carver blocks, and their biomes,
+# through the server's bridges
+./build/plusmc-worldgen-test tests/fixtures/worldgen
+
+# the same dumps, stage level, plus every other worldgen fixture
+ctest --test-dir build -R '^worldgen$'
+
+# the streamed chunks a 26.2 client actually receives
+ctest --test-dir build -R '^worldgen-wire$'
+```
+
+The dump itself (needs the server jar and a Java runtime) is regenerated with
+`tools/gen_worldgen_dump.py`; the fixtures are checked in so the tests do not
+need Java. For another seed, point it at an empty output directory with the
+chunks to compare:
+
+```
+python3 tools/gen_worldgen_dump.py \
+    --jar build/_dl/boot/versions/26.2/server-26.2.jar \
+    --libraries build/_dl/boot/libraries --out /tmp/vanilla-seed1 \
+    --seed 1 --chunk 8 8 --chunk 7 8 --chunk 8 7 --chunk 7 7 --chunk 9 8 \
+    --chunk 8 9 --chunk 9 9 --chunk 6 8 --chunk 6 9 --chunk 7 9
+```
+
+The post-carver dumps are regenerated on their own, which leaves the other
+fixtures in the directory untouched:
+
+```
+python3 tools/gen_worldgen_dump.py \
+    --jar build/_dl/boot/versions/26.2/server-26.2.jar \
+    --libraries build/_dl/boot/libraries --out tests/fixtures/worldgen \
+    --seed 42 --chunk 0 0 --chunk -1 -1 --stages carved
+```
+
+One trap, worth knowing because it fails silently: `carved_seed42_*` was once
+byte-identical to `surface_seed42_*`. The probe loads the pack's static tags
+for the worldgen codecs and then has to **commit** them
+(`Registry.PendingTags.apply`) before dumping; without that commit
+`CarverConfiguration.replaceable` is a `HolderSet` over an unbound
+`#minecraft:overworld_carver_replaceables`, `WorldCarver.canReplaceBlock`
+matches nothing, and every carve is a no-op that still reports success. The
+tool now commits them — if a future dump comes out equal to the surface one,
+that is the first thing to check.

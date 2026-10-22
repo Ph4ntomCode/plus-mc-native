@@ -261,12 +261,12 @@ void nibble_set(uint8_t* data, size_t size, int x, int y, int z, int level) {
 
 } // namespace
 
-int light_nibble(const std::vector<uint8_t>& data, int x, int y, int z) {
-  return nibble_get(data.data(), data.size(), x, y, z);
+int light_nibble_bytes(const uint8_t* data, size_t size, int x, int y, int z) {
+  return nibble_get(data, size, x, y, z);
 }
 
-void set_light_nibble(std::vector<uint8_t>& data, int x, int y, int z, int level) {
-  nibble_set(data.data(), data.size(), x, y, z, level);
+void set_light_nibble_bytes(uint8_t* data, size_t size, int x, int y, int z, int level) {
+  nibble_set(data, size, x, y, z, level);
 }
 
 bool light_is_opaque(const BlockStateKey& state) {
@@ -457,7 +457,9 @@ struct RegionStore {
   // `ci` indexes the region's 3x3 chunks in row order: 0..2 is the south row,
   // 3..5 the middle and 6..8 the north one. (The caller passes the *offset*
   // from `base_x`/`base_z`, so it is already 0..2.)
-  static int chunk_index(int cx, int cz) { return cz * 3 + cx; }
+  static int chunk_index(int cx, int cz) {
+    return cz * 3 + cx;
+  }
 
   // Point the region at `bytes` (the per-thread scratch) sized for `sections`
   // sections, with every byte back at zero. `assign` keeps the vector's
@@ -694,6 +696,13 @@ void compute_chunk_light(Chunk& chunk, const LightEnvironment& env) {
   std::vector<int> source_y(static_cast<size_t>(kRegionWidth) * kRegionWidth, min_y);
   for (int x = region.base_x; x < region.base_x + kRegionWidth; ++x) {
     for (int z = region.base_z; z < region.base_z + kRegionWidth; ++z) {
+      // A centre-only pass has no neighbours to ask, so the halo columns are
+      // unmodelled rather than "never scanned and fully open": give them a
+      // source above the world so the seeding loop below leaves them dark.
+      if (env.centre_only && (x < base_x || x >= base_x + 16 || z < base_z || z >= base_z + 16)) {
+        source_y[cell_index(x, z)] = section_top;
+        continue;
+      }
       const int slot = slot_of(x, z);
       const Chunk* column = slot >= 0 ? slot_chunks[static_cast<size_t>(slot)] : nullptr;
       const std::vector<SectionKinds>* kinds = slot >= 0 ? &kinds_for(slot) : nullptr;
@@ -863,6 +872,10 @@ void compute_chunk_light(Chunk& chunk, const LightEnvironment& env) {
           const int nx = cell[0] + dx[dir];
           const int ny = cell[1] + dy[dir];
           const int nz = cell[2] + dz[dir];
+          // A centre-only pass does not spill into the unmodelled halo.
+          if (env.centre_only &&
+              (nx < base_x || nx >= base_x + 16 || nz < base_z || nz >= base_z + 16))
+            continue;
           // A sky cell at or above its column's source is already 15 by the
           // rule above: nothing the flood could say about it is brighter.
           if (layer == LightLayer::kSky && ny >= source_at(nx, nz))
@@ -889,10 +902,31 @@ void compute_chunk_light(Chunk& chunk, const LightEnvironment& env) {
   // across a border has already had its say, and apply the sky rule one last
   // time: a cell at or above its column's source is 15 even where the region
   // never stored it — which is every cell above `top_y`.
+  //
+  // The highest source in the centre chunk's own columns. A sky section whose
+  // *bottom* is at or above it is 15 in every one of its 4,096 cells, so the
+  // loop below can fill the array instead of reading 4,096 nibbles and applying
+  // the rule to each. On a generated column that is every open-air section above
+  // the surface — the majority of a 24-section column's sky work, and a third of
+  // the whole write-out.
+  int centre_source_top = min_y;
+  for (int z = 0; z < 16; ++z)
+    for (int x = 0; x < 16; ++x)
+      centre_source_top = std::max(centre_source_top, source_at(base_x + x, base_z + z));
   for (int index = 0; index < section_count; ++index) {
     Section& section = chunk.sections[static_cast<size_t>(index)];
     const int section_bottom = min_y + index * 16;
     for (const LightLayer layer : {LightLayer::kSky, LightLayer::kBlock}) {
+      std::optional<LightArray>& out =
+          layer == LightLayer::kSky ? section.sky_light : section.block_light;
+      // A sky section whose bottom is at or above the highest source in the
+      // centre chunk is full 15 in every cell. That is now a *derived* array:
+      // one level and no buffer (world/chunk.h's `LightArray`), so the 2 KiB
+      // fill the old write-out paid for this case is gone along with the bytes.
+      if (layer == LightLayer::kSky && section_bottom >= centre_source_top) {
+        out = LightArray::uniform(kMaxLightLevel);
+        continue;
+      }
       std::array<uint8_t, static_cast<size_t>(kLightArrayBytes)>& computed = region.computed;
       std::fill(computed.begin(), computed.end(), static_cast<uint8_t>(0));
       // Every cell of this loop is in the centre chunk's own section, so its
@@ -916,19 +950,20 @@ void compute_chunk_light(Chunk& chunk, const LightEnvironment& env) {
           }
         }
       }
-      std::optional<std::vector<uint8_t>>& out =
-          layer == LightLayer::kSky ? section.sky_light : section.block_light;
       // An all-zero layer is dropped rather than stored: the chunk encoder
       // treats "absent" and "all zero" identically (an empty section on the
       // wire), and the Anvil writer skips what is not there. A layer that does
-      // carry light keeps the section's own array when it already has one of
-      // the right size, so the steady state allocates nothing here either.
-      if (!any)
+      // carry light is written through `assign_from`, which reuses the section's
+      // existing buffer when the content is not uniform and stores a derived
+      // array (no buffer at all) when it is — so the steady state allocates
+      // nothing here, and an open-air section releases what it used to hold.
+      if (!any) {
         out.reset();
-      else if (out && out->size() == static_cast<size_t>(kLightArrayBytes))
-        std::copy(computed.begin(), computed.end(), out->begin());
-      else
-        out = std::vector<uint8_t>(computed.begin(), computed.end());
+      } else {
+        if (!out)
+          out.emplace();
+        out->assign_from(computed.begin(), computed.end());
+      }
     }
   }
 }
@@ -944,7 +979,7 @@ int chunk_light_level(const Chunk& chunk, int x, int y, int z, LightLayer layer)
   if (index < 0 || index >= static_cast<int>(chunk.sections.size()))
     return 0;
   const Section& section = chunk.sections[static_cast<size_t>(index)];
-  const std::optional<std::vector<uint8_t>>& data =
+  const std::optional<LightArray>& data =
       layer == LightLayer::kSky ? section.sky_light : section.block_light;
   if (!data)
     return 0;

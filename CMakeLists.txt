@@ -53,6 +53,198 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
 endif()
 
 # ---------------------------------------------------------------------------
+# Tool: feature-stage golden dump — the decoration output for a small set of
+# chunks at a seed, as `feature_meta.tsv` plus one gzipped cell file per chunk.
+# The decoration random stream is this port's own (unlike the noise and surface
+# stages), so there is no vanilla jar dump to compare against and the fixture is
+# a regression pin of this runtime's own output. Regenerate deliberately:
+#   ./build/plusmc-feature-dump tests/fixtures/worldgen
+# ---------------------------------------------------------------------------
+add_executable(plusmc-feature-dump tools/gen_feature_dump.cpp)
+target_link_libraries(plusmc-feature-dump PRIVATE plusmc-core)
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+  target_compile_options(plusmc-feature-dump PRIVATE -Wall -Wextra)
+endif()
+
+# ---------------------------------------------------------------------------
+# Tool: the cell-shape probe — what a generated column's cells cost now that
+# `world/section_cells.h` packs them, and how many of those bytes reach
+# `core/page_alloc.h`'s cutoff (the measurement docs/PHASE5.md §4 quotes for
+# "the allocator is inert for generated terrain"):
+#   ./build/plusmc-cell-shape --seed 42 --columns 16
+# ---------------------------------------------------------------------------
+add_executable(plusmc-cell-shape tools/cell_shape_dump.cpp)
+target_link_libraries(plusmc-cell-shape PRIVATE plusmc-core)
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+  target_compile_options(plusmc-cell-shape PRIVATE -Wall -Wextra)
+endif()
+
+# Tool: what one served (carved) generated column costs, with the quart biome
+# memo's A/B arm (`PLUSMC_BIOME_QUART_MEMO=off`). The measurement behind
+# docs/PHASE5.md's quart memo section.
+add_executable(plusmc-bench-column tools/bench_column.cpp)
+target_link_libraries(plusmc-bench-column PRIVATE plusmc-core)
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+  target_compile_options(plusmc-bench-column PRIVATE -Wall -Wextra)
+endif()
+
+# ---------------------------------------------------------------------------
+# Tool: the generation-time light seam across seeds and chunks. The measurement
+# itself is `tools/light_seam.h`, shared with `world_light_test`'s pinned pair;
+# this target is the many-column version and the JSON record
+# `bench/seam_track.py` saves as a baseline:
+#   ./build/plusmc-light-seam --seeds 42,7,2026 --radius 1 --json /tmp/seam.json
+# ---------------------------------------------------------------------------
+add_executable(plusmc-light-seam bench/light_seam.cpp)
+target_link_libraries(plusmc-light-seam PRIVATE plusmc-core)
+target_include_directories(plusmc-light-seam PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tools)
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+  target_compile_options(plusmc-light-seam PRIVATE -Wall -Wextra)
+endif()
+
+# ---------------------------------------------------------------------------
+# Tool: author a custom-terrain world — real Anvil region files the server
+# loads through `--world`, for the path a host actually takes (someone else's
+# world off disk, relit on the way out). It also writes the design manifest
+# `tests/custom_world_test.py` asserts the received chunks against:
+#   ./build/plusmc-gen-custom-world --out /tmp/customworld --chunks 7
+#   ./build/plusmc --world /tmp/customworld --no-flat-world
+# ---------------------------------------------------------------------------
+add_executable(plusmc-gen-custom-world tools/gen_custom_world.cpp)
+target_link_libraries(plusmc-gen-custom-world PRIVATE plusmc-core)
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+  target_compile_options(plusmc-gen-custom-world PRIVATE -Wall -Wextra)
+endif()
+
+# ---------------------------------------------------------------------------
+# Tool: random-tick golden dump — the random-tick pass's interaction trace for a
+# small set of chunks (`random_tick_meta.tsv`, `random_tick_scene.tsv` and one
+# trace per chunk). Like the feature dump above, this is a regression pin of
+# this runtime's own output (the pass samples `Level.randValue`, an LCG this
+# server seeds itself), so there is no vanilla jar dump to compare against.
+# Regenerate deliberately:
+#   ./build/plusmc-random-tick-dump tests/fixtures/random_tick
+#   ./build/plusmc-random-tick-dump tests/fixtures/random_tick --diff
+# ---------------------------------------------------------------------------
+add_executable(plusmc-random-tick-dump tools/gen_random_tick_dump.cpp)
+target_link_libraries(plusmc-random-tick-dump PRIVATE plusmc-core)
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+  target_compile_options(plusmc-random-tick-dump PRIVATE -Wall -Wextra)
+endif()
+
+# ---------------------------------------------------------------------------
+# Tool: weather golden dump — the precipitation pass's interaction trace for a
+# small set of recorded scenes (`weather_meta.tsv`, `weather_scene.tsv` and one
+# trace per run). Like the two dumps above, a regression pin of this runtime's
+# own output: the 1-in-48 gate comes from `Level.random` and the sampled column
+# from `Level.randValue`, both the level's own streams, so there is no jar dump
+# to compare against.
+#   ./build/plusmc-weather-dump tests/fixtures/weather
+#   ./build/plusmc-weather-dump tests/fixtures/weather --diff
+# ---------------------------------------------------------------------------
+add_executable(plusmc-weather-dump tools/gen_weather_dump.cpp)
+target_link_libraries(plusmc-weather-dump PRIVATE plusmc-core)
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+  target_compile_options(plusmc-weather-dump PRIVATE -Wall -Wextra)
+endif()
+
+# ---------------------------------------------------------------------------
+# Tool: block-tick golden dump — the scheduled block-tick loop's interaction
+# trace for a small set of recorded scenes (`block_tick_meta.tsv`,
+# `block_tick_scene.tsv`, `block_tick_actions.tsv` and one trace per run). What a
+# fire schedules is a draw from the level's own `RandomSource`, so like the three
+# dumps above there is no jar output to compare against and the fixture is a
+# regression pin of this runtime's own output.
+#   ./build/plusmc-block-tick-dump tests/fixtures/block_tick
+#   ./build/plusmc-block-tick-dump tests/fixtures/block_tick --diff
+# ---------------------------------------------------------------------------
+add_executable(plusmc-block-tick-dump tools/gen_block_tick_dump.cpp)
+target_link_libraries(plusmc-block-tick-dump PRIVATE plusmc-core)
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+  target_compile_options(plusmc-block-tick-dump PRIVATE -Wall -Wextra)
+endif()
+
+# ---------------------------------------------------------------------------
+# Tool: fluid-tick golden dump — the scheduled fluid-tick loop's interaction
+# trace for a small set of recorded scenes (`fluid_tick_meta.tsv`,
+# `fluid_tick_scene.tsv`, `fluid_tick_actions.tsv` and one trace per run). The
+# fluid tick takes no draw at all, so the fixture pins the whole stream rather
+# than only the shape of the loop.
+#   ./build/plusmc-fluid-tick-dump tests/fixtures/fluid_tick
+#   ./build/plusmc-fluid-tick-dump tests/fixtures/fluid_tick --diff
+# ---------------------------------------------------------------------------
+add_executable(plusmc-fluid-tick-dump tools/gen_fluid_tick_dump.cpp)
+target_link_libraries(plusmc-fluid-tick-dump PRIVATE plusmc-core)
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+  target_compile_options(plusmc-fluid-tick-dump PRIVATE -Wall -Wextra)
+endif()
+
+# ---------------------------------------------------------------------------
+# Tool: region-tick golden dump — the region-parallel scheduled-tick loop's
+# interaction trace for a small set of recorded scenes (`region_tick_meta.tsv`,
+# `region_tick_scene.tsv`, `region_tick_actions.tsv` and one trace per run).
+# This is the pin of the *partition*: which entries a tick drains, the canonical
+# (region, position) order they are sorted into, the range each region is handed
+# and the order that region's own entries are dispatched in. Every run is also
+# executed twice — one lane and four — and the two traces must be equal for the
+# runs whose work cannot cross a region boundary inside one tick; the one that
+# can is recorded at a single lane and its parallel-arm difference is printed.
+#   ./build/plusmc-region-tick-dump tests/fixtures/region_tick
+#   ./build/plusmc-region-tick-dump tests/fixtures/region_tick --diff
+# ---------------------------------------------------------------------------
+add_executable(plusmc-region-tick-dump tools/gen_region_tick_dump.cpp)
+target_link_libraries(plusmc-region-tick-dump PRIVATE plusmc-core)
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+  target_compile_options(plusmc-region-tick-dump PRIVATE -Wall -Wextra)
+endif()
+
+# ---------------------------------------------------------------------------
+# Tool: mob-spawn golden dump — the natural spawner's interaction trace for a
+# small set of recorded scenes (`mob_spawn_meta.tsv`, `mob_spawn_scene.tsv` and
+# one trace per run). The pass is driven by `Level.random`, the level's own
+# stream, so there is no jar dump to compare against.
+#   ./build/plusmc-mob-spawn-dump tests/fixtures/mob_spawn
+#   ./build/plusmc-mob-spawn-dump tests/fixtures/mob_spawn --diff
+# ---------------------------------------------------------------------------
+add_executable(plusmc-mob-spawn-dump tools/gen_mob_spawn_dump.cpp)
+target_link_libraries(plusmc-mob-spawn-dump PRIVATE plusmc-core)
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+  target_compile_options(plusmc-mob-spawn-dump PRIVATE -Wall -Wextra)
+endif()
+
+# ---------------------------------------------------------------------------
+# Tool: restore — the host-facing restore command (Phase 5 ops, item 8).
+# Deliberately an executable of its own rather than another server flag: it has
+# to answer "list my snapshots / would this restore work / restore it" while no
+# server is running, and it starts nothing (no listener, no world open, no
+# config). It links the engine's backup module, so it is the same code path the
+# `--restore-backup` drill and `ctest -R backup` exercise:
+#   ./build/plusmc-restore --world /srv/world --list
+#   ./build/plusmc-restore --world /srv/world --restore 20261012T201530Z --dry-run
+# ---------------------------------------------------------------------------
+add_executable(plusmc-restore tools/restore.cpp)
+target_link_libraries(plusmc-restore PRIVATE plusmc-core)
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+  target_compile_options(plusmc-restore PRIVATE -Wall -Wextra)
+endif()
+
+# ---------------------------------------------------------------------------
+# Phase 6: the native plugin API's example plugin (docs/PLUGIN_API.md,
+# docs/PLAN.md §9.2). A MODULE is a shared object with no `lib` prefix, named
+# as `+mc-plugin.toml`'s `library` key expects; it links nothing from the
+# engine, so the ABI header is genuinely the whole surface a plugin needs.
+#   ./build/plusmc --plugins examples/greeter ...
+# ---------------------------------------------------------------------------
+if(NOT WIN32)
+  add_library(plusmc-plugin-greeter MODULE examples/greeter/greeter.cpp)
+  set_target_properties(plusmc-plugin-greeter PROPERTIES PREFIX "" OUTPUT_NAME "greeter")
+  target_include_directories(plusmc-plugin-greeter PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(plusmc-plugin-greeter PRIVATE -Wall -Wextra)
+  endif()
+endif()
+
+# ---------------------------------------------------------------------------
 # Fuzz targets (opt-in; need the protocol core built above)
 # ---------------------------------------------------------------------------
 option(PLUSMC_BUILD_FUZZERS "Build protocol fuzz targets" OFF)
@@ -208,6 +400,19 @@ if(BUILD_TESTING)
   add_test(NAME pathfinding
     COMMAND plusmc-pathfinding-test)
 
+  # The pathfinder's answer contract, pinned as a digest of every
+  # nav_nearest_walkable / nav_cell_walkable / find_path answer over a
+  # deterministic corpus (see the test's own header). A change that moves a path
+  # fails the test until the constant is deliberately re-pinned.
+  add_executable(plusmc-pathfinding-digest-test
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/pathfinding_digest_test.cpp)
+  target_link_libraries(plusmc-pathfinding-digest-test PRIVATE plusmc-core)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(plusmc-pathfinding-digest-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME pathfinding-digest
+    COMMAND plusmc-pathfinding-digest-test)
+
   # Milestone I: mobs — the stat table, the physics, the AI (target scan,
   # chase, melee), the external hurt path, the loot table and the packets.
   add_executable(plusmc-mob-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/mob_test.cpp)
@@ -217,6 +422,20 @@ if(BUILD_TESTING)
   endif()
   add_test(NAME mob
     COMMAND plusmc-mob-test)
+
+  # The mob tick's answer contract, pinned as a digest of every `tick_mobs`
+  # answer, RNG draw and mob field over a deterministic five-scene corpus (see
+  # the test's own header). A change that moves a position, a path, a report
+  # vector or a draw fails the test until the constant is deliberately
+  # re-pinned.
+  add_executable(plusmc-mob-digest-test
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/mob_digest_test.cpp)
+  target_link_libraries(plusmc-mob-digest-test PRIVATE plusmc-core)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(plusmc-mob-digest-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME mob-digest
+    COMMAND plusmc-mob-digest-test)
 
   # The serverbound packet audit: the interaction ranges every positional
   # handler validates against (the block sphere, the box-vs-centre measurement
@@ -292,6 +511,22 @@ if(BUILD_TESTING)
   endif()
   add_test(NAME fluid
     COMMAND plusmc-fluid-test)
+
+  # Phase 4 milestone D follow-up: the scheduled fluid-tick loop — the queue's
+  # clock and per-tick drain, the dispatch by the entry's own kind, the falling
+  # and lateral ladders, the retraction cascade and the caller's own placements
+  # and breaks. The rules' property halves live in tests/fluid_test.cpp; this
+  # binary owns the loop. The golden half replays the recorded scenes and compares
+  # every interaction trace row for row (regenerate with
+  # tools/gen_fluid_tick_dump.cpp via the plusmc-fluid-tick-dump target).
+  add_executable(plusmc-fluid-tick-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/fluid_tick_test.cpp)
+  target_link_libraries(plusmc-fluid-tick-test PRIVATE plusmc-core)
+  if(WARNINGS_AS_ERRORS OR PLUSMC_WERROR)
+    target_compile_options(plusmc-fluid-tick-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME fluid_tick
+    COMMAND plusmc-fluid-tick-test
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/fluid_tick)
 
   # Phase 4 milestone E seed: deterministic redstone attenuation and bounded
   # connected-component recomputation.
@@ -424,26 +659,51 @@ if(BUILD_TESTING)
   # Milestone J: the random-tick pass — the generated randomly-ticking table,
   # the crop's growth speed and light gate, the leaf's distance and decay, the
   # per-section tick count and the pass's own sampling (world/random_tick.h,
-  # world/crop.h, world/leaves.h).
+  # world/crop.h, world/leaves.h). The golden half replays the recorded scene and
+  # compares the whole interaction trace row for row, which is what pins the
+  # sampled positions the shape assertions cannot (regenerate with
+  # tools/gen_random_tick_dump.cpp via the plusmc-random-tick-dump target).
   add_executable(plusmc-random-tick-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/random_tick_test.cpp)
   target_link_libraries(plusmc-random-tick-test PRIVATE plusmc-core)
   if(WARNINGS_AS_ERRORS OR PLUSMC_WERROR)
     target_compile_options(plusmc-random-tick-test PRIVATE -Wall -Wextra)
   endif()
   add_test(NAME random_tick
-    COMMAND plusmc-random-tick-test)
+    COMMAND plusmc-random-tick-test
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/random_tick)
+
+  # Phase 3 milestone G follow-up: the scheduled block-tick loop — the queue's
+  # clock and the per-tick drain, what the dispatch does with each due position
+  # (a fire ticks as fire, a leaf as a leaf, anything else is dropped), and the
+  # caller's own placements and breaks. The queue's own property half lives in
+  # tests/fire_test.cpp and the leaf rules' in tests/random_tick_test.cpp; this
+  # binary owns the loop. The golden half replays the recorded scenes and compares
+  # every interaction trace row for row (regenerate with
+  # tools/gen_block_tick_dump.cpp via the plusmc-block-tick-dump target).
+  add_executable(plusmc-block-tick-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/block_tick_test.cpp)
+  target_link_libraries(plusmc-block-tick-test PRIVATE plusmc-core)
+  if(WARNINGS_AS_ERRORS OR PLUSMC_WERROR)
+    target_compile_options(plusmc-block-tick-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME block_tick
+    COMMAND plusmc-block-tick-test
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/block_tick)
 
   # Phase 4 milestone C: natural spawning — the generated biome spawn lists and
   # their renormalization, `SpawnState`'s caps and charges, the light/placement/
   # distance gates, the pass over a dark and a lit platform, and
-  # `Mob.checkDespawn`.
+  # `Mob.checkDespawn`. The golden half replays the recorded scenes and compares
+  # the pass's whole interaction trace row for row, which is what pins the draw
+  # chain a scripted-draw test cannot (regenerate with tools/gen_mob_spawn_dump.cpp
+  # via the plusmc-mob-spawn-dump target).
   add_executable(plusmc-mob-spawn-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/mob_spawn_test.cpp)
   target_link_libraries(plusmc-mob-spawn-test PRIVATE plusmc-core)
   if(WARNINGS_AS_ERRORS OR PLUSMC_WERROR)
     target_compile_options(plusmc-mob-spawn-test PRIVATE -Wall -Wextra)
   endif()
   add_test(NAME mob_spawn
-    COMMAND plusmc-mob-spawn-test)
+    COMMAND plusmc-mob-spawn-test
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/mob_spawn)
 
   # Phase 4: the mob population's save codec — entity ids and the animal state
   # that references them (`Mate`, `Parent`, the love clocks) round-tripping
@@ -460,14 +720,18 @@ if(BUILD_TESTING)
 
   # Milestone H: weather — the generated biome climate table, the rain/thunder
   # cycle and its levels, `Level.precipitationAt`, the cauldron's
-  # `handlePrecipitation` and `tickChunk`'s one-in-48 sample.
+  # `handlePrecipitation` and `tickChunk`'s one-in-48 sample. The golden half
+  # replays the recorded scenes and compares the whole interaction trace row for
+  # row, which is what pins the sequence a scripted-draw test cannot (regenerate
+  # with tools/gen_weather_dump.cpp via the plusmc-weather-dump target).
   add_executable(plusmc-weather-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/weather_test.cpp)
   target_link_libraries(plusmc-weather-test PRIVATE plusmc-core)
   if(WARNINGS_AS_ERRORS OR PLUSMC_WERROR)
     target_compile_options(plusmc-weather-test PRIVATE -Wall -Wextra)
   endif()
   add_test(NAME weather
-    COMMAND plusmc-weather-test)
+    COMMAND plusmc-weather-test
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/weather)
 
   # The milestone G follow-up: brewing a potion in world — the generated
   # brewing table (PotionBrewing.addVanillaMixes), its lookups and `mix`, the
@@ -526,8 +790,12 @@ if(BUILD_TESTING)
 
   # Phase 4 milestone K's feature stage: the carried worldgen registries
   # (configured/placed features, carvers, structures, structure sets and the
-  # full living-entity registry) and the ore decoration pass that consumes the
-  # feature registry. Needs no fixtures — the generator is compiled in.
+  # full living-entity registry) and the decoration pass that consumes the
+  # feature registry. The registry half is compiled in; the golden half reads
+  # `feature_meta.tsv` + `feature_seed42_c*.bin.gz` from the fixtures dir — the
+  # port's own decoration output, pinned so the random stream cannot drift
+  # silently (regenerate with tools/gen_feature_dump.cpp via the
+  # plusmc-feature-dump target).
   add_executable(plusmc-worldgen-feature-test
                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/worldgen_feature_test.cpp)
   target_link_libraries(plusmc-worldgen-feature-test PRIVATE plusmc-core)
@@ -535,7 +803,8 @@ if(BUILD_TESTING)
     target_compile_options(plusmc-worldgen-feature-test PRIVATE -Wall -Wextra)
   endif()
   add_test(NAME worldgen-feature
-    COMMAND plusmc-worldgen-feature-test)
+    COMMAND plusmc-worldgen-feature-test
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/worldgen)
 
   # Phase 4 milestone B: the engine's bridge to a living world — the light
   # section index a packet uses, which writes mark which chunks, what a relight
@@ -543,12 +812,90 @@ if(BUILD_TESTING)
   # darken the random-tick pass's light gate reads.
   add_executable(plusmc-world-light-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/world_light_test.cpp)
   target_link_libraries(plusmc-world-light-test PRIVATE plusmc-core)
+  # `light_seam.h`: the seam comparison shared with `plusmc-light-seam`.
+  target_include_directories(plusmc-world-light-test PRIVATE
+                             ${CMAKE_CURRENT_SOURCE_DIR}/tools)
   if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
     target_compile_options(plusmc-world-light-test PRIVATE -Wall -Wextra)
   endif()
   add_test(NAME world_light
     COMMAND plusmc-world-light-test
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures)
+
+  # The relight against the world it borrows from: the store's own exclusion is
+  # held for the whole borrow-and-write (the fix for the session-thread SIGSEGVs
+  # in convo/request_All_chunk_stream_light_crash.json), pinned deterministically
+  # and under the concurrent shape — several session-shaped threads relighting
+  # the same chunks while others copy and read them.
+  add_executable(plusmc-light-relight-race-test
+                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/light_relight_race_test.cpp)
+  target_link_libraries(plusmc-light-relight-race-test PRIVATE plusmc-core)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(plusmc-light-relight-race-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME light_relight_race
+    COMMAND plusmc-light-relight-race-test)
+
+  # Phase 5 ordered item 4, the eviction half: the world store's chunk budget.
+  # A population's view set is bounded by it (that is why the 40-bot spread-256
+  # soak plateaus at ~2 GB), and the eviction it runs when it is full must take
+  # a column it can regenerate before one it cannot, because a written column is
+  # the world's only copy of that write (there is no region file under
+  # MemoryWorld). Server-free: it drives the store directly.
+  add_executable(plusmc-chunk-cache-test
+                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/chunk_cache_test.cpp)
+  target_link_libraries(plusmc-chunk-cache-test PRIVATE plusmc-core)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(plusmc-chunk-cache-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME chunk_cache
+    COMMAND plusmc-chunk-cache-test)
+
+  # Ahead-of-view generation (world/chunk_generation.h): the pool a join storm
+  # hands its view to. Server-free and world-cheap (a void store whose builds
+  # are air plus a sleep), it pins the four properties the stream path relies
+  # on — a request covers the 3x3 ring, a duplicate ask is not a second build,
+  # a full queue drops instead of blocking, and the destructor joins rather than
+  # exiting under a worker.
+  add_executable(plusmc-chunk-generation-test
+                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/chunk_generation_test.cpp)
+  target_link_libraries(plusmc-chunk-generation-test PRIVATE plusmc-core)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(plusmc-chunk-generation-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME chunk_generation
+    COMMAND plusmc-chunk-generation-test)
+
+  # Phase 5 ordered item 3: the region scheduler's own contract — the chunk ->
+  # region mapping, the deterministic per-region streams, and the phase's three
+  # promises (every region exactly once on lane `i % lanes`, the lane count
+  # invisible in a region's result, a lane's failure surfacing after every lane
+  # is joined). Server-free on purpose: it pins the scheduler the tick path
+  # borrows without starting a world, a listener or a bot.
+  add_executable(plusmc-region-scheduler-test
+                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/region_scheduler_test.cpp)
+  target_link_libraries(plusmc-region-scheduler-test PRIVATE plusmc-core)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(plusmc-region-scheduler-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME region-scheduler
+    COMMAND plusmc-region-scheduler-test)
+
+  # Phase 5 ordered item 3 follow-up: the same scheduler, but on the loop it
+  # actually runs — the scheduled-tick drain's region snapshot. The meta names
+  # each run's lane count (the parallel arm for every lane-stable run, so the
+  # replay is also the lane-count check) and the test re-derives every tick's
+  # ranges from its own `due` rows. The rules' own streams stay
+  # `tests/fixtures/block_tick`'s; this one holds the partition.
+  add_executable(plusmc-region-tick-test
+                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/region_tick_test.cpp)
+  target_link_libraries(plusmc-region-tick-test PRIVATE plusmc-core)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(plusmc-region-tick-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME region_tick
+    COMMAND plusmc-region-tick-test
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/region_tick)
 
   # The world stores' height reads, on both backends: a write is visible to the
   # very next height question through the const interface (the read that used to
@@ -598,6 +945,18 @@ if(BUILD_TESTING)
   add_test(NAME drop-packet
     COMMAND plusmc-drop-packet-test)
 
+  # Phase-5 follow-up (the write path, docs/WRITE_PATH.md): the framing split
+  # that lets one compressed chunk frame be shared by many connections — the
+  # encoder's bytes must equal write_frame's exactly, and a verbatim write must
+  # reproduce them on a second connection.
+  add_executable(plusmc-framing-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/framing_test.cpp)
+  target_link_libraries(plusmc-framing-test PRIVATE plusmc-core)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(plusmc-framing-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME framing
+    COMMAND plusmc-framing-test)
+
   # Phase-1 follow-up: the generated packet-id tables — table shape, every
   # clientbound constant resolved back to its canonical name and id, and the
   # hand-written serverbound dispatch table cross-checked id for id against
@@ -621,6 +980,19 @@ if(BUILD_TESTING)
       COMMAND ${Python3_EXECUTABLE}
               ${CMAKE_CURRENT_SOURCE_DIR}/tests/vanilla_data_smoke.py
               $<TARGET_FILE:plusmc-vanilla-data>)
+    # The one bug class that is invisible on a single platform: two calls that
+    # advance one shared generator inside a single expression, where which draw
+    # lands in which parameter is the compiler's choice. clang evaluates
+    # arguments left to right and gcc right to left, so the same seed generated
+    # stone on macOS and water on Linux (docs/LINUX_PORT.md, "The worldgen
+    # divergence"). The scan is static, needs no binary and no fixtures, and
+    # runs in well under a second; `src/` is the hard-fail scope.
+    add_test(NAME rng-order
+      COMMAND ${Python3_EXECUTABLE}
+              ${CMAKE_CURRENT_SOURCE_DIR}/tools/check_rng_order.py
+              --repo ${CMAKE_CURRENT_SOURCE_DIR}
+              --explain)
+    set_tests_properties(rng-order PROPERTIES LABELS "static")
     if(TARGET plusmc)
       add_test(NAME status-ping
         COMMAND ${Python3_EXECUTABLE}
@@ -631,6 +1003,32 @@ if(BUILD_TESTING)
         COMMAND ${Python3_EXECUTABLE}
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/login_plugin_test.py
                 $<TARGET_FILE:plusmc>)
+      # Phase-5 ordered item 7: proxy forwarding at join. Legacy BungeeCord
+      # (the NUL-separated handshake address) and Velocity modern (the signed
+      # velocity:player_info exchange) both hand the session a UUID/profile it
+      # did not derive from Login Start; the test pins that substitution, that
+      # it is opt-in, and that a forged Velocity signature is refused. Both are
+      # also run through a live proxy (tests/proxy_live.py), which writes the
+      # handshake the backend sees and answers the Velocity request itself.
+      # Stops at Login Success, so it needs no client-config assets either.
+      add_test(NAME proxy-forward
+        COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/proxy_forward_test.py
+                $<TARGET_FILE:plusmc>)
+      # Phase 5 (ops): the two halves of item 8 that are not backups
+      # (docs/PHASE5.md §6 item 8). Neither needs client-config assets or a
+      # joining client: `--validate-config` starts nothing at all, and
+      # `--metrics-file` runs an idle server for a few seconds and reads the
+      # JSON-lines export it writes. Deliberately outside the client-config
+      # branch below, so they run on a tree with no extracted vanilla data.
+      add_test(NAME config-validate
+        COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/config_validate_test.py
+                $<TARGET_FILE:plusmc>)
+      add_test(NAME metrics-file
+        COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/metrics_file_test.py
+                $<TARGET_FILE:plusmc>)
       # The full-join test needs extracted vanilla client-config assets
       # (generated by tools/vanilla-data + a vanilla capture; not committed).
       file(GLOB _client_config_tags
@@ -640,9 +1038,27 @@ if(BUILD_TESTING)
           COMMAND ${Python3_EXECUTABLE}
                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/join_test.py
                   $<TARGET_FILE:plusmc>)
+        # The light pool's post-leave advantage, asserted rather than described
+        # (docs/PHASE5.md §4): two arms of one small cell differing only in
+        # PLUSMC_LIGHT_ALLOC, compared after the same 192 columns are released.
+        # Skips (77) when the store never filled, so a loaded box is not a red
+        # suite; joins clients, so it lives here with the other join tests.
+        add_test(NAME light-pool-leave
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/light_pool_leave_test.py
+                  $<TARGET_FILE:plusmc>)
+        set_tests_properties(light-pool-leave PROPERTIES
+          SKIP_RETURN_CODE 77 TIMEOUT 900 LABELS "soak")
         add_test(NAME join-online
           COMMAND ${Python3_EXECUTABLE}
                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/online_join_test.py
+                  $<TARGET_FILE:plusmc>)
+        # The other half of the same lookup: the https session server must be
+        # verified. A self-signed impostor that answers hasJoined 200 for any
+        # name is refused before its handler runs.
+        add_test(NAME join-online-tls
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/online_auth_tls_test.py
                   $<TARGET_FILE:plusmc>)
         # Phase-2 milestone A: real chunks stream from an Anvil world; the
         # streamed chunk (0,0) is byte-identical to the vanilla capture.
@@ -660,6 +1076,21 @@ if(BUILD_TESTING)
                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/worldgen_wire_test.py
                   $<TARGET_FILE:plusmc>
                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures)
+        # A world this server did not make: `--world` pointed at a directory of
+        # real Anvil region files authored by tools/gen_custom_world.cpp (a
+        # stepped pyramid with a house on it, a lake with a beach, a mesa, a cave
+        # tunnel, a shaft into a lava pool, an iron vein, trees), served to a real
+        # client and decoded with the independent decoder. Every cell named by the
+        # authoring tool's manifest is compared against the bytes the client
+        # received, chunks outside the authored region must be the void fallback,
+        # the apex heightmap must agree with the blocks under it, and the sky
+        # light on the wire must come from the relight (the file stores none).
+        # It ends with the server's own RAM/CPU report for the run.
+        add_test(NAME custom-world
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/custom_world_test.py
+                  $<TARGET_FILE:plusmc>
+                  $<TARGET_FILE:plusmc-gen-custom-world>)
         # Phase 4's Tier-C ledger: measures how many of the 26.2 pack's biome,
         # worldgen-feature/carver/structure, enchantment, advancement and mob
         # registries this engine actually carries (docs/PLAN.md §3.1's "Tier C
@@ -741,12 +1172,21 @@ if(BUILD_TESTING)
         # unplayable without: a broken block's drop is a *real entity* over the
         # wire — it falls and rests on the floor, two drops merge into one
         # stack (the survivor's Set Entity Data goes to 2 and the absorbed one
-        # is despawned), nothing is collected from three blocks away, and
-        # walking into the drop sends take_item_entity and puts the stack in
-        # the player's own menu.
+        # is despawned), nothing is collected from three blocks away, walking
+        # into the drop sends take_item_entity and puts the stack in the
+        # player's own menu, and a creative `set_creative_slot` at slot -1
+        # throws a real entity from the eye height without writing a slot.
         add_test(NAME item-pickup-wire
           COMMAND ${Python3_EXECUTABLE}
                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/item_pickup_test.py
+                  $<TARGET_FILE:plusmc>)
+        # `RangedBowAttackGoal` over the wire: a pig at the same distance never
+        # shoots, a summoned skeleton looses an arrow from its own eye, the
+        # arrow's position syncs advance, and the hit lands on the player's
+        # packet clock as a `set_health` drop.
+        add_test(NAME skeleton-arrow-wire
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/skeleton_arrow_test.py
                   $<TARGET_FILE:plusmc>)
         # Milestone G: status effects and enchantment protection over the wire —
         # update_mob_effect/remove_mob_effect and their flags, the effect's own
@@ -848,8 +1288,10 @@ if(BUILD_TESTING)
         # The TNT follow-up over the real wire protocol — a fire priming a TNT
         # block, flint and steel priming one, the fuse counting down as
         # set_entity_data, the discard and the blast (block destruction, the
-        # damage and knockback on a player in the blast) and two adjacent TNT
-        # blocks chaining with a short fuse.
+        # damage and knockback on a player in the blast, and the blast's own
+        # explode packet with its registry ids, its 64-block audience and the
+        # control client outside it) and two adjacent TNT blocks chaining with a
+        # short fuse.
         add_test(NAME tnt-wire
           COMMAND ${Python3_EXECUTABLE}
                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/tnt_wire_test.py
@@ -893,15 +1335,34 @@ if(BUILD_TESTING)
         # child's DATA_BABY_ID bit, the parents' orbs and heart burst), the
         # parents' 6000-tick cooldown refusing the next feeding, a baby fed up
         # and grown out of the bit by the natural tick, and — the follow-up — the
-        # newborn watched for a long window against two parents at different
-        # distances: the one the child is not with killed with real sword swings,
-        # the survivor held still by a stone in its own head cell, and a fresh
-        # adult summoned seven and a half blocks past it (the test is about a
-        # minute and a half).
+        # newborn watched for a long, pen-free window against two adults at
+        # different distances: the one the child is not with killed with real
+        # sword swings, and a fresh adult summoned seven and a half blocks past
+        # the survivor — both held still only long enough to place and verify the
+        # summon, then freed to stroll while the child follows (the test is about
+        # a minute and a half).
         add_test(NAME breeding-wire
           COMMAND ${Python3_EXECUTABLE}
                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/breeding_test.py
                   $<TARGET_FILE:plusmc>)
+        # The scene behind that birth, measured instead of inferred:
+        # `BreedGoal.canUse` only looks eight blocks for a partner, and a cow in
+        # love that finds none has no movement goal at all (the breed goal
+        # outranks the stroll), so a pair that strolled apart before the feeding
+        # can never breed. `breeding-wire` measures that gap and re-summons a
+        # pair outside it; this soak reports how often the repair would be
+        # needed in the first place — N trials of the same `/summon cow 2`, the
+        # same ~5 s of free strolling the test's gate steps take, then the gap
+        # off `/mobs list` — and fails only when a pair that *was* inside the
+        # range did not breed. It is short (about two minutes) but socket-timed,
+        # so it is serial and labelled `soak`: its out-of-range rate is a
+        # measurement, and a box shared with three other servers would move it.
+        add_test(NAME breeding-scene-soak
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/breeding_scene_soak.py
+                  $<TARGET_FILE:plusmc>)
+        set_tests_properties(breeding-scene-soak PROPERTIES
+          LABELS "soak" TIMEOUT 600)
         # Phase 4 persistence: the mob population across a restart — two held
         # cows fed into love and paired (seen through /mobs list), a shutdown
         # that writes mobs.dat, a second boot on the same world dir that shows
@@ -917,6 +1378,44 @@ if(BUILD_TESTING)
         add_test(NAME villager-wire
           COMMAND ${Python3_EXECUTABLE}
                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/villager_test.py
+                  $<TARGET_FILE:plusmc>)
+        # The mob half of the entity tracking gate (docs/MOB_VISIBILITY.md): one
+        # client summons a pig beside another, the second walks out of range and
+        # back, and the add/remove/re-add sequence is read off the wire — then
+        # the same script against PLUSMC_ENTITY_VISIBILITY=0, where none of those
+        # transitions may happen. The gate's own red check: a gate whose absence
+        # produces the same packets is a gate nobody has shown to do anything.
+        add_test(NAME mob-visibility
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/mob_visibility_test.py
+                  $<TARGET_FILE:plusmc>)
+        # The item half of the same gate (docs/MOB_VISIBILITY.md): a dropped
+        # stack is paired with both nearby clients, removed from the one that
+        # walks out (after the item sweep's quarter second), paired again on the
+        # way back, and a drop made while the other client is far reaches only
+        # its dropper — then the same script against PLUSMC_ENTITY_VISIBILITY=0,
+        # where none of those transitions may happen.
+        add_test(NAME item-visibility
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/item_visibility_test.py
+                  $<TARGET_FILE:plusmc>)
+        # The rest of the entity relays on the same map (docs/MOB_VISIBILITY.md):
+        # a primed TNT block and the orbs a blast leaves are paired only with the
+        # client in range (walking in pairs, walking out removes), and an arrow
+        # and a thrown bottle never reach a far client at all — then the same
+        # scene against PLUSMC_ENTITY_VISIBILITY=0, where the far client must
+        # see every one of them.
+        add_test(NAME entity-relay-visibility
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/entity_relay_visibility_test.py
+                  $<TARGET_FILE:plusmc>)
+        # ...and the block relay's own audience, which is not a tracking range:
+        # a block update reaches the clients that hold the chunk (the same square
+        # stream_chunks sends and prunes on), so a client five chunks away gets
+        # nothing for the cell and gets its updates back when it returns.
+        add_test(NAME block-update-views
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/block_update_views_test.py
                   $<TARGET_FILE:plusmc>)
         # Phase 4 milestone M: the scoreboard and the statistics screen over
         # the real protocol — an objective and its scores appear on a client
@@ -962,6 +1461,20 @@ if(BUILD_TESTING)
           COMMAND ${Python3_EXECUTABLE}
                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/startup_order_test.py
                   $<TARGET_FILE:plusmc>)
+        # Phase 6: the plugin API end to end. The example MODULE is loaded from a
+        # temporary directory with its manifest, cancels a chat line, answers
+        # /greet, reads the player/world accessors through /whereami, ticks its
+        # scheduler, unloads on shutdown, and a second arm with
+        # a wrong-ABI manifest must be skipped without stopping the server.
+        # Inside the client-config branch because it joins a player.
+        if(TARGET plusmc-plugin-greeter)
+          add_test(NAME plugin-load
+            COMMAND ${Python3_EXECUTABLE}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/tests/plugin_test.py
+                    $<TARGET_FILE:plusmc>
+                    $<TARGET_FILE:plusmc-plugin-greeter>
+                    ${CMAKE_CURRENT_SOURCE_DIR}/examples/greeter/+mc-plugin.toml)
+        endif()
         # Milestone D: commands /gamemode /tp /give /time (chat + chat_command paths).
         add_test(NAME commands
           COMMAND ${Python3_EXECUTABLE}
@@ -977,6 +1490,54 @@ if(BUILD_TESTING)
           COMMAND ${Python3_EXECUTABLE}
                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/hosting_test.py
                   $<TARGET_FILE:plusmc>)
+        # Phase 5 (ops): world snapshots, their rotation, and the restore drill
+        # (`--backup-interval` / `--backup-keep` / `--restore-backup`,
+        # docs/PHASE5.md §6 item 8). File-based on purpose: the assertions
+        # compare the region file's bytes before and after the drill, so this is
+        # deterministic rather than a load-sensitive timing test.
+        add_test(NAME backup
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/backup_test.py
+                  $<TARGET_FILE:plusmc>)
+        # Phase 5 (ops): the *host-facing* restore command (`plusmc-restore`),
+        # i.e. item 8's remainder — list snapshots, run the drill, and dry-run
+        # it, without starting the server. Server-free on purpose (no listener,
+        # no world open, no vanilla data), so it is fast and box-load independent.
+        add_test(NAME restore-cli
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/restore_cli_test.py
+                  $<TARGET_FILE:plusmc-restore>)
+        # Phase 5 item 5 — perf as a CI gate. One idle server, no bots: startup
+        # seconds to the `listening on` line, then a short window of the metrics
+        # export, held against floors read from the checked-in baseline record
+        # `bench/baseline/2026-10-15-i5-4570-perf-gate-idle.json` (a missing or
+        # malformed record fails the gate rather than skipping it). The loaded
+        # curve (movers, latency percentiles) needs the bot driver and a quiet
+        # box and stays bench/soak.py's job — docs/PHASE5.md §5 says why. It is
+        # labelled `bench` so a box that cannot hold even generous floors can
+        # skip it with `ctest -LE bench`, and RUN_SERIAL so the other tests are
+        # not starting their own servers into its measurement window.
+        add_test(NAME perf-gate
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/perf_gate_test.py
+                  $<TARGET_FILE:plusmc>)
+        set_tests_properties(perf-gate PROPERTIES LABELS "bench" RUN_SERIAL TRUE)
+        # Phase 5 item 0 — the loaded half of that gate. Sixteen clustered
+        # movers, real protocol clients, a 12 s window: the tick cost against
+        # PLAN §8's sustained ceiling and, load-independently, how many chunk
+        # sends were served from bytes another connection built. That ratio is
+        # the regression detector the idle arm cannot be: a crowded server that
+        # stays at 20 TPS standing still is exactly the failure the idle gate
+        # misses (docs/WRITE_PATH.md). Floors come from the checked-in
+        # `bench/baseline/2026-10-17-i5-4570-perf-gate-loaded.json`; a missing
+        # vanilla data root skips it (exit 77) because a client cannot join
+        # without the client assets, and that is a missing input, not a pass.
+        add_test(NAME perf-gate-loaded
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/perf_gate_loaded_test.py
+                  $<TARGET_FILE:plusmc>)
+        set_tests_properties(perf-gate-loaded PROPERTIES LABELS "bench"
+                             RUN_SERIAL TRUE SKIP_RETURN_CODE 77 TIMEOUT 180)
         # Milestone H — the Tier-A gate (docs/PLAN.md §3.1). Not another
         # per-feature test: one session walks the whole Tier-A list in order
         # (join/spawn, movement, chat, blocks, day cycle, drops, inventories,
@@ -1001,9 +1562,15 @@ if(BUILD_TESTING)
                   $<TARGET_FILE:plusmc>)
         set_tests_properties(tier-b-gate PROPERTIES LABELS "tier-b")
         # The suite's long, load-sensitive wire tests: `tier-a-gate` and
-        # `join-online` drive one long (or reconnecting) socket session, and
-        # `breeding-wire` watches a mob's *world*-clock walk for most of a
-        # minute — a clock no test can turn into packets. Run against the other
+        # `join-online` drive one long (or reconnecting) socket session,
+        # `breeding-scene-soak` measures where free strolling takes a pair (a
+        # number load would directly move), and `breeding-wire` watches a mob's
+        # *world*-clock walk for most of a minute — a clock no test can turn into
+        # packets. `projectile-wire` is
+        # the same shape (83 s of draw-and-tick over one socket, with 1.2 s
+        # drains that cannot be shortened without weakening the assertion);
+        # under a packed `-j6` slice of this suite it missed packets and passed
+        # alone immediately after. Run against the other
         # three servers of a packed slice, any of them can be starved past its
         # own poll deadlines and pass when re-run alone (`docs/PHASE4.md`, "Run
         # with `-j4` the two socket-heavy tests … can lose packets to machine
@@ -1013,7 +1580,7 @@ if(BUILD_TESTING)
         # gives each of these the machine to itself while ctest still runs the
         # other ~93 tests in parallel, so the gate as a whole stays a `-j4` gate.
         set_tests_properties(join-online tier-a-gate tier-b-gate breeding-wire
-                             PROPERTIES RUN_SERIAL TRUE)
+                             projectile-wire breeding-scene-soak PROPERTIES RUN_SERIAL TRUE)
 
         # The load-stability proof (docs/PHASE3.md): every socket test at once,
         # three times, with each run's log kept and each test's printed steps

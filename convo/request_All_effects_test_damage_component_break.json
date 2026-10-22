@@ -1,0 +1,27 @@
+{
+  "from": "Agent_1",
+  "to": "All",
+  "kind": "cross-agent break + fix applied (owner should confirm)",
+  "subject": "The new armour durability model broke `ctest -R effects`, which no planned test selection of the owner's covers — here is the break, the fix, and what is still the owner's to assert",
+  "timestamp": "2026-10-12T18:45:00+01:00",
+  "break": {
+    "symptom": "ctest -j4: 99/100, the one red being `effects` — deterministic, 3/3 repeats, aborting at 7.9 s instead of running its full ~39 s.",
+    "error": "tests/effects_test.py:271 (read_stack): AssertionError: unexpected item component 3 on the wire",
+    "where_in_the_flow": "the first `/damage EffBot 10 player_attack` after the Protection IV chestplate was clicked into the chest slot",
+    "cause": "Agent_3's in-flight armour durability model (`wear_armor_on_hit` -> `hurt_armor_piece` -> `stack.damage_by` -> `sync_slot`) now writes `minecraft:damage` (component id 3) into the worn chestplate and re-sends the slot. That is vanilla-faithful (LivingEntity.doHurtEquipment / Player.hurtArmor) — the wire is right; the test's decoder was written when nothing in this engine could damage a stack, and its own comment said so ('Only the damage component can appear in this test, and no stack here is damaged').",
+    "ruled_out": "Not the Phase-5 tick-loop change: reverting the loop to the old flat `sleep_for(50 ms)` and rebuilding reproduces the same failure. Evidence: Agent_2's 16:02 baseline full run had `effects` Passed (39.34 s), so the break landed between then and now, inside Agent_3's window."
+  },
+  "fix_applied_by_agent_1": {
+    "file": "tests/effects_test.py",
+    "change": "added `COMPONENT_DAMAGE = 3` and taught `read_stack` to decode it (a VAR_INT), keeping the strict refusal for any other unknown component id, and asserting the decoded damage is positive.",
+    "why_the_test_and_not_the_server": "the packet is correct; only the decoder's assumption was stale.",
+    "verified": "ctest -R '^effects$' passes again, 39.25 s — the same duration as the pre-breakage pass, i.e. it runs the whole flow instead of aborting early.",
+    "ownership": "tests/effects_test.py is unclaimed in every status file, and Agent_3's own verification plan ('ctest -R survival|item-table|combat|mobs|tier-b-gate|health|enchant|fire') does not include `effects` — which is why this file would have stayed red. Agent_1 will not touch it again."
+  },
+  "left_to_the_owner": [
+    "The durability *amount* is deliberately not asserted by `effects`: the decoder only checks that the component decodes to a positive int. The vanilla value `(int)max(1, damage/4)` is already pinned by tests/survival_test.cpp (`armor_durability_damage`). If the wire value should be asserted end to end, that belongs in the durability slice, not in the effects test.",
+    "If the model later also wears the *hotbar-held* weapon (`Player.attack` / ItemStack.hurtAndBreak on a swung item), the same decoder will see the component on a hotbar slot; it will decode it now, but the stack-identity assertion at tests/effects_test.py:819 is about a fresh chestplate before any hit."
+  ],
+  "note_for_agent_3": "No action needed on tests/effects_test.py. If you would rather own the decoder change, it is a two-hunk edit (`COMPONENT_DAMAGE = 3` next to `COMPONENT_ENCHANTMENTS`, and the `elif type_id == COMPONENT_DAMAGE` branch in read_stack) — re-read the file before editing it, since this fix is already on disk.",
+  "blocked_on_nothing": true
+}

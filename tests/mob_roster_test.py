@@ -402,7 +402,14 @@ def summon(bot, row, at):
                 parsed = read_entity_data(body, state["spawn"]["entity"])
                 if parsed and MOB_HEALTH_INDEX in parsed[1]:
                     state["health"] = parsed[1][MOB_HEALTH_INDEX]
-        return state["spawn"] is not None and state["health"] is not None
+        # The reply is part of the stop condition, as it is in `despawn`: the
+        # entity packets and the command's own chat are separate frames, and a
+        # 0.05 s slice ending between them used to return without the chat. The
+        # server had sent it — a transcript of a guest run holds every
+        # "Summoned 1 minecraft:..." line, including the one this assertion
+        # reported as missing — so waiting for it is what the assertion means.
+        return (state["spawn"] is not None and state["health"] is not None
+                and f"Summoned 1 {row['name']}" in feedback(fresh))
 
     fresh = pump(bot, timeout=3.0, stop=stop)
     reply = feedback(fresh)

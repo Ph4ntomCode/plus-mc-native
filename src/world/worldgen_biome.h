@@ -14,6 +14,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string>
 
 namespace mc::world {
 
@@ -51,5 +52,13 @@ const char* wg_select_biome(const WgClimateTarget& target);
 // several tied rows won it.
 size_t wg_select_biome_index(const WgClimateTarget& target);
 int64_t wg_biome_fitness(const WgClimateTarget& target, size_t parameter_index);
+
+// The per-thread memo's own accounting, as one line for the shutdown report:
+// hits, cold searches and the hit rate they imply, how many entries the live
+// threads are holding, and how often a full memo was dropped (worldgen_biome.cpp
+// says why it counts itself). Empty when this process never asked a biome
+// question — a void world asks none, and a line of zeroes would read as a memo
+// that ran and missed everything.
+std::string wg_biome_memo_report();
 
 } // namespace mc::world

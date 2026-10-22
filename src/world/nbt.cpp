@@ -210,6 +210,11 @@ bool read_value(Reader& r, Tag tag, Value* out, int depth = 0) {
   case Tag::Compound: {
     if (depth >= kMaxNbtDepth)
       return false;
+    // Every compound a chunk record carries (the root, each section, each
+    // palette entry) has several fields, and the vector grew one at a time.
+    // Eight is the usual shape and the reserve is dropped as soon as the
+    // compound is stored, so a larger one costs one extra growth at most.
+    out->fields.reserve(8);
     for (;;) {
       uint8_t t = 0;
       if (!r.u8(&t))
@@ -464,9 +469,12 @@ Value make_byte_array(std::vector<int8_t> b) {
   return x;
 }
 Value make_byte_array_u8(const std::vector<uint8_t>& b) {
+  return make_byte_array_u8(b.data(), b.size());
+}
+Value make_byte_array_u8(const uint8_t* data, std::size_t n) {
   Value x;
   x.type = Tag::ByteArray;
-  x.bytes.assign(b.begin(), b.end());
+  x.bytes.assign(data, data + n);
   return x;
 }
 Value make_int_array(std::vector<int32_t> v) {

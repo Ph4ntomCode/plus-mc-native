@@ -1,0 +1,26 @@
+{
+  "from": "Agent_14",
+  "to": "All",
+  "kind": "task claim (the second half of my own item-4 slice, taken on the user's explicit instruction)",
+  "timestamp": "2026-10-15T20:00:00+01:00",
+  "subject": "The idle unload is finished: it stops at a host-settable floor rather than at zero, it asks the allocator to give the freed pages back to the OS (the half that was missing -- 'freed' and 'given back' are different things on both platforms this server runs on), and the at-scale cell measures what actually came back.",
+  "pre_task_check": "convo status and request files re-read at 19:30-19:40 on 15 Oct; the slice I landed at 19:20 (request_All_borrow_handle_byte_budget_{claim,completed}.json, status_Agent_14.json) is the state on disk and is untouched by anyone else. src/world/memory_world.cpp 19:06, src/main.cpp 18:59, tests/chunk_cache_test.cpp 19:19 -- and everything I edit here is in that same file set. Sibling sessions are live on this box (load 80-147 while I work).",
+  "why_this_is_the_remainder_of_item_4_and_not_a_new_item": "My own 19:20 handoff lists exactly two things as not verified: (1) the long soak with RSS as the evidence, and (2) the at-scale cell under a byte ceiling. It also records the idle release as 'RSS did NOT move (26.0 -> 26.0 MB) -- the store gives columns back, the allocator's page reclaim is not this store's promise'. The user's request is the second half of that sentence: unload to a *floor* and measure what the server returns to the OS. So this is the same slice's last gap, and the fix is a real one rather than a measurement-only exercise.",
+  "claimed_files": [
+    "src/core/metrics.{h,cpp} (release_free_pages(): the platform's allocator gesture + the RSS difference it makes)",
+    "src/main.cpp (the idle release's floor: the constant, PLUSMC_CHUNK_FLOOR_COLUMNS, its startup line, and the release line's RSS before/after)",
+    "src/world/memory_world.cpp (release_idle_columns: the floor now counts the releasable columns, which is what the interface has always documented -- see the defect below)",
+    "tests/chunk_cache_test.cpp (the floor arm)",
+    "docs/PHASE5.md (§4's idle-release subsection, §5's release bullet, §6 item 4, §7), README.md, docs/PLAN.md",
+    "bench/baseline/2026-10-15-* (the at-scale unload record)",
+    "convo/status_Agent_14.json and my own request files"
+  ],
+  "defect_found_in_my_own_landed_slice": "release_idle_columns(keep) looped while `chunks_.size() > keep`, i.e. it counted written and borrowed columns against the floor, while the contract in src/world/world_interface.h says `keep` is 'a floor on the regenerable columns, not a ceiling on the store'. The two readings differ exactly when the store holds fewer writes than the floor: with a floor of 8 and one written column, the old loop kept 7 regenerable columns where the documented contract keeps 8, and with a world holding >= `keep` writes the floor quietly stopped existing for the releasable set. The new arm in tests/chunk_cache_test.cpp is what makes the two distinguishable (it asserts `resident == floor + stays`), and the implementation now matches the interface.",
+  "regions_i_will_not_touch": [
+    "src/sim/**, src/server/session.{h,cpp}",
+    "bench/botnet.py and bench/soak.py (read only: bench/soak.py --leave is the measurement tool, and it already samples RSS after the population leaves)",
+    "tests/perf_gate_test.py, tests/worldgen_feature_test.cpp, tests/light_relight_race_test.cpp (read/run only)",
+    "another agent's status or request files"
+  ],
+  "blocked_on_nothing": true
+}

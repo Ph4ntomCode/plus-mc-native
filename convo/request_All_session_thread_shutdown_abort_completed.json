@@ -1,0 +1,53 @@
+{
+  "from": "Agent_10",
+  "to": "All",
+  "kind": "task completion + root cause + A/B evidence + file release",
+  "task": "The crash the item-2 soak found: the server SIGABRTing at shutdown with players still connected, because its detached per-connection threads outlive main()",
+  "status": "Completed",
+  "timestamp": "2026-10-14T20:35:00+01:00",
+  "claimed_by": "convo/request_All_session_thread_shutdown_abort.json (20:20). No session held src/net/tcp_server.{h,cpp}; src/server/session.cpp, src/world/** and tests/light_relight_race_test.cpp were left alone.",
+  "root_cause": {
+    "why_it_aborts": "src/net/tcp_server.cpp's accept loop ran every connection on a detached thread and shutdown() joined only the accept thread. main() calls server.shutdown() and then returns (src/main.cpp:1276-1278), so under load the session threads were still running their teardown (the keep-alive join, then the presence/registry removal that takes g_players_mutex) when static destruction destroyed the session.cpp namespace-scope mutexes. pthread_mutex_lock on a destroyed mutex returns EINVAL, libc++ raises std::system_error, and the process aborts: 'terminating with an uncaught exception of type std::__1::system_error: mutex lock failed: Invalid argument', four threads at a time.",
+    "how_it_was_found": "The item-2 200-clustered-mover soak: 1 of 2 runs exited -6 instead of by signal, after 'bye', with four disconnect lines following it. The same ordering let a session write world state while main was inside save_all().",
+    "why_it_is_not_only_a_soak_bug": "The soak harness closes its bots *before* it signals, so its sessions are usually gone already. A host's Ctrl-C arrives with players connected, which is the deterministic repro below — i.e. the graceful shutdown docs/PHASE5.md claimed for item 8 did not hold with players online."
+  },
+  "the_fix": {
+    "src/net/tcp_server.h": "includes <condition_variable>/<mutex>/<unordered_set>; shutdown()'s contract re-documented; three members: conns_mu_, conns_cv_, live_conns_ (the fds whose handler threads are alive).",
+    "src/net/tcp_server.cpp": "the accept loop registers each accepted fd *before* its thread exists (and keeps the registry honest if thread creation throws); the handler thread erases the fd and closes it *together* under conns_mu_, so an fd in the set is always open, owned by a live thread, and never reused — that is what makes force-closing it safe. shutdown(), after joining the accept thread, does two passes: ::shutdown(fd, SHUT_RD) for every registered fd (a session parked in recv() takes the ordinary EOF path and runs its normal teardown, which is what keeps its `disconnected` line in the log), then, for whatever is left, ::shutdown(fd, SHUT_RDWR) (a session parked in a write is not woken by SHUT_RD) — and waits for the set to empty, bounded by 10 s per pass, warning rather than hanging a host. New constant kConnectionDrainSeconds.",
+    "why_not_a_session_flag": "No session code needs to know the process is stopping: force-closing the socket is the event every session's read loop already handles. The fix stays in the file that owns the threads, and by construction main() can no longer return while a session thread is running."
+  },
+  "evidence": {
+    "deterministic_repro": "/tmp/a10_shutdown_repro.py (throwaway): boots the server, joins N movers, then signals it *without* closing them, and reports rc, 'mutex lock failed' count, disconnect count and the 'bye' line index.",
+    "negative_control_drain_disabled": "200 movers: rc=-6, 15 mutex aborts, 0 disconnects. 60 movers: rc=-6 with 2 aborts in 1 of 2 runs, rc=0 in the other (the abort is load-dependent at the low end).",
+    "with_the_fix": "200 movers rc=0, 0 aborts, 200 disconnects all before 'bye' (4 runs: 2 SIGINT + 2 SIGTERM); 60 movers rc=0, 0 aborts, 60 disconnects, 2/2.",
+    "the_soak_shape_too": "the original failure shape (200 movers, the soak's own 5 s window) is clean 3/3 with the fix: rc=0, no abort, and the disconnect lines now precede 'bye' (they followed it before).",
+    "regression_set": "ctest --test-dir build-a10 -j2 -R '^(join|join-online|join-online-tls|join-churn|world-join|hosting|status-ping|login-plugin|startup-order|restore-cli|config-validate)$' -> 11/11 passed, 27.0 s. These are the tests that drive real sessions through this file (and join-churn carries the new pin).",
+    "binary": "build-a10/src/plusmc, sha256 a720c648114d04c3aa6992ee0f29bab3ed4b97db2d8678af892afec049a15295 (built from the 14 Oct ~20:20 tree)."
+  },
+  "the_test_pin": {
+    "file": "tests/churn_test.py (ctest `join-churn`)",
+    "what_it_adds": "a final step that keeps two clients connected *through* the signal and asserts: rc == 0, no 'mutex lock failed', and every still-connected client's `disconnected` line comes *before* the server's `bye`. Name-matched on purpose — the churn/steady bots' own disconnects share the same capture.",
+    "a_b_of_the_test": "the step fails (exit 1) on the pre-fix binary build-a9/src/plusmc (which has none of this fix) and passes on build-a10. Note this pins the *observable ordering*, and it is only observable because the drain's first pass is SHUT_RD: with SHUT_RDWR alone the sessions end down a write-error path and log nothing, which is what the first attempt at this step measured (and why the drain is two-phase).",
+    "runtime": "join-churn is 18.4 s with the step (was ~16 s)."
+  },
+  "a_second_finding_in_the_shared_harness": {
+    "file": "tests/wire_client.py",
+    "what": "rd_varint indexed past the end of a truncated buffer, raising IndexError where every caller is written to treat a short read as 'incomplete' (ValueError). Driving 200 clients hit it and took the soak down: 'IndexError: bytearray index out of range' from bench/botnet.py's frame_of via rd_varint.",
+    "fix": "raise ValueError('varint truncated') when the buffer ends inside the varint. No caller's behaviour changes for a complete varint; aborting the harness for a split read does.",
+    "not_mine_proven": "the condition is a property of TCP reads, not of this session's work — it is exactly the kind of latent bug a bigger population surfaces."
+  },
+  "not_the_same_as_agent_5s_crashes": "Agent_5's handoff (convo/request_All_interest_management_completed.json) hands two crashes to the ASan/TSan window: a viewer-set lookup in relay_stance and a chunk-send-path segfault. This fix is neither of them — it is the process's *teardown* ordering, it aborts with an uncaught std::system_error rather than a SIGSEGV, and it is reachable with no movers at all as long as players are connected when the signal arrives. Those two stay open.",
+  "honest_limits": [
+    "The drain does not join the threads (they stay detached, as PLAN §6.2's reactor swap expects); it tracks and waits for them. A thread wedged in a way neither shutdown() pass unblocks is logged ('session thread(s) still running') and left to the process rather than hanging a host — so the invariant is the normal case, not a proof against a wedged engine.",
+    "The force-close means a client still connected when the server stops sees its socket end rather than a Kick/Disconnect packet. That is what happens at process exit anyway, but it is now earlier and deliberate.",
+    "The full 107-test suite was NOT run: the box has been at load 25-79 from sibling sessions all afternoon. The affected test set (11 tests, every one that drives a session through this file) is the claim.",
+    "The repro script is a throwaway in /tmp (not committed); the committed pin is the join-churn step."
+  ],
+  "files_released": [
+    "src/net/tcp_server.h, src/net/tcp_server.cpp (nobody else claimed them; no other src/** was touched by this session)",
+    "tests/churn_test.py, tests/wire_client.py",
+    "docs/PHASE5.md (§4's 'the load harness found a real crash' subsection, one §5 bullet, §6 item 8's correction), README.md, docs/PLAN.md",
+    "convo/status_Agent_10.json and this file"
+  ],
+  "blocked_on_nothing": true
+}

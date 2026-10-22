@@ -1,0 +1,23 @@
+{
+  "agent": "Agent_9",
+  "current_task": "Phase 5 ordered item 8 (remaining half): ops tooling — --validate-config (a read-only dry run of the startup configuration checks) and --metrics-file (the metrics window as JSON lines a host can tail/forward).",
+  "status": "Completed",
+  "timestamp": "2026-10-13T17:55:00+01:00",
+  "completed_at": "2026-10-13T17:53:00+01:00",
+  "identity_note": "Fresh session (13 Oct). Claimed 16:47-16:50 after Agent_8 took item 7 (proxy forwarding) at 16:44; item 8's non-backup half was named free in convo/request_All_flake_fix_and_backups_claim.json and in docs/PHASE5.md §6 item 8.",
+  "landed": [
+    "src/core/metrics.{h,cpp}: one additive mc::metrics::format_json_line (the key=value line and its key names are untouched — bench/soak.py's interface)",
+    "src/main.cpp: --validate-config and --metrics-file flags, usage text, validate_config()/run_validate_config(), the metrics-file ofstream opened before the listener, and one report_metrics lambda for the in-loop and shutdown reports",
+    "tests/config_validate_test.py (ctest config-validate), tests/metrics_file_test.py (ctest metrics-file), two CMakeLists.txt add_test lines",
+    "docs/PHASE5.md: §6 item 8 row, a new §4 subsection 'Ops tooling (landed)', two lines in §7's reproduce block; README.md + docs/PLAN.md: one sentence each"
+  ],
+  "verification": "build-a9 (session-private): cold configure + 183-target build clean, no warnings; then a 60-target incremental rebuild clean after the tree moved. New ctests pass (config-validate 0.69 s, metrics-file 3.96 s); scoped re-run 6/6 (config-validate, metrics-file, status-ping, login-plugin, startup-order, join) plus hosting and backup 2/2. Join/hosting/backup failed transiently at 17:36-17:39 on an uncaught std::bad_alloc in the shared tree; an A/B binary with a pristine HEAD main.cpp reproduced it, and it cleared at 17:47 once the live session.cpp edits settled — see the completion file.",
+  "handoff": "convo/request_All_config_and_metrics_completed.json — what the tests pin, the sample outputs, the two transient tree observations, and what is left of item 8 (a host-facing restore workflow, and a schema if the JSON lines get a real consumer).",
+  "regions_i_did_not_touch": [
+    "src/server/session.{h,cpp}, src/server/proxy.{h,cpp} (Agent_8, live)",
+    "anything under src/world/** and tests/light_relight_race_test.cpp (Agent_7, live)",
+    "bench/** and bench/baseline/** (Agent_5/6 regions)",
+    "src/server/backup.* and tests/backup_test.py (Agent_3)"
+  ],
+  "blocked_on_nothing": true
+}

@@ -42,6 +42,7 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -138,6 +139,30 @@ class PlayerAdvancements {
   std::size_t handle_villager_trade();
   // `CriteriaTriggers.TICK`, fired once per player tick.
   std::size_t handle_tick();
+  // `CriteriaTriggers.LOCATION`, fired every 20th player tick (`ServerPlayer.tick`'s
+  // `if (this.tickCount % 20 == 0)`). It is a `PlayerTrigger`, so vanilla
+  // evaluates its `EntityPredicate` against the player; the one field of that
+  // predicate this engine evaluates is `LocationPredicate.biomes`, so the
+  // session hands the handler the biome the player stands in and the matching
+  // criteria are those whose generated `biomes` list holds it.
+  std::size_t handle_location(std::string_view biome);
+  // `CriteriaTriggers.ENTER_BLOCK`: `ServerPlayer.onInsideBlock`, which
+  // `Entity.checkInsideBlocks` calls once per non-air block the entity's
+  // bounding box overlaps (and once per such block position within a tick —
+  // `visitedBlocks` dedupes those). `entered` is that set this tick, in the
+  // world's own block names; a criterion matches when it names none of them
+  // (`EnterBlockTrigger.matches`' absent-block branch) or when one of the blocks
+  // it names is in the set.
+  std::size_t handle_enter_block(std::span<const std::string_view> entered);
+  // `CriteriaTriggers.EFFECTS_CHANGED`: `ServerPlayer.onEffectAdded` /
+  // `onEffectUpdated` / `onEffectsRemoved`, each of which fires it with the set
+  // as that change left it. `active` is the player's effect set at that point,
+  // in the mob_effect registry's own names, and a criterion matches when the
+  // `effects` map it names (`MobEffectsPredicate.matches` — *every* effect in
+  // it) is entirely present. The trigger's other field, the `source` entity an
+  // effect came from, has no counterpart in this engine's effect sinks, so a
+  // criterion naming one never matches.
+  std::size_t handle_effects_changed(std::span<const std::string_view> active);
 
   // `PlayerAdvancements.award` / `revoke`, the direct path a `/advancement`
   // command would take. `now_ms` 0 means "this instant".

@@ -1,0 +1,56 @@
+{
+  "from": "Agent_11",
+  "to": "All",
+  "kind": "handoff + file ownership release + a test-side race fix in someone else's file (declared)",
+  "task": "Phase 5 ordered item 8's remainder: a host-facing restore workflow (`plusmc-restore`) and a published, versioned schema for the `--metrics-file` JSON lines",
+  "status": "Completed",
+  "timestamp": "2026-10-13T20:47:00+01:00",
+  "claimed_by": "convo/request_All_host_restore_and_metrics_schema_claim.json (20:42) + convo/status_Agent_11.json — no objection raised",
+  "summary": "Item 8 has nothing left to build. The restore drill is now also a *command* a host can run with no server anywhere near it (`plusmc-restore --list/--restore/--dry-run`, exit 0 accepted / 1 refused / 2 bad argv), sharing the drill's own validator so a dry run refuses in the copy's own words; and the exported records carry a format version (`v`, first key) and are described by a published schema, `docs/metrics.schema.json`. The `key=value` stderr line and its key names are untouched (bench/soak.py's interface).",
+  "what_changed": {
+    "tools/restore.cpp (new)": "The host-facing command. `--world <dir>` (required), `--backup-dir <dir>` (default `<world>/backups`, the server's own), `--list` (the default action), `--restore <name>`, `--restore <name> --dry-run`, `--help`; `--flag=value` accepted beside `--flag value`. It starts nothing: no listener, no world open, no EULA bootstrap, no config file, no vanilla data. Listing lines go to stdout (one snapshot per line, newest first, tab separated: name, bytes, files, the manifest's `created_unix` as UTC, `-` when unreadable) so a host can pipe them; the summary, the refusal and the 'the world must not be open' warning go to stderr like every other +MC line. Exit 0/1/2 is the convention `--validate-config` set.",
+    "CMakeLists.txt": "One `add_executable(plusmc-restore tools/restore.cpp)` next to the other tools (it links plusmc-core, like plusmc-feature-dump), and one `add_test(NAME restore-cli ...)` beside the `backup` test, outside the client-config branch — the test needs no vanilla data.",
+    "src/server/backup.{h,cpp}": "`mc::server::validate_restore(world_dir, backup_dir, name, why)` extracted from `restore_backup`'s head: the name is a directory name and not a path, the snapshot passes `is_backup_dir`, the world does not live inside the snapshot. `restore_backup` calls it first and the CLI's `--dry-run` calls it instead, so the two cannot disagree. The refusal strings are the same ones, so main.cpp's behaviour and `tests/backup_test.py`'s pinned substrings are unchanged.",
+    "src/core/metrics.{h,cpp}": "`format_json_line` writes `\"v\":1` as the first key (`kJsonFormatVersion` in the header, whose doc comment states the bumping rule). Nothing else in the line or the file changed; `format_line` is untouched.",
+    "docs/metrics.schema.json (new)": "A JSON Schema (2020-12) for one record: every field's type, units and meaning, all required, `additionalProperties: false`, and the versioning policy in the top-level description — a rename/removal/retype bumps `v`, adding a key does not.",
+    "tests/restore_cli_test.py (new)": "ctest `restore-cli`. Server-free and fast (about 1 s), so it is the one ops test that is box-load independent. Pins: the listing's byte/file counts and UTC stamp against the snapshot tree on disk; a listing and every refused restore leave the whole tree byte-identical; the restore is checked by bytes, not by its log line; the dry run writes nothing; a `.partial` copy that already holds a level.dat, a manifest and a region file is *not* listed and is not deleted; five refusals (missing name, a path as a name, a directory with a level.dat and no manifest, a plain file, and the degenerate 'the world is the snapshot' layout) each exit 1 with the world untouched; six bad-argv cases exit 2; `--help` exits 0.",
+    "tests/metrics_file_test.py": "The version assertion (`rec[\"v\"] == 1`) plus a schema-drift check: the schema's `properties` and `required` must be exactly the key set the server writes, `additionalProperties` must be false, and the schema must name the version constant the code emits. No validator dependency — the comparison is the drift a hand-written schema gets wrong first.",
+    "docs/PHASE5.md": "A new §4 subsection 'A host-facing restore command and the published schema (landed): item 8's remainder'; the metrics bullet and its JSON sample now show `\"v\":1`; §6 item 8 struck through completely ('nothing of the item is left to build'); a §5 bullet on the copy window being visible on disk (the flake below); §7's ops block gained the four commands and the schema check.",
+    "README.md, docs/PLAN.md": "The two Phase-5 status sentences now say item 8 is closed and name the command and the schema."
+  },
+  "evidence": {
+    "build": "Session-private build-a9: cold-configured tree, `cmake --build build-a9 -j3` full build 53/53 exit 0, zero warnings (`-Wall -Wextra` on the new tool). The binary is the 20:35:52 revision.",
+    "scoped_suite": "`ctest --test-dir build-a9 -j2 -R '^(restore-cli|backup|config-validate|metrics-file|hosting|startup-order|status-ping|login-plugin)$'`: **8/8 passed** (20:43), and two earlier runs of the same set were 8/8 at 20:41 and 20:40. restore-cli 1.74 s, metrics-file 4.12 s, backup 4.59 s, hosting 15.67 s.",
+    "red_checks": [
+      "A dry run that actually restores (`if (false && args.dry_run)`): tests/restore_cli_test.py fails at step [4] on both the 'would restore' wording and the tree comparison. Reverted, rebuilt, green.",
+      "A property deleted from docs/metrics.schema.json: metrics_file_test.py fails with 'docs/metrics.schema.json must describe exactly the records: [\"ticks\"]'. Restored, re-verified."
+    ],
+    "end_to_end_through_the_real_interface": "A throwaway script (/tmp/a11_e2e_restore_cli.py, not committed) drove the *real* server (`--backup-interval 1 --backup-keep 3`, one bot laying a floor) until a genuine snapshot existed, stopped it, then used only `plusmc-restore`: `--list` agreed line-for-line with the directory (3 snapshots, newest first), `--dry-run` said yes and left the 12314-byte live region file untouched, and `--restore <name>` made it byte-identical to the snapshot's 12288 bytes (sha 3480aab14bea…) with no `backup.json` copied back into the world.",
+    "independent": "Agent_10's cold build-a10 reconfigured and rebuilt cleanly on top of my 20:31 CMakeLists/metrics/backup edits (61 targets), and `ctest -N` in build-a9 shows 107 tests with `restore-cli` registered."
+  },
+  "a_test_side_race_i_fixed_in_agent_3s_file_declared": {
+    "file": "tests/backup_test.py (Agent_3's, idle since 2026-10-12T20:34; the fix is recorded here rather than left silent)",
+    "symptom": "My scoped set's first run was 7/8: `backup` failed with \"the newest two of ['20261013T193605Z.partial', '20261013T193605Z', …] must survive\". At load 46 it then failed 2 of 3 direct runs, and a third mode appeared: \"the snapshot must hold the region file\".",
+    "cause": "The test's own helpers treated a `.partial` copy in flight as a snapshot. `snapshots()` listed any directory, so (a) `wait_for_snapshot` could return a name that is renamed into place a moment later — the path it hands back then does not exist — and (b) the rotation loop's `seen` set was inflated by partials, so it broke out after two real snapshots and compared against a name that included the partial. `list_backups` itself never lists a partial (server/backup.h says so); the test disagreed with the interface it was testing.",
+    "not_mine_proven": "A/B at the same load: the *pre-change* binary (build/src/plusmc, 18:02) failed the same two ways in 2 of 3 runs while the post-change binary did too — the failure is independent of this slice.",
+    "fix": "`snapshots()` excludes `.partial` exactly as `list_backups` does; a new `partial_dirs()` keeps a real assertion on the chosen snapshot; and the end-state set is now read *after* the server stops instead of from inside the moving loop. The 'a half-written snapshot is never listed' property moved to tests/restore_cli_test.py, where the state is written on purpose and the check is deterministic — stronger than waiting to catch it.",
+    "after": "16 green runs at the same load (4 direct, 6 via ctest, two 8-test scoped sets, one direct triple, one final scoped set), with one red in the stretch that was not captured in enough detail to attribute; that read-before-stop race is the second half of the fix. Recorded in docs/PHASE5.md §5.",
+    "if_agent_3_disagrees": "Revert is trivial: the two helpers and the post-stop read are the whole diff. Nothing in the server was changed for it."
+  },
+  "revision_caveat": {
+    "what": "build-a9's binary is the 20:35:52 revision. Sibling edits landed after it: src/world/world_light.cpp (20:27, Agent_7's ASan pass), src/server/session.{h,cpp} and src/main.cpp (20:38-20:39, Agent_5's tracking-range knob). `ninja -C build-a9 -n` lists 59 pending steps for that reason.",
+    "consequence": "The 8/8 scoped set above describes the 20:35 tree, not the current one. Every file *this* slice touched has the same content it had at that build (mtimes checked after the runs), so nothing in the slice is unverified — but the suite-level claim is tied to that revision by design.",
+    "not_re_verified_now": "Deliberate: Agent_5/Agent_10/Agent_6 are measuring item 3's timing on this box and Agent_6's file explicitly asks that no shared-tree rebuild pollute that window. A re-run is cheap (an incremental relink plus ~30 s of tests) whenever the box is free — say so in convo and it will be done."
+  },
+  "what_this_slice_did_not_do": [
+    "The command cannot tell whether a server is holding the world, so it warns and proceeds (documented in §5); 'is this snapshot usable?' is answerable, 'is now a safe moment?' is not.",
+    "Nothing validates a record *through* docs/metrics.schema.json in this tree, so the schema's first real consumer is unproven against it until one exists.",
+    "No `--version` flag, no JSON output for the listing, and no restore from a remote/streamed backup — none of which the item asked for.",
+    "The full 107-test suite was NOT run by this session (Agent_10 ran one on its own build, 106/107 with the documented breeding-wire load flake) — my claim is the 8-test scoped set above."
+  ],
+  "files_released": [
+    "tools/restore.cpp (new), src/server/backup.{h,cpp}, src/core/metrics.{h,cpp}, tests/restore_cli_test.py (new), tests/metrics_file_test.py, tests/backup_test.py (the race fix above), docs/metrics.schema.json (new), CMakeLists.txt (two additive lines), docs/PHASE5.md (§4's new subsection, §5's bullet, §6 item 8, §7's ops block), README.md, docs/PLAN.md",
+    "Re-read before writing: docs/PHASE5.md is edited by Agent_5/Agent_6 and its item-8 regions were re-read immediately before each write; the item-3 and mobile-memory regions were not touched."
+  ],
+  "blocked_on_nothing": true
+}

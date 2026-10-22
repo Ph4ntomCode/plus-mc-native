@@ -155,35 +155,56 @@ std::optional<std::vector<uint8_t>> read_frame(mc::net::Stream& stream, int thre
   return payload;
 }
 
-bool write_frame(mc::net::Stream& stream, int threshold, const std::vector<uint8_t>& payload) {
-  std::vector<uint8_t> frame;
+bool append_frame(std::vector<uint8_t>* out, const std::vector<uint8_t>& payload, int threshold) {
   if (threshold < 0) {
     // Plain framing (compression disabled): [length][packet data].
-    mc::net::encode_varint(static_cast<uint32_t>(payload.size()), frame);
-    frame.insert(frame.end(), payload.begin(), payload.end());
-    return stream.write_all(frame.data(), frame.size());
+    mc::net::encode_varint(static_cast<uint32_t>(payload.size()), *out);
+    out->insert(out->end(), payload.begin(), payload.end());
+    return true;
   }
 
   // Compression enabled: EVERY frame uses [dataLength][data], where under-
-  // threshold packets carry dataLength = 0 followed by the raw packet.
-  std::vector<uint8_t> body;
+  // threshold packets carry dataLength = 0 followed by the raw packet. That
+  // branch is written straight into `out`: a fan-out that batches a tick's
+  // packets for one connection pays one append and no temporary frame at all.
   if (payload.size() < static_cast<size_t>(threshold)) {
-    mc::net::encode_varint(0, body);
-    body.insert(body.end(), payload.begin(), payload.end());
-  } else {
-    uLongf bound = compressBound(static_cast<uLong>(payload.size()));
-    std::vector<uint8_t> compressed(bound);
-    uLongf produced = bound;
-    int rc = compress2(compressed.data(), &produced, payload.data(),
-                       static_cast<uLong>(payload.size()), Z_DEFAULT_COMPRESSION);
-    if (rc != Z_OK)
-      return false;
-    compressed.resize(produced);
-    mc::net::encode_varint(static_cast<uint32_t>(payload.size()), body); // dataLength
-    body.insert(body.end(), compressed.begin(), compressed.end());
+    mc::net::encode_varint(static_cast<uint32_t>(payload.size() + 1), *out); // frame length
+    out->push_back(0);                                                       // dataLength
+    out->insert(out->end(), payload.begin(), payload.end());
+    return true;
   }
-  mc::net::encode_varint(static_cast<uint32_t>(body.size()), frame); // frame length
-  frame.insert(frame.end(), body.begin(), body.end());
+  uLongf bound = compressBound(static_cast<uLong>(payload.size()));
+  std::vector<uint8_t> compressed(bound);
+  uLongf produced = bound;
+  int rc = compress2(compressed.data(), &produced, payload.data(),
+                     static_cast<uLong>(payload.size()), Z_DEFAULT_COMPRESSION);
+  if (rc != Z_OK)
+    return false;
+  compressed.resize(produced);
+  std::vector<uint8_t> data_length; // dataLength = the uncompressed size
+  mc::net::encode_varint(static_cast<uint32_t>(payload.size()), data_length);
+  mc::net::encode_varint(static_cast<uint32_t>(data_length.size() + compressed.size()),
+                         *out); // frame length
+  out->insert(out->end(), data_length.begin(), data_length.end());
+  out->insert(out->end(), compressed.begin(), compressed.end());
+  return true;
+}
+
+std::vector<uint8_t> encode_frame(const std::vector<uint8_t>& payload, int threshold) {
+  std::vector<uint8_t> frame;
+  if (!append_frame(&frame, payload, threshold))
+    return {}; // empty: callers that write it will fail the connection
+  return frame;
+}
+
+bool write_frame(mc::net::Stream& stream, int threshold, const std::vector<uint8_t>& payload) {
+  const std::vector<uint8_t> frame = encode_frame(payload, threshold);
+  if (frame.empty() && !payload.empty())
+    return false; // a compression failure is not a frame
+  return stream.write_all(frame.data(), frame.size());
+}
+
+bool write_encoded_frame(mc::net::Stream& stream, const std::vector<uint8_t>& frame) {
   return stream.write_all(frame.data(), frame.size());
 }
 

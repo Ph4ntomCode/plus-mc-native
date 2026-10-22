@@ -61,6 +61,7 @@ CB_BLOCK_UPDATE = 0x08
 CB_CONTAINER_SET_CONTENT = 0x12
 CB_CONTAINER_SET_SLOT = 0x14
 CB_DAMAGE_EVENT = 0x19
+CB_ENTITY_EVENT = 0x22
 CB_ENTITY_POSITION_SYNC = 0x23
 CB_JOIN_GAME = 0x31
 CB_MERCHANT_OFFERS = 0x34
@@ -91,6 +92,10 @@ SB_USE_ITEM_ON = 0x42
 ACTION_STOP_DESTROY = 2
 ACTION_RELEASE_USE_ITEM = 5
 CLIENT_COMMAND_REQUEST_STATS = 1
+# entity_event (0x22) event ids (src/protocol/ids.h). 18 is `kEntityEventLove`:
+# the heart burst `Animal.setInLove` raises over the animal it just fed, and
+# `finalizeSpawnChildFromBreeding` raises over each parent.
+ENTITY_EVENT_LOVE = 18
 
 # --- registry ids (generated tables) -----------------------------------------
 ET_COW = 30
@@ -101,6 +106,8 @@ ET_PRIMED_TNT = 133
 ITEM_DIAMOND_SWORD = 964
 ITEM_DIAMOND_CHESTPLATE = 992
 ITEM_FLINT_AND_STEEL = 919
+ITEM_BUCKET = 1040
+ITEM_WATER_BUCKET = 1041
 ITEM_BOW = 922
 ITEM_ARROW = 923
 ITEM_WHEAT = 980
@@ -207,6 +214,17 @@ def read_damage_event(body):
     return {"entity": eid, "type": type_id, "cause": cause, "direct": direct}
 
 
+def read_entity_event(body):
+    """entity_event (0x22): [i32 entity id][u8 event id]. The id is a *fixed*
+    4-byte int here, the one packet in this family that is not varint-prefixed."""
+    return struct.unpack(">i", body[0:4])[0], body[4]
+
+
+def entity_events(packets):
+    """Every entity_event as (entity id, event id)."""
+    return [read_entity_event(b) for b in bodies(packets, CB_ENTITY_EVENT)]
+
+
 def read_set_health(body):
     """set_health (0x68): [f32 health][varint food][f32 saturation]."""
     health = struct.unpack(">f", body[0:4])[0]
@@ -243,13 +261,22 @@ def poll(bot, predicate, timeout=STEP_TIMEOUT, tick=False, initial=None):
     `tick` sends one `flying` per slice — the packet clock a real client drives
     — which is what advances a bow's draw and a survival tick. `initial` seeds
     the collected list, for a reply a command's own drain already read.
+
+    The slice is 0.05 s so that clock runs at 20 Hz, which is the rate a real
+    client's one-packet-per-tick gives it: the survival clock counts packets,
+    exactly one tick each and no catch-up (`session.h`). At a 0.2 s slice the
+    *test* was the bottleneck, not the server — an event thirty ticks away (a
+    pair of cows walking together, an advancement flush) cost six wall seconds,
+    while the world clock it was waiting on runs 20x compressed
+    (`PLUSMC_TICK_SCALE`). A slice that comes back empty is not a failure — the
+    deadline is what ends a poll — so a shorter one only makes the poll finer.
     """
     packets = list(initial) if initial else []
     deadline = time.time() + timeout
     while True:
         if tick:
             bot.send(SB_FLYING, bytes([1]))
-        packets += drain(bot, 0.2)
+        packets += drain(bot, 0.05)
         result = predicate(packets)
         if result or time.time() >= deadline:
             return result, packets
@@ -258,6 +285,27 @@ def poll(bot, predicate, timeout=STEP_TIMEOUT, tick=False, initial=None):
 def select_hotbar(bot, hotbar_slot):
     bot.send(SB_SET_CARRIED_ITEM, struct.pack(">h", hotbar_slot))
     drain(bot, 0.3)
+
+
+def slot_items(packets):
+    """The player menu's stacks as {menu slot: item id} from either window
+    packet: a one-slot change (`container_set_slot`) or the whole menu
+    (`container_set_content`, which a multi-slot write like a bucket swap
+    sends). An empty stack is 0."""
+    out = {}
+    for body in bodies(packets, CB_CONTAINER_SET_SLOT):
+        _, i = rd_varint(body, 1)          # container id, then state id
+        slot = struct.unpack(">h", body[i:i + 2])[0]
+        count, i = rd_varint(body, i + 2)
+        item, i = rd_varint(body, i)
+        out[slot] = item if count else 0
+    for body in bodies(packets, CB_CONTAINER_SET_CONTENT):
+        window, _state, stacks, _carried, _components = decode_content(body)
+        if window != 0:
+            continue  # a container window's slots are not the player menu's
+        for slot, (item, count) in enumerate(stacks):
+            out[slot] = item if count else 0
+    return out
 
 
 def setblock(bot, x, y, z, state):
@@ -343,6 +391,11 @@ def main():
         bot = GateBot(BOT_NAME, port)
         wire_client.record(bot, note="tier-b-gate: the whole Tier-B list in one session")
         bot.join()
+        # The read side goes to the reader thread: every window below is a quiet
+        # one (`drain`, imported from craft_test), so a poll slice ends when the
+        # server has been quiet for 0.2 s instead of always burning its whole
+        # window, and the thread answers the keep-alives while it waits.
+        bot.start_reader()
 
         # --- 1. join/spawn ----------------------------------------------------
         assert has(bot.join_log, CB_JOIN_GAME), "a join must send Join Game"
@@ -471,15 +524,109 @@ def main():
         # *beside* it does (the neighbor pass reschedules the neighbour, exactly
         # as the fluid tests rely on). Two adjacent sources scatters water into
         # the cells below and beside them.
-        reply = command(bot, f"/setblock 0 {GROUND_Y} 5 minecraft:water", timeout=0.0)
-        reply += command(bot, f"/setblock 1 {GROUND_Y} 5 minecraft:water", timeout=1.0)
-        neighbours = {(0, GROUND_Y - 1, 5), (1, GROUND_Y - 1, 5),
-                      (2, GROUND_Y, 5), (0, GROUND_Y, 6), (-1, GROUND_Y, 5)}
+        #
+        # The two sources go in a walled basin *on* the platform, one cell deep,
+        # with exactly one open cell for them to reach. They used to go in the
+        # open air beside the slab, and that slab is a 7x7 platform over a flat
+        # world's void: two sources in mid-air fall ~60 blocks and pool on the
+        # floor of the world. The run this was fixed against sent 2,682 block
+        # updates in the step's own second and 1,000-8,700 in every second after
+        # it — 45,416 cells in all, right through to shutdown — and steps 10+
+        # then assert inside that torrent. It is why the piston failed here and
+        # not on the host: its `/setblock` went out at t=10.2 s and the server
+        # did not answer it until t=29.8 s, past the step's 20 s poll. The basin
+        # still spreads into a neighbour; it just stops there.
+        basin_y = GROUND_Y + 1
+        for wall_x, wall_z in ((-3, 0), (-2, 1), (-2, -1), (-1, 1), (-1, -1), (1, 0),
+                               (0, 1), (0, -1)):
+            command(bot, f"/setblock {wall_x} {basin_y} {wall_z} minecraft:stone",
+                    timeout=0.0)
+        # The *first* source goes next to the basin's one open cell and the second
+        # beside it: a write reschedules its neighbours, so it is the second
+        # source that makes the first one tick. The other order puts the flow off
+        # the first source's to-do list entirely and nothing spreads.
+        reply = command(bot, f"/setblock -1 {basin_y} 0 minecraft:water", timeout=0.0)
+        reply += command(bot, f"/setblock -2 {basin_y} 0 minecraft:water", timeout=1.0)
+        # (0, basin_y, 0) is the only cell either source can reach: the floor is
+        # under them and the walls close the other three sides.
+        neighbours = {(0, basin_y, 0)}
         ok, packets = poll(bot, lambda p: neighbours & set(block_updates(p)), initial=reply)
         assert ok, ("placing water beside water must spread it into a neighbour; "
                     f"feedback: {feedback_text(reply)}; "
                     f"updates: {sorted(block_updates(packets))[:24]}")
         step("fluids: a water source spread to a neighbour cell")
+
+        # --- 9b. buckets: pick a source up, put it back -----------------------
+        # `BucketItem.use`, the fluid follow-up docs/PHASE4.md names. The
+        # source is a lone one (a placed source does not schedule its own
+        # tick), so it sits still until the bucket reaches it. Survival is
+        # needed for the swap half: a creative player keeps the bucket they
+        # used.
+        bucket_floor = (4, GROUND_Y, 8)
+        source_cell = (4, GROUND_Y + 1, 8)
+        setblock(bot, *bucket_floor, "minecraft:stone")
+        # A one-cell basin: a source placed in the open would spread off the
+        # platform and rain block updates into every later step (the flood the
+        # fluid step's own comment describes).
+        for wall in ((3, GROUND_Y + 1, 8), (5, GROUND_Y + 1, 8),
+                     (4, GROUND_Y + 1, 7), (4, GROUND_Y + 1, 9)):
+            setblock(bot, *wall, "minecraft:stone")
+        source_id, _ = setblock(bot, *source_cell, "minecraft:water")
+        assert source_id not in (None, 0), "the bucket test needs a water source"
+        bot.move_to(4.5, float(GROUND_Y + 1), 6.5)
+        drain(bot, 0.3)
+        give(bot, CREATIVE_HOTBAR0, ITEM_BUCKET, 1)
+        select_hotbar(bot, 0)
+        command(bot, "/gamemode survival", timeout=0.5)
+        use_item_on(bot, *source_cell, seq=11)
+        ok, picked = poll(bot, lambda p: (source_cell in block_updates(p)
+                                          and block_updates(p)[source_cell] == 0
+                                          and slot_items(p).get(CREATIVE_HOTBAR0) == ITEM_WATER_BUCKET))
+        assert ok, ("an empty bucket on a source must empty the cell and fill the "
+                    f"bucket: updates {block_updates(picked)}, slots {slot_items(picked)}")
+        step("buckets: an empty bucket picked a water source up")
+        use_item_on(bot, *bucket_floor, face=1, seq=12)
+        ok, emptied = poll(bot, lambda p: (source_cell in block_updates(p)
+                                           and block_updates(p)[source_cell] not in (None, 0)
+                                           and slot_items(p).get(CREATIVE_HOTBAR0) == ITEM_BUCKET))
+        assert ok, ("a water bucket on a block must place a source and empty itself: "
+                    f"updates {block_updates(emptied)}, slots {slot_items(emptied)}")
+        step("buckets: a water bucket placed its source and became empty")
+        # `ItemUtils.createFilledResult`: a player with infinite materials keeps
+        # the bucket they used, so the creative arm places the source and the
+        # held stack does *not* move.
+        command(bot, "/gamemode creative", timeout=0.2)
+        command(bot, f"/setblock {source_cell[0]} {source_cell[1]} {source_cell[2]} minecraft:air",
+                timeout=0.0)
+        give(bot, CREATIVE_HOTBAR0, ITEM_WATER_BUCKET, 1)
+        select_hotbar(bot, 0)
+        use_item_on(bot, *bucket_floor, face=1, seq=13)
+        ok, creative = poll(bot, lambda p: (source_cell in block_updates(p)
+                                            and block_updates(p)[source_cell] not in (None, 0)))
+        assert ok, f"the creative arm must still place a source: {block_updates(creative)}"
+        assert slot_items(creative).get(CREATIVE_HOTBAR0) in (None, ITEM_WATER_BUCKET), \
+            ("a creative player keeps the filled bucket: "
+             f"slots {slot_items(creative)}")
+        step("buckets: a creative water bucket placed and was kept")
+        # `ItemUtils.createFilledResult` with a non-empty used stack: buckets
+        # stack to sixteen, so a pickup consumes one bucket and *adds* the
+        # filled one beside it instead of replacing the slot.
+        command(bot, f"/setblock {source_cell[0]} {source_cell[1]} {source_cell[2]} minecraft:air",
+                timeout=0.0)
+        give(bot, CREATIVE_HOTBAR0, ITEM_BUCKET, 2)
+        select_hotbar(bot, 0)
+        command(bot, "/gamemode survival", timeout=0.3)
+        setblock(bot, *source_cell, "minecraft:water")
+        use_item_on(bot, *source_cell, seq=14)
+        ok, stacked = poll(bot, lambda p: (source_cell in block_updates(p)
+                                           and slot_items(p).get(CREATIVE_HOTBAR0) == ITEM_BUCKET
+                                           and ITEM_WATER_BUCKET in slot_items(p).values()))
+        assert ok, ("a stack of two buckets must keep one and add the filled one: "
+                    f"slots {slot_items(stacked)}")
+        step("buckets: a stacked bucket pick split instead of replacing")
+        command(bot, "/gamemode creative", timeout=0.2)
+        command(bot, f"/setblock {source_cell[0]} {source_cell[1]} {source_cell[2]} minecraft:air",
+                timeout=0.0)
 
         # --- 10. pistons: power extends the piston ----------------------------
         piston = (2, GROUND_Y + 1, 5)
@@ -548,18 +695,69 @@ def main():
         cows = [e for e, _x, _y, _z in placed]
         give(bot, CREATIVE_HOTBAR0, ITEM_WHEAT, 8)
         select_hotbar(bot, 0)
-        # Stand where each cow spawned (its Add Entity carries the position, and
-        # a still cow sends no sync to follow) so the feed is in reach.
-        for eid, x, y, z in placed:
-            bot.move_to(round(x), y, round(z))
-            drain(bot, 0.4)
-            bot.send(SB_INTERACT, ct.varint(eid) + ct.varint(0) + b"\x00" + bytes([0]))
-            drain(bot, 0.5)
+        # Feeding is a *reach* interaction (`mob_within_player_reach`: three
+        # blocks plus the three-block lag buffer), and the world clock this test
+        # runs on is compressed twentyfold (`PLUSMC_TICK_SCALE`) — so a cow
+        # covers blocks between the Add Entity that named it and the click aimed
+        # at it, and standing where a cow *spawned* can be refused as out of
+        # reach. Each cow's own position syncs are therefore tracked and re-read
+        # immediately before the click, with the player moved into the cow's own
+        # cell.
+        #
+        # The clicks go in a cycle, not once each. `setInLove` starts a
+        # 600-*world*-tick countdown, which at this clock is about 1.5 s of real
+        # time, and `BreedGoal` only breeds while *both* parents are in love at
+        # once — so a pair fed a beat apart silently loses its window. That is
+        # this step's load-sensitive failure: the old code clicked each cow once
+        # and then waited thirty seconds for the birth, and a stretched drain
+        # was enough for the first cow's love to run out before the second was
+        # fed. Nothing asserted the feeds had landed, so the run simply timed
+        # out. A click on a cow that is already in love is refused and spends
+        # nothing, so the cycle is free, and what it asserts is stronger than
+        # the old "two clicks were sent": every cow has to answer its own heart
+        # burst (`entity_event` 18, `Animal.setInLove`) and the child has to
+        # appear.
+        live = {e: (x, y, z) for e, x, y, z in placed}
+        love = set()
+        last_click = {e: 0.0 for e in cows}
         existing = set(cows) | known
-        def baby(packets):
-            return any(t == ET_COW and e not in existing for e, t in spawns(packets))
-        ok, _ = poll(bot, baby, timeout=30.0, tick=True)
-        assert ok, "two fed cows must breed a baby cow"
+
+        def baby_spawned(heard):
+            return any(t == ET_COW and e not in existing for e, t in spawns(heard))
+
+        packets = []
+        deadline = time.time() + 30.0
+        while time.time() < deadline and not baby_spawned(packets):
+            for eid in cows:
+                if time.time() - last_click[eid] < 0.4:
+                    continue
+                last_click[eid] = time.time()
+                # A short drain first: while the pair walks, the server streams
+                # each cow's position sync, so the newest one is the freshest
+                # place that cow has told us it is.
+                batch = drain(bot, 0.05)
+                packets += batch
+                for sync in (read_position_sync(b)
+                             for b in bodies(batch, CB_ENTITY_POSITION_SYNC)):
+                    if sync["entity"] in live:
+                        live[sync["entity"]] = (sync["x"], sync["y"], sync["z"])
+                x, y, z = live[eid]
+                bot.move_to(x, y, z)
+                bot.send(SB_INTERACT, ct.varint(eid) + ct.varint(0) + b"\x00" + bytes([0]))
+                packets += drain(bot, 0.25)
+                # A burst can land a batch later than the click that raised it,
+                # so this reads everything heard since the step began.
+                if (eid, ENTITY_EVENT_LOVE) in entity_events(packets):
+                    love.add(eid)
+        assert love == set(cows), (
+            f"both cows must fall in love from the wheat, one heart burst "
+            f"(entity_event {ENTITY_EVENT_LOVE}) each: bursts "
+            f"{entity_events(packets)} name {sorted(love)} of {cows}, last "
+            f"positions {live}, feedback: {feedback_text(packets)}")
+        assert baby_spawned(packets), (
+            f"two in-love cows must breed a baby cow: cows {cows}, last "
+            f"positions {live}, spawns {spawns(packets)}, "
+            f"bursts {entity_events(packets)}")
         step("breeding: two fed cows bred a baby")
 
         # --- 15. villagers/trading: a farmer opens the trade screen -----------

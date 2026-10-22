@@ -34,6 +34,27 @@ std::optional<std::vector<uint8_t>> read_frame(mc::net::Stream& stream, int thre
 // Writes one frame with `threshold` compression. Returns false on write error.
 bool write_frame(mc::net::Stream& stream, int threshold, const std::vector<uint8_t>& payload);
 
+// The exact bytes `write_frame` would put on the wire for `payload` at
+// `threshold`, without a stream. Compression is deterministic (zlib's default
+// level, no dictionary), so two callers that encode the same payload at the
+// same threshold produce identical bytes — which is what lets a server
+// compress a body once and hand the frame to many connections
+// (docs/WRITE_PATH.md). Encryption is not part of this: it is a property of a
+// connection, and happens in the stream as it writes these bytes.
+std::vector<uint8_t> encode_frame(const std::vector<uint8_t>& payload, int threshold);
+
+// Appends the same bytes `encode_frame` returns to `*out`. One buffer, one
+// append: a fan-out that puts a tick's packets in one write per connection
+// needs the bytes in sequence, and a fresh `std::vector` per frame is three
+// allocations the caller does not keep. Returns false when compression fails
+// (`*out` then holds a partial frame; the caller should not write it).
+bool append_frame(std::vector<uint8_t>* out, const std::vector<uint8_t>& payload, int threshold);
+
+// Writes already-framed bytes verbatim. `frame` must come from `encode_frame`
+// (at the threshold that connection uses); the bytes are not re-checked.
+// Returns false on write error.
+bool write_encoded_frame(mc::net::Stream& stream, const std::vector<uint8_t>& frame);
+
 // Buffer-based frame consumer for poll-driven loops (play state). If `buf`
 // holds at least one complete frame, removes it from the front, decompresses
 // it per `threshold`, stores the packet in `*out` and returns true. If only a
