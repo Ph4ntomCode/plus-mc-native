@@ -3508,9 +3508,8 @@ within the 15-block reach, and the pinned number moved with the store's stage
 rather than with the light engine. Block light is dimmer on both (1,621 and 107
 cells) for the same reason: generation lights the column's own emitters and
 stops at its border, so anything the ring holds is missing from its answer. The
-numbers are pinned
-in `tools/light_seam.h`, so a generator or light-engine change that moves them
-has to move them deliberately.
+numbers are pinned in `tools/light_seam.h`, so a generator or light-engine
+change that moves them has to move them deliberately.
 
 `plusmc-light-seam` (`bench/light_seam.cpp`, the same measurement) is the
 many-column version: a 5x5 chunk grid for each of seeds 42, 7 and 2026. Across
