@@ -31,8 +31,9 @@
 //   * no disagreement at or above the column's own surface — that half is exact;
 //   * no cell brighter than the engine, anywhere: the fill is a subset of the
 //     engine's pass (its own sources only), so its answer is at or below;
-//   * no brighter cell in the block layer at all — the fill writes no block
-//     light, so the engine's emitters can only add.
+//   * no brighter cell in the block layer at all — the fill lights only the
+//     column's own emitters and stops at its border, so the ring's emitters can
+//     only add.
 //
 // The counts themselves are *not* asserted here: a deliberate generator change
 // is expected to move them. Record them with `bench/seam_track.py --save` and

@@ -41,22 +41,49 @@ public:
   void u8(uint8_t v) {
     buf_.push_back(v);
   }
+  // The fixed-width writers grow once and store straight into the buffer. The
+  // per-byte `push_back` form updated `size()` and re-checked capacity eight
+  // times for a long, and a chunk body writes thousands of longs per send; the
+  // bytes are identical either way.
   void u16(uint16_t v) {
-    buf_.push_back(static_cast<uint8_t>(v >> 8));
-    buf_.push_back(static_cast<uint8_t>(v));
+    const size_t at = buf_.size();
+    buf_.resize(at + 2);
+    uint8_t* p = buf_.data() + at;
+    p[0] = static_cast<uint8_t>(v >> 8);
+    p[1] = static_cast<uint8_t>(v);
   }
   void u32(uint32_t v) {
-    buf_.push_back(static_cast<uint8_t>(v >> 24));
-    buf_.push_back(static_cast<uint8_t>(v >> 16));
-    buf_.push_back(static_cast<uint8_t>(v >> 8));
-    buf_.push_back(static_cast<uint8_t>(v));
+    const size_t at = buf_.size();
+    buf_.resize(at + 4);
+    uint8_t* p = buf_.data() + at;
+    p[0] = static_cast<uint8_t>(v >> 24);
+    p[1] = static_cast<uint8_t>(v >> 16);
+    p[2] = static_cast<uint8_t>(v >> 8);
+    p[3] = static_cast<uint8_t>(v);
   }
   void i64(int64_t v) {
     u64(static_cast<uint64_t>(v));
   }
   void u64(uint64_t v) {
-    for (int shift = 56; shift >= 0; shift -= 8)
-      buf_.push_back(static_cast<uint8_t>(v >> shift));
+    const size_t at = buf_.size();
+    buf_.resize(at + 8);
+    uint8_t* p = buf_.data() + at;
+    for (int shift = 56, i = 0; shift >= 0; shift -= 8, ++i)
+      p[i] = static_cast<uint8_t>(v >> shift);
+  }
+  // A run of big-endian longs: one grow for the whole run. Chunk heightmaps and
+  // a section's packed cells are the arrays this exists for.
+  void i64s(const int64_t* values, size_t n) {
+    if (n == 0)
+      return;
+    const size_t at = buf_.size();
+    buf_.resize(at + n * 8);
+    uint8_t* p = buf_.data() + at;
+    for (size_t i = 0; i < n; ++i) {
+      const uint64_t v = static_cast<uint64_t>(values[i]);
+      for (int shift = 56; shift >= 0; shift -= 8)
+        *p++ = static_cast<uint8_t>(v >> shift);
+    }
   }
   void f32(float v) {
     uint32_t bits;

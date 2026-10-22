@@ -73,20 +73,25 @@ constexpr int kBlockGlobalBits = 15;
 // The caller may hand a `SectionCells` (see the save path) or a plain
 // `std::vector<int32_t>`, and this only reads through `size()`/`operator[]`.
 template <typename Cells>
-bool pack_cells(const Cells& values, int bits, std::vector<int64_t>* out) {
+bool pack_cells(const Cells& values, int bits, std::vector<int64_t>* out,
+                size_t limit = static_cast<size_t>(-1)) {
+  // One buffer, one pass: the packed words are built directly in `out` (the
+  // previous form built a second vector and copied it word by word), and the
+  // per-cell range check happens where the cell is already loaded.
   const int per_long = 64 / bits;
   const size_t nlongs = (values.size() + static_cast<size_t>(per_long) - 1) / per_long;
-  std::vector<uint64_t> words(nlongs, 0);
+  out->assign(nlongs, 0);
   for (size_t i = 0; i < values.size(); ++i) {
     const int32_t v = values[i];
-    if (v < 0 || v >= (1LL << bits))
+    if (v < 0 || v >= (1LL << bits) || static_cast<size_t>(v) >= limit)
       return false;
-    words[i / static_cast<size_t>(per_long)] |= static_cast<uint64_t>(v)
-                                                << ((i % static_cast<size_t>(per_long)) * bits);
+    // The word layout is vanilla's: `values` per long, low cell first, no
+    // straddling. Reading `out` back as 64-bit words is the same object bytes.
+    int64_t& word = (*out)[i / static_cast<size_t>(per_long)];
+    word = static_cast<int64_t>(static_cast<uint64_t>(word) |
+                                (static_cast<uint64_t>(v)
+                                 << ((i % static_cast<size_t>(per_long)) * bits)));
   }
-  out->resize(nlongs);
-  for (size_t i = 0; i < nlongs; ++i)
-    (*out)[i] = static_cast<int64_t>(words[i]);
   return true;
 }
 
@@ -99,21 +104,14 @@ bool append_container(mc::net::Writer& w, const std::vector<int32_t>& cells,
     w.varint(static_cast<uint32_t>(ids[0]));
     return true;
   }
-  for (const int32_t c : cells) {
-    if (c < 0 || static_cast<size_t>(c) >= ids.size())
-      return false;
-    if (c >= (1 << bits))
-      return false;
-  }
   std::vector<int64_t> packed;
-  if (!pack_cells(cells, bits, &packed))
+  if (!pack_cells(cells, bits, &packed, ids.size()))
     return false;
   w.u8(static_cast<uint8_t>(bits));
   w.varint(static_cast<uint32_t>(ids.size()));
   for (const int32_t id : ids)
     w.varint(static_cast<uint32_t>(id));
-  for (const int64_t v : packed)
-    w.i64(v);
+  w.i64s(packed.data(), packed.size());
   return true;
 }
 
@@ -731,8 +729,7 @@ encode_chunk_body(const Chunk& chunk, const BlockStateTable& blocks, const Biome
     w.varint(static_cast<uint32_t>(t));
     if (data != nullptr) {
       w.varint(static_cast<uint32_t>(data->size()));
-      for (const int64_t v : *data)
-        w.i64(v);
+      w.i64s(data->data(), data->size());
     } else {
       w.varint(kHeightmapLongs);
       for (int i = 0; i < kHeightmapLongs; ++i)
@@ -800,8 +797,7 @@ encode_chunk_body(const Chunk& chunk, const BlockStateTable& blocks, const Biome
         if (!pack_cells(cells, kBlockGlobalBits, &packed))
           return std::nullopt;
         sec.u8(static_cast<uint8_t>(kBlockGlobalBits));
-        for (const int64_t v : packed)
-          sec.i64(v);
+        sec.i64s(packed.data(), packed.size());
       } else {
         const int bits = block_bits_for_palette_size(block_ids.size());
         if (!append_container(sec, cells, block_ids, bits))
@@ -852,8 +848,7 @@ encode_chunk_body(const Chunk& chunk, const BlockStateTable& blocks, const Biome
         if (!pack_cells(cells, bits, &packed))
           return std::nullopt;
         sec.u8(static_cast<uint8_t>(bits));
-        for (const int64_t v : packed)
-          sec.i64(v);
+        sec.i64s(packed.data(), packed.size());
       } else {
         const int bits = biome_bits_for_palette_size(biome_ids.size());
         if (!append_container(sec, cells, biome_ids, bits))

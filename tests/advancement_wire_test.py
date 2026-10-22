@@ -1063,7 +1063,12 @@ def main():
         for index, effect in enumerate(ALL_POTION_EFFECTS):
             send_command(swim, f"effect give WaveBot {effect} infinite 0 true")
             tick(swim, 2)
-            packets = drain(swim, 0.4)
+            # 1.5 s, not a token 0.4: the batch's quiet window still ends 0.3 s
+            # after the last packet, so an update that arrives at 1.2 s is caught
+            # rather than judged absent. On a decorated `--worldgen` world the
+            # session thread shares the box with chunk generation, and the
+            # seventeenth effect's flush was the one that fell outside 0.4 s.
+            packets = drain(swim, 1.5)
             adds = {}
             for update in [read_update_advancements(b)
                            for b in all_of(packets, CB_UPDATE_ADVANCEMENTS)]:

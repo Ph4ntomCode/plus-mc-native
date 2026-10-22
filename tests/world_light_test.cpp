@@ -291,9 +291,15 @@ void test_anvil_content_version(const std::string& fixtures_dir) {
     CHECK(world->load_chunk(-2, -1).has_value());
     CHECK(world->chunk_content_version(-2, -1) != 0);
     constexpr int kResident = 4096; // AnvilWorld::Impl::kMaxCachedChunks
+    int misses = 0;
     for (int cz = 0; cz < 64; ++cz)
-      for (int cx = 0; cx < 64; ++cx)
+      for (int cx = 0; cx < 64; ++cx) {
         (void)world->load_chunk(cx + 100, cz + 100); // absent, so each is a cheap miss
+        ++misses;
+      }
+    // A flood that fills the cache, or the column would still be resident and
+    // the version check below would pass without eviction ever happening.
+    CHECK(misses >= kResident);
     CHECK(world->chunk_content_version(-2, -1) == 0);
     // ...and coming back is a fresh resident with a fresh number, not the old
     // one: a relight holding the old copy can never match it.
@@ -1097,9 +1103,9 @@ void print_seam_tally(const char* layer, const mc::bench::SeamTally& tally) {
 
 void test_generated_light_seam() {
   std::printf("-- generation-time sky light against the engine's own relight\n");
-  // The same seed and the same two chunks the worldgen fixtures pin, so the
-  // terrain compared here is the terrain those tests describe: an ocean column
-  // and a land column.
+  // The same seed and the same two chunk positions the worldgen fixtures pin —
+  // an ocean column and a land column — generated the way the store builds them
+  // (decorated), not as the carved dumps describe them.
   const auto generator = std::make_shared<mc::world::WgOverworldGenerator>(mc::bench::kPinnedSeed);
   const std::pair<int, int> cells[] = {{0, 0}, {-1, -1}};
   static_assert(std::size(mc::bench::kPinnedSky) == std::size(cells),

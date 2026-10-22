@@ -21,7 +21,11 @@ question — and watched for its birth:
     business, and it is exactly what `breeding-wire` asserts every run;
   * an out-of-range pair is counted and printed, not failed: it is the scene's
     fragility, the number a taller gate window or a faster stroll would move.
-    Nothing was wrong with the tick when those pairs failed to breed.
+    Nothing was wrong with the tick when those pairs failed to breed. A pair
+    inside the eight blocks but past `SCENE_BREED_GAP` (7.0) is counted as "at
+    the edge" and not fed at all — that is the repair threshold `breeding-wire`
+    itself uses, so a pair the test would have re-summoned does not make this
+    harness blame the tick.
 
 A trial that cannot be measured at all is reported too: `/mobs list` not carrying
 both cows means one left the platform, and it is neither an in-range birth nor an
@@ -29,15 +33,20 @@ out-of-range pair.
 
 **The corridor is a closed box, and this harness asserts it.** The two-block rim
 is not climbable — a jump lifts feet about 0.9 of a block and the rim's top is
-2.0 above the floor, so six twenty-second strolls of a fresh pair read feet
-64.00 at every half-second sample. The one way onto the rim is a summon whose
-ring lands a cow in the rim column (the unstuck loop lifts it out), which is why
-`breeding_test.summon_cow_pair` summons from the centre and checks the landing,
-and why every listing here is checked for a cow off the floor: such a cow is a
-containment failure of the scene (`leaks`), reported and failed, never folded
-into the out-of-range count. Every trial also begins with a `/tp` back to the
+2.0 above the floor — so a stroll cannot put a cow on it, and the unit test
+`test_pen_rim_is_not_climbable` walks six cows against the same rim for
+forty-eight seconds to say so in one process. The other way onto the rim used to
+be a summon whose ring landed a cow in the rim column: `/summon`'s unstuck pass
+lifted the buried box a block at a time and stood the animal on the rim's top,
+one stroll from the outside. `mob_place` now nudges a blocked summon to the
+nearest supported free cell on its own level, so the same summon lands on the
+corridor floor — and this harness proves it before the trials start by summoning
+from a stance whose ring lands one cow *inside the rim column*. Every listing is
+also checked for a cow off the floor: such a cow
+is a containment failure of the scene (`leaks`), reported and failed, never
+folded into the out-of-range count. Every trial begins with a `/tp` back to the
 corridor's centre, so the player is never standing where the previous feed left
-them when the next pair is placed.
+them when the next pair is placed (and the gap is sampled from one place).
 
 Usage: breeding_scene_soak.py /path/to/plusmc [--trials 10] [--window 5.4]
 """
@@ -55,10 +64,20 @@ import wire_client  # noqa: E402
 
 # `getFreePartner`'s inflated scan box: `forNonCombat().range(8.0)`.
 BREED_RANGE = 8.0
+# The gap the pair is actually fed at: `breeding-wire`'s own `SCENE_BREED_GAP`.
+# A pair between 7 and 8 blocks is technically inside the breed range, but the
+# two feeds and the teleports between them take a moment, and the second cow is
+# still strolling until it is fed — a 7.3-block gap can be a 8.1-block gap by
+# the time the breed goal looks. The wire test keeps a block of margin for that
+# and re-summons outside it; this harness reports those pairs as "at the edge"
+# rather than feeding them and calling the resulting non-birth the tick's fault.
+FEED_GAP = getattr(bt, "SCENE_BREED_GAP", 7.0)
 # The world clock, not the player's: a quiet birth is a couple of seconds, and
-# this bound only carries a loaded box (the same reasoning as the test's own
-# `WORLD_EVENT_TIMEOUT`).
-BIRTH_TIMEOUT = 45.0
+# this bound only carries a *loaded* box — the same number and reasoning as the
+# test's own `WORLD_EVENT_TIMEOUT`, because a box shared with four other builds
+# advances far fewer world ticks per wall second and a tight bound turns that
+# into a red suite rather than a measurement.
+BIRTH_TIMEOUT = bt.WORLD_EVENT_TIMEOUT
 # How long the pair strolls unchecked before the gap is read. `breeding-wire`'s
 # gate steps (the 26-block-up right click, the stone, the refused second
 # feeding, each with its own drain) take about this long between the summon and
@@ -150,10 +169,35 @@ def main():
         bt.send_chat_command(bot, "gamemode survival")
         bt.drain(bot, 0.8)
 
+        # --- containment, proved before anything is measured ---------------
+        # `/summon`'s ring is two blocks out along x at the player's own z, so a
+        # summoner one cell in from the corridor's end puts one cow in the rim
+        # column (x = 12.5, whose box overlaps the two-block wall) and the other
+        # on floor cell 8. Both have to come back on the corridor's floor:
+        # `mob_place` nudges a blocked summon to the nearest supported free cell
+        # on its own level instead of lifting it onto the rim's top. A cow at
+        # y = 66 here is the old failure — one stroll from the outside.
+        bt.send_chat_command(bot, f"tp {bt.CORRIDOR_INTERIOR_X - 0.5} 64.0 {bt.PLAYER_Z}")
+        bt.drain(bot, 0.6)
+        bt.send_chat_command(bot, "summon cow 2")
+        packets = bt.drain(bot, 1.5)
+        edge_cows = [bt.read_spawn(b) for b in bt.all_of(packets, bt.CB_SPAWN_ENTITY)]
+        edge_cows = [c for c in edge_cows if c["type"] == bt.ET_COW]
+        assert len(edge_cows) == 2, f"the edge summon placed {len(edge_cows)} cows"
+        for cow in edge_cows:
+            bt.assert_inside_corridor(cow, where="the edge summon")
+        say("containment: an edge summon landed both cows on the floor at "
+            + ", ".join(f"x={c['x']:.2f}" for c in edge_cows))
+        bt.send_chat_command(bot, "mobs kill")
+        bt.drain(bot, 0.5)
+        bt.send_chat_command(bot, f"tp {bt.PLAYER_X} 64.0 {bt.PLAYER_Z}")
+        bt.drain(bot, 0.5)
+
         say(f"{args.trials} trials, {args.window:.1f} s of strolling before the gap is read")
 
         gaps = []
         out_of_range = 0
+        at_the_edge = 0
         lost = 0
         fed = 0
         born = 0
@@ -162,12 +206,10 @@ def main():
         for trial in range(1, args.trials + 1):
             # Every trial starts from the same spot. The previous feed teleports
             # the player to whichever animal it fed last, and `/summon`'s ring is
-            # two blocks out at the player's own z — so a pair placed from the
-            # last row of interior cells lands one cow in the rim column, and
-            # `mob_place`'s unstuck lift stands it on the rim's top. `/tp` back
-            # to the corridor's own centre first (`summon_cow_pair` does the same
-            # for every caller; the reset here also keeps the gap samples taken
-            # from one place).
+            # two blocks out at the player's own z. `/tp` back to the corridor's
+            # own centre first (`summon_cow_pair` does the same for every caller):
+            # the ring then always lands on interior cells, and the gap samples
+            # are taken from one place.
             bt.send_chat_command(bot, f"tp {bt.PLAYER_X} 64.0 {bt.PLAYER_Z}")
             bt.drain(bot, 0.4)
             # `/mobs kill` is the server's own reset: the previous trial's pair
@@ -182,9 +224,10 @@ def main():
             text = bt.feedback(packets)
             listing = bt.mob_listing(text)
             # Containment, checked on every listing: every mob in the corridor
-            # stands on its floor. A cow at y = 66 is on the rim's top, and one
-            # at 65 is mid-lift — either means the pair was placed against the
-            # wall, not that a stroll climbed it.
+            # stands on its floor. Feet at 65 or 66 mean a cow is in the rim or
+            # on its top, which nothing in this scene should produce any more —
+            # the edge-summon check above proves a hostile placement is nudged
+            # onto the floor, and the rim is two blocks against a 0.9 jump.
             floor = bt.FLOOR_Y + 1.0
             for eid, pos in listing.items():
                 if abs(pos[1] - floor) > 1e-6:
@@ -204,6 +247,15 @@ def main():
                 out_of_range += 1
                 say(f"trial {trial:2d}: gap {gap:5.2f}  OUTSIDE the "
                     f"{BREED_RANGE:.0f}-block range (not fed)")
+                continue
+            if gap > FEED_GAP:
+                # Inside the eight-block scan but without the block of margin
+                # the feeds take; `breeding-wire` re-summons here. Counted as
+                # the scene's edge, not fed, so a non-birth is not attributed to
+                # the tick.
+                at_the_edge += 1
+                say(f"trial {trial:2d}: gap {gap:5.2f}  at the edge "
+                    f"({FEED_GAP:.1f} < gap <= {BREED_RANGE:.0f}, not fed)")
                 continue
             feed_at(bot, cow_a["entity"], listing[cow_a["entity"]])
             feed_at(bot, cow_b["entity"], listing[cow_b["entity"]])
@@ -229,18 +281,21 @@ def main():
                   f"max {max(gaps):.2f}  (the partner range is {BREED_RANGE:.0f})")
             print(f"  out of range: {out_of_range}/{len(gaps)} "
                   f"({100.0 * out_of_range / len(gaps):.1f}%)")
+            print(f"  at the edge: {at_the_edge}/{len(gaps)} (inside "
+                  f"{BREED_RANGE:.0f} but past the {FEED_GAP:.1f} the feeds leave "
+                  f"margin for)")
         else:
             print("  gap: no trial produced both cows in /mobs list")
-        print(f"  births: {born}/{fed} in-range pairs")
+        print(f"  births: {born}/{fed} fed pairs")
         if leaks:
             print(f"  leaks: {len(leaks)} cow(s) off the corridor floor: "
                   f"{leaks[:4]}", file=sys.stderr)
         if lost:
             print(f"  lost: {lost}/{args.trials} trials (a cow left the platform, "
                   f"so the gap was not measurable)")
-        print("  the out-of-range count is the scene's fragility (reported); "
-              "an in-range pair that does not breed is the tick's (failed); "
-              "a cow off the floor is the scene's (failed).")
+        print("  the out-of-range and edge counts are the scene's fragility "
+              "(reported); a fed pair that does not breed is the tick's "
+              "(failed); a cow off the floor is the scene's (failed).")
         if misses:
             print(f"breeding_scene_soak: FAIL — trial(s) {misses}", file=sys.stderr)
             return 1

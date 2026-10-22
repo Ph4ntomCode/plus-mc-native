@@ -93,6 +93,11 @@ Two other limits are unrelated to parity but worth stating:
   comparable with a current `--generated` run.
 - A relight's first look at an ungenerated chunk also generates its eight
   neighbours, so the first seconds of a join are generation-bound.
+- A decorated world's random ticks write to its own columns (leaves, grass),
+  and the store will not evict a column that carries writes — so an idle
+  `--worldgen` world's release gesture gives back nothing while the process
+  lives. The carved arm has no ticking decoration and releases normally; the
+  trade-off and the options are in `docs/PHASE5.md` §5.
 
 ## Seeing it as a client
 

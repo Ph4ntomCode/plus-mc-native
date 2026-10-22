@@ -153,13 +153,14 @@ struct LightEnvironment {
   const LightRegion* region = nullptr;
   int min_y = kOverworldMinSectionY * 16;
   int max_y = (kOverworldMinSectionY + kOverworldSectionCount) * 16;
-  // For a caller with no region that wants the chunk lit on its own — the
-  // generation-time fill is the one: every column outside the chunk is
-  // unmodelled, so it gets no source (nothing is seeded there) and the flood
-  // does not enter it. Without this the engine's fixed 48x48 read area treats
-  // the halo as columns that were never scanned but are fully open to the sky,
-  // seeds them 15, and lights the chunk's border from light no relight would
-  // put there. With a region the ring is real and this flag does nothing.
+  // For a caller that wants the chunk lit on its own — the generation-time fill
+  // is the one. Every column outside the chunk is unmodelled: the halo slots of
+  // a region the caller supplied are null, and a caller with no region at all
+  // has nothing beyond `get_block`/`height`. So the pass seeds no source there
+  // and the flood does not enter it. Without this the engine's fixed 48x48 read
+  // area treats the halo as columns that were never scanned but are fully open
+  // to the sky, seeds them 15, and lights the chunk's border from light no
+  // relight would put there. A full 3x3 region needs no flag: its ring is real.
   bool centre_only = false;
 };
 

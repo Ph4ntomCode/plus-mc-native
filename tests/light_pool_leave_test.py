@@ -46,6 +46,16 @@ def run_arm(binary, arm, alloc, out_dir):
     env = {
         "PLUSMC_CHUNK_BUDGET_COLUMNS": str(CAP),
         "PLUSMC_MOB_SPAWNING": "0",
+        # The cell asks what the *light pool* gives back when the store releases
+        # columns, so its terrain has to stay evictable. A decorated column
+        # carries leaves and grass, the random-tick pass writes to them, and
+        # `release_idle_columns` may not drop a column that carries writes — so
+        # on the default (decorated) arm almost every resident column is
+        # irreplaceable and the release is 0 for both arms, which says nothing
+        # about the pool. The carved arm keeps the cell's premise (see
+        # docs/PHASE5.md §4, and `docs/WORLDGEN_PARITY.md` on the decorated
+        # store's own release limit).
+        "PLUSMC_WORLDGEN_STAGE": "carved",
     }
     if alloc:
         env["PLUSMC_LIGHT_ALLOC"] = "0"

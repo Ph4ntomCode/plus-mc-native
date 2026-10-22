@@ -1922,6 +1922,18 @@ computation changed.
   flake generator, and those numbers live in this file and in `bench/baseline/`.
   What the gates do not cover is a calibrated mover curve — that needs the quiet
   box (§5's first two bullets) before any threshold from it is worth freezing.
+* **A decorated `--worldgen` store has little to give back after a leave.** The
+  feature stage places leaves and grass, the random-tick pass writes to them,
+  and `release_idle_columns` may not evict a column that carries writes (its in-
+  memory map is the only copy). On the 4-bot / 256-column cell, **223-231 of 256**
+  resident columns carry writes after four minutes, so the idle release reports
+  **0 released** where the carved arm reports all 192. That is a policy
+  consequence, not a light-pool regression: `light-pool-leave` therefore runs
+  its arms on the carved stage (`PLUSMC_WORLDGEN_STAGE=carved`) and a decorated
+  generated world's store stays at its cap until the process ends. Returning
+  those columns needs a decision this tracker does not make: persist a written
+  generated column before eviction, or let a regenerable world drop simulated
+  writes. (§4's light-pool numbers were all taken on the carved store.)
 * **Only macOS is measured.** §3.5 puts scale/ops validation on Linux first, and
   the RSS reader has a Linux path (`/proc/self/statm`) that has never run — it
   needs a Linux box before any of this is quoted as cross-platform.
@@ -3301,7 +3313,7 @@ and the numbers sum inside the pairs' spread.
 
 **It is the same light, not approximately the same.** `plusmc-light-seam` run with
 the arm on and off reports the same tallies field for field — **7,362,527 of
-7,372,800** sky cells agreeing (**7,332,814** block), 0 brighter, 0 above a
+7,372,800** sky cells agreeing (**7,363,599** block), 0 brighter, 0 above a
 surface, 0 inside an opaque block, max −14, and the same **5,258 edge / 5,015
 interior** split of the 10,273 dim cells — across the same 75 columns and the
 same three seeds. The two arms differ only in how a block is read, so the pins in
@@ -3411,9 +3423,11 @@ fails on this tree with all of the arms above switched off: the server's store
 now fills columns through `fill_generated_decorated_chunk` (`memory_world.cpp`),
 and the test compares against the **carved** dumps, so the first difference it
 reports is a decorated ore (`minecraft:deepslate_redstone_ore`) where the carved
-fixture has `minecraft:deepslate`. `world_light` is the stale-pin failure above.
-Both reproduce on the same binary with every arm this change adds set to `off`,
-which is what makes them pre-existing rather than regressions here.
+fixture has `minecraft:deepslate`. It reproduces on the same binary with every
+arm this change adds set to `off`, which is what makes it pre-existing rather
+than a regression here. `world_light` is green again: its seam pins were
+re-measured on the decorated column and are recorded with the 22 Oct baseline
+(see the seam section below).
 
 ### Sky light at generation, off the send path (18 Oct)
 
