@@ -536,8 +536,10 @@ class Bot:
             self.send_pkt(P_POSLOOK, struct.pack(">ddd", x, 100.2, z) +
                           struct.pack(">ff", 45.0 * self.tag, 0.0) + b"\x01")
             self.send_pkt(P_LOOK, struct.pack(">ff", 90.0 * self.tag, 10.0) + b"\x01")
-            # Drain whatever arrived (keep-alives must be answered or the
-            # server's 30 s read timeout drops the bot).
+            # Drain whatever arrived (keep-alives must be answered: an
+            # unanswered one drops the bot after the reply window, and the
+            # socket's backstop is derived from that cadence — 30 s at the
+            # shipped 10 s + 15 s, see docs/PHASE1.md).
             while True:
                 try:
                     pid, body = self.read_pkt()

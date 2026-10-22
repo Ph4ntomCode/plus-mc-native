@@ -123,11 +123,13 @@ the stationary split came from re-measuring it):
   the threaded engine reports **11.99 ms** of work per tick against the loop
   engine's **8.33 ms** (busy 24.0% against 16.1%), the difference being the
   harness queueing on the sim's four cores.
-* **`--stationary`** — bots that join and then stay silent (except one look
-  packet every 10 s, because the server correctly disconnects a client that goes
-  quiet for vanilla's 30 s read timeout). It is what separates "the cost of N
-  players" from "the cost of N players' movement being relayed", and the split
-  is the most useful thing this file now knows.
+* **`--stationary`** — bots that join and then stay silent except for one look
+  packet every 10 s: the socket backstop is derived from the keep-alive and is
+  30 s at the shipped 10 s + 15 s cadence, so a client that goes quiet for half a
+  minute is correctly disconnected (raising `PLUSMC_KEEPALIVE_MS` raises the
+  backstop with it, but the harness keeps the default). It is what separates "the
+  cost of N players" from "the cost of N players' movement being relayed", and
+  the split is the most useful thing this file now knows.
 
 ### The first baseline was wrong, and how
 

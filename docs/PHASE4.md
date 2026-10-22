@@ -3703,8 +3703,10 @@ and both halves of its band are measured — in the unit binary and on the wire.
   last half still inside the same three-block ball (tail mean 1.07). The long window
   belongs to the test's reader thread (`bot.start_reader()`), and the sampler
   sends a position packet every five seconds because the server's own
-  `SO_RCVTIMEO` is thirty seconds and a silently watching bot would be dropped
-  before the window ended.
+  `SO_RCVTIMEO` was thirty seconds and a silently watching bot would be dropped
+  before the window ended (the backstop is derived from the keep-alive now —
+  361 s under that test's 60 s/300 s — so the keep-touch is no longer load-
+  bearing; see docs/PHASE1.md).
 - Red check: with the follow branch disabled in the tick (`false &&`), the same
   window fails on the mean — `mean gap 2.61 over 159 samples (tail 2.80, max
   4.15)` — while the walk-only assertion and every scene-building step (the
@@ -4001,7 +4003,9 @@ change, and it was left alone. No flake of this session's own files was seen.
 A note that shaped the test and is worth keeping: the test's own
 `PLUSMC_KEEPALIVE_MS=60000` is *longer* than the connection's 30-second read
 timeout, so a client that sends nothing is dropped before the first keep-alive
-would ever be due. Session #14's `OtherBot` sat about five seconds inside that
+would ever be due. (Fixed since: the socket timeout is derived from the
+keep-alive pair — 60 s + 300 s gives 361 s — so this no longer happens; see
+docs/PHASE1.md.) Session #14's `OtherBot` sat about five seconds inside that
 window at step 9e; inserting a step into 9d pushed it over, which is how this
 session found the fact (its session ended `errno 35`, EAGAIN, mid-test). The new
 step is placed after `other.close()` for exactly that reason — a fresh observer
@@ -4046,8 +4050,11 @@ closed, and the list is:
   mid-test (EAGAIN on its next read), which is what killed session #14's
   `OtherBot` when this session's first placement of step 9f pushed it past the
   edge. Vanilla's own keep-alives are 15 s apart, so vanilla never meets the
-  case; here the two knobs are independent and a long-running *silent* observer
-  has to send something (or be replaced) to stay connected.
+  case; here the two knobs were independent and a long-running *silent* observer
+  had to send something (or be replaced) to stay connected. **Resolved**: the
+  read timeout is now derived from the pair (`keep_alive_ms +
+  keep_alive_timeout_ms + 1 s`, floored at 30 s), so a silent observer survives
+  a 60 s cadence (docs/PHASE1.md).
 
 So the plain answer to whether anything provable remains: **nothing** — no product
 defect is known and unfixed, the dropped-answer list is closed, and what is left

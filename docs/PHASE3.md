@@ -1190,7 +1190,8 @@ code path, because every piece of it is observable on the wire.
   starving, regenerating and drowning (its banked time still fires, capped at
   one second, on the next packet it does send). A real client sends an input
   packet a tick, so this is only reachable by a silent or hung connection — and
-  the socket's receive timeout (30 s, docs/PHASE1.md) drops that client anyway.
+  the socket's receive timeout (30 s at the shipped keep-alive, docs/PHASE1.md)
+  drops that client anyway.
 - **Drowning is implemented but unreachable in play.** There is no fluid model
   yet, so nothing can tell the session that an eye is in water:
   `SurvivalContext::eye_in_water` is only ever true in unit tests. The same

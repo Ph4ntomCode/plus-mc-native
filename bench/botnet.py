@@ -239,11 +239,13 @@ class Fleet:
         # Measuring both is how a per-tick number stops being an unexplained
         # sum (docs/PHASE5.md).
         self.stationary = stationary
-        # A stationary bot still has to say something now and then: the server
-        # carries vanilla's own 30 s read timeout on every connection
-        # (ReadTimeoutHandler(30), see docs/PHASE1.md), so a client that goes
-        # quiet for half a minute is *correctly* disconnected — a 45 s run
-        # proved it the first time this engine had a stationary mode.
+        # A stationary bot still has to say something now and then: the socket
+        # backstop is derived from the keep-alive (docs/PHASE1.md) and is 30 s at
+        # the shipped 10 s + 15 s cadence, so a client that goes quiet for half a
+        # minute is *correctly* disconnected — a 45 s run proved it the first
+        # time this engine had a stationary mode. A run that raises
+        # PLUSMC_KEEPALIVE_MS raises the backstop with it; the default is what
+        # this harness measures, so the look every ten seconds stays.
         self.idle_period = 10.0
         # `grid_offset`/`grid_cols` place this fleet's bots inside a grid that is
         # bigger than the fleet: `bench/soak.py --bot-processes K` runs K drivers
@@ -368,8 +370,9 @@ class Fleet:
                     bot.next_send = now + self.idle_period
                     bot.queue(P_POSITION, struct.pack(">ddd", bot.x, 100.0, bot.z) + b"\x01")
                     continue
-                # Then a look packet every ten seconds: inside the 30 s timeout,
-                # far outside anything a stream would be.
+                # Then a look packet every ten seconds: inside the 30 s backstop
+                # the default keep-alive derives, far outside anything a stream
+                # would be.
                 if now >= bot.next_send:
                     bot.next_send = now + self.idle_period
                     bot.queue(P_LOOK, struct.pack(">ff", 90.0 * bot.tag, 10.0) + b"\x01")

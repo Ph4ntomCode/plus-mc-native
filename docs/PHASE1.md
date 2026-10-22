@@ -348,10 +348,22 @@ its registry entry is dropped, and pre-play TCP handshake spam can still spawn
 one thread per connection (no admission control before the async networking
 phase).
 
-The receive timeout is **30 s**, which is vanilla's own
-(`Connection.configureSerialization` puts a netty `ReadTimeoutHandler(30)` on
-every channel). It used to be 15 s, which was wrong in a way only a quiet client
-could see: half a minute of silence is survivable in vanilla, and nothing about a
+The receive timeout is **derived from the keep-alive**, with vanilla's 30 s as a
+floor: `keep_alive_ms + keep_alive_timeout_ms + 1 s`, never below 30 s
+(`Connection::kDefaultReceiveTimeoutMs`). The shipped 10 s keep-alive and 15 s
+reply window therefore give exactly 30 s — vanilla's own number, from
+`Connection.configureSerialization`'s netty `ReadTimeoutHandler(30)` — while a
+tuned cadence moves the backstop with it. A fixed 30 s was wrong the moment the
+cadence was raised: with `PLUSMC_KEEPALIVE_MS=60000` no keep-alive is even sent
+inside half a minute, so the socket closed under a client the keep-alive still
+considered alive (advancement-persistence-wire's silent rejoin was dropped at
+30 s, and its next play packet hit a broken pipe). `main.cpp` logs the effective
+value before the listener starts — `socket read timeout: 361s (keep-alive 60s +
+300s reply window)` — and the `socket-timeout` test pins the default, an
+above-floor cadence, and a below-floor one without waiting any of them out.
+
+The floor used to be 15 s, which was wrong in a way only a quiet client could
+see: half a minute of silence is survivable in vanilla, and nothing about a
 session is dead at 15 s — a client that is merely not sending (a test watching
 the world, a client whose OS suspended it) was dropped mid-session. The tests
 that watch the world without talking found it: `weather-wire` spends up to 24 s
