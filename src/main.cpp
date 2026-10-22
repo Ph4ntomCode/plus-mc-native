@@ -1194,6 +1194,18 @@ int main(int argc, char** argv) {
   mc::net::TcpServer::Options opts;
   opts.host = cfg.host;
   opts.port = cfg.port;
+  // The socket's receive timeout is the "peer is gone" backstop, and the
+  // keep-alive is what decides liveness in the play state: a keep-alive that is
+  // due at 60 s can never be answered inside a 30 s socket timeout, so a server
+  // with a tuned cadence would drop idle clients that were perfectly healthy.
+  // Derive it from the cadence (+ a second of slack for a loaded box), floored
+  // at vanilla's own 30 s so the default configuration is unchanged.
+  opts.receive_timeout_ms = std::max(
+      mc::net::Connection::kDefaultReceiveTimeoutMs,
+      settings.keep_alive_ms + settings.keep_alive_timeout_ms + 1000);
+  logging::info("socket read timeout: ", opts.receive_timeout_ms / 1000, "s (keep-alive ",
+                settings.keep_alive_ms / 1000, "s + ", settings.keep_alive_timeout_ms / 1000,
+                "s reply window)");
   opts.handler = [settings](mc::net::Connection& conn) {
     mc::server::serve_connection(conn, settings);
   };

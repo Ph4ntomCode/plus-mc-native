@@ -360,15 +360,28 @@ def added_rows(updates):
     return out
 
 
-def flushes_until(bot, done, timeout=RESTORE_TIMEOUT):
+def join_updates(bot):
+    """The update_advancements the handshake already read (a restored tree)."""
+    return [read_update_advancements(body)
+            for body in all_of(bot.join_packets, CB_UPDATE_ADVANCEMENTS)]
+
+
+def flushes_until(bot, done, timeout=RESTORE_TIMEOUT, seen=()):
     """Every update_advancements the flushes carry, until `done(updates)` holds.
 
     One `flushes` window is not a contract: the rows of a single join are the
     server's own flushes, and a loaded box can put them in more than one window
     (the recipe rows and the progress rows are not one packet). A step that
     waits for rows therefore waits for the *rows* — and the bound above is a
-    bound on a failure, not the success path."""
-    updates = []
+    bound on a failure, not the success path.
+
+    `seen` is what the caller already read (a join's own packets, which landed
+    before a socket window could open). Without it a wait whose answer is in
+    `seen` would spin out the whole timeout, and on this test's rejoin that spin
+    is longer than the server's read timeout: the socket is closed under the
+    client while it waits for rows it already has.
+    """
+    updates = list(seen)
     deadline = time.time() + timeout
     while time.time() < deadline and not done(updates):
         updates += flushes(bot)
@@ -608,9 +621,12 @@ def main():
         # The flush is the join's own and lands inside `join` (before the batch
         # the handshake walks past), so the packets that walk swallowed are the
         # first window this step reads.
-        updates = [read_update_advancements(body)
-                   for body in all_of(alice2.join_packets, CB_UPDATE_ADVANCEMENTS)]
-        updates += flushes_until(alice2, lambda u: set(RESTORED_ROWS) <= added_rows(u))
+        # The join's own packets are the first window this step reads, and they
+        # are handed to the wait as `seen`: the flush is the join's, so waiting
+        # for a *later* window can only cost the rest of the timeout (and on a
+        # silent rejoin, more than the server's read timeout).
+        updates = flushes_until(alice2, lambda u: set(RESTORED_ROWS) <= added_rows(u),
+                                seen=join_updates(alice2))
         assert updates, "the restored tree is the first thing the flush has to say"
         rejoin = updates[0]
         assert rejoin["reset"], "a rejoining client's stale tree must be reset"
@@ -650,7 +666,7 @@ def main():
                 note_progress(update, merged)
             return RECIPE_TABLE in obtained_only(merged)
 
-        updates = flushes_until(bob2, bob_rows)
+        updates = flushes_until(bob2, bob_rows, seen=join_updates(bob2))
         bob_after = {}
         for update in updates:
             note_progress(update, bob_after)

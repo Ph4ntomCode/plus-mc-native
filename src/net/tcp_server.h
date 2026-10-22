@@ -33,7 +33,12 @@ namespace mc::net {
 // A single accepted socket. Blocking reads with a receive timeout.
 class Connection : public Stream {
 public:
-  explicit Connection(int fd);
+  // Vanilla's netty ReadTimeoutHandler bound (`Connection.configureSerialization`).
+  // It is a *floor*, not a fixed rule: main() raises it for a server whose own
+  // keep-alive cadence is longer, because a socket that times out before the
+  // keep-alive does drops clients the keep-alive still considers alive.
+  static constexpr int kDefaultReceiveTimeoutMs = 30000;
+  explicit Connection(int fd, int receive_timeout_ms = kDefaultReceiveTimeoutMs);
   ~Connection();
   Connection(const Connection&) = delete;
   Connection& operator=(const Connection&) = delete;
@@ -69,6 +74,9 @@ public:
   struct Options {
     std::string host = "0.0.0.0"; // dotted IPv4 only for now
     uint16_t port = 25565;        // 0 => kernel-assigned port
+    // Silence that ends a connection (see Connection). main() sets it from the
+    // keep-alive settings so the socket backstop never preempts them.
+    int receive_timeout_ms = Connection::kDefaultReceiveTimeoutMs;
     std::function<void(Connection&)> handler;
   };
 

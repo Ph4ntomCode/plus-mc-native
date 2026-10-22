@@ -27,8 +27,11 @@ namespace {
 // session there. This server's own keep-alive is the *other* half of that
 // arrangement (15 s apart in vanilla, and a session whose keep-alive goes
 // unanswered is dropped when the next one is due) — the read timeout only has to
-// be longer than the client's chance to answer one.
-constexpr int kReceiveTimeoutSeconds = 30;
+// be longer than the client's chance to answer one. That is why the floor lives
+// on Connection rather than being applied here: the accept loop uses
+// `Options::receive_timeout_ms`, which main() derives from the configured
+// keep-alive, so a tuned cadence moves this backstop with it instead of reaping
+// healthy-but-silent sessions first.
 // The write bound has no vanilla counterpart and is not a timeout in the same
 // sense: nothing legitimate holds a send for 15 seconds, and a peer that stops
 // reading must not be able to stall a write (and, with it, the shared broadcast
@@ -43,9 +46,14 @@ constexpr int kConnectionDrainSeconds = 10;
 
 } // namespace
 
-Connection::Connection(int fd) : fd_(fd) {
+Connection::Connection(int fd, int receive_timeout_ms) : fd_(fd) {
+  // A zero/negative SO_RCVTIMEO means "wait forever" to the kernel, which would
+  // turn the wrong option into a session that can never be reaped.
+  if (receive_timeout_ms <= 0)
+    receive_timeout_ms = kDefaultReceiveTimeoutMs;
   timeval recv_timeout{};
-  recv_timeout.tv_sec = kReceiveTimeoutSeconds;
+  recv_timeout.tv_sec = receive_timeout_ms / 1000;
+  recv_timeout.tv_usec = (receive_timeout_ms % 1000) * 1000;
   setsockopt(fd_, SOL_SOCKET, SO_RCVTIMEO, &recv_timeout, sizeof(recv_timeout));
   timeval send_timeout{};
   send_timeout.tv_sec = kSendTimeoutSeconds;
@@ -176,6 +184,7 @@ bool TcpServer::start(Options options) {
 
 void TcpServer::accept_loop() {
   auto handler = options_.handler;
+  const int receive_timeout_ms = options_.receive_timeout_ms;
   int listen_fd = listen_fd_.load();
 
   while (running_) {
@@ -229,8 +238,8 @@ void TcpServer::accept_loop() {
           live_conns_.insert(client);
         }
         try {
-          std::thread([client, handler, this] {
-            Connection conn(client);
+          std::thread([client, handler, this, receive_timeout_ms] {
+            Connection conn(client, receive_timeout_ms);
             handler(conn);
             {
               std::lock_guard<std::mutex> lock(conns_mu_);
