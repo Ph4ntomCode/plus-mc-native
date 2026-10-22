@@ -1461,6 +1461,17 @@ if(BUILD_TESTING)
           COMMAND ${Python3_EXECUTABLE}
                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/startup_order_test.py
                   $<TARGET_FILE:plusmc>)
+        # ...and the socket's own backstop, which used to be a fixed 30 s while
+        # the keep-alive beside it is tunable: a 60 s cadence can never be
+        # answered inside 30 s, so a healthy-but-silent client was reaped
+        # (advancement-persistence-wire's silent rejoin hit exactly that). The
+        # derivation is logged at boot, so this needs no client and no 30 s
+        # wait: three boots pin the default (30 s), a cadence above the floor
+        # (60 s + 300 s -> 361 s), and a cadence below it (still 30 s).
+        add_test(NAME socket-timeout
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/socket_timeout_test.py
+                  $<TARGET_FILE:plusmc>)
         # Phase 6: the plugin API end to end. The example MODULE is loaded from a
         # temporary directory with its manifest, cancels a chat line, answers
         # /greet, reads the player/world accessors through /whereami, ticks its
