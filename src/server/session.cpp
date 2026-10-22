@@ -14804,9 +14804,9 @@ std::string enchantment_display_name(const mc::world::GeneratedEnchantment& ench
   return name;
 }
 
-// Whether `target` names another player that is actually connected, so the
-// "not yet supported" and "not found" messages stay distinct. Every command
-// that is self-only repeats this shape.
+// Whether `target` names a player that is actually connected, so "not found"
+// can be answered before an action is queued. Every cross-session form repeats
+// this shape.
 bool other_player_connected(const std::string& target) {
   std::lock_guard<std::mutex> lock(g_players_mutex);
   for (const auto& pl : g_players)
@@ -15973,6 +15973,9 @@ struct PendingPlayerAction {
   double x = 0.0, y = 0.0, z = 0.0;
   float yaw = 0.0f, pitch = 0.0f;
   bool has_rotation = false;
+  // `/tp <target> <destination>`: the reply names the player the target was
+  // moved to (`commands.teleport.success.entity.single`), not the coordinates.
+  std::string destination_name;
   // /damage
   float amount = 0.0f;
   std::string damage_type; // empty = `damageSources().generic()`
@@ -16105,8 +16108,6 @@ void drain_player_actions(PlayState& st, float yaw, float pitch) {
     }
   }
   for (const PendingPlayerAction& action : mine) {
-    if (action.kind == PlayerActionKind::kXp)
-      continue; // RED CHECK ONLY
     std::string reply;
     switch (action.kind) {
     case PlayerActionKind::kTeleport: {
@@ -16115,8 +16116,11 @@ void drain_player_actions(PlayState& st, float yaw, float pitch) {
       const float tyaw = action.has_rotation ? action.yaw : yaw;
       const float tpitch = action.has_rotation ? action.pitch : pitch;
       do_teleport(st, action.x, action.y, action.z, tyaw, tpitch);
-      reply = "Teleported " + st.name + " to " + std::to_string(action.x) + " " +
-              std::to_string(action.y) + " " + std::to_string(action.z);
+      reply = "Teleported " + st.name + " to " +
+              (action.destination_name.empty()
+                   ? std::to_string(action.x) + " " + std::to_string(action.y) + " " +
+                         std::to_string(action.z)
+                   : action.destination_name);
       break;
     }
     case PlayerActionKind::kKill:
@@ -16344,8 +16348,10 @@ bool handle_command(PlayState& st, const std::string& raw_line) {
     // Forms: /tp <x> <y> <z> [yaw pitch]         — self to coordinates
     //        /tp <player>                        — self to that player
     //        /tp <player> <x> <y> <z> [yaw pitch] — that player to coordinates
+    //        /tp <player> <player>               — that player to another player
     if (toks.size() < 2) {
-      send_feedback(st, "Usage: /tp <x> <y> <z> [yaw pitch] | /tp <player> [<x> <y> <z>]");
+      send_feedback(st,
+                    "Usage: /tp <x> <y> <z> [yaw pitch] | /tp <player> [<x> <y> <z> | <player>]");
       return true;
     }
     double ox = 0, oy = 0, oz = 0;
@@ -16379,8 +16385,45 @@ bool handle_command(PlayState& st, const std::string& raw_line) {
         log::info(st.name, " tp -> ", target);
         return true;
       }
+      // `/tp <target> <destination>`: a player to another player. The
+      // destination's stance comes from the registry like the form above, but
+      // the *mover's* position is their own session's, so a non-self target is
+      // queued. A third token the coordinate parser accepts is the coordinate
+      // form's first coordinate, not a name, so this branch only takes what the
+      // parser refuses.
+      if (toks.size() == 3 && !mc::server::cmd::parse_coord(toks[2], ox)) {
+        const std::string destination = toks[2];
+        double dx = 0, dy = 0, dz = 0;
+        float dyaw = 0, dpitch = 0;
+        if (!player_stance_by_name(destination, &dx, &dy, &dz, &dyaw, &dpitch)) {
+          send_feedback(st, "Player '" + destination + "' not found");
+          return true;
+        }
+        if (mc::server::cmd::name_equals_ci(target, st.name)) {
+          do_teleport(st, dx, dy, dz, dyaw, dpitch);
+          send_feedback(st, "Teleported " + st.name + " to " + destination);
+          log::info(st.name, " tp -> ", destination);
+          return true;
+        }
+        PendingPlayerAction action;
+        action.kind = PlayerActionKind::kTeleport;
+        action.x = dx;
+        action.y = dy;
+        action.z = dz;
+        action.yaw = dyaw;
+        action.pitch = dpitch;
+        action.has_rotation = true;
+        action.destination_name = destination;
+        action.sender_entity_id = current_entity_id(st);
+        if (!queue_player_action(target, std::move(action))) {
+          send_feedback(st, "Player '" + target + "' not found");
+          return true;
+        }
+        log::info(st.name, " tp ", target, " -> ", destination);
+        return true;
+      }
       if (toks.size() < 5) {
-        send_feedback(st, "Usage: /tp <player> <x> <y> <z> [yaw pitch]");
+        send_feedback(st, "Usage: /tp <player> <x> <y> <z> [yaw pitch] | /tp <player> <player>");
         return true;
       }
       auto px = mc::server::cmd::parse_coord(toks[2], ox);
@@ -16457,7 +16500,6 @@ bool handle_command(PlayState& st, const std::string& raw_line) {
   }
   if (cmd == "give") {
     // /give <player> <item> [count]
-    // For Milestone D only self-give is supported.
     if (toks.size() < 3) {
       send_feedback(st, "Usage: /give <player> <item> [count]");
       return true;
@@ -16584,9 +16626,8 @@ bool handle_command(PlayState& st, const std::string& raw_line) {
     // `/xp set ... points` is refused above the current level's bar (vanilla's
     // `cannot set experience points above the limit of N`).
     //
-    // Targeting is self-only for now (`@s`/`@p`, or your own name): the bar is
-    // part of the session's own state, not of the player registry, so another
-    // player's is out of reach — the boundary /gamemode has today too.
+    // `@s`/`@p` and your own name are the self form; another player's bar is
+    // that session's own state, so it is reached through the queue below.
     if (toks.size() < 3) {
       send_feedback(
           st, "Usage: /xp <add|set> <target> <amount> [points|levels], /xp query <target> "
@@ -16869,8 +16910,9 @@ bool handle_command(PlayState& st, const std::string& raw_line) {
   if (cmd == "effect") {
     // EffectCommands: `/effect clear [targets] [effect]` and
     // `/effect give <targets> <effect> [seconds|infinite] [amplifier]
-    // [hideParticles]`. Targeting is self-only for the same reason /xp and
-    // /kill are — the effect set is the session's own state.
+    // [hideParticles]`. The effect set is the target session's own state, so a
+    // named other player's share of it is queued for their tick (see the
+    // cross-session block above).
     //
     // Two refusals are vanilla's own and both are worth having:
     //   * `give` fails when `LivingEntity.addEffect` reports that nothing
@@ -17060,7 +17102,7 @@ bool handle_command(PlayState& st, const std::string& raw_line) {
     return true;
   }
   if (cmd == "enchant") {
-    // EnchantCommand: `/enchant <targets> <enchantment> [level]`, self-only.
+    // EnchantCommand: `/enchant <targets> <enchantment> [level]`.
     // The three refusals are vanilla's, in vanilla's order: a level above the
     // enchantment's own max_level, an item the enchantment does not list in its
     // supported_items, and an item already carrying an incompatible

@@ -6805,18 +6805,23 @@ Every command that names another player used to answer `"… is not yet supporte
 cross-player `/tp` forms. The reason was ownership, not parsing: a player's
 survival state, open menu and chunk stream live in that player's `PlayState`, on
 that player's session thread, while vanilla's `CommandSourceStack` runs against a
-`ServerPlayer` the server thread can touch. This slice gives the four commands a
-queue instead of a pointer.
+`ServerPlayer` the server thread can touch. This slice gives them a queue instead
+of a pointer — and the later half of it carries `/give`, `/xp`, `/effect` and
+`/enchant` over the same queue, plus the entity-to-entity `/tp`, which is why the
+table below has ten forms.
 
 ### The mechanism
 
 `PendingPlayerAction` (`src/server/session.cpp`, beside the other pending queues)
 is one action addressed to a **target entity id** — a teleport, a kill, a damage
-hit or a game-mode change — with the sender's entity id for the reply. A command
+hit, a game-mode change, a give, an experience change, an effect or an
+enchantment — with the sender's entity id for the reply. A command
 handler resolves the name to an id and pushes the record; the *target's* own
 player tick drains it in `drain_player_actions`, beside `drain_pearl_teleports`,
 and applies it through the same function the self-targeting form uses
-(`do_teleport`, `damage_player`, `apply_gamemode`). The sender gets its line back
+(`do_teleport`, `damage_player`, `apply_gamemode` — and for the four container
+commands, `give_item_to_player`, the xp helpers, `add_player_effect` and the
+enchantment slot write). The sender gets its line back
 through `PendingCommandReply`, drained by `drain_command_replies` in its own
 tick, so the reply goes to the client that typed the command and no session ever
 touches another session's `PlayState`.
@@ -6839,6 +6844,11 @@ name.
 | `/damage <player> <amount> [type]` | the target's tick (the same sink as the self form) |
 | `/tp <player> <x> <y> <z> [yaw pitch]` | the target's tick (`do_teleport`) |
 | `/tp <player>` | the sender's own tick — a stance read from the registry is enough, so no queue is needed |
+| `/tp <player> <player>` | the target's tick; the destination's stance is read from the registry (the reply names the destination, not the coordinates) |
+| `/give <player> <item> [count]` | the target's tick (`give_item_to_player`: the inventory add, the container sync and the overflow drop) |
+| `/xp <add\|set\|query> <player> …` | the target's tick (the same helpers, so `set points` is checked against *their* level) |
+| `/effect give <player> …`, `/effect clear <player> [effect]` | the target's tick (`add_player_effect`, or the removal and both of its packets) |
+| `/enchant <player> <enchantment> [level]` | the target's tick (their held stack, its slot resync) |
 
 Relative coordinates in the target form resolve against the *sender's* position,
 which is what brigadier's `EntityArgument` does. `/tp <player>` keeps the
@@ -6856,24 +6866,66 @@ packet family** as well as the sender's feedback —
   `"Set CmdViewer's game mode to Creative"` at bot A; back to Survival the same
   way (GameEvent 3 = 0).
 * `/tp CmdViewer 40 70 40`: PlayerPosition (0x48) at bot B with those
-  coordinates; `/tp CmdViewer`: PlayerPosition at bot A with bot B's position.
+  coordinates; `/tp CmdViewer`: PlayerPosition at bot A with bot B's position;
+  `/tp CmdViewer CmdTester` (after the sender moves to 20 70 20): PlayerPosition
+  at bot B with 20 70 20 — a spot only the sender has, so the step cannot pass on
+  where the target already stood — and `"Teleported CmdViewer to CmdTester"`;
+  `/tp CmdViewer Nobody`: `"Player 'Nobody' not found"` on the destination.
 * `/damage CmdViewer 3`: set_health at bot B reads **17.0**.
 * `/kill CmdViewer`: player_combat_kill (0x44) + health 0 at bot B.
+* `/give CmdViewer minecraft:diamond_sword 1`: container_content (0x12) at bot B
+  with slot 36 holding item 964 × 1, which is their inventory, not the sender's.
+* `/xp add CmdViewer 5 levels` then `/xp query CmdViewer levels`: `"Gave 5
+  experience levels to CmdViewer"`, then `"CmdViewer has 5 experience levels"` —
+  the query answer can only come from the target's own bar.
+* `/effect give CmdViewer speed 10 1`: update_mob_effect (0x84) at bot B;
+  `/effect clear CmdViewer speed`: remove_mob_effect (0x4E) at bot B; and with two
+  effects on them, `/effect clear CmdViewer` sends one 0x4E per effect
+  (`onEffectsRemoved`), which is the clear-all branch's own shape.
+* `/xp set CmdViewer 100000 points`: `"Cannot set experience points above the
+  limit of …"` — the ceiling is computed from the *target's* current level, so
+  the answer can only come from their tick.
+* `/enchant CmdViewer sharpness 2`: the enchanted slot re-sent (0x14) at bot B —
+  evaluated against *their* held stack, which is the sword from the `/give` step.
 * `/tp Nobody`: `"Player 'Nobody' not found"`, which is the resolve path.
 
-Red check: with the `drain_player_actions` call removed the test fails at the
-first step (`sender feedback missing: []`), and the drain restored byte-identically
-passes in 21.7 s. The whole `commands` test is 21.4 s.
+`tests/effects_test.py` (ctest `effects`) covers the same queue from the other
+side: one client `/damage`s and `/effect give`s another, and the assertions read
+the *target's* health and effect packet after a barrier on its own socket, so a
+reply landing at the sender cannot pass for the change landing at the target.
 
-### What is still self-only
+Red checks: with the `drain_player_actions` call removed the test fails at the
+first step (`sender feedback missing: []`); with only `kGive` skipped in the
+drain (`continue` for that kind) the test passes the self `/give` step and fails
+at the cross-session one, also with `sender feedback missing: []`; with the
+entity-to-entity branch disabled the `/tp CmdViewer CmdTester` step gets the
+usage line back and fails. All were restored byte-identically (`grep -rn 'RED
+CHECK' src/` empty) and `commands` (41.0 s) and `effects` (40.5 s) pass.
 
-`/give`, `/effect`, `/xp` and `/enchant` still refuse another player. Their state
-is not one value: `/give` and `/enchant` write the target's inventory and must
-sync the menu revision, `/effect` adds to the effect container and sends its own
-packet, and `/xp` moves the level bar. They are the same queue plus a
-menu-aware action, not a new mechanism, and they are the next slice rather than
-implied by this one. `/tp <a> <b>` (entity to entity) is also not a form yet; the
-two supported forms are the ones the command's old comment promised.
+One real defect surfaced on the way: `a95a792` had committed a leftover
+`if (action.kind == PlayerActionKind::kXp) continue; // RED CHECK ONLY` at the top
+of the drain, so a `/xp` queued for another player was consumed and silently
+dropped — no level change, no reply. With that line present the test fails at the
+`/xp add CmdViewer 5 levels` step (`sender feedback missing: []`); the line is
+gone and the step is green.
+
+### What is left
+
+Every form of every command in this family now names another player, and the
+table above is the complete list. What is still outside it: **selectors other
+than `@s`/`@p`** (there is no `/tp @a …` or `[limit=…]` — a selector engine is
+its own slice, and the reply text assumes one target), and the `at <location>` /
+`by <entity>` clauses of `/damage`.
+
+The interesting part of this half was that none of the four commands is "apply a
+value" — each also owns a *packet obligation*
+(`/give` the container sync, `/effect` its own add/remove packets and the
+attribute resync, `/enchant` the held slot, `/xp` the level bar) — so the action
+carries the input, not the result, and the target's tick computes and sends it.
+The refusals therefore happen on the target's side too: `/xp set points` above
+their current level's bar, `/enchant` on an item that cannot take it, `/effect
+clear` of an effect they do not have, all answer the sender through the same
+reply queue.
 
 ## Milestone K follow-up — the last two algorithmic feature kinds (ice spike, geode)
 

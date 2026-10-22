@@ -9,9 +9,10 @@ One bot joins, then:
 Each is also exercised via the Play chat_command packet (0x07).
 
 A second bot verifies that a SetTime broadcast reaches both players, and then
-takes the cross-session commands: /gamemode, /tp (both forms), /damage and
-/kill aimed at the second client, each applied by that client's own session
-tick and asserted on that client's packet family.
+takes the cross-session commands: /gamemode, /tp (both forms), /give, /xp,
+/effect (give and both clear forms), /enchant, /damage and /kill aimed at the
+second client, each applied by that client's own session tick and asserted on
+that client's packet family.
 """
 
 import os, socket, struct, sys, time, re, subprocess, pathlib
@@ -515,6 +516,30 @@ def main():
             f"sender not moved to the target: {dests}"
         print("  OK /tp <player>")
 
+        # Entity to entity: the sender moves away first, so the target's landing
+        # spot names a position only the sender has and the step cannot pass on
+        # where the target already stood.
+        print("-> /tp 20 70 20 (sender away), then /tp CmdViewer CmdTester")
+        send_chat("/tp 20 70 20")
+        a_pkts, _ = pump(1.0)
+        assert said(a_pkts, "Teleported to 20"), \
+            f"sender did not move: {[chat_text(b) for p, b in a_pkts if p == 0x79]}"
+        send_chat("/tp CmdViewer CmdTester")
+        a_pkts, b_pkts = pump(1.5)
+        assert said(a_pkts, "Teleported CmdViewer to CmdTester"), \
+            f"sender feedback missing: {[chat_text(b) for p, b in a_pkts if p == 0x79]}"
+        dests = positions(b_pkts)
+        assert any(abs(x - 20) < 1e-6 and abs(y - 70) < 1e-6 and abs(z - 20) < 1e-6
+                   for x, y, z in dests), f"target not moved to the sender: {dests}"
+        print("  OK /tp <player> <player>")
+
+        print("-> /tp CmdViewer Nobody (unknown destination)")
+        send_chat("/tp CmdViewer Nobody")
+        a_pkts, _ = pump(1.0)
+        assert said(a_pkts, "Player 'Nobody' not found"), \
+            f"destination resolve missing: {[chat_text(b) for p, b in a_pkts if p == 0x79]}"
+        print("  OK unknown destination")
+
         print("-> /give CmdViewer minecraft:diamond_sword 1")
         send_chat("/give CmdViewer minecraft:diamond_sword 1")
         a_pkts, b_pkts = pump(1.5)
@@ -552,6 +577,32 @@ def main():
             f"sender feedback missing: {[chat_text(b) for p, b in a_pkts if p == 0x79]}"
         assert has_pid(b_pkts, 0x4E), f"target got no remove_mob_effect: {[hex(p) for p, _ in b_pkts]}"
         print("  OK /effect clear <player> (remove_mob_effect at the target)")
+
+        # The clear-*all* form is its own branch (`clearEffects`), and so is the
+        # answer to a `/xp set ... points` the target's own level refuses: both
+        # read the target's state, so both can only be answered from their tick.
+        print("-> /effect give CmdViewer speed 10 + regeneration 10, then /effect clear CmdViewer")
+        send_chat("/effect give CmdViewer speed 10")
+        pump(1.0)
+        send_chat("/effect give CmdViewer regeneration 10")
+        a_pkts, _ = pump(1.5)
+        assert said(a_pkts, "Applied Regeneration to CmdViewer"), \
+            f"second effect missing: {[chat_text(b) for p, b in a_pkts if p == 0x79]}"
+        send_chat("/effect clear CmdViewer")
+        a_pkts, b_pkts = pump(1.5)
+        assert said(a_pkts, "Removed every effect from CmdViewer"), \
+            f"clear-all reply missing: {[chat_text(b) for p, b in a_pkts if p == 0x79]}"
+        # onEffectsRemoved is one remove packet per active effect, both of them.
+        assert len([p for p, _ in b_pkts if p == 0x4E]) >= 2, \
+            f"target got fewer than two remove_mob_effect packets: {[hex(p) for p, _ in b_pkts]}"
+        print("  OK /effect clear <player> (every effect, one packet each)")
+
+        print("-> /xp set CmdViewer 100000 points (refused against their own level)")
+        send_chat("/xp set CmdViewer 100000 points")
+        a_pkts, _ = pump(1.5)
+        assert said(a_pkts, "Cannot set experience points above the limit of"), \
+            f"ceiling reply missing: {[chat_text(b) for p, b in a_pkts if p == 0x79]}"
+        print("  OK /xp set <player> points (the ceiling is the target's)")
 
         print("-> /enchant CmdViewer sharpness 2")
         send_chat("/enchant CmdViewer sharpness 2")
