@@ -242,6 +242,12 @@ class Bot:
         self.sock.settimeout(10)
         self.threshold = -1
         self.reader = wire_client.Reader(self.sock, self)
+        # Everything the handshake read before a caller could install a drain.
+        # The join's advancement flush is sent *before* the spawn chunk batch
+        # (so it is not gated on terrain), and `join` has to walk past the batch
+        # to reach the point a caller takes over — so a silent rejoin's restored
+        # tree is in here, not in a later socket window.
+        self.join_packets = []
 
     def send(self, pid, body=b""):
         self.reader.send(pid, body)
@@ -301,11 +307,13 @@ class Bot:
                 self.send(0x03)
                 break
         while True:
-            pid, _ = self.recv()
+            pid, body = self.recv()
+            self.join_packets.append((pid, body))
             if pid == 0x31:
                 break
         for _ in range(400):
             pid, body = self.recv()
+            self.join_packets.append((pid, body))
             if pid == CB_KEEP_ALIVE:
                 self.send(SB_KEEP_ALIVE, body[:8])
             elif pid == 0x0B:
@@ -589,8 +597,20 @@ def main():
         # the player's first survival tick this window would stay empty and the
         # wait would run out — which is exactly what it asserts against.
         alice2.join(ack_chunks=False)
+        # Drain the socket from here: the join stops at the chunk-batch request
+        # without acking it, and the batch that follows is the join's long pole,
+        # so a client that sits on an unread socket while the rows are waited for
+        # can fill it and stall the server's own writes. The reader never sends
+        # a play packet (it only answers keep-alives), so the rejoin is still
+        # silent in the sense this step asserts.
+        alice2.start_reader()
         step("-> AdvSaveA rejoins silently: the restored tree is the join's own")
-        updates = flushes_until(alice2, lambda u: set(RESTORED_ROWS) <= added_rows(u))
+        # The flush is the join's own and lands inside `join` (before the batch
+        # the handshake walks past), so the packets that walk swallowed are the
+        # first window this step reads.
+        updates = [read_update_advancements(body)
+                   for body in all_of(alice2.join_packets, CB_UPDATE_ADVANCEMENTS)]
+        updates += flushes_until(alice2, lambda u: set(RESTORED_ROWS) <= added_rows(u))
         assert updates, "the restored tree is the first thing the flush has to say"
         rejoin = updates[0]
         assert rejoin["reset"], "a rejoining client's stale tree must be reset"
@@ -612,7 +632,6 @@ def main():
         step(f"  OK restored {sorted(obtained_only(alice_after))} with the same instants")
         # Only now does the client send anything of its own: the tree above was
         # read off the wire with no play packet from this client at all.
-        alice2.start_reader()
         pin(alice2)
 
         step("-> the same /give again: nothing is re-granted")

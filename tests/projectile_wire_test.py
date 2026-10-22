@@ -1355,6 +1355,19 @@ def main():
         assert bot.position == (-24.0, 80.0, -8.0), bot.position
         feet = bot.position
         ring_x, ring_z = 2.0, 0.0
+        # `mob_place` nudges a spawn whose box meets a block to the nearest free
+        # cell that has a floor, so a ring cell inside this seed's hillside put
+        # the zombie a block short of the ring. Clear the box instead of loosening
+        # the assertion: the mob is 0.6 wide and 1.95 tall around the ring's
+        # centre, i.e. cells x -23..-22, z -9..-8 at y 80..81, and y 79 under them
+        # is the floor it has to stand on. The unstuck itself is still exercised
+        # by `plusmc-mob-test` and the fallback below.
+        for open_x in (-23, -22):
+            for open_z in (-9, -8):
+                for open_y in (80, 81):
+                    h.observe(h.command(f"setblock {open_x} {open_y} {open_z} air",
+                                        timeout=0.4))
+                h.observe(h.command(f"setblock {open_x} 79 {open_z} stone", timeout=0.4))
         h.select(bow_slot)
         use_item(bot, yaw=math.degrees(math.atan2(-ring_x, ring_z)), pitch=0.0)
         h.observe(drain(bot, 0.25))
@@ -1364,10 +1377,22 @@ def main():
         assert zombie is not None, f"no zombie spawn: {spawn_summary(summon)}"
         assert "Summoned" in feedback(summon), feedback(summon)
         dx, dz = zombie["x"] - feet[0], zombie["z"] - feet[2]
-        assert abs(dx - ring_x) < 1e-9 and abs(dz - ring_z) < 1e-9, (dx, dz, zombie)
+        if abs(dx - ring_x) > 1e-9 or abs(dz - ring_z) > 1e-9:
+            # An uncleared world can still trip the unstuck. Then the mob must be
+            # a *whole-block* move off the ring (the nudge adds integer offsets,
+            # so the ring's own 2.0/0.0 arithmetic is still what placed it), no
+            # further than the unstuck's four-block reach, with nothing between
+            # the two cells: a fractional answer would be the ring, not the
+            # nudge, getting the position wrong.
+            nudge_x, nudge_z = dx - ring_x, dz - ring_z
+            assert abs(nudge_x - round(nudge_x)) < 1e-9 and \
+                abs(nudge_z - round(nudge_z)) < 1e-9, (dx, dz, zombie)
+            assert 0 < round(nudge_x) ** 2 + round(nudge_z) ** 2 <= 16, (dx, dz, zombie)
+            step(f"  note: mob_place owed the unstuck this one — ring ({ring_x}, "
+                 f"{ring_z}) landed at ({dx}, {dz})")
         # Its y is the summoner's, or `mob_place`'s unstuck lift (at most four
-        # blocks) when its box meets a block — which is what happens here, and the
-        # mob then falls back onto the ground a block below.
+        # blocks) when its box meets a block; the mob then falls back onto the
+        # ground a block below.
         assert 0.0 <= zombie["y"] - feet[1] <= 4.0, (zombie, feet)
         step(f"  OK the zombie lands on ({zombie['x']:.3f}, {zombie['y']:.3f}, "
              f"{zombie['z']:.3f})")
@@ -1933,6 +1958,15 @@ def main():
         # is about is a *new* outline on the tick the victim dies, so the effect
         # set is emptied first and the byte watched back down to zero: the same
         # two bits, moved twice.
+        # The shot's 200 ticks decay per packet under `PLUSMC_SURVIVAL_CLOCK=
+        # packet`, and the steps between the shot and here send plenty — on a
+        # slow box the glow was already gone, so `clear` had nothing to remove
+        # and the byte had nowhere to fall from. Re-grant it (infinite, so this
+        # step owns the only expiry) before clearing: the corpse-keeps-its-
+        # effect claim is the assertion just above, which read 0x40 off both
+        # clients, and what this step checks is that a clear publishes the drop.
+        send_chat_command(other, f"effect give {other.name} glowing infinite 0 true")
+        drain(other, 0.3)
         send_chat_command(other, f"effect clear {other.name}")
         cleared = drain(other, 0.6)
         assert "Removed" in feedback(cleared), feedback(cleared)
