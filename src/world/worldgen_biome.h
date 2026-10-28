@@ -46,6 +46,15 @@ WgClimateTarget wg_climate_target(float temperature, float humidity, float conti
 // depend on which chunks a worker happened to fill before).
 const char* wg_select_biome(const WgClimateTarget& target);
 
+// The canonical pointer for one biome name: every name the preset's table
+// carries (and every equal string) maps to the same address, so two biomes can
+// be compared with `==` instead of a `strcmp`. `wg_select_biome` already
+// returns a canonical pointer; a caller holding its own name (the surface
+// rule tree's "is this biome" conditions) interns it once when it builds them.
+// A name the preset does not carry (a void world's `minecraft:the_void`) is its
+// own canonical form: the pointer it was given.
+const char* wg_canonical_biome(const char* name);
+
 // The row that selection picked, and `Climate.ParameterPoint.fitness` of one
 // row against a target. Together they let a caller (the worldgen test's own
 // linear scan) pin the search to the minimum without depending on which of

@@ -3,6 +3,8 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdint>
+#include <vector>
 
 #include "world/block_tags.h"
 
@@ -42,6 +44,22 @@ constexpr std::array<std::array<int, 3>, 6> kNeighbours = {{
     {-1, 0, 0},
     {1, 0, 0},
 }};
+
+// `LeavesBlock.updateDistance` over a snapshot of the six neighbours, in
+// `kNeighbours`' order. One implementation for both callers: the scheduled tick
+// reads the neighbours from its level, the generation-time settle reads them
+// from the column it owns (`settle_generated_leaf_distances`), and the two
+// cannot drift apart.
+BlockStateKey update_distance_from(const std::array<BlockStateKey, 6>& neighbours,
+                                   const BlockStateKey& state) {
+  int new_distance = kLeavesDecayDistance;
+  for (const BlockStateKey& neighbour : neighbours) {
+    new_distance = std::min(new_distance, leaves_distance_at(neighbour) + 1);
+    if (new_distance == 1)
+      break;
+  }
+  return state_with_prop_int(state, "distance", new_distance);
+}
 
 // The write half of `setBlock(pos, state, 3)`: the block, then the neighbour
 // update. Vanilla calls `updateShape` on all six neighbours for any change;
@@ -85,16 +103,11 @@ bool leaves_decaying(const BlockStateKey& state) {
 
 BlockStateKey leaves_update_distance(const RandomTickLevel& level, const BlockStateKey& state,
                                      int x, int y, int z) {
-  int new_distance = kLeavesDecayDistance;
-  for (const std::array<int, 3>& offset : kNeighbours) {
-    new_distance = std::min(new_distance,
-                            leaves_distance_at(level.get_block(x + offset[0], y + offset[1],
-                                                               z + offset[2])) +
-                                1);
-    if (new_distance == 1)
-      break;
-  }
-  return state_with_prop_int(state, "distance", new_distance);
+  std::array<BlockStateKey, 6> neighbours;
+  for (std::size_t i = 0; i < kNeighbours.size(); ++i)
+    neighbours[i] = level.get_block(x + kNeighbours[i][0], y + kNeighbours[i][1],
+                                    z + kNeighbours[i][2]);
+  return update_distance_from(neighbours, state);
 }
 
 void leaves_update_shape(const RandomTickLevel& level, const BlockStateKey& leaf,
@@ -123,7 +136,20 @@ bool leaves_scheduled_tick(const RandomTickLevel& level, const BlockStateKey& st
                            int z) {
   if (!leaves_is_leaves(state.name))
     return false;
-  write_and_notify(level, x, y, z, leaves_update_distance(level, state, x, y, z));
+  // `Level.setBlock`'s no-op, which `write_and_notify` above does not model:
+  // `LevelChunk.setBlockState` returns null when the value it is handed is the
+  // one the cell already holds (`oldState == state`, a comparison of canonical
+  // state objects), and `Level.setBlock` then skips the wire update *and* the
+  // neighbour update. Without this, a recompute that yields the distance the
+  // leaf already had still re-notifies every leaf around it, and two adjacent
+  // leaves whose log is gone keep telling each other to re-derive the same
+  // value forever — the standing load `docs/PHASE3.md` records for the blob run,
+  // and the reason the forested square of `docs/PHASE5.md` §4 could not be
+  // measured. This tick is the one leaf write path that can produce an
+  // identical state; the drop path writes air.
+  const BlockStateKey updated = leaves_update_distance(level, state, x, y, z);
+  if (updated != state)
+    write_and_notify(level, x, y, z, updated);
   return true;
 }
 
@@ -148,6 +174,78 @@ BlockStateKey leaves_placement_state(const RandomTickLevel& level, std::string_v
   // what is around it. A placed leaf never decays.
   BlockStateKey state{std::string(block_name), "distance=7,persistent=true,waterlogged=false"};
   return leaves_update_distance(level, state, x, y, z);
+}
+
+long long settle_generated_leaf_distances(Chunk& chunk) {
+  // Which sections can hold a leaf at all: a palette walk per section, so a
+  // column of stone and air costs its palettes (24 of them) rather than 98k
+  // cell reads. `Chunk` keeps its palettes per section, so this is exact — a
+  // section with no leaf in its palette has no leaf in its cells.
+  std::vector<uint8_t> work(chunk.sections.size(), 0);
+  bool any = false;
+  for (std::size_t i = 0; i < chunk.sections.size(); ++i) {
+    for (const BlockStateKey& entry : chunk.sections[i].block_palette) {
+      if (!leaves_is_leaves(entry.name))
+        continue;
+      work[i] = 1;
+      any = true;
+      break;
+    }
+  }
+  if (!any)
+    return 0;
+
+  // Each pass relaxes every leaf the previous pass could have moved. The first
+  // pass visits every leaf-bearing section; after that only the sections
+  // touching a cell that changed, which is where the wave can still be (a leaf
+  // takes its answer from a neighbour, so nothing else can move). A relaxation
+  // can move a leaf by one layer per pass and no leaf is deeper than the decay
+  // distance, so the fixed point is reached within those passes; the extra one
+  // is the sweep that confirms nothing moved.
+  long long written = 0;
+  const int kPasses = kLeavesDecayDistance + 1;
+  for (int pass = 0; pass < kPasses; ++pass) {
+    std::vector<uint8_t> next(chunk.sections.size(), 0);
+    long long changed = 0;
+    for (std::size_t si = 0; si < chunk.sections.size(); ++si) {
+      if (work[si] == 0)
+        continue;
+      const int base_y = (chunk.min_section_y + static_cast<int>(si)) * 16;
+      for (int ly = 0; ly < 16; ++ly) {
+        const int y = base_y + ly;
+        for (int z = 0; z < 16; ++z) {
+          for (int x = 0; x < 16; ++x) {
+            const BlockStateKey state = chunk.block_state_at(x, y, z);
+            if (!leaves_is_leaves(state.name))
+              continue;
+            std::array<BlockStateKey, 6> neighbours;
+            for (std::size_t i = 0; i < kNeighbours.size(); ++i)
+              neighbours[i] = chunk.block_state_at(x + kNeighbours[i][0],
+                                                   y + kNeighbours[i][1],
+                                                   z + kNeighbours[i][2]);
+            const BlockStateKey settled = update_distance_from(neighbours, state);
+            if (settled.properties == state.properties)
+              continue;
+            chunk.set_block_state(x, y, z, settled);
+            ++changed;
+            // What can see this cell next: its own section and the two stacked
+            // against it. The same-section case covers the column's own x/z
+            // neighbours; a cell on the column's edge has no neighbour there.
+            next[si] = 1;
+            if (si > 0)
+              next[si - 1] = 1;
+            if (si + 1 < chunk.sections.size())
+              next[si + 1] = 1;
+          }
+        }
+      }
+    }
+    written += changed;
+    if (changed == 0)
+      break;
+    work.swap(next);
+  }
+  return written;
 }
 
 } // namespace mc::world

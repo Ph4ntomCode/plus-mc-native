@@ -3320,7 +3320,9 @@ surface, 0 inside an opaque block, max −14, and the same **5,258 edge / 5,015
 interior** split of the 10,273 dim cells — across the same 75 columns and the
 same three seeds. The two arms differ only in how a block is read, so the pins in
 `tools/light_seam.h` and the record CI compares against are this run's, and
-`world_light`'s generated-vs-relight checks pass with either arm.
+`world_light`'s generated-vs-relight checks pass with either arm. (Those are the
+22 Oct tallies; the tree moved afterwards and the pins and the record were
+re-recorded together on 28 Oct — see *The seam pin, re-recorded* below.)
 
 ### A column's heightmaps start where its blocks end (22 Oct)
 
@@ -3504,8 +3506,8 @@ at all, so a `heights_at(cx, cz)` entry point is no longer needed for it.
 light that enters across a chunk border from a neighbour's source is missing, in
 both layers (a neighbour's torch or lava lights this column in the engine's
 answer and not in the generated one). The seam benchmark prices the sky half:
-across 75 columns it is 10,273 of 7,372,800 sky cells (0.14%), 5,258 of them on
-a cell of the chunk's edge and 5,015 deeper in where the spill had up to 14
+across 75 columns it is 10,050 of 7,372,800 sky cells (0.14%), 5,181 of them on
+a cell of the chunk's edge and 4,869 deeper in where the spill had up to 14
 blocks of reach.
 
 The seam is now measured rather than assumed, at two scales, and both measure the
@@ -3513,10 +3515,10 @@ column the server actually stores: the decorated one (surface rules, carvers and
 the feature stage). `world_light_test`'s *generation-time sky light against the
 engine's own relight* generates two columns (the two chunk positions the worldgen
 fixtures pin, not their carved blocks), relights each over its eight generated
-neighbours, and walks both layers cell for cell. On those two: **196,126 of
-196,608 sky cells agree; 482 are too dim and none is too bright.** The ocean
-column is 169 cells short (117 on the edge, 52 further in, at most 3 levels) and
-the land column 313 (151 and 162, at most 8): all of it light a neighbour's
+neighbours, and walks both layers cell for cell. On those two: **196,145 of
+196,608 sky cells agree; 463 are too dim and none is too bright.** The ocean
+column is 167 cells short (117 on the edge, 50 further in, at most 3 levels) and
+the land column 296 (139 and 157, at most 8): all of it light a neighbour's
 source spills in across the border, which a pass with no ring cannot see. The
 ocean used to be exact when the measured ring was all water; the decorated ring
 is not, so a neighbour's obstruction and the feature stage's emitters now stand
@@ -3529,11 +3531,11 @@ change that moves them has to move them deliberately.
 
 `plusmc-light-seam` (`bench/light_seam.cpp`, the same measurement) is the
 many-column version: a 5x5 chunk grid for each of seeds 42, 7 and 2026. Across
-those 75 columns **7,362,527 of 7,372,800 sky cells agree (0.14% differ)**, 0
+those 75 columns **7,362,750 of 7,372,800 sky cells agree (0.14% differ)**, 0
 disagreements are at or above a surface, and none is too bright; the per-seed
-error is 0.28%, 0.00% and 0.13%. The tally splits the 10,273 dim cells by where
-they are: **5,258 on a cell of a chunk's edge** — where the ring's light crosses
-first — and **5,015 in the interior**, the spill that reached up to 14 blocks in.
+error is 0.28%, 0.00% and 0.13%. The tally splits the 10,050 dim cells by where
+they are: **5,181 on a cell of a chunk's edge** — where the ring's light crosses
+first — and **4,869 in the interior**, the spill that reached up to 14 blocks in.
 That split is the reason the grid is 5x5 rather than 3x3: with 25 columns per
 seed the interior half is sampled across enough terrain to read, instead of
 turning on whether a single border-adjacent cave exists. Block light misses the
@@ -3541,7 +3543,7 @@ ring the same way — 9,201 cells disagree, all of them dimmer (max 14), 4,029 o
 the edge and 5,172 inside — because the pass seeds and floods the column's own
 emitters but nothing a neighbour holds.
 The run is recorded in
-`bench/baseline/2026-10-22-i5-4570-light-seam-3seeds-r2.json`, and
+`bench/baseline/2026-10-28-i5-4570-light-seam-3seeds-r2.json`, and
 `bench/seam_track.py` re-runs it and diffs a new measurement against the newest
 record field by field. The probe exits nonzero when a structural claim breaks
 (no light at generation, a run in which the two sides agree on every cell, which
@@ -3575,6 +3577,42 @@ development machine only. CI re-runs it on its Linux and macOS legs with
 the tally is machine-dependent — it counts light levels, not time — but this
 record has not been through a second compiler yet, and an emulated arm64 leg
 would have to be rebuilt to say that it had.
+
+### The seam pin, re-recorded (28 Oct): the tree moved, the pins move with it
+
+By the 28 Oct session the 22 Oct record no longer matched the tree: `world_light`
+was red on its two pinned columns, and `plusmc-light-seam` read **7,362,750** sky
+agrees against **7,362,527** — `dimmer` 10,273 -> 10,050, `border` 5,258 ->
+5,181, `interior` 5,015 -> 4,869. The sky change is all in the *dimmer*
+direction, so the pinned pair's deficits shrank rather than grew. The block layer
+did not move at all (7,363,599 agree, 9,201 dim, 4,029 edge, 5,172 interior,
+field for field), so the terrain and the block-light answer are the same and what
+moved is the sky light the generation fill writes. The last generator edits before
+the probe was rebuilt (27 Oct 17:10) are `generated_chunk.cpp` and
+`worldgen_feature.cpp` at 16:47 and `leaves.{h,cpp}` at 16:57/17:05; the pins did
+not move with them.
+
+Re-recorded deliberately, as the re-recording paragraph above says a generator
+change should be: one native 75-column run (63 s) is saved as
+`bench/baseline/2026-10-28-i5-4570-light-seam-3seeds-r2.json` in the record form
+`bench/seam_track.py --save` writes, `SEAM_BASELINE`
+in `ci.yml` moves to it, and `tools/light_seam.h`'s two pinned tallies move in
+the same change — the ocean column (0,0) 98,135 -> **98,137** agree (169 -> 167
+dim; 117 edge, 52 -> 50 interior) and the land column (-1,-1) 97,991 -> 98,008
+(313 -> 296; 151 -> 139 edge, 162 -> 157 interior). Neither `kPinnedMaxDimmer`
+(8) nor either block pin moves, because neither moved.
+
+The emulated aarch64 leg was re-run on this tree before the pins moved, in 15 row
+slices (one 5-chunk row of each seed's 5x5 grid per probe run — each its own
+JSON, so an interruption costs a slice rather than the 75-column measurement):
+75/75 columns measured, the two rows holding the pinned columns exiting nonzero
+because of exactly those two tallies, and the union of the slices identical field
+for field — every tally, per column and per seed — to one native 75-column run on
+the same tree. Against the new record it prints `no total moved` under
+`--fail-on-change`, as do the native re-run and an `ubuntu:24.04` gcc 13.3.0
+container leg (whose probe exits 0 with 2/2 pinned columns matching and reads the
+same 7,362,750), and `world_light` is green. The per-seed split is now 42: 6,768
+dim (3,523 edge, 3,245 interior), 7: 6 (6, 0) and 2026: 3,276 (1,652, 1,624).
 
 **Shutdown, and why this port waited for the pool's fix.** With this change the
 send path streams a column per generation, so the pool is asked for ~8,000

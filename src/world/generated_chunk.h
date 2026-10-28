@@ -17,9 +17,11 @@
 // boundary the vanilla probe dumps (`tests/fixtures/worldgen/carved_*`) and the
 // parity test compare at. The generator's served column is one stage further
 // (`fill_generated_decorated_chunk`); the carved arm stays as the parity arm
-// because only it can be compared against a vanilla dump. Structures are not
-// applied at all — this engine has no template pieces yet — and
-// `docs/WORLDGEN_PARITY.md` records that gap and how the parity test bounds it.
+// because only it can be compared against a vanilla dump. The decorated stage
+// applies the feature kinds and then the shipwreck and swamp-hut pieces
+// (`world/worldgen_structure_piece.h`); the other structure types are still
+// carried without a piece builder, and `docs/WORLDGEN_PARITY.md` records that
+// gap and how the parity test bounds it.
 //
 // `fill_generated_surface_chunk` stops one stage earlier — after `buildSurface`
 // and before `applyCarvers` — the boundary the `surface_*` dumps pin. It stays
@@ -55,12 +57,10 @@ void fill_generated_surface_chunk(const WgOverworldGenerator& generator, int cx,
 
 // The same column after `applyCarvers` too: caves and canyons cut out of the
 // surface column, with the carver's own re-top where it opens a grass ceiling.
-// This is the parity arm (`PLUSMC_WORLDGEN_STAGE=carved`). Biomes are unchanged by carving (the game
-// carves blocks, not biome cells); heightmaps, ticking counts and sky light are
-// rebuilt from the carved cells, so a cave mouth's lowered surface is what the
-// client's heightmaps see.
-void fill_generated_carved_chunk(const WgOverworldGenerator& generator, int cx, int cz,
-                                 Chunk& out);
+// This is the parity arm (`PLUSMC_WORLDGEN_STAGE=carved`). Biomes are unchanged by carving (the
+// game carves blocks, not biome cells); heightmaps, ticking counts and sky light are rebuilt from
+// the carved cells, so a cave mouth's lowered surface is what the client's heightmaps see.
+void fill_generated_carved_chunk(const WgOverworldGenerator& generator, int cx, int cz, Chunk& out);
 
 // The carved column with the feature (decoration) stage applied: `--worldgen`
 // serves this. The stage's random stream is the port's own (worldgen_feature.h

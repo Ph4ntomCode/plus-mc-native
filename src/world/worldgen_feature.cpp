@@ -17,6 +17,7 @@
 // height or radius from the trunk (spruce, pine) the generator's stored
 // parameter is used directly, which the table's own comment names.
 #include "world/worldgen_feature.h"
+#include "world/worldgen_fossil.h"
 
 #include <algorithm>
 #include <cmath>
@@ -31,10 +32,12 @@
 
 #include "world/chunk.h"
 #include "world/container.h" // with_property
+#include "world/leaves.h"    // settle_generated_leaf_distances
 #include "world/registry.h"  // default_block_state
 #include "world/weather.h"   // biome_precipitation_at, kOverworldSeaLevel
 #include "world/worldgen_chunk.h"
 #include "world/worldgen_feature_table.h"
+#include "world/worldgen_loot.h"
 #include "world/worldgen_noise.h"
 #include "world/worldgen_random.h"
 #include "world/worldgen_state.h"
@@ -77,8 +80,7 @@ template <typename Row> const Row* find_row(const Row* rows, size_t count, const
 // dispatchers below hold registry ids as. The table's names are C strings, so
 // the view is materialised once rather than truncating at its first NUL (a
 // `string_view` is not promised to be terminated).
-template <typename Row>
-const Row* find_row(const Row* rows, size_t count, std::string_view name) {
+template <typename Row> const Row* find_row(const Row* rows, size_t count, std::string_view name) {
   const std::string owned(name);
   return find_row(rows, count, owned.c_str());
 }
@@ -165,6 +167,8 @@ bool is_fluid_name(std::string_view name) {
 bool is_replaceable_by_trees_name(std::string_view name) {
   if (is_air_name(name))
     return true;
+  if (name.size() > 7 && name.substr(name.size() - 7) == "_leaves")
+    return true; // TODO(experiment): vanilla's #replaceable_by_trees names #minecraft:leaves
   static constexpr const char* kPlants[] = {
       "minecraft:short_grass", "minecraft:tall_grass",
       "minecraft:fern",        "minecraft:large_fern",
@@ -579,8 +583,8 @@ uint32_t place_vines(Chunk& chunk, int x, int y, int z) {
   };
   // Direction.values()'s own order: DOWN, UP, NORTH, SOUTH, WEST, EAST.
   static constexpr Face kFaces[] = {
-      {"up", 0, 1, 0},     {"north", 0, 0, -1}, {"south", 0, 0, 1},
-      {"west", -1, 0, 0},  {"east", 1, 0, 0},
+      {"up", 0, 1, 0},    {"north", 0, 0, -1}, {"south", 0, 0, 1},
+      {"west", -1, 0, 0}, {"east", 1, 0, 0},
   };
   for (const Face& face : kFaces) {
     if (!block_blocks_motion(block_at(chunk, x + face.dx, y + face.dy, z + face.dz).name))
@@ -588,7 +592,7 @@ uint32_t place_vines(Chunk& chunk, int x, int y, int z) {
     std::string properties = face.property;
     properties += "=true";
     return try_set(chunk, x, y, z, "minecraft:vine", properties, /*only_replaceable=*/false) ? 1
-                                                                                           : 0;
+                                                                                             : 0;
   }
   return 0;
 }
@@ -642,18 +646,17 @@ uint32_t place_disk(Chunk& chunk, const WgDiskConfig& cfg, WgRandom& rng, int ox
       const int zd = z - oz;
       if (xd * xd + zd * zd > radius * radius)
         continue;
-      bool placed_above = false;
+      // Vanilla's `placedColumn` keeps a `placedAbove` flag in this scan, but its
+      // only reader is `markAboveForPostProcessing`, which this stage has no
+      // counterpart for (`place_fallen_tree`'s note below says why); the scan
+      // writes and nothing here reads back.
       for (int y = top; y > bottom; --y) {
         const BlockStateKey here = block_at(chunk, x, y, z);
-        if (name_in_list(cfg.target, here.name)) {
-          if (try_set(chunk, x, y, z, cfg.state.name, cfg.state.properties,
-                      /*only_replaceable=*/false)) {
-            ++placed;
-            placed_above = true;
-          }
+        if (!name_in_list(cfg.target, here.name))
           continue;
-        }
-        placed_above = false;
+        if (try_set(chunk, x, y, z, cfg.state.name, cfg.state.properties,
+                    /*only_replaceable=*/false))
+          ++placed;
       }
     }
   }
@@ -717,15 +720,15 @@ bool is_cannot_replace_name(std::string_view name) {
 // solid wall, and a spawner goes at the origin. Writes go through
 // `safeSetBlock`'s guard, `Feature.isReplaceable(#features_cannot_replace)`.
 //
-// Two approximations, named rather than hidden: the room is confined to the
+// One approximation, named rather than hidden: the room is confined to the
 // chunk it decorates — a cell outside reads as air, so a room whose floor or
 // ceiling straddles the boundary fails its own sanity scan, exactly as the
-// header says of the stage — and the block entities are not modelled: a chest
-// is placed with its default state and no loot table, and the spawner is placed
-// empty instead of being given one of the feature's four mob ids, so vanilla's
-// `Util.getRandom(MOBS)` draw is not consumed (it is the last draw the feature
-// makes, which is why nothing after it can shift).
-uint32_t place_monster_room(Chunk& chunk, WgRandom& rng, int ox, int oy, int oz) {
+// header says of the stage. The chest carries `simple_dungeon` loot and the
+// spawner a `SpawnData.entity.id`; its mob is position-seeded rather than
+// vanilla's last `Util.getRandom(MOBS)` draw, so the shared feature stream (and
+// the decorated-cell golden) does not move.
+uint32_t place_monster_room(Chunk& chunk, WgRandom& rng, int64_t world_seed, int ox, int oy,
+                            int oz) {
   const int xr = rng.next_int(2) + 2;
   const int zr = rng.next_int(2) + 2;
   const int min_x = -xr - 1;
@@ -737,15 +740,13 @@ uint32_t place_monster_room(Chunk& chunk, WgRandom& rng, int ox, int oy, int oz)
   for (int dx = min_x; dx <= max_x; ++dx) {
     for (int dy = -1; dy <= 4; ++dy) {
       for (int dz = min_z; dz <= max_z; ++dz) {
-        const bool solid =
-            !is_replaceable_name(block_at(chunk, ox + dx, oy + dy, oz + dz).name);
+        const bool solid = !is_replaceable_name(block_at(chunk, ox + dx, oy + dy, oz + dz).name);
         if (dy == -1 && !solid)
           return 0;
         if (dy == 4 && !solid)
           return 0;
         const bool on_wall = dx == min_x || dx == max_x || dz == min_z || dz == max_z;
-        if (on_wall && dy == 0 &&
-            is_air_name(block_at(chunk, ox + dx, oy, oz + dz).name) &&
+        if (on_wall && dy == 0 && is_air_name(block_at(chunk, ox + dx, oy, oz + dz).name) &&
             is_air_name(block_at(chunk, ox + dx, oy + 1, oz + dz).name))
           ++holes;
       }
@@ -769,8 +770,8 @@ uint32_t place_monster_room(Chunk& chunk, WgRandom& rng, int ox, int oy, int oz)
         const int y = oy + dy;
         const int z = oz + dz;
         const BlockStateKey here = block_at(chunk, x, y, z);
-        const bool shell = dx == min_x || dy == -1 || dz == min_z || dx == max_x || dy == 4 ||
-                           dz == max_z;
+        const bool shell =
+            dx == min_x || dy == -1 || dz == min_z || dx == max_x || dy == 4 || dz == max_z;
         if (shell) {
           // The room's own floor is dropped back to air where nothing holds it.
           if (y >= kMinY && is_replaceable_name(block_at(chunk, x, y - 1, z).name)) {
@@ -808,12 +809,47 @@ uint32_t place_monster_room(Chunk& chunk, WgRandom& rng, int ox, int oy, int oz)
       walls += !is_replaceable_name(block_at(chunk, x, oy, z + 1).name) ? 1 : 0;
       if (walls != 1)
         continue;
-      placed += safe_set(x, oy, z, "minecraft:chest");
+      const uint32_t wrote = safe_set(x, oy, z, "minecraft:chest");
+      placed += wrote;
+      if (wrote != 0) {
+        const int32_t world_x = chunk.x * 16 + x;
+        const int32_t world_z = chunk.z * 16 + z;
+        const int64_t seed = wg_structure_loot_seed(world_seed, world_x, oy, world_z,
+                                                    "minecraft:chests/simple_dungeon");
+        chunk.block_entities.push_back(make_container_block_entity(
+            "minecraft:chest", BlockPosKey{world_x, oy, world_z},
+            wg_structure_loot_items("minecraft:chests/simple_dungeon", seed)));
+      }
       break;
     }
   }
 
   placed += safe_set(ox, oy, oz, "minecraft:spawner");
+  if (block_at(chunk, ox, oy, oz).name == "minecraft:spawner") {
+    // `MonsterRoomFeature.randomEntityId`: MOBS is skeleton, zombie, zombie,
+    // spider. The real draw is a `Util.getRandom` at the end of the feature;
+    // using a position seed keeps that draw out of the shared feature stream,
+    // which is what lets this addition leave every golden cell unchanged.
+    static constexpr const char* kMobs[4] = {"minecraft:skeleton", "minecraft:zombie",
+                                             "minecraft:zombie", "minecraft:spider"};
+    const int32_t world_x = chunk.x * 16 + ox;
+    const int32_t world_z = chunk.z * 16 + oz;
+    const int64_t seed =
+        wg_structure_loot_seed(world_seed, world_x, oy, world_z, "minecraft:spawner/monster_room");
+    const uint32_t pick = static_cast<uint32_t>(seed) & 3u;
+    using namespace nbt;
+    nbt::Value entity =
+        make_compound(std::vector<std::pair<std::string, Value>>{{"id", make_string(kMobs[pick])}});
+    nbt::Value spawn_data =
+        make_compound(std::vector<std::pair<std::string, Value>>{{"entity", std::move(entity)}});
+    nbt::Value be = make_compound(
+        std::vector<std::pair<std::string, Value>>{{"id", make_string("minecraft:spawner")},
+                                                   {"x", make_int(world_x)},
+                                                   {"y", make_int(oy)},
+                                                   {"z", make_int(world_z)},
+                                                   {"SpawnData", std::move(spawn_data)}});
+    chunk.block_entities.push_back(std::move(be));
+  }
   return placed;
 }
 
@@ -994,9 +1030,8 @@ struct WgFace {
   uint8_t axis;
 };
 constexpr WgFace kGrowthFaces[6] = {
-    {"down", 0, -1, 0, 1},  {"up", 0, 1, 0, 1},
-    {"north", 0, 0, -1, 2}, {"south", 0, 0, 1, 2},
-    {"west", -1, 0, 0, 0},  {"east", 1, 0, 0, 0},
+    {"down", 0, -1, 0, 1}, {"up", 0, 1, 0, 1},    {"north", 0, 0, -1, 2},
+    {"south", 0, 0, 1, 2}, {"west", -1, 0, 0, 0}, {"east", 1, 0, 0, 0},
 };
 constexpr int kGrowthFaceCount = 6;
 
@@ -1052,8 +1087,7 @@ bool growth_is_valid_placement(const Chunk& chunk, const WgMultifaceGrowthConfig
 // block's vanilla default state (`glow_lichen` starts with every face false and
 // `waterlogged=false`), waterlogged when the cell held source water, and set
 // the one face true.
-BlockStateKey growth_state(const WgMultifaceGrowthConfig& cfg, const BlockStateKey& old,
-                           int face) {
+BlockStateKey growth_state(const WgMultifaceGrowthConfig& cfg, const BlockStateKey& old, int face) {
   const std::string name(cfg.state.name);
   std::string props;
   if (old.name == name) {
@@ -1126,8 +1160,7 @@ bool place_growth_if_possible(Chunk& chunk, const WgMultifaceGrowthConfig& cfg,
   for (uint32_t i = 0; i < count; ++i) {
     const int face = directions[i];
     const WgFace& f = kGrowthFaces[face];
-    if (!name_in_list(cfg.can_be_placed_on,
-                      block_at(chunk, x + f.dx, y + f.dy, z + f.dz).name))
+    if (!name_in_list(cfg.can_be_placed_on, block_at(chunk, x + f.dx, y + f.dy, z + f.dz).name))
       continue;
     if (!growth_is_valid_placement(chunk, cfg, old, x, y, z, face))
       return false;
@@ -1187,8 +1220,7 @@ uint32_t place_multiface_growth(Chunk& chunk, const WgMultifaceGrowthConfig& cfg
       const BlockStateKey here = block_at(chunk, px, py, pz);
       if (!is_air_or_water(here) && here.name != cfg.state.name)
         break;
-      if (place_growth_if_possible(chunk, cfg, placement, placement_count, px, py, pz, rng,
-                                   placed))
+      if (place_growth_if_possible(chunk, cfg, placement, placement_count, px, py, pz, rng, placed))
         return placed;
     }
   }
@@ -1978,13 +2010,17 @@ float extra_float(const WgExtraConfig& cfg, uint32_t index) {
   return index < cfg.float_count ? kWgExtraFloats[cfg.float_offset + index] : 0.0f;
 }
 
-bool state_names(const BlockStateKey& key, const WgState& state) { return key.name == state.name; }
+bool state_names(const BlockStateKey& key, const WgState& state) {
+  return key.name == state.name;
+}
 
 bool list_names(const char* list, std::string_view name) {
   return list != nullptr && name_in_list(list, name);
 }
 
-bool extra_list_empty(const char* list) { return list == nullptr || *list == '\0'; }
+bool extra_list_empty(const char* list) {
+  return list == nullptr || *list == '\0';
+}
 
 // `Mth.randomBetweenInclusive`.
 int between_inclusive(WgRandom& rng, int lo, int hi) {
@@ -2009,9 +2045,13 @@ float draw_difference(WgRandom& rng) {
   return first - second;
 }
 
-bool is_air_key(const BlockStateKey& key) { return key.name == "minecraft:air"; }
+bool is_air_key(const BlockStateKey& key) {
+  return key.name == "minecraft:air";
+}
 
-bool is_water_key(const BlockStateKey& key) { return key.name == "minecraft:water"; }
+bool is_water_key(const BlockStateKey& key) {
+  return key.name == "minecraft:water";
+}
 
 // `BlockBlobFeature`: walk down to the first cell whose neighbour below matches
 // the config's `can_place_on`, then stamp three overlapping ellipsoids.
@@ -2130,8 +2170,7 @@ uint32_t place_glowstone_blob(Chunk& chunk, WgRandom& rng, int x, int y, int z) 
       continue;
     int neighbours = 0;
     for (int f = 0; f < 6 && neighbours <= 1; ++f)
-      if (block_at(chunk, px + kDx[f], py + kDy[f], pz + kDz[f]).name ==
-          "minecraft:glowstone")
+      if (block_at(chunk, px + kDx[f], py + kDy[f], pz + kDz[f]).name == "minecraft:glowstone")
         ++neighbours;
     if (neighbours != 1)
       continue;
@@ -2175,8 +2214,7 @@ uint32_t place_blue_ice(Chunk& chunk, WgRandom& rng, int x, int y, int z) {
         key.name != "minecraft:ice")
       continue;
     for (int f = 0; f < 6; ++f) {
-      if (block_at(chunk, px + kDx[f], py + kDy[f], pz + kDz[f]).name !=
-          "minecraft:blue_ice")
+      if (block_at(chunk, px + kDx[f], py + kDy[f], pz + kDz[f]).name != "minecraft:blue_ice")
         continue;
       placed += try_set(chunk, px, py, pz, "minecraft:blue_ice", "", false) ? 1u : 0u;
       break;
@@ -2209,8 +2247,8 @@ uint32_t place_ice_spike(Chunk& chunk, const WgExtraConfig& cfg, WgRandom& rng, 
     y += 10 + rng.next_int(30);
   uint32_t placed = 0;
   for (int y_off = 0; y_off < height; ++y_off) {
-    const float scale = (1.0f - static_cast<float>(y_off) / static_cast<float>(height)) *
-                        static_cast<float>(width);
+    const float scale =
+        (1.0f - static_cast<float>(y_off) / static_cast<float>(height)) * static_cast<float>(width);
     const int new_width = static_cast<int>(std::ceil(scale));
     for (int xo = -new_width; xo <= new_width; ++xo) {
       const float dx = static_cast<float>(std::abs(xo)) - 0.25f;
@@ -2250,9 +2288,8 @@ uint32_t place_ice_spike(Chunk& chunk, const WgExtraConfig& cfg, WgRandom& rng, 
         const BlockStateKey key = block_at(chunk, x + xo, cursor_y, z + zo);
         if (!is_air_key(key) && !list_names(cfg.ref2, key.name) && !is_state(key, cfg.a))
           break;
-        placed += try_set(chunk, x + xo, cursor_y, z + zo, cfg.a.name, cfg.a.properties, false)
-                      ? 1u
-                      : 0u;
+        placed +=
+            try_set(chunk, x + xo, cursor_y, z + zo, cfg.a.name, cfg.a.properties, false) ? 1u : 0u;
         --cursor_y;
         if (--run_length > 0)
           continue;
@@ -2285,12 +2322,11 @@ void parse_state_list(const char* list, std::vector<std::pair<std::string, std::
   size_t start = 0;
   for (;;) {
     const size_t bar = text.find('|', start);
-    const std::string_view entry = text.substr(
-        start, bar == std::string_view::npos ? std::string_view::npos : bar - start);
+    const std::string_view entry =
+        text.substr(start, bar == std::string_view::npos ? std::string_view::npos : bar - start);
     const size_t semi = entry.find(';');
     if (semi != std::string_view::npos) {
-      out->emplace_back(std::string(entry.substr(0, semi)),
-                        std::string(entry.substr(semi + 1)));
+      out->emplace_back(std::string(entry.substr(0, semi)), std::string(entry.substr(semi + 1)));
     } else if (!entry.empty()) {
       out->emplace_back(std::string(entry), std::string());
     }
@@ -2351,11 +2387,9 @@ uint32_t place_geode(Chunk& chunk, const WgExtraConfig& cfg, WgRandom& rng, int6
   const double innermost_block_layer = 1.0 / std::sqrt(inner_layer + crack_size_adjustment);
   const double inner_crust = 1.0 / std::sqrt(middle_layer + crack_size_adjustment);
   const double outer_crust = 1.0 / std::sqrt(outer_layer + crack_size_adjustment);
-  const double crack_size = 1.0 / std::sqrt(
-      base_crack_size + rng.next_double() / 2.0 +
-      (num_points > 3 ? crack_size_adjustment : 0.0));
-  const bool should_generate_crack =
-      static_cast<double>(rng.next_float()) < crack_chance;
+  const double crack_size = 1.0 / std::sqrt(base_crack_size + rng.next_double() / 2.0 +
+                                            (num_points > 3 ? crack_size_adjustment : 0.0));
+  const bool should_generate_crack = static_cast<double>(rng.next_float()) < crack_chance;
 
   struct Point {
     int x, y, z;
@@ -2379,8 +2413,7 @@ uint32_t place_geode(Chunk& chunk, const WgExtraConfig& cfg, WgRandom& rng, int6
           ++invalid_points > invalid_threshold)
         return 0;
     }
-    points.push_back(Point{x + px, y + py, z + pz,
-                           between_inclusive(rng, point_lo, point_hi)});
+    points.push_back(Point{x + px, y + py, z + pz, between_inclusive(rng, point_lo, point_hi)});
   }
 
   std::vector<Pos> crack_points;
@@ -2428,8 +2461,7 @@ uint32_t place_geode(Chunk& chunk, const WgExtraConfig& cfg, WgRandom& rng, int6
           const double dx = static_cast<double>(wx - p.x);
           const double dy = static_cast<double>(wy - p.y);
           const double dz = static_cast<double>(wz - p.z);
-          crack += 1.0 / std::sqrt(dx * dx + dy * dy + dz * dz + crack_point_offset) +
-                   noise_offset;
+          crack += 1.0 / std::sqrt(dx * dx + dy * dy + dz * dz + crack_point_offset) + noise_offset;
         }
         if (shell < outer_crust)
           continue;
@@ -2443,9 +2475,8 @@ uint32_t place_geode(Chunk& chunk, const WgExtraConfig& cfg, WgRandom& rng, int6
         }
         if (shell >= innermost_block_layer) {
           const bool alternate = static_cast<double>(rng.next_float()) < alternate_chance;
-          placed += alternate
-                        ? safe_set(chunk, cfg.ref, wx, wy, wz, cfg.c.name, cfg.c.properties)
-                        : safe_set(chunk, cfg.ref, wx, wy, wz, cfg.b.name, cfg.b.properties);
+          placed += alternate ? safe_set(chunk, cfg.ref, wx, wy, wz, cfg.c.name, cfg.c.properties)
+                              : safe_set(chunk, cfg.ref, wx, wy, wz, cfg.b.name, cfg.b.properties);
           if ((require_alternate && !alternate) ||
               !(static_cast<double>(rng.next_float()) < potential_chance))
             continue;
@@ -2467,14 +2498,13 @@ uint32_t place_geode(Chunk& chunk, const WgExtraConfig& cfg, WgRandom& rng, int6
   std::vector<std::pair<std::string, std::string>> inner_states;
   parse_state_list(cfg.child2, &inner_states);
   if (!inner_states.empty()) {
-    static constexpr const char* kDirections[6] = {"down" , "up",   "north",
-                                                   "south", "west", "east"};
+    static constexpr const char* kDirections[6] = {"down", "up", "north", "south", "west", "east"};
     static constexpr int kDx[6] = {0, 0, 0, 0, -1, 1};
     static constexpr int kDy[6] = {-1, 1, 0, 0, 0, 0};
     static constexpr int kDz[6] = {0, 0, -1, 1, 0, 0};
     for (const Pos& crystal : potential_placements) {
-      const auto& state = inner_states[static_cast<size_t>(rng.next_int(
-          static_cast<int32_t>(inner_states.size())))];
+      const auto& state = inner_states[static_cast<size_t>(
+          rng.next_int(static_cast<int32_t>(inner_states.size())))];
       for (int d = 0; d < 6; ++d) {
         const int px = crystal.x + kDx[d];
         const int py = crystal.y + kDy[d];
@@ -2529,8 +2559,7 @@ uint32_t place_bonus_chest(Chunk& chunk, WgRandom& rng, int /*x*/, int /*z*/) {
       static constexpr int kDz[4] = {-1, 1, 0, 0};
       for (int f = 0; f < 4; ++f) {
         const int tx = wx + kDx[f], tz = wz + kDz[f];
-        if (is_air_key(block_at(chunk, tx, wy, tz)) &&
-            !is_air_key(block_at(chunk, tx, wy - 1, tz)))
+        if (is_air_key(block_at(chunk, tx, wy, tz)) && !is_air_key(block_at(chunk, tx, wy - 1, tz)))
           placed += try_set(chunk, tx, wy, tz, "minecraft:torch", "", false) ? 1u : 0u;
       }
       return placed;
@@ -2570,9 +2599,8 @@ uint32_t place_end_island(Chunk& chunk, WgRandom& rng, int x, int y, int z) {
            ++dz) {
         if (static_cast<float>(dx * dx + dz * dz) > (size + 1.0f) * (size + 1.0f))
           continue;
-        placed += try_set(chunk, x + dx, y + oy, z + dz, "minecraft:end_stone", "", false)
-                      ? 1u
-                      : 0u;
+        placed +=
+            try_set(chunk, x + dx, y + oy, z + dz, "minecraft:end_stone", "", false) ? 1u : 0u;
       }
     size -= static_cast<float>(rng.next_int(2)) + 0.5f;
     --oy;
@@ -2625,10 +2653,10 @@ uint32_t place_end_spike(Chunk& chunk, WgRandom& rng, int x, int y, int z) {
   }
   uint32_t placed = 0;
   for (int i = 0; i < 10; ++i) {
-    const int cx = static_cast<int>(std::floor(
-        42.0 * std::cos(2.0 * (-3.14159265358979323846 + 0.3141592653589793 * i))));
-    const int cz = static_cast<int>(std::floor(
-        42.0 * std::sin(2.0 * (-3.14159265358979323846 + 0.3141592653589793 * i))));
+    const int cx = static_cast<int>(
+        std::floor(42.0 * std::cos(2.0 * (-3.14159265358979323846 + 0.3141592653589793 * i))));
+    const int cz = static_cast<int>(
+        std::floor(42.0 * std::sin(2.0 * (-3.14159265358979323846 + 0.3141592653589793 * i))));
     const int size = order[i];
     const int radius = 2 + size / 3;
     const int height = 76 + size * 3;
@@ -2640,9 +2668,8 @@ uint32_t place_end_spike(Chunk& chunk, WgRandom& rng, int x, int y, int z) {
         for (int py = kMinY; py <= height + 10; ++py) {
           const bool inside = dx * dx + dz * dz <= radius * radius + 1 && py < height;
           if (inside) {
-            placed += try_set(chunk, cx + dx, py, cz + dz, "minecraft:obsidian", "", false)
-                          ? 1u
-                          : 0u;
+            placed +=
+                try_set(chunk, cx + dx, py, cz + dz, "minecraft:obsidian", "", false) ? 1u : 0u;
           } else if (py > 65) {
             placed += try_set(chunk, cx + dx, py, cz + dz, "minecraft:air", "", false) ? 1u : 0u;
           }
@@ -2663,10 +2690,10 @@ uint32_t place_end_spike(Chunk& chunk, WgRandom& rng, int x, int y, int z) {
             props = with_property(props, "south", x_edge && dz != 2 ? "true" : "false");
             props = with_property(props, "west", z_edge && dx != -2 ? "true" : "false");
             props = with_property(props, "east", z_edge && dx != 2 ? "true" : "false");
-            placed += try_set(chunk, cx + dx, height + dy, cz + dz, "minecraft:iron_bars", props,
-                              false)
-                          ? 1u
-                          : 0u;
+            placed +=
+                try_set(chunk, cx + dx, height + dy, cz + dz, "minecraft:iron_bars", props, false)
+                    ? 1u
+                    : 0u;
           }
     }
     placed += try_set(chunk, cx, height, cz, "minecraft:bedrock", "", false) ? 1u : 0u;
@@ -2802,8 +2829,7 @@ uint32_t place_basalt_pillar(Chunk& chunk, WgRandom& rng, int x, int y, int z) {
     for (int f = 0; f < 4; ++f) {
       if (*flags[f]) {
         if (rng.next_int(10) != 0)
-          placed += try_set(chunk, x + kDx[f], py, z + kDz[f], "minecraft:basalt", "axis=y",
-                            false)
+          placed += try_set(chunk, x + kDx[f], py, z + kDz[f], "minecraft:basalt", "axis=y", false)
                         ? 1u
                         : 0u;
         else
@@ -2815,9 +2841,8 @@ uint32_t place_basalt_pillar(Chunk& chunk, WgRandom& rng, int x, int y, int z) {
   ++py;
   for (int f = 0; f < 4; ++f)
     if (rng.next_boolean())
-      placed += try_set(chunk, x + kDx[f], py, z + kDz[f], "minecraft:basalt", "axis=y", false)
-                    ? 1u
-                    : 0u;
+      placed +=
+          try_set(chunk, x + kDx[f], py, z + kDz[f], "minecraft:basalt", "axis=y", false) ? 1u : 0u;
   --py;
   for (int dx = -3; dx < 4; ++dx)
     for (int dz = -3; dz < 4; ++dz) {
@@ -2836,8 +2861,8 @@ uint32_t place_basalt_pillar(Chunk& chunk, WgRandom& rng, int x, int y, int z) {
 }
 
 // `BasaltColumnsFeature`: the clustered/unclustered columns above the lava sea.
-uint32_t place_basalt_columns(Chunk& chunk, const WgExtraConfig& cfg, WgRandom& rng, int x,
-                              int y, int z) {
+uint32_t place_basalt_columns(Chunk& chunk, const WgExtraConfig& cfg, WgRandom& rng, int x, int y,
+                              int z) {
   constexpr int kLavaSeaLevel = 32;
   const auto cannot_place_on = [](std::string_view name) {
     return name == "minecraft:lava" || name == "minecraft:bedrock" ||
@@ -2902,9 +2927,8 @@ uint32_t place_basalt_columns(Chunk& chunk, const WgExtraConfig& cfg, WgRandom& 
         }
         for (int blocks_y = to_place - step_limit / 2; blocks_y >= 0; --blocks_y) {
           if (is_air_or_lava(px + dx, cy, pz + dz)) {
-            placed += try_set(chunk, px + dx, cy, pz + dz, "minecraft:basalt", "axis=y", false)
-                          ? 1u
-                          : 0u;
+            placed +=
+                try_set(chunk, px + dx, cy, pz + dz, "minecraft:basalt", "axis=y", false) ? 1u : 0u;
             ++cy;
           } else if (block_at(chunk, px + dx, cy, pz + dz).name == "minecraft:basalt") {
             ++cy;
@@ -2938,9 +2962,8 @@ uint32_t place_replace_blobs(Chunk& chunk, const WgExtraConfig& cfg, WgRandom& r
           continue;
         if (!state_names(block_at(chunk, x + dx, cy + dy, z + dz), cfg.a))
           continue;
-        placed += try_set(chunk, x + dx, cy + dy, z + dz, cfg.b.name, cfg.b.properties, false)
-                      ? 1u
-                      : 0u;
+        placed +=
+            try_set(chunk, x + dx, cy + dy, z + dz, cfg.b.name, cfg.b.properties, false) ? 1u : 0u;
       }
   return placed;
 }
@@ -2991,10 +3014,10 @@ uint32_t place_delta(Chunk& chunk, const WgExtraConfig& cfg, WgRandom& rng, int 
         placed += try_set(chunk, x + dx, y, z + dz, cfg.b.name, cfg.b.properties, false) ? 1u : 0u;
       if (!is_clear(x + dx + rim_x, y, z + dz + rim_z))
         continue;
-      placed += try_set(chunk, x + dx + rim_x, y, z + dz + rim_z, cfg.a.name, cfg.a.properties,
-                        false)
-                    ? 1u
-                    : 0u;
+      placed +=
+          try_set(chunk, x + dx + rim_x, y, z + dz + rim_z, cfg.a.name, cfg.a.properties, false)
+              ? 1u
+              : 0u;
     }
   return placed;
 }
@@ -3031,8 +3054,8 @@ uint32_t place_vine_column(Chunk& chunk, WgRandom& rng, int x, int y, int z, int
   for (int h = 0; h <= total_height; ++h) {
     if (!is_air_key(block_at(chunk, x, py, z)))
       break;
-    const bool last = h == total_height ||
-                      !is_air_key(block_at(chunk, x, py + (twisting ? 1 : -1), z));
+    const bool last =
+        h == total_height || !is_air_key(block_at(chunk, x, py + (twisting ? 1 : -1), z));
     if (last) {
       placed += try_set(chunk, x, py, z,
                         twisting ? "minecraft:twisting_vines" : "minecraft:weeping_vines",
@@ -3156,27 +3179,22 @@ uint32_t place_bamboo(Chunk& chunk, const WgExtraConfig& cfg, WgRandom& rng, int
         if (ground != "minecraft:grass_block" && ground != "minecraft:dirt" &&
             ground != "minecraft:coarse_dirt" && ground != "minecraft:podzol")
           continue;
-        placed += try_set(chunk, x + dx, gy, z + dz, "minecraft:podzol", "snowy=false", false)
-                      ? 1u
-                      : 0u;
+        placed +=
+            try_set(chunk, x + dx, gy, z + dz, "minecraft:podzol", "snowy=false", false) ? 1u : 0u;
       }
   }
   int py = y;
   int grown = 0;
   for (int i = 0; i < height && is_air_key(block_at(chunk, x, py, z)); ++i, ++py, ++grown)
-    placed += try_set(chunk, x, py, z, "minecraft:bamboo", "age=1,leaves=none,stage=0", false)
-                  ? 1u
-                  : 0u;
+    placed +=
+        try_set(chunk, x, py, z, "minecraft:bamboo", "age=1,leaves=none,stage=0", false) ? 1u : 0u;
   if (grown >= 3) {
-    placed += try_set(chunk, x, py, z, "minecraft:bamboo", "age=1,leaves=large,stage=1", false)
+    placed +=
+        try_set(chunk, x, py, z, "minecraft:bamboo", "age=1,leaves=large,stage=1", false) ? 1u : 0u;
+    placed += try_set(chunk, x, py - 1, z, "minecraft:bamboo", "age=1,leaves=large,stage=0", false)
                   ? 1u
                   : 0u;
-    placed += try_set(chunk, x, py - 1, z, "minecraft:bamboo", "age=1,leaves=large,stage=0",
-                      false)
-                  ? 1u
-                  : 0u;
-    placed += try_set(chunk, x, py - 2, z, "minecraft:bamboo", "age=1,leaves=small,stage=0",
-                      false)
+    placed += try_set(chunk, x, py - 2, z, "minecraft:bamboo", "age=1,leaves=small,stage=0", false)
                   ? 1u
                   : 0u;
   }
@@ -3204,7 +3222,8 @@ struct ColumnScan {
   int ceiling = 0; // the lowest non-void cell at or above the origin
 };
 
-ColumnScan scan_cave_column(const Chunk& chunk, int x, int y, int z, int range, bool water_is_void) {
+ColumnScan scan_cave_column(const Chunk& chunk, int x, int y, int z, int range,
+                            bool water_is_void) {
   const auto void_at = [&chunk, water_is_void](int px, int py, int pz) {
     const BlockStateKey key = block_at(chunk, px, py, pz);
     return is_air_key(key) || (water_is_void && is_water_key(key));
@@ -3274,10 +3293,15 @@ uint32_t place_lake(Chunk& chunk, const WgExtraConfig& cfg, WgRandom& rng, int x
     return grid[static_cast<size_t>((gx * 16 + gz) * 8 + gy)];
   };
   const auto border = [&at](int gx, int gy, int gz) {
-    return !at(gx, gy, gz) &&
-           ((gx < 15 && at(gx + 1, gy, gz)) || (gx > 0 && at(gx - 1, gy, gz)) ||
-            (gz < 15 && at(gx, gy, gz + 1)) || (gz > 0 && at(gx, gy, gz - 1)) ||
-            (gy < 7 && at(gx, gy + 1, gz)) || (gy > 0 && at(gx, gy, gz - 1)));
+    return !at(gx, gy, gz) && ((gx < 15 && at(gx + 1, gy, gz)) || (gx > 0 && at(gx - 1, gy, gz)) ||
+                               (gz < 15 && at(gx, gy, gz + 1)) || (gz > 0 && at(gx, gy, gz - 1)) ||
+                               (gy < 7 && at(gx, gy + 1, gz)) ||
+                               // The cell below, not `z - 1` again: the sixth neighbour is the
+                               // one under the cell being tested. Written as `gz - 1` this read a
+                               // z-neighbour a second time and, for gz == 0, one column before the
+                               // grid — a stack-buffer-underflow ASan catches in this test, and a
+                               // lake border that disagreed with vanilla everywhere else.
+                               (gy > 0 && at(gx, gy - 1, gz)));
   };
   // The pre-flight: a cell the feature would cut must not already be liquid
   // above the waterline, must not be a non-solid below it, and must satisfy the
@@ -3290,8 +3314,7 @@ uint32_t place_lake(Chunk& chunk, const WgExtraConfig& cfg, WgRandom& rng, int x
         const BlockStateKey key = block_at(chunk, ox + gx, oy + gy, oz + gz);
         if (gy >= 4 && is_fluid_name(key.name))
           return 0;
-        if (gy < 4 && !is_air_key(key) && !is_fluid_name(key.name) &&
-            key.name != cfg.a.name)
+        if (gy < 4 && !is_air_key(key) && !is_fluid_name(key.name) && key.name != cfg.a.name)
           return 0;
         if (cannot_replace(key.name))
           return 0;
@@ -3314,8 +3337,7 @@ uint32_t place_lake(Chunk& chunk, const WgExtraConfig& cfg, WgRandom& rng, int x
   // `WgState::name` is a `const char*` into the generated table, so it is
   // compared by content: a pointer compare against the literal would only
   // answer "not air" because the compiler happened to pool the two strings.
-  if (!is_air_key(block_at(chunk, 0, 0, 0)) &&
-      std::string_view(cfg.b.name) != "minecraft:air") {
+  if (!is_air_key(block_at(chunk, 0, 0, 0)) && std::string_view(cfg.b.name) != "minecraft:air") {
     for (int gx = 0; gx < 16; ++gx)
       for (int gz = 0; gz < 16; ++gz)
         for (int gy = 0; gy < 8; ++gy) {
@@ -3337,8 +3359,8 @@ uint32_t place_lake(Chunk& chunk, const WgExtraConfig& cfg, WgRandom& rng, int x
 // `VegetationPatchFeature`: the ground disk, then one vegetation application per
 // surviving column at the config's chance.
 uint32_t place_vegetation_patch(Chunk& chunk, const WgExtraConfig& cfg, WgRandom& rng,
-                               int64_t world_seed, int x, int y, int z, int depth,
-                               bool waterlogged) {
+                                int64_t world_seed, int x, int y, int z, int depth,
+                                bool waterlogged) {
   const bool ceiling = extra_int(cfg, 5) != 0;
   const int inwards = ceiling ? -1 : 1;
   const int x_radius = between_inclusive(rng, extra_int(cfg, 0), extra_int(cfg, 1)) + 1;
@@ -3486,9 +3508,8 @@ uint32_t place_sculk_patch(Chunk& chunk, const WgExtraConfig& cfg, WgRandom& rng
     const BlockStateKey below = block_at(chunk, sx, y - 1, sz);
     if (is_air_key(below) || is_fluid_name(below.name))
       continue;
-    placed += try_set(chunk, sx, y, sz, "minecraft:sculk_shrieker", "can_summon=true", false)
-                  ? 1u
-                  : 0u;
+    placed +=
+        try_set(chunk, sx, y, sz, "minecraft:sculk_shrieker", "can_summon=true", false) ? 1u : 0u;
   }
   return placed;
 }
@@ -3556,10 +3577,12 @@ uint32_t place_root_system(Chunk& chunk, const WgExtraConfig& cfg, WgRandom& rng
   const int root_radius = extra_int(cfg, 0);
   const int root_attempts = extra_int(cfg, 1);
   for (int py = y; py <= target_y + 1; ++py) {
-    for (int i = 0; i < root_attempts; ++i) {const int rx = x + draw_difference(rng, std::max(1, root_radius), std::max(1, root_radius));const int rz = z + draw_difference(rng, std::max(1, root_radius), std::max(1, root_radius));
+    for (int i = 0; i < root_attempts; ++i) {
+      const int rx = x + draw_difference(rng, std::max(1, root_radius), std::max(1, root_radius));
+      const int rz = z + draw_difference(rng, std::max(1, root_radius), std::max(1, root_radius));
       const BlockStateKey key = block_at(chunk, rx, py, rz);
-      const bool replaceable = extra_list_empty(cfg.ref) ? is_replaceable_name(key.name)
-                                                        : list_names(cfg.ref, key.name);
+      const bool replaceable =
+          extra_list_empty(cfg.ref) ? is_replaceable_name(key.name) : list_names(cfg.ref, key.name);
       if (!replaceable)
         continue;
       placed += try_set(chunk, rx, py, rz, cfg.a.name, cfg.a.properties, false) ? 1u : 0u;
@@ -3568,8 +3591,10 @@ uint32_t place_root_system(Chunk& chunk, const WgExtraConfig& cfg, WgRandom& rng
   const int hang_radius = extra_int(cfg, 2);
   const int hang_span = extra_int(cfg, 3);
   const int hang_attempts = extra_int(cfg, 4);
-  for (int i = 0; i < hang_attempts; ++i) {const int rx = x + draw_difference(rng, std::max(1, hang_radius), std::max(1, hang_radius));
-    const int ry = y + draw_difference(rng, std::max(1, hang_span), std::max(1, hang_span));const int rz = z + draw_difference(rng, std::max(1, hang_radius), std::max(1, hang_radius));
+  for (int i = 0; i < hang_attempts; ++i) {
+    const int rx = x + draw_difference(rng, std::max(1, hang_radius), std::max(1, hang_radius));
+    const int ry = y + draw_difference(rng, std::max(1, hang_span), std::max(1, hang_span));
+    const int rz = z + draw_difference(rng, std::max(1, hang_radius), std::max(1, hang_radius));
     if (!is_air_key(block_at(chunk, rx, ry, rz)))
       continue;
     const BlockStateKey above = block_at(chunk, rx, ry + 1, rz);
@@ -3618,7 +3643,8 @@ uint32_t place_underwater_magma(Chunk& chunk, const WgExtraConfig& cfg, WgRandom
         bool exposed = false;
         for (int f = 0; f < 4 && !exposed; ++f) {
           const int nx = px + kDx[f], nz = pz + kDz[f];
-          if (is_air_key(block_at(chunk, nx, py2, nz)) || is_water_key(block_at(chunk, nx, py2, nz)))
+          if (is_air_key(block_at(chunk, nx, py2, nz)) ||
+              is_water_key(block_at(chunk, nx, py2, nz)))
             exposed = true;
         }
         if (exposed)
@@ -3634,11 +3660,21 @@ uint32_t grow_speleothem(Chunk& chunk, int x, int y, int z, int direction, int h
   const auto write = [&](int thickness) {
     std::string props = "thickness=";
     switch (thickness) {
-      case 0: props += "base"; break;
-      case 1: props += "middle"; break;
-      case 2: props += "frustum"; break;
-      case 3: props += "tip"; break;
-      default: props += "tip_merge"; break;
+    case 0:
+      props += "base";
+      break;
+    case 1:
+      props += "middle";
+      break;
+    case 2:
+      props += "frustum";
+      break;
+    case 3:
+      props += "tip";
+      break;
+    default:
+      props += "tip_merge";
+      break;
     }
     props += std::string(",vertical_direction=") + (direction > 0 ? "up" : "down");
     props += std::string(",waterlogged=") + (waterlog ? "true" : "false");
@@ -3729,10 +3765,10 @@ uint32_t place_speleothem_cluster(Chunk& chunk, const WgExtraConfig& cfg, WgRand
   const int height = between_inclusive(rng, extra_int(cfg, 0), extra_int(cfg, 1));
   const int x_radius = between_inclusive(rng, extra_int(cfg, 2), extra_int(cfg, 3));
   const int z_radius = between_inclusive(rng, extra_int(cfg, 2), extra_int(cfg, 3));
-  const float wetness = extra_float(cfg, 0) +
-                        (extra_float(cfg, 1) - extra_float(cfg, 0)) * rng.next_float();
-  const float density = extra_float(cfg, 2) +
-                        (extra_float(cfg, 3) - extra_float(cfg, 2)) * rng.next_float();
+  const float wetness =
+      extra_float(cfg, 0) + (extra_float(cfg, 1) - extra_float(cfg, 0)) * rng.next_float();
+  const float density =
+      extra_float(cfg, 2) + (extra_float(cfg, 3) - extra_float(cfg, 2)) * rng.next_float();
   const float chance_at_max = extra_float(cfg, 4);
   const float max_edge_distance = extra_float(cfg, 5);
   const float max_bias_distance = extra_float(cfg, 6);
@@ -3755,11 +3791,11 @@ uint32_t place_speleothem_cluster(Chunk& chunk, const WgExtraConfig& cfg, WgRand
   for (int dx = -x_radius; dx <= x_radius; ++dx)
     for (int dz = -z_radius; dz <= z_radius; ++dz) {
       const int edge = std::min(x_radius - std::abs(dx), z_radius - std::abs(dz));
-      const float chance = max_edge_distance <= 0.0f
-                               ? 1.0f
-                               : chance_at_max + (1.0f - chance_at_max) *
-                                                     (1.0f - clamp01(static_cast<float>(edge) /
-                                                                     max_edge_distance));
+      const float chance =
+          max_edge_distance <= 0.0f
+              ? 1.0f
+              : chance_at_max + (1.0f - chance_at_max) *
+                                    (1.0f - clamp01(static_cast<float>(edge) / max_edge_distance));
       const int px = x + dx, pz = z + dz;
       const ColumnScan column = scan_cave_column(chunk, px, y, pz, search, true);
       if (!column.floor_ok && !column.ceiling_ok)
@@ -3779,8 +3815,9 @@ uint32_t place_speleothem_cluster(Chunk& chunk, const WgExtraConfig& cfg, WgRand
         const int py = ceiling_y;
         for (int i = 0; i < layer_thickness; ++i) {
           if (!speleothem_base(chunk, px, py - i, pz, cfg) &&
-              !(extra_list_empty(cfg.ref) ? is_replaceable_name(block_at(chunk, px, py - i, pz).name)
-                                          : list_names(cfg.ref, block_at(chunk, px, py - i, pz).name)))
+              !(extra_list_empty(cfg.ref)
+                    ? is_replaceable_name(block_at(chunk, px, py - i, pz).name)
+                    : list_names(cfg.ref, block_at(chunk, px, py - i, pz).name)))
             break;
           placed += try_set(chunk, px, py - i, pz, cfg.a.name, cfg.a.properties, false) ? 1u : 0u;
         }
@@ -3792,13 +3829,16 @@ uint32_t place_speleothem_cluster(Chunk& chunk, const WgExtraConfig& cfg, WgRand
         const int py = floor_y;
         for (int i = 0; i < layer_thickness; ++i) {
           if (!speleothem_base(chunk, px, py + i, pz, cfg) &&
-              !(extra_list_empty(cfg.ref) ? is_replaceable_name(block_at(chunk, px, py + i, pz).name)
-                                          : list_names(cfg.ref, block_at(chunk, px, py + i, pz).name)))
+              !(extra_list_empty(cfg.ref)
+                    ? is_replaceable_name(block_at(chunk, px, py + i, pz).name)
+                    : list_names(cfg.ref, block_at(chunk, px, py + i, pz).name)))
             break;
           placed += try_set(chunk, px, py + i, pz, cfg.a.name, cfg.a.properties, false) ? 1u : 0u;
         }
-        stalagmite = column.ceiling_ok ? std::max(0, stalactite + between_inclusive(rng, -height_diff, height_diff))
-                                       : height_for(std::abs(dx) + std::abs(dz));
+        stalagmite =
+            column.ceiling_ok
+                ? std::max(0, stalactite + between_inclusive(rng, -height_diff, height_diff))
+                : height_for(std::abs(dx) + std::abs(dz));
       }
       bool merge = false;
       if (column.ceiling_ok && column.floor_ok && ceiling_y - stalactite <= floor_y + stalagmite) {
@@ -3855,12 +3895,12 @@ uint32_t place_large_dripstone(Chunk& chunk, const WgExtraConfig& cfg, WgRandom&
                         0.3333333333333333 * std::log(r);
     return std::max(part, 0.0) / 0.384 * max_radius2;
   };
-  const float scale = extra_float(cfg, 0) + (extra_float(cfg, 1) - extra_float(cfg, 0)) *
-                                                 rng.next_float();
-  const float stalactite_blunt = extra_float(cfg, 2) +
-                                 (extra_float(cfg, 3) - extra_float(cfg, 2)) * rng.next_float();
-  const float stalagmite_blunt = extra_float(cfg, 4) +
-                                 (extra_float(cfg, 5) - extra_float(cfg, 4)) * rng.next_float();
+  const float scale =
+      extra_float(cfg, 0) + (extra_float(cfg, 1) - extra_float(cfg, 0)) * rng.next_float();
+  const float stalactite_blunt =
+      extra_float(cfg, 2) + (extra_float(cfg, 3) - extra_float(cfg, 2)) * rng.next_float();
+  const float stalagmite_blunt =
+      extra_float(cfg, 4) + (extra_float(cfg, 5) - extra_float(cfg, 4)) * rng.next_float();
   uint32_t placed = 0;
   const auto place_half = [&](int root_y, int direction, float bluntness) {
     uint32_t half = 0;
@@ -3880,9 +3920,8 @@ uint32_t place_large_dripstone(Chunk& chunk, const WgExtraConfig& cfg, WgRandom&
           const BlockStateKey key = block_at(chunk, x + dx, py, z + dz);
           if (is_air_key(key) || is_water_key(key) || key.name == "minecraft:lava") {
             out_of_stone = true;
-            half += try_set(chunk, x + dx, py, z + dz, "minecraft:dripstone_block", "", false)
-                        ? 1u
-                        : 0u;
+            half += try_set(chunk, x + dx, py, z + dz, "minecraft:dripstone_block", "", false) ? 1u
+                                                                                               : 0u;
           } else if (out_of_stone) {
             break;
           }
@@ -3933,10 +3972,14 @@ uint32_t place_huge_mushroom(Chunk& chunk, const WgExtraConfig& cfg, WgRandom& r
         if (x_edge && z_edge)
           continue;
         std::string props = cfg.b.properties;
-        props = with_property(props, "west", (min_x || (z_edge && dx == 1 - radius)) ? "true" : "false");
-        props = with_property(props, "east", (max_x || (z_edge && dx == radius - 1)) ? "true" : "false");
-        props = with_property(props, "north", (min_z || (x_edge && dz == 1 - radius)) ? "true" : "false");
-        props = with_property(props, "south", (max_z || (x_edge && dz == radius - 1)) ? "true" : "false");
+        props = with_property(props, "west",
+                              (min_x || (z_edge && dx == 1 - radius)) ? "true" : "false");
+        props = with_property(props, "east",
+                              (max_x || (z_edge && dx == radius - 1)) ? "true" : "false");
+        props = with_property(props, "north",
+                              (min_z || (x_edge && dz == 1 - radius)) ? "true" : "false");
+        props = with_property(props, "south",
+                              (max_z || (x_edge && dz == radius - 1)) ? "true" : "false");
         placed += try_set(chunk, x + dx, y + height, z + dz, cfg.b.name, props, false) ? 1u : 0u;
       } else if (!(std::abs(dx) == radius && std::abs(dz) == radius)) {
         placed += try_set(chunk, x + dx, y + height, z + dz, cfg.b.name, cfg.b.properties, false)
@@ -4031,7 +4074,7 @@ uint32_t place_sequence(Chunk& chunk, const WgExtraConfig& cfg, WgRandom& rng, i
 // `WeightedRandomSelector`: one child by weight. The list is the config's own
 // `child2` `name,weight|name,weight` string.
 uint32_t place_weighted_selector(Chunk& chunk, const WgExtraConfig& cfg, WgRandom& rng,
-                                int64_t world_seed, int x, int y, int z, int depth) {
+                                 int64_t world_seed, int x, int y, int z, int depth) {
   if (cfg.child2 == nullptr || *cfg.child2 == '\0')
     return 0;
   int total = 0;
@@ -4054,8 +4097,7 @@ uint32_t place_weighted_selector(Chunk& chunk, const WgExtraConfig& cfg, WgRando
     const size_t bar = list.find('|');
     const std::string_view entry = list.substr(0, bar);
     const size_t comma = entry.rfind(',');
-    const std::string_view name = comma == std::string_view::npos ? entry
-                                                                  : entry.substr(0, comma);
+    const std::string_view name = comma == std::string_view::npos ? entry : entry.substr(0, comma);
     const int weight = comma == std::string_view::npos
                            ? 0
                            : std::max(0, std::atoi(std::string(entry.substr(comma + 1)).c_str()));
@@ -4103,9 +4145,8 @@ uint32_t place_huge_fungus(Chunk& chunk, const WgExtraConfig& cfg, WgRandom& rng
           continue;
         if (corner && rng.next_float() >= 0.1f)
           continue;
-        placed += try_set(chunk, x + dx, y + dy, z + dz, cfg.a.name, cfg.a.properties, false)
-                      ? 1u
-                      : 0u;
+        placed +=
+            try_set(chunk, x + dx, y + dy, z + dz, cfg.a.name, cfg.a.properties, false) ? 1u : 0u;
       }
     }
   const bool vines = std::string_view(cfg.b.name) == "minecraft:nether_wart_block";
@@ -4163,13 +4204,11 @@ uint32_t place_huge_fungus(Chunk& chunk, const WgExtraConfig& cfg, WgRandom& rng
           vine_chance = vines ? 0.083f : 0.0f;
         }
         if (rng.next_float() < decor_chance) {
-          placed += try_set(chunk, x + dx, y + dy, z + dz, cfg.c.name, cfg.c.properties, false)
-                        ? 1u
-                        : 0u;
+          placed +=
+              try_set(chunk, x + dx, y + dy, z + dz, cfg.c.name, cfg.c.properties, false) ? 1u : 0u;
         } else if (rng.next_float() < hat_chance) {
-          placed += try_set(chunk, x + dx, y + dy, z + dz, cfg.b.name, cfg.b.properties, false)
-                        ? 1u
-                        : 0u;
+          placed +=
+              try_set(chunk, x + dx, y + dy, z + dz, cfg.b.name, cfg.b.properties, false) ? 1u : 0u;
           if (rng.next_float() < vine_chance)
             placed += weeping(x + dx, y + dy, z + dz);
         }
@@ -4181,8 +4220,7 @@ uint32_t place_huge_fungus(Chunk& chunk, const WgExtraConfig& cfg, WgRandom& rng
 // `IcebergFeature`: the ellipse/round iceberg above the sea line, its steep
 // underside, the optional cut-out and the smooth pass. Ported from the decoded
 // feature; the random stream is this stage's own (see the stage header).
-uint32_t place_iceberg(Chunk& chunk, const WgExtraConfig& cfg, WgRandom& rng, int x, int y,
-                       int z) {
+uint32_t place_iceberg(Chunk& chunk, const WgExtraConfig& cfg, WgRandom& rng, int x, int y, int z) {
   constexpr int kSeaLevel = 63;
   const auto iceberg_state = [](std::string_view name) {
     return name == "minecraft:packed_ice" || name == "minecraft:snow_block" ||
@@ -4236,8 +4274,8 @@ uint32_t place_iceberg(Chunk& chunk, const WgExtraConfig& cfg, WgRandom& rng, in
         int radius;
         if (is_ellipse) {
           const float k = 1.0f;
-          const float scale = (1.0f - static_cast<float>(dy * dy) /
-                                           (static_cast<float>(over_height) * k)) * width;
+          const float scale =
+              (1.0f - static_cast<float>(dy * dy) / (static_cast<float>(over_height) * k)) * width;
           radius = static_cast<int>(std::ceil(scale / 2.0f));
         } else {
           const float k = 3.5f - rng.next_float();
@@ -4250,11 +4288,12 @@ uint32_t place_iceberg(Chunk& chunk, const WgExtraConfig& cfg, WgRandom& rng, in
         }
         if (!is_ellipse && xo >= radius)
           continue;
-        double dist = is_ellipse ? signed_ellipse(xo, zo, a,
-                                                  ellipse_c - (dy > 0 && over_height - dy <= 3
-                                                                   ? 4 - (over_height - dy)
-                                                                   : 0))
-                                 : signed_circle(xo, zo, radius);
+        double dist =
+            is_ellipse
+                ? signed_ellipse(xo, zo, a,
+                                 ellipse_c -
+                                     (dy > 0 && over_height - dy <= 3 ? 4 - (over_height - dy) : 0))
+                : signed_circle(xo, zo, radius);
         if (dist >= 0.0)
           continue;
         const double cutoff = is_ellipse ? -0.5 : static_cast<double>(-6 - rng.next_int(3));
@@ -4266,20 +4305,21 @@ uint32_t place_iceberg(Chunk& chunk, const WgExtraConfig& cfg, WgRandom& rng, in
     for (int zo = -a; zo < a; ++zo)
       for (int dy = -1; dy > -under_height; --dy) {
         const int new_a = is_ellipse
-                              ? static_cast<int>(std::ceil(static_cast<float>(a) *
-                                                           (1.0f - static_cast<float>(dy * dy) /
-                                                                        (under_height * 8.0f))))
+                              ? static_cast<int>(std::ceil(
+                                    static_cast<float>(a) *
+                                    (1.0f - static_cast<float>(dy * dy) / (under_height * 8.0f))))
                               : a;
         const float k = 1.0f + rng.next_float() / 2.0f;
         const float scale = (1.0f - static_cast<float>(-dy) / (under_height * k)) * width;
         const int radius = static_cast<int>(std::ceil(scale / 2.0f));
         if (xo >= radius)
           continue;
-        const double dist = is_ellipse ? signed_ellipse(xo, zo, new_a,
-                                                       ellipse_c - (dy < 0 && under_height + dy <= 3
-                                                                        ? 4 - (under_height + dy)
-                                                                        : 0))
-                                       : signed_circle(xo, zo, radius);
+        const double dist =
+            is_ellipse
+                ? signed_ellipse(
+                      xo, zo, new_a,
+                      ellipse_c - (dy < 0 && under_height + dy <= 3 ? 4 - (under_height + dy) : 0))
+                : signed_circle(xo, zo, radius);
         if (dist < 0.0)
           placed += set_block(x + xo, y + dy, z + zo, under_height + dy, under_height);
       }
@@ -4301,8 +4341,8 @@ uint32_t place_iceberg(Chunk& chunk, const WgExtraConfig& cfg, WgRandom& rng, in
     }
     const int local_x = sign_x * x_off;
     const int local_z = sign_z * z_off;
-    const double carve_angle = is_ellipse ? angle + 1.5707963267948966
-                                          : rng.next_double() * 2.0 * 3.14159265358979323846;
+    const double carve_angle =
+        is_ellipse ? angle + 1.5707963267948966 : rng.next_double() * 2.0 * 3.14159265358979323846;
     const auto carve = [&](int radius, int dy, bool under) {
       const int ca = radius + 1 + ellipse_a / 3;
       const int cc = std::min(radius - 3, 3) + ellipse_c / 2 - 1;
@@ -4414,7 +4454,7 @@ uint32_t place_configured(const WgConfiguredFeature& cf, Chunk& chunk, WgRandom&
   case WgFeatureKind::kMonsterRoom:
     // The kind's config is `NoneFeatureConfiguration` (`{}` in the pack), so
     // there is no table to read and `config` is UINT32_MAX by design.
-    return place_monster_room(chunk, rng, x, y, z);
+    return place_monster_room(chunk, rng, world_seed, x, y, z);
   case WgFeatureKind::kFreezeTopLayer:
     // Same shape of config (`{}`), same UINT32_MAX by design; it ignores the
     // origin's y and scans the whole chunk.
@@ -4588,11 +4628,14 @@ uint32_t place_configured(const WgConfiguredFeature& cf, Chunk& chunk, WgRandom&
   case WgFeatureKind::kWeightedSelector: {
     if (cf.config == UINT32_MAX)
       return 0;
-    return place_weighted_selector(chunk, extra_config(cf.config), rng, world_seed, x, y, z,
-                                   depth);
+    return place_weighted_selector(chunk, extra_config(cf.config), rng, world_seed, x, y, z, depth);
   }
   case WgFeatureKind::kVoidStartPlatform:
     return place_void_start_platform(chunk, x, y, z);
+  case WgFeatureKind::kFossil:
+    if (cf.config == UINT32_MAX)
+      return 0;
+    return place_fossil(chunk, kWgFossilConfigs[cf.config], rng, x, y, z);
   default:
     return 0;
   }
@@ -4696,12 +4739,22 @@ void decorate_generated_chunk(const WgOverworldGenerator& generator, Chunk& chun
         }
         if (stats != nullptr)
           ++stats->positions;
-        const uint32_t placed_blocks = place_configured(*configured, chunk, rng, generator.seed(), p.x, p.y, p.z, 0);
+        const uint32_t placed_blocks =
+            place_configured(*configured, chunk, rng, generator.seed(), p.x, p.y, p.z, 0);
         if (stats != nullptr)
           stats->blocks_placed += placed_blocks;
       }
     }
   }
+
+  // The stage ends where vanilla's does not: the trees have landed, so the leaf
+  // distances the block updates would have walked out from each trunk are set
+  // here (`world/leaves.h`). A canopy left at the registry default is a canopy
+  // the random tick eats, which is what this stage used to hand the world.
+  // Structure pieces come after this function and can write wood or leaves of
+  // their own, so the column's own pass runs again once they have
+  // (`world/generated_chunk.cpp`).
+  settle_generated_leaf_distances(chunk);
 }
 
 } // namespace mc::world

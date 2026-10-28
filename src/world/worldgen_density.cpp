@@ -48,7 +48,14 @@ WgDensityGraph::WgDensityGraph(const WgRandomState& state, WgChunkCursor& cursor
                                bool wrap_markers)
     : state_(state), cursor_(cursor), wrap_markers_(wrap_markers) {
   wrap_map_.assign(sizeof(kWgDfs) / sizeof(kWgDfs[0]), -1);
-  nodes_.reserve(1024);
+  // `wrapped()` memoises one wrapper per table node, so this is the most entries
+  // `nodes_` can ever hold. Reserving it up front is a correctness property of
+  // `compute`, not just an allocation saving: `compute` holds a reference into
+  // `nodes_` across recursive calls, and a child evaluation can wrap a lazily
+  // reached node (`kIntervalSelect`), which pushes. With the capacity already
+  // the table's own size that push never relocates, so the reference stays
+  // valid. Do not shrink this below `kWgDfs`'s count.
+  nodes_.reserve(sizeof(kWgDfs) / sizeof(kWgDfs[0]));
   const size_t spline_count = sizeof(kWgSplines) / sizeof(kWgSplines[0]);
   spline_coordinates_.assign(spline_count, -1);
   splines_wrapped_.assign(spline_count, 0);
@@ -100,6 +107,17 @@ int32_t WgDensityGraph::wrap_new(uint32_t table_node) {
   node.i3 = df.i3;
   node.d0 = df.d0;
   node.d1 = df.d1;
+
+  // `BlendDensity` is a pure forward: the blender's alpha and offset are
+  // constants (the two markers above), so the wrapper's value is exactly its
+  // child's. Giving it a wrapper node of its own costs one recursive `compute`
+  // call for every cell of every column and computes nothing; answering with
+  // the child's own index removes it from the graph instead. (Only the real
+  // `blend_density` kind is skipped here — the raw-mode rewrite of the cache
+  // kinds to `kBlendDensity` still wants its own node, because `fill_array`
+  // fills those arrays directly rather than recursing.)
+  if (df.kind == WgDfKind::kBlendDensity)
+    return wrapped(static_cast<uint32_t>(df.i0));
 
   switch (node.kind) {
     // The blender is empty for a plain world, so the two blend markers become
@@ -232,8 +250,91 @@ int32_t WgDensityGraph::wrap_new(uint32_t table_node) {
       break;
   }
 
+  fold_constants(&node);
   nodes_.push_back(node);
   return static_cast<int32_t>(nodes_.size()) - 1;
+}
+
+// Constant folding, the half that is provably bit-identical.
+//
+// The generated overworld graph has 79 `kConstant` nodes and (measured from the
+// table) every `add`/`mul` that mentions one puts it in `i0`; a few dozen of the
+// graph's arithmetic nodes are therefore `constant op something`. `compute`
+// spends a switch and a recursive call fetching that constant for every block
+// cell and every interpolation corner. Folding it into the node once removes
+// that call without touching the arithmetic: the expression and the operand
+// order are the ones `compute` would have evaluated.
+//
+// Two shapes:
+//   * both operands constant -> the node becomes `kConstant` with the value
+//     `compute` would have produced. `Mul`'s zero short-circuit is reproduced
+//     exactly (zero times a NaN is zero here, as it is in `compute`, because the
+//     right operand is never evaluated).
+//   * one operand constant -> its value goes in `d1` and its index becomes -1
+//     (no wrapped index is negative). `compute` reads `d1` for that side and
+//     still evaluates the other in the same order.
+// A node with no constant operand is left alone.
+void WgDensityGraph::fold_constants(WgWrappedDf* node) {
+  if (node->kind != WgDfKind::kAdd && node->kind != WgDfKind::kMul &&
+      node->kind != WgDfKind::kMin && node->kind != WgDfKind::kMax)
+    return;
+  const bool left_constant =
+      nodes_[static_cast<size_t>(node->i0)].kind == WgDfKind::kConstant;
+  const bool right_constant =
+      nodes_[static_cast<size_t>(node->i1)].kind == WgDfKind::kConstant;
+  if (!left_constant && !right_constant)
+    return;
+
+  const auto literal = [&](int32_t index) {
+    return nodes_[static_cast<size_t>(index)].d0;
+  };
+
+  if (node->kind == WgDfKind::kMul && left_constant && literal(node->i0) == 0.0) {
+    // `Mul`: `if (v1 == 0.0) return 0.0;` before the right side is touched.
+    node->kind = WgDfKind::kConstant;
+    node->d0 = 0.0;
+    node->d1 = 0.0;
+    node->i0 = node->i1 = 0;
+    ++folded_constants_;
+    return;
+  }
+
+  if (left_constant && right_constant) {
+    const double a = literal(node->i0);
+    const double b = literal(node->i1);
+    double value = 0.0;
+    switch (node->kind) {
+      case WgDfKind::kAdd:
+        value = a + b;
+        break;
+      case WgDfKind::kMul:
+        value = a * b;  // `a != 0` is settled above
+        break;
+      case WgDfKind::kMin:
+        value = wg_math_min(a, b);
+        break;
+      case WgDfKind::kMax:
+        value = wg_math_max(a, b);
+        break;
+      default:
+        return;
+    }
+    node->kind = WgDfKind::kConstant;
+    node->d0 = value;
+    node->d1 = 0.0;
+    node->i0 = node->i1 = 0;
+    ++folded_constants_;
+    return;
+  }
+
+  if (left_constant) {
+    node->d1 = literal(node->i0);
+    node->i0 = -1;
+  } else {
+    node->d1 = literal(node->i1);
+    node->i1 = -1;
+  }
+  ++folded_operands_;
 }
 
 WgDfContext WgDensityGraph::chunk_context() const {
@@ -302,9 +403,13 @@ double WgDensityGraph::eval_spline(uint32_t spline_index, const WgDfContext& con
 }
 
 double WgDensityGraph::compute(int32_t index, const WgDfContext& context) {
-  // By value on purpose: the graph is wrapped eagerly, but a copy here makes
-  // that a performance property rather than a correctness one.
-  const WgWrappedDf node = nodes_[static_cast<size_t>(index)];
+  // A reference, not a copy: the constructor reserves `kWgDfs`'s count, which
+  // is the most wrappers that can ever exist (one per table node, memoised in
+  // `wrap_map_`), so a recursive child that wraps a new node cannot relocate
+  // `nodes_`. This is the hottest function of a column: the density graph is
+  // evaluated once per block cell and once per interpolation corner, and the
+  // 48-byte copy here was pure overhead.
+  const WgWrappedDf& node = nodes_[static_cast<size_t>(index)];
   switch (node.kind) {
     case WgDfKind::kConstant:
       return node.d0;
@@ -399,15 +504,19 @@ double WgDensityGraph::compute(int32_t index, const WgDfContext& context) {
       return c / 2.0 - c * c * c / 24.0;
     }
 
+    // An index of -1 means `fold_constants` put that operand's value in `d1`
+    // instead of wrapping it (no wrapped index is negative). The other operand
+    // is still evaluated here, in the same order as before.
     case WgDfKind::kAdd: {
-      const double v1 = compute(node.i0, context);
-      return v1 + compute(node.i1, context);
+      const double v1 = node.i0 >= 0 ? compute(node.i0, context) : node.d1;
+      const double v2 = node.i1 >= 0 ? compute(node.i1, context) : node.d1;
+      return v1 + v2;
     }
 
     case WgDfKind::kMul: {
-      const double v1 = compute(node.i0, context);
+      const double v1 = node.i0 >= 0 ? compute(node.i0, context) : node.d1;
       if (v1 == 0.0) return 0.0;  // `Ap2` skips the right argument entirely
-      return v1 * compute(node.i1, context);
+      return v1 * (node.i1 >= 0 ? compute(node.i1, context) : node.d1);
     }
 
     // `Ap2` also short-circuits `min`/`max` against the right argument's
@@ -415,13 +524,15 @@ double WgDensityGraph::compute(int32_t index, const WgDfContext& context) {
     // differ if the right argument evaluates to NaN, and `wg_math_min`/
     // `wg_math_max` propagate NaN the way Java's `Math.min`/`Math.max` do.
     case WgDfKind::kMin: {
-      const double v1 = compute(node.i0, context);
-      return wg_math_min(v1, compute(node.i1, context));
+      const double v1 = node.i0 >= 0 ? compute(node.i0, context) : node.d1;
+      const double v2 = node.i1 >= 0 ? compute(node.i1, context) : node.d1;
+      return wg_math_min(v1, v2);
     }
 
     case WgDfKind::kMax: {
-      const double v1 = compute(node.i0, context);
-      return wg_math_max(v1, compute(node.i1, context));
+      const double v1 = node.i0 >= 0 ? compute(node.i0, context) : node.d1;
+      const double v2 = node.i1 >= 0 ? compute(node.i1, context) : node.d1;
+      return wg_math_max(v1, v2);
     }
 
     case WgDfKind::kSpline:

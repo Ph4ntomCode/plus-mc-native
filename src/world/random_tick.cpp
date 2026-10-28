@@ -3,7 +3,9 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <cstdlib>
+#include <limits>
 #include <string_view>
 #include <unordered_map>
 
@@ -58,13 +60,27 @@ std::optional<int> state_prop_int(const std::string& properties, std::string_vie
   const std::optional<std::pair<size_t, size_t>> value = find_value(properties, key);
   if (!value)
     return std::nullopt;
-  const std::string text = properties.substr(value->first, value->second - value->first);
-  if (text.empty())
+  const size_t begin = value->first;
+  const size_t end = value->second;
+  if (begin >= end)
     return std::nullopt;
-  for (const char c : text)
-    if (!std::isdigit(static_cast<unsigned char>(c)))
+  // Parsed in place. The `substr` this used to build was a heap allocation for
+  // every crop's `age` read and every leaf's `distance` read — the random-tick
+  // pass asks these per sampled cell, so the allocation showed up in `sample`
+  // as `basic_string` churn rather than as parsing. Overflow is refused rather
+  // than wrapped (the old `atoi` was undefined there); every vanilla property
+  // value is a small integer, so the answers are identical.
+  int result = 0;
+  for (size_t i = begin; i < end; ++i) {
+    const unsigned char c = static_cast<unsigned char>(properties[i]);
+    if (c < '0' || c > '9')
       return std::nullopt;
-  return std::atoi(text.c_str());
+    const int digit = c - '0';
+    if (result > (std::numeric_limits<int>::max() - digit) / 10)
+      return std::nullopt;
+    result = result * 10 + digit;
+  }
+  return result;
 }
 
 std::optional<bool> state_prop_bool(const std::string& properties, std::string_view key) {
@@ -90,7 +106,13 @@ BlockStateKey state_with_prop_value(const BlockStateKey& state, std::string_view
 }
 
 BlockStateKey state_with_prop_int(const BlockStateKey& state, std::string_view key, int value) {
-  return state_with_prop_value(state, key, std::to_string(value));
+  // The value is written into a stack buffer rather than `std::to_string`'s
+  // string: the crop and leaf ticks rebuild the same state once per cell, and
+  // each one was an allocation to format two or three digits.
+  char text[16];
+  const auto written = std::to_chars(text, text + sizeof(text), value);
+  return state_with_prop_value(
+      state, key, std::string_view(text, static_cast<size_t>(written.ptr - text)));
 }
 
 RandomTickKind random_tick_kind(std::string_view block_name) {

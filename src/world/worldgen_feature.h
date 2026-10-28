@@ -100,12 +100,12 @@
 // `rarity_filter`, `in_square`, `height_range`, `heightmap`, `biome`,
 // `random_offset`, `surface_water_depth_filter`, `block_predicate_filter`
 // (over all nine predicate kinds the generator flattens) and
-// `noise_threshold_count`. Every configured feature in the 26.2 pack is now
-// applied except the two **fossils** (`minecraft:fossil`), whose placement is a
-// structure template — the same template engine the carried structures need —
-// so they are counted in `WgDecorationStats::skipped_kind` rather than dropped,
-// and `docs/PHASE4.md` says so. A kind the stage *does* apply whose config the generator could not
-// flatten (an unparsed state provider, say) is counted the same way, so a
+// `noise_threshold_count`. Every configured feature in the 26.2 pack is applied.
+// The two **fossils** (`minecraft:fossil`) place structure templates and live in
+// `world/worldgen_fossil.{h,cpp}` — the fossil-shaped half of the template
+// engine the carried structures still need. A kind the stage *does* apply whose
+// config the generator could not flatten (an unparsed state provider, say) is
+// counted in `WgDecorationStats::skipped_kind` rather than dropped, so a
 // carried feature never disappears silently.
 //
 // Two honest approximations, both named rather than hidden:

@@ -436,13 +436,6 @@ read	31	0	-57	1	minecraft:air
 read	31	0	-57	3	minecraft:air
 read	31	-1	-57	2	minecraft:air
 read	31	1	-57	2	minecraft:fire[age=0,east=false,north=false,south=false,up=false,west=true]
-write	31	0	-57	2	minecraft:oak_leaves[distance=7,persistent=false,waterlogged=false]	true
-read	31	0	-58	2	minecraft:air
-read	31	0	-56	2	minecraft:air
-read	31	0	-57	1	minecraft:air
-read	31	0	-57	3	minecraft:air
-read	31	-1	-57	2	minecraft:air
-read	31	1	-57	2	minecraft:fire[age=0,east=false,north=false,south=false,up=false,west=true]
 state	31	31	2	1
 state	32	32	2	1
 state	33	33	2	1

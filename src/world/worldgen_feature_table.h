@@ -72,9 +72,10 @@ enum class WgFeatureKind : uint8_t {
   kVoidStartPlatform,
   kSpike,
   kGeode,
+  kFossil,
   kOther,
 };
-inline constexpr uint32_t kWgFeatureKindCount = 55;
+inline constexpr uint32_t kWgFeatureKindCount = 56;
 
 struct WgConfiguredFeature {
   const char* name;
@@ -157,8 +158,8 @@ inline constexpr WgConfiguredFeature kWgConfiguredFeatures[242] = {
     {"minecraft:flower_swamp", "minecraft:simple_block", WgFeatureKind::kSimpleBlock, 7},
     {"minecraft:forest_flowers", "minecraft:simple_random_selector", WgFeatureKind::kSimpleRandomSelector, 4},
     {"minecraft:forest_rock", "minecraft:block_blob", WgFeatureKind::kBlockBlob, 23},
-    {"minecraft:fossil_coal", "minecraft:fossil", WgFeatureKind::kOther, 4294967295},
-    {"minecraft:fossil_diamonds", "minecraft:fossil", WgFeatureKind::kOther, 4294967295},
+    {"minecraft:fossil_coal", "minecraft:fossil", WgFeatureKind::kFossil, 0},
+    {"minecraft:fossil_diamonds", "minecraft:fossil", WgFeatureKind::kFossil, 1},
     {"minecraft:freeze_top_layer", "minecraft:freeze_top_layer", WgFeatureKind::kFreezeTopLayer, 4294967295},
     {"minecraft:glow_lichen", "minecraft:multiface_growth", WgFeatureKind::kMultifaceGrowth, 0},
     {"minecraft:glowstone_extra", "minecraft:glowstone_blob", WgFeatureKind::kGlowstoneBlob, 24},

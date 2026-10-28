@@ -128,6 +128,13 @@ class WgDensityGraph {
   size_t cache_2d_count() const { return cache_2d_.size(); }
   size_t cache_once_count() const { return cache_once_.size(); }
   size_t cell_cache_count() const { return cell_caches_.size(); }
+  // What `wrap_new` folded away: nodes that became a constant, and constant
+  // operands absorbed into an add/mul/min/max node (so `compute` reads the value
+  // instead of recursing into the constant). The worldgen test pins that a real
+  // overworld graph folds something; the digest fixtures pin that the values do
+  // not change.
+  size_t folded_constants() const { return folded_constants_; }
+  size_t folded_operands() const { return folded_operands_; }
   const WgChunkCursor& cursor() const { return cursor_; }
   WgChunkCursor& cursor() { return cursor_; }
 
@@ -179,6 +186,10 @@ class WgDensityGraph {
   };
 
   int32_t wrap_new(uint32_t table_node);
+  // Constant folding for `wrap_new`, run after the children are wrapped and
+  // before the node is pushed: see worldgen_density.cpp for what it may do and
+  // why each rewrite is bit-identical to `compute`'s expression.
+  void fold_constants(WgWrappedDf* node);
   // `CubicSpline.mapCoordinates(c -> c.mapChildren(visitor))`: a spline's
   // coordinate functions are part of the wrapped graph, so they are wrapped
   // when the spline node is, not lazily during an evaluation (the graph must
@@ -208,6 +219,8 @@ class WgDensityGraph {
   std::vector<CellCache> cell_caches_;
   std::vector<int32_t> spline_coordinates_;
   std::vector<uint8_t> splines_wrapped_;
+  size_t folded_constants_ = 0;
+  size_t folded_operands_ = 0;
   int32_t noise_density_root_ = -1;
 };
 

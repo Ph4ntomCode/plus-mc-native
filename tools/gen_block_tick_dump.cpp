@@ -62,19 +62,19 @@
 // this fixture pins the loop, the dispatch and the rules' *draw order*, not the
 // values a running server would draw — the same bargain the other dumps make.
 //
-// One run exists for a behaviour rather than a happy path, and it is the one
-// finding this fixture carries rather than hides: `blob` — two adjacent leaves
-// whose log is gone. They do not both jump to the ceiling; each recomputes from
-// the other, so they chase each other's distance up one step per tick and then
-// keep rescheduling each other forever, because `leaves.cpp`'s `write_and_notify`
-// runs the neighbour update even when the write did not change the state
-// (vanilla's `LevelChunk.setBlockState` returns null for an unchanged state, so
-// `Level.setBlock` skips the neighbour update entirely and its cascade stops —
-// `build/_decomp`'s `LevelChunk.java:268`, `StateHolder.java:125`). The queue
-// therefore never drains for that run, which the meta records as `endPending` 1
-// and the trace shows as one unchanged distance-7 write per tick. It is pinned as
-// the engine behaves: a future parity fix changes the fixture, deliberately, after
-// a reviewed `--diff`.
+// One run exists for a behaviour rather than a happy path: `blob` — two adjacent
+// leaves whose log is gone. They do not both jump to the ceiling; each recomputes
+// from the other, so they chase each other's distance up one step per tick, and
+// the last recompute yields the distance the leaf already had. `leaves.cpp`'s
+// `leaves_scheduled_tick` skips the write *and* the neighbour update for that
+// case, which is vanilla's own no-op (`LevelChunk.setBlockState` returns null for
+// an unchanged state, so `Level.setBlock` skips both — `build/_decomp`'s
+// `LevelChunk.java:268`, `StateHolder.java:125`), so the chase converges at the
+// ceiling and the queue drains: the meta records `endPending` 0 and the trace's
+// last ticks hold no `due` row at all. (Before that branch, `write_and_notify`
+// re-notified an unchanged write and the two leaves rescheduled each other
+// forever — the standing load `docs/PHASE3.md` recorded, pinned here as it then
+// behaved and changed deliberately, after this `--diff`, once the rule landed.)
 //
 // Two things are deliberately not modelled, and the session's own adapters do
 // both: the client broadcast and redstone fan-out a write raises (neither touches
@@ -280,10 +280,12 @@ std::vector<Scene> build_scenes() {
 
   // Two *adjacent* leaves anchored by one log, and the log broken. Neither jumps
   // to 7: each recomputes from the other, so they chase each other's distance up
-  // one step per tick until both hit the ceiling — and then they never stop
-  // rescheduling each other, because `write_and_notify` runs the neighbour update
-  // even when the write did not change the state. This scene exists to pin both
-  // halves, so the run is long enough to watch the chase converge.
+  // one step per tick until both hit the ceiling — and then they stop, because the
+  // recompute that yields the distance the leaf already had writes nothing and
+  // notifies nothing (`leaves_scheduled_tick`; vanilla's `LevelChunk.setBlockState`
+  // no-op, which the tool's header cites). This scene pins both halves of that:
+  // the chase, and the tick where it ends, so the run is long enough to watch the
+  // queue drain and stay drained.
   Scene blob{"blob", floor(kFloorY, -2, 3, -2, 2, "minecraft:stone")};
   add(&blob.blocks, 0, kAirY, 0, "minecraft:oak_log");
   add(&blob.blocks, 1, kAirY, 0, "minecraft:oak_leaves");
@@ -309,10 +311,11 @@ struct RecordedRun {
 // `one_fire` and `two_chunks` are the ordinary case (one fire's clock, and two
 // fires in two chunks); `wood` is the flammable world where a fire spreads,
 // burns out and reaches a leaf through its own write; `trunk` is a chop that
-// settles; `blob` is the same chop where the leaves are adjacent, which never
-// settles; `stale` is the entry whose block is gone by the time it comes due; and
-// `relight` schedules the same position twice, which the queue rewrites rather
-// than stacking.
+// settles in one pass; `blob` is the same chop where the leaves are adjacent, so
+// they chase each other up to the ceiling and settle on the tick whose recompute
+// changes nothing; `stale` is the entry whose block is gone by the time it comes
+// due; and `relight` schedules the same position twice, which the queue rewrites
+// rather than stacking.
 std::vector<RecordedRun> build_runs() {
   std::vector<RecordedRun> runs;
   runs.push_back(RecordedRun{"one_fire", "platform", 128, 1, false, {{0, true, 2, kAirY, 2}}});
@@ -320,7 +323,10 @@ std::vector<RecordedRun> build_runs() {
                              {{0, true, 1, kAirY, 2}, {0, true, 21, kAirY, 2}}});
   runs.push_back(RecordedRun{"wood", "wood", 200, 2, false, {{0, true, 2, kAirY, 2}}});
   runs.push_back(RecordedRun{"trunk", "trunk", 12, 4, true, {{0, false, 0, kAirY, 0}}});
-  runs.push_back(RecordedRun{"blob", "blob", 10, 8, false, {{0, false, 0, kAirY, 0}}});
+  // The chase's seven recomputes (tick 1's dispatch and six neighbours' worth of
+  // layers after it), then the ticks that find nothing due: `min_due` is the last
+  // tick the chase reaches, and the queue must be empty at the end of the run.
+  runs.push_back(RecordedRun{"blob", "blob", 10, 7, true, {{0, false, 0, kAirY, 0}}});
   // The doused fire: placed, then removed four ticks later, so the entry it
   // scheduled is still pending when the tick comes due and the dispatch has to
   // drop it.
@@ -651,11 +657,12 @@ std::string meta_text(int64_t seed, const std::vector<RecordedRun>& runs,
       "# `advance()` each), `schedules`/`due`/`drops`/`writes`/`reads` are the counts\n"
       "# of those trace rows, `draws`/`units` the two halves of the recorded stream\n"
       "# (integer and float draws) and `endPending`/`endChunks` the queue's own state\n"
-      "# after the last tick — a fire that survives is still pending, a settled chop\n"
-      "# is zero, and `blob` (two adjacent leaves whose log is gone) is still pending\n"
-      "# because the two keep rescheduling each other; see the tool's header on\n"
-      "# `write_and_notify` and on `LevelChunk.setBlockState`'s unchanged-state early\n"
-      "# return. `rows` is the trace's length.\n"
+      "# after the last tick — a fire that survives is still pending, and a settled\n"
+      "# chop is zero, `blob` (two adjacent leaves whose log is gone) included: its\n"
+      "# last recompute changes nothing, and a write that changes nothing is skipped\n"
+      "# the way `LevelChunk.setBlockState`'s unchanged-state early return skips it\n"
+      "# (the tool's header has the branch and its history). `rows` is the trace's\n"
+      "# length.\n"
       "#\n"
       "# seed\trun\tscene\tticks\tschedules\tdue\tdrops\twrites\treads\tunits\tdraws"
       "\tendNow\tendPending\tendChunks\trows\n";

@@ -41,6 +41,15 @@ double expected_deviation(int32_t octave_span) {
   return 0.1 * (1.0 + 1.0 / static_cast<double>(octave_span + 1));
 }
 
+// A null amplitude list can only mean "no octaves" — every loop over `count`
+// below indexes it, and callers that pass null with a positive count used to
+// dereference it. Reading zero keeps the octave count (which is what shapes the
+// random stream) and marks every octave absent, the same answer an all-zero
+// list gives.
+inline double amplitude_at(const double* amplitudes, int index) {
+  return amplitudes != nullptr ? amplitudes[index] : 0.0;
+}
+
 }  // namespace
 
 void wg_skip_octave(WgRandom& random) { random.consume_count(262); }
@@ -110,15 +119,17 @@ double WgImprovedNoise::sample_and_lerp(int x, int y, int z, double xr, double y
 }
 
 WgPerlinNoise::WgPerlinNoise(WgRandom& random, int32_t first_octave, const double* amplitudes,
-                             int count, bool use_new_initialization)
-    : amplitudes_(amplitudes), count_(count) {
+                             int count, bool use_new_initialization) {
+  count_ = count;
+  if (amplitudes != nullptr && count > 0)
+    amplitudes_.assign(amplitudes, amplitudes + count);
   levels_.resize(static_cast<size_t>(count));
   present_.assign(static_cast<size_t>(count), 0);
   const int32_t zero_octave_index = -first_octave;
   if (use_new_initialization) {
     WgPositionalFactory positional = random.fork_positional();
     for (int i = 0; i < count; ++i) {
-      if (amplitudes[i] == 0.0) continue;
+      if (amplitude_at(amplitudes, i) == 0.0) continue;
       const int32_t octave = first_octave + i;
       WgRandom octave_random = positional.from_hash_of("octave_" + std::to_string(octave));
       levels_[static_cast<size_t>(i)].init(octave_random);
@@ -132,13 +143,13 @@ WgPerlinNoise::WgPerlinNoise(WgRandom& random, int32_t first_octave, const doubl
     zero_octave.init(random);
     if (zero_octave_index >= 0 && zero_octave_index < count) {
       levels_[static_cast<size_t>(zero_octave_index)] = zero_octave;
-      if (amplitudes[zero_octave_index] != 0.0) {
+      if (amplitude_at(amplitudes, zero_octave_index) != 0.0) {
         present_[static_cast<size_t>(zero_octave_index)] = 1;
       }
     }
     for (int i = zero_octave_index - 1; i >= 0; --i) {
       if (i < count) {
-        if (amplitudes[i] != 0.0) {
+        if (amplitude_at(amplitudes, i) != 0.0) {
           levels_[static_cast<size_t>(i)].init(random);
           present_[static_cast<size_t>(i)] = 1;
           continue;
@@ -165,7 +176,7 @@ double WgPerlinNoise::get_value(double x, double y, double z, double y_scale,
           levels_[static_cast<size_t>(i)].noise(wrap(x * factor), wrap(y * factor),
                                                 wrap(z * factor), y_scale * factor,
                                                 y_fudge * factor);
-      value += amplitudes_[i] * noise_value * value_factor;
+      value += amplitudes_[static_cast<size_t>(i)] * noise_value * value_factor;
     }
     factor *= 2.0;
     value_factor /= 2.0;
@@ -181,7 +192,17 @@ const WgImprovedNoise* WgPerlinNoise::octave_noise(int i) const {
 }
 
 double WgPerlinNoise::wrap(double x) {
-  return x - static_cast<double>(wg_lfloor(x / 3.3554432e7 + 0.5)) * 3.3554432e7;
+  // The fold is the identity for |x| < half a cell: `x / 2^25 + 0.5` is then in
+  // [0, 1), so `lfloor` is 0 and the subtraction changes nothing. A generated
+  // column is sampled within a few thousand blocks of the origin and the
+  // overworld's octave factors are small powers of two, so this is the path
+  // essentially every octave takes — and it removes the division and the floor
+  // the old form paid three times per octave. Larger coordinates take the same
+  // guarded fold as before.
+  constexpr double kWrapCell = 3.3554432e7;  // 2^25, as in `PerlinNoise.wrap`
+  constexpr double kHalfCell = kWrapCell / 2.0;
+  if (x > -kHalfCell && x < kHalfCell) return x;
+  return x - static_cast<double>(wg_lfloor(x / kWrapCell + 0.5)) * kWrapCell;
 }
 
 void WgNormalNoise::init(WgRandom& random, int32_t first_octave, const double* amplitudes,
@@ -191,9 +212,17 @@ void WgNormalNoise::init(WgRandom& random, int32_t first_octave, const double* a
   int32_t min_octave = std::numeric_limits<int32_t>::max();
   int32_t max_octave = std::numeric_limits<int32_t>::min();
   for (int i = 0; i < count; ++i) {
-    if (amplitudes[i] == 0.0) continue;
+    if (amplitude_at(amplitudes, i) == 0.0) continue;
     min_octave = std::min(min_octave, static_cast<int32_t>(i));
     max_octave = std::max(max_octave, static_cast<int32_t>(i));
+  }
+  // No octave has a non-zero amplitude: every term `get_value` sums is zero,
+  // so the answer is zero whatever the factor, and the span above is still the
+  // two sentinels — subtracting them would overflow. Leave the factor at zero
+  // rather than divide by a span that does not exist.
+  if (min_octave > max_octave) {
+    value_factor_ = 0.0;
+    return;
   }
   // The span is measured in *amplitude-list* indices, not octave numbers.
   value_factor_ = 0.16666666666666666 / expected_deviation(max_octave - min_octave);

@@ -178,14 +178,14 @@ struct SeamPinnedSky {
 // Both columns are exact above their own surface and neither has a brighter
 // cell: the pass seeds only its own sources. Everything counted is spill that
 // enters across a chunk border from a neighbour's source, so it is concentrated
-// on the edge — 117 of the ocean column's 169 cells and 151 of the land
-// column's 313 — with the rest up to 14 blocks in, where the spill had reach.
+// on the edge — 117 of the ocean column's 167 cells and 139 of the land
+// column's 296 — with the rest up to 14 blocks in, where the spill had reach.
 // The ocean is not exact here because the decorated ring is not the all-water
 // ring the carved-stage measurement assumed: obstruction and emitters now stand
 // within the 15-block reach. The worst shortfall on either is 8 levels.
 inline constexpr SeamPinnedSky kPinnedSky[] = {
-    {0, 0, 98135, 0, 169, 117, 52, 0},    // ocean, decorated ring
-    {-1, -1, 97991, 0, 313, 151, 162, 0}, // land, decorated ring
+    {0, 0, 98137, 0, 167, 117, 50, 0},    // ocean, decorated ring
+    {-1, -1, 98008, 0, 296, 139, 157, 0}, // land, decorated ring
 };
 
 // Across both pinned columns: the local pass never writes more light than the

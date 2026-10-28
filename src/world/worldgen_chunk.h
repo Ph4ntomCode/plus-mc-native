@@ -208,6 +208,26 @@ private:
   std::array<BiomeMemoEntry, kBiomeMemoSlots> biome_memo_{};
 };
 
+// `RandomState.sampler()`: the six climate router entries as one reusable
+// point sampler. Vanilla's `NoiseWiringHelper` flattens every `NoiseChunk`
+// marker out of the sampler the biome source is handed, so this graph is built
+// with `wrap_markers=false` and holds no per-chunk state: one instance can
+// answer every quart in a ring search (416k samples at the pack's 128 rings)
+// without rebuilding a `NoiseChunk` around each one.
+class WgClimateSampler {
+public:
+  explicit WgClimateSampler(const WgRandomState& state);
+
+  WgClimateTarget target_at_quart(int32_t quart_x, int32_t quart_y, int32_t quart_z);
+  const char* biome_at_quart(int32_t quart_x, int32_t quart_y, int32_t quart_z) {
+    return wg_select_biome(target_at_quart(quart_x, quart_y, quart_z));
+  }
+
+private:
+  WgChunkCursor cursor_;
+  WgDensityGraph graph_;
+};
+
 // The overworld generator, as far as the noise stage goes: a seed, and then
 // either a filled chunk or a single density read.
 class WgOverworldGenerator {
@@ -302,11 +322,15 @@ private:
   // The biome cells through one chunk's own `biome_at_quart` (the memo and the
   // graph `fill_biome_chunk` would otherwise rebuild).
   void fill_biomes_with(WgNoiseChunk& chunk, int32_t chunk_x, int32_t chunk_z,
-                        const char** out) const;
-
-  int64_t seed_ = 0;
+                        const char** out) const;  int64_t seed_ = 0;
   WgRandomState state_;
   mutable std::shared_ptr<const WgSurfaceRuleTree> surface_rules_;
 };
 
-} // namespace mc::world
+// How many point-query climate graphs this thread has built. A point query
+// reuses one marker-transparent graph, so a run of `biome_at_quart` calls
+// builds at most one; the per-query arm (`PLUSMC_BIOME_POINT_GRAPH=pre`) builds
+// one for every call. `tests/worldgen_test.cpp` pins the first number.
+uint64_t point_climate_graph_builds();
+
+}  // namespace mc::world

@@ -127,7 +127,11 @@ class WgPerlinNoise {
  private:
   std::vector<WgImprovedNoise> levels_;
   std::vector<uint8_t> present_;
-  const double* amplitudes_ = nullptr;
+  // Owned, not borrowed. Callers build the amplitude list in a local array
+  // (`place_geode`'s geode noise, `WgBlendedNoise::init`'s two limit arrays)
+  // and the noise is sampled after that scope ends; a raw pointer read the
+  // stack slot's next occupant, which differed by compiler.
+  std::vector<double> amplitudes_;
   int count_ = 0;
   double lowest_freq_input_factor_ = 0.0;
   double lowest_freq_value_factor_ = 0.0;

@@ -45,8 +45,12 @@ add_library(plusmc-core STATIC
   world/worldgen_chunk.cpp
   world/worldgen_density.cpp
   world/worldgen_feature.cpp
+  world/worldgen_fossil.cpp
+  world/worldgen_loot.cpp
   world/worldgen_noise.cpp
   world/worldgen_random.cpp
+  world/worldgen_structure.cpp
+  world/worldgen_structure_piece.cpp
   world/worldgen_surface.cpp
   world/worldgen_state.cpp
   world/mob.cpp

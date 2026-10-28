@@ -357,6 +357,31 @@ void test_noise_samples() {
   report("normal noise samples", checked);
 }
 
+// The amplitude lists are nullable by declaration (`const double*`), and the
+// constructors index them once per octave. A caller that means "no octaves"
+// hands null rather than an array of zeroes; both spellings must answer zero,
+// and the all-zero list must not reach the `max - min` span computation with
+// its two sentinels still in place (that subtraction overflows int32).
+void test_noise_null_amplitudes() {
+  WgRandom random(42);
+  WgPerlinNoise perlin(random, 0, nullptr, 4, /*use_new_initialization=*/true);
+  CHECK(perlin.get_value(1.0, 2.0, 3.0) == 0.0);
+  CHECK(perlin.octave_noise(0) == nullptr);
+
+  WgNormalNoise normal;
+  normal.init(random, 0, nullptr, 4);
+  CHECK(normal.get_value(1.0, 2.0, 3.0) == 0.0);
+
+  // The same absent-octave set spelled as an explicit zero list, through both
+  // the new-style and the legacy construction.
+  const double zeros[4] = {0.0, 0.0, 0.0, 0.0};
+  WgNormalNoise zero_normal;
+  zero_normal.init(random, 0, zeros, 4);
+  CHECK(zero_normal.get_value(1.0, 2.0, 3.0) == 0.0);
+  WgPerlinNoise zero_perlin(random, 0, zeros, 4, /*use_new_initialization=*/false);
+  CHECK(zero_perlin.get_value(1.0, 2.0, 3.0) == 0.0);
+}
+
 void test_blended_noise() {
   WgRandomState state(42);
   int checked = 0;
@@ -649,6 +674,48 @@ void test_biome_search() {
   report("biome search targets", checked);
 }
 
+// The surface stage's biome conditions compare `const char*` identity, not the
+// text; `wg_canonical_biome` is what makes that sound. Every preset name must
+// intern to one pointer from any address (the table's own literal, a fresh
+// `std::string`, the selection's answer), and a name the preset does not carry
+// must stay itself rather than silently becoming some other biome.
+void test_biome_identity() {
+  const size_t count = sizeof(kWgBiomeParameters) / sizeof(kWgBiomeParameters[0]);
+  std::vector<const char*> distinct;
+  for (size_t i = 0; i < count; ++i) {
+    const char* name = kWgBiomeParameters[i].biome;
+    const char* canonical = wg_canonical_biome(name);
+    CHECK(canonical != nullptr);
+    CHECK(std::strcmp(canonical, name) == 0);
+    // Idempotent: interning a canonical pointer answers the same pointer.
+    CHECK(wg_canonical_biome(canonical) == canonical);
+    if (std::find(distinct.begin(), distinct.end(), canonical) == distinct.end())
+      distinct.push_back(canonical);
+  }
+  CHECK(!distinct.empty());
+
+  // Equal text at a different address is the same biome. This is exactly the
+  // comparison a surface rule makes: its literal vs the manager's answer.
+  std::vector<std::string> copies;
+  copies.reserve(distinct.size());
+  for (const char* name : distinct)
+    copies.emplace_back(name);
+  for (size_t i = 0; i < distinct.size(); ++i)
+    CHECK(wg_canonical_biome(copies[i].c_str()) == distinct[i]);
+
+  // Selection answers with a canonical pointer for every target, so the rule
+  // tree's `==` can never miss for a biome it names.
+  for (const WgClimateTarget& target : biome_search_targets()) {
+    const char* biome = wg_select_biome(target);
+    CHECK(biome == wg_canonical_biome(biome));
+  }
+
+  static const char kVoidBiome[] = "minecraft:the_void";
+  CHECK(wg_canonical_biome(kVoidBiome) == kVoidBiome);
+  CHECK(wg_canonical_biome(nullptr) == nullptr);
+  report("distinct biomes", static_cast<int>(distinct.size()));
+}
+
 struct BiomeChunkCase {
   const char* file;
   int32_t chunk_x;
@@ -667,6 +734,7 @@ void test_biome_chunks() {
   const BiomeChunkCase cases[] = {{"biomes_seed42_c0_0.tsv", 0, 0},
                                   {"biomes_seed42_c-1_-1.tsv", -1, -1}};
   WgOverworldGenerator generator(42);
+  const uint64_t point_graphs_before = point_climate_graph_builds();
   for (const BiomeChunkCase& test_case : cases) {
     // The bulk path first (the array `fill_generated_chunk` copies from): one
     // bare graph answers the whole chunk in the chunk model's cell order.
@@ -702,17 +770,20 @@ void test_biome_chunks() {
           (static_cast<size_t>(quart_y & 3) * 4 + static_cast<size_t>(quart_z & 3)) * 4 +
           static_cast<size_t>(quart_x & 3);
       CHECK(std::string(chunk_names[section * kBiomeCellsPerSection + cell]) == biome);
-      // The single-cell wrapper `MemoryWorld` answers with, on the first few
-      // cells (it is the same graph-and-select path, one graph per call).
-      if (checked < 3) {
-        CHECK(std::string(generator.biome_at_quart(quart_x, quart_y, quart_z)) == biome);
-      }
+      // The single-cell wrapper `MemoryWorld` answers with, on every cell: the
+      // point path must agree with the chunk's own fill at every quart cell,
+      // including the y-dependent cave biomes, not just a sample of three.
+      CHECK(std::string(generator.biome_at_quart(quart_x, quart_y, quart_z)) == biome);
       ++checked;
     });
     CHECK_EQ(checked, 1536);
     CHECK_EQ(ties, 0);
     report(test_case.file, checked);
   }
+  // One marker-transparent graph per thread serves every point query above;
+  // the per-query arm would build 3,072. A regression to a graph per call is
+  // what this pins (values are pinned cell for cell above).
+  CHECK(point_climate_graph_builds() - point_graphs_before <= 1);
 }
 
 // ---------------------------------------------------------------------------
@@ -1397,6 +1468,20 @@ void test_table_shape() {
   CHECK(chunk.graph().interpolator_count() > 0);
   CHECK(chunk.graph().flat_cache_count() > 0);
   CHECK(chunk.graph().cell_cache_count() == 1);
+  // `wrap_new` folds constants into the nodes that mention them. The wrapped
+  // router is a real graph, so both forms must occur: an operand absorbed into
+  // an add/mul/min/max, and at least one node that is constant outright (the
+  // zero `blend_offset` multiplying into row 28's product). The digest tests
+  // above are what promise the values did not move.
+  CHECK(chunk.graph().folded_operands() > 0);
+  CHECK(chunk.graph().folded_constants() > 0);
+  report("density folded operands", static_cast<int>(chunk.graph().folded_operands()));
+  report("density folded constants", static_cast<int>(chunk.graph().folded_constants()));
+
+  // Row 28 is `mul(blend_offset, add(...))`; the blender is empty here, so the
+  // folded product is zero at every point, exactly as the interpreted form was.
+  const WgOverworldGenerator generator(42);
+  CHECK(generator.node_value(28, 7, -20, 11) == 0.0);
 }
 
 } // namespace
@@ -1411,6 +1496,7 @@ int main(int argc, char** argv) {
   test_random_primitives();
   test_positional();
   test_noise_samples();
+  test_noise_null_amplitudes();
   test_blended_noise();
   test_router();
   test_named_functions();
@@ -1418,6 +1504,7 @@ int main(int argc, char** argv) {
   test_noise_chunks();
   test_biome_parameters();
   test_biome_search();
+  test_biome_identity();
   test_biome_chunks();
   test_surface_noise();
   test_surface_chunks();

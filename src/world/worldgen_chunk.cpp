@@ -18,6 +18,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <memory>
 
 #include "world/worldgen_math.h"
 
@@ -679,6 +680,18 @@ WgClimateTarget climate_target_at(WgDensityGraph& graph, int32_t block_x, int32_
   return wg_climate_target(value[0], value[1], value[2], value[3], value[4], value[5]);
 }
 
+} // namespace
+
+WgClimateSampler::WgClimateSampler(const WgRandomState& state)
+    : cursor_(make_cursor(1, 0, 0)), graph_(state, cursor_, /*wrap_markers=*/false) {}
+
+WgClimateTarget WgClimateSampler::target_at_quart(int32_t quart_x, int32_t quart_y,
+                                                  int32_t quart_z) {
+  return climate_target_at(graph_, quart_x * 4, quart_y * 4, quart_z * 4);
+}
+
+namespace {
+
 // The surface stage's view of one chunk. `noise_chunk` is the chunk the surface
 // stage reads `preliminarySurfaceLevel` from and the biome source samples
 // through; `fill_carved_chunk` hands the carver stage the same one, which is why
@@ -704,19 +717,59 @@ WgSurfaceChunk surface_chunk_inputs(int32_t chunk_x, int32_t chunk_z, uint8_t* o
   return inputs;
 }
 
+// A point query asks the six climate router entries at one quart-aligned block
+// origin. The caches `cachedClimateSampler` adds are a *chunk* shortcut:
+// `flat_cache` and `cache_2d` answer from the cell the point sits on (exact at
+// a quart-aligned origin), and the other three markers already fall through for
+// a bare point (`WgDensityGraph::compute`). So the marked graph is not what a
+// point query needs, and building one per query paid the whole wrap walk, the
+// cache arrays and every allocation again for each call — `MemoryWorld::
+// biome_name_at`, under its world mutex, is one such call per natural-spawn
+// position. A marker-transparent graph depends only on the seed, so one is kept
+// per thread and reused. `PLUSMC_BIOME_POINT_GRAPH=pre` is the same binary's
+// per-query arm.
+struct PointClimateGraph {
+  const WgOverworldGenerator* owner = nullptr;
+  int64_t seed = 0;
+  WgChunkCursor cursor;
+  std::unique_ptr<WgDensityGraph> graph;
+};
+
+thread_local PointClimateGraph tls_point_climate_graph;
+thread_local uint64_t tls_point_climate_graph_builds = 0;
+
 } // namespace
+
+uint64_t point_climate_graph_builds() {
+  return tls_point_climate_graph_builds;
+}
 
 WgClimateTarget WgOverworldGenerator::climate_target_at_quart(int32_t quart_x, int32_t quart_y,
                                                               int32_t quart_z) const {
-  // A one-cell chunk around the queried cell, so the wrapped graph's flat
-  // caches cover exactly the point — the same shape `interpolated_density`
-  // builds. `cachedClimateSampler` reads through caches that are chunk-local,
-  // and the biome fill only ever queries inside its own chunk.
   const int32_t block_x = quart_x * 4;
   const int32_t block_z = quart_z * 4;
-  WgChunkCursor cursor = make_cursor(1, block_x, block_z);
-  WgDensityGraph graph(state_, cursor, /*wrap_markers=*/true);
-  return climate_target_at(graph, block_x, quart_y * 4, block_z);
+  static const bool kPerQueryGraph = [] {
+    const char* text = std::getenv("PLUSMC_BIOME_POINT_GRAPH");
+    return text != nullptr && std::strcmp(text, "pre") == 0;
+  }();
+  if (kPerQueryGraph) {
+    // A one-cell chunk around the queried cell, so the wrapped graph's flat
+    // caches cover exactly the point — the same shape `interpolated_density`
+    // builds. This is the shape every query used before the per-thread graph.
+    WgChunkCursor cursor = make_cursor(1, block_x, block_z);
+    WgDensityGraph graph(state_, cursor, /*wrap_markers=*/true);
+    ++tls_point_climate_graph_builds;
+    return climate_target_at(graph, block_x, quart_y * 4, block_z);
+  }
+  PointClimateGraph& cached = tls_point_climate_graph;
+  if (cached.owner != this || cached.seed != seed_) {
+    cached.owner = this;
+    cached.seed = seed_;
+    cached.cursor = make_cursor(1, 0, 0);
+    cached.graph = std::make_unique<WgDensityGraph>(state_, cached.cursor, /*wrap_markers=*/false);
+    ++tls_point_climate_graph_builds;
+  }
+  return climate_target_at(*cached.graph, block_x, quart_y * 4, block_z);
 }
 
 const char* WgOverworldGenerator::biome_at_quart(int32_t quart_x, int32_t quart_y,

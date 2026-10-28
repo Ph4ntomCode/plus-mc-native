@@ -30,7 +30,7 @@ jobs:
       # The seam benchmark is pinned to one recorded measurement rather than to
       # whatever record is newest, so re-recording the baseline is an explicit
       # edit here as well as a new file under bench/baseline/.
-      SEAM_BASELINE: bench/baseline/2026-10-22-i5-4570-light-seam-3seeds-r2.json
+      SEAM_BASELINE: bench/baseline/2026-10-28-i5-4570-light-seam-3seeds-r2.json
     steps:
       - uses: actions/checkout@v4
 

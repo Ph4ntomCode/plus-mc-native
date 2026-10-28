@@ -18,10 +18,12 @@
 // stage is fed a noise+biome chunk, which has no surface layer, so the soil its
 // placement demands has to be constructed before the kind can be reached at
 // all), pins the ice spike on a constructed `ice_spikes` chunk and the geode on
-// a generated chunk advanced to its rarity draw, and records the kinds it still
-// does not apply
-// instead of dropping them, and is deterministic (a second fill+decorate is
-// byte-identical). It is
+// a generated chunk advanced to its rarity draw, pins the fossil kind against
+// the 26.2 server's own template-transform table and a constructed column (both
+// processor passes, the protected-block gate, the empty-corner rejection, and a
+// decorated chunk where the rarity draw lets the kind run), and records the
+// kinds it still does not apply instead of dropping them, and is deterministic
+// (a second fill+decorate is byte-identical). It is
 // *not* compared to a vanilla dump — the random sequence is this port's own,
 // which the header names — so instead it is compared to a checked-in **golden
 // dump of this runtime's own output** (`feature_meta.tsv` plus one gzipped cell
@@ -38,29 +40,39 @@
 // own application counter shows its placement ran in chunk (0,0), and every
 // state the kind can write is in the checked set of legal new states.
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <set>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <utility>
 #include <vector>
 
 #include <zlib.h>
 
+#include "world/block_tags.h"
 #include "world/chunk.h"
 #include "world/container.h" // block_property
 #include "world/generated_chunk.h"
-#include "world/registry.h"     // full_block_states, NameListBiomeTable
+#include "world/leaves.h"
 #include "world/living_entity_table.h"
+#include "world/registry.h" // full_block_states, NameListBiomeTable
 #include "world/worldgen_carver_table.h"
 #include "world/worldgen_chunk.h"
 #include "world/worldgen_feature.h"
 #include "world/worldgen_feature_table.h"
+#include "world/worldgen_fossil.h"
+#include "world/worldgen_fossil_table.h"
+#include "world/worldgen_structure.h"
+#include "world/worldgen_structure_piece.h"
+#include "world/worldgen_structure_piece_table.h"
 #include "world/worldgen_structure_table.h"
 
 using namespace mc::world;
@@ -376,8 +388,8 @@ void test_golden_decoration() {
     for (size_t x = 0; x < 16; ++x) {
       for (size_t z = 0; z < 16; ++z) {
         for (size_t y = 0; y < static_cast<size_t>(kWgHeight); ++y) {
-          const size_t i = x * (static_cast<size_t>(kWgHeight) * 16) +
-                           z * static_cast<size_t>(kWgHeight) + y;
+          const size_t i =
+              x * (static_cast<size_t>(kWgHeight) * 16) + z * static_cast<size_t>(kWgHeight) + y;
           const uint16_t code = static_cast<uint16_t>(bytes[i * 2] | (bytes[i * 2 + 1] << 8));
           const std::string want =
               code < palette.size() ? palette[code] : std::string("<bad-fixture-code>");
@@ -403,6 +415,1430 @@ void test_golden_decoration() {
   }
   CHECK_EQ(chunks, 6); // four warm chunks + the two cold ones (snow and ice)
   std::printf("  golden decoration: %zu chunks, %zu cells compared\n", chunks, cells_total);
+}
+
+// ---- the generated canopy's leaf distances ----------------------------------
+
+// A square of generated columns addressed in world coordinates. The feature
+// stage writes only into the column it decorates (`worldgen_feature.cpp`'s
+// `try_set`), so a square built chunk by chunk is exactly what a world holds,
+// and a canopy that spans a chunk border is judged with the neighbours it has
+// instead of against a column-local fiction.
+struct ChunkSquare {
+  // Row-major over the square: `(z - origin_z) * side + (x - origin_x)` chunks.
+  std::vector<const Chunk*> chunks;
+  int side = 0;
+  int origin_x = 0;
+  int origin_z = 0;
+  int min_y = 0;
+  int height = 0;
+
+  bool in_range(int y) const { return y >= min_y && y < min_y + height; }
+
+  const Chunk* chunk_at(int world_x, int world_z) const {
+    const int ci = ((world_z >> 4) - origin_z) * side + ((world_x >> 4) - origin_x);
+    if (ci < 0 || ci >= static_cast<int>(chunks.size()))
+      return nullptr;
+    const Chunk* chunk = chunks[static_cast<size_t>(ci)];
+    if (chunk == nullptr || chunk->x != (world_x >> 4) || chunk->z != (world_z >> 4))
+      return nullptr;
+    return chunk;
+  }
+
+  bool is_leaf(int x, int y, int z) const {
+    const Chunk* chunk = chunk_at(x, z);
+    return chunk != nullptr && in_range(y) &&
+           leaves_is_leaves(chunk->block_state_at(x & 15, y, z & 15).name);
+  }
+
+  bool is_anchor(int x, int y, int z) const {
+    const Chunk* chunk = chunk_at(x, z);
+    return chunk != nullptr && in_range(y) &&
+           block_has_tag(kBlockTagPreventsNearbyLeafDecay,
+                         chunk->block_state_at(x & 15, y, z & 15).name);
+  }
+};
+
+// `LeavesBlock.updateDistance`'s fixed point over a square, computed from the
+// cells alone — no stored distance is read, which is what makes it an
+// independent answer: every `#minecraft:prevents_nearby_leaf_decay` cell is a
+// source at distance 0, a leaf one step from a cell at `d` is at `d + 1`, and a
+// leaf no anchor reaches within the decay distance stays there. Indexed
+// `((y - min_y) * wide + (z - origin_z * 16)) * wide + (x - origin_x * 16)` with
+// `wide = side * 16`.
+std::vector<int> leaf_distance_fixed_point(const ChunkSquare& square) {
+  const int wide = square.side * 16;
+  const int x0 = square.origin_x * 16;
+  const int z0 = square.origin_z * 16;
+  const auto index = [&](int x, int y, int z) {
+    return static_cast<size_t>((y - square.min_y) * wide * wide + (z - z0) * wide + (x - x0));
+  };
+  std::vector<int> dist(static_cast<size_t>(wide) * wide * square.height, kLeavesDecayDistance);
+  std::vector<std::array<int, 3>> queue;
+  for (int y = square.min_y; y < square.min_y + square.height; ++y)
+    for (int z = z0; z < z0 + wide; ++z)
+      for (int x = x0; x < x0 + wide; ++x)
+        if (square.is_anchor(x, y, z)) {
+          dist[index(x, y, z)] = 0;
+          queue.push_back({x, y, z});
+        }
+  static constexpr int kSteps[6][3] = {{1, 0, 0},  {-1, 0, 0}, {0, 1, 0},
+                                       {0, -1, 0}, {0, 0, 1},  {0, 0, -1}};
+  for (size_t head = 0; head < queue.size(); ++head) {
+    const int x = queue[head][0], y = queue[head][1], z = queue[head][2];
+    const int here = dist[index(x, y, z)];
+    if (here >= kLeavesDecayDistance - 1)
+      continue;
+    for (const auto& step : kSteps) {
+      const int nx = x + step[0], ny = y + step[1], nz = z + step[2];
+      if (nx < x0 || nx >= x0 + wide || nz < z0 || nz >= z0 + wide || !square.in_range(ny))
+        continue;
+      if (!square.is_leaf(nx, ny, nz))
+        continue;
+      int& d = dist[index(nx, ny, nz)];
+      if (d <= here + 1)
+        continue;
+      d = here + 1;
+      queue.push_back({nx, ny, nz});
+    }
+  }
+  return dist;
+}
+
+// The leaf state a generated canopy carries. Vanilla reaches the propagated
+// distances from the block updates a feature's `setBlock` runs: a leaf whose
+// neighbour changed schedules `LeavesBlock.tick`, the ticks walk the distance
+// out from the trunk one layer at a time, and the chunk a server persists — and
+// streams — carries distances 1..7. This generator writes cells directly and
+// ticks nothing, so before `settle_generated_leaf_distances` every leaf a tree
+// placed kept the registry default `distance=7,persistent=false`, which
+// `leaves_decaying` answers true for: a freshly generated canopy was one every
+// random tick would eat, and its first drop woke the standing reschedule load
+// `docs/PHASE3.md` records (`docs/PHASE5.md` measures what that did to a served
+// world).
+//
+// The check is the rule replayed over the finished cells, cell for cell, from
+// this file's own breadth-first walk rather than from the settle's code. Each
+// column is judged against its *own* cells — the only cells generation can see
+// when it settles one — and the square's answer is reported beside it, because a
+// leaf whose only path to wood crosses a border is one its own column cannot
+// anchor.
+//
+// What the assertions deliberately leave alone: a leaf no anchor reaches within
+// the decay distance is decaying *by the rule* (vanilla's random tick drops it,
+// and so does this engine's), so the residual the summary line prints is not a
+// defect the generator can settle away. `docs/PHASE5.md` records its size and
+// why the shapes have it at all.
+void test_generated_canopy_distances() {
+  constexpr int kRadius = 1; // 3x3: the canopy at seed 42 (dark oak) spans borders
+  constexpr int64_t kSeed = 42;
+  const int side = 2 * kRadius + 1;
+  WgOverworldGenerator generator(kSeed);
+  std::vector<Chunk> columns;
+  for (int cz = -kRadius; cz <= kRadius; ++cz)
+    for (int cx = -kRadius; cx <= kRadius; ++cx) {
+      Chunk chunk;
+      fill_generated_chunk(generator, cx, cz, chunk);
+      decorate_generated_chunk(generator, chunk, nullptr);
+      columns.push_back(std::move(chunk));
+    }
+
+  ChunkSquare square;
+  square.side = side;
+  square.origin_x = -kRadius;
+  square.origin_z = -kRadius;
+  square.min_y = columns.front().min_section_y * 16;
+  square.height = 16 * static_cast<int>(columns.front().sections.size());
+  for (const Chunk& column : columns)
+    square.chunks.push_back(&column);
+  const std::vector<int> world_dist = leaf_distance_fixed_point(square);
+
+  long long leaves = 0;
+  long long reachable = 0;              // leaves the column's own cells reach from wood
+  long long reachable_decaying = 0;     // ... left decaying: the defect this stage had
+  long long reachable_wrong = 0;        // ... settled to something the rule does not say
+  long long unanchored = 0;             // leaves no wood reaches within the decay distance
+  long long unanchored_settled = 0;     // ... left at the decay distance, as the rule says
+  long long anchored_in_world_only = 0; // ... of those, anchored by a neighbour column
+  for (int cz = -kRadius; cz <= kRadius; ++cz)
+    for (int cx = -kRadius; cx <= kRadius; ++cx) {
+      const Chunk& chunk = columns[static_cast<size_t>((cz + kRadius) * side + (cx + kRadius))];
+      ChunkSquare column;
+      column.chunks.push_back(&chunk);
+      column.side = 1;
+      column.origin_x = cx;
+      column.origin_z = cz;
+      column.min_y = square.min_y;
+      column.height = square.height;
+      const std::vector<int> dist = leaf_distance_fixed_point(column);
+      for (int y = square.min_y; y < square.min_y + square.height; ++y)
+        for (int z = 0; z < 16; ++z)
+          for (int x = 0; x < 16; ++x) {
+            const BlockStateKey state = chunk.block_state_at(x, y, z);
+            if (!leaves_is_leaves(state.name))
+              continue;
+            ++leaves;
+            const int want = dist[static_cast<size_t>((y - square.min_y) * 256 + z * 16 + x)];
+            const int stored = leaves_distance(state);
+            if (want < kLeavesDecayDistance) {
+              ++reachable;
+              if (stored == want)
+                continue;
+              if (leaves_decaying(state))
+                ++reachable_decaying;
+              else
+                ++reachable_wrong;
+              continue;
+            }
+            ++unanchored;
+            if (stored == kLeavesDecayDistance)
+              ++unanchored_settled;
+            const int wide = side * 16;
+            if (world_dist[static_cast<size_t>((y - square.min_y) * wide * wide +
+                                               (z + kRadius * 16) * wide +
+                                               (x + kRadius * 16))] < kLeavesDecayDistance)
+              ++anchored_in_world_only;
+          }
+    }
+
+  CHECK(leaves > 1000);                 // non-vacuous: seed 42's square is a real canopy
+  CHECK(reachable > 0);
+  CHECK_EQ(reachable_decaying, 0);      // no leaf the column can anchor is left decaying
+  CHECK_EQ(reachable_wrong, 0);         // and every stored distance is the rule's own
+  CHECK_EQ(unanchored_settled, unanchored); // 7 is left only where no wood reaches
+  std::printf(
+      "  generated canopy: %lld leaves, %lld anchored and settled against the rule, "
+      "%lld/%lld residual at distance %d (%lld of them anchored only through a "
+      "neighbour column)\n",
+      leaves, reachable, unanchored, leaves, kLeavesDecayDistance, anchored_in_world_only);
+}
+
+// ---- fossils ---------------------------------------------------------------
+
+struct FossilScan {
+  int bone = 0;
+  int coal = 0;
+  int diamond = 0;
+  int other = 0;
+  int min_y = kWgMinY + kWgHeight;
+  int max_y = kWgMinY;
+  uint64_t digest = 1469598103934665603ull;
+};
+
+void scan_fossil(const Chunk& chunk, FossilScan* out) {
+  for (int x = 0; x < 16; ++x)
+    for (int z = 0; z < 16; ++z)
+      for (int y = kWgMinY; y < kWgMinY + kWgHeight; ++y) {
+        const BlockStateKey state = chunk.block_state_at(x, y, z);
+        if (state.name == "minecraft:bone_block")
+          ++out->bone;
+        else if (state.name == "minecraft:coal_ore")
+          ++out->coal;
+        else if (state.name == "minecraft:deepslate_diamond_ore")
+          ++out->diamond;
+        else
+          continue;
+        out->min_y = std::min(out->min_y, y);
+        out->max_y = std::max(out->max_y, y);
+        // The digest folds the state, not only the counts, so two placements
+        // that swap an axis or move a cell still differ.
+        for (const char c : state.name)
+          out->digest = (out->digest ^ static_cast<uint8_t>(c)) * 1099511628211ull;
+        for (const char c : state.properties)
+          out->digest = (out->digest ^ static_cast<uint8_t>(c)) * 1099511628211ull;
+        out->digest = (out->digest ^ static_cast<uint64_t>(x)) * 1099511628211ull;
+        out->digest = (out->digest ^ static_cast<uint64_t>(z)) * 1099511628211ull;
+        out->digest = (out->digest ^ static_cast<uint64_t>(y + 64)) * 1099511628211ull;
+      }
+}
+
+// A constructed column the height/empty-corner scans can read: stone through
+// `top`, air above, one biome in every section.
+void fill_fossil_chunk(Chunk& chunk, int top, const char* biome_name) {
+  // A default Chunk has no section stack; `set_block_state` cannot write into
+  // one. Build the same 24-section column `fill_generated_chunk` builds.
+  chunk.min_section_y = kWgMinY / 16;
+  chunk.sections.assign(static_cast<size_t>(kWgHeight / 16), Section{});
+  for (int i = 0; i < kWgHeight / 16; ++i) {
+    Section& section = chunk.sections[static_cast<size_t>(i)];
+    section.y = chunk.min_section_y + i;
+    section.has_blocks = true;
+    section.block_cells.assign(kBlockCellsPerSection, 0);
+    section.has_biomes = true;
+    section.biome_cells.assign(kBiomeCellsPerSection, 0);
+  }
+  for (int x = 0; x < 16; ++x)
+    for (int z = 0; z < 16; ++z) {
+      for (int y = kWgMinY; y <= top; ++y)
+        chunk.set_block_state(x, y, z, BlockStateKey{"minecraft:stone", ""});
+      for (int y = top + 1; y < kWgMinY + kWgHeight; ++y)
+        chunk.set_block_state(x, y, z, BlockStateKey{"minecraft:air", ""});
+    }
+  for (Section& section : chunk.sections) {
+    section.has_biomes = true;
+    section.biome_palette.assign(1, biome_name);
+    section.biome_cells.assign(kBiomeCellsPerSection, 0);
+  }
+}
+
+void test_fossils() {
+  // `StructureTemplate.getSize`/`getZeroPositionWithTransform` for Mirror.NONE,
+  // pinned against the values the 26.2 server's own class prints. A template
+  // 3 x 4 x 13: a quarter turn swaps the horizontal extents, and the zero
+  // position is what puts the rotated origin back over the footprint.
+  {
+    const WgFossilTransform t0 = wg_fossil_transform(3, 4, 13, 0);
+    CHECK_EQ(t0.size_x, 3);
+    CHECK_EQ(t0.size_y, 4);
+    CHECK_EQ(t0.size_z, 13);
+    CHECK_EQ(t0.zero_x, 0);
+    CHECK_EQ(t0.zero_z, 0);
+    const WgFossilTransform t1 = wg_fossil_transform(3, 4, 13, 1);
+    CHECK_EQ(t1.size_x, 13);
+    CHECK_EQ(t1.size_z, 3);
+    CHECK_EQ(t1.zero_x, 12);
+    CHECK_EQ(t1.zero_z, 0);
+    const WgFossilTransform t2 = wg_fossil_transform(3, 4, 13, 2);
+    CHECK_EQ(t2.size_x, 3);
+    CHECK_EQ(t2.size_z, 13);
+    CHECK_EQ(t2.zero_x, 2);
+    CHECK_EQ(t2.zero_z, 12);
+    const WgFossilTransform t3 = wg_fossil_transform(3, 4, 13, 3);
+    CHECK_EQ(t3.size_x, 13);
+    CHECK_EQ(t3.size_z, 3);
+    CHECK_EQ(t3.zero_x, 0);
+    CHECK_EQ(t3.zero_z, 2);
+  }
+
+  // The two configured features are fossil-kind and carry the pack's processor
+  // integrity (0.9 skeleton, 0.1 ore overlay) and protected list.
+  {
+    const WgConfiguredFeature* coal = find_by_name(
+        kWgConfiguredFeatures, std::size(kWgConfiguredFeatures), "minecraft:fossil_coal");
+    const WgConfiguredFeature* diamonds = find_by_name(
+        kWgConfiguredFeatures, std::size(kWgConfiguredFeatures), "minecraft:fossil_diamonds");
+    CHECK(coal != nullptr && diamonds != nullptr);
+    if (coal != nullptr && diamonds != nullptr) {
+      CHECK(coal->kind == WgFeatureKind::kFossil);
+      CHECK(diamonds->kind == WgFeatureKind::kFossil);
+      CHECK_EQ(coal->config, 0);
+      CHECK_EQ(diamonds->config, 1);
+    }
+    CHECK_EQ(std::size(kWgFossilTemplates), 16);
+    CHECK_EQ(std::size(kWgFossilConfigs), 2);
+    CHECK_EQ(std::size(kWgFossilRules), 1);
+    CHECK_EQ(kWgFossilConfigs[0].structure_count, 8);
+    CHECK_EQ(kWgFossilConfigs[0].max_empty_corners, 4);
+    CHECK(kWgFossilConfigs[0].structure_integrity > 0.89f &&
+          kWgFossilConfigs[0].structure_integrity < 0.91f);
+    CHECK(kWgFossilConfigs[0].overlay_integrity > 0.09f &&
+          kWgFossilConfigs[0].overlay_integrity < 0.11f);
+    CHECK(std::strcmp(kWgFossilRules[0].output.name, "minecraft:deepslate_diamond_ore") == 0);
+  }
+
+  // A stone column at y <= 60: the fossil sinks 15-24 blocks under the lowest
+  // ocean-floor column and both processor passes write. Coal is the upper
+  // variant, so its overlay is coal ore.
+  {
+    Chunk chunk;
+    fill_fossil_chunk(chunk, 60, "minecraft:plains");
+    WgRandom rng(12345);
+    const uint32_t placed = place_fossil(chunk, kWgFossilConfigs[0], rng, 8, 60, 8);
+    CHECK(placed > 0);
+    FossilScan scan;
+    scan_fossil(chunk, &scan);
+    CHECK(scan.bone > 0);
+    CHECK(scan.coal > 0);
+    CHECK_EQ(scan.diamond, 0);
+    // The seed's own answer, pinned: 58 writes, 51 bone, 4 coal, y 37..40. The
+    // template is the 5x4x5 skull (the stream picks it), sunk under the y=61
+    // ocean floor.
+    CHECK_EQ(scan.bone, 51);
+    CHECK_EQ(scan.coal, 4);
+    CHECK_EQ(scan.min_y, 37);
+    CHECK_EQ(scan.max_y, 40);
+    std::printf("  fossil coal: %zu placed, %d bone, %d coal, y=%d..%d\n",
+                static_cast<size_t>(placed), scan.bone, scan.coal, scan.min_y, scan.max_y);
+
+    // Deterministic: same seed, fresh identical column, same cells.
+    Chunk again;
+    fill_fossil_chunk(again, 60, "minecraft:plains");
+    WgRandom rng2(12345);
+    const uint32_t placed2 = place_fossil(again, kWgFossilConfigs[0], rng2, 8, 60, 8);
+    CHECK_EQ(placed2, placed);
+    FossilScan scan2;
+    scan_fossil(again, &scan2);
+    CHECK_EQ(scan2.digest, scan.digest);
+    CHECK_EQ(scan2.bone, scan.bone);
+    CHECK_EQ(scan2.coal, scan.coal);
+  }
+
+  // The diamonds variant's overlay is a `block_match` rule: every surviving
+  // overlay block becomes deepslate diamond ore.
+  {
+    Chunk chunk;
+    fill_fossil_chunk(chunk, 60, "minecraft:plains");
+    WgRandom rng(777);
+    const uint32_t placed = place_fossil(chunk, kWgFossilConfigs[1], rng, 8, 60, 8);
+    CHECK(placed > 0);
+    FossilScan scan;
+    scan_fossil(chunk, &scan);
+    CHECK(scan.bone > 0);
+    CHECK(scan.diamond > 0);
+    CHECK_EQ(scan.coal, 0);
+    CHECK_EQ(scan.bone, 34);
+    CHECK_EQ(scan.diamond, 3);
+    std::printf("  fossil diamonds: %zu placed, %d bone, %d diamond\n", static_cast<size_t>(placed),
+                scan.bone, scan.diamond);
+  }
+
+  // `features_cannot_replace`: a column of bedrock refuses every write.
+  {
+    Chunk chunk;
+    for (int x = 0; x < 16; ++x)
+      for (int z = 0; z < 16; ++z)
+        for (int y = kWgMinY; y < 60; ++y)
+          chunk.set_block_state(x, y, z, BlockStateKey{"minecraft:bedrock", ""});
+    WgRandom rng(12345);
+    CHECK_EQ(place_fossil(chunk, kWgFossilConfigs[0], rng, 8, 60, 8), 0u);
+  }
+
+  // More than `max_empty_corners_allowed` empty corners rejects the site before
+  // any template block is written.
+  {
+    Chunk chunk;
+    WgRandom rng(12345);
+    CHECK_EQ(place_fossil(chunk, kWgFossilConfigs[0], rng, 8, 60, 8), 0u);
+  }
+
+  // The decoration stage dispatches the kind: find a chunk whose
+  // `fossil_upper` rarity draw passes, decorate a constructed desert column at
+  // that coordinate, and read the bones back. This is the wire between the
+  // registry row and the template placement, not only the function below it.
+  {
+    WgOverworldGenerator generator(42);
+    int hit = -1;
+    for (int cx = 0; cx < 512 && hit < 0; ++cx) {
+      WgRandom probe = generator.state().named_random("minecraft:fossil_upper").at(cx, 3, 0);
+      if (probe.next_float() < 1.0f / 64.0f)
+        hit = cx;
+    }
+    CHECK(hit >= 0);
+    Chunk chunk;
+    chunk.x = hit;
+    chunk.z = 0;
+    // Desert is one of the biomes whose own decoration list carries the fossil
+    // features (plains does not), so the `biome` modifier can pass.
+    fill_fossil_chunk(chunk, 60, "minecraft:desert");
+    WgDecorationStats stats;
+    decorate_generated_chunk(generator, chunk, &stats);
+    CHECK(stats.applied_by_kind[static_cast<uint32_t>(WgFeatureKind::kFossil)] >= 1);
+    FossilScan scan;
+    scan_fossil(chunk, &scan);
+    CHECK(scan.bone > 0);
+    std::printf("  fossil dispatch: chunk %d applied %u fossil(s), %d bone\n", hit,
+                stats.applied_by_kind[static_cast<uint32_t>(WgFeatureKind::kFossil)], scan.bone);
+  }
+}
+
+// ---- structure placement ----------------------------------------------------
+
+const WgStructurePlacement* placement_of(const char* set_name) {
+  const WgStructureSet* set = find_by_name(kWgStructureSets, std::size(kWgStructureSets), set_name);
+  if (set == nullptr || set->placement >= std::size(kWgStructurePlacements))
+    return nullptr;
+  return &kWgStructurePlacements[set->placement];
+}
+
+// The first half of the structure slice: each set's placement config, the
+// candidate chunk `RandomSpreadStructurePlacement.getPotentialStructureChunk`
+// names, and the frequency gate `StructurePlacement.applyAdditionalChunkRestrictions`
+// puts on top of it. The field values are the pack's own; the candidate rows and
+// the gate's digests were read off the 26.2 server's own reducers (a Java probe
+// reflecting into `StructurePlacement`'s private static methods), not re-derived
+// here. The exclusion zone and the pieces themselves are the next slice.
+void test_structure_placements() {
+  CHECK_EQ(std::size(kWgStructurePlacements), 20);
+  size_t bad_index = 0;
+  for (const WgStructureSet& set : kWgStructureSets)
+    bad_index += set.placement >= std::size(kWgStructurePlacements);
+  CHECK_EQ(bad_index, 0);
+
+  // The form of every row: one set of rings, the rest random spreads, and the
+  // three frequency-gated sets the pack ships (buried treasure, mineshafts,
+  // pillager outposts) are exactly the ones with frequency < 1.
+  size_t rings = 0;
+  size_t gated = 0;
+  for (const WgStructurePlacement& placement : kWgStructurePlacements) {
+    if (std::strcmp(placement.type, "minecraft:concentric_rings") == 0) {
+      ++rings;
+      CHECK_EQ(placement.spacing, 0);
+      CHECK_EQ(placement.distance, 32);
+      CHECK_EQ(placement.spread, 3);
+      CHECK_EQ(placement.count, 128);
+      continue;
+    }
+    CHECK(std::strcmp(placement.type, "minecraft:random_spread") == 0);
+    CHECK(placement.spacing > 0);
+    CHECK(placement.separation < placement.spacing);
+    CHECK(placement.spread_type == kWgSpreadLinear || placement.spread_type == kWgSpreadTriangular);
+    CHECK(placement.frequency > 0.0f && placement.frequency <= 1.0f);
+    if (placement.frequency < 1.0f)
+      ++gated;
+  }
+  CHECK_EQ(rings, 1);
+  CHECK_EQ(gated, 3);
+
+  const WgStructurePlacement* desert = placement_of("minecraft:desert_pyramids");
+  const WgStructurePlacement* end_cities = placement_of("minecraft:end_cities");
+  const WgStructurePlacement* villages = placement_of("minecraft:villages");
+  const WgStructurePlacement* mansions = placement_of("minecraft:woodland_mansions");
+  const WgStructurePlacement* buried = placement_of("minecraft:buried_treasures");
+  const WgStructurePlacement* mineshafts = placement_of("minecraft:mineshafts");
+  const WgStructurePlacement* outposts = placement_of("minecraft:pillager_outposts");
+  const WgStructurePlacement* strongholds = placement_of("minecraft:strongholds");
+  CHECK(desert && end_cities && villages && mansions && buried && mineshafts && outposts &&
+        strongholds);
+  if (desert == nullptr || end_cities == nullptr || villages == nullptr || mansions == nullptr ||
+      buried == nullptr || mineshafts == nullptr || outposts == nullptr || strongholds == nullptr)
+    return;
+
+  // The pack's own values, including the fields the default-frequency sets use.
+  CHECK_EQ(desert->spacing, 32);
+  CHECK_EQ(desert->separation, 8);
+  CHECK_EQ(desert->salt, 14357617u);
+  CHECK_EQ(desert->spread_type, kWgSpreadLinear);
+  CHECK_EQ(end_cities->spacing, 20);
+  CHECK_EQ(end_cities->separation, 11);
+  CHECK_EQ(end_cities->spread_type, kWgSpreadTriangular);
+  CHECK_EQ(villages->spacing, 34);
+  CHECK_EQ(villages->salt, 10387312u);
+  CHECK_EQ(mansions->spacing, 80);
+  CHECK_EQ(mansions->separation, 20);
+  CHECK_EQ(mansions->spread_type, kWgSpreadTriangular);
+  CHECK_EQ(buried->frequency, 0.01f);
+  CHECK(std::strcmp(buried->frequency_reduction, "legacy_type_2") == 0);
+  CHECK_EQ(buried->locate_x, 9);
+  CHECK_EQ(buried->locate_z, 9);
+  CHECK_EQ(mineshafts->frequency, 0.004f);
+  CHECK(std::strcmp(mineshafts->frequency_reduction, "legacy_type_3") == 0);
+  CHECK_EQ(outposts->frequency, 0.2f);
+  CHECK(std::strcmp(outposts->exclusion_set, "minecraft:villages") == 0);
+  CHECK_EQ(outposts->exclusion_chunks, 10);
+  CHECK(std::strcmp(strongholds->type, "minecraft:concentric_rings") == 0);
+  CHECK(std::strcmp(strongholds->preferred_biomes, "#minecraft:stronghold_biased_to") == 0);
+
+  // `Math.floorDiv` on negative chunk coordinates, which is what puts chunk -1
+  // in region -1 rather than region 0.
+  CHECK_EQ(wg_structure_floor_div(0, 32), 0);
+  CHECK_EQ(wg_structure_floor_div(31, 32), 0);
+  CHECK_EQ(wg_structure_floor_div(32, 32), 1);
+  CHECK_EQ(wg_structure_floor_div(-1, 32), -1);
+  CHECK_EQ(wg_structure_floor_div(-32, 32), -1);
+  CHECK_EQ(wg_structure_floor_div(-33, 32), -2);
+
+  // The candidate rows. A spacing square is named by any chunk inside it, so
+  // the inputs are chunk coordinates that floor-divide to the region the probe
+  // read; the expected start is the probe's own answer.
+  struct Pin {
+    const WgStructurePlacement* placement;
+    int64_t seed;
+    int32_t chunk_x, chunk_z;
+    int32_t want_x, want_z;
+  };
+  const Pin pins[] = {
+      {desert, 42, 0, 0, 1, 7},
+      {desert, 42, 40, 100, 37, 101},   // region (1,3)
+      {desert, 42, -40, 100, -51, 112}, // region (-2,3)
+      {end_cities, 42, 0, 0, 7, 3},
+      {end_cities, 42, 100, -1, 103, -16}, // region (5,-1)
+      {villages, 42, 238, 238, 262, 241},  // region (7,7)
+      {villages, 0, 0, 0, 15, 2},
+      {villages, -12345, -102, 68, -94, 69}, // region (-3,2)
+      {mansions, 42, 160, -320, 170, -288},  // region (2,-4)
+      {placement_of("minecraft:nether_fossils"), 42, 200, -14, 200, -14},
+      {placement_of("minecraft:nether_complexes"), -1, -27, -27, -24, -8},
+  };
+  for (const Pin& pin : pins) {
+    CHECK(pin.placement != nullptr);
+    if (pin.placement == nullptr)
+      continue;
+    const WgStructureChunk got =
+        wg_structure_candidate(pin.seed, *pin.placement, pin.chunk_x, pin.chunk_z);
+    CHECK_EQ(got.x, pin.want_x);
+    CHECK_EQ(got.z, pin.want_z);
+  }
+
+  // A candidate is inside its spacing square and leaves the separation margin
+  // empty, for every random-spread row and both signs of region.
+  size_t checked = 0;
+  for (const WgStructurePlacement& placement : kWgStructurePlacements) {
+    if (placement.spacing == 0)
+      continue;
+    for (int32_t region : {-3, 0, 4}) {
+      const int32_t chunk = region * static_cast<int32_t>(placement.spacing);
+      const WgStructureChunk got = wg_structure_candidate(1337, placement, chunk, chunk);
+      CHECK(got.x >= region * placement.spacing);
+      CHECK(got.x < region * placement.spacing + placement.spacing - placement.separation);
+      CHECK(got.z >= region * placement.spacing);
+      CHECK(got.z < region * placement.spacing + placement.spacing - placement.separation);
+      ++checked;
+    }
+  }
+  CHECK_EQ(checked, (std::size(kWgStructurePlacements) - 1) * 3);
+
+  // The frequency gate, against the 26.2 server's four reducers. A gate that
+  // drew from the wrong seeded source, used `next(31)` where vanilla uses a
+  // float, or read the pillager row per chunk instead of per 16-chunk region
+  // would move the digest without changing any field above.
+  constexpr int32_t kCoords[] = {-41, -35, -29, -23, -17, -11, -5, 1, 7, 13, 19, 25, 31, 37, 41};
+  const auto frequency_digest = [&kCoords](const WgStructurePlacement& placement, int64_t seed,
+                                           size_t* passed) {
+    uint64_t digest = 1469598103934665603ull;
+    *passed = 0;
+    for (int32_t x : kCoords) {
+      for (int32_t z : kCoords) {
+        const bool pass = wg_structure_passes_frequency(seed, placement, x, z);
+        if (pass)
+          ++*passed;
+        digest = (digest ^ (pass ? 1u : 0u)) * 1099511628211ull;
+      }
+    }
+    return digest;
+  };
+
+  // `default` (`probabilityReducer`) is not used by a gated pack row, so its
+  // row is the probe's own combination over the real `minecraft:buried_treasures`
+  // fields with the method and frequency swapped.
+  WgStructurePlacement default_row = *buried;
+  default_row.frequency = 0.2f;
+  default_row.frequency_reduction = "default";
+  default_row.salt = 20083232u;
+  struct GatePin {
+    const WgStructurePlacement* placement;
+    int64_t seed;
+    size_t passed;
+    uint64_t digest;
+  };
+  const GatePin gates[] = {
+      {&default_row, 42, 23, 0x5608976019b9a2aeull},
+      {&default_row, -1, 28, 0x0725e110d2cbfc53ull},
+      {&default_row, 1234567890123LL, 66, 0x40fcd755062a104dull},
+      {outposts, 42, 75, 0xb1286fffbd26c888ull},
+      {outposts, -1, 32, 0xa0180e68ec8fcef3ull},
+      {outposts, 1234567890123LL, 42, 0x9ded507a1c0a45b7ull},
+      {buried, 42, 3, 0x5c0f0436cb625b60ull},
+      {buried, -1, 5, 0x8125f731927886beull},
+      {buried, 1234567890123LL, 1, 0xfda0efdc997173d8ull},
+      {mineshafts, 42, 2, 0xdbebcce4e2d4e4b1ull},
+      {mineshafts, -1, 3, 0x95db259009a2af9eull},
+      {mineshafts, 1234567890123LL, 0, 0x46edff2e6e288f19ull},
+  };
+  for (const GatePin& gate : gates) {
+    size_t passed = 0;
+    CHECK_EQ(frequency_digest(*gate.placement, gate.seed, &passed), gate.digest);
+    CHECK_EQ(passed, gate.passed);
+  }
+
+  // The same three gated pack rows over the 16 x 16 chunk square a single
+  // pillager region covers, as the probe read them: the outpost gate answers
+  // the same way 64 times per region, and the first mineshaft chunk that passes
+  // is (4,0).
+  struct SquarePin {
+    const WgStructurePlacement* placement;
+    size_t passed;
+    uint64_t digest;
+    int32_t first_x, first_z;
+  };
+  const SquarePin squares[] = {
+      {buried, 0, 0xdce53c1df8560f83ull, 0, 0},
+      {outposts, 64, 0x9fddfa39b3813bc3ull, 0, -8},
+      {mineshafts, 1, 0xc25cf66a7028b4a2ull, 4, 0},
+  };
+  for (const SquarePin& square : squares) {
+    uint64_t digest = 1469598103934665603ull;
+    size_t passed = 0;
+    int32_t first_x = 0;
+    int32_t first_z = 0;
+    bool have_first = false;
+    for (int32_t x = -8; x < 8; ++x) {
+      for (int32_t z = -8; z < 8; ++z) {
+        const bool pass = wg_structure_passes_frequency(42, *square.placement, x, z);
+        if (pass) {
+          ++passed;
+          if (!have_first) {
+            first_x = x;
+            first_z = z;
+            have_first = true;
+          }
+        }
+        digest = (digest ^ (pass ? 1u : 0u)) * 1099511628211ull;
+      }
+    }
+    CHECK_EQ(digest, square.digest);
+    CHECK_EQ(passed, square.passed);
+    CHECK_EQ(first_x, square.first_x);
+    CHECK_EQ(first_z, square.first_z);
+  }
+
+  // A row without a gate never draws: its answer is true for every chunk and
+  // seed, including the extreme ones where a hidden draw would show up as a
+  // rejection.
+  for (const WgStructurePlacement& placement : kWgStructurePlacements) {
+    if (placement.frequency < 1.0f)
+      continue;
+    for (int64_t seed : {int64_t{0}, int64_t{-1}, std::numeric_limits<int64_t>::min()}) {
+      CHECK(wg_structure_passes_frequency(seed, placement, -37, 41));
+      CHECK(wg_structure_passes_frequency(seed, placement, 0, 0));
+    }
+  }
+
+  std::printf("  structure placement: %zu sets, %zu candidates, %zu gates checked\n",
+              std::size(kWgStructurePlacements), std::size(pins), std::size(gates));
+}
+
+// The exclusion zone: `StructurePlacement.isStructureChunk` on top of the
+// candidate and the gate, and `ChunkGeneratorStructureState.hasStructureChunkInRange`
+// as the zone calls it. The expected counts, digests and window answers are the
+// 26.2 server's own (`Probe8`: two `RandomSpreadStructurePlacement`s built from
+// the pack's numbers, the village set handed to the zone through `holder.direct`,
+// and `isStructureChunk` run against a hollow `ChunkGeneratorStructureState`
+// whose only live field is the seed).
+void test_structure_exclusion() {
+  const WgStructureSet* outposts = wg_structure_set_by_name("minecraft:pillager_outposts");
+  const WgStructureSet* villages = wg_structure_set_by_name("minecraft:villages");
+  CHECK(outposts != nullptr && villages != nullptr);
+  if (outposts == nullptr || villages == nullptr)
+    return;
+  const WgStructurePlacement& outpost_placement = kWgStructurePlacements[outposts->placement];
+
+  // The pack ships one zone, and it names a set this table carries.
+  size_t zoned = 0;
+  for (const WgStructureSet& set : kWgStructureSets) {
+    const WgStructurePlacement& placement = kWgStructurePlacements[set.placement];
+    if (placement.exclusion_set[0] == '\0')
+      continue;
+    ++zoned;
+    CHECK(wg_structure_set_by_name(placement.exclusion_set) != nullptr);
+    CHECK(placement.exclusion_chunks >= 1 && placement.exclusion_chunks <= 16);
+  }
+  CHECK_EQ(zoned, 1);
+  CHECK(std::strcmp(outpost_placement.exclusion_set, villages->name) == 0);
+
+  // `hasStructureChunkInRange` walks an inclusive square, and its distance is
+  // measured in whole chunks: ten chunks away answers true on either axis and
+  // on the corner, eleven does not. The village start at (262, 241) is the one
+  // the candidate pins in the test above; the answers are the server's.
+  const WgStructureChunk village_start =
+      wg_structure_candidate(42, kWgStructurePlacements[villages->placement], 238, 238);
+  CHECK_EQ(village_start.x, 262);
+  CHECK_EQ(village_start.z, 241);
+  struct RangePin {
+    int32_t x, z;
+    bool want;
+  };
+  const RangePin range_pins[] = {
+      {262, 241, true},  // the start itself, distance 0
+      {272, 241, true},  // +10 in x
+      {273, 241, false}, // +11 in x
+      {252, 241, true},  // -10 in x
+      {251, 241, false}, // -11 in x
+      {262, 231, true},  // -10 in z
+      {262, 251, true},  // +10 in z
+      {272, 251, true},  // +10, +10
+      {272, 252, false}, // +10, +11
+      {-150, 74, true},  // the seed-42 first excluded start, ten chunks from a village
+      {-149, 74, true},
+  };
+  for (const RangePin& pin : range_pins)
+    CHECK_EQ(wg_structure_has_chunk_in_range(42, villages->name, pin.x, pin.z, 10), pin.want);
+  CHECK_EQ(wg_structure_has_chunk_in_range(42, villages->name, 262, 241, 0), true);
+  CHECK_EQ(wg_structure_has_chunk_in_range(42, villages->name, 263, 241, 0), false);
+  CHECK_EQ(wg_structure_has_chunk_in_range(42, "minecraft:not_a_set", 0, 0, 10), false);
+
+  // The zone's effect over a 320 x 320 chunk grid, three seeds. `raw` counts the
+  // chunks the candidate and the gate alone accept; `final` what survives the
+  // exclusion scan. The digest is over `final`, so a scan that used an exclusive
+  // bound, the wrong distance or the wrong other set would move it.
+  struct GridPin {
+    int64_t seed;
+    size_t raw, final_count, excluded;
+    uint64_t digest;
+    int32_t first_x, first_z;
+  };
+  const GridPin grids[] = {
+      {42, 17, 8, 9, 0xd7ecf18cc6e35c41ull, -160, 74},
+      {-1, 13, 10, 3, 0x77c706713a974ae3ull, -128, -50},
+      {1234567890123LL, 19, 12, 7, 0xb967d8aad246b4dull, -122, 141},
+  };
+  for (const GridPin& grid : grids) {
+    uint64_t digest = 1469598103934665603ull;
+    size_t raw = 0;
+    size_t final_count = 0;
+    size_t excluded = 0;
+    int32_t first_x = 0;
+    int32_t first_z = 0;
+    bool have_first = false;
+    for (int32_t x = -160; x < 160; ++x) {
+      for (int32_t z = -160; z < 160; ++z) {
+        const bool is_final = wg_structure_is_chunk(grid.seed, *outposts, x, z);
+        const WgStructureChunk candidate =
+            wg_structure_candidate(grid.seed, outpost_placement, x, z);
+        const bool is_raw = candidate.x == x && candidate.z == z &&
+                            wg_structure_passes_frequency(grid.seed, outpost_placement, x, z);
+        if (is_raw)
+          ++raw;
+        if (is_final) {
+          ++final_count;
+          // Every surviving start is clear of every village start, which is the
+          // one thing the zone promises.
+          CHECK(!wg_structure_has_chunk_in_range(grid.seed, villages->name, x, z, 10));
+        }
+        if (is_raw && !is_final) {
+          ++excluded;
+          if (!have_first) {
+            first_x = x;
+            first_z = z;
+            have_first = true;
+          }
+        }
+        digest = (digest ^ (is_final ? 1ull : 0ull)) * 1099511628211ull;
+      }
+    }
+    CHECK_EQ(raw, grid.raw);
+    CHECK_EQ(final_count, grid.final_count);
+    CHECK_EQ(excluded, grid.excluded);
+    CHECK_EQ(digest, grid.digest);
+    CHECK_EQ(first_x, grid.first_x);
+    CHECK_EQ(first_z, grid.first_z);
+    // The zone does something on every seed, not only on paper.
+    CHECK(grid.excluded > 0);
+  }
+
+  // A concentric-ring row has no per-chunk answer from a seed alone: its starts
+  // are the ring list, which needs the biome source. "The candidate is this
+  // chunk" would claim every stronghold chunk, so the answer is false rather
+  // than a wrong true; `WgStructurePlacementState` answers it with the list.
+  const WgStructureSet* strongholds = wg_structure_set_by_name("minecraft:strongholds");
+  CHECK(strongholds != nullptr);
+  if (strongholds != nullptr)
+    CHECK(!wg_structure_is_chunk(42, *strongholds, 0, 0));
+
+  std::printf("  structure exclusion: %zu grids, %zu window answers\n", std::size(grids),
+              std::size(range_pins));
+}
+
+// The start-chunk biome test and the stronghold ring list. The expected ring
+// chunks, digests and biome answers are the 26.2 server's own: a probe boots
+// the pack's registries and runs the game's `generateRingPositions`/`RTree`
+// over the pack's own parameter list, clearing `RTree.lastResult` before every
+// sample so the answer is the cold (port-reproducible) one; it asks
+// `Structure.isValidBiome` at the same generation points this test uses.
+void test_structure_biomes_and_rings() {
+  CHECK_EQ(std::size(kWgStructureBiomes), 294);
+  CHECK_EQ(std::size(kWgRingPreferredBiomes), 38);
+
+  const WgStructure* stronghold = wg_structure_by_name("minecraft:stronghold");
+  const WgStructure* ancient_city = wg_structure_by_name("minecraft:ancient_city");
+  const WgStructure* desert_pyramid = wg_structure_by_name("minecraft:desert_pyramid");
+  const WgStructure* trial_chambers = wg_structure_by_name("minecraft:trial_chambers");
+  const WgStructure* outpost = wg_structure_by_name("minecraft:pillager_outpost");
+  const WgStructure* village_plains = wg_structure_by_name("minecraft:village_plains");
+  CHECK(stronghold && ancient_city && desert_pyramid && trial_chambers && outpost &&
+        village_plains);
+  if (stronghold == nullptr || ancient_city == nullptr || desert_pyramid == nullptr ||
+      trial_chambers == nullptr || outpost == nullptr || village_plains == nullptr)
+    return;
+
+  // The pack's resolved sets: the four counts the probe's own `HolderSet`s
+  // report, and the form every row has to keep (sorted, unique, in range).
+  CHECK_EQ(stronghold->biome_count, 55);
+  CHECK_EQ(trial_chambers->biome_count, 54);
+  CHECK_EQ(outpost->biome_count, 12);
+  CHECK_EQ(ancient_city->biome_count, 1);
+  CHECK_EQ(desert_pyramid->biome_count, 1);
+  CHECK_EQ(village_plains->biome_count, 2);
+  size_t biome_total = 0;
+  for (const WgStructure& structure : kWgStructures) {
+    CHECK(structure.biome_offset + structure.biome_count <= std::size(kWgStructureBiomes));
+    for (uint32_t i = 0; i < structure.biome_count; ++i) {
+      const char* name = kWgStructureBiomes[structure.biome_offset + i];
+      if (i > 0)
+        CHECK(std::strcmp(kWgStructureBiomes[structure.biome_offset + i - 1], name) < 0);
+    }
+    biome_total += structure.biome_count;
+  }
+  CHECK_EQ(biome_total, std::size(kWgStructureBiomes));
+  CHECK(wg_structure_biome_allowed(*stronghold, "minecraft:deep_dark"));
+  CHECK(wg_structure_biome_allowed(*stronghold, "minecraft:warm_ocean"));
+  CHECK(!wg_structure_biome_allowed(*stronghold, "minecraft:nether_wastes"));
+  CHECK(wg_structure_biome_allowed(*ancient_city, "minecraft:deep_dark"));
+  CHECK(!wg_structure_biome_allowed(*ancient_city, "minecraft:plains"));
+  CHECK(wg_structure_biome_allowed(*village_plains, "minecraft:meadow"));
+  CHECK(!wg_structure_biome_allowed(*village_plains, "minecraft:desert"));
+
+  // `ChunkGeneratorStructureState.createForNormal` keeps only sets with a
+  // biome the overworld source can produce: 17 of the pack's 20.
+  size_t available = 0;
+  for (const WgStructureSet& set : kWgStructureSets)
+    available += wg_structure_set_has_biomes(set) ? 1 : 0;
+  CHECK_EQ(available, 17);
+  CHECK(!wg_structure_set_has_biomes(*wg_structure_set_by_name("minecraft:end_cities")));
+  CHECK(!wg_structure_set_has_biomes(*wg_structure_set_by_name("minecraft:nether_complexes")));
+
+  // The raw `RandomState.sampler()` path: these are the probe's own
+  // `MultiNoiseBiomeSource.getNoiseBiome` answers at the same quart cells.
+  WgOverworldGenerator generator(42);
+  WgClimateSampler sampler(generator.state());
+  struct BiomePin {
+    int32_t x, y, z;
+    const char* biome;
+  };
+  const BiomePin biomes[] = {
+      {0, 0, 0, "minecraft:lush_caves"},       {0, 64, 0, "minecraft:dark_forest"},
+      {8, 64, 8, "minecraft:river"},           {4192, 0, 3856, "minecraft:warm_ocean"},
+      {100, 64, 100, "minecraft:dark_forest"}, {1000, 62, 1000, "minecraft:ocean"},
+      {-1000, 62, -1000, "minecraft:river"},   {2000, -30, 2000, "minecraft:lush_caves"},
+  };
+  for (const BiomePin& pin : biomes) {
+    CHECK(std::strcmp(sampler.biome_at_quart(pin.x >> 2, pin.y >> 2, pin.z >> 2), pin.biome) == 0);
+  }
+
+  // `Structure.isValidBiome` over 34 structures at the same eight points, in
+  // the table's sorted order. The digest is the probe's answer bits.
+  uint64_t biome_mask_digest = 1469598103934665603ull;
+  for (const BiomePin& pin : biomes) {
+    for (const WgStructure& structure : kWgStructures) {
+      const bool valid = wg_structure_start_biome_is_valid(sampler, structure, pin.x, pin.y, pin.z);
+      biome_mask_digest = (biome_mask_digest ^ (valid ? 1ull : 0ull)) * 1099511628211ull;
+    }
+  }
+  CHECK_EQ(biome_mask_digest, 1544909500894453941ull);
+  CHECK(wg_structure_start_biome_is_valid(sampler, *stronghold, 0, 0, 0));
+  CHECK(wg_structure_start_biome_is_valid(sampler, *stronghold, 4192, 0, 3856));
+  CHECK(!wg_structure_start_biome_is_valid(sampler, *ancient_city, 0, 0, 0));
+  CHECK(wg_structure_start_biome_is_valid(sampler, *trial_chambers, 1000, 62, 1000));
+  CHECK(wg_structure_start_biome_is_valid(sampler, *wg_structure_by_name("minecraft:shipwreck"),
+                                          1000, 62, 1000));
+  CHECK(!wg_structure_start_biome_is_valid(sampler, *wg_structure_by_name("minecraft:shipwreck"), 0,
+                                           64, 0));
+
+  const WgStructureSet* strongholds = wg_structure_set_by_name("minecraft:strongholds");
+  const WgStructureSet* villages = wg_structure_set_by_name("minecraft:villages");
+  CHECK(strongholds != nullptr && villages != nullptr);
+  if (strongholds == nullptr || villages == nullptr)
+    return;
+  const uint32_t ring_index = strongholds->placement;
+  const WgStructurePlacement& ring_placement = kWgStructurePlacements[ring_index];
+
+  const auto digest_of = [](const std::vector<WgStructureChunk>& list) {
+    uint64_t hash = 1469598103934665603ull;
+    for (const WgStructureChunk& chunk : list) {
+      hash = (hash ^ static_cast<uint64_t>(static_cast<int64_t>(chunk.x))) * 1099511628211ull;
+      hash = (hash ^ static_cast<uint64_t>(static_cast<int64_t>(chunk.z))) * 1099511628211ull;
+    }
+    return hash;
+  };
+
+  // Seed 42's list, first eight chunks and the whole-list digest, read off the
+  // server's own `generateRingPositions`. The list is 128 strongholds.
+  const std::vector<WgStructureChunk> rings42 =
+      wg_structure_ring_positions(42, ring_placement, sampler);
+  CHECK_EQ(rings42.size(), 128);
+  const WgStructureChunk first_eight[] = {
+      {-25, -141}, {107, 48},   {-121, 96}, {324, 13},
+      {170, 312},  {-170, 289}, {-288, -5}, {-142, -261},
+  };
+  for (size_t i = 0; i < std::size(first_eight) && i < rings42.size(); ++i) {
+    CHECK_EQ(rings42[i].x, first_eight[i].x);
+    CHECK_EQ(rings42[i].z, first_eight[i].z);
+  }
+  // The probe clears `Climate.RTree.lastResult` before every sample, i.e. it
+  // pins the server's *cold* search. The live tree's thread-local warm start
+  // makes its own `getRingPositionsFor` depend on the async task history (six
+  // seed-42 positions move by one chunk); `wg_select_biome` is the cold search,
+  // so the cold list is the deterministic answer this port can — and does —
+  // reproduce. The warm-start divergence is named in docs/PHASE4.md.
+  CHECK(digest_of(rings42) == 6426093696122114914ull);
+  // Determinism: the same seed and sampler rebuild the same list.
+  CHECK(digest_of(wg_structure_ring_positions(42, ring_placement, sampler)) == digest_of(rings42));
+
+  // Every ring point is accepted by the placement state and by the start
+  // biome test at the stronghold's generation point (the chunk's min corner at
+  // y = 0), and a non-ring chunk is not.
+  WgStructurePlacementState state(generator);
+  CHECK_EQ(state.seed(), 42);
+  const std::vector<WgStructureChunk>& cached = state.ring_positions(ring_index);
+  CHECK_EQ(cached.size(), rings42.size());
+  CHECK(digest_of(cached) == digest_of(rings42));
+  CHECK(&state.ring_positions(ring_index) == &cached);
+  for (const WgStructureChunk& chunk : cached) {
+    CHECK(state.is_structure_chunk(*strongholds, chunk.x, chunk.z));
+    CHECK(wg_structure_start_biome_is_valid(sampler, *stronghold, chunk.x * 16, 0, chunk.z * 16));
+    CHECK(state.has_structure_chunk_in_range(strongholds->name, chunk.x, chunk.z, 0));
+  }
+  CHECK(!state.is_structure_chunk(*strongholds, 0, 0));
+  CHECK(!state.is_structure_chunk(*strongholds, 1, 0));
+  CHECK(state.has_structure_chunk_in_range(strongholds->name, rings42[0].x, rings42[0].z, 0));
+  CHECK(!state.has_structure_chunk_in_range(strongholds->name, -3000, -3000, 3));
+  CHECK(!state.is_structure_chunk(*strongholds, rings42[0].x + 1, rings42[0].z));
+  CHECK(!state.is_structure_chunk(*strongholds, rings42[0].x, rings42[0].z + 1));
+
+  // The free seed-only functions keep answering false for a ring row (they have
+  // no biome source); the state is the one that carries the list.
+  CHECK(!wg_structure_is_chunk(42, *strongholds, rings42[0].x, rings42[0].z));
+  CHECK(!wg_structure_has_chunk_in_range(42, strongholds->name, rings42[0].x, rings42[0].z, 0));
+
+  // The random-spread half through the state is the free function's answer.
+  for (int32_t x = 232; x < 280; x += 7) {
+    for (int32_t z = 232; z < 280; z += 7)
+      CHECK_EQ(state.is_structure_chunk(*villages, x, z),
+               wg_structure_is_chunk(42, *villages, x, z));
+  }
+
+  // Two more seeds' whole-list digests, from the same cold probe.
+  for (const auto& pin : {std::pair<int64_t, uint64_t>{-1, 7903115709579460572ull},
+                          std::pair<int64_t, uint64_t>{0, 1837920566000557008ull}}) {
+    WgOverworldGenerator seed_generator(pin.first);
+    WgClimateSampler seed_sampler(seed_generator.state());
+    const std::vector<WgStructureChunk> rings =
+        wg_structure_ring_positions(pin.first, ring_placement, seed_sampler);
+    CHECK_EQ(rings.size(), 128);
+    CHECK(digest_of(rings) == pin.second);
+  }
+
+  std::printf("  structure biomes: %zu structures, %zu biome names, %zu sets available\n",
+              std::size(kWgStructures), std::size(kWgStructureBiomes), available);
+  std::printf("  structure rings: %zu stronghold chunks, digest %llu\n", rings42.size(),
+              static_cast<unsigned long long>(digest_of(rings42)));
+}
+
+// ---- shipwreck pieces ------------------------------------------------------
+
+uint64_t fnv1a(std::string_view text) {
+  uint64_t hash = 0xcbf29ce484222325ull;
+  for (unsigned char byte : text) {
+    hash ^= byte;
+    hash *= 0x100000001b3ull;
+  }
+  return hash;
+}
+
+std::string state_text(const WgState& state) {
+  std::string out = state.name;
+  if (state.properties[0] != '\0') {
+    out.push_back('[');
+    out += state.properties;
+    out.push_back(']');
+  }
+  return out;
+}
+
+// The changed cells of a shipwreck application, in the scan order this test
+// uses: `x,y,z|before-name[before-props]>after-name[after-props]` per cell.
+std::string changed_cells(const Chunk& before, const Chunk& after) {
+  std::string out;
+  for (int x = 0; x < 16; ++x)
+    for (int z = 0; z < 16; ++z)
+      for (int y = kWgMinY; y < kWgMinY + kWgHeight; ++y) {
+        const BlockStateKey a = before.block_state_at(x, y, z);
+        const BlockStateKey b = after.block_state_at(x, y, z);
+        if (a == b)
+          continue;
+        out += std::to_string(x) + "," + std::to_string(y) + "," + std::to_string(z) + "|" +
+               a.name + "[" + a.properties + "]>" + b.name + "[" + b.properties + "]\n";
+      }
+  return out;
+}
+
+int changed_count(const Chunk& before, const Chunk& after) {
+  int count = 0;
+  for (int x = 0; x < 16; ++x)
+    for (int z = 0; z < 16; ++z)
+      for (int y = kWgMinY; y < kWgMinY + kWgHeight; ++y)
+        if (!(before.block_state_at(x, y, z) == after.block_state_at(x, y, z)))
+          ++count;
+  return count;
+}
+
+void test_shipwreck_pieces() {
+  // ---- the generated table ------------------------------------------------
+  struct TemplatePin {
+    const char* name;
+    int32_t size_x;
+    int32_t size_y;
+    int32_t size_z;
+    int32_t palettes;
+    int32_t blocks;
+  };
+  // Sizes, palette counts and block counts read from the 26.2 server's own
+  // `StructureTemplate` for these twenty NBT files.
+  static const TemplatePin kTemplates[] = {
+      {"minecraft:shipwreck/with_mast", 9, 21, 28, 8, 729},
+      {"minecraft:shipwreck/upsidedown_full", 9, 9, 28, 8, 601},
+      {"minecraft:shipwreck/upsidedown_fronthalf", 9, 9, 22, 8, 332},
+      {"minecraft:shipwreck/upsidedown_backhalf", 9, 9, 16, 8, 387},
+      {"minecraft:shipwreck/sideways_full", 9, 9, 28, 8, 641},
+      {"minecraft:shipwreck/sideways_fronthalf", 9, 9, 24, 8, 321},
+      {"minecraft:shipwreck/sideways_backhalf", 9, 9, 17, 8, 381},
+      {"minecraft:shipwreck/rightsideup_full", 9, 9, 28, 8, 662},
+      {"minecraft:shipwreck/rightsideup_fronthalf", 9, 9, 24, 8, 355},
+      {"minecraft:shipwreck/rightsideup_backhalf", 9, 9, 16, 8, 414},
+      {"minecraft:shipwreck/with_mast_degraded", 9, 21, 28, 8, 652},
+      {"minecraft:shipwreck/upsidedown_full_degraded", 9, 9, 28, 8, 546},
+      {"minecraft:shipwreck/upsidedown_fronthalf_degraded", 9, 9, 22, 8, 300},
+      {"minecraft:shipwreck/upsidedown_backhalf_degraded", 9, 9, 16, 8, 362},
+      {"minecraft:shipwreck/sideways_full_degraded", 9, 9, 28, 8, 583},
+      {"minecraft:shipwreck/sideways_fronthalf_degraded", 9, 9, 24, 8, 246},
+      {"minecraft:shipwreck/sideways_backhalf_degraded", 9, 9, 17, 8, 340},
+      {"minecraft:shipwreck/rightsideup_full_degraded", 9, 9, 28, 8, 619},
+      {"minecraft:shipwreck/rightsideup_fronthalf_degraded", 9, 9, 24, 8, 299},
+      {"minecraft:shipwreck/rightsideup_backhalf_degraded", 9, 9, 16, 8, 385},
+  };
+  // The table carries every piece kind's templates now, not only the ships and
+  // igloos read below: the full pack is 567, of which the first
+  // `std::size(kTemplates) + 3` are the twenty ships and the three igloo pieces.
+  CHECK_EQ(std::size(kWgPieceTemplates), 567);
+  for (size_t i = 0; i < std::size(kTemplates) && i < std::size(kWgPieceTemplates); ++i) {
+    const WgPieceTemplate& t = kWgPieceTemplates[i];
+    CHECK(std::strcmp(t.name, kTemplates[i].name) == 0);
+    CHECK_EQ(t.size_x, kTemplates[i].size_x);
+    CHECK_EQ(t.size_y, kTemplates[i].size_y);
+    CHECK_EQ(t.size_z, kTemplates[i].size_z);
+    CHECK_EQ(t.palette_count, kTemplates[i].palettes);
+    CHECK_EQ(t.block_count, kTemplates[i].blocks);
+  }
+  // The three igloo templates follow the ships, with `IglooPieces.PIVOTS` and
+  // one palette each. Their block counts are the server's own.
+  struct IglooRow {
+    const char* name;
+    int16_t sx, sy, sz;
+    int16_t px, py, pz;
+    uint16_t blocks;
+  };
+  static const IglooRow kIglooRows[] = {
+      {"minecraft:igloo/top", 7, 5, 8, 3, 5, 5, 152},
+      {"minecraft:igloo/middle", 3, 3, 3, 1, 3, 1, 15},
+      {"minecraft:igloo/bottom", 7, 6, 9, 3, 6, 7, 244},
+  };
+  CHECK_EQ(std::size(kWgIglooTemplates), std::size(kIglooRows));
+  for (size_t i = 0; i < std::size(kIglooRows); ++i) {
+    const WgPieceTemplate& t = kWgPieceTemplates[std::size(kTemplates) + i];
+    CHECK(std::strcmp(t.name, kIglooRows[i].name) == 0);
+    CHECK_EQ(t.size_x, kIglooRows[i].sx);
+    CHECK_EQ(t.size_y, kIglooRows[i].sy);
+    CHECK_EQ(t.size_z, kIglooRows[i].sz);
+    CHECK_EQ(t.pivot_x, kIglooRows[i].px);
+    CHECK_EQ(t.pivot_y, kIglooRows[i].py);
+    CHECK_EQ(t.pivot_z, kIglooRows[i].pz);
+    CHECK_EQ(t.block_count, kIglooRows[i].blocks);
+    CHECK_EQ(t.palette_count, 1u);
+  }
+  // The widest template box reaches 27 blocks west/east/north and 30 south of
+  // its source chunk's minimum corner, so a start can touch a chunk 2 away: the
+  // scan window `apply_generated_structures` uses has to be that wide. This was
+  // 1 while only the ships and igloos were in the table; the village and other
+  // jigsaw templates are what widened it.
+  CHECK_EQ(kWgPieceChunkReach, 2);
+  // The two list orders are `ShipwreckPieces`' own.
+  CHECK_EQ(std::size(kWgShipwreckOcean), 20);
+  CHECK_EQ(std::size(kWgShipwreckBeached), 11);
+  CHECK_EQ(kWgShipwreckOcean[0], 0u);   // with_mast
+  CHECK_EQ(kWgShipwreckOcean[5], 5u);   // sideways_fronthalf
+  CHECK_EQ(kWgShipwreckBeached[0], 0u); // with_mast
+  CHECK_EQ(kWgShipwreckBeached[1], 4u); // sideways_full
+
+  // Every block/palette row is inside its template, and every palette row has
+  // the same width as the block list's state range.
+  size_t bad_rows = 0;
+  for (const WgPieceTemplate& t : kWgPieceTemplates) {
+    for (uint32_t p = 0; p < t.palette_count; ++p) {
+      const WgPiecePalette& palette = kWgPiecePalettes[t.palette_offset + p];
+      if (palette.state_offset + palette.state_count > std::size(kWgPiecePaletteStates))
+        ++bad_rows;
+      for (uint32_t b = 0; b < t.block_count; ++b) {
+        const WgPieceBlock& block = kWgPieceBlocks[t.block_offset + b];
+        if (block.x < 0 || block.x >= t.size_x || block.y < 0 || block.y >= t.size_y ||
+            block.z < 0 || block.z >= t.size_z)
+          ++bad_rows;
+        if (block.state >= palette.state_count)
+          ++bad_rows;
+        const uint16_t state = kWgPiecePaletteStates[palette.state_offset + block.state];
+        if (state >= std::size(kWgPieceStates))
+          ++bad_rows;
+      }
+    }
+  }
+  CHECK_EQ(bad_rows, 0);
+
+  // The 20 x 4 pivoted boxes, pinned against the server's
+  // `StructureTemplate.getBoundingBox(position, rotation, (4,0,15), NONE)`.
+  std::string box_text;
+  const char* const kTemplatePrefix = "minecraft:shipwreck/";
+  for (const WgPieceTemplate& t : kWgPieceTemplates) {
+    const char* stem = t.name;
+    if (std::strncmp(stem, kTemplatePrefix, std::strlen(kTemplatePrefix)) != 0)
+      continue;
+    stem += std::strlen(kTemplatePrefix);
+    for (uint32_t rotation = 0; rotation < 4; ++rotation) {
+      const WgPieceBox box = wg_piece_box(t, rotation, 0, 0, 0);
+      char line[256];
+      std::snprintf(line, sizeof(line), "%s|%u|%dx%dx%d|%d,%d,%d\n", stem, rotation,
+                    box.max_x - box.min_x + 1, box.max_y - box.min_y + 1, box.max_z - box.min_z + 1,
+                    box.min_x, box.min_y, box.min_z);
+      box_text += line;
+    }
+  }
+  CHECK_EQ(fnv1a(box_text), 17061999913940596987ull);
+
+  // The 160 palettes, each sorted to the server's own block order, pinned by
+  // the digest of its `state@x,y,z` rows.
+  std::string palette_text;
+  for (const WgPieceTemplate& t : kWgPieceTemplates) {
+    const char* stem = t.name;
+    if (std::strncmp(stem, kTemplatePrefix, std::strlen(kTemplatePrefix)) != 0)
+      continue;
+    stem += std::strlen(kTemplatePrefix);
+    for (uint32_t p = 0; p < t.palette_count; ++p) {
+      const WgPiecePalette& palette = kWgPiecePalettes[t.palette_offset + p];
+      std::vector<std::string> rows;
+      rows.reserve(t.block_count);
+      for (uint32_t b = 0; b < t.block_count; ++b) {
+        const WgPieceBlock& block = kWgPieceBlocks[t.block_offset + b];
+        const WgState& state =
+            kWgPieceStates[kWgPiecePaletteStates[palette.state_offset + block.state]];
+        std::string row = state_text(state);
+        row += "@" + std::to_string(block.x) + "," + std::to_string(block.y) + "," +
+               std::to_string(block.z);
+        rows.push_back(std::move(row));
+      }
+      std::sort(rows.begin(), rows.end());
+      std::string joined;
+      for (const std::string& row : rows) {
+        if (!joined.empty())
+          joined.push_back('\n');
+        joined += row;
+      }
+      palette_text += stem;
+      palette_text.push_back('|');
+      palette_text += std::to_string(p);
+      palette_text.push_back('|');
+      palette_text += std::to_string(fnv1a(joined));
+      palette_text.push_back('\n');
+    }
+  }
+  CHECK_EQ(fnv1a(palette_text), 2865186356112623631ull);
+
+  // `BlockState.rotate` for the shipwreck vocabulary.
+  CHECK(
+      wg_piece_rotate_properties("facing=north,half=top,shape=outer_right,waterlogged=false", 1) ==
+      "facing=east,half=top,shape=outer_right,waterlogged=false");
+  CHECK(wg_piece_rotate_properties("facing=north,type=single,waterlogged=false", 2) ==
+        "facing=south,type=single,waterlogged=false");
+  CHECK(wg_piece_rotate_properties("facing=west", 3) == "facing=south");
+  CHECK(wg_piece_rotate_properties("axis=x", 1) == "axis=z");
+  CHECK(wg_piece_rotate_properties("axis=x", 2) == "axis=x");
+  CHECK(wg_piece_rotate_properties("axis=y", 3) == "axis=y");
+  // A fence's connections move with the shape: CW90 turns north into east.
+  CHECK(wg_piece_rotate_properties("east=false,north=true,south=false,waterlogged=false,west=false",
+                                   1) ==
+        "east=true,north=false,south=false,waterlogged=false,west=false");
+
+  // ---- starts, pinned against the 26.2 server -----------------------------
+  struct StartPin {
+    int64_t seed;
+    int32_t cx;
+    int32_t cz;
+    const char* structure;
+    const char* templ;
+    uint32_t rotation;
+    int32_t center_y; // `getFirstOccupiedHeight` at the chunk's middle column
+    int32_t span_x;
+    int32_t span_y;
+    int32_t span_z;
+    int32_t min_x;
+    int32_t min_y;
+    int32_t min_z;
+  };
+  static const StartPin kStarts[] = {
+      {42, 12, 28, "minecraft:shipwreck", "minecraft:shipwreck/sideways_full", 1, 48, 28, 9, 9, 184,
+       90, 459},
+      {-1, -30, 8, "minecraft:shipwreck", "minecraft:shipwreck/upsidedown_fronthalf_degraded", 1,
+       35, 22, 9, 9, -482, 90, 139},
+      {-1, -22, -12, "minecraft:shipwreck", "minecraft:shipwreck/sideways_full", 1, 47, 28, 9, 9,
+       -360, 90, -181},
+      {-1, -11, 19, "minecraft:shipwreck", "minecraft:shipwreck/rightsideup_fronthalf_degraded", 1,
+       36, 24, 9, 9, -180, 90, 315},
+      {-1, 7, -10, "minecraft:shipwreck", "minecraft:shipwreck/rightsideup_backhalf", 3, 42, 16, 9,
+       9, 101, 90, -149},
+      {-1, 8, 0, "minecraft:shipwreck", "minecraft:shipwreck/upsidedown_fronthalf_degraded", 1, 41,
+       22, 9, 9, 126, 90, 11},
+      {-1, 28, -21, "minecraft:shipwreck", "minecraft:shipwreck/sideways_full", 1, 43, 28, 9, 9,
+       440, 90, -325},
+      {0, 14, 8, "minecraft:shipwreck_beached", "minecraft:shipwreck/sideways_full", 1, 62, 28, 9,
+       9, 216, 90, 139},
+  };
+  struct InvalidPin {
+    int64_t seed;
+    int32_t cx;
+    int32_t cz;
+  };
+  static const InvalidPin kInvalid[] = {
+      {42, 15, -11},     // not a candidate chunk
+      {42, 11, 7},       // candidate, but neither member's biome set accepts it
+      {42, 3, -11},      // candidate, same answer
+      {0, -19, -8},      // candidate, no ocean or beach biome
+      {123456789, 3, 3}, // candidate, no ocean or beach biome
+  };
+  for (int64_t seed : {int64_t{42}, int64_t{-1}, int64_t{0}, int64_t{123456789}}) {
+    WgOverworldGenerator generator(seed);
+    WgGeneratedHeights heights(generator);
+    WgClimateSampler sampler(generator.state());
+    for (const StartPin& pin : kStarts) {
+      if (pin.seed != seed)
+        continue;
+      const WgShipwreckStart start = wg_shipwreck_start(seed, pin.cx, pin.cz, sampler, heights);
+      CHECK(start.valid);
+      if (!start.valid)
+        continue;
+      CHECK(std::strcmp(start.structure->name, pin.structure) == 0);
+      CHECK(std::strcmp(start.templ->name, pin.templ) == 0);
+      CHECK_EQ(start.rotation, pin.rotation);
+      CHECK_EQ(start.x, pin.cx * 16);
+      CHECK_EQ(start.y, 90);
+      CHECK_EQ(start.z, pin.cz * 16);
+      CHECK_EQ(start.min_x, pin.min_x);
+      CHECK_EQ(start.min_y, pin.min_y);
+      CHECK_EQ(start.min_z, pin.min_z);
+      CHECK_EQ(start.max_x - start.min_x + 1, pin.span_x);
+      CHECK_EQ(start.max_y - start.min_y + 1, pin.span_y);
+      CHECK_EQ(start.max_z - start.min_z + 1, pin.span_z);
+      const bool beached = std::strcmp(pin.structure, "minecraft:shipwreck_beached") == 0;
+      CHECK_EQ(heights.height(pin.cx * 16 + 8, pin.cz * 16 + 8,
+                              beached ? WgStructureHeightmap::kWorldSurface
+                                      : WgStructureHeightmap::kOceanFloor) -
+                   1,
+               pin.center_y);
+    }
+    for (const InvalidPin& pin : kInvalid) {
+      if (pin.seed != seed)
+        continue;
+      const WgShipwreckStart start = wg_shipwreck_start(seed, pin.cx, pin.cz, sampler, heights);
+      CHECK(!start.valid);
+    }
+  }
+
+  // ---- the writer, on the one ship seed 42 puts at (12, 28) --------------
+  // The pivoted box covers x 184..211 and z 459..467, i.e. chunks (11..13, 28)
+  // and (11..13, 29): the piece really does cross three columns and two rows of
+  // chunks, which is what the writer's clipping has to stitch back together.
+  WgOverworldGenerator generator(42);
+  const WgStructureSet* shipwreck_set = wg_structure_set_by_name("minecraft:shipwrecks");
+  CHECK(shipwreck_set != nullptr);
+  if (shipwreck_set != nullptr)
+    CHECK(wg_structure_is_chunk(42, *shipwreck_set, 12, 28));
+
+  std::vector<Chunk> before_chunks;
+  std::vector<Chunk> after_chunks;
+  std::string all_changes;
+  uint32_t total_blocks = 0;
+  for (int32_t dz = 0; dz <= 1; ++dz) {
+    for (int32_t dx = -1; dx <= 1; ++dx) {
+      const int32_t cx = 12 + dx;
+      const int32_t cz = 28 + dz;
+      Chunk before;
+      fill_generated_carved_chunk(generator, cx, cz, before);
+      decorate_generated_chunk(generator, before, nullptr);
+      before.rebuild_after_bulk_write();
+      Chunk after = before;
+      const WgStructureApplyStats stats = apply_generated_structures(generator, after);
+      CHECK_EQ(stats.starts, 1);
+      CHECK(stats.candidates >= 1);
+      const int changed = changed_count(before, after);
+      CHECK_EQ(stats.blocks, static_cast<uint32_t>(changed));
+      // A box corner can be all margin: the hull is 28 x 9 but its bow tapers,
+      // so (13, 29) intersects the box and receives nothing. A piece that did
+      // write is counted, one that did not is not.
+      CHECK_EQ(stats.pieces, changed > 0 ? 1u : 0u);
+      total_blocks += stats.blocks;
+      all_changes += changed_cells(before, after);
+      before_chunks.push_back(std::move(before));
+      after_chunks.push_back(std::move(after));
+    }
+  }
+  std::printf("  shipwreck (12,28) 3x2: %u cells, digest %llu\n", total_blocks,
+              static_cast<unsigned long long>(fnv1a(all_changes)));
+  CHECK_EQ(fnv1a(all_changes), 18188949128410792479ull);
+
+  // The bridge is the same writer: the one chunk it also lights must carry the
+  // same block cells.
+  {
+    Chunk bridged;
+    fill_generated_decorated_chunk(generator, 12, 28, bridged);
+    // The (0, 0) entry of the loop above is the chunk itself.
+    Chunk direct;
+    fill_generated_carved_chunk(generator, 12, 28, direct);
+    decorate_generated_chunk(generator, direct, nullptr);
+    direct.rebuild_after_bulk_write();
+    apply_generated_structures(generator, direct);
+    size_t bridge_mismatch = 0;
+    for (int x = 0; x < 16; ++x)
+      for (int z = 0; z < 16; ++z)
+        for (int y = kWgMinY; y < kWgMinY + kWgHeight; ++y)
+          if (!(direct.block_state_at(x, y, z) == bridged.block_state_at(x, y, z)))
+            ++bridge_mismatch;
+    CHECK_EQ(bridge_mismatch, 0);
+  }
+
+  const WgPieceTemplate* templ = wg_piece_template_by_name("minecraft:shipwreck/sideways_full");
+  CHECK(templ != nullptr);
+  if (templ != nullptr) {
+    int ignored = 0;
+    const WgPiecePalette& palette = kWgPiecePalettes[templ->palette_offset];
+    for (uint32_t b = 0; b < templ->block_count; ++b) {
+      const WgPieceBlock& block = kWgPieceBlocks[templ->block_offset + b];
+      const WgState& state =
+          kWgPieceStates[kWgPiecePaletteStates[palette.state_offset + block.state]];
+      if (std::strcmp(state.name, "minecraft:structure_block") == 0 ||
+          std::strcmp(state.name, "minecraft:air") == 0)
+        ++ignored;
+    }
+    // Every non-ignored template block landed in the six chunks, and none was
+    // written twice: the cells are disjoint by construction.
+    CHECK_EQ(total_blocks, static_cast<uint32_t>(templ->block_count) - ignored);
+  }
+
+  // No structure marker or air was written, and a cell that held water is the
+  // only cell whose waterlogged property may be true.
+  int markers = 0;
+  int bad_waterlog = 0;
+  int chests = 0;
+  for (size_t c = 0; c < before_chunks.size(); ++c) {
+    for (int x = 0; x < 16; ++x)
+      for (int z = 0; z < 16; ++z)
+        for (int y = kWgMinY; y < kWgMinY + kWgHeight; ++y) {
+          const BlockStateKey before_state = before_chunks[c].block_state_at(x, y, z);
+          const BlockStateKey after_state = after_chunks[c].block_state_at(x, y, z);
+          if (before_state == after_state)
+            continue;
+          if (after_state.name == "minecraft:structure_block" ||
+              after_state.name == "minecraft:air")
+            ++markers;
+          if (after_state.name == "minecraft:chest")
+            ++chests;
+          // Only a state that carries the property can be waterlogged; planks
+          // and logs simply displace the water.
+          if (after_state.properties.find("waterlogged=") == std::string::npos)
+            continue;
+          const bool waterlogged =
+              after_state.properties.find("waterlogged=true") != std::string::npos;
+          if (waterlogged != (before_state.name == "minecraft:water"))
+            ++bad_waterlog;
+        }
+  }
+  CHECK_EQ(markers, 0);
+  CHECK_EQ(bad_waterlog, 0);
+  CHECK(chests > 0);
 }
 
 } // namespace
@@ -626,6 +2062,13 @@ int main(int argc, char** argv) {
   CHECK_EQ(static_cast<uint32_t>(kWgFeatureKindCount),
            static_cast<uint32_t>(WgFeatureKind::kOther) + 1);
   CHECK(kWgFeatureKindCount >= 18);
+  // ...and no pack row falls back to it. The generator refuses a configured
+  // feature type with no runtime kind, so `kOther` is a sentinel rather than a
+  // place a silently unapplied feature can hide.
+  size_t other_rows = 0;
+  for (const WgConfiguredFeature& cf : kWgConfiguredFeatures)
+    other_rows += cf.kind == WgFeatureKind::kOther;
+  CHECK_EQ(other_rows, 0);
   size_t monster_room_rows = 0;
   for (const WgConfiguredFeature& cf : kWgConfiguredFeatures) {
     if (cf.kind != WgFeatureKind::kMonsterRoom)
@@ -758,8 +2201,8 @@ int main(int argc, char** argv) {
         find_by_name(kWgPlacedFeatures, std::size(kWgPlacedFeatures), child.feature);
     if (placed == nullptr)
       continue;
-    const WgConfiguredFeature* cf = find_by_name(
-        kWgConfiguredFeatures, std::size(kWgConfiguredFeatures), placed->feature);
+    const WgConfiguredFeature* cf =
+        find_by_name(kWgConfiguredFeatures, std::size(kWgConfiguredFeatures), placed->feature);
     if (cf != nullptr && cf->kind == WgFeatureKind::kFallenTree) {
       ++fallen_children;
       CHECK_EQ(static_cast<uint32_t>(child.kind), 0u);
@@ -816,8 +2259,8 @@ int main(int argc, char** argv) {
         find_by_name(kWgPlacedFeatures, std::size(kWgPlacedFeatures), "minecraft:glow_lichen");
     CHECK(lichen != nullptr);
     if (lichen != nullptr) {
-      const WgConfiguredFeature* cf = find_by_name(
-          kWgConfiguredFeatures, std::size(kWgConfiguredFeatures), lichen->feature);
+      const WgConfiguredFeature* cf =
+          find_by_name(kWgConfiguredFeatures, std::size(kWgConfiguredFeatures), lichen->feature);
       CHECK(cf != nullptr && cf->kind == WgFeatureKind::kMultifaceGrowth);
       // The placement's own modifiers, in the pack's order: count, height_range,
       // in_square, then the `surface_relative_threshold_filter` this slice adds
@@ -829,9 +2272,9 @@ int main(int argc, char** argv) {
           continue;
         saw_threshold = true;
         CHECK_EQ(static_cast<uint32_t>(m.i0), 3u); // OCEAN_FLOOR_WG
-        CHECK_EQ(m.i2, 0);                          // no min_inclusive
-        CHECK_EQ(m.i3, -13);                        // max_inclusive
-        CHECK_EQ(m.i4, 1);                          // ...and it is present
+        CHECK_EQ(m.i2, 0);                         // no min_inclusive
+        CHECK_EQ(m.i3, -13);                       // max_inclusive
+        CHECK_EQ(m.i4, 1);                         // ...and it is present
       }
       CHECK(saw_threshold);
     }
@@ -869,8 +2312,8 @@ int main(int argc, char** argv) {
         find_by_name(kWgPlacedFeatures, std::size(kWgPlacedFeatures), "minecraft:ice_spike");
     CHECK(ice_spike != nullptr);
     if (ice_spike != nullptr) {
-      const WgConfiguredFeature* cf = find_by_name(
-          kWgConfiguredFeatures, std::size(kWgConfiguredFeatures), ice_spike->feature);
+      const WgConfiguredFeature* cf =
+          find_by_name(kWgConfiguredFeatures, std::size(kWgConfiguredFeatures), ice_spike->feature);
       CHECK(cf != nullptr && cf->kind == WgFeatureKind::kSpike);
       // The step that makes the kind reachable on the constructed chunk below.
       CHECK_EQ(placed_step_for_biome("minecraft:ice_spikes", "minecraft:ice_spike"), 4);
@@ -901,7 +2344,7 @@ int main(int argc, char** argv) {
       CHECK(name_in_pipe_list(cfg.ref2, "minecraft:water"));
       CHECK(cfg.child2 != nullptr);
       CHECK(std::strstr(cfg.child2, "minecraft:amethyst_cluster") != nullptr);
-      CHECK_EQ(cfg.int_count, 9);   // outer wall, points, offset, gen offsets, threshold
+      CHECK_EQ(cfg.int_count, 9);    // outer wall, points, offset, gen offsets, threshold
       CHECK_EQ(cfg.float_count, 11); // noise, chances, layers, crack
     }
   }
@@ -911,8 +2354,8 @@ int main(int argc, char** argv) {
         find_by_name(kWgPlacedFeatures, std::size(kWgPlacedFeatures), "minecraft:amethyst_geode");
     CHECK(geode != nullptr);
     if (geode != nullptr) {
-      const WgConfiguredFeature* cf = find_by_name(
-          kWgConfiguredFeatures, std::size(kWgConfiguredFeatures), geode->feature);
+      const WgConfiguredFeature* cf =
+          find_by_name(kWgConfiguredFeatures, std::size(kWgConfiguredFeatures), geode->feature);
       CHECK(cf != nullptr && cf->kind == WgFeatureKind::kGeode);
       CHECK_EQ(placed_step_for_biome("minecraft:ice_spikes", "minecraft:amethyst_geode"), 2);
     }
@@ -957,8 +2400,8 @@ int main(int argc, char** argv) {
   CHECK(stats.applied_by_kind[static_cast<uint32_t>(WgFeatureKind::kSeagrass)] >= 1);
   CHECK(stats.blocks_placed > 0);
   CHECK(stats.positions > 0);
-  // The kinds still not applied (`kOther` — geodes, template features, ...) are
-  // counted, not silently dropped.
+  // The applications whose config the generator could not flatten (`kOther`)
+  // are counted, not silently dropped.
   CHECK(stats.skipped_kind > 0);
 
   // Every changed cell's new state is one the applied kinds' configs name.
@@ -1007,6 +2450,11 @@ int main(int argc, char** argv) {
   // The multiface-growth kind's two blocks (glow lichen and sculk vein).
   for (const WgMultifaceGrowthConfig& g : kWgMultifaceGrowthConfigs)
     applied_states.insert(g.state.name);
+  // The fossil kind's template states and the diamonds overlay's rule output.
+  for (const WgState& s : kWgFossilStates)
+    applied_states.insert(s.name);
+  for (const WgFossilRule& r : kWgFossilRules)
+    applied_states.insert(r.output.name);
 
   auto count_changes = [&](const Chunk& from, const Chunk& to, size_t& changed_out,
                            size_t& unexpected_out) {
@@ -1518,8 +2966,7 @@ int main(int argc, char** argv) {
     int incomplete = 0;
     int waterlogged = 0;
     int multi_face = 0;
-    static constexpr const char* kFaces[6] = {"down",  "up",   "north",
-                                              "south", "west", "east"};
+    static constexpr const char* kFaces[6] = {"down", "up", "north", "south", "west", "east"};
     static constexpr int kDx[6] = {0, 0, 0, 0, -1, 1};
     static constexpr int kDy[6] = {-1, 1, 0, 0, 0, 0};
     static constexpr int kDz[6] = {0, 0, -1, 1, 0, 0};
@@ -1707,6 +3154,22 @@ int main(int argc, char** argv) {
       CHECK(counts[3] >= 0);  // budding amethyst is a chance, not a guarantee
       CHECK(hollow > 100);    // the filling provider's air core
 
+      // The exact tally, not just its shape: this is the guard against the
+      // geode's noise reading outside its amplitude list. `place_geode` builds
+      // the list in a local array and samples the noise after that scope ends;
+      // while `WgPerlinNoise` borrowed the pointer, gcc/libstdc++ read whatever
+      // took the stack slot next and placed the shell a cell over, so these
+      // counts differed between compilers (docs/PHASE5.md's platform check).
+      // The noise owns its amplitudes now, so the shell is the same on every
+      // compiler; this tally is the local witness, and CI runs this test under
+      // both gcc and clang. A deliberate change to the geode's placement moves
+      // it, and re-recording is then the same explicit edit a fixture needs.
+      CHECK_EQ(counts[0], 460);
+      CHECK_EQ(counts[1], 442);
+      CHECK_EQ(counts[2], 453);
+      CHECK_EQ(counts[3], 33);
+      CHECK_EQ(hollow, 443);
+
       // The layers are ordered: an amethyst cell is bounded by calcite on the
       // outside (the two bands are adjacent in the shell sum), and a calcite
       // cell by smooth basalt. This is a majority property, not a universal one:
@@ -1762,17 +3225,31 @@ int main(int argc, char** argv) {
     }
   }
 
+  // ---- fossils -----------------------------------------------------------
+  test_fossils();
+  // ---- structure placement ----------------------------------------------
+  test_structure_placements();
+  test_structure_exclusion();
+  test_structure_biomes_and_rings();
+  // ---- the first structure pieces -----------------------------------------
+  test_shipwreck_pieces();
+
   // ---- the golden decoration dump -----------------------------------------
   // Every chunk in `feature_meta.tsv` is re-decorated here and compared cell for
   // cell, with the run's own ledger beside it. This is the pin that a decoration
   // change cannot move without failing the build.
   test_golden_decoration();
 
+  // ---- the generated canopy's leaf distances ------------------------------
+  // The rule itself, replayed over a generated square: the settle is correct
+  // when every leaf the rule can anchor sits at the distance it gives it.
+  test_generated_canopy_distances();
+
   if (failures != 0) {
     std::fprintf(stderr, "%d/%d checks failed\n", failures, checks);
     return 1;
   }
-  std::printf("worldgen-feature: %d checks passed (%zu changed cells, %zu monster rooms)\n",
-              checks, changed, rooms_seen);
+  std::printf("worldgen-feature: %d checks passed (%zu changed cells, %zu monster rooms)\n", checks,
+              changed, rooms_seen);
   return 0;
 }

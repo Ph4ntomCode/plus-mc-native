@@ -15,27 +15,32 @@
 // stay because the vanilla probe dumps (`tests/fixtures/worldgen/surface_*`,
 // `carved_*`) pin exactly those stages, and the parity test compares at that
 // boundary `(PLUSMC_WORLDGEN_STAGE=carved)` rather than pretending the gap is
-// closed: this engine's decoration stream is its own, and structures (the
-// template-based pieces) are not applied at all — `docs/WORLDGEN_PARITY.md`.
+// closed: this engine's decoration stream is its own, and only the shipwreck
+// and swamp-hut pieces are applied (the other structure types still carry no
+// piece builder)
+// — `docs/WORLDGEN_PARITY.md`.
 #include "world/generated_chunk.h"
 
 #include "world/light.h"
 
 #include <algorithm>
 #include <array>
-#include <cstdlib>
-#include <cstring>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
+#include <cstring>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
+#include "world/leaves.h" // settle_generated_leaf_distances
 #include "world/worldgen_chunk.h"
 #include "world/worldgen_feature.h"
+#include "world/worldgen_structure_piece.h"
 #include "world/worldgen_surface.h"
 
 namespace mc::world {
@@ -142,20 +147,20 @@ void fill_from_codes(const WgOverworldGenerator& generator, int cx, int cz, Stag
   std::vector<const char*> biome_names(static_cast<size_t>(kWgHeight / 16) * kBiomeCellsPerSection);
   bool biomes_filled = false;
   switch (stage) {
-    case Stage::kDecorated:
-    case Stage::kCarved:
-      // One `NoiseChunk` serves the terrain stages and the biome fill: the
-      // 1,536 climate samples read the router and flat caches the surface pass
-      // already warmed instead of a third wrapped graph over the same chunk.
-      generator.fill_carved_chunk_with_biomes(cx, cz, codes.data(), biome_names.data());
-      biomes_filled = true;
-      break;
-    case Stage::kSurface:
-      generator.fill_surface_chunk(cx, cz, codes.data());
-      break;
-    case Stage::kNoise:
-      generator.fill_noise_chunk(cx, cz, codes.data());
-      break;
+  case Stage::kDecorated:
+  case Stage::kCarved:
+    // One `NoiseChunk` serves the terrain stages and the biome fill: the
+    // 1,536 climate samples read the router and flat caches the surface pass
+    // already warmed instead of a third wrapped graph over the same chunk.
+    generator.fill_carved_chunk_with_biomes(cx, cz, codes.data(), biome_names.data());
+    biomes_filled = true;
+    break;
+  case Stage::kSurface:
+    generator.fill_surface_chunk(cx, cz, codes.data());
+    break;
+  case Stage::kNoise:
+    generator.fill_noise_chunk(cx, cz, codes.data());
+    break;
   }
 
   out = Chunk{};
@@ -225,18 +230,29 @@ void fill_from_codes(const WgOverworldGenerator& generator, int cx, int cz, Stag
 
     // The section's biome palette, the same first-appearance rule over the 64
     // cells `chunk_biome_at` indexes (`(y*4 + z)*4 + x`).
+    //
+    // The names are the generated biome table's own `const char*` entries (the
+    // only producer of `biome_names`), so the same biome is normally the same
+    // pointer: one pointer compare replaces the `std::string` compare and its
+    // `strlen` per cell. The string fallback keeps two spellings of one biome
+    // from becoming two palette entries (the wire would collapse them anyway,
+    // but the on-disk palette would not), and it only runs on a pointer miss —
+    // i.e. when the cell names a biome the section has not held yet.
+    std::vector<std::pair<const char*, int32_t>> palette_of_name;
+    palette_of_name.reserve(4);
     const size_t biome_base = static_cast<size_t>(sy) * kBiomeCellsPerSection;
     for (size_t cell = 0; cell < static_cast<size_t>(kBiomeCellsPerSection); ++cell) {
       const char* name = biome_names[biome_base + cell];
       int32_t biome_index = -1;
-      for (size_t p = 0; p < section.biome_palette.size(); ++p) {
-        if (section.biome_palette[p] == name) {
-          biome_index = static_cast<int32_t>(p);
+      for (const auto& [seen, index] : palette_of_name) {
+        if (seen == name || (seen != nullptr && name != nullptr && std::strcmp(seen, name) == 0)) {
+          biome_index = index;
           break;
         }
       }
       if (biome_index < 0) {
         biome_index = static_cast<int32_t>(section.biome_palette.size());
+        palette_of_name.emplace_back(name, biome_index);
         section.biome_palette.emplace_back(name);
       }
       section.biome_cells.set(cell, biome_index);
@@ -268,6 +284,18 @@ void fill_from_codes(const WgOverworldGenerator& generator, int cx, int cz, Stag
     // and the sky-light fill are rebuilt from what it left behind, exactly as
     // they are for a carved column above.
     decorate_generated_chunk(generator, out);
+    // Structure pieces come after the feature stage, with a stream of their own
+    // (`worldgen_structure_piece.h` says why). The writer reads block cells and
+    // the surface stage's heights, never this chunk's heightmaps, so the one
+    // rebuild below covers both passes.
+    apply_generated_structures(generator, out);
+    // The feature stage settled the canopy it placed; a piece can still write
+    // wood or leaves next to one (a post, a fallen tree, a hut's fence), which
+    // is exactly what decides a leaf's distance, so the column's own settle runs
+    // over what the pieces left before the derived stores are rebuilt from it
+    // (`world/leaves.h`). On a column no piece touched this is one pass that
+    // writes nothing.
+    settle_generated_leaf_distances(out);
     out.rebuild_after_bulk_write();
     fill_generated_sky_light(out);
   }

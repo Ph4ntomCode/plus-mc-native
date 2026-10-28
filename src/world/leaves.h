@@ -108,4 +108,37 @@ bool leaves_random_tick(const RandomTickLevel& level, const RandomTickRandom& rn
 BlockStateKey leaves_placement_state(const RandomTickLevel& level, std::string_view block_name,
                                      int x, int y, int z);
 
+// The fixed point of `updateDistance` over one column, for the generator: every
+// leaf's distance brought to the value the scheduled-tick relaxation above
+// would walk it to (1 next to wood, one more per leaf step, 7 for a leaf no wood
+// reaches within the decay distance).
+//
+// A *generated* canopy owes this because vanilla gets it from the block updates
+// a feature's `setBlock` runs: `updateShape` on each leaf whose neighbour
+// changed schedules the recompute, the ticks walk the distance out from the
+// trunk one layer at a time, and the chunk a server persists (and streams, and
+// decays from) carries distances 1..7. This generator writes cells directly and
+// never ticked them, so every leaf a tree placed kept the registry default —
+// `distance=7`, `persistent=false` — which `leaves_decaying` answers true for:
+// a freshly generated canopy was a canopy every random tick would eat, and its
+// first drop woke the standing reschedule load `docs/PHASE3.md` records
+// (`docs/PHASE5.md` measures what that did to a served world). The stage now
+// settles the distances at generation, and this function is that step.
+//
+// The reads are the column's own cells: a feature writes nothing outside its
+// column (`worldgen_feature.cpp`'s `try_set`), and the part of a canopy a
+// column keeps is the part between it and its trunk, so an in-column fixed
+// point is the canopy vanilla would have reached. The one shape it cannot
+// settle is a leaf whose only path to wood crosses a chunk border — with the
+// neighbour generated later, nothing here can see it — and such a leaf stays at
+// 7 until a live-world recompute reads the neighbours it now has: 7 of seed
+// 42's 25 tracked chunks' 13,057 leaves, against 123 the rule cannot anchor
+// anywhere (`docs/PHASE5.md` §4, `tests/worldgen_feature_test.cpp`). Only
+// `distance` is rewritten — the block, the persistence and every other property
+// stay — and only on leaves, so nothing else in the column is touched.
+//
+// Returns how many cells it wrote. Costs one palette walk over the column plus
+// a pass over the leaf-bearing sections per relaxation layer (see the .cpp).
+long long settle_generated_leaf_distances(Chunk& chunk);
+
 } // namespace mc::world

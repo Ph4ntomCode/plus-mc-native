@@ -22,7 +22,7 @@
 #include "world/worldgen_biome.h"
 
 #include <algorithm>
-#include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -33,6 +33,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -73,7 +74,7 @@ namespace {
 struct BiomeMemoStats {
   std::atomic<uint64_t> hits{0};    // answered from the memo
   std::atomic<uint64_t> misses{0};  // cold `Climate.RTree` searches
-  std::atomic<uint64_t> refills{0}; // memo dropped because it was full (kMaxEntries)
+  std::atomic<uint64_t> refills{0}; // a live slot was replaced by a colliding target
   std::atomic<size_t> entries{0};   // targets it holds right now
 };
 
@@ -110,17 +111,74 @@ BiomeMemoStats& biome_memo_stats() {
 
 constexpr size_t kParameterCount = sizeof(kWgBiomeParameters) / sizeof(kWgBiomeParameters[0]);
 
+// --- biome identity ---------------------------------------------------------
+//
+// The surface stage asks "is this cell's biome X?" for every stone cell and
+// every rule that names a biome, which used to be a `strcmp` apiece. A biome
+// name is really an identity — the preset has 28 of them, each carried by many
+// parameter rows — so this interns the table's names once and hands every
+// equal name the same pointer. Both sides of the comparison then run through
+// `wg_canonical_biome`: selection answers with the canonical pointer for the
+// row it picked (by index, no hashing), and the rule tree interns the names it
+// was built from. The map is read-only after construction and function-local
+// statics are thread-safe, so generator workers share it without a lock.
+struct CanonicalBiomes {
+  std::unordered_map<std::string_view, const char*> by_name;
+  std::vector<const char*> by_index;
+
+  CanonicalBiomes() {
+    by_name.reserve(64);
+    by_index.reserve(kParameterCount);
+    for (size_t i = 0; i < kParameterCount; ++i) {
+      const char* name = kWgBiomeParameters[i].biome;
+      // `try_emplace` keeps the *first* row's pointer, so the canonical form is
+      // well defined ("the first name in the table") and stable across runs.
+      auto [it, inserted] = by_name.try_emplace(std::string_view(name), name);
+      (void)inserted;
+      by_index.push_back(it->second);
+    }
+  }
+};
+
+const CanonicalBiomes& canonical_biomes() {
+  static const CanonicalBiomes table;
+  return table;
+}
+
 // `Climate.PARAMETER_COUNT`: the six coordinates plus the offset interval.
 constexpr int kDimensions = 7;
 // `Climate.RTree.CHILDREN_PER_NODE`.
 constexpr int kChildrenPerNode = 6;
 
+// Every coordinate in the preset fits an `int32_t` (the quantized climate
+// values are in [-10000, 10000] and the offset is zero); `search` is a hot loop
+// over thousands of boxes, and halving each node's width keeps more of the tree
+// in cache. Distances and box centers are still computed in `int64_t`, which is
+// what Java's `long` arithmetic does; this only shrinks the storage.
+constexpr bool parameter_bounds_fit_int32() {
+  for (size_t i = 0; i < kParameterCount; ++i) {
+    const WgBiomeParameter& p = kWgBiomeParameters[i];
+    if (p.offset < std::numeric_limits<int32_t>::min() ||
+        p.offset > std::numeric_limits<int32_t>::max())
+      return false;
+    for (int d = 0; d < 6; ++d) {
+      if (p.min[d] < std::numeric_limits<int32_t>::min() ||
+          p.min[d] > std::numeric_limits<int32_t>::max() ||
+          p.max[d] < std::numeric_limits<int32_t>::min() ||
+          p.max[d] > std::numeric_limits<int32_t>::max())
+        return false;
+    }
+  }
+  return true;
+}
+static_assert(parameter_bounds_fit_int32(), "SearchNode stores its bounds as int32");
+
 // `Climate.RTree.Node`: a leaf carries one parameter point; a subtree carries
 // the bounding `parameterSpace` of its children. Children live in a side pool
 // (contiguous per node) so the whole tree is one flat vector.
 struct SearchNode {
-  int64_t min[kDimensions];
-  int64_t max[kDimensions];
+  int32_t min[kDimensions];
+  int32_t max[kDimensions];
   int32_t parameter = -1; // leaf: index into `kWgBiomeParameters`
   int32_t first_child = 0;
   int32_t child_count = 0;
@@ -133,12 +191,33 @@ int64_t parameter_distance(int64_t target, int64_t min, int64_t max) {
   return above > 0 ? above : std::max(below, int64_t{0});
 }
 
-// `Climate.Node.distance(long[])`: the squared distance to the box.
-int64_t node_distance(const SearchNode& node, const int64_t target[kDimensions]) {
+// Every point in this preset carries offset zero (the table's generator only
+// emits `minecraft:overworld` points), and `search_and_count` asks with offset
+// zero, so the seventh dimension of `Climate.Node.distance` is always zero and
+// the loop below skips it. The assertion makes a future table with a non-zero
+// offset a compile error instead of a silently wrong search.
+constexpr bool offsets_are_zero() {
+  for (size_t i = 0; i < kParameterCount; ++i)
+    if (kWgBiomeParameters[i].offset != 0)
+      return false;
+  return true;
+}
+static_assert(offsets_are_zero(), "node_distance assumes a zero offset dimension");
+
+// `Climate.Node.distance(long[])`: the squared distance to the box, over the
+// six climate coordinates. `cap` bounds the answer: the sum of squares only
+// grows, so as soon as it reaches `cap` the caller only needs to know "not
+// closer than this" and the rest of the loop cannot change that. Every child
+// that loses the search — most of them, at every level — stops early instead
+// of walking all six coordinates.
+int64_t node_distance(const SearchNode& node, const int64_t target[kDimensions],
+                      int64_t cap = std::numeric_limits<int64_t>::max()) {
   int64_t distance = 0;
-  for (int d = 0; d < kDimensions; ++d) {
+  for (int d = 0; d < 6; ++d) {
     const int64_t delta = parameter_distance(target[d], node.min[d], node.max[d]);
     distance += delta * delta; // `Mth.square`
+    if (distance >= cap)
+      return cap;
   }
   return distance;
 }
@@ -179,9 +258,7 @@ public:
   // the file comment pins as the deterministic one, just not recomputed. A
   // generated column asks 1,536 biome questions and neighbouring cells quantise
   // to the same 1e-4 target often enough that a per-thread memo is a large win
-  // (`sample` put `search` at ~4x the noise sampler in a join storm). Bounded:
-  // a thread that has asked more than `kMaxEntries` distinct targets drops the
-  // memo rather than letting it grow with the world it generated.
+  // (`sample` put `search` at ~4x the noise sampler in a join storm).
   size_t find_index(const WgClimateTarget& target) const {
     // The A/B arm (`PLUSMC_BIOME_MEMO=off`), the same shape as the engine's
     // other measurement knobs: "before" on the same binary, not a rebuild that
@@ -190,15 +267,71 @@ public:
       const char* text = std::getenv("PLUSMC_BIOME_MEMO");
       return text == nullptr || std::strcmp(text, "off") != 0;
     }();
-    static thread_local std::unordered_map<WgClimateTarget, size_t, TargetHash, TargetEqual> memo;
     BiomeMemoStats& stats = biome_memo_stats();
-    if (kEnabled) {
-      const auto hit = memo.find(target);
-      if (hit != memo.end()) {
-        stats.hits.fetch_add(1, std::memory_order_relaxed);
-        return hit->second;
-      }
+    if (!kEnabled)
+      return search_and_count(target, stats);
+    // A direct-mapped table rather than an `unordered_map`: every miss used to
+    // allocate a node, every full memo freed all 16,384 of them in one
+    // `clear()`, and the table's ~1 MiB of scattered nodes pushed the
+    // generator's own working set out of the L2. A generated column asks 1,536
+    // distinct targets, so the hits this leans on are the repeats between
+    // neighbouring columns — exactly the entries a fixed table keeps — while a
+    // miss costs one slot write and no allocator at all. A collision replaces
+    // the slot (a recompute, never a wrong answer: the search is pure).
+    static thread_local std::array<MemoSlot, kMemoSlots> memo{};
+    const uint64_t hash = hash_target(target);
+    MemoSlot& slot = memo[static_cast<size_t>(hash) & (kMemoSlots - 1)];
+    if (slot.valid && slot.hash == hash && equal_target(slot.key, target)) {
+      stats.hits.fetch_add(1, std::memory_order_relaxed);
+      return slot.index;
     }
+    const size_t index = search_and_count(target, stats);
+    if (slot.valid) {
+      stats.refills.fetch_add(1, std::memory_order_relaxed); // collision eviction
+    } else {
+      ++memo_filled();
+      stats.entries.store(memo_filled(), std::memory_order_relaxed);
+    }
+    slot.key = target;
+    slot.index = index;
+    slot.hash = hash;
+    slot.valid = true;
+    return index;
+  }
+
+private:
+  // 2,048 slots is ~160 KiB per generating thread (a slot is the six int64
+  // coordinates plus the answer and its hash), which is what lets it sit in L2
+  // where the node map could not.
+  static constexpr size_t kMemoSlots = 2048; // power of two
+  struct MemoSlot {
+    WgClimateTarget key{};
+    size_t index = 0;
+    uint64_t hash = 0;
+    bool valid = false;
+  };
+  // The memo's key: the six quantized coordinates, hashed as authored.
+  static uint64_t hash_target(const WgClimateTarget& t) noexcept {
+    uint64_t h = 1469598103934665603ULL;
+    for (const int64_t value : {t.temperature, t.humidity, t.continentalness, t.erosion,
+                                t.depth, t.weirdness}) {
+      h ^= static_cast<uint64_t>(value);
+      h *= 1099511628211ULL;
+    }
+    return h;
+  }
+  static bool equal_target(const WgClimateTarget& a, const WgClimateTarget& b) noexcept {
+    return a.temperature == b.temperature && a.humidity == b.humidity &&
+           a.continentalness == b.continentalness && a.erosion == b.erosion &&
+           a.depth == b.depth && a.weirdness == b.weirdness;
+  }
+  // How many slots this thread has filled at least once. Rides with the table
+  // above, so it needs no atomic on the miss path.
+  static size_t& memo_filled() {
+    static thread_local size_t filled = 0;
+    return filled;
+  }
+  size_t search_and_count(const WgClimateTarget& target, BiomeMemoStats& stats) const {
     const int64_t target_array[kDimensions] = {target.temperature,
                                                target.humidity,
                                                target.continentalness,
@@ -206,49 +339,19 @@ public:
                                                target.depth,
                                                target.weirdness,
                                                0 /* `ParameterPoint.parameterSpace`'s offset */};
-    const int32_t leaf = search(root_, target_array, -1);
-    const size_t index = static_cast<size_t>(nodes_[static_cast<size_t>(leaf)].parameter);
+    const int32_t leaf =
+        search(root_, target_array, -1, std::numeric_limits<int64_t>::max());
     stats.misses.fetch_add(1, std::memory_order_relaxed);
-    if (kEnabled) {
-      if (memo.size() >= kMaxEntries) {
-        memo.clear();
-        stats.refills.fetch_add(1, std::memory_order_relaxed);
-      }
-      memo.emplace(target, index);
-      stats.entries.store(memo.size(), std::memory_order_relaxed);
-    }
-    return index;
+    return static_cast<size_t>(nodes_[static_cast<size_t>(leaf)].parameter);
   }
-
-private:
-  // The memo's key: the six quantized coordinates, hashed as authored.
-  struct TargetHash {
-    size_t operator()(const WgClimateTarget& t) const noexcept {
-      uint64_t h = 1469598103934665603ULL;
-      for (const int64_t value : {t.temperature, t.humidity, t.continentalness, t.erosion,
-                                  t.depth, t.weirdness}) {
-        h ^= static_cast<uint64_t>(value);
-        h *= 1099511628211ULL;
-      }
-      return static_cast<size_t>(h);
-    }
-  };
-  struct TargetEqual {
-    bool operator()(const WgClimateTarget& a, const WgClimateTarget& b) const noexcept {
-      return a.temperature == b.temperature && a.humidity == b.humidity &&
-             a.continentalness == b.continentalness && a.erosion == b.erosion &&
-             a.depth == b.depth && a.weirdness == b.weirdness;
-    }
-  };
-  static constexpr size_t kMaxEntries = 16384;
 
   int32_t add_leaf(size_t parameter) {
     SearchNode node{};
     for (int d = 0; d < 6; ++d) {
-      node.min[d] = kWgBiomeParameters[parameter].min[d];
-      node.max[d] = kWgBiomeParameters[parameter].max[d];
+      node.min[d] = static_cast<int32_t>(kWgBiomeParameters[parameter].min[d]);
+      node.max[d] = static_cast<int32_t>(kWgBiomeParameters[parameter].max[d]);
     }
-    node.min[6] = node.max[6] = kWgBiomeParameters[parameter].offset;
+    node.min[6] = node.max[6] = static_cast<int32_t>(kWgBiomeParameters[parameter].offset);
     node.parameter = static_cast<int32_t>(parameter);
     nodes_.push_back(node);
     return static_cast<int32_t>(nodes_.size() - 1);
@@ -261,10 +364,10 @@ private:
       box->max[d] = std::numeric_limits<int64_t>::min();
     }
     for (const int32_t child : box->children) {
-      for (int d = 0; d < kDimensions; ++d) {
-        box->min[d] = std::min(box->min[d], nodes_[static_cast<size_t>(child)].min[d]);
-        box->max[d] = std::max(box->max[d], nodes_[static_cast<size_t>(child)].max[d]);
-      }
+    for (int d = 0; d < kDimensions; ++d) {
+      box->min[d] = std::min<int64_t>(box->min[d], nodes_[static_cast<size_t>(child)].min[d]);
+      box->max[d] = std::max<int64_t>(box->max[d], nodes_[static_cast<size_t>(child)].max[d]);
+    }
     }
   }
 
@@ -274,8 +377,8 @@ private:
     bounds.children = children;
     fill_bounds(&bounds);
     for (int d = 0; d < kDimensions; ++d) {
-      node.min[d] = bounds.min[d];
-      node.max[d] = bounds.max[d];
+      node.min[d] = static_cast<int32_t>(bounds.min[d]);
+      node.max[d] = static_cast<int32_t>(bounds.max[d]);
     }
     node.first_child = static_cast<int32_t>(child_pool_.size());
     node.child_count = static_cast<int32_t>(children.size());
@@ -287,7 +390,11 @@ private:
   // `RTree.comparator`: the box center along one dimension, optionally absolute.
   int64_t center(int32_t node, int dimension, bool absolute) const {
     const SearchNode& n = nodes_[static_cast<size_t>(node)];
-    const int64_t value = (n.min[dimension] + n.max[dimension]) / 2;
+    // The sum is int64 even though each bound is int32: Java's `center()` is
+    // `(min + max) / 2` in `long`, and a pair of same-signed int32 bounds can
+    // overflow an int32 sum for values near the extremes.
+    const int64_t value =
+        (static_cast<int64_t>(n.min[dimension]) + static_cast<int64_t>(n.max[dimension])) / 2;
     return absolute ? std::abs(value) : value;
   }
 
@@ -388,27 +495,40 @@ private:
     return absolute ? std::abs(value) : value;
   }
 
-  int32_t search(int32_t node_index, const int64_t target[kDimensions], int32_t candidate) const {
+  // `candidate_distance` is the distance the caller already computed for
+  // `candidate` (max when there is none). Threading it through is exactly the
+  // value this level used to recompute from the candidate's box — one full
+  // distance evaluation per node visited, and the search visits a node per
+  // level of every branch it takes.
+  int32_t search(int32_t node_index, const int64_t target[kDimensions], int32_t candidate,
+                 int64_t candidate_distance) const {
     const SearchNode& node = nodes_[static_cast<size_t>(node_index)];
     if (node.parameter >= 0)
       return node_index; // `Leaf.search` returns itself
-    int64_t min_distance = candidate < 0
-                               ? std::numeric_limits<int64_t>::max()
-                               : node_distance(nodes_[static_cast<size_t>(candidate)], target);
+    int64_t min_distance = candidate_distance;
     int32_t closest = candidate;
+    // A distance of zero is the minimum, and a child has to be *strictly*
+    // closer to replace the candidate, so nothing below can improve on it.
+    if (min_distance == 0)
+      return closest;
     for (int32_t i = 0; i < node.child_count; ++i) {
       const int32_t child =
           child_pool_[static_cast<size_t>(node.first_child) + static_cast<size_t>(i)];
-      const int64_t child_distance = node_distance(nodes_[static_cast<size_t>(child)], target);
+      const int64_t child_distance =
+          node_distance(nodes_[static_cast<size_t>(child)], target, min_distance);
       if (min_distance <= child_distance)
         continue;
-      const int32_t leaf = search(child, target, closest);
+      const int32_t leaf = search(child, target, closest, min_distance);
       const int64_t leaf_distance =
-          child == leaf ? child_distance : node_distance(nodes_[static_cast<size_t>(leaf)], target);
+          child == leaf
+              ? child_distance
+              : node_distance(nodes_[static_cast<size_t>(leaf)], target, min_distance);
       if (min_distance <= leaf_distance)
         continue;
       min_distance = leaf_distance;
       closest = leaf;
+      if (min_distance == 0)
+        return closest;
     }
     return closest;
   }
@@ -428,7 +548,19 @@ size_t wg_select_biome_index(const WgClimateTarget& target) {
 }
 
 const char* wg_select_biome(const WgClimateTarget& target) {
-  return kWgBiomeParameters[wg_select_biome_index(target)].biome;
+  // The canonical pointer for the row, not the row's own literal: see
+  // `CanonicalBiomes` above. This is an array read, so it costs the hot path
+  // nothing while letting every consumer compare biome identity by pointer.
+  const size_t index = wg_select_biome_index(target);
+  return canonical_biomes().by_index[index];
+}
+
+const char* wg_canonical_biome(const char* name) {
+  if (name == nullptr)
+    return nullptr;
+  const CanonicalBiomes& table = canonical_biomes();
+  const auto it = table.by_name.find(std::string_view(name));
+  return it == table.by_name.end() ? name : it->second;
 }
 
 std::string wg_biome_memo_report() {

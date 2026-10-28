@@ -49,6 +49,7 @@
 #include <vector>
 
 #include "world/biome_table.h"
+#include "world/worldgen_biome.h"
 #include "world/worldgen_math.h"
 #include "world/worldgen_noise.h"
 #include "world/worldgen_random.h"
@@ -182,26 +183,10 @@ double get_fiddle(int64_t rval) {
   return (static_cast<double>(value) / 1024.0 - 0.5) * 0.9;
 }
 
-// `BiomeManager.getFiddledDistance`.
-double get_fiddled_distance(int64_t seed, int32_t x, int32_t y, int32_t z, double distance_x,
-                            double distance_y, double distance_z) {
-  int64_t rval = seed;
-  rval = lcg_next(rval, x);
-  rval = lcg_next(rval, y);
-  rval = lcg_next(rval, z);
-  rval = lcg_next(rval, x);
-  rval = lcg_next(rval, y);
-  rval = lcg_next(rval, z);
-  const double fiddle_x = get_fiddle(rval);
-  rval = lcg_next(rval, seed);
-  const double fiddle_y = get_fiddle(rval);
-  rval = lcg_next(rval, seed);
-  const double fiddle_z = get_fiddle(rval);
-  const double dz = distance_z + fiddle_z;
-  const double dy = distance_y + fiddle_y;
-  const double dx = distance_x + fiddle_x;
-  return dz * dz + dy * dy + dx * dx;
-}
+// `BiomeManager.getFiddledDistance`'s corner offsets are computed by
+// `ChunkBiomeManager::update_fiddles` (below, per parent quart cell) rather than
+// per block cell: the offsets depend on the corner coordinates and the seed
+// only, and one parent cell answers up to 64 block cells.
 
 // `VerticalAnchor`, resolved against this dimension's height.
 struct Anchor {
@@ -258,6 +243,10 @@ struct SurfaceNoises {
 // source. `at` is vanilla's `getBiome(BlockPos)`; the source itself is the
 // caller's `biome_at_quart`.
 struct ChunkBiomeManager {
+  ChunkBiomeManager() = default;
+  ChunkBiomeManager(const WgSurfaceChunk* chunk_, int64_t zoom_seed_)
+      : chunk(chunk_), zoom_seed(zoom_seed_) {}
+
   const WgSurfaceChunk* chunk = nullptr;
   int64_t zoom_seed = 0;
 
@@ -268,23 +257,43 @@ struct ChunkBiomeManager {
     const int32_t parent_x = abs_x >> 2;
     const int32_t parent_y = abs_y >> 2;
     const int32_t parent_z = abs_z >> 2;
+    // The answer is a pure function of the parent quart cell, and the surface
+    // walk hands this one parent cell three of every four block steps it takes
+    // down a column (y decreases by one, the parent is a 4-block cell). The
+    // last answer is therefore kept like the fiddle offsets are: one compare on
+    // the hit path, no eight-corner distance loop, no biome lookup.
+    if (result_valid_ && result_x_ == parent_x && result_y_ == parent_y &&
+        result_z_ == parent_z)
+      return result_;
     const double fract_x = static_cast<double>(abs_x & 3) / 4.0;
     const double fract_y = static_cast<double>(abs_y & 3) / 4.0;
     const double fract_z = static_cast<double>(abs_z & 3) / 4.0;
+    // The eight corners' fiddle offsets depend on the corner coordinates and
+    // the seed alone, and one parent quart cell answers up to 64 block cells
+    // (the surface walk asks every cell of the 4x4x4 block cube it covers).
+    // They are three `get_fiddle` values per corner — an integer modulo and a
+    // double division each — which `sample` put at most of
+    // `ChunkBiomeManager::at`'s cost. Caching them per parent cell leaves the
+    // per-cell arithmetic (eight squared distances) and nothing else; the
+    // expressions and their order are unchanged, so this is memoisation of a
+    // pure function, not a re-association.
+    update_fiddles(parent_x, parent_y, parent_z);
     int32_t min_i = 0;
     double min_distance = std::numeric_limits<double>::infinity();
     for (int32_t i = 0; i < 8; ++i) {
       const bool x_even = (i & 4) == 0;
       const bool y_even = (i & 2) == 0;
       const bool z_even = (i & 1) == 0;
-      const int32_t corner_x = x_even ? parent_x : parent_x + 1;
-      const int32_t corner_y = y_even ? parent_y : parent_y + 1;
-      const int32_t corner_z = z_even ? parent_z : parent_z + 1;
       const double distance_x = x_even ? fract_x : fract_x - 1.0;
       const double distance_y = y_even ? fract_y : fract_y - 1.0;
       const double distance_z = z_even ? fract_z : fract_z - 1.0;
-      const double next = get_fiddled_distance(zoom_seed, corner_x, corner_y, corner_z, distance_x,
-                                               distance_y, distance_z);
+      const double& fiddle_x = fiddles_[i][0];
+      const double& fiddle_y = fiddles_[i][1];
+      const double& fiddle_z = fiddles_[i][2];
+      const double dz = distance_z + fiddle_z;
+      const double dy = distance_y + fiddle_y;
+      const double dx = distance_x + fiddle_x;
+      const double next = dz * dz + dy * dy + dx * dx;
       if (min_distance > next) {
         min_i = i;
         min_distance = next;
@@ -293,8 +302,62 @@ struct ChunkBiomeManager {
     const int32_t biome_x = (min_i & 4) == 0 ? parent_x : parent_x + 1;
     const int32_t biome_y = (min_i & 2) == 0 ? parent_y : parent_y + 1;
     const int32_t biome_z = (min_i & 1) == 0 ? parent_z : parent_z + 1;
-    return chunk->biome_at_quart(chunk->user, biome_x, biome_y, biome_z);
+    // Canonical pointer (worldgen_biome.h), so the rule tree's biome conditions
+    // can compare with `==`: this also covers a biome source that answers with
+    // its own name strings rather than the preset table's.
+    const char* biome = chunk->biome_at_quart(chunk->user, biome_x, biome_y, biome_z);
+    result_ = wg_canonical_biome(biome);
+    result_valid_ = true;
+    result_x_ = parent_x;
+    result_y_ = parent_y;
+    result_z_ = parent_z;
+    return result_;
   }
+
+private:
+  // `BiomeManager.getFiddledDistance`'s three `getFiddle` values for the eight
+  // corners of the parent cell, in the bit order `at` walks (x = bit 4, y = bit
+  // 2, z = bit 1).
+  void update_fiddles(int32_t parent_x, int32_t parent_y, int32_t parent_z) const {
+    if (fiddles_valid_ && cache_seed_ == zoom_seed && cache_x_ == parent_x &&
+        cache_y_ == parent_y && cache_z_ == parent_z)
+      return;
+    for (int32_t i = 0; i < 8; ++i) {
+      const int32_t corner_x = (i & 4) == 0 ? parent_x : parent_x + 1;
+      const int32_t corner_y = (i & 2) == 0 ? parent_y : parent_y + 1;
+      const int32_t corner_z = (i & 1) == 0 ? parent_z : parent_z + 1;
+      int64_t rval = zoom_seed;
+      rval = lcg_next(rval, corner_x);
+      rval = lcg_next(rval, corner_y);
+      rval = lcg_next(rval, corner_z);
+      rval = lcg_next(rval, corner_x);
+      rval = lcg_next(rval, corner_y);
+      rval = lcg_next(rval, corner_z);
+      fiddles_[i][0] = get_fiddle(rval);
+      rval = lcg_next(rval, zoom_seed);
+      fiddles_[i][1] = get_fiddle(rval);
+      rval = lcg_next(rval, zoom_seed);
+      fiddles_[i][2] = get_fiddle(rval);
+    }
+    fiddles_valid_ = true;
+    cache_seed_ = zoom_seed;
+    cache_x_ = parent_x;
+    cache_y_ = parent_y;
+    cache_z_ = parent_z;
+  }
+
+  mutable bool fiddles_valid_ = false;
+  mutable int64_t cache_seed_ = 0;
+  mutable int32_t cache_x_ = 0;
+  mutable int32_t cache_y_ = 0;
+  mutable int32_t cache_z_ = 0;
+  mutable double fiddles_[8][3] = {};
+  // The memo above: the last parent cell asked and the biome it resolved to.
+  mutable bool result_valid_ = false;
+  mutable int32_t result_x_ = 0;
+  mutable int32_t result_y_ = 0;
+  mutable int32_t result_z_ = 0;
+  mutable const char* result_ = nullptr;
 };
 
 // `Biome.getHeightAdjustedTemperature`, with the frozen modifier. The
@@ -524,6 +587,11 @@ struct NotCondition final : Condition {
 };
 
 struct BiomeCondition final : Condition {
+  // Interned pointers (`wg_canonical_biome`): `cond_is_biome` canonicals the
+  // rule's names when the tree is built, and the biome manager canonicals what
+  // the source answered, so this loop is `==` instead of a `strcmp` per cell.
+  // That loop is the hottest comparison in the surface stage (a stone cell asks
+  // it once per biome rule).
   std::vector<const char*> names;
   explicit BiomeCondition(std::vector<const char*> names) : names(std::move(names)) {}
   bool test(SurfaceContext& context) const override {
@@ -531,7 +599,7 @@ struct BiomeCondition final : Condition {
     if (biome == nullptr)
       return false;
     for (const char* name : names) {
-      if (std::strcmp(biome, name) == 0)
+      if (biome == name)
         return true;
     }
     return false;
@@ -659,6 +727,8 @@ ConditionPtr cond_not(ConditionPtr target) {
 }
 
 ConditionPtr cond_is_biome(std::vector<const char*> names) {
+  for (const char*& name : names)
+    name = wg_canonical_biome(name);
   return std::make_unique<BiomeCondition>(std::move(names));
 }
 

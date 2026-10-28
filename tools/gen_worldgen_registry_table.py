@@ -5,7 +5,8 @@
 The generator's noise, biome and surface stages reproduce a vanilla dump on
 their own; the stages *after* them are registry-driven in vanilla. This tool is
 the reading half of those registries: it walks the 26.2 data pack's own
-`worldgen/**/*.json` and emits three headers —
+`worldgen/**/*.json` and the structure templates under `structure/`, and emits
+five headers —
 
   * `worldgen_feature_table.h` — the 226 configured features plus the 16 inline
     definitions hoisted out of the selectors (their `type` and, for the kinds the
@@ -14,19 +15,34 @@ the reading half of those registries: it walks the 26.2 data pack's own
   * `worldgen_carver_table.h` — the configured carvers, and each biome's own
     `carvers` list;
   * `worldgen_structure_table.h` — the structures, and the structure sets with
-    their weighted members.
+    their weighted members;
+  * `worldgen_fossil_table.h` — the two fossil features' configs and the 16
+    `structure/fossil/*.nbt` templates they place, resolved to block lists;
+  * `worldgen_structure_piece_table.h` — the 20 `structure/shipwreck/*.nbt`
+    templates with their material palettes and `ShipwreckPieces`' two template
+    lists, plus the three `structure/igloo/*.nbt` templates with their own
+    pivots and `IglooPieces` order. Each `structure_block` data marker's
+    `metadata` is carried too, so a chest can be given the loot table vanilla
+    names for it.
+  * `worldgen_loot_table.h` — every structure container table (`chests`,
+    `dispensers`, `archaeology`, `pots`, `spawners`), flattened into pools,
+    weighted entries and the functions whose item components this engine
+    models.
 
 Every id is a bare `"minecraft:..."` literal and every table is sorted by name,
 so the runtime lookups are binary searches and a generated header is diffable.
 
 Usage:
     gen_worldgen_registry_table.py [--pack DIR] [--feature-header FILE]
-        [--carver-header FILE] [--structure-header FILE]
+        [--carver-header FILE] [--structure-header FILE] [--fossil-header FILE]
+        [--piece-header FILE] [--loot-header FILE]
 """
 
 import argparse
+import gzip
 import json
 import pathlib
+import struct
 import sys
 
 _PACK = "data/vanilla/26.2/data/minecraft/worldgen"
@@ -51,6 +67,14 @@ def cstr(text):
     return '"' + str(text).replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
+def flit(value):
+    """A C++ float literal (Python's `g` format omits the decimal point)."""
+    text = f"{float(value):.6g}"
+    if not any(c in text for c in ".eE"):
+        text += ".0"
+    return text + "f"
+
+
 def state_of(spec):
     """A block spec (`{"Name": ..., "Properties": {...}}`) as a WgState row."""
     name = spec.get("Name", "minecraft:air")
@@ -70,6 +94,49 @@ def parse_anchor(value):
     return (0, 0)
 
 #-- - block tags, resolved for `tag_match` predicates -- -- -- -- -- -- -- -- -- -- -- --
+
+class EnchantmentTags:
+    """The pack's enchantment tags, resolved transitively to enchantment names."""
+
+    def __init__(self, minecraft_dir):
+        self._values = {}
+        base = minecraft_dir / "tags" / "enchantment"
+        for name, path in ids_of(base):
+            self._values[name] = load(path).get("values", [])
+
+    def resolve(self, tag):
+        if tag not in self._values:
+            raise ValueError(f"unknown enchantment tag #{tag}")
+        seen = set()
+        out = []
+
+        def walk(entry):
+            if isinstance(entry, str) and entry.startswith("#"):
+                nested = entry[1:]
+                if nested in seen:
+                    return
+                seen.add(nested)
+                if nested not in self._values:
+                    raise ValueError(f"unknown enchantment tag {nested}")
+                for value in self._values[nested]:
+                    walk(value)
+            elif isinstance(entry, str):
+                if entry not in out:
+                    out.append(entry)
+            elif isinstance(entry, dict):
+                if entry.get("required", True) is False:
+                    return
+                value = entry.get("id")
+                if not isinstance(value, str):
+                    raise ValueError(f"unrecognized enchantment tag entry {entry!r}")
+                walk(value)
+            else:
+                raise ValueError(f"unrecognized enchantment tag entry {entry!r}")
+
+        for value in self._values[tag]:
+            walk(value)
+        return out
+
 
 class BlockTags:
     """The pack's block tags, resolved transitively to concrete block names."""
@@ -115,10 +182,100 @@ class BlockTags:
         return sorted(set(out))
 
 
+class BiomeTags:
+    """The pack's biome tags, resolved transitively to concrete biome names.
+
+    A structure's `biomes` and a concentric-ring placement's `preferred_biomes`
+    are `HolderSet<Biome>`s; the pack writes both as tags, and the tags nest
+    (`#minecraft:has_structure/stronghold` is `#minecraft:is_overworld`). The
+    runtime compares biome names, so the generator resolves the reference here
+    and refuses a tag the pack does not define rather than emitting an empty
+    set (which would silently make every start fail its biome test).
+    """
+
+    def __init__(self, minecraft_dir):
+        self._values = {}
+        base = minecraft_dir / "tags" / "worldgen" / "biome"
+        for name, path in ids_of(base):
+            self._values[name] = load(path).get("values", [])
+
+    def resolve(self, tag):
+        if tag not in self._values:
+            raise ValueError(f"unknown biome tag #{tag}")
+        seen = set()
+        out = []
+
+        def walk(entry):
+            if isinstance(entry, str):
+                if entry.startswith("#"):
+                    walk_tag(entry[1:])
+                else:
+                    out.append(entry)
+                return
+            name = entry.get("id")
+            if name is None:
+                return
+            if entry.get("required") is False and name.lstrip("#") not in self._values:
+                return
+            if name.startswith("#"):
+                walk_tag(name[1:])
+            else:
+                out.append(name)
+
+        def walk_tag(name):
+            if name in seen:
+                return
+            if name not in self._values:
+                raise ValueError(f"unknown biome tag #{name} (nested)")
+            seen.add(name)
+            for entry in self._values[name]:
+                walk(entry)
+
+        walk_tag(tag)
+        return sorted(set(out))
+
+
+def biome_set(value, tags, where):
+    """A `HolderSet<Biome>` reference as (provenance, sorted concrete names)."""
+    if isinstance(value, str):
+        if value.startswith("#"):
+            names = tags.resolve(value[1:])
+            if not names:
+                raise ValueError(f"{where}: biome tag {value} resolves to no biomes")
+            return value, names
+        return value, [value]
+    if isinstance(value, list):
+        names = []
+        for entry in value:
+            if not isinstance(entry, str):
+                raise ValueError(f"{where}: biome entry {entry!r} is not a name")
+            if entry.startswith("#"):
+                names.extend(tags.resolve(entry[1:]))
+            else:
+                names.append(entry)
+        if not names:
+            raise ValueError(f"{where}: biome list resolves to no biomes")
+        return "", sorted(set(names))
+    raise ValueError(f"{where}: biomes is neither a tag nor a list: {value!r}")
+
+
 def property_suffix(props):
     if not props:
         return ""
     return ",".join(f"{k}={props[k]}" for k in sorted(props))
+
+
+def state_text(name, props):
+    suffix = property_suffix(props)
+    return name + (f"[{suffix}]" if suffix else "")
+
+
+def _float_literal(value):
+    # C++ needs `1.0f`, not `1f`; `:.9g` drops the fraction on whole floats.
+    text = f"{float(value):.9g}"
+    if "." not in text and "e" not in text and "E" not in text:
+        text += ".0"
+    return text + "f"
 
 
 def name_list(value):
@@ -207,13 +364,14 @@ _KIND_BY_TYPE = {
     "minecraft:spike": "kSpike",
     "minecraft:geode": "kGeode",
     "minecraft:void_start_platform": "kVoidStartPlatform",
+    "minecraft:fossil": "kFossil",
 }
 
-# The kinds whose configs share the flat `extra_config_of` row. `fossil` is not
-# among them: its placement is a structure template, and the template engine is
-# the same piece the 34 carried structures need (docs/PHASE4.md); it stays
-# `kOther` and is counted rather than silently dropped. Every other configured
-# feature kind in the 26.2 pack is mapped above and applied by the runtime.
+# The kinds whose configs share the flat `extra_config_of` row. `fossil` is
+# among them, but its row is empty: the template refs and processor integrities
+# live in `worldgen_fossil_table.h`, which this tool emits from the `.nbt`
+# templates themselves. Every other configured feature kind in the 26.2 pack is
+# mapped above and applied by the runtime.
 _EXTRA_KINDS = frozenset([
     "kBlockBlob", "kDesertWell", "kGlowstoneBlob", "kBlueIce", "kBonusChest",
     "kEndPlatform", "kEndIsland", "kEndGateway", "kEndSpike", "kChorusPlant",
@@ -950,11 +1108,21 @@ def collect_configured(pack, tags, preds):
     seagrass_configs = []
     multiface_configs = []
     extra_configs = []
+    fossil_configs = 0  # `kFossil` indexes `kWgFossilConfigs`, not the flat row
     state_providers = StateProviders()
     int_providers = IntProviders()
 
     def register(name, ftype, config):
-        kind = _KIND_BY_TYPE.get(ftype, "kOther")
+        nonlocal fossil_configs
+        # No silent fallback: a pack feature type the runtime does not apply is
+        # an unmodelled kind, and the honest answer is a failed generation, not
+        # a row the declaration stage counts and never dispatches.
+        kind = _KIND_BY_TYPE.get(ftype)
+        if kind is None:
+            raise ValueError(
+                f"configured feature {name!r}: type {ftype!r} has no runtime kind; "
+                "add it to the kind table and worldgen_feature.cpp instead of "
+                "letting the row fall through to kOther")
         index = _U32_MAX
         if kind == "kOre" or kind == "kScatteredOre":
             parsed = ore_config_of(config)
@@ -1019,6 +1187,12 @@ def collect_configured(pack, tags, preds):
             if growth is not None:
                 index = len(multiface_configs)
                 multiface_configs.append(growth)
+        elif kind == "kFossil":
+            # The fossil config tables live in `worldgen_fossil_table.h`; the
+            # feature row's index is the fossil config index (the same sorted
+            # order the emitter walks).
+            index = fossil_configs
+            fossil_configs += 1
         elif kind in _EXTRA_KINDS:
             index = len(extra_configs)
             extra_configs.append(extra_config_of(ftype, config, tags))
@@ -1297,24 +1471,137 @@ def collect_biome_carvers(pack):
     return rows
 
 
-def collect_structures(pack):
+def collect_structures(pack, biome_tags):
     base = pack / "structure"
-    return [(name, load(path).get("type", "")) for name, path in ids_of(base)]
+    out = []
+    for name, path in ids_of(base):
+        doc = load(path)
+        biomes, names = biome_set(doc.get("biomes"), biome_tags, f"structure {name!r}")
+        out.append((name, doc.get("type", ""), biomes, names))
+    return out
 
 
-def collect_structure_sets(pack):
+def collect_structure_sets(pack, biome_tags):
+    """The structure sets, their placement configs and their weighted members.
+
+    The placement half is what `RandomSpreadStructurePlacement` needs to name a
+    candidate chunk; the pieces themselves are still the structure slice. Every
+    field is read rather than defaulted silently: an unknown placement type or a
+    spacing/separation pair the runtime could not use fails the generation.
+    """
     base = pack / "structure_set"
+    placements = []
     sets = []
     entries = []
     for name, path in ids_of(base):
         doc = load(path)
         placement = doc.get("placement", {})
+        ptype = placement.get("type", "")
+        row = {
+            "type": ptype,
+            "salt": int(placement.get("salt", 0)),
+            "spacing": 0,
+            "separation": 0,
+            "spread_type": 0,
+            "frequency": 1.0,
+            "frequency_reduction": "default",
+            "exclusion_set": "",
+            "exclusion_chunks": 0,
+            "locate": [0, 0, 0],
+            "distance": 0,
+            "spread": 0,
+            "count": 0,
+            "preferred_biomes": "",
+            "preferred_biome_names": [],
+        }
+        if ptype == "minecraft:random_spread":
+            spacing = int(placement["spacing"])
+            separation = int(placement["separation"])
+            if not (1 <= spacing <= 4096 and 0 <= separation < spacing):
+                raise ValueError(
+                    f"structure set {name!r}: spacing {spacing} / separation "
+                    f"{separation} is not a usable random spread")
+            spread_type = placement.get("spread_type", "linear")
+            if spread_type not in ("linear", "triangular"):
+                raise ValueError(f"structure set {name!r}: unknown spread_type {spread_type!r}")
+            frequency = float(placement.get("frequency", 1.0))
+            if not 0.0 < frequency <= 1.0:
+                raise ValueError(f"structure set {name!r}: frequency {frequency} outside (0, 1]")
+            reduction = placement.get("frequency_reduction_method", "default")
+            # The runtime's gate has four reducers and falls back to `default`
+            # for a name it does not know; refusing here is what keeps that
+            # fallback from turning a new pack's method into a silent draw.
+            if reduction not in ("default", "legacy_type_1", "legacy_type_2",
+                                 "legacy_type_3"):
+                raise ValueError(
+                    f"structure set {name!r}: unknown frequency_reduction_method {reduction!r}")
+            zone = placement.get("exclusion_zone", {}) or {}
+            locate = placement.get("locate_offset", [0, 0, 0])
+            if len(locate) != 3:
+                raise ValueError(f"structure set {name!r}: locate_offset is not three ints")
+            row.update(spacing=spacing, separation=separation,
+                       spread_type=0 if spread_type == "linear" else 1,
+                       frequency=frequency,
+                       frequency_reduction=reduction,
+                       exclusion_set=zone.get("other_set", ""),
+                       exclusion_chunks=int(zone.get("chunk_count", 0)),
+                       locate=[int(v) for v in locate])
+        elif ptype == "minecraft:concentric_rings":
+            distance = int(placement["distance"])
+            spread = int(placement["spread"])
+            count = int(placement["count"])
+            # The codec's own ranges, plus the pair that would make the ring
+            # walk divide by zero or never advance. The pack's row is
+            # (32, 3, 128); a future pack that breaks this fails here rather
+            # than hanging the generator.
+            if not (0 <= distance <= 1023 and 0 <= spread <= 1023 and 1 <= count <= 4095):
+                raise ValueError(
+                    f"structure set {name!r}: ring distance/spread/count "
+                    f"{distance}/{spread}/{count} outside the codec's ranges")
+            if count > 0 and spread == 0:
+                raise ValueError(f"structure set {name!r}: ring count with zero spread")
+            preferred, preferred_names = biome_set(
+                placement.get("preferred_biomes"), biome_tags,
+                f"structure set {name!r} preferred_biomes")
+            row.update(distance=distance, spread=spread, count=count,
+                       preferred_biomes=preferred,
+                       preferred_biome_names=preferred_names)
+        else:
+            raise ValueError(f"structure set {name!r}: unknown placement type {ptype!r}")
+        placements.append(row)
         offset = len(entries)
         members = doc.get("structures", [])
         for entry in members:
             entries.append((entry.get("structure", ""), int(entry.get("weight", 1))))
-        sets.append((name, placement.get("type", ""), offset, len(members)))
-    return sets, entries
+        sets.append((name, len(placements) - 1, offset, len(members)))
+
+    # The exclusion zone names another set, and the runtime resolves that name
+    # and scans its starts; a name that is not a set, a count outside the
+    # codec's own 1..16, or a chain that loops back on itself has no port and
+    # fails the generation rather than becoming a scan that finds nothing (or
+    # recurses forever).
+    rows_by_set = {name: placements[placement] for name, placement, _, _ in sets}
+    for name, row in rows_by_set.items():
+        other = row["exclusion_set"]
+        if not other:
+            continue
+        if other not in rows_by_set:
+            raise ValueError(
+                f"structure set {name!r}: exclusion_zone names {other!r}, "
+                f"which is not a structure set")
+        if not 1 <= row["exclusion_chunks"] <= 16:
+            raise ValueError(
+                f"structure set {name!r}: exclusion_zone chunk_count "
+                f"{row['exclusion_chunks']} outside the codec's 1..16")
+    for start in rows_by_set:
+        seen = {start}
+        other = rows_by_set[start]["exclusion_set"]
+        while other:
+            if other in seen:
+                raise ValueError(f"structure set {start!r}: exclusion_zone chain loops")
+            seen.add(other)
+            other = rows_by_set[other]["exclusion_set"]
+    return placements, sets, entries
 
 # --- emit -------------------------------------------------------------------
 
@@ -1382,7 +1669,8 @@ def emit_feature_table(pack, tags):
              "kBamboo", "kIceberg", "kLake", "kVegetationPatch", "kSculkPatch",
              "kRootSystem", "kUnderwaterMagma", "kSpeleothem", "kSpeleothemCluster",
              "kLargeDripstone", "kHugeMushroom", "kHugeFungus", "kCoral", "kSequence",
-             "kWeightedSelector", "kVoidStartPlatform", "kSpike", "kGeode", "kOther")
+             "kWeightedSelector", "kVoidStartPlatform", "kSpike", "kGeode", "kFossil",
+             "kOther")
     for kind in kinds:
         out.append(f"  {kind},")
     out.append("};")
@@ -1916,15 +2204,38 @@ def emit_carver_table(pack, tags):
     return "\n".join(out) + "\n"
 
 
-def emit_structure_table(pack):
-    structures = collect_structures(pack)
-    sets, entries = collect_structure_sets(pack)
+def emit_structure_table(pack, biome_tags):
+    structures = collect_structures(pack, biome_tags)
+    placements, sets, entries = collect_structure_sets(pack, biome_tags)
+
+    structure_biomes = []
+    structure_rows = []
+    for name, stype, biomes, names in structures:
+        structure_rows.append((name, stype, biomes, len(structure_biomes), len(names)))
+        structure_biomes.extend(names)
+
+    ring_biomes = []
+    placement_offsets = []
+    for row in placements:
+        names = row["preferred_biome_names"]
+        placement_offsets.append((len(ring_biomes), len(names)))
+        ring_biomes.extend(names)
+
+    def f32(value):
+        text = f"{float(value):.9g}"
+        if "." not in text and "e" not in text and "E" not in text:
+            text += ".0"
+        return text + "f"
+
     out = []
     out.append("// SPDX-License-Identifier: GPL-3.0-or-later")
     out.append("// Generated by tools/gen_worldgen_registry_table.py — do not edit by hand.")
     out.append("//")
-    out.append(f"// The pack's structures ({len(structures)}) and structure sets ({len(sets)}). The")
-    out.append("// registries are carried so the generator can name and select them; the")
+    out.append(f"// The pack's structures ({len(structures)}) and structure sets ({len(sets)}), with")
+    out.append("// each set's own placement config — the spacing/separation/salt/spread type")
+    out.append("// `RandomSpreadStructurePlacement` names a candidate chunk from, plus its")
+    out.append("// frequency gate, exclusion zone and (for concentric rings) the ring fields.")
+    out.append("// The registries are carried so the generator can name and select them; the")
     out.append("// pieces are not built yet (docs/PHASE4.md).")
     out.append("// clang-format off")
     out.append("#pragma once")
@@ -1933,18 +2244,62 @@ def emit_structure_table(pack):
     out.append("")
     out.append("namespace mc::world {")
     out.append("")
-    out.append("struct WgStructure { const char* name; const char* type; };")
+    out.append("struct WgStructure {")
+    out.append("  const char* name;")
+    out.append("  const char* type;")
+    out.append("  const char* biomes;         // the pack's HolderSet reference")
+    out.append("  uint32_t biome_offset;      // into kWgStructureBiomes")
+    out.append("  uint32_t biome_count;")
+    out.append("};")
     out.append("struct WgStructureSetEntry { const char* structure; uint32_t weight; };")
+    out.append("struct WgStructurePlacement {")
+    out.append("  const char* type; // minecraft:random_spread | minecraft:concentric_rings")
+    out.append("  uint32_t salt;")
+    out.append("  uint16_t spacing;")
+    out.append("  uint16_t separation;")
+    out.append("  uint8_t spread_type; // 0 linear, 1 triangular")
+    out.append("  float frequency;     // 1.0 when the set has no gate")
+    out.append("  const char* frequency_reduction; // default | legacy_type_1..3")
+    out.append("  const char* exclusion_set;       // \"\" when none")
+    out.append("  uint16_t exclusion_chunks;")
+    out.append("  int16_t locate_x, locate_y, locate_z;")
+    out.append("  uint16_t distance, spread, count; // concentric rings")
+    out.append("  const char* preferred_biomes;     // concentric rings, \"\" when none")
+    out.append("  uint32_t preferred_biome_offset;  // into kWgRingPreferredBiomes")
+    out.append("  uint16_t preferred_biome_count;")
+    out.append("};")
     out.append("struct WgStructureSet {")
     out.append("  const char* name;")
-    out.append("  const char* placement_type;")
+    out.append("  uint32_t placement;")
     out.append("  uint32_t entry_offset;")
     out.append("  uint32_t entry_count;")
     out.append("};")
     out.append("")
     out.append(f"inline constexpr WgStructure kWgStructures[{len(structures)}] = {{")
-    for name, stype in structures:
-        out.append(f"    {{{cstr(name)}, {cstr(stype)}}},")
+    for name, stype, biomes, offset, count in structure_rows:
+        out.append(f"    {{{cstr(name)}, {cstr(stype)}, {cstr(biomes)}, {offset}, {count}}},")
+    out.append("};")
+    out.append("")
+    out.append(f"inline constexpr const char* kWgStructureBiomes[{len(structure_biomes)}] = {{")
+    for biome in structure_biomes:
+        out.append(f"    {cstr(biome)},")
+    out.append("};")
+    out.append("")
+    out.append(f"inline constexpr WgStructurePlacement kWgStructurePlacements[{len(placements)}] = {{")
+    for row, (biome_offset, biome_count) in zip(placements, placement_offsets):
+        locate = row["locate"]
+        out.append(
+            f"    {{{cstr(row['type'])}, {row['salt']}u, {row['spacing']}, {row['separation']}, "
+            f"{row['spread_type']}, {f32(row['frequency'])}, {cstr(row['frequency_reduction'])}, "
+            f"{cstr(row['exclusion_set'])}, {row['exclusion_chunks']}, "
+            f"{locate[0]}, {locate[1]}, {locate[2]}, "
+            f"{row['distance']}, {row['spread']}, {row['count']}, "
+            f"{cstr(row['preferred_biomes'])}, {biome_offset}, {biome_count}}},")
+    out.append("};")
+    out.append("")
+    out.append(f"inline constexpr const char* kWgRingPreferredBiomes[{len(ring_biomes)}] = {{")
+    for biome in ring_biomes:
+        out.append(f"    {cstr(biome)},")
     out.append("};")
     out.append("")
     out.append(f"inline constexpr WgStructureSetEntry kWgStructureSetEntries[{len(entries)}] = {{")
@@ -1952,8 +2307,1332 @@ def emit_structure_table(pack):
         out.append(f"    {{{cstr(structure)}, {weight}}},")
     out.append("};")
     out.append(f"inline constexpr WgStructureSet kWgStructureSets[{len(sets)}] = {{")
-    for name, ptype, offset, count in sets:
-        out.append(f"    {{{cstr(name)}, {cstr(ptype)}, {offset}, {count}}},")
+    for name, placement, offset, count in sets:
+        out.append(f"    {{{cstr(name)}, {placement}, {offset}, {count}}},")
+    out.append("};")
+    out.append("")
+    out.append("}  // namespace mc::world")
+    out.append("// clang-format on")
+    return "\n".join(out) + "\n"
+
+
+# --- fossils ----------------------------------------------------------------
+
+# The two fossil features place structure templates (`StructureTemplate`), and
+# their config is the only one in the pack that names registry objects (the
+# templates) rather than blocks. The templates and the processor lists are read
+# here so the runtime never depends on the pack at run time, the way every other
+# registry this tool carries is.
+
+_NBT_END = 0
+_NBT_BYTE = 1
+_NBT_SHORT = 2
+_NBT_INT = 3
+_NBT_LONG = 4
+_NBT_FLOAT = 5
+_NBT_DOUBLE = 6
+_NBT_BYTE_ARRAY = 7
+_NBT_STRING = 8
+_NBT_LIST = 9
+_NBT_COMPOUND = 10
+_NBT_INT_ARRAY = 11
+_NBT_LONG_ARRAY = 12
+
+
+def _nbt_read(path):
+    """The root compound of a (gzipped or raw) big-endian NBT file.
+
+    Only the tags a structure template uses are decoded; a tag this reader does
+    not know raises, so a future template cannot be silently truncated.
+    """
+    raw = path.read_bytes()
+    try:
+        raw = gzip.decompress(raw)
+    except OSError:
+        pass
+    pos = 0
+
+    def take(n):
+        nonlocal pos
+        if pos + n > len(raw):
+            raise ValueError(f"truncated NBT in {path}")
+        out = raw[pos:pos + n]
+        pos += n
+        return out
+
+    def u8():
+        return take(1)[0]
+
+    def i16():
+        return struct.unpack(">h", take(2))[0]
+
+    def i32():
+        return struct.unpack(">i", take(4))[0]
+
+    def i64():
+        return struct.unpack(">q", take(8))[0]
+
+    def f32():
+        return struct.unpack(">f", take(4))[0]
+
+    def f64():
+        return struct.unpack(">d", take(8))[0]
+
+    def string():
+        return take(struct.unpack(">H", take(2))[0]).decode("utf-8")
+
+    def payload(tag):
+        if tag == _NBT_END:
+            # Only an empty list is allowed to name the end tag as its element
+            # type; it has no payload either way.
+            return None
+        if tag == _NBT_BYTE:
+            value = u8()
+            return value - 256 if value > 127 else value
+        if tag == _NBT_SHORT:
+            return i16()
+        if tag == _NBT_INT:
+            return i32()
+        if tag == _NBT_LONG:
+            return i64()
+        if tag == _NBT_FLOAT:
+            return f32()
+        if tag == _NBT_DOUBLE:
+            return f64()
+        if tag == _NBT_BYTE_ARRAY:
+            return list(take(i32()))
+        if tag == _NBT_STRING:
+            return string()
+        if tag == _NBT_LIST:
+            item_tag = u8()
+            count = i32()
+            return [payload(item_tag) for _ in range(count)]
+        if tag == _NBT_COMPOUND:
+            value = {}
+            while True:
+                child_tag = u8()
+                if child_tag == _NBT_END:
+                    return value
+                # The name is read before the payload: `value[string()] =
+                # payload(...)` would evaluate the right-hand side first and
+                # consume the payload at the name's offset.
+                child_name = string()
+                value[child_name] = payload(child_tag)
+        if tag == _NBT_INT_ARRAY:
+            return [i32() for _ in range(i32())]
+        if tag == _NBT_LONG_ARRAY:
+            return [i64() for _ in range(i32())]
+        raise ValueError(f"unknown NBT tag {tag} in {path}")
+
+    root_tag = u8()
+    string()  # root name
+    if root_tag != _NBT_COMPOUND:
+        raise ValueError(f"{path}: root tag {root_tag} is not a compound")
+    return payload(root_tag)
+
+
+def _fossil_processor(proc_name, pack, tags):
+    """`(integrity, protected block names, rules)` for a fossil processor list.
+
+    The processors the fossil features name are `block_rot` (the integrity
+    roll), `protected_blocks` (a tag a placement may not replace) and, in the
+    diamonds overlay, `rule` — one `block_match` input predicate whose location
+    predicate is always true, i.e. "every surviving overlay block becomes this
+    state". Anything else is a processor this engine does not model, and
+    generating a config that silently ignored it would be worse than failing the
+    generator.
+    """
+    if not isinstance(proc_name, str) or not proc_name.startswith("minecraft:"):
+        raise ValueError(f"fossil processor list {proc_name!r} is not a minecraft id")
+    doc = load(pack / "processor_list" / (proc_name.split(":", 1)[1] + ".json"))
+    integrity = None
+    protected = None
+    rules = []
+    for entry in doc.get("processors", []):
+        kind = entry.get("processor_type")
+        if kind == "minecraft:block_rot":
+            if "rottable_blocks" in entry:
+                raise ValueError(f"{proc_name}: rottable_blocks is not modelled")
+            integrity = float(entry.get("integrity", 1.0))
+        elif kind == "minecraft:protected_blocks":
+            value = entry.get("value", "")
+            if isinstance(value, str) and value.startswith("#"):
+                protected = tags.resolve(value[1:])
+            elif isinstance(value, str):
+                protected = [value]
+            else:
+                raise ValueError(f"{proc_name}: protected_blocks value {value!r}")
+        elif kind == "minecraft:rule":
+            for rule in entry.get("rules", []):
+                input_predicate = rule.get("input_predicate", {})
+                location_predicate = rule.get("location_predicate", {})
+                if input_predicate.get("predicate_type") != "minecraft:block_match":
+                    raise ValueError(f"{proc_name}: rule input {input_predicate!r}")
+                if location_predicate.get("predicate_type") != "minecraft:always_true":
+                    raise ValueError(f"{proc_name}: rule location {location_predicate!r}")
+                if "position_predicate" in rule:
+                    raise ValueError(f"{proc_name}: rule position predicate is not modelled")
+                if "block_entity_modifier" in rule:
+                    raise ValueError(f"{proc_name}: rule block entity modifier is not modelled")
+                rules.append((input_predicate.get("block"),
+                              state_of(rule.get("output_state", {}))))
+        else:
+            raise ValueError(f"{proc_name}: processor {kind!r} is not modelled")
+    if integrity is None or protected is None:
+        raise ValueError(f"{proc_name}: missing block_rot/protected_blocks")
+    return integrity, protected, rules
+
+
+def emit_fossil_table(pack, tags):
+    base = pack.parent / "structure" / "fossil"
+    if not base.is_dir():
+        raise ValueError(f"no fossil templates at {base}")
+
+    states = []
+    state_index = {}
+    blocks = []
+    templates = []
+    for path in sorted(base.glob("*.nbt")):
+        doc = _nbt_read(path)
+        size = [int(v) for v in doc["size"]]
+        palette = []
+        for entry in doc.get("palette", []):
+            palette.append((entry["Name"], property_suffix(entry.get("Properties") or {})))
+        offset = len(blocks)
+        for entry in doc.get("blocks", []):
+            x, y, z = [int(v) for v in entry["pos"]]
+            name, props = palette[int(entry.get("state", 0))]
+            key = (name, props)
+            index = state_index.get(key)
+            if index is None:
+                index = len(states)
+                state_index[key] = index
+                states.append(key)
+            blocks.append((x, y, z, index))
+        templates.append({
+            "name": "minecraft:fossil/" + path.stem,
+            "size": size,
+            "blocks": len(blocks) - offset,
+            "offset": offset,
+        })
+    template_index = {entry["name"]: index for index, entry in enumerate(templates)}
+
+    def template_refs(refs):
+        out = []
+        for ref in refs:
+            if ref not in template_index:
+                raise ValueError(f"fossil config names unknown template {ref}")
+            out.append(template_index[ref])
+        return out
+
+    configs = []
+    for name, path in ids_of(pack / "configured_feature"):
+        doc = load(path)
+        if doc.get("type") != "minecraft:fossil":
+            continue
+        config = doc.get("config", {})
+        structures = template_refs(config.get("fossil_structures", []))
+        overlays = template_refs(config.get("overlay_structures", []))
+        if len(structures) != len(overlays) or not structures:
+            raise ValueError(f"{name}: fossil/overlay template counts differ")
+        fossil_integrity, protected, fossil_rules = _fossil_processor(
+            config.get("fossil_processors"), pack, tags)
+        overlay_integrity, protected2, overlay_rules = _fossil_processor(
+            config.get("overlay_processors"), pack, tags)
+        if protected != protected2:
+            raise ValueError(f"{name}: the two processor lists protect different blocks")
+        if fossil_rules:
+            raise ValueError(f"{name}: a fossil process rule is not modelled")
+        configs.append({
+            "name": name,
+            "structures": structures,
+            "overlays": overlays,
+            "max_empty_corners": int(config.get("max_empty_corners_allowed", 4)),
+            "fossil_integrity": fossil_integrity,
+            "overlay_integrity": overlay_integrity,
+            "protected": protected,
+            "rules": overlay_rules,
+        })
+    if not configs:
+        raise ValueError("no minecraft:fossil configured features in the pack")
+
+    refs = []
+    rules = []
+    rows = []
+    for config in configs:
+        structure_offset = len(refs)
+        refs.extend(config["structures"])
+        overlay_offset = len(refs)
+        refs.extend(config["overlays"])
+        rule_offset = len(rules)
+        rules.extend(config["rules"])
+        rows.append((config, structure_offset, overlay_offset, rule_offset))
+
+    out = []
+    out.append("// SPDX-License-Identifier: GPL-3.0-or-later")
+    out.append("// Generated by tools/gen_worldgen_registry_table.py — do not edit by hand.")
+    out.append("//")
+    out.append("// The pack's fossil features and the structure templates they place: the")
+    out.append(f"// {len(templates)} `structure/fossil/*.nbt` templates resolved to their block lists")
+    out.append("// (in the template's own block order, which the rot processor's random")
+    out.append("// draws follow), the two configured features' processor integrities read")
+    out.append("// from the pack's own processor lists, and the `features_cannot_replace`")
+    out.append("// blocks the protected-block processor reads. This is the fossil-shaped")
+    out.append("// half of the template engine the carried structures need (docs/PHASE4.md).")
+    out.append("// clang-format off")
+    out.append("#pragma once")
+    out.append("")
+    out.append("#include <cstdint>")
+    out.append("")
+    out.append('#include "world/worldgen_feature_table.h" // WgState')
+    out.append("")
+    out.append("namespace mc::world {")
+    out.append("")
+    out.append("struct WgFossilBlock { int16_t x; int16_t y; int16_t z; uint16_t state; };")
+    out.append("struct WgFossilTemplate {")
+    out.append("  const char* name;")
+    out.append("  int16_t size_x;")
+    out.append("  int16_t size_y;")
+    out.append("  int16_t size_z;")
+    out.append("  uint32_t block_offset;")
+    out.append("  uint32_t block_count;")
+    out.append("};")
+    out.append("")
+    out.append("// A `RuleProcessor` rule of the one shape the pack's fossil overlays use:")
+    out.append("// a `block_match` on the template block's own state, an always-true")
+    out.append("// location predicate, and the state the block becomes.")
+    out.append("struct WgFossilRule { const char* input_block; WgState output; };")
+    out.append("struct WgFossilConfig {")
+    out.append("  uint32_t structure_offset; // into kWgFossilTemplateRefs")
+    out.append("  uint32_t structure_count;")
+    out.append("  uint32_t overlay_offset;")
+    out.append("  uint32_t overlay_count;")
+    out.append("  uint32_t rule_offset; // into kWgFossilRules")
+    out.append("  uint32_t rule_count;")
+    out.append("  uint32_t max_empty_corners;")
+    out.append("  float structure_integrity;")
+    out.append("  float overlay_integrity;")
+    out.append("  const char* protected_blocks; // '|' list, resolved")
+    out.append("};")
+    out.append("")
+    out.append(f"inline constexpr WgState kWgFossilStates[{max(len(states), 1)}] = {{")
+    for name, props in states:
+        out.append(f"    {{{cstr(name)}, {cstr(props)}}},")
+    out.append("};")
+    out.append("")
+    out.append(f"inline constexpr WgFossilBlock kWgFossilBlocks[{max(len(blocks), 1)}] = {{")
+    for template in templates:
+        out.append(f"    // {template['name']}")
+        start = template["offset"]
+        for x, y, z, state in blocks[start:start + template["blocks"]]:
+            out.append(f"    {{{x}, {y}, {z}, {state}}},")
+    out.append("};")
+    out.append("")
+    out.append(f"inline constexpr WgFossilTemplate kWgFossilTemplates[{len(templates)}] = {{")
+    for template in templates:
+        sx, sy, sz = template["size"]
+        out.append(f"    {{{cstr(template['name'])}, {sx}, {sy}, {sz}, "
+                   f"{template['offset']}, {template['blocks']}}},")
+    out.append("};")
+    out.append("")
+    out.append(f"inline constexpr uint32_t kWgFossilTemplateRefs[{len(refs)}] = {{")
+    for index in refs:
+        out.append(f"    {index},")
+    out.append("};")
+    out.append("")
+    out.append(f"inline constexpr WgFossilRule kWgFossilRules[{max(len(rules), 1)}] = {{")
+    for input_block, output in rules:
+        out.append(f"    {{{cstr(input_block)}, {{{cstr(output[0])}, {cstr(output[1])}}}}},")
+    out.append("};")
+    out.append("")
+    out.append(f"inline constexpr WgFossilConfig kWgFossilConfigs[{len(rows)}] = {{")
+    for config, structure_offset, overlay_offset, rule_offset in rows:
+        protected = "|".join(config["protected"])
+        out.append(f"    // {config['name']}")
+        out.append(f"    {{{structure_offset}, {len(config['structures'])}, "
+                   f"{overlay_offset}, {len(config['overlays'])}, "
+                   f"{rule_offset}, {len(config['rules'])}, "
+                   f"{config['max_empty_corners']}, "
+                   f"{_float_literal(config['fossil_integrity'])}, "
+                   f"{_float_literal(config['overlay_integrity'])}, "
+                   f"{cstr(protected)}}},")
+    out.append("};")
+    out.append("")
+    out.append("}  // namespace mc::world")
+    out.append("// clang-format on")
+    return "\n".join(out) + "\n"
+
+
+# --- structure pieces -------------------------------------------------------
+#
+# The first structure *piece* kind this engine builds is `ShipwreckStructure`:
+# one `TemplateStructurePiece` per start, placed through
+# `StructureTemplate.placeInWorld`. The templates live in
+# `structure/shipwreck/*.nbt`; this section resolves them the way the fossil
+# emitter does, plus the palettes (each shipwreck carries eight material
+# variants of the same block list) and the two template lists the structure's
+# Java picks from.
+#
+# The two lists are code, not data: they are `ShipwreckPieces`' own arrays, in
+# their own order, because `Util.getRandom` indexes them with `nextInt` and a
+# re-ordered list would silently choose another ship. They are transcribed
+# here with the ids the game writes (`minecraft:shipwreck/<name>`), and the
+# emitter refuses a pack that is missing one.
+
+_SHIPWRECK_OCEAN = [
+    "with_mast",
+    "upsidedown_full",
+    "upsidedown_fronthalf",
+    "upsidedown_backhalf",
+    "sideways_full",
+    "sideways_fronthalf",
+    "sideways_backhalf",
+    "rightsideup_full",
+    "rightsideup_fronthalf",
+    "rightsideup_backhalf",
+    "with_mast_degraded",
+    "upsidedown_full_degraded",
+    "upsidedown_fronthalf_degraded",
+    "upsidedown_backhalf_degraded",
+    "sideways_full_degraded",
+    "sideways_fronthalf_degraded",
+    "sideways_backhalf_degraded",
+    "rightsideup_full_degraded",
+    "rightsideup_fronthalf_degraded",
+    "rightsideup_backhalf_degraded",
+]
+_SHIPWRECK_BEACHED = [
+    "with_mast",
+    "sideways_full",
+    "sideways_fronthalf",
+    "sideways_backhalf",
+    "rightsideup_full",
+    "rightsideup_fronthalf",
+    "rightsideup_backhalf",
+    "with_mast_degraded",
+    "rightsideup_full_degraded",
+    "rightsideup_fronthalf_degraded",
+    "rightsideup_backhalf_degraded",
+]
+
+# `IglooPieces.PIVOTS`, keyed by the template name without its namespace.
+_IGLOO_PIVOTS = {
+    "top": (3, 5, 5),
+    "middle": (1, 3, 1),
+    "bottom": (3, 6, 7),
+}
+
+# `Direction` ordinals as they appear in a jigsaw block's `orientation`.
+_DIRECTIONS = {"down": 0, "up": 1, "north": 2, "south": 3, "west": 4, "east": 5}
+
+
+def emit_structure_piece_table(pack):
+    """`worldgen_structure_piece_table.h`: every template the piece builders use.
+
+    Shipwrecks and igloos keep their own lists; ocean ruins, ruined portals and
+    villages are emitted from their whole directories. Each template carries its
+    block list, palettes, rotation pivot, `structure_block` marker names and
+    jigsaw connectors. The village template pools and their rule processors are
+    emitted beside the templates so the jigsaw assembler is data-driven.
+    """
+    groups = [
+        ("shipwreck", "minecraft:shipwreck/", list(dict.fromkeys(_SHIPWRECK_OCEAN + _SHIPWRECK_BEACHED)),
+         {stem: (4, 0, 15) for stem in _SHIPWRECK_OCEAN + _SHIPWRECK_BEACHED}),
+        ("igloo", "minecraft:igloo/", list(_IGLOO_PIVOTS), _IGLOO_PIVOTS),
+        ("underwater_ruin", "minecraft:underwater_ruin/", None, {}),
+        ("ruined_portal", "minecraft:ruined_portal/", None, {}),
+        ("village", "minecraft:village/", None, {}),
+    ]
+
+    states = []
+    state_index = {}
+    blocks = []
+    templates = []
+    palettes = []
+    palette_states = []
+    markers = []
+    marker_index = {}
+    jigsaws = []
+    jigsaw_strings = []
+    jigsaw_string_index = {}
+    jigsaw_final_states = []
+    jigsaw_final_index = {}
+
+    def intern_string(value):
+        index = jigsaw_string_index.get(value)
+        if index is None:
+            index = len(jigsaw_strings)
+            jigsaw_string_index[value] = index
+            jigsaw_strings.append(value)
+        return index
+
+    def intern_final(value):
+        index = jigsaw_final_index.get(value)
+        if index is None:
+            index = len(jigsaw_final_states)
+            jigsaw_final_index[value] = index
+            jigsaw_final_states.append(value)
+        return index
+
+    def orientation(value):
+        parts = value.split("_")
+        if len(parts) != 2 or parts[0] not in _DIRECTIONS or parts[1] not in _DIRECTIONS:
+            raise ValueError(f"unsupported jigsaw orientation {value!r}")
+        return _DIRECTIONS[parts[0]], _DIRECTIONS[parts[1]]
+
+    for directory, prefix, wanted, pivots in groups:
+        base = pack.parent / "structure" / directory
+        if not base.is_dir():
+            raise ValueError(f"no {directory} templates at {base}")
+        if wanted is None:
+            wanted = sorted(p.relative_to(base).with_suffix("").as_posix()
+                            for p in base.rglob("*.nbt"))
+        for stem in wanted:
+            path = base / f"{stem}.nbt"
+            if not path.is_file():
+                raise ValueError(f"{directory} template {path} is missing")
+            doc = _nbt_read(path)
+            size = [int(v) for v in doc["size"]]
+            if size[0] > 32 or size[1] > 32:
+                raise ValueError(f"{stem}: {size[0]}x{size[1]} is too big for the worldgen "
+                                 "region branch this emitter assumes")
+            raw_palettes = doc.get("palettes") or ([doc.get("palette")]
+                                                    if doc.get("palette") else None)
+            if not raw_palettes:
+                raise ValueError(f"{stem}: no `palette` or `palettes`")
+            rows = []
+            for entries in raw_palettes:
+                row = []
+                for entry in entries:
+                    key = (entry["Name"], property_suffix(entry.get("Properties") or {}))
+                    index = state_index.get(key)
+                    if index is None:
+                        index = len(states)
+                        state_index[key] = index
+                        states.append(key)
+                    row.append(index)
+                rows.append(row)
+            width = len(rows[0])
+            if any(len(row) != width for row in rows):
+                raise ValueError(f"{stem}: palettes have different sizes")
+            block_offset = len(blocks)
+            jigsaw_offset = len(jigsaws)
+            for entry in doc.get("blocks", []):
+                x, y, z = [int(v) for v in entry["pos"]]
+                if not (0 <= x < size[0] and 0 <= y < size[1] and 0 <= z < size[2]):
+                    raise ValueError(f"{stem}: block {(x, y, z)} outside {size}")
+                state = int(entry.get("state", 0))
+                if state >= width:
+                    raise ValueError(f"{stem}: block state {state} outside {width}-entry palette")
+                data = entry.get("nbt") or {}
+                metadata = data.get("metadata")
+                marker = 0
+                if metadata:
+                    marker = marker_index.get(metadata)
+                    if marker is None:
+                        marker = len(markers)
+                        marker_index[metadata] = marker
+                        markers.append(metadata)
+                    marker += 1  # 0 means "no marker"
+                blocks.append((x, y, z, state, marker))
+                if data.get("id") == "minecraft:jigsaw":
+                    props = states[rows[0][state]][1]
+                    orientation_value = None
+                    for part in props.split(","):
+                        if part.startswith("orientation="):
+                            orientation_value = part.split("=", 1)[1]
+                    if orientation_value is None:
+                        raise ValueError(f"{stem}: jigsaw at {(x, y, z)} has no orientation")
+                    front, top = orientation(orientation_value)
+                    joint = 0 if data.get("joint", "rollable") == "rollable" else 1
+                    jigsaws.append((
+                        x, y, z, front, top, joint,
+                        intern_string(data["name"]),
+                        intern_string(data["target"]),
+                        intern_string(data["pool"]),
+                        intern_final(data.get("final_state", "minecraft:air")),
+                        int(data.get("placement_priority", 0)),
+                        int(data.get("selection_priority", 0)),
+                    ))
+            palette_offset = len(palettes)
+            for row in rows:
+                palettes.append((len(palette_states), len(row)))
+                palette_states.extend(row)
+            pivot = pivots.get(stem, (0, 0, 0))
+            templates.append({
+                "name": prefix + stem,
+                "size": size,
+                "pivot": pivot,
+                "palette_offset": palette_offset,
+                "palette_count": len(rows),
+                "block_offset": block_offset,
+                "block_count": len(blocks) - block_offset,
+                "jigsaw_offset": jigsaw_offset,
+                "jigsaw_count": len(jigsaws) - jigsaw_offset,
+            })
+    template_index = {entry["name"]: index for index, entry in enumerate(templates)}
+
+    def refs(prefix, names):
+        out = []
+        for name in names:
+            key = prefix + name
+            if key not in template_index:
+                raise ValueError(f"piece list names unknown template {key}")
+            out.append(template_index[key])
+        return out
+
+    ocean = refs("minecraft:shipwreck/", _SHIPWRECK_OCEAN)
+    beached = refs("minecraft:shipwreck/", _SHIPWRECK_BEACHED)
+    igloo = refs("minecraft:igloo/", list(_IGLOO_PIVOTS))
+
+    # Village template pools. Weighted elements are expanded exactly as
+    # `StructureTemplatePool` expands them; empty/feature elements are kept as
+    # zero-size pieces so a jigsaw can still connect to them.
+    pool_root = pack.parent / "worldgen" / "template_pool" / "village"
+    pool_names = ["minecraft:empty"]
+    pool_names += ["minecraft:village/" + p.relative_to(pool_root).with_suffix("").as_posix()
+                   for p in sorted(pool_root.rglob("*.json"))]
+    pool_names = sorted(set(pool_names))
+    pool_index = {name: index for index, name in enumerate(pool_names)}
+    processor_root = pack.parent / "worldgen" / "processor_list"
+    processor_names = ["minecraft:empty"]
+    processor_names += ["minecraft:" + p.relative_to(processor_root).with_suffix("").as_posix()
+                        for p in sorted(processor_root.glob("*.json"))]
+    processor_names = sorted(set(processor_names))
+    processor_index = {name: index for index, name in enumerate(processor_names)}
+
+    processor_rows = []
+    processor_lists = []
+    for name in processor_names:
+        if name == "minecraft:empty":
+            processor_lists.append((0, 0))
+            continue
+        path = processor_root / (name[len("minecraft:"):] + ".json")
+        doc = load(path)
+        start = len(processor_rows)
+        for processor in doc.get("processors", []):
+            kind = processor.get("processor_type")
+            if kind != "minecraft:rule":
+                continue
+            for rule in processor.get("rules", []):
+                input_predicate = rule["input_predicate"]
+                input_kind = input_predicate.get("predicate_type", "")
+                if input_kind == "minecraft:block_match":
+                    predicate, value = 0, input_predicate["block"]
+                elif input_kind == "minecraft:random_block_match":
+                    predicate, value = 1, input_predicate["block"]
+                elif input_kind == "minecraft:blockstate_match":
+                    block_state = input_predicate["block_state"]
+                    value = state_text(block_state["Name"],
+                                       block_state.get("Properties") or {})
+                    predicate = 3
+                elif input_kind == "minecraft:tag_match":
+                    predicate, value = 2, input_predicate["tag"]
+                else:
+                    continue
+                probability = float(input_predicate.get("probability", 1.0))
+                location = rule.get("location_predicate", {})
+                location_kind = 1 if location.get("predicate_type") == "minecraft:block_match" else 0
+                location_name = location.get("block", "") if location_kind else ""
+                output = rule["output_state"]
+                state_key = (output["Name"], property_suffix(output.get("Properties") or {}))
+                state_index_value = state_index.get(state_key)
+                if state_index_value is None:
+                    state_index_value = len(states)
+                    state_index[state_key] = state_index_value
+                    states.append(state_key)
+                processor_rows.append((predicate, intern_string(value), state_index_value,
+                                       probability, location_kind, intern_string(location_name)))
+        processor_lists.append((start, len(processor_rows) - start))
+
+    pool_elements = []
+    pools = []
+    for name in pool_names:
+        if name == "minecraft:empty":
+            pools.append((pool_index["minecraft:empty"], 0, 0))
+            continue
+        path = pack.parent / "worldgen" / "template_pool" / (name[len("minecraft:"):] + ".json")
+        doc = load(path)
+        fallback = doc.get("fallback", "minecraft:empty")
+        if fallback not in pool_index:
+            raise ValueError(f"{name}: unknown fallback {fallback}")
+        start = len(pool_elements)
+        for entry in doc.get("elements", []):
+            element = entry["element"]
+            weight = int(entry["weight"])
+            kind_name = element.get("element_type")
+            projection = 0 if element.get("projection") == "rigid" else 1
+            processor = element.get("processors")
+            processor_id = 0
+            if isinstance(processor, str):
+                if processor not in processor_index:
+                    raise ValueError(f"{name}: unknown processor list {processor}")
+                processor_id = processor_index[processor]
+            elif isinstance(processor, dict) and processor.get("processors"):
+                raise ValueError(f"{name}: inline processors are unsupported")
+            if kind_name in ("minecraft:single_pool_element", "minecraft:legacy_single_pool_element"):
+                location = element["location"]
+                if location not in template_index:
+                    raise ValueError(f"{name}: unknown template {location}")
+                kind = 1 if kind_name == "minecraft:single_pool_element" else 2
+                row = (kind, projection, template_index[location], processor_id)
+            else:
+                row = (0, projection, 0xFFFF, 0)
+            for _ in range(weight):
+                pool_elements.append(row)
+        pools.append((pool_index[fallback], start, len(pool_elements) - start))
+
+    # Ruined portal setups and ocean-ruin configs, read from the structure JSON.
+    structure_root = pack.parent / "worldgen" / "structure"
+    placements = ["on_land_surface", "partly_buried", "on_ocean_floor",
+                  "in_mountain", "underground", "in_nether"]
+    portal_configs = []
+    for name in ("ruined_portal", "ruined_portal_desert", "ruined_portal_jungle",
+                 "ruined_portal_mountain", "ruined_portal_nether", "ruined_portal_ocean",
+                 "ruined_portal_swamp"):
+        doc = load(structure_root / (name + ".json"))
+        start = len([row for row in portal_configs])
+        rows = []
+        for setup in doc.get("setups", []):
+            rows.append((placements.index(setup["placement"]),
+                         float(setup["air_pocket_probability"]),
+                         float(setup["mossiness"]),
+                         1 if setup["overgrown"] else 0,
+                         1 if setup["vines"] else 0,
+                         1 if setup["can_be_cold"] else 0,
+                         1 if setup["replace_with_blackstone"] else 0,
+                         float(setup["weight"])))
+        portal_configs.append((f"minecraft:{name}", rows))
+    portal_setup_rows = []
+    portal_rows = []
+    for name, rows in portal_configs:
+        portal_rows.append((name, len(portal_setup_rows), len(rows)))
+        portal_setup_rows.extend(rows)
+
+    ocean_rows = []
+    for name in ("ocean_ruin_cold", "ocean_ruin_warm"):
+        doc = load(structure_root / (name + ".json"))
+        ocean_rows.append((f"minecraft:{name}", 1 if doc["biome_temp"] == "cold" else 0,
+                           float(doc["large_probability"]), float(doc["cluster_probability"])))
+
+    village_rows = []
+    village_configs = [
+        ("minecraft:village_plains", "minecraft:village/plains/town_centers"),
+        ("minecraft:village_desert", "minecraft:village/desert/town_centers"),
+        ("minecraft:village_savanna", "minecraft:village/savanna/town_centers"),
+        ("minecraft:village_snowy", "minecraft:village/snowy/town_centers"),
+        ("minecraft:village_taiga", "minecraft:village/taiga/town_centers"),
+    ]
+    for name, pool in village_configs:
+        if pool not in pool_index:
+            raise ValueError(f"village start pool missing: {pool}")
+        village_rows.append((name, pool_index[pool]))
+
+    out = []
+    out.append("// SPDX-License-Identifier: GPL-3.0-or-later")
+    out.append("// Generated by tools/gen_worldgen_registry_table.py — do not edit by hand.")
+    out.append("//")
+    out.append("// Every structure template the piece builders use: the twenty")
+    out.append("// `structure/shipwreck/*.nbt`, the three `structure/igloo/*.nbt`, the")
+    out.append("// ocean-ruin, ruined-portal and village templates. Each row carries the")
+    out.append("// palette-local block list, the template pivot and its jigsaw connectors.")
+    out.append("// `kWgJigsawStrings` interns names/targets/pools and")
+    out.append("// `kWgJigsawFinalStates` interns the replacement states. The village")
+    out.append("// template pools and rule processor lists follow the templates.")
+    out.append("// clang-format off")
+    out.append("#pragma once")
+    out.append("")
+    out.append("#include <cstdint>")
+    out.append("")
+    out.append('#include "world/worldgen_feature_table.h" // WgState')
+    out.append("")
+    out.append("namespace mc::world {")
+    out.append("")
+    out.append("struct WgPieceBlock {")
+    out.append("  int16_t x;")
+    out.append("  int16_t y;")
+    out.append("  int16_t z;")
+    out.append("  uint16_t state;")
+    out.append("  uint8_t marker; // 0 none, otherwise 1 + an index into kWgPieceMarkers")
+    out.append("};")
+    out.append("struct WgPiecePalette { uint32_t state_offset; uint16_t state_count; };")
+    out.append("struct WgPieceJigsaw {")
+    out.append("  int16_t x;")
+    out.append("  int16_t y;")
+    out.append("  int16_t z;")
+    out.append("  uint8_t front; // 0 down, 1 up, 2 north, 3 south, 4 west, 5 east")
+    out.append("  uint8_t top;")
+    out.append("  uint8_t joint; // 0 rollable, 1 aligned")
+    out.append("  uint16_t name;")
+    out.append("  uint16_t target;")
+    out.append("  uint16_t pool;")
+    out.append("  uint16_t final_state;")
+    out.append("  int16_t placement_priority;")
+    out.append("  int16_t selection_priority;")
+    out.append("};")
+    out.append("")
+    out.append(f"inline constexpr const char* kWgPieceMarkers[{max(1, len(markers))}] = {{")
+    if markers:
+        for marker in markers:
+            out.append(f"    {cstr(marker)},")
+    else:
+        out.append("    nullptr,")
+    out.append("};")
+    out.append("struct WgPieceTemplate {")
+    out.append("  const char* name;")
+    out.append("  int16_t size_x;")
+    out.append("  int16_t size_y;")
+    out.append("  int16_t size_z;")
+    out.append("  int16_t pivot_x;")
+    out.append("  int16_t pivot_y;")
+    out.append("  int16_t pivot_z;")
+    out.append("  uint32_t palette_offset;")
+    out.append("  uint8_t palette_count;")
+    out.append("  uint32_t block_offset;")
+    out.append("  uint32_t block_count;")
+    out.append("  uint32_t jigsaw_offset;")
+    out.append("  uint16_t jigsaw_count;")
+    out.append("};")
+    out.append("")
+    out.append(f"inline constexpr WgState kWgPieceStates[{len(states)}] = {{")
+    for name, props in states:
+        out.append(f"    {{{cstr(name)}, {cstr(props)}}},")
+    out.append("};")
+    out.append("")
+    out.append(f"inline constexpr WgPieceBlock kWgPieceBlocks[{len(blocks)}] = {{")
+    for template in templates:
+        out.append(f"    // {template['name']}")
+        start = template["block_offset"]
+        for x, y, z, state, marker in blocks[start:start + template["block_count"]]:
+            out.append(f"    {{{x}, {y}, {z}, {state}, {marker}}},")
+    out.append("};")
+    out.append("")
+    out.append(f"inline constexpr uint16_t kWgPiecePaletteStates[{len(palette_states)}] = {{")
+    for index in palette_states:
+        out.append(f"    {index},")
+    out.append("};")
+    out.append("")
+    out.append(f"inline constexpr WgPiecePalette kWgPiecePalettes[{len(palettes)}] = {{")
+    for offset, count in palettes:
+        out.append(f"    {{{offset}, {count}}},")
+    out.append("};")
+    out.append("")
+    out.append(f"inline constexpr const char* kWgJigsawStringTable[{max(1, len(jigsaw_strings))}] = {{")
+    if jigsaw_strings:
+        for value in jigsaw_strings:
+            out.append(f"    {cstr(value)},")
+    else:
+        out.append("    nullptr,")
+    out.append("};")
+    out.append(f"inline constexpr const char* kWgJigsawFinalStates[{max(1, len(jigsaw_final_states))}] = {{")
+    if jigsaw_final_states:
+        for value in jigsaw_final_states:
+            out.append(f"    {cstr(value)},")
+    else:
+        out.append("    nullptr,")
+    out.append("};")
+    out.append("")
+    out.append(f"inline constexpr WgPieceJigsaw kWgPieceJigsaws[{max(1, len(jigsaws))}] = {{")
+    if jigsaws:
+        for row in jigsaws:
+            out.append(f"    {{{row[0]}, {row[1]}, {row[2]}, {row[3]}, {row[4]}, {row[5]}, "
+                       f"{row[6]}, {row[7]}, {row[8]}, {row[9]}, {row[10]}, {row[11]}}},")
+    else:
+        out.append("    {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},")
+    out.append("};")
+    out.append("")
+    out.append(f"inline constexpr WgPieceTemplate kWgPieceTemplates[{len(templates)}] = {{")
+    for template in templates:
+        sx, sy, sz = template["size"]
+        px, py, pz = template["pivot"]
+        out.append(f"    {{{cstr(template['name'])}, {sx}, {sy}, {sz}, "
+                   f"{px}, {py}, {pz}, "
+                   f"{template['palette_offset']}, {template['palette_count']}, "
+                   f"{template['block_offset']}, {template['block_count']}, "
+                   f"{template['jigsaw_offset']}, {template['jigsaw_count']}}},")
+    out.append("};")
+    out.append("")
+    out.append(f"inline constexpr uint8_t kWgShipwreckOcean[{len(ocean)}] = {{")
+    for index in ocean:
+        out.append(f"    {index},")
+    out.append("};")
+    out.append(f"inline constexpr uint8_t kWgShipwreckBeached[{len(beached)}] = {{")
+    for index in beached:
+        out.append(f"    {index},")
+    out.append("};")
+    out.append(f"inline constexpr uint8_t kWgIglooTemplates[{len(igloo)}] = {{")
+    for index in igloo:
+        out.append(f"    {index},")
+    out.append("};")
+    out.append("")
+    out.append("struct WgPieceProcessorRule {")
+    out.append("  uint8_t input_kind; // 0 block, 1 random block, 2 tag, 3 blockstate")
+    out.append("  uint16_t input;")
+    out.append("  uint16_t output_state;")
+    out.append("  float probability;")
+    out.append("  uint8_t location_kind; // 0 always, 1 block match")
+    out.append("  uint16_t location;")
+    out.append("};")
+    out.append("struct WgPieceProcessorList {")
+    out.append("  uint32_t rule_offset;")
+    out.append("  uint16_t rule_count;")
+    out.append("};")
+    out.append(f"inline constexpr WgPieceProcessorRule kWgPieceProcessorRules[{max(1, len(processor_rows))}] = {{")
+    if processor_rows:
+        for row in processor_rows:
+            out.append(f"    {{{row[0]}, {row[1]}, {row[2]}, {_float_literal(row[3])}, "
+                       f"{row[4]}, {row[5]}}},")
+    else:
+        out.append("    {0, 0, 0, 0.0f, 0, 0},")
+    out.append("};")
+    out.append(f"inline constexpr WgPieceProcessorList kWgPieceProcessorLists[{max(1, len(processor_lists))}] = {{")
+    if processor_lists:
+        for offset, count in processor_lists:
+            out.append(f"    {{{offset}, {count}}},")
+    else:
+        out.append("    {0, 0},")
+    out.append("};")
+    out.append("")
+    out.append("struct WgPoolElementRow {")
+    out.append("  uint8_t kind; // 0 empty/feature, 1 single, 2 legacy single")
+    out.append("  uint8_t projection; // 0 rigid, 1 terrain matching")
+    out.append("  uint16_t template_index;")
+    out.append("  uint16_t processor_list;")
+    out.append("};")
+    out.append("struct WgTemplatePoolRow {")
+    out.append("  uint16_t fallback;")
+    out.append("  uint32_t element_offset;")
+    out.append("  uint32_t element_count;")
+    out.append("};")
+    out.append(f"inline constexpr WgPoolElementRow kWgPoolElements[{max(1, len(pool_elements))}] = {{")
+    if pool_elements:
+        for row in pool_elements:
+            out.append(f"    {{{row[0]}, {row[1]}, {row[2]}, {row[3]}}},")
+    else:
+        out.append("    {0, 0, 65535, 0},")
+    out.append("};")
+    out.append(f"inline constexpr WgTemplatePoolRow kWgTemplatePools[{max(1, len(pools))}] = {{")
+    if pools:
+        for fallback, offset, count in pools:
+            out.append(f"    {{{fallback}, {offset}, {count}}},")
+    else:
+        out.append("    {0, 0, 0},")
+    out.append("};")
+    out.append(f"inline constexpr const char* kWgTemplatePoolNames[{max(1, len(pool_names))}] = {{")
+    for name in pool_names:
+        out.append(f"    {cstr(name)},")
+    out.append("};")
+    out.append("")
+    out.append("struct WgRuinedPortalSetup {")
+    out.append("  uint8_t placement; // 0 land, 1 partly buried, 2 ocean floor, 3 mountain, 4 underground, 5 nether")
+    out.append("  float air_pocket;")
+    out.append("  float mossiness;")
+    out.append("  uint8_t overgrown;")
+    out.append("  uint8_t vines;")
+    out.append("  uint8_t cold;")
+    out.append("  uint8_t blackstone;")
+    out.append("  float weight;")
+    out.append("};")
+    out.append("struct WgRuinedPortalConfig {")
+    out.append("  const char* name;")
+    out.append("  uint16_t setup_offset;")
+    out.append("  uint16_t setup_count;")
+    out.append("};")
+    out.append(f"inline constexpr WgRuinedPortalSetup kWgRuinedPortalSetups[{max(1, len(portal_setup_rows))}] = {{")
+    if portal_setup_rows:
+        for row in portal_setup_rows:
+            out.append(f"    {{{row[0]}, {_float_literal(row[1])}, {_float_literal(row[2])}, "
+                       f"{row[3]}, {row[4]}, {row[5]}, {row[6]}, {_float_literal(row[7])}}},")
+    else:
+        out.append("    {0, 0.0f, 0.0f, 0, 0, 0, 0, 0.0f},")
+    out.append("};")
+    out.append(f"inline constexpr WgRuinedPortalConfig kWgRuinedPortalConfigs[{len(portal_rows)}] = {{")
+    for name, offset, count in portal_rows:
+        out.append(f"    {{{cstr(name)}, {offset}, {count}}},")
+    out.append("};")
+    out.append("")
+    out.append("struct WgOceanRuinConfig {")
+    out.append("  const char* name;")
+    out.append("  uint8_t cold;")
+    out.append("  float large_probability;")
+    out.append("  float cluster_probability;")
+    out.append("};")
+    out.append(f"inline constexpr WgOceanRuinConfig kWgOceanRuinConfigs[{len(ocean_rows)}] = {{")
+    for name, cold, large, cluster in ocean_rows:
+        out.append(f"    {{{cstr(name)}, {cold}, {_float_literal(large)}, {_float_literal(cluster)}}},")
+    out.append("};")
+    out.append("")
+    out.append("struct WgVillageConfig {")
+    out.append("  const char* name;")
+    out.append("  uint16_t start_pool;")
+    out.append("};")
+    out.append(f"inline constexpr WgVillageConfig kWgVillageConfigs[{len(village_rows)}] = {{")
+    for name, pool in village_rows:
+        out.append(f"    {{{cstr(name)}, {pool}}},")
+    out.append("};")
+    out.append("")
+    # Reach over every template's four rotations.
+    def pivot_xy(x, z, rotation, pivot_x, pivot_z):
+        if rotation == 1:
+            return (pivot_x + pivot_z - z, pivot_z - pivot_x + x)
+        if rotation == 2:
+            return (pivot_x + pivot_x - x, pivot_z + pivot_z - z)
+        if rotation == 3:
+            return (pivot_x - pivot_z + z, pivot_x + pivot_z - x)
+        return (x, z)
+
+    west = east = north = south = 0
+    for template in templates:
+        sx, _, sz = template["size"]
+        px, _, pz = template["pivot"]
+        for rotation in range(4):
+            a = pivot_xy(0, 0, rotation, px, pz)
+            b = pivot_xy(sx - 1, sz - 1, rotation, px, pz)
+            west = max(west, -min(a[0], b[0]))
+            east = max(east, max(a[0], b[0]))
+            north = max(north, -min(a[1], b[1]))
+            south = max(south, max(a[1], b[1]))
+    reach = max(-(-west // 16), east // 16, -(-north // 16), south // 16)
+    out.append("// How far any rotation of any structure-piece template's box can reach")
+    out.append(f"// from the source chunk's minimum corner: {west} west, {east} east,")
+    out.append(f"// {north} north, {south} south. With 16-block chunks that is {reach}")
+    out.append("// chunk(s) away at most, so a start can only touch chunks within that")
+    out.append("// distance of its source.")
+    out.append(f"inline constexpr int32_t kWgPieceChunkReach = {reach};")
+    out.append("")
+    out.append("}  // namespace mc::world")
+    out.append("// clang-format on")
+    return "\n".join(out) + "\n"
+
+
+_LOOT_ENTRY_KINDS = {
+    "minecraft:empty": 0,
+    "minecraft:item": 1,
+    "minecraft:loot_table": 2,
+    "minecraft:alternatives": 3,
+    "minecraft:group": 4,
+    "minecraft:sequence": 5,
+}
+_LOOT_FUNCTION_KINDS = {
+    "minecraft:set_count": 0,
+    "minecraft:set_damage": 1,
+    "minecraft:enchant_randomly": 2,
+    "minecraft:enchant_with_levels": 3,
+    "minecraft:set_potion": 4,
+    "minecraft:set_name": 5,
+    "minecraft:set_stew_effect": 6,
+    "minecraft:set_ominous_bottle_amplifier": 7,
+    "minecraft:set_enchantments": 8,
+    "minecraft:exploration_map": 9,
+}
+
+
+def number_range(value):
+    """A loot number provider as (uniform, min, max)."""
+    if isinstance(value, (int, float)):
+        return (0, float(value), float(value))
+    if not isinstance(value, dict):
+        raise ValueError(f"unsupported loot number {value!r}")
+    kind = value.get("type", "")
+    if kind in ("minecraft:constant", "constant"):
+        v = float(value["value"])
+        return (0, v, v)
+    if kind in ("minecraft:uniform", "uniform"):
+        return (1, float(value["min"]), float(value["max"]))
+    raise ValueError(f"unsupported loot number provider {kind!r}")
+
+
+def loot_conditions(conditions) -> tuple[int, float]:
+    """(has_chance, chance). `location_check` is treated as satisfied."""
+    has_chance = 0
+    chance = 1.0
+    for condition in conditions or []:
+        kind = condition.get("condition")
+        if kind == "minecraft:random_chance":
+            has_chance = 1
+            chance = float(condition["chance"])
+        elif kind == "minecraft:location_check":
+            # The only one in the structure chest tables is a biome predicate on
+            # a sulfur-cave pool; the resolver has no level context, so it lets
+            # the pool through rather than silently deleting it.
+            continue
+        else:
+            raise ValueError(f"unsupported loot condition {kind!r}")
+    return has_chance, chance
+
+
+def emit_loot_table(pack):
+    """`worldgen_loot_table.h`: the structure chest and dispenser tables."""
+    enchantment_tags = EnchantmentTags(pack.parent)
+    root = pack.parent / "loot_table"
+    paths = []
+    for sub in ("chests", "dispensers", "archaeology", "pots", "spawners"):
+        paths += [p for p in (root / sub).rglob("*.json")]
+    documents = {}
+    for path in paths:
+        name = "minecraft:" + "/".join(path.relative_to(root).with_suffix("").parts)
+        documents[name] = load(path)
+    names = sorted(documents)
+    table_index = {name: index for index, name in enumerate(names)}
+
+    effect_rows = []
+    enchantment_rows = []
+    enchantment_lists = {}
+    function_rows = []
+    entry_rows = []
+
+    def add_enchantment_options(options):
+        """A HolderSet or tag as names, deduplicated into the shared list."""
+        if options is None:
+            return 0, 0
+        if isinstance(options, str):
+            names = enchantment_tags.resolve(options[1:]) if options.startswith("#") \
+                else [options]
+        elif isinstance(options, list):
+            names = []
+            for option in options:
+                if option.startswith("#"):
+                    for name in enchantment_tags.resolve(option[1:]):
+                        if name not in names:
+                            names.append(name)
+                elif option not in names:
+                    names.append(option)
+        else:
+            raise ValueError(f"unsupported enchantment options {options!r}")
+        if not names:
+            raise ValueError(f"empty enchantment options {options!r}")
+        key = tuple(names)
+        if key in enchantment_lists:
+            return enchantment_lists[key]
+        offset = len(enchantment_rows)
+        enchantment_rows.extend(names)
+        enchantment_lists[key] = (offset, len(names))
+        return offset, len(names)
+
+    def add_function(function):
+        kind_name = function.get("function")
+        if kind_name not in _LOOT_FUNCTION_KINDS:
+            raise ValueError(f"unsupported loot function {kind_name!r}")
+        if function.get("conditions"):
+            raise ValueError(f"{kind_name}: conditional functions are not modelled")
+        kind = _LOOT_FUNCTION_KINDS[kind_name]
+        uniform, low, high = 0, 0.0, 0.0
+        text = None
+        data = 0
+        effect_offset = 0
+        effect_count = 0
+        enchantment_offset = 0
+        enchantment_count = 0
+        if kind in (0, 1, 7):
+            field = {0: "count", 1: "damage", 7: "amplifier"}[kind]
+            uniform, low, high = number_range(function.get(field, 1.0))
+        elif kind == 3:
+            uniform, low, high = number_range(function.get("levels", 0.0))
+            text = function.get("options")
+            enchantment_offset, enchantment_count = add_enchantment_options(function.get("options"))
+        elif kind == 2:
+            text = function.get("options")
+            enchantment_offset, enchantment_count = add_enchantment_options(function.get("options"))
+        elif kind == 4:
+            text = function["id"]
+        elif kind == 5:
+            name = function.get("name", {})
+            text = name.get("translate") or name.get("text") or ""
+        elif kind == 6:
+            effect_offset = len(effect_rows)
+            for effect in function.get("effects", []):
+                _, dmin, dmax = number_range(effect.get("duration", 0.0))
+                effect_rows.append((effect["type"], dmin, dmax))
+            effect_count = len(effect_rows) - effect_offset
+        elif kind == 8:
+            enchantments = function.get("enchantments", {})
+            if len(enchantments) != 1:
+                raise ValueError("set_enchantments with more than one entry")
+            text = next(iter(enchantments))
+            data = int(next(iter(enchantments.values())))
+        elif kind == 9:
+            text = function.get("decoration")
+            data = int(function.get("zoom", 1))
+        function_rows.append((kind, uniform, low, high, text, data, effect_offset, effect_count,
+                              enchantment_offset, enchantment_count))
+        return len(function_rows) - 1
+
+    def add_entries(entries):
+        """Append the list's entries and return (offset, count)."""
+        offset = len(entry_rows)
+        for entry in entries:
+            kind_name = entry.get("type")
+            if kind_name not in _LOOT_ENTRY_KINDS:
+                raise ValueError(f"unsupported loot entry {kind_name!r}")
+            kind = _LOOT_ENTRY_KINDS[kind_name]
+            has_chance, chance = loot_conditions(entry.get("conditions"))
+            weight = int(entry.get("weight", 1))
+            quality = int(entry.get("quality", 0))
+            item = None
+            table = 0xFFFF
+            child_offset = 0
+            child_count = 0
+            function_offset = 0
+            function_count = 0
+            if kind == 1:
+                item = entry["name"]
+            elif kind == 2:
+                name = entry.get("value") or entry.get("name")
+                if name not in table_index:
+                    raise ValueError(f"loot table entry names unknown table {name!r}")
+                table = table_index[name]
+            elif kind in (3, 4, 5):
+                child_offset, child_count = add_entries(entry.get("children", []))
+            if kind in (1, 2):
+                functions = entry.get("functions", [])
+                function_offset = len(function_rows)
+                for function in functions:
+                    add_function(function)
+                function_count = len(function_rows) - function_offset
+            entry_rows.append((kind, has_chance, chance, weight, quality, item, table,
+                               child_offset, child_count, function_offset, function_count))
+        return offset, len(entry_rows) - offset
+
+    pool_rows = []
+    table_rows = []
+    for name in names:
+        document = documents[name]
+        pool_offset = len(pool_rows)
+        for pool in document.get("pools", []):
+            has_chance, chance = loot_conditions(pool.get("conditions"))
+            uniform, low, high = number_range(pool.get("rolls", 1.0))
+            entry_offset, entry_count = add_entries(pool.get("entries", []))
+            pool_rows.append((entry_offset, entry_count, int(round(low)), int(round(high)),
+                              has_chance, chance))
+        table_rows.append((name, pool_offset, len(pool_rows) - pool_offset))
+
+    out = []
+    out.append("// SPDX-License-Identifier: GPL-3.0-or-later")
+    out.append("// Generated by tools/gen_worldgen_registry_table.py — do not edit by hand.")
+    out.append("//")
+    out.append("// The vanilla 26.2 structure container loot tables (chests, dispensers,")
+    out.append("// archaeology, pots and spawners), flattened for")
+    out.append("// `world/worldgen_loot.cpp`. A table is a list of pools; a pool rolls a")
+    out.append("// number of weighted entries; an entry is an item, an empty slot, another")
+    out.append("// table, or a composite of child entries. Functions are the component")
+    out.append("// producers this engine models; a function it does not model is refused")
+    out.append("// by the emitter rather than silently dropped.")
+    out.append("// clang-format off")
+    out.append("#pragma once")
+    out.append("")
+    out.append("#include <cstdint>")
+    out.append("")
+    out.append("namespace mc::world {")
+    out.append("")
+    out.append("enum class WgLootEntryKind : uint8_t {")
+    out.append("  kEmpty = 0,")
+    out.append("  kItem = 1,")
+    out.append("  kTable = 2,")
+    out.append("  kAlternatives = 3,")
+    out.append("  kGroup = 4,")
+    out.append("  kSequence = 5,")
+    out.append("};")
+    out.append("enum class WgLootFunctionKind : uint8_t {")
+    out.append("  kSetCount = 0,")
+    out.append("  kSetDamage = 1,")
+    out.append("  kEnchantRandomly = 2,")
+    out.append("  kEnchantWithLevels = 3,")
+    out.append("  kSetPotion = 4,")
+    out.append("  kSetName = 5,")
+    out.append("  kSetStewEffect = 6,")
+    out.append("  kSetOminousBottleAmplifier = 7,")
+    out.append("  kSetEnchantments = 8,")
+    out.append("  kExplorationMap = 9,")
+    out.append("};")
+    out.append("")
+    out.append("struct WgLootEffectRow { const char* effect; float duration_min; float duration_max; };")
+    out.append("struct WgLootFunctionRow {")
+    out.append("  uint8_t kind;")
+    out.append("  uint8_t range; // 0 constant, 1 uniform")
+    out.append("  float min;")
+    out.append("  float max;")
+    out.append("  const char* text; // potion, tag, name or enchantment")
+    out.append("  int16_t data;")
+    out.append("  uint16_t effect_offset;")
+    out.append("  uint8_t effect_count;")
+    out.append("  uint16_t enchantment_offset;")
+    out.append("  uint8_t enchantment_count;")
+    out.append("};")
+    out.append("struct WgLootEntryRow {")
+    out.append("  uint8_t kind;")
+    out.append("  uint8_t has_chance;")
+    out.append("  float chance;")
+    out.append("  int32_t weight;")
+    out.append("  int32_t quality;")
+    out.append("  const char* item;")
+    out.append("  uint16_t table_index;")
+    out.append("  uint16_t child_offset;")
+    out.append("  uint16_t child_count;")
+    out.append("  uint32_t function_offset;")
+    out.append("  uint8_t function_count;")
+    out.append("};")
+    out.append("struct WgLootPoolRow {")
+    out.append("  uint32_t entry_offset;")
+    out.append("  uint16_t entry_count;")
+    out.append("  int16_t rolls_min;")
+    out.append("  int16_t rolls_max;")
+    out.append("  uint8_t has_chance;")
+    out.append("  float chance;")
+    out.append("};")
+    out.append("struct WgLootTableRow {")
+    out.append("  const char* name;")
+    out.append("  uint32_t pool_offset;")
+    out.append("  uint16_t pool_count;")
+    out.append("};")
+    out.append("")
+    out.append(f"inline constexpr WgLootEffectRow kWgLootEffects[{max(1, len(effect_rows))}] = {{")
+    for effect, low, high in effect_rows:
+        out.append(f"    {{{cstr(effect)}, {flit(low)}, {flit(high)}}},")
+    if not effect_rows:
+        out.append("    {nullptr, 0.0f, 0.0f},")
+    out.append("};")
+    out.append("")
+    out.append(f"inline constexpr const char* kWgLootEnchantments[{max(1, len(enchantment_rows))}] = {{")
+    for name in enchantment_rows:
+        out.append(f"    {cstr(name)},")
+    if not enchantment_rows:
+        out.append("    nullptr,")
+    out.append("};")
+    out.append("")
+    out.append(f"inline constexpr WgLootFunctionRow kWgLootFunctions[{max(1, len(function_rows))}] = {{")
+    for (kind, uniform, low, high, text, data, effect_offset, effect_count,
+         enchantment_offset, enchantment_count) in function_rows:
+        out.append("    {" + f"{kind}, {uniform}, {flit(low)}, {flit(high)}, " +
+                   f"{cstr(text) if text is not None else 'nullptr'}, {data}, " +
+                   f"{effect_offset}, {effect_count}, {enchantment_offset}, " +
+                   f"{enchantment_count}" + "},")
+    if not function_rows:
+        out.append("    {0, 0, 0.0f, 0.0f, nullptr, 0, 0, 0, 0, 0},")
+    out.append("};")
+    out.append("")
+    out.append(f"inline constexpr WgLootEntryRow kWgLootEntries[{max(1, len(entry_rows))}] = {{")
+    for (kind, has_chance, chance, weight, quality, item, table, child_offset, child_count,
+         function_offset, function_count) in entry_rows:
+        out.append("    {" + f"{kind}, {has_chance}, {flit(chance)}, {weight}, {quality}, " +
+                   f"{cstr(item) if item is not None else 'nullptr'}, {table}, " +
+                   f"{child_offset}, {child_count}, {function_offset}, {function_count}" + "},")
+    if not entry_rows:
+        out.append("    {0, 0, 0.0f, 0, 0, nullptr, 0, 0, 0, 0, 0},")
+    out.append("};")
+    out.append("")
+    out.append(f"inline constexpr WgLootPoolRow kWgLootPools[{max(1, len(pool_rows))}] = {{")
+    for entry_offset, entry_count, rolls_min, rolls_max, has_chance, chance in pool_rows:
+        out.append("    {" + f"{entry_offset}, {entry_count}, {rolls_min}, {rolls_max}, " +
+                   f"{has_chance}, {flit(chance)}" + "},")
+    if not pool_rows:
+        out.append("    {0, 0, 0, 0, 0, 0.0f},")
+    out.append("};")
+    out.append("")
+    out.append(f"inline constexpr WgLootTableRow kWgLootTables[{max(1, len(table_rows))}] = {{")
+    for name, pool_offset, pool_count in table_rows:
+        out.append(f"    {{{cstr(name)}, {pool_offset}, {pool_count}}},")
+    if not table_rows:
+        out.append("    {nullptr, 0, 0},")
     out.append("};")
     out.append("")
     out.append("}  // namespace mc::world")
@@ -1971,19 +3650,32 @@ def main() -> int:
                         default=pathlib.Path("src/world/worldgen_carver_table.h"))
     parser.add_argument("--structure-header", type=pathlib.Path,
                         default=pathlib.Path("src/world/worldgen_structure_table.h"))
+    parser.add_argument("--fossil-header", type=pathlib.Path,
+                        default=pathlib.Path("src/world/worldgen_fossil_table.h"))
+    parser.add_argument("--piece-header", type=pathlib.Path,
+                        default=pathlib.Path("src/world/worldgen_structure_piece_table.h"))
+    parser.add_argument("--loot-header", type=pathlib.Path,
+                        default=pathlib.Path("src/world/worldgen_loot_table.h"))
     args = parser.parse_args()
     if not args.pack.is_dir():
         print(f"no worldgen tree at {args.pack}", file=sys.stderr)
         return 1
 
     tags = BlockTags(args.pack.parent)
+    biome_tags = BiomeTags(args.pack.parent)
     args.feature_header.parent.mkdir(parents=True, exist_ok=True)
     args.feature_header.write_text(emit_feature_table(args.pack, tags))
     args.carver_header.write_text(emit_carver_table(args.pack, tags))
-    args.structure_header.write_text(emit_structure_table(args.pack))
+    args.structure_header.write_text(emit_structure_table(args.pack, biome_tags))
+    args.fossil_header.write_text(emit_fossil_table(args.pack, tags))
+    args.piece_header.write_text(emit_structure_piece_table(args.pack))
+    args.loot_header.write_text(emit_loot_table(args.pack))
     print(f"wrote {args.feature_header}")
     print(f"wrote {args.carver_header}")
     print(f"wrote {args.structure_header}")
+    print(f"wrote {args.fossil_header}")
+    print(f"wrote {args.piece_header}")
+    print(f"wrote {args.loot_header}")
     return 0
 
 
