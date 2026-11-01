@@ -74,9 +74,9 @@ bool should_handle_precipitation(const WeatherRandom& rng, Precipitation precipi
 // The state `CauldronBlock.handlePrecipitation` writes: a full water or
 // powder-snow cauldron (`Blocks.WATER_CAULDRON.defaultBlockState()` is level 1).
 BlockStateKey full_cauldron_state(Precipitation precipitation) {
-  return BlockStateKey{std::string(precipitation == Precipitation::kRain ? kCauldronWater
-                                                                        : kCauldronPowderSnow),
-                       "level=1"};
+  return BlockStateKey{
+      std::string(precipitation == Precipitation::kRain ? kCauldronWater : kCauldronPowderSnow),
+      "level=1"};
 }
 
 } // namespace
@@ -150,11 +150,11 @@ Weather::Advance Weather::advance(const WeatherRandom& rng) {
   // the level, not the flag, so a flip becomes visible twenty ticks after it is
   // set — which is exactly the second a client's rain fade takes.
   previous_thunder_level = thunder_level;
-  thunder_level = std::clamp(thunder_level + (thundering ? kWeatherLevelStep : -kWeatherLevelStep),
-                             0.0f, 1.0f);
+  thunder_level =
+      std::clamp(thunder_level + (thundering ? kWeatherLevelStep : -kWeatherLevelStep), 0.0f, 1.0f);
   previous_rain_level = rain_level;
-  rain_level = std::clamp(rain_level + (raining ? kWeatherLevelStep : -kWeatherLevelStep), 0.0f,
-                          1.0f);
+  rain_level =
+      std::clamp(rain_level + (raining ? kWeatherLevelStep : -kWeatherLevelStep), 0.0f, 1.0f);
 
   out.rain_level_changed = previous_rain_level != rain_level;
   out.thunder_level_changed = previous_thunder_level != thunder_level;
@@ -187,8 +187,8 @@ void Weather::reset_cycle() {
   thundering = false;
 }
 
-Precipitation precipitation_at(const Weather& weather, const PrecipitationQuery& query, int sea_level,
-                              int x, int y, int z) {
+Precipitation precipitation_at(const Weather& weather, const PrecipitationQuery& query,
+                               int sea_level, int x, int y, int z) {
   if (!weather.is_raining())
     return Precipitation::kNone;
   if (!query.motion_blocking_height || !query.biome_at)
@@ -225,8 +225,8 @@ Precipitation cauldron_precipitation_type(std::string_view block_name) {
   return Precipitation::kNone;
 }
 
-bool cauldron_handle_precipitation(const PrecipitationLevel& level, const WeatherRandom& rng,
-                                   int x, int y, int z, const BlockStateKey& state,
+bool cauldron_handle_precipitation(const PrecipitationLevel& level, const WeatherRandom& rng, int x,
+                                   int y, int z, const BlockStateKey& state,
                                    Precipitation precipitation) {
   if (precipitation == Precipitation::kNone || !level.set_block)
     return false;

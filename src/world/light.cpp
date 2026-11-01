@@ -30,9 +30,8 @@ std::string_view property_value(std::string_view props, std::string_view key) {
   size_t pos = 0;
   while (pos < props.size()) {
     const size_t end = props.find(',', pos);
-    const std::string_view entry = props.substr(pos, end == std::string_view::npos
-                                                         ? std::string_view::npos
-                                                         : end - pos);
+    const std::string_view entry =
+        props.substr(pos, end == std::string_view::npos ? std::string_view::npos : end - pos);
     const size_t eq = entry.find('=');
     if (eq != std::string_view::npos && entry.substr(0, eq) == key)
       return entry.substr(eq + 1);
@@ -61,7 +60,8 @@ int property_int(std::string_view props, std::string_view key, int fallback) {
 }
 
 bool ends_with(std::string_view s, std::string_view suffix) {
-  return s.size() >= suffix.size() && s.compare(s.size() - suffix.size(), suffix.size(), suffix) == 0;
+  return s.size() >= suffix.size() &&
+         s.compare(s.size() - suffix.size(), suffix.size(), suffix) == 0;
 }
 
 // Vanilla `LeavesBlock` (all "*_leaves") and the two fluid blocks, which the
@@ -569,8 +569,7 @@ void compute_chunk_light(Chunk& chunk, const LightEnvironment& env) {
   if (env.region != nullptr) {
     for (int dz = -1; dz <= 1; ++dz)
       for (int dx = -1; dx <= 1; ++dx)
-        slot_chunks[static_cast<size_t>((dz + 1) * 3 + (dx + 1))] =
-            env.region->at(dx, dz);
+        slot_chunks[static_cast<size_t>((dz + 1) * 3 + (dx + 1))] = env.region->at(dx, dz);
   }
   const auto slot_of = [&](int x, int z) {
     if (x < region.base_x || x >= region.base_x + kRegionWidth || z < region.base_z ||

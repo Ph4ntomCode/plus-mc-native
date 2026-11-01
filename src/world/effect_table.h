@@ -50,22 +50,22 @@ constexpr uint8_t kModifierAddMultipliedBase = 1;
 constexpr uint8_t kModifierAddMultipliedTotal = 2;
 
 struct GeneratedEffectModifier {
-  const char* attribute;   // minecraft:movement_speed
-  float amount;            // per level: scaled by (amplifier + 1) at runtime
-  uint8_t operation;       // kModifier*
+  const char* attribute; // minecraft:movement_speed
+  float amount;          // per level: scaled by (amplifier + 1) at runtime
+  uint8_t operation;     // kModifier*
 };
 
 struct GeneratedMobEffect {
-  const char* name;                // minecraft:speed
-  uint8_t category;                // kEffectCategory*
-  uint8_t kind;                    // kEffect*
-  bool instantaneous;              // MobEffect.isInstantaneous()
-  bool harm;                      // HealOrHarmMobEffect's isHarm flag
-                                  // (instant_damage rather than _health)
-  uint8_t blend_in;                // MobEffect.getBlendInDurationTicks
-  uint8_t blend_out;               // ...setBlendDuration's out ticks
-  uint8_t blend_out_advance;       // ...and the advance, for Darkness
-  uint32_t color;                  // MobEffect.getColor (the client's tint)
+  const char* name;          // minecraft:speed
+  uint8_t category;          // kEffectCategory*
+  uint8_t kind;              // kEffect*
+  bool instantaneous;        // MobEffect.isInstantaneous()
+  bool harm;                 // HealOrHarmMobEffect's isHarm flag
+                             // (instant_damage rather than _health)
+  uint8_t blend_in;          // MobEffect.getBlendInDurationTicks
+  uint8_t blend_out;         // ...setBlendDuration's out ticks
+  uint8_t blend_out_advance; // ...and the advance, for Darkness
+  uint32_t color;            // MobEffect.getColor (the client's tint)
   const GeneratedEffectModifier* modifiers;
   int modifier_count;
 };

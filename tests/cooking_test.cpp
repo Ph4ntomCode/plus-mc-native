@@ -89,7 +89,8 @@ void test_cooking_recipes() {
   CHECK(is_cooking_block("minecraft:furnace"));
   CHECK(!is_cooking_block("minecraft:chest"));
 
-  const GeneratedRecipe* smelt = find_cooking_recipe(RecipeKind::Smelting, item("minecraft:raw_iron"));
+  const GeneratedRecipe* smelt =
+      find_cooking_recipe(RecipeKind::Smelting, item("minecraft:raw_iron"));
   CHECK(smelt != nullptr);
   if (smelt != nullptr) {
     CHECK(smelt->result_item != 0);
@@ -229,7 +230,8 @@ void test_furnace_nbt() {
 
   nbt::Value be = make_container_block_entity("minecraft:furnace", BlockPosKey{4, 70, -9},
                                               std::vector<ItemStack>{});
-  write_block_entity_items(&be, std::vector<ItemStack>{ItemStack::of_id(item("minecraft:raw_iron"), 2)});
+  write_block_entity_items(&be,
+                           std::vector<ItemStack>{ItemStack::of_id(item("minecraft:raw_iron"), 2)});
   write_block_entity_furnace(&be, state);
 
   FurnaceState read;

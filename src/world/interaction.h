@@ -53,8 +53,7 @@ constexpr double kContainerValidityBuffer = 4.0;
 // beside a standing player is 0 (the eye is over it), so the range is generous in
 // exactly the way vanilla's is.
 inline bool block_within_interaction_range(int bx, int by, int bz, double eye_x, double eye_y,
-                                           double eye_z,
-                                           double buffer = kBlockInteractionBuffer) {
+                                           double eye_z, double buffer = kBlockInteractionBuffer) {
   const double limit = kPlayerBlockInteractionRange + buffer;
   const double dx = std::max(0.0, std::max(static_cast<double>(bx) - eye_x, eye_x - (bx + 1.0)));
   const double dy = std::max(0.0, std::max(static_cast<double>(by) - eye_y, eye_y - (by + 1.0)));

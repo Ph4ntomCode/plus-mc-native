@@ -146,8 +146,8 @@ int main() {
   // ---- the launch ------------------------------------------------------------
   {
     Projectile arrow;
-    shoot_arrow(arrow, ProjectileKind::kArrow, weapon_with("minecraft:power", 1), /*owner=*/7,
-                10.0, 64.62, -3.0, /*yaw=*/0.0f, /*pitch=*/0.0f, 0.0, 0.0, 0.0,
+    shoot_arrow(arrow, ProjectileKind::kArrow, weapon_with("minecraft:power", 1), /*owner=*/7, 10.0,
+                64.62, -3.0, /*yaw=*/0.0f, /*pitch=*/0.0f, 0.0, 0.0, 0.0,
                 /*on_ground=*/true, bow_shot(20), kNoDraws);
     // A straight full draw: the aim is +z and the power is the draw times 3.
     CHECK_NEAR(arrow.x, 10.0, 1e-9);
@@ -418,12 +418,10 @@ int main() {
     // requirement is `direct_attacker` within `#minecraft:arrows`, so a weapon
     // whose attacker is not an arrow gets nothing at all. The same helper call
     // is the witness.
-    const MeleeEnchantments as_arrow =
-        item_melee_enchantments(weapon_with("minecraft:power", 3), "minecraft:zombie",
-                                "minecraft:arrow");
-    const MeleeEnchantments as_snowball =
-        item_melee_enchantments(weapon_with("minecraft:power", 3), "minecraft:zombie",
-                                "minecraft:snowball");
+    const MeleeEnchantments as_arrow = item_melee_enchantments(
+        weapon_with("minecraft:power", 3), "minecraft:zombie", "minecraft:arrow");
+    const MeleeEnchantments as_snowball = item_melee_enchantments(
+        weapon_with("minecraft:power", 3), "minecraft:zombie", "minecraft:snowball");
     CHECK_NEAR(as_arrow.damage, 2.0, 1e-6);
     CHECK_NEAR(as_snowball.damage, 0.0, 1e-6);
 
@@ -566,8 +564,8 @@ int main() {
     CHECK_EQ(on_blaze.first, 0u);
     CHECK_EQ(on_blaze.second.size(), 1u);
     CHECK_NEAR(on_blaze.second[0].damage, 3.0, 1e-9);
-    const auto on_zombie = throw_at(ProjectileKind::kSnowball, target(22, 0.0, 0.0, 1.0),
-                                    ProjectileEnvironment{});
+    const auto on_zombie =
+        throw_at(ProjectileKind::kSnowball, target(22, 0.0, 0.0, 1.0), ProjectileEnvironment{});
     CHECK_EQ(on_zombie.second.size(), 1u);
     CHECK_NEAR(on_zombie.second[0].damage, 0.0, 1e-9);
     CHECK_EQ(on_zombie.first, 0u);

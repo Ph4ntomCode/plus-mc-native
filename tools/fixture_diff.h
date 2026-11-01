@@ -72,7 +72,8 @@ inline std::vector<uint8_t> read_gzip(const std::string& path) {
 inline void print_row_diff(const std::string& label, const std::vector<std::string>& on_disk,
                            const std::vector<std::string>& regenerated, size_t max_rows = 60) {
   size_t first = 0;
-  while (first < on_disk.size() && first < regenerated.size() && on_disk[first] == regenerated[first])
+  while (first < on_disk.size() && first < regenerated.size() &&
+         on_disk[first] == regenerated[first])
     ++first;
   size_t last_old = on_disk.size();
   size_t last_new = regenerated.size();

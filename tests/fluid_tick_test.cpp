@@ -199,7 +199,9 @@ struct Replay {
 
 using Due = std::pair<FluidKind, FluidTickPos>;
 
-Due make_due(FluidKind kind, const FluidTickPos& pos) { return Due{kind, pos}; }
+Due make_due(FluidKind kind, const FluidTickPos& pos) {
+  return Due{kind, pos};
+}
 
 // One run of the loop, exactly as `tools/gen_fluid_tick_dump.cpp` ran it: `ticks`
 // advances of the real queue, each entry dispatched by what is standing there now
@@ -253,7 +255,7 @@ Replay replay_run(const RecordedRun& run, const RecordedScene& scene) {
     schedule_at(x, y, z, tick_kind, delay);
   };
   level.set_block = [&raw_get, &raw_set, &replay, &push](int x, int y, int z,
-                                                        const BlockStateKey& state) {
+                                                         const BlockStateKey& state) {
     if (raw_get(x, y, z) == state)
       return; // the session's adapter writes nothing when the state is there
     raw_set(x, y, z, state);
@@ -319,7 +321,7 @@ Replay replay_run(const RecordedRun& run, const RecordedScene& scene) {
           ordered[i].second.z == ordered[i - 1].second.z)
         CHECK(ordered[i - 1].first <= ordered[i].first);
       push("due", kind_name(ordered[i].first) + "\t" +
-                     coord(ordered[i].second.x, ordered[i].second.y, ordered[i].second.z));
+                      coord(ordered[i].second.x, ordered[i].second.y, ordered[i].second.z));
       ++replay.due;
     }
     for (const Due& entry : ordered) {

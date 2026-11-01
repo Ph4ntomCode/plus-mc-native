@@ -14,7 +14,9 @@
 
 namespace mc::world {
 
-int clamp_redstone_power(int value) { return std::clamp(value, 0, 15); }
+int clamp_redstone_power(int value) {
+  return std::clamp(value, 0, 15);
+}
 
 int redstone_wire_power(int source, const std::array<int, 6>& adjacent_wire_power) {
   int power = clamp_redstone_power(source);
@@ -49,14 +51,12 @@ uint64_t cell_key(int x, int y, int z) {
          (static_cast<uint64_t>(static_cast<uint32_t>(y) & 0xFFFu) << 26) |
          (static_cast<uint64_t>(static_cast<uint32_t>(z) & 0x3FFFFFFu));
 }
-}
+} // namespace
 
 std::vector<RedstoneUpdate> recompute_redstone_component(
-    int origin_x, int origin_y, int origin_z,
-    const std::function<bool(int, int, int)>& is_wire,
+    int origin_x, int origin_y, int origin_z, const std::function<bool(int, int, int)>& is_wire,
     const std::function<int(int, int, int)>& source_signal,
-    const std::function<int(int, int, int)>& current_power,
-    int max_nodes) {
+    const std::function<int(int, int, int)>& current_power, int max_nodes) {
   std::vector<RedstoneUpdate> updates;
   if (!is_wire || !source_signal || !current_power || max_nodes <= 0 ||
       !is_wire(origin_x, origin_y, origin_z))
@@ -170,21 +170,27 @@ int gate_facing(const BlockStateKey& state) {
   return 2;
 }
 
-int opposite_face(int face) { return face ^ 1; }
+int opposite_face(int face) {
+  return face ^ 1;
+}
 
 int property_int(const BlockStateKey& state, std::string_view key) {
   const std::string value = block_property(state.properties, key);
   if (value.empty())
     return 0;
-  try { return std::stoi(value); } catch (...) { return 0; }
+  try {
+    return std::stoi(value);
+  } catch (...) {
+    return 0;
+  }
 }
 
 } // namespace
 
-std::vector<RedstoneUpdate> update_redstone_area(
-    const std::function<BlockStateKey(int, int, int)>& get,
-    const std::function<void(int, int, int, const BlockStateKey&)>& write,
-    int x, int y, int z, int max_nodes) {
+std::vector<RedstoneUpdate>
+update_redstone_area(const std::function<BlockStateKey(int, int, int)>& get,
+                     const std::function<void(int, int, int, const BlockStateKey&)>& write, int x,
+                     int y, int z, int max_nodes) {
   std::vector<RedstoneUpdate> changed;
   if (!get || !write || max_nodes <= 0)
     return changed;
@@ -210,8 +216,8 @@ std::vector<RedstoneUpdate> update_redstone_area(
     bool repeater = false;
     bool comparator = false;
     bool powered = false;
-    int facing = 2;   // Direction's ordinal (north)
-    int mode = 0;     // comparator: 0 compare, 1 subtract
+    int facing = 2; // Direction's ordinal (north)
+    int mode = 0;   // comparator: 0 compare, 1 subtract
     // `current_power`: the cell's own `power` property, clamped.
     int power = 0;
     // One cell's contribution as a *source*: a redstone block, a lit torch, an
@@ -257,14 +263,14 @@ std::vector<RedstoneUpdate> update_redstone_area(
       return 0;
     const Cell& cell = cell_at(px, py, pz);
     const int facing = cell.facing;
-    const int input = emitted_toward(px - kDx[facing], py - kDy[facing], pz - kDz[facing],
-                                     facing, depth - 1);
+    const int input =
+        emitted_toward(px - kDx[facing], py - kDy[facing], pz - kDz[facing], facing, depth - 1);
     int side = 0;
     for (int f = 2; f < 6; ++f) {
       if (f == facing || f == opposite_face(facing))
         continue;
-      side = std::max(side, emitted_toward(px + kDx[f], py, pz + kDz[f], opposite_face(f),
-                                           depth - 1));
+      side =
+          std::max(side, emitted_toward(px + kDx[f], py, pz + kDz[f], opposite_face(f), depth - 1));
     }
     if (cell.mode == 1)
       return std::clamp(input - side, 0, 15);
@@ -323,8 +329,8 @@ std::vector<RedstoneUpdate> update_redstone_area(
   }
 
   for (const auto& [sx, sy, sz] : seeds) {
-    for (const RedstoneUpdate& update :
-         recompute_redstone_component(sx, sy, sz, is_wire, source_signal, current_power, max_nodes)) {
+    for (const RedstoneUpdate& update : recompute_redstone_component(
+             sx, sy, sz, is_wire, source_signal, current_power, max_nodes)) {
       const BlockStateKey state = get(update.x, update.y, update.z);
       if (!is_wire_state(state) || property_int(state, "power") == update.power)
         continue;
@@ -380,21 +386,20 @@ int emitted_from(const std::function<BlockStateKey(int, int, int)>& get, int x, 
   if (is_wire_state(state))
     return std::clamp(property_int(state, "power"), 0, 15);
   if (is_repeater_state(state))
-    return (block_property(state.properties, "powered") == "true" && dir == gate_facing(state))
-               ? 15
-               : 0;
+    return (block_property(state.properties, "powered") == "true" && dir == gate_facing(state)) ? 15
+                                                                                                : 0;
   if (is_comparator_state(state)) {
     if (dir != gate_facing(state) || depth <= 0)
       return 0;
     const int facing = gate_facing(state);
-    const int input = emitted_from(get, x - kDx[facing], y - kDy[facing], z - kDz[facing], facing,
-                                   depth - 1);
+    const int input =
+        emitted_from(get, x - kDx[facing], y - kDy[facing], z - kDz[facing], facing, depth - 1);
     int side = 0;
     for (int f = 2; f < 6; ++f) {
       if (f == facing || f == opposite_face(facing))
         continue;
-      side = std::max(side, emitted_from(get, x + kDx[f], y, z + kDz[f], opposite_face(f),
-                                         depth - 1));
+      side =
+          std::max(side, emitted_from(get, x + kDx[f], y, z + kDz[f], opposite_face(f), depth - 1));
     }
     if (block_property(state.properties, "mode") == "subtract")
       return std::clamp(input - side, 0, 15);
@@ -408,8 +413,8 @@ int best_neighbour_signal(const std::function<BlockStateKey(int, int, int)>& get
                           int z) {
   int best = 0;
   for (int f = 0; f < 6; ++f)
-    best = std::max(best,
-                    emitted_from(get, x + kDx[f], y + kDy[f], z + kDz[f], opposite_face(f), 8));
+    best =
+        std::max(best, emitted_from(get, x + kDx[f], y + kDy[f], z + kDz[f], opposite_face(f), 8));
   return best;
 }
 
@@ -451,8 +456,9 @@ int redstone_gate_tick_delay(const BlockStateKey& state) {
   return 2; // AbstractRedstoneGateBlock.getTickDelay
 }
 
-std::optional<BlockStateKey> redstone_gate_next_state(
-    const std::function<BlockStateKey(int, int, int)>& get, int x, int y, int z) {
+std::optional<BlockStateKey>
+redstone_gate_next_state(const std::function<BlockStateKey(int, int, int)>& get, int x, int y,
+                         int z) {
   if (!get)
     return std::nullopt;
   const BlockStateKey state = get(x, y, z);
@@ -486,7 +492,8 @@ int redstone_comparator_output(const std::function<BlockStateKey(int, int, int)>
   return emitted_from(get, x, y, z, gate_facing(state), 8);
 }
 
-int redstone_signal_into(const std::function<BlockStateKey(int, int, int)>& get, int x, int y, int z) {
+int redstone_signal_into(const std::function<BlockStateKey(int, int, int)>& get, int x, int y,
+                         int z) {
   return best_neighbour_signal(get, x, y, z);
 }
 

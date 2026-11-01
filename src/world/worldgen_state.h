@@ -37,15 +37,25 @@
 namespace mc::world {
 
 class WgRandomState {
- public:
+public:
   explicit WgRandomState(int64_t seed);
 
-  const WgNormalNoise& noise(int32_t index) const { return noises_[index]; }
-  const WgBlendedNoise& blended(int32_t index) const { return blended_[index]; }
+  const WgNormalNoise& noise(int32_t index) const {
+    return noises_[index];
+  }
+  const WgBlendedNoise& blended(int32_t index) const {
+    return blended_[index];
+  }
 
-  const WgPositionalFactory& root_random() const { return root_; }
-  const WgPositionalFactory& aquifer_random() const { return aquifer_random_; }
-  const WgPositionalFactory& ore_random() const { return ore_random_; }
+  const WgPositionalFactory& root_random() const {
+    return root_;
+  }
+  const WgPositionalFactory& aquifer_random() const {
+    return aquifer_random_;
+  }
+  const WgPositionalFactory& ore_random() const {
+    return ore_random_;
+  }
 
   // `RandomState.getOrCreateRandomFactory(name)`, used by the surface system
   // and by anything else that wants its own named stream.
@@ -53,7 +63,7 @@ class WgRandomState {
     return root_.from_hash_of(name).fork_positional();
   }
 
- private:
+private:
   WgPositionalFactory root_;
   WgPositionalFactory aquifer_random_;
   WgPositionalFactory ore_random_;
@@ -61,4 +71,4 @@ class WgRandomState {
   std::vector<WgBlendedNoise> blended_;
 };
 
-}  // namespace mc::world
+} // namespace mc::world

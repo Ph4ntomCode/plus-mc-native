@@ -56,13 +56,13 @@
 namespace mc::world {
 
 // ItemEntity's constants.
-constexpr double kItemGravity = 0.04;         // getDefaultGravity
-constexpr double kItemAirDrag = 0.98;         // Entity.getAirDrag
+constexpr double kItemGravity = 0.04; // getDefaultGravity
+constexpr double kItemAirDrag = 0.98; // Entity.getAirDrag
 // getAirDrag * the block friction of the block below. Vanilla reads the block's
 // own `getFriction()`; 0.6 is the default every ordinary block uses and there is
 // no per-block friction table here (the same stand-in the orbs make).
 constexpr double kItemGroundDrag = 0.98 * 0.6;
-constexpr int kItemLifetime = 6000;           // LIFETIME
+constexpr int kItemLifetime = 6000; // LIFETIME
 // EntityType.ITEM is `sized(0.25f, 0.25f)` (EntityTypes.java:236).
 constexpr double kItemWidth = 0.25;
 constexpr double kItemHeight = 0.25;
@@ -84,13 +84,13 @@ struct ItemEntity {
   int32_t entity_id = 0;
   double x = 0.0, y = 0.0, z = 0.0;
   double vx = 0.0, vy = 0.0, vz = 0.0;
-  ItemStack stack;         // DATA_ITEM
-  int age = 0;             // Entity.tickCount / ItemEntity.age
+  ItemStack stack; // DATA_ITEM
+  int age = 0;     // Entity.tickCount / ItemEntity.age
   // ItemEntity.pickupDelay: the spawn site's starting value — 10 for a block's
   // `popResource`, 40 for a player's `drop`, none for a container's spill.
   int pickup_delay = 0;
   bool on_ground = false;
-  bool removed = false;    // discarded: lifetime, merge or a full pickup
+  bool removed = false; // discarded: lifetime, merge or a full pickup
   // `ItemEntity.setItem` -> `entityData.set(DATA_ITEM, stack)` marks the synched
   // value dirty, so a merge's survivor is re-sent to its viewers. A partial
   // pickup (the inventory took some but not all) is the same write, and the

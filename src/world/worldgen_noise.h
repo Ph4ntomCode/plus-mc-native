@@ -43,14 +43,16 @@ namespace mc::world {
 // indices (`ii + p(jj)` and friends) genuinely do reach past 255 and rely on
 // that mask, so `perm` below is the accessor, not a cosmetic detail.
 class WgSimplexNoise {
- public:
+public:
   WgSimplexNoise() = default;
   void init(WgLegacyRandom& random);
 
   double get_value(double x, double y) const;
 
- private:
-  int32_t perm(int32_t x) const { return p_[x & 0xFF]; }
+private:
+  int32_t perm(int32_t x) const {
+    return p_[x & 0xFF];
+  }
 
   int32_t p_[512] = {};
   double xo_ = 0.0;
@@ -63,7 +65,7 @@ class WgSimplexNoise {
 // The octave set must be sorted ascending and its highest octave at most 0 —
 // the shapes `Biome`'s three static noises use ([0] and [-2, -1, 0]).
 class WgPerlinSimplexNoise {
- public:
+public:
   WgPerlinSimplexNoise() = default;
   void init(WgLegacyRandom& random, const int32_t* octaves, int32_t count);
 
@@ -71,7 +73,7 @@ class WgPerlinSimplexNoise {
   // surface path and is deliberately absent.
   double get_value(double x, double y) const;
 
- private:
+private:
   std::vector<WgSimplexNoise> levels_;
   std::vector<uint8_t> present_;
   double highest_freq_value_factor_ = 1.0;
@@ -81,17 +83,21 @@ class WgPerlinSimplexNoise {
 // `ImprovedNoise`: 256 permutation entries, Fisher-Yates shuffled, plus the
 // three origin offsets that all three come from `nextDouble`.
 class WgImprovedNoise {
- public:
+public:
   WgImprovedNoise() = default;
   void init(WgRandom& random);
 
-  double noise(double x, double y, double z) const { return noise(x, y, z, 0.0, 0.0); }
+  double noise(double x, double y, double z) const {
+    return noise(x, y, z, 0.0, 0.0);
+  }
   // The `yScale`/`yFudge` overload `BlendedNoise` uses; `yr` is the *unfudged*
   // fractional part, which is why it is passed along separately.
   double noise(double x, double y, double z, double y_scale, double y_fudge) const;
 
- private:
-  int perm(int index) const { return p_[index & 0xFF]; }
+private:
+  int perm(int index) const {
+    return p_[index & 0xFF];
+  }
   static double grad_dot(int hash, double x, double y, double z);
   double sample_and_lerp(int x, int y, int z, double xr, double yr, double zr,
                          double yr_original) const;
@@ -108,14 +114,16 @@ void wg_skip_octave(WgRandom& random);
 // `PerlinNoise`, for one amplitude list. `first_octave` is the octave index of
 // `amplitudes[0]`.
 class WgPerlinNoise {
- public:
+public:
   WgPerlinNoise() = default;
   // `use_new_initialization` is `PerlinNoise`'s own flag: true for
   // `NormalNoise.create`, false for the legacy blended-noise construction.
   WgPerlinNoise(WgRandom& random, int32_t first_octave, const double* amplitudes, int count,
                 bool use_new_initialization);
 
-  double get_value(double x, double y, double z) const { return get_value(x, y, z, 0.0, 0.0); }
+  double get_value(double x, double y, double z) const {
+    return get_value(x, y, z, 0.0, 0.0);
+  }
   double get_value(double x, double y, double z, double y_scale, double y_fudge) const;
 
   // `getOctaveNoise(i)` reads from the *end* of the level array: the octave at
@@ -124,7 +132,7 @@ class WgPerlinNoise {
 
   static double wrap(double x);
 
- private:
+private:
   std::vector<WgImprovedNoise> levels_;
   std::vector<uint8_t> present_;
   // Owned, not borrowed. Callers build the amplitude list in a local array
@@ -140,7 +148,7 @@ class WgPerlinNoise {
 // `NormalNoise`: two `PerlinNoise`s of the same parameters, the second sampled
 // at `INPUT_FACTOR` times the input, summed and scaled.
 class WgNormalNoise {
- public:
+public:
   static constexpr double kInputFactor = 1.0181268882175227;
 
   WgNormalNoise() = default;
@@ -148,7 +156,7 @@ class WgNormalNoise {
 
   double get_value(double x, double y, double z) const;
 
- private:
+private:
   WgPerlinNoise first_;
   WgPerlinNoise second_;
   double value_factor_ = 1.0;
@@ -157,13 +165,13 @@ class WgNormalNoise {
 // `BlendedNoise`: the eight-octave "main" noise that picks the blend factor
 // between a sixteen-octave min-limit and max-limit noise.
 class WgBlendedNoise {
- public:
+public:
   WgBlendedNoise() = default;
   void init(WgRandom& terrain_random, const WgBlendedNoiseParams& params);
 
   double compute(int32_t block_x, int32_t block_y, int32_t block_z) const;
 
- private:
+private:
   WgPerlinNoise min_limit_;
   WgPerlinNoise max_limit_;
   WgPerlinNoise main_;
@@ -176,4 +184,4 @@ class WgBlendedNoise {
   double y_multiplier_ = 0.0;
 };
 
-}  // namespace mc::world
+} // namespace mc::world

@@ -4194,8 +4194,7 @@ cached_chunk_frame(int cx, int cz, uint64_t token, const mc::world::WorldInterfa
   std::lock_guard<std::mutex> lock(g_chunk_body_mutex);
   const auto it = g_chunk_body_cache.find(chunk_body_key(cx, cz));
   if (it == g_chunk_body_cache.end() || it->second.token != token || it->second.world != world ||
-      !it->second.framed_valid || it->second.framed_threshold != threshold ||
-      !it->second.framed)
+      !it->second.framed_valid || it->second.framed_threshold != threshold || !it->second.framed)
     return nullptr;
   it->second.served = ++g_chunk_body_clock;
   ++g_chunk_frame_hits;
@@ -4297,8 +4296,7 @@ void ensure_chunk_light(int cx, int cz) {
 // air fallback and a world-less caller never reach.
 std::shared_ptr<const std::vector<uint8_t>> chunk_body_for(int cx, int cz,
                                                            const SessionSettings& settings,
-                                                           const std::string& who,
-                                                           uint64_t token) {
+                                                           const std::string& who, uint64_t token) {
   if (settings.world) {
     if (token == 0) {
       // Read the token before the column, so a write that lands while this body
@@ -10796,8 +10794,8 @@ void handle_block_place(PlayState& st, mc::net::Reader& r) {
     event.item = use_item;
     event.block = canonical_block_name(clicked);
     event.block_id = clicked_id ? *clicked_id : -1;
-    if (!mc::plugins::fire_item_use_on(
-            st.name, event, [&st](const std::string& text) { send_feedback(st, text); }))
+    if (!mc::plugins::fire_item_use_on(st.name, event,
+                                       [&st](const std::string& text) { send_feedback(st, text); }))
       return false;
     if (clicked_id)
       broadcast_block_update(bx, by, bz, *clicked_id);
@@ -10808,14 +10806,12 @@ void handle_block_place(PlayState& st, mc::net::Reader& r) {
       };
       const mc::world::BlockStateKey target = st.settings->world->get_block_state(
           floor_div16(px), floor_div16(pz), local_coord(px), py, local_coord(pz));
-      if (const std::optional<int32_t> target_id =
-              mc::world::full_block_states().lookup(target))
+      if (const std::optional<int32_t> target_id = mc::world::full_block_states().lookup(target))
         broadcast_block_update(px, py, pz, *target_id);
     }
     sync_slot(st, use_slot);
     write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(sequence)));
-    log::debug(st.name, " item use at (", bx, ", ", by, ", ", bz,
-               ") was cancelled by a plugin");
+    log::debug(st.name, " item use at (", bx, ", ", by, ", ", bz, ") was cancelled by a plugin");
     return true;
   };
   // `BucketItem.use` (the fluid follow-up docs/PHASE4.md names). It is not a
@@ -18656,8 +18652,7 @@ const PlayHandler* find_play_handler(const char* name) {
 // whole connection with the client behind the proxy, not just its login line.
 bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& settings,
               const std::string& name, const uint8_t uuid[16],
-              const std::vector<ProfileProperty>& properties,
-              const std::string& address) {
+              const std::vector<ProfileProperty>& properties, const std::string& address) {
   const auto& cc = settings.client_config;
   const int32_t entity_id = static_cast<int32_t>(g_next_entity_id.fetch_add(1));
 
@@ -19200,8 +19195,8 @@ bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& setting
   // The player is fully in play: registry entry live, inventory snapshot
   // published, join burst written. Announce the join before the first input
   // packet; the reply handle is the same feedback line a command uses.
-  mc::plugins::fire_player_join(
-      st.name, [&st](const std::string& text) { send_feedback(st, text); });
+  mc::plugins::fire_player_join(st.name,
+                                [&st](const std::string& text) { send_feedback(st, text); });
   presence.announced = true;
 
   std::thread ka_thread([&st] {
@@ -19712,8 +19707,7 @@ BlockWriteResult plugin_set_block(int32_t x, int32_t y, int32_t z, const std::st
     return BlockWriteResult::NoWorld;
   const int min_y = world->min_section_y() * 16;
   const int max_y = min_y + world->section_count() * 16 - 1;
-  if (x < -30000000 || x > 30000000 || z < -30000000 || z > 30000000 || y < min_y ||
-      y > max_y)
+  if (x < -30000000 || x > 30000000 || z < -30000000 || z > 30000000 || y < min_y || y > max_y)
     return BlockWriteResult::OutOfRange;
   mc::world::BlockStateKey key;
   int32_t state_id = -1;
@@ -20025,8 +20019,8 @@ void plugin_announce_entity_gone(int32_t entity_id) {
 
 void plugin_broadcast_entity_teleport(int32_t entity_id, double x, double y, double z, float yaw,
                                       float pitch, bool on_ground) {
-  const std::vector<std::vector<uint8_t>> packets{make_entity_position_sync(
-      entity_id, x, y, z, 0.0, 0.0, 0.0, on_ground, yaw, pitch)};
+  const std::vector<std::vector<uint8_t>> packets{
+      make_entity_position_sync(entity_id, x, y, z, 0.0, 0.0, 0.0, on_ground, yaw, pitch)};
   std::lock_guard<std::mutex> lock(g_players_mutex);
   plugin_send_to_viewers_locked(entity_id, packets);
 }
@@ -20702,8 +20696,7 @@ void serve_connection(mc::net::Connection& conn, const SessionSettings& settings
       return;
     if (!run_configuration(*io, threshold, settings))
       return;
-    run_play(*io, threshold, settings, auth.name, auth.uuid, auth.properties,
-             auth.address);
+    run_play(*io, threshold, settings, auth.name, auth.uuid, auth.properties, auth.address);
     return;
   }
   default:

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "world/piston.h"
 
-#include <algorithm>
 #include "world/container.h"
+#include <algorithm>
 
 namespace mc::world {
 namespace {
@@ -10,7 +10,8 @@ namespace {
 constexpr int kMaxPushDepth = 12;
 
 bool air(const BlockStateKey& s) {
-  return s.name == "minecraft:air" || s.name == "minecraft:cave_air" || s.name == "minecraft:void_air";
+  return s.name == "minecraft:air" || s.name == "minecraft:cave_air" ||
+         s.name == "minecraft:void_air";
 }
 bool immovable(const BlockStateKey& s) {
   if (air(s))
@@ -187,18 +188,25 @@ bool piston_block(std::string_view name) {
 }
 
 PistonBlockPos piston_direction(std::string_view facing) {
-  if (facing == "north") return {0, 0, -1};
-  if (facing == "south") return {0, 0, 1};
-  if (facing == "west") return {-1, 0, 0};
-  if (facing == "east") return {1, 0, 0};
-  if (facing == "up") return {0, 1, 0};
-  if (facing == "down") return {0, -1, 0};
+  if (facing == "north")
+    return {0, 0, -1};
+  if (facing == "south")
+    return {0, 0, 1};
+  if (facing == "west")
+    return {-1, 0, 0};
+  if (facing == "east")
+    return {1, 0, 0};
+  if (facing == "up")
+    return {0, 1, 0};
+  if (facing == "down")
+    return {0, -1, 0};
   return {0, 0, 0};
 }
 
 bool piston_powered(const PistonGet& get, int x, int y, int z) {
   const BlockStateKey piston = get(x, y, z);
-  if (!piston_block(piston.name)) return false;
+  if (!piston_block(piston.name))
+    return false;
   const PistonBlockPos d = piston_direction(block_property(piston.properties, "facing"));
   constexpr int dx[6] = {0, 0, 0, 0, -1, 1};
   constexpr int dy[6] = {-1, 1, 0, 0, 0, 0};
@@ -208,8 +216,10 @@ bool piston_powered(const PistonGet& get, int x, int y, int z) {
     if (n.name == "minecraft:redstone_block" ||
         (n.name == "minecraft:redstone_wire" && block_property(n.properties, "power") != "0") ||
         ((n.name == "minecraft:lever" || n.name.find("_button") != std::string_view::npos ||
-          n.name.find("_pressure_plate") != std::string_view::npos || n.name == "minecraft:repeater") &&
-         block_property(n.properties, "powered") == "true")) return true;
+          n.name.find("_pressure_plate") != std::string_view::npos ||
+          n.name == "minecraft:repeater") &&
+         block_property(n.properties, "powered") == "true"))
+      return true;
   }
   (void)d;
   return false;
@@ -219,12 +229,14 @@ PistonMove plan_piston_move(const PistonGet& get, int x, int y, int z) {
   PistonMove out;
   out.piston = {x, y, z};
   const BlockStateKey p = get(x, y, z);
-  if (!piston_block(p.name)) return out;
+  if (!piston_block(p.name))
+    return out;
   out.direction = piston_direction(block_property(p.properties, "facing"));
   out.sticky = p.name == "minecraft:sticky_piston";
   out.extending = piston_powered(get, x, y, z);
   const bool extended = block_property(p.properties, "extended") == "true";
-  if (out.direction == PistonBlockPos{} || extended == out.extending) return out;
+  if (out.direction == PistonBlockPos{} || extended == out.extending)
+    return out;
 
   if (out.extending) {
     Planner planner{get, out.piston, out.direction, {}};
@@ -250,9 +262,11 @@ PistonMove plan_piston_move(const PistonGet& get, int x, int y, int z) {
 }
 
 bool apply_piston(PistonMove move, const PistonGet& get, const PistonWrite& write) {
-  if (!move.valid || !get || !write) return false;
+  if (!move.valid || !get || !write)
+    return false;
   const BlockStateKey piston = get(move.piston.x, move.piston.y, move.piston.z);
-  if (!piston_block(piston.name)) return false;
+  if (!piston_block(piston.name))
+    return false;
   const PistonBlockPos d = move.direction;
   const PistonBlockPos movement = move.extending ? d : negate(d);
 
@@ -264,8 +278,8 @@ bool apply_piston(PistonMove move, const PistonGet& get, const PistonWrite& writ
     write(it->x, it->y, it->z, {"minecraft:air", ""});
   }
   write(move.piston.x, move.piston.y, move.piston.z,
-        {piston.name, with_property(piston.properties, "extended",
-                                    move.extending ? "true" : "false")});
+        {piston.name,
+         with_property(piston.properties, "extended", move.extending ? "true" : "false")});
   return true;
 }
 

@@ -30,4 +30,4 @@ WgRandomState::WgRandomState(int64_t seed) {
   blended_[0].init(terrain_random, kWgBlendedNoise[0]);
 }
 
-}  // namespace mc::world
+} // namespace mc::world

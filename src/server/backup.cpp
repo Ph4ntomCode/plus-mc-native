@@ -26,8 +26,7 @@ constexpr const char* kManifestMarker = "\"plusmc-backup\"";
 // `list_backups` skips anything with this suffix.
 constexpr const char* kPartialSuffix = ".partial";
 
-std::string path_error(const std::string& what, const fs::path& path,
-                       const std::error_code& ec) {
+std::string path_error(const std::string& what, const fs::path& path, const std::error_code& ec) {
   return what + " " + path.string() + ": " + ec.message();
 }
 

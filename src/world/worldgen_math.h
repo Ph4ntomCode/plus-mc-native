@@ -21,19 +21,26 @@
 namespace mc::world {
 
 // `Mth.floor(double)` / `Mth.lfloor(double)`.
-inline int32_t wg_floor(double value) { return static_cast<int32_t>(std::floor(value)); }
-inline int64_t wg_lfloor(double value) { return static_cast<int64_t>(std::floor(value)); }
+inline int32_t wg_floor(double value) {
+  return static_cast<int32_t>(std::floor(value));
+}
+inline int64_t wg_lfloor(double value) {
+  return static_cast<int64_t>(std::floor(value));
+}
 
 // `Math.floorDiv` / `Math.floorMod`, which round towards negative infinity.
 inline int32_t wg_floor_div(int32_t a, int32_t b) {
   const int32_t quotient = a / b;
   return ((a % b) != 0 && ((a ^ b) < 0)) ? quotient - 1 : quotient;
 }
-inline int32_t wg_floor_mod(int32_t a, int32_t b) { return a - wg_floor_div(a, b) * b; }
+inline int32_t wg_floor_mod(int32_t a, int32_t b) {
+  return a - wg_floor_div(a, b) * b;
+}
 
 // `Mth.clamp`.
 inline double wg_clamp(double value, double min, double max) {
-  if (value < min) return min;
+  if (value < min)
+    return min;
   return value > max ? max : value;
 }
 
@@ -50,14 +57,18 @@ inline double wg_lerp3(double d1, double d2, double d3, double x000, double x100
                  wg_lerp2(d1, d2, x001, x101, x011, x111));
 }
 
-inline double wg_smoothstep(double x) { return x * x * x * (x * (x * 6.0 - 15.0) + 10.0); }
+inline double wg_smoothstep(double x) {
+  return x * x * x * (x * (x * 6.0 - 15.0) + 10.0);
+}
 
 inline double wg_inverse_lerp(double value, double min, double max) {
   return (value - min) / (max - min);
 }
 inline double wg_clamped_lerp(double factor, double min, double max) {
-  if (factor < 0.0) return min;
-  if (factor > 1.0) return max;
+  if (factor < 0.0)
+    return min;
+  if (factor > 1.0)
+    return max;
   return wg_lerp(factor, min, max);
 }
 inline double wg_clamped_map(double value, double from_min, double from_max, double to_min,
@@ -74,13 +85,17 @@ inline int32_t wg_quantize(double value, int32_t resolution) {
 // Java's `Math.min` / `Math.max`, which let NaN through instead of picking an
 // operand the way `std::min` would.
 inline double wg_math_min(double a, double b) {
-  if (a != a) return a;
-  if (b != b) return b;
+  if (a != a)
+    return a;
+  if (b != b)
+    return b;
   return a < b ? a : b;
 }
 inline double wg_math_max(double a, double b) {
-  if (a != a) return a;
-  if (b != b) return b;
+  if (a != a)
+    return a;
+  if (b != b)
+    return b;
   return a > b ? a : b;
 }
 
@@ -103,8 +118,8 @@ inline int32_t high_word(double value) {
 }
 
 inline double with_high_word(int32_t high, int32_t low) {
-  const uint64_t bits = (static_cast<uint64_t>(static_cast<uint32_t>(high)) << 32) |
-                        static_cast<uint32_t>(low);
+  const uint64_t bits =
+      (static_cast<uint64_t>(static_cast<uint32_t>(high)) << 32) | static_cast<uint32_t>(low);
   double value = 0.0;
   std::memcpy(&value, &bits, sizeof(value));
   return value;
@@ -122,11 +137,13 @@ inline double kernel_sin(double x, double y, int iy) {
   constexpr double kS5 = -0x1.ae5e68a2b9cebp-26;
   constexpr double kS6 = 0x1.5d93a5acfd57cp-33;
   const int32_t ix = high_word(x) & kExpSignifBits;
-  if (ix < 0x3e400000 && static_cast<int32_t>(x) == 0) return x;
+  if (ix < 0x3e400000 && static_cast<int32_t>(x) == 0)
+    return x;
   const double z = x * x;
   const double v = z * x;
   const double r = kS2 + z * (kS3 + z * (kS4 + z * (kS5 + z * kS6)));
-  if (iy == 0) return x + v * (kS1 + z * r);
+  if (iy == 0)
+    return x + v * (kS1 + z * r);
   return x - ((z * (0.5 * y - v * r) - y) - v * kS1);
 }
 
@@ -139,10 +156,12 @@ inline double kernel_cos(double x, double y) {
   constexpr double kC5 = 0x1.1ee9ebdb4b1c4p-29;
   constexpr double kC6 = -0x1.8fae9be8838d4p-37;
   const int32_t ix = high_word(x) & kExpSignifBits;
-  if (ix < 0x3e400000 && static_cast<int32_t>(x) == 0) return 1.0;
+  if (ix < 0x3e400000 && static_cast<int32_t>(x) == 0)
+    return 1.0;
   const double z = x * x;
   const double r = z * (kC1 + z * (kC2 + z * (kC3 + z * (kC4 + z * (kC5 + z * kC6)))));
-  if (ix < 0x3fd33333) return 1.0 - (0.5 * z - (z * r - x * y));
+  if (ix < 0x3fd33333)
+    return 1.0 - (0.5 * z - (z * r - x * y));
   const double qx = ix > 0x3fe90000 ? 0.28125 : with_high_word(ix - 0x00200000, 0);
   const double hz = 0.5 * z - qx;
   const double a = 1.0 - qx;
@@ -159,12 +178,11 @@ inline int rem_pio2_medium(double x, double& y0, double& y1) {
   constexpr double kPio2_3 = 0x1.3198a2ep-69;
   constexpr double kPio2_3t = 0x1.b839a252049c1p-104;
   constexpr int32_t kNpio2Hw[32] = {
-      0x3FF921FB, 0x400921FB, 0x4012D97C, 0x401921FB, 0x401F6A7A, 0x4022D97C,
-      0x4025FDBB, 0x402921FB, 0x402C463A, 0x402F6A7A, 0x4031475C, 0x4032D97C,
-      0x40346B9C, 0x4035FDBB, 0x40378FDB, 0x403921FB, 0x403AB41B, 0x403C463A,
-      0x403DD85A, 0x403F6A7A, 0x40407E4C, 0x4041475C, 0x4042106C, 0x4042D97C,
-      0x4043A28C, 0x40446B9C, 0x404534AC, 0x4045FDBB, 0x4046C6CB, 0x40478FDB,
-      0x404858EB, 0x404921FB,
+      0x3FF921FB, 0x400921FB, 0x4012D97C, 0x401921FB, 0x401F6A7A, 0x4022D97C, 0x4025FDBB,
+      0x402921FB, 0x402C463A, 0x402F6A7A, 0x4031475C, 0x4032D97C, 0x40346B9C, 0x4035FDBB,
+      0x40378FDB, 0x403921FB, 0x403AB41B, 0x403C463A, 0x403DD85A, 0x403F6A7A, 0x40407E4C,
+      0x4041475C, 0x4042106C, 0x4042D97C, 0x4043A28C, 0x40446B9C, 0x404534AC, 0x4045FDBB,
+      0x4046C6CB, 0x40478FDB, 0x404858EB, 0x404921FB,
   };
   const int32_t hx = high_word(x);
   const int32_t ix = hx & kExpSignifBits;
@@ -204,49 +222,55 @@ inline int rem_pio2_medium(double x, double& y0, double& y1) {
   return n;
 }
 
-}  // namespace wg_fdlibm
+} // namespace wg_fdlibm
 
 // `Math.sin(double)` for the range the carver uses. Outside the medium
 // reduction the platform libm is the only fallback; nothing on this path
 // reaches it (angles are below 2*pi).
 inline double wg_java_sin(double x) {
   const int32_t ix = wg_fdlibm::high_word(x) & wg_fdlibm::kExpSignifBits;
-  if (ix <= 0x3fe921fb) return wg_fdlibm::kernel_sin(x, 0.0, 0);
-  if (ix >= wg_fdlibm::kExpBits) return x - x;
-  if (ix > 0x413921fb) return std::sin(x);
+  if (ix <= 0x3fe921fb)
+    return wg_fdlibm::kernel_sin(x, 0.0, 0);
+  if (ix >= wg_fdlibm::kExpBits)
+    return x - x;
+  if (ix > 0x413921fb)
+    return std::sin(x);
   double y0 = 0.0;
   double y1 = 0.0;
   const int n = wg_fdlibm::rem_pio2_medium(x, y0, y1);
   switch (n & 3) {
-    case 0:
-      return wg_fdlibm::kernel_sin(y0, y1, 1);
-    case 1:
-      return wg_fdlibm::kernel_cos(y0, y1);
-    case 2:
-      return -wg_fdlibm::kernel_sin(y0, y1, 1);
-    default:
-      return -wg_fdlibm::kernel_cos(y0, y1);
+  case 0:
+    return wg_fdlibm::kernel_sin(y0, y1, 1);
+  case 1:
+    return wg_fdlibm::kernel_cos(y0, y1);
+  case 2:
+    return -wg_fdlibm::kernel_sin(y0, y1, 1);
+  default:
+    return -wg_fdlibm::kernel_cos(y0, y1);
   }
 }
 
 inline double wg_java_cos(double x) {
   const int32_t ix = wg_fdlibm::high_word(x) & wg_fdlibm::kExpSignifBits;
-  if (ix <= 0x3fe921fb) return wg_fdlibm::kernel_cos(x, 0.0);
-  if (ix >= wg_fdlibm::kExpBits) return x - x;
-  if (ix > 0x413921fb) return std::cos(x);
+  if (ix <= 0x3fe921fb)
+    return wg_fdlibm::kernel_cos(x, 0.0);
+  if (ix >= wg_fdlibm::kExpBits)
+    return x - x;
+  if (ix > 0x413921fb)
+    return std::cos(x);
   double y0 = 0.0;
   double y1 = 0.0;
   const int n = wg_fdlibm::rem_pio2_medium(x, y0, y1);
   switch (n & 3) {
-    case 0:
-      return wg_fdlibm::kernel_cos(y0, y1);
-    case 1:
-      return -wg_fdlibm::kernel_sin(y0, y1, 1);
-    case 2:
-      return -wg_fdlibm::kernel_cos(y0, y1);
-    default:
-      return wg_fdlibm::kernel_sin(y0, y1, 1);
+  case 0:
+    return wg_fdlibm::kernel_cos(y0, y1);
+  case 1:
+    return -wg_fdlibm::kernel_sin(y0, y1, 1);
+  case 2:
+    return -wg_fdlibm::kernel_cos(y0, y1);
+  default:
+    return wg_fdlibm::kernel_sin(y0, y1, 1);
   }
 }
 
-}  // namespace mc::world
+} // namespace mc::world

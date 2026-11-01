@@ -244,15 +244,15 @@ bool append_frame(std::vector<uint8_t>* out, const std::vector<uint8_t>& payload
   if (scratch.size() < bound)
     scratch.resize(static_cast<size_t>(bound));
   uLongf produced = bound;
-  if (compress2(scratch.data(), &produced, payload.data(),
-                static_cast<uLong>(payload.size()), wire_compression_level()) != Z_OK)
+  if (compress2(scratch.data(), &produced, payload.data(), static_cast<uLong>(payload.size()),
+                wire_compression_level()) != Z_OK)
     return false;
   uint8_t data_length[5]; // dataLength = the uncompressed size
-  const int data_length_bytes = encode_varint_to(static_cast<uint32_t>(payload.size()),
-                                                 data_length);
+  const int data_length_bytes =
+      encode_varint_to(static_cast<uint32_t>(payload.size()), data_length);
   // Frame length: the dataLength varint plus the compressed bytes.
-  mc::net::encode_varint(
-      static_cast<uint32_t>(static_cast<size_t>(data_length_bytes) + produced), *out);
+  mc::net::encode_varint(static_cast<uint32_t>(static_cast<size_t>(data_length_bytes) + produced),
+                         *out);
   out->insert(out->end(), data_length, data_length + data_length_bytes);
   out->insert(out->end(), scratch.data(), scratch.data() + produced);
   return true;

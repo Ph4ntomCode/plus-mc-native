@@ -30,8 +30,8 @@
 #include <vector>
 
 #include "world/axis_step.h"
-#include "world/container.h"
 #include "world/chunk.h"
+#include "world/container.h"
 #include "world/fire.h"
 
 namespace mc::world {
@@ -110,7 +110,7 @@ struct ExplosionLevel {
   // `Level.random.nextFloat()`: one draw per ray, for the `0.7 + 0.6r` power
   // jitter. Empty leaves every ray at the 1.0 multiplier.
   std::function<double()> next_float;
-};// `ServerExplosion.calculateExplodedPositions`: the blocks the blast destroys,
+}; // `ServerExplosion.calculateExplodedPositions`: the blocks the blast destroys,
 // as a deterministic (sorted) canonical set. Vanilla hands this list on through
 // `Util.shuffle` before reading it, which is `explosion_shuffle` below — the
 // sort is only the seed order the shuffle walks, not the order the blast uses.
@@ -131,10 +131,10 @@ void explosion_shuffle(std::vector<BlockPosKey>& blocks, const std::function<int
 // centre can see. `clip_miss` is `level.clip(from, to).isMiss()`, i.e. nothing
 // solid on the segment; the sample grid is
 // `1 / ((extent * 2) + 1)` per axis over the box.
-float explosion_seen_percent(double min_x, double min_y, double min_z, double max_x, double max_y,
-                             double max_z, double center_x, double center_y, double center_z,
-                             const std::function<bool(double, double, double, double, double,
-                                                      double)>& clip_miss);
+float explosion_seen_percent(
+    double min_x, double min_y, double min_z, double max_x, double max_y, double max_z,
+    double center_x, double center_y, double center_z,
+    const std::function<bool(double, double, double, double, double, double)>& clip_miss);
 
 // `ExplosionDamageCalculator.getEntityDamageAmount`: `((p^2 + p) / 2) * 7 *
 // 2r + 1` for `p = (1 - distance / (2r)) * exposure`. One point of damage is
@@ -150,9 +150,10 @@ struct ExplosionPush {
   double z = 0.0;
 };
 
-ExplosionPush explosion_knockback(double center_x, double center_y, double center_z, double origin_x,
-                                  double origin_y, double origin_z, double distance_sqr,
-                                  float radius, float exposure, double knockback_resistance);
+ExplosionPush explosion_knockback(double center_x, double center_y, double center_z,
+                                  double origin_x, double origin_y, double origin_z,
+                                  double distance_sqr, float radius, float exposure,
+                                  double knockback_resistance);
 
 // `ApplyExplosionDecay.run`: a blast does not yield its loot whole. Each item in
 // a dropped stack survives with probability `1 / radius` — the draw is compared

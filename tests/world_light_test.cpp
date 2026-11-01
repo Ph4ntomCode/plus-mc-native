@@ -453,7 +453,8 @@ void test_sky_darken() {
   CHECK(previous == 11);
   // The dusk ramp ends where the night plateau begins, exactly: the timeline's
   // 13670 and 22330 keyframes hold the same 0.26666668 as every tick between.
-  CHECK(mc::world::sky_darken_for(13670, 0.0f, 0.0f) == mc::world::sky_darken_for(22329, 0.0f, 0.0f));
+  CHECK(mc::world::sky_darken_for(13670, 0.0f, 0.0f) ==
+        mc::world::sky_darken_for(22329, 0.0f, 0.0f));
   CHECK(mc::world::sky_darken_for(13670, 0.0f, 0.0f) == 11);
   // Rain and thunder dim the sky further at their own levels: the weather layer
   // is applied last (`EnvironmentAttributeSystem.addDefaultLayers`), so a rainy
@@ -778,9 +779,9 @@ void test_the_write_gate_against_the_light_itself() {
     const uint64_t after_hash = after_chunk ? light_hash(*after_chunk) : 0;
     const bool moved = before_hash != after_hash;
 
-    std::printf("  %-42s kinds %3d->%3d  %-8s %s\n", c.what,
-                mc::world::light_kinds(key(c.before)), mc::world::light_kinds(key(c.after)),
-                marked ? "marked" : "unmarked", moved ? "MOVED" : "same");
+    std::printf("  %-42s kinds %3d->%3d  %-8s %s\n", c.what, mc::world::light_kinds(key(c.before)),
+                mc::world::light_kinds(key(c.after)), marked ? "marked" : "unmarked",
+                moved ? "MOVED" : "same");
     if (moved && !marked)
       std::printf("  MISSED MARK: %s moved the light without marking the chunk\n", c.what);
     if (moved != c.moves)
@@ -1010,7 +1011,7 @@ void test_write_out_reads_the_centre() {
   // would index an empty region never runs.
   {
     auto world = std::make_shared<mc::world::MemoryWorld>(/*min_section_y=*/0, /*section_count=*/0);
-    const mc::world::LightChange nothing =    mc::world::relight_world_chunk(0, 0, *world);
+    const mc::world::LightChange nothing = mc::world::relight_world_chunk(0, 0, *world);
     CHECK(!nothing.any());
     const auto centre = world->load_chunk(0, 0);
     CHECK(!centre.has_value() || centre->sections.empty());

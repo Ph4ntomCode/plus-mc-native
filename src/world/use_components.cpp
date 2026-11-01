@@ -57,8 +57,8 @@ float ItemCooldowns::percent(const std::string& group, float partial) const {
     const float duration = static_cast<float>(entry.second.end - entry.second.start);
     if (duration <= 0.0f)
       return 0.0f;
-    const float remaining = static_cast<float>(entry.second.end) -
-                            (static_cast<float>(tick_count_) + partial);
+    const float remaining =
+        static_cast<float>(entry.second.end) - (static_cast<float>(tick_count_) + partial);
     return std::clamp(remaining / duration, 0.0f, 1.0f);
   }
   return 0.0f;

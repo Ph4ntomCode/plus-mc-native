@@ -92,29 +92,32 @@ std::vector<Placement> scene_placements(const std::string& scene) {
       for (int z = 0; z < 16; ++z) {
         out.push_back({x, 99, z, "minecraft:farmland", "moisture=7"});
         switch ((x + z) % 4) {
-          case 0:
-            out.push_back({x, 100, z, "minecraft:wheat", "age=0"}); // ticks, and can grow
-            break;
-          case 1:
-            out.push_back({x, 100, z, "minecraft:wheat", "age=7"}); // at its last age: not ticking
-            break;
-          case 2:
-            out.push_back({x, 100, z, "minecraft:carrots", "age=0"}); // a *different* crop family
-            break;
-          default:
-            break;
+        case 0:
+          out.push_back({x, 100, z, "minecraft:wheat", "age=0"}); // ticks, and can grow
+          break;
+        case 1:
+          out.push_back({x, 100, z, "minecraft:wheat", "age=7"}); // at its last age: not ticking
+          break;
+        case 2:
+          out.push_back({x, 100, z, "minecraft:carrots", "age=0"}); // a *different* crop family
+          break;
+        default:
+          break;
         }
       }
     }
     out.push_back({8, 70, 1, "minecraft:oak_log", ""});
-    out.push_back({9, 70, 1, "minecraft:oak_leaves", "distance=1,persistent=false,waterlogged=false"});
-    out.push_back({6, 70, 6, "minecraft:oak_leaves", "distance=7,persistent=true,waterlogged=false"});
+    out.push_back(
+        {9, 70, 1, "minecraft:oak_leaves", "distance=1,persistent=false,waterlogged=false"});
+    out.push_back(
+        {6, 70, 6, "minecraft:oak_leaves", "distance=7,persistent=true,waterlogged=false"});
     // A row of leaves no log holds up: each is at the decay distance already, so
     // the draws that land on one exercise the drop-and-remove branch (and the
     // neighbour fan-out its write triggers). One line of 16 makes that happen a
     // handful of times in a run rather than once in three fixtures.
     for (int x = 0; x < 16; ++x)
-      out.push_back({x, 70, 5, "minecraft:oak_leaves", "distance=7,persistent=false,waterlogged=false"});
+      out.push_back(
+          {x, 70, 5, "minecraft:oak_leaves", "distance=7,persistent=false,waterlogged=false"});
     out.push_back({0, 130, 0, "minecraft:copper_block", ""});
     return out;
   }
@@ -216,7 +219,8 @@ struct RunResult {
   size_t schedules = 0;
 };
 
-RunResult run_chunk(int64_t seed, const RecordedChunk& recorded, const std::vector<Placement>& scene) {
+RunResult run_chunk(int64_t seed, const RecordedChunk& recorded,
+                    const std::vector<Placement>& scene) {
   mc::world::Chunk world;
   world.x = recorded.chunk_x;
   world.z = recorded.chunk_z;
@@ -281,7 +285,7 @@ RunResult run_chunk(int64_t seed, const RecordedChunk& recorded, const std::vect
     const bool is_sample = rand.value != last_seen_value;
     last_seen_value = rand.value;
     Row row{is_sample ? "sample" : "read", tick, section_index_of(y), x, y, z,
-            canonical_state(state), "-"};
+            canonical_state(state),        "-"};
     if (is_sample) {
       if (!mc::world::block_is_randomly_ticking(state))
         row.extra = "skip";
@@ -301,7 +305,8 @@ RunResult run_chunk(int64_t seed, const RecordedChunk& recorded, const std::vect
   level.raw_brightness = [](int, int, int) { return kBrightness; };
   level.schedule_tick = [&](int x, int y, int z, int delay) {
     ++result.schedules;
-    push(Row{"schedule", tick, section_index_of(y), x, y, z, "delay=" + std::to_string(delay), "-"});
+    push(
+        Row{"schedule", tick, section_index_of(y), x, y, z, "delay=" + std::to_string(delay), "-"});
   };
   level.drop_resources = [&](int x, int y, int z, const BlockStateKey& state) {
     ++result.drops;
@@ -321,37 +326,36 @@ RunResult run_chunk(int64_t seed, const RecordedChunk& recorded, const std::vect
 std::string meta_text(int64_t seed, const std::vector<RecordedChunk>& chunks,
                       const std::vector<RunResult>& runs) {
   std::string text;
-  text +=
-      "# Phase 3 milestone J: the random-tick pass's golden run parameters and stream ends.\n"
-      "#\n"
-      "# NOT a vanilla dump: the pass samples `Level.randValue`, an LCG seeded when the\n"
-      "# level is constructed, so this is a regression pin of this runtime's own output\n"
-      "# rather than a comparison against the game jar. `ctest -R random_tick` replays\n"
-      "# every row below through `tick_chunk_random_blocks` and compares the chunk's\n"
-      "# trace line for line, so a moved draw or a changed draw count cannot land\n"
-      "# silently. Regenerate deliberately with `plusmc-random-tick-dump <fixtures_dir>`,\n"
-      "# reviewing the change first with its `--diff` mode.\n"
-      "#\n"
-      "# `randStart`/`randEnd` are `BlockRandomPos.value` before and after the whole run:\n"
-      "# a pass that draws once too many or too few ends somewhere else even when the\n"
-      "# samples happen to land on the same cells. `sectionMask` is the per-section\n"
-      "# ticking count the pass was given (bit i = section `minSectionY + i`), which is\n"
-      "# `block_is_randomly_ticking`'s per-state answer counted by `set_block_state` —\n"
-      "# the runner recomputes it from the scene and must agree. `scene` names the\n"
-      "# layout in random_tick_scene.tsv, `samples` is the number of LCG draws taken\n"
-      "# (`popcount(sectionMask) * tickSpeed * ticks`) and `rows` the trace's length.\n"
-      "#\n"
-      "# seed\tchunkX\tchunkZ\tminSectionY\tsectionCount\ttickSpeed\tticks\tbrightness"
-      "\trandStart\trandEnd\tsectionMask\tscene\tsamples\twrites\trows\n";
+  text += "# Phase 3 milestone J: the random-tick pass's golden run parameters and stream ends.\n"
+          "#\n"
+          "# NOT a vanilla dump: the pass samples `Level.randValue`, an LCG seeded when the\n"
+          "# level is constructed, so this is a regression pin of this runtime's own output\n"
+          "# rather than a comparison against the game jar. `ctest -R random_tick` replays\n"
+          "# every row below through `tick_chunk_random_blocks` and compares the chunk's\n"
+          "# trace line for line, so a moved draw or a changed draw count cannot land\n"
+          "# silently. Regenerate deliberately with `plusmc-random-tick-dump <fixtures_dir>`,\n"
+          "# reviewing the change first with its `--diff` mode.\n"
+          "#\n"
+          "# `randStart`/`randEnd` are `BlockRandomPos.value` before and after the whole run:\n"
+          "# a pass that draws once too many or too few ends somewhere else even when the\n"
+          "# samples happen to land on the same cells. `sectionMask` is the per-section\n"
+          "# ticking count the pass was given (bit i = section `minSectionY + i`), which is\n"
+          "# `block_is_randomly_ticking`'s per-state answer counted by `set_block_state` —\n"
+          "# the runner recomputes it from the scene and must agree. `scene` names the\n"
+          "# layout in random_tick_scene.tsv, `samples` is the number of LCG draws taken\n"
+          "# (`popcount(sectionMask) * tickSpeed * ticks`) and `rows` the trace's length.\n"
+          "#\n"
+          "# seed\tchunkX\tchunkZ\tminSectionY\tsectionCount\ttickSpeed\tticks\tbrightness"
+          "\trandStart\trandEnd\tsectionMask\tscene\tsamples\twrites\trows\n";
   for (size_t i = 0; i < chunks.size(); ++i) {
     const RunResult& run = runs[i];
     char line[512];
     std::snprintf(line, sizeof(line),
                   "%lld\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%llu\t%s\t%zu\t%zu\t%zu\n",
                   static_cast<long long>(seed), chunks[i].chunk_x, chunks[i].chunk_z, kMinSectionY,
-                  kSectionCount, chunks[i].tick_speed, chunks[i].ticks, kBrightness,
-                  run.rand_start, run.rand_end, static_cast<unsigned long long>(run.mask),
-                  chunks[i].scene, run.samples, run.writes, run.rows.size());
+                  kSectionCount, chunks[i].tick_speed, chunks[i].ticks, kBrightness, run.rand_start,
+                  run.rand_end, static_cast<unsigned long long>(run.mask), chunks[i].scene,
+                  run.samples, run.writes, run.rows.size());
     text += line;
   }
   return text;
@@ -394,16 +398,15 @@ std::string trace_text(int64_t seed, const RecordedChunk& chunk, const RunResult
   text += "), seed ";
   text += std::to_string(seed);
   text += ".\n";
-  text +=
-      "#\n"
-      "# NOT a vanilla dump (see random_tick_meta.tsv): every row is one interaction the\n"
-      "# pass had with the level, in the order it happened. `sample` is\n"
-      "# `Level.getBlockRandomPos`'s draw and the state read at it; `read` is a rule's own\n"
-      "# neighbour read (`getGrowthSpeed`, `updateDistance`); `write`, `drop` and\n"
-      "# `schedule` are what a tick did. A shift in the LCG stream, a changed draw count\n"
-      "# or a changed y-mask moves these rows, which the shape assertions alone cannot.\n"
-      "#\n"
-      "# kind\ttick\tsection\tx\ty\tz\tstate\textra\n";
+  text += "#\n"
+          "# NOT a vanilla dump (see random_tick_meta.tsv): every row is one interaction the\n"
+          "# pass had with the level, in the order it happened. `sample` is\n"
+          "# `Level.getBlockRandomPos`'s draw and the state read at it; `read` is a rule's own\n"
+          "# neighbour read (`getGrowthSpeed`, `updateDistance`); `write`, `drop` and\n"
+          "# `schedule` are what a tick did. A shift in the LCG stream, a changed draw count\n"
+          "# or a changed y-mask moves these rows, which the shape assertions alone cannot.\n"
+          "#\n"
+          "# kind\ttick\tsection\tx\ty\tz\tstate\textra\n";
   for (const Row& row : run.rows)
     text += format_row(row) + "\n";
   return text;
@@ -471,14 +474,15 @@ int main(int argc, char** argv) {
     // unit, or the section was skipped before any draw at all. If either fails,
     // the fixture would pin a lie, so refuse to write it.
     const size_t expected = static_cast<size_t>(popcount64(runs.back().mask)) *
-                     static_cast<size_t>(chunk.tick_speed > 0 ? chunk.tick_speed : 0) *
-                     static_cast<size_t>(chunk.ticks);
+                            static_cast<size_t>(chunk.tick_speed > 0 ? chunk.tick_speed : 0) *
+                            static_cast<size_t>(chunk.ticks);
     if (runs.back().samples != expected) {
       std::fprintf(stderr, "error: chunk (%d,%d): %zu samples, expected %zu\n", chunk.chunk_x,
                    chunk.chunk_z, runs.back().samples, expected);
       return 1;
     }
-    if ((runs.back().mask == 0 || chunk.tick_speed <= 0) && runs.back().rand_end != runs.back().rand_start) {
+    if ((runs.back().mask == 0 || chunk.tick_speed <= 0) &&
+        runs.back().rand_end != runs.back().rand_start) {
       std::fprintf(stderr, "error: chunk (%d,%d): an idle pass advanced the LCG\n", chunk.chunk_x,
                    chunk.chunk_z);
       return 1;
@@ -525,13 +529,12 @@ int main(int argc, char** argv) {
   std::fputs(scene.c_str(), scene_file);
   std::fclose(scene_file);
   std::printf("wrote %s (%zu chunks)\n", meta_path.c_str(), chunks.size());
-  std::printf("wrote %s (%zu placements)\n", scene_path.c_str(),
-              [&scenes]() {
-                size_t total = 0;
-                for (const std::vector<Placement>& scene : scenes)
-                  total += scene.size();
-                return total;
-              }());
+  std::printf("wrote %s (%zu placements)\n", scene_path.c_str(), [&scenes]() {
+    size_t total = 0;
+    for (const std::vector<Placement>& scene : scenes)
+      total += scene.size();
+    return total;
+  }());
   for (size_t i = 0; i < chunks.size(); ++i) {
     const std::string name = trace_file_name(seed, chunks[i].chunk_x, chunks[i].chunk_z);
     const std::string text = trace_text(seed, chunks[i], runs[i]);

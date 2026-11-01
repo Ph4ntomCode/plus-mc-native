@@ -142,13 +142,11 @@ struct OldAbi {
 
 void on_oldabi_command(void* data, pmc_command* command) {
   auto& plugin = *static_cast<OldAbi*>(data);
-  const char* target = command->argc > 1
-                           ? command->argv[1]
-                           : (command->player != nullptr ? command->player : "");
+  const char* target =
+      command->argc > 1 ? command->argv[1] : (command->player != nullptr ? command->player : "");
   if (plugin.api->player_get == nullptr) {
     if (command->reply != nullptr)
-      plugin.api->reply(plugin.api->host, command->reply,
-                        "(oldabi) this host has no player_get");
+      plugin.api->reply(plugin.api->host, command->reply, "(oldabi) this host has no player_get");
     return;
   }
   // One buffer sized for the current struct so the canary has somewhere to
@@ -158,8 +156,8 @@ void on_oldabi_command(void* data, pmc_command* command) {
   std::memset(buffer, kTail, sizeof(buffer));
   auto* old = reinterpret_cast<OldPlayer*>(buffer);
   old->struct_size = static_cast<uint32_t>(sizeof(OldPlayer));
-  const int rc = plugin.api->player_get(plugin.api->host, target,
-                                        reinterpret_cast<pmc_player*>(old));
+  const int rc =
+      plugin.api->player_get(plugin.api->host, target, reinterpret_cast<pmc_player*>(old));
   if (rc != 0) {
     const std::string reply = std::string("(oldabi) no player named '") + target + "'";
     if (command->reply != nullptr)
@@ -172,11 +170,10 @@ void on_oldabi_command(void* data, pmc_command* command) {
   char line[320];
   // `%.*s`: the name is the host's to fill, but a host that wrote nothing must
   // not run this print past the fixture's own buffer.
-  std::snprintf(line, sizeof(line),
-                "(oldabi) %.*s at %.2f, %.2f, %.2f (entity %d, health %.1f), %s",
-                static_cast<int>(sizeof(old->name) - 1), old->name, old->x, old->y, old->z,
-                old->entity_id, static_cast<double>(old->health),
-                tail_intact ? "tail intact" : "tail written");
+  std::snprintf(
+      line, sizeof(line), "(oldabi) %.*s at %.2f, %.2f, %.2f (entity %d, health %.1f), %s",
+      static_cast<int>(sizeof(old->name) - 1), old->name, old->x, old->y, old->z, old->entity_id,
+      static_cast<double>(old->health), tail_intact ? "tail intact" : "tail written");
   if (command->reply != nullptr)
     plugin.api->reply(plugin.api->host, command->reply, line);
 }
@@ -215,8 +212,7 @@ void on_oldentget_command(void* data, pmc_command* command) {
   std::memset(buffer, kTail, sizeof(buffer));
   auto* old = reinterpret_cast<OldEntity*>(buffer);
   old->struct_size = static_cast<uint32_t>(sizeof(OldEntity));
-  const int rc = plugin.api->entity_get(plugin.api->host, id,
-                                        reinterpret_cast<pmc_entity*>(old));
+  const int rc = plugin.api->entity_get(plugin.api->host, id, reinterpret_cast<pmc_entity*>(old));
   char line[320];
   if (rc != PMC_ENTITY_OK) {
     std::snprintf(line, sizeof(line), "(oldentget) lookup failed (%d)", rc);
@@ -240,9 +236,8 @@ void on_oldentget_command(void* data, pmc_command* command) {
 
 void on_oldptrunc_command(void* data, pmc_command* command) {
   auto& plugin = *static_cast<OldAbi*>(data);
-  const char* target = command->argc > 1
-                           ? command->argv[1]
-                           : (command->player != nullptr ? command->player : "");
+  const char* target =
+      command->argc > 1 ? command->argv[1] : (command->player != nullptr ? command->player : "");
   if (plugin.api->player_get == nullptr) {
     if (command->reply != nullptr)
       plugin.api->reply(plugin.api->host, command->reply,
@@ -255,8 +250,8 @@ void on_oldptrunc_command(void* data, pmc_command* command) {
   std::memset(buffer, kTail, sizeof(buffer));
   auto* truncated = reinterpret_cast<TruncatedPlayer*>(buffer);
   truncated->struct_size = static_cast<uint32_t>(sizeof(TruncatedPlayer));
-  const int rc = plugin.api->player_get(plugin.api->host, target,
-                                        reinterpret_cast<pmc_player*>(truncated));
+  const int rc =
+      plugin.api->player_get(plugin.api->host, target, reinterpret_cast<pmc_player*>(truncated));
   bool untouched = true;
   for (std::size_t i = offsetof(TruncatedPlayer, name); i < sizeof(buffer); ++i)
     untouched = untouched && buffer[i] == kTail;
@@ -271,8 +266,7 @@ void on_oldtrunc_command(void* data, pmc_command* command) {
   auto& plugin = *static_cast<OldAbi*>(data);
   if (plugin.api->entity_get == nullptr) {
     if (command->reply != nullptr)
-      plugin.api->reply(plugin.api->host, command->reply,
-                        "(oldtrunc) this host has no entity_get");
+      plugin.api->reply(plugin.api->host, command->reply, "(oldtrunc) this host has no entity_get");
     return;
   }
   int32_t id = 0;
@@ -288,8 +282,8 @@ void on_oldtrunc_command(void* data, pmc_command* command) {
   std::memset(buffer, kTail, sizeof(buffer));
   auto* truncated = reinterpret_cast<TruncatedEntity*>(buffer);
   truncated->struct_size = static_cast<uint32_t>(sizeof(TruncatedEntity));
-  const int rc = plugin.api->entity_get(plugin.api->host, id,
-                                        reinterpret_cast<pmc_entity*>(truncated));
+  const int rc =
+      plugin.api->entity_get(plugin.api->host, id, reinterpret_cast<pmc_entity*>(truncated));
   bool untouched = true;
   for (std::size_t i = offsetof(TruncatedEntity, entity_id); i < sizeof(buffer); ++i)
     untouched = untouched && buffer[i] == kTail;
@@ -302,9 +296,8 @@ void on_oldtrunc_command(void* data, pmc_command* command) {
 
 void on_newplayer_command(void* data, pmc_command* command) {
   auto& plugin = *static_cast<OldAbi*>(data);
-  const char* target = command->argc > 1
-                           ? command->argv[1]
-                           : (command->player != nullptr ? command->player : "");
+  const char* target =
+      command->argc > 1 ? command->argv[1] : (command->player != nullptr ? command->player : "");
   if (plugin.api->player_get == nullptr) {
     if (command->reply != nullptr)
       plugin.api->reply(plugin.api->host, command->reply,
@@ -329,10 +322,10 @@ void on_newplayer_command(void* data, pmc_command* command) {
     std::snprintf(line, sizeof(line),
                   "(newplayer) %.*s at %.2f, %.2f, %.2f "
                   "(vel %.3f, %.3f, %.3f), struct_size %u of %zu, extension %s",
-                  static_cast<int>(sizeof(future.base.name) - 1), future.base.name,
-                  future.base.x, future.base.y, future.base.z, future.base.vx,
-                  future.base.vy, future.base.vz, future.base.struct_size,
-                  sizeof(FuturePlayer), extension_intact ? "intact" : "written");
+                  static_cast<int>(sizeof(future.base.name) - 1), future.base.name, future.base.x,
+                  future.base.y, future.base.z, future.base.vx, future.base.vy, future.base.vz,
+                  future.base.struct_size, sizeof(FuturePlayer),
+                  extension_intact ? "intact" : "written");
   }
   if (command->reply != nullptr)
     plugin.api->reply(plugin.api->host, command->reply, line);
@@ -370,13 +363,12 @@ void on_newentity_command(void* data, pmc_command* command) {
     std::snprintf(line, sizeof(line),
                   "(newentity) entity %d: %.*s \"%.*s\" at %.2f, %.2f, %.2f "
                   "(age %d, yaw %.1f, pitch %.1f), struct_size %u of %zu, extension %s",
-                  future.base.entity_id,
-                  static_cast<int>(sizeof(future.base.type) - 1), future.base.type,
-                  static_cast<int>(sizeof(future.base.name) - 1), future.base.name,
-                  future.base.x, future.base.y, future.base.z, future.base.age,
-                  static_cast<double>(future.base.yaw),
-                  static_cast<double>(future.base.pitch), future.base.struct_size,
-                  sizeof(FutureEntity), extension_intact ? "intact" : "written");
+                  future.base.entity_id, static_cast<int>(sizeof(future.base.type) - 1),
+                  future.base.type, static_cast<int>(sizeof(future.base.name) - 1),
+                  future.base.name, future.base.x, future.base.y, future.base.z, future.base.age,
+                  static_cast<double>(future.base.yaw), static_cast<double>(future.base.pitch),
+                  future.base.struct_size, sizeof(FutureEntity),
+                  extension_intact ? "intact" : "written");
   }
   if (command->reply != nullptr)
     plugin.api->reply(plugin.api->host, command->reply, line);
@@ -398,9 +390,8 @@ void visit_entity_size(void* data, const pmc_entity* entity) {
 
 void on_invtrunc_command(void* data, pmc_command* command) {
   auto& plugin = *static_cast<OldAbi*>(data);
-  const char* target = command->argc > 1
-                           ? command->argv[1]
-                           : (command->player != nullptr ? command->player : "");
+  const char* target =
+      command->argc > 1 ? command->argv[1] : (command->player != nullptr ? command->player : "");
   if (plugin.api->inventory_get == nullptr) {
     if (command->reply != nullptr)
       plugin.api->reply(plugin.api->host, command->reply,
@@ -441,19 +432,18 @@ void on_entitysize_command(void* data, pmc_command* command) {
   } else if (scan.count == 0) {
     std::snprintf(line, sizeof(line), "(entitysize) no entities");
   } else if (scan.wrong != 0) {
-    std::snprintf(line, sizeof(line),
-                  "(entitysize) %d %s, %d wrong (last struct_size %u)", scan.count,
-                  scan.count == 1 ? "entity" : "entities", scan.wrong, scan.size);
+    std::snprintf(line, sizeof(line), "(entitysize) %d %s, %d wrong (last struct_size %u)",
+                  scan.count, scan.count == 1 ? "entity" : "entities", scan.wrong, scan.size);
   } else {
-    std::snprintf(line, sizeof(line), "(entitysize) %d %s, struct_size %u (all match)",
-                  scan.count, scan.count == 1 ? "entity" : "entities", scan.size);
+    std::snprintf(line, sizeof(line), "(entitysize) %d %s, struct_size %u (all match)", scan.count,
+                  scan.count == 1 ? "entity" : "entities", scan.size);
   }
   if (command->reply != nullptr)
     plugin.api->reply(plugin.api->host, command->reply, line);
 }
 
-bool register_command(const pmc_host_api* api, void* plugin, const char* name,
-                      const char* usage, pmc_command_fn fn) {
+bool register_command(const pmc_host_api* api, void* plugin, const char* name, const char* usage,
+                      pmc_command_fn fn) {
   return api->command(api->host, name, usage, fn, plugin) == 0;
 }
 
@@ -477,7 +467,9 @@ int plugin_load(const pmc_host_api* api, void** plugin_data) {
   return 0;
 }
 
-void plugin_unload(void* data) { delete static_cast<OldAbi*>(data); }
+void plugin_unload(void* data) {
+  delete static_cast<OldAbi*>(data);
+}
 
 const pmc_plugin kPlugin = {
     sizeof(pmc_plugin),
@@ -494,4 +486,6 @@ const pmc_plugin kPlugin = {
 
 } // namespace
 
-extern "C" PMC_PLUGIN_EXPORT const pmc_plugin* pmc_plugin_entry(void) { return &kPlugin; }
+extern "C" PMC_PLUGIN_EXPORT const pmc_plugin* pmc_plugin_entry(void) {
+  return &kPlugin;
+}

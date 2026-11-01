@@ -12,9 +12,8 @@ namespace {
 const GeneratedRandomTickBlock* find_block(std::string_view name) {
   const GeneratedRandomTickBlock* begin = kRandomTickBlocks;
   const GeneratedRandomTickBlock* end = kRandomTickBlocks + kRandomTickBlockCount;
-  const GeneratedRandomTickBlock* it =
-      std::lower_bound(begin, end, name, [](const GeneratedRandomTickBlock& entry,
-                                            std::string_view key) {
+  const GeneratedRandomTickBlock* it = std::lower_bound(
+      begin, end, name, [](const GeneratedRandomTickBlock& entry, std::string_view key) {
         return std::string_view(entry.name) < key;
       });
   if (it == end || std::string_view(it->name) != name)
@@ -27,7 +26,9 @@ bool grows_crops(const BlockStateKey& state) {
   return block_has_tag(kBlockTagGrowsCrops, state.name);
 }
 
-bool same_block(const BlockStateKey& a, const BlockStateKey& b) { return a.name == b.name; }
+bool same_block(const BlockStateKey& a, const BlockStateKey& b) {
+  return a.name == b.name;
+}
 
 } // namespace
 

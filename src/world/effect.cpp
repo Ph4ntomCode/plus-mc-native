@@ -17,14 +17,14 @@ int class_interval(uint8_t kind, int amplifier) {
   // answer without relying on the platform's shift behaviour.
   const int shift = std::min(amplifier, 31);
   switch (kind) {
-    case kEffectRegeneration:
-      return 50 >> shift;
-    case kEffectPoison:
-      return 25 >> shift;
-    case kEffectWither:
-      return 40 >> shift;
-    default:
-      return 0;
+  case kEffectRegeneration:
+    return 50 >> shift;
+  case kEffectPoison:
+    return 25 >> shift;
+  case kEffectWither:
+    return 40 >> shift;
+  default:
+    return 0;
   }
 }
 
@@ -65,60 +65,60 @@ namespace {
 // MobEffect.applyEffectTick, per class, for the player it is on
 // (`isInvertedHealAndHarm` is false for a player, which is the case here).
 // Returns false when the effect removes itself — only Absorption does.
-bool apply_effect_tick(const GeneratedMobEffect& def, int amplifier,
-                       const EffectTickContext& ctx, EffectOutcome& out) {
+bool apply_effect_tick(const GeneratedMobEffect& def, int amplifier, const EffectTickContext& ctx,
+                       EffectOutcome& out) {
   EffectEvent event;
   event.effect = mob_effect_id_of(def);
   switch (def.kind) {
-    case kEffectRegeneration:
-      // RegenerationMobEffect: only while health is missing.
-      if (ctx.health < ctx.max_health) {
-        event.kind = EffectEventKind::kHeal;
-        event.amount = 1.0f;
-        out.events.push_back(event);
-      }
-      return true;
-    case kEffectPoison:
-      // PoisonMobEffect: magic damage, and it never finishes you off
-      // (`getHealth() > 1`), which is what makes poison survivable.
-      if (ctx.health > 1.0f) {
-        event.kind = EffectEventKind::kDamage;
-        event.amount = 1.0f;
-        event.damage_type = "magic";
-        out.events.push_back(event);
-      }
-      return true;
-    case kEffectWither:
-      // WitherMobEffect has no health gate: it can kill.
+  case kEffectRegeneration:
+    // RegenerationMobEffect: only while health is missing.
+    if (ctx.health < ctx.max_health) {
+      event.kind = EffectEventKind::kHeal;
+      event.amount = 1.0f;
+      out.events.push_back(event);
+    }
+    return true;
+  case kEffectPoison:
+    // PoisonMobEffect: magic damage, and it never finishes you off
+    // (`getHealth() > 1`), which is what makes poison survivable.
+    if (ctx.health > 1.0f) {
       event.kind = EffectEventKind::kDamage;
       event.amount = 1.0f;
-      event.damage_type = "wither";
+      event.damage_type = "magic";
       out.events.push_back(event);
-      return true;
-    case kEffectHunger:
-      event.kind = EffectEventKind::kExhaustion;
-      event.amount = 0.005f * static_cast<float>(amplifier + 1);
-      out.events.push_back(event);
-      return true;
-    case kEffectSaturation:
-      event.kind = EffectEventKind::kEat;
-      event.food = amplifier + 1;
-      event.saturation = 1.0f;
-      out.events.push_back(event);
-      return true;
-    case kEffectInstantHealthOrHarm:
-      // An InstantaneousMobEffect reached through its *tick*, which is how an
-      // `/effect give` of one applies: the same numbers as the potion path, but
-      // its harm is `damageSources().magic()` rather than indirect_magic.
-      apply_instant_effect(def, amplifier, "magic", out);
-      return true;
-    case kEffectAbsorption:
-      // AbsorptionMobEffect.applyEffectTick is a *liveness* check: the effect
-      // stays only while there are absorption hearts to eat.
-      return ctx.absorption > 0.0f;
-    default:
-      // MobEffect.applyEffectTick returns true and does nothing.
-      return true;
+    }
+    return true;
+  case kEffectWither:
+    // WitherMobEffect has no health gate: it can kill.
+    event.kind = EffectEventKind::kDamage;
+    event.amount = 1.0f;
+    event.damage_type = "wither";
+    out.events.push_back(event);
+    return true;
+  case kEffectHunger:
+    event.kind = EffectEventKind::kExhaustion;
+    event.amount = 0.005f * static_cast<float>(amplifier + 1);
+    out.events.push_back(event);
+    return true;
+  case kEffectSaturation:
+    event.kind = EffectEventKind::kEat;
+    event.food = amplifier + 1;
+    event.saturation = 1.0f;
+    out.events.push_back(event);
+    return true;
+  case kEffectInstantHealthOrHarm:
+    // An InstantaneousMobEffect reached through its *tick*, which is how an
+    // `/effect give` of one applies: the same numbers as the potion path, but
+    // its harm is `damageSources().magic()` rather than indirect_magic.
+    apply_instant_effect(def, amplifier, "magic", out);
+    return true;
+  case kEffectAbsorption:
+    // AbsorptionMobEffect.applyEffectTick is a *liveness* check: the effect
+    // stays only while there are absorption hearts to eat.
+    return ctx.absorption > 0.0f;
+  default:
+    // MobEffect.applyEffectTick returns true and does nothing.
+    return true;
   }
 }
 
@@ -164,8 +164,8 @@ bool downgrade_to_hidden(MobEffectInstance& instance) {
 // MobEffectInstance.tickServer, including the 600-tick refresh
 // (`effect.getDuration() % 600 != 0` is what skips it) and the `reports_removed`
 // contract of `LivingEntity.tickEffects`.
-bool tick_instance(MobEffectInstance& instance, int entity_tick_count,
-                   const EffectTickContext& ctx, EffectOutcome& out) {
+bool tick_instance(MobEffectInstance& instance, int entity_tick_count, const EffectTickContext& ctx,
+                   EffectOutcome& out) {
   if (!instance.has_remaining_duration())
     return false;
   const GeneratedMobEffect* def = instance.def();
@@ -283,8 +283,8 @@ std::vector<EffectParticle> effect_particles(const ActiveEffects& effects) {
     // MobEffect's own factory: ARGB.color(alpha, color), i.e. the alpha byte
     // over the effect's 24-bit colour.
     const uint32_t alpha = instance.ambient ? kAmbientAlpha : 255u;
-    out.push_back(EffectParticle{kEntityEffectParticle, true,
-                                 (alpha << 24) | (def->color & 0xFFFFFFu)});
+    out.push_back(
+        EffectParticle{kEntityEffectParticle, true, (alpha << 24) | (def->color & 0xFFFFFFu)});
   }
   return out;
 }
@@ -399,10 +399,9 @@ bool ActiveEffects::add(const MobEffectInstance& instance, EffectOutcome& out) {
     effects_.push_back(instance);
     // Keeping the order stable (rather than vanilla's map-by-holder) makes the
     // packet order and the tests deterministic.
-    std::sort(effects_.begin(), effects_.end(),
-              [](const MobEffectInstance& a, const MobEffectInstance& b) {
-                return a.effect < b.effect;
-              });
+    std::sort(
+        effects_.begin(), effects_.end(),
+        [](const MobEffectInstance& a, const MobEffectInstance& b) { return a.effect < b.effect; });
     changed = true;
     out.added.push_back(instance.effect);
   } else if (effects_[static_cast<size_t>(index)].update(instance)) {
@@ -435,8 +434,7 @@ bool ActiveEffects::remove_all() {
   return true;
 }
 
-void ActiveEffects::tick(int entity_tick_count, const EffectTickContext& ctx,
-                         EffectOutcome& out) {
+void ActiveEffects::tick(int entity_tick_count, const EffectTickContext& ctx, EffectOutcome& out) {
   for (size_t i = 0; i < effects_.size();) {
     MobEffectInstance& instance = effects_[i];
     if (tick_instance(instance, entity_tick_count, ctx, out)) {
@@ -453,23 +451,23 @@ bool effect_should_apply_tick(uint8_t kind, int tick_count, int amplifier) {
   if (interval > 0)
     return tick_count % interval == 0;
   switch (kind) {
-    case kEffectRegeneration:
-    case kEffectPoison:
-    case kEffectWither:
-      // The interval collapsed to zero, which vanilla treats as "every tick".
-      return true;
-    case kEffectHunger:
-    case kEffectAbsorption:
-      return true;
-    case kEffectInstantHealthOrHarm:
-    case kEffectSaturation:
-      // InstantaneousMobEffect: `remainingDuration >= 1`, so it fires on the
-      // first tick and then expires.
-      return tick_count >= 1;
-    default:
-      // MobEffect.shouldApplyEffectTickThisTick is `false` for the plain class
-      // (and for the six spawn-flavoured subclasses this server does not model).
-      return false;
+  case kEffectRegeneration:
+  case kEffectPoison:
+  case kEffectWither:
+    // The interval collapsed to zero, which vanilla treats as "every tick".
+    return true;
+  case kEffectHunger:
+  case kEffectAbsorption:
+    return true;
+  case kEffectInstantHealthOrHarm:
+  case kEffectSaturation:
+    // InstantaneousMobEffect: `remainingDuration >= 1`, so it fires on the
+    // first tick and then expires.
+    return tick_count >= 1;
+  default:
+    // MobEffect.shouldApplyEffectTickThisTick is `false` for the plain class
+    // (and for the six spawn-flavoured subclasses this server does not model).
+    return false;
   }
 }
 
@@ -492,8 +490,8 @@ void effect_attribute_modifiers(const ActiveEffects& effects, std::string_view a
       const std::string_view effect_name = def->name;
       entry.id = "minecraft:effect." + std::string(effect_name.substr(effect_name.find(':') + 1));
       entry.attribute = modifier.attribute;
-      entry.amount = static_cast<double>(modifier.amount) *
-                     static_cast<double>(instance.amplifier + 1);
+      entry.amount =
+          static_cast<double>(modifier.amount) * static_cast<double>(instance.amplifier + 1);
       entry.operation = modifier.operation;
       out->push_back(std::move(entry));
     }

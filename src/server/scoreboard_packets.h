@@ -82,7 +82,7 @@ inline std::vector<uint8_t> make_award_stats(const std::vector<StatEntry>& stats
 }
 
 inline std::vector<uint8_t> make_set_objective(const mc::world::Objective& objective,
-                                              uint8_t method) {
+                                               uint8_t method) {
   mc::net::Writer w;
   w.varint(static_cast<uint32_t>(mc::protocol::kPlaySetObjectiveId));
   w.string(objective.name);
@@ -113,7 +113,7 @@ inline std::vector<uint8_t> make_set_objective_named(const std::string& name, ui
 }
 
 inline std::vector<uint8_t> make_set_score(const std::string& owner, const std::string& objective,
-                                          int value) {
+                                           int value) {
   mc::net::Writer w;
   w.varint(static_cast<uint32_t>(mc::protocol::kPlaySetScoreId));
   w.string(owner);
@@ -125,7 +125,7 @@ inline std::vector<uint8_t> make_set_score(const std::string& owner, const std::
 }
 
 inline std::vector<uint8_t> make_reset_score(const std::string& owner,
-                                            const std::string& objective) {
+                                             const std::string& objective) {
   mc::net::Writer w;
   w.varint(static_cast<uint32_t>(mc::protocol::kPlayResetScoreId));
   w.string(owner);
@@ -138,8 +138,7 @@ inline std::vector<uint8_t> make_reset_score(const std::string& owner,
   return std::move(w).take();
 }
 
-inline std::vector<uint8_t> make_set_display_objective(uint8_t slot,
-                                                      const std::string& objective) {
+inline std::vector<uint8_t> make_set_display_objective(uint8_t slot, const std::string& objective) {
   mc::net::Writer w;
   w.varint(static_cast<uint32_t>(mc::protocol::kPlaySetDisplayObjectiveId));
   w.varint(slot);
@@ -151,7 +150,7 @@ inline std::vector<uint8_t> make_set_display_objective(uint8_t slot,
 // `createPlayerPacket(team, player, action)`, with the player list each method
 // carries: add sends the whole roster, join/leave send one name.
 inline std::vector<uint8_t> make_set_player_team(const mc::world::Team& team, uint8_t method,
-                                                const std::string& player = {}) {
+                                                 const std::string& player = {}) {
   mc::net::Writer w;
   w.varint(static_cast<uint32_t>(mc::protocol::kPlaySetPlayerTeamId));
   w.string(team.name);

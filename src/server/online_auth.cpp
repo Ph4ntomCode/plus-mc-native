@@ -146,9 +146,9 @@ bool connect_with_timeout(socket_t fd, const sockaddr* addr, socket_len_t addr_l
     if (select(select_nfds(fd), nullptr, &writable, nullptr, &tv) > 0) {
       int socket_error = 0;
       socket_len_t len = sizeof(socket_error);
-      connected = getsockopt(fd, SOL_SOCKET, SO_ERROR,
-                             reinterpret_cast<char*>(&socket_error), &len) == 0 &&
-                  socket_error == 0;
+      connected =
+          getsockopt(fd, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&socket_error), &len) == 0 &&
+          socket_error == 0;
     }
   }
   // Back to blocking on the way out, whether or not the connect landed: the

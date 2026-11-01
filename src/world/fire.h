@@ -241,10 +241,10 @@ std::vector<FireBlockPos> fire_douse_positions(int hit_x, int hit_y, int hit_z, 
 
 // What a douse does to one position.
 enum class DouseKind : uint8_t {
-  kNone = 0,     // nothing here burns
-  kFire,         // a fire block: `destroyBlock(pos, false)`
-  kCampfire,     // a lit campfire: level event 1009, then `lit=false`
-  kCandle,       // a lit candle or candle cake: `lit=false`
+  kNone = 0, // nothing here burns
+  kFire,     // a fire block: `destroyBlock(pos, false)`
+  kCampfire, // a lit campfire: level event 1009, then `lit=false`
+  kCandle,   // a lit candle or candle cake: `lit=false`
 };
 
 // `blockState.is(BlockTags.FIRE)`, `CampfireBlock.isLitCampfire` and

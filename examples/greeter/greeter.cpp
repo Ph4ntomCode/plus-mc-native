@@ -92,11 +92,9 @@ void on_block(void* data, pmc_event* event) {
   const std::string action = place ? "place" : "break";
   const std::string block = event->block != nullptr ? event->block : "?";
   const std::string previous = event->previous != nullptr ? event->previous : "?";
-  const std::string line = "block " + action + " at (" +
-                           std::to_string(event->block_x) + ", " +
-                           std::to_string(event->block_y) + ", " +
-                           std::to_string(event->block_z) + "): " + block + " (was " +
-                           previous + ")" + (denied ? " [denied]" : "");
+  const std::string line = "block " + action + " at (" + std::to_string(event->block_x) + ", " +
+                           std::to_string(event->block_y) + ", " + std::to_string(event->block_z) +
+                           "): " + block + " (was " + previous + ")" + (denied ? " [denied]" : "");
   log_line(greeter, PMC_LOG_INFO, line);
   if (denied) {
     event->cancel = 1;
@@ -116,9 +114,8 @@ void on_item_use(void* data, pmc_event* event) {
   const char* item = event->item != nullptr ? event->item : "?";
   const char* block = event->block != nullptr ? event->block : "?";
   const std::string line = "item use at (" + std::to_string(event->block_x) + ", " +
-                           std::to_string(event->block_y) + ", " +
-                           std::to_string(event->block_z) + ") face " +
-                           std::to_string(event->face) + ": " + item + " on " + block +
+                           std::to_string(event->block_y) + ", " + std::to_string(event->block_z) +
+                           ") face " + std::to_string(event->face) + ": " + item + " on " + block +
                            (denied ? " [denied]" : "");
   log_line(greeter, PMC_LOG_INFO, line);
   if (denied) {
@@ -147,8 +144,8 @@ void on_itemguard_command(void* data, pmc_command* command) {
   }
   greeter.deny_item_use.store(mode == "deny");
   if (command->reply != nullptr && greeter.api->reply != nullptr) {
-    const std::string line = std::string("(itemguard) use=") +
-                             (greeter.deny_item_use.load() ? "deny" : "allow");
+    const std::string line =
+        std::string("(itemguard) use=") + (greeter.deny_item_use.load() ? "deny" : "allow");
     greeter.api->reply(greeter.api->host, command->reply, line.c_str());
   }
 }
@@ -176,8 +173,8 @@ void on_blockguard_command(void* data, pmc_command* command) {
   else
     greeter.deny_break.store(mode == "deny");
   const std::string line = std::string("(blockguard) place=") +
-                           (greeter.deny_place.load() ? "deny" : "allow") + " break=" +
-                           (greeter.deny_break.load() ? "deny" : "allow");
+                           (greeter.deny_place.load() ? "deny" : "allow") +
+                           " break=" + (greeter.deny_break.load() ? "deny" : "allow");
   if (command->reply != nullptr && greeter.api->reply != nullptr)
     greeter.api->reply(greeter.api->host, command->reply, line.c_str());
 }
@@ -199,9 +196,8 @@ void on_greet_command(void* data, pmc_command* command) {
 // them, which is also how the "unknown player" path is reachable.
 void on_whereami_command(void* data, pmc_command* command) {
   auto& greeter = *static_cast<Greeter*>(data);
-  const char* target = command->argc > 1
-                           ? command->argv[1]
-                           : (command->player != nullptr ? command->player : "");
+  const char* target =
+      command->argc > 1 ? command->argv[1] : (command->player != nullptr ? command->player : "");
   if (greeter.api->player_get == nullptr || greeter.api->world_block == nullptr ||
       greeter.api->world_biome == nullptr) {
     if (command->reply != nullptr)
@@ -236,8 +232,8 @@ void on_whereami_command(void* data, pmc_command* command) {
   if (greeter.api->world_biome(greeter.api->host, bx, by, bz, biome, sizeof(biome)) != 0)
     std::snprintf(biome, sizeof(biome), "<none>");
   static const char* kGamemodes[] = {"survival", "creative", "adventure", "spectator"};
-  const char* gamemode = player.gamemode >= 0 && player.gamemode <= 3 ? kGamemodes[player.gamemode]
-                                                                     : "unknown";
+  const char* gamemode =
+      player.gamemode >= 0 && player.gamemode <= 3 ? kGamemodes[player.gamemode] : "unknown";
   char line[512];
   std::snprintf(line, sizeof(line),
                 "(whereami) %s at %.2f, %.2f, %.2f (vel %.3f, %.3f, %.3f; gamemode %s, "
@@ -279,8 +275,7 @@ void on_pillar_command(void* data, pmc_command* command) {
   player.struct_size = sizeof(pmc_player);
   if (greeter.api->player_get(greeter.api->host, target, &player) != 0) {
     if (command->reply != nullptr)
-      greeter.api->reply(greeter.api->host, command->reply,
-                         "(pillar) the sender is not in play");
+      greeter.api->reply(greeter.api->host, command->reply, "(pillar) the sender is not in play");
     return;
   }
   // The cell the player's feet occupy: the block the write lands in is the one
@@ -302,8 +297,8 @@ void on_pillar_command(void* data, pmc_command* command) {
     std::snprintf(line, sizeof(line), "(pillar) wrote %d block(s), then failed (%d) at %d, %d, %d",
                   placed, code, bx, by + placed, bz);
   } else {
-    std::snprintf(line, sizeof(line), "(pillar) placed %d stone block(s) at %d, %d, %d", placed,
-                  bx, by, bz);
+    std::snprintf(line, sizeof(line), "(pillar) placed %d stone block(s) at %d, %d, %d", placed, bx,
+                  by, bz);
   }
   if (command->reply != nullptr)
     greeter.api->reply(greeter.api->host, command->reply, line);
@@ -341,8 +336,8 @@ void on_entities_command(void* data, pmc_command* command) {
   if (visited < 0) {
     line = "(entities) this server has no world";
   } else {
-    line = "(entities) " + std::to_string(tally.total) +
-           (tally.total == 1 ? " entity" : " entities");
+    line =
+        "(entities) " + std::to_string(tally.total) + (tally.total == 1 ? " entity" : " entities");
     for (const auto& entry : tally.by_type)
       line += ", " + entry.first + " x" + std::to_string(entry.second);
     if (!tally.players.empty()) {
@@ -600,9 +595,8 @@ void on_invget_command(void* data, pmc_command* command) {
                          "(invget) usage: /invget <slot 0..40> [player]");
     return;
   }
-  const char* target = command->argc > 2
-                           ? command->argv[2]
-                           : (command->player != nullptr ? command->player : "");
+  const char* target =
+      command->argc > 2 ? command->argv[2] : (command->player != nullptr ? command->player : "");
   pmc_item item{};
   item.struct_size = sizeof(pmc_item);
   const int rc = greeter.api->inventory_get(greeter.api->host, target, slot, &item);
@@ -662,11 +656,10 @@ void on_invset_command(void* data, pmc_command* command) {
       ++next;
     }
   }
-  const char* target = command->argc > next
-                           ? command->argv[next]
-                           : (command->player != nullptr ? command->player : "");
-  const int rc = greeter.api->inventory_set(greeter.api->host, target, slot, item,
-                                            static_cast<int>(count));
+  const char* target = command->argc > next ? command->argv[next]
+                                            : (command->player != nullptr ? command->player : "");
+  const int rc =
+      greeter.api->inventory_set(greeter.api->host, target, slot, item, static_cast<int>(count));
   char line[320];
   if (rc == PMC_INVENTORY_OK) {
     if (count == 0)
@@ -706,8 +699,8 @@ int plugin_load(const pmc_host_api* api, void** plugin_data) {
       api->on(api->host, PMC_EVENT_BLOCK_BREAK, &on_block, greeter) != 0 ||
       api->on(api->host, PMC_EVENT_SERVER_START, &on_server_start, greeter) != 0 ||
       api->on(api->host, PMC_EVENT_ITEM_USE_ON, &on_item_use, greeter) != 0 ||
-      api->command(api->host, "itemguard", "/itemguard <allow|deny>",
-                   &on_itemguard_command, greeter) != 0 ||
+      api->command(api->host, "itemguard", "/itemguard <allow|deny>", &on_itemguard_command,
+                   greeter) != 0 ||
       api->command(api->host, "blockguard", "/blockguard <place|break> <allow|deny>",
                    &on_blockguard_command, greeter) != 0 ||
       api->command(api->host, "greet", "/greet [name]", &on_greet_command, greeter) != 0 ||

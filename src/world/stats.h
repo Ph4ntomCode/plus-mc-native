@@ -185,15 +185,19 @@ std::optional<StatKey> stat_from_criterion_name(std::string_view name);
 // `StatsCounter`: a map with a default of 0 and `increment`'s saturation.
 // `ServerStatsCounter`'s dirty set and its file are the server's half.
 class StatsCounter {
- public:
+public:
   int value(const StatKey& stat) const;
   void set_value(const StatKey& stat, int count);
   // `increment`: `min(previous + count, Integer.MAX_VALUE)`.
   void increment(const StatKey& stat, int count = 1);
-  const std::map<StatKey, int>& values() const { return stats_; }
-  void clear() { stats_.clear(); }
+  const std::map<StatKey, int>& values() const {
+    return stats_;
+  }
+  void clear() {
+    stats_.clear();
+  }
 
- private:
+private:
   std::map<StatKey, int> stats_;
 };
 

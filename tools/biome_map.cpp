@@ -82,8 +82,7 @@ Options parse(int argc, char** argv) {
 
 // PNG writing, the one piece of plumbing zlib does not give us: PNG framing.
 // Eight-bit RGB, no interlacing, filter 0 on every scanline.
-void write_png(const std::string& path, int width, int height,
-               const std::vector<uint8_t>& rgb) {
+void write_png(const std::string& path, int width, int height, const std::vector<uint8_t>& rgb) {
   auto be32 = [](uint32_t v) {
     return std::vector<uint8_t>{static_cast<uint8_t>(v >> 24), static_cast<uint8_t>(v >> 16),
                                 static_cast<uint8_t>(v >> 8), static_cast<uint8_t>(v)};
@@ -154,12 +153,36 @@ void hsv_to_rgb(double h, double s, double v, uint8_t* rgb) {
   const double t = v * (1.0 - (1.0 - f) * s);
   double r = v, g = t, b = p;
   switch (static_cast<int>(i) % 6) {
-    case 0: r = v; g = t; b = p; break;
-    case 1: r = q; g = v; b = p; break;
-    case 2: r = p; g = v; b = t; break;
-    case 3: r = p; g = q; b = v; break;
-    case 4: r = t; g = p; b = v; break;
-    default: r = v; g = p; b = q; break;
+  case 0:
+    r = v;
+    g = t;
+    b = p;
+    break;
+  case 1:
+    r = q;
+    g = v;
+    b = p;
+    break;
+  case 2:
+    r = p;
+    g = v;
+    b = t;
+    break;
+  case 3:
+    r = p;
+    g = q;
+    b = v;
+    break;
+  case 4:
+    r = t;
+    g = p;
+    b = v;
+    break;
+  default:
+    r = v;
+    g = p;
+    b = q;
+    break;
   }
   rgb[0] = static_cast<uint8_t>(r * 255.0 + 0.5);
   rgb[1] = static_cast<uint8_t>(g * 255.0 + 0.5);
@@ -218,7 +241,8 @@ int main(int argc, char** argv) {
 
   std::string legend_path = options.out;
   const size_t dot = legend_path.find_last_of('.');
-  legend_path = (dot == std::string::npos ? legend_path : legend_path.substr(0, dot)) + "_legend.tsv";
+  legend_path =
+      (dot == std::string::npos ? legend_path : legend_path.substr(0, dot)) + "_legend.tsv";
   {
     std::ofstream legend(legend_path);
     legend << "# biome\tcount\tshare\trgb\n";
@@ -241,9 +265,9 @@ int main(int argc, char** argv) {
       for (int px = 0; px < pixels_x && shown < 10; px += 8) {
         if (options.find != names[static_cast<size_t>(pz) * pixels_x + px])
           continue;
-        std::printf("  chunk %d %d (block %d %d)\n",
-                    (options.origin_x + px * 4) >> 4, (options.origin_z + pz * 4) >> 4,
-                    options.origin_x + px * 4 + 2, options.origin_z + pz * 4 + 2);
+        std::printf("  chunk %d %d (block %d %d)\n", (options.origin_x + px * 4) >> 4,
+                    (options.origin_z + pz * 4) >> 4, options.origin_x + px * 4 + 2,
+                    options.origin_z + pz * 4 + 2);
         ++shown;
       }
     }

@@ -12,8 +12,8 @@
 //   * the 6000-tick lifetime,
 //   * playerTouch: the AABB test, one *stack* per touch, the count draining and
 //     the entity going away with the last one.
-#include <cstdio>
 #include <cmath>
+#include <cstdio>
 #include <vector>
 
 #include "world/experience_orb.h"
@@ -34,7 +34,7 @@ static int failures = 0;
   do {                                                                                             \
     const double va = (a), vb = (b);                                                               \
     if (std::fabs(va - vb) > (eps)) {                                                              \
-      std::fprintf(stderr, "FAIL %s:%d: %s == %f, want %f\n", __FILE__, __LINE__, #a, va, vb);      \
+      std::fprintf(stderr, "FAIL %s:%d: %s == %f, want %f\n", __FILE__, __LINE__, #a, va, vb);     \
       ++failures;                                                                                  \
     }                                                                                              \
   } while (0)
@@ -295,9 +295,11 @@ void test_merge() {
   // canMerge: same value, and ids in the same residue class (mod 40).
   std::vector<ExperienceOrb> orbs{make_orb(1, 0.5, 1.0, 0.5, 3), make_orb(41, 0.7, 1.0, 0.5, 3)};
   CHECK(orbs_can_merge(orbs[0], orbs[1]));
-  std::vector<ExperienceOrb> other_value{make_orb(2, 0.5, 1.0, 0.5, 3), make_orb(42, 0.7, 1.0, 0.5, 7)};
+  std::vector<ExperienceOrb> other_value{make_orb(2, 0.5, 1.0, 0.5, 3),
+                                         make_orb(42, 0.7, 1.0, 0.5, 7)};
   CHECK(!orbs_can_merge(other_value[0], other_value[1]));
-  std::vector<ExperienceOrb> other_group{make_orb(3, 0.5, 1.0, 0.5, 3), make_orb(44, 0.7, 1.0, 0.5, 3)};
+  std::vector<ExperienceOrb> other_group{make_orb(3, 0.5, 1.0, 0.5, 3),
+                                         make_orb(44, 0.7, 1.0, 0.5, 3)};
   CHECK(!orbs_can_merge(other_group[0], other_group[1]));
   // `orb != this` is the instance-level guard, which orb_merge_into applies.
   ExperienceOrb itself = make_orb(5, 0.5, 1.0, 0.5, 1);

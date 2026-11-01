@@ -47,7 +47,7 @@ static int failures = 0;
   do {                                                                                             \
     const long long va = static_cast<long long>(a), vb = static_cast<long long>(b);                \
     if (va != vb) {                                                                                \
-      std::fprintf(stderr, "FAIL %s:%d: %s == %lld, want %lld\n", __FILE__, __LINE__, #a, va, vb);  \
+      std::fprintf(stderr, "FAIL %s:%d: %s == %lld, want %lld\n", __FILE__, __LINE__, #a, va, vb); \
       ++failures;                                                                                  \
     }                                                                                              \
   } while (0)
@@ -143,8 +143,8 @@ void test_table() {
 
   // The four potions with nothing in them, and the one shape that makes the
   // count column matter.
-  for (const char* name : {"minecraft:water", "minecraft:mundane", "minecraft:thick",
-                           "minecraft:awkward"}) {
+  for (const char* name :
+       {"minecraft:water", "minecraft:mundane", "minecraft:thick", "minecraft:awkward"}) {
     const GeneratedPotion* p = potion(name);
     CHECK(p != nullptr);
     if (p)
@@ -155,7 +155,8 @@ void test_table() {
 
   // The registry's own order, as Potions.java declares it.
   CHECK_EQ(kPotions[0].id, 0);
-  CHECK(std::string(potion("minecraft:night_vision")->name) == std::string("minecraft:night_vision"));
+  CHECK(std::string(potion("minecraft:night_vision")->name) ==
+        std::string("minecraft:night_vision"));
   CHECK(std::string(potion("minecraft:long_night_vision")->name) ==
         std::string("minecraft:long_night_vision"));
 
@@ -497,16 +498,16 @@ void test_write_component() {
   const std::vector<uint8_t> bytes = std::move(w).take();
 
   std::vector<uint8_t> expected;
-  append_varint(&expected, 1);                        // count
+  append_varint(&expected, 1); // count
   append_varint(&expected, static_cast<uint32_t>(potion_item));
-  append_varint(&expected, 1);                        // one added component
-  append_varint(&expected, 0);                        // none removed
-  append_varint(&expected, 51);                       // minecraft:potion_contents
-  expected.push_back(1);                              // the potion holder is present
-  append_varint(&expected, 24);                       // minecraft:healing
-  expected.push_back(0);                              // custom_color absent
-  append_varint(&expected, 0);                        // custom_effects: none
-  expected.push_back(0);                              // custom_name absent
+  append_varint(&expected, 1);  // one added component
+  append_varint(&expected, 0);  // none removed
+  append_varint(&expected, 51); // minecraft:potion_contents
+  expected.push_back(1);        // the potion holder is present
+  append_varint(&expected, 24); // minecraft:healing
+  expected.push_back(0);        // custom_color absent
+  append_varint(&expected, 0);  // custom_effects: none
+  expected.push_back(0);        // custom_name absent
   CHECK(bytes == expected);
   if (bytes != expected) {
     std::fprintf(stderr, "  got  ");
@@ -551,23 +552,23 @@ void test_write_component() {
   append_varint(&custom_expected, 1);
   append_varint(&custom_expected, 0);
   append_varint(&custom_expected, 51);
-  custom_expected.push_back(0);   // no potion holder
-  custom_expected.push_back(0);   // custom_color absent
-  append_varint(&custom_expected, 1); // one custom effect
+  custom_expected.push_back(0);        // no potion holder
+  custom_expected.push_back(0);        // custom_color absent
+  append_varint(&custom_expected, 1);  // one custom effect
   append_varint(&custom_expected, 18); // minecraft:poison
   append_varint(&custom_expected, 1);  // amplifier
   append_varint(&custom_expected, 40); // duration
-  custom_expected.push_back(0);   // ambient
-  custom_expected.push_back(1);   // visible
-  custom_expected.push_back(1);   // show_icon
-  custom_expected.push_back(1);   // a hidden effect follows
+  custom_expected.push_back(0);        // ambient
+  custom_expected.push_back(1);        // visible
+  custom_expected.push_back(1);        // show_icon
+  custom_expected.push_back(1);        // a hidden effect follows
   append_varint(&custom_expected, 0);  // the hidden layer's amplifier
   append_varint(&custom_expected, 10); // ...its duration
-  custom_expected.push_back(0);   // ...ambient
-  custom_expected.push_back(1);   // ...visible
-  custom_expected.push_back(1);   // ...show_icon
-  custom_expected.push_back(0);   // ...and nothing under it
-  custom_expected.push_back(0);   // custom_name absent
+  custom_expected.push_back(0);        // ...ambient
+  custom_expected.push_back(1);        // ...visible
+  custom_expected.push_back(1);        // ...show_icon
+  custom_expected.push_back(0);        // ...and nothing under it
+  custom_expected.push_back(0);        // custom_name absent
   CHECK(custom_bytes == custom_expected);
   if (custom_bytes != custom_expected) {
     std::fprintf(stderr, "  custom got  ");
@@ -584,8 +585,8 @@ void test_read_component() {
   const int32_t potion_item = ItemRegistry::instance().id_of("minecraft:potion").value_or(-1);
   // The delimited value a client sends for `{potion:"minecraft:harming"}`.
   const std::vector<uint8_t> value = {1, 26, 0, 0, 0};
-  const std::vector<uint8_t> stack_bytes = read_stack(potion_item, 1,
-                                                      {delimited_component(51, value)});
+  const std::vector<uint8_t> stack_bytes =
+      read_stack(potion_item, 1, {delimited_component(51, value)});
   ItemStack stack;
   mc::net::Reader r(stack_bytes);
   CHECK(read_item_stack(r, &stack));
@@ -602,26 +603,26 @@ void test_read_component() {
   // all present: the two display-only fields have to be *parsed* for the effects
   // list that sits between them to stay aligned.
   std::vector<uint8_t> custom_value = {
-      0,        // no potion
-      1,        // custom_color present
+      0, // no potion
+      1, // custom_color present
   };
-  append_varint(&custom_value, 0x7f);                    // ...the colour's varint
-  append_varint(&custom_value, 1);                       // one custom effect
-  append_varint(&custom_value, 0);                       // minecraft:speed
-  append_varint(&custom_value, 2);                       // amplifier
-  append_varint(&custom_value, 200);                     // duration
-  custom_value.push_back(0);                             // ambient
-  custom_value.push_back(1);                             // visible
-  custom_value.push_back(1);                             // show_icon
-  custom_value.push_back(1);                             // a hidden layer follows
-  append_varint(&custom_value, 0);                       // ...its amplifier
-  append_varint(&custom_value, 50);                      // ...its duration
-  custom_value.push_back(0);                             // ...ambient
-  custom_value.push_back(1);                             // ...visible
-  custom_value.push_back(1);                             // ...show_icon
-  custom_value.push_back(0);                             // ...nothing under it
-  custom_value.push_back(1);                             // custom_name present
-  custom_value.push_back(4);                             // ...four bytes of UTF-8
+  append_varint(&custom_value, 0x7f); // ...the colour's varint
+  append_varint(&custom_value, 1);    // one custom effect
+  append_varint(&custom_value, 0);    // minecraft:speed
+  append_varint(&custom_value, 2);    // amplifier
+  append_varint(&custom_value, 200);  // duration
+  custom_value.push_back(0);          // ambient
+  custom_value.push_back(1);          // visible
+  custom_value.push_back(1);          // show_icon
+  custom_value.push_back(1);          // a hidden layer follows
+  append_varint(&custom_value, 0);    // ...its amplifier
+  append_varint(&custom_value, 50);   // ...its duration
+  custom_value.push_back(0);          // ...ambient
+  custom_value.push_back(1);          // ...visible
+  custom_value.push_back(1);          // ...show_icon
+  custom_value.push_back(0);          // ...nothing under it
+  custom_value.push_back(1);          // custom_name present
+  custom_value.push_back(4);          // ...four bytes of UTF-8
   custom_value.insert(custom_value.end(), {'t', 'e', 's', 't'});
   const std::vector<uint8_t> custom_stack_bytes =
       read_stack(potion_item, 1, {delimited_component(51, custom_value)});

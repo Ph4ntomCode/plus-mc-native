@@ -69,7 +69,8 @@ const GeneratedAdvancement* advancement_by_id(std::string_view id);
 // The advancement's displayed children (a display-less node is hoisted away,
 // exactly as `AdvancementNode`/`TreeNodePosition` skip it), in id order. This
 // is what the visibility evaluator walks; the list is built once.
-const std::vector<const GeneratedAdvancement*>& advancement_children(const GeneratedAdvancement& parent);
+const std::vector<const GeneratedAdvancement*>&
+advancement_children(const GeneratedAdvancement& parent);
 // The node's tree root (an advancement with no parent), or nullptr for a row
 // that is not in the table.
 const GeneratedAdvancement* advancement_root(const GeneratedAdvancement& advancement);
@@ -99,14 +100,16 @@ struct SavedAdvancementProgress {
 };
 
 class AdvancementProgress {
- public:
+public:
   // `AdvancementProgress.update`: create the criteria the requirements name
   // and drop any that are no longer referenced.
   void update(const GeneratedAdvancement& advancement);
   // `isDone` / `hasProgress` / the requirement counts.
   bool is_done() const;
   bool has_progress() const;
-  int requirement_count() const { return requirement_sets_; }
+  int requirement_count() const {
+    return requirement_sets_;
+  }
   int completed_requirements() const;
   // True when the criterion moved (already-done grants are no-ops).
   bool grant(std::string_view criterion, int64_t obtained_ms);
@@ -114,9 +117,11 @@ class AdvancementProgress {
   bool criterion_done(std::string_view criterion) const;
   // Criteria in sorted order (the wire writes them in some order; a sorted map
   // keeps a test's bytes stable).
-  const std::map<std::string, CriterionState>& criteria() const { return criteria_; }
+  const std::map<std::string, CriterionState>& criteria() const {
+    return criteria_;
+  }
 
- private:
+private:
   const GeneratedAdvancement* advancement_ = nullptr;
   int requirement_sets_ = 0;
   std::map<std::string, CriterionState> criteria_;
@@ -125,7 +130,7 @@ class AdvancementProgress {
 // ---- a player's advancements -----------------------------------------------
 
 class PlayerAdvancements {
- public:
+public:
   // The trigger events. Each returns how many criteria it granted and leaves
   // the advancements completed by *this* call in `completed()`.
   std::size_t handle_inventory_changed(const Inventory& inventory, int32_t changed_item);
@@ -172,7 +177,9 @@ class PlayerAdvancements {
 
   // The advancements whose completion crossed on the last event, in award
   // order — the session's announcement and reward list.
-  const std::vector<const GeneratedAdvancement*>& completed() const { return completed_; }
+  const std::vector<const GeneratedAdvancement*>& completed() const {
+    return completed_;
+  }
 
   const AdvancementProgress* progress_of(const GeneratedAdvancement& advancement) const;
   bool is_done(const GeneratedAdvancement& advancement) const;
@@ -187,7 +194,9 @@ class PlayerAdvancements {
     std::vector<const GeneratedAdvancement*> added;
     std::vector<std::string> removed;
     std::vector<std::pair<const GeneratedAdvancement*, const AdvancementProgress*>> progress;
-    bool empty() const { return added.empty() && removed.empty() && progress.empty(); }
+    bool empty() const {
+      return added.empty() && removed.empty() && progress.empty();
+    }
   };
   Update flush(bool show_advancements);
 
@@ -197,7 +206,9 @@ class PlayerAdvancements {
   bool set_selected_tab(const std::string* tab);
   // The tab currently selected (absent = the screen is closed), which the
   // session puts in `select_advancements_tab`.
-  const std::optional<std::string>& selected_tab() const { return selected_tab_; }
+  const std::optional<std::string>& selected_tab() const {
+    return selected_tab_;
+  }
 
   // ---- persistence ---------------------------------------------------------
   //
@@ -217,7 +228,7 @@ class PlayerAdvancements {
   // second as an empty entry).
   std::size_t apply_saved_progress(const std::vector<SavedAdvancementProgress>& saved);
 
- private:
+private:
   // `PlayerAdvancements.getOrStartProgress`: the entry is created on demand.
   AdvancementProgress& progress_for(uint16_t index);
   void mark_for_visibility_update(uint16_t index);

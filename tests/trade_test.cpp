@@ -52,7 +52,7 @@ static int failures = 0;
 
 #define CHECK_EQ(a, b)                                                                             \
   do {                                                                                             \
-    const long long va = static_cast<long long>(a), vb = static_cast<long long>(b);                 \
+    const long long va = static_cast<long long>(a), vb = static_cast<long long>(b);                \
     if (va != vb) {                                                                                \
       std::fprintf(stderr, "FAIL %s:%d: %s == %lld, want %lld\n", __FILE__, __LINE__, #a, va, vb); \
       ++failures;                                                                                  \
@@ -138,8 +138,7 @@ void test_table_shape() {
       {"armorer", "4"}, {"armorer", "5"}, {"toolsmith", "5"}, {"weaponsmith", "5"}};
   for (const auto& entry : empty_levels) {
     const GeneratedTradeSet* set =
-        trade_set_for(static_cast<uint8_t>(villager_profession_id(entry[0])),
-                      std::atoi(entry[1]));
+        trade_set_for(static_cast<uint8_t>(villager_profession_id(entry[0])), std::atoi(entry[1]));
     CHECK(set != nullptr);
     if (!set)
       continue;
@@ -161,8 +160,8 @@ void test_table_shape() {
 }
 
 void test_offer_arithmetic() {
-  std::optional<MerchantOffer> maybe = offer_of("minecraft:armorer/1/emerald_iron_boots",
-                                                kVillagerPlains);
+  std::optional<MerchantOffer> maybe =
+      offer_of("minecraft:armorer/1/emerald_iron_boots", kVillagerPlains);
   CHECK(maybe.has_value());
   if (!maybe)
     return;
@@ -224,7 +223,8 @@ void test_offer_arithmetic() {
 
   // A second cost is never demand-modified: `take` shrinks it by the base count
   // while cost A carries the modified one.
-  std::optional<MerchantOffer> two = offer_of("minecraft:librarian/1/paper_emerald", kVillagerPlains);
+  std::optional<MerchantOffer> two =
+      offer_of("minecraft:librarian/1/paper_emerald", kVillagerPlains);
   CHECK(two.has_value());
   if (two) {
     CHECK(!two->has_cost_b);

@@ -75,8 +75,8 @@ constexpr int kInfiniteEffectDuration = -1;
 constexpr int kMaxEffectAmplifier = 255;
 
 struct MobEffectInstance {
-  int32_t effect = 0;  // the mob_effect id (its table index)
-  int duration = 0;    // ticks; kInfiniteEffectDuration for "infinite"
+  int32_t effect = 0; // the mob_effect id (its table index)
+  int duration = 0;   // ticks; kInfiniteEffectDuration for "infinite"
   int amplifier = 0;
   bool ambient = false;
   bool visible = true;
@@ -132,9 +132,9 @@ enum class EffectEventKind : uint8_t {
 struct EffectEvent {
   EffectEventKind kind = EffectEventKind::kHeal;
   int32_t effect = 0;
-  float amount = 0.0f;      // heal / damage / exhaustion / absorb
-  int food = 0;             // kEat
-  float saturation = 0.0f;  // kEat
+  float amount = 0.0f;               // heal / damage / exhaustion / absorb
+  int food = 0;                      // kEat
+  float saturation = 0.0f;           // kEat
   const char* damage_type = nullptr; // kDamage
   // The *causing* entity a kDamage names, and its display name. Vanilla's
   // potion harm is `damageSources().indirectMagic(source, owner)` — the thrower
@@ -331,8 +331,7 @@ float instant_effect_amount(bool harm, int amplifier, double scale);
 // uses. It multiplies the amount *before* the `+ 0.5`, which is why it can
 // round to zero at the edge of a splash.
 void apply_instant_effect(const GeneratedMobEffect& def, int amplifier,
-                          const char* harm_damage_type, EffectOutcome& out,
-                          double scale = 1.0);
+                          const char* harm_damage_type, EffectOutcome& out, double scale = 1.0);
 
 // MobEffect.shouldApplyEffectTickThisTick for the classes this server models.
 // `tick_count` is the instance's duration (or the entity's own tick counter for
@@ -345,10 +344,10 @@ bool effect_should_apply_tick(uint8_t kind, int tick_count, int amplifier);
 // One effect-contributed attribute modifier, with the amplifier already folded
 // in (MobEffect.AttributeTemplate.create: amount * (amplifier + 1)).
 struct EffectAttributeModifier {
-  std::string id;         // "minecraft:effect.speed"
-  const char* attribute;  // minecraft:movement_speed
+  std::string id;        // "minecraft:effect.speed"
+  const char* attribute; // minecraft:movement_speed
   double amount = 0.0;
-  uint8_t operation = 0;  // kModifier*
+  uint8_t operation = 0; // kModifier*
 };
 
 // The modifiers the active effects contribute to `attribute`, in vanilla's own

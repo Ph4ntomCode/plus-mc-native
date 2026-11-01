@@ -41,25 +41,25 @@ constexpr uint8_t kConsumeKindPlaySound = 4;
 constexpr int kConsumeKindCount = 5;
 
 struct GeneratedConsumeStatusEffect {
-  int32_t effect;      // the mob_effect id, i.e. its wire id
-  int32_t duration;    // ticks
+  int32_t effect;   // the mob_effect id, i.e. its wire id
+  int32_t duration; // ticks
   int32_t amplifier;
   bool ambient;
-  bool visible;        // show_particles
-  bool show_icon;      // defaults to show_particles (Details.create)
+  bool visible;   // show_particles
+  bool show_icon; // defaults to show_particles (Details.create)
 };
 
 struct GeneratedConsumeEffect {
-  int32_t item;        // the item id the row belongs to
-  uint8_t kind;        // kConsumeKind*
-  float value;         // probability / diameter
-  const char* sound;   // play_sound only; never read
-  int32_t first;       // index into kConsumeStatusEffects / kConsumeRemoveEffects
+  int32_t item;      // the item id the row belongs to
+  uint8_t kind;      // kConsumeKind*
+  float value;       // probability / diameter
+  const char* sound; // play_sound only; never read
+  int32_t first;     // index into kConsumeStatusEffects / kConsumeRemoveEffects
   int32_t count;
 };
 
 inline constexpr int32_t kConsumeRemoveEffects[] = {
-    18,  // minecraft:poison
+    18, // minecraft:poison
 };
 inline constexpr int kConsumeRemoveEffectCount = 1;
 

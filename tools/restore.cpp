@@ -58,23 +58,22 @@ struct Args {
 };
 
 void print_usage(std::FILE* out) {
-  std::fprintf(out,
-               "usage: plusmc-restore --world <dir> [--backup-dir <dir>] [--list]\n"
-               "       plusmc-restore --world <dir> [--backup-dir <dir>] --restore <name> "
-               "[--dry-run]\n"
-               "\n"
-               "Lists and restores this server's world snapshots without starting the\n"
-               "server. --backup-dir defaults to <world>/backups, where the server keeps\n"
-               "them by default. `--restore` needs the world to be closed: a running\n"
-               "server holds it. Nothing is written unless --restore is given without\n"
-               "--dry-run.\n"
-               "\n"
-               "  --list              list snapshots, newest first (the default action)\n"
-               "  --restore <name>    copy snapshot <name> back over the world\n"
-               "  --dry-run           with --restore: check and report, write nothing\n"
-               "  --help              this text\n"
-               "\n"
-               "exit status: 0 accepted, 1 refused (nothing written), 2 bad arguments\n");
+  std::fprintf(out, "usage: plusmc-restore --world <dir> [--backup-dir <dir>] [--list]\n"
+                    "       plusmc-restore --world <dir> [--backup-dir <dir>] --restore <name> "
+                    "[--dry-run]\n"
+                    "\n"
+                    "Lists and restores this server's world snapshots without starting the\n"
+                    "server. --backup-dir defaults to <world>/backups, where the server keeps\n"
+                    "them by default. `--restore` needs the world to be closed: a running\n"
+                    "server holds it. Nothing is written unless --restore is given without\n"
+                    "--dry-run.\n"
+                    "\n"
+                    "  --list              list snapshots, newest first (the default action)\n"
+                    "  --restore <name>    copy snapshot <name> back over the world\n"
+                    "  --dry-run           with --restore: check and report, write nothing\n"
+                    "  --help              this text\n"
+                    "\n"
+                    "exit status: 0 accepted, 1 refused (nothing written), 2 bad arguments\n");
 }
 
 // The manifest's `created_unix` as `YYYY-MM-DDTHH:MM:SSZ`, or "-" when the
@@ -177,10 +176,9 @@ int main(int argc, char** argv) {
     const std::vector<mc::server::BackupEntry> snapshots =
         mc::server::list_backups(args.backup_dir);
     for (const mc::server::BackupEntry& entry : snapshots)
-      std::printf("%s\t%llu\t%llu\t%s\n", entry.name.c_str(),
-                  static_cast<unsigned long long>(entry.bytes),
-                  static_cast<unsigned long long>(entry.files),
-                  utc_stamp(entry.created_unix).c_str());
+      std::printf(
+          "%s\t%llu\t%llu\t%s\n", entry.name.c_str(), static_cast<unsigned long long>(entry.bytes),
+          static_cast<unsigned long long>(entry.files), utc_stamp(entry.created_unix).c_str());
     if (snapshots.empty())
       mc::log::info("no snapshots in ", args.backup_dir.string());
     else

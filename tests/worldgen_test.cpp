@@ -985,16 +985,14 @@ void test_carved_chunks() {
     // dump is the surface dump under a second name. Pinning that the carve
     // stage did change cells is what makes the byte comparison below a test of
     // the carver rather than a test of `buildSurface` twice.
-    const std::string surface_file = std::string("surface_seed42_c") +
-                                     std::to_string(chunk_x) + "_" +
-                                     std::to_string(chunk_z) + ".bin.gz";
+    const std::string surface_file = std::string("surface_seed42_c") + std::to_string(chunk_x) +
+                                     "_" + std::to_string(chunk_z) + ".bin.gz";
     const std::vector<uint8_t> surface = read_gzip(surface_file);
     CHECK_EQ(surface.size(), static_cast<long long>(cells));
     if (surface.size() == cells) {
       std::vector<std::string> surface_names;
       for_each_row("surface_meta.tsv", [&](const std::vector<std::string>& row) {
-        if (surface_names.empty() && parse_int(row[1]) == chunk_x &&
-            parse_int(row[2]) == chunk_z)
+        if (surface_names.empty() && parse_int(row[1]) == chunk_x && parse_int(row[2]) == chunk_z)
           surface_names = parse_state_codes(row[8]);
       });
       CHECK(!surface_names.empty());
@@ -1009,8 +1007,7 @@ void test_carved_chunks() {
             ++carved_cells;
         }
         CHECK(carved_cells > 0);
-        std::printf("    %s: %zu cells rewritten by the carve stage\n", file.c_str(),
-                    carved_cells);
+        std::printf("    %s: %zu cells rewritten by the carve stage\n", file.c_str(), carved_cells);
       }
     }
 
@@ -1050,8 +1047,7 @@ void test_carved_chunks() {
     if (mismatches == 0) {
       std::printf("    %s: %zu cells state-identical after carving\n", file.c_str(), cells);
     } else {
-      std::printf("    %s: %zu/%zu cells differ after carving\n", file.c_str(), mismatches,
-                  cells);
+      std::printf("    %s: %zu/%zu cells differ after carving\n", file.c_str(), mismatches, cells);
     }
   });
   CHECK_EQ(chunks, 2);
@@ -1316,8 +1312,7 @@ void test_generated_carved_chunk() {
   const size_t cells = static_cast<size_t>(16) * 16 * kWgHeight;
   size_t state_checked = 0;
   size_t surface_moved = 0;
-  for (const auto& chunk_pos :
-       {std::pair<int, int>{0, 0}, std::pair<int, int>{-1, -1}}) {
+  for (const auto& chunk_pos : {std::pair<int, int>{0, 0}, std::pair<int, int>{-1, -1}}) {
     const int chunk_x = chunk_pos.first;
     const int chunk_z = chunk_pos.second;
     std::vector<uint8_t> carved_codes(cells);
@@ -1333,9 +1328,8 @@ void test_generated_carved_chunk() {
         const size_t y = i % kWgHeight;
         const size_t x = i / (kWgHeight * 16);
         const size_t z = (i / kWgHeight) % 16;
-        CHECK(canonical_state(chunk.block_state_at(static_cast<int>(x),
-                                                   static_cast<int>(y) + kWgMinY,
-                                                   static_cast<int>(z))) ==
+        CHECK(canonical_state(chunk.block_state_at(
+                  static_cast<int>(x), static_cast<int>(y) + kWgMinY, static_cast<int>(z))) ==
               canonical_state(wg_surface_state(carved_codes[i])));
         ++state_checked;
       }
@@ -1358,9 +1352,9 @@ void test_generated_carved_chunk() {
       }
       if (carved_top != surface_top)
         ++surface_moved;
-      CHECK_EQ(chunk.height_at(HeightmapType::WorldSurface, static_cast<int>(x),
-                               static_cast<int>(z)),
-               carved_top + 1);
+      CHECK_EQ(
+          chunk.height_at(HeightmapType::WorldSurface, static_cast<int>(x), static_cast<int>(z)),
+          carved_top + 1);
     }
   }
   CHECK(state_checked > 0);

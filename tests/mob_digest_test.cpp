@@ -389,24 +389,24 @@ void fill_mixed(std::vector<Mob>& mobs) {
     const double x = 2.5 + (i % 8) * 3.0;
     const double z = 2.5 + (i / 8) * 3.0;
     switch (i % 4) {
-      case 0:
-        mobs.push_back(make("zombie", 700 + i, x, z));
-        break;
-      case 1: {
-        Mob baby = make("cow", 700 + i, x, z);
-        baby.breed_age = kAnimalBabyStartAge;
-        mobs.push_back(std::move(baby));
-        break;
-      }
-      case 2: {
-        Mob cow = make("cow", 700 + i, x, z);
-        cow.stray_cooldown = 1000000;
-        mobs.push_back(std::move(cow));
-        break;
-      }
-      default:
-        mobs.push_back(make("sheep", 700 + i, x, z));
-        break;
+    case 0:
+      mobs.push_back(make("zombie", 700 + i, x, z));
+      break;
+    case 1: {
+      Mob baby = make("cow", 700 + i, x, z);
+      baby.breed_age = kAnimalBabyStartAge;
+      mobs.push_back(std::move(baby));
+      break;
+    }
+    case 2: {
+      Mob cow = make("cow", 700 + i, x, z);
+      cow.stray_cooldown = 1000000;
+      mobs.push_back(std::move(cow));
+      break;
+    }
+    default:
+      mobs.push_back(make("sheep", 700 + i, x, z));
+      break;
     }
   }
 }
@@ -484,8 +484,8 @@ int main(int argc, char** argv) {
     total_draws += draws;
     total.mix(scene_digest.h);
     if (print_mode) {
-      std::printf("  %-8s %-28s digest %016llx  (%d ticks, %llu draws)\n", scene.name,
-                  scene.shape, static_cast<unsigned long long>(scene_digest.h), scene.ticks,
+      std::printf("  %-8s %-28s digest %016llx  (%d ticks, %llu draws)\n", scene.name, scene.shape,
+                  static_cast<unsigned long long>(scene_digest.h), scene.ticks,
                   static_cast<unsigned long long>(draws));
     }
   }
@@ -510,8 +510,7 @@ int main(int argc, char** argv) {
 
   const unsigned long long got = static_cast<unsigned long long>(total.h);
   std::printf("mob-digest: %ld ticks, %llu draws, %zu scenes\n", total_ticks,
-              static_cast<unsigned long long>(total_draws),
-              sizeof(scenes) / sizeof(scenes[0]));
+              static_cast<unsigned long long>(total_draws), sizeof(scenes) / sizeof(scenes[0]));
   std::printf("mob-digest: aggregate %016llx\n", got);
 
   if (print_mode) {

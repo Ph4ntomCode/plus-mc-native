@@ -23,8 +23,13 @@ int floor_div16(int value) {
 
 // `Entities.SPAWNING_CATEGORIES`: every category but MISC, in `values()` order.
 constexpr uint8_t kSpawningCategories[] = {
-    kSpawnMonster, kSpawnCreature, kSpawnAmbient, kSpawnAxolotls,
-    kSpawnUndergroundWaterCreature, kSpawnWaterCreature, kSpawnWaterAmbient,
+    kSpawnMonster,
+    kSpawnCreature,
+    kSpawnAmbient,
+    kSpawnAxolotls,
+    kSpawnUndergroundWaterCreature,
+    kSpawnWaterCreature,
+    kSpawnWaterAmbient,
 };
 
 // `BlockState.getFluidState().isEmpty()`: the fluid blocks themselves, plus a
@@ -73,8 +78,7 @@ BiomeSpawnList biome_spawn_list(std::string_view biome, uint8_t category) {
   const GeneratedBiomeSpawnRange* begin = kBiomeSpawnRanges;
   const GeneratedBiomeSpawnRange* end = kBiomeSpawnRanges + kBiomeSpawnRangeCount;
   const GeneratedBiomeSpawnRange* it = std::lower_bound(
-      begin, end, biome,
-      [](const GeneratedBiomeSpawnRange& entry, std::string_view name) {
+      begin, end, biome, [](const GeneratedBiomeSpawnRange& entry, std::string_view name) {
         return std::string_view(entry.biome) < name;
       });
   if (it == end || std::string_view(it->biome) != biome)
@@ -114,9 +118,8 @@ std::optional<MobSpawnCost> biome_spawn_cost(std::string_view biome, std::string
   // over that biome's rows.
   const GeneratedBiomeSpawnCost* begin = kBiomeSpawnCosts;
   const GeneratedBiomeSpawnCost* end = kBiomeSpawnCosts + kBiomeSpawnCostCount;
-  const GeneratedBiomeSpawnCost* it =
-      std::lower_bound(begin, end, biome, [](const GeneratedBiomeSpawnCost& entry,
-                                             std::string_view name) {
+  const GeneratedBiomeSpawnCost* it = std::lower_bound(
+      begin, end, biome, [](const GeneratedBiomeSpawnCost& entry, std::string_view name) {
         return std::string_view(entry.biome) < name;
       });
   for (; it != end && std::string_view(it->biome) == biome; ++it) {
@@ -155,11 +158,11 @@ BiomeSpawnPick biome_spawn_pick(std::string_view biome, uint8_t category,
 const GeneratedSpawnPlacement* spawn_placement_of(const GeneratedMob& type) {
   const GeneratedSpawnPlacement* begin = kSpawnPlacements;
   const GeneratedSpawnPlacement* end = kSpawnPlacements + kSpawnPlacementCount;
-  const GeneratedSpawnPlacement* it = std::lower_bound(
-      begin, end, std::string_view(type.name),
-      [](const GeneratedSpawnPlacement& entry, std::string_view name) {
-        return std::string_view(entry.entity) < name;
-      });
+  const GeneratedSpawnPlacement* it =
+      std::lower_bound(begin, end, std::string_view(type.name),
+                       [](const GeneratedSpawnPlacement& entry, std::string_view name) {
+                         return std::string_view(entry.entity) < name;
+                       });
   if (it == end || std::string_view(it->entity) != type.name)
     return nullptr; // unregistered: NO_RESTRICTIONS + Mob::checkMobSpawnRules
   return it;
@@ -179,11 +182,11 @@ static bool default_is_valid_spawn(const BlockStateKey& below) {
 bool block_is_valid_spawn(const BlockStateKey& below, const GeneratedMob& type) {
   const GeneratedSpawnRule* begin = kBlockSpawnRules;
   const GeneratedSpawnRule* end = kBlockSpawnRules + kBlockSpawnRuleCount;
-  const GeneratedSpawnRule* it = std::lower_bound(
-      begin, end, std::string_view(below.name),
-      [](const GeneratedSpawnRule& entry, std::string_view name) {
-        return std::string_view(entry.name) < name;
-      });
+  const GeneratedSpawnRule* it =
+      std::lower_bound(begin, end, std::string_view(below.name),
+                       [](const GeneratedSpawnRule& entry, std::string_view name) {
+                         return std::string_view(entry.name) < name;
+                       });
   if (it == end || std::string_view(it->name) != below.name)
     return default_is_valid_spawn(below);
   switch (it->rule) {
@@ -250,8 +253,8 @@ bool spawn_position_ok(const SpawnEnvironment& env, const GeneratedMob& type, in
     if (!env.get_block)
       return true;
     const BlockStateKey here = env.get_block(x, y, z);
-    const bool water = here.name == "minecraft:water" ||
-                       block_property(here.properties, "waterlogged") == "true";
+    const bool water =
+        here.name == "minecraft:water" || block_property(here.properties, "waterlogged") == "true";
     if (!water)
       return false;
     // `!level.getBlockState(above).isRedstoneConductor(level, above)`.
@@ -287,8 +290,7 @@ bool is_dark_enough_to_spawn(const SpawnEnvironment& env, int x, int y, int z) {
   return raw_brightness(env, x, y, z, darken) <= env.next_int(kMonsterSpawnLightTestMax + 1);
 }
 
-bool check_spawn_rules(const SpawnEnvironment& env, const GeneratedMob& type, int x, int y,
-                       int z) {
+bool check_spawn_rules(const SpawnEnvironment& env, const GeneratedMob& type, int x, int y, int z) {
   const GeneratedSpawnPlacement* placement = spawn_placement_of(type);
   // `SpawnPlacements.checkSpawnRules`: a type with no registration *passes* —
   // vanilla reads a missing `Data` as "no predicate", after the PEACEFUL gate
@@ -375,8 +377,8 @@ double nearest_player_distance_sqr(const std::vector<SpawnPlayer>& players, int 
 }
 
 bool right_distance_to_player_and_spawn_point(const SpawnEnvironment& env,
-                                              std::vector<SpawnPlayer> const& players, int x,
-                                              int y, int z, double nearest_player_dist_sqr) {
+                                              std::vector<SpawnPlayer> const& players, int x, int y,
+                                              int z, double nearest_player_dist_sqr) {
   // `nearestPlayerDistanceSqr <= 576.0`: the `MIN_SPAWN_DISTANCE` of 24 squared.
   if (nearest_player_dist_sqr <=
       static_cast<double>(kSpawnMinDistance) * static_cast<double>(kSpawnMinDistance))
@@ -414,8 +416,7 @@ void SpawnState::add_local_count(uint8_t category, int cx, int cz) {
 }
 
 SpawnState SpawnState::build(int spawnable_chunk_count, const std::vector<SpawnEntity>& entities,
-                             const std::vector<SpawnPlayer>& players,
-                             const SpawnEnvironment& env) {
+                             const std::vector<SpawnPlayer>& players, const SpawnEnvironment& env) {
   SpawnState state;
   state.spawnable_chunk_count_ = spawnable_chunk_count;
   state.players_ = players;
@@ -429,9 +430,9 @@ SpawnState SpawnState::build(int spawnable_chunk_count, const std::vector<SpawnE
     // cost is the *rough* biome's, the one at the entity's own position.
     const std::string biome =
         env.biome_name ? env.biome_name(entity.x, entity.y, entity.z) : std::string();
-    const std::optional<MobSpawnCost> cost =
-        (!entity.type_name || biome.empty()) ? std::nullopt
-                                             : biome_spawn_cost(biome, entity.type_name);
+    const std::optional<MobSpawnCost> cost = (!entity.type_name || biome.empty())
+                                                 ? std::nullopt
+                                                 : biome_spawn_cost(biome, entity.type_name);
     if (cost && cost->charge != 0.0)
       state.charges_.push_back(Charge{entity.x, entity.y, entity.z, cost->charge});
     state.add_local_count(entity.category, floor_div16(entity.x), floor_div16(entity.z));
@@ -443,9 +444,8 @@ SpawnState SpawnState::build(int spawnable_chunk_count, const std::vector<SpawnE
 bool SpawnState::can_spawn_for_category_global(uint8_t category) const {
   // `maxInstancesPerChunk * spawnableChunkCount / MAGIC_NUMBER`, integer
   // arithmetic throughout — a spawnable count of 289 is exactly one cap.
-  const int max_mob_count =
-      mob_category_stats(category).max_instances_per_chunk * spawnable_chunk_count_ /
-      kMobCapChunkDivisor;
+  const int max_mob_count = mob_category_stats(category).max_instances_per_chunk *
+                            spawnable_chunk_count_ / kMobCapChunkDivisor;
   return counts_[category] < max_mob_count;
 }
 
@@ -527,7 +527,7 @@ double SpawnState::potential_energy_change(int x, int y, int z, double charge) c
 // ---- the pass --------------------------------------------------------------
 
 std::vector<uint8_t> filtered_spawning_categories(const SpawnState& state, bool spawn_enemies,
-                                                 bool spawn_persistent) {
+                                                  bool spawn_persistent) {
   std::vector<uint8_t> categories;
   for (uint8_t category : kSpawningCategories) {
     const MobCategoryStats& stats = mob_category_stats(category);
@@ -542,8 +542,8 @@ std::vector<uint8_t> filtered_spawning_categories(const SpawnState& state, bool 
   return categories;
 }
 
-std::vector<SpawnedMob> spawn_category_for_chunk(SpawnState& state, uint8_t category, int cx, int cz,
-                                                const SpawnEnvironment& env) {
+std::vector<SpawnedMob> spawn_category_for_chunk(SpawnState& state, uint8_t category, int cx,
+                                                 int cz, const SpawnEnvironment& env) {
   if (!env.next_int || !env.world_surface_height)
     return {};
   const int x = cx * 16 + env.next_int(16);
@@ -559,8 +559,8 @@ std::vector<SpawnedMob> spawn_category_for_chunk(SpawnState& state, uint8_t cate
 }
 
 std::vector<SpawnedMob> spawn_category_for_position(SpawnState& state, uint8_t category,
-                                                   int start_x, int start_y, int start_z,
-                                                   const SpawnEnvironment& env) {
+                                                    int start_x, int start_y, int start_z,
+                                                    const SpawnEnvironment& env) {
   std::vector<SpawnedMob> spawned;
   if (!env.get_block || !env.next_int || !env.unit_random)
     return spawned;
@@ -597,9 +597,8 @@ std::vector<SpawnedMob> spawn_category_for_position(SpawnState& state, uint8_t c
       // `level.getNearestPlayer(xx, yStart, zz, -1.0, false)`: no distance bound,
       // spectators excluded.
       const double nearest_dist_sqr = nearest_player_distance_sqr(state.players(), x, start_y, z);
-      if (nearest_dist_sqr < 0.0 ||
-          !right_distance_to_player_and_spawn_point(env, state.players(), x, start_y, z,
-                                                    nearest_dist_sqr))
+      if (nearest_dist_sqr < 0.0 || !right_distance_to_player_and_spawn_point(
+                                        env, state.players(), x, start_y, z, nearest_dist_sqr))
         continue;
       if (group_type == nullptr) {
         const std::string biome = env.biome_name ? env.biome_name(x, start_y, z) : std::string();
@@ -616,8 +615,8 @@ std::vector<SpawnedMob> spawn_category_for_position(SpawnState& state, uint8_t c
       }
       const MobCategoryStats& stats = mob_category_stats(category);
       // `!type.canSpawnFarFromPlayer() && distSqr > despawnDistance^2`.
-      if (nearest_dist_sqr > static_cast<double>(stats.despawn_distance) *
-                                 static_cast<double>(stats.despawn_distance))
+      if (nearest_dist_sqr >
+          static_cast<double>(stats.despawn_distance) * static_cast<double>(stats.despawn_distance))
         continue;
       // `SpawnPlacements.isSpawnPositionOk` then `checkSpawnRules`, then the
       // box test — `level.noCollision(type.getSpawnAABB(...))`.

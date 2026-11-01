@@ -26,8 +26,8 @@ struct OldHost {
   int (*command)(void* host, const char* name, const char* usage, pmc_command_fn fn,
                  void* plugin_data);
   void (*reply)(void* host, pmc_reply* reply, const char* message);
-  uint64_t (*schedule)(void* host, uint32_t delay_ticks, uint32_t repeat_ticks,
-                       pmc_task_fn fn, void* plugin_data);
+  uint64_t (*schedule)(void* host, uint32_t delay_ticks, uint32_t repeat_ticks, pmc_task_fn fn,
+                       void* plugin_data);
   int (*cancel)(void* host, uint64_t task_id);
   uint64_t (*tick_count)(void* host);
   const char* (*server_version)(void* host);
@@ -49,8 +49,7 @@ void on_oldhost_command(void* data, pmc_command* command) {
                 "(oldhost) prefix %s: table %u bytes, prefix %zu bytes, abi %u, "
                 "tick %llu, server %s",
                 (size_ok && abi_ok) ? "ok" : "bad", api->struct_size, sizeof(OldHost),
-                api->abi_version,
-                static_cast<unsigned long long>(api->tick_count(api->host)),
+                api->abi_version, static_cast<unsigned long long>(api->tick_count(api->host)),
                 version != nullptr ? version : "(none)");
   api->reply(api->host, command->reply, line);
 }
@@ -72,7 +71,9 @@ int plugin_load(const pmc_host_api* api, void** plugin_data) {
   return 0;
 }
 
-void plugin_unload(void* data) { delete static_cast<OldHostPlugin*>(data); }
+void plugin_unload(void* data) {
+  delete static_cast<OldHostPlugin*>(data);
+}
 
 const pmc_plugin kPlugin = {
     sizeof(pmc_plugin),
@@ -89,4 +90,6 @@ const pmc_plugin kPlugin = {
 
 } // namespace
 
-extern "C" PMC_PLUGIN_EXPORT const pmc_plugin* pmc_plugin_entry(void) { return &kPlugin; }
+extern "C" PMC_PLUGIN_EXPORT const pmc_plugin* pmc_plugin_entry(void) {
+  return &kPlugin;
+}

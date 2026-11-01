@@ -74,11 +74,11 @@ ItemStack brewing_mix(int32_t ingredient, const ItemStack& source);
 
 // What one tick did, so the caller can sync the clients and persist.
 struct BrewingTickResult {
-  bool changed = false;            // anything at all: mark the chunk dirty
-  bool data_changed = false;       // the two counters moved: set_data
-  bool bottle_bits_changed = false; // the `has_bottle_0..2` properties moved
+  bool changed = false;                    // anything at all: mark the chunk dirty
+  bool data_changed = false;               // the two counters moved: set_data
+  bool bottle_bits_changed = false;        // the `has_bottle_0..2` properties moved
   bool bottles[3] = {false, false, false}; // the new bits (when changed)
-  bool brewed = false;             // a brew just finished: level event 1035
+  bool brewed = false;                     // a brew just finished: level event 1035
   // The ingredient's crafting remainder when the ingredient slot was emptied by
   // *other* contents and the remainder had nowhere to go
   // (`Containers.dropItemStack`). Empty for every other tick; the caller spawns

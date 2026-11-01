@@ -97,8 +97,8 @@
 #include <vector>
 
 #include "fixture_diff.h"
-#include "world/container.h" // block_property, with_property
 #include "world/chunk.h"     // block_blocks_motion
+#include "world/container.h" // block_property, with_property
 #include "world/fluid.h"
 
 namespace {
@@ -226,7 +226,8 @@ std::vector<Scene> build_scenes() {
 
   // The ordinary case: a source on flat ground. It spreads its seven rings,
   // settles, and the queue drains.
-  scenes.push_back(Scene{"flat", floor(kFloorY, -kReach, kReach, -kReach, kReach, "minecraft:stone")});
+  scenes.push_back(
+      Scene{"flat", floor(kFloorY, -kReach, kReach, -kReach, kReach, "minecraft:stone")});
 
   // The same floor with a one-cell-wide shaft above it: the source is placed at
   // the top and falls three cells before it lands. The walls around the shaft
@@ -323,8 +324,10 @@ Action break_block(int tick, int x, int y, int z) {
 // the same thing. The tick each run last did anything is the number below.
 std::vector<RecordedRun> build_runs() {
   std::vector<RecordedRun> runs;
-  runs.push_back(RecordedRun{"spread", "flat", 45, 1, true, {place(0, 0, kAirY, 0, "minecraft:water")}});
-  runs.push_back(RecordedRun{"fall", "shaft", 70, 1, true, {place(0, 0, -57, 0, "minecraft:water")}});
+  runs.push_back(
+      RecordedRun{"spread", "flat", 45, 1, true, {place(0, 0, kAirY, 0, "minecraft:water")}});
+  runs.push_back(
+      RecordedRun{"fall", "shaft", 70, 1, true, {place(0, 0, -57, 0, "minecraft:water")}});
   // The same shaft with the source cut *mid-fall*: the column is still
   // descending when its feed goes. The falling cell whose cell below is still dry
   // then pours down and retracts in the same tick, so the retract's neighbour
@@ -333,33 +336,65 @@ std::vector<RecordedRun> build_runs() {
   // cut lands on is the run's whole point. The source's entry drains at tick 5
   // and the cell below it at tick 10, so breaking the source after tick 9
   // leaves that cell heading into a dry shaft.
-  runs.push_back(RecordedRun{"fall_cut", "shaft", 30, 1, true,
-                             {place(0, 0, -57, 0, "minecraft:water"),
-                              break_block(9, 0, -57, 0)}});
-  runs.push_back(RecordedRun{"two_chunks", "wide", 45, 2, true,
-                             {place(0, 0, kAirY, 2, "minecraft:water"),
-                              place(0, 20, kAirY, 2, "minecraft:water")}});
-  runs.push_back(RecordedRun{"lava", "flat", 155, 1, true, {place(0, 0, kAirY, 0, "minecraft:lava")}});
-  runs.push_back(RecordedRun{"cut", "canal", 160, 1, true,
-                             {place(0, 0, kAirY, 0, "minecraft:water"), break_block(120, 0, kAirY, 0)}});
-  runs.push_back(RecordedRun{"waterlog", "rail", 55, 1, true, {place(0, 0, kAirY, 0, "minecraft:water")}});
-  runs.push_back(RecordedRun{"resume", "wall", 125, 1, true,
-                             {place(0, 0, kAirY, 0, "minecraft:water"), break_block(80, 1, kAirY, 0)}});
+  runs.push_back(RecordedRun{"fall_cut",
+                             "shaft",
+                             30,
+                             1,
+                             true,
+                             {place(0, 0, -57, 0, "minecraft:water"), break_block(9, 0, -57, 0)}});
+  runs.push_back(RecordedRun{
+      "two_chunks",
+      "wide",
+      45,
+      2,
+      true,
+      {place(0, 0, kAirY, 2, "minecraft:water"), place(0, 20, kAirY, 2, "minecraft:water")}});
+  runs.push_back(
+      RecordedRun{"lava", "flat", 155, 1, true, {place(0, 0, kAirY, 0, "minecraft:lava")}});
+  runs.push_back(
+      RecordedRun{"cut",
+                  "canal",
+                  160,
+                  1,
+                  true,
+                  {place(0, 0, kAirY, 0, "minecraft:water"), break_block(120, 0, kAirY, 0)}});
+  runs.push_back(
+      RecordedRun{"waterlog", "rail", 55, 1, true, {place(0, 0, kAirY, 0, "minecraft:water")}});
+  runs.push_back(
+      RecordedRun{"resume",
+                  "wall",
+                  125,
+                  1,
+                  true,
+                  {place(0, 0, kAirY, 0, "minecraft:water"), break_block(80, 1, kAirY, 0)}});
   // The doused source: placed, then removed two ticks later, so the entry it
   // scheduled is still pending when it comes due and the tick finds air.
-  runs.push_back(RecordedRun{"stale", "flat", 8, 1, true,
-                             {place(0, 0, kAirY, 0, "minecraft:water"), break_block(2, 0, kAirY, 0)}});
+  runs.push_back(
+      RecordedRun{"stale",
+                  "flat",
+                  8,
+                  1,
+                  true,
+                  {place(0, 0, kAirY, 0, "minecraft:water"), break_block(2, 0, kAirY, 0)}});
   // The same cell placed twice: the second schedule must not push the pending
   // entry back — the earliest tick wins.
-  runs.push_back(RecordedRun{"reschedule", "flat", 45, 1, true,
-                             {place(0, 0, kAirY, 0, "minecraft:water"),
-                              place(2, 0, kAirY, 0, "minecraft:water")}});
+  runs.push_back(RecordedRun{
+      "reschedule",
+      "flat",
+      45,
+      1,
+      true,
+      {place(0, 0, kAirY, 0, "minecraft:water"), place(2, 0, kAirY, 0, "minecraft:water")}});
   // Water then lava at the same cell: two entries for one position, which is what
   // the queue's (cell, kind) key allows. The water entry is stale by the time it
   // comes due (the cell is lava now) and the lava one ticks.
-  runs.push_back(RecordedRun{"mixed", "flat", 157, 2, true,
-                             {place(0, 0, kAirY, 0, "minecraft:water"),
-                              place(2, 0, kAirY, 0, "minecraft:lava")}});
+  runs.push_back(RecordedRun{
+      "mixed",
+      "flat",
+      157,
+      2,
+      true,
+      {place(0, 0, kAirY, 0, "minecraft:water"), place(2, 0, kAirY, 0, "minecraft:lava")}});
   return runs;
 }
 
@@ -476,7 +511,7 @@ RunResult run_scene(const RecordedRun& run, const std::vector<Placement>& start)
   // producing rows. The guard's own read and the client broadcast are the
   // session's, not a rule's, so neither is in the trace.
   level.set_block = [&raw_get, &raw_set, &result, &push](int x, int y, int z,
-                                                        const BlockStateKey& state) {
+                                                         const BlockStateKey& state) {
     if (raw_get(x, y, z) == state)
       return;
     raw_set(x, y, z, state);
@@ -548,9 +583,8 @@ RunResult run_scene(const RecordedRun& run, const std::vector<Placement>& start)
                 return a.first < b.first; // two kinds at one cell: the tie-break
               });
     for (size_t i = 0; i < ordered.size(); ++i) {
-      push("due", kind_name(ordered[i].first) + "\t" + coord(ordered[i].second.x,
-                                                            ordered[i].second.y,
-                                                            ordered[i].second.z));
+      push("due", kind_name(ordered[i].first) + "\t" +
+                      coord(ordered[i].second.x, ordered[i].second.y, ordered[i].second.z));
       ++result.due;
       char message[256];
       if (i > 0 && ordered[i - 1] == ordered[i]) {
@@ -601,8 +635,8 @@ RunResult run_scene(const RecordedRun& run, const std::vector<Placement>& start)
       const FluidState fluid = mc::world::fluid_state_of(here);
       if (fluid.empty() || fluid.kind != kind) {
         ++result.stales;
-        push("stale", kind_name(kind) + "\t" + coord(pos.x, pos.y, pos.z) + "\t" +
-                          canonical_state(here));
+        push("stale",
+             kind_name(kind) + "\t" + coord(pos.x, pos.y, pos.z) + "\t" + canonical_state(here));
         continue;
       }
       tick_kind = kind;
@@ -635,8 +669,9 @@ RunResult run_scene(const RecordedRun& run, const std::vector<Placement>& start)
   }
   if (result.due < static_cast<size_t>(run.min_due)) {
     char message[256];
-    std::snprintf(message, sizeof(message), "run '%s': %zu drains, and this run exists for at least %d",
-                  run.name, result.due, run.min_due);
+    std::snprintf(message, sizeof(message),
+                  "run '%s': %zu drains, and this run exists for at least %d", run.name, result.due,
+                  run.min_due);
     result.violations.push_back(message);
   }
   if (run.drains_to_empty && result.end_pending != 0) {
@@ -659,33 +694,32 @@ const Scene* find_scene(const std::vector<Scene>& scenes, const char* name) {
 
 std::string meta_text(const std::vector<RecordedRun>& runs, const std::vector<RunResult>& results) {
   std::string text;
-  text +=
-      "# Phase 4 milestone D follow-up: the scheduled fluid-tick loop's golden run\n"
-      "# parameters.\n"
-      "#\n"
-      "# NOT a vanilla dump: `tests/fluid_test.cpp` pins the state encoding and each\n"
-      "# branch of `fluid_tick` one call at a time, but nothing there runs the loop.\n"
-      "# `ctest -R fluid_tick` replays every row below through the real\n"
-      "# `FluidTickQueue` and the real dispatch (`run_fluid_tick_position`'s shape: the\n"
-      "# schedule callback rebound to the entry's own kind, then `fluid_tick`), and\n"
-      "# compares the whole trace line for line, so a write that moved, a schedule one\n"
-      "# tick early or an entry that silently ran cannot land.\n"
-      "#\n"
-      "# There is no seed column. `fluid_tick` takes no draw at all — its stream is a\n"
-      "# function of the world and the two constants `fluid_drop_off` (1 water, 2\n"
-      "# lava) and `fluid_tick_delay` (5 and 30) — so unlike the fire dump there is no\n"
-      "# level stream whose state belongs to the server, and this trace is the whole\n"
-      "# stream rather than a sampled part of it.\n"
-      "#\n"
-      "# `ticks` is how many world ticks the run advanced the queue through (one\n"
-      "# `advance()` each), `schedules`/`due`/`stales`/`writes`/`reads` are the counts\n"
-      "# of those trace rows — `reads` is one row per world read, and a dispatch\n"
-      "# makes exactly one per cell it asks about — and `endNow`/`endPending` the\n"
-      "# queue's own state after the last tick — a run that settles is zero (the rule\n"
-      "# only re-queues a cell that actually moved, so a settled pool stops ticking\n"
-      "# itself), and every run here does. `rows` is the trace's length.\n"
-      "#\n"
-      "# run\tscene\tticks\tschedules\tdue\tstales\twrites\treads\tendNow\tendPending\trows\n";
+  text += "# Phase 4 milestone D follow-up: the scheduled fluid-tick loop's golden run\n"
+          "# parameters.\n"
+          "#\n"
+          "# NOT a vanilla dump: `tests/fluid_test.cpp` pins the state encoding and each\n"
+          "# branch of `fluid_tick` one call at a time, but nothing there runs the loop.\n"
+          "# `ctest -R fluid_tick` replays every row below through the real\n"
+          "# `FluidTickQueue` and the real dispatch (`run_fluid_tick_position`'s shape: the\n"
+          "# schedule callback rebound to the entry's own kind, then `fluid_tick`), and\n"
+          "# compares the whole trace line for line, so a write that moved, a schedule one\n"
+          "# tick early or an entry that silently ran cannot land.\n"
+          "#\n"
+          "# There is no seed column. `fluid_tick` takes no draw at all — its stream is a\n"
+          "# function of the world and the two constants `fluid_drop_off` (1 water, 2\n"
+          "# lava) and `fluid_tick_delay` (5 and 30) — so unlike the fire dump there is no\n"
+          "# level stream whose state belongs to the server, and this trace is the whole\n"
+          "# stream rather than a sampled part of it.\n"
+          "#\n"
+          "# `ticks` is how many world ticks the run advanced the queue through (one\n"
+          "# `advance()` each), `schedules`/`due`/`stales`/`writes`/`reads` are the counts\n"
+          "# of those trace rows — `reads` is one row per world read, and a dispatch\n"
+          "# makes exactly one per cell it asks about — and `endNow`/`endPending` the\n"
+          "# queue's own state after the last tick — a run that settles is zero (the rule\n"
+          "# only re-queues a cell that actually moved, so a settled pool stops ticking\n"
+          "# itself), and every run here does. `rows` is the trace's length.\n"
+          "#\n"
+          "# run\tscene\tticks\tschedules\tdue\tstales\twrites\treads\tendNow\tendPending\trows\n";
   for (size_t i = 0; i < runs.size(); ++i) {
     const RunResult& result = results[i];
     char line[512];
@@ -746,28 +780,27 @@ std::string trace_text(const RecordedRun& run, const RunResult& result) {
   text += "' (scene '";
   text += run.scene;
   text += "').\n";
-  text +=
-      "#\n"
-      "# NOT a vanilla dump (see fluid_tick_meta.tsv): every row is one thing the loop,\n"
-      "# the rule or the caller did, in order, with the tick it happened in. `action` is\n"
-      "# the caller's scripted work (see fluid_tick_actions.tsv); `due` is the drain —\n"
-      "# one row per entry, in the canonical order the region path dispatches them, with\n"
-      "# the fluid kind the queue stored (the queue's own order is its chunk map's and is\n"
-      "# deliberately not pinned; see the tool's header); `state` closes each tick with\n"
-      "# the queue's own clock and pending count; `schedule` is `Level.scheduleTick` with\n"
-      "# the kind, the delay the rule or the caller asked for and the due tick that\n"
-      "# follows from it; `read` is a world read the rule makes — the tick asks about\n"
-      "# its own cell, what is below, what is above and its four sides, and asks each\n"
-      "# of them once per dispatch, because every later question about that cell is\n"
-      "# answered from the same read; two `read` rows for one cell in a tick are two\n"
-      "# entries from the drain asking, not one tick asking twice, and these rows are\n"
-      "# most of what the trace holds — and `write` a block write (the session's adapter\n"
-      "# writes nothing when the state is already there, so a settled cell produces no\n"
-      "# write row);\n"
-      "# `stale` is an entry that came due and found neither that fluid nor any fluid in\n"
-      "# the cell.\n"
-      "#\n"
-      "# kind\ttick\t...\n";
+  text += "#\n"
+          "# NOT a vanilla dump (see fluid_tick_meta.tsv): every row is one thing the loop,\n"
+          "# the rule or the caller did, in order, with the tick it happened in. `action` is\n"
+          "# the caller's scripted work (see fluid_tick_actions.tsv); `due` is the drain —\n"
+          "# one row per entry, in the canonical order the region path dispatches them, with\n"
+          "# the fluid kind the queue stored (the queue's own order is its chunk map's and is\n"
+          "# deliberately not pinned; see the tool's header); `state` closes each tick with\n"
+          "# the queue's own clock and pending count; `schedule` is `Level.scheduleTick` with\n"
+          "# the kind, the delay the rule or the caller asked for and the due tick that\n"
+          "# follows from it; `read` is a world read the rule makes — the tick asks about\n"
+          "# its own cell, what is below, what is above and its four sides, and asks each\n"
+          "# of them once per dispatch, because every later question about that cell is\n"
+          "# answered from the same read; two `read` rows for one cell in a tick are two\n"
+          "# entries from the drain asking, not one tick asking twice, and these rows are\n"
+          "# most of what the trace holds — and `write` a block write (the session's adapter\n"
+          "# writes nothing when the state is already there, so a settled cell produces no\n"
+          "# write row);\n"
+          "# `stale` is an entry that came due and found neither that fluid nor any fluid in\n"
+          "# the cell.\n"
+          "#\n"
+          "# kind\ttick\t...\n";
   for (const std::string& row : result.rows)
     text += row + "\n";
   return text;
@@ -873,9 +906,8 @@ int main(int argc, char** argv) {
     const char* path;
     const std::string* text;
   };
-  const File files[] = {{meta_path.c_str(), &meta},
-                        {scene_path.c_str(), &scene},
-                        {actions_path.c_str(), &actions}};
+  const File files[] = {
+      {meta_path.c_str(), &meta}, {scene_path.c_str(), &scene}, {actions_path.c_str(), &actions}};
   for (const File& file : files) {
     std::FILE* handle = std::fopen(file.path, "w");
     if (handle == nullptr) {

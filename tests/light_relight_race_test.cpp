@@ -106,8 +106,12 @@ public:
     return mc::world::MemoryWorld::modify_chunk(cx, cz);
   }
 
-  void start_recording() { recording_ = true; }
-  bool saw_unexcluded_borrow() const { return unexcluded_; }
+  void start_recording() {
+    recording_ = true;
+  }
+  bool saw_unexcluded_borrow() const {
+    return unexcluded_;
+  }
 
 private:
   void note_borrow() const {
@@ -127,8 +131,8 @@ void check_idempotent(mc::world::WorldInterface& world, int cx, int cz) {
   mc::world::relight_world_chunk(cx, cz, world); // bring it current (blocks may have moved)
   const mc::world::LightChange again = mc::world::relight_world_chunk(cx, cz, world);
   if (again.any()) {
-    std::fprintf(stderr, "FAIL %s:%d: relight(%d,%d) of an unchanged column moved light\n", __FILE__,
-                 __LINE__, cx, cz);
+    std::fprintf(stderr, "FAIL %s:%d: relight(%d,%d) of an unchanged column moved light\n",
+                 __FILE__, __LINE__, cx, cz);
     ++failures;
   }
 }
@@ -176,8 +180,7 @@ void concurrent_shape() {
       watchdog_seconds = v;
   }
   std::thread watchdog([&relights_done, watchdog_seconds]() {
-    const auto deadline =
-        std::chrono::steady_clock::now() + std::chrono::seconds(watchdog_seconds);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(watchdog_seconds);
     while (std::chrono::steady_clock::now() < deadline) {
       if (relights_done.load() == kRelightThreads)
         return;
@@ -308,7 +311,7 @@ public:
       ++centre_reads_;
       if (centre_reads_ == 2)
         const_cast<MutateOnCommitWorld*>(this)->set_block_state(1, 1, 8, 1, 8,
-                                                               block("minecraft:air"));
+                                                                block("minecraft:air"));
     }
     return mc::world::MemoryWorld::chunk_content_version(cx, cz);
   }

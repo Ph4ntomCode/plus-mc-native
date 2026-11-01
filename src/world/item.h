@@ -269,8 +269,7 @@ struct ItemStack {
     if (potion_contents) {
       if (potion_contents->potion != other.potion_contents->potion)
         return false;
-      if (potion_contents->custom_effects.size() !=
-          other.potion_contents->custom_effects.size())
+      if (potion_contents->custom_effects.size() != other.potion_contents->custom_effects.size())
         return false;
       for (size_t i = 0; i < potion_contents->custom_effects.size(); ++i)
         if (!same_effect_instance(potion_contents->custom_effects[i],

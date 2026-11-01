@@ -112,26 +112,26 @@ std::vector<Placement> cauldron_field() {
   for (int x = 0; x < 16; ++x) {
     for (int z = 0; z < 16; ++z) {
       switch ((x + z) % 7) {
-        case 0:
-          out.push_back({x, 65, z, "minecraft:cauldron", ""});
-          break;
-        case 1:
-          out.push_back({x, 65, z, "minecraft:water_cauldron", "level=1"});
-          break;
-        case 2:
-          out.push_back({x, 65, z, "minecraft:water_cauldron", "level=2"});
-          break;
-        case 3:
-          out.push_back({x, 65, z, "minecraft:water_cauldron", "level=3"}); // FULL
-          break;
-        case 4:
-          out.push_back({x, 65, z, "minecraft:powder_snow_cauldron", "level=1"});
-          break;
-        case 5:
-          out.push_back({x, 65, z, "minecraft:stone", ""});
-          break;
-        default:
-          break; // air
+      case 0:
+        out.push_back({x, 65, z, "minecraft:cauldron", ""});
+        break;
+      case 1:
+        out.push_back({x, 65, z, "minecraft:water_cauldron", "level=1"});
+        break;
+      case 2:
+        out.push_back({x, 65, z, "minecraft:water_cauldron", "level=2"});
+        break;
+      case 3:
+        out.push_back({x, 65, z, "minecraft:water_cauldron", "level=3"}); // FULL
+        break;
+      case 4:
+        out.push_back({x, 65, z, "minecraft:powder_snow_cauldron", "level=1"});
+        break;
+      case 5:
+        out.push_back({x, 65, z, "minecraft:stone", ""});
+        break;
+      default:
+        break; // air
       }
     }
   }
@@ -232,12 +232,12 @@ std::string canonical_state(const BlockStateKey& key) {
 
 const char* precipitation_name(Precipitation precipitation) {
   switch (precipitation) {
-    case Precipitation::kRain:
-      return "rain";
-    case Precipitation::kSnow:
-      return "snow";
-    default:
-      return "none";
+  case Precipitation::kRain:
+    return "rain";
+  case Precipitation::kSnow:
+    return "snow";
+  default:
+    return "none";
   }
 }
 
@@ -285,8 +285,8 @@ size_t count_of_kind_matching(const std::vector<std::string>& rows, const char* 
 std::vector<std::string> invariant_violations(const RecordedRun& run, const RunResult& result) {
   std::vector<std::string> out;
   char message[512];
-  const size_t expected_gates = static_cast<size_t>(run.tick_speed > 0 ? run.tick_speed : 0) *
-                                static_cast<size_t>(run.ticks);
+  const size_t expected_gates =
+      static_cast<size_t>(run.tick_speed > 0 ? run.tick_speed : 0) * static_cast<size_t>(run.ticks);
   if (result.gates != expected_gates) {
     std::snprintf(message, sizeof(message), "run '%s': %zu gate draws, expected %zu", run.name,
                   result.gates, expected_gates);
@@ -334,8 +334,9 @@ std::vector<std::string> invariant_violations(const RecordedRun& run, const RunR
     out.push_back(message);
   }
   if (result.fills < static_cast<size_t>(run.min_fills)) {
-    std::snprintf(message, sizeof(message), "run '%s': %zu fills, and this run exists for at least %d",
-                  run.name, result.fills, run.min_fills);
+    std::snprintf(message, sizeof(message),
+                  "run '%s': %zu fills, and this run exists for at least %d", run.name,
+                  result.fills, run.min_fills);
     out.push_back(message);
   }
   return out;
@@ -486,57 +487,56 @@ RunResult run_scene(int64_t seed, const RecordedRun& run) {
 std::string meta_text(int64_t seed, const std::vector<RecordedRun>& runs,
                       const std::vector<RunResult>& results) {
   std::string text;
-  text +=
-      "# Phase 3 milestone H: the precipitation pass's golden run parameters and"
-      " stream ends.\n"
-      "#\n"
-      "# NOT a vanilla dump: the 1-in-48 gate is drawn from `Level.random` and the"
-      " sampled\n"
-      "# column from `Level.randValue` (`BlockRandomPos`), two streams the level"
-      " seeds itself,\n"
-      "# so this is a regression pin of this runtime's own output rather than a"
-      " comparison\n"
-      "# against the game jar. `ctest -R weather` replays every row below through"
-      " the real\n"
-      "# `tick_chunk_precipitation` and compares the run's trace line for line, so a"
-      " reordered\n"
-      "# query or a gate consumed one step early cannot land silently. Regenerate"
-      " deliberately\n"
-      "# with `plusmc-weather-dump <fixtures_dir>`, reviewing the change first with"
-      " its `--diff`\n"
-      "# mode.\n"
-      "#\n"
-      "# `rainLevel`/`thunderLevel` are the ramped levels `isRaining` reads. They"
-      " are set\n"
-      "# directly rather than ramped: the cycle is pinned by the weather test's own"
-      " assertions,\n"
-      "# and this fixture is about the precipitation pass. `randStart`/`randEnd` are"
-      " `BlockRandomPos.value`\n"
-      "# before and after the run — a pass that sampled one column too many or too"
-      " few ends\n"
-      "# somewhere else even when it filled the same cells, and `randomTickSpeed` 0"
-      " must end\n"
-      "# exactly where it started. `gates` is the number of `nextInt(48)` draws"
-      " (always\n"
-      "# `tickSpeed * ticks`), `sampledGates` the number of those that answered 0,"
-      " and `lcgSteps`\n"
-      "# how often `BlockRandomPos` moved: the column is drawn before the weather"
-      " check\n"
-      "# (`rand.next` is the argument to `tick_precipitation`), so a clear-sky run"
-      " still steps\n"
-      "# it there — `sampledGates == lcgSteps` in every run, and `lcgSteps` is"
-      " `samples` only\n"
-      "# when it was actually raining. `samples` is the number of height queries,"
-      " `rolls` the\n"
-      "# cauldron chance draws and `fills` the writes; `rows` is the trace's length."
-      " `logGates`\n"
-      "# says whether every gate draw is in the trace or only the samples it let"
-      " through\n"
-      "# (see the run's own header in tools/gen_weather_dump.cpp).\n"
-      "#\n"
-      "# seed\trun\tscene\ttickSpeed\tticks\tseaLevel\trainLevel\tthunderLevel"
-      "\trandStart\trandEnd\tgates\tsampledGates\tlcgSteps\tsamples\trolls\tfills"
-      "\trows\tlogGates\n";
+  text += "# Phase 3 milestone H: the precipitation pass's golden run parameters and"
+          " stream ends.\n"
+          "#\n"
+          "# NOT a vanilla dump: the 1-in-48 gate is drawn from `Level.random` and the"
+          " sampled\n"
+          "# column from `Level.randValue` (`BlockRandomPos`), two streams the level"
+          " seeds itself,\n"
+          "# so this is a regression pin of this runtime's own output rather than a"
+          " comparison\n"
+          "# against the game jar. `ctest -R weather` replays every row below through"
+          " the real\n"
+          "# `tick_chunk_precipitation` and compares the run's trace line for line, so a"
+          " reordered\n"
+          "# query or a gate consumed one step early cannot land silently. Regenerate"
+          " deliberately\n"
+          "# with `plusmc-weather-dump <fixtures_dir>`, reviewing the change first with"
+          " its `--diff`\n"
+          "# mode.\n"
+          "#\n"
+          "# `rainLevel`/`thunderLevel` are the ramped levels `isRaining` reads. They"
+          " are set\n"
+          "# directly rather than ramped: the cycle is pinned by the weather test's own"
+          " assertions,\n"
+          "# and this fixture is about the precipitation pass. `randStart`/`randEnd` are"
+          " `BlockRandomPos.value`\n"
+          "# before and after the run — a pass that sampled one column too many or too"
+          " few ends\n"
+          "# somewhere else even when it filled the same cells, and `randomTickSpeed` 0"
+          " must end\n"
+          "# exactly where it started. `gates` is the number of `nextInt(48)` draws"
+          " (always\n"
+          "# `tickSpeed * ticks`), `sampledGates` the number of those that answered 0,"
+          " and `lcgSteps`\n"
+          "# how often `BlockRandomPos` moved: the column is drawn before the weather"
+          " check\n"
+          "# (`rand.next` is the argument to `tick_precipitation`), so a clear-sky run"
+          " still steps\n"
+          "# it there — `sampledGates == lcgSteps` in every run, and `lcgSteps` is"
+          " `samples` only\n"
+          "# when it was actually raining. `samples` is the number of height queries,"
+          " `rolls` the\n"
+          "# cauldron chance draws and `fills` the writes; `rows` is the trace's length."
+          " `logGates`\n"
+          "# says whether every gate draw is in the trace or only the samples it let"
+          " through\n"
+          "# (see the run's own header in tools/gen_weather_dump.cpp).\n"
+          "#\n"
+          "# seed\trun\tscene\ttickSpeed\tticks\tseaLevel\trainLevel\tthunderLevel"
+          "\trandStart\trandEnd\tgates\tsampledGates\tlcgSteps\tsamples\trolls\tfills"
+          "\trows\tlogGates\n";
   for (size_t i = 0; i < runs.size(); ++i) {
     const RunResult& result = results[i];
     char line[512];
@@ -555,16 +555,15 @@ std::string meta_text(int64_t seed, const std::vector<RecordedRun>& runs,
 }
 
 std::string scene_text() {
-  std::string text =
-      "# The world each recorded run starts from: everything not listed is air, a"
-      " column's\n"
-      "# motion-blocking height is its `height` row or the scene's `default_height`,"
-      " and a\n"
-      "# cell's biome is the scene's `default_biome` unless a `biome` row overrides"
-      " that one\n"
-      "# cell.\n"
-      "#\n"
-      "# kind\tscene\t...\n";
+  std::string text = "# The world each recorded run starts from: everything not listed is air, a"
+                     " column's\n"
+                     "# motion-blocking height is its `height` row or the scene's `default_height`,"
+                     " and a\n"
+                     "# cell's biome is the scene's `default_biome` unless a `biome` row overrides"
+                     " that one\n"
+                     "# cell.\n"
+                     "#\n"
+                     "# kind\tscene\t...\n";
   for (const Scene& scene : kScenes) {
     char row[320];
     std::snprintf(row, sizeof(row), "default_biome\t%s\t%s\n", scene.name, scene.biome);
@@ -600,30 +599,29 @@ std::string trace_text(int64_t seed, const RecordedRun& run, const RunResult& re
   text += "'), seed ";
   text += std::to_string(seed);
   text += ".\n";
-  text +=
-      "#\n"
-      "# NOT a vanilla dump (see weather_meta.tsv): every row is one interaction"
-      " the pass had\n"
-      "# with the level or one draw it took, in order. `gate` is the pass's own"
-      " 1-in-48 draw\n"
-      "# (drawn whatever the weather is, and written only by the runs whose meta row"
-      " says\n"
-      "# `logGates`); `lcg` is the column draw's own step — `BlockRandomPos.value`"
-      " right after\n"
-      "# it, once per draw that passed the gate; `column` is the sampled column (x,"
-      " z and the\n"
-      "# same LCG value) and the height the pass read there, which it only asks when"
-      " it is\n"
-      "# raining; `biome` is the query at the column's first free cell, with the"
-      " precipitation\n"
-      "# it answers; `read` is the block the rain lands on, one cell below that;"
-      " `roll` is a\n"
-      "# cauldron's chance draw and `fill` the write. The precipitation label on a"
-      " `biome`\n"
-      "# row is `biome_precipitation_at`'s own answer, the same call the pass"
-      " makes.\n"
-      "#\n"
-      "# kind\ttick\t...\n";
+  text += "#\n"
+          "# NOT a vanilla dump (see weather_meta.tsv): every row is one interaction"
+          " the pass had\n"
+          "# with the level or one draw it took, in order. `gate` is the pass's own"
+          " 1-in-48 draw\n"
+          "# (drawn whatever the weather is, and written only by the runs whose meta row"
+          " says\n"
+          "# `logGates`); `lcg` is the column draw's own step — `BlockRandomPos.value`"
+          " right after\n"
+          "# it, once per draw that passed the gate; `column` is the sampled column (x,"
+          " z and the\n"
+          "# same LCG value) and the height the pass read there, which it only asks when"
+          " it is\n"
+          "# raining; `biome` is the query at the column's first free cell, with the"
+          " precipitation\n"
+          "# it answers; `read` is the block the rain lands on, one cell below that;"
+          " `roll` is a\n"
+          "# cauldron's chance draw and `fill` the write. The precipitation label on a"
+          " `biome`\n"
+          "# row is `biome_precipitation_at`'s own answer, the same call the pass"
+          " makes.\n"
+          "#\n"
+          "# kind\ttick\t...\n";
   for (const std::string& row : result.rows)
     text += row + "\n";
   return text;
@@ -714,8 +712,8 @@ int main(int argc, char** argv) {
     for (size_t i = 0; i < runs.size(); ++i) {
       const std::string name =
           std::string("weather_seed") + std::to_string(seed) + "_" + runs[i].name + ".tsv";
-      changed |=
-          diff_text(name, trace_path(dir, seed, runs[i].name), trace_text(seed, runs[i], results[i]));
+      changed |= diff_text(name, trace_path(dir, seed, runs[i].name),
+                           trace_text(seed, runs[i], results[i]));
     }
     if (!changed) {
       std::printf("summary: in sync with this run's output\n");
@@ -751,11 +749,11 @@ int main(int argc, char** argv) {
     }
     std::fputs(trace_text(seed, runs[i], results[i]).c_str(), trace);
     std::fclose(trace);
-    std::printf(
-        "wrote weather_seed%lld_%s.tsv (%zu rows: %zu gates, %zu lcg steps, %zu samples, "
-        "%zu rolls, %zu fills)\n",
-        static_cast<long long>(seed), runs[i].name, results[i].rows.size(), results[i].gates,
-        results[i].lcg_steps, results[i].samples, results[i].rolls, results[i].fills);
+    std::printf("wrote weather_seed%lld_%s.tsv (%zu rows: %zu gates, %zu lcg steps, %zu samples, "
+                "%zu rolls, %zu fills)\n",
+                static_cast<long long>(seed), runs[i].name, results[i].rows.size(),
+                results[i].gates, results[i].lcg_steps, results[i].samples, results[i].rolls,
+                results[i].fills);
   }
   return 0;
 }

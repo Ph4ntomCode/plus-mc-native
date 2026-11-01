@@ -121,8 +121,7 @@ void test_boxes() {
   check(item_box_overlaps(item_box(near_item), area),
         "pickup area: an item 1.2 out and 0.5 up is inside");
   ItemEntity far_item = make_item(3, 11.5, 70.5, 10.0, 1, 1);
-  check(!item_box_overlaps(item_box(far_item), area),
-        "pickup area: an item 1.5 out is outside");
+  check(!item_box_overlaps(item_box(far_item), area), "pickup area: an item 1.5 out is outside");
   // Half a block up is inside; 1.0 up is outside (the area tops out at y+2.3 and
   // the item's box starts at its feet y).
   // The reach is 2.3 blocks above the feet (1.8 tall + the 0.5 inflation), so a
@@ -131,8 +130,7 @@ void test_boxes() {
   check(item_box_overlaps(item_box(up_item), area),
         "pickup area: an item a whole block above is still inside");
   ItemEntity too_high = make_item(5, 10.0, 72.3, 10.0, 1, 1);
-  check(!item_box_overlaps(item_box(too_high), area),
-        "pickup area: 2.3 blocks up is outside");
+  check(!item_box_overlaps(item_box(too_high), area), "pickup area: 2.3 blocks up is outside");
 }
 
 // ---- the merge rule ---------------------------------------------------------
@@ -293,8 +291,7 @@ void test_lifetime() {
 
   const ItemTickReport report = tick_item_entities(items, env);
   check(items.empty(), "lifetime: age >= 6000 discards the item");
-  check_eq(static_cast<long long>(report.removed.size()), 1,
-           "lifetime: the despawn is reported");
+  check_eq(static_cast<long long>(report.removed.size()), 1, "lifetime: the despawn is reported");
   check_eq(kItemLifetime, 6000, "lifetime: LIFETIME is 6000");
 }
 

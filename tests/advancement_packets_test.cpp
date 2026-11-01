@@ -147,7 +147,8 @@ int main() {
   // ---- select_advancements_tab (0x55) -------------------------------------
   {
     const std::vector<uint8_t> want = {0x55, 0x00}; // absent tab
-    expect_bytes("select_advancements_tab null", mc::server::make_select_advancements_tab(nullptr), want);
+    expect_bytes("select_advancements_tab null", mc::server::make_select_advancements_tab(nullptr),
+                 want);
   }
   {
     const std::string tab = "minecraft:story/root";
@@ -158,7 +159,8 @@ int main() {
   }
 
   const GeneratedAdvancement* root = mc::world::advancement_by_id("minecraft:story/root");
-  const GeneratedAdvancement* mine_stone = mc::world::advancement_by_id("minecraft:story/mine_stone");
+  const GeneratedAdvancement* mine_stone =
+      mc::world::advancement_by_id("minecraft:story/mine_stone");
   if (root == nullptr || mine_stone == nullptr) {
     std::printf("FAIL: the table lost story/root or story/mine_stone\n");
     return 1;
@@ -172,10 +174,11 @@ int main() {
     stone_progress.update(*mine_stone);
     stone_progress.grant("get_stone", 4242);
 
-    const std::vector<std::pair<const GeneratedAdvancement*, const AdvancementProgress*>> progress = {
-        {mine_stone, &stone_progress},
-        {root, &root_progress},
-    };
+    const std::vector<std::pair<const GeneratedAdvancement*, const AdvancementProgress*>> progress =
+        {
+            {mine_stone, &stone_progress},
+            {root, &root_progress},
+        };
     // The packet id is a varint: 0x82 is 130, so it takes two bytes.
     std::vector<uint8_t> want = {0x82, 0x01, 0x00, 0x00, 0x00, 0x02};
     push_identifier(&want, "minecraft:story/mine_stone");
@@ -201,15 +204,15 @@ int main() {
     push_component_translate(&want, "advancements.story.root.title");
     push_component_translate(&want, "advancements.story.root.description");
     push_template_icon(&want, "minecraft:grass_block", 1);
-    push_varint(&want, 0);  // AdvancementType.TASK
-    push_u32(&want, 1);     // background present, no toast, not hidden
+    push_varint(&want, 0); // AdvancementType.TASK
+    push_u32(&want, 1);    // background present, no toast, not hidden
     push_identifier(&want, "minecraft:gui/advancements/backgrounds/stone");
     push_f32(&want, 0.0f);
     push_f32(&want, 1.75f);
     push_varint(&want, 1); // one requirement set
     push_varint(&want, 1); // of one criterion
     push_identifier(&want, "crafting_table");
-    want.push_back(0x01); // sends_telemetry_event
+    want.push_back(0x01);  // sends_telemetry_event
     push_varint(&want, 0); // no removals
     push_varint(&want, 0); // no progress
     want.push_back(0x00);  // showAdvancements false (the tick's `flushDirty(false)` shape)
@@ -234,11 +237,11 @@ int main() {
     std::vector<uint8_t> want = {0x79, 0x0A};
     push_string_field(&want, "translate", "chat.type.advancement.task");
     push_component_list(&want, "with", 2);
-    {  // the completer's display name
+    { // the completer's display name
       push_string_field(&want, "text", "AdvBot");
       want.push_back(0x00);
     }
-    {  // the bracketed, coloured title
+    { // the bracketed, coloured title
       push_string_field(&want, "text", "[");
       push_string_field(&want, "color", "green");
       push_component_list(&want, "extra", 2);
@@ -251,8 +254,7 @@ int main() {
     want.push_back(0x00); // TAG_End of the message compound
     want.push_back(0x00); // chat, not actionbar
     expect_bytes("announcement task",
-                 mc::server::make_advancement_announcement(*mine_stone->display, "AdvBot"),
-                 want);
+                 mc::server::make_advancement_announcement(*mine_stone->display, "AdvBot"), want);
   }
   {
     // A CHALLENGE says "challenge" and draws dark purple, the enum's own pair.
@@ -272,8 +274,7 @@ int main() {
     want.push_back(0x00);
     want.push_back(0x00);
     expect_bytes("announcement challenge",
-                 mc::server::make_advancement_announcement(*adventuring->display, "AdvBot"),
-                 want);
+                 mc::server::make_advancement_announcement(*adventuring->display, "AdvBot"), want);
   }
 
   if (g_failures == 0)

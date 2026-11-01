@@ -75,7 +75,9 @@ namespace fs = std::filesystem;
 
 // Floor division, for a chunk's region and its local slot (the region layout
 // `world/anvil.cpp` reads is `cx >> 5` with a floor, not a truncation).
-int floor_div(int a, int b) { return a >= 0 ? a / b : -((-a + b - 1) / b); }
+int floor_div(int a, int b) {
+  return a >= 0 ? a / b : -((-a + b - 1) / b);
+}
 
 // A region file under construction: 4 KiB of u32 BE locations
 // (sector << 8 | sector count), 4 KiB of timestamps, then the records from
@@ -131,7 +133,9 @@ public:
     return true;
   }
 
-  std::size_t bytes() const { return body_.size(); }
+  std::size_t bytes() const {
+    return body_.size();
+  }
 
 private:
   std::vector<uint8_t> locations_ = std::vector<uint8_t>(4096, 0);
@@ -142,8 +146,8 @@ private:
 bool zlib_compress(const std::vector<uint8_t>& in, std::vector<uint8_t>* out) {
   uLongf bound = compressBound(static_cast<uLong>(in.size()));
   out->resize(bound);
-  const int rc =
-      compress2(out->data(), &bound, in.data(), static_cast<uLong>(in.size()), Z_DEFAULT_COMPRESSION);
+  const int rc = compress2(out->data(), &bound, in.data(), static_cast<uLong>(in.size()),
+                           Z_DEFAULT_COMPRESSION);
   if (rc != Z_OK)
     return false;
   out->resize(bound);
@@ -173,8 +177,8 @@ std::map<int, long long> leaf_census(const mc::world::MemoryWorld& store, int ra
 
 // One relaxation sweep, each write visible to the next read: the distance wave
 // vanilla's block updates run as a tree lands, one layer per pass.
-long long settle_leaves_pass(mc::world::MemoryWorld& store,
-                             const mc::world::RandomTickLevel& level, int radius) {
+long long settle_leaves_pass(mc::world::MemoryWorld& store, const mc::world::RandomTickLevel& level,
+                             int radius) {
   long long changed = 0;
   for (int cz = -radius; cz <= radius; ++cz) {
     for (int cx = -radius; cx <= radius; ++cx) {
@@ -272,8 +276,8 @@ int main(int argc, char** argv) {
   if (settle) {
     mc::world::RandomTickLevel level;
     level.get_block = [&store](int x, int y, int z) {
-      return store->get_block_state(floor_div(x, 16), floor_div(z, 16), x - 16 * floor_div(x, 16), y,
-                                    z - 16 * floor_div(z, 16));
+      return store->get_block_state(floor_div(x, 16), floor_div(z, 16), x - 16 * floor_div(x, 16),
+                                    y, z - 16 * floor_div(z, 16));
     };
     if (report_leaves)
       print_census("as generated", leaf_census(*store, radius));

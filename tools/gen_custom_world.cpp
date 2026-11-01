@@ -69,14 +69,14 @@ using mc::world::BlockStateKey;
 using mc::world::Chunk;
 
 // --- the design's own numbers, shared by the builder and the manifest -------
-constexpr int kMinY = -64;         // overworld floor (kOverworldMinSectionY * 16)
-constexpr int kPlainY = 64;        // surface block at y=63
-constexpr int kLakeFloorY = 58;    // lake surface block at y=57, water [58, 62)
+constexpr int kMinY = -64;      // overworld floor (kOverworldMinSectionY * 16)
+constexpr int kPlainY = 64;     // surface block at y=63
+constexpr int kLakeFloorY = 58; // lake surface block at y=57, water [58, 62)
 constexpr int kLakeSurfaceY = 62;
-constexpr int kPyramidApexY = 96;  // summit surface block at y=95
-constexpr int kPyramidRing = 32;   // the pyramid's steps reach the plain here
-constexpr int kMesaTopY = 78;      // mesa surface block at y=77
-constexpr int kHouseHalf = 4;      // walls on the perimeter of a 9x9 square
+constexpr int kPyramidApexY = 96; // summit surface block at y=95
+constexpr int kPyramidRing = 32;  // the pyramid's steps reach the plain here
+constexpr int kMesaTopY = 78;     // mesa surface block at y=77
+constexpr int kHouseHalf = 4;     // walls on the perimeter of a 9x9 square
 // The seed written into level.dat. The tool does not use it to generate anything
 // (the design below is hand-authored), but a real level.dat carries the seed its
 // terrain came from, and the server reads it back for Join Game's `hashedSeed`.
@@ -252,7 +252,8 @@ public:
               static_cast<std::streamsize>(locations_.size()));
     out.write(reinterpret_cast<const char*>(timestamps_.data()),
               static_cast<std::streamsize>(timestamps_.size()));
-    out.write(reinterpret_cast<const char*>(body_.data()), static_cast<std::streamsize>(body_.size()));
+    out.write(reinterpret_cast<const char*>(body_.data()),
+              static_cast<std::streamsize>(body_.size()));
     out.close();
     if (!out) {
       *error = "write failed for " + tmp.string();
@@ -267,7 +268,9 @@ public:
     return true;
   }
 
-  std::size_t bytes() const { return body_.size(); }
+  std::size_t bytes() const {
+    return body_.size();
+  }
 
 private:
   std::vector<uint8_t> locations_ = std::vector<uint8_t>(4096, 0);
@@ -391,13 +394,11 @@ void build_chunk(Chunk& c, int cx, int cz, int w) {
   for (int y = kPyramidApexY; y <= kPyramidApexY + 2; ++y) {
     for (int dz = -kHouseHalf; dz <= kHouseHalf; ++dz) {
       for (int dx = -kHouseHalf; dx <= kHouseHalf; ++dx) {
-        const bool perimeter =
-            std::abs(dx) == kHouseHalf || std::abs(dz) == kHouseHalf;
+        const bool perimeter = std::abs(dx) == kHouseHalf || std::abs(dz) == kHouseHalf;
         if (!perimeter)
           continue;
-        const bool window = y == kPyramidApexY + 1 &&
-                            ((dx == 0 && std::abs(dz) == kHouseHalf) ||
-                             (dz == 0 && std::abs(dx) == kHouseHalf));
+        const bool window = y == kPyramidApexY + 1 && ((dx == 0 && std::abs(dz) == kHouseHalf) ||
+                                                       (dz == 0 && std::abs(dx) == kHouseHalf));
         put(hx + dx, y, hz + dz, window ? kGlass : kCobble);
       }
     }

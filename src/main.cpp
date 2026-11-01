@@ -339,7 +339,7 @@ bool resolve_version_from_data(const fs::path& root, Config* cfg) {
   if (best_dv < 0)
     return false;
   logging::info("advertising ", cfg->version_name, " (protocol ", cfg->protocol, ", data version ",
-            best_dv, ") from ", (root / cfg->version_name).string());
+                best_dv, ") from ", (root / cfg->version_name).string());
   return true;
 }
 
@@ -443,7 +443,8 @@ Config parse_args(int argc, char** argv, Config cfg) {
     } else if (a == "--gamemode") {
       auto v = parse_clamped_int(next("--gamemode"), 0, 3);
       if (!v) {
-        logging::error("invalid --gamemode (expected 0=Survival 1=Creative 2=Adventure 3=Spectator)");
+        logging::error(
+            "invalid --gamemode (expected 0=Survival 1=Creative 2=Adventure 3=Spectator)");
         std::exit(2);
       }
       cfg.gamemode = static_cast<int>(*v);
@@ -504,7 +505,7 @@ Config parse_args(int argc, char** argv, Config cfg) {
   }
   if (world_flag && worldgen_flag) {
     logging::error("--world and --worldgen are mutually exclusive: --world serves an existing "
-               "world directory, --worldgen builds one from a seed");
+                   "world directory, --worldgen builds one from a seed");
     std::exit(2);
   }
   // A hosting config always names a level (`level-name`, default "world"), so
@@ -744,8 +745,8 @@ std::vector<ConfigIssue> validate_config(const Config& cfg, bool properties_pres
 
 int run_validate_config(const Config& cfg, bool properties_present) {
   logging::info("validating configuration (config dir ", cfg.config_dir.string(), ", data ",
-            cfg.data_root.string(), ", protocol ",
-            cfg.protocol >= 0 ? std::to_string(cfg.protocol) : "auto", ")");
+                cfg.data_root.string(), ", protocol ",
+                cfg.protocol >= 0 ? std::to_string(cfg.protocol) : "auto", ")");
   int errors = 0, warnings = 0;
   for (const ConfigIssue& issue : validate_config(cfg, properties_present)) {
     if (issue.error) {
@@ -760,7 +761,7 @@ int run_validate_config(const Config& cfg, bool properties_present) {
   }
   if (errors > 0) {
     logging::error("config: ", errors, " error(s), ", warnings,
-               " warning(s) — the server would not start as configured");
+                   " warning(s) — the server would not start as configured");
     return 1;
   }
   logging::info("config: ok (", warnings, " warning(s))");
@@ -919,8 +920,8 @@ int main(int argc, char** argv) {
       if (eula == mc::server::EulaState::Missing)
         mc::server::write_eula_template(cfg.config_dir);
       logging::error("You must agree to the Minecraft EULA to run this server: set eula=true in ",
-                 (cfg.config_dir / "eula.txt").string(),
-                 " (or pass --accept-eula). See https://aka.ms/MinecraftEULA");
+                     (cfg.config_dir / "eula.txt").string(),
+                     " (or pass --accept-eula). See https://aka.ms/MinecraftEULA");
       return 1;
     }
   }
@@ -938,8 +939,8 @@ int main(int argc, char** argv) {
   if (cfg.protocol < 0) {
     cfg.protocol = 776; // 26.2; placeholder until data is bundled (docs/PLAN.md §14.3)
     logging::warn("no vanilla data under ", cfg.data_root.string(),
-              " and no --protocol given — advertising fallback protocol ", cfg.protocol,
-              " (run tools/vanilla-data first)");
+                  " and no --protocol given — advertising fallback protocol ", cfg.protocol,
+                  " (run tools/vanilla-data first)");
   }
   if (cfg.version_name.empty())
     cfg.version_name = "unknown";
@@ -1056,7 +1057,7 @@ int main(int argc, char** argv) {
   settings.client_config = mc::server::load_client_config(cfg.data_root.string());
   if (!settings.client_config.ok())
     logging::warn("no client config assets found under ", cfg.data_root.string(),
-              "/clientconfig — clients will not be able to join (see docs/PHASE1.md)");
+                  "/clientconfig — clients will not be able to join (see docs/PHASE1.md)");
 
   // Phase-5 ops: where snapshots live, and the restore drill. The drill runs
   // *before* anything opens the world — a restore that overwrote region files
@@ -1076,8 +1077,8 @@ int main(int argc, char** argv) {
       logging::error("restore: ", restored.error);
       return 1;
     }
-    logging::info("restore: ", cfg.restore_backup, " -> ", cfg.world_dir.string(), " (", restored.files,
-              " files, ", restored.bytes, " bytes)");
+    logging::info("restore: ", cfg.restore_backup, " -> ", cfg.world_dir.string(), " (",
+                  restored.files, " files, ", restored.bytes, " bytes)");
   }
 
   // The directory this world's save files live in: the mob population (Phase 4:
@@ -1103,9 +1104,9 @@ int main(int argc, char** argv) {
         budget.columns = static_cast<std::size_t>(*v);
       } else {
         logging::warn("PLUSMC_CHUNK_BUDGET_COLUMNS='", cols,
-                  "' is not an integer in 0..1048576; "
-                  "keeping the default ",
-                  budget.columns, " columns");
+                      "' is not an integer in 0..1048576; "
+                      "keeping the default ",
+                      budget.columns, " columns");
       }
     }
     if (const char* mb = std::getenv("PLUSMC_CHUNK_BUDGET_MB")) {
@@ -1113,18 +1114,18 @@ int main(int argc, char** argv) {
         budget.bytes = static_cast<std::size_t>(*v) * 1024ull * 1024ull;
       } else {
         logging::warn("PLUSMC_CHUNK_BUDGET_MB='", mb,
-                  "' is not an integer in 0..1048576; keeping "
-                  "the default (no byte ceiling)");
+                      "' is not an integer in 0..1048576; keeping "
+                      "the default (no byte ceiling)");
       }
     }
     // Said out loud once at startup, so a host reading the log does not have to
     // work out which of the two ceilings is actually in force. A zero means the
     // side is unbounded, which is a fact worth printing rather than hiding.
-    logging::info("chunk budget: ", budget.columns == 0 ? "unbounded" : std::to_string(budget.columns),
-              " columns, ",
-              budget.bytes == 0 ? std::string("no byte ceiling")
-                                : std::to_string(budget.bytes / (1024ull * 1024ull)) + " MB",
-              " (PLUSMC_CHUNK_BUDGET_COLUMNS / PLUSMC_CHUNK_BUDGET_MB)");
+    logging::info("chunk budget: ",
+                  budget.columns == 0 ? "unbounded" : std::to_string(budget.columns), " columns, ",
+                  budget.bytes == 0 ? std::string("no byte ceiling")
+                                    : std::to_string(budget.bytes / (1024ull * 1024ull)) + " MB",
+                  " (PLUSMC_CHUNK_BUDGET_COLUMNS / PLUSMC_CHUNK_BUDGET_MB)");
     return budget;
   };
 
@@ -1149,8 +1150,8 @@ int main(int argc, char** argv) {
     settings.hashed_seed = mc::world::obfuscate_seed(*cfg.worldgen_seed);
     settings.world = std::move(world);
     logging::info("worldgen: seed ", *cfg.worldgen_seed, "; spawn ", settings.spawn_x, ",",
-              settings.spawn_y, ",", settings.spawn_z, " (join game hashed seed ",
-              settings.hashed_seed, ")");
+                  settings.spawn_y, ",", settings.spawn_z, " (join game hashed seed ",
+                  settings.hashed_seed, ")");
   } else if (!cfg.world_dir.empty()) {
     // Phase-2 milestone A: serve an existing Anvil world. The overworld region
     // folder resolves per the 26.2 world layout; the spawn point comes from
@@ -1160,18 +1161,19 @@ int main(int argc, char** argv) {
                                                    mc::world::kOverworldSectionCount);
     if (!anvil) {
       logging::error("world directory ", cfg.world_dir.string(),
-                 " is not readable (or cannot be created)");
+                     " is not readable (or cannot be created)");
       return 1;
     }
     settings.world = anvil;
     save_dir = anvil->world_root();
     logging::info("serving world ", cfg.world_dir.string(), " (regions under ",
-              anvil->region_dir().string(), ")");
+                  anvil->region_dir().string(), ")");
     if (auto spawn = anvil->world_spawn()) {
       settings.spawn_x = std::get<0>(*spawn);
       settings.spawn_y = std::get<1>(*spawn);
       settings.spawn_z = std::get<2>(*spawn);
-      logging::info("world spawn: ", settings.spawn_x, ", ", settings.spawn_y, ", ", settings.spawn_z);
+      logging::info("world spawn: ", settings.spawn_x, ", ", settings.spawn_y, ", ",
+                    settings.spawn_z);
     } else {
       logging::warn("--world: no level.dat spawn found; using ", settings.spawn_x, ",",
                     settings.spawn_y, ",", settings.spawn_z);
@@ -1261,9 +1263,9 @@ int main(int argc, char** argv) {
   // with a tuned cadence would drop idle clients that were perfectly healthy.
   // Derive it from the cadence (+ a second of slack for a loaded box), floored
   // at vanilla's own 30 s so the default configuration is unchanged.
-  opts.receive_timeout_ms = std::max(
-      mc::net::Connection::kDefaultReceiveTimeoutMs,
-      settings.keep_alive_ms + settings.keep_alive_timeout_ms + 1000);
+  opts.receive_timeout_ms =
+      std::max(mc::net::Connection::kDefaultReceiveTimeoutMs,
+               settings.keep_alive_ms + settings.keep_alive_timeout_ms + 1000);
   logging::info("socket read timeout: ", opts.receive_timeout_ms / 1000, "s (keep-alive ",
                 settings.keep_alive_ms / 1000, "s + ", settings.keep_alive_timeout_ms / 1000,
                 "s reply window)");
@@ -1282,7 +1284,7 @@ int main(int argc, char** argv) {
     metrics_out.open(cfg.metrics_file, std::ios::out | std::ios::app);
     if (!metrics_out) {
       logging::error("cannot open --metrics-file ", cfg.metrics_file.string(),
-                 " for append (does its directory exist?)");
+                     " for append (does its directory exist?)");
       return 1;
     }
     logging::info("metrics file: ", cfg.metrics_file.string(), " (one JSON object per window)");
@@ -1383,10 +1385,9 @@ int main(int argc, char** argv) {
   // The plugin API's write half (docs/PLUGIN_API.md, slice 3). It is the
   // engine's own `/setblock` path, not a column poke, so a plugin's write and a
   // player's write are indistinguishable to the clients and the tick.
-  mc::plugins::host().set_writer(
-      [](int32_t x, int32_t y, int32_t z, const std::string& state) {
-        return static_cast<int>(mc::server::plugin_set_block(x, y, z, state));
-      });
+  mc::plugins::host().set_writer([](int32_t x, int32_t y, int32_t z, const std::string& state) {
+    return static_cast<int>(mc::server::plugin_set_block(x, y, z, state));
+  });
   // Slice 4: the entity listing and the player inventory. The listing is a
   // snapshot taken under each registry's own lock (players, mobs, drops, orbs,
   // TNT, projectiles, potions and clouds); the inventory read copies the
@@ -1562,16 +1563,14 @@ int main(int argc, char** argv) {
   // answer the release differently and a host comparing two logs must not read
   // the pooled sentence off the heap arm.
   if (mc::core::LightSlabPool::enabled()) {
-    logging::info(
-        "light storage: ", mc::core::LightSlabPool::kSlotBytes / 1024,
-        " KiB arrays in ", mc::core::page_bytes() / 1024, " KiB pages, ",
-        mc::core::LightSlabPool::slots_per_page(),
-        " per page, unmapped when every slot is free (PLUSMC_LIGHT_ALLOC)");
+    logging::info("light storage: ", mc::core::LightSlabPool::kSlotBytes / 1024, " KiB arrays in ",
+                  mc::core::page_bytes() / 1024, " KiB pages, ",
+                  mc::core::LightSlabPool::slots_per_page(),
+                  " per page, unmapped when every slot is free (PLUSMC_LIGHT_ALLOC)");
   } else {
-    logging::info(
-        "light storage: ", mc::core::LightSlabPool::kSlotBytes / 1024,
-        " KiB arrays on the shared heap, freed to the allocator on release and "
-        "not handed back until it chooses (PLUSMC_LIGHT_ALLOC=0)");
+    logging::info("light storage: ", mc::core::LightSlabPool::kSlotBytes / 1024,
+                  " KiB arrays on the shared heap, freed to the allocator on release and "
+                  "not handed back until it chooses (PLUSMC_LIGHT_ALLOC=0)");
   }
   const auto started = std::chrono::steady_clock::now();
   auto deadline = started;
@@ -1718,7 +1717,7 @@ int main(int argc, char** argv) {
           if (backup.removed > 0)
             rotated = ", rotated " + std::to_string(backup.removed) + " out";
           logging::info("backup: wrote ", backup.path.string(), " (", backup.files, " files, ",
-                    backup.bytes, " bytes", rotated, ")");
+                        backup.bytes, " bytes", rotated, ")");
         }
       }
     }
@@ -1801,10 +1800,11 @@ int main(int argc, char** argv) {
         // pages whose two slots were not both released. A line of its own keeps
         // the release line's shape stable for the records that quote it.
         if (mc::core::LightSlabPool::enabled())
-          logging::info("light pool: ", mc::core::LightSlabPool::mapped_bytes() / (1024ull * 1024ull),
-                        " MB in ", mc::core::LightSlabPool::mapped_pages(), " pages (",
-                        mc::core::LightSlabPool::slots_per_page(), " arrays per page; ",
-                        pool_pages_before, " before the release)");
+          logging::info(
+              "light pool: ", mc::core::LightSlabPool::mapped_bytes() / (1024ull * 1024ull),
+              " MB in ", mc::core::LightSlabPool::mapped_pages(), " pages (",
+              mc::core::LightSlabPool::slots_per_page(), " arrays per page; ", pool_pages_before,
+              " before the release)");
       }
     }
   }

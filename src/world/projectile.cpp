@@ -44,7 +44,9 @@ constexpr const char* kArrowAttackerType = "minecraft:arrow";
 // it buried with, and the same 0.06 cube `shouldFall` inflates its own box by.
 constexpr double kArrowFallProbe = 0.06;
 
-double degrees_to_radians(double degrees) { return degrees * kPi / 180.0; }
+double degrees_to_radians(double degrees) {
+  return degrees * kPi / 180.0;
+}
 
 // ---- box geometry (identical to world/potion_projectile.cpp) -----------------
 
@@ -113,9 +115,15 @@ bool clip_box(const ProjectileBox& box, double from_x, double from_y, double fro
   return true;
 }
 
-double box_center_x(const ProjectileBox& box) { return (box.min_x + box.max_x) * 0.5; }
-double box_center_y(const ProjectileBox& box) { return (box.min_y + box.max_y) * 0.5; }
-double box_center_z(const ProjectileBox& box) { return (box.min_z + box.max_z) * 0.5; }
+double box_center_x(const ProjectileBox& box) {
+  return (box.min_x + box.max_x) * 0.5;
+}
+double box_center_y(const ProjectileBox& box) {
+  return (box.min_y + box.max_y) * 0.5;
+}
+double box_center_z(const ProjectileBox& box) {
+  return (box.min_z + box.max_z) * 0.5;
+}
 
 double delta_length(const Projectile& projectile) {
   return std::sqrt(projectile.vx * projectile.vx + projectile.vy * projectile.vy +
@@ -165,8 +173,8 @@ NearestHit clip_nearest_entity(const ProjectileEnvironment& env, const Projectil
   for (const ProjectileTarget& target : env.targets) {
     if (!can_hit(projectile, target))
       continue;
-    const ProjectileBox box = projectile_target_box(target.x, target.y, target.z, target.half_width,
-                                                    target.height);
+    const ProjectileBox box =
+        projectile_target_box(target.x, target.y, target.z, target.half_width, target.height);
     if (!box_intersects(search, box))
       continue;
     const ProjectileBox inflated = box_inflate(box, margin, margin, margin);
@@ -196,18 +204,17 @@ NearestHit clip_nearest_entity(const ProjectileEnvironment& env, const Projectil
 // clipped, and the resulting outside hit is re-clipped back towards the entity's
 // centre with a block clip in the way.
 std::vector<EntityHit> find_hit_entities(const ProjectileEnvironment& env,
-                                         const Projectile& projectile, double from_x,
-                                         double from_y, double from_z, double to_x, double to_y,
-                                         double to_z, double dx, double dy, double dz,
-                                         float margin) {
+                                         const Projectile& projectile, double from_x, double from_y,
+                                         double from_z, double to_x, double to_y, double to_z,
+                                         double dx, double dy, double dz, float margin) {
   std::vector<EntityHit> out;
   const ProjectileBox search =
       box_inflate(box_expand_towards(projectile_box(projectile), dx, dy, dz), 1.0, 1.0, 1.0);
   for (const ProjectileTarget& target : env.targets) {
     if (!can_hit(projectile, target))
       continue;
-    const ProjectileBox box = projectile_target_box(target.x, target.y, target.z, target.half_width,
-                                                    target.height);
+    const ProjectileBox box =
+        projectile_target_box(target.x, target.y, target.z, target.half_width, target.height);
     if (!box_intersects(search, box))
       continue;
     double hit_x = 0.0, hit_y = 0.0, hit_z = 0.0;
@@ -225,9 +232,9 @@ std::vector<EntityHit> find_hit_entities(const ProjectileEnvironment& env,
     const double centre_x = box_center_x(box);
     const double centre_y = box_center_y(box);
     const double centre_z = box_center_z(box);
-    const SolidHit blocked = clip_solids(env.is_solid, outside_x, outside_y, outside_z,
-                                         centre_x - outside_x, centre_y - outside_y,
-                                         centre_z - outside_z);
+    const SolidHit blocked =
+        clip_solids(env.is_solid, outside_x, outside_y, outside_z, centre_x - outside_x,
+                    centre_y - outside_y, centre_z - outside_z);
     const double towards_x = blocked.hit ? blocked.x : centre_x;
     const double towards_y = blocked.hit ? blocked.y : centre_y;
     const double towards_z = blocked.hit ? blocked.z : centre_z;
@@ -249,9 +256,8 @@ std::vector<EntityHit> find_hit_entities(const ProjectileEnvironment& env,
 
 // `Projectile.isOutsideOwnerCollisionRange`: has the shot left its firer's box,
 // expanded by its own movement and inflated by a whole block?
-bool outside_owner_collision_range(const ProjectileEnvironment& env,
-                                   const Projectile& projectile, const ProjectileBox& box,
-                                   double dx, double dy, double dz) {
+bool outside_owner_collision_range(const ProjectileEnvironment& env, const Projectile& projectile,
+                                   const ProjectileBox& box, double dx, double dy, double dz) {
   if (projectile.owner_entity_id < 0)
     return true;
   const ProjectileBox swept = box_inflate(box_expand_towards(box, dx, dy, dz), 1.0, 1.0, 1.0);
@@ -259,7 +265,7 @@ bool outside_owner_collision_range(const ProjectileEnvironment& env,
     if (target.entity_id != projectile.owner_entity_id)
       continue;
     return !box_intersects(swept, projectile_target_box(target.x, target.y, target.z,
-                                                       target.half_width, target.height));
+                                                        target.half_width, target.height));
   }
   return true;
 }
@@ -284,8 +290,7 @@ bool position_has_collision(const ProjectileEnvironment& env, double x, double y
 }
 
 // The item stack a projectile was fired from, as Power and Punch see it.
-MeleeEnchantments arrow_enchantments(const Projectile& projectile,
-                                     const ProjectileTarget& target) {
+MeleeEnchantments arrow_enchantments(const Projectile& projectile, const ProjectileTarget& target) {
   if (projectile.weapon.empty())
     return MeleeEnchantments{};
   return item_melee_enchantments(projectile.weapon, target.entity_type, kArrowAttackerType);
@@ -515,8 +520,8 @@ void throw_item_projectile(Projectile& projectile, ProjectileKind kind, int32_t 
   // `SnowballItem.use` and its two siblings: `spawnProjectileFromRotation(...,
   // 0.0f, 1.5f, 1.0f)` — no pitch offset at all, unlike the potions' -20.
   launch(projectile, owner_vx, owner_vy, owner_vz, owner_on_ground, owner_yaw, owner_pitch,
-         static_cast<double>(kThrowableThrowPitchOffset),
-         static_cast<double>(kThrowableShootPower), unit_draws);
+         static_cast<double>(kThrowableThrowPitchOffset), static_cast<double>(kThrowableShootPower),
+         unit_draws);
 }
 
 // ---- the tick ----------------------------------------------------------------
@@ -568,8 +573,7 @@ void finish_throwable_hit(Projectile& projectile, ProjectileImpact& impact,
       if (env.next_int && env.next_int(kEggChickenQuadRoll) == 0)
         impact.chickens = 4;
     }
-  } else if (projectile.kind == ProjectileKind::kEnderPearl &&
-             projectile.owner_entity_id >= 0) {
+  } else if (projectile.kind == ProjectileKind::kEnderPearl && projectile.owner_entity_id >= 0) {
     // `this.oldPosition()`: where the pearl stood when *this* tick started, not
     // the impact point. Whether the owner may be teleported at all is the
     // caller's question (the owner's own liveness and dimension).
@@ -618,8 +622,7 @@ bool resolve_arrow_entity_hit(Projectile& projectile, const ProjectileTarget& ta
   }
   if (projectile.critical) {
     // `random.nextInt(damage / 2 + 2)` added to the damage, clamped to INT_MAX.
-    const int64_t bonus =
-        env.next_int ? env.next_int(static_cast<int>(damage / 2 + 2)) : 0;
+    const int64_t bonus = env.next_int ? env.next_int(static_cast<int>(damage / 2 + 2)) : 0;
     damage = std::min(damage + bonus, static_cast<int64_t>(2147483647));
   }
   impact.damage = static_cast<float>(damage);
@@ -646,9 +649,8 @@ bool resolve_arrow_entity_hit(Projectile& projectile, const ProjectileTarget& ta
   // `SpectralArrow.doPostHurtEffects` (vanilla calls it inside the `if
   // (hurt)` branch, so the field is a statement of what lands *if* the hit is
   // accepted — the callback below does the accepting).
-  impact.glowing_ticks = projectile.kind == ProjectileKind::kSpectralArrow
-                             ? kSpectralArrowGlowTicks
-                             : 0;
+  impact.glowing_ticks =
+      projectile.kind == ProjectileKind::kSpectralArrow ? kSpectralArrowGlowTicks : 0;
   impact.accepted = env.hurt ? env.hurt(impact) : false;
   if (impact.accepted) {
     if (projectile.pierce_level <= 0) {
@@ -756,9 +758,8 @@ bool tick_arrow(Projectile& projectile, const ProjectileEnvironment& env,
     const double from_x = projectile.x;
     const double from_y = projectile.y;
     const double from_z = projectile.z;
-    const std::vector<EntityHit> hits =
-        find_hit_entities(env, projectile, from_x, from_y, from_z, block_x, block_y, block_z, dx,
-                          dy, dz, margin);
+    const std::vector<EntityHit> hits = find_hit_entities(
+        env, projectile, from_x, from_y, from_z, block_x, block_y, block_z, dx, dy, dz, margin);
     if (hits.empty()) {
       projectile.x = block_x;
       projectile.y = block_y;
@@ -811,8 +812,8 @@ bool tick_arrow(Projectile& projectile, const ProjectileEnvironment& env,
   // `checkLeftOwner` runs after the movement, so the flag a tick's hit test
   // reads was computed from the previous tick's *new* box.
   if (!projectile.left_owner)
-    projectile.left_owner = outside_owner_collision_range(
-        env, projectile, projectile_box(projectile), dx, dy, dz);
+    projectile.left_owner =
+        outside_owner_collision_range(env, projectile, projectile_box(projectile), dx, dy, dz);
   // `stepMoveAndHit` sets `needsSync` on the tick it resolves a hit, and `move`
   // does on every other moving tick, so a tick that ran the movement step is
   // always a sync — including the one it buried itself on.
@@ -841,9 +842,8 @@ bool tick_throwable(Projectile& projectile, const ProjectileEnvironment& env,
   const double to_x = block.hit ? block.x : projectile.x + dx;
   const double to_y = block.hit ? block.y : projectile.y + dy;
   const double to_z = block.hit ? block.z : projectile.z + dz;
-  const NearestHit entity =
-      clip_nearest_entity(env, projectile, projectile.x, projectile.y, projectile.z, to_x, to_y,
-                          to_z, dx, dy, dz, margin);
+  const NearestHit entity = clip_nearest_entity(env, projectile, projectile.x, projectile.y,
+                                                projectile.z, to_x, to_y, to_z, dx, dy, dz, margin);
 
   if (entity.hit || block.hit) {
     const double hit_x = entity.hit ? entity.x : block.x;

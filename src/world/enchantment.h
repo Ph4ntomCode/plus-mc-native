@@ -98,8 +98,7 @@ struct EquipmentEntry {
 // The summed minecraft:damage_protection of one stack in one slot against
 // `type`: 0.0 when the stack carries nothing that applies. Exposed separately
 // so a test can pin a single piece.
-float item_damage_protection(const ItemStack& stack, uint8_t slot,
-                             const GeneratedDamageType& type);
+float item_damage_protection(const ItemStack& stack, uint8_t slot, const GeneratedDamageType& type);
 
 // EnchantmentHelper.getDamageProtection: the total the equipment contributes,
 // which LivingEntity.getDamageAfterMagicAbsorb hands to
@@ -126,11 +125,11 @@ constexpr int kMaxPostAttack = 4;
 // *victim's* random source (`Mth.nextInt(entity.getRandom(), min, max)`) and a
 // mob's random source belongs to whatever simulates it.
 struct PostAttackEffect {
-  uint8_t kind = 0;              // kPostAttackIgnite / kPostAttackApplyMobEffect
-  const char* effect = nullptr;  // apply_mob_effect's to_apply; nullptr for ignite
-  int min_ticks = 0;             // the data's min_duration, floored
-  int max_ticks = 0;             // ...and max_duration; equal for ignite
-  int min_amplifier = 0;         // ...and the amplifier pair, in levels
+  uint8_t kind = 0;             // kPostAttackIgnite / kPostAttackApplyMobEffect
+  const char* effect = nullptr; // apply_mob_effect's to_apply; nullptr for ignite
+  int min_ticks = 0;            // the data's min_duration, floored
+  int max_ticks = 0;            // ...and max_duration; equal for ignite
+  int min_amplifier = 0;        // ...and the amplifier pair, in levels
   int max_amplifier = 0;
 };
 
@@ -140,9 +139,9 @@ struct PostAttackEffect {
 // `minecraft:mace_smash` while the mace's smash gate holds, and no one of the
 // four reads it.
 struct MeleeEnchantments {
-  float damage = 0.0f;       // EnchantmentHelper.modifyDamage's delta
-  float knockback = 0.0f;    // EnchantmentHelper.modifyKnockback's delta
-  float sweep_ratio = 0.0f;  // Attributes.SWEEPING_DAMAGE_RATIO (Sweeping Edge)
+  float damage = 0.0f;      // EnchantmentHelper.modifyDamage's delta
+  float knockback = 0.0f;   // EnchantmentHelper.modifyKnockback's delta
+  float sweep_ratio = 0.0f; // Attributes.SWEEPING_DAMAGE_RATIO (Sweeping Edge)
   // EnchantmentHelper.modifyFallBasedDamage's delta — Density's add per fallen
   // block, which only the mace's smash has a fall distance for.
   float smash_damage = 0.0f;
@@ -185,12 +184,12 @@ constexpr int kMaxThorns = 4;
 // piece that is not damageable, or whose player has infinite materials, wears
 // nothing (`ItemStack.hurtAndBreak`'s own two gates).
 struct ThornsEffect {
-  uint8_t slot = 0;                   // the equipment slot the entry came from
-  const char* damage_type = nullptr;  // the damage type the attacker takes
-  float chance = 0.0f;                // random_chance, resolved for the level
-  float min_damage = 0.0f;            // Mth.randomBetween's bounds, likewise
+  uint8_t slot = 0;                  // the equipment slot the entry came from
+  const char* damage_type = nullptr; // the damage type the attacker takes
+  float chance = 0.0f;               // random_chance, resolved for the level
+  float min_damage = 0.0f;           // Mth.randomBetween's bounds, likewise
   float max_damage = 0.0f;
-  int item_damage = 0;                // change_item_damage, in durability
+  int item_damage = 0; // change_item_damage, in durability
 };
 
 // EnchantmentHelper.runIterationOnEquipment for one victim, filtered to the
@@ -198,8 +197,8 @@ struct ThornsEffect {
 // own enchantments land on the entity that hurt this one, in the equipment
 // list's own order (an empty stack contributes nothing). `out` holds at most
 // `max_out` and the return value is how many were written.
-int victim_post_attack_effects(const EquipmentEntry* equipment, int count,
-                               ThornsEffect* out, int max_out);
+int victim_post_attack_effects(const EquipmentEntry* equipment, int count, ThornsEffect* out,
+                               int max_out);
 
 // EnchantmentHelper.modifyDamage + modifyKnockback + modifyFallBasedDamage +
 // AttributeInstance for one weapon stack, against one victim.
@@ -209,8 +208,7 @@ int victim_post_attack_effects(const EquipmentEntry* equipment, int count,
 // `direct_attacker` requirement is (Power's arrow, which a player's melee swing
 // never is). Both are names rather than ids for the reason the tag table holds
 // names: vanilla tests the tag, not a registry entry this engine happens to have.
-MeleeEnchantments item_melee_enchantments(const ItemStack& stack,
-                                          std::string_view victim_type,
+MeleeEnchantments item_melee_enchantments(const ItemStack& stack, std::string_view victim_type,
                                           std::string_view attacker_type);
 
 } // namespace mc::world

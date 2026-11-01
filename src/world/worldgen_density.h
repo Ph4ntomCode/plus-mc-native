@@ -41,8 +41,12 @@ struct WgDfContext {
   int32_t z = 0;
   bool in_chunk = false;
 
-  static WgDfContext chunk(int32_t x, int32_t y, int32_t z) { return {x, y, z, true}; }
-  static WgDfContext point(int32_t x, int32_t y, int32_t z) { return {x, y, z, false}; }
+  static WgDfContext chunk(int32_t x, int32_t y, int32_t z) {
+    return {x, y, z, true};
+  }
+  static WgDfContext point(int32_t x, int32_t y, int32_t z) {
+    return {x, y, z, false};
+  }
 };
 
 // The interpolation cursor: `NoiseChunk`'s mutable fields, in one struct.
@@ -85,7 +89,7 @@ struct WgWrappedDf {
 };
 
 class WgDensityGraph {
- public:
+public:
   WgDensityGraph(const WgRandomState& state, WgChunkCursor& cursor);
   // `wrap_markers=false` is the router as `RandomState` hands it out, before
   // `NoiseChunk` rewrites it: every marker is transparent. It is what a plain
@@ -96,7 +100,9 @@ class WgDensityGraph {
   // references to the same named function share one wrapper (and one cache).
   int32_t wrapped(uint32_t table_node);
 
-  const WgWrappedDf& node(int32_t index) const { return nodes_[static_cast<size_t>(index)]; }
+  const WgWrappedDf& node(int32_t index) const {
+    return nodes_[static_cast<size_t>(index)];
+  }
 
   double compute(int32_t index, const WgDfContext& context);
 
@@ -113,7 +119,9 @@ class WgDensityGraph {
 
   // `NoiseBasedChunkGenerator.getInterpolatedNoiseValue`'s read: the density of
   // the cell the cursor currently sits in.
-  double interpolated_density() { return compute(noise_density_root_, chunk_context()); }
+  double interpolated_density() {
+    return compute(noise_density_root_, chunk_context());
+  }
 
   // `NoiseChunk` itself as a `DensityFunction.FunctionContext` — the context
   // every filler in `getInterpolatedState`'s rule list is handed. Public so a
@@ -121,27 +129,47 @@ class WgDensityGraph {
   // one the aquifer's own reads are given.
   WgDfContext chunk_context() const;
 
-  void set_noise_density_root(int32_t root) { noise_density_root_ = root; }
+  void set_noise_density_root(int32_t root) {
+    noise_density_root_ = root;
+  }
 
-  size_t interpolator_count() const { return interpolators_.size(); }
-  size_t flat_cache_count() const { return flat_caches_.size(); }
-  size_t cache_2d_count() const { return cache_2d_.size(); }
-  size_t cache_once_count() const { return cache_once_.size(); }
-  size_t cell_cache_count() const { return cell_caches_.size(); }
+  size_t interpolator_count() const {
+    return interpolators_.size();
+  }
+  size_t flat_cache_count() const {
+    return flat_caches_.size();
+  }
+  size_t cache_2d_count() const {
+    return cache_2d_.size();
+  }
+  size_t cache_once_count() const {
+    return cache_once_.size();
+  }
+  size_t cell_cache_count() const {
+    return cell_caches_.size();
+  }
   // What `wrap_new` folded away: nodes that became a constant, and constant
   // operands absorbed into an add/mul/min/max node (so `compute` reads the value
   // instead of recursing into the constant). The worldgen test pins that a real
   // overworld graph folds something; the digest fixtures pin that the values do
   // not change.
-  size_t folded_constants() const { return folded_constants_; }
-  size_t folded_operands() const { return folded_operands_; }
-  const WgChunkCursor& cursor() const { return cursor_; }
-  WgChunkCursor& cursor() { return cursor_; }
+  size_t folded_constants() const {
+    return folded_constants_;
+  }
+  size_t folded_operands() const {
+    return folded_operands_;
+  }
+  const WgChunkCursor& cursor() const {
+    return cursor_;
+  }
+  WgChunkCursor& cursor() {
+    return cursor_;
+  }
 
- private:
+private:
   struct Interpolator {
     int32_t filler = 0;
-    int32_t row_stride = 1;  // cellCountY + 1: the y length of one z slice
+    int32_t row_stride = 1; // cellCountY + 1: the y length of one z slice
     std::vector<double> slice0;
     std::vector<double> slice1;
     double noise000 = 0, noise001 = 0, noise100 = 0, noise101 = 0;
@@ -224,4 +252,4 @@ class WgDensityGraph {
   int32_t noise_density_root_ = -1;
 };
 
-}  // namespace mc::world
+} // namespace mc::world

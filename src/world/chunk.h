@@ -70,8 +70,7 @@ public:
 
   // From raw bytes (a disk array, a computed write-out, a decoded packet): a run
   // that is one repeated byte becomes uniform, everything else is copied.
-  template <typename It>
-  LightArray(It first, It last) {
+  template <typename It> LightArray(It first, It last) {
     assign_from(first, last);
   }
 
@@ -82,18 +81,28 @@ public:
     return out;
   }
 
-  bool uniform() const noexcept { return is_uniform_; }
-  uint8_t uniform_level() const noexcept { return uniform_; }
+  bool uniform() const noexcept {
+    return is_uniform_;
+  }
+  uint8_t uniform_level() const noexcept {
+    return uniform_;
+  }
 
   std::size_t size() const noexcept {
     return is_uniform_ ? kBytes : (bytes_ ? bytes_->size() : 0);
   }
-  bool empty() const noexcept { return size() == 0; }
+  bool empty() const noexcept {
+    return size() == 0;
+  }
   const uint8_t* data() const noexcept {
     return (bytes_ && !is_uniform_) ? bytes_->data() : uniform_bytes(uniform_);
   }
-  const uint8_t* begin() const noexcept { return data(); }
-  const uint8_t* end() const noexcept { return data() + size(); }
+  const uint8_t* begin() const noexcept {
+    return data();
+  }
+  const uint8_t* end() const noexcept {
+    return data() + size();
+  }
 
   // What this array costs the column: nothing when uniform, the buffer's own
   // bytes otherwise (the store's budget counts this). A shared buffer is counted
@@ -109,8 +118,7 @@ public:
   // that rewrites an array with this one as its only owner writes into the
   // buffer it already has. A rewrite of a shared array detaches first, so the
   // copy the caller already handed out keeps the light it was handed.
-  template <typename It>
-  void assign_from(It first, It last) {
+  template <typename It> void assign_from(It first, It last) {
     const std::size_t count = static_cast<std::size_t>(std::distance(first, last));
     if (count == 0) {
       bytes_.reset();
@@ -160,7 +168,9 @@ public:
       return size() == other.size();
     return *bytes_ == *other.bytes_;
   }
-  bool operator!=(const LightArray& other) const { return !(*this == other); }
+  bool operator!=(const LightArray& other) const {
+    return !(*this == other);
+  }
 
 private:
   bool all_bytes_equal_to(uint8_t byte) const {

@@ -100,11 +100,11 @@ constexpr double kPotionSplashInflateY = 2.0;
 // sets on the cloud it spawns.
 constexpr int kCloudTimeBetweenApplications = 5; // TIME_BETWEEN_APPLICATIONS
 constexpr int kCloudDefaultReapplicationDelay = 20;
-constexpr float kCloudMinimalRadius = 0.5f; // MINIMAL_RADIUS
-constexpr float kCloudMaxRadius = 32.0f;    // MAX_RADIUS
-constexpr float kCloudDefaultRadius = 3.0f; // DEFAULT_RADIUS
-constexpr int kCloudLingeringDuration = 600;      // DEFAULT_LINGERING_DURATION
-constexpr int kCloudLingeringWaitTime = 10;       // setWaitTime(10)
+constexpr float kCloudMinimalRadius = 0.5f;  // MINIMAL_RADIUS
+constexpr float kCloudMaxRadius = 32.0f;     // MAX_RADIUS
+constexpr float kCloudDefaultRadius = 3.0f;  // DEFAULT_RADIUS
+constexpr int kCloudLingeringDuration = 600; // DEFAULT_LINGERING_DURATION
+constexpr int kCloudLingeringWaitTime = 10;  // setWaitTime(10)
 constexpr float kCloudLingeringRadiusOnUse = -0.5f;
 // What an *instantaneous* effect is scaled by when a cloud applies it
 // (`applyInstantaneousEffect(..., 0.5)`); the splash path uses its own falloff.

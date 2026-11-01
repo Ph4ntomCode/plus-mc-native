@@ -68,9 +68,8 @@ const BlockStateKey& air_state() {
 }
 
 bool solidish(std::string_view name) {
-  return name != "minecraft:air" && name != "minecraft:cave_air" &&
-         name != "minecraft:void_air" && name != "minecraft:water" && name != "minecraft:lava" &&
-         name != "minecraft:bubble_column";
+  return name != "minecraft:air" && name != "minecraft:cave_air" && name != "minecraft:void_air" &&
+         name != "minecraft:water" && name != "minecraft:lava" && name != "minecraft:bubble_column";
 }
 
 std::string canonical_state(const BlockStateKey& state) {
@@ -260,17 +259,15 @@ Replay replay_run(const RecordedRun& run, const RecordedScene& scene) {
   tick_level.drop_resources = [&push](int x, int y, int z, const BlockStateKey& state) {
     push("item", coord(x, y, z) + "\t" + canonical_state(state));
   };
-  tick_level.set_block = [&set_block](int x, int y, int z, const BlockStateKey& state, bool notify) {
-    set_block(x, y, z, state, notify);
-  };
+  tick_level.set_block = [&set_block](int x, int y, int z, const BlockStateKey& state,
+                                      bool notify) { set_block(x, y, z, state, notify); };
 
   FireLevel fire_level;
   fire_level.get_block = get_block;
   fire_level.is_sturdy = is_sturdy;
   fire_level.schedule_tick = schedule_tick;
-  fire_level.set_block = [&set_block](int x, int y, int z, const BlockStateKey& state, bool notify) {
-    set_block(x, y, z, state, notify);
-  };
+  fire_level.set_block = [&set_block](int x, int y, int z, const BlockStateKey& state,
+                                      bool notify) { set_block(x, y, z, state, notify); };
   fire_level.prime_tnt = [&push](int x, int y, int z) { push("prime", coord(x, y, z)); };
   // No weather, exactly as the generator left it: null reads as "not raining".
 
@@ -279,8 +276,8 @@ Replay replay_run(const RecordedRun& run, const RecordedScene& scene) {
     const BlockStateKey old = raw_get(x, y, z);
     raw_set(x, y, z, state);
     ++replay.writes;
-    push("write", coord(x, y, z) + "\t" + canonical_state(state) + "\t" +
-                     (notify ? "true" : "false"));
+    push("write",
+         coord(x, y, z) + "\t" + canonical_state(state) + "\t" + (notify ? "true" : "false"));
     if (notify && old.name != state.name)
       leaves_notify_neighbours_of_change(tick_level, x, y, z, state);
   };

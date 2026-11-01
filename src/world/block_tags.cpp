@@ -11,8 +11,7 @@ bool block_has_tag(uint8_t tag, std::string_view block_name) {
   const GeneratedBlockTag* begin = kBlockTags;
   const GeneratedBlockTag* end = kBlockTags + kBlockTagCount;
   const GeneratedBlockTag* it = std::lower_bound(
-      begin, end, block_name,
-      [](const GeneratedBlockTag& entry, std::string_view name) {
+      begin, end, block_name, [](const GeneratedBlockTag& entry, std::string_view name) {
         return std::string_view(entry.name) < name;
       });
   if (it == end || std::string_view(it->name) != block_name)

@@ -60,7 +60,7 @@ static int failures = 0;
   do {                                                                                             \
     const long long va = static_cast<long long>(a), vb = static_cast<long long>(b);                \
     if (va != vb) {                                                                                \
-      std::fprintf(stderr, "FAIL %s:%d: %s == %lld, want %lld\n", __FILE__, __LINE__, #a, va, vb);  \
+      std::fprintf(stderr, "FAIL %s:%d: %s == %lld, want %lld\n", __FILE__, __LINE__, #a, va, vb); \
       ++failures;                                                                                  \
     }                                                                                              \
   } while (0)
@@ -332,22 +332,19 @@ void test_motion_blocking() {
   // torches, saplings, snow, rails and wires, ladders, cobwebs (which
   // `blocksMotion` excludes by name), and the two fluids (which the *heightmap's*
   // fluid half, not this table, makes motion-blocking).
-  for (const char* name : {"minecraft:air", "minecraft:cave_air", "minecraft:void_air",
-                          "minecraft:fire", "minecraft:soul_fire", "minecraft:torch",
-                          "minecraft:wall_torch", "minecraft:cobweb",
-                          "minecraft:bamboo_sapling", "minecraft:short_grass",
-                          "minecraft:tall_grass", "minecraft:wildflowers",
-                          "minecraft:oak_sapling", "minecraft:dandelion", "minecraft:snow",
-                          "minecraft:ladder", "minecraft:redstone_wire", "minecraft:water",
-                          "minecraft:lava"}) {
+  for (const char* name :
+       {"minecraft:air", "minecraft:cave_air", "minecraft:void_air", "minecraft:fire",
+        "minecraft:soul_fire", "minecraft:torch", "minecraft:wall_torch", "minecraft:cobweb",
+        "minecraft:bamboo_sapling", "minecraft:short_grass", "minecraft:tall_grass",
+        "minecraft:wildflowers", "minecraft:oak_sapling", "minecraft:dandelion", "minecraft:snow",
+        "minecraft:ladder", "minecraft:redstone_wire", "minecraft:water", "minecraft:lava"}) {
     CHECK(!block_blocks_motion(name));
   }
   // And the ones that must: the ground a fire sits on, the block it is built
   // against, and the cauldron whose own cell the precipitation pass samples.
   for (const char* name : {"minecraft:stone", "minecraft:glass", "minecraft:oak_planks",
-                          "minecraft:hay_block", "minecraft:oak_stairs", "minecraft:white_wool",
-                          "minecraft:cauldron", "minecraft:water_cauldron",
-                          "minecraft:oak_log"}) {
+                           "minecraft:hay_block", "minecraft:oak_stairs", "minecraft:white_wool",
+                           "minecraft:cauldron", "minecraft:water_cauldron", "minecraft:oak_log"}) {
     CHECK(block_blocks_motion(name));
   }
 
@@ -510,9 +507,10 @@ void test_cauldron_precipitation() {
   // vanilla's guard rolls the chance first).
   for (int level_value = 1; level_value <= 3; ++level_value) {
     TestLevel world;
-    world.put("minecraft:water_cauldron", level_value == 1 ? "level=1"
-                                             : level_value == 2 ? "level=2"
-                                                                : "level=3",
+    world.put("minecraft:water_cauldron",
+              level_value == 1   ? "level=1"
+              : level_value == 2 ? "level=2"
+                                 : "level=3",
               0, 65, 0);
     PrecipitationLevel level = world.make();
     ScriptedRandom rng;
@@ -763,12 +761,12 @@ BlockStateKey parse_state(const std::string& text) {
 
 const char* precipitation_name(Precipitation precipitation) {
   switch (precipitation) {
-    case Precipitation::kRain:
-      return "rain";
-    case Precipitation::kSnow:
-      return "snow";
-    default:
-      return "none";
+  case Precipitation::kRain:
+    return "rain";
+  case Precipitation::kSnow:
+    return "snow";
+  default:
+    return "none";
   }
 }
 
@@ -927,9 +925,8 @@ PrecipitationReplay replay_precipitation(const RecordedRun& run, const RecordedS
 
 // Prints the first few rows that differ, so a failure names the drift instead of
 // only counting it.
-void report_precipitation_mismatch(const RecordedRun& run,
-                                  const std::vector<std::string>& on_disk,
-                                  const std::vector<std::string>& replayed) {
+void report_precipitation_mismatch(const RecordedRun& run, const std::vector<std::string>& on_disk,
+                                   const std::vector<std::string>& replayed) {
   std::fprintf(stderr, "FAIL %s:%d: run '%s': %zu rows on disk, %zu replayed\n", __FILE__, __LINE__,
                run.name.c_str(), on_disk.size(), replayed.size());
   size_t shown = 0;
@@ -1059,8 +1056,7 @@ void test_golden_precipitation(const std::string& fixtures_dir) {
     CHECK_EQ(replay.rand_start, run.rand_start);
     CHECK_EQ(replay.rand_end, run.rand_end);
     CHECK_EQ(replay.sampled_gates, replay.lcg_steps);
-    CHECK_EQ(replay.samples,
-             run.rain_level > kRainLevelThreshold ? replay.lcg_steps : size_t(0));
+    CHECK_EQ(replay.samples, run.rain_level > kRainLevelThreshold ? replay.lcg_steps : size_t(0));
     if (run.tick_speed <= 0) {
       CHECK_EQ(replay.gates, size_t(0));
       CHECK_EQ(replay.rand_end, replay.rand_start);

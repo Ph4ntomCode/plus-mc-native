@@ -40,8 +40,7 @@ bool get_bit(const std::vector<uint64_t>& words, int bit) {
 // Chunk coordinates as one map key: x in the high 32 bits, z in the low. Signed
 // coordinates pack straight through `uint32_t` and the pair is unique.
 uint64_t token_key(int cx, int cz) {
-  return (static_cast<uint64_t>(static_cast<uint32_t>(cx)) << 32) |
-         static_cast<uint32_t>(cz);
+  return (static_cast<uint64_t>(static_cast<uint32_t>(cx)) << 32) | static_cast<uint32_t>(cz);
 }
 
 // The light a chunk holds now, per section: the diff's "before" side. The
@@ -50,8 +49,8 @@ uint64_t token_key(int cx, int cz) {
 std::vector<std::optional<LightArray>> snapshot_light(const Chunk& chunk, LightLayer layer) {
   std::vector<std::optional<LightArray>> out(chunk.sections.size());
   for (size_t i = 0; i < chunk.sections.size(); ++i)
-    out[i] = layer == LightLayer::kSky ? chunk.sections[i].sky_light
-                                       : chunk.sections[i].block_light;
+    out[i] =
+        layer == LightLayer::kSky ? chunk.sections[i].sky_light : chunk.sections[i].block_light;
   return out;
 }
 
@@ -316,8 +315,12 @@ private:
 // taken.
 class RelightExclusion {
 public:
-  explicit RelightExclusion(WorldInterface& world) : world_(world) { world_.lock_relight(); }
-  ~RelightExclusion() { world_.unlock_relight(); }
+  explicit RelightExclusion(WorldInterface& world) : world_(world) {
+    world_.lock_relight();
+  }
+  ~RelightExclusion() {
+    world_.unlock_relight();
+  }
   RelightExclusion(const RelightExclusion&) = delete;
   RelightExclusion& operator=(const RelightExclusion&) = delete;
 

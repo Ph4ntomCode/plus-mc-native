@@ -49,7 +49,7 @@ static int failures = 0;
 #define CHECK_BYTES(vec, offset, literal)                                                          \
   do {                                                                                             \
     const std::string want = (literal);                                                            \
-    const std::string got((vec).begin() + (offset), (vec).begin() + (offset) + want.size());        \
+    const std::string got((vec).begin() + (offset), (vec).begin() + (offset) + want.size());       \
     if (got != want) {                                                                             \
       std::fprintf(stderr, "FAIL %s:%d: bytes@%d == \"%s\", want \"%s\"\n", __FILE__, __LINE__,    \
                    static_cast<int>(offset), got.c_str(), want.c_str());                           \
@@ -218,7 +218,7 @@ void test_armor_durability() {
   CHECK(armor_durability_damage(8.0f) == 2);
   CHECK(armor_durability_damage(11.999f) == 2);
   CHECK(armor_durability_damage(12.0f) == 3);
-  CHECK(armor_durability_damage(20.0f) == 5); // point-blank TNT
+  CHECK(armor_durability_damage(20.0f) == 5);                  // point-blank TNT
   CHECK(armor_durability_damage(3.4028235e38f) == 2147483647); // Java's cast saturates
 
   // What the wear is charged on: the whole hit when it lands whole...
@@ -506,8 +506,8 @@ void test_fall() {
 void test_eat() {
   SurvivalState full;
   CHECK(!can_eat(full, false, false));
-  CHECK(can_eat(full, true, false));  // golden apple
-  CHECK(can_eat(full, false, true));  // creative: Player.canEat's abilities.invulnerable
+  CHECK(can_eat(full, true, false)); // golden apple
+  CHECK(can_eat(full, false, true)); // creative: Player.canEat's abilities.invulnerable
   full.food = 19;
   CHECK(can_eat(full, false, false));
 
@@ -657,8 +657,8 @@ void test_packets() {
   CHECK(attributes.size() == 45);
   CHECK(attributes[0] == 0x83 && attributes[1] == 0x01); // varint 131
   CHECK(attributes[2] == 5 && attributes[3] == 1);
-  CHECK(attributes[4] == 1);  // minecraft:armor
-  CHECK(attributes[13] == 1); // one modifier
+  CHECK(attributes[4] == 1);     // minecraft:armor
+  CHECK(attributes[13] == 1);    // one modifier
   CHECK(attributes[14] == 0x15); // identifier length 21
   CHECK_BYTES(attributes, 15, "minecraft:armor.chest");
   CHECK(attributes[36] == 0x40 && attributes[37] == 0x20); // 8.0

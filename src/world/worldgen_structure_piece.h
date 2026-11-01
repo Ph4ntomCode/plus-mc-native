@@ -327,8 +327,7 @@ struct WgJungleTempleStart {
 };
 
 WgJungleTempleStart wg_jungle_temple_start(int64_t seed, int32_t chunk_x, int32_t chunk_z,
-                                           WgClimateSampler& sampler,
-                                           WgStructureHeights& heights);
+                                           WgClimateSampler& sampler, WgStructureHeights& heights);
 
 // `JungleTemplePiece.postProcess`: the stone shell, the air rooms, the
 // cobblestone stairs, the two tripwire traps and their dispensers, the
@@ -362,14 +361,14 @@ struct WgDesertPyramidStart {
 };
 
 WgDesertPyramidStart wg_desert_pyramid_start(int64_t seed, int32_t chunk_x, int32_t chunk_z,
-                                               WgClimateSampler& sampler,
-                                               WgStructureHeights& heights);
+                                             WgClimateSampler& sampler,
+                                             WgStructureHeights& heights);
 
 // `DesertPyramidPiece.postProcess` plus `DesertPyramidStructure.afterPlace`:
 // the pyramid body, the TNT cellar, the four `chests/desert_pyramid` chests, and
 // the suspicious-sand placement (with its archaeology loot).
 uint32_t wg_place_desert_pyramid(Chunk& chunk, const WgDesertPyramidStart& start,
-                                  WgStructureHeights& heights);
+                                 WgStructureHeights& heights);
 
 // `MineshaftStructure` and `MineshaftPieces`: the room at the source chunk's
 // (2, 2) corner, the recursive corridor/crossing/stairs assembly, and the
@@ -416,10 +415,10 @@ struct WgMineshaftStart {
   int64_t world_seed = 0;
   int32_t chunk_x = 0;
   int32_t chunk_z = 0;
-  uint8_t type = 0;      // 0 normal, 1 mesa
-  int32_t start_x = 0;   // stub position: chunk middle x
-  int32_t start_y = 50;  // stub position: 50 + the vertical adjustment
-  int32_t start_z = 0;   // stub position: chunk minimum z
+  uint8_t type = 0;     // 0 normal, 1 mesa
+  int32_t start_x = 0;  // stub position: chunk middle x
+  int32_t start_y = 50; // stub position: 50 + the vertical adjustment
+  int32_t start_z = 0;  // stub position: chunk minimum z
   int32_t min_x = 0;
   int32_t min_y = 0;
   int32_t min_z = 0;
@@ -440,7 +439,7 @@ WgMineshaftStart wg_mineshaft_start(int64_t seed, int32_t chunk_x, int32_t chunk
 // order. Each piece uses `WgLegacyRandom(Mth.getSeed(piece.minX, piece.minY,
 // piece.minZ))`. Returns the number of cells whose state changed.
 uint32_t wg_place_mineshaft(Chunk& chunk, const WgMineshaftStart& start,
-                             WgStructureHeights& heights, WgClimateSampler& sampler);
+                            WgStructureHeights& heights, WgClimateSampler& sampler);
 
 // `StrongholdStructure` and `StrongholdPieces`: the ring chunk's `StartPiece`
 // (a `StairsDown`), its recursive small-door assembly, and the hand-coded
@@ -476,8 +475,8 @@ enum class WgStrongholdPieceKind : uint8_t {
 
 struct WgStrongholdPiece {
   WgStrongholdPieceKind kind = WgStrongholdPieceKind::kStraight;
-  uint8_t direction = 0;   // 0 north, 1 east, 2 south, 3 west
-  uint8_t entry_door = 0;  // 0 opening, 1 wood, 2 grates, 3 iron
+  uint8_t direction = 0;  // 0 north, 1 east, 2 south, 3 west
+  uint8_t entry_door = 0; // 0 opening, 1 wood, 2 grates, 3 iron
   uint8_t gen_depth = 0;
   // `Straight.leftChild`/`rightChild`, `FiveCrossing.leftLow`/`leftHigh`/
   // `rightLow`/`rightHigh`, `RoomCrossing.type`, `Library.isTall`,
@@ -639,7 +638,7 @@ struct WgMonumentRoom {
 
 struct WgOceanMonumentPiece {
   WgOceanMonumentPieceKind kind = WgOceanMonumentPieceKind::kBuilding;
-  uint8_t direction = 0; // 0 north, 1 east, 2 south, 3 west
+  uint8_t direction = 0;   // 0 north, 1 east, 2 south, 3 west
   uint8_t main_design = 0; // `SimpleRoom.mainDesign` / `WingRoom.mainDesign`
   // The piece's `RoomDefinition.index`, or -1 for the building, penthouse and
   // wings. The room row is in `WgOceanMonumentStart.rooms`.
@@ -728,7 +727,7 @@ WgOceanRuinStart wg_ocean_ruin_start(int64_t seed, int32_t chunk_x, int32_t chun
 // integrity rot and the capped suspicious-sand/gravel processor, and handles
 // the `chest` and `drowned` data markers.
 uint32_t wg_place_ocean_ruin(Chunk& chunk, const WgOceanRuinStart& start,
-                              WgStructureHeights& heights);
+                             WgStructureHeights& heights);
 
 // `RuinedPortalStructure.findGenerationPoint` + `RuinedPortalPiece`: the
 // weighted setup, giant-portal draw, rotation/mirror, the suitable-y scan for
@@ -766,7 +765,7 @@ WgRuinedPortalStart wg_ruined_portal_start(int64_t seed, int32_t chunk_x, int32_
                                            WgStructureHeights& heights);
 
 uint32_t wg_place_ruined_portal(Chunk& chunk, const WgRuinedPortalStart& start,
-                                 WgStructureHeights& heights);
+                                WgStructureHeights& heights);
 
 // One piece of a jigsaw structure: the template, its placement, the pool
 // element's processor list and whether the element is terrain-matching.
@@ -813,12 +812,9 @@ WgJigsawStart wg_outpost_start(int64_t seed, int32_t chunk_x, int32_t chunk_z,
 // clipped to `chunk`: the final jigsaw replacement, the rule processors, the
 // `block_rot` integrity pass, the terrain-matching gravity processor and the
 // structure block ignore.
-uint32_t wg_place_jigsaw(Chunk& chunk, const WgJigsawStart& start,
-                         WgStructureHeights& heights);
-uint32_t wg_place_village(Chunk& chunk, const WgJigsawStart& start,
-                          WgStructureHeights& heights);
-uint32_t wg_place_outpost(Chunk& chunk, const WgJigsawStart& start,
-                          WgStructureHeights& heights);
+uint32_t wg_place_jigsaw(Chunk& chunk, const WgJigsawStart& start, WgStructureHeights& heights);
+uint32_t wg_place_village(Chunk& chunk, const WgJigsawStart& start, WgStructureHeights& heights);
+uint32_t wg_place_outpost(Chunk& chunk, const WgJigsawStart& start, WgStructureHeights& heights);
 
 // Applies every structure start whose box intersects `chunk` (x, z), using the
 // generator's surface heights. Reads and writes only `chunk`'s own cells;

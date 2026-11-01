@@ -324,13 +324,13 @@ private:
   // The two halves of `fill_carved_chunk`, split so one chunk can carry both:
   // the noise fill and surface pass into `out`, then the carvers over the same
   // `out` and the same chunk.
-  void fill_surface_with(WgNoiseChunk& chunk, int32_t chunk_x, int32_t chunk_z,
-                         uint8_t* out) const;
+  void fill_surface_with(WgNoiseChunk& chunk, int32_t chunk_x, int32_t chunk_z, uint8_t* out) const;
   void carve_with(WgNoiseChunk& chunk, int32_t chunk_x, int32_t chunk_z, uint8_t* out) const;
   // The biome cells through one chunk's own `biome_at_quart` (the memo and the
   // graph `fill_biome_chunk` would otherwise rebuild).
   void fill_biomes_with(WgNoiseChunk& chunk, int32_t chunk_x, int32_t chunk_z,
-                        const char** out) const;  int64_t seed_ = 0;
+                        const char** out) const;
+  int64_t seed_ = 0;
   WgRandomState state_;
   mutable std::shared_ptr<const WgSurfaceRuleTree> surface_rules_;
   mutable std::shared_ptr<const WgStructurePlacementState> structure_placement_state_;
@@ -342,4 +342,4 @@ private:
 // one for every call. `tests/worldgen_test.cpp` pins the first number.
 uint64_t point_climate_graph_builds();
 
-}  // namespace mc::world
+} // namespace mc::world

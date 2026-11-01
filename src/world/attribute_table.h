@@ -12,8 +12,8 @@
 namespace mc::world {
 
 struct GeneratedAttribute {
-  const char* name;  // minecraft:max_health
-  int32_t id;        // registry index == the wire id
+  const char* name; // minecraft:max_health
+  int32_t id;       // registry index == the wire id
 };
 
 // clang-format off

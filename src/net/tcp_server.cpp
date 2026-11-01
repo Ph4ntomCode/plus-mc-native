@@ -175,8 +175,7 @@ bool TcpServer::start(Options options) {
     }
   }
 
-  if (bind(fd, reinterpret_cast<sockaddr*>(&addr), static_cast<socket_len_t>(sizeof(addr))) !=
-      0) {
+  if (bind(fd, reinterpret_cast<sockaddr*>(&addr), static_cast<socket_len_t>(sizeof(addr))) != 0) {
     log::error("bind(", options_.host, ":", options_.port,
                "): ", socket_error_text(last_socket_error()));
     close_socket(fd);

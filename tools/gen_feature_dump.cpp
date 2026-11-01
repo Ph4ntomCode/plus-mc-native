@@ -110,9 +110,9 @@ bool write_gzip(const std::string& path, const uint8_t* data, size_t size) {
 struct ChunkDump {
   int32_t chunk_x = 0;
   int32_t chunk_z = 0;
-  std::vector<uint16_t> codes;         // one per cell, in the fixture's own order
-  std::vector<std::string> palette;    // canonical state names, by code
-  std::vector<uint8_t> bytes;          // `codes` as little-endian uint16
+  std::vector<uint16_t> codes;      // one per cell, in the fixture's own order
+  std::vector<std::string> palette; // canonical state names, by code
+  std::vector<uint8_t> bytes;       // `codes` as little-endian uint16
   mc::world::WgDecorationStats stats;
 };
 
@@ -159,7 +159,7 @@ ChunkDump generate_chunk(int64_t seed, int32_t chunk_x, int32_t chunk_z) {
 // ---- the fixture as it is on disk -------------------------------------------
 
 // The ledger columns, in the order the meta writes them (its last seven fields).
-constexpr const char* kLedgerColumns[] = {"considered",    "applied",     "skipped_kind",
+constexpr const char* kLedgerColumns[] = {"considered",       "applied",   "skipped_kind",
                                           "skipped_modifier", "positions", "out_of_chunk",
                                           "blocks_placed"};
 constexpr size_t kLedgerColumnCount = sizeof(kLedgerColumns) / sizeof(kLedgerColumns[0]);
@@ -187,7 +187,8 @@ std::vector<std::string> split_tabs(const std::string& line) {
   return fields;
 }
 
-std::map<std::pair<int32_t, int32_t>, OnDiskChunk> load_on_disk(const std::string& dir, int64_t seed) {
+std::map<std::pair<int32_t, int32_t>, OnDiskChunk> load_on_disk(const std::string& dir,
+                                                                int64_t seed) {
   std::map<std::pair<int32_t, int32_t>, OnDiskChunk> out;
   const fixture_diff::Lines meta = fixture_diff::read_lines(dir + "/feature_meta.tsv");
   for (const std::string& line : meta.lines) {
@@ -249,8 +250,8 @@ void cell_coords(size_t i, size_t* x, long long* y, size_t* z) {
 // Prints one chunk's patch. Returns how many cells moved; sets `*other_changed`
 // when the palette or the ledger did, and `*files_missing` when the chunk's own
 // files are absent or unreadable (which is not a cell-by-cell comparison).
-size_t diff_chunk(const ChunkDump& dump, const OnDiskChunk& disk, int64_t seed,
-                  bool* other_changed, bool* files_missing) {
+size_t diff_chunk(const ChunkDump& dump, const OnDiskChunk& disk, int64_t seed, bool* other_changed,
+                  bool* files_missing) {
   const std::string file = cell_file_name(seed, dump.chunk_x, dump.chunk_z);
   std::printf("chunk (%d,%d)\n", dump.chunk_x, dump.chunk_z);
   *other_changed = false;
@@ -364,26 +365,28 @@ void write_meta_header(std::FILE* meta) {
   std::fprintf(meta, "# Phase 4 milestone K: the feature (decoration) stage's golden output.\n");
   std::fprintf(meta, "#\n");
   std::fprintf(meta, "# NOT a vanilla dump: the decoration random stream is this port's own\n");
-  std::fprintf(meta, "# (world/worldgen_feature.h names that approximation), so there is nothing\n");
+  std::fprintf(meta,
+               "# (world/worldgen_feature.h names that approximation), so there is nothing\n");
   std::fprintf(meta, "# in the game jar to compare against. This is a regression pin of this\n");
   std::fprintf(meta, "# runtime: `ctest -R worldgen-feature` re-decorates every chunk below and\n");
   std::fprintf(meta,
                "# compares the result cell for cell, so a change to the stream cannot land\n");
-  std::fprintf(meta, "# silently. Regenerate deliberately with `plusmc-feature-dump <fixtures_dir>`,\n");
-  std::fprintf(meta, "# reviewing the change first with its `--diff` mode (nothing is written, the\n");
+  std::fprintf(meta,
+               "# silently. Regenerate deliberately with `plusmc-feature-dump <fixtures_dir>`,\n");
+  std::fprintf(meta,
+               "# reviewing the change first with its `--diff` mode (nothing is written, the\n");
   std::fprintf(meta, "# patch is printed, and the exit status is 1 while the fixture differs).\n");
   std::fprintf(meta, "#\n");
   std::fprintf(meta,
                "# stateCodes: ';'-separated `code=state` entries (a state's own property list\n");
-  std::fprintf(meta,
-               "# uses ',' and '=', which is why the entry separator is ';'), assigned in\n");
+  std::fprintf(meta, "# uses ',' and '=', which is why the entry separator is ';'), assigned in\n");
   std::fprintf(meta, "# first-appearance order, so a code decodes only its own row's file.\n");
   std::fprintf(meta, "# cells: 16*16*height little-endian uint16 codes in the surface fixture's\n");
-  std::fprintf(meta, "# own order, i = x * (height * 16) + z * height + y over minY..minY+height-1.\n");
   std::fprintf(meta,
-               "# seed\tchunkX\tchunkZ\tminY\theight\tcells\tcellBytes\tstateCodes"
-               "\tconsidered\tapplied\tskipped_kind\tskipped_modifier\tpositions"
-               "\tout_of_chunk\tblocks_placed\n");
+               "# own order, i = x * (height * 16) + z * height + y over minY..minY+height-1.\n");
+  std::fprintf(meta, "# seed\tchunkX\tchunkZ\tminY\theight\tcells\tcellBytes\tstateCodes"
+                     "\tconsidered\tapplied\tskipped_kind\tskipped_modifier\tpositions"
+                     "\tout_of_chunk\tblocks_placed\n");
 }
 
 } // namespace
@@ -446,8 +449,8 @@ int main(int argc, char** argv) {
       moved_cells += moved;
     }
     if (moved_chunks == 0 && missing_chunks == 0 && other_changed_chunks == 0) {
-      std::printf("summary: in sync with this run's output (%zu chunks, %zu cells)\n",
-                  dumps.size(), dumps.size() * kCells);
+      std::printf("summary: in sync with this run's output (%zu chunks, %zu cells)\n", dumps.size(),
+                  dumps.size() * kCells);
       return 0;
     }
     std::printf("summary: the checked-in fixture is OUT OF SYNC: %zu of %zu chunks differ "
@@ -479,8 +482,7 @@ int main(int argc, char** argv) {
       state_codes += '=';
       state_codes += dump.palette[i];
     }
-    std::fprintf(meta,
-                 "%lld\t%d\t%d\t%d\t%zu\t%zu\t2\t%s\t%u\t%u\t%u\t%u\t%u\t%u\t%u\n",
+    std::fprintf(meta, "%lld\t%d\t%d\t%d\t%zu\t%zu\t2\t%s\t%u\t%u\t%u\t%u\t%u\t%u\t%u\n",
                  static_cast<long long>(seed), dump.chunk_x, dump.chunk_z, mc::world::kWgMinY,
                  kHeight, kCells, state_codes.c_str(), dump.stats.considered, dump.stats.applied,
                  dump.stats.skipped_kind, dump.stats.skipped_modifier, dump.stats.positions,

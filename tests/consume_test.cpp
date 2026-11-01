@@ -92,8 +92,8 @@ std::string describe(const EffectOutcome& outcome) {
   for (int32_t id : outcome.removed)
     out += "rm:" + std::to_string(id) + " ";
   for (const EffectEvent& event : outcome.events)
-    out += "event(" + std::to_string(static_cast<int>(event.kind)) + ":" +
-           number(event.amount) + ") ";
+    out +=
+        "event(" + std::to_string(static_cast<int>(event.kind)) + ":" + number(event.amount) + ") ";
   return out;
 }
 

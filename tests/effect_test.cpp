@@ -43,7 +43,7 @@ static int failures = 0;
   do {                                                                                             \
     const double va = (a), vb = (b);                                                               \
     if (std::fabs(va - vb) > (eps)) {                                                              \
-      std::fprintf(stderr, "FAIL %s:%d: %s == %f, want %f\n", __FILE__, __LINE__, #a, va, vb);      \
+      std::fprintf(stderr, "FAIL %s:%d: %s == %f, want %f\n", __FILE__, __LINE__, #a, va, vb);     \
       ++failures;                                                                                  \
     }                                                                                              \
   } while (0)
@@ -262,7 +262,7 @@ void test_tick_predicate() {
   CHECK(effect_should_apply_tick(kEffectRegeneration, 0, 0));
   CHECK(effect_should_apply_tick(kEffectRegeneration, 50, 0));
   CHECK(!effect_should_apply_tick(kEffectRegeneration, 51, 0));
-  CHECK(effect_should_apply_tick(kEffectRegeneration, 25, 1));  // 50 >> 1 == 25
+  CHECK(effect_should_apply_tick(kEffectRegeneration, 25, 1)); // 50 >> 1 == 25
   CHECK(!effect_should_apply_tick(kEffectRegeneration, 24, 1));
   // 50 >> 6 == 0, so Regeneration VII fires every tick.
   CHECK(effect_should_apply_tick(kEffectRegeneration, 7, 6));
@@ -270,7 +270,7 @@ void test_tick_predicate() {
   // Poison: 25 >> amplifier; Wither: 40 >> amplifier.
   CHECK(effect_should_apply_tick(kEffectPoison, 25, 0));
   CHECK(!effect_should_apply_tick(kEffectPoison, 24, 0));
-  CHECK(effect_should_apply_tick(kEffectPoison, 6, 2));  // 25 >> 2 == 6
+  CHECK(effect_should_apply_tick(kEffectPoison, 6, 2)); // 25 >> 2 == 6
   CHECK(effect_should_apply_tick(kEffectWither, 40, 0));
   CHECK(!effect_should_apply_tick(kEffectWither, 39, 0));
   CHECK(effect_should_apply_tick(kEffectWither, 20, 1));
@@ -352,8 +352,8 @@ void test_hidden_effect_chain() {
   // strong one runs out is the weak one, not nothing.
   ActiveEffects effects;
   EffectOutcome outcome;
-  CHECK(effects.add(make("speed", -1, 0), outcome));  // infinite Speed I
-  CHECK(effects.add(make("speed", 5, 2), outcome));   // Speed III for 5 ticks
+  CHECK(effects.add(make("speed", -1, 0), outcome)); // infinite Speed I
+  CHECK(effects.add(make("speed", 5, 2), outcome));  // Speed III for 5 ticks
   CHECK(effects.get(0)->amplifier == 2);
   CHECK(effects.get(0)->duration == 5);
   CHECK(effects.get(0)->hidden.size() == 1);
@@ -386,10 +386,10 @@ void test_tick_behaviour() {
     effects.add(make("regeneration", 200, 0), outcome);
     const EffectTickContext hurt{10.0f, 20.0f, 0.0f};
     outcome = EffectOutcome{};
-    effects.tick(0, hurt, outcome);  // duration 200, 200 % 50 == 0 -> fires
+    effects.tick(0, hurt, outcome); // duration 200, 200 % 50 == 0 -> fires
     CHECK(describe(outcome) == " e0@1000");
     outcome = EffectOutcome{};
-    effects.tick(0, hurt, outcome);  // 199 % 50 != 0
+    effects.tick(0, hurt, outcome); // 199 % 50 != 0
     CHECK(describe(outcome).empty());
     const EffectTickContext full{20.0f, 20.0f, 0.0f};
     for (int i = 0; i < 49; ++i) {
@@ -418,7 +418,7 @@ void test_tick_behaviour() {
     doomed.add(make("poison", 25, 0), outcome);
     outcome = EffectOutcome{};
     doomed.tick(0, {1.0f, 20.0f, 0.0f}, outcome);
-    CHECK(outcome.events.empty());  // health is not above 1, so no damage
+    CHECK(outcome.events.empty()); // health is not above 1, so no damage
   }
 
   // Wither has no such floor: it is the effect that can kill.
@@ -441,7 +441,7 @@ void test_tick_behaviour() {
     effects.tick(0, {20.0f, 20.0f, 0.0f}, outcome);
     CHECK(outcome.events.size() == 1);
     CHECK(outcome.events[0].kind == EffectEventKind::kExhaustion);
-    CHECK_NEAR(outcome.events[0].amount, 0.015f, 1e-6);  // 0.005 * (2 + 1)
+    CHECK_NEAR(outcome.events[0].amount, 0.015f, 1e-6); // 0.005 * (2 + 1)
   }
 
   // Saturation eats instantly: `eat(amplifier + 1, 1.0)`.
@@ -469,7 +469,7 @@ void test_tick_behaviour() {
     effects.tick(0, {5.0f, 20.0f, 0.0f}, outcome);
     CHECK(outcome.events.size() == 1);
     CHECK(outcome.events[0].kind == EffectEventKind::kHeal);
-    CHECK_NEAR(outcome.events[0].amount, 8.0f, 1e-6);  // 4 << 1
+    CHECK_NEAR(outcome.events[0].amount, 8.0f, 1e-6); // 4 << 1
     CHECK(outcome.removed.size() == 1);
     CHECK(effects.empty());
   }
@@ -519,10 +519,10 @@ void test_tick_behaviour() {
     EffectOutcome outcome;
     effects.add(make("speed", 601, 0), outcome);
     outcome = EffectOutcome{};
-    effects.tick(0, {20.0f, 20.0f, 0.0f}, outcome);  // 601 -> 600
+    effects.tick(0, {20.0f, 20.0f, 0.0f}, outcome); // 601 -> 600
     CHECK(describe(outcome) == " ~0");
     outcome = EffectOutcome{};
-    effects.tick(0, {20.0f, 20.0f, 0.0f}, outcome);  // 600 -> 599
+    effects.tick(0, {20.0f, 20.0f, 0.0f}, outcome); // 600 -> 599
     CHECK(describe(outcome).empty());
   }
 
@@ -534,7 +534,7 @@ void test_tick_behaviour() {
     effects.add(make("regeneration", kInfiniteEffectDuration, 0), outcome);
     const EffectTickContext hurt{10.0f, 20.0f, 0.0f};
     outcome = EffectOutcome{};
-    effects.tick(50, hurt, outcome);  // 50 % 50 == 0
+    effects.tick(50, hurt, outcome); // 50 % 50 == 0
     CHECK(outcome.events.size() == 1 && outcome.removed.empty());
     outcome = EffectOutcome{};
     effects.tick(51, hurt, outcome);
@@ -591,10 +591,10 @@ void test_attribute_modifiers() {
   CHECK_NEAR(apply_attribute_modifiers(7.0, {}), 7.0, 1e-9);
   {
     std::vector<EffectAttributeModifier> mixed;
-    mixed.push_back({"minecraft:effect.strength", "minecraft:attack_damage", 3.0,
-                     kModifierAddValue});
-    mixed.push_back({"minecraft:effect.weakness", "minecraft:attack_damage", -4.0,
-                     kModifierAddValue});
+    mixed.push_back(
+        {"minecraft:effect.strength", "minecraft:attack_damage", 3.0, kModifierAddValue});
+    mixed.push_back(
+        {"minecraft:effect.weakness", "minecraft:attack_damage", -4.0, kModifierAddValue});
     CHECK_NEAR(apply_attribute_modifiers(7.0, mixed), 6.0, 1e-9);
   }
   {
@@ -604,13 +604,12 @@ void test_attribute_modifiers() {
     mixed.push_back({"a", "x", 1.0, kModifierAddValue});
     mixed.push_back({"b", "x", 0.5, kModifierAddMultipliedBase});
     mixed.push_back({"c", "x", 1.0, kModifierAddMultipliedTotal});
-    CHECK_NEAR(apply_attribute_modifiers(3.0, mixed), 12.0, 1e-9);  // (3+1)*1.5*2
+    CHECK_NEAR(apply_attribute_modifiers(3.0, mixed), 12.0, 1e-9); // (3+1)*1.5*2
   }
 
   // Speed II on a 0.1 base is the +40% a client shows.
-  CHECK_NEAR(apply_attribute_modifiers(0.1, {{"minecraft:effect.speed",
-                                             "minecraft:movement_speed", 0.4,
-                                             kModifierAddMultipliedTotal}}),
+  CHECK_NEAR(apply_attribute_modifiers(0.1, {{"minecraft:effect.speed", "minecraft:movement_speed",
+                                              0.4, kModifierAddMultipliedTotal}}),
              0.14, 1e-9);
 }
 
@@ -649,9 +648,9 @@ void test_ordering_and_copy() {
   effects.add(make("speed", 100, 0), outcome);
   effects.add(make("absorption", 100, 0), outcome);
   CHECK(effects.size() == 3);
-  CHECK(effects.all()[0].effect == 0);   // speed
-  CHECK(effects.all()[1].effect == 19);  // wither
-  CHECK(effects.all()[2].effect == 21);  // absorption
+  CHECK(effects.all()[0].effect == 0);  // speed
+  CHECK(effects.all()[1].effect == 19); // wither
+  CHECK(effects.all()[2].effect == 21); // absorption
 
   // A copy carries the whole hidden chain: MobEffectInstance is a value type
   // even though vanilla's field is a self-reference.
@@ -700,8 +699,7 @@ void test_all_ambient() {
   ambient_speed.ambient = true;
   ambient.add(ambient_speed, outcome);
   CHECK(effects_all_ambient(ambient));
-  const std::vector<EffectParticle> ambient_swirl{
-      EffectParticle{28, true, 0x2633EBFFu}};
+  const std::vector<EffectParticle> ambient_swirl{EffectParticle{28, true, 0x2633EBFFu}};
   CHECK(effect_particles(ambient) == ambient_swirl);
 
   // A visible non-ambient effect anywhere in the set decides, even beside an

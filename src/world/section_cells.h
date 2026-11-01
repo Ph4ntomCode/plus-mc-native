@@ -81,29 +81,43 @@ public:
 
   SectionCells() = default;
 
-  std::size_t size() const noexcept { return count_; }
-  bool empty() const noexcept { return count_ == 0; }
+  std::size_t size() const noexcept {
+    return count_;
+  }
+  bool empty() const noexcept {
+    return count_ == 0;
+  }
 
   // Every cell is one value and no buffer is held. A caller that would otherwise
   // walk all 4096 cells to ask a per-state question (how many are randomly
   // ticking, is any of them not air) can answer it once instead.
-  bool uniform() const noexcept { return bits_ == kUniformBits; }
+  bool uniform() const noexcept {
+    return bits_ == kUniformBits;
+  }
   // That value when `uniform()`; meaningless otherwise.
-  int32_t uniform_value() const noexcept { return uniform_; }
+  int32_t uniform_value() const noexcept {
+    return uniform_;
+  }
 
   // What the cells actually occupy, and whether that storage is its own mapping
   // rather than a heap block (`core/page_alloc.h`). `bytes()` is what
   // `Chunk::estimated_bytes` counts; `page_mapped()` is for the test that pins
   // the allocator's side of the bargain.
-  std::size_t bytes() const noexcept { return words_.size() * sizeof(uint64_t); }
-  bool page_mapped() const noexcept { return mc::core::buffer_is_page_mapped(bytes()); }
+  std::size_t bytes() const noexcept {
+    return words_.size() * sizeof(uint64_t);
+  }
+  bool page_mapped() const noexcept {
+    return mc::core::buffer_is_page_mapped(bytes());
+  }
 
   // The buffer's first byte, or null when the section is uniform. For the tests
   // that pin the allocator's contract — page alignment, one mapping per section —
   // and for nothing else: a caller that walks the cells through this would be
   // writing its own bit unpacker, which is the thing this type exists to keep in
   // one place.
-  const void* buffer() const noexcept { return words_.empty() ? nullptr : words_.data(); }
+  const void* buffer() const noexcept {
+    return words_.empty() ? nullptr : words_.data();
+  }
 
   // The read: one cell. No bounds check, like the `std::vector` this replaces —
   // every caller already compares the index against `size()`.
@@ -211,8 +225,7 @@ public:
       return false;
     // The container's declared width is a floor for ours, exactly as in
     // `reserve_width`: 5- and 6-bit containers live at 8 here.
-    const int width =
-        bits <= kMinBits ? kMinBits : (bits <= kMidBits ? kMidBits : kMaxBits);
+    const int width = bits <= kMinBits ? kMinBits : (bits <= kMidBits ? kMidBits : kMaxBits);
     // The common containers (4 and 8 bits, and a section whose count is a whole
     // number of longs) already hold exactly our layout, cell for cell: the disk
     // packing is "values per long, no straddling" and so is this container, and
@@ -235,8 +248,7 @@ public:
         const std::size_t cell = base + static_cast<std::size_t>(k);
         if (cell >= count)
           break;
-        write_cell(words.data(), cell, width,
-                   static_cast<int32_t>((w >> (k * bits)) & mask));
+        write_cell(words.data(), cell, width, static_cast<int32_t>((w >> (k * bits)) & mask));
       }
     }
     words_.swap(words);
@@ -252,7 +264,8 @@ public:
   // more on the way to 32. `bits_wanted` is that declared width; the storage
   // width is the smallest of ours that holds it.
   void reserve_width(int bits_wanted) {
-    const int bits = bits_wanted <= kMinBits ? kMinBits : (bits_wanted <= kMidBits ? kMidBits : kMaxBits);
+    const int bits =
+        bits_wanted <= kMinBits ? kMinBits : (bits_wanted <= kMidBits ? kMidBits : kMaxBits);
     if (count_ == 0 || (bits_ != kUniformBits && bits_ >= bits))
       return;
     if (bits_ == kUniformBits)
@@ -303,7 +316,9 @@ private:
                   ((static_cast<uint64_t>(static_cast<uint32_t>(value)) << shift) & field);
   }
 
-  uint64_t mask() const noexcept { return mask_for(bits_); }
+  uint64_t mask() const noexcept {
+    return mask_for(bits_);
+  }
 
   // Give the container a buffer at `bits`, every cell holding `fill`. Used when
   // a uniform section stops being one.

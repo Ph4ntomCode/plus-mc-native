@@ -28,11 +28,11 @@
 // stream is in the trace, in order:
 //
 //   action   <tick> <ignite|break> <x> <y> <z>            (the caller's scripted work)
-//   due      <tick> <rx> <rz> <x> <y> <z>                 (one entry, canonical order, with its region)
-//   plan     <tick> <regions> <due>                       (the region set one `run` was handed)
-//   region   <tick> <rx> <rz> <first> <last>              (the slice of this tick's `due` list that region owned)
-//   dispatch <tick> <fire|leaves|drop> <x> <y> <z>        (inside the region's block)
-//   schedule <tick> <x> <y> <z> <delay> <due>             (`Level.scheduleTick`)
+//   due      <tick> <rx> <rz> <x> <y> <z>                 (one entry, canonical order, with its
+//   region) plan     <tick> <regions> <due>                       (the region set one `run` was
+//   handed) region   <tick> <rx> <rz> <first> <last>              (the slice of this tick's `due`
+//   list that region owned) dispatch <tick> <fire|leaves|drop> <x> <y> <z>        (inside the
+//   region's block) schedule <tick> <x> <y> <z> <delay> <due>             (`Level.scheduleTick`)
 //   read     <tick> <x> <y> <z> <state>                   (`get_block`)
 //   sturdy   <tick> <x> <y> <z> <true|false>              (`is_sturdy`)
 //   light    <tick> <x> <y> <z> <level>                   (`getRawBrightness`)
@@ -171,9 +171,8 @@ const BlockStateKey& air() {
 // `entity_block_is_solid`, the session's own `is_sturdy`: this engine has no
 // collision shapes, so "not air and not a fluid" is the whole of it.
 bool solidish(std::string_view name) {
-  return name != "minecraft:air" && name != "minecraft:cave_air" &&
-         name != "minecraft:void_air" && name != "minecraft:water" && name != "minecraft:lava" &&
-         name != "minecraft:bubble_column";
+  return name != "minecraft:air" && name != "minecraft:cave_air" && name != "minecraft:void_air" &&
+         name != "minecraft:water" && name != "minecraft:lava" && name != "minecraft:bubble_column";
 }
 
 std::string canonical_state(const BlockStateKey& state) {
@@ -194,9 +193,13 @@ std::string coord(int x, int y, int z) {
 
 // ---- the region layer, spelled the way the session spells it ----------------
 
-mc::sim::RegionGrid region_grid() { return mc::sim::RegionGrid(kChunksPerRegion); }
+mc::sim::RegionGrid region_grid() {
+  return mc::sim::RegionGrid(kChunksPerRegion);
+}
 
-int chunk_of(int v) { return v >= 0 ? v / 16 : (v - 15) / 16; }
+int chunk_of(int v) {
+  return v >= 0 ? v / 16 : (v - 15) / 16;
+}
 
 // `region_of_block` (session.cpp): the region that owns a world position, which
 // is the test every partitioned dispatch makes.
@@ -264,7 +267,7 @@ void add(std::vector<Placement>* out, int x, int y, int z, const char* name,
 // scene's own initialisation. (The same helper the block-tick generator uses,
 // and for the same reason.)
 void settle_leaf_distances(std::vector<Placement>* blocks) {
-  constexpr int kNeighbours[6][3] = {{0, -1, 0}, {0, 1, 0}, {0, 0, -1},
+  constexpr int kNeighbours[6][3] = {{0, -1, 0}, {0, 1, 0},  {0, 0, -1},
                                      {0, 0, 1},  {-1, 0, 0}, {1, 0, 0}};
   auto distance_at = [blocks](int x, int y, int z) {
     for (const Placement& p : *blocks) {
@@ -371,16 +374,21 @@ std::vector<RecordedRun> build_runs() {
   std::vector<RecordedRun> runs;
   runs.push_back(
       RecordedRun{"one_fire", "platform", 128, 1, false, true, {{0, true, 2, kAirY, 2}}});
-  runs.push_back(RecordedRun{"four_regions", "regions", 64, 4, false, true,
+  runs.push_back(RecordedRun{"four_regions",
+                             "regions",
+                             64,
+                             4,
+                             false,
+                             true,
                              {{0, true, 8, kAirY, 8},
                               {0, true, 40, kAirY, 8},
                               {0, true, 8, kAirY, 40},
                               {0, true, 40, kAirY, 40}}});
   runs.push_back(RecordedRun{"chop", "canopy", 12, 4, true, true, {{0, false, 31, kAirY, 0}}});
-  runs.push_back(RecordedRun{"stale", "platform", 48, 1, true, true,
-                             {{0, true, 2, kAirY, 2}, {4, false, 2, kAirY, 2}}});
-  runs.push_back(RecordedRun{"edge", "edge", 120, 4, false, false,
-                             {{0, true, 30, kAirY, 0}, {0, true, 34, kAirY, 0}}});
+  runs.push_back(RecordedRun{
+      "stale", "platform", 48, 1, true, true, {{0, true, 2, kAirY, 2}, {4, false, 2, kAirY, 2}}});
+  runs.push_back(RecordedRun{
+      "edge", "edge", 120, 4, false, false, {{0, true, 30, kAirY, 0}, {0, true, 34, kAirY, 0}}});
   return runs;
 }
 
@@ -437,7 +445,8 @@ void count_row(RunResult* result, const std::string& row) {
   } else if (kind == "dispatch") {
     ++result->dispatches;
     const size_t second = row.find('\t', first + 1);
-    const size_t third = second == std::string::npos ? std::string::npos : row.find('\t', second + 1);
+    const size_t third =
+        second == std::string::npos ? std::string::npos : row.find('\t', second + 1);
     const std::string_view arm(row.data() + second + 1, third - second - 1);
     if (arm == "drop")
       ++result->drops;
@@ -513,7 +522,7 @@ RunResult run_scene(int64_t seed, const RecordedRun& run, const std::vector<Plac
   std::vector<std::pair<BlockTickPos, std::pair<int, int64_t>>> last_schedule;
   std::mutex schedule_mutex;
   auto remember_schedule = [&last_schedule, &schedule_mutex](const BlockTickPos& pos, int at,
-                                                              int64_t due) {
+                                                             int64_t due) {
     std::lock_guard<std::mutex> lock(schedule_mutex);
     for (auto& entry : last_schedule)
       if (entry.first == pos) {
@@ -544,8 +553,8 @@ RunResult run_scene(int64_t seed, const RecordedRun& run, const std::vector<Plac
                        coord(action.x, action.y, action.z));
     const mc::sim::RegionPos region = region_of(grid, action.x, action.z);
     mc::sim::RegionRandom random;
-    random.seed(mc::sim::region_tick_seed(static_cast<uint64_t>(seed) ^ kFireSeedSalt, region,
-                                          tick));
+    random.seed(
+        mc::sim::region_tick_seed(static_cast<uint64_t>(seed) ^ kFireSeedSalt, region, tick));
     auto action_next_int = [&random, &push](int bound) {
       const int value = random.next_int(bound);
       push("draw i", std::to_string(bound) + "\t" + std::to_string(value));
@@ -572,10 +581,10 @@ RunResult run_scene(int64_t seed, const RecordedRun& run, const std::vector<Plac
     RandomTickLevel action_tick_level;
     action_tick_level.get_block = action_get;
     action_tick_level.schedule_tick = action_schedule;
-    action_tick_level.set_block =
-        [&action_set](int x, int y, int z, const BlockStateKey& state, bool notify) {
-          action_set(x, y, z, state, notify);
-        };
+    action_tick_level.set_block = [&action_set](int x, int y, int z, const BlockStateKey& state,
+                                                bool notify) {
+      action_set(x, y, z, state, notify);
+    };
     FireLevel action_level;
     action_level.get_block = action_get;
     action_level.is_sturdy = [&raw_get, &push](int x, int y, int z) {
@@ -584,23 +593,20 @@ RunResult run_scene(int64_t seed, const RecordedRun& run, const std::vector<Plac
       return sturdy;
     };
     action_level.schedule_tick = action_schedule;
-    action_level.set_block =
-        [&action_set](int x, int y, int z, const BlockStateKey& state, bool notify) {
-          action_set(x, y, z, state, notify);
-        };
-    action_set = [&raw_get, &raw_set, &push,
-                  &action_tick_level](int x, int y, int z, const BlockStateKey& state,
-                                      bool notify) {
+    action_level.set_block = [&action_set](int x, int y, int z, const BlockStateKey& state,
+                                           bool notify) { action_set(x, y, z, state, notify); };
+    action_set = [&raw_get, &raw_set, &push, &action_tick_level](
+                     int x, int y, int z, const BlockStateKey& state, bool notify) {
       const BlockStateKey old = raw_get(x, y, z); // the adapter's own read, not a rule's
       raw_set(x, y, z, state);
-      push("write", coord(x, y, z) + "\t" + canonical_state(state) + "\t" +
-                        (notify ? "true" : "false"));
+      push("write",
+           coord(x, y, z) + "\t" + canonical_state(state) + "\t" + (notify ? "true" : "false"));
       if (notify && old.name != state.name)
         mc::world::leaves_notify_neighbours_of_change(action_tick_level, x, y, z, state);
     };
     if (action.ignite) {
-      const BlockStateKey state = mc::world::fire_placement_state(action_level, action.x,
-                                                                  action.y, action.z);
+      const BlockStateKey state =
+          mc::world::fire_placement_state(action_level, action.x, action.y, action.z);
       action_set(action.x, action.y, action.z, state, /*notify=*/true);
       if (state.name == mc::world::kFireBlock)
         action_schedule(action.x, action.y, action.z,
@@ -690,127 +696,122 @@ RunResult run_scene(int64_t seed, const RecordedRun& run, const std::vector<Plac
     // order a function of the world rather than of which lane finished first.
     std::vector<std::vector<std::string>> rows_by_region(regions.size());
     if (!regions.empty()) {
-      const std::function<void(mc::sim::RegionPos, unsigned)> work =
-          [&](mc::sim::RegionPos region, unsigned /*lane*/) {
-            size_t index = regions.size();
-            for (size_t i = 0; i < regions.size(); ++i)
-              if (regions[i].rx == region.rx && regions[i].rz == region.rz) {
-                index = i;
-                break;
-              }
-            if (index == regions.size())
-              return; // the scheduler runs the list it was handed
-            std::vector<std::string>& out = rows_by_region[index];
-            auto push_region = [&out, &tick](const char* kind, const std::string& body) {
-              out.push_back(std::string(kind) + "\t" + std::to_string(tick) + "\t" + body);
-            };
-            // The region's own stream for this tick: the modelled `RandomSource`
-            // (see the header on why it is the region's and not the lane's).
-            mc::sim::RegionRandom random;
-            random.seed(mc::sim::region_tick_seed(
-                static_cast<uint64_t>(seed) ^ kFireSeedSalt, region, tick));
-            const FireRandom fire_random{
-                [&random, &push_region](int bound) {
-                  const int value = random.next_int(bound);
-                  push_region("draw i", std::to_string(bound) + "\t" + std::to_string(value));
-                  return value;
-                },
-                [&random, &push_region]() {
-                  const float value = random.next_float();
-                  char text[64];
-                  std::snprintf(text, sizeof(text), "%.6f", static_cast<double>(value));
-                  push_region("draw u", text);
-                  return value;
-                }};
+      const std::function<void(mc::sim::RegionPos, unsigned)> work = [&](mc::sim::RegionPos region,
+                                                                         unsigned /*lane*/) {
+        size_t index = regions.size();
+        for (size_t i = 0; i < regions.size(); ++i)
+          if (regions[i].rx == region.rx && regions[i].rz == region.rz) {
+            index = i;
+            break;
+          }
+        if (index == regions.size())
+          return; // the scheduler runs the list it was handed
+        std::vector<std::string>& out = rows_by_region[index];
+        auto push_region = [&out, &tick](const char* kind, const std::string& body) {
+          out.push_back(std::string(kind) + "\t" + std::to_string(tick) + "\t" + body);
+        };
+        // The region's own stream for this tick: the modelled `RandomSource`
+        // (see the header on why it is the region's and not the lane's).
+        mc::sim::RegionRandom random;
+        random.seed(
+            mc::sim::region_tick_seed(static_cast<uint64_t>(seed) ^ kFireSeedSalt, region, tick));
+        const FireRandom fire_random{
+            [&random, &push_region](int bound) {
+              const int value = random.next_int(bound);
+              push_region("draw i", std::to_string(bound) + "\t" + std::to_string(value));
+              return value;
+            },
+            [&random, &push_region]() {
+              const float value = random.next_float();
+              char text[64];
+              std::snprintf(text, sizeof(text), "%.6f", static_cast<double>(value));
+              push_region("draw u", text);
+              return value;
+            }};
 
-            // `Level.scheduleTick`: into the one queue (under its own lock, the
-            // way `schedule_block_tick` takes `g_block_ticks_mutex`) and into
-            // this region's rows.
-            auto schedule_tick = [&queue, &queue_mutex, &remember_schedule, &push_region,
-                                  &tick](int x, int y, int z, int delay) {
-              int64_t now = 0;
-              {
-                std::lock_guard<std::mutex> lock(queue_mutex);
-                now = queue.now();
-                queue.schedule(x, y, z, delay);
-              }
-              const int64_t due = now + (delay > 0 ? delay : 1);
-              push_region("schedule", coord(x, y, z) + "\t" + std::to_string(delay) + "\t" +
-                                           std::to_string(due));
-              remember_schedule(BlockTickPos{x, y, z}, tick, due);
-            };
-            auto get_block = [&raw_get, &push_region](int x, int y, int z) {
-              const BlockStateKey state = raw_get(x, y, z);
-              push_region("read", coord(x, y, z) + "\t" + canonical_state(state));
-              return state;
-            };
-            auto is_sturdy = [&raw_get, &push_region](int x, int y, int z) {
-              const bool sturdy = solidish(raw_get(x, y, z).name);
-              push_region("sturdy", coord(x, y, z) + "\t" + (sturdy ? "true" : "false"));
-              return sturdy;
-            };
+        // `Level.scheduleTick`: into the one queue (under its own lock, the
+        // way `schedule_block_tick` takes `g_block_ticks_mutex`) and into
+        // this region's rows.
+        auto schedule_tick = [&queue, &queue_mutex, &remember_schedule, &push_region,
+                              &tick](int x, int y, int z, int delay) {
+          int64_t now = 0;
+          {
+            std::lock_guard<std::mutex> lock(queue_mutex);
+            now = queue.now();
+            queue.schedule(x, y, z, delay);
+          }
+          const int64_t due = now + (delay > 0 ? delay : 1);
+          push_region("schedule",
+                      coord(x, y, z) + "\t" + std::to_string(delay) + "\t" + std::to_string(due));
+          remember_schedule(BlockTickPos{x, y, z}, tick, due);
+        };
+        auto get_block = [&raw_get, &push_region](int x, int y, int z) {
+          const BlockStateKey state = raw_get(x, y, z);
+          push_region("read", coord(x, y, z) + "\t" + canonical_state(state));
+          return state;
+        };
+        auto is_sturdy = [&raw_get, &push_region](int x, int y, int z) {
+          const bool sturdy = solidish(raw_get(x, y, z).name);
+          push_region("sturdy", coord(x, y, z) + "\t" + (sturdy ? "true" : "false"));
+          return sturdy;
+        };
 
-            std::function<void(int, int, int, const BlockStateKey&, bool)> set_block;
-            RandomTickLevel tick_level;
-            tick_level.get_block = get_block;
-            tick_level.schedule_tick = schedule_tick;
-            tick_level.raw_brightness = [&push_region](int x, int y, int z) {
-              push_region("light", coord(x, y, z) + "\t15"); // no light engine: full sky
-              return 15;
-            };
-            tick_level.drop_resources = [&push_region](int x, int y, int z,
-                                                       const BlockStateKey& state) {
-              push_region("item", coord(x, y, z) + "\t" + canonical_state(state));
-            };
-            tick_level.set_block = [&set_block](int x, int y, int z, const BlockStateKey& state,
-                                                bool notify) {
-              set_block(x, y, z, state, notify);
-            };
-            FireLevel fire_level;
-            fire_level.get_block = get_block;
-            fire_level.is_sturdy = is_sturdy;
-            fire_level.schedule_tick = schedule_tick;
-            fire_level.set_block = [&set_block](int x, int y, int z, const BlockStateKey& state,
-                                                bool notify) {
-              set_block(x, y, z, state, notify);
-            };
-            fire_level.prime_tnt = [&push_region](int x, int y, int z) {
-              push_region("prime", coord(x, y, z));
-            };
-            // The session's `set_block` adapter, minus the client broadcast and
-            // the redstone fan-out, neither of which schedules a block tick or
-            // changes a cell a fire or a leaf reads. The one neighbour reaction
-            // it keeps is the leaf one: a notify write that really changed the
-            // block tells the adjacent leaves to re-derive their distance, which
-            // is `Level.setBlock(..., 3)`'s leaf half.
-            set_block = [&raw_get, &raw_set, &push_region,
-                         &tick_level](int x, int y, int z, const BlockStateKey& state,
-                                      bool notify) {
-              const BlockStateKey old = raw_get(x, y, z); // the adapter's own read
-              raw_set(x, y, z, state);
-              push_region("write", coord(x, y, z) + "\t" + canonical_state(state) + "\t" +
-                                       (notify ? "true" : "false"));
-              if (notify && old.name != state.name)
-                mc::world::leaves_notify_neighbours_of_change(tick_level, x, y, z, state);
-            };
+        std::function<void(int, int, int, const BlockStateKey&, bool)> set_block;
+        RandomTickLevel tick_level;
+        tick_level.get_block = get_block;
+        tick_level.schedule_tick = schedule_tick;
+        tick_level.raw_brightness = [&push_region](int x, int y, int z) {
+          push_region("light", coord(x, y, z) + "\t15"); // no light engine: full sky
+          return 15;
+        };
+        tick_level.drop_resources = [&push_region](int x, int y, int z,
+                                                   const BlockStateKey& state) {
+          push_region("item", coord(x, y, z) + "\t" + canonical_state(state));
+        };
+        tick_level.set_block = [&set_block](int x, int y, int z, const BlockStateKey& state,
+                                            bool notify) { set_block(x, y, z, state, notify); };
+        FireLevel fire_level;
+        fire_level.get_block = get_block;
+        fire_level.is_sturdy = is_sturdy;
+        fire_level.schedule_tick = schedule_tick;
+        fire_level.set_block = [&set_block](int x, int y, int z, const BlockStateKey& state,
+                                            bool notify) { set_block(x, y, z, state, notify); };
+        fire_level.prime_tnt = [&push_region](int x, int y, int z) {
+          push_region("prime", coord(x, y, z));
+        };
+        // The session's `set_block` adapter, minus the client broadcast and
+        // the redstone fan-out, neither of which schedules a block tick or
+        // changes a cell a fire or a leaf reads. The one neighbour reaction
+        // it keeps is the leaf one: a notify write that really changed the
+        // block tells the adjacent leaves to re-derive their distance, which
+        // is `Level.setBlock(..., 3)`'s leaf half.
+        set_block = [&raw_get, &raw_set, &push_region,
+                     &tick_level](int x, int y, int z, const BlockStateKey& state, bool notify) {
+          const BlockStateKey old = raw_get(x, y, z); // the adapter's own read
+          raw_set(x, y, z, state);
+          push_region("write", coord(x, y, z) + "\t" + canonical_state(state) + "\t" +
+                                   (notify ? "true" : "false"));
+          if (notify && old.name != state.name)
+            mc::world::leaves_notify_neighbours_of_change(tick_level, x, y, z, state);
+        };
 
-            // `run_block_tick_position`'s shape: what is standing there *now*
-            // decides. The read in front of it is the dispatch's own check, and
-            // it is a row like any other rule's read.
-            for (size_t p = ranges[index].first; p < ranges[index].second; ++p) {
-              const BlockTickPos& pos = drained[p];
-              const BlockStateKey state = get_block(pos.x, pos.y, pos.z);
-              if (mc::world::fire_is_fire(state)) {
-                push_region("dispatch", std::string("fire\t") + coord(pos.x, pos.y, pos.z));
-                mc::world::fire_tick(fire_level, fire_random, kDifficulty, pos.x, pos.y, pos.z);
-              } else if (mc::world::leaves_is_leaves(state.name)) {
-                push_region("dispatch", std::string("leaves\t") + coord(pos.x, pos.y, pos.z));
-                mc::world::leaves_scheduled_tick(tick_level, state, pos.x, pos.y, pos.z);
-              } else {
-                push_region("dispatch", std::string("drop\t") + coord(pos.x, pos.y, pos.z));
-              }
-            }
-          };
+        // `run_block_tick_position`'s shape: what is standing there *now*
+        // decides. The read in front of it is the dispatch's own check, and
+        // it is a row like any other rule's read.
+        for (size_t p = ranges[index].first; p < ranges[index].second; ++p) {
+          const BlockTickPos& pos = drained[p];
+          const BlockStateKey state = get_block(pos.x, pos.y, pos.z);
+          if (mc::world::fire_is_fire(state)) {
+            push_region("dispatch", std::string("fire\t") + coord(pos.x, pos.y, pos.z));
+            mc::world::fire_tick(fire_level, fire_random, kDifficulty, pos.x, pos.y, pos.z);
+          } else if (mc::world::leaves_is_leaves(state.name)) {
+            push_region("dispatch", std::string("leaves\t") + coord(pos.x, pos.y, pos.z));
+            mc::world::leaves_scheduled_tick(tick_level, state, pos.x, pos.y, pos.z);
+          } else {
+            push_region("dispatch", std::string("drop\t") + coord(pos.x, pos.y, pos.z));
+          }
+        }
+      };
       scheduler.run(regions, work);
     }
 
@@ -887,8 +888,8 @@ RunResult run_scene(int64_t seed, const RecordedRun& run, const std::vector<Plac
   if (result.due < static_cast<size_t>(run.min_due)) {
     char message[256];
     std::snprintf(message, sizeof(message),
-                  "run '%s': %zu drains, and this run exists for at least %d", run.name,
-                  result.due, run.min_due);
+                  "run '%s': %zu drains, and this run exists for at least %d", run.name, result.due,
+                  run.min_due);
     violation(message);
   }
   if (result.plans != result.drained_ticks) {
@@ -920,40 +921,39 @@ const Scene* find_scene(const std::vector<Scene>& scenes, const char* name) {
 std::string meta_text(int64_t seed, const std::vector<RecordedRun>& runs,
                       const std::vector<RunResult>& results) {
   std::string text;
-  text +=
-      "# Phase 5 ordered item 3 follow-up: the region-parallel scheduled-tick loop's\n"
-      "# golden run parameters.\n"
-      "#\n"
-      "# NOT a vanilla dump: what a fire schedules is `30 + nextInt(10)` from a\n"
-      "# `RandomSource` whose state belongs to the server, and the partition is this\n"
-      "# engine's. `ctest -R region_tick` replays every row below through the real\n"
-      "# `BlockTickQueue`, the real canonical sort and the real `RegionScheduler`,\n"
-      "# dispatching each region's range through `run_block_tick_position`'s shape,\n"
-      "# and compares the whole trace line for line — so an entry sorted into the\n"
-      "# wrong region, a range that swallowed a neighbour's work or a dispatch in the\n"
-      "# queue's raw order cannot land. `tests/fixtures/block_tick` owns the same\n"
-      "# queue on the serial arm and the rules' own streams; this pin owns the\n"
-      "# partition.\n"
-      "#\n"
-      "# `ticks` is how many world ticks the run advanced the queue through (one\n"
-      "# `advance()` each), `lanes` the lane count the checked-in trace came from\n"
-      "# (the parallel arm for every `laneStable yes` run, one lane for the run that\n"
-      "# crosses a region boundary) and `laneStable` whether the trace at one lane\n"
-      "# and at four lanes must be identical — it is required of every run whose work\n"
-      "# cannot cross a boundary inside one tick, and the `edge` run is the one that\n"
-      "# can, where the difference is the residue docs/PHASE5.md §5 documents and the\n"
-      "# tool prints rather than pins.\n"
-      "#\n"
-      "# `schedules`/`due`/`plans`/`regionRows`/`dispatches`/`drops`/`writes`/`reads`/\n"
-      "# `draws`/`units`/`states` are the counts of those trace rows, `maxRegions` the\n"
-      "# largest region set one tick planned, `endNow`/`endPending`/`endChunks` the\n"
-      "# queue's own state after the last tick and `worldHash` the whole world's FNV-1a\n"
-      "# over the box the run touched (the A/B's correctness half: the two lane counts\n"
-      "# leave the same world). `rows` is the trace's length.\n"
-      "#\n"
-      "# seed\trun\tscene\tticks\tlanes\tlaneStable\tschedules\tdue\tplans\tregionRows"
-      "\tdispatches\tdrops\twrites\treads\tdraws\tunits\tstates\tmaxRegions\tendNow"
-      "\tendPending\tendChunks\tworldHash\trows\n";
+  text += "# Phase 5 ordered item 3 follow-up: the region-parallel scheduled-tick loop's\n"
+          "# golden run parameters.\n"
+          "#\n"
+          "# NOT a vanilla dump: what a fire schedules is `30 + nextInt(10)` from a\n"
+          "# `RandomSource` whose state belongs to the server, and the partition is this\n"
+          "# engine's. `ctest -R region_tick` replays every row below through the real\n"
+          "# `BlockTickQueue`, the real canonical sort and the real `RegionScheduler`,\n"
+          "# dispatching each region's range through `run_block_tick_position`'s shape,\n"
+          "# and compares the whole trace line for line — so an entry sorted into the\n"
+          "# wrong region, a range that swallowed a neighbour's work or a dispatch in the\n"
+          "# queue's raw order cannot land. `tests/fixtures/block_tick` owns the same\n"
+          "# queue on the serial arm and the rules' own streams; this pin owns the\n"
+          "# partition.\n"
+          "#\n"
+          "# `ticks` is how many world ticks the run advanced the queue through (one\n"
+          "# `advance()` each), `lanes` the lane count the checked-in trace came from\n"
+          "# (the parallel arm for every `laneStable yes` run, one lane for the run that\n"
+          "# crosses a region boundary) and `laneStable` whether the trace at one lane\n"
+          "# and at four lanes must be identical — it is required of every run whose work\n"
+          "# cannot cross a boundary inside one tick, and the `edge` run is the one that\n"
+          "# can, where the difference is the residue docs/PHASE5.md §5 documents and the\n"
+          "# tool prints rather than pins.\n"
+          "#\n"
+          "# `schedules`/`due`/`plans`/`regionRows`/`dispatches`/`drops`/`writes`/`reads`/\n"
+          "# `draws`/`units`/`states` are the counts of those trace rows, `maxRegions` the\n"
+          "# largest region set one tick planned, `endNow`/`endPending`/`endChunks` the\n"
+          "# queue's own state after the last tick and `worldHash` the whole world's FNV-1a\n"
+          "# over the box the run touched (the A/B's correctness half: the two lane counts\n"
+          "# leave the same world). `rows` is the trace's length.\n"
+          "#\n"
+          "# seed\trun\tscene\tticks\tlanes\tlaneStable\tschedules\tdue\tplans\tregionRows"
+          "\tdispatches\tdrops\twrites\treads\tdraws\tunits\tstates\tmaxRegions\tendNow"
+          "\tendPending\tendChunks\tworldHash\trows\n";
   for (size_t i = 0; i < runs.size(); ++i) {
     const RunResult& result = results[i];
     char line[768];
@@ -1033,27 +1033,26 @@ std::string trace_text(int64_t seed, const RecordedRun& run, const RunResult& re
   text += ", ";
   text += std::to_string(result.lanes_used);
   text += " lane(s).\n";
-  text +=
-      "#\n"
-      "# NOT a vanilla dump (see region_tick_meta.tsv): every row is one thing the\n"
-      "# partition, the rule or the caller did, in order, with the tick it happened in.\n"
-      "# `action` is the caller's own scripted work (see region_tick_actions.tsv). A\n"
-      "# tick's rows are: the `due` rows — every entry that tick drained, in the\n"
-      "# canonical order the region arm sorts them into (owning region, then x, y, z),\n"
-      "# each row naming its region; the `plan` row, the number of regions and entries\n"
-      "# one `RegionScheduler::run` was handed; then one block per region, in canonical\n"
-      "# region order: a `region` row naming the region and the slice of this tick's\n"
-      "# `due` list it owned, followed by that region's own rows in the order its lane\n"
-      "# did them (`dispatch` — which arm the entry took, fire, leaves or drop — and\n"
-      "# everything the rule then logged: `schedule`, `read`, `sturdy`, `light`,\n"
-      "# `write`, `item`, `prime`, `draw i`, `draw u`); and finally the `state` row, the\n"
-      "# queue's own clock, pending count, chunk count and this tick's region count. The\n"
-      "# lanes themselves are not in the trace: the recorded order is the canonical one,\n"
-      "# assembled after the barrier, because the lane assignment is the scheduler's own\n"
-      "# contract and not the loop's. The `world` row closes the trace with the whole\n"
-      "# world's hash.\n"
-      "#\n"
-      "# kind\ttick\t...\n";
+  text += "#\n"
+          "# NOT a vanilla dump (see region_tick_meta.tsv): every row is one thing the\n"
+          "# partition, the rule or the caller did, in order, with the tick it happened in.\n"
+          "# `action` is the caller's own scripted work (see region_tick_actions.tsv). A\n"
+          "# tick's rows are: the `due` rows — every entry that tick drained, in the\n"
+          "# canonical order the region arm sorts them into (owning region, then x, y, z),\n"
+          "# each row naming its region; the `plan` row, the number of regions and entries\n"
+          "# one `RegionScheduler::run` was handed; then one block per region, in canonical\n"
+          "# region order: a `region` row naming the region and the slice of this tick's\n"
+          "# `due` list it owned, followed by that region's own rows in the order its lane\n"
+          "# did them (`dispatch` — which arm the entry took, fire, leaves or drop — and\n"
+          "# everything the rule then logged: `schedule`, `read`, `sturdy`, `light`,\n"
+          "# `write`, `item`, `prime`, `draw i`, `draw u`); and finally the `state` row, the\n"
+          "# queue's own clock, pending count, chunk count and this tick's region count. The\n"
+          "# lanes themselves are not in the trace: the recorded order is the canonical one,\n"
+          "# assembled after the barrier, because the lane assignment is the scheduler's own\n"
+          "# contract and not the loop's. The `world` row closes the trace with the whole\n"
+          "# world's hash.\n"
+          "#\n"
+          "# kind\ttick\t...\n";
   for (const std::string& row : result.rows)
     text += row + "\n";
   return text;
@@ -1192,10 +1191,9 @@ int main(int argc, char** argv) {
     changed |= diff_text("region_tick_scene.tsv", scene_path, scene);
     changed |= diff_text("region_tick_actions.tsv", actions_path, actions);
     for (size_t i = 0; i < runs.size(); ++i)
-      changed |= diff_text(std::string("region_tick_seed") + std::to_string(seed) + "_" +
-                               runs[i].name + ".tsv",
-                           trace_path(dir, seed, runs[i].name),
-                           trace_text(seed, runs[i], results[i]));
+      changed |= diff_text(
+          std::string("region_tick_seed") + std::to_string(seed) + "_" + runs[i].name + ".tsv",
+          trace_path(dir, seed, runs[i].name), trace_text(seed, runs[i], results[i]));
     if (!changed) {
       std::printf("summary: in sync with this run's output\n");
       return 0;
@@ -1209,9 +1207,8 @@ int main(int argc, char** argv) {
     const char* path;
     const std::string* text;
   };
-  const File files[] = {{meta_path.c_str(), &meta},
-                        {scene_path.c_str(), &scene},
-                        {actions_path.c_str(), &actions}};
+  const File files[] = {
+      {meta_path.c_str(), &meta}, {scene_path.c_str(), &scene}, {actions_path.c_str(), &actions}};
   for (const File& file : files) {
     std::FILE* handle = std::fopen(file.path, "w");
     if (handle == nullptr) {

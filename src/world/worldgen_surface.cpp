@@ -262,8 +262,7 @@ struct ChunkBiomeManager {
     // down a column (y decreases by one, the parent is a 4-block cell). The
     // last answer is therefore kept like the fiddle offsets are: one compare on
     // the hit path, no eight-corner distance loop, no biome lookup.
-    if (result_valid_ && result_x_ == parent_x && result_y_ == parent_y &&
-        result_z_ == parent_z)
+    if (result_valid_ && result_x_ == parent_x && result_y_ == parent_y && result_z_ == parent_z)
       return result_;
     const double fract_x = static_cast<double>(abs_x & 3) / 4.0;
     const double fract_y = static_cast<double>(abs_y & 3) / 4.0;
@@ -1451,8 +1450,8 @@ struct TopMaterialState {
 
   bool at(int32_t block_x, int32_t block_y, int32_t block_z, bool under_fluid, uint8_t* out) {
     context.update_xz(block_x, block_z);
-    context.update_y(1, 1,
-                     under_fluid ? block_y + 1 : std::numeric_limits<int32_t>::min(), block_y);
+    context.update_y(1, 1, under_fluid ? block_y + 1 : std::numeric_limits<int32_t>::min(),
+                     block_y);
     const std::optional<uint8_t> state = rules->try_apply(context, block_x, block_y, block_z);
     if (!state.has_value())
       return false;
@@ -1498,8 +1497,8 @@ WgSurfaceTopMaterial::WgSurfaceTopMaterial(const WgRandomState& state, int64_t s
 
 WgSurfaceTopMaterial::~WgSurfaceTopMaterial() = default;
 
-bool WgSurfaceTopMaterial::at(int32_t block_x, int32_t block_y, int32_t block_z,
-                              bool under_fluid, uint8_t* out) {
+bool WgSurfaceTopMaterial::at(int32_t block_x, int32_t block_y, int32_t block_z, bool under_fluid,
+                              uint8_t* out) {
   return impl_->state.at(block_x, block_y, block_z, under_fluid, out);
 }
 
@@ -1541,8 +1540,8 @@ const WgSurfaceState& wg_surface_state(uint8_t code) {
   return kSurfaceStates[code < kWgSurfaceBlockCount ? code : 0];
 }
 
-void wg_apply_overworld_surface(const WgRandomState& state, int64_t seed, const WgSurfaceChunk& chunk,
-                                const WgSurfaceRuleTree* rules) {
+void wg_apply_overworld_surface(const WgRandomState& state, int64_t seed,
+                                const WgSurfaceChunk& chunk, const WgSurfaceRuleTree* rules) {
   apply_surface(state, seed, chunk, rules);
 }
 

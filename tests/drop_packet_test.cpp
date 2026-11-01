@@ -286,8 +286,7 @@ int main() {
   expect_bytes("remove_entities bytes", remove, want_remove);
 
   if (g_failures == 0) {
-    std::printf(
-        "PASS: drop-packet\t(add entity + set entity data + orb packets byte layout)\n");
+    std::printf("PASS: drop-packet\t(add entity + set entity data + orb packets byte layout)\n");
     return 0;
   }
   std::printf("%d drop-packet check(s) failed\n", g_failures);

@@ -133,8 +133,8 @@ bool tick_primed_tnt(PrimedTnt& tnt, const TntEnvironment& env) {
   return tnt.fuse <= 0;
 }
 
-std::vector<BlockPosKey> explosion_blocks(const ExplosionLevel& level, double center_x, double center_y,
-                                          double center_z, float radius) {
+std::vector<BlockPosKey> explosion_blocks(const ExplosionLevel& level, double center_x,
+                                          double center_y, double center_z, float radius) {
   std::set<BlockPosKey> blown;
   if (!level.get_block)
     return {};
@@ -142,8 +142,8 @@ std::vector<BlockPosKey> explosion_blocks(const ExplosionLevel& level, double ce
     for (int yy = 0; yy < kExplosionRaySamples; ++yy) {
       for (int zz = 0; zz < kExplosionRaySamples; ++zz) {
         // Only the shell of the 16^3 cube casts a ray.
-        if (xx != 0 && xx != kExplosionRaySamples - 1 && yy != 0 && yy != kExplosionRaySamples - 1 &&
-            zz != 0 && zz != kExplosionRaySamples - 1)
+        if (xx != 0 && xx != kExplosionRaySamples - 1 && yy != 0 &&
+            yy != kExplosionRaySamples - 1 && zz != 0 && zz != kExplosionRaySamples - 1)
           continue;
         const double scale = 1.0 / (kExplosionRaySamples - 1);
         double xd = xx * scale * 2.0 - 1.0;
@@ -193,10 +193,10 @@ void explosion_shuffle(std::vector<BlockPosKey>& blocks, const std::function<int
     std::swap(blocks[static_cast<size_t>(i - 1)], blocks[static_cast<size_t>(next_int(i))]);
 }
 
-float explosion_seen_percent(double min_x, double min_y, double min_z, double max_x, double max_y,
-                             double max_z, double center_x, double center_y, double center_z,
-                             const std::function<bool(double, double, double, double, double,
-                                                      double)>& clip_miss) {
+float explosion_seen_percent(
+    double min_x, double min_y, double min_z, double max_x, double max_y, double max_z,
+    double center_x, double center_y, double center_z,
+    const std::function<bool(double, double, double, double, double, double)>& clip_miss) {
   const double xs = 1.0 / ((max_x - min_x) * 2.0 + 1.0);
   const double ys = 1.0 / ((max_y - min_y) * 2.0 + 1.0);
   const double zs = 1.0 / ((max_z - min_z) * 2.0 + 1.0);
@@ -228,9 +228,10 @@ float explosion_entity_damage(float radius, double distance_sqr, float exposure)
   return static_cast<float>((power * power + power) / 2.0 * 7.0 * double_radius + 1.0);
 }
 
-ExplosionPush explosion_knockback(double center_x, double center_y, double center_z, double origin_x,
-                                  double origin_y, double origin_z, double distance_sqr,
-                                  float radius, float exposure, double knockback_resistance) {
+ExplosionPush explosion_knockback(double center_x, double center_y, double center_z,
+                                  double origin_x, double origin_y, double origin_z,
+                                  double distance_sqr, float radius, float exposure,
+                                  double knockback_resistance) {
   const double dx = origin_x - center_x;
   const double dy = origin_y - center_y;
   const double dz = origin_z - center_z;

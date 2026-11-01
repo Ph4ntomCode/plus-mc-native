@@ -65,9 +65,8 @@ inline std::vector<uint8_t> make_item_entity_data(int32_t eid, int32_t item_id, 
 // byte), which is what vanilla sends for a spawn's first update; there is no
 // entity physics yet, so the entity rests where it spawned.
 inline std::vector<uint8_t> make_entity_spawn(int32_t eid, const uint8_t uuid[16],
-                                              uint32_t entity_type_id, double x, double y,
-                                              double z, double vx = 0.0, double vy = 0.0,
-                                              double vz = 0.0) {
+                                              uint32_t entity_type_id, double x, double y, double z,
+                                              double vx = 0.0, double vy = 0.0, double vz = 0.0) {
   mc::net::Writer w;
   w.varint(static_cast<uint32_t>(mc::protocol::kPlaySpawnEntityId));
   w.varint(static_cast<uint32_t>(eid));
@@ -122,9 +121,10 @@ inline std::vector<uint8_t> make_experience_orb_data(int32_t eid, int32_t value)
 // Add Entity for an experience orb, carrying the launch velocity ExperienceOrb's
 // constructor gives it (the client integrates from there).
 inline std::vector<uint8_t> make_experience_orb_spawn(int32_t eid, const uint8_t uuid[16], double x,
-                                                     double y, double z, double vx = 0.0,
-                                                     double vy = 0.0, double vz = 0.0) {
-  return make_entity_spawn(eid, uuid, mc::protocol::kExperienceOrbEntityTypeId, x, y, z, vx, vy, vz);
+                                                      double y, double z, double vx = 0.0,
+                                                      double vy = 0.0, double vz = 0.0) {
+  return make_entity_spawn(eid, uuid, mc::protocol::kExperienceOrbEntityTypeId, x, y, z, vx, vy,
+                           vz);
 }
 
 // sync_entity_position (0x23, ClientboundEntityPositionSyncPacket): the
@@ -316,8 +316,8 @@ inline uint8_t pack_degrees(float degrees) {
 // degrees). The velocity is an LpVec3 like the item and orb spawns.
 inline std::vector<uint8_t> make_mob_spawn(int32_t eid, const uint8_t uuid[16],
                                            uint32_t entity_type_id, double x, double y, double z,
-                                           float yaw, float pitch, float head_yaw,
-                                           double vx = 0.0, double vy = 0.0, double vz = 0.0) {
+                                           float yaw, float pitch, float head_yaw, double vx = 0.0,
+                                           double vy = 0.0, double vz = 0.0) {
   mc::net::Writer w;
   w.varint(static_cast<uint32_t>(mc::protocol::kPlaySpawnEntityId));
   w.varint(static_cast<uint32_t>(eid));
@@ -455,8 +455,8 @@ constexpr uint32_t kBlockStateSerializerId = 8;
 inline std::vector<uint8_t> make_primed_tnt_spawn(int32_t eid, const uint8_t uuid[16], double x,
                                                   double y, double z, double vx, double vy,
                                                   double vz) {
-  return make_mob_spawn(eid, uuid, mc::protocol::kPrimedTntEntityTypeId, x, y, z, 0.0f, 0.0f,
-                        0.0f, vx, vy, vz);
+  return make_mob_spawn(eid, uuid, mc::protocol::kPrimedTntEntityTypeId, x, y, z, 0.0f, 0.0f, 0.0f,
+                        vx, vy, vz);
 }
 
 // Set Entity Data carrying a primed TNT's fuse and its block state, which is
@@ -500,9 +500,9 @@ constexpr uint8_t kThrowableItemStackIndex = 8;
 // distance), and that is what the client orients the bottle with — the layout is
 // the one make_mob_spawn writes, so it delegates rather than repeating it.
 inline std::vector<uint8_t> make_potion_spawn(int32_t eid, const uint8_t uuid[16],
-                                             uint32_t entity_type_id, double x, double y, double z,
-                                             float yaw, float pitch, double vx, double vy,
-                                             double vz) {
+                                              uint32_t entity_type_id, double x, double y, double z,
+                                              float yaw, float pitch, double vx, double vy,
+                                              double vz) {
   return make_mob_spawn(eid, uuid, entity_type_id, x, y, z, yaw, pitch, yaw, vx, vy, vz);
 }
 
@@ -644,8 +644,8 @@ inline std::vector<uint8_t> make_cloud_data(int32_t eid, float radius, bool wait
 // that type's own payload. One writer, because a packet that carries this list
 // beside other values (the join burst, or the ambience byte `make_effect_data`
 // writes with it) has to write exactly what the list alone would be.
-inline void write_effect_particles_entry(
-    mc::net::Writer& w, const std::vector<mc::world::EffectParticle>& particles) {
+inline void write_effect_particles_entry(mc::net::Writer& w,
+                                         const std::vector<mc::world::EffectParticle>& particles) {
   w.u8(kLivingEntityEffectParticlesIndex);
   w.varint(kParticlesSerializerId);
   w.varint(static_cast<uint32_t>(particles.size()));
@@ -682,10 +682,10 @@ inline void write_effect_ambience_entry(mc::net::Writer& w, bool ambience) {
 // `send_ambience` is false when vanilla did not write it at all — the list's
 // take-down runs on an empty set, and `removeEffectParticles` sets the list
 // alone, so a client keeps the last answer a non-empty set gave.
-inline std::vector<uint8_t> make_effect_data(
-    int32_t eid, bool send_particles,
-    const std::vector<mc::world::EffectParticle>& particles, bool send_ambience,
-    bool ambience) {
+inline std::vector<uint8_t>
+make_effect_data(int32_t eid, bool send_particles,
+                 const std::vector<mc::world::EffectParticle>& particles, bool send_ambience,
+                 bool ambience) {
   mc::net::Writer w;
   w.varint(static_cast<uint32_t>(mc::protocol::kPlaySetEntityDataId));
   w.varint(static_cast<uint32_t>(eid));
@@ -812,9 +812,9 @@ inline void write_item_cost(mc::net::Writer& w, const mc::world::TradeCost& cost
   w.varint(0); // DataComponentExactPredicate: no expected components
 }
 
-inline std::vector<uint8_t> make_merchant_offers(
-    int container_id, const std::vector<mc::world::MerchantOffer>& offers, int villager_level,
-    int villager_xp, bool show_progress, bool can_restock) {
+inline std::vector<uint8_t>
+make_merchant_offers(int container_id, const std::vector<mc::world::MerchantOffer>& offers,
+                     int villager_level, int villager_xp, bool show_progress, bool can_restock) {
   mc::net::Writer w;
   w.varint(static_cast<uint32_t>(mc::protocol::kPlayMerchantOffersId));
   w.varint(static_cast<uint32_t>(container_id));
@@ -870,8 +870,8 @@ inline std::vector<uint8_t> make_set_health(float health, int32_t food, float sa
 // which is what makes a fresh effect blend in but a refreshed one not.
 inline std::vector<uint8_t> make_update_mob_effect(int32_t eid, int32_t effect_id,
                                                    int32_t amplifier, int32_t duration,
-                                                   bool ambient, bool visible,
-                                                   bool show_icon, bool blend) {
+                                                   bool ambient, bool visible, bool show_icon,
+                                                   bool blend) {
   uint8_t flags = 0;
   if (ambient)
     flags |= mc::protocol::kMobEffectFlagAmbient;
@@ -1189,8 +1189,8 @@ inline std::vector<uint8_t> make_light_update(int cx, int cz, const mc::world::C
       data = is_sky ? &section.sky_light : &section.block_light;
     }
     const bool empty = data == nullptr || !*data || all_zero(**data);
-    std::vector<uint64_t>& mask = is_sky ? (empty ? sky_empty : sky_real)
-                                         : (empty ? block_empty : block_real);
+    std::vector<uint64_t>& mask =
+        is_sky ? (empty ? sky_empty : sky_real) : (empty ? block_empty : block_real);
     mask[static_cast<size_t>(slot / 64)] |= (1ULL << (slot % 64));
     if (!empty)
       (is_sky ? sky_arrays : block_arrays).push_back(&**data);

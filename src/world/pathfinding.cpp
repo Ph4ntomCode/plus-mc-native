@@ -17,8 +17,7 @@ namespace {
 // The eight horizontal directions, orthogonals first so a tie between a straight
 // step and a diagonal one prefers the straight one (which keeps a mob's path
 // from zig-zagging when both cost the same).
-constexpr int kDirs[8][2] = {{1, 0},  {-1, 0}, {0, 1},  {0, -1},
-                             {1, 1},  {1, -1}, {-1, 1}, {-1, -1}};
+constexpr int kDirs[8][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {1, -1}, {-1, 1}, {-1, -1}};
 
 // Three 21-bit coordinates packed into one 64-bit key; the world is far smaller
 // than +- 1 048 576 blocks in every axis. Used for both the node table and the
@@ -192,8 +191,24 @@ struct OpenEntry {
   double g = 0.0;
   double h = 0.0;
   NavCell cell{};
+  // A total order, not just `f > other.f`. Equal-cost paths are common (the
+  // eight directions and the 1.0 / 1.41421356 step costs produce many ties),
+  // and the heap's tie order is unspecified: libstdc++ and libc++ pop the same
+  // equal-f entries in different orders, which changes which shortest path is
+  // returned. The remaining fields make the winner unique, so the path shape
+  // no longer depends on the standard library's heap implementation.
   bool operator>(const OpenEntry& other) const {
-    return f > other.f;
+    if (f != other.f)
+      return f > other.f;
+    if (h != other.h)
+      return h > other.h;
+    if (g != other.g)
+      return g > other.g;
+    if (cell.x != other.cell.x)
+      return cell.x > other.cell.x;
+    if (cell.y != other.cell.y)
+      return cell.y > other.cell.y;
+    return cell.z > other.cell.z;
   }
 };
 
@@ -380,8 +395,8 @@ NavCell nav_nearest_walkable(const NavCell& cell, const NavEnvironment& env, int
   return nearest_walkable(cell, env, radius, blocked, headroom_for(env), nullptr);
 }
 
-NavPath find_path(const NavCell& from, const NavCell& to, const NavEnvironment& env,
-                  bool* reached, int max_nodes) {
+NavPath find_path(const NavCell& from, const NavCell& to, const NavEnvironment& env, bool* reached,
+                  int max_nodes) {
   if (reached)
     *reached = false;
   NavPath path;
@@ -413,7 +428,9 @@ NavPath find_path(const NavCell& from, const NavCell& to, const NavEnvironment& 
   scratch.in_use = true;
   const struct ScratchRelease {
     SearchScratch* scratch;
-    ~ScratchRelease() { scratch->in_use = false; }
+    ~ScratchRelease() {
+      scratch->in_use = false;
+    }
   } scratch_release{&scratch};
   scratch.begin_search();
   auto& heap = scratch.heap;
@@ -433,8 +450,8 @@ NavPath find_path(const NavCell& from, const NavCell& to, const NavEnvironment& 
   int visited = 0;
 
   while (!heap.empty() && visited < max_nodes) {
-    // The same pop a `std::priority_queue` would do: the least `f` comes off
-    // the back, so the pop order and every tie are unchanged.
+    // The same pop a `std::priority_queue` would do: the least entry (by the
+    // total order above) comes off the back.
     std::pop_heap(heap.begin(), heap.end(), open_greater);
     const OpenEntry top = heap.back();
     heap.pop_back();

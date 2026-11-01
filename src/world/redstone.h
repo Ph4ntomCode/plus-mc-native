@@ -44,11 +44,9 @@ struct RedstoneUpdate {
   int x = 0, y = 0, z = 0, power = 0;
 };
 std::vector<RedstoneUpdate> recompute_redstone_component(
-    int origin_x, int origin_y, int origin_z,
-    const std::function<bool(int, int, int)>& is_wire,
+    int origin_x, int origin_y, int origin_z, const std::function<bool(int, int, int)>& is_wire,
     const std::function<int(int, int, int)>& source_signal,
-    const std::function<int(int, int, int)>& current_power,
-    int max_nodes = 4096);
+    const std::function<int(int, int, int)>& current_power, int max_nodes = 4096);
 
 // Applies the live block-state part of redstone after a block mutation, and
 // returns the wire cells whose power it moved. The relaxation itself belongs to
@@ -60,10 +58,10 @@ std::vector<RedstoneUpdate> recompute_redstone_component(
 // client notification; the callback is injected so the graph stays testable
 // without a server/session. The returned cells are the ones an after-write hook
 // owes a neighbour pass.
-std::vector<RedstoneUpdate> update_redstone_area(
-    const std::function<BlockStateKey(int, int, int)>& get,
-    const std::function<void(int, int, int, const BlockStateKey&)>& write,
-    int x, int y, int z, int max_nodes = 4096);
+std::vector<RedstoneUpdate>
+update_redstone_area(const std::function<BlockStateKey(int, int, int)>& get,
+                     const std::function<void(int, int, int, const BlockStateKey&)>& write, int x,
+                     int y, int z, int max_nodes = 4096);
 
 // ---- the two redstone gates -------------------------------------------------
 //
@@ -84,8 +82,9 @@ int redstone_gate_tick_delay(const BlockStateKey& state);
 
 // The state a due gate tick writes, or nullopt when the gate already agrees with
 // its inputs (or a repeater is locked).
-std::optional<BlockStateKey> redstone_gate_next_state(
-    const std::function<BlockStateKey(int, int, int)>& get, int x, int y, int z);
+std::optional<BlockStateKey>
+redstone_gate_next_state(const std::function<BlockStateKey(int, int, int)>& get, int x, int y,
+                         int z);
 
 // `ComparatorBlock.getOutputSignal`: the comparator's 0..15 answer.
 int redstone_comparator_output(const std::function<BlockStateKey(int, int, int)>& get, int x, int y,
@@ -93,6 +92,7 @@ int redstone_comparator_output(const std::function<BlockStateKey(int, int, int)>
 
 // `Level.getBestNeighborSignal` for one cell: the strongest signal its six
 // neighbours hand it.
-int redstone_signal_into(const std::function<BlockStateKey(int, int, int)>& get, int x, int y, int z);
+int redstone_signal_into(const std::function<BlockStateKey(int, int, int)>& get, int x, int y,
+                         int z);
 
 } // namespace mc::world

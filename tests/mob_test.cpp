@@ -691,7 +691,7 @@ void test_hostile_chase_and_attack() {
   CHECK(perceived_distance_sqr(mobs[0], env.players[0]) <=
         attack_reach_sqr(mobs[0], env.players[0]));
   CHECK(mobs[0].x < env.players[0].x);
-  CHECK(attacks > 3);       // 200 ticks / 20-tick interval
+  CHECK(attacks > 3); // 200 ticks / 20-tick interval
   CHECK(first_attack_tick >= 0 && first_attack_tick < 100);
 
   // The melee interval is 20 ticks: no two attacks closer than that.
@@ -1094,8 +1094,8 @@ void test_despawn_scan_order() {
     e.players.clear();
     const int count = static_cast<int>(next() * 7.0);
     for (int i = 0; i < count; ++i) {
-      MobPlayer p = player_at(m.x + (next() - 0.5) * 300.0, 1.0, m.z + (next() - 0.5) * 300.0,
-                              true, 200 + i);
+      MobPlayer p =
+          player_at(m.x + (next() - 0.5) * 300.0, 1.0, m.z + (next() - 0.5) * 300.0, true, 200 + i);
       p.spectator = (i == 0 && count > 1 && next() < 0.3);
       e.players.push_back(p);
     }
@@ -1116,15 +1116,15 @@ void test_despawn_scan_order() {
     }
     const MobCategoryStats& stats = mob_category_stats(m.type->category);
     const bool removes = (m.type->flags & kMobNoFarDespawn) == 0;
-    const double despawn_sqr = static_cast<double>(stats.despawn_distance) *
-                               static_cast<double>(stats.despawn_distance);
+    const double despawn_sqr =
+        static_cast<double>(stats.despawn_distance) * static_cast<double>(stats.despawn_distance);
     const double no_despawn_sqr = static_cast<double>(stats.no_despawn_distance) *
                                   static_cast<double>(stats.no_despawn_distance);
     const int before = m.no_action_time;
-    const bool expected_discard = !m.persistence_required && nearest >= 0.0 &&
-                                  nearest > despawn_sqr && removes;
-    const bool expected_draw = !m.persistence_required && !expected_discard && nearest >= 0.0 &&
-                               before > kMobDespawnTicks;
+    const bool expected_discard =
+        !m.persistence_required && nearest >= 0.0 && nearest > despawn_sqr && removes;
+    const bool expected_draw =
+        !m.persistence_required && !expected_discard && nearest >= 0.0 && before > kMobDespawnTicks;
     const bool discarded = check_despawn(m, e);
     CHECK_EQ(discarded, expected_discard);
     CHECK_EQ(used, expected_draw ? 1 : 0);
@@ -1648,8 +1648,8 @@ void test_breeding() {
     if (!run.reports.back().births.empty()) {
       breed_tick = i;
       const MobBirth& born = run.reports.back().births[0];
-      initiator_before = born.parent_entity_id == first_before.entity_id ? first_before
-                                                                        : second_before;
+      initiator_before =
+          born.parent_entity_id == first_before.entity_id ? first_before : second_before;
     }
   }
   CHECK(breed_tick >= 0);
@@ -2155,8 +2155,8 @@ void test_follow_parent_stop_leaves_the_path() {
     reacquired = mobs[0].goal == MobGoal::FollowParent;
   }
   CHECK(reacquired);
-  CHECK(furthest > 2.0);  // it really walked the inherited path out
-  CHECK(furthest < 5.6);  // and it is the three-block line that ended the walk
+  CHECK(furthest > 2.0); // it really walked the inherited path out
+  CHECK(furthest < 5.6); // and it is the three-block line that ended the walk
 }
 
 void test_place_nudges_a_mob_off_a_rim() {

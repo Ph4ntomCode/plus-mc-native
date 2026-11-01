@@ -9,8 +9,8 @@
 #include <functional>
 #include <iterator>
 #include <list>
-#include <string>
 #include <map>
+#include <string>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -23,13 +23,19 @@ enum class FluidKind : uint8_t { Empty, Water, Lava };
 
 struct FluidState {
   FluidKind kind = FluidKind::Empty;
-  int amount = 0;       // 0..9; source and falling water/lava are 9
+  int amount = 0; // 0..9; source and falling water/lava are 9
   bool falling = false;
   bool operator==(const FluidState&) const = default;
 
-  bool empty() const { return kind == FluidKind::Empty || amount <= 0; }
-  bool source() const { return !empty() && amount == 9 && !falling; }
-  float own_height() const { return static_cast<float>(amount) / 9.0f; }
+  bool empty() const {
+    return kind == FluidKind::Empty || amount <= 0;
+  }
+  bool source() const {
+    return !empty() && amount == 9 && !falling;
+  }
+  float own_height() const {
+    return static_cast<float>(amount) / 9.0f;
+  }
   // FlowingFluid.getHeight: a full cell with the same fluid above is full.
   float height(const FluidState& above) const {
     return !empty() && above.kind == kind ? 1.0f : own_height();
@@ -41,7 +47,10 @@ BlockStateKey fluid_block_state(FluidKind kind, int amount, bool falling = false
 
 // The cached voxel height used by Fluid.getShape. A full source with the same
 // fluid above occupies a full cube; other states are a box from y=0 to height.
-struct FluidShape { float min_y = 0.0f; float max_y = 0.0f; };
+struct FluidShape {
+  float min_y = 0.0f;
+  float max_y = 0.0f;
+};
 FluidShape fluid_shape(const FluidState& state, const FluidState& above);
 
 // Vanilla's horizontal loss: water drops one level, lava two in the overworld.
@@ -60,14 +69,20 @@ struct FluidLevel {
 // remain centralized.
 void fluid_tick(FluidLevel& level, FluidKind kind, int x, int y, int z);
 
-struct FluidTickPos { int x = 0, y = 0, z = 0; bool operator==(const FluidTickPos&) const = default; };
+struct FluidTickPos {
+  int x = 0, y = 0, z = 0;
+  bool operator==(const FluidTickPos&) const = default;
+};
 
 class FluidTickQueue {
 public:
   void schedule(int x, int y, int z, FluidKind kind, int delay);
   std::vector<std::pair<FluidKind, FluidTickPos>> advance();
   size_t size() const;
-  int64_t now() const { return now_; }
+  int64_t now() const {
+    return now_;
+  }
+
 private:
   struct Pending;
   // Insertion-ordered per chunk: delivery walks map order, then list order —

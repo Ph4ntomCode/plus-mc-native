@@ -16,9 +16,9 @@ namespace mc::world {
 namespace {
 
 constexpr const char* kProfessionNames[] = {
-    "none",       "armorer", "butcher",       "cartographer", "cleric",
-    "farmer",     "fisherman", "fletcher",    "leatherworker", "librarian",
-    "mason",      "nitwit",  "shepherd",      "toolsmith",    "weaponsmith",
+    "none",   "armorer",   "butcher",  "cartographer",  "cleric",
+    "farmer", "fisherman", "fletcher", "leatherworker", "librarian",
+    "mason",  "nitwit",    "shepherd", "toolsmith",     "weaponsmith",
 };
 
 constexpr const char* kTypeNames[] = {"desert", "jungle", "plains", "savanna",
@@ -86,8 +86,8 @@ int MerchantOffer::modified_cost_count(const TradeCost& cost) const {
   // `Mth.floor((float)(basePrice * this.demand) * this.priceMultiplier)`: the
   // int product is cast to float first, then scaled.
   const int base = cost.count;
-  const int demand_diff =
-      std::max(0, static_cast<int>(std::floor(static_cast<float>(base * demand) * price_multiplier)));
+  const int demand_diff = std::max(
+      0, static_cast<int>(std::floor(static_cast<float>(base * demand) * price_multiplier)));
   const int max_stack = ItemRegistry::instance().max_stack_size(cost.item);
   return std::clamp(base + demand_diff + special_price_diff, 1, max_stack);
 }
@@ -105,8 +105,7 @@ ItemStack MerchantOffer::cost_b_stack() const {
 bool MerchantOffer::satisfied_by(const ItemStack& buy_a, const ItemStack& buy_b) const {
   // `ItemCost.test` compares the item and the components predicate; the
   // predicate is empty for every row here, so item equality is the whole test.
-  if (buy_a.item != cost_a.item || buy_a.empty() ||
-      buy_a.count < modified_cost_count(cost_a))
+  if (buy_a.item != cost_a.item || buy_a.empty() || buy_a.count < modified_cost_count(cost_a))
     return false;
   if (has_cost_b)
     return buy_b.item == cost_b.item && buy_b.count >= cost_b.count;
@@ -272,11 +271,10 @@ void add_offers_from_trade_set(uint8_t profession, int level, uint8_t type,
 // (villager, level), advanceable and reproducible in a test.
 std::function<double()> villager_rng(int32_t entity_id, int level) {
   const uint64_t mixed = (static_cast<uint64_t>(static_cast<uint32_t>(entity_id)) << 32) ^
-                         static_cast<uint64_t>(static_cast<uint32_t>(level)) ^ 0x9E3779B97F4A7C15ull;
+                         static_cast<uint64_t>(static_cast<uint32_t>(level)) ^
+                         0x9E3779B97F4A7C15ull;
   auto engine = std::make_shared<std::mt19937_64>(mixed);
-  return [engine] {
-    return static_cast<double>((*engine)() >> 11) * (1.0 / 9007199254740992.0);
-  };
+  return [engine] { return static_cast<double>((*engine)() >> 11) * (1.0 / 9007199254740992.0); };
 }
 
 void ensure_villager_offers(VillagerState* villager, int32_t entity_id) {

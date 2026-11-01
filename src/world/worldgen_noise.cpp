@@ -26,9 +26,8 @@ namespace {
 // `SimplexNoise.GRADIENT`. Note the last four entries repeat earlier
 // directions — that is the real table, not a typo.
 constexpr int32_t kGradient[16][3] = {
-    {1, 1, 0},   {-1, 1, 0},  {1, -1, 0}, {-1, -1, 0}, {1, 0, 1},   {-1, 0, 1},
-    {1, 0, -1},  {-1, 0, -1}, {0, 1, 1},  {0, -1, 1},  {0, 1, -1},  {0, -1, -1},
-    {1, 1, 0},   {0, -1, 1},  {-1, 1, 0}, {0, -1, -1},
+    {1, 1, 0}, {-1, 1, 0}, {1, -1, 0}, {-1, -1, 0}, {1, 0, 1}, {-1, 0, 1}, {1, 0, -1}, {-1, 0, -1},
+    {0, 1, 1}, {0, -1, 1}, {0, 1, -1}, {0, -1, -1}, {1, 1, 0}, {0, -1, 1}, {-1, 1, 0}, {0, -1, -1},
 };
 
 inline double gradient_dot(int32_t hash, double x, double y, double z) {
@@ -50,9 +49,11 @@ inline double amplitude_at(const double* amplitudes, int index) {
   return amplitudes != nullptr ? amplitudes[index] : 0.0;
 }
 
-}  // namespace
+} // namespace
 
-void wg_skip_octave(WgRandom& random) { random.consume_count(262); }
+void wg_skip_octave(WgRandom& random) {
+  random.consume_count(262);
+}
 
 void WgImprovedNoise::init(WgRandom& random) {
   xo_ = random.next_double() * 256.0;
@@ -87,9 +88,9 @@ double WgImprovedNoise::noise(double _x, double _y, double _z, double y_scale,
   double yr_fudge = 0.0;
   if (y_scale != 0.0) {
     const double fudge_limit = (y_fudge >= 0.0 && y_fudge < yr) ? y_fudge : yr;
-    yr_fudge = static_cast<double>(wg_lfloor(fudge_limit / y_scale +
-                                             static_cast<double>(1.0e-7f))) *
-               y_scale;
+    yr_fudge =
+        static_cast<double>(wg_lfloor(fudge_limit / y_scale + static_cast<double>(1.0e-7f))) *
+        y_scale;
   }
   return sample_and_lerp(xf, yf, zf, xr, yr - yr_fudge, zr, yr);
 }
@@ -129,7 +130,8 @@ WgPerlinNoise::WgPerlinNoise(WgRandom& random, int32_t first_octave, const doubl
   if (use_new_initialization) {
     WgPositionalFactory positional = random.fork_positional();
     for (int i = 0; i < count; ++i) {
-      if (amplitude_at(amplitudes, i) == 0.0) continue;
+      if (amplitude_at(amplitudes, i) == 0.0)
+        continue;
       const int32_t octave = first_octave + i;
       WgRandom octave_random = positional.from_hash_of("octave_" + std::to_string(octave));
       levels_[static_cast<size_t>(i)].init(octave_random);
@@ -161,8 +163,7 @@ WgPerlinNoise::WgPerlinNoise(WgRandom& random, int32_t first_octave, const doubl
     }
   }
   lowest_freq_input_factor_ = std::pow(2.0, -zero_octave_index);
-  lowest_freq_value_factor_ =
-      std::pow(2.0, count - 1) / (std::pow(2.0, count) - 1.0);
+  lowest_freq_value_factor_ = std::pow(2.0, count - 1) / (std::pow(2.0, count) - 1.0);
 }
 
 double WgPerlinNoise::get_value(double x, double y, double z, double y_scale,
@@ -172,10 +173,8 @@ double WgPerlinNoise::get_value(double x, double y, double z, double y_scale,
   double value_factor = lowest_freq_value_factor_;
   for (int i = 0; i < count_; ++i) {
     if (present_[static_cast<size_t>(i)]) {
-      const double noise_value =
-          levels_[static_cast<size_t>(i)].noise(wrap(x * factor), wrap(y * factor),
-                                                wrap(z * factor), y_scale * factor,
-                                                y_fudge * factor);
+      const double noise_value = levels_[static_cast<size_t>(i)].noise(
+          wrap(x * factor), wrap(y * factor), wrap(z * factor), y_scale * factor, y_fudge * factor);
       value += amplitudes_[static_cast<size_t>(i)] * noise_value * value_factor;
     }
     factor *= 2.0;
@@ -186,9 +185,9 @@ double WgPerlinNoise::get_value(double x, double y, double z, double y_scale,
 
 const WgImprovedNoise* WgPerlinNoise::octave_noise(int i) const {
   const int index = count_ - 1 - i;
-  if (index < 0 || index >= count_) return nullptr;
-  return present_[static_cast<size_t>(index)] != 0 ? &levels_[static_cast<size_t>(index)]
-                                                   : nullptr;
+  if (index < 0 || index >= count_)
+    return nullptr;
+  return present_[static_cast<size_t>(index)] != 0 ? &levels_[static_cast<size_t>(index)] : nullptr;
 }
 
 double WgPerlinNoise::wrap(double x) {
@@ -199,9 +198,10 @@ double WgPerlinNoise::wrap(double x) {
   // essentially every octave takes — and it removes the division and the floor
   // the old form paid three times per octave. Larger coordinates take the same
   // guarded fold as before.
-  constexpr double kWrapCell = 3.3554432e7;  // 2^25, as in `PerlinNoise.wrap`
+  constexpr double kWrapCell = 3.3554432e7; // 2^25, as in `PerlinNoise.wrap`
   constexpr double kHalfCell = kWrapCell / 2.0;
-  if (x > -kHalfCell && x < kHalfCell) return x;
+  if (x > -kHalfCell && x < kHalfCell)
+    return x;
   return x - static_cast<double>(wg_lfloor(x / kWrapCell + 0.5)) * kWrapCell;
 }
 
@@ -212,7 +212,8 @@ void WgNormalNoise::init(WgRandom& random, int32_t first_octave, const double* a
   int32_t min_octave = std::numeric_limits<int32_t>::max();
   int32_t max_octave = std::numeric_limits<int32_t>::min();
   for (int i = 0; i < count; ++i) {
-    if (amplitude_at(amplitudes, i) == 0.0) continue;
+    if (amplitude_at(amplitudes, i) == 0.0)
+      continue;
     min_octave = std::min(min_octave, static_cast<int32_t>(i));
     max_octave = std::max(max_octave, static_cast<int32_t>(i));
   }
@@ -329,11 +330,12 @@ inline double simplex_corner(int32_t index, double x, double y, double z, double
     return 0.0;
   t *= t;
   const int32_t* g = kGradient[index];
-  return t * t * (static_cast<double>(g[0]) * x + static_cast<double>(g[1]) * y +
-                  static_cast<double>(g[2]) * z);
+  return t * t *
+         (static_cast<double>(g[0]) * x + static_cast<double>(g[1]) * y +
+          static_cast<double>(g[2]) * z);
 }
 
-}  // namespace
+} // namespace
 
 void WgSimplexNoise::init(WgLegacyRandom& random) {
   xo_ = random.next_double() * 256.0;
@@ -419,8 +421,7 @@ void WgPerlinSimplexNoise::init(WgLegacyRandom& random, const int32_t* octaves, 
   // seeded off the zero octave's origin; none of the three `Biome` noises use
   // that shape (both sets here top out at octave 0).
   highest_freq_input_factor_ = std::pow(2.0, static_cast<double>(high_freq_octaves));
-  highest_freq_value_factor_ =
-      1.0 / (std::pow(2.0, static_cast<double>(total)) - 1.0);
+  highest_freq_value_factor_ = 1.0 / (std::pow(2.0, static_cast<double>(total)) - 1.0);
 }
 
 double WgPerlinSimplexNoise::get_value(double x, double y) const {
@@ -437,4 +438,4 @@ double WgPerlinSimplexNoise::get_value(double x, double y) const {
   return value;
 }
 
-}  // namespace mc::world
+} // namespace mc::world

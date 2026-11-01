@@ -103,9 +103,9 @@ constexpr int kStonecutterSelectedRecipeDataSlot = 0;
 constexpr int kMerchantPaymentSlots = 2;
 constexpr int kMerchantPaymentFirstSlot = 0;
 constexpr int kMerchantResultSlot = 2;
-constexpr int kMerchantMenuMainFirstSlot = kMerchantResultSlot + 1;                // 3
+constexpr int kMerchantMenuMainFirstSlot = kMerchantResultSlot + 1;                   // 3
 constexpr int kMerchantMenuHotbarFirstSlot = kMerchantMenuMainFirstSlot + kMainSlots; // 30
-constexpr int kMerchantMenuSize = kMerchantMenuHotbarFirstSlot + kHotbarSlots;      // 39
+constexpr int kMerchantMenuSize = kMerchantMenuHotbarFirstSlot + kHotbarSlots;        // 39
 constexpr int kMenuMerchantTypeId = 19;
 
 // --- furnace family menu (AbstractFurnaceMenu) ------------------------------
@@ -117,9 +117,9 @@ constexpr int kMenuMerchantTypeId = 19;
 constexpr int kFurnaceInputSlot = 0;
 constexpr int kFurnaceFuelSlot = 1;
 constexpr int kFurnaceResultSlot = 2;
-constexpr int kFurnaceMenuMainFirstSlot = kFurnaceResultSlot + 1;                    // 3
-constexpr int kFurnaceMenuHotbarFirstSlot = kFurnaceMenuMainFirstSlot + kMainSlots;  // 30
-constexpr int kFurnaceMenuSize = kFurnaceMenuHotbarFirstSlot + kHotbarSlots;         // 39
+constexpr int kFurnaceMenuMainFirstSlot = kFurnaceResultSlot + 1;                   // 3
+constexpr int kFurnaceMenuHotbarFirstSlot = kFurnaceMenuMainFirstSlot + kMainSlots; // 30
+constexpr int kFurnaceMenuSize = kFurnaceMenuHotbarFirstSlot + kHotbarSlots;        // 39
 // AbstractFurnaceMenu.DATA_COUNT = 4, in the block entity's ContainerData order:
 // flame ticks remaining, flame total, cooking ticks spent, cooking total. The
 // last two are the progress-bar pair the client draws.
@@ -137,10 +137,10 @@ constexpr int kFurnaceDataCookingTotal = 3;
 constexpr int kBrewingBottleSlots = 3;
 constexpr int kBrewingIngredientSlot = 3;
 constexpr int kBrewingFuelSlot = 4;
-constexpr int kBrewingSlotCount = kBrewingFuelSlot + 1;                              // 5
-constexpr int kBrewingMenuMainFirstSlot = kBrewingSlotCount;                         // 5
-constexpr int kBrewingMenuHotbarFirstSlot = kBrewingMenuMainFirstSlot + kMainSlots;  // 32
-constexpr int kBrewingMenuSize = kBrewingMenuHotbarFirstSlot + kHotbarSlots;         // 41
+constexpr int kBrewingSlotCount = kBrewingFuelSlot + 1;                             // 5
+constexpr int kBrewingMenuMainFirstSlot = kBrewingSlotCount;                        // 5
+constexpr int kBrewingMenuHotbarFirstSlot = kBrewingMenuMainFirstSlot + kMainSlots; // 32
+constexpr int kBrewingMenuSize = kBrewingMenuHotbarFirstSlot + kHotbarSlots;        // 41
 // BrewingStandMenu.DATA_COUNT = 2, in the block entity's ContainerData order:
 // the brew ticks remaining (0..400) and the fuel *uses* remaining (0..20).
 constexpr int kBrewingDataCount = 2;

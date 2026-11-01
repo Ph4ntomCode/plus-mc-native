@@ -61,7 +61,7 @@ static int failures = 0;
   do {                                                                                             \
     const long long va = static_cast<long long>(a), vb = static_cast<long long>(b);                \
     if (va != vb) {                                                                                \
-      std::fprintf(stderr, "FAIL %s:%d: %s == %lld, want %lld\n", __FILE__, __LINE__, #a, va, vb);  \
+      std::fprintf(stderr, "FAIL %s:%d: %s == %lld, want %lld\n", __FILE__, __LINE__, #a, va, vb); \
       ++failures;                                                                                  \
     }                                                                                              \
   } while (0)
@@ -295,9 +295,9 @@ void test_placement_state() {
   // Neither: the five connection properties answer whether that neighbour burns.
   {
     TestWorld w;
-    w.put("minecraft:oak_planks", 1, 64, 0);  // east
-    w.put("minecraft:oak_planks", 0, 64, 1);  // south
-    w.put("minecraft:oak_planks", 0, 65, 0);  // up
+    w.put("minecraft:oak_planks", 1, 64, 0); // east
+    w.put("minecraft:oak_planks", 0, 64, 1); // south
+    w.put("minecraft:oak_planks", 0, 65, 0); // up
     const BlockStateKey state = fire_placement_state(w.make(), 0, 64, 0);
     CHECK(state.name == "minecraft:fire");
     CHECK_STR(block_property(state.properties, "up"), "true");
@@ -346,7 +346,7 @@ void test_survival_and_placement_check() {
 
 void test_douse_geometry() {
   // `Direction`'s ordinals as the wire numbers them.
-  static const int kExpected[6][3] = {{0, -1, 0}, {0, 1, 0}, {0, 0, -1},
+  static const int kExpected[6][3] = {{0, -1, 0}, {0, 1, 0},  {0, 0, -1},
                                       {0, 0, 1},  {-1, 0, 0}, {1, 0, 0}};
   for (int face = 0; face < 6; ++face) {
     int dx = 99, dy = 99, dz = 99;
@@ -384,8 +384,7 @@ void test_douse_kinds() {
         DouseKind::kCampfire);
   CHECK(fire_douse_kind(block("minecraft:soul_campfire", "lit=true")) == DouseKind::kCampfire);
   // An unlit campfire is *not* a douse: `CampfireBlock.isLitCampfire`.
-  CHECK(fire_douse_kind(block("minecraft:campfire", "facing=north,lit=false")) ==
-        DouseKind::kNone);
+  CHECK(fire_douse_kind(block("minecraft:campfire", "facing=north,lit=false")) == DouseKind::kNone);
   CHECK(fire_douse_kind(block("minecraft:candle", "candles=1,lit=true")) == DouseKind::kCandle);
   CHECK(fire_douse_kind(block("minecraft:white_candle_cake", "lit=true")) == DouseKind::kCandle);
   CHECK(fire_douse_kind(block("minecraft:candle", "candles=1,lit=false")) == DouseKind::kNone);
@@ -396,9 +395,8 @@ void test_douse_kinds() {
   CHECK(fire_douse_kind(block("minecraft:cake", "bites=0")) == DouseKind::kNone);
 
   // `state.setValue(LIT, false)` keeps every other property.
-  const BlockStateKey doused =
-      fire_doused_state(block("minecraft:campfire",
-                              "facing=north,lit=true,signal_fire=false,waterlogged=false"));
+  const BlockStateKey doused = fire_doused_state(
+      block("minecraft:campfire", "facing=north,lit=true,signal_fire=false,waterlogged=false"));
   CHECK(doused.name == "minecraft:campfire");
   CHECK_STR(block_property(doused.properties, "lit"), "false");
   CHECK_STR(block_property(doused.properties, "facing"), "north");
@@ -595,8 +593,8 @@ void test_block_tick_queue() {
   queue.schedule(0, 64, 0, 3);
   CHECK_EQ(queue.size(), 1u);
   CHECK_EQ(queue.chunk_count(), 1u);
-  CHECK(queue.advance().empty()); // now = 1
-  CHECK(queue.advance().empty()); // now = 2
+  CHECK(queue.advance().empty());                  // now = 1
+  CHECK(queue.advance().empty());                  // now = 2
   std::vector<BlockTickPos> due = queue.advance(); // now = 3
   CHECK_EQ(due.size(), 1u);
   CHECK((due[0] == BlockTickPos{0, 64, 0}));
@@ -605,10 +603,10 @@ void test_block_tick_queue() {
 
   // One pending entry per position: a re-schedule rewrites the due time rather
   // than stacking a second tick (`LevelChunkTicks.schedule`).
-  queue.schedule(0, 64, 0, 5);  // due 8
-  queue.schedule(0, 64, 0, 2);  // due 5 wins
+  queue.schedule(0, 64, 0, 5); // due 8
+  queue.schedule(0, 64, 0, 2); // due 5 wins
   CHECK_EQ(queue.size(), 1u);
-  CHECK(queue.advance().empty()); // now = 4
+  CHECK(queue.advance().empty());       // now = 4
   CHECK_EQ(queue.advance().size(), 1u); // now = 5
 
   // ...and the buckets really are per chunk: two positions 20 apart in x land in
@@ -760,16 +758,14 @@ void test_fire_tick_spreads_into_a_flammable_neighbour() {
   // The first eight draws are the reschedule, the age roll and the six burn-out
   // rolls: all high, so every one of them fails and the plank survives. Every
   // draw after that is 0, which clears the spread odds.
-  fire_tick(level,
-            scripted_rng({99, 99, 99, 99, 99, 99, 99, 99}, 0), kDifficultyNormal, 0, 64, 0);
+  fire_tick(level, scripted_rng({99, 99, 99, 99, 99, 99, 99, 99}, 0), kDifficultyNormal, 0, 64, 0);
   // The plank was *not* consumed...
   CHECK_STR(w.at(1, 64, 0).name, std::string("minecraft:oak_planks"));
   // ...and the fire jumped into one of the empty cells beside the plank (all of
   // which are inside the tick's -1..1 x -1..1 z -1..4 y box).
-  const bool spread = w.at(1, 63, 0).name == "minecraft:fire" ||
-                      w.at(1, 65, 0).name == "minecraft:fire" ||
-                      w.at(1, 64, -1).name == "minecraft:fire" ||
-                      w.at(1, 64, 1).name == "minecraft:fire";
+  const bool spread =
+      w.at(1, 63, 0).name == "minecraft:fire" || w.at(1, 65, 0).name == "minecraft:fire" ||
+      w.at(1, 64, -1).name == "minecraft:fire" || w.at(1, 64, 1).name == "minecraft:fire";
   CHECK(spread);
   CHECK(w.fire_cells() > 1);
   // Nothing spreads when nothing nearby is flammable: the fire survives (a

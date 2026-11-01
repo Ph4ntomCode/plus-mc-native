@@ -18,8 +18,8 @@ CombatAttack player_attack(const MeleeSwing& swing) {
   // Player.canCriticalAttack: a fall the player is still in, not on the ground,
   // not sprinting and not mobility-restricted (Blindness). MeleeSwing names the
   // three clauses of its eight this engine cannot answer.
-  out.critical = out.fully_charged && swing.falling && !swing.on_ground &&
-                 !swing.sprinting && !swing.mobility_restricted;
+  out.critical = out.fully_charged && swing.falling && !swing.on_ground && !swing.sprinting &&
+                 !swing.mobility_restricted;
   out.sweep_ratio = swing.enchants.sweep_ratio;
   // MaceItem.canSmashAttack: the *weapon's* gate, and only the mace has one. It
   // is read here rather than by the session so that the bonus, the damage type
@@ -30,11 +30,9 @@ CombatAttack player_attack(const MeleeSwing& swing) {
   // `baseDamage *= baseDamageScaleFactor()`, then Player.attack's
   // `baseDamage += getAttackDamageBonus(...)` (the mace's smash, after the scale
   // and before the critical), then the critical multiplier.
-  out.base_damage =
-      std::max(0.0f, swing.base_damage) * (0.2f + out.strength * out.strength * 0.8f);
+  out.base_damage = std::max(0.0f, swing.base_damage) * (0.2f + out.strength * out.strength * 0.8f);
   if (out.smash)
-    out.base_damage +=
-        mace_smash_bonus(swing.fall_distance, swing.enchants.smash_damage);
+    out.base_damage += mace_smash_bonus(swing.fall_distance, swing.enchants.smash_damage);
   if (out.critical)
     out.base_damage *= kCriticalMultiplier;
 
@@ -47,13 +45,13 @@ CombatAttack player_attack(const MeleeSwing& swing) {
   // a sprinting full-charge swing is the knockback attack instead — on the
   // ground, with a sword in the main hand.
   const bool knockback_attack = swing.sprinting && out.fully_charged;
-  out.sweeping = out.fully_charged && !out.critical && !knockback_attack &&
-                 swing.on_ground && swing.sword;
+  out.sweeping =
+      out.fully_charged && !out.critical && !knockback_attack && swing.on_ground && swing.sword;
   // No victim this engine can spawn resists a push (Attributes
   // .KNOCKBACK_RESISTANCE sits at vanilla's base 0.0 for every mob it has, and no
   // attribute column carries one), so the factor is 1.0 on every live path.
-  out.knockback = attack_knockback(knockback_attack ? kSprintKnockback : 0.0,
-                                   swing.enchants.knockback, 0.0);
+  out.knockback =
+      attack_knockback(knockback_attack ? kSprintKnockback : 0.0, swing.enchants.knockback, 0.0);
   return out;
 }
 
@@ -63,8 +61,7 @@ bool can_smash_attack(double fall_distance, bool fall_flying) {
 
 float mace_smash_bonus(double fall_distance, float smash_damage_per_fallen_block) {
   const double d = std::max(0.0, fall_distance);
-  const double curve =
-      d <= 3.0 ? 4.0 * d : (d <= 8.0 ? 12.0 + 2.0 * (d - 3.0) : 22.0 + d - 8.0);
+  const double curve = d <= 3.0 ? 4.0 * d : (d <= 8.0 ? 12.0 + 2.0 * (d - 3.0) : 22.0 + d - 8.0);
   return static_cast<float>(curve + static_cast<double>(smash_damage_per_fallen_block) * d);
 }
 
@@ -93,8 +90,7 @@ double smash_knockback_power(double distance, double fall_distance, double resis
   return std::max(0.0, power);
 }
 
-float sweeping_damage(float base_damage, float sweep_ratio, float enchant_damage,
-                      float strength) {
+float sweeping_damage(float base_damage, float sweep_ratio, float enchant_damage, float strength) {
   return (1.0f + sweep_ratio * std::max(0.0f, base_damage) + enchant_damage) * strength;
 }
 

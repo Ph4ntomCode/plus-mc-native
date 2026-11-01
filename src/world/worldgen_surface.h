@@ -125,7 +125,8 @@ std::shared_ptr<const WgSurfaceRuleTree> wg_build_overworld_rules(const WgRandom
 // the same generator, chunk and inputs always produce the same codes. `rules`
 // may be a tree from `wg_build_overworld_rules`; null builds one for this call
 // (what every caller did before the tree was shareable).
-void wg_apply_overworld_surface(const WgRandomState& state, int64_t seed, const WgSurfaceChunk& chunk,
+void wg_apply_overworld_surface(const WgRandomState& state, int64_t seed,
+                                const WgSurfaceChunk& chunk,
                                 const WgSurfaceRuleTree* rules = nullptr);
 
 // `SurfaceSystem.topMaterial`: the same rule tree, asked for one cell instead
@@ -140,7 +141,7 @@ void wg_apply_overworld_surface(const WgRandomState& state, int64_t seed, const 
 // returns true and writes `out` when the rule produced a state; false is
 // vanilla's empty `Optional` (the cell keeps what the carver wrote).
 class WgSurfaceTopMaterial {
- public:
+public:
   WgSurfaceTopMaterial(const WgRandomState& state, int64_t seed, const WgSurfaceChunk& chunk,
                        const WgSurfaceRuleTree* rules = nullptr);
   ~WgSurfaceTopMaterial();
@@ -149,7 +150,7 @@ class WgSurfaceTopMaterial {
 
   bool at(int32_t block_x, int32_t block_y, int32_t block_z, bool under_fluid, uint8_t* out);
 
- private:
+private:
   struct Impl;
   std::unique_ptr<Impl> impl_;
 };

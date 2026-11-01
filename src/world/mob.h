@@ -72,9 +72,9 @@ namespace mc::world {
 
 // ---- vanilla constants ------------------------------------------------------
 
-constexpr double kMobGravity = 0.08;       // Attributes.GRAVITY
-constexpr double kMobJumpVelocity = 0.42;  // Attributes.JUMP_STRENGTH
-constexpr double kMobStepHeight = 0.6;     // Attributes.STEP_HEIGHT
+constexpr double kMobGravity = 0.08;      // Attributes.GRAVITY
+constexpr double kMobJumpVelocity = 0.42; // Attributes.JUMP_STRENGTH
+constexpr double kMobStepHeight = 0.6;    // Attributes.STEP_HEIGHT
 // LivingEntity.travelInAir: the horizontal multiplier is the friction of the
 // block below (0.6 for every ordinary block) times the 0.91 air drag; in the air
 // it is the air drag alone. The vertical drag is 0.98.
@@ -253,11 +253,11 @@ struct MobEnvironment {
 
 // The AI's current intent, mirroring the goal that is running in vanilla.
 enum class MobGoal : uint8_t {
-  Idle = 0,  // no goal: standing still
-  Stroll,    // WaterAvoidingRandomStrollGoal: walking to a random spot
+  Idle = 0,     // no goal: standing still
+  Stroll,       // WaterAvoidingRandomStrollGoal: walking to a random spot
   FollowParent, // FollowParentGoal: a baby walking to the nearest adult
-  Chase,     // MeleeAttackGoal, target out of reach
-  Attack,    // MeleeAttackGoal, target inside reach
+  Chase,        // MeleeAttackGoal, target out of reach
+  Attack,       // MeleeAttackGoal, target inside reach
   RangedAttack, // RangedBowAttackGoal, a bow-armed mob with a visible target in range
 };
 
@@ -479,8 +479,7 @@ struct Mob {
   double half_width() const {
     if (!type)
       return 0.3;
-    return (baby() ? static_cast<double>(type->baby_width)
-                   : static_cast<double>(type->width)) *
+    return (baby() ? static_cast<double>(type->baby_width) : static_cast<double>(type->width)) *
            0.5;
   }
   double body_height() const {
@@ -529,8 +528,8 @@ double mob_speed_per_tick(const GeneratedMob& type);
 // search prefers the nearest supported free cell on the summon's own level and
 // only lifts when that level offers none — a lateral nudge keeps a mob summoned
 // against a wall on the floor, where a lift would stand it on the wall's top.
-void mob_place(Mob& mob, const GeneratedMob& type, const MobEnvironment& env, double x,
-               double y, double z, float yaw);
+void mob_place(Mob& mob, const GeneratedMob& type, const MobEnvironment& env, double x, double y,
+               double z, float yaw);
 
 // ---- what one tick produced -------------------------------------------------
 
@@ -583,7 +582,7 @@ struct MobShot {
 };
 
 struct MobTickReport {
-  std::vector<int32_t> moved;   // position and/or yaw changed: send a sync
+  std::vector<int32_t> moved; // position and/or yaw changed: send a sync
   // Children a breeding pair produced this tick. The caller creates each one
   // with `AgeableMob.age` at `kAnimalBabyStartAge` (it is setBaby(true) in
   // vanilla), so the *caller* is what puts the baby bit on the spawn's pairing
@@ -596,7 +595,7 @@ struct MobTickReport {
   // Arrows this tick's bow-armed mobs want to loose. The caller spawns them
   // through the same projectile registry a player's bow uses.
   std::vector<MobShot> shots;
-  std::vector<int32_t> hurt;    // took damage: play the hurt animation
+  std::vector<int32_t> hurt; // took damage: play the hurt animation
   // The shared-flags byte changed: send it. It carries the on-fire bit
   // (`Entity.setSharedFlagOnFire`) and the glowing bit
   // (`LivingEntity.updateGlowingStatus`), so either one changing puts the mob

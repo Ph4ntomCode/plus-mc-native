@@ -32,8 +32,7 @@ bool requirement_met(const char* tag, uint8_t which, std::string_view victim_typ
                      std::string_view attacker_type) {
   if (tag == nullptr || which == kDamageTagEntityNone)
     return true;
-  return entity_type_has_tag(tag, which == kDamageTagEntityVictim ? victim_type
-                                                                  : attacker_type);
+  return entity_type_has_tag(tag, which == kDamageTagEntityVictim ? victim_type : attacker_type);
 }
 
 // EnchantmentHelper.doPostAttackEffects' entry list, resolved for the level the
@@ -42,9 +41,8 @@ bool requirement_met(const char* tag, uint8_t which, std::string_view victim_typ
 // item's level. The requirement is the same entity-properties shape the damage
 // hooks use (`this` is the victim), and a melee swing always satisfies the
 // data's `is_direct` clause, so it is the tag that decides.
-void add_post_attack(MeleeEnchantments& out, const GeneratedEnchantment& enchantment,
-                     int level, std::string_view victim_type,
-                     std::string_view attacker_type) {
+void add_post_attack(MeleeEnchantments& out, const GeneratedEnchantment& enchantment, int level,
+                     std::string_view victim_type, std::string_view attacker_type) {
   for (int i = 0; i < enchantment.post_attack_count; ++i) {
     const GeneratedPostAttack& entry = enchantment.post_attack[i];
     if (!requirement_met(entry.tag, entry.tag_entity, victim_type, attacker_type))
@@ -54,10 +52,8 @@ void add_post_attack(MeleeEnchantments& out, const GeneratedEnchantment& enchant
     PostAttackEffect& slot = out.post_attack[out.post_attack_count++];
     slot.kind = entry.kind;
     slot.effect = entry.effect;
-    slot.min_ticks =
-        static_cast<int>(std::floor(linear_value(entry.duration_min, level) * 20.0f));
-    slot.max_ticks =
-        static_cast<int>(std::floor(linear_value(entry.duration_max, level) * 20.0f));
+    slot.min_ticks = static_cast<int>(std::floor(linear_value(entry.duration_min, level) * 20.0f));
+    slot.max_ticks = static_cast<int>(std::floor(linear_value(entry.duration_max, level) * 20.0f));
     slot.min_amplifier = static_cast<int>(std::floor(linear_value(entry.amplifier_min, level)));
     slot.max_amplifier = static_cast<int>(std::floor(linear_value(entry.amplifier_max, level)));
   }
@@ -151,8 +147,8 @@ float item_damage_protection(const ItemStack& stack, uint8_t slot,
       // `value + LevelBasedValue.linear(base, per_level_above_first).calculate(level)`,
       // and a linear value is `base + per_level_above_first * (level - 1)`. So
       // Blast Protection IV is 2 + 2 * 3 = 8, not 2 * 4.
-      total += protection.base +
-               protection.per_level_above_first * static_cast<float>(entry.level - 1);
+      total +=
+          protection.base + protection.per_level_above_first * static_cast<float>(entry.level - 1);
     }
   }
   return total;
@@ -169,8 +165,8 @@ float damage_protection(const EquipmentEntry* equipment, int count,
   return total;
 }
 
-int victim_post_attack_effects(const EquipmentEntry* equipment, int count,
-                               ThornsEffect* out, int max_out) {
+int victim_post_attack_effects(const EquipmentEntry* equipment, int count, ThornsEffect* out,
+                               int max_out) {
   int written = 0;
   // EnchantmentHelper.runIterationOnEquipment walks EquipmentSlot.VALUES in slot
   // order; the caller's list is the same slots in the same order, so the entries
@@ -196,16 +192,14 @@ int victim_post_attack_effects(const EquipmentEntry* equipment, int count,
         slot.chance = linear_value(thorns.chance, entry.level);
         slot.min_damage = linear_value(thorns.min_damage, entry.level);
         slot.max_damage = linear_value(thorns.max_damage, entry.level);
-        slot.item_damage =
-            static_cast<int>(linear_value(thorns.item_damage, entry.level));
+        slot.item_damage = static_cast<int>(linear_value(thorns.item_damage, entry.level));
       }
     }
   }
   return written;
 }
 
-MeleeEnchantments item_melee_enchantments(const ItemStack& stack,
-                                          std::string_view victim_type,
+MeleeEnchantments item_melee_enchantments(const ItemStack& stack, std::string_view victim_type,
                                           std::string_view attacker_type) {
   MeleeEnchantments out;
   // EnchantmentHelper.runIterationOnItem walks the stack's own enchantments;
@@ -216,12 +210,10 @@ MeleeEnchantments item_melee_enchantments(const ItemStack& stack,
     if (!def)
       continue;
     if ((def->effects & (1u << kEffectComponentDamage)) != 0 &&
-        requirement_met(def->damage_tag, def->damage_tag_entity, victim_type,
-                        attacker_type))
+        requirement_met(def->damage_tag, def->damage_tag_entity, victim_type, attacker_type))
       out.damage += linear_value(def->damage_add, entry.level);
     if ((def->effects & (1u << kEffectComponentKnockback)) != 0 &&
-        requirement_met(def->knockback_tag, def->knockback_tag_entity, victim_type,
-                        attacker_type))
+        requirement_met(def->knockback_tag, def->knockback_tag_entity, victim_type, attacker_type))
       out.knockback += linear_value(def->knockback_add, entry.level);
     // EnchantmentHelper.modifyFallBasedDamage -> Enchantment.modifyFallBasedDamage
     // -> `modifyDamageFilteredValue(SMASH_DAMAGE_PER_FALLEN_BLOCK, ...)`, called by
@@ -230,8 +222,8 @@ MeleeEnchantments item_melee_enchantments(const ItemStack& stack,
     // carries the component, and it tests nothing — but the same predicate shape
     // is kept, because a future datapack entry could.
     if ((def->effects & (1u << kEffectComponentSmashDamagePerFallenBlock)) != 0 &&
-        requirement_met(def->smash_damage_tag, def->smash_damage_tag_entity,
-                        victim_type, attacker_type))
+        requirement_met(def->smash_damage_tag, def->smash_damage_tag_entity, victim_type,
+                        attacker_type))
       out.smash_damage += linear_value(def->smash_damage_add, entry.level);
     if ((def->effects & (1u << kEffectComponentAttributes)) != 0)
       out.sweep_ratio += sweeping_ratio(*def, entry.level);

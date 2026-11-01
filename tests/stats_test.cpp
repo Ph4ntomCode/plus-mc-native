@@ -24,32 +24,31 @@ using namespace mc::world;
 
 static int failures = 0;
 
-#define CHECK(cond)                                                                        \
-  do {                                                                                     \
-    if (!(cond)) {                                                                         \
-      std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);                 \
-      ++failures;                                                                          \
-    }                                                                                      \
+#define CHECK(cond)                                                                                \
+  do {                                                                                             \
+    if (!(cond)) {                                                                                 \
+      std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);                         \
+      ++failures;                                                                                  \
+    }                                                                                              \
   } while (0)
 
-#define CHECK_EQ(a, b)                                                                    \
-  do {                                                                                     \
-    const long long va = static_cast<long long>(a), vb = static_cast<long long>(b);        \
-    if (va != vb) {                                                                        \
-      std::fprintf(stderr, "FAIL %s:%d: %s == %lld, want %lld\n", __FILE__, __LINE__, #a,  \
-                   va, vb);                                                                \
-      ++failures;                                                                          \
-    }                                                                                      \
+#define CHECK_EQ(a, b)                                                                             \
+  do {                                                                                             \
+    const long long va = static_cast<long long>(a), vb = static_cast<long long>(b);                \
+    if (va != vb) {                                                                                \
+      std::fprintf(stderr, "FAIL %s:%d: %s == %lld, want %lld\n", __FILE__, __LINE__, #a, va, vb); \
+      ++failures;                                                                                  \
+    }                                                                                              \
   } while (0)
 
-#define CHECK_STR(a, b)                                                                   \
-  do {                                                                                     \
-    const std::string va = (a), vb = (b);                                                  \
-    if (va != vb) {                                                                        \
-      std::fprintf(stderr, "FAIL %s:%d: %s == \"%s\", want \"%s\"\n", __FILE__, __LINE__, \
-                   #a, va.c_str(), vb.c_str());                                            \
-      ++failures;                                                                          \
-    }                                                                                      \
+#define CHECK_STR(a, b)                                                                            \
+  do {                                                                                             \
+    const std::string va = (a), vb = (b);                                                          \
+    if (va != vb) {                                                                                \
+      std::fprintf(stderr, "FAIL %s:%d: %s == \"%s\", want \"%s\"\n", __FILE__, __LINE__, #a,      \
+                   va.c_str(), vb.c_str());                                                        \
+      ++failures;                                                                                  \
+    }                                                                                              \
   } while (0)
 
 int main() {

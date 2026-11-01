@@ -125,12 +125,11 @@ void test_table() {
     if (mix.ingredient == item("minecraft:nether_wart"))
       wart_awkward = mix.from == potion("minecraft:water") && mix.to == potion("minecraft:awkward");
     if (mix.ingredient == item("minecraft:golden_carrot"))
-      night_vision = mix.from == potion("minecraft:awkward") &&
-                     mix.to == potion("minecraft:night_vision");
+      night_vision =
+          mix.from == potion("minecraft:awkward") && mix.to == potion("minecraft:night_vision");
     if (mix.ingredient == item("minecraft:redstone"))
-      long_night_vision = long_night_vision ||
-                          (mix.from == potion("minecraft:night_vision") &&
-                           mix.to == potion("minecraft:long_night_vision"));
+      long_night_vision = long_night_vision || (mix.from == potion("minecraft:night_vision") &&
+                                                mix.to == potion("minecraft:long_night_vision"));
     if (mix.ingredient == item("minecraft:glowstone_dust"))
       strong_healing = strong_healing || (mix.from == potion("minecraft:healing") &&
                                           mix.to == potion("minecraft:strong_healing"));
@@ -179,10 +178,8 @@ void test_lookups() {
 
   // hasMix needs a *container* with a potion the mix names: a glass bottle has
   // no potion to carry over, and a splash potion has already been gunpowdered.
-  CHECK(brewing_has_mix(potion_stack("minecraft:potion", "water"),
-                        item("minecraft:nether_wart")));
-  CHECK(brewing_has_mix(potion_stack("minecraft:potion", "awkward"),
-                        item("minecraft:sugar")));
+  CHECK(brewing_has_mix(potion_stack("minecraft:potion", "water"), item("minecraft:nether_wart")));
+  CHECK(brewing_has_mix(potion_stack("minecraft:potion", "awkward"), item("minecraft:sugar")));
   // Water plus sugar *is* a mix — it makes a mundane potion, which is the whole
   // point of `addStartMix` registering `water -> mundane` for every ingredient
   // it also gives an awkward recipe. Sugar is what turns awkward into swiftness.
@@ -190,8 +187,7 @@ void test_lookups() {
   // A container mix ignores which potion the bottle holds: gunpowder turns *any*
   // potion, water included, into its splash form; dragon's breath then makes it
   // lingering. A splash potion has no gunpowder recipe left.
-  CHECK(brewing_has_mix(potion_stack("minecraft:potion", "water"),
-                        item("minecraft:gunpowder")));
+  CHECK(brewing_has_mix(potion_stack("minecraft:potion", "water"), item("minecraft:gunpowder")));
   CHECK(brewing_has_mix(potion_stack("minecraft:potion", "healing"),
                         item("minecraft:dragon_breath")) == false);
   CHECK(brewing_has_mix(potion_stack("minecraft:splash_potion", "water"),
@@ -211,13 +207,14 @@ void test_mix() {
   CHECK(splash.potion_contents.has_value());
   CHECK_EQ(splash.potion_contents->potion, potion("minecraft:healing"));
 
-  const ItemStack lingering =
-      brewing_mix(item("minecraft:dragon_breath"), potion_stack("minecraft:splash_potion", "swiftness"));
+  const ItemStack lingering = brewing_mix(item("minecraft:dragon_breath"),
+                                          potion_stack("minecraft:splash_potion", "swiftness"));
   CHECK_EQ(lingering.item, item("minecraft:lingering_potion"));
   CHECK_EQ(lingering.potion_contents->potion, potion("minecraft:swiftness"));
 
   // A potion mix keeps the bottle and replaces the potion.
-  const ItemStack awkward = brewing_mix(item("minecraft:nether_wart"), potion_stack("minecraft:potion", "water"));
+  const ItemStack awkward =
+      brewing_mix(item("minecraft:nether_wart"), potion_stack("minecraft:potion", "water"));
   CHECK_EQ(awkward.item, item("minecraft:potion"));
   CHECK_EQ(awkward.potion_contents->potion, potion("minecraft:awkward"));
 
@@ -357,8 +354,7 @@ void test_tick_needs_mix_and_fuel() {
 
   // Brewable, no fuel: the timer stays at 0 and no use is spent.
   BrewingState dry;
-  Inventory unfuelled =
-      stand_slots("minecraft:potion", "minecraft:nether_wart", 1, nullptr, 0);
+  Inventory unfuelled = stand_slots("minecraft:potion", "minecraft:nether_wart", 1, nullptr, 0);
   tick_brewing(dry, unfuelled);
   CHECK_EQ(dry.brew_time, 0);
   CHECK_EQ(dry.fuel, 0);
@@ -431,8 +427,7 @@ void test_crafting_remainder() {
   // 26.2, which is why it is not a column in the generated item table.
   CHECK_EQ(crafting_remainder_item(item("minecraft:dragon_breath")),
            item("minecraft:glass_bottle"));
-  CHECK_EQ(crafting_remainder_item(item("minecraft:honey_bottle")),
-           item("minecraft:glass_bottle"));
+  CHECK_EQ(crafting_remainder_item(item("minecraft:honey_bottle")), item("minecraft:glass_bottle"));
   CHECK_EQ(crafting_remainder_item(item("minecraft:lava_bucket")), item("minecraft:bucket"));
   CHECK_EQ(crafting_remainder_item(item("minecraft:water_bucket")), item("minecraft:bucket"));
   CHECK_EQ(crafting_remainder_item(item("minecraft:milk_bucket")), item("minecraft:bucket"));

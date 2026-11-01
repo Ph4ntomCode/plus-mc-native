@@ -48,7 +48,7 @@ static int failures = 0;
   do {                                                                                             \
     const long long va = static_cast<long long>(a), vb = static_cast<long long>(b);                \
     if (va != vb) {                                                                                \
-      std::fprintf(stderr, "FAIL %s:%d: %s == %lld, want %lld\n", __FILE__, __LINE__, #a, va, vb);  \
+      std::fprintf(stderr, "FAIL %s:%d: %s == %lld, want %lld\n", __FILE__, __LINE__, #a, va, vb); \
       ++failures;                                                                                  \
     }                                                                                              \
   } while (0)
@@ -131,9 +131,8 @@ void test_cooldown_table() {
     const char* item;
     int ticks;
   };
-  const Row rows[] = {{"minecraft:ender_pearl", 20},
-                      {"minecraft:wind_charge", 10},
-                      {"minecraft:chorus_fruit", 20}};
+  const Row rows[] = {
+      {"minecraft:ender_pearl", 20}, {"minecraft:wind_charge", 10}, {"minecraft:chorus_fruit", 20}};
   for (const Row& row : rows) {
     const GeneratedItem* info = item(row.item);
     CHECK(info != nullptr);

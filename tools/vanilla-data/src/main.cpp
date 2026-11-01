@@ -25,6 +25,7 @@
 #include <optional>
 #include <sstream>
 #include <string>
+#include <system_error>
 #include <vector>
 
 #ifdef HAVE_LIBCURL
@@ -120,7 +121,9 @@ bool http_download(const std::string& url, const fs::path& dest) {
   CURL* curl = curl_easy_init();
   if (!curl)
     return false;
-  FILE* f = std::fopen(dest.c_str(), "wb");
+  // `fs::path::c_str()` is `const wchar_t*` on Windows; the narrow string is
+  // the only form `fopen` takes on every platform.
+  FILE* f = std::fopen(dest.string().c_str(), "wb");
   if (!f) {
     curl_easy_cleanup(curl);
     return false;
@@ -135,7 +138,8 @@ bool http_download(const std::string& url, const fs::path& dest) {
   curl_easy_cleanup(curl);
   std::fclose(f);
   if (rc != CURLE_OK) {
-    std::remove(dest.c_str());
+    std::error_code ec;
+    fs::remove(dest, ec);
     return false;
   }
   return true;

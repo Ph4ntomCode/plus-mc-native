@@ -89,7 +89,8 @@
 // that exists once its change is in); with them off the file still builds and
 // prints the before side.
 //
-// Run: /tmp/bench_world_reads [reads|solid|loadchunk|relight|commit|reload|ring|scratch|fluidtick|gate|gatepath|writes|probe|all]
+// Run: /tmp/bench_world_reads
+// [reads|solid|loadchunk|relight|commit|reload|ring|scratch|fluidtick|gate|gatepath|writes|probe|all]
 //      (default: all; `loadchunk` takes the fixtures dir, default tests/fixtures)
 //
 // The old-gate side of the A/B: the gate is defined inline in `world_light.h`,
@@ -234,8 +235,7 @@ struct Result {
 // Best-of-`reps` timing, with the allocation counts taken from the fastest pass
 // (the counts are the same in every pass; they are properties of the code, not
 // the machine's mood).
-template <typename F>
-Result measure(const char* label, int iters, F&& body) {
+template <typename F> Result measure(const char* label, int iters, F&& body) {
   double best = 1e300;
   uint64_t allocs = 0;
   uint64_t bytes = 0;
@@ -283,12 +283,15 @@ void bench_reads() {
   auto inner = std::make_shared<MemoryWorld>();
   const mc::world::WorldInterface& w = *inner;
   inner->set_block_state(0, 0, 8, 64, 8, must_state("minecraft:stone", ""));
-  inner->set_block_state(0, 0, 2, 64, 2,
-                         must_state("minecraft:redstone_wire",
-                                    "east=side,north=side,power=8,south=side,west=side"));
-  inner->set_block_state(0, 0, 4, 64, 4, must_state("minecraft:oak_stairs",
-                                                    "facing=north,half=bottom,shape=straight,waterlogged=false"));
-  inner->set_block_state(0, 0, 6, 64, 6, must_state("minecraft:oak_leaves", "distance=7,persistent=false,waterlogged=false"));
+  inner->set_block_state(
+      0, 0, 2, 64, 2,
+      must_state("minecraft:redstone_wire", "east=side,north=side,power=8,south=side,west=side"));
+  inner->set_block_state(0, 0, 4, 64, 4,
+                         must_state("minecraft:oak_stairs",
+                                    "facing=north,half=bottom,shape=straight,waterlogged=false"));
+  inner->set_block_state(
+      0, 0, 6, 64, 6,
+      must_state("minecraft:oak_leaves", "distance=7,persistent=false,waterlogged=false"));
 
   const int kIters = 1000000;
   struct Cell {
@@ -327,8 +330,9 @@ void bench_solid() {
   auto inner = std::make_shared<MemoryWorld>();
   const mc::world::WorldInterface& w = *inner;
   inner->set_block_state(0, 0, 8, 64, 8, must_state("minecraft:stone", ""));
-  inner->set_block_state(0, 0, 2, 64, 2, must_state("minecraft:redstone_wire",
-                                                    "east=side,north=side,power=0,south=side,west=side"));
+  inner->set_block_state(
+      0, 0, 2, 64, 2,
+      must_state("minecraft:redstone_wire", "east=side,north=side,power=0,south=side,west=side"));
 
   const int kIters = 1000000;
   const int kNoProps = mc::world::block_blocks_motion("minecraft:stone") ? 1 : 0;
@@ -346,8 +350,8 @@ void bench_solid() {
   for (const Cell& c : cells) {
     measure(c.label, kIters, [&w, &c] {
       for (int i = 0; i < kIters; ++i) {
-        const bool solid = mc::world::block_blocks_motion(
-            w.get_block_state(c.cx, c.cz, c.x, c.y, c.z).name);
+        const bool solid =
+            mc::world::block_blocks_motion(w.get_block_state(c.cx, c.cz, c.x, c.y, c.z).name);
         g_sink = g_sink + (solid ? 1 : 0);
       }
     });
@@ -401,7 +405,10 @@ void bench_load_chunk(const char* fixtures_dir) {
   };
   check_window(*mem, -3, 3);
 #if defined(HAVE_CAN_LOAD)
-  { auto mem_light = std::make_shared<LightWorld>(mem); check_window(*mem_light, -3, 3); }
+  {
+    auto mem_light = std::make_shared<LightWorld>(mem);
+    check_window(*mem_light, -3, 3);
+  }
 #endif
 
   auto anvil = mc::world::AnvilWorld::open_region_dir(fixtures_dir);
@@ -436,19 +443,21 @@ void bench_load_chunk(const char* fixtures_dir) {
     for (int i = 0; i < kIters; ++i)
       g_sink = g_sink + (anvil->can_load_chunk(0, 0) ? 1 : 0);
   });
-  const Result access_wrap_r = measure("  (LightWorld) can_load_chunk(0,0)", kIters, [&anvil_light] {
-    for (int i = 0; i < kIters; ++i)
-      g_sink = g_sink + (anvil_light->can_load_chunk(0, 0) ? 1 : 0);
-  });
+  const Result access_wrap_r =
+      measure("  (LightWorld) can_load_chunk(0,0)", kIters, [&anvil_light] {
+        for (int i = 0; i < kIters; ++i)
+          g_sink = g_sink + (anvil_light->can_load_chunk(0, 0) ? 1 : 0);
+      });
 #else
   const Result access_r{};
   const Result access_wrap_r{};
 #endif
-  std::printf("  -> per call: load %.2f us / %.0f allocs / %.0f B   accessor %.2f us / %.0f allocs / "
-              "%.0f B   store %.2f us\n",
-              load_r.ms_per_million / 1000.0, load_r.allocs_per_op, load_r.bytes_per_op,
-              access_r.ms_per_million / 1000.0, access_r.allocs_per_op, access_r.bytes_per_op,
-              store_r.ms_per_million / 1000.0);
+  std::printf(
+      "  -> per call: load %.2f us / %.0f allocs / %.0f B   accessor %.2f us / %.0f allocs / "
+      "%.0f B   store %.2f us\n",
+      load_r.ms_per_million / 1000.0, load_r.allocs_per_op, load_r.bytes_per_op,
+      access_r.ms_per_million / 1000.0, access_r.allocs_per_op, access_r.bytes_per_op,
+      store_r.ms_per_million / 1000.0);
   std::printf("  -> through LightWorld (what the session holds): %.2f us, %.0f allocs, %.0f B\n",
               access_wrap_r.ms_per_million / 1000.0, access_wrap_r.allocs_per_op,
               access_wrap_r.bytes_per_op);
@@ -473,12 +482,13 @@ void bench_load_chunk(const char* fixtures_dir) {
       ++candidates;
     }
   }
-  std::printf("spawn pass: %d tracked chunks, %d candidate chunks, each one question -> %.2f MiB of "
-              "column per tick, %.1f ms per tick at %.0f us/call\n",
-              tracked, candidates,
-              static_cast<double>(candidates) * load_r.bytes_per_op / (1024.0 * 1024.0),
-              static_cast<double>(candidates) * load_r.ms_per_million / 1e6,
-              load_r.ms_per_million / 1000.0);
+  std::printf(
+      "spawn pass: %d tracked chunks, %d candidate chunks, each one question -> %.2f MiB of "
+      "column per tick, %.1f ms per tick at %.0f us/call\n",
+      tracked, candidates,
+      static_cast<double>(candidates) * load_r.bytes_per_op / (1024.0 * 1024.0),
+      static_cast<double>(candidates) * load_r.ms_per_million / 1e6,
+      load_r.ms_per_million / 1000.0);
 }
 
 // ---------------------------------------------------------------------------
@@ -487,8 +497,12 @@ void bench_load_chunk(const char* fixtures_dir) {
 // `world->get_block_state` shape (chunk + local), so the reads counted here are
 // the reads a server pays.
 // ---------------------------------------------------------------------------
-int chunk_of(int v) { return v >= 0 ? v / 16 : (v - 15) / 16; }
-int local_of(int v) { return v - chunk_of(v) * 16; }
+int chunk_of(int v) {
+  return v >= 0 ? v / 16 : (v - 15) / 16;
+}
+int local_of(int v) {
+  return v - chunk_of(v) * 16;
+}
 
 void bench_fluid_tick() {
   constexpr int kFloorY = -61;
@@ -631,10 +645,12 @@ void bench_gate() {
   auto inner = std::make_shared<MemoryWorld>();
   const mc::world::WorldInterface& w = *inner;
   inner->set_block_state(0, 0, 8, 64, 8, must_state("minecraft:stone", ""));
-  inner->set_block_state(0, 0, 2, 64, 2, must_state("minecraft:redstone_wire",
-                                                    "east=side,north=side,power=0,south=side,west=side"));
-  inner->set_block_state(0, 0, 4, 64, 4, must_state("minecraft:oak_leaves",
-                                                    "distance=7,persistent=false,waterlogged=false"));
+  inner->set_block_state(
+      0, 0, 2, 64, 2,
+      must_state("minecraft:redstone_wire", "east=side,north=side,power=0,south=side,west=side"));
+  inner->set_block_state(
+      0, 0, 4, 64, 4,
+      must_state("minecraft:oak_leaves", "distance=7,persistent=false,waterlogged=false"));
   const int kIters = 500000;
   struct Cell {
     const char* label;
@@ -745,8 +761,10 @@ void bench_writes() {
       {0, 1, 2, 64, 2, "minecraft:oak_leaves", "distance=7,persistent=false,waterlogged=false"},
       {1, 0, 15, 64, 15, "minecraft:glowstone", ""},
       {1, 0, 15, 64, 15, "minecraft:stone", ""},
-      {1, 1, 0, 64, 0, "minecraft:redstone_wire", "east=side,north=side,power=8,south=side,west=side"},
-      {1, 1, 0, 64, 0, "minecraft:redstone_wire", "east=side,north=side,power=0,south=side,west=side"},
+      {1, 1, 0, 64, 0, "minecraft:redstone_wire",
+       "east=side,north=side,power=8,south=side,west=side"},
+      {1, 1, 0, 64, 0, "minecraft:redstone_wire",
+       "east=side,north=side,power=0,south=side,west=side"},
   };
   for (const Edit& e : edits) {
     if (!light->set_block_state(e.cx, e.cz, e.x, e.y, e.z, must_state(e.name, e.props))) {
@@ -822,8 +840,7 @@ void bench_relight(const char* fixtures_dir) {
     const int kIters = 30;
     const Result r = measure(label, kIters, [&] {
       for (int i = 0; i < kIters; ++i) {
-        const mc::world::LightChange change =
-            mc::world::relight_world_chunk(cx, cz, *world);
+        const mc::world::LightChange change = mc::world::relight_world_chunk(cx, cz, *world);
         g_sink = g_sink + (change.any() ? 1 : 0);
       }
     });
@@ -1133,8 +1150,8 @@ void bench_commit() {
   });
   const uint64_t fast_hash = hash_column_light(two_phase, cx, cz);
   std::printf("  -> two-phase: %.3f ms wall, %.3f ms under the exclusion, %.2f spans per relight\n",
-              fast.ms_per_million / 1e6,
-              two_phase.held_ms() / (kPasses * kIters), two_phase.spans() / (kPasses * kIters));
+              fast.ms_per_million / 1e6, two_phase.held_ms() / (kPasses * kIters),
+              two_phase.spans() / (kPasses * kIters));
 
   NoVersionTimerWorld in_lock(make_generator());
   prepare(in_lock);
@@ -1315,9 +1332,11 @@ void bench_probe() {
   }
   std::printf("probe: %zu states, %zu mismatches, kinds hash new=%llu old=%llu %s\n", states,
               mismatches, static_cast<unsigned long long>(hash_new),
-              static_cast<unsigned long long>(hash_old), hash_new == hash_old ? "(identical)" : "(DIFFER)");
+              static_cast<unsigned long long>(hash_old),
+              hash_new == hash_old ? "(identical)" : "(DIFFER)");
   std::printf("probe: allocations over the walk: light_kinds_at %llu, read+light_kinds %llu\n",
-              static_cast<unsigned long long>(allocs_new), static_cast<unsigned long long>(allocs_old));
+              static_cast<unsigned long long>(allocs_new),
+              static_cast<unsigned long long>(allocs_old));
 }
 
 } // namespace

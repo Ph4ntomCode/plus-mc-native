@@ -118,7 +118,8 @@ void do_brew(Inventory& slots, ItemStack* dropped_remainder) {
       drop.item = remainder;
       drop.count = 1;
       *dropped_remainder = drop;
-    }  }
+    }
+  }
 }
 
 } // namespace

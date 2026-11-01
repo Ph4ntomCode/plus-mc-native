@@ -37,10 +37,10 @@ namespace mc::server {
 struct ForwardedIdentity {
   bool ok = false;
   std::string error;
-  std::string address;                      // the client's real IP, textual
-  uint8_t uuid[16]{};                       // the player's UUID, raw bytes
-  std::string name;                         // the player's username
-  std::vector<ProfileProperty> properties;  // textures etc.
+  std::string address;                     // the client's real IP, textual
+  uint8_t uuid[16]{};                      // the player's UUID, raw bytes
+  std::string name;                        // the player's username
+  std::vector<ProfileProperty> properties; // textures etc.
 };
 
 // --- legacy BungeeCord forwarding ------------------------------------------

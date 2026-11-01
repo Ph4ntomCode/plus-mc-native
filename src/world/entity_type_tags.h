@@ -42,7 +42,7 @@ inline constexpr const char* kSensitiveToSmiteTypes[] = {
 // clang-format on
 
 struct GeneratedEntityTypeTag {
-  const char* name;             // minecraft:sensitive_to_smite
+  const char* name; // minecraft:sensitive_to_smite
   const char* const* types;
   int type_count;
 };

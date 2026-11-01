@@ -33,9 +33,9 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#include <windows.h>
 #include <winsock2.h>
 #include <ws2tcpip.h>
-#include <windows.h>
 // windows.h defines min/max as macros unless NOMINMAX was in effect before it
 // was first included. The engine uses std::min/std::max in these very files.
 #ifdef min
@@ -230,8 +230,7 @@ inline socket_ssize_t send_bytes(socket_t socket, const void* data, size_t lengt
   const int chunk = length > static_cast<size_t>(std::numeric_limits<int>::max())
                         ? std::numeric_limits<int>::max()
                         : static_cast<int>(length);
-  return static_cast<socket_ssize_t>(
-      ::send(socket, static_cast<const char*>(data), chunk, flags));
+  return static_cast<socket_ssize_t>(::send(socket, static_cast<const char*>(data), chunk, flags));
 #else
   return static_cast<socket_ssize_t>(::send(socket, data, length, flags));
 #endif

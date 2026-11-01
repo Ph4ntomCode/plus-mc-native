@@ -93,8 +93,8 @@ int main() {
         {StatKey{mc::world::kStatKilled, 300}, 1},
     };
     const std::vector<uint8_t> want = {
-        0x03,       // award_stats
-        0x03,       // 3 entries
+        0x03,                   // award_stats
+        0x03,                   // 3 entries
         0x00, 0x01, 0x05,       // mined minecraft:stone x5
         0x08, 0x01, 0x14,       // custom minecraft.play_time x20
         0x06, 0xAC, 0x02, 0x01, // killed id 300 x1
@@ -119,8 +119,8 @@ int main() {
     push_string_tag(&want, "Points");
     want.push_back(0x00); // render type INTEGER
     want.push_back(0x00); // no number format
-    expect_bytes("set_objective add", mc::server::make_set_objective(points, mc::server::kObjectiveMethodAdd),
-                 want);
+    expect_bytes("set_objective add",
+                 mc::server::make_set_objective(points, mc::server::kObjectiveMethodAdd), want);
   }
   {
     // HEARTS (render type 1) on a change packet: the same body, method 2.
@@ -175,8 +175,8 @@ int main() {
   }
   {
     // A negative score is a varint too: -1 is five bytes.
-    const std::vector<uint8_t> want = {0x6E, 0x05, 'a', 'l', 'i', 'c', 'e',
-                                       0x06, 'p', 'o', 'i', 'n', 't', 's',
+    const std::vector<uint8_t> want = {0x6E, 0x05, 'a',  'l',  'i',  'c',  'e',
+                                       0x06, 'p',  'o',  'i',  'n',  't',  's',
                                        0xFF, 0xFF, 0xFF, 0xFF, 0x0F, 0x00, 0x00};
     expect_bytes("set_score negative", mc::server::make_set_score("alice", "points", -1), want);
   }
@@ -185,8 +185,8 @@ int main() {
   {
     const std::vector<uint8_t> none = {0x4F, 0x05, 'a', 'l', 'i', 'c', 'e', 0x00};
     expect_bytes("reset_score all objectives", mc::server::make_reset_score("alice", ""), none);
-    const std::vector<uint8_t> one = {0x4F, 0x05, 'a', 'l', 'i', 'c', 'e',
-                                      0x01, 0x06, 'p', 'o', 'i', 'n', 't', 's'};
+    const std::vector<uint8_t> one = {0x4F, 0x05, 'a', 'l', 'i', 'c', 'e', 0x01,
+                                      0x06, 'p',  'o', 'i', 'n', 't', 's'};
     expect_bytes("reset_score one objective", mc::server::make_reset_score("alice", "points"), one);
   }
 
@@ -228,8 +228,8 @@ int main() {
     want.insert(want.end(), {'a', 'l', 'i', 'c', 'e'});
     push_varint(&want, 3);
     want.insert(want.end(), {'b', 'o', 'b'});
-    expect_bytes("set_player_team add", mc::server::make_set_player_team(red, mc::server::kTeamMethodAdd),
-                 want);
+    expect_bytes("set_player_team add",
+                 mc::server::make_set_player_team(red, mc::server::kTeamMethodAdd), want);
   }
   {
     // Change: the same head, no roster.
@@ -258,7 +258,8 @@ int main() {
     // A joiner's one-name packet (method 3) and the leaver's (method 4); the
     // name is the parameter, not the roster.
     const std::vector<uint8_t> join = {0x6D, 0x03, 'r', 'e', 'd', mc::server::kTeamMethodJoin,
-                                       0x01, 0x05, 'a', 'l', 'i', 'c', 'e'};
+                                       0x01, 0x05, 'a', 'l', 'i', 'c',
+                                       'e'};
     expect_bytes("set_player_team join",
                  mc::server::make_set_player_team(red, mc::server::kTeamMethodJoin, "alice"), join);
     const std::vector<uint8_t> leave = {0x6D, 0x03, 'r', 'e', 'd', mc::server::kTeamMethodLeave,
@@ -291,7 +292,8 @@ int main() {
   }
 
   if (g_failures == 0) {
-    std::printf("PASS: scoreboard-packet\t(award stats + objectives + scores + teams byte layout)\n");
+    std::printf(
+        "PASS: scoreboard-packet\t(award stats + objectives + scores + teams byte layout)\n");
     return 0;
   }
   std::printf("%d scoreboard-packet check(s) failed\n", g_failures);

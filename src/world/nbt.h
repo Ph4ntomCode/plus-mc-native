@@ -57,7 +57,27 @@ struct Value {
   Tag list_type = Tag::End;                          // List (element type)
   std::vector<Value> items;                          // List elements
   std::vector<std::pair<std::string, Value>> fields; // Compound (ordered)
+
+  // Declared and defaulted out of line. `fields` is a vector of a pair that is
+  // itself incomplete while this class is being defined; libstdc++'s destructor
+  // checks (std::is_destructible on the pair) accept that lazily, but clang
+  // instantiates them in the complete-class context and rejects the pair as
+  // incomplete. Defining the special members after the closing brace makes
+  // every one of those instantiations happen with `Value` complete.
+  Value();
+  Value(const Value&);
+  Value(Value&&) noexcept;
+  Value& operator=(const Value&);
+  Value& operator=(Value&&) noexcept;
+  ~Value();
 };
+
+inline Value::Value() = default;
+inline Value::Value(const Value&) = default;
+inline Value::Value(Value&&) noexcept = default;
+inline Value& Value::operator=(const Value&) = default;
+inline Value& Value::operator=(Value&&) noexcept = default;
+inline Value::~Value() = default;
 
 // Returns the child compound field named `key`, or nullptr when `v` is not a
 // compound or has no such field.

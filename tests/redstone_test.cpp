@@ -6,20 +6,20 @@
 #ifdef NDEBUG
 #undef NDEBUG
 #endif
+#include "world/container.h"
+#include "world/redstone.h"
 #include <array>
 #include <cassert>
 #include <map>
 #include <string>
 #include <tuple>
 #include <vector>
-#include "world/container.h"
-#include "world/redstone.h"
 
 namespace {
 mc::world::BlockStateKey state(const char* name, const char* properties = "") {
   return {name, properties};
 }
-}
+} // namespace
 
 using namespace mc::world;
 int main() {
@@ -55,8 +55,8 @@ int main() {
   powers[{0, 0, 0}] = 15;
   powers[{1, 0, 0}] = 14;
   powers[{2, 0, 0}] = 13;
-  const auto removed = recompute_redstone_component(
-      0, 0, 0, is_wire, [](int, int, int) { return 0; }, current, 3);
+  const auto removed =
+      recompute_redstone_component(0, 0, 0, is_wire, [](int, int, int) { return 0; }, current, 3);
   assert(removed.size() == 3);
   assert(removed[0].power == 0);
   assert(removed[1].power == 0);
@@ -100,14 +100,11 @@ int main() {
     const auto it = run.find(P{x, y, z});
     return it == run.end() ? state("minecraft:air") : it->second;
   };
-  auto run_write = [&](int x, int y, int z, const BlockStateKey& next) {
-    run[P{x, y, z}] = next;
-  };
+  auto run_write = [&](int x, int y, int z, const BlockStateKey& next) { run[P{x, y, z}] = next; };
   const auto changed = update_redstone_area(run_get, run_write, 0, 0, 0);
   assert(changed.size() == 10);
   for (int i = 1; i <= 10; ++i)
-    assert(block_property(run[P{i, 0, 0}].properties, "power") ==
-           std::to_string(16 - i));
+    assert(block_property(run[P{i, 0, 0}].properties, "power") == std::to_string(16 - i));
   // A source removed from one end relaxes the whole settled run back to 0.
   run.erase(P{0, 0, 0});
   update_redstone_area(run_get, run_write, 0, 0, 0);

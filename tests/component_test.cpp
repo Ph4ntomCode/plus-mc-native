@@ -128,16 +128,16 @@ int main() {
     w.component_translate("death.attack.player", {"Victim", "Killer"});
     std::vector<uint8_t> expect = {0x0A};
     expect = cat(std::move(expect), named("translate", "death.attack.player"));
-    expect.push_back(0x09);                    // TAG_List
+    expect.push_back(0x09); // TAG_List
     expect = cat(expect, utf16("with"));
     expect = cat(expect, std::string("with"));
-    expect.push_back(0x0A);                    // the list's element type
+    expect.push_back(0x0A); // the list's element type
     expect = cat(expect, std::vector<uint8_t>{0x00, 0x00, 0x00, 0x02});
     for (const char* arg : {"Victim", "Killer"}) {
       expect = cat(std::move(expect), named("text", arg));
-      expect.push_back(0x00);                  // TAG_End of this element
+      expect.push_back(0x00); // TAG_End of this element
     }
-    expect.push_back(0x00);                    // TAG_End of the root compound
+    expect.push_back(0x00); // TAG_End of the root compound
     expect_bytes("translatable with args", std::move(w).take(), expect);
   }
 

@@ -19,8 +19,8 @@
 #include <tuple>
 #include <vector>
 
-#include "world/worldgen_chunk.h"
 #include "world/worldgen_carver_table.h"
+#include "world/worldgen_chunk.h"
 #include "world/worldgen_math.h"
 #include "world/worldgen_random.h"
 #include "world/worldgen_surface.h"
@@ -54,8 +54,7 @@ float mth_sin(double value) {
 
 float mth_cos(double value) {
   const int64_t index =
-      (static_cast<int64_t>(value * 10430.378350470453 + 16384.0)) &
-      static_cast<int64_t>(0xFFFF);
+      (static_cast<int64_t>(value * 10430.378350470453 + 16384.0)) & static_cast<int64_t>(0xFFFF);
   return sin_table()[static_cast<size_t>(index)];
 }
 
@@ -64,34 +63,34 @@ float mth_cos(double value) {
 // widens it.
 float sample_float(const WgFloatProvider& provider, WgLegacyRandom& random) {
   switch (provider.kind) {
-    case WgFloatProviderKind::kConstant:
-      return provider.min;
-    case WgFloatProviderKind::kUniform:
-      return random.next_float() * (provider.max - provider.min) + provider.min;
-    case WgFloatProviderKind::kTrapezoid: {
-      // `TrapezoidFloat.sample`: two draws, one over the plateau's end and one
-      // over its ramp.
-      const float range = provider.max - provider.min;
-      const float plateau_start = (range - provider.plateau) / 2.0f;
-      const float plateau_end = range - plateau_start;
-      // Java evaluates the two draws left to right; hoisting them keeps the
-      // stream in the game's order whatever the compiler picks.
-      const float primary = random.next_float();
-      const float secondary = random.next_float();
-      return provider.min + primary * plateau_end + secondary * plateau_start;
-    }
+  case WgFloatProviderKind::kConstant:
+    return provider.min;
+  case WgFloatProviderKind::kUniform:
+    return random.next_float() * (provider.max - provider.min) + provider.min;
+  case WgFloatProviderKind::kTrapezoid: {
+    // `TrapezoidFloat.sample`: two draws, one over the plateau's end and one
+    // over its ramp.
+    const float range = provider.max - provider.min;
+    const float plateau_start = (range - provider.plateau) / 2.0f;
+    const float plateau_end = range - plateau_start;
+    // Java evaluates the two draws left to right; hoisting them keeps the
+    // stream in the game's order whatever the compiler picks.
+    const float primary = random.next_float();
+    const float secondary = random.next_float();
+    return provider.min + primary * plateau_end + secondary * plateau_start;
+  }
   }
   return provider.min;
 }
 
 int32_t resolve_anchor(WgAnchorKind kind, int32_t value, const WgCarverChunk& chunk) {
   switch (kind) {
-    case WgAnchorKind::kAbsolute:
-      return value;
-    case WgAnchorKind::kAboveBottom:
-      return chunk.min_y + value;
-    case WgAnchorKind::kBelowTop:
-      return chunk.height - 1 + chunk.min_y - value;
+  case WgAnchorKind::kAbsolute:
+    return value;
+  case WgAnchorKind::kAboveBottom:
+    return chunk.min_y + value;
+  case WgAnchorKind::kBelowTop:
+    return chunk.height - 1 + chunk.min_y - value;
   }
   return value;
 }
@@ -116,8 +115,7 @@ void set_large_feature_seed(WgLegacyRandom& random, int64_t seed, int32_t chunk_
   const uint64_t x_scale = static_cast<uint64_t>(random.next_long());
   const uint64_t z_scale = static_cast<uint64_t>(random.next_long());
   const uint64_t result = static_cast<uint64_t>(chunk_x) * x_scale ^
-                          static_cast<uint64_t>(chunk_z) * z_scale ^
-                          static_cast<uint64_t>(seed);
+                          static_cast<uint64_t>(chunk_z) * z_scale ^ static_cast<uint64_t>(seed);
   random.set_seed(static_cast<int64_t>(result));
 }
 
@@ -161,10 +159,7 @@ struct CarveContext {
 
   CarveContext(const WgCarverChunk& chunk_in, const WgCarver& carver_in, WgAquifer& aquifer_in,
                std::vector<uint8_t>& mask_in)
-      : chunk(chunk_in),
-        carver(carver_in),
-        aquifer(aquifer_in),
-        mask(mask_in),
+      : chunk(chunk_in), carver(carver_in), aquifer(aquifer_in), mask(mask_in),
         replaceable(replaceable_mask(static_cast<uint32_t>(&carver_in - kWgCarvers))),
         lava_level(resolve_anchor(carver_in.lava_kind, carver_in.lava_value, chunk_in)) {}
 
@@ -210,8 +205,8 @@ bool carve_block(CarveContext& context, int32_t world_x, int32_t world_y, int32_
       const bool under_fluid = carved == static_cast<uint8_t>(WgSurfaceBlock::kWater) ||
                                carved == static_cast<uint8_t>(WgSurfaceBlock::kLava);
       uint8_t top = 0;
-      if (context.chunk.top_material(context.chunk.top_material_user, world_x, world_y - 1,
-                                     world_z, under_fluid, &top))
+      if (context.chunk.top_material(context.chunk.top_material_user, world_x, world_y - 1, world_z,
+                                     under_fluid, &top))
         context.chunk.codes[below] = top;
     }
   }
@@ -222,9 +217,8 @@ bool carve_block(CarveContext& context, int32_t world_x, int32_t world_y, int32_
 using SkipChecker = std::function<bool(double xd, double yd, double zd, int32_t world_y)>;
 
 // `WorldCarver.carveEllipsoid`.
-bool carve_ellipsoid(CarveContext& context, double x, double y, double z,
-                     double horizontal_radius, double vertical_radius,
-                     const SkipChecker& skip) {
+bool carve_ellipsoid(CarveContext& context, double x, double y, double z, double horizontal_radius,
+                     double vertical_radius, const SkipChecker& skip) {
   const int32_t chunk_min_x = context.chunk.chunk_x * 16;
   const int32_t chunk_min_z = context.chunk.chunk_z * 16;
   const double center_x = static_cast<double>(chunk_min_x + 8);
@@ -237,9 +231,9 @@ bool carve_ellipsoid(CarveContext& context, double x, double y, double z,
       std::max(static_cast<int32_t>(std::floor(x - horizontal_radius)) - chunk_min_x - 1, 0);
   const int32_t max_x_index =
       std::min(static_cast<int32_t>(std::floor(x + horizontal_radius)) - chunk_min_x, 15);
-  const int32_t min_y = std::max(
-      static_cast<int32_t>(std::floor(y - vertical_radius)) - 1, context.chunk.min_y + 1);
-  constexpr int32_t kProtectedBlocksOnTop = 7;  // `chunk.isUpgrading() ? 0 : 7`
+  const int32_t min_y =
+      std::max(static_cast<int32_t>(std::floor(y - vertical_radius)) - 1, context.chunk.min_y + 1);
+  constexpr int32_t kProtectedBlocksOnTop = 7; // `chunk.isUpgrading() ? 0 : 7`
   const int32_t max_y =
       std::min(static_cast<int32_t>(std::floor(y + vertical_radius)) + 1,
                context.chunk.min_y + context.chunk.height - 1 - kProtectedBlocksOnTop);
@@ -259,8 +253,7 @@ bool carve_ellipsoid(CarveContext& context, double x, double y, double z,
         continue;
       bool has_grass = false;
       for (int32_t world_y = max_y; world_y > min_y; --world_y) {
-        const double yd =
-            (static_cast<double>(world_y) - 0.5 - y) / vertical_radius;
+        const double yd = (static_cast<double>(world_y) - 0.5 - y) / vertical_radius;
         const size_t index = context.index(x_index, world_y, z_index);
         if (skip(xd, yd, zd, world_y) || context.mask[index] != 0)
           continue;
@@ -284,12 +277,10 @@ bool can_reach(const WgCarverChunk& chunk, double x, double z, int32_t current_s
   return xd * xd + zd * zd - remaining * remaining <= reach * reach;
 }
 
-void carve_cave(CarveContext& context, WgLegacyRandom& random, int32_t source_x,
-                int32_t source_z) {
+void carve_cave(CarveContext& context, WgLegacyRandom& random, int32_t source_x, int32_t source_z) {
   const WgCarver& config = context.carver;
-  constexpr int32_t kMaxDistance = (4 * 2 - 1) * 16;  // getRange() == 4
-  const int32_t cave_count =
-      random.next_int(random.next_int(random.next_int(15) + 1) + 1);
+  constexpr int32_t kMaxDistance = (4 * 2 - 1) * 16; // getRange() == 4
+  const int32_t cave_count = random.next_int(random.next_int(random.next_int(15) + 1) + 1);
   for (int32_t cave = 0; cave < cave_count; ++cave) {
     double x = static_cast<double>(source_x + random.next_int(16));
     double y = static_cast<double>(sample_height(config.y, random, context.chunk));
@@ -415,11 +406,9 @@ void carve_cave(CarveContext& context, WgLegacyRandom& random, int32_t source_x,
               branch_y_rota += (by_first - by_second) * by_third * 4.0f;
               if (branch_random.next_int(4) == 0)
                 continue;
-              if (!can_reach(context.chunk, bx, bz, branch_step, distance,
-                             std::get<1>(branch)))
+              if (!can_reach(context.chunk, bx, bz, branch_step, distance, std::get<1>(branch)))
                 break;
-              carve_ellipsoid(context, bx, by, bz,
-                              branch_horizontal_radius * horizontal_multiplier,
+              carve_ellipsoid(context, bx, by, bz, branch_horizontal_radius * horizontal_multiplier,
                               branch_vertical_radius * vertical_multiplier, skip);
             }
           }
@@ -469,7 +458,8 @@ void carve_canyon(CarveContext& context, WgLegacyRandom& random, int32_t source_
   const SkipChecker skip = [&width_factors, &context](double xd, double yd, double zd,
                                                       int32_t world_y) {
     const int32_t y_index = world_y - context.chunk.min_y;
-    return (xd * xd + zd * zd) * static_cast<double>(width_factors[static_cast<size_t>(y_index - 1)]) +
+    return (xd * xd + zd * zd) *
+                   static_cast<double>(width_factors[static_cast<size_t>(y_index - 1)]) +
                yd * yd / 6.0 >=
            1.0;
   };
@@ -483,15 +473,14 @@ void carve_canyon(CarveContext& context, WgLegacyRandom& random, int32_t source_
   double cz = z;
   for (int32_t step = 0; step < distance; ++step) {
     const float angle = static_cast<float>(step) * kPiF / static_cast<float>(distance);
-    double horizontal_radius = 1.5 + static_cast<double>(mth_sin(static_cast<double>(angle)) *
-                                                         thickness);
+    double horizontal_radius =
+        1.5 + static_cast<double>(mth_sin(static_cast<double>(angle)) * thickness);
     double vertical_radius = horizontal_radius * y_scale;
-    horizontal_radius *= static_cast<double>(
-        sample_float(config.canyon_horizontal_radius_factor, tunnel_random));
+    horizontal_radius *=
+        static_cast<double>(sample_float(config.canyon_horizontal_radius_factor, tunnel_random));
     // `updateVerticalRadius`.
     const float vertical_multiplier =
-        1.0f - std::fabs(0.5f - static_cast<float>(step) / static_cast<float>(distance)) *
-                   2.0f;
+        1.0f - std::fabs(0.5f - static_cast<float>(step) / static_cast<float>(distance)) * 2.0f;
     const float factor = config.canyon_vertical_radius_default_factor +
                          config.canyon_vertical_radius_center_factor * vertical_multiplier;
     vertical_radius = static_cast<double>(factor) * vertical_radius *
@@ -556,7 +545,7 @@ const WgBiomeCarvers* find_biome_carvers(const char* biome) {
   return nullptr;
 }
 
-}  // namespace
+} // namespace
 
 uint32_t wg_biome_carvers(const char* biome, const char** out, uint32_t capacity) {
   const WgBiomeCarvers* range = find_biome_carvers(biome);
@@ -579,19 +568,17 @@ uint32_t wg_apply_carvers(int64_t seed, const WgCarverChunk& chunk) {
       const int32_t source_chunk_x = chunk.chunk_x + dx;
       const int32_t source_chunk_z = chunk.chunk_z + dz;
       // `QuartPos.fromBlock(sourcePos.getMinBlockX())` and y = 0.
-      const char* biome = chunk.biome_at_quart(
-          chunk.user, (source_chunk_x * 16) >> 2, 0, (source_chunk_z * 16) >> 2);
+      const char* biome = chunk.biome_at_quart(chunk.user, (source_chunk_x * 16) >> 2, 0,
+                                               (source_chunk_z * 16) >> 2);
       const WgBiomeCarvers* range = find_biome_carvers(biome);
       if (range == nullptr)
         continue;
       for (uint32_t index = 0; index < range->count; ++index) {
-        const WgCarver* carver =
-            find_carver(kWgBiomeCarverRefs[range->offset + index]);
+        const WgCarver* carver = find_carver(kWgBiomeCarverRefs[range->offset + index]);
         if (carver == nullptr)
           continue;
         const uint64_t mixed = static_cast<uint64_t>(seed) + index;
-        set_large_feature_seed(random, static_cast<int64_t>(mixed), source_chunk_x,
-                               source_chunk_z);
+        set_large_feature_seed(random, static_cast<int64_t>(mixed), source_chunk_x, source_chunk_z);
         if (random.next_float() > carver->probability)
           continue;
         ++started;
@@ -610,4 +597,4 @@ uint32_t wg_apply_carvers(int64_t seed, const WgCarverChunk& chunk) {
   return started;
 }
 
-}  // namespace mc::world
+} // namespace mc::world

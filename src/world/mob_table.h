@@ -285,4 +285,3 @@ const GeneratedMob* mob_by_name(std::string_view name);
 const GeneratedMob* mob_by_entity_type_id(int32_t entity_type_id);
 
 } // namespace mc::world
-

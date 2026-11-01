@@ -72,7 +72,9 @@ public:
     return due;
   }
 
-  int64_t now() const { return now_; }
+  int64_t now() const {
+    return now_;
+  }
 
   size_t size() const {
     size_t total = 0;
@@ -80,10 +82,14 @@ public:
       total += entry.second.size();
     return total;
   }
-  bool empty() const { return size() == 0; }
+  bool empty() const {
+    return size() == 0;
+  }
   // The number of chunks holding at least one pending tick, which is what makes
   // the loop "per chunk".
-  size_t chunk_count() const { return chunks_.size(); }
+  size_t chunk_count() const {
+    return chunks_.size();
+  }
 
 private:
   struct Pending {

@@ -90,10 +90,10 @@ constexpr double kSprintKnockback = 0.5;
 constexpr double kSweepKnockback = 0.4;
 
 // MaceItem's smash constants.
-constexpr double kSmashFallThreshold = 1.5;    // SMASH_ATTACK_FALL_THRESHOLD
-constexpr double kSmashHeavyThreshold = 5.0;   // SMASH_ATTACK_HEAVY_THRESHOLD
-constexpr double kSmashKnockbackRadius = 3.5;  // SMASH_ATTACK_KNOCKBACK_RADIUS
-constexpr double kSmashKnockbackPower = 0.7;   // SMASH_ATTACK_KNOCKBACK_POWER
+constexpr double kSmashFallThreshold = 1.5;   // SMASH_ATTACK_FALL_THRESHOLD
+constexpr double kSmashHeavyThreshold = 5.0;  // SMASH_ATTACK_HEAVY_THRESHOLD
+constexpr double kSmashKnockbackRadius = 3.5; // SMASH_ATTACK_KNOCKBACK_RADIUS
+constexpr double kSmashKnockbackPower = 0.7;  // SMASH_ATTACK_KNOCKBACK_POWER
 // MaceItem.knockback's `nearby.push(x, 0.7f, z)`: the vertical half of the push
 // is the same 0.7 for every entity the smash reaches, however far away it is.
 constexpr double kSmashKnockbackLift = 0.7;
@@ -120,14 +120,14 @@ constexpr double kSmashKnockbackLift = 0.7;
 // attacker's eye-in-fluid state, which has no fluid model behind it (the
 // `eye_in_water` of world/survival.h is a test-only input).
 struct MeleeSwing {
-  float base_damage = 0.0f;   // Attributes.ATTACK_DAMAGE, effects folded in
-  float attack_speed = 4.0f;  // Attributes.ATTACK_SPEED
-  int charge_ticks = 0;       // LivingEntity.attackStrengthTicker
-  bool sprinting = false;     // Player.canCriticalAttack's `!isSprinting()`
-  bool falling = false;       // ...and its `fallDistance > 0.0`
-  bool on_ground = true;      // ...and its `!onGround()`
-  bool mobility_restricted = false;  // ...and its `!isMobilityRestricted()`
-  bool sword = false;         // mainhand in #minecraft:swords: the sweep gate
+  float base_damage = 0.0f;         // Attributes.ATTACK_DAMAGE, effects folded in
+  float attack_speed = 4.0f;        // Attributes.ATTACK_SPEED
+  int charge_ticks = 0;             // LivingEntity.attackStrengthTicker
+  bool sprinting = false;           // Player.canCriticalAttack's `!isSprinting()`
+  bool falling = false;             // ...and its `fallDistance > 0.0`
+  bool on_ground = true;            // ...and its `!onGround()`
+  bool mobility_restricted = false; // ...and its `!isMobilityRestricted()`
+  bool sword = false;               // mainhand in #minecraft:swords: the sweep gate
   // mainhand is `minecraft:mace` (MaceItem), the one item whose
   // getAttackDamageBonus is not 0.0f.
   bool mace = false;
@@ -139,13 +139,13 @@ struct MeleeSwing {
 };
 
 struct CombatAttack {
-  float strength = 0.0f;     // attackStrengthScale
-  float damage = 0.0f;       // totalDamage, the enchantment's share included
+  float strength = 0.0f; // attackStrengthScale
+  float damage = 0.0f;   // totalDamage, the enchantment's share included
   // Player.attack's `baseDamage` at the moment it calls doSweepAttack: the
   // weapon's damage after the scale and the critical multiplier, and *without*
   // the enchantment's share, which is what the sweep formula multiplies.
   float base_damage = 0.0f;
-  float sweep_ratio = 0.0f;  // the weapon's Attributes.SWEEPING_DAMAGE_RATIO
+  float sweep_ratio = 0.0f; // the weapon's Attributes.SWEEPING_DAMAGE_RATIO
   bool fully_charged = false;
   bool critical = false;
   bool sweeping = false;
@@ -153,7 +153,7 @@ struct CombatAttack {
   // `minecraft:mace_smash`, the 3.5-radius push happens and the attacker's fall
   // distance is reset.
   bool smash = false;
-  double knockback = 0.0;    // the victim's resistance already applied
+  double knockback = 0.0; // the victim's resistance already applied
 };
 
 // Player.baseDamageScaleFactor and getCurrentItemAttackStrengthDelay.
@@ -222,8 +222,7 @@ bool smash_push(double dx, double dy, double dz, double fall_distance, double re
 // `sweep_ratio * base_damage`, plus *that victim's* enchantment delta (the sweep
 // is enchanted per victim too, so a Smite sword sweeps a zombie harder than it
 // sweeps a pig), all scaled by the swing's strength.
-float sweeping_damage(float base_damage, float sweep_ratio, float enchant_damage,
-                      float strength);
+float sweeping_damage(float base_damage, float sweep_ratio, float enchant_damage, float strength);
 
 // LivingEntity.getKnockback + Player.attack's sprint bonus + LivingEntity
 // .knockback's resistance factor. `enchant_knockback` is the raw

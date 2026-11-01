@@ -86,7 +86,8 @@ inline void write_advancement_display(mc::net::Writer& w,
   w.f32(display.y);
 }
 
-inline void write_advancement(mc::net::Writer& w, const mc::world::GeneratedAdvancement& advancement) {
+inline void write_advancement(mc::net::Writer& w,
+                              const mc::world::GeneratedAdvancement& advancement) {
   w.u8(advancement.parent != nullptr ? 1 : 0);
   if (advancement.parent != nullptr)
     w.string(advancement.parent);
@@ -159,12 +160,12 @@ inline std::vector<uint8_t> make_select_advancements_tab(const std::string* tab)
 // "chat.type.advancement.<task|challenge|goal>".
 inline const char* advancement_announcement_key(uint8_t frame) {
   switch (frame) {
-    case kAdvancementFrameChallenge:
-      return "chat.type.advancement.challenge";
-    case kAdvancementFrameGoal:
-      return "chat.type.advancement.goal";
-    default:
-      return "chat.type.advancement.task";
+  case kAdvancementFrameChallenge:
+    return "chat.type.advancement.challenge";
+  case kAdvancementFrameGoal:
+    return "chat.type.advancement.goal";
+  default:
+    return "chat.type.advancement.task";
   }
 }
 
@@ -189,8 +190,9 @@ inline const char* advancement_announcement_color(uint8_t frame) {
 // the display and not the advancement: the caller only reaches it when there is
 // one. Vanilla also carries the title's hover tooltip; this does not (the chat
 // text is what the announcement is for).
-inline std::vector<uint8_t> make_advancement_announcement(
-    const mc::world::GeneratedAdvancementDisplay& display, const std::string& player) {
+inline std::vector<uint8_t>
+make_advancement_announcement(const mc::world::GeneratedAdvancementDisplay& display,
+                              const std::string& player) {
   const char* color = advancement_announcement_color(display.frame);
   mc::net::ComponentNode title;
   title.translate = display.title;

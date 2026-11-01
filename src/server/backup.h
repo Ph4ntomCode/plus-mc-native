@@ -53,7 +53,7 @@ struct BackupEntry {
 
 struct BackupResult {
   bool ok = false;
-  std::string error; // why not, when !ok (logged by the caller, never sent)
+  std::string error;          // why not, when !ok (logged by the caller, never sent)
   std::filesystem::path path; // the snapshot written (create) or the source used (restore)
   uintmax_t bytes = 0;
   uint64_t files = 0;

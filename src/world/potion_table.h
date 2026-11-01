@@ -27,13 +27,13 @@
 namespace mc::world {
 
 struct GeneratedPotionEffect {
-  int32_t effect;    // the minecraft:mob_effect registry id
-  int32_t duration;  // ticks
+  int32_t effect;   // the minecraft:mob_effect registry id
+  int32_t duration; // ticks
   int32_t amplifier;
 };
 
 struct GeneratedPotion {
-  const char* name;  // "minecraft:healing"
+  const char* name; // "minecraft:healing"
   int32_t id;
   // The potion's effects in the order `Potion.getEffects()` returns them,
   // which is the order a drink applies them.

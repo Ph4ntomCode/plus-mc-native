@@ -70,11 +70,11 @@ namespace {
 using mc::world::BlockStateKey;
 using mc::world::GeneratedMob;
 using mc::world::LightLayer;
+using mc::world::SpawnedMob;
 using mc::world::SpawnEntity;
 using mc::world::SpawnEnvironment;
 using mc::world::SpawnPlayer;
 using mc::world::SpawnState;
-using mc::world::SpawnedMob;
 
 struct Placement {
   int x;
@@ -165,8 +165,8 @@ std::vector<Scene> build_scenes() {
   // A grass platform in daylight: `Animal.isBrightEnoughToSpawn` plus the
   // `dirt`/`grass_block` ground tag, so the creature list can actually produce
   // something. The player stands the same 40 blocks away.
-  Scene grass{"grass_platform", "minecraft:plains", -61, 15, 0, true,
-              std::vector<Placement>{}, {}, {}, {}};
+  Scene grass{
+      "grass_platform", "minecraft:plains", -61, 15, 0, true, std::vector<Placement>{}, {}, {}, {}};
   for (int x = 0; x < 16; ++x)
     for (int z = 0; z < 16; ++z)
       grass.blocks.push_back({x, -61, z, "minecraft:grass_block", ""});
@@ -176,8 +176,8 @@ std::vector<Scene> build_scenes() {
   // Soul sand valley: the one biome whose monsters carry a spawn cost, with two
   // skeletons (not persistence-required, so their charges are banked) standing on
   // the platform. This is the run that exercises `PotentialCalculator`.
-  Scene valley{"soul_valley", "minecraft:soul_sand_valley", -61, 0, 0, false,
-               std::vector<Placement>{}, {}, {}, {}};
+  Scene valley{"soul_valley", "minecraft:soul_sand_valley", -61, 0,  0,
+               false,         std::vector<Placement>{},     {},  {}, {}};
   for (int x = 0; x < 16; ++x)
     for (int z = 0; z < 16; ++z)
       valley.blocks.push_back({x, -61, z, "minecraft:soul_sand", ""});
@@ -208,9 +208,9 @@ struct RecordedRun {
   uint8_t category;
   bool spawn_enemies;
   bool spawn_persistent;
-  int ticks;       // passes over chunk (0, 0), one "tick" each, through one SpawnState
-  int min_spawns;  // the coverage this run exists for
-  bool no_draws;   // a chunk that must be skipped before the random source is touched
+  int ticks;      // passes over chunk (0, 0), one "tick" each, through one SpawnState
+  int min_spawns; // the coverage this run exists for
+  bool no_draws;  // a chunk that must be skipped before the random source is touched
 };
 
 // Six runs. `dark_monster` is the ordinary tick; `lit_monster` is the same
@@ -299,8 +299,7 @@ RunResult run_scene(int64_t seed, const RecordedRun& run, const Scene& scene) {
       if (placement.x == x && placement.y == y && placement.z == z)
         block = BlockStateKey{placement.name, placement.properties};
     char text[320];
-    std::snprintf(text, sizeof(text), "%d\t%d\t%d\t%s", x, y, z,
-                  canonical_state(block).c_str());
+    std::snprintf(text, sizeof(text), "%d\t%d\t%d\t%s", x, y, z, canonical_state(block).c_str());
     push("read", text);
     return block;
   };
@@ -363,8 +362,8 @@ RunResult run_scene(int64_t seed, const RecordedRun& run, const Scene& scene) {
 
   std::vector<SpawnEntity> entities;
   for (const EntityCell& cell : scene.entities)
-    entities.push_back({cell.type, cell.category, cell.x, cell.y, cell.z,
-                        cell.persistence_required});
+    entities.push_back(
+        {cell.type, cell.category, cell.x, cell.y, cell.z, cell.persistence_required});
   std::vector<SpawnPlayer> players;
   for (const PlayerCell& cell : scene.players)
     players.push_back({cell.x, cell.y, cell.z, cell.spectator});
@@ -379,7 +378,8 @@ RunResult run_scene(int64_t seed, const RecordedRun& run, const Scene& scene) {
   // pass cannot pin.
   for (tick = 0; tick < run.ticks; ++tick) {
     const std::vector<uint8_t> one{run.category};
-    const std::vector<SpawnedMob> spawned = mc::world::spawn_for_chunk(state, one, kChunkX, kChunkZ, env);
+    const std::vector<SpawnedMob> spawned =
+        mc::world::spawn_for_chunk(state, one, kChunkX, kChunkZ, env);
     for (const SpawnedMob& mob : spawned) {
       ++result.spawns;
       char text[320];
@@ -405,79 +405,76 @@ const Scene* find_scene(const std::vector<Scene>& scenes, const char* name) {
 std::string meta_text(int64_t seed, const std::vector<RecordedRun>& runs,
                       const std::vector<RunResult>& results, const std::vector<Scene>& scenes) {
   std::string text;
-  text +=
-      "# Phase 4 milestone C: the natural spawner's golden run parameters.\n"
-      "#\n"
-      "# NOT a vanilla dump: the pass is driven by `Level.random`, a legacy LCG the"
-      " server owns,\n"
-      "# so this is a regression pin of this runtime's own output rather than a"
-      " comparison\n"
-      "# against the game jar. `ctest -R mob_spawn` replays every row below through"
-      " the real\n"
-      "# `SpawnState::build` / `filtered_spawning_categories` / `spawn_for_chunk`"
-      " and compares\n"
-      "# the run's trace line for line, so a reordered gate or one draw too many"
-      " cannot land\n"
-      "# silently. Regenerate deliberately with `plusmc-mob-spawn-dump"
-      " <fixtures_dir>`,\n"
-      "# reviewing the change first with its `--diff` mode.\n"
-      "#\n"
-      "# `categories` is what `getFilteredSpawningCategories` answered for this run,"
-      " in\n"
-      "# `MobCategory.values()` order (the replay recomputes it and must agree), so"
-      " a run can\n"
-      "# be read as \"which categories were even considered\". `ticks` is how many"
-      " passes over\n"
-      "# the chunk the run made, each one a `spawnForChunk` through the same state, and"
-      " the\n"
-      "# trace's own tick column has to cover all of them in order. `spawnableChunks` is"
-      " the\n"
-      "# `DistanceManager` count the global cap scales by (289 is exactly one cap"
-      " of 70\n"
-      "# monsters), `minY`/`skyDarken`/`thundering` are the environment terms the"
-      " predicates\n"
-      "# read, and the spawn point is the world spawn `isRightDistanceToPlayerAnd"
-      " SpawnPoint`\n"
-      "# keeps clear. `draws`/`units` are the two streams' call counts and `spawns`"
-      " the mobs\n"
-      "# created; `rows` is the trace's length.\n"
-      "#\n"
-      "# seed\trun\tscene\tchunkX\tchunkZ\tcategory\tspawnEnemies\tspawnPersistent"
-      "\tticks\tspawnableChunks\tminY\tskyDarken\tthundering\tcanSeeSky\tspawnPointX"
-      "\tspawnPointY\tspawnPointZ\tcategories\tdraws\tunits\tspawns\trows\n";
+  text += "# Phase 4 milestone C: the natural spawner's golden run parameters.\n"
+          "#\n"
+          "# NOT a vanilla dump: the pass is driven by `Level.random`, a legacy LCG the"
+          " server owns,\n"
+          "# so this is a regression pin of this runtime's own output rather than a"
+          " comparison\n"
+          "# against the game jar. `ctest -R mob_spawn` replays every row below through"
+          " the real\n"
+          "# `SpawnState::build` / `filtered_spawning_categories` / `spawn_for_chunk`"
+          " and compares\n"
+          "# the run's trace line for line, so a reordered gate or one draw too many"
+          " cannot land\n"
+          "# silently. Regenerate deliberately with `plusmc-mob-spawn-dump"
+          " <fixtures_dir>`,\n"
+          "# reviewing the change first with its `--diff` mode.\n"
+          "#\n"
+          "# `categories` is what `getFilteredSpawningCategories` answered for this run,"
+          " in\n"
+          "# `MobCategory.values()` order (the replay recomputes it and must agree), so"
+          " a run can\n"
+          "# be read as \"which categories were even considered\". `ticks` is how many"
+          " passes over\n"
+          "# the chunk the run made, each one a `spawnForChunk` through the same state, and"
+          " the\n"
+          "# trace's own tick column has to cover all of them in order. `spawnableChunks` is"
+          " the\n"
+          "# `DistanceManager` count the global cap scales by (289 is exactly one cap"
+          " of 70\n"
+          "# monsters), `minY`/`skyDarken`/`thundering` are the environment terms the"
+          " predicates\n"
+          "# read, and the spawn point is the world spawn `isRightDistanceToPlayerAnd"
+          " SpawnPoint`\n"
+          "# keeps clear. `draws`/`units` are the two streams' call counts and `spawns`"
+          " the mobs\n"
+          "# created; `rows` is the trace's length.\n"
+          "#\n"
+          "# seed\trun\tscene\tchunkX\tchunkZ\tcategory\tspawnEnemies\tspawnPersistent"
+          "\tticks\tspawnableChunks\tminY\tskyDarken\tthundering\tcanSeeSky\tspawnPointX"
+          "\tspawnPointY\tspawnPointZ\tcategories\tdraws\tunits\tspawns\trows\n";
   for (size_t i = 0; i < runs.size(); ++i) {
     const RunResult& result = results[i];
     const Scene* scene = find_scene(scenes, runs[i].scene);
     if (scene == nullptr)
       continue;
     char line[640];
-    std::snprintf(line, sizeof(line),
-                  "%lld\t%s\t%s\t%d\t%d\t%s\t%s\t%s\t%d\t%d\t%d\t%d\t%s\t%s\t%.1f\t%.1f"
-                  "\t%.1f\t%s\t%zu\t%zu\t%zu\t%zu\n",
-                  static_cast<long long>(seed), runs[i].name, runs[i].scene, kChunkX, kChunkZ,
-                  mc::world::kMobSpawnCategoryNames[runs[i].category],
-                  runs[i].spawn_enemies ? "true" : "false",
-                  runs[i].spawn_persistent ? "true" : "false", runs[i].ticks, kSpawnableChunks,
-                  kMinY, kSkyDarken, kThundering ? "true" : "false",
-                  scene->can_see_sky ? "true" : "false", kSpawnPointX, kSpawnPointY, kSpawnPointZ,
-                  result.categories.c_str(), result.draws, result.units, result.spawns,
-                  result.rows.size());
+    std::snprintf(
+        line, sizeof(line),
+        "%lld\t%s\t%s\t%d\t%d\t%s\t%s\t%s\t%d\t%d\t%d\t%d\t%s\t%s\t%.1f\t%.1f"
+        "\t%.1f\t%s\t%zu\t%zu\t%zu\t%zu\n",
+        static_cast<long long>(seed), runs[i].name, runs[i].scene, kChunkX, kChunkZ,
+        mc::world::kMobSpawnCategoryNames[runs[i].category],
+        runs[i].spawn_enemies ? "true" : "false", runs[i].spawn_persistent ? "true" : "false",
+        runs[i].ticks, kSpawnableChunks, kMinY, kSkyDarken, kThundering ? "true" : "false",
+        scene->can_see_sky ? "true" : "false", kSpawnPointX, kSpawnPointY, kSpawnPointZ,
+        result.categories.c_str(), result.draws, result.units, result.spawns, result.rows.size());
     text += line;
   }
   return text;
 }
 
 std::string scene_text(const std::vector<Scene>& scenes) {
-  std::string text =
-      "# The world each recorded run starts from. Everything not listed is air;"
-      " every cell\n"
-      "# has the scene's default biome, light and surface height unless a row"
-      " overrides it.\n"
-      "# Entities and players are the population the caps and the player distances"
-      " are\n"
-      "# measured against, exactly as the caller builds it.\n"
-      "#\n"
-      "# kind\tscene\t...\n";
+  std::string text = "# The world each recorded run starts from. Everything not listed is air;"
+                     " every cell\n"
+                     "# has the scene's default biome, light and surface height unless a row"
+                     " overrides it.\n"
+                     "# Entities and players are the population the caps and the player distances"
+                     " are\n"
+                     "# measured against, exactly as the caller builds it.\n"
+                     "#\n"
+                     "# kind\tscene\t...\n";
   for (const Scene& scene : scenes) {
     char row[400];
     std::snprintf(row, sizeof(row), "default_biome\t%s\t%s\n", scene.name, scene.biome);
@@ -529,33 +526,32 @@ std::string trace_text(int64_t seed, const RecordedRun& run, const RunResult& re
   text += "'), seed ";
   text += std::to_string(seed);
   text += ".\n";
-  text +=
-      "#\n"
-      "# NOT a vanilla dump (see mob_spawn_meta.tsv): every row is one interaction"
-      " the pass had\n"
-      "# with the level or one draw it took, in order, and the column after the kind"
-      " is the\n"
-      "# tick it happened in — the run is `ticks` passes over one chunk through one"
-      " state,\n"
-      "# so the tick boundary is where one pass's rows end and the next begin."
-      " `surface` is the\n"
-      "# column the attempt started from (`getHeight(WORLD_SURFACE, x, z)`); `chunk`"
-      " is\n"
-      "# `canSpawnEntitiesInChunk`; `read`, `light` and `biome` are the placement"
-      " rule and\n"
-      "# cost predicates' own queries, so the order the gates consult the world is"
-      " visible;\n"
-      "# `draw i` is a `nextInt(bound)` (the columns are the pass's own chain: 16,"
-      " 16, the\n"
-      "# surface span, then the group and walk draws) and `draw u` a `nextFloat`."
-      " `spawn` rows\n"
-      "# are the mobs that tick's attempt created, in the order the pass made them —"
-      " the pass\n"
-      "# returns them at the end of the tick, so they follow that tick's draws"
-      " rather than\n"
-      "# interleaving with them.\n"
-      "#\n"
-      "# kind\ttick\t...\n";
+  text += "#\n"
+          "# NOT a vanilla dump (see mob_spawn_meta.tsv): every row is one interaction"
+          " the pass had\n"
+          "# with the level or one draw it took, in order, and the column after the kind"
+          " is the\n"
+          "# tick it happened in — the run is `ticks` passes over one chunk through one"
+          " state,\n"
+          "# so the tick boundary is where one pass's rows end and the next begin."
+          " `surface` is the\n"
+          "# column the attempt started from (`getHeight(WORLD_SURFACE, x, z)`); `chunk`"
+          " is\n"
+          "# `canSpawnEntitiesInChunk`; `read`, `light` and `biome` are the placement"
+          " rule and\n"
+          "# cost predicates' own queries, so the order the gates consult the world is"
+          " visible;\n"
+          "# `draw i` is a `nextInt(bound)` (the columns are the pass's own chain: 16,"
+          " 16, the\n"
+          "# surface span, then the group and walk draws) and `draw u` a `nextFloat`."
+          " `spawn` rows\n"
+          "# are the mobs that tick's attempt created, in the order the pass made them —"
+          " the pass\n"
+          "# returns them at the end of the tick, so they follow that tick's draws"
+          " rather than\n"
+          "# interleaving with them.\n"
+          "#\n"
+          "# kind\ttick\t...\n";
   for (const std::string& row : result.rows)
     text += row + "\n";
   return text;
@@ -639,26 +635,23 @@ std::vector<std::string> invariant_violations(const RecordedRun& run, const RunR
   } else if (result.rows.empty()) {
     if (!run.no_draws) {
       std::snprintf(message, sizeof(message),
-                    "run '%s': a visited chunk logged nothing over %d ticks", run.name,
-                    run.ticks);
+                    "run '%s': a visited chunk logged nothing over %d ticks", run.name, run.ticks);
       out.push_back(message);
     }
   } else if (!ordered) {
     std::snprintf(message, sizeof(message), "run '%s': the tick column goes backwards", run.name);
     out.push_back(message);
   } else if (last >= run.ticks) {
-    std::snprintf(message, sizeof(message),
-                  "run '%s': a row at tick %ld, and the run is %d ticks", run.name, last,
-                  run.ticks);
+    std::snprintf(message, sizeof(message), "run '%s': a row at tick %ld, and the run is %d ticks",
+                  run.name, last, run.ticks);
     out.push_back(message);
   }
   // A chunk nobody watches, or a category already at its cap, is skipped before
   // the pass touches the random source at all: no surface query, no draw.
-  if (run.no_draws &&
-      (result.draws != 0 || result.units != 0 || result.spawns != 0 ||
-       count_of_kind(result.rows, "surface") != 0)) {
-    std::snprintf(message, sizeof(message),
-                  "run '%s': a skipped chunk drew from the random source", run.name);
+  if (run.no_draws && (result.draws != 0 || result.units != 0 || result.spawns != 0 ||
+                       count_of_kind(result.rows, "surface") != 0)) {
+    std::snprintf(message, sizeof(message), "run '%s': a skipped chunk drew from the random source",
+                  run.name);
     out.push_back(message);
   }
   if (!run.no_draws && result.draws == 0) {

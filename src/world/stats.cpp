@@ -100,8 +100,7 @@ constexpr const char* kCustomStatNames[kCustomStatCount] = {
 
 // `Stats.makeRegistryStatType` order: the registry keys under minecraft:.
 constexpr const char* kStatTypeNames[kStatTypeCount] = {
-    "mined", "crafted", "used", "broken", "picked_up",
-    "dropped", "killed", "killed_by", "custom",
+    "mined", "crafted", "used", "broken", "picked_up", "dropped", "killed", "killed_by", "custom",
 };
 
 // A namespaced name's path, and the same name whole: "minecraft:stone" ->

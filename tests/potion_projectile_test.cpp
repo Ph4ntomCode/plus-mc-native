@@ -48,7 +48,7 @@ static int failures = 0;
   do {                                                                                             \
     const long long va = static_cast<long long>(a), vb = static_cast<long long>(b);                \
     if (va != vb) {                                                                                \
-      std::fprintf(stderr, "FAIL %s:%d: %s == %lld, want %lld\n", __FILE__, __LINE__, #a, va, vb);  \
+      std::fprintf(stderr, "FAIL %s:%d: %s == %lld, want %lld\n", __FILE__, __LINE__, #a, va, vb); \
       ++failures;                                                                                  \
     }                                                                                              \
   } while (0)
@@ -599,8 +599,8 @@ int main() {
     PotionEnvironment env;
     env.targets = {target(1, 0.5, 64.0, 0.0)};
     std::vector<AreaEffectCloud> clouds;
-    clouds.push_back(make_lingering_cloud(100, 0.0, 64.0, 0.0, contents_of("minecraft:strength"),
-                                          1.0f, -1));
+    clouds.push_back(
+        make_lingering_cloud(100, 0.0, 64.0, 0.0, contents_of("minecraft:strength"), 1.0f, -1));
     // Nine ticks of waiting: nothing lands, and the flag is set.
     tick_cloud_n(clouds, env, 9);
     CHECK_EQ(clouds[0].age, 9);
@@ -619,8 +619,8 @@ int main() {
       PotionEnvironment edge;
       edge.targets = {target(2, 3.2, 64.0, 0.0)};
       std::vector<AreaEffectCloud> one;
-      one.push_back(make_lingering_cloud(101, 0.0, 64.0, 0.0, contents_of("minecraft:strength"),
-                                         1.0f, -1));
+      one.push_back(
+          make_lingering_cloud(101, 0.0, 64.0, 0.0, contents_of("minecraft:strength"), 1.0f, -1));
       const CloudTickReport wide = tick_cloud_n(one, edge, 10);
       CHECK_EQ(one[0].age, 10);
       CHECK(wide.applications.empty());
@@ -629,8 +629,8 @@ int main() {
       PotionEnvironment inside;
       inside.targets = {target(3, 2.5, 64.0, 0.0)};
       std::vector<AreaEffectCloud> other;
-      other.push_back(make_lingering_cloud(102, 0.0, 64.0, 0.0, contents_of("minecraft:strength"),
-                                           1.0f, -1));
+      other.push_back(
+          make_lingering_cloud(102, 0.0, 64.0, 0.0, contents_of("minecraft:strength"), 1.0f, -1));
       const CloudTickReport narrow = tick_cloud_n(other, inside, 10);
       CHECK_EQ(narrow.applications.size(), 1u);
       CHECK_EQ(narrow.applications[0].entity_id, 3);
@@ -652,8 +652,8 @@ int main() {
     PotionEnvironment env;
     env.targets = {target(1, 0.5, 64.0, 0.0)};
     std::vector<AreaEffectCloud> clouds;
-    clouds.push_back(make_lingering_cloud(100, 0.0, 64.0, 0.0, contents_of("minecraft:harming"),
-                                          1.0f, -1));
+    clouds.push_back(
+        make_lingering_cloud(100, 0.0, 64.0, 0.0, contents_of("minecraft:harming"), 1.0f, -1));
     const CloudTickReport report = tick_cloud_n(clouds, env, 10);
     CHECK_EQ(report.applications.size(), 1u);
     CHECK(report.applications[0].instantaneous);
@@ -668,8 +668,8 @@ int main() {
     zombie.inverted_heal_and_harm = true;
     inverted.targets = {zombie};
     std::vector<AreaEffectCloud> second;
-    second.push_back(make_lingering_cloud(100, 0.0, 64.0, 0.0, contents_of("minecraft:harming"),
-                                          1.0f, -1));
+    second.push_back(
+        make_lingering_cloud(100, 0.0, 64.0, 0.0, contents_of("minecraft:harming"), 1.0f, -1));
     const CloudTickReport healed = tick_cloud_n(second, inverted, 10);
     CHECK_EQ(healed.applications.size(), 1u);
     CHECK(!healed.applications[0].harm);
@@ -685,8 +685,8 @@ int main() {
     // minecraft:potion_duration_scale 0.25 is what the lingering potion's own
     // item prototype carries, so a cloud grants a quarter of what it declares —
     // `withScaledDuration` floors, and never reaches zero.
-    clouds.push_back(make_lingering_cloud(100, 0.0, 64.0, 0.0, contents_of("minecraft:swiftness"),
-                                          0.25f, -1));
+    clouds.push_back(
+        make_lingering_cloud(100, 0.0, 64.0, 0.0, contents_of("minecraft:swiftness"), 0.25f, -1));
     const CloudTickReport report = tick_cloud_n(clouds, env, 10);
     CHECK_EQ(report.applications.size(), 1u);
     const GeneratedPotion* swiftness = potion_by_name("minecraft:swiftness");
@@ -700,8 +700,8 @@ int main() {
   {
     PotionEnvironment env;
     std::vector<AreaEffectCloud> clouds;
-    AreaEffectCloud cloud = make_lingering_cloud(100, 0.0, 64.0, 0.0, contents_of("minecraft:swiftness"),
-                                                 1.0f, -1);
+    AreaEffectCloud cloud =
+        make_lingering_cloud(100, 0.0, 64.0, 0.0, contents_of("minecraft:swiftness"), 1.0f, -1);
     // 100 ticks of shrinking: `radius += radiusPerTick` on every *non-waiting*
     // tick, which is ages 10..100 — 91 of them, each -0.005. The radius is a
     // float and the step is accumulated in place, so the tolerance is loose
@@ -725,8 +725,8 @@ int main() {
     PotionEnvironment env;
     env.targets = {target(1, 0.5, 64.0, 0.0)};
     std::vector<AreaEffectCloud> clouds;
-    clouds.push_back(make_lingering_cloud(100, 0.0, 64.0, 0.0, contents_of("minecraft:swiftness"),
-                                          1.0f, -1));
+    clouds.push_back(
+        make_lingering_cloud(100, 0.0, 64.0, 0.0, contents_of("minecraft:swiftness"), 1.0f, -1));
     clouds[0].radius = 0.6f;
     const CloudTickReport report = tick_cloud_n(clouds, env, 10);
     CHECK(clouds.empty());
@@ -735,8 +735,8 @@ int main() {
     // The radius-per-tick path discards the same way, without a victim.
     PotionEnvironment empty;
     std::vector<AreaEffectCloud> fast;
-    fast.push_back(make_lingering_cloud(101, 0.0, 64.0, 0.0, contents_of("minecraft:swiftness"),
-                                        1.0f, -1));
+    fast.push_back(
+        make_lingering_cloud(101, 0.0, 64.0, 0.0, contents_of("minecraft:swiftness"), 1.0f, -1));
     fast[0].wait_time = 0;
     fast[0].radius = 0.6f;
     fast[0].radius_per_tick = -0.3f;

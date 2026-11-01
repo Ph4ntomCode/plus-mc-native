@@ -34,32 +34,31 @@ using namespace mc::world;
 
 static int failures = 0;
 
-#define CHECK(cond)                                                                        \
-  do {                                                                                     \
-    if (!(cond)) {                                                                         \
-      std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);                 \
-      ++failures;                                                                          \
-    }                                                                                      \
+#define CHECK(cond)                                                                                \
+  do {                                                                                             \
+    if (!(cond)) {                                                                                 \
+      std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);                         \
+      ++failures;                                                                                  \
+    }                                                                                              \
   } while (0)
 
-#define CHECK_EQ(a, b)                                                                    \
-  do {                                                                                     \
-    const long long va = static_cast<long long>(a), vb = static_cast<long long>(b);        \
-    if (va != vb) {                                                                        \
-      std::fprintf(stderr, "FAIL %s:%d: %s == %lld, want %lld\n", __FILE__, __LINE__, #a,  \
-                   va, vb);                                                                \
-      ++failures;                                                                          \
-    }                                                                                      \
+#define CHECK_EQ(a, b)                                                                             \
+  do {                                                                                             \
+    const long long va = static_cast<long long>(a), vb = static_cast<long long>(b);                \
+    if (va != vb) {                                                                                \
+      std::fprintf(stderr, "FAIL %s:%d: %s == %lld, want %lld\n", __FILE__, __LINE__, #a, va, vb); \
+      ++failures;                                                                                  \
+    }                                                                                              \
   } while (0)
 
-#define CHECK_STR(a, b)                                                                   \
-  do {                                                                                     \
-    const std::string va = (a), vb = (b);                                                  \
-    if (va != vb) {                                                                        \
-      std::fprintf(stderr, "FAIL %s:%d: %s == \"%s\", want \"%s\"\n", __FILE__, __LINE__, \
-                   #a, va.c_str(), vb.c_str());                                            \
-      ++failures;                                                                          \
-    }                                                                                      \
+#define CHECK_STR(a, b)                                                                            \
+  do {                                                                                             \
+    const std::string va = (a), vb = (b);                                                          \
+    if (va != vb) {                                                                                \
+      std::fprintf(stderr, "FAIL %s:%d: %s == \"%s\", want \"%s\"\n", __FILE__, __LINE__, #a,      \
+                   va.c_str(), vb.c_str());                                                        \
+      ++failures;                                                                                  \
+    }                                                                                              \
   } while (0)
 
 namespace {
@@ -100,10 +99,8 @@ int main() {
       advancement_by_id("minecraft:adventure/trim_with_all_exclusive_armor_patterns");
   const GeneratedAdvancement* trim_done =
       advancement_by_id("minecraft:adventure/trim_with_any_armor_pattern");
-  const GeneratedAdvancement* bred_open =
-      advancement_by_id("minecraft:husbandry/bred_all_animals");
-  const GeneratedAdvancement* bred_done =
-      advancement_by_id("minecraft:husbandry/breed_an_animal");
+  const GeneratedAdvancement* bred_open = advancement_by_id("minecraft:husbandry/bred_all_animals");
+  const GeneratedAdvancement* bred_done = advancement_by_id("minecraft:husbandry/breed_an_animal");
   CHECK(story_root != nullptr && trim_open != nullptr && trim_done != nullptr &&
         bred_open != nullptr && bred_done != nullptr);
   if (failures != 0)
@@ -123,8 +120,7 @@ int main() {
            2u);
   CHECK(advancements.is_done(*trim_done));
   CHECK(!advancements.is_done(*trim_open));
-  CHECK_EQ(advancements.handle_bred_animals("minecraft:cow", "minecraft:cow", "minecraft:cow"),
-           2u);
+  CHECK_EQ(advancements.handle_bred_animals("minecraft:cow", "minecraft:cow", "minecraft:cow"), 2u);
   CHECK(advancements.is_done(*bred_done));
   CHECK(!advancements.is_done(*bred_open));
   // A flush walks the visible trees and starts an empty progress entry for
@@ -153,8 +149,8 @@ int main() {
     CHECK_STR(root_row->criteria[0].criterion, "crafting_table");
     CHECK_EQ(root_row->criteria[0].obtained_ms, 1234567);
   }
-  const SavedAdvancementProgress* open_row = find_row(
-      rows, "minecraft:adventure/trim_with_all_exclusive_armor_patterns");
+  const SavedAdvancementProgress* open_row =
+      find_row(rows, "minecraft:adventure/trim_with_all_exclusive_armor_patterns");
   CHECK(open_row != nullptr);
   if (open_row != nullptr) {
     // The open advancement's one criterion is a row all the same: it is
@@ -242,8 +238,7 @@ int main() {
     CHECK(!advancement_state_from_nbt(nbt::make_int(3), &untouched));
     CHECK_EQ(untouched.players.size(), 1u);
     CHECK(!advancement_state_from_nbt(
-        nbt::make_compound(
-            {{"Players", nbt::make_list(nbt::Tag::Int, {nbt::make_int(1)})}}),
+        nbt::make_compound({{"Players", nbt::make_list(nbt::Tag::Int, {nbt::make_int(1)})}}),
         &untouched));
     CHECK_EQ(untouched.players.size(), 1u);
 
@@ -253,29 +248,28 @@ int main() {
     // row by row rather than as one literal: the nesting is four deep.
     const nbt::Value stick_recipe =
         nbt::make_list(nbt::Tag::String, {nbt::make_string("minecraft:stick")});
-    const nbt::Value nameless_player =  // no Name at all: dropped
+    const nbt::Value nameless_player = // no Name at all: dropped
         nbt::make_compound({{"Recipes", stick_recipe}});
-    const nbt::Value empty_name =  // an empty name: dropped
+    const nbt::Value empty_name = // an empty name: dropped
         nbt::make_compound({{"Name", nbt::make_string("")}});
-    const nbt::Value nameless_criterion =
-        nbt::make_compound({{"Obtained", nbt::make_long(5)}});
-    const nbt::Value text_time =  // not a number: kept, read as 0
-        nbt::make_compound({{"Name", nbt::make_string("crafting_table")},
-                            {"Obtained", nbt::make_string("nope")}});
+    const nbt::Value nameless_criterion = nbt::make_compound({{"Obtained", nbt::make_long(5)}});
+    const nbt::Value text_time = // not a number: kept, read as 0
+        nbt::make_compound(
+            {{"Name", nbt::make_string("crafting_table")}, {"Obtained", nbt::make_string("nope")}});
     const nbt::Value criterion_x = nbt::make_compound({{"Name", nbt::make_string("x")}});
-    const nbt::Value id_less =  // the advancement row itself has no Id: dropped
-        nbt::make_compound({{"Criteria",nbt::make_list(nbt::Tag::Compound, {criterion_x})}});
+    const nbt::Value id_less = // the advancement row itself has no Id: dropped
+        nbt::make_compound({{"Criteria", nbt::make_list(nbt::Tag::Compound, {criterion_x})}});
     const nbt::Value story_root_row = nbt::make_compound(
         {{"Id", nbt::make_string("minecraft:story/root")},
          {"Criteria", nbt::make_list(nbt::Tag::Compound, {nameless_criterion, text_time})}});
     const nbt::Value carol = nbt::make_compound(
         {{"Name", nbt::make_string("Carol")},
          {"Advancements", nbt::make_list(nbt::Tag::Compound, {id_less, story_root_row})}});
-    const nbt::Value nobody =  // nothing to remember: dropped
+    const nbt::Value nobody = // nothing to remember: dropped
         nbt::make_compound({{"Name", nbt::make_string("Dave")}});
     const nbt::Value mixed = nbt::make_compound(
-        {{"Players", nbt::make_list(nbt::Tag::Compound,
-                                    {nameless_player, empty_name, carol, nobody})}});
+        {{"Players",
+          nbt::make_list(nbt::Tag::Compound, {nameless_player, empty_name, carol, nobody})}});
     AdvancementState broken;
     CHECK(advancement_state_from_nbt(mixed, &broken));
     CHECK_EQ(broken.players.size(), 1u);
@@ -297,8 +291,7 @@ int main() {
     PlayerAdvancements fresh;
     const std::vector<SavedAdvancementProgress> mixed = {
         SavedAdvancementProgress{"minecraft:not/an_advancement", {SavedCriterion{"x", 1}}},
-        SavedAdvancementProgress{"minecraft:story/root",
-                                 {SavedCriterion{"crafting_table", 99}}},
+        SavedAdvancementProgress{"minecraft:story/root", {SavedCriterion{"crafting_table", 99}}},
     };
     CHECK_EQ(fresh.apply_saved_progress(mixed), 1u);
     CHECK(fresh.is_done(*story_root));

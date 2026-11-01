@@ -30,7 +30,7 @@ static int failures = 0;
   do {                                                                                             \
     const double va = (a), vb = (b);                                                               \
     if (std::fabs(va - vb) > (eps)) {                                                              \
-      std::fprintf(stderr, "FAIL %s:%d: %s == %f, want %f\n", __FILE__, __LINE__, #a, va, vb);      \
+      std::fprintf(stderr, "FAIL %s:%d: %s == %f, want %f\n", __FILE__, __LINE__, #a, va, vb);     \
       ++failures;                                                                                  \
     }                                                                                              \
   } while (0)
@@ -72,7 +72,7 @@ void test_container_validity_is_the_loosest_range() {
   // against but can still have open.
   CHECK(!reach(6, 65, 0));
   CHECK(reach(6, 65, 0, kContainerValidityBuffer));
-  CHECK(reach(8, 65, 0, kContainerValidityBuffer)); // gap 7.5
+  CHECK(reach(8, 65, 0, kContainerValidityBuffer));  // gap 7.5
   CHECK(!reach(9, 65, 0, kContainerValidityBuffer)); // gap 8.5: strict, so out
 }
 
@@ -80,12 +80,12 @@ void test_own_blocks_are_in_reach() {
   // The block the player stands on (its top face is the feet's y), the block at
   // the feet's own level and the block the head is inside are all reachable:
   // one block beside a standing player is a distance of 0 to its own cube.
-  CHECK(reach(0, 63, 0)); // underfoot: 1.62 straight down from the eye
-  CHECK(reach(0, 64, 0)); // the feet's own level: 0 (the eye is above it)
-  CHECK(reach(0, 65, 0)); // the eye's own block: 0
-  CHECK(reach(1, 64, 0)); // one block beside: 0
+  CHECK(reach(0, 63, 0));  // underfoot: 1.62 straight down from the eye
+  CHECK(reach(0, 64, 0));  // the feet's own level: 0 (the eye is above it)
+  CHECK(reach(0, 65, 0));  // the eye's own block: 0
+  CHECK(reach(1, 64, 0));  // one block beside: 0
   CHECK(!reach(0, 59, 0)); // six blocks below the feet: 65.62 - 60 = 5.62 > 5.5
-  CHECK(reach(0, 60, 0)); // five below: 65.62 - 61 = 4.62
+  CHECK(reach(0, 60, 0));  // five below: 65.62 - 61 = 4.62
 }
 
 void test_reach_edge() {

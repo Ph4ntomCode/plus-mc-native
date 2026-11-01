@@ -45,7 +45,7 @@ static int failures = 0;
   do {                                                                                             \
     const long long va = static_cast<long long>(a), vb = static_cast<long long>(b);                \
     if (va != vb) {                                                                                \
-      std::fprintf(stderr, "FAIL %s:%d: %s == %lld, want %lld\n", __FILE__, __LINE__, #a, va, vb);  \
+      std::fprintf(stderr, "FAIL %s:%d: %s == %lld, want %lld\n", __FILE__, __LINE__, #a, va, vb); \
       ++failures;                                                                                  \
     }                                                                                              \
   } while (0)
@@ -53,8 +53,8 @@ static int failures = 0;
 #define CHECK_NEAR(a, b, eps)                                                                      \
   do {                                                                                             \
     const double va = (a), vb = (b);                                                               \
-    if (std::fabs(va - vb) > (eps)) {                                                               \
-      std::fprintf(stderr, "FAIL %s:%d: %s == %g, want %g\n", __FILE__, __LINE__, #a, va, vb);      \
+    if (std::fabs(va - vb) > (eps)) {                                                              \
+      std::fprintf(stderr, "FAIL %s:%d: %s == %g, want %g\n", __FILE__, __LINE__, #a, va, vb);     \
       ++failures;                                                                                  \
     }                                                                                              \
   } while (0)
@@ -65,7 +65,9 @@ namespace {
 // a wall without a Chunk. Keys are world coordinates.
 class NameWorld {
 public:
-  void set(int x, int y, int z, std::string name) { blocks_[{x, y, z}] = std::move(name); }
+  void set(int x, int y, int z, std::string name) {
+    blocks_[{x, y, z}] = std::move(name);
+  }
   BlockStateKey get(int x, int y, int z) const {
     auto it = blocks_.find({x, y, z});
     return BlockStateKey{it == blocks_.end() ? std::string("minecraft:air") : it->second, ""};
@@ -105,7 +107,8 @@ static void test_blast_resistance_table() {
 
   // Sorted, which is what the binary search needs.
   for (int i = 1; i < kBlockBlastResistanceCount; ++i)
-    CHECK(std::string(kBlockBlastResistance[i - 1].name) < std::string(kBlockBlastResistance[i].name));
+    CHECK(std::string(kBlockBlastResistance[i - 1].name) <
+          std::string(kBlockBlastResistance[i].name));
 
   // `getBlockExplosionResistance`: air has no entry at all, anything else does.
   CHECK(!block_has_explosion_resistance(BlockStateKey{"minecraft:air", ""}));
@@ -139,7 +142,8 @@ static void test_explosion_rays() {
   CHECK_EQ(max_coord, 4);
 
   // The jitter is per ray: at its maximum the same radius reaches further.
-  const std::vector<BlockPosKey> jittered = explosion_blocks(void_world.level(1.0), 0.5, 0.5, 0.5, 4.0f);
+  const std::vector<BlockPosKey> jittered =
+      explosion_blocks(void_world.level(1.0), 0.5, 0.5, 0.5, 4.0f);
   CHECK(jittered.size() > air.size());
   // `4 * (0.7 + 0.6) = 5.2`, so 5.2 / 0.22500001 = 23.x -> 24 positions, the
   // last 23 * 0.3 = 6.9 out: 0.5 + 6.9 = 7.4, whose cell is 7.
@@ -179,7 +183,8 @@ static void test_explosion_rays() {
   for (int x = -6; x <= 6; ++x)
     for (int z = -6; z <= 6; ++z)
       bedrock.set(x, -1, z, "minecraft:bedrock");
-  const std::vector<BlockPosKey> stopped = explosion_blocks(bedrock.level(0.0), 0.5, 0.5, 0.5, 4.0f);
+  const std::vector<BlockPosKey> stopped =
+      explosion_blocks(bedrock.level(0.0), 0.5, 0.5, 0.5, 4.0f);
   for (const BlockPosKey& pos : stopped)
     CHECK(pos.y >= 0);
 
@@ -194,26 +199,25 @@ static void test_seen_percent() {
   // on x and z and 1/(1.8*2+1) = 1/4.6 on y: floor(1/xs) = 2 (3 samples) and
   // floor(1/ys) = 4 (5 samples), i.e. 45 samples.
   int samples = 0;
-  const float clear_all = explosion_seen_percent(-0.3, 0.0, -0.3, 0.3, 1.8, 0.3, 0.0, 0.9, 0.0,
-                                                 [&samples](double, double, double, double, double,
-                                                            double) {
-                                                   ++samples;
-                                                   return true;
-                                                 });
+  const float clear_all =
+      explosion_seen_percent(-0.3, 0.0, -0.3, 0.3, 1.8, 0.3, 0.0, 0.9, 0.0,
+                             [&samples](double, double, double, double, double, double) {
+                               ++samples;
+                               return true;
+                             });
   CHECK_EQ(samples, 45);
   CHECK_NEAR(clear_all, 1.0f, 1e-6);
 
-  const float blocked_all = explosion_seen_percent(-0.3, 0.0, -0.3, 0.3, 1.8, 0.3, 0.0, 0.9, 0.0,
-                                                   [](double, double, double, double, double,
-                                                      double) { return false; });
+  const float blocked_all =
+      explosion_seen_percent(-0.3, 0.0, -0.3, 0.3, 1.8, 0.3, 0.0, 0.9, 0.0,
+                             [](double, double, double, double, double, double) { return false; });
   CHECK_NEAR(blocked_all, 0.0f, 1e-6);
 
   // A wall halfway up the box hides a share of the samples: 2 of the 5 y layers
   // see the centre, so the ratio is exactly the grid's own.
-  const float half = explosion_seen_percent(-0.3, 0.0, -0.3, 0.3, 1.8, 0.3, 0.0, 0.9, 0.0,
-                                            [](double, double from_y, double, double, double, double) {
-                                              return from_y > 0.8;
-                                            });
+  const float half = explosion_seen_percent(
+      -0.3, 0.0, -0.3, 0.3, 1.8, 0.3, 0.0, 0.9, 0.0,
+      [](double, double from_y, double, double, double, double) { return from_y > 0.8; });
   CHECK_NEAR(half, 2.0f / 5.0f, 1e-6);
 }
 
@@ -314,7 +318,7 @@ static void test_explosion_drop_decay() {
     // 0.0, 0.1, 0.2, 0.3, 0.0, ... -> one survivor per group of four.
     return static_cast<double>(drawn++ % 4) * 0.1;
   });
-  CHECK_EQ(kept, 9); // three quarters of the twelve survive at chance 0.25
+  CHECK_EQ(kept, 9);   // three quarters of the twelve survive at chance 0.25
   CHECK_EQ(drawn, 12); // one draw per item, exactly like vanilla's loop
   // A radius of 1 keeps everything (chance 1.0) and an absent radius leaves the
   // stack alone; an empty stack stays empty.

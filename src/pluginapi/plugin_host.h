@@ -52,8 +52,8 @@ struct PlayerView {
 // the engine can answer only the block. Returning false means "no world" and
 // reaches the plugin as -1.
 using PlayerLookup = std::function<bool(const std::string& name, PlayerView* out)>;
-using BlockLookup = std::function<bool(int32_t x, int32_t y, int32_t z, std::string* state,
-                                      std::string* biome)>;
+using BlockLookup =
+    std::function<bool(int32_t x, int32_t y, int32_t z, std::string* state, std::string* biome)>;
 // The engine-side write behind `world_set_block`. `state` is the plugin's
 // canonical state name; the engine validates it, writes through its own
 // block-change path, and answers one of the ABI's `pmc_block_result` values.
@@ -139,8 +139,8 @@ struct ItemView {
 // answer one of the ABI's `pmc_inventory_result` values; the writer validates
 // the item name and count itself.
 using InventoryReader = std::function<int(const std::string& player, int slot, ItemView* out)>;
-using InventoryWriter = std::function<int(const std::string& player, int slot,
-                                          const std::string& item, int count)>;
+using InventoryWriter =
+    std::function<int(const std::string& player, int slot, const std::string& item, int count)>;
 
 class Host {
 public:
@@ -220,8 +220,7 @@ public:
   // `entity_damage` and `entity_teleport`. Unset answers
   // `PMC_ENTITY_UNSUPPORTED`; the callbacks run on the plugin handler's thread
   // and own their synchronisation (the live registries already do).
-  void set_entity_writes(EntityDespawner despawn, EntityDamager damage,
-                         EntityTeleporter teleport);
+  void set_entity_writes(EntityDespawner despawn, EntityDamager damage, EntityTeleporter teleport);
 
   // Wire the engine's player inventory into `pmc_host_api::inventory_get` and
   // `inventory_set`. Unset means reads answer -1 and writes

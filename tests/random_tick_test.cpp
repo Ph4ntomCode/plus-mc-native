@@ -24,8 +24,8 @@
 //     tools/gen_random_tick_dump.cpp).
 #include <algorithm>
 #include <cmath>
-#include <cstdio>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <map>
@@ -40,7 +40,7 @@
 #include "world/memory_world.h"
 #include "world/random_tick.h"
 #include "world/random_tick_table.h"
-#include "world/weather.h"        // BlockRandomPos: the level's own LCG
+#include "world/weather.h"         // BlockRandomPos: the level's own LCG
 #include "world/worldgen_random.h" // WgLegacyRandom: what seeds `Level.randValue`
 
 using namespace mc::world;
@@ -59,7 +59,7 @@ static int failures = 0;
   do {                                                                                             \
     const long long va = static_cast<long long>(a), vb = static_cast<long long>(b);                \
     if (va != vb) {                                                                                \
-      std::fprintf(stderr, "FAIL %s:%d: %s == %lld, want %lld\n", __FILE__, __LINE__, #a, va, vb);  \
+      std::fprintf(stderr, "FAIL %s:%d: %s == %lld, want %lld\n", __FILE__, __LINE__, #a, va, vb); \
       ++failures;                                                                                  \
     }                                                                                              \
   } while (0)
@@ -67,8 +67,8 @@ static int failures = 0;
 #define CHECK_NEAR(a, b, eps)                                                                      \
   do {                                                                                             \
     const double va = (a), vb = (b);                                                               \
-    if (std::fabs(va - vb) > (eps)) {                                                               \
-      std::fprintf(stderr, "FAIL %s:%d: %s == %g, want %g\n", __FILE__, __LINE__, #a, va, vb);      \
+    if (std::fabs(va - vb) > (eps)) {                                                              \
+      std::fprintf(stderr, "FAIL %s:%d: %s == %g, want %g\n", __FILE__, __LINE__, #a, va, vb);     \
       ++failures;                                                                                  \
     }                                                                                              \
   } while (0)
@@ -83,7 +83,9 @@ BlockStateKey state(std::string name, std::string properties = "") {
 // log and air without a Chunk.
 class StateWorld {
 public:
-  void set(int x, int y, int z, BlockStateKey key) { blocks_[{x, y, z}] = std::move(key); }
+  void set(int x, int y, int z, BlockStateKey key) {
+    blocks_[{x, y, z}] = std::move(key);
+  }
   BlockStateKey get(int x, int y, int z) const {
     auto it = blocks_.find({x, y, z});
     return it == blocks_.end() ? state("minecraft:air") : it->second;
@@ -180,9 +182,9 @@ void test_state_properties() {
   const BlockStateKey grown = state_with_prop_int(state("minecraft:wheat", "age=3"), "age", 4);
   CHECK(grown.name == "minecraft:wheat");
   CHECK(grown.properties == "age=4");
-  const BlockStateKey leaf =
-      state_with_prop_int(state("minecraft:oak_leaves", "distance=1,persistent=false,waterlogged=false"),
-                          "distance", 7);
+  const BlockStateKey leaf = state_with_prop_int(
+      state("minecraft:oak_leaves", "distance=1,persistent=false,waterlogged=false"), "distance",
+      7);
   CHECK(leaf.properties == "distance=7,persistent=false,waterlogged=false");
 }
 
@@ -191,9 +193,12 @@ void test_is_randomly_ticking() {
   CHECK(!block_is_randomly_ticking(state("minecraft:wheat", "age=7")));
   CHECK(block_is_randomly_ticking(state("minecraft:beetroots", "age=2")));
   CHECK(!block_is_randomly_ticking(state("minecraft:beetroots", "age=3")));
-  CHECK(block_is_randomly_ticking(state("minecraft:oak_leaves", "distance=7,persistent=false,waterlogged=false")));
-  CHECK(!block_is_randomly_ticking(state("minecraft:oak_leaves", "distance=7,persistent=true,waterlogged=false")));
-  CHECK(!block_is_randomly_ticking(state("minecraft:oak_leaves", "distance=6,persistent=false,waterlogged=false")));
+  CHECK(block_is_randomly_ticking(
+      state("minecraft:oak_leaves", "distance=7,persistent=false,waterlogged=false")));
+  CHECK(!block_is_randomly_ticking(
+      state("minecraft:oak_leaves", "distance=7,persistent=true,waterlogged=false")));
+  CHECK(!block_is_randomly_ticking(
+      state("minecraft:oak_leaves", "distance=6,persistent=false,waterlogged=false")));
   CHECK(block_is_randomly_ticking(state("minecraft:copper_block", "")));
   CHECK(!block_is_randomly_ticking(state("minecraft:oak_log", "")));
 }
@@ -294,31 +299,39 @@ void test_leaves_rules() {
   const BlockStateKey air = state("minecraft:air", "");
   CHECK_EQ(leaves_distance_at(log), 0);
   CHECK_EQ(leaves_distance_at(air), kLeavesDecayDistance);
-  CHECK_EQ(leaves_distance_at(state("minecraft:oak_leaves", "distance=3,persistent=false,waterlogged=false")), 3);
+  CHECK_EQ(leaves_distance_at(
+               state("minecraft:oak_leaves", "distance=3,persistent=false,waterlogged=false")),
+           3);
   // Every log is an anchor, not just oak.
   CHECK_EQ(leaves_distance_at(state("minecraft:stripped_mangrove_wood", "")), 0);
 
-  CHECK(leaves_decaying(state("minecraft:oak_leaves", "distance=7,persistent=false,waterlogged=false")));
-  CHECK(!leaves_decaying(state("minecraft:oak_leaves", "distance=7,persistent=true,waterlogged=false")));
-  CHECK(!leaves_decaying(state("minecraft:oak_leaves", "distance=6,persistent=false,waterlogged=false")));
+  CHECK(leaves_decaying(
+      state("minecraft:oak_leaves", "distance=7,persistent=false,waterlogged=false")));
+  CHECK(!leaves_decaying(
+      state("minecraft:oak_leaves", "distance=7,persistent=true,waterlogged=false")));
+  CHECK(!leaves_decaying(
+      state("minecraft:oak_leaves", "distance=6,persistent=false,waterlogged=false")));
 
   // `updateDistance`: one relaxation step over the six neighbours.
   TestLevel t;
-  const BlockStateKey leaf = state("minecraft:oak_leaves", "distance=7,persistent=false,waterlogged=false");
+  const BlockStateKey leaf =
+      state("minecraft:oak_leaves", "distance=7,persistent=false,waterlogged=false");
   t.world.set(0, 100, 0, leaf);
   t.world.set(0, 101, 0, log);
   CHECK(leaves_update_distance(t.level, leaf, 0, 100, 0).properties ==
         "distance=1,persistent=false,waterlogged=false");
   // A leaf next to a leaf at 3 is at 4; nothing around it is 7.
   t.world.set(0, 101, 0, air);
-  t.world.set(0, 100, 1, state("minecraft:oak_leaves", "distance=3,persistent=false,waterlogged=false"));
+  t.world.set(0, 100, 1,
+              state("minecraft:oak_leaves", "distance=3,persistent=false,waterlogged=false"));
   CHECK(leaves_update_distance(t.level, leaf, 0, 100, 0).properties ==
         "distance=4,persistent=false,waterlogged=false");
 }
 
 void test_leaves_update_shape_and_cascade() {
   TestLevel t;
-  const BlockStateKey leaf = state("minecraft:oak_leaves", "distance=1,persistent=true,waterlogged=false");
+  const BlockStateKey leaf =
+      state("minecraft:oak_leaves", "distance=1,persistent=true,waterlogged=false");
   t.world.set(0, 100, 0, leaf);
   t.world.set(0, 101, 0, state("minecraft:oak_log", ""));
 
@@ -344,9 +357,11 @@ void test_leaves_update_shape_and_cascade() {
 
 void test_leaves_scheduled_tick_and_decay() {
   TestLevel t;
-  const BlockStateKey leaf = state("minecraft:oak_leaves", "distance=1,persistent=false,waterlogged=false");
+  const BlockStateKey leaf =
+      state("minecraft:oak_leaves", "distance=1,persistent=false,waterlogged=false");
   t.world.set(0, 100, 0, leaf);
-  t.world.set(0, 100, 1, state("minecraft:oak_leaves", "distance=7,persistent=false,waterlogged=false"));
+  t.world.set(0, 100, 1,
+              state("minecraft:oak_leaves", "distance=7,persistent=false,waterlogged=false"));
 
   // `tick` writes the recomputed distance and notifies its neighbours (flag 3).
   CHECK(leaves_scheduled_tick(t.level, leaf, 0, 100, 0));
@@ -381,9 +396,11 @@ void test_leaves_scheduled_tick_and_decay() {
 
   // The decay: a distance-7 non-persistent leaf drops and is removed.
   TestLevel d;
-  d.world.set(5, 70, 5, state("minecraft:oak_leaves", "distance=7,persistent=false,waterlogged=false"));
-  CHECK(leaves_random_tick(d.level, scripted({}), state("minecraft:oak_leaves", "distance=7,persistent=false,waterlogged=false"),
-                           5, 70, 5));
+  d.world.set(5, 70, 5,
+              state("minecraft:oak_leaves", "distance=7,persistent=false,waterlogged=false"));
+  CHECK(leaves_random_tick(
+      d.level, scripted({}),
+      state("minecraft:oak_leaves", "distance=7,persistent=false,waterlogged=false"), 5, 70, 5));
   CHECK_EQ(d.drops.size(), size_t(1));
   CHECK_EQ(d.writes.size(), size_t(1));
   CHECK(std::get<3>(d.writes[0]).name == "minecraft:air");
@@ -391,10 +408,12 @@ void test_leaves_scheduled_tick_and_decay() {
 
   // A persistent leaf, or one that is still anchored, is left alone.
   TestLevel p;
-  CHECK(!leaves_random_tick(p.level, scripted({}),
-                            state("minecraft:oak_leaves", "distance=7,persistent=true,waterlogged=false"), 0, 100, 0));
-  CHECK(!leaves_random_tick(p.level, scripted({}),
-                            state("minecraft:oak_leaves", "distance=4,persistent=false,waterlogged=false"), 0, 100, 0));
+  CHECK(!leaves_random_tick(
+      p.level, scripted({}),
+      state("minecraft:oak_leaves", "distance=7,persistent=true,waterlogged=false"), 0, 100, 0));
+  CHECK(!leaves_random_tick(
+      p.level, scripted({}),
+      state("minecraft:oak_leaves", "distance=4,persistent=false,waterlogged=false"), 0, 100, 0));
   CHECK(p.drops.empty() && p.writes.empty());
 }
 
@@ -406,7 +425,8 @@ void test_placement_state() {
   CHECK(placed.name == "minecraft:oak_leaves");
   CHECK(placed.properties == "distance=1,persistent=true,waterlogged=false");
   CHECK(!leaves_decaying(placed)); // and so it never decays
-  const BlockStateKey floating = leaves_placement_state(t.level, "minecraft:spruce_leaves", 5, 200, 5);
+  const BlockStateKey floating =
+      leaves_placement_state(t.level, "minecraft:spruce_leaves", 5, 200, 5);
   CHECK(floating.properties == "distance=7,persistent=true,waterlogged=false");
 }
 
@@ -425,7 +445,8 @@ void test_chunk_section_counts() {
   CHECK_EQ(chunk.sections[10].random_tick_blocks, 1);
   CHECK(chunk.set_block_state(0, 100, 0, state("minecraft:wheat", "age=7")));
   CHECK_EQ(chunk.sections[10].random_tick_blocks, 0);
-  CHECK(chunk.set_block_state(0, 100, 0, state("minecraft:oak_leaves", "distance=7,persistent=false,waterlogged=false")));
+  CHECK(chunk.set_block_state(
+      0, 100, 0, state("minecraft:oak_leaves", "distance=7,persistent=false,waterlogged=false")));
   CHECK_EQ(chunk.sections[10].random_tick_blocks, 1);
   CHECK(chunk.set_block_state(0, 100, 0, state("minecraft:oak_log", "")));
   CHECK_EQ(chunk.sections[10].random_tick_blocks, 0);
@@ -716,9 +737,7 @@ Replay replay_chunk(const RecordedChunk& chunk, const std::vector<RecordedPlacem
     if (is_sample)
       ++replay.samples;
     const char* kind = is_sample ? "sample" : "read";
-    const std::string extra = !is_sample        ? "-"
-                              : block_is_randomly_ticking(block) ? "idle"
-                                                                 : "skip";
+    const std::string extra = !is_sample ? "-" : block_is_randomly_ticking(block) ? "idle" : "skip";
     push(row_text(kind, tick, y, x, z, canonical_state(block), extra), is_sample, false);
     return block;
   };
@@ -838,9 +857,10 @@ void test_golden_trace(const std::string& fixtures_dir) {
     // idle pass (`randomTickSpeed` 0, or nothing in the chunk ticking) draws not
     // at all — the same two invariants the generator refuses to write a fixture
     // without, restated here so a fixture cannot pin a lie either.
-    const size_t expected_samples = static_cast<size_t>(popcount64(replay.mask)) *
-                                    static_cast<size_t>(chunk.tick_speed > 0 ? chunk.tick_speed : 0) *
-                                    static_cast<size_t>(chunk.ticks);
+    const size_t expected_samples =
+        static_cast<size_t>(popcount64(replay.mask)) *
+        static_cast<size_t>(chunk.tick_speed > 0 ? chunk.tick_speed : 0) *
+        static_cast<size_t>(chunk.ticks);
     CHECK_EQ(replay.samples, expected_samples);
     CHECK_EQ(replay.mask, chunk.mask);
     CHECK_EQ(replay.rand_start, chunk.rand_start);
@@ -851,7 +871,8 @@ void test_golden_trace(const std::string& fixtures_dir) {
       CHECK_EQ(replay.rand_end, replay.rand_start);
 
     std::vector<std::string> trace;
-    const std::string path = fixtures_dir + "/" + trace_file_name(chunk.seed, chunk.chunk_x, chunk.chunk_z);
+    const std::string path =
+        fixtures_dir + "/" + trace_file_name(chunk.seed, chunk.chunk_x, chunk.chunk_z);
     const bool have_trace = read_fixture_rows(path, &trace);
     CHECK(have_trace);
     if (!have_trace)
@@ -863,8 +884,8 @@ void test_golden_trace(const std::string& fixtures_dir) {
     report_trace_mismatch(chunk, trace, replay.rows);
     ++failures;
   }
-  std::printf("random_tick: golden trace replayed for %zu chunks, %zu rows compared\n", chunks.size(),
-              checked_rows);
+  std::printf("random_tick: golden trace replayed for %zu chunks, %zu rows compared\n",
+              chunks.size(), checked_rows);
 }
 
 } // namespace

@@ -207,7 +207,7 @@ std::vector<BlockDrop> resolve_block_drops_rolled(const BlockStateKey& state,
 }
 
 std::vector<BlockDrop> resolve_mob_drops(const std::string& mob_name, bool killed_by_player,
-                                        const std::function<double()>& roll) {
+                                         const std::function<double()>& roll) {
   std::vector<BlockDrop> out;
   for (int i = 0; i < kMobDropCount; ++i) {
     const GeneratedMobDrop& rule = kMobDrops[i];
@@ -232,7 +232,7 @@ std::vector<BlockDrop> resolve_mob_drops(const std::string& mob_name, bool kille
     // One of the pool's candidate items, chosen uniformly (every vanilla entity
     // entry has weight 1). Six is the widest pool in the game (the witch's
     // glowstone/sugar/redstone/stick/gunpowder/spider-eye draw).
-    const char* candidates[6] = {rule.item, rule.item2,   rule.item3,
+    const char* candidates[6] = {rule.item,  rule.item2, rule.item3,
                                  rule.item4, rule.item5, rule.item6};
     int count = 0;
     for (const char* candidate : candidates)

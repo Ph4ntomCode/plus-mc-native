@@ -201,8 +201,8 @@ struct PrecipitationLevel : PrecipitationQuery {
 // `Level.precipitationAt(pos)`: NONE unless it is raining, the cell is clear to
 // the sky (the column's motion-blocking height is at or below it), and the
 // biome there precipitates.
-Precipitation precipitation_at(const Weather& weather, const PrecipitationQuery& query, int sea_level,
-                              int x, int y, int z);
+Precipitation precipitation_at(const Weather& weather, const PrecipitationQuery& query,
+                               int sea_level, int x, int y, int z);
 
 // `Level.isRainingAt(pos)`: the RAIN half of the above — what fire's
 // `isNearRain` and a burning entity's `isInRain` ask.
@@ -243,8 +243,8 @@ void tick_precipitation(const PrecipitationLevel& level, const WeatherRandom& rn
 // 3, and only for the precipitation kind the cauldron holds). Returns true when
 // the caller's `set_block` was called; false for a block with no precipitation
 // handler at all.
-bool cauldron_handle_precipitation(const PrecipitationLevel& level, const WeatherRandom& rng,
-                                   int x, int y, int z, const BlockStateKey& state,
+bool cauldron_handle_precipitation(const PrecipitationLevel& level, const WeatherRandom& rng, int x,
+                                   int y, int z, const BlockStateKey& state,
                                    Precipitation precipitation);
 
 // The precipitation a cauldron block accepts (`LayeredCauldronBlock`'s

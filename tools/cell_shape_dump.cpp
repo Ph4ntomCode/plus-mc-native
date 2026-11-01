@@ -113,8 +113,8 @@ int main(int argc, char** argv) {
       /*min_section_y=*/-4, /*section_count=*/24,
       std::make_shared<mc::world::WgOverworldGenerator>(seed));
   const std::size_t pages_before = mc::core::LightSlabPool::mapped_pages();
-  std::size_t light_bytes = 0;   // what the arrays actually hold (uniform = 0)
-  std::size_t light_arrays = 0;  // arrays a reader sees, uniform or not
+  std::size_t light_bytes = 0;  // what the arrays actually hold (uniform = 0)
+  std::size_t light_arrays = 0; // arrays a reader sees, uniform or not
   std::size_t uniform_arrays = 0;
   std::size_t sky_arrays = 0;
   std::size_t block_arrays = 0;

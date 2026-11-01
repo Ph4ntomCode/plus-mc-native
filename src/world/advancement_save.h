@@ -74,7 +74,9 @@ struct PlayerAdvancementState {
 // player with neither has no row (vanilla writes them an empty `{}`).
 struct AdvancementState {
   std::vector<PlayerAdvancementState> players;
-  bool empty() const { return players.empty(); }
+  bool empty() const {
+    return players.empty();
+  }
 };
 
 // The store as the file's root compound:

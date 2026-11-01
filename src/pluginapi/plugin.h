@@ -209,9 +209,9 @@ typedef struct pmc_entity {
   // an item entity's item name ("minecraft:stone"), and the type name for the
   // rest.
   char name[64];
-  double x, y, z;  // feet position, the same frame `pmc_player` uses
-  float health;    // 0 for an entity with no health pool
-  int32_t age;     // Entity.tickCount (0 where the engine does not track one)
+  double x, y, z; // feet position, the same frame `pmc_player` uses
+  float health;   // 0 for an entity with no health pool
+  int32_t age;    // Entity.tickCount (0 where the engine does not track one)
   // Delta movement in blocks per tick (Entity.getDeltaMovement). A player's is
   // observed, not simulated: the stance delta between its last two position
   // packets divided by the ticks between them, 0 until the second packet and
@@ -357,13 +357,11 @@ typedef struct pmc_host_api {
   // that is not resident may be read from disk or generated, so a position
   // read belongs in a command or an event, not in a per-tick loop over many
   // positions.
-  int (*world_block)(void* host, int32_t x, int32_t y, int32_t z, char* out,
-                     uint32_t capacity);
+  int (*world_block)(void* host, int32_t x, int32_t y, int32_t z, char* out, uint32_t capacity);
 
   // The biome's registry name at a world position (`minecraft:plains`). Same
   // return values as `world_block`.
-  int (*world_biome)(void* host, int32_t x, int32_t y, int32_t z, char* out,
-                     uint32_t capacity);
+  int (*world_biome)(void* host, int32_t x, int32_t y, int32_t z, char* out, uint32_t capacity);
 
   // ---- world mutation (ABI 1, appended) -----------------------------------
   // Set the block at a world position through the engine's own block-change

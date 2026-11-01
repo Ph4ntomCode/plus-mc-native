@@ -151,20 +151,20 @@ struct SurvivalContext {
 // One tick's worth of decisions, so the session only has to raise packets for
 // what actually happened.
 struct SurvivalTick {
-  bool starve_due = false;  // apply minecraft:starve for 1.0
-  bool drown_due = false;   // apply minecraft:drown for 2.0
-  bool changed = false;     // health/food/saturation moved
+  bool starve_due = false; // apply minecraft:starve for 1.0
+  bool drown_due = false;  // apply minecraft:drown for 2.0
+  bool changed = false;    // health/food/saturation moved
   bool healed = false;
 };
 
 // The outcome of one damage application: LivingEntity.hurt + Player.hurtServer
 // + actuallyHurt, in that order.
 struct DamageResult {
-  bool accepted = false;  // LivingEntity.hurt's return value
-  float applied = 0.0f;   // health actually lost
-  float absorbed = 0.0f;  // damage eaten by absorption hearts
-  bool died = false;      // health reached zero on this hit
-  bool reduced = false;   // the invulnerability window clipped the hit
+  bool accepted = false; // LivingEntity.hurt's return value
+  float applied = 0.0f;  // health actually lost
+  float absorbed = 0.0f; // damage eaten by absorption hearts
+  bool died = false;     // health reached zero on this hit
+  bool reduced = false;  // the invulnerability window clipped the hit
   // The damage that landed *before* the armour step: the whole hit, or what was
   // left of it after the invulnerability window's subtraction. It is the number
   // `LivingEntity.getDamageAfterArmorAbsorb` hands `hurtArmor`, i.e. the one the

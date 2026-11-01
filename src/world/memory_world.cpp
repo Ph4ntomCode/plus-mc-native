@@ -312,8 +312,8 @@ std::size_t MemoryWorld::release_idle_columns(std::size_t keep) {
   if (candidates.size() <= keep)
     return 0;
   const std::size_t release_count = candidates.size() - keep;
-  std::nth_element(candidates.begin(),
-                   candidates.begin() + static_cast<ptrdiff_t>(release_count), candidates.end());
+  std::nth_element(candidates.begin(), candidates.begin() + static_cast<ptrdiff_t>(release_count),
+                   candidates.end());
   for (std::size_t i = 0; i < release_count; ++i)
     erase_column_locked(candidates[i].second);
   return release_count;
@@ -396,7 +396,8 @@ void MemoryWorld::evict_if_needed_locked(std::size_t incoming_bytes) {
       over_budget_warned_ = true;
   }
   over_budget_warned_ = false;
-}  Chunk MemoryWorld::generate_chunk(int cx, int cz) const {
+}
+Chunk MemoryWorld::generate_chunk(int cx, int cz) const {
   // Counted before the build, and counted even if the build is dropped by a
   // publish race a moment later: this is the number generation *cost*, not the
   // number the store kept (world_interface.h's `generated_columns`).

@@ -78,8 +78,8 @@ void armor_modifiers(const ItemStack* slots, int count, std::vector<ArmorModifie
     if (!item)
       continue;
     if (item->armor > 0 && points)
-      points->push_back({
-          std::string("minecraft:armor.") + kSlotNames[i], static_cast<double>(item->armor)});
+      points->push_back(
+          {std::string("minecraft:armor.") + kSlotNames[i], static_cast<double>(item->armor)});
     if (item->armor_toughness > 0 && toughness)
       toughness->push_back({std::string("minecraft:armor_toughness.") + kSlotNames[i],
                             static_cast<double>(item->armor_toughness)});
@@ -108,8 +108,8 @@ float damage_after_armor(const GeneratedDamageType& type, float damage, const Ar
   return damage_after_absorb(damage, armor.points, armor.toughness);
 }
 
-float damage_after_magic_absorb(const GeneratedDamageType& type, float damage,
-                               float protection, float resistance_multiplier) {
+float damage_after_magic_absorb(const GeneratedDamageType& type, float damage, float protection,
+                                float resistance_multiplier) {
   // LivingEntity.getDamageAfterMagicAbsorb, gate by gate. The order is what
   // matters: Resistance is an *effect*, so a type that bypasses effects skips
   // it as well as the enchantments, and a type that bypasses enchantments still
@@ -143,7 +143,7 @@ int fall_damage(double fall_distance, double safe_fall_distance, double fall_dam
 }
 
 DeathMessage death_message_for(const DamageSource& source, std::string_view victim_name,
-                              std::string_view kill_credit) {
+                               std::string_view kill_credit) {
   DeathMessage message;
   message.victim.assign(victim_name);
   if (!source.type)

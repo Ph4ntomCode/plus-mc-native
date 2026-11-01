@@ -8,9 +8,9 @@
 #include <limits>
 #include <string_view>
 
-#include "world/axis_step.h" // Entity.move's Direction.axisStepOrder
-#include "world/damage.h"    // damage_after_absorb: CombatRules' armour step
-#include "world/item.h"      // normalize_item_name: the shared identifier normalizer
+#include "world/axis_step.h"    // Entity.move's Direction.axisStepOrder
+#include "world/damage.h"       // damage_after_absorb: CombatRules' armour step
+#include "world/item.h"         // normalize_item_name: the shared identifier normalizer
 #include "world/mob_category.h" // MobCategory's despawn distances (check_despawn)
 
 namespace mc::world {
@@ -121,9 +121,8 @@ bool mob_bow_armed(const Mob& mob) {
   if (mob.type == nullptr)
     return false;
   const std::string_view name = mob.type->name;
-  return name == "minecraft:skeleton" || name == "minecraft:stray" ||
-         name == "minecraft:bogged" || name == "minecraft:parched" ||
-         name == "minecraft:wither_skeleton";
+  return name == "minecraft:skeleton" || name == "minecraft:stray" || name == "minecraft:bogged" ||
+         name == "minecraft:parched" || name == "minecraft:wither_skeleton";
 }
 
 NavEnvironment nav_env(const MobEnvironment& env, const GeneratedMob& type) {
@@ -547,8 +546,8 @@ void update_target(Mob& mob, const MobEnvironment& env) {
         // sight answer is dead here (`drop_target` clears it whatever the test
         // said), so the segment is never walked.
         drop_target(mob);
-      } else if (const bool seen = mob_has_line_of_sight(mob, env, target->x,
-                                                         player_eye_y(*target), target->z);
+      } else if (const bool seen =
+                     mob_has_line_of_sight(mob, env, target->x, player_eye_y(*target), target->z);
                  seen) {
         mob.target_visible = true;
         // TargetGoal.canContinueToUse keeps the target it has — and the scan
@@ -1298,8 +1297,8 @@ void breed_step(Mob& mob, std::vector<Mob>& mobs, const MobIndex& index, const M
 // baby with no parent in range falls through to the stroll, which is what
 // `GoalSelector` does when this goal's `canUse` says no.
 bool follow_parent_step(Mob& mob, std::vector<Mob>& mobs, const MobIndex& index,
-                        const MobGrid& grid, const MobEnvironment& env, bool goal_tick,
-                        bool* walk, double* dir_x, double* dir_z) {
+                        const MobGrid& grid, const MobEnvironment& env, bool goal_tick, bool* walk,
+                        double* dir_x, double* dir_z) {
   *walk = false;
   *dir_x = 0.0;
   *dir_z = 0.0;
@@ -1570,8 +1569,7 @@ MobTickReport tick_mobs(std::vector<Mob>& mobs, const MobEnvironment& env) {
     double dir_x = 0.0, dir_z = 0.0;
     const MobPlayer* target = find_player(env, mob.target_entity_id);
     if ((mob.hostile() || mob.retaliates()) && target != nullptr) {
-      const bool in_reach =
-          perceived_distance_sqr(mob, *target) <= attack_reach_sqr(mob, *target);
+      const bool in_reach = perceived_distance_sqr(mob, *target) <= attack_reach_sqr(mob, *target);
       // `RangedBowAttackGoal` outranks the melee goal for the skeleton family
       // and never swings: inside its 15-block radius, with the target visible,
       // it stands, faces the target and looses an arrow every twenty ticks. Its
@@ -1652,8 +1650,7 @@ MobTickReport tick_mobs(std::vector<Mob>& mobs, const MobEnvironment& env) {
       breed_step(mob, mobs, index, grid, env, goal_selector_tick(mob), &report, &walk, &dir_x,
                  &dir_z);
     } else if (mob.animal() && follow_parent_step(mob, mobs, index, grid, env,
-                                                  goal_selector_tick(mob), &walk, &dir_x,
-                                                  &dir_z)) {
+                                                  goal_selector_tick(mob), &walk, &dir_x, &dir_z)) {
       // `FollowParentGoal` is running: the baby is walking to its parent and the
       // stroll is outranked while that holds. It already set the movement.
     } else {
@@ -1679,7 +1676,7 @@ MobTickReport tick_mobs(std::vector<Mob>& mobs, const MobEnvironment& env) {
       // minecraft:fall bypasses armour (DamageTypeTags.BYPASSES_ARMOR).
       if (damage > 0.0 && hurt_mob(mob, static_cast<float>(damage), -1, {}, 0.0, 0.0, 0.0,
                                    /*bypasses_armor=*/true)
-                               .accepted)
+                              .accepted)
         report.hurt.push_back(mob.entity_id);
     }
 
@@ -1697,9 +1694,9 @@ MobTickReport tick_mobs(std::vector<Mob>& mobs, const MobEnvironment& env) {
       if (env.is_raining_at) {
         const int fx = static_cast<int>(std::floor(mob.x));
         const int fz = static_cast<int>(std::floor(mob.z));
-        in_rain = env.is_raining_at(fx, static_cast<int>(std::floor(mob.y)), fz) ||
-                  env.is_raining_at(fx, static_cast<int>(std::floor(mob.y + mob.body_height())),
-                                    fz);
+        in_rain =
+            env.is_raining_at(fx, static_cast<int>(std::floor(mob.y)), fz) ||
+            env.is_raining_at(fx, static_cast<int>(std::floor(mob.y + mob.body_height())), fz);
       }
       float fire_damage = 0.0f;
       bool ignited = false;
@@ -1708,8 +1705,7 @@ MobTickReport tick_mobs(std::vector<Mob>& mobs, const MobEnvironment& env) {
         fire.get_block = env.get_block;
         const double half = mob.half_width();
         if (mc::world::fire_entity_inside(fire, mob.x - half, mob.y, mob.z - half, mob.x + half,
-                                          mob.y + mob.body_height(), mob.z + half,
-                                          &fire_damage)) {
+                                          mob.y + mob.body_height(), mob.z + half, &fire_damage)) {
           const bool fire_immune = mob.type->fire_immune;
           ignited = mc::world::fire_ignite(mob.burning, fire_immune, /*is_player=*/false, 0);
           // `Entity.isInvulnerableTo` refuses `minecraft:in_fire` for a
@@ -1758,8 +1754,8 @@ bool mob_add_effect(Mob& mob, const MobEffectInstance& instance) {
 bool mob_tick_effects(Mob& mob) {
   const bool was_glowing = mob.glowing;
   const EffectTickContext ctx{mob.health,
-                             mob.type ? static_cast<float>(mob.type->max_health) : mob.health,
-                             /*absorption=*/0.0f};
+                              mob.type ? static_cast<float>(mob.type->max_health) : mob.health,
+                              /*absorption=*/0.0f};
   EffectOutcome outcome;
   mob.effects.tick(mob.age, ctx, outcome);
   mob.glowing = effects_glow(mob.effects);

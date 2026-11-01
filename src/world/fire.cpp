@@ -22,10 +22,10 @@ constexpr double kCellEpsilon = 1.0E-7; // `BlockPos.containing(box.max - 1.0E-7
 const FireFlammability* find_flammability(std::string_view name) {
   const auto begin = std::begin(kFireFlammability);
   const auto end = std::end(kFireFlammability);
-  const auto it = std::lower_bound(begin, end, name,
-                                   [](const FireFlammability& row, std::string_view wanted) {
-                                     return std::string_view(row.name) < wanted;
-                                   });
+  const auto it =
+      std::lower_bound(begin, end, name, [](const FireFlammability& row, std::string_view wanted) {
+        return std::string_view(row.name) < wanted;
+      });
   if (it == end || std::string_view(it->name) != name)
     return nullptr;
   return it;
@@ -88,7 +88,8 @@ bool is_sturdy(const FireWorld& world, int x, int y, int z) {
 
 // `FireBlock.isValidFireLocation`: any of the six neighbours burns.
 bool is_valid_fire_location(const FireWorld& world, int x, int y, int z) {
-  static const int kStep[6][3] = {{0, -1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1}, {-1, 0, 0}, {1, 0, 0}};
+  static const int kStep[6][3] = {{0, -1, 0}, {0, 1, 0},  {0, 0, -1},
+                                  {0, 0, 1},  {-1, 0, 0}, {1, 0, 0}};
   for (const auto& step : kStep)
     if (can_burn_cell(world, x + step[0], y + step[1], z + step[2]))
       return true;
@@ -100,10 +101,12 @@ bool is_valid_fire_location(const FireWorld& world, int x, int y, int z) {
 int cell_ignite_odds(const FireWorld& world, int x, int y, int z) {
   if (!world.get_block || !fire_is_air(world.get_block(x, y, z)))
     return 0;
-  static const int kStep[6][3] = {{0, -1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1}, {-1, 0, 0}, {1, 0, 0}};
+  static const int kStep[6][3] = {{0, -1, 0}, {0, 1, 0},  {0, 0, -1},
+                                  {0, 0, 1},  {-1, 0, 0}, {1, 0, 0}};
   int odds = 0;
   for (const auto& step : kStep)
-    odds = std::max(odds, state_ignite_odds(world.get_block(x + step[0], y + step[1], z + step[2])));
+    odds =
+        std::max(odds, state_ignite_odds(world.get_block(x + step[0], y + step[1], z + step[2])));
   return odds;
 }
 
@@ -258,7 +261,8 @@ BlockStateKey fire_placement_state(const FireWorld& world, int x, int y, int z) 
   // `FireBlock.getStateForPlacement`: with something burnable or sturdy below,
   // the default state (age 0, no face connected) is what is placed.
   if (can_burn_cell(world, x, y - 1, z) || is_sturdy(world, x, y - 1, z))
-    return BlockStateKey{std::string(kFireBlock), "age=0,east=false,north=false,south=false,up=false,west=false"};
+    return BlockStateKey{std::string(kFireBlock),
+                         "age=0,east=false,north=false,south=false,up=false,west=false"};
   // Otherwise each connection property answers whether that neighbour burns.
   std::string props = "age=0";
   props = with_property(props, "up", can_burn_cell(world, x, y + 1, z) ? "true" : "false");
@@ -325,8 +329,8 @@ void fire_tick(FireLevel& level, const FireRandom& rng, int difficulty, int x, i
     // `level.setBlock(pos, state.setValue(AGE, newAge), 260)`: the age write is
     // the one update vanilla marks `UPDATE_INVISIBLE`, so the client is not told
     // and `onPlace` reschedules nothing (the block type is unchanged).
-    state = BlockStateKey{state.name,
-                          with_property(state.properties, "age", std::to_string(new_age))};
+    state =
+        BlockStateKey{state.name, with_property(state.properties, "age", std::to_string(new_age))};
     level.set_block(x, y, z, state, /*notify=*/false);
   }
   if (!infiniburn) {
@@ -337,7 +341,8 @@ void fire_tick(FireLevel& level, const FireRandom& rng, int difficulty, int x, i
         remove_block(level, rng, x, y, z);
       return;
     }
-    if (age == kFireMaxAge && rng.next_int(4) == 0 && !fire_block_can_burn(level.get_block(x, y - 1, z))) {
+    if (age == kFireMaxAge && rng.next_int(4) == 0 &&
+        !fire_block_can_burn(level.get_block(x, y - 1, z))) {
       remove_block(level, rng, x, y, z);
       return;
     }
@@ -374,8 +379,8 @@ void fire_tick(FireLevel& level, const FireRandom& rng, int difficulty, int x, i
         if (level_is_raining(level) && is_near_rain(level, tx, ty, tz))
           continue;
         const int spread_age = std::min(kFireMaxAge, age + rng.next_int(5) / 4);
-        set_and_schedule(level, rng, tx, ty, tz,
-                         fire_state_with_age(level, tx, ty, tz, spread_age), /*notify=*/true);
+        set_and_schedule(level, rng, tx, ty, tz, fire_state_with_age(level, tx, ty, tz, spread_age),
+                         /*notify=*/true);
       }
     }
   }
@@ -385,7 +390,8 @@ void fire_tick(FireLevel& level, const FireRandom& rng, int difficulty, int x, i
 
 void block_face_step(int face, int* dx, int* dy, int* dz) {
   // Direction ordinals as the wire numbers them.
-  static const int kStep[6][3] = {{0, -1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1}, {-1, 0, 0}, {1, 0, 0}};
+  static const int kStep[6][3] = {{0, -1, 0}, {0, 1, 0},  {0, 0, -1},
+                                  {0, 0, 1},  {-1, 0, 0}, {1, 0, 0}};
   const int index = (face >= 0 && face < 6) ? face : 0;
   *dx = kStep[index][0];
   *dy = kStep[index][1];

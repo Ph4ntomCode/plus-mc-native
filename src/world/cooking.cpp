@@ -146,9 +146,9 @@ FurnaceTickResult tick_furnace(RecipeKind kind, FurnaceState& state, Inventory& 
         // result. The cap is min(the container's 64, the result's own max).
         const ItemStack& output = slots.get(2);
         const int cap = std::min(64, burn_result.max_stack_size());
-        const bool can_burn =
-            output.empty() || (output.item == burn_result.item && output.damage == burn_result.damage &&
-                               output.count + burn_result.count <= cap);
+        const bool can_burn = output.empty() || (output.item == burn_result.item &&
+                                                 output.damage == burn_result.damage &&
+                                                 output.count + burn_result.count <= cap);
         if (can_burn) {
           if (!is_lit) {
             const int burn = fuel_burn_ticks(fuel.item);

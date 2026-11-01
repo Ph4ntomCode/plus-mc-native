@@ -120,8 +120,7 @@ float combat_rules_magic_absorb(float damage, float protection);
 
 // getDamageAfterArmorAbsorb: the whole armour step, including the
 // BYPASSES_ARMOR gate (`minecraft:fall` and `minecraft:drown` skip it).
-float damage_after_armor(const GeneratedDamageType& type, float damage,
-                         const ArmorValues& armor);
+float damage_after_armor(const GeneratedDamageType& type, float damage, const ArmorValues& armor);
 
 // LivingEntity.getDamageAfterMagicAbsorb: the *whole* post-armour step, in
 // vanilla's order — nothing at all for a BYPASSES_EFFECTS type, then
@@ -131,8 +130,8 @@ float damage_after_armor(const GeneratedDamageType& type, float damage,
 // effect.h's resistance_damage_multiplier and is 1.0 with no Resistance
 // effect; EnchantmentHelper.getDamageProtection supplies `protection` (see
 // world/enchantment.h).
-float damage_after_magic_absorb(const GeneratedDamageType& type, float damage,
-                               float protection, float resistance_multiplier);
+float damage_after_magic_absorb(const GeneratedDamageType& type, float damage, float protection,
+                                float resistance_multiplier);
 
 // LivingEntity.calculateFallDamage: floor((fallDistance - safeFallDistance) *
 // multiplier * fallDamageMultiplier), never negative. `may_fly` mirrors
@@ -153,9 +152,9 @@ inline float scale_damage(float damage, uint8_t /*scaling*/, bool /*is_player_at
 // CombatTracker.getDeathMessage / DamageSource.getLocalizedDeathMessage build
 // it: `translate` plus the 1-3 components in `with`.
 struct DeathMessage {
-  std::string key;                 // "death.attack.fall"
-  std::string victim;              // the dying entity's display name
-  std::string attacker;            // the causing entity's name, when there is one
+  std::string key;      // "death.attack.fall"
+  std::string victim;   // the dying entity's display name
+  std::string attacker; // the causing entity's name, when there is one
   bool has_attacker = false;
 };
 

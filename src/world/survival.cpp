@@ -58,7 +58,8 @@ bool can_eat(const SurvivalState& state, bool can_always_eat, bool invulnerable)
 void eat(SurvivalState& state, int nutrition, float saturation) {
   // FoodData.add.
   state.food = std::clamp(state.food + nutrition, 0, kDefaultFoodLevel);
-  state.saturation = std::clamp(state.saturation + saturation, 0.0f, static_cast<float>(state.food));
+  state.saturation =
+      std::clamp(state.saturation + saturation, 0.0f, static_cast<float>(state.food));
 }
 
 SurvivalTick tick_food(SurvivalState& state, const SurvivalContext& ctx) {
@@ -171,8 +172,7 @@ DamageResult apply_damage(SurvivalState& state, const DamageSource& source, floa
   if (ctx.invulnerable && !damage_has_tag(type, kDamageTagBypassesInvulnerability))
     return out;
   // A spectating player is invulnerable too; that is the same flag.
-  if (shield_blocks_damage(ctx.shield_blocking,
-                           damage_has_tag(type, kDamageTagBypassesShield))) {
+  if (shield_blocks_damage(ctx.shield_blocking, damage_has_tag(type, kDamageTagBypassesShield))) {
     out.accepted = true;
     return out;
   }

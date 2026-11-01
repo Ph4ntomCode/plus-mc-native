@@ -86,9 +86,8 @@ const BlockStateKey& air_state() {
 }
 
 bool solidish(std::string_view name) {
-  return name != "minecraft:air" && name != "minecraft:cave_air" &&
-         name != "minecraft:void_air" && name != "minecraft:water" && name != "minecraft:lava" &&
-         name != "minecraft:bubble_column";
+  return name != "minecraft:air" && name != "minecraft:cave_air" && name != "minecraft:void_air" &&
+         name != "minecraft:water" && name != "minecraft:lava" && name != "minecraft:bubble_column";
 }
 
 std::string canonical_state(const BlockStateKey& state) {
@@ -144,8 +143,12 @@ bool read_fixture_rows(const std::string& path, std::vector<std::string>* rows) 
   return true;
 }
 
-mc::sim::RegionGrid region_grid() { return mc::sim::RegionGrid(kChunksPerRegion); }
-int chunk_of(int v) { return v >= 0 ? v / 16 : (v - 15) / 16; }
+mc::sim::RegionGrid region_grid() {
+  return mc::sim::RegionGrid(kChunksPerRegion);
+}
+int chunk_of(int v) {
+  return v >= 0 ? v / 16 : (v - 15) / 16;
+}
 mc::sim::RegionPos region_of(const mc::sim::RegionGrid& grid, int x, int z) {
   return grid.region_of(chunk_of(x), chunk_of(z));
 }
@@ -257,8 +260,8 @@ Replay replay_scene(int64_t seed, const RecordedRun& run, const std::vector<Plac
                        coord(action.x, action.y, action.z));
     const mc::sim::RegionPos region = region_of(grid, action.x, action.z);
     mc::sim::RegionRandom random;
-    random.seed(mc::sim::region_tick_seed(static_cast<uint64_t>(seed) ^ kFireSeedSalt, region,
-                                          tick));
+    random.seed(
+        mc::sim::region_tick_seed(static_cast<uint64_t>(seed) ^ kFireSeedSalt, region, tick));
     auto action_next_int = [&random, &push](int bound) {
       const int value = random.next_int(bound);
       push("draw i", std::to_string(bound) + "\t" + std::to_string(value));
@@ -273,10 +276,10 @@ Replay replay_scene(int64_t seed, const RecordedRun& run, const std::vector<Plac
     RandomTickLevel action_tick_level;
     action_tick_level.get_block = action_get;
     action_tick_level.schedule_tick = schedule_main;
-    action_tick_level.set_block =
-        [&action_set](int x, int y, int z, const BlockStateKey& state, bool notify) {
-          action_set(x, y, z, state, notify);
-        };
+    action_tick_level.set_block = [&action_set](int x, int y, int z, const BlockStateKey& state,
+                                                bool notify) {
+      action_set(x, y, z, state, notify);
+    };
     FireLevel action_level;
     action_level.get_block = action_get;
     action_level.is_sturdy = [&raw_get, &push](int x, int y, int z) {
@@ -285,17 +288,14 @@ Replay replay_scene(int64_t seed, const RecordedRun& run, const std::vector<Plac
       return sturdy;
     };
     action_level.schedule_tick = schedule_main;
-    action_level.set_block =
-        [&action_set](int x, int y, int z, const BlockStateKey& state, bool notify) {
-          action_set(x, y, z, state, notify);
-        };
-    action_set = [&raw_get, &raw_set, &push,
-                  &action_tick_level](int x, int y, int z, const BlockStateKey& state,
-                                      bool notify) {
+    action_level.set_block = [&action_set](int x, int y, int z, const BlockStateKey& state,
+                                           bool notify) { action_set(x, y, z, state, notify); };
+    action_set = [&raw_get, &raw_set, &push, &action_tick_level](
+                     int x, int y, int z, const BlockStateKey& state, bool notify) {
       const BlockStateKey old = raw_get(x, y, z);
       raw_set(x, y, z, state);
-      push("write", coord(x, y, z) + "\t" + canonical_state(state) + "\t" +
-                        (notify ? "true" : "false"));
+      push("write",
+           coord(x, y, z) + "\t" + canonical_state(state) + "\t" + (notify ? "true" : "false"));
       if (notify && old.name != state.name)
         mc::world::leaves_notify_neighbours_of_change(action_tick_level, x, y, z, state);
     };
@@ -359,112 +359,111 @@ Replay replay_scene(int64_t seed, const RecordedRun& run, const std::vector<Plac
 
     std::vector<std::vector<std::string>> rows_by_region(regions.size());
     if (!regions.empty()) {
-      const std::function<void(mc::sim::RegionPos, unsigned)> work =
-          [&](mc::sim::RegionPos region, unsigned) {
-            size_t index = regions.size();
-            for (size_t i = 0; i < regions.size(); ++i)
-              if (regions[i].rx == region.rx && regions[i].rz == region.rz) {
-                index = i;
-                break;
-              }
-            if (index == regions.size())
+      const std::function<void(mc::sim::RegionPos, unsigned)> work = [&](mc::sim::RegionPos region,
+                                                                         unsigned) {
+        size_t index = regions.size();
+        for (size_t i = 0; i < regions.size(); ++i)
+          if (regions[i].rx == region.rx && regions[i].rz == region.rz) {
+            index = i;
+            break;
+          }
+        if (index == regions.size())
+          return;
+        std::vector<std::string>& out = rows_by_region[index];
+        auto push_region = [&out, &tick](const char* kind, const std::string& body) {
+          out.push_back(std::string(kind) + "\t" + std::to_string(tick) + "\t" + body);
+        };
+        mc::sim::RegionRandom random;
+        random.seed(
+            mc::sim::region_tick_seed(static_cast<uint64_t>(seed) ^ kFireSeedSalt, region, tick));
+        const FireRandom fire_random{
+            [&random, &push_region](int bound) {
+              const int value = random.next_int(bound);
+              push_region("draw i", std::to_string(bound) + "\t" + std::to_string(value));
+              return value;
+            },
+            [&random, &push_region]() {
+              const float value = random.next_float();
+              char text[64];
+              std::snprintf(text, sizeof(text), "%.6f", static_cast<double>(value));
+              push_region("draw u", text);
+              return value;
+            }};
+        auto schedule_tick = [&queue, &queue_mutex, &last_schedule, &schedule_mutex, &push_region,
+                              &tick](int x, int y, int z, int delay) {
+          int64_t now = 0;
+          {
+            std::lock_guard<std::mutex> lock(queue_mutex);
+            now = queue.now();
+            queue.schedule(x, y, z, delay);
+          }
+          const int64_t due = now + (delay > 0 ? delay : 1);
+          push_region("schedule",
+                      coord(x, y, z) + "\t" + std::to_string(delay) + "\t" + std::to_string(due));
+          std::lock_guard<std::mutex> lock(schedule_mutex);
+          for (auto& entry : last_schedule)
+            if (entry.first == BlockTickPos{x, y, z}) {
+              entry.second = std::make_pair(tick, due);
               return;
-            std::vector<std::string>& out = rows_by_region[index];
-            auto push_region = [&out, &tick](const char* kind, const std::string& body) {
-              out.push_back(std::string(kind) + "\t" + std::to_string(tick) + "\t" + body);
-            };
-            mc::sim::RegionRandom random;
-            random.seed(mc::sim::region_tick_seed(
-                static_cast<uint64_t>(seed) ^ kFireSeedSalt, region, tick));
-            const FireRandom fire_random{
-                [&random, &push_region](int bound) {
-                  const int value = random.next_int(bound);
-                  push_region("draw i", std::to_string(bound) + "\t" + std::to_string(value));
-                  return value;
-                },
-                [&random, &push_region]() {
-                  const float value = random.next_float();
-                  char text[64];
-                  std::snprintf(text, sizeof(text), "%.6f", static_cast<double>(value));
-                  push_region("draw u", text);
-                  return value;
-                }};
-            auto schedule_tick = [&queue, &queue_mutex, &last_schedule, &schedule_mutex,
-                                  &push_region, &tick](int x, int y, int z, int delay) {
-              int64_t now = 0;
-              {
-                std::lock_guard<std::mutex> lock(queue_mutex);
-                now = queue.now();
-                queue.schedule(x, y, z, delay);
-              }
-              const int64_t due = now + (delay > 0 ? delay : 1);
-              push_region("schedule", coord(x, y, z) + "\t" + std::to_string(delay) + "\t" +
-                                           std::to_string(due));
-              std::lock_guard<std::mutex> lock(schedule_mutex);
-              for (auto& entry : last_schedule)
-                if (entry.first == BlockTickPos{x, y, z}) {
-                  entry.second = std::make_pair(tick, due);
-                  return;
-                }
-              last_schedule.emplace_back(BlockTickPos{x, y, z}, std::make_pair(tick, due));
-            };
-            auto get_block = [&raw_get, &push_region](int x, int y, int z) {
-              const BlockStateKey state = raw_get(x, y, z);
-              push_region("read", coord(x, y, z) + "\t" + canonical_state(state));
-              return state;
-            };
-            auto is_sturdy = [&raw_get, &push_region](int x, int y, int z) {
-              const bool sturdy = solidish(raw_get(x, y, z).name);
-              push_region("sturdy", coord(x, y, z) + "\t" + (sturdy ? "true" : "false"));
-              return sturdy;
-            };
-            std::function<void(int, int, int, const BlockStateKey&, bool)> set_block;
-            RandomTickLevel tick_level;
-            tick_level.get_block = get_block;
-            tick_level.schedule_tick = schedule_tick;
-            tick_level.raw_brightness = [&push_region](int x, int y, int z) {
-              push_region("light", coord(x, y, z) + "\t15");
-              return 15;
-            };
-            tick_level.drop_resources = [&push_region](int x, int y, int z,
-                                                       const BlockStateKey& state) {
-              push_region("item", coord(x, y, z) + "\t" + canonical_state(state));
-            };
-            tick_level.set_block = [&set_block](int x, int y, int z, const BlockStateKey& state,
-                                                bool notify) { set_block(x, y, z, state, notify); };
-            FireLevel fire_level;
-            fire_level.get_block = get_block;
-            fire_level.is_sturdy = is_sturdy;
-            fire_level.schedule_tick = schedule_tick;
-            fire_level.set_block = [&set_block](int x, int y, int z, const BlockStateKey& state,
-                                                bool notify) { set_block(x, y, z, state, notify); };
-            fire_level.prime_tnt = [&push_region](int x, int y, int z) {
-              push_region("prime", coord(x, y, z));
-            };
-            set_block = [&raw_get, &raw_set, &push_region,
-                         &tick_level](int x, int y, int z, const BlockStateKey& state,
-                                      bool notify) {
-              const BlockStateKey old = raw_get(x, y, z);
-              raw_set(x, y, z, state);
-              push_region("write", coord(x, y, z) + "\t" + canonical_state(state) + "\t" +
-                                       (notify ? "true" : "false"));
-              if (notify && old.name != state.name)
-                mc::world::leaves_notify_neighbours_of_change(tick_level, x, y, z, state);
-            };
-            for (size_t p = ranges[index].first; p < ranges[index].second; ++p) {
-              const BlockTickPos& pos = drained[p];
-              const BlockStateKey state = get_block(pos.x, pos.y, pos.z);
-              if (mc::world::fire_is_fire(state)) {
-                push_region("dispatch", std::string("fire\t") + coord(pos.x, pos.y, pos.z));
-                mc::world::fire_tick(fire_level, fire_random, kDifficulty, pos.x, pos.y, pos.z);
-              } else if (mc::world::leaves_is_leaves(state.name)) {
-                push_region("dispatch", std::string("leaves\t") + coord(pos.x, pos.y, pos.z));
-                mc::world::leaves_scheduled_tick(tick_level, state, pos.x, pos.y, pos.z);
-              } else {
-                push_region("dispatch", std::string("drop\t") + coord(pos.x, pos.y, pos.z));
-              }
             }
-          };
+          last_schedule.emplace_back(BlockTickPos{x, y, z}, std::make_pair(tick, due));
+        };
+        auto get_block = [&raw_get, &push_region](int x, int y, int z) {
+          const BlockStateKey state = raw_get(x, y, z);
+          push_region("read", coord(x, y, z) + "\t" + canonical_state(state));
+          return state;
+        };
+        auto is_sturdy = [&raw_get, &push_region](int x, int y, int z) {
+          const bool sturdy = solidish(raw_get(x, y, z).name);
+          push_region("sturdy", coord(x, y, z) + "\t" + (sturdy ? "true" : "false"));
+          return sturdy;
+        };
+        std::function<void(int, int, int, const BlockStateKey&, bool)> set_block;
+        RandomTickLevel tick_level;
+        tick_level.get_block = get_block;
+        tick_level.schedule_tick = schedule_tick;
+        tick_level.raw_brightness = [&push_region](int x, int y, int z) {
+          push_region("light", coord(x, y, z) + "\t15");
+          return 15;
+        };
+        tick_level.drop_resources = [&push_region](int x, int y, int z,
+                                                   const BlockStateKey& state) {
+          push_region("item", coord(x, y, z) + "\t" + canonical_state(state));
+        };
+        tick_level.set_block = [&set_block](int x, int y, int z, const BlockStateKey& state,
+                                            bool notify) { set_block(x, y, z, state, notify); };
+        FireLevel fire_level;
+        fire_level.get_block = get_block;
+        fire_level.is_sturdy = is_sturdy;
+        fire_level.schedule_tick = schedule_tick;
+        fire_level.set_block = [&set_block](int x, int y, int z, const BlockStateKey& state,
+                                            bool notify) { set_block(x, y, z, state, notify); };
+        fire_level.prime_tnt = [&push_region](int x, int y, int z) {
+          push_region("prime", coord(x, y, z));
+        };
+        set_block = [&raw_get, &raw_set, &push_region,
+                     &tick_level](int x, int y, int z, const BlockStateKey& state, bool notify) {
+          const BlockStateKey old = raw_get(x, y, z);
+          raw_set(x, y, z, state);
+          push_region("write", coord(x, y, z) + "\t" + canonical_state(state) + "\t" +
+                                   (notify ? "true" : "false"));
+          if (notify && old.name != state.name)
+            mc::world::leaves_notify_neighbours_of_change(tick_level, x, y, z, state);
+        };
+        for (size_t p = ranges[index].first; p < ranges[index].second; ++p) {
+          const BlockTickPos& pos = drained[p];
+          const BlockStateKey state = get_block(pos.x, pos.y, pos.z);
+          if (mc::world::fire_is_fire(state)) {
+            push_region("dispatch", std::string("fire\t") + coord(pos.x, pos.y, pos.z));
+            mc::world::fire_tick(fire_level, fire_random, kDifficulty, pos.x, pos.y, pos.z);
+          } else if (mc::world::leaves_is_leaves(state.name)) {
+            push_region("dispatch", std::string("leaves\t") + coord(pos.x, pos.y, pos.z));
+            mc::world::leaves_scheduled_tick(tick_level, state, pos.x, pos.y, pos.z);
+          } else {
+            push_region("dispatch", std::string("drop\t") + coord(pos.x, pos.y, pos.z));
+          }
+        }
+      };
       scheduler.run(regions, work);
     }
 
@@ -718,16 +717,15 @@ int main(int argc, char** argv) {
     if (scene == scenes.end())
       continue;
     const auto actions = actions_by_run.find(run.name);
-    const std::vector<Action> run_actions = actions == actions_by_run.end() ? std::vector<Action>{}
-                                                                           : actions->second;
+    const std::vector<Action> run_actions =
+        actions == actions_by_run.end() ? std::vector<Action>{} : actions->second;
     CHECK(run.lanes == (run.lane_stable ? kProbeLanes : 1u));
     const Replay replay = replay_scene(seed, run, scene->second, run.lanes, run_actions);
 
     // The rows, line for line.
     std::vector<std::string> disk;
-    if (!read_fixture_rows(dir + "/region_tick_seed" + std::to_string(seed) + "_" + run.name +
-                               ".tsv",
-                           &disk)) {
+    if (!read_fixture_rows(
+            dir + "/region_tick_seed" + std::to_string(seed) + "_" + run.name + ".tsv", &disk)) {
       std::fprintf(stderr, "region_tick: cannot read run '%s'\n", run.name.c_str());
       ++failures;
       continue;
@@ -754,20 +752,30 @@ int main(int argc, char** argv) {
     for (const std::string& row : replay.rows) {
       const std::vector<std::string> f = split_tabs(row);
       const std::string& kind = f[0];
-      if (kind == "schedule") ++schedules;
-      else if (kind == "due") ++due;
+      if (kind == "schedule")
+        ++schedules;
+      else if (kind == "due")
+        ++due;
       else if (kind == "plan") {
         ++plans;
-        max_regions = std::max(max_regions, static_cast<size_t>(std::strtoull(f[2].c_str(), nullptr, 10)));
-      } else if (kind == "region") ++regions;
+        max_regions =
+            std::max(max_regions, static_cast<size_t>(std::strtoull(f[2].c_str(), nullptr, 10)));
+      } else if (kind == "region")
+        ++regions;
       else if (kind == "dispatch") {
         ++dispatches;
-        if (f.size() > 2 && f[2] == "drop") ++drops;
-      } else if (kind == "write") ++writes;
-      else if (kind == "read") ++reads;
-      else if (kind == "draw i") ++draws;
-      else if (kind == "draw u") ++units;
-      else if (kind == "state") ++states;
+        if (f.size() > 2 && f[2] == "drop")
+          ++drops;
+      } else if (kind == "write")
+        ++writes;
+      else if (kind == "read")
+        ++reads;
+      else if (kind == "draw i")
+        ++draws;
+      else if (kind == "draw u")
+        ++units;
+      else if (kind == "state")
+        ++states;
     }
     CHECK_EQ(schedules, run.schedules);
     CHECK_EQ(due, run.due);
@@ -796,9 +804,8 @@ int main(int argc, char** argv) {
       ++trace_actions;
       bool found = false;
       for (const Action& action : run_actions)
-        if (f[2] == (action.ignite ? "ignite" : "break") &&
-            std::atoi(f[3].c_str()) == action.x && std::atoi(f[4].c_str()) == action.y &&
-            std::atoi(f[5].c_str()) == action.z)
+        if (f[2] == (action.ignite ? "ignite" : "break") && std::atoi(f[3].c_str()) == action.x &&
+            std::atoi(f[4].c_str()) == action.y && std::atoi(f[5].c_str()) == action.z)
           found = true;
       CHECK(found);
     }
@@ -820,8 +827,9 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "region_tick: %d check(s) failed\n", failures);
     return 1;
   }
-  std::printf("region_tick: golden loop replayed for %zu runs, %zu rows compared, %u lanes probed\n",
-              runs.size(), total_rows, kProbeLanes);
+  std::printf(
+      "region_tick: golden loop replayed for %zu runs, %zu rows compared, %u lanes probed\n",
+      runs.size(), total_rows, kProbeLanes);
   std::printf("region_tick: all checks passed\n");
   return 0;
 }

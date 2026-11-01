@@ -71,8 +71,8 @@ bool CipherStream::write_all(const uint8_t* data, size_t n) {
   if (impl_->scratch.size() < capacity)
     impl_->scratch.resize(capacity);
   int produced = 0;
-  if (EVP_EncryptUpdate(impl_->enc, impl_->scratch.data(), &produced, data,
-                        static_cast<int>(n)) != 1)
+  if (EVP_EncryptUpdate(impl_->enc, impl_->scratch.data(), &produced, data, static_cast<int>(n)) !=
+      1)
     return false;
   return impl_->raw.write_all(impl_->scratch.data(), static_cast<size_t>(produced));
 }

@@ -139,9 +139,8 @@ const BlockStateKey& air() {
 // `entity_block_is_solid`, the session's own `is_sturdy`: this engine has no
 // collision shapes, so "not air and not a fluid" is the whole of it.
 bool solidish(std::string_view name) {
-  return name != "minecraft:air" && name != "minecraft:cave_air" &&
-         name != "minecraft:void_air" && name != "minecraft:water" && name != "minecraft:lava" &&
-         name != "minecraft:bubble_column";
+  return name != "minecraft:air" && name != "minecraft:cave_air" && name != "minecraft:void_air" &&
+         name != "minecraft:water" && name != "minecraft:lava" && name != "minecraft:bubble_column";
 }
 
 std::string canonical_state(const BlockStateKey& state) {
@@ -204,7 +203,7 @@ void add(std::vector<Placement>* out, int x, int y, int z, const char* name,
 // answers 0 and anything else 7. Recorded rather than left to the first tick, so
 // a run's writes are the *change* and not the scene's own initialisation.
 void settle_leaf_distances(std::vector<Placement>* blocks) {
-  constexpr int kNeighbours[6][3] = {{0, -1, 0}, {0, 1, 0}, {0, 0, -1},
+  constexpr int kNeighbours[6][3] = {{0, -1, 0}, {0, 1, 0},  {0, 0, -1},
                                      {0, 0, 1},  {-1, 0, 0}, {1, 0, 0}};
   auto distance_at = [blocks](int x, int y, int z) {
     for (const Placement& p : *blocks) {
@@ -319,8 +318,8 @@ struct RecordedRun {
 std::vector<RecordedRun> build_runs() {
   std::vector<RecordedRun> runs;
   runs.push_back(RecordedRun{"one_fire", "platform", 128, 1, false, {{0, true, 2, kAirY, 2}}});
-  runs.push_back(RecordedRun{"two_chunks", "wide", 64, 2, false,
-                             {{0, true, 1, kAirY, 2}, {0, true, 21, kAirY, 2}}});
+  runs.push_back(RecordedRun{
+      "two_chunks", "wide", 64, 2, false, {{0, true, 1, kAirY, 2}, {0, true, 21, kAirY, 2}}});
   runs.push_back(RecordedRun{"wood", "wood", 200, 2, false, {{0, true, 2, kAirY, 2}}});
   runs.push_back(RecordedRun{"trunk", "trunk", 12, 4, true, {{0, false, 0, kAirY, 0}}});
   // The chase's seven recomputes (tick 1's dispatch and six neighbours' worth of
@@ -330,12 +329,12 @@ std::vector<RecordedRun> build_runs() {
   // The doused fire: placed, then removed four ticks later, so the entry it
   // scheduled is still pending when the tick comes due and the dispatch has to
   // drop it.
-  runs.push_back(RecordedRun{"stale", "platform", 48, 1, true,
-                             {{0, true, 2, kAirY, 2}, {4, false, 2, kAirY, 2}}});
+  runs.push_back(RecordedRun{
+      "stale", "platform", 48, 1, true, {{0, true, 2, kAirY, 2}, {4, false, 2, kAirY, 2}}});
   // The same cell placed twice: `LevelChunkTicks.schedule` rewrites the pending
   // entry's due time, it does not stack a second one.
-  runs.push_back(RecordedRun{"relight", "platform", 40, 1, false,
-                             {{0, true, 2, kAirY, 2}, {4, true, 2, kAirY, 2}}});
+  runs.push_back(RecordedRun{
+      "relight", "platform", 40, 1, false, {{0, true, 2, kAirY, 2}, {4, true, 2, kAirY, 2}}});
   return runs;
 }
 
@@ -434,15 +433,16 @@ RunResult run_scene(int64_t seed, const RecordedRun& run, const std::vector<Plac
       }
     last_schedule.emplace_back(pos, std::make_pair(at, due));
   };
-  auto last_schedule_for = [&last_schedule](const BlockTickPos& pos) -> const std::pair<int, int64_t>* {
+  auto last_schedule_for =
+      [&last_schedule](const BlockTickPos& pos) -> const std::pair<int, int64_t>* {
     for (const auto& entry : last_schedule)
       if (entry.first == pos)
         return &entry.second;
     return nullptr;
   };
 
-  auto schedule_tick = [&queue, &result, &push, &remember_schedule,
-                        &tick](int x, int y, int z, int delay) {
+  auto schedule_tick = [&queue, &result, &push, &remember_schedule, &tick](int x, int y, int z,
+                                                                           int delay) {
     // `BlockTickQueue::schedule`'s own arithmetic: due `max(delay, 1)` ticks from
     // now. `now` is the tick this schedule is taken in (the queue has been
     // advanced for it), so a delay D comes due — and drains — exactly D ticks
@@ -476,17 +476,15 @@ RunResult run_scene(int64_t seed, const RecordedRun& run, const std::vector<Plac
     ++result.items;
     push("item", coord(x, y, z) + "\t" + canonical_state(state));
   };
-  tick_level.set_block = [&set_block](int x, int y, int z, const BlockStateKey& state, bool notify) {
-    set_block(x, y, z, state, notify);
-  };
+  tick_level.set_block = [&set_block](int x, int y, int z, const BlockStateKey& state,
+                                      bool notify) { set_block(x, y, z, state, notify); };
 
   FireLevel fire_level;
   fire_level.get_block = get_block;
   fire_level.is_sturdy = is_sturdy;
   fire_level.schedule_tick = schedule_tick;
-  fire_level.set_block = [&set_block](int x, int y, int z, const BlockStateKey& state, bool notify) {
-    set_block(x, y, z, state, notify);
-  };
+  fire_level.set_block = [&set_block](int x, int y, int z, const BlockStateKey& state,
+                                      bool notify) { set_block(x, y, z, state, notify); };
   fire_level.prime_tnt = [&result, &push](int x, int y, int z) {
     ++result.primes;
     push("prime", coord(x, y, z));
@@ -500,8 +498,8 @@ RunResult run_scene(int64_t seed, const RecordedRun& run, const std::vector<Plac
     const BlockStateKey old = raw_get(x, y, z); // the guard's own read, not a rule's
     raw_set(x, y, z, state);
     ++result.writes;
-    push("write", coord(x, y, z) + "\t" + canonical_state(state) + "\t" +
-                         (notify ? "true" : "false"));
+    push("write",
+         coord(x, y, z) + "\t" + canonical_state(state) + "\t" + (notify ? "true" : "false"));
     if (notify && old.name != state.name)
       mc::world::leaves_notify_neighbours_of_change(tick_level, x, y, z, state);
   };
@@ -515,7 +513,7 @@ RunResult run_scene(int64_t seed, const RecordedRun& run, const std::vector<Plac
   // canopy).
   auto run_action = [&](const Action& action) {
     push("action", std::string(action.ignite ? "ignite" : "break") + "\t" +
-                         coord(action.x, action.y, action.z));
+                       coord(action.x, action.y, action.z));
     ++result.actions;
     if (action.ignite) {
       const BlockStateKey state =
@@ -603,8 +601,7 @@ RunResult run_scene(int64_t seed, const RecordedRun& run, const std::vector<Plac
   // coverage it exists for, and the queue has to end where the run says it does.
   const size_t counted = result.actions + result.due + result.states + result.schedules +
                          result.reads + result.sturdies + result.lights + result.writes +
-                         result.drops + result.items + result.primes + result.draws +
-                         result.units;
+                         result.drops + result.items + result.primes + result.draws + result.units;
   if (counted != result.rows.size()) {
     char message[256];
     std::snprintf(message, sizeof(message), "run '%s': %zu rows, %zu counted by kind", run.name,
@@ -613,14 +610,16 @@ RunResult run_scene(int64_t seed, const RecordedRun& run, const std::vector<Plac
   }
   if (result.due < static_cast<size_t>(run.min_due)) {
     char message[256];
-    std::snprintf(message, sizeof(message), "run '%s': %zu drains, and this run exists for at least %d",
-                  run.name, result.due, run.min_due);
+    std::snprintf(message, sizeof(message),
+                  "run '%s': %zu drains, and this run exists for at least %d", run.name, result.due,
+                  run.min_due);
     result.violations.push_back(message);
   }
   if (run.drains_to_empty && (result.end_pending != 0 || result.end_chunks != 0)) {
     char message[256];
-    std::snprintf(message, sizeof(message), "run '%s': the queue still holds %zu entries in %zu chunks",
-                  run.name, result.end_pending, result.end_chunks);
+    std::snprintf(message, sizeof(message),
+                  "run '%s': the queue still holds %zu entries in %zu chunks", run.name,
+                  result.end_pending, result.end_chunks);
     result.violations.push_back(message);
   }
   return result;
@@ -638,34 +637,33 @@ const Scene* find_scene(const std::vector<Scene>& scenes, const char* name) {
 std::string meta_text(int64_t seed, const std::vector<RecordedRun>& runs,
                       const std::vector<RunResult>& results) {
   std::string text;
-  text +=
-      "# Phase 3 milestone G follow-up: the scheduled block-tick loop's golden run\n"
-      "# parameters.\n"
-      "#\n"
-      "# NOT a vanilla dump: what a fire schedules is `30 + random.nextInt(10)` from the\n"
-      "# level's own `RandomSource`, whose state on any tick belongs to the server, so\n"
-      "# this is a regression pin of this runtime's own behaviour rather than a\n"
-      "# comparison against the game jar. `ctest -R block_tick` replays every row\n"
-      "# below through the real `BlockTickQueue` and the real dispatch\n"
-      "# (`run_block_tick_position`'s shape: a fire ticks as fire, a leaf as a leaf,\n"
-      "# anything else is dropped), and compares the whole trace line for line, so a\n"
-      "# reschedule one tick early or a dropped entry that silently ran cannot land.\n"
-      "# Regenerate deliberately with `plusmc-block-tick-dump <fixtures_dir>`, reading\n"
-      "# `--diff`'s patch first.\n"
-      "#\n"
-      "# `ticks` is how many world ticks the run advanced the queue through (one\n"
-      "# `advance()` each), `schedules`/`due`/`drops`/`writes`/`reads` are the counts\n"
-      "# of those trace rows, `draws`/`units` the two halves of the recorded stream\n"
-      "# (integer and float draws) and `endPending`/`endChunks` the queue's own state\n"
-      "# after the last tick — a fire that survives is still pending, and a settled\n"
-      "# chop is zero, `blob` (two adjacent leaves whose log is gone) included: its\n"
-      "# last recompute changes nothing, and a write that changes nothing is skipped\n"
-      "# the way `LevelChunk.setBlockState`'s unchanged-state early return skips it\n"
-      "# (the tool's header has the branch and its history). `rows` is the trace's\n"
-      "# length.\n"
-      "#\n"
-      "# seed\trun\tscene\tticks\tschedules\tdue\tdrops\twrites\treads\tunits\tdraws"
-      "\tendNow\tendPending\tendChunks\trows\n";
+  text += "# Phase 3 milestone G follow-up: the scheduled block-tick loop's golden run\n"
+          "# parameters.\n"
+          "#\n"
+          "# NOT a vanilla dump: what a fire schedules is `30 + random.nextInt(10)` from the\n"
+          "# level's own `RandomSource`, whose state on any tick belongs to the server, so\n"
+          "# this is a regression pin of this runtime's own behaviour rather than a\n"
+          "# comparison against the game jar. `ctest -R block_tick` replays every row\n"
+          "# below through the real `BlockTickQueue` and the real dispatch\n"
+          "# (`run_block_tick_position`'s shape: a fire ticks as fire, a leaf as a leaf,\n"
+          "# anything else is dropped), and compares the whole trace line for line, so a\n"
+          "# reschedule one tick early or a dropped entry that silently ran cannot land.\n"
+          "# Regenerate deliberately with `plusmc-block-tick-dump <fixtures_dir>`, reading\n"
+          "# `--diff`'s patch first.\n"
+          "#\n"
+          "# `ticks` is how many world ticks the run advanced the queue through (one\n"
+          "# `advance()` each), `schedules`/`due`/`drops`/`writes`/`reads` are the counts\n"
+          "# of those trace rows, `draws`/`units` the two halves of the recorded stream\n"
+          "# (integer and float draws) and `endPending`/`endChunks` the queue's own state\n"
+          "# after the last tick — a fire that survives is still pending, and a settled\n"
+          "# chop is zero, `blob` (two adjacent leaves whose log is gone) included: its\n"
+          "# last recompute changes nothing, and a write that changes nothing is skipped\n"
+          "# the way `LevelChunk.setBlockState`'s unchanged-state early return skips it\n"
+          "# (the tool's header has the branch and its history). `rows` is the trace's\n"
+          "# length.\n"
+          "#\n"
+          "# seed\trun\tscene\tticks\tschedules\tdue\tdrops\twrites\treads\tunits\tdraws"
+          "\tendNow\tendPending\tendChunks\trows\n";
   for (size_t i = 0; i < runs.size(); ++i) {
     const RunResult& result = results[i];
     char line[512];
@@ -730,25 +728,24 @@ std::string trace_text(int64_t seed, const RecordedRun& run, const RunResult& re
   text += "'), seed ";
   text += std::to_string(seed);
   text += ".\n";
-  text +=
-      "#\n"
-      "# NOT a vanilla dump (see block_tick_meta.tsv): every row is one thing the loop,\n"
-      "# a rule or the caller did, in order, with the tick it happened in. `action` is\n"
-      "# the caller's scripted work (see block_tick_actions.tsv); `due` is the drain —\n"
-      "# one row per position, in the canonical order the region path dispatches them\n"
-      "# (the queue's own order is the hash map's and is deliberately not pinned; see the\n"
-      "# tool's header); `state` closes each tick with the queue's own clock, pending\n"
-      "# count and non-empty chunk count; `schedule` is `Level.scheduleTick` with the\n"
-      "# delay the block asked for and the due tick that follows from it; `read`,\n"
-      "# `sturdy` and `light` are the world questions the rules ask (a fire's spread\n"
-      "# walks a 3 x 3 x 5 box, which is most of what these rows are); `write` is a\n"
-      "# block write with vanilla's client flag — the age-only write is the one with\n"
-      "# `false`, which is also why it notifies no neighbour; `drop` is a due position\n"
-      "# the dispatch refused (the block that scheduled it is gone); `item`/`prime` are\n"
-      "# the two hooks the scheduled path can reach; `draw i`/`draw u` are the recorded\n"
-      "# stream's two halves, in order.\n"
-      "#\n"
-      "# kind\ttick\t...\n";
+  text += "#\n"
+          "# NOT a vanilla dump (see block_tick_meta.tsv): every row is one thing the loop,\n"
+          "# a rule or the caller did, in order, with the tick it happened in. `action` is\n"
+          "# the caller's scripted work (see block_tick_actions.tsv); `due` is the drain —\n"
+          "# one row per position, in the canonical order the region path dispatches them\n"
+          "# (the queue's own order is the hash map's and is deliberately not pinned; see the\n"
+          "# tool's header); `state` closes each tick with the queue's own clock, pending\n"
+          "# count and non-empty chunk count; `schedule` is `Level.scheduleTick` with the\n"
+          "# delay the block asked for and the due tick that follows from it; `read`,\n"
+          "# `sturdy` and `light` are the world questions the rules ask (a fire's spread\n"
+          "# walks a 3 x 3 x 5 box, which is most of what these rows are); `write` is a\n"
+          "# block write with vanilla's client flag — the age-only write is the one with\n"
+          "# `false`, which is also why it notifies no neighbour; `drop` is a due position\n"
+          "# the dispatch refused (the block that scheduled it is gone); `item`/`prime` are\n"
+          "# the two hooks the scheduled path can reach; `draw i`/`draw u` are the recorded\n"
+          "# stream's two halves, in order.\n"
+          "#\n"
+          "# kind\ttick\t...\n";
   for (const std::string& row : result.rows)
     text += row + "\n";
   return text;
@@ -863,9 +860,8 @@ int main(int argc, char** argv) {
     const char* path;
     const std::string* text;
   };
-  const File files[] = {{meta_path.c_str(), &meta},
-                        {scene_path.c_str(), &scene},
-                        {actions_path.c_str(), &actions}};
+  const File files[] = {
+      {meta_path.c_str(), &meta}, {scene_path.c_str(), &scene}, {actions_path.c_str(), &actions}};
   for (const File& file : files) {
     std::FILE* handle = std::fopen(file.path, "w");
     if (handle == nullptr) {
@@ -888,8 +884,7 @@ int main(int argc, char** argv) {
     std::printf("wrote block_tick_seed%lld_%s.tsv (%zu rows: %zu due, %zu schedules, %zu drops, "
                 "%zu writes, pending %zu)\n",
                 static_cast<long long>(seed), runs[i].name, results[i].rows.size(), results[i].due,
-                results[i].schedules, results[i].drops, results[i].writes,
-                results[i].end_pending);
+                results[i].schedules, results[i].drops, results[i].writes, results[i].end_pending);
   }
   return 0;
 }

@@ -225,12 +225,16 @@ public:
   static SpawnState build(int spawnable_chunk_count, const std::vector<SpawnEntity>& entities,
                           const std::vector<SpawnPlayer>& players, const SpawnEnvironment& env);
 
-  int spawnable_chunk_count() const { return spawnable_chunk_count_; }
+  int spawnable_chunk_count() const {
+    return spawnable_chunk_count_;
+  }
   // `getMobCategoryCounts().getInt(category)`.
   int count_of(uint8_t category) const {
     return category < kSpawnCategoryCount ? counts_[category] : 0;
   }
-  const std::vector<SpawnPlayer>& players() const { return players_; }
+  const std::vector<SpawnPlayer>& players() const {
+    return players_;
+  }
   // The global cap: `count < maxInstancesPerChunk * chunks / 289`.
   bool can_spawn_for_category_global(uint8_t category) const;
   // The local cap (`LocalMobCapCalculator.canSpawn`): some player within 128
@@ -250,7 +254,9 @@ public:
   // one piece of arithmetic worth pinning on its own.
   double potential_energy_change(int x, int y, int z, double charge) const;
   // The charges banked so far, for a test that wants to see the cost path.
-  size_t charge_count() const { return charges_.size(); }
+  size_t charge_count() const {
+    return charges_.size();
+  }
 
 private:
   // `PotentialCalculator.PointCharge`.
@@ -283,7 +289,9 @@ struct BiomeSpawnList {
   const GeneratedBiomeSpawn* entries = nullptr;
   int count = 0;
   int weight_total = 0; // over the entries this engine can actually create
-  bool empty() const { return count == 0; }
+  bool empty() const {
+    return count == 0;
+  }
 };
 BiomeSpawnList biome_spawn_list(std::string_view biome, uint8_t category);
 
@@ -298,7 +306,9 @@ std::optional<MobSpawnCost> biome_spawn_cost(std::string_view biome, std::string
 struct BiomeSpawnPick {
   const GeneratedBiomeSpawn* entry = nullptr;
   const GeneratedMob* type = nullptr;
-  bool empty() const { return type == nullptr; }
+  bool empty() const {
+    return type == nullptr;
+  }
 };
 BiomeSpawnPick biome_spawn_pick(std::string_view biome, uint8_t category,
                                 const SpawnEnvironment& env);
@@ -336,8 +346,7 @@ bool spawn_position_ok(const SpawnEnvironment& env, const GeneratedMob& type, in
 // draws are made even when the answer is already known false, because vanilla's
 // random source has no such short-circuit — a test that pins the sequence sees
 // the same number of draws either way.
-bool check_spawn_rules(const SpawnEnvironment& env, const GeneratedMob& type, int x, int y,
-                       int z);
+bool check_spawn_rules(const SpawnEnvironment& env, const GeneratedMob& type, int x, int y, int z);
 
 // `Monster.isDarkEnoughToSpawn`.
 bool is_dark_enough_to_spawn(const SpawnEnvironment& env, int x, int y, int z);
@@ -358,8 +367,8 @@ bool spawn_box_is_clear(const SpawnEnvironment& env, const GeneratedMob& type, d
 // the nearest non-spectator player, at least 24 from the world spawn, and in a
 // chunk that is ticking for entities.
 bool right_distance_to_player_and_spawn_point(const SpawnEnvironment& env,
-                                              std::vector<SpawnPlayer> const& players, int x,
-                                              int y, int z, double nearest_player_dist_sqr);
+                                              std::vector<SpawnPlayer> const& players, int x, int y,
+                                              int z, double nearest_player_dist_sqr);
 
 // The nearest non-spectator player's squared distance to (x + 0.5, y, z + 0.5),
 // or -1 when there is none.
@@ -371,7 +380,7 @@ double nearest_player_distance_sqr(const std::vector<SpawnPlayer>& players, int 
 // when enemies are off, minus the persistent ones unless this is the 400-tick
 // pass, minus the categories already at their global cap.
 std::vector<uint8_t> filtered_spawning_categories(const SpawnState& state, bool spawn_enemies,
-                                                 bool spawn_persistent);
+                                                  bool spawn_persistent);
 
 // One mob to create. The caller makes the entity, places it at exactly these
 // coordinates and tells the clients; everything the spawner decided is here.
@@ -383,15 +392,15 @@ struct SpawnedMob {
 
 // `NaturalSpawner.spawnCategoryForChunk`: a random position in the chunk, then
 // one attempt there. Empty when that position is below the world.
-std::vector<SpawnedMob> spawn_category_for_chunk(SpawnState& state, uint8_t category, int cx, int cz,
-                                                const SpawnEnvironment& env);
+std::vector<SpawnedMob> spawn_category_for_chunk(SpawnState& state, uint8_t category, int cx,
+                                                 int cz, const SpawnEnvironment& env);
 
 // `NaturalSpawner.spawnCategoryForPosition`: the attempt itself — up to three
 // groups of one type each, walking from the start position. `state` is updated as
 // mobs are added.
 std::vector<SpawnedMob> spawn_category_for_position(SpawnState& state, uint8_t category,
-                                                   int start_x, int start_y, int start_z,
-                                                   const SpawnEnvironment& env);
+                                                    int start_x, int start_y, int start_z,
+                                                    const SpawnEnvironment& env);
 
 // `NaturalSpawner.spawnForChunk`: every filtered category, gated per category on
 // the local cap, over one chunk. The caller walks the chunks.

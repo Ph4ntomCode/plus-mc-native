@@ -25,9 +25,8 @@ const BlockStateKey& air_state() {
 const GeneratedRandomTickBlock* find_block(std::string_view name) {
   const GeneratedRandomTickBlock* begin = kRandomTickBlocks;
   const GeneratedRandomTickBlock* end = kRandomTickBlocks + kRandomTickBlockCount;
-  const GeneratedRandomTickBlock* it =
-      std::lower_bound(begin, end, name, [](const GeneratedRandomTickBlock& entry,
-                                            std::string_view key) {
+  const GeneratedRandomTickBlock* it = std::lower_bound(
+      begin, end, name, [](const GeneratedRandomTickBlock& entry, std::string_view key) {
         return std::string_view(entry.name) < key;
       });
   if (it == end || std::string_view(it->name) != name)
@@ -105,8 +104,8 @@ BlockStateKey leaves_update_distance(const RandomTickLevel& level, const BlockSt
                                      int x, int y, int z) {
   std::array<BlockStateKey, 6> neighbours;
   for (std::size_t i = 0; i < kNeighbours.size(); ++i)
-    neighbours[i] = level.get_block(x + kNeighbours[i][0], y + kNeighbours[i][1],
-                                    z + kNeighbours[i][2]);
+    neighbours[i] =
+        level.get_block(x + kNeighbours[i][0], y + kNeighbours[i][1], z + kNeighbours[i][2]);
   return update_distance_from(neighbours, state);
 }
 
@@ -220,8 +219,7 @@ long long settle_generated_leaf_distances(Chunk& chunk) {
               continue;
             std::array<BlockStateKey, 6> neighbours;
             for (std::size_t i = 0; i < kNeighbours.size(); ++i)
-              neighbours[i] = chunk.block_state_at(x + kNeighbours[i][0],
-                                                   y + kNeighbours[i][1],
+              neighbours[i] = chunk.block_state_at(x + kNeighbours[i][0], y + kNeighbours[i][1],
                                                    z + kNeighbours[i][2]);
             const BlockStateKey settled = update_distance_from(neighbours, state);
             if (settled.properties == state.properties)

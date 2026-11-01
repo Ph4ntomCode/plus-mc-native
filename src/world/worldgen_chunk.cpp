@@ -9,9 +9,9 @@
 
 #include "world/worldgen_chunk.h"
 
-#include "world/worldgen_surface.h"
 #include "world/worldgen_carver.h"
 #include "world/worldgen_structure.h"
+#include "world/worldgen_surface.h"
 
 #include <algorithm>
 #include <cmath>
@@ -828,16 +828,15 @@ void WgOverworldGenerator::fill_biome_chunk(int32_t chunk_x, int32_t chunk_z,
   });
 }
 
-void WgOverworldGenerator::fill_biomes_with(WgNoiseChunk& chunk, int32_t chunk_x,
-                                            int32_t chunk_z, const char** out) const {
+void WgOverworldGenerator::fill_biomes_with(WgNoiseChunk& chunk, int32_t chunk_x, int32_t chunk_z,
+                                            const char** out) const {
   fill_biome_cells(chunk_x, chunk_z, out, [&](int32_t quart_x, int32_t quart_y, int32_t quart_z) {
     return chunk.biome_at_quart(quart_x, quart_y, quart_z);
   });
 }
 
 void WgOverworldGenerator::fill_carved_chunk_with_biomes(int32_t chunk_x, int32_t chunk_z,
-                                                         uint8_t* out,
-                                                         const char** biomes) const {
+                                                         uint8_t* out, const char** biomes) const {
   // The same carry as `fill_carved_chunk`, extended by one stage: the biome
   // fill's 1,536 climate samples read the chunk's own guarded graph instead of
   // wrapping a third one over the same cursor. A/B arm
@@ -868,8 +867,8 @@ void WgOverworldGenerator::fill_carved_chunk_with_biomes(int32_t chunk_x, int32_
   fill_biome_chunk(chunk_x, chunk_z, biomes);
 }
 
-void WgOverworldGenerator::fill_surface_with(WgNoiseChunk& chunk, int32_t chunk_x,
-                                             int32_t chunk_z, uint8_t* out) const {
+void WgOverworldGenerator::fill_surface_with(WgNoiseChunk& chunk, int32_t chunk_x, int32_t chunk_z,
+                                             uint8_t* out) const {
   // The noise stage first — its ten codes are the first ten codes of the
   // surface stage's own space — then the surface pass over the same array.
   chunk.fill_chunk(out);
@@ -921,8 +920,7 @@ void WgOverworldGenerator::carve_with(WgNoiseChunk& chunk, int32_t chunk_x, int3
   wg_apply_carvers(seed_, inputs);
 }
 
-void WgOverworldGenerator::fill_carved_chunk(int32_t chunk_x, int32_t chunk_z,
-                                             uint8_t* out) const {
+void WgOverworldGenerator::fill_carved_chunk(int32_t chunk_x, int32_t chunk_z, uint8_t* out) const {
   // `buildSurface`, then `applyCarvers`, over one `NoiseChunk` — the game's own
   // shape (`applyCarvers` reads `noiseChunk.aquifer()` on the chunk
   // `buildSurface` just wrote). What the carry saves is mostly the second

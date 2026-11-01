@@ -68,7 +68,7 @@ int64_t wg_mth_get_seed(int32_t x, int32_t y, int32_t z);
 // the same LCG the game used. Only the `BitRandomSource` methods the simplex
 // constructors call are here — no Gaussian, no fork.
 class WgLegacyRandom {
- public:
+public:
   explicit WgLegacyRandom(int64_t seed);
 
   // `LegacyRandomSource.setSeed`. The carver driver reseeds one instance per
@@ -76,26 +76,26 @@ class WgLegacyRandom {
   // seed is part of the state rather than the constructor's only input.
   void set_seed(int64_t seed);
 
-  int32_t next_int();               // next(32)
-  int32_t next_int(int32_t bound);  // BitRandomSource.nextInt(bound)
+  int32_t next_int();              // next(32)
+  int32_t next_int(int32_t bound); // BitRandomSource.nextInt(bound)
   int64_t next_long();
   bool next_boolean();
   float next_float();
   double next_double();
   void consume_count(int32_t rounds);
 
- private:
+private:
   int32_t next_bits(int bits);
   uint64_t seed_ = 0;
 };
 
 class WgXoroshiro128PlusPlus {
- public:
+public:
   WgXoroshiro128PlusPlus(uint64_t seed_lo, uint64_t seed_hi);
 
   uint64_t next_long();
 
- private:
+private:
   uint64_t seed_lo_;
   uint64_t seed_hi_;
 };
@@ -105,19 +105,22 @@ class WgXoroshiro128PlusPlus {
 // `LegacyRandomSource` one; nothing on the overworld terrain path uses it, so
 // it is deliberately absent rather than half-ported.
 class WgPositionalFactory {
- public:
+public:
   WgPositionalFactory() = default;
-  WgPositionalFactory(uint64_t seed_lo, uint64_t seed_hi)
-      : seed_lo_(seed_lo), seed_hi_(seed_hi) {}
+  WgPositionalFactory(uint64_t seed_lo, uint64_t seed_hi) : seed_lo_(seed_lo), seed_hi_(seed_hi) {}
 
   WgRandom at(int32_t x, int32_t y, int32_t z) const;
   WgRandom from_hash_of(std::string_view name) const;
   WgRandom from_seed(int64_t seed) const;
 
-  uint64_t seed_lo() const { return seed_lo_; }
-  uint64_t seed_hi() const { return seed_hi_; }
+  uint64_t seed_lo() const {
+    return seed_lo_;
+  }
+  uint64_t seed_hi() const {
+    return seed_hi_;
+  }
 
- private:
+private:
   uint64_t seed_lo_ = 0;
   uint64_t seed_hi_ = 0;
 };
@@ -125,7 +128,7 @@ class WgPositionalFactory {
 // `XoroshiroRandomSource`. Only the pieces worldgen uses are here; the Gaussian
 // sampler and the `Codec` are not part of terrain.
 class WgRandom {
- public:
+public:
   explicit WgRandom(int64_t seed);
   WgRandom(uint64_t seed_lo, uint64_t seed_hi);
 
@@ -142,12 +145,14 @@ class WgRandom {
   // forks part of the seed's meaning.
   WgPositionalFactory fork_positional();
 
-  WgXoroshiro128PlusPlus& generator() { return rng_; }
+  WgXoroshiro128PlusPlus& generator() {
+    return rng_;
+  }
 
- private:
+private:
   uint64_t next_bits(int bits);
 
   WgXoroshiro128PlusPlus rng_;
 };
 
-}  // namespace mc::world
+} // namespace mc::world

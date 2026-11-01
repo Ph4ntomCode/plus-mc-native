@@ -243,8 +243,8 @@ ItemTickReport tick_item_entities(std::vector<ItemEntity>& items, const ItemEnvi
     // on its every-fourth tick runs `move` at all. A resting item is skipped
     // entirely — this is what keeps a field of drops cheap.
     const double horizontal_sqr = item.vx * item.vx + item.vz * item.vz;
-    const bool move_due = !item.on_ground || horizontal_sqr > 1.0E-5 ||
-                          (item.age + item.entity_id) % 4 == 0;
+    const bool move_due =
+        !item.on_ground || horizontal_sqr > 1.0E-5 || (item.age + item.entity_id) % 4 == 0;
     if (move_due) {
       int step_order[3];
       axis_step_order(item.vx, item.vz, step_order);

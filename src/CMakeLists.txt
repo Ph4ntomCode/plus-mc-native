@@ -115,8 +115,12 @@ endif()
 # The world generator is bit-exact against a real vanilla dump, and FMA
 # contraction is the one compiler freedom that can break that: Java evaluates
 # `a * b + c` as two rounded operations, and an -march/-mcpu that has fused
-# multiply-add would fold them into one. Pin contraction off for these five
-# translation units only (noise, density, chunk fill, biome selection, surface).
+# multiply-add would fold them into one. The mob tick's digest gate makes the
+# same assumption (it was measured across both contraction settings on x86,
+# where the baseline has no FMA; arm64 fuses by default). Pin contraction off
+# for these translation units: noise, density, chunk fill, biome selection,
+# surface, carver, feature, the two structure files (mineshaft web/density
+# comparisons and structure ring trig), and the mob tick.
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
   set_source_files_properties(
     world/worldgen_noise.cpp
@@ -126,5 +130,8 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
     world/worldgen_surface.cpp
     world/worldgen_carver.cpp
     world/worldgen_feature.cpp
+    world/worldgen_structure.cpp
+    world/worldgen_structure_piece.cpp
+    world/mob.cpp
     PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 endif()

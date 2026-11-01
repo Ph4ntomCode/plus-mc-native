@@ -122,7 +122,8 @@ struct EntityHit {
 };
 
 EntityHit clip_entities(const PotionEnvironment& env, const PotionProjectile& projectile,
-                        const PotionBox& start_box, double dx, double dy, double dz, double margin) {
+                        const PotionBox& start_box, double dx, double dy, double dz,
+                        double margin) {
   EntityHit result;
   const PotionBox search = box_inflate(box_expand_towards(start_box, dx, dy, dz), 1.0, 1.0, 1.0);
   const double to_x = projectile.x + dx;
@@ -249,8 +250,9 @@ void splash_applications(const PotionEnvironment& env, const StackPotionContents
 // bottle. A water-sensitive one is hurt for 1.0 `indirect_magic`; a burning one
 // is extinguished — and both can be true of the same entity, in that order
 // (vanilla's `if (isSensitiveToWater) hurt; if (isOnFire) extinguishFire`).
-std::vector<PotionApplication> water_applications(const PotionEnvironment& env, int32_t owner_entity_id,
-                                                  double x, double y, double z) {
+std::vector<PotionApplication> water_applications(const PotionEnvironment& env,
+                                                  int32_t owner_entity_id, double x, double y,
+                                                  double z) {
   std::vector<PotionApplication> out;
   for (const PotionTarget& target : env.targets) {
     if (!target.alive)
@@ -443,8 +445,8 @@ void potion_spawn_rotation(const PotionProjectile& projectile, float* yaw, float
   // `DEGREES_PER_RADIAN` is the constant `Mth.atan2(...) * 57.2957763671875`
   // spells out.
   constexpr double kDegreesPerRadian = 57.2957763671875;
-  const double horizontal = std::sqrt(projectile.vx * projectile.vx +
-                                      projectile.vz * projectile.vz);
+  const double horizontal =
+      std::sqrt(projectile.vx * projectile.vx + projectile.vz * projectile.vz);
   if (yaw != nullptr)
     *yaw = static_cast<float>(std::atan2(projectile.vx, projectile.vz) * kDegreesPerRadian);
   if (pitch != nullptr)
@@ -551,8 +553,8 @@ PotionTickReport tick_potions(std::vector<PotionProjectile>& projectiles,
         // `onHitBlock`'s douse only runs for a *block* hit, and reports the six
         // positions rather than writing them: this module has no world.
         if (impact.hit_block)
-          impact.douse = fire_douse_positions(block.block_x, block.block_y, block.block_z,
-                                              block.face);
+          impact.douse =
+              fire_douse_positions(block.block_x, block.block_y, block.block_z, block.face);
         impact.applications =
             water_applications(env, projectile.owner_entity_id, hit_x, hit_y, hit_z);
       } else if (potion_has_effects(projectile.contents)) {
@@ -583,8 +585,8 @@ PotionTickReport tick_potions(std::vector<PotionProjectile>& projectiles,
     // reads was computed from the previous tick's *new* box — which is why it is
     // measured against the moved box, expanded towards the same delta again.
     if (!projectile.left_owner)
-      projectile.left_owner = outside_owner_collision_range(
-          env, projectile, potion_box(projectile), dx, dy, dz);
+      projectile.left_owner =
+          outside_owner_collision_range(env, projectile, potion_box(projectile), dx, dy, dz);
     report.moved.push_back(projectile.entity_id);
     ++index;
   }

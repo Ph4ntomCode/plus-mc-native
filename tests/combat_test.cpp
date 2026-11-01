@@ -38,7 +38,7 @@ static int failures = 0;
   do {                                                                                             \
     const double va = (a), vb = (b);                                                               \
     if (std::fabs(va - vb) > (eps)) {                                                              \
-      std::fprintf(stderr, "FAIL %s:%d: %s == %f, want %f\n", __FILE__, __LINE__, #a, va, vb);      \
+      std::fprintf(stderr, "FAIL %s:%d: %s == %f, want %f\n", __FILE__, __LINE__, #a, va, vb);     \
       ++failures;                                                                                  \
     }                                                                                              \
   } while (0)
@@ -111,8 +111,8 @@ int main() {
   // not sweep either, and it adds Player.attack's 0.5 to getKnockback.
   MeleeSwing sprint_swing = sword_swing();
   sprint_swing.sprinting = true;
-  sprint_swing.enchants = melee(enchanted("minecraft:diamond_sword", "knockback", 2),
-                                "minecraft:zombie");
+  sprint_swing.enchants =
+      melee(enchanted("minecraft:diamond_sword", "knockback", 2), "minecraft:zombie");
   const CombatAttack sprint = player_attack(sprint_swing);
   CHECK(!sprint.critical && !sprint.sweeping);
   // Knockback II is `knockback_add` 2.0, halved by getKnockback, plus the 0.5.
@@ -206,10 +206,10 @@ int main() {
   // `isCreative() && abilities.flying` needs anything this server has to
   // *track* — the serverbound abilities packet.
   CHECK(smash_knockback_candidate(false, false, false, false));
-  CHECK(!smash_knockback_candidate(true, false, false, false));   // the victim
-  CHECK(!smash_knockback_candidate(false, true, false, false));   // the attacker
-  CHECK(!smash_knockback_candidate(false, false, true, false));   // a spectator
-  CHECK(!smash_knockback_candidate(false, false, false, true));   // flying, creative
+  CHECK(!smash_knockback_candidate(true, false, false, false)); // the victim
+  CHECK(!smash_knockback_candidate(false, true, false, false)); // the attacker
+  CHECK(!smash_knockback_candidate(false, false, true, false)); // a spectator
+  CHECK(!smash_knockback_candidate(false, false, false, true)); // flying, creative
 
   // MaceItem.knockback's push for one candidate: the unit direction times the
   // power, with the flat 0.7 vertical. One block away on x is
@@ -266,8 +266,7 @@ int main() {
   // ...and Bane of Arthropods' and Impaling's own tags, which the same lookup
   // resolves: a spider is arthropod-sensitive and not smite-sensitive, and a
   // turtle is impaling-sensitive and neither of the others.
-  const ItemStack bane5 =
-      enchanted("minecraft:diamond_sword", "bane_of_arthropods", 5);
+  const ItemStack bane5 = enchanted("minecraft:diamond_sword", "bane_of_arthropods", 5);
   CHECK_NEAR(melee(bane5, "minecraft:spider").damage, 12.5f, 1e-6);
   CHECK_NEAR(melee(bane5, "minecraft:zombie").damage, 0.0f, 1e-6);
   const ItemStack impaling5 = enchanted("minecraft:diamond_sword", "impaling", 5);
@@ -281,21 +280,21 @@ int main() {
   CHECK_NEAR(melee(knock2, "minecraft:pig").knockback, 2.0f, 1e-6);
   const ItemStack punch2 = enchanted("minecraft:bow", "punch", 2);
   CHECK_NEAR(melee(punch2, "minecraft:pig").knockback, 0.0f, 1e-6);
-  CHECK_NEAR(item_melee_enchantments(punch2, "minecraft:pig", "minecraft:arrow").knockback,
-             2.0f, 1e-6);
+  CHECK_NEAR(item_melee_enchantments(punch2, "minecraft:pig", "minecraft:arrow").knockback, 2.0f,
+             1e-6);
   const ItemStack power5 = enchanted("minecraft:bow", "power", 5);
   CHECK_NEAR(melee(power5, "minecraft:pig").damage, 0.0f, 1e-6);
-  CHECK_NEAR(item_melee_enchantments(power5, "minecraft:pig", "minecraft:arrow").damage,
-             3.0f, 1e-6);
+  CHECK_NEAR(item_melee_enchantments(power5, "minecraft:pig", "minecraft:arrow").damage, 3.0f,
+             1e-6);
 
   // Sweeping Edge III is the fraction 3/4 — numerator 1 + 2, denominator 2 + 2 —
   // while an enchantment whose minecraft:attributes is something else (Depth
   // Strider's movement efficiency) contributes no ratio at all.
   const ItemStack sweep3 = enchanted("minecraft:diamond_sword", "sweeping_edge", 3);
   CHECK_NEAR(melee(sweep3, "minecraft:pig").sweep_ratio, 0.75f, 1e-6);
-  CHECK_NEAR(melee(enchanted("minecraft:diamond_boots", "depth_strider", 3), "minecraft:pig")
-                 .sweep_ratio,
-             0.0f, 1e-6);
+  CHECK_NEAR(
+      melee(enchanted("minecraft:diamond_boots", "depth_strider", 3), "minecraft:pig").sweep_ratio,
+      0.0f, 1e-6);
   // An enchantment with neither value component (Fortune's is minecraft:block_
   // drops) reads as nothing rather than as a zero it computed.
   const MeleeEnchantments fortune =

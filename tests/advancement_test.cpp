@@ -52,32 +52,31 @@ using namespace mc::world;
 
 static int failures = 0;
 
-#define CHECK(cond)                                                                        \
-  do {                                                                                     \
-    if (!(cond)) {                                                                         \
-      std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);                 \
-      ++failures;                                                                          \
-    }                                                                                      \
+#define CHECK(cond)                                                                                \
+  do {                                                                                             \
+    if (!(cond)) {                                                                                 \
+      std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);                         \
+      ++failures;                                                                                  \
+    }                                                                                              \
   } while (0)
 
-#define CHECK_EQ(a, b)                                                                    \
-  do {                                                                                     \
-    const long long va = static_cast<long long>(a), vb = static_cast<long long>(b);        \
-    if (va != vb) {                                                                        \
-      std::fprintf(stderr, "FAIL %s:%d: %s == %lld, want %lld\n", __FILE__, __LINE__, #a,  \
-                   va, vb);                                                                \
-      ++failures;                                                                          \
-    }                                                                                      \
+#define CHECK_EQ(a, b)                                                                             \
+  do {                                                                                             \
+    const long long va = static_cast<long long>(a), vb = static_cast<long long>(b);                \
+    if (va != vb) {                                                                                \
+      std::fprintf(stderr, "FAIL %s:%d: %s == %lld, want %lld\n", __FILE__, __LINE__, #a, va, vb); \
+      ++failures;                                                                                  \
+    }                                                                                              \
   } while (0)
 
-#define CHECK_STR(a, b)                                                                   \
-  do {                                                                                     \
-    const std::string va = (a), vb = (b);                                                  \
-    if (va != vb) {                                                                        \
-      std::fprintf(stderr, "FAIL %s:%d: %s == \"%s\", want \"%s\"\n", __FILE__, __LINE__, \
-                   #a, va.c_str(), vb.c_str());                                            \
-      ++failures;                                                                          \
-    }                                                                                      \
+#define CHECK_STR(a, b)                                                                            \
+  do {                                                                                             \
+    const std::string va = (a), vb = (b);                                                          \
+    if (va != vb) {                                                                                \
+      std::fprintf(stderr, "FAIL %s:%d: %s == \"%s\", want \"%s\"\n", __FILE__, __LINE__, #a,      \
+                   va.c_str(), vb.c_str());                                                        \
+      ++failures;                                                                                  \
+    }                                                                                              \
   } while (0)
 
 int main() {
@@ -203,7 +202,8 @@ int main() {
   {
     // A recipe advancement's requirement set is OR over its two criteria, so
     // either one completes it.
-    const GeneratedAdvancement* andesite = advancement_by_id("minecraft:recipes/building_blocks/andesite");
+    const GeneratedAdvancement* andesite =
+        advancement_by_id("minecraft:recipes/building_blocks/andesite");
     CHECK(andesite != nullptr);
     if (andesite != nullptr) {
       CHECK_EQ(andesite->criteria_count, 2);
@@ -223,7 +223,8 @@ int main() {
   Inventory inventory(kPlayerInventorySize);
   {
     PlayerAdvancements advancements;
-    const std::optional<int32_t> cobblestone = ItemRegistry::instance().id_of("minecraft:cobblestone");
+    const std::optional<int32_t> cobblestone =
+        ItemRegistry::instance().id_of("minecraft:cobblestone");
     CHECK(cobblestone.has_value());
     if (cobblestone.has_value()) {
       CHECK(advancements.handle_inventory_changed(inventory, *cobblestone) >= 1u);
@@ -418,8 +419,7 @@ int main() {
     // `breed_an_animal`'s condition-less `bred`.
     CHECK_EQ(advancements.handle_bred_animals("minecraft:cow", "minecraft:cow", "minecraft:cow"),
              2u);
-    const GeneratedAdvancement* breed =
-        advancement_by_id("minecraft:husbandry/breed_an_animal");
+    const GeneratedAdvancement* breed = advancement_by_id("minecraft:husbandry/breed_an_animal");
     const GeneratedAdvancement* all_animals =
         advancement_by_id("minecraft:husbandry/bred_all_animals");
     CHECK(breed != nullptr && all_animals != nullptr);
@@ -655,8 +655,8 @@ int main() {
       CHECK(axolotl != nullptr);
       if (axolotl != nullptr) {
         CHECK(!walker.is_done(*axolotl));
-        CHECK((kAdvancementCriteria[axolotl->criteria_first].flags &
-               kAdvConditionUnsupported) != 0);
+        CHECK((kAdvancementCriteria[axolotl->criteria_first].flags & kAdvConditionUnsupported) !=
+              0);
       }
     }
   }

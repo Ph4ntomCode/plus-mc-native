@@ -54,7 +54,8 @@ struct Fixture {
       chunk.sections[static_cast<size_t>(i)].y = i;
       chunk.sections[static_cast<size_t>(i)].has_blocks = true;
       chunk.sections[static_cast<size_t>(i)].block_palette = {key("minecraft:air")};
-      chunk.sections[static_cast<size_t>(i)].block_cells.assign(mc::world::kBlockCellsPerSection, 0);
+      chunk.sections[static_cast<size_t>(i)].block_cells.assign(mc::world::kBlockCellsPerSection,
+                                                                0);
     }
   }
 
@@ -140,7 +141,8 @@ void test_tables() {
         "a charged respawn anchor scales its charge");
   check(mc::world::light_emission(key("minecraft:copper_bulb", "lit=true,powered=true")) == 15,
         "an unaffected copper bulb emits 15 when lit");
-  check(mc::world::light_emission(key("minecraft:oxidized_copper_bulb", "lit=true,powered=true")) == 4,
+  check(mc::world::light_emission(key("minecraft:oxidized_copper_bulb", "lit=true,powered=true")) ==
+            4,
         "an oxidized copper bulb emits 4 when lit");
   check(mc::world::light_emission(key("minecraft:lava_cauldron", "waterlogged=false")) == 15,
         "a lava cauldron emits 15 (Properties.ofLegacyCopy(CAULDRON).lightLevel(15))");
@@ -156,23 +158,26 @@ void test_tables() {
   check(mc::world::light_emission(key("minecraft:cave_vines_plant", "berries=false")) == 0,
         "the plant body without them does not");
   // `GlowLichenBlock.emission(7)`: `hasAnyFace`.
-  check(mc::world::light_emission(
-            key("minecraft:glow_lichen", "down=false,east=false,north=false,south=true,up=false,"
-                                          "waterlogged=true,west=false")) == 7,
+  check(mc::world::light_emission(key("minecraft:glow_lichen",
+                                      "down=false,east=false,north=false,south=true,up=false,"
+                                      "waterlogged=true,west=false")) == 7,
         "glow lichen on a face emits 7");
-  check(mc::world::light_emission(
-            key("minecraft:glow_lichen", "down=false,east=false,north=false,south=false,up=false,"
-                                          "waterlogged=false,west=false")) == 0,
+  check(mc::world::light_emission(key("minecraft:glow_lichen",
+                                      "down=false,east=false,north=false,south=false,up=false,"
+                                      "waterlogged=false,west=false")) == 0,
         "the faceless state cannot be placed and does not emit");
   // `TrialSpawnerState.lightLevel()` and `VaultState.LightLevel`.
-  check(mc::world::light_emission(key("minecraft:trial_spawner", "trial_spawner_state=inactive")) == 0,
+  check(mc::world::light_emission(key("minecraft:trial_spawner", "trial_spawner_state=inactive")) ==
+            0,
         "an inactive trial spawner is dark");
   check(mc::world::light_emission(
             key("minecraft:trial_spawner", "trial_spawner_state=waiting_for_players")) == 4,
         "a waiting one emits 4");
-  check(mc::world::light_emission(key("minecraft:trial_spawner", "trial_spawner_state=active")) == 8,
+  check(mc::world::light_emission(key("minecraft:trial_spawner", "trial_spawner_state=active")) ==
+            8,
         "an active one emits 8");
-  check(mc::world::light_emission(key("minecraft:trial_spawner", "trial_spawner_state=cooldown")) == 0,
+  check(mc::world::light_emission(key("minecraft:trial_spawner", "trial_spawner_state=cooldown")) ==
+            0,
         "and a cooling-down one is dark again");
   check(mc::world::light_emission(key("minecraft:vault", "vault_state=inactive")) == 6,
         "an inactive vault is half lit (6)");
@@ -245,15 +250,13 @@ void test_sky_and_shafts() {
   mc::world::compute_chunk_light(f.chunk, f.env());
 
   check(f.light(3, 40, 3, mc::world::LightLayer::kSky) == 15, "open sky is 15");
-  check(f.light(3, 11, 3, mc::world::LightLayer::kSky) == 15,
-        "the ground under open sky is 15");
+  check(f.light(3, 11, 3, mc::world::LightLayer::kSky) == 15, "the ground under open sky is 15");
   // The shaft's column has no roof anywhere in it, so its source is the stone at
   // y=4 and every cell above that is a full 15 — no decrement on the way down.
   check(f.light(3, 10, 3, mc::world::LightLayer::kSky) == 15,
         "a shaft keeps full sky straight down (LightEngine's no-decrement drop)");
   check(f.light(3, 5, 3, mc::world::LightLayer::kSky) == 15, "to its floor");
-  check(f.light(3, 4, 3, mc::world::LightLayer::kSky) == 0,
-        "the stone it lands on holds no light");
+  check(f.light(3, 4, 3, mc::world::LightLayer::kSky) == 0, "the stone it lands on holds no light");
   // The pocket under the upper slab is fed only by the shaft, one level per step.
   check(f.light(2, 9, 3, mc::world::LightLayer::kSky) == 14, "one step out of the shaft is 14");
   check(f.light(1, 9, 3, mc::world::LightLayer::kSky) == 13, "then 13");
@@ -414,9 +417,8 @@ void test_against_a_real_chunk(const std::string& fixtures_dir) {
 
   const auto started = std::chrono::steady_clock::now();
   mc::world::compute_chunk_light(copy, env);
-  const double ms = std::chrono::duration<double, std::milli>(
-                        std::chrono::steady_clock::now() - started)
-                        .count();
+  const double ms =
+      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
 
   int compared = 0;
   int sky_match = 0;
@@ -445,9 +447,8 @@ void test_against_a_real_chunk(const std::string& fixtures_dir) {
           if (from_disk.sky_light) {
             ++compared;
             const auto& a = *from_disk.sky_light;
-            const int b = computed.sky_light
-                              ? mc::world::light_nibble(*computed.sky_light, x, y, z)
-                              : 0;
+            const int b =
+                computed.sky_light ? mc::world::light_nibble(*computed.sky_light, x, y, z) : 0;
             const bool match = mc::world::light_nibble(a, x, y, z) == b;
             if (match)
               ++sky_match;
@@ -460,9 +461,8 @@ void test_against_a_real_chunk(const std::string& fixtures_dir) {
             }
           }
           ++block_cells;
-          const int from = from_disk.block_light
-                               ? mc::world::light_nibble(*from_disk.block_light, x, y, z)
-                               : 0;
+          const int from =
+              from_disk.block_light ? mc::world::light_nibble(*from_disk.block_light, x, y, z) : 0;
           const int mine =
               computed.block_light ? mc::world::light_nibble(*computed.block_light, x, y, z) : 0;
           const bool block_match_here = from == mine;
@@ -501,15 +501,13 @@ void test_against_a_real_chunk(const std::string& fixtures_dir) {
   // or a wrong flood order moves cells out here and fails this.
   check(deep_compared > 0 && deep_sky_match == deep_compared,
         "clear of the empty halo's reach, the engine's sky light is vanilla's exactly");
-  check(deep_block_cells > 0 && deep_block_match == deep_block_cells,
-        "and so is its block light");
+  check(deep_block_cells > 0 && deep_block_match == deep_block_cells, "and so is its block light");
   // Floors over the whole chunk, border included: they cannot fail while the two
   // above pass, and they are here so that a change which breaks the *border*
   // rather than the model (a wrong dampening there, say) is caught too.
   check(compared > 0 && sky_match * 100 >= compared * 96,
         "and at least 96% of the sky light overall, the fixture's edge included");
-  check(block_match * 100 >= block_cells * 99,
-        "and at least 99% of the block light overall");
+  check(block_match * 100 >= block_cells * 99, "and at least 99% of the block light overall");
 }
 
 } // namespace

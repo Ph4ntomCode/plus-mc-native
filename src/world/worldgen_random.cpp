@@ -24,11 +24,11 @@ constexpr uint64_t rotate_left(uint64_t value, int bits) {
   return (value << bits) | (value >> (64 - bits));
 }
 
-}  // namespace
+} // namespace
 
 uint64_t wg_mix_stafford_13(uint64_t z) {
-  z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;  // -4658895280553007687
-  z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;  // -7723592293110705685
+  z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull; // -4658895280553007687
+  z = (z ^ (z >> 27)) * 0x94D049BB133111EBull; // -7723592293110705685
   return z ^ (z >> 31);
 }
 
@@ -46,8 +46,7 @@ WgSeed128 wg_seed_from_hash_of(std::string_view name) {
   unsigned char digest[EVP_MAX_MD_SIZE];
   unsigned int digest_len = 0;
   EVP_MD_CTX* ctx = EVP_MD_CTX_new();
-  if (ctx == nullptr ||
-      EVP_DigestInit_ex(ctx, EVP_md5(), nullptr) != 1 ||
+  if (ctx == nullptr || EVP_DigestInit_ex(ctx, EVP_md5(), nullptr) != 1 ||
       EVP_DigestUpdate(ctx, name.data(), name.size()) != 1 ||
       EVP_DigestFinal_ex(ctx, digest, &digest_len) != 1 || digest_len < 16) {
     EVP_MD_CTX_free(ctx);
@@ -75,8 +74,7 @@ int64_t wg_mth_get_seed(int32_t x, int32_t y, int32_t z) {
   // Java's `>>` on a long is arithmetic; spell that out rather than rely on
   // an implementation-defined signed shift.
   const uint64_t shifted = seed >> 16;
-  const uint64_t sign_fill =
-      (seed & 0x8000000000000000ull) != 0 ? 0xFFFF000000000000ull : 0;
+  const uint64_t sign_fill = (seed & 0x8000000000000000ull) != 0 ? 0xFFFF000000000000ull : 0;
   return static_cast<int64_t>(shifted | sign_fill);
 }
 
@@ -109,9 +107,11 @@ namespace {
 constexpr uint64_t kLegacyModulusMask = 0xFFFFFFFFFFFFull;
 constexpr uint64_t kLegacyMultiplier = 25214903917ull;
 constexpr uint64_t kLegacyIncrement = 11ull;
-}  // namespace
+} // namespace
 
-WgLegacyRandom::WgLegacyRandom(int64_t seed) { set_seed(seed); }
+WgLegacyRandom::WgLegacyRandom(int64_t seed) {
+  set_seed(seed);
+}
 
 void WgLegacyRandom::set_seed(int64_t seed) {
   seed_ = (static_cast<uint64_t>(seed) ^ 0x5DEECE66Dull) & kLegacyModulusMask;
@@ -122,7 +122,9 @@ int32_t WgLegacyRandom::next_bits(int bits) {
   return static_cast<int32_t>(seed_ >> (48 - bits));
 }
 
-int32_t WgLegacyRandom::next_int() { return next_bits(32); }
+int32_t WgLegacyRandom::next_int() {
+  return next_bits(32);
+}
 
 int32_t WgLegacyRandom::next_int(int32_t bound) {
   if (bound <= 0)
@@ -147,7 +149,9 @@ int64_t WgLegacyRandom::next_long() {
   return (upper << 32) + lower;
 }
 
-bool WgLegacyRandom::next_boolean() { return next_bits(1) != 0; }
+bool WgLegacyRandom::next_boolean() {
+  return next_bits(1) != 0;
+}
 
 float WgLegacyRandom::next_float() {
   return static_cast<float>(next_bits(24)) * 5.9604645e-8f;
@@ -169,13 +173,15 @@ WgXoroshiro128PlusPlus generator_from_legacy_seed(int64_t seed) {
   const WgSeed128 bits = wg_upgrade_seed_to_128bit(static_cast<uint64_t>(seed));
   return WgXoroshiro128PlusPlus(bits.lo, bits.hi);
 }
-}  // namespace
+} // namespace
 
 WgRandom::WgRandom(int64_t seed) : rng_(generator_from_legacy_seed(seed)) {}
 
 WgRandom::WgRandom(uint64_t seed_lo, uint64_t seed_hi) : rng_(seed_lo, seed_hi) {}
 
-uint64_t WgRandom::next_long() { return rng_.next_long(); }
+uint64_t WgRandom::next_long() {
+  return rng_.next_long();
+}
 
 int32_t WgRandom::next_int(int32_t bound) {
   // `Integer.toUnsignedLong(nextInt())`: zero-extend the low 32 bits.
@@ -195,9 +201,13 @@ int32_t WgRandom::next_int(int32_t bound) {
   return static_cast<int32_t>(multiplied >> 32);
 }
 
-bool WgRandom::next_boolean() { return (rng_.next_long() & 1) != 0; }
+bool WgRandom::next_boolean() {
+  return (rng_.next_long() & 1) != 0;
+}
 
-uint64_t WgRandom::next_bits(int bits) { return rng_.next_long() >> (64 - bits); }
+uint64_t WgRandom::next_bits(int bits) {
+  return rng_.next_long() >> (64 - bits);
+}
 
 float WgRandom::next_float() {
   // `FLOAT_UNIT = 5.9604645E-8f` = 2^-24 to *float* precision, then the product
@@ -238,4 +248,4 @@ WgRandom WgPositionalFactory::from_seed(int64_t seed) const {
   return WgRandom(bits ^ seed_lo_, bits ^ seed_hi_);
 }
 
-}  // namespace mc::world
+} // namespace mc::world

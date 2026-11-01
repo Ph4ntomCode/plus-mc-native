@@ -250,7 +250,8 @@ void headroom_family(Family& family) {
     digest_case(family.digest, family.tally, env, cell(1, 1, 0), cell(11, 1, 0)); // low corridor
     digest_case(family.digest, family.tally, env, cell(1, 1, 4), cell(11, 1, 4)); // high corridor
     digest_case(family.digest, family.tally, env, cell(1, 1, 0), cell(11, 1, 4)); // out and around
-    digest_case(family.digest, family.tally, env, cell(6, 1, 0), cell(6, 1, 2));  // out of the low one
+    digest_case(family.digest, family.tally, env, cell(6, 1, 0),
+                cell(6, 1, 2)); // out of the low one
   }
 }
 
@@ -283,7 +284,8 @@ void ledge_family(Family& family) {
     digest_case(family.digest, family.tally, env, cell(1, 1, 0), cell(11, 1, 0)); // up and over
     digest_case(family.digest, family.tally, env, cell(11, 1, 0), cell(1, 1, 0)); // back down
     digest_case(family.digest, family.tally, env, cell(1, 1, 8), cell(11, 1, 8)); // along the shelf
-    digest_case(family.digest, family.tally, env, cell(5, 1, 0), cell(5, 1, 6));  // off the shelf's side
+    digest_case(family.digest, family.tally, env, cell(5, 1, 0),
+                cell(5, 1, 6)); // off the shelf's side
   }
 }
 
@@ -303,10 +305,12 @@ void unreachable_family(Family& family) {
     const NavEnvironment env = world.env(height);
     digest_cell(family.digest, env, cell(4, 1, 4)); // inside the sealed rock
     digest_cell(family.digest, env, cell(9, 1, 9)); // the pillar's top cell
-    digest_case(family.digest, family.tally, env, cell(1, 1, 1), cell(4, 1, 4));         // into the rock
+    digest_case(family.digest, family.tally, env, cell(1, 1, 1), cell(4, 1, 4)); // into the rock
     digest_case(family.digest, family.tally, env, cell(1, 1, 1), cell(4, 1, 4), 4, 64); // bounded
-    digest_case(family.digest, family.tally, env, cell(1, 1, 1), cell(9, 1, 9), 4, 64); // onto the pillar
-    digest_case(family.digest, family.tally, env, cell(1, 1, 1), cell(9, 1, 9), 4, 16); // very bounded
+    digest_case(family.digest, family.tally, env, cell(1, 1, 1), cell(9, 1, 9), 4,
+                64); // onto the pillar
+    digest_case(family.digest, family.tally, env, cell(1, 1, 1), cell(9, 1, 9), 4,
+                16); // very bounded
   }
 }
 
@@ -327,13 +331,15 @@ void buried_family(Family& family) {
         world.blocks.emplace(x, y, z);
   for (double height : kHeights) {
     const NavEnvironment env = world.env(height);
-    digest_cell(family.digest, env, cell(4, 1, 4));  // the standable cell above the block
-    digest_cell(family.digest, env, cell(4, 2, 4));  // the block itself
-    digest_cell(family.digest, env, cell(1, 0, 1));  // below the floor
-    digest_case(family.digest, family.tally, env, cell(1, 1, 1), cell(4, 1, 4));   // above the block
-    digest_case(family.digest, family.tally, env, cell(1, 1, 1), cell(12, 3, 12)); // inside the rock
-    digest_case(family.digest, family.tally, env, cell(1, 1, 1), cell(1, 0, 1));   // below the floor
-    digest_case(family.digest, family.tally, env, cell(12, 3, 12), cell(1, 1, 1)); // out of the rock
+    digest_cell(family.digest, env, cell(4, 1, 4)); // the standable cell above the block
+    digest_cell(family.digest, env, cell(4, 2, 4)); // the block itself
+    digest_cell(family.digest, env, cell(1, 0, 1)); // below the floor
+    digest_case(family.digest, family.tally, env, cell(1, 1, 1), cell(4, 1, 4)); // above the block
+    digest_case(family.digest, family.tally, env, cell(1, 1, 1),
+                cell(12, 3, 12));                                                // inside the rock
+    digest_case(family.digest, family.tally, env, cell(1, 1, 1), cell(1, 0, 1)); // below the floor
+    digest_case(family.digest, family.tally, env, cell(12, 3, 12),
+                cell(1, 1, 1)); // out of the rock
   }
 }
 
@@ -343,9 +349,9 @@ void report(const Family& family) {
   if (print_mode) {
     std::printf("  %-12s %-34s digest %016llx  (%ld searches, %ld reached, %ld cells, %ld "
                 "blocked)\n",
-                family.name, family.shape,
-                static_cast<unsigned long long>(family.digest.h), family.tally.searches,
-                family.tally.reached, family.tally.cells, family.tally.blocked);
+                family.name, family.shape, static_cast<unsigned long long>(family.digest.h),
+                family.tally.searches, family.tally.reached, family.tally.cells,
+                family.tally.blocked);
   }
 }
 

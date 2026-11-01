@@ -29,7 +29,7 @@
 namespace mc::world {
 
 struct MobCategoryStats {
-  uint8_t category; // MobSpawnCategory (redundant, so a row can be checked)
+  uint8_t category;            // MobSpawnCategory (redundant, so a row can be checked)
   int max_instances_per_chunk; // MobCategory.getMaxInstancesPerChunk()
   bool friendly;               // MobCategory.isFriendly() — true = not a monster
   bool persistent;             // MobCategory.isPersistent() — true = always spawned
@@ -52,8 +52,7 @@ inline constexpr MobCategoryStats kMobCategories[kSpawnCategoryCount] = {
 // The row for a category, or the MISC row for an out-of-range value (which is
 // what a corrupt table entry would be).
 inline const MobCategoryStats& mob_category_stats(uint8_t category) {
-  return category < kSpawnCategoryCount ? kMobCategories[category]
-                                        : kMobCategories[kSpawnMisc];
+  return category < kSpawnCategoryCount ? kMobCategories[category] : kMobCategories[kSpawnMisc];
 }
 
 } // namespace mc::world

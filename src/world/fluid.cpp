@@ -11,15 +11,21 @@
 namespace mc::world {
 namespace {
 
-int floor_div16(int v) { return v >= 0 ? v / 16 : (v - 15) / 16; }
+int floor_div16(int v) {
+  return v >= 0 ? v / 16 : (v - 15) / 16;
+}
 int level_for_amount(int amount, bool falling) {
-  if (amount >= 9 && !falling) return 0;
-  if (falling) return 8;
+  if (amount >= 9 && !falling)
+    return 0;
+  if (falling)
+    return 8;
   return std::clamp(8 - amount, 1, 7);
 }
 FluidKind kind_from_name(std::string_view name) {
-  if (name == "minecraft:water" || name == "minecraft:bubble_column") return FluidKind::Water;
-  if (name == "minecraft:lava") return FluidKind::Lava;
+  if (name == "minecraft:water" || name == "minecraft:bubble_column")
+    return FluidKind::Water;
+  if (name == "minecraft:lava")
+    return FluidKind::Lava;
   return FluidKind::Empty;
 }
 
@@ -55,7 +61,8 @@ CellRead read_cell(const FluidLevel& level, int x, int y, int z) {
 bool can_replace(const FluidLevel& level, const BlockStateKey& state, const FluidState& fluid,
                  FluidKind kind) {
   if (!fluid.empty()) {
-    if (fluid.kind != kind || fluid.source()) return false;
+    if (fluid.kind != kind || fluid.source())
+      return false;
   }
   return !level.can_hold_fluid || level.can_hold_fluid(state);
 }
@@ -83,12 +90,13 @@ inline bool fed_from_above(const FluidState& above, FluidKind kind) {
 void retract_to_air(FluidLevel& level, FluidKind kind, int x, int y, int z, const CellRead& below,
                     const CellRead& above, const CellRead* sides) {
   level.set_block(x, y, z, BlockStateKey{"minecraft:air", ""});
-  if (!level.schedule_tick) return;
+  if (!level.schedule_tick)
+    return;
   constexpr int rx[] = {1, -1, 0, 0, 0, 0};
   constexpr int ry[] = {0, 0, 1, 0, -1, 0};
   constexpr int rz[] = {0, 0, 0, 1, 0, -1};
   const FluidState around[6] = {sides[0].fluid, sides[1].fluid, above.fluid,
-                                sides[2].fluid, below.fluid,  sides[3].fluid};
+                                sides[2].fluid, below.fluid,    sides[3].fluid};
   const int delay = fluid_tick_delay(kind);
   for (int i = 0; i < 6; ++i) {
     if (around[i].kind == kind)
@@ -109,13 +117,16 @@ BlockStateKey placed_state(const BlockStateKey& old, FluidKind kind, int amount,
 // write, so a cache left stale here would silently drop a schedule.
 bool spread_to(FluidLevel& level, FluidKind kind, int x, int y, int z, CellRead& target, int amount,
                bool falling) {
-  if (!can_replace(level, target.key, target.fluid, kind)) return false;
+  if (!can_replace(level, target.key, target.fluid, kind))
+    return false;
   const BlockStateKey next = placed_state(target.key, kind, amount, falling);
-  if (next == target.key) return false;
+  if (next == target.key)
+    return false;
   level.set_block(x, y, z, next);
   target.key = next;
   target.fluid = fluid_state_of(next);
-  if (level.schedule_tick) level.schedule_tick(x, y, z, fluid_tick_delay(kind));
+  if (level.schedule_tick)
+    level.schedule_tick(x, y, z, fluid_tick_delay(kind));
   return true;
 }
 
@@ -135,10 +146,16 @@ FluidState fluid_state_of(const BlockStateKey& state) {
     // State tables are trusted, but a malformed external world should not
     // terminate the server from a parser exception; vanilla treats unknown
     // fluid properties as the default source state while loading.
-    try { level = std::stoi(level_text); } catch (...) { level = 0; }
+    try {
+      level = std::stoi(level_text);
+    } catch (...) {
+      level = 0;
+    }
   }
-  if (level == 0) return FluidState{kind, 9, false};
-  if (level >= 8) return FluidState{kind, 9, true};
+  if (level == 0)
+    return FluidState{kind, 9, false};
+  if (level >= 8)
+    return FluidState{kind, 9, true};
   return FluidState{kind, std::clamp(8 - level, 1, 7), false};
 }
 
@@ -147,21 +164,27 @@ BlockStateKey fluid_block_state(FluidKind kind, int amount, bool falling) {
   return BlockStateKey{name, "level=" + std::to_string(level_for_amount(amount, falling))};
 }
 
-FluidShape fluid_shape(const FluidState& state, const FluidState& above) {  if (state.empty()) return {};
-  return FluidShape{0.0f,
-                    state.amount == 9 && fed_from_above(above, state.kind)
-                        ? 1.0f
-                        : state.own_height()};
+FluidShape fluid_shape(const FluidState& state, const FluidState& above) {
+  if (state.empty())
+    return {};
+  return FluidShape{
+      0.0f, state.amount == 9 && fed_from_above(above, state.kind) ? 1.0f : state.own_height()};
 }
 
-int fluid_drop_off(FluidKind kind) { return kind == FluidKind::Lava ? 2 : 1; }
-int fluid_tick_delay(FluidKind kind) { return kind == FluidKind::Lava ? 30 : 5; }
+int fluid_drop_off(FluidKind kind) {
+  return kind == FluidKind::Lava ? 2 : 1;
+}
+int fluid_tick_delay(FluidKind kind) {
+  return kind == FluidKind::Lava ? 30 : 5;
+}
 
 void fluid_tick(FluidLevel& level, FluidKind kind, int x, int y, int z) {
-  if (!level.get_block || !level.set_block) return;
+  if (!level.get_block || !level.set_block)
+    return;
   const BlockStateKey here_key = level.get_block(x, y, z);
   FluidState here = fluid_state_of(here_key);
-  if (here.empty() || here.kind != kind) return;
+  if (here.empty() || here.kind != kind)
+    return;
 
   CellRead below = read_cell(level, x, y - 1, z);
   // The vertical branch asks the same write rule the lateral spread asks:
@@ -189,9 +212,11 @@ void fluid_tick(FluidLevel& level, FluidKind kind, int x, int y, int z) {
   int highest = 0, sources = 0;
   for (int i = 0; i < 4; ++i) {
     const FluidState& side = sides[i].fluid;
-    if (side.kind != kind || side.empty()) continue;
+    if (side.kind != kind || side.empty())
+      continue;
     highest = std::max(highest, side.amount);
-    if (side.source()) ++sources;
+    if (side.source())
+      ++sources;
   }
   FluidState next = here;
   if (!here.source() && sources >= 2 && kind == FluidKind::Water &&
@@ -206,7 +231,8 @@ void fluid_tick(FluidLevel& level, FluidKind kind, int x, int y, int z) {
     // amount 7), and a computed 8 against a stored 7 would make a cell rewrite
     // a no-op state and re-queue itself forever; clamp to the highest amount
     // the encoding can round-trip.
-    if (amount > 7) amount = 7;
+    if (amount > 7)
+      amount = 7;
     next = amount > 0 ? FluidState{kind, amount, false} : FluidState{};
   } else if (!here.source()) {
     next = {};
@@ -233,7 +259,8 @@ void fluid_tick(FluidLevel& level, FluidKind kind, int x, int y, int z) {
       // sideways. If the cell below is already a source, however, vanilla may
       // still fan the source out horizontally; returning on a no-op here made
       // a source sitting on solid ground fail the lateral-flow case entirely.
-      if (level.schedule_tick) level.schedule_tick(x, y, z, fluid_tick_delay(kind));
+      if (level.schedule_tick)
+        level.schedule_tick(x, y, z, fluid_tick_delay(kind));
       return;
     }
     if (!here.source() && next.empty() && !fed_from_above(above.fluid, kind)) {
@@ -249,7 +276,8 @@ void fluid_tick(FluidLevel& level, FluidKind kind, int x, int y, int z) {
     // anywhere in this lambda — the cell that had just been recomputed against
     // never learned of the write, so a walled stream's cells could not decay
     // toward empty when their source was cut.
-    if (level.schedule_tick) level.schedule_tick(x, y, z, fluid_tick_delay(kind));
+    if (level.schedule_tick)
+      level.schedule_tick(x, y, z, fluid_tick_delay(kind));
     for (int i = 0; i < 4; ++i) {
       if (sides[i].fluid.kind == kind)
         level.schedule_tick(x + dx[i], y, z + dz[i], fluid_tick_delay(kind));
@@ -276,14 +304,17 @@ void fluid_tick(FluidLevel& level, FluidKind kind, int x, int y, int z) {
   // shape-less world every open side has equal distance, so all equally open
   // sides are selected without recursive scans.
   for (int i = 0; i < 4; ++i) {
-    if (!can_replace(level, sides[i].key, sides[i].fluid, kind)) continue;
+    if (!can_replace(level, sides[i].key, sides[i].fluid, kind))
+      continue;
     // The lateral spread advances into *empty* cells only. A same-fluid target
     // is levelled by the computed write above (supply-driven), never from
     // here: back-pumping a neighbour that then re-pumps you is the two-cell
     // oscillation that kept a settled channel broadcasting hundreds of times
     // instead of going quiet.
-    if (!sides[i].fluid.empty()) continue;
-    if (spread_to(level, kind, x + dx[i], y, z + dz[i], sides[i], side_amount, false)) changed = true;
+    if (!sides[i].fluid.empty())
+      continue;
+    if (spread_to(level, kind, x + dx[i], y, z + dz[i], sides[i], side_amount, false))
+      changed = true;
   }
   if (changed && !next.empty() && level.schedule_tick)
     level.schedule_tick(x, y, z, fluid_tick_delay(kind));
@@ -300,7 +331,8 @@ int64_t FluidTickQueue::chunk_key(int x, int z) {
 }
 
 void FluidTickQueue::schedule(int x, int y, int z, FluidKind kind, int delay) {
-  if (kind == FluidKind::Empty) return;
+  if (kind == FluidKind::Empty)
+    return;
   const int64_t due = now_ + std::max(1, delay);
   if (auto it = queued_.find(CellKey{x, y, z, kind}); it != queued_.end()) {
     it->second->due = std::min(it->second->due, due); // vanilla retains the earliest tick
@@ -334,7 +366,10 @@ std::vector<std::pair<FluidKind, FluidTickPos>> FluidTickQueue::advance() {
         ++bit;
       }
     }
-    if (bucket.empty()) it = buckets_.erase(it); else ++it;
+    if (bucket.empty())
+      it = buckets_.erase(it);
+    else
+      ++it;
   }
   return due;
 }

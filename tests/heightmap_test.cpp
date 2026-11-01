@@ -57,11 +57,10 @@ int failures = 0;
 #define CHECK_EQ(actual, expected)                                                                 \
   do {                                                                                             \
     const auto a_ = (actual);                                                                      \
-    const auto e_ = (expected);                                                                     \
+    const auto e_ = (expected);                                                                    \
     if (!(a_ == e_)) {                                                                             \
       std::fprintf(stderr, "FAIL %s:%d: %s == %s (got %lld, want %lld)\n", __FILE__, __LINE__,     \
-                   #actual, #expected, static_cast<long long>(a_),                                 \
-                   static_cast<long long>(e_));                                                    \
+                   #actual, #expected, static_cast<long long>(a_), static_cast<long long>(e_));    \
       ++failures;                                                                                  \
     }                                                                                              \
   } while (0)

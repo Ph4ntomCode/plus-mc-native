@@ -98,11 +98,10 @@ BiomeMemoStats& biome_memo_stats() {
     std::lock_guard<std::mutex> lock(biome_memo_registry_mutex());
     auto& rows = biome_memo_registry();
     if (rows.size() > 1024)
-      rows.erase(std::remove_if(rows.begin(), rows.end(),
-                                [](const std::weak_ptr<BiomeMemoStats>& row) {
-                                  return row.expired();
-                                }),
-                 rows.end());
+      rows.erase(
+          std::remove_if(rows.begin(), rows.end(),
+                         [](const std::weak_ptr<BiomeMemoStats>& row) { return row.expired(); }),
+          rows.end());
     rows.push_back(stats);
     return stats;
   }();
@@ -313,8 +312,8 @@ private:
   // The memo's key: the six quantized coordinates, hashed as authored.
   static uint64_t hash_target(const WgClimateTarget& t) noexcept {
     uint64_t h = 1469598103934665603ULL;
-    for (const int64_t value : {t.temperature, t.humidity, t.continentalness, t.erosion,
-                                t.depth, t.weirdness}) {
+    for (const int64_t value :
+         {t.temperature, t.humidity, t.continentalness, t.erosion, t.depth, t.weirdness}) {
       h ^= static_cast<uint64_t>(value);
       h *= 1099511628211ULL;
     }
@@ -322,8 +321,8 @@ private:
   }
   static bool equal_target(const WgClimateTarget& a, const WgClimateTarget& b) noexcept {
     return a.temperature == b.temperature && a.humidity == b.humidity &&
-           a.continentalness == b.continentalness && a.erosion == b.erosion &&
-           a.depth == b.depth && a.weirdness == b.weirdness;
+           a.continentalness == b.continentalness && a.erosion == b.erosion && a.depth == b.depth &&
+           a.weirdness == b.weirdness;
   }
   // How many slots this thread has filled at least once. Rides with the table
   // above, so it needs no atomic on the miss path.
@@ -339,8 +338,7 @@ private:
                                                target.depth,
                                                target.weirdness,
                                                0 /* `ParameterPoint.parameterSpace`'s offset */};
-    const int32_t leaf =
-        search(root_, target_array, -1, std::numeric_limits<int64_t>::max());
+    const int32_t leaf = search(root_, target_array, -1, std::numeric_limits<int64_t>::max());
     stats.misses.fetch_add(1, std::memory_order_relaxed);
     return static_cast<size_t>(nodes_[static_cast<size_t>(leaf)].parameter);
   }
@@ -364,10 +362,10 @@ private:
       box->max[d] = std::numeric_limits<int64_t>::min();
     }
     for (const int32_t child : box->children) {
-    for (int d = 0; d < kDimensions; ++d) {
-      box->min[d] = std::min<int64_t>(box->min[d], nodes_[static_cast<size_t>(child)].min[d]);
-      box->max[d] = std::max<int64_t>(box->max[d], nodes_[static_cast<size_t>(child)].max[d]);
-    }
+      for (int d = 0; d < kDimensions; ++d) {
+        box->min[d] = std::min<int64_t>(box->min[d], nodes_[static_cast<size_t>(child)].min[d]);
+        box->max[d] = std::max<int64_t>(box->max[d], nodes_[static_cast<size_t>(child)].max[d]);
+      }
     }
   }
 
@@ -520,9 +518,8 @@ private:
         continue;
       const int32_t leaf = search(child, target, closest, min_distance);
       const int64_t leaf_distance =
-          child == leaf
-              ? child_distance
-              : node_distance(nodes_[static_cast<size_t>(leaf)], target, min_distance);
+          child == leaf ? child_distance
+                        : node_distance(nodes_[static_cast<size_t>(leaf)], target, min_distance);
       if (min_distance <= leaf_distance)
         continue;
       min_distance = leaf_distance;
@@ -594,8 +591,7 @@ std::string wg_biome_memo_report() {
   }
   if (hits + misses == 0)
     return {}; // no biome question was asked in this process
-  const double rate = 100.0 * static_cast<double>(hits) /
-                      static_cast<double>(hits + misses);
+  const double rate = 100.0 * static_cast<double>(hits) / static_cast<double>(hits + misses);
   // The counters are per thread because the memos are: a pool worker's memo is
   // warm from the columns it built, a session thread's is cold from the one
   // column it happened to build inline. `most` alone hides that spread, so the
@@ -610,18 +606,16 @@ std::string wg_biome_memo_report() {
   for (std::size_t i = 0; i < per_thread.size() && i < kListed; ++i) {
     const Row& row = per_thread[i];
     const uint64_t asked = row.hits + row.misses;
-    const double row_rate = asked ? 100.0 * static_cast<double>(row.hits) /
-                                        static_cast<double>(asked)
-                                  : 0.0;
+    const double row_rate =
+        asked ? 100.0 * static_cast<double>(row.hits) / static_cast<double>(asked) : 0.0;
     used += std::snprintf(tail + used, sizeof(tail) - static_cast<std::size_t>(used),
                           "%s%zue@%.1f%%", i ? " " : "", row.entries, row_rate);
     if (used < 0 || static_cast<std::size_t>(used) >= sizeof(tail))
       break;
   }
-  if (per_thread.size() > kListed && used > 0 &&
-      static_cast<std::size_t>(used) < sizeof(tail))
-    std::snprintf(tail + used, sizeof(tail) - static_cast<std::size_t>(used),
-                  " +%zu more", per_thread.size() - kListed);
+  if (per_thread.size() > kListed && used > 0 && static_cast<std::size_t>(used) < sizeof(tail))
+    std::snprintf(tail + used, sizeof(tail) - static_cast<std::size_t>(used), " +%zu more",
+                  per_thread.size() - kListed);
   char line[640];
   std::snprintf(line, sizeof(line),
                 "biome memo: %llu hits, %llu misses (%.1f%% hit rate), %zu entr(ies) across "

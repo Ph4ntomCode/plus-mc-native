@@ -140,8 +140,10 @@ int main() {
     if (kItems[i].flags & kItemFireResistant)
       ++fire_resistant;
   }
-  check(damage_on_hurt == 72, "the pack's 84 equippable items, less the 12 whose damage_on_hurt is false");
-  check(fire_resistant == 16, "the pack's #minecraft:is_fire damage_resistant items (every netherite one)");
+  check(damage_on_hurt == 72,
+        "the pack's 84 equippable items, less the 12 whose damage_on_hurt is false");
+  check(fire_resistant == 16,
+        "the pack's #minecraft:is_fire damage_resistant items (every netherite one)");
 
   if (g_failures == 0) {
     std::printf("PASS: item-table\t(%d items, ids dense, attributes pinned)\n", kItemCount);

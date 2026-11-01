@@ -170,10 +170,10 @@ namespace {
 // furnace's payout visibly pops.
 void unstuck(ExperienceOrb& orb, const OrbEnvironment& env) {
   static constexpr double kCandidates[][3] = {
-      {0.0, 1.0, 0.0},  {0.0, 0.5, 0.0},  {-0.5, 0.0, 0.0}, {0.5, 0.0, 0.0},
-      {0.0, 0.0, -0.5}, {0.0, 0.0, 0.5},  {-0.5, 0.5, 0.0}, {0.5, 0.5, 0.0},
-      {0.0, 0.5, -0.5}, {0.0, 0.5, 0.5},  {-0.9, 0.0, 0.0}, {0.9, 0.0, 0.0},
-      {0.0, 0.0, -0.9}, {0.0, 0.0, 0.9},  {0.0, -0.5, 0.0}, {0.0, -1.0, 0.0},
+      {0.0, 1.0, 0.0},  {0.0, 0.5, 0.0}, {-0.5, 0.0, 0.0}, {0.5, 0.0, 0.0},
+      {0.0, 0.0, -0.5}, {0.0, 0.0, 0.5}, {-0.5, 0.5, 0.0}, {0.5, 0.5, 0.0},
+      {0.0, 0.5, -0.5}, {0.0, 0.5, 0.5}, {-0.9, 0.0, 0.0}, {0.9, 0.0, 0.0},
+      {0.0, 0.0, -0.9}, {0.0, 0.0, 0.9}, {0.0, -0.5, 0.0}, {0.0, -1.0, 0.0},
   };
   for (const auto& candidate : kCandidates) {
     const double x = orb.x + candidate[0];
@@ -298,10 +298,9 @@ OrbTickReport tick_orbs(std::vector<ExperienceOrb>& orbs, const OrbEnvironment& 
     const OrbPlayer* target = nullptr;
     if (orb.following >= 0) {
       target = find_player(env, orb.following);
-      if (target != nullptr &&
-          (!target->can_collect ||
-           distance_sqr(target->x, target->y, target->z, orb.x, orb.y, orb.z) >
-               kOrbMaxFollowDistance * kOrbMaxFollowDistance))
+      if (target != nullptr && (!target->can_collect ||
+                                distance_sqr(target->x, target->y, target->z, orb.x, orb.y, orb.z) >
+                                    kOrbMaxFollowDistance * kOrbMaxFollowDistance))
         target = nullptr;
     }
     if (target == nullptr)
@@ -331,8 +330,7 @@ OrbTickReport tick_orbs(std::vector<ExperienceOrb>& orbs, const OrbEnvironment& 
     // pickup — is what stops a merged stack being drained in a single tick.
     const OrbBox box = orb_box(orb);
     for (const OrbPlayer& player : env.players) {
-      if (!player.can_collect || player.take_xp_delay > 0 ||
-          !orb_box_overlaps_player(box, player))
+      if (!player.can_collect || player.take_xp_delay > 0 || !orb_box_overlaps_player(box, player))
         continue;
       report.collections.push_back(OrbCollection{orb.entity_id, player.entity_id, orb.value});
       --orb.count;

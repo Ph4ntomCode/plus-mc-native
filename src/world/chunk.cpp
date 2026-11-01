@@ -90,9 +90,9 @@ bool pack_cells(const Cells& values, int bits, std::vector<int64_t>* out,
     // The word layout is vanilla's: `values` per long, low cell first, no
     // straddling. Reading `out` back as 64-bit words is the same object bytes.
     int64_t& word = (*out)[i / static_cast<size_t>(per_long)];
-    word = static_cast<int64_t>(static_cast<uint64_t>(word) |
-                                (static_cast<uint64_t>(v)
-                                 << ((i % static_cast<size_t>(per_long)) * bits)));
+    word = static_cast<int64_t>(
+        static_cast<uint64_t>(word) |
+        (static_cast<uint64_t>(v) << ((i % static_cast<size_t>(per_long)) * bits)));
   }
   return true;
 }
@@ -1253,8 +1253,7 @@ bool parse_chunk_nbt(const nbt::Value& root, int min_section_y, int section_coun
         s.biome_cells.assign(kBiomeCellsPerSection, 0);
       } else {
         if (data == nullptr || data->size() != long_count_for(kBiomeCellsPerSection, dbits) ||
-            !s.biome_cells.assign_packed(data->data(), data->size(), dbits,
-                                         kBiomeCellsPerSection))
+            !s.biome_cells.assign_packed(data->data(), data->size(), dbits, kBiomeCellsPerSection))
           return false;
       }
     }
@@ -1390,7 +1389,8 @@ nbt::Value serialize_chunk_nbt(const Chunk& chunk, int32_t data_version) {
     // as `nullopt` and every reader treats that as 0, so the round-trip is
     // unchanged.
     if (s.sky_light && !all_zero(*s.sky_light)) {
-      sec_fields.emplace_back("SkyLight", make_byte_array_u8(s.sky_light->data(), s.sky_light->size()));
+      sec_fields.emplace_back("SkyLight",
+                              make_byte_array_u8(s.sky_light->data(), s.sky_light->size()));
     }
     if (s.block_light && !all_zero(*s.block_light)) {
       sec_fields.emplace_back("BlockLight",
@@ -1798,10 +1798,9 @@ encode_chunk_body(const Chunk& chunk, const BlockStateTable& blocks, const Biome
         sec.u8(0);
         sec.varint(static_cast<uint32_t>(biome_ids[0]));
       } else if (bits < 1 || bits > 8 ||
-                 !append_cells_single_pass(sec, s.biome_cells,
-                                           global ? biome_id_of_entry : biome_rank, bits,
-                                           biome_ids, global, nullptr, nullptr, nullptr, nullptr,
-                                           &packed_scratch)) {
+                 !append_cells_single_pass(
+                     sec, s.biome_cells, global ? biome_id_of_entry : biome_rank, bits, biome_ids,
+                     global, nullptr, nullptr, nullptr, nullptr, &packed_scratch)) {
         return std::nullopt;
       }
     } else {
@@ -1952,7 +1951,8 @@ void chunk_recount_random_tick_blocks(Chunk& chunk) {
       // is the whole section for an air or stone column and costs one lookup
       // instead of 4096.
       const int32_t index = s.block_cells.uniform_value();
-      if (index >= 0 && static_cast<size_t>(index) < ticking.size() && ticking[static_cast<size_t>(index)] != 0)
+      if (index >= 0 && static_cast<size_t>(index) < ticking.size() &&
+          ticking[static_cast<size_t>(index)] != 0)
         count = static_cast<int>(s.block_cells.size());
     } else {
       for (size_t i = 0; i < s.block_cells.size(); ++i) {
@@ -2000,8 +2000,8 @@ bool Chunk::set_block_state(int x, int y, int z, const BlockStateKey& key) {
   // Heightmaps move with the write only lazily: mark the column where this write
   // can move a height, and let the next reader (or the copy that escapes a
   // store, or the flush's serializer) recompute once for all the writes since.
-  if (has_old && heightmap_predicates_differ(s.block_palette[static_cast<size_t>(old_palette_idx)],
-                                             key))
+  if (has_old &&
+      heightmap_predicates_differ(s.block_palette[static_cast<size_t>(old_palette_idx)], key))
     mark_heightmap_dirty(x, z, y);
   int palette_idx = -1;
   for (size_t i = 0; i < s.block_palette.size(); ++i) {
@@ -2104,7 +2104,8 @@ std::size_t Chunk::estimated_bytes() const {
       bytes += section.block_light->storage_bytes();
   }
   for (const auto& [type, values] : heightmaps)
-    bytes += sizeof(type) + values.size() * sizeof(int64_t) + sizeof(std::pair<HeightmapType, std::vector<int64_t>>);
+    bytes += sizeof(type) + values.size() * sizeof(int64_t) +
+             sizeof(std::pair<HeightmapType, std::vector<int64_t>>);
   bytes += block_entities.size() * (sizeof(nbt::Value) + 32);
   return bytes;
 }

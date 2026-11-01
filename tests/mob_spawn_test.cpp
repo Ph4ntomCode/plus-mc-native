@@ -16,8 +16,8 @@
 //     `tick_mobs`, which must report a discard as a despawn and not a death.
 #include <chrono>
 #include <cmath>
-#include <cstdio>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <deque>
 #include <fstream>
@@ -50,7 +50,7 @@ static int failures = 0;
   do {                                                                                             \
     const long long va = static_cast<long long>(a), vb = static_cast<long long>(b);                \
     if (va != vb) {                                                                                \
-      std::fprintf(stderr, "FAIL %s:%d: %s == %lld, want %lld\n", __FILE__, __LINE__, #a, va, vb);  \
+      std::fprintf(stderr, "FAIL %s:%d: %s == %lld, want %lld\n", __FILE__, __LINE__, #a, va, vb); \
       ++failures;                                                                                  \
     }                                                                                              \
   } while (0)
@@ -296,16 +296,21 @@ void test_generated_tables() {
     e.get_block = [name](int, int, int) { return state(name); };
     return e;
   };
-  CHECK(!is_valid_empty_spawn_block(with_block("minecraft:stone"), 0, 0, 0, mob("minecraft:zombie")));
-  CHECK(!is_valid_empty_spawn_block(with_block("minecraft:water"), 0, 0, 0, mob("minecraft:zombie")));
-  CHECK(!is_valid_empty_spawn_block(with_block("minecraft:rail"), 0, 0, 0, mob("minecraft:zombie")));
-  CHECK(!is_valid_empty_spawn_block(with_block("minecraft:fire"), 0, 0, 0, mob("minecraft:zombie")));
+  CHECK(
+      !is_valid_empty_spawn_block(with_block("minecraft:stone"), 0, 0, 0, mob("minecraft:zombie")));
+  CHECK(
+      !is_valid_empty_spawn_block(with_block("minecraft:water"), 0, 0, 0, mob("minecraft:zombie")));
+  CHECK(
+      !is_valid_empty_spawn_block(with_block("minecraft:rail"), 0, 0, 0, mob("minecraft:zombie")));
+  CHECK(
+      !is_valid_empty_spawn_block(with_block("minecraft:fire"), 0, 0, 0, mob("minecraft:zombie")));
   // ...but a fire-immune type may stand in it (`EntityType.isBlockDangerous`).
   // Fire is the one burning block with no collision and no fluid, so it is the
   // only one that ever reaches this check; a magma block or a lava cauldron is
   // refused a step earlier, immune or not.
   CHECK(is_valid_empty_spawn_block(with_block("minecraft:fire"), 0, 0, 0, mob("minecraft:blaze")));
-  CHECK(!is_valid_empty_spawn_block(with_block("minecraft:cactus"), 0, 0, 0, mob("minecraft:zombie")));
+  CHECK(!is_valid_empty_spawn_block(with_block("minecraft:cactus"), 0, 0, 0,
+                                    mob("minecraft:zombie")));
   CHECK(!is_valid_empty_spawn_block(with_block("minecraft:oak_button"), 0, 0, 0,
                                     mob("minecraft:zombie")));
 
@@ -336,7 +341,8 @@ void test_caps() {
   CHECK(state.can_spawn_for_category_global(kSpawnMonster));
   CHECK_EQ(state.count_of(kSpawnMonster), 0);
 
-  std::vector<SpawnEntity> seventy(70, SpawnEntity{"minecraft:zombie", kSpawnMonster, 0, -60, 0, false});
+  std::vector<SpawnEntity> seventy(
+      70, SpawnEntity{"minecraft:zombie", kSpawnMonster, 0, -60, 0, false});
   state = SpawnState::build(289, seventy, players, env);
   CHECK_EQ(state.count_of(kSpawnMonster), 70);
   CHECK(!state.can_spawn_for_category_global(kSpawnMonster)); // 70 < 70 is false
@@ -351,7 +357,8 @@ void test_caps() {
 
   // A persistent mob is not counted at all (`SpawnState.createState` skips it),
   // and neither is a MISC one.
-  std::vector<SpawnEntity> persistent(70, SpawnEntity{"minecraft:zombie", kSpawnMonster, 0, -60, 0, true});
+  std::vector<SpawnEntity> persistent(
+      70, SpawnEntity{"minecraft:zombie", kSpawnMonster, 0, -60, 0, true});
   state = SpawnState::build(289, persistent, players, env);
   CHECK_EQ(state.count_of(kSpawnMonster), 0);
   CHECK(state.can_spawn_for_category_global(kSpawnMonster));
@@ -363,7 +370,8 @@ void test_caps() {
   // is counted in that player's own running total.)
   std::vector<SpawnEntity> spread;
   for (int i = 0; i < 70; ++i)
-    spread.push_back(SpawnEntity{"minecraft:zombie", kSpawnMonster, i % 16, -60, (i / 16) * 2, false});
+    spread.push_back(
+        SpawnEntity{"minecraft:zombie", kSpawnMonster, i % 16, -60, (i / 16) * 2, false});
   state = SpawnState::build(289, spread, players, env);
   CHECK(!state.can_spawn_for_category_local(kSpawnMonster, 0, 0));
   CHECK(!state.can_spawn_for_category_local(kSpawnMonster, 4, 4));
@@ -392,8 +400,7 @@ void test_caps() {
   // `after_spawn` banks a charge for a type the biome charges for.
   FakeWorld charged_world = world;
   charged_world.biome = [](int, int, int) { return std::string("minecraft:soul_sand_valley"); };
-  const SpawnEnvironment soul_env =
-      charged_world.env([](int) { return 0; }, []() { return 0.0; });
+  const SpawnEnvironment soul_env = charged_world.env([](int) { return 0; }, []() { return 0.0; });
   SpawnState soul = SpawnState::build(289, charged, players, soul_env);
   const GeneratedMob& ghast = mob("minecraft:zombie"); // any type name works for the lookup
   (void)ghast;
@@ -498,22 +505,19 @@ void test_light_gate() {
   animal_world.light = [](LightLayer layer, int, int, int) {
     return layer == LightLayer::kSky ? 15 : 0;
   };
-  const SpawnEnvironment animal_env =
-      animal_world.env([](int) { return 0; }, []() { return 0.0; });
+  const SpawnEnvironment animal_env = animal_world.env([](int) { return 0; }, []() { return 0.0; });
   CHECK(check_spawn_rules(animal_env, mob("minecraft:pig"), 0, -60, 0));
   // The same cell over stone is refused however bright it is.
   FakeWorld stone_world = animal_world;
   stone_world.block = [](int, int y, int) {
     return y <= -61 ? state("minecraft:stone") : state("minecraft:air");
   };
-  const SpawnEnvironment stone_env =
-      stone_world.env([](int) { return 0; }, []() { return 0.0; });
+  const SpawnEnvironment stone_env = stone_world.env([](int) { return 0; }, []() { return 0.0; });
   CHECK(!check_spawn_rules(stone_env, mob("minecraft:pig"), 0, -60, 0));
   // And grass in the dark is refused too (raw 0 is not > 8).
   FakeWorld dark_grass = animal_world;
   dark_grass.light = [](LightLayer, int, int, int) { return 0; };
-  const SpawnEnvironment dark_env =
-      dark_grass.env([](int) { return 0; }, []() { return 0.0; });
+  const SpawnEnvironment dark_env = dark_grass.env([](int) { return 0; }, []() { return 0.0; });
   CHECK(!check_spawn_rules(dark_env, mob("minecraft:pig"), 0, -60, 0));
 
   // A monster needs the same ground rule plus darkness, so a zombie on grass at
@@ -526,8 +530,7 @@ void test_light_gate() {
   // fall through to `Mob::checkMobSpawnRules`. The contrast is the same call
   // over an all-air world, where a registered mob's ground rule refuses.
   FakeWorld air_world;
-  const SpawnEnvironment air_env =
-      air_world.env([](int) { return 0; }, []() { return 0.0; });
+  const SpawnEnvironment air_env = air_world.env([](int) { return 0; }, []() { return 0.0; });
   CHECK(!check_spawn_rules(air_env, mob("minecraft:zombie"), 0, -60, 0));
   GeneratedMob unregistered{};
   unregistered.name = "minecraft:test_mob";
@@ -594,8 +597,8 @@ void test_placement_and_distances() {
   // Exactly 24 blocks is refused (`<= 576`), 25 is not.
   CHECK(!right_distance_to_player_and_spawn_point(
       env, players, 24, -60, 0, nearest_player_distance_sqr(players, 24, -60, 0)));
-  CHECK(right_distance_to_player_and_spawn_point(
-      env, players, 25, -60, 0, nearest_player_distance_sqr(players, 25, -60, 0)));
+  CHECK(right_distance_to_player_and_spawn_point(env, players, 25, -60, 0,
+                                                 nearest_player_distance_sqr(players, 25, -60, 0)));
   // The spawn point's own 24-block clearance, with no player in the world at all
   // (`nearestPlayerDistanceSqr` is a large sentinel, so only the spawn point's
   // own test can refuse).
@@ -604,8 +607,7 @@ void test_placement_and_distances() {
   near_spawn.spawn_point_x = 8.5;
   near_spawn.spawn_point_y = -60.0;
   near_spawn.spawn_point_z = 8.5;
-  const SpawnEnvironment spawn_env =
-      near_spawn.env([](int) { return 0; }, []() { return 0.0; });
+  const SpawnEnvironment spawn_env = near_spawn.env([](int) { return 0; }, []() { return 0.0; });
   CHECK(!right_distance_to_player_and_spawn_point(spawn_env, none, 8, -60, 8, 10000.0));
   CHECK(right_distance_to_player_and_spawn_point(spawn_env, none, 40, -60, 40, 10000.0));
   // A chunk the world cannot tick refuses.
@@ -616,7 +618,6 @@ void test_placement_and_distances() {
   // A spectator is not a nearest player at all.
   std::vector<SpawnPlayer> spectators{watcher(0.5, -60.0, 0.5, /*spectator=*/true)};
   CHECK_EQ(nearest_player_distance_sqr(spectators, 9, -60, 0), -1.0);
-
 }
 
 // ---- the pass ---------------------------------------------------------------
@@ -680,8 +681,7 @@ void test_the_pass() {
     const std::vector<SpawnPlayer> players{watcher(40.5, -60.0, 8.5)};
     std::vector<SpawnEntity> none;
     SpawnState state = SpawnState::build(289, none, players, env);
-    const std::vector<uint8_t> categories =
-        filtered_spawning_categories(state, true, false);
+    const std::vector<uint8_t> categories = filtered_spawning_categories(state, true, false);
     for (int tick = 0; tick < 400; ++tick) {
       const std::vector<SpawnedMob> here = spawn_for_chunk(state, categories, 0, 0, env);
       CHECK(here.empty());
@@ -692,9 +692,9 @@ void test_the_pass() {
     // in-memory world's `minecraft:the_void` is the case that matters, because
     // it is what a chunk this server made from nothing carries.
     Seeded seeded;
-    const SpawnEnvironment env = platform_env(
-        seeded, /*floor_y=*/-61, /*sky=*/0, /*block_light=*/0,
-        [](int, int, int) { return std::string("minecraft:the_void"); });
+    const SpawnEnvironment env =
+        platform_env(seeded, /*floor_y=*/-61, /*sky=*/0, /*block_light=*/0,
+                     [](int, int, int) { return std::string("minecraft:the_void"); });
     const std::vector<SpawnPlayer> players{watcher(40.5, -60.0, 8.5)};
     std::vector<SpawnEntity> none;
     SpawnState state = SpawnState::build(289, none, players, env);
@@ -816,25 +816,22 @@ void test_pass_cost() {
   // `getNaturalSpawnChunkCount` counts and what the global cap scales by — and
   // the number it prints is what docs/PHASE4.md quotes.
   Seeded seeded;
-  const SpawnEnvironment env = platform_env(seeded, -61, 0, 0,
-                                            [](int, int, int) { return std::string("minecraft:plains"); });
+  const SpawnEnvironment env = platform_env(
+      seeded, -61, 0, 0, [](int, int, int) { return std::string("minecraft:plains"); });
   const std::vector<SpawnPlayer> players{watcher(40.5, -60.0, 8.5)};
   std::vector<SpawnEntity> none;
   const int chunks = kSpawnDistanceChunk * 2 + 1; // 17x17
   // One `SpawnState` per tick and one local-cap check per category per chunk,
   // which is the shape the session drives: the state is *not* rebuilt per chunk.
   SpawnState chunk_state = SpawnState::build(289, none, players, env);
-  const std::vector<uint8_t> categories =
-      filtered_spawning_categories(chunk_state, true, false);
+  const std::vector<uint8_t> categories = filtered_spawning_categories(chunk_state, true, false);
   const auto start = std::chrono::steady_clock::now();
   int spawned = 0;
   for (int cx = 0; cx < chunks; ++cx)
     for (int cz = 0; cz < chunks; ++cz)
-      spawned +=
-          static_cast<int>(spawn_for_chunk(chunk_state, categories, cx, cz, env).size());
-  const double ms = std::chrono::duration<double, std::milli>(
-                        std::chrono::steady_clock::now() - start)
-                        .count();
+      spawned += static_cast<int>(spawn_for_chunk(chunk_state, categories, cx, cz, env).size());
+  const double ms =
+      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
   std::printf("mob_spawn: %d chunk attempts over a predicate world in %.1f ms "
               "(%.3f ms each), %d spawns\n",
               chunks * chunks, ms, ms / static_cast<double>(chunks * chunks), spawned);
@@ -877,16 +874,17 @@ void test_pass_cost() {
   real.next_int = seeded.next_int();
   real.unit_random = seeded.unit_random();
   SpawnState real_state = SpawnState::build(289, none, players, real);
-  const std::vector<uint8_t> real_categories = filtered_spawning_categories(real_state, true, false);
+  const std::vector<uint8_t> real_categories =
+      filtered_spawning_categories(real_state, true, false);
   const auto real_start = std::chrono::steady_clock::now();
   int real_spawned = 0;
   for (int cx = 0; cx < chunks; ++cx)
     for (int cz = 0; cz < chunks; ++cz)
       real_spawned +=
           static_cast<int>(spawn_for_chunk(real_state, real_categories, cx, cz, real).size());
-  const double real_ms = std::chrono::duration<double, std::milli>(
-                             std::chrono::steady_clock::now() - real_start)
-                             .count();
+  const double real_ms =
+      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - real_start)
+          .count();
   std::printf("mob_spawn: the same %d attempts over a MemoryWorld in %.1f ms "
               "(%.3f ms each), %d spawns\n",
               chunks * chunks, real_ms, real_ms / static_cast<double>(chunks * chunks),
@@ -1098,7 +1096,7 @@ struct RecordedScene {
   int default_block_light = 0;
   bool can_see_sky = false;
   std::vector<std::tuple<int, int, int, BlockStateKey>> blocks; // x, y, z, state
-  std::vector<std::tuple<bool, int, int, int, int>> lights;      // sky, x, y, z, level
+  std::vector<std::tuple<bool, int, int, int, int>> lights;     // sky, x, y, z, level
   // The population, built after every row is parsed: `SpawnEntity::type_name` is a
   // pointer, so it has to point into a string list that is complete and will not
   // be reallocated again.
@@ -1155,8 +1153,7 @@ SpawnReplay replay_spawn_run(const RecordedRun& run, const RecordedScene& scene)
       if (std::get<0>(cell) == x && std::get<1>(cell) == y && std::get<2>(cell) == z)
         block = std::get<3>(cell);
     char text[320];
-    std::snprintf(text, sizeof(text), "%d\t%d\t%d\t%s", x, y, z,
-                  canonical_state(block).c_str());
+    std::snprintf(text, sizeof(text), "%d\t%d\t%d\t%s", x, y, z, canonical_state(block).c_str());
     push("read", text);
     return block;
   };
@@ -1215,7 +1212,8 @@ SpawnReplay replay_spawn_run(const RecordedRun& run, const RecordedScene& scene)
     return static_cast<double>(value);
   };
 
-  SpawnState state_now = SpawnState::build(run.spawnable_chunks, scene.entities, scene.players, env);
+  SpawnState state_now =
+      SpawnState::build(run.spawnable_chunks, scene.entities, scene.players, env);
   const std::vector<uint8_t> categories =
       filtered_spawning_categories(state_now, run.spawn_enemies, run.spawn_persistent);
   replay.categories = category_names(categories);
@@ -1352,17 +1350,16 @@ void test_golden_spawn(const std::string& fixtures_dir) {
       RecordedScene* scene = scene_for(fields[1]);
       CHECK(scene != nullptr);
       if (scene != nullptr)
-        scene->lights.emplace_back(fields[2] == "sky", std::stoi(fields[3]),
-                                   std::stoi(fields[4]), std::stoi(fields[5]),
-                                   std::stoi(fields[6]));
+        scene->lights.emplace_back(fields[2] == "sky", std::stoi(fields[3]), std::stoi(fields[4]),
+                                   std::stoi(fields[5]), std::stoi(fields[6]));
     } else if (fields[0] == "entity" && fields.size() == 8) {
       RecordedScene* scene = scene_for(fields[1]);
       CHECK(scene != nullptr);
       if (scene != nullptr) {
         scene->entity_types.push_back(fields[2]);
         scene->entity_specs.emplace_back(category_of_name(fields[3]), std::stoi(fields[4]),
-                                        std::stoi(fields[5]), std::stoi(fields[6]),
-                                        fields[7] == "true");
+                                         std::stoi(fields[5]), std::stoi(fields[6]),
+                                         fields[7] == "true");
       }
     } else if (fields[0] == "player" && fields.size() == 6) {
       RecordedScene* scene = scene_for(fields[1]);

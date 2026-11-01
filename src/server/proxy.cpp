@@ -115,8 +115,8 @@ ForwardedIdentity parse_legacy_forwarding(const std::string& handshake_address) 
   // BungeeCord always writes three fields, and a fourth — the profile — only
   // when the proxy actually has properties to forward.
   if (parts.size() != 3 && parts.size() != 4) {
-    out.error = "legacy forwarding has " + std::to_string(parts.size()) +
-                " field(s), expected 3 or 4";
+    out.error =
+        "legacy forwarding has " + std::to_string(parts.size()) + " field(s), expected 3 or 4";
     return out;
   }
   out.address = parts[1];

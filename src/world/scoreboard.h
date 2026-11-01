@@ -55,7 +55,7 @@ enum DisplaySlotId : uint8_t {
 // `TeamColor`: the packet and the save file carry the id; `/scoreboard teams
 // modify <team> color <name>` takes the name.
 enum TeamColorId : uint8_t { kTeamColorCount = 16 };
-const char* team_color_name(uint8_t id); // "" out of range
+const char* team_color_name(uint8_t id);  // "" out of range
 int team_color_id(std::string_view name); // -1 unknown
 
 // `Team.Visibility` / `Team.CollisionRule` ids, in enum order.
@@ -73,7 +73,7 @@ enum TeamCollisionRule : uint8_t {
   kCollisionPushOwnTeam = 3,
   kTeamCollisionRuleCount = 4,
 };
-const char* team_visibility_name(uint8_t id);  // packet/save spelling
+const char* team_visibility_name(uint8_t id); // packet/save spelling
 int team_visibility_id(std::string_view name);
 const char* team_collision_rule_name(uint8_t id);
 int team_collision_rule_id(std::string_view name);
@@ -183,7 +183,7 @@ struct ScoreboardChange {
 };
 
 class Scoreboard {
- public:
+public:
   // ---- objectives ----
   // `addObjective`: false when the name is taken (vanilla throws).
   bool add_objective(std::string name, ObjectiveCriteria criteria, std::string display_name,
@@ -193,7 +193,9 @@ class Scoreboard {
   bool remove_objective(const std::string& name);
   Objective* objective(const std::string& name);
   const Objective* objective(const std::string& name) const;
-  const std::map<std::string, Objective>& objectives() const { return objectives_; }
+  const std::map<std::string, Objective>& objectives() const {
+    return objectives_;
+  }
   // `Objective.setDisplayName` / `setRenderType` / `setDisplayAutoUpdate`.
   bool set_objective_display_name(const std::string& name, std::string display_name);
   bool set_objective_render_type(const std::string& name, uint8_t render_type);
@@ -226,7 +228,9 @@ class Scoreboard {
   bool add_team(std::string name, Team* out);
   bool remove_team(const std::string& name);
   Team* team(const std::string& name);
-  const std::map<std::string, Team>& teams() const { return teams_; }
+  const std::map<std::string, Team>& teams() const {
+    return teams_;
+  }
   // `addPlayerToTeam`: moves a member from whatever team it is on
   // (`Routes T1: getPlayersTeam` first).
   bool join_team(const std::string& player_name, const std::string& team_name);
@@ -251,10 +255,14 @@ class Scoreboard {
 
   // ---- the change log ----
   std::vector<ScoreboardChange> take_changes();
-  bool dirty() const { return !changes_.empty(); }
+  bool dirty() const {
+    return !changes_.empty();
+  }
 
- private:
-  void push(ScoreboardChange change) { changes_.push_back(std::move(change)); }
+private:
+  void push(ScoreboardChange change) {
+    changes_.push_back(std::move(change));
+  }
   // `ServerScoreboard.setDisplayObjective`'s tracking half.
   void start_tracking(Objective* objective);
   void stop_tracking(Objective* objective);

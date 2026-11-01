@@ -113,17 +113,16 @@ const GeneratedAdvancement* advancement_by_id(std::string_view id) {
     return nullptr;
   const auto* first = kAdvancements;
   const auto* last = kAdvancements + kAdvancementCount;
-  const auto* it = std::lower_bound(first, last, normalized,
-                                    [](const GeneratedAdvancement& row, const std::string& key) {
-                                      return id_less(row, key);
-                                    });
+  const auto* it = std::lower_bound(
+      first, last, normalized,
+      [](const GeneratedAdvancement& row, const std::string& key) { return id_less(row, key); });
   if (it == last || normalized != it->id)
     return nullptr;
   return it;
 }
 
-const std::vector<const GeneratedAdvancement*>& advancement_children(
-    const GeneratedAdvancement& parent) {
+const std::vector<const GeneratedAdvancement*>&
+advancement_children(const GeneratedAdvancement& parent) {
   static const std::vector<const GeneratedAdvancement*> none;
   const int index = advancement_index(&parent);
   if (index < 0)
@@ -251,8 +250,9 @@ void PlayerAdvancements::mark_for_visibility_update(uint16_t index) {
     roots_to_update_.insert(static_cast<uint16_t>(root_index));
 }
 
-std::size_t PlayerAdvancements::grant_matching(
-    uint8_t trigger, const std::function<bool(const GeneratedCriterion&)>& matches) {
+std::size_t
+PlayerAdvancements::grant_matching(uint8_t trigger,
+                                   const std::function<bool(const GeneratedCriterion&)>& matches) {
   std::size_t granted = 0;
   for (uint16_t c = 0; c < static_cast<uint16_t>(kAdvancementCriteriaCount); ++c) {
     const GeneratedCriterion& criterion = kAdvancementCriteria[c];
@@ -276,7 +276,7 @@ std::size_t PlayerAdvancements::grant_matching(
 }
 
 std::size_t PlayerAdvancements::handle_inventory_changed(const Inventory& inventory,
-                                                          int32_t changed_item) {
+                                                         int32_t changed_item) {
   // The generated table keeps at most one item predicate per criterion, which
   // is the shape vanilla tests against the *changed* stack -- so the inventory
   // itself is only needed if the changed item is unknown to the registry.
@@ -339,8 +339,9 @@ std::size_t PlayerAdvancements::handle_entity_killed_player() {
   });
 }
 
-std::size_t PlayerAdvancements::handle_bred_animals(std::string_view child, std::string_view parent_a,
-                                                     std::string_view parent_b) {
+std::size_t PlayerAdvancements::handle_bred_animals(std::string_view child,
+                                                    std::string_view parent_a,
+                                                    std::string_view parent_b) {
   completed_.clear();
   const std::string born = normalize_id(child);
   const std::string first = normalize_id(parent_a);
@@ -359,8 +360,7 @@ std::size_t PlayerAdvancements::handle_bred_animals(std::string_view child, std:
 
 std::size_t PlayerAdvancements::handle_villager_trade() {
   completed_.clear();
-  return grant_matching(kAdvTriggerVillagerTrade,
-                        [](const GeneratedCriterion&) { return true; });
+  return grant_matching(kAdvTriggerVillagerTrade, [](const GeneratedCriterion&) { return true; });
 }
 
 std::size_t PlayerAdvancements::handle_tick() {
@@ -451,7 +451,8 @@ bool PlayerAdvancements::award(const GeneratedAdvancement& advancement, std::str
   return true;
 }
 
-bool PlayerAdvancements::revoke(const GeneratedAdvancement& advancement, std::string_view criterion) {
+bool PlayerAdvancements::revoke(const GeneratedAdvancement& advancement,
+                                std::string_view criterion) {
   completed_.clear();
   const int index = advancement_index(&advancement);
   if (index < 0)
@@ -466,8 +467,8 @@ bool PlayerAdvancements::revoke(const GeneratedAdvancement& advancement, std::st
   return true;
 }
 
-const AdvancementProgress* PlayerAdvancements::progress_of(
-    const GeneratedAdvancement& advancement) const {
+const AdvancementProgress*
+PlayerAdvancements::progress_of(const GeneratedAdvancement& advancement) const {
   const int index = advancement_index(&advancement);
   if (index < 0)
     return nullptr;
@@ -503,8 +504,8 @@ bool PlayerAdvancements::evaluate_visibility(uint16_t index, std::vector<uint8_t
   bool self_or_descendant_done = self_done;
   rules->push_back(rule);
   for (const GeneratedAdvancement* child : advancement_children(advancement))
-    self_or_descendant_done |= evaluate_visibility(static_cast<uint16_t>(advancement_index(child)),
-                                                   rules, added, removed);
+    self_or_descendant_done |=
+        evaluate_visibility(static_cast<uint16_t>(advancement_index(child)), rules, added, removed);
   // `evaluateVisiblityForUnfinishedNode`: a done descendant shows the node; a
   // SHOW within self/parent/grandparent shows an unfinished one; a HIDE in that
   // window hides it.
@@ -623,8 +624,8 @@ std::vector<SavedAdvancementProgress> PlayerAdvancements::saved_progress() const
   return rows;
 }
 
-std::size_t PlayerAdvancements::apply_saved_progress(
-    const std::vector<SavedAdvancementProgress>& saved) {
+std::size_t
+PlayerAdvancements::apply_saved_progress(const std::vector<SavedAdvancementProgress>& saved) {
   std::size_t adopted = 0;
   for (const SavedAdvancementProgress& row : saved) {
     // `applyFrom` resolves the id against the tree: a row for an advancement

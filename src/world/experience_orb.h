@@ -43,8 +43,8 @@ constexpr double kOrbAirDrag = 0.98;
 // friction; 0.6 is the default every ordinary block uses, and there is no
 // per-block friction table here).
 constexpr double kOrbGroundDrag = 0.98 * 0.6;
-constexpr int kOrbLifetime = 6000;      // LIFETIME
-constexpr int kOrbScanPeriod = 20;      // ENTITY_SCAN_PERIOD
+constexpr int kOrbLifetime = 6000;            // LIFETIME
+constexpr int kOrbScanPeriod = 20;            // ENTITY_SCAN_PERIOD
 constexpr double kOrbMaxFollowDistance = 8.0; // MAX_FOLLOW_DIST
 constexpr double kOrbMergeDistance = 0.5;     // ORB_MERGE_DISTANCE
 constexpr int kOrbGroupsPerArea = 40;         // ORB_GROUPS_PER_AREA
@@ -69,9 +69,9 @@ struct ExperienceOrb {
   int32_t entity_id = 0;
   double x = 0.0, y = 0.0, z = 0.0;
   double vx = 0.0, vy = 0.0, vz = 0.0;
-  int value = 1;         // DATA_VALUE: XP one orb of this entity is worth
-  int count = 1;         // how many orbs are stacked in this entity
-  int age = 0;           // tickCount, capped by kOrbLifetime
+  int value = 1; // DATA_VALUE: XP one orb of this entity is worth
+  int count = 1; // how many orbs are stacked in this entity
+  int age = 0;   // tickCount, capped by kOrbLifetime
   bool on_ground = false;
   int32_t following = -1; // entity id of the player being pulled toward, or -1
   bool removed = false;   // discarded: lifetime, merge or collection

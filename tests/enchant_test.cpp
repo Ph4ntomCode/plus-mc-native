@@ -43,7 +43,7 @@ static int failures = 0;
   do {                                                                                             \
     const double va = (a), vb = (b);                                                               \
     if (std::fabs(va - vb) > (eps)) {                                                              \
-      std::fprintf(stderr, "FAIL %s:%d: %s == %f, want %f\n", __FILE__, __LINE__, #a, va, vb);      \
+      std::fprintf(stderr, "FAIL %s:%d: %s == %f, want %f\n", __FILE__, __LINE__, #a, va, vb);     \
       ++failures;                                                                                  \
     }                                                                                              \
   } while (0)
@@ -160,11 +160,11 @@ void test_registry() {
   // the four armour protections exclude each other.
   const uint32_t* exclusive = protection->exclusive_set;
   CHECK(protection->exclusive_count == 4);
-  CHECK(std::binary_search(exclusive, exclusive + 4, 3u));   // blast_protection
-  CHECK(std::binary_search(exclusive, exclusive + 4, 11u));  // fire_protection
-  CHECK(std::binary_search(exclusive, exclusive + 4, 27u));  // projectile_protection
-  CHECK(std::binary_search(exclusive, exclusive + 4, 28u));  // protection
-  CHECK(!std::binary_search(exclusive, exclusive + 4, 9u));  // feather_falling is free
+  CHECK(std::binary_search(exclusive, exclusive + 4, 3u));  // blast_protection
+  CHECK(std::binary_search(exclusive, exclusive + 4, 11u)); // fire_protection
+  CHECK(std::binary_search(exclusive, exclusive + 4, 27u)); // projectile_protection
+  CHECK(std::binary_search(exclusive, exclusive + 4, 28u)); // protection
+  CHECK(!std::binary_search(exclusive, exclusive + 4, 9u)); // feather_falling is free
 }
 
 void test_applicability() {
@@ -278,9 +278,9 @@ void test_damage_protection() {
 
 void test_magic_absorb_gates() {
   const GeneratedDamageType* generic = damage_type_by_name("generic");
-  const GeneratedDamageType* starve = damage_type_by_name("starve");           // BYPASSES_EFFECTS
-  const GeneratedDamageType* sonic = damage_type_by_name("sonic_boom");        // BYPASSES_ENCHANTMENTS
-  const GeneratedDamageType* kill = damage_type_by_name("generic_kill");       // BYPASSES_RESISTANCE
+  const GeneratedDamageType* starve = damage_type_by_name("starve");     // BYPASSES_EFFECTS
+  const GeneratedDamageType* sonic = damage_type_by_name("sonic_boom");  // BYPASSES_ENCHANTMENTS
+  const GeneratedDamageType* kill = damage_type_by_name("generic_kill"); // BYPASSES_RESISTANCE
   CHECK(generic && starve && sonic && kill);
 
   // Protection IV's 16 points, through CombatRules.getDamageAfterMagicAbsorb:
@@ -314,7 +314,7 @@ void test_item_component() {
   ItemStack sword = item("minecraft:diamond_sword");
   CHECK(!sword.has_enchantments());
   CHECK(sword.enchantment_level(33) == 0);
-  sword.set_enchantment(33, 5);  // sharpness
+  sword.set_enchantment(33, 5); // sharpness
   CHECK(sword.has_enchantments());
   CHECK(sword.enchantment_level(33) == 5);
   CHECK(sword.enchantments.size() == 1);
@@ -325,9 +325,9 @@ void test_item_component() {
   sword.set_enchantment(enchantment_id_of(*unbreaking), 3);
   sword.set_enchantment(enchantment_id_of(*looting), 3);
   CHECK(sword.enchantments.size() == 3);
-  CHECK(sword.enchantments[0].enchantment == 18);  // looting
-  CHECK(sword.enchantments[1].enchantment == 33);  // sharpness
-  CHECK(sword.enchantments[2].enchantment == 40);  // unbreaking
+  CHECK(sword.enchantments[0].enchantment == 18); // looting
+  CHECK(sword.enchantments[1].enchantment == 33); // sharpness
+  CHECK(sword.enchantments[2].enchantment == 40); // unbreaking
 
   // Level 0 removes — which is what `/enchant <target> <enchantment> 0` does.
   sword.set_enchantment(enchantment_id_of(*looting), 0);
@@ -368,14 +368,14 @@ void test_item_component() {
   write_item_stack(w, sharp5);
   const std::vector<uint8_t> bytes = std::move(w).take();
   std::vector<uint8_t> expected;
-  varint(&expected, 1);                // count
+  varint(&expected, 1); // count
   varint(&expected, static_cast<uint32_t>(sharp5.item));
-  varint(&expected, 1);                // one component added
-  varint(&expected, 0);                // none removed
+  varint(&expected, 1); // one component added
+  varint(&expected, 0); // none removed
   varint(&expected, kComponentEnchantmentsId);
-  varint(&expected, 1);                // one entry
-  varint(&expected, 33);               // sharpness
-  varint(&expected, 5);                // level 5
+  varint(&expected, 1);  // one entry
+  varint(&expected, 33); // sharpness
+  varint(&expected, 5);  // level 5
   CHECK(bytes == expected);
 
   // Durability and enchantments travel together, and the damage component comes
@@ -388,7 +388,7 @@ void test_item_component() {
   std::vector<uint8_t> both_expected;
   varint(&both_expected, 1);
   varint(&both_expected, static_cast<uint32_t>(worn.item));
-  varint(&both_expected, 2);            // durability *and* enchantments
+  varint(&both_expected, 2); // durability *and* enchantments
   varint(&both_expected, 0);
   varint(&both_expected, kComponentDamageId);
   varint(&both_expected, 7);
@@ -403,15 +403,15 @@ void test_item_component() {
   // an unknown component can be skipped instead of desyncing the reader. A
   // hand-built delimited packet is the only honest way to exercise it.
   std::vector<uint8_t> wire;
-  varint(&wire, 1);                              // count
+  varint(&wire, 1); // count
   varint(&wire, static_cast<uint32_t>(worn.item));
-  varint(&wire, 2);                              // two components added
-  varint(&wire, 0);                              // none removed
+  varint(&wire, 2); // two components added
+  varint(&wire, 0); // none removed
   varint(&wire, kComponentDamageId);
-  varint(&wire, 1);                              // the value is one byte
+  varint(&wire, 1); // the value is one byte
   varint(&wire, 7);
   varint(&wire, kComponentEnchantmentsId);
-  varint(&wire, 3);                              // varint(1) + varint(33) + varint(5)
+  varint(&wire, 3); // varint(1) + varint(33) + varint(5)
   varint(&wire, 1);
   varint(&wire, 33);
   varint(&wire, 5);
@@ -432,15 +432,15 @@ void test_item_component() {
   varint(&with_unknown, static_cast<uint32_t>(worn.item));
   varint(&with_unknown, 2);
   varint(&with_unknown, 0);
-  varint(&with_unknown, 999);                    // a component this build has
-  varint(&with_unknown, 3);                      // never heard of
-  with_unknown.push_back(0xaa);                  // its value is opaque bytes,
-  with_unknown.push_back(0xbb);                  // so they go in raw rather
-  with_unknown.push_back(0xcc);                  // than as varints
+  varint(&with_unknown, 999);   // a component this build has
+  varint(&with_unknown, 3);     // never heard of
+  with_unknown.push_back(0xaa); // its value is opaque bytes,
+  with_unknown.push_back(0xbb); // so they go in raw rather
+  with_unknown.push_back(0xcc); // than as varints
   varint(&with_unknown, kComponentEnchantmentsId);
-  varint(&with_unknown, 3);                      // varint(1) + varint(40) + varint(1)
+  varint(&with_unknown, 3); // varint(1) + varint(40) + varint(1)
   varint(&with_unknown, 1);
-  varint(&with_unknown, 40);                     // unbreaking
+  varint(&with_unknown, 40); // unbreaking
   varint(&with_unknown, 1);
   mc::net::Reader r3(with_unknown);
   ItemStack skipped;
@@ -456,7 +456,7 @@ void test_item_component() {
   varint(&hostile, 0);
   varint(&hostile, kComponentEnchantmentsId);
   varint(&hostile, 5);
-  varint(&hostile, 1000000);                     // more entries than the cap
+  varint(&hostile, 1000000); // more entries than the cap
   for (int i = 0; i < 5; ++i)
     varint(&hostile, 1);
   mc::net::Reader r4(hostile);

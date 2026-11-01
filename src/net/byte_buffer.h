@@ -28,11 +28,11 @@ bool decode_varint(const std::vector<uint8_t>& data, size_t* pos, uint32_t* out)
 // (with `with`) for a translatable, `color` for a style colour, and `extra` for
 // the children a component appends. A field left empty is simply not written.
 struct ComponentNode {
-  std::string text;                  // literal text (when `translate` is empty)
-  std::string translate;             // lang key (when `text` is empty)
-  std::string color;                 // a style colour name ("green", "dark_purple")
-  std::vector<ComponentNode> with;   // a translatable's arguments
-  std::vector<ComponentNode> extra;  // appended children
+  std::string text;                 // literal text (when `translate` is empty)
+  std::string translate;            // lang key (when `text` is empty)
+  std::string color;                // a style colour name ("green", "dark_purple")
+  std::vector<ComponentNode> with;  // a translatable's arguments
+  std::vector<ComponentNode> extra; // appended children
 };
 
 // Growable writer. Appends length-prefixed strings (VarInt length + UTF-8).

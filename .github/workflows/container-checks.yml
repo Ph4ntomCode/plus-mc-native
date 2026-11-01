@@ -46,12 +46,6 @@ jobs:
       fail-fast: false
       matrix:
         arch: [amd64, arm64]
-    env:
-      # The scripts keep the record in a temporary directory on failure, so
-      # putting that directory inside the runner's workspace lets the failure
-      # step below upload it: the moved fields are then readable from the run,
-      # not only from the log.
-      TMPDIR: ${{ runner.temp }}
     steps:
       - uses: actions/checkout@v4
 
@@ -67,10 +61,19 @@ jobs:
       # read from `ci.yml` rather than copied here, so the two workflows cannot
       # drift apart. Digest first: it is the shorter of the two, so a broken pin
       # or toolchain fails the job in minutes rather than after the seam.
+      # The scripts keep the record in a temporary directory on failure, so
+      # putting that directory inside the runner's workspace lets the failure
+      # step below upload it: the moved fields are then readable from the run,
+      # not only from the log. `runner` is a step context, not a job one, which
+      # is why TMPDIR is set on the steps rather than on the job's env.
       - name: Decorated columns (${{ matrix.arch }})
+        env:
+          TMPDIR: ${{ runner.temp }}
         run: bash tools/check_column_digests_linux.sh --arch ${{ matrix.arch }}
 
       - name: Light seam (${{ matrix.arch }})
+        env:
+          TMPDIR: ${{ runner.temp }}
         run: bash tools/check_light_seam_linux.sh --arch ${{ matrix.arch }}
 
       - name: Keep the records on failure

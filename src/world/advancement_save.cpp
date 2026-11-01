@@ -181,8 +181,8 @@ bool advancement_state_from_nbt(const nbt::Value& root, AdvancementState* out) {
         for (const nbt::Value& recipe : recipes->items) {
           const std::optional<std::string_view> key = nbt::as_string(recipe);
           if (!key || key->empty()) {
-            log::warn("advancements.dat: skipping a recipe row that is not a name (",
-                      player.player, ")");
+            log::warn("advancements.dat: skipping a recipe row that is not a name (", player.player,
+                      ")");
             continue;
           }
           player.known_recipes.push_back(std::string(*key));

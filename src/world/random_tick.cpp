@@ -96,7 +96,7 @@ std::optional<bool> state_prop_bool(const std::string& properties, std::string_v
 }
 
 BlockStateKey state_with_prop_value(const BlockStateKey& state, std::string_view key,
-                                   std::string_view value) {
+                                    std::string_view value) {
   const std::optional<std::pair<size_t, size_t>> found = find_value(state.properties, key);
   if (!found)
     return state;
@@ -111,8 +111,8 @@ BlockStateKey state_with_prop_int(const BlockStateKey& state, std::string_view k
   // each one was an allocation to format two or three digits.
   char text[16];
   const auto written = std::to_chars(text, text + sizeof(text), value);
-  return state_with_prop_value(
-      state, key, std::string_view(text, static_cast<size_t>(written.ptr - text)));
+  return state_with_prop_value(state, key,
+                               std::string_view(text, static_cast<size_t>(written.ptr - text)));
 }
 
 RandomTickKind random_tick_kind(std::string_view block_name) {
@@ -122,14 +122,14 @@ RandomTickKind random_tick_kind(std::string_view block_name) {
 
 bool block_is_randomly_ticking(const BlockStateKey& state) {
   switch (random_tick_kind(state.name)) {
-    case kRandomTickNone:
-      return false;
-    case kRandomTickCrop:
-      return crop_is_randomly_ticking(state);
-    case kRandomTickLeaves:
-      return leaves_is_randomly_ticking(state);
-    case kRandomTickOther:
-      return true;
+  case kRandomTickNone:
+    return false;
+  case kRandomTickCrop:
+    return crop_is_randomly_ticking(state);
+  case kRandomTickLeaves:
+    return leaves_is_randomly_ticking(state);
+  case kRandomTickOther:
+    return true;
   }
   return false;
 }
@@ -163,13 +163,13 @@ void tick_chunk_random_blocks(const RandomTickLevel& level, const RandomTickRand
 bool random_tick_block(const RandomTickLevel& level, const RandomTickRandom& rng,
                        const BlockStateKey& state, int x, int y, int z) {
   switch (random_tick_kind(state.name)) {
-    case kRandomTickCrop:
-      return crop_random_tick(level, rng, state, x, y, z);
-    case kRandomTickLeaves:
-      return leaves_random_tick(level, rng, state, x, y, z);
-    case kRandomTickNone:
-    case kRandomTickOther:
-      break;
+  case kRandomTickCrop:
+    return crop_random_tick(level, rng, state, x, y, z);
+  case kRandomTickLeaves:
+    return leaves_random_tick(level, rng, state, x, y, z);
+  case kRandomTickNone:
+  case kRandomTickOther:
+    break;
   }
   return false;
 }

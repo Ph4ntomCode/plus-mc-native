@@ -68,4 +68,4 @@ struct WgCarverRef {
 };
 uint32_t wg_biome_carvers(const char* biome, const char** out, uint32_t capacity);
 
-}  // namespace mc::world
+} // namespace mc::world

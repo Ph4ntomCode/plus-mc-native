@@ -68,9 +68,9 @@ NavCell cell(int x, int y, int z) {
 void test_walkable() {
   World w;
   const NavEnvironment env = w.env();
-  CHECK(nav_cell_walkable(cell(0, 1, 0), env));   // standing on the floor at y=0
-  CHECK(!nav_cell_walkable(cell(0, 0, 0), env));  // inside the floor
-  CHECK(!nav_cell_walkable(cell(0, 5, 0), env));  // nothing to stand on up there
+  CHECK(nav_cell_walkable(cell(0, 1, 0), env));  // standing on the floor at y=0
+  CHECK(!nav_cell_walkable(cell(0, 0, 0), env)); // inside the floor
+  CHECK(!nav_cell_walkable(cell(0, 5, 0), env)); // nothing to stand on up there
 
   // A one-block-tall room: a ceiling at y=2 over the cell at y=1.
   World low;

@@ -12,17 +12,23 @@ namespace mc::world {
 namespace {
 
 constexpr const char* kTeamColorNames[kTeamColorCount] = {
-    "black",        "dark_blue",   "dark_green", "dark_aqua", "dark_red", "dark_purple",
-    "gold",         "gray",        "dark_gray",  "blue",      "green",    "aqua",
-    "red",          "light_purple", "yellow",    "white",
+    "black", "dark_blue",    "dark_green", "dark_aqua", "dark_red", "dark_purple",
+    "gold",  "gray",         "dark_gray",  "blue",      "green",    "aqua",
+    "red",   "light_purple", "yellow",     "white",
 };
 
 constexpr const char* kVisibilityNames[kTeamVisibilityCount] = {
-    "always", "never", "hideForOtherTeams", "hideForOwnTeam",
+    "always",
+    "never",
+    "hideForOtherTeams",
+    "hideForOwnTeam",
 };
 
 constexpr const char* kCollisionNames[kTeamCollisionRuleCount] = {
-    "always", "never", "pushOtherTeams", "pushOwnTeam",
+    "always",
+    "never",
+    "pushOtherTeams",
+    "pushOwnTeam",
 };
 
 } // namespace
@@ -134,9 +140,9 @@ std::optional<ObjectiveCriteria> objective_criteria_by_name(std::string_view nam
 }
 
 std::vector<std::string_view> custom_criteria_names() {
-  return {"dummy",          "trigger",         "deathCount", "playerKillCount",
-          "totalKillCount", "health",          "food",       "air",
-          "armor",          "xp",              "level"};
+  return {"dummy",          "trigger", "deathCount", "playerKillCount",
+          "totalKillCount", "health",  "food",       "air",
+          "armor",          "xp",      "level"};
 }
 
 // ---- objectives ------------------------------------------------------------
@@ -214,7 +220,8 @@ namespace {
 // award sites write read-only criteria (a stat criterion is read-only to a
 // command but is exactly what `forAllObjectives` sets), so the engine needs a
 // path that skips the check.
-bool set_score_internal(Scoreboard& scoreboard_ref, std::map<std::string, std::map<std::string, Score>>* scores,
+bool set_score_internal(Scoreboard& scoreboard_ref,
+                        std::map<std::string, std::map<std::string, Score>>* scores,
                         const std::string& owner, const std::string& objective_name, int value,
                         bool force, bool* changed) {
   Objective* objective_ptr = scoreboard_ref.objective(objective_name);
@@ -243,7 +250,8 @@ bool Scoreboard::set_score(const std::string& owner, const std::string& objectiv
   if (!set_score_internal(*this, &scores_, owner, objective_name, value, false, &changed))
     return false;
   if (changed && objective(objective_name)->tracked)
-    push(ScoreboardChange{ScoreboardChangeKind::kScoreChanged, objective_name, owner, {}, {}, 0, value});
+    push(ScoreboardChange{
+        ScoreboardChangeKind::kScoreChanged, objective_name, owner, {}, {}, 0, value});
   return true;
 }
 
@@ -253,7 +261,7 @@ bool Scoreboard::add_score(const std::string& owner, const std::string& objectiv
 }
 
 bool Scoreboard::set_score_locked(const std::string& owner, const std::string& objective_name,
-                                 bool locked) {
+                                  bool locked) {
   const auto objective_it = scores_.find(objective_name);
   if (objective_it == scores_.end())
     return false;
@@ -363,12 +371,14 @@ bool Scoreboard::set_display_objective(uint8_t slot, const std::string& objectiv
   // its objective, slots and scores.
   if (old != nullptr) {
     if (display_slot_count(old->name) > 0)
-      push(ScoreboardChange{ScoreboardChangeKind::kDisplayObjectiveSet, next->name, {}, {}, {}, slot});
+      push(ScoreboardChange{
+          ScoreboardChangeKind::kDisplayObjectiveSet, next->name, {}, {}, {}, slot});
     else
       stop_tracking(old);
   }
   if (next->tracked)
-    push(ScoreboardChange{ScoreboardChangeKind::kDisplayObjectiveSet, next->name, {}, {}, {}, slot});
+    push(
+        ScoreboardChange{ScoreboardChangeKind::kDisplayObjectiveSet, next->name, {}, {}, {}, slot});
   else
     start_tracking(next);
   return true;
@@ -566,7 +576,8 @@ void Scoreboard::add_stat_score(const StatKey& stat, const std::string& owner, i
     const int next = score(owner, entry.first) + count;
     if (set_score_internal(*this, &scores_, owner, entry.first, next, true, &changed) && changed &&
         objective_entry.tracked)
-      push(ScoreboardChange{ScoreboardChangeKind::kScoreChanged, entry.first, owner, {}, {}, 0, next});
+      push(ScoreboardChange{
+          ScoreboardChangeKind::kScoreChanged, entry.first, owner, {}, {}, 0, next});
   }
 }
 
@@ -581,7 +592,8 @@ void Scoreboard::increment_auto_criteria(ObjectiveCriteria::Auto kind, const std
     const int next = score(owner, entry.first) + 1;
     if (set_score_internal(*this, &scores_, owner, entry.first, next, true, &changed) && changed &&
         objective_entry.tracked)
-      push(ScoreboardChange{ScoreboardChangeKind::kScoreChanged, entry.first, owner, {}, {}, 0, next});
+      push(ScoreboardChange{
+          ScoreboardChangeKind::kScoreChanged, entry.first, owner, {}, {}, 0, next});
   }
 }
 
@@ -596,7 +608,8 @@ void Scoreboard::set_custom_criteria_score(CustomCriterion criterion, const std:
     bool changed = false;
     if (set_score_internal(*this, &scores_, owner, entry.first, value, true, &changed) && changed &&
         objective_entry.tracked)
-      push(ScoreboardChange{ScoreboardChangeKind::kScoreChanged, entry.first, owner, {}, {}, 0, value});
+      push(ScoreboardChange{
+          ScoreboardChangeKind::kScoreChanged, entry.first, owner, {}, {}, 0, value});
   }
 }
 
