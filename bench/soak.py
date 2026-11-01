@@ -63,8 +63,9 @@ Two bot engines, both real protocol clients:
 
 Usage:
     bench/soak.py [--bin PATH] [--bots N] [--seconds S] [--generated SEED]
-                  [--world DIR] [--mobs] [--view-distance N] [--json FILE]
-                  [--log FILE] [--engine loop|threads] [--probe-period S] [--quiet]
+                  [--world DIR] [--data DIR] [--mobs] [--view-distance N]
+                  [--json FILE] [--log FILE] [--engine loop|threads]
+                  [--probe-period S] [--quiet]
 
 Defaults: the tree's Release build (`build/src/plusmc`), 20 bots, 10 s of
 loaded time, the void world, natural spawning off (so two runs are comparable).
@@ -856,6 +857,11 @@ def main():
     ap.add_argument("--generated", type=int, default=None, metavar="SEED",
                     help="generate the world from SEED instead of the void world")
     ap.add_argument("--world", default=None, help="serve an existing Anvil world")
+    ap.add_argument("--data", default=str(REPO / "data" / "vanilla"),
+                    help="vanilla data root the server advertises and loads its client "
+                         "config from (default: data/vanilla). A test that only needs "
+                         "clients to join can pass a minimal version.json + clientconfig "
+                         "root instead of the full extract.")
     ap.add_argument("--mobs", action="store_true",
                     help="leave natural spawning on (off by default: two runs must compare)")
     ap.add_argument("--stationary", action="store_true",
@@ -1007,7 +1013,7 @@ def main():
     # 20-bot run with forty "unexpected EOF" failures — the 21st join is refused.
     # The harness measures the sim, not the cap, so it leaves headroom.
     argv = [str(binary), "--host", HOST, "--port", "0", "--offline-mode",
-            "--data", str(REPO / "data" / "vanilla"), "--motd", "soak",
+            "--data", str(pathlib.Path(args.data).resolve()), "--motd", "soak",
             "--max-players", str(max(100, args.bots * 2)),
             "--view-distance", str(args.view_distance), "--metrics-interval", "1"]
     if args.generated is not None:

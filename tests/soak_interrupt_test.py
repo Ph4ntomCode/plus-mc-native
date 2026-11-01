@@ -24,6 +24,13 @@ startup time. The settle is shortened to half a second and the test signals two
 and a half seconds later, so the signal lands in the measured window on a busy
 box as well.
 
+The server needs client-config assets before it will let a client join, and
+these are gitignored captured data no CI runner has. This test does not measure
+the world, only the interrupt path, so it gives the server a minimal data root
+of its own: a version.json and an empty `clientconfig/`. The protocol-level bots
+join through that (the server warns that the registry listing is incomplete and
+sends the void fallback for chunks, neither of which this test reads).
+
 Usage: soak_interrupt_test.py /path/to/plusmc
 """
 import json
@@ -39,11 +46,35 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 SOAK = ROOT / "bench" / "soak.py"
 BOTS = 2
 SECONDS = 30.0
+# The bots in `bench/botnet.py` speak the canonical version's protocol; the
+# advertising version only has to agree with it for the join below.
+DATA_VERSION = "26.2"
+PROTOCOL = 776
 # Time from "holding for" to the signal: the 0.5 s settle plus ~2 s of window,
 # which is two one-second metrics samples. The window is 30 s, so this cannot
 # reach the end of the run even on a slow box.
 SIGNAL_AFTER = 2.5
 LINE_TIMEOUT = 60.0
+
+
+def make_data_root(work: pathlib.Path) -> pathlib.Path:
+    """The minimal assets the server needs to accept a protocol client.
+
+    `load_client_config` only requires a version directory with version.json;
+    an empty `clientconfig/` directory is enough for `ok()`. The bots are not a
+    vanilla client, so the registry listing and tags payload are not read.
+    """
+    root = work / "vanilla"
+    version_dir = root / DATA_VERSION
+    (version_dir / "clientconfig").mkdir(parents=True)
+    (version_dir / "version.json").write_text(json.dumps({
+        "id": DATA_VERSION,
+        "name": DATA_VERSION,
+        "world_version": 1,
+        "protocol_version": PROTOCOL,
+        "stable": True,
+    }) + "\n")
+    return root
 
 
 def main() -> int:
@@ -58,9 +89,11 @@ def main() -> int:
     work = pathlib.Path(tempfile.mkdtemp(prefix="plusmc-soak-interrupt-"))
     record = work / "record.json"
     log = work / "server.log"
+    data_root = make_data_root(work)
     argv = [sys.executable, "-u", str(SOAK), "--bin", str(binary),
             "--bots", str(BOTS), "--spread", "64", "--view-distance", "2",
             "--settle-after-join", "0.5", "--seconds", f"{SECONDS:g}",
+            "--data", str(data_root),
             "--json", str(record), "--log", str(log)]
     print("run: " + " ".join(argv))
     proc = subprocess.Popen(argv, cwd=ROOT, stdout=subprocess.PIPE,
