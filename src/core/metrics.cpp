@@ -17,6 +17,12 @@
 #if defined(__GLIBC__)
 #include <malloc.h>
 #endif
+#elif defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <psapi.h>
 #endif
 
 namespace mc::metrics {
@@ -135,8 +141,17 @@ uint64_t resident_set_bytes() {
   if (page_size <= 0)
     return 0;
   return static_cast<uint64_t>(resident_pages) * static_cast<uint64_t>(page_size);
+#elif defined(_WIN32)
+  // The working set is the resident set's Windows name: the pages currently
+  // backed by physical memory. `GetProcessMemoryInfo` needs psapi.lib, which
+  // src/CMakeLists.txt links on WIN32 only.
+  PROCESS_MEMORY_COUNTERS counters{};
+  if (!::GetProcessMemoryInfo(::GetCurrentProcess(), &counters,
+                              static_cast<DWORD>(sizeof(counters))))
+    return 0;
+  return static_cast<uint64_t>(counters.WorkingSetSize);
 #else
-  return 0; // Windows is a later platform (PLAN §3.5); the loop simply omits RSS.
+  return 0; // an unknown platform: the loop simply omits RSS.
 #endif
 }
 
@@ -153,7 +168,11 @@ uint64_t physical_footprint_bytes() {
     return 0;
   return static_cast<uint64_t>(info.phys_footprint);
 #else
-  return 0; // /proc has no footprint equivalent; RSS is the kernel's charge there.
+  // /proc has no footprint equivalent; RSS is the kernel's charge there.
+  // Windows has no separate charged-memory figure either: the working set is
+  // the number a host watches, so the footprint stays 0 rather than reporting
+  // commit charge under a name that would mean something else.
+  return 0;
 #endif
 }
 
@@ -171,6 +190,13 @@ PageRelease release_free_pages() {
   // allocator side is left at zero and the RSS delta is the evidence. musl has
   // no equivalent, which is why the guard is glibc rather than linux.
   malloc_trim(0);
+#elif defined(_WIN32)
+  // `EmptyWorkingSet` is the platform's "hand the rebuildable pages back"
+  // gesture. Like pressure relief it only answers yes/no, so the RSS delta is
+  // the evidence; unlike pressure relief it can also push pages that are still
+  // hot to the standby list, which is why the idle-release caller is the only
+  // user (nobody is connected when it runs).
+  (void)::EmptyWorkingSet(::GetCurrentProcess());
 #endif
   result.rss_after = resident_set_bytes();
   result.footprint_after = physical_footprint_bytes();

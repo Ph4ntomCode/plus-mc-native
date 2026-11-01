@@ -8,24 +8,39 @@
 #include <openssl/ssl.h>
 #include <openssl/x509v3.h>
 
-#include <arpa/inet.h>
-#include <fcntl.h>
-#include <netdb.h>
-#include <sys/select.h>
-#include <sys/socket.h>
-#include <unistd.h>
-
-#include <cerrno>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <optional>
 #include <string>
 #include <vector>
 
 #include "core/log.h"
+#include "net/socket_compat.h"
 
 namespace mc::server {
+
+// The socket layer lives under mc::net; this file only needs its transport
+// vocabulary, so name those pieces rather than pulling the whole namespace in.
+using net::close_socket;
+using net::ensure_sockets;
+using net::is_connect_in_progress;
+using net::is_interrupted;
+using net::kInvalidSocket;
+using net::kSendFlags;
+using net::last_socket_error;
+using net::recv_bytes;
+using net::select_nfds;
+using net::send_bytes;
+using net::set_nonblocking;
+using net::set_receive_timeout_ms;
+using net::set_send_timeout_ms;
+using net::socket_len_t;
+using net::socket_ssize_t;
+using net::socket_startup_error;
+using net::socket_t;
+using net::socket_valid;
 
 namespace {
 
@@ -116,41 +131,39 @@ constexpr int kAuthTimeoutSeconds = 10;
 // connect(2) with a deadline. The socket is switched to non-blocking for the
 // connect and back afterwards, so a dropped route or a peer that never
 // completes the handshake cannot hang the caller.
-bool connect_with_timeout(int fd, const sockaddr* addr, socklen_t addr_len) {
-  const int flags = fcntl(fd, F_GETFL, 0);
-  if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0)
+bool connect_with_timeout(socket_t fd, const sockaddr* addr, socket_len_t addr_len) {
+  if (!set_nonblocking(fd, true))
     return false;
   bool connected = false;
-  if (connect(fd, addr, addr_len) == 0) {
+  if (::connect(fd, addr, addr_len) == 0) {
     connected = true;
-  } else if (errno == EINPROGRESS || errno == EALREADY) {
+  } else if (is_connect_in_progress(last_socket_error())) {
     fd_set writable;
     FD_ZERO(&writable);
     FD_SET(fd, &writable);
     timeval tv{};
     tv.tv_sec = kAuthTimeoutSeconds;
-    if (select(fd + 1, nullptr, &writable, nullptr, &tv) > 0) {
+    if (select(select_nfds(fd), nullptr, &writable, nullptr, &tv) > 0) {
       int socket_error = 0;
-      socklen_t len = sizeof(socket_error);
-      connected =
-          getsockopt(fd, SOL_SOCKET, SO_ERROR, &socket_error, &len) == 0 && socket_error == 0;
+      socket_len_t len = sizeof(socket_error);
+      connected = getsockopt(fd, SOL_SOCKET, SO_ERROR,
+                             reinterpret_cast<char*>(&socket_error), &len) == 0 &&
+                  socket_error == 0;
     }
   }
   // Back to blocking on the way out, whether or not the connect landed: the
   // caller closes the socket on failure, and the request path below expects a
   // blocking socket.
-  fcntl(fd, F_SETFL, flags);
+  set_nonblocking(fd, false);
   return connected;
 }
 
 // SO_RCVTIMEO / SO_SNDTIMEO, the second half of the same bound: a read or write
 // that stalls gives up instead of waiting for the peer forever. The deadline in
 // the request loop is what keeps a trapped OpenSSL WANT_READ from spinning.
-void set_socket_timeout(int fd, int seconds) {
-  timeval tv{};
-  tv.tv_sec = seconds;
-  setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-  setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+void set_socket_timeout(socket_t fd, int seconds) {
+  set_receive_timeout_ms(fd, seconds * 1000);
+  set_send_timeout_ms(fd, seconds * 1000);
 }
 
 // Minimal blocking HTTP/1.1 client over a connected fd: sends `request`, reads
@@ -164,6 +177,10 @@ struct HttpResponse {
 
 HttpResponse http_request(const Url& url, const std::string& request) {
   HttpResponse resp;
+  if (!ensure_sockets()) {
+    resp.error = "cannot start the socket layer: " + socket_startup_error();
+    return resp;
+  }
   SSL_CTX* ssl_ctx = nullptr;
   SSL* ssl = nullptr;
   const auto deadline =
@@ -179,18 +196,18 @@ HttpResponse http_request(const Url& url, const std::string& request) {
     resp.error = "resolve failed";
     return resp;
   }
-  int fd = -1;
+  socket_t fd = kInvalidSocket;
   for (addrinfo* ai = res; ai; ai = ai->ai_next) {
-    fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
-    if (fd < 0)
+    fd = ::socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+    if (!socket_valid(fd))
       continue;
-    if (connect_with_timeout(fd, ai->ai_addr, ai->ai_addrlen))
+    if (connect_with_timeout(fd, ai->ai_addr, static_cast<socket_len_t>(ai->ai_addrlen)))
       break;
-    ::close(fd);
-    fd = -1;
+    close_socket(fd);
+    fd = kInvalidSocket;
   }
   freeaddrinfo(res);
-  if (fd < 0) {
+  if (!socket_valid(fd)) {
     resp.error = "connect failed";
     return resp;
   }
@@ -204,30 +221,30 @@ HttpResponse http_request(const Url& url, const std::string& request) {
       SSL_free(ssl);
     if (ssl_ctx)
       SSL_CTX_free(ssl_ctx);
-    ::close(fd);
+    close_socket(fd);
   };
 
-  auto read_some = [&](uint8_t* buf, size_t n) -> ssize_t {
+  auto read_some = [&](uint8_t* buf, size_t n) -> socket_ssize_t {
     if (ssl)
       return SSL_read(ssl, buf, static_cast<int>(n));
-    return ::recv(fd, buf, n, 0);
+    return recv_bytes(fd, buf, n, 0);
   };
   auto write_all = [&](const char* data, size_t n) -> bool {
     size_t sent = 0;
     while (sent < n) {
-      ssize_t r;
+      socket_ssize_t r;
       if (ssl) {
         r = SSL_write(ssl, data + sent, static_cast<int>(n - sent));
       } else {
-        r = ::send(fd, data + sent, n - sent, MSG_NOSIGNAL);
+        r = send_bytes(fd, data + sent, n - sent, kSendFlags);
       }
       if (r > 0) {
         sent += static_cast<size_t>(r);
         continue;
       }
       if (r < 0) {
-        const int err = ssl ? SSL_get_error(ssl, static_cast<int>(r)) : errno;
-        if (err == EINTR)
+        const int err = ssl ? SSL_get_error(ssl, static_cast<int>(r)) : last_socket_error();
+        if (!ssl && is_interrupted(err))
           continue;
         // A blocking socket should not answer WANT_READ/WANT_WRITE, but the
         // socket timeout makes it possible, and a peer that is not reading is
@@ -262,7 +279,13 @@ HttpResponse http_request(const Url& url, const std::string& request) {
     }
     SSL_CTX_set_verify(ssl_ctx, SSL_VERIFY_PEER, nullptr);
     ssl = SSL_new(ssl_ctx);
-    if (!ssl || SSL_set_fd(ssl, fd) != 1 || SSL_set_tlsext_host_name(ssl, url.host.c_str()) != 1) {
+    // OpenSSL's public socket API takes an `int` on every platform, including
+    // Windows where SOCKET is a pointer-sized handle. Handles that large are not
+    // expected on a login path, but truncating one would silently wrap to a
+    // different socket, so refuse rather than guess.
+    if (!ssl || fd > static_cast<socket_t>(std::numeric_limits<int>::max()) ||
+        SSL_set_fd(ssl, static_cast<int>(fd)) != 1 ||
+        SSL_set_tlsext_host_name(ssl, url.host.c_str()) != 1) {
       resp.error = "TLS setup failed";
       cleanup();
       return resp;
@@ -297,14 +320,24 @@ HttpResponse http_request(const Url& url, const std::string& request) {
     return resp;
   }
 
-  // Read until EOF or Content-Length satisfied.
+  // Read until EOF or Content-Length satisfied. The response is bounded: the
+  // session server's answers are a few hundred bytes, and a peer that streams
+  // without end (or lies about Content-Length) must not grow this process's
+  // heap. The TLS peer is certificate-checked, but the bound is cheap and the
+  // login path is not the place to trust a remote length.
+  constexpr size_t kMaxResponseBytes = 64 * 1024;
   std::string raw;
   long content_length = -1;
   uint8_t buf[4096];
   bool headers_done = false;
   while (true) {
-    ssize_t r = read_some(buf, sizeof(buf));
+    socket_ssize_t r = read_some(buf, sizeof(buf));
     if (r > 0) {
+      if (raw.size() + static_cast<size_t>(r) > kMaxResponseBytes) {
+        resp.error = "response too large";
+        cleanup();
+        return resp;
+      }
       raw.append(reinterpret_cast<char*>(buf), static_cast<size_t>(r));
     } else if (r == 0) {
       break; // server closed (Connection: close)
@@ -317,7 +350,7 @@ HttpResponse http_request(const Url& url, const std::string& request) {
         resp.error = retryable ? "request timed out" : "read failed";
         cleanup();
         return resp;
-      } else if (errno == EINTR) {
+      } else if (is_interrupted(last_socket_error())) {
         continue;
       }
       resp.error = "read failed";

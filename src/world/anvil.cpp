@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <filesystem>
@@ -154,8 +155,18 @@ bool gzip_compress(const std::vector<uint8_t>& in, std::vector<uint8_t>* out) {
 }
 
 // Parses one chunk record body (the full NBT payload) into a Chunk.
+//
+// The direct reader is the loader's path: it walks the record's tags once and
+// writes them straight into the column, where the tree path below builds a
+// `nbt::Value` for every tag in the payload first and then walks that. It is
+// also the narrower reader — a record whose sections carry a shape it does not
+// model fails and is retried on the tree, so a new field on disk can never make
+// a column unreadable.
 bool parse_nbt_to_chunk(const std::vector<uint8_t>& nbt, int min_section_y, int section_count,
                         Chunk* out) {
+  if (parse_chunk_nbt_direct(nbt.data(), nbt.size(), min_section_y, section_count, out))
+    return true;
+  *out = Chunk{};
   auto root = nbt::parse(nbt.data(), nbt.size());
   if (!root)
     return false;
@@ -565,8 +576,12 @@ struct AnvilWorld::Impl {
   // Build a single region record for `chunk`: [u32 length][u8 2][zlib(NBT)].
   // Returns the full on-disk record including the length prefix.
   bool build_record(const Chunk& chunk, std::vector<uint8_t>* out) {
-    nbt::Value root = serialize_chunk_nbt(chunk, 4903);
-    std::vector<uint8_t> nbt_bytes = nbt::serialize(root, "");
+    // Straight to bytes: a save used to build the whole `nbt::Value` tree and
+    // then walk it, which was two passes over a 58 KB payload per column (the
+    // reader lost the same tree on 22 Oct; `serialize_chunk_nbt_bytes` is the
+    // writer's half). The bytes are identical — the fixture and round-trip tests
+    // compare them — and block entities still go through their `Value`.
+    const std::vector<uint8_t> nbt_bytes = serialize_chunk_nbt_bytes(chunk, 4903);
     std::vector<uint8_t> compressed;
     if (!zlib_compress(nbt_bytes, &compressed))
       return false;
@@ -913,6 +928,36 @@ bool AnvilWorld::has_chunk(int cx, int cz) const {
     return false;
   std::lock_guard<std::recursive_mutex> lock(impl_->mu);
   return cached_chunk_locked(cx, cz) != nullptr;
+}
+
+// The residency question (anvil.h): the LRU or the dirty store, and never a
+// load. This is `cached_chunk_locked`'s question-shaped half — that read loads
+// the column to answer, which is what a caller asking "do you hold this?" must
+// not pay across a spawn square (docs/PHASE5.md).
+bool AnvilWorld::has_stored_column(int cx, int cz) const {
+  // The A/B arm: `off` answers the interface default, whose `has_chunk` loads a
+  // column the store does not hold — the answer the natural spawn pass got
+  // before this override existed.
+  static const bool kResidentOnly = [] {
+    const char* text = std::getenv("PLUSMC_ANVIL_STORED_RESIDENT");
+    return text == nullptr || std::strcmp(text, "off") != 0;
+  }();
+  if (!kResidentOnly)
+    return has_chunk(cx, cz);
+  if (!valid_)
+    return false;
+  std::lock_guard<std::recursive_mutex> lock(impl_->mu);
+  const std::pair<int, int> key = std::make_pair(cx, cz);
+  // A dirty column is held even when its LRU residence is gone: the write is
+  // the store's state, and `dirty_store` holds the same shared object.
+  if (impl_->dirty_store.find(key) != impl_->dirty_store.end())
+    return true;
+  const auto it = impl_->lru_map.find(key);
+  if (it == impl_->lru_map.end() || !it->second->second)
+    return false; // never loaded, or a cached miss (known absent on disk)
+  // A hit is a use: the same recency rule every other cache read follows.
+  impl_->lru_order.splice(impl_->lru_order.begin(), impl_->lru_order, it->second);
+  return true;
 }
 
 // Whether a load at (cx, cz) yields a column, answered by the load's own first

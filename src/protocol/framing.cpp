@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -15,6 +16,38 @@
 namespace mc::protocol {
 
 namespace {
+
+// The zlib level the outbound frame compressor uses.
+//
+// Every frame above the connection's compression threshold is deflated once and
+// the resulting bytes are what the socket carries; a chunk frame is the big
+// one (a 58.6 KB body), and the send path compresses one per column per client
+// (the frame cache in session.cpp shares it across the sessions that want the
+// same column). Level 6 is what zlib calls default and what this used to pay.
+// Measured on the overworld body in tests/fixtures/ow3_chunk_n2m1_body.hex
+// (38.9 KB, `zlib.compress`, best of 30):
+//
+//   level 6   1.23 ms   7959 bytes
+//   level 5   0.84 ms   8034 bytes  (-32% CPU, +0.9% bytes)
+//   level 4   0.58 ms   8146 bytes  (-53% CPU, +2.3% bytes)
+//   level 3   0.52 ms   8687 bytes  (-58% CPU, +9.1% bytes)
+//
+// 4 is the default because the send path is CPU-bound — one deflate per column
+// per client, and the bytes are ~8 KB either way — so halving the cost is worth
+// 187 bytes of a 58 KB frame. `PLUSMC_WIRE_ZLEVEL=1..9` is the arm for a box
+// that would rather spend bandwidth (see docs/PHASE5.md for the table). The
+// value is read once: a per-frame getenv would be the thing that shows up in
+// the profile.
+int wire_compression_level() {
+  static const int level = [] {
+    const char* raw = std::getenv("PLUSMC_WIRE_ZLEVEL");
+    if (raw == nullptr)
+      return 4;
+    const int parsed = std::atoi(raw);
+    return parsed >= 1 && parsed <= 9 ? parsed : 4;
+  }();
+  return level;
+}
 
 // Reads a VarInt from the connection, byte by byte. On success returns the
 // value and the number of bytes it occupied on the wire.
@@ -34,6 +67,22 @@ std::optional<VarIntResult> read_varint(mc::net::Stream& stream) {
       return r;
   }
   return std::nullopt; // VarInt over 5 bytes
+}
+
+// Writes a VarInt into a caller-provided buffer (at most five bytes) and
+// returns the byte count. `append_frame` needs the compressed size as a length
+// prefix before the bytes that follow it; the `std::vector`-target form below
+// would be a heap allocation for at most five bytes.
+int encode_varint_to(uint32_t value, uint8_t* out) {
+  int count = 0;
+  do {
+    uint8_t byte = static_cast<uint8_t>(value & 0x7F);
+    value >>= 7;
+    if (value != 0)
+      byte |= 0x80;
+    out[count++] = byte;
+  } while (value != 0);
+  return count;
 }
 
 // VarInt over a byte buffer, non-consuming. Returns the byte count on success.
@@ -133,24 +182,36 @@ std::optional<std::vector<uint8_t>> read_frame(mc::net::Stream& stream, int thre
 
   // Compressed frame: [length][dataLength][data]; `length` counts the bytes of
   // dataLength plus the data that follows it.
-  auto data_length = read_varint(stream);
-  if (!data_length)
+  //
+  // The whole body is read before `dataLength` is parsed, rather than reading
+  // the varint straight off the stream. A VarInt read from the stream can run
+  // past the frame the length declared — a body whose only byte is 0x80 (a
+  // continuation) makes the read take the next frame's first byte — which
+  // leaves the connection parsing from the middle of a later frame. Bounding
+  // the read by `length` makes that body a malformed frame instead of a
+  // desync, and `length` is already capped above.
+  std::vector<uint8_t> body;
+  if (!read_exact_chunked(stream, length->value, &body))
     return std::nullopt;
-  const size_t data_size = length->value - static_cast<size_t>(data_length->bytes);
+  uint32_t data_length = 0;
+  const int data_length_bytes = peek_varint(body, 0, &data_length);
+  if (data_length_bytes <= 0 || static_cast<size_t>(data_length_bytes) > body.size())
+    return std::nullopt;
+  const size_t data_size = body.size() - static_cast<size_t>(data_length_bytes);
   if (data_size > kMaxFrameSize)
     return std::nullopt;
+  const uint8_t* data = body.data() + data_length_bytes;
 
-  std::vector<uint8_t> data;
-  if (!read_exact_chunked(stream, data_size, &data))
-    return std::nullopt;
-
-  if (data_length->value == 0) {
-    // Under-threshold packet, transmitted raw.
-    return data;
+  if (data_length == 0) {
+    // Under-threshold packet, transmitted raw. Drop the dataLength prefix in
+    // place: the frame is small (it was under the threshold) and the caller
+    // gets the body vector rather than a copy of it.
+    body.erase(body.begin(), body.begin() + static_cast<std::ptrdiff_t>(data_length_bytes));
+    return body;
   }
   // Compressed packet: dataLength is the uncompressed size.
   std::vector<uint8_t> payload;
-  if (!inflate_all(data.data(), data.size(), data_length->value, &payload))
+  if (!inflate_all(data, data_size, data_length, &payload))
     return std::nullopt;
   return payload;
 }
@@ -173,20 +234,27 @@ bool append_frame(std::vector<uint8_t>* out, const std::vector<uint8_t>& payload
     out->insert(out->end(), payload.begin(), payload.end());
     return true;
   }
-  uLongf bound = compressBound(static_cast<uLong>(payload.size()));
-  std::vector<uint8_t> compressed(bound);
+  // The deflate output lives in a per-thread scratch that keeps its high-water
+  // mark. Every compressed frame used to allocate a `compressBound` block (a
+  // chunk frame is ~60 KB in, ~8 KB out) and a second `std::vector` for the
+  // two-to-three-byte `dataLength` prefix; a fan-out does this once per
+  // recipient threshold, so the steady state is now allocation-free.
+  thread_local std::vector<uint8_t> scratch;
+  const uLong bound = compressBound(static_cast<uLong>(payload.size()));
+  if (scratch.size() < bound)
+    scratch.resize(static_cast<size_t>(bound));
   uLongf produced = bound;
-  int rc = compress2(compressed.data(), &produced, payload.data(),
-                     static_cast<uLong>(payload.size()), Z_DEFAULT_COMPRESSION);
-  if (rc != Z_OK)
+  if (compress2(scratch.data(), &produced, payload.data(),
+                static_cast<uLong>(payload.size()), wire_compression_level()) != Z_OK)
     return false;
-  compressed.resize(produced);
-  std::vector<uint8_t> data_length; // dataLength = the uncompressed size
-  mc::net::encode_varint(static_cast<uint32_t>(payload.size()), data_length);
-  mc::net::encode_varint(static_cast<uint32_t>(data_length.size() + compressed.size()),
-                         *out); // frame length
-  out->insert(out->end(), data_length.begin(), data_length.end());
-  out->insert(out->end(), compressed.begin(), compressed.end());
+  uint8_t data_length[5]; // dataLength = the uncompressed size
+  const int data_length_bytes = encode_varint_to(static_cast<uint32_t>(payload.size()),
+                                                 data_length);
+  // Frame length: the dataLength varint plus the compressed bytes.
+  mc::net::encode_varint(
+      static_cast<uint32_t>(static_cast<size_t>(data_length_bytes) + produced), *out);
+  out->insert(out->end(), data_length, data_length + data_length_bytes);
+  out->insert(out->end(), scratch.data(), scratch.data() + produced);
   return true;
 }
 

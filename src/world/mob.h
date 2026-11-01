@@ -626,6 +626,16 @@ struct MobTickReport {
 // because nothing follows it).
 MobTickReport tick_mobs(std::vector<Mob>& mobs, const MobEnvironment& env);
 
+// Whether this population is large enough for `MobGrid` — the 8-block buckets
+// behind `BreedGoal.getFreePartner` and `FollowParentGoal.canUse` — to be built,
+// as this build decided. The switch is `MobGrid`'s own `kMinPopulation`;
+// building with `PLUSMC_MOB_GRID_OFF` answers "never", which is the population
+// scan the digest corpus pins. That arm is a compile-time define, not a setting:
+// it exists only in the second digest binary `ctest -R mob-grid-ab` links, so a
+// deployed server has no switch to turn off. Exported so either binary can say
+// which arm it is instead of a harness assuming it.
+bool mob_grid_enabled_for(size_t population);
+
 // `Mob.checkDespawn`: whether this mob should be discarded right now. Called for
 // every mob at the top of its tick, before the AI (vanilla's `ServerLevel` runs
 // it in its entity forEach, ahead of `entity.tick()`). A mob further than its

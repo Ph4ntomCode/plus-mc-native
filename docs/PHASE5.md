@@ -29,7 +29,7 @@ doc's own summary of itself.
 | 1 | 26.x client completes handshake/auth, joins, moves, chats; fuzz-safe layer; T0 codec architecture | **code-complete** | Two **manual** items only: a real client through the full flow and a premium account against Mojang's live session server (`docs/MANUAL_ACCEPTANCE.md`). Packet *field layouts* are still hand-written code; only the ids are data-driven (codec codegen is tracked in `docs/PHASE1.md`). |
 | 2 | Anvil round-trip, world load/save, streaming, block place/break, day/night, drops, basic commands, hosting-panel compatibility | **done** | — |
 | 3 | all block/item registries, inventories/containers/crafting, furnaces, XP, death/respawn, combat/armor, hunger, effects, enchant table; **Tier A green** | **done** | `tier-a-gate` walks the Tier-A list in one session and passes. |
-| 4 | redstone/fluids/pistons/TNT/projectiles, full combat, mobs + breeding + villagers, spawning, advancements/stats/scoreboards, structures & worldgen from vanilla JSON; **Tier B green, Tier C ≥ 90% measured** | **gate met, scope open** | `tier-b-gate` passes with one named exception (raid/boss basics — this engine has no fight for them); `tier-coverage` measures **100.0%** item- and category-weighted, so the ≥90% half is met with room. Open *inside* the phase's own scope: the **application** of the remaining worldgen feature kinds, and the carver and structure pieces (their registries are carried, nothing carves or builds). Named in `docs/PHASE4.md` row by row and in `convo/request_All_carvers_and_structures.json`. |
+| 4 | redstone/fluids/pistons/TNT/projectiles, full combat, mobs + breeding + villagers, spawning, advancements/stats/scoreboards, structures & worldgen from vanilla JSON; **Tier B green, Tier C ≥ 90% measured** | **gate met, scope open** | `tier-b-gate` passes with one named exception (raid/boss basics — this engine has no fight for them); `tier-coverage` measures **100.0%** item- and category-weighted, so the ≥90% half is met with room. Open *inside* the phase's own scope: the **application** of the remaining structure pieces (their registries and placement configs are carried; shipwrecks, swamp huts, igloos and buried treasure build (their chests and the monster rooms' chests/spawner now carry loot from all 71 generated structure container tables), the others do not); the carvers are applied and served, and every configured feature kind is now applied too — the two fossils landed in `world/worldgen_fossil.cpp`. Named in `docs/PHASE4.md` row by row and in `convo/request_All_carvers_and_structures.json`. |
 | 5 | this file | **started** | §4 below. |
 
 The honest reading: **4's gate is green, its scope is not closed**, and the open
@@ -114,7 +114,10 @@ the stationary split came from re-measuring it):
   join → configuration → play flow the wire tests use), holds them streaming
   movement at 20 Hz with keep-alives answered, and reports startup, join time,
   and the idle/loaded windows separately. `--generated <seed>`, `--world <dir>`,
-  `--mobs`, `--view-distance`, `--stationary`, `--engine`, `--json`.
+  `--mobs`, `--view-distance`, `--stationary`, `--engine`, `--json`. A run
+  stopped with Ctrl-C writes the window it measured up to the signal
+  (`"interrupted": true`, `"interrupted_after_s"`) instead of losing the record;
+  the process exits 130 after writing the record and the server log.
 * **`bench/botnet.py`** — the cheap bot driver (slice 1's second half, and the
   reason the baseline below was re-measured): one thread, one `selectors` loop,
   N non-blocking sockets, instead of one Python thread per bot. The threaded
@@ -305,6 +308,258 @@ The `--probe-period` comparability pair is the other half of the evidence: at 20
 bots and 8 s the same run reads 0.664 ms of tick work without probes and 0.639 ms
 with (the recorded no-probe row is 0.66 ms) — a 1 s probe per bot costs ~5% more
 packets and does not move the tick numbers.
+
+### The per-tier round trip: direct, BungeeCord, Velocity (28 Oct)
+
+**What item 6 had left.** Slice 2's table is one TCP tier: bots straight into
+the server. Item 7 put a live proxy in the tree (`tests/proxy_live.py`, the one
+`proxy-forward` runs the server behind), and the remaining ask was the same
+probe with that hop in it. `bench/soak.py` now takes
+`--proxy bungeecord|velocity`: the server is started with the matching flag
+(`--bungeecord`, or `--velocity-forwarding --velocity-secret`), the proxy is
+started in front of the listening port, every bot's handshake and play traffic
+crosses it, and the record's `proxy` block names the mode and both ports. The
+proxy's `--uuid-seed` gives each connection its own forwarded UUID, so twenty
+bots behind one proxy stay twenty players rather than twenty attempts to log in
+as one.
+
+**The measurement.** 20 moving bots, the void world, view distance 4, 20 s,
+1 probe/s/bot, three runs per tier, the order rotated each rep (direct →
+BungeeCord → Velocity, then BungeeCord → Velocity → direct, then Velocity →
+direct → BungeeCord) so an order effect would have to survive a rotation. All
+nine records are busy (CPU 26.8-49.4% idle, load 5.17-13.44); no absolute number
+is a quiet-box one, but the arms were taken minutes apart on the same box, and
+every run joined 20/20 with no failures.
+
+<!-- check:numbers
+bench/baseline/2026-10-28-i5-4570-20bots-loop-void-cluster-vd4-direct-latency-20s-r1.json
+bench/baseline/2026-10-28-i5-4570-20bots-loop-void-cluster-vd4-direct-latency-20s-r2.json
+bench/baseline/2026-10-28-i5-4570-20bots-loop-void-cluster-vd4-direct-latency-20s-r3.json
+bench/baseline/2026-10-28-i5-4570-20bots-loop-void-cluster-vd4-bungeecord-latency-20s-r1.json
+bench/baseline/2026-10-28-i5-4570-20bots-loop-void-cluster-vd4-bungeecord-latency-20s-r2.json
+bench/baseline/2026-10-28-i5-4570-20bots-loop-void-cluster-vd4-bungeecord-latency-20s-r3.json
+bench/baseline/2026-10-28-i5-4570-20bots-loop-void-cluster-vd4-velocity-latency-20s-r1.json
+bench/baseline/2026-10-28-i5-4570-20bots-loop-void-cluster-vd4-velocity-latency-20s-r2.json
+bench/baseline/2026-10-28-i5-4570-20bots-loop-void-cluster-vd4-velocity-latency-20s-r3.json
+-->
+
+| run | p50 | p90 | p99 | max | within 50 ms | probes | tick work |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| direct r1 | 1.23 ms | 4.07 ms | 8.66 ms | 10.19 ms | 100.0% | 400 | 0.36 ms |
+| direct r2 | 0.83 ms | 4.22 ms | 6.62 ms | 7.86 ms | 100.0% | 400 | 0.48 ms |
+| direct r3 | 0.95 ms | 5.57 ms | 10.00 ms | 13.78 ms | 100.0% | 400 | 0.50 ms |
+| bungeecord r1 | 1.61 ms | 6.45 ms | 13.91 ms | 22.31 ms | 100.0% | 400 | 0.37 ms |
+| bungeecord r2 | 1.60 ms | 7.52 ms | 14.38 ms | 15.26 ms | 100.0% | 400 | 0.54 ms |
+| bungeecord r3 | 1.86 ms | 15.37 ms | 31.72 ms | 37.42 ms | 100.0% | 400 | 0.86 ms |
+| velocity r1 | 1.75 ms | 9.88 ms | 15.20 ms | 17.42 ms | 100.0% | 400 | 0.53 ms |
+| velocity r2 | 3.16 ms | 11.83 ms | 15.66 ms | 18.07 ms | 100.0% | 417 | 0.55 ms |
+| velocity r3 | 1.71 ms | 11.76 ms | 17.27 ms | 22.76 ms | 100.0% | 403 | 0.43 ms |
+
+**What the hop costs.** Median p50 is 0.95 ms direct against **1.62** through
+the legacy proxy and **1.76** through Velocity; p90 4.22 → 7.52 → 11.76 ms; p99
+8.66 → 14.38 → 15.66 ms. The second TCP hop roughly doubles the median and adds
+5.7-7.0 ms at p99, which is the shape of a relay: one extra hop of scheduling on
+every round trip, a second socket and its relay in the tail, and the
+forwarding protocol's own handshake only at join. The two protocols are within
+each other's spread — the legacy arm's worst run (31.72 ms p99, 37.42 ms max at
+26.8% idle) sits outside Velocity's range in that direction, and Velocity's p50
+range (1.71-3.16) overlaps the legacy arm's (1.60-1.86). Every probe in every
+arm was inside the 50 ms target, and TPS is 20.006-20.024 with 0.36-0.86 ms of
+tick work on all nine: the hop is a latency cost, not a server cost.
+
+**Box and limits.** The proxy is the minimal Python one, running in the soak's
+own process, so the deltas are *that* proxy's relay cost sharing a box with the
+sim; a production Java proxy has its own. 20 movers is not the 200+ population
+item 6's target is stated at, and every run was busy. Read the table as the tier
+comparison it is, not as a proxy benchmark. These records predate the selector
+relay (the subsection below re-measures the hop after it): at 20 connections the
+relay has little to save, and a re-take in a busier window was not clean enough
+to replace them.
+
+### At 200 movers: the hop's price on a spread population (28 Oct)
+
+**The cluster cannot carry the question.** 200 clustered movers with *no proxy
+at all* read p50 470.8 ms and p99 1,477.6 ms, with 1.0% of probes inside the
+50 ms target
+(`bench/baseline/2026-10-28-i5-4570-200bots-loop-void-cluster-vd2-direct-latency-10s-r1.json`):
+at that population every mover is inside every other mover's 48-block range, so
+the fan-out is 200 viewers per movement packet and the queue is already seconds
+deep before any hop is added. A proxy arm in that layout would measure the queue,
+not the hop. The tier table therefore uses the spread layout — every mover 256
+blocks from every other, so no movement packet has a viewer — where the server is
+quiet enough for the hop to show.
+
+**The measurement.** 200 bots, void, view distance 2, spread 256, 10 s loaded
+window, 1 probe/s/bot, two bot processes (the Python driver, not the server, is
+what 200 spread clients would otherwise cap), three runs per tier with the order
+rotated each rep. Every run is busy (CPU 18.5-52.7% idle, load 8.38-20.01), so
+only the tier comparison is read. All nine joined 200/200 with no failures; every
+run exited 0.
+
+<!-- check:numbers
+bench/baseline/2026-10-28-i5-4570-200bots-loop-void-spread256-vd2-direct-selectors-latency-10s-r1.json
+bench/baseline/2026-10-28-i5-4570-200bots-loop-void-spread256-vd2-direct-selectors-latency-10s-r2.json
+bench/baseline/2026-10-28-i5-4570-200bots-loop-void-spread256-vd2-direct-selectors-latency-10s-r3.json
+bench/baseline/2026-10-28-i5-4570-200bots-loop-void-spread256-vd2-bungeecord-selectors-latency-10s-r1.json
+bench/baseline/2026-10-28-i5-4570-200bots-loop-void-spread256-vd2-bungeecord-selectors-latency-10s-r2.json
+bench/baseline/2026-10-28-i5-4570-200bots-loop-void-spread256-vd2-bungeecord-selectors-latency-10s-r3.json
+bench/baseline/2026-10-28-i5-4570-200bots-loop-void-spread256-vd2-velocity-selectors-latency-10s-r1.json
+bench/baseline/2026-10-28-i5-4570-200bots-loop-void-spread256-vd2-velocity-selectors-latency-10s-r2.json
+bench/baseline/2026-10-28-i5-4570-200bots-loop-void-spread256-vd2-velocity-selectors-latency-10s-r3.json
+-->
+
+| run | p50 | p90 | p99 | max | within 50 ms | probes | tick work |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| direct r1 | 5.01 ms | 16.63 ms | 30.57 ms | 30.97 ms | 100.0% | 1900 | 9.15 ms |
+| direct r2 | 4.43 ms | 6.65 ms | 11.27 ms | 11.95 ms | 100.0% | 2000 | 7.70 ms |
+| direct r3 | 5.43 ms | 14.34 ms | 16.27 ms | 16.98 ms | 100.0% | 1900 | 9.27 ms |
+| bungeecord r1 | 10.08 ms | 23.90 ms | 40.69 ms | 41.38 ms | 100.0% | 2000 | 8.56 ms |
+| bungeecord r2 | 8.15 ms | 18.83 ms | 83.05 ms | 83.99 ms | 95.7% | 2000 | 7.91 ms |
+| bungeecord r3 | 6.92 ms | 15.34 ms | 39.80 ms | 40.26 ms | 100.0% | 2000 | 8.25 ms |
+| velocity r1 | 10.86 ms | 23.17 ms | 65.11 ms | 65.83 ms | 95.0% | 2000 | 9.11 ms |
+| velocity r2 | 8.16 ms | 15.46 ms | 26.97 ms | 27.44 ms | 100.0% | 2000 | 7.41 ms |
+| velocity r3 | 7.72 ms | 16.48 ms | 39.16 ms | 46.33 ms | 100.0% | 2000 | 8.55 ms |
+
+**The hop's median roughly halves once its relay is not threads.** Median p50 is 5.01 ms
+direct, **8.15** through BungeeCord and **8.16** through Velocity; p90 14.34 →
+18.83 → 16.48 ms; p99 16.27 → 40.69 → 39.16 ms. That is +3.1 ms at the median,
+versus the +6.5 ms this same layout measured with the earlier proxy, whose relay
+was two blocking threads per connection — 400 of them at this population. That
+matrix read 6.20 ms direct, 12.75 legacy and 12.87 Velocity at p50 (its nine
+records are these filenames without `-selectors`; e.g.
+[direct](bench/baseline/2026-10-28-i5-4570-200bots-loop-void-spread256-vd2-direct-latency-10s-r1.json),
+[legacy](bench/baseline/2026-10-28-i5-4570-200bots-loop-void-spread256-vd2-bungeecord-latency-10s-r1.json),
+[Velocity](bench/baseline/2026-10-28-i5-4570-200bots-loop-void-spread256-vd2-velocity-latency-10s-r1.json)).
+The per-rep paired deltas narrow it: median 3.72 ms legacy and 3.73 ms Velocity,
+against 6.55 and 5.51 before. The direct arm itself moved 6.20 → 5.01 with no
+code change, so part of the absolute drop is a quieter box, and contention can
+hit an extra hop harder than a direct one: this is a before/after on a shared box,
+not a controlled A/B. What it supports is the direction and the size — the relay's
+median cost fell from ~6.5 to ~3.7 ms — not a decimal.
+
+**The tail did not follow the median.** p99 is 40.69 ms legacy and 39.16 ms
+Velocity — essentially the legacy arm's 41.72 and better than Velocity's 53.68
+before, but still ~40 ms against direct's 16.27. Halving the median by removing
+400 threads left the tail where it was, so thread count was not what made it;
+the diagnostic below locates what did: the relay serves each tick's ready set
+one connection at a time, and the last probe in a 200-connection burst waits for
+the rest of the set. What did improve is how much of
+each distribution is inside the target: all six proxy runs keep at least 95.0%
+of probes under 50 ms (two at 95.0-95.7%), where three of six fell to 90.5-95.1%
+with the thread relay. TPS is 20.019-20.146 with 7.41-9.27 ms of tick work, so
+none of it is the server. The two protocols remain within each other's spread
+at p50 (8.15 against 8.16).
+
+**What changed in the proxy.** `tests/proxy_live.py` now runs one `selectors`
+loop for every session instead of two blocking relay threads per connection. The
+handshake — and, for Velocity, the login plugin exchange — still runs on a
+short-lived per-connection thread, because it is a stateful conversation with two
+endpoints; once login is past, both sockets go non-blocking to the loop with a
+per-peer outbox and write interest, so a socket that backs up does not stall the
+others. 200 clients are 400 registered sockets on one loop rather than 400
+threads, and the `proxy-forward` ctest pins the loop independently of the server:
+three concurrent echo sessions both ways, a fourth connecting and closing at once,
+then the two forwarding protocols as before.
+
+**Box and limits.** The proxy is the minimal Python one, running in the soak's
+own process, so the deltas are *that* proxy's relay cost sharing a box with the
+sim; a production Java proxy has its own. All nine runs are busy, so read the
+paired deltas and the direction rather than the absolute milliseconds. Spread 200
+is the layout that makes the hop measurable; the clustered 200 case above is
+measured too, and it says the queue there is the fan-out's.
+
+### Where the hop's 200-mover tail comes from (28 Oct, diagnostic)
+
+**What was traced.** A one-off instrumented copy of the proxy (not committed, not
+a baseline record) recorded, per `select` return, the ready-set size and each
+event's dispatch gap, and per `recv`/`send` its service time; the numbers below
+are filtered to the 10 s loaded window of a 200-bot spread run. Two moving traces
+were taken, one at 37.2% idle and one at 22.5%, plus a stationary control on the
+same box.
+
+**The relay wakes with a tick, not a packet.** In the 37.2%-idle window the
+ready-set was p50 26 sockets, p90 99, p99 200, max 300: every bot's 20 Hz
+movement flush (three packets) lands in the same few milliseconds, and the
+server's tick sends its clientbound work in the same burst. The loop serves that set one event at a time.
+Handling one event costs 0.044 ms at p50 and 0.109 at p90, so a 200-event set is
+~20 ms of serial work, and the last probe in it waits for the other 199 to be
+relayed first. In that trace the batch's own service was p99 20.36 ms and the
+dispatch gap p99 16.90 ms, against a probe p99 of 27.02 ms; in the 22.5%-idle
+trace the dispatch p99 was 27.90 ms and the probe p99 91.35 ms. Per-event work is
+not the problem — `recv` is p99 0.499 ms and `send` p99 0.301 ms in the clean
+trace — the queue is.
+
+**Threads did not remove it because the GIL was the same queue.** The old relay
+woke one thread per direction on the same burst, and Python could still run only
+one of them at a time. The selector loop runs the same set one at a time on one
+thread. The batch is the population's tick alignment; that is why the thread
+relay's p99 and the selector relay's sat at the same ~40 ms.
+
+**Not Nagle.** An echo hop (200 sessions, a 64 KiB frame every 2 s per session,
+1 Hz probe) with and without `TCP_NODELAY` on the relay's sockets read p99 22.6 ms
+without and 32.9 ms with — inside that bench's run-to-run spread and in the wrong
+direction, while per-message service stayed in the tens of microseconds. Delayed
+ACK is not what the tail is.
+
+**The probe path has a tail of its own.** With the same 200 bots stationary — no
+movement burst, so the relay's dispatch p99 fell to 3.15 ms and its batch p50 to 1
+— the probe still read p50 28.35 ms and p99 89.66 through the proxy, and p50
+24.83 / p99 44.47 direct. That is the probe's own path: the server and the bot
+workers appear to add most of a tick's quantization whether or not a hop exists. What the
+hop adds when the population moves is the serialization above, which is
+consistent with the ~+24 ms the table's p99 shows over direct.
+
+**Reading the table.** The proxy arm's p99 at 200 is the harness relay's serial
+work on the tick burst, on top of the probe path's own tail — not a server cost,
+and not a property a production Java proxy would necessarily share. The arm's p50
+and p90 are the hop's numbers; measuring its p99 below ~40 ms at this population
+needs the ready set split, either over several relay loops or by a real proxy.
+The harness now has the first: `tests/proxy_live.py` spreads handed-off sessions
+over `--relay-loops N` selector loops, each with its own selector, wake socket
+and session table; `bench/soak.py --proxy ... --relay-loops N` passes it through
+and names the count in the record's `proxy` block, and ctest `proxy-forward`
+relays the same echo traffic through one loop and through three. What the split
+buys is **not** assumed — CPython's GIL still runs one loop at a time, so this
+bounds each loop's ready-set queue instead of adding CPU.The 200-mover p99 re-take with it is still owed, and still wants a quiet box.
+
+### The relay split, measured (28 Oct): what four loops buy at 200 movers
+
+The re-take the diagnostic asked for, on the arm it named: the same 200 spread
+movers (256 blocks apart, vd2, void, 10 s, one probe a second), two driver
+processes, one run per arm — `direct` as the control, then each proxy at
+`--relay-loops 1` and at `--relay-loops 4`. It is not a quiet box either: the
+records read load 3.1-4.9 and 72-83% CPU idle, and every one is stamped busy.
+
+<!-- check:numbers
+bench/baseline/2026-10-28-i5-4570-200bots-loop-void-spread256-vd2-direct-mp2-latency-10s.json
+bench/baseline/2026-10-28-i5-4570-200bots-loop-void-spread256-vd2-bungeecord-loops1-latency-10s.json
+bench/baseline/2026-10-28-i5-4570-200bots-loop-void-spread256-vd2-bungeecord-loops4-latency-10s.json
+bench/baseline/2026-10-28-i5-4570-200bots-loop-void-spread256-vd2-velocity-loops1-latency-10s.json
+bench/baseline/2026-10-28-i5-4570-200bots-loop-void-spread256-vd2-velocity-loops4-latency-10s.json
+-->
+
+| arm | p50 | p90 | p99 | max | within 50 ms | probes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| direct | 3.23 ms | 12.70 ms | 18.88 ms | 19.65 ms | 100.0% | 1994 |
+| BungeeCord, 1 loop | 4.66 ms | 13.83 ms | 21.27 ms | 21.65 ms | 100.0% | 1963 |
+| BungeeCord, 4 loops | 4.71 ms | 12.97 ms | 20.01 ms | 36.98 ms | 100.0% | 1932 |
+| Velocity, 1 loop | 4.87 ms | 16.67 ms | 25.04 ms | 26.93 ms | 100.0% | 2000 |
+| Velocity, 4 loops | 6.22 ms | 9.18 ms | 13.88 ms | 14.30 ms | 100.0% | 1992 |
+
+**The 40 ms tail did not follow the loop count, and most of it was the box.**
+At this load the *one-loop* arms read p99 21.27 ms (legacy) and 25.04 ms
+(Velocity), against the 40.69/39.16 the selectors matrix measured at load
+8-20; the same relay, the same population, less ambient. Splitting the ready
+set over four loops halved Velocity's tail — p99 25.04 -> 13.88 ms, p90
+16.67 -> 9.18 ms — but *raised* its median (4.87 -> 6.22 ms) and left legacy
+where it was (21.27 -> 20.01 ms p99, 4.66 -> 4.71 ms p50). Every one of the
+1,992-2,000 probes in every arm landed inside 50 ms, so the target is met
+regardless; what the split changes is the shape of the top decile. One run per
+arm, and the legacy pair's own tick work differing 6.626 -> 10.436 ms between
+the two runs, say this is not a controlled A/B: the honest reading is that the ready-set
+split is a *possible* tail bound, not a measured one, and the earlier
+attribution of the 40 ms p99 to the serial ready set is weakened by a one-loop
+arm reading half that on a quieter box.
 
 ### Interest management (landed): a mover only reaches the viewers that can see it (item 3, the cheaper half)
 
@@ -1154,13 +1409,26 @@ the heap, and the page is gone again once both slots are freed; a host running
 
 The measurement itself is a test now, not only a table: `ctest light-pool-leave`
 (`tests/light_pool_leave_test.py`) runs both arms of a small cell — four bots, the
-store capped at 256 so both release the same 192 — and fails when the pooled arm
-does not end at least `--min-advantage-mb` below the heap (0.0 by default: the
-pool may not end higher, which is the property the knob exists for). It skips
-(77) when the store never filled, so a loaded box is not a red suite. It cannot
-see a *content* regression: the 18 Oct wash above shrank the advantage without
-changing what the pool returns, so this gate is a floor under the knob, not a
-guard on the cell.
+store capped at 256 so both release the same 192 — and gates the pool's *own*
+accounting across the release. The line after each pass (`light pool: N MB in P
+pages (2 arrays per page; B before the release)`) carries the pages the pool had
+booked when the pass started and what it still holds, so the test asserts that
+releasing 192 of 256 columns gives back at least a quarter of them. Two repeats on
+this box (four bots, load 34-36 on four cores) read **225 → 59 pages (166
+returned, 74%)** and **254 → 94 pages (160 returned, 63%)**: the release returns
+~160 pages however many the fill happened to book, which is the mechanism's own
+number and not the process's. It fails, rather than skipping, when the
+store never filled or the pooled arm logged no release pass: those runs cannot
+make the claim, and the failure says to re-run on a quieter box. There is no skip
+code under this test, so it cannot drop out of the suite silently. The cell
+prints both arms' RSS, level and return, but does not gate on them: the pool
+holds ~1 MB of a ~45 MB process here, and what an arm returns across the window
+is the page allocator's column buffers and the malloc relief a pass runs, which
+swung 0.0, 5.2 and 12.9 MB across the same runs while the page return held — a
+band on that number would pass or fail for reasons that are not the pool. What
+the cell cannot see is a *content* regression: the 18 Oct wash above shrank how
+many arrays a released column carries without changing that the pool returns
+them.
 
 **The host knob, and where it is visible.** `PLUSMC_CHUNK_BUDGET_COLUMNS` and
 `PLUSMC_CHUNK_BUDGET_MB` (whole MiB; 0 on either side means that side is
@@ -1296,10 +1564,114 @@ records quoted above are from 15 Oct and carry `load_avg_1m` only.
   the memory figures are the store's own accounting plus mach RSS and are the
   comparison this file's §5 rule allows (two arms on one box, one binary).
 
-**What is still not established**: hours of soak (the 20-minute flat window is
-not a day), and Linux — the RSS reader's `/proc/self/statm` path is still
-item 9's. The unit-sized arms remain what pins the *rules*; the two cells above
-are what show the rules at scale.
+**What is still not established**: a *day* of soak (the longest cells here are
+10,800 s — the three-hour void cell below and its generated counterpart), and
+Linux — the RSS reader and one 20-mover scene have run there (§4, "The same
+scene on Linux"), but the 200-mover table, the proxy tiers and the long soaks
+are still macOS-only. The unit-sized arms remain what pins the *rules*; the
+3 h cells are what show the rules at scale.
+
+### Three hours in one process (28 Oct): ten thousand windows, and no creep
+
+The duration half of item 4, taken on the same layout the 20-minute cell used:
+20 stationary bots, spread 256, vd8, the void world, one connection for the
+whole run.
+
+<!-- check:numbers
+bench/baseline/2026-10-28-i5-4570-20bots-loop-void-spread256-vd8-3h.json
+-->
+
+| 3 h cell | value |
+| --- | --- |
+| 20 bots, void, spread 256, vd8, 10,800 s | 10,490 windows, 20 players (min = max), TPS 19.996 avg / 5.96 min, work 7.199 ms avg (15.56 peak avg, 151.26 max), 5,265 distinct chunks / 11,236 sends, RSS 5.9 -> 50.7 MB (peak 97.5), 43.3 at close -> 50.7 after 30 s, join 0.16 s |
+
+**No creep over three hours.** The last RSS sample is 50.7 MB and the peak is
+97.5 MB, so the high-water mark was set early (the store's 5,265-column fill)
+and the process ended well inside it. The server spent 2,375.925 s of CPU over
+10,800 s of wall time — 22% of a core, which is the 14.4% busy average plus the
+chunk work the metric does not carry. TPS averaged 19.996 with 20/20 players in
+every one of the 10,490 windows; the 5.96 minimum is one window, and the work
+max (151.26 ms) is the same kind of transient the 20-minute cell saw.
+
+**The release had nothing to give back here, and the numbers say why.** The
+store's 5,265 distinct chunks are void columns, and the packed cell container
+prices them at roughly 10 KB each: the last sample is 50.7 MB against the
+15 Oct record's 937 MiB for the *same wire* (5,265 distinct, 11,236 packets).
+That is not a duration effect — the tree changed under it (the packed cells and
+the light slabs landed after the 15 Oct cell) — so the two are not a before/after
+of anything; what the pair shows is that the 20-minute cell's memory figures
+were dominated by a store shape this tree no longer has, and that a three-hour
+run of the same scene sits flat at a tenth of it. At close the process read
+43.3 MB and 30 s later 50.7 MB: with so little resident there was nothing for
+the release to return, and macOS keeps what it did map.
+
+**Still a busy box, and the record says so.** The gate read 60.7% idle at load
+4.25 against its 85%/2.0 floors (the session's own desktop and a sibling
+workload shared the four cores), so this is a three-hour *duration* result, not
+a quiet-box absolute. What it does establish is the first one: item 4's "hours,
+not seconds" now has 10,800 measured seconds in one process, with no upward
+RSS trend.
+
+### Three hours in a generated world (29 Oct): the memory stays flat, the tick does not
+
+Item 4's other half, on the same binary (`c50d61dd…`) and the same layout as the
+void cell above, with `--worldgen 42` instead of the void column. It answers the
+duration question the same way — no creep over 10,800 s — and it answers a
+question the void cell could not: what the population costs when the columns are
+generated terrain rather than air.
+
+<!-- check:numbers
+bench/baseline/2026-10-28-i5-4570-20bots-loop-void-spread256-vd8-3h.json
+bench/baseline/2026-10-29-i5-4570-20bots-loop-generated42-spread256-vd8-3h.json
+-->
+| 3 h cell (20 bots, stationary, spread 256, vd8) | windows | TPS avg / min | work avg / avg peak / worst avg ms | chunks distinct / sends | RSS first → last (peak) MB | columns / fill s | idle / load before → after |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| void (28 Oct) | 10,490 | 19.996 / 5.96 | 7.199 / 15.56 / 151.26 | 5,265 / 11,236 | 5.9 → 50.7 (97.5) | 5,323 / 8.46 | 60.69% / 4.25 → 3.26 |
+| generated 42 (29 Oct) | 10,045 | 16.07 / 1.59 | 60.44 / 76.69 / 546.81 | 3,938 / 9,762 | 14.9 → 180.1 (229.4) | 6,908 / 860.23 | 66.95% / 6.39 → 5.53 |
+
+**The memory half passes, and the store's own gauges say why.** The first RSS
+sample is 14.9 MB, the peak 229.4 MB, and the last 180.1 MB: the high-water mark
+was set while the 6,908 columns were being built, and the run ended below it.
+The `world` gauge shows the same shape from the store's side — it fills to the
+4,096-column budget and a 146 MB estimate at its maximum, and the last sample is
+411 columns / 18.4 MB — so this is not a process that slowly accumulates. At 58
+KB of RSS per distinct chunk (the void cell's peak was 18.5 KB), the generated
+column is the bigger object, and three hours of it is flat.
+
+**The fill is the difference in kind.** The void world built its 5,323 columns in
+8.46 s (629.53/s, 814.76 per CPU second); the generated world built 6,908 in
+860.23 s (8.03/s, 4.77 per CPU second), spending 1,449.55 s of CPU on the fill.
+A full column is roughly 170 times the CPU of a void column, and that is before
+the per-chunk simulation it then carries every tick.
+
+**The tick is the limit, and it is steady rather than a fill transient.** The
+loaded average is 60.44 ms of work per tick — 120.9% of the 50 ms tick — and
+16.07 TPS, with every one of the 10,045 windows at 20/20 players and 0.741
+resyncs a window on average. The quietest window still reads 22.82 ms (45.6% full), so
+the scene does reach 20 TPS at its best; the average is what the extra 5,000-odd
+generated columns cost. The same binary held 20 TPS and 7.199 ms on the void
+scene: the 8.4x gap is the generated columns' per-chunk work (random ticks and
+the rest of the block passes the void columns have nothing to do), not the wire —
+the loaded traffic was 205,021 packets in 10,799.6 s, less than a packet per bot
+per second. The 20 TPS of the void 3 h cell was a property of the void, not of
+20 spread players. A 20 s clustered control on this world type (60 bots, 322
+distinct chunks, 28 Oct) held 19.658 TPS, so it is the spread view, not the
+generator, that the tick is paying for.
+
+**The view is not fully streamed, and the record says so.** The driver saw 3,938
+distinct chunk keys, not the 5,265 the layout's grid implies: the fill took 860 s
+while the bots joined in 0.12 s and then stood still, so the columns generated
+after their view was requested were never asked for again. The 9,762 sends with
+592.3 MB of bodies are the work the wire did do; the cell's tick and memory
+figures are for a view that was 75% delivered. The void cell delivered all
+5,265, which is why its chunk count is the layout's own.
+
+**What it opens.** The generated spread scene is the one the region scheduler's
+lanes have not been measured on: this run used the defaults (8-chunk regions,
+three lanes on this four-core box), and `PLUSMC_TICK_REGIONS=0` (the serial
+control) against more lanes is the arm that would say where the 60 ms goes. That
+is an item-3 measurement now, not an item-4 one; what item 4 owed — hours in one
+process, on generated terrain, with the memory line flat — is here.
 
 ### Backups (landed): snapshots, rotation, and the restore drill (ordered item 8)
 
@@ -1392,7 +1764,10 @@ rather than a second parser of it.
   line already had), a restart appends rather than truncates, the file and the
   log carry the *same number of windows* with field-for-field equal values, and
   both refusals — a missing directory, and a directory given as the path — fail
-  the start.
+  the start. The shutdown report is skipped when the window in flight holds no
+  tick (the loop can stop between an interval report and the next tick), so the
+  last record a host reads is always a real window rather than an empty tail
+  with `tps=0.00`.
 
 ### A host-facing restore command and the published schema (landed): item 8's remainder
 
@@ -1476,10 +1851,16 @@ decision, and all three are in the tree:
   reason the config validator refuses `--velocity-forwarding` without a secret
   and warns when forwarding is enabled alongside `online-mode=true` (the proxy
   authenticates the client; the proxy->backend link is plain).
-* The forwarded client address is kept and logged (`forwarded by BungeeCord from
-  <ip>`), so a host's log shows the real client instead of the proxy. It is not
-  plumbed anywhere else yet, because there is no ban list or connection HUD here
-  to consume it.
+* The forwarded client address follows the session. The login line names it
+  (`forwarded by BungeeCord from <ip>`), and the join and disconnect lines carry
+  it too (`joined the game (entity N, from <ip>)`, `disconnected (from <ip>)`),
+  so an operator's log correlates the whole connection with the client behind
+  the proxy rather than showing it once at login and the proxy's address after.
+  A direct connection has no forwarded address and keeps the old lines
+  unchanged. `tests/proxy_join_test.py` (ctest `proxy-join`) is the lock: it
+  full-joins through the live proxy with a forwarded address distinct from the
+  proxy's own socket peer (203.0.113.7 against 127.0.0.1) and asserts all three
+  lines name the forwarded one.
 
 `tests/proxy_forward_test.py` (ctest `proxy-forward`) drives a raw client
 through both protocols: the legacy substitution of UUID and properties, the same
@@ -1492,11 +1873,20 @@ session — in the legacy arm with the handshake deliberately written in two
 pieces a few tens of milliseconds apart, so a reader that assumes one read per
 handshake is caught rather than excused, and in the Velocity arm with the proxy
 answering the signed request itself (the name it authenticates replaces the one
-Login Start claims). Both proxy mutations are red-checked: dropping the
-forwarded UUID, and signing with the wrong secret, each fail the test. What is
-*not* here: the forwarded address in any ops surface, and Velocity forwarding
-versions above 1 — the 1.19+ chat-signing key fields are not modelled, so this
-server advertises version 1 and refuses anything newer.
+Login Start claims). Since the relay became a `selectors` loop, the test
+also pins the relay on its own: three concurrent echo sessions both ways, and a
+fourth that connects and closes at once, through one proxy — once with one loop
+and once with three, where the pairs must also be spread over more than one loop
+(`_RelayLoop.handoffs`), so a split that silently funnelled everything to one
+loop cannot pass as the multi-loop arm (verified red: forcing every handoff to
+loop 0 trips the spread assertion). Both proxy
+mutations are red-checked: dropping the
+forwarded UUID, and signing with the wrong secret, each fail the test. The
+address's own end-to-end arm is `tests/proxy_join_test.py`: a full join through
+the live proxy, asserting the login, join and disconnect lines all name the
+forwarded address and none the proxy's peer. What is *not* here: Velocity
+forwarding versions above 1 — the 1.19+ chat-signing key fields are not
+modelled, so this server advertises version 1 and refuses anything newer.
 
 ### The 200+ soak and the cluster-vs-spread curve (landed): ordered item 2
 
@@ -1551,6 +1941,33 @@ records marked busy,
 so the floor those records' traffic columns carry is now a measurable number
 rather than a ceiling. The stationary point is stable across the
 two load levels and is what §8's "200+ players simulated" gets to stand on.
+
+**Re-cut on this tree (28 Oct), and two of its numbers were the harness.** With
+two driver processes the join is the cheap part it should be — **4.99 s** for
+200 clients, 57,800 chunk sends / 2,909 MB of bodies / 289 distinct columns —
+and the 45 s window after it reads **0.516 ms of work per tick** (peak average
+2.997 ms, max 10.611), 20.005 TPS, 0 resync, RSS 5.9 -> 38.2 MB (peak 218.2
+while the 2.9 GB burst was in flight). The earlier 4.37 ms was taken with one
+driver process, whose join took 37.8 s: that window was still draining the
+chunk burst, which is exactly what its 120 ms peak said. The steady-state
+number is the half-millisecond one; the 4.37 was a join transient priced as a
+tick.
+
+The paired mover curve had to be re-cut too, because the engine under it
+changed: the 14 Oct pair's 118.9 / 35.3 ms was the tick paying the fan-out,
+before the per-connection write path and the tracking gate. The same scene
+(`--relayout 256 --prewarm`, vd2, 10 s per arm, two drivers, join 5.7 s) now
+reads **7.454 ms clustered** (TPS 21.824) against **7.287 ms spread** (TPS
+20.134) — a 1.02x tick difference, not 3.4x. The fan-out is still there and
+still large: the clustered window carries **4,187,911 clientbound packets**
+(2,094 a second per bot) against the spread window's **2,000** (1 a second per
+bot), on the same 5,000 distinct chunks. It just does not run on the tick any
+more, which is the write-path slice's result seen from the workload that
+motivated it. The pair's RSS peak is 374.8 MB and its last sample 94.9 MB for
+those 5,000 chunks, so the 14 Oct pair's 2.2 GB is not this tree's per-view
+cost either (the packed cell container and the budget did that). Both arms
+are plainly busy — load 3.08 -> 12.8, 82.6% idle — so the ratio is the number
+to read, not the absolute milliseconds.
 
 ### The load harness found a real crash: shutdown with players connected (landed)
 
@@ -1610,7 +2027,8 @@ has to wait for the rest of the world to finish.
   class Pumpkin's regions use), mapped by floor division so chunk -1 belongs to
   region -1. A unit of work belongs to the region that owns the chunk it touches:
   a scheduled block tick, a fluid tick, a random-tick sample, a precipitation
-  sample, a mob.
+  sample, a relight, a mob, an orb, a dropped stack, a thrown bottle or cloud, an
+  arrow or a primed TNT.
 * **The lanes are static.** Region `i` of the sorted region set runs on lane
   `i % lanes`, where `lanes` is `PLUSMC_TICK_THREADS` (default: cores - 1, and
   one lane means "run inline on the tick thread" — the same code path, not a
@@ -1658,8 +2076,9 @@ has to wait for the rest of the world to finish.
   never drew the same numbers twice, and a lane pool would have made a region's
   draws depend on *which* lane happened to run it. Each region's streams now
   seed from `splitmix64(region, tick)` (`region_tick_seed`), so a region's random
-  ticks, precipitation samples and mob AI are a function of the region and the
-  tick alone — reproducible across runs, in a way the serial tick never was.
+  ticks, precipitation samples, mob AI and projectiles' critical/`startFalling`
+  draws are a function of the region and the tick alone — reproducible across
+  runs, in a way the serial tick never was.
 * **Mob ownership is a cluster, not a square.** A mob's in-tick reads of another
   mob are `BreedGoal`'s stored partner, `FollowParentGoal`'s stored parent, and
   `BreedGoal.canUse`'s eight-block scan for a mate — that last one the only read
@@ -1683,13 +2102,44 @@ has to wait for the rest of the world to finish.
   one tick — a fire spreading into the next chunk, a leaf's neighbour notice, a
   blast: it lands atomically under the world's own lock, so whether the
   neighbouring region sampled that cell before or after it is timing-dependent.
-  That residue is §5's, and it is bounded by the region.
-* **What is deliberately *not* region-owned yet.** The orb, dropped-item, potion,
-  projectile and primed-TNT passes, the natural-spawn pass, the weather *cycle*
-  (one household's state and three broadcasts) and the light drain stay on the
-  tick thread: they are the tick's serial commit points, and each of them reads
-  or writes global state that no region owns. They are the next slice of item 3,
-  not an oversight — the scheduler is the shape they plug into.
+  An arrow's hit is the same case one layer up: the damage lands under
+  `g_mobs_mutex` and the hit's packets go out from the lane that landed it, so
+  two arrows into one victim in one tick resolve in lane order rather than in
+  population order. That residue is §5's, and it is bounded by the region.
+* **Every population that owns a registry is sliced, not just the mobs.**
+  Experience orbs and dropped items are partitioned by their own merge coupling:
+  the orb scan's box-inflated reach and `ItemEntity.mergeWithNeighbours`'s
+  `(0.5, 0, 0.5)` inflation are what the partition unions, bucketed by chunk, so
+  a pair that could merge at tick start is never split by a region edge. Thrown
+  potions and their clouds, arrows and the three thrown items, and primed TNT
+  need no coupling — each reads blocks and the environment's target snapshot and
+  reports its impact or blast to the serial merge. The slicer itself
+  (`src/sim/region_entities.h`: `EntityClusters`, `make_entity_slice_plan`,
+  `restore_entity_slices`) is shared, and ctest `region-entities` pins it: every
+  entity exactly once, a coupled pair never split, the slice list in canonical
+  order, and the restore an identity for a tick that removed nothing and exactly
+  the erased entities otherwise. Each pass's per-slice reports merge in region
+  order, which is what makes a batch's packet order, and the order a batch's
+  blasts are applied in, a property of the population rather than of a lane. The
+  projectiles' two draws (the critical roll, `startFalling`'s per-axis scales)
+  come from the region's stream, so their flight is lane-count-independent like
+  the mobs' AI.
+* **The light drain's budget is two lanes' worth.** `tick_light` takes its
+  `kLightChunksPerTick` chunks in the pending set's `(cx, cz)` order, relights
+  each on the lane owning its region (a relight is a pure function of the 3x3
+  blocks around its centre and writes only the centre's light, so neighbours are
+  independent), then sends the packets in that same order after the phase. What
+  it does not change is the budget: two chunks a tick, still.
+* **What is deliberately *not* region-owned, and why.** The natural-spawn pass
+  stays on the tick thread because it reads and *updates* one `SpawnState`: its
+  per-category counts and potential-energy charges are running totals every
+  candidate chunk answers against, so a per-region copy would let each region
+  spend the whole cap and the merge could not put the cap back — the pass's
+  outcome is a function of the chunk order vanilla walks. The weather *cycle* is
+  one household's state and three whole-level broadcasts (its expensive half,
+  the per-chunk precipitation sample, is region-owned), and the furnace/brewing
+  loop is one shared live-container list. Those are serial commit points, not
+  omissions.
 * **One shared win, in both arms.** The chunk-owned passes both walk the same
   view square, and building it (reserve + copy + sort + dedupe of *players x
   (2d+1)^2* coordinates: 17,340 entries at 60 players) was most of a void-world
@@ -1723,6 +2173,29 @@ split can pay — many players in a generated world, and a large mob population 
 are exactly the ones this box could not take a quiet measurement of (the
 generated arm's loaded window never reached 15 TPS at load 17-39); they are
 recorded as not measured rather than as a win.
+
+**The generated arm, with the drain kept out of the window (28 Oct).** The
+first attempt at this cell had no settle beyond the stream, so its 8 s window
+was the light drain of the just-sent columns, not the steady tick (218 ms of
+work, 11.7 TPS, and the harness's "sim is the limit" note). Holding 30 s after
+the join and measuring 20 s of steady state gives a readable cell at 60
+stationary bots, generated seed 42, vd8, 322 distinct columns delivered:
+
+| arm (`60 bots`, generated 42, vd8, 30 s settle, 20 s) | windows | work avg | work peak avg | TPS avg | TPS min |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `PLUSMC_TICK_REGIONS=0` (serial) | 20 | 19.93 ms | 40.622 ms | 19.658 | 13.94 |
+| `PLUSMC_TICK_REGIONS=8`, 1 lane | 20 | 20.60 ms | 40.748 ms | 19.653 | 12.99 |
+| `PLUSMC_TICK_REGIONS=8`, 3 lanes | 19 | 21.48 ms | 43.332 ms | 19.738 | 15.41 |
+
+The steady tick is 19.93 ms of a 50 ms budget — the first generated-world cell
+this file has that holds 20 TPS with 60 players — and the split is a *cost*
+there too: 0.7 ms at one lane and 1.6 ms at three, with the barrier and the
+store mutex again outweighing the chunk-owned work. That is the same verdict
+the void cell reached at load 55-78, now on the configuration that cell could
+not reach: not a win, and not because the box was busy. The records are the
+`...-generated42-vd8-regions-{off,1lane,3lane}-20s.json` cells, taken at load
+3.0-4.2 and 78-82% idle, and each is stamped busy by the gate's 2.5 load /
+80% idle floor.
 
 **Reproduce it.**
 
@@ -1829,7 +2302,10 @@ fails on `frame_share_min` with `only 0.0% of chunk sends were served from a
 shared compressed frame`. A missing vanilla data root **skips** (exit 77, ctest
 reports it as skipped) because a client cannot join without the client config
 assets; the first version of this gate "passed" 0-of-16 joins against an absent
-root and that is recorded here as the reason the skip exists.
+root and that is recorded here as the reason the skip exists. A box too loaded
+for sixteen clients to join is not that case: once the data root is present,
+that run fails rather than skipping, so a loaded runner is a red gate to redo
+rather than a quiet pass.
 
 **What it still does not claim:** a calibrated mover curve. Turning "118.9 ms at
 200 clustered movers" into a threshold still needs a quiet box and a baseline cut
@@ -1858,6 +2334,24 @@ rearranged, and both checked for *identical simulation* before they were kept.
    the slot and says whether the search had reached it, so an expansion is one
    walk (the caller skips the write when a cheaper path already owns the cell).
    The growth check moved with it and is unchanged in effect.
+3. **The two animal scans are box queries again, not population scans.**
+   `BreedGoal.getFreePartner` and `FollowParentGoal.canUse` are
+   `level.getEntitiesOfClass` in vanilla, answered from the level's *sectioned*
+   entity storage; the port read every mob for each query. The second is the
+   expensive one: `FollowParentGoal` drops the parent as soon as it walks inside
+   three blocks, then has to find it again on the next full selector tick, so a
+   pen of babies and parents re-scans the population every other tick. `MobGrid`
+   (`src/world/mob.cpp`) buckets the population into 8-block cells once per
+   `tick_mobs` call — a counting sort over reused vectors, so the steady state
+   allocates nothing — and answers the same query from the buckets it touches.
+   The candidate *order* changes, so both scans now resolve a tie the way the old
+   loop did: on the later population index.   Below 80 mobs the grid is not built
+   at all (the linear scan is cheaper than the rebuild, and it is the exact
+   live-position scan the digest corpus pins) — and a build with
+   `PLUSMC_MOB_GRID_OFF` asks for that scan at any population, which is the A/B
+   arm below; above it the query is widened a block, because the buckets hold
+   the positions from the start of the tick and a candidate that walks into
+   range mid-tick is found on the next one.
 
 **Equality first.** A deterministic harness ticks the probe's `follow` scene and
 hashes every mob's id, position (to 1e-6), goal and parent id after every tick:
@@ -1876,6 +2370,690 @@ while other builds ran) and is kept for the removed lookups, not for a claimed
 win. The honest statement is: the O(n²) lookup is gone, the follow scene's cost
 drops by roughly the share that lookup held, and nothing about the path
 computation changed.
+
+The grid is the large one, measured as a same-binary A/B: `kMinPopulation` is
+what switches it on, so the *linear* arm is the same translation unit with the
+threshold raised. Three runs per arm, `bench/mob_tick_probe.cpp` at 400 mobs
+(800 in `follow`, which adds a parent per baby), 600 ticks, 20 players, all with
+`tail -5` of the same probe: **follow 5785 / 5103 / 5148 ns per mob-tick on the
+linear arm against 1314 / 1751 / 1426 on the grid arm (3.4–3.9×)**, and **mixed
+2265 / 2231 / 2161 against 1595 / 1333 / 1264 (1.5–1.7×)**. `idle`, `stroll` and
+`chase` are unchanged (within 5 %), which is what should happen: no animals, no
+scan. The absolute numbers are from a box at load average 40–60 and are only
+comparable to each other, not to the quieter table above; the ratio is not.
+
+**Where the switch sits.** The threshold itself was a round number until it was
+measured. The same translation unit was built twice with only `kMinPopulation`
+changed — 0 and a million — and the probe's `follow` scene run at exact animal
+populations from alternating processes: one pass per process, ticks sized so a
+pass takes about a second (120 000 at 32 animals down to 30 000 at 128), nine to
+forty-two paired repeats per population, so drift and load hit both arms alike;
+80 was later repeated on a quiet box with passes of about four seconds. The
+figure is the median of the per-pair ratios, `grid / linear` (below 1 means the
+grid is cheaper):
+
+| animals | 32 | 64 | 80 | 96 | 128 |
+| --- | --- | --- | --- | --- | --- |
+| grid / linear | 1.14 | 1.03 | 0.94 | 0.93 | 0.89 |
+| pairs the grid won | 2/9 | 9/20 | 28/42 | 18/29 | 7/9 |
+
+At 32 the grid is 14 % slower and wins two pairs in nine — the population is
+shorter than the ~50 candidates a dense neighbourhood returns, so the rebuild is
+paid and nothing is saved. 64 still loses in most pairs (nine of twenty win).
+From 80 the pairs favour the grid, so `kMinPopulation` moved from 96 to **80**.
+The honest reading of the 80 and 96 rows is that they are the same within noise
+(0.94 against 0.93): the switch belongs at the first population whose pairs
+reliably favour the grid, not at a value between two indistinguishable points.
+80 was first taken while the box sat at load 270 from other builds, so its
+absolute milliseconds mean nothing — which is why it was repeated on a quiet box
+at load 5–6: eleven pairs read **0.92** and the next eleven read **1.05**, a
+coin-flip that is exactly what the pooled 28 of 42 describes, while 64 stayed a
+loss in both. The gain at 80 is therefore real but small (a few per cent); the
+unambiguous win only starts at 128 (11 %, seven of nine). The digest corpus is
+unaffected: its scenes hold 48, 60, 40, 40, 64 and 120 animals, none in 80–95,
+so every scene runs the arm it ran before and the pin below stays the pin.
+
+`mob-digest` now pins **`6a0ddc0240aba893`**: the corpus gained a sixth scene,
+`pen` — forty in-love pairs and forty calves, 120 animals, the only scene past
+the switch, so both animal scans run through the buckets — and the
+aggregate was read twice, once with the grid on and once with `kMinPopulation`
+raised so the same corpus ran the old population scan. The two numbers were
+identical, which is the point: the pen is where the grid's tie-break (later
+population index) and its one-block widen are pinned as answers, not argued.
+The five scenes that existed before it read the same per-scene digests they did
+with the grid off — no animal in them reaches 80, so the switch never fires — and
+their previous aggregate `a95145b12f6ea800` is the value the earlier slices pin
+in `docs/PHASE4.md`.
+
+**The pen A/B, and the target that runs it.** The scan arm is a build: CMake
+compiles `src/world/mob.cpp` a second time with `PLUSMC_MOB_GRID_OFF` and links
+that object into a second copy of the digest test
+(`plusmc-mob-digest-test-scan`), so `MobGrid` never builds in it and the scan
+answers at every population. It is deliberately not an environment variable —
+the grid is a production tick path, and a deployed server should have nothing to
+turn it off with; `tick_mobs` reads no environment. `ctest -R mob-grid-ab` runs
+`tools/check_mob_grid_ab.py` over both binaries, compares every per-scene digest
+and the aggregate, and fails on a difference *and* when the binaries do not
+report different arms (`mob-digest` prints which one it is), so a define that
+stopped being honoured cannot pass as an equivalence. `pen` holds 120 animals,
+so the shipped binary builds the grid (the scene spans 72 buckets, well inside
+`kMaxCells`) while the scan binary cannot. Both read `pen`
+**`bc6971e0f2d1d624`** and the aggregate **`6a0ddc0240aba893`**; the five smaller
+scenes agree too, as they must: none of them reaches 80, so they run the scan in
+either arm and it is `pen` that carries the claim. The numbers were first read
+the long way, from a second build of a copied tree with the constant raised; the
+target reads the same table in about a second. That binary is excluded from the
+default build (`EXCLUDE_FROM_ALL`), so an ordinary build compiles `mob.cpp`
+once, as it always did; asking for it is one target
+(`cmake --build <dir> --target plusmc-mob-digest-test-scan`), and until it has
+been built `ctest -R mob-grid-ab` reports skipped rather than passed. CI's build
+job asks for that target before the suite, and a guard step then fails the job
+if the test still reports skipped, so a green gate always means the arms were
+compared; the skip belongs to a local tree that has not asked for them.
+
+### The point biome query stops rebuilding the density graph (27 Oct)
+
+`sample` of the tick during a 40-bot join put **2,131 of the main thread's 4,683
+samples in `tick_world`**, and 2,130 of those under `spawn_for_chunk` →
+`spawn_category_for_position` → the spawn environment's `biome_name` →
+`MemoryWorld::biome_name_at` → `WgOverworldGenerator::biome_at_quart` →
+`climate_target_at_quart` → `WgDensityGraph::wrap_new`, with `operator new` in
+the stacks. The point query was building a fresh marked graph — the whole
+8,000-node wrap walk plus its cache arrays — for **every** biome question, and
+natural spawning asks one per candidate position. `MemoryWorld::biome_name_at`
+also held its world mutex across the sample, so the whole store was serialised
+behind it.
+
+A point query does not need the chunk caches. `flat_cache`/`cache_2d` answer at
+the cell origin a quart-aligned query sits on, and `cache_once`,
+`cache_all_in_cell` and `interpolated` already fall through outside a chunk
+(`WgDensityGraph::compute`), so a marker-transparent graph gives the same six
+numbers. That graph depends only on the seed: it is now built once per thread
+(`PointClimateGraph`, `worldgen_chunk.cpp`) and reused, and the unstored
+column's answer is computed outside `mu_` because the generator is immutable and
+no graph is shared. `PLUSMC_BIOME_POINT_GRAPH=pre` is the same binary's
+per-query arm.
+
+Microbenchmark, one seed, 40,000 point queries, process CPU time and three
+repetitions per arm (a scratch probe linked against the pre-change and
+post-change `libplusmc-core.a` in one sitting — the box was busy, so wall time
+was not usable):
+
+| arm | CPU / query |
+| --- | ---: |
+| `pre` (marked graph per query) | 16.0, 16.1, 15.9 µs |
+| shipped (one graph per thread) | **12.2, 12.1, 12.1 µs** |
+
+**1.32x, 24% less CPU per query.** The remaining 12 µs splits into **8.9 µs of
+climate sampling** and **~3.2 µs of `wg_select_biome`'s RTree search** on the
+same probe, which is where the next win in this path would have to come from.
+
+What the values rest on: `plusmc-biome-map --seed 42 --origin -256 -256
+--blocks 512 512 --y 63` renders a **byte-identical PNG** (16,384 point queries,
+`41348d65c4aa1f32f35c8796df08102e` both arms), and `ctest -R worldgen` now asks
+`biome_at_quart` for **all 1,536 quart cells of both server-dump chunks** (3,072
+queries, every y band included) instead of the first three, checking each against
+the game's own biome row. The same test pins `point_climate_graph_builds()`'s
+delta at **at most one** for those 3,072 queries; the per-query arm builds 3,072.
+
+**What this is not.** No tick-time number is claimed. The 20-bot stationary cell
+this session could take read 1.1 TPS and 1,352 ms of work per tick at load 8–9
+(a Minecraft client and the desktop were using the box), so it measures the box.
+The *volume* it exposed is the larger lever and is not changed here: that cell
+logged 2.6M biome queries in 27 s (1.8M memo misses), because
+`collect_spawn_chunks` scans the 8-chunk spawn square around every player while
+only the streamed view (4 chunks in that cell) is stored — so the ring the store
+does not hold answers from the generator on every attempt. Restricting the candidates to columns the store
+actually has would be vanilla's entity-ticking test, but it changes where mobs
+spawn, so it is a behaviour decision rather than a free optimisation.
+
+### Natural spawning asks the store, not the generator (27 Oct)
+
+Vanilla's `ServerLevel.canSpawnEntitiesInChunk` is the chunk map's
+`FullStatus.ENTITY_TICKING` test: a chunk nobody has loaded cannot tick, so it
+cannot spawn. This port answered `can_load_chunk` instead, which is true for
+every position a generator world can fabricate — so the pass walked the whole
+8-chunk spawn square around each player even when the view held a fraction of
+it. The predicate is now `WorldInterface::has_stored_column`: the same question
+the stream path asks, answered from the store's own map (at the time a disk
+world still answered the default `has_chunk` there — the two disk-world sections
+below measure what that cost, and then land the residency override).
+`PLUSMC_SPAWN_STORED_ONLY=off` is the same binary's old `can_load_chunk` arm.
+
+The isolated spawn pass, one player, view distance 2 (25 stored columns), the
+same 50 ticks and the same per-chunk RNG seeds in both arms, a scratch probe
+against the current core library:
+
+| arm | candidate chunks | spawns (50 ticks) | spawns from the unstored ring | CPU per tick |
+| --- | ---: | ---: | ---: | ---: |
+| `can_load_chunk` (old) | 193 | 14 | **0** | 23.1, 23.1 ms |
+| `has_stored_column` | 25 | 13 | **0** | **0.33, 0.33 ms** |
+
+**~70x less spawn-pass CPU**, and the unstored ring never produced a mob in any
+run: those attempts drew a surface height of `min_y` (an unstored column reads
+as air), landed at y = -63 and failed the placement rules — 193 candidates of
+climate sampling for zero spawns. The stored area's own rate is 13-14 spawns per
+50 ticks across the two arms, so nothing that could spawn was lost.
+
+Whole-server A/B, three alternating pairs of 20 stationary bots on generated
+seed 42 at view distance 4 for 20 s, `--mobs`: work per tick was 1,040.6 /
+1,298.0 / 1,166.5 ms on the old arm against 1,137.1 / 1,171.9 / 1,120.5 ms on
+the new one — medians **1,166.5 against 1,137.1 (−2.5%)**, loaded TPS 1.06
+against 1.14 (of 20), and RTree memo misses 1.61M against 1.46M. The cell is
+generation-bound (600-670 columns a window) and the box was at load 6.8-7.2 (a
+Minecraft client and the desktop), so the 2.5% is **not** claimed as a tick-time
+win; the memo count is the load-insensitive direction. At view distance 8 the
+spawn square and the view are the same 289 chunks, so this changes nothing
+there; it is a low-view-distance win.
+
+`spawn-wire` (24.4 s), `mobs` (100.6 s), `mob_spawn` and `worldgen` are green on
+the new predicate.
+
+### The same predicate against a disk world (27 Oct)
+
+`--world` is the other backend, and `AnvilWorld` does not override
+`has_stored_column`: the default answers `has_chunk`, whose
+`cached_chunk_locked` **loads** a column it does not hold (`load_locked`, which
+reads the region file and caches the result) and then answers. On a disk world
+the stored-column predicate is therefore not a residency test at all — it is
+`can_load_chunk` minus the ~400 KiB copy — and the two arms are expected to be
+the same pass. That is what the soak says.
+
+**The world is real, not generated.** `plusmc-gen-custom-world --chunks 24`
+authors 576 columns of plain, lake, mesa, trees and a cave, and a scratch script
+re-filed them at chunks -8..15 — patching each record's `xPos`/`zPos` inside the
+deflated NBT, because the loader refuses a record whose NBT coordinates disagree
+with the slot it is filed under (`anvil.cpp`, "header lied"). The first attempt
+without the patch read every column as absent and the pass refused all 51,396
+candidates of its first smoke run, which is how the requirement was found. The
+bots join at the world spawn, chunk (0,0), so the whole 17x17 spawn square is on
+disk: 289 real columns across four region files and no generation anywhere.
+Every arm got a **pristine copy** of the world, because a run saves light and
+`<world>/mobs.dat` on shutdown — a second smoke run against the same directory
+began with the first run's 72-mob population and spawned nothing.
+
+The pass now reports itself: `natural spawn: N mob(s) from P pass(es), C
+candidate chunk(s): T tickable, R refused` is a shutdown line
+(`src/server/session.cpp`, printed by `main.cpp` beside the entity relays), and
+`bench/soak.py` parses it into the record. Six runs — 20 stationary bots, view
+distance 4, 20 s loaded window, `--mobs`, arms alternating (on/off, off/on,
+on/off). Each row is one run's own record; the arm in the first column is read
+from its `server_env`.
+
+<!-- check:numbers
+bench/baseline/2026-10-27-i5-4570-20bots-loop-mobs-diskworld-vd4-on-r1.json
+bench/baseline/2026-10-27-i5-4570-20bots-loop-mobs-diskworld-vd4-on-r2.json
+bench/baseline/2026-10-27-i5-4570-20bots-loop-mobs-diskworld-vd4-on-r3.json
+bench/baseline/2026-10-27-i5-4570-20bots-loop-mobs-diskworld-vd4-off-r1.json
+bench/baseline/2026-10-27-i5-4570-20bots-loop-mobs-diskworld-vd4-off-r2.json
+bench/baseline/2026-10-27-i5-4570-20bots-loop-mobs-diskworld-vd4-off-r3.json
+-->
+
+| run | mobs created | candidate chunks | refused | work per tick | loaded TPS | RSS peak | server CPU |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| on r1 | 74 | 92,286 | 0 | 3.21 ms | 20.00 | 68.9 MB | 3.38 s |
+| on r2 | 78 | 92,490 | 0 | 3.55 ms | 20.02 | 69.3 MB | 3.40 s |
+| on r3 | 76 | 92,889 | 0 | 3.09 ms | 20.02 | 69.0 MB | 3.31 s |
+| off r1 | 82 | 91,878 | 0 | 3.00 ms | 20.01 | 69.2 MB | 3.41 s |
+| off r2 | 79 | 92,694 | 0 | 3.06 ms | 20.00 | 68.8 MB | 3.33 s |
+| off r3 | 76 | 89,847 | 0 | 3.40 ms | 19.96 | 69.1 MB | 3.25 s |
+
+**Spawn rate and tick cost hold.** Medians: 76 against 79 mobs created, 3.209
+against 3.057 ms of work per tick (the six runs span 3.00-3.55 ms, so the arms
+overlap), 20.0 TPS on both, ~3.3 s of server CPU per run on both, and the same
+mob-relay traffic (~7,900-8,500 payloads, 20 peak viewers). The 74-82 mobs are
+the category cap being filled, not a per-second throttle: the population
+saturates in the first seconds and the pass then runs against it, so the totals
+are "time to fill" and the arms fill together.
+
+**And the restriction never fires there.** Refused is 0 in all six runs, so both
+arms walk the same 289-candidate square and both pull the same non-streamed
+columns into the LRU. That pass *is* the tick on this world: ~200 candidate
+answers per tick are ~2.5 ms of the 3 ms, and RSS climbs from 7 MB to a ~69 MB
+peak as the square is loaded (the streamed view alone is 81 columns). The change
+stays a generated-world win, exactly as the section above measured it. Giving the
+disk backend the same 81-of-289 square would mean answering **residency** —
+`AnvilWorld::has_stored_column` from the cache without `load_locked` — which is a
+behaviour change (it decides what a disk world's spawns may see); the section
+below lands it and measures it.
+
+**The counters discriminate.** The same line on a generated world (`--generated
+42`, 20 bots, view distance 4, 10 s, box at load 8.9) reads `22 mob(s) from 17
+pass(es), 3,454 candidate chunk(s): 1,871 tickable, 1,583 refused` — 46% of the
+geometric square refused there against 0% on the disk world. That contrast is the
+whole difference between the two backends' answers to the same predicate, and it
+is why the generated-world win above is real while the disk world is parity.
+
+**Not claimed:** no absolute per-tick number survives this box (CPU 20% idle,
+load ~6, a Minecraft client and the desktop on it). The arms are paired and
+alternating and each got an identical pristine world, so only the difference is
+being read; the records carry each run's own `ambient` sample.
+
+### The disk store answers residency (27 Oct)
+
+This section's predecessor ended on the lever it exposed: on a disk world the
+stored-column predicate answered `has_chunk`, which *loads* a column it does not
+hold, so the pass still walked - and pulled in - the whole 8-chunk square.
+`AnvilWorld` now overrides `has_stored_column` with the residency question: an
+LRU residence or the shared dirty object, never a load (`world/anvil.cpp`). That
+is what vanilla's `FullStatus.ENTITY_TICKING` means for this store - the columns
+the view has loaded, not what the region file could produce.
+`PLUSMC_ANVIL_STORED_RESIDENT=off` is the same binary's old lazy answer, and
+`tests/world_light_test.cpp` pins the semantics: on-disk-but-not-resident is
+false and asking twice does not load it, `has_chunk` does (it is resident
+afterwards), a cached miss stays false, and a dirty column is held.
+
+The same composed world and harness as the section above - one pristine world
+per arm, arms alternating (resident/lazy, lazy/resident, resident/lazy) - six
+runs of 20 bots, view distance 4, 20 s loaded window, `--mobs`:
+
+<!-- check:numbers
+bench/baseline/2026-10-27-i5-4570-20bots-loop-mobs-diskworld-vd4-resident-r1.json
+bench/baseline/2026-10-27-i5-4570-20bots-loop-mobs-diskworld-vd4-resident-r2.json
+bench/baseline/2026-10-27-i5-4570-20bots-loop-mobs-diskworld-vd4-resident-r3.json
+bench/baseline/2026-10-27-i5-4570-20bots-loop-mobs-diskworld-vd4-lazy-r1.json
+bench/baseline/2026-10-27-i5-4570-20bots-loop-mobs-diskworld-vd4-lazy-r2.json
+bench/baseline/2026-10-27-i5-4570-20bots-loop-mobs-diskworld-vd4-lazy-r3.json
+-->
+
+| arm | mobs created | candidate chunks | refused | work per tick | loaded TPS | RSS peak | server CPU |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| resident r1 | 81 | 88,011 | 34,763 | 2.56 ms | 20.00 | 65.2 MB | 3.75 s |
+| resident r2 | 71 | 89,679 | 32,060 | 2.20 ms | 20.01 | 65.6 MB | 3.30 s |
+| resident r3 | 76 | 89,625 | 33,979 | 2.79 ms | 20.01 | 65.5 MB | 3.45 s |
+| lazy r1 | 73 | 89,430 | 0 | 2.77 ms | 20.02 | 69.3 MB | 3.51 s |
+| lazy r2 | 82 | 90,254 | 0 | 2.60 ms | 20.02 | 68.9 MB | 3.66 s |
+| lazy r3 | 72 | 92,907 | 0 | 3.15 ms | 20.01 | 68.7 MB | 3.58 s |
+
+**Spawn rate holds; the tick is cheaper in every pair.** The residency arm
+refuses ~38% of the square (32,060-34,763 of 88,011-89,679 - the view ring plus
+the relight's 3x3 inputs, ~120 columns at view distance 4) and still spawns
+81/71/76 mobs against the lazy arm's 73/82/72: overlapping ranges, medians 76
+against 73, so nothing systematic is lost, and the counts are the cap filling in
+both arms. Work per tick is lower in all three pairs - 2.56/2.20/2.79 ms against
+2.77/2.60/3.15 ms, medians **2.56 against 2.77 (-7.6%)** - and the RSS peak is
+65.2-65.6 MB against 68.7-69.3 MB (last sample 36.3-38.5 MB against 42.0-42.3
+MB). TPS is 20.0 on both sides; server CPU spans 3.30-3.75 s a run on the
+resident arm against 3.51-3.66 s on the lazy one, which is the one number whose
+pairs disagree in sign, so nothing is claimed of it.
+
+**Why the memory delta is only a few MB.** This authored world's columns are
+small: a probe loading the whole 17x17 square through `AnvilWorld` finds 289
+columns present at ~21 KB estimated each - 6.2 MB estimated and 11.1 MB of RSS
+for the square - so the ~170 columns the lazy arm pulls in beyond the resident
+ring are single megabytes here. A vanilla overworld column is ~400 KB, where the
+same square is tens of megabytes. The work number is the one that does not depend
+on how the world was authored; the RSS direction is real but world-dependent.
+
+The pass's *candidates* are unchanged - the geometric square is still 289 a
+player and the global cap still scales by it - only the part of it the world
+agrees to tick shrank to the resident set, which is the set vanilla would tick.
+
+**Box and limits:** CPU 51-63% idle, load 8-17 for the six runs (the desk was
+busy), so no absolute tick number is claimed; the arms are paired and every run
+got an identical pristine world.
+
+### The residency answer on a real world: full-size columns, and the leaf load it had to step around (27 Oct)
+
+**What the authored world could not answer.** Every disk-world number above sits
+on a world `plusmc-gen-custom-world` authored: 21 KB columns of plain/lake/mesa
+terrain. A played-in column is a different shape — the captured vanilla column
+at `tests/fixtures/ow3region` chunk (-2,-1) estimates 57.6 KB — so whether the
+residency answer still pays on a real column was still open. The tree holds no
+client-generated region larger than that one chunk, so the world came from the
+engine's own generator: `tools/gen_real_world.cpp` (new target
+`plusmc-gen-real-world`) writes the `WgOverworldGenerator` that `--worldgen`
+serves — the one parity-checked against the dumps in `tests/fixtures/worldgen` —
+out as Anvil region files: 625 columns (±12 chunks, the 17x17 spawn square
+centred on chunk (0,0) so the bots join in the middle of the authored region),
+every column relit so it carries the light arrays a played-in column carries.
+Per column: **39.1 KB estimated**, against the authored world's 21 KB and the
+captured vanilla column's 57.6 KB, and 6.7 KB compressed on disk. The write-out
+is reproducible: the landed tool at `--seed 48 --radius 12` rebuilds the world
+the records below were taken on byte for byte (all four region files SHA-256
+identical, `level.dat` identical).
+
+**The generator hands out every leaf decaying, and that is why the measured
+square is treeless.** A probe of the generator itself, no disk in the loop:
+seed 42's 5x5 chunks hold 13,509 leaves, **all at `distance=7`** —
+`level.setBlock` is what vanilla's worldgen places a tree through, so the leaf
+distance walks out from the trunk as the feature lands, and this generator
+writes the default state instead. Handed out that way every leaf is
+`leaves_decaying` by the engine's own rule (`world/leaves.cpp`: not persistent,
+distance 7), its random tick drops it, and every neighbour notification
+schedules a distance recompute that re-notifies whether or not it wrote a new
+value — the standing schedule load `docs/PHASE3.md` already records for a canopy
+whose log is gone, applied to a canopy that never had one. Served to 20 bots at
+view distance 4 (one pristine world per arm; the second run is the same world
+after the tool's `--settle-leaves` brought the distances to their fixed point —
+321,601 leaves, 264,122 writes on the first pass and 0 by the seventh, with
+4,454 leaves no log reaches within 7):
+
+<!-- check:numbers
+bench/baseline/2026-10-27-i5-4570-20bots-loop-forestworld42-vd4-raw-r1.json
+bench/baseline/2026-10-27-i5-4570-20bots-loop-mobs-forestworld42-vd4-settled-r1.json
+bench/baseline/2026-10-28-i5-4570-20bots-loop-mobs-forestworld42-vd4-resident-r3.json
+-->
+
+| leaf state served | loaded TPS | work per tick | clientbound packets | RSS peak |
+| --- | ---: | ---: | ---: | ---: |
+| as generated | 0.49 | 2,430.4 ms | 3,931,261 | 54.7 MB |
+| settled to fixed point | 1.57 | 987.0 ms | 2,902,228 | 52.1 MB |
+| settled at generation, unchanged recompute skipped | 19.97 | 17.01 ms | 580,475 | 52.6 MB |
+
+All three are 20 s windows (the first with `--mobs` off, so the spawn pass is not
+a candidate for the cost). The profile is unambiguous: the main thread
+spends 57% of its tick in `leaves_scheduled_tick` -> `broadcast_block_update` (a
+block update written to each of 20 viewers), and the window is still *climbing*
+rather than settling — the distance-7 leaves drop,
+each drop reschedules the canopy around it, and the per-second samples run 0.25
+-> 1.19 TPS. This was a worldgen divergence, not the store's business — it is
+fixed at the source now (*Fixed since* just below); what it meant then was that a
+forested square could not carry that A/B, because the number would have been the
+leaf machinery's. It carries one now — the table's third row and the forested
+A/B in the same section.
+
+**Fixed since: the distance settle.** The generator now lands the distances at
+generation. `decorate_generated_chunk` ends with
+`settle_generated_leaf_distances` (`world/leaves.cpp`), the same
+`LeavesBlock.updateDistance` rule the scheduled tick uses, relaxed to its fixed
+point over the column it just decorated, and the decorated stage runs it again
+after the structure pieces, so a canopy a piece writes next to is settled too.
+The same probe on this tree reads seed 42's 5x5 chunks as 13,057 leaves — not the
+13,509 above, because the placer itself moved since (`docs/WORLDGEN_PARITY.md`)
+— of which 12,934 sit at the distance the rule gives them and **123 (0.94%)**
+stay at 7 because no wood reaches them *through leaves* within the decay
+distance. That residual is the rule's own answer rather than the generator's
+default: those are exactly the leaves vanilla's random tick drops, and this
+engine's drops them now from a canopy that is otherwise not decaying.
+`tests/worldgen_feature_test.cpp` asserts it, with a breadth-first walk of its
+own over a generated square: every leaf the rule can anchor is settled, and 7 is
+left only where nothing can anchor it. Cost at seed 42, median of nine columns on
+this box: **~30 ms** per canopy column against ~80 ms for the whole column, ~700
+leaves rewritten on a fresh canopy and a ~3 ms confirming sweep. The feature
+golden was regenerated with the change and is 585 cells of leaf `distance` and
+nothing else, plus the two cells and two ledger fields the tree already owed (a
+leaf where a trunk now is, and `blocks_placed` +22 and +12 in the two warm
+chunks).
+
+The runtime half the settle could not close has since landed: `leaves_scheduled_tick`
+now skips the write *and* the neighbour update when its recompute yields the state
+the leaf already had, which is vanilla's own no-op (`LevelChunk.setBlockState`
+returns null for an unchanged state, so `Level.setBlock` skips both —
+`docs/PHASE3.md` records the rule and the citation). The block-tick golden is the
+pin: its `blob` run — two adjacent leaves whose log is gone — used to reschedule
+each other forever and now drains at tick 7 (`due` 7, `endPending` 0, no `due` row
+in ticks 8-10), while `trunk` is byte-identical and `wood` loses exactly one
+unchanged write and the dispatch it used to cascade into. So a generated canopy
+now *starts* settled instead of decaying, and a canopy that is notified settles
+instead of re-notifying: the leaf machinery is no longer a standing load.
+
+**The first served arm of this table was not a world.** The row that used to sit
+there read 20.01 TPS and 1.181 ms, and it was taken on an empty directory: the
+rebuild it was meant to serve was cut off mid-generation (the tool writes its
+region files at the end), so the server received 81 air chunks — 1,104 B per
+chunk body against **63,042-63,565 B** for the same square's real columns (the
+two older rows). Its 426,780 packets and 25.4 MB peak were the void's too, and so
+was the spawn line that looked like an open question (0 mobs, every candidate
+refused, because there was no block to spawn on).
+
+**The measured arm (28 Oct).** Seed 42's square rebuilt and served whole — 625
+columns, 20 bots, view distance 4, 20 s, `--mobs`, the resident store arm — reads
+**19.97 TPS at 17.01 ms of work per tick** in the least-contended of its six
+resident arms (17.0-35.0 ms, median 25.12, over the six; 18.88-20.06 TPS), with
+580,475 clientbound packets and a 52.59 MB peak. The tick is 34% full against the
+second row's 1,974%. What is left in it is not the leaf paths: the same square
+with the spawn pass off reads 15.91 ms, and a 4 s sample of a stationary 20-bot
+window puts 27 samples in the random-tick pass and 1-2 in `leaves_random_tick`,
+against 573 in `compute_chunk_light` across the lanes. The canopy is a normal
+block again.
+
+The square the 27 Oct A/B below measured is therefore **treeless**: seed 48's ±12 chunks are
+desert/badlands at the surface (the generator's own biome stage over the square
+reads 37,794 desert and 19,104 badlands quart cells at the surface band, plus a
+river and a warm-ocean corner), and its ±8-chunk spawn square holds **no leaves
+at all** — the 179 leaves the whole region holds sit in the outer ring. A probe
+on that world reads 20.0 TPS at 2.8-8.3 ms of work per tick with 72 mobs
+created, so what is left is the disk store and the pass. The terrain is
+untouched real terrain: sand, terracotta, the river, the caves under them.
+
+**The A/B: six pairs, each pair run in both orders.** Same harness as the two
+sections above — one pristine world copy per arm, 20 bots, view distance 4, 20 s
+loaded window, `--mobs` — except that the first three pairs run
+resident-then-lazy and the three *rev* pairs run lazy-then-resident, because the
+resident arm being ahead on every number is also what an order effect looks
+like. It is not one: swapping the order does not move the signs. Twelve runs,
+one record a row, the arm read from each record's own `server_env`:
+
+<!-- check:numbers
+bench/baseline/2026-10-27-i5-4570-20bots-loop-mobs-realworld48-vd4-resident-r1.json
+bench/baseline/2026-10-27-i5-4570-20bots-loop-mobs-realworld48-vd4-resident-r2.json
+bench/baseline/2026-10-27-i5-4570-20bots-loop-mobs-realworld48-vd4-resident-r3.json
+bench/baseline/2026-10-27-i5-4570-20bots-loop-mobs-realworld48-vd4-lazy-r1.json
+bench/baseline/2026-10-27-i5-4570-20bots-loop-mobs-realworld48-vd4-lazy-r2.json
+bench/baseline/2026-10-27-i5-4570-20bots-loop-mobs-realworld48-vd4-lazy-r3.json
+bench/baseline/2026-10-27-i5-4570-20bots-loop-mobs-realworld48-vd4-resident-rev-r1.json
+bench/baseline/2026-10-27-i5-4570-20bots-loop-mobs-realworld48-vd4-resident-rev-r2.json
+bench/baseline/2026-10-27-i5-4570-20bots-loop-mobs-realworld48-vd4-resident-rev-r3.json
+bench/baseline/2026-10-27-i5-4570-20bots-loop-mobs-realworld48-vd4-lazy-rev-r1.json
+bench/baseline/2026-10-27-i5-4570-20bots-loop-mobs-realworld48-vd4-lazy-rev-r2.json
+bench/baseline/2026-10-27-i5-4570-20bots-loop-mobs-realworld48-vd4-lazy-rev-r3.json
+-->
+
+| run | mobs created | candidate chunks | refused | work per tick | loaded TPS | RSS peak | server CPU |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| resident r1 | 70 | 90,672 | 54,183 | 4.325 ms | 20.004 | 46.0 MB | 3.54 s |
+| resident r2 | 70 | 90,468 | 52,733 | 3.867 ms | 20.006 | 46.3 MB | 3.37 s |
+| resident r3 | 71 | 91,896 | 54,101 | 4.449 ms | 20.018 | 46.0 MB | 3.36 s |
+| lazy r1 | 73 | 88,836 | 0 | 4.650 ms | 20.009 | 54.8 MB | 3.96 s |
+| lazy r2 | 73 | 89,253 | 0 | 5.172 ms | 19.966 | 55.3 MB | 4.05 s |
+| lazy r3 | 71 | 90,885 | 0 | 4.883 ms | 20.017 | 55.1 MB | 4.16 s |
+| resident rev r1 | 70 | 90,459 | 53,505 | 4.628 ms | 20.019 | 46.1 MB | 4.16 s |
+| resident rev r2 | 73 | 89,448 | 52,898 | 4.527 ms | 20.004 | 45.9 MB | 3.72 s |
+| resident rev r3 | 73 | 91,080 | 53,808 | 3.460 ms | 20.027 | 45.9 MB | 4.18 s |
+| lazy rev r1 | 71 | 89,865 | 0 | 7.285 ms | 19.993 | 55.1 MB | 4.90 s |
+| lazy rev r2 | 72 | 91,080 | 0 | 5.620 ms | 20.014 | 55.3 MB | 4.72 s |
+| lazy rev r3 | 75 | 88,038 | 0 | 4.576 ms | 20.030 | 55.1 MB | 4.90 s |
+
+**Everything the small-column sections found holds here, and now the memory
+difference arrives.** Refused is 52,733-54,183 of 89,448-91,896 candidates in the
+six resident runs (58.3-59.8%, against 38% on the authored world: the LRU holds
+the view ring and the relight's inputs, so a bigger column puts more of the
+square outside it) and 0 in every lazy run. The spawn rate the pass yields is
+within a few mobs of parity — medians 70.5 against 72.5 mobs created, ranges
+70-73 against 71-75, and the same category cap filling in both arms. It is not
+exactly parity: four of the six pairs put the resident arm 1-3 mobs lower, one
+ties and one is +1, which is what a pass that skips a non-resident chunk would
+look like at the margin — but that is also the scale of the run-to-run spread of
+either arm, so six pairs do not resolve it. Work per tick is lower on the
+resident arm in **all six pairs** — 4.325/3.867/4.449/4.628/4.527/3.460 ms
+against 4.650/5.172/4.883/7.285/5.620/4.576 ms, medians 4.387 against 5.028 ms,
+**-12.7%** — and the RSS peak is lower in every pair by **8.8-9.4 MB**
+(45.9-46.3 MB against 54.8-55.3 MB, medians 46.00 against 55.07, **-16.5%**),
+with the last sample 33.3-35.6 MB against 43.5-45.6 MB (medians 34.5 against
+44.4). Server CPU is 3.36-4.18 s a run against 3.96-4.90 s (medians 3.63 against
+4.44), lower in every pair, and TPS is 19.97-20.03 on both sides with the tick
+8-10% busy, so the work difference is not a TPS effect and the box had room to
+show it.
+
+**Where the ~9 MB comes from.** On this world a column costs enough for the ring
+to show. A scratch ladder probe through `AnvilWorld` (idle 2.3 MB; the
+81-column view 10.6 MB, ~105 KB a column cold; the square's other 208 columns
+20.1 MB, ~47 KB a column marginal; the 289 columns estimate 38.4 KB each) puts
+the lazy arm's extra ~9 MB at the ~200-column outer ring it holds resident. The
+same ring on the authored world (21 KB columns) was under 4 MB — which is the
+whole reason this re-run was owed. The saving scales with what a column costs,
+and a real column costs about twice what the authored world's did by estimate
+and more than twice by RSS.
+
+**Box and limits.** The twelve runs' own `ambient` samples: CPU 10.6-75.3% idle,
+load 6.3-11.3 — the box was busy (other sessions' tests in it) for all of them,
+so no absolute tick number is claimed and only the paired differences are read.
+Every run got an identical pristine copy of the world, and the reversed-order
+half is the order-effect control: the arms' `server_env` values confirm the
+order. One world, one seed, one biome family — a real desert square is not every
+real square — and the treeless choice is a consequence of the leaf divergence
+above rather than a preference, and the reason for it is gone: both halves landed
+(*Fixed since* above — the generation-time settle and the scheduled tick's
+no-op), so a forested square is no longer a measurement the leaf scheduler owns, and it
+carries its own A/B just below. What is *not* claimed: that the residency answer
+is a win on *every* real world (it is a win on this one, on the same terms as the
+authored world, by a larger margin); and the absolute milliseconds or megabytes
+are this box's, with the pairs carrying the comparison.
+
+### The residency A/B on a forested square (28 Oct)
+
+**Why it was owed.** The six-pair A/B above sits on a treeless square because the
+leaf machinery owned a forested one; both halves of that are in the tree now
+(*Fixed since* above), so the same design was run on seed 42's square. The world
+is `plusmc-gen-real-world --seed 42 --radius 12` rebuilt on 28 Oct: 625 columns,
+43.7 KB estimated each, 26.7 MB total and 4.9 MB on disk in four region files,
+63.6 KB per streamed chunk body. The generator settles each column as it
+decorates now, and the tool's world-wide pass still wrote 6,339 leaves on its
+first pass and 1,163 more over the next five — the border canopies a later
+column's tree crosses into, which a per-column settle cannot see. After it the
+square holds 309,873 leaves, 2,660 of them (0.86%) at distance 7 with no wood
+within the rule's reach.
+
+**Design, unchanged.** Twelve runs, six pairs, one pristine world copy per arm,
+20 bots, view distance 4, 20 s loaded window, `--mobs`; the first three pairs run
+resident-then-lazy and the three `rev` pairs lazy-then-resident, so an order
+effect would have to survive a reversal of the order. Every record is busy (CPU
+0.0-52.2% idle, load 9.21-20.41).
+
+<!-- check:numbers
+bench/baseline/2026-10-28-i5-4570-20bots-loop-mobs-forestworld42-vd4-resident-r1.json
+bench/baseline/2026-10-28-i5-4570-20bots-loop-mobs-forestworld42-vd4-lazy-r1.json
+bench/baseline/2026-10-28-i5-4570-20bots-loop-mobs-forestworld42-vd4-resident-r2.json
+bench/baseline/2026-10-28-i5-4570-20bots-loop-mobs-forestworld42-vd4-lazy-r2.json
+bench/baseline/2026-10-28-i5-4570-20bots-loop-mobs-forestworld42-vd4-resident-r3.json
+bench/baseline/2026-10-28-i5-4570-20bots-loop-mobs-forestworld42-vd4-lazy-r3.json
+bench/baseline/2026-10-28-i5-4570-20bots-loop-mobs-forestworld42-vd4-lazy-rev-r1.json
+bench/baseline/2026-10-28-i5-4570-20bots-loop-mobs-forestworld42-vd4-resident-rev-r1.json
+bench/baseline/2026-10-28-i5-4570-20bots-loop-mobs-forestworld42-vd4-lazy-rev-r2.json
+bench/baseline/2026-10-28-i5-4570-20bots-loop-mobs-forestworld42-vd4-resident-rev-r2.json
+bench/baseline/2026-10-28-i5-4570-20bots-loop-mobs-forestworld42-vd4-lazy-rev-r3.json
+bench/baseline/2026-10-28-i5-4570-20bots-loop-mobs-forestworld42-vd4-resident-rev-r3.json
+-->
+
+| run | mobs created | refused / candidates | work per tick | server CPU | loaded TPS | RSS peak |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| resident r1 | 78 | 27,338 / 86,388 | 21.32 ms | 9.11 s | 20.06 | 53.1 MB |
+| lazy r1 | 75 | 0 / 87,458 | 26.87 ms | 9.41 s | 20.01 | 60.5 MB |
+| resident r2 | 71 | 26,352 / 80,073 | 26.54 ms | 8.53 s | 19.83 | 52.2 MB |
+| lazy r2 | 78 | 0 / 90,894 | 16.83 ms | 10.50 s | 20.00 | 60.4 MB |
+| resident r3 | 71 | 29,319 / 89,235 | 17.01 ms | 8.71 s | 19.97 | 52.6 MB |
+| lazy r3 | 80 | 0 / 84,153 | 23.71 ms | 9.14 s | 20.00 | 60.8 MB |
+| lazy rev r1 | 74 | 0 / 90,513 | 21.21 ms | 9.29 s | 19.76 | 60.7 MB |
+| resident rev r1 | 78 | 27,578 / 84,765 | 24.48 ms | 9.07 s | 19.71 | 53.5 MB |
+| lazy rev r2 | 74 | 0 / 86,859 | 23.68 ms | 9.15 s | 19.65 | 60.6 MB |
+| resident rev r2 | 80 | 25,006 / 75,381 | 35.02 ms | 8.34 s | 18.88 | 52.4 MB |
+| lazy rev r3 | 73 | 0 / 92,145 | 20.35 ms | 10.11 s | 19.91 | 61.1 MB |
+| resident rev r3 | 71 | 27,126 / 86,814 | 25.76 ms | 8.96 s | 20.01 | 52.4 MB |
+
+**The memory answer holds, the tick answer does not resolve here.** The resident
+arm's RSS peak is lower in **all six pairs**, by 7.15-8.70 MB (medians 52.49
+against 60.65 MB, **-13.3%**), the same direction as the treeless square's
+-16.5% and the same cause: the ~200-column outer ring the lazy arm keeps
+resident, and a forest column costs what it costs. Its server CPU is lower in all
+six pairs too (medians 8.84 against 9.35 s, **-5.5%**, per-pair 0.22-1.97 s).
+Work per tick is **not** read as a win: the resident arm is lower in two pairs
+and higher in four, medians 25.12 against 22.44 ms, within-arm ranges 17.0-35.0
+against 16.8-26.9 ms. `work_avg_ms` is wall time inside the tick, so a preempted
+run inflates it; process CPU is the number that survives that, and it is where
+the -5.5% comes from. On the treeless square the same design read -12.7% work,
+but that tick was 4.3 ms and this one is 17-27 ms, so the store's share of it is
+smaller than the box's own noise.
+
+**Spawn parity, and the refusal is the predicate.** The resident arm refuses
+25,006-29,319 of 75,381-89,235 candidate chunks (31-33%) and the lazy arm none,
+as before; what the pass then creates is at parity — 71-80 mobs against 73-80,
+medians 74.5 both, and the six pairs split three apiece. The seed-48 square read
+1-3 mobs lower on four of its six pairs; on this one the difference does not
+survive the spread either.
+
+**Box and limits.** All twelve records carry `busy: true`, 0.0-52.2% idle and load
+9.21-20.41, so no absolute tick number is claimed and only the paired differences
+are read. One world, one seed, one biome family; the forested square is the one
+whose tick carries the most besides the store, which is exactly why its work
+column is the noisy one. The absolute milliseconds and megabytes are this box's.
+
+### The same scene on Linux (28 Oct): the ops path, and a reader that had to change
+
+The Linux half of §3.5 had been owed since the seam and digest checks landed
+their content comparisons: those compare light tallies and block-state digests,
+and neither runs the *server*. This does. The tree is built in `ubuntu:24.04`
+with gcc 13.3.0 — the same image the two container checks tag and reuse
+(`tools/linux-digest.Dockerfile`) — and the whole harness runs inside the
+container, server and bots on the container's loopback, so the 4 vCPUs are
+shared exactly as they are on the mac. Same flags, same scene: 20 movers, the
+void world, view distance 8, 10 s loaded.
+
+<!-- check:numbers
+bench/baseline/2026-10-28-i5-4570-macos-20bots-loop-void-10s.json
+bench/baseline/2026-10-28-i5-4570-linux-container-20bots-loop-void-10s.json
+-->
+| same scene (20 movers, void, 10 s) | startup s | join s | idle TPS | loaded TPS | work avg ms | work peak ms | columns | fill s | columns/cpu-s | RSS first / last (peak) MB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| macOS clang | 0.09 | 0.20 | 20.00 | 20.02 | 0.415 | 1.196 | 289 | 3.00 | 468.36 | 5.9 / 29.7 (59.3) |
+| Linux gcc 13.3.0 (container) | 0.33 | 0.19 | 19.91 | 20.00 | 0.304 | 1.016 | 289 | 3.15 | 649.40 | 13.1 / 34.5 (74.7) |
+
+**What agrees, to the count.** Both arms generated 289 columns in about three
+seconds, sent 5,780 chunks (289 distinct, 20.0x reuse, 290.9 MB of bodies),
+joined 20/20 with no resync, and held 20.0 TPS: on this scene the engine's
+numbers are the scene's, not the platform's. Startup and join are both under
+half a second on either side, and the two small differences are the rig rather
+than the engine — the container's startup pays for the mounted tree, and its
+join is loopback inside the container. Frame reuse from the chunk-sharing line
+(90.4% Linux, 82.1% macOS) is the two clients' arrival order, not the platform:
+body reuse was 166 against 441 over the same 5,780 sends.
+
+**The RSS path ran for the first time.** The Linux reader
+(`/proc/self/statm`, `core/metrics.cpp`) had never executed; it does here, and
+reports a first sample ~7 MB higher than mach's (13.1 MB against 5.9) and a peak
+of 74.7 MB against 59.3. The like-for-like number is the growth over the run —
+21.4 MB against 23.8 MB for the same 289 columns — so the offset is accounting,
+not a leak: statm counts every resident page from process start, code and
+loader mappings included, and the per-distinct-chunk figure carries the same
+offset (259 KB against 205 KB). Neither arm creeps: the last sample is the peak
+or within a few MB of it.
+
+**One number the harness was silently dropping.** The generation rate per CPU
+second divides the fill by the server's own CPU time, sampled from `ps -o
+time=`. Linux's procps prints whole seconds, so a 3.15 s fill read as zero and
+`columns_per_cpu_s` came back **null** — the record had no rate at all, and the
+soak printed none. `bench/soak.py` now reads `/proc/<pid>/stat` first (clock
+ticks, 100 Hz) and keeps `ps` as the macOS fallback; with it the fill is 0.445 s
+of CPU for 289 columns (649/cpu-s) against the mac's 0.617 s (468/cpu-s). That
+gap is one scene on two compilers in two kernels and is not claimed as a
+platform difference; what is claimed is that the denominator now exists on both.
+
+**What the Linux record cannot see.** The container has its own kernel, so its
+`/proc/loadavg` is the VM's: the record stamps `busy: false` at load 0.35 while
+the host was at 2.66, and its CPU-idle sample is the VM's 100%. Paired arms are
+still the only fair comparison on that leg, and its absolute milliseconds are
+its own in the same way the mac's are. Also unmeasured on Linux: the 200-mover
+scale, the proxy tiers and the multi-hour soaks.
+
+**The arm is reproducible now.** `tools/soak_linux.sh` is the wrapper: it mounts
+the checkout at `/src`, builds `plusmc` with `tools/linux-soak.Dockerfile`
+(ubuntu 24.04 gcc, plus python3 for the harness) and runs `bench/soak.py` inside
+the container. It was exercised on 29 Oct with the short 20-bot scene, and the
+content counts are the 28 Oct arm's own:
+
+<!-- check:numbers
+bench/baseline/2026-10-29-i5-4570-linux-container-2vcpu-20bots-loop-void-10s.json
+-->
+| wrapper check, 2 vCPUs (20 movers, void, 10 s) | startup s | join s | loaded TPS | work avg ms | columns | sends | bodies MB | RSS first → last (peak) MB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Linux gcc 13.3, container | 3.30 | 0.36 | 20.01 | 0.396 | 289 | 5,780 | 290.9 | 13.3 → 34.2 (74.8) |
+
+The startup (3.30 s against the table's 0.33 s) is **not** comparable: the
+Docker VM now reports two vCPUs rather than the four that arm had, and the
+mounted tree is read through osxfs. The content counts — 289 distinct, 5,780
+sends, 290.9 MB — are the check, and they match the 28 Oct arm's. The wrapper
+is what makes the 200-mover, proxy and long-soak cells runnable on the second
+platform; running them is the remaining work.
 
 ## 5. Honest limits of this tracker and its harness
 
@@ -1936,9 +3114,13 @@ computation changed.
   those columns needs a decision this tracker does not make: persist a written
   generated column before eviction, or let a regenerable world drop simulated
   writes. (§4's light-pool numbers were all taken on the carved store.)
-* **Only macOS is measured.** §3.5 puts scale/ops validation on Linux first, and
-  the RSS reader has a Linux path (`/proc/self/statm`) that has never run — it
-  needs a Linux box before any of this is quoted as cross-platform.
+* **Only one scene is measured on Linux.** §3.5 put scale/ops validation on
+  Linux first, and the server now has one 20-mover scene there (28 Oct, §4):
+  the RSS reader (`/proc/self/statm`) runs, the tick/chunk/generation counts
+  match the mac's, and the per-CPU-second rate is read from `/proc` rather than
+  from Linux's whole-second `ps`. The 200-mover table, the proxy tiers and the
+  multi-hour soaks are still macOS-only, so those numbers stay quoted as this
+  box's rather than as platform-independent.
 * **`plusmc-restore` cannot tell whether a server is holding the world.** It
   warns and proceeds, because "in use" is not visible from the filesystem: the
   ordering the *server* can enforce is the startup drill's (`--restore-backup`
@@ -2013,18 +3195,23 @@ eviction picks with, and `tests/chunk_cache_test.cpp` pins it: a written column
 not evicted while a regenerable one is resident — but with a *byte* ceiling the
 last resort (every unpinned resident written, so the oldest write is dropped and
 logged) stops being unreachable, which the same test now pins explicitly.
-* **The long soak is 20 minutes, not hours.** Item 4 asked for one with the RSS
-  line as its evidence, and §4's table now has it: 20 stationary spread-256 vd8
-  bots, 1200 s, 1166 windows, 20/20 players throughout, the store pinned at its
-  4096-column cap from t=14 s, RSS flat (942.2 → 937.4 MiB) over the last ten
-  minutes. That settles three things the 20–30 s windows could not — the store
-  does evict, occupancy is a constant rather than a creep, and a population's
-  *peak* RSS is a streaming transient about twice the steady cost of the same
-  store. What is still not established is creep over *hours*, a process-lifetime
-  high-water mark, and the same cells on a quiet box (the soak ran at load
-  84–122). The release does now return RSS at scale: 937 MiB at the last bot's
-  close → 823 MiB thirty seconds later, with the store back to its 64-column
-  floor.
+* **The long soak is hours now, and the flat line is the point.** Item 4 asked
+  for one with the RSS line as its evidence. The 20-minute cell (15 Oct) gave
+  the shape — the store does evict, occupancy is a constant rather than a
+  creep, and a population's *peak* RSS is a streaming transient about twice the
+  steady cost of the same store — and the **3-hour** cell (28 Oct) gives the
+  duration: 10,800 s in one process, 10,490 one-second windows, 20/20 players
+  throughout, TPS 19.996 avg (5.96 min), 7.199 ms of work per tick, and an RSS
+  high-water mark of 97.5 MB set early, with the last sample 50.7 MB. The
+  release had almost nothing to return at that footprint (43.3 MB at the last
+  bot's close), which is the store being small rather than the release failing.
+  The **generated-world** half landed on 29 Oct: the same 10,800 s and layout
+  with seed 42, 10,045 windows, 20/20 throughout and no upward RSS trend
+  (14.9 → 180.1 MB, peak 229.4), but 16.07 TPS and 60.44 ms of work per tick —
+  the first cell here where the tick, not the memory, is the limit (§4). What
+  is still not established is a quiet box (the 3-hour runs read 60.7-66.95%
+  idle at load 4.25-6.39), and the 20-minute cell's 937 MiB belonged to a store
+  shape the packed cells replaced, so the footprints are not a before/after.
 * **The records name a `/tmp` path.** The 14 Oct set ran against a frozen copy of
   `build/src/plusmc` outside the tree, so that path is gone after a reboot; the
   durable identity is `binary_sha256`, which every record now carries, and the cell
@@ -2047,13 +3234,17 @@ logged) stops being unreachable, which the same test now pins explicitly.
   §4's arm pair is 0.84-0.88 ms of a 50 ms tick in the only configuration this
   box could measure, so it is a correctness slice with a quoted *structure* and
   not a quoted speedup; the spread arm is dominated by the chunk-send path the
-  split does not touch, and the generated (worldgen + mobs) arm could not be
-  measured at all at load 17-39 without reaching a TPS the harness can read a
-  tick out of. Two further limits belong to the design rather than to the box:
+  split does not touch. The generated (worldgen) arm that could not be measured
+  at load 17–39 has since been taken with the join drain kept out of the window:
+  60 stationary bots on generated seed 42 at vd8 read 19.93 ms of steady work
+  (19.658 TPS) serial against 20.60 at one lane and 21.48 at three — the split
+  costs 0.7–1.6 ms on the configuration it was meant for, so the verdict is
+  "measured, and it is a cost", not "unmeasured". Two further limits belong to the design rather than to the box:
   a write that crosses a region boundary inside one tick (a fire spreading, a
-  leaf's neighbour notice, a blast) lands under the world's own lock, so whether
-  the neighbouring region sampled that cell before or after it is
-  timing-dependent — bounded by the region and recorded here rather than removed;
+  leaf's neighbour notice, a blast, an arrow's hit on a mob) lands under the
+  world's own lock, so whether the neighbouring region sampled that cell before
+  or after it is timing-dependent — bounded by the region and recorded here
+  rather than removed;
   and a catch-up batch of more than one sub-tick creates a bred child *after* the
   batch in the region arm where the serial arm puts it in front of the next
   sub-tick, which is indistinguishable at the one sub-tick per call every steady
@@ -2099,8 +3290,13 @@ logged) stops being unreachable, which the same test now pins explicitly.
    clustered against 35.3 ms spread). Item 1's multi-process driver — the piece
    that kept 200 *movers* saturating the Python bot side before the server — is
    landed (§6 item 1: same scene, 1,951,604 packets read with one driver process
-   against 2,595,542 with four), so what is left of the item is the **quiet
-   box**: that pair was taken at load ~25. **S.**
+   against 2,595,542 with four). **Re-cut 28 Oct** on this tree: the pair at load
+   ~3 with two drivers reads **7.454 ms clustered against 7.287 ms spread** (the
+   fan-out moved off the tick with the per-connection write path; the clustered
+   window still carries 4,187,911 packets against 2,000), and the stationary cell
+   reads **0.516 ms** after a 4.99 s join, which is the steady state the old
+   4.37 ms was hiding behind a 37.8 s join. Both still busy (63.6/82.6% idle,
+   load 3.1), so the **quiet box** remains. **S.**
 3. ~~The cheaper half of the same idea: **interest management**~~ — **landed**
    (§4, "Interest management"): a mover's movement reaches only the viewers inside
    vanilla's 48-block tracking range, which took 1,986,768 clientbound packets down
@@ -2136,13 +3332,32 @@ logged) stops being unreachable, which the same test now pins explicitly.
    the serial ordered merge; `PLUSMC_TICK_REGIONS` / `PLUSMC_TICK_THREADS` are the
    same-binary A/B, and ctest `region-scheduler` is the contract (every region
    once, on `i % lanes`; lane-count independence; a lane's failure surfaced).
-   What is left of the item: **the entity passes it does not own yet** — orbs,
-   dropped items, potions, projectiles, primed TNT, the natural-spawn pass, the
-   weather cycle and the light drain all still commit on the tick thread — and a
-   **quiet box** for the measurement, because every arm this session took ran at
-   load 17-80 and the only configuration it could read a tick out of has nothing
-   to split (§5). The headline is now structure and correctness; its number is
-   still owed. **XL.**
+   The **entity and light passes are owned now too**: experience orbs and dropped
+   items (partitioned by their own merge coupling — a pair that could merge at
+   tick start is never split by a region edge), thrown potions and their
+   lingering clouds, arrows and the three thrown items, and primed TNT (no
+   coupling: each reads blocks and the environment's snapshot and reports its
+   blast to the serial merge), plus the light drain, whose budget's two chunk
+   relights run on the lanes and whose packets still go out in the set's
+   `(cx, cz)` order. The sliced populations share `src/sim/region_entities.h`
+   (cluster, slice, restore) and ctest `region-entities`; their per-slice reports
+   merge in region order, so the packet order is a property of the population
+   rather than of a lane. Two passes stay on the tick thread **by design**: the
+   natural-spawn pass reads and updates one `SpawnState` whose per-category counts
+   and potential-energy charges are running totals every candidate chunk answers
+   against (a per-region copy would let each region spend the whole cap), and the
+   weather *cycle* is one level's state machine plus three whole-level broadcasts
+   — its per-chunk precipitation sample was already region-owned. The furnace and
+   brewing container loop shares the same reason: one live-container list. The
+   generated arm that had no number now has one (28 Oct, §4): 60 stationary bots
+   at vd8 read **19.93 ms** of steady work serial against **20.60 / 21.48 ms** at
+   one and three lanes, 19.658 TPS — the split is a measured *cost* on the
+   configuration it was meant for, not an unmeasured hope. What is left is a
+   **quiet box**, so the same arms can be quoted as absolutes rather than as
+   ratios on a box that read 78-82% idle. The generated **spread** scene has
+   not been measured against the lane count: §4's 3 h cell run at the defaults
+   (8-chunk regions, three lanes) is 60.44 ms of chunk-owned work, and the
+   serial/lane A/B on that scene is the arm the item has not seen. **XL.**
 4. **Per-player memory accounting** and the void-path anomaly above — the
    accounting, the anomaly's direction, the budget test and the at-scale cell are
    **done** (§4, "Per-view memory": ~1 MB per player, **460 KB per distinct chunk
@@ -2158,8 +3373,14 @@ logged) stops being unreachable, which the same test now pins explicitly.
    first numbers (§4's table): a **20-minute** soak (1200 s, 1166 windows, no
    creep, the store flat at its cap) and the byte ceiling **at scale**
    (`PLUSMC_CHUNK_BUDGET_MB=512`, the same 5,265 chunks delivered, RSS peak
-   1858 → 600 MiB, TPS unchanged within noise). What is left is duration rather
-   than capability: hours instead of twenty minutes, and a quiet box. **S.**
+   1858 → 600 MiB, TPS unchanged within noise). The duration landed too (§4's
+   three-hour cell: 10,800 s, 10,490 windows, 20/20 throughout, no creep, a
+   97.5 MB high-water mark and 50.7 MB at the end), and the **generated-world**
+   half landed on 29 Oct (§4, "Three hours in a generated world"): 10,800 s,
+   10,045 windows, 20/20, RSS 14.9 → 180.1 MB (peak 229.4) with no upward
+   trend, but **16.07 TPS** and 60.44 ms/tick — the first cell where the tick,
+   not the memory, is the limit — and 3,938 of the 5,265 view chunks streamed.
+   What is left is a quiet box. **S.**
 5. ~~**Perf as a CI gate**: a `bench`-labelled ctest with generous floors (a TPS
    floor, an mspt ceiling, a startup ceiling) plus the baseline record checked
    in, so a regression fails a build instead of a paragraph.~~ **Done** (§4,
@@ -2172,19 +3393,32 @@ logged) stops being unreachable, which the same test now pins explicitly.
 6. ~~**Join/response latency** measured from a real client round trip (a command
    whose reply is observable), reported per tcp tier.~~ **Done as far as one box
    can** (`--probe-period`, the table in §4): a real ping/pong round trip, with
-   the join's own wall time already reported separately. What is left of it: a
-   quiet box, a 200+ player rig, and per-tcp-tier reporting — the proxy it needs
-   (item 7) now exists (`tests/proxy_live.py`), so what is missing there is the
-   driver pointed through it rather than the second tier itself.
-   **S–M.**
+   the join's own wall time already reported separately. The per-tcp-tier part
+   **landed on 28 Oct** (`--proxy bungeecord|velocity`, §4's "per-tier round
+   trip" and "At 200 movers"): at 20 movers the hop adds 0.7-0.8 ms at p50 and
+   every probe stays inside 50 ms; at 200 spread movers it adds 3.1 ms at p50
+   (5.01 → 8.15/8.16 ms) and 95.0-100% of probes stay inside, after the proxy's
+   thread-per-connection relay was replaced by one selectors loop (that layout
+   read +6.5 ms with the threads). The 200+ rig is there (`--bot-processes`) and
+   the table is at 200; a diagnostic trace puts the remaining p99 in the
+   relay's serial handling of each tick's ready set, not in the server (§4).
+   The harness can now split that set (`tests/proxy_live.py --relay-loops N`,
+   `bench/soak.py --proxy ... --relay-loops N`), with the loop count in the
+   record; the re-take is done (28 Oct, §4): four loops halved Velocity's p99
+   (25.04 → 13.88 ms) but raised its p50 (4.87 → 6.22), legacy's tail did not
+   move (21.27 → 20.01), and every probe in all five arms stayed inside 50 ms.
+   One rep per arm, so that is a shape change at load ~4, not a controlled win —
+   and the earlier 40 ms p99 did not reproduce on a one-loop arm here. What is
+   left is a quiet box. **S.**
 7. ~~**Proxy forwarding** — modern + legacy BungeeCord/Velocity handshakes at
    join, with the forwarded UUID/profile honoured.~~ **Done** (`--bungeecord`,
    `--velocity-forwarding`/`--velocity-secret`; §4, "Proxy forwarding"). The
    live proxy is here too now (`tests/proxy_live.py`, which the `proxy-forward`
    ctest runs the server behind for both protocols), so a second TCP hop exists
-   for item 6 to report a tier over. What is left of the item: the soak driver
-   pointed through that proxy for the per-tier numbers, and the forwarded
-   address wired into whatever ops surface wants it. **S.**
+   for item 6 to report a tier over. The soak driver is pointed through it now
+   (§4's "per-tier round trip"), and the forwarded address follows the session's
+   join and disconnect lines, with `proxy-join` full-joining through the proxy to
+   pin it. Nothing is left. **S.**
 8. **Ops**: ~~backup rotation + restore drill~~, ~~a config validator and the
    metrics export~~, ~~a host-facing restore command and the published JSON-lines
    schema~~ — **landed** (§4, "Backups": `--backup-interval`, `--backup-keep`,
@@ -2198,7 +3432,17 @@ logged) stops being unreachable, which the same test now pins explicitly.
    of the item is left to build; §5 records the two things this shape cannot
    enforce for a host. **S.**
 9. **Re-measure on Linux** (§3.5) and only then quote numbers as
-   platform-independent. **S.**
+   platform-independent. **Partly done.** The content checks are Linux-
+   validated: the light seam on native x86_64 and emulated aarch64 (22-27 Oct),
+   the decorated columns' digests on both, and now the server itself on one
+   20-mover scene (§4, "The same scene on Linux"): the `/proc/self/statm` RSS
+   reader runs for the first time, 289 columns / 5,780 sends / 20.0 TPS match
+   the mac, and the generation rate's CPU denominator needed a `/proc/<pid>/stat`
+   fallback in `bench/soak.py` before it existed on Linux at all. The wrapper
+   for the second-platform scenes is `tools/soak_linux.sh` (§4, §7), exercised
+   with the same short scene; the 200-mover table, the proxy tiers and the long
+   soaks are still macOS-only measurements, so those stay quoted as this
+   box's. **S.**
 
 Not Phase 5, listed so the boundary is explicit: the remaining worldgen
 application (Phase 4 scope, §1), the native plugin API (Phase 6), and the
@@ -2221,6 +3465,10 @@ python3 bench/soak.py --bots 200 --stationary --view-distance 8 --seconds 45 \
   --json build/soak-still-200.json
 python3 bench/soak.py --bots 200 --view-distance 2 --relayout 256 --prewarm --seconds 10 \
   --json build/soak-200-pair.json
+# a long soak stopped with Ctrl-C still writes the window it measured (and the
+# server log), then exits 130; the record carries `interrupted` and
+# `interrupted_after_s`
+ctest --test-dir build -R '^soak-interrupt$' --output-on-failure
 # the shutdown drain: the server is signalled with clients still connected
 ctest --test-dir build -R '^join-churn$' --output-on-failure
 # ordered item 7: both proxy protocols, including the two arms that run the
@@ -2228,8 +3476,61 @@ ctest --test-dir build -R '^join-churn$' --output-on-failure
 # backend sees and signs the Velocity request itself). Its CLI is the same
 # proxy by hand, in front of a server someone else started:
 ctest --test-dir build -R '^proxy-forward$' --output-on-failure
+# ...and the forwarded address at the ops surface: a full join through the live
+# proxy whose forwarded address is not the proxy's own peer, asserting the
+# login, join and disconnect lines all carry it (needs the client-config assets)
+ctest --test-dir build -R '^proxy-join$' --output-on-failure
 python3 tests/proxy_live.py --backend-port 25565 --mode bungeecord \
   --uuid fedcba9876543210fedcba9876543210 --split-handshake
+# ...and item 6's per-tier table: the same probe with the hop in it. The proxy
+# is started by the harness (in-process) and each bot gets its own forwarded
+# UUID; the record's `proxy` block names the mode and both ports.
+python3 bench/soak.py --bots 20 --view-distance 4 --seconds 20 --probe-period 1 \
+  --json /tmp/latency-direct.json
+python3 bench/soak.py --bots 20 --view-distance 4 --seconds 20 --probe-period 1 \
+  --proxy bungeecord --json /tmp/latency-bungeecord.json
+python3 bench/soak.py --bots 20 --view-distance 4 --seconds 20 --probe-period 1 \
+  --proxy velocity --json /tmp/latency-velocity.json
+# ...and at 200 movers, spread so no movement packet has a viewer and the hop
+# is what the probe measures (the clustered 200 population is fan-out-bound
+# before any proxy: §4's 470.8 ms p50 direct control)
+python3 bench/soak.py --bots 200 --bot-processes 2 --spread 256 --view-distance 2 \
+  --settle-after-join 15 --seconds 10 --probe-period 1 --json /tmp/latency-200-direct.json
+python3 bench/soak.py --bots 200 --bot-processes 2 --spread 256 --view-distance 2 \
+  --settle-after-join 15 --seconds 10 --probe-period 1 --proxy bungeecord \
+  --json /tmp/latency-200-bungeecord.json
+python3 bench/soak.py --bots 200 --bot-processes 2 --spread 256 --view-distance 2 \
+  --settle-after-join 15 --seconds 10 --probe-period 1 --proxy velocity \
+  --json /tmp/latency-200-velocity.json
+# ...and the re-take the p99 diagnosis asked for: the same arm at one relay loop
+# and at four, per tier. One run per arm; the record's `proxy.relay_loops` names
+# which layout it was, and `--relay-loops 1` is the layout the per-tier table used
+python3 bench/soak.py --bots 200 --bot-processes 2 --spread 256 --view-distance 2 \
+  --settle-after-join 15 --seconds 10 --probe-period 1 --proxy bungeecord \
+  --relay-loops 1 --json /tmp/latency-200-bungeecord-loops1.json
+python3 bench/soak.py --bots 200 --bot-processes 2 --spread 256 --view-distance 2 \
+  --settle-after-join 15 --seconds 10 --probe-period 1 --proxy bungeecord \
+  --relay-loops 4 --json /tmp/latency-200-bungeecord-loops4.json
+python3 bench/soak.py --bots 200 --bot-processes 2 --spread 256 --view-distance 2 \
+  --settle-after-join 15 --seconds 10 --probe-period 1 --proxy velocity \
+  --relay-loops 1 --json /tmp/latency-200-velocity-loops1.json
+python3 bench/soak.py --bots 200 --bot-processes 2 --spread 256 --view-distance 2 \
+  --settle-after-join 15 --seconds 10 --probe-period 1 --proxy velocity \
+  --relay-loops 4 --json /tmp/latency-200-velocity-loops4.json
+# item 4's two 3-hour cells: 20 stationary bots, spread 256, vd8, one process
+# (the void one and the generated one differ only in --generated 42)
+python3 bench/soak.py --bots 20 --seconds 10800 --stationary --spread 256 \
+  --view-distance 8 --json bench/baseline/2026-10-28-i5-4570-20bots-loop-void-spread256-vd8-3h.json
+python3 bench/soak.py --bots 20 --seconds 10800 --stationary --spread 256 \
+  --view-distance 8 --generated 42 \
+  --json bench/baseline/2026-10-29-i5-4570-20bots-loop-generated42-spread256-vd8-3h.json
+# ...and the same scenes (or the 200-mover / proxy arms) on Linux gcc, in a
+# container: the checkout is mounted, plusmc is built there and bench/soak.py
+# runs inside it. It defaults to the generated 3 h cell; the short arm is the
+# 28 Oct re-cut. --image TAG reuses an already-built toolchain image on a host
+# whose Docker cannot reach a distro package index.
+tools/soak_linux.sh --json /tmp/linux-20bots-void-10s.json -- \
+  --bots 20 --seconds 10 --view-distance 8
 # the worldgen path, and the old threaded engine for comparison
 python3 bench/soak.py --bots 20 --generated 42              --json build/soak-worldgen.json
 python3 bench/soak.py --bots 60 --seconds 8 --engine threads --json build/soak-threads-60.json
@@ -2262,6 +3563,17 @@ ctest --test-dir build -R '^region-scheduler$' --output-on-failure
 PLUSMC_TICK_REGIONS=0 python3 bench/soak.py --bots 60 --seconds 8 --stationary                        --json build/regions-off.json
 PLUSMC_TICK_REGIONS=8 PLUSMC_TICK_THREADS=1 python3 bench/soak.py --bots 60 --seconds 8 --stationary  --json build/regions-1lane.json
 PLUSMC_TICK_REGIONS=8 PLUSMC_TICK_THREADS=3 python3 bench/soak.py --bots 60 --seconds 8 --stationary  --json build/regions-3lane.json
+# ...and the generated cell the void pair could not be: 60 bots on seed 42 at vd8,
+# 30 s of settle so the stream's light drain is outside the window, 20 s measured
+python3 bench/soak.py --bots 60 --generated 42 --stationary --view-distance 8 \
+  --settle-after-join 30 --seconds 20 \
+  --json bench/baseline/2026-10-28-i5-4570-60bots-loop-generated42-vd8-regions-off-20s.json
+PLUSMC_TICK_REGIONS=8 PLUSMC_TICK_THREADS=1 python3 bench/soak.py --bots 60 --generated 42 \
+  --stationary --view-distance 8 --settle-after-join 30 --seconds 20 \
+  --json bench/baseline/2026-10-28-i5-4570-60bots-loop-generated42-vd8-regions-1lane-20s.json
+PLUSMC_TICK_REGIONS=8 PLUSMC_TICK_THREADS=3 python3 bench/soak.py --bots 60 --generated 42 \
+  --stationary --view-distance 8 --settle-after-join 30 --seconds 20 \
+  --json bench/baseline/2026-10-28-i5-4570-60bots-loop-generated42-vd8-regions-3lane-20s.json
 # ...and every wire test above runs through the region path by default; the serial
 # arm is the same binary with PLUSMC_TICK_REGIONS=0
 # the relight's two-phase commit, on both stores: the version protocol's own
@@ -2473,6 +3785,10 @@ PLUSMC_CHUNK_BUDGET_MB=512 python3 bench/soak.py --bots 20 --stationary \
 python3 bench/soak.py --bots 20 --stationary --spread 256 --view-distance 8 \
   --seconds 1200 --max-rss 3000 --leave 30 --log /tmp/a14_long.log \
   --json bench/baseline/2026-10-15-i5-4570-20bots-loop-void-spread256-vd8-20min.json
+# ...and the duration cell on this tree: three hours, one process
+python3 bench/soak.py --bots 20 --stationary --spread 256 --view-distance 8 \
+  --seconds 10800 --max-rss 3000 --leave 30 --log /tmp/soak-3h-server.log \
+  --json bench/baseline/2026-10-28-i5-4570-20bots-loop-void-spread256-vd8-3h.json
 # the clustered control: no win where every pair is already in range
 python3 bench/soak.py --bots 60 --seconds 10 \
   --view-distance 2 --probe-period 1 --json build/gate-cluster.json
@@ -2480,6 +3796,17 @@ python3 bench/soak.py --bots 60 --seconds 10 \
 # strict vanilla line and with the shipped drop margin (48 + the hysteresis)
 python3 bench/tracking_churn.py --hysteresis 0 --seconds 4 --json build/churn-strict.json
 python3 bench/tracking_churn.py                --seconds 4 --json build/churn-hyst8.json
+# the disk store's residency A/B: one binary, the arm read from
+# PLUSMC_ANVIL_STORED_RESIDENT, a pristine world copy per arm, and the pairs run
+# in both orders (the 27 Oct treeless square is seed 48; the 28 Oct forested one
+# is seed 42, rebuilt with the generator's own settle -- ~4 min for 625 columns)
+./build/plusmc-gen-real-world --out /tmp/realworld42 --seed 42 --radius 12
+for res in on off on off on off; do
+  rm -rf /private/tmp/run-world && cp -R /tmp/realworld42 /private/tmp/run-world
+  PLUSMC_ANVIL_STORED_RESIDENT=$res python3 bench/soak.py \
+    --world /private/tmp/run-world --bots 20 --view-distance 4 --seconds 20 --mobs \
+    --json /tmp/residency-$res.json
+done
 # the docs' quoted numbers against the records they came from
 python3 tools/check_phase5_numbers.py
 # the seam pin CI runs: the probe's structural claims, then the tallies against
@@ -3265,6 +4592,16 @@ was still streaming its view square (~30k chunk packets; the flush arrived at
 18 s on this box). The wait is now `drain_until(CB_UPDATE_ADVANCEMENTS)`; the
 assertion on what the flush carries is unchanged.
 
+And `skeleton_arrow_test.py` billed one arrow for the run's whole damage: it read
+`took = 20.0 - healths[-1]`, but by the time it took its reading three arrows had
+landed (the point-blank one of step 2 on its very first tick, before the
+teleport), each for 4.0 with natural regeneration between them — 9.667 is three
+4.0 hits minus 2.333 of regeneration, not a double hit. The server deals exactly
+4.0 per arrow, and a genuine repeat would meet the player's ten-tick
+invulnerability window (`survival.cpp`). Every `set_health` the test receives now
+records the drop from the previous packet and step 4 waits for the next entry,
+so one arrow is one assertion; three consecutive runs read 4.0.
+
 Also verified in the sweep: the frame-reader fuzz driver (ASan + UBSan) ran
 60,000 inputs with no crash; `plusmc-worldgen-feature-test` (366 checks),
 `plusmc-worldgen-test` (152,191), `plusmc-heightmap-test`, `plusmc-mob-test`,
@@ -3422,16 +4759,117 @@ already owes for the worldgen path is still owed; these four records are the
 paired busy-box evidence in the meantime
 (`bench/baseline/2026-10-22-i5-4570-20bots-loop-stationary-worldgen42-spread128-vd4-{pre,shipped}-busy-r{1,2}.json`).
 
-**What is red, and why it is not this work.** `tests/worldgen_wire_test.py`
-fails on this tree with all of the arms above switched off: the server's store
-now fills columns through `fill_generated_decorated_chunk` (`memory_world.cpp`),
-and the test compares against the **carved** dumps, so the first difference it
-reports is a decorated ore (`minecraft:deepslate_redstone_ore`) where the carved
-fixture has `minecraft:deepslate`. It reproduces on the same binary with every
-arm this change adds set to `off`, which is what makes it pre-existing rather
-than a regression here. `world_light` is green again: its seam pins were
-re-measured on the decorated column and are recorded with the 22 Oct baseline
-(see the seam section below).
+**What was red, and why it was not this work.** `tests/worldgen_wire_test.py`
+was red when this section was written: the server's store fills columns through
+`fill_generated_decorated_chunk` (`memory_world.cpp`), while the test compares
+against the **carved** dumps, so the first difference it reported was a
+decorated ore (`minecraft:deepslate_redstone_ore`) where the carved fixture has
+`minecraft:deepslate`. It reproduced on the same binary with every arm this
+change adds set to `off`, which is what made it pre-existing rather than a
+regression here. The store now honours `PLUSMC_WORLDGEN_STAGE=carved`
+(`MemoryWorld::generate_chunk`), serving the parity stage from the same binary —
+unset is the decorated world a player joins — and the test is green again (27
+Oct: both chunks' 98,304 blocks, heightmaps and biome cells match the carved
+dumps, and the join's seed matches `obfuscateSeed(42)`). `world_light` is green
+too: its seam pins were re-measured on the decorated column and are recorded
+with the 22 Oct baseline (see the seam section below).
+
+### The chunk's own I/O: the body encoder, the record reader, and the 4 KiB quantum (22 Oct)
+
+The column measurements above are generation. This is the other end: what a
+column costs when it is sent, when it is read back from disk, and what it
+occupies there.
+
+**The body encoder did three passes where one is enough.** `encode_chunk_body`
+(the packet a client's chunk arrives in) walked each section's 4,096 cells to
+build a rank-mapped `std::vector<int32_t>`, then `pack_cells` walked *that* into
+longs, and a section whose cells are all one value (most of a generated column's
+sections) paid the same 4,096-cell loop as a mixed one. It is now one pass: the
+palette's rank table is applied while the packed word is written, the counts the
+section header carries come out of the same loop, and a `SectionCells::uniform`
+section is a repeated word and a multiply — it is not read at all. The bytes are
+unchanged: the 4-column body hash is the same `dcd65e048d9329c6` over the same
+251,137 bytes with both encoders, and `encode-fixture`, `encode-global`,
+`encode-ow3`, `chunk_cache` and `worldgen-wire` pass.
+
+| step, per column (`plusmc-bench-chunk-io wire`, min of 10) | before | after |
+| --- | ---: | ---: |
+| `encode_chunk_body` | 1.192 ms | **0.351 ms** (3.4x) |
+| zlib, default level | 0.929 ms / 4,193 B | **0.464 ms / 4,350 B** (level 4, 2x the speed, +3.7% bytes) |
+| both, per chunk sent | 2.121 ms | **0.815 ms** (2.6x) |
+
+The compression level is now 4 rather than zlib's 6, because the send path is
+where a chunk's cost lands and the level is what is left of it after the
+encoder. `PLUSMC_WIRE_ZLEVEL=1..9` is the arm; the measured ladder on the same
+bodies is 1: 0.244 ms / 5,100 B, 2: 0.271 / 4,971, 3: 0.346 / 4,871, 4: 0.464 /
+4,350, 5: 0.627 / 4,261, 6: 0.929 / 4,193, 9: 6.662 / 4,129. Level 1 is another
+0.2 ms and +17% bytes; level 9 is 14x the CPU for 1.3% fewer bytes than level 4.
+The frame cache (`session.cpp`) is what makes this a per-column cost rather than
+a per-recipient one: the second player to want a column re-sends the compressed
+frame with no encode and no deflate at all.
+
+**A cold column no longer builds a tree to throw away.** `parse_nbt_to_chunk`
+ran the generic `nbt::parse` over the whole record and then walked the resulting
+`nbt::Value` for the dozen fields a chunk has: a vector and a string per tag, for
+a 58 KB payload, to fill a column 4,096 cells at a time. `parse_chunk_nbt_direct`
+(`world/chunk.cpp`) reads the same record through a bounds-checked cursor
+straight into the `Chunk` — the palette canonicalization, the `assign_packed`
+unpack and the random-tick recount are the same calls — and skips a field it
+does not know by its declared length, so a newer format's addition is not a
+parse failure. It is also the narrower reader: anything it does not model fails
+and `parse_nbt_to_chunk` retries on the tree path, so the tree is still the
+safety net rather than dead code. The two agree on **50 records: the 49
+generated columns of the bench and every record in the vanilla fixture region
+file**, field for field (heights, palettes, cells, light, entities).
+
+| per record, (`plusmc-bench-chunk-io read`, min of 10) | tree | direct |
+| --- | ---: | ---: |
+| parse only | 0.219 ms | **0.122 ms** (1.8x) |
+| cold read (inflate + parse) | 0.362 ms | **0.252 ms** (1.44x, inflate alone 0.123) |
+
+That is 30% off the one thing a player waits for when walking into terrain the
+store does not hold, and it is flat in the record's tag count rather than in its
+cells.
+
+**The disk format itself will not give up 10%.** The record is already
+palette-packed and deflated, so the only levers are what to store and how hard
+to compress, and both were measured on 49 decorated columns
+(`plusmc-bench-chunk-io disk`, one region record per column, `[u32 len][u8 2]`
+plus zlib at 6):
+
+| variant | compressed | sectors (4 KiB each) | per column on disk |
+| --- | ---: | ---: | ---: |
+| full | 4,818 B | 80 | 6.53 KiB |
+| no heightmaps | 4,549 B (-5.6%) | 79 | 6.45 KiB |
+| no uniform-15 sky arrays | 4,637 B (-3.8%) | 78 | 6.37 KiB |
+| no sky light at all | 4,277 B (-11.2%) | 74 | 6.04 KiB |
+
+The number to read is the second one: a record is `ceil((bytes + 5) / 4096)`
+sectors, our average payload sits at 4.8 KB, and **no combination of the optional
+parts moves a record below 4,096 bytes** — dropping *all* the sky light (which
+the client renders, so it is not optional) is the only one that saves sectors at
+all, and it saves 7.5%. zlib 9 is 1.1% of bytes for 14x the save CPU (31 ms per
+column), which the sector quantum then erases. The honest conclusion is that the
+per-column disk cost of this format is the 4 KiB sector, not the compressor: the
+column is 4.8 KB and the file charges 6.5 KiB for it. Nothing was changed here
+for a number the format cannot deliver; what a save *can* get cheaper is the
+serializer's own tree, which is the same shape of win as the reader's and is not
+attempted in this slice.
+
+**What this does to a tick.** The send path compresses under `stream_mu` and
+`drain_chunk_stream` holds it for a batch of up to nine columns, which is the
+window the sim loop can wait on when it relays to that session. Nine columns at
+the old 2.12 ms are 19 ms of lock; at 0.81 ms they are 7.3 ms — the same batch,
+under half the worst-case stall, and that is the consistency half of this
+change: nothing about the tick's shape moved, the work inside the window halved.
+The 154 ms join peaks recorded above are a different (generation-side) story and
+are not claimed to have moved.
+
+Reproduce: `./build/plusmc-bench-chunk-io wire|read|disk`. The box was shared
+while these ran (load 6-19), so each number is a minimum over 10 repetitions
+rather than a mean, and the before/after pairs for the encoder were taken by
+linking the same probe against the pre-change and post-change `libplusmc-core.a`
+in one sitting.
 
 ### Sky light at generation, off the send path (18 Oct)
 
@@ -3550,47 +4988,137 @@ record field by field. The probe exits nonzero when a structural claim breaks
 a relight that never computed would also produce, a disagreement above the
 surface, a brighter cell anywhere, invented block light); moved counts are
 printed as deltas rather than held fixed here, because a deliberate generator
-change is supposed to move them.
+change is supposed to move them. `tools/check_light_seam_linux.sh` is the same
+measurement in a container — native x86_64 gcc, or `--arch arm64` cross-compiled
+and run under qemu — compared against the `SEAM_BASELINE` the workflow names, so
+the local check and CI share a pin; the platform check below records what that
+leg measured on 27 Oct.
 
 In CI the record is a hard pin. `.github/workflows/ci.yml` runs
 `bench/seam_track.py --fail-on-change` against the `SEAM_BASELINE` record, so a
-moved total — or a run that measures a different set of columns — fails the
-build, after the probe's own structural claims have had their say. A deliberate
+moved total — a layer field, or one seed's own split, which a swap between two
+seeds can move while the aggregates stay equal — or a run that measures a
+different set of columns fails the build, after the probe's own structural claims
+have had their say. A deliberate
 generator change re-records the baseline with
 `python3 bench/seam_track.py --save` and moves `SEAM_BASELINE` to the new file:
-two edits a reviewer can see, rather than a count that drifts.
+two edits a reviewer can see, rather than a count that drifts. Both layers are
+pinned; they are light levels, not timings, and the check below measured that
+they reproduce across compilers instead of assuming it.
 
-**Platform check (21 Oct, the earlier 27-column record).** That record was not a
-property of one machine. The same source, built Release in an `ubuntu:24.04` gcc
-13.3.0 container (x86_64) and cross-compiled for aarch64 and run under qemu-user,
-reproduced it count for count: both report **2,618,586 of 2,654,208 sky cells
-agreeing, 35,622 dim, 1,010 block dim, 20/27 columns where the relight moved
-light, and 0 pinned mismatches**, and `bench/seam_track.py`'s own comparison
-printed `no total moved` against the record for each. The arm64 leg was emulated
-(qemu-user, 1,530 s for the probe), so it speaks for the compiled binary rather
-than for native arm64 hardware; the x86_64 leg was native Linux.
+**Platform check (22-23 Oct, the 5x5 record).** The record above was re-measured
+off the development machine: the same source, Release, in an `ubuntu:24.04` gcc
+13.3.0 container — native x86_64, and cross-compiled for aarch64 and run under
+Docker Desktop's arm64 emulation (qemu; 5,197 s for the 75-column probe).
 
-That check predates the 5x5 grid, the centre-only pass and the decorated store, so
-it does not cover the record above: the 22 Oct record has been measured on the
-development machine only. CI re-runs it on its Linux and macOS legs with
-`--fail-on-change`, which is the cross-platform check for this record. Nothing in
-the tally is machine-dependent — it counts light levels, not time — but this
-record has not been through a second compiler yet, and an emulated arm64 leg
-would have to be rebuilt to say that it had.
+The first run reproduced the sky layer digit for digit on both legs and came up
+16 block-light cells short on both. The decorated columns differed too: seed
+2026 (1,-2) had a geode displaced by a cell (1,028 cells swapping
+`calcite`/`smooth_basalt`/`amethyst_block`/`tuff`), and seed 42's ring neighbour
+(0,3) — which the relight reads and the 5x5 grid does not measure — carried the
+same shift. It was a lifetime bug in this port, not a platform difference:
+`place_geode` builds its `WgNormalNoise` from a stack-local `double
+amplitudes[1]`, while `WgPerlinNoise` kept only a raw pointer to that array. The
+noise is sampled after the block closes, so it read whatever occupied the stack
+slot next — intact for clang, reused by gcc, which moved the shell one cell.
+`WgBlendedNoise::init` had the same pattern with all-ones lists (sixteen octaves
+for the two limits, eight for the main noise), latent only while those slots kept
+their 1.0s. `WgPerlinNoise` now copies the list into a `std::vector<double>` it
+owns, so neither noise can read past its array.
+
+The macOS pin does not move with the fix, so the 22 Oct record stands. On Linux
+x86_64 the re-run is the record field for field, both layers — 7,362,527 sky
+agree, 10,273 dim (5,258 edge, 5,015 interior), 9,201 block dim — and
+`seam_track.py --fail-on-change` prints `no total moved`. The 75 decorated
+columns' block-state digests also agree with the macOS ones (0 of 75 differ),
+which is the check the geodes now pass. The emulated aarch64 leg was measured
+before the fix and not re-run then; re-run on the 23 Oct tree, it matched. The
+same script's `--arch arm64` cross-compiles the probe with gcc 13.3.0 and runs
+it in an arm64 container under qemu, and all 75 columns matched the pin — the
+aggregate was `5b5074c79bb33cd8`, the value x86_64 produced, and the leg took
+about thirteen minutes on this box (most of it the probe, at ~6.7 s a column). What the 22 Oct
+run saw on that leg was the geode's borrowed array, the same bug.
+
+Re-run on 27 Oct, the arm64 leg builds and probes in about a dozen minutes (six
+each, with the cross toolchain image cached) and its 75 columns are **identical
+to the host build's, all of them** — the aggregate is `28fb001d7091859d` under
+gcc 13.3.0 and the same value under macOS clang. That is the property the leg
+exists to check, and it holds: the geode's fixed array no longer depends on
+which stack the noise reads. It is *not* the 23 Oct pin's aggregate, though.
+Six columns of seed 42 — (0,1), (0,2), (1,0), (1,1), (1,2) and (2,0) — differ
+from the 23 Oct record, and the host build differs at exactly those six and no
+others, so the drift is the tree, not the emulation. The record was written
+before the decoration work now in the tree: the files that decide a decorated
+column (`worldgen_feature.cpp`, `worldgen_biome.cpp`, `worldgen_surface.cpp`,
+`worldgen_density.cpp`, `worldgen_noise.cpp`, and the fossil, loot and
+structure-piece modules) were all edited on 23-25 Oct, after it. Two candidates
+were ruled out rather than assumed: turning the fossil kind off leaves all 75
+columns unchanged, and no structure start intersects the six chunks. With that
+work settled — `worldgen_feature_test` is green again once its two stale table
+pins caught up with the generated table, 567 templates and a two-chunk reach —
+the pin was re-recorded the same day as
+`bench/baseline/2026-10-27-i5-4570-column-digest-3seeds-r2.json`, aggregate
+`28fb001d7091859d`. The six columns above are the new values, and both records
+now agree with the new pin column for column, macOS clang and emulated aarch64
+gcc alike. `COLUMN_BASELINE` in `ci.yml` moves with the file: the same two
+visible edits as `SEAM_BASELINE`.
+
+The light seam's aarch64 re-run was owed when this section's platform check was
+written, and **27 Oct** it was done and fixed in place:
+`tools/check_light_seam_linux.sh --arch arm64` cross-compiles
+`plusmc-light-seam` with the same aarch64 gcc and runs it under qemu on the grid
+the record was cut on, and the measurement reproduces the 22 Oct record field for
+field — 7,362,527 sky cells agree, 10,273 dim (5,258 on the chunk edge, 5,015
+interior), 9,201 block dim, the engine's relight moving sky light in 47 of 75
+columns, 0 disagreements above the surface, 0 brighter cells — and it matches a
+same-day native run on the same terms, `no total moved` in both directions. The
+16-cell block-light shortfall the 22 Oct run saw on that leg was the borrowed
+array too. The leg is far more expensive than the digest's: 4,307 s (72 minutes)
+under qemu against 52 s native, ~80x, which is why the script prints the estimate
+before it starts.
+
+That run is the `tools/check_light_seam_linux.sh` form: the seam's container
+check, with `--arch amd64|arm64` and no `--record`, streams the tree into
+`ubuntu:24.04` gcc 13.3.0, builds the probe there, runs it, and compares the
+measurement with `SEAM_BASELINE` read from the workflow — the pin CI uses, so the
+local check cannot drift from the job. `--tree DIR` measures another checkout and
+`--record FILE` another record; the file it produces is compared through
+`bench/seam_track.py --measurement`, and that form (a match passes, a moved tally
+fails only under `--fail-on-change`, a different column count is a shape change,
+and junk or a file with no tallies is refused rather than compared as an empty
+measurement) is covered by `tests/light_seam_track_test.py`
+(`ctest -R light-seam-track`).
+
+Both container checks share their toolchain images
+(`tools/linux-digest.Dockerfile`, `tools/linux-digest-arm64.Dockerfile`) and tag
+them with the Dockerfile's own hash (`plusmc-linux-toolchain:deps-*`,
+`arm64-cross-*`, `arm64-run-*`). A repeat run therefore reuses the image without
+touching the network — including across a Docker Desktop restart, which is what
+empties BuildKit's cache and made a rebuild fetch the archive again — and an
+edited Dockerfile builds a new tag instead of silently reusing an old image.
+
+`.github/workflows/container-checks.yml` runs both checks on both legs — native
+and, with `docker/setup-qemu-action`, emulated aarch64 — weekly, on demand
+(`workflow_dispatch`), and on a pull request labelled `container-checks` (the
+label a pin-changing PR carries, so the second platform's word is available
+before the merge), not on every push: the emulated seam alone is 72 minutes on
+this box, and every push already compares the same values from the build matrix. The job keeps the record the script wrote when a leg fails and uploads it
+as an artifact, so the moved columns or tally fields are readable from the run
+rather than only from the log.
 
 ### The seam pin, re-recorded (28 Oct): the tree moved, the pins move with it
 
-By the 28 Oct session the 22 Oct record no longer matched the tree: `world_light`
-was red on its two pinned columns, and `plusmc-light-seam` read **7,362,750** sky
-agrees against **7,362,527** — `dimmer` 10,273 -> 10,050, `border` 5,258 ->
-5,181, `interior` 5,015 -> 4,869. The sky change is all in the *dimmer*
-direction, so the pinned pair's deficits shrank rather than grew. The block layer
-did not move at all (7,363,599 agree, 9,201 dim, 4,029 edge, 5,172 interior,
-field for field), so the terrain and the block-light answer are the same and what
-moved is the sky light the generation fill writes. The last generator edits before
-the probe was rebuilt (27 Oct 17:10) are `generated_chunk.cpp` and
-`worldgen_feature.cpp` at 16:47 and `leaves.{h,cpp}` at 16:57/17:05; the pins did
-not move with them.
+The 22 Oct record above was reproduced by both container legs on 27 Oct; by the
+28 Oct session it no longer matched the tree. `world_light` was red on its two
+pinned columns, and `plusmc-light-seam` read **7,362,750** sky agrees against
+**7,362,527** — `dimmer` 10,273 -> 10,050, `border` 5,258 -> 5,181, `interior`
+5,015 -> 4,869. The sky change is all in the *dimmer* direction, so the pinned
+pair's deficits shrank rather than grew. The block layer did not move at all
+(7,363,599 agree, 9,201 dim, 4,029 edge, 5,172 interior, field for field), so
+the terrain and the block-light answer are the same and what moved is the sky
+light the generation fill writes. The last generator edits before the probe was
+rebuilt (27 Oct 17:10) are `generated_chunk.cpp` and `worldgen_feature.cpp` at
+16:47 and `leaves.{h,cpp}` at 16:57/17:05; the pins did not move with them.
 
 Re-recorded deliberately, as the re-recording paragraph above says a generator
 change should be: one native 75-column run (63 s) is saved as
@@ -3602,17 +5130,72 @@ dim; 117 edge, 52 -> 50 interior) and the land column (-1,-1) 97,991 -> 98,008
 (313 -> 296; 151 -> 139 edge, 162 -> 157 interior). Neither `kPinnedMaxDimmer`
 (8) nor either block pin moves, because neither moved.
 
-The emulated aarch64 leg was re-run on this tree before the pins moved, in 15 row
-slices (one 5-chunk row of each seed's 5x5 grid per probe run — each its own
+The emulated aarch64 leg was re-run on this tree before the pins moved, in 15
+row slices (one 5-chunk row of each seed's 5x5 grid per probe run — each its own
 JSON, so an interruption costs a slice rather than the 75-column measurement):
 75/75 columns measured, the two rows holding the pinned columns exiting nonzero
-because of exactly those two tallies, and the union of the slices identical field
-for field — every tally, per column and per seed — to one native 75-column run on
-the same tree. Against the new record it prints `no total moved` under
-`--fail-on-change`, as do the native re-run and an `ubuntu:24.04` gcc 13.3.0
-container leg (whose probe exits 0 with 2/2 pinned columns matching and reads the
-same 7,362,750), and `world_light` is green. The per-seed split is now 42: 6,768
-dim (3,523 edge, 3,245 interior), 7: 6 (6, 0) and 2026: 3,276 (1,652, 1,624).
+because of exactly those two tallies, and the union of the slices identical
+field for field — every tally, per column and per seed — to one native
+75-column run on the same tree. Against the new record it prints `no total
+moved` under `--fail-on-change`, as do the native re-run and the Linux x86_64
+container leg (`tools/check_light_seam_linux.sh`, whose probe now exits 0 with
+2/2 pinned columns matching and reads the same 7,362,750), and `world_light` is
+green. The per-seed split is now 42: 6,768 dim (3,523 edge, 3,245 interior), 7:
+6 (6, 0) and 2026: 3,276 (1,652, 1,624).
+
+CI now checks that agreement on every push rather than waiting for a manual
+probe. Each build runner (ubuntu gcc, ubuntu clang, macOS clang) writes
+`plusmc-column-digest`'s 75-column record — one digest per decorated column,
+over every block state — and uploads it; the `column-digest` job downloads the
+three records and runs `tools/compare_column_digests.py --baseline` over them
+with the `COLUMN_BASELINE` record
+(`bench/baseline/2026-10-27-i5-4570-column-digest-3seeds-r2.json`), failing on a
+missing column, a different shape or a digest that moved. The recorded baseline
+is the other half of the check: three runners that all move together still
+agree with each other, so every record is also compared with the pin
+(`COLUMN_BASELINE` in `ci.yml`) and drift from it fails on its own. A
+deliberate generator change re-records with
+`./build/plusmc-column-digest --json bench/baseline/<new record>.json` and moves
+`COLUMN_BASELINE` to it — the same two visible edits as `SEAM_BASELINE`. The
+golden decoration dump and the seam pin hold the values on this tree; the digest
+job holds both their agreement between compilers and their agreement with the
+recorded values, which is what a same-machine golden cannot see: the geode bug
+above passed every macOS test and every Linux test, and only the two records
+side by side exposed it. The comparator has its own test
+(`tests/column_digest_test.py`, `ctest -R column-digest-compare`), which feeds it
+identical, moved, missing, extra, duplicate and differently shaped records, and
+the case the pin exists for — every record agreeing with every other and none
+matching the baseline — so a guard that stopped noticing either kind of
+difference could not leave CI silently green.
+
+The pin was exercised on the second platform the day it was recorded, and that
+check has a local form rather than only a CI one:
+`tools/check_column_digests_linux.sh` streams the working tree into
+`ubuntu:24.04`, builds `plusmc-column-digest` there with gcc 13.3.0 (the
+ubuntu-gcc runner's toolchain, `tools/linux-digest.Dockerfile`) for linux/amd64,
+and compares its record with the pin — all 75 columns, the two records differ
+only in their `compiler` line. `--arch arm64` is the same check on the emulated
+leg: the probe is cross-compiled with Ubuntu's aarch64 gcc
+(`tools/linux-digest-arm64.Dockerfile`) and run in an arm64 container. Neither
+leg builds in the checkout: the tree is copied in as a stream and the record
+(or, for aarch64, the probe itself) is written to the run's temporary
+directory, so the tree is untouched and no project directory has to be shared
+with Docker. The toolchain images are tagged with their Dockerfile's hash — see
+the seam check above for what that buys — so a repeat run only recompiles. The
+control is
+the geode bug above: the same tool with
+`WgPerlinNoise` put back to borrowing the caller's amplitude array — which is
+what `HEAD` has — drifts from the pin at exactly one column, seed 2026 (1,-2),
+the column the container probe found by hand. The digest check catches the
+divergence under gcc, not only as a hand-measured tally.
+
+`worldgen_feature_test` now pins the exact tally of the geode it finds (460
+smooth basalt, 442 calcite, 453 amethyst block, 33 budding amethyst, 443 hollow
+cells) beside the shape checks it already had. It runs under gcc and clang in CI,
+so a geode that moves again fails there rather than only in a platform probe.
+
+The earlier check (21 Oct, the 27-column record) reproduced its block tally too —
+**1,010 block dim** on both — because that record predates the decorated store.
 
 **Shutdown, and why this port waited for the pool's fix.** With this change the
 send path streams a column per generation, so the pool is asked for ~8,000

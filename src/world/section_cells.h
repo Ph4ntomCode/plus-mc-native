@@ -162,10 +162,17 @@ public:
       bits_ = bits;
     } else {
       // Same width and same indexing: the prefix keeps its exact bit positions,
-      // so it is a word copy and the tail is already zero.
+      // so it is a word copy and the tail is already zero. `words_` can be
+      // *longer* than the new buffer after a shrink (the shrink keeps the
+      // allocation), so the copy is bounded by both sizes — and the cells in
+      // [count_, count) are written as zero rather than left as whatever the
+      // longer buffer still held, which is what "zero-fills the rest" means.
       std::vector<uint64_t, mc::core::PageAllocator<uint64_t>> words(word_count(count, bits_), 0);
-      for (std::size_t i = 0; i < words_.size(); ++i)
+      const std::size_t copy_words = std::min(words_.size(), words.size());
+      for (std::size_t i = 0; i < copy_words; ++i)
         words[i] = words_[i];
+      for (std::size_t i = count_; i < count; ++i)
+        write_cell(words.data(), i, bits_, 0);
       words_.swap(words);
     }
     count_ = count;

@@ -22,6 +22,25 @@
 #include <tuple>
 #include <vector>
 
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+// windows.h defines these as macros unless NOMINMAX was set before it was first
+// included. The entry point uses std::min/std::max below.
+#ifdef min
+#undef min
+#endif
+#ifdef max
+#undef max
+#endif
+#include <atomic>
+#endif
+
 #include "core/json_util.h"
 #include "core/log.h"
 #include "core/metrics.h"
@@ -35,6 +54,7 @@
 #include "server/session.h"
 #include "world/anvil.h"
 #include "world/memory_world.h"
+#include "world/registry.h"
 #include "world/world_light.h"
 #include "world/worldgen_chunk.h"
 #include "world/worldgen_surface.h"
@@ -817,18 +837,54 @@ std::optional<std::tuple<int, int, int>> generated_world_spawn(mc::world::Memory
 } // namespace
 
 // Ctrl-C / SIGTERM request a clean stop; the main loop watches this flag.
+//
+// The Windows console handler runs on a system thread rather than in signal
+// context, so the flag is an atomic there (a `sig_atomic_t` write from another
+// thread would be a data race). POSIX keeps `volatile sig_atomic_t`, which is
+// the type the standard gives for a signal handler.
+#if defined(_WIN32)
+std::atomic<bool> g_stop_requested{false};
+#else
 volatile std::sig_atomic_t g_stop_requested = 0;
+#endif
 
+#if defined(_WIN32)
+// Ctrl-C, Ctrl-Break, closing the console, logoff and system shutdown all end
+// in the same flag the POSIX signals set, so the main loop runs the ordinary
+// drain-and-save path. Returning TRUE tells the console the event was handled;
+// for close/logoff/shutdown Windows still allows only a bounded grace period
+// before terminating the process, which is why the flag is set immediately and
+// the handler does no work itself.
+BOOL WINAPI handle_console_control(DWORD event) {
+  switch (event) {
+  case CTRL_C_EVENT:
+  case CTRL_BREAK_EVENT:
+  case CTRL_CLOSE_EVENT:
+  case CTRL_LOGOFF_EVENT:
+  case CTRL_SHUTDOWN_EVENT:
+    g_stop_requested.store(true, std::memory_order_relaxed);
+    return TRUE;
+  default:
+    return FALSE;
+  }
+}
+#else
 void handle_signal(int) {
   g_stop_requested = 1;
 }
+#endif
 
 void install_signal_handlers() {
+#if defined(_WIN32)
+  if (!::SetConsoleCtrlHandler(handle_console_control, TRUE))
+    logging::warn("cannot install the console control handler (error ", ::GetLastError(), ")");
+#else
   struct sigaction sa{};
   sa.sa_handler = &handle_signal;
   sigemptyset(&sa.sa_mask);
   sigaction(SIGINT, &sa, nullptr);
   sigaction(SIGTERM, &sa, nullptr);
+#endif
 }
 
 int main(int argc, char** argv) {
@@ -1186,6 +1242,11 @@ int main(int argc, char** argv) {
     }
     if (has_plains && has_void) {
       settings.biome_registry = entries;
+      // The encoder's name -> wire-id map is the same for every column and
+      // every connection; build it once here rather than inside
+      // `chunk_body_for` for each chunk sent (session.h's `biome_table`).
+      settings.biome_table =
+          std::make_shared<mc::world::NameListBiomeTable>(settings.biome_registry);
       break;
     }
   }
@@ -1294,6 +1355,9 @@ int main(int argc, char** argv) {
         out->gamemode = snap.gamemode;
         out->health = snap.health;
         out->entity_id = snap.entity_id;
+        out->vx = snap.vx;
+        out->vy = snap.vy;
+        out->vz = snap.vz;
         return true;
       },
       [world = settings.world](int32_t x, int32_t y, int32_t z, std::string* state,
@@ -1315,6 +1379,86 @@ int main(int argc, char** argv) {
         if (biome != nullptr)
           *biome = world->biome_name_at(x, y, z);
         return true;
+      });
+  // The plugin API's write half (docs/PLUGIN_API.md, slice 3). It is the
+  // engine's own `/setblock` path, not a column poke, so a plugin's write and a
+  // player's write are indistinguishable to the clients and the tick.
+  mc::plugins::host().set_writer(
+      [](int32_t x, int32_t y, int32_t z, const std::string& state) {
+        return static_cast<int>(mc::server::plugin_set_block(x, y, z, state));
+      });
+  // Slice 4: the entity listing and the player inventory. The listing is a
+  // snapshot taken under each registry's own lock (players, mobs, drops, orbs,
+  // TNT, projectiles, potions and clouds); the inventory read copies the
+  // player's published slot and the write is queued for that player's own
+  // session, so a plugin never touches another thread's menu state.
+  // Slice 5: the entity writes. Despawn and teleport run against the owning
+  // registry here; a player's teleport and damage are queued for their own
+  // session by the engine, so a plugin never touches another thread's state.
+  mc::plugins::host().set_entity_writes(
+      [](int32_t entity_id) {
+        return static_cast<int>(mc::server::plugin_entity_despawn(entity_id));
+      },
+      [](int32_t entity_id, float amount) {
+        return static_cast<int>(mc::server::plugin_entity_damage(entity_id, amount));
+      },
+      [](int32_t entity_id, double x, double y, double z) {
+        return static_cast<int>(mc::server::plugin_entity_teleport(entity_id, x, y, z));
+      });
+  // The engine's snapshot shape to the host's; the listing and the by-id read
+  // share the conversion so both see exactly the same fields.
+  const auto to_entity_view = [](const mc::server::PluginEntity& entity) {
+    mc::plugins::EntityView view;
+    view.entity_id = entity.entity_id;
+    view.type_id = entity.type_id;
+    view.type = entity.type;
+    view.name = entity.name;
+    view.x = entity.x;
+    view.y = entity.y;
+    view.z = entity.z;
+    view.health = entity.health;
+    view.age = entity.age;
+    view.vx = entity.vx;
+    view.vy = entity.vy;
+    view.vz = entity.vz;
+    view.yaw = entity.yaw;
+    view.pitch = entity.pitch;
+    return view;
+  };
+  mc::plugins::host().set_entities([to_entity_view](std::vector<mc::plugins::EntityView>* out) {
+    std::vector<mc::server::PluginEntity> entities;
+    if (!mc::server::plugin_list_entities(&entities))
+      return false;
+    out->reserve(entities.size());
+    for (const mc::server::PluginEntity& entity : entities)
+      out->push_back(to_entity_view(entity));
+    return true;
+  });
+  mc::plugins::host().set_entity_getter(
+      [to_entity_view](int32_t entity_id, mc::plugins::EntityView* out) {
+        mc::server::PluginEntity entity;
+        const mc::server::EntityResult result = mc::server::plugin_get_entity(entity_id, &entity);
+        if (result != mc::server::EntityResult::Ok)
+          return static_cast<int>(result);
+        *out = to_entity_view(entity);
+        return static_cast<int>(mc::server::EntityResult::Ok);
+      });
+  mc::plugins::host().set_inventory(
+      [](const std::string& player, int slot, mc::plugins::ItemView* out) {
+        mc::server::PluginItem item;
+        const mc::server::InventoryResult result =
+            mc::server::plugin_inventory_get(player, slot, &item);
+        if (result != mc::server::InventoryResult::Ok)
+          return static_cast<int>(result);
+        out->item = item.item;
+        out->count = item.count;
+        out->damage = item.damage;
+        out->max_stack_size = item.max_stack_size;
+        out->name = std::move(item.name);
+        return static_cast<int>(mc::server::InventoryResult::Ok);
+      },
+      [](const std::string& player, int slot, const std::string& item, int count) {
+        return static_cast<int>(mc::server::plugin_inventory_set(player, slot, item, count));
       });
   // The population load sits between the world registration and the listener:
   // nothing has spawned yet, so the file's mobs and id counter can be adopted
@@ -1631,6 +1775,14 @@ int main(int argc, char** argv) {
         // finishes that one, and a later request queues the rest again.
         if (settings.generation)
           settings.generation->discard_pending();
+        // The pool's booked pages either side of the gesture. Its *fall* is the
+        // release's answer for the light arrays — the one buffer with no
+        // per-array mapping to count from the store's side — and unlike the
+        // process's RSS it cannot be moved by the allocator, by another thread's
+        // fault-in, or by the relief gesture a pass or two later; the pool's
+        // booked pages move only when a slot is freed or handed out. Read before
+        // the store releases anything, printed after (docs/PHASE5.md §4).
+        const std::size_t pool_pages_before = mc::core::LightSlabPool::mapped_pages();
         const std::size_t released = settings.world->release_idle_columns(idle_floor_columns);
         const mc::metrics::PageRelease back = mc::metrics::release_free_pages();
         if (released > 0 || back.allocator_bytes > 0 || back.rss_bytes > 0)
@@ -1651,15 +1803,19 @@ int main(int argc, char** argv) {
         if (mc::core::LightSlabPool::enabled())
           logging::info("light pool: ", mc::core::LightSlabPool::mapped_bytes() / (1024ull * 1024ull),
                         " MB in ", mc::core::LightSlabPool::mapped_pages(), " pages (",
-                        mc::core::LightSlabPool::slots_per_page(), " arrays per page)");
+                        mc::core::LightSlabPool::slots_per_page(), " arrays per page; ",
+                        pool_pages_before, " before the release)");
       }
     }
   }
 
   // The window in flight is reported on the way out so a run shorter than one
   // interval still says what it cost (this is what a smoke test and the bench
-  // harness read a two-second run from).
-  if (metrics_interval_s > 0) {
+  // harness read a two-second run from). A window with no ticks in it is not
+  // reported: the loop can stop between an interval report and the next tick,
+  // and appending an empty tail would leave the last record at `tps=0.00` for a
+  // consumer that reads the last line (the schema's tick-rate floor is positive).
+  if (metrics_interval_s > 0 && metrics_window.ticks > 0) {
     report_metrics(mc::metrics::summarise(metrics_window, ticks_total, uptime_seconds()));
   }
   // Plugins see the stop before anything is disabled: a plugin that still
@@ -1689,6 +1845,12 @@ int main(int argc, char** argv) {
     logging::info(biome);
   if (const std::string share = mc::server::chunk_share_report(); !share.empty())
     logging::info(share);
+  // ...and the natural spawn pass's (world/mob_spawn.h): the mobs it created
+  // and the candidate square the store answered for. A soak's spawn rate is
+  // this line divided by its window, and the refused count is the stored-column
+  // predicate's own statement (docs/PHASE5.md's disk-world A/B).
+  if (const std::string spawns = mc::server::natural_spawn_report(); !spawns.empty())
+    logging::info(spawns);
   // ...and the entity relays': payloads built against client writes, which is
   // what the tracking gate changes and what a busier box cannot move.
   if (const std::string mobs = mc::server::mob_tracking_report(); !mobs.empty())

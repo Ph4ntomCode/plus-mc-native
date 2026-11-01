@@ -24,7 +24,9 @@ its owner, so this test drives the whole shared chain:
      (`tick` sends one `flying` per game tick) and `set_health` drops by the
      arrow's launch-speed-scaled damage (its base 2.0 times `|v|`, with no
      bow enchantments) — the same `minecraft:arrow` damage a player's shot
-     deals.
+     deals. The drop is read from the hit's own packet: the point-blank arrow
+     of step 2 arrives before the teleport, so the bot is not at full health
+     here and the run's earlier damage must not be billed to this arrow.
 
 Run: skeleton_arrow_test.py /path/to/plusmc
 """
@@ -211,8 +213,26 @@ class Bot:
             pass
 
 
+# Every `set_health` the bot receives, recorded as the *drop* it produced. A hit
+# is one packet, so the step from the previous value is one arrow's damage;
+# natural regeneration between hits only lifts the previous value, so it cannot
+# shorten a drop. Step 4 reads this instead of comparing the last reading with
+# 20: the point-blank arrow in step 2 lands on its very first tick, before the
+# teleport, so the bot has already been hurt when step 4 starts.
+HITS = []
+last_health = 20.0
+
+
 def drain(bot, timeout=0.5):
-    return wire_client.drain_quiet(bot, quiet=0.2, limit=timeout)
+    global last_health
+    packets = wire_client.drain_quiet(bot, quiet=0.2, limit=timeout)
+    for pid, body in packets:
+        if pid == CB_SET_HEALTH:
+            health = read_set_health(body)
+            if health < last_health:
+                HITS.append(last_health - health)
+            last_health = health
+    return packets
 
 
 def all_of(packets, pid):
@@ -376,20 +396,21 @@ def main():
         step(f"  OK a second arrow flew through {len(moves)} position syncs")
 
         # --- 4. it hurts ------------------------------------------------------
-        healths = []
+        # One arrow, not the drop since the join: the bot took the point-blank
+        # arrow in step 2 and has been regenerating since, so `20 - health`
+        # would bill this arrow for every hit the run ever took. Waiting for the
+        # next entry in HITS is the hit this step is about.
+        mark = len(HITS)
         deadline = time.time() + 8.0
-        while time.time() < deadline:
+        while time.time() < deadline and len(HITS) == mark:
             bot.tick(2)
-            batch = drain(bot, 0.2)
-            healths += [read_set_health(b) for b in all_of(batch, CB_SET_HEALTH)]
-            if healths and healths[-1] < 20.0:
-                break
-        assert healths, "the skeleton's arrow never landed (no set_health)"
-        assert healths[-1] < 20.0, f"the bot is still at full health: {healths}"
-        took = 20.0 - healths[-1]
+            drain(bot, 0.2)
+        assert len(HITS) > mark, "the skeleton's arrow never landed (no set_health)"
+        took = HITS[mark]
         assert 1.0 <= took <= 8.0, (
             f"a skeleton arrow deals its launch-speed-scaled 4ish, took {took}")
-        step(f"  OK the arrow hit for {took:.1f} (health {healths[-1]:.1f})")
+        step(f"  OK the arrow hit for {took:.1f} (health now {last_health:.1f}, "
+             f"{len(HITS)} hits so far)")
 
         bot.close()
         print("skeleton arrow: all steps passed")

@@ -92,8 +92,10 @@ def rd_nbt_translate(body, pos=0):
             pos += 4
             args = []
             for _ in range(count):
-                assert body[pos] == 0x0A, f"`with` element: tag {body[pos]} is not a compound"
-                pos += 1
+                # A list element is the compound's payload: its entries and
+                # TAG_End, with no tag id of its own. The element type in the
+                # header already declared it (an id here is one byte the client
+                # would read as the first entry's type — a corrupt tag tree).
                 text = None
                 while True:
                     t2 = body[pos]
@@ -150,6 +152,9 @@ def rd_nbt_tree(body, pos=0):
     flat ``rd_nbt_component`` and ``rd_nbt_translate`` deliberately are not: an
     advancement announcement nests a translatable title inside a coloured,
     bracketed component, which neither flat decoder can express.
+
+    The component is a *root* tag: its tag id comes first (`writeAnyTag`). The
+    children of a list are payloads (`rd_nbt_payload`).
     """
     tag = body[pos]
     pos += 1
@@ -160,6 +165,15 @@ def rd_nbt_tree(body, pos=0):
     assert tag == 0x0A, (
         f"component: tag {tag} is not a component (a length byte? that is the "
         f"length-prefixed-string bug)")
+    return rd_nbt_payload(body, pos)
+
+
+def rd_nbt_payload(body, pos):
+    """Decodes a compound's payload (its entries + TAG_End) into a dict.
+
+    This is what a TAG_List element is: the list header declares the element
+    type once, so the elements carry no tag id of their own.
+    """
     node = {}
     while True:
         t = body[pos]
@@ -183,7 +197,11 @@ def rd_nbt_tree(body, pos=0):
             pos += 4
             children = []
             for _ in range(count):
-                child, pos = rd_nbt_tree(body, pos)
+                # A list element carries the compound's payload only; the header
+                # already said `compound`. Writing a tag id here would shift
+                # every following entry, which is exactly the encoding bug the
+                # server's first announcement/death-message components shipped.
+                child, pos = rd_nbt_payload(body, pos)
                 children.append(child)
             node[name] = children
         else:

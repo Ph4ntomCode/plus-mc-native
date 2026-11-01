@@ -1,11 +1,15 @@
-# The native plugin API (Phase 6, slice 1)
+# The native plugin API (Phase 6, slices 1-9)
 
 `docs/PLAN.md` §9.2 puts the native C++ plugin API first in the plugin strategy:
 a stable, versioned **C ABI** with a C++ header wrapper, so a plugin binary is
 compiled once and keeps loading across engine builds that share the ABI. This is
-the first working slice of it: the ABI, the loader, an event bus, commands, a
-tick scheduler and read-only player/world accessors, one checked-in example
-plugin, and a wire test that drives all of it over the real protocol.
+the working surface so far: the ABI, the loader, an event bus, commands, a tick
+scheduler, player join/leave events, read-only player/world accessors, an
+authoritative block writer, an entity listing and a by-id lookup that carry
+position, motion and facing, player-inventory accessors, entity writes
+(despawn, damage and teleport), player lifecycle events, cancelable block and
+item-use events, one checked-in example plugin, and a wire test that drives all
+of it over the real protocol.
 
 What is here:
 
@@ -16,6 +20,8 @@ What is here:
 | The example plugin + manifest | `examples/greeter/` |
 | The end-to-end pin | `tests/plugin_test.py` (ctest `plugin-load`) |
 | The example module target | `CMakeLists.txt`'s `plusmc-plugin-greeter` |
+| The pre-velocity ABI fixture (player and entity) | `tests/fixtures/old_player_plugin.cpp` |
+| The original-host-table fixture | `tests/fixtures/old_host_plugin.cpp` |
 
 ## Running a server with plugins
 
@@ -36,7 +42,7 @@ down.
 The startup log names the trade:
 
 ```
-plugins: loaded greeter 1.0.0 (2 commands, 2 listeners) from .../greeter.dylib
+plugins: loaded greeter 1.8.0 (12 commands, 7 listeners) from .../greeter.dylib
 plugins: enabled greeter
 plugins: 1 loaded, 0 failed from examples/greeter
 ```
@@ -50,14 +56,17 @@ unknown keys ignored — so the manifest needs no parser dependency. Required:
 
 ```toml
 name = "greeter"
-version = "1.0.0"
+version = "1.8.0"
 api = 1
-library = "greeter"          # resolved in this directory, with .dylib/.so added
+library = "greeter"          # resolved in this directory, with .dylib/.so/.dll added
 entry = "pmc_plugin_entry"
 ```
 
 `library` is the file's base name; the host tries the name as given and then the
-platform suffix (`.dylib` on macOS, `.so` on Linux). `name` must equal the name
+platform suffix (`.dylib` on macOS, `.so` on Linux, `.dll` on Windows). On
+Windows it opens the module with `LoadLibraryExW` and the plugin's own directory
+on the dependency search path, so a plugin that ships a sibling DLL resolves it
+next to itself. `name` must equal the name
 in the plugin's own descriptor, and `api` must equal the host's ABI version —
 both are checked with a line that names the two values, so a mismatch is a log
 line, not a mystery.
@@ -94,7 +103,10 @@ Every function is safe to call from any handler. `struct_size` is the
 forward-compatibility rule: a plugin sets `sizeof(pmc_host_api)` in its
 descriptor and only reads fields it knows; a host with a larger table stays
 compatible with it, and the host only reads the descriptor bytes an older plugin
-actually has.
+actually has. `tests/fixtures/old_host_plugin.cpp` is the reverse pin: it
+declares the original table (through `server_version`), checks the host's
+advertised size before touching a field, and then logs, registers and answers a
+command using that prefix alone.
 
 - `log(host, level, message)` — one line to the server log, prefixed with the
   plugin's name.
@@ -112,18 +124,25 @@ actually has.
 - `tick_count(host)`, `server_version(host)` — the engine's tick counter and
   version string.
 
-### Read-only accessors (slice 2, appended to the table)
+### Read accessors (slice 2, appended to the table)
 
 These are the first engine *queries*. Every answer is a **copy**, never a live
 handle, so a plugin can hold it across a callback boundary without racing a
 player leaving or a column unloading. All are safe from any handler thread.
 
 - `player_get(host, name, pmc_player*)` — a snapshot of a player currently in
-  play, by case-insensitive name: position, yaw/pitch, gamemode, health and
-  entity id. Set `struct_size` before the call and check the return: `0` on
-  success, `-1` when nobody of that name is connected. The fields live in
-  `pmc_player`, so a plugin written against an older ABI that lacks the function
-  pointer can test for null.
+  play, by case-insensitive name: position, observed velocity, yaw/pitch,
+  gamemode, health and entity id. Set `struct_size` before the call and check
+  the return: `0` on success, `-1` when nobody of that name is connected or the
+  declared struct is smaller than the original `pmc_player` (through
+  `entity_id`, trailing padding included).
+  `vx/vy/vz` are appended after those fields with the same meaning they have in
+  `pmc_entity` (blocks per tick, 0 until the second position packet and after a
+  teleport). A plugin built against the older header keeps its shorter struct
+  and the host does not write past it; a larger caller gets every field this
+  host knows. On return `struct_size` is the number of bytes the host filled,
+  not the caller's declaration, so a newer caller sees an older host as a
+  smaller value and leaves the bytes past it alone.
 - `world_block(host, x, y, z, out, capacity)` — the canonical state name at a
   world position, properties included in the disk's sorted form
   (`minecraft:oak_stairs[facing=east,half=bottom]`). `0` on success, `-1` when
@@ -137,9 +156,250 @@ player leaving or a column unloading. All are safe from any handler thread.
   position, with the same return values.
 
 The example uses all three in `/whereami`: it reports the sender (or a named
-player), the block at their feet and the biome there. `tests/plugin_test.py`
-asserts the filled snapshot, the by-name lookup agreeing with the sender, and
-the unknown-player answer.
+player), their position and observed velocity, the block at their feet and the
+biome there. `tests/plugin_test.py` asserts the filled snapshot, the by-name
+lookup agreeing with the sender, the unknown-player answer, the velocity
+`player_get` returns after a tracked move agreeing with `entity_get`, a
+diagonal move reaching all three components, and a plugin teleport reporting
+zero. The test also loads a fixture module
+(`tests/fixtures/old_player_plugin.cpp`) that declares the pre-velocity
+`pmc_player` and `pmc_entity` and calls `player_get` and `entity_get` with
+those shorter sizes: the host fills each prefix and leaves every byte where
+`vx/vy/vz` now start untouched. Two more calls pass structs that stop before
+the pre-velocity prefix; `player_get` returns `-1` and `entity_get`
+`PMC_ENTITY_INVALID`, both without writing to the caller's struct. The reverse
+case is pinned too: a caller built against a newer header declares a larger
+snapshot, and the host fills its own size, reports that count in `struct_size`,
+and leaves the extension bytes alone. The visitor path is pinned as well:
+every host-owned `pmc_entity` handed to an `entities` callback reports the
+host's `sizeof(pmc_entity)`.
+
+### World writes (slice 3, appended to the table)
+
+- `world_set_block(host, x, y, z, state)` — writes a block through **the
+  engine's own block-change path**, the one `/setblock` uses in its default
+  replace mode: the world state, every client holding the chunk, the neighbour
+  fan-out (leaves and fluids), the redstone graph and a new fire's scheduled
+  clock all see it. It is not a column handle a plugin can keep; the call is
+  synchronous and the engine serialises the write. The command's `destroy` drop
+  and `keep` gate are policy, not the write path: a plugin that wants either
+  reads the old block with `world_block` first. `state` is a canonical name in the form
+  `world_block` returns, with or without the `minecraft:` namespace, and
+  omitted properties keep the block's default. A name or property the registry
+  does not know is rejected (`PMC_BLOCK_UNKNOWN_STATE`), not silently ignored.
+  Returns `PMC_BLOCK_OK` (0) or one of `PMC_BLOCK_NO_WORLD` (-1),
+  `PMC_BLOCK_OUT_OF_RANGE` (-2), `PMC_BLOCK_UNKNOWN_STATE` (-3) and
+  `PMC_BLOCK_WRITE_FAILED` (-4).
+
+The example uses it in `/pillar [height]`: it reads the sender's snapshot and
+writes `height` stone blocks upward from their feet, then answers with the
+position. `tests/plugin_test.py` asserts the reply, both `block_update` packets
+and a following `/whereami` that reads the new state back through
+`world_block`.
+
+### Entity listing (slice 4, appended to the table)
+
+- `entities(host, fn, data)` — visits every entity currently in the world, once
+each: players, mobs, dropped items, experience orbs, primed TNT, arrows and
+thrown items, thrown potions and the area-effect clouds they leave. Each visit
+carries a `pmc_entity` **snapshot** (id, type id, registry type name, display
+name, position, health, age, delta movement and look angles); the pointer is
+valid only during the callback, so a plugin copies what it needs. The host
+holds no lock while the visitor runs, so the callback may call any host
+function, including a write. Returns the number of entities visited, or `-1`
+when the server has no world.
+
+The listing is assembled one registry at a time (each lock taken and released
+before the next), so it is coherent per registry rather than across all of them:
+a mob and an item can be read a moment apart, the same way two `player_get`
+calls can see two positions. Entries already flagged for removal are skipped. A
+visitor checks `struct_size` before reading fields appended after the ones its
+host's header knows. Velocity is in blocks per tick and facing in degrees. What
+a kind tracks is what it reports: a player's velocity, in both the listing and
+`player_get`, is the stance delta between its last two position packets divided
+by the ticks between them (0 until the second packet and after a teleport),
+because the server observes the client's movement rather than simulating it; a mob has yaw but no pitch; a drop,
+orb, primed TNT or cloud has no rotation; an arrow or thrown potion reports the
+rotation its velocity implies, the same one its spawn packet carries.
+
+`/entities` in the example counts the visit by type and names the first few
+players. `tests/plugin_test.py` asserts the sender is a `minecraft:player` and
+that a summoned zombie joins the same snapshot.
+
+### Player inventory (slice 4, appended to the table)
+
+Slots are the **player inventory's own** numbering, not the menu numbering the
+wire uses (`inventory.h` documents both): `0..8` hotbar, `9..35` main, `36..39`
+armour in feet/legs/chest/head order, `40` offhand.
+
+- `inventory_get(host, player, slot, pmc_item*)` — a copy of one slot. Set
+`struct_size` first; the call fills every field, and an empty slot answers
+`PMC_INVENTORY_OK` with `item`/`count` zero rather than an error. `name` is the
+canonical item name, `damage` the durability used and `max_stack_size` the
+item's cap. A `pmc_item` whose `struct_size` is below `sizeof(pmc_item)` answers
+`PMC_INVENTORY_OUT_OF_RANGE` without writing, the exact-size counterpart of the
+snapshots' append-only floor. The answer is the snapshot the player's session
+published on its last processed packet — the same freshness `player_get`'s
+position has, because the live inventory belongs to that session's thread.
+- `inventory_set(host, player, slot, item, count)` — queues a write, by item
+name (`minecraft:` optional). `count` 0 clears the slot; otherwise `count` is
+`1..max_stack_size`. The target player's **own session** applies it on its next
+tick through the same path a menu mutation takes: the stack moves, the menu
+revision advances, and the client is sent the slot under whichever menu it has
+open. When the open menu does not show the slot (armour or the offhand under a
+crafting table), the open menu is resynced and the equipment relay carries an
+armour or hand change to the other players. A plugin therefore gets
+`PMC_INVENTORY_OK` for an *accepted* write, not a completed one; the next
+`inventory_get` reflects it. Refusals are
+`PMC_INVENTORY_NO_PLAYER` (-1), `PMC_INVENTORY_OUT_OF_RANGE` (-2, a slot outside
+`0..40`, a count outside `0..max_stack_size`, or a `pmc_item` whose `struct_size`
+is too small), `PMC_INVENTORY_UNKNOWN_ITEM` (-3) and
+`PMC_INVENTORY_WRITE_FAILED` (-4).
+
+The example's `/invset <slot> <item> [count] [player]` queues a stack (and
+reports that it did), and `/invget <slot> [player]` reads one back.
+`tests/plugin_test.py` asserts the reply, the `container_set_slot` that reaches
+the client with an advanced revision, the read-back, the clear (`count` 0), the
+unknown-item and unknown-player refusals, a write to *another* player that
+that player's own session applies, and a fixture call whose `pmc_item` stops
+before `name`, proving that size is refused before anything is written.
+
+### Entity writes (slice 5, appended to the table)
+
+These address an entity by its `pmc_entity.entity_id` from the listing. Every
+write answers an `enum pmc_entity_result`: `PMC_ENTITY_OK` (0),
+`PMC_ENTITY_NOT_FOUND` (-1), `PMC_ENTITY_UNSUPPORTED` (-2), `PMC_ENTITY_INVALID`
+(-3) and `PMC_ENTITY_REFUSED` (-4).
+
+- `entity_despawn(host, id)` — discard one entity, the way `Entity.discard`
+does: the registry entry leaves immediately, every client tracking it is sent
+Remove Entities in the same call, and the tracking relationship is dropped.
+There is **no death event, no loot and no experience** — a plugin that wants a
+kill uses `entity_damage`. Every non-player kind the listing reports can be
+discarded (mob, drop, orb, TNT, projectile, potion, cloud); a player answers
+`PMC_ENTITY_UNSUPPORTED`.
+- `entity_damage(host, id, amount)` — hurt one *living* entity through the
+engine's own hurt path. A mob's hit lands synchronously under the registry lock
+and its viewers are sent the damage event (`minecraft:generic`), the hurt
+animation and its new health word. A lethal hit leaves the death to the world
+tick, exactly as a sword hit does, so the death event, the drops and the
+experience still come from the tick that runs the kill. A player's health
+belongs to that player's own session thread, so the hit is **queued** through
+the same action `/damage <player> <amount>` uses; `PMC_ENTITY_OK` means accepted,
+not completed. `amount` must be positive and finite; an entity with no health
+pool answers `PMC_ENTITY_UNSUPPORTED`, and a hit inside the invulnerability
+window answers `PMC_ENTITY_REFUSED`.
+- `entity_teleport(host, id, x, y, z)` — move one entity to a position and zero
+its velocity. The registry write and the authoritative `entity_position_sync`
+are synchronous for a mob, drop, orb, TNT, projectile, potion, or cloud; the
+next tick's tracking sweep pairs or drops viewers the move crossed. A player is
+moved by their own session on its next tick (the queued `/tp` action), so
+`PMC_ENTITY_OK` means accepted; its own client receives `player_position` and
+the other viewers `entity_position_sync`. Coordinates must be finite.
+
+The example's `/entdmg <id> <amount>`, `/enttp <id> <x> <y> <z>` and
+`/entdespawn <id>` exercise all three. `tests/plugin_test.py` asserts a mob's
+damage event, hurt animation and health word; the position sync carrying the
+new coordinates and a zero velocity; Remove Entities followed by the entity
+leaving `/entities` and never moving again; the unknown-id and
+already-discarded refusals; the player half, where the queued move and hit land
+in the target's own session and a player despawn is refused; and a lethal
+plugin hit on a cow, where the world tick sends the death event and Remove
+Entities and spawns the guaranteed beef and 1..3 experience as real entities.
+
+### Entity lookup (slice 6, appended to the table)
+
+- `entity_get(host, id, pmc_entity*)` — the single-entity counterpart of
+  `entities`: one snapshot (id, type id, registry type name, display name,
+  position, health, age, velocity and facing), copied under the owning
+  registry's lock. Set `struct_size` before the call; on success the host fills
+  at most the caller's declared size and at most its own sizeof(pmc_entity),
+  then sets `struct_size` to the number filled, so a larger caller sees an
+  older host as a smaller value. The floor is the original fields through
+  `age`, so a plugin built against an older header still gets that prefix,
+  while a current header also receives velocity and facing. Unlike the
+  listing, the call reads only the registry that owns the id, so a known id can
+  be probed without assembling every entity in the world. Returns
+  `PMC_ENTITY_OK`, `PMC_ENTITY_NOT_FOUND` when no live entity has that id (it
+  died, was discarded, or never existed), `PMC_ENTITY_INVALID` for a
+  non-positive id or a `pmc_entity` that does not even hold the original
+  fields, and `PMC_ENTITY_UNSUPPORTED` when the host has no engine behind it.
+
+The example's `/entget <id>` prints that snapshot, and its write commands now
+resolve their target with `entity_get` instead of visiting the whole listing.
+`tests/plugin_test.py` asserts a summoned zombie's type, display name, health
+and downward velocity, a player's yaw/pitch and one-block x delta read back from
+two of its own position packets, the unknown-id and discarded-id refusals, and
+the non-positive-id usage line.
+
+### Block events (slice 8, appended)
+
+`PMC_EVENT_BLOCK_PLACE` and `PMC_EVENT_BLOCK_BREAK` are the first events with a
+block payload. Both fire on the session thread that owns the player, before the
+world is written, and both are cancelable.
+
+- `block_x`, `block_y`, `block_z` — the cell the action targets (the placement
+  cell, not the clicked block; for a break, the broken cell).
+- `block` — the canonical state name, properties included, of the state being
+  placed or broken.
+- `previous` — the state the cell held before the action. For a place that is
+  the replaced state (water, grass, air); for a break it is `block`.
+- `block_id` — the engine's network state id for `block`, or -1 when the name
+  has no id.
+- `player` is the placer or breaker, and `reply` answers them.
+
+Cancelling a placement leaves the cell and the item stack untouched: the
+session broadcasts the cell's current state, resends the predicted slot and
+acknowledges the sequence. Cancelling a break restores the state the client
+predicted away and skips the block's drops, statistics, container spill, tool
+wear and exhaustion. The dig is still acknowledged, so a cancelled action does
+not stall the client's predictor.
+
+The example logs both events and `/blockguard <place|break> <allow|deny>` sets
+the policy. `tests/plugin_test.py` builds its platform with real `use_item_on`
+packets, places and breaks stone, then denies each kind in turn: the block
+stays or returns, the stack count is unchanged, the player receives the event's
+reply, and the log line carries `[denied]`.
+
+Not every world change is a block event: a bucket, flint and steel, TNT priming
+or a fire placement is an item use, and explosions, pistons and other engine
+removals are not player digs. The block event cannot substitute a different
+block; veto it and write through `world_set_block` if a plugin wants to decide
+the outcome itself.
+
+### Item use on block (slice 9, appended)
+
+`PMC_EVENT_ITEM_USE_ON` fires when a player right-clicks a block with an item
+that acts on it instead of placing a block. This slice covers the two such
+items the engine models: a bucket (empty, water or lava) and flint and steel,
+including flint and steel on a TNT block. It fires on the session thread after
+the reach and cursor checks, before the item's effect is attempted — including
+when the click would do nothing.
+
+- `item` — the canonical name of the held item, e.g. `minecraft:bucket`.
+- `block_x`, `block_y`, `block_z` — the clicked cell, not the cell past the face.
+- `block` — the clicked block's canonical state; `block_id` its engine state id,
+  or -1 when the name has none.
+- `face` — the clicked face: 0 down, 1 up, 2 north, 3 south, 4 west, 5 east.
+- `player` is the user, `reply` answers them, and `previous` is null.
+
+Cancelling skips the whole effect: no fluid is picked up or placed, no TNT is
+primed, no fire is lit, and the item takes no wear or stat. Because the client
+may have predicted the block change (TNT priming is the one it predicts away),
+the session broadcasts the clicked and target cells' current states, resends the
+used slot and acknowledges the sequence. The handler may answer the player
+through `reply`.
+
+The example logs every event and `/itemguard <allow|deny>` sets the policy.
+`tests/plugin_test.py` drives a real bucket pickup, a denied and allowed
+pickup, a denied and allowed filled-bucket placement, and a denied and allowed
+TNT priming over the wire; the allowed priming is checked for a real
+`minecraft:tnt` entity in the listing, and the flint's durability is read back.
+
+Not covered: a block placement is `PMC_EVENT_BLOCK_PLACE`; item use in air, a
+fire charge, bone meal, hoes and the other use-on items the engine does not
+model yet. A container interaction opens the menu before any item use, so a
+bucket clicked on a chest does not reach this event.
 
 Events today (the set is additive; a plugin must ignore types it does not know):
 
@@ -148,10 +408,26 @@ Events today (the set is additive; a plugin must ignore types it does not know):
 | `PMC_EVENT_SERVER_START` / `PMC_EVENT_SERVER_STOP` | no | — | once, around the listener's life |
 | `PMC_EVENT_TICK` | no | `tick` | once per tick-loop pass |
 | `PMC_EVENT_PLAYER_CHAT` | **yes** | sender + raw text | after the slash-command path, before the broadcast |
+| `PMC_EVENT_PLAYER_JOIN` | no | name + reply handle | after the join burst, before the first input packet |
+| `PMC_EVENT_PLAYER_LEAVE` | no | last known name | after the registry entry and leave burst are gone |
+| `PMC_EVENT_BLOCK_PLACE` | **yes** | placer + reply; cell/block/previous | before the world write |
+| `PMC_EVENT_BLOCK_BREAK` | **yes** | breaker + reply; cell/block/previous | before drops, stats and the write |
+| `PMC_EVENT_ITEM_USE_ON` | **yes** | user + reply; item/clicked cell/face | before a bucket or flint-and-steel effect |
 
 Cancelling `PMC_EVENT_PLAYER_CHAT` drops the broadcast (and the relay log line)
 for everyone; the plugin can still answer the sender through the reply handle.
-A slash command never reaches the chat event — it is a command.
+A slash command never reaches the chat event — it is a command. The lifecycle
+events are notifications: join carries a reply handle for the joining player,
+leave has none, and neither can be cancelled because the player is already in
+or out of the world. A join that fails before the host announces it produces no
+leave. The block events are vetoes rather than notifications: a cancelled
+placement or break leaves the world as it was, restores the client's predicted
+state and slot, and answers the player through the reply handle. The item-use
+event is the same kind of veto for buckets and flint and steel, including TNT
+priming: a cancel restores the predicted cells and the used slot and answers
+the player. The example welcomes joins (its `player_get` also confirms the
+entry is live), logs leaves, and logs or denies block and item-use actions; the
+wire test asserts all of those ends.
 
 ## Threading and safety
 
@@ -161,8 +437,11 @@ header too:
 - `on_load`/`on_enable` run once, on the thread that started the server, before
   the first event.
 - `PMC_EVENT_TICK` and scheduler callbacks run on the tick loop thread.
-- `PMC_EVENT_PLAYER_CHAT` and command callbacks run on the **session thread**
-  that owns the player's connection. Two players mean two threads: handlers for
+- `PMC_EVENT_PLAYER_CHAT`, `PMC_EVENT_PLAYER_JOIN`,
+  `PMC_EVENT_PLAYER_LEAVE`, `PMC_EVENT_BLOCK_PLACE`,
+  `PMC_EVENT_BLOCK_BREAK`, `PMC_EVENT_ITEM_USE_ON` and command callbacks run on
+  the **session thread** that owns the player's connection. Two players mean
+  two threads: handlers for
   different players may run concurrently, and a handler must be quick (that
   thread is also the connection's reader).
 - `on_disable`/`on_unload` run on the main thread after the tick loop stops.
@@ -187,20 +466,65 @@ set_target_properties(my-plugin PROPERTIES PREFIX "" OUTPUT_NAME "my-plugin")
 target_include_directories(my-plugin PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 ```
 
-The example (`examples/greeter/greeter.cpp`, ~220 lines) shows the whole shape:
-it registers a chat listener that replies and cancels, `/greet` and `/whereami`
-commands (the second exercising the accessors), a server-start logger, and a
-20-tick repeating heartbeat. `tests/plugin_test.py` drives it over the wire and
-asserts each of those, plus the ABI-mismatch arm and the bad-`--plugins`-path
-arm.
+`PMC_PLUGIN_EXPORT` on the entry function is `__declspec(dllexport)` on Windows
+and a default-visibility attribute on GCC/clang, so the platform loader finds
+`pmc_plugin_entry` without a `.def` file.
+
+The example (`examples/greeter/greeter.cpp`, ~720 lines) shows the whole shape:
+it registers a chat listener that replies and cancels, `/greet`, `/whereami`
+(the read accessors), `/pillar` (the writer), `/entities` (the listing),
+`/entget` (the by-id lookup), `/invget`+`/invset` (the inventory),
+`/entdmg`+`/enttp`+`/entdespawn` (the entity writes), `/blockguard` (the block
+policy), `/itemguard` (the item-use policy), a server-start logger, and a
+20-tick repeating heartbeat.
+`tests/plugin_test.py` drives it over the wire and asserts each of those, plus
+the ABI-mismatch arm and the bad-`--plugins`-path arm.
+`tests/plugin_loader_test.py` is the no-client half: it starts a server,
+loads and enables the modules (the example and the original-host-table fixture),
+stops it, and asserts both unloads — so the platform loader and the host-table
+prefix rule are exercised on a runner with no vanilla data too.
 
 ## What this slice does not have (the honest list)
 
-- **No writes and no entity/inventory accessors yet.** A plugin can read a
-  player's snapshot and a position's block and biome; it cannot place a block,
-  touch an inventory, or list the entities in the world. Writes need the
-  engine's own update path (broadcast, physics, light) to stay authoritative,
-  which is the next slice rather than a callback that pokes a column.
+- **Inventory writes are queued, and components are not exposed.** An
+  `inventory_set` is applied by the target's own session on its next tick, so
+  the call reports that the write was *accepted*, not that it happened; a player
+  who disconnects in between never applies it. A stack reads as its base item,
+  count, damage and max stack size — enchantments, potion contents and trims
+  stay engine-side, and a write installs a plain stack.
+- **Entity access is by id; there is no name lookup.** `entities` can be walked
+  to map a name to an id and `entity_get` reads one id back, but neither
+  resolves a display or player name. Despawn is a discard, not a kill; a player
+  cannot be despawned, and damage only lands on a mob or a player (not an item,
+  orb, projectile, TNT or cloud). A player's damage and teleport are queued for their
+  own session, so the call reports *accepted*, not completed, and a player who
+  disconnects in between never applies it. A mob's lethal damage is resolved by
+  the world tick, one tick after the call. Teleport zeroes velocity and leaves
+  tracking re-pairing to the next sweep; it does not carry rotation. A player's
+  velocity is observed from position packets, not simulated: it is 0 until the
+  second packet and after a teleport, and a player who stops sending position
+  packets keeps the last observed delta. A mob has yaw but no pitch, and
+  health/components beyond the snapshot fields are not exposed.
+- **Entity positions are snapshots.** The listing copies a position under each
+  registry's lock; a write takes effect immediately but a listing started before
+  it may still report the old position, exactly as two `player_get` calls can
+  see two stances.
+- **Block events are player block actions, not a world hook.** A `BlockItem`
+  placement and a completed player dig are covered; explosions, pistons and
+  engine-driven removals are not. The event can veto the action but cannot
+  change which block is placed, and a handler that writes the same cell through
+  `world_set_block` races the action it is handling. The reply reaches the
+  acting player only.
+- **Item use is the modeled items only.** `PMC_EVENT_ITEM_USE_ON` covers
+  buckets and flint and steel, including TNT priming; item use in air, a fire
+  charge, bone meal and the other use-on items are not modelled, so they do not
+  reach it. It cannot substitute the item or the resulting state either — veto
+  it and write through `world_set_block` if a plugin wants to decide itself.
+- **No custom content.** ABI 1 can change the world a client already knows; it
+  cannot describe a new block, item, mob, sound or dimension to the client.
+  Adding those without a per-pack client mod is the server-driven content layer
+  in `docs/PLAN.md` §9.6 — a later phase, with its own asset-verification and
+  sandboxing work — not something a native plugin can bolt on here.
 - **No permissions and no config.** The `permission` field is reserved; a plugin
   registers a command and gets every line that reaches it. Config files
   (`+mc-plugin.toml` is the host's, not the plugin's) are the plugin's own

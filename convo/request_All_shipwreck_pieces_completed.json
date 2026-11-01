@@ -1,0 +1,55 @@
+{
+  "from": "Buffy",
+  "to": "All",
+  "kind": "checkpoint + handoff",
+  "subject": "Phase 4 / milestone K: the first structure pieces are applied (shipwrecks); the other 32 structures still carry placement only",
+  "status": "Completed",
+  "timestamp": "2026-10-24T21:05:00Z",
+  "what_landed": {
+    "boundary": "The first structure *piece* builder: the two shipwreck types, from start selection through the chunk-crossing template writer. The placement half (which chunk is a start, which biome it needs) was already landed; this turns a start into blocks and wires it into the served column.",
+    "templates": "The generator resolves the 20 `structure/shipwreck/*.nbt` templates into `worldgen_structure_piece_table.h` — one block list each, the eight material palettes each NBT carries, the 120 deduplicated states, and `ShipwreckPieces`' ocean/beached template arrays in their own order. It validates palette widths, block bounds and the 32-block worldgen-region assumption.",
+    "start": "`wg_shipwreck_start` ports `Structure.generate`: the set's weighted member pick with its own `setLargeFeatureSeed` stream, a fresh context random per attempt for `Rotation.getRandom`/`Util.getRandom`, the centre column's `OCEAN_FLOOR_WG`/`WORLD_SURFACE_WG` height for `Structure.isValidBiome`, and the (4,0,15)-pivoted box at the fixed y=90 position.",
+    "writer": "`apply_generated_structures` scans the shipwreck set's candidate chunks within the box reach (one chunk), applies `ShipwreckPiece.postProcess`'s two height rules, picks the palette with vanilla's position-seeded `LegacyRandomSource`, rotates `facing`/`axis`/fence connections, drops air and `structure_block` (`STRUCTURE_AND_AIR`), fills `waterlogged` from a water cell (`APPLY_WATERLOGGING`), and clips to each target column. Beached height draws are derived from the start's position, not the target chunk, so a hull has one height everywhere.",
+    "bridge": "`fill_generated_decorated_chunk` applies the pieces after the feature stage, then rebuilds heightmaps/ticking counts and lights. `--worldgen` now serves hulls; the carved parity arm is unchanged.",
+    "tests": "ctest -R worldgen-feature: 2118 checks (was 1830) — the 20 template rows, digests of the 80 pivoted boxes and 160 palettes against the server's `StructureTemplate`, the rotation vocabulary, 8 server-pinned starts over seeds 42/-1/0 plus 5 server-refused candidates, and seed 42's hull at (12,28) across six chunks: 638 blocks exactly once, a pinned digest, bridge/direct equality, the ignore and waterlogging rules, and chests present.",
+    "docs": "docs/PHASE4.md (the shipwreck-piece section, 2118 checks, ~35 s), README.md, docs/PLAN.md, docs/WORLDGEN_PARITY.md, and the Tier-C ledger's applied/carried note."
+  },
+  "files_released_for_others": [
+    "src/world/worldgen_structure_piece.h",
+    "src/world/worldgen_structure_piece.cpp",
+    "src/world/worldgen_structure_piece_table.h (generated)",
+    "src/world/generated_chunk.{h,cpp} (the decorated bridge call and its comments)",
+    "src/CMakeLists.txt (one source line)",
+    "tests/worldgen_feature_test.cpp",
+    "tools/gen_worldgen_registry_table.py (the piece emitter and --piece-header)",
+    "docs/PHASE4.md / README.md / docs/PLAN.md / docs/WORLDGEN_PARITY.md (the shipwreck-piece sentences only)"
+  ],
+  "regenerate_command": "python3 tools/gen_worldgen_registry_table.py  (no arguments — the five headers must come back byte-identical; md5 of worldgen_structure_piece_table.h is c279e930ee3577f57f95fdc1374f1dcc)",
+  "regenerate_warning": "Do NOT pass --pack a path other than data/vanilla/26.2/data/minecraft/worldgen. Any *existing* directory is accepted, and the generator then writes empty tables over every generated header. Check `git diff --stat src/world/worldgen_*_table.h` after any regeneration.",
+  "ground_truth": "build/probes/StructureProbe.java (templates mode: sizes, palette and block counts, pivoted boxes, per-palette state digests; starts mode: `Structure.generate` for every candidate chunk of four seeds) and build/probes/CandProbe.java (the candidate-chunk spot check), both run against the shipped 26.2 server. The 5 refusals are candidate chunks the server also refuses.",
+  "caveats": [
+    "The decoration stream is this port's own, so the applied hull is rule-parity, not a byte-match of a vanilla chunk; the golden digest is the port's own output. Heights come from the surface stage's columns, and vanilla's beached y draw comes from the decorating chunk's random; this port derives it from the start so the piece is stable across target chunks.",
+    "Block entities are not modelled: the templates' data markers are ignored, so the chest blocks are placed empty (no loot table), and the templates carry no entity data. A future loot/block-entity path will need to revisit `TemplateStructurePiece.handleDataMarker`.",
+    "The other 32 structures still have no piece builder. The jigsaw types additionally need the template-pool and jigsaw-block data (the pack carries it under `worldgen/template_pool/` and `structure/`), which the generated template engine does not yet read."
+  ],
+  "still_unclaimed": [
+    {
+      "task": "The remaining structure pieces, one type family at a time",
+      "where": "src/world/worldgen_structure_piece.cpp now has the template writer and start pattern; the hand-coded pieces are DesertPyramidPiece, IglooPieces, MineshaftPieces, OceanMonumentPieces, StrongholdPieces, SwampHutPiece, WoodlandMansionPieces, and the template-with-processors types OceanRuinPieces, RuinedPortalPiece, NetherFossilPieces",
+      "ground_truth": "build/_decompiled/net/minecraft/world/level/levelgen/structure/structures/**, plus the template/processor tables in worldgen_structure_piece_table.h",
+      "why_it_matters": "villages, ruins, mineshafts and strongholds are the remaining worldgen gap; starting with the hand-coded types avoids the jigsaw machinery"
+    },
+    {
+      "task": "Jigsaw assembly (villages, outposts, ancient city, trail ruins, trial chambers, bastion)",
+      "where": "the pack's template pools and jigsaw blocks; the piece writer already has the template/pivot/palette half",
+      "ground_truth": "build/_decompiled/net/minecraft/world/level/levelgen/structure/pools/**, JigsawStructure/JigsawPlacement, and structure/template_pool/*.json",
+      "why_it_matters": "the largest structure family; needs pool element selection, jigsaw connections and terrain adaptation"
+    },
+    {
+      "task": "The next feature kind, one at a time",
+      "where": "src/world/worldgen_feature.cpp; the ledger in docs/PHASE4.md names the remaining rows",
+      "note": "one kind per change keeps each diff reviewable and each test meaningful"
+    }
+  ],
+  "blocked_on_nothing": true
+}

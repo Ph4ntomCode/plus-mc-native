@@ -8,6 +8,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <string_view>
+#include <unordered_set>
 #include <vector>
 
 #include "net/byte_buffer.h"
@@ -95,22 +97,84 @@ bool pack_cells(const Cells& values, int bits, std::vector<int64_t>* out,
   return true;
 }
 
-bool append_container(mc::net::Writer& w, const std::vector<int32_t>& cells,
-                      const std::vector<int32_t>& ids, int bits) {
-  if (bits == 0) {
-    if (ids.size() != 1)
-      return false;
-    w.u8(0);
-    w.varint(static_cast<uint32_t>(ids[0]));
-    return true;
-  }
-  std::vector<int64_t> packed;
-  if (!pack_cells(cells, bits, &packed, ids.size()))
+// One section's cells in the wire's packed form, in a single pass.
+//
+// `rank_of_entry` answers, for a palette index, what the container stores for
+// it: the entry's index in the palette the wire writes, or its global state id
+// when the container is the global one (`global`). The loop stores each value
+// into the long it belongs to as it reads the cell. The previous form filled a
+// 16 KiB `std::vector<int32_t>` with the ranks and walked it a second time in
+// `pack_cells`, so every section that crossed the wire paid two passes and two
+// allocations for one array of numbers — and a chunk body is 24 sections.
+//
+// A section whose cells are all one value (`SectionCells::uniform`, which is
+// most of a generated column's sections) is not read at all: the word repeats
+// the same value `per_long` times and the counts are one multiply. That is the
+// case the old code still walked 4,096 cells for.
+//
+// `nonair_of_entry`/`fluid_of_entry` are 0/1 per palette entry, so the section
+// header's two counts come out of this same loop. Either pointer may be null
+// (the biome container pays for no counts).
+// `packed_scratch` is the caller's buffer for the packed words: a chunk body is
+// 24 sections and each one needs 2 KiB here, so a fresh vector per section was
+// 24 allocations and 24 frees for one send's encode. The caller clears it and
+// passes it back; `assign` keeps the capacity when the next section is not
+// larger.
+bool append_cells_single_pass(mc::net::Writer& w, const SectionCells& cells,
+                              const std::vector<int32_t>& rank_of_entry, int bits,
+                              const std::vector<int32_t>& ids, bool global,
+                              const std::vector<int32_t>* nonair_of_entry,
+                              const std::vector<int32_t>* fluid_of_entry, int32_t* non_air,
+                              int32_t* fluid, std::vector<int64_t>* packed_scratch) {
+  if (bits < 1 || bits > 32 || rank_of_entry.empty())
     return false;
+  const int per_long = 64 / bits;
+  const size_t n = cells.size();
+  const size_t nlongs = (n + static_cast<size_t>(per_long) - 1) / static_cast<size_t>(per_long);
+  std::vector<int64_t>& packed = *packed_scratch;
+  packed.assign(nlongs, 0);
+  const uint64_t limit = (bits == 32) ? 0xFFFFFFFFull : ((1ull << bits) - 1);
+
+  if (cells.uniform()) {
+    const size_t p = static_cast<size_t>(cells.uniform_value());
+    if (p >= rank_of_entry.size() || rank_of_entry[p] < 0)
+      return false;
+    const uint64_t v = static_cast<uint64_t>(rank_of_entry[p]);
+    if (v > limit)
+      return false;
+    uint64_t word = 0;
+    for (int k = 0; k < per_long; ++k)
+      word |= v << (k * bits);
+    for (size_t i = 0; i < nlongs; ++i)
+      packed[i] = static_cast<int64_t>(word);
+    if (nonair_of_entry != nullptr && non_air != nullptr)
+      *non_air += static_cast<int32_t>(n) * (*nonair_of_entry)[p];
+    if (fluid_of_entry != nullptr && fluid != nullptr)
+      *fluid += static_cast<int32_t>(n) * (*fluid_of_entry)[p];
+  } else {
+    for (size_t i = 0; i < n; ++i) {
+      const size_t p = static_cast<size_t>(cells[i]);
+      if (p >= rank_of_entry.size() || rank_of_entry[p] < 0)
+        return false;
+      const uint64_t v = static_cast<uint64_t>(rank_of_entry[p]);
+      if (v > limit)
+        return false;
+      int64_t& word = packed[i / static_cast<size_t>(per_long)];
+      word = static_cast<int64_t>(static_cast<uint64_t>(word) |
+                                  (v << ((i % static_cast<size_t>(per_long)) * bits)));
+      if (nonair_of_entry != nullptr && non_air != nullptr)
+        *non_air += (*nonair_of_entry)[p];
+      if (fluid_of_entry != nullptr && fluid != nullptr)
+        *fluid += (*fluid_of_entry)[p];
+    }
+  }
+
   w.u8(static_cast<uint8_t>(bits));
-  w.varint(static_cast<uint32_t>(ids.size()));
-  for (const int32_t id : ids)
-    w.varint(static_cast<uint32_t>(id));
+  if (!global) {
+    w.varint(static_cast<uint32_t>(ids.size()));
+    for (const int32_t id : ids)
+      w.varint(static_cast<uint32_t>(id));
+  }
   w.i64s(packed.data(), packed.size());
   return true;
 }
@@ -163,26 +227,55 @@ bool is_fluid_key(const BlockStateKey& k) {
   return k.name == "minecraft:water" || k.name == "minecraft:lava";
 }
 
-bool is_opaque_for(HeightmapType t, const BlockStateKey& k) {
-  if (is_air_key(k))
+// One state's answers to the four heightmap predicates, computed once per
+// state instead of once per (state, map) pair. Every predicate reads only the
+// state's *name* (plus the leaves suffix), so the three name questions and the
+// collision-table search are the whole input — and a single block write used to
+// ask them up to eight times (`heightmap_predicates_differ` walks four maps
+// over the old and the new state). The collision table is a binary search over
+// ~150 names, so the per-write saving is not one comparison.
+struct HeightmapProfile {
+  bool air = false;
+  bool leaves = false;
+  bool fluid = false;
+  bool motion = false; // `BlockState.blocksMotion()`
+};
+
+HeightmapProfile heightmap_profile(const BlockStateKey& k) {
+  HeightmapProfile p;
+  p.air = is_air_key(k);
+  if (p.air)
+    return p; // opaque for no map; the other three bits cannot matter
+  p.leaves = is_leaves_key(k);
+  p.fluid = is_fluid_key(k);
+  p.motion = block_blocks_motion(k.name);
+  return p;
+}
+
+bool is_opaque_for(HeightmapType t, const HeightmapProfile& p) {
+  if (p.air)
     return false;
   switch (t) {
   case HeightmapType::WorldSurface:
     return true; // NOT_AIR
   case HeightmapType::OceanFloor:
     // `MATERIAL_MOTION_BLOCKING` is `blocksMotion()` alone — no fluid half.
-    return block_blocks_motion(k.name);
+    return p.motion;
   case HeightmapType::MotionBlocking:
     // `blocksMotion() || !fluidState.isEmpty()`.
-    return block_blocks_motion(k.name) || is_fluid_key(k);
+    return p.motion || p.fluid;
   case HeightmapType::MotionBlockingNoLeaves:
-    return (block_blocks_motion(k.name) || is_fluid_key(k)) && !is_leaves_key(k);
+    return (p.motion || p.fluid) && !p.leaves;
   }
   return true;
 }
 
+bool is_opaque_for(HeightmapType t, const BlockStateKey& k) {
+  return is_opaque_for(t, heightmap_profile(k));
+}
+
 // Does a block change move *any* heightmap? Every predicate above reads only the
-// state's *name*, so a same-name retype (a property change — the common case)
+// state's name, so a same-name retype (a property change — the common case)
 // provably moves none, and for a name change the four vanilla maps are the whole
 // question. One loop, so a new map cannot be forgotten here.
 bool heightmap_predicates_differ(const BlockStateKey& before, const BlockStateKey& after) {
@@ -191,8 +284,10 @@ bool heightmap_predicates_differ(const BlockStateKey& before, const BlockStateKe
   static constexpr HeightmapType kAllHeightmapTypes[] = {
       HeightmapType::WorldSurface, HeightmapType::OceanFloor, HeightmapType::MotionBlocking,
       HeightmapType::MotionBlockingNoLeaves};
+  const HeightmapProfile old_profile = heightmap_profile(before);
+  const HeightmapProfile new_profile = heightmap_profile(after);
   for (const HeightmapType t : kAllHeightmapTypes) {
-    if (is_opaque_for(t, before) != is_opaque_for(t, after))
+    if (is_opaque_for(t, old_profile) != is_opaque_for(t, new_profile))
       return true;
   }
   return false;
@@ -358,8 +453,12 @@ void recompute_column_heightmaps(Chunk& chunk, int col_x, int col_z, int changed
     const BlockStateKey& k = key ? *key : kAir;
     const int rel = y + 1 - min_y;
     if (key != last_key) {
+      // One profile for the cell, four map answers. The maps' predicates share
+      // the same name questions, so asking them separately repeated the
+      // collision search four times per state change.
+      const HeightmapProfile profile = heightmap_profile(k);
       for (size_t i = 0; i < pending.size(); ++i)
-        last_mask[i] = is_opaque_for(pending[i].type, k) ? 1 : 0;
+        last_mask[i] = is_opaque_for(pending[i].type, profile) ? 1 : 0;
       last_key = key;
     }
     for (size_t i = 0; i < pending.size(); ++i) {
@@ -381,43 +480,650 @@ void recompute_column_heightmaps(Chunk& chunk, int col_x, int col_z, int changed
 
 } // namespace
 
+namespace {
+
+// The generated tables as name sets, built once. The tables are small (151
+// collision-free names, ~230 non-occluding ones) but the questions are not: a
+// feature's `would_survive`, a plant placement, a mob-spawn gate and every
+// light cell ask one of these per position, and the binary search they used to
+// cost did a `strlen` at each of ~8 steps (`string_view::compare(const char*)`
+// measures the literal first). A hash of the already-measured `string_view` is
+// one pass over the name and one probe; the keys are the table's own literals,
+// so no string is copied.
+const std::unordered_set<std::string_view>& non_motion_blocking_names() {
+  static const std::unordered_set<std::string_view> names = [] {
+    std::unordered_set<std::string_view> out;
+    out.reserve(static_cast<size_t>(kNonMotionBlockingCount) * 2);
+    for (int i = 0; i < kNonMotionBlockingCount; ++i)
+      out.emplace(kNonMotionBlocking[i]);
+    return out;
+  }();
+  return names;
+}
+
+const std::unordered_set<std::string_view>& no_occlusion_names() {
+  static const std::unordered_set<std::string_view> names = [] {
+    std::unordered_set<std::string_view> out;
+    out.reserve(static_cast<size_t>(kNoOcclusionCount) * 2);
+    for (int i = 0; i < kNoOcclusionCount; ++i)
+      out.emplace(kNoOcclusion[i]);
+    return out;
+  }();
+  return names;
+}
+
+} // namespace
+
 bool block_blocks_motion(std::string_view block_name) {
-  // A binary search over the generated table (world/collision_table.h), whose
-  // names are sorted. A name the table does not carry is a block that collides
-  // — the table lists the minority that does not.
-  size_t lo = 0;
-  size_t hi = static_cast<size_t>(kNonMotionBlockingCount);
-  while (lo < hi) {
-    const size_t mid = lo + (hi - lo) / 2;
-    const int cmp = block_name.compare(kNonMotionBlocking[mid]);
-    if (cmp == 0)
+  // The generated table (world/collision_table.h) lists the minority of blocks
+  // whose `blocksMotion()` is false; a name it does not carry collides.
+  return non_motion_blocking_names().count(block_name) == 0;
+}
+
+bool block_no_occlusion(std::string_view block_name) {
+  // The same shape over the generated occlusion table (world/occlusion_table.h):
+  // the *other* half of `isSolidRender()`, and what keeps glass and ice
+  // transparent to light while stone is not (`light_is_opaque` in world/light.h).
+  return no_occlusion_names().count(block_name) != 0;
+}
+
+namespace {
+
+// A bounds-checked cursor over one decompressed chunk record. Every read checks
+// the remaining bytes before it moves; a short read leaves the cursor where it
+// was and returns false, which the caller turns into "no chunk" instead of a
+// crash. This is what lets the loader read the record once instead of building
+// the intermediate `nbt::Value` tree: a cold column's tree was three vectors and
+// a string per tag, and the loader only ever wanted the handful of fields in it.
+class NbtCursor {
+public:
+  NbtCursor(const uint8_t* data, std::size_t len) : data_(data), len_(len) {}
+
+  bool u8(uint8_t* out) {
+    if (at_ + 1 > len_)
       return false;
-    if (cmp < 0)
-      hi = mid;
-    else
-      lo = mid + 1;
+    *out = data_[at_++];
+    return true;
+  }
+  bool u16(uint16_t* out) {
+    if (at_ + 2 > len_)
+      return false;
+    *out = static_cast<uint16_t>((data_[at_] << 8) | data_[at_ + 1]);
+    at_ += 2;
+    return true;
+  }
+  bool i32(int32_t* out) {
+    if (at_ + 4 > len_)
+      return false;
+    const uint32_t v =
+        (static_cast<uint32_t>(data_[at_]) << 24) | (static_cast<uint32_t>(data_[at_ + 1]) << 16) |
+        (static_cast<uint32_t>(data_[at_ + 2]) << 8) | static_cast<uint32_t>(data_[at_ + 3]);
+    *out = static_cast<int32_t>(v);
+    at_ += 4;
+    return true;
+  }
+  bool i64(int64_t* out) {
+    if (at_ + 8 > len_)
+      return false;
+    uint64_t v = 0;
+    for (int i = 0; i < 8; ++i)
+      v = (v << 8) | data_[at_ + static_cast<std::size_t>(i)];
+    *out = static_cast<int64_t>(v);
+    at_ += 8;
+    return true;
+  }
+  bool take(std::size_t n, const uint8_t** out) {
+    if (at_ + n > len_)
+      return false;
+    *out = data_ + at_;
+    at_ += n;
+    return true;
+  }
+  bool skip(std::size_t n) {
+    if (at_ + n > len_)
+      return false;
+    at_ += n;
+    return true;
+  }
+  bool string(std::string_view* out) {
+    uint16_t n = 0;
+    if (!u16(&n) || at_ + n > len_)
+      return false;
+    *out = std::string_view(reinterpret_cast<const char*>(data_ + at_), n);
+    at_ += n;
+    return true;
+  }
+
+  // Walks the payload of `tag` without interpreting it: a field this loader does
+  // not read (a newer format's, a mod's) still costs its own bytes and nothing
+  // else. `depth` bounds the recursion a hostile record can ask for.
+  bool skip_payload(uint8_t tag, int depth = 0) {
+    if (depth > 64)
+      return false;
+    switch (static_cast<nbt::Tag>(tag)) {
+    case nbt::Tag::Byte:
+      return skip(1);
+    case nbt::Tag::Short:
+      return skip(2);
+    case nbt::Tag::Int:
+    case nbt::Tag::Float:
+      return skip(4);
+    case nbt::Tag::Long:
+    case nbt::Tag::Double:
+      return skip(8);
+    case nbt::Tag::ByteArray: {
+      int32_t n = 0;
+      return i32(&n) && n >= 0 && skip(static_cast<std::size_t>(n));
+    }
+    case nbt::Tag::String: {
+      std::string_view s;
+      return string(&s);
+    }
+    case nbt::Tag::List: {
+      uint8_t elem = 0;
+      int32_t n = 0;
+      if (!u8(&elem) || !i32(&n) || n < 0 || n > kMaxListEntries)
+        return false;
+      if (elem == 0)
+        return n == 0;
+      for (int32_t i = 0; i < n; ++i)
+        if (!skip_payload(elem, depth + 1))
+          return false;
+      return true;
+    }
+    case nbt::Tag::Compound:
+      for (;;) {
+        uint8_t inner = 0;
+        std::string_view name;
+        if (!u8(&inner))
+          return false;
+        if (inner == 0)
+          return true;
+        if (!string(&name) || !skip_payload(inner, depth + 1))
+          return false;
+      }
+    case nbt::Tag::IntArray: {
+      int32_t n = 0;
+      return i32(&n) && n >= 0 && skip(static_cast<std::size_t>(n) * 4);
+    }
+    case nbt::Tag::LongArray: {
+      int32_t n = 0;
+      return i32(&n) && n >= 0 && skip(static_cast<std::size_t>(n) * 8);
+    }
+    case nbt::Tag::End:
+      return false;
+    }
+    return false;
+  }
+
+private:
+  static constexpr int32_t kMaxListEntries = 1 << 20;
+  const uint8_t* data_;
+  std::size_t len_;
+  std::size_t at_ = 0;
+};
+
+bool is_int_tag(uint8_t tag) {
+  return tag == static_cast<uint8_t>(nbt::Tag::Byte) ||
+         tag == static_cast<uint8_t>(nbt::Tag::Short) ||
+         tag == static_cast<uint8_t>(nbt::Tag::Int) || tag == static_cast<uint8_t>(nbt::Tag::Long);
+}
+
+bool read_int(NbtCursor& r, uint8_t tag, int64_t* out) {
+  switch (static_cast<nbt::Tag>(tag)) {
+  case nbt::Tag::Byte: {
+    uint8_t v = 0;
+    if (!r.u8(&v))
+      return false;
+    *out = static_cast<int8_t>(v);
+    return true;
+  }
+  case nbt::Tag::Short: {
+    uint16_t v = 0;
+    if (!r.u16(&v))
+      return false;
+    *out = static_cast<int16_t>(v);
+    return true;
+  }
+  case nbt::Tag::Int: {
+    int32_t v = 0;
+    if (!r.i32(&v))
+      return false;
+    *out = v;
+    return true;
+  }
+  case nbt::Tag::Long:
+    return r.i64(out);
+  default:
+    return false;
+  }
+}
+
+// Reads one whole tag into the generic tree. Only `block_entities` needs it: the
+// container layer hands those compounds back to the save path, so they have to
+// be kept exactly as written, fields this server does not model included.
+bool read_value(NbtCursor& r, uint8_t tag, nbt::Value* out, int depth) {
+  if (depth > 64)
+    return false;
+  out->type = static_cast<nbt::Tag>(tag);
+  switch (static_cast<nbt::Tag>(tag)) {
+  case nbt::Tag::Byte:
+  case nbt::Tag::Short:
+  case nbt::Tag::Int:
+  case nbt::Tag::Long:
+    return read_int(r, tag, &out->i);
+  case nbt::Tag::Float: {
+    int32_t bits = 0;
+    if (!r.i32(&bits))
+      return false;
+    float f;
+    std::memcpy(&f, &bits, sizeof(f));
+    out->d = f;
+    return true;
+  }
+  case nbt::Tag::Double: {
+    int64_t bits = 0;
+    if (!r.i64(&bits))
+      return false;
+    double d;
+    std::memcpy(&d, &bits, sizeof(d));
+    out->d = d;
+    return true;
+  }
+  case nbt::Tag::ByteArray: {
+    int32_t n = 0;
+    const uint8_t* p = nullptr;
+    if (!r.i32(&n) || n < 0 || !r.take(static_cast<std::size_t>(n), &p))
+      return false;
+    out->bytes.resize(static_cast<std::size_t>(n));
+    if (n > 0)
+      std::memcpy(out->bytes.data(), p, static_cast<std::size_t>(n));
+    return true;
+  }
+  case nbt::Tag::String: {
+    std::string_view s;
+    if (!r.string(&s))
+      return false;
+    out->s.assign(s);
+    return true;
+  }
+  case nbt::Tag::List: {
+    uint8_t elem = 0;
+    int32_t n = 0;
+    if (!r.u8(&elem) || !r.i32(&n) || n < 0 || n > (1 << 20))
+      return false;
+    out->list_type = static_cast<nbt::Tag>(elem);
+    out->items.resize(static_cast<std::size_t>(n));
+    for (int32_t i = 0; i < n; ++i)
+      if (!read_value(r, elem, &out->items[static_cast<std::size_t>(i)], depth + 1))
+        return false;
+    return true;
+  }
+  case nbt::Tag::Compound:
+    for (;;) {
+      uint8_t inner = 0;
+      std::string_view name;
+      if (!r.u8(&inner))
+        return false;
+      if (inner == 0)
+        return true;
+      if (!r.string(&name))
+        return false;
+      nbt::Value value;
+      if (!read_value(r, inner, &value, depth + 1))
+        return false;
+      out->fields.emplace_back(std::string(name), std::move(value));
+    }
+  case nbt::Tag::IntArray: {
+    int32_t n = 0;
+    if (!r.i32(&n) || n < 0)
+      return false;
+    out->ints.resize(static_cast<std::size_t>(n));
+    for (int32_t i = 0; i < n; ++i) {
+      int32_t v = 0;
+      if (!r.i32(&v))
+        return false;
+      out->ints[static_cast<std::size_t>(i)] = v;
+    }
+    return true;
+  }
+  case nbt::Tag::LongArray: {
+    int32_t n = 0;
+    if (!r.i32(&n) || n < 0)
+      return false;
+    out->longs.resize(static_cast<std::size_t>(n));
+    for (int32_t i = 0; i < n; ++i)
+      if (!r.i64(&out->longs[static_cast<std::size_t>(i)]))
+        return false;
+    return true;
+  }
+  case nbt::Tag::End:
+    return false;
+  }
+  return false;
+}
+
+// A LongArray payload stays in the record until its width is known: the palette
+// is what decides the width, and vanilla writes it before `data`, but a record
+// is not trusted to. This is the unpack `SectionCells::assign_packed` wants,
+// from big-endian bytes, without materialising the array twice.
+bool unpack_be_cells(const uint8_t* p, int32_t nlongs, int bits, std::size_t count,
+                     SectionCells* cells) {
+  if (bits < 1 || p == nullptr || nlongs <= 0)
+    return false;
+  std::vector<int64_t> longs(static_cast<std::size_t>(nlongs));
+  for (int32_t i = 0; i < nlongs; ++i) {
+    uint64_t v = 0;
+    for (int b = 0; b < 8; ++b)
+      v = (v << 8) | p[static_cast<std::size_t>(i) * 8 + static_cast<std::size_t>(b)];
+    longs[static_cast<std::size_t>(i)] = static_cast<int64_t>(v);
+  }
+  return cells->assign_packed(longs.data(), longs.size(), bits, count);
+}
+
+// The palette entry's canonical key: name plus the sorted "k=v,k=v" string.
+bool read_palette_entry(NbtCursor& r, BlockStateKey* key) {
+  for (;;) {
+    uint8_t tag = 0;
+    std::string_view field;
+    if (!r.u8(&tag))
+      return false;
+    if (tag == 0)
+      return true;
+    if (!r.string(&field))
+      return false;
+    if (field == "Name" && tag == static_cast<uint8_t>(nbt::Tag::String)) {
+      std::string_view s;
+      if (!r.string(&s))
+        return false;
+      key->name.assign(s);
+    } else if (field == "Properties" && tag == static_cast<uint8_t>(nbt::Tag::Compound)) {
+      std::vector<std::pair<std::string, std::string>> props;
+      for (;;) {
+        uint8_t inner = 0;
+        std::string_view pname;
+        if (!r.u8(&inner))
+          return false;
+        if (inner == 0)
+          break;
+        if (!r.string(&pname))
+          return false;
+        std::string_view value;
+        if (inner == static_cast<uint8_t>(nbt::Tag::String) && r.string(&value))
+          props.emplace_back(std::string(pname), std::string(value));
+        else if (!r.skip_payload(inner, 1))
+          return false;
+      }
+      std::sort(props.begin(), props.end());
+      for (std::size_t i = 0; i < props.size(); ++i) {
+        if (i)
+          key->properties.push_back(',');
+        key->properties.append(props[i].first).push_back('=');
+        key->properties.append(props[i].second);
+      }
+    } else if (!r.skip_payload(tag, 1)) {
+      return false;
+    }
+  }
+}
+
+bool parse_direct_section(NbtCursor& r, Section* s, int* y) {
+  const uint8_t* block_data = nullptr;
+  int32_t block_longs = 0;
+  const uint8_t* biome_data = nullptr;
+  int32_t biome_longs = 0;
+  bool saw_blocks = false, saw_biomes = false;
+
+  for (;;) {
+    uint8_t tag = 0;
+    std::string_view field;
+    if (!r.u8(&tag))
+      return false;
+    if (tag == 0)
+      break;
+    if (!r.string(&field))
+      return false;
+    if (field == "Y" && is_int_tag(tag)) {
+      int64_t v = 0;
+      if (!read_int(r, tag, &v))
+        return false;
+      *y = static_cast<int>(v);
+    } else if (field == "block_states" && tag == static_cast<uint8_t>(nbt::Tag::Compound)) {
+      saw_blocks = true;
+      for (;;) {
+        uint8_t inner = 0;
+        std::string_view name;
+        if (!r.u8(&inner))
+          return false;
+        if (inner == 0)
+          break;
+        if (!r.string(&name))
+          return false;
+        if (name == "palette" && inner == static_cast<uint8_t>(nbt::Tag::List)) {
+          uint8_t elem = 0;
+          int32_t n = 0;
+          if (!r.u8(&elem) || !r.i32(&n) || n < 0 || n > 4096)
+            return false;
+          s->block_palette.reserve(static_cast<std::size_t>(n));
+          for (int32_t i = 0; i < n; ++i) {
+            BlockStateKey key;
+            if (elem == static_cast<uint8_t>(nbt::Tag::Compound)) {
+              if (!read_palette_entry(r, &key))
+                return false;
+            } else if (!r.skip_payload(elem, 1)) {
+              return false;
+            }
+            s->block_palette.push_back(std::move(key));
+          }
+        } else if (name == "data" && inner == static_cast<uint8_t>(nbt::Tag::LongArray)) {
+          if (!r.i32(&block_longs) || block_longs < 0 ||
+              !r.take(static_cast<std::size_t>(block_longs) * 8, &block_data))
+            return false;
+        } else if (!r.skip_payload(inner, 1)) {
+          return false;
+        }
+      }
+    } else if (field == "biomes" && tag == static_cast<uint8_t>(nbt::Tag::Compound)) {
+      saw_biomes = true;
+      for (;;) {
+        uint8_t inner = 0;
+        std::string_view name;
+        if (!r.u8(&inner))
+          return false;
+        if (inner == 0)
+          break;
+        if (!r.string(&name))
+          return false;
+        if (name == "palette" && inner == static_cast<uint8_t>(nbt::Tag::List)) {
+          uint8_t elem = 0;
+          int32_t n = 0;
+          if (!r.u8(&elem) || !r.i32(&n) || n < 0 || n > 4096)
+            return false;
+          s->biome_palette.reserve(static_cast<std::size_t>(n));
+          for (int32_t i = 0; i < n; ++i) {
+            std::string_view biome;
+            if (elem != static_cast<uint8_t>(nbt::Tag::String) || !r.string(&biome))
+              return false;
+            s->biome_palette.emplace_back(biome);
+          }
+        } else if (name == "data" && inner == static_cast<uint8_t>(nbt::Tag::LongArray)) {
+          if (!r.i32(&biome_longs) || biome_longs < 0 ||
+              !r.take(static_cast<std::size_t>(biome_longs) * 8, &biome_data))
+            return false;
+        } else if (!r.skip_payload(inner, 1)) {
+          return false;
+        }
+      }
+    } else if (field == "SkyLight" && tag == static_cast<uint8_t>(nbt::Tag::ByteArray)) {
+      int32_t n = 0;
+      const uint8_t* p = nullptr;
+      if (!r.i32(&n) || n < 0 || !r.take(static_cast<std::size_t>(n), &p))
+        return false;
+      if (n == static_cast<int32_t>(LightArray::kBytes))
+        s->sky_light = LightArray(p, p + n);
+    } else if (field == "BlockLight" && tag == static_cast<uint8_t>(nbt::Tag::ByteArray)) {
+      int32_t n = 0;
+      const uint8_t* p = nullptr;
+      if (!r.i32(&n) || n < 0 || !r.take(static_cast<std::size_t>(n), &p))
+        return false;
+      if (n == static_cast<int32_t>(LightArray::kBytes))
+        s->block_light = LightArray(p, p + n);
+    } else if (!r.skip_payload(tag, 1)) {
+      return false;
+    }
+  }
+
+  if (saw_blocks) {
+    s->has_blocks = true;
+    const int bits = block_bits_for_palette_size(s->block_palette.size());
+    if (bits < 0)
+      return false;
+    if (bits == 0) {
+      if (block_longs != 0)
+        return false;
+      s->block_cells.assign(kBlockCellsPerSection, 0);
+    } else {
+      if (block_longs != static_cast<int32_t>(long_count_for(kBlockCellsPerSection, bits)))
+        return false;
+      if (!unpack_be_cells(block_data, block_longs, bits, kBlockCellsPerSection, &s->block_cells))
+        return false;
+    }
+  }
+  if (saw_biomes) {
+    s->has_biomes = true;
+    const int bits = biome_bits_for_palette_size(s->biome_palette.size());
+    if (bits < 0)
+      return false;
+    if (bits == 0) {
+      if (biome_longs != 0)
+        return false;
+      s->biome_cells.assign(kBiomeCellsPerSection, 0);
+    } else {
+      if (biome_longs != static_cast<int32_t>(long_count_for(kBiomeCellsPerSection, bits)))
+        return false;
+      if (!unpack_be_cells(biome_data, biome_longs, bits, kBiomeCellsPerSection, &s->biome_cells))
+        return false;
+    }
   }
   return true;
 }
 
-bool block_no_occlusion(std::string_view block_name) {
-  // The same binary search over the generated occlusion table
-  // (world/occlusion_table.h), whose names are sorted: the *other* half of
-  // `isSolidRender()`, and what keeps glass and ice transparent to light while
-  // stone is not (`light_is_opaque` in world/light.h).
-  size_t lo = 0;
-  size_t hi = static_cast<size_t>(kNoOcclusionCount);
-  while (lo < hi) {
-    const size_t mid = lo + (hi - lo) / 2;
-    const int cmp = block_name.compare(kNoOcclusion[mid]);
-    if (cmp == 0)
-      return true;
-    if (cmp < 0)
-      hi = mid;
-    else
-      lo = mid + 1;
+} // namespace
+
+bool parse_chunk_nbt_direct(const uint8_t* data, std::size_t len, int min_section_y,
+                            int section_count, Chunk* out) {
+  NbtCursor r(data, len);
+  uint8_t root_tag = 0;
+  std::string_view root_name;
+  if (!r.u8(&root_tag) || root_tag != static_cast<uint8_t>(nbt::Tag::Compound) ||
+      !r.string(&root_name))
+    return false;
+
+  out->min_section_y = min_section_y;
+  out->sections.assign(static_cast<std::size_t>(section_count), Section{});
+  for (int i = 0; i < section_count; ++i)
+    out->sections[static_cast<std::size_t>(i)].y = min_section_y + i;
+
+  bool saw_x = false, saw_z = false, saw_sections = false;
+  for (;;) {
+    uint8_t tag = 0;
+    std::string_view field;
+    if (!r.u8(&tag))
+      return false;
+    if (tag == 0)
+      break;
+    if (!r.string(&field))
+      return false;
+    if ((field == "xPos" || field == "zPos") && is_int_tag(tag)) {
+      int64_t v = 0;
+      if (!read_int(r, tag, &v))
+        return false;
+      if (field == "xPos") {
+        out->x = static_cast<int>(v);
+        saw_x = true;
+      } else {
+        out->z = static_cast<int>(v);
+        saw_z = true;
+      }
+    } else if (field == "Heightmaps" && tag == static_cast<uint8_t>(nbt::Tag::Compound)) {
+      for (;;) {
+        uint8_t inner = 0;
+        std::string_view name;
+        if (!r.u8(&inner))
+          return false;
+        if (inner == 0)
+          break;
+        if (!r.string(&name))
+          return false;
+        if (inner == static_cast<uint8_t>(nbt::Tag::LongArray)) {
+          HeightmapType type;
+          bool known = true;
+          if (name == "WORLD_SURFACE")
+            type = HeightmapType::WorldSurface;
+          else if (name == "OCEAN_FLOOR")
+            type = HeightmapType::OceanFloor;
+          else if (name == "MOTION_BLOCKING")
+            type = HeightmapType::MotionBlocking;
+          else if (name == "MOTION_BLOCKING_NO_LEAVES")
+            type = HeightmapType::MotionBlockingNoLeaves;
+          else
+            known = false;
+          int32_t n = 0;
+          if (!r.i32(&n) || n < 0)
+            return false;
+          if (known) {
+            std::vector<int64_t> longs(static_cast<std::size_t>(n));
+            for (int32_t i = 0; i < n; ++i)
+              if (!r.i64(&longs[static_cast<std::size_t>(i)]))
+                return false;
+            out->heightmaps.emplace_back(type, std::move(longs));
+          } else if (!r.skip(static_cast<std::size_t>(n) * 8)) {
+            return false;
+          }
+        } else if (!r.skip_payload(inner, 1)) {
+          return false;
+        }
+      }
+    } else if (field == "sections" && tag == static_cast<uint8_t>(nbt::Tag::List)) {
+      saw_sections = true;
+      uint8_t elem = 0;
+      int32_t n = 0;
+      if (!r.u8(&elem) || elem != static_cast<uint8_t>(nbt::Tag::Compound) || !r.i32(&n) || n < 0 ||
+          n > 4096)
+        return false;
+      for (int32_t i = 0; i < n; ++i) {
+        Section section;
+        int y = 0;
+        if (!parse_direct_section(r, &section, &y))
+          return false;
+        const int idx = y - min_section_y;
+        if (idx < 0 || idx >= section_count)
+          continue; // a section outside this dimension is skipped, like the tree path
+        section.y = y;
+        out->sections[static_cast<std::size_t>(idx)] = std::move(section);
+      }
+    } else if (field == "block_entities" && tag == static_cast<uint8_t>(nbt::Tag::List)) {
+      uint8_t elem = 0;
+      int32_t n = 0;
+      if (!r.u8(&elem) || !r.i32(&n) || n < 0 || n > (1 << 20))
+        return false;
+      out->block_entities.resize(static_cast<std::size_t>(n));
+      for (int32_t i = 0; i < n; ++i)
+        if (!read_value(r, elem, &out->block_entities[static_cast<std::size_t>(i)], 1))
+          return false;
+    } else if (!r.skip_payload(tag)) {
+      return false;
+    }
   }
-  return false;
+
+  // The tree path requires both coordinates and a section list (a record with
+  // neither is not a chunk, and `load_from_disk` reports it as absent); the
+  // direct reader has to reject the same records, or a truncated file would
+  // load as an all-air column instead of a missing one.
+  if (!saw_x || !saw_z || !saw_sections)
+    return false;
+  chunk_recount_random_tick_blocks(*out);
+  return true;
 }
 
 bool parse_chunk_nbt(const nbt::Value& root, int min_section_y, int section_count, Chunk* out) {
@@ -717,6 +1423,251 @@ nbt::Value serialize_chunk_nbt(const Chunk& chunk, int32_t data_version) {
   return make_compound(std::move(root));
 }
 
+namespace {
+
+// NBT's name encoding: a u16 length and the bytes. (The protocol's Writer has
+// `string` for VarInt-length strings, which is the packet format, not this one.)
+void write_nbt_name(mc::net::Writer& w, std::string_view name) {
+  w.u16(static_cast<uint16_t>(name.size()));
+  w.bytes(reinterpret_cast<const uint8_t*>(name.data()), name.size());
+}
+
+// A compound entry's tag byte and name, with the payload left to the caller.
+void write_nbt_header(mc::net::Writer& w, nbt::Tag tag, std::string_view name) {
+  w.u8(static_cast<uint8_t>(tag));
+  write_nbt_name(w, name);
+}
+
+// One tag's payload, byte for byte what `nbt::serialize` writes. The chunk
+// writer below never builds a tree, so this exists for the one thing in a
+// column that already is one: a block entity, whose unmodelled fields the
+// container layer must hand back exactly as they were read.
+void write_nbt_value(mc::net::Writer& w, const nbt::Value& v) {
+  switch (v.type) {
+  case nbt::Tag::End:
+    break;
+  case nbt::Tag::Byte:
+    w.u8(static_cast<uint8_t>(static_cast<int8_t>(v.i)));
+    break;
+  case nbt::Tag::Short:
+    w.u16(static_cast<uint16_t>(static_cast<int16_t>(v.i)));
+    break;
+  case nbt::Tag::Int:
+    w.u32(static_cast<uint32_t>(static_cast<int32_t>(v.i)));
+    break;
+  case nbt::Tag::Long:
+    w.u64(static_cast<uint64_t>(v.i));
+    break;
+  case nbt::Tag::Float: {
+    const float f = static_cast<float>(v.d);
+    uint32_t bits = 0;
+    std::memcpy(&bits, &f, sizeof(bits));
+    w.u32(bits);
+    break;
+  }
+  case nbt::Tag::Double: {
+    const double d = v.d;
+    uint64_t bits = 0;
+    std::memcpy(&bits, &d, sizeof(bits));
+    w.u64(bits);
+    break;
+  }
+  case nbt::Tag::ByteArray:
+    w.u32(static_cast<uint32_t>(v.bytes.size()));
+    for (const int8_t b : v.bytes)
+      w.u8(static_cast<uint8_t>(b));
+    break;
+  case nbt::Tag::String:
+    write_nbt_name(w, v.s);
+    break;
+  case nbt::Tag::List:
+    w.u8(static_cast<uint8_t>(v.list_type));
+    w.u32(static_cast<uint32_t>(v.items.size()));
+    for (const auto& item : v.items)
+      write_nbt_value(w, item);
+    break;
+  case nbt::Tag::Compound:
+    for (const auto& [name, field] : v.fields) {
+      w.u8(static_cast<uint8_t>(field.type));
+      write_nbt_name(w, name);
+      write_nbt_value(w, field);
+    }
+    w.u8(0);
+    break;
+  case nbt::Tag::IntArray:
+    w.u32(static_cast<uint32_t>(v.ints.size()));
+    for (const int32_t x : v.ints)
+      w.u32(static_cast<uint32_t>(x));
+    break;
+  case nbt::Tag::LongArray:
+    w.u32(static_cast<uint32_t>(v.longs.size()));
+    for (const int64_t x : v.longs)
+      w.u64(static_cast<uint64_t>(x));
+    break;
+  }
+}
+
+// One palette entry: {Name: <state>, Properties: {k: v, ...}} with the
+// properties in the canonical string's own (sorted) order. This splits the
+// string the same way `serialize_chunk_nbt` rebuilds it, including its
+// treatment of a malformed `k` with no `=`: the bytes have to be identical, and
+// the string is the only form the chunk carries.
+void write_block_palette_entry(mc::net::Writer& w, const BlockStateKey& key) {
+  write_nbt_header(w, nbt::Tag::String, "Name");
+  write_nbt_name(w, key.name);
+  if (!key.properties.empty()) {
+    write_nbt_header(w, nbt::Tag::Compound, "Properties");
+    std::size_t pos = 0;
+    while (pos < key.properties.size()) {
+      const std::size_t comma = key.properties.find(',', pos);
+      const std::size_t end = comma == std::string::npos ? key.properties.size() : comma;
+      const std::string_view pair(key.properties.data() + pos, end - pos);
+      const std::size_t eq = pair.find('=');
+      if (eq != std::string_view::npos) {
+        write_nbt_header(w, nbt::Tag::String, pair.substr(0, eq));
+        write_nbt_name(w, pair.substr(eq + 1));
+      }
+      if (comma == std::string::npos)
+        break;
+      pos = comma + 1;
+    }
+    w.u8(0); // end Properties
+  }
+  w.u8(0); // end the palette entry
+}
+
+const char* heightmap_nbt_name(HeightmapType type) {
+  switch (type) {
+  case HeightmapType::WorldSurface:
+    return "WORLD_SURFACE";
+  case HeightmapType::OceanFloor:
+    return "OCEAN_FLOOR";
+  case HeightmapType::MotionBlocking:
+    return "MOTION_BLOCKING";
+  case HeightmapType::MotionBlockingNoLeaves:
+    return "MOTION_BLOCKING_NO_LEAVES";
+  }
+  return "";
+}
+
+} // namespace
+
+std::vector<uint8_t> serialize_chunk_nbt_bytes(const Chunk& chunk, int32_t data_version) {
+  mc::net::Writer w;
+  w.reserve(64 * 1024); // a decorated column's record is ~58 KiB; one growth
+  w.u8(static_cast<uint8_t>(nbt::Tag::Compound));
+  w.u16(0); // the root compound's name is empty
+
+  write_nbt_header(w, nbt::Tag::Int, "DataVersion");
+  w.u32(static_cast<uint32_t>(data_version));
+  write_nbt_header(w, nbt::Tag::Int, "xPos");
+  w.u32(static_cast<uint32_t>(chunk.x));
+  write_nbt_header(w, nbt::Tag::Int, "yPos");
+  w.u32(static_cast<uint32_t>(chunk.min_section_y));
+  write_nbt_header(w, nbt::Tag::Int, "zPos");
+  w.u32(static_cast<uint32_t>(chunk.z));
+  write_nbt_header(w, nbt::Tag::String, "Status");
+  write_nbt_name(w, "minecraft:full");
+  write_nbt_header(w, nbt::Tag::Long, "LastUpdate");
+  w.i64(0);
+  write_nbt_header(w, nbt::Tag::Long, "InhabitedTime");
+  w.i64(0);
+  write_nbt_header(w, nbt::Tag::Byte, "isLightOn");
+  w.u8(1);
+
+  write_nbt_header(w, nbt::Tag::Compound, "Heightmaps");
+  for (const auto& [type, longs] : chunk.heightmaps) {
+    write_nbt_header(w, nbt::Tag::LongArray, heightmap_nbt_name(type));
+    w.u32(static_cast<uint32_t>(longs.size()));
+    w.i64s(longs.data(), longs.size());
+  }
+  w.u8(0); // end Heightmaps
+
+  write_nbt_header(w, nbt::Tag::List, "sections");
+  w.u8(static_cast<uint8_t>(nbt::Tag::Compound));
+  w.u32(static_cast<uint32_t>(chunk.sections.size()));
+  for (const Section& s : chunk.sections) {
+    write_nbt_header(w, nbt::Tag::Byte, "Y");
+    w.u8(static_cast<uint8_t>(static_cast<int8_t>(s.y)));
+
+    if (s.has_blocks) {
+      write_nbt_header(w, nbt::Tag::Compound, "block_states");
+      write_nbt_header(w, nbt::Tag::List, "palette");
+      w.u8(static_cast<uint8_t>(nbt::Tag::Compound));
+      w.u32(static_cast<uint32_t>(s.block_palette.size()));
+      for (const BlockStateKey& key : s.block_palette)
+        write_block_palette_entry(w, key);
+      const int bits = block_bits_for_palette_size(s.block_palette.size());
+      if (bits > 0) {
+        std::vector<int64_t> packed;
+        pack_cells(s.block_cells, bits, &packed);
+        write_nbt_header(w, nbt::Tag::LongArray, "data");
+        w.u32(static_cast<uint32_t>(packed.size()));
+        w.i64s(packed.data(), packed.size());
+      }
+      w.u8(0); // end block_states
+    }
+
+    if (s.has_biomes) {
+      write_nbt_header(w, nbt::Tag::Compound, "biomes");
+      write_nbt_header(w, nbt::Tag::List, "palette");
+      w.u8(static_cast<uint8_t>(nbt::Tag::String));
+      w.u32(static_cast<uint32_t>(s.biome_palette.size()));
+      for (const std::string& name : s.biome_palette)
+        write_nbt_name(w, name);
+      const int bits = biome_bits_for_palette_size(s.biome_palette.size());
+      if (bits > 0) {
+        std::vector<int64_t> packed;
+        pack_cells(s.biome_cells, bits, &packed);
+        write_nbt_header(w, nbt::Tag::LongArray, "data");
+        w.u32(static_cast<uint32_t>(packed.size()));
+        w.i64s(packed.data(), packed.size());
+      }
+      w.u8(0); // end biomes
+    }
+
+    // Absent means no light, which is exactly the absence of light: the tree
+    // serializer omits an all-zero array for the same reason.
+    if (s.sky_light && !all_zero(*s.sky_light)) {
+      write_nbt_header(w, nbt::Tag::ByteArray, "SkyLight");
+      w.u32(static_cast<uint32_t>(s.sky_light->size()));
+      w.bytes(s.sky_light->data(), s.sky_light->size());
+    }
+    if (s.block_light && !all_zero(*s.block_light)) {
+      write_nbt_header(w, nbt::Tag::ByteArray, "BlockLight");
+      w.u32(static_cast<uint32_t>(s.block_light->size()));
+      w.bytes(s.block_light->data(), s.block_light->size());
+    }
+    w.u8(0); // end section
+  }
+
+  write_nbt_header(w, nbt::Tag::List, "block_entities");
+  w.u8(static_cast<uint8_t>(nbt::Tag::Compound));
+  w.u32(static_cast<uint32_t>(chunk.block_entities.size()));
+  for (const nbt::Value& entity : chunk.block_entities)
+    write_nbt_value(w, entity);
+
+  write_nbt_header(w, nbt::Tag::List, "block_ticks");
+  w.u8(static_cast<uint8_t>(nbt::Tag::Compound));
+  w.u32(0);
+  write_nbt_header(w, nbt::Tag::List, "fluid_ticks");
+  w.u8(static_cast<uint8_t>(nbt::Tag::Compound));
+  w.u32(0);
+  write_nbt_header(w, nbt::Tag::List, "PostProcessing");
+  w.u8(static_cast<uint8_t>(nbt::Tag::List));
+  w.u32(0);
+
+  write_nbt_header(w, nbt::Tag::Compound, "structures");
+  write_nbt_header(w, nbt::Tag::Compound, "starts");
+  w.u8(0);
+  write_nbt_header(w, nbt::Tag::Compound, "References");
+  w.u8(0);
+  w.u8(0); // end structures
+
+  w.u8(0); // end the root compound
+  return std::move(w).take();
+}
+
 std::optional<std::vector<uint8_t>>
 encode_chunk_body(const Chunk& chunk, const BlockStateTable& blocks, const BiomeNameTable& biomes) {
   mc::net::Writer w;
@@ -738,17 +1689,31 @@ encode_chunk_body(const Chunk& chunk, const BlockStateTable& blocks, const Biome
   }
 
   std::vector<uint8_t> section_bytes;
+  // Every section writes into `sec` and is appended here; the reserve keeps the
+  // body from re-growing this staging buffer once per section.
+  section_bytes.reserve(64 * 1024);
+  // Section scratch, reused across the loop. Each iteration used to build five
+  // palette-index vectors, an 8 KiB `Writer` and a packed-cell array from
+  // scratch -- about 200 allocations for one 24-section body, all of them the
+  // same handful of shapes. `clear()` plus `assign` keeps the capacity.
+  std::vector<int32_t> block_ids;
+  std::vector<int32_t> id_of_entry;
+  std::vector<int32_t> cell_rank;
+  std::vector<int32_t> per_entry_nonair;
+  std::vector<int32_t> per_entry_fluid;
+  std::vector<int32_t> biome_ids;
+  std::vector<int32_t> biome_id_of_entry;
+  std::vector<int32_t> biome_rank;
+  std::vector<int64_t> packed_scratch;
+  mc::net::Writer sec;
+  sec.reserve(8 * 1024);
   for (const Section& s : chunk.sections) {
-    mc::net::Writer sec;
+    sec.clear();
 
-    std::vector<int32_t> block_ids;
-    std::vector<int32_t> id_of_entry;
-    std::vector<int32_t> cell_rank;
-    std::vector<int32_t> per_entry_nonair;
-    std::vector<int32_t> per_entry_fluid;
     int32_t non_air = 0;
     int32_t fluid = 0;
     if (s.has_blocks) {
+      block_ids.clear();
       block_ids.reserve(s.block_palette.size());
       id_of_entry.assign(s.block_palette.size(), -1);
       cell_rank.assign(s.block_palette.size(), -1);
@@ -779,44 +1744,39 @@ encode_chunk_body(const Chunk& chunk, const BlockStateTable& blocks, const Biome
             key.properties.find("waterlogged=true") != std::string::npos)
           per_entry_fluid[p] = 1;
       }
-      std::vector<int32_t> cells(s.block_cells.size());
-      for (size_t i = 0; i < s.block_cells.size(); ++i) {
-        const size_t p = static_cast<size_t>(s.block_cells[i]);
-        if (p >= cell_rank.size() || cell_rank[p] < 0)
-          return std::nullopt;
-        cells[i] = cell_rank[p];
-        non_air += per_entry_nonair[p];
-        fluid += per_entry_fluid[p];
-      }
-      if (block_ids.size() > 256) {
-        for (size_t i = 0; i < s.block_cells.size(); ++i) {
-          const size_t p = static_cast<size_t>(s.block_cells[i]);
-          cells[i] = id_of_entry[p];
-        }
-        std::vector<int64_t> packed;
-        if (!pack_cells(cells, kBlockGlobalBits, &packed))
-          return std::nullopt;
-        sec.u8(static_cast<uint8_t>(kBlockGlobalBits));
-        sec.i64s(packed.data(), packed.size());
-      } else {
-        const int bits = block_bits_for_palette_size(block_ids.size());
-        if (!append_container(sec, cells, block_ids, bits))
-          return std::nullopt;
+      if (block_ids.empty())
+        return std::nullopt;
+      const bool global = block_ids.size() > 256;
+      const int bits = global ? kBlockGlobalBits : block_bits_for_palette_size(block_ids.size());
+      if (bits < 0)
+        return std::nullopt;
+      if (bits == 0) {
+        // One state for the whole section: the container is that id and there
+        // is no array to write, so no cell is read at all. Vanilla's
+        // single-value palette is `bits=0` followed by the value itself.
+        sec.u8(0);
+        sec.varint(static_cast<uint32_t>(block_ids[0]));
+        non_air = per_entry_nonair[0] == 0 ? 0 : kBlockCellsPerSection;
+        fluid = per_entry_fluid[0] == 0 ? 0 : kBlockCellsPerSection;
+      } else if (!append_cells_single_pass(sec, s.block_cells, global ? id_of_entry : cell_rank,
+                                           bits, block_ids, global, &per_entry_nonair,
+                                           &per_entry_fluid, &non_air, &fluid, &packed_scratch)) {
+        return std::nullopt;
       }
     } else {
       sec.u8(0);
       sec.varint(0);
     }
 
-    std::vector<int32_t> biome_ids;
     if (s.has_biomes) {
-      std::vector<int32_t> id_of_entry2(s.biome_palette.size(), -1);
-      std::vector<int32_t> rank(s.biome_palette.size(), -1);
+      biome_ids.clear();
+      biome_id_of_entry.assign(s.biome_palette.size(), -1);
+      biome_rank.assign(s.biome_palette.size(), -1);
       for (size_t p = 0; p < s.biome_palette.size(); ++p) {
         const auto id = biomes.lookup(s.biome_palette[p]);
         if (!id)
           return std::nullopt;
-        id_of_entry2[p] = *id;
+        biome_id_of_entry[p] = *id;
         int r = -1;
         for (size_t q = 0; q < biome_ids.size(); ++q)
           if (biome_ids[q] == *id) {
@@ -827,46 +1787,35 @@ encode_chunk_body(const Chunk& chunk, const BlockStateTable& blocks, const Biome
           r = static_cast<int>(biome_ids.size());
           biome_ids.push_back(*id);
         }
-        rank[p] = r;
+        biome_rank[p] = r;
       }
-      std::vector<int32_t> cells(s.biome_cells.size());
-      for (size_t i = 0; i < s.biome_cells.size(); ++i) {
-        const size_t p = static_cast<size_t>(s.biome_cells[i]);
-        if (p >= rank.size() || rank[p] < 0)
-          return std::nullopt;
-        cells[i] = rank[p];
-      }
-      if (biome_ids.size() > 8) {
-        const int bits = bits_needed(biomes.registry_size());
-        if (bits < 1 || bits > 8)
-          return std::nullopt;
-        for (size_t i = 0; i < s.biome_cells.size(); ++i) {
-          const size_t p = static_cast<size_t>(s.biome_cells[i]);
-          cells[i] = id_of_entry2[p];
-        }
-        std::vector<int64_t> packed;
-        if (!pack_cells(cells, bits, &packed))
-          return std::nullopt;
-        sec.u8(static_cast<uint8_t>(bits));
-        sec.i64s(packed.data(), packed.size());
-      } else {
-        const int bits = biome_bits_for_palette_size(biome_ids.size());
-        if (!append_container(sec, cells, biome_ids, bits))
-          return std::nullopt;
+      if (biome_ids.empty())
+        return std::nullopt;
+      const bool global = biome_ids.size() > 8;
+      const int bits = global ? bits_needed(biomes.registry_size())
+                              : biome_bits_for_palette_size(biome_ids.size());
+      if (bits == 0) {
+        sec.u8(0);
+        sec.varint(static_cast<uint32_t>(biome_ids[0]));
+      } else if (bits < 1 || bits > 8 ||
+                 !append_cells_single_pass(sec, s.biome_cells,
+                                           global ? biome_id_of_entry : biome_rank, bits,
+                                           biome_ids, global, nullptr, nullptr, nullptr, nullptr,
+                                           &packed_scratch)) {
+        return std::nullopt;
       }
     } else {
       sec.u8(0);
       sec.varint(0);
     }
 
-    const std::vector<uint8_t> bytes = std::move(sec).take();
     const uint16_t fluid_count = static_cast<uint16_t>(fluid > 0xFFFF ? 0xFFFF : fluid);
     const uint16_t block_count = static_cast<uint16_t>(non_air > 0xFFFF ? 0xFFFF : non_air);
     section_bytes.push_back(static_cast<uint8_t>(block_count >> 8));
     section_bytes.push_back(static_cast<uint8_t>(block_count));
     section_bytes.push_back(static_cast<uint8_t>(fluid_count >> 8));
     section_bytes.push_back(static_cast<uint8_t>(fluid_count));
-    section_bytes.insert(section_bytes.end(), bytes.begin(), bytes.end());
+    sec.append_to(&section_bytes);
   }
   w.varint(static_cast<uint32_t>(section_bytes.size()));
   w.bytes(section_bytes);

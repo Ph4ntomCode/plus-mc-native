@@ -359,6 +359,26 @@ void test_leaves_scheduled_tick_and_decay() {
   CHECK_EQ(std::get<0>(t.schedules[0]), 0);
   CHECK_EQ(std::get<2>(t.schedules[0]), 1);
 
+  // `Level.setBlock`'s no-op: a recompute that yields the state the leaf already
+  // holds writes nothing and notifies nothing, which is the branch that ends a
+  // floating cluster's reschedule loop (`tests/fixtures/block_tick`'s `blob` run
+  // is the loop-level pin of the same rule).
+  TestLevel floating;
+  const BlockStateKey floating_leaf =
+      state("minecraft:oak_leaves", "distance=7,persistent=false,waterlogged=false");
+  floating.world.set(0, 100, 0, floating_leaf);
+  floating.world.set(0, 100, 1, floating_leaf);
+  CHECK(leaves_scheduled_tick(floating.level, floating_leaf, 0, 100, 0));
+  CHECK(floating.writes.empty());
+  CHECK(floating.schedules.empty());
+  // And the write that *does* change something still notifies.
+  floating.world.set(0, 101, 0, state("minecraft:oak_log", ""));
+  CHECK(leaves_scheduled_tick(floating.level, floating_leaf, 0, 100, 0));
+  CHECK_EQ(floating.writes.size(), size_t(1));
+  CHECK(std::get<3>(floating.writes[0]).properties ==
+        "distance=1,persistent=false,waterlogged=false");
+  CHECK_EQ(floating.schedules.size(), size_t(1));
+
   // The decay: a distance-7 non-persistent leaf drops and is removed.
   TestLevel d;
   d.world.set(5, 70, 5, state("minecraft:oak_leaves", "distance=7,persistent=false,waterlogged=false"));

@@ -199,7 +199,6 @@ public:
   void clear() {
     std::lock_guard<std::recursive_mutex> lock(mu_);
     chunks_.clear();
-    lru_tick_.clear();
     mutated_.clear();
     // No pins can be outstanding here: a lease outlives the call at the
     // caller's peril (it would be pointing into a map that is gone), which is
@@ -305,7 +304,10 @@ private:
   // alternative is a budget that counts a column at its birth size forever and
   // under-reports exactly the columns the light engine filled in (the ~100 KB of
   // light arrays a full-height column gains after it is stored).
-  void note_column_bytes_locked(int64_t k);
+  //
+  // Takes the column the caller's lookup already found, so the estimate does not
+  // re-enter `chunks_` for a column the caller is holding.
+  void note_column_bytes_locked(int64_t k, const Chunk& column);
 
   // Registers a live container under every position it occupies (callers hold
   // the lock).
@@ -323,7 +325,11 @@ private:
   // Live containers by absolute block position (see container_at).
   std::map<BlockPosKey, std::shared_ptr<BlockContainer>> containers_;
   // LRU eviction for unbounded worlds (same budget as AnvilWorld: kChunkBudget).
-  mutable std::unordered_map<int64_t, uint64_t> lru_tick_;
+  // The stamps live on the columns themselves (`Chunk::lru_stamp`): a block read
+  // already looks its column up, and a second node-map entry per read — lookup,
+  // insert on the first touch, erase on eviction — was pure overhead on the
+  // engine's hottest world call. The clock stays here because it is the store's,
+  // not the column's.
   mutable uint64_t lru_clock_ = 0;
   // Every key that has been written through `set_block_state` — the columns
   // this world cannot regenerate. See `evict_if_needed_locked`.

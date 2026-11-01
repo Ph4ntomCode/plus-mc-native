@@ -413,7 +413,7 @@ def drain(bot, timeout=1.5):
     # rather than always burning the whole window; `timeout` stays the bound a
     # missing reply is judged against. Requires the reader (started after each
     # join below).
-    return wire_client.drain_quiet(bot, quiet=0.3, limit=timeout)
+    return wire_client.drain_quiet(bot, quiet=0.5, limit=timeout)
 
 
 def drain_until(bot, pid, limit=40.0):
@@ -891,7 +891,8 @@ def main():
         drain(loc, 1.5)
         loc.send(SB_CLIENT_COMMAND, varint(0))
         tick(loc, 2)
-        reveal = flush_of(drain(loc, 2.0), "the respawn's flush")
+        reveal = flush_of(drain_until(loc, CB_UPDATE_ADVANCEMENTS, limit=15.0),
+                          "the respawn's flush")
         assert not reveal["reset"], "the respawn's flush is not the connection's first"
         revealed = added_map(reveal)
         assert "minecraft:adventure/root" in revealed, sorted(revealed)
@@ -997,7 +998,9 @@ def main():
         assert join_flush["reset"], "a fresh connection's first flush is the reset"
         send_command(swim, "setblock ~ ~1 ~ end_gateway")
         tick(swim, 3)
-        packets = drain(swim, 2.0)
+        # The tick is packet-driven, so the flush can land after any fixed
+        # window on a loaded box; wait for the packet itself.
+        packets = drain_until(swim, CB_UPDATE_ADVANCEMENTS, limit=15.0)
         updates = [read_update_advancements(b)
                    for b in all_of(packets, CB_UPDATE_ADVANCEMENTS)]
         assert updates, "entering a gateway must flush"
@@ -1032,15 +1035,25 @@ def main():
         print("-> /setblock ~ ~1 ~ water: the ten in_water criteria")
         send_command(swim, "setblock ~ ~1 ~ water")
         tick(swim, 3)
-        packets = drain(swim, 2.0)
-        updates = [read_update_advancements(b)
-                   for b in all_of(packets, CB_UPDATE_ADVANCEMENTS)]
+        # Wait for the boats themselves rather than any fixed window: the flush
+        # is one tick's worth of packets, but the tick that produces it can be
+        # arbitrarily late behind the join burst on a loaded box.
+        before = set(added_map(join_flush))
+        deadline = time.time() + 20.0
+        packets = []
+        updates = []
+        waded = {}
+        while time.time() < deadline:
+            packets += drain(swim, 1.5)
+            updates = [read_update_advancements(b)
+                       for b in all_of(packets, CB_UPDATE_ADVANCEMENTS)]
+            waded = {}
+            for update in updates:
+                waded.update(added_map(update))
+            if set(BOAT_ADVANCEMENTS) <= before | set(waded):
+                break
         assert not any(update["reset"] for update in updates), (
             "the join's own flush was the reset")
-        waded = {}
-        for update in updates:
-            waded.update(added_map(update))
-        before = set(added_map(join_flush))
         after = before | set(waded)
         assert set(BOAT_ADVANCEMENTS) <= after, (
             f"the box overlaps water, so every in_water criterion is earned: "
@@ -1068,7 +1081,15 @@ def main():
             # rather than judged absent. On a decorated `--worldgen` world the
             # session thread shares the box with chunk generation, and the
             # seventeenth effect's flush was the one that fell outside 0.4 s.
-            packets = drain(swim, 1.5)
+            # The last one waits for its packet instead of guessing a window:
+            # under a loaded box the flush can land seconds later, and waiting
+            # for it is still an assertion that it arrives (`drain_until`
+            # raises the bound a missing packet is judged against, not the
+            # expectation that one comes).
+            if index + 1 < len(ALL_POTION_EFFECTS):
+                packets = drain(swim, 1.5)
+            else:
+                packets = drain_until(swim, CB_UPDATE_ADVANCEMENTS, limit=60.0)
             adds = {}
             for update in [read_update_advancements(b)
                            for b in all_of(packets, CB_UPDATE_ADVANCEMENTS)]:

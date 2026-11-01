@@ -46,10 +46,13 @@
 #include <new>
 #include <type_traits>
 
-#if defined(__APPLE__) || defined(__linux__) || defined(__unix__)
-#include <sys/mman.h>
-#include <unistd.h>
-#define PLUSMC_PAGE_ALLOC_MMAP 1
+// Which platforms have the page-granular backing at all. The implementation
+// deliberately lives in `core/page_alloc.cpp`, not here: this header reaches
+// most of the engine (through `world/mob.h`, `world/chunk.h`, ...), and
+// `<windows.h>` defines `near`, `far`, `min` and `max` as macros that would
+// break ordinary identifiers in every one of those translation units.
+#if defined(_WIN32) || defined(__APPLE__) || defined(__linux__) || defined(__unix__)
+#define PLUSMC_PAGE_ALLOC_MAPPED 1
 #endif
 
 namespace mc::core {
@@ -59,15 +62,30 @@ inline std::size_t round_up_to_page(std::size_t bytes, std::size_t page) {
   return (bytes + page - 1) / page * page;
 }
 
+// One anonymous, private, zero-filled run of pages, and its release. The two
+// platforms promise the same thing through different spellings: the pages are
+// not part of the shared heap, and releasing returns them to the operating
+// system at once. `nullptr` means the mapping could not be made (the caller
+// turns that into `bad_alloc` or "cannot grow"); `bytes` is already rounded to
+// `page_bytes()`.
+//
+// Windows keeps the same shape with `VirtualAlloc`/`VirtualFree`: the commit is
+// the requested size, the reservation is rounded up to the allocation
+// granularity (64 KiB), and `MEM_RELEASE` frees the whole reservation. Only the
+// committed pages count against the working set, which is the number the release
+// line reports.
+#if defined(PLUSMC_PAGE_ALLOC_MAPPED)
+void* map_pages(std::size_t bytes) noexcept;
+void unmap_pages(void* p, std::size_t bytes) noexcept;
+std::size_t system_page_bytes() noexcept;
+#endif
+
 // The system's page size, and the size every mapping here is rounded to. Asked
 // once: the answer cannot change under a running process, and `round_up_to_page`
 // is on the hot path of `allocate`/`deallocate`.
 inline std::size_t page_bytes() {
-#if defined(PLUSMC_PAGE_ALLOC_MMAP)
-  static const std::size_t kPage = [] {
-    const long size = ::sysconf(_SC_PAGESIZE);
-    return size > 0 ? static_cast<std::size_t>(size) : std::size_t{4096};
-  }();
+#if defined(PLUSMC_PAGE_ALLOC_MAPPED)
+  static const std::size_t kPage = system_page_bytes();
   return kPage;
 #else
   return 4096;
@@ -117,9 +135,10 @@ inline std::size_t page_mapping_min_bytes() {
 }
 
 // A `std::allocator`-shaped allocator that answers allocations of one page or
-// more with a private anonymous mapping and releases them with `munmap` (see the
-// note above). Stateless, so every instance compares equal and containers built
-// from it move, swap and copy-assign without rebinding.
+// more with a private anonymous mapping and releases them with `unmap_pages`
+// (VirtualAlloc/VirtualFree on Windows, mmap/munmap elsewhere; see the note
+// above). Stateless, so every instance compares equal and containers built from
+// it move, swap and copy-assign without rebinding.
 //
 // The class has to know, at `deallocate` time, which of its two paths an earlier
 // `allocate` took. It recomputes the predicate from the byte count instead of
@@ -138,13 +157,11 @@ public:
   [[nodiscard]] T* allocate(std::size_t n) {
     const std::size_t bytes = n * sizeof(T);
     if (owns_mapping(bytes)) {
-#if defined(PLUSMC_PAGE_ALLOC_MMAP)
+#if defined(PLUSMC_PAGE_ALLOC_MAPPED)
       // Anonymous and private: zero-filled pages, no file, and nothing else in
-      // the process can see them. The mapping's length is what `munmap` will be
-      // handed back, so it is the rounded figure rather than `bytes`.
-      void* p = ::mmap(nullptr, round_up_to_page(bytes, page_bytes()), PROT_READ | PROT_WRITE,
-                       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-      if (p != MAP_FAILED)
+      // the process can see them. The mapping's length is what the release
+      // will be handed back, so it is the rounded figure rather than `bytes`.
+      if (void* p = map_pages(round_up_to_page(bytes, page_bytes())))
         return static_cast<T*>(p);
 #endif
       throw std::bad_alloc();
@@ -157,8 +174,8 @@ public:
       return;
     const std::size_t bytes = n * sizeof(T);
     if (owns_mapping(bytes)) {
-#if defined(PLUSMC_PAGE_ALLOC_MMAP)
-      ::munmap(p, round_up_to_page(bytes, page_bytes()));
+#if defined(PLUSMC_PAGE_ALLOC_MAPPED)
+      unmap_pages(p, round_up_to_page(bytes, page_bytes()));
       return;
 #endif
     }

@@ -44,6 +44,24 @@ struct CaptureStream : mc::net::Stream {
   }
 };
 
+// The read side of `read_frame`, which `CaptureStream` (write-only) cannot
+// exercise: an in-memory frame sequence with a cursor.
+struct ReadStream : mc::net::Stream {
+  std::vector<uint8_t> bytes;
+  size_t pos = 0;
+
+  bool read_exact(uint8_t* out, size_t n) override {
+    if (pos + n > bytes.size())
+      return false;
+    std::memcpy(out, bytes.data() + pos, n);
+    pos += n;
+    return true;
+  }
+  bool write_all(const uint8_t*, size_t) override {
+    return false;
+  }
+};
+
 int failures = 0;
 void check(bool ok, const std::string& what) {
   if (!ok) {
@@ -191,6 +209,25 @@ int main() {
   // Both sides of the compression boundary, at a size big enough to be real.
   check_boundary_shape(256);
   check_boundary_shape(4096);
+
+  // A compressed frame's dataLength varint is bounded by the frame it belongs
+  // to. A body of one continuation byte (0x80) must be refused as malformed —
+  // not read into the *next* frame's length byte, which is what a varint read
+  // straight from the stream did. The second frame then has to decode normally,
+  // which is how the test sees where the refused read stopped.
+  {
+    ReadStream stream;
+    stream.bytes = {0x01, 0x80}; // [length=1][continuation byte]
+    const size_t after_first = stream.bytes.size();
+    // A valid raw frame at threshold 256: [length=2][dataLength=0][payload].
+    stream.bytes.insert(stream.bytes.end(), {0x02, 0x00, 0x25});
+    check(!mc::protocol::read_frame(stream, 256).has_value(),
+          "dataLength may not read past its own frame");
+    check(stream.pos == after_first, "the refused frame consumed only its own bytes");
+    const auto next = mc::protocol::read_frame(stream, 256);
+    check(next && *next == std::vector<uint8_t>{0x25},
+          "the frame after a refused one still decodes");
+  }
 
   // A caller that hands write_encoded_frame a frame the stream refuses gets
   // the failure back (it must not be swallowed): the connection is broken.

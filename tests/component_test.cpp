@@ -115,6 +115,56 @@ int main() {
     expect_bytes("empty literal", std::move(w).take(), {0x08, 0x00, 0x00});
   }
 
+  // --- A translatable with arguments: the list holds payloads, not tags ----
+  // `Component.translatable(key, args)` is the shape a death message and a
+  // chat announcement use, and its `with` is a TAG_List of compounds. An NBT
+  // list declares its element type once, in the header; each element is the
+  // compound's own entries and TAG_End, with **no** leading tag id. The
+  // pre-fix encoder wrote 0x0A in front of every element, which the client
+  // reads as the first entry's type and name length — a corrupt tag tree on
+  // the packet that puts a player on the death screen.
+  {
+    mc::net::Writer w;
+    w.component_translate("death.attack.player", {"Victim", "Killer"});
+    std::vector<uint8_t> expect = {0x0A};
+    expect = cat(std::move(expect), named("translate", "death.attack.player"));
+    expect.push_back(0x09);                    // TAG_List
+    expect = cat(expect, utf16("with"));
+    expect = cat(expect, std::string("with"));
+    expect.push_back(0x0A);                    // the list's element type
+    expect = cat(expect, std::vector<uint8_t>{0x00, 0x00, 0x00, 0x02});
+    for (const char* arg : {"Victim", "Killer"}) {
+      expect = cat(std::move(expect), named("text", arg));
+      expect.push_back(0x00);                  // TAG_End of this element
+    }
+    expect.push_back(0x00);                    // TAG_End of the root compound
+    expect_bytes("translatable with args", std::move(w).take(), expect);
+  }
+
+  // --- A component tree: `extra` nests payloads the same way ---------------
+  {
+    mc::net::ComponentNode child;
+    child.text = "!";
+    mc::net::ComponentNode root;
+    root.text = "[";
+    root.color = "green";
+    root.extra = {child};
+    mc::net::Writer w;
+    w.component(root);
+    std::vector<uint8_t> expect = {0x0A};
+    expect = cat(std::move(expect), named("text", "["));
+    expect = cat(std::move(expect), named("color", "green"));
+    expect.push_back(0x09);
+    expect = cat(expect, utf16("extra"));
+    expect = cat(expect, std::string("extra"));
+    expect.push_back(0x0A);
+    expect = cat(expect, std::vector<uint8_t>{0x00, 0x00, 0x00, 0x01});
+    expect = cat(std::move(expect), named("text", "!"));
+    expect.push_back(0x00);
+    expect.push_back(0x00);
+    expect_bytes("component tree", std::move(w).take(), expect);
+  }
+
   // --- Login-state reason stays a VarInt-prefixed JSON string --------------
   // ClientboundLoginDisconnectPacket uses ByteBufCodecs.lenientJson, so the
   // fix must NOT have touched this path.

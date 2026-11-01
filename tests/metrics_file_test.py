@@ -127,7 +127,7 @@ def wait_for_port(log_path, proc, timeout=STEP_TIMEOUT):
 def start(binary, data_root, extra, log_path, env=None):
     """`(proc, port)`, with the whole log kept in a file this test can read."""
     with open(log_path, "wb") as log:
-        proc = subprocess.Popen(server_args(binary, data_root, extra), stdout=log,
+        proc = wire_client.start_process(server_args(binary, data_root, extra), stdout=log,
                                 stderr=subprocess.STDOUT, env=wire_client.server_env(env))
     return proc, wait_for_port(log_path, proc)
 
@@ -156,7 +156,7 @@ def run_expecting_failure(binary, data_root, extra):
     fd, log_path = tempfile.mkstemp(prefix="plusmc-metrics-log-", suffix=".txt")
     os.close(fd)
     with open(log_path, "wb") as log:
-        proc = subprocess.Popen(server_args(binary, data_root, extra), stdout=log,
+        proc = wire_client.start_process(server_args(binary, data_root, extra), stdout=log,
                                 stderr=subprocess.STDOUT, env=wire_client.server_env(None))
     try:
         code = proc.wait(timeout=30)

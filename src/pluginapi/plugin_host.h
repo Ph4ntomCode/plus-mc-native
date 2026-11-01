@@ -4,9 +4,14 @@
 // The ABI a plugin compiles against is `pluginapi/plugin.h`; this header is the
 // engine side. A server owns one Host (`mc::plugins::host()`), loads a
 // directory of plugins into it, pumps its scheduler from the tick loop, and
-// routes the two session-side interactions through it:
+// routes the session-side interactions through it:
 //
 //   * a chat line, before it is relayed (`fire_player_chat`);
+//   * a player joining or leaving (`fire_player_join` / `fire_player_leave`);
+//   * a block placement or a completed dig, before the write
+//     (`fire_block_place` / `fire_block_break`);
+//   * a bucket or flint-and-steel use on a block, before its effect
+//     (`fire_item_use_on`);
 //   * a command line no built-in accepted (`dispatch_command`).
 //
 // Nothing here throws: a plugin that fails to load is logged and skipped, and
@@ -36,6 +41,10 @@ struct PlayerView {
   int gamemode = 0;
   float health = 20.0f;
   int32_t entity_id = 0;
+  // The same observed stance delta `EntityView` carries; see `pmc_player`.
+  double vx = 0.0;
+  double vy = 0.0;
+  double vz = 0.0;
 };
 
 // The engine-side lookups behind `world_block` / `world_biome`. `state` is the
@@ -45,6 +54,93 @@ struct PlayerView {
 using PlayerLookup = std::function<bool(const std::string& name, PlayerView* out)>;
 using BlockLookup = std::function<bool(int32_t x, int32_t y, int32_t z, std::string* state,
                                       std::string* biome)>;
+// The engine-side write behind `world_set_block`. `state` is the plugin's
+// canonical state name; the engine validates it, writes through its own
+// block-change path, and answers one of the ABI's `pmc_block_result` values.
+using BlockWriter = std::function<int(int32_t x, int32_t y, int32_t z, const std::string& state)>;
+
+// One player block interaction, as the session reports it to the block events.
+// The strings are built before the event is fired and copied into the ABI's
+// pointers only for the duration of the call.
+struct BlockEvent {
+  int32_t x = 0;
+  int32_t y = 0;
+  int32_t z = 0;
+  std::string block;
+  std::string previous;
+  int32_t block_id = -1;
+};
+
+// One player item use on a block, as the session reports it to
+// `PMC_EVENT_ITEM_USE_ON`. The string is the canonical item name; the clicked
+// cell's state and id sit beside it, because that is what the handler logs
+// and what a cancelled use restores.
+struct ItemUseEvent {
+  int32_t x = 0;
+  int32_t y = 0;
+  int32_t z = 0;
+  int32_t face = 0;
+  std::string item;
+  std::string block;
+  int32_t block_id = -1;
+};
+
+// One live entity, as the engine's registries answer `entities`. Copied under
+// each registry's lock, so the host only ever sees a value it owns.
+struct EntityView {
+  int32_t entity_id = 0;
+  int32_t type_id = 0;
+  std::string type;
+  std::string name;
+  double x = 0;
+  double y = 0;
+  double z = 0;
+  float health = 0.0f;
+  int32_t age = 0;
+  // Delta movement in blocks per tick and look angles in degrees. The engine
+  // fills what the kind tracks; see `pmc_entity`'s comment for the gaps.
+  double vx = 0.0;
+  double vy = 0.0;
+  double vz = 0.0;
+  float yaw = 0.0f;
+  float pitch = 0.0f;
+};
+
+// The engine-side entity listing behind `entities`. Returning false means "no
+// world" and reaches the plugin as -1. The callback visits on the calling
+// thread, in the order the registries provided; the host holds no lock while a
+// plugin callback runs.
+using EntityLookup = std::function<bool(std::vector<EntityView>* out)>;
+
+// The engine-side single-entity read behind `entity_get`. It answers one of the
+// ABI's `pmc_entity_result` values; unset answers
+// `PMC_ENTITY_UNSUPPORTED`, because a host with no engine behind it has no
+// entity to find.
+using EntityGetter = std::function<int(int32_t entity_id, EntityView* out)>;
+
+// The engine-side writes behind `entity_despawn`, `entity_damage` and
+// `entity_teleport`. Each answers one of the ABI's `pmc_entity_result` values;
+// unset writes answer `PMC_ENTITY_UNSUPPORTED`, because a host with no engine
+// behind it has no entity to change.
+using EntityDespawner = std::function<int(int32_t entity_id)>;
+using EntityDamager = std::function<int(int32_t entity_id, float amount)>;
+using EntityTeleporter = std::function<int(int32_t entity_id, double x, double y, double z)>;
+
+// One player-inventory stack, as the engine answers `inventory_get`.
+struct ItemView {
+  int32_t item = 0;
+  int32_t count = 0;
+  int32_t damage = 0;
+  int32_t max_stack_size = 0;
+  std::string name;
+};
+
+// The read and write halves behind `inventory_get` / `inventory_set`. Both
+// answer one of the ABI's `pmc_inventory_result` values; the writer validates
+// the item name and count itself.
+using InventoryReader = std::function<int(const std::string& player, int slot, ItemView* out)>;
+using InventoryWriter = std::function<int(const std::string& player, int slot,
+                                          const std::string& item, int count)>;
 
 class Host {
 public:
@@ -83,22 +179,54 @@ public:
   void tick(uint64_t ticks);
 
   // Deliver one event. Returns true when a cancelable event was cancelled.
-  // `reply` may be empty; `player`/`message` may be null.
+  // `reply` may be empty; `player`/`message` may be null. `block` is only for
+  // the block events and `item_use` only for PMC_EVENT_ITEM_USE_ON; each is
+  // copied into the event's pointers for the call.
   bool fire(uint32_t type, const std::string* player, const std::string* message,
-            const std::function<void(const std::string&)>& reply, bool cancelable);
+            const std::function<void(const std::string&)>& reply, bool cancelable,
+            const BlockEvent* block = nullptr, const ItemUseEvent* item_use = nullptr);
 
   // Offer a tokenized command line to the plugins. Returns true when one
   // handled it. Built-in commands are not routed here (they keep precedence).
   bool dispatch_command(const std::string& player, const std::vector<std::string>& tokens,
                         const std::function<void(const std::string&)>& reply);
 
-  // Wire the engine's read-only player/world lookups into the ABI's accessors
+  // Wire the engine's player/world lookups into the ABI's accessors
   // (`pmc_host_api::player_get` / `world_block` / `world_biome`). main.cpp
   // registers these after the world exists and before plugins load; leaving
   // them unset makes every accessor answer "unavailable" rather than lie. The
   // callbacks run on whichever handler thread asks, so the engine side owns
   // its own synchronisation (the player registry and the world already do).
   void set_accessors(PlayerLookup player, BlockLookup block);
+
+  // Wire the engine's authoritative block write into
+  // `pmc_host_api::world_set_block`. Unset means every write answers
+  // `PMC_BLOCK_NO_WORLD`, which is the truthful answer for a host with no engine
+  // behind it. The callback runs on the plugin handler's thread and must return
+  // an `enum pmc_block_result` value.
+  void set_writer(BlockWriter block);
+
+  // Wire the engine's entity registry into `pmc_host_api::entities`. Unset
+  // answers -1, the same truthful "no world" a host with no engine behind it
+  // gives the block accessors.
+  void set_entities(EntityLookup entities);
+
+  // Wire the engine's single-entity read into `pmc_host_api::entity_get`.
+  // Unset answers `PMC_ENTITY_UNSUPPORTED`; the callback runs on the plugin
+  // handler's thread and the engine side owns its own synchronisation.
+  void set_entity_getter(EntityGetter getter);
+
+  // Wire the engine's entity writes into `pmc_host_api::entity_despawn`,
+  // `entity_damage` and `entity_teleport`. Unset answers
+  // `PMC_ENTITY_UNSUPPORTED`; the callbacks run on the plugin handler's thread
+  // and own their synchronisation (the live registries already do).
+  void set_entity_writes(EntityDespawner despawn, EntityDamager damage,
+                         EntityTeleporter teleport);
+
+  // Wire the engine's player inventory into `pmc_host_api::inventory_get` and
+  // `inventory_set`. Unset means reads answer -1 and writes
+  // `PMC_INVENTORY_NO_PLAYER`; a host with no engine has no player to address.
+  void set_inventory(InventoryReader read, InventoryWriter write);
 
 private:
   std::unique_ptr<Impl> impl_;
@@ -110,6 +238,28 @@ Host& host();
 
 // Session-side helpers (what src/server/session.cpp calls).
 bool fire_player_chat(const std::string& player, const std::string& message,
+                      const std::function<void(const std::string&)>& reply);
+
+// Fire the player lifecycle events from the session that owns the player. Join
+// carries the joining player's reply handle; leave carries only the last known
+// name (the session is gone, so there is nobody to answer). Neither is
+// cancelable: the player is already in or out of the world.
+void fire_player_join(const std::string& player,
+                      const std::function<void(const std::string&)>& reply);
+void fire_player_leave(const std::string& player);
+
+// Fire a player's block interaction from the session that owns them. Returns
+// true when a plugin cancelled it; the caller then must not write the world
+// (and should re-send the cell's existing state to the predicting client).
+bool fire_block_place(const std::string& player, const BlockEvent& block,
+                      const std::function<void(const std::string&)>& reply);
+bool fire_block_break(const std::string& player, const BlockEvent& block,
+                      const std::function<void(const std::string&)>& reply);
+
+// Fire a bucket or flint-and-steel use on a block. Returns true when a plugin
+// cancelled it; the caller must not apply the item's effect (no fluid, TNT,
+// fire, wear or stat) and should restore the client's prediction.
+bool fire_item_use_on(const std::string& player, const ItemUseEvent& use,
                       const std::function<void(const std::string&)>& reply);
 bool dispatch_command(const std::string& player, const std::vector<std::string>& tokens,
                       const std::function<void(const std::string&)>& reply);

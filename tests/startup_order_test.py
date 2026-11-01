@@ -246,7 +246,7 @@ def boot(binary, data_root, world, live):
     `live` collects the processes the caller still has to reap, so an assertion
     anywhere below cannot leave a server running.
     """
-    proc = subprocess.Popen(
+    proc = wire_client.start_process(
         [binary, "--host", HOST, "--port", "0", "--offline-mode",
          "--data", str(data_root), "--world", str(world)],
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT,

@@ -11,6 +11,7 @@
 
 #include "world/worldgen_surface.h"
 #include "world/worldgen_carver.h"
+#include "world/worldgen_structure.h"
 
 #include <algorithm>
 #include <cmath>
@@ -545,6 +546,16 @@ std::shared_ptr<const WgSurfaceRuleTree> WgOverworldGenerator::surface_rules() c
     std::atomic_store(&surface_rules_, tree);
   }
   return tree;
+}
+
+const WgStructurePlacementState& WgOverworldGenerator::structure_placement_state() const {
+  std::shared_ptr<const WgStructurePlacementState> state =
+      std::atomic_load(&structure_placement_state_);
+  if (!state) {
+    state = std::make_shared<WgStructurePlacementState>(*this);
+    std::atomic_store(&structure_placement_state_, state);
+  }
+  return *state;
 }
 
 WgNoiseChunk::WgNoiseChunk(const WgRandomState& state, int32_t cell_count_xz,

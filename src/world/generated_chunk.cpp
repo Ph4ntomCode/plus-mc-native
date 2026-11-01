@@ -15,10 +15,12 @@
 // stay because the vanilla probe dumps (`tests/fixtures/worldgen/surface_*`,
 // `carved_*`) pin exactly those stages, and the parity test compares at that
 // boundary `(PLUSMC_WORLDGEN_STAGE=carved)` rather than pretending the gap is
-// closed: this engine's decoration stream is its own, and only the shipwreck
-// and swamp-hut pieces are applied (the other structure types still carry no
-// piece builder)
-// — `docs/WORLDGEN_PARITY.md`.
+// closed: this engine's decoration stream is its own, and the applied structure
+// kinds are the hand-coded swamp hut, igloo, buried treasure, desert pyramid,
+// jungle temple, mineshaft, stronghold, ocean monument and woodland mansion
+// plus the template shipwreck, ocean ruin, ruined portal and village (the
+// remaining jigsaw types still carry no piece builder) —
+// `docs/WORLDGEN_PARITY.md`.
 #include "world/generated_chunk.h"
 
 #include "world/light.h"

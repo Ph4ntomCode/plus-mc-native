@@ -135,8 +135,8 @@ PLAYER_Z = 0.5
 # The corridor `build_floor` lays: its interior cells are x = -11..11 by
 # z = -3..3, and the rim occupies the edge rows and columns around them. The
 # bounds are the last *interior* cell index, which is what a summon's landing is
-# checked against (a cell index is its floor, so a cow at x = 11.5 is still on
-# interior cell 11, while one at 11.6 has lifted onto the rim).
+# checked against (a cell index is its floor, so a cow at x = 11.5 is on interior
+# cell 11; cell 12 is the rim's column).
 CORRIDOR_INTERIOR_X = 11
 CORRIDOR_INTERIOR_Z = 3
 # A height no interaction can reach (the gate is 3.0 + a 3.0 lag buffer from the
@@ -471,11 +471,11 @@ def assert_inside_corridor(cow, where="summon"):
     """A summoned cow must land on the corridor's floor, inside the rim.
 
     Two things are checked, both of them properties of the scene rather than of
-    the tick: the feet are at the floor's surface (64 — a lift by `mob_place`'s
-    unstuck loop shows up here as 65 or 66) and the feet cell is interior
-    (`CORRIDOR_INTERIOR_X`/`_Z`). A failure means the pair was placed against a
-    rim or past it, where it is either lifted onto the rim's top or dropped over
-    the void, not that the mob's AI misbehaved.
+    the tick: the feet are at the floor's surface (64 — feet at 65 or 66 are a
+    cow in the rim or on its top) and the feet cell is interior
+    (`CORRIDOR_INTERIOR_X`/`_Z`). A summon blocked by the rim is nudged onto the
+    floor by `mob_place`, so a failure here means the cow was placed somewhere
+    the scene cannot contain — not that the mob's AI misbehaved.
     """
     feet = FLOOR_Y + 1
     x, y, z = cow["x"], cow["y"], cow["z"]
@@ -496,13 +496,13 @@ def summon_cow_pair(bot):
     **The pair is summoned from the corridor's centre, not from wherever the
     caller left the player.** `/summon`'s ring is two blocks out along x at the
     summoner's own z (`session.cpp`'s `summon` branch: `i/count` turns of a
-    circle), so a player left near an end (`x = 11`) puts one cow at `x = 13`,
-    past the rim and over the void; a player left *on* the last interior row puts
-    it at `x = 11.5`, inside the rim column, where the unstuck lift stands it on
-    the rim's top. Both are summons, not strolls: `build_floor`'s docstring has
-    the measurement (six twenty-second strolls, feet 64.00 throughout). The
-    teleport and the summon are two packets on one ordered stream, so the server
-    has moved the player before it reads the summon.
+    circle), so where the player stands decides where the pair lands: from a
+    stance near either end one cow is placed past the rim and over the void.
+    `mob_place` nudges a summon blocked by the rim back onto the corridor floor,
+    but a summon over the void is not blocked — it is a fall, the same as
+    vanilla's — so the scene still summons from one known place. The teleport and
+    the summon are two packets on one ordered stream, so the server has moved
+    the player before it reads the summon.
 
     The pair lands at x = +-2 (four apart), each with the FULL health word
     (`SET_ENTITY_DATA`'s index 9). The ids come from the Add Entity packets
@@ -566,12 +566,15 @@ def build_floor(bot, x_radius=13, z_radius=5, y=FLOOR_Y, rim=2):
     cow's feet once per half second through six twenty-second strolls and read
     64.00 every time — a stroll never lifts a mob onto this rim.
 
-    The one way onto the rim is a *summon* whose ring lands a cow inside the rim
-    column: `/summon`'s unstuck loop (`mob_place`) lifts a buried box a block at
-    a time, so a cow placed at x = 11.5 against the x = 12 rim ends up standing
-    on the rim's top and then strolls off the outside. `summon_cow_pair`
-    therefore summons from the corridor's centre and asserts the landing is an
-    interior cell; the soak asserts it too, every trial.
+    A *summon* is the one thing that used to get an animal onto this rim: a ring
+    point inside the rim column is a buried box, and `mob_place`'s unstuck loop
+    used to lift it a block at a time onto the rim's top, one stroll from the
+    outside. The unstuck search now prefers the nearest supported free cell on
+    the summon's own level, so the same ring point lands on the corridor floor
+    (`test_place_nudges_a_mob_off_a_rim`, and the soak's own edge-summon
+    preamble); `summon_cow_pair` still summons from the centre and asserts the
+    landing is an interior cell, which is the guard that keeps a future change
+    from putting a pair somewhere the scene cannot contain.
 
     Each rim cell is the platform's own edge cell one and two blocks up, which
     the same stance reaches — the click that lays the edge also lays the wall
@@ -747,17 +750,21 @@ def sample_follow(bot, child_id, parent_ids, positions, seconds=40.0, step_s=0.2
     (the *world* clock is the server's real 50 ms tick here), reading the last
     position_sync each entity sent. Returns [(wall time, child_pos, {parent id: pos})].
 
-    The window is longer than the server's own 30-second receive timeout
-    (`net/tcp_server.cpp`, vanilla's netty ReadTimeoutHandler), so the player
-    says where it stands every five seconds: it is standing still, and the same
-    packet is what this test's own survival clock advances on."""
+    The window sends nothing. It is 40 s, and the socket backstop is derived
+    from the keep-alive (`main.cpp`: keep-alive + reply window + 1 s, floored at
+    vanilla's 30 s), so the 60 s / 300 s cadence `main` pins for this file puts
+    the earliest possible reap at 361 s -- past the end of the window. A
+    keep-touch would answer a timeout this window cannot reach, and silence is
+    also what the sample wants: the survival clock is packet-driven
+    (`PLUSMC_SURVIVAL_CLOCK=packet`), so a still player ticks nothing, and those
+    ticks are the one thing that would shift the random stroll this window
+    measures. Nothing in it reads a survival-tick quantity, and the server's own
+    keep-alives (60 s apart) are answered by the reader thread. If this file's
+    cadence is ever shortened so that the floor is what applies, the window
+    needs traffic again -- the backstop, not the wall clock, is the constraint."""
     samples = []
     end = time.time() + seconds
-    last_said = time.time()
     while time.time() < end:
-        if time.time() - last_said >= 5.0:
-            bot.move_to(PLAYER_X, float(FLOOR_Y + 1), PLAYER_Z)
-            last_said = time.time()
         note_positions(drain(bot, step_s), positions)
         if child_id not in positions:
             continue

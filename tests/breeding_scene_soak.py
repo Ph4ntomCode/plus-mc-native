@@ -287,12 +287,14 @@ def main():
         else:
             print("  gap: no trial produced both cows in /mobs list")
         print(f"  births: {born}/{fed} fed pairs")
+        # Both containment counters are printed even when they are zero: "no
+        # cow left the floor" is the result this harness exists to show, and a
+        # line that only appears on failure hides it.
+        print(f"  lost: {lost}/{args.trials} trials (no pair to measure: a cow "
+              f"left the platform)")
+        print(f"  leaks: {len(leaks)} cow(s) off the corridor floor")
         if leaks:
-            print(f"  leaks: {len(leaks)} cow(s) off the corridor floor: "
-                  f"{leaks[:4]}", file=sys.stderr)
-        if lost:
-            print(f"  lost: {lost}/{args.trials} trials (a cow left the platform, "
-                  f"so the gap was not measurable)")
+            print(f"  leak detail: {leaks[:4]}", file=sys.stderr)
         print("  the out-of-range and edge counts are the scene's fragility "
               "(reported); a fed pair that does not breed is the tick's "
               "(failed); a cow off the floor is the scene's (failed).")

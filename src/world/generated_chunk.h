@@ -18,10 +18,12 @@
 // parity test compare at. The generator's served column is one stage further
 // (`fill_generated_decorated_chunk`); the carved arm stays as the parity arm
 // because only it can be compared against a vanilla dump. The decorated stage
-// applies the feature kinds and then the shipwreck and swamp-hut pieces
-// (`world/worldgen_structure_piece.h`); the other structure types are still
-// carried without a piece builder, and `docs/WORLDGEN_PARITY.md` records that
-// gap and how the parity test bounds it.
+// applies the feature kinds and then every structure kind with a piece builder
+// (`world/worldgen_structure_piece.h`): shipwreck, swamp hut, igloo, buried
+// treasure, desert pyramid, jungle temple, mineshaft, stronghold, ocean ruin,
+// ruined portal, village and ocean monument. Mansions and the remaining jigsaw
+// types are still carried without one, and `docs/WORLDGEN_PARITY.md` records
+// that gap and how the parity test bounds it.
 //
 // `fill_generated_surface_chunk` stops one stage earlier — after `buildSurface`
 // and before `applyCarvers` — the boundary the `surface_*` dumps pin. It stays

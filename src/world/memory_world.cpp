@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstddef>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
@@ -63,7 +64,7 @@ std::optional<Chunk> MemoryWorld::load_chunk(int cx, int cz) const {
     std::lock_guard<std::recursive_mutex> lock(mu_);
     auto it = chunks_.find(k);
     if (it != chunks_.end()) {
-      lru_tick_[k] = ++lru_clock_;
+      it->second.lru_stamp = ++lru_clock_;
       // The copy escapes (the wire encoder, the light ring) and carries
       // heightmaps current with its blocks — `Chunk::snapshot` is that boundary
       // everywhere.
@@ -120,9 +121,12 @@ std::optional<ChunkLease> MemoryWorld::borrow_chunk_locked(int64_t k) {
     return std::nullopt;
   // Served: the LRU tick moves, the byte estimate is brought up to date (a
   // borrowed column is the one the relight is about to add light arrays to), and
-  // the key is pinned for as long as the lease lives.
-  lru_tick_[k] = ++lru_clock_;
-  note_column_bytes_locked(k);
+  // the key is pinned for as long as the lease lives. Both go through the
+  // iterator this lookup already produced: the stamp is the column's own field
+  // and the estimate is read from the column it is about, so a borrow costs one
+  // hash lookup rather than three.
+  it->second.lru_stamp = ++lru_clock_;
+  note_column_bytes_locked(k, it->second);
   ++pin_counts_[k];
   return ChunkLease(&it->second, &MemoryWorld::release_pin_cb, this, k);
 }
@@ -160,11 +164,8 @@ bool MemoryWorld::over_budget_now_locked() const {
   return budget_.bytes != 0 && resident_bytes_ > budget_.bytes;
 }
 
-void MemoryWorld::note_column_bytes_locked(int64_t k) {
-  auto it = chunks_.find(k);
-  if (it == chunks_.end())
-    return;
-  const std::size_t now = it->second.estimated_bytes();
+void MemoryWorld::note_column_bytes_locked(int64_t k, const Chunk& column) {
+  const std::size_t now = column.estimated_bytes();
   auto& counted = chunk_bytes_[k];
   resident_bytes_ -= counted;
   resident_bytes_ += now;
@@ -178,7 +179,6 @@ void MemoryWorld::erase_column_locked(int64_t k) {
     chunk_bytes_.erase(it);
   }
   chunks_.erase(k);
-  lru_tick_.erase(k);
   mutated_.erase(k);
   // The version goes with the column. A rebuild mints a fresh one from
   // `next_content_version_` (which only counts up), so a relight holding the
@@ -222,7 +222,7 @@ Chunk* MemoryWorld::stored_chunk(int cx, int cz) {
   // this return and that write — the caller's `release_pin(k)` closes the
   // borrow. Taking it here rather than at the call site is what makes the window
   // empty: the lock is already held, and no eviction can interleave.
-  lru_tick_[k] = ++lru_clock_;
+  it->second.lru_stamp = ++lru_clock_;
   ++pin_counts_[k];
   return &it->second;
 }
@@ -230,8 +230,8 @@ Chunk* MemoryWorld::stored_chunk(int cx, int cz) {
 Chunk* MemoryWorld::store_or_find_locked(int64_t k, Chunk&& fresh, std::size_t incoming_bytes) {
   auto it = chunks_.find(k);
   if (it != chunks_.end()) {
-    lru_tick_[k] = ++lru_clock_;
-    note_column_bytes_locked(k);
+    it->second.lru_stamp = ++lru_clock_;
+    note_column_bytes_locked(k, it->second);
     return &it->second;
   }
   evict_if_needed_locked(incoming_bytes);
@@ -239,7 +239,7 @@ Chunk* MemoryWorld::store_or_find_locked(int64_t k, Chunk&& fresh, std::size_t i
   // One more column this store has built, whether or not a budget will make it
   // give the column back later (world_interface.h's `columns_stored`).
   columns_stored_.fetch_add(1, std::memory_order_relaxed);
-  lru_tick_[k] = ++lru_clock_;
+  ins->second.lru_stamp = ++lru_clock_;
   // The pinned case: the store could not get under its ceiling (a borrow is
   // outstanding), so this insert goes *over* it rather than evicting a column a
   // caller is holding. Counting it is still the honest thing to do — the budget
@@ -291,34 +291,32 @@ std::size_t MemoryWorld::columns_with_writes() const {
 // inserts: the loop can only remove candidates.
 std::size_t MemoryWorld::release_idle_columns(std::size_t keep) {
   std::lock_guard<std::recursive_mutex> lock(mu_);
-  std::size_t releasable = 0;
-  for (const auto& [k, chunk] : chunks_) {
-    (void)chunk;
-    if (mutated_.count(k) == 0 && pin_counts_.count(k) == 0)
-      ++releasable;
+  // One candidate walk and one selection, instead of one walk per victim. The
+  // old loop rescanned the whole map to find each next-oldest column, which at
+  // the 4096-column ceiling is ~16M comparisons under the store's mutex — on
+  // the tick thread, at the moment a population has just disconnected and the
+  // release is the one thing that has to happen. `nth_element` puts the
+  // `releasable - keep` oldest candidates in the prefix in O(n) instead.
+  //
+  // The columns themselves carry the stamp, so this walks the one map that has
+  // to exist (`chunks_`) rather than a second map kept in step.
+  std::vector<std::pair<uint64_t, int64_t>> candidates; // (lru_stamp, key)
+  candidates.reserve(chunks_.size());
+  for (const auto& [k, column] : chunks_) {
+    if (mutated_.count(k) != 0)
+      continue; // the world's own state, and the map is its only copy
+    if (pin_counts_.count(k) != 0)
+      continue; // a live borrow is reading it
+    candidates.emplace_back(column.lru_stamp, k);
   }
-  std::size_t released = 0;
-  while (released + keep < releasable) {
-    int64_t victim = 0;
-    bool have_victim = false;
-    uint64_t best = UINT64_MAX;
-    for (const auto& [k, tick] : lru_tick_) {
-      if (mutated_.count(k) != 0)
-        continue; // the world's own state, and the map is its only copy
-      if (pin_counts_.count(k) != 0)
-        continue; // a live borrow is reading it
-      if (tick < best) {
-        best = tick;
-        victim = k;
-        have_victim = true;
-      }
-    }
-    if (!have_victim)
-      break; // only written or borrowed columns are left
-    erase_column_locked(victim);
-    ++released;
-  }
-  return released;
+  if (candidates.size() <= keep)
+    return 0;
+  const std::size_t release_count = candidates.size() - keep;
+  std::nth_element(candidates.begin(),
+                   candidates.begin() + static_cast<ptrdiff_t>(release_count), candidates.end());
+  for (std::size_t i = 0; i < release_count; ++i)
+    erase_column_locked(candidates[i].second);
+  return release_count;
 }
 
 // The budget question, asked once per insert: is the store over a ceiling even
@@ -348,20 +346,20 @@ void MemoryWorld::evict_if_needed_locked(std::size_t incoming_bytes) {
     bool have_written = false;
     uint64_t written_best = UINT64_MAX;
     std::size_t pinned = 0;
-    for (const auto& [k, tick] : lru_tick_) {
+    for (const auto& [k, column] : chunks_) {
       if (pin_counts_.count(k) != 0) {
         ++pinned;
         continue; // a live Chunk* into this column: not a candidate, ever
       }
-      if (tick < written_best) {
-        written_best = tick;
+      if (column.lru_stamp < written_best) {
+        written_best = column.lru_stamp;
         written = k;
         have_written = true;
       }
       if (mutated_.count(k) != 0)
         continue;
-      if (tick < best) {
-        best = tick;
+      if (column.lru_stamp < best) {
+        best = column.lru_stamp;
         regenerable = k;
         have_regenerable = true;
       }
@@ -438,7 +436,7 @@ BlockStateKey MemoryWorld::get_block_state(int cx, int cz, int x, int y, int z) 
   auto it = chunks_.find(key(cx, cz));
   if (it == chunks_.end())
     return BlockStateKey{"minecraft:air", ""}; // generated-but-unmodified = air
-  lru_tick_[key(cx, cz)] = ++lru_clock_;
+  it->second.lru_stamp = ++lru_clock_;
   return it->second.block_state_at(x, y, z);
 }
 
@@ -455,7 +453,7 @@ int MemoryWorld::light_kinds_at(int cx, int cz, int x, int y, int z) const {
   auto it = chunks_.find(key(cx, cz));
   if (it == chunks_.end())
     return light_kinds(kAir); // generated-but-unmodified = air
-  lru_tick_[key(cx, cz)] = ++lru_clock_;
+  it->second.lru_stamp = ++lru_clock_;
   const Chunk& chunk = it->second;
   const Chunk::CellIndex index = chunk.cell_index_at(x, y, z);
   if (index.section < 0 || index.palette < 0)
@@ -482,8 +480,9 @@ void MemoryWorld::ensure_chunk_stored(int cx, int cz) {
     // The ring's own condition, answered from the map rather than through
     // `has_chunk` (see the header note): a stored column needs no build, and in
     // a void world an absent one is air the ring already reads as air.
-    if (chunks_.find(k) != chunks_.end()) {
-      lru_tick_[k] = ++lru_clock_;
+    auto it = chunks_.find(k);
+    if (it != chunks_.end()) {
+      it->second.lru_stamp = ++lru_clock_;
       return;
     }
     if (generator_ == nullptr)
@@ -498,9 +497,10 @@ void MemoryWorld::ensure_chunk_stored(int cx, int cz) {
 bool MemoryWorld::has_chunk(int cx, int cz) const {
   std::lock_guard<std::recursive_mutex> lock(mu_);
   const int64_t k = key(cx, cz);
-  if (chunks_.find(k) == chunks_.end())
+  auto it = chunks_.find(k);
+  if (it == chunks_.end())
     return generator_ != nullptr;
-  lru_tick_[k] = ++lru_clock_;
+  it->second.lru_stamp = ++lru_clock_;
   return true;
 }
 
@@ -518,7 +518,7 @@ uint64_t MemoryWorld::random_tick_sections(int cx, int cz) const {
   auto it = chunks_.find(key(cx, cz));
   if (it == chunks_.end())
     return 0; // generated-but-unmodified = air, which never ticks
-  lru_tick_[key(cx, cz)] = ++lru_clock_;
+  it->second.lru_stamp = ++lru_clock_;
   uint64_t mask = 0;
   const int count = std::min(section_count_, 64);
   for (int i = 0; i < count; ++i) {
@@ -534,7 +534,7 @@ bool MemoryWorld::has_chunk_light(int cx, int cz) const {
   auto it = chunks_.find(key(cx, cz));
   if (it == chunks_.end())
     return false; // generated-but-unmodified = air, which carries no light
-  lru_tick_[key(cx, cz)] = ++lru_clock_;
+  it->second.lru_stamp = ++lru_clock_;
   return chunk_has_light(it->second);
 }
 
@@ -545,7 +545,7 @@ int MemoryWorld::raw_brightness(int x, int y, int z, int sky_darken) const {
   auto it = chunks_.find(key(cx, cz));
   if (it == chunks_.end())
     return 0; // generated-but-unmodified = air, which carries no light
-  lru_tick_[key(cx, cz)] = ++lru_clock_;
+  it->second.lru_stamp = ++lru_clock_;
   return chunk_raw_brightness(it->second, x - cx * 16, y, z - cz * 16, sky_darken);
 }
 
@@ -556,7 +556,7 @@ int MemoryWorld::light_level(LightLayer layer, int x, int y, int z) const {
   auto it = chunks_.find(key(cx, cz));
   if (it == chunks_.end())
     return 0; // generated-but-unmodified = air, which carries no light
-  lru_tick_[key(cx, cz)] = ++lru_clock_;
+  it->second.lru_stamp = ++lru_clock_;
   return chunk_light_level(it->second, x - cx * 16, y, z - cz * 16, layer);
 }
 
@@ -569,7 +569,7 @@ int MemoryWorld::motion_blocking_height(int x, int z) const {
   Chunk* chunk = refreshable_chunk_locked(k);
   if (chunk == nullptr)
     return min_section_y_ * 16; // generated-but-unmodified = all air
-  lru_tick_[k] = ++lru_clock_;
+  chunk->lru_stamp = ++lru_clock_;
   return chunk_motion_blocking_height(*chunk, x - cx * 16, z - cz * 16);
 }
 
@@ -581,26 +581,34 @@ int MemoryWorld::world_surface_height(int x, int z) const {
   Chunk* chunk = refreshable_chunk_locked(k); // the same refreshable borrow
   if (chunk == nullptr)
     return min_section_y_ * 16;
-  lru_tick_[k] = ++lru_clock_;
+  chunk->lru_stamp = ++lru_clock_;
   return chunk_world_surface_height(*chunk, x - cx * 16, z - cz * 16);
 }
 
 std::string MemoryWorld::biome_name_at(int x, int y, int z) const {
   const int cx = floor_div16(x);
   const int cz = floor_div16(z);
-  std::lock_guard<std::recursive_mutex> lock(mu_);
-  auto it = chunks_.find(key(cx, cz));
-  if (it == chunks_.end()) {
-    // The unstored column's own answer: with a generator that is the biome
-    // source's answer for the cell this block falls in (`QuartPos.fromBlock`,
-    // then the block origin of that cell), which the climate alone decides —
-    // no terrain needed. Without one it is the void column's
-    // `minecraft:the_void`.
-    return generator_ != nullptr ? generator_->biome_at_quart(x >> 2, y >> 2, z >> 2)
-                                 : "minecraft:the_void";
+  {
+    std::lock_guard<std::recursive_mutex> lock(mu_);
+    auto it = chunks_.find(key(cx, cz));
+    if (it != chunks_.end()) {
+      it->second.lru_stamp = ++lru_clock_;
+      return chunk_biome_at(it->second, x - cx * 16, y, z - cz * 16);
+    }
   }
-  lru_tick_[key(cx, cz)] = ++lru_clock_;
-  return chunk_biome_at(it->second, x - cx * 16, y, z - cz * 16);
+  // The unstored column's own answer: with a generator that is the biome
+  // source's answer for the cell this block falls in (`QuartPos.fromBlock`,
+  // then the block origin of that cell), which the climate alone decides —
+  // no terrain needed. Without one it is the void column's
+  // `minecraft:the_void`.
+  //
+  // Answered outside `mu_`: the generator is immutable after construction and
+  // each thread owns its point-query graph (`worldgen_chunk.cpp`), so this read
+  // touches no shared state. Holding the world lock through the climate sample
+  // serialised every natural-spawn position query against every other world
+  // read, which is the one part of this path a CPU-time probe cannot show.
+  return generator_ != nullptr ? generator_->biome_at_quart(x >> 2, y >> 2, z >> 2)
+                               : "minecraft:the_void";
 }
 
 bool MemoryWorld::set_block_state(int cx, int cz, int x, int y, int z, const BlockStateKey& key) {
@@ -658,7 +666,7 @@ bool MemoryWorld::set_block_state(int cx, int cz, int x, int y, int z, const Blo
     content_version_[k] = next_content_version_++;
   // The column may have grown (a new palette entry, a new section's cells), so
   // the byte budget's view of it is brought up to date before the pin goes.
-  note_column_bytes_locked(k);
+  note_column_bytes_locked(k, *chunk);
   release_pin(k);
   return changed;
 }

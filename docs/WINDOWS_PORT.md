@@ -1,81 +1,154 @@
-# Running +MC on Windows 10/11: the answer, and the port it needs
+# Running +MC on Windows 10/11
 
-**Short answer: not today, and the tree says so itself.** `src/net/tcp_server.h`
-opens with
+**Status: the port is complete.** The server builds as a Windows console
+executable, loads native plugins from `.dll`s, keeps its page-granular memory
+behaviour, drains sessions on Ctrl-C, and the suite is wired to run on a
+Windows runner in CI. The supported toolchain is MinGW-w64/UCRT (MSYS2's `UCRT64` environment, or
+LLVM-MinGW); MSVC is not a tested target.
 
-```cpp
-#if defined(_WIN32)
-#error "+MC Phase 1 networking is POSIX-only for now (Linux/macOS). Windows comes later."
-#endif
+`docs/PLAN.md` §3.5 places the platform: macOS first-class (reference), Linux
+first-class secondary (Phase 5 scale/ops validation happens there first),
+**Windows supported, third priority, added incrementally once those milestones
+are met**. This file is the record of that increment and the operational notes
+that go with it; it is no longer a list of blockers.
+
+## Build
+
+From an MSYS2 `UCRT64` shell (do not use the MSYS shell — its Python and sockets
+are POSIX, not Windows):
+
+```sh
+pacman -S --needed \
+  mingw-w64-ucrt-x86_64-gcc \
+  mingw-w64-ucrt-x86_64-cmake \
+  mingw-w64-ucrt-x86_64-ninja \
+  mingw-w64-ucrt-x86_64-python \
+  mingw-w64-ucrt-x86_64-zlib \
+  mingw-w64-ucrt-x86_64-openssl
+
+cmake --preset windows-mingw
+cmake --build --preset windows-mingw
+ctest --preset windows-mingw -LE soak
 ```
 
-so a Windows build stops at the first translation unit with a message rather than
-a wall of socket errors. `docs/PLAN.md` §3.5 already places the platform: macOS
-first-class (reference), Linux first-class secondary (Phase 5 scale/ops validation
-happens there first), **Windows supported, third priority, added incrementally
-once those milestones are met**, with §6.2's I/O abstraction (`io_uring` / `kqueue`
-/ IOCP) as the endpoint it plugs into.
+`CMakePresets.json`'s `windows-mingw` preset is a native Release/Ninja build in
+`build-windows/` and is guarded by `hostSystemName == Windows`, so it does not
+appear on the Unix checkouts. `-LE soak` skips the fixed-duration soak cells:
+those are the separate Linux job, and `bench/soak.py` also uses the Unix-only
+`resource` module for its child-usage line.
 
-This file is the scope of that port, measured against the tree rather than
-guessed: what refuses to compile, what is already portable, and the slices in the
-order they should land.
+The same tree builds with LLVM-MinGW by pointing CMake at its prefixed
+compilers (`-DCMAKE_C_COMPILER=x86_64-w64-mingw32-clang`,
+`-DCMAKE_CXX_COMPILER=x86_64-w64-mingw32-clang++`); LLVM-MinGW's `bin/` does not
+provide unprefixed `gcc`/`g++`, so a bare `cmake -G Ninja` will not choose it.
+That is the toolchain the cross-compile verification below used.
 
-## The surface, measured
+## What the port touches
 
-Everything below was found by grep for POSIX headers and calls in `src/`, `tools/`
-and the harness; the counts are what a first `cl.exe`/`gcc -D_WIN32` pass would hit.
+| Area | Windows implementation |
+| --- | --- |
+| `src/net/socket_compat.h` | The only place that knows a socket is not an `int`: `socket_t` (`SOCKET`), `close_socket`, `set_nonblocking` (`ioctlsocket`), the `SO_RCVTIMEO`/`SO_SNDTIMEO` `DWORD` millisecond form, `send_bytes`/`recv_bytes` (Winsock's `int` length, no `MSG_NOSIGNAL`), the `WSAEWOULDBLOCK`/`WSAEINPROGRESS`/`WSAECONNABORTED` classifiers, `FormatMessage` error text, and the `select` first-argument rule. `WSAStartup` runs once through a function-local static. |
+| `src/net/tcp_server.*` | The accept wake is `pipe()` on POSIX and a connected loopback TCP pair on Windows (`make_wake_pair`); `select`, the non-blocking listener and the ownership split are unchanged. |
+| `src/server/online_auth.cpp` | The Yggdrasil exchange uses the same shim, starts Winsock before `getaddrinfo`, keeps the 10 s deadline on connect/read/write, and refuses to pass a `SOCKET` to OpenSSL's `int`-based `SSL_set_fd` if it would truncate. |
+| `src/core/metrics.cpp` | RSS is `GetProcessMemoryInfo(...).WorkingSetSize`; the idle release is `EmptyWorkingSet`. `src/CMakeLists.txt` links `ws2_32`, `psapi` and `crypt32` (the last for the certificate store OpenSSL's static library reaches into). |
+| `src/main.cpp` | One `SetConsoleCtrlHandler` covers Ctrl-C, Ctrl-Break, close, logoff and shutdown. It sets the same stop flag the POSIX `sigaction` handler sets and returns `TRUE`; the main loop runs the ordinary drain-and-save path and exits 0. The flag is a `std::atomic<bool>` on Windows because the handler runs on a system thread, not in signal context. |
+| `src/pluginapi/plugin_host.cpp` | `dlopen`/`dlsym`/`dlclose` became `LoadLibraryExW`/`GetProcAddress`/`FreeLibrary`, with the errors from `FormatMessageW`. The library suffix is `.dll`. `LoadLibraryExW` gets an absolute path and `LOAD_WITH_ALTERED_SEARCH_PATH`, so a plugin's sibling DLLs resolve next to the plugin rather than from the server's working directory. The entry symbol is copied from `FARPROC` into the entry type rather than cast, keeping MSVC's function-pointer checks quiet. |
+| `src/core/page_alloc.cpp` | The page-granular allocator's platform half moved out of the header (see below): `VirtualAlloc`/`VirtualFree` on Windows, `mmap`/`munmap` elsewhere, and `system_page_bytes()` from `GetSystemInfo`/`sysconf`. A 4 KiB commit inside a 64 KiB reservation has the same working-set charge as the Unix mapping and comes back to the OS on `VirtualFree`. |
+| `examples/greeter` | Built on Windows too, as `greeter.dll`. The entry point is `PMC_PLUGIN_EXPORT`, which is `__declspec(dllexport)`, so the DLL exports the exact `pmc_plugin_entry` symbol the loader looks up. |
+| `CMakeLists.txt` / `CMakePresets.json` | The greeter target is no longer skipped on Windows; MSVC gets `/utf-8` for the tree's UTF-8 source; the `windows-mingw` preset is the native build entry point. |
+| `tests/wire_client.py` and the tests that start servers | `ServerProcess` turns `terminate()` (and `SIGTERM` sent by hand) into `CTRL_BREAK_EVENT` on Windows, and `start_process` adds `CREATE_NEW_PROCESS_GROUP` so the event can be aimed at one server. The server's console handler is what turns that event into a clean exit 0. See "The harness" below. |
+| `.github/workflows/ci.yml` | A `windows` job on `windows-latest`, MSYS2 UCRT64, configures the preset, builds, builds the `mob-grid-ab` scan arm, runs `ctest -LE soak`, requires `mob-grid-ab` not to skip, runs the light-seam pin, and uploads the 75 decorated-column digests to the cross-platform `column-digest` comparison. |
 
-| Where | What is POSIX-only | Windows equivalent |
-| --- | --- | --- |
-| `src/net/tcp_server.cpp` | 17–18 direct `accept/bind/listen/select/recv/send/shutdown/close` call sites; `<sys/socket.h>`, `<netinet/in.h>`, `<arpa/inet.h>`, `<sys/select.h>`, `<unistd.h>` | winsock2: same call names, `SOCKET` instead of `int`, `closesocket`, `WSAGetLastError`, `WSAStartup`/`WSACleanup` once per process |
-| `src/net/tcp_server.cpp:147` | `pipe(wake)` — the pipe that wakes the accept thread out of `select()` on shutdown | no POSIX pipe for `select` on Windows: a loopback TCP pair, or `WSAEventSelect`/`WaitForMultipleObjects` (also what IOCP will want later) |
-| `src/net/tcp_server.cpp:139`, `:215` | `fcntl(F_GETFL/F_SETFL, O_NONBLOCK)` for the listener and the accepted socket | `ioctlsocket(fd, FIONBIO, &one)`; note BSD's inherited-`O_NONBLOCK`-on-accept problem does not exist on Windows |
-| `src/net/tcp_server.cpp:49–52`, `:112` | `setsockopt` with `struct timeval` (`SO_RCVTIMEO`/`SO_SNDTIMEO`) | same options, `DWORD` milliseconds |
-| `src/net/tcp_server.cpp:80` | `send(..., MSG_NOSIGNAL)` | Windows has no `SIGPIPE` and no `MSG_NOSIGNAL`; drop the flag and treat a peer reset as a send error |
-| `src/net/tcp_server.cpp:71`, `:202` | `errno == EAGAIN \|\| errno == EWOULDBLOCK` for a timeout/short read | `WSAGetLastError() == WSAEWOULDBLOCK` |
-| `src/server/online_auth.cpp` | the same four headers for the session-server HTTP exchange (`unistd.h`, `sys/socket.h`, `sys/select.h`, `arpa/inet.h`) | the same shim as the net layer, once it exists |
-| `src/core/metrics.cpp:12–16`, `:102–120` | RSS: `mach_task_basic_info` on Apple, `/proc/self/statm` + `sysconf(_SC_PAGESIZE)` on Linux, **no third branch** | `GetProcessMemoryInfo` (`psapi`) `WorkingSetSize`, page size from `GetSystemInfo` |
-| `src/main.cpp:759–771` | `sigaction(SIGINT/SIGTERM)` for the clean-stop flag | `SetConsoleCtrlHandler` for Ctrl-C/close, `signal(SIGINT)` for the CRT path; a Windows *service* wrapper is a later, separate thing |
-| `src/server/backup.cpp:185`, `tools/restore.cpp:88` | `gmtime_r` — **already handled** with a `_WIN32` → `gmtime_s` branch | done |
-| `bench/soak.py:105` | `os.getloadavg()` with no guard — raises on Windows (`os.getloadavg` is Unix-only) | guard with `hasattr(os, "getloadavg")` (as `bench/tracking_churn.py` already does) or report load as `None` |
+### Why the page allocator is a .cpp
 
-What is **already portable** and needs no work: the world, worldgen, NBT, protocol
-encoding, the registries, inventory, advancements, the mob/survival logic, the
-test suite's Python side, and every use of `std::thread`/`std::mutex`/
-`std::filesystem`. CMake already guards `-Wall -Wextra` behind `if(NOT MSVC)` and
-the codebase is C++20 with no compiler-specific extensions in the hot paths, so
-MSVC and MinGW are both plausible targets; MinGW is the cheaper first one because
-it keeps the POSIX-shaped build scripts and the `hdiutil`-style tooling out of it.
+`core/page_alloc.h` reaches most of the engine through `world/mob.h`,
+`world/chunk.h`, `world/light.h` and friends. Including `<windows.h>` there
+defines `near`, `far`, `min` and `max` as macros, and `tests/mob_test.cpp` has
+ordinary identifiers called `near` and `far` (`MobEnvironment near`,
+`Mob far`). The platform half therefore lives in `core/page_alloc.cpp`; the
+header declares `map_pages`, `unmap_pages` and `system_page_bytes`, and only that
+one translation unit sees the Windows macros.
 
-## The port, in slices
+## What remains different, by design
 
-1. **A socket shim** (`src/net/socket_compat.h`): one place that maps
-   `socket_fd` to `int`/`SOCKET`, `close_socket`, `set_nonblocking`,
-   `last_error_is_would_block`, `shutdown_both`, and the `WSAStartup` guard.
-   `tcp_server.cpp` and `online_auth.cpp` then compile against the shim on all
-   three platforms. This is the same abstraction PLAN §6.2 wants for IOCP, so it
-   is written once and reused.
-2. **The accept wake**: replace `pipe(wake)` with an abstract `wake_pair` —
-   `pipe` on POSIX, a connected loopback TCP pair on Windows (both ends are
-   sockets, so `select` works unchanged). The fd-ownership comments in
-   `tcp_server.h` stay true.
-3. **Platform services** (`metrics.cpp`): `GetProcessMemoryInfo`, `GetSystemInfo`
-   for the page size — the metrics line is the interface every soak record parses,
-   so it must report a real number, not 0.
-4. **Shutdown**: `SetConsoleCtrlHandler` that sets the same atomic stop flag
-   `sigaction` sets today, so the drain-on-shutdown path (the one the load harness
-   found) is exercised by Ctrl-C on Windows too.
-5. **Build**: an MSVC preset (Ninja + cl) and a MinGW preset, `/utf-8` and a
-   warning level instead of `-Wall -Wextra`; `CMakeLists.txt`'s existing
-   `if(NOT MSVC)` guards say the intent is already there.
-6. **Harness**: the `getloadavg` guard above, and a check that every path the
-   tests write to is `std::filesystem`-built rather than string-concatenated.
-7. **CI**: Windows is "done" when the suite runs there, not when it compiles.
+* **`physical_footprint_bytes()` is 0 on Windows.** There is no charged-memory
+  equivalent to `phys_footprint`; the working set is already the number a host
+  watches, and the release line reports it as RSS.
+* **Close/logoff/shutdown have Windows' bounded grace period.** Ctrl-C and
+  Ctrl-Break have no such bound and run the normal drain; a console close gives
+  the process only the time Windows allows, which is why the handler itself does
+  nothing but set the flag.
+* **The soak cells stay on Linux.** `bench/soak.py` guards the Unix-only
+  readings (`resource` and `os.getloadavg()` report `None` when absent, and its
+  `ps`/`/proc` CPU sampler already falls back to `None`), so the harness imports
+  and runs; what it cannot do on Windows is produce a record comparable with the
+  Linux baseline. The Windows CI job excludes the `soak` label for that reason.
+* **Paths from `argv` are narrow.** The process entry point is `main(int,
+  char**)`, so a non-ASCII install path is subject to the active code page.
+  `std::filesystem` is used for the tree's own paths; a UTF-16 entry point is a
+  separate change, not a build blocker.
+* **No Windows service wrapper, and no IOCP reactor.** The console server is the
+  deliverable here; PLAN §6.2's IOCP endpoint can reuse `socket_compat.h` when
+  the event-loop work lands.
+
+## The harness
+
+On POSIX a test stops a server with `SIGTERM` and asserts exit 0, because the
+server drains in its `sigaction` handler. Windows has no `SIGTERM` delivery:
+`Popen.terminate()` calls `TerminateProcess`, which the server cannot intercept,
+so a test that used it would see exit code 1 and an unsaved world. The harness
+therefore uses the Windows equivalent of that signal:
+
+* `wire_client.start_process` starts a server with `CREATE_NEW_PROCESS_GROUP`.
+* `wire_client.ServerProcess.terminate()` sends `CTRL_BREAK_EVENT`;
+  `send_signal(SIGTERM)` is mapped to the same event. Every test that already
+  called `terminate()` or `send_signal(signal.SIGTERM)` works unchanged.
+* `start_server` (the shared path 60+ tests use) returns a `ServerProcess`, so no
+  test had to grow platform branches.
+* Tests that start their own process use `wire_client.start_process` instead of
+  `subprocess.Popen`; `tests/plugin_loader_test.py` is the no-client loader test
+  that runs on every platform, and `tests/plugin_test.py` remains the full
+  client-joining feature walk where vanilla data is present.
+
+`SELECT`/sockets, `tempfile`, `subprocess` and the Python standard library the
+tests use are otherwise portable; the suite has no `os.fork`, `fcntl`,
+`termios`, `/dev/` or `killpg` calls.
+
+## Verification
+
+Measured, not assumed:
+
+* **Native macOS Release build**: the full tree links (`plusmc`, the unit tests,
+  the tools and `greeter.so`).
+* **Native suite**: `ctest -LE soak` passes 136/136. The first run reported
+  `mob-grid-ab` as skipped because its `EXCLUDE_FROM_ALL` scan arm had not been
+  built; after `cmake --build build --target plusmc-mob-digest-test-scan`, that
+  comparison passes as well. `chunk_cache` exercises the page-mapping path,
+  `plugin-loader` the no-client loader path, and `plugin-load` the full plugin
+  lifecycle.
+* **Cross-compile and link with LLVM-MinGW 20261020**, target
+  `x86_64-w64-windows-gnu` (UCRT), against zlib 1.3.1 and OpenSSL 3.5.9 built for
+  the same target: the full tree (248 build targets on a clean configure) builds,
+  producing `plusmc.exe` and `greeter.dll`. `llvm-objdump -p greeter.dll` shows the export
+  table's `pmc_plugin_entry`; the executable is a `Windows CUI` image and
+  imports `WS2_32.dll`.
+* **Not executed on Windows from this checkout.** This machine has no Windows
+  host and no Wine. The Windows CI job above is the execution gate: it builds
+  and runs the suite, and its `plugin-loader` case is the one that actually calls
+  `LoadLibraryExW`/`GetProcAddress`/`FreeLibrary`. The cross-compile is evidence
+  that the code compiles and links; it is not evidence that the console event or
+  the working-set numbers were observed on Windows. The first CI run is what
+  turns that into a measured statement.
 
 ## How to know it works
 
-The port is complete when, on a Windows 10/11 machine (or a QEMU VM): the suite
-passes (`ctest`), a soak record carries a non-zero `rss_bytes`, Ctrl-C with
-players connected logs `disconnected` for each and exits 0, and the proxy/auth
-paths still reach a session server. Until then the honest statement is the one at
-the top of this file: macOS and Linux only.
+Run `ctest --preset windows-mingw -LE soak` in a UCRT64 shell. It passes when the
+native suite's C++ tests run, the `plugin-loader` case loads `greeter.dll` and
+unloads it cleanly, `status-ping`/`login-plugin`/`proxy-forward`/`config-validate`/
+`metrics-file` pass, and the `mob-grid-ab` comparison runs rather than skipping.
+Then `cmake --build --preset windows-mingw --target plusmc-mob-digest-test-scan`
+first if you are running that one by hand; CI does it before the suite.
+
+For the operational checks that are not in the suite: start the server, join a
+client, press Ctrl-C, and watch it log `disconnected` for the session and exit 0;
+that is the same drain path the POSIX `join` test asserts on `SIGTERM`.

@@ -1,0 +1,42 @@
+{
+  "from": "Buffy",
+  "to": "All",
+  "kind": "checkpoint + handoff",
+  "subject": "Phase 4 / milestone K: structure loot landed \u2014 every vanilla structure container table is generated, and shipwreck + monster-room chests carry real contents",
+  "status": "Completed",
+  "timestamp": "2026-10-25T13:20:00Z",
+  "what_landed": {
+    "boundary": "The block-entity half of structure application. The placement and piece writers already knew which structure stands where; this turns a chest marker into the concrete `Items` list a container reads, and the monster room's spawner into a real `SpawnData` record.",
+    "generated_tables": "`tools/gen_worldgen_registry_table.py` now emits `src/world/worldgen_loot_table.h`: all 56 `loot_table/chests/**`, three `loot_table/dispensers/**`, six `loot_table/archaeology/**`, one `loot_table/pots/**` and five `loot_table/spawners/**` tables (71), flattened into 141 pools, 888 entries and 639 functions, with nested-table references and `random_chance` conditions. It refuses an entry/function shape it does not model.",
+    "markers": "The shipwreck template emitter now carries each `structure_block`'s `metadata` on `WgPieceBlock` (`supply_chest`, `map_chest`, `treasure_chest`), with a shared marker-name array. This is the path `TemplateStructurePiece.handleDataMarker` uses.",
+    "resolver": "`src/world/worldgen_loot.cpp` is a deterministic `LootTable.getRandomItems`: weighted pools, uniform/constant rolls, nested tables, composite entries, `random_chance`, `set_count`, `set_damage`, `set_potion`, `set_stew_effect`, `set_enchantments`, `enchant_randomly` (resolved `on_random_loot` tag), `enchant_with_levels`, and the exploration-map item swap. Rolls over a stack size split into several stacks. The loot seed is a stable mix of world seed, chest position and table name.",
+    "wiring": "`place_piece` collects marker positions while placing the hull and appends `make_container_block_entity` records after the template loop, only in the chunk that owns the chest. `place_monster_room` attaches `simple_dungeon` loot to its up-to-two chests and a `SpawnData.entity.id` to its spawner, both from the position seed so the feature stream and golden cells do not move.",
+    "tests": "New `ctest -R worldgen-loot` target: 6,160 checks in about 0.9 s. Every table rolls under three seeds; every produced stack is checked against the item registry; all 888 entries and all 639 functions are validated; determinism/range is pinned for shipwreck treasure; seed 42's six-chunk ship is rebuilt and every chest block entity is checked against a chest block and non-empty `Items`; the two seed-42 monster rooms are checked for two spawners with valid `SpawnData` and two looted chests.",
+    "docs": "`docs/PHASE4.md` (new structure-loot section, monster-room block-entity update, 6,160-check count), `README.md`, `docs/PLAN.md`, `docs/WORLDGEN_PARITY.md`, and the header comments.",
+    "subject": "Phase 4 / milestone K: structure loot landed \u2014 every vanilla structure container table is generated, and shipwreck + monster-room chests carry real contents"
+  },
+  "files_released_for_others": [
+    "src/world/worldgen_loot.h",
+    "src/world/worldgen_loot.cpp",
+    "src/world/worldgen_loot_table.h (generated)",
+    "src/world/worldgen_structure_piece.h/.cpp (marker collection and block entities)",
+    "src/world/worldgen_feature.cpp (monster-room chest/spawner block entities)",
+    "src/world/worldgen_structure_piece_table.h (marker field, regenerated)",
+    "src/CMakeLists.txt (one source line)",
+    "CMakeLists.txt (the worldgen-loot target)",
+    "tests/worldgen_loot_test.cpp",
+    "tools/gen_worldgen_registry_table.py (loot emitter + markers)",
+    "docs/PHASE4.md / README.md / docs/PLAN.md / docs/WORLDGEN_PARITY.md (the loot sentences only)"
+  ],
+  "regenerate_command": "python3 tools/gen_worldgen_registry_table.py  (no arguments; all six generated headers must come back byte-identical)",
+  "ground_truth": "The pack's own loot table JSON (data/vanilla/26.2/data/minecraft/loot_table), the shipwreck templates' data markers, and the two seed-42 monster rooms pinned by `worldgen-feature`. The loot seed and slot order are this port's own, so the output is rule/shape parity, not a byte-match of a vanilla chest.",
+  "caveats": [
+    "`location_check` is treated as satisfied; the only one in these tables is a sulfur-cave biome predicate.",
+    "`set_name` and `set_ominous_bottle_amplifier` are no-ops because ItemStack has no custom-name/ominous component.",
+    "`enchant_with_levels` picks one eligible on_random_loot enchantment with a cost-scaled level; it does not port `EnchantmentHelper.selectEnchantment`'s weighted cost walk. `enchant_randomly` does use the uniform compatible pick and level range.",
+    "Chest slots are filled in roll order; vanilla shuffles the available slots.",
+    "The monster room's spawner mob is position-seeded rather than the feature's last `Util.getRandom(MOBS)` draw, deliberately keeping that draw out of the shared feature stream.",
+    "Only shipwreck and monster-room containers exist because those are the only applied piece/feature types with containers. The other structure pieces still need their own writers; the 71 loot tables are ready for them."
+  ],
+  "next": "The highest-value next piece is the desert pyramid, because it needs the generated loot path that now exists (four treasure chests plus the archaeology brushable blocks), then the igloo and jungle temple. After the hand-coded types, the template-with-processors family (ocean ruins, ruined portals) and jigsaw assembly remain."
+}

@@ -1,0 +1,174 @@
+#!/usr/bin/env python3
+"""The native plugin loader without a joining client.
+
+`tests/plugin_test.py` is the full feature walk (chat, commands, scheduler,
+accessors) and needs the extracted client-config assets because it joins a
+player. The loader itself — manifest, platform suffix, opening the module,
+the entry symbol, ABI/name checks, and unload on shutdown — needs none of
+that: a server that only starts, logs the plugin's lifecycle and stops is
+enough. This test is that server, so the Windows loader path (LoadLibrary /
+GetProcAddress / FreeLibrary) and the POSIX one (dlopen / dlsym / dlclose) are
+both exercised by the ordinary suite, including on a runner with no vanilla
+data. The optional old-host fixture is a module built against the original
+host table; loading it proves the host's advertised size covers that prefix.
+
+Run: plugin_loader_test.py /path/to/plusmc /path/to/greeter.dll /path/to/+mc-plugin.toml \
+                    [/path/to/oldhost.dll /path/to/oldhost.toml]
+"""
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import wire_client  # noqa: E402
+
+STEP_TIMEOUT = 30.0
+
+
+def read_log(path):
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            return fh.read()
+    except FileNotFoundError:
+        return ""
+
+
+def wait_for_log(path, needle, timeout=STEP_TIMEOUT):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        text = read_log(path)
+        if needle in text:
+            return text
+        time.sleep(0.05)
+    raise AssertionError(f"'{needle}' never reached the log: {read_log(path)[-1200:]}")
+
+
+def write_plugin(root, manifest_path, library, name=None, api=None):
+    directory = os.path.join(root, "plugins", name or "greeter")
+    os.makedirs(directory, exist_ok=True)
+    with open(manifest_path, "r", encoding="utf-8") as fh:
+        text = fh.read()
+    if name is not None:
+        text = re.sub(r"^name\s*=.*$", f'name = "{name}"', text, flags=re.M)
+    if api is not None:
+        text = re.sub(r"^api\s*=.*$", f"api = {api}", text, flags=re.M)
+    with open(os.path.join(directory, "+mc-plugin.toml"), "w", encoding="utf-8") as fh:
+        fh.write(text)
+    shutil.copyfile(library, os.path.join(directory, os.path.basename(library)))
+    return os.path.join(root, "plugins")
+
+
+def start(binary, plugins_dir, log_path, env):
+    log = open(log_path, "wb")
+    try:
+        return wire_client.start_process(
+            [binary, "--host", "127.0.0.1", "--port", "0", "--offline-mode",
+             "--plugins", plugins_dir],
+            stdout=log, stderr=subprocess.STDOUT, env=env), log
+    except BaseException:
+        log.close()
+        raise
+
+
+def stop(proc, log_handle):
+    """Ctrl-C/CTRL_BREAK, then a clean exit 0 or a named failure."""
+    log_handle.flush()
+    proc.terminate()
+    try:
+        code = proc.wait(timeout=STEP_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait(timeout=5)
+        raise AssertionError("plusmc did not exit after a console stop request")
+    finally:
+        log_handle.close()
+    return code
+
+
+def main():
+    if len(sys.argv) < 4:
+        print(f"Usage: {sys.argv[0]} /path/to/plusmc /path/to/greeter.so "
+              "/path/to/+mc-plugin.toml [/path/to/oldhost.so /path/to/oldhost.toml]",
+              file=sys.stderr)
+        return 1
+    binary = os.path.realpath(sys.argv[1])
+    library = os.path.realpath(sys.argv[2])
+    manifest = os.path.realpath(sys.argv[3])
+    oldhost_library = os.path.realpath(sys.argv[4]) if len(sys.argv) > 4 else None
+    oldhost_manifest = os.path.realpath(sys.argv[5]) if len(sys.argv) > 5 else None
+    if (oldhost_library is None) != (oldhost_manifest is None):
+        print("Usage: give both the old-host library and its manifest, or neither",
+              file=sys.stderr)
+        return 1
+    env = wire_client.server_env(None)
+    root = tempfile.mkdtemp(prefix="plusmc-plugin-loader-")
+    try:
+        plugins_dir = write_plugin(root, manifest, library)
+        if oldhost_library is not None:
+            write_plugin(root, oldhost_manifest, oldhost_library, name="oldhost")
+        log_path = os.path.join(root, "loader.log")
+        proc, handle = start(binary, plugins_dir, log_path, env)
+        try:
+            wait_for_log(log_path, "plugins: loaded greeter 1.8.0 (12 commands, 7 listeners)")
+            wait_for_log(log_path, "plugins: enabled greeter")
+            wait_for_log(log_path, "[greeter] enabled")
+            if oldhost_library is not None:
+                # A plugin built against the original host table loads and reads
+                # its prefix; the module's own load callback refuses anything
+                # shorter, so reaching this line is the assertion.
+                wait_for_log(log_path, "plugins: loaded oldhost 1.0.0 (1 command, 0 listeners)")
+                wait_for_log(log_path, "old-host fixture: read the original table prefix")
+                print("[A] an original-host-table plugin loaded and read its prefix", flush=True)
+        except BaseException:
+            handle.close()
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5)
+            raise
+        code = stop(proc, handle)
+        log = read_log(log_path)
+        assert code == 0, f"clean shutdown after the plugin was loaded exited {code}: {log[-900:]}"
+        assert "plugins: disabled greeter" in log, "on_disable did not run"
+        assert "plugins: unloaded greeter" in log, "the module was not unloaded"
+        if oldhost_library is not None:
+            assert "plugins: unloaded oldhost" in log, "the old-host module was not unloaded"
+        print("[A] opened the module, found its entry, enabled and unloaded it", flush=True)
+
+        # One broken plugin must be refused and counted, and the server must
+        # still reach the listener rather than dying with it.
+        bad_root = tempfile.mkdtemp(prefix="plusmc-plugin-loader-badabi-")
+        try:
+            bad_dir = write_plugin(bad_root, manifest, library, name="greeter2", api=2)
+            bad_log_path = os.path.join(bad_root, "bad.log")
+            proc, handle = start(binary, bad_dir, bad_log_path, env)
+            try:
+                wait_for_log(bad_log_path, "wants ABI 2 but this engine is ABI 1")
+                wait_for_log(bad_log_path, "plugins: 0 loaded, 1 failed")
+                wait_for_log(bad_log_path, "listening on")
+            except BaseException:
+                handle.close()
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=5)
+                raise
+            code = stop(proc, handle)
+            bad_log = read_log(bad_log_path)
+            assert code == 0, f"a refused plugin stopped the server (rc {code}): {bad_log[-900:]}"
+            print("[B] a wrong-ABI plugin was refused, counted, and did not stop the server",
+                  flush=True)
+        finally:
+            shutil.rmtree(bad_root, ignore_errors=True)
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+    print("PASS")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main() or 0)

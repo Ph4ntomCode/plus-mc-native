@@ -1,15 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "net/tcp_server.h"
 
-#include <arpa/inet.h>
-#include <cerrno>
 #include <chrono>
 #include <cstring>
-#include <fcntl.h>
-#include <netinet/in.h>
-#include <sys/select.h>
-#include <sys/socket.h>
-#include <unistd.h>
 
 #include <algorithm>
 #include <system_error>
@@ -46,38 +39,78 @@ constexpr int kConnectionDrainSeconds = 10;
 
 } // namespace
 
-Connection::Connection(int fd, int receive_timeout_ms) : fd_(fd) {
+Connection::Connection(socket_t fd, int receive_timeout_ms) : fd_(fd) {
   // A zero/negative SO_RCVTIMEO means "wait forever" to the kernel, which would
   // turn the wrong option into a session that can never be reaped.
   if (receive_timeout_ms <= 0)
     receive_timeout_ms = kDefaultReceiveTimeoutMs;
-  timeval recv_timeout{};
-  recv_timeout.tv_sec = receive_timeout_ms / 1000;
-  recv_timeout.tv_usec = (receive_timeout_ms % 1000) * 1000;
-  setsockopt(fd_, SOL_SOCKET, SO_RCVTIMEO, &recv_timeout, sizeof(recv_timeout));
-  timeval send_timeout{};
-  send_timeout.tv_sec = kSendTimeoutSeconds;
-  setsockopt(fd_, SOL_SOCKET, SO_SNDTIMEO, &send_timeout, sizeof(send_timeout));
+  set_receive_timeout_ms(fd_, receive_timeout_ms);
+  set_send_timeout_ms(fd_, kSendTimeoutSeconds * 1000);
 }
 
 Connection::~Connection() {
   close();
 }
 
-bool Connection::read_exact(uint8_t* out, size_t n) {
-  size_t got = 0;
-  while (got < n) {
-    ssize_t r = recv(fd_, out + got, n - got, 0);
+// One `recv` into the read-ahead buffer. Returns false on EOF, timeout or
+// error, which is the same contract `read_exact` had before the buffer: the
+// caller cannot tell whether the bytes came from the kernel in this call or an
+// earlier one, which is exactly what makes the change invisible to every layer
+// above (framing, the cipher, the login handshake).
+bool Connection::fill_read_buffer() {
+  read_pos_ = 0;
+  read_len_ = 0;
+  for (;;) {
+    const socket_ssize_t r = recv_bytes(fd_, read_buffer_.data(), read_buffer_.size(), 0);
     if (r > 0) {
-      got += static_cast<size_t>(r);
-      continue;
+      read_len_ = static_cast<size_t>(r);
+      return true;
     }
     if (r == 0)
       return false; // clean EOF
-    if (errno == EINTR)
+    if (is_interrupted(last_socket_error()))
       continue;
     // EAGAIN/EWOULDBLOCK (timeout) and other errors all end the session.
     return false;
+  }
+}
+
+bool Connection::read_exact(uint8_t* out, size_t n) {
+  size_t got = 0;
+  // Whatever the last fill already read comes first.
+  if (read_pos_ < read_len_) {
+    const size_t take = std::min(n, read_len_ - read_pos_);
+    std::memcpy(out, read_buffer_.data() + read_pos_, take);
+    read_pos_ += take;
+    got = take;
+    if (read_pos_ == read_len_)
+      read_pos_ = read_len_ = 0;
+  }
+  while (got < n) {
+    const size_t need = n - got;
+    // A large request (a frame body's 16 KiB slice) is read straight into the
+    // caller's buffer: going through the read-ahead buffer would copy every
+    // body byte twice for no syscall saved.
+    if (need >= kReadBufferBytes) {
+      const socket_ssize_t r = recv_bytes(fd_, out + got, need, 0);
+      if (r > 0) {
+        got += static_cast<size_t>(r);
+        continue;
+      }
+      if (r == 0)
+        return false; // clean EOF
+      if (is_interrupted(last_socket_error()))
+        continue;
+      return false;
+    }
+    if (!fill_read_buffer())
+      return false;
+    const size_t take = std::min(need, read_len_);
+    std::memcpy(out + got, read_buffer_.data(), take);
+    read_pos_ = take;
+    got += take;
+    if (read_pos_ == read_len_)
+      read_pos_ = read_len_ = 0;
   }
   return true;
 }
@@ -89,12 +122,12 @@ bool Connection::write_all(const uint8_t* data, size_t n) {
   std::lock_guard<std::mutex> lock(write_mu_);
   size_t sent = 0;
   while (sent < n) {
-    ssize_t r = send(fd_, data + sent, n - sent, MSG_NOSIGNAL);
+    const socket_ssize_t r = send_bytes(fd_, data + sent, n - sent, kSendFlags);
     if (r > 0) {
       sent += static_cast<size_t>(r);
       continue;
     }
-    if (r < 0 && errno == EINTR)
+    if (r < 0 && is_interrupted(last_socket_error()))
       continue;
     return false;
   }
@@ -102,9 +135,9 @@ bool Connection::write_all(const uint8_t* data, size_t n) {
 }
 
 void Connection::close() {
-  if (fd_ >= 0) {
-    ::close(fd_);
-    fd_ = -1;
+  if (socket_valid(fd_)) {
+    close_socket(fd_);
+    fd_ = kInvalidSocket;
   }
 }
 
@@ -115,13 +148,19 @@ TcpServer::~TcpServer() {
 bool TcpServer::start(Options options) {
   options_ = std::move(options);
 
-  int fd = socket(AF_INET, SOCK_STREAM, 0);
-  if (fd < 0) {
-    log::error("socket(): ", std::strerror(errno));
+  if (!ensure_sockets()) {
+    log::error("cannot start the socket layer: ", socket_startup_error());
+    return false;
+  }
+
+  socket_t fd = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+  if (!socket_valid(fd)) {
+    log::error("socket(): ", socket_error_text(last_socket_error()));
     return false;
   }
   int reuse = 1;
-  setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+  setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&reuse),
+             static_cast<socket_len_t>(sizeof(reuse)));
 
   sockaddr_in addr{};
   addr.sin_family = AF_INET;
@@ -131,38 +170,40 @@ bool TcpServer::start(Options options) {
       inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
     } else {
       log::error("cannot parse host '", options_.host, "' (dotted IPv4 only for now)");
-      ::close(fd);
+      close_socket(fd);
       return false;
     }
   }
 
-  if (bind(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
-    log::error("bind(", options_.host, ":", options_.port, "): ", std::strerror(errno));
-    ::close(fd);
+  if (bind(fd, reinterpret_cast<sockaddr*>(&addr), static_cast<socket_len_t>(sizeof(addr))) !=
+      0) {
+    log::error("bind(", options_.host, ":", options_.port,
+               "): ", socket_error_text(last_socket_error()));
+    close_socket(fd);
     return false;
   }
   if (listen(fd, kListenBacklog) != 0) {
-    log::error("listen(): ", std::strerror(errno));
-    ::close(fd);
+    log::error("listen(): ", socket_error_text(last_socket_error()));
+    close_socket(fd);
     return false;
   }
   // Non-blocking so the accept thread can drain the queue and re-select; it
   // never blocks indefinitely inside accept().
-  int flags = fcntl(fd, F_GETFL, 0);
-  fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+  if (!set_nonblocking(fd, true)) {
+    log::error("cannot make the listener non-blocking: ", socket_error_text(last_socket_error()));
+    close_socket(fd);
+    return false;
+  }
 
-  socklen_t len = sizeof(addr);
+  socket_len_t len = sizeof(addr);
   getsockname(fd, reinterpret_cast<sockaddr*>(&addr), &len);
   port_ = ntohs(addr.sin_port);
 
-  int wake[2];
-  if (pipe(wake) != 0) {
-    log::error("pipe(): ", std::strerror(errno));
-    ::close(fd);
+  if (!make_wake_pair(&wake_read_, &wake_write_)) {
+    log::error("cannot create the shutdown wake pair: ", socket_error_text(last_socket_error()));
+    close_socket(fd);
     return false;
   }
-  wake_read_ = wake[0];
-  wake_write_ = wake[1];
 
   running_ = true;
   listen_fd_.store(fd);
@@ -171,12 +212,12 @@ bool TcpServer::start(Options options) {
   } catch (const std::system_error& e) {
     log::error("cannot start accept thread: ", e.what());
     running_ = false;
-    listen_fd_.store(-1);
-    ::close(fd);
-    ::close(wake[0]);
-    ::close(wake[1]);
-    wake_read_ = -1;
-    wake_write_ = -1;
+    listen_fd_.store(kInvalidSocket);
+    close_socket(fd);
+    close_socket(wake_read_);
+    close_socket(wake_write_);
+    wake_read_ = kInvalidSocket;
+    wake_write_ = kInvalidSocket;
     return false;
   }
   return true;
@@ -185,20 +226,21 @@ bool TcpServer::start(Options options) {
 void TcpServer::accept_loop() {
   auto handler = options_.handler;
   const int receive_timeout_ms = options_.receive_timeout_ms;
-  int listen_fd = listen_fd_.load();
+  socket_t listen_fd = listen_fd_.load();
 
   while (running_) {
     fd_set rfds;
     FD_ZERO(&rfds);
     FD_SET(listen_fd, &rfds);
     FD_SET(wake_read_, &rfds);
-    int max_fd = std::max(listen_fd, wake_read_) + 1;
+    const int max_fd = select_max_nfds(listen_fd, wake_read_);
 
     int r = select(max_fd, &rfds, nullptr, nullptr, nullptr);
     if (r < 0) {
-      if (errno == EINTR)
+      const int error = last_socket_error();
+      if (is_interrupted(error))
         continue;
-      log::error("select(): ", std::strerror(errno), " — stopping accept loop");
+      log::error("select(): ", socket_error_text(error), " — stopping accept loop");
       break;
     }
     if (FD_ISSET(wake_read_, &rfds))
@@ -209,28 +251,29 @@ void TcpServer::accept_loop() {
       // when drained and we loop back to select().
       for (;;) {
         sockaddr_in peer{};
-        socklen_t peer_len = sizeof(peer);
-        int client = accept(listen_fd, reinterpret_cast<sockaddr*>(&peer), &peer_len);
-        if (client < 0) {
-          if (errno == EAGAIN || errno == EWOULDBLOCK)
+        socket_len_t peer_len = sizeof(peer);
+        socket_t client = accept(listen_fd, reinterpret_cast<sockaddr*>(&peer), &peer_len);
+        if (!socket_valid(client)) {
+          const int error = last_socket_error();
+          if (is_would_block(error))
             break;
-          if (errno == EINTR || errno == ECONNABORTED)
+          if (is_interrupted(error) || is_connection_aborted(error))
             continue;
           // Persistent failures (e.g. EMFILE under fd exhaustion) must not
           // turn into a hot spin.
-          log::error("accept(): ", std::strerror(errno), " — backing off");
+          log::error("accept(): ", socket_error_text(error), " — backing off");
           std::this_thread::sleep_for(std::chrono::milliseconds(25));
           break;
         }
         // BSD/macOS accept() inherits O_NONBLOCK from the listening socket
         // (Linux does not); Connection is a blocking API, so clear it or an
-        // idle recv() returns EAGAIN instantly and drops the session.
-        int cflags = fcntl(client, F_GETFL, 0);
-        if (cflags >= 0)
-          fcntl(client, F_SETFL, cflags & ~O_NONBLOCK);
+        // idle recv() returns EAGAIN instantly and drops the session. Windows
+        // accepted sockets are blocking already, and doing this uniformly keeps
+        // one code path instead of a platform branch.
+        set_nonblocking(client, false);
         // Register the connection *before* its thread exists, and erase it and
-        // close the fd together under `conns_mu_`. That pairing is what makes
-        // the registry trustworthy: while an fd is in `live_conns_` it is open
+        // close the socket together under `conns_mu_`. That pairing is what makes
+        // the registry trustworthy: while a socket is in `live_conns_` it is open
         // and owned by a running handler thread, so shutdown() may force it
         // closed and then wait for the set to empty (see shutdown()).
         {
@@ -249,30 +292,30 @@ void TcpServer::accept_loop() {
             conns_cv_.notify_all();
           }).detach();
         } catch (const std::system_error& e) {
-          // Keep the registry honest if the thread could not start: an fd left
-          // in it would make shutdown() wait out its bound for a thread that
-          // never ran.
+          // Keep the registry honest if the thread could not start: a socket
+          // left in it would make shutdown() wait out its bound for a thread
+          // that never ran.
           log::error("cannot start session thread: ", e.what());
           {
             std::lock_guard<std::mutex> lock(conns_mu_);
             live_conns_.erase(client);
           }
           conns_cv_.notify_all();
-          ::close(client);
+          close_socket(client);
         }
       }
     }
   }
 
-  // Ownership split (avoids a data race on the wake fds): the accept thread
-  // closes only wake_read_ (its own select fd). shutdown() writes to and then
-  // closes wake_write_ after joining, so no two threads ever touch the same
-  // fd or the same plain-int member concurrently.
-  ::close(listen_fd);
-  listen_fd_.store(-1);
-  if (wake_read_ >= 0) {
-    ::close(wake_read_);
-    wake_read_ = -1;
+  // Ownership split (avoids a data race on the wake handles): the accept thread
+  // closes only wake_read_ (its own select handle). shutdown() writes to and
+  // then closes wake_write_ after joining, so no two threads ever touch the
+  // same handle or the same plain-handle member concurrently.
+  close_socket(listen_fd);
+  listen_fd_.store(kInvalidSocket);
+  if (socket_valid(wake_read_)) {
+    close_socket(wake_read_);
+    wake_read_ = kInvalidSocket;
   }
 }
 
@@ -280,18 +323,15 @@ void TcpServer::shutdown() {
   if (!running_.exchange(false))
     return;
   // Wake the accept thread out of select(). If it already exited (e.g. on a
-  // select() error) the write lands harmlessly in the pipe and join() returns
-  // immediately; wake_write_ is closed only here, after the thread is done.
-  if (wake_write_ >= 0) {
-    const uint8_t byte = 1;
-    ssize_t rc = ::write(wake_write_, &byte, 1);
-    (void)rc;
-  }
+  // select() error) the write lands harmlessly in the wake pair and join()
+  // returns immediately; wake_write_ is closed only here, after the thread is
+  // done.
+  signal_wake_pair(wake_write_);
   if (accept_thread_.joinable())
     accept_thread_.join();
-  if (wake_write_ >= 0) {
-    ::close(wake_write_);
-    wake_write_ = -1;
+  if (socket_valid(wake_write_)) {
+    close_socket(wake_write_);
+    wake_write_ = kInvalidSocket;
   }
 
   // Drain the session threads. main() returns as soon as this function does,
@@ -302,21 +342,22 @@ void TcpServer::shutdown() {
   // The accept thread is already joined, so nothing new can register.
   //
   // Two passes, because the two ways a session parks are woken differently:
-  //  - `SHUT_RD` first: a session parked in recv() sees the ordinary EOF and
-  //    runs the teardown it runs for a disconnecting client. That is the clean
-  //    path — it is what leaves the session's own `disconnected` line in the
-  //    log, so a run can be read back afterwards.
-  //  - `SHUT_RDWR` for whatever is left: a session parked in a write (a client
-  //    that stopped reading, a broadcast backlog) is not woken by `SHUT_RD`,
-  //    and this is the part that actually guarantees no session outlives main().
+  //  - `ShutdownHow::Read` first: a session parked in recv() sees the ordinary
+  //    EOF and runs the teardown it runs for a disconnecting client. That is
+  //    the clean path — it is what leaves the session's own `disconnected` line
+  //    in the log, so a run can be read back afterwards.
+  //  - `ShutdownHow::Both` for whatever is left: a session parked in a write (a
+  //    client that stopped reading, a broadcast backlog) is not woken by the
+  //    read half, and this is the part that actually guarantees no session
+  //    outlives main().
   //
-  // `::shutdown` and not `close`: the fd is the handler thread's, and the thread
-  // closes it under `conns_mu_` as it unregisters, so an fd in the set is
-  // always open and its number cannot have been reused.
+  // `shutdown_socket` and not `close`: the socket is the handler thread's, and
+  // the thread closes it under `conns_mu_` as it unregisters, so an entry in
+  // the set is always open and its handle cannot have been reused.
   {
     std::lock_guard<std::mutex> lock(conns_mu_);
-    for (int fd : live_conns_)
-      ::shutdown(fd, SHUT_RD);
+    for (socket_t fd : live_conns_)
+      shutdown_socket(fd, ShutdownHow::Read);
   }
   {
     std::unique_lock<std::mutex> lock(conns_mu_);
@@ -325,8 +366,8 @@ void TcpServer::shutdown() {
   }
   {
     std::lock_guard<std::mutex> lock(conns_mu_);
-    for (int fd : live_conns_)
-      ::shutdown(fd, SHUT_RDWR);
+    for (socket_t fd : live_conns_)
+      shutdown_socket(fd, ShutdownHow::Both);
   }
   std::unique_lock<std::mutex> lock(conns_mu_);
   if (!conns_cv_.wait_for(lock, std::chrono::seconds(kConnectionDrainSeconds),

@@ -529,6 +529,19 @@ void cells_storage_check() {
   CHECK(wide.bytes() == 16384);
   CHECK(wide[1] == 7);
 
+  // Shrink then grow: `resize` is vector-like, so growing back must not copy
+  // past the new buffer (the shrink keeps the larger allocation) and the cells
+  // it adds are the zero fill, not whatever the old buffer happened to hold.
+  mc::world::SectionCells regrown;
+  regrown.assign(mc::world::kBlockCellsPerSection, 1);
+  regrown.set(0, 5); // materialise at 4 bits: 256 words
+  regrown.resize(16);
+  regrown.resize(64); // 4 words: a copy of the old 256 would run past it
+  CHECK(regrown.size() == 64);
+  CHECK(regrown[0] == 5);
+  for (std::size_t i = 16; i < 64; ++i)
+    CHECK(regrown[i] == 0);
+
   // Below the cutoff nothing changed: a section's 2048-byte light array is still
   // an ordinary heap block, which is why the release line separately reports what
   // the allocator gesture found.

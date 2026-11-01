@@ -405,7 +405,28 @@ def drain(bot, timeout=1.5):
     missing reply is judged against. The bots below start their readers so this
     is the queue path; without one, `drain_quiet` falls back to a full window.
     """
-    return wire_client.drain_quiet(bot, quiet=0.3, limit=timeout)
+    return wire_client.drain_quiet(bot, quiet=0.5, limit=timeout)
+
+
+def drain_reply(bot, pid, limit=8.0):
+    """Packets until `pid` arrives, plus the quiet window that follows it.
+
+    `drain`'s quiet gap is what ends a reply, and on a loaded machine the gap
+    between a container's open_screen and its content can be longer than that.
+    When the reply's first packet is known, waiting for *it* is the boundary;
+    the extra window after it collects the rest of the same reply (content,
+    slot updates) even when they trail by more than one quiet gap.
+    """
+    packets = []
+    deadline = time.time() + limit
+    while time.time() < deadline:
+        packets.extend(drain(bot, timeout=min(2.0, max(0.3, deadline - time.time()))))
+        if any(p == pid for p, _ in packets):
+            break
+    packets.extend(drain(bot, timeout=0.5))
+    return packets
+
+
 def find(packets, pid):
     for p, body in packets:
         if p == pid:
@@ -533,7 +554,7 @@ def main():
 
         # Right-click the chest: open_screen + the whole menu content.
         place(bot, 0, CHEST_Y, 0, 1, 2)
-        packets = drain(bot, 2.0)
+        packets = drain_reply(bot, CB_OPEN_SCREEN)
         opened = find(packets, CB_OPEN_SCREEN)
         assert opened is not None, f"no open_screen: {[(hex(p)) for p, _ in packets]}"
         window, menu_id, _ = parse_open_screen(opened)
@@ -564,7 +585,7 @@ def main():
             "a player-initiated close must not be echoed: "
             f"{[(hex(p)) for p, _ in packets]}")
         place(bot, 0, CHEST_Y, 0, 1, 3)
-        packets = drain(bot, 2.0)
+        packets = drain_reply(bot, CB_OPEN_SCREEN)
         opened = find(packets, CB_OPEN_SCREEN)
         assert opened is not None, "reopening the chest produced no open_screen"
         window, menu_id, _ = parse_open_screen(opened)
@@ -584,7 +605,7 @@ def main():
         # IndexOutOfBoundsException inside the packet handler that drops the
         # connection.
         give(bot, 36, ITEM_STONE, 64)
-        packets = drain(bot, 1.5)
+        packets = drain_reply(bot, CB_CONTAINER_SET_SLOT, limit=5.0)
         slot_upd = find(packets, CB_CONTAINER_SET_SLOT)
         assert slot_upd is not None, f"stone give produced no set_slot: {[(hex(p)) for p, _ in packets]}"
         uw, slot = slot_upd[0], None
@@ -606,7 +627,7 @@ def main():
             "a click on a window we already dropped must be ignored: "
             f"{[(hex(p)) for p, _ in packets]}")
         place(bot, 0, CHEST_Y, 0, 1, 4)
-        packets = drain(bot, 2.0)
+        packets = drain_reply(bot, CB_OPEN_SCREEN)
         opened = find(packets, CB_OPEN_SCREEN)
         assert opened is not None, "the chest must reopen after the creative write"
         window, _, _ = parse_open_screen(opened)
@@ -649,7 +670,7 @@ def main():
         seen_windows = []
         for n in range(30):
             place(bot, 0, CHEST_Y, 0, 1, 10 + n)
-            packets = drain(bot, 1.5)
+            packets = drain_reply(bot, CB_OPEN_SCREEN, limit=5.0)
             opened = find(packets, CB_OPEN_SCREEN)
             assert opened is not None, f"open #{n} produced no open_screen"
             window, menu_id, _ = parse_open_screen(opened)
@@ -677,13 +698,13 @@ def main():
         print("  waiting for an autosave so the column goes clean...")
         time.sleep(2.0)
         give(bot, 36, ITEM_DIRT, 64)
-        packets = drain(bot, 1.5)
+        packets = drain_reply(bot, CB_CONTAINER_SET_SLOT, limit=5.0)
         slot_upd = find(packets, CB_CONTAINER_SET_SLOT)
         assert slot_upd is not None, "second give produced no set_slot"
         assert slot_upd[0] == 0, "a creative slot write always answers on window 0"
         # Same as above: the write dropped our window, so reopen and click.
         place(bot, 0, CHEST_Y, 0, 1, 5)
-        packets = drain(bot, 2.0)
+        packets = drain_reply(bot, CB_OPEN_SCREEN)
         opened = find(packets, CB_OPEN_SCREEN)
         assert opened is not None, "the chest must reopen before the second click"
         window, _, _ = parse_open_screen(opened)
@@ -710,7 +731,7 @@ def main():
                  component_enchantments([(ENCH_PROTECTION, 4), (ENCH_UNBREAKING, 3)]),
                  component_trim(TRIM_MATERIAL_NETHERITE, TRIM_PATTERN_EYE))
         give(bot, 36, ITEM_IRON_CHESTPLATE, 1, *piece)
-        packets = drain(bot, 1.5)
+        packets = drain_reply(bot, CB_CONTAINER_SET_SLOT, limit=5.0)
         slot_upd = find(packets, CB_CONTAINER_SET_SLOT)
         assert slot_upd is not None, "the enchanted give produced no set_slot"
         # The echo is the *clientbound* form of the very same patch, so decoding
@@ -729,7 +750,7 @@ def main():
         # The write dropped our window, so reopen the chest and shift-click the
         # piece in: the chest takes it in its first empty slot, which is 2.
         place(bot, 0, CHEST_Y, 0, 1, 6)
-        packets = drain(bot, 2.0)
+        packets = drain_reply(bot, CB_OPEN_SCREEN)
         opened = find(packets, CB_OPEN_SCREEN)
         assert opened is not None, "the chest must reopen after the enchanted give"
         window, _, _ = parse_open_screen(opened)
@@ -756,7 +777,7 @@ def main():
                       "ambient": True, "show_particles": False, "show_icon": True,
                       "hidden": {"amplifier": 0, "duration": 60}}]),)
         give(bot, 36, ITEM_POTION, 1, *brew)
-        packets = drain(bot, 1.5)
+        packets = drain_reply(bot, CB_CONTAINER_SET_SLOT, limit=5.0)
         slot_upd = find(packets, CB_CONTAINER_SET_SLOT)
         assert slot_upd is not None, "the potion give produced no set_slot"
         _, i = rd_varint(slot_upd, 1)
@@ -772,7 +793,7 @@ def main():
         }, f"the potion give echoed {echoed}"
         print("  the potion echoed with its custom effect and its hidden layer")
         place(bot, 0, CHEST_Y, 0, 1, 7)
-        packets = drain(bot, 2.0)
+        packets = drain_reply(bot, CB_OPEN_SCREEN)
         opened = find(packets, CB_OPEN_SCREEN)
         assert opened is not None, "the chest must reopen after the potion give"
         window, _, _ = parse_open_screen(opened)
@@ -825,7 +846,7 @@ def main():
             time.sleep(0.06)
         drain(bot, 0.5)
         place(bot, 0, CHEST_Y, 0, 1, 3)
-        packets = drain(bot, 2.0)
+        packets = drain_reply(bot, CB_OPEN_SCREEN)
         assert find(packets, CB_OPEN_SCREEN) is not None, "the chest must reopen"
         print("  OK the chest reopened at home")
 
@@ -896,7 +917,7 @@ def main():
             # Place the *same* block state check: the chest is already there, so
             # just right-click it.
             place(bot2, 0, CHEST_Y, 0, 1, 1)
-            packets = drain(bot2, 2.0)
+            packets = drain_reply(bot2, CB_OPEN_SCREEN)
             opened = find(packets, CB_OPEN_SCREEN)
             assert opened is not None, "reopening the chest produced no open_screen"
             content = find(packets, CB_CONTAINER_SET_CONTENT)

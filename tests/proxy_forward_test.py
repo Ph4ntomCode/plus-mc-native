@@ -25,7 +25,9 @@ supply an identity the server would otherwise derive itself:
      arm's handshake is written in two pieces a few tens of milliseconds apart
      (a reader that assumes one read per handshake fails here), and the
      Velocity arm is answered by the proxy itself with a name that is not the
-     one Login Start carried.
+     one Login Start carried. Before either, the relay loop is checked on its
+     own: three echo sessions at once, both directions, plus one that closes
+     immediately, all through the one selector.
 
 Stops at Login Success, so it needs no client-config assets. Usage:
 
@@ -44,6 +46,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
 
@@ -222,6 +225,109 @@ def send_plugin_response(client, msg_id, success, data=b""):
     client.send(0x02, body)
 
 
+# --- the relay loop ----------------------------------------------------------
+
+def check_relay(relay_loops=1):
+    """Selector loops carry several sessions, both ways, independently.
+
+    A plain echo backend stands in for plusmc here: the subject is the proxy's
+    relay, not the protocol. Three sessions run at once through one proxy, each
+    pushing payloads several `recv` calls long and checking every byte returns;
+    a fourth joins and closes at once, which must not disturb the others (the
+    selector drops one pair, not the loop). Run once with one loop and once
+    with several, where the same traffic must still be exact and the pairs
+    must actually be spread over more than one loop.
+    """
+    backend = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    backend.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    backend.bind((HOST, 0))
+    backend.listen(8)
+    stop = threading.Event()
+    errors = []
+
+    def echo(conn):
+        try:
+            while True:
+                data = conn.recv(65536)
+                if not data:
+                    return
+                conn.sendall(data)
+        except OSError:
+            pass
+        finally:
+            conn.close()
+
+    def accept():
+        while not stop.is_set():
+            try:
+                conn, _ = backend.accept()
+            except OSError:
+                return
+            threading.Thread(target=echo, args=(conn,), daemon=True).start()
+
+    threading.Thread(target=accept, daemon=True).start()
+    proxy = proxy_live.Proxy((HOST, backend.getsockname()[1]), mode="bungeecord",
+                             uuid_hex=LEGACY_UUID_HEX, relay_loops=relay_loops)
+    port = proxy.start()
+
+    def exact(sock, count):
+        buf = bytearray()
+        while len(buf) < count:
+            chunk = sock.recv(count - len(buf))
+            if not chunk:
+                raise AssertionError("the relay closed a session early")
+            buf.extend(chunk)
+        return bytes(buf)
+
+    def session(index):
+        try:
+            sock = socket.create_connection((HOST, port), timeout=10)
+            sock.sendall(proxy_live.frame(
+                proxy_live.build_handshake(PROTO, f"echo-{index}", 25565, 2)))
+            # Backend -> client: the echo of the handshake the proxy wrote.
+            echoed = proxy_live.read_packet(sock)
+            assert echoed[:1] == b"\x00", "the echo backend's handshake came back mangled"
+            payload = bytes([index]) * (192 * 1024)
+            for _ in range(3):
+                sock.sendall(payload)
+                assert exact(sock, len(payload)) == payload, \
+                    f"session {index} got its bytes back corrupted"
+            sock.close()
+        except BaseException as exc:  # surfaced on the main thread
+            errors.append(exc)
+
+    def flash():
+        try:
+            sock = socket.create_connection((HOST, port), timeout=10)
+            sock.sendall(proxy_live.frame(
+                proxy_live.build_handshake(PROTO, "echo-flash", 25565, 2)))
+            sock.close()
+        except BaseException as exc:
+            errors.append(exc)
+
+    try:
+        threads = [threading.Thread(target=session, args=(i,)) for i in range(3)]
+        threads.append(threading.Thread(target=flash))
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=60)
+            assert not t.is_alive(), "the relay stalled"
+        if errors:
+            raise errors[0]
+        assert len(proxy._loops) == relay_loops
+        if relay_loops > 1:
+            used = sum(1 for loop in proxy._loops if loop.handoffs)
+            assert used >= 2, \
+                f"the {relay_loops}-loop proxy put the whole fleet on {used} loop(s)"
+    finally:
+        proxy.close()
+        stop.set()
+        backend.close()
+    print(f"live proxy: {relay_loops} selector loop(s) relayed three sessions both "
+          "ways; a fourth closing did not disturb them")
+
+
 def main() -> None:
     if BIN is None and not wire_client.replaying():
         print(f"Usage: {sys.argv[0]} /path/to/plusmc", file=sys.stderr)
@@ -318,6 +424,13 @@ def main() -> None:
         if wire_client.skip_server_check("the live-proxy arms (a second TCP hop)"):
             print("live proxy: skipped")
         else:
+            # The relay itself needs no server, and a broken one there would
+            # otherwise show up as a confusing login timeout in 4a/4b. The
+            # multi-loop arm is the layout the hop's p99 diagnosis says to
+            # measure from (docs/PHASE5.md §4); it must relay exactly here.
+            check_relay()
+            check_relay(relay_loops=3)
+
             # 4a. Legacy: the proxy's UUID wins, over a handshake the proxy
             # deliberately writes in two TCP segments (a reader that assumes one
             # read per handshake is caught here rather than excused).

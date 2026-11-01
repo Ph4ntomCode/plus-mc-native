@@ -1,22 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Minimal POSIX TCP plumbing for Phase 1 (Linux/macOS). Interim
+// Minimal TCP plumbing for Phase 1 (macOS, Linux, and Windows). Interim
 // thread-per-connection design; the plan targets an async reactor (io_uring /
 // kqueue / IOCP) before scale-out (docs/PLAN.md §6.2). The Connection API is
-// deliberately narrow so the reactor swap does not touch protocol code.
+// deliberately narrow so the reactor swap does not touch protocol code, and
+// net/socket_compat.h is the only place that knows a socket is not an `int`
+// everywhere.
 //
-// Shutdown uses a self-pipe: shutdown() writes a byte to wake the accept
-// thread out of select(), which is the portable way to interrupt a blocked
-// accept (calling shutdown()/close() on a listening socket from another
-// thread does NOT reliably wake accept()). fd ownership is split so no two
-// threads race on the same fd: the accept thread closes only wake_read_, and
-// shutdown() writes to then closes wake_write_ after joining.
+// Shutdown uses a wake pair: shutdown() writes a byte to wake the accept thread
+// out of select(), which is the portable way to interrupt a blocked accept
+// (calling shutdown()/close() on a listening socket from another thread does
+// NOT reliably wake accept()). On POSIX that pair is a pipe; on Windows it is a
+// connected loopback TCP pair (see socket_compat.h). Ownership is split so no
+// two threads race on the same handle: the accept thread closes only
+// wake_read_, and shutdown() writes to then closes wake_write_ after joining.
 #pragma once
 
-#if defined(_WIN32)
-#error "+MC Phase 1 networking is POSIX-only for now (Linux/macOS). Windows comes later."
-#endif
-
+#include <array>
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
@@ -26,6 +26,7 @@
 #include <thread>
 #include <unordered_set>
 
+#include "net/socket_compat.h"
 #include "net/stream.h"
 
 namespace mc::net {
@@ -38,7 +39,7 @@ public:
   // keep-alive cadence is longer, because a socket that times out before the
   // keep-alive does drops clients the keep-alive still considers alive.
   static constexpr int kDefaultReceiveTimeoutMs = 30000;
-  explicit Connection(int fd, int receive_timeout_ms = kDefaultReceiveTimeoutMs);
+  explicit Connection(socket_t fd, int receive_timeout_ms = kDefaultReceiveTimeoutMs);
   ~Connection();
   Connection(const Connection&) = delete;
   Connection& operator=(const Connection&) = delete;
@@ -58,13 +59,32 @@ public:
   bool write_all(const uint8_t* data, size_t n) override;
 
   void close();
-  int fd() const {
+  socket_t fd() const {
     return fd_;
   }
 
 private:
-  int fd_ = -1;
+  // Read-ahead buffer. Framing asks for a handful of bytes at a time — the
+  // frame length VarInt, the compressed `dataLength` VarInt, then the body in
+  // 16 KiB slices — so a raw `recv` per request cost up to five syscalls before
+  // the first body byte, per packet, and the same again inside the cipher (its
+  // CFB8 loop reads one byte per call). One `recv` of this size serves every
+  // request until the buffer drains, so a packet costs one syscall for its
+  // framing and one per body slice instead of ~7. Body reads of a buffer's
+  // size or larger still go straight to the caller's pointer: the copy is only
+  // paid where it buys something.
+  //
+  // One thread reads a connection (the session's), so this needs no lock; it
+  // sits beside `write_mu_` rather than in `Stream` because only a transport
+  // that owns a socket can refill it.
+  static constexpr size_t kReadBufferBytes = 16 * 1024;
+  bool fill_read_buffer();
+
+  socket_t fd_ = kInvalidSocket;
   std::mutex write_mu_;
+  std::array<uint8_t, kReadBufferBytes> read_buffer_{};
+  size_t read_pos_ = 0;
+  size_t read_len_ = 0;
 };
 
 // Accept loop. One handler call per accepted connection; each handler runs on
@@ -111,23 +131,23 @@ private:
 
   Options options_;
   uint16_t port_ = 0;
-  // Atomic: written by the accept thread (closed => -1) and read by shutdown()
-  // from another thread; a plain int here would be a data race.
-  std::atomic<int> listen_fd_{-1};
-  // Self-pipe wakeup (see header comment). Owned by the accept thread.
-  int wake_read_ = -1;
-  int wake_write_ = -1;
+  // Atomic: written by the accept thread (closed => kInvalidSocket) and read by
+  // shutdown() from another thread; a plain handle here would be a data race.
+  std::atomic<socket_t> listen_fd_{kInvalidSocket};
+  // Wake pair (see header comment). Owned by the accept thread.
+  socket_t wake_read_ = kInvalidSocket;
+  socket_t wake_write_ = kInvalidSocket;
   std::atomic<bool> running_{false};
   std::thread accept_thread_;
-  // The connections whose handler threads are still running, and the fds they
-  // own. Registration happens in the accept loop *before* the handler thread is
-  // spawned and the erase happens under the same mutex *as* the close, so an fd
-  // in this set is always an open fd owned by a live thread — shutdown() can
-  // safely force it closed and then wait for the set to empty. Guarded by
+  // The connections whose handler threads are still running, and the sockets
+  // they own. Registration happens in the accept loop *before* the handler thread is
+  // spawned and the erase happens under the same mutex *as* the close, so a
+  // socket in this set is always open and owned by a live thread — shutdown()
+  // can safely force it closed and then wait for the set to empty. Guarded by
   // conns_mu_ (which shutdown() also waits on, via conns_cv_).
   std::mutex conns_mu_;
   std::condition_variable conns_cv_;
-  std::unordered_set<int> live_conns_;
+  std::unordered_set<socket_t> live_conns_;
 };
 
 } // namespace mc::net

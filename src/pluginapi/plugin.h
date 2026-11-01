@@ -18,9 +18,12 @@
 //     server, before the first event is delivered.
 //   * `PMC_EVENT_TICK` and every scheduler callback run on the server's tick
 //     loop thread.
-//   * `PMC_EVENT_PLAYER_CHAT` and every command callback run on the *session*
-//     thread that owns the player's connection. Several players mean several
-//     threads: handlers for different players may run concurrently.
+//   * `PMC_EVENT_PLAYER_CHAT`, `PMC_EVENT_PLAYER_JOIN`,
+//     `PMC_EVENT_PLAYER_LEAVE`, `PMC_EVENT_BLOCK_PLACE`,
+//     `PMC_EVENT_BLOCK_BREAK`, `PMC_EVENT_ITEM_USE_ON` and every command
+//     callback run on the *session* thread that owns the player's connection.
+//     Several players mean several threads: handlers for different players
+//     may run concurrently.
 //   * `on_disable` and `on_unload` run on the main thread after the tick loop
 //     has stopped.
 //
@@ -70,7 +73,46 @@ enum pmc_event_type {
   // sender. Cancelable: setting `cancel` drops the broadcast (and the log line)
   // for everyone, which is how a plugin implements muted players or a chat
   // filter. A slash command never reaches this event: it is a command.
-  PMC_EVENT_PLAYER_CHAT = 10
+  PMC_EVENT_PLAYER_CHAT = 10,
+  // A player is in play: the join burst is done, the registry entry is live
+  // and the player can receive a reply. `player` is the name, `message` is null
+  // and `reply` answers the joining player. Not cancelable — the player is
+  // already in the world.
+  PMC_EVENT_PLAYER_JOIN = 11,
+  // A player has left: the registry entry is gone and the leave burst has been
+  // sent, so an accessor can no longer find them. `player` is the last known
+  // name, `message` and `reply` are null. Not cancelable. Fires only for a
+  // join the host announced.
+  PMC_EVENT_PLAYER_LEAVE = 12,
+  // A player is about to place a block. `player` is the placer, `reply` answers
+  // them, and the block fields describe the cell: `block` is the canonical
+  // state that would be placed, `previous` the state the cell holds now.
+  // Cancelable: setting `cancel` refuses the placement — the world is not
+  // written, the item is not consumed, the client is sent the cell's current
+  // state and the queued slot, and the handler may tell the player why through
+  // `reply`. Fired on the session thread, before the world write.
+  PMC_EVENT_BLOCK_PLACE = 20,
+  // A player is about to break a block. `player` is the breaker, `reply`
+  // answers them, `block` and `previous` are both the state being removed.
+  // Cancelable: setting `cancel` keeps the block (the client gets the state
+  // back) and skips the drops, stats, container spill and durability wear.
+  // Fired before any of those side effects, on the session thread. Only a
+  // completed player break reaches it; explosions, pistons and other
+  // engine-driven removals do not.
+  PMC_EVENT_BLOCK_BREAK = 21,
+  // A player is about to use an item on a block. Today that is a bucket
+  // (empty or filled) or flint and steel, which includes priming a TNT block;
+  // a block placement is `PMC_EVENT_BLOCK_PLACE` instead. `player` is the user,
+  // `reply` answers them, `item` is the held item's canonical name, and the
+  // block fields describe the clicked cell: `block` is its canonical state,
+  // `block_id` its engine state id (-1 when it has none), and `face` the
+  // clicked face (0 down, 1 up, 2 north, 3 south, 4 west, 5 east). `previous`
+  // is null. Cancelable: setting `cancel` skips the item's effect (no fluid
+  // moved, no TNT primed, no fire lit, no wear or stat), restores the clicked
+  // and target cells the client may have predicted, resends the used slot and
+  // acknowledges the sequence. Fired on the session thread, before the item's
+  // effect is attempted.
+  PMC_EVENT_ITEM_USE_ON = 30
 };
 
 typedef struct pmc_host pmc_host;
@@ -88,6 +130,26 @@ typedef struct pmc_event {
   const char* message;
   uint64_t tick;    // PMC_EVENT_TICK: the server's tick count
   pmc_reply* reply; // may be NULL; valid only during the handler
+
+  // ---- block and item-use events (appended; zero/null otherwise) -----------
+  // The cell a PMC_EVENT_BLOCK_PLACE / PMC_EVENT_BLOCK_BREAK / PMC_EVENT_ITEM_USE_ON
+  // is about, the canonical state name of the block
+  // being placed or broken (for item use, the clicked block's state), the
+  // state the cell held before a block action, and that block's engine state
+  // id (-1 when the name has no id). `block` and `previous` are host-owned
+  // strings valid only during the handler; copy them if a plugin needs them
+  // afterwards. `previous` is null for item use.
+  int32_t block_x, block_y, block_z;
+  const char* block;
+  const char* previous;
+  int32_t block_id;
+
+  // ---- PMC_EVENT_ITEM_USE_ON (appended; zero/null otherwise) ---------------
+  // The canonical name of the item in the hand that was used, and the clicked
+  // face (0 down, 1 up, 2 north, 3 south, 4 west, 5 east). `item` is a
+  // host-owned string valid only during the handler.
+  const char* item;
+  int32_t face;
 } pmc_event;
 
 typedef struct pmc_command {
@@ -105,9 +167,11 @@ typedef void (*pmc_task_fn)(void* plugin_data);
 
 // A player currently in play, as a *snapshot*: the fields are copied under the
 // host's own lock, so a player who leaves mid-read cannot dangle a pointer at
-// the plugin. `struct_size` is sizeof(pmc_player) as the plugin's header saw
-// it; the host fills only the bytes the caller declares.
-//
+// the plugin. Set `struct_size` to sizeof(pmc_player) before the call; the host
+// fills at most that many bytes and at most its own sizeof(pmc_player), then
+// sets `struct_size` to the number it filled. A caller built against a newer
+// header therefore sees a smaller value from an older host and must not read
+// the bytes past it.
 typedef struct pmc_player {
   uint32_t struct_size;
   char name[64]; // NUL-terminated, the server's spelling
@@ -116,7 +180,118 @@ typedef struct pmc_player {
   int gamemode;     // 0 survival, 1 creative, 2 adventure, 3 spectator
   float health;
   int32_t entity_id;
+  // Delta movement in blocks per tick, the same observed stance delta
+  // `pmc_entity` reports: the distance between the last two position packets
+  // divided by the ticks between them, 0 until the second packet and after a
+  // teleport. Appended after the original fields, so an older plugin's struct
+  // ends at `entity_id` and the host leaves the missing tail alone.
+  double vx, vy, vz;
 } pmc_player;
+
+// One live entity, as a *snapshot* handed to an `entities` visitor. Nothing
+// here is live: the id, type, position, health, motion and facing are copied
+// under the owning registry's lock before the callback runs, so an entity that
+// dies or walks during the visit cannot dangle a handle at the plugin. Strings
+// are NUL-terminated and truncated to fit.
+//
+typedef struct pmc_entity {
+  // The size of the snapshot the host filled: `entities` reports its own
+  // sizeof(pmc_entity) for the host-owned snapshot, and `entity_get` reports
+  // how many bytes it copied — smaller than the caller's declared size when
+  // the caller's header is newer than the host's. A caller built against a
+  // newer header must check this before reading fields the host may not have.
+  uint32_t struct_size;
+  int32_t entity_id;
+  // The minecraft:entity_type protocol id (`Add Entity`'s type varint).
+  int32_t type_id;
+  char type[64]; // registry name, e.g. "minecraft:zombie"
+  // The entity's display name: a mob's type name ("Zombie"), a player's name,
+  // an item entity's item name ("minecraft:stone"), and the type name for the
+  // rest.
+  char name[64];
+  double x, y, z;  // feet position, the same frame `pmc_player` uses
+  float health;    // 0 for an entity with no health pool
+  int32_t age;     // Entity.tickCount (0 where the engine does not track one)
+  // Delta movement in blocks per tick (Entity.getDeltaMovement). A player's is
+  // observed, not simulated: the stance delta between its last two position
+  // packets divided by the ticks between them, 0 until the second packet and
+  // after a teleport. An area-effect cloud has no motion of its own.
+  double vx, vy, vz;
+  // Look angles in degrees, the same convention `pmc_player` uses (yaw 0 faces
+  // +z, pitch positive down). 0 where the kind does not track rotation (drops,
+  // orbs, primed TNT, clouds). A mob carries yaw only, so its pitch is 0; an
+  // arrow or thrown potion reports the rotation its velocity implies, which is
+  // the same one its spawn packet uses.
+  float yaw, pitch;
+} pmc_entity;
+
+// Visits one entity. The pointer is valid only for the duration of the call;
+// copy what the plugin needs. An exception escaping it is caught by the host.
+typedef void (*pmc_entity_fn)(void* plugin_data, const pmc_entity* entity);
+
+// One player-inventory stack, as a snapshot (`pmc_host_api::inventory_get`).
+// `item` is the item registry id; 0 (minecraft:air) and count 0 mean empty.
+// Components are not exposed by ABI 1: `damage` is the durability the stack has
+// used, and enchantments/potion contents/trims are read-only engine state.
+typedef struct pmc_item {
+  uint32_t struct_size;
+  int32_t item;
+  int32_t count;
+  int32_t damage;
+  int32_t max_stack_size; // 0 when the slot is empty
+  char name[64];          // canonical name, "" when empty
+} pmc_item;
+
+// The result of an inventory accessor. The values are stable ABI: a plugin may
+// compare against them or against 0 for success.
+enum pmc_inventory_result {
+  PMC_INVENTORY_OK = 0,
+  // No player of that name is in play.
+  PMC_INVENTORY_NO_PLAYER = -1,
+  // The slot is outside the player inventory (0..40), `count` is negative or
+  // larger than the item's maximum stack size, or a `pmc_item`'s `struct_size`
+  // is smaller than this header's `sizeof(pmc_item)`.
+  PMC_INVENTORY_OUT_OF_RANGE = -2,
+  // The item name is not one the registry knows.
+  PMC_INVENTORY_UNKNOWN_ITEM = -3,
+  // The write could not be queued for the player's session.
+  PMC_INVENTORY_WRITE_FAILED = -4
+};
+
+// The result of an entity write (`pmc_host_api::entity_despawn`,
+// `entity_damage`, `entity_teleport`). The values are stable ABI.
+enum pmc_entity_result {
+  PMC_ENTITY_OK = 0,
+  // No live entity of that id is in the world (it died, was discarded, or the
+  // id was never handed out).
+  PMC_ENTITY_NOT_FOUND = -1,
+  // The write does not apply to that entity: a player cannot be despawned, and
+  // damage only lands on a living entity (a mob or a player), not on an item,
+  // orb, projectile, TNT or cloud.
+  PMC_ENTITY_UNSUPPORTED = -2,
+  // The arguments cannot be used: a non-positive or non-finite damage amount,
+  // or a non-finite teleport coordinate.
+  PMC_ENTITY_INVALID = -3,
+  // The write was well formed but the entity refused it — a hit inside the
+  // invulnerability window, or a player session that left before its queued
+  // write could be applied.
+  PMC_ENTITY_REFUSED = -4
+};
+
+// The result of a block write (`pmc_host_api::world_set_block`). The values are
+// stable ABI: a plugin may compare against them or against 0 for success.
+enum pmc_block_result {
+  PMC_BLOCK_OK = 0,
+  // The server has no world registered (the void mode before one is served).
+  PMC_BLOCK_NO_WORLD = -1,
+  // The position is outside the world's build limits.
+  PMC_BLOCK_OUT_OF_RANGE = -2,
+  // The state name is not a block state the registry knows, or names a
+  // property the block does not carry.
+  PMC_BLOCK_UNKNOWN_STATE = -3,
+  // The world refused the write (a column that could not be made resident).
+  PMC_BLOCK_WRITE_FAILED = -4
+};
 
 // The host table a plugin is given in `on_load`. Every function is safe to
 // call from the plugin's handlers.
@@ -162,10 +337,15 @@ typedef struct pmc_host_api {
   // ---- world & player accessors (ABI 1, appended) -------------------------
   //
   // A snapshot of a player currently in play, looked up by name
-  // (case-insensitive). `out->struct_size` must be at least
-  // `sizeof(pmc_player)` (a larger caller keeps its own value). Returns 0 on
-  // success, -1 when no such player is connected or the struct is too small.
-  // Safe from any handler thread; the answer is a copy, not a live handle.
+  // (case-insensitive). `out->struct_size` must cover the original
+  // `pmc_player` (through `entity_id`, trailing padding included) — a plugin
+  // built against the header before velocity was appended. A larger caller
+  // sets its own size and receives every field this host knows; on return
+  // `struct_size` is the number of bytes filled, so an older host is visible
+  // as a smaller value.
+  // Returns 0 on success, -1 when no such player is connected or the struct
+  // is too small. Safe from any handler thread; the answer is a copy, not a
+  // live handle.
   int (*player_get)(void* host, const char* name, pmc_player* out);
 
   // The canonical state name at a world position, e.g.
@@ -184,6 +364,115 @@ typedef struct pmc_host_api {
   // return values as `world_block`.
   int (*world_biome)(void* host, int32_t x, int32_t y, int32_t z, char* out,
                      uint32_t capacity);
+
+  // ---- world mutation (ABI 1, appended) -----------------------------------
+  // Set the block at a world position through the engine's own block-change
+  // path, the one `/setblock` uses in its default replace mode: the world
+  // state, every client that holds the chunk, the neighbour fan-out (leaves and
+  // fluids), the redstone graph and a new fire's scheduled clock all see the
+  // write. A plugin never pokes the column behind the engine's back. (The
+  // command's `destroy` drop and `keep` gate are policy, not the write path; a
+  // plugin that wants either reads the old block with `world_block` first.)
+  //
+  // `state` is a canonical block-state name in the form `world_block` returns,
+  // e.g. "minecraft:oak_stairs[facing=east,half=bottom]". A name without a
+  // namespace is taken as `minecraft:`, and omitted properties keep the
+  // block's default values. An unknown block or property is rejected rather
+  // than silently ignored. Returns an `enum pmc_block_result`; on success the
+  // write is already visible to a `world_block` call and queued to clients.
+  //
+  // The call is synchronous and runs on the calling handler's thread. It is
+  // safe from any handler thread; the engine serialises the world write
+  // itself. A plugin that writes many blocks should do so from a command or a
+  // scheduled task, not from a per-tick loop.
+  int (*world_set_block)(void* host, int32_t x, int32_t y, int32_t z, const char* state);
+
+  // ---- entity listing (ABI 1, appended) -----------------------------------
+  // Visit every entity currently in the world, once each: players, mobs,
+  // dropped items, experience orbs, primed TNT, arrows and thrown items, thrown
+  // potions and their area-effect clouds. The list is a snapshot assembled
+  // under each registry's own lock, so it is coherent per registry rather than
+  // across all of them — an entity that moves between two registries' reads is
+  // reported at its position when that registry was read. The visit runs on the
+  // calling thread; the host holds no lock while the callback runs, so the
+  // plugin may call any host function from it (including a write). Returns the
+  // number of entities visited, or -1 when the server has no world registered.
+  int (*entities)(void* host, pmc_entity_fn fn, void* plugin_data);
+
+  // ---- player inventory (ABI 1, appended) ---------------------------------
+  // A copy of one slot of a player's inventory. Slots are the player inventory's
+  // own numbering: 0..8 hotbar, 9..35 main, 36..39 armour (feet, legs, chest,
+  // head), 40 offhand. Note this is *not* the menu numbering the wire uses
+  // (inventory.h documents both). `out->struct_size` must be at least
+  // `sizeof(pmc_item)` or the call answers `PMC_INVENTORY_OUT_OF_RANGE`; every
+  // field of the struct is filled, and an empty slot
+  // answers `PMC_INVENTORY_OK` with `item`/`count` zero. The answer is the
+  // snapshot the player's session published on its last processed packet, the
+  // same freshness `player_get`'s position has, because the live inventory
+  // belongs to that session's thread.
+  int (*inventory_get)(void* host, const char* player, int32_t slot, pmc_item* out);
+
+  // Queue a write to one slot of a player's inventory, by item name (the same
+  // `minecraft:`-optional form `world_set_block` takes). `count` 0 clears the
+  // slot; otherwise `count` is 1..the item's maximum stack size. The write is
+  // applied by the target player's own session on its next tick, through the
+  // same path a menu click takes: the stack moves, the menu revision advances
+  // and the client is sent the slot. When the open menu does not show the slot
+  // (armour or the offhand under a crafting table), the open menu is resynced
+  // and the equipment relay carries an armour or hand change to the other
+  // players. A plugin therefore sees
+  // `PMC_INVENTORY_OK` for a *queued* write, not a completed one; the player's
+  // next `inventory_get` reflects it. Returns an `enum pmc_inventory_result`.
+  int (*inventory_set)(void* host, const char* player, int32_t slot, const char* item,
+                       int32_t count);
+
+  // ---- entity writes (ABI 1, appended) ------------------------------------
+  // Discard one entity by id: `Entity.discard` rather than a death, so there is
+  // no death event, no loot and no experience — the entity leaves the world's
+  // registry immediately, and every client tracking it is sent Remove Entities
+  // in the same call. The tracking relationship ends with it. Players cannot be
+  // despawned (`PMC_ENTITY_UNSUPPORTED`); every other entity the `entities`
+  // listing reports can. Returns an `enum pmc_entity_result`.
+  int (*entity_despawn)(void* host, int32_t entity_id);
+
+  // Damage one living entity by id, through the engine's own hurt path: a mob's
+  // hit lands synchronously under the registry lock and its viewers are sent the
+  // damage event, the hurt animation and its new health; a lethal hit leaves the
+  // death to the world tick, exactly as a sword hit does, so the death event,
+  // the drops and the experience still arrive from the tick that runs the kill.
+  // A player's health belongs to their own session thread, so that half is
+  // *queued* (the same queue `/damage <player> <amount>` uses) and the call
+  // reports `PMC_ENTITY_OK` for an accepted hit, not a completed one. `amount`
+  // must be positive and finite. Returns an `enum pmc_entity_result`.
+  int (*entity_damage)(void* host, int32_t entity_id, float amount);
+
+  // Move one entity by id to a position, zeroing its velocity: the engine's
+  // teleport path, not a raw field poke. The position is written under the
+  // owning registry's lock and every client tracking the entity is sent the
+  // authoritative position sync in the same call (tracking is re-evaluated on
+  // the next tick's sweep, which pairs or drops viewers the move crossed). A
+  // player is moved by their own session on its next tick, through the same
+  // queued action `/tp <player> <x> <y> <z>` uses; the call reports
+  // `PMC_ENTITY_OK` for an accepted move, not a completed one. Returns an
+  // `enum pmc_entity_result`.
+  int (*entity_teleport)(void* host, int32_t entity_id, double x, double y, double z);
+
+  // ---- entity lookup (ABI 1, appended) ------------------------------------
+  // A snapshot of one live entity by id, the single-entity counterpart of
+  // `entities`: the same `pmc_entity` fields, taken under the owning registry's
+  // lock, so the answer cannot dangle. `out->struct_size` must be at least the
+  // original fields through `age`; a caller built against an older header sets
+  // its smaller struct and receives that prefix, while a caller built against
+  // this header sets `sizeof(pmc_entity)` and also receives velocity and
+  // facing. The host copies at most the bytes the caller declares and at most
+  // its own sizeof(pmc_entity), then sets `struct_size` to the number filled,
+  // so a newer caller can tell that an older host stopped short. Returns
+  // `PMC_ENTITY_OK`, `PMC_ENTITY_NOT_FOUND` when no
+  // live entity has that id (it died, was discarded, or never existed),
+  // `PMC_ENTITY_INVALID` for a non-positive id or a struct that is too small,
+  // and `PMC_ENTITY_UNSUPPORTED` when the host has no engine behind it. The
+  // lookup is one registry read, not a walk of the whole `entities` listing.
+  int (*entity_get)(void* host, int32_t entity_id, pmc_entity* out);
 } pmc_host_api;
 
 // What a plugin exports. Fill this in and export `pmc_plugin_entry`; the host

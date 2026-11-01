@@ -197,7 +197,7 @@ def start(binary, data_root, world_dir, extra=(), env=None, log_path=None):
         fd, log_path = tempfile.mkstemp(prefix="plusmc-backup-log-", suffix=".txt")
         os.close(fd)
     with open(log_path, "wb") as log:
-        proc = subprocess.Popen(server_args(binary, data_root, world_dir, extra), stdout=log,
+        proc = wire_client.start_process(server_args(binary, data_root, world_dir, extra), stdout=log,
                                 stderr=subprocess.STDOUT, env=wire_client.server_env(env))
     return proc, wait_for_port(log_path, proc), log_path
 
@@ -219,7 +219,7 @@ def run_expecting_failure(binary, data_root, world_dir, extra, env):
     fd, log_path = tempfile.mkstemp(prefix="plusmc-backup-log-", suffix=".txt")
     os.close(fd)
     with open(log_path, "wb") as log:
-        proc = subprocess.Popen(server_args(binary, data_root, world_dir, extra), stdout=log,
+        proc = wire_client.start_process(server_args(binary, data_root, world_dir, extra), stdout=log,
                                 stderr=subprocess.STDOUT, env=wire_client.server_env(env))
     try:
         code = proc.wait(timeout=30)

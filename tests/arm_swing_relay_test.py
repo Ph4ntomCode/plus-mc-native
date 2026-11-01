@@ -49,7 +49,7 @@ PLAYER_B = "SwingB"
 
 # Clientbound packet ids.
 CB_ADD_ENTITY = 0x01
-CB_ANIMATE = 0x03
+CB_ANIMATE = 0x02
 CB_KEEP_ALIVE = 0x2C
 CB_REMOVE_ENTITIES = 0x4D
 

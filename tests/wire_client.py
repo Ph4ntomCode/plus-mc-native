@@ -62,6 +62,7 @@ import io
 import json
 import os
 import queue
+import signal
 import socket
 import struct
 import subprocess
@@ -1374,6 +1375,46 @@ def server_env(env):
     return env
 
 
+class ServerProcess(subprocess.Popen):
+    """A plusmc process whose `terminate()` is a clean shutdown on every platform.
+
+    On POSIX `Popen.terminate()` sends SIGTERM and the server drains sessions,
+    saves, and exits 0. Windows has no SIGTERM delivery: `Popen.terminate()`
+    calls `TerminateProcess`, which the server cannot intercept, so a test that
+    used it would see exit code 1 and an unsaved world. The equivalent is a
+    console control event, and CTRL_BREAK_EVENT is the one that can be aimed at
+    a single process group (`CTRL_C_EVENT` is delivered to every process on the
+    console, including the test itself). The child must therefore be started
+    with CREATE_NEW_PROCESS_GROUP; `start_process` adds it.
+
+    Several tests name `signal.SIGTERM` directly, so `send_signal` maps that to
+    the same event. Every other signal goes to `Popen` unchanged.
+    """
+
+    def terminate(self):
+        if os.name == "nt":
+            self.send_signal(signal.CTRL_BREAK_EVENT)
+            return
+        super().terminate()
+
+    def send_signal(self, sig):
+        if os.name == "nt" and sig == signal.SIGTERM:
+            sig = signal.CTRL_BREAK_EVENT
+        super().send_signal(sig)
+
+
+def start_process(args, **popen_kwargs):
+    """`ServerProcess` with the process-group flag its Windows shutdown needs.
+
+    Use this instead of `subprocess.Popen` for a plusmc process that a test
+    stops itself. Tests that call `start_server` get it automatically.
+    """
+    if os.name == "nt":
+        popen_kwargs["creationflags"] = (
+            popen_kwargs.get("creationflags", 0) | subprocess.CREATE_NEW_PROCESS_GROUP)
+    return ServerProcess(args, **popen_kwargs)
+
+
 def start_server(args, wait_listening, env=None, **popen_kwargs):
     """`(proc, port)` for a test's server: a real plusmc, or a stand-in when
     this run is replaying a transcript.
@@ -1395,9 +1436,9 @@ def start_server(args, wait_listening, env=None, **popen_kwargs):
         print(f"[replay] no server will start; replaying {replay_path()}",
               file=sys.stderr, flush=True)
         return NoServer(), 0
-    proc = subprocess.Popen(args, stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT, env=server_env(env),
-                            **popen_kwargs)
+    proc = start_process(args, stdout=subprocess.PIPE,
+                         stderr=subprocess.STDOUT, env=server_env(env),
+                         **popen_kwargs)
     return proc, wait_listening(proc)
 
 

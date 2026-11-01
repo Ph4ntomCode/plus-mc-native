@@ -32,7 +32,8 @@ living-entity dimension reads `living_entity_table.h` against the game's own
 say so on its own row rather than hiding the gap inside an average. The row's
 note then distinguishes a registry carried *and applied* (the ore, scattered-ore,
 block-column, monster-room, freeze-top-layer, seagrass and fallen-tree features)
-from one carried but not yet applied (structure pieces).
+from one carried but not yet applied (the structure pieces beyond the shipwreck
+kinds, which are applied).
 
 There is no canonical way to fold named categories into one percentage, so the
 ledger reports two and refuses to pretend either is *the* number:

@@ -13,18 +13,32 @@ light can reach) and the column's interior:
     python3 bench/seam_track.py --save           # run and keep a new baseline
     python3 bench/seam_track.py --seeds 42,7 --radius 1
     python3 bench/seam_track.py --against bench/baseline/<record>.json
+    python3 bench/seam_track.py --measurement /tmp/seam-arm64.json \
+        --against bench/baseline/<record>.json --fail-on-change
+
+The last form compares a probe JSON another machine produced instead of running
+the binary here — what `tools/check_light_seam_linux.sh` uses for its container
+legs, where the probe runs under a Linux gcc (native on x86_64, qemu-emulated on
+aarch64) and this tool only has to hold the pin. The file may be the probe's own
+output or a saved record (its `measurement` is unwrapped either way); a file that
+is not a measurement is refused rather than compared as an empty one.
 
 The probe itself exits 1 on a structural violation (a generated column without
 light, a run in which generation and the engine agree on every cell, a
 disagreement above the surface, a brighter cell off the border, invented block
 light), so a broken approximation still fails here. The counts are *not* held
 fixed: a deliberate generator change moves them, and the comparison shows where.
-`--fail-on-change` makes any moved total fail the run, for a caller that wants the
-record treated as a strict pin — which is how `.github/workflows/ci.yml` runs it,
+`--fail-on-change` makes any moved total fail the run — the two layer aggregates
+and each seed's own split, because a change that moves one seed up and another
+down by the same amount leaves the aggregates equal — for a caller that wants the
+record treated as a strict pin, which is how `.github/workflows/ci.yml` runs it,
 against an explicit record rather than whatever is newest.
 
 The record's counts are machine-independent (they are light levels, not timings);
-the `machine`/`generated` fields are provenance, not part of the comparison.
+the `machine`/`generated` fields are provenance, not part of the comparison. That
+is measured, not assumed: the 22 Oct record re-ran on Linux x86_64 (gcc 13.3)
+field for field once `WgPerlinNoise` owned its amplitudes (docs/PHASE5.md's
+platform check).
 """
 
 import argparse
@@ -88,6 +102,28 @@ def newest_baseline(except_path=None):
     records = sorted(BASELINE_DIR.glob("*light-seam*.json"))
     records = [r for r in records if except_path is None or r.resolve() != pathlib.Path(except_path).resolve()]
     return records[-1] if records else None
+
+
+def load_measurement(path):
+    """A measurement written by `plusmc-light-seam --json`, or a saved record.
+
+    The probe writes the measurement itself (`kind: light-seam`); a record wraps
+the same object under `measurement`. Anything else — junk, a column-digest
+    record, an empty object — is refused here, so the comparison below cannot
+    report agreement with a file that never held a tally.
+    """
+    if not path.is_file():
+        sys.exit(f"no measurement at {path}")
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError) as exc:
+        sys.exit(f"{path} is not readable JSON: {exc}")
+    measurement = as_measure(data)
+    if not isinstance(measurement, dict) or not isinstance(measurement.get("sky"), dict) \
+            or not isinstance(measurement.get("block"), dict) \
+            or not isinstance(measurement.get("columns"), int):
+        sys.exit(f"{path} is not a light-seam measurement (no sky/block tallies)")
+    return measurement
 
 
 def measure(binary, seeds, radius, chunks):
@@ -200,11 +236,18 @@ def compare(new, old, old_path, fail_on_change):
                 break
     if moved_seeds:
         print(f"  seeds whose counts moved: {', '.join(str(s) for s in moved_seeds)}")
-    if changed == 0 and not shape_moved:
+    # A per-seed split that moves while the aggregate holds is still drift, and
+    # the record stores both: a change that moves one seed up and another down by
+    # the same amount leaves every aggregate field equal, so a pin that watched
+    # only those would pass it. The strict mode has to cover the seeds too.
+    if changed == 0 and not shape_moved and not moved_seeds:
         print("  no total moved")
     elif fail_on_change:
         if changed != 0:
             sys.exit(f"{changed} tally field(s) moved")
+        if moved_seeds:
+            seeds = ", ".join(str(s) for s in moved_seeds)
+            sys.exit(f"{len(moved_seeds)} seed column split(s) moved: {seeds}")
         sys.exit("the run covers a different set of columns than the record")
 
 
@@ -216,6 +259,8 @@ def main():
     parser.add_argument("--radius", type=int, default=2,
                         help="chunk grid radius per seed (default: 2, a 5x5 grid)")
     parser.add_argument("--chunks", help="explicit 'x,z;x,z' list instead of a grid")
+    parser.add_argument("--measurement",
+                        help="compare this probe JSON instead of running the binary")
     parser.add_argument("--save", action="store_true", help="keep this run as a baseline")
     parser.add_argument("--against", help="compare with this record (default: the newest)")
     parser.add_argument("--no-compare", action="store_true", help="only measure")
@@ -224,11 +269,19 @@ def main():
                              "covers different columns than the record")
     args = parser.parse_args()
 
-    binary = find_binary(args.binary)
-    measurement = measure(binary, args.seeds, args.radius, args.chunks)
+    if args.measurement:
+        if args.binary:
+            sys.exit("--measurement and --binary are alternatives")
+        measurement = load_measurement(pathlib.Path(args.measurement))
+        print(f"measurement: {args.measurement}")
+    else:
+        binary = find_binary(args.binary)
+        measurement = measure(binary, args.seeds, args.radius, args.chunks)
     saved_path = None
     if args.save:
-        record = record_for(measurement, f"seam_track.py --seeds {args.seeds} --radius {args.radius}")
+        note = (f"measurement from {args.measurement}" if args.measurement
+                else f"seam_track.py --seeds {args.seeds} --radius {args.radius}")
+        record = record_for(measurement, note)
         saved_path = save(record)
         print(f"baseline: {saved_path}")
 

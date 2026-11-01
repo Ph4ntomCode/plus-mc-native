@@ -85,7 +85,10 @@ scale, vanilla fidelity, and plugin compatibility, the way PumpkinMC is in Rust 
 > chunks against the game's own post-carver dumps block for block (state names
 > and properties), with heightmaps, per-cell biomes and light included — the
 > test asks the same binary for that carved arm (`PLUSMC_WORLDGEN_STAGE=carved`)
-> because this port's decoration stream is its own. Structures are not applied —
+> because this port's decoration stream is its own. The shipwreck, swamp-hut,
+> igloo, buried-treasure, desert-pyramid, jungle-temple, ocean-ruin,
+> ruined-portal, village, mineshaft, stronghold, ocean-monument and
+> woodland-mansion pieces are applied; the remaining jigsaw kinds are not —
 > `docs/WORLDGEN_PARITY.md`.
 > **Villagers and trading** (the merchant screen end to end), **statistics and
 > scoreboards**, and **advancements** followed — every one of the pack's 1,688
@@ -110,7 +113,7 @@ scale, vanilla fidelity, and plugin compatibility, the way PumpkinMC is in Rust 
 > however little it says afterwards. Dropped items are now
 > **real entities** — gravity, merge, lifetime and pickup, with the pickup
 > packet and menu resync on collection (`ctest -R item-entity` /
-> `-R item-pickup-wire`). The full suite is **128 tests** under `ctest -j4`
+> `-R item-pickup-wire`). The full suite is **134 tests** under `ctest -j4`
 > (the tests are green; the long ones are serialised against the load flake
 > recorded below), once the wire tests stop borrowing the box's clock: their servers start
 > **mob-free by default** (only the test whose *subject* is natural spawning opts
@@ -118,17 +121,21 @@ scale, vanilla fidelity, and plugin compatibility, the way PumpkinMC is in Rust 
 > than a tight window. Eight tests are `RUN_SERIAL` now — `perf-gate`,
 > `perf-gate-loaded`, `join-online`, `tier-a-gate`, `tier-b-gate`,
 > `breeding-wire`, `projectile-wire` and `breeding-scene-soak` — so the other
-> 120 still run four at a time. `breeding-scene-soak` is the short soak behind
+> rest still run four at a time. `breeding-scene-soak` is the short soak behind
 > `breeding-wire`'s birth scene: it reports how often a freshly summoned pair
 > strolls outside the eight-block partner range (one trial in ten, at the
 > strolling window the test's gate steps take) and fails only when a pair that
 > stayed inside it did not breed, or when any mob's feet are off the corridor's
 > floor. That second check is the scene's containment, and it is structural: a
-> two-block rim is not climbable (a jump peaks under one block), so the one way
-> onto it is a summon whose two-block ring lands in the rim column and whose
-> unstuck lift stands the cow on top — `summon_cow_pair` now summons from the
-> corridor's centre and asserts both landings, and six twenty-second strolls
-> were measured with every cow's feet at 64.00 throughout.
+> two-block rim is not climbable (a jump peaks under one block), and the one way
+> onto it — a summon whose two-block ring lands in the rim column and whose
+> unstuck pass used to stand the cow on the rim's top — is closed at the root:
+> `mob_place` now nudges a blocked summon to the nearest supported free cell on
+> its own level, so the same summon lands on the corridor floor. The soak proves
+> it on the wire before its trials (a summon from x = 10.5 puts one cow at
+> x = 12.5 inside the wall and reads both back at 11.5 and 8.5, feet 64.00),
+> `test_place_nudges_a_mob_off_a_rim` pins the unit case, and
+> `test_pen_rim_is_not_climbable` walks six cows against the rim for 2400 ticks.
 > `tier-a-gate`'s drop step also had to stop assuming the served world has a
 > floor: an item entity let go over nothing falls out of the pickup area for
 > good, so the gate now lays the ground its drop lands on.
@@ -164,8 +171,8 @@ scale, vanilla fidelity, and plugin compatibility, the way PumpkinMC is in Rust 
 > phase's ≥90% target. The generator's feature/carver/structure registries are
 > now carried (226 configured features plus 16 inline selector definitions, 262
 > placed features, 4 carvers, 54 structures/sets) and **every configured feature
-> kind except the two template-based fossils** is applied
-> (`ctest -R worldgen-feature`, 366 checks — the monster room is pinned by the two
+> kind** is applied
+> (`ctest -R worldgen-feature`, 2118 checks — the monster room is pinned by the two
 > seed-42 chunks it actually builds in and is one of the two applied kinds whose
 > config is empty, the freeze-top-layer kind is pinned by a snowy-plains and a
 > frozen-ocean chunk plus a constructed column for the `snowy=true` write that no
@@ -176,13 +183,79 @@ scale, vanilla fidelity, and plugin compatibility, the way PumpkinMC is in Rust 
 > chunk the stage is fed has no surface layer and its `would_survive` placement
 > needs soil (the kind also brings the first two tree decorators, the stump's
 > `trunk_vine` and the logs' `attached_to_logs`), the ice spike on a constructed
-> `ice_spikes` chunk, and the geode on a generated chunk advanced to its 1-in-24
+> `ice_spikes` chunk, the geode on a generated chunk advanced to its 1-in-24
 > rarity draw and checked for its four materials, its air core and its layer
-> adjacency; the stage's decoration output for six chunks is compared
+> adjacency, and the fossil kind on a constructed desert column against the
+> 26.2 server's own template-transform table (both processor passes, the
+> protected-block gate and the empty-corner rejection included); the stage's
+> decoration output for six chunks is compared
 > cell for cell against a checked-in golden dump of this port's own stream, since
-> that stream is not vanilla's); the remaining capability gap is the two fossil
-> features and the *application* of the structure pieces, named row by row in
-> the ledger.
+> that stream is not vanilla's); the remaining capability gap is the
+> *application* of the other structure kinds: every set's placement config,
+> candidate-chunk math, frequency gate, exclusion zone, resolved biome sets, the
+> start-chunk biome test (`Structure.isValidBiome`) and the stronghold ring list
+> are carried and pinned (`world/worldgen_structure.cpp`) — the gate's four
+> reducers against the server's own over three seeds, the zone against the
+> server's own `isStructureChunk` over three 320 x 320-chunk grids, the 294
+> resolved biome names against the pack's `HolderSet`s, and 128 stronghold starts
+> per seed against the server's cold `RTree` — and the **shipwreck pieces are
+> built and applied** (`world/worldgen_structure_piece.cpp`): the twenty
+> `structure/shipwreck/*.nbt` templates and their eight material palettes, the
+> weighted member pick, rotation pivot and both placement-height rules, and the
+> chunk-crossing writer, pinned against the server's own starts and by a golden
+> digest of seed 42's six-chunk hull. The hand-coded **swamp hut** followed
+> (`ctest -R worldgen-structure`, now 962 checks): its start, its
+> `updateAverageGroundHeight` average, the `getWorldX`/`getWorldZ` orientation
+> transform, and the `Mirror.LEFT_RIGHT` then `Rotation.CLOCKWISE_90` state
+> transform, with the four orientations' 133 changed cells pinned by a digest
+> from the server's own `SwampHutPiece.postProcess`. Then came the **igloo** —
+> its three templates, 50% laboratory stack, per-piece surface snap and
+> `structure_block` marker air write, pinned by per-chunk digests from the
+> server's own `IglooPiece.postProcess` — and **buried treasure**, the
+> ocean-floor scan, the eight surrounding sand/stone writes and the chest
+> (5- and 468/35-cell digests). Structure **loot** follows those pieces: all 71
+> vanilla structure container tables (56 chests, 3 dispensers, 6 archaeology,
+> 1 pot, 5 spawners) are generated into `world/worldgen_loot_table.h`,
+> `world/worldgen_loot.cpp` resolves pools, nested tables, counts, damage,
+> potions, stew effects and enchantments deterministically, and shipwreck,
+> igloo, buried-treasure and monster-room chests carry their concrete `Items`
+> plus the monster room's spawner `SpawnData` (6,160 checks in 0.9 s under
+> `ctest -R worldgen-loot`). The desert pyramid and jungle temple are both
+> applied: the pyramid's 21 x 21 box crosses four chunks and pins its four
+> orientations' per-chunk counts and digests from the server's own
+> `DesertPyramidPiece.postProcess` and `afterPlace`, while the temple pins its
+> selector stream and chest facings. Ocean ruins, ruined portals and jigsaw
+> villages are applied too. **Mineshafts** are the newest piece: the set's
+> weighted normal/mesa pick with its retry, the room and its recursive
+> corridors/crossings/stairs (176 and 123 pieces on two seed-42 starts), the
+> identity/oriented writers with supports, cobwebs, rails and cave-spider
+> spawners, and a chest block standing in for each `chest_minecart` with the
+> cart's own `chests/abandoned_mineshaft` draw. The parity probe pins 121 normal
+> and 90 mesa target chunks, five spawners, four chests and all 187 gate-passing
+> starts; the scan caught `WgGeneratedHeights` reading the surface stage where
+> `getBaseHeight` reads the noise column, now fixed. **Strongholds** followed:
+> the concentric-ring start's retry loop and weighted room assembly (97 pieces
+> for seed 42's first ring chunk), the portal room with its silverfish spawner
+> and eye frames, the library's two loot chests, and the shape-aware chest
+> reorientation; `StrongholdProbe.java` pins all 63 chunks the inflated start
+> box touches (31,595 changed rows), and the bulk comparison caught two state
+> bugs (water/lava missing `level=0`, slabs counted as solid). **Ocean
+> monuments** followed: the 59-cube surrounding-biome check and ocean-floor
+> stub, the 49-room graph's source/core claims, shuffle and door-closing pass,
+> and all twelve piece kinds — the building's water shell, wings, arches,
+> walls, roof and pillar grid, the room and wing writers, and the penthouse's
+> sponge cells — from one shared positional stream in vanilla's child order.
+> `OceanMonumentProbe.java` pins a 32-child, 49-room start and all 16 chunks
+> the 58 x 58 building touches (103,770 changed rows); seeds 44, 45 and 57 pin
+> the south, west and east orientations. **Woodland mansions** followed: the
+> 73 `woodland_mansion/*.nbt` templates through the generated room grid and
+> placer, all four start rotations, the chest-marker and structure-block
+> rules, and `afterPlace`'s cobblestone foundation. Seed 42's first start
+> `(-49, -1559)` has 514 pieces and start digest `12291287715087390869`;
+> `WoodlandMansionProbe.java` pins all 30 chunks the box touches (47,955
+> changed rows, combined digest `11842314630865678230`), and three more starts
+> pin rotations 0, 1 and 3 with a representative chunk each. The remaining
+> jigsaw kinds still carry registries only.
 > A player's **armour wears out**: `Player.hurtArmor` ->
 > `LivingEntity.doHurtEquipment` is applied on the damage that landed (the
 > pre-armour step, the invulnerability window included), and the item table now
@@ -239,13 +312,15 @@ scale, vanilla fidelity, and plugin compatibility, the way PumpkinMC is in Rust 
 > The tick simulates in **tick regions** (`src/sim/region_scheduler.{h,cpp}`): a
 > region is a square of chunks (`PLUSMC_TICK_REGIONS`, 8 = 128x128 blocks by
 > default) and each region's scheduled block ticks, fluid ticks, random-tick and
-> precipitation samples and mob slice run on one of `PLUSMC_TICK_THREADS` lanes,
-> with the region-to-lane split static (region `i` runs on lane `i % lanes`) and
-> every region's RNG seeded from `(region, tick)` — so the lane count changes
-> what runs at once and nothing else. What crosses a region is deferred and
-> applied in order: scheduled ticks go to the next tick's queue, births/deaths/
-> despawns through a serial merge in region order. `PLUSMC_TICK_REGIONS=0` is the
-> pre-slice serial tick arm, and `ctest -R region-scheduler` pins the contract.
+> precipitation samples, light relights, mob slice and entity slices (orbs,
+> dropped stacks, potions and clouds, arrows, primed TNT) run on one of
+> `PLUSMC_TICK_THREADS` lanes, with the region-to-lane split static (region `i`
+> runs on lane `i % lanes`) and every region's RNG seeded from `(region, tick)` —
+> so the lane count changes what runs at once and nothing else. What crosses a
+> region is deferred and applied in order: scheduled ticks go to the next tick's
+> queue, births/deaths/despawns/impacts through a serial merge in region order.
+> `PLUSMC_TICK_REGIONS=0` is the pre-slice serial tick arm, and
+> `ctest -R 'region-scheduler|region-entities'` pins the contract and the slicer.
 > `ctest -R region_tick` pins the drain that contract governs — which entries a
 > tick drains, the canonical `(region, position)` order they are sorted into and
 > the range each region is handed, row for row — and measures the lane count's
@@ -279,12 +354,40 @@ scale, vanilla fidelity, and plugin compatibility, the way PumpkinMC is in Rust 
 > **Phase 6 (native plugin API) has started:** the first working slice is the ABI
 > and the loader — `src/pluginapi/plugin.h` (a versioned C ABI with a
 > `struct_size` rule for additive growth, so a plugin binary compiles once), a
-> `+mc-plugin.toml` manifest, `--plugins <dir>`, a cancelable chat event, a
-> command registry that never shadows a built-in, a tick scheduler, and
-> read-only player/world accessors (a player snapshot and the canonical
-> block/biome at a position, each a copy rather than a live handle) — with the
-> checked-in example plugin (`examples/greeter`) driven end to end over the wire
-> by `ctest -R plugin-load`, including a read of a real `--worldgen` column.
+> `+mc-plugin.toml` manifest, `--plugins <dir>`, a cancelable chat event, player
+> join/leave events (join carries a reply handle for the joining player; neither
+> is cancelable), cancelable block place/break events (the cell, the state being
+> placed or broken and the state it replaces; a veto restores the client's
+> predicted block and slot), a cancelable item-use event (a bucket or flint and
+> steel, including TNT priming, with the item, clicked cell and face; a veto
+> restores the predicted cells and the used slot), a command registry that never
+> shadows a built-in, a
+> tick scheduler, read-only
+> player/world accessors (a player snapshot and the canonical block/biome at a
+> position, each a copy rather than a live handle), an authoritative block
+> writer (`world_set_block` runs the engine's own `/setblock` path, so clients,
+> neighbours and redstone all see it), an entity listing (`entities` visits
+> players, mobs, drops, orbs and projectiles) with a by-id lookup
+> (`entity_get` copies one entity's snapshot, position, velocity and facing
+> included, without walking the listing), player-inventory accessors
+> (`inventory_get` reads a published slot snapshot; `inventory_set` queues the
+> write for the owning session, which moves the menu revision and sends the
+> client's slot), and entity writes (`entity_despawn` discards a non-player
+> entity and sends its viewers Remove Entities; `entity_damage` runs the mob
+> hurt path and queues a player's hit; `entity_teleport` moves an entity and
+> sends the authoritative position sync) — with the checked-in example plugin
+> (`examples/greeter`) driven end to end over the wire by
+> `ctest -R plugin-load`, including readback of a real `--worldgen` column, the
+> two `block_update` packets a plugin write produces, a listed mob, the
+> `container_set_slot` an inventory write reaches the client with, one entity's
+> by-id snapshot with its velocity and facing, the damage/hurt/health,
+> position-sync and Remove Entities packets an entity write produces, the death
+> event, loot and experience a lethal hit leaves to the world tick, a real
+> placement and dig with one allowed and one denied of each through
+> `/blockguard`, a real bucket pickup and filled-bucket placement and a denied
+> and allowed TNT priming through `/itemguard`, the join welcome and leave log,
+> and the ABI fixtures for the pre-velocity snapshots and the original host
+> table.
 > Tracker: `docs/PLUGIN_API.md`.
 > **The write path was the crowded-mover bottleneck, and it is now per
 > connection.** The 118.9 ms at 200 clustered movers had four causes: one global
@@ -355,6 +458,12 @@ ctest --test-dir build --output-on-failure   # the suite: unit binaries plus the
                                               # fluids, potions, persistence, …;
                                               # `ctest -N` lists the current set)
 ```
+
+On Windows 10/11, use an MSYS2 `UCRT64` shell and the `windows-mingw` preset
+(`cmake --preset windows-mingw`, then `cmake --build --preset windows-mingw` and
+`ctest --preset windows-mingw -LE soak`); see
+[docs/WINDOWS_PORT.md](docs/WINDOWS_PORT.md) for the toolchain packages and the
+platform notes.
 
 ## Run the Phase-1 server
 

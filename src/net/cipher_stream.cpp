@@ -19,6 +19,12 @@ struct CipherStream::Impl {
   // bytes — it corrupts the keystream for every later frame. The read side has
   // its own context and its own single reader, so it needs no lock.
   std::mutex write_mu;
+  // The encryption scratch, reused across writes. `EVP_EncryptUpdate` for
+  // CFB8 produces exactly as many bytes as it consumes, and the bytes are
+  // handed straight to the transport, so a fresh `std::vector` per frame was
+  // one allocation per write for a buffer whose size never changes. Guarded by
+  // `write_mu` like the cipher context it feeds.
+  std::vector<uint8_t> scratch;
 
   Impl(Stream& raw_, const uint8_t secret[16]) : raw(raw_) {
     enc = EVP_CIPHER_CTX_new();
@@ -61,11 +67,14 @@ bool CipherStream::write_all(const uint8_t* data, size_t n) {
   if (!impl_ || !impl_->enc)
     return false;
   std::lock_guard<std::mutex> lock(impl_->write_mu);
-  std::vector<uint8_t> ciphertext(n + EVP_MAX_BLOCK_LENGTH);
+  const size_t capacity = n + EVP_MAX_BLOCK_LENGTH;
+  if (impl_->scratch.size() < capacity)
+    impl_->scratch.resize(capacity);
   int produced = 0;
-  if (EVP_EncryptUpdate(impl_->enc, ciphertext.data(), &produced, data, static_cast<int>(n)) != 1)
+  if (EVP_EncryptUpdate(impl_->enc, impl_->scratch.data(), &produced, data,
+                        static_cast<int>(n)) != 1)
     return false;
-  return impl_->raw.write_all(ciphertext.data(), static_cast<size_t>(produced));
+  return impl_->raw.write_all(impl_->scratch.data(), static_cast<size_t>(produced));
 }
 
 } // namespace mc::net

@@ -134,8 +134,14 @@ inline std::vector<uint8_t> make_experience_orb_spawn(int32_t eid, const uint8_t
 //   varint entity id, then PositionMoveRotation (Vec3 position, Vec3 delta
 //   movement, f32 yRot, f32 xRot — three f64 per Vec3, straight Vec3.STREAM_CODEC
 //   and not an LpVec3), then a bool for `onGround`.
+// `yaw` / `pitch` are absolute rotation in degrees. The ordinary per-tick sync
+// leaves them at zero (the entity's rotation did not move); an authoritative
+// teleport passes the entity's own, because a zero here would snap the client's
+// drawn rotation.
 inline std::vector<uint8_t> make_entity_position_sync(int32_t eid, double x, double y, double z,
-                                                      double vx, double vy, double vz, bool on_ground) {
+                                                      double vx, double vy, double vz,
+                                                      bool on_ground, float yaw = 0.0f,
+                                                      float pitch = 0.0f) {
   mc::net::Writer w;
   w.varint(static_cast<uint32_t>(mc::protocol::kPlayEntityTeleportId));
   w.varint(static_cast<uint32_t>(eid));
@@ -145,8 +151,8 @@ inline std::vector<uint8_t> make_entity_position_sync(int32_t eid, double x, dou
   w.f64(vx);
   w.f64(vy);
   w.f64(vz);
-  w.f32(0.0f); // yRot
-  w.f32(0.0f); // xRot
+  w.f32(yaw);   // yRot
+  w.f32(pitch); // xRot
   w.u8(on_ground ? 1 : 0);
   return std::move(w).take();
 }

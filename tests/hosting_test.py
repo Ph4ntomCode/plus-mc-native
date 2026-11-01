@@ -225,7 +225,7 @@ def boot(config_dir, extra=(), env_extra=None, expect_exit=None):
                 f"the boot that must exit {expect_exit} (no client connects "
                 f"to a server that refuses to start)"):
             return None, None
-        proc = subprocess.Popen(args, stdout=subprocess.PIPE,
+        proc = wire_client.start_process(args, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, env=env, text=True,
                                 bufsize=1)
         try:
@@ -347,7 +347,7 @@ def test_eula_gate():
         boot(d, expect_exit=1)
         # A missing eula.txt next to a server.properties is refused + bootstrapped.
         (d / "eula.txt").unlink()
-        proc = subprocess.Popen(
+        proc = wire_client.start_process(
             [str(BIN), "--host", HOST, "--config-dir", str(d), "--offline-mode"],
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         try:

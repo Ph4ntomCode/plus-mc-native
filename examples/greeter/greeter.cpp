@@ -1,4 +1,5 @@
-// The plugin API's example: a chat filter, one command and a heartbeat.
+// The plugin API's example: a chat filter, the player lifecycle events, the
+// commands below and a heartbeat.
 //
 // It is small on purpose — it is the template a plugin author copies. It uses
 // only `pluginapi/plugin.h`, links nothing from the engine, and is built as a
@@ -6,16 +7,27 @@
 // drives it over the real wire protocol.
 #include "pluginapi/plugin.h"
 
+#include <atomic>
+#include <cerrno>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <map>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace {
 
 struct Greeter {
   const pmc_host_api* api = nullptr;
   uint64_t heartbeat = 0;
+  // Written by `/blockguard` on one session thread and read by the block events
+  // on whichever session thread owns the placer or breaker.
+  std::atomic<bool> deny_place{false};
+  std::atomic<bool> deny_break{false};
+  std::atomic<bool> deny_item_use{false};
 };
 
 void log_line(const Greeter& greeter, int level, const std::string& text) {
@@ -38,6 +50,138 @@ void on_chat(void* data, pmc_event* event) {
   event->cancel = 1;
 }
 
+// PMC_EVENT_PLAYER_JOIN: the player is in play and can be answered. The event
+// carries a reply handle, so the welcome is a normal feedback line; the lookup
+// also proves the registry entry is already live before the event is delivered.
+void on_join(void* data, pmc_event* event) {
+  auto& greeter = *static_cast<Greeter*>(data);
+  const char* player = event->player != nullptr ? event->player : "?";
+  pmc_player snapshot{};
+  snapshot.struct_size = sizeof(snapshot);
+  const bool live = greeter.api->player_get != nullptr &&
+                    greeter.api->player_get(greeter.api->host, player, &snapshot) == 0;
+  const std::string state = live ? " (player_get: live)" : " (player_get: absent)";
+  log_line(greeter, PMC_LOG_INFO, std::string("saw join: ") + player + state);
+  if (event->reply != nullptr && greeter.api->reply != nullptr) {
+    const std::string welcome = std::string("(greeter) welcome, ") + player + "!";
+    greeter.api->reply(greeter.api->host, event->reply, welcome.c_str());
+  }
+}
+
+// PMC_EVENT_PLAYER_LEAVE: the registry entry is already gone, so the lookup is
+// expected to fail; the name and whatever the plugin saved are what remain.
+void on_leave(void* data, pmc_event* event) {
+  auto& greeter = *static_cast<Greeter*>(data);
+  const char* player = event->player != nullptr ? event->player : "?";
+  pmc_player snapshot{};
+  snapshot.struct_size = sizeof(snapshot);
+  const bool gone = greeter.api->player_get == nullptr ||
+                    greeter.api->player_get(greeter.api->host, player, &snapshot) != 0;
+  const std::string state = gone ? " (player_get: gone)" : " (player_get: live)";
+  log_line(greeter, PMC_LOG_INFO, std::string("saw leave: ") + player + state);
+}
+
+// PMC_EVENT_BLOCK_PLACE / PMC_EVENT_BLOCK_BREAK: fired on the session thread
+// before the world write. `/blockguard` can deny either kind; the event is then
+// cancelled, the client is sent the existing state, and the reply handle answers
+// the player. A watched event is still logged.
+void on_block(void* data, pmc_event* event) {
+  auto& greeter = *static_cast<Greeter*>(data);
+  const bool place = event->type == PMC_EVENT_BLOCK_PLACE;
+  const bool denied = place ? greeter.deny_place.load() : greeter.deny_break.load();
+  const std::string action = place ? "place" : "break";
+  const std::string block = event->block != nullptr ? event->block : "?";
+  const std::string previous = event->previous != nullptr ? event->previous : "?";
+  const std::string line = "block " + action + " at (" +
+                           std::to_string(event->block_x) + ", " +
+                           std::to_string(event->block_y) + ", " +
+                           std::to_string(event->block_z) + "): " + block + " (was " +
+                           previous + ")" + (denied ? " [denied]" : "");
+  log_line(greeter, PMC_LOG_INFO, line);
+  if (denied) {
+    event->cancel = 1;
+    if (event->reply != nullptr && greeter.api->reply != nullptr) {
+      const std::string reply = "(greeter) block " + action + " denied";
+      greeter.api->reply(greeter.api->host, event->reply, reply.c_str());
+    }
+  }
+}
+
+// PMC_EVENT_ITEM_USE_ON: a bucket or flint-and-steel use on a block. The
+// clicked cell's state rides in the block fields and the item in `item`; a
+// veto skips the fluid, TNT, fire, wear and stat. `/itemguard` sets the policy.
+void on_item_use(void* data, pmc_event* event) {
+  auto& greeter = *static_cast<Greeter*>(data);
+  const bool denied = greeter.deny_item_use.load();
+  const char* item = event->item != nullptr ? event->item : "?";
+  const char* block = event->block != nullptr ? event->block : "?";
+  const std::string line = "item use at (" + std::to_string(event->block_x) + ", " +
+                           std::to_string(event->block_y) + ", " +
+                           std::to_string(event->block_z) + ") face " +
+                           std::to_string(event->face) + ": " + item + " on " + block +
+                           (denied ? " [denied]" : "");
+  log_line(greeter, PMC_LOG_INFO, line);
+  if (denied) {
+    event->cancel = 1;
+    if (event->reply != nullptr && greeter.api->reply != nullptr)
+      greeter.api->reply(greeter.api->host, event->reply, "(greeter) item use denied");
+  }
+}
+
+// /itemguard <allow|deny> — the policy `on_item_use` reads.
+void on_itemguard_command(void* data, pmc_command* command) {
+  auto& greeter = *static_cast<Greeter*>(data);
+  auto usage = [&] {
+    if (command->reply != nullptr && greeter.api->reply != nullptr)
+      greeter.api->reply(greeter.api->host, command->reply,
+                         "(itemguard) usage: /itemguard <allow|deny>");
+  };
+  if (command->argc != 2) {
+    usage();
+    return;
+  }
+  const std::string mode = command->argv[1];
+  if (mode != "allow" && mode != "deny") {
+    usage();
+    return;
+  }
+  greeter.deny_item_use.store(mode == "deny");
+  if (command->reply != nullptr && greeter.api->reply != nullptr) {
+    const std::string line = std::string("(itemguard) use=") +
+                             (greeter.deny_item_use.load() ? "deny" : "allow");
+    greeter.api->reply(greeter.api->host, command->reply, line.c_str());
+  }
+}
+
+// /blockguard <place|break> <allow|deny> — the policy `on_block` reads.
+void on_blockguard_command(void* data, pmc_command* command) {
+  auto& greeter = *static_cast<Greeter*>(data);
+  auto usage = [&] {
+    if (command->reply != nullptr && greeter.api->reply != nullptr)
+      greeter.api->reply(greeter.api->host, command->reply,
+                         "(blockguard) usage: /blockguard <place|break> <allow|deny>");
+  };
+  if (command->argc != 3) {
+    usage();
+    return;
+  }
+  const std::string kind = command->argv[1];
+  const std::string mode = command->argv[2];
+  if ((kind != "place" && kind != "break") || (mode != "allow" && mode != "deny")) {
+    usage();
+    return;
+  }
+  if (kind == "place")
+    greeter.deny_place.store(mode == "deny");
+  else
+    greeter.deny_break.store(mode == "deny");
+  const std::string line = std::string("(blockguard) place=") +
+                           (greeter.deny_place.load() ? "deny" : "allow") + " break=" +
+                           (greeter.deny_break.load() ? "deny" : "allow");
+  if (command->reply != nullptr && greeter.api->reply != nullptr)
+    greeter.api->reply(greeter.api->host, command->reply, line.c_str());
+}
+
 // /greet [name] — registered by bare name; the server only offers plugins a
 // line no built-in command accepted, so a built-in is never shadowed.
 void on_greet_command(void* data, pmc_command* command) {
@@ -49,10 +193,10 @@ void on_greet_command(void* data, pmc_command* command) {
     greeter.api->reply(greeter.api->host, command->reply, reply.c_str());
 }
 
-// /whereami [player] — the read-accessor example: a player snapshot and two
-// world queries, all copied answers rather than live handles. `/whereami`
-// reports the sender; naming someone else reports them, which is also how the
-// "unknown player" path is reachable.
+// /whereami [player] — the read-accessor example: a player snapshot (including
+// the observed velocity) and two world queries, all copied answers rather than
+// live handles. `/whereami` reports the sender; naming someone else reports
+// them, which is also how the "unknown player" path is reachable.
 void on_whereami_command(void* data, pmc_command* command) {
   auto& greeter = *static_cast<Greeter*>(data);
   const char* target = command->argc > 1
@@ -96,10 +240,444 @@ void on_whereami_command(void* data, pmc_command* command) {
                                                                      : "unknown";
   char line[512];
   std::snprintf(line, sizeof(line),
-                "(whereami) %s at %.2f, %.2f, %.2f (gamemode %s, health %.1f), biome %s, "
-                "feet in %s, standing on %s",
-                player.name, player.x, player.y, player.z, gamemode,
-                static_cast<double>(player.health), biome, feet, below);
+                "(whereami) %s at %.2f, %.2f, %.2f (vel %.3f, %.3f, %.3f; gamemode %s, "
+                "health %.1f), biome %s, feet in %s, standing on %s",
+                player.name, player.x, player.y, player.z, player.vx, player.vy, player.vz,
+                gamemode, static_cast<double>(player.health), biome, feet, below);
+  if (command->reply != nullptr)
+    greeter.api->reply(greeter.api->host, command->reply, line);
+}
+
+// /pillar [height] — the write-accessor example. It reads the sender's own
+// snapshot and writes `height` stone blocks upward from their feet through
+// `world_set_block`, which is the engine's `/setblock` path: the client that
+// asked gets the same block-update packets any other write produces, and a
+// second client holding the chunk sees them too. The command is deliberately
+// small — a plugin's write is one call, not a column handle it owns.
+void on_pillar_command(void* data, pmc_command* command) {
+  auto& greeter = *static_cast<Greeter*>(data);
+  if (greeter.api->player_get == nullptr || greeter.api->world_set_block == nullptr) {
+    if (command->reply != nullptr)
+      greeter.api->reply(greeter.api->host, command->reply,
+                         "(pillar) this host cannot write blocks");
+    return;
+  }
+  int height = 3;
+  if (command->argc > 1) {
+    char* end = nullptr;
+    const long parsed = std::strtol(command->argv[1], &end, 10);
+    if (end == command->argv[1] || *end != '\0' || parsed < 1 || parsed > 16) {
+      if (command->reply != nullptr)
+        greeter.api->reply(greeter.api->host, command->reply,
+                           "(pillar) usage: /pillar [height 1..16]");
+      return;
+    }
+    height = static_cast<int>(parsed);
+  }
+  const char* target = command->player != nullptr ? command->player : "";
+  pmc_player player{};
+  player.struct_size = sizeof(pmc_player);
+  if (greeter.api->player_get(greeter.api->host, target, &player) != 0) {
+    if (command->reply != nullptr)
+      greeter.api->reply(greeter.api->host, command->reply,
+                         "(pillar) the sender is not in play");
+    return;
+  }
+  // The cell the player's feet occupy: the block the write lands in is the one
+  // `/whereami` reports as "feet in". `floor`, not a truncating cast, for the
+  // negative-coordinate reason `/whereami` documents.
+  const int bx = static_cast<int>(std::floor(player.x));
+  const int by = static_cast<int>(std::floor(player.y));
+  const int bz = static_cast<int>(std::floor(player.z));
+  int placed = 0;
+  int code = PMC_BLOCK_OK;
+  for (int i = 0; i < height; ++i) {
+    code = greeter.api->world_set_block(greeter.api->host, bx, by + i, bz, "minecraft:stone");
+    if (code != PMC_BLOCK_OK)
+      break;
+    ++placed;
+  }
+  char line[256];
+  if (code != PMC_BLOCK_OK) {
+    std::snprintf(line, sizeof(line), "(pillar) wrote %d block(s), then failed (%d) at %d, %d, %d",
+                  placed, code, bx, by + placed, bz);
+  } else {
+    std::snprintf(line, sizeof(line), "(pillar) placed %d stone block(s) at %d, %d, %d", placed,
+                  bx, by, bz);
+  }
+  if (command->reply != nullptr)
+    greeter.api->reply(greeter.api->host, command->reply, line);
+}
+
+// /entities — the listing accessor. It counts every entity the engine reports,
+// by type, and names the first few players: the reply stays one line however
+// crowded the world is, and the counts prove the listing saw more than the
+// sender's own connection.
+struct EntityTally {
+  int total = 0;
+  std::map<std::string, int> by_type;
+  std::vector<std::string> players;
+};
+
+void visit_entity(void* data, const pmc_entity* entity) {
+  auto& tally = *static_cast<EntityTally*>(data);
+  ++tally.total;
+  ++tally.by_type[entity->type];
+  if (std::strcmp(entity->type, "minecraft:player") == 0 && tally.players.size() < 4)
+    tally.players.push_back(entity->name);
+}
+
+void on_entities_command(void* data, pmc_command* command) {
+  auto& greeter = *static_cast<Greeter*>(data);
+  if (greeter.api->entities == nullptr) {
+    if (command->reply != nullptr)
+      greeter.api->reply(greeter.api->host, command->reply,
+                         "(entities) this host cannot list entities");
+    return;
+  }
+  EntityTally tally;
+  const int visited = greeter.api->entities(greeter.api->host, &visit_entity, &tally);
+  std::string line;
+  if (visited < 0) {
+    line = "(entities) this server has no world";
+  } else {
+    line = "(entities) " + std::to_string(tally.total) +
+           (tally.total == 1 ? " entity" : " entities");
+    for (const auto& entry : tally.by_type)
+      line += ", " + entry.first + " x" + std::to_string(entry.second);
+    if (!tally.players.empty()) {
+      line += " (players:";
+      for (const std::string& name : tally.players)
+        line += " " + name;
+      line += ")";
+    }
+  }
+  if (command->reply != nullptr)
+    greeter.api->reply(greeter.api->host, command->reply, line.c_str());
+}
+
+// One entity by id, through the ABI's own lookup. The write commands use this
+// to report the health a hit moved; a plugin that starts from a name gets the
+// id from the listing once and then works by id rather than walking it again.
+bool find_entity(const Greeter& greeter, int32_t id, pmc_entity* out) {
+  if (greeter.api->entity_get == nullptr)
+    return false;
+  pmc_entity entity{};
+  entity.struct_size = sizeof(pmc_entity);
+  if (greeter.api->entity_get(greeter.api->host, id, &entity) != PMC_ENTITY_OK)
+    return false;
+  *out = entity;
+  return true;
+}
+
+bool parse_entity_id(const char* text, int32_t* out) {
+  char* end = nullptr;
+  errno = 0;
+  const long id = std::strtol(text, &end, 10);
+  if (end == text || *end != '\0' || errno == ERANGE || id <= 0 || id > 2147483647L)
+    return false;
+  *out = static_cast<int32_t>(id);
+  return true;
+}
+
+bool parse_double_arg(const char* text, double* out) {
+  char* end = nullptr;
+  errno = 0;
+  const double value = std::strtod(text, &end);
+  if (end == text || *end != '\0' || errno == ERANGE || !std::isfinite(value))
+    return false;
+  *out = value;
+  return true;
+}
+
+bool parse_positive_float(const char* text, float* out) {
+  char* end = nullptr;
+  errno = 0;
+  const float value = std::strtof(text, &end);
+  if (end == text || *end != '\0' || errno == ERANGE || !std::isfinite(value) || value <= 0.0f)
+    return false;
+  *out = value;
+  return true;
+}
+
+const char* entity_error(int code) {
+  switch (code) {
+  case PMC_ENTITY_NOT_FOUND:
+    return "no such entity";
+  case PMC_ENTITY_UNSUPPORTED:
+    return "that entity cannot be written this way";
+  case PMC_ENTITY_INVALID:
+    return "invalid argument";
+  case PMC_ENTITY_REFUSED:
+    return "the entity refused the write";
+  default:
+    return "failed";
+  }
+}
+
+// /entget <id> — the single-entity lookup beside the listing: one snapshot,
+// with the type, display name, position, health, age, velocity and facing the
+// ABI reports.
+void on_entget_command(void* data, pmc_command* command) {
+  auto& greeter = *static_cast<Greeter*>(data);
+  if (greeter.api->entity_get == nullptr) {
+    if (command->reply != nullptr)
+      greeter.api->reply(greeter.api->host, command->reply,
+                         "(entget) this host cannot look up entities");
+    return;
+  }
+  int32_t id = 0;
+  if (command->argc < 2 || !parse_entity_id(command->argv[1], &id)) {
+    if (command->reply != nullptr)
+      greeter.api->reply(greeter.api->host, command->reply, "(entget) usage: /entget <entity id>");
+    return;
+  }
+  pmc_entity entity{};
+  entity.struct_size = sizeof(pmc_entity);
+  const int rc = greeter.api->entity_get(greeter.api->host, id, &entity);
+  char line[512];
+  if (rc != PMC_ENTITY_OK) {
+    std::snprintf(line, sizeof(line), "(entget) %s", entity_error(rc));
+  } else {
+    std::snprintf(line, sizeof(line),
+                  "(entget) entity %d: %s \"%s\" at %.2f, %.2f, %.2f "
+                  "(health %.1f, age %d, vel %.3f, %.3f, %.3f, yaw %.1f, pitch %.1f)",
+                  entity.entity_id, entity.type, entity.name, entity.x, entity.y, entity.z,
+                  static_cast<double>(entity.health), entity.age, entity.vx, entity.vy, entity.vz,
+                  static_cast<double>(entity.yaw), static_cast<double>(entity.pitch));
+  }
+  if (command->reply != nullptr)
+    greeter.api->reply(greeter.api->host, command->reply, line);
+}
+
+// /entdmg <id> <amount> — the damage write. A mob's health moves before the
+// reply; a player's hit is queued for that player's own session, so the line
+// says "queued" rather than pretending the bar already moved.
+void on_entdmg_command(void* data, pmc_command* command) {
+  auto& greeter = *static_cast<Greeter*>(data);
+  if (greeter.api->entity_damage == nullptr) {
+    if (command->reply != nullptr)
+      greeter.api->reply(greeter.api->host, command->reply,
+                         "(entdmg) this host cannot damage entities");
+    return;
+  }
+  int32_t id = 0;
+  float amount = 0.0f;
+  if (command->argc < 3 || !parse_entity_id(command->argv[1], &id) ||
+      !parse_positive_float(command->argv[2], &amount)) {
+    if (command->reply != nullptr)
+      greeter.api->reply(greeter.api->host, command->reply,
+                         "(entdmg) usage: /entdmg <entity id> <amount>");
+    return;
+  }
+  pmc_entity before{};
+  const bool had_before = find_entity(greeter, id, &before);
+  const int rc = greeter.api->entity_damage(greeter.api->host, id, amount);
+  char line[320];
+  if (rc != PMC_ENTITY_OK) {
+    std::snprintf(line, sizeof(line), "(entdmg) %s", entity_error(rc));
+  } else if (had_before && std::strcmp(before.type, "minecraft:player") == 0) {
+    std::snprintf(line, sizeof(line), "(entdmg) queued %.1f damage for player %s (entity %d)",
+                  static_cast<double>(amount), before.name, id);
+  } else {
+    pmc_entity after{};
+    const bool has_after = find_entity(greeter, id, &after);
+    if (had_before && has_after)
+      std::snprintf(line, sizeof(line), "(entdmg) entity %d: %.1f -> %.1f", id,
+                    static_cast<double>(before.health), static_cast<double>(after.health));
+    else
+      std::snprintf(line, sizeof(line), "(entdmg) entity %d took %.1f damage", id,
+                    static_cast<double>(amount));
+  }
+  if (command->reply != nullptr)
+    greeter.api->reply(greeter.api->host, command->reply, line);
+}
+
+// /enttp <id> <x> <y> <z> — the teleport write. The engine sends the viewers an
+// authoritative position sync; a player is moved by their own session on its
+// next tick.
+void on_enttp_command(void* data, pmc_command* command) {
+  auto& greeter = *static_cast<Greeter*>(data);
+  if (greeter.api->entity_teleport == nullptr) {
+    if (command->reply != nullptr)
+      greeter.api->reply(greeter.api->host, command->reply,
+                         "(enttp) this host cannot teleport entities");
+    return;
+  }
+  int32_t id = 0;
+  double x = 0.0, y = 0.0, z = 0.0;
+  if (command->argc < 5 || !parse_entity_id(command->argv[1], &id) ||
+      !parse_double_arg(command->argv[2], &x) || !parse_double_arg(command->argv[3], &y) ||
+      !parse_double_arg(command->argv[4], &z)) {
+    if (command->reply != nullptr)
+      greeter.api->reply(greeter.api->host, command->reply,
+                         "(enttp) usage: /enttp <entity id> <x> <y> <z>");
+    return;
+  }
+  pmc_entity entity{};
+  const bool found = find_entity(greeter, id, &entity);
+  const int rc = greeter.api->entity_teleport(greeter.api->host, id, x, y, z);
+  char line[320];
+  if (rc != PMC_ENTITY_OK) {
+    std::snprintf(line, sizeof(line), "(enttp) %s", entity_error(rc));
+  } else if (found && std::strcmp(entity.type, "minecraft:player") == 0) {
+    std::snprintf(line, sizeof(line), "(enttp) queued player %s (entity %d) to %.2f, %.2f, %.2f",
+                  entity.name, id, x, y, z);
+  } else {
+    std::snprintf(line, sizeof(line), "(enttp) moved entity %d to %.2f, %.2f, %.2f", id, x, y, z);
+  }
+  if (command->reply != nullptr)
+    greeter.api->reply(greeter.api->host, command->reply, line);
+}
+
+// /entdespawn <id> — the discard write: no death event, no loot, no experience.
+void on_entdespawn_command(void* data, pmc_command* command) {
+  auto& greeter = *static_cast<Greeter*>(data);
+  if (greeter.api->entity_despawn == nullptr) {
+    if (command->reply != nullptr)
+      greeter.api->reply(greeter.api->host, command->reply,
+                         "(entdespawn) this host cannot despawn entities");
+    return;
+  }
+  int32_t id = 0;
+  if (command->argc < 2 || !parse_entity_id(command->argv[1], &id)) {
+    if (command->reply != nullptr)
+      greeter.api->reply(greeter.api->host, command->reply,
+                         "(entdespawn) usage: /entdespawn <entity id>");
+    return;
+  }
+  const int rc = greeter.api->entity_despawn(greeter.api->host, id);
+  char line[256];
+  if (rc != PMC_ENTITY_OK)
+    std::snprintf(line, sizeof(line), "(entdespawn) %s", entity_error(rc));
+  else
+    std::snprintf(line, sizeof(line), "(entdespawn) discarded entity %d", id);
+  if (command->reply != nullptr)
+    greeter.api->reply(greeter.api->host, command->reply, line);
+}
+
+// A slot of the player inventory, which is the numbering `inventory_get` and
+// `inventory_set` use: 0..8 hotbar, 9..35 main, 36..39 armour, 40 offhand.
+bool parse_inventory_slot(const char* text, int* out) {
+  char* end = nullptr;
+  const long slot = std::strtol(text, &end, 10);
+  if (end == text || *end != '\0' || slot < 0 || slot > 40)
+    return false;
+  *out = static_cast<int>(slot);
+  return true;
+}
+
+const char* inventory_error(int code) {
+  switch (code) {
+  case PMC_INVENTORY_NO_PLAYER:
+    return "no such player";
+  case PMC_INVENTORY_OUT_OF_RANGE:
+    return "slot or count out of range";
+  case PMC_INVENTORY_UNKNOWN_ITEM:
+    return "unknown item";
+  case PMC_INVENTORY_WRITE_FAILED:
+    return "the write could not be queued";
+  default:
+    return "failed";
+  }
+}
+
+// /invget <slot> [player] — the inventory read accessor. The answer is a copy
+// of the slot the target's session last published; an empty slot is a normal
+// answer, not an error.
+void on_invget_command(void* data, pmc_command* command) {
+  auto& greeter = *static_cast<Greeter*>(data);
+  if (greeter.api->inventory_get == nullptr) {
+    if (command->reply != nullptr)
+      greeter.api->reply(greeter.api->host, command->reply,
+                         "(invget) this host cannot read inventories");
+    return;
+  }
+  int slot = 0;
+  if (command->argc < 2 || !parse_inventory_slot(command->argv[1], &slot)) {
+    if (command->reply != nullptr)
+      greeter.api->reply(greeter.api->host, command->reply,
+                         "(invget) usage: /invget <slot 0..40> [player]");
+    return;
+  }
+  const char* target = command->argc > 2
+                           ? command->argv[2]
+                           : (command->player != nullptr ? command->player : "");
+  pmc_item item{};
+  item.struct_size = sizeof(pmc_item);
+  const int rc = greeter.api->inventory_get(greeter.api->host, target, slot, &item);
+  if (rc != PMC_INVENTORY_OK) {
+    const std::string line = std::string("(invget) ") + inventory_error(rc);
+    if (command->reply != nullptr)
+      greeter.api->reply(greeter.api->host, command->reply, line.c_str());
+    return;
+  }
+  char line[320];
+  if (item.count <= 0) {
+    std::snprintf(line, sizeof(line), "(invget) %s slot %d is empty", target, slot);
+  } else {
+    std::snprintf(line, sizeof(line), "(invget) %s slot %d: %s x%d (damage %d, max %d)", target,
+                  slot, item.name, item.count, item.damage, item.max_stack_size);
+  }
+  if (command->reply != nullptr)
+    greeter.api->reply(greeter.api->host, command->reply, line);
+}
+
+// /invset <slot> <item> [count] [player] — the inventory write accessor. The
+// call queues the write for the target's own session, which applies it on its
+// next tick: the reply says "queued", and the stack becomes readable on the
+// next `inventory_get` once that tick has run. `count` 0 clears the slot. A
+// numeric third token is the count; a non-numeric one is a player name.
+void on_invset_command(void* data, pmc_command* command) {
+  auto& greeter = *static_cast<Greeter*>(data);
+  if (greeter.api->inventory_set == nullptr) {
+    if (command->reply != nullptr)
+      greeter.api->reply(greeter.api->host, command->reply,
+                         "(invset) this host cannot write inventories");
+    return;
+  }
+  int slot = 0;
+  if (command->argc < 3 || !parse_inventory_slot(command->argv[1], &slot)) {
+    if (command->reply != nullptr)
+      greeter.api->reply(greeter.api->host, command->reply,
+                         "(invset) usage: /invset <slot 0..40> <item> [count] [player]");
+    return;
+  }
+  const char* item = command->argv[2];
+  long count = 1;
+  int next = 3;
+  if (command->argc > 3) {
+    char* end = nullptr;
+    const long parsed = std::strtol(command->argv[3], &end, 10);
+    if (end != command->argv[3] && *end == '\0') {
+      // The engine validates against the item's own cap; this only keeps the
+      // long -> int conversion below well-defined.
+      if (parsed < 0 || parsed > 2147483647L) {
+        if (command->reply != nullptr)
+          greeter.api->reply(greeter.api->host, command->reply,
+                             "(invset) usage: /invset <slot 0..40> <item> [count] [player]");
+        return;
+      }
+      count = parsed;
+      ++next;
+    }
+  }
+  const char* target = command->argc > next
+                           ? command->argv[next]
+                           : (command->player != nullptr ? command->player : "");
+  const int rc = greeter.api->inventory_set(greeter.api->host, target, slot, item,
+                                            static_cast<int>(count));
+  char line[320];
+  if (rc == PMC_INVENTORY_OK) {
+    if (count == 0)
+      std::snprintf(line, sizeof(line), "(invset) queued slot %d of %s to be cleared", slot,
+                    target);
+    else
+      std::snprintf(line, sizeof(line), "(invset) queued slot %d of %s -> %s x%ld", slot, target,
+                    item, count);
+  } else {
+    std::snprintf(line, sizeof(line), "(invset) %s", inventory_error(rc));
+  }
   if (command->reply != nullptr)
     greeter.api->reply(greeter.api->host, command->reply, line);
 }
@@ -122,9 +700,31 @@ int plugin_load(const pmc_host_api* api, void** plugin_data) {
   auto greeter = new Greeter();
   greeter->api = api;
   if (api->on(api->host, PMC_EVENT_PLAYER_CHAT, &on_chat, greeter) != 0 ||
+      api->on(api->host, PMC_EVENT_PLAYER_JOIN, &on_join, greeter) != 0 ||
+      api->on(api->host, PMC_EVENT_PLAYER_LEAVE, &on_leave, greeter) != 0 ||
+      api->on(api->host, PMC_EVENT_BLOCK_PLACE, &on_block, greeter) != 0 ||
+      api->on(api->host, PMC_EVENT_BLOCK_BREAK, &on_block, greeter) != 0 ||
       api->on(api->host, PMC_EVENT_SERVER_START, &on_server_start, greeter) != 0 ||
+      api->on(api->host, PMC_EVENT_ITEM_USE_ON, &on_item_use, greeter) != 0 ||
+      api->command(api->host, "itemguard", "/itemguard <allow|deny>",
+                   &on_itemguard_command, greeter) != 0 ||
+      api->command(api->host, "blockguard", "/blockguard <place|break> <allow|deny>",
+                   &on_blockguard_command, greeter) != 0 ||
       api->command(api->host, "greet", "/greet [name]", &on_greet_command, greeter) != 0 ||
-      api->command(api->host, "whereami", "/whereami [player]", &on_whereami_command,
+      api->command(api->host, "whereami", "/whereami [player]", &on_whereami_command, greeter) !=
+          0 ||
+      api->command(api->host, "pillar", "/pillar [height]", &on_pillar_command, greeter) != 0 ||
+      api->command(api->host, "entities", "/entities", &on_entities_command, greeter) != 0 ||
+      api->command(api->host, "invget", "/invget <slot 0..40> [player]", &on_invget_command,
+                   greeter) != 0 ||
+      api->command(api->host, "invset", "/invset <slot 0..40> <item> [count] [player]",
+                   &on_invset_command, greeter) != 0 ||
+      api->command(api->host, "entget", "/entget <entity id>", &on_entget_command, greeter) != 0 ||
+      api->command(api->host, "entdmg", "/entdmg <entity id> <amount>", &on_entdmg_command,
+                   greeter) != 0 ||
+      api->command(api->host, "enttp", "/enttp <entity id> <x> <y> <z>", &on_enttp_command,
+                   greeter) != 0 ||
+      api->command(api->host, "entdespawn", "/entdespawn <entity id>", &on_entdespawn_command,
                    greeter) != 0) {
     delete greeter;
     return 1;
@@ -152,9 +752,11 @@ const pmc_plugin kPlugin = {
     sizeof(pmc_plugin),
     PMC_PLUGIN_ABI_VERSION,
     "greeter",
-    "1.0.0",
+    "1.8.0",
     "+MC",
-    "Example plugin: filters chat, answers /greet and /whereami, logs a heartbeat.",
+    "Example plugin: filters chat, welcomes joins, logs leaves, answers /greet, /whereami, "
+    "/pillar, /entities, /entget, /invget, /invset, /entdmg, /enttp, /entdespawn, "
+    "/blockguard and /itemguard, logs a heartbeat.",
     &plugin_load,
     &plugin_enable,
     &plugin_disable,

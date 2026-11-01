@@ -14,18 +14,83 @@ the whole of it against a real server and a real client:
      *not* the `<Name> message` relay it would otherwise get.
   C. **a command.** `/greet Bob` is not a built-in, so it reaches the plugin's
      registered command with the argument tokens and answers `/greet`.
-  D. **the scheduler.** The plugin's 20-tick repeating task runs on the tick
+  D. **the accessors and the writer.** `/whereami` fills a player snapshot
+     (position, observed velocity, gamemode/health) and two world reads;
+     `/pillar` writes through `world_set_block`, and the client receives the
+     same `block_update` packets any engine block write produces.
+  D3. **the entity listing.** `/entities` visits every live entity: the sender
+     is a `minecraft:player`, and a summoned zombie joins the same snapshot.
+  D4. **the player inventory.** `/invset` queues a write that the sender's own
+     session applies on its next tick — the client receives the menu slot with
+     an advanced revision — and `/invget` then reads the stack back, including
+     the clear and the unknown-item/unknown-player refusals.
+  D5. **the entity writes.** `/entdmg`, `/enttp` and `/entdespawn` address a
+     mob by id: the client sees the damage event, hurt animation and health,
+     an authoritative position sync, and Remove Entities; the discarded entity
+     leaves the listing and never moves again.
+  D6. **the player half.** A player's teleport and damage are queued for that
+     player's own session, which applies them and sends its client the packets;
+     a player despawn is refused.
+  D7. **a lethal hit.** A plugin-damaged cow's death is resolved by the world
+     tick, so the client sees the death event and Remove Entities and the world
+     drops its loot and experience as real entities.
+  D8. **the by-id lookup.** `/entget <id>` returns one entity's snapshot —
+     type, display name, position, health, age, velocity and facing — without
+     walking the listing; a falling mob reports downward velocity, a player's
+     yaw/pitch and one-block x delta come from its own position packets and
+     `player_get` reports the same delta, a diagonal move reaches `player_get`
+     on all three axes, a plugin teleport reports zero velocity, and an unknown
+     id or a discarded id answers NOT_FOUND.
+  D9. **the append-only snapshots.** A fixture plugin declares the pre-velocity
+     `pmc_player` and `pmc_entity` (the fields through `entity_id` and `age`),
+     calls `player_get` and `entity_get` with those shorter sizes, and proves
+     the host fills each prefix while leaving every byte where velocity now
+     starts untouched; structs that stop before that prefix are refused
+     (`player_get` returns -1, `entity_get` `PMC_ENTITY_INVALID`) and left
+     alone; structs larger than the host's snapshot get the host's filled size
+     in `struct_size` and keep their extension bytes; every host-owned snapshot
+     the `entities` visitor hands out reports the host's size; and a
+     `pmc_item` that stops before `name` is refused with
+     `PMC_INVENTORY_OUT_OF_RANGE`.
+  D10. **the host table prefix.** A fixture built against the original
+     `pmc_host_api` (through `server_version`) checks the host's advertised
+     `struct_size` covers that prefix, then registers and answers a command
+     using only those fields.
+  E. **the scheduler.** The plugin's 20-tick repeating task runs on the tick
      loop and logs a heartbeat carrying `pmc_host_api::tick_count`.
-  E. **unload.** SIGTERM fires `PMC_EVENT_SERVER_STOP`, then `on_disable` and
+  F. **unload.** SIGTERM fires `PMC_EVENT_SERVER_STOP`, then `on_disable` and
      `on_unload` in reverse load order, before the process exits 0.
-  F. **isolation.** A plugin whose manifest asks for a different ABI is refused
+  G. **isolation.** A plugin whose manifest asks for a different ABI is refused
      with a line naming both versions, counted as failed, and the server still
      starts and serves — one broken plugin must not take a server down.
-  G. **a typo is not silence.** `--plugins` at a path that is not a directory
+  H. **a typo is not silence.** `--plugins` at a path that is not a directory
      fails the start (`config: error` under `--validate-config`, exit 1 at
      boot) rather than running with none of the plugins the operator expected.
+  I. **a real world.** A second server serves `--worldgen 42`, so `/whereami`
+     must name a generated surface block and biome rather than the void's air.
+  J. **the player lifecycle.** The example answers `PMC_EVENT_PLAYER_JOIN`
+     through the event's reply handle (the joining client sees its welcome) and
+     checks with `player_get` that the registry entry is already live; after
+     the client closes, its `PMC_EVENT_PLAYER_LEAVE` handler checks that the
+     entry is already gone.
+  K. **the block events.** A real `use_item_on` places stone and a real
+     `player_action` breaks it: `PMC_EVENT_BLOCK_PLACE` carries the placed
+     state, the previous state and the cell, and `PMC_EVENT_BLOCK_BREAK`
+     carries the removed state. `/blockguard` then denies each kind in turn:
+     the world keeps its block (the client is sent the existing state), the
+     stone stack is not consumed, and the event's reply handle tells the
+     player.
+  L. **item use on a block.** A real bucket picks a water source up and a
+     filled bucket puts one down; flint and steel primes a TNT block. Each
+     fires `PMC_EVENT_ITEM_USE_ON` with the item, clicked cell and face.
+     `/itemguard deny` vetoes the pickup, the placement and the priming: the
+     fluid and TNT stay, the item is neither swapped, worn nor consumed, the
+     client gets the predicted cells back, and the reply handle tells the
+     player. The allowed priming leaves a real `minecraft:tnt` entity.
 
-Run: plugin_test.py /path/to/plusmc /path/to/greeter.so /path/to/+mc-plugin.toml
+Run: plugin_test.py /path/to/plusmc /path/to/greeter.so /path/to/+mc-plugin.toml \
+                    [/path/to/oldabi.so /path/to/oldabi.toml \
+                     [/path/to/oldhost.so /path/to/oldhost.toml]]
 """
 import os
 import re
@@ -85,6 +150,7 @@ class Bot:
         self.sock = wire_client.transport(HOST, port, timeout=10)
         self.sock.settimeout(2.0)
         self.threshold = -1
+        self.entity_id = 0
         self.reader = wire_client.Reader(self.sock, self)
 
     def send(self, pkt_id, body=b""):
@@ -132,8 +198,10 @@ class Bot:
                 self.send(0x03)
                 break
         while True:
-            pid, _ = self.recv()
+            pid, body = self.recv()
             if pid == 0x31:
+                # login: the server's entity id for this player, first field.
+                self.entity_id = struct.unpack(">I", body[:4])[0]
                 break
         for _ in range(400):
             pid, body = self.recv()
@@ -153,8 +221,202 @@ def drain(bot, timeout=2.0):
     return wire_client.drain_quiet(bot, quiet=0.3, limit=timeout)
 
 
+SB_PLAYER_ACTION = 0x29
+SB_SET_CARRIED_ITEM = 0x35
+SB_USE_ITEM_ON = 0x42
+
+
+def use_item_on(bot, x, y, z, face, seq):
+    """ServerboundUseItemOn: click `(x,y,z)` on `face`, cursor at its centre."""
+    bot.send(SB_USE_ITEM_ON,
+             varint(0) + wire_client.pack_block_pos(x, y, z) + varint(face) +
+             struct.pack(">fff", 0.5, 0.5, 0.5) + bytes([0, 0]) + varint(seq))
+
+
+def stop_dig(bot, x, y, z, seq):
+    """ServerboundPlayerAction STOP_DESTROY_BLOCK, which finishes a dig."""
+    bot.send(SB_PLAYER_ACTION,
+             varint(2) + wire_client.pack_block_pos(x, y, z) + bytes([0]) + varint(seq))
+
+
+def block_updates(packets):
+    """The block_update (0x08) cells in a drain, as `(x,y,z) -> state id`."""
+    out = {}
+    for pid, body in packets:
+        if pid != 0x08 or len(body) < 9:
+            continue
+        raw = struct.unpack(">Q", body[:8])[0]
+        state, _ = rd_varint(body, 8)
+        out[wire_client.unpack_block_pos(raw)] = state
+    return out
+
+
 def chats(packets):
     return [chat_text(body) for pid, body in packets if pid == 0x79]
+
+
+def decode_stack(buf, pos=0):
+    """[varint count] then, when non-zero, [varint item id][component patch].
+    A plain stack has an empty patch; this test only writes plain stacks."""
+    count, pos = rd_varint(buf, pos)
+    if count == 0:
+        return None, pos
+    item, pos = rd_varint(buf, pos)
+    added, pos = rd_varint(buf, pos)
+    removed, pos = rd_varint(buf, pos)
+    assert added == 0 and removed == 0, f"unexpected component patch {added}/{removed}"
+    return (item, count), pos
+
+
+def decode_set_slot(body):
+    """container_set_slot (0x14): [varint container][varint state][i16 slot][stack]."""
+    cid, pos = rd_varint(body, 0)
+    state, pos = rd_varint(body, pos)
+    assert pos + 2 <= len(body), "container_set_slot truncated before the slot"
+    slot = struct.unpack(">h", body[pos:pos + 2])[0]
+    stack, pos = decode_stack(body, pos + 2)
+    assert pos == len(body), f"container_set_slot: {len(body) - pos} trailing byte(s)"
+    return cid, state, slot, stack
+
+
+def decode_spawn_eid(body):
+    """Add Entity (0x01): [varint entity id][uuid]..."""
+    eid, _ = rd_varint(body, 0)
+    return eid
+
+
+def decode_spawn_type(body):
+    """Add Entity's entity-type registry id, after the id and 16-byte uuid."""
+    _, pos = rd_varint(body, 0)
+    kind, _ = rd_varint(body, pos + 16)
+    return kind
+
+
+def decode_position_sync(body):
+    """entity_position_sync (0x23): [varint id][f64 x,y,z,vel x,y,z]
+    [f32 yaw][f32 pitch][u8 ground]."""
+    eid, pos = rd_varint(body, 0)
+    assert pos + 48 + 9 <= len(body), "entity_position_sync truncated"
+    x, y, z, vx, vy, vz = struct.unpack(">6d", body[pos:pos + 48])
+    yaw, pitch = struct.unpack(">2f", body[pos + 48:pos + 56])
+    ground = body[pos + 56]
+    assert pos + 57 == len(body), f"entity_position_sync: {len(body) - pos - 57} trailing"
+    return eid, x, y, z, vx, vy, vz, yaw, pitch, ground
+
+
+def decode_player_position(body):
+    """player_position (0x48): [varint teleport id][f64 x,y,z,vel] [f32 yaw,pitch]
+    [u32 relatives]."""
+    _, pos = rd_varint(body, 0)
+    x, y, z, _vx, _vy, _vz = struct.unpack(">6d", body[pos:pos + 48])
+    return x, y, z
+
+
+def decode_entity_event(body):
+    """entity_event (0x22): [u32 entity id][u8 event id]."""
+    return struct.unpack(">I", body[:4])[0], body[4]
+
+
+def decode_spawned_data(body):
+    """One set_entity_data (0x63): [varint id][u8 index][varint serializer]
+    returns (id, index, serializer, value_offset, body)."""
+    eid, pos = rd_varint(body, 0)
+    if pos >= len(body):
+        return None
+    index = body[pos]
+    pos += 1
+    serializer, pos = rd_varint(body, pos)
+    return eid, index, serializer, pos, body
+
+
+def decode_item_entity_stack(body):
+    """The item stack of an item entity's DATA_ITEM (index 8, ITEM_STACK 7)."""
+    parsed = decode_spawned_data(body)
+    if parsed is None:
+        return None
+    eid, index, serializer, pos, raw = parsed
+    if index != 8 or serializer != 7:
+        return None
+    count, pos = rd_varint(raw, pos)
+    item, pos = rd_varint(raw, pos)
+    added, pos = rd_varint(raw, pos)
+    removed, pos = rd_varint(raw, pos)
+    assert added == 0 and removed == 0, "unexpected loot component patch"
+    return eid, item, count
+
+
+def decode_orb_value(body):
+    """The value of an experience orb's DATA_VALUE (index 8, INT 1)."""
+    parsed = decode_spawned_data(body)
+    if parsed is None:
+        return None
+    eid, index, serializer, pos, raw = parsed
+    if index != 8 or serializer != 1:
+        return None
+    assert pos + 4 <= len(raw), "orb value word truncated"
+    return eid, struct.unpack(">I", raw[pos:pos + 4])[0]
+
+
+def decode_health_word(body):
+    """set_entity_data (0x63) carrying health: [varint id][u8 index 9]
+    [varint float serializer 3][f32 health][0xff]. None for another datum."""
+    eid, pos = rd_varint(body, 0)
+    if pos >= len(body) or body[pos] != 9:
+        return None
+    pos += 1
+    serializer, pos = rd_varint(body, pos)
+    assert serializer == 3, f"health should be the float serializer, got {serializer}"
+    assert pos + 4 <= len(body), "health word truncated"
+    health = struct.unpack(">f", body[pos:pos + 4])[0]
+    return eid, health
+
+
+# The fixture's /oldentget line: the pre-velocity pmc_entity prefix (id, type,
+# display name, position, health, age) and whether the canary after `age`
+# survived.
+# The fixture's /entitysize line: the visited count and the pmc_entity
+# struct_size every host-owned snapshot carried.
+ENTITYSIZE_RE = re.compile(
+    r'^\(entitysize\) (\d+) entit(?:y|ies), struct_size (\d+) \(all match\)$')
+
+# The original-host-table fixture's line: the host's advertised size, the
+# prefix it was compiled against, and the ABI version.
+OLDHOST_RE = re.compile(
+    r'^\(oldhost\) prefix ok: table (\d+) bytes, prefix (\d+) bytes, '
+    r'abi 1, tick \d+, server \S.*$')
+
+OLDENTGET_RE = re.compile(
+    r'^\(oldentget\) entity (\d+): (minecraft:[a-z_]+) "([^"]*)" at '
+    r'(-?\d+\.\d+), (-?\d+\.\d+), (-?\d+\.\d+) '
+    r'\(health (\d+\.\d+), age (\d+)\), (tail intact|tail written)$')
+
+# The example's /entget line: id, type, display name, position, health, age,
+# velocity (blocks/tick) and facing (degrees).
+ENTGET_RE = re.compile(
+    r'^\(entget\) entity (\d+): (minecraft:[a-z_]+) "([^"]*)" at '
+    r'(-?\d+\.\d+), (-?\d+\.\d+), (-?\d+\.\d+) '
+    r'\(health (\d+\.\d+), age (\d+), vel (-?\d+\.\d+), (-?\d+\.\d+), '
+    r'(-?\d+\.\d+), yaw (-?\d+\.\d+), pitch (-?\d+\.\d+)\)$')
+
+# The example's /whereami line for the test's own bot: feet position, observed
+# velocity (blocks/tick), gamemode/health, biome and the cells at and under the
+# feet. Groups 1-3 are the position and 4-6 the velocity.
+WHEREAMI_RE = re.compile(
+    r'^\(whereami\) PluginBot at (-?\d+\.\d+), (-?\d+\.\d+), (-?\d+\.\d+) '
+    r'\(vel (-?\d+\.\d+), (-?\d+\.\d+), (-?\d+\.\d+); gamemode survival, '
+    r'health \d+\.\d+\), biome minecraft:[a-z_]+,\s*'
+    r'feet in minecraft:[a-z_]+(?:\[[^\]]*\])?, '
+    r'standing on minecraft:[a-z_]+(?:\[[^\]]*\])?$')
+
+
+def decode_remove(body):
+    """remove_entities (0x4d): [varint count][varint id]..."""
+    count, pos = rd_varint(body, 0)
+    ids = []
+    for _ in range(count):
+        eid, pos = rd_varint(body, pos)
+        ids.append(eid)
+    return ids
 
 
 def read_log(path):
@@ -188,7 +450,7 @@ def server_args(binary, data_root, extra):
 
 def start(binary, data_root, extra, log_path, env):
     with open(log_path, "wb") as log:
-        proc = subprocess.Popen(server_args(binary, data_root, extra), stdout=log,
+        proc = wire_client.start_process(server_args(binary, data_root, extra), stdout=log,
                                 stderr=subprocess.STDOUT, env=wire_client.server_env(env))
     return proc, wait_listening(log_path, proc)
 
@@ -245,6 +507,20 @@ def main():
     binary = os.path.realpath(sys.argv[1])
     library = os.path.realpath(sys.argv[2])
     manifest = os.path.realpath(sys.argv[3])
+    # The ABI fixtures are optional for a hand run but always given by ctest;
+    # without them the D9/D10 arms are skipped, never silently passed.
+    old_library = os.path.realpath(sys.argv[4]) if len(sys.argv) > 4 else None
+    old_manifest = os.path.realpath(sys.argv[5]) if len(sys.argv) > 5 else None
+    oldhost_library = os.path.realpath(sys.argv[6]) if len(sys.argv) > 6 else None
+    oldhost_manifest = os.path.realpath(sys.argv[7]) if len(sys.argv) > 7 else None
+    if ((old_library is None) != (old_manifest is None) or
+            (oldhost_library is None) != (oldhost_manifest is None)):
+        print(f"Usage: {sys.argv[0]} /path/to/plusmc /path/to/greeter.so "
+              "/path/to/+mc-plugin.toml "
+              "[/path/to/oldabi.so /path/to/oldabi.toml "
+              "[/path/to/oldhost.so /path/to/oldhost.toml]]",
+              file=sys.stderr)
+        return 1
     data_root = os.path.join(os.path.dirname(manifest), "..", "..", "data", "vanilla")
     data_root = os.path.realpath(data_root)
     root = tempfile.mkdtemp(prefix="plusmc-plugin-")
@@ -256,13 +532,19 @@ def main():
     env["PLUSMC_AUTOSAVE_SECS"] = "0"
 
     plugins_dir = write_plugin(root, manifest, library)
+    if old_library is not None:
+        # The same directory: the main server loads the example and the fixture
+        # together, so `/oldabi` reads the same player `/whereami` does.
+        write_plugin(root, old_manifest, old_library, name="oldabi")
+    if oldhost_library is not None:
+        write_plugin(root, oldhost_manifest, oldhost_library, name="oldhost")
     log_path = os.path.join(root, "plugins.log")
     bot = None
     try:
-        # --- A-E. load, chat, command, scheduler, unload ---------------------
+        # --- A-F. load, chat, command, accessors, scheduler, unload ----------
         proc, port = start(binary, data_root, ["--plugins", plugins_dir], log_path, env)
         try:
-            wait_for_log(log_path, "plugins: loaded greeter 1.0.0 (2 commands, 2 listeners)")
+            wait_for_log(log_path, "plugins: loaded greeter 1.8.0 (12 commands, 7 listeners)")
             wait_for_log(log_path, "plugins: enabled greeter")
             wait_for_log(log_path, "[greeter] enabled")
             wait_for_log(log_path, "[greeter] server started on plusmc")
@@ -271,6 +553,16 @@ def main():
             bot = Bot("PluginBot", port)
             bot.join()
             print("[A] joined the server", flush=True)
+
+            # J. the join event fires after the join burst and carries a reply
+            # handle, so the example welcomes the player through it. Its
+            # player_get also proves the registry entry is live by then.
+            wait_for_log(log_path, "[greeter] saw join: PluginBot (player_get: live)")
+            packets = drain(bot)
+            lines = chats(packets)
+            assert any("(greeter) welcome, PluginBot!" in line for line in lines), \
+                f"the join event's welcome is missing: {lines}"
+            print("[J] the plugin saw the live join and welcomed the player", flush=True)
 
             bot.send_chat("hello plugin")
             packets = drain(bot)
@@ -298,11 +590,7 @@ def main():
             lines = chats(packets)
             where = [line for line in lines if line.startswith("(whereami) PluginBot at ")]
             assert where, f"/whereami reply missing: {lines}"
-            match = re.search(
-                r"^\(whereami\) PluginBot at (-?\d+\.\d+), (-?\d+\.\d+), (-?\d+\.\d+) "
-                r"\(gamemode survival, health \d+\.\d+\), biome minecraft:[a-z_]+,\s*"
-                r"feet in minecraft:[a-z_]+(?:\[[^\]]*\])?, "
-                r"standing on minecraft:[a-z_]+(?:\[[^\]]*\])?$", where[0])
+            match = WHEREAMI_RE.match(where[0])
             assert match, f"/whereami did not fill the snapshot: {where[0]}"
             y = float(match.group(2))
             assert -64 <= y < 320, f"/whereami reported a y outside the world: {y}"
@@ -316,6 +604,789 @@ def main():
                 f"the by-name lookup disagrees with the sender: {named} vs {where[0]}"
             print("[D] the by-name player lookup answers the same snapshot", flush=True)
 
+            # D2. the write accessor: `/pillar 2` writes the cell at the sender's
+            # feet and the one above it through the engine's own block-change
+            # path. The reply names the position, the client receives both
+            # block_update packets, and a fresh `/whereami` reads the new state
+            # back — the same path a player's placement takes, not a column poke.
+            bx = int(float(match.group(1)))
+            by = int(float(match.group(2)))
+            bz = int(float(match.group(3)))
+            bot.send_chat("/pillar 2")
+            packets = drain(bot)
+            lines = chats(packets)
+            expected = f"(pillar) placed 2 stone block(s) at {bx}, {by}, {bz}"
+            assert any(line == expected for line in lines), \
+                f"/pillar reply missing: {lines} (expected {expected!r})"
+            updated = {}
+            for pid, body in packets:
+                if pid != 0x08 or len(body) < 9:
+                    continue
+                pos = wire_client.unpack_block_pos(struct.unpack(">q", body[:8])[0])
+                state_id, _ = rd_varint(body, 8)
+                updated[pos] = state_id
+            assert updated.get((bx, by, bz), 0) != 0, \
+                f"no block_update for the feet cell: {sorted(updated)}"
+            assert updated.get((bx, by + 1, bz), 0) != 0, \
+                f"no block_update for the cell above the feet: {sorted(updated)}"
+            bot.send_chat("/whereami")
+            packets = drain(bot)
+            lines = chats(packets)
+            after = [line for line in lines if line.startswith("(whereami) PluginBot at ")]
+            assert after and "feet in minecraft:stone" in after[0], \
+                f"/whereami did not read the plugin's write back: {after}"
+            print("[D2] /pillar wrote blocks the engine broadcast and the accessors read back",
+                  flush=True)
+
+            # D11. the block events. A real placement packet and a real dig
+            # packet make the session fire the plugin events; the example logs
+            # the cell and both states, and `/blockguard` can deny either kind.
+            # The client's predicted block and stack have to be restored, so a
+            # cancelled action sends the existing block state and the slot.
+            stone_id = updated[(bx, by, bz)]
+            bot.send_chat("/give PluginBot minecraft:stone 4")
+            lines = chats(drain(bot))
+            assert any(line == "Gave 4 [minecraft:stone] to PluginBot" for line in lines), \
+                f"/give did not hand out the stone: {lines}"
+            bot.send(SB_SET_CARRIED_ITEM, struct.pack(">h", 0))
+            drain(bot, 0.2)
+
+            p1 = (bx + 1, by, bz)
+            use_item_on(bot, bx, by, bz, 5, 401)
+            packets = drain(bot)
+            wait_for_log(
+                log_path,
+                f"[greeter] block place at ({p1[0]}, {p1[1]}, {p1[2]}): "
+                "minecraft:stone (was minecraft:air)")
+            updates = block_updates(packets)
+            assert updates.get(p1) == stone_id, \
+                f"the client did not get the placed stone at {p1}: {updates}"
+            print("[K] a real placement fired PMC_EVENT_BLOCK_PLACE and changed the world",
+                  flush=True)
+
+            stop_dig(bot, *p1, 402)
+            packets = drain(bot)
+            wait_for_log(
+                log_path,
+                f"[greeter] block break at ({p1[0]}, {p1[1]}, {p1[2]}): "
+                "minecraft:stone (was minecraft:stone)")
+            updates = block_updates(packets)
+            assert updates.get(p1) == 0, \
+                f"the client did not get the broken cell back as air: {updates}"
+            print("[K] a real dig fired PMC_EVENT_BLOCK_BREAK and cleared the world",
+                  flush=True)
+
+            p2 = (bx + 1, by + 1, bz)
+            use_item_on(bot, bx, by + 1, bz, 5, 403)
+            packets = drain(bot)
+            wait_for_log(
+                log_path,
+                f"[greeter] block place at ({p2[0]}, {p2[1]}, {p2[2]}): "
+                "minecraft:stone (was minecraft:air)")
+            updates = block_updates(packets)
+            assert updates.get(p2) == stone_id, \
+                f"the second placement did not land at {p2}: {updates}"
+
+            bot.send_chat("/blockguard place deny")
+            lines = chats(drain(bot))
+            assert any(line == "(blockguard) place=deny break=allow" for line in lines), \
+                f"/blockguard did not set the place policy: {lines}"
+            use_item_on(bot, bx, by, bz, 5, 404)
+            packets = drain(bot)
+            wait_for_log(
+                log_path,
+                f"[greeter] block place at ({p1[0]}, {p1[1]}, {p1[2]}): "
+                "minecraft:stone (was minecraft:air) [denied]")
+            lines = chats(packets)
+            assert "(greeter) block place denied" in lines, \
+                f"the cancelled placement did not answer the player: {lines}"
+            updates = block_updates(packets)
+            assert updates.get(p1) == 0, \
+                f"a cancelled placement did not restore the air cell: {updates}"
+            bot.send_chat("/invget 0")
+            lines = chats(drain(bot))
+            assert any(line.startswith("(invget) PluginBot slot 0: minecraft:stone x2 ")
+                       for line in lines), \
+                f"a cancelled placement consumed the stack: {lines}"
+            print("[K] a denied placement kept the world and the stone stack", flush=True)
+
+            bot.send_chat("/blockguard break deny")
+            lines = chats(drain(bot))
+            assert any(line == "(blockguard) place=deny break=deny" for line in lines), \
+                f"/blockguard did not set the break policy: {lines}"
+            stop_dig(bot, *p2, 405)
+            packets = drain(bot)
+            wait_for_log(
+                log_path,
+                f"[greeter] block break at ({p2[0]}, {p2[1]}, {p2[2]}): "
+                "minecraft:stone (was minecraft:stone) [denied]")
+            lines = chats(packets)
+            assert "(greeter) block break denied" in lines, \
+                f"the cancelled break did not answer the player: {lines}"
+            updates = block_updates(packets)
+            assert updates.get(p2) == stone_id, \
+                f"a cancelled break did not restore the stone: {updates}"
+            print("[K] a denied break kept the block", flush=True)
+
+            bot.send_chat("/blockguard break allow")
+            lines = chats(drain(bot))
+            assert any(line == "(blockguard) place=deny break=allow" for line in lines), \
+                f"/blockguard did not clear the break policy: {lines}"
+            stop_dig(bot, *p2, 406)
+            packets = drain(bot)
+            wait_for_log(
+                log_path,
+                f"[greeter] block break at ({p2[0]}, {p2[1]}, {p2[2]}): "
+                "minecraft:stone (was minecraft:stone)")
+            updates = block_updates(packets)
+            assert updates.get(p2) == 0, \
+                f"the allowed break still left the block: {updates}"
+            bot.send_chat("/blockguard place allow")
+            drain(bot, 0.2)
+            print("[K] the block events allow, deny and restore both actions", flush=True)
+
+            # D3. the entity listing. The sender is a player entity in the
+            # listing; a summoned zombie joins the same snapshot, so the call is
+            # proven to walk more than the caller's own connection. The tally is
+            # grouped by registry name, so a crowded scene still fits one line.
+            bot.send_chat("/summon minecraft:zombie")
+            packets = drain(bot)
+            lines = chats(packets)
+            assert any(line == "Summoned 1 minecraft:zombie" for line in lines), \
+                f"/summon reply missing: {lines}"
+            bot.send_chat("/entities")
+            packets = drain(bot)
+            lines = chats(packets)
+            listing = [line for line in lines if line.startswith("(entities) ")]
+            assert listing, f"/entities reply missing: {lines}"
+            line = listing[0]
+            assert "minecraft:player x1" in line, f"the sender is not in the listing: {line}"
+            assert "(players: PluginBot)" in line, f"the player name is missing: {line}"
+            assert "minecraft:zombie" in line, f"the summoned zombie is not in the listing: {line}"
+            total = int(re.match(r"^\(entities\) (\d+) entit", line).group(1))
+            assert total >= 2, f"the listing counted {total} entities: {line}"
+            print(f"[D3] /entities listed the player and the summoned mob: {line}", flush=True)
+
+            # D4. the inventory accessors. `/invset` only *queues*: the write is
+            # applied by the sender's own session on its next tick, which is why
+            # the following `/invget` is the packet that carries both the
+            # container_set_slot and the read-back. Menu slot 36 is hotbar 0,
+            # and the revision must have advanced for the client to accept it.
+            bot.send_chat("/invset 0 minecraft:diamond 5")
+            invset_packets = drain(bot)
+            lines = chats(invset_packets)
+            assert any(line == "(invset) queued slot 0 of PluginBot -> minecraft:diamond x5"
+                       for line in lines), f"/invset reply missing: {lines}"
+            bot.send_chat("/invget 0")
+            packets = drain(bot)
+            lines = chats(packets)
+            assert any(line == "(invget) PluginBot slot 0: minecraft:diamond x5 "
+                               "(damage 0, max 64)" for line in lines), \
+                f"/invget did not read the queued write: {lines}"
+            # The drain that applies the write is the target's own next tick,
+            # which may be the /invget packet or a keep-alive response that
+            # arrived first; the slot update is in one of the two windows.
+            sets = [decode_set_slot(body) for pid, body in (invset_packets + packets)
+                    if pid == 0x14]
+            hotbar = [entry for entry in sets if entry[2] == 36]
+            assert hotbar, f"no container_set_slot for menu slot 36: {sets}"
+            cid, state, _, stack = hotbar[-1]
+            assert cid == 0 and state >= 1, f"the write must advance the revision: {hotbar[-1]}"
+            assert stack is not None and stack[1] == 5, \
+                f"menu slot 36 should hold five items, got {stack}"
+            print("[D4] /invset queued, the session sent the slot with a new revision, "
+                  "/invget read it back", flush=True)
+
+            # Clearing is count 0, and a cleared slot reads back as empty
+            # rather than as an error. The same next-packet rule applies.
+            bot.send_chat("/invset 0 minecraft:stone 0")
+            clear_packets = drain(bot)
+            lines = chats(clear_packets)
+            assert any(line == "(invset) queued slot 0 of PluginBot to be cleared" for line in lines), \
+                f"/invset clear reply missing: {lines}"
+            bot.send_chat("/invget 0")
+            packets = drain(bot)
+            lines = chats(packets)
+            assert any(line == "(invget) PluginBot slot 0 is empty" for line in lines), \
+                f"/invget after the clear: {lines}"
+            cleared = [entry for entry in
+                       (decode_set_slot(body) for pid, body in (clear_packets + packets)
+                        if pid == 0x14) if entry[2] == 36]
+            assert cleared and cleared[-1][3] is None, \
+                f"clearing the slot must send an empty stack: {cleared}"
+            assert cleared[-1][1] > state, \
+                f"the clear must advance the revision past {state}: {cleared[-1]}"
+            print("[D4] /invset count 0 cleared the slot and /invget read it empty", flush=True)
+
+            bot.send_chat("/invset 0 minecraft:no_such_item 1")
+            packets = drain(bot)
+            lines = chats(packets)
+            assert any(line == "(invset) unknown item" for line in lines), \
+                f"an unknown item must be refused: {lines}"
+            bot.send_chat("/invget 0 NoSuchPlayer")
+            packets = drain(bot)
+            lines = chats(packets)
+            assert any(line == "(invget) no such player" for line in lines), \
+                f"an unknown player must be refused: {lines}"
+            print("[D4] an unknown item and an unknown player are refused without inventing state",
+                  flush=True)
+
+            # The read is by name, not "the caller's own inventory": a second
+            # session's published mirror answers the same call. (The write is
+            # the sender's own slot in this example; the ABI itself accepts any
+            # player name.)
+            other = Bot("PluginOther", port)
+            other.join()
+            try:
+                bot.send_chat("/invget 9 PluginOther")
+                packets = drain(bot)
+                lines = chats(packets)
+                assert any(line == "(invget) PluginOther slot 9 is empty" for line in lines), \
+                    f"the other player's inventory was not read by name: {lines}"
+                print("[D4] /invget read another player's slot by name", flush=True)
+
+                # A write to *another* player is queued for that player's
+                # session: the sender gets "queued", and the target's own next
+                # packet applies it and carries the slot update to its client.
+                bot.send_chat("/invset 9 minecraft:emerald 3 PluginOther")
+                packets = drain(bot)
+                lines = chats(packets)
+                assert any(line == "(invset) queued slot 9 of PluginOther -> minecraft:emerald x3"
+                           for line in lines), f"/invset to another player: {lines}"
+                other.send_chat("tick")  # the target's next tick drains the queue
+                target_packets = drain(other)
+                target_sets = [decode_set_slot(body) for pid, body in target_packets
+                               if pid == 0x14]
+                assert any(entry[2] == 9 and entry[3] is not None and entry[3][1] == 3
+                           for entry in target_sets), \
+                    f"the target did not receive its slot update: {target_sets}"
+                bot.send_chat("/invget 9 PluginOther")
+                packets = drain(bot)
+                lines = chats(packets)
+                assert any(line == "(invget) PluginOther slot 9: minecraft:emerald x3 "
+                                   "(damage 0, max 64)" for line in lines), \
+                    f"the cross-session write did not read back: {lines}"
+                print("[D4] a write to another player was applied by that player's session",
+                      flush=True)
+            finally:
+                other.close()
+
+            # D5. the entity writes. Damage, teleport and despawn address a
+            # freshly summoned zombie by id — the D3 one has had time to fall
+            # out of the void. Damage sends the damage event, the hurt
+            # animation and its new health; teleport sends an authoritative
+            # position sync; despawn sends Remove Entities and ends the
+            # tracking relationship, so the entity leaves the listing and never
+            # moves again.
+            bot.send_chat("/summon minecraft:zombie")
+            packets = drain(bot)
+            lines = chats(packets)
+            assert any(line == "Summoned 1 minecraft:zombie" for line in lines), \
+                f"/summon for D5 reply missing: {lines}"
+            zombie_id = next((decode_spawn_eid(body) for pid, body in packets if pid == 0x01),
+                             None)
+            assert zombie_id is not None, "the summoned zombie had no Add Entity packet"
+            # Put it on the pillar D2 raised, so a mob's own gravity does not
+            # drop it out of the void while the rest of the arm runs.
+            tx, ty, tz = float(bx), float(by + 2), float(bz)
+            bot.send_chat(f"/enttp {zombie_id} {tx} {ty} {tz}")
+            packets = drain(bot)
+            lines = chats(packets)
+            assert any(line == f"(enttp) moved entity {zombie_id} to {tx:.2f}, {ty:.2f}, {tz:.2f}"
+                       for line in lines), f"/enttp reply missing: {lines}"
+            syncs = [decode_position_sync(body) for pid, body in packets if pid == 0x23]
+            moved = [sync for sync in syncs if sync[0] == zombie_id]
+            assert moved, f"no position sync for the zombie: {[sync[0] for sync in syncs]}"
+            _, sx, sy, sz, vx, vy, vz, _, _, _ = moved[-1]
+            assert (abs(sx - tx), abs(sy - ty), abs(sz - tz)) == (0.0, 0.0, 0.0), \
+                f"the sync carries {sx}, {sy}, {sz}, not {tx}, {ty}, {tz}"
+            assert vx == vy == vz == 0.0, "a teleport must zero the velocity"
+            print(f"[D5] /enttp sent the zombie's position sync to {tx}, {ty}, {tz}", flush=True)
+
+            bot.send_chat(f"/entdmg {zombie_id} 5")
+            packets = drain(bot)
+            lines = chats(packets)
+            hurt_line = [line for line in lines if line.startswith(f"(entdmg) entity {zombie_id}: ")]
+            assert hurt_line, f"/entdmg reply missing: {lines}"
+            health_before, health_after = (float(v) for v in
+                                           re.findall(r"(\d+\.\d+)", hurt_line[0])[:2])
+            assert health_before > health_after > 0.0, \
+                f"the hit should have moved the zombie's health: {hurt_line[0]}"
+            damage_events = [body for pid, body in packets if pid == 0x19]
+            assert any(rd_varint(body)[0] == zombie_id for body in damage_events), \
+                f"no damage_event for the zombie: {[(pid, len(body)) for pid, body in packets]}"
+            assert any(pid == 0x2a and rd_varint(body)[0] == zombie_id
+                       for pid, body in packets), "no hurt_animation for the zombie"
+            health_words = [word for pid, body in packets if pid == 0x63
+                            for word in [decode_health_word(body)] if word is not None]
+            assert any(eid == zombie_id and abs(value - health_after) < 0.05
+                       for eid, value in health_words), \
+                f"no health word with {health_after}: {health_words}"
+            print(f"[D5] /entdmg landed the hit, sent the damage event, hurt animation "
+                  f"and health ({health_after})", flush=True)
+
+            bot.send_chat(f"/entdespawn {zombie_id}")
+            packets = drain(bot)
+            lines = chats(packets)
+            assert any(line == f"(entdespawn) discarded entity {zombie_id}" for line in lines), \
+                f"/entdespawn reply missing: {lines}"
+            removed = [ids for pid, body in packets if pid == 0x4d
+                       for ids in [decode_remove(body)]]
+            assert any(zombie_id in ids for ids in removed), \
+                f"no Remove Entities for the zombie: {removed}"
+            bot.send_chat("/entities")
+            packets = drain(bot)
+            lines = chats(packets)
+            listing = [line for line in lines if line.startswith("(entities) ")]
+            assert listing and "minecraft:zombie" not in listing[0], \
+                f"the discarded zombie is still listed: {listing}"
+            stale = [pid for pid, body in packets
+                     if pid in (0x23, 0x2a) and body and rd_varint(body)[0] == zombie_id]
+            assert not stale, f"the discarded zombie still moved on the wire: {stale}"
+            print("[D5] /entdespawn sent Remove Entities, dropped tracking and left the listing",
+                  flush=True)
+
+            bot.send_chat("/entdmg 999999 5")
+            packets = drain(bot)
+            lines = chats(packets)
+            assert any(line == "(entdmg) no such entity" for line in lines), \
+                f"an unknown entity must be refused: {lines}"
+            bot.send_chat(f"/entdespawn {zombie_id}")
+            packets = drain(bot)
+            lines = chats(packets)
+            assert any(line == "(entdespawn) no such entity" for line in lines), \
+                f"a second discard must be refused: {lines}"
+            print("[D5] unknown and already-discarded ids are refused without inventing state",
+                  flush=True)
+
+            # D6. the player half of the writes. A player's state belongs to
+            # their own session, so the plugin queues the move and the hit; the
+            # target's next tick applies them through the same sinks `/tp` and
+            # `/damage` use, and its client receives the position sync and the
+            # damage packets. Despawning a player is refused by design.
+            target = Bot("WriteTarget", port)
+            target.join()
+            try:
+                spawns = [body for pid, body in drain(bot) if pid == 0x01]
+                player_spawns = [body for body in spawns if decode_spawn_type(body) == 156]
+                assert player_spawns, "the second player's Add Entity never arrived"
+                player_id = decode_spawn_eid(player_spawns[-1])
+
+                px, py, pz = float(bx) + 4.0, float(by), float(bz) + 4.0
+                bot.send_chat(f"/enttp {player_id} {px} {py} {pz}")
+                packets = drain(bot)
+                lines = chats(packets)
+                assert any(line.startswith(f"(enttp) queued player WriteTarget (entity {player_id}) ")
+                           for line in lines), f"the player teleport was not queued: {lines}"
+                target.send_chat("tick")
+                target_packets = drain(target)
+                moved = [decode_player_position(body) for pid, body in target_packets if pid == 0x48]
+                assert moved, "the target's session sent no player_position for the queued move"
+                sx, sy, sz = moved[-1]
+                assert (abs(sx - px), abs(sy - py), abs(sz - pz)) == (0.0, 0.0, 0.0), \
+                    f"the queued move landed at {sx}, {sy}, {sz}, not {px}, {py}, {pz}"
+                viewer_packets = drain(bot)
+                seen = [sync for sync in
+                        (decode_position_sync(body) for pid, body in viewer_packets if pid == 0x23)
+                        if sync[0] == player_id]
+                assert seen, "the other player's client saw no entity teleport for the move"
+
+                bot.send_chat("/whereami WriteTarget")
+                packets = drain(bot)
+                lines = chats(packets)
+                where = [line for line in lines if line.startswith("(whereami) WriteTarget at ")]
+                assert where, f"/whereami for the target is missing: {lines}"
+                before = float(re.search(r"health (\d+\.\d+)", where[0]).group(1))
+                bot.send_chat(f"/entdmg {player_id} 2")
+                packets = drain(bot)
+                lines = chats(packets)
+                assert any(line == f"(entdmg) queued 2.0 damage for player WriteTarget "
+                                   f"(entity {player_id})" for line in lines), \
+                    f"the player hit was not queued: {lines}"
+                target.send_chat("tick")
+                target_packets = drain(target)
+                assert any(pid == 0x19 and rd_varint(body)[0] == player_id
+                           for pid, body in target_packets), \
+                    "the target's client saw no damage_event for the queued hit"
+                assert any(pid == 0x2a and rd_varint(body)[0] == player_id
+                           for pid, body in target_packets), \
+                    "the target's client saw no hurt_animation for the queued hit"
+                bot.send_chat("/whereami WriteTarget")
+                packets = drain(bot)
+                lines = chats(packets)
+                where = [line for line in lines if line.startswith("(whereami) WriteTarget at ")]
+                after = float(re.search(r"health (\d+\.\d+)", where[0]).group(1))
+                assert after < before, f"the queued hit did not move the health: {where[0]}"
+
+                bot.send_chat(f"/entdespawn {player_id}")
+                packets = drain(bot)
+                lines = chats(packets)
+                assert any(line == "(entdespawn) that entity cannot be written this way"
+                           for line in lines), f"a player must not be despawnable: {lines}"
+                print("[D6] player writes queued to the owning session; despawn is refused",
+                      flush=True)
+            finally:
+                target.close()
+
+            # D7. a lethal plugin hit. The damage itself only moves the health;
+            # the world tick resolves the death, so the death event, the Remove
+            # Entities, and the cow's guaranteed beef and 1..3 experience are
+            # all the tick's packets, not the plugin call's. A cow is the pin
+            # because its beef pool is the one drop that cannot roll zero.
+            bot.send_chat("/summon minecraft:cow")
+            packets = drain(bot)
+            lines = chats(packets)
+            assert any(line == "Summoned 1 minecraft:cow" for line in lines), \
+                f"/summon cow reply missing: {lines}"
+            cow_id = next((decode_spawn_eid(body) for pid, body in packets if pid == 0x01),
+                          None)
+            assert cow_id is not None, "the summoned cow had no Add Entity packet"
+            bot.send_chat(f"/entdmg {cow_id} 100")
+            packets = drain(bot)
+            deadline = time.time() + 3.0
+            while time.time() < deadline:
+                if any(pid == 0x22 and decode_entity_event(body)[0] == cow_id and
+                       decode_entity_event(body)[1] == 3 for pid, body in packets):
+                    break
+                packets += drain(bot)
+            deaths = [body for pid, body in packets if pid == 0x22 and
+                      decode_entity_event(body)[0] == cow_id]
+            assert any(decode_entity_event(body)[1] == 3 for body in deaths), \
+                f"the cow's death event was never sent: {deaths}"
+            removed = [ids for pid, body in packets if pid == 0x4d
+                       for ids in [decode_remove(body)]]
+            assert any(cow_id in ids for ids in removed), \
+                f"the dead cow was not removed: {removed}"
+            spawns = [(decode_spawn_eid(body), decode_spawn_type(body))
+                      for pid, body in packets if pid == 0x01]
+            item_ids = {eid for eid, kind in spawns if kind == 71}
+            orb_ids = {eid for eid, kind in spawns if kind == 49}
+            assert item_ids, f"the cow dropped no item entity: {spawns}"
+            assert orb_ids, f"the cow dropped no experience orb: {spawns}"
+            stacks = [stack for pid, body in packets if pid == 0x63
+                      for stack in [decode_item_entity_stack(body)]
+                      if stack is not None and stack[0] in item_ids]
+            assert stacks and all(1 <= count <= 3 for _, _, count in stacks), \
+                f"the loot stack is empty or out of the beef range: {stacks}"
+            values = [value for pid, body in packets if pid == 0x63
+                      for value in [decode_orb_value(body)]
+                      if value is not None and value[0] in orb_ids]
+            assert values and all(1 <= value <= 3 for _, value in values), \
+                f"the orb value is outside the cow's 1..3 range: {values}"
+            bot.send_chat("/entities")
+            packets = drain(bot)
+            lines = chats(packets)
+            listing = [line for line in lines if line.startswith("(entities) ")]
+            assert listing and "minecraft:cow" not in listing[0], \
+                f"the dead cow is still listed: {listing}"
+            print(f"[D7] lethal plugin damage: death event, Remove Entities, "
+                  f"{len(item_ids)} loot entity and {len(orb_ids)} experience orb(s)", flush=True)
+
+            # D8. the by-id lookup. `/entget <id>` is one registry read, not a
+            # walk of the listing, and it fills the same snapshot fields the
+            # visitor sees. A fresh zombie pins the mob half; the unknown and
+            # discarded ids pin the refusal, so a plugin cannot mistake an
+            # empty struct for an entity that is gone.
+            bot.send_chat("/summon minecraft:zombie")
+            packets = drain(bot)
+            lines = chats(packets)
+            assert any(line == "Summoned 1 minecraft:zombie" for line in lines), \
+                f"/summon for D8 reply missing: {lines}"
+            lookup_id = next((decode_spawn_eid(body) for pid, body in packets if pid == 0x01),
+                             None)
+            assert lookup_id is not None, "the D8 zombie had no Add Entity packet"
+            # Put it in clear air away from the pillar, so the snapshot's
+            # velocity is the tick's fall rather than a landing's zero.
+            bot.send_chat(f"/enttp {lookup_id} {float(bx) + 6.0:.2f} "
+                          f"{float(by) + 10.0:.2f} {float(bz) + 6.0:.2f}")
+            drain(bot)
+            bot.send_chat(f"/entget {lookup_id}")
+            packets = drain(bot)
+            lines = chats(packets)
+            lookup = [line for line in lines
+                      if line.startswith(f"(entget) entity {lookup_id}: ")]
+            assert lookup, f"/entget reply missing: {lines}"
+            match = ENTGET_RE.match(lookup[0])
+            assert match, f"/entget did not fill the snapshot: {lookup[0]}"
+            assert int(match.group(1)) == lookup_id, lookup[0]
+            assert match.group(2) == "minecraft:zombie", lookup[0]
+            assert match.group(3) == "Zombie", f"the display name is wrong: {lookup[0]}"
+            assert float(match.group(7)) == 20.0, f"a fresh zombie's health: {lookup[0]}"
+            assert float(match.group(10)) < 0.0, \
+                f"a falling zombie should have downward velocity: {lookup[0]}"
+            print(f"[D8] /entget returned one entity's snapshot: {lookup[0]}", flush=True)
+
+            # A player's facing and velocity are observed from its own position
+            # packets: the first packet starts the interval and reports 0, the
+            # second one block over reports a positive x delta. Both packets
+            # carry the look the snapshot must read back.
+            sx, sy, sz = float(bx), float(by), float(bz)
+            bot.send(0x1F, struct.pack(">dddffB", sx, sy, sz, 90.0, 45.0, 1))
+            bot.send(0x1F, struct.pack(">dddffB", sx + 1.0, sy, sz, 90.0, 45.0, 1))
+            drain(bot)
+            bot.send_chat(f"/entget {bot.entity_id}")
+            packets = drain(bot)
+            lines = chats(packets)
+            player_lookup = [line for line in lines
+                             if line.startswith(f"(entget) entity {bot.entity_id}: ")]
+            assert player_lookup, f"/entget for the player's own id: {lines}"
+            player_match = ENTGET_RE.match(player_lookup[0])
+            assert player_match, f"/entget did not fill the player snapshot: {player_lookup[0]}"
+            assert player_match.group(2) == "minecraft:player" and \
+                player_match.group(3) == "PluginBot", player_lookup[0]
+            velocity = (float(player_match.group(9)), float(player_match.group(10)),
+                        float(player_match.group(11)))
+            assert velocity[0] > 0.0 and abs(velocity[1]) < 0.01 and abs(velocity[2]) < 0.01, \
+                f"the one-block move should be an x delta: {player_lookup[0]}"
+            facing = (float(player_match.group(12)), float(player_match.group(13)))
+            assert facing == (90.0, 45.0), \
+                f"the player's facing is not its position packet's: {player_lookup[0]}"
+
+            # player_get reads the same registry fields, so the snapshot it
+            # fills must carry the same observed delta as /entget.
+            bot.send_chat("/whereami")
+            packets = drain(bot)
+            lines = chats(packets)
+            where_line = [line for line in lines if line.startswith("(whereami) PluginBot at ")]
+            assert where_line, f"/whereami reply missing: {lines}"
+            where_match = WHEREAMI_RE.match(where_line[0])
+            assert where_match, f"/whereami did not fill the snapshot: {where_line[0]}"
+            where_velocity = tuple(float(where_match.group(i)) for i in (4, 5, 6))
+            assert all(abs(a - b) < 1e-6 for a, b in zip(where_velocity, velocity)), \
+                f"player_get velocity disagrees with entity_get: {where_line[0]}"
+            print(f"[D8] /entget read the player's observed velocity {velocity} and facing "
+                  f"{facing[0]}/{facing[1]}; /whereami's player_get agrees: {where_line[0]}",
+                  flush=True)
+
+            # A diagonal move puts a delta on every axis: each component
+            # player_get reports is asserted, not just x. The pair starts from
+            # the position the one-block move left the player at, so the exact
+            # vector is (1, 1, 1) blocks per tick.
+            bot.send(0x1F, struct.pack(">dddffB", sx, sy, sz, 90.0, 45.0, 1))
+            bot.send(0x1F, struct.pack(">dddffB", sx + 1.0, sy + 1.0, sz + 1.0, 90.0, 45.0, 1))
+            drain(bot)
+            bot.send_chat("/whereami")
+            packets = drain(bot)
+            lines = chats(packets)
+            diagonal = [line for line in lines if line.startswith("(whereami) PluginBot at ")]
+            assert diagonal, f"/whereami after the diagonal move: {lines}"
+            diagonal_match = WHEREAMI_RE.match(diagonal[0])
+            assert diagonal_match, f"/whereami did not fill the snapshot: {diagonal[0]}"
+            diagonal_position = tuple(float(diagonal_match.group(i)) for i in (1, 2, 3))
+            assert diagonal_position == (sx + 1.0, sy + 1.0, sz + 1.0), \
+                f"the diagonal move did not land: {diagonal[0]}"
+            diagonal_velocity = tuple(float(diagonal_match.group(i)) for i in (4, 5, 6))
+            assert diagonal_velocity == (1.0, 1.0, 1.0), \
+                f"a diagonal move must report a delta on every axis: {diagonal[0]}"
+            print(f"[D8] a diagonal move reached player_get on all three axes: {diagonal[0]}",
+                  flush=True)
+
+            # A plugin teleport is not movement: `/enttp` queues the move for
+            # this player's own session, which applies it on its next tick and
+            # zeroes the observed delta. The next `/whereami` must report the
+            # destination and a zero vector, not the jump as one tick's motion.
+            tx, ty, tz = sx + 4.0, sy + 2.0, sz + 4.0
+            bot.send_chat(f"/enttp {bot.entity_id} {tx:.2f} {ty:.2f} {tz:.2f}")
+            packets = drain(bot)
+            lines = chats(packets)
+            assert any(line.startswith(f"(enttp) queued player PluginBot "
+                                       f"(entity {bot.entity_id}) ")
+                       for line in lines), \
+                f"the player teleport was not queued: {lines}"
+            # The queued write is applied by this player's own next survival
+            # tick; a plain chat packet is that tick.
+            bot.send_chat("tick")
+            drain(bot)
+            bot.send_chat("/whereami")
+            packets = drain(bot)
+            lines = chats(packets)
+            teleported = [line for line in lines if line.startswith("(whereami) PluginBot at ")]
+            assert teleported, f"/whereami after the teleport: {lines}"
+            teleported_match = WHEREAMI_RE.match(teleported[0])
+            assert teleported_match, f"/whereami did not fill the snapshot: {teleported[0]}"
+            teleported_position = tuple(float(teleported_match.group(i)) for i in (1, 2, 3))
+            assert teleported_position == (tx, ty, tz), \
+                f"the plugin teleport did not move the player: {teleported[0]}"
+            teleported_velocity = tuple(float(teleported_match.group(i)) for i in (4, 5, 6))
+            assert teleported_velocity == (0.0, 0.0, 0.0), \
+                f"a teleport must not report the jump as velocity: {teleported[0]}"
+            print(f"[D8] a plugin teleport zeroed the observed velocity: {teleported[0]}",
+                  flush=True)
+
+            bot.send_chat("/entget 999999")
+            packets = drain(bot)
+            lines = chats(packets)
+            assert any(line == "(entget) no such entity" for line in lines), \
+                f"an unknown id must answer NOT_FOUND: {lines}"
+            bot.send_chat("/entget 0")
+            packets = drain(bot)
+            lines = chats(packets)
+            assert any(line == "(entget) usage: /entget <entity id>" for line in lines), \
+                f"a non-positive id must be rejected: {lines}"
+            # D5's zombie was discarded, so its id is the stale case; D8's own
+            # zombie may fall out of the void before this arm ends, which is not
+            # this test's subject.
+            bot.send_chat(f"/entget {zombie_id}")
+            packets = drain(bot)
+            lines = chats(packets)
+            assert any(line == "(entget) no such entity" for line in lines), \
+                f"a discarded id must answer NOT_FOUND: {lines}"
+            print("[D8] unknown and discarded ids answer NOT_FOUND; a bad id is rejected",
+                  flush=True)
+
+            # D9. the append-only snapshots, proved by a fixture module built
+            # for the older layout. It declares each original struct's size,
+            # keeps every byte where `vx` now starts as a canary, and calls
+            # player_get and entity_get through those shorter views. The host
+            # must fill each prefix and leave the canary alone — writing
+            # `sizeof(pmc_player)` or `sizeof(pmc_entity)` bytes would
+            # overwrite it, which is the regression this pins.
+            if old_library is not None:
+                bot.send_chat("/oldabi PluginBot")
+                packets = drain(bot)
+                lines = chats(packets)
+                old = [line for line in lines if line.startswith("(oldabi) PluginBot at ")]
+                assert old, f"/oldabi reply missing: {lines}"
+                assert old[0].endswith(", tail intact"), \
+                    f"player_get wrote past the pre-velocity struct: {old[0]}"
+                assert f"(entity {bot.entity_id}," in old[0], \
+                    f"/oldabi did not fill the old prefix: {old[0]}"
+                print(f"[D9] an older plugin's shorter pmc_player was filled and whole: "
+                      f"{old[0]}", flush=True)
+
+                # The other half of the player size rule: a struct that ends
+                # before the pre-velocity prefix is not a shorter prefix. The
+                # live name proves the size, not the lookup, is what is
+                # refused, and the canary proves the refusal wrote nothing.
+                bot.send_chat("/oldptrunc PluginBot")
+                packets = drain(bot)
+                lines = chats(packets)
+                player_truncated = [line for line in lines if line.startswith("(oldptrunc) ")]
+                assert player_truncated, f"/oldptrunc reply missing: {lines}"
+                assert player_truncated[0] == "(oldptrunc) rc -1, struct untouched", \
+                    f"an undersized pmc_player was not rejected cleanly: " \
+                    f"{player_truncated[0]}"
+                print(f"[D9] an undersized pmc_player was rejected without a write: "
+                      f"{player_truncated[0]}", flush=True)
+
+                # A caller built against a newer header declares a larger
+                # struct. The host fills its own size (velocity is the last
+                # player field it knows), reports that count in struct_size,
+                # and leaves the extension alone.
+                bot.send_chat("/newplayer PluginBot")
+                packets = drain(bot)
+                lines = chats(packets)
+                future_player = [line for line in lines
+                                 if line.startswith("(newplayer) PluginBot at ")]
+                assert future_player, f"/newplayer reply missing: {lines}"
+                assert "struct_size 144 of 160, extension intact" in future_player[0], \
+                    f"a larger pmc_player did not report the host's fill: {future_player[0]}"
+                assert "(vel 0.000, 0.000, 0.000)" in future_player[0], \
+                    f"the host did not fill its own player size: {future_player[0]}"
+                print(f"[D9] a newer pmc_player reported the host's size: "
+                      f"{future_player[0]}", flush=True)
+
+                bot.send_chat(f"/oldentget {bot.entity_id}")
+                packets = drain(bot)
+                lines = chats(packets)
+                old_entity = [line for line in lines
+                              if line.startswith(f"(oldentget) entity {bot.entity_id}: ")]
+                assert old_entity, f"/oldentget reply missing: {lines}"
+                old_entity_match = OLDENTGET_RE.match(old_entity[0])
+                assert old_entity_match, \
+                    f"/oldentget did not fill the snapshot: {old_entity[0]}"
+                assert old_entity_match.group(1) == str(bot.entity_id), old_entity[0]
+                assert old_entity_match.group(2) == "minecraft:player", old_entity[0]
+                assert old_entity_match.group(3) == "PluginBot", old_entity[0]
+                assert old_entity_match.group(9) == "tail intact", \
+                    f"entity_get wrote past the pre-velocity struct: {old_entity[0]}"
+                print(f"[D9] an older plugin's shorter pmc_entity was filled and whole: "
+                      f"{old_entity[0]}", flush=True)
+
+                # The other half of the size rule: a struct that ends before
+                # the pre-velocity prefix is not a shorter prefix. A live id
+                # proves the size, not the lookup, is what is refused, and the
+                # canary proves the refusal wrote nothing.
+                bot.send_chat(f"/oldtrunc {bot.entity_id}")
+                packets = drain(bot)
+                lines = chats(packets)
+                truncated = [line for line in lines if line.startswith("(oldtrunc) ")]
+                assert truncated, f"/oldtrunc reply missing: {lines}"
+                assert truncated[0] == "(oldtrunc) rc -3, struct untouched", \
+                    f"an undersized pmc_entity was not rejected cleanly: {truncated[0]}"
+                print(f"[D9] an undersized pmc_entity was rejected without a write: "
+                      f"{truncated[0]}", flush=True)
+
+                # The same forward-compat case for the entity snapshot: yaw
+                # and pitch are the last fields this host knows, so they prove
+                # the fill reached the host's size while the extension stayed
+                # and struct_size reported that size.
+                bot.send_chat(f"/newentity {bot.entity_id}")
+                packets = drain(bot)
+                lines = chats(packets)
+                future_entity = [line for line in lines
+                                 if line.startswith(f"(newentity) entity {bot.entity_id}: ")]
+                assert future_entity, f"/newentity reply missing: {lines}"
+                assert "struct_size 208 of 224, extension intact" in future_entity[0], \
+                    f"a larger pmc_entity did not report the host's fill: {future_entity[0]}"
+                assert 'minecraft:player "PluginBot"' in future_entity[0], \
+                    f"/newentity did not fill the prefix: {future_entity[0]}"
+                assert "yaw 90.0, pitch 45.0" in future_entity[0], \
+                    f"the host did not fill its own entity size: {future_entity[0]}"
+                print(f"[D9] a newer pmc_entity reported the host's size: "
+                      f"{future_entity[0]}", flush=True)
+
+                # The third path: the `entities` visitor receives host-owned
+                # snapshots, so every one must carry the host's full
+                # sizeof(pmc_entity) — there is no caller size to shrink to.
+                bot.send_chat("/entitysize")
+                packets = drain(bot)
+                lines = chats(packets)
+                sizes = [line for line in lines if line.startswith("(entitysize) ")]
+                assert sizes, f"/entitysize reply missing: {lines}"
+                size_match = ENTITYSIZE_RE.match(sizes[0])
+                assert size_match, f"/entitysize did not fill the listing: {sizes[0]}"
+                assert int(size_match.group(1)) >= 1, sizes[0]
+                assert int(size_match.group(2)) == 208, sizes[0]
+                print(f"[D9] the entities visitor carried the host's struct_size: "
+                      f"{sizes[0]}", flush=True)
+
+                # The item snapshot has an exact-size rule, not an append-only
+                # one: a struct that stops before `name` is refused. Slot 0 and
+                # the live name are valid, so the declared size is the only
+                # reason for the answer.
+                bot.send_chat("/invtrunc PluginBot")
+                packets = drain(bot)
+                lines = chats(packets)
+                inv_truncated = [line for line in lines if line.startswith("(invtrunc) ")]
+                assert inv_truncated, f"/invtrunc reply missing: {lines}"
+                assert inv_truncated[0] == "(invtrunc) rc -2, struct untouched", \
+                    f"an undersized pmc_item was not rejected cleanly: {inv_truncated[0]}"
+                print(f"[D9] an undersized pmc_item was rejected without a write: "
+                      f"{inv_truncated[0]}", flush=True)
+            else:
+                print("[D9] skipped: no old-ABI fixture on the command line", flush=True)
+
+            # D10. the host table's prefix. The table only grows; a plugin
+            # built against the original fields (through `server_version`)
+            # must load, see a `struct_size` that covers its prefix, and be
+            # able to log, register and answer through those fields alone.
+            if oldhost_library is not None:
+                wait_for_log(log_path, "old-host fixture: read the original table prefix")
+                bot.send_chat("/oldhost")
+                packets = drain(bot)
+                lines = chats(packets)
+                oldhost = [line for line in lines if line.startswith("(oldhost) ")]
+                assert oldhost, f"/oldhost reply missing: {lines}"
+                oldhost_match = OLDHOST_RE.match(oldhost[0])
+                assert oldhost_match, f"/oldhost did not read the prefix: {oldhost[0]}"
+                assert int(oldhost_match.group(1)) >= int(oldhost_match.group(2)), \
+                    f"the host table does not cover the original prefix: {oldhost[0]}"
+                print(f"[D10] the original host-table prefix loaded and answered: "
+                      f"{oldhost[0]}", flush=True)
+            else:
+                print("[D10] skipped: no old-host fixture on the command line", flush=True)
+
             bot.send_chat("/whereami NoSuchPlayer")
             packets = drain(bot)
             lines = chats(packets)
@@ -325,6 +1396,138 @@ def main():
 
             wait_for_log(log_path, "[greeter] heartbeat at tick", timeout=10.0)
             print("[E] the 20-tick scheduler task ran on the tick loop", flush=True)
+
+            # L. the item-use event. Buckets, flint and steel and TNT priming
+            # all reach it before their effect; `/itemguard` vetoes them. The
+            # TNT arm is last on purpose: an allowed priming starts a fuse, and
+            # the server is stopped right after these assertions.
+            def set_carried(slot):
+                bot.send(SB_SET_CARRIED_ITEM, struct.pack(">h", slot))
+                drain(bot, 0.2)
+
+            def invget():
+                bot.send_chat("/invget 0")
+                lines = chats(drain(bot))
+                found = [line for line in lines if line.startswith("(invget) PluginBot slot 0: ")]
+                assert found, f"/invget slot 0 missing: {lines}"
+                return found[0]
+
+            def set_slot(item):
+                bot.send_chat(f"/invset 0 {item} 1")
+                lines = chats(drain(bot))
+                assert any(line == f"(invset) queued slot 0 of PluginBot -> {item} x1"
+                           for line in lines), f"/invset {item}: {lines}"
+                set_carried(0)
+                deadline = time.time() + 2.0
+                while time.time() < deadline:
+                    line = invget()
+                    if f"{item} x1" in line:
+                        return
+                    time.sleep(0.1)
+                raise AssertionError(f"/invset {item} did not apply: {invget()}")
+
+            def setblock(cell, block):
+                bot.send_chat(f"/setblock {cell[0]} {cell[1]} {cell[2]} {block}")
+                updates = block_updates(drain(bot))
+                assert cell in updates, f"/setblock {block} at {cell} sent no update: {updates}"
+                return updates[cell]
+
+            def item_use(cell, item, block, seq):
+                needle = (f"[greeter] item use at ({cell[0]}, {cell[1]}, {cell[2]}) "
+                          f"face 1: {item} on {block}")
+                before = read_log(log_path).count(needle)
+                use_item_on(bot, cell[0], cell[1], cell[2], 1, seq)
+                deadline = time.time() + STEP_TIMEOUT
+                while time.time() < deadline:
+                    if read_log(log_path).count(needle) > before:
+                        return drain(bot)
+                    time.sleep(0.1)
+                raise AssertionError(f"no item-use event for {item} on {block} at {cell}: "
+                                     f"{read_log(log_path)[-1200:]}")
+
+            def itemguard(mode):
+                bot.send_chat(f"/itemguard {mode}")
+                lines = chats(drain(bot))
+                assert f"(itemguard) use={mode}" in lines, f"/itemguard {mode}: {lines}"
+
+            water_cell = (bx + 2, by + 1, bz)
+            water_id = setblock(water_cell, "minecraft:water")
+            set_slot("minecraft:bucket")
+            packets = item_use(water_cell, "minecraft:bucket", "minecraft:water", 407)
+            assert block_updates(packets).get(water_cell) == 0, \
+                f"the bucket did not take the source: {block_updates(packets)}"
+            assert "minecraft:water_bucket x1" in invget(), invget()
+            print("[L] a real bucket pickup fired PMC_EVENT_ITEM_USE_ON", flush=True)
+
+            water_id = setblock(water_cell, "minecraft:water")
+            set_slot("minecraft:bucket")
+            itemguard("deny")
+            packets = item_use(water_cell, "minecraft:bucket", "minecraft:water", 408)
+            assert "(greeter) item use denied" in chats(packets), chats(packets)
+            assert block_updates(packets).get(water_cell) == water_id, \
+                f"a denied pickup did not restore the source: {block_updates(packets)}"
+            assert "minecraft:bucket x1" in invget(), invget()
+            print("[L] a denied bucket pickup kept the source and the bucket", flush=True)
+
+            itemguard("allow")
+            packets = item_use(water_cell, "minecraft:bucket", "minecraft:water", 409)
+            assert block_updates(packets).get(water_cell) == 0, \
+                f"the allowed pickup did not take the source: {block_updates(packets)}"
+            assert "minecraft:water_bucket x1" in invget(), invget()
+
+            stone_cell = (bx + 4, by, bz)
+            target_cell = (bx + 4, by + 1, bz)
+            setblock(target_cell, "minecraft:air")
+            setblock(stone_cell, "minecraft:stone")
+            itemguard("deny")
+            packets = item_use(stone_cell, "minecraft:water_bucket", "minecraft:stone", 410)
+            assert "(greeter) item use denied" in chats(packets), chats(packets)
+            assert block_updates(packets).get(target_cell) == 0, \
+                f"a denied bucket placement wrote water: {block_updates(packets)}"
+            assert "minecraft:water_bucket x1" in invget(), invget()
+            print("[L] a denied bucket placement kept the water and the bucket", flush=True)
+
+            itemguard("allow")
+            packets = item_use(stone_cell, "minecraft:water_bucket", "minecraft:stone", 411)
+            assert block_updates(packets).get(target_cell) == water_id, \
+                f"the allowed bucket placement wrote no water: {block_updates(packets)}"
+            assert "minecraft:bucket x1" in invget(), invget()
+
+            tnt_cell = (bx + 3, by, bz)
+            tnt_id = setblock(tnt_cell, "minecraft:tnt")
+            set_slot("minecraft:flint_and_steel")
+            itemguard("deny")
+            packets = item_use(tnt_cell, "minecraft:flint_and_steel", "minecraft:tnt", 412)
+            assert "(greeter) item use denied" in chats(packets), chats(packets)
+            assert block_updates(packets).get(tnt_cell) == tnt_id, \
+                f"a denied priming did not restore the TNT: {block_updates(packets)}"
+            flint = invget()
+            assert "minecraft:flint_and_steel x1" in flint and "damage 0" in flint, flint
+            print("[L] a denied TNT priming kept the block and the flint", flush=True)
+
+            itemguard("allow")
+            packets = item_use(tnt_cell, "minecraft:flint_and_steel", "minecraft:tnt", 413)
+            assert block_updates(packets).get(tnt_cell) == 0, \
+                f"the allowed priming did not take the block: {block_updates(packets)}"
+            wait_for_log(log_path, f"PluginBot primed TNT at ({tnt_cell[0]}, "
+                                   f"{tnt_cell[1]}, {tnt_cell[2]})")
+            bot.send_chat("/entities")
+            lines = chats(drain(bot))
+            listing = [line for line in lines if line.startswith("(entities) ")]
+            assert listing and "minecraft:tnt x1" in listing[0], \
+                f"the primed TNT is not in the entity listing: {listing}"
+            flint = invget()
+            assert "minecraft:flint_and_steel x1" in flint and "damage 1" in flint, flint
+            print("[L] an allowed TNT priming fired the event and left a primed entity",
+                  flush=True)
+
+            # J. leave fires only after the registry entry and leave burst are
+            # gone; closing the client is the session teardown that drives it,
+            # and the handler's player_get confirms the entry is already gone.
+            bot.close()
+            bot = None
+            wait_for_log(log_path, "[greeter] saw leave: PluginBot (player_get: gone)")
+            print("[J] the plugin saw the leave event after the entry was gone", flush=True)
         finally:
             if bot is not None:
                 bot.close()
@@ -353,7 +1556,7 @@ def main():
             assert "plugins: 0 loaded, 1 failed" in log, f"the failure was not counted: {log[-900:]}"
             assert "listening on" in log and code == 0, \
                 "a refused plugin must not stop the server from serving"
-            print("[F] a wrong-ABI plugin was refused, counted, and the server still served",
+            print("[G] a wrong-ABI plugin was refused, counted, and the server still served",
                   flush=True)
         finally:
             shutil.rmtree(bad_root, ignore_errors=True)
@@ -365,14 +1568,14 @@ def main():
             f"--validate-config must name the bad --plugins path (rc {code}): {output[-900:]}"
         log_path = os.path.join(root, "missing.log")
         with open(log_path, "wb") as log:
-            proc = subprocess.Popen(server_args(binary, data_root, ["--plugins", missing]),
+            proc = wire_client.start_process(server_args(binary, data_root, ["--plugins", missing]),
                                     stdout=log, stderr=subprocess.STDOUT,
                                     env=wire_client.server_env(env))
         code = proc.wait(timeout=STEP_TIMEOUT)
         log = read_log(log_path)
         assert code == 1 and "not a directory" in log, \
             f"a bad --plugins path must fail the start (rc {code}): {log[-900:]}"
-        print("[G] a --plugins path that is not a directory fails the start", flush=True)
+        print("[H] a --plugins path that is not a directory fails the start", flush=True)
 
         # --- H. the accessors read a real generated world -------------------
         # The earlier arm's server is the void world, where every block read is
@@ -415,7 +1618,7 @@ def main():
                     f"/whereami never saw a generated surface block: {where[0]}"
                 assert match.group(1) != "minecraft:the_void", \
                     f"/whereami reported the void biome in a generated world: {where[0]}"
-                print(f"[H] /whereami read a generated world: {match.group(1)}, "
+                print(f"[I] /whereami read a generated world: {match.group(1)}, "
                       f"standing on {match.group(3)}", flush=True)
             finally:
                 if world_bot is not None:
@@ -425,8 +1628,9 @@ def main():
         finally:
             shutil.rmtree(world_root, ignore_errors=True)
 
-        print("\nPASS: plugin API (load, chat, command, accessors, scheduler, unload, isolation)",
-              flush=True)
+        print("\nPASS: plugin API (load, chat, command, accessors, entities, lookup, "
+              "inventory, entity writes, old ABI, host table prefix, player lifecycle, "
+              "block events, item use, scheduler, unload, isolation)", flush=True)
         return 0
     finally:
         if bot is not None:

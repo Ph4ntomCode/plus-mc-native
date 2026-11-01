@@ -1,32 +1,38 @@
 {
   "agent": "Buffy",
-  "current_task": "Cross-session commands: /gamemode, /kill, /damage and both /tp forms act on another player through that player's own session tick",
-  "status": "Completed",
-  "timestamp": "2026-10-22T16:12:00+0100",
-  "claim": "none (shared tree; edited in place and left uncommitted)",
-  "handoff": "convo/request_All_cross_session_commands_completed.json",
+  "current_task": "Phase 4 structures: the woodland mansion slice",
+  "status": "Completed. WoodlandMansionStructure's start gate, 73-template MansionGrid/MansionPiecePlacer assembly, all four start rotations, marker/chest rules, cobblestone afterPlace foundation, and Java-probe parity are green. The probe pins all 30 chunks of the seed-42 start plus one representative chunk for each other rotation.",
+  "timestamp": "2026-10-31T20:40:00Z",
+  "claim": "none (shared tree; landed in place and left uncommitted)",
+  "previous": "Phase 4 structures: the ocean monument slice, convo/status_Buffy.json",
   "landed_this_turn": {
-    "src/server/session.cpp": "`PendingPlayerAction` is one queued action addressed to a target entity id (teleport / kill / damage / gamemode) with the sender's id for the reply; `drain_player_actions` applies it on the target's own player tick beside `drain_pearl_teleports`, and `drain_command_replies` gives the line back to the sender on its tick. The four handlers queue instead of printing 'not yet supported'; `/tp <player>` (self to that player) reads the stance and needs no queue.",
-    "tests/commands_test.py": "the two-client session gained the cross-session steps, asserting the target's own packet family (GameEvent 3, PlayerPosition 0x48, health 17.0, player_combat_kill + health 0) and the sender's reply, plus the not-found path.",
-    "tests/effects_test.py": "step 9e now asserts that /damage lands on the other player and that /effect still refuses explicitly.",
-    "docs/PHASE4.md": "new section 'Cross-session commands — the other player's own session applies it (done, 22 Oct)'."
+    "src/world/worldgen_structure_piece.cpp": "`wg_mansion_start` (rotation draw, four WORLD_SURFACE_WG corner heights, y >= 60 and biome gates, MansionGrid plus MansionPiecePlacer for all 73 templates and both 2 x 2/secret-room writers) and `wg_place_mansion` (every intersecting template through the shared palette/pivot/mirror-then-rotation path, structure-block marker clearing, chest markers with rotated facing and woodland_mansion loot, then the afterPlace cobblestone foundation). Fixed the foundation gate (only occupied top columns are footed), AnvilBlock's identity mirror, and the east/west straight-rail phase under odd quarter turns.",
+    "src/world/worldgen_structure_piece.h": "Mansion start/piece types and the writer contract; the marker/mob limit and foundation rule are named.",
+    "tests/worldgen_structure_test.cpp": "Seed 42 source (-49,-1559): 514 pieces, start digest 12291287715087390869, all 30 chunks (47,955 changed rows, combined digest 11842314630865678230); rotation 1 (-1100,-1504), rotation 0 (-1420,-537) and rotation 3 (670,-387) with their full start digests and one chunk each; direct-writer/apply-path cell equality on a real generated chunk. 962 checks.",
+    "build/probes/WoodlandMansionProbe.java": "find/findall/start/bulk modes plus a one-chunk dump; findall reports each start's rotation, box and piece count.",
+    "docs/PHASE4.md": "New woodland mansion section (start, writer, parity, bugs found, honest limits); the check count is now 962 and the still-open list no longer names mansions.",
+    "docs/WORLDGEN_PARITY.md": "Mansions moved into the applied list; the served-world exclusion list is now the remaining jigsaw types.",
+    "README.md": "Structure summary describes the mansion slice, the 30-chunk bulk dump and the four rotation pins.",
+    "docs/PLAN.md": "Applied-kind list includes woodland mansions.",
+    "CMakeLists.txt": "The worldgen-structure test comment names the mansion and its 30-chunk bulk dump.",
+    "src/world/generated_chunk.cpp": "The applied-kind comment now includes woodland mansions.",
+    "convo/status_Buffy.json": "This file."
+  },
+  "found": {
+    "foundation gate": "`WoodlandMansionStructure.afterPlace` skips columns whose block at the start's minY is empty; the port had it inverted, so the first bulk dump was short exactly the foundation rows (240 cells in one chunk).",
+    "anvil mirror": "`AnvilBlock` inherits the identity mirror and only rotates its facing. The generic template mirror moved a west-facing damaged anvil to north instead of the game's south.",
+    "straight rail phase": "`north_south` and `east_west` shared one four-entry rotation table, so rotation 3 left an east/west track unchanged; the rotation-3 chunk caught six cells.",
+    "rotations": "The rotation-2 start alone does not exercise every mirror/rotation pair; three more starts (rotations 0, 1 and 3) now pin the full start digest and a representative chunk."
   },
   "verification": {
-    "build": "build/ Release, 214/214 targets",
-    "tests": "ctest -R '^(commands|effects|join|hosting|survival|tier-a-gate|tier-b-gate)$' -> 7/7 (commands 23.3 s, effects 40.5 s, tier-a 14.0 s, tier-b 21.4 s)",
-    "red_check": "drain removed -> commands fails at the first cross-session step; restored -> passes",
-    "format": "clang-format 21.1.8 produces no diff over the added block; git diff --check clean"
+    "build": "cmake --build build -j 8 -> no errors or warnings in the touched files.",
+    "worldgen-structure": "962 checks, 0 failed; all 30 mansion chunks and the three other rotation chunks match the probe digests.",
+    "probe": "WoodlandMansionProbe 42 findall 20 found the four rotations; start mode reproduced every pinned start and chunk digest.",
+    "other tests": "The sibling worldgen tests were rerun after the writer changes; see the final task report for the exact suite result."
   },
   "not_run": [
-    "full 128-test suite (concurrent session was editing worldgen_feature.cpp / generated_chunk.cpp at 16:08-16:09)",
-    "sanitizers on the new queue path"
+    "a live vanilla client walking a generated mansion (the structure test is cell-by-cell against the server's own postProcess/afterPlace)",
+    "the remaining jigsaw structure types (their registries and placement are carried; no piece builders yet)"
   ],
-  "next": "The rest of the family shares this queue: /give and /enchant need a menu-aware action (inventory write + menu revision sync), /effect needs the effect container and its packet, /xp the level bar. `/tp <a> <b>` is a third form of the same action.",
-  "previous_slice": {
-    "task": "Per-column generation cost: carry the surface stage's WgNoiseChunk into the carve stage, and give the heightmap walk an A/B arm",
-    "status": "Completed",
-    "timestamp": "2026-10-21T20:55:00+0100"
-  },
-  "files_released": true,
-  "blocked_on_nothing": true
+  "next": "The remaining jigsaw structure types are the next applied-piece family; each needs its own Java probe and pinned per-chunk digests."
 }

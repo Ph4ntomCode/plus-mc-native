@@ -552,6 +552,84 @@ plugin path in one move. Risks: Pumpkin's API is young and changing (they announ
 switch Feb 2026); we track a pinned WIT version and treat this as an ecosystem adapter that
 lags their releases.
 
+### 9.6 Later phase: server-driven content (without a per-pack client mod)
+
+The native API (§9.2) extends the **server**; it cannot yet make a client render a
+block, item, mob, sound or dimension the client binary has never seen. That is
+the gap between "+MC plugins" and the ceiling Paper hits too: a Sift-style
+content update — new ores, fluids, mobs, skyboxes, sounds — needs a client mod on
+every player today. The fix is not a bigger hardcoded registry; it is to make the
+client dumb and the server authoritative about **content**, with one rule:
+
+> *The server dictates reality; the client only draws it.*
+
+Scope note: +MC is a **server**, so none of this makes a stock Minecraft client
+render content it does not ship. "The client" here is either a +MC companion
+client we would ship, or a thin content-driver mod installed once that implements
+the manifest/registry protocol — much smaller than a per-content-pack mod. Until
+one of those exists, a server using custom content must present vanilla
+fallbacks to vanilla clients and know which client is which; that negotiation
+is part of the manifest version, not an afterthought.
+
+- **Session content manifest.** On join the server sends a versioned manifest:
+the content ids registered for this session, the numeric block/entity/item ids
+they map to, and an asset table (kind, byte size, SHA-256, inline or CDN URL).
+The client resolves it before spawn. Unknown kinds and a missing or unverified
+asset fall back to a placeholder; they never make the client trust the server
+more.
+- **Content-addressed asset cache.** Assets are fetched by hash, verified before
+use and installed atomically under a per-server cache directory. The cache is
+keyed by SHA-256, so two servers share an entry and a changed file is a new key.
+The client caps file size, asset count, decode dimensions and decompression
+ratio; a malformed PNG, model or audio file is dropped and the session is refused
+with a logged reason; a hash mismatch deletes the bytes, refuses the session and
+tells the player. Downloads are chunked, resumable and abortable.
+- **Data-driven registries.** No block id, model path or mob behaviour is
+hardcoded in the client. A custom block is a generic state whose manifest entry
+declares its properties (solid, light, hardness, render layer, texture set); a
+custom entity is a generic renderer plus a server-chosen model/animation set.
+The server owns behaviour; the client owns presentation. Numeric protocol ids
+become a session-local namespace with the vanilla registry as the fallback and
+the vanilla client's own data as the compatibility floor.
+- **Server-sent presentation parameters.** A small typed set of shader uniforms
+(time, fog colour/density, sky gradient, ambient tint), particle/sound events and
+animation states can be streamed. This is **data, not shader source**: the client
+ships a fixed shader set with named uniforms, and the server may only set values
+inside declared ranges. Custom geometry, if it comes, is a bounded fixed-format
+vertex/index stream with explicit limits, not a file the client parses as code.
+The same rule covers custom skyboxes and fluid ripples.
+- **Lua for content logic (server only).** A LuaJIT/Sol3 embedding gives content
+authors a fast no-compile path (`RegisterBlock`, `RegisterEntity`, recipes,
+events). The script runs **only on the server**, in a sandbox with no
+filesystem/network/process access and per-tick instruction, memory and wall-clock
+budgets. It binds to the same C ABI as native plugins, so a hot path can move to
+C++ later without changing the content pack's surface. The client never receives
+Lua, bytecode, native code or shader source.
+- **Security is the feature.** The lesson of the 2023 BleedingPipe class of
+mod-network exploits is that "the server sends it, the client runs it" is a
+remote-code-execution design. Therefore: no executable payloads (`.so`, `.dll`,
+`.exe`, scripts, bytecode, shader source) ever cross to the client; assets are
+parsed by maintained, fuzzed libraries (for example `stb_image` for PNG/JPEG and
+`tinyobjloader`/glTF parsers for geometry) behind strict length/format checks;
+filenames are never taken from the server (ids map to hashes, hashes map to a
+cache path); paths are sanitised and confined to the cache root; every asset is
+SHA-256 verified against the manifest the client received; asset downloads use
+TLS and the manifest is authenticated as part of the session; size/count/time budgets and
+a kill switch bound the damage. A malicious server can waste bandwidth, show ugly
+content or disconnect the player — it cannot run code or write outside the cache.
+- **Failure and compatibility.** Manifests negotiate a version; unknown fields
+are ignored; a client that cannot verify content joins in a vanilla-only mode
+with placeholders rather than executing anything. A server may advertise a
+resource-pack URL, but the client's verification and sandbox rules are identical.
+
+Ordering: the native API and its lifecycle stay the trusted path; §9.6 is the
+untrusted-content path, alongside the WASM host (§9.5). Start with textures and
+block models, then custom block states/entities, then sounds/animations, then
+shader uniforms; Lua content comes after the registry and asset pipeline because
+it is only as safe as the data it can describe. This is deliberately a post-1.0
+phase: it changes the client's rendering and registry architecture, and the
+security budget (fuzzing, parser hardening, cache isolation) is most of the work.
+
 ---
 
 ## 10. Testing & the parity suite
@@ -617,7 +695,9 @@ in marketing must quote these numbers.
 
 Sequencing rationale (given all four use-cases were selected): correctness of core sim first
 (needed by everyone), then mechanics depth (survival/PvP), then scale-out (networks),
-then plugin products (native → converter → bridge), then legacy clients, then hardening.
+then plugin products (native → converter → bridge), then legacy clients, then hardening;
+server-driven content (§9.6) is the post-1.0 follow-on that lets plugins add content,
+not just logic.
 
 > Effort labels (XS→XXL) assume a small core team (1–3 full-time) with community help.
 > They are planning magnitudes, not promises.
@@ -636,6 +716,7 @@ then plugin products (native → converter → bridge), then legacy clients, the
 | 9 | **Legacy clients** | Translation tiers rolled out newest→oldest: T1→T2→…→T9 (1.8). Each tier ships with its client-era content maps, feature policy, and a protocol test suite. Priority order respects use-cases (PvP → reach T9 early, but only after engine maturity allows). | XL per tier group |
 | 10 | **JVM bridge (Paper .jar plugins)** | PatchBukkit-style bridge + anchor-plugin catalog green (see §9.4). Converter v2 targets the bridge. | XXL |
 | 11 | **Hardening → 1.0** | Full fuzz/security pass, crash/leak soak, docs, packaging, upgrade story across data refreshes; 1.0 = §3.1 criteria. | L |
+| 12 | **Server-driven content** (post-1.0) | A session content manifest, a SHA-256-verified asset cache, data-driven block/entity registries, typed server-set presentation parameters, and sandboxed server-side Lua — custom content without a per-pack client mod, and never an executable payload on the wire (§9.6). | XXL |
 
 Status: **Phase 0 ✅ complete.** **Phase 1 in progress (last stretch)** — status/ping and the
 full join → configuration → play flow (26.2 / protocol 776) are done: offline and
@@ -715,20 +796,20 @@ generator's decorated overworld (the cave and canyon carvers cut out of the
 surface column, then the feature stage), and `ctest -R worldgen-wire` joins a
 client and judges the streamed chunks against the same vanilla post-carver dumps
 block for block (it asks the binary for the carved arm,
-`PLUSMC_WORLDGEN_STAGE=carved`, because the decoration stream is this port's own). The generator now also carries the
-pack's feature, placed-feature, carver and structure registries as generated tables
+`PLUSMC_WORLDGEN_STAGE=carved`, because the decoration stream is this port's own). The generator now also carries the pack's feature, placed-feature, carver and structure registries as generated tables
 (`tools/gen_worldgen_registry_table.py`: 226 configured features plus 16 inline selector
-definitions, 262 placed features, 4 carvers, 54 structures/sets) and applies **every
-configured feature kind except the two template-based fossils** (ore, scattered-ore,
+definitions, 262 placed features, 4 carvers, 54 structures/sets, and the sets' own
+placement configs) and applies **every configured feature kind** (ore, scattered-ore,
 block-column, monster-room, freeze-top-layer, seagrass, fallen-tree, simple-block,
-block-pile, disk, spring, tree, the selectors, ice spike, geode and the rest)
+block-pile, disk, spring, tree, the selectors, ice spike, geode, the two
+structure-template fossils and the rest)
 (`ctest -R worldgen-feature`: the eleven decoration steps, every placement modifier those
 kinds use, `OreFeature.doPlace`, `MonsterRoomFeature`, `SnowAndFreezeFeature`,
 `SeagrassFeature`, `FallenTreeFeature` (with its `trunk_vine` and
 `attached_to_logs` decorators) and the
 trunk/foliage placers); the
-streamed world is noise, biome, surface and carved. Still open for the phase: the two
-template-based fossils and the *application* of the structure pieces. The phase's **gate machinery exists**: `ctest -R tier-b-gate` walks
+streamed world is noise, biome, surface and carved. Still open for the phase: the
+structure pieces beyond the applied families — every set's placement config, the candidate-chunk math, the frequency gate, the exclusion zone, the resolved biome sets and the start-chunk biome test are carried and pinned, and the stronghold ring list is reproduced (`world/worldgen_structure.cpp`); the shipwreck, swamp-hut, igloo, buried-treasure, desert-pyramid, jungle-temple, mineshaft, stronghold, ocean-monument and woodland-mansion kinds are applied — `world/worldgen_structure_piece.cpp` builds the twenty shipwreck templates through vanilla's pivot, palette and height rules and stitches a hull across the six chunks it touches, the hand-coded `SwampHutPiece` through its orientation and mirror/rotation transforms, the three-template igloo through its per-piece surface snap and marker air write, the buried chest through its ocean-floor scan and reorientation, the 21 x 21 desert pyramid through its four-chunk height rule, chests and global afterPlace sand shuffle, the selector-driven 12 x 15 jungle temple, the mineshaft's room plus recursive corridors/crossings/stairs with its support, rail, spawner and minecart-chest proxy, the stronghold's concentric-ring retry loop, thirteen room kinds, portal room, libraries and inflated start box, the ocean monument's 49-room graph, twelve piece kinds and shared-stream water-shell writer, and the woodland mansion's 73-template grid/placer and 514-piece start with its cobblestone foundation — and their chests, plus the monster room's chests and spawner, now carry generated block entities filled from the pack's 71 structure container tables (`world/worldgen_loot.cpp`, `ctest -R worldgen-loot`) — while the remaining jigsaw types still carry registries and placement only. The phase's **gate machinery exists**: `ctest -R tier-b-gate` walks
 §3.1's Tier-B list in one session (labelled `tier-b`; it names the one item it cannot
 walk — raid/boss basics, which this engine does not have), and `ctest -R tier-coverage`
 measures Tier C against the pack's own registries and prints the number — **100.0%
@@ -810,13 +891,72 @@ plugin from taking the process down). The surface is a **cancelable chat event**
 that is only offered the lines no built-in accepted — a plugin cannot shadow
 `/tp` — and a **tick scheduler** (`schedule`/`cancel`, 0 = next pump), with
 `--plugins <dir>` wired through `main.cpp`'s fixed-timestep loop and
-`session.cpp`'s chat/command paths. `examples/greeter/` is the checked-in
-example (chat filter, `/greet`, 20-tick heartbeat) and `ctest -R plugin-load`
-drives it over the real wire, including the wrong-ABI refusal and a bad
-`--plugins` path refusing the start. The honest limits (no world/player
-accessors, no permissions/config, no runtime unload, no ABI promise until a
-second engine version loads a first-version plugin) are written in
-`docs/PLUGIN_API.md`.
+`session.cpp`'s chat/command paths. Slice 2 appended **read accessors** (a player
+snapshot with its observed velocity, a block state and a biome), slice 3 appended the **authoritative
+block writer** (`world_set_block` runs the engine's own `/setblock` path, so the
+world, the clients, the neighbour fan-out and the redstone graph all see it),
+and slice 4 appended the **entity listing** and **player-inventory accessors**:
+`entities` visits players, mobs, drops, orbs, TNT, projectiles, potions and
+clouds as snapshots; `inventory_get` copies the slot snapshot the owning session
+published, and `inventory_set` queues the write for that session, which applies
+it through the menu path — the stack moves, the revision advances and the client
+is sent the slot (or the open menu is resynced and the equipment relay carries
+an armour/hand change). Slice 5 appended the **entity writes**: `entity_despawn`
+discards a non-player entity, sends its viewers Remove Entities and drops the
+tracking relationship; `entity_damage` runs the mob hurt path synchronously
+(damage event, hurt animation and health word, with a lethal hit left to the
+world tick) and queues a player's hit for that player's session; and
+`entity_teleport` moves an entity, zeroes its velocity and sends the
+authoritative position sync, with a player's move queued the same way. Slice 6
+appended the by-id **entity lookup**: `entity_get` copies one entity's snapshot
+— including its delta movement and facing — from the registry that owns the id
+(players, mobs, drops, orbs, TNT, projectiles, potions and clouds) instead of
+making a plugin walk the whole `entities` listing to find it, and answers
+`PMC_ENTITY_NOT_FOUND` for an id that died or was discarded. Slice 7 appended
+the **player lifecycle events**: `PMC_EVENT_PLAYER_JOIN` fires once the join
+burst is done and the registry entry is live, with a reply handle that answers
+the joining player; `PMC_EVENT_PLAYER_LEAVE` fires after the entry and the
+leave burst are gone, carrying the last known name. Neither is cancelable, and
+a leave is delivered only for a join the host announced. Slice 8 appended the
+**cancelable block events**: `PMC_EVENT_BLOCK_PLACE` fires before a player's
+block-item placement and `PMC_EVENT_BLOCK_BREAK` before a completed dig's side
+effects, each carrying the cell, the canonical block state, the state it
+replaces and that state's id. A cancel keeps the world and the stack unchanged:
+the client is sent the existing block state (and, for a placement, the slot it
+predicted consuming), the sequence is acknowledged, and the event's reply
+handle answers the player. Slice 9 appended the **cancelable item-use event**:
+`PMC_EVENT_ITEM_USE_ON` fires before a bucket or flint-and-steel use on a
+block, carrying the item, the clicked cell and face and the clicked state;
+TNT priming, fire lighting and both bucket directions are covered. A cancel
+skips the fluid, TNT, fire, wear and stat, restores the predicted cells and the
+used slot, and answers the player.
+`examples/greeter/` is the checked-in example (chat filter, join welcome and
+leave log, block-event log with `/blockguard`, item-use log with `/itemguard`,
+`/greet`, `/whereami`, `/pillar`,
+`/entities`, `/entget`, `/invget`, `/invset`, `/entdmg`, `/enttp`,
+`/entdespawn`, 20-tick heartbeat) and
+`/entities`, `/entget`, `/invget`, `/invset`, `/entdmg`, `/enttp`,
+`/entdespawn`, 20-tick heartbeat) and
+`ctest -R plugin-load` drives it
+over the real wire, including the write's two `block_update` packets, the entity
+listing, one entity's by-id snapshot with its velocity and facing, the inventory
+write's `container_set_slot`, the damage/hurt/health and position sync packets,
+Remove
+Entities and the vanished listing, a lethal hit's death event with the tick's
+loot and experience entities, the queued player half, a real placement and dig
+with one allowed and one denied of each, a real bucket pickup and filled-bucket
+placement and a denied and allowed TNT priming through `/itemguard`, the join
+welcome and leave log, the original host-table prefix, the wrong-ABI refusal
+and a bad `--plugins` path refusing the start. The honest
+limits (inventory writes are queued and components are not exposed, entity
+writes are by id with no components or rotation, damage and teleport for a
+player are queued, despawn is a discard and cannot remove a player, join/leave
+are non-cancelable notifications, block events cover player block-item
+placements and completed digs rather than explosions, item use covers buckets
+and flint and steel rather than the unmodelled use-on items, tracking
+re-pairs on the next tick, no permissions/config, no runtime unload, no ABI
+promise until a second engine version loads a first-version plugin) are written
+in `docs/PLUGIN_API.md`.
 
 **The crowded write path no longer has a global lock.** §8's 118.9 ms at 200
 clustered movers was four costs, not one: a single `g_write_mutex` for every

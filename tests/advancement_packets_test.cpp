@@ -115,7 +115,12 @@ void push_string_field(std::vector<uint8_t>* out, const std::string& name,
 }
 
 // One `u8 TAG_List` + `u16 name len` + name + `u8 element type (compound)` +
-// `i32 count` header; the caller appends `count` compound elements.
+// `i32 count` header; the caller appends `count` compound elements. A list
+// element is the compound's *payload* — its entries and TAG_End — with no tag
+// id in front of it: the element type in the header already said it. (The
+// pre-fix encoder wrote one anyway, which is a byte the client reads as the
+// first entry's type: every component that carried arguments — a death
+// message, a chat announcement — decoded as a corrupt tag tree.)
 void push_component_list(std::vector<uint8_t>* out, const std::string& name, uint32_t count) {
   out->push_back(0x09);
   push_u16(out, static_cast<uint16_t>(name.size()));
@@ -230,19 +235,15 @@ int main() {
     push_string_field(&want, "translate", "chat.type.advancement.task");
     push_component_list(&want, "with", 2);
     {  // the completer's display name
-      want.push_back(0x0A);
       push_string_field(&want, "text", "AdvBot");
       want.push_back(0x00);
     }
     {  // the bracketed, coloured title
-      want.push_back(0x0A);
       push_string_field(&want, "text", "[");
       push_string_field(&want, "color", "green");
       push_component_list(&want, "extra", 2);
-      want.push_back(0x0A);
       push_string_field(&want, "translate", "advancements.story.mine_stone.title");
       want.push_back(0x00);
-      want.push_back(0x0A);
       push_string_field(&want, "text", "]");
       want.push_back(0x00);
       want.push_back(0x00); // TAG_End of the bracket compound
@@ -258,17 +259,13 @@ int main() {
     std::vector<uint8_t> want = {0x79, 0x0A};
     push_string_field(&want, "translate", "chat.type.advancement.challenge");
     push_component_list(&want, "with", 2);
-    want.push_back(0x0A);
     push_string_field(&want, "text", "AdvBot");
     want.push_back(0x00);
-    want.push_back(0x0A);
     push_string_field(&want, "text", "[");
     push_string_field(&want, "color", "dark_purple");
     push_component_list(&want, "extra", 2);
-    want.push_back(0x0A);
     push_string_field(&want, "translate", "advancements.adventure.adventuring_time.title");
     want.push_back(0x00);
-    want.push_back(0x0A);
     push_string_field(&want, "text", "]");
     want.push_back(0x00);
     want.push_back(0x00);

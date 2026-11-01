@@ -90,7 +90,7 @@ server computed):
 | H | **Projectiles** | Arrows (bow charge, velocity, drag, piercing), snowballs, eggs, ender pearls, TNT-adjacent throwables — all on the trajectory model the thrown potions already use | **done (core)** |
 | I | **Mob breeding** | `Animal.mobInteract`'s food branch (feeding starts a love, or ages a baby up), `BreedGoal`'s pairing and the birth, `FollowParentGoal`'s follow-up (the child walks to its nearest parent, asserted on the wire against two parents at different distances), `DATA_BABY_ID` on the wire, and the natural age that ends a childhood — the child's entity creation and every packet left to the session | **done** |
 | J | **The full mob roster** | Every living entity type the 26.2 server registers — 90 of the 93; the player, armour stand and mannequin are not mobs — with the game's own dimensions, attributes, category, XP, baby boxes, food tags and loot tables, generated from a Java probe of the server jar and the vanilla data rather than written by hand, plus `HurtByTargetGoal` for the non-hostiles that retaliate | **done** |
-| K | **The world generator (noise, biome and surface stages)** | `noise_settings/overworld.json`'s density router **compiled from the pack's own JSON** into a generated table, and the `NoiseChunk` evaluator (the wrap/caches, the aquifer, the ore veinifier) ported beside it, so that seed 42 reproduces the real 26.2 server's own noise-stage chunks **byte-for-byte** — both reference chunks' 98,304 cells matching cell-for-cell under `ctest -R worldgen` — then the biome stage from the multi-noise preset, and the **surface stage** (`world/worldgen_surface.cpp`) reproducing the real server's post-surface chunks for twelve biome-shaped chunks (1,179,648 cells state-identical under the same test); wired into chunk streaming (`--worldgen <seed>` serves the post-carver column; `ctest -R worldgen-wire` judges the streamed chunks against the post-carver dumps). The carver stage landed after the feature stage: `world/worldgen_carver.cpp` ports `CaveWorldCarver` and `CanyonWorldCarver` and the 17 x 17 source-chunk driver, and reproduces the real server's `applyCarvers` output for both carved fixture chunks (196,608 cells state-identical, `ctest -R worldgen`), which `MemoryWorld::generate_chunk` now serves. The **feature stage** followed: the pack's configured features (226, plus 16 inline definitions hoisted out of the selectors), 262 placed features, 4 carvers and 54 structures/sets are carried as generated registries (`tools/gen_worldgen_registry_table.py`), and `src/world/worldgen_feature.cpp` **applies every configured feature kind in the pack except the two template-based fossils** — ore, scattered-ore, block-column, monster-room, freeze-top-layer, seagrass, fallen-tree, simple-block, block-pile, disk, spring, tree, the three selectors, ice spike, geode and the remaining structural kinds — the eleven decoration steps, every placement modifier those kinds use (`count`, `count_on_every_layer`, `rarity_filter`, `in_square`, `height_range`, `heightmap`, `biome`, `random_offset`, `surface_water_depth_filter`, `block_predicate_filter` over all nine predicate kinds, and `noise_threshold_count`) and the trunk/foliage shapes of all ten placers — pinned by `ctest -R worldgen-feature` (366 checks: 3,442 changed cells in one chunk, 284 leaves and logs, the block-column, monster-room, freeze-top-layer and seagrass kinds' own dispatch counters seen in the sample chunk, the fallen-tree kind pinned on a constructed `wooded_badlands` chunk because no generated chunk carries the soil its `would_survive` child needs, two seed-42 monster rooms built and footprint-checked, the two cold chunks' snow layers and ice, the `snowy=true` write pinned by a constructed column because no generated chunk reaches it, the two river chunks' cells planted with one- and two-block seagrass (the sample chunk is dispatched but plants nothing, its river being underground), **589,824 decorated cells compared against a checked-in golden dump of this runtime's own output**, deterministic, every changed cell's state one an applied kind names). The two template-based fossils are **counted** in `WgDecorationStats::skipped_kind`, not dropped (they need the same structure template engine the carried structures do, which is the remaining piece), and the structure pieces are still registry-carried only (the Tier-C ledger's per-row notes say so) | **done (noise/biome/surface/feature kinds)** |
+| K | **The world generator (noise, biome and surface stages)** | `noise_settings/overworld.json`'s density router **compiled from the pack's own JSON** into a generated table, and the `NoiseChunk` evaluator (the wrap/caches, the aquifer, the ore veinifier) ported beside it, so that seed 42 reproduces the real 26.2 server's own noise-stage chunks **byte-for-byte** — both reference chunks' 98,304 cells matching cell-for-cell under `ctest -R worldgen` — then the biome stage from the multi-noise preset, and the **surface stage** (`world/worldgen_surface.cpp`) reproducing the real server's post-surface chunks for twelve biome-shaped chunks (1,179,648 cells state-identical under the same test); wired into chunk streaming (`--worldgen <seed>` serves the post-carver column; `ctest -R worldgen-wire` judges the streamed chunks against the post-carver dumps). The carver stage landed after the feature stage: `world/worldgen_carver.cpp` ports `CaveWorldCarver` and `CanyonWorldCarver` and the 17 x 17 source-chunk driver, and reproduces the real server's `applyCarvers` output for both carved fixture chunks (196,608 cells state-identical, `ctest -R worldgen`), which `MemoryWorld::generate_chunk` now serves. The **feature stage** followed: the pack's configured features (226, plus 16 inline definitions hoisted out of the selectors), 262 placed features, 4 carvers and 54 structures/sets are carried as generated registries (`tools/gen_worldgen_registry_table.py`), and `src/world/worldgen_feature.cpp` **applies every configured feature kind in the pack** — ore, scattered-ore, block-column, monster-room, freeze-top-layer, seagrass, fallen-tree, simple-block, block-pile, disk, spring, tree, the three selectors, ice spike, geode, the two template-based fossils (`world/worldgen_fossil.cpp`, over the sixteen `structure/fossil/*.nbt` templates the generator resolves into `worldgen_fossil_table.h`) and the remaining structural kinds — the eleven decoration steps, every placement modifier those kinds use (`count`, `count_on_every_layer`, `rarity_filter`, `in_square`, `height_range`, `heightmap`, `biome`, `random_offset`, `surface_water_depth_filter`, `block_predicate_filter` over all nine predicate kinds, and `noise_threshold_count`) and the trunk/foliage shapes of all ten placers — pinned by `ctest -R worldgen-feature` (2118 checks: 3,448 changed cells in one chunk, 284 leaves and logs, the block-column, monster-room, freeze-top-layer and seagrass kinds' own dispatch counters seen in the sample chunk, the fallen-tree kind pinned on a constructed `wooded_badlands` chunk because no generated chunk carries the soil its `would_survive` child needs, two seed-42 monster rooms built and footprint-checked, the two cold chunks' snow layers and ice, the `snowy=true` write pinned by a constructed column because no generated chunk reaches it, the two river chunks' cells planted with one- and two-block seagrass (the sample chunk is dispatched but plants nothing, its river being underground), the fossils pinned against the 26.2 server's own `StructureTemplate` transform table and a constructed desert column whose rarity draw lets both configured features run, **589,824 decorated cells compared against a checked-in golden dump of this runtime's own output**, deterministic, every changed cell's state one an applied kind names). The fossils keep vanilla's draw order (rotation, template pick, depth, one integrity roll per template block per pass) and both processor passes' rules. The placement half of every structure set is carried and pinned, and the **piece** kinds are applied: `world/worldgen_structure.cpp` carries each set's placement config, the candidate-chunk math, the frequency gate, the exclusion zone, the resolved biome sets, the start-chunk biome test and the stronghold ring list, and `world/worldgen_structure_piece.cpp` builds the two shipwreck types from the twenty `structure/shipwreck/*.nbt` templates. Ocean monuments joined the applied families (the 49-room graph and its twelve piece kinds); woodland mansions followed (73 templates, the 514-piece seed-42 start, its cobblestone foundation and all four start rotations), and the remaining jigsaw types still carry registries only (the Tier-C ledger's per-row notes say so) | **done (noise/biome/surface/feature kinds)** |
 | L | **Villagers and trading** | The data pack's `villager_trade` registry as generated data, `MerchantOffer`'s uses/demand/special-price arithmetic and the trade-set pick, and the merchant screen end to end: the offers packet, the 39-slot layout, `select_trade`'s payment move, the derived result, and taking it as the trade (payment spent, uses up, trade xp paid) — `ctest -R trade` and `ctest -R villager-wire` | **done** |
 | M | **Statistics and scoreboards** | The stat registry in vanilla's own order (9 `StatType`s, 77 custom stats) and a player's counter streamed as `award_stats`, awarded by mining, crafting, kills and deaths; objectives, scores, display slots and teams with `ServerScoreboard`'s tracking-and-broadcast decisions behind a change log — `ctest -R stats`, `-R scoreboard`, `-R scoreboard-packets`, `-R scoreboard-wire`. M's "other half", advancements, is milestone N | **done** |
 | N | **Advancements** | every `advancement/**/*.json` in the pack as generated data (1,688 advancements, 3,689 criteria, 126 displays) with `AdvancementProgress`'s OR-of-AND requirement sets, `PlayerAdvancements`' dirty sets and one-shot `reset` flush, and `AdvancementVisibilityEvaluator` ported verbatim; the two packets (`update_advancements`, `select_advancements_tab`) and the serverbound `seen_advancements`; the trigger events wired to the gameplay that raises them; and the store's save file (`<world>/advancements.dat`), so a player's progress and known recipes survive a disconnect *and* a restart — `ctest -R advancement`, `-R advancement-packets`, `-R advancement-wire`, `-R advancement-save`, `-R advancement-persistence-wire` | **done** |
@@ -3544,8 +3544,15 @@ added as the milestone's own follow-up at the end of this section.
   no second birth, love expiring with distance, same-class only, and a zombie
   that cannot breed however it is marked up.
 - `tests/mob_digest_test.cpp` (new, `ctest` name `mob-digest`): the tick's
-  answer contract as one pinned digest. Five deterministic scenes (`los`,
-  `despawn`, `flee`, `still`, `mixed`; 1,800 ticks, 9,086 RNG draws) mix every
+  answer contract as one pinned digest. It landed with five deterministic scenes
+  (`los`, `despawn`, `flee`, `still`, `mixed`; 1,800 ticks, 9,086 RNG draws); the
+  grid slice later added a sixth, `pen` (120 animals, 2,100 ticks / 12,963 draws
+  in total, pinned `6a0ddc0240aba893` — see `docs/PHASE5.md`). `ctest -R`
+  `mob-grid-ab` re-checks that pin against the population scan: a second binary
+  built with `world/mob.cpp` compiled for the scan (`PLUSMC_MOB_GRID_OFF`),
+  where `pen` and the aggregate must read the same `bc6971e0f2d1d624` and
+  `6a0ddc0240aba893`. That is what makes the grid's
+  answers checked against the scan's rather than asserted. They mix every
   `MobTickReport` vector with its values, then every field of every surviving
   mob in population order — position, velocity, yaw, health, timers, goal and
   target state, the path with its waypoints *and* the follower's progress index,
@@ -3554,10 +3561,11 @@ added as the milestone's own follow-up at the end of this section.
   consumed, into an FNV-1a digest pinned as `kExpectedDigest`. The corpus
   deliberately spawns several mobs inside the world's wall grid, so the
   collision-escape behaviour is part of the contract, not a side story.
-  Red-checked both ways: a build with the pre-escape `free_at` reads
-  `2c707c22abc7301c` against the pinned `a95145b12f6ea800` (and consumes 1,083
-  more draws), and dropping the near-branch despawn draw — the bug the earlier
-  slice nearly shipped — reads `c99e8e5786c99d42`. Doubles are mixed at a fixed
+  Red-checked both ways on the five-scene corpus: a build with the pre-escape
+  `free_at` read `2c707c22abc7301c` against the then-pinned `a95145b12f6ea800`
+  (and consumed 1,083 more draws), and dropping the near-branch despawn draw —
+  the bug the earlier slice nearly shipped — read `c99e8e5786c99d42`. Doubles
+  are mixed at a fixed
   1e-6 quantum and the draws come from the file's own xorshift, so the constant
   is not one libm's or one standard library's: -O0, -O2, -O3 and both
   `-ffp-contract` settings all read the same value.
@@ -3701,12 +3709,13 @@ and both halves of its band are measured — in the unit binary and on the wire.
   nearer parent a mean of 1.08 and a maximum of 1.47, farther parent a mean of
   7.53 and a minimum of 6.43, the child covering 9.79 blocks of ground, and its
   last half still inside the same three-block ball (tail mean 1.07). The long window
-  belongs to the test's reader thread (`bot.start_reader()`), and the sampler
-  sends a position packet every five seconds because the server's own
-  `SO_RCVTIMEO` was thirty seconds and a silently watching bot would be dropped
-  before the window ended (the backstop is derived from the keep-alive now —
-  361 s under that test's 60 s/300 s — so the keep-touch is no longer load-
-  bearing; see docs/PHASE1.md).
+  belongs to the test's reader thread (`bot.start_reader()`). It used to send a
+  position packet every five seconds, because the server's own `SO_RCVTIMEO` was
+  thirty seconds and a silently watching bot would be dropped before the window
+  ended; the backstop is derived from the keep-alive now — 361 s under that
+  test's 60 s/300 s — so the sampler sends nothing at all, and a still player's
+  packet-driven survival clock ticks nothing for the whole window (see
+  docs/PHASE1.md).
 - Red check: with the follow branch disabled in the tick (`false &&`), the same
   window fails on the mean — `mean gap 2.61 over 159 samples (tail 2.80, max
   4.15)` — while the walk-only assertion and every scene-building step (the
@@ -4514,8 +4523,9 @@ which is why it asks the same binary for the carved arm
 a decorated chunk has no vanilla dump to be compared against.
 `docs/WORLDGEN_PARITY.md` records what that boundary does and does not include.
 
-Honest limits of the integration: structures are not applied to a served column
-(so no villages or temples), the decoration stage's random stream is this
+Honest limits of the integration: only the shipwreck pieces are applied to a
+served column (so no villages, temples or mineshafts yet), the decoration
+stage's random stream is this
 port's own (so the ores and trees are shaped by the same rules but are not
 byte-identical to the game's), no disk persistence (mutations live in the
 process, like the void world's), and
@@ -5053,9 +5063,11 @@ The wire suite was corrected in the same pass:
   Release run return as soon as the broadcast lands rather than waiting the
   window out.
 
-**Still open in Phase 4:** the template-based fossil feature, and the
-structure *application* (the carvers are applied and served; the structure
-registries are carried; see *"The phase gate"* at the end of this file). (The phase's own gate —
+**Still open in Phase 4:** the remaining structure *pieces* (the carvers are
+applied and served, every configured feature kind including the fossils is
+applied, the shipwreck and swamp-hut pieces are applied too, and the other
+structure types carry registries and placement only; see *"The phase gate"* at
+the end of this file). (The phase's own gate —
 `tier-b-gate` and the Tier-C coverage ledger — is in place.)
 Advancements — milestone M's other half — landed as milestone N (the section
 appended to this file) and are no longer open. **Verified state at this point:**
@@ -5339,8 +5351,11 @@ store from every *live* entry first, so a player still online when the autosave
 fires is not saved behind their progress. The guards are the models' own:
 `first_packet_` stays true through a reload, so the first flush after a join is
 a `reset` packet carrying everything the restored progress shows. That flush is
-the **join's own**: `run_play` runs it at the end of the join burst, so the
-restored tree is on the wire before the client's first play packet — and whether
+the **join's own**: `run_play` runs it at the *start* of the join burst, ahead of
+the spawn-chunk batch (a whole view-distance square of generated columns, and
+the join's long pole — `advancement-wire` caught it arriving late once the
+served world became the decorated one), so the restored tree is on the wire
+before the client's first play packet — and whether
 one ever arrives stops mattering, which it did: the survival clock is
 packet-driven (`tick_survival_on_packet`), so a client that joined and then said
 nothing more never ticked, never flushed, and never learned that its progress had
@@ -5939,6 +5954,22 @@ mean 2.13, tail 2.23, maximum 3.00, nearer-parent maximum 3.00, 10.87 blocks
 walked; and 157 samples, mean 1.91, tail 1.80, maximum 3.74, 14.14 blocks
 walked, farther-parent minimum 3.89.
 
+Cell centres made *that* summon safe; the rim itself is now closed at the root.
+A summon whose ring lands in the rim column was still lifted onto the rim's top
+by `mob_place`'s unstuck loop, and `/summon` from a player standing one cell in
+from the corridor's end does exactly that (the ring is two blocks out along x).
+The unstuck search now prefers the nearest *supported* free cell on the summon's
+own level — the interior side of the wall — and only lifts when that whole level
+is solid, so the same hostile placement lands on the corridor floor. Three
+checks say so: `test_place_nudges_a_mob_off_a_rim` in the mob unit test (feet
+stay at the floor, the cow moves inward, and a sealed level still lifts),
+`test_pen_rim_is_not_climbable` walking six cows against the same two-high rim
+for forty-eight seconds of world clock, and the scene soak's own preamble, which
+summons from x = 10.5 before any trial and reads both cows back at x = 11.5 and
+8.5 with feet at 64.00 — the near one placed at 12.5, inside the wall, and
+nudged out. Containment is now a property of the arena and the summon, not of
+where the command happened to be typed.
+
 `FollowParentGoal`'s stop is `this.parent = null` and nothing else in the
 decompiled source, so the navigation is *not* cleared when the goal stops
 mid-walk. Vanilla walks that path anyway — `PathNavigation.tick` is not gated by
@@ -6024,7 +6055,7 @@ Measured on 26.2 (the run `ctest -R tier-coverage` prints):
 | placed features | 262 / 262 | registry carried; every placement modifier the applied kinds use runs |
 | configured carvers | 4 / 4 | applied: the carve stage is pinned by `carved_seed42_*` (both fixture chunks state-identical after `applyCarvers`) and served through `fill_generated_carved_chunk` |
 | structures | 34 / 34 | registry carried; pieces not built yet |
-| structure sets | 20 / 20 | registry carried; pieces not built yet |
+| structure sets | 20 / 20 | registry and placement config carried; candidate chunk pinned; pieces not built yet |
 | enchantments | 43 / 43 | |
 | advancements | 1688 / 1688 | |
 | mob types | 93 / 93 | `living_entity_table.h`; `mob_table.h` simulates 90 |
@@ -6055,8 +6086,8 @@ placement modifier those kinds use, and ports `OreFeature.doPlace`,
 offsets), `BlockColumnFeature` (each layer's height provider, the column
 predicate at the tip or the base, and the layers' state providers),
 `SimpleBlockFeature`, `BlockPileFeature`, `DiskFeature`, `SpringFeature`,
-`MonsterRoomFeature` (the sanity scan and the carve, its two block entities not
-modelled), `SnowAndFreezeFeature` (a snow layer per column, the `snowy`
+`MonsterRoomFeature` (the sanity scan and the carve; its chest and spawner
+block entities were added by the structure-loot follow-up), `SnowAndFreezeFeature` (a snow layer per column, the `snowy`
 property, and ice in place of surface water), `SeagrassFeature` (one candidate
 cell per application at the column's `OCEAN_FLOOR` height, a probability draw
 picking the tall two-block plant over the one-block one), `FallenTreeFeature`
@@ -6064,8 +6095,9 @@ picking the tall two-block plant over the one-block one), `FallenTreeFeature`
 its ground scan, and the logs' `attached_to_logs` mushrooms) and `TreeFeature`
 (all ten trunk/foliage placers) and the three selector features.
 Every `WgFeatureKind` but `kOther` is now dispatched.
-The feature kinds it does not model and the structure pieces are **named by the
-registry but not yet applied**; the carvers are applied, and the served column
+The feature kinds it does not model and the structure pieces beyond shipwrecks
+and swamp huts are **named by the registry but not yet applied**; the carvers are applied, and
+the served column
 is the carved one (`WgOverworldGenerator::fill_carved_chunk` through
 `fill_generated_carved_chunk`, judged by `carved_seed42_*` and by the wire
 test) — the decoration stage itself still decorates the noise column, which is
@@ -6319,12 +6351,13 @@ kind's *effect* is testable at all; the dispatch counter alone is checked too.
   sanity scan. That is the approximation the header already names for the whole
   stage, and here it costs real rooms: the footprint is up to 9x9, so only
   origins at least four cells inside the chunk can ever succeed.
-- **The block entities are not modelled.** A chest is placed with its default
-  state and **no loot table** (`BuiltInLootTables.SIMPLE_DUNGEON` is not
-  resolved), and the spawner is placed **empty** instead of taking one of the
-  feature's four mob ids (`Util.getRandom(MOBS)`). That draw is the last thing
-  the feature does, so skipping it cannot shift a block the room writes — but
-  until spawners carry an entity id, a room here is scenery, not a fight.
+- **The chest now carries its loot; the spawner carries a mob id.** The chest
+  is a real `minecraft:chest` block entity with `minecraft:chests/simple_dungeon`
+  resolved from the generated table (see the structure-loot section below),
+  and the spawner's `SpawnData.entity.id` is one of `MonsterRoomFeature.MOBS`
+  (skeleton, zombie, zombie, spider). The mob choice is position-seeded rather
+  than the feature's last `Util.getRandom(MOBS)` draw, so adding it does not
+  shift the shared feature stream or the decorated-cell golden.
 - **`StructurePiece.reorient` is not modelled**: the chests keep their default
   facing rather than turning away from the wall beside them.
 - **Rooms stay rare on the column this test decorates.** It is the noise stage,
@@ -6940,8 +6973,9 @@ The generator's kind table had two entries left as `kOther`, and the tool alread
 carried half-written config extractors for both (the spike's read fields that do
 not exist on `SpikeConfiguration`, and the geode's layers read from the wrong
 objects). Both kinds are now applied; the only configured features left
-unapplied are the **two fossils**, whose placement is a structure template and
-which therefore belong with the structure engine.
+unapplied at that point were the **two fossils**, whose placement is a structure
+template and which therefore belong with the structure engine — they landed in
+the section at the end of this file.
 
 ### Ice spike (`SpikeFeature`)
 
@@ -7006,5 +7040,914 @@ are unchanged and only `applied`/`skipped_kind` move. The fixture now
 records the new ledger, and no other chunk's cells moved. `ctest -R worldgen`
 (14.4 s) and `ctest -R tier-coverage` stay green; the full tree builds.
 
-**Still open in the phase:** the two fossil features and the structure pieces
-(both need the template engine), and the raid/boss gap `tier-b-gate` names.
+## Milestone K follow-up — the fossils, and the template half of the structure engine
+
+The last two configured feature kinds, `minecraft:fossil_coal` and
+`minecraft:fossil_diamonds`, are now applied. They are different in kind from
+every other feature: their placement is a **structure template**, not a block
+pattern the runtime can draw directly. The slice therefore adds the
+fossil-shaped half of the template engine the 34 carried structures still need,
+and names the boundary: the jigsaw pieces and the general processor set remain
+the structure slice, not this one.
+
+### The templates are read by the generator, not the server
+
+`tools/gen_worldgen_registry_table.py` gained a minimal NBT reader (gzip +
+big-endian, the tags a template uses) and emits a fourth header,
+`src/world/worldgen_fossil_table.h`, from the pack's own
+`data/minecraft/structure/fossil/*.nbt`:
+
+* the **16 templates** (eight skeletons, eight ore overlays), resolved to
+  1,141 block cells in the template's own block order — the order the rot
+  processor's per-block random draws follow — over four distinct states
+  (`bone_block` x/y/z and `coal_ore`);
+* the **two configured features'** template-ref lists, the
+  `max_empty_corners_allowed` gate, and the processor integrities read from the
+  pack's own `processor_list/fossil_rot.json` (0.9) and
+  `fossil_coal.json`/`fossil_diamonds.json` (0.1);
+* the diamonds overlay's one `rule` processor, which the generator validates is
+  exactly the shape the runtime models (`block_match` on the template block's
+  own state, an always-true location predicate, no position predicate or block
+  entity modifier) before emitting its output;
+* the protected-block list resolved from
+  `#minecraft:features_cannot_replace`.
+
+Anything else in a fossil processor list fails the generator rather than being
+silently ignored. The feature table's rows for the two features now read
+`WgFeatureKind::kFossil` with the fossil config index; `kOther` stays last in
+the enum as the sentinel, but no configured feature can carry it: an unknown
+feature type now fails the generator instead of falling through to a row the
+decoration stage counts and never dispatches.
+
+### The runtime (`world/worldgen_fossil.{h,cpp}`)
+
+`place_fossil` ports `FossilFeature.place` in vanilla's draw order and geometry:
+
+1. `Rotation.getRandom` (`nextInt(4)`) and the template-pair index;
+2. the **rotated size** (`StructureTemplate.getSize`) and the low corner
+   (`origin - rotatedSize/2`), then the lowest `OCEAN_FLOOR_WG` column under the
+   footprint;
+3. `targetY = max(lowest - 15 - nextInt(10), minY + 10)` and the
+   `getZeroPositionWithTransform` origin — the transform table was **read off
+the 26.2 server's own `StructureTemplate`** (a small Java probe against the
+   shipped jar) rather than inferred from the rotation names, and is pinned in
+   the test: sizes (3,4,13) -> 13x4x3 for both quarter turns, zero positions
+   (12,0), (2,12), (0,2) for 90/180/270;
+4. `countEmptyCorners` over the template box's eight corners (air, water or
+   lava), refused above `max_empty_corners_allowed` before any write;
+5. the skeleton and the overlay, each with the `nextInt(1)` palette draw, one
+   `nextFloat` integrity roll per block in template order, the config's rules,
+   and the protected-block check; `bone_block`'s `axis` is rotated with the
+   quarter turns (x <-> z) and the diamonds rule rewrites surviving `coal_ore`
+   cells to `deepslate_diamond_ore`.
+
+Two limits are named in the header rather than hidden, both inherited from the
+stage's chunk confinement: a footprint column outside the chunk answers the
+height scan with the nearest own column, and an out-of-column corner counts as
+**not empty** (vanilla reads the neighbour); writes outside the column are
+dropped like every other kind's. The templates carry no block entities, so the
+missing block-entity path costs nothing here.
+
+### Verification
+
+`ctest -R worldgen-feature` now runs **1032 checks in ~2 s**; the fossil
+block adds the transform pins, both configureds' kinds/configs/integrities and
+the rule output; places the coal feature on a constructed stone column (58
+writes, 51 bone, 4 coal, y 37..40 — exact values pinned), repeats it for
+determinism (same counts and cell digest), places the diamonds feature (40
+writes, 34 bone, 3 deepslate diamond ore, no coal), refuses a bedrock column
+(protected blocks) and an all-air column (eight empty corners > 4), and finally
+finds a chunk where `fossil_upper`'s rarity draw passes and **decorates** a
+constructed desert column at that coordinate: the stage's own
+`applied_by_kind[kFossil]` moves and 50 bone cells are read back. The golden
+decoration dump is unchanged (none of its six chunks' biomes lists a fossil at
+a passing draw), `ctest -R worldgen` is still **152,191 checks**,
+`worldgen-wire` passes, and re-running the generator leaves every header
+byte-identical.
+
+### The structure placement half
+
+The structure registry now carries each set's **placement config**, read from
+the pack's own `structure_set/*.json`: the random-spread `spacing`,
+`separation`, `salt`, `spread_type` (`linear` or `triangular`), the frequency
+gate and its reduction method, an exclusion zone, and the concentric-ring
+fields (`distance`, `spread`, `count`, `preferred_biomes`) for strongholds. A
+pair the runtime could not use, an unknown placement type or an unknown spread
+type fails the generator rather than becoming a default.
+
+`world/worldgen_structure.{h,cpp}` ports
+`RandomSpreadStructurePlacement.getPotentialStructureChunk`: floor-divide the
+chunk into its spacing square, seed a `WorldgenRandom(LegacyRandomSource(0))`
+with `regionX * 341873128712 + regionZ * 132897987541 + seed + salt`, draw one
+`nextInt(spacing - separation)` per axis (two, averaged, when triangular), and
+add the draws to the square's corner. **The pieces themselves are not built
+yet** — the chunk-crossing template writer and the jigsaw start pools are the
+next slice.
+
+The **frequency gate** (`StructurePlacement.applyAdditionalChunkRestrictions`)
+is applied on top of the candidate: a row with `frequency < 1` passes its
+`frequency_reduction_method`, and the pack ships three such rows — buried
+treasure (`legacy_type_2`, 0.01), pillager outposts (`legacy_type_1`, 0.2) and
+mineshafts (`legacy_type_3`, 0.004). All four reducers are ported:
+`default`/`legacy_type_2` mix the chunk into a `setLargeFeatureWithSalt` seed
+and draw a float, `legacy_type_3` uses `setLargeFeatureSeed` and a double, and
+`legacy_type_1` seeds one draw per 16 x 16-chunk region and takes
+`nextInt((int)(1.0f / frequency))` — a draw whose answer is shared by all 256
+chunks of its 16 x 16-chunk region, which is why the gate's test pins "the
+outpost gate answers the same way 64 times" in a 16 x 16 chunk square. Two
+details the Java bytecode settles and a from-the-name implementation would get
+wrong: the outpost row's gate is a region-wide draw, not a per-chunk one (256
+chunks in the square, four regions, so the pinned square has exactly 64 passes
+or none); and `default`'s call site passes `(seed, salt, chunkX, chunkZ)` into a
+helper that multiplies its first two ints by the two constants, so its mixed
+seed is `salt * 341873128712 + chunkX * 132897987541 + seed + chunkZ` — the
+opposite argument order from the candidate path, which the pinned digest caught
+rather than the names. An unknown reduction method in the pack now fails
+generation instead of falling back to a default draw.
+
+The **exclusion zone** (`StructurePlacement.applyInteractionsWithOtherStructures`,
+the last of `isStructureChunk`'s three gates) is applied too. The pack ships one:
+pillager outposts carry `other_set` `minecraft:villages` with `chunk_count` 10,
+so an outpost candidate is refused when any chunk of the inclusive
+`(2 * 10 + 1)`-square around it — the 441 chunks vanilla's
+`ChunkGeneratorStructureState.hasStructureChunkInRange` walks — is a village
+start. `world/worldgen_structure.cpp` now ports `isStructureChunk` in vanilla's
+order (the candidate names itself, the frequency gate passes, no start of the
+other set lies within the zone) and `hasStructureChunkInRange` with both bounds
+inclusive, which is the bound the 10/11-chunk pins turn on. The generator
+refuses an `other_set` that is not a set in this table, a `chunk_count` outside
+the codec's 1..16, and a chain of zones that loops back on itself (which would
+make the scan recurse forever). A concentric-ring row answers `false` from the
+seed-only `isStructureChunk`: its starts are the stronghold ring list, which
+needs the biome source; `WgStructurePlacementState` carries that list and
+answers the same question with it (below).
+
+The **start-chunk biome test** is carried with the placement. Each structure's
+`biomes` `HolderSet` is resolved transitively by the generator —
+`#minecraft:has_structure/stronghold` is `#minecraft:is_overworld`, so the
+stronghold row resolves to 55 concrete biomes — into 294 names across the 34
+structures, and `wg_structure_biome_allowed` is
+`Structure.biomes().contains(biome)`. `wg_structure_set_has_biomes` is
+`ChunkGeneratorStructureState.hasBiomesForStructureSet`: 17 of the pack's 20
+sets have a biome the overworld source can produce (the end and nether sets do
+not, and vanilla drops them from the overworld's `possibleStructureSets`).
+`wg_structure_start_biome_is_valid` ports `Structure.isValidBiome` — the noise
+biome at the start's generation point, looked up at `QuartPos.fromBlock` on
+each axis, must be one of the structure's own — and takes the generation point
+as a block position. Which position that is belongs to each structure type's
+`findGenerationPoint`, so it arrives with the pieces; the ring list below is the
+one place this slice supplies it itself.
+
+**The stronghold rings** are generated too. `wg_structure_ring_positions` ports
+`ChunkGeneratorStructureState.generateRingPositions` against the pack's own
+single `concentric_rings` row (`distance` 32, `spread` 3, `count` 128): the
+`LegacyRandomSource` angle, the `4 * distance + distance * circle * 6` radius
+plus its `±1.25 * distance` jitter, one `fork()` per ring point, and the
+`findBiomeHorizontal(..., 112, preferred)` search over the branch's own column
+of 38 `#minecraft:stronghold_biased_to` biomes. The search is vanilla's
+`findClosest=false` overload: the full `(2 * 28 + 1)`-quart square at the outer
+radius, `z`-then-`x`, reservoir-sampling each match with
+`nextInt(found + 1)`, and falling back to the ring point when no preferred
+biome is found. It is fed by `WgClimateSampler`, a `RandomState.sampler()` that
+keeps one marker-free density graph for the whole search instead of rebuilding
+a one-cell `NoiseChunk` for each of the 416k samples.
+`WgStructurePlacementState` owns the per-placement lists (generated lazily once,
+like vanilla's `ringPositions` futures) and answers `isStructureChunk` and
+`hasStructureChunkInRange` over them, including a ring set named by an exclusion
+zone.
+
+One honest limit: vanilla's `Climate.RTree` has a thread-local `lastResult`
+warm start, so its own ring list depends on the order the async ring tasks
+happened to run. The port's `wg_select_biome` is the cold search the rest of the
+worldgen stage uses, and the pinned ring digests are the server's **cold**
+answer (a probe clears `lastResult` before every sample). The live server's
+seed-42 list differs from that at six of its 128 positions, each by one chunk
+in x; the cold list is the deterministic one this port can reproduce, and the
+warm-start caveat is the same one `worldgen_biome.cpp` names.
+
+**Verified.** `ctest -R worldgen-feature` was **1830 checks** after the placement
+slice (about 35 s on this machine; the three 128-point ring searches, 1.25 M
+climate samples, dominate the run); the piece slice below takes it to 2118.
+The row values are pinned against the pack for the default
+and gated sets (desert pyramids, end cities, villages, mansions, buried
+treasure, mineshafts, pillager outposts, strongholds), eleven candidate chunks
+are pinned against the 26.2 server's own RNG for positive and negative regions
+and both spread types, the negative floor-division is pinned by
+`(-1, 32) -> -1`, `(-33, 32) -> -2`, and every random-spread row's candidate is
+checked to sit inside its square with the separation margin left empty. The
+gate is pinned by twelve digests — all four reducers over three seeds each, on
+a 15 x 15 chunk grid — read off the server's
+own private reducers through reflection, plus the three gated pack rows over
+the 16 x 16 chunk square of one outpost region (the outpost gate answering the
+same way 64 times, and mineshafts' first passing chunk at `(4, 0)`), and every
+ungated row is checked to answer true without drawing even at seed
+`INT64_MIN`. The exclusion zone is pinned two ways, both against the server's
+own `isStructureChunk`: eleven `hasStructureChunkInRange` answers around the
+seed-42 village start at `(262, 241)` — ten chunks away true on either axis and
+on the corner, eleven false — and three 320 x 320-chunk grids over seeds 42, -1
+and 1234567890123, pinning the candidate-plus-gate count (17 / 13 / 19), the
+surviving count (8 / 10 / 12), the 9 / 3 / 7 chunks the zone removes, the digest
+of the survivors and the first removed chunk each time; every survivor is also
+checked to have no village start within ten chunks. The biome sets are pinned by
+their 294 names and the probe's counts (stronghold 55, trial chambers 54,
+pillager outpost 12, ancient city 1), the 17-of-20 set filter, and a digest of
+`Structure.isValidBiome` over all 34 structures at eight positions (the probe's
+answer bits). The ring list is pinned at seeds 42, -1 and 0 — 128 chunks each,
+seed 42's first eight `(-25,-141) (107,48) (-121,96) (324,13) (170,312)
+(-170,289) (-288,-5) (-142,-261)`, and digests `6426093696122114914`,
+`7903115709579460572` and `1837920566000557008` — with the placement state
+accepting every ring chunk, rejecting its neighbours, caching the same list, and
+matching the free function on the random-spread sets.
+
+### The first pieces: shipwrecks
+
+Structure application now has a piece builder. `ShipwreckStructure` is the
+first kind because it needs everything the others will — a real template, a
+rotation pivot, multiple material palettes, a chunk-crossing footprint and the
+vanilla ignore processor — without jigsaw assembly or hand-coded rooms.
+`tools/gen_worldgen_registry_table.py` resolves the twenty
+`structure/shipwreck/*.nbt` templates into
+`src/world/worldgen_structure_piece_table.h`: one block list per template (the
+NBT's `state` index is palette-local), the eight material palettes each
+template carries (so the same hull can be spruce, oak, jungle or dark oak), and
+`ShipwreckPieces`' two template arrays in their own order — the order is
+load-bearing because `Util.getRandom` indexes them with `nextInt`.
+
+`world/worldgen_structure_piece.cpp` ports the path end to end.
+`wg_shipwreck_start` is `Structure.generate` for the shipwreck set: the
+weighted member pick from a `WorldgenRandom.setLargeFeatureSeed` stream, the
+per-attempt context random (`Rotation.getRandom` then `Util.getRandom`), the
+chunk-centre column's `OCEAN_FLOOR_WG`/`WORLD_SURFACE_WG` height for
+`Structure.isValidBiome`, and the template box through
+`StructureTemplate.getBoundingBox(position, rotation, (4, 0, 15), NONE)`. The
+piece position is vanilla's fixed `(chunkMinX, 90, chunkMinZ)`; the real height
+is chosen at placement time. Eight starts over four seeds are pinned against
+the 26.2 server's own `Structure.generate` (the seed-42 ship at `(12, 28)`,
+six for seed -1 including all three rotations, the seed-0 beached ship), with
+five candidate chunks that the server rejects — three not in the set's
+candidate grid, two whose centre biome neither member allows — pinned to
+produce no start.
+
+Placement is the chunk-crossing writer. The palette is vanilla's
+position-seeded draw (`RandomSource.create(Mth.getSeed(templatePosition))`),
+the height is `ShipwreckPiece.postProcess`'s: the unrotated footprint's mean
+`OCEAN_FLOOR_WG` height for an ocean ship, the lowest `WORLD_SURFACE_WG` height
+minus half the template height and a 0..2 draw for a beached one. The draw is
+derived from the start's own position rather than from the decorating chunk's
+random, so a hull lands at the same height from every chunk that sees it — the
+property the stitched output depends on. Blocks rotate through the decompiled
+`StructureTemplate.transform` formulas; the states rotate only where vanilla's
+block classes do (`facing`, `axis`, and a fence's four connections), and
+`BlockIgnoreProcessor.STRUCTURE_AND_AIR` drops air and `structure_block`.
+`APPLY_WATERLOGGING` is applied too: a cell that held source water fills the
+placed state's `waterlogged` property. Writes are clipped to the target
+column, and a start is found by scanning the shipwreck set's candidate chunks
+within `kWgShipwreckChunkReach` (computed by the emitter from the templates'
+pivoted boxes: one chunk) of the target.
+
+Ordering is this port's own, like the feature stream: vanilla places pieces in
+`applyBiomeDecoration` with the decoration random, this bridge places them
+after the feature stage. The heights therefore come from the **surface**
+stage's columns, not a partly decorated one — which is also what makes a
+crossing piece's height independent of the target chunk. Block entities are not
+modelled: the templates' `structure_block` data markers are ignored (the chest
+blocks they mark are placed empty), and the templates carry no entity data.
+
+**Verified.** `ctest -R worldgen-feature` is now **2118 checks** (about 35 s on
+this machine, the 128-point ring searches still dominating). The new pins are:
+the twenty templates' sizes, palette counts and block counts; the 80 pivoted
+boxes and the 160 palettes digested against the server's own
+`StructureTemplate` (the palette digest feeds every block's state and position);
+the rotation of `facing`, `axis` and fence connections; the eight starts and
+five refusals above, each checked down to the box minima and the centre column's
+heightmap value; and the applied output for seed 42's ship at `(12, 28)`, whose
+pivoted box covers six chunks (11..13 x 28..29): all **638** non-ignored blocks
+of its palette land exactly once across those six columns, with a pinned digest
+over the changed cells, the bridge (`fill_generated_decorated_chunk`) matching a
+direct carve+decorate+apply column, no `structure_block` or air write, the
+waterlogged rule holding on every placed state that carries the property, and
+the chest blocks present.
+
+### The second pieces: swamp huts
+
+The first **hand-coded** piece kind, and the complement of the shipwreck
+slice. `SwampHutStructure` has no template: its 7 x 9 x 7 building is Java
+geometry plus a direction, so it exercises exactly what a template hides — a
+`ScatteredFeaturePiece`'s orientation transform and the `Mirror`/`Rotation` that
+`StructurePiece.placeBlock` applies to block *states*. It is also the first
+kind whose footprint sits entirely in its source chunk (the box starts at the
+chunk's minimum corner and reaches 8 blocks on a 16-wide chunk), so the writer
+has no cross-chunk stitching to get wrong; the shared entry point still clips
+it to the target column.
+
+`wg_swamp_hut_start` is `Structure.generate` for `minecraft:swamp_huts`: the
+set's candidate gate, the context random's first `nextInt(4)` over
+`Direction.Plane.HORIZONTAL` (`north`, `east`, `south`, `west`), the chunk
+centre's `WORLD_SURFACE_WG` first *occupied* height (`getFirstOccupiedHeight`
+is the heightmap's first-free answer minus one) for `Structure.isValidBiome`,
+and the `ScatteredFeaturePiece` box at `(chunkMinX, 64, chunkMinZ)`. The
+placement height is `updateAverageGroundHeight`: the mean of the 63 footprint
+columns' `MOTION_BLOCKING_NO_LEAVES` first-free heights. That is the
+complement of the probe's first pass, which used `getFirstOccupiedHeight` and
+was one low; the correct average is the first-free height. The whole footprint
+is in the source chunk, so vanilla's "first chunk to post-process" memo is the
+source chunk here as well and there is no seam choice to invent.
+
+`wg_place_swamp_hut` is `SwampHutPiece.postProcess`: all eight `generateBox`
+calls, the oak-fence posts and the two eave fences, the three air cells, the
+potted red mushroom, crafting table and cauldron, the four stair runs with
+their four outer-corner `shape` overrides, and the four `fillColumnDown`
+oak-log pillars. Coordinates go through `getWorldX`/`getWorldZ`
+(north/south run the width along x, east/west along z; north and west reverse
+the local z), while states go through `Mirror.LEFT_RIGHT` (south and west)
+and then `Rotation.CLOCKWISE_90` (east and west) — the two transforms are
+separate and are applied in vanilla's order. `fillColumnDown` stops at the
+first non-replaceable cell (air, liquid, glow lichen or seagrass) or at
+`minY + 1`. The witch and cat a real piece spawns are not modelled; there is
+no structure-entity path in the bridge, and the block layout is complete.
+
+`apply_generated_structures` now scans four sets: buried treasure on the target
+chunk, igloos over the one-chunk reach, shipwrecks over the one-chunk reach,
+then swamp huts on the target chunk itself. The set order follows the pack's
+structure-set registry, and `WgStructureApplyStats` counts all four.
+
+### Igloo and buried treasure
+
+The next two kinds exercise the other halves of the template writer and the
+first structure chest that is not template-placed.
+
+**Igloo.** `IglooStructure` is `onTopOfChunkCenter(WORLD_SURFACE_WG)` and then
+`IglooPieces.addPieces`: one context random, `Rotation.getRandom`, a 50%
+`nextDouble` laboratory draw, `nextInt(8) + 4` ladder segments, and the top
+template last. The three `structure/igloo/*.nbt` templates carry their own
+pivots — top `(3,5,5)`, middle `(1,3,1)`, bottom `(3,6,7)` — so the generated
+`WgPieceTemplate` now carries `pivot_x/y/z` rather than the shipwreck constant.
+Each piece's `postProcess` first computes `height - 90 - 1` at its own entrance
+column `(3 - offsetX, 0, -offsetZ)` (WORLD_SURFACE_WG, not OCEAN_FLOOR) and
+moves that piece by the difference; the top then replaces its trapdoor cell
+with a snow block when the cell below is neither air nor a ladder. The pieces
+are applied in insertion order (bottom, ladders, top), because the later ones
+overwrite the earlier where they overlap. Igloo settings use
+`BlockIgnoreProcessor.STRUCTURE_BLOCK` — air is *placed*, unlike a shipwreck's
+`STRUCTURE_AND_AIR` — and `LiquidSettings.IGNORE_WATERLOGGING`. Its `chest`
+marker sits above a chest that is already in the bottom template; the marker
+cell is explicitly set to air by `handleDataMarker`, and the chest one below
+receives `minecraft:chests/igloo_chest`.
+
+**Buried treasure.** `BuriedTreasureStructure` puts one piece at the chunk's
+`(9, 9)` column and `postProcess` walks down from `OCEAN_FLOOR_WG` to the first
+cell whose block below is sandstone, stone, andesite, granite or diorite. It
+fills the eight surrounding cells that are air/liquid — from below when the
+cell under the relative position is also air/liquid, otherwise with the
+current cell's block or sand when the current cell was air/liquid — then
+places `minecraft:chest` with `minecraft:chests/buried_treasure`. The chest
+faces away from its only solid horizontal neighbour (`StructurePiece.reorient`),
+reimplemented over the chunk's own states. The chest's loot seed is the same
+position mix the shipwreck and igloo markers use.
+
+**Verified.** `ctest -R worldgen-structure` is **183 checks in 0.8 s** — a
+separate target, deliberately: the 128-point ring searches make
+`worldgen-feature` a 35–80 s test, and a piece kind needs no ring list. The
+writer is pinned against the 26.2 server's own `SwampHutPiece.postProcess`
+run over a synthetic level (`build/probes/SwampHutPostProbe.java`): four
+orientations, 136 writes each, 133 changed cells, and one FNV-1a digest per
+direction over the sorted `name[props]@x,y,z` rows. One row is asserted
+separately (`facing=south,half=bottom,shape=outer_left,waterlogged=false` at
+world `(32, 69, 49)` for the south piece), so a digest mismatch points at the
+mirror first. The start half pins two real candidate chunks of seed 42 —
+`(-51, -23)` and `(-17, 22)`, both east, with their centre heights, average
+ground heights and boxes from `build/probes/SwampHutProbe.java` — and checks a
+non-candidate chunk produces no start. The apply half fills `(-51, -23)` at the
+surface stage, asserts one candidate/start/piece, and compares every cell
+(384 y × 256 x/z) with a direct start+write chunk. `worldgen-feature` still
+passes (the swamp-hut scan adds no candidate near its pinned chunks), and
+`ctest -R 'worldgen|worldgen-wire'` stays green.
+
+The igloo and buried pins are the server's own too. `IglooBuriedStartProbe`
+records six seed-42 igloo starts — the 50% laboratory draw, depth and every
+piece's pivoted box, including the 1-piece top-only starts — and four buried
+treasure positions. `IglooPostProbe` runs `IglooPiece.postProcess` over the
+same synthetic terrain as `SwampHutPostProbe`; the test rebuilds chunks
+`(208,-305)` and `(208,-306)` and matches **468 / 35 changed cells** and their
+digests exactly. `BuriedPostProbe` does the same for the `(127,-197)` chest:
+**5 changed cells**, the digest, and the chest block entity at `(2041, 67,
+-3143)`. The apply-path check fills `(127,-197)` at the surface stage and sees
+the buried start and its block entity through `apply_generated_structures`.
+
+### Structure loot
+
+The first chest contents the generated world can actually open. Vanilla's
+structure chests are not a block-state property: a piece writes a block entity,
+the block entity names a loot table (and a seed), and `LootTable` fills the
+container on first access. This port now carries that path for the kinds it
+builds, and the tables for every structure chest/dispenser, so the next piece
+kind only has to name a table and a position.
+
+**The generated data.** `tools/gen_worldgen_registry_table.py` now also emits
+`src/world/worldgen_loot_table.h`: all 71 structure container tables — 56
+`loot_table/chests/**`, three `loot_table/dispensers/**`, six
+`loot_table/archaeology/**`, one `loot_table/pots/**` and five
+`loot_table/spawners/**` — flattened into pools, weighted entries,
+composite/nested-table entries, `random_chance` conditions and 639 function
+rows. Item, empty and table entries, uniform/constant rolls and the functions
+whose components the item model carries are interpreted; an entry or function
+shape the generator does not model is refused at generation time rather than
+silently dropped. The emitter also resolves the templates' `structure_block`
+data markers (`supply_chest`, `map_chest`, `treasure_chest`, `chest`) and
+carries them on `WgPieceBlock`, so the writer can map a marker to
+`minecraft:chests/shipwreck_supply` / `_map` / `_treasure` or
+`minecraft:chests/igloo_chest`.
+
+**The resolver.** `src/world/worldgen_loot.cpp` is `LootTable.getRandomItems`
+over that data: weighted selection (luck 0, as a generated chest has no luck),
+repeatable pool rolls, nested tables, `random_chance`, `set_count`,
+`set_damage` (through the item's generated max damage), `set_potion`,
+`set_stew_effect`, `set_enchantments`, `enchant_randomly` against the resolved
+`on_random_loot` tag, `enchant_with_levels`, and the exploration-map item swap.
+`createStackSplitter` is honoured: a rolled count over the stack size becomes
+several stacks, never one illegal stack. The same input seed always produces
+the same table, and the chest's seed is
+`wg_structure_loot_seed(world_seed, x, y, z, table)` — a stable mix of the world
+seed, the chest position and the table name, so a chunk's contents do not depend
+on which chunk generated the piece.
+
+**What is wired.** A shipwreck's marker block is transformed like every other
+template cell; the writer sees its marker, drops the `structure_block` through
+the ignore processor, and (only in the chunk that owns the chest) appends a
+`minecraft:chest` block entity with the table's rolled `Items`. The monster
+room does the same for its up-to-two chests with `simple_dungeon`, and appends
+the spawner's `SpawnData`. Both records use absolute `x/y/z`, which is the form
+`Chunk::block_entities` and `MemoryWorld::container_at` read. The loot is rolled
+when the generated column is built, not when the chest is opened, so it is
+covered by the same determinism as the rest of the column and a save carries the
+concrete `Items` list.
+
+**Verified.** The new `ctest -R worldgen-loot` target is **6,160 checks in about
+0.9 s**: every one of the 71 tables is rolled under three seeds and every
+produced stack is checked against the item registry (name, stack size, damage,
+potion, enchantment and effect ids); all 888 flattened entries are checked for a
+valid item or table reference and all 639 functions for a valid potion,
+enchantment or effect; the shipwreck treasure table's determinism and roll range
+are pinned; seed 42's six-chunk ship is rebuilt and every chest block entity is
+checked against a chest block and a non-empty `Items` list; and the two known
+seed-42 monster rooms are checked for their two spawners (with a valid
+`SpawnData.entity.id`) and two looted chests. `worldgen-structure`, `worldgen`
+and `worldgen-feature` stay green; the feature golden is unchanged because block
+entities are not part of its cell comparison.
+
+**Honest limits.** `location_check` is treated as satisfied (the only one in the
+tables is a sulfur-cave biome predicate) and `set_name` /
+`set_ominous_bottle_amplifier` are applied as no-ops because `ItemStack` has no
+custom-name/ominous component. `enchant_with_levels` chooses one eligible
+`on_random_loot` enchantment and a cost-scaled level rather than reproducing
+`EnchantmentHelper.selectEnchantment`'s weighted cost walk; `enchant_randomly`
+does use vanilla's uniform compatible pick and level range. The chest's item
+slots are filled in roll order rather than shuffled across the 27 slots, so the
+contents are correct but their layout is not vanilla's. The spawner choice is
+position-seeded, not the feature's own random draw, for the stream reason above.
+
+### The jungle temple (landed): the first selector-driven hand-coded piece
+
+`JungleTemplePiece` is a `SinglePieceStructure` piece: 12 wide, 10 high and 15
+deep, built entirely from code (there is no `structure/jungle_temple`
+template), with a 40/60 cobblestone/mossy-cobblestone selector over almost every
+shell cell. That makes it the first applied piece whose **material** comes from
+a random stream as well as whose geometry does, so it is the first one that can
+pin draw order rather than only block placement.
+
+**The start.** `wg_jungle_temple_start` is `SinglePieceStructure`'s
+`getLowestY(context, 12, 15)` over the four corners one block past the box, the
+sea-level refusal, `onTopOfChunkCenter(WORLD_SURFACE_WG)` for the biome probe,
+and `StructurePiece.makeBoundingBox` with the width/depth swap for the east and
+west orientations. `ScatteredFeaturePiece.updateAverageGroundHeight(level,
+chunkBB, 0)` then averages the 180 footprint columns'
+`MOTION_BLOCKING_NO_LEAVES` heights; the whole footprint fits in the source
+chunk, so there is no seam-dependent answer. Seed 42's candidate at chunk
+`(-105, -502)` is pinned from the 26.2 server: lowest corner **98**, centre
+surface height **101**, average **103**, orientation north, box
+`(-1680, 64, -8032) .. (-1669, 73, -8018)`.
+
+**The writer.** `JungleTempleWriter` follows `postProcess`'s call order exactly:
+the four `generateBox` rings, the air rooms, the stair runs, the two tripwire
+loops and their dispensers, the redstone cellar with its sticky pistons and
+repeater, the hidden chest, then the main chest. The selector consumes one
+`nextFloat` per cell of every `generateBox` that uses it (including cells
+clipped out of the target chunk), and each of the two dispensers and two chests
+consumes one `nextLong` for its loot-table seed. The port seeds that stream
+from `wg_mth_get_seed(anchor_x, 64, anchor_z)` — the same positional seed the
+desert pyramid uses — so the output is deterministic and the test's Java probe
+can feed `LegacyRandomSource` the same long.
+
+**The bug this found.** `StructurePiece.createChest` writes its reoriented chest
+with `level.setBlock`, not with `StructurePiece.placeBlock`; the facing is
+already a world direction and must not be mirrored/rotated a second time. The
+first writer version sent chests through the ordinary transforming `place`,
+which is invisible for a north-facing piece and wrong for the other three
+orientations. `ScatteredWriter::place_raw` is the non-transforming write, and
+the four direction pins below are what caught it.
+
+**Verified.** `build/probes/JungleTemplePostProbe.java` runs the vanilla
+`JungleTemplePiece` against the same synthetic stone/air terrain as
+`SwampHutPostProbe`, with a real `ChestBlockEntity`/`DispenserBlockEntity` so
+the loot draws are part of the stream. The four orientations are pinned in
+`tests/worldgen_structure_test.cpp`: **1,462 / 1,457 / 1,462 / 1,459 changed
+cells** and their FNV-1a digests, plus the hidden chest's facing, the four
+container block entities, the seed-42 start, the apply path, and a second
+application's final-state identity. `ctest -R worldgen-structure` **was 241
+checks** when the temple landed, green. A debug comparison of the writer's
+per-cell trace against the Java probe's `setBlock` order is byte-identical for
+all four directions; the only difference the first pass had was the
+chest-facing bug.
+
+**Honest limits.** The block selector's random is the port's positional stream,
+not vanilla's decoration random, so the cobble/mossy pattern is a deterministic
+rule-compatible pattern rather than a byte match of a live world's temple. The
+chest contents use `wg_structure_loot_seed` (position-seeded) instead of the
+piece random's `nextLong`, though the draw is still consumed so the selector's
+cells do not move. Template block entities and entity data do not exist for this
+hand-coded piece; there are no item frames, chest tile-entity names, or
+structure spawn overrides to carry.
+
+### The desert pyramid (landed): the 21 x 21 piece that crosses four chunks
+
+`DesertPyramidPiece` is the other 26.2 `SinglePieceStructure`: 21 wide, 15 high
+and 21 deep, built entirely from code. The footprint is larger than a chunk, so
+this is the first applied hand-coded piece whose **writer is split across four
+chunks** rather than clipped to its source.
+
+**The start.** `wg_desert_pyramid_start` follows `getLowestY(context, 21, 21)`
+over the four corners at `(minX, minZ)`, `(minX, minZ + 21)`, `(minX + 21,
+minZ)` and `(minX + 21, minZ + 21)` in `WORLD_SURFACE_WG`, refuses the candidate
+when the lowest first-occupied height is below sea level 63, and probes the
+biome at the chunk centre through `onTopOfChunkCenter`. The constructor's
+horizontal direction comes from the context random; the orientation does not
+change a square box. `postProcess` then performs
+`updateHeightPositionToLowestGroundHeight(level, -random.nextInt(3))`: the
+minimum `MOTION_BLOCKING_NO_LEAVES` first-occupied height over all **441**
+columns, minus one 0..2 draw. The start resolves that final base height once,
+so every one of the four target chunks uses the same y. Seed 42's candidates at
+chunks `(-86, -110)`, `(196, 148)`, `(-277, -320)` and `(-271, -362)` are
+pinned in the test; the probe scanned 39 valid starts and these cover all four
+orientations and a base below sea level (`60`).
+
+**The writer.** `wg_place_desert_pyramid` follows `postProcess` in order: the
+sandstone floor and the nine hollow rings, the `fillColumnDown` skirt, the two
+entrance stair wells, the central chamber and its cut/chiselled columns, the
+orange/blue terracotta glyphs, the 21-wide cornice and the front/back friezes,
+the TNT cellar with its pressure plate and four corridors, the four
+`chests/desert_pyramid` chests, then `addCellar`'s stair run, room shell,
+pillar, collapsed sand roof and pottery. `DesertPyramidStructure.afterPlace`
+adds one suspicious cell at the collapsed-roof pick and runs the global
+afterPlace pass: all potential sand cells (the 75-cell room cube plus the eight
+side cells, deduplicated across the whole piece), ordered by `Vec3i`'s
+y-then-z-then-x comparator, shuffled by the positional factory's seed, and cut
+at `nextInt(5, 8)`. Every target chunk applies that same global result and
+writes only the cells its box owns.
+
+**The bugs this found.** The existing skeleton had several:
+
+* the bridge only applied the piece on its **source** chunk, so the other
+  three chunks of every pyramid were silently absent; it now scans the same
+  shared source window the other multi-chunk pieces use;
+* all four chests went through the transforming `place`, so their world facing
+  was mirrored/rotated again; they now use `ScatteredWriter::place_raw` (the
+  same fix the jungle temple needed);
+* the stream skipped `postProcess`'s initial `nextInt(3)` and the four chests'
+  `nextLong` draws, so the cellar variant, collapsed roof and later draws were
+  shifted;
+* `RandomSource.createThreadLocalInstance(seed).forkPositional()` is not seeded
+  with `seed`: it takes one `nextLong` from the single-threaded source first.
+  Both the roof pick and the afterPlace shuffle now use that factory seed;
+* the collapsed-roof seed used the untransformed local anchor instead of
+  `getWorldPos`, and the afterPlace set was built from the current chunk only;
+* `sandstoneStairs.rotate(COUNTERCLOCKWISE_90)` is north -> west, not east;
+* suspicious sand is `suspicious_sand[dusted=0]`, not a property-less state.
+  The ocean-ruin suspicious-sand/gravel writer had the same missing property
+  and is fixed with it.
+
+**Verified.** `build/probes/DesertPyramidPostProbe.java` runs the vanilla piece
+and `afterPlace` over the same synthetic stone/air terrain, with a real
+`ChestBlockEntity` and the level random aliased to the piece stream so every
+draw is observed. All four orientations are pinned as per-chunk counts and
+FNV-1a digests for the four chunks the piece touches (changed cells range from
+151 to 2,460 per chunk; the whole piece changes 3,832/3,838/3,832/3,848 cells
+for north/east/south/west). The test also pins four server-generated starts,
+four chests plus six brushable block entities across the applied chunks, their
+non-empty loot, the archaeology table and seed, a second application's
+final-state identity, and a direct-writer/bridge equality check.
+`ctest -R worldgen-structure` was **630 checks** at that point, green; `worldgen-feature` and
+`worldgen-loot` pass unchanged.
+
+**Honest limits.** The whole-piece random is the port's positional
+`Mth.getSeed` stream, not the decoration chunk's random, so the roof pattern and
+suspicious-cell shuffle are rule-compatible and deterministic rather than a
+byte match of a live world. Chest contents use `wg_structure_loot_seed`
+(position-seeded) while the four `nextLong` draws are still consumed; brushable
+loot seeds use `BlockPos.asLong` like vanilla. The chests' `Items` layout is the
+port's roll order, not vanilla's slot shuffle; no chest tile-entity names or
+structure spawn overrides exist for this hand-coded piece.
+
+### The mineshaft (landed): rooms, recursive corridors and the minecart proxy
+
+`MineshaftStructure.findGenerationPoint` is the first applied piece whose start
+builds a recursive assembly (176 pieces for seed 42's normal shaft) and whose
+writer needs vanilla's identity/oriented split. Both halves are in
+`world/worldgen_structure_piece.cpp`.
+
+**The start.** The `mineshafts` set's weighted draw picks `minecraft:mineshaft`
+or `minecraft:mineshaft_mesa`; when the stub fails `Structure.isValidBiome`, the
+chosen member is removed from the running list and the *same* continuing
+`WorldgenRandom` stream draws again, exactly as `ChunkGenerator.createStructures`
+does. The room is `(chunkX * 16 + 2, 50, chunkZ * 16 + 2)` with the constructor's
+three `nextInt(6)` width/height/depth draws. `addChildren` then follows
+`MineShaftRoom`, `MineShaftCorridor`, `MineShaftCrossing` and
+`MineShaftStairs` in insertion order: the `nextInt(100)` thresholds (20%
+crossing, 10% stairs, 70% corridor), the corridor's shrinking `2..4` section
+search, the stairs and crossing boxes, the
+depth-8 and 80-block limits, the collision test against every earlier piece,
+the corridor's rails/spider flags and section count, and the room's four
+entrance-box loops. A normal shaft calls `moveBelowSeaLevel(63, -64, 10)`; a
+mesa shaft samples `getBaseHeight(WORLD_SURFACE_WG)` at the assembly centre and
+moves that centre to `63 + nextInt(surface - 63 + 1)` (or 63 itself on a column
+at or below sea level). The stub is placed at the chunk centre x, the chunk's
+minimum z and `50 + dy`, and is valid only when its biome set accepts it;
+seed 42's normal start at `(-3, -17)` and mesa start at `(-228, -266)` pin all
+176 / 123 piece boxes, depths, directions and the room's entrance boxes.
+
+**The writer.** `MineShaftRoom` and `MineShaftCrossing` have no orientation, so
+their local coordinates are world coordinates; `MineShaftCorridor` and
+`MineShaftStairs` are oriented (`WEST` mirrors left/right and rotates
+counter-clockwise 90, `SOUTH` rotates 180, `EAST` rotates clockwise 90) and
+every `generateBox` cell gets the state transform after the coordinate one.
+The room's two air boxes, entrance writes and upper half-sphere; the crossing's
+one- and two-floor air boxes, four support pillars and plank floor; the stairs'
+three runs; and the corridor's air shell, 0.8 ceiling wobble, spider-corridor
+cobweb fill, per-section supports, fence posts, torches, plank floor, cobwebs,
+rails and two chest draws are all in `MineShaftCorridor`/`MineShaftRoom` order.
+Every piece reads its neighbours through the target chunk clip and tests
+`isInInvalidLocation` (the `#minecraft:mineshaft_blocking` deep-dark biome or a
+liquid on the six faces of the expanded box) before writing. Each piece's
+stream is `LegacyRandomSource(Mth.getSeed(box.minX, box.minY, box.minZ))`, so a
+chunk-border pass writes the same cells from every target chunk.
+
+**The minecart.** `MineShaftCorridor.createChest` places a rail, then gives a
+`chest_minecart` the `chests/abandoned_mineshaft` table and one `nextLong` seed.
+The port has no entity to hand that to, so the rail stays readable through every
+later piece and after the piece pass the surviving cart position becomes a
+`minecraft:chest` whose `Items` are rolled from the cart's pinned seed. That
+substitution happens in `wg_place_mineshaft`, not inside the corridor, so the
+rail's neighbour reads and the piece stream are unchanged.
+
+**Parity.** `build/probes/MineshaftProbe.java` has start, scan, bulk and post
+modes. `post` runs every piece intersecting a target chunk against the same
+synthetic cave terrain as the other hand-coded probes, emits the minecart rows,
+and substitutes the chest proxy exactly as the writer does. The test pins
+**121 target chunks / 20,877 changed rows** for the normal start and **90
+chunks / 13,493 rows** for the mesa start, the five cave-spider spawners with
+`SpawnData.entity.id`, and the four chests' exact block entities (the `Items`
+list is serialized and compared against a fresh roll of the pinned minecart
+seed, so a changed draw cannot slip through as "non-empty"). The 201 x 201-chunk
+scan pins **187 gate-passing candidates, all 187 valid**, with the combined
+FNV-1a digest of their type, piece count, box and piece digest.
+
+**The heightmap bug this found.** `WgGeneratedHeights` used to materialise a
+**surface** chunk and read its `WORLD_SURFACE` heightmap. `ChunkGenerator`
+`getBaseHeight` does not: it walks `iterateNoiseColumn`, i.e. the noise column
+*before* `buildSurface`. On eroded badlands the surface rules raise a pillar
+above the noise surface, so two mesa starts sampled 3-4 blocks high (boxes
+`-3712,61..-3573,89` where the server says `58..86`, and
+`-2441,54..-2308,82` where it says `50..78`). The scan digest exposed it even
+though both hand-picked starts matched. `WgGeneratedHeights` now fills the
+noise stage (`fill_generated_chunk`) and all 187 scan rows match the server;
+the expected combined digest and the three probe `HEIGHT` rows are pinned. This
+is the same stage every
+`getBaseHeight` caller needs, so the fix also makes shipwreck, pyramid, igloo
+and village surface snaps use vanilla's column.
+
+**Honest limits.** A chest block stands in for the minecart entity, so a
+player finds a chest where vanilla would find a rideable cart; the rail cell and
+the minecart's `nextLong` stream are preserved. Chest slots are filled in the
+resolver's roll order rather than vanilla's shuffled slot order. Block-shape
+queries use the port's `blocks_motion` predicate where vanilla asks
+`isFaceSturdy`/`canSupportCenter`, and no structure spawn override or chest
+tile-entity name is carried for this hand-coded piece.
+
+### The stronghold (landed): the ring retry, thirteen room kinds and libraries
+
+`StrongholdStructure` is the first applied family whose assembly is not a
+bounded recursion: the game rebuilds the whole start until a `PortalRoom` was
+placed, and the piece weights are consumed without replacement. Both halves are
+in `world/worldgen_structure_piece.cpp`.
+
+**The start.** `StrongholdStructure.generatePieces` clears the builder, calls
+`setLargeFeatureSeed(seed + tries++, chunkX, chunkZ)`, resets the piece weights,
+and constructs `StartPiece(random, chunkX * 16 + 2, chunkZ * 16 + 2)` (the
+`getRandomHorizontalDirection` draw comes before the constructor body).
+`StartPiece` is a `StairsDown` with `isSource`, so its `addChildren` imposes a
+`FiveCrossing` on the first door and then adds forward. Every generated piece
+is appended to `pendingChildren`; the loop removes one at a random index and
+calls its `addChildren` until the list is empty. The walk stops adding when
+`updatePieceWeight` finds no *bounded* row left below its `maxPlaceCount` — the
+unbounded `Straight`/`LeftTurn`/`RightTurn` rows still contribute to the total
+draw but cannot keep the start alive. The first port counted those rows as
+`hasAny`, so after every bounded kind was exhausted it kept generating: 982
+pieces where the server places 97. `moveBelowSeaLevel(63, minY, random, 10)`
+then shifts the union, and the retry repeats when `portalRoomPiece` is null or
+the builder is empty. The start's public box is
+`StructureStart.getBoundingBox` — `adjustBoundingBox` of the pieces' union, and
+the stronghold's terrain adaptation is not `none`, so it is inflated by 12 on
+every side (seed 42's start is `-447,-67,-2327..-337,-3,-2207` around a piece
+union of `-435,-55,-2315..-349,-15,-2219`).
+
+**The rooms.** All thirteen piece kinds are built: the eleven weighted rows in
+the game's order — `Straight`, `PrisonHall`, `LeftTurn`, `RightTurn`, `RoomCrossing`,
+`StraightStairsDown`, `StairsDown`, `FiveCrossing`, `ChestCorridor`, `Library`,
+`PortalRoom`, `StartPiece` and the `FillerCorridor` fallback. The door
+geometry, the 5 x 5 corridor's forward/left/right children, the five-crossing's
+four offsets (including the decompiled `zOffA`/`zOffB` variables passed as
+*y* offsets), the library's tall-first collision test, the portal room's
+11 x 8 x 16 box, the depth-50 / 112-block / 4096-piece guards and the
+`isOkBox` (`minY > 10`) and collision gates all follow `StrongholdPieces`.
+The writer walks the same boxes in the same order: `SmoothStoneSelector`'s
+random edge states, the small doors' four types, the room crossing's water
+basin, the prison hall's cells and torches, the stair runs, the five-crossing's
+slabs and torch, the library's bookshelves, cobweb scatter, ladders,
+fences and two `chests/stronghold_library` chests, and the portal room's lava
+pools, iron bars, stair platform, twelve eye frames and silverfish spawner.
+Chests are reoriented with `StructurePiece.reorient`'s full-cube neighbour
+test, and the library's chests carry the generated `Items` block entities.
+
+**Parity.** `build/probes/StrongholdProbe.java` has start, trace, rings, bulk
+and post modes. The start pin is seed 42's first ring chunk `(-25, -141)`:
+**97 pieces**, box `-447,-67,-2327..-337,-3,-2207`, portal room index 24, and
+the FNV-1a digest `17733785529073386920` over every piece field the port
+carries. The bulk probe walks all **63 chunks** the inflated box touches and
+emits `x,z:changed:digest`; the test pins **31,595 changed rows** and their
+combined digest, so a wrong cell in any room fails even outside the three
+hand-picked chunks. Those three chunks are pinned separately: the portal room
+chunk has 1,742 rows and the digest `13666362845128196747`, the room-crossing
+chest chunk `12797717478984946500`, and the tall library chunk 2,028 rows and
+`13124720004966124454`, with the library's two chest block entities compared
+against a fresh roll of the pinned table seed. The portal room's spawner is
+checked for `SpawnData.entity.id = minecraft:silverfish`, and the scan hook
+compares the direct writer with `apply_generated_structures` cell for cell.
+`ctest -R worldgen-structure` is **962 checks**, green.
+
+**State bugs this found.** Besides the `updatePieceWeight` early-stop above,
+`water` and `lava` were written without their default `level=0` property, which
+the bulk digest caught in the room crossing and portal room. The same run
+caught `is_solid_render` using `blocksMotion` as a proxy for
+`isShapeFullBlock(occlusionShape)`: both cells beside a chest-corridor chest are
+slabs, so the port saw two solid neighbours and faced the chest west where the
+game's fallback leaves it north. The predicate now classifies slab `type`,
+stairs, fences, walls, panes, doors, trapdoors and the other non-cube shapes,
+and uses the generated no-occlusion table for glass and ice.
+
+**Honest limits.** Each piece's stream is `Mth.getSeed(box)` (the port's
+positional convention), not the decoration chunk's random, so eye-frame
+probabilities, selector states and library cobwebs are reproducible and
+rule-identical to the probe but not a byte match of a live world. Chest
+contents use `wg_structure_loot_seed` (position-seeded) while the piece's
+`nextLong` draw is still consumed; slots follow the resolver's roll order, not
+vanilla's shuffled fill. Block-shape queries use the name classifier above
+rather than the game's baked block models, and the portal room's end portal is
+written cell by cell (the `allEyes` block is a normal `end_portal` state, not a
+live portal block entity).
+
+### The ocean monument (landed): the room graph and the shared-stream writer
+
+`OceanMonumentStructure` is the first applied start whose geometry is a graph
+rather than a template or a recursive corridor: `findGenerationPoint` checks
+`#minecraft:required_ocean_monument_surrounding` over the 59 x 59 x 59 cube
+centred on the source chunk's (9, 9) column at sea level, takes
+`onTopOfChunkCenter`'s `OCEAN_FLOOR_WG` height at the chunk's middle column,
+re-runs `isValidBiome` there, and then `MonumentBuilding` expands one
+58 x 23 x 58 box into 32 children.
+
+**The start.** `MonumentBuilding` first consumes `nextInt(4)` for its
+horizontal direction, then builds the room grid in vanilla's x, z, y order: 46
+definitions across the 5 x 4 x 2 body and the 3 x 2 upper shelf, plus the roof
+and two wing specials (indexes 1003, 1001, 1002). The source is (2, 0, 0); the
+core is a random one of the four (x, 0, 2) slots, and its east/north/up
+neighbours are claimed. Every room's openings then go through
+`updateOpenings`, the list is shuffled with vanilla's descending Fisher-Yates,
+and each room closes two doors where `findSource` proves both sides still reach
+the source. The child list is entry, core, the room pieces in shuffled order,
+both wings and the penthouse; the port carries every kind as
+`WgOceanMonumentPieceKind`, with the room graph as `WgMonumentRoom` rows.
+
+**The writer.** All children run from the building's positional stream
+(`Mth.getSeed` of its box corner) in insertion order, and a child outside the
+target chunk is skipped without consuming writes -- which matters because a
+simple room's pillar draw, a top room's sponge cells and a wing's design are
+drawn during `postProcess`, not construction. `MonumentWriter` adds vanilla's
+three read-then-write helpers to the shared `ScatteredWriter`:
+`generateWaterBox` preserves water and the three ice states while filling
+everything else above/below sea level with air/water, `generateBoxOnFillOnly`
+replaces only existing water, and `fillColumnDown` walks to the first
+non-replaceable cell. The building writes its water shell, wings, entrance
+arches and wall, roof and lower/middle/upper walls plus the 7 x 7 pillar grid;
+the room writers cover the simple, simple-top, core and four double rooms, and
+the wing/penthouse writers cover the gold, sponge and sea-lantern details.
+
+**Parity.** `build/probes/OceanMonumentProbe.java` has find, start and bulk
+modes and can dump one target chunk (`... start cx cz tx tz`). Seed 42's first
+random-spread source is `(-202, -754)`: box `-3261,39,-12093..-3204,61,-12036`,
+33 pieces (the building and 32 children), 49 room rows, and the FNV-1a start
+digest `4033139150091024041`. The bulk probe walks all **16 chunks** the box
+touches and emits `x,z:changed:digest`; the test pins **103,770 changed rows**
+and the combined digest `13007413590596353550`, so a cell wrong in any chunk
+fails. The other three orientations are pinned separately: seed 44
+`(241, -338)` faces south (`10863205483714595010`, source chunk
+`6656`/`14196309955695423550`), seed 45 `(9, -347)` faces west
+(`996517210931880261`, `8800627468822043911`), and seed 57 `(-144, -179)`
+faces east (`862171760881333074`, `16032392377937409442`). The scan hook
+compares the direct writer with `apply_generated_structures` cell for cell on
+the seed-42 source chunk, and `ctest -R worldgen-structure` is **962 checks**,
+green.
+
+**Honest limits.** Every block is written, but the elder guardians are not
+spawned (the bridge has no structure-entity path). Each child's stream is the
+port's positional `Mth.getSeed(box)` convention, and the probe uses the same
+seed when it replays `postProcess`, so the dump is rule-identical and
+reproducible but not a byte match of a live world's decoration random (vanilla
+passes the placement random from `StructureStart.placeInChunk`).
+
+### The woodland mansion (landed): 73 templates and the 514-piece start
+
+`WoodlandMansionStructure` is a single-template-per-piece structure whose
+geometry is generated twice: the grid/placer chooses room templates and their
+doors, then every piece is a `TemplateStructurePiece` transformed by its own
+rotation and mirror. `wg_mansion_start` draws the start rotation from the
+context's `setLargeFeatureSeed` stream, reads the four `WORLD_SURFACE_WG`
+heights around the source chunk's (7, 7) column, applies the `y >= 60` gate and
+the start-biome test, then runs `MansionGrid` and `MansionPiecePlacer` for all
+73 `woodland_mansion/*.nbt` templates (entrance, walls, roofs, corridors and
+the four room shapes, plus the two 2 x 2 and secret-room variants).
+
+**The writer.** `wg_place_mansion` places every piece whose template box
+intersects the target chunk, using the shared palette, pivot, mirror-then-
+rotation and marker rules. The `structure_block` marker cell is cleared rather
+than kept; `ChestWest`/`ChestEast`/`ChestNorth`/`ChestSouth` create the chest
+at the marker cell with the rotated facing and the
+`chests/woodland_mansion` table; `Mage`, `Warrior` and `Group of Allays` are
+cleared without spawning a mob (the bridge has no structure-entity path).
+`WoodlandMansionStructure.afterPlace` follows: a column whose cell at the
+start's `minY` is occupied gets cobblestone down to the first non-air,
+non-liquid cell, but only while the column is inside the union box and inside
+a piece at that `y`.
+
+**Parity.** `build/probes/WoodlandMansionProbe.java` has find, findall, start
+and bulk modes. Seed 42's first source is `(-49, -1559)`: box
+`-788,69,-24978..-710,99,-24918`, 514 pieces and the FNV-1a start digest
+`12291287715087390869`. The bulk probe covers all **30 chunks** the box touches
+and the test pins **47,955 changed rows** plus the combined digest
+`11842314630865678230`. `findall 20` found starts for the other three
+rotations; each pins its own full start digest and one representative chunk:
+rotation 1 `(-1100, -1504)` (600 pieces, `15726188401772376339`, chunk
+`2,454`/`9047187541241735622`), rotation 0 `(-1420, -537)` (559 pieces,
+`2407726527686312004`, chunk `12,343`/`12097738783544816192`), and rotation 3
+`(670, -387)` (606 pieces, `5549044616558309115`, chunk
+`3,260`/`12092282046044333549`). The scan hook also applies the start through
+`apply_generated_structures` on a real generated chunk and compares every
+mansion-changed cell with the direct writer, foundation included.
+
+**State bugs this found.** The first bulk dump was short exactly the
+foundation rows: the port tested `isEmptyBlock` at the start's `minY` and
+footed the empty columns, while vanilla foots only columns that already carry
+the wall. The rotation-3 chunk then exposed a straight-rail phase error: both
+`north_south` and `east_west` indexed the same four-entry table, so an odd turn
+left an east/west track unchanged. Both are fixed and pinned. The same slice
+found that an `AnvilBlock` has the identity mirror but a rotating `facing`; the
+writer now skips the mirror for the three anvil states, which the rotation-2
+dump's single damaged anvil had caught.
+
+**Honest limits.** Templates are complete, but the mansion's named mobs are not
+spawned. Chest contents follow the same resolver-order rule as the other
+structure families, and each piece's decoration stream is the port's
+positional convention rather than a live placement random.
+
+**Still open in the phase:** the remaining jigsaw structure types (their
+registries, placement configs, frequency gate, exclusion zone, start-biome
+test and stronghold rings are already carried), and the raid/boss gap
+`tier-b-gate` names. Every configured feature kind is applied — the fossils
+closed the last two (`world/worldgen_fossil.cpp`, above).
+
+## Bugfix — the arm-swing relay's handler was unreachable
+
+`handle_arm_animation` and its dispatch row were written against the generated
+776 table's spelling of 0x3f (`swing`), but the play dispatcher resolves an id
+through `protocol/packet_table.cpp`, whose minecraft-data crosswalk spells that
+same packet `arm_animation`. The map therefore held a key no lookup could
+produce: every swing was accepted, silently dropped, and a second player still
+saw a statue. The row is now `{"arm_animation", handle_arm_animation}`, and the
+crosswalk's spelling difference is documented where the row lives rather than
+assumed away.
+
+`tests/arm_swing_relay_test.py` already covered the behaviour but had never been
+registered as a test — and carried the pre-1.21.9 clientbound id for `animate`
+(0x03, now `award_stats`) instead of 0x02. Both are fixed, and ctest
+`arm-swing-relay` now runs it: two clients two blocks apart, the main and off
+hand arriving as animate 0 and 3, no echo to the swinger, a hand byte of 2
+sending nothing, and an 80-block walk ending the audience so the next swing
+reaches nobody. It passes in 12.3 s.

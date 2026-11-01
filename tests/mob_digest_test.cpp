@@ -32,6 +32,15 @@
 //            is discarded -- the dead walk this gate exists for.
 //   still    cows held off their stroll: the per-mob fixed cost.
 //   mixed    all of it in one population, the shape a server ticks.
+//   pen      forty in-love pairs and forty calves: the only scene past
+//            `MobGrid`'s population switch (80), so `BreedGoal.getFreePartner` and
+//            `FollowParentGoal.canUse` are answered from the buckets instead of
+//            a population scan. Its digest matches the scan arm's, which is
+//            what makes the grid's tie-breaking and its one-block widen a
+//            checked claim rather than a comment: `ctest -R mob-grid-ab` links
+//            a second binary from this same file with `world/mob.cpp`
+//            compiled for the scan (`PLUSMC_MOB_GRID_OFF`), runs both, and
+//            compares every scene and the aggregate.
 //
 // The world is a floor plus a one-block-high wall grid every seven blocks. Mob
 // spawn positions land in the grid on purpose: several start overlapping a wall
@@ -68,8 +77,11 @@ namespace {
 // The pinned aggregate, computed from the corpus below (see the header). It is
 // the post-`mob_box_free_escaping` value: several corpus mobs spawn inside the
 // wall grid, so a build that goes back to a target-box-only collision reads a
-// different number (and is a regression).
-constexpr uint64_t kExpectedDigest = 0xA95145B12F6EA800ull;
+// different number (and is a regression). It gained the `pen` scene when
+// `MobGrid` landed: the aggregate was read once with the grid on and once with
+// `kMinPopulation` raised so the same corpus ran the old population scan, and
+// the two read the same number -- the scene's whole point.
+constexpr uint64_t kExpectedDigest = 0x6A0DDC0240ABA893ull;
 
 struct Digest {
   uint64_t h = 1469598103934665603ull;
@@ -399,6 +411,29 @@ void fill_mixed(std::vector<Mob>& mobs) {
   }
 }
 
+void fill_pen(std::vector<Mob>& mobs) {
+  // A breeding pen: forty cells on a 12-block pitch, each with two cows in love
+  // two blocks apart (they breed once, about sixty ticks in) and a calf that
+  // follows the pair. 120 animals, so `MobGrid::kMinPopulation` is passed and
+  // both animal scans read the buckets; the pitch keeps a neighbouring cell's
+  // cows more than eight blocks from the breeding pair, so the partner a cow
+  // resolves is its own cell's.
+  for (int i = 0; i < 40; ++i) {
+    const double cx = 2.5 + (i % 8) * 12.0;
+    const double cz = 2.5 + (i / 8) * 12.0;
+    Mob a = make("cow", 1300 + 2 * i, cx, cz);
+    a.in_love = kAnimalInLoveTicks;
+    mobs.push_back(std::move(a));
+    Mob b = make("cow", 1301 + 2 * i, cx + 2.0, cz);
+    b.in_love = kAnimalInLoveTicks;
+    mobs.push_back(std::move(b));
+    Mob calf = make("cow", 1500 + i, cx + 5.0, cz + 2.0);
+    calf.breed_age = kAnimalBabyStartAge;
+    calf.parent_entity_id = 1300 + 2 * i;
+    mobs.push_back(std::move(calf));
+  }
+}
+
 bool print_mode = false;
 long total_ticks = 0;
 uint64_t total_draws = 0;
@@ -413,6 +448,7 @@ int main(int argc, char** argv) {
       {"flee", "40 mobs, a player walking", 1, 400, fill_flee, /*player_dx=*/0.25},
       {"still", "40 idle cows", 0, 300, fill_still},
       {"mixed", "64 mobs, 10 players", 10, 300, fill_mixed},
+      {"pen", "120 animals, 6 players", 6, 300, fill_pen},
   };
 
   Digest total;
@@ -454,6 +490,13 @@ int main(int argc, char** argv) {
     }
   }
   total.mix(draw_digest.h);
+
+  // Which arm this run took, said out loud: `ctest -R mob-grid-ab` compares
+  // this binary against its `PLUSMC_MOB_GRID_OFF` twin, so two binaries that
+  // both used the grid would agree for the wrong reason. `pen` is the only
+  // scene past the switch, hence its population here.
+  std::printf("mob-digest: the pen scene's 120 animals will answer from the %s\n",
+              mob_grid_enabled_for(120) ? "grid" : "population scan");
 
   // A corpus sanity check before the digest is trusted: a generator bug that
   // emptied the scenes must not read as a passing gate.

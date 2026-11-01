@@ -1496,9 +1496,10 @@ void test_shipwreck_pieces() {
       {"minecraft:shipwreck/rightsideup_backhalf_degraded", 9, 9, 16, 8, 385},
   };
   // The table carries every piece kind's templates now, not only the ships and
-  // igloos read below: the full pack is 567, of which the first
+  // igloos read below: the full pack is 640, of which the first
   // `std::size(kTemplates) + 3` are the twenty ships and the three igloo pieces.
-  CHECK_EQ(std::size(kWgPieceTemplates), 567);
+  // The 73 `woodland_mansion/*.nbt` templates account for the latest growth.
+  CHECK_EQ(std::size(kWgPieceTemplates), 640);
   for (size_t i = 0; i < std::size(kTemplates) && i < std::size(kWgPieceTemplates); ++i) {
     const WgPieceTemplate& t = kWgPieceTemplates[i];
     CHECK(std::strcmp(t.name, kTemplates[i].name) == 0);

@@ -35,6 +35,10 @@ import sys
 import tempfile
 import time
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import wire_client  # noqa: E402  (start_process: graceful Ctrl-Break on Windows)
+
 HOST = "127.0.0.1"
 START = time.time()
 
@@ -81,7 +85,7 @@ def read_until_port(proc, timeout=20.0):
 
 
 def boot(binary, data_root, world, env):
-    proc = subprocess.Popen(
+    proc = wire_client.start_process(
         [binary, "--host", HOST, "--port", "0", "--offline-mode", "--world", world,
          "--data", data_root, "--no-flat-world"],
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)

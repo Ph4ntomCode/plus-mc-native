@@ -33,6 +33,7 @@
 namespace mc::world {
 
 struct WgSurfaceRuleTree;
+class WgStructurePlacementState;
 // The block states the overworld noise stage can produce, in the order the
 // reference dump codes them (`noise_meta.tsv`).
 enum class WgNoiseBlock : uint8_t {
@@ -247,6 +248,13 @@ public:
     return seed_;
   }
 
+  // `ChunkGeneratorStructureState`'s concentric-ring list and its
+  // `isStructureChunk` answers, built on first use. One instance per generator:
+  // the ring search samples the climate graph 416k times, so a chunk-by-chunk
+  // rebuild would be the wrong shape. `std::atomic_load`/`store`, like
+  // `surface_rules`, keeps the generator copyable.
+  const WgStructurePlacementState& structure_placement_state() const;
+
   void fill_noise_chunk(int32_t chunk_x, int32_t chunk_z, uint8_t* blocks) const {
     WgNoiseChunk chunk(state_, 16 / kWgCellWidth, chunk_x * 16, chunk_z * 16);
     chunk.fill_chunk(blocks);
@@ -325,6 +333,7 @@ private:
                         const char** out) const;  int64_t seed_ = 0;
   WgRandomState state_;
   mutable std::shared_ptr<const WgSurfaceRuleTree> surface_rules_;
+  mutable std::shared_ptr<const WgStructurePlacementState> structure_placement_state_;
 };
 
 // How many point-query climate graphs this thread has built. A point query

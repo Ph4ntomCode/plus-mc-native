@@ -120,6 +120,19 @@ the red check for the counters: with the frame half off, the frame rate is
 exactly zero and the body rate takes over, so the number is measuring the cache
 and not something else.
 
+**What one chunk costs to build and compress (22 Oct).** The frame cache decides
+how often a column is encoded; the encoder and the deflate decide how much it
+costs when it is. Both moved: `encode_chunk_body` now makes one pass over a
+section's cells (each cell's rank is applied as its packed word is written, and
+a `uniform` section — most of a generated column — is not read at all), and the
+frame compressor runs at zlib level 4 instead of 6. Per column that is **1.19 →
+0.35 ms** of encode and **0.93 → 0.46 ms** of deflate, at 4,193 → 4,350 B of
+payload (+3.7% bytes for half the compression CPU). Nine columns are what a
+drain holds `stream_mu` for, so the lock window a tick can wait on goes from
+19 ms of work to 7.3. `PLUSMC_WIRE_ZLEVEL=1..9` is the arm; docs/PHASE5.md's
+22 Oct section has the level ladder, the byte-identity check (the encoded body
+hash is unchanged) and the cold-read measurement that came with it.
+
 **Tick time: not established, and this box cannot establish it.** The A/B is
 one binary with one environment variable, three paired reps per arm, 20 s
 windows, 60 and 200 clustered movers. Medians:

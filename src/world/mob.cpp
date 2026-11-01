@@ -1061,7 +1061,36 @@ struct MobIndex {
 struct MobGrid {
   static constexpr int kShift = 3; // 8-block buckets
   static constexpr int kMaxCells = 1 << 14;
-  static constexpr size_t kMinPopulation = 1000000;
+  // Where the grid stops losing and starts winning, measured on the tick
+  // probe's `follow` scene (babies and parents three blocks apart) as a
+  // same-source A/B: the same translation unit built with this constant at 0
+  // and at a million, alternating one process per arm, paired repeats per
+  // population.
+  //
+  //   animals        32     64     80     96    128
+  //   grid / linear  1.14   1.03   0.94   0.93   0.89   (lower is better)
+  //   pairs won      2/9   9/20  28/42  18/29   7/9
+  //
+  // At 32 the grid is 14 % slower and wins two pairs in nine: that population
+  // is shorter than the ~50 candidates a ten-block query returns in a landscape
+  // spaced three blocks apart, so the rebuild is paid and nothing is saved. At
+  // 64 it still loses in most pairs (nine of twenty win). From 80 the pairs
+  // favour it, which is where the switch sits. 80 and 96 read the same within
+  // noise (0.94 against 0.93), so the value between them does not matter; the
+  // first population whose pairs reliably favour the grid is the honest place
+  // for it. Repeating 80 on a quiet box (load 5-6) gave 0.92 over eleven pairs
+  // and 1.05 over the next eleven -- the coin-flip the pooled 28 of 42
+  // describes. At 128 the win is 11 % and unambiguous (seven of nine).
+  //
+  // `[[maybe_unused]]` is for the A/B's scan build (`PLUSMC_MOB_GRID_OFF`),
+  // which compiles this file without ever reading the number.
+  [[maybe_unused]] static constexpr size_t kMinPopulation = 80;
+
+  // The A/B arm is a build, not a setting: `PLUSMC_MOB_GRID_OFF` (see
+  // `mob_grid_enabled_for` below) compiles this one file for the population
+  // scan, and `ctest -R mob-grid-ab` links that object into a second digest
+  // binary. Nothing in the tick path reads the environment, so a deployed
+  // server cannot be talked out of the grid.
 
   std::vector<int32_t> starts; // bucket -> first slot, plus one past the last
   std::vector<int32_t> items;  // population indices, grouped by bucket
@@ -1080,7 +1109,7 @@ struct MobGrid {
 
   void build(const std::vector<Mob>& mobs) {
     gridded = false;
-    if (mobs.size() < kMinPopulation)
+    if (!mob_grid_enabled_for(mobs.size()))
       return;
     int lo_x = std::numeric_limits<int>::max();
     int hi_x = std::numeric_limits<int>::min();
@@ -1363,6 +1392,27 @@ bool follow_parent_step(Mob& mob, std::vector<Mob>& mobs, const MobIndex& index,
 }
 
 } // namespace
+
+// Whether `population` is large enough for `MobGrid` to be built, as this
+// *build* decided: the switch above, or never when the A/B arm asked for the
+// population scan.
+//
+// `PLUSMC_MOB_GRID_OFF` is the scan arm of `ctest -R mob-grid-ab`, and it is a
+// compile-time define on purpose. The grid is a production tick path, and a
+// runtime arm there would be a switch an operator (or a stray variable in a
+// service unit) could turn off on a live server. Instead CMake compiles this
+// one translation unit a second time with the define and links that object into
+// a second copy of the digest test. Both arms report which one they are, and the
+// scan arm exists only in that test binary: a deployed server has no switch to
+// turn the grid off with.
+bool mob_grid_enabled_for(size_t population) {
+#ifdef PLUSMC_MOB_GRID_OFF
+  (void)population;
+  return false;
+#else
+  return population >= MobGrid::kMinPopulation;
+#endif
+}
 
 MobTickReport tick_mobs(std::vector<Mob>& mobs, const MobEnvironment& env) {
   MobTickReport report;

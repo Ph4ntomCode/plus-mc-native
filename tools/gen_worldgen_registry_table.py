@@ -21,9 +21,10 @@ five headers —
   * `worldgen_structure_piece_table.h` — the 20 `structure/shipwreck/*.nbt`
     templates with their material palettes and `ShipwreckPieces`' two template
     lists, plus the three `structure/igloo/*.nbt` templates with their own
-    pivots and `IglooPieces` order. Each `structure_block` data marker's
-    `metadata` is carried too, so a chest can be given the loot table vanilla
-    names for it.
+    pivots and `IglooPieces` order, the village templates and pools, and the
+    eleven `structure/pillager_outpost/*.nbt` templates and its three pools.
+    Each `structure_block` data marker's `metadata` is carried too, so a chest
+    can be given the loot table vanilla names for it.
   * `worldgen_loot_table.h` — every structure container table (`chests`,
     `dispensers`, `archaeology`, `pots`, `spawners`), flattened into pools,
     weighted entries and the functions whose item components this engine
@@ -2729,11 +2730,12 @@ _DIRECTIONS = {"down": 0, "up": 1, "north": 2, "south": 3, "west": 4, "east": 5}
 def emit_structure_piece_table(pack):
     """`worldgen_structure_piece_table.h`: every template the piece builders use.
 
-    Shipwrecks and igloos keep their own lists; ocean ruins, ruined portals and
-    villages are emitted from their whole directories. Each template carries its
-    block list, palettes, rotation pivot, `structure_block` marker names and
-    jigsaw connectors. The village template pools and their rule processors are
-    emitted beside the templates so the jigsaw assembler is data-driven.
+    Shipwrecks and igloos keep their own lists; ocean ruins, ruined portals,
+    woodland mansions and villages are emitted from their whole directories.
+    Each template carries its block list, palettes, rotation pivot,
+    `structure_block` marker names and jigsaw connectors. The village template
+    pools and their rule processors are emitted beside the templates so the
+    jigsaw assembler is data-driven.
     """
     groups = [
         ("shipwreck", "minecraft:shipwreck/", list(dict.fromkeys(_SHIPWRECK_OCEAN + _SHIPWRECK_BEACHED)),
@@ -2741,7 +2743,9 @@ def emit_structure_piece_table(pack):
         ("igloo", "minecraft:igloo/", list(_IGLOO_PIVOTS), _IGLOO_PIVOTS),
         ("underwater_ruin", "minecraft:underwater_ruin/", None, {}),
         ("ruined_portal", "minecraft:ruined_portal/", None, {}),
+        ("woodland_mansion", "minecraft:woodland_mansion/", None, {}),
         ("village", "minecraft:village/", None, {}),
+        ("pillager_outpost", "minecraft:pillager_outpost/", None, {}),
     ]
 
     states = []
@@ -2885,35 +2889,65 @@ def emit_structure_piece_table(pack):
     beached = refs("minecraft:shipwreck/", _SHIPWRECK_BEACHED)
     igloo = refs("minecraft:igloo/", list(_IGLOO_PIVOTS))
 
-    # Village template pools. Weighted elements are expanded exactly as
-    # `StructureTemplatePool` expands them; empty/feature elements are kept as
-    # zero-size pieces so a jigsaw can still connect to them.
-    pool_root = pack.parent / "worldgen" / "template_pool" / "village"
+    # Template pools of the applied jigsaw families. Weighted elements are
+    # expanded exactly as `StructureTemplatePool` expands them; empty/feature
+    # elements are kept as zero-size pieces so a jigsaw can still connect to
+    # them. A `list_pool_element` is flattened into its inner elements (the
+    # list's projection replaces theirs, as `ListPoolElement` does), so the
+    # assembler sees the same weighted candidates vanilla's pool does.
+    pool_roots = [
+        ("minecraft:village/", pack.parent / "worldgen" / "template_pool" / "village"),
+        ("minecraft:pillager_outpost/",
+         pack.parent / "worldgen" / "template_pool" / "pillager_outpost"),
+    ]
     pool_names = ["minecraft:empty"]
-    pool_names += ["minecraft:village/" + p.relative_to(pool_root).with_suffix("").as_posix()
-                   for p in sorted(pool_root.rglob("*.json"))]
+    for prefix, pool_root in pool_roots:
+        pool_names += [prefix + p.relative_to(pool_root).with_suffix("").as_posix()
+                       for p in sorted(pool_root.rglob("*.json"))]
     pool_names = sorted(set(pool_names))
     pool_index = {name: index for index, name in enumerate(pool_names)}
     processor_root = pack.parent / "worldgen" / "processor_list"
+    # `processor_id = 0` is the pool element's "no processors" value, so the
+    # empty list must keep index 0; sorting the whole set would put
+    # `ancient_city_generic_degradation` there.
     processor_names = ["minecraft:empty"]
-    processor_names += ["minecraft:" + p.relative_to(processor_root).with_suffix("").as_posix()
-                        for p in sorted(processor_root.glob("*.json"))]
-    processor_names = sorted(set(processor_names))
+    processor_names += sorted({"minecraft:" + p.relative_to(processor_root).with_suffix("").as_posix()
+                               for p in processor_root.glob("*.json")} - {"minecraft:empty"})
     processor_index = {name: index for index, name in enumerate(processor_names)}
 
     processor_rows = []
     processor_lists = []
+    processor_unsupported = []
     for name in processor_names:
         if name == "minecraft:empty":
-            processor_lists.append((0, 0))
+            processor_lists.append((0, 0, 1.0))
+            processor_unsupported.append(False)
             continue
         path = processor_root / (name[len("minecraft:"):] + ".json")
         doc = load(path)
         start = len(processor_rows)
+        integrity = None
+        has_rules = False
+        unsupported = False
         for processor in doc.get("processors", []):
             kind = processor.get("processor_type")
+            if kind == "minecraft:block_rot":
+                # `BlockRotProcessor` drops a block when the per-position draw
+                # is above the integrity. The piece table carries one list-level
+                # value and applies it before the rule pass; the pack's only
+                # block_rot list used by an applied family (`outpost_rot`) is
+                # alone, so no ordering case is silently folded. A richer list
+                # (ancient-city degradation) is parsed but rejected below if an
+                # applied pool actually names it.
+                if integrity is not None or has_rules or processor.get("rottable_blocks") is not None:
+                    unsupported = True
+                integrity = float(processor.get("integrity", 1.0))
+                continue
             if kind != "minecraft:rule":
                 continue
+            if integrity is not None:
+                unsupported = True
+            has_rules = True
             for rule in processor.get("rules", []):
                 input_predicate = rule["input_predicate"]
                 input_kind = input_predicate.get("predicate_type", "")
@@ -2943,10 +2977,14 @@ def emit_structure_piece_table(pack):
                     states.append(state_key)
                 processor_rows.append((predicate, intern_string(value), state_index_value,
                                        probability, location_kind, intern_string(location_name)))
-        processor_lists.append((start, len(processor_rows) - start))
+        processor_lists.append(
+            (start, len(processor_rows) - start, 1.0 if integrity is None else integrity))
+        processor_unsupported.append(unsupported)
 
     pool_elements = []
+    pool_element_parts = []
     pools = []
+    used_processor_lists = set()
     for name in pool_names:
         if name == "minecraft:empty":
             pools.append((pool_index["minecraft:empty"], 0, 0))
@@ -2957,11 +2995,10 @@ def emit_structure_piece_table(pack):
         if fallback not in pool_index:
             raise ValueError(f"{name}: unknown fallback {fallback}")
         start = len(pool_elements)
-        for entry in doc.get("elements", []):
-            element = entry["element"]
-            weight = int(entry["weight"])
+
+        def element_part(element):
+            """`(kind, template, processor)` for one non-list pool element."""
             kind_name = element.get("element_type")
-            projection = 0 if element.get("projection") == "rigid" else 1
             processor = element.get("processors")
             processor_id = 0
             if isinstance(processor, str):
@@ -2975,12 +3012,50 @@ def emit_structure_piece_table(pack):
                 if location not in template_index:
                     raise ValueError(f"{name}: unknown template {location}")
                 kind = 1 if kind_name == "minecraft:single_pool_element" else 2
-                row = (kind, projection, template_index[location], processor_id)
+                return (kind, template_index[location], processor_id)
+            return (0, 0xFFFF, 0)
+
+        def element_rows(element, weight):
+            """Rows for one pool element, keeping a `list_pool_element` whole.
+
+            `ListPoolElement` is one piece that places every inner element in
+            order; flattening it into separate candidates would change both
+            the assembly draw and the cells (the towers pool's overgrown
+            watchtower is the second of two such templates). It is stored as
+            kind 3 plus a part range, and its projection is the list's own
+            (the constructor applies it to every inner element).
+            """
+            kind_name = element.get("element_type")
+            projection = 0 if element.get("projection") == "rigid" else 1
+            if kind_name == "minecraft:list_pool_element":
+                inner = element.get("elements", [])
+                if any(part.get("element_type") == "minecraft:list_pool_element" for part in inner):
+                    raise ValueError(f"{name}: nested list_pool_element is unsupported")
+                parts = [element_part(part) for part in inner]
+                if not parts:
+                    raise ValueError(f"{name}: empty list_pool_element")
+                for _, _, processor_id in parts:
+                    if processor_id:
+                        used_processor_lists.add(processor_id)
+                offset = len(pool_element_parts)
+                pool_element_parts.extend(parts)
+                first_template = parts[0][1]
+                row = (3, projection, first_template, 0, offset, len(parts))
             else:
-                row = (0, projection, 0xFFFF, 0)
-            for _ in range(weight):
-                pool_elements.append(row)
+                kind, template, processor_id = element_part(element)
+                if processor_id:
+                    used_processor_lists.add(processor_id)
+                row = (kind, projection, template, processor_id, 0, 0)
+            return [row] * weight
+
+        for entry in doc.get("elements", []):
+            pool_elements.extend(element_rows(entry["element"], int(entry["weight"])))
         pools.append((pool_index[fallback], start, len(pool_elements) - start))
+
+    for processor_id in sorted(used_processor_lists):
+        if processor_unsupported[processor_id]:
+            raise ValueError(f"{processor_names[processor_id]}: unsupported processor mix used "
+                             "by an applied template pool")
 
     # Ruined portal setups and ocean-ruin configs, read from the structure JSON.
     structure_root = pack.parent / "worldgen" / "structure"
@@ -3015,18 +3090,21 @@ def emit_structure_piece_table(pack):
         ocean_rows.append((f"minecraft:{name}", 1 if doc["biome_temp"] == "cold" else 0,
                            float(doc["large_probability"]), float(doc["cluster_probability"])))
 
-    village_rows = []
-    village_configs = [
-        ("minecraft:village_plains", "minecraft:village/plains/town_centers"),
-        ("minecraft:village_desert", "minecraft:village/desert/town_centers"),
-        ("minecraft:village_savanna", "minecraft:village/savanna/town_centers"),
-        ("minecraft:village_snowy", "minecraft:village/snowy/town_centers"),
-        ("minecraft:village_taiga", "minecraft:village/taiga/town_centers"),
+    jigsaw_rows = []
+    jigsaw_configs = [
+        ("minecraft:village_plains", "village_plains", "minecraft:village/plains/town_centers"),
+        ("minecraft:village_desert", "village_desert", "minecraft:village/desert/town_centers"),
+        ("minecraft:village_savanna", "village_savanna", "minecraft:village/savanna/town_centers"),
+        ("minecraft:village_snowy", "village_snowy", "minecraft:village/snowy/town_centers"),
+        ("minecraft:village_taiga", "village_taiga", "minecraft:village/taiga/town_centers"),
+        ("minecraft:pillager_outpost", "pillager_outpost",
+         "minecraft:pillager_outpost/base_plates"),
     ]
-    for name, pool in village_configs:
+    for name, structure_file, pool in jigsaw_configs:
         if pool not in pool_index:
-            raise ValueError(f"village start pool missing: {pool}")
-        village_rows.append((name, pool_index[pool]))
+            raise ValueError(f"jigsaw start pool missing: {pool}")
+        structure_doc = load(structure_root / (structure_file + ".json"))
+        jigsaw_rows.append((name, pool_index[pool], int(structure_doc["size"])))
 
     out = []
     out.append("// SPDX-License-Identifier: GPL-3.0-or-later")
@@ -3034,11 +3112,14 @@ def emit_structure_piece_table(pack):
     out.append("//")
     out.append("// Every structure template the piece builders use: the twenty")
     out.append("// `structure/shipwreck/*.nbt`, the three `structure/igloo/*.nbt`, the")
-    out.append("// ocean-ruin, ruined-portal and village templates. Each row carries the")
+    out.append("// ocean-ruin, ruined-portal, woodland-mansion, village and")
+    out.append("// pillager-outpost templates.")
+    out.append("// Each row carries the")
     out.append("// palette-local block list, the template pivot and its jigsaw connectors.")
     out.append("// `kWgJigsawStrings` interns names/targets/pools and")
-    out.append("// `kWgJigsawFinalStates` interns the replacement states. The village")
-    out.append("// template pools and rule processor lists follow the templates.")
+    out.append("// `kWgJigsawFinalStates` interns the replacement states. The village and")
+    out.append("// outpost template pools and the rule/block_rot processor lists follow")
+    out.append("// the templates.")
     out.append("// clang-format off")
     out.append("#pragma once")
     out.append("")
@@ -3176,6 +3257,9 @@ def emit_structure_piece_table(pack):
     out.append("struct WgPieceProcessorList {")
     out.append("  uint32_t rule_offset;")
     out.append("  uint16_t rule_count;")
+    out.append("  // `BlockRotProcessor`'s integrity: a block is dropped when the")
+    out.append("  // per-position draw is above this. 1.0 when the list has none.")
+    out.append("  float block_rot_integrity;")
     out.append("};")
     out.append(f"inline constexpr WgPieceProcessorRule kWgPieceProcessorRules[{max(1, len(processor_rows))}] = {{")
     if processor_rows:
@@ -3187,17 +3271,31 @@ def emit_structure_piece_table(pack):
     out.append("};")
     out.append(f"inline constexpr WgPieceProcessorList kWgPieceProcessorLists[{max(1, len(processor_lists))}] = {{")
     if processor_lists:
-        for offset, count in processor_lists:
-            out.append(f"    {{{offset}, {count}}},")
+        for offset, count, integrity in processor_lists:
+            out.append(f"    {{{offset}, {count}, {_float_literal(integrity)}}},")
     else:
-        out.append("    {0, 0},")
+        out.append("    {0, 0, 1.0f},")
     out.append("};")
     out.append("")
-    out.append("struct WgPoolElementRow {")
-    out.append("  uint8_t kind; // 0 empty/feature, 1 single, 2 legacy single")
-    out.append("  uint8_t projection; // 0 rigid, 1 terrain matching")
+    out.append("struct WgPoolElementPart {")
+    out.append("  uint8_t kind; // 0 empty, 1 single, 2 legacy single")
     out.append("  uint16_t template_index;")
     out.append("  uint16_t processor_list;")
+    out.append("};")
+    out.append(f"inline constexpr WgPoolElementPart kWgPoolElementParts[{max(1, len(pool_element_parts))}] = {{")
+    if pool_element_parts:
+        for kind, template, processor_id in pool_element_parts:
+            out.append(f"    {{{kind}, {template}, {processor_id}}},")
+    else:
+        out.append("    {0, 65535, 0},")
+    out.append("};")
+    out.append("struct WgPoolElementRow {")
+    out.append("  uint8_t kind; // 0 empty/feature, 1 single, 2 legacy single, 3 list")
+    out.append("  uint8_t projection; // 0 rigid, 1 terrain matching")
+    out.append("  uint16_t template_index; // first part for a list")
+    out.append("  uint16_t processor_list;")
+    out.append("  uint16_t part_offset; // kind 3 only")
+    out.append("  uint16_t part_count;")
     out.append("};")
     out.append("struct WgTemplatePoolRow {")
     out.append("  uint16_t fallback;")
@@ -3207,9 +3305,9 @@ def emit_structure_piece_table(pack):
     out.append(f"inline constexpr WgPoolElementRow kWgPoolElements[{max(1, len(pool_elements))}] = {{")
     if pool_elements:
         for row in pool_elements:
-            out.append(f"    {{{row[0]}, {row[1]}, {row[2]}, {row[3]}}},")
+            out.append(f"    {{{row[0]}, {row[1]}, {row[2]}, {row[3]}, {row[4]}, {row[5]}}},")
     else:
-        out.append("    {0, 0, 65535, 0},")
+        out.append("    {0, 0, 65535, 0, 0, 0},")
     out.append("};")
     out.append(f"inline constexpr WgTemplatePoolRow kWgTemplatePools[{max(1, len(pools))}] = {{")
     if pools:
@@ -3262,13 +3360,14 @@ def emit_structure_piece_table(pack):
         out.append(f"    {{{cstr(name)}, {cold}, {_float_literal(large)}, {_float_literal(cluster)}}},")
     out.append("};")
     out.append("")
-    out.append("struct WgVillageConfig {")
+    out.append("struct WgJigsawConfig {")
     out.append("  const char* name;")
     out.append("  uint16_t start_pool;")
+    out.append("  uint8_t max_depth; // the structure JSON's `size`")
     out.append("};")
-    out.append(f"inline constexpr WgVillageConfig kWgVillageConfigs[{len(village_rows)}] = {{")
-    for name, pool in village_rows:
-        out.append(f"    {{{cstr(name)}, {pool}}},")
+    out.append(f"inline constexpr WgJigsawConfig kWgJigsawConfigs[{len(jigsaw_rows)}] = {{")
+    for name, pool, depth in jigsaw_rows:
+        out.append(f"    {{{cstr(name)}, {pool}, {depth}}},")
     out.append("};")
     out.append("")
     # Reach over every template's four rotations.

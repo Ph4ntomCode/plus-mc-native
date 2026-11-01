@@ -362,9 +362,13 @@ public:
   // path that feeds it: a session asks it before sending a column, because a
   // column that is not stored yet is one the send path would have to build
   // inline — which is the stall the pool exists to move off the session thread.
-  // The default is `has_chunk`, which is the right answer for a world with no
-  // cache to speak of (a disk-backed one stores everything it serves); a store
-  // that owns its columns overrides it with a map lookup.
+  //
+  // The default is `has_chunk` — the honest answer for a world with no cache of
+  // its own — but it is the wrong question for a store whose `has_chunk`
+  // *loads* the column to answer (world/anvil.h): a caller asking "do you hold
+  // this?" must not pull it in. Both stores that ship today override this with a
+  // residency lookup (MemoryWorld's map, AnvilWorld's LRU); the default stays
+  // for a host that has nothing but `load_chunk`.
   virtual bool has_stored_column(int cx, int cz) const {
     return has_chunk(cx, cz);
   }
@@ -381,11 +385,12 @@ public:
   // is real terrain.)
   //
   // It exists because the read above returns a *value*: one overworld column is
-  // ~400 KiB, spread over ~100 allocations, and the natural-spawn pass asks this
-  // question once per candidate chunk per tick — `canSpawnEntitiesInChunk`,
-  // standing in for the chunk tickets this engine has none of (session.cpp) —
-  // wants nothing but the boolean, and a world that can answer without the value
-  // should: the default below loads it.
+  // ~400 KiB, spread over ~100 allocations, and a caller that wants nothing but
+  // the boolean should not pay for the value: the default below loads it. The
+  // natural-spawn pass used it for `canSpawnEntitiesInChunk` until 27 Oct; that
+  // pass now asks `has_stored_column` instead, because a column no store holds
+  // cannot be ticking for entities (docs/PHASE5.md), so this has no caller in
+  // the engine today — it stays a world-interface question a host may ask.
   virtual bool can_load_chunk(int cx, int cz) const {
     return load_chunk(cx, cz).has_value();
   }

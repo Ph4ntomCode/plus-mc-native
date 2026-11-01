@@ -29,6 +29,18 @@ What it measures, and where each number comes from:
   default on purpose, so the runs recorded in `bench/baseline/` stay comparable
   (a probe adds a packet and nothing else).
 
+* **per-tier latency** — `--proxy bungeecord|velocity` starts
+  `tests/proxy_live.py` in front of the listening server and points the bots at
+  it, so the same probe measures a second real TCP hop; the server is started
+  with the matching forwarding flag and the record's `proxy` block names the
+  mode and both ports (`docs/PHASE5.md` §4, ordered item 6).
+
+A run stopped with Ctrl-C is not discarded: the measured window up to the signal
+is summarised and written (`"interrupted": true`, `"interrupted_after_s"`), the
+server log is still written, and the process exits 130. A signal before the
+first window opens writes a record with no loaded window, which is honest about
+what was measured rather than pretending the run completed.
+
 Two honest bounds on what this proves, both of which the printed summary says:
 
 1. It runs on one machine, so the sim and the bots share the CPU. A loaded
@@ -122,6 +134,16 @@ BIOME_MEMO = re.compile(
     r"biome memo: (\d+) hits, (\d+) misses \(([\d.]+)% hit rate\), "
     r"(\d+) entr\(ies\) across (\d+) thread\(s\) \(most (\d+)\), "
     r"(\d+) refill\(s\)")
+# The natural spawn pass's shutdown line (Phase 4 milestone C,
+# src/server/session.cpp): the mobs the pass created, the passes that walked
+# candidates, and the candidate chunks asked of the world — tickable against
+# refused. The pair of chunk counters is what a stored-column A/B is read from:
+# the geometric square a player watches against the part of it the store will
+# tick (docs/PHASE5.md). Silent for a run whose spawning never walked a
+# candidate, which is what `PLUSMC_MOB_SPAWNING=0` produces.
+NATURAL_SPAWN = re.compile(
+    r"natural spawn: (\d+) mob\(s\) from (\d+) pass\(es\), "
+    r"(\d+) candidate chunk\(s\): (\d+) tickable, (\d+) refused")
 # The mob relay's shutdown line (docs/MOB_VISIBILITY.md): payloads the tick
 # built against the client writes they became, the relationships that started,
 # and the largest viewer set a mob held. Same reason as CHUNK_SHARING — it is
@@ -352,13 +374,23 @@ def children_cpu_seconds():
 def read_cpu_seconds(pid):
     """One process's cumulative CPU time, from the OS, or None.
 
-    `ps -o time=` is the portable form (macOS and Linux both answer it) and it is
-    sampled twice a second for a server that is also being measured: a whole-run
-    total cannot say what the *generation* cost, because the idle tail after every
-    view is full is most of a soak's life. Sampling it beside the metrics lines
-    lets the fill's own CPU seconds be taken as a difference, and the window the
-    sampler's last reading brackets is what `generation_summary` divides by.
+    It is sampled twice a second for a server that is also being measured: a
+    whole-run total cannot say what the *generation* cost, because the idle tail
+    after every view is full is most of a soak's life. Sampling it beside the
+    metrics lines lets the fill's own CPU seconds be taken as a difference, and
+    the window the sampler's last reading brackets is what `generation_summary`
+    divides by.
+
+    Two readers, because neither is enough alone: `/proc/<pid>/stat` is exact to
+    the clock tick on Linux but absent on macOS, and `ps -o time=` is the only
+    one macOS has — while on Linux its procps prints whole seconds, so a
+    three-second generation fill reads as zero CPU and the rate it divides
+    vanishes into a null. The exact reader is therefore preferred where it
+    exists, and `ps` is the fallback.
     """
+    from_proc = read_cpu_seconds_proc(pid)
+    if from_proc is not None:
+        return from_proc
     try:
         out = subprocess.run(["ps", "-o", "time=", "-p", str(pid)],
                              capture_output=True, text=True, timeout=5).stdout.strip()
@@ -374,6 +406,28 @@ def read_cpu_seconds(pid):
     except ValueError:
         return None
     return total
+
+
+def read_cpu_seconds_proc(pid):
+    """Linux's `/proc/<pid>/stat`, the same reading without procps.
+
+    utime and stime are fields 14 and 15 of the line -- the first two after the
+    parenthesised `comm`, which may itself contain spaces and a `)`, hence the
+    split at the *last* `)`.
+    """
+    try:
+        stat = pathlib.Path(f"/proc/{pid}/stat").read_text()
+    except OSError:
+        return None
+    fields = stat[stat.rfind(")") + 2:].split()
+    try:
+        ticks = int(fields[11]) + int(fields[12])
+        hz = os.sysconf("SC_CLK_TCK")
+    except (IndexError, ValueError, AttributeError, OSError):
+        return None
+    if not hz:
+        return None
+    return ticks / float(hz)
 
 
 def parse_metrics(line):
@@ -711,31 +765,42 @@ def drive_workers(args, port, quiet):
               + (f" (grid {grid_cols} wide)" if grid_cols else ""))
 
     join_started = time.time()
-    ready_deadline = time.time() + 300
-    while time.time() < ready_deadline:
-        if all(r.exists() for r in readies) or any(p.poll() is not None for p in procs):
-            break
-        time.sleep(0.1)
-    join_s = time.time() - join_started
+    try:
+        ready_deadline = time.time() + 300
+        while time.time() < ready_deadline:
+            if (all(r.exists() for r in readies)
+                    or any(p.poll() is not None for p in procs)):
+                break
+            time.sleep(0.1)
+        join_s = time.time() - join_started
 
-    # The plan. `relayout_at` gives the paired arm the same settle the
-    # single-process path gives it, because the teleport streams a region per bot
-    # and that cost must not land in either measured window.
-    at = time.time() + max(1.0, args.settle_after_join)
-    plan = {"at": at}
-    if args.relayout is not None:
-        plan["relayout_at"] = at + args.seconds + args.settle_after_join
-    for go in gos:
-        go.write_text(json.dumps(plan))
+        # The plan. `relayout_at` gives the paired arm the same settle the
+        # single-process path gives it, because the teleport streams a region
+        # per bot and that cost must not land in either measured window.
+        at = time.time() + max(1.0, args.settle_after_join)
+        plan = {"at": at}
+        if args.relayout is not None:
+            plan["relayout_at"] = at + args.seconds + args.settle_after_join
+        for go in gos:
+            go.write_text(json.dumps(plan))
 
-    budget = 300.0 + join_s + 4.0 * args.seconds + (args.settle_after_join if args.relayout is not None else 0.0)
-    stop_by = time.time() + budget
-    for proc in procs:
-        try:
-            proc.wait(timeout=max(30.0, stop_by - time.time()))
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
+        budget = (300.0 + join_s + 4.0 * args.seconds
+                  + (args.settle_after_join if args.relayout is not None else 0.0))
+        stop_by = time.time() + budget
+        for proc in procs:
+            try:
+                proc.wait(timeout=max(30.0, stop_by - time.time()))
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+    except BaseException:
+        # A Ctrl-C (or anything else) must not leave K bot processes writing to
+        # the server after the harness has decided the run is over.
+        for proc in procs:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+        raise
 
     records = []
     for i, out in enumerate(outs):
@@ -826,6 +891,22 @@ def main():
                          "written by the session's own handler, so the number covers "
                          "the kernel, both threads and this driver's select loop. "
                          "Loop engine only.")
+    ap.add_argument("--proxy", choices=("bungeecord", "velocity"), default=None,
+                    help="put every bot behind tests/proxy_live.py's forwarding proxy, "
+                         "so the probe's round trip crosses a second real TCP hop (the "
+                         "per-tier latency table, docs/PHASE5.md ordered item 6). The "
+                         "server is started with the matching forwarding flag and the "
+                         "proxy derives a distinct UUID per connection, so the bot "
+                         "fleet stays a fleet.")
+    ap.add_argument("--proxy-secret", default="soak-secret",
+                    help="velocity: the shared secret both ends sign with "
+                         "(default: soak-secret)")
+    ap.add_argument("--relay-loops", type=int, default=1, metavar="N",
+                    help="proxy only: split the relayed sessions over N selector "
+                         "loops in tests/proxy_live.py (default 1, the layout the "
+                         "earlier per-tier records used). The loops share the GIL, "
+                         "so this bounds each loop's ready-set queue rather than "
+                         "adding CPU; the arm is recorded in `proxy`.")
     ap.add_argument("--relayout", type=float, default=None, metavar="BLOCKS",
                     help="the *paired* layout experiment: the bots join and hold one "
                          "window, are then re-placed BLOCKS apart, and hold a second "
@@ -898,6 +979,10 @@ def main():
     if args.bot_processes > args.bots:
         raise SystemExit(f"--bot-processes {args.bot_processes} exceeds --bots "
                          f"{args.bots}: every process needs at least one bot")
+    if args.relay_loops < 1:
+        raise SystemExit("--relay-loops must be at least 1")
+    if args.relay_loops != 1 and not args.proxy:
+        raise SystemExit("--relay-loops needs --proxy: it is the proxy's relay")
 
     if args.prewarm and not args.relayout:
         raise SystemExit("--prewarm needs a nonzero --relayout: with --relayout 0 the "
@@ -929,6 +1014,10 @@ def main():
         argv += ["--worldgen", str(args.generated), "--no-flat-world"]
     if args.world:
         argv += ["--world", str(pathlib.Path(args.world).resolve()), "--no-flat-world"]
+    if args.proxy == "bungeecord":
+        argv.append("--bungeecord")
+    elif args.proxy == "velocity":
+        argv += ["--velocity-forwarding", "--velocity-secret", args.proxy_secret]
     env = dict(os.environ)
     if not args.mobs:
         env["PLUSMC_MOB_SPAWNING"] = "0"
@@ -1017,6 +1106,24 @@ def main():
     if not args.quiet:
         print(f"soak: server up in {startup_s:.2f} s on port {port} ({len(argv)} arg(s))")
 
+    # The tier's second hop. `tests/proxy_live.py` is the same proxy the
+    # proxy-forward test runs the server behind; here it is in this process so
+    # the bots' port and the record's are one number, and `uuid_seed` makes each
+    # of the bots its own forwarded player.
+    proxy = None
+    bot_port = port
+    if args.proxy:
+        import proxy_live
+        proxy = proxy_live.Proxy((HOST, port), mode=args.proxy, uuid_seed="soak",
+                                 secret=(args.proxy_secret
+                                         if args.proxy == "velocity" else None),
+                                 relay_loops=args.relay_loops)
+        bot_port = proxy.start()
+        if not args.quiet:
+            print(f"soak: {args.proxy} proxy on port {bot_port} -> {port}" +
+                  (f" ({args.relay_loops} relay loops)"
+                   if args.relay_loops > 1 else ""))
+
     time.sleep(args.settle)
     idle_samples = list(metrics)
 
@@ -1032,115 +1139,177 @@ def main():
     # Filled by the loop engine only (the threaded engine's bots never probe).
     latency = None
     phases_seen = []
+    # A Ctrl-C is not a failed run: everything measured up to the signal is
+    # still a window, and a two-hour cell stopped at 1:59 is worth keeping. The
+    # partial window is recorded (`interrupted`, `interrupted_after_s`) and the
+    # process exits 130, but the record and the server log are written first.
+    interrupted = False
+    join_s = 0.0
+    loaded_start = loaded_end = None
+    before_window = None
+    first_label = f"spread{args.spread:.0f}" if args.spread else "clustered"
+    fleet = None
+    until_box = None
+
+    def drive_window(driven, seconds, label, before, drain_after=0.0):
+        """One measured window; a Ctrl-C keeps what the window had measured.
+
+        The drain is the probe arm's short turn after the deadline (in-flight
+        probes are answered after the window's last flush); it is part of the
+        mark, as it was before this function existed.  A signal during either
+        part closes the mark at the signal instead of discarding it.
+        """
+        nonlocal interrupted
+        start = time.time()
+        try:
+            driven.run(time.monotonic() + seconds)
+            if drain_after > 0.0 and not interrupted:
+                driven.run(time.monotonic() + drain_after)
+        except KeyboardInterrupt:
+            interrupted = True
+        finally:
+            # Even a signal in the last instant of the run keeps the window's
+            # start and the partial counters; the mark is not conditional on a
+            # clean return.
+            end = time.time()
+            traffic_marks.append((start, end, before, driven.snapshot()))
+            phases_seen.append((label, start, end))
+
     if args.engine == "loop" and args.bot_processes > 1:
         # K processes, one population, one wall-clock window: the driver's
         # per-packet Python cost stops being what caps a 200+ mover run.
-        (join_s, joined, bot_stats, traffic_marks, phases_seen, latency,
-         failures) = drive_workers(args, port, args.quiet)
-        # `loaded` is the first window, like the single-process path: the window
-        # the workers' plan named, not "the wall clock since they finished".
-        loaded_start, loaded_end = phases_seen[0][1], phases_seen[0][2]
-        if not args.quiet:
-            print(f"soak: {len(joined)}/{args.bots} bots in play after {join_s:.2f} s; "
-                  f"holding for {args.seconds:.0f} s x {len(traffic_marks)} window(s)")
-        time.sleep(0.5)
+        try:
+            (join_s, joined, bot_stats, traffic_marks, phases_seen, latency,
+             failures) = drive_workers(args, bot_port, args.quiet)
+            # `loaded` is the first window, like the single-process path: the
+            # window the workers' plan named, not "the wall clock since they
+            # finished".
+            loaded_start, loaded_end = phases_seen[0][1], phases_seen[0][2]
+            if not args.quiet:
+                print(f"soak: {len(joined)}/{args.bots} bots in play after "
+                      f"{join_s:.2f} s; holding for {args.seconds:.0f} s x "
+                      f"{len(traffic_marks)} window(s)")
+        except KeyboardInterrupt:
+            # drive_workers kills its workers on the way out; there is no bot
+            # snapshot to merge, so the record is the server's metrics up to
+            # the signal and says so.
+            interrupted = True
+            join_s = time.time() - join_started
+        if not interrupted:
+            time.sleep(0.5)
     elif args.engine == "loop":
         # The cheap engine: one thread, N non-blocking sockets (bench/botnet.py).
-        fleet = botnet.Fleet(HOST, port, args.bots, stationary=args.stationary,
+        fleet = botnet.Fleet(HOST, bot_port, args.bots, stationary=args.stationary,
                              spread=args.spread, probe_period=args.probe_period)
-        fleet.connect_all()
-        # The driver's clock is `time.monotonic` (a tick budget must not move
-        # when the system clock is), so its deadlines are built from that one
-        # clock — mixing the two makes `until` an epoch stamp that monotonic
-        # time can never reach.
-        deadline = time.monotonic() + 30
-        while time.monotonic() < deadline:
-            in_play = sum(1 for b in fleet.bots if b.joined_at is not None)
-            if in_play + len(fleet.failures) >= args.bots:
-                break
-            fleet.run(min(time.monotonic() + 0.05, deadline))
-        join_s = time.time() - join_started
-        joined = list(range(sum(1 for b in fleet.bots if b.joined_at is not None)))
-        if not args.quiet:
-            print(f"soak: {len(joined)}/{args.bots} bots in play after {join_s:.2f} s; "
-                  f"holding for {args.seconds:.0f} s")
-        fleet.run(time.monotonic() + args.settle_after_join)
-        if args.probe_period > 0:
-            # The join storm's probes are not the measurement: drain them here so
-            # the p99 below is the loaded window's and not the transient's.
-            fleet.drain_rtts()
-        if args.prewarm and not args.spread:
-            # Stream the second layout's regions *now*, then come back, so that
-            # neither measured window contains a teleport's streaming burst. The
-            # chunk set is cumulative per session, so the real second window's
-            # move to the same cells sends nothing new — which is what makes the
-            # two windows comparable at all (docs/PHASE5.md).
-            fleet.relayout(args.relayout)
-            fleet.run(time.monotonic() + args.settle_after_join)
-            fleet.relayout(0.0)
-            fleet.run(time.monotonic() + args.settle_after_join)
-        before_window = fleet.snapshot()
-        loaded_start = time.time()
-        fleet.run(time.monotonic() + args.seconds)
-        if args.probe_period > 0:
-            # A probe sent in the window's last flush is answered after it, so
-            # give the in-flight ones one short turn before the close (only when
-            # probes are on: a no-probe run's window stays exactly as it was).
-            fleet.run(time.monotonic() + 0.25)
-        loaded_end = time.time()
-        traffic_marks.append((loaded_start, loaded_end, before_window, fleet.snapshot()))
-        first_label = f"spread{args.spread:.0f}" if args.spread else "clustered"
-        phases_seen = [(first_label, loaded_start, loaded_end)]
-        if args.relayout is not None:
-            # The paired arm. Re-placement costs a teleport and (unless it was
-            # pre-warmed) one streamed region per bot, so the same settle the join
-            # got runs again before the second window opens; that is the whole
-            # point of doing it in one process (docs/PHASE5.md).
-            fleet.relayout(args.relayout)
+        try:
+            # Inside the try as well: a 200-bot join is long enough to be a
+            # place a person stops a run, and the record should still say so.
+            fleet.connect_all()
+            # The driver's clock is `time.monotonic` (a tick budget must not
+            # move when the system clock is), so its deadlines are built from
+            # that one clock — mixing the two makes `until` an epoch stamp that
+            # monotonic time can never reach.
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                in_play = sum(1 for b in fleet.bots if b.joined_at is not None)
+                if in_play + len(fleet.failures) >= args.bots:
+                    break
+                fleet.run(min(time.monotonic() + 0.05, deadline))
+            join_s = time.time() - join_started
+            joined = list(range(sum(1 for b in fleet.bots if b.joined_at is not None)))
+            if not args.quiet:
+                print(f"soak: {len(joined)}/{args.bots} bots in play after "
+                      f"{join_s:.2f} s; holding for {args.seconds:.0f} s")
             fleet.run(time.monotonic() + args.settle_after_join)
             if args.probe_period > 0:
+                # The join storm's probes are not the measurement: drain them
+                # here so the p99 below is the loaded window's and not the
+                # transient's.
                 fleet.drain_rtts()
-            before_second = fleet.snapshot()
-            second_start = time.time()
-            fleet.run(time.monotonic() + args.seconds)
-            second_end = time.time()
-            traffic_marks.append((second_start, second_end, before_second, fleet.snapshot()))
-            label = f"spread{args.relayout:.0f}" if args.relayout else "clustered"
-            phases_seen.append((label, second_start, second_end))
+            if args.prewarm and not args.spread:
+                # Stream the second layout's regions *now*, then come back, so
+                # that neither measured window contains a teleport's streaming
+                # burst. The chunk set is cumulative per session, so the real
+                # second window's move to the same cells sends nothing new —
+                # which is what makes the two windows comparable at all
+                # (docs/PHASE5.md).
+                fleet.relayout(args.relayout)
+                fleet.run(time.monotonic() + args.settle_after_join)
+                fleet.relayout(0.0)
+                fleet.run(time.monotonic() + args.settle_after_join)
+            before_window = fleet.snapshot()
+            drive_window(fleet, args.seconds, first_label, before_window,
+                         drain_after=0.25 if args.probe_period > 0 else 0.0)
+            if traffic_marks:
+                loaded_start, loaded_end = traffic_marks[0][0], traffic_marks[0][1]
+            if not interrupted and args.relayout is not None:
+                # The paired arm. Re-placement costs a teleport and (unless it
+                # was pre-warmed) one streamed region per bot, so the same
+                # settle the join got runs again before the second window
+                # opens; that is the whole point of doing it in one process
+                # (docs/PHASE5.md).
+                fleet.relayout(args.relayout)
+                fleet.run(time.monotonic() + args.settle_after_join)
+                if args.probe_period > 0:
+                    fleet.drain_rtts()
+                before_second = fleet.snapshot()
+                label = (f"spread{args.relayout:.0f}" if args.relayout
+                         else "clustered")
+                drive_window(fleet, args.seconds, label, before_second)
+        except KeyboardInterrupt:
+            # The signal landed in the join, the settle or the prewarm, before
+            # a measured window opened. Keep the population snapshot and let
+            # the record say there are no loaded windows.
+            interrupted = True
+            if join_s <= 0.0:
+                join_s = time.time() - join_started
         bot_stats = fleet.snapshot()
         latency = latency_summary(fleet.drain_rtts()) if args.probe_period > 0 else None
         failures = bot_stats["failures"]
         fleet.close_all()
-        time.sleep(0.5)
+        if not interrupted:
+            time.sleep(0.5)
     else:
         until_box = [time.time() + args.seconds]  # one shared end, so the window is square
         threads = [threading.Thread(target=bot_thread,
-                                   args=(port, f"B{i}", i, until_box, failures, joined),
+                                   args=(bot_port, f"B{i}", i, until_box, failures, joined),
                                    daemon=True)
                    for i in range(args.bots)]
-        for th in threads:
-            th.start()
-        # Wait for the population to be complete before the loaded window starts.
-        wait_deadline = time.time() + 30
-        while len(joined) + len(failures) < args.bots and time.time() < wait_deadline:
-            time.sleep(0.05)
-        join_s = time.time() - join_started
-        # The settle window is the same idea as the loop engine's: the bots stay
-        # connected, the streaming backlog is drained, and only then does the
-        # measured window open.
-        until_box[0] = time.time() + args.settle_after_join + args.seconds
-        time.sleep(args.settle_after_join)
-        loaded_start = time.time()
-        if not args.quiet:
-            print(f"soak: {len(joined)}/{args.bots} bots in play after {join_s:.2f} s; "
-                  f"holding for {args.seconds:.0f} s")
+        try:
+            for th in threads:
+                th.start()
+            # Wait for the population to be complete before the loaded window
+            # starts.
+            wait_deadline = time.time() + 30
+            while len(joined) + len(failures) < args.bots and time.time() < wait_deadline:
+                time.sleep(0.05)
+            join_s = time.time() - join_started
+            # The settle window is the same idea as the loop engine's: the bots
+            # stay connected, the streaming backlog is drained, and only then
+            # does the measured window open.
+            until_box[0] = time.time() + args.settle_after_join + args.seconds
+            time.sleep(args.settle_after_join)
+            loaded_start = time.time()
+            if not args.quiet:
+                print(f"soak: {len(joined)}/{args.bots} bots in play after "
+                      f"{join_s:.2f} s; holding for {args.seconds:.0f} s")
 
+            for th in threads:
+                th.join(timeout=args.seconds + 30)
+            loaded_end = time.time()
+        except KeyboardInterrupt:
+            # The bots are daemon threads and their own deadline is fixed when
+            # `stream` starts, so this closes the window at the signal and lets
+            # the record be written; the server shutdown below ends their
+            # sockets, and the process exits after the summary.
+            interrupted = True
+            loaded_end = time.time()
+            if join_s <= 0.0:
+                join_s = time.time() - join_started
         for th in threads:
-            th.join(timeout=args.seconds + 30)
-        loaded_end = time.time()
-        for th in threads:
-            th.join(timeout=5)
-        time.sleep(0.5)
+            th.join(timeout=1.0)
+        if not interrupted:
+            time.sleep(0.5)
 
     # The *release* question, which a run that ends with the bots still connected
     # cannot see: is a streamed view memory only for as long as somebody is
@@ -1150,16 +1319,32 @@ def main():
     # the idle floor is a working set, one that stays is a world the process
     # keeps (docs/PHASE5.md, item 4).
     leave_rss = None
-    if args.leave > 0:
+    if args.leave > 0 and not interrupted:
         closed_at = time.time()
         at_close = [m["rss_bytes"] for m in metrics if "rss_bytes" in m]
-        time.sleep(args.leave)
+        try:
+            time.sleep(args.leave)
+        except KeyboardInterrupt:
+            # The measured window is already complete; a stop during the
+            # release wait keeps whatever post-close samples arrived.
+            interrupted = True
         after = [m["rss_bytes"] for m in metrics
                  if "rss_bytes" in m and m.get("at", 0.0) > closed_at]
         leave_rss = {"seconds": args.leave,
                      "at_close": at_close[-1] if at_close else None,
                      "after": after[-1] if after else None,
                      "samples": len(after)}
+
+    # What is left is teardown and the record, and the measurement is already in
+    # memory. From here a second Ctrl-C must not throw it away: the shutdown is
+    # bounded (`wait(timeout=20)` then kill) and the write is immediate.
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+
+    # The proxy has no state worth keeping after the population has left; close
+    # it before the server is signalled so its relay threads are not left
+    # draining sockets during the shutdown.
+    if proxy is not None:
+        proxy.close()
 
     proc.send_signal(signal.SIGINT)
     # One more reading while the process is still alive but already shutting down:
@@ -1188,8 +1373,10 @@ def main():
     idle = [m for m in idle_samples]
     # With --relayout, `loaded` stays the *first* window (one layout, one steady
     # state) and `phases` carries both: a union of two layouts averaged into one
-    # number would describe neither.
-    loaded = [m for m in metrics if m["at"] >= loaded_start and m["at"] <= loaded_end]
+    # number would describe neither. An interrupt before the first window opened
+    # leaves both bounds unset and `loaded` empty rather than inventing a window.
+    loaded = ([m for m in metrics if loaded_start <= m["at"] <= loaded_end]
+              if loaded_start is not None and loaded_end is not None else [])
 
     def col(rows, key):
         return [r[key] for r in rows if key in r]
@@ -1399,6 +1586,19 @@ def main():
                           "most_entries": int(most), "refills": int(refills)}
             break
 
+    # The natural spawn pass's own account, silent for a run that never walked a
+    # candidate. `refused` is the stored-column predicate's count: the candidate
+    # chunks the world answered `false` for (docs/PHASE5.md).
+    natural_spawn = None
+    for line in reversed(lines):
+        hit = NATURAL_SPAWN.search(line)
+        if hit:
+            mobs, passes, candidates, tickable, refused = hit.groups()
+            natural_spawn = {"mobs": int(mobs), "passes": int(passes),
+                             "candidates": int(candidates), "tickable": int(tickable),
+                             "refused": int(refused)}
+            break
+
     # ...and the entity relays', silent for a run that built no such payload.
     mob_tracking = None
     for line in reversed(lines):
@@ -1438,6 +1638,18 @@ def main():
         "server_env": {k: v for k, v in sorted(env.items()) if k.startswith("PLUSMC_")},
         "bots": args.bots,
         "seconds": args.seconds,
+        # A run stopped with Ctrl-C still writes this record.
+        # `interrupted_after_s` is the measured time it actually got, summed
+        # over the windows (None if the signal landed before one opened); the
+        # requested `seconds` is not rewritten. The threaded engine has no
+        # per-window traffic marks, so its single loaded window is the fallback.
+        "interrupted": interrupted,
+        "interrupted_after_s": (
+            round(sum(end - start
+                      for start, end, _before, _after in traffic_marks), 2)
+            if interrupted and traffic_marks else
+            round(loaded_end - loaded_start, 2)
+            if interrupted and loaded_start is not None and loaded_end is not None else None),
         "generated_seed": args.generated,
         "mobs": args.mobs,
         "view_distance": args.view_distance,
@@ -1459,6 +1671,11 @@ def main():
         "busy": bool(quiet_verdict),
         "busy_reasons": quiet_verdict,
         "engine": args.engine,
+        # The second TCP hop, when one was asked for: which proxy mode listened
+        # on which port in front of which backend. None on the direct arm.
+        "proxy": ({"mode": args.proxy, "port": bot_port, "backend_port": port,
+                   "relay_loops": args.relay_loops}
+                  if args.proxy else None),
         # How many driver processes ran the population. Without it a K-worker
         # record is indistinguishable from a single-process one — and the point
         # of item 1 is exactly that K is what lifts the driver's read cap
@@ -1475,6 +1692,11 @@ def main():
         "bot_stats": bot_stats,
         "bot_failures": failures,
         "server_rc": rc,
+        # The server's own user+sys seconds. A tick time on this box is a lower
+        # bound moved by whatever else is running; the CPU the work itself needs
+        # is the number that compares two arms, and it is free here already
+        # (`children_cpu_seconds`, also reported in the generation block).
+        "server_cpu_s": server_cpu_s,
         "idle": {k: stat(idle, k) for k in ("tps", "work_avg_ms", "work_peak_ms", "busy_pct",
                                             "tick_pct", "resync")},
         "loaded": {k: stat(loaded, k) for k in ("tps", "work_avg_ms", "work_peak_ms", "busy_pct",
@@ -1508,6 +1730,10 @@ def main():
         # memo's hits that made it cheap. Both None when the line never printed.
         "generation_pool": generation_pool,
         "biome_memo": biome_memo,
+        # The natural spawn pass's deterministic read (src/server/session.cpp):
+        # mobs created, passes, and the candidate square against what the world
+        # would tick. None for a run whose spawning never walked a candidate.
+        "natural_spawn": natural_spawn,
         # The mob relay's deterministic read (docs/MOB_VISIBILITY.md): the
         # payloads the tick built and the writes they were fanned out to. None
         # for a run with no mobs, or a server killed before it printed the line.
@@ -1553,6 +1779,8 @@ def main():
         path.write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n")
 
     print()
+    if interrupted:
+        print("  interrupted        yes: the record is the window up to the signal")
     print(f"  startup            {summary['startup_s']:.2f} s")
     print(f"  join ({args.bots} bots)  {summary['join_s']:.2f} s"
           + (f"  ({len(failures)} failed)" if failures else "")
@@ -1665,6 +1893,11 @@ def main():
         print(f"  biome memo         {bm['hits']} hits, {bm['misses']} misses"
               f" ({bm['hit_pct']:.1f}% hit rate), {bm['entries']} entries across"
               f" {bm['threads']} thread(s) (most {bm['most_entries']}), {bm['refills']} refills")
+    if summary["natural_spawn"]:
+        ns = summary["natural_spawn"]
+        print(f"  natural spawn      {ns['mobs']} mob(s) from {ns['passes']} pass(es), "
+              f"{ns['candidates']} candidate chunk(s): {ns['tickable']} tickable, "
+              f"{ns['refused']} refused")
     if summary["mob_tracking"]:
         mt = summary["mob_tracking"]
         print(f"  mob tracking       {mt['payloads']} payloads, {mt['writes']} writes"
@@ -1686,6 +1919,10 @@ def main():
     if args.json:
         print(f"  record             {args.json}")
 
+    if interrupted:
+        # 130 is the shell's "terminated by SIGINT"; the record was written
+        # first, so a harness or a person can still read the partial window.
+        return 130
     if failures or rc not in (0, -signal.SIGINT):
         return 1
     if summary["loaded"]["tps"] and summary["loaded"]["tps"]["min"] < 15.0:

@@ -3,6 +3,7 @@
 #   #include "core/log.h"     #include "net/tcp_server.h"
 add_library(plusmc-core STATIC
   core/metrics.cpp
+  core/page_alloc.cpp
   pluginapi/plugin_host.cpp
   server/backup.cpp
   net/byte_buffer.cpp
@@ -91,6 +92,15 @@ find_package(ZLIB REQUIRED)
 find_package(OpenSSL REQUIRED)
 target_link_libraries(plusmc-core PUBLIC Threads::Threads ZLIB::ZLIB OpenSSL::SSL OpenSSL::Crypto
                                     ${CMAKE_DL_LIBS})
+if(WIN32)
+  # Winsock for the net layer; psapi for GetProcessMemoryInfo/EmptyWorkingSet in
+  # core/metrics.cpp; crypt32 for the Windows certificate store OpenSSL's static
+  # library reaches for when it builds a default verify path. None of the three
+  # exists on the POSIX builds, so they are scoped here. crypt32 has to be
+  # PUBLIC like OpenSSL itself: every executable that links plusmc-core links
+  # the static OpenSSL archives through it.
+  target_link_libraries(plusmc-core PUBLIC ws2_32 psapi crypt32)
+endif()
 # The plugin host reports this to plugins through pmc_host_api::server_version.
 target_compile_definitions(plusmc-core PRIVATE PLUSMC_VERSION_STRING="${PROJECT_VERSION}")
 

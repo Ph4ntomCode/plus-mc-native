@@ -274,6 +274,15 @@ constexpr int kBiomeCellsPerSection = 64;
 struct Chunk {
   int x = 0;
   int z = 0;
+  // The store's LRU stamp for this column (`MemoryWorld`): the tick of the last
+  // read or borrow. It lives on the column rather than in a side map so a read
+  // costs one hash lookup instead of two — the hit it already made, and a
+  // second node-map access whose only job was to record that the hit happened.
+  // `mutable` because a read *is* what moves it, and reads take a const column.
+  // It is bookkeeping, not content: the encoders, the writer and every equality
+  // comparison of a column's data ignore it (a `snapshot` copy carries whatever
+  // it had, which is harmless).
+  mutable uint64_t lru_stamp = 0;
   // Sections in ascending Y order. The dimension's min section Y is stored so
   // section[i].y == min_y + i; gaps are filled with all-air sections.
   int min_section_y = 0;
@@ -441,6 +450,20 @@ void chunk_recount_random_tick_blocks(Chunk& chunk);
 // are filled with empty sections so the column always spans the full range.
 bool parse_chunk_nbt(const nbt::Value& root, int min_section_y, int section_count, Chunk* out);
 
+// The same parse, straight from the decompressed record bytes.
+//
+// `parse_nbt_to_chunk` used to build the whole `nbt::Value` tree first and walk
+// it for the dozen fields a chunk has, which was 0.56 ms of a 1.47 ms cold
+// column against a 4.7 KB record: a vector and a string for every tag in a
+// 58 KB payload, thrown away once the column was in `Chunk` form. This reader
+// checks bounds at every step, skips fields it does not know (a newer format's,
+// a mod's) by their declared size, and fills the same `Chunk` the tree path
+// does — palette canonicalization, `assign_packed` unpacking and the
+// random-tick recount included. Returns false on anything malformed, and the
+// caller falls back to the tree path for shapes this one does not model.
+bool parse_chunk_nbt_direct(const uint8_t* data, std::size_t len, int min_section_y,
+                            int section_count, Chunk* out);
+
 // Serializes `chunk` to the Value tree that the region writer stores (the
 // root compound of a region record). Inverse of parse_chunk_nbt(): the
 // returned tree, when compressed and read back, parses to an identical Chunk.
@@ -448,6 +471,18 @@ bool parse_chunk_nbt(const nbt::Value& root, int min_section_y, int section_coun
 // `data_version` is written as the root int (4903 for 26.2); callers that
 // load from fixture files should pass the fixture's DataVersion.
 nbt::Value serialize_chunk_nbt(const Chunk& chunk, int32_t data_version = 4903);
+
+// The same record as bytes, without the Value tree in between.
+//
+// A save is the inverse of a load and used to pay for both halves of the tree:
+// `serialize_chunk_nbt` builds a `nbt::Value` for every tag (three vectors and a
+// string per section palette, per heightmap, per light array), then
+// `nbt::serialize` walks it into bytes. This writes the chunk's own fields in
+// the format's order and encoding directly — the same bytes, which the region
+// writer's own round-trip and the fixture tests compare — and only the block
+// entities still go through a `Value`, because those are a `Value` in the chunk
+// (a container's unmodelled fields survive exactly as they were read).
+std::vector<uint8_t> serialize_chunk_nbt_bytes(const Chunk& chunk, int32_t data_version = 4903);
 
 // Registry lookups used at encode time.
 class BlockStateTable {

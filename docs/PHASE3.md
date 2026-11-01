@@ -3190,9 +3190,10 @@ forever. A random-tick pass would have sampled a given cell once per ~1365 ticks
 - **A fire's age is not synced.** Vanilla's flags-260 write means the client's
   copy of a fire block keeps the age it was placed with; nothing renders
   differently for it, but a client-side read of that block state would disagree.
-- **Two adjacent leaves whose log is gone never stop rescheduling each other.**
-  This is the one finding the new golden dump carries rather than hides, and
-  `tests/fixtures/block_tick`'s `blob` run is what pins it. `LeavesBlock.tick`
+- **A floating leaf cluster: the standing schedule load this loop used to carry
+  (fixed).** `tests/fixtures/block_tick`'s `blob` run used to be the one finding
+  the golden carried rather than hid, and it is what pins the fix now.
+  `LeavesBlock.tick`
   writes `updateDistance`, and `leaves.cpp`'s `write_and_notify` runs the leaf
   neighbour update for that write *whatever it was*; so when a recompute yields
   the distance a leaf already had, the two leaves keep telling each other to
@@ -3201,13 +3202,23 @@ forever. A random-tick pass would have sampled a given cell once per ~1365 ticks
   null when `oldState == state` (`build/_decomp`'s `LevelChunk.java:268`, with
   `StateHolder.java:125` returning the canonical state object for an unchanged
   value), and `Level.setBlock` then skips both the wire update and the neighbour
-  update entirely, which is why vanilla's cascade stops there. The trace shows the
+  update entirely, which is why vanilla's cascade stops there. The trace showed the
   chase that gets them to the ceiling first (1 → 3, 2 → 4, → 5, → 6, → 7, each
-  leaf recomputing from the other) and then the steady state above; the run is
-  recorded as it behaves, so a parity fix shows up as a reviewed `--diff` rather
-  than as a surprise. Nothing else in this milestone depends on it (a canopy that
-  still has its wood settles — `trunk`), but a floating leaf cluster is a standing
-  schedule load, and that is worth knowing before a forest is on fire.
+  leaf recomputing from the other) and then the steady state above; the run was
+  recorded as it behaved, so the parity fix was to show up as a reviewed `--diff`
+  rather than as a surprise, and it did: `leaves.cpp`'s `leaves_scheduled_tick`
+  now compares its recompute with the state it was handed and skips the write and
+  the neighbour update when the two are equal. The regenerated `blob` run is that
+  `--diff`: the same chase (tick 6 still writes the second leaf's 6 → 7) and then,
+  at tick 7, one dispatch that reads its neighbours, changes nothing and writes
+  nothing — after which the queue is empty (`due` 7, `endPending` 0) and ticks 8
+  to 10 hold no `due` row at all. `trunk` (the chop that settles in one pass) is
+  byte-identical, and `wood` lost exactly one unchanged write and the dispatch it
+  used to cascade into, so the change is the no-op and nothing else. What the
+  *generator* could do about the same load, it does as well: a decorated column's
+  leaves are settled to their fixed point at generation (`world/leaves.cpp`'s
+  `settle_generated_leaf_distances`), so a forest no longer starts its life one
+  notification away from this state — the rule it used to be in.
 
 ## Milestone H — weather: rain, thunder and precipitation (done)
 

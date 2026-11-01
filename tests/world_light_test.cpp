@@ -308,6 +308,44 @@ void test_anvil_content_version(const std::string& fixtures_dir) {
   }
 }
 
+// The store's residency question (world/anvil.h): `has_stored_column` answers
+// from the cache and never loads, which is what separates it from `has_chunk` on
+// a disk-backed store — and what lets the natural spawn pass ask it once per
+// candidate chunk of an 8-chunk square without pulling the square off disk
+// (docs/PHASE5.md). The fixture column exists on disk at (-2, -1).
+void test_anvil_stored_column(const std::string& fixtures_dir) {
+  std::printf("-- AnvilWorld's stored-column answer\n");
+  if (fixtures_dir.empty()) {
+    std::printf("  SKIP no fixtures directory given on the command line\n");
+    return;
+  }
+  const std::string region = fixtures_dir + "/ow3region";
+  auto world = mc::world::AnvilWorld::open_region_dir(region);
+  if (!world) {
+    std::printf("  SKIP ow3region fixture missing (%s)\n", region.c_str());
+    return;
+  }
+  // On disk, not resident: the residency answer is false, and asking twice
+  // leaves it false — the ask itself must not load the column.
+  CHECK(!world->has_stored_column(-2, -1));
+  CHECK(!world->has_stored_column(-2, -1));
+  // `has_chunk` is the disk question, and it loads to answer: the column is
+  // resident afterwards, which is exactly the per-candidate load the spawn pass
+  // must not trigger.
+  CHECK(world->has_chunk(-2, -1));
+  CHECK(world->has_stored_column(-2, -1));
+  // A column the region does not hold answers false either way, and a cached
+  // miss must not read as a column on the second ask.
+  CHECK(!world->has_stored_column(1000, 1000));
+  CHECK(!world->can_load_chunk(1000, 1000));
+  CHECK(!world->has_stored_column(1000, 1000));
+  // A write makes the store hold the column: the dirty object is the store's
+  // state, whether or not the LRU still has a residence for it.
+  auto written = mc::world::AnvilWorld::open_region_dir(region);
+  CHECK(written->set_block_state(-2, -1, 8, -60, 8, key("minecraft:glowstone")));
+  CHECK(written->has_stored_column(-2, -1));
+}
+
 // A real source in a column, and the light it must leave: a floor to stand on, a
 // glowstone in the air above it, and the diff the relight reports.
 void test_relight_after_a_write() {
@@ -1219,6 +1257,7 @@ int main(int argc, char** argv) {
   test_relight_after_a_write();
   test_relight_against_a_real_chunk(fixtures);
   test_anvil_content_version(fixtures);
+  test_anvil_stored_column(fixtures);
 
   if (failures == 0)
     std::printf("world_light_test: all checks passed\n");

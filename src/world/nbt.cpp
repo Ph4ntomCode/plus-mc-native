@@ -198,7 +198,12 @@ bool read_value(Reader& r, Tag tag, Value* out, int depth = 0) {
     out->list_type = static_cast<Tag>(elem);
     if (elem != 0 && count > r.remaining())
       return false;
-    out->items.reserve(count);
+    // A declared count is a *claim*: it is bounded by the remaining input, but
+    // a 16 MiB payload can still claim four million items, and reserving them
+    // up front would hand a corrupt file a ~400 MiB allocation before a single
+    // item was read. Reserve a prefix and let the vector grow on the items
+    // that actually parse; the cap bounds the guess, never the answer.
+    out->items.reserve(std::min<size_t>(count, 1024));
     for (size_t i = 0; i < count; ++i) {
       Value item;
       if (!read_value(r, static_cast<Tag>(elem), &item, depth + 1))

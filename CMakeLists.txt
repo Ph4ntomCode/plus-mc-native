@@ -9,6 +9,14 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+# MSVC assumes the active code page for source files; the tree is UTF-8 (the
+# comments and log strings contain non-ASCII characters), and MinGW/clang
+# already read it that way. Scoped to MSVC so the other toolchains keep their
+# defaults.
+if(MSVC)
+  add_compile_options(/utf-8)
+endif()
+
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
 endif()
@@ -88,18 +96,52 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
   target_compile_options(plusmc-bench-column PRIVATE -Wall -Wextra)
 endif()
 
+# Tool: the chunk I/O measurements (docs/PHASE5.md, 22 Oct) — the body a chunk
+# send builds, the cold read's two readers, and the disk record's bytes/sectors.
+#   ./build/plusmc-bench-chunk-io wire|read|disk
+add_executable(plusmc-bench-chunk-io tools/bench_chunk_io.cpp)
+target_link_libraries(plusmc-bench-chunk-io PRIVATE plusmc-core)
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+  target_compile_options(plusmc-bench-chunk-io PRIVATE -Wall -Wextra)
+endif()
+
 # ---------------------------------------------------------------------------
 # Tool: the generation-time light seam across seeds and chunks. The measurement
 # itself is `tools/light_seam.h`, shared with `world_light_test`'s pinned pair;
 # this target is the many-column version and the JSON record
 # `bench/seam_track.py` saves as a baseline:
 #   ./build/plusmc-light-seam --seeds 42,7,2026 --radius 1 --json /tmp/seam.json
+#
+# `tools/check_light_seam_linux.sh` is the Linux-gcc half of that check locally:
+# it builds this target in ubuntu:24.04 (native x86_64, or cross-compiled for
+# aarch64 and run under qemu with `--arch arm64`) and compares the measurement
+# with the pin CI uses.
 # ---------------------------------------------------------------------------
 add_executable(plusmc-light-seam bench/light_seam.cpp)
 target_link_libraries(plusmc-light-seam PRIVATE plusmc-core)
 target_include_directories(plusmc-light-seam PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tools)
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
   target_compile_options(plusmc-light-seam PRIVATE -Wall -Wextra)
+endif()
+
+# ---------------------------------------------------------------------------
+# Tool: the decorated column as a digest, one record per build. CI runs it on
+# each compiler in the build matrix and `tools/compare_column_digests.py` diffs
+# the records, so a generator that only diverges on one compiler (a lifetime
+# bug, an evaluation order the standard leaves unspecified) fails the push
+# instead of passing each runner separately:
+#   ./build/plusmc-column-digest --json /tmp/columns-gcc.json
+#   python3 tools/compare_column_digests.py /tmp/columns-gcc.json /tmp/columns-clang.json
+#
+# `tools/check_column_digests_linux.sh` is the Linux-gcc half of that check
+# locally: it builds this target in ubuntu:24.04 (native x86_64, or cross-built
+# for aarch64 and run under qemu with `--arch arm64`) and compares it with the
+# pin. It shares its toolchain images with `tools/check_light_seam_linux.sh`.
+# ---------------------------------------------------------------------------
+add_executable(plusmc-column-digest tools/column_digest.cpp)
+target_link_libraries(plusmc-column-digest PRIVATE plusmc-core)
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+  target_compile_options(plusmc-column-digest PRIVATE -Wall -Wextra)
 endif()
 
 # ---------------------------------------------------------------------------
@@ -114,6 +156,25 @@ add_executable(plusmc-gen-custom-world tools/gen_custom_world.cpp)
 target_link_libraries(plusmc-gen-custom-world PRIVATE plusmc-core)
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
   target_compile_options(plusmc-gen-custom-world PRIVATE -Wall -Wextra)
+endif()
+
+# ---------------------------------------------------------------------------
+# Tool: author a *real-generator* world — the engine's own overworld generator
+# (the one --worldgen serves, parity-checked against tests/fixtures/worldgen)
+# written as Anvil region files at full column size, relit, for measurements
+# that need a played-in column and not an authored one. The spawn square is
+# centred on chunk (0,0) and `--settle-leaves` (the default) brings the leaf
+# distances to the fixed point vanilla's worldgen reaches through block
+# updates; `--report-leaves` prints the census that is how a treeless seed is
+# chosen (a treeless spawn square was what the first residency A/B needed; the
+# forested square's own A/B is in the same section of docs/PHASE5.md):
+#   ./build/plusmc-gen-real-world --out /tmp/realworld --seed 48 --radius 12
+#   ./build/plusmc --world /tmp/realworld --no-flat-world
+# ---------------------------------------------------------------------------
+add_executable(plusmc-gen-real-world tools/gen_real_world.cpp)
+target_link_libraries(plusmc-gen-real-world PRIVATE plusmc-core)
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+  target_compile_options(plusmc-gen-real-world PRIVATE -Wall -Wextra)
 endif()
 
 # ---------------------------------------------------------------------------
@@ -231,17 +292,18 @@ endif()
 # ---------------------------------------------------------------------------
 # Phase 6: the native plugin API's example plugin (docs/PLUGIN_API.md,
 # docs/PLAN.md §9.2). A MODULE is a shared object with no `lib` prefix, named
-# as `+mc-plugin.toml`'s `library` key expects; it links nothing from the
-# engine, so the ABI header is genuinely the whole surface a plugin needs.
+# as `+mc-plugin.toml`'s `library` key expects (`.so`, `.dylib`, or `.dll`); it
+# links nothing from the engine, so the ABI header is genuinely the whole
+# surface a plugin needs. The entry point is `PMC_PLUGIN_EXPORT`, which is
+# `__declspec(dllexport)` on Windows, so the DLL has the symbol the loader
+# looks up without a .def file or a whole-library export flag.
 #   ./build/plusmc --plugins examples/greeter ...
 # ---------------------------------------------------------------------------
-if(NOT WIN32)
-  add_library(plusmc-plugin-greeter MODULE examples/greeter/greeter.cpp)
-  set_target_properties(plusmc-plugin-greeter PROPERTIES PREFIX "" OUTPUT_NAME "greeter")
-  target_include_directories(plusmc-plugin-greeter PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
-    target_compile_options(plusmc-plugin-greeter PRIVATE -Wall -Wextra)
-  endif()
+add_library(plusmc-plugin-greeter MODULE examples/greeter/greeter.cpp)
+set_target_properties(plusmc-plugin-greeter PROPERTIES PREFIX "" OUTPUT_NAME "greeter")
+target_include_directories(plusmc-plugin-greeter PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+  target_compile_options(plusmc-plugin-greeter PRIVATE -Wall -Wextra)
 endif()
 
 # ---------------------------------------------------------------------------
@@ -257,6 +319,30 @@ endif()
 # ---------------------------------------------------------------------------
 include(CTest)
 if(BUILD_TESTING)
+  # The pre-velocity ABI fixture for `plugin_test.py` (see
+  # tests/fixtures/old_player_plugin.cpp): a module that declares the original
+  # `pmc_player` and `pmc_entity` prefixes, calls `player_get` and `entity_get`
+  # with those shorter sizes, rejects structs below the player/entity floor,
+  # checks a larger caller learns the host's fill size, pins the visitor's
+  # struct_size, and rejects a short pmc_item. Testing-only, unlike the example
+  # module.
+  add_library(plusmc-plugin-oldabi MODULE
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/old_player_plugin.cpp)
+  set_target_properties(plusmc-plugin-oldabi PROPERTIES PREFIX "" OUTPUT_NAME "oldabi")
+  target_include_directories(plusmc-plugin-oldabi PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(plusmc-plugin-oldabi PRIVATE -Wall -Wextra)
+  endif()
+  # The original-host-table fixture: a module that reads only the prefix of
+  # `pmc_host_api` (through `server_version`) and checks the host advertises at
+  # least that much. Testing-only, unlike the example module.
+  add_library(plusmc-plugin-oldhost MODULE
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/old_host_plugin.cpp)
+  set_target_properties(plusmc-plugin-oldhost PROPERTIES PREFIX "" OUTPUT_NAME "oldhost")
+  target_include_directories(plusmc-plugin-oldhost PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(plusmc-plugin-oldhost PRIVATE -Wall -Wextra)
+  endif()
   # Milestone A: NBT parser against the committed flat-world chunk fixture.
   add_executable(plusmc-nbt-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/nbt_fixture_test.cpp)
   target_link_libraries(plusmc-nbt-test PRIVATE plusmc-core)
@@ -436,6 +522,41 @@ if(BUILD_TESTING)
   endif()
   add_test(NAME mob-digest
     COMMAND plusmc-mob-digest-test)
+
+  # The digests above are pinned with `MobGrid` on. The grid-vs-scan A/B
+  # (docs/PHASE5.md, "Where the switch sits") needs the other arm as a *build*,
+  # not an environment variable, so that no shipped binary carries a switch for
+  # the grid: `world/mob.cpp` alone differs between the arms, so it is compiled
+  # a second time with PLUSMC_MOB_GRID_OFF and that object is linked into a
+  # second copy of the digest test. The archive's own `mob.o` is never pulled,
+  # because every symbol it defines is already defined by this object -- the two
+  # arms would fail to link, not disagree quietly. `mob-grid-ab` runs this
+  # binary and that one and compares them; the scan binary is not a test of its
+  # own, since on its own it would pin nothing new.
+  #
+  # EXCLUDE_FROM_ALL: an ordinary build compiles `mob.cpp` once, as it did
+  # before the A/B existed. Ask for the arm when the equivalence needs
+  # re-checking -- `cmake --build <dir> --target plusmc-mob-digest-test-scan`,
+  # then `ctest -R mob-grid-ab`. Until it is built the test skips with 77:
+  # a build input that is not there, not a pass. CI builds this target before
+  # running ctest and fails the job if the test still skips, so the gate compares
+  # the arms on every push.
+  add_library(plusmc-mob-scan-arm OBJECT EXCLUDE_FROM_ALL
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/world/mob.cpp)
+  target_compile_definitions(plusmc-mob-scan-arm PRIVATE PLUSMC_MOB_GRID_OFF=1)
+  # Usage requirements (the `src/` include root, the thread/zlib/OpenSSL
+  # headers) are all this object needs; nothing is linked from plusmc-core here.
+  target_link_libraries(plusmc-mob-scan-arm PRIVATE plusmc-core)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(plusmc-mob-scan-arm PRIVATE -Wall -Wextra)
+  endif()
+  add_executable(plusmc-mob-digest-test-scan EXCLUDE_FROM_ALL
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/mob_digest_test.cpp
+    $<TARGET_OBJECTS:plusmc-mob-scan-arm>)
+  target_link_libraries(plusmc-mob-digest-test-scan PRIVATE plusmc-core)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(plusmc-mob-digest-test-scan PRIVATE -Wall -Wextra)
+  endif()
 
   # The serverbound packet audit: the interaction ranges every positional
   # handler validates against (the block sphere, the box-vs-centre measurement
@@ -806,6 +927,37 @@ if(BUILD_TESTING)
     COMMAND plusmc-worldgen-feature-test
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/worldgen)
 
+  # Phase 4's applied structure pieces: the hand-coded swamp hut, igloo,
+  # buried treasure, desert pyramid, jungle temple, mineshaft, stronghold and
+  # ocean monument, the template shipwreck, and the ocean-ruin/ruined-portal/
+  # village starts. Each writer is pinned against the 26.2 server's own
+  # `postProcess` over synthetic terrain, and the starts/apply path against
+  # real candidate chunks. Strongholds add the ring list and an all-63-chunk
+  # bulk dump; monuments add all 16 chunks of their 58 x 58 box, and mansions
+  # add all 30 chunks of a 514-piece start plus three other rotations, so the
+  # test takes tens of seconds rather than a few.
+  add_executable(plusmc-worldgen-structure-test
+                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/worldgen_structure_test.cpp)
+  target_link_libraries(plusmc-worldgen-structure-test PRIVATE plusmc-core)
+  if(NOT MSVC)
+    target_compile_options(plusmc-worldgen-structure-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME worldgen-structure
+    COMMAND plusmc-worldgen-structure-test)
+
+  # Phase 4 milestone K's structure loot: every generated chest/dispenser
+  # table, the deterministic resolver, and the chest/spawner block entities the
+  # seed-42 shipwreck and monster rooms actually carry. Eleven columns and no
+  # ring lists, so it runs in about a second.
+  add_executable(plusmc-worldgen-loot-test
+                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/worldgen_loot_test.cpp)
+  target_link_libraries(plusmc-worldgen-loot-test PRIVATE plusmc-core)
+  if(NOT MSVC)
+    target_compile_options(plusmc-worldgen-loot-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME worldgen-loot
+    COMMAND plusmc-worldgen-loot-test)
+
   # Phase 4 milestone B: the engine's bridge to a living world — the light
   # section index a packet uses, which writes mark which chunks, what a relight
   # of a real overworld column costs and reports, and the clock-and-weather sky
@@ -880,6 +1032,20 @@ if(BUILD_TESTING)
   endif()
   add_test(NAME region-scheduler
     COMMAND plusmc-region-scheduler-test)
+
+  # Phase 5 ordered item 3 follow-up: the slicer the entity passes put on top of
+  # the scheduler. Every entity exactly once, a coupled pair never split by a
+  # region edge, the slice list in the scheduler's canonical order, and the
+  # restore an identity for a tick that removed nothing and exactly the erased
+  # entities for one that did. Server-free: it moves stand-in entities only.
+  add_executable(plusmc-region-entities-test
+                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/region_entities_test.cpp)
+  target_link_libraries(plusmc-region-entities-test PRIVATE plusmc-core)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(plusmc-region-entities-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME region-entities
+    COMMAND plusmc-region-entities-test)
 
   # Phase 5 ordered item 3 follow-up: the same scheduler, but on the loop it
   # actually runs — the scheduled-tick drain's region snapshot. The meta names
@@ -993,11 +1159,66 @@ if(BUILD_TESTING)
               --repo ${CMAKE_CURRENT_SOURCE_DIR}
               --explain)
     set_tests_properties(rng-order PROPERTIES LABELS "static")
+    # The cross-compiler decorated-column comparison's own test. The comparator
+    # is what fails CI when one runner's columns move, and — with --baseline —
+    # when every runner moves together; if it stopped noticing either difference
+    # the guard would be silently green while every runner passed its own tests.
+    # The test feeds it identical, moved, missing, extra, duplicate and
+    # differently shaped records, plus the agreement-without-the-pin case, and
+    # needs no binary and no fixtures.
+    add_test(NAME column-digest-compare
+      COMMAND ${Python3_EXECUTABLE}
+              ${CMAKE_CURRENT_SOURCE_DIR}/tests/column_digest_test.py)
+    set_tests_properties(column-digest-compare PROPERTIES LABELS "static")
+    # The light-seam comparison's own test. `bench/seam_track.py` is the pin CI
+    # runs (`--fail-on-change` against SEAM_BASELINE) and the comparison
+    # `tools/check_light_seam_linux.sh` uses for its container legs, which hand
+    # it a measurement file instead of a running probe. The test drives that
+    # form: a matching measurement passes, a moved tally fails only under the
+    # flag (naming the field and the delta), a different set of columns is a
+    # shape change, and a missing file, junk, another record kind or a file
+    # with no tallies is refused rather than compared as an empty measurement.
+    add_test(NAME light-seam-track
+      COMMAND ${Python3_EXECUTABLE}
+              ${CMAKE_CURRENT_SOURCE_DIR}/tests/light_seam_track_test.py)
+    set_tests_properties(light-seam-track PROPERTIES LABELS "static")
+    # The `pen` scene's grid-vs-scan A/B (docs/PHASE5.md, "Where the switch
+    # sits"): the digest corpus ticked on both arms -- the shipped binary, and
+    # the one built above with `MobGrid` compiled out. Every per-scene digest
+    # and the aggregate must match, and the script also fails when the binaries
+    # do not report different arms -- a define that stopped being honoured must
+    # not pass as an equivalence. Two runs of a one-second binary, so unlike
+    # `load-stability` this belongs in the gate -- when the scan build is
+    # present, which EXCLUDE_FROM_ALL makes an explicit ask. Without it the
+    # script exits 77 and prints the target to build, so a tree that has not
+    # built the arm reads as skipped instead of as a green comparison.
+    add_test(NAME mob-grid-ab
+      COMMAND ${Python3_EXECUTABLE}
+              ${CMAKE_CURRENT_SOURCE_DIR}/tools/check_mob_grid_ab.py
+              $<TARGET_FILE:plusmc-mob-digest-test>
+              $<TARGET_FILE:plusmc-mob-digest-test-scan>)
+    set_tests_properties(mob-grid-ab PROPERTIES SKIP_RETURN_CODE 77)
     if(TARGET plusmc)
       add_test(NAME status-ping
         COMMAND ${Python3_EXECUTABLE}
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/status_ping_test.py
                 $<TARGET_FILE:plusmc>)
+      # The loader half of the plugin API, without a joining client: this is
+      # the plugin test that runs on a tree with no extracted vanilla data,
+      # and it is the one that exercises the platform loader (LoadLibrary on
+      # Windows, dlopen elsewhere) plus the ABI refusal and unload path. The
+      # old-host fixture also loads here, so the host table's prefix rule is
+      # covered on a runner that cannot join a player.
+      if(TARGET plusmc-plugin-greeter AND TARGET plusmc-plugin-oldhost)
+        add_test(NAME plugin-loader
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/plugin_loader_test.py
+                  $<TARGET_FILE:plusmc>
+                  $<TARGET_FILE:plusmc-plugin-greeter>
+                  ${CMAKE_CURRENT_SOURCE_DIR}/examples/greeter/+mc-plugin.toml
+                  $<TARGET_FILE:plusmc-plugin-oldhost>
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/old_host_plugin.toml)
+      endif()
       # Login Plugin Request/Response needs no client-config assets.
       add_test(NAME login-plugin
         COMMAND ${Python3_EXECUTABLE}
@@ -1029,6 +1250,15 @@ if(BUILD_TESTING)
         COMMAND ${Python3_EXECUTABLE}
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/metrics_file_test.py
                 $<TARGET_FILE:plusmc>)
+      # A long soak stopped with Ctrl-C still writes the window it measured
+      # (bench/soak.py's interrupt path): the record is marked interrupted, the
+      # server log is written, and the harness exits 130. Labelled `soak` like
+      # the other cells that start real clients.
+      add_test(NAME soak-interrupt
+        COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/soak_interrupt_test.py
+                $<TARGET_FILE:plusmc>)
+      set_tests_properties(soak-interrupt PROPERTIES TIMEOUT 120 LABELS "soak")
       # The full-join test needs extracted vanilla client-config assets
       # (generated by tools/vanilla-data + a vanilla capture; not committed).
       file(GLOB _client_config_tags
@@ -1038,17 +1268,28 @@ if(BUILD_TESTING)
           COMMAND ${Python3_EXECUTABLE}
                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/join_test.py
                   $<TARGET_FILE:plusmc>)
-        # The light pool's post-leave advantage, asserted rather than described
+        # The forwarded address at the ops surface: a full join through the live
+        # proxy, with the address the proxy names distinct from its own socket
+        # peer, asserting the join and disconnect lines carry it. (The login
+        # line already did; this is the session behind it.)
+        add_test(NAME proxy-join
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/proxy_join_test.py
+                  $<TARGET_FILE:plusmc>)
+        # The light pool's post-leave return, asserted rather than described
         # (docs/PHASE5.md §4): two arms of one small cell differing only in
-        # PLUSMC_LIGHT_ALLOC, compared after the same 192 columns are released.
-        # Skips (77) when the store never filled, so a loaded box is not a red
-        # suite; joins clients, so it lives here with the other join tests.
+        # PLUSMC_LIGHT_ALLOC, gated on the pool's own booked pages after the same
+        # 192 columns are released. Fails when the store never filled or the
+        # pooled arm logged no release pass, rather than skipping: a loaded box
+        # cannot make the cell, and that is a run to redo on a quiet one, not a
+        # missing input to hide behind a skip code. Joins clients, so it lives
+        # here with the other join tests.
         add_test(NAME light-pool-leave
           COMMAND ${Python3_EXECUTABLE}
                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/light_pool_leave_test.py
                   $<TARGET_FILE:plusmc>)
         set_tests_properties(light-pool-leave PROPERTIES
-          SKIP_RETURN_CODE 77 TIMEOUT 900 LABELS "soak")
+          TIMEOUT 900 LABELS "soak")
         add_test(NAME join-online
           COMMAND ${Python3_EXECUTABLE}
                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/online_join_test.py
@@ -1353,10 +1594,14 @@ if(BUILD_TESTING)
         # pair outside it; this soak reports how often the repair would be
         # needed in the first place — N trials of the same `/summon cow 2`, the
         # same ~5 s of free strolling the test's gate steps take, then the gap
-        # off `/mobs list` — and fails only when a pair that *was* inside the
-        # range did not breed. It is short (about two minutes) but socket-timed,
-        # so it is serial and labelled `soak`: its out-of-range rate is a
-        # measurement, and a box shared with three other servers would move it.
+        # off `/mobs list` — and fails only when a pair fed inside that margin
+        # did not breed, or when a cow is not standing on the corridor floor. Its
+        # first act is the containment proof: a summon from a stance whose ring
+        # lands a cow in the rim column must come back on the floor (the unstuck
+        # nudge), not on the rim's top. It is short (about two minutes) but
+        # socket-timed, so it is serial and labelled `soak`: its out-of-range
+        # rate is a measurement, and a box shared with three other servers would
+        # move it.
         add_test(NAME breeding-scene-soak
           COMMAND ${Python3_EXECUTABLE}
                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/breeding_scene_soak.py
@@ -1417,6 +1662,16 @@ if(BUILD_TESTING)
           COMMAND ${Python3_EXECUTABLE}
                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/block_update_views_test.py
                   $<TARGET_FILE:plusmc>)
+        # The arm-swing relay (`ClientboundAnimatePacket`, session.cpp's
+        # handle_arm_animation): a tracked second client sees the swinger's main
+        # and off hand as animate 0 and 3, the swinger receives no echo (vanilla's
+        # broadcast excludes it), a hand byte outside `InteractionHand` sends
+        # nothing, and walking out of the 48-block range ends the audience so the
+        # next swing reaches nobody.
+        add_test(NAME arm-swing-relay
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/arm_swing_relay_test.py
+                  $<TARGET_FILE:plusmc>)
         # Phase 4 milestone M: the scoreboard and the statistics screen over
         # the real protocol — an objective and its scores appear on a client
         # only once a display slot shows them, the six by-value criteria move
@@ -1474,17 +1729,39 @@ if(BUILD_TESTING)
                   $<TARGET_FILE:plusmc>)
         # Phase 6: the plugin API end to end. The example MODULE is loaded from a
         # temporary directory with its manifest, cancels a chat line, answers
-        # /greet, reads the player/world accessors through /whereami, ticks its
-        # scheduler, unloads on shutdown, and a second arm with
-        # a wrong-ABI manifest must be skipped without stopping the server.
+        # /greet, reads the player/world accessors through /whereami, writes
+        # blocks through /pillar and checks the client's block_update packets,
+        # lists the player and a summoned mob through /entities, reads one back
+        # by id with its velocity and facing through /entget (including a
+        # diagonal move and a plugin teleport), loads a fixture module that
+        # calls player_get and entity_get with the pre-velocity sizes (checks
+        # below-floor structs are rejected, larger ones report the host's fill
+        # size and keep their tail, the entities visitor's snapshots carry the
+        # host's size, and a short pmc_item is refused) to pin the snapshot
+        # size rules,
+        # writes and reads a player-inventory slot through
+        # /invset and /invget (checking the container_set_slot the owning session
+        # sends), damages, teleports and despawns an entity through /entdmg,
+        # /enttp and /entdespawn (checking the damage/hurt/health, position-sync
+        # and Remove Entities packets, a lethal hit's death event with the tick's
+        # loot and experience, and the queued player half), places and breaks a
+        # block and denies each action through /blockguard (checking the event's
+        # cell and states, the restored block state and the unconsumed stack),
+        # ticks its scheduler, unloads on shutdown, and a second arm with a
+        # wrong-ABI manifest must be skipped without stopping the server.
         # Inside the client-config branch because it joins a player.
-        if(TARGET plusmc-plugin-greeter)
+        if(TARGET plusmc-plugin-greeter AND TARGET plusmc-plugin-oldabi
+           AND TARGET plusmc-plugin-oldhost)
           add_test(NAME plugin-load
             COMMAND ${Python3_EXECUTABLE}
                     ${CMAKE_CURRENT_SOURCE_DIR}/tests/plugin_test.py
                     $<TARGET_FILE:plusmc>
                     $<TARGET_FILE:plusmc-plugin-greeter>
-                    ${CMAKE_CURRENT_SOURCE_DIR}/examples/greeter/+mc-plugin.toml)
+                    ${CMAKE_CURRENT_SOURCE_DIR}/examples/greeter/+mc-plugin.toml
+                    $<TARGET_FILE:plusmc-plugin-oldabi>
+                    ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/old_player_plugin.toml
+                    $<TARGET_FILE:plusmc-plugin-oldhost>
+                    ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/old_host_plugin.toml)
         endif()
         # Milestone D: commands /gamemode /tp /give /time (chat + chat_command paths).
         add_test(NAME commands
@@ -1543,6 +1820,8 @@ if(BUILD_TESTING)
         # `bench/baseline/2026-10-17-i5-4570-perf-gate-loaded.json`; a missing
         # vanilla data root skips it (exit 77) because a client cannot join
         # without the client assets, and that is a missing input, not a pass.
+        # Once the root is there, a box too loaded to join sixteen clients is a
+        # failure instead: a harness limit is not a missing input.
         add_test(NAME perf-gate-loaded
           COMMAND ${Python3_EXECUTABLE}
                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/perf_gate_loaded_test.py

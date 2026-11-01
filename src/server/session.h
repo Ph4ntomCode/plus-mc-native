@@ -25,6 +25,10 @@
 #include "world/anvil.h"
 #include "world/chunk_generation.h"
 
+namespace mc::world {
+class NameListBiomeTable;
+}
+
 namespace mc::server {
 
 struct SessionSettings {
@@ -151,6 +155,14 @@ struct SessionSettings {
   // Advertised worldgen/biome registry order (from client_config); the chunk
   // encoder resolves biome names to these wire ids.
   std::vector<std::string> biome_registry;
+  // The encoder's lookup built from `biome_registry`, once per server instead
+  // of once per chunk. A generated column is encoded on its way to every new
+  // viewer, and the table's constructor copies every name and fills a hash map;
+  // rebuilding that inside `chunk_body_for` was ~70 allocations per column per
+  // viewer, on the join-storm path. main.cpp installs it after the registry is
+  // chosen; a caller that leaves it null (most tests) still gets the registry
+  // built inline, so the settings stay self-sufficient.
+  std::shared_ptr<const mc::world::NameListBiomeTable> biome_table;
 };
 
 // Runs one connection to completion (returns on disconnect / protocol error).
@@ -173,11 +185,128 @@ struct PlayerSnapshot {
   uint8_t gamemode = 0;
   float health = 20.0f;
   int32_t entity_id = 0;
+  // The observed stance delta in blocks per tick (see `pmc_player`), copied
+  // under the same registry lock as the position it was measured from.
+  double vx = 0.0;
+  double vy = 0.0;
+  double vz = 0.0;
 };
 
 // Looks a player up by name (case-insensitive) among those in play and copies
 // its snapshot. False when nobody of that name is connected. Thread-safe.
 bool lookup_player_snapshot(const std::string& name, PlayerSnapshot* out);
+
+// The outcome of a plugin's `world_set_block` (pluginapi/plugin.h's
+// `enum pmc_block_result`, but kept out of the plugin header's namespace so
+// the server does not depend on the ABI).
+enum class BlockWriteResult : int {
+  Ok = 0,
+  NoWorld = -1,
+  OutOfRange = -2,
+  UnknownState = -3,
+  Failed = -4
+};
+
+// Applies a block-state name at world coordinates through the engine's own
+// block-change path — the same world write, client broadcast, neighbour fan-out
+// and redstone settlement `/setblock` performs. `state` is a canonical name
+// with optional `[key=value,...]` properties. Called by the plugin host on a
+// session or tick thread; the world and the player registry serialise their
+// own state. Thread-safe.
+BlockWriteResult plugin_set_block(int32_t x, int32_t y, int32_t z, const std::string& state);
+
+// One live entity, as the plugin host's `entities` lists it. A snapshot copied
+// under the owning registry's lock, with no handle to anything live.
+struct PluginEntity {
+  int32_t entity_id = 0;
+  int32_t type_id = 0;
+  std::string type; // registry name, "minecraft:zombie"
+  std::string name; // display name, item name for a drop, player name
+  double x = 0, y = 0, z = 0;
+  float health = 0.0f; // 0 for an entity with no health pool
+  int32_t age = 0;
+  // Delta movement in blocks per tick. A player's is the observed stance delta
+  // between its last two position packets; a cloud has no motion of its own.
+  double vx = 0.0, vy = 0.0, vz = 0.0;
+  // Look angles in degrees. 0 where the kind does not track rotation; a mob has
+  // yaw only, and a projectile's pair is the rotation its velocity implies.
+  float yaw = 0.0f, pitch = 0.0f;
+};
+
+// Every entity currently in the world: players, mobs, dropped items, orbs,
+// primed TNT, projectiles, thrown potions and their clouds. False when the
+// server has no world registered; the list is otherwise replaced whole.
+bool plugin_list_entities(std::vector<PluginEntity>* out);
+
+// The outcome of an entity write (pluginapi/plugin.h's `enum pmc_entity_result`,
+// kept out of the ABI namespace so the server does not depend on the header).
+enum class EntityResult : int {
+  Ok = 0,
+  NotFound = -1,
+  Unsupported = -2,
+  Invalid = -3,
+  Refused = -4
+};
+
+// `plugin_get_entity`: the single-entity read beside the listing. The same
+// snapshot fields, taken from the one registry that owns the id rather than
+// walking all of them. NotFound when no live entity has that id (or the server
+// has no world); Invalid for a non-positive id or a null `out`. Thread-safe.
+EntityResult plugin_get_entity(int32_t entity_id, PluginEntity* out);
+
+// `plugin_entity_despawn`: discard one entity by id. The registry entry leaves
+// immediately, every client tracking it is sent Remove Entities, and the
+// tracking relationship is dropped. No death event, loot or experience: this is
+// `Entity.discard`, not a kill. Players answer Unsupported. Thread-safe.
+EntityResult plugin_entity_despawn(int32_t entity_id);
+
+// `plugin_entity_damage`: hurt one living entity by id. A mob is hurt on this
+// thread through the same `hurt_mob` a sword hit uses and its viewers are sent
+// the damage event, hurt animation and health word; a lethal hit leaves the
+// death, drops and experience to the world tick. A player's hit is queued for
+// their own session (the `/damage <player>` path), so Ok means accepted, not
+// completed. Non-living entities answer Unsupported. Thread-safe.
+EntityResult plugin_entity_damage(int32_t entity_id, float amount);
+
+// `plugin_entity_teleport`: move one entity by id and zero its velocity. The
+// registry write and the position-sync packet are synchronous; tracking is
+// re-evaluated by the next tick's sweep. A player's move is queued for their own
+// session, so Ok means accepted. Thread-safe.
+EntityResult plugin_entity_teleport(int32_t entity_id, double x, double y, double z);
+
+// One player-inventory stack, returned by `plugin_inventory_get`.
+struct PluginItem {
+  int32_t item = 0;
+  int32_t count = 0;
+  int32_t damage = 0;
+  int32_t max_stack_size = 0;
+  std::string name;
+};
+
+// The outcome of the plugin inventory accessors (pluginapi/plugin.h's
+// `enum pmc_inventory_result`, kept out of the ABI namespace so the server does
+// not depend on the plugin header).
+enum class InventoryResult : int {
+  Ok = 0,
+  NoPlayer = -1,
+  OutOfRange = -2,
+  UnknownItem = -3,
+  WriteFailed = -4
+};
+
+// `plugin_inventory_get`: copies one slot of the named player's inventory from
+// the snapshot their session published on its last processed packet. Slots are
+// the player inventory's own (0..8 hotbar, 9..35 main, 36..39 armour feet-first,
+// 40 offhand). Thread-safe.
+InventoryResult plugin_inventory_get(const std::string& player, int slot, PluginItem* out);
+
+// `plugin_inventory_set`: validates an item name and count, then queues the
+// write for the named player's own session, which applies it on its next tick
+// through the same path a menu click takes (inventory write, menu revision
+// advance, client slot or equipment update). Returns Ok for a queued write.
+// Thread-safe.
+InventoryResult plugin_inventory_set(const std::string& player, int slot, const std::string& item,
+                                     int count);
 
 // Advances the overworld world clock by `delta_ticks` and broadcasts the new
 // time (SetTime 0x71) to every player in play. Called by the server tick loop
@@ -203,6 +332,14 @@ void set_random_tick_speed(int speed);
 // it from PLUSMC_MOB_SPAWNING; the pass is on by default, and off means no
 // `NaturalSpawner` work at all (no state, no candidate chunks).
 void set_natural_spawning(bool enabled);
+
+// The natural spawn pass's own account, for the shutdown path: the mobs it
+// created, the passes that walked their candidates, and the candidate chunks
+// asked of the world — tickable against refused. Empty when the pass never ran
+// (spawning off, or no player ever in play), so a run without spawning does not
+// print a zero line. Called once at shutdown, like the tracking reports; the
+// counters are atomic and are still moving while sessions drain.
+std::string natural_spawn_report();
 
 // `LevelData.RespawnData`: the world spawn point, published by main.cpp from
 // the world it opened (level.dat, or the defaults for a world without one). The

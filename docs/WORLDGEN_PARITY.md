@@ -62,26 +62,60 @@ All three pass on the current tree (`ctest -R '^(worldgen|worldgen-wire)$'`).
 
 ## What "identical" excludes
 
-The served column is **not** vanilla's final chunk. Two stages are not
-applied, and this is deliberate rather than an oversight hidden by a loose
-comparison:
+The served column is **not** vanilla's final chunk. Two stages still differ,
+and this is deliberate rather than an oversight hidden by a loose comparison:
 
-- **Structures** (villages, temples, mineshafts, strongholds) are
-  registry-carried only; `docs/PHASE4.md` says outright that there are none.
-- **Decoration** is implemented for every configured feature kind except the two
-  template-based fossils (`world/worldgen_feature.cpp`) as a regression-pinned
-  stage of its own, but its random stream is this port's own approximation, not
+- **Structures** beyond the applied hand-coded and template pieces. Every
+  structure set's placement is carried — registries, set configs, the frequency
+  gate, the exclusion zone, the start-biome test and the stronghold rings — and
+  the two shipwreck types, the hand-coded swamp hut, the igloo, the
+  buried-treasure chest, the 21 x 21 desert pyramid (four chunks, global
+  afterPlace sand shuffle), the selector-driven jungle temple, ocean ruins,
+  ruined portals, jigsaw villages, mineshafts, strongholds, ocean monuments and
+  woodland mansions (73 templates, 514 pieces for the seed-42 start) now build
+  and place their pieces (`world/worldgen_structure_piece.cpp`).
+  Their chests and the monster room's chests/spawner carry the generated block
+  entities and the vanilla loot tables (`world/worldgen_loot.cpp`; the tables are all 71
+  structure container tables, so a future piece only names one). A mineshaft's
+  minecart is a chest block proxy with the cart's own loot draw; the remaining
+  jigsaw types still build no piece, so a served chunk has hulls, huts, igloos,
+  buried chests, pyramids, temples, ocean ruins, portals, villages, shafts,
+  strongholds, monuments and mansions but not those jigsaw families;
+  `docs/PHASE4.md` names the split.
+- **Decoration** is implemented for every configured feature kind, the two
+  template-based fossils included (`world/worldgen_fossil.cpp`), as a
+  regression-pinned stage of its own, but its random stream is this port's own
+  approximation, not
   the game's, as `tests/fixtures/worldgen/feature_meta.tsv` says. `--worldgen`
   serves it (that is the world a player joins), while the parity test asks the
   same binary for the carved arm (`PLUSMC_WORLDGEN_STAGE=carved`) because a
-  decorated chunk would be *less* comparable to vanilla, not more.
+  decorated chunk would be *less* comparable to vanilla, not more. Generated
+  leaves are settled the way the game's own block updates settle them: the stage
+  relaxes every leaf to the distance `LeavesBlock.updateDistance` gives it
+  (`world/leaves.cpp`'s generation-time pass), so a served canopy carries
+  distances 1..7 instead of the registry default `distance=7,persistent=false`.
+  The leaves no wood reaches *through leaves* within the decay distance keep 7 —
+  those are the ones a random tick drops in vanilla, and here. The runtime half of
+  the same question is closed too: a leaf's scheduled recompute that yields the
+  state the leaf already had now writes nothing and notifies nothing, which is
+  vanilla's own no-op and what keeps a settled canopy from rescheduling itself
+  forever (`docs/PHASE3.md` records the rule, `tests/fixtures/block_tick`'s `blob`
+  run pins the loop draining).
 
 Consequently the spawn area a client sees has vanilla's terrain shape, biome
 distribution, surface materials, cave/canyon systems — and this engine's own
-ores, trees and vegetation, which follow the pack's rules but are not the
-game's exact stream. It has no structures. Do not describe it as "identical to
-a vanilla world"; describe the *terrain* as identical to the game's post-carver
-chunk (which is what the fixtures prove) and the decoration as rule-parity.
+shipwrecks, ores, trees and vegetation, which follow the pack's rules but are
+not the game's exact stream. It has no remaining jigsaw types (and the swamp
+hut places its blocks but not its witch and cat, a mineshaft's minecart is a
+chest block, a monument places every block but spawns no elder guardians, and a
+mansion places every template but spawns no named mobs). Chests roll from the
+pack's own
+tables, but slot order is the resolver's roll order rather than a shuffled fill,
+and the monster room picks its spawner mob from a position seed rather than the
+feature's own draw. Do not describe it
+as "identical to a vanilla world"; describe the *terrain* as identical to the
+game's post-carver chunk (which is what the fixtures prove) and the decoration
+and structures as rule-parity.
 
 Two other limits are unrelated to parity but worth stating:
 

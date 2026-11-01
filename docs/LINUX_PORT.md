@@ -23,7 +23,7 @@ libstdc++ does not.
 | `src/world/anvil.cpp` | `'min' is not a member of 'std'` | `#include <algorithm>` |
 | `src/world/trade.cpp` | `'make_shared' is not a member of 'std'` | `#include <memory>` |
 | `src/server/session.cpp:237` | **`internal compiler error: in gimplify_var_or_parm_decl`** | see below |
-| `src/main.cpp:40` | `'namespace log = mc::mc::log;' redeclared as different kind of entity` | rename the alias: **not yet fixed, see below** |
+| `src/main.cpp:40` | `'namespace log = mc::mc::log;' redeclared as different kind of entity` | renamed to `logging` (**fixed**, see below) |
 
 The first four are ordinary include hygiene: the header was working by accident
 through a transitive include. The fifth is not our bug, but our code has to work

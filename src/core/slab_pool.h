@@ -74,7 +74,7 @@ public:
   // answers false and every slot goes to `operator new`.
   static bool enabled() {
     static const bool kEnabled = [] {
-#if defined(PLUSMC_PAGE_ALLOC_MMAP)
+#if defined(PLUSMC_PAGE_ALLOC_MAPPED)
       const char* text = std::getenv("PLUSMC_LIGHT_ALLOC");
       return !(text != nullptr && text[0] == '0' && text[1] == '\0');
 #else
@@ -92,7 +92,7 @@ public:
   static void* acquire() {
     if (!enabled())
       return nullptr;
-#if defined(PLUSMC_PAGE_ALLOC_MMAP)
+#if defined(PLUSMC_PAGE_ALLOC_MAPPED)
     std::lock_guard<std::mutex> lock(mutex());
     SlotMap& pages = live_pages();
     // Reuse a free slot on a page the pool already owns. The candidate has to
@@ -117,9 +117,8 @@ public:
         partial_pages().insert(page); // still a free slot for the next caller
       return reinterpret_cast<void*>(page + static_cast<std::size_t>(slot) * kSlotBytes);
     }
-    void* page =
-        ::mmap(nullptr, page_bytes(), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (page == MAP_FAILED)
+    void* page = map_pages(page_bytes());
+    if (page == nullptr)
       return nullptr;
     // Slot 0 is taken here and the page joins the partial set immediately, so
     // the other slot(s) are handed out before another page is mapped. Leaving
@@ -138,7 +137,7 @@ public:
   static void release(void* slot) noexcept {
     if (!enabled() || slot == nullptr)
       return;
-#if defined(PLUSMC_PAGE_ALLOC_MMAP)
+#if defined(PLUSMC_PAGE_ALLOC_MAPPED)
     std::lock_guard<std::mutex> lock(mutex());
     SlotMap& pages = live_pages();
     const std::uintptr_t address = reinterpret_cast<std::uintptr_t>(slot);
@@ -153,7 +152,7 @@ public:
     it->second &= ~slot_bit(index);
     if (it->second == 0) {
       partial_pages().erase(page); // it may still be listed from a prior release
-      ::munmap(reinterpret_cast<void*>(page), page_bytes());
+      unmap_pages(reinterpret_cast<void*>(page), page_bytes());
       pages.erase(it);
       return;
     }

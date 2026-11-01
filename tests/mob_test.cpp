@@ -252,9 +252,11 @@ void test_pen_rim_is_not_climbable() {
   // of world clock. `kMobJumpVelocity` peaks under one block (0.42 against a
   // 0.08 gravity step), so the rim's top is 2.0 above the floor and no stroll
   // can reach it; `breeding_scene_soak.py` measures the same property from the
-  // wire (six twenty-second strolls, every sample's feet at the floor). The one
-  // way onto this rim is a `mob_place` lift out of a summoned overlap, which is
-  // a summon question, not a stroll one.
+  // wire. The other way an animal ever reached a rim like this one — a summon
+  // whose placement was lifted out of the rim column — is closed by
+  // `mob_place`'s lateral nudge (`test_place_nudges_a_mob_off_a_rim`), so with
+  // every animal starting on an interior cell the only force left is the
+  // stroll.
   //
   // Interior cells are x = -5..5 by z = -3..3; the rim fills the columns at
   // x = +-6 and z = +-4, two blocks high.

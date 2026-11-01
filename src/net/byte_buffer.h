@@ -144,17 +144,7 @@ public:
   // in the tree today.
   void component(const ComponentNode& node) {
     buf_.push_back(kTagCompound);
-    if (!node.translate.empty())
-      named_string("translate", node.translate);
-    else
-      named_string("text", node.text);
-    if (!node.color.empty())
-      named_string("color", node.color);
-    if (!node.with.empty())
-      named_components("with", node.with);
-    if (!node.extra.empty())
-      named_components("extra", node.extra);
-    buf_.push_back(0x00); // TAG_End of the root compound
+    component_payload(node);
   }
   // A translatable component: {translate: <key>, with: [{text: <arg>}...]}.
   // This is Component.translatable(key, args) — the death messages are built
@@ -168,8 +158,13 @@ public:
       named("with");
       buf_.push_back(kTagCompound); // the list's element type
       u32(static_cast<uint32_t>(args.size()));
+      // A TAG_List element is the payload alone: the element type is declared
+      // once in the list header, and each element carries no tag id of its
+      // own. Writing one here is not "a compound entry", it is a byte the
+      // client reads as the first entry's type — which desynchronises the
+      // whole component (the death screen's message and a chat announcement
+      // both go out through this path).
       for (const std::string& arg : args) {
-        buf_.push_back(kTagCompound);
         named_string("text", arg);
         buf_.push_back(0x00); // TAG_End of this element
       }
@@ -184,6 +179,17 @@ public:
   }
   void reserve(size_t n) {
     buf_.reserve(n);
+  }
+  // Empties the writer but keeps its capacity, so a buffer reused across a loop
+  // (one chunk section after another) stops paying a fresh allocation a turn.
+  void clear() {
+    buf_.clear();
+  }
+  // Appends what has been written so far to `out` and leaves this writer empty
+  // with its capacity intact. The staging pattern `encode_chunk_body` uses: one
+  // reusable writer per section, appended into the section-array buffer.
+  void append_to(std::vector<uint8_t>* out) const {
+    out->insert(out->end(), buf_.begin(), buf_.end());
   }
   std::vector<uint8_t> take() && {
     return std::move(buf_);
@@ -200,6 +206,12 @@ private:
   // One NBT list of components under `name` — a translatable's `with`, or a
   // component's `extra`: `u8 tag id` + `u16 name len` + name + `u8 elem type`
   // + `i32 count` + each element (a compound).
+  //
+  // The element type is declared once, in the list header; each element is the
+  // compound's payload only (`component_payload`). An element that wrote its
+  // own tag id — which this did until the death-screen message was read against
+  // vanilla's own NBT layout — is one byte too long and shifts every following
+  // entry's type/name fields.
   void named_components(const char* name, const std::vector<ComponentNode>& nodes) {
     const std::string_view view(name);
     buf_.push_back(kTagList);
@@ -208,7 +220,26 @@ private:
     buf_.push_back(kTagCompound); // the list's element type
     u32(static_cast<uint32_t>(nodes.size()));
     for (const ComponentNode& node : nodes)
-      component(node);
+      component_payload(node);
+  }
+
+  // A component compound's body: the same fields `component` writes, without
+  // the leading tag id. `component` adds that id because a component sent as a
+  // packet field is a *root* tag (`NbtIo.writeAnyTag` writes the id and omits
+  // the name); a component inside a list is not a root, and writing the id
+  // there corrupts the list.
+  void component_payload(const ComponentNode& node) {
+    if (!node.translate.empty())
+      named_string("translate", node.translate);
+    else
+      named_string("text", node.text);
+    if (!node.color.empty())
+      named_string("color", node.color);
+    if (!node.with.empty())
+      named_components("with", node.with);
+    if (!node.extra.empty())
+      named_components("extra", node.extra);
+    buf_.push_back(0x00); // TAG_End
   }
 
   // A bare (nameless) entry name: `u16 length` + bytes, used inside TAG_List.

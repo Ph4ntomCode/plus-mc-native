@@ -137,7 +137,7 @@ def measurement(binary):
     try:
         started = time.monotonic()
         with open(log_path, "wb") as log:
-            proc = subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT,
+            proc = wire_client.start_process(args, stdout=log, stderr=subprocess.STDOUT,
                                     env=wire_client.server_env(env))
         startup_s = None
         deadline = time.monotonic() + STEP_TIMEOUT

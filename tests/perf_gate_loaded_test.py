@@ -54,10 +54,11 @@ skipped (`SKIP_RETURN_CODE`), and the skip is a missing input, not a green.
 
 If the box cannot even carry sixteen bots, the gate fails — a server that will
 not let sixteen clients in is a regression, and a gate that skipped it would be
-swallowing the error it exists to catch. The one exception is a box whose
-ambient load is above `JOIN_SKIP_LOAD` before the run starts: the fleet's join
-window is 30 s of Python, and skipping there is a harness limit that the exit-77
-path reports as skipped rather than as a pass.
+swallowing the error it exists to catch. That includes a box whose ambient load
+is above `JOIN_SKIP_LOAD`: the fleet's join window is 30 s of Python, so such a
+run cannot make the claim, and it says so as a failure instead of exiting 77.
+The only skip left is the missing data root above — a skip code now means a
+missing input, not a loaded box.
 
 Run:  perf_gate_loaded_test.py /path/to/plusmc [--record PATH]
 
@@ -80,8 +81,10 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.normpath(os.path.join(HERE, ".."))
 sys.path.insert(0, os.path.join(REPO, "bench"))
+sys.path.insert(0, HERE)
 
 import botnet  # noqa: E402
+import wire_client  # noqa: E402  (start_process: graceful Ctrl-Break on Windows)
 
 BASELINE_REL = os.path.join("bench", "baseline", "2026-10-17-i5-4570-perf-gate-loaded.json")
 BASELINE_PATH = os.path.normpath(os.path.join(REPO, BASELINE_REL))
@@ -220,7 +223,7 @@ def measurement(binary):
     load_before = load_average()
     try:
         with open(log_path, "wb") as log:
-            proc = subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT, env=env)
+            proc = wire_client.start_process(args, stdout=log, stderr=subprocess.STDOUT, env=env)
         port = None
         deadline = time.monotonic() + JOIN_TIMEOUT
         while time.monotonic() < deadline:
@@ -281,8 +284,12 @@ def check(result, floors):
     if bots.get("connected") != floors["bots"] or bots.get("joined") != floors["bots"]:
         load_before = result.get("load_before")
         if load_before is not None and load_before > JOIN_SKIP_LOAD:
-            skip(f"only {bots.get('joined')} of {floors['bots']} bots joined at ambient load "
-                 f"{load_before:g} (> {JOIN_SKIP_LOAD:g}); this is a harness limit, not a pass")
+            # Not a skip: the data root was present, so this run had everything it
+            # needed except a quiet box, and a skip would read as "nothing to see".
+            fail(f"only {bots.get('joined')} of {floors['bots']} bots joined at ambient load "
+                 f"{load_before:g} (> {JOIN_SKIP_LOAD:g}); the join window is a harness "
+                 f"limit, and a loaded box cannot make this claim — re-run on a quieter one")
+            return {"windows": 0, "joined": bots.get("joined")}
         fail(f"only {bots.get('joined')} of {floors['bots']} bots joined "
              f"({bots.get('connected')} connected, failures {bots.get('failures')}) at ambient "
              f"load {load_before}; sixteen clients must join")

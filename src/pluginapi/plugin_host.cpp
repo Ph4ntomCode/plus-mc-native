@@ -13,6 +13,8 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <cstddef>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -24,7 +26,10 @@
 #include <vector>
 
 #if defined(_WIN32)
-#error "+MC's plugin loader is POSIX-only for now (dlopen/dlsym); see docs/WINDOWS_PORT.md"
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
 #else
 #include <dlfcn.h>
 #endif
@@ -47,6 +52,18 @@ namespace {
 
 constexpr const char* kManifestName = "+mc-plugin.toml";
 
+// The dynamic loader's handle and symbol slots. Unix spells them `void*`
+// (dlopen/dlsym); Windows spells them HMODULE/FARPROC
+// (LoadLibrary/GetProcAddress). The functions that operate on them live below
+// `library_suffix`, next to the spelling that differs.
+#if defined(_WIN32)
+using LibraryHandle = HMODULE;
+using LibrarySymbol = FARPROC;
+#else
+using LibraryHandle = void*;
+using LibrarySymbol = void*;
+#endif
+
 struct Manifest {
   std::string name;
   std::string version;
@@ -62,7 +79,7 @@ struct LoadedPlugin {
   std::string version;
   std::string dir;
   std::string library;
-  void* handle = nullptr;
+  LibraryHandle handle = nullptr;
   const pmc_plugin* descriptor = nullptr;
   void* data = nullptr;
   bool enabled = false;
@@ -165,11 +182,117 @@ bool read_manifest(const std::filesystem::path& path, Manifest* out, std::string
 }
 
 std::string library_suffix() {
-#if defined(__APPLE__)
+#if defined(_WIN32)
+  return ".dll";
+#elif defined(__APPLE__)
   return ".dylib";
 #else
   return ".so";
 #endif
+}
+
+// ---- the dynamic loader -----------------------------------------------------
+//
+// Unix spells the loader dlopen/dlsym/dlclose and returns a `void*` symbol;
+// Windows spells it LoadLibrary/GetProcAddress/FreeLibrary and returns a
+// FARPROC. Both are hidden below so `load_one` has one shape everywhere.
+//
+// LoadLibraryExW is given an absolute path and LOAD_WITH_ALTERED_SEARCH_PATH:
+// a plugin that ships a sibling DLL (its own dependency) resolves it next to
+// itself instead of depending on the server's working directory, and an
+// absolute path keeps the bare-name search order out of the decision.
+
+#if defined(_WIN32)
+std::string utf8_from_wide(const wchar_t* text, int length) {
+  if (text == nullptr || length <= 0)
+    return {};
+  const int bytes = WideCharToMultiByte(CP_UTF8, 0, text, length, nullptr, 0, nullptr, nullptr);
+  if (bytes <= 0)
+    return {};
+  std::string out(static_cast<std::size_t>(bytes), '\0');
+  WideCharToMultiByte(CP_UTF8, 0, text, length, out.data(), bytes, nullptr, nullptr);
+  return out;
+}
+
+// FormatMessage text for a Win32 error, without the trailing CRLF. The
+// fallback names the number when the system has no message for it, which is
+// what a plugin author needs to search for.
+std::string windows_error_text(DWORD error) {
+  wchar_t buffer[512];
+  const DWORD length =
+      FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, nullptr, error, 0,
+                     buffer, static_cast<DWORD>(sizeof(buffer) / sizeof(buffer[0])), nullptr);
+  std::size_t used = length != 0 ? static_cast<std::size_t>(length) : 0;
+  while (used > 0 &&
+         (buffer[used - 1] == L'\r' || buffer[used - 1] == L'\n' || buffer[used - 1] == L' '))
+    --used;
+  std::string message = utf8_from_wide(buffer, static_cast<int>(used));
+  if (message.empty())
+    message = "Windows error " + std::to_string(static_cast<unsigned long>(error));
+  return message;
+}
+#endif
+
+LibraryHandle open_library(const std::filesystem::path& path, std::string* error) {
+#if defined(_WIN32)
+  std::error_code ec;
+  std::filesystem::path absolute = std::filesystem::absolute(path, ec);
+  if (ec)
+    absolute = path;
+  HMODULE module = LoadLibraryExW(absolute.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+  if (module == nullptr) {
+    *error = windows_error_text(GetLastError());
+    return nullptr;
+  }
+  return module;
+#else
+  // dlsym's failure is a thread-local error that is only meaningful when it
+  // was cleared first; dlopen clears it too, but saying so here keeps the two
+  // lookups' contracts the same.
+  dlerror();
+  void* handle = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+  if (handle == nullptr) {
+    const char* message = dlerror();
+    *error = message != nullptr ? message : "unknown error";
+  }
+  return handle;
+#endif
+}
+
+LibrarySymbol library_symbol(LibraryHandle handle, const char* name, std::string* error) {
+#if defined(_WIN32)
+  FARPROC symbol = GetProcAddress(handle, name);
+  if (symbol == nullptr)
+    *error = windows_error_text(GetLastError());
+  return symbol;
+#else
+  dlerror();
+  void* symbol = dlsym(handle, name);
+  if (symbol == nullptr) {
+    const char* message = dlerror();
+    *error = message != nullptr ? message : "unknown error";
+  }
+  return symbol;
+#endif
+}
+
+void close_library(LibraryHandle handle) {
+#if defined(_WIN32)
+  FreeLibrary(handle);
+#else
+  dlclose(handle);
+#endif
+}
+
+// The loader hands back a function-pointer-shaped slot (FARPROC on Windows,
+// `void*` on Unix). Copying between the two function-pointer types keeps MSVC's
+// conversion checks and clang's -Wpedantic quiet; `symbol_as<EntryFn>` is the
+// only place the entry's type is named.
+template <typename Fn> Fn symbol_as(LibrarySymbol symbol) {
+  static_assert(sizeof(Fn) == sizeof(symbol), "function pointer size mismatch");
+  Fn fn = nullptr;
+  std::memcpy(&fn, &symbol, sizeof(fn));
+  return fn;
 }
 
 std::filesystem::path resolve_library(const std::filesystem::path& dir, const std::string& name) {
@@ -219,6 +342,18 @@ struct Host::Impl {
   // while the host's registries are locked.
   PlayerLookup player_lookup;
   BlockLookup block_lookup;
+  // The engine's block write (Host::set_writer), copied out under `mutex` for
+  // the same reason as the lookups.
+  BlockWriter block_writer;
+  // The entity registry and the player inventory (Host::set_entities /
+  // set_inventory), copied out under `mutex` for the same reason.
+  EntityLookup entity_lookup;
+  EntityGetter entity_get;
+  EntityDespawner entity_despawn;
+  EntityDamager entity_damage;
+  EntityTeleporter entity_teleport;
+  InventoryReader inventory_read;
+  InventoryWriter inventory_write;
   // Only non-null while a lifecycle callback runs. Atomic because a handler on
   // a session thread may call the host table concurrently with on_enable.
   std::atomic<LoadedPlugin*> current{nullptr};
@@ -258,6 +393,11 @@ int api_on(void* host, uint32_t event_type, pmc_event_fn fn, void* data) {
   case PMC_EVENT_SERVER_STOP:
   case PMC_EVENT_TICK:
   case PMC_EVENT_PLAYER_CHAT:
+  case PMC_EVENT_PLAYER_JOIN:
+  case PMC_EVENT_PLAYER_LEAVE:
+  case PMC_EVENT_BLOCK_PLACE:
+  case PMC_EVENT_BLOCK_BREAK:
+  case PMC_EVENT_ITEM_USE_ON:
     break;
   default:
     mc::log::warn("plugins: [", current_name(), "] unknown event type ", event_type);
@@ -361,8 +501,12 @@ const char* api_server_version(void* host) {
 }
 
 int api_player_get(void* host, const char* name, pmc_player* out) {
+  // The original struct's size (through `entity_id`, trailing padding
+  // included) is the floor: a plugin built against the header before velocity
+  // was appended has that struct, and the copy below never writes past what
+  // the caller declared.
   if (host == nullptr || name == nullptr || out == nullptr ||
-      out->struct_size < sizeof(pmc_player))
+      out->struct_size < offsetof(pmc_player, vx))
     return -1;
   PlayerLookup lookup;
   {
@@ -380,16 +524,25 @@ int api_player_get(void* host, const char* name, pmc_player* out) {
     mc::log::error("plugins: [", current_name(), "] player lookup threw");
     return -1;
   }
-  std::strncpy(out->name, view.name.c_str(), sizeof(out->name) - 1);
-  out->name[sizeof(out->name) - 1] = '\0';
-  out->x = view.x;
-  out->y = view.y;
-  out->z = view.z;
-  out->yaw = view.yaw;
-  out->pitch = view.pitch;
-  out->gamemode = view.gamemode;
-  out->health = view.health;
-  out->entity_id = view.entity_id;
+  pmc_player player{};
+  std::strncpy(player.name, view.name.c_str(), sizeof(player.name) - 1);
+  player.x = view.x;
+  player.y = view.y;
+  player.z = view.z;
+  player.yaw = view.yaw;
+  player.pitch = view.pitch;
+  player.gamemode = view.gamemode;
+  player.health = view.health;
+  player.entity_id = view.entity_id;
+  player.vx = view.vx;
+  player.vy = view.vy;
+  player.vz = view.vz;
+  // Report the bytes this host actually filled, not the caller's larger
+  // declaration: an older caller gets its original prefix, and a caller built
+  // against a newer header can see that this host stopped at its own sizeof.
+  const std::size_t filled = std::min<std::size_t>(out->struct_size, sizeof(player));
+  player.struct_size = static_cast<uint32_t>(filled);
+  std::memcpy(out, &player, filled);
   return 0;
 }
 
@@ -432,6 +585,238 @@ int api_world_biome(void* host, int32_t x, int32_t y, int32_t z, char* out, uint
   return world_string(host, x, y, z, out, capacity, true);
 }
 
+int api_world_set_block(void* host, int32_t x, int32_t y, int32_t z, const char* state) {
+  if (host == nullptr || state == nullptr)
+    return PMC_BLOCK_UNKNOWN_STATE;
+  BlockWriter writer;
+  {
+    Host::Impl& impl = impl_of(host);
+    std::lock_guard<std::mutex> lock(impl.mutex);
+    writer = impl.block_writer;
+  }
+  if (!writer)
+    return PMC_BLOCK_NO_WORLD;
+  try {
+    return writer(x, y, z, state);
+  } catch (...) {
+    mc::log::error("plugins: [", current_name(), "] block write threw");
+    return PMC_BLOCK_WRITE_FAILED;
+  }
+}
+
+// Bounded copy into one of the ABI's fixed-size string fields. `strncpy`
+// alone does not guarantee the terminator when the source is long, and a
+// plugin walking the struct assumes there is one.
+void copy_text(char* out, size_t capacity, const std::string& text) {
+  if (out == nullptr || capacity == 0)
+    return;
+  const size_t n = std::min(text.size(), capacity - 1);
+  std::memcpy(out, text.data(), n);
+  out[n] = '\0';
+}
+
+// One engine snapshot in the ABI's fixed layout. Shared by the listing and the
+// single-entity read so both report an entity the same way.
+pmc_entity to_abi_entity(const EntityView& view) {
+  pmc_entity entity{};
+  entity.struct_size = sizeof(pmc_entity);
+  entity.entity_id = view.entity_id;
+  entity.type_id = view.type_id;
+  copy_text(entity.type, sizeof(entity.type), view.type);
+  copy_text(entity.name, sizeof(entity.name), view.name);
+  entity.x = view.x;
+  entity.y = view.y;
+  entity.z = view.z;
+  entity.health = view.health;
+  entity.age = view.age;
+  entity.vx = view.vx;
+  entity.vy = view.vy;
+  entity.vz = view.vz;
+  entity.yaw = view.yaw;
+  entity.pitch = view.pitch;
+  return entity;
+}
+
+int api_entities(void* host, pmc_entity_fn fn, void* data) {
+  if (host == nullptr || fn == nullptr)
+    return -1;
+  EntityLookup lookup;
+  {
+    Host::Impl& impl = impl_of(host);
+    std::lock_guard<std::mutex> lock(impl.mutex);
+    lookup = impl.entity_lookup;
+  }
+  if (!lookup)
+    return -1;
+  std::vector<EntityView> views;
+  try {
+    if (!lookup(&views))
+      return -1;
+  } catch (...) {
+    mc::log::error("plugins: [", current_name(), "] entity lookup threw");
+    return -1;
+  }
+  int visited = 0;
+  for (const EntityView& view : views) {
+    pmc_entity entity = to_abi_entity(view);
+    try {
+      fn(data, &entity);
+    } catch (...) {
+      // Contained like every other callback. The visit stops rather than
+      // calling a callback that just threw once per remaining entity.
+      mc::log::error("plugins: [", current_name(), "] entity visitor threw");
+      break;
+    }
+    ++visited;
+  }
+  return visited;
+}
+
+int api_entity_get(void* host, int32_t entity_id, pmc_entity* out) {
+  // The original fields through `age` are the floor: a plugin built against the
+  // header before velocity and facing were appended has that struct, and the
+  // copy below never writes past what the caller declared.
+  if (host == nullptr || entity_id <= 0 || out == nullptr ||
+      out->struct_size < offsetof(pmc_entity, vx))
+    return PMC_ENTITY_INVALID;
+  EntityGetter getter;
+  {
+    Host::Impl& impl = impl_of(host);
+    std::lock_guard<std::mutex> lock(impl.mutex);
+    getter = impl.entity_get;
+  }
+  if (!getter)
+    return PMC_ENTITY_UNSUPPORTED;
+  EntityView view;
+  try {
+    const int rc = getter(entity_id, &view);
+    if (rc != PMC_ENTITY_OK)
+      return rc;
+  } catch (...) {
+    mc::log::error("plugins: [", current_name(), "] entity lookup threw");
+    return PMC_ENTITY_NOT_FOUND;
+  }
+  pmc_entity entity = to_abi_entity(view);
+  // Report the bytes this host actually filled, not the caller's larger
+  // declaration: an older caller gets its original prefix, and a caller built
+  // against a newer header can see that this host stopped at its own sizeof.
+  const std::size_t filled = std::min<std::size_t>(out->struct_size, sizeof(entity));
+  entity.struct_size = static_cast<uint32_t>(filled);
+  std::memcpy(out, &entity, filled);
+  return PMC_ENTITY_OK;
+}
+
+int api_entity_despawn(void* host, int32_t entity_id) {
+  if (host == nullptr || entity_id <= 0)
+    return PMC_ENTITY_INVALID;
+  EntityDespawner write;
+  {
+    Host::Impl& impl = impl_of(host);
+    std::lock_guard<std::mutex> lock(impl.mutex);
+    write = impl.entity_despawn;
+  }
+  if (!write)
+    return PMC_ENTITY_UNSUPPORTED;
+  try {
+    return write(entity_id);
+  } catch (...) {
+    mc::log::error("plugins: [", current_name(), "] entity despawn threw");
+    return PMC_ENTITY_REFUSED;
+  }
+}
+
+int api_entity_damage(void* host, int32_t entity_id, float amount) {
+  if (host == nullptr || entity_id <= 0 || !std::isfinite(amount) || amount <= 0.0f)
+    return PMC_ENTITY_INVALID;
+  EntityDamager write;
+  {
+    Host::Impl& impl = impl_of(host);
+    std::lock_guard<std::mutex> lock(impl.mutex);
+    write = impl.entity_damage;
+  }
+  if (!write)
+    return PMC_ENTITY_UNSUPPORTED;
+  try {
+    return write(entity_id, amount);
+  } catch (...) {
+    mc::log::error("plugins: [", current_name(), "] entity damage threw");
+    return PMC_ENTITY_REFUSED;
+  }
+}
+
+int api_entity_teleport(void* host, int32_t entity_id, double x, double y, double z) {
+  if (host == nullptr || entity_id <= 0 || !std::isfinite(x) || !std::isfinite(y) ||
+      !std::isfinite(z))
+    return PMC_ENTITY_INVALID;
+  EntityTeleporter write;
+  {
+    Host::Impl& impl = impl_of(host);
+    std::lock_guard<std::mutex> lock(impl.mutex);
+    write = impl.entity_teleport;
+  }
+  if (!write)
+    return PMC_ENTITY_UNSUPPORTED;
+  try {
+    return write(entity_id, x, y, z);
+  } catch (...) {
+    mc::log::error("plugins: [", current_name(), "] entity teleport threw");
+    return PMC_ENTITY_REFUSED;
+  }
+}
+
+int api_inventory_get(void* host, const char* player, int32_t slot, pmc_item* out) {
+  if (host == nullptr || out == nullptr || out->struct_size < sizeof(pmc_item))
+    return PMC_INVENTORY_OUT_OF_RANGE;
+  if (player == nullptr)
+    return PMC_INVENTORY_NO_PLAYER;
+  InventoryReader read;
+  {
+    Host::Impl& impl = impl_of(host);
+    std::lock_guard<std::mutex> lock(impl.mutex);
+    read = impl.inventory_read;
+  }
+  if (!read)
+    return PMC_INVENTORY_NO_PLAYER;
+  ItemView view;
+  int result = PMC_INVENTORY_NO_PLAYER;
+  try {
+    result = read(player, slot, &view);
+  } catch (...) {
+    mc::log::error("plugins: [", current_name(), "] inventory read threw");
+    return PMC_INVENTORY_NO_PLAYER;
+  }
+  if (result != PMC_INVENTORY_OK)
+    return result;
+  out->item = view.item;
+  out->count = view.count;
+  out->damage = view.damage;
+  out->max_stack_size = view.max_stack_size;
+  copy_text(out->name, sizeof(out->name), view.name);
+  return PMC_INVENTORY_OK;
+}
+
+int api_inventory_set(void* host, const char* player, int32_t slot, const char* item,
+                      int32_t count) {
+  if (host == nullptr || player == nullptr)
+    return PMC_INVENTORY_NO_PLAYER;
+  InventoryWriter write;
+  {
+    Host::Impl& impl = impl_of(host);
+    std::lock_guard<std::mutex> lock(impl.mutex);
+    write = impl.inventory_write;
+  }
+  if (!write)
+    return PMC_INVENTORY_NO_PLAYER;
+  try {
+    // A null item is only meaningful for a clear (count 0); the engine rejects
+    // it for a real stack the same way it rejects an unknown name.
+    return write(player, slot, item != nullptr ? item : "", count);
+  } catch (...) {
+    mc::log::error("plugins: [", current_name(), "] inventory write threw");
+    return PMC_INVENTORY_WRITE_FAILED;
+  }
+}
+
 } // namespace
 
 // ---- loading ----------------------------------------------------------------
@@ -458,20 +843,21 @@ LoadedPlugin* Host::Impl::load_one(const std::filesystem::path& dir) {
     ++failed;
     return nullptr;
   }
-  void* handle = dlopen(library.c_str(), RTLD_NOW | RTLD_LOCAL);
+  std::string why_load;
+  LibraryHandle handle = open_library(library, &why_load);
   if (handle == nullptr) {
-    const char* message = dlerror();
-    mc::log::error("plugins: ", manifest.name,
-                   ": dlopen failed: ", message != nullptr ? message : "unknown error");
+    mc::log::error("plugins: ", manifest.name, ": load failed: ", why_load);
     ++failed;
     return nullptr;
   }
   using EntryFn = const pmc_plugin* (*)();
-  EntryFn entry = reinterpret_cast<EntryFn>(dlsym(handle, manifest.entry.c_str()));
+  std::string why_symbol;
+  const LibrarySymbol raw = library_symbol(handle, manifest.entry.c_str(), &why_symbol);
+  const EntryFn entry = raw != nullptr ? symbol_as<EntryFn>(raw) : nullptr;
   if (entry == nullptr) {
     mc::log::error("plugins: ", manifest.name, ": no '", manifest.entry, "' symbol in ",
-                   library.string());
-    dlclose(handle);
+                   library.string(), ": ", why_symbol);
+    close_library(handle);
     ++failed;
     return nullptr;
   }
@@ -480,27 +866,27 @@ LoadedPlugin* Host::Impl::load_one(const std::filesystem::path& dir) {
     descriptor = entry();
   } catch (...) {
     mc::log::error("plugins: ", manifest.name, ": ", manifest.entry, " threw");
-    dlclose(handle);
+    close_library(handle);
     ++failed;
     return nullptr;
   }
   if (descriptor == nullptr) {
     mc::log::error("plugins: ", manifest.name, ": ", manifest.entry, " returned null");
-    dlclose(handle);
+    close_library(handle);
     ++failed;
     return nullptr;
   }
   if (descriptor->abi_version != PMC_PLUGIN_ABI_VERSION) {
     mc::log::error("plugins: ", manifest.name, ": descriptor says ABI ", descriptor->abi_version,
                    " but this engine is ABI ", PMC_PLUGIN_ABI_VERSION);
-    dlclose(handle);
+    close_library(handle);
     ++failed;
     return nullptr;
   }
   if (descriptor->struct_size < offsetof(pmc_plugin, on_unload)) {
     mc::log::error("plugins: ", manifest.name, ": descriptor struct_size ", descriptor->struct_size,
                    " is smaller than ABI 1's layout");
-    dlclose(handle);
+    close_library(handle);
     ++failed;
     return nullptr;
   }
@@ -508,7 +894,7 @@ LoadedPlugin* Host::Impl::load_one(const std::filesystem::path& dir) {
     mc::log::error("plugins: ", manifest.name, ": descriptor name '",
                    descriptor->name != nullptr ? descriptor->name : "(null)",
                    "' does not match the manifest");
-    dlclose(handle);
+    close_library(handle);
     ++failed;
     return nullptr;
   }
@@ -517,7 +903,7 @@ LoadedPlugin* Host::Impl::load_one(const std::filesystem::path& dir) {
     for (const auto& existing : plugins) {
       if (existing->name == descriptor->name) {
         mc::log::error("plugins: ", manifest.name, ": already loaded from ", existing->dir);
-        dlclose(handle);
+        close_library(handle);
         ++failed;
         return nullptr;
       }
@@ -549,7 +935,7 @@ LoadedPlugin* Host::Impl::load_one(const std::filesystem::path& dir) {
     current.store(nullptr);
     if (rc != 0) {
       mc::log::error("plugins: ", plugin->name, ": on_load refused the plugin (", rc, ")");
-      dlclose(handle);
+      close_library(handle);
       ++failed;
       return nullptr;
     }
@@ -648,12 +1034,49 @@ Host::Host() : impl_(new Impl()) {
   impl_->api.player_get = &api_player_get;
   impl_->api.world_block = &api_world_block;
   impl_->api.world_biome = &api_world_biome;
+  impl_->api.world_set_block = &api_world_set_block;
+  impl_->api.entities = &api_entities;
+  impl_->api.inventory_get = &api_inventory_get;
+  impl_->api.inventory_set = &api_inventory_set;
+  impl_->api.entity_despawn = &api_entity_despawn;
+  impl_->api.entity_damage = &api_entity_damage;
+  impl_->api.entity_teleport = &api_entity_teleport;
+  impl_->api.entity_get = &api_entity_get;
 }
 
 void Host::set_accessors(PlayerLookup player, BlockLookup block) {
   std::lock_guard<std::mutex> lock(impl_->mutex);
   impl_->player_lookup = std::move(player);
   impl_->block_lookup = std::move(block);
+}
+
+void Host::set_writer(BlockWriter block) {
+  std::lock_guard<std::mutex> lock(impl_->mutex);
+  impl_->block_writer = std::move(block);
+}
+
+void Host::set_entities(EntityLookup entities) {
+  std::lock_guard<std::mutex> lock(impl_->mutex);
+  impl_->entity_lookup = std::move(entities);
+}
+
+void Host::set_entity_getter(EntityGetter getter) {
+  std::lock_guard<std::mutex> lock(impl_->mutex);
+  impl_->entity_get = std::move(getter);
+}
+
+void Host::set_entity_writes(EntityDespawner despawn, EntityDamager damage,
+                             EntityTeleporter teleport) {
+  std::lock_guard<std::mutex> lock(impl_->mutex);
+  impl_->entity_despawn = std::move(despawn);
+  impl_->entity_damage = std::move(damage);
+  impl_->entity_teleport = std::move(teleport);
+}
+
+void Host::set_inventory(InventoryReader read, InventoryWriter write) {
+  std::lock_guard<std::mutex> lock(impl_->mutex);
+  impl_->inventory_read = std::move(read);
+  impl_->inventory_write = std::move(write);
 }
 
 Host::~Host() {
@@ -742,7 +1165,7 @@ void Host::unload_all() {
       impl_->current.store(nullptr);
     }
     if (plugin.handle != nullptr)
-      dlclose(plugin.handle);
+      close_library(plugin.handle);
     plugin.handle = nullptr;
     mc::log::info("plugins: unloaded ", plugin.name);
   }
@@ -774,7 +1197,8 @@ void Host::tick(uint64_t ticks) {
 }
 
 bool Host::fire(uint32_t type, const std::string* player, const std::string* message,
-                const std::function<void(const std::string&)>& reply, bool cancelable) {
+                const std::function<void(const std::string&)>& reply, bool cancelable,
+                const BlockEvent* block, const ItemUseEvent* item_use) {
   std::vector<Listener> copy;
   {
     std::lock_guard<std::mutex> lock(impl_->mutex);
@@ -793,6 +1217,23 @@ bool Host::fire(uint32_t type, const std::string* player, const std::string* mes
   event.message = message != nullptr ? message->c_str() : nullptr;
   event.tick = impl_->now.load();
   event.reply = reply ? &handle : nullptr;
+  if (block != nullptr) {
+    event.block_x = block->x;
+    event.block_y = block->y;
+    event.block_z = block->z;
+    event.block = block->block.c_str();
+    event.previous = block->previous.c_str();
+    event.block_id = block->block_id;
+  }
+  if (item_use != nullptr) {
+    event.block_x = item_use->x;
+    event.block_y = item_use->y;
+    event.block_z = item_use->z;
+    event.block = item_use->block.c_str();
+    event.block_id = item_use->block_id;
+    event.item = item_use->item.c_str();
+    event.face = item_use->face;
+  }
   for (const Listener& listener : copy) {
     tls_current = listener.owner;
     event.cancel = 0;
@@ -865,6 +1306,30 @@ Host& host() {
 bool fire_player_chat(const std::string& player, const std::string& message,
                       const std::function<void(const std::string&)>& reply) {
   return host().fire(PMC_EVENT_PLAYER_CHAT, &player, &message, reply, true);
+}
+
+void fire_player_join(const std::string& player,
+                      const std::function<void(const std::string&)>& reply) {
+  host().fire(PMC_EVENT_PLAYER_JOIN, &player, nullptr, reply, false);
+}
+
+void fire_player_leave(const std::string& player) {
+  host().fire(PMC_EVENT_PLAYER_LEAVE, &player, nullptr, {}, false);
+}
+
+bool fire_block_place(const std::string& player, const BlockEvent& block,
+                      const std::function<void(const std::string&)>& reply) {
+  return host().fire(PMC_EVENT_BLOCK_PLACE, &player, nullptr, reply, true, &block);
+}
+
+bool fire_block_break(const std::string& player, const BlockEvent& block,
+                      const std::function<void(const std::string&)>& reply) {
+  return host().fire(PMC_EVENT_BLOCK_BREAK, &player, nullptr, reply, true, &block);
+}
+
+bool fire_item_use_on(const std::string& player, const ItemUseEvent& use,
+                      const std::function<void(const std::string&)>& reply) {
+  return host().fire(PMC_EVENT_ITEM_USE_ON, &player, nullptr, reply, true, nullptr, &use);
 }
 
 bool dispatch_command(const std::string& player, const std::vector<std::string>& tokens,

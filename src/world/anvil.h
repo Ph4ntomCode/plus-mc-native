@@ -100,6 +100,17 @@ public:
   // Whether the world holds a column, answered from the cache/region file
   // without copying it out (see the note on WorldInterface::has_chunk).
   bool has_chunk(int cx, int cz) const override;
+  // Whether the world *holds* a column, in residency terms: an LRU residence (or
+  // the shared dirty object) and nothing else. `has_chunk` above is a different
+  // question — it loads a column it does not have, so it answers for the region
+  // file — and a caller asking "do you hold this?" must not pay a disk read to
+  // find out. The natural spawn pass asks once per candidate chunk of an
+  // 8-chunk square (docs/PHASE5.md's disk-world A/B), where the lazy answer
+  // pulled the whole square in; `can_load_chunk` is the question for "would a
+  // load yield one?". A column on disk but not resident answers false.
+  // `PLUSMC_ANVIL_STORED_RESIDENT=off` is the same binary's old answer (the
+  // interface default, `has_chunk`) for the A/B.
+  bool has_stored_column(int cx, int cz) const override;
   // And whether a *load* yields one: a column present on disk or in the cache
   // answers yes and so does this, but the column is left where it is instead of
   // being copied out for a caller that only wants the boolean (see the note on
