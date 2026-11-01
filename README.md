@@ -204,7 +204,7 @@ scale, vanilla fidelity, and plugin compatibility, the way PumpkinMC is in Rust 
 > weighted member pick, rotation pivot and both placement-height rules, and the
 > chunk-crossing writer, pinned against the server's own starts and by a golden
 > digest of seed 42's six-chunk hull. The hand-coded **swamp hut** followed
-> (`ctest -R worldgen-structure`, now 962 checks): its start, its
+> (`ctest -R worldgen-structure`, now 1052 checks): its start, its
 > `updateAverageGroundHeight` average, the `getWorldX`/`getWorldZ` orientation
 > transform, and the `Mirror.LEFT_RIGHT` then `Rotation.CLOCKWISE_90` state
 > transform, with the four orientations' 133 changed cells pinned by a digest
@@ -225,7 +225,8 @@ scale, vanilla fidelity, and plugin compatibility, the way PumpkinMC is in Rust 
 > orientations' per-chunk counts and digests from the server's own
 > `DesertPyramidPiece.postProcess` and `afterPlace`, while the temple pins its
 > selector stream and chest facings. Ocean ruins, ruined portals and jigsaw
-> villages are applied too. **Mineshafts** are the newest piece: the set's
+> villages build pieces too, but villages are not parity-pinned yet: their
+> weighted member retry and `FeaturePoolElement` support are still missing. **Mineshafts** are the newest piece: the set's
 > weighted normal/mesa pick with its retry, the room and its recursive
 > corridors/crossings/stairs (176 and 123 pieces on two seed-42 starts), the
 > identity/oriented writers with supports, cobwebs, rails and cave-spider
@@ -254,8 +255,15 @@ scale, vanilla fidelity, and plugin compatibility, the way PumpkinMC is in Rust 
 > `(-49, -1559)` has 514 pieces and start digest `12291287715087390869`;
 > `WoodlandMansionProbe.java` pins all 30 chunks the box touches (47,955
 > changed rows, combined digest `11842314630865678230`), and three more starts
-> pin rotations 0, 1 and 3 with a representative chunk each. The remaining
-> jigsaw kinds still carry registries only.
+> pin rotations 0, 1 and 3 with a representative chunk each. **Pillager
+> outposts** followed: the size-7 jigsaw graph over the four outpost pools,
+> the watchtower's inside connector and list-pool/5% `block_rot` part, and the
+> expansion hack that fits the tower inside its plate. Seed 42's first source
+> `(870, -2226)` has 11 pieces and start digest `10729771851272496705`;
+> `OutpostProbe.java` pins all 25 chunks of the inflated box (1,329 changed
+> rows, combined digest `8405266560838885098`) and three more start rotations,
+> plus the biome-gate source `(-110, -171)` the old chunk-centre probe wrongly
+> rejected. The remaining jigsaw kinds still carry registries only.
 > A player's **armour wears out**: `Player.hurtArmor` ->
 > `LivingEntity.doHurtEquipment` is applied on the damage that landed (the
 > pre-armour step, the invulnerability window included), and the item table now

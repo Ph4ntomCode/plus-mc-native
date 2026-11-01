@@ -215,7 +215,6 @@ void fill_synthetic_terrain(Chunk& chunk) {
     }
 }
 
-
 // The mineshaft probe's synthetic terrain: the same surface as the other
 // probes, with a 3D cave mask so the corridor's floors, supports and chains
 // each see both solid and empty neighbours.
@@ -256,10 +255,9 @@ Dump dump_cave_changes(const Chunk& chunk) {
     for (int32_t x = 0; x < 16; ++x) {
       for (int32_t z = 0; z < 16; ++z) {
         const BlockStateKey now = chunk.block_state_at(x, world_y, z);
-        const BlockStateKey before =
-            cave_solid(min_x + x, world_y, min_z + z)
-                ? BlockStateKey{"minecraft:stone", ""}
-                : BlockStateKey{"minecraft:air", ""};
+        const BlockStateKey before = cave_solid(min_x + x, world_y, min_z + z)
+                                         ? BlockStateKey{"minecraft:stone", ""}
+                                         : BlockStateKey{"minecraft:air", ""};
         if (now == before)
           continue;
         std::string row = cell_name(now);
@@ -600,7 +598,8 @@ void test_jungle_temple() {
     const WgJungleTempleStart start = make_jungle_start(pin.direction);
     const uint32_t placed = wg_place_jungle_temple(chunk, start);
     CHECK(placed > 0);
-    const Dump dump = dump_terrain_changes(chunk);    if (dump.digest != pin.digest) {
+    const Dump dump = dump_terrain_changes(chunk);
+    if (dump.digest != pin.digest) {
       std::fprintf(stderr, "  jungle %s: %zu changed rows, digest %llu\n", pin.name,
                    dump.rows.size(), static_cast<unsigned long long>(dump.digest));
     }
@@ -650,11 +649,9 @@ void test_jungle_temple() {
   fill_synthetic_terrain(chunk);
   wg_place_jungle_temple(chunk, make_jungle_start(0));
   CHECK(chunk.block_state_at(8, 62, 11).name == "minecraft:chest");
-  CHECK(chunk.block_state_at(8, 62, 11).properties ==
-        "facing=north,type=single,waterlogged=false");
+  CHECK(chunk.block_state_at(8, 62, 11).properties == "facing=north,type=single,waterlogged=false");
   CHECK(chunk.block_state_at(9, 62, 4).name == "minecraft:chest");
-  CHECK(chunk.block_state_at(9, 62, 4).properties ==
-        "facing=south,type=single,waterlogged=false");
+  CHECK(chunk.block_state_at(9, 62, 4).properties == "facing=south,type=single,waterlogged=false");
 
   // The start: seed 42's dense-jungle candidate at (-105, -502), read from
   // `build/probes/JungleTempleProbe.java`. `getLowestY` sees 98, the biome
@@ -662,8 +659,7 @@ void test_jungle_temple() {
   WgOverworldGenerator generator(42);
   WgGeneratedHeights heights(generator);
   WgClimateSampler sampler(generator.state());
-  const WgJungleTempleStart start =
-      wg_jungle_temple_start(42, -105, -502, sampler, heights);
+  const WgJungleTempleStart start = wg_jungle_temple_start(42, -105, -502, sampler, heights);
   CHECK(start.valid);
   if (start.valid) {
     CHECK_EQ(start.direction, 0);
@@ -677,8 +673,7 @@ void test_jungle_temple() {
     CHECK_EQ(start.min_z, -8032);
     CHECK_EQ(start.max_z, -8018);
     CHECK_EQ(start.ground_y, 103);
-    CHECK_EQ(heights.height(-1680 + 8, -8032 + 8, WgStructureHeightmap::kWorldSurface) - 1,
-             101);
+    CHECK_EQ(heights.height(-1680 + 8, -8032 + 8, WgStructureHeightmap::kWorldSurface) - 1, 101);
   }
 
   // The bridge entry point applies it: one start, one piece, and the block
@@ -899,7 +894,6 @@ void test_desert_pyramid() {
   }
 }
 
-
 uint64_t mineshaft_start_digest(const WgMineshaftStart& start) {
   uint64_t hash = 0xcbf29ce484222325ull;
   for (const WgMineshaftPiece& piece : start.pieces) {
@@ -971,7 +965,8 @@ uint64_t stronghold_start_digest(const WgStrongholdStart& start) {
     row += ':';
     row += std::to_string(piece.kind == WgStrongholdPieceKind::kFiveCrossing ? piece.right : 0);
     row += ':';
-    row += std::to_string(piece.kind == WgStrongholdPieceKind::kFiveCrossing ? piece.right_high : 0);
+    row +=
+        std::to_string(piece.kind == WgStrongholdPieceKind::kFiveCrossing ? piece.right_high : 0);
     row += ':';
     row += std::to_string(piece.room_type);
     row += ':';
@@ -1220,17 +1215,16 @@ uint64_t monument_start_digest(const WgOceanMonumentStart& start) {
   for (const WgOceanMonumentPiece& piece : start.pieces)
     hash = fnv1a_row(hash, monument_piece_row(start, piece));
   std::vector<WgMonumentRoom> rooms = start.rooms;
-  std::sort(rooms.begin(), rooms.end(), [](const WgMonumentRoom& a, const WgMonumentRoom& b) {
-    return a.index < b.index;
-  });
+  std::sort(rooms.begin(), rooms.end(),
+            [](const WgMonumentRoom& a, const WgMonumentRoom& b) { return a.index < b.index; });
   for (const WgMonumentRoom& room : rooms)
     hash = fnv1a_row(hash, monument_room_row(room));
   return hash;
 }
 
 std::string mansion_piece_row(const WgMansionPiece& piece) {
-  const WgPieceBox box = wg_piece_box(*piece.templ, piece.rotation, piece.x, piece.y, piece.z,
-                                      piece.mirror);
+  const WgPieceBox box =
+      wg_piece_box(*piece.templ, piece.rotation, piece.x, piece.y, piece.z, piece.mirror);
   std::string row = piece.templ != nullptr ? piece.templ->name : "null";
   constexpr std::string_view kMansionPrefix = "minecraft:woodland_mansion/";
   if (row.rfind(kMansionPrefix.data(), 0) == 0)
@@ -1304,36 +1298,21 @@ void test_mansion() {
     uint64_t digest;
   };
   const ExpectedChunk expected[30] = {
-      {-50, -1562, 24u, 10988388482095727922ull},
-      {-49, -1562, 197u, 267566516809075894ull},
-      {-48, -1562, 189u, 2824388392061739819ull},
-      {-47, -1562, 201u, 3448776523108748858ull},
-      {-46, -1562, 258u, 16655301591554688165ull},
-      {-45, -1562, 195u, 13224628578089202961ull},
-      {-50, -1561, 206u, 8503160609597944807ull},
-      {-49, -1561, 2588u, 13724789952619972983ull},
-      {-48, -1561, 2762u, 11008074609586406924ull},
-      {-47, -1561, 2674u, 6035516053227904479ull},
-      {-46, -1561, 3474u, 9052035535997805484ull},
-      {-45, -1561, 2702u, 17344723007281184361ull},
-      {-50, -1560, 253u, 14109284279363831639ull},
-      {-49, -1560, 2583u, 7653833098188908589ull},
-      {-48, -1560, 2718u, 11630710872909024083ull},
-      {-47, -1560, 3418u, 9959352824170651384ull},
-      {-46, -1560, 3092u, 9088127150718441928ull},
-      {-45, -1560, 1746u, 5477253162738300869ull},
-      {-50, -1559, 265u, 6176117016182168105ull},
-      {-49, -1559, 2391u, 2712308453363457979ull},
-      {-48, -1559, 2607u, 8755995235046262036ull},
-      {-47, -1559, 3286u, 207367422500250506ull},
-      {-46, -1559, 2257u, 10167608476030082562ull},
-      {-45, -1559, 0u, 14695981039346656037ull},
-      {-50, -1558, 145u, 15589683224414148262ull},
-      {-49, -1558, 1784u, 10604232081126309653ull},
-      {-48, -1558, 1768u, 9662757712739078330ull},
-      {-47, -1558, 2590u, 17734904807296664697ull},
-      {-46, -1558, 1582u, 10187610740404064039ull},
-      {-45, -1558, 0u, 14695981039346656037ull},
+      {-50, -1562, 24u, 10988388482095727922ull},   {-49, -1562, 197u, 267566516809075894ull},
+      {-48, -1562, 189u, 2824388392061739819ull},   {-47, -1562, 201u, 3448776523108748858ull},
+      {-46, -1562, 258u, 16655301591554688165ull},  {-45, -1562, 195u, 13224628578089202961ull},
+      {-50, -1561, 206u, 8503160609597944807ull},   {-49, -1561, 2588u, 13724789952619972983ull},
+      {-48, -1561, 2762u, 11008074609586406924ull}, {-47, -1561, 2674u, 6035516053227904479ull},
+      {-46, -1561, 3474u, 9052035535997805484ull},  {-45, -1561, 2702u, 17344723007281184361ull},
+      {-50, -1560, 253u, 14109284279363831639ull},  {-49, -1560, 2583u, 7653833098188908589ull},
+      {-48, -1560, 2718u, 11630710872909024083ull}, {-47, -1560, 3418u, 9959352824170651384ull},
+      {-46, -1560, 3092u, 9088127150718441928ull},  {-45, -1560, 1746u, 5477253162738300869ull},
+      {-50, -1559, 265u, 6176117016182168105ull},   {-49, -1559, 2391u, 2712308453363457979ull},
+      {-48, -1559, 2607u, 8755995235046262036ull},  {-47, -1559, 3286u, 207367422500250506ull},
+      {-46, -1559, 2257u, 10167608476030082562ull}, {-45, -1559, 0u, 14695981039346656037ull},
+      {-50, -1558, 145u, 15589683224414148262ull},  {-49, -1558, 1784u, 10604232081126309653ull},
+      {-48, -1558, 1768u, 9662757712739078330ull},  {-47, -1558, 2590u, 17734904807296664697ull},
+      {-46, -1558, 1582u, 10187610740404064039ull}, {-45, -1558, 0u, 14695981039346656037ull},
   };
   uint64_t combined = 0xcbf29ce484222325ull;
   size_t total_rows = 0;
@@ -1390,8 +1369,7 @@ void test_mansion() {
       {670, -387, 3u, 606u, 5549044616558309115ull, 3260u, 12092282046044333549ull},
   };
   for (const RotationPin& pin : rotations) {
-    const WgMansionStart other =
-        wg_mansion_start(42, pin.x, pin.z, sampler, heights);
+    const WgMansionStart other = wg_mansion_start(42, pin.x, pin.z, sampler, heights);
     CHECK(other.valid);
     CHECK_EQ(other.rotation, pin.rotation);
     CHECK_EQ(other.pieces.size(), pin.pieces);
@@ -1450,8 +1428,7 @@ void test_ocean_monument() {
   WgOverworldGenerator generator(42);
   WgGeneratedHeights heights(generator);
   WgClimateSampler sampler(generator.state());
-  const WgOceanMonumentStart start =
-      wg_ocean_monument_start(42, -202, -754, sampler, heights);
+  const WgOceanMonumentStart start = wg_ocean_monument_start(42, -202, -754, sampler, heights);
   CHECK(start.valid);
   CHECK_EQ(start.min_x, -3261);
   CHECK_EQ(start.min_y, 39);
@@ -1490,22 +1467,14 @@ void test_ocean_monument() {
     uint64_t digest;
   };
   const ExpectedChunk expected[16] = {
-      {-204, -756, 6326, 9249460236872337158ull},
-      {-203, -756, 6496, 17763998214278001382ull},
-      {-202, -756, 6496, 2439516001787424334ull},
-      {-201, -756, 6354, 15434194195032272642ull},
-      {-204, -755, 6464, 12612855427606206231ull},
-      {-203, -755, 6656, 17181670289221204273ull},
-      {-202, -755, 6656, 7209146653533463561ull},
-      {-201, -755, 6496, 7373450961188415377ull},
-      {-204, -754, 6464, 13894249107711794718ull},
-      {-203, -754, 6656, 12558926939595233796ull},
-      {-202, -754, 6656, 7491285043678048268ull},
-      {-201, -754, 6496, 1691603482260134872ull},
-      {-204, -753, 6300, 4998346925677462289ull},
-      {-203, -753, 6464, 13420664329344249253ull},
-      {-202, -753, 6464, 8654766327384259339ull},
-      {-201, -753, 6326, 8139151406970546506ull},
+      {-204, -756, 6326, 9249460236872337158ull},  {-203, -756, 6496, 17763998214278001382ull},
+      {-202, -756, 6496, 2439516001787424334ull},  {-201, -756, 6354, 15434194195032272642ull},
+      {-204, -755, 6464, 12612855427606206231ull}, {-203, -755, 6656, 17181670289221204273ull},
+      {-202, -755, 6656, 7209146653533463561ull},  {-201, -755, 6496, 7373450961188415377ull},
+      {-204, -754, 6464, 13894249107711794718ull}, {-203, -754, 6656, 12558926939595233796ull},
+      {-202, -754, 6656, 7491285043678048268ull},  {-201, -754, 6496, 1691603482260134872ull},
+      {-204, -753, 6300, 4998346925677462289ull},  {-203, -753, 6464, 13420664329344249253ull},
+      {-202, -753, 6464, 8654766327384259339ull},  {-201, -753, 6326, 8139151406970546506ull},
   };
   uint64_t combined = 0xcbf29ce484222325ull;
   size_t total_rows = 0;
@@ -1691,14 +1660,10 @@ void test_mineshaft() {
     uint64_t digest;
   };
   static const ChunkPin kPins[] = {
-      {-3, -17, 967, 11985448751218601588ull},
-      {-2, -17, 196, 17600243409068691560ull},
-      {-3, -18, 324, 13738181401978092375ull},
-      {-2, -18, 0, 14695981039346656037ull},
-      {-4, -17, 734, 2992392375709289752ull},
-      {-5, -20, 575, 11307574805791159673ull},
-      {-6, -19, 615, 1586850299716861109ull},
-      {-6, -16, 315, 14048880761141165513ull},
+      {-3, -17, 967, 11985448751218601588ull}, {-2, -17, 196, 17600243409068691560ull},
+      {-3, -18, 324, 13738181401978092375ull}, {-2, -18, 0, 14695981039346656037ull},
+      {-4, -17, 734, 2992392375709289752ull},  {-5, -20, 575, 11307574805791159673ull},
+      {-6, -19, 615, 1586850299716861109ull},  {-6, -16, 315, 14048880761141165513ull},
       {-3, -15, 540, 17214670767781683716ull},
   };
   CHECK_EQ(floor_div(start.min_x, 16), -9);
@@ -1729,9 +1694,8 @@ void test_mineshaft() {
         if (pin.chunk_x != chunk_x || pin.chunk_z != chunk_z)
           continue;
         if (dump.digest != pin.digest)
-          std::fprintf(stderr, "  mineshaft chunk %d,%d: %zu rows digest %llu\n", chunk_x,
-                       chunk_z, dump.rows.size(),
-                       static_cast<unsigned long long>(dump.digest));
+          std::fprintf(stderr, "  mineshaft chunk %d,%d: %zu rows digest %llu\n", chunk_x, chunk_z,
+                       dump.rows.size(), static_cast<unsigned long long>(dump.digest));
         CHECK_EQ(dump.rows.size(), pin.rows);
         CHECK_EQ(dump.digest, pin.digest);
       }
@@ -1818,8 +1782,7 @@ void test_mineshaft() {
           row.push_back(',');
           row += std::to_string(candidate.max_z);
           row.push_back(':');
-          row += std::to_string(
-              static_cast<unsigned long long>(mineshaft_start_digest(candidate)));
+          row += std::to_string(static_cast<unsigned long long>(mineshaft_start_digest(candidate)));
         } else {
           row += ":0";
         }
@@ -1842,11 +1805,8 @@ void test_mineshaft() {
     int32_t z;
   };
   static const SpawnerPin kSpawners[] = {
-      {-2, -17, -23, 4, -260},
-      {-4, -17, -59, 3, -267},
-      {-6, -18, -88, 3, -275},
-      {-3, -16, -34, 9, -256},
-      {0, -18, 11, 9, -275},
+      {-2, -17, -23, 4, -260}, {-4, -17, -59, 3, -267}, {-6, -18, -88, 3, -275},
+      {-3, -16, -34, 9, -256}, {0, -18, 11, 9, -275},
   };
   for (const SpawnerPin& pin : kSpawners) {
     Chunk chunk;
@@ -1929,8 +1889,8 @@ void test_mineshaft() {
       const WgMineshaftStart candidate =
           wg_mineshaft_start(42, -3 + dx, -17 + dz, sampler, heights);
       if (!candidate.valid || candidate.max_x < base_x || candidate.min_x >= base_x + 16 ||
-          candidate.max_z < base_z || candidate.min_z >= base_z + 16 ||
-          candidate.max_y < kMinY || candidate.min_y >= kMinY + kWgHeight)
+          candidate.max_z < base_z || candidate.min_z >= base_z + 16 || candidate.max_y < kMinY ||
+          candidate.min_y >= kMinY + kWgHeight)
         continue;
       touching.push_back(candidate);
     }
@@ -1954,6 +1914,216 @@ void test_mineshaft() {
       for (int32_t z = 0; z < 16; ++z)
         if (!(applied.block_state_at(x, y, z) == direct.block_state_at(x, y, z)))
           ++mismatches;
+  CHECK_EQ(mismatches, 0u);
+}
+
+std::string outpost_element_name(const WgPoolElementRow& element) {
+  if (element.kind == 3) {
+    std::string row = "[";
+    for (uint16_t i = 0; i < element.part_count; ++i) {
+      const WgPoolElementPart& part = kWgPoolElementParts[element.part_offset + i];
+      if (i != 0)
+        row.push_back('+');
+      row += kWgPieceTemplates[part.template_index].name;
+    }
+    row.push_back(']');
+    return row;
+  }
+  if (element.kind == 0 || element.template_index == 0xFFFF)
+    return "<empty>";
+  return kWgPieceTemplates[element.template_index].name;
+}
+
+// The probe's `pieceRow`: element, rotation, position and the placed box (the
+// latter includes the expansion-hack growth).
+std::string outpost_piece_row(const WgJigsawPiece& piece) {
+  std::string row =
+      piece.element != nullptr ? outpost_element_name(*piece.element) : piece.templ->name;
+  row.push_back(':');
+  row += std::to_string(piece.rotation);
+  row.push_back(':');
+  row += std::to_string(piece.x);
+  row.push_back(',');
+  row += std::to_string(piece.y);
+  row.push_back(',');
+  row += std::to_string(piece.z);
+  row.push_back(':');
+  row += std::to_string(piece.box.min_x);
+  row.push_back(',');
+  row += std::to_string(piece.box.min_y);
+  row.push_back(',');
+  row += std::to_string(piece.box.min_z);
+  row.push_back(',');
+  row += std::to_string(piece.box.max_x);
+  row.push_back(',');
+  row += std::to_string(piece.box.max_y);
+  row.push_back(',');
+  row += std::to_string(piece.box.max_z);
+  return row;
+}
+
+uint64_t outpost_start_digest(const WgJigsawStart& start) {
+  uint64_t hash = 0xcbf29ce484222325ull;
+  for (uint32_t i = 0; i < start.piece_count; ++i)
+    hash = fnv1a_row(hash, outpost_piece_row(start.pieces[i]));
+  return hash;
+}
+
+void test_outpost() {
+  WgOverworldGenerator generator(42);
+  WgClimateSampler sampler(generator.state());
+  WgGeneratedHeights heights(generator);
+
+  // `OutpostProbe 42 start <cx> <cz>` over the 26.2 server, one start per
+  // rotation. The digest is over the probe's `element:rotation:pos:box` rows in
+  // placement order; the boxes carry the expansion-hack growth.
+  struct StartPin {
+    int32_t chunk_x;
+    int32_t chunk_z;
+    uint32_t rotation;
+    uint32_t pieces;
+    uint64_t digest;
+  };
+  static const StartPin kStarts[] = {
+      {870, -2226, 2, 11, 10729771851272496705ull},
+      {-1747, -3198, 0, 11, 14022774170490161508ull},
+      {-1204, -3185, 1, 13, 8228106130198342466ull},
+      {1283, -3118, 3, 15, 13904892987267823231ull},
+  };
+  for (const StartPin& pin : kStarts) {
+    const WgJigsawStart start = wg_outpost_start(42, pin.chunk_x, pin.chunk_z, sampler, heights);
+    CHECK(start.valid);
+    if (!start.valid)
+      continue;
+    CHECK_EQ(start.rotation, pin.rotation);
+    CHECK_EQ(start.piece_count, pin.pieces);
+    CHECK_EQ(outpost_start_digest(start), pin.digest);
+    CHECK_EQ(start.pieces[0].templ != nullptr && std::string_view(start.pieces[0].templ->name) ==
+                                                     "minecraft:pillager_outpost/base_plate",
+             true);
+    // The first two rows separately, so a digest mismatch has a place to point:
+    // the base plate and its west feature plate.
+    if (pin.chunk_x == 870 && pin.chunk_z == -2226) {
+      CHECK(outpost_piece_row(start.pieces[0]) ==
+            "minecraft:pillager_outpost/"
+            "base_plate:2:13920,72,-35616:13905,72,-35631,13920,101,-35616");
+      CHECK(outpost_piece_row(start.pieces[1]) ==
+            "minecraft:pillager_outpost/"
+            "feature_plate:0:13889,74,-35631:13889,74,-35631,13904,79,-35600");
+    }
+  }
+
+  // The start-biome gate runs at `JigsawPlacement`'s stub position: the centre
+  // piece box's centre, one block above the piece's own ground cell. Seed 42's
+  // source `(-110, -171)` is a start the old chunk-centre/`height - 1` probe
+  // rejected (the two block columns land in different quart cells), so this pin
+  // keeps the gate from drifting back to the wrong cell.
+  const WgStructure* outpost_structure = wg_structure_by_name("minecraft:pillager_outpost");
+  CHECK(outpost_structure != nullptr);
+  const WgJigsawStart gate_start = wg_outpost_start(42, -110, -171, sampler, heights);
+  CHECK(gate_start.valid);
+  CHECK_EQ(gate_start.rotation, 3u);
+  CHECK_EQ(gate_start.piece_count, 12u);
+  CHECK_EQ(outpost_start_digest(gate_start), 4981215695792486528ull);
+  if (outpost_structure != nullptr && gate_start.valid) {
+    const WgPieceBox& plate_box = gate_start.pieces[0].box;
+    const int32_t plate_x = (plate_box.min_x + plate_box.max_x) / 2;
+    const int32_t plate_z = (plate_box.min_z + plate_box.max_z) / 2;
+    const int32_t plate_y = heights.height(plate_x, plate_z, WgStructureHeightmap::kWorldSurface);
+    CHECK(
+        wg_structure_start_biome_is_valid(sampler, *outpost_structure, plate_x, plate_y, plate_z));
+    CHECK(!wg_structure_start_biome_is_valid(sampler, *outpost_structure, -110 * 16 + 8,
+                                             plate_y - 1, -171 * 16 + 8));
+  }
+
+  // The gate runs before the biome probe and rejects a chunk the set does not
+  // name; the outpost set's candidate at (0, 0) is not a start.
+  const WgStructureSet* set = wg_structure_set_by_name("minecraft:pillager_outposts");
+  CHECK(set != nullptr);
+  if (set != nullptr)
+    CHECK(!wg_structure_is_chunk(42, *set, 0, 0));
+  const WgJigsawStart none = wg_outpost_start(42, 0, 0, sampler, heights);
+  CHECK(!none.valid);
+
+  // The writer against the probe's synthetic terrain, every chunk of
+  // `StructureStart.getBoundingBox()`'s 12-block BEARD_THIN inflation:
+  // `OutpostProbe 42 bulk 870 -2226`.
+  const WgJigsawStart start = wg_outpost_start(42, 870, -2226, sampler, heights);
+  CHECK(start.valid);
+  struct ChunkPin {
+    int32_t chunk_x;
+    int32_t chunk_z;
+    uint32_t rows;
+    uint64_t digest;
+  };
+  static const ChunkPin kChunks[] = {
+      {867, -2229, 0, 14695981039346656037ull},    {868, -2229, 0, 14695981039346656037ull},
+      {869, -2229, 0, 14695981039346656037ull},    {870, -2229, 0, 14695981039346656037ull},
+      {871, -2229, 0, 14695981039346656037ull},    {867, -2228, 0, 14695981039346656037ull},
+      {868, -2228, 0, 14695981039346656037ull},    {869, -2228, 0, 14695981039346656037ull},
+      {870, -2228, 72, 2025769077668297927ull},    {871, -2228, 0, 14695981039346656037ull},
+      {867, -2227, 0, 14695981039346656037ull},    {868, -2227, 0, 14695981039346656037ull},
+      {869, -2227, 1160, 14634304318562922863ull}, {870, -2227, 33, 8401056880190022266ull},
+      {871, -2227, 0, 14695981039346656037ull},    {867, -2226, 0, 14695981039346656037ull},
+      {868, -2226, 62, 9602269637847817995ull},    {869, -2226, 2, 14221401644034472027ull},
+      {870, -2226, 0, 14695981039346656037ull},    {871, -2226, 0, 14695981039346656037ull},
+      {867, -2225, 0, 14695981039346656037ull},    {868, -2225, 0, 14695981039346656037ull},
+      {869, -2225, 0, 14695981039346656037ull},    {870, -2225, 0, 14695981039346656037ull},
+      {871, -2225, 0, 14695981039346656037ull},
+  };
+  SyntheticHeights synthetic;
+  uint64_t combined = 0xcbf29ce484222325ull;
+  size_t total_rows = 0;
+  for (const ChunkPin& pin : kChunks) {
+    Chunk chunk;
+    reset_chunk(chunk, pin.chunk_x, pin.chunk_z);
+    fill_synthetic_terrain(chunk);
+    wg_place_outpost(chunk, start, synthetic);
+    const Dump dump = dump_terrain_changes(chunk);
+    if (dump.rows.size() != pin.rows || dump.digest != pin.digest)
+      std::fprintf(stderr, "  outpost chunk %d,%d: %zu rows, digest %llu\n", pin.chunk_x,
+                   pin.chunk_z, dump.rows.size(), static_cast<unsigned long long>(dump.digest));
+    CHECK_EQ(dump.rows.size(), pin.rows);
+    CHECK_EQ(dump.digest, pin.digest);
+    total_rows += dump.rows.size();
+    std::string row = std::to_string(pin.chunk_x);
+    row.push_back(',');
+    row += std::to_string(pin.chunk_z);
+    row.push_back(':');
+    row += std::to_string(dump.rows.size());
+    row.push_back(':');
+    row += std::to_string(static_cast<unsigned long long>(dump.digest));
+    combined = fnv1a_row(combined, row);
+  }
+  CHECK_EQ(total_rows, 1329u);
+  CHECK_EQ(combined, 8405266560838885098ull);
+
+  // The bridge's entry point places the outpost in a real generated chunk,
+  // and every cell the direct writer changes is the cell apply wrote. The
+  // outpost step runs before the igloo, shipwreck, mansion and hut steps, so a
+  // chunk where one of those also lands would show their writes as extras;
+  // this chunk has none.
+  Chunk pristine;
+  fill_generated_surface_chunk(generator, 869, -2227, pristine);
+  Chunk applied = pristine;
+  const WgStructureApplyStats stats = apply_generated_structures(generator, applied);
+  CHECK(stats.starts >= 1u);
+  CHECK(stats.blocks > 0u);
+  Chunk direct = pristine;
+  const uint32_t direct_blocks = wg_place_outpost(direct, start, heights);
+  CHECK(direct_blocks > 0u);
+  size_t outpost_cells = 0;
+  size_t mismatches = 0;
+  for (int32_t x = 0; x < 16; ++x)
+    for (int32_t z = 0; z < 16; ++z)
+      for (int32_t y = kMinY; y < kMinY + kWgHeight; ++y) {
+        if (direct.block_state_at(x, y, z) == pristine.block_state_at(x, y, z))
+          continue;
+        ++outpost_cells;
+        if (!(applied.block_state_at(x, y, z) == direct.block_state_at(x, y, z)))
+          ++mismatches;
+      }
+  CHECK(outpost_cells > 0u);
   CHECK_EQ(mismatches, 0u);
 }
 
@@ -2013,6 +2183,7 @@ int main() {
   test_stronghold();
   test_mansion();
   test_ocean_monument();
+  test_outpost();
   test_apply_path();
   std::printf("worldgen-structure: %d checks, %d failed\n", checks, failures);
   return failures == 0 ? 0 : 1;

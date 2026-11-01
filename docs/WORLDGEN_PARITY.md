@@ -71,16 +71,20 @@ and this is deliberate rather than an oversight hidden by a loose comparison:
   the two shipwreck types, the hand-coded swamp hut, the igloo, the
   buried-treasure chest, the 21 x 21 desert pyramid (four chunks, global
   afterPlace sand shuffle), the selector-driven jungle temple, ocean ruins,
-  ruined portals, jigsaw villages, mineshafts, strongholds, ocean monuments and
-  woodland mansions (73 templates, 514 pieces for the seed-42 start) now build
-  and place their pieces (`world/worldgen_structure_piece.cpp`).
+  ruined portals, pillager outposts (the size-7 graph and its four pools),
+  mineshafts, strongholds, ocean monuments and woodland mansions (73
+  templates, 514 pieces for the seed-42 start) now build and place their
+  pieces (`world/worldgen_structure_piece.cpp`). Jigsaw villages build pieces
+  too, but their start assembly is not parity-pinned yet (the weighted member
+  retry and `FeaturePoolElement` are still missing; `docs/PHASE4.md`).
   Their chests and the monster room's chests/spawner carry the generated block
   entities and the vanilla loot tables (`world/worldgen_loot.cpp`; the tables are all 71
   structure container tables, so a future piece only names one). A mineshaft's
   minecart is a chest block proxy with the cart's own loot draw; the remaining
   jigsaw types still build no piece, so a served chunk has hulls, huts, igloos,
-  buried chests, pyramids, temples, ocean ruins, portals, villages, shafts,
-  strongholds, monuments and mansions but not those jigsaw families;
+  buried chests, pyramids, temples, ocean ruins, portals, partially-built
+  villages, outposts, shafts, strongholds, monuments and mansions but not those
+  jigsaw families;
   `docs/PHASE4.md` names the split.
 - **Decoration** is implemented for every configured feature kind, the two
   template-based fossils included (`world/worldgen_fossil.cpp`), as a

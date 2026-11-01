@@ -433,7 +433,9 @@ struct ChunkSquare {
   int min_y = 0;
   int height = 0;
 
-  bool in_range(int y) const { return y >= min_y && y < min_y + height; }
+  bool in_range(int y) const {
+    return y >= min_y && y < min_y + height;
+  }
 
   const Chunk* chunk_at(int world_x, int world_z) const {
     const int ci = ((world_z >> 4) - origin_z) * side + ((world_x >> 4) - origin_x);
@@ -595,22 +597,21 @@ void test_generated_canopy_distances() {
               ++unanchored_settled;
             const int wide = side * 16;
             if (world_dist[static_cast<size_t>((y - square.min_y) * wide * wide +
-                                               (z + kRadius * 16) * wide +
-                                               (x + kRadius * 16))] < kLeavesDecayDistance)
+                                               (z + kRadius * 16) * wide + (x + kRadius * 16))] <
+                kLeavesDecayDistance)
               ++anchored_in_world_only;
           }
     }
 
-  CHECK(leaves > 1000);                 // non-vacuous: seed 42's square is a real canopy
+  CHECK(leaves > 1000); // non-vacuous: seed 42's square is a real canopy
   CHECK(reachable > 0);
-  CHECK_EQ(reachable_decaying, 0);      // no leaf the column can anchor is left decaying
-  CHECK_EQ(reachable_wrong, 0);         // and every stored distance is the rule's own
+  CHECK_EQ(reachable_decaying, 0);          // no leaf the column can anchor is left decaying
+  CHECK_EQ(reachable_wrong, 0);             // and every stored distance is the rule's own
   CHECK_EQ(unanchored_settled, unanchored); // 7 is left only where no wood reaches
-  std::printf(
-      "  generated canopy: %lld leaves, %lld anchored and settled against the rule, "
-      "%lld/%lld residual at distance %d (%lld of them anchored only through a "
-      "neighbour column)\n",
-      leaves, reachable, unanchored, leaves, kLeavesDecayDistance, anchored_in_world_only);
+  std::printf("  generated canopy: %lld leaves, %lld anchored and settled against the rule, "
+              "%lld/%lld residual at distance %d (%lld of them anchored only through a "
+              "neighbour column)\n",
+              leaves, reachable, unanchored, leaves, kLeavesDecayDistance, anchored_in_world_only);
 }
 
 // ---- fossils ---------------------------------------------------------------
@@ -1496,10 +1497,11 @@ void test_shipwreck_pieces() {
       {"minecraft:shipwreck/rightsideup_backhalf_degraded", 9, 9, 16, 8, 385},
   };
   // The table carries every piece kind's templates now, not only the ships and
-  // igloos read below: the full pack is 640, of which the first
+  // igloos read below: the full pack is 651, of which the first
   // `std::size(kTemplates) + 3` are the twenty ships and the three igloo pieces.
-  // The 73 `woodland_mansion/*.nbt` templates account for the latest growth.
-  CHECK_EQ(std::size(kWgPieceTemplates), 640);
+  // The 73 `woodland_mansion/*.nbt` templates and the eleven
+  // `pillager_outpost/*.nbt` templates account for the latest growth.
+  CHECK_EQ(std::size(kWgPieceTemplates), 651);
   for (size_t i = 0; i < std::size(kTemplates) && i < std::size(kWgPieceTemplates); ++i) {
     const WgPieceTemplate& t = kWgPieceTemplates[i];
     CHECK(std::strcmp(t.name, kTemplates[i].name) == 0);
@@ -1534,6 +1536,45 @@ void test_shipwreck_pieces() {
     CHECK_EQ(t.pivot_z, kIglooRows[i].pz);
     CHECK_EQ(t.block_count, kIglooRows[i].blocks);
     CHECK_EQ(t.palette_count, 1u);
+  }
+  // The eleven pillager-outpost templates. Their pivots are all zero in the
+  // pack, and the full-volume block counts are the server's own NBT sizes
+  // (base_plate is 16 x 30 x 16 = 7,680 rows, watchtower 15 x 21 x 15 = 4,725).
+  // The watchtower pair is a `list_pool_element`, so both entries share the
+  // tower's jigsaw connectors through the same pool row.
+  struct OutpostRow {
+    const char* name;
+    int16_t sx, sy, sz;
+    uint16_t blocks;
+    uint16_t jigsaws;
+  };
+  static const OutpostRow kOutpostRows[] = {
+      {"minecraft:pillager_outpost/base_plate", 16, 30, 16, 7680, 5},
+      {"minecraft:pillager_outpost/feature_cage1", 7, 4, 7, 196, 5},
+      {"minecraft:pillager_outpost/feature_cage2", 7, 4, 7, 196, 5},
+      {"minecraft:pillager_outpost/feature_cage_with_allays", 7, 4, 7, 196, 5},
+      {"minecraft:pillager_outpost/feature_logs", 6, 3, 7, 126, 4},
+      {"minecraft:pillager_outpost/feature_plate", 16, 4, 32, 2048, 16},
+      {"minecraft:pillager_outpost/feature_targets", 3, 3, 7, 63, 5},
+      {"minecraft:pillager_outpost/feature_tent1", 6, 4, 7, 168, 4},
+      {"minecraft:pillager_outpost/feature_tent2", 6, 4, 7, 168, 4},
+      {"minecraft:pillager_outpost/watchtower", 15, 21, 15, 4725, 1},
+      {"minecraft:pillager_outpost/watchtower_overgrown", 15, 23, 15, 5175, 1},
+  };
+  for (const OutpostRow& row : kOutpostRows) {
+    const WgPieceTemplate* templ = wg_piece_template_by_name(row.name);
+    CHECK(templ != nullptr);
+    if (templ == nullptr)
+      continue;
+    CHECK(std::strcmp(templ->name, row.name) == 0);
+    CHECK_EQ(templ->size_x, row.sx);
+    CHECK_EQ(templ->size_y, row.sy);
+    CHECK_EQ(templ->size_z, row.sz);
+    CHECK_EQ(templ->pivot_x, 0);
+    CHECK_EQ(templ->pivot_y, 0);
+    CHECK_EQ(templ->pivot_z, 0);
+    CHECK_EQ(templ->block_count, row.blocks);
+    CHECK_EQ(templ->jigsaw_count, row.jigsaws);
   }
   // The widest template box reaches 27 blocks west/east/north and 30 south of
   // its source chunk's minimum corner, so a start can touch a chunk 2 away: the

@@ -1,38 +1,41 @@
 {
   "agent": "Buffy",
-  "current_task": "Phase 4 structures: the woodland mansion slice",
-  "status": "Completed. WoodlandMansionStructure's start gate, 73-template MansionGrid/MansionPiecePlacer assembly, all four start rotations, marker/chest rules, cobblestone afterPlace foundation, and Java-probe parity are green. The probe pins all 30 chunks of the seed-42 start plus one representative chunk for each other rotation.",
-  "timestamp": "2026-10-31T20:40:00Z",
-  "claim": "none (shared tree; landed in place and left uncommitted)",
-  "previous": "Phase 4 structures: the ocean monument slice, convo/status_Buffy.json",
+  "current_task": "Phase 4 structures: the pillager-outpost slice",
+  "status": "Completed. The outpost code was already landed in HEAD; this turn finished the slice with its bulk/rotation/gate pins, the start-biome call-site fix, the template truth table, docs and status. worldgen-structure is 1052 checks and worldgen-feature is 2261, both green.",
+  "timestamp": "2026-11-01T13:30:00Z",
+  "claim": "none (shared tree; left uncommitted)",
+  "previous": "Phase 4 structures: the woodland mansion slice, convo/status_Buffy.json",
   "landed_this_turn": {
-    "src/world/worldgen_structure_piece.cpp": "`wg_mansion_start` (rotation draw, four WORLD_SURFACE_WG corner heights, y >= 60 and biome gates, MansionGrid plus MansionPiecePlacer for all 73 templates and both 2 x 2/secret-room writers) and `wg_place_mansion` (every intersecting template through the shared palette/pivot/mirror-then-rotation path, structure-block marker clearing, chest markers with rotated facing and woodland_mansion loot, then the afterPlace cobblestone foundation). Fixed the foundation gate (only occupied top columns are footed), AnvilBlock's identity mirror, and the east/west straight-rail phase under odd quarter turns.",
-    "src/world/worldgen_structure_piece.h": "Mansion start/piece types and the writer contract; the marker/mob limit and foundation rule are named.",
-    "tests/worldgen_structure_test.cpp": "Seed 42 source (-49,-1559): 514 pieces, start digest 12291287715087390869, all 30 chunks (47,955 changed rows, combined digest 11842314630865678230); rotation 1 (-1100,-1504), rotation 0 (-1420,-537) and rotation 3 (670,-387) with their full start digests and one chunk each; direct-writer/apply-path cell equality on a real generated chunk. 962 checks.",
-    "build/probes/WoodlandMansionProbe.java": "find/findall/start/bulk modes plus a one-chunk dump; findall reports each start's rotation, box and piece count.",
-    "docs/PHASE4.md": "New woodland mansion section (start, writer, parity, bugs found, honest limits); the check count is now 962 and the still-open list no longer names mansions.",
-    "docs/WORLDGEN_PARITY.md": "Mansions moved into the applied list; the served-world exclusion list is now the remaining jigsaw types.",
-    "README.md": "Structure summary describes the mansion slice, the 30-chunk bulk dump and the four rotation pins.",
-    "docs/PLAN.md": "Applied-kind list includes woodland mansions.",
-    "CMakeLists.txt": "The worldgen-structure test comment names the mansion and its 30-chunk bulk dump.",
-    "src/world/generated_chunk.cpp": "The applied-kind comment now includes woodland mansions.",
+    "src/world/worldgen_structure_piece.cpp": "`build_jigsaw_start` now runs `Structure.isValidBiome` on the stub `JigsawPlacement` returns -- the centre piece box's centre at `bottomY`, not the source chunk's centre at `height - 1` -- and centres the 80-block free shape on that same `bottomY`. Seed 42's (-110,-171) is now accepted and matches the server's 12-piece, rotation-3 start.",
+    "tests/worldgen_structure_test.cpp": "New `test_outpost`: four source pins (870,-2226 rot 2, 11 pieces/digest 10729771851272496705; -1747,-3198 rot 0, 11/14022774170490161508; -1204,-3185 rot 1, 13/8228106130198342466; 1283,-3118 rot 3, 15/13904892987267823231), all 25 chunks of the inflated box (1,329 rows, combined digest 8405266560838885098), the first two piece rows, the `(-110,-171)` gate pin (12 pieces, digest 4981215695792486528) and the assertion that the old chunk-centre position is outside the biome set, plus direct-writer/apply-path cell equality on a real chunk. 1,052 checks.",
+    "tests/worldgen_feature_test.cpp": "The full piece-template table is now 651 (640 + the eleven outpost templates), and all eleven outpost rows pin name, size, zero pivots, full-volume block count and jigsaw count. 2,261 checks.",
+    "docs/PHASE4.md": "New pillager-outpost section (start/pools, inside tower connector, expansion hack, writer, probe pins, the gate/vertical-centre bugs and honest limits); both worldgen-structure counts are 1052.",
+    "docs/WORLDGEN_PARITY.md": "Outposts moved into the applied list; the exclusion list now names what a served chunk still lacks without them.",
+    "README.md": "Structure summary names the outpost slice and its counts; worldgen-structure count is 1052.",
+    "docs/PLAN.md": "Applied-kind list includes pillager outposts.",
+    "src/world/generated_chunk.cpp": "The applied-kind comment includes pillager outposts.",
+    "CMakeLists.txt": "The worldgen-structure test comment names the outpost bulk dump, four rotations and gate pin.",
     "convo/status_Buffy.json": "This file."
   },
   "found": {
-    "foundation gate": "`WoodlandMansionStructure.afterPlace` skips columns whose block at the start's minY is empty; the port had it inverted, so the first bulk dump was short exactly the foundation rows (240 cells in one chunk).",
-    "anvil mirror": "`AnvilBlock` inherits the identity mirror and only rotates its facing. The generic template mirror moved a west-facing damaged anvil to north instead of the game's south.",
-    "straight rail phase": "`north_south` and `east_west` shared one four-entry rotation table, so rotation 3 left an east/west track unchanged; the rotation-3 chunk caught six cells.",
-    "rotations": "The rotation-2 start alone does not exercise every mirror/rotation pair; three more starts (rotations 0, 1 and 3) now pin the full start digest and a representative chunk."
+    "biome gate": "`JigsawStructure.findGenerationPoint` returns a stub at the centre piece box's centre and `bottomY`; `Structure.isValidBiome` samples that position. The old code sampled the source chunk's centre at `height - 1`, a different quart column and one block below the stub, so it rejected valid starts (and could accept invalid ones).",
+    "free-shape centre": "`JigsawPlacement` centres the 80-block free AABB on the stub's `centerY` (`bottomY`); the port used the centre piece's own ground y, one lower.",
+    "evidence": "OutpostProbe 42 start -110 -171 returns 12 pieces, rotation 3, box -1788,64,-2779..-1717,119,-2708 and digest 4981215695792486528; the C++ pin matches exactly. The old position for that source is not in the outpost biome set.",
+    "village gap": "A new VillageProbe 42 findall 3 sweep (11 starts) diverges on all 11: seven are rejected because build_jigsaw_start does not retry the other weighted village members after the first member's biome gate fails, and the four it builds are short because vanilla's FeaturePoolElement is folded into kind-0 EmptyPoolElement. Outposts do not hit either path. The docs now say villages are not parity-pinned; fixing them is the next slice.",
+    "probe digest": "The C++ outpost probe hashed its `PIECE n ` print prefix while the Java probe hashes only the element row, so a 16-start sweep falsely mismatched every digest. The probe now hashes the bare row; all 16 starts match."
   },
   "verification": {
-    "build": "cmake --build build -j 8 -> no errors or warnings in the touched files.",
-    "worldgen-structure": "962 checks, 0 failed; all 30 mansion chunks and the three other rotation chunks match the probe digests.",
-    "probe": "WoodlandMansionProbe 42 findall 20 found the four rotations; start mode reproduced every pinned start and chunk digest.",
-    "other tests": "The sibling worldgen tests were rerun after the writer changes; see the final task report for the exact suite result."
+    "build": "cmake --build build --target plusmc-worldgen-structure-test plusmc-worldgen-feature-test -j 4 -> no errors.",
+    "worldgen-structure": "1052 checks, 0 failed; all 25 outpost chunks, four rotations, the gate pin and the apply-path comparison pass.",
+    "worldgen-feature": "2261 checks passed; the 651-template count and all eleven outpost rows pass.",
+    "worldgen-wire": "ctest -R '^worldgen-wire$' passed (3.5 s) after the gate fix.",
+    "extra start sweep": "OutpostProbe 42 findall 10 found 16 starts around the origin; all 16 match the C++ piece count, rotation and start digest. Bulk dumps for (-632,-787) and (240,169) match all 25 CHUNK lines each.",
+    "full suite": "A full ctest -j8 run finished 139/139 immediately before the final biome-gate fix; the affected worldgen tests were rerun green afterward."
   },
   "not_run": [
-    "a live vanilla client walking a generated mansion (the structure test is cell-by-cell against the server's own postProcess/afterPlace)",
-    "the remaining jigsaw structure types (their registries and placement are carried; no piece builders yet)"
+    "a live vanilla client walking a generated outpost (the structure test is cell-by-cell against the server's own postProcess)",
+    "the outpost cage chests' loot block entities and named-mob spawns (not implemented)",
+    "a fresh full-suite run after the final gate/doc edits, to keep the machine responsive"
   ],
-  "next": "The remaining jigsaw structure types are the next applied-piece family; each needs its own Java probe and pinned per-chunk digests."
+  "next": "Fix the village jigsaw path next: retry the weighted set members when a member's gate fails, distinguish FeaturePoolElement from EmptyPoolElement (a real 1x1x1 piece with a default bottom jigsaw and a placed feature), then pin VillageProbe starts and bulk chunks. The outpost chest block entities and the remaining jigsaw types (ancient city, bastion, end city, fortress) are still open."
 }

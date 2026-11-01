@@ -328,9 +328,8 @@ std::string mirror_left_right(std::string_view properties) {
       out[key] = value;
     else if (key == "shape" &&
              (value == "ascending_north" || value == "ascending_south" ||
-              value == "ascending_east" || value == "ascending_west" ||
-              value == "north_east" || value == "north_west" || value == "south_east" ||
-              value == "south_west"))
+              value == "ascending_east" || value == "ascending_west" || value == "north_east" ||
+              value == "north_west" || value == "south_east" || value == "south_west"))
       out[key] = mirror_rail_shape(value);
     else
       out[key] = value;
@@ -683,14 +682,12 @@ bool is_solid_render(const Chunk& chunk, int32_t local_x, int32_t y, int32_t loc
   if (has_suffix(name, "_slab"))
     return state.properties.find("type=double") != std::string::npos;
   if (has_suffix(name, "_stairs") || has_suffix(name, "_fence") ||
-      has_suffix(name, "_fence_gate") || has_suffix(name, "_wall") ||
-      has_suffix(name, "_pane") || has_suffix(name, "_door") ||
-      has_suffix(name, "_trapdoor") || has_suffix(name, "_carpet") ||
-      has_suffix(name, "_bed") || has_suffix(name, "_banner") ||
-      has_suffix(name, "_sign") || has_suffix(name, "_button") ||
-      has_suffix(name, "_pressure_plate") || name == "minecraft:iron_bars" ||
-      name == "minecraft:chest" || name == "minecraft:trapped_chest" ||
-      name == "minecraft:ender_chest")
+      has_suffix(name, "_fence_gate") || has_suffix(name, "_wall") || has_suffix(name, "_pane") ||
+      has_suffix(name, "_door") || has_suffix(name, "_trapdoor") || has_suffix(name, "_carpet") ||
+      has_suffix(name, "_bed") || has_suffix(name, "_banner") || has_suffix(name, "_sign") ||
+      has_suffix(name, "_button") || has_suffix(name, "_pressure_plate") ||
+      name == "minecraft:iron_bars" || name == "minecraft:chest" ||
+      name == "minecraft:trapped_chest" || name == "minecraft:ender_chest")
     return false;
   return true;
 }
@@ -788,8 +785,7 @@ const char* reoriented_chest_facing(Chunk& chunk, int32_t local_x, int32_t y, in
 // the default `APPLY_WATERLOGGING` versus `IGNORE_WATERLOGGING`.
 uint32_t place_template(Chunk& chunk, const WgPieceTemplate& templ, uint32_t rotation, int32_t x,
                         int32_t y, int32_t z, int64_t world_seed, bool ignore_air,
-                        bool apply_waterlogging, uint8_t mirror = 0,
-                        bool markers_at_cell = false) {
+                        bool apply_waterlogging, uint8_t mirror = 0, bool markers_at_cell = false) {
   if (templ.palette_count == 0)
     return 0;
   WgLegacyRandom palette_random(wg_mth_get_seed(x, y, z));
@@ -861,10 +857,9 @@ uint32_t place_template(Chunk& chunk, const WgPieceTemplate& templ, uint32_t rot
       continue;
     // `AnvilBlock` inherits the identity mirror (only its `rotate` moves
     // `facing`), unlike the stair/fence/door states around it.
-    const bool mirror_is_identity =
-        std::strcmp(state.name, "minecraft:anvil") == 0 ||
-        std::strcmp(state.name, "minecraft:chipped_anvil") == 0 ||
-        std::strcmp(state.name, "minecraft:damaged_anvil") == 0;
+    const bool mirror_is_identity = std::strcmp(state.name, "minecraft:anvil") == 0 ||
+                                    std::strcmp(state.name, "minecraft:chipped_anvil") == 0 ||
+                                    std::strcmp(state.name, "minecraft:damaged_anvil") == 0;
     std::string properties = mirror_is_identity
                                  ? state.properties
                                  : wg_piece_mirror_properties(state.properties, mirror);
@@ -895,8 +890,7 @@ uint32_t place_template(Chunk& chunk, const WgPieceTemplate& templ, uint32_t rot
                                 BlockStateKey{"minecraft:chest", properties}))
         ++placed;
     }
-    if (chunk.block_state_at(chest.x - base_x, chest.y, chest.z - base_z).name !=
-        "minecraft:chest")
+    if (chunk.block_state_at(chest.x - base_x, chest.y, chest.z - base_z).name != "minecraft:chest")
       continue;
     add_chest_loot(chunk, chest.x, chest.y, chest.z, chest.table, world_seed);
   }
@@ -909,7 +903,6 @@ uint32_t place_piece(Chunk& chunk, const WgShipwreckStart& start, WgStructureHei
                         start.z, start.world_seed, true, true);
 }
 
-
 // `ScatteredFeaturePiece`'s coordinate and block-state transforms, shared by
 // the swamp hut and the desert pyramid. `place` maps a piece-local cell through
 // `getWorldX`/`getWorldZ`, mirrors (SOUTH/WEST) then rotates (EAST/WEST) the
@@ -919,15 +912,12 @@ class ScatteredWriter {
 public:
   ScatteredWriter(Chunk& chunk_in, uint8_t direction_in, int32_t min_x_in, int32_t max_x_in,
                   int32_t min_z_in, int32_t max_z_in, int32_t base_y_in)
-      : chunk(chunk_in),
-        direction(direction_in),
-        min_x(min_x_in),
-        max_x(max_x_in),
-        min_z(min_z_in),
-        max_z(max_z_in),
-        base_y(base_y_in) {}
+      : chunk(chunk_in), direction(direction_in), min_x(min_x_in), max_x(max_x_in), min_z(min_z_in),
+        max_z(max_z_in), base_y(base_y_in) {}
 
-  uint32_t changed() const { return changed_; }
+  uint32_t changed() const {
+    return changed_;
+  }
 
   std::pair<int32_t, int32_t> world_xz(int32_t local_x, int32_t local_z) const {
     switch (direction) {
@@ -942,8 +932,7 @@ public:
     }
   }
 
-  void place_public(const BlockStateKey& state, int32_t local_x, int32_t local_y,
-                    int32_t local_z) {
+  void place_public(const BlockStateKey& state, int32_t local_x, int32_t local_y, int32_t local_z) {
     place(state, local_x, local_y, local_z);
   }
 
@@ -975,8 +964,8 @@ public:
     const int32_t world_y = base_y + local_y;
     const int32_t base_x = chunk.x * 16;
     const int32_t base_z = chunk.z * 16;
-    if (world_x < base_x || world_x >= base_x + 16 || world_z < base_z ||
-        world_z >= base_z + 16 || world_y < kMinY || world_y >= kMinY + kHeight)
+    if (world_x < base_x || world_x >= base_x + 16 || world_z < base_z || world_z >= base_z + 16 ||
+        world_y < kMinY || world_y >= kMinY + kHeight)
       return;
     const int32_t local_column_x = world_x - base_x;
     const int32_t local_column_z = world_z - base_z;
@@ -1013,8 +1002,8 @@ public:
     const int32_t world_y = base_y + local_y;
     const int32_t base_x = chunk.x * 16;
     const int32_t base_z = chunk.z * 16;
-    if (world_x < base_x || world_x >= base_x + 16 || world_z < base_z ||
-        world_z >= base_z + 16 || world_y < kMinY || world_y >= kMinY + kHeight)
+    if (world_x < base_x || world_x >= base_x + 16 || world_z < base_z || world_z >= base_z + 16 ||
+        world_y < kMinY || world_y >= kMinY + kHeight)
       return;
     BlockStateKey transformed = state;
     if (orientation_mirrors(direction))
@@ -1039,8 +1028,7 @@ public:
         for (int32_t z = z0; z <= z1; ++z) {
           if (skip_air && is_air_state(get_block(x, y, z)))
             continue;
-          const bool is_edge =
-              y == y0 || y == y1 || x == x0 || x == x1 || z == z0 || z == z1;
+          const bool is_edge = y == y0 || y == y1 || x == x0 || x == x1 || z == z0 || z == z1;
           place(is_edge ? edge : fill, x, y, z);
         }
   }
@@ -1050,16 +1038,15 @@ public:
   // cell is cave air and draws nothing. The selector's ternary only evaluates
   // `nextFloat` on the edge branch, which is why the interior cells cannot
   // shift the stream.
-  void generate_smooth_box(int32_t x0, int32_t y0, int32_t z0, int32_t x1, int32_t y1,
-                           int32_t z1, bool skip_air, WgLegacyRandom& random) {
+  void generate_smooth_box(int32_t x0, int32_t y0, int32_t z0, int32_t x1, int32_t y1, int32_t z1,
+                           bool skip_air, WgLegacyRandom& random) {
     const BlockStateKey cave_air{"minecraft:cave_air", ""};
     for (int32_t y = y0; y <= y1; ++y)
       for (int32_t x = x0; x <= x1; ++x)
         for (int32_t z = z0; z <= z1; ++z) {
           if (skip_air && is_air_state(get_block(x, y, z)))
             continue;
-          const bool is_edge =
-              y == y0 || y == y1 || x == x0 || x == x1 || z == z0 || z == z1;
+          const bool is_edge = y == y0 || y == y1 || x == x0 || x == x1 || z == z0 || z == z1;
           if (!is_edge) {
             place(cave_air, x, y, z);
             continue;
@@ -1080,17 +1067,15 @@ public:
   // form the stronghold pieces use): the probability draw happens for every
   // cell in the box, before the skip-air check.
   void generate_maybe_box(WgLegacyRandom& random, float probability, int32_t x0, int32_t y0,
-                          int32_t z0, int32_t x1, int32_t y1, int32_t z1,
-                          const BlockStateKey& edge, const BlockStateKey& fill,
-                          bool skip_air) {
+                          int32_t z0, int32_t x1, int32_t y1, int32_t z1, const BlockStateKey& edge,
+                          const BlockStateKey& fill, bool skip_air) {
     for (int32_t y = y0; y <= y1; ++y)
       for (int32_t x = x0; x <= x1; ++x)
         for (int32_t z = z0; z <= z1; ++z) {
           const bool picked = !(random.next_float() > probability);
           if (!picked || (skip_air && is_air_state(get_block(x, y, z))))
             continue;
-          const bool is_edge =
-              y == y0 || y == y1 || x == x0 || x == x1 || z == z0 || z == z1;
+          const bool is_edge = y == y0 || y == y1 || x == x0 || x == x1 || z == z0 || z == z1;
           place(is_edge ? edge : fill, x, y, z);
         }
   }
@@ -1126,8 +1111,8 @@ public:
     const int32_t base_x = chunk.x * 16;
     const int32_t base_z = chunk.z * 16;
     const int32_t world_y = base_y + local_y;
-    if (world_x < base_x || world_x >= base_x + 16 || world_z < base_z ||
-        world_z >= base_z + 16 || world_y < kMinY || world_y >= kMinY + kHeight)
+    if (world_x < base_x || world_x >= base_x + 16 || world_z < base_z || world_z >= base_z + 16 ||
+        world_y < kMinY || world_y >= kMinY + kHeight)
       return BlockStateKey{"minecraft:air", ""};
     return chunk.block_state_at(world_x - base_x, world_y, world_z - base_z);
   }
@@ -1135,8 +1120,8 @@ public:
   BlockStateKey get_world_block(int32_t world_x, int32_t world_y, int32_t world_z) const {
     const int32_t base_x = chunk.x * 16;
     const int32_t base_z = chunk.z * 16;
-    if (world_x < base_x || world_x >= base_x + 16 || world_z < base_z ||
-        world_z >= base_z + 16 || world_y < kMinY || world_y >= kMinY + kHeight)
+    if (world_x < base_x || world_x >= base_x + 16 || world_z < base_z || world_z >= base_z + 16 ||
+        world_y < kMinY || world_y >= kMinY + kHeight)
       return BlockStateKey{"minecraft:air", ""};
     return chunk.block_state_at(world_x - base_x, world_y, world_z - base_z);
   }
@@ -1165,13 +1150,11 @@ public:
     }
     const int32_t base_x = chunk.x * 16;
     const int32_t base_z = chunk.z * 16;
-    if (world_x < base_x || world_x >= base_x + 16 || world_z < base_z ||
-        world_z >= base_z + 16)
+    if (world_x < base_x || world_x >= base_x + 16 || world_z < base_z || world_z >= base_z + 16)
       return;
     int32_t world_y = base_y + start_y;
-    while (world_y > kMinY + 1 &&
-           is_replaceable_by_structures(chunk.block_state_at(world_x - base_x, world_y,
-                                                              world_z - base_z))) {
+    while (world_y > kMinY + 1 && is_replaceable_by_structures(chunk.block_state_at(
+                                      world_x - base_x, world_y, world_z - base_z))) {
       BlockStateKey transformed = state;
       if (orientation_mirrors(direction))
         transformed.properties = mirror_left_right(transformed.properties);
@@ -1275,11 +1258,10 @@ std::string wg_piece_rotate_properties(std::string_view properties, uint32_t rot
     } else if (is_horizontal_connection(key)) {
       out[rotate_direction(key.c_str(), rotation)] = value;
     } else if (key == "shape" &&
-               (value == "north_south" || value == "east_west" ||
-                value == "ascending_north" || value == "ascending_south" ||
-                value == "ascending_east" || value == "ascending_west" ||
-                value == "north_east" || value == "north_west" || value == "south_east" ||
-                value == "south_west")) {
+               (value == "north_south" || value == "east_west" || value == "ascending_north" ||
+                value == "ascending_south" || value == "ascending_east" ||
+                value == "ascending_west" || value == "north_east" || value == "north_west" ||
+                value == "south_east" || value == "south_west")) {
       out[key] = rotate_rail_shape(value, rotation);
     } else {
       out[key] = value;
@@ -1297,27 +1279,37 @@ const WgPieceTemplate* wg_piece_template_by_name(const char* name) {
   return nullptr;
 }
 
-
 namespace {
 
-BlockStateKey sand_state() { return BlockStateKey{"minecraft:sand", ""}; }
-BlockStateKey sandstone_state() { return BlockStateKey{"minecraft:sandstone", ""}; }
-BlockStateKey cut_sandstone_state() { return BlockStateKey{"minecraft:cut_sandstone", ""}; }
+BlockStateKey sand_state() {
+  return BlockStateKey{"minecraft:sand", ""};
+}
+BlockStateKey sandstone_state() {
+  return BlockStateKey{"minecraft:sandstone", ""};
+}
+BlockStateKey cut_sandstone_state() {
+  return BlockStateKey{"minecraft:cut_sandstone", ""};
+}
 BlockStateKey chiseled_sandstone_state() {
   return BlockStateKey{"minecraft:chiseled_sandstone", ""};
 }
 BlockStateKey orange_terracotta_state() {
   return BlockStateKey{"minecraft:orange_terracotta", ""};
 }
-BlockStateKey blue_terracotta_state() { return BlockStateKey{"minecraft:blue_terracotta", ""}; }
+BlockStateKey blue_terracotta_state() {
+  return BlockStateKey{"minecraft:blue_terracotta", ""};
+}
 BlockStateKey sandstone_stairs_state(const char* facing) {
-  return BlockStateKey{"minecraft:sandstone_stairs", std::string("facing=") + facing +
-                                                       ",half=bottom,shape=straight,waterlogged=false"};
+  return BlockStateKey{"minecraft:sandstone_stairs",
+                       std::string("facing=") + facing +
+                           ",half=bottom,shape=straight,waterlogged=false"};
 }
 BlockStateKey sandstone_slab_state() {
   return BlockStateKey{"minecraft:sandstone_slab", "type=bottom,waterlogged=false"};
 }
-BlockStateKey tnt_state() { return BlockStateKey{"minecraft:tnt", "unstable=false"}; }
+BlockStateKey tnt_state() {
+  return BlockStateKey{"minecraft:tnt", "unstable=false"};
+}
 BlockStateKey pressure_plate_state() {
   return BlockStateKey{"minecraft:stone_pressure_plate", "powered=false"};
 }
@@ -1363,23 +1355,20 @@ BlockStateKey jungle_stairs(const char* facing) {
 BlockStateKey jungle_tripwire(bool north, bool south, bool east, bool west) {
   const auto b = [](bool value) { return value ? "true" : "false"; };
   return BlockStateKey{"minecraft:tripwire",
-                       std::string("attached=true,disarmed=false,east=") + b(east) +
-                           ",north=" + b(north) + ",powered=false,south=" + b(south) +
-                           ",west=" + b(west)};
+                       std::string("attached=true,disarmed=false,east=") + b(east) + ",north=" +
+                           b(north) + ",powered=false,south=" + b(south) + ",west=" + b(west)};
 }
 
 BlockStateKey jungle_redstone(const char* north, const char* south, const char* east,
                               const char* west) {
-  return BlockStateKey{"minecraft:redstone_wire",
-                       std::string("east=") + east + ",north=" + north + ",power=0,south=" +
-                           south + ",west=" + west};
+  return BlockStateKey{"minecraft:redstone_wire", std::string("east=") + east + ",north=" + north +
+                                                      ",power=0,south=" + south + ",west=" + west};
 }
 
 BlockStateKey jungle_vine(bool east, bool north, bool south, bool west) {
   const auto b = [](bool value) { return value ? "true" : "false"; };
-  return BlockStateKey{"minecraft:vine",
-                       std::string("east=") + b(east) + ",north=" + b(north) + ",south=" +
-                           b(south) + ",up=false,west=" + b(west)};
+  return BlockStateKey{"minecraft:vine", std::string("east=") + b(east) + ",north=" + b(north) +
+                                             ",south=" + b(south) + ",up=false,west=" + b(west)};
 }
 
 const char* opposite_direction(const char* direction) {
@@ -1451,8 +1440,7 @@ const char* jungle_chest_facing(ScatteredWriter& writer, int32_t local_x, int32_
 class JungleTempleWriter {
 public:
   JungleTempleWriter(Chunk& chunk_in, const WgJungleTempleStart& start_in)
-      : chunk(chunk_in),
-        start(start_in),
+      : chunk(chunk_in), start(start_in),
         writer(chunk_in, start_in.direction, start_in.min_x, start_in.max_x, start_in.min_z,
                start_in.max_z, start_in.ground_y),
         random(wg_mth_get_seed(start_in.x, 64, start_in.z)) {}
@@ -1616,10 +1604,8 @@ public:
     place(redstone_ns, 8, -2, 10);
     place(jungle_redstone("side", "side", "side", "side"), 10, -1, 9);
     place(BlockStateKey{"minecraft:sticky_piston", "extended=false,facing=up"}, 9, -2, 8);
-    place(BlockStateKey{"minecraft:sticky_piston", "extended=false,facing=west"}, 10, -2,
-          8);
-    place(BlockStateKey{"minecraft:sticky_piston", "extended=false,facing=west"}, 10, -1,
-          8);
+    place(BlockStateKey{"minecraft:sticky_piston", "extended=false,facing=west"}, 10, -2, 8);
+    place(BlockStateKey{"minecraft:sticky_piston", "extended=false,facing=west"}, 10, -1, 8);
     place(BlockStateKey{"minecraft:repeater", "delay=1,facing=north,locked=false,powered=false"},
           10, -2, 10);
 
@@ -1651,12 +1637,10 @@ private:
   bool inside_world(int32_t world_x, int32_t world_z) const {
     const int32_t base_x = chunk.x * 16;
     const int32_t base_z = chunk.z * 16;
-    return world_x >= base_x && world_x < base_x + 16 && world_z >= base_z &&
-           world_z < base_z + 16;
+    return world_x >= base_x && world_x < base_x + 16 && world_z >= base_z && world_z < base_z + 16;
   }
 
-  bool create_dispenser(int32_t local_x, int32_t local_y, int32_t local_z,
-                        const char* facing) {
+  bool create_dispenser(int32_t local_x, int32_t local_y, int32_t local_z, const char* facing) {
     const auto [world_x, world_z] = writer.world_xz(local_x, local_z);
     if (!inside_world(world_x, world_z))
       return false;
@@ -1669,9 +1653,9 @@ private:
     (void)random.next_long();
     if (writer.get_block(local_x, local_y, local_z).name == "minecraft:dispenser")
       return false;
-    place(BlockStateKey{"minecraft:dispenser", std::string("facing=") + facing +
-                                                    ",triggered=false"},
-          local_x, local_y, local_z);
+    place(
+        BlockStateKey{"minecraft:dispenser", std::string("facing=") + facing + ",triggered=false"},
+        local_x, local_y, local_z);
     add_dispenser_loot(chunk, world_x, start.ground_y + local_y, world_z,
                        "minecraft:chests/jungle_temple_dispenser", start.world_seed);
     return true;
@@ -1686,10 +1670,9 @@ private:
     (void)random.next_long();
     if (writer.get_block(local_x, local_y, local_z).name == "minecraft:chest")
       return false;
-    const char* facing =
-        jungle_chest_facing(writer, local_x, local_y, local_z, start.ground_y);
+    const char* facing = jungle_chest_facing(writer, local_x, local_y, local_z, start.ground_y);
     writer.place_raw(BlockStateKey{"minecraft:chest", std::string("facing=") + facing +
-                                                        ",type=single,waterlogged=false"},
+                                                          ",type=single,waterlogged=false"},
                      local_x, local_y, local_z);
     add_chest_loot(chunk, world_x, start.ground_y + local_y, world_z, table, start.world_seed);
     return true;
@@ -1704,8 +1687,7 @@ private:
 } // namespace
 
 WgJungleTempleStart wg_jungle_temple_start(int64_t seed, int32_t chunk_x, int32_t chunk_z,
-                                           WgClimateSampler& sampler,
-                                           WgStructureHeights& heights) {
+                                           WgClimateSampler& sampler, WgStructureHeights& heights) {
   WgJungleTempleStart start;
   const WgStructureSet* set = wg_structure_set_by_name("minecraft:jungle_temples");
   if (set == nullptr || !wg_structure_is_chunk(seed, *set, chunk_x, chunk_z))
@@ -1791,8 +1773,8 @@ uint32_t wg_place_jungle_temple(Chunk& chunk, const WgJungleTempleStart& start) 
 }
 
 WgDesertPyramidStart wg_desert_pyramid_start(int64_t seed, int32_t chunk_x, int32_t chunk_z,
-                                              WgClimateSampler& sampler,
-                                              WgStructureHeights& heights) {
+                                             WgClimateSampler& sampler,
+                                             WgStructureHeights& heights) {
   WgDesertPyramidStart start;
   const WgStructureSet* set = wg_structure_set_by_name("minecraft:desert_pyramids");
   if (set == nullptr || !wg_structure_is_chunk(seed, *set, chunk_x, chunk_z))
@@ -1851,8 +1833,7 @@ WgDesertPyramidStart wg_desert_pyramid_start(int64_t seed, int32_t chunk_x, int3
   for (int32_t z = min_z; z <= min_z + 20; ++z)
     for (int32_t x = min_x; x <= min_x + 20; ++x)
       lowest_motion = std::min(
-          lowest_motion,
-          heights.height(x, z, WgStructureHeightmap::kMotionBlockingNoLeaves) - 1);
+          lowest_motion, heights.height(x, z, WgStructureHeightmap::kMotionBlockingNoLeaves) - 1);
   WgLegacyRandom placement_random(wg_mth_get_seed(min_x, 64, min_z));
   const int32_t offset = placement_random.next_int(3);
   start.ground_y = lowest_motion - offset;
@@ -1861,7 +1842,6 @@ WgDesertPyramidStart wg_desert_pyramid_start(int64_t seed, int32_t chunk_x, int3
   start.valid = true;
   return start;
 }
-
 
 namespace {
 
@@ -1898,8 +1878,7 @@ const char* const kUnderwaterBigMossy[] = {
     "minecraft:underwater_ruin/big_mossy_1", "minecraft:underwater_ruin/big_mossy_2",
     "minecraft:underwater_ruin/big_mossy_3", "minecraft:underwater_ruin/big_mossy_8"};
 
-template <size_t N>
-const char* pick_name(const char* const (&names)[N], WgLegacyRandom& random) {
+template <size_t N> const char* pick_name(const char* const (&names)[N], WgLegacyRandom& random) {
   return names[random.next_int(static_cast<int32_t>(N))];
 }
 
@@ -1925,8 +1904,8 @@ void add_ocean_piece(WgOceanRuinStart& start, WgLegacyRandom& random, const WgOc
                      int32_t x, int32_t y, int32_t z, uint32_t rotation, bool large,
                      float integrity) {
   if (cfg.cold == 0) {
-    const char* name = large ? pick_name(kUnderwaterBigWarm, random)
-                             : pick_name(kUnderwaterWarm, random);
+    const char* name =
+        large ? pick_name(kUnderwaterBigWarm, random) : pick_name(kUnderwaterWarm, random);
     push_ocean_piece(start, name, rotation, x, y, z, integrity, cfg.cold, large ? 1 : 0);
     return;
   }
@@ -1964,18 +1943,17 @@ OceanXZ ocean_transform(int32_t x, int32_t z, uint32_t rotation) {
 
 } // namespace
 
-
 namespace {
 
 const char* const kPortalTemplates[] = {
-    "minecraft:ruined_portal/portal_1",  "minecraft:ruined_portal/portal_2",
-    "minecraft:ruined_portal/portal_3",  "minecraft:ruined_portal/portal_4",
-    "minecraft:ruined_portal/portal_5",  "minecraft:ruined_portal/portal_6",
-    "minecraft:ruined_portal/portal_7",  "minecraft:ruined_portal/portal_8",
-    "minecraft:ruined_portal/portal_9",  "minecraft:ruined_portal/portal_10"};
-const char* const kGiantPortalTemplates[] = {
-    "minecraft:ruined_portal/giant_portal_1", "minecraft:ruined_portal/giant_portal_2",
-    "minecraft:ruined_portal/giant_portal_3"};
+    "minecraft:ruined_portal/portal_1", "minecraft:ruined_portal/portal_2",
+    "minecraft:ruined_portal/portal_3", "minecraft:ruined_portal/portal_4",
+    "minecraft:ruined_portal/portal_5", "minecraft:ruined_portal/portal_6",
+    "minecraft:ruined_portal/portal_7", "minecraft:ruined_portal/portal_8",
+    "minecraft:ruined_portal/portal_9", "minecraft:ruined_portal/portal_10"};
+const char* const kGiantPortalTemplates[] = {"minecraft:ruined_portal/giant_portal_1",
+                                             "minecraft:ruined_portal/giant_portal_2",
+                                             "minecraft:ruined_portal/giant_portal_3"};
 
 int32_t portal_random_between(WgLegacyRandom& random, int32_t min, int32_t max) {
   return min + random.next_int(max - min + 1);
@@ -1986,8 +1964,8 @@ struct PortalXZ {
   int32_t z;
 };
 
-PortalXZ portal_transform(int32_t x, int32_t z, uint32_t rotation, uint8_t mirror,
-                          int32_t pivot_x, int32_t pivot_z) {
+PortalXZ portal_transform(int32_t x, int32_t z, uint32_t rotation, uint8_t mirror, int32_t pivot_x,
+                          int32_t pivot_z) {
   if (mirror != 0)
     x = -x;
   switch (rotation & 3u) {
@@ -2039,10 +2017,9 @@ std::string mirror_front_back(std::string_view properties) {
 }
 
 bool portal_protected_block(const std::string& name) {
-  return name == "minecraft:bedrock" || name == "minecraft:spawner" ||
-         name == "minecraft:chest" || name == "minecraft:end_portal_frame" ||
-         name == "minecraft:reinforced_deepslate" || name == "minecraft:trial_spawner" ||
-         name == "minecraft:vault";
+  return name == "minecraft:bedrock" || name == "minecraft:spawner" || name == "minecraft:chest" ||
+         name == "minecraft:end_portal_frame" || name == "minecraft:reinforced_deepslate" ||
+         name == "minecraft:trial_spawner" || name == "minecraft:vault";
 }
 
 bool portal_is_stairs(const std::string& name) {
@@ -2100,10 +2077,10 @@ BlockStateKey portal_age_block(const BlockStateKey& state, float mossiness,
       out.properties.clear();
     } else {
       out.name = mossy ? "minecraft:mossy_stone_brick_stairs" : "minecraft:stone_brick_stairs";
-      const char* facing = (const char*[]){ "north", "east", "south", "west" }[random.next_int(4)];
+      const char* facing = (const char*[]){"north", "east", "south", "west"}[random.next_int(4)];
       const char* half = random.next_boolean() ? "top" : "bottom";
-      out.properties = std::string("facing=") + facing + ",half=" + half +
-                       ",shape=straight,waterlogged=false";
+      out.properties =
+          std::string("facing=") + facing + ",half=" + half + ",shape=straight,waterlogged=false";
     }
     return out;
   }
@@ -2135,7 +2112,6 @@ BlockStateKey portal_age_block(const BlockStateKey& state, float mossiness,
 }
 
 } // namespace
-
 
 namespace {
 
@@ -2191,17 +2167,18 @@ struct JFree {
 // share at least one cell; half-open comparisons would let a 1 x 1 piece sit on
 // top of another and would miss face-adjacent overlaps.
 bool jbox_intersects(const WgPieceBox& a, const WgPieceBox& b) {
-  return a.min_x <= b.max_x && b.min_x <= a.max_x && a.min_y <= b.max_y &&
-         b.min_y <= a.max_y && a.min_z <= b.max_z && b.min_z <= a.max_z;
+  return a.min_x <= b.max_x && b.min_x <= a.max_x && a.min_y <= b.max_y && b.min_y <= a.max_y &&
+         a.min_z <= b.max_z && b.min_z <= a.max_z;
 }
 
 bool jbox_inside(const WgPieceBox& outer, const WgPieceBox& inner) {
-  return inner.min_x >= outer.min_x && inner.max_x <= outer.max_x &&
-         inner.min_y >= outer.min_y && inner.max_y <= outer.max_y &&
-         inner.min_z >= outer.min_z && inner.max_z <= outer.max_z;
+  return inner.min_x >= outer.min_x && inner.max_x <= outer.max_x && inner.min_y >= outer.min_y &&
+         inner.max_y <= outer.max_y && inner.min_z >= outer.min_z && inner.max_z <= outer.max_z;
 }
 
-const char* jigsaw_string(uint16_t index) { return kWgJigsawStringTable[index]; }
+const char* jigsaw_string(uint16_t index) {
+  return kWgJigsawStringTable[index];
+}
 
 int32_t pool_index_by_name(const char* name) {
   constexpr size_t kCount = sizeof(kWgTemplatePoolNames) / sizeof(kWgTemplatePoolNames[0]);
@@ -2222,15 +2199,14 @@ const WgPoolElementRow& pool_element(uint16_t pool, uint32_t index) {
 
 const WgPoolElementPart* element_part(const WgPoolElementRow& element, uint16_t index) {
   if (element.kind != 3 || index >= element.part_count ||
-      element.part_offset + index >=
-          sizeof(kWgPoolElementParts) / sizeof(kWgPoolElementParts[0]))
+      element.part_offset + index >= sizeof(kWgPoolElementParts) / sizeof(kWgPoolElementParts[0]))
     return nullptr;
   return &kWgPoolElementParts[element.part_offset + index];
 }
 
 const WgPieceTemplate* part_template(const WgPoolElementPart& part) {
-  if (part.kind == 0 || part.template_index >=
-                            sizeof(kWgPieceTemplates) / sizeof(kWgPieceTemplates[0]))
+  if (part.kind == 0 ||
+      part.template_index >= sizeof(kWgPieceTemplates) / sizeof(kWgPieceTemplates[0]))
     return nullptr;
   return &kWgPieceTemplates[part.template_index];
 }
@@ -2240,16 +2216,16 @@ const WgPieceTemplate* element_template(const WgPoolElementRow& element) {
     const WgPoolElementPart* first = element_part(element, 0);
     return first != nullptr ? part_template(*first) : nullptr;
   }
-  if (element.kind == 0 || element.template_index >=
-                               sizeof(kWgPieceTemplates) / sizeof(kWgPieceTemplates[0]))
+  if (element.kind == 0 ||
+      element.template_index >= sizeof(kWgPieceTemplates) / sizeof(kWgPieceTemplates[0]))
     return nullptr;
   return &kWgPieceTemplates[element.template_index];
 }
 
 // `StructurePoolElement.getBoundingBox`: a single template's box, or for a
 // `ListPoolElement` the union of every non-empty part's box.
-WgPieceBox element_box(const WgPoolElementRow& element, uint32_t rotation, int32_t x,
-                       int32_t y, int32_t z) {
+WgPieceBox element_box(const WgPoolElementRow& element, uint32_t rotation, int32_t x, int32_t y,
+                       int32_t z) {
   WgPieceBox box{0, 0, 0, -1, -1, -1};
   bool first = true;
   const auto include = [&](const WgPieceTemplate& templ) {
@@ -2325,18 +2301,18 @@ std::vector<uint8_t> shuffled_rotations(WgLegacyRandom& random) {
 }
 
 std::vector<JigsawInfo> shuffled_jigsaws(const WgPieceTemplate& templ, int32_t position_x,
-                                         int32_t position_y, int32_t position_z,
-                                         uint32_t rotation, WgLegacyRandom& random) {
+                                         int32_t position_y, int32_t position_z, uint32_t rotation,
+                                         WgLegacyRandom& random) {
   std::vector<JigsawInfo> out;
   out.reserve(templ.jigsaw_count);
   for (uint32_t i = 0; i < templ.jigsaw_count; ++i) {
     const WgPieceJigsaw& jigsaw = kWgPieceJigsaws[templ.jigsaw_offset + i];
     const XZ offset = rotate_pivot(jigsaw.x, jigsaw.z, rotation, templ.pivot_x, templ.pivot_z);
-    out.push_back(JigsawInfo{position_x + offset.x, position_y + jigsaw.y,
-                             position_z + offset.z, rotate_dir(jigsaw.front, rotation),
-                             rotate_dir(jigsaw.top, rotation), jigsaw.joint, jigsaw.name,
-                             jigsaw.target, jigsaw.pool, jigsaw.final_state,
-                             jigsaw.placement_priority, jigsaw.selection_priority});
+    out.push_back(JigsawInfo{position_x + offset.x, position_y + jigsaw.y, position_z + offset.z,
+                             rotate_dir(jigsaw.front, rotation), rotate_dir(jigsaw.top, rotation),
+                             jigsaw.joint, jigsaw.name, jigsaw.target, jigsaw.pool,
+                             jigsaw.final_state, jigsaw.placement_priority,
+                             jigsaw.selection_priority});
   }
   for (size_t i = out.size(); i > 1; --i) {
     const size_t swap = static_cast<size_t>(random.next_int(static_cast<int32_t>(i)));
@@ -2349,8 +2325,7 @@ std::vector<JigsawInfo> shuffled_jigsaws(const WgPieceTemplate& templ, int32_t p
 }
 
 bool can_attach(const JigsawInfo& source, const JigsawInfo& target) {
-  return source.front == (target.front ^ 1) &&
-         (source.joint == 0 || source.top == target.top) &&
+  return source.front == (target.front ^ 1) && (source.joint == 0 || source.top == target.top) &&
          std::strcmp(jigsaw_string(source.target), jigsaw_string(target.name)) == 0;
 }
 
@@ -2378,11 +2353,6 @@ static WgJigsawStart build_jigsaw_start(int64_t seed, int32_t chunk_x, int32_t c
   if (set == nullptr || !wg_structure_is_chunk(seed, *set, chunk_x, chunk_z))
     return start;
 
-  const int32_t center_x = chunk_x * 16 + 8;
-  const int32_t center_z = chunk_z * 16 + 8;
-  const int32_t village_center_y =
-      heights.height(center_x, center_z, WgStructureHeightmap::kWorldSurface) - 1;
-
   WgLegacyRandom pick_random(0);
   seed_large_feature(pick_random, seed, chunk_x, chunk_z);
   int32_t total = 0;
@@ -2400,8 +2370,7 @@ static WgJigsawStart build_jigsaw_start(int64_t seed, int32_t chunk_x, int32_t c
     structure = wg_structure_by_name(entry.structure);
     break;
   }
-  if (structure == nullptr ||
-      !wg_structure_start_biome_is_valid(sampler, *structure, center_x, village_center_y, center_z))
+  if (structure == nullptr)
     return start;
 
   const WgJigsawConfig* config = nullptr;
@@ -2424,7 +2393,8 @@ static WgJigsawStart build_jigsaw_start(int64_t seed, int32_t chunk_x, int32_t c
   WgLegacyRandom random(0);
   seed_large_feature(random, seed, chunk_x, chunk_z);
   const uint32_t rotation = static_cast<uint32_t>(random.next_int(4));
-  const uint32_t center_choice = static_cast<uint32_t>(random.next_int(static_cast<int32_t>(start_count)));
+  const uint32_t center_choice =
+      static_cast<uint32_t>(random.next_int(static_cast<int32_t>(start_count)));
   const WgPoolElementRow& center_element = pool_element(start_pool, center_choice);
   const WgPieceTemplate* center_template = element_template(center_element);
   if (center_template == nullptr)
@@ -2445,12 +2415,18 @@ static WgJigsawStart build_jigsaw_start(int64_t seed, int32_t chunk_x, int32_t c
   const int32_t box_center_z = (center_piece.box.min_z + center_piece.box.max_z) / 2;
   const int32_t bottom_y =
       heights.height(box_center_x, box_center_z, WgStructureHeightmap::kWorldSurface);
+  // `Structure.isValidBiome` runs on the *stub* position `JigsawPlacement`
+  // returns: the centre piece box's centre, at `bottomY` (not the piece's own
+  // ground cell, which is `bottomY - 1` after the move). Testing the source
+  // chunk's centre column at `height - 1` sampled a different quart column and
+  // a different biome cell than the server's gate.
+  if (!wg_structure_start_biome_is_valid(sampler, *structure, box_center_x, bottom_y, box_center_z))
+    return start;
   const int32_t old_absolute_ground = center_piece.box.min_y + center_piece.ground_delta;
   const int32_t move_y = bottom_y - old_absolute_ground;
   center_piece.y += move_y;
   center_piece.box.min_y += move_y;
   center_piece.box.max_y += move_y;
-  const int32_t village_ground_y = bottom_y;
 
   struct Queued {
     JPiece piece;
@@ -2465,8 +2441,10 @@ static WgJigsawStart build_jigsaw_start(int64_t seed, int32_t chunk_x, int32_t c
   bounds.max_x = box_center_x + 80;
   bounds.min_z = box_center_z - 80;
   bounds.max_z = box_center_z + 80;
-  bounds.min_y = std::max(village_ground_y - 80, kWgMinY);
-  bounds.max_y = std::min(village_ground_y + 80, kWgMinY + kWgHeight - 1);
+  // `JigsawPlacement` centres the free shape on the stub's `centerY`, which is
+  // `bottomY`; the centre piece's own y is one below it.
+  bounds.min_y = std::max(bottom_y - 80, kWgMinY);
+  bounds.max_y = std::min(bottom_y + 80, kWgMinY + kWgHeight - 1);
   // `JigsawPlacement` builds its shared free shape as `join(bounds, centerBox,
   // ONLY_FIRST)` — the bounds *minus* the centre piece — then subtracts each
   // child placed through it. `JFree` stores that as obstacles. An inside
@@ -2521,9 +2499,8 @@ static WgJigsawStart build_jigsaw_start(int64_t seed, int32_t chunk_x, int32_t c
           std::strcmp(jigsaw_string(source_jigsaw.pool), "minecraft:empty") != 0)
         continue;
       const int32_t fallback_pool = kWgTemplatePools[pool].fallback;
-      if (fallback_pool < 0 ||
-          fallback_pool >= static_cast<int32_t>(sizeof(kWgTemplatePools) /
-                                                sizeof(kWgTemplatePools[0])))
+      if (fallback_pool < 0 || fallback_pool >= static_cast<int32_t>(sizeof(kWgTemplatePools) /
+                                                                     sizeof(kWgTemplatePools[0])))
         continue;
       const int32_t source_local_y = source_jigsaw.y - source_box_y;
       const int32_t target_x = source_jigsaw.x + direction_step_x(source_jigsaw.front);
@@ -2534,13 +2511,12 @@ static WgJigsawStart build_jigsaw_start(int64_t seed, int32_t chunk_x, int32_t c
       // always inside its own piece). Testing the connector cell made every
       // attachment "inside" and rejected the outpost watchtower against the
       // base plate it is supposed to sit on.
-      const bool attach_inside = jbox_inside(source_piece.box,
-                                             WgPieceBox{target_x, target_y, target_z, target_x,
-                                                        target_y, target_z});
-      const std::shared_ptr<JFree> children_free =
-          attach_inside ? source_free : source.free;
+      const bool attach_inside = jbox_inside(
+          source_piece.box, WgPieceBox{target_x, target_y, target_z, target_x, target_y, target_z});
+      const std::shared_ptr<JFree> children_free = attach_inside ? source_free : source.free;
       if (std::getenv("PLUSMC_WG_DEBUG") != nullptr)
-        std::printf("    anchor jigsaw=%d,%d,%d front=%u target=%d,%d,%d inside=%d source=%d,%d,%d..%d,%d,%d\n",
+        std::printf("    anchor jigsaw=%d,%d,%d front=%u target=%d,%d,%d inside=%d "
+                    "source=%d,%d,%d..%d,%d,%d\n",
                     source_jigsaw.x, source_jigsaw.y, source_jigsaw.z, source_jigsaw.front,
                     target_x, target_y, target_z, attach_inside ? 1 : 0, source_piece.box.min_x,
                     source_piece.box.min_y, source_piece.box.min_z, source_piece.box.max_x,
@@ -2582,8 +2558,7 @@ static WgJigsawStart build_jigsaw_start(int64_t seed, int32_t chunk_x, int32_t c
         for (uint8_t target_rotation : shuffled_rotations(random)) {
           const std::vector<JigsawInfo> target_jigsaws =
               shuffled_jigsaws(*target_template, 0, 0, 0, target_rotation, random);
-          const WgPieceBox hack_box =
-              element_box(row, target_rotation, 0, 0, 0);
+          const WgPieceBox hack_box = element_box(row, target_rotation, 0, 0, 0);
           int32_t expand_to = 0;
           if (hack_box.max_y - hack_box.min_y + 1 <= 16) {
             for (const JigsawInfo& jigsaw : target_jigsaws) {
@@ -2613,17 +2588,16 @@ static WgJigsawStart build_jigsaw_start(int64_t seed, int32_t chunk_x, int32_t c
             const int32_t raw_x = target_x - target_jigsaw.x;
             const int32_t raw_y = target_y - target_jigsaw.y;
             const int32_t raw_z = target_z - target_jigsaw.z;
-            WgPieceBox target_box =
-                element_box(row, target_rotation, raw_x, raw_y, raw_z);
+            WgPieceBox target_box = element_box(row, target_rotation, raw_x, raw_y, raw_z);
             const int32_t target_local_y = target_jigsaw.y;
-            const int32_t delta_y = source_local_y - target_local_y +
-                                    direction_step_y(source_jigsaw.front);
+            const int32_t delta_y =
+                source_local_y - target_local_y + direction_step_y(source_jigsaw.front);
             if (std::getenv("PLUSMC_WG_DEBUG") != nullptr)
-              std::printf("      try targetjig=%d,%d,%d localY=%d delta=%d rawboxY=%d srcBoxY=%d rigid=%d/%d\n",
+              std::printf("      try targetjig=%d,%d,%d localY=%d delta=%d rawboxY=%d srcBoxY=%d "
+                          "rigid=%d/%d\n",
                           target_jigsaw.x, target_jigsaw.y, target_jigsaw.z, target_local_y,
                           delta_y, target_box.min_y, source_box_y,
-                          source_piece.terrain_matching == 0 ? 1 : 0,
-                          row.projection == 0 ? 1 : 0);
+                          source_piece.terrain_matching == 0 ? 1 : 0, row.projection == 0 ? 1 : 0);
             int32_t target_box_y = 0;
             const bool source_rigid = source_piece.terrain_matching == 0;
             const bool target_rigid = row.projection == 0;
@@ -2631,9 +2605,8 @@ static WgJigsawStart build_jigsaw_start(int64_t seed, int32_t chunk_x, int32_t c
               target_box_y = source_box_y + delta_y;
             } else {
               if (source_jigsaw_base_height == std::numeric_limits<int32_t>::min())
-                source_jigsaw_base_height =
-                    heights.height(source_jigsaw.x, source_jigsaw.z,
-                                   WgStructureHeightmap::kWorldSurface);
+                source_jigsaw_base_height = heights.height(source_jigsaw.x, source_jigsaw.z,
+                                                           WgStructureHeightmap::kWorldSurface);
               target_box_y = source_jigsaw_base_height - target_local_y;
             }
             const int32_t y_offset = target_box_y - target_box.min_y;
@@ -2646,15 +2619,14 @@ static WgJigsawStart build_jigsaw_start(int64_t seed, int32_t chunk_x, int32_t c
               // bounds are inclusive, so this grows the span to max(old,
               // expandTo + 2) without adding the extra cell an off-by-one
               // `span + 1` would.
-              const int32_t new_size =
-                  std::max(expand_to + 1, target_box.max_y - target_box.min_y);
+              const int32_t new_size = std::max(expand_to + 1, target_box.max_y - target_box.min_y);
               target_box.max_y = std::max(target_box.max_y, target_box.min_y + new_size);
             }
             if (!free_contains(children_free, target_box)) {
               if (std::getenv("PLUSMC_WG_DEBUG") != nullptr) {
                 std::printf("    reject box %d,%d,%d..%d,%d,%d expand=%d inbounds=%d\n",
-                            target_box.min_x, target_box.min_y, target_box.min_z,
-                            target_box.max_x, target_box.max_y, target_box.max_z, expand_to,
+                            target_box.min_x, target_box.min_y, target_box.min_z, target_box.max_x,
+                            target_box.max_y, target_box.max_z, expand_to,
                             jbox_inside(bounds, target_box) ? 1 : 0);
                 for (const WgPieceBox& occupied : children_free->occupied)
                   std::printf("      hit=%d with %d,%d,%d..%d,%d,%d\n",
@@ -2672,16 +2644,15 @@ static WgJigsawStart build_jigsaw_start(int64_t seed, int32_t chunk_x, int32_t c
             target_piece.x = raw_x;
             target_piece.y = target_pos_y;
             target_piece.z = raw_z;
-            target_piece.ground_delta =
-                target_rigid ? source_piece.ground_delta - delta_y : 1;
+            target_piece.ground_delta = target_rigid ? source_piece.ground_delta - delta_y : 1;
             target_piece.processors = row.processor_list;
             target_piece.terrain_matching = row.projection;
             target_piece.box = target_box;
             if (std::getenv("PLUSMC_WG_DEBUG") != nullptr)
               std::printf("    accept %s rot=%u pos=%d,%d,%d box=%d,%d,%d..%d,%d,%d expand=%d\n",
                           target_template->name, target_rotation, raw_x, target_pos_y, raw_z,
-                          target_box.min_x, target_box.min_y, target_box.min_z,
-                          target_box.max_x, target_box.max_y, target_box.max_z, expand_to);
+                          target_box.min_x, target_box.min_y, target_box.min_z, target_box.max_x,
+                          target_box.max_y, target_box.max_z, expand_to);
             assembled.push_back(target_piece);
             if (source.depth + 1 <= max_depth)
               queue[source_jigsaw.placement_priority].push_back(
@@ -2707,8 +2678,8 @@ static WgJigsawStart build_jigsaw_start(int64_t seed, int32_t chunk_x, int32_t c
   start.chunk_x = chunk_x;
   start.chunk_z = chunk_z;
   start.rotation = rotation;
-  start.piece_count = static_cast<uint32_t>(
-      std::min<size_t>(assembled.size(), WgJigsawStart::kMaxPieces));
+  start.piece_count =
+      static_cast<uint32_t>(std::min<size_t>(assembled.size(), WgJigsawStart::kMaxPieces));
   for (uint32_t i = 0; i < start.piece_count; ++i) {
     const JPiece& piece = assembled[i];
     start.pieces[i].templ = piece.templ;
@@ -2735,8 +2706,7 @@ WgJigsawStart wg_outpost_start(int64_t seed, int32_t chunk_x, int32_t chunk_z,
                             "minecraft:pillager_outposts");
 }
 
-uint32_t wg_place_jigsaw(Chunk& chunk, const WgJigsawStart& start,
-                         WgStructureHeights& heights) {
+uint32_t wg_place_jigsaw(Chunk& chunk, const WgJigsawStart& start, WgStructureHeights& heights) {
   if (!start.valid)
     return 0;
   const int32_t base_x = chunk.x * 16;
@@ -2762,15 +2732,14 @@ uint32_t wg_place_jigsaw(Chunk& chunk, const WgJigsawStart& start,
           input_match = random.next_float() < rule.probability;
       } else if (rule.input_kind == 2) {
         if (std::strcmp(input, "minecraft:doors") == 0)
-          input_match = state.name.size() >= 5 &&
-                        state.name.compare(state.name.size() - 5, 5, "_door") == 0;
+          input_match =
+              state.name.size() >= 5 && state.name.compare(state.name.size() - 5, 5, "_door") == 0;
       } else {
         input_match = state.name == input;
       }
       if (!input_match)
         continue;
-      if (rule.location_kind == 1 &&
-          world_state.name != jigsaw_string(rule.location))
+      if (rule.location_kind == 1 && world_state.name != jigsaw_string(rule.location))
         continue;
       const WgState& output = kWgPieceStates[rule.output_state];
       state.name = output.name;
@@ -2795,8 +2764,8 @@ uint32_t wg_place_jigsaw(Chunk& chunk, const WgJigsawStart& start,
     if (templ.palette_count == 0)
       return;
     WgLegacyRandom palette_random(wg_mth_get_seed(piece.x, piece.y, piece.z));
-    const uint32_t palette_index = static_cast<uint32_t>(
-        palette_random.next_int(static_cast<int32_t>(templ.palette_count)));
+    const uint32_t palette_index =
+        static_cast<uint32_t>(palette_random.next_int(static_cast<int32_t>(templ.palette_count)));
     const WgPiecePalette& palette = kWgPiecePalettes[templ.palette_offset + palette_index];
     for (uint32_t i = 0; i < templ.block_count; ++i) {
       const WgPieceBlock& block = kWgPieceBlocks[templ.block_offset + i];
@@ -2809,8 +2778,8 @@ uint32_t wg_place_jigsaw(Chunk& chunk, const WgJigsawStart& start,
       // chunk differences were all `minecraft:air`).
       if (std::strcmp(palette_state.name, "minecraft:air") == 0)
         continue;
-      const XZ offset = rotate_pivot(block.x, block.z, piece.rotation, templ.pivot_x,
-                                     templ.pivot_z);
+      const XZ offset =
+          rotate_pivot(block.x, block.z, piece.rotation, templ.pivot_x, templ.pivot_z);
       const int32_t world_x = piece.x + offset.x;
       const int32_t world_z = piece.z + offset.z;
       const int32_t world_y = piece.y + block.y;
@@ -2822,9 +2791,8 @@ uint32_t wg_place_jigsaw(Chunk& chunk, const WgJigsawStart& start,
       // per-cell draw (`StructurePlaceSettings.getRandom(pos)`), so a skipped
       // cell does not move a shared stream.
       const WgPieceProcessorList* processors =
-          processor_list == 0xFFFF ||
-                  processor_list >= sizeof(kWgPieceProcessorLists) /
-                                         sizeof(kWgPieceProcessorLists[0])
+          processor_list == 0xFFFF || processor_list >= sizeof(kWgPieceProcessorLists) /
+                                                            sizeof(kWgPieceProcessorLists[0])
               ? nullptr
               : &kWgPieceProcessorLists[processor_list];
       if (processors != nullptr && processors->block_rot_integrity < 1.0f) {
@@ -2834,19 +2802,18 @@ uint32_t wg_place_jigsaw(Chunk& chunk, const WgJigsawStart& start,
       }
       if (std::strcmp(palette_state.name, "minecraft:air") == 0 &&
           std::getenv("PLUSMC_WG_DEBUG") != nullptr)
-        std::printf("AIRBLOCK templ=%s local=%d,%d,%d rot=%u pos=%d,%d,%d\n", templ.name,
-                    block.x, block.y, block.z, piece.rotation, piece.x, piece.y, piece.z);
+        std::printf("AIRBLOCK templ=%s local=%d,%d,%d rot=%u pos=%d,%d,%d\n", templ.name, block.x,
+                    block.y, block.z, piece.rotation, piece.x, piece.y, piece.z);
       if (std::strcmp(palette_state.name, "minecraft:structure_block") == 0)
         continue;
       // `GravityProcessor` snaps terrain-matching blocks to the world surface
       // with offset -1 (the heightmap answer is one past the top solid cell).
       int32_t final_y = world_y;
       if (terrain_matching != 0)
-        final_y = heights.height(world_x, world_z, WgStructureHeightmap::kWorldSurface) - 1 +
-                  block.y;
+        final_y =
+            heights.height(world_x, world_z, WgStructureHeightmap::kWorldSurface) - 1 + block.y;
       if (std::strcmp(palette_state.name, "minecraft:jigsaw") == 0) {
-        const char* final_state =
-            final_state_for(templ, block.x, block.y, block.z);
+        const char* final_state = final_state_for(templ, block.x, block.y, block.z);
         if (final_state == nullptr || std::strcmp(final_state, "minecraft:structure_void") == 0)
           continue;
         // `final_state` is `name[props]`; parse the bracket form. Vanilla's
@@ -2875,10 +2842,9 @@ uint32_t wg_place_jigsaw(Chunk& chunk, const WgJigsawStart& start,
       // processor, whatever `GravityProcessor` later does to the y, so the
       // terrain-matching and ordinary pieces read the same cell here; only
       // `final_y` above depends on `terrain_matching`.
-      BlockStateKey state = apply_rules(palette_state, processor_list, world_x, world_y,
-                                        world_z,
-                                        chunk.block_state_at(world_x - base_x, world_y,
-                                                             world_z - base_z));
+      BlockStateKey state =
+          apply_rules(palette_state, processor_list, world_x, world_y, world_z,
+                      chunk.block_state_at(world_x - base_x, world_y, world_z - base_z));
       state.properties = wg_piece_rotate_properties(state.properties, piece.rotation);
       if (final_y < kMinY || final_y >= kMinY + kHeight)
         continue;
@@ -2903,16 +2869,13 @@ uint32_t wg_place_jigsaw(Chunk& chunk, const WgJigsawStart& start,
   return changed;
 }
 
-uint32_t wg_place_village(Chunk& chunk, const WgJigsawStart& start,
-                          WgStructureHeights& heights) {
+uint32_t wg_place_village(Chunk& chunk, const WgJigsawStart& start, WgStructureHeights& heights) {
   return wg_place_jigsaw(chunk, start, heights);
 }
 
-uint32_t wg_place_outpost(Chunk& chunk, const WgJigsawStart& start,
-                          WgStructureHeights& heights) {
+uint32_t wg_place_outpost(Chunk& chunk, const WgJigsawStart& start, WgStructureHeights& heights) {
   return wg_place_jigsaw(chunk, start, heights);
 }
-
 
 WgRuinedPortalStart wg_ruined_portal_start(int64_t seed, int32_t chunk_x, int32_t chunk_z,
                                            WgStructureHeights& heights) {
@@ -2985,8 +2948,7 @@ WgRuinedPortalStart wg_ruined_portal_start(int64_t seed, int32_t chunk_x, int32_
 
   const bool giant = random.next_float() < 0.05f;
   const char* template_name =
-      giant ? kGiantPortalTemplates[random.next_int(3)]
-            : kPortalTemplates[random.next_int(10)];
+      giant ? kGiantPortalTemplates[random.next_int(3)] : kPortalTemplates[random.next_int(10)];
   const WgPieceTemplate* templ = wg_piece_template_by_name(template_name);
   if (templ == nullptr)
     return start;
@@ -2999,8 +2961,8 @@ WgRuinedPortalStart wg_ruined_portal_start(int64_t seed, int32_t chunk_x, int32_
   const int32_t base_z = chunk_z * 16;
   const int32_t y_span = templ->size_y;
   PortalXZ corner0 = portal_transform(0, 0, rotation, mirror, pivot_x, pivot_z);
-  PortalXZ corner1 = portal_transform(templ->size_x - 1, templ->size_z - 1, rotation, mirror,
-                                      pivot_x, pivot_z);
+  PortalXZ corner1 =
+      portal_transform(templ->size_x - 1, templ->size_z - 1, rotation, mirror, pivot_x, pivot_z);
   const int32_t min_x = base_x + std::min(corner0.x, corner1.x);
   const int32_t max_x = base_x + std::max(corner0.x, corner1.x);
   const int32_t min_z = base_z + std::min(corner0.z, corner1.z);
@@ -3074,7 +3036,7 @@ WgRuinedPortalStart wg_ruined_portal_start(int64_t seed, int32_t chunk_x, int32_
 }
 
 uint32_t wg_place_ruined_portal(Chunk& chunk, const WgRuinedPortalStart& start,
-                                 WgStructureHeights& heights) {
+                                WgStructureHeights& heights) {
   if (!start.valid || start.templ == nullptr)
     return 0;
   const WgPieceTemplate& templ = *start.templ;
@@ -3084,8 +3046,8 @@ uint32_t wg_place_ruined_portal(Chunk& chunk, const WgRuinedPortalStart& start,
   const int32_t base_z = chunk.z * 16;
   WgLegacyRandom random(wg_mth_get_seed(start.x, start.y, start.z));
   WgLegacyRandom palette_random(wg_mth_get_seed(start.x, start.y, start.z));
-  const uint32_t palette_index = static_cast<uint32_t>(
-      palette_random.next_int(static_cast<int32_t>(templ.palette_count)));
+  const uint32_t palette_index =
+      static_cast<uint32_t>(palette_random.next_int(static_cast<int32_t>(templ.palette_count)));
   const WgPiecePalette& palette = kWgPiecePalettes[templ.palette_offset + palette_index];
 
   struct Pending {
@@ -3098,12 +3060,12 @@ uint32_t wg_place_ruined_portal(Chunk& chunk, const WgRuinedPortalStart& start,
     const WgState& state =
         kWgPieceStates[kWgPiecePaletteStates[palette.state_offset + block.state]];
     const PortalXZ offset = portal_transform(block.x, block.z, start.rotation, start.mirror,
-                                              start.pivot_x, start.pivot_z);
+                                             start.pivot_x, start.pivot_z);
     const int32_t world_x = start.x + offset.x;
     const int32_t world_y = start.y + block.y;
     const int32_t world_z = start.z + offset.z;
-    if (world_x < base_x || world_x >= base_x + 16 || world_z < base_z ||
-        world_z >= base_z + 16 || world_y < kMinY || world_y >= kMinY + kHeight)
+    if (world_x < base_x || world_x >= base_x + 16 || world_z < base_z || world_z >= base_z + 16 ||
+        world_y < kMinY || world_y >= kMinY + kHeight)
       continue;
     if (block.marker != 0)
       continue;
@@ -3153,14 +3115,13 @@ uint32_t wg_place_ruined_portal(Chunk& chunk, const WgRuinedPortalStart& start,
     }
     // `ProtectedBlockProcessor`: a cell the feature stage may not replace is
     // dropped entirely.
-    if (portal_protected_block(chunk.block_state_at(world_x - base_x, world_y,
-                                                    world_z - base_z).name))
+    if (portal_protected_block(
+            chunk.block_state_at(world_x - base_x, world_y, world_z - base_z).name))
       continue;
     // `LavaSubmergedBlockProcessor`: a non-full block placed into lava becomes
     // lava again. The pieces' full cubes are the stone-family blocks; stairs,
     // slabs, walls, fences and bars are not.
-    const BlockStateKey current = chunk.block_state_at(world_x - base_x, world_y,
-                                                       world_z - base_z);
+    const BlockStateKey current = chunk.block_state_at(world_x - base_x, world_y, world_z - base_z);
     if (current.name == "minecraft:lava" &&
         (portal_is_stairs(key.name) || portal_is_slab(key.name) || portal_is_wall(key.name) ||
          key.name == "minecraft:iron_bars" || key.name == "minecraft:iron_chain"))
@@ -3195,15 +3156,14 @@ uint32_t wg_place_ruined_portal(Chunk& chunk, const WgRuinedPortalStart& start,
       const int32_t y = follow_ground ? surface : std::min(start.min_y, surface);
       if (std::abs(y - start.min_y) > 3)
         continue;
-      if (x < base_x || x >= base_x + 16 || z < base_z || z >= base_z + 16 ||
-          y < kMinY || y >= kMinY + kHeight)
+      if (x < base_x || x >= base_x + 16 || z < base_z || z >= base_z + 16 || y < kMinY ||
+          y >= kMinY + kHeight)
         continue;
       const BlockStateKey current = chunk.block_state_at(x - base_x, y, z - base_z);
       if (current.name == "minecraft:air" || current.name == "minecraft:obsidian" ||
           current.name == "minecraft:lava" || portal_protected_block(current.name))
         continue;
-      const BlockStateKey netherrack{
-          "minecraft:netherrack", ""};
+      const BlockStateKey netherrack{"minecraft:netherrack", ""};
       if (chunk.set_block_state(x - base_x, y, z - base_z, netherrack))
         ++changed;
       if (start.overgrown != 0 && random.next_float() < 0.5f) {
@@ -3216,14 +3176,13 @@ uint32_t wg_place_ruined_portal(Chunk& chunk, const WgRuinedPortalStart& start,
       }
       int32_t drip_y = y - 1;
       for (int32_t cap = 8; cap > 0 && random.next_float() < 0.5f; --cap) {
-        if (drip_y < kMinY || chunk.block_state_at(x - base_x, drip_y, z - base_z).name !=
-                                  "minecraft:air")
+        if (drip_y < kMinY ||
+            chunk.block_state_at(x - base_x, drip_y, z - base_z).name != "minecraft:air")
           break;
         const bool magma = start.cold == 0 && random.next_float() < 0.07f;
-        if (chunk.set_block_state(x - base_x, drip_y, z - base_z,
-                                  BlockStateKey{magma ? "minecraft:magma_block"
-                                                      : "minecraft:netherrack",
-                                                ""}))
+        if (chunk.set_block_state(
+                x - base_x, drip_y, z - base_z,
+                BlockStateKey{magma ? "minecraft:magma_block" : "minecraft:netherrack", ""}))
           ++changed;
         --drip_y;
       }
@@ -3231,7 +3190,6 @@ uint32_t wg_place_ruined_portal(Chunk& chunk, const WgRuinedPortalStart& start,
   }
   return changed;
 }
-
 
 WgOceanRuinStart wg_ocean_ruin_start(int64_t seed, int32_t chunk_x, int32_t chunk_z,
                                      WgClimateSampler& sampler, WgStructureHeights& heights) {
@@ -3328,7 +3286,7 @@ WgOceanRuinStart wg_ocean_ruin_start(int64_t seed, int32_t chunk_x, int32_t chun
 }
 
 uint32_t wg_place_ocean_ruin(Chunk& chunk, const WgOceanRuinStart& start,
-                              WgStructureHeights& heights) {
+                             WgStructureHeights& heights) {
   if (!start.valid)
     return 0;
   const int32_t base_x = chunk.x * 16;
@@ -3347,13 +3305,11 @@ uint32_t wg_place_ocean_ruin(Chunk& chunk, const WgOceanRuinStart& start,
     const WgOceanRuinPiece& piece = start.pieces[piece_index];
     if (piece.templ == nullptr || piece.templ->palette_count == 0)
       continue;
-    const int32_t y =
-        heights.height(piece.x, piece.z, WgStructureHeightmap::kOceanFloor);
+    const int32_t y = heights.height(piece.x, piece.z, WgStructureHeightmap::kOceanFloor);
     WgLegacyRandom palette_random(wg_mth_get_seed(piece.x, y, piece.z));
     const uint32_t palette_index = static_cast<uint32_t>(
         palette_random.next_int(static_cast<int32_t>(piece.templ->palette_count)));
-    const WgPiecePalette& palette =
-        kWgPiecePalettes[piece.templ->palette_offset + palette_index];
+    const WgPiecePalette& palette = kWgPiecePalettes[piece.templ->palette_offset + palette_index];
 
     std::vector<Pending> pending;
     std::vector<Marker> markers;
@@ -3369,8 +3325,7 @@ uint32_t wg_place_ocean_ruin(Chunk& chunk, const WgOceanRuinStart& start,
       if (block.marker != 0) {
         if (world_x >= base_x && world_x < base_x + 16 && world_z >= base_z &&
             world_z < base_z + 16)
-          markers.push_back(
-              Marker{world_x, world_y, world_z, kWgPieceMarkers[block.marker - 1]});
+          markers.push_back(Marker{world_x, world_y, world_z, kWgPieceMarkers[block.marker - 1]});
         continue;
       }
       if (std::strcmp(state.name, "minecraft:structure_block") == 0)
@@ -3386,8 +3341,8 @@ uint32_t wg_place_ocean_ruin(Chunk& chunk, const WgOceanRuinStart& start,
       if (rot_random.next_float() > piece.integrity)
         continue;
       std::string properties = wg_piece_rotate_properties(state.properties, piece.rotation);
-      pending.push_back(Pending{world_x, world_y, world_z,
-                                BlockStateKey{state.name, std::move(properties)}});
+      pending.push_back(
+          Pending{world_x, world_y, world_z, BlockStateKey{state.name, std::move(properties)}});
     }
 
     // `CappedProcessor` around the suspicious-block rule: shuffle every
@@ -3401,11 +3356,11 @@ uint32_t wg_place_ocean_ruin(Chunk& chunk, const WgOceanRuinStart& start,
       std::swap(order[i - 1], order[swap]);
     }
     int32_t replaced = 0;
-    const char* suspicious_name = piece.cold ? "minecraft:suspicious_gravel"
-                                             : "minecraft:suspicious_sand";
+    const char* suspicious_name =
+        piece.cold ? "minecraft:suspicious_gravel" : "minecraft:suspicious_sand";
     const char* candidate_name = piece.cold ? "minecraft:gravel" : "minecraft:sand";
     const char* archaeology = piece.cold ? "minecraft:archaeology/ocean_ruin_cold"
-                                        : "minecraft:archaeology/ocean_ruin_warm";
+                                         : "minecraft:archaeology/ocean_ruin_warm";
     for (uint32_t index : order) {
       if (replaced >= 5)
         break;
@@ -3429,10 +3384,9 @@ uint32_t wg_place_ocean_ruin(Chunk& chunk, const WgOceanRuinStart& start,
       if (marker.metadata == "chest") {
         const bool waterlogged =
             chunk.block_state_at(local_x, marker.y, local_z).name == "minecraft:water";
-        const BlockStateKey chest{
-            "minecraft:chest",
-            std::string("facing=north,type=single,waterlogged=") +
-                (waterlogged ? "true" : "false")};
+        const BlockStateKey chest{"minecraft:chest",
+                                  std::string("facing=north,type=single,waterlogged=") +
+                                      (waterlogged ? "true" : "false")};
         if (chunk.set_block_state(local_x, marker.y, local_z, chest)) {
           ++changed;
           add_chest_loot(chunk, marker.x, marker.y, marker.z,
@@ -3450,9 +3404,8 @@ uint32_t wg_place_ocean_ruin(Chunk& chunk, const WgOceanRuinStart& start,
   return changed;
 }
 
-
 uint32_t wg_place_desert_pyramid(Chunk& chunk, const WgDesertPyramidStart& start,
-                                  WgStructureHeights& heights) {
+                                 WgStructureHeights& heights) {
   (void)heights;
   if (!start.valid)
     return 0;
@@ -3669,9 +3622,8 @@ uint32_t wg_place_desert_pyramid(Chunk& chunk, const WgDesertPyramidStart& start
     const char* facing = reoriented_chest_facing(chunk, local_x, world_y, local_z);
     // `createChest` writes the reoriented state with `Level.setBlock`, after
     // the piece's palette lookup, so it must not be mirrored/rotated again.
-    writer.place_raw(BlockStateKey{"minecraft:chest",
-                                   std::string("facing=") + facing +
-                                       ",type=single,waterlogged=false"},
+    writer.place_raw(BlockStateKey{"minecraft:chest", std::string("facing=") + facing +
+                                                          ",type=single,waterlogged=false"},
                      10 + xo, -11, 10 + zo);
     if (chunk.block_state_at(local_x, world_y, local_z).name == "minecraft:chest")
       add_chest_loot(chunk, world_x, world_y, world_z, "minecraft:chests/desert_pyramid",
@@ -3721,10 +3673,14 @@ uint32_t wg_place_desert_pyramid(Chunk& chunk, const WgDesertPyramidStart& start
       for (int32_t z = cz - 2; z <= cz + 2; ++z)
         potential.emplace_back(x, y, z);
   for (const auto& [x, y, z] :
-       std::initializer_list<std::tuple<int32_t, int32_t, int32_t>>{
-           {cx + 3, cy + 1, cz}, {cx + 3, cy + 2, cz}, {cx - 3, cy + 1, cz},
-           {cx - 3, cy + 2, cz}, {cx, cy + 1, cz + 3}, {cx, cy + 2, cz + 3},
-           {cx, cy + 1, cz - 3}, {cx, cy + 2, cz - 3}})
+       std::initializer_list<std::tuple<int32_t, int32_t, int32_t>>{{cx + 3, cy + 1, cz},
+                                                                    {cx + 3, cy + 2, cz},
+                                                                    {cx - 3, cy + 1, cz},
+                                                                    {cx - 3, cy + 2, cz},
+                                                                    {cx, cy + 1, cz + 3},
+                                                                    {cx, cy + 2, cz + 3},
+                                                                    {cx, cy + 1, cz - 3},
+                                                                    {cx, cy + 2, cz - 3}})
     potential.emplace_back(x, y, z);
 
   // `placeCollapsedRoof` over x 14..18, z 11..15 at local y 0.
@@ -3757,8 +3713,7 @@ uint32_t wg_place_desert_pyramid(Chunk& chunk, const WgDesertPyramidStart& start
   const int32_t base_x = chunk.x * 16;
   const int32_t base_z = chunk.z * 16;
   const auto inside_chunk = [&](int32_t world_x, int32_t world_z) {
-    return world_x >= base_x && world_x < base_x + 16 && world_z >= base_z &&
-           world_z < base_z + 16;
+    return world_x >= base_x && world_x < base_x + 16 && world_z >= base_z && world_z < base_z + 16;
   };
   // `placeCollapsedRoof` seeds its own positional random at the first cell of
   // the 5 x 5 roof (`getWorldPos(x0, y0, z0)`), then picks one cell in it.
@@ -3768,9 +3723,8 @@ uint32_t wg_place_desert_pyramid(Chunk& chunk, const WgDesertPyramidStart& start
   WgLegacyRandom factory_source(start.world_seed);
   const int64_t positional_factory_seed = factory_source.next_long();
   const auto [roof_anchor_x, roof_anchor_z] = writer.world_xz(cx - 2, cz - 2);
-  WgLegacyRandom roof_random(
-      wg_mth_get_seed(roof_anchor_x, base_y + cy + 4, roof_anchor_z) ^
-      positional_factory_seed);
+  WgLegacyRandom roof_random(wg_mth_get_seed(roof_anchor_x, base_y + cy + 4, roof_anchor_z) ^
+                             positional_factory_seed);
   const int32_t roof_x = cx - 2 + roof_random.next_int(5);
   const int32_t roof_z = cz - 2 + roof_random.next_int(5);
   const auto [roof_world_x, roof_world_z] = writer.world_xz(roof_x, roof_z);
@@ -3788,8 +3742,7 @@ uint32_t wg_place_desert_pyramid(Chunk& chunk, const WgDesertPyramidStart& start
   std::vector<std::tuple<int32_t, int32_t, int32_t>> unique;
   unique.reserve(potential.size());
   for (const auto& local : potential) {
-    const auto [world_x, world_z] =
-        writer.world_xz(std::get<0>(local), std::get<2>(local));
+    const auto [world_x, world_z] = writer.world_xz(std::get<0>(local), std::get<2>(local));
     unique.emplace_back(world_x, base_y + std::get<1>(local), world_z);
   }
   // `Vec3i.compareTo` orders potential cells by y, then z, then x; the
@@ -3805,10 +3758,10 @@ uint32_t wg_place_desert_pyramid(Chunk& chunk, const WgDesertPyramidStart& start
             });
   unique.erase(std::unique(unique.begin(), unique.end()), unique.end());
   // `pieces.calculateBoundingBox().getCenter()`: the 21 x 15 x 21 piece box.
-  WgLegacyRandom pick_random(
-      wg_mth_get_seed((start.min_x + start.max_x) / 2, (base_y + base_y + 14) / 2,
-                      (start.min_z + start.max_z) / 2) ^
-      positional_factory_seed);
+  WgLegacyRandom pick_random(wg_mth_get_seed((start.min_x + start.max_x) / 2,
+                                             (base_y + base_y + 14) / 2,
+                                             (start.min_z + start.max_z) / 2) ^
+                             positional_factory_seed);
   for (size_t i = unique.size(); i > 1; --i) {
     const size_t swap = static_cast<size_t>(pick_random.next_int(static_cast<int32_t>(i)));
     std::swap(unique[i - 1], unique[swap]);
@@ -3822,8 +3775,7 @@ uint32_t wg_place_desert_pyramid(Chunk& chunk, const WgDesertPyramidStart& start
         continue;
       if (chunk.set_block_state(world_x - base_x, world_y, world_z - base_z,
                                 BlockStateKey{"minecraft:suspicious_sand", "dusted=0"}))
-        add_brushable_loot(chunk, world_x, world_y, world_z,
-                           "minecraft:archaeology/desert_pyramid",
+        add_brushable_loot(chunk, world_x, world_y, world_z, "minecraft:archaeology/desert_pyramid",
                            packed_block_pos(world_x, world_y, world_z));
       continue;
     }
@@ -3832,7 +3784,6 @@ uint32_t wg_place_desert_pyramid(Chunk& chunk, const WgDesertPyramidStart& start
   }
   return writer.changed();
 }
-
 
 WgShipwreckStart wg_shipwreck_start(int64_t seed, int32_t chunk_x, int32_t chunk_z,
                                     WgClimateSampler& sampler, WgStructureHeights& heights) {
@@ -4217,20 +4168,19 @@ constexpr uint8_t kMineshaftEast = 1;
 constexpr uint8_t kMineshaftSouth = 2;
 constexpr uint8_t kMineshaftWest = 3;
 
-WgPieceBox mineshaft_box(int32_t x0, int32_t y0, int32_t z0, int32_t x1, int32_t y1,
-                         int32_t z1) {
+WgPieceBox mineshaft_box(int32_t x0, int32_t y0, int32_t z0, int32_t x1, int32_t y1, int32_t z1) {
   return WgPieceBox{x0, y0, z0, x1, y1, z1};
 }
 
 bool mineshaft_box_intersects(const WgPieceBox& a, const WgPieceBox& b) {
-  return a.min_x <= b.max_x && a.max_x >= b.min_x && a.min_y <= b.max_y &&
-         a.max_y >= b.min_y && a.min_z <= b.max_z && a.max_z >= b.min_z;
+  return a.min_x <= b.max_x && a.max_x >= b.min_x && a.min_y <= b.max_y && a.max_y >= b.min_y &&
+         a.min_z <= b.max_z && a.max_z >= b.min_z;
 }
 
 bool mineshaft_has_piece_collision(const WgMineshaftStart& start, const WgPieceBox& box) {
   for (const WgMineshaftPiece& piece : start.pieces) {
-    const WgPieceBox other{piece.min_x, piece.min_y, piece.min_z, piece.max_x, piece.max_y,
-                           piece.max_z};
+    const WgPieceBox other{piece.min_x, piece.min_y, piece.min_z,
+                           piece.max_x, piece.max_y, piece.max_z};
     if (mineshaft_box_intersects(box, other))
       return true;
   }
@@ -4281,8 +4231,8 @@ public:
   }
 
 private:
-  bool create_random_piece(WgMineshaftPiece& piece, int32_t foot_x, int32_t foot_y,
-                           int32_t foot_z, uint8_t direction, int32_t depth) {
+  bool create_random_piece(WgMineshaftPiece& piece, int32_t foot_x, int32_t foot_y, int32_t foot_z,
+                           uint8_t direction, int32_t depth) {
     const int32_t selection = random.next_int(100);
     if (selection >= 80) {
       const int32_t y1 = random.next_int(4) == 0 ? 6 : 2;
@@ -4404,8 +4354,8 @@ private:
     if (!piece.has_rails)
       piece.spider_corridor = static_cast<uint8_t>(random.next_int(23) == 0);
     const bool axis_z = direction == kMineshaftNorth || direction == kMineshaftSouth;
-    piece.num_sections = static_cast<uint16_t>(
-        axis_z ? (box.max_z - box.min_z + 1) / 5 : (box.max_x - box.min_x + 1) / 5);
+    piece.num_sections = static_cast<uint16_t>(axis_z ? (box.max_z - box.min_z + 1) / 5
+                                                      : (box.max_x - box.min_x + 1) / 5);
     piece.min_x = box.min_x;
     piece.min_y = box.min_y;
     piece.min_z = box.min_z;
@@ -4438,14 +4388,14 @@ private:
         entrance = mineshaft_box(piece.min_x, piece.min_y, room_min_z, piece.max_x, piece.max_y,
                                  room_min_z + 1);
       } else if (south) {
-        entrance = mineshaft_box(piece.min_x, piece.min_y, room_max_z - 1, piece.max_x,
-                                 piece.max_y, room_max_z);
+        entrance = mineshaft_box(piece.min_x, piece.min_y, room_max_z - 1, piece.max_x, piece.max_y,
+                                 room_max_z);
       } else if (west) {
-        entrance = mineshaft_box(room_min_x, piece.min_y, piece.min_z, room_min_x + 1,
-                                 piece.max_y, piece.max_z);
+        entrance = mineshaft_box(room_min_x, piece.min_y, piece.min_z, room_min_x + 1, piece.max_y,
+                                 piece.max_z);
       } else {
-        entrance = mineshaft_box(room_max_x - 1, piece.min_y, piece.min_z, room_max_x,
-                                 piece.max_y, piece.max_z);
+        entrance = mineshaft_box(room_max_x - 1, piece.min_y, piece.min_z, room_max_x, piece.max_y,
+                                 piece.max_z);
       }
       entrances.push_back(entrance);
     };
@@ -4507,8 +4457,8 @@ private:
     switch (orientation) {
     case kMineshaftNorth:
       if (end_selection <= 1) {
-        generate_and_add(start_box, min_x, min_y - 1 + random.next_int(3), min_z - 1,
-                         orientation, depth);
+        generate_and_add(start_box, min_x, min_y - 1 + random.next_int(3), min_z - 1, orientation,
+                         depth);
       } else if (end_selection == 2) {
         generate_and_add(start_box, min_x - 1, min_y - 1 + random.next_int(3), min_z,
                          kMineshaftWest, depth);
@@ -4519,8 +4469,8 @@ private:
       break;
     case kMineshaftSouth:
       if (end_selection <= 1) {
-        generate_and_add(start_box, min_x, min_y - 1 + random.next_int(3), max_z + 1,
-                         orientation, depth);
+        generate_and_add(start_box, min_x, min_y - 1 + random.next_int(3), max_z + 1, orientation,
+                         depth);
       } else if (end_selection == 2) {
         generate_and_add(start_box, min_x - 1, min_y - 1 + random.next_int(3), max_z - 3,
                          kMineshaftWest, depth);
@@ -4531,8 +4481,8 @@ private:
       break;
     case kMineshaftWest:
       if (end_selection <= 1) {
-        generate_and_add(start_box, min_x - 1, min_y - 1 + random.next_int(3), min_z,
-                         orientation, depth);
+        generate_and_add(start_box, min_x - 1, min_y - 1 + random.next_int(3), min_z, orientation,
+                         depth);
       } else if (end_selection == 2) {
         generate_and_add(start_box, min_x, min_y - 1 + random.next_int(3), min_z - 1,
                          kMineshaftNorth, depth);
@@ -4543,8 +4493,8 @@ private:
       break;
     default:
       if (end_selection <= 1) {
-        generate_and_add(start_box, max_x + 1, min_y - 1 + random.next_int(3), min_z,
-                         orientation, depth);
+        generate_and_add(start_box, max_x + 1, min_y - 1 + random.next_int(3), min_z, orientation,
+                         depth);
       } else if (end_selection == 2) {
         generate_and_add(start_box, max_x - 3, min_y - 1 + random.next_int(3), min_z - 1,
                          kMineshaftNorth, depth);
@@ -4630,12 +4580,10 @@ private:
                        depth);
       break;
     case kMineshaftWest:
-      generate_and_add(start_box, piece.min_x - 1, piece.min_y, piece.min_z, kMineshaftWest,
-                       depth);
+      generate_and_add(start_box, piece.min_x - 1, piece.min_y, piece.min_z, kMineshaftWest, depth);
       break;
     default:
-      generate_and_add(start_box, piece.max_x + 1, piece.min_y, piece.min_z, kMineshaftEast,
-                       depth);
+      generate_and_add(start_box, piece.max_x + 1, piece.min_y, piece.min_z, kMineshaftEast, depth);
       break;
     }
   }
@@ -4688,15 +4636,10 @@ struct WgMineshaftChest {
 
 class MineshaftWriter {
 public:
-  MineshaftWriter(Chunk& chunk_in, const WgMineshaftPiece& piece_in,
-                  WgStructureHeights& heights_in, WgClimateSampler& sampler_in,
-                  std::vector<WgMineshaftChest>& chests_in)
-      : chunk(chunk_in),
-        piece(piece_in),
-        heights(heights_in),
-        sampler(sampler_in),
-        chests(chests_in),
-        random(wg_mth_get_seed(piece_in.min_x, piece_in.min_y, piece_in.min_z)) {
+  MineshaftWriter(Chunk& chunk_in, const WgMineshaftPiece& piece_in, WgStructureHeights& heights_in,
+                  WgClimateSampler& sampler_in, std::vector<WgMineshaftChest>& chests_in)
+      : chunk(chunk_in), piece(piece_in), heights(heights_in), sampler(sampler_in),
+        chests(chests_in), random(wg_mth_get_seed(piece_in.min_x, piece_in.min_y, piece_in.min_z)) {
     // `StructureStart.placeInChunk` passes the chunk's writable area, not the
     // piece's own box. `placeBlock`/`getBlock` are therefore free to touch any
     // cell of the target chunk — the corridor's floor is one cell below its
@@ -4724,7 +4667,9 @@ public:
     }
   }
 
-  uint32_t changed() const { return changed_; }
+  uint32_t changed() const {
+    return changed_;
+  }
 
 private:
   bool oriented() const {
@@ -4732,7 +4677,9 @@ private:
            piece.kind == WgMineshaftPieceKind::kStairs;
   }
 
-  bool identity_piece() const { return !oriented(); }
+  bool identity_piece() const {
+    return !oriented();
+  }
 
   void world_xz(int32_t local_x, int32_t local_z, int32_t& world_x, int32_t& world_z) const {
     if (identity_piece()) {
@@ -4803,8 +4750,8 @@ private:
   }
 
   bool can_replace(const BlockStateKey& state) const {
-    return state.name != planks().name && state.name != log().name &&
-           state.name != fence().name && state.name != "minecraft:iron_chain";
+    return state.name != planks().name && state.name != log().name && state.name != fence().name &&
+           state.name != "minecraft:iron_chain";
   }
 
   uint32_t set_world_block(int32_t world_x, int32_t world_y, int32_t world_z,
@@ -4818,8 +4765,7 @@ private:
     return chunk.set_block_state(local_x, world_y, local_z, state) ? 1u : 0u;
   }
 
-  void place_block(const BlockStateKey& state, int32_t local_x, int32_t local_y,
-                   int32_t local_z) {
+  void place_block(const BlockStateKey& state, int32_t local_x, int32_t local_y, int32_t local_z) {
     int32_t world_x = 0;
     int32_t world_z = 0;
     world_xz(local_x, local_z, world_x, world_z);
@@ -4829,8 +4775,7 @@ private:
     changed_ += set_world_block(world_x, wy, world_z, transform(state));
   }
 
-  void place_raw(const BlockStateKey& state, int32_t local_x, int32_t local_y,
-                 int32_t local_z) {
+  void place_raw(const BlockStateKey& state, int32_t local_x, int32_t local_y, int32_t local_z) {
     int32_t world_x = 0;
     int32_t world_z = 0;
     world_xz(local_x, local_z, world_x, world_z);
@@ -4838,15 +4783,13 @@ private:
   }
 
   void generate_box(int32_t x0, int32_t y0, int32_t z0, int32_t x1, int32_t y1, int32_t z1,
-                    const BlockStateKey& edge, const BlockStateKey& fill,
-                    bool skip_air = false) {
+                    const BlockStateKey& edge, const BlockStateKey& fill, bool skip_air = false) {
     for (int32_t y = y0; y <= y1; ++y)
       for (int32_t x = x0; x <= x1; ++x)
         for (int32_t z = z0; z <= z1; ++z) {
           if (skip_air && is_air_state(get_block(x, y, z)))
             continue;
-          const bool is_edge =
-              y == y0 || y == y1 || x == x0 || x == x1 || z == z0 || z == z1;
+          const bool is_edge = y == y0 || y == y1 || x == x0 || x == x1 || z == z0 || z == z1;
           place_block(is_edge ? edge : fill, x, y, z);
         }
   }
@@ -4863,8 +4806,7 @@ private:
             continue;
           if (has_to_be_inside && !is_interior(x, y, z))
             continue;
-          const bool is_edge =
-              y == y0 || y == y1 || x == x0 || x == x1 || z == z0 || z == z1;
+          const bool is_edge = y == y0 || y == y1 || x == x0 || x == x1 || z == z0 || z == z1;
           place_block(is_edge ? edge : fill, x, y, z);
         }
   }
@@ -4885,11 +4827,9 @@ private:
     for (int32_t y = y0; y <= y1; ++y) {
       const float normalized_y = static_cast<float>(y - y0) / diag_y;
       for (int32_t x = x0; x <= x1; ++x) {
-        const float normalized_x =
-            (static_cast<float>(x) - center_x) / (diag_x * 0.5f);
+        const float normalized_x = (static_cast<float>(x) - center_x) / (diag_x * 0.5f);
         for (int32_t z = z0; z <= z1; ++z) {
-          const float normalized_z =
-              (static_cast<float>(z) - center_z) / (diag_z * 0.5f);
+          const float normalized_z = (static_cast<float>(z) - center_z) / (diag_z * 0.5f);
           if (skip_air && is_air_state(get_block(x, y, z)))
             continue;
           const float dist = normalized_x * normalized_x + normalized_y * normalized_y +
@@ -4962,8 +4902,8 @@ private:
       generate_box(entrance.min_x, entrance.max_y - 2, entrance.min_z, entrance.max_x,
                    entrance.max_y, entrance.max_z, cave_air(), cave_air());
     }
-    generate_upper_half_sphere(piece.min_x, piece.min_y + 4, piece.min_z, piece.max_x,
-                               piece.max_y, piece.max_z, cave_air(), false);
+    generate_upper_half_sphere(piece.min_x, piece.min_y + 4, piece.min_z, piece.max_x, piece.max_y,
+                               piece.max_z, cave_air(), false);
     return changed_;
   }
 
@@ -4971,10 +4911,10 @@ private:
     if (is_invalid_location())
       return changed_;
     if (piece.two_floored) {
-      generate_box(piece.min_x + 1, piece.min_y, piece.min_z, piece.max_x - 1,
-                   piece.min_y + 3 - 1, piece.max_z, cave_air(), cave_air());
-      generate_box(piece.min_x, piece.min_y, piece.min_z + 1, piece.max_x,
-                   piece.min_y + 3 - 1, piece.max_z - 1, cave_air(), cave_air());
+      generate_box(piece.min_x + 1, piece.min_y, piece.min_z, piece.max_x - 1, piece.min_y + 3 - 1,
+                   piece.max_z, cave_air(), cave_air());
+      generate_box(piece.min_x, piece.min_y, piece.min_z + 1, piece.max_x, piece.min_y + 3 - 1,
+                   piece.max_z - 1, cave_air(), cave_air());
       generate_box(piece.min_x + 1, piece.max_y - 2, piece.min_z, piece.max_x - 1, piece.max_y,
                    piece.max_z, cave_air(), cave_air());
       generate_box(piece.min_x, piece.max_y - 2, piece.min_z + 1, piece.max_x, piece.max_y,
@@ -5178,8 +5118,8 @@ private:
     }
   }
 
-  void fill_column_between(const BlockStateKey& state, int32_t world_x, int32_t bottom,
-                           int32_t top, int32_t world_z) {
+  void fill_column_between(const BlockStateKey& state, int32_t world_x, int32_t bottom, int32_t top,
+                           int32_t world_z) {
     for (int32_t y = bottom; y < top; ++y)
       changed_ += set_world_block(world_x, y, world_z, state);
   }
@@ -5225,7 +5165,9 @@ private:
                                                    {"SpawnData", std::move(spawn_data)}}));
   }
 
-  BlockStateKey cave_air() const { return BlockStateKey{"minecraft:cave_air", ""}; }
+  BlockStateKey cave_air() const {
+    return BlockStateKey{"minecraft:cave_air", ""};
+  }
   BlockStateKey planks() const {
     return BlockStateKey{piece.type == 1 ? "minecraft:dark_oak_planks" : "minecraft:oak_planks",
                          ""};
@@ -5246,8 +5188,12 @@ private:
     return BlockStateKey{fence().name,
                          "east=true,north=false,south=false,waterlogged=false,west=false"};
   }
-  static BlockStateKey cobweb() { return BlockStateKey{"minecraft:cobweb", ""}; }
-  static BlockStateKey spawner() { return BlockStateKey{"minecraft:spawner", ""}; }
+  static BlockStateKey cobweb() {
+    return BlockStateKey{"minecraft:cobweb", ""};
+  }
+  static BlockStateKey spawner() {
+    return BlockStateKey{"minecraft:spawner", ""};
+  }
   static BlockStateKey iron_chain() {
     return BlockStateKey{"minecraft:iron_chain", "axis=y,waterlogged=false"};
   }
@@ -5265,11 +5211,16 @@ private:
   }
 
   static bool is_falling_block(const std::string& name) {
-    static constexpr const char* kFalling[] = {
-        "minecraft:sand",          "minecraft:red_sand",      "minecraft:gravel",
-        "minecraft:suspicious_sand", "minecraft:suspicious_gravel", "minecraft:anvil",
-        "minecraft:chipped_anvil", "minecraft:damaged_anvil", "minecraft:pointed_dripstone",
-        "minecraft:scaffolding"};
+    static constexpr const char* kFalling[] = {"minecraft:sand",
+                                               "minecraft:red_sand",
+                                               "minecraft:gravel",
+                                               "minecraft:suspicious_sand",
+                                               "minecraft:suspicious_gravel",
+                                               "minecraft:anvil",
+                                               "minecraft:chipped_anvil",
+                                               "minecraft:damaged_anvil",
+                                               "minecraft:pointed_dripstone",
+                                               "minecraft:scaffolding"};
     for (const char* falling : kFalling)
       if (name == falling)
         return true;
@@ -5349,8 +5300,8 @@ WgMineshaftStart wg_mineshaft_start(int64_t seed, int32_t chunk_x, int32_t chunk
     room.max_x = west + 7 + context.next_int(6);
     room.max_y = 54 + context.next_int(6);
     room.max_z = north + 7 + context.next_int(6);
-    const WgPieceBox room_box{room.min_x, room.min_y, room.min_z, room.max_x, room.max_y,
-                              room.max_z};
+    const WgPieceBox room_box{room.min_x, room.min_y, room.min_z,
+                              room.max_x, room.max_y, room.max_z};
     MineshaftAssembler assembler(candidate, context, candidate.type);
     const int32_t room_index = assembler.add_piece(room);
     assembler.add_children(room_index, room_box);
@@ -5376,9 +5327,7 @@ WgMineshaftStart wg_mineshaft_start(int64_t seed, int32_t chunk_x, int32_t chunk
       const int32_t center_z = min_z + (max_z - min_z + 1) / 2;
       const int32_t surface =
           heights.height(center_x, center_z, WgStructureHeightmap::kWorldSurface);
-      const int32_t target = surface <= 63
-                                 ? 63
-                                 : 63 + context.next_int(surface - 63 + 1);
+      const int32_t target = surface <= 63 ? 63 : 63 + context.next_int(surface - 63 + 1);
       dy = target - center_y;
       mineshaft_offset_pieces(candidate, dy);
     } else {
@@ -5409,8 +5358,8 @@ WgMineshaftStart wg_mineshaft_start(int64_t seed, int32_t chunk_x, int32_t chunk
     candidate.max_y = max_y;
     candidate.max_z = max_z;
 
-    if (wg_structure_start_biome_is_valid(sampler, *structure, candidate.start_x,
-                                          candidate.start_y, candidate.start_z)) {
+    if (wg_structure_start_biome_is_valid(sampler, *structure, candidate.start_x, candidate.start_y,
+                                          candidate.start_z)) {
       candidate.valid = true;
       return candidate;
     }
@@ -5424,7 +5373,7 @@ WgMineshaftStart wg_mineshaft_start(int64_t seed, int32_t chunk_x, int32_t chunk
 }
 
 uint32_t wg_place_mineshaft(Chunk& chunk, const WgMineshaftStart& start,
-                             WgStructureHeights& heights, WgClimateSampler& sampler) {
+                            WgStructureHeights& heights, WgClimateSampler& sampler) {
   if (!start.valid)
     return 0;
   uint32_t changed = 0;
@@ -5448,8 +5397,8 @@ uint32_t wg_place_mineshaft(Chunk& chunk, const WgMineshaftStart& start,
     if (local_x < 0 || local_x >= 16 || local_z < 0 || local_z >= 16)
       continue;
     const char* facing = reoriented_chest_facing(chunk, local_x, chest.y, local_z);
-    const BlockStateKey state{"minecraft:chest", std::string("facing=") + facing +
-                                                  ",type=single,waterlogged=false"};
+    const BlockStateKey state{"minecraft:chest",
+                              std::string("facing=") + facing + ",type=single,waterlogged=false"};
     if (chunk.block_state_at(local_x, chest.y, local_z) != state &&
         chunk.set_block_state(local_x, chest.y, local_z, state))
       ++changed;
@@ -5565,11 +5514,13 @@ WgPieceBox stronghold_start_box(int32_t west, int32_t north, uint8_t direction) 
 }
 
 bool stronghold_intersects(const WgPieceBox& a, const WgPieceBox& b) {
-  return a.max_x >= b.min_x && a.min_x <= b.max_x && a.max_z >= b.min_z &&
-         a.min_z <= b.max_z && a.max_y >= b.min_y && a.min_y <= b.max_y;
+  return a.max_x >= b.min_x && a.min_x <= b.max_x && a.max_z >= b.min_z && a.min_z <= b.max_z &&
+         a.max_y >= b.min_y && a.min_y <= b.max_y;
 }
 
-bool stronghold_box_ok(const WgPieceBox& box) { return box.min_y > kStrongholdLowestY; }
+bool stronghold_box_ok(const WgPieceBox& box) {
+  return box.min_y > kStrongholdLowestY;
+}
 
 WgPieceBox stronghold_piece_box(const WgStrongholdPiece& piece) {
   return WgPieceBox{piece.min_x, piece.min_y, piece.min_z, piece.max_x, piece.max_y, piece.max_z};
@@ -5769,8 +5720,7 @@ struct StrongholdAssembler {
           stronghold_orient_box(foot_x, foot_y, foot_z, -1, -1, 0, 5, 5, depth, direction);
       if (stronghold_intersects(collision_box, short_box))
         continue;
-      out = stronghold_orient_box(foot_x, foot_y, foot_z, -1, -1, 0, 5, 5, depth + 1,
-                                  direction);
+      out = stronghold_orient_box(foot_x, foot_y, foot_z, -1, -1, 0, 5, 5, depth + 1, direction);
       return true;
     }
     return false;
@@ -5778,8 +5728,7 @@ struct StrongholdAssembler {
 
   // `StrongholdPieces.generatePieceFromSmallDoor`.
   bool generate_piece_from_small_door(int32_t foot_x, int32_t foot_y, int32_t foot_z,
-                                      uint8_t direction, int32_t depth,
-                                      WgStrongholdPiece& out) {
+                                      uint8_t direction, int32_t depth, WgStrongholdPiece& out) {
     if (!update_piece_weight())
       return false;
     if (imposed_piece >= 0) {
@@ -5814,8 +5763,7 @@ struct StrongholdAssembler {
         continue;
     }
     WgPieceBox filler_box;
-    if (!find_filler_box(foot_x, foot_y, foot_z, direction, filler_box) ||
-        filler_box.min_y <= 1)
+    if (!find_filler_box(foot_x, foot_y, foot_z, direction, filler_box) || filler_box.min_y <= 1)
       return false;
     out = WgStrongholdPiece{};
     out.kind = WgStrongholdPieceKind::kFillerCorridor;
@@ -6188,8 +6136,8 @@ XZ monument_world_xz(const WgPieceBox& box, uint8_t direction, int32_t local_x, 
 }
 
 WgPieceBox monument_from_corners(XZ a, int32_t ay, XZ b, int32_t by) {
-  return WgPieceBox{std::min(a.x, b.x), std::min(ay, by), std::min(a.z, b.z), std::max(a.x, b.x),
-                    std::max(ay, by), std::max(a.z, b.z)};
+  return WgPieceBox{std::min(a.x, b.x), std::min(ay, by), std::min(a.z, b.z),
+                    std::max(a.x, b.x), std::max(ay, by), std::max(a.z, b.z)};
 }
 
 XZ monument_world_pos(const WgPieceBox& building, uint8_t direction, int32_t local_x,
@@ -6257,10 +6205,12 @@ void monument_move_box(WgPieceBox& box, int32_t dx, int32_t dy, int32_t dz) {
 // `getBiomesWithin` fail the start.
 bool monument_surrounding_biome(const char* biome) {
   static constexpr const char* kSurrounding[] = {
-      "minecraft:deep_frozen_ocean", "minecraft:deep_cold_ocean", "minecraft:deep_ocean",
-      "minecraft:deep_lukewarm_ocean", "minecraft:frozen_ocean",     "minecraft:ocean",
-      "minecraft:cold_ocean",        "minecraft:lukewarm_ocean",   "minecraft:warm_ocean",
-      "minecraft:river",             "minecraft:frozen_river",
+      "minecraft:deep_frozen_ocean", "minecraft:deep_cold_ocean",
+      "minecraft:deep_ocean",        "minecraft:deep_lukewarm_ocean",
+      "minecraft:frozen_ocean",      "minecraft:ocean",
+      "minecraft:cold_ocean",        "minecraft:lukewarm_ocean",
+      "minecraft:warm_ocean",        "minecraft:river",
+      "minecraft:frozen_river",
   };
   for (const char* name : kSurrounding)
     if (std::strcmp(biome, name) == 0)
@@ -6411,8 +6361,7 @@ WgOceanMonumentStart wg_ocean_monument_start(int64_t seed, int32_t chunk_x, int3
   MonumentRoomSlot& core = slots[static_cast<size_t>(core_index)];
   core.claimed = 1;
   auto claim_from = [&slots](MonumentRoomSlot& room, int32_t direction) -> MonumentRoomSlot& {
-    return slots[static_cast<size_t>(
-        monument_slot_for_index(slots, room.connections[direction]))];
+    return slots[static_cast<size_t>(monument_slot_for_index(slots, room.connections[direction]))];
   };
   MonumentRoomSlot& core_east = claim_from(core, kMonumentEast);
   core_east.claimed = 1;
@@ -6521,16 +6470,16 @@ WgOceanMonumentStart wg_ocean_monument_start(int64_t seed, int32_t chunk_x, int3
     if (!made && monument_open(room, kMonumentEast) && !conn(kMonumentEast).claimed &&
         monument_open(room, kMonumentUp) && !conn(kMonumentUp).claimed) {
       const MonumentRoomSlot& east = conn(kMonumentEast);
-      if (monument_open(east, kMonumentUp) && !slots[static_cast<size_t>(monument_slot_for_index(
-                                                         slots, east.connections[kMonumentUp]))]
-                                                 .claimed) {
+      if (monument_open(east, kMonumentUp) &&
+          !slots[static_cast<size_t>(monument_slot_for_index(slots, east.connections[kMonumentUp]))]
+               .claimed) {
         slots[static_cast<size_t>(slot_index)].claimed = 1;
         slots[static_cast<size_t>(monument_slot_for_index(slots, room.connections[kMonumentEast]))]
             .claimed = 1;
         slots[static_cast<size_t>(monument_slot_for_index(slots, room.connections[kMonumentUp]))]
             .claimed = 1;
-        slots[static_cast<size_t>(monument_slot_for_index(
-            slots, conn(kMonumentEast).connections[kMonumentUp]))]
+        slots[static_cast<size_t>(
+                  monument_slot_for_index(slots, conn(kMonumentEast).connections[kMonumentUp]))]
             .claimed = 1;
         add_room_piece(WgOceanMonumentPieceKind::kDoubleXY, room, 2, 2, 1);
         made = true;
@@ -6541,15 +6490,15 @@ WgOceanMonumentStart wg_ocean_monument_start(int64_t seed, int32_t chunk_x, int3
         monument_open(room, kMonumentUp) && !conn(kMonumentUp).claimed) {
       const MonumentRoomSlot& north = conn(kMonumentNorth);
       if (monument_open(north, kMonumentUp) && !slots[static_cast<size_t>(monument_slot_for_index(
-                                                           slots, north.connections[kMonumentUp]))]
-                                                   .claimed) {
+                                                          slots, north.connections[kMonumentUp]))]
+                                                    .claimed) {
         slots[static_cast<size_t>(slot_index)].claimed = 1;
         slots[static_cast<size_t>(monument_slot_for_index(slots, room.connections[kMonumentNorth]))]
             .claimed = 1;
         slots[static_cast<size_t>(monument_slot_for_index(slots, room.connections[kMonumentUp]))]
             .claimed = 1;
-        slots[static_cast<size_t>(monument_slot_for_index(
-            slots, conn(kMonumentNorth).connections[kMonumentUp]))]
+        slots[static_cast<size_t>(
+                  monument_slot_for_index(slots, conn(kMonumentNorth).connections[kMonumentUp]))]
             .claimed = 1;
         add_room_piece(WgOceanMonumentPieceKind::kDoubleYZ, room, 1, 2, 2);
         made = true;
@@ -6619,9 +6568,8 @@ WgOceanMonumentStart wg_ocean_monument_start(int64_t seed, int32_t chunk_x, int3
       monument_from_corners(wing_a0, building_box.min_y + 1, wing_a1, building_box.min_y + 8);
   const WgPieceBox wing_b =
       monument_from_corners(wing_b0, building_box.min_y + 1, wing_b1, building_box.min_y + 8);
-  const WgPieceBox penthouse =
-      monument_from_corners(penthouse0, building_box.min_y + 13, penthouse1,
-                            building_box.min_y + 17);
+  const WgPieceBox penthouse = monument_from_corners(penthouse0, building_box.min_y + 13,
+                                                     penthouse1, building_box.min_y + 17);
   const int32_t wing_random = random.next_int();
   WgOceanMonumentPiece first_wing;
   first_wing.kind = WgOceanMonumentPieceKind::kWing;
@@ -6670,10 +6618,10 @@ void stronghold_generate_small_door(ScatteredWriter& writer, WgLegacyRandom& ran
                                     int32_t foot_z) {
   const BlockStateKey cave_air{"minecraft:cave_air", ""};
   const BlockStateKey stone_bricks{"minecraft:stone_bricks", ""};
-  const BlockStateKey oak_door_lower{
-      "minecraft:oak_door", "facing=north,half=lower,hinge=left,open=false,powered=false"};
-  const BlockStateKey oak_door_upper{
-      "minecraft:oak_door", "facing=north,half=upper,hinge=left,open=false,powered=false"};
+  const BlockStateKey oak_door_lower{"minecraft:oak_door",
+                                     "facing=north,half=lower,hinge=left,open=false,powered=false"};
+  const BlockStateKey oak_door_upper{"minecraft:oak_door",
+                                     "facing=north,half=upper,hinge=left,open=false,powered=false"};
   const BlockStateKey iron_door_lower{
       "minecraft:iron_door", "facing=north,half=lower,hinge=left,open=false,powered=false"};
   const BlockStateKey iron_door_upper{
@@ -6722,12 +6670,12 @@ void stronghold_generate_small_door(ScatteredWriter& writer, WgLegacyRandom& ran
     writer.place_public(stone_bricks, foot_x + 2, foot_y, foot_z);
     writer.place_public(iron_door_lower, foot_x + 1, foot_y, foot_z);
     writer.place_public(iron_door_upper, foot_x + 1, foot_y + 1, foot_z);
-    writer.place_public(BlockStateKey{"minecraft:stone_button",
-                                      "face=wall,facing=north,powered=false"},
-                        foot_x + 2, foot_y + 1, foot_z + 1);
-    writer.place_public(BlockStateKey{"minecraft:stone_button",
-                                      "face=wall,facing=south,powered=false"},
-                        foot_x + 2, foot_y + 1, foot_z - 1);
+    writer.place_public(
+        BlockStateKey{"minecraft:stone_button", "face=wall,facing=north,powered=false"}, foot_x + 2,
+        foot_y + 1, foot_z + 1);
+    writer.place_public(
+        BlockStateKey{"minecraft:stone_button", "face=wall,facing=south,powered=false"}, foot_x + 2,
+        foot_y + 1, foot_z - 1);
     break;
   }
   }
@@ -6738,9 +6686,9 @@ BlockStateKey stronghold_wall_torch(const char* facing) {
 }
 
 BlockStateKey stronghold_slab(bool double_slab) {
-  return BlockStateKey{"minecraft:smooth_stone_slab",
-                       double_slab ? "type=double,waterlogged=false"
-                                   : "type=bottom,waterlogged=false"};
+  return BlockStateKey{"minecraft:smooth_stone_slab", double_slab
+                                                          ? "type=double,waterlogged=false"
+                                                          : "type=bottom,waterlogged=false"};
 }
 
 BlockStateKey stronghold_stone_brick_slab() {
@@ -6792,16 +6740,20 @@ struct StrongholdWriter {
   uint32_t placed = 0;
 
   StrongholdWriter(Chunk& chunk_in, const WgStrongholdPiece& piece_in, int64_t world_seed_in)
-      : chunk(chunk_in),
-        piece(piece_in),
-        world_seed(world_seed_in),
+      : chunk(chunk_in), piece(piece_in), world_seed(world_seed_in),
         writer(chunk_in, piece_in.direction, piece_in.min_x, piece_in.max_x, piece_in.min_z,
                piece_in.max_z, piece_in.min_y),
         random(wg_mth_get_seed(piece_in.min_x, piece_in.min_y, piece_in.min_z)) {}
 
-  BlockStateKey air() const { return BlockStateKey{"minecraft:cave_air", ""}; }
-  BlockStateKey stone_bricks() const { return BlockStateKey{"minecraft:stone_bricks", ""}; }
-  BlockStateKey stone_brick_slab() const { return stronghold_stone_brick_slab(); }
+  BlockStateKey air() const {
+    return BlockStateKey{"minecraft:cave_air", ""};
+  }
+  BlockStateKey stone_bricks() const {
+    return BlockStateKey{"minecraft:stone_bricks", ""};
+  }
+  BlockStateKey stone_brick_slab() const {
+    return stronghold_stone_brick_slab();
+  }
 
   void door(uint8_t type, int32_t x, int32_t y, int32_t z) {
     stronghold_generate_small_door(writer, random, type, x, y, z);
@@ -6811,8 +6763,7 @@ struct StrongholdWriter {
     const auto [world_x, world_z] = writer.world_xz(local_x, local_z);
     const int32_t base_x = chunk.x * 16;
     const int32_t base_z = chunk.z * 16;
-    if (world_x < base_x || world_x >= base_x + 16 || world_z < base_z ||
-        world_z >= base_z + 16)
+    if (world_x < base_x || world_x >= base_x + 16 || world_z < base_z || world_z >= base_z + 16)
       return;
     if (chunk.block_state_at(world_x - base_x, piece.min_y + local_y, world_z - base_z).name ==
         "minecraft:chest")
@@ -6823,10 +6774,9 @@ struct StrongholdWriter {
     (void)random.next_long();
     const char* facing =
         reoriented_chest_facing(chunk, world_x - base_x, piece.min_y + local_y, world_z - base_z);
-    writer.place_raw(
-        BlockStateKey{"minecraft:chest",
-                      std::string("facing=") + facing + ",type=single,waterlogged=false"},
-        local_x, local_y, local_z);
+    writer.place_raw(BlockStateKey{"minecraft:chest", std::string("facing=") + facing +
+                                                          ",type=single,waterlogged=false"},
+                     local_x, local_y, local_z);
     if (chunk.block_state_at(world_x - base_x, piece.min_y + local_y, world_z - base_z).name ==
         "minecraft:chest")
       add_chest_loot(chunk, world_x, piece.min_y + local_y, world_z, table, world_seed);
@@ -6836,8 +6786,7 @@ struct StrongholdWriter {
     const auto [world_x, world_z] = writer.world_xz(local_x, local_z);
     const int32_t base_x = chunk.x * 16;
     const int32_t base_z = chunk.z * 16;
-    if (world_x < base_x || world_x >= base_x + 16 || world_z < base_z ||
-        world_z >= base_z + 16)
+    if (world_x < base_x || world_x >= base_x + 16 || world_z < base_z || world_z >= base_z + 16)
       return;
     writer.place_raw(BlockStateKey{"minecraft:spawner", ""}, local_x, local_y, local_z);
     if (chunk.block_state_at(world_x - base_x, piece.min_y + local_y, world_z - base_z).name !=
@@ -6847,17 +6796,16 @@ struct StrongholdWriter {
       if (block_entity_matches(be, world_x, piece.min_y + local_y, world_z))
         return;
     using namespace nbt;
-    nbt::Value entity = make_compound(std::vector<std::pair<std::string, Value>>{
-        {"id", make_string("minecraft:silverfish")}});
+    nbt::Value entity = make_compound(
+        std::vector<std::pair<std::string, Value>>{{"id", make_string("minecraft:silverfish")}});
     nbt::Value spawn_data =
         make_compound(std::vector<std::pair<std::string, Value>>{{"entity", std::move(entity)}});
     chunk.block_entities.push_back(make_compound(
-        std::vector<std::pair<std::string, Value>>{
-            {"id", make_string("minecraft:spawner")},
-            {"x", make_int(world_x)},
-            {"y", make_int(piece.min_y + local_y)},
-            {"z", make_int(world_z)},
-            {"SpawnData", std::move(spawn_data)}}));
+        std::vector<std::pair<std::string, Value>>{{"id", make_string("minecraft:spawner")},
+                                                   {"x", make_int(world_x)},
+                                                   {"y", make_int(piece.min_y + local_y)},
+                                                   {"z", make_int(world_z)},
+                                                   {"SpawnData", std::move(spawn_data)}}));
   }
 
   void straight() {
@@ -6894,10 +6842,10 @@ struct StrongholdWriter {
     }
     writer.place_public(stronghold_bars(true, true, false, false), 4, 3, 2);
     writer.place_public(stronghold_bars(true, true, false, false), 4, 3, 8);
-    const BlockStateKey door_bottom{
-        "minecraft:iron_door", "facing=west,half=lower,hinge=left,open=false,powered=false"};
-    const BlockStateKey door_top{
-        "minecraft:iron_door", "facing=west,half=upper,hinge=left,open=false,powered=false"};
+    const BlockStateKey door_bottom{"minecraft:iron_door",
+                                    "facing=west,half=lower,hinge=left,open=false,powered=false"};
+    const BlockStateKey door_top{"minecraft:iron_door",
+                                 "facing=west,half=upper,hinge=left,open=false,powered=false"};
     writer.place_public(door_bottom, 4, 1, 2);
     writer.place_public(door_top, 4, 2, 2);
     writer.place_public(door_bottom, 4, 1, 8);
@@ -7203,11 +7151,9 @@ struct StrongholdWriter {
       writer.place_public(stairs, x, 3, 6);
     }
     const BlockStateKey north_frame{"minecraft:end_portal_frame", "eye=true,facing=north"};
-    const BlockStateKey north_frame_empty{"minecraft:end_portal_frame",
-                                          "eye=false,facing=north"};
+    const BlockStateKey north_frame_empty{"minecraft:end_portal_frame", "eye=false,facing=north"};
     const BlockStateKey south_frame{"minecraft:end_portal_frame", "eye=true,facing=south"};
-    const BlockStateKey south_frame_empty{"minecraft:end_portal_frame",
-                                          "eye=false,facing=south"};
+    const BlockStateKey south_frame_empty{"minecraft:end_portal_frame", "eye=false,facing=south"};
     const BlockStateKey east_frame{"minecraft:end_portal_frame", "eye=true,facing=east"};
     const BlockStateKey east_frame_empty{"minecraft:end_portal_frame", "eye=false,facing=east"};
     const BlockStateKey west_frame{"minecraft:end_portal_frame", "eye=true,facing=west"};
@@ -7313,23 +7259,39 @@ struct MonumentWriter {
 
   MonumentWriter(Chunk& chunk_in, const WgOceanMonumentStart& start_in,
                  const WgOceanMonumentPiece& piece_in, WgLegacyRandom& random_in)
-      : chunk(chunk_in),
-        start(start_in),
-        piece(piece_in),
+      : chunk(chunk_in), start(start_in), piece(piece_in),
         writer(chunk_in, piece_in.direction, piece_in.min_x, piece_in.max_x, piece_in.min_z,
                piece_in.max_z, piece_in.min_y),
         random(random_in) {}
 
-  static BlockStateKey gray() { return BlockStateKey{"minecraft:prismarine", ""}; }
-  static BlockStateKey light() { return BlockStateKey{"minecraft:prismarine_bricks", ""}; }
-  static BlockStateKey black() { return BlockStateKey{"minecraft:dark_prismarine", ""}; }
-  static BlockStateKey lamp() { return BlockStateKey{"minecraft:sea_lantern", ""}; }
-  static BlockStateKey air() { return BlockStateKey{"minecraft:air", ""}; }
-  static BlockStateKey water() { return BlockStateKey{"minecraft:water", "level=0"}; }
-  static BlockStateKey wet_sponge() { return BlockStateKey{"minecraft:wet_sponge", ""}; }
-  static BlockStateKey gold() { return BlockStateKey{"minecraft:gold_block", ""}; }
+  static BlockStateKey gray() {
+    return BlockStateKey{"minecraft:prismarine", ""};
+  }
+  static BlockStateKey light() {
+    return BlockStateKey{"minecraft:prismarine_bricks", ""};
+  }
+  static BlockStateKey black() {
+    return BlockStateKey{"minecraft:dark_prismarine", ""};
+  }
+  static BlockStateKey lamp() {
+    return BlockStateKey{"minecraft:sea_lantern", ""};
+  }
+  static BlockStateKey air() {
+    return BlockStateKey{"minecraft:air", ""};
+  }
+  static BlockStateKey water() {
+    return BlockStateKey{"minecraft:water", "level=0"};
+  }
+  static BlockStateKey wet_sponge() {
+    return BlockStateKey{"minecraft:wet_sponge", ""};
+  }
+  static BlockStateKey gold() {
+    return BlockStateKey{"minecraft:gold_block", ""};
+  }
 
-  uint32_t changed() const { return writer.changed(); }
+  uint32_t changed() const {
+    return writer.changed();
+  }
 
   const WgMonumentRoom* room(int32_t index) const {
     if (index < 0)
@@ -7340,7 +7302,9 @@ struct MonumentWriter {
     return nullptr;
   }
 
-  const WgMonumentRoom& room_ref(int32_t index) const { return *room(index); }
+  const WgMonumentRoom& room_ref(int32_t index) const {
+    return *room(index);
+  }
 
   static bool open(const WgMonumentRoom& room, int32_t direction) {
     return (room.has_opening & (1u << direction)) != 0;
@@ -7386,8 +7350,7 @@ struct MonumentWriter {
   // `OceanMonumentPiece.generateWaterBox`: keep water and the three ice
   // blocks; above sea level replace anything else with air, below it with
   // water. The read is the target chunk's current cell (air outside it).
-  void generate_water_box(int32_t x0, int32_t y0, int32_t z0, int32_t x1, int32_t y1,
-                          int32_t z1) {
+  void generate_water_box(int32_t x0, int32_t y0, int32_t z0, int32_t x1, int32_t y1, int32_t z1) {
     for (int32_t y = y0; y <= y1; ++y) {
       for (int32_t x = x0; x <= x1; ++x) {
         for (int32_t z = z0; z <= z1; ++z) {
@@ -8153,9 +8116,9 @@ struct MonumentWriter {
       generate_default_floor(0, 0, open(def, kMonumentDown));
     if (conn(def, kMonumentUp) < 0)
       generate_box_on_fill_only(1, 4, 1, 6, 4, 6, gray());
-    const bool center_pillar =
-        piece.main_design != 0 && random.next_boolean() && !open(def, kMonumentDown) &&
-        !open(def, kMonumentUp) && count_openings(def) > 1;
+    const bool center_pillar = piece.main_design != 0 && random.next_boolean() &&
+                               !open(def, kMonumentDown) && !open(def, kMonumentUp) &&
+                               count_openings(def) > 1;
     if (piece.main_design == 0) {
       gen_box(0, 1, 0, 2, 1, 2, light(), light());
       gen_box(0, 3, 0, 2, 3, 2, light(), light());
@@ -8476,9 +8439,15 @@ constexpr int32_t mansion_dz(int32_t direction) {
   return direction == kMansionSouth ? 1 : (direction == kMansionNorth ? -1 : 0);
 }
 
-constexpr int32_t mansion_clockwise(int32_t direction) { return (direction + 1) & 3; }
-constexpr int32_t mansion_counterclockwise(int32_t direction) { return (direction + 3) & 3; }
-constexpr int32_t mansion_opposite(int32_t direction) { return (direction + 2) & 3; }
+constexpr int32_t mansion_clockwise(int32_t direction) {
+  return (direction + 1) & 3;
+}
+constexpr int32_t mansion_counterclockwise(int32_t direction) {
+  return (direction + 3) & 3;
+}
+constexpr int32_t mansion_opposite(int32_t direction) {
+  return (direction + 2) & 3;
+}
 constexpr int32_t mansion_rotated(int32_t direction, uint32_t rotation) {
   return (direction + static_cast<int32_t>(rotation)) & 3;
 }
@@ -8530,8 +8499,7 @@ struct MansionSimpleGrid {
 };
 
 // `Util.shuffle`: descending Fisher-Yates, exactly vanilla's swap order.
-template <typename T>
-void mansion_shuffle(std::vector<T>& values, WgLegacyRandom& random) {
+template <typename T> void mansion_shuffle(std::vector<T>& values, WgLegacyRandom& random) {
   for (int32_t i = static_cast<int32_t>(values.size()); i > 1; --i) {
     const int32_t swap_to = random.next_int(i);
     std::swap(values[static_cast<size_t>(i - 1)], values[static_cast<size_t>(swap_to)]);
@@ -8574,10 +8542,9 @@ struct MansionGrid {
 
   // `get1x2RoomDirection`: `Direction.Plane.HORIZONTAL` is NORTH, EAST, SOUTH,
   // WEST, and the room id lives in the floor's own grid.
-  int32_t get_1x2_room_direction(const MansionSimpleGrid& grid, int32_t x, int32_t y,
-                                 int32_t floor, int32_t room_id) const {
-    constexpr int32_t kHorizontal[4] = {kMansionNorth, kMansionEast, kMansionSouth,
-                                        kMansionWest};
+  int32_t get_1x2_room_direction(const MansionSimpleGrid& grid, int32_t x, int32_t y, int32_t floor,
+                                 int32_t room_id) const {
+    constexpr int32_t kHorizontal[4] = {kMansionNorth, kMansionEast, kMansionSouth, kMansionWest};
     for (int32_t direction : kHorizontal) {
       if (is_room_id(grid, x + mansion_dx(direction), y + mansion_dz(direction), floor, room_id))
         return direction;
@@ -8593,8 +8560,7 @@ struct MansionGrid {
     grid.set_if(x + mansion_dx(heading), y + mansion_dz(heading), 0, 1);
     for (int32_t attempts = 0; attempts < 8; ++attempts) {
       const int32_t next = kMansion2DOrder[random.next_int(4)];
-      if (next == mansion_opposite(heading) ||
-          (next == kMansionEast && random.next_boolean()))
+      if (next == mansion_opposite(heading) || (next == kMansionEast && random.next_boolean()))
         continue;
       const int32_t nx = x + mansion_dx(heading);
       const int32_t ny = y + mansion_dz(heading);
@@ -8609,8 +8575,8 @@ struct MansionGrid {
     const int32_t ccw = mansion_counterclockwise(heading);
     grid.set_if(x + mansion_dx(cw), y + mansion_dz(cw), 0, 2);
     grid.set_if(x + mansion_dx(ccw), y + mansion_dz(ccw), 0, 2);
-    grid.set_if(x + mansion_dx(heading) + mansion_dx(cw),
-                y + mansion_dz(heading) + mansion_dz(cw), 0, 2);
+    grid.set_if(x + mansion_dx(heading) + mansion_dx(cw), y + mansion_dz(heading) + mansion_dz(cw),
+                0, 2);
     grid.set_if(x + mansion_dx(heading) + mansion_dx(ccw),
                 y + mansion_dz(heading) + mansion_dz(ccw), 0, 2);
     grid.set_if(x + mansion_dx(heading) * 2, y + mansion_dz(heading) * 2, 0, 2);
@@ -8668,8 +8634,8 @@ struct MansionGrid {
         random.next_int(static_cast<int32_t>(potential_rooms.size())))];
     const int32_t room_data = floor.get(room_pos.x, room_pos.y);
     floor.set(room_pos.x, room_pos.y, room_data | 0x400000);
-    const int32_t room_dir = get_1x2_room_direction(base, room_pos.x, room_pos.y, 1,
-                                                    room_data & 0xFFFF);
+    const int32_t room_dir =
+        get_1x2_room_direction(base, room_pos.x, room_pos.y, 1, room_data & 0xFFFF);
     if (room_dir < 0) {
       // Vanilla dereferences the direction here; a grid with no neighbour is
       // not a shape its own constructor can produce, so fail closed rather
@@ -8697,11 +8663,10 @@ struct MansionGrid {
       }
     }
     std::vector<int32_t> potential_corridors;
-    constexpr int32_t kHorizontal[4] = {kMansionNorth, kMansionEast, kMansionSouth,
-                                        kMansionWest};
+    constexpr int32_t kHorizontal[4] = {kMansionNorth, kMansionEast, kMansionSouth, kMansionWest};
     for (int32_t direction : kHorizontal) {
-      if (third_floor.get(room_end_x + mansion_dx(direction),
-                          room_end_y + mansion_dz(direction)) == 0)
+      if (third_floor.get(room_end_x + mansion_dx(direction), room_end_y + mansion_dz(direction)) ==
+          0)
         potential_corridors.push_back(direction);
     }
     if (potential_corridors.empty()) {
@@ -8735,9 +8700,8 @@ struct MansionGrid {
       int32_t y0 = y;
       int32_t y1 = y;
       int32_t type = 65536;
-      if (rooms.get(x + 1, y) == 0 && rooms.get(x, y + 1) == 0 &&
-          rooms.get(x + 1, y + 1) == 0 && from.get(x + 1, y) == 2 &&
-          from.get(x, y + 1) == 2 && from.get(x + 1, y + 1) == 2) {
+      if (rooms.get(x + 1, y) == 0 && rooms.get(x, y + 1) == 0 && rooms.get(x + 1, y + 1) == 0 &&
+          from.get(x + 1, y) == 2 && from.get(x, y + 1) == 2 && from.get(x + 1, y + 1) == 2) {
         ++x1;
         ++y1;
         type = 262144;
@@ -8893,7 +8857,9 @@ struct MansionRoomCollection {
            std::to_string(random.next_int(floor == 0 ? 4 : 5) + 1);
   }
 
-  std::string get_2x2_secret() const { return "2x2_s1"; }
+  std::string get_2x2_secret() const {
+    return "2x2_s1";
+  }
 
   int32_t floor = 0;
 };
@@ -8911,8 +8877,8 @@ struct MansionPiecePlacer {
     const WgPieceTemplate* templ = wg_piece_template_by_name(full.c_str());
     if (templ == nullptr)
       return;
-    pieces.push_back(WgMansionPiece{templ, static_cast<uint8_t>(rotation & 3u), mirror, pos.x,
-                                    pos.y, pos.z});
+    pieces.push_back(
+        WgMansionPiece{templ, static_cast<uint8_t>(rotation & 3u), mirror, pos.x, pos.y, pos.z});
   }
 
   struct PlacementData {
@@ -8945,10 +8911,8 @@ struct MansionPiecePlacer {
       for (int32_t x = MansionSimpleGrid::kSize - 1; x >= 0 && !done; --x) {
         if (!grid.third_floor.is_house(x, y))
           continue;
-        third.pos = mansion_relative(third.pos, rotation, kMansionSouth,
-                                     8 + (y - start_y) * 8);
-        third.pos = mansion_relative(third.pos, rotation, kMansionEast,
-                                     (x - start_x) * 8);
+        third.pos = mansion_relative(third.pos, rotation, kMansionSouth, 8 + (y - start_y) * 8);
+        third.pos = mansion_relative(third.pos, rotation, kMansionEast, (x - start_x) * 8);
         traverse_wall_piece(third);
         traverse_outer_walls(third, grid.third_floor, kMansionSouth, x, y, x, y);
         done = true;
@@ -8970,29 +8934,25 @@ struct MansionPiecePlacer {
         for (int32_t x = 0; x < MansionSimpleGrid::kSize; ++x) {
           if (floor_grid.get(x, y) != 1)
             continue;
-          MansionBlockPos pos = mansion_relative(
-              floor_origin, rotation, kMansionSouth, 8 + (y - start_y) * 8);
+          MansionBlockPos pos =
+              mansion_relative(floor_origin, rotation, kMansionSouth, 8 + (y - start_y) * 8);
           pos = mansion_relative(pos, rotation, kMansionEast, (x - start_x) * 8);
           add("corridor_floor", pos, rotation);
-          if (floor_grid.get(x, y - 1) == 1 ||
-              (rooms.get(x, y - 1) & 0x800000) == 0x800000) {
-            add("carpet_north",
-                mansion_above(mansion_relative(pos, rotation, kMansionEast, 1), 1), rotation);
+          if (floor_grid.get(x, y - 1) == 1 || (rooms.get(x, y - 1) & 0x800000) == 0x800000) {
+            add("carpet_north", mansion_above(mansion_relative(pos, rotation, kMansionEast, 1), 1),
+                rotation);
           }
-          if (floor_grid.get(x + 1, y) == 1 ||
-              (rooms.get(x + 1, y) & 0x800000) == 0x800000) {
+          if (floor_grid.get(x + 1, y) == 1 || (rooms.get(x + 1, y) & 0x800000) == 0x800000) {
             MansionBlockPos carpet = mansion_relative(pos, rotation, kMansionSouth, 1);
             carpet = mansion_relative(carpet, rotation, kMansionEast, 5);
             add("carpet_east", mansion_above(carpet, 1), rotation);
           }
-          if (floor_grid.get(x, y + 1) == 1 ||
-              (rooms.get(x, y + 1) & 0x800000) == 0x800000) {
+          if (floor_grid.get(x, y + 1) == 1 || (rooms.get(x, y + 1) & 0x800000) == 0x800000) {
             MansionBlockPos carpet = mansion_relative(pos, rotation, kMansionSouth, 5);
             carpet = mansion_relative(carpet, rotation, kMansionWest, 1);
             add(south_piece, carpet, rotation);
           }
-          if (floor_grid.get(x - 1, y) == 1 ||
-              (rooms.get(x - 1, y) & 0x800000) == 0x800000) {
+          if (floor_grid.get(x - 1, y) == 1 || (rooms.get(x - 1, y) & 0x800000) == 0x800000) {
             MansionBlockPos carpet = mansion_relative(pos, rotation, kMansionWest, 1);
             carpet = mansion_relative(carpet, rotation, kMansionNorth, 1);
             add(west_piece, carpet, rotation);
@@ -9003,8 +8963,7 @@ struct MansionPiecePlacer {
       const std::string wall_piece = floor == 0 ? "indoors_wall_1" : "indoors_wall_2";
       const std::string door_piece = floor == 0 ? "indoors_door_1" : "indoors_door_2";
       std::vector<int32_t> door_dirs;
-      constexpr int32_t kHorizontal[4] = {kMansionNorth, kMansionEast, kMansionSouth,
-                                          kMansionWest};
+      constexpr int32_t kHorizontal[4] = {kMansionNorth, kMansionEast, kMansionSouth, kMansionWest};
       for (int32_t y = 0; y < MansionSimpleGrid::kSize; ++y) {
         for (int32_t x = 0; x < MansionSimpleGrid::kSize; ++x) {
           bool third_floor_start = floor == 2 && floor_grid.get(x, y) == 3;
@@ -9028,10 +8987,9 @@ struct MansionPiecePlacer {
           else if ((room_data & 0x100000) == 0x100000)
             door_dir = 4; // `Direction.UP`
 
-          MansionBlockPos room_pos = mansion_relative(
-              floor_origin, rotation, kMansionSouth, 8 + (y - start_y) * 8);
-          room_pos = mansion_relative(room_pos, rotation, kMansionEast,
-                                      -1 + (x - start_x) * 8);
+          MansionBlockPos room_pos =
+              mansion_relative(floor_origin, rotation, kMansionSouth, 8 + (y - start_y) * 8);
+          room_pos = mansion_relative(room_pos, rotation, kMansionEast, -1 + (x - start_x) * 8);
           if (floor_grid.is_house(x - 1, y) &&
               !grid.is_room_id(floor_grid, x - 1, y, floor, room_id)) {
             add(door_dir == kMansionWest ? door_piece : wall_piece, room_pos, rotation);
@@ -9061,8 +9019,8 @@ struct MansionPiecePlacer {
                            (room_data & 0x400000) == 0x400000);
           } else if (room_type == 262144 && door_dir >= 0 && door_dir != 4) {
             int32_t room_dir = mansion_clockwise(door_dir);
-            if (!grid.is_room_id(floor_grid, x + mansion_dx(room_dir),
-                                 y + mansion_dz(room_dir), floor, room_id))
+            if (!grid.is_room_id(floor_grid, x + mansion_dx(room_dir), y + mansion_dz(room_dir),
+                                 floor, room_id))
               room_dir = mansion_opposite(room_dir);
             add_room_2x2(room_pos, rotation, room_dir, door_dir, collections[floor]);
           } else if (room_type == 262144 && door_dir == 4) {
@@ -9097,15 +9055,14 @@ struct MansionPiecePlacer {
     data.rotation = (data.rotation + 3) & 3u;
   }
 
-  void traverse_outer_walls(PlacementData& data, MansionSimpleGrid& wall_grid,
-                            int32_t direction, int32_t start_wall_x, int32_t start_wall_y,
-                            int32_t end_x, int32_t end_y) {
+  void traverse_outer_walls(PlacementData& data, MansionSimpleGrid& wall_grid, int32_t direction,
+                            int32_t start_wall_x, int32_t start_wall_y, int32_t end_x,
+                            int32_t end_y) {
     int32_t grid_x = start_wall_x;
     int32_t grid_y = start_wall_y;
     const int32_t start_direction = direction;
     do {
-      if (!wall_grid.is_house(grid_x + mansion_dx(direction),
-                              grid_y + mansion_dz(direction))) {
+      if (!wall_grid.is_house(grid_x + mansion_dx(direction), grid_y + mansion_dz(direction))) {
         traverse_turn(data);
         direction = mansion_clockwise(direction);
         if (grid_x == end_x && grid_y == end_y && start_direction == direction)
@@ -9113,12 +9070,10 @@ struct MansionPiecePlacer {
         traverse_wall_piece(data);
         continue;
       }
-      if (wall_grid.is_house(grid_x + mansion_dx(direction),
-                             grid_y + mansion_dz(direction)) &&
-          wall_grid.is_house(grid_x + mansion_dx(direction) +
-                                 mansion_dx(mansion_counterclockwise(direction)),
-                             grid_y + mansion_dz(direction) +
-                                 mansion_dz(mansion_counterclockwise(direction)))) {
+      if (wall_grid.is_house(grid_x + mansion_dx(direction), grid_y + mansion_dz(direction)) &&
+          wall_grid.is_house(
+              grid_x + mansion_dx(direction) + mansion_dx(mansion_counterclockwise(direction)),
+              grid_y + mansion_dz(direction) + mansion_dz(mansion_counterclockwise(direction)))) {
         traverse_inner_turn(data);
         grid_x += mansion_dx(direction);
         grid_y += mansion_dz(direction);
@@ -9137,8 +9092,8 @@ struct MansionPiecePlacer {
                    const MansionSimpleGrid& roof_grid, const MansionSimpleGrid* above_grid) {
     for (int32_t y = 0; y < MansionSimpleGrid::kSize; ++y) {
       for (int32_t x = 0; x < MansionSimpleGrid::kSize; ++x) {
-        MansionBlockPos pos = mansion_relative(roof_origin, rotation, kMansionSouth,
-                                               8 + (y - start_y) * 8);
+        MansionBlockPos pos =
+            mansion_relative(roof_origin, rotation, kMansionSouth, 8 + (y - start_y) * 8);
         pos = mansion_relative(pos, rotation, kMansionEast, (x - start_x) * 8);
         const bool is_above = above_grid != nullptr && above_grid->is_house(x, y);
         if (!roof_grid.is_house(x, y) || is_above)
@@ -9153,8 +9108,7 @@ struct MansionPiecePlacer {
           add("roof_front", p2, (rotation + 2) & 3u);
         }
         if (!roof_grid.is_house(x, y - 1)) {
-          add("roof_front", mansion_relative(pos, rotation, kMansionWest, 1),
-              (rotation + 3) & 3u);
+          add("roof_front", mansion_relative(pos, rotation, kMansionWest, 1), (rotation + 3) & 3u);
         }
         if (!roof_grid.is_house(x, y + 1)) {
           MansionBlockPos p2 = mansion_relative(pos, rotation, kMansionEast, 6);
@@ -9166,8 +9120,8 @@ struct MansionPiecePlacer {
     if (above_grid != nullptr) {
       for (int32_t y = 0; y < MansionSimpleGrid::kSize; ++y) {
         for (int32_t x = 0; x < MansionSimpleGrid::kSize; ++x) {
-          MansionBlockPos pos = mansion_relative(roof_origin, rotation, kMansionSouth,
-                                                 8 + (y - start_y) * 8);
+          MansionBlockPos pos =
+              mansion_relative(roof_origin, rotation, kMansionSouth, 8 + (y - start_y) * 8);
           pos = mansion_relative(pos, rotation, kMansionEast, (x - start_x) * 8);
           const bool is_above = above_grid->is_house(x, y);
           if (!roof_grid.is_house(x, y) || !is_above)
@@ -9219,8 +9173,8 @@ struct MansionPiecePlacer {
     }
     for (int32_t y = 0; y < MansionSimpleGrid::kSize; ++y) {
       for (int32_t x = 0; x < MansionSimpleGrid::kSize; ++x) {
-        MansionBlockPos pos = mansion_relative(roof_origin, rotation, kMansionSouth,
-                                               8 + (y - start_y) * 8);
+        MansionBlockPos pos =
+            mansion_relative(roof_origin, rotation, kMansionSouth, 8 + (y - start_y) * 8);
         pos = mansion_relative(pos, rotation, kMansionEast, (x - start_x) * 8);
         const bool is_above = above_grid != nullptr && above_grid->is_house(x, y);
         if (!roof_grid.is_house(x, y) || is_above)
@@ -9289,8 +9243,8 @@ struct MansionPiecePlacer {
   void add_room_1x2(const MansionBlockPos& room_pos, uint32_t rotation, int32_t room_dir,
                     int32_t door_dir, const MansionRoomCollection& rooms, bool stairs) {
     if (door_dir == kMansionEast && room_dir == kMansionSouth) {
-      add(rooms.get_1x2_side(random, stairs),
-          mansion_relative(room_pos, rotation, kMansionEast, 1), rotation);
+      add(rooms.get_1x2_side(random, stairs), mansion_relative(room_pos, rotation, kMansionEast, 1),
+          rotation);
     } else if (door_dir == kMansionEast && room_dir == kMansionNorth) {
       MansionBlockPos pos = mansion_relative(room_pos, rotation, kMansionEast, 1);
       pos = mansion_relative(pos, rotation, kMansionSouth, 6);
@@ -9300,14 +9254,14 @@ struct MansionPiecePlacer {
       pos = mansion_relative(pos, rotation, kMansionSouth, 6);
       add(rooms.get_1x2_side(random, stairs), pos, (rotation + 2) & 3u);
     } else if (door_dir == kMansionWest && room_dir == kMansionSouth) {
-      add(rooms.get_1x2_side(random, stairs),
-          mansion_relative(room_pos, rotation, kMansionEast, 7), rotation, 2);
+      add(rooms.get_1x2_side(random, stairs), mansion_relative(room_pos, rotation, kMansionEast, 7),
+          rotation, 2);
     } else if (door_dir == kMansionSouth && room_dir == kMansionEast) {
-      add(rooms.get_1x2_side(random, stairs),
-          mansion_relative(room_pos, rotation, kMansionEast, 1), (rotation + 1) & 3u, 1);
+      add(rooms.get_1x2_side(random, stairs), mansion_relative(room_pos, rotation, kMansionEast, 1),
+          (rotation + 1) & 3u, 1);
     } else if (door_dir == kMansionSouth && room_dir == kMansionWest) {
-      add(rooms.get_1x2_side(random, stairs),
-          mansion_relative(room_pos, rotation, kMansionEast, 7), (rotation + 1) & 3u);
+      add(rooms.get_1x2_side(random, stairs), mansion_relative(room_pos, rotation, kMansionEast, 7),
+          (rotation + 1) & 3u);
     } else if (door_dir == kMansionNorth && room_dir == kMansionWest) {
       MansionBlockPos pos = mansion_relative(room_pos, rotation, kMansionEast, 7);
       pos = mansion_relative(pos, rotation, kMansionSouth, 6);
@@ -9332,8 +9286,8 @@ struct MansionPiecePlacer {
       pos = mansion_relative(pos, rotation, kMansionSouth, 6);
       add(rooms.get_1x2_front(random, stairs), pos, (rotation + 3) & 3u);
     } else if (door_dir == 4 && room_dir == kMansionEast) {
-      add(rooms.get_1x2_secret(random),
-          mansion_relative(room_pos, rotation, kMansionEast, 15), (rotation + 1) & 3u);
+      add(rooms.get_1x2_secret(random), mansion_relative(room_pos, rotation, kMansionEast, 15),
+          (rotation + 1) & 3u);
     } else if (door_dir == 4 && room_dir == kMansionSouth) {
       MansionBlockPos pos = mansion_relative(room_pos, rotation, kMansionEast, 1);
       pos = mansion_relative(pos, rotation, kMansionNorth, 0);
@@ -9424,9 +9378,9 @@ WgMansionStart wg_mansion_start(int64_t seed, int32_t chunk_x, int32_t chunk_z,
       heights.height(block_x, block_z + offset_z, WgStructureHeightmap::kWorldSurface) - 1;
   const int32_t corner2 =
       heights.height(block_x + offset_x, block_z, WgStructureHeightmap::kWorldSurface) - 1;
-  const int32_t corner3 = heights.height(block_x + offset_x, block_z + offset_z,
-                                         WgStructureHeightmap::kWorldSurface) -
-                          1;
+  const int32_t corner3 =
+      heights.height(block_x + offset_x, block_z + offset_z, WgStructureHeightmap::kWorldSurface) -
+      1;
   const int32_t start_y = std::min(std::min(corner0, corner1), std::min(corner2, corner3));
   // `findGenerationPoint` gates on y >= 60, then `findValidGenerationPoint`
   // applies the start-biome test at the stub position.
@@ -9560,8 +9514,8 @@ uint32_t wg_place_ocean_monument(Chunk& chunk, const WgOceanMonumentStart& start
   // The building's positional random is shared by every child, and a child
   // whose box misses this chunk is not run at all (vanilla's skip happens
   // before `postProcess`, so it also skips that child's draws).
-  WgLegacyRandom random(wg_mth_get_seed(start.building.min_x, start.building.min_y,
-                                        start.building.min_z));
+  WgLegacyRandom random(
+      wg_mth_get_seed(start.building.min_x, start.building.min_y, start.building.min_z));
   MonumentWriter building_writer(chunk, start, start.building, random);
   building_writer.building();
   uint32_t changed = building_writer.changed();
@@ -9636,9 +9590,8 @@ WgStructureApplyStats apply_generated_structures(const WgOverworldGenerator& gen
         ++stats.candidates;
         const WgDesertPyramidStart start =
             wg_desert_pyramid_start(generator.seed(), source_x, source_z, *sampler, *heights);
-        if (!start.valid || start.max_x < chunk.x * 16 ||
-            start.min_x >= chunk.x * 16 + 16 || start.max_z < chunk.z * 16 ||
-            start.min_z >= chunk.z * 16 + 16)
+        if (!start.valid || start.max_x < chunk.x * 16 || start.min_x >= chunk.x * 16 + 16 ||
+            start.max_z < chunk.z * 16 || start.min_z >= chunk.z * 16 + 16)
           continue;
         ++stats.starts;
         const uint32_t placed = wg_place_desert_pyramid(chunk, start, *heights);
@@ -9665,9 +9618,8 @@ WgStructureApplyStats apply_generated_structures(const WgOverworldGenerator& gen
         ++stats.candidates;
         const WgMineshaftStart start =
             wg_mineshaft_start(generator.seed(), source_x, source_z, *sampler, *heights);
-        if (!start.valid || start.max_x < chunk.x * 16 ||
-            start.min_x >= chunk.x * 16 + 16 || start.max_z < chunk.z * 16 ||
-            start.min_z >= chunk.z * 16 + 16 || start.max_y < kMinY ||
+        if (!start.valid || start.max_x < chunk.x * 16 || start.min_x >= chunk.x * 16 + 16 ||
+            start.max_z < chunk.z * 16 || start.min_z >= chunk.z * 16 + 16 || start.max_y < kMinY ||
             start.min_y >= kMinY + kHeight)
           continue;
         ++stats.starts;
@@ -9691,8 +9643,7 @@ WgStructureApplyStats apply_generated_structures(const WgOverworldGenerator& gen
     for (const WgStructureChunk& source : rings) {
       if (source.x < chunk.x - kStrongholdChunkReach ||
           source.x > chunk.x + kStrongholdChunkReach ||
-          source.z < chunk.z - kStrongholdChunkReach ||
-          source.z > chunk.z + kStrongholdChunkReach)
+          source.z < chunk.z - kStrongholdChunkReach || source.z > chunk.z + kStrongholdChunkReach)
         continue;
       bool duplicate = false;
       for (const WgStructureChunk& earlier : seen)
@@ -9706,8 +9657,8 @@ WgStructureApplyStats apply_generated_structures(const WgOverworldGenerator& gen
       const WgStrongholdStart start =
           wg_stronghold_start(generator.seed(), source.x, source.z, *sampler);
       if (!start.valid || start.max_x < chunk.x * 16 || start.min_x >= chunk.x * 16 + 16 ||
-          start.max_z < chunk.z * 16 || start.min_z >= chunk.z * 16 + 16 ||
-          start.max_y < kMinY || start.min_y >= kMinY + kHeight)
+          start.max_z < chunk.z * 16 || start.min_z >= chunk.z * 16 + 16 || start.max_y < kMinY ||
+          start.min_y >= kMinY + kHeight)
         continue;
       ++stats.starts;
       const uint32_t placed = wg_place_stronghold(chunk, start);
@@ -9733,8 +9684,8 @@ WgStructureApplyStats apply_generated_structures(const WgOverworldGenerator& gen
         const WgOceanMonumentStart start =
             wg_ocean_monument_start(generator.seed(), source_x, source_z, *sampler, *heights);
         if (!start.valid || start.max_x < chunk.x * 16 || start.min_x >= chunk.x * 16 + 16 ||
-            start.max_z < chunk.z * 16 || start.min_z >= chunk.z * 16 + 16 ||
-            start.max_y < kMinY || start.min_y >= kMinY + kHeight)
+            start.max_z < chunk.z * 16 || start.min_z >= chunk.z * 16 + 16 || start.max_y < kMinY ||
+            start.min_y >= kMinY + kHeight)
           continue;
         ++stats.starts;
         const uint32_t placed = wg_place_ocean_monument(chunk, start);
@@ -9952,9 +9903,8 @@ WgStructureApplyStats apply_generated_structures(const WgOverworldGenerator& gen
         ++stats.candidates;
         const WgMansionStart start =
             wg_mansion_start(generator.seed(), source_x, source_z, *sampler, *heights);
-        if (!start.valid || start.max_x < chunk.x * 16 ||
-            start.min_x >= chunk.x * 16 + 16 || start.max_z < chunk.z * 16 ||
-            start.min_z >= chunk.z * 16 + 16 || start.max_y < kMinY ||
+        if (!start.valid || start.max_x < chunk.x * 16 || start.min_x >= chunk.x * 16 + 16 ||
+            start.max_z < chunk.z * 16 || start.min_z >= chunk.z * 16 + 16 || start.max_y < kMinY ||
             start.min_y >= kMinY + kHeight)
           continue;
         ++stats.starts;

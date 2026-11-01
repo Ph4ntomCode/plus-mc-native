@@ -7791,7 +7791,7 @@ chest chunk `12797717478984946500`, and the tall library chunk 2,028 rows and
 against a fresh roll of the pinned table seed. The portal room's spawner is
 checked for `SpawnData.entity.id = minecraft:silverfish`, and the scan hook
 compares the direct writer with `apply_generated_structures` cell for cell.
-`ctest -R worldgen-structure` is **962 checks**, green.
+`ctest -R worldgen-structure` is **1052 checks**, green.
 
 **State bugs this found.** Besides the `updatePieceWeight` early-stop above,
 `water` and `lava` were written without their default `level=0` property, which
@@ -7863,7 +7863,7 @@ fails. The other three orientations are pinned separately: seed 44
 (`996517210931880261`, `8800627468822043911`), and seed 57 `(-144, -179)`
 faces east (`862171760881333074`, `16032392377937409442`). The scan hook
 compares the direct writer with `apply_generated_structures` cell for cell on
-the seed-42 source chunk, and `ctest -R worldgen-structure` is **962 checks**,
+the seed-42 source chunk, and `ctest -R worldgen-structure` is **1052 checks**,
 green.
 
 **Honest limits.** Every block is written, but the elder guardians are not
@@ -7927,11 +7927,89 @@ spawned. Chest contents follow the same resolver-order rule as the other
 structure families, and each piece's decoration stream is the port's
 positional convention rather than a live placement random.
 
+### The pillager outpost (landed): the size-7 jigsaw and the inside tower
+
+`minecraft:pillager_outpost` is a `JigsawStructure`: its JSON gives the
+placer a size-7 graph, `start_height` absolute 0, `project_start_to_heightmap`
+`WORLD_SURFACE_WG`, `use_expansion_hack` true, an 80-block centre box and
+`terrain_adaptation` `beard_thin`. The outpost is the first applied family whose
+pieces come from an **inside connector**: the watchtower's connector points
+into the base plate, so `JigsawPlacement` contains the tower in the source
+piece instead of subtracting it from the shared free shape.
+
+**The start.** `wg_outpost_start` runs the same `build_jigsaw_start` as a
+village: the set's candidate and frequency gate, the weighted member pick from
+the `setLargeFeatureSeed` stream, `base_plates`' one rigid `base_plate`, a
+rotation draw, then the projected centre piece. The four pools are
+`base_plates` (one rigid 16 x 30 x 16 plate), `feature_plates` (one
+terrain-matching 16 x 4 x 32 plate with 16 connectors), `features` (the seven
+cage/logs/tent/target singles plus the weight-6 empty element) and `towers`
+(one `list_pool_element` of `watchtower` and `watchtower_overgrown`; the
+overgrown part carries `outpost_rot`, a 0.05 `block_rot`). The shared builder
+handles the two properties those pools need: the expansion hack grows a target
+box to the largest child pool's size (the watchtower has to fit inside its
+plate), and an inside connector swaps the source box's containment shape for
+the shared free shape. The watchtower's list part is written through its own
+processor list, so the 5% integrity pass applies only to the overgrown half.
+
+**The writer.** `wg_place_outpost` is `wg_place_jigsaw`: every intersecting
+piece goes through the generated palette, the pivot and rotation transform, the
+rule processors, the `block_rot` draw and the jigsaw-to-final-state
+replacement. A `terrain_matching` piece snaps each block to
+`WORLD_SURFACE_WG - 1 + block.y`; `structure_block` markers are dropped. The
+outpost has no `afterPlace`, so the piece pass is the whole writer.
+
+**Parity.** `build/probes/OutpostProbe.java` has find/findall, start, bulk and
+single-target modes. Seed 42's first source is `(870, -2226)`: box
+`13877,60,-35659..13948,113,-35588`, 11 pieces and the FNV-1a start digest
+`10729771851272496705`. The bulk probe walks all **25 chunks** of the inflated
+box and the test pins **1,329 changed rows** plus the combined digest
+`8405266560838885098`. Three other sources pin the remaining start rotations:
+rotation 0 `(-1747, -3198)` (11 pieces, `14022774170490161508`), rotation 1
+`(-1204, -3185)` (13, `8228106130198342466`) and rotation 3 `(1283, -3118)`
+(15, `13904892987267823231`). A wider `OutpostProbe 42 findall 10` sweep of
+16 more starts matches every piece row and start digest; two of those
+(`-632,-787` and the corrected `240,169`) also match all 25 bulk chunk lines
+cell-for-cell. `ctest -R worldgen-structure` is **1052 checks**, green.
+
+**State bugs this found.** The first gate sampled the source chunk's centre at
+`height - 1`, but `Structure.isValidBiome` runs on the stub `JigsawPlacement`
+returns: the centre piece box's centre, at `bottomY` (one above the piece's
+own ground cell). Those block columns fall in different quart cells. Seed 42's
+`(-110, -171)` is a start the old gate rejected and the server accepts (12
+pieces, rotation 3, digest `4981215695792486528`); it is now the pin. The same
+review moved the free shape's vertical centre from the piece's ground y to the
+stub's `bottomY` (the 80-block box was one block low). Earlier in the slice,
+the connector test used the connector cell instead of the cell in front of it,
+which made every attachment "inside" and rejected the watchtower against the
+base plate, and the assembly stopped after one child per piece instead of one
+child per connector, so a base plate grew a single feature. The writer also had
+to stop emitting the template's synthesised air rows: they replaced the terrain
+under a plate (225 of one chunk's 240 differing rows were `minecraft:air`).
+
+**Honest limits.** The outpost's cage chests carry their block state but not a
+loot block entity yet; named mobs are not spawned. Each piece's decoration
+stream is the port's positional `Mth.getSeed` convention, and the bulk probe's
+terrain is synthetic (the apply-path check covers one real surface chunk).
+
 **Still open in the phase:** the remaining jigsaw structure types (their
 registries, placement configs, frequency gate, exclusion zone, start-biome
 test and stronghold rings are already carried), and the raid/boss gap
 `tier-b-gate` names. Every configured feature kind is applied — the fossils
 closed the last two (`world/worldgen_fossil.cpp`, above).
+
+**Village parity is not closed.** Villages share `build_jigsaw_start` with the
+outpost, but a `VillageProbe 42 findall 3` sweep (11 starts) currently diverges
+on all 11. Seven starts are rejected because the builder picks one weighted
+set member and does not retry the other four members when that member's biome
+gate fails; the four it builds are short (for example 25 pieces against the server's 26)
+because vanilla's `FeaturePoolElement` is folded into the kind-0 empty pool
+element. A feature element is a real 1 x 1 x 1 piece with a default `bottom`
+jigsaw and a placed feature, not `EmptyPoolElement`. Outposts do not hit either
+path (their set has one member and their four pools contain no feature
+elements), so their pins are unaffected. Villages need the member retry, a
+feature-element row kind, and the feature placement itself before their docs
+claim can be restored.
 
 ## Bugfix — the arm-swing relay's handler was unreachable
 
