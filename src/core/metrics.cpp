@@ -21,8 +21,12 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
-#include <psapi.h>
+// windows.h has to precede psapi.h: psapi's prototypes use WINBOOL/DWORD from
+// the former. A blank line keeps clang-format from sorting them into the wrong
+// order (`IncludeBlocks: Preserve` sorts each block, not across blocks).
 #include <windows.h>
+
+#include <psapi.h>
 #endif
 
 namespace mc::metrics {

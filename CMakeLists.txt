@@ -549,6 +549,11 @@ if(BUILD_TESTING)
   target_link_libraries(plusmc-mob-scan-arm PRIVATE plusmc-core)
   if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
     target_compile_options(plusmc-mob-scan-arm PRIVATE -Wall -Wextra)
+    # The archive's own `mob.cpp` has contraction pinned off (src/CMakeLists.txt);
+    # the A/B only means anything if this second compilation uses the same
+    # arithmetic. Without it arm64 fuses one arm and not the other, and the
+    # grid/scan scenes disagree for a reason that has nothing to do with MobGrid.
+    target_compile_options(plusmc-mob-scan-arm PRIVATE -ffp-contract=off)
   endif()
   add_executable(plusmc-mob-digest-test-scan EXCLUDE_FROM_ALL
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/mob_digest_test.cpp

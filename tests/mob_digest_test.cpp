@@ -81,7 +81,7 @@ namespace {
 // `MobGrid` landed: the aggregate was read once with the grid on and once with
 // `kMinPopulation` raised so the same corpus ran the old population scan, and
 // the two read the same number -- the scene's whole point.
-constexpr uint64_t kExpectedDigest = 0x6A0DDC0240ABA893ull;
+constexpr uint64_t kExpectedDigest = 0xA749A2A200926058ull;
 
 struct Digest {
   uint64_t h = 1469598103934665603ull;

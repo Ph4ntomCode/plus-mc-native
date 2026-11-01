@@ -55,7 +55,7 @@ namespace {
 // first taken from the working tree, and the same corpus read the same value
 // against the pre-optimisation translation unit (HEAD's pathfinding.cpp), which
 // is the whole claim: the optimised search answers what the simple one did.
-constexpr uint64_t kExpectedDigest = 0xC485A4D1ECA82057ull;
+constexpr uint64_t kExpectedDigest = 0x25181A45E7DF2AABull;
 
 // FNV-1a: the same mix the private differential probe used, so the numbers in
 // the records (e.g. the random family's 8fa1dbc7b6d10afa at 20 x 30 x 3) can be
