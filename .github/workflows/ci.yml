@@ -362,4 +362,10 @@ jobs:
       - name: Install pinned clang-format
         run: pip install clang-format==21.1.1
       - name: Check formatting
-        run: clang-format --dry-run --Werror $(git ls-files '*.cpp' '*.hpp' '*.h')
+        run: |
+          # The generated worldgen piece table is 8 MB / 369k lines. clang-format
+          # needs ~16 GB to parse it and the runner OOMs (the job dies with
+          # "runner has received a shutdown signal"). It is machine-written; the
+          # generator owns its layout, so it is the one file the gate skips.
+          files=$(git ls-files '*.cpp' '*.hpp' '*.h' | grep -v '^src/world/worldgen_structure_piece_table.h$')
+          clang-format --dry-run --Werror $files
