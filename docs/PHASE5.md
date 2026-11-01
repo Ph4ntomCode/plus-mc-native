@@ -29,7 +29,7 @@ doc's own summary of itself.
 | 1 | 26.x client completes handshake/auth, joins, moves, chats; fuzz-safe layer; T0 codec architecture | **code-complete** | Two **manual** items only: a real client through the full flow and a premium account against Mojang's live session server (`docs/MANUAL_ACCEPTANCE.md`). Packet *field layouts* are still hand-written code; only the ids are data-driven (codec codegen is tracked in `docs/PHASE1.md`). |
 | 2 | Anvil round-trip, world load/save, streaming, block place/break, day/night, drops, basic commands, hosting-panel compatibility | **done** | — |
 | 3 | all block/item registries, inventories/containers/crafting, furnaces, XP, death/respawn, combat/armor, hunger, effects, enchant table; **Tier A green** | **done** | `tier-a-gate` walks the Tier-A list in one session and passes. |
-| 4 | redstone/fluids/pistons/TNT/projectiles, full combat, mobs + breeding + villagers, spawning, advancements/stats/scoreboards, structures & worldgen from vanilla JSON; **Tier B green, Tier C ≥ 90% measured** | **gate met, scope open** | `tier-b-gate` passes with one named exception (raid/boss basics — this engine has no fight for them); `tier-coverage` measures **100.0%** item- and category-weighted, so the ≥90% half is met with room. Open *inside* the phase's own scope: the **application** of the remaining structure pieces (their registries and placement configs are carried; shipwrecks, swamp huts, igloos and buried treasure build (their chests and the monster rooms' chests/spawner now carry loot from all 71 generated structure container tables), the others do not); the carvers are applied and served, and every configured feature kind is now applied too — the two fossils landed in `world/worldgen_fossil.cpp`. Named in `docs/PHASE4.md` row by row and in `convo/request_All_carvers_and_structures.json`. |
+| 4 | redstone/fluids/pistons/TNT/projectiles, full combat, mobs + breeding + villagers, spawning, advancements/stats/scoreboards, structures & worldgen from vanilla JSON; **Tier B green, Tier C ≥ 90% measured** | **gate met, scope open** | `tier-b-gate` passes with one named exception (raid/boss basics — this engine has no fight for them); `tier-coverage` measures **100.0%** item- and category-weighted, so the ≥90% half is met with room. Open *inside* the phase's own scope: the remaining jigsaw families (ancient city, bastion, end city, fortress) still carry registries and placement only; every applied family (shipwreck, swamp hut, igloo, buried treasure, desert pyramid, jungle temple, mineshaft, stronghold, ocean monument, woodland mansion, pillager outpost and now **villages** — the five-member weighted start with its retry and `FeaturePoolElement` rows, pinned by **1072** `worldgen-structure` checks) builds its pieces, and their chests plus the monster rooms' carry loot from all 71 generated structure container tables. The carvers are applied and served, and every configured feature kind is applied too — the two fossils landed in `world/worldgen_fossil.cpp`. Named in `docs/PHASE4.md` row by row and in `convo/request_All_carvers_and_structures.json`. |
 | 5 | this file | **started** | §4 below. |
 
 The honest reading: **4's gate is green, its scope is not closed**, and the open
@@ -4977,11 +4977,11 @@ first — and **4,869 in the interior**, the spill that reached up to 14 blocks 
 That split is the reason the grid is 5x5 rather than 3x3: with 25 columns per
 seed the interior half is sampled across enough terrain to read, instead of
 turning on whether a single border-adjacent cave exists. Block light misses the
-ring the same way — 9,201 cells disagree, all of them dimmer (max 14), 4,029 on
-the edge and 5,172 inside — because the pass seeds and floods the column's own
+ring the same way — 9,294 cells disagree, all of them dimmer (max 14), 4,069 on
+the edge and 5,225 inside — because the pass seeds and floods the column's own
 emitters but nothing a neighbour holds.
 The run is recorded in
-`bench/baseline/2026-10-28-i5-4570-light-seam-3seeds-r2.json`, and
+`bench/baseline/2026-11-01-i5-4570-light-seam-3seeds-r2.json`, and
 `bench/seam_track.py` re-runs it and diffs a new measurement against the newest
 record field by field. The probe exits nonzero when a structural claim breaks
 (no light at generation, a run in which the two sides agree on every cell, which
@@ -5149,7 +5149,7 @@ probe. Each build runner (ubuntu gcc, ubuntu clang, macOS clang) writes
 over every block state — and uploads it; the `column-digest` job downloads the
 three records and runs `tools/compare_column_digests.py --baseline` over them
 with the `COLUMN_BASELINE` record
-(`bench/baseline/2026-10-27-i5-4570-column-digest-3seeds-r2.json`), failing on a
+(`bench/baseline/2026-11-01-i5-4570-column-digest-3seeds-r2.json`), failing on a
 missing column, a different shape or a digest that moved. The recorded baseline
 is the other half of the check: three runners that all move together still
 agree with each other, so every record is also compared with the pin
@@ -5210,6 +5210,46 @@ consecutive cells ended `server_rc -9`). With the destructor's `queue_.clear()`
 records `server_rc 0`; only the pool file differs between the two builds. That is
 the whole reason this change could not be ported earlier: it was never the light
 that kept the process alive, it was the backlog nobody was waiting for.
+
+### The seam pin and the column pin, re-recorded (1 Nov): the structure landing
+
+The 28 Oct record held until the tree after it landed. `plusmc-light-seam` now
+reads **7,363,506 of 7,372,800** block cells agreeing where the record held
+7,363,599 — 93 fewer — and every moved cell is on the *dimmer* side (9,201 ->
+9,294; 4,029 -> 4,069 on a chunk edge, 5,172 -> 5,225 in the interior). The sky
+layer is field for field identical, so terrain and the generation fill's sky
+answer did not move. Only five of the 75 columns moved at all, all in the block
+layer: four gained dim cells and one lost one, and two of them had agreed in
+every cell before (seed 7 at (1,1): 0 -> 48 dim; seed 42 at (2,-1): 0 -> 12). A
+column that gains dim-only block cells while its sky is unchanged is what a
+light-emitting piece in a neighbouring column does: the generation fill is
+`centre_only`, so it never sees a neighbour's torch, while the relight builds the
+ring and does.
+
+That is the structure work arriving: `35cfa9e` brought the rest of the piece
+builders after the 28 Oct record, and `3a10a00` corrected the outpost start gate
+(`Structure.isValidBiome` now samples the stub `JigsawPlacement` returns at
+`bottomY`, not the source chunk's centre — `docs/PHASE4.md`'s outpost section).
+Starts the old gate rejected now generate, and their pieces stand in columns the
+record measured without them. The decorated-column digests moved with the same
+landing and are not a light question: 64 of the 75 columns differ from the 27 Oct
+digest record (the block content changed; the lighting only moved in five).
+
+Re-recorded deliberately, both pins in one change:
+`bench/baseline/2026-11-01-i5-4570-light-seam-3seeds-r2.json` and
+`bench/baseline/2026-11-01-i5-4570-column-digest-3seeds-r2.json`, with
+`SEAM_BASELINE` and `COLUMN_BASELINE` in `ci.yml` moving to them. The light
+record was measured from a clean `c2ab2b5` worktree in 106 s; the digest record is
+the same tree's 75-column run, and it compares clean against itself. The two
+pinned columns in `tools/light_seam.h` do not move (`--fail-on-change` reports
+2/2 pinned columns, 0 mismatches), so the test's own pins stay put.
+
+The re-record was checked against the runners rather than assumed: the push that
+exposed the drift (ubuntu-gcc, ubuntu-clang and macOS-clang) each measured the
+same 7,363,506 block agrees, 9,294 dim, 4,069 edge and 5,225 interior, seed for
+seed (42: 2,453,679 block agree; 7: 2,455,645; 2026: 2,454,182), which is the
+record saved here. The Windows job does not run the seam comparison, but its
+decorated columns are part of the digest job's four-record comparison.
 
 ## Where the next wins are, in order (17 Oct)
 

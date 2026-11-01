@@ -210,10 +210,14 @@ void check_every_region_once_on_its_lane() {
       int seen = peak.load();
       while (now > seen && !peak.compare_exchange_weak(seen, now)) {
       }
-      // Long enough that two lanes on a multi-core box overlap; the peak is
-      // only asserted for the lanes > 1 case, and only as "at least two", so a
-      // single-core box cannot make this flaky.
-      std::this_thread::sleep_for(std::chrono::microseconds(200));
+      // Long enough that two lanes on a multi-core box overlap. Windows can
+      // take milliseconds to wake a worker parked on the condition variable,
+      // so 200 us let the caller's lane finish before a worker's first
+      // callback (the Windows runner measured a peak of 1); 10 ms is longer
+      // than that wake and still keeps the whole test under a second. The peak
+      // is only asserted for the lanes > 1 case, and only as "at least two",
+      // so a single-core box cannot make this flaky.
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
       --concurrent;
     });
     CHECK(runs.size() == regions.size());

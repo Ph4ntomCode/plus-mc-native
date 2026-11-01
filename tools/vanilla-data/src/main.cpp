@@ -70,10 +70,15 @@ void print_usage() {
 }
 
 bool safe_path(const std::string& p) {
-  // Guard against shell metacharacters (curl CLI fallback) and traversal.
+  // Guard against shell metacharacters (curl CLI fallback) and traversal. A
+  // Windows path legitimately carries a drive colon and backslashes; both are
+  // inert inside the fallback's quoted destination.
   for (char c : p) {
     bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
               c == '/' || c == '.' || c == '-' || c == '_';
+#ifdef _WIN32
+    ok = ok || c == ':' || c == '\\';
+#endif
     if (!ok)
       return false;
   }
