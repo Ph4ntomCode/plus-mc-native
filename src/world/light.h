@@ -32,11 +32,12 @@
 //     lit to its floor and the ground under a canopy is not: leaves cost 1).
 //
 // What it does NOT model, all of it deliberate:
-//   * **the incremental update.** Vanilla keeps a 3x3 chunk region of light
-//     sections and re-lights only the cells a change can reach; this recomputes
-//     a whole chunk (over a 3x3 read region, so the result is the same) on a
-//     change or first access. Same picture, more work per change — a placement
-//     costs a chunk recompute here and a few sections there.
+//   * **the incremental update, for source moves.** Vanilla keeps a 3x3 chunk
+//     region of light sections and re-lights only the cells a change can reach.
+//     `compute_region_light_delta` does that over a 5x5 arena when an edit
+//     leaves its column's sky source where it was (the underground case); a
+//     source move — building on or digging the surface — still recomputes the
+//     whole chunk, because the column's solar run changes with it.
 //   * **the sky-darken term.** `Level.getRawBrightness(pos, 0)` is what the crop
 //     gate asks, so nothing here dims at night; a caller that wants dusk passes
 //     its own `sky_darken` to `chunk_raw_brightness`.
@@ -197,8 +198,8 @@ struct LightDeltaEdit {
 // `chunks` is row-major from (centre_cx - 2, centre_cz - 2); a null entry reads
 // as air. Every present chunk must already carry light. The caller holds the
 // store's relight exclusion and diffs/publishes all 25 chunks.
-bool compute_region_light_delta(const std::array<Chunk*, 25>& chunks, int centre_cx,
-                                int centre_cz, const std::vector<LightDeltaEdit>& edits);
+bool compute_region_light_delta(const std::array<Chunk*, 25>& chunks, int centre_cx, int centre_cz,
+                                const std::vector<LightDeltaEdit>& edits);
 
 // A cell's level out of a chunk's arrays. `x`/`z` are local 0..15; 0 is returned
 // for a section that has no array and for a y outside the column.

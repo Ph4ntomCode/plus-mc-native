@@ -697,6 +697,111 @@ LightChange relight_world_chunk(int cx, int cz, WorldInterface& world) {
   return relight_locked(cx, cz, world);
 }
 
+void LightWorld::note_edit(int cx, int cz, int lx, int y, int lz, int before_kinds) {
+  const int x = cx * 16 + lx;
+  const int z = cz * 16 + lz;
+  std::lock_guard<std::mutex> lock(edits_mu_);
+  for (const LightEdit& edit : edits_) {
+    if (edit.x == x && edit.y == y && edit.z == z)
+      return; // the first before-state is where the replay starts
+  }
+  edits_.push_back({x, y, z, before_kinds});
+}
+
+std::vector<LightEdit> LightWorld::take_edits_in_region(int cx, int cz) {
+  const int x0 = (cx - 2) * 16;
+  const int z0 = (cz - 2) * 16;
+  const int x1 = x0 + 80;
+  const int z1 = z0 + 80;
+  std::vector<LightEdit> out;
+  std::lock_guard<std::mutex> lock(edits_mu_);
+  auto keep = edits_.begin();
+  for (auto it = edits_.begin(); it != edits_.end(); ++it) {
+    if (it->x >= x0 && it->x < x1 && it->z >= z0 && it->z < z1)
+      out.push_back(*it);
+    else
+      *keep++ = *it;
+  }
+  edits_.erase(keep, edits_.end());
+  return out;
+}
+
+bool LightWorld::has_edits_in_region(int cx, int cz) {
+  const int x0 = (cx - 2) * 16;
+  const int z0 = (cz - 2) * 16;
+  const int x1 = x0 + 80;
+  const int z1 = z0 + 80;
+  std::lock_guard<std::mutex> lock(edits_mu_);
+  for (const LightEdit& edit : edits_) {
+    if (edit.x >= x0 && edit.x < x1 && edit.z >= z0 && edit.z < z1)
+      return true;
+  }
+  return false;
+}
+
+bool relight_world_delta(int cx, int cz, LightWorld& recorder, WorldInterface& world,
+                         std::vector<ChunkLightChange>& out) {
+  out.clear();
+  // Warm outside the exclusion: a fresh column is a fill, and a fill under the
+  // store's mutex serialises every connection behind it.
+  for (int dz = -2; dz <= 2; ++dz)
+    for (int dx = -2; dx <= 2; ++dx)
+      world.ensure_chunk_stored(cx + dx, cz + dz);
+
+  for (int attempt = 0; attempt < kRelightCommitAttempts; ++attempt) {
+    RelightExclusion exclusion(world);
+    if (recorder.edits_in_flight() != 0)
+      continue;
+    std::vector<LightEdit> edits = recorder.take_edits_in_region(cx, cz);
+    if (edits.empty())
+      return false;
+
+    std::array<std::optional<ChunkLease>, 25> leases{};
+    std::array<Chunk*, 25> chunks{};
+    for (int dz = -2; dz <= 2; ++dz) {
+      for (int dx = -2; dx <= 2; ++dx) {
+        if (!world.has_chunk(cx + dx, cz + dz))
+          continue;
+        auto ref = world.modify_chunk(cx + dx, cz + dz);
+        if (!ref)
+          continue;
+        const size_t slot = static_cast<size_t>((dz + 2) * 5 + (dx + 2));
+        chunks[slot] = ref->ptr();
+        leases[slot] = std::move(ref);
+      }
+    }
+    if (chunks[12] == nullptr || chunks[12]->sections.empty())
+      return false;
+
+    std::array<std::vector<std::optional<LightArray>>, 25> before_sky;
+    std::array<std::vector<std::optional<LightArray>>, 25> before_block;
+    for (size_t slot = 0; slot < chunks.size(); ++slot) {
+      if (chunks[slot] == nullptr)
+        continue;
+      before_sky[slot] = snapshot_light(*chunks[slot], LightLayer::kSky);
+      before_block[slot] = snapshot_light(*chunks[slot], LightLayer::kBlock);
+    }
+
+    std::vector<LightDeltaEdit> replay;
+    replay.reserve(edits.size());
+    for (const LightEdit& edit : edits)
+      replay.push_back({edit.x, edit.y, edit.z, edit.before_kinds});
+    if (!compute_region_light_delta(chunks, cx, cz, replay))
+      return false;
+
+    for (size_t slot = 0; slot < chunks.size(); ++slot) {
+      Chunk* chunk = chunks[slot];
+      if (chunk == nullptr)
+        continue;
+      LightChange change = diff_light(*chunk, before_sky[slot], before_block[slot]);
+      if (change.any())
+        out.push_back({chunk->x, chunk->z, std::move(change)});
+    }
+    return true;
+  }
+  return false;
+}
+
 void LightWorld::note_write(int cx, int cz, int lx, int lz, bool whole_chunk) {
   // (Bumping the content token is deliberately not here: `note_write` is only
   // reached when the write moved the *light*, and a body carries the blocks

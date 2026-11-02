@@ -61,7 +61,9 @@ public:
   DirectoryLock& operator=(const DirectoryLock&) = delete;
 
   // `FileLock.isValid()`: true until `close()` (or the process ends).
-  bool is_valid() const { return valid_; }
+  bool is_valid() const {
+    return valid_;
+  }
   void close();
 
 private:

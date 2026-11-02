@@ -59,7 +59,7 @@ struct Args {
   std::string restore; // the snapshot to restore; empty = no restore asked for
   bool list = false;   // asked explicitly (a bare --world lists too)
   bool dry_run = false;
-  bool force = false;  // restore even while a server holds the level lock
+  bool force = false; // restore even while a server holds the level lock
 };
 
 void print_usage(std::FILE* out) {

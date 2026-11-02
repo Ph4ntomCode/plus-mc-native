@@ -42,14 +42,13 @@ std::optional<DirectoryLock> DirectoryLock::acquire(const std::filesystem::path&
   }
   const std::filesystem::path lock_path = dir / kWorldLockFileName;
 #if defined(_WIN32)
-  HANDLE handle =
-      CreateFileW(lock_path.wstring().c_str(), GENERIC_READ | GENERIC_WRITE,
-                  FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS,
-                  FILE_ATTRIBUTE_NORMAL, nullptr);
+  HANDLE handle = CreateFileW(lock_path.wstring().c_str(), GENERIC_READ | GENERIC_WRITE,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS,
+                              FILE_ATTRIBUTE_NORMAL, nullptr);
   if (handle == INVALID_HANDLE_VALUE) {
     if (why != nullptr)
-      *why = lock_path.string() + ": cannot open (Win32 error " +
-             std::to_string(GetLastError()) + ")";
+      *why =
+          lock_path.string() + ": cannot open (Win32 error " + std::to_string(GetLastError()) + ")";
     return std::nullopt;
   }
   // Vanilla writes its dummy contents and forces them before it locks.
@@ -81,7 +80,7 @@ std::optional<DirectoryLock> DirectoryLock::acquire(const std::filesystem::path&
   const ssize_t wrote = ::write(fd, kDummy, kDummyBytes);
   (void)wrote;
   ::fsync(fd);
-  struct flock lock {};
+  struct flock lock{};
   lock.l_type = F_WRLCK;
   lock.l_whence = SEEK_SET;
   lock.l_start = 0;
@@ -101,10 +100,9 @@ std::optional<DirectoryLock> DirectoryLock::acquire(const std::filesystem::path&
 bool DirectoryLock::is_locked(const std::filesystem::path& dir) {
   const std::filesystem::path lock_path = dir / kWorldLockFileName;
 #if defined(_WIN32)
-  HANDLE handle =
-      CreateFileW(lock_path.wstring().c_str(), GENERIC_READ | GENERIC_WRITE,
-                  FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
-                  FILE_ATTRIBUTE_NORMAL, nullptr);
+  HANDLE handle = CreateFileW(lock_path.wstring().c_str(), GENERIC_READ | GENERIC_WRITE,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+                              FILE_ATTRIBUTE_NORMAL, nullptr);
   if (handle == INVALID_HANDLE_VALUE) {
     const DWORD err = GetLastError();
     // Vanilla's probe answers true for AccessDeniedException and false for a
@@ -127,13 +125,12 @@ bool DirectoryLock::is_locked(const std::filesystem::path& dir) {
   const int fd = ::open(lock_path.c_str(), O_RDWR);
   if (fd < 0)
     return errno == EACCES; // vanilla: AccessDenied -> locked, missing -> not
-  struct flock lock {};
+  struct flock lock{};
   lock.l_type = F_WRLCK;
   lock.l_whence = SEEK_SET;
   lock.l_start = 0;
   lock.l_len = 0;
-  const bool locked =
-      ::fcntl(fd, F_SETLK, &lock) == -1 && (errno == EACCES || errno == EAGAIN);
+  const bool locked = ::fcntl(fd, F_SETLK, &lock) == -1 && (errno == EACCES || errno == EAGAIN);
   if (!locked) {
     lock.l_type = F_UNLCK;
     ::fcntl(fd, F_SETLK, &lock);
@@ -143,7 +140,9 @@ bool DirectoryLock::is_locked(const std::filesystem::path& dir) {
 #endif
 }
 
-DirectoryLock::~DirectoryLock() { close(); }
+DirectoryLock::~DirectoryLock() {
+  close();
+}
 
 DirectoryLock::DirectoryLock(DirectoryLock&& other) noexcept
     : handle_(other.handle_), valid_(other.valid_) {
@@ -172,7 +171,7 @@ void DirectoryLock::close() {
   }
 #else
   if (handle_ >= 0) {
-    struct flock lock {};
+    struct flock lock{};
     lock.l_type = F_UNLCK;
     lock.l_whence = SEEK_SET;
     lock.l_start = 0;

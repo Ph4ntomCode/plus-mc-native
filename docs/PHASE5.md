@@ -5506,18 +5506,18 @@ would be guessing at someone else's numbers.
    anything above, and it is the one that pays at 60+ bots with active builders.
    Measure: work peak in the existing 60-bot moving cells with a block placed per
    tick per player.
-   **Tried 2 Nov, not landed.** Two implementations were built and both failed
-   the equivalence drill against the whole-chunk recompute. A delta over a fixed
-   3x3 arena was wrong on a diagonal neighbour's far-edge block-light cell lit
-   from the chunk beyond the 3x3: the removal pass cleared it, and the increase
-   pass had no supporting cell to restore it from. A 5x5 arena (the centre 3x3
-   plus one halo chunk, all committed) fixed that, and handling sky-source moves
-   by rescanning the edited column got further still — but it still disagreed at
-   the world bottom (a too-dark sky cell after a source move), and the cause was
-   not pinned. A next attempt has to establish source-and-flood equivalence for
-   each of the nine centres before it is wired into the tick; the per-centre
-   `top_y` scan is the first thing to reproduce. The whole-chunk path remains the
-   shipped answer.
+   **Partially landed 2 Nov.** The 5x5 delta (centre 3x3 plus one halo chunk,
+   all committed) is wired into `tick_light`. It replays an edit when the edit
+   leaves its column's sky source where it was — the underground case, where the
+   surface above already stops the sky — and falls back to `relight_world_chunk`
+   when the source moves (building on or digging the surface). The first 3x3
+   attempt failed on a diagonal neighbour's far-edge cell lit from beyond the
+   3x3; the 5x5 halo is what makes that cell's support available. An 80-round
+   randomized drill comparing all nine target chunks against
+   `compute_light_against` passed with **65 delta runs, 15 source-move fallbacks
+   and zero mismatches**; surface edits therefore still pay the whole-chunk cost.
+   The open half is the source move itself: adjusting the column's solar run in
+   place still disagreed at the world bottom, and its cause is not pinned.
 5. ~~**Chunk body cache sized to a view.**~~ **Landed 17 Oct**
    (`docs/WRITE_PATH.md`, "The cap is one view"): the default is 384 entries /
    6 MiB — one view plus its overlap — against the old 64 / 512 KiB, chosen on a

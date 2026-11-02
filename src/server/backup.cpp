@@ -382,8 +382,8 @@ BackupResult restore_backup(const fs::path& world_dir, const fs::path& backup_di
   // not travel back. Neither does the level lock: the caller may be holding it
   // (the startup drill restores under it), and replacing the file would swap
   // the inode its lock lives on, letting a second server open the world.
-  if (!copy_tree(source, world_dir, fs::path(),
-                 {kManifestName, mc::world::kWorldLockFileName}, &error)) {
+  if (!copy_tree(source, world_dir, fs::path(), {kManifestName, mc::world::kWorldLockFileName},
+                 &error)) {
     out.error = error;
     return out;
   }

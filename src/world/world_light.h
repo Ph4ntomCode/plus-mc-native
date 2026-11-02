@@ -24,13 +24,12 @@
 //     version of "light reaches 15 cells", so a write in the middle of a chunk
 //     marks five chunks and not nine.
 //
-// The strategy is the whole-chunk recompute `world/light.h` documents: vanilla
-// keeps section queues and re-lights only what a change reaches; this recomputes
-// the chunk (and its neighbours, which is why they are marked too) and sends the
-// sections that differ. Same picture, more work per change — measured, in the
-// milestone's own notes, at roughly a tenth of a second for a full-height
-// overworld chunk, which is why the server drains the set once a tick rather
-// than per write.
+// The strategy is the whole-chunk recompute `world/light.h` documents, with an
+// incremental fast path: `relight_world_delta` replays a tick's edits over a 5x5
+// arena when they leave their columns' sky sources where they were (the
+// underground case), and `relight_world_chunk` is the exact fallback for a
+// source move or a region with no light yet. Both send only the sections that
+// differ; the server drains the set once a tick rather than per write.
 #pragma once
 
 #include <atomic>
@@ -152,6 +151,10 @@ public:
   // The edits since the last drain in the 5x5 around (cx, cz), removed from the
   // log: a block in the ring can light a target's border.
   std::vector<LightEdit> take_edits_in_region(int cx, int cz);
+  // Whether there is anything to take. The tick asks this before warming the
+  // 5x5: a chunk drained because a *neighbour* was edited has no edits of its
+  // own, and paying twenty-five warm borrows to discover that is waste.
+  bool has_edits_in_region(int cx, int cz);
   // Writes that have passed the store and not yet logged their edit; the delta
   // checks this under the store's exclusion so the replay cannot miss one.
   int edits_in_flight() const {

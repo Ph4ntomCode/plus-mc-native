@@ -985,8 +985,8 @@ void compute_chunk_light(Chunk& chunk, const LightEnvironment& env) {
 // from those seeds and the edited cell's new emission. Costs are the whole-chunk
 // engine's, so the centre 3x3 comes out identical — for every edit that leaves
 // the column's sky source where it was.
-bool compute_region_light_delta(const std::array<Chunk*, 25>& chunks, int centre_cx,
-                                int centre_cz, const std::vector<LightDeltaEdit>& edits) {
+bool compute_region_light_delta(const std::array<Chunk*, 25>& chunks, int centre_cx, int centre_cz,
+                                const std::vector<LightDeltaEdit>& edits) {
   Chunk* centre = chunks[12];
   if (centre == nullptr || centre->sections.empty() || edits.empty())
     return false;
@@ -1200,8 +1200,7 @@ bool compute_region_light_delta(const std::array<Chunk*, 25>& chunks, int centre
     for (int index = 0; index < sections; ++index) {
       Section& section = chunk->sections[static_cast<size_t>(index)];
       for (const LightLayer layer : {LightLayer::kSky, LightLayer::kBlock}) {
-        const uint8_t* bytes =
-            store.arena + store.offset(static_cast<int>(slot), index, layer);
+        const uint8_t* bytes = store.arena + store.offset(static_cast<int>(slot), index, layer);
         std::optional<LightArray>& out =
             layer == LightLayer::kSky ? section.sky_light : section.block_light;
         bool nonzero = false;

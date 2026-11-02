@@ -8782,9 +8782,11 @@ void tick_random_ticks(int64_t delta_ticks, const std::shared_ptr<mc::world::Wor
 // This is the server half: which chunks a tick relights, and who hears about it.
 //
 // **Why a set and a budget rather than a relight per write.** Vanilla keeps an
-// incremental light engine with per-section queues; this engine is the whole-vo
-// recompute, so the cost of a change is the cost of a chunk (measured on the
-// fixture overworld column at ~7 ms, after the per-palette memo in `light.cpp`).
+// incremental light engine with per-section queues. This one has a fast path
+// (`relight_world_delta`, for edits that leave a sky source where it was) and a
+// whole-chunk fallback (measured on the fixture overworld column at ~7 ms, after
+// the per-palette memo in `light.cpp`), so the worst case is still the cost of a
+// chunk.
 // A player digging through a wall writes several blocks a tick, and each of
 // those writes can reach five chunks, so relighting every marked chunk the
 // moment it was marked would put a multiple of a tick's budget inside a tick.
@@ -8822,6 +8824,18 @@ void broadcast_light_update(int cx, int cz, const mc::world::Chunk& chunk,
   }
 }
 
+// The delta fast path's off-switch, the same shape as `PLUSMC_LIGHT_WARM=off`
+// and session.cpp's `PLUSMC_WRITE_LOCK` arm: a measurement can turn the path off
+// on the same binary instead of comparing against a rebuild that differs in a
+// dozen other files. Default on; nothing but a measurement should turn it off.
+bool light_delta_enabled() {
+  static const bool kEnabled = [] {
+    const char* text = std::getenv("PLUSMC_LIGHT_DELTA");
+    return text == nullptr || std::strcmp(text, "off") != 0;
+  }();
+  return kEnabled;
+}
+
 // One tick's worth of relighting: drain up to `kLightChunksPerTick` of the
 // chunks the recorder marked, send each one's diff, and push the rest back for
 // the next tick.
@@ -8846,8 +8860,27 @@ void tick_light(int64_t delta_ticks, const std::shared_ptr<mc::world::LightWorld
     g_light_pending.erase(g_light_pending.begin());
   }
   std::vector<mc::world::LightChange> changes(drained.size());
+  std::vector<std::vector<mc::world::ChunkLightChange>> delta_changes(drained.size());
+  std::vector<std::vector<std::pair<int, int>>> delta_covered(drained.size());
+  std::vector<char> delta_done(drained.size(), 0);
   const auto relight_one = [&](size_t i) {
     const int cx = drained[i].first, cz = drained[i].second;
+    // The delta replays this tick's edits over the 5x5 and commits every chunk
+    // they reach. The centre 3x3 is exact; the halo is committed as the next
+    // delta's boundary and stays pending for its own whole-chunk relight.
+    if (light_delta_enabled() && light->has_edits_in_region(cx, cz) &&
+        mc::world::relight_world_delta(cx, cz, *light, *world, delta_changes[i])) {
+      delta_done[i] = 1;
+      for (const auto& moved : delta_changes[i]) {
+        light->note_relight(moved.cx, moved.cz);
+        invalidate_chunk_body(moved.cx, moved.cz);
+      }
+      for (int dz = -1; dz <= 1; ++dz)
+        for (int dx = -1; dx <= 1; ++dx)
+          delta_covered[i].push_back({cx + dx, cz + dz});
+      return;
+    }
+    delta_changes[i].clear();
     changes[i] = mc::world::relight_world_chunk(cx, cz, *world);
     // The relight wrote through the recorder's inner world, so the cached body
     // for this chunk — if there is one — is now the wrong light, packet or no
@@ -8877,7 +8910,26 @@ void tick_light(int64_t delta_ticks, const std::shared_ptr<mc::world::LightWorld
     for (size_t i = 0; i < drained.size(); ++i)
       relight_one(i);
   }
+  // Only the centre 3x3 is cleared; the halo chunks were committed but their
+  // outer boundary may still need the relight that marked them. The set stays
+  // tick-thread state: the lanes only filled their own slots.
+  for (size_t i = 0; i < drained.size(); ++i)
+    for (const std::pair<int, int>& pos : delta_covered[i])
+      g_light_pending.erase(pos);
   for (size_t i = 0; i < drained.size(); ++i) {
+    if (delta_done[i]) {
+      std::sort(delta_changes[i].begin(), delta_changes[i].end(),
+                [](const mc::world::ChunkLightChange& a, const mc::world::ChunkLightChange& b) {
+                  return a.cx != b.cx ? a.cx < b.cx : a.cz < b.cz;
+                });
+      for (const mc::world::ChunkLightChange& moved : delta_changes[i]) {
+        const auto chunk = world->load_chunk(moved.cx, moved.cz);
+        if (!chunk)
+          continue;
+        broadcast_light_update(moved.cx, moved.cz, *chunk, moved.change);
+      }
+      continue;
+    }
     const mc::world::LightChange& change = changes[i];
     if (!change.any())
       continue;
