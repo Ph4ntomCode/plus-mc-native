@@ -460,8 +460,10 @@ docs/PLAN.md              # the master plan (read this first)
 docs/PHASE1.md            # Phase-1 task list / progress
 docs/PHASE2.md             # Phase-2 (world & blocks) task list / progress
 docs/PHASE3.md             # Phase-3 (content depth) task list / progress
-docs/PHASE4.md             # Phase-4 (mechanics depth) task list / progressdocs/PHASE5.md            # Phase-5 (scale & ops) task list / progress
+docs/PHASE4.md             # Phase-4 (mechanics depth) task list / progress
+docs/PHASE5.md             # Phase-5 (scale & ops) task list / progress
 docs/PLUGIN_API.md        # Phase-6 plugin ABI, manifest, lifecycle and limits
+docs/media/               # generated biome-map images and their legend
 docs/WRITE_PATH.md        # the per-connection write path, frame sharing, limits
 docs/MOB_VISIBILITY.md    # mob & item tracking: viewer sets, pairing, ranges, limits
 src/                      # the engine (net/ protocol/ server/ world/)
