@@ -1062,7 +1062,13 @@ Bukkit API; Red means NMS, reflection or no manifest. `ctest -R converter-analyz
 builds real class files and JARs in Python and pins the score, the report, the
 JSON shape and every refusal (short/truncated class, wrong magic, traversing
 entry, malformed manifest, no classes) — no Java toolchain and no checked-in
-binaries. Tracker: `docs/PHASE7.md`. The mapper, porter and catalog remain.
+binaries. Slice 2 is the **mapper**: `plusmc-convert map` gives every Bukkit
+class and member reference a native symbol with a **mapped**, **partial** or
+**gap** status and a note, prints class/member counts and a coverage number,
+and carries the same decision into JSON for a catalog. `ctest -R converter-map`
+pins a mixed report, a field reference, ignored library references, unknown API
+and NMS gaps, the JSON summary and an unreadable archive. Tracker:
+`docs/PHASE7.md`. The porter and catalog remain.
 
 
 **The crowded write path no longer has a global lock.** §8's 118.9 ms at 200

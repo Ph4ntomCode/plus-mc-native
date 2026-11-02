@@ -95,7 +95,8 @@ target_link_libraries(plusmc PRIVATE plusmc-modapi)
 # ---------------------------------------------------------------------------
 add_library(plusmc-converter STATIC
   src/converter/class_scan.cpp
-  src/converter/jar_scan.cpp)
+  src/converter/jar_scan.cpp
+  src/converter/api_map.cpp)
 target_include_directories(plusmc-converter PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(plusmc-converter PUBLIC plusmc-modapi)
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
@@ -1303,6 +1304,15 @@ if(BUILD_TESTING)
                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/converter_test.py
                   $<TARGET_FILE:plusmc-convert>)
         set_tests_properties(converter-analyze PROPERTIES LABELS "static")
+      endif()
+      # Phase 7 slice 2: the reference mapper. Same generated fixtures, one
+      # report per status (mapped / partial / gap) and the JSON shape.
+      if(TARGET plusmc-convert)
+        add_test(NAME converter-map
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/converter_map_test.py
+                  $<TARGET_FILE:plusmc-convert>)
+        set_tests_properties(converter-map PROPERTIES LABELS "static")
       endif()
       # Login Plugin Request/Response needs no client-config assets.
       add_test(NAME login-plugin

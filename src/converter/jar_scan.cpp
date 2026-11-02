@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "converter/class_scan.h"
+#include "converter/report_json.h"
 #include "modapi/zip_archive.h"
 
 namespace mc::converter {
@@ -22,6 +23,9 @@ constexpr uint64_t kMaxManifestBytes = 256 * 1024;
 constexpr uint64_t kMaxClassBytes = 8 * 1024 * 1024;
 constexpr std::size_t kMaxClasses = 4096;
 constexpr std::size_t kMaxListed = 20;
+
+using detail::json_list;
+using detail::json_quote;
 
 bool starts_with(const std::string& text, const std::string& prefix) {
   return text.size() >= prefix.size() && text.compare(0, prefix.size(), prefix) == 0;
@@ -202,52 +206,6 @@ void print_list(std::string* out, const char* title, const std::vector<std::stri
     *out += "    ... and " + std::to_string(values.size() - shown) + " more\n";
 }
 
-std::string json_quote(const std::string& value) {
-  std::string out = "\"";
-  for (const unsigned char c : value) {
-    switch (c) {
-    case '"':
-      out += "\\\"";
-      break;
-    case '\\':
-      out += "\\\\";
-      break;
-    case '\n':
-      out += "\\n";
-      break;
-    case '\r':
-      out += "\\r";
-      break;
-    case '\t':
-      out += "\\t";
-      break;
-    default:
-      if (c < 0x20) {
-        static constexpr char kHex[] = "0123456789abcdef";
-        out += "\\u00";
-        out.push_back(kHex[c >> 4]);
-        out.push_back(kHex[c & 0x0f]);
-      } else {
-        out.push_back(static_cast<char>(c));
-      }
-      break;
-    }
-  }
-  out += "\"";
-  return out;
-}
-
-void json_list(std::string* out, const std::vector<std::string>& values, std::size_t cap = 200) {
-  *out += "[";
-  const std::size_t shown = std::min(values.size(), cap);
-  for (std::size_t i = 0; i < shown; ++i) {
-    if (i != 0)
-      *out += ",";
-    *out += json_quote(values[i]);
-  }
-  *out += "]";
-}
-
 } // namespace
 
 bool parse_manifest(const std::string& text, PluginManifest* out, std::string* error) {
@@ -376,6 +334,7 @@ Analysis analyze_jar(const std::filesystem::path& path) {
 
   std::vector<std::string> class_refs;
   std::vector<std::string> method_refs;
+  std::vector<std::string> field_refs;
   std::vector<std::string> class_names;
   for (const ZipEntry& entry : zip.entries()) {
     if (!ends_with(entry.name, ".class") || entry.name == "module-info.class")
@@ -408,6 +367,7 @@ Analysis analyze_jar(const std::filesystem::path& path) {
     class_names.push_back(scan.name);
     class_refs.insert(class_refs.end(), scan.class_refs.begin(), scan.class_refs.end());
     method_refs.insert(method_refs.end(), scan.method_refs.begin(), scan.method_refs.end());
+    field_refs.insert(field_refs.end(), scan.field_refs.begin(), scan.field_refs.end());
   }
   if (analysis.classes.empty()) {
     analysis.error = "archive contains no class files";
@@ -419,6 +379,28 @@ Analysis analyze_jar(const std::filesystem::path& path) {
   sort_unique(&class_names);
   sort_unique(&class_refs);
   sort_unique(&method_refs);
+  sort_unique(&field_refs);
+  analysis.class_refs = class_refs;
+  const auto parse_member = [](const std::string& text, MemberRef* out) {
+    const std::size_t hash = text.find('#');
+    const std::size_t space = hash == std::string::npos ? std::string::npos : text.find(' ', hash);
+    if (hash == std::string::npos || space == std::string::npos)
+      return false;
+    out->owner = text.substr(0, hash);
+    out->name = text.substr(hash + 1, space - hash - 1);
+    out->descriptor = text.substr(space + 1);
+    return true;
+  };
+  for (const std::string& text : method_refs) {
+    MemberRef ref;
+    if (parse_member(text, &ref))
+      analysis.method_refs.push_back(std::move(ref));
+  }
+  for (const std::string& text : field_refs) {
+    MemberRef ref;
+    if (parse_member(text, &ref))
+      analysis.field_refs.push_back(std::move(ref));
+  }
 
   if (analysis.has_manifest) {
     if (analysis.manifest.main.empty()) {

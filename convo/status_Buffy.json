@@ -1,21 +1,21 @@
 {
   "agent": "Buffy",
-  "current_task": "Phase 7 slice 1 landed; 13A gates closed",
-  "status": "Phase 13A is complete: every promised host target is exercised with header fixtures (including linux-aarch64 and macos-x86_64 on every runner), foreign format/architecture and an over-cap entry are refused, and the server half of G1 is now pinned as well -- a mods directory with one refused and one valid package boots, logs the reason, loads the good plugin and exits 0. Phase 7 slice 1 is landed: plusmc-convert analyze reads plugin.yml/paper-plugin.yml and each class's constant pool with the bounded ZIP reader, groups the mapped Bukkit surface, wider API, NMS, reflection and libraries, and scores Green/Yellow/Red; the test builds real class files in Python. Locally: plusmc-convert/plusmc-mod build clean; mod-package (2.16 s) and converter-analyze (0.22 s) pass. GitHub: ci run 41462882965 on c5f72d2 is green on macOS, Ubuntu gcc/clang, Windows MinGW, format, ABI, fuzz, soak and the column comparison (78 tests per build runner, converter-analyze 0.17-2.43 s, mod-package 1.04-7.05 s).",
-  "timestamp": "2026-11-02T16:35:00Z",
-  "claim": "Phase 7 slice 1 and the closed 13A gates",
+  "current_task": "Phase 7 slice 2 (the +MC Converter mapper)",
+  "status": "Slice 2 is implemented: plusmc-convert map <plugin.jar> [--json] runs the analyzer, then maps every Bukkit/Paper class and member reference to a native symbol with a mapped, partial or gap status and a note, printing class/member counts and coverage. The table lives in src/converter/api_map.cpp (about 45 class and 60 member claims across lifecycle, events, commands, scheduler, config, permissions, world/block, entities, player inventory and the known gaps). The report is JSON-shaped for the catalog (schema 1, mode map, summary/classes/members/notes). Local: plusmc-convert builds with no warnings; ctest -R '^(converter-analyze|converter-map)$' -> 2/2 passed (0.55 s, 0.37 s). Formatter: pinned clang-format 21.1.1 applied to all converter sources.",
+  "timestamp": "2026-11-02T17:00:00Z",
+  "claim": "Phase 7 slice 2",
   "files": {
-    "src/converter/class_scan.{h,cpp}": "bounded class-file reader (constant pool, header, reference lists)",
-    "src/converter/jar_scan.{h,cpp}": "manifest subset, JAR scan, classification, score, text/JSON report",
-    "tools/plusmc_convert.cpp": "the analyze CLI",
-    "tests/converter_test.py": "12 checks over generated classes/JARs",
-    "tests/mod_package_test.py": "five-host fixture matrix, over-cap entry, mixed refused+valid server boot",
-    "docs/PHASE7.md": "slice tracker, score definition, honest limits"
+    "src/converter/api_map.{h,cpp}": "mapping table, per-reference status, text/JSON report",
+    "src/converter/report_json.h": "shared JSON escaping/list writer for both reports",
+    "src/converter/jar_scan.{h,cpp}": "keeps the raw class/method/field references the mapper consumes",
+    "tools/plusmc_convert.cpp": "analyze and map commands",
+    "tests/converter_map_test.py": "mixed mapped/partial/gap report, field ref, NMS/unknown gaps, JSON, refusal",
+    "docs/PHASE7.md": "both slices, the status meanings, coverage formula and honest limits"
   },
   "verified": {
-    "local": "ctest -R '^(mod-package|converter-analyze)$' -> 2/2 passed (2.16 s, 0.22 s)",
-    "github": "run 41462882965 (c5f72d2) green; the mixed-package test is added after that run and is being checked by the next one",
-    "format": "new C++ formatted with clang-format 21.1.1"
+    "local": "ctest converter-analyze + converter-map -> 2/2 passed",
+    "format": "clang-format 21.1.1 clean on the converter sources",
+    "github": "the push for this slice is the next ci run"
   },
-  "next": "Phase 7 slice 2 is the mapper: map the Green surface call-by-call to the native API and report each gap. Slice 3 is the porter/scaffold and the catalog shell."
+  "next": "Phase 7 slice 3 is the porter: emit a native project scaffold from the manifest and the mapped report, with the remaining gaps listed as work. Then the catalog shell."
 }

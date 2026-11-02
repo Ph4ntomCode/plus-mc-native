@@ -37,6 +37,13 @@ struct ClassReport {
   std::size_t references = 0;
 };
 
+// One method or field reference, in the constant pool's own terms.
+struct MemberRef {
+  std::string owner;
+  std::string name;
+  std::string descriptor;
+};
+
 enum class Score { Green, Yellow, Red };
 
 struct Usage {
@@ -55,6 +62,11 @@ struct Analysis {
   bool has_manifest = false;
   PluginManifest manifest;
   std::vector<ClassReport> classes;
+  // The references the mapper consumes: every class the archive names, and
+  // every method/field member (owner, name, descriptor), both sorted.
+  std::vector<std::string> class_refs;
+  std::vector<MemberRef> method_refs;
+  std::vector<MemberRef> field_refs;
   Usage usage;
   Score score = Score::Red;
   std::string reason;
