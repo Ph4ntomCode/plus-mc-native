@@ -68,6 +68,11 @@ def run(cli, args, expect=0):
 def compile_scaffold(compiler, source_root, source, output):
     """Compile one generated source against the real plugin ABI."""
     name = Path(compiler).name.lower()
+    if os.name == "nt":
+        # MinGW appends `.dll` to a suffix-less `-shared -o` path (and has
+        # written the bare path in other releases); naming the module
+        # explicitly keeps the compile and the existence check in agreement.
+        output = output.with_name(output.name + ".dll")
     if name in ("cl", "cl.exe") or name.startswith("clang-cl"):
         args = [
             compiler,
@@ -96,19 +101,33 @@ def compile_scaffold(compiler, source_root, source, output):
         # and -Werror would turn that warning into a failed scaffold build.
         if os.name != "nt":
             args.insert(2, "-fPIC")
-    proc = subprocess.run(args, text=True, capture_output=True, timeout=TIMEOUT)
+    # Run from the output directory: a toolchain that treats `-o` as a bare
+    # name then still writes beside the module the test is about to inspect.
+    proc = subprocess.run(
+        args,
+        text=True,
+        capture_output=True,
+        timeout=TIMEOUT,
+        cwd=str(output.parent),
+    )
     if proc.returncode != 0:
         raise AssertionError(
             "the generated scaffold did not compile:\n"
             f"{' '.join(str(arg) for arg in args)}\n"
             f"stdout:\n{proc.stdout[-6000:]}\nstderr:\n{proc.stderr[-6000:]}"
         )
-    # MinGW appends `.dll` to a `-shared -o <path>` output even when the path has
-    # no suffix; the other toolchains write exactly the path they were given.
-    for candidate in (output, output.with_name(output.name + ".dll")):
-        if candidate.exists():
+    # The other toolchains write exactly the path they were given; MinGW has
+    # both appended `.dll` and written the bare path across releases. Accept
+    # either, and any same-stem sibling the linker may have named itself.
+    candidates = [output, output.with_name(output.name + ".dll")]
+    candidates += sorted(output.parent.glob(output.stem + "*"))
+    for candidate in candidates:
+        if candidate.is_file():
             return candidate
-    raise AssertionError(f"the compiler wrote no module at {output}")
+    listing = sorted(path.name for path in output.parent.iterdir())
+    raise AssertionError(
+        f"the compiler wrote no module at {output}; directory holds {listing}"
+    )
 
 
 def build_with_cmake(cmake, source_root, project_dir):
