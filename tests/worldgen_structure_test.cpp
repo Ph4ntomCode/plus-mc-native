@@ -2171,8 +2171,8 @@ const WgStructure* first_village_pick(const WgStructureSet& set, int64_t seed, i
 // renders it (`FeaturePoolElement` keeps its class name and a list element is
 // `[part+part]`), then rotation, position and the placed box.
 std::string village_piece_row(const WgJigsawPiece& piece) {
-  std::string row = piece.element != nullptr ? outpost_element_name(*piece.element)
-                                             : piece.templ->name;
+  std::string row =
+      piece.element != nullptr ? outpost_element_name(*piece.element) : piece.templ->name;
   row += ':';
   row += std::to_string(piece.rotation);
   row += ':';
@@ -2227,8 +2227,8 @@ std::string ancient_city_element_name(const WgPoolElementRow& element) {
 }
 
 std::string ancient_city_piece_row(const WgJigsawPiece& piece) {
-  std::string row = piece.element != nullptr ? ancient_city_element_name(*piece.element)
-                                             : piece.templ->name;
+  std::string row =
+      piece.element != nullptr ? ancient_city_element_name(*piece.element) : piece.templ->name;
   row += ':';
   row += std::to_string(piece.rotation);
   row += ':';
@@ -2292,8 +2292,8 @@ void test_ancient_city() {
   for (const StartPin& pin : kStarts) {
     const WgJigsawStart pinned =
         wg_ancient_city_start(42, pin.chunk_x, pin.chunk_z, sampler, heights);
-    std::printf("ANCIENT %d,%d valid=%d pieces=%u rot=%u digest=%llu\n", pin.chunk_x,
-                pin.chunk_z, pinned.valid ? 1 : 0, pinned.piece_count, pinned.rotation,
+    std::printf("ANCIENT %d,%d valid=%d pieces=%u rot=%u digest=%llu\n", pin.chunk_x, pin.chunk_z,
+                pinned.valid ? 1 : 0, pinned.piece_count, pinned.rotation,
                 static_cast<unsigned long long>(ancient_city_start_digest(pinned)));
     CHECK(pinned.valid);
     if (!pinned.valid)
@@ -2358,9 +2358,8 @@ void test_ancient_city() {
     fill_synthetic_terrain(chunk);
     const uint32_t placed = wg_place_ancient_city(chunk, chunk_start, heights);
     const Dump dump = dump_terrain_changes(chunk);
-    std::printf("ANCIENT chunk %d,%d placed=%u changed=%zu digest=%llu\n", pin.chunk_x,
-                pin.chunk_z, placed, dump.rows.size(),
-                static_cast<unsigned long long>(dump.digest));
+    std::printf("ANCIENT chunk %d,%d placed=%u changed=%zu digest=%llu\n", pin.chunk_x, pin.chunk_z,
+                placed, dump.rows.size(), static_cast<unsigned long long>(dump.digest));
     CHECK(placed > 0u);
     CHECK_EQ(dump.rows.size(), pin.rows);
     CHECK_EQ(dump.digest, pin.digest);
@@ -2406,8 +2405,8 @@ void test_trail_ruins() {
   WgClimateSampler sampler(generator.state());
   WgGeneratedHeights heights(generator);
   const WgJigsawStart start = wg_trail_ruins_start(42, 2, -34, sampler, heights);
-  std::printf("TRAIL %d,%d valid=%d pieces=%u rot=%u digest=%llu\n", 2, -34,
-              start.valid ? 1 : 0, start.piece_count, start.rotation,
+  std::printf("TRAIL %d,%d valid=%d pieces=%u rot=%u digest=%llu\n", 2, -34, start.valid ? 1 : 0,
+              start.piece_count, start.rotation,
               static_cast<unsigned long long>(ancient_city_start_digest(start)));
   CHECK(start.valid);
   if (!start.valid)
@@ -2430,8 +2429,8 @@ void test_trail_ruins() {
   fill_synthetic_terrain(chunk);
   const uint32_t placed = wg_place_trail_ruins(chunk, start, heights);
   const Dump dump = dump_terrain_changes(chunk);
-  std::printf("TRAIL chunk 2,-34 placed=%u changed=%zu digest=%llu\n", placed,
-              dump.rows.size(), static_cast<unsigned long long>(dump.digest));
+  std::printf("TRAIL chunk 2,-34 placed=%u changed=%zu digest=%llu\n", placed, dump.rows.size(),
+              static_cast<unsigned long long>(dump.digest));
   CHECK(placed > 0u);
   CHECK_EQ(dump.rows.size(), 334u);
   CHECK_EQ(dump.digest, 6755282691902986146ull);
@@ -2483,8 +2482,8 @@ void test_village() {
   }
   CHECK(starts.size() >= 2);
   for (size_t i = 0; i < starts.size() && i < 3; ++i)
-    std::printf("VILLAGE %d %d %s rot=%u pieces=%u digest=%llu feature=%d\n",
-                starts[i].chunk_x, starts[i].chunk_z,
+    std::printf("VILLAGE %d %d %s rot=%u pieces=%u digest=%llu feature=%d\n", starts[i].chunk_x,
+                starts[i].chunk_z,
                 starts[i].structure != nullptr ? starts[i].structure->name : "<none>",
                 starts[i].rotation, starts[i].pieces,
                 static_cast<unsigned long long>(starts[i].digest), starts[i].has_feature ? 1 : 0);
@@ -2499,8 +2498,8 @@ void test_village() {
   for (const VillageStart& start : starts) {
     if (start.has_feature)
       ++feature_starts;
-    if (start.structure != nullptr && start.structure != first_village_pick(*set, 42, start.chunk_x,
-                                                                           start.chunk_z))
+    if (start.structure != nullptr &&
+        start.structure != first_village_pick(*set, 42, start.chunk_x, start.chunk_z))
       ++retried;
   }
   CHECK(retried >= 1);
@@ -2569,10 +2568,10 @@ void test_village() {
       CHECK_EQ(floor_div(max_z + 12, 16), -50);
       uint64_t bulk_combined = 0xcbf29ce484222325ull;
       size_t bulk_rows = 0;
-      for (int32_t chunk_z = floor_div(min_z - 12, 16);
-           chunk_z <= floor_div(max_z + 12, 16); ++chunk_z)
-        for (int32_t chunk_x = floor_div(min_x - 12, 16);
-             chunk_x <= floor_div(max_x + 12, 16); ++chunk_x) {
+      for (int32_t chunk_z = floor_div(min_z - 12, 16); chunk_z <= floor_div(max_z + 12, 16);
+           ++chunk_z)
+        for (int32_t chunk_x = floor_div(min_x - 12, 16); chunk_x <= floor_div(max_x + 12, 16);
+             ++chunk_x) {
           Chunk chunk;
           reset_chunk(chunk, chunk_x, chunk_z);
           fill_synthetic_terrain(chunk);
@@ -2613,11 +2612,20 @@ void test_village() {
 // `type:depth:direction:box` rows in placement order.
 std::string fortress_piece_row(const WgFortressPiece& piece) {
   static const char* const kNames[] = {
-      "BridgeStraight", "BridgeCrossing", "RoomCrossing", "StairsRoom",
-      "MonsterThrone", "CastleEntrance", "CastleSmallCorridor",
-      "CastleSmallCorridorCrossing", "CastleSmallCorridorRightTurn",
-      "CastleSmallCorridorLeftTurn", "CastleCorridorStairs",
-      "CastleCorridorTBalcony", "CastleStalkRoom", "BridgeEndFiller",
+      "BridgeStraight",
+      "BridgeCrossing",
+      "RoomCrossing",
+      "StairsRoom",
+      "MonsterThrone",
+      "CastleEntrance",
+      "CastleSmallCorridor",
+      "CastleSmallCorridorCrossing",
+      "CastleSmallCorridorRightTurn",
+      "CastleSmallCorridorLeftTurn",
+      "CastleCorridorStairs",
+      "CastleCorridorTBalcony",
+      "CastleStalkRoom",
+      "BridgeEndFiller",
   };
   std::string row = kNames[static_cast<size_t>(piece.type)];
   row.push_back(':');

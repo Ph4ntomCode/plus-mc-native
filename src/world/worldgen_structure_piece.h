@@ -852,8 +852,7 @@ WgJigsawStart wg_end_city_start(int64_t seed, int32_t chunk_x, int32_t chunk_z,
 // structure block ignore.
 uint32_t wg_place_jigsaw(Chunk& chunk, const WgJigsawStart& start, WgStructureHeights& heights);
 uint32_t wg_place_village(Chunk& chunk, const WgJigsawStart& start, WgStructureHeights& heights);
-uint32_t wg_place_outpost(Chunk& chunk, const WgJigsawStart& start,
-                          WgStructureHeights& heights);
+uint32_t wg_place_outpost(Chunk& chunk, const WgJigsawStart& start, WgStructureHeights& heights);
 uint32_t wg_place_ancient_city(Chunk& chunk, const WgJigsawStart& start,
                                WgStructureHeights& heights);
 uint32_t wg_place_trail_ruins(Chunk& chunk, const WgJigsawStart& start,
