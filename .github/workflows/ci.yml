@@ -369,3 +369,13 @@ jobs:
           # generator owns its layout, so it is the one file the gate skips.
           files=$(git ls-files '*.cpp' '*.hpp' '*.h' | grep -v '^src/world/worldgen_structure_piece_table.h$')
           clang-format --dry-run --Werror $files
+
+  plugin-abi:
+    name: plugin ABI policy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the frozen ABI and its negative tests
+        run: |
+          python3 tools/check_plugin_abi.py
+          python3 tests/plugin_abi_test.py

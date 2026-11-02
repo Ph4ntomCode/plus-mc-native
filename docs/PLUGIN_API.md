@@ -1,4 +1,4 @@
-# The native plugin API (Phase 6, slices 1-13)
+# The native plugin API (Phase 6, slices 1-14)
 
 `docs/PLAN.md` §9.2 puts the native C++ plugin API first in the plugin strategy:
 a stable, versioned **C ABI** with a C++ header wrapper, so a plugin binary is
@@ -9,15 +9,18 @@ authoritative block writer, an entity listing and a by-id lookup that carry
 position, motion and facing, player-inventory accessors, entity writes
 (despawn, damage and teleport), player lifecycle events, cancelable block and
 item-use events, manifest dependency ordering, a private data directory and a
-flat config file per plugin, a tick scheduler, an off-thread async worker and
-operator levels on commands, one checked-in example plugin, and a wire test that
-drives all of it over the real protocol.
+flat config file per plugin, an off-thread async worker, operator levels on
+commands and a frozen, machine-checked ABI baseline, one
+checked-in example plugin, and a wire test that drives all of it over the real
+protocol.
 
 What is here:
 
 | Piece | File |
 | --- | --- |
 | The whole plugin-facing ABI | `src/pluginapi/plugin.h` |
+| The frozen ABI 1 layout | `src/pluginapi/abi-v1.json` |
+| The ABI gate and its negative tests | `tools/check_plugin_abi.py`, `tests/plugin_abi_test.py` |
 | Discovery, loading, dispatch | `src/pluginapi/plugin_host.{h,cpp}` |
 | The example plugin + manifest | `examples/greeter/` |
 | The end-to-end pin | `tests/plugin_test.py` (ctest `plugin-load`) |
@@ -581,6 +584,18 @@ missing-dependency and cycle refusals (the server still starts for each), the
 three typed config reads, a malformed config's refusal, and the async task
 finishing before the module is unloaded.
 
+## ABI stability
+
+ABI 1 is frozen in `src/pluginapi/abi-v1.json`. `tools/check_plugin_abi.py`
+parses `plugin.h` and refuses an inserted, removed, reordered, retyped or
+renamed struct field, a host-table entry that is not appended, a changed enum
+value, or a changed ABI/manifest version; adding fields and host entries at the
+end is accepted. The checker's own test mutates a temporary header to prove both
+sides. `plugin-loader` and `plugin-load` remain the runtime half: they load
+modules built against the original host table and the pre-velocity snapshots.
+The full policy, including what is *not* frozen and the baseline-update
+procedure, is in `docs/PLUGIN_ABI_POLICY.md`.
+
 ## What this slice does not have (the honest list)
 
 - **Inventory writes are queued, and components are not exposed.** An
@@ -645,6 +660,8 @@ finishing before the module is unloaded.
   `--plugins` tree or already loaded. A missing dependency, a refusal or a cycle
   refuses the plugins that need it rather than the process; the cycle is printed
   as the path that closes it.
-- **No version-independent ABI promise yet.** ABI 1 is the shape; the stability
-  policy (`docs/PLAN.md` §9.2) becomes a promise when a second engine version
-  can actually load a first-version plugin.
+- **ABI 1 is frozen, but there is no second engine binary in CI.** The layout
+  and host table are machine-checked and the old-layout fixtures load real
+  modules; cross-release loading is still proved by construction rather than by
+  two engine versions side by side. Event behavior and accessor semantics are
+  explicitly outside the policy.

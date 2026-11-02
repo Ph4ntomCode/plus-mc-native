@@ -408,8 +408,9 @@ scale, vanilla fidelity, and plugin compatibility, the way PumpkinMC is in Rust 
 > sends the authoritative position sync), manifest `depends` ordering (a
 > dependency is enabled first and disabled last), a host-created private data
 > directory per plugin, typed reads of that directory's `config.toml`, and a
-> single-worker async scheduler whose queued work is drained before unload, and
-> operator-level checks on plugin commands — with the checked-in example plugin
+> single-worker async scheduler whose queued work is drained before unload,
+> operator-level checks on plugin commands and a frozen, machine-checked ABI 1
+> baseline — with the checked-in example plugin
 > (`examples/greeter`) driven end to end over the wire by
 > `ctest -R plugin-load`, including readback of a real `--worldgen` column, the
 > two `block_update` packets a plugin write produces, a listed mob, the
@@ -465,6 +466,7 @@ docs/PHASE3.md             # Phase-3 (content depth) task list / progress
 docs/PHASE4.md             # Phase-4 (mechanics depth) task list / progress
 docs/PHASE5.md             # Phase-5 (scale & ops) task list / progress
 docs/PLUGIN_API.md        # Phase-6 plugin ABI, manifest, lifecycle and limits
+docs/PLUGIN_ABI_POLICY.md # frozen ABI 1 layout, enforcement and update rules
 docs/media/               # generated biome-map images and their legend
 docs/WRITE_PATH.md        # the per-connection write path, frame sharing, limits
 docs/MOB_VISIBILITY.md    # mob & item tracking: viewer sets, pairing, ranges, limits

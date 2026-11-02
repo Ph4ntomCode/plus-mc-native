@@ -951,7 +951,12 @@ drains the queue and waits for the running callback before closing the module.
 Slice 13 appended **command permissions**: `command_level` registers a command
 with a minimum operator level (0..4) and `player_op_level` reads the same
 `ops.json` view; the host refuses a caller below the level before the handler,
-while the engine's existing operator-only command gate still runs first.
+while the engine's existing operator-only command gate still runs first. Slice 14
+froze **ABI 1**: `src/pluginapi/abi-v1.json` records the reviewed layout and
+`tools/check_plugin_abi.py` refuses any inserted, removed, reordered, retyped or
+renamed field, any host-table entry that is not appended, and any changed enum
+value; its negative test mutates a header to prove the gate, and a CI job runs
+both. Adding fields or enum values at the end stays compatible.
 `examples/greeter/` is the checked-in example (chat filter, join welcome and
 leave log, block-event log with `/blockguard`, item-use log with `/itemguard`,
 `/greet`, `/whereami`, `/pillar`,
@@ -977,7 +982,7 @@ are non-cancelable notifications, block events cover player block-item
 placements and completed digs rather than explosions, item use covers buckets
 and flint and steel rather than the unmodelled use-on items,tracking re-pairs on the next tick, dependency names carry no version ranges,
 config is flat/read-only, async work has one worker and no timeout, permissions
-are operator levels only, no runtime unload, no ABI
+are operator levels only, no runtime unload, ABI 1 is machine-checked
 promise until a second engine version loads a first-version plugin) are written
 in `docs/PLUGIN_API.md`.
 

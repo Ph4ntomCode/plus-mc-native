@@ -1070,7 +1070,7 @@ int main(int argc, char** argv) {
             }
           }
           if (same)
-            return entry.level > 0 ? entry.level : fallback;
+            return std::min(entry.level > 0 ? entry.level : fallback, 4);
         }
         return -1;
       });
