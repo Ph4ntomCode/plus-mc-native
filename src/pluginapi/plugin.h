@@ -480,6 +480,17 @@ typedef struct pmc_host_api {
   // callback. A plugin that wants a config file keeps it here rather than in
   // its manifest directory, so reinstalling the module does not overwrite it.
   const char* (*data_dir)(void* host);
+
+  // ---- plugin config (ABI 1, appended) ------------------------------------
+  // Values from `<data_dir>/config.toml`, a flat `key = value` file the host
+  // reads once before `on_load`. Keys are case-sensitive. `config_string`
+  // answers a quoted string, or NULL when the key is absent or is not a
+  // string; the pointer is owned by the host and valid until unload.
+  const char* (*config_string)(void* host, const char* key);
+  // An integer value, or `fallback` when the key is absent or has another type.
+  int64_t (*config_int)(void* host, const char* key, int64_t fallback);
+  // A `true`/`false` value as 1/0, or `fallback` when absent or another type.
+  int (*config_bool)(void* host, const char* key, int fallback);
 } pmc_host_api;
 
 // What a plugin exports. Fill this in and export `pmc_plugin_entry`; the host

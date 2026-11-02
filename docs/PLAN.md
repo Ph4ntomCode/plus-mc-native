@@ -941,7 +941,11 @@ and enables them first and disables dependents first; a missing dependency, a
 refused one or a cycle refuses only the plugins that need it and prints the
 cycle. Each plugin also gets `<plugin directory>/data`, created before `on_load`
 and returned by the ABI's `data_dir`, so settings and state survive a module
-reinstall.
+reinstall. Slice 11 appended the **plugin config**: before `on_load` the host
+reads `<data_dir>/config.toml` (flat quoted strings, integers and booleans) and
+exposes typed getters; a malformed or duplicate key refuses that plugin with the
+file and line, while a missing file is an empty config. The example reads
+`greeting`, `heartbeat_ticks` and `debug`.
 `examples/greeter/` is the checked-in example (chat filter, join welcome and
 leave log, block-event log with `/blockguard`, item-use log with `/itemguard`,
 `/greet`, `/whereami`, `/pillar`,
@@ -966,7 +970,7 @@ player are queued, despawn is a discard and cannot remove a player, join/leave
 are non-cancelable notifications, block events cover player block-item
 placements and completed digs rather than explosions, item use covers buckets
 and flint and steel rather than the unmodelled use-on items,tracking re-pairs on the next tick, dependency names carry no version ranges,
-no permissions/config, no runtime unload, no ABI
+config is flat/read-only, no permissions, no runtime unload, no ABI
 promise until a second engine version loads a first-version plugin) are written
 in `docs/PLUGIN_API.md`.
 

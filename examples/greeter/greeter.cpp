@@ -23,6 +23,10 @@ namespace {
 struct Greeter {
   const pmc_host_api* api = nullptr;
   uint64_t heartbeat = 0;
+  // Read once from `<data_dir>/config.toml` before the listeners register.
+  std::string greeting;
+  uint32_t heartbeat_ticks = 20;
+  bool debug = false;
   // Written by `/blockguard` on one session thread and read by the block events
   // on whichever session thread owns the placer or breaker.
   std::atomic<bool> deny_place{false};
@@ -63,7 +67,9 @@ void on_join(void* data, pmc_event* event) {
   const std::string state = live ? " (player_get: live)" : " (player_get: absent)";
   log_line(greeter, PMC_LOG_INFO, std::string("saw join: ") + player + state);
   if (event->reply != nullptr && greeter.api->reply != nullptr) {
-    const std::string welcome = std::string("(greeter) welcome, ") + player + "!";
+    const std::string welcome = greeter.greeting.empty()
+                                    ? std::string("(greeter) welcome, ") + player + "!"
+                                    : greeter.greeting;
     greeter.api->reply(greeter.api->host, event->reply, welcome.c_str());
   }
 }
@@ -692,6 +698,19 @@ void on_server_start(void* data, pmc_event* event) {
 int plugin_load(const pmc_host_api* api, void** plugin_data) {
   auto greeter = new Greeter();
   greeter->api = api;
+  // The host reads config.toml before on_load, so these are available now.
+  if (api->config_string != nullptr) {
+    const char* greeting = api->config_string(api->host, "greeting");
+    if (greeting != nullptr)
+      greeter->greeting = greeting;
+  }
+  if (api->config_int != nullptr) {
+    const int64_t ticks = api->config_int(api->host, "heartbeat_ticks", 20);
+    if (ticks >= 1 && ticks <= 1200)
+      greeter->heartbeat_ticks = static_cast<uint32_t>(ticks);
+  }
+  if (api->config_bool != nullptr)
+    greeter->debug = api->config_bool(api->host, "debug", 0) != 0;
   if (api->on(api->host, PMC_EVENT_PLAYER_CHAT, &on_chat, greeter) != 0 ||
       api->on(api->host, PMC_EVENT_PLAYER_JOIN, &on_join, greeter) != 0 ||
       api->on(api->host, PMC_EVENT_PLAYER_LEAVE, &on_leave, greeter) != 0 ||
@@ -722,9 +741,10 @@ int plugin_load(const pmc_host_api* api, void** plugin_data) {
     delete greeter;
     return 1;
   }
-  // Every 20 server ticks (about a second). The id is kept so on_disable
-  // could cancel it, and unloading drops it anyway.
-  greeter->heartbeat = api->schedule(api->host, 20, 20, &on_heartbeat, greeter);
+  // Every `heartbeat_ticks` server ticks (about a second by default). The id is
+  // kept so on_disable could cancel it, and unloading drops it anyway.
+  greeter->heartbeat = api->schedule(api->host, greeter->heartbeat_ticks, greeter->heartbeat_ticks,
+                                     &on_heartbeat, greeter);
   *plugin_data = greeter;
   return 0;
 }
@@ -739,6 +759,11 @@ void plugin_enable(void* data) {
     if (dir != nullptr)
       log_line(greeter, PMC_LOG_INFO, std::string("data dir: ") + dir);
   }
+  char config_line[400];
+  std::snprintf(config_line, sizeof(config_line), "config: greeting=%s heartbeat_ticks=%u debug=%d",
+                greeter.greeting.empty() ? "(default)" : greeter.greeting.c_str(),
+                greeter.heartbeat_ticks, greeter.debug ? 1 : 0);
+  log_line(greeter, PMC_LOG_INFO, config_line);
 }
 
 void plugin_disable(void* data) {
@@ -757,7 +782,8 @@ const pmc_plugin kPlugin = {
     "+MC",
     "Example plugin: filters chat, welcomes joins, logs leaves, answers /greet, /whereami, "
     "/pillar, /entities, /entget, /invget, /invset, /entdmg, /enttp, /entdespawn, "
-    "/blockguard and /itemguard, logs a heartbeat.",
+    "/blockguard and /itemguard, logs a heartbeat, and reads greeting/heartbeat_ticks/debug "
+    "from its config.toml.",
     &plugin_load,
     &plugin_enable,
     &plugin_disable,

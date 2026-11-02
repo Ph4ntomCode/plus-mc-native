@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <cerrno>
 #include <cmath>
 #include <cstddef>
 #include <cstdlib>
@@ -66,6 +67,17 @@ using LibraryHandle = void*;
 using LibrarySymbol = void*;
 #endif
 
+// One `key = value` entry from a plugin's config.toml. The type is kept so a
+// getter can answer "absent or wrong type" with its fallback instead of
+// converting a string to zero.
+struct ConfigValue {
+  enum class Type { kString, kInteger, kBoolean } type = Type::kString;
+  std::string text;
+  long long integer = 0;
+  bool boolean = false;
+};
+using ConfigValues = std::unordered_map<std::string, ConfigValue>;
+
 struct Manifest {
   std::string name;
   std::string version;
@@ -90,6 +102,8 @@ struct LoadedPlugin {
   void* data = nullptr;
   // `<plugin directory>/data`, absolute and created before on_load runs.
   std::string data_dir;
+  // `<data_dir>/config.toml`, read before on_load.
+  ConfigValues config;
   bool enabled = false;
   bool disabled = false;
 };
@@ -238,6 +252,71 @@ bool read_manifest(const std::filesystem::path& path, Manifest* out, std::string
   if (out->name.empty() || out->version.empty() || out->library.empty()) {
     *error = path.string() + ": name, version and library are required";
     return false;
+  }
+  return true;
+}
+
+// The plugin config is the same tiny TOML subset the manifest uses, with one
+// value per line: a quoted string, an integer or true/false. Missing file means
+// an empty config; a malformed line, duplicate key or unreadable file refuses
+// the plugin rather than guessing what the operator meant.
+bool read_config(const std::filesystem::path& path, ConfigValues* out, std::string* error) {
+  std::error_code ec;
+  if (!std::filesystem::is_regular_file(path, ec))
+    return true;
+  std::ifstream in(path);
+  if (!in) {
+    *error = "cannot read " + path.string();
+    return false;
+  }
+  std::string line;
+  int number = 0;
+  while (std::getline(in, line)) {
+    ++number;
+    if (const auto hash = line.find('#'); hash != std::string::npos)
+      line = line.substr(0, hash);
+    line = trim(line);
+    if (line.empty())
+      continue;
+    const auto eq = line.find('=');
+    if (eq == std::string::npos) {
+      *error = path.string() + ":" + std::to_string(number) + ": expected key = value";
+      return false;
+    }
+    const std::string key = trim(line.substr(0, eq));
+    const std::string value = trim(line.substr(eq + 1));
+    if (key.empty()) {
+      *error = path.string() + ":" + std::to_string(number) + ": empty key";
+      return false;
+    }
+    if (value.empty()) {
+      *error = path.string() + ":" + std::to_string(number) + ": value is empty";
+      return false;
+    }
+    ConfigValue entry;
+    if (value.size() >= 2 && ((value.front() == '"' && value.back() == '"') ||
+                              (value.front() == '\'' && value.back() == '\''))) {
+      entry.type = ConfigValue::Type::kString;
+      entry.text = value.substr(1, value.size() - 2);
+    } else if (value == "true" || value == "false") {
+      entry.type = ConfigValue::Type::kBoolean;
+      entry.boolean = value == "true";
+    } else {
+      char* end = nullptr;
+      errno = 0;
+      const long long integer = std::strtoll(value.c_str(), &end, 10);
+      if (end == value.c_str() || *end != '\0' || errno == ERANGE) {
+        *error = path.string() + ":" + std::to_string(number) +
+                 ": value must be a quoted string, an integer or true/false";
+        return false;
+      }
+      entry.type = ConfigValue::Type::kInteger;
+      entry.integer = integer;
+    }
+    if (!out->emplace(key, std::move(entry)).second) {
+      *error = path.string() + ":" + std::to_string(number) + ": duplicate key '" + key + "'";
+      return false;
+    }
   }
   return true;
 }
@@ -570,6 +649,36 @@ const char* api_data_dir(void* host) {
   if (tls_current == nullptr || tls_current->data_dir.empty())
     return nullptr;
   return tls_current->data_dir.c_str();
+}
+
+const char* api_config_string(void* host, const char* key) {
+  (void)host;
+  if (tls_current == nullptr || key == nullptr)
+    return nullptr;
+  const auto found = tls_current->config.find(key);
+  if (found == tls_current->config.end() || found->second.type != ConfigValue::Type::kString)
+    return nullptr;
+  return found->second.text.c_str();
+}
+
+int64_t api_config_int(void* host, const char* key, int64_t fallback) {
+  (void)host;
+  if (tls_current == nullptr || key == nullptr)
+    return fallback;
+  const auto found = tls_current->config.find(key);
+  if (found == tls_current->config.end() || found->second.type != ConfigValue::Type::kInteger)
+    return fallback;
+  return found->second.integer;
+}
+
+int api_config_bool(void* host, const char* key, int fallback) {
+  (void)host;
+  if (tls_current == nullptr || key == nullptr)
+    return fallback;
+  const auto found = tls_current->config.find(key);
+  if (found == tls_current->config.end() || found->second.type != ConfigValue::Type::kBoolean)
+    return fallback;
+  return found->second.boolean ? 1 : 0;
 }
 
 int api_player_get(void* host, const char* name, pmc_player* out) {
@@ -992,6 +1101,15 @@ LoadedPlugin* Host::Impl::load_one(const std::filesystem::path& dir, const Manif
     return nullptr;
   }
 
+  std::string config_why;
+  if (!read_config(std::filesystem::path(plugin->data_dir) / "config.toml", &plugin->config,
+                   &config_why)) {
+    mc::log::error("plugins: ", plugin->name, ": ", config_why);
+    close_library(handle);
+    ++failed;
+    return nullptr;
+  }
+
   if (descriptor->on_load != nullptr) {
     current.store(plugin.get());
     tls_current = plugin.get();
@@ -1117,6 +1235,9 @@ Host::Host() : impl_(new Impl()) {
   impl_->api.entity_teleport = &api_entity_teleport;
   impl_->api.entity_get = &api_entity_get;
   impl_->api.data_dir = &api_data_dir;
+  impl_->api.config_string = &api_config_string;
+  impl_->api.config_int = &api_config_int;
+  impl_->api.config_bool = &api_config_bool;
 }
 
 void Host::set_accessors(PlayerLookup player, BlockLookup block) {

@@ -406,8 +406,9 @@ scale, vanilla fidelity, and plugin compatibility, the way PumpkinMC is in Rust 
 > entity and sends its viewers Remove Entities; `entity_damage` runs the mob
 > hurt path and queues a player's hit; `entity_teleport` moves an entity and
 > sends the authoritative position sync), manifest `depends` ordering (a
-> dependency is enabled first and disabled last) and a host-created private data
-> directory per plugin — with the checked-in example plugin
+> dependency is enabled first and disabled last), a host-created private data
+> directory per plugin and typed reads of that directory's `config.toml` — with
+> the checked-in example plugin
 > (`examples/greeter`) driven end to end over the wire by
 > `ctest -R plugin-load`, including readback of a real `--worldgen` column, the
 > two `block_update` packets a plugin write produces, a listed mob, the

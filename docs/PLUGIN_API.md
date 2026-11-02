@@ -1,4 +1,4 @@
-# The native plugin API (Phase 6, slices 1-10)
+# The native plugin API (Phase 6, slices 1-11)
 
 `docs/PLAN.md` §9.2 puts the native C++ plugin API first in the plugin strategy:
 a stable, versioned **C ABI** with a C++ header wrapper, so a plugin binary is
@@ -8,9 +8,9 @@ scheduler, player join/leave events, read-only player/world accessors, an
 authoritative block writer, an entity listing and a by-id lookup that carry
 position, motion and facing, player-inventory accessors, entity writes
 (despawn, damage and teleport), player lifecycle events, cancelable block and
-item-use events, manifest dependency ordering, a private data directory per
-plugin, one checked-in example plugin, and a wire test that drives all of it
-over the real protocol.
+item-use events, manifest dependency ordering, a private data directory and a
+flat config file per plugin, one checked-in example plugin, and a wire test that
+drives all of it over the real protocol.
 
 What is here:
 
@@ -46,6 +46,7 @@ The startup log names the trade:
 plugins: loaded greeter 1.8.0 (12 commands, 7 listeners) from .../greeter.dylib
 plugins: enabled greeter
 plugins: [greeter] data dir: .../greeter/data
+plugins: [greeter] config: greeting=(default) heartbeat_ticks=20 debug=0
 plugins: 1 loaded, 0 failed from examples/greeter
 ```
 
@@ -94,6 +95,28 @@ a plugin that needs it later copies it. Keep settings and saved state there
 rather than beside the module, so reinstalling the module does not overwrite
 them. A plugin whose directory cannot be created is refused rather than handed
 a path it cannot use.
+
+## Plugin config (`config.toml`)
+
+Before `on_load`, the host reads `<data_dir>/config.toml` when it exists. It is
+the same deliberately small syntax as the manifest: one `key = value` per line,
+`#` comments, quoted strings, integers and `true`/`false`. There are no
+sections, arrays or nested keys. A missing file is an empty config; a malformed
+line, an empty value or a duplicate key logs the file and line and refuses the
+plugin (the server still starts, with that plugin counted as failed).
+
+```toml
+greeting = "Welcome to the server!"
+heartbeat_ticks = 20
+debug = true
+```
+
+`config_string(host, key)` answers a string value or NULL; `config_int(host,
+key, fallback)` and `config_bool(host, key, fallback)` answer the typed value or
+the fallback when the key is absent or has a different type. Keys are
+case-sensitive, and the host never writes the file: a plugin that wants to
+persist a setting opens it through `data_dir` itself, and a change made while
+the server runs is picked up on the next start.
 
 ## The lifecycle
 
@@ -152,6 +175,9 @@ command using that prefix alone.
 - `data_dir(host)` — the absolute path of this plugin's private directory
   (`<plugin directory>/data`), created before `on_load`. The string is owned by
   the host and valid until unload; NULL outside a plugin callback.
+- `config_string(host, key)`, `config_int(host, key, fallback)` and
+  `config_bool(host, key, fallback)` — typed reads of `<data_dir>/config.toml`,
+  loaded once before `on_load`. See "Plugin config" above.
 
 ### Read accessors (slice 2, appended to the table)
 
@@ -504,16 +530,18 @@ it registers a chat listener that replies and cancels, `/greet`, `/whereami`
 (the read accessors), `/pillar` (the writer), `/entities` (the listing),
 `/entget` (the by-id lookup), `/invget`+`/invset` (the inventory),
 `/entdmg`+`/enttp`+`/entdespawn` (the entity writes), `/blockguard` (the block
-policy), `/itemguard` (the item-use policy), a server-start logger, and a
-20-tick repeating heartbeat.
+policy), `/itemguard` (the item-use policy), a server-start logger, a repeating
+heartbeat whose interval comes from `heartbeat_ticks`, and a join greeting from
+`greeting`; `debug` is logged on enable alongside the other two config values.
 `tests/plugin_test.py` drives it over the wire and asserts each of those, plus
 the ABI-mismatch arm and the bad-`--plugins`-path arm.
 `tests/plugin_loader_test.py` is the no-client half: it starts a server,
 loads and enables the modules (the example and the original-host-table fixture),
 stops it, and asserts both unloads — so the platform loader and the host-table
 prefix rule are exercised on a runner with no vanilla data too. It also pins
-the plugin's data directory, dependency-first enable and reverse disable, and
-the missing-dependency and cycle refusals (the server still starts for each).
+the plugin's data directory, dependency-first enable and reverse disable, the
+missing-dependency and cycle refusals (the server still starts for each), the
+three typed config reads, and a malformed config's refusal.
 
 ## What this slice does not have (the honest list)
 
@@ -556,10 +584,13 @@ the missing-dependency and cycle refusals (the server still starts for each).
   Adding those without a per-pack client mod is the server-driven content layer
   in `docs/PLAN.md` §9.6 — a later phase, with its own asset-verification and
   sandboxing work — not something a native plugin can bolt on here.
-- **No permissions and no config format.** The `permission` field is reserved; a
-  plugin registers a command and gets every line that reaches it. The host
-  creates the per-plugin data directory but does not read or write a config
-  file: a plugin that wants settings parses its own file in there.
+- **No permissions.** The `permission` field is reserved; a plugin registers a
+  command and gets every line that reaches it.
+- **Config is flat and read-only.** `config.toml` is one level of quoted
+  strings, integers and booleans: no tables, arrays, nested keys or defaults
+  file, and the host never writes it. A changed setting is read on the next
+  start; a plugin that wants live settings or persistence writes its own file
+  through `data_dir`.
 - **No unload-at-runtime and no hot reload.** A plugin is loaded at boot and
   unloaded at shutdown. `dlclose` after a live session is deliberately out of
   scope until the accessors exist to make it safe.

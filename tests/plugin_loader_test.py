@@ -67,6 +67,13 @@ def write_plugin(root, manifest_path, library, name=None, api=None, depends=None
     return os.path.join(root, "plugins")
 
 
+def write_config(plugins_dir, text, name="greeter"):
+    directory = os.path.join(plugins_dir, name, "data")
+    os.makedirs(directory, exist_ok=True)
+    with open(os.path.join(directory, "config.toml"), "w", encoding="utf-8") as fh:
+        fh.write(text)
+
+
 def start(binary, plugins_dir, log_path, env):
     log = open(log_path, "wb")
     try:
@@ -113,6 +120,8 @@ def main():
     root = tempfile.mkdtemp(prefix="plusmc-plugin-loader-")
     try:
         plugins_dir = write_plugin(root, manifest, library)
+        write_config(plugins_dir,
+                     'greeting = "hello from config"\nheartbeat_ticks = 7\ndebug = true\n')
         if oldhost_library is not None:
             write_plugin(root, oldhost_manifest, oldhost_library, name="oldhost")
         log_path = os.path.join(root, "loader.log")
@@ -121,6 +130,9 @@ def main():
             wait_for_log(log_path, "plugins: loaded greeter 1.8.0 (12 commands, 7 listeners)")
             wait_for_log(log_path, "plugins: enabled greeter")
             wait_for_log(log_path, "[greeter] enabled")
+            wait_for_log(
+                log_path,
+                "[greeter] config: greeting=hello from config heartbeat_ticks=7 debug=1")
             if oldhost_library is not None:
                 # A plugin built against the original host table loads and reads
                 # its prefix; the module's own load callback refuses anything
@@ -248,6 +260,30 @@ def main():
             print("[E] a dependency cycle was named and refused", flush=True)
         finally:
             shutil.rmtree(cycle_root, ignore_errors=True)
+
+        # A malformed config refuses the plugin with the file and line; the
+        # server still reaches the listener instead of starting half-configured.
+        bad_config_root = tempfile.mkdtemp(prefix="plusmc-plugin-config-")
+        try:
+            bad_config_dir = write_plugin(bad_config_root, manifest, library)
+            write_config(bad_config_dir, "greeting =\n")
+            bad_config_log = os.path.join(bad_config_root, "config.log")
+            proc, handle = start(binary, bad_config_dir, bad_config_log, env)
+            try:
+                wait_for_log(bad_config_log, "config.toml:1: value is empty")
+                wait_for_log(bad_config_log, "plugins: 0 loaded, 1 failed")
+                wait_for_log(bad_config_log, "listening on")
+            except BaseException:
+                handle.close()
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=5)
+                raise
+            code = stop(proc, handle)
+            assert code == 0, f"a malformed config stopped the server (rc {code})"
+            print("[F] a malformed config refused the plugin with its line", flush=True)
+        finally:
+            shutil.rmtree(bad_config_root, ignore_errors=True)
     finally:
         shutil.rmtree(root, ignore_errors=True)
 
