@@ -74,18 +74,26 @@ and this is deliberate rather than an oversight hidden by a loose comparison:
   ruined portals, pillager outposts (the size-7 graph and its four pools),
   mineshafts, strongholds, ocean monuments and woodland mansions (73
   templates, 514 pieces for the seed-42 start) now build and place their
-  pieces (`world/worldgen_structure_piece.cpp`). Jigsaw villages build pieces
-  too, but their start assembly is not parity-pinned yet (the weighted member
-  retry and `FeaturePoolElement` are still missing; `docs/PHASE4.md`).
+  pieces (`world/worldgen_structure_piece.cpp`). Jigsaw villages now assemble their full
+  five-member weighted start, retry included, and `FeaturePoolElement` rows
+  place their named feature at the piece cell; their two seed-42 starts and the
+  99-chunk bulk dump of `(53, -55)` match `VillageProbe` against the 26.2 jar.
+  Trail ruins (the capped archaeology passes over the four tower/road/building
+  pools) are pinned against `TrailRuinsProbe`, and ancient cities (the deep-dark
+  graph, `city_anchor` anchored, three degradation lists) are pinned against
+  `AncientCityProbe`: four starts (one per rotation) and 8,824 changed cells
+  across their source chunks match the server (`docs/PHASE4.md`).
   Their chests and the monster room's chests/spawner carry the generated block
   entities and the vanilla loot tables (`world/worldgen_loot.cpp`; the tables are all 71
   structure container tables, so a future piece only names one). A mineshaft's
-  minecart is a chest block proxy with the cart's own loot draw; the remaining
-  jigsaw types still build no piece, so a served chunk has hulls, huts, igloos,
-  buried chests, pyramids, temples, ocean ruins, portals, partially-built
-  villages, outposts, shafts, strongholds, monuments and mansions but not those
-  jigsaw families;
-  `docs/PHASE4.md` names the split.
+  minecart is a chest block proxy with the cart's own loot draw. The bastion,
+  end-city and nether-fortress types now have piece builders pinned against the
+  server's own rows, but they are not in the applied path: this engine
+  generates the overworld, and those three live in the Nether and the End, so a
+  served chunk has hulls, huts, igloos, buried chests, pyramids, temples, ocean
+  ruins, portals, villages, outposts, ancient cities, shafts, strongholds,
+  monuments and mansions but not those three families; `docs/PHASE4.md` names
+  the split.
 - **Decoration** is implemented for every configured feature kind, the two
   template-based fossils included (`world/worldgen_fossil.cpp`), as a
   regression-pinned stage of its own, but its random stream is this port's own
@@ -109,8 +117,11 @@ and this is deliberate rather than an oversight hidden by a loose comparison:
 Consequently the spawn area a client sees has vanilla's terrain shape, biome
 distribution, surface materials, cave/canyon systems — and this engine's own
 shipwrecks, ores, trees and vegetation, which follow the pack's rules but are
-not the game's exact stream. It has no remaining jigsaw types (and the swamp
-hut places its blocks but not its witch and cat, a mineshaft's minecart is a
+not the game's exact stream. It builds the village, outpost and ancient-city
+jigsaw families, and has piece builders for the bastion, end city and nether
+fortress too, though those are not applied because it generates only the
+overworld (and the
+swamp hut places its blocks but not its witch and cat, a mineshaft's minecart is a
 chest block, a monument places every block but spawns no elder guardians, and a
 mansion places every template but spawns no named mobs). Chests roll from the
 pack's own

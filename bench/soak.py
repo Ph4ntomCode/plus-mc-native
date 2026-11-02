@@ -46,10 +46,12 @@ Two honest bounds on what this proves, both of which the printed summary says:
 1. It runs on one machine, so the sim and the bots share the CPU. A loaded
    result is therefore a *lower* bound on the server's capability, and the
    `--bots` count is bounded by the harness's own CPU as much as by the server.
-2. It is not a 1000-player test. Reaching that number needs either many
-   machines or the bot side made cheap (a raw-packet driver instead of one
-   Python thread per client), and PLAN §8's 1000-player claim stays a design
-   target until such a rig exists — `docs/PHASE5.md` says so row by row.
+2. It is not a cross-host or quiet-box rig. 1000 clients is reachable with
+   `--bot-processes 10` on one four-core box (`docs/PHASE5.md` §4, the
+   1000-player record), but the workers share the server's cores, so loaded
+   figures stay lower bounds stamped with the ambient load. 1000 *movers* is a
+   different cell: the per-packet Python cost is still what would cap it, and
+   PLAN §8's claim is measured for a stationary 1000-player population only.
 
 Two bot engines, both real protocol clients:
 

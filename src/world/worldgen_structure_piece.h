@@ -40,9 +40,11 @@
 //   * `minecraft:shipwrecks`, `swamp_hut`, `igloo`, `buried_treasure`,
 //     `desert_pyramid`, `jungle_pyramid`, the warm/cold `ocean_ruin`s, the
 //     seven `ruined_portal*` types, the five villages, mineshafts,
-//     strongholds and ocean monuments are built. Woodland mansions and every
-//     other hand-coded or jigsaw type still carry registries and starts but
-//     no piece.
+//     strongholds, ocean monuments, woodland mansions, pillager outposts,
+//     trail ruins, ancient cities, the nether fortress, the bastion remnant
+//     and the end city are built. The last three are Nether/End structures:
+//     their pieces are pinned, but this engine generates the overworld only,
+//     so no served chunk contains one.
 //   * A `structure_block` marker is *not* a block write: its metadata names
 //     the chest's loot table (`supply_chest`, `map_chest`, `treasure_chest`,
 //     `chest`) and the writer appends the resolved `Items` block entity to the
@@ -782,6 +784,10 @@ struct WgJigsawPiece {
   WgPieceBox box;
   uint16_t processor_list = 0xFFFF;
   uint8_t terrain_matching = 0;
+  // End-city pieces use `BlockIgnoreProcessor.STRUCTURE_BLOCK` (overwrite
+  // true), which writes the template's air cells; every jigsaw piece uses
+  // STRUCTURE_AND_AIR and leaves them alone.
+  uint8_t overwrite_air = 0;
 };
 
 struct WgJigsawStart {
@@ -808,13 +814,103 @@ WgJigsawStart wg_village_start(int64_t seed, int32_t chunk_x, int32_t chunk_z,
 WgJigsawStart wg_outpost_start(int64_t seed, int32_t chunk_x, int32_t chunk_z,
                                WgClimateSampler& sampler, WgStructureHeights& heights);
 
+// `minecraft:ancient_city`: a size-7 jigsaw whose centre is anchored by the
+// `minecraft:city_anchor` connector, starts at absolute y -27 with no heightmap
+// projection, and has a 116-block centre bound. Its pieces carry the three
+// degradation processor lists (block rot over `#ancient_city_replaceable`,
+// the crack rules and `#features_cannot_replace` protection).
+WgJigsawStart wg_ancient_city_start(int64_t seed, int32_t chunk_x, int32_t chunk_z,
+                                    WgClimateSampler& sampler, WgStructureHeights& heights);
+
+// `minecraft:trail_ruins`: a size-7 graph over the tower/roads/buildings/decor
+// pools, started at absolute y -15 and projected to `WORLD_SURFACE_WG`. Its
+// three archaeology processor lists carry `capped` passes, the first applied
+// family whose block writes depend on a whole-piece shuffle.
+WgJigsawStart wg_trail_ruins_start(int64_t seed, int32_t chunk_x, int32_t chunk_z,
+                                   WgClimateSampler& sampler, WgStructureHeights& heights);
+
+// `minecraft:bastion_remnant`: a size-6 jigsaw over the bastion starts pool,
+// absolute y 33, no heightmap projection and an 80-block centre bound. The
+// nether biome gate is real (`skip_biome` is for probes, which open the server
+// predicate the same way); this engine generates the overworld, so a bastion
+// start is built only where a caller supplies a nether-valid predicate.
+WgJigsawStart wg_bastion_start(int64_t seed, int32_t chunk_x, int32_t chunk_z,
+                               WgClimateSampler& sampler, WgStructureHeights& heights,
+                               bool skip_biome = false);
+
+// `minecraft:end_city`: the recursive `EndCityPieces` tower/bridge graph. The
+// templates are ordinary `TemplateStructurePiece`s (not jigsaw pools), so this
+// is a direct port of the four section generators. The start is the chunk's
+// (7, 7) column lowered over a 5 x 5 box; it is rejected below y 60.
+WgJigsawStart wg_end_city_start(int64_t seed, int32_t chunk_x, int32_t chunk_z,
+                                WgClimateSampler& sampler, WgStructureHeights& heights,
+                                bool skip_biome = false);
+
 // `PoolElementStructurePiece.postProcess` for every assembled jigsaw piece,
 // clipped to `chunk`: the final jigsaw replacement, the rule processors, the
 // `block_rot` integrity pass, the terrain-matching gravity processor and the
 // structure block ignore.
 uint32_t wg_place_jigsaw(Chunk& chunk, const WgJigsawStart& start, WgStructureHeights& heights);
 uint32_t wg_place_village(Chunk& chunk, const WgJigsawStart& start, WgStructureHeights& heights);
-uint32_t wg_place_outpost(Chunk& chunk, const WgJigsawStart& start, WgStructureHeights& heights);
+uint32_t wg_place_outpost(Chunk& chunk, const WgJigsawStart& start,
+                          WgStructureHeights& heights);
+uint32_t wg_place_ancient_city(Chunk& chunk, const WgJigsawStart& start,
+                               WgStructureHeights& heights);
+uint32_t wg_place_trail_ruins(Chunk& chunk, const WgJigsawStart& start,
+                              WgStructureHeights& heights);
+
+// `minecraft:fortress`: `NetherFortressStructure.generatePieces`. The fortress
+// is hand-coded (no templates): a start bridge crossing at the source chunk's
+// (2, 2) block, then weighted bridge/castle children until depth 30 or the
+// pending list drains, followed by `moveInsideHeights(random, 48, 70)`. The
+// nether biome predicate is not modelled here (this engine generates the
+// overworld only); the assembly itself is dimension-independent, which is what
+// the probe pins.
+enum class WgFortressPieceType : uint8_t {
+  kBridgeStraight,
+  kBridgeCrossing,
+  kRoomCrossing,
+  kStairsRoom,
+  kMonsterThrone,
+  kCastleEntrance,
+  kCastleSmallCorridor,
+  kCastleSmallCorridorCrossing,
+  kCastleSmallCorridorRightTurn,
+  kCastleSmallCorridorLeftTurn,
+  kCastleCorridorStairs,
+  kCastleCorridorTBalcony,
+  kCastleStalkRoom,
+  kBridgeEndFiller,
+};
+
+struct WgFortressPiece {
+  WgFortressPieceType type = WgFortressPieceType::kBridgeStraight;
+  uint8_t direction = 0; // 0 north, 1 east, 2 south, 3 west
+  uint8_t depth = 0;
+  uint8_t needing_chest = 0;
+  int32_t self_seed = 0; // BridgeEndFiller
+  WgPieceBox box;
+};
+
+struct WgFortressStart {
+  static constexpr uint32_t kMaxPieces = 768;
+  bool valid = false;
+  const WgStructure* structure = nullptr; // `minecraft:fortress`
+  int64_t world_seed = 0;
+  int32_t chunk_x = 0;
+  int32_t chunk_z = 0;
+  uint32_t piece_count = 0;
+  WgFortressPiece pieces[kMaxPieces];
+};
+
+// `NetherFortressStructure.findGenerationPoint` + its recursive assembly. No
+// heightmap is read; the source chunk's (2, 2) column is the start.
+WgFortressStart wg_fortress_start(int64_t seed, int32_t chunk_x, int32_t chunk_z);
+
+// Every fortress piece's `postProcess`, clipped to `chunk`. The bridge's
+// chests use `minecraft:chests/nether_bridge`; the monster throne's spawner
+// carries `minecraft:blaze`.
+uint32_t wg_place_fortress(Chunk& chunk, const WgFortressStart& start);
 
 // Applies every structure start whose box intersects `chunk` (x, z), using the
 // generator's surface heights. Reads and writes only `chunk`'s own cells;

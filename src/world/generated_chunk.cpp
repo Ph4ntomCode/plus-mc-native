@@ -18,9 +18,10 @@
 // closed: this engine's decoration stream is its own, and the applied structure
 // kinds are the hand-coded swamp hut, igloo, buried treasure, desert pyramid,
 // jungle temple, mineshaft, stronghold, ocean monument and woodland mansion
-// plus the template shipwreck, ocean ruin, ruined portal, village and pillager
-// outpost (the remaining jigsaw types still carry no piece builder) —
-// `docs/WORLDGEN_PARITY.md`.
+// plus the template shipwreck, ocean ruin, ruined portal, village, pillager
+// outpost, trail ruins and ancient city, plus piece builders for the bastion,
+// end city and nether fortress that cannot be applied because this engine
+// generates the overworld only — `docs/WORLDGEN_PARITY.md`.
 #include "world/generated_chunk.h"
 
 #include "world/light.h"

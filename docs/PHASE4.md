@@ -90,7 +90,7 @@ server computed):
 | H | **Projectiles** | Arrows (bow charge, velocity, drag, piercing), snowballs, eggs, ender pearls, TNT-adjacent throwables — all on the trajectory model the thrown potions already use | **done (core)** |
 | I | **Mob breeding** | `Animal.mobInteract`'s food branch (feeding starts a love, or ages a baby up), `BreedGoal`'s pairing and the birth, `FollowParentGoal`'s follow-up (the child walks to its nearest parent, asserted on the wire against two parents at different distances), `DATA_BABY_ID` on the wire, and the natural age that ends a childhood — the child's entity creation and every packet left to the session | **done** |
 | J | **The full mob roster** | Every living entity type the 26.2 server registers — 90 of the 93; the player, armour stand and mannequin are not mobs — with the game's own dimensions, attributes, category, XP, baby boxes, food tags and loot tables, generated from a Java probe of the server jar and the vanilla data rather than written by hand, plus `HurtByTargetGoal` for the non-hostiles that retaliate | **done** |
-| K | **The world generator (noise, biome and surface stages)** | `noise_settings/overworld.json`'s density router **compiled from the pack's own JSON** into a generated table, and the `NoiseChunk` evaluator (the wrap/caches, the aquifer, the ore veinifier) ported beside it, so that seed 42 reproduces the real 26.2 server's own noise-stage chunks **byte-for-byte** — both reference chunks' 98,304 cells matching cell-for-cell under `ctest -R worldgen` — then the biome stage from the multi-noise preset, and the **surface stage** (`world/worldgen_surface.cpp`) reproducing the real server's post-surface chunks for twelve biome-shaped chunks (1,179,648 cells state-identical under the same test); wired into chunk streaming (`--worldgen <seed>` serves the post-carver column; `ctest -R worldgen-wire` judges the streamed chunks against the post-carver dumps). The carver stage landed after the feature stage: `world/worldgen_carver.cpp` ports `CaveWorldCarver` and `CanyonWorldCarver` and the 17 x 17 source-chunk driver, and reproduces the real server's `applyCarvers` output for both carved fixture chunks (196,608 cells state-identical, `ctest -R worldgen`), which `MemoryWorld::generate_chunk` now serves. The **feature stage** followed: the pack's configured features (226, plus 16 inline definitions hoisted out of the selectors), 262 placed features, 4 carvers and 54 structures/sets are carried as generated registries (`tools/gen_worldgen_registry_table.py`), and `src/world/worldgen_feature.cpp` **applies every configured feature kind in the pack** — ore, scattered-ore, block-column, monster-room, freeze-top-layer, seagrass, fallen-tree, simple-block, block-pile, disk, spring, tree, the three selectors, ice spike, geode, the two template-based fossils (`world/worldgen_fossil.cpp`, over the sixteen `structure/fossil/*.nbt` templates the generator resolves into `worldgen_fossil_table.h`) and the remaining structural kinds — the eleven decoration steps, every placement modifier those kinds use (`count`, `count_on_every_layer`, `rarity_filter`, `in_square`, `height_range`, `heightmap`, `biome`, `random_offset`, `surface_water_depth_filter`, `block_predicate_filter` over all nine predicate kinds, and `noise_threshold_count`) and the trunk/foliage shapes of all ten placers — pinned by `ctest -R worldgen-feature` (2118 checks: 3,448 changed cells in one chunk, 284 leaves and logs, the block-column, monster-room, freeze-top-layer and seagrass kinds' own dispatch counters seen in the sample chunk, the fallen-tree kind pinned on a constructed `wooded_badlands` chunk because no generated chunk carries the soil its `would_survive` child needs, two seed-42 monster rooms built and footprint-checked, the two cold chunks' snow layers and ice, the `snowy=true` write pinned by a constructed column because no generated chunk reaches it, the two river chunks' cells planted with one- and two-block seagrass (the sample chunk is dispatched but plants nothing, its river being underground), the fossils pinned against the 26.2 server's own `StructureTemplate` transform table and a constructed desert column whose rarity draw lets both configured features run, **589,824 decorated cells compared against a checked-in golden dump of this runtime's own output**, deterministic, every changed cell's state one an applied kind names). The fossils keep vanilla's draw order (rotation, template pick, depth, one integrity roll per template block per pass) and both processor passes' rules. The placement half of every structure set is carried and pinned, and the **piece** kinds are applied: `world/worldgen_structure.cpp` carries each set's placement config, the candidate-chunk math, the frequency gate, the exclusion zone, the resolved biome sets, the start-chunk biome test and the stronghold ring list, and `world/worldgen_structure_piece.cpp` builds the two shipwreck types from the twenty `structure/shipwreck/*.nbt` templates. Ocean monuments joined the applied families (the 49-room graph and its twelve piece kinds); woodland mansions followed (73 templates, the 514-piece seed-42 start, its cobblestone foundation and all four start rotations), and the remaining jigsaw types still carry registries only (the Tier-C ledger's per-row notes say so) | **done (noise/biome/surface/feature kinds)** |
+| K | **The world generator (noise, biome and surface stages)** | `noise_settings/overworld.json`'s density router **compiled from the pack's own JSON** into a generated table, and the `NoiseChunk` evaluator (the wrap/caches, the aquifer, the ore veinifier) ported beside it, so that seed 42 reproduces the real 26.2 server's own noise-stage chunks **byte-for-byte** — both reference chunks' 98,304 cells matching cell-for-cell under `ctest -R worldgen` — then the biome stage from the multi-noise preset, and the **surface stage** (`world/worldgen_surface.cpp`) reproducing the real server's post-surface chunks for twelve biome-shaped chunks (1,179,648 cells state-identical under the same test); wired into chunk streaming (`--worldgen <seed>` serves the post-carver column; `ctest -R worldgen-wire` judges the streamed chunks against the post-carver dumps). The carver stage landed after the feature stage: `world/worldgen_carver.cpp` ports `CaveWorldCarver` and `CanyonWorldCarver` and the 17 x 17 source-chunk driver, and reproduces the real server's `applyCarvers` output for both carved fixture chunks (196,608 cells state-identical, `ctest -R worldgen`), which `MemoryWorld::generate_chunk` now serves. The **feature stage** followed: the pack's configured features (226, plus 16 inline definitions hoisted out of the selectors), 262 placed features, 4 carvers and 54 structures/sets are carried as generated registries (`tools/gen_worldgen_registry_table.py`), and `src/world/worldgen_feature.cpp` **applies every configured feature kind in the pack** — ore, scattered-ore, block-column, monster-room, freeze-top-layer, seagrass, fallen-tree, simple-block, block-pile, disk, spring, tree, the three selectors, ice spike, geode, the two template-based fossils (`world/worldgen_fossil.cpp`, over the sixteen `structure/fossil/*.nbt` templates the generator resolves into `worldgen_fossil_table.h`) and the remaining structural kinds — the eleven decoration steps, every placement modifier those kinds use (`count`, `count_on_every_layer`, `rarity_filter`, `in_square`, `height_range`, `heightmap`, `biome`, `random_offset`, `surface_water_depth_filter`, `block_predicate_filter` over all nine predicate kinds, and `noise_threshold_count`) and the trunk/foliage shapes of all ten placers — pinned by `ctest -R worldgen-feature` (2261 checks: 3,448 changed cells in one chunk, 284 leaves and logs, the block-column, monster-room, freeze-top-layer and seagrass kinds' own dispatch counters seen in the sample chunk, the fallen-tree kind pinned on a constructed `wooded_badlands` chunk because no generated chunk carries the soil its `would_survive` child needs, two seed-42 monster rooms built and footprint-checked, the two cold chunks' snow layers and ice, the `snowy=true` write pinned by a constructed column because no generated chunk reaches it, the two river chunks' cells planted with one- and two-block seagrass (the sample chunk is dispatched but plants nothing, its river being underground), the fossils pinned against the 26.2 server's own `StructureTemplate` transform table and a constructed desert column whose rarity draw lets both configured features run, **589,824 decorated cells compared against a checked-in golden dump of this runtime's own output**, deterministic, every changed cell's state one an applied kind names). The fossils keep vanilla's draw order (rotation, template pick, depth, one integrity roll per template block per pass) and both processor passes' rules. The placement half of every structure set is carried and pinned, and the **piece** kinds are applied: `world/worldgen_structure.cpp` carries each set's placement config, the candidate-chunk math, the frequency gate, the exclusion zone, the resolved biome sets, the start-chunk biome test and the stronghold ring list, and `world/worldgen_structure_piece.cpp` builds the two shipwreck types from the twenty `structure/shipwreck/*.nbt` templates. Ocean monuments joined the applied families (the 49-room graph and its twelve piece kinds); woodland mansions followed (73 templates, the 514-piece seed-42 start, its cobblestone foundation and all four start rotations), and all three remaining families now build pieces too — the hand-coded nether fortress, the bastion's size-6 nether jigsaw and the recursive end-city graph are pinned against the server's own `StructurePiece` rows; they are not in the applied path because this engine generates the overworld only (three sections below) | **done (noise/biome/surface/feature kinds)** |
 | L | **Villagers and trading** | The data pack's `villager_trade` registry as generated data, `MerchantOffer`'s uses/demand/special-price arithmetic and the trade-set pick, and the merchant screen end to end: the offers packet, the 39-slot layout, `select_trade`'s payment move, the derived result, and taking it as the trade (payment spent, uses up, trade xp paid) — `ctest -R trade` and `ctest -R villager-wire` | **done** |
 | M | **Statistics and scoreboards** | The stat registry in vanilla's own order (9 `StatType`s, 77 custom stats) and a player's counter streamed as `award_stats`, awarded by mining, crafting, kills and deaths; objectives, scores, display slots and teams with `ServerScoreboard`'s tracking-and-broadcast decisions behind a change log — `ctest -R stats`, `-R scoreboard`, `-R scoreboard-packets`, `-R scoreboard-wire`. M's "other half", advancements, is milestone N | **done** |
 | N | **Advancements** | every `advancement/**/*.json` in the pack as generated data (1,688 advancements, 3,689 criteria, 126 displays) with `AdvancementProgress`'s OR-of-AND requirement sets, `PlayerAdvancements`' dirty sets and one-shot `reset` flush, and `AdvancementVisibilityEvaluator` ported verbatim; the two packets (`update_advancements`, `select_advancements_tab`) and the serverbound `seen_advancements`; the trigger events wired to the gameplay that raises them; and the store's save file (`<world>/advancements.dat`), so a player's progress and known recipes survive a disconnect *and* a restart — `ctest -R advancement`, `-R advancement-packets`, `-R advancement-wire`, `-R advancement-save`, `-R advancement-persistence-wire` | **done** |
@@ -5063,11 +5063,12 @@ The wire suite was corrected in the same pass:
   Release run return as soon as the broadcast lands rather than waiting the
   window out.
 
-**Still open in Phase 4:** the remaining structure *pieces* (the carvers are
-applied and served, every configured feature kind including the fossils is
-applied, the shipwreck and swamp-hut pieces are applied too, and the other
-structure types carry registries and placement only; see *"The phase gate"* at
-the end of this file). (The phase's own gate —
+**Still open in Phase 4:** the raid/boss gap `tier-b-gate` names (the carvers
+are applied and served, every configured feature kind including the fossils is
+applied, and every structure family now has a piece builder — the bastion, end
+city and nether fortress are pinned but not applied, because this engine
+generates the overworld only — see *"The phase gate"* at the end of this file).
+(The phase's own gate —
 `tier-b-gate` and the Tier-C coverage ledger — is in place.)
 Advancements — milestone M's other half — landed as milestone N (the section
 appended to this file) and are no longer open. **Verified state at this point:**
@@ -7227,7 +7228,7 @@ warm-start caveat is the same one `worldgen_biome.cpp` names.
 
 **Verified.** `ctest -R worldgen-feature` was **1830 checks** after the placement
 slice (about 35 s on this machine; the three 128-point ring searches, 1.25 M
-climate samples, dominate the run); the piece slice below takes it to 2118.
+climate samples, dominate the run); the piece slice below took it to 2118, and the later structure-table regeneration to 2261.
 The row values are pinned against the pack for the default
 and gated sets (desert pyramids, end cities, villages, mansions, buried
 treasure, mineshafts, pillager outposts, strongholds), eleven candidate chunks
@@ -7313,8 +7314,7 @@ crossing piece's height independent of the target chunk. Block entities are not
 modelled: the templates' `structure_block` data markers are ignored (the chest
 blocks they mark are placed empty), and the templates carry no entity data.
 
-**Verified.** `ctest -R worldgen-feature` is now **2118 checks** (about 35 s on
-this machine, the 128-point ring searches still dominating). The new pins are:
+**Verified.** `ctest -R worldgen-feature` was **2118 checks** at this slice (about 35 s on this machine, the 128-point ring searches still dominating; the structure-table regeneration later took it to 2261). The new pins are:
 the twenty templates' sizes, palette counts and block counts; the 80 pivoted
 boxes and the 160 palettes digested against the server's own
 `StructureTemplate` (the palette digest feeds every block's state and position);
@@ -7791,7 +7791,7 @@ chest chunk `12797717478984946500`, and the tall library chunk 2,028 rows and
 against a fresh roll of the pinned table seed. The portal room's spawner is
 checked for `SpawnData.entity.id = minecraft:silverfish`, and the scan hook
 compares the direct writer with `apply_generated_structures` cell for cell.
-`ctest -R worldgen-structure` is **1052 checks**, green.
+`ctest -R worldgen-structure` is **1320 checks**, green.
 
 **State bugs this found.** Besides the `updatePieceWeight` early-stop above,
 `water` and `lava` were written without their default `level=0` property, which
@@ -7863,7 +7863,7 @@ fails. The other three orientations are pinned separately: seed 44
 (`996517210931880261`, `8800627468822043911`), and seed 57 `(-144, -179)`
 faces east (`862171760881333074`, `16032392377937409442`). The scan hook
 compares the direct writer with `apply_generated_structures` cell for cell on
-the seed-42 source chunk, and `ctest -R worldgen-structure` is **1052 checks**,
+the seed-42 source chunk, and `ctest -R worldgen-structure` is **1320 checks**,
 green.
 
 **Honest limits.** Every block is written, but the elder guardians are not
@@ -7970,7 +7970,7 @@ rotation 0 `(-1747, -3198)` (11 pieces, `14022774170490161508`), rotation 1
 (15, `13904892987267823231`). A wider `OutpostProbe 42 findall 10` sweep of
 16 more starts matches every piece row and start digest; two of those
 (`-632,-787` and the corrected `240,169`) also match all 25 bulk chunk lines
-cell-for-cell. `ctest -R worldgen-structure` is **1052 checks**, green.
+cell-for-cell. `ctest -R worldgen-structure` is **1320 checks**, green.
 
 **State bugs this found.** The first gate sampled the source chunk's centre at
 `height - 1`, but `Structure.isValidBiome` runs on the stub `JigsawPlacement`
@@ -7992,24 +7992,208 @@ loot block entity yet; named mobs are not spawned. Each piece's decoration
 stream is the port's positional `Mth.getSeed` convention, and the bulk probe's
 terrain is synthetic (the apply-path check covers one real surface chunk).
 
-**Still open in the phase:** the remaining jigsaw structure types (their
-registries, placement configs, frequency gate, exclusion zone, start-biome
-test and stronghold rings are already carried), and the raid/boss gap
-`tier-b-gate` names. Every configured feature kind is applied — the fossils
-closed the last two (`world/worldgen_fossil.cpp`, above).
+**The last three families now build pieces too.** The hand-coded nether
+fortress, the bastion's size-6 nether jigsaw and the recursive end-city graph
+are ported and pinned against the server's own `StructurePiece` rows (three
+sections below). They are not in `apply_generated_structures`: this engine
+generates the overworld, and the three live in the Nether and the End, so a
+served chunk still cannot contain them. **Still open in the phase:** the
+raid/boss gap `tier-b-gate` names. Every configured feature kind is applied —
+the fossils closed the last two (`world/worldgen_fossil.cpp`, above).
 
-**Village parity is not closed.** Villages share `build_jigsaw_start` with the
-outpost, but a `VillageProbe 42 findall 3` sweep (11 starts) currently diverges
-on all 11. Seven starts are rejected because the builder picks one weighted
-set member and does not retry the other four members when that member's biome
-gate fails; the four it builds are short (for example 25 pieces against the server's 26)
-because vanilla's `FeaturePoolElement` is folded into the kind-0 empty pool
-element. A feature element is a real 1 x 1 x 1 piece with a default `bottom`
-jigsaw and a placed feature, not `EmptyPoolElement`. Outposts do not hit either
-path (their set has one member and their four pools contain no feature
-elements), so their pins are unaffected. Villages need the member retry, a
-feature-element row kind, and the feature placement itself before their docs
-claim can be restored.
+**Villages build their full start now.** Villages share `build_jigsaw_start`
+with the outpost, and the two gaps that kept them out of the applied list are
+closed. The builder performs `ChunkGenerator.createStructures`' weighted member
+choice **and retry**: a member whose start fails the biome gate is removed and
+the next draw is taken from the shrunken total, rather than the chunk giving up
+on the other four members. And `FeaturePoolElement` is a real pool row (`kind
+4`): a 1 x 1 x 1 piece whose synthesised `minecraft:bottom` connector targets
+`minecraft:empty`, placing its named feature at the piece cell through
+`wg_place_placed_feature_at` — the same placed-feature path the decoration
+stage runs, seeded from the piece's positional stream. The generator emits the
+feature rows instead of folding them into `EmptyPoolElement`, and interns the
+three names that default connector uses.
+
+Seed 42's villages now build in full: `(53, -55)` is a 148-piece taiga start
+(digest `14780570220100668918`) and `(41, -19)` a 186-piece plains start
+(digest `8760117829497996082`), both carrying feature pieces. `ctest -R
+worldgen-structure` pins them row for row and asserts the retry directly — at
+least one start is built from a member that is *not* the chunk's first weighted
+pick, which can only happen after the first pick was rejected. The same run is
+**1320 checks**.
+
+**Parity.** `VillageProbe` runs against the 26.2 jar with the classpath built
+from `build/_dl/boot/libraries` (the earlier `libraries/*` wildcard only
+matched jars at the top level, which is why the probe appeared unrunnable).
+Both starts match the server row for row, and `VillageProbe 42 bulk 53 -55`
+matches all 99 chunks of the start's inflated box cell for cell: 3,634 changed
+cells, combined digest `656728468050274566`. Pinning the bulk dump exposed two
+pre-existing writer bugs: the expansion hack tested a target connector's own
+y instead of the cell in front of it, which grew the village well's bottom piece
+into the meeting point and dropped it, and a jigsaw `final_state` was written
+without resolving omitted properties or applying the piece rotation. Without
+those fixes the `(41, -19)` start had 175 pieces instead of 186, and the bulk
+digests differed in every chunk that carried a feature or a jigsaw final state.
+The regenerated piece table also exposed that the checked-in one had never
+emitted the 59 `ancient_city/**` templates its pools reference (the table is 981
+templates now, with the 59 ancient-city, 84 trail-ruins, 167 bastion and 20
+end-city templates, and the chunk-reach bound grew from 2 to 3), so those pool
+rows resolve to real pieces for the first time.
+
+### Trail ruins (landed): the capped archaeology passes
+
+`minecraft:trail_ruins` is the first applied family whose processor lists carry
+`CappedProcessor` finalize passes. Seed 42's `(2, -34)` start is 17 pieces at
+rotation 2 (digest `7106010961696734058`); its source chunk is **334 changed
+cells**, digest `6755282691902986146`, matching `TrailRuinsProbe` against the
+26.2 jar.
+
+**The bug this found.** The generated table emitted each capped delegate's
+rules into the processor list's *per-block* rule range as well as into the
+capped pass. `place_part` applies that range to every cell, so all 119 gravel
+cells in the chunk became `minecraft:suspicious_gravel[dusted=0]` before the
+capped pass could limit itself to six common and three rare replacements. The
+generator now closes the per-block range before emitting capped delegates
+(`rule_split`), and the regenerated table writes the server's own answer. The
+trail-ruins digest is the check that caught it; `worldgen-structure` is
+**1320 checks**, green.
+
+### The ancient city (landed): a 91-piece deep-dark graph anchored by `city_anchor`
+
+`minecraft:ancient_city` is the largest jigsaw family this bridge builds: a
+size-7 graph over the `city_center`, `city`, `walls` and `sculk` pools, started
+at absolute y -27 (no heightmap projection), with `use_expansion_hack` false
+and a 116-block centre bound. Its centre piece is not placed at the source
+chunk's corner; `JigsawPlacement.getRandomNamedJigsaw` finds the
+`minecraft:city_anchor` connector in the shuffled connector list and subtracts
+its offset, so the city sits on the server's grid rather than at the template's
+corner.
+
+**The start.** `wg_ancient_city_start` shares `build_jigsaw_start` with the
+villages and the outpost. The shared builder now honours three JSON fields the
+other families did not exercise: a uniform `start_height` consumes one draw
+before the rotation (an absolute one consumes none), `use_expansion_hack:
+false` skips the expansion pass instead of growing every child, and the free
+shape's horizontal bound is the structure's own `max_distance_from_center`
+(116 here) rather than the outpost's fixed 80. The centre's biome gate runs on
+the stub's `centerY` — `bottomY` plus the named anchor's local Y — which for an
+absolute start height is the anchor cell the server tests.
+
+**The writer.** The three degradation lists are applied in template order:
+`block_rot` over `#ancient_city_replaceable` (0.9 / 0.7 / 0.5 by list), the
+crack rules, and `#features_cannot_replace` as a `ProtectedBlockProcessor`
+that keeps the terrain's bedrock. `rottable_blocks` restricts the rot draw to
+the replaceable deepslate family, so a chest or a lantern is never dropped. A
+missing template (the walls pool names
+`intact_horizontal_wall_stairs_5`, which the 26.2 jar does not ship) keeps
+vanilla's empty-template box — `position - 1 .. position` — instead of being
+skipped, so the weighted pool draw still sees it.
+
+**Parity.** `build/probes/AncientCityProbe.java` runs alongside
+`VillageProbe`. Seed 42's `(51, -47)` start is box `710,-64,-870..940,-10,-632`,
+rotation 1, **91 pieces** and start digest `17076434367480540452` (the `box`
+the probe prints is the piece union inflated by 12 for `beard_box`; the port
+stores the union, `722,-52,-858..928,-22,-644`). All 91 piece rows match the
+server's own `StructureStart` row for row, and chunk `(51, -47)` matches its
+`postProcess` exactly: **1,868 changed rows**, digest
+`13296572573022898111`. The wider `AncientCityProbe 42 findall 400` sweep found
+27 starts; the test pins one per rotation — `(148, -383)` rot 0 (88 pieces,
+`7633151191828944074`), `(51, -47)` rot 1 (91, `17076434367480540452`),
+`(361, -264)` rot 2 (94, `4521671917719848206`) and `(-165, 80)` rot 3 (82,
+`8203093223928220651`) — and each start's chunk writer is compared against the
+server's own `postProcess`: 1,846 / 1,868 / 2,567 / 2,543 changed rows and
+digests `16072184790590772418` / `13296572573022898111` /
+`4718214164733434316` / `8303484642719323454`. The apply-path check places the
+same `(51, -47)` start through `apply_generated_structures` and compares every
+cell. `ctest -R worldgen-structure` is **1320 checks**, green.
+
+**State bugs this found.** The expansion hack was unconditional, so the
+ancient city's `use_expansion_hack: false` was ignored and children were grown
+where the server leaves them; the free shape also used the outpost's fixed
+80-block bound instead of the JSON's 116. The centre now subtracts the
+`city_anchor` connector's offset from the shuffled list, so the city is placed
+from the source chunk rather than the template corner. The missing-template box
+and the `protected_block`/`rottable_blocks` gates were the other three. The
+12-block difference between the probe's `START box=` and the port's pieces is
+`beard_box` padding, not a position error.
+
+**Honest limits.** `terrain_adaptation: beard_box` is not modelled: the bridge
+writes pieces into generated terrain and does not run a `Beardifier` during the
+noise stage, so the city sits in a hole the size of its pieces rather than a
+seamless carved cavity (the same limit applies to every applied structure,
+`docs/WORLDGEN_PARITY.md`). Its chests carry their loot, but its named mobs are
+not spawned.
+
+### The nether fortress (landed): 90 hand-coded pieces
+
+`minecraft:fortress` is not a jigsaw: `NetherFortressStructure.findGenerationPoint`
+anchors the source chunk's `(2, 2)` cell and `NetherFortressPieces.StartPiece`
+grows a bridge crossing through the weighted bridge and castle child lists until
+depth 30 or the pending list drains, then `moveInsideHeights(random, 48, 70)`
+slides the union into the nether sea's band. `wg_fortress_start` ports that
+recursion over fourteen piece types (`BridgeStraight`, `BridgeCrossing`,
+`RoomCrossing`, `StairsRoom`, `MonsterThrone`, `CastleEntrance`, the six castle
+corridors/balconies/the stalk room, and `BridgeEndFiller`). Seed 42's `(0, 0)` is
+a **90-piece** start: first piece `BridgeCrossing` facing south, union
+`-48,48,-38..66,84,114`, digest `18013487240119309735`, matching
+`StructurePiecesProbe 42 minecraft:fortress 0 0 anybiome` row for row.
+
+The writer ports each piece's `postProcess` — the nether-brick boxes, the
+stair/fence orientation transforms, the columns that fill downward through
+replaceable cells, the bridge chests (`minecraft:chests/nether_bridge`), the
+throne's blaze spawner and the wart/lava details. `ctest -R worldgen-structure`
+writes every chunk the union touches and requires at least one chest with a
+non-empty `Items` list and at least one spawner, so the block entities are
+checked along with the cells.
+
+**Honest limits.** The fortress is built and pinned but not applied: this engine
+generates the overworld only, so a served chunk never contains one. The spawner
+is a block entity, not a mob source; no wither skeleton or blaze is spawned.
+
+### The bastion remnant (landed): the size-6 nether jigsaw
+
+`minecraft:bastion_remnant` is a size-6 jigsaw over the `bastion/starts` pool,
+started at absolute y 33 with no heightmap projection and an 80-block centre
+bound. `wg_bastion_start` shares `build_jigsaw_start_for_structure` with the
+overworld families. Seed 42's `(0, 0)` with the probe's opened gate
+(`skip_biome`, the server's `anybiome` predicate) is **83 pieces**, rotation 2,
+digest `504431930021510499`, union `-45,32,-49..21,87,0`; the first piece is
+`bastion/units/air_base` at `0,32,0`, and every row matches
+`StructurePiecesProbe 42 minecraft:bastion_remnant 0 0 anybiome`. The real gate
+still rejects the start on the overworld sampler — there is no nether biome to
+find — which is the dimension, not an assembly failure; the nether-complex
+set's frequency gate runs before the build and is pinned separately.
+
+The bastion's treasure, bridge, stable and other chests are template block
+entities. The test writes all of the union's chunks and requires at least four
+chests with non-empty `Items` lists, so the four bastion loot tables survive the
+jigsaw writer.
+
+**Honest limits.** As with the fortress, the pieces are built and pinned but not
+applied, because the engine generates the overworld only. Named piglins and
+brutes are not spawned.
+
+### The end city (landed): the recursive tower/bridge graph
+
+`minecraft:end_city` is not a jigsaw either. `EndCityPieces` grows a house
+tower, then recursively appends towers, tower bridges and fat towers, with one
+ship per start and collision rejection by generation depth: a child that
+intersects a piece from a different generation is dropped with its whole batch.
+`wg_end_city_start` ports the four section generators (`HOUSE_TOWER`, `TOWER`,
+`TOWER_BRIDGE`, `FAT_TOWER`), the four bridge rotations and offsets, the
+`shipCreated` latch, and the `genDepth` collision rule. The start is the source
+chunk's `(7, 7)` column lowered over a 5 x 5 box, and it is rejected below
+y 60. Seed 42's `(7, 3)` with the probe's opened gate is **120 pieces**,
+rotation 3, digest `2410144656309969380`, union `30,73,6..175,173,94`; the first
+piece is `end_city/base_floor` at `119,73,55` (box `119,73,46..128,76,55`), and
+every row matches `StructurePiecesProbe 42 minecraft:end_city 7 3 anybiome`.
+
+The writer is the same template path the other jigsaw pieces use. Every chunk
+the start touches is written in the test, and the ship/tower chests carry
+`minecraft:chests/end_city_treasure`.
+
+**Honest limits.** Built and pinned, not applied: the engine generates the
+overworld only. Shulkers and item frames are not spawned.
 
 ## Bugfix — the arm-swing relay's handler was unreachable
 

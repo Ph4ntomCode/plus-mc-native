@@ -87,9 +87,10 @@ scale, vanilla fidelity, and plugin compatibility, the way PumpkinMC is in Rust 
 > test asks the same binary for that carved arm (`PLUSMC_WORLDGEN_STAGE=carved`)
 > because this port's decoration stream is its own. The shipwreck, swamp-hut,
 > igloo, buried-treasure, desert-pyramid, jungle-temple, ocean-ruin,
-> ruined-portal, village, mineshaft, stronghold, ocean-monument and
-> woodland-mansion pieces are applied; the remaining jigsaw kinds are not —
-> `docs/WORLDGEN_PARITY.md`.
+> ruined-portal, village, ancient-city, mineshaft, stronghold, ocean-monument
+> and woodland-mansion pieces are applied; the bastion, end-city and
+> nether-fortress pieces are built and pinned too, but not applied, because
+> this engine generates the overworld only — `docs/WORLDGEN_PARITY.md`.
 > **Villagers and trading** (the merchant screen end to end), **statistics and
 > scoreboards**, and **advancements** followed — every one of the pack's 1,688
 > advancement files as generated data, with the progress model, the tree
@@ -172,7 +173,7 @@ scale, vanilla fidelity, and plugin compatibility, the way PumpkinMC is in Rust 
 > now carried (226 configured features plus 16 inline selector definitions, 262
 > placed features, 4 carvers, 54 structures/sets) and **every configured feature
 > kind** is applied
-> (`ctest -R worldgen-feature`, 2118 checks — the monster room is pinned by the two
+> (`ctest -R worldgen-feature`, 2261 checks — the monster room is pinned by the two
 > seed-42 chunks it actually builds in and is one of the two applied kinds whose
 > config is empty, the freeze-top-layer kind is pinned by a snowy-plains and a
 > frozen-ocean chunk plus a constructed column for the `snowy=true` write that no
@@ -204,7 +205,7 @@ scale, vanilla fidelity, and plugin compatibility, the way PumpkinMC is in Rust 
 > weighted member pick, rotation pivot and both placement-height rules, and the
 > chunk-crossing writer, pinned against the server's own starts and by a golden
 > digest of seed 42's six-chunk hull. The hand-coded **swamp hut** followed
-> (`ctest -R worldgen-structure`, now 1052 checks): its start, its
+> (`ctest -R worldgen-structure`, now 1320 checks): its start, its
 > `updateAverageGroundHeight` average, the `getWorldX`/`getWorldZ` orientation
 > transform, and the `Mirror.LEFT_RIGHT` then `Rotation.CLOCKWISE_90` state
 > transform, with the four orientations' 133 changed cells pinned by a digest
@@ -225,8 +226,11 @@ scale, vanilla fidelity, and plugin compatibility, the way PumpkinMC is in Rust 
 > orientations' per-chunk counts and digests from the server's own
 > `DesertPyramidPiece.postProcess` and `afterPlace`, while the temple pins its
 > selector stream and chest facings. Ocean ruins, ruined portals and jigsaw
-> villages build pieces too, but villages are not parity-pinned yet: their
-> weighted member retry and `FeaturePoolElement` support are still missing. **Mineshafts** are the newest piece: the set's
+> villages build pieces too; villages now assemble their full five-member start,
+> including the weighted-member retry and `FeaturePoolElement` pieces (seed 42's
+> `(53, -55)` taiga start is 148 pieces and `(41, -19)` plains is 186, both
+> matching `VillageProbe` against the 26.2 jar, and its 99-chunk bulk dump of
+> `(53, -55)` matches cell for cell under `ctest -R worldgen-structure`). **Mineshafts** are the newest piece: the set's
 > weighted normal/mesa pick with its retry, the room and its recursive
 > corridors/crossings/stairs (176 and 123 pieces on two seed-42 starts), the
 > identity/oriented writers with supports, cobwebs, rails and cave-spider
@@ -263,7 +267,21 @@ scale, vanilla fidelity, and plugin compatibility, the way PumpkinMC is in Rust 
 > `OutpostProbe.java` pins all 25 chunks of the inflated box (1,329 changed
 > rows, combined digest `8405266560838885098`) and three more start rotations,
 > plus the biome-gate source `(-110, -171)` the old chunk-centre probe wrongly
-> rejected. The remaining jigsaw kinds still carry registries only.
+> rejected. **Ancient cities** followed: the size-7 deep-dark graph anchored by
+> its `minecraft:city_anchor` connector at y -27, the `use_expansion_hack:
+> false` and 116-block bound, the three degradation processor lists and their
+> `rottable_blocks`/`protected_block` gates, and the missing wall template's
+> empty box. Seed 42's four city starts (one per rotation) pin 82-94 pieces
+> each; `(51, -47)` is 91 pieces and digest `17076434367480540452`, and every
+> piece row matches `AncientCityProbe`. The four chunk pins total 8,824 changed
+> rows, `(51, -47)`'s being 1,868 with digest `13296572573022898111`, also the
+> server's. **The bastion remnant, nether fortress and end city** followed: the
+> size-6 nether jigsaw (83 pieces, digest `504431930021510499`), the hand-coded
+> fortress recursion (90 pieces, `18013487240119309735`) and the recursive
+> `EndCityPieces` graph (120 pieces, `2410144656309969380`), each pinned row for
+> row against `StructurePiecesProbe` and its chests/spawner through the writers.
+> They are the last piece builders; none is in the applied path, because this
+> engine generates the overworld only.
 > A player's **armour wears out**: `Player.hurtArmor` ->
 > `LivingEntity.doHurtEquipment` is applied on the damage that landed (the
 > pre-armour step, the invulnerability window included), and the item table now

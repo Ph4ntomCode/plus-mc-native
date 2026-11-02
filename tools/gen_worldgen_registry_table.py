@@ -2746,6 +2746,10 @@ def emit_structure_piece_table(pack):
         ("woodland_mansion", "minecraft:woodland_mansion/", None, {}),
         ("village", "minecraft:village/", None, {}),
         ("pillager_outpost", "minecraft:pillager_outpost/", None, {}),
+        ("ancient_city", "minecraft:ancient_city/", None, {}),
+        ("trail_ruins", "minecraft:trail_ruins/", None, {}),
+        ("bastion", "minecraft:bastion/", None, {}),
+        ("end_city", "minecraft:end_city/", None, {}),
     ]
 
     states = []
@@ -2756,6 +2760,8 @@ def emit_structure_piece_table(pack):
     palette_states = []
     markers = []
     marker_index = {}
+    loot_tables = []
+    loot_index = {}
     jigsaws = []
     jigsaw_strings = []
     jigsaw_string_index = {}
@@ -2778,6 +2784,31 @@ def emit_structure_piece_table(pack):
             jigsaw_final_states.append(value)
         return index
 
+    def intern_loot(value):
+        index = loot_index.get(value)
+        if index is None:
+            index = len(loot_tables)
+            loot_index[value] = index
+            loot_tables.append(value)
+        return index
+
+    # `FeaturePoolElement.fillDefaultJigsawNBT` names these three; interning them
+    # unconditionally means the runtime can always build a feature element's
+    # synthesised connector out of the table instead of guessing an index.
+    for _default_jigsaw_string in ("minecraft:bottom", "minecraft:empty", "minecraft:air"):
+        intern_string(_default_jigsaw_string)
+
+    pool_element_features = []
+    pool_element_feature_index = {}
+
+    def intern_feature(value):
+        index = pool_element_feature_index.get(value)
+        if index is None:
+            index = len(pool_element_features)
+            pool_element_feature_index[value] = index
+            pool_element_features.append(value)
+        return index
+
     def orientation(value):
         parts = value.split("_")
         if len(parts) != 2 or parts[0] not in _DIRECTIONS or parts[1] not in _DIRECTIONS:
@@ -2797,9 +2828,13 @@ def emit_structure_piece_table(pack):
                 raise ValueError(f"{directory} template {path} is missing")
             doc = _nbt_read(path)
             size = [int(v) for v in doc["size"]]
-            if size[0] > 32 or size[1] > 32:
-                raise ValueError(f"{stem}: {size[0]}x{size[1]} is too big for the worldgen "
-                                 "region branch this emitter assumes")
+            # The writer clips every cell to the target chunk, so a template's
+            # size is bounded by nothing but the signed 16-bit offsets the
+            # generated table stores. Keep a generous ceiling so a corrupt or
+            # unexpected template fails generation instead of wrapping.
+            if max(size) > 48:
+                raise ValueError(f"{stem}: {size[0]}x{size[1]}x{size[2]} exceeds the "
+                                 "48-block template ceiling")
             raw_palettes = doc.get("palettes") or ([doc.get("palette")]
                                                     if doc.get("palette") else None)
             if not raw_palettes:
@@ -2838,7 +2873,12 @@ def emit_structure_piece_table(pack):
                         marker_index[metadata] = marker
                         markers.append(metadata)
                     marker += 1  # 0 means "no marker"
-                blocks.append((x, y, z, state, marker))
+                # A template chest/barrel/dispenser carries its table directly on
+                # the block entity (`LootTable` in the NBT) rather than a
+                # `structure_block` marker. Keeping it here is what lets a
+                # village or ancient-city chest arrive with contents.
+                loot_table = intern_loot(data["LootTable"]) if data.get("LootTable") else 0xFFFF
+                blocks.append((x, y, z, state, marker, loot_table))
                 if data.get("id") == "minecraft:jigsaw":
                     props = states[rows[0][state]][1]
                     orientation_value = None
@@ -2876,6 +2916,34 @@ def emit_structure_piece_table(pack):
             })
     template_index = {entry["name"]: index for index, entry in enumerate(templates)}
 
+    def ensure_template(name):
+        """The index of a pool reference, adding vanilla's empty template.
+
+        A few packs reference a template the jar does not ship (26.2's
+        `ancient_city/walls/no_corners` names
+        `intact_horizontal_wall_stairs_5`). Vanilla's `StructureTemplateManager`
+        answers an empty `StructureTemplate`, so the pool weighted draw still
+        reaches it and the piece occupies `pos - 1 .. pos`. Recording that as a
+        zero-size row is the same behaviour; dropping the element would move
+        every later draw in the pool.
+        """
+        if name in template_index:
+            return template_index[name]
+        print(f"note: {name} has no template; emitting the empty template", file=sys.stderr)
+        templates.append({
+            "name": name,
+            "size": [0, 0, 0],
+            "pivot": (0, 0, 0),
+            "palette_offset": 0,
+            "palette_count": 0,
+            "block_offset": len(blocks),
+            "block_count": 0,
+            "jigsaw_offset": len(jigsaws),
+            "jigsaw_count": 0,
+        })
+        template_index[name] = len(templates) - 1
+        return template_index[name]
+
     def refs(prefix, names):
         out = []
         for name in names:
@@ -2899,6 +2967,12 @@ def emit_structure_piece_table(pack):
         ("minecraft:village/", pack.parent / "worldgen" / "template_pool" / "village"),
         ("minecraft:pillager_outpost/",
          pack.parent / "worldgen" / "template_pool" / "pillager_outpost"),
+        ("minecraft:ancient_city/",
+         pack.parent / "worldgen" / "template_pool" / "ancient_city"),
+        ("minecraft:trail_ruins/",
+         pack.parent / "worldgen" / "template_pool" / "trail_ruins"),
+        ("minecraft:bastion/",
+         pack.parent / "worldgen" / "template_pool" / "bastion"),
     ]
     pool_names = ["minecraft:empty"]
     for prefix, pool_root in pool_roots:
@@ -2915,70 +2989,150 @@ def emit_structure_piece_table(pack):
                                for p in processor_root.glob("*.json")} - {"minecraft:empty"})
     processor_index = {name: index for index, name in enumerate(processor_names)}
 
+    block_tags = BlockTags(pack.parent)
     processor_rows = []
     processor_lists = []
     processor_unsupported = []
+    processor_blocks = []
+    # One `capped` pass: the delegate rules plus the per-piece replacement
+    # budget. `CappedProcessor.finalizeProcessing` runs after every per-block
+    # processor, so the table keeps these separate from `processor_rows`' list
+    # order and applies them in the pass order recorded here.
+    processor_capped = []
+
+    def emit_rules(rules):
+        start = len(processor_rows)
+        for rule in rules:
+            input_predicate = rule["input_predicate"]
+            input_kind = input_predicate.get("predicate_type", "")
+            input_blocks = []
+            if input_kind == "minecraft:block_match":
+                predicate, value = 0, input_predicate["block"]
+            elif input_kind == "minecraft:random_block_match":
+                predicate, value = 1, input_predicate["block"]
+            elif input_kind == "minecraft:blockstate_match":
+                block_state = input_predicate["block_state"]
+                value = state_text(block_state["Name"],
+                                   block_state.get("Properties") or {})
+                predicate = 3
+            elif input_kind == "minecraft:tag_match":
+                # `TagMatchTest` is a membership question with no state
+                # component. Resolve the tag now, exactly as the rot and
+                # protected lists are resolved, rather than carrying a block
+                # tag registry the piece table has no other use for. The
+                # predicate's `tag` field is written without the leading `#`
+                # (`rottable_blocks` has it); only strip one when present.
+                predicate, value = 2, input_predicate["tag"]
+                tag_name = value[1:] if value.startswith("#") else value
+                input_blocks = block_tags.resolve(tag_name)
+                if not input_blocks:
+                    raise ValueError(f"unknown or empty block tag #{tag_name}")
+            else:
+                continue
+            probability = float(input_predicate.get("probability", 1.0))
+            location = rule.get("location_predicate", {})
+            location_kind = 1 if location.get("predicate_type") == "minecraft:block_match" else 0
+            location_name = location.get("block", "") if location_kind else ""
+            output = rule["output_state"]
+            state_key = (output["Name"], property_suffix(output.get("Properties") or {}))
+            state_index_value = state_index.get(state_key)
+            if state_index_value is None:
+                state_index_value = len(states)
+                state_index[state_key] = state_index_value
+                states.append(state_key)
+            # `append_loot` is the only block-entity modifier the applied
+            # families use: the rule stores a table on the written block (trail
+            # ruins' suspicious gravel/sand). `passthrough` (the default) and
+            # `clear` carry none.
+            loot_table = 0xFFFF
+            modifier = rule.get("block_entity_modifier") or {}
+            if modifier.get("type") == "minecraft:append_loot":
+                loot_table = intern_loot(modifier["loot_table"])
+            input_block_offset = len(processor_blocks)
+            processor_blocks.extend(input_blocks)
+            processor_rows.append((predicate, intern_string(value), state_index_value,
+                                   probability, location_kind, intern_string(location_name),
+                                   loot_table, input_block_offset, len(input_blocks)))
+        return start, len(processor_rows) - start
+
     for name in processor_names:
         if name == "minecraft:empty":
-            processor_lists.append((0, 0, 1.0))
+            processor_lists.append((0, 0, 1.0, 0, 0, 0, 0, 0, 0))
             processor_unsupported.append(False)
             continue
         path = processor_root / (name[len("minecraft:"):] + ".json")
         doc = load(path)
         start = len(processor_rows)
         integrity = None
+        rottable = []
+        protected = []
         has_rules = False
         unsupported = False
+        capped_start = len(processor_capped)
+        # Capped delegates are finalize passes, so their rules must not join
+        # the list's per-block rule range: `structure_piece.cpp` applies
+        # `rule_offset..+rule_count` to every cell. Keep them out of that range
+        # and emit them after it, preserving their order in `processor_capped`.
+        capped_delegates = []
+        rule_split = start
         for processor in doc.get("processors", []):
             kind = processor.get("processor_type")
             if kind == "minecraft:block_rot":
                 # `BlockRotProcessor` drops a block when the per-position draw
                 # is above the integrity. The piece table carries one list-level
-                # value and applies it before the rule pass; the pack's only
-                # block_rot list used by an applied family (`outpost_rot`) is
-                # alone, so no ordering case is silently folded. A richer list
-                # (ancient-city degradation) is parsed but rejected below if an
-                # applied pool actually names it.
-                if integrity is not None or has_rules or processor.get("rottable_blocks") is not None:
+                # value and applies it before the rule pass; the ancient-city
+                # lists put it first too. `rottable_blocks`, when present, is
+                # the tag the state must belong to for the draw to apply.
+                if integrity is not None or has_rules:
                     unsupported = True
                 integrity = float(processor.get("integrity", 1.0))
+                raw = processor.get("rottable_blocks")
+                if raw is not None:
+                    rottable = (block_tags.resolve(raw[1:]) if isinstance(raw, str)
+                                and raw.startswith("#") else [raw])
+                continue
+            if kind == "minecraft:protected_blocks":
+                # `ProtectedBlockProcessor` skips a write when the *world* cell
+                # is in this set. The ancient-city lists end with it.
+                value = processor.get("value", "")
+                protected = (block_tags.resolve(value[1:]) if value.startswith("#")
+                             else [value])
+                continue
+            if kind == "minecraft:capped":
+                delegate = processor.get("delegate") or {}
+                if delegate.get("processor_type") != "minecraft:rule":
+                    unsupported = True
+                    continue
+                limit = processor.get("limit")
+                if isinstance(limit, dict):
+                    if limit.get("type") != "minecraft:constant":
+                        unsupported = True
+                        continue
+                    limit = limit["value"]
+                capped_delegates.append((delegate.get("rules", []), int(limit)))
                 continue
             if kind != "minecraft:rule":
-                continue
-            if integrity is not None:
                 unsupported = True
+                continue
+            # `block_rot` + rules is the ancient-city shape; the table applies
+            # the rot first, which is the order those lists write it in. A list
+            # that puts a rule before `block_rot` is rejected above.
             has_rules = True
-            for rule in processor.get("rules", []):
-                input_predicate = rule["input_predicate"]
-                input_kind = input_predicate.get("predicate_type", "")
-                if input_kind == "minecraft:block_match":
-                    predicate, value = 0, input_predicate["block"]
-                elif input_kind == "minecraft:random_block_match":
-                    predicate, value = 1, input_predicate["block"]
-                elif input_kind == "minecraft:blockstate_match":
-                    block_state = input_predicate["block_state"]
-                    value = state_text(block_state["Name"],
-                                       block_state.get("Properties") or {})
-                    predicate = 3
-                elif input_kind == "minecraft:tag_match":
-                    predicate, value = 2, input_predicate["tag"]
-                else:
-                    continue
-                probability = float(input_predicate.get("probability", 1.0))
-                location = rule.get("location_predicate", {})
-                location_kind = 1 if location.get("predicate_type") == "minecraft:block_match" else 0
-                location_name = location.get("block", "") if location_kind else ""
-                output = rule["output_state"]
-                state_key = (output["Name"], property_suffix(output.get("Properties") or {}))
-                state_index_value = state_index.get(state_key)
-                if state_index_value is None:
-                    state_index_value = len(states)
-                    state_index[state_key] = state_index_value
-                    states.append(state_key)
-                processor_rows.append((predicate, intern_string(value), state_index_value,
-                                       probability, location_kind, intern_string(location_name)))
+            emit_rules(processor.get("rules", []))
+        rule_split = len(processor_rows)
+        for rules, limit in capped_delegates:
+            rule_offset, rule_count = emit_rules(rules)
+            processor_capped.append((rule_offset, rule_count, limit, limit))
+        rot_offset = len(processor_blocks)
+        for name in rottable:
+            processor_blocks.append(name)
+        protect_offset = len(processor_blocks)
+        for name in protected:
+            processor_blocks.append(name)
         processor_lists.append(
-            (start, len(processor_rows) - start, 1.0 if integrity is None else integrity))
+            (start, rule_split - start, 1.0 if integrity is None else integrity,
+             rot_offset, len(rottable), protect_offset, len(protected),
+             capped_start, len(processor_capped) - capped_start))
         processor_unsupported.append(unsupported)
 
     pool_elements = []
@@ -3009,10 +3163,8 @@ def emit_structure_piece_table(pack):
                 raise ValueError(f"{name}: inline processors are unsupported")
             if kind_name in ("minecraft:single_pool_element", "minecraft:legacy_single_pool_element"):
                 location = element["location"]
-                if location not in template_index:
-                    raise ValueError(f"{name}: unknown template {location}")
                 kind = 1 if kind_name == "minecraft:single_pool_element" else 2
-                return (kind, template_index[location], processor_id)
+                return (kind, ensure_template(location), processor_id)
             return (0, 0xFFFF, 0)
 
         def element_rows(element, weight):
@@ -3027,6 +3179,12 @@ def emit_structure_piece_table(pack):
             """
             kind_name = element.get("element_type")
             projection = 0 if element.get("projection") == "rigid" else 1
+            # `FeaturePoolElement` is a real candidate: a 1 x 1 x 1 piece whose
+            # one connector is synthesised. Folding it into the empty element
+            # dropped the decoration and shortened village starts by a piece.
+            if kind_name == "minecraft:feature_pool_element":
+                feature = element["feature"]
+                return [(4, projection, 0xFFFF, 0, 0, 0, intern_feature(feature))] * weight
             if kind_name == "minecraft:list_pool_element":
                 inner = element.get("elements", [])
                 if any(part.get("element_type") == "minecraft:list_pool_element" for part in inner):
@@ -3040,12 +3198,12 @@ def emit_structure_piece_table(pack):
                 offset = len(pool_element_parts)
                 pool_element_parts.extend(parts)
                 first_template = parts[0][1]
-                row = (3, projection, first_template, 0, offset, len(parts))
+                row = (3, projection, first_template, 0, offset, len(parts), 0xFFFF)
             else:
                 kind, template, processor_id = element_part(element)
                 if processor_id:
                     used_processor_lists.add(processor_id)
-                row = (kind, projection, template, processor_id, 0, 0)
+                row = (kind, projection, template, processor_id, 0, 0, 0xFFFF)
             return [row] * weight
 
         for entry in doc.get("elements", []):
@@ -3099,12 +3257,39 @@ def emit_structure_piece_table(pack):
         ("minecraft:village_taiga", "village_taiga", "minecraft:village/taiga/town_centers"),
         ("minecraft:pillager_outpost", "pillager_outpost",
          "minecraft:pillager_outpost/base_plates"),
+        ("minecraft:ancient_city", "ancient_city",
+         "minecraft:ancient_city/city_center"),
+        ("minecraft:trail_ruins", "trail_ruins", "minecraft:trail_ruins/tower"),
+        ("minecraft:bastion_remnant", "bastion_remnant", "minecraft:bastion/starts"),
     ]
     for name, structure_file, pool in jigsaw_configs:
         if pool not in pool_index:
             raise ValueError(f"jigsaw start pool missing: {pool}")
         structure_doc = load(structure_root / (structure_file + ".json"))
-        jigsaw_rows.append((name, pool_index[pool], int(structure_doc["size"])))
+        start_height = structure_doc["start_height"]
+        if "absolute" in start_height:
+            height_kind = 0
+            height_min = height_max = int(start_height["absolute"])
+        elif start_height.get("type") == "minecraft:uniform":
+            # `HeightProvider.sample` draws one value from the context random,
+            # before the rotation draw. Both bounds in these packs are absolute.
+            height_kind = 1
+            height_min = int(start_height["min_inclusive"]["absolute"])
+            height_max = int(start_height["max_inclusive"]["absolute"])
+        else:
+            raise ValueError(f"{name}: unsupported start_height {start_height!r}")
+        project = structure_doc.get("project_start_to_heightmap")
+        if project not in (None, "WORLD_SURFACE_WG"):
+            raise ValueError(f"{name}: unsupported project_start_to_heightmap {project!r}")
+        max_distance = structure_doc["max_distance_from_center"]
+        if isinstance(max_distance, dict):
+            max_distance = int(max_distance["horizontal"])
+        start_jigsaw = structure_doc.get("start_jigsaw_name")
+        jigsaw_rows.append((name, pool_index[pool], int(structure_doc["size"]), height_kind,
+                            height_min, height_max, 1 if project else 0,
+                            1 if structure_doc.get("use_expansion_hack") else 0,
+                            int(max_distance),
+                            intern_string(start_jigsaw) if start_jigsaw else 0xFFFF))
 
     out = []
     out.append("// SPDX-License-Identifier: GPL-3.0-or-later")
@@ -3112,8 +3297,8 @@ def emit_structure_piece_table(pack):
     out.append("//")
     out.append("// Every structure template the piece builders use: the twenty")
     out.append("// `structure/shipwreck/*.nbt`, the three `structure/igloo/*.nbt`, the")
-    out.append("// ocean-ruin, ruined-portal, woodland-mansion, village and")
-    out.append("// pillager-outpost templates.")
+    out.append("// ocean-ruin, ruined-portal, woodland-mansion, village, pillager-outpost,")
+    out.append("// ancient-city, trail-ruins, bastion and end-city templates.")
     out.append("// Each row carries the")
     out.append("// palette-local block list, the template pivot and its jigsaw connectors.")
     out.append("// `kWgJigsawStrings` interns names/targets/pools and")
@@ -3135,8 +3320,18 @@ def emit_structure_piece_table(pack):
     out.append("  int16_t z;")
     out.append("  uint16_t state;")
     out.append("  uint8_t marker; // 0 none, otherwise 1 + an index into kWgPieceMarkers")
+    out.append("  // 0xFFFF none, otherwise an index into kWgPieceLootTables: the")
+    out.append("  // block entity's own `LootTable` (a village or ancient-city chest).")
+    out.append("  uint16_t loot_table;")
     out.append("};")
     out.append("struct WgPiecePalette { uint32_t state_offset; uint16_t state_count; };")
+    out.append(f"inline constexpr const char* kWgPieceLootTables[{max(1, len(loot_tables))}] = {{")
+    if loot_tables:
+        for table in loot_tables:
+            out.append(f"    {cstr(table)},")
+    else:
+        out.append("    nullptr,")
+    out.append("};\n")
     out.append("struct WgPieceJigsaw {")
     out.append("  int16_t x;")
     out.append("  int16_t y;")
@@ -3184,8 +3379,9 @@ def emit_structure_piece_table(pack):
     for template in templates:
         out.append(f"    // {template['name']}")
         start = template["block_offset"]
-        for x, y, z, state, marker in blocks[start:start + template["block_count"]]:
-            out.append(f"    {{{x}, {y}, {z}, {state}, {marker}}},")
+        for x, y, z, state, marker, loot in blocks[start:start + template["block_count"]]:
+            loot_literal = "0xFFFF" if loot == 0xFFFF else str(loot)
+            out.append(f"    {{{x}, {y}, {z}, {state}, {marker}, {loot_literal}}},")
     out.append("};")
     out.append("")
     out.append(f"inline constexpr uint16_t kWgPiecePaletteStates[{len(palette_states)}] = {{")
@@ -3253,6 +3449,18 @@ def emit_structure_piece_table(pack):
     out.append("  float probability;")
     out.append("  uint8_t location_kind; // 0 always, 1 block match")
     out.append("  uint16_t location;")
+    out.append("  // `append_loot`: the table written onto the rule's output block, or")
+    out.append("  // 0xFFFF for a plain `passthrough`/`clear` rule.")
+    out.append("  uint16_t loot_table;")
+    out.append("  // `tag_match`: the resolved member blocks. Empty for other kinds.")
+    out.append("  uint32_t input_block_offset;")
+    out.append("  uint16_t input_block_count;")
+    out.append("};")
+    out.append("struct WgPieceCappedPass {")
+    out.append("  uint32_t rule_offset;")
+    out.append("  uint16_t rule_count;")
+    out.append("  uint16_t limit_min; // constant providers in this pack")
+    out.append("  uint16_t limit_max;")
     out.append("};")
     out.append("struct WgPieceProcessorList {")
     out.append("  uint32_t rule_offset;")
@@ -3260,21 +3468,51 @@ def emit_structure_piece_table(pack):
     out.append("  // `BlockRotProcessor`'s integrity: a block is dropped when the")
     out.append("  // per-position draw is above this. 1.0 when the list has none.")
     out.append("  float block_rot_integrity;")
+    out.append("  // `BlockRotProcessor.rottable_blocks`: the state must be one of these")
+    out.append("  // for the draw to apply; empty means every state.")
+    out.append("  uint32_t rot_block_offset;")
+    out.append("  uint16_t rot_block_count;")
+    out.append("  // `ProtectedBlockProcessor`: a write is skipped when the world cell")
+    out.append("  // already holds one of these blocks.")
+    out.append("  uint32_t protected_block_offset;")
+    out.append("  uint16_t protected_block_count;")
+    out.append("  // `CappedProcessor` passes, in list order. Each shuffles the whole")
+    out.append("  // piece's surviving blocks and applies its delegate to at most")
+    out.append("  // `limit` of them; empty for a list without one.")
+    out.append("  uint32_t capped_offset;")
+    out.append("  uint16_t capped_count;")
+    out.append("};")
+    out.append(f"inline constexpr const char* kWgPieceProcessorBlocks[{max(1, len(processor_blocks))}] = {{")
+    if processor_blocks:
+        for name in processor_blocks:
+            out.append(f"    {cstr(name)},")
+    else:
+        out.append("    nullptr,")
     out.append("};")
     out.append(f"inline constexpr WgPieceProcessorRule kWgPieceProcessorRules[{max(1, len(processor_rows))}] = {{")
     if processor_rows:
         for row in processor_rows:
             out.append(f"    {{{row[0]}, {row[1]}, {row[2]}, {_float_literal(row[3])}, "
-                       f"{row[4]}, {row[5]}}},")
+                       f"{row[4]}, {row[5]}, {row[6]}, {row[7]}, {row[8]}}},")
     else:
-        out.append("    {0, 0, 0, 0.0f, 0, 0},")
+        out.append("    {0, 0, 0, 0.0f, 0, 0, 65535, 0, 0},")
+    out.append("};")
+    out.append(f"inline constexpr WgPieceCappedPass kWgPieceCappedPasses[{max(1, len(processor_capped))}] = {{")
+    if processor_capped:
+        for rule_offset, rule_count, limit_min, limit_max in processor_capped:
+            out.append(f"    {{{rule_offset}, {rule_count}, {limit_min}, {limit_max}}},")
+    else:
+        out.append("    {0, 0, 0, 0},")
     out.append("};")
     out.append(f"inline constexpr WgPieceProcessorList kWgPieceProcessorLists[{max(1, len(processor_lists))}] = {{")
     if processor_lists:
-        for offset, count, integrity in processor_lists:
-            out.append(f"    {{{offset}, {count}, {_float_literal(integrity)}}},")
+        for (offset, count, integrity, rot_offset, rot_count, protect_offset, protect_count,
+             capped_offset, capped_count) in processor_lists:
+            out.append(f"    {{{offset}, {count}, {_float_literal(integrity)}, "
+                       f"{rot_offset}, {rot_count}, {protect_offset}, {protect_count}, "
+                       f"{capped_offset}, {capped_count}}},")
     else:
-        out.append("    {0, 0, 1.0f},")
+        out.append("    {0, 0, 1.0f, 0, 0, 0, 0, 0, 0},")
     out.append("};")
     out.append("")
     out.append("struct WgPoolElementPart {")
@@ -3290,24 +3528,34 @@ def emit_structure_piece_table(pack):
         out.append("    {0, 65535, 0},")
     out.append("};")
     out.append("struct WgPoolElementRow {")
-    out.append("  uint8_t kind; // 0 empty/feature, 1 single, 2 legacy single, 3 list")
+    out.append("  uint8_t kind; // 0 empty, 1 single, 2 legacy single, 3 list, 4 feature")
     out.append("  uint8_t projection; // 0 rigid, 1 terrain matching")
-    out.append("  uint16_t template_index; // first part for a list")
+    out.append("  uint16_t template_index; // first part for a list; unused for a feature")
     out.append("  uint16_t processor_list;")
     out.append("  uint16_t part_offset; // kind 3 only")
     out.append("  uint16_t part_count;")
+    out.append("  uint16_t feature_index; // kind 4 only: kWgPoolElementFeatures")
+
     out.append("};")
     out.append("struct WgTemplatePoolRow {")
     out.append("  uint16_t fallback;")
     out.append("  uint32_t element_offset;")
     out.append("  uint32_t element_count;")
     out.append("};")
+    out.append(f"inline constexpr const char* kWgPoolElementFeatures[{max(1, len(pool_element_features))}] = {{")
+    if pool_element_features:
+        for value in pool_element_features:
+            out.append(f"    {cstr(value)},")
+    else:
+        out.append("    nullptr,")
+    out.append("};")
+    out.append("")
     out.append(f"inline constexpr WgPoolElementRow kWgPoolElements[{max(1, len(pool_elements))}] = {{")
     if pool_elements:
         for row in pool_elements:
-            out.append(f"    {{{row[0]}, {row[1]}, {row[2]}, {row[3]}, {row[4]}, {row[5]}}},")
+            out.append(f"    {{{row[0]}, {row[1]}, {row[2]}, {row[3]}, {row[4]}, {row[5]}, {row[6]}}},")
     else:
-        out.append("    {0, 0, 65535, 0, 0, 0},")
+        out.append("    {0, 0, 65535, 0, 0, 0, 0},")
     out.append("};")
     out.append(f"inline constexpr WgTemplatePoolRow kWgTemplatePools[{max(1, len(pools))}] = {{")
     if pools:
@@ -3364,10 +3612,21 @@ def emit_structure_piece_table(pack):
     out.append("  const char* name;")
     out.append("  uint16_t start_pool;")
     out.append("  uint8_t max_depth; // the structure JSON's `size`")
+    out.append("  // `start_height`: 0 absolute (min == max), 1 uniform [min, max].")
+    out.append("  uint8_t start_height_kind;")
+    out.append("  int16_t start_height_min;")
+    out.append("  int16_t start_height_max;")
+    out.append("  uint8_t project_heightmap; // 1 = WORLD_SURFACE_WG")
+    out.append("  uint8_t use_expansion_hack;")
+    out.append("  uint16_t max_distance; // horizontal and vertical")
+    out.append("  // `start_jigsaw_name` as a `kWgJigsawStringTable` index, or 0xFFFF.")
+    out.append("  uint16_t start_jigsaw;")
     out.append("};")
     out.append(f"inline constexpr WgJigsawConfig kWgJigsawConfigs[{len(jigsaw_rows)}] = {{")
-    for name, pool, depth in jigsaw_rows:
-        out.append(f"    {{{cstr(name)}, {pool}, {depth}}},")
+    for (name, pool, depth, height_kind, height_min, height_max, project, expand,
+         max_distance, start_jigsaw) in jigsaw_rows:
+        out.append(f"    {{{cstr(name)}, {pool}, {depth}, {height_kind}, {height_min}, "
+                   f"{height_max}, {project}, {expand}, {max_distance}, {start_jigsaw}}},")
     out.append("};")
     out.append("")
     # Reach over every template's four rotations.

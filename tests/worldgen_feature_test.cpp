@@ -1497,11 +1497,12 @@ void test_shipwreck_pieces() {
       {"minecraft:shipwreck/rightsideup_backhalf_degraded", 9, 9, 16, 8, 385},
   };
   // The table carries every piece kind's templates now, not only the ships and
-  // igloos read below: the full pack is 651, of which the first
+  // igloos read below: the full pack is 981, of which the first
   // `std::size(kTemplates) + 3` are the twenty ships and the three igloo pieces.
-  // The 73 `woodland_mansion/*.nbt` templates and the eleven
-  // `pillager_outpost/*.nbt` templates account for the latest growth.
-  CHECK_EQ(std::size(kWgPieceTemplates), 651);
+  // The latest growth is the 167 `bastion/**` and 20 `end_city/**` templates,
+  // after the 84 `trail_ruins/**/*.nbt` and 59 `ancient_city/**/*.nbt` ones;
+  // before those the table was 651 (640 + the eleven outpost templates).
+  CHECK_EQ(std::size(kWgPieceTemplates), 981);
   for (size_t i = 0; i < std::size(kTemplates) && i < std::size(kWgPieceTemplates); ++i) {
     const WgPieceTemplate& t = kWgPieceTemplates[i];
     CHECK(std::strcmp(t.name, kTemplates[i].name) == 0);
@@ -1576,12 +1577,12 @@ void test_shipwreck_pieces() {
     CHECK_EQ(templ->block_count, row.blocks);
     CHECK_EQ(templ->jigsaw_count, row.jigsaws);
   }
-  // The widest template box reaches 27 blocks west/east/north and 30 south of
-  // its source chunk's minimum corner, so a start can touch a chunk 2 away: the
-  // scan window `apply_generated_structures` uses has to be that wide. This was
-  // 1 while only the ships and igloos were in the table; the village and other
-  // jigsaw templates are what widened it.
-  CHECK_EQ(kWgPieceChunkReach, 2);
+  // The widest template box reaches into a chunk 3 away from its source chunk's
+  // minimum corner, so the scan window `apply_generated_structures` uses has to
+  // be that wide. This was 1 while only the ships and igloos were in the table,
+  // then 2 with the village/outpost/mansion sets; the ancient-city templates the
+  // generator now emits are what widened it to 3.
+  CHECK_EQ(kWgPieceChunkReach, 3);
   // The two list orders are `ShipwreckPieces`' own.
   CHECK_EQ(std::size(kWgShipwreckOcean), 20);
   CHECK_EQ(std::size(kWgShipwreckBeached), 11);

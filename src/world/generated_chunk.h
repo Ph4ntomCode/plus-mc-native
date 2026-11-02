@@ -21,9 +21,11 @@
 // applies the feature kinds and then every structure kind with a piece builder
 // (`world/worldgen_structure_piece.h`): shipwreck, swamp hut, igloo, buried
 // treasure, desert pyramid, jungle temple, mineshaft, stronghold, ocean ruin,
-// ruined portal, village and ocean monument. Mansions and the remaining jigsaw
-// types are still carried without one, and `docs/WORLDGEN_PARITY.md` records
-// that gap and how the parity test bounds it.
+// ruined portal, village, ocean monument, woodland mansion, pillager outpost,
+// trail ruins, ancient city, nether fortress, bastion remnant and end city.
+// The last three are Nether/End structures and are not applied by the
+// overworld stage; `docs/WORLDGEN_PARITY.md` records that split and how the
+// parity test bounds it.
 //
 // `fill_generated_surface_chunk` stops one stage earlier — after `buildSurface`
 // and before `applyCarvers` — the boundary the `surface_*` dumps pin. It stays

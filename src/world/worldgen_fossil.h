@@ -9,9 +9,8 @@
 // box's corners are air/water/lava, then places the skeleton and the overlay
 // through the templates' processors (`block_rot` integrity, and the diamonds
 // overlay's one `block_match` rule) and the `features_cannot_replace`
-// protected-block processor. This module is that path, and nothing else: the
-// jigsaw structures still carry their registries without a piece builder
-// (docs/PHASE4.md).
+// protected-block processor. This module is that path, and nothing else; the
+// structure piece builders live in worldgen_structure_piece.cpp (docs/PHASE4.md).
 //
 // The port keeps the vanilla draw order — rotation (`nextInt(4)`), template
 // index, depth (`nextInt(10)`), the palette draw, then one `nextFloat` per

@@ -129,6 +129,7 @@
 
 #include "world/chunk.h"
 #include "world/worldgen_feature_table.h"
+#include "world/worldgen_random.h"
 
 namespace mc::world {
 
@@ -161,5 +162,14 @@ struct WgDecorationStats {
 // chunk. `stats` may be null.
 void decorate_generated_chunk(const WgOverworldGenerator& generator, Chunk& chunk,
                               WgDecorationStats* stats = nullptr);
+
+// `PlacedFeature.place` from an explicit origin, for a structure piece:
+// `FeaturePoolElement.place` runs its placed feature at the piece cell rather
+// than at a chunk corner, so the decoration stage's per-chunk entry point is the
+// wrong shape for it. Returns the number of blocks the feature wrote; positions
+// that fall outside `chunk` are dropped, as the server's per-chunk
+// `WorldGenRegion` drops them.
+uint32_t wg_place_placed_feature_at(Chunk& chunk, const char* placed_name, WgRandom& rng,
+                                    int64_t world_seed, int x, int y, int z);
 
 } // namespace mc::world

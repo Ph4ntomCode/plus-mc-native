@@ -10,9 +10,9 @@ file existed none of them was measured anywhere — the loop did not even record
 what a tick cost.
 
 **Status: started.** Slice 1 (the server measures itself, and the clock is
-right), the load harness, slice 2 (packet → response latency, ordered item 6)
-and ordered item 7 (proxy forwarding) are in the tree; the ordered list below is
-the rest.
+right), the load harness, slice 2 (packet → response latency, ordered item 6),
+ordered item 7 (proxy forwarding) and a 1000-client population (§4) are in the
+tree; the ordered list below is the rest.
 
 ---
 
@@ -29,7 +29,7 @@ doc's own summary of itself.
 | 1 | 26.x client completes handshake/auth, joins, moves, chats; fuzz-safe layer; T0 codec architecture | **code-complete** | Two **manual** items only: a real client through the full flow and a premium account against Mojang's live session server (`docs/MANUAL_ACCEPTANCE.md`). Packet *field layouts* are still hand-written code; only the ids are data-driven (codec codegen is tracked in `docs/PHASE1.md`). |
 | 2 | Anvil round-trip, world load/save, streaming, block place/break, day/night, drops, basic commands, hosting-panel compatibility | **done** | — |
 | 3 | all block/item registries, inventories/containers/crafting, furnaces, XP, death/respawn, combat/armor, hunger, effects, enchant table; **Tier A green** | **done** | `tier-a-gate` walks the Tier-A list in one session and passes. |
-| 4 | redstone/fluids/pistons/TNT/projectiles, full combat, mobs + breeding + villagers, spawning, advancements/stats/scoreboards, structures & worldgen from vanilla JSON; **Tier B green, Tier C ≥ 90% measured** | **gate met, scope open** | `tier-b-gate` passes with one named exception (raid/boss basics — this engine has no fight for them); `tier-coverage` measures **100.0%** item- and category-weighted, so the ≥90% half is met with room. Open *inside* the phase's own scope: the remaining jigsaw families (ancient city, bastion, end city, fortress) still carry registries and placement only; every applied family (shipwreck, swamp hut, igloo, buried treasure, desert pyramid, jungle temple, mineshaft, stronghold, ocean monument, woodland mansion, pillager outpost and now **villages** — the five-member weighted start with its retry and `FeaturePoolElement` rows, pinned by **1072** `worldgen-structure` checks) builds its pieces, and their chests plus the monster rooms' carry loot from all 71 generated structure container tables. The carvers are applied and served, and every configured feature kind is applied too — the two fossils landed in `world/worldgen_fossil.cpp`. Named in `docs/PHASE4.md` row by row and in `convo/request_All_carvers_and_structures.json`. |
+| 4 | redstone/fluids/pistons/TNT/projectiles, full combat, mobs + breeding + villagers, spawning, advancements/stats/scoreboards, structures & worldgen from vanilla JSON; **Tier B green, Tier C ≥ 90% measured** | **gate met, scope open** | `tier-b-gate` passes with one named exception (raid/boss basics — this engine has no fight for them); `tier-coverage` measures **100.0%** item- and category-weighted, so the ≥90% half is met with room. Open *inside* the phase's own scope: the raid/boss basics `tier-b-gate` names (this engine has no fight for them); every structure family now has a piece builder, and the bastion, end city and nether fortress are pinned against the server's own rows but not applied because the engine generates the overworld only. Every applied family (shipwreck, swamp hut, igloo, buried treasure, desert pyramid, jungle temple, mineshaft, stronghold, ocean monument, woodland mansion, pillager outpost, **villages** — the five-member weighted start with its retry and `FeaturePoolElement` rows — **trail ruins** — the capped archaeology passes — and **ancient cities** — the 91-piece deep-dark graph anchored by `city_anchor` — pinned by **1320** `worldgen-structure` checks) builds its pieces, and their chests plus the monster rooms' carry loot from all 71 generated structure container tables. The carvers are applied and served, and every configured feature kind is applied too — the two fossils landed in `world/worldgen_fossil.cpp`. Named in `docs/PHASE4.md` row by row and in `convo/request_All_carvers_and_structures.json`. |
 | 5 | this file | **started** | §4 below. |
 
 The honest reading: **4's gate is green, its scope is not closed**, and the open
@@ -189,6 +189,16 @@ of *having* N players versus the cost of N players' movement being relayed:
 | 60 moving, 8 s | 20.07 (17.31 .. 23.41) | 8.33 | 154.3 | 16.1 (39.1) | 173 MB |
 | **60 moving, 45 s** | **20.01 (19.41 .. 20.53)** | **3.33** | **25.2** | **6.7 (11.9)** | **172 MB (flat)** |
 | 100 moving, 8 s | 20.11 (19.07 .. 20.92) | 13.38 | 174.9 | 26.9 (37.8) | 191 MB |
+
+**Re-cut 2 Nov on this tree.** The same 100 stationary cell (`--bots 100
+--stationary --seconds 8 --view-distance 8`, void, one driver process) now reads
+**1.496 ms of work per tick** (peak 29.4 ms, 3.0% of a core, 20.27 TPS over 8
+windows, 0 resyncs, 173.6 MB RSS peak) and joins in 3.09 s. The 12 Oct row's
+1.72 ms is the same cell before the tracking gate, the chunk-body cache and the
+region scheduler; whether the 0.22 ms is the tree or the box is not separable
+here, because the box was *not* quiet — load 68.43 with a worldgen suite sharing
+it, 34.4% idle — so read the direction, not the decimal. Record:
+`bench/baseline/2026-11-02-i5-4570-100bots-loop-stationary-void-8s.json`.
 
 **What this says, and what it does not.** "Moving" here means the bot keeps
 sending its three movement packets a tick; it is not walking across the world,
@@ -1667,11 +1677,38 @@ figures are for a view that was 75% delivered. The void cell delivered all
 5,265, which is why its chunk count is the layout's own.
 
 **What it opens.** The generated spread scene is the one the region scheduler's
-lanes have not been measured on: this run used the defaults (8-chunk regions,
-three lanes on this four-core box), and `PLUSMC_TICK_REGIONS=0` (the serial
-control) against more lanes is the arm that would say where the 60 ms goes. That
-is an item-3 measurement now, not an item-4 one; what item 4 owed — hours in one
-process, on generated terrain, with the memory line flat — is here.
+lanes had not been measured on: this run used the defaults (8-chunk regions,
+three lanes on this four-core box), and the serial/one-lane/three-lane A/B was
+taken on 1 Nov (below). What item 4 owed — hours in one process, on generated
+terrain, with the memory line flat — is here.
+
+### The generated-spread lane A/B (1 Nov): no lane win on a busy box
+
+Ordered item 3's last unmeasured arm, on that 3 h scene's layout: 20 bots,
+spread 256, vd8, generated seed 42, 30 s settle, 20 s window, one binary, three
+arms in sequence. The box was not quiet and the load moved through the sequence,
+so these are a busy-box comparison rather than a capability figure.
+
+<!-- check:numbers
+bench/baseline/2026-11-01-i5-4570-20bots-loop-generated42-spread256-vd8-regions-off-20s.json
+bench/baseline/2026-11-01-i5-4570-20bots-loop-generated42-spread256-vd8-regions-1lane-20s.json
+bench/baseline/2026-11-01-i5-4570-20bots-loop-generated42-spread256-vd8-regions-3lane-20s.json
+-->
+| arm | loaded TPS avg (min..max) | work avg ms | peak avg ms | busy avg | resync/window | load before -> after | idle |
+| --- | --- | ---: | ---: | ---: | ---: | --- | ---: |
+| serial (`PLUSMC_TICK_REGIONS=0`) | 19.54 (10.96..20.44) | 36.81 | 85.71 | 70.4% | 0.05 | 4.88 -> 6.69 | 86.8% |
+| regions 8, 1 lane | 19.15 (13.09..20.44) | 36.53 | 113.08 | 68.3% | 0.16 | 6.69 -> 10.64 | 84.9% |
+| regions 8, 3 lanes | 19.57 (12.02..20.63) | 39.62 | 84.83 | 76.6% | 0.05 | 10.64 -> 7.74 | 29.2% |
+
+**Reading it.** Serial and one lane are the same within noise (36.81 against
+36.53 ms of work per tick, 0.8% apart), and three lanes cost **2.81 ms more than
+serial (7.6%)** while the box was at its busiest (idle 29.2%). There is no
+measured lane win on this scene. The per-window TPS minima are the generation
+fill, not the split: the three arms streamed 1,393-1,753 distinct chunks during
+the 20 s window. This does not settle the absolute cost on a quiet box; the
+queueing is why the earlier stationary cell was also a cost (20.60/21.48 ms
+against 19.93 serial), and the 3 h cell's 60.44 ms remains the long-window
+figure.
 
 ### Backups (landed): snapshots, rotation, and the restore drill (ordered item 8)
 
@@ -1968,6 +2005,117 @@ those 5,000 chunks, so the 14 Oct pair's 2.2 GB is not this tree's per-view
 cost either (the packed cell container and the budget did that). Both arms
 are plainly busy — load 3.08 -> 12.8, 82.6% idle — so the ratio is the number
 to read, not the absolute milliseconds.
+
+### A 1000-player population on one box (2 Nov): the phase's scale point
+
+§2's second deliverable is a 1000-player soak, and this file and
+`bench/soak.py`'s docstring both said the rig stopped short: one Python process
+seeds a few hundred clients and then the *driver*, not the sim, is the cap.
+`--bot-processes K` (item 1) was built to divide exactly that cap, and ten
+workers carried **1000** real protocol clients through one join and one 20 s
+window on this four-core box.
+
+<!-- check:numbers
+bench/baseline/2026-11-02-i5-4570-1000bots-loop-void-spread16-vd2-20s.json
+-->
+| population | join s | loaded TPS avg (min..max) | work avg ms | peak max ms | RSS peak MB | distinct chunks | sends |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 1000 stationary, 16 blocks apart, vd2, 10 workers | 20.59 | 20.19 (19.44..21.52) | 3.10 | 78.21 | 1,060 | 1,272 | 49,775 |
+
+**What the record says.** The tick holds: 3.10 ms of work on average over 19
+windows — 6.2% of the 50 ms budget — with 0 resyncs and 1000 players in every
+window. TPS averages 20.19 and never reads below 19.44, so no window dropped a
+tick. The *peaks* are the join's tail rather than the steady state: the
+per-window peak averages 19.43 ms and its worst window is 78.21 ms, one burst
+in nineteen. RSS runs from 5.99 MB at start to 341.72 MB at the end with a
+1,060.15 MB peak while 2,505 MB of chunk bodies were in flight — 833 KB per
+distinct chunk and about 1.06 MB per player, which is the per-view
+accounting's ~1 MB figure at a population it had not reached. The 1,272
+distinct columns are a union over the ten workers (the sum would read 2,819);
+49,775 sends is 50 a bot — the spawn square plus its own — and 54.8% of them
+were shared frames.
+
+**What it is not.** 1000 *stationary* clients at view distance 2, so each view
+is 25 columns: the scale point is the population, not 1000 movers' fan-out. The
+box was busy — load 8.00 before and 17.38 after, 35.6% idle — and the ten
+Python workers share its four cores with the sim, so the TPS and mspt figures
+are lower bounds with that stamp in the record. The workers are local
+processes, not hosts, so this is one box simulating a 1000-player population,
+not a network test. And the join is 20.59 s, which is the price of the
+population (1000 handshakes and 25,000 chunk sends) rather than a join-latency
+claim.
+
+**What it establishes.** The rig now has a 1000-client population — 0 bot
+failures, 1000/1000 in play, the same `--max-players` and record fields as
+every other cell — and the server holds 20 TPS at ~1 MB a player with 1,272
+columns resident. §8's "200+ players simulated" is no longer the edge of what
+this box has been asked for; the mover arm at 1000 is the next question, and it
+is the driver's CPU that has to answer it.
+
+### The scale matrix, re-cut (2 Nov): six cells, the hop, and the gates
+
+Everything §4 quotes as a scale point was re-run on this tree in one session:
+six population cells (the same flags as their 12 Oct / 28 Oct counterparts), the
+three-hop latency matrix, and the two `bench`-labelled perf gates. The box was
+busy for all of it — a worldgen build shared it, and the records' `ambient`
+blocks read load 9.7-22.4 at 3.6-46.5% idle — so the numbers below are
+directions and lower bounds, not quiet-box absolutes.
+
+<!-- check:numbers
+bench/baseline/2026-11-02-i5-4570-100bots-loop-stationary-void-8s.json
+bench/baseline/2026-11-02-i5-4570-100bots-loop-void-8s.json
+bench/baseline/2026-11-02-i5-4570-60bots-loop-stationary-void-45s.json
+bench/baseline/2026-11-02-i5-4570-60bots-loop-void-45s.json
+bench/baseline/2026-11-02-i5-4570-200bots-loop-stationary-void-vd8-45s.json
+bench/baseline/2026-11-02-i5-4570-1000bots-loop-void-spread16-vd2-20s.json
+-->
+| cell | bots | join s | work avg ms | peak ms | TPS avg (min..max) | RSS peak MB |
+| --- | ---: | ---: | ---: | ---: | --- | ---: |
+| 100 stationary, vd8, 8 s | 100 | 3.09 | 1.496 | 29.41 | 20.27 (19.87..22.03) | 173.6 |
+| 100 moving, vd8, 8 s | 100 | 4.06 | 5.106 | 47.14 | 21.11 (19.99..21.93) | 186.9 |
+| 60 stationary, vd8, 45 s | 60 | 2.73 | 0.783 | 21.86 | 20.00 (19.13..20.92) | 127.3 |
+| 60 moving, vd8, 45 s | 60 | 0.77 | 3.094 | 104.87 | 20.41 (19.45..21.52) | 126.3 |
+| 200 stationary, vd8, 45 s | 200 | 5.73 | 1.465 | 91.33 | 20.02 (19.13..21.42) | 260.4 |
+| 1000 stationary, vd2, 20 s | 1000 | 20.59 | 3.100 | 78.21 | 20.19 (19.44..21.52) | 1,060.2 |
+
+**Reading the cells.** The stationary cells are sub-2 ms at every population:
+0.783 ms at 60 and 1.465 ms at 200, both inside 4% of a tick. The 200 number is
+*above* the 28 Oct re-cut's 0.516 ms steady state, and the difference is the
+box (load 9.7 here against ~3 then), so neither reads as a regression; what the
+pair does establish is that the per-player cost is still roughly linear. The
+mover cells move the other way: 3.094 ms at 60 over 45 s against 3.33 on 12 Oct,
+and **5.106 ms at 100/8 s against 13.38** — the same direction as the tracking
+gate's own A/B, on a box that was busier. The 1000 row is the population record
+above.
+
+**The pair did not come out clean.** The same `--relayout 256 --prewarm` pair as
+28 Oct (200 movers, vd2, two drivers) read **11.946 ms clustered and 63.032 ms
+spread** — the opposite of the 7.454 / 7.287 curve — and the record says why:
+the spread window's worst second reads 1.96 TPS and 1021.7% of a tick, i.e. the
+relayout's 5,000-chunk re-stream landed *inside* the measured window (the 3 s
+settle was not enough on a box at load 22), not steady-state fan-out. Only the
+clustered arm is a steady number; the 28 Oct pair remains the curve, and this
+record is the evidence for why the pair needs a longer settle than the join's on
+a loaded box.
+
+<!-- check:numbers
+bench/baseline/2026-11-02-i5-4570-20bots-loop-void-cluster-vd4-direct-latency-20s.json
+bench/baseline/2026-11-02-i5-4570-20bots-loop-void-cluster-vd4-bungeecord-latency-20s.json
+bench/baseline/2026-11-02-i5-4570-20bots-loop-void-cluster-vd4-velocity-latency-20s.json
+-->
+| hop | p50 ms | p90 ms | p99 ms | max ms | inside 50 ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| direct | 1.35 | 3.74 | 8.11 | 8.85 | 100.0% |
+| BungeeCord | 1.29 | 8.91 | 16.85 | 17.36 | 100.0% |
+| Velocity | 1.69 | 9.12 | 29.60 | 30.40 | 100.0% |
+
+The hop matrix is the 20-mover, 1 Hz-probe arm, not the 200-spread table's: all
+three keep **100% of 400 probes** inside the one-tick target. The legacy
+proxy's median is the direct one's (1.29 against 1.35) and Velocity's adds
+0.34 ms; the tail separates them, 16.85 and 29.60 ms at p99 against direct's
+8.11. Both `perf-gate` (7.52 s) and `perf-gate-loaded` (14.40 s) **passed** on
+the same load — the loaded gate's reuse, frame-share and 45 ms-sustained floors
+all held while a worldgen build shared the box.
 
 ### The load harness found a real crash: shutdown with players connected (landed)
 
@@ -3277,12 +3425,16 @@ logged) stops being unreachable, which the same test now pins explicitly.
    with `--bot-processes 4` — **1.33x** — both arms on the same day, the box at
    load 16.1 -> 14.7 and both records `busy: true`
    (`bench/baseline/2026-10-18-i5-4570-200bots-loop-void-cluster-vd2-mp{1,4}-10s.json`).
-   What it is **not**: a 1000-player rig; the workers are local processes on the
-   server's own box (no cross-host worker transport, so item 1's "several
-   machines" is not what this is); and it does not quiet the box — the server
-   still shares its cores with K Python drivers, so its numbers stay lower
-   bounds with the load stamp in them. The mover arm's quiet-box re-cut is
-   still owed (§4, §5). **Done.**
+   What it is **not**: cross-host. The workers are local processes on the
+   server's own box (no cross-host transport, so item 1's "several machines" is
+   not what this is), and it does not quiet the box — the server still shares
+   its cores with K Python drivers, so its numbers stay lower bounds with the
+   load stamp in them. The mover arm's quiet-box re-cut is still owed (§4, §5).
+   Reaching **1000 clients** is no longer the gap: ten workers carried 1000
+   stationary clients through a 20.59 s join and a 20 s window at 20.19 TPS /
+   3.10 ms (§4, "A 1000-player population"); the 1000-*mover* arm is the
+   remaining scale question, and the driver's CPU is what has to answer it.
+   **Done.**
 2. ~~**200+ player soak** on that driver, and a second curve separating
    clustered movers from spread ones.~~ **Done** (§4, "The 200+ soak and the
    cluster-vs-spread curve": 200 standing still at 4.37 ms/tick and 20.04 TPS
@@ -3354,10 +3506,10 @@ logged) stops being unreachable, which the same test now pins explicitly.
    one and three lanes, 19.658 TPS — the split is a measured *cost* on the
    configuration it was meant for, not an unmeasured hope. What is left is a
    **quiet box**, so the same arms can be quoted as absolutes rather than as
-   ratios on a box that read 78-82% idle. The generated **spread** scene has
-   not been measured against the lane count: §4's 3 h cell run at the defaults
-   (8-chunk regions, three lanes) is 60.44 ms of chunk-owned work, and the
-   serial/lane A/B on that scene is the arm the item has not seen. **XL.**
+   ratios on a box that read 78-82% idle. The generated **spread** scene
+   has now been measured against the lane count (1 Nov, §4): serial 36.81 ms,
+   one lane 36.53 ms, three lanes 39.62 ms on a busy box, so there is no lane
+   win on that scene to quote — only the quiet-box re-cut remains. **XL.**
 4. **Per-player memory accounting** and the void-path anomaly above — the
    accounting, the anomaly's direction, the budget test and the at-scale cell are
    **done** (§4, "Per-view memory": ~1 MB per player, **460 KB per distinct chunk
@@ -3465,6 +3617,12 @@ python3 bench/soak.py --bots 200 --stationary --view-distance 8 --seconds 45 \
   --json build/soak-still-200.json
 python3 bench/soak.py --bots 200 --view-distance 2 --relayout 256 --prewarm --seconds 10 \
   --json build/soak-200-pair.json
+# ...and its 1000-player population: ten bot processes, 1000 stationary clients
+# on a 32x32 grid 16 blocks apart, view distance 2 (25 columns a view), void
+# world. The workers share the box, so read the record's `busy` stamp.
+python3 bench/soak.py --bots 1000 --stationary --spread 16 --view-distance 2 \
+  --seconds 20 --settle-after-join 8 --bot-processes 10 \
+  --json build/soak-1000.json
 # a long soak stopped with Ctrl-C still writes the window it measured (and the
 # server log), then exits 130; the record carries `interrupted` and
 # `interrupted_after_s`

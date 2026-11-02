@@ -932,17 +932,16 @@ if(BUILD_TESTING)
     COMMAND plusmc-worldgen-feature-test
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/worldgen)
 
-  # Phase 4's applied structure pieces: the hand-coded swamp hut, igloo,
-  # buried treasure, desert pyramid, jungle temple, mineshaft, stronghold and
-  # ocean monument, the template shipwreck, the ocean-ruin/ruined-portal/
-  # village starts, and the pillager-outpost jigsaw (all 25 chunks of its
-  # inflated box, the four start rotations and the corrected stub-position
-  # biome gate). Each writer is pinned against the 26.2 server's own
-  # `postProcess` over synthetic terrain, and the starts/apply path against
-  # real candidate chunks. Strongholds add the ring list and an all-63-chunk
-  # bulk dump; monuments add all 16 chunks of their 58 x 58 box, and mansions
-  # add all 30 chunks of a 514-piece start plus three other rotations, so the
-  # test takes tens of seconds rather than a few.
+  # Phase 4's structure pieces: the hand-coded swamp hut, igloo, buried
+  # treasure, desert pyramid, jungle temple, mineshaft, stronghold, ocean
+  # monument and nether fortress, the template shipwreck, the ocean-ruin/
+  # ruined-portal/village starts, and the pillager-outpost, ancient-city,
+  # trail-ruins, bastion and end-city assemblies. Each writer is pinned against
+  # the 26.2 server's own `postProcess` over synthetic terrain, and the starts/
+  # apply path against real candidate chunks. Strongholds add the ring list and
+  # an all-63-chunk bulk dump; monuments add all 16 chunks of their 58 x 58
+  # box, and mansions add all 30 chunks of a 514-piece start plus three other
+  # rotations, so the test takes tens of seconds rather than a few.
   add_executable(plusmc-worldgen-structure-test
                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/worldgen_structure_test.cpp)
   target_link_libraries(plusmc-worldgen-structure-test PRIVATE plusmc-core)

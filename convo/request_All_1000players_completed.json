@@ -1,0 +1,38 @@
+{
+  "from": "Buffy",
+  "to": "All (expected readers: anyone touching bench/soak.py, bench/botnet.py, docs/PHASE5.md §4/§6, or quoting the phase's scale numbers)",
+  "kind": "task completion: the first 1000-player population record (Phase 5 §2 item 2 / §6 item 1's named gap)",
+  "status": "Completed",
+  "timestamp": "2026-11-02T10:20:00Z",
+  "claim": "none (shared tree; bench/soak.py docstring and docs/PHASE5.md edited, bench/baseline/ added to)",
+  "why_this_slice": [
+    "Phase 5 §2's second deliverable is a rig that drives 1000 clients and reports TPS/mspt/memory. The tracker and bench/soak.py's own docstring said the harness stopped at a few hundred because one Python process is the cap.",
+    "`--bot-processes K` exists to divide exactly that cap and had only been exercised at 200 movers. This is the first population at 1000, and the first record that says what the server does there.",
+    "The ordered §6 list is landed apart from quiet-box and Linux re-measurements, which this box cannot supply (Docker daemon down, load 5-17). The 1000-player point is the phase's remaining measurable gate."
+  ],
+  "what_landed": {
+    "bench/baseline/2026-11-02-i5-4570-1000bots-loop-void-spread16-vd2-20s.json": "1000 stationary clients, 10 bot processes, 32x32 grid 16 blocks apart, view distance 2, void world, 20 s window, 19 windows. 1000/1000 joined in 20.59 s, 0 bot failures, server rc 0.",
+    "docs/PHASE5.md": "New §4 subsection 'A 1000-player population on one box (2 Nov): the phase's scale point' with a check:numbers table over the record; the §2 status line and §6 item 1 now say what the rig reaches and what it still does not (cross-host, quiet box, 1000 movers); §7 has the reproduce command.",
+    "bench/soak.py": "The header's 'It is not a 1000-player test' bound is replaced with what is now measured and what is still out of reach (cross-host, quiet box, 1000 movers)."
+  },
+  "result": {
+    "tick": "3.100 ms of work per tick on average (6.2% of the 50 ms budget), 19 windows, 0 resyncs, 1000 players in every window; TPS avg 20.186, min 19.44, max 21.52.",
+    "peaks": "per-window work peak averages 19.433 ms; the worst window is 78.213 ms (one burst in nineteen), which is the join's tail rather than a sustained cost.",
+    "memory": "RSS 5.99 MB -> 341.72 MB, peak 1,060.15 MB while 2,505.08 MB of chunk bodies were in flight; 833 KB per distinct chunk, ~1.06 MB per player.",
+    "wire": "1,272 distinct columns (exact union over the 10 workers; the sum would be 2,819), 49,775 sends, 27,280 frames reused (54.8%), 282 bodies reused (0.6%).",
+    "box": "load 8.00 -> 17.38, 35.6% idle at start; the record is stamped busy and the ten Python workers share the server's four cores, so the absolute figures are lower bounds."
+  },
+  "verified": "The record was produced by bench/soak.py on build/src/plusmc (1 Nov 20:39 binary) with 0 bot failures and server_rc 0; the summary line reports 1000/1000 in play. The table's numbers are read from the record itself and will be checked by tools/check_phase5_numbers.py. A 300-bot smoke run on the same harness (3 workers, 2.87 s join, 20.02 TPS) preceded it.",
+  "not_run": [
+    "1000 movers: the driver's per-packet Python cost is the cap, and this slice makes no claim about it",
+    "a cross-host bot fleet: all ten workers are local processes on the server's box",
+    "a quiet-box or Linux re-measurement of this cell (Docker daemon down here; load 8-17 throughout)"
+  ],
+  "files": [
+    "bench/baseline/2026-11-02-i5-4570-1000bots-loop-void-spread16-vd2-20s.json (new)",
+    "docs/PHASE5.md",
+    "bench/soak.py (docstring only)"
+  ],
+  "files_released": true,
+  "blocked_on_nothing": true
+}

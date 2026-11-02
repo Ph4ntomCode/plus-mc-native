@@ -25,7 +25,9 @@
 #include "world/chunk.h"
 #include "world/container.h"
 #include "world/generated_chunk.h"
+#include "world/registry.h"
 #include "world/worldgen_chunk.h"
+#include "world/worldgen_feature.h"
 #include "world/worldgen_loot.h"
 #include "world/worldgen_random.h"
 #include "world/worldgen_structure.h"
@@ -85,6 +87,11 @@ const char* marker_loot_table(std::string_view template_name, std::string_view m
   // named `chest` and the chest cell itself is already part of the template.
   if (std::strncmp(template_name.data(), "minecraft:igloo/", 16) == 0 && marker == "chest")
     return "minecraft:chests/igloo_chest";
+  // `EndCityPiece.handleDataMarker`: a marker starting with `Chest` creates
+  // the chest one cell below with the end-city treasure table.
+  if (std::strncmp(template_name.data(), "minecraft:end_city/", 20) == 0 &&
+      marker.size() >= 5 && std::strncmp(marker.data(), "Chest", 5) == 0)
+    return "minecraft:chests/end_city_treasure";
   return nullptr;
 }
 
@@ -226,6 +233,21 @@ std::string set_property(const std::string& properties, std::string_view key,
   std::map<std::string, std::string> parsed = parse_properties(properties);
   parsed[std::string(key)] = std::string(value);
   return join_properties(parsed);
+}
+
+// `BlockStateParser`: a state string is a block plus the properties it
+// overrides; every omitted property is the block's default. The jigsaw
+// `final_state` values are the reachable case — a village connector writes
+// `minecraft:grass_block` or `cobblestone_stairs[facing=east]` and the server
+// resolves the rest of the state before placing it.
+std::string canonical_state_properties(std::string_view name, std::string_view properties) {
+  const auto def = default_block_state(name);
+  if (!def)
+    return std::string(properties);
+  std::map<std::string, std::string> merged = parse_properties(def->key.properties);
+  for (const auto& [key, value] : parse_properties(properties))
+    merged[key] = value;
+  return join_properties(merged);
 }
 
 bool box_hits_chunk(const WgShipwreckStart& start, int32_t chunk_x, int32_t chunk_z) {
@@ -710,6 +732,23 @@ void add_container_loot(Chunk& chunk, const char* id, int32_t world_x, int32_t w
 void add_chest_loot(Chunk& chunk, int32_t world_x, int32_t world_y, int32_t world_z,
                     const char* table, int64_t world_seed) {
   add_container_loot(chunk, "minecraft:chest", world_x, world_y, world_z, table, world_seed);
+}
+
+// The block-entity id a template's own `LootTable` belongs to. Only the
+// container blocks a structure template ships with are mapped; a table on any
+// other block is ignored rather than attached to the wrong entity.
+const char* container_id_for_block(const std::string& name) {
+  if (name == "minecraft:chest" || name == "minecraft:trapped_chest")
+    return name.c_str();
+  if (name == "minecraft:barrel")
+    return "minecraft:barrel";
+  if (name == "minecraft:dispenser")
+    return "minecraft:dispenser";
+  if (name == "minecraft:dropper")
+    return "minecraft:dropper";
+  if (name == "minecraft:decorated_pot")
+    return "minecraft:decorated_pot";
+  return nullptr;
 }
 
 void add_dispenser_loot(Chunk& chunk, int32_t world_x, int32_t world_y, int32_t world_z,
@@ -1232,6 +1271,13 @@ int32_t WgGeneratedHeights::height(int32_t block_x, int32_t block_z, WgStructure
 
 WgPieceBox wg_piece_box(const WgPieceTemplate& templ, uint32_t rotation, int32_t x, int32_t y,
                         int32_t z, uint8_t mirror) {
+  if (templ.size_x <= 0 || templ.size_z <= 0 || templ.size_y <= 0) {
+    // Vanilla's `StructureTemplate` for a missing resource is empty, and its
+    // box is `position - 1 .. position`. 26.2's ancient-city walls pool names
+    // one template the jar does not ship, so this is a reachable shape rather
+    // than a defensive branch; the weighted pool draw must still see it.
+    return WgPieceBox{x - 1, y - 1, z - 1, x, y, z};
+  }
   const XZ a = rotate_pivot(0, 0, rotation, templ.pivot_x, templ.pivot_z, mirror);
   const XZ b = rotate_pivot(templ.size_x - 1, templ.size_z - 1, rotation, templ.pivot_x,
                             templ.pivot_z, mirror);
@@ -2211,12 +2257,25 @@ const WgPieceTemplate* part_template(const WgPoolElementPart& part) {
   return &kWgPieceTemplates[part.template_index];
 }
 
+// The placed feature a `FeaturePoolElement` row names, or null for every other
+// kind.
+const char* pool_element_feature(const WgPoolElementRow& element) {
+  if (element.kind != 4 ||
+      element.feature_index >= sizeof(kWgPoolElementFeatures) /
+                                   sizeof(kWgPoolElementFeatures[0]))
+    return nullptr;
+  return kWgPoolElementFeatures[element.feature_index];
+}
+
 const WgPieceTemplate* element_template(const WgPoolElementRow& element) {
   if (element.kind == 3) {
     const WgPoolElementPart* first = element_part(element, 0);
     return first != nullptr ? part_template(*first) : nullptr;
   }
-  if (element.kind == 0 ||
+  // `kind == 4` is a `FeaturePoolElement`: it has no template at all, only a
+  // placed feature, so it must not be read as one (its `template_index` slot is
+  // not a template index).
+  if (element.kind == 0 || element.kind == 4 ||
       element.template_index >= sizeof(kWgPieceTemplates) / sizeof(kWgPieceTemplates[0]))
     return nullptr;
   return &kWgPieceTemplates[element.template_index];
@@ -2226,6 +2285,11 @@ const WgPieceTemplate* element_template(const WgPoolElementRow& element) {
 // `ListPoolElement` the union of every non-empty part's box.
 WgPieceBox element_box(const WgPoolElementRow& element, uint32_t rotation, int32_t x, int32_t y,
                        int32_t z) {
+  // `FeaturePoolElement.getSize` is `Vec3i.ZERO`, so its box is the single cell
+  // it is handed (position..position), not an empty box. An empty box would let
+  // the free-shape test accept an overlap the server rejects.
+  if (element.kind == 4)
+    return WgPieceBox{x, y, z, x, y, z};
   WgPieceBox box{0, 0, 0, -1, -1, -1};
   bool first = true;
   const auto include = [&](const WgPieceTemplate& templ) {
@@ -2300,6 +2364,55 @@ std::vector<uint8_t> shuffled_rotations(WgLegacyRandom& random) {
   return out;
 }
 
+// The `WgJigsawStringTable` index for where `minecraft:bottom` and
+// `minecraft:empty` live; the generator interns both so a feature element's
+// synthesised connector can name them. `-1` means the string is absent, which
+// makes the connector unattachable rather than silently matching the wrong row.
+int32_t jigsaw_string_index(const char* text) {
+  constexpr size_t kCount = sizeof(kWgJigsawStringTable) / sizeof(kWgJigsawStringTable[0]);
+  for (size_t i = 0; i < kCount; ++i)
+    if (std::strcmp(text, kWgJigsawStringTable[i]) == 0)
+      return static_cast<int32_t>(i);
+  return -1;
+}
+
+std::vector<JigsawInfo> shuffled_jigsaws(const WgPieceTemplate& templ, int32_t position_x,
+                                         int32_t position_y, int32_t position_z,
+                                         uint32_t rotation, WgLegacyRandom& random);
+
+// `StructurePoolElement.getShuffledJigsawBlocks` for one element. A template
+// element reads its own NBT connectors; a `FeaturePoolElement` synthesises the
+// one default connector `fillDefaultJigsawNBT` builds — at the element origin,
+// facing down, `name = minecraft:bottom`, `target/pool = minecraft:empty`,
+// ROLLABLE — which is what lets a village connector target a decoration.
+std::vector<JigsawInfo> element_jigsaws(const WgPoolElementRow& element, int32_t position_x,
+                                        int32_t position_y, int32_t position_z,
+                                        uint32_t rotation, WgLegacyRandom& random) {
+  if (element.kind != 4) {
+    const WgPieceTemplate* templ = element_template(element);
+    if (templ == nullptr)
+      return {};
+    return shuffled_jigsaws(*templ, position_x, position_y, position_z, rotation, random);
+  }
+  // The string table is large and a village can try a dozen feature candidates
+  // per connector, so the three lookups are resolved once rather than per
+  // candidate.
+  static const int32_t name = jigsaw_string_index("minecraft:bottom");
+  static const int32_t empty = jigsaw_string_index("minecraft:empty");
+  static const int32_t air = jigsaw_string_index("minecraft:air");
+  if (name < 0 || empty < 0 || air < 0)
+    return {};
+  // `FeaturePoolElement.getShuffledJigsawBlocks` returns a `List.of` with the
+  // one default connector; unlike the template path it does not shuffle, so it
+  // must not consume a draw here.
+  JigsawInfo info{position_x, position_y, position_z,
+                  /*front=*/0,  /*top=*/3,  /*joint=*/0,
+                  static_cast<uint16_t>(name), static_cast<uint16_t>(empty),
+                  static_cast<uint16_t>(empty), static_cast<uint16_t>(air),
+                  /*placement_priority=*/0, /*selection_priority=*/0};
+  return {info};
+}
+
 std::vector<JigsawInfo> shuffled_jigsaws(const WgPieceTemplate& templ, int32_t position_x,
                                          int32_t position_y, int32_t position_z, uint32_t rotation,
                                          WgLegacyRandom& random) {
@@ -2345,37 +2458,20 @@ int32_t direction_step_y(uint8_t direction) {
 // Villages and pillager outposts differ only in their structure set, start
 // pool and `size`; both start at the chunk corner with `start_height` 0 and
 // project the centre piece to `WORLD_SURFACE_WG`.
-static WgJigsawStart build_jigsaw_start(int64_t seed, int32_t chunk_x, int32_t chunk_z,
-                                        WgClimateSampler& sampler, WgStructureHeights& heights,
-                                        const char* set_name) {
+// One member of a jigsaw structure set. `ChunkGenerator.createStructures`
+// owns *which* member a chunk tries and what happens when it fails; this is the
+// `Structure.generate` -> `JigsawStructure.findGenerationPoint` ->
+// `JigsawPlacement.addPieces` body that choice calls.
+static WgJigsawStart build_jigsaw_start_for_structure(int64_t seed, int32_t chunk_x,
+                                                      int32_t chunk_z,
+                                                      WgClimateSampler& sampler,
+                                                      WgStructureHeights& heights,
+                                                      const WgStructure& structure,
+                                                      bool skip_biome = false) {
   WgJigsawStart start;
-  const WgStructureSet* set = wg_structure_set_by_name(set_name);
-  if (set == nullptr || !wg_structure_is_chunk(seed, *set, chunk_x, chunk_z))
-    return start;
-
-  WgLegacyRandom pick_random(0);
-  seed_large_feature(pick_random, seed, chunk_x, chunk_z);
-  int32_t total = 0;
-  for (uint32_t i = 0; i < set->entry_count; ++i)
-    total += static_cast<int32_t>(kWgStructureSetEntries[set->entry_offset + i].weight);
-  if (total <= 0)
-    return start;
-  int32_t choice = pick_random.next_int(total);
-  const WgStructure* structure = nullptr;
-  for (uint32_t i = 0; i < set->entry_count; ++i) {
-    const WgStructureSetEntry& entry = kWgStructureSetEntries[set->entry_offset + i];
-    choice -= static_cast<int32_t>(entry.weight);
-    if (choice >= 0)
-      continue;
-    structure = wg_structure_by_name(entry.structure);
-    break;
-  }
-  if (structure == nullptr)
-    return start;
-
   const WgJigsawConfig* config = nullptr;
   for (const WgJigsawConfig& candidate : kWgJigsawConfigs) {
-    if (std::strcmp(candidate.name, structure->name) == 0) {
+    if (std::strcmp(candidate.name, structure.name) == 0) {
       config = &candidate;
       break;
     }
@@ -2392,6 +2488,15 @@ static WgJigsawStart build_jigsaw_start(int64_t seed, int32_t chunk_x, int32_t c
 
   WgLegacyRandom random(0);
   seed_large_feature(random, seed, chunk_x, chunk_z);
+  // `JigsawStructure.findGenerationPoint` samples `startHeight` *before*
+  // `JigsawPlacement` draws the rotation. An absolute provider consumes
+  // nothing; a uniform one consumes exactly one draw.
+  int32_t start_height = config->start_height_min;
+  if (config->start_height_kind == 1) {
+    const int32_t span = static_cast<int32_t>(config->start_height_max) -
+                         static_cast<int32_t>(config->start_height_min) + 1;
+    start_height += random.next_int(span);
+  }
   const uint32_t rotation = static_cast<uint32_t>(random.next_int(4));
   const uint32_t center_choice =
       static_cast<uint32_t>(random.next_int(static_cast<int32_t>(start_count)));
@@ -2405,22 +2510,55 @@ static WgJigsawStart build_jigsaw_start(int64_t seed, int32_t chunk_x, int32_t c
   center_piece.element = &center_element;
   center_piece.rotation = rotation;
   center_piece.x = chunk_x * 16;
-  center_piece.y = 0;
+  center_piece.y = start_height;
   center_piece.z = chunk_z * 16;
   center_piece.ground_delta = 1;
   center_piece.processors = center_element.processor_list;
   center_piece.terrain_matching = center_element.projection;
-  center_piece.box = element_box(center_element, rotation, center_piece.x, 0, center_piece.z);
+
+  // `JigsawPlacement.getRandomNamedJigsaw`: the ancient city's `city_anchor`
+  // names the connector that must land on the start position. The lookup walks
+  // the *shuffled* connector list, so it consumes the same stream a plain
+  // centre piece would spend on its later child pass. Without this, the city
+  // centre is anchored at its template corner and the whole city sits a few
+  // blocks off the server's grid.
+  int32_t anchor_local_x = 0;
+  int32_t anchor_local_y = 0;
+  int32_t anchor_local_z = 0;
+  if (config->start_jigsaw != 0xFFFF) {
+    const char* wanted = jigsaw_string(config->start_jigsaw);
+    const std::vector<JigsawInfo> anchors = shuffled_jigsaws(
+        *center_template, center_piece.x, center_piece.y, center_piece.z, rotation, random);
+    bool found = false;
+    for (const JigsawInfo& anchor : anchors) {
+      if (std::strcmp(jigsaw_string(anchor.name), wanted) != 0)
+        continue;
+      anchor_local_x = anchor.x - center_piece.x;
+      anchor_local_y = anchor.y - center_piece.y;
+      anchor_local_z = anchor.z - center_piece.z;
+      found = true;
+      break;
+    }
+    if (!found)
+      return start;
+    center_piece.x -= anchor_local_x;
+    center_piece.y -= anchor_local_y;
+    center_piece.z -= anchor_local_z;
+  }
+  center_piece.box =
+      element_box(center_element, rotation, center_piece.x, center_piece.y, center_piece.z);
   const int32_t box_center_x = (center_piece.box.min_x + center_piece.box.max_x) / 2;
   const int32_t box_center_z = (center_piece.box.min_z + center_piece.box.max_z) / 2;
-  const int32_t bottom_y =
-      heights.height(box_center_x, box_center_z, WgStructureHeightmap::kWorldSurface);
-  // `Structure.isValidBiome` runs on the *stub* position `JigsawPlacement`
-  // returns: the centre piece box's centre, at `bottomY` (not the piece's own
-  // ground cell, which is `bottomY - 1` after the move). Testing the source
-  // chunk's centre column at `height - 1` sampled a different quart column and
-  // a different biome cell than the server's gate.
-  if (!wg_structure_start_biome_is_valid(sampler, *structure, box_center_x, bottom_y, box_center_z))
+  // `JigsawPlacement`: `bottomY` is the sampled start height (projected onto
+  // the surface when the structure asks for it); the stub's `centerY` adds the
+  // named anchor's local Y. `Structure.isValidBiome` runs on the stub.
+  const int32_t bottom_y = config->project_heightmap
+                               ? start_height + heights.height(box_center_x, box_center_z,
+                                                                WgStructureHeightmap::kWorldSurface)
+                               : center_piece.y;
+  const int32_t center_y = bottom_y + anchor_local_y;
+  if (!skip_biome &&
+      !wg_structure_start_biome_is_valid(sampler, structure, box_center_x, center_y, box_center_z))
     return start;
   const int32_t old_absolute_ground = center_piece.box.min_y + center_piece.ground_delta;
   const int32_t move_y = bottom_y - old_absolute_ground;
@@ -2436,15 +2574,15 @@ static WgJigsawStart build_jigsaw_start(int64_t seed, int32_t chunk_x, int32_t c
   std::vector<JPiece> assembled;
   assembled.push_back(center_piece);
 
+  const int32_t max_distance = static_cast<int32_t>(config->max_distance);
   WgPieceBox bounds;
-  bounds.min_x = box_center_x - 80;
-  bounds.max_x = box_center_x + 80;
-  bounds.min_z = box_center_z - 80;
-  bounds.max_z = box_center_z + 80;
-  // `JigsawPlacement` centres the free shape on the stub's `centerY`, which is
-  // `bottomY`; the centre piece's own y is one below it.
-  bounds.min_y = std::max(bottom_y - 80, kWgMinY);
-  bounds.max_y = std::min(bottom_y + 80, kWgMinY + kWgHeight - 1);
+  bounds.min_x = box_center_x - max_distance;
+  bounds.max_x = box_center_x + max_distance;
+  bounds.min_z = box_center_z - max_distance;
+  bounds.max_z = box_center_z + max_distance;
+  // `JigsawPlacement` centres the free shape on the stub's `centerY`.
+  bounds.min_y = std::max(center_y - max_distance, kWgMinY);
+  bounds.max_y = std::min(center_y + max_distance, kWgMinY + kWgHeight - 1);
   // `JigsawPlacement` builds its shared free shape as `join(bounds, centerBox,
   // ONLY_FIRST)` — the bounds *minus* the centre piece — then subtracts each
   // child placed through it. `JFree` stores that as obstacles. An inside
@@ -2552,23 +2690,27 @@ static WgJigsawStart build_jigsaw_start(int64_t seed, int32_t chunk_x, int32_t c
         const WgPoolElementRow& row = *element;
         if (row.kind == 0)
           break;
+        // A `FeaturePoolElement` is a real candidate with no template: it
+        // carries one synthesised connector and places a feature at its cell.
         const WgPieceTemplate* target_template = element_template(row);
-        if (target_template == nullptr)
-          continue;
         for (uint8_t target_rotation : shuffled_rotations(random)) {
           const std::vector<JigsawInfo> target_jigsaws =
-              shuffled_jigsaws(*target_template, 0, 0, 0, target_rotation, random);
+              element_jigsaws(row, 0, 0, 0, target_rotation, random);
           const WgPieceBox hack_box = element_box(row, target_rotation, 0, 0, 0);
           int32_t expand_to = 0;
-          if (hack_box.max_y - hack_box.min_y + 1 <= 16) {
+          if (config->use_expansion_hack && hack_box.max_y - hack_box.min_y + 1 <= 16) {
             for (const JigsawInfo& jigsaw : target_jigsaws) {
               const int32_t front_x = jigsaw.x + direction_step_x(jigsaw.front);
+              const int32_t front_y = jigsaw.y + direction_step_y(jigsaw.front);
               const int32_t front_z = jigsaw.z + direction_step_z(jigsaw.front);
               // `JigsawPlacement`: only a connector whose front cell is still
               // inside the template contributes its child pool's size; one
-              // pointing out of the box returns 0 from the stream.
+              // pointing out of the box returns 0 from the stream. The check is
+              // on the front cell, all three axes: using the connector's own y
+              // let an upward connector (the village well's bottom piece) count
+              // a child and grow a box the server leaves at its template size.
               if (front_x < hack_box.min_x || front_x > hack_box.max_x ||
-                  jigsaw.y < hack_box.min_y || jigsaw.y > hack_box.max_y ||
+                  front_y < hack_box.min_y || front_y > hack_box.max_y ||
                   front_z < hack_box.min_z || front_z > hack_box.max_z)
                 continue;
               const int32_t child_pool = pool_index_by_name(jigsaw_string(jigsaw.pool));
@@ -2650,8 +2792,9 @@ static WgJigsawStart build_jigsaw_start(int64_t seed, int32_t chunk_x, int32_t c
             target_piece.box = target_box;
             if (std::getenv("PLUSMC_WG_DEBUG") != nullptr)
               std::printf("    accept %s rot=%u pos=%d,%d,%d box=%d,%d,%d..%d,%d,%d expand=%d\n",
-                          target_template->name, target_rotation, raw_x, target_pos_y, raw_z,
-                          target_box.min_x, target_box.min_y, target_box.min_z, target_box.max_x,
+                          target_template != nullptr ? target_template->name : "<feature>",
+                          target_rotation, raw_x, target_pos_y, raw_z, target_box.min_x,
+                          target_box.min_y, target_box.min_z, target_box.max_x,
                           target_box.max_y, target_box.max_z, expand_to);
             assembled.push_back(target_piece);
             if (source.depth + 1 <= max_depth)
@@ -2673,7 +2816,7 @@ static WgJigsawStart build_jigsaw_start(int64_t seed, int32_t chunk_x, int32_t c
   }
 
   start.valid = true;
-  start.structure = structure;
+  start.structure = &structure;
   start.world_seed = seed;
   start.chunk_x = chunk_x;
   start.chunk_z = chunk_z;
@@ -2695,6 +2838,62 @@ static WgJigsawStart build_jigsaw_start(int64_t seed, int32_t chunk_x, int32_t c
   return start;
 }
 
+// `ChunkGenerator.createStructures`' weighted member choice and retry. A set
+// with more than one member (the five village types) picks one weighted at
+// random, tries to build it, and on an invalid start (a failed biome gate)
+// removes that member and draws again from the shrunken total — vanilla retries
+// the *other* members, it does not give up on the chunk. The single-member case
+// (outposts) draws nothing, exactly as the server's branch does.
+static WgJigsawStart build_jigsaw_start(int64_t seed, int32_t chunk_x, int32_t chunk_z,
+                                        WgClimateSampler& sampler, WgStructureHeights& heights,
+                                        const char* set_name, bool skip_biome = false) {
+  WgJigsawStart start;
+  const WgStructureSet* set = wg_structure_set_by_name(set_name);
+  if (set == nullptr || !wg_structure_is_chunk(seed, *set, chunk_x, chunk_z))
+    return start;
+
+  std::vector<const WgStructure*> options;
+  std::vector<int32_t> weights;
+  int32_t total = 0;
+  for (uint32_t i = 0; i < set->entry_count; ++i) {
+    const WgStructureSetEntry& entry = kWgStructureSetEntries[set->entry_offset + i];
+    const WgStructure* structure = wg_structure_by_name(entry.structure);
+    if (structure == nullptr)
+      continue;
+    options.push_back(structure);
+    weights.push_back(static_cast<int32_t>(entry.weight));
+    total += static_cast<int32_t>(entry.weight);
+  }
+  if (total <= 0)
+    return start;
+  if (options.size() == 1)
+    return build_jigsaw_start_for_structure(seed, chunk_x, chunk_z, sampler, heights, *options[0],
+                                            skip_biome);
+
+  WgLegacyRandom pick_random(0);
+  seed_large_feature(pick_random, seed, chunk_x, chunk_z);
+  while (!options.empty() && total > 0) {
+    int32_t choice = pick_random.next_int(total);
+    size_t index = 0;
+    while (index < options.size()) {
+      choice -= weights[index];
+      if (choice < 0)
+        break;
+      ++index;
+    }
+    if (index >= options.size())
+      index = options.size() - 1;
+    WgJigsawStart built = build_jigsaw_start_for_structure(seed, chunk_x, chunk_z, sampler,
+                                                           heights, *options[index], skip_biome);
+    if (built.valid)
+      return built;
+    total -= weights[index];
+    options.erase(options.begin() + static_cast<std::ptrdiff_t>(index));
+    weights.erase(weights.begin() + static_cast<std::ptrdiff_t>(index));
+  }
+  return start;
+}
+
 WgJigsawStart wg_village_start(int64_t seed, int32_t chunk_x, int32_t chunk_z,
                                WgClimateSampler& sampler, WgStructureHeights& heights) {
   return build_jigsaw_start(seed, chunk_x, chunk_z, sampler, heights, "minecraft:villages");
@@ -2706,12 +2905,450 @@ WgJigsawStart wg_outpost_start(int64_t seed, int32_t chunk_x, int32_t chunk_z,
                             "minecraft:pillager_outposts");
 }
 
+WgJigsawStart wg_ancient_city_start(int64_t seed, int32_t chunk_x, int32_t chunk_z,
+                                    WgClimateSampler& sampler, WgStructureHeights& heights) {
+  return build_jigsaw_start(seed, chunk_x, chunk_z, sampler, heights,
+                            "minecraft:ancient_cities");
+}
+
+WgJigsawStart wg_trail_ruins_start(int64_t seed, int32_t chunk_x, int32_t chunk_z,
+                                   WgClimateSampler& sampler, WgStructureHeights& heights) {
+  return build_jigsaw_start(seed, chunk_x, chunk_z, sampler, heights,
+                            "minecraft:trail_ruins");
+}
+
+namespace {
+
+const WgPieceTemplate* end_city_template(const char* name) {
+  for (size_t i = 0; i < sizeof(kWgPieceTemplates) / sizeof(kWgPieceTemplates[0]); ++i)
+    if (std::strcmp(kWgPieceTemplates[i].name, name) == 0)
+      return &kWgPieceTemplates[i];
+  return nullptr;
+}
+
+struct EndCityPart {
+  const WgPieceTemplate* templ = nullptr;
+  int32_t x = 0, y = 0, z = 0;
+  uint32_t rotation = 0;
+  uint8_t overwrite_air = 0;
+  int32_t gen_depth = 0;
+  WgPieceBox box;
+};
+
+struct EndCityOffset {
+  int32_t x = 0, y = 0, z = 0;
+};
+
+// `EndCityPieces`' four `SectionGenerator`s. The generators append into the
+// *child* list they are handed; `recursive` is what decides whether that batch
+// survives the collision rule and then merges it into the current list.
+struct EndCityBuilder {
+  WgLegacyRandom& random;
+  bool ship_created = false;
+
+  int32_t add(std::vector<EndCityPart>& out, const EndCityPart& parent, EndCityOffset offset,
+              const char* name, uint32_t rotation, bool overwrite) {
+    EndCityPart part;
+    part.templ = end_city_template(name);
+    if (part.templ == nullptr)
+      return -1;
+    const XZ rotated = rotate_pivot(offset.x, offset.z, parent.rotation, 0, 0);
+    part.x = parent.x + rotated.x;
+    part.y = parent.y + offset.y;
+    part.z = parent.z + rotated.z;
+    part.rotation = rotation;
+    part.overwrite_air = overwrite ? 1 : 0;
+    part.box = wg_piece_box(*part.templ, rotation, part.x, part.y, part.z);
+    out.push_back(part);
+    return static_cast<int32_t>(out.size() - 1);
+  }
+
+  bool house_tower(int depth, const EndCityPart& parent, EndCityOffset offset,
+                   std::vector<EndCityPart>& out) {
+    if (depth > 8)
+      return false;
+    int32_t last = add(out, parent, offset, "minecraft:end_city/base_floor", parent.rotation,
+                       true);
+    if (last < 0)
+      return false;
+    const int32_t floors = random.next_int(3);
+    if (floors == 0) {
+      last = add(out, out[last], {-1, 4, -1}, "minecraft:end_city/base_roof", parent.rotation,
+                 true);
+    } else if (floors == 1) {
+      last = add(out, out[last], {-1, 0, -1}, "minecraft:end_city/second_floor_2",
+                 parent.rotation, false);
+      if (last >= 0)
+        last = add(out, out[last], {-1, 8, -1}, "minecraft:end_city/second_roof",
+                   parent.rotation, false);
+      if (last >= 0)
+        recursive(TOWER, depth + 1, out[last], out, {}, false);
+    } else if (floors == 2) {
+      last = add(out, out[last], {-1, 0, -1}, "minecraft:end_city/second_floor_2",
+                 parent.rotation, false);
+      if (last >= 0)
+        last = add(out, out[last], {-1, 4, -1}, "minecraft:end_city/third_floor_2",
+                   parent.rotation, false);
+      if (last >= 0)
+        last = add(out, out[last], {-1, 8, -1}, "minecraft:end_city/third_roof",
+                   parent.rotation, true);
+      if (last >= 0)
+        recursive(TOWER, depth + 1, out[last], out, {}, false);
+    }
+    return last >= 0;
+  }
+
+  bool tower(int depth, const EndCityPart& parent, EndCityOffset offset,
+             std::vector<EndCityPart>& out) {
+    (void)offset;
+    int32_t last = add(out, parent,
+                       {3 + random.next_int(2), -3, 3 + random.next_int(2)},
+                       "minecraft:end_city/tower_base", parent.rotation, true);
+    if (last < 0)
+      return false;
+    last = add(out, out[last], {0, 7, 0}, "minecraft:end_city/tower_piece", parent.rotation,
+               true);
+    if (last < 0)
+      return false;
+    int32_t bridge = random.next_int(3) == 0 ? last : -1;
+    const int32_t height = 1 + random.next_int(3);
+    for (int32_t i = 0; i < height; ++i) {
+      last = add(out, out[last], {0, 4, 0}, "minecraft:end_city/tower_piece",
+                 parent.rotation, true);
+      if (last < 0)
+        return false;
+      if (i >= height - 1 || !random.next_boolean())
+        continue;
+      bridge = last;
+    }
+    if (bridge >= 0) {
+      static constexpr uint32_t kBridgeRot[4] = {0, 1, 3, 2};
+      static constexpr EndCityOffset kBridgeOffset[4] = {{1, -1, 0}, {6, -1, 1},
+                                                         {0, -1, 5}, {5, -1, 6}};
+      for (int32_t i = 0; i < 4; ++i) {
+        if (!random.next_boolean())
+          continue;
+        const int32_t start = add(out, out[bridge], kBridgeOffset[i],
+                                  "minecraft:end_city/bridge_end",
+                                  (parent.rotation + kBridgeRot[i]) & 3u, true);
+        if (start >= 0)
+          recursive(TOWER_BRIDGE, depth + 1, out[start], out, {}, false);
+      }
+      last = add(out, out[last], {-1, 4, -1}, "minecraft:end_city/tower_top",
+                 parent.rotation, true);
+    } else if (depth == 7) {
+      last = add(out, out[last], {-1, 4, -1}, "minecraft:end_city/tower_top",
+                 parent.rotation, true);
+    } else {
+      return recursive(FAT_TOWER, depth + 1, out[last], out, {}, false);
+    }
+    return last >= 0;
+  }
+
+  bool tower_bridge(int depth, const EndCityPart& parent, EndCityOffset,
+                    std::vector<EndCityPart>& out) {
+    const uint32_t rotation = parent.rotation;
+    const int32_t length = random.next_int(4) + 1;
+    if (std::getenv("PLUSMC_WG_DEBUG") != nullptr)
+      std::fprintf(stderr, "TB depth=%d parent=%d,%d,%d rot=%u len=%d ship=%d\n", depth,
+                   parent.x, parent.y, parent.z, rotation, length, ship_created ? 1 : 0);
+    int32_t last = add(out, parent, {0, 0, -4}, "minecraft:end_city/bridge_piece", rotation,
+                       true);
+    if (last < 0)
+      return false;
+    out[last].gen_depth = -1;
+    int32_t next_y = 0;
+    for (int32_t i = 0; i < length; ++i) {
+      if (random.next_boolean()) {
+        last = add(out, out[last], {0, next_y, -4}, "minecraft:end_city/bridge_piece",
+                   rotation, true);
+        next_y = 0;
+        continue;
+      }
+      if (random.next_boolean())
+        last = add(out, out[last], {0, next_y, -4}, "minecraft:end_city/bridge_steep_stairs",
+                   rotation, true);
+      else
+        last = add(out, out[last], {0, next_y, -8}, "minecraft:end_city/bridge_gentle_stairs",
+                   rotation, true);
+      next_y = 4;
+      if (last < 0)
+        return false;
+    }
+    if (ship_created || random.next_int(10 - depth) != 0) {
+      if (!recursive(HOUSE_TOWER, depth + 1, out[last], out,
+                     {-3, next_y + 1, -11}, true))
+        return false;
+    } else {
+      // The ship is appended but is not the new `lastPiece`: vanilla keeps
+      // the bridge piece as the parent of the closing `bridge_end`.
+      if (add(out, out[last], {-8 + random.next_int(8), next_y,
+                               -70 + random.next_int(10)},
+              "minecraft:end_city/ship", rotation, true) < 0)
+        return false;
+      ship_created = true;
+    }
+    if (last < 0)
+      return false;
+    last = add(out, out[last], {4, next_y, 0}, "minecraft:end_city/bridge_end",
+               (rotation + 2) & 3u, true);
+    if (last >= 0)
+      out[last].gen_depth = -1;
+    return last >= 0;
+  }
+
+  bool fat_tower(int depth, const EndCityPart& parent, EndCityOffset,
+                 std::vector<EndCityPart>& out) {
+    const uint32_t rotation = parent.rotation;
+    int32_t last = add(out, parent, {-3, 4, -3}, "minecraft:end_city/fat_tower_base",
+                       rotation, true);
+    if (last < 0)
+      return false;
+    last = add(out, out[last], {0, 4, 0}, "minecraft:end_city/fat_tower_middle",
+               rotation, true);
+    if (last < 0)
+      return false;
+    for (int32_t i = 0; i < 2 && random.next_int(3) != 0; ++i) {
+      last = add(out, out[last], {0, 8, 0}, "minecraft:end_city/fat_tower_middle",
+                 rotation, true);
+      if (last < 0)
+        return false;
+      static constexpr uint32_t kBridgeRot[4] = {0, 1, 3, 2};
+      static constexpr EndCityOffset kBridgeOffset[4] = {{4, -1, 0}, {12, -1, 4},
+                                                         {0, -1, 8}, {8, -1, 12}};
+      for (int32_t b = 0; b < 4; ++b) {
+        if (!random.next_boolean())
+          continue;
+        const int32_t start = add(out, out[last], kBridgeOffset[b],
+                                  "minecraft:end_city/bridge_end",
+                                  (rotation + kBridgeRot[b]) & 3u, true);
+        if (start >= 0)
+          recursive(TOWER_BRIDGE, depth + 1, out[start], out, {}, false);
+      }
+    }
+    last = add(out, out[last], {-2, 8, -2}, "minecraft:end_city/fat_tower_top",
+               rotation, true);
+    return last >= 0;
+  }
+
+  enum Kind { HOUSE_TOWER, TOWER, TOWER_BRIDGE, FAT_TOWER };
+
+  bool recursive(Kind kind, int depth, const EndCityPart& parent,
+                 std::vector<EndCityPart>& current, EndCityOffset offset, bool has_offset) {
+    if (depth > 8)
+      return false;
+    std::vector<EndCityPart> child;
+    bool generated = false;
+    switch (kind) {
+    case HOUSE_TOWER:
+      generated = house_tower(depth, parent, has_offset ? offset : EndCityOffset{}, child);
+      break;
+    case TOWER:
+      generated = tower(depth, parent, offset, child);
+      break;
+    case TOWER_BRIDGE:
+      generated = tower_bridge(depth, parent, offset, child);
+      break;
+    case FAT_TOWER:
+      generated = fat_tower(depth, parent, offset, child);
+      break;
+    }
+    if (!generated)
+      return false;
+    const int32_t child_tag = random.next_int();
+    bool collision = false;
+    for (EndCityPart& part : child) {
+      part.gen_depth = child_tag;
+      for (const EndCityPart& existing : current) {
+        const bool intersects = part.box.min_x <= existing.box.max_x &&
+                                part.box.max_x >= existing.box.min_x &&
+                                part.box.min_z <= existing.box.max_z &&
+                                part.box.max_z >= existing.box.min_z &&
+                                part.box.min_y <= existing.box.max_y &&
+                                part.box.max_y >= existing.box.min_y;
+        if (intersects && existing.gen_depth != parent.gen_depth) {
+          collision = true;
+          break;
+        }
+      }
+      if (collision)
+        break;
+    }
+    if (collision)
+      return false;
+    current.insert(current.end(), child.begin(), child.end());
+    return true;
+  }
+};
+
+} // namespace
+
+WgJigsawStart wg_end_city_start(int64_t seed, int32_t chunk_x, int32_t chunk_z,
+                                WgClimateSampler& sampler, WgStructureHeights& heights,
+                                bool skip_biome) {
+  WgJigsawStart start;
+  const WgStructureSet* set = wg_structure_set_by_name("minecraft:end_cities");
+  if (set == nullptr || !wg_structure_is_chunk(seed, *set, chunk_x, chunk_z))
+    return start;
+  const WgStructure* structure = wg_structure_by_name("minecraft:end_city");
+  if (structure == nullptr)
+    return start;
+  WgLegacyRandom random(0);
+  seed_large_feature(random, seed, chunk_x, chunk_z);
+  const uint32_t rotation = static_cast<uint32_t>(random.next_int(4));
+  int32_t offset_x = 5;
+  int32_t offset_z = 5;
+  if (rotation == 1)
+    offset_x = -5;
+  else if (rotation == 2)
+    offset_x = -5, offset_z = -5;
+  else if (rotation == 3)
+    offset_z = -5;
+  const int32_t block_x = chunk_x * 16 + 7;
+  const int32_t block_z = chunk_z * 16 + 7;
+  // `getFirstOccupiedHeight` is the first air cell; `WgStructureHeights`
+  // answers the surface's last solid cell, so the start sits one lower.
+  int32_t y = heights.height(block_x, block_z, WgStructureHeightmap::kWorldSurface) - 1;
+  y = std::min(y, heights.height(block_x + offset_x, block_z,
+                                 WgStructureHeightmap::kWorldSurface) - 1);
+  y = std::min(y, heights.height(block_x, block_z + offset_z,
+                                 WgStructureHeightmap::kWorldSurface) - 1);
+  y = std::min(y, heights.height(block_x + offset_x, block_z + offset_z,
+                                 WgStructureHeightmap::kWorldSurface) - 1);
+  if (y < 60)
+    return start;
+  if (!skip_biome &&
+      !wg_structure_start_biome_is_valid(sampler, *structure, block_x, y, block_z))
+    return start;
+
+  std::vector<EndCityPart> parts;
+  EndCityPart base;
+  base.templ = end_city_template("minecraft:end_city/base_floor");
+  if (base.templ == nullptr)
+    return start;
+  base.x = block_x;
+  base.y = y;
+  base.z = block_z;
+  base.rotation = rotation;
+  base.overwrite_air = 1;
+  base.box = wg_piece_box(*base.templ, rotation, base.x, base.y, base.z);
+  parts.push_back(base);
+  EndCityBuilder builder{random};
+  const int32_t second = builder.add(parts, parts.back(), {-1, 0, -1},
+                                     "minecraft:end_city/second_floor_1", rotation, false);
+  if (second < 0)
+    return start;
+  const int32_t third = builder.add(parts, parts[second], {-1, 4, -1},
+                                    "minecraft:end_city/third_floor_1", rotation, false);
+  if (third < 0)
+    return start;
+  const int32_t roof = builder.add(parts, parts[third], {-1, 8, -1},
+                                   "minecraft:end_city/third_roof", rotation, true);
+  if (roof < 0)
+    return start;
+  builder.recursive(EndCityBuilder::TOWER, 1, parts[roof], parts, {}, false);
+
+  start.valid = true;
+  start.structure = structure;
+  start.world_seed = seed;
+  start.chunk_x = chunk_x;
+  start.chunk_z = chunk_z;
+  start.rotation = rotation;
+  start.piece_count =
+      static_cast<uint32_t>(std::min<size_t>(parts.size(), WgJigsawStart::kMaxPieces));
+  for (uint32_t i = 0; i < start.piece_count; ++i) {
+    start.pieces[i].templ = parts[i].templ;
+    start.pieces[i].rotation = parts[i].rotation;
+    start.pieces[i].x = parts[i].x;
+    start.pieces[i].y = parts[i].y;
+    start.pieces[i].z = parts[i].z;
+    start.pieces[i].box = parts[i].box;
+    start.pieces[i].processor_list = 0xFFFF;
+    start.pieces[i].terrain_matching = 0;
+    start.pieces[i].overwrite_air = parts[i].overwrite_air;
+  }
+  return start;
+}
+
+WgJigsawStart wg_bastion_start(int64_t seed, int32_t chunk_x, int32_t chunk_z,
+                               WgClimateSampler& sampler, WgStructureHeights& heights,
+                               bool skip_biome) {
+  // The nether complex set owns the placement gate for both the fortress and
+  // the bastion; the member choice is not part of `Structure.generate`, so a
+  // direct bastion probe uses the set's frequency gate and the bastion itself.
+  const WgStructureSet* set = wg_structure_set_by_name("minecraft:nether_complexes");
+  if (set == nullptr || !wg_structure_is_chunk(seed, *set, chunk_x, chunk_z))
+    return {};
+  const WgStructure* structure = wg_structure_by_name("minecraft:bastion_remnant");
+  if (structure == nullptr)
+    return {};
+  return build_jigsaw_start_for_structure(seed, chunk_x, chunk_z, sampler, heights, *structure,
+                                          skip_biome);
+}
+
 uint32_t wg_place_jigsaw(Chunk& chunk, const WgJigsawStart& start, WgStructureHeights& heights) {
   if (!start.valid)
     return 0;
   const int32_t base_x = chunk.x * 16;
   const int32_t base_z = chunk.z * 16;
   uint32_t changed = 0;
+
+  // One `StructureProcessor` rule group. Vanilla runs each processor in list
+  // order and each `RuleProcessor` stops at its first match; the table's rules
+  // are contiguous per processor, so the range is the processor. `loot_table`
+  // is an `append_loot` modifier on the matching rule (trail ruins), and its
+  // `LootTableSeed` is one `nextLong` from the same per-position random the
+  // rule's predicates used.
+  const auto apply_rule_range = [&](BlockStateKey state, uint32_t rule_offset, uint16_t rule_count,
+                                    int32_t world_x, int32_t world_y, int32_t world_z,
+                                    const BlockStateKey& world_state, uint16_t* loot_table,
+                                    int64_t* loot_seed) -> BlockStateKey {
+    WgLegacyRandom random(wg_mth_get_seed(world_x, world_y, world_z));
+    for (uint16_t i = 0; i < rule_count; ++i) {
+      const WgPieceProcessorRule& rule = kWgPieceProcessorRules[rule_offset + i];
+      bool input_match = false;
+      const char* input = jigsaw_string(rule.input);
+      if (rule.input_kind == 0 || rule.input_kind == 1) {
+        input_match = state.name == input;
+        if (input_match && rule.input_kind == 1)
+          input_match = random.next_float() < rule.probability;
+      } else if (rule.input_kind == 2) {
+        // `TagMatchTest`; the generator resolved the tag's members into
+        // `kWgPieceProcessorBlocks`.
+        for (uint16_t member = 0; member < rule.input_block_count; ++member) {
+          if (state.name == kWgPieceProcessorBlocks[rule.input_block_offset + member]) {
+            input_match = true;
+            break;
+          }
+        }
+      } else {
+        // `BlockStateMatchTest` compares the whole state, not just the name.
+        // The generated `input` is `name[props]`, the same form
+        // `state_text` writes everywhere else.
+        const std::string_view text(input);
+        const size_t bracket = text.find('[');
+        if (bracket == std::string_view::npos) {
+          input_match = state.name == text;
+        } else {
+          input_match = state.name == text.substr(0, bracket) &&
+                        state.properties == text.substr(bracket + 1, text.size() - bracket - 2);
+        }
+      }
+      if (!input_match)
+        continue;
+      if (rule.location_kind == 1 && world_state.name != jigsaw_string(rule.location))
+        continue;
+      const WgState& output = kWgPieceStates[rule.output_state];
+      state.name = output.name;
+      state.properties = output.properties;
+      if (rule.loot_table != 0xFFFF && loot_table != nullptr) {
+        *loot_table = rule.loot_table;
+        *loot_seed = random.next_long();
+      }
+      break;
+    }
+    return state;
+  };
 
   const auto apply_rules = [&](const WgState& original, uint16_t processor_list, int32_t world_x,
                                int32_t world_y, int32_t world_z,
@@ -2721,32 +3358,8 @@ uint32_t wg_place_jigsaw(Chunk& chunk, const WgJigsawStart& start, WgStructureHe
         processor_list >= sizeof(kWgPieceProcessorLists) / sizeof(kWgPieceProcessorLists[0]))
       return state;
     const WgPieceProcessorList& list = kWgPieceProcessorLists[processor_list];
-    WgLegacyRandom random(wg_mth_get_seed(world_x, world_y, world_z));
-    for (uint16_t i = 0; i < list.rule_count; ++i) {
-      const WgPieceProcessorRule& rule = kWgPieceProcessorRules[list.rule_offset + i];
-      bool input_match = false;
-      const char* input = jigsaw_string(rule.input);
-      if (rule.input_kind == 0 || rule.input_kind == 1) {
-        input_match = state.name == input;
-        if (input_match && rule.input_kind == 1)
-          input_match = random.next_float() < rule.probability;
-      } else if (rule.input_kind == 2) {
-        if (std::strcmp(input, "minecraft:doors") == 0)
-          input_match =
-              state.name.size() >= 5 && state.name.compare(state.name.size() - 5, 5, "_door") == 0;
-      } else {
-        input_match = state.name == input;
-      }
-      if (!input_match)
-        continue;
-      if (rule.location_kind == 1 && world_state.name != jigsaw_string(rule.location))
-        continue;
-      const WgState& output = kWgPieceStates[rule.output_state];
-      state.name = output.name;
-      state.properties = output.properties;
-      break;
-    }
-    return state;
+    return apply_rule_range(std::move(state), list.rule_offset, list.rule_count, world_x, world_y,
+                            world_z, world_state, nullptr, nullptr);
   };
 
   const auto final_state_for = [&](const WgPieceTemplate& templ, int32_t local_x, int32_t local_y,
@@ -2760,7 +3373,8 @@ uint32_t wg_place_jigsaw(Chunk& chunk, const WgJigsawStart& start, WgStructureHe
   };
 
   const auto place_part = [&](const WgJigsawPiece& piece, const WgPieceTemplate& templ,
-                              uint16_t processor_list, uint8_t terrain_matching) {
+                              uint16_t processor_list, uint8_t terrain_matching,
+                              bool overwrite_air) {
     if (templ.palette_count == 0)
       return;
     WgLegacyRandom palette_random(wg_mth_get_seed(piece.x, piece.y, piece.z));
@@ -2776,7 +3390,7 @@ uint32_t wg_place_jigsaw(Chunk& chunk, const WgJigsawStart& start, WgStructureHe
       // listed (non-air) blocks, so an air row is not a write. Emitting it
       // replaced the terrain under a plate with air (the outpost's 225/240-row
       // chunk differences were all `minecraft:air`).
-      if (std::strcmp(palette_state.name, "minecraft:air") == 0)
+      if (!overwrite_air && std::strcmp(palette_state.name, "minecraft:air") == 0)
         continue;
       const XZ offset =
           rotate_pivot(block.x, block.z, piece.rotation, templ.pivot_x, templ.pivot_z);
@@ -2789,17 +3403,43 @@ uint32_t wg_place_jigsaw(Chunk& chunk, const WgJigsawStart& start, WgStructureHe
       // `BlockRotProcessor` runs before the rule list and drops the whole
       // block when its per-position draw is above the integrity. It is a
       // per-cell draw (`StructurePlaceSettings.getRandom(pos)`), so a skipped
-      // cell does not move a shared stream.
+      // cell does not move a shared stream. `rottable_blocks`, when named, is
+      // a gate on the palette state: the ancient-city lists only rot their
+      // replaceable deepslate family, not chests or lanterns.
       const WgPieceProcessorList* processors =
-          processor_list == 0xFFFF || processor_list >= sizeof(kWgPieceProcessorLists) /
-                                                            sizeof(kWgPieceProcessorLists[0])
+          processor_list == 0xFFFF ||
+                  processor_list >= sizeof(kWgPieceProcessorLists) /
+                                         sizeof(kWgPieceProcessorLists[0])
               ? nullptr
               : &kWgPieceProcessorLists[processor_list];
+      const auto in_block_list = [](const char* name, uint32_t offset, uint16_t count) {
+        for (uint16_t i = 0; i < count; ++i)
+          if (std::strcmp(name, kWgPieceProcessorBlocks[offset + i]) == 0)
+            return true;
+        return false;
+      };
       if (processors != nullptr && processors->block_rot_integrity < 1.0f) {
-        WgLegacyRandom rot_random(wg_mth_get_seed(world_x, world_y, world_z));
-        if (rot_random.next_float() > processors->block_rot_integrity)
-          continue;
+        const bool rottable = processors->rot_block_count == 0 ||
+                              in_block_list(palette_state.name,
+                                            processors->rot_block_offset,
+                                            processors->rot_block_count);
+        if (rottable) {
+          WgLegacyRandom rot_random(wg_mth_get_seed(world_x, world_y, world_z));
+          if (rot_random.next_float() > processors->block_rot_integrity)
+            continue;
+        }
       }
+      // `ProtectedBlockProcessor` keeps whatever the terrain already held when
+      // that cell is in the pack's protected set (bedrock and the other
+      // `features_cannot_replace` blocks). It reads the world, not the
+      // template, so it is checked after the position is clipped and before
+      // the write.
+      if (processors != nullptr && processors->protected_block_count != 0 &&
+          in_block_list(chunk.block_state_at(world_x - base_x, world_y, world_z - base_z)
+                            .name.c_str(),
+                        processors->protected_block_offset,
+                        processors->protected_block_count))
+        continue;
       if (std::strcmp(palette_state.name, "minecraft:air") == 0 &&
           std::getenv("PLUSMC_WG_DEBUG") != nullptr)
         std::printf("AIRBLOCK templ=%s local=%d,%d,%d rot=%u pos=%d,%d,%d\n", templ.name, block.x,
@@ -2826,6 +3466,11 @@ uint32_t wg_place_jigsaw(Chunk& chunk, const WgJigsawStart& start, WgStructureHe
           key.name = text.substr(0, bracket);
           key.properties = text.substr(bracket + 1, text.size() - bracket - 2);
         }
+        key.properties = canonical_state_properties(key.name, key.properties);
+        // `StructureTemplate.placeInWorld` rotates the state a processor
+        // returns, so a jigsaw's `final_state` is oriented like the template
+        // block it replaces.
+        key.properties = wg_piece_rotate_properties(key.properties, piece.rotation);
         if (final_y < kMinY || final_y >= kMinY + kHeight)
           continue;
         // A connector's `final_state: minecraft:air` is a no-op placeholder in
@@ -2842,30 +3487,1177 @@ uint32_t wg_place_jigsaw(Chunk& chunk, const WgJigsawStart& start, WgStructureHe
       // processor, whatever `GravityProcessor` later does to the y, so the
       // terrain-matching and ordinary pieces read the same cell here; only
       // `final_y` above depends on `terrain_matching`.
-      BlockStateKey state =
-          apply_rules(palette_state, processor_list, world_x, world_y, world_z,
-                      chunk.block_state_at(world_x - base_x, world_y, world_z - base_z));
+      BlockStateKey state = apply_rules(palette_state, processor_list, world_x, world_y,
+                                        world_z,
+                                        chunk.block_state_at(world_x - base_x, world_y,
+                                                             world_z - base_z));
       state.properties = wg_piece_rotate_properties(state.properties, piece.rotation);
       if (final_y < kMinY || final_y >= kMinY + kHeight)
         continue;
       if (chunk.set_block_state(world_x - base_x, final_y, world_z - base_z, state))
         ++changed;
+      // A template chest/barrel carries its own `LootTable` in the NBT. The
+      // block entity is written here, where the concrete world position is
+      // known, and rolled from the port's positional seed (see
+      // `worldgen_loot.h`). Villages had 62 such chests before this path.
+      if (block.loot_table != 0xFFFF) {
+        if (const char* container = container_id_for_block(state.name))
+          add_container_loot(chunk, container, world_x, final_y, world_z,
+                             kWgPieceLootTables[block.loot_table], start.world_seed);
+      }
     }
+  };
+
+  // `CappedProcessor` is a finalize pass: it shuffles the whole piece's
+  // surviving block list (not just the cells in this chunk), applies its
+  // delegate to at most `limit` of them and only then does `placeInWorld`
+  // write the in-chunk cells. Trail ruins are the first applied family with
+  // one. The extra pass is kept separate from `place_part` so a family
+  // without a capped list keeps the exact per-block path its pins cover.
+  const auto parse_state_key = [](const char* text) -> BlockStateKey {
+    std::string value(text);
+    BlockStateKey key{value, ""};
+    const size_t bracket = value.find('[');
+    if (bracket != std::string::npos && value.back() == ']') {
+      key.name = value.substr(0, bracket);
+      key.properties = value.substr(bracket + 1, value.size() - bracket - 2);
+    }
+    return key;
+  };
+
+  const auto place_part_capped = [&](const WgJigsawPiece& piece, const WgPieceTemplate& templ,
+                                     uint16_t processor_list, uint8_t terrain_matching,
+                                     bool overwrite_air) -> uint32_t {
+    if (templ.palette_count == 0)
+      return 0;
+    const WgPieceProcessorList* processors =
+        processor_list == 0xFFFF ||
+                processor_list >= sizeof(kWgPieceProcessorLists) /
+                                       sizeof(kWgPieceProcessorLists[0])
+            ? nullptr
+            : &kWgPieceProcessorLists[processor_list];
+    if (processors == nullptr || processors->capped_count == 0)
+      return 0;
+    WgLegacyRandom palette_random(wg_mth_get_seed(piece.x, piece.y, piece.z));
+    const uint32_t palette_index =
+        static_cast<uint32_t>(palette_random.next_int(static_cast<int32_t>(templ.palette_count)));
+    const WgPiecePalette& palette = kWgPiecePalettes[templ.palette_offset + palette_index];
+
+    struct Entry {
+      int32_t x, y, z;
+      int16_t local_y;
+      BlockStateKey state;
+      uint16_t loot_table;
+      int64_t loot_seed;
+    };
+    std::vector<Entry> entries;
+    entries.reserve(templ.block_count);
+    const auto in_block_list = [](const char* name, uint32_t offset, uint16_t count) {
+      for (uint16_t i = 0; i < count; ++i)
+        if (std::strcmp(name, kWgPieceProcessorBlocks[offset + i]) == 0)
+          return true;
+      return false;
+    };
+    for (uint32_t i = 0; i < templ.block_count; ++i) {
+      const WgPieceBlock& block = kWgPieceBlocks[templ.block_offset + i];
+      BlockStateKey state{
+          kWgPieceStates[kWgPiecePaletteStates[palette.state_offset + block.state]].name,
+          kWgPieceStates[kWgPiecePaletteStates[palette.state_offset + block.state]].properties};
+      if (!overwrite_air && std::strcmp(state.name.c_str(), "minecraft:air") == 0)
+        continue;
+      // `BlockIgnoreProcessor.STRUCTURE_BLOCK` runs first.
+      if (std::strcmp(state.name.c_str(), "minecraft:structure_block") == 0)
+        continue;
+      // `JigsawReplacementProcessor` runs before the element's own processors.
+      if (std::strcmp(state.name.c_str(), "minecraft:jigsaw") == 0) {
+        const char* final_state = final_state_for(templ, block.x, block.y, block.z);
+        if (final_state == nullptr)
+          continue;
+        state = parse_state_key(final_state);
+        if (state.name == "minecraft:structure_void")
+          continue;
+      }
+      const XZ offset =
+          rotate_pivot(block.x, block.z, piece.rotation, templ.pivot_x, templ.pivot_z);
+      const int32_t world_x = piece.x + offset.x;
+      const int32_t world_z = piece.z + offset.z;
+      const int32_t world_y = piece.y + block.y;
+      if (world_y < kMinY || world_y >= kMinY + kHeight)
+        continue;
+      const bool in_chunk = world_x >= base_x && world_x < base_x + 16 && world_z >= base_z &&
+                            world_z < base_z + 16;
+      const BlockStateKey world_state =
+          in_chunk ? chunk.block_state_at(world_x - base_x, world_y, world_z - base_z)
+                   : BlockStateKey{"minecraft:air", ""};
+      if (processors->block_rot_integrity < 1.0f &&
+          (processors->rot_block_count == 0 ||
+           in_block_list(state.name.c_str(), processors->rot_block_offset,
+                         processors->rot_block_count))) {
+        WgLegacyRandom rot_random(wg_mth_get_seed(world_x, world_y, world_z));
+        if (rot_random.next_float() > processors->block_rot_integrity)
+          continue;
+      }
+      if (processors->protected_block_count != 0 && in_chunk &&
+          in_block_list(world_state.name.c_str(), processors->protected_block_offset,
+                        processors->protected_block_count))
+        continue;
+      uint16_t loot_table = 0xFFFF;
+      int64_t loot_seed = 0;
+      state = apply_rule_range(std::move(state), processors->rule_offset, processors->rule_count,
+                               world_x, world_y, world_z, world_state, &loot_table, &loot_seed);
+      entries.push_back(Entry{world_x, world_y, world_z, block.y, std::move(state), loot_table,
+                              loot_seed});
+    }
+    if (entries.empty())
+      return 0;
+
+    // `CappedProcessor.finalizeProcessing`: a fresh positional stream per pass,
+    // the same shuffle `Util.toShuffledList(IntStream.range(...))` performs, and
+    // the delegate's per-position rule random for each tried cell.
+    WgLegacyRandom factory_source(start.world_seed);
+    const int64_t positional_factory_seed = factory_source.next_long();
+    std::vector<uint32_t> order(entries.size());
+    for (uint32_t pass = 0; pass < processors->capped_count; ++pass) {
+      const WgPieceCappedPass& capped = kWgPieceCappedPasses[processors->capped_offset + pass];
+      WgLegacyRandom capped_random(wg_mth_get_seed(piece.x, piece.y, piece.z) ^
+                                   positional_factory_seed);
+      const int32_t limit = capped.limit_max == capped.limit_min
+                                ? static_cast<int32_t>(capped.limit_min)
+                                : capped.limit_min + capped_random.next_int(
+                                                           static_cast<int32_t>(capped.limit_max) -
+                                                           static_cast<int32_t>(capped.limit_min) + 1);
+      if (limit <= 0)
+        continue;
+      for (uint32_t i = 0; i < order.size(); ++i)
+        order[i] = i;
+      for (size_t i = order.size(); i > 1; --i) {
+        const size_t swap = static_cast<size_t>(capped_random.next_int(static_cast<int32_t>(i)));
+        std::swap(order[i - 1], order[swap]);
+      }
+      int32_t replaced = 0;
+      for (uint32_t index : order) {
+        if (replaced >= limit)
+          break;
+        Entry& entry = entries[index];
+        const bool in_chunk = entry.x >= base_x && entry.x < base_x + 16 &&
+                              entry.z >= base_z && entry.z < base_z + 16;
+        const BlockStateKey world_state =
+            in_chunk ? chunk.block_state_at(entry.x - base_x, entry.y, entry.z - base_z)
+                     : BlockStateKey{"minecraft:air", ""};
+        uint16_t loot_table = 0xFFFF;
+        int64_t loot_seed = 0;
+        BlockStateKey updated = apply_rule_range(entry.state, capped.rule_offset,
+                                                 capped.rule_count, entry.x, entry.y, entry.z,
+                                                 world_state, &loot_table, &loot_seed);
+        if (updated.name == entry.state.name && updated.properties == entry.state.properties)
+          continue;
+        entry.state = std::move(updated);
+        if (loot_table != 0xFFFF) {
+          entry.loot_table = loot_table;
+          entry.loot_seed = loot_seed;
+        }
+        ++replaced;
+      }
+    }
+
+    uint32_t written = 0;
+    for (const Entry& entry : entries) {
+      if (entry.x < base_x || entry.x >= base_x + 16 || entry.z < base_z ||
+          entry.z >= base_z + 16)
+        continue;
+      int32_t final_y = entry.y;
+      if (terrain_matching != 0)
+        final_y = heights.height(entry.x, entry.z, WgStructureHeightmap::kWorldSurface) - 1 +
+                  entry.local_y;
+      if (final_y < kMinY || final_y >= kMinY + kHeight)
+        continue;
+      BlockStateKey state = entry.state;
+      state.properties = wg_piece_rotate_properties(state.properties, piece.rotation);
+      if (chunk.set_block_state(entry.x - base_x, final_y, entry.z - base_z, state))
+        ++written;
+      if (entry.loot_table != 0xFFFF) {
+        const char* table = kWgPieceLootTables[entry.loot_table];
+        if (state.name == "minecraft:suspicious_gravel" || state.name == "minecraft:suspicious_sand")
+          add_brushable_loot(chunk, entry.x, final_y, entry.z, table, entry.loot_seed);
+        else if (const char* container = container_id_for_block(state.name))
+          add_container_loot_with_seed(chunk, container, entry.x, final_y, entry.z, table,
+                                       entry.loot_seed);
+      }
+    }
+    return written;
+  };
+
+  const auto part_has_capped = [](uint16_t processor_list) {
+    return processor_list != 0xFFFF &&
+           processor_list < sizeof(kWgPieceProcessorLists) /
+                               sizeof(kWgPieceProcessorLists[0]) &&
+           kWgPieceProcessorLists[processor_list].capped_count != 0;
   };
 
   for (uint32_t piece_index = 0; piece_index < start.piece_count; ++piece_index) {
     const WgJigsawPiece& piece = start.pieces[piece_index];
-    if (piece.element != nullptr && piece.element->kind == 3) {
+    if (piece.element != nullptr && piece.element->kind == 4) {
+      // `FeaturePoolElement.place`: run the element's placed feature at the
+      // piece cell. The stream is this port's positional convention, like every
+      // other piece's palette/processor draw here; writes outside the chunk are
+      // clipped by the placed-feature path, which is what the server's
+      // per-chunk `WorldGenRegion` does.
+      const char* feature = pool_element_feature(*piece.element);
+      if (feature != nullptr) {
+        WgRandom feature_random(wg_mth_get_seed(piece.x, piece.y, piece.z));
+        changed += wg_place_placed_feature_at(chunk, feature, feature_random, start.world_seed,
+                                              piece.x, piece.y, piece.z);
+      }
+    } else if (piece.element != nullptr && piece.element->kind == 3) {
       for (uint16_t part_index = 0; part_index < piece.element->part_count; ++part_index) {
         const WgPoolElementPart* part = element_part(*piece.element, part_index);
         const WgPieceTemplate* templ = part != nullptr ? part_template(*part) : nullptr;
-        if (templ != nullptr)
-          place_part(piece, *templ, part->processor_list, piece.terrain_matching);
+        if (templ == nullptr)
+          continue;
+        if (part_has_capped(part->processor_list))
+          changed += place_part_capped(piece, *templ, part->processor_list,
+                                       piece.terrain_matching, piece.overwrite_air != 0);
+        else
+          place_part(piece, *templ, part->processor_list, piece.terrain_matching,
+                     piece.overwrite_air != 0);
       }
     } else if (piece.templ != nullptr) {
-      place_part(piece, *piece.templ, piece.processor_list, piece.terrain_matching);
+      if (part_has_capped(piece.processor_list))
+        changed += place_part_capped(piece, *piece.templ, piece.processor_list,
+                                     piece.terrain_matching, piece.overwrite_air != 0);
+      else
+        place_part(piece, *piece.templ, piece.processor_list, piece.terrain_matching,
+                   piece.overwrite_air != 0);
     }
   }
+  return changed;
+}
+
+// ---------------------------------------------------------------------------
+// `minecraft:fortress` (`NetherFortressPieces`). The pieces are hand-coded, so
+// this is a direct port of the assembly and of each `postProcess`, not a table.
+// ---------------------------------------------------------------------------
+namespace {
+
+struct FortressWeight {
+  WgFortressPieceType type;
+  int32_t weight;
+  int32_t max_place;
+  bool allow_in_row;
+  int32_t place_count;
+};
+
+WgPieceBox fortress_orient_box(int32_t foot_x, int32_t foot_y, int32_t foot_z, int32_t off_x,
+                               int32_t off_y, int32_t off_z, int32_t width, int32_t height,
+                               int32_t depth, uint8_t direction) {
+  switch (direction) {
+  case 0: // north
+    return WgPieceBox{foot_x + off_x, foot_y + off_y, foot_z - depth + 1 + off_z,
+                      foot_x + width - 1 + off_x, foot_y + height - 1 + off_y, foot_z + off_z};
+  case 3: // west
+    return WgPieceBox{foot_x - depth + 1 + off_z, foot_y + off_y, foot_z + off_x,
+                      foot_x + off_z, foot_y + height - 1 + off_y,
+                      foot_z + width - 1 + off_x};
+  case 1: // east
+    return WgPieceBox{foot_x + off_z, foot_y + off_y, foot_z + off_x,
+                      foot_x + depth - 1 + off_z, foot_y + height - 1 + off_y,
+                      foot_z + width - 1 + off_x};
+  default: // south
+    return WgPieceBox{foot_x + off_x, foot_y + off_y, foot_z + off_z,
+                      foot_x + width - 1 + off_x, foot_y + height - 1 + off_y,
+                      foot_z + depth - 1 + off_z};
+  }
+}
+
+bool fortress_intersects(const WgPieceBox& a, const WgPieceBox& b) {
+  return a.max_x >= b.min_x && a.min_x <= b.max_x && a.max_z >= b.min_z && a.min_z <= b.max_z &&
+         a.max_y >= b.min_y && a.min_y <= b.max_y;
+}
+
+const WgFortressPiece* fortress_collision(const std::vector<WgFortressPiece>& pieces,
+                                          const WgPieceBox& box) {
+  for (const WgFortressPiece& piece : pieces)
+    if (fortress_intersects(piece.box, box))
+      return &piece;
+  return nullptr;
+}
+
+bool fortress_create(WgFortressPieceType type, WgLegacyRandom* random, int32_t foot_x,
+                     int32_t foot_y, int32_t foot_z, uint8_t direction, uint8_t depth,
+                     const std::vector<WgFortressPiece>& pieces, WgFortressPiece* out) {
+  int32_t off_x = 0, off_y = 0, off_z = 0, width = 0, height = 0, depth_box = 0;
+  switch (type) {
+  case WgFortressPieceType::kBridgeStraight:
+    off_x = -1; off_y = -3; off_z = 0; width = 5; height = 10; depth_box = 19;
+    break;
+  case WgFortressPieceType::kBridgeCrossing:
+    off_x = -8; off_y = -3; off_z = 0; width = 19; height = 10; depth_box = 19;
+    break;
+  case WgFortressPieceType::kRoomCrossing:
+    off_x = -2; off_y = 0; off_z = 0; width = 7; height = 9; depth_box = 7;
+    break;
+  case WgFortressPieceType::kStairsRoom:
+    off_x = -2; off_y = 0; off_z = 0; width = 7; height = 11; depth_box = 7;
+    break;
+  case WgFortressPieceType::kMonsterThrone:
+    off_x = -2; off_y = 0; off_z = 0; width = 7; height = 8; depth_box = 9;
+    break;
+  case WgFortressPieceType::kCastleEntrance:
+    off_x = -5; off_y = -3; off_z = 0; width = 13; height = 14; depth_box = 13;
+    break;
+  case WgFortressPieceType::kCastleSmallCorridor:
+  case WgFortressPieceType::kCastleSmallCorridorCrossing:
+  case WgFortressPieceType::kCastleSmallCorridorRightTurn:
+  case WgFortressPieceType::kCastleSmallCorridorLeftTurn:
+    off_x = -1; off_y = 0; off_z = 0; width = 5; height = 7; depth_box = 5;
+    break;
+  case WgFortressPieceType::kCastleCorridorStairs:
+    off_x = -1; off_y = -7; off_z = 0; width = 5; height = 14; depth_box = 10;
+    break;
+  case WgFortressPieceType::kCastleCorridorTBalcony:
+    off_x = -3; off_y = 0; off_z = 0; width = 9; height = 7; depth_box = 9;
+    break;
+  case WgFortressPieceType::kCastleStalkRoom:
+    off_x = -5; off_y = -3; off_z = 0; width = 13; height = 14; depth_box = 13;
+    break;
+  case WgFortressPieceType::kBridgeEndFiller:
+    off_x = -1; off_y = -3; off_z = 0; width = 5; height = 10; depth_box = 8;
+    break;
+  }
+  const WgPieceBox box = fortress_orient_box(foot_x, foot_y, foot_z, off_x, off_y, off_z, width,
+                                             height, depth_box, direction);
+  if (box.min_y <= 10 || fortress_collision(pieces, box) != nullptr)
+    return false;
+  out->type = type;
+  out->direction = direction;
+  out->depth = depth;
+  out->box = box;
+  out->needing_chest = 0;
+  out->self_seed = 0;
+  if (type == WgFortressPieceType::kCastleSmallCorridorRightTurn ||
+      type == WgFortressPieceType::kCastleSmallCorridorLeftTurn)
+    out->needing_chest = random->next_int(3) == 0 ? 1 : 0;
+  else if (type == WgFortressPieceType::kBridgeEndFiller)
+    out->self_seed = random->next_int();
+  return true;
+}
+
+int32_t fortress_update_weight(const std::vector<FortressWeight>& weights) {
+  bool has_any = false;
+  int32_t total = 0;
+  for (const FortressWeight& weight : weights) {
+    if (weight.max_place > 0 && weight.place_count < weight.max_place)
+      has_any = true;
+    total += weight.weight;
+  }
+  return has_any ? total : -1;
+}
+
+bool fortress_do_place(const FortressWeight& weight, uint8_t depth) {
+  (void)depth;
+  return weight.max_place == 0 || weight.place_count < weight.max_place;
+}
+
+bool fortress_is_valid(const FortressWeight& weight) {
+  return weight.max_place == 0 || weight.place_count < weight.max_place;
+}
+
+WgFortressPieceType fortress_factory_type(const FortressWeight& weight) { return weight.type; }
+
+bool fortress_generate_piece(WgFortressPieceType* previous_type, std::vector<FortressWeight>& weights,
+                             WgLegacyRandom& random, int32_t foot_x, int32_t foot_y,
+                             int32_t foot_z, uint8_t direction, uint8_t depth,
+                             std::vector<WgFortressPiece>& pieces, WgFortressPiece* out) {
+  const int32_t total = fortress_update_weight(weights);
+  if (total > 0 && depth <= 30) {
+    for (int32_t attempt = 0; attempt < 5; ++attempt) {
+      int32_t choice = random.next_int(total);
+      for (size_t i = 0; i < weights.size(); ++i) {
+        FortressWeight& weight = weights[i];
+        choice -= weight.weight;
+        if (choice >= 0)
+          continue;
+        if (!fortress_do_place(weight, depth) ||
+            (weight.type == *previous_type && !weight.allow_in_row))
+          break; // `continue block0`: the next attempt.
+        if (!fortress_create(fortress_factory_type(weight), &random, foot_x, foot_y, foot_z,
+                             direction, depth, pieces, out))
+          continue;
+        ++weight.place_count;
+        *previous_type = weight.type;
+        if (!fortress_is_valid(weight))
+          weights.erase(weights.begin() + static_cast<std::ptrdiff_t>(i));
+        return true;
+      }
+    }
+  }
+  // Exhausted weights (or past depth 30): vanilla still creates a filler and
+  // the caller queues it when the box fits.
+  return fortress_create(WgFortressPieceType::kBridgeEndFiller, &random, foot_x, foot_y, foot_z,
+                         direction, depth, pieces, out);
+}
+
+bool fortress_generate_and_add(WgFortressPieceType* previous_type, std::vector<FortressWeight>& weights,
+                               WgLegacyRandom& random, int32_t foot_x, int32_t foot_y,
+                               int32_t foot_z, uint8_t direction, uint8_t depth,
+                               const WgPieceBox& start_box, std::vector<WgFortressPiece>& pieces,
+                               std::vector<uint32_t>& pending) {
+  if (std::abs(foot_x - start_box.min_x) > 112 || std::abs(foot_z - start_box.min_z) > 112) {
+    WgFortressPiece filler;
+    return fortress_create(WgFortressPieceType::kBridgeEndFiller, &random, foot_x, foot_y, foot_z,
+                           direction, depth, pieces, &filler);
+  }
+  WgFortressPiece piece;
+  if (!fortress_generate_piece(previous_type, weights, random, foot_x, foot_y, foot_z, direction,
+                               static_cast<uint8_t>(depth + 1), pieces, &piece))
+    return false;
+  pieces.push_back(piece);
+  pending.push_back(static_cast<uint32_t>(pieces.size() - 1));
+  return true;
+}
+
+} // namespace
+
+WgFortressStart wg_fortress_start(int64_t seed, int32_t chunk_x, int32_t chunk_z) {
+  WgFortressStart start;
+  const WgStructure* fortress = wg_structure_by_name("minecraft:fortress");
+  if (fortress == nullptr)
+    return start;
+  start.structure = fortress;
+  start.world_seed = seed;
+  start.chunk_x = chunk_x;
+  start.chunk_z = chunk_z;
+
+  WgLegacyRandom random(0);
+  seed_large_feature(random, seed, chunk_x, chunk_z);
+  static constexpr uint8_t kHorizontal[4] = {0, 1, 2, 3}; // N, E, S, W
+  const uint8_t direction = kHorizontal[random.next_int(4)];
+  const int32_t west = chunk_x * 16 + 2;
+  const int32_t north = chunk_z * 16 + 2;
+  WgFortressPiece first;
+  first.type = WgFortressPieceType::kBridgeCrossing;
+  first.direction = direction;
+  first.depth = 0;
+  first.box = WgPieceBox{west, 64, north, west + 18, 73, north + 18};
+  start.pieces[0] = first;
+  start.piece_count = 1;
+
+  std::vector<FortressWeight> bridge = {
+      {WgFortressPieceType::kBridgeStraight, 30, 0, true, 0},
+      {WgFortressPieceType::kBridgeCrossing, 10, 4, false, 0},
+      {WgFortressPieceType::kRoomCrossing, 10, 4, false, 0},
+      {WgFortressPieceType::kStairsRoom, 10, 3, false, 0},
+      {WgFortressPieceType::kMonsterThrone, 5, 2, false, 0},
+      {WgFortressPieceType::kCastleEntrance, 5, 1, false, 0},
+  };
+  std::vector<FortressWeight> castle = {
+      {WgFortressPieceType::kCastleSmallCorridor, 25, 0, true, 0},
+      {WgFortressPieceType::kCastleSmallCorridorCrossing, 15, 5, false, 0},
+      {WgFortressPieceType::kCastleSmallCorridorRightTurn, 5, 10, false, 0},
+      {WgFortressPieceType::kCastleSmallCorridorLeftTurn, 5, 10, false, 0},
+      {WgFortressPieceType::kCastleCorridorStairs, 10, 3, true, 0},
+      {WgFortressPieceType::kCastleCorridorTBalcony, 7, 2, false, 0},
+      {WgFortressPieceType::kCastleStalkRoom, 5, 2, false, 0},
+  };
+  // `StartPiece.previousPiece` starts null: a bridge crossing may be the first
+  // child even though the start piece is one. No weighted piece uses the
+  // filler type, so it is a safe "no previous piece" sentinel.
+  WgFortressPieceType previous = WgFortressPieceType::kBridgeEndFiller;
+  std::vector<uint32_t> pending;
+  std::vector<WgFortressPiece> pieces(start.pieces, start.pieces + 1);
+  const WgPieceBox start_box = first.box;
+  const auto child_forward = [&](const WgFortressPiece& p, std::vector<FortressWeight>& weights,
+                                 int32_t x_off, int32_t y_off) {
+    const int32_t x = p.box.min_x, y = p.box.min_y + y_off, z = p.box.min_z;
+    switch (p.direction) {
+    case 0: return fortress_generate_and_add(&previous, weights, random, x + x_off, y, z - 1, 0, p.depth, start_box, pieces, pending);
+    case 2: return fortress_generate_and_add(&previous, weights, random, x + x_off, y, p.box.max_z + 1, 2, p.depth, start_box, pieces, pending);
+    case 3: return fortress_generate_and_add(&previous, weights, random, x - 1, y, z + x_off, 3, p.depth, start_box, pieces, pending);
+    default: return fortress_generate_and_add(&previous, weights, random, p.box.max_x + 1, y, z + x_off, 1, p.depth, start_box, pieces, pending);
+    }
+  };
+  const auto child_left = [&](const WgFortressPiece& p, std::vector<FortressWeight>& weights,
+                              int32_t y_off, int32_t z_off) {
+    switch (p.direction) {
+    case 0: return fortress_generate_and_add(&previous, weights, random, p.box.min_x - 1, p.box.min_y + y_off, p.box.min_z + z_off, 3, p.depth, start_box, pieces, pending);
+    case 2: return fortress_generate_and_add(&previous, weights, random, p.box.min_x - 1, p.box.min_y + y_off, p.box.min_z + z_off, 3, p.depth, start_box, pieces, pending);
+    case 3: return fortress_generate_and_add(&previous, weights, random, p.box.min_x + z_off, p.box.min_y + y_off, p.box.min_z - 1, 0, p.depth, start_box, pieces, pending);
+    default: return fortress_generate_and_add(&previous, weights, random, p.box.min_x + z_off, p.box.min_y + y_off, p.box.min_z - 1, 0, p.depth, start_box, pieces, pending);
+    }
+  };
+  const auto child_right = [&](const WgFortressPiece& p, std::vector<FortressWeight>& weights,
+                               int32_t y_off, int32_t z_off) {
+    switch (p.direction) {
+    case 0: return fortress_generate_and_add(&previous, weights, random, p.box.max_x + 1, p.box.min_y + y_off, p.box.min_z + z_off, 1, p.depth, start_box, pieces, pending);
+    case 2: return fortress_generate_and_add(&previous, weights, random, p.box.max_x + 1, p.box.min_y + y_off, p.box.min_z + z_off, 1, p.depth, start_box, pieces, pending);
+    case 3: return fortress_generate_and_add(&previous, weights, random, p.box.min_x + z_off, p.box.min_y + y_off, p.box.max_z + 1, 2, p.depth, start_box, pieces, pending);
+    default: return fortress_generate_and_add(&previous, weights, random, p.box.min_x + z_off, p.box.min_y + y_off, p.box.max_z + 1, 2, p.depth, start_box, pieces, pending);
+    }
+  };
+  const auto add_children = [&](uint32_t index) {
+    const WgFortressPiece piece = pieces[index];
+    switch (piece.type) {
+    case WgFortressPieceType::kBridgeStraight: child_forward(piece, bridge, 1, 3); break;
+    case WgFortressPieceType::kBridgeCrossing:
+      child_forward(piece, bridge, 8, 3);
+      child_left(piece, bridge, 3, 8);
+      child_right(piece, bridge, 3, 8);
+      break;
+    case WgFortressPieceType::kRoomCrossing:
+      child_forward(piece, bridge, 2, 0);
+      child_left(piece, bridge, 0, 2);
+      child_right(piece, bridge, 0, 2);
+      break;
+    case WgFortressPieceType::kStairsRoom: child_right(piece, bridge, 6, 2); break;
+    case WgFortressPieceType::kMonsterThrone: break;
+    case WgFortressPieceType::kCastleEntrance: child_forward(piece, castle, 5, 3); break;
+    case WgFortressPieceType::kCastleSmallCorridor: child_forward(piece, castle, 1, 0); break;
+    case WgFortressPieceType::kCastleSmallCorridorCrossing:
+      child_forward(piece, castle, 1, 0);
+      child_left(piece, castle, 0, 1);
+      child_right(piece, castle, 0, 1);
+      break;
+    case WgFortressPieceType::kCastleSmallCorridorRightTurn: child_right(piece, castle, 0, 1); break;
+    case WgFortressPieceType::kCastleSmallCorridorLeftTurn: child_left(piece, castle, 0, 1); break;
+    case WgFortressPieceType::kCastleCorridorStairs: child_forward(piece, castle, 1, 0); break;
+    case WgFortressPieceType::kCastleCorridorTBalcony: {
+      const int32_t z_off = piece.direction == 3 || piece.direction == 0 ? 5 : 1;
+      // Each side independently chooses a castle or a bridge branch
+      // (`random.nextInt(8) > 0`); the left draw is consumed before the left
+      // child generates, the right draw after it.
+      child_left(piece, random.next_int(8) > 0 ? castle : bridge, 0, z_off);
+      child_right(piece, random.next_int(8) > 0 ? castle : bridge, 0, z_off);
+      break;
+    }
+    case WgFortressPieceType::kCastleStalkRoom:
+      child_forward(piece, castle, 5, 3);
+      child_forward(piece, castle, 5, 11);
+      break;
+    case WgFortressPieceType::kBridgeEndFiller: break;
+    }
+  };
+  add_children(0);
+  while (!pending.empty()) {
+    const size_t pick = static_cast<size_t>(random.next_int(static_cast<int32_t>(pending.size())));
+    const uint32_t index = pending[pick];
+    pending.erase(pending.begin() + static_cast<std::ptrdiff_t>(pick));
+    add_children(index);
+  }
+
+  WgPieceBox union_box = pieces[0].box;
+  for (const WgFortressPiece& piece : pieces) {
+    union_box.min_x = std::min(union_box.min_x, piece.box.min_x);
+    union_box.min_y = std::min(union_box.min_y, piece.box.min_y);
+    union_box.min_z = std::min(union_box.min_z, piece.box.min_z);
+    union_box.max_x = std::max(union_box.max_x, piece.box.max_x);
+    union_box.max_y = std::max(union_box.max_y, piece.box.max_y);
+    union_box.max_z = std::max(union_box.max_z, piece.box.max_z);
+  }
+  const int32_t span = 70 - 48 + 1 - (union_box.max_y - union_box.min_y + 1);
+  const int32_t target_y = span > 1 ? 48 + random.next_int(span) : 48;
+  const int32_t dy = target_y - union_box.min_y;
+  for (WgFortressPiece& piece : pieces) {
+    piece.box.min_y += dy;
+    piece.box.max_y += dy;
+  }
+  start.piece_count = 0;
+  for (const WgFortressPiece& piece : pieces) {
+    if (start.piece_count >= WgFortressStart::kMaxPieces)
+      break;
+    start.pieces[start.piece_count++] = piece;
+  }
+  start.valid = start.piece_count > 0;
+  return start;
+}
+
+namespace {
+
+void fortress_add_spawner(Chunk& chunk, int32_t world_x, int32_t world_y, int32_t world_z) {
+  for (const nbt::Value& be : chunk.block_entities)
+    if (block_entity_matches(be, world_x, world_y, world_z))
+      return;
+  using namespace nbt;
+  nbt::Value entity = make_compound(
+      std::vector<std::pair<std::string, Value>>{{"id", make_string("minecraft:blaze")}});
+  nbt::Value spawn_data =
+      make_compound(std::vector<std::pair<std::string, Value>>{{"entity", std::move(entity)}});
+  chunk.block_entities.push_back(make_compound(
+      std::vector<std::pair<std::string, Value>>{{"id", make_string("minecraft:spawner")},
+                                                 {"x", make_int(world_x)},
+                                                 {"y", make_int(world_y)},
+                                                 {"z", make_int(world_z)},
+                                                 {"SpawnData", std::move(spawn_data)}}));
+}
+
+class FortressWriter {
+public:
+  FortressWriter(Chunk& chunk_in, const WgFortressPiece& piece_in, int64_t world_seed_in)
+      : chunk(chunk_in), piece(piece_in), world_seed(world_seed_in),
+        base_x(chunk_in.x * 16), base_z(chunk_in.z * 16) {}
+
+  uint32_t run() {
+    switch (piece.type) {
+    case WgFortressPieceType::kBridgeStraight: bridge_straight(); break;
+    case WgFortressPieceType::kBridgeCrossing: bridge_crossing(); break;
+    case WgFortressPieceType::kRoomCrossing: room_crossing(); break;
+    case WgFortressPieceType::kStairsRoom: stairs_room(); break;
+    case WgFortressPieceType::kMonsterThrone: monster_throne(); break;
+    case WgFortressPieceType::kCastleEntrance: castle_entrance(); break;
+    case WgFortressPieceType::kCastleSmallCorridor: castle_small_corridor(); break;
+    case WgFortressPieceType::kCastleSmallCorridorCrossing: castle_small_crossing(); break;
+    case WgFortressPieceType::kCastleSmallCorridorRightTurn: castle_turn(true); break;
+    case WgFortressPieceType::kCastleSmallCorridorLeftTurn: castle_turn(false); break;
+    case WgFortressPieceType::kCastleCorridorStairs: castle_corridor_stairs(); break;
+    case WgFortressPieceType::kCastleCorridorTBalcony: castle_t_balcony(); break;
+    case WgFortressPieceType::kCastleStalkRoom: castle_stalk_room(); break;
+    case WgFortressPieceType::kBridgeEndFiller: bridge_end_filler(); break;
+    }
+    return changed;
+  }
+
+private:
+  static BlockStateKey air() { return BlockStateKey{"minecraft:air", ""}; }
+  static BlockStateKey bricks() { return BlockStateKey{"minecraft:nether_bricks", ""}; }
+  static BlockStateKey soul_sand() { return BlockStateKey{"minecraft:soul_sand", ""}; }
+  static BlockStateKey lava() { return BlockStateKey{"minecraft:lava", "level=0"}; }
+  static BlockStateKey wart() { return BlockStateKey{"minecraft:nether_wart", "age=0"}; }
+  static BlockStateKey fence(bool north, bool south, bool east, bool west) {
+    std::string p = "east=";
+    p += east ? "true" : "false";
+    p += ",north="; p += north ? "true" : "false";
+    p += ",south="; p += south ? "true" : "false";
+    p += ",waterlogged=false,west="; p += west ? "true" : "false";
+    return BlockStateKey{"minecraft:nether_brick_fence", std::move(p)};
+  }
+  static BlockStateKey stairs(const char* facing) {
+    return BlockStateKey{"minecraft:nether_brick_stairs",
+                         std::string("facing=") + facing +
+                             ",half=bottom,shape=straight,waterlogged=false"};
+  }
+
+  int32_t world_x(int32_t x, int32_t z) const {
+    switch (piece.direction) {
+    case 0: case 2: return piece.box.min_x + x;
+    case 3: return piece.box.max_x - z;
+    default: return piece.box.min_x + z;
+    }
+  }
+  int32_t world_z(int32_t x, int32_t z) const {
+    switch (piece.direction) {
+    case 0: return piece.box.max_z - z;
+    case 2: return piece.box.min_z + z;
+    case 3: case 1: return piece.box.min_z + x;
+    default: return z;
+    }
+  }
+  int32_t world_y(int32_t y) const { return piece.box.min_y + y; }
+
+  bool inside(int32_t x, int32_t z) const {
+    return x >= base_x && x < base_x + 16 && z >= base_z && z < base_z + 16;
+  }
+
+  BlockStateKey transformed(BlockStateKey state) const {
+    if (orientation_mirrors(piece.direction))
+      state.properties = wg_piece_mirror_properties(state.properties, 1);
+    state.properties = wg_piece_rotate_properties(state.properties,
+                                                  orientation_rotation(piece.direction));
+    return state;
+  }
+
+  void place(const BlockStateKey& state, int32_t x, int32_t y, int32_t z) {
+    const int32_t wx = world_x(x, z), wy = world_y(y), wz = world_z(x, z);
+    if (!inside(wx, wz) || wy < kMinY || wy >= kMinY + kHeight)
+      return;
+    if (chunk.set_block_state(wx - base_x, wy, wz - base_z, transformed(state)))
+      ++changed;
+  }
+
+  BlockStateKey get_block(int32_t x, int32_t y, int32_t z) const {
+    const int32_t wx = world_x(x, z), wy = world_y(y), wz = world_z(x, z);
+    if (!inside(wx, wz) || wy < kMinY || wy >= kMinY + kHeight)
+      return air();
+    return chunk.block_state_at(wx - base_x, wy, wz - base_z);
+  }
+
+  void generate_box(int32_t x0, int32_t y0, int32_t z0, int32_t x1, int32_t y1, int32_t z1,
+                    const BlockStateKey& edge, const BlockStateKey& fill, bool skip_air = false) {
+    for (int32_t y = y0; y <= y1; ++y)
+      for (int32_t x = x0; x <= x1; ++x)
+        for (int32_t z = z0; z <= z1; ++z) {
+          if (skip_air && is_air_state(get_block(x, y, z)))
+            continue;
+          const bool on_edge = y == y0 || y == y1 || x == x0 || x == x1 || z == z0 || z == z1;
+          place(on_edge ? edge : fill, x, y, z);
+        }
+  }
+
+  void fill_column_down(int32_t x, int32_t start_y, int32_t z) {
+    const int32_t wx = world_x(x, z), wz = world_z(x, z);
+    if (!inside(wx, wz))
+      return;
+    int32_t wy = world_y(start_y);
+    while (wy > kMinY + 1 && is_replaceable_by_structures(chunk.block_state_at(wx - base_x, wy, wz - base_z))) {
+      if (chunk.set_block_state(wx - base_x, wy, wz - base_z, bricks()))
+        ++changed;
+      --wy;
+    }
+  }
+
+  void chest(int32_t x, int32_t y, int32_t z) {
+    const int32_t wx = world_x(x, z), wy = world_y(y), wz = world_z(x, z);
+    if (!inside(wx, wz) || wy < kMinY || wy >= kMinY + kHeight)
+      return;
+    if (chunk.block_state_at(wx - base_x, wy, wz - base_z).name == "minecraft:chest")
+      return;
+    const char* facing = reoriented_chest_facing(chunk, wx - base_x, wy, wz - base_z);
+    const BlockStateKey state{"minecraft:chest", std::string("facing=") + facing +
+                                                  ",type=single,waterlogged=false"};
+    if (chunk.set_block_state(wx - base_x, wy, wz - base_z, state))
+      ++changed;
+    add_chest_loot(chunk, wx, wy, wz, "minecraft:chests/nether_bridge", world_seed);
+  }
+
+  void spawner(int32_t x, int32_t y, int32_t z) {
+    const int32_t wx = world_x(x, z), wy = world_y(y), wz = world_z(x, z);
+    if (!inside(wx, wz) || wy < kMinY || wy >= kMinY + kHeight)
+      return;
+    if (chunk.set_block_state(wx - base_x, wy, wz - base_z, BlockStateKey{"minecraft:spawner", ""}))
+      ++changed;
+    fortress_add_spawner(chunk, wx, wy, wz);
+  }
+
+  void bridge_straight() {
+    generate_box(0, 3, 0, 4, 4, 18, bricks(), bricks());
+    generate_box(1, 5, 0, 3, 7, 18, air(), air());
+    generate_box(0, 5, 0, 0, 5, 18, bricks(), bricks());
+    generate_box(4, 5, 0, 4, 5, 18, bricks(), bricks());
+    generate_box(0, 2, 0, 4, 2, 5, bricks(), bricks());
+    generate_box(0, 2, 13, 4, 2, 18, bricks(), bricks());
+    generate_box(0, 0, 0, 4, 1, 3, bricks(), bricks());
+    generate_box(0, 0, 15, 4, 1, 18, bricks(), bricks());
+    for (int32_t x = 0; x <= 4; ++x)
+      for (int32_t z = 0; z <= 2; ++z) {
+        fill_column_down(x, -1, z);
+        fill_column_down(x, -1, 18 - z);
+      }
+    const BlockStateKey nse = fence(true, true, true, false);
+    const BlockStateKey nsw = fence(true, true, false, true);
+    generate_box(0, 1, 1, 0, 4, 1, nse, nse);
+    generate_box(0, 3, 4, 0, 4, 4, nse, nse);
+    generate_box(0, 3, 14, 0, 4, 14, nse, nse);
+    generate_box(0, 1, 17, 0, 4, 17, nse, nse);
+    generate_box(4, 1, 1, 4, 4, 1, nsw, nsw);
+    generate_box(4, 3, 4, 4, 4, 4, nsw, nsw);
+    generate_box(4, 3, 14, 4, 4, 14, nsw, nsw);
+    generate_box(4, 1, 17, 4, 4, 17, nsw, nsw);
+  }
+
+  void bridge_crossing() {
+    generate_box(7, 3, 0, 11, 4, 18, bricks(), bricks());
+    generate_box(0, 3, 7, 18, 4, 11, bricks(), bricks());
+    generate_box(8, 5, 0, 10, 7, 18, air(), air());
+    generate_box(0, 5, 8, 18, 7, 10, air(), air());
+    generate_box(7, 5, 0, 7, 5, 7, bricks(), bricks());
+    generate_box(7, 5, 11, 7, 5, 18, bricks(), bricks());
+    generate_box(11, 5, 0, 11, 5, 7, bricks(), bricks());
+    generate_box(11, 5, 11, 11, 5, 18, bricks(), bricks());
+    generate_box(0, 5, 7, 7, 5, 7, bricks(), bricks());
+    generate_box(11, 5, 7, 18, 5, 7, bricks(), bricks());
+    generate_box(0, 5, 11, 7, 5, 11, bricks(), bricks());
+    generate_box(11, 5, 11, 18, 5, 11, bricks(), bricks());
+    generate_box(7, 2, 0, 11, 2, 5, bricks(), bricks());
+    generate_box(7, 2, 13, 11, 2, 18, bricks(), bricks());
+    generate_box(7, 0, 0, 11, 1, 3, bricks(), bricks());
+    generate_box(7, 0, 15, 11, 1, 18, bricks(), bricks());
+    for (int32_t x = 7; x <= 11; ++x)
+      for (int32_t z = 0; z <= 2; ++z) {
+        fill_column_down(x, -1, z);
+        fill_column_down(x, -1, 18 - z);
+      }
+    generate_box(0, 2, 7, 5, 2, 11, bricks(), bricks());
+    generate_box(13, 2, 7, 18, 2, 11, bricks(), bricks());
+    generate_box(0, 0, 7, 3, 1, 11, bricks(), bricks());
+    generate_box(15, 0, 7, 18, 1, 11, bricks(), bricks());
+    for (int32_t x = 0; x <= 2; ++x)
+      for (int32_t z = 7; z <= 11; ++z) {
+        fill_column_down(x, -1, z);
+        fill_column_down(18 - x, -1, z);
+      }
+  }
+
+  void room_crossing() {
+    generate_box(0, 0, 0, 6, 1, 6, bricks(), bricks());
+    generate_box(0, 2, 0, 6, 7, 6, air(), air());
+    generate_box(0, 2, 0, 1, 6, 0, bricks(), bricks());
+    generate_box(0, 2, 6, 1, 6, 6, bricks(), bricks());
+    generate_box(5, 2, 0, 6, 6, 0, bricks(), bricks());
+    generate_box(5, 2, 6, 6, 6, 6, bricks(), bricks());
+    generate_box(0, 2, 0, 0, 6, 1, bricks(), bricks());
+    generate_box(0, 2, 5, 0, 6, 6, bricks(), bricks());
+    generate_box(6, 2, 0, 6, 6, 1, bricks(), bricks());
+    generate_box(6, 2, 5, 6, 6, 6, bricks(), bricks());
+    const BlockStateKey we = fence(false, false, true, true);
+    const BlockStateKey ns = fence(true, true, false, false);
+    generate_box(2, 6, 0, 4, 6, 0, bricks(), bricks());
+    generate_box(2, 5, 0, 4, 5, 0, we, we);
+    generate_box(2, 6, 6, 4, 6, 6, bricks(), bricks());
+    generate_box(2, 5, 6, 4, 5, 6, we, we);
+    generate_box(0, 6, 2, 0, 6, 4, bricks(), bricks());
+    generate_box(0, 5, 2, 0, 5, 4, ns, ns);
+    generate_box(6, 6, 2, 6, 6, 4, bricks(), bricks());
+    generate_box(6, 5, 2, 6, 5, 4, ns, ns);
+    for (int32_t x = 0; x <= 6; ++x)
+      for (int32_t z = 0; z <= 6; ++z)
+        fill_column_down(x, -1, z);
+  }
+
+  void stairs_room() {
+    generate_box(0, 0, 0, 6, 1, 6, bricks(), bricks());
+    generate_box(0, 2, 0, 6, 10, 6, air(), air());
+    generate_box(0, 2, 0, 1, 8, 0, bricks(), bricks());
+    generate_box(5, 2, 0, 6, 8, 0, bricks(), bricks());
+    generate_box(0, 2, 1, 0, 8, 6, bricks(), bricks());
+    generate_box(6, 2, 1, 6, 8, 6, bricks(), bricks());
+    generate_box(1, 2, 6, 5, 8, 6, bricks(), bricks());
+    const BlockStateKey we = fence(false, false, true, true);
+    const BlockStateKey ns = fence(true, true, false, false);
+    generate_box(0, 3, 2, 0, 5, 4, ns, ns);
+    generate_box(6, 3, 2, 6, 5, 2, ns, ns);
+    generate_box(6, 3, 4, 6, 5, 4, ns, ns);
+    place(bricks(), 5, 2, 5);
+    generate_box(4, 2, 5, 4, 3, 5, bricks(), bricks());
+    generate_box(3, 2, 5, 3, 4, 5, bricks(), bricks());
+    generate_box(2, 2, 5, 2, 5, 5, bricks(), bricks());
+    generate_box(1, 2, 5, 1, 6, 5, bricks(), bricks());
+    generate_box(1, 7, 1, 5, 7, 4, bricks(), bricks());
+    generate_box(6, 8, 2, 6, 8, 4, air(), air());
+    generate_box(2, 6, 0, 4, 8, 0, bricks(), bricks());
+    generate_box(2, 5, 0, 4, 5, 0, we, we);
+    for (int32_t x = 0; x <= 6; ++x)
+      for (int32_t z = 0; z <= 6; ++z)
+        fill_column_down(x, -1, z);
+  }
+
+  void monster_throne() {
+    generate_box(0, 2, 0, 6, 7, 7, air(), air());
+    generate_box(1, 0, 0, 5, 1, 7, bricks(), bricks());
+    generate_box(1, 2, 1, 5, 2, 7, bricks(), bricks());
+    generate_box(1, 3, 2, 5, 3, 7, bricks(), bricks());
+    generate_box(1, 4, 3, 5, 4, 7, bricks(), bricks());
+    generate_box(1, 2, 0, 1, 4, 2, bricks(), bricks());
+    generate_box(5, 2, 0, 5, 4, 2, bricks(), bricks());
+    generate_box(1, 5, 2, 1, 5, 3, bricks(), bricks());
+    generate_box(5, 5, 2, 5, 5, 3, bricks(), bricks());
+    generate_box(0, 5, 3, 0, 5, 8, bricks(), bricks());
+    generate_box(6, 5, 3, 6, 5, 8, bricks(), bricks());
+    generate_box(1, 5, 8, 5, 5, 8, bricks(), bricks());
+    const BlockStateKey we = fence(false, false, true, true);
+    const BlockStateKey ns = fence(true, true, false, false);
+    place(fence(false, false, false, true), 1, 6, 3);
+    place(fence(false, false, true, false), 5, 6, 3);
+    place(fence(true, false, true, false), 0, 6, 3);
+    place(fence(true, false, false, true), 6, 6, 3);
+    generate_box(0, 6, 4, 0, 6, 7, ns, ns);
+    generate_box(6, 6, 4, 6, 6, 7, ns, ns);
+    place(fence(false, true, true, false), 0, 6, 8);
+    place(fence(false, true, false, true), 6, 6, 8);
+    generate_box(1, 6, 8, 5, 6, 8, we, we);
+    place(fence(false, false, true, false), 1, 7, 8);
+    generate_box(2, 7, 8, 4, 7, 8, we, we);
+    place(fence(false, false, false, true), 5, 7, 8);
+    place(fence(false, false, true, false), 2, 8, 8);
+    place(we, 3, 8, 8);
+    place(fence(false, false, false, true), 4, 8, 8);
+    spawner(3, 5, 5);
+    for (int32_t x = 0; x <= 6; ++x)
+      for (int32_t z = 0; z <= 6; ++z)
+        fill_column_down(x, -1, z);
+  }
+
+  void castle_entrance() {
+    generate_box(0, 3, 0, 12, 4, 12, bricks(), bricks());
+    generate_box(0, 5, 0, 12, 13, 12, air(), air());
+    generate_box(0, 5, 0, 1, 12, 12, bricks(), bricks());
+    generate_box(11, 5, 0, 12, 12, 12, bricks(), bricks());
+    generate_box(2, 5, 11, 4, 12, 12, bricks(), bricks());
+    generate_box(8, 5, 11, 10, 12, 12, bricks(), bricks());
+    generate_box(5, 9, 11, 7, 12, 12, bricks(), bricks());
+    generate_box(2, 5, 0, 4, 12, 1, bricks(), bricks());
+    generate_box(8, 5, 0, 10, 12, 1, bricks(), bricks());
+    generate_box(5, 9, 0, 7, 12, 1, bricks(), bricks());
+    generate_box(2, 11, 2, 10, 12, 10, bricks(), bricks());
+    generate_box(5, 8, 0, 7, 8, 0, BlockStateKey{"minecraft:nether_brick_fence", ""},
+                 BlockStateKey{"minecraft:nether_brick_fence", ""});
+    const BlockStateKey we = fence(false, false, true, true);
+    const BlockStateKey ns = fence(true, true, false, false);
+    for (int32_t i = 1; i <= 11; i += 2) {
+      generate_box(i, 10, 0, i, 11, 0, we, we);
+      generate_box(i, 10, 12, i, 11, 12, we, we);
+      generate_box(0, 10, i, 0, 11, i, ns, ns);
+      generate_box(12, 10, i, 12, 11, i, ns, ns);
+      place(bricks(), i, 13, 0);
+      place(bricks(), i, 13, 12);
+      place(bricks(), 0, 13, i);
+      place(bricks(), 12, 13, i);
+      if (i == 11) continue;
+      place(we, i + 1, 13, 0);
+      place(we, i + 1, 13, 12);
+      place(ns, 0, 13, i + 1);
+      place(ns, 12, 13, i + 1);
+    }
+    place(fence(true, false, true, false), 0, 13, 0);
+    place(fence(false, true, true, false), 0, 13, 12);
+    place(fence(false, true, false, true), 12, 13, 12);
+    place(fence(true, false, false, true), 12, 13, 0);
+    for (int32_t z = 3; z <= 9; z += 2) {
+      generate_box(1, 7, z, 1, 8, z, fence(true, true, false, true), fence(true, true, false, true));
+      generate_box(11, 7, z, 11, 8, z, fence(true, true, true, false), fence(true, true, true, false));
+    }
+    generate_box(4, 2, 0, 8, 2, 12, bricks(), bricks());
+    generate_box(0, 2, 4, 12, 2, 8, bricks(), bricks());
+    generate_box(4, 0, 0, 8, 1, 3, bricks(), bricks());
+    generate_box(4, 0, 9, 8, 1, 12, bricks(), bricks());
+    generate_box(0, 0, 4, 3, 1, 8, bricks(), bricks());
+    generate_box(9, 0, 4, 12, 1, 8, bricks(), bricks());
+    for (int32_t x = 4; x <= 8; ++x)
+      for (int32_t z = 0; z <= 2; ++z) {
+        fill_column_down(x, -1, z);
+        fill_column_down(x, -1, 12 - z);
+      }
+    for (int32_t x = 0; x <= 2; ++x)
+      for (int32_t z = 4; z <= 8; ++z) {
+        fill_column_down(x, -1, z);
+        fill_column_down(12 - x, -1, z);
+      }
+    generate_box(5, 5, 5, 7, 5, 7, bricks(), bricks());
+    generate_box(6, 1, 6, 6, 4, 6, air(), air());
+    place(bricks(), 6, 0, 6);
+    place(lava(), 6, 5, 6);
+  }
+
+  void castle_small_corridor() {
+    generate_box(0, 0, 0, 4, 1, 4, bricks(), bricks());
+    generate_box(0, 2, 0, 4, 5, 4, air(), air());
+    const BlockStateKey ns = fence(true, true, false, false);
+    generate_box(0, 2, 0, 0, 5, 4, bricks(), bricks());
+    generate_box(4, 2, 0, 4, 5, 4, bricks(), bricks());
+    generate_box(0, 3, 1, 0, 4, 1, ns, ns);
+    generate_box(0, 3, 3, 0, 4, 3, ns, ns);
+    generate_box(4, 3, 1, 4, 4, 1, ns, ns);
+    generate_box(4, 3, 3, 4, 4, 3, ns, ns);
+    generate_box(0, 6, 0, 4, 6, 4, bricks(), bricks());
+    for (int32_t x = 0; x <= 4; ++x)
+      for (int32_t z = 0; z <= 4; ++z)
+        fill_column_down(x, -1, z);
+  }
+
+  void castle_small_crossing() {
+    generate_box(0, 0, 0, 4, 1, 4, bricks(), bricks());
+    generate_box(0, 2, 0, 4, 5, 4, air(), air());
+    generate_box(0, 2, 0, 0, 5, 0, bricks(), bricks());
+    generate_box(4, 2, 0, 4, 5, 0, bricks(), bricks());
+    generate_box(0, 2, 4, 0, 5, 4, bricks(), bricks());
+    generate_box(4, 2, 4, 4, 5, 4, bricks(), bricks());
+    generate_box(0, 6, 0, 4, 6, 4, bricks(), bricks());
+    for (int32_t x = 0; x <= 4; ++x)
+      for (int32_t z = 0; z <= 4; ++z)
+        fill_column_down(x, -1, z);
+  }
+
+  void castle_turn(bool right) {
+    generate_box(0, 0, 0, 4, 1, 4, bricks(), bricks());
+    generate_box(0, 2, 0, 4, 5, 4, air(), air());
+    const BlockStateKey we = fence(false, false, true, true);
+    const BlockStateKey ns = fence(true, true, false, false);
+    generate_box(0, 2, 0, 0, 5, 4, bricks(), bricks());
+    generate_box(0, 3, 1, 0, 4, 1, ns, ns);
+    generate_box(0, 3, 3, 0, 4, 3, ns, ns);
+    generate_box(4, 2, 0, 4, 5, 0, bricks(), bricks());
+    generate_box(1, 2, 4, 4, 5, 4, bricks(), bricks());
+    generate_box(1, 3, 4, 1, 4, 4, we, we);
+    generate_box(3, 3, 4, 3, 4, 4, we, we);
+    if (piece.needing_chest != 0)
+      chest(right ? 1 : 3, 2, 3);
+    generate_box(0, 6, 0, 4, 6, 4, bricks(), bricks());
+    for (int32_t x = 0; x <= 4; ++x)
+      for (int32_t z = 0; z <= 4; ++z)
+        fill_column_down(x, -1, z);
+  }
+
+  void castle_corridor_stairs() {
+    const BlockStateKey south = stairs("south");
+    const BlockStateKey ns = fence(true, true, false, false);
+    for (int32_t step = 0; step <= 9; ++step) {
+      const int32_t floor = std::max(1, 7 - step);
+      const int32_t roof = std::min(std::max(floor + 5, 14 - step), 13);
+      generate_box(0, 0, step, 4, floor, step, bricks(), bricks());
+      generate_box(1, floor + 1, step, 3, roof - 1, step, air(), air());
+      if (step <= 6) {
+        place(south, 1, floor + 1, step);
+        place(south, 2, floor + 1, step);
+        place(south, 3, floor + 1, step);
+      }
+      generate_box(0, roof, step, 4, roof, step, bricks(), bricks());
+      generate_box(0, floor + 1, step, 0, roof - 1, step, bricks(), bricks());
+      generate_box(4, floor + 1, step, 4, roof - 1, step, bricks(), bricks());
+      if ((step & 1) == 0) {
+        generate_box(0, floor + 2, step, 0, floor + 3, step, ns, ns);
+        generate_box(4, floor + 2, step, 4, floor + 3, step, ns, ns);
+      }
+      for (int32_t x = 0; x <= 4; ++x)
+        fill_column_down(x, -1, step);
+    }
+  }
+
+  void castle_t_balcony() {
+    const BlockStateKey ns = fence(true, true, false, false);
+    const BlockStateKey we = fence(false, false, true, true);
+    generate_box(0, 0, 0, 8, 1, 8, bricks(), bricks());
+    generate_box(0, 2, 0, 8, 5, 8, air(), air());
+    generate_box(0, 6, 0, 8, 6, 5, bricks(), bricks());
+    generate_box(0, 2, 0, 2, 5, 0, bricks(), bricks());
+    generate_box(6, 2, 0, 8, 5, 0, bricks(), bricks());
+    generate_box(1, 3, 0, 1, 4, 0, we, we);
+    generate_box(7, 3, 0, 7, 4, 0, we, we);
+    generate_box(0, 2, 4, 8, 2, 8, bricks(), bricks());
+    generate_box(1, 1, 4, 2, 2, 4, air(), air());
+    generate_box(6, 1, 4, 7, 2, 4, air(), air());
+    generate_box(1, 3, 8, 7, 3, 8, we, we);
+    place(fence(false, true, true, false), 0, 3, 8);
+    place(fence(false, true, false, true), 8, 3, 8);
+    generate_box(0, 3, 6, 0, 3, 7, ns, ns);
+    generate_box(8, 3, 6, 8, 3, 7, ns, ns);
+    generate_box(0, 3, 4, 0, 5, 5, bricks(), bricks());
+    generate_box(8, 3, 4, 8, 5, 5, bricks(), bricks());
+    generate_box(1, 3, 5, 2, 5, 5, bricks(), bricks());
+    generate_box(6, 3, 5, 7, 5, 5, bricks(), bricks());
+    generate_box(1, 4, 5, 1, 5, 5, we, we);
+    generate_box(7, 4, 5, 7, 5, 5, we, we);
+    for (int32_t z = 0; z <= 5; ++z)
+      for (int32_t x = 0; x <= 8; ++x)
+        fill_column_down(x, -1, z);
+  }
+
+  void castle_stalk_room() {
+    generate_box(0, 3, 0, 12, 4, 12, bricks(), bricks());
+    generate_box(0, 5, 0, 12, 13, 12, air(), air());
+    generate_box(0, 5, 0, 1, 12, 12, bricks(), bricks());
+    generate_box(11, 5, 0, 12, 12, 12, bricks(), bricks());
+    generate_box(2, 5, 11, 4, 12, 12, bricks(), bricks());
+    generate_box(8, 5, 11, 10, 12, 12, bricks(), bricks());
+    generate_box(5, 9, 11, 7, 12, 12, bricks(), bricks());
+    generate_box(2, 5, 0, 4, 12, 1, bricks(), bricks());
+    generate_box(8, 5, 0, 10, 12, 1, bricks(), bricks());
+    generate_box(5, 9, 0, 7, 12, 1, bricks(), bricks());
+    generate_box(2, 11, 2, 10, 12, 10, bricks(), bricks());
+    const BlockStateKey we = fence(false, false, true, true);
+    const BlockStateKey ns = fence(true, true, false, false);
+    const BlockStateKey nsw = fence(true, true, false, true);
+    const BlockStateKey nse = fence(true, true, true, false);
+    for (int32_t i = 1; i <= 11; i += 2) {
+      generate_box(i, 10, 0, i, 11, 0, we, we);
+      generate_box(i, 10, 12, i, 11, 12, we, we);
+      generate_box(0, 10, i, 0, 11, i, ns, ns);
+      generate_box(12, 10, i, 12, 11, i, ns, ns);
+      place(bricks(), i, 13, 0);
+      place(bricks(), i, 13, 12);
+      place(bricks(), 0, 13, i);
+      place(bricks(), 12, 13, i);
+      if (i == 11) continue;
+      place(we, i + 1, 13, 0);
+      place(we, i + 1, 13, 12);
+      place(ns, 0, 13, i + 1);
+      place(ns, 12, 13, i + 1);
+    }
+    place(fence(true, false, true, false), 0, 13, 0);
+    place(fence(false, true, true, false), 0, 13, 12);
+    place(fence(false, true, false, true), 12, 13, 12);
+    place(fence(true, false, false, true), 12, 13, 0);
+    for (int32_t z = 3; z <= 9; z += 2) {
+      generate_box(1, 7, z, 1, 8, z, nsw, nsw);
+      generate_box(11, 7, z, 11, 8, z, nse, nse);
+    }
+    const BlockStateKey north = stairs("north");
+    for (int32_t i = 0; i <= 6; ++i) {
+      const int32_t z = i + 4;
+      for (int32_t x = 5; x <= 7; ++x)
+        place(north, x, 5 + i, z);
+      if (z >= 5 && z <= 8)
+        generate_box(5, 5, z, 7, i + 4, z, bricks(), bricks());
+      else if (z >= 9 && z <= 10)
+        generate_box(5, 8, z, 7, i + 4, z, bricks(), bricks());
+      if (i < 1) continue;
+      generate_box(5, 6 + i, z, 7, 9 + i, z, air(), air());
+    }
+    for (int32_t x = 5; x <= 7; ++x)
+      place(north, x, 12, 11);
+    generate_box(5, 6, 7, 5, 7, 7, nse, nse);
+    generate_box(7, 6, 7, 7, 7, 7, nsw, nsw);
+    generate_box(5, 13, 12, 7, 13, 12, air(), air());
+    generate_box(2, 5, 2, 3, 5, 3, bricks(), bricks());
+    generate_box(2, 5, 9, 3, 5, 10, bricks(), bricks());
+    generate_box(2, 5, 4, 2, 5, 8, bricks(), bricks());
+    generate_box(9, 5, 2, 10, 5, 3, bricks(), bricks());
+    generate_box(9, 5, 9, 10, 5, 10, bricks(), bricks());
+    generate_box(10, 5, 4, 10, 5, 8, bricks(), bricks());
+    const BlockStateKey east = stairs("east");
+    const BlockStateKey west = stairs("west");
+    place(west, 4, 5, 2); place(west, 4, 5, 3); place(west, 4, 5, 9); place(west, 4, 5, 10);
+    place(east, 8, 5, 2); place(east, 8, 5, 3); place(east, 8, 5, 9); place(east, 8, 5, 10);
+    generate_box(3, 4, 4, 4, 4, 8, soul_sand(), soul_sand());
+    generate_box(8, 4, 4, 9, 4, 8, soul_sand(), soul_sand());
+    generate_box(3, 5, 4, 4, 5, 8, wart(), wart());
+    generate_box(8, 5, 4, 9, 5, 8, wart(), wart());
+    generate_box(4, 2, 0, 8, 2, 12, bricks(), bricks());
+    generate_box(0, 2, 4, 12, 2, 8, bricks(), bricks());
+    generate_box(4, 0, 0, 8, 1, 3, bricks(), bricks());
+    generate_box(4, 0, 9, 8, 1, 12, bricks(), bricks());
+    generate_box(0, 0, 4, 3, 1, 8, bricks(), bricks());
+    generate_box(9, 0, 4, 12, 1, 8, bricks(), bricks());
+    for (int32_t x = 4; x <= 8; ++x)
+      for (int32_t z = 0; z <= 2; ++z) {
+        fill_column_down(x, -1, z);
+        fill_column_down(x, -1, 12 - z);
+      }
+    for (int32_t x = 0; x <= 2; ++x)
+      for (int32_t z = 4; z <= 8; ++z) {
+        fill_column_down(x, -1, z);
+        fill_column_down(12 - x, -1, z);
+      }
+  }
+
+  void bridge_end_filler() {
+    WgLegacyRandom self(piece.self_seed);
+    for (int32_t x = 0; x <= 4; ++x)
+      for (int32_t y = 3; y <= 4; ++y) {
+        const int32_t z = self.next_int(8);
+        generate_box(x, y, 0, x, y, z, bricks(), bricks());
+      }
+    int32_t z = self.next_int(8);
+    generate_box(0, 5, 0, 0, 5, z, bricks(), bricks());
+    z = self.next_int(8);
+    generate_box(4, 5, 0, 4, 5, z, bricks(), bricks());
+    for (int32_t x = 0; x <= 4; ++x)
+      generate_box(x, 2, 0, x, 2, self.next_int(5), bricks(), bricks());
+    for (int32_t x = 0; x <= 4; ++x)
+      for (int32_t y = 0; y <= 1; ++y)
+        generate_box(x, y, 0, x, y, self.next_int(3), bricks(), bricks());
+  }
+
+  Chunk& chunk;
+  const WgFortressPiece& piece;
+  int64_t world_seed;
+  int32_t base_x;
+  int32_t base_z;
+  uint32_t changed = 0;
+};
+
+} // namespace
+
+uint32_t wg_place_fortress(Chunk& chunk, const WgFortressStart& start) {
+  uint32_t changed = 0;
+  for (uint32_t i = 0; i < start.piece_count; ++i)
+    changed += FortressWriter(chunk, start.pieces[i], start.world_seed).run();
   return changed;
 }
 
@@ -2873,7 +4665,18 @@ uint32_t wg_place_village(Chunk& chunk, const WgJigsawStart& start, WgStructureH
   return wg_place_jigsaw(chunk, start, heights);
 }
 
-uint32_t wg_place_outpost(Chunk& chunk, const WgJigsawStart& start, WgStructureHeights& heights) {
+uint32_t wg_place_outpost(Chunk& chunk, const WgJigsawStart& start,
+                          WgStructureHeights& heights) {
+  return wg_place_jigsaw(chunk, start, heights);
+}
+
+uint32_t wg_place_ancient_city(Chunk& chunk, const WgJigsawStart& start,
+                               WgStructureHeights& heights) {
+  return wg_place_jigsaw(chunk, start, heights);
+}
+
+uint32_t wg_place_trail_ruins(Chunk& chunk, const WgJigsawStart& start,
+                              WgStructureHeights& heights) {
   return wg_place_jigsaw(chunk, start, heights);
 }
 
@@ -9821,6 +11624,82 @@ WgStructureApplyStats apply_generated_structures(const WgOverworldGenerator& gen
           continue;
         ++stats.starts;
         const uint32_t placed = wg_place_outpost(chunk, start, *heights);
+        if (placed > 0)
+          ++stats.pieces;
+        stats.blocks += placed;
+      }
+    }
+  }
+
+  // Ancient cities are deep-dark jigsaw graphs with a 116-block centre bound,
+  // so an assembled city can touch a chunk eight chunks from its source. The
+  // biome gate inside the start keeps the scan cheap in ordinary terrain: only
+  // a candidate whose stub column is deep dark builds pieces.
+  if (const WgStructureSet* set = wg_structure_set_by_name("minecraft:ancient_cities")) {
+    constexpr int32_t kAncientCityChunkReach = 8;
+    for (int32_t dz = -kAncientCityChunkReach; dz <= kAncientCityChunkReach; ++dz) {
+      for (int32_t dx = -kAncientCityChunkReach; dx <= kAncientCityChunkReach; ++dx) {
+        const int32_t source_x = chunk.x + dx;
+        const int32_t source_z = chunk.z + dz;
+        if (!wg_structure_is_chunk(generator.seed(), *set, source_x, source_z))
+          continue;
+        ensure_terrain();
+        ++stats.candidates;
+        const WgJigsawStart start =
+            wg_ancient_city_start(generator.seed(), source_x, source_z, *sampler, *heights);
+        if (!start.valid)
+          continue;
+        bool touches = false;
+        for (uint32_t i = 0; i < start.piece_count && !touches; ++i) {
+          const WgJigsawPiece& piece = start.pieces[i];
+          if (piece.element == nullptr)
+            continue;
+          const WgPieceBox& box = piece.box;
+          touches = box.max_x >= chunk.x * 16 && box.min_x < chunk.x * 16 + 16 &&
+                    box.max_z >= chunk.z * 16 && box.min_z < chunk.z * 16 + 16;
+        }
+        if (!touches)
+          continue;
+        ++stats.starts;
+        const uint32_t placed = wg_place_ancient_city(chunk, start, *heights);
+        if (placed > 0)
+          ++stats.pieces;
+        stats.blocks += placed;
+      }
+    }
+  }
+
+  // Trail ruins are a size-7 graph with the same 80-block bound as an outpost,
+  // so a source five chunks away can still touch this chunk. The pieces are
+  // rigid and the archaeology lists' capped passes are applied by
+  // `wg_place_jigsaw`'s whole-piece path.
+  if (const WgStructureSet* set = wg_structure_set_by_name("minecraft:trail_ruins")) {
+    constexpr int32_t kTrailRuinsChunkReach = 5;
+    for (int32_t dz = -kTrailRuinsChunkReach; dz <= kTrailRuinsChunkReach; ++dz) {
+      for (int32_t dx = -kTrailRuinsChunkReach; dx <= kTrailRuinsChunkReach; ++dx) {
+        const int32_t source_x = chunk.x + dx;
+        const int32_t source_z = chunk.z + dz;
+        if (!wg_structure_is_chunk(generator.seed(), *set, source_x, source_z))
+          continue;
+        ensure_terrain();
+        ++stats.candidates;
+        const WgJigsawStart start =
+            wg_trail_ruins_start(generator.seed(), source_x, source_z, *sampler, *heights);
+        if (!start.valid)
+          continue;
+        bool touches = false;
+        for (uint32_t i = 0; i < start.piece_count && !touches; ++i) {
+          const WgJigsawPiece& piece = start.pieces[i];
+          if (piece.element == nullptr)
+            continue;
+          const WgPieceBox& box = piece.box;
+          touches = box.max_x >= chunk.x * 16 && box.min_x < chunk.x * 16 + 16 &&
+                    box.max_z >= chunk.z * 16 && box.min_z < chunk.z * 16 + 16;
+        }
+        if (!touches)
+          continue;
+        ++stats.starts;
+        const uint32_t placed = wg_place_trail_ruins(chunk, start, *heights);
         if (placed > 0)
           ++stats.pieces;
         stats.blocks += placed;

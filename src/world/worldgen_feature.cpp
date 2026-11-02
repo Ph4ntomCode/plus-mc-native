@@ -4666,6 +4666,15 @@ uint32_t place_placed(const WgPlacedFeature& placed, Chunk& chunk, WgRandom& rng
 
 } // namespace
 
+uint32_t wg_place_placed_feature_at(Chunk& chunk, const char* placed_name, WgRandom& rng,
+                                    int64_t world_seed, int x, int y, int z) {
+  const WgPlacedFeature* placed =
+      find_row(kWgPlacedFeatures, std::size(kWgPlacedFeatures), placed_name);
+  if (placed == nullptr)
+    return 0;
+  return place_placed(*placed, chunk, rng, world_seed, x, y, z, 0);
+}
+
 void decorate_generated_chunk(const WgOverworldGenerator& generator, Chunk& chunk,
                               WgDecorationStats* stats) {
   // The placed features the chunk's biomes list, per decoration step, in step

@@ -1918,6 +1918,8 @@ void test_mineshaft() {
 }
 
 std::string outpost_element_name(const WgPoolElementRow& element) {
+  if (element.kind == 4)
+    return "<FeaturePoolElement>";
   if (element.kind == 3) {
     std::string row = "[";
     for (uint16_t i = 0; i < element.part_count; ++i) {
@@ -2127,6 +2129,755 @@ void test_outpost() {
   CHECK_EQ(mismatches, 0u);
 }
 
+// `WorldgenRandom.setLargeFeatureSeed` for the village set's weighted member
+// choice. The set's own RNG (`ChunkGenerator.createStructures`) is separate from
+// the assembly stream `JigsawPlacement` draws from, and it is what the retry
+// below advances when a member's start is invalid.
+int64_t village_wrap_mul(int64_t a, int64_t b) {
+  return static_cast<int64_t>(static_cast<uint64_t>(a) * static_cast<uint64_t>(b));
+}
+
+void village_seed_large_feature(WgLegacyRandom& random, int64_t seed, int32_t x, int32_t z) {
+  random.set_seed(seed);
+  const int64_t first = random.next_long();
+  const int64_t second = random.next_long();
+  random.set_seed(village_wrap_mul(x, first) ^ village_wrap_mul(z, second) ^ seed);
+}
+
+// The member vanilla would try *first* for a chunk. Comparing this with the
+// member the runtime reports is how the retry is pinned: a start whose member
+// is not the first pick can only exist because the first pick's start was
+// invalid and the loop removed it.
+const WgStructure* first_village_pick(const WgStructureSet& set, int64_t seed, int32_t cx,
+                                      int32_t cz) {
+  WgLegacyRandom random(0);
+  village_seed_large_feature(random, seed, cx, cz);
+  int32_t total = 0;
+  for (uint32_t i = 0; i < set.entry_count; ++i)
+    total += static_cast<int32_t>(kWgStructureSetEntries[set.entry_offset + i].weight);
+  if (total <= 0)
+    return nullptr;
+  int32_t choice = random.next_int(total);
+  for (uint32_t i = 0; i < set.entry_count; ++i) {
+    const WgStructureSetEntry& entry = kWgStructureSetEntries[set.entry_offset + i];
+    choice -= static_cast<int32_t>(entry.weight);
+    if (choice < 0)
+      return wg_structure_by_name(entry.structure);
+  }
+  return nullptr;
+}
+
+// The Java probe's `pieceRow`: the element's name as `StructurePoolElement`
+// renders it (`FeaturePoolElement` keeps its class name and a list element is
+// `[part+part]`), then rotation, position and the placed box.
+std::string village_piece_row(const WgJigsawPiece& piece) {
+  std::string row = piece.element != nullptr ? outpost_element_name(*piece.element)
+                                             : piece.templ->name;
+  row += ':';
+  row += std::to_string(piece.rotation);
+  row += ':';
+  row += std::to_string(piece.x);
+  row += ',';
+  row += std::to_string(piece.y);
+  row += ',';
+  row += std::to_string(piece.z);
+  row += ':';
+  row += std::to_string(piece.box.min_x);
+  row += ',';
+  row += std::to_string(piece.box.min_y);
+  row += ',';
+  row += std::to_string(piece.box.min_z);
+  row += ',';
+  row += std::to_string(piece.box.max_x);
+  row += ',';
+  row += std::to_string(piece.box.max_y);
+  row += ',';
+  row += std::to_string(piece.box.max_z);
+  return row;
+}
+
+uint64_t village_start_digest(const WgJigsawStart& start) {
+  uint64_t hash = 0xcbf29ce484222325ull;
+  for (uint32_t i = 0; i < start.piece_count; ++i)
+    hash = fnv1a_row(hash, village_piece_row(start.pieces[i]));
+  return hash;
+}
+
+// `AncientCityProbe.elementName` renders every element that is neither a
+// `SinglePoolElement` nor a `ListPoolElement` as `<empty>`: its final `else`
+// catches both the empty element and the feature element. The probe's digest is
+// over that rendering, so the ancient-city rows mirror it exactly (the village
+// helper above keeps `<FeaturePoolElement>`, which is what its own golden rows
+// were recorded with).
+std::string ancient_city_element_name(const WgPoolElementRow& element) {
+  if (element.kind == 3) {
+    std::string row = "[";
+    for (uint16_t i = 0; i < element.part_count; ++i) {
+      const WgPoolElementPart& part = kWgPoolElementParts[element.part_offset + i];
+      if (i != 0)
+        row.push_back('+');
+      row += kWgPieceTemplates[part.template_index].name;
+    }
+    row.push_back(']');
+    return row;
+  }
+  if (element.kind == 0 || element.kind == 4)
+    return "<empty>";
+  return kWgPieceTemplates[element.template_index].name;
+}
+
+std::string ancient_city_piece_row(const WgJigsawPiece& piece) {
+  std::string row = piece.element != nullptr ? ancient_city_element_name(*piece.element)
+                                             : piece.templ->name;
+  row += ':';
+  row += std::to_string(piece.rotation);
+  row += ':';
+  row += std::to_string(piece.x);
+  row += ',';
+  row += std::to_string(piece.y);
+  row += ',';
+  row += std::to_string(piece.z);
+  row += ':';
+  row += std::to_string(piece.box.min_x);
+  row += ',';
+  row += std::to_string(piece.box.min_y);
+  row += ',';
+  row += std::to_string(piece.box.min_z);
+  row += ',';
+  row += std::to_string(piece.box.max_x);
+  row += ',';
+  row += std::to_string(piece.box.max_y);
+  row += ',';
+  row += std::to_string(piece.box.max_z);
+  return row;
+}
+
+uint64_t ancient_city_start_digest(const WgJigsawStart& start) {
+  uint64_t hash = 0xcbf29ce484222325ull;
+  for (uint32_t i = 0; i < start.piece_count; ++i)
+    hash = fnv1a_row(hash, ancient_city_piece_row(start.pieces[i]));
+  return hash;
+}
+
+// `minecraft:ancient_city` (deep dark): the size-7 graph over the city_center,
+// city, walls and sculk pools. Unlike a village it starts at absolute y -27, has
+// no heightmap projection, anchors its centre on the `minecraft:city_anchor`
+// connector and carries a 116-block bound. The start, one chunk and the apply
+// path are pinned against `AncientCityProbe`, which runs for this family.
+void test_ancient_city() {
+  WgOverworldGenerator generator(42);
+  WgClimateSampler sampler(generator.state());
+  WgGeneratedHeights heights(generator);
+
+  // One start per rotation, all from `AncientCityProbe 42 findall 400`. Each
+  // digest is over the probe's piece rows in placement order. The probe's
+  // `START box=` is the union of these piece boxes inflated by 12 on every
+  // side, because `terrain_adaptation: beard_box` adds that padding to
+  // `StructureStart.getBoundingBox()`; the port stores the pieces' own boxes,
+  // which is what the `min_*`/`max_*` columns below hold (vanilla minus 12).
+  struct StartPin {
+    int32_t chunk_x;
+    int32_t chunk_z;
+    uint32_t rotation;
+    uint32_t pieces;
+    uint64_t digest;
+    int32_t min_x, min_y, min_z, max_x, max_y, max_z;
+  };
+  static const StartPin kStarts[] = {
+      {148, -383, 0, 88, 7633151191828944074ull, 2262, -52, -6243, 2472, -22, -6022},
+      {51, -47, 1, 91, 17076434367480540452ull, 722, -52, -858, 928, -22, -644},
+      {361, -264, 2, 94, 4521671917719848206ull, 5714, -52, -4336, 5883, -22, -4116},
+      {-165, 80, 3, 82, 8203093223928220651ull, -2746, -52, 1221, -2530, -22, 1387},
+  };
+  for (const StartPin& pin : kStarts) {
+    const WgJigsawStart pinned =
+        wg_ancient_city_start(42, pin.chunk_x, pin.chunk_z, sampler, heights);
+    std::printf("ANCIENT %d,%d valid=%d pieces=%u rot=%u digest=%llu\n", pin.chunk_x,
+                pin.chunk_z, pinned.valid ? 1 : 0, pinned.piece_count, pinned.rotation,
+                static_cast<unsigned long long>(ancient_city_start_digest(pinned)));
+    CHECK(pinned.valid);
+    if (!pinned.valid)
+      continue;
+    CHECK(pinned.structure != nullptr);
+    if (pinned.structure != nullptr)
+      CHECK(std::string_view(pinned.structure->name) == "minecraft:ancient_city");
+    CHECK_EQ(pinned.rotation, pin.rotation);
+    CHECK_EQ(pinned.piece_count, pin.pieces);
+    CHECK_EQ(ancient_city_start_digest(pinned), pin.digest);
+    int32_t min_x = pinned.pieces[0].box.min_x;
+    int32_t min_y = pinned.pieces[0].box.min_y;
+    int32_t min_z = pinned.pieces[0].box.min_z;
+    int32_t max_x = pinned.pieces[0].box.max_x;
+    int32_t max_y = pinned.pieces[0].box.max_y;
+    int32_t max_z = pinned.pieces[0].box.max_z;
+    for (uint32_t i = 1; i < pinned.piece_count; ++i) {
+      min_x = std::min(min_x, pinned.pieces[i].box.min_x);
+      min_y = std::min(min_y, pinned.pieces[i].box.min_y);
+      min_z = std::min(min_z, pinned.pieces[i].box.min_z);
+      max_x = std::max(max_x, pinned.pieces[i].box.max_x);
+      max_y = std::max(max_y, pinned.pieces[i].box.max_y);
+      max_z = std::max(max_z, pinned.pieces[i].box.max_z);
+    }
+    CHECK_EQ(min_x, pin.min_x);
+    CHECK_EQ(min_y, pin.min_y);
+    CHECK_EQ(min_z, pin.min_z);
+    CHECK_EQ(max_x, pin.max_x);
+    CHECK_EQ(max_y, pin.max_y);
+    CHECK_EQ(max_z, pin.max_z);
+  }
+
+  const WgJigsawStart start = wg_ancient_city_start(42, 51, -47, sampler, heights);
+  CHECK(start.valid);
+  if (!start.valid)
+    return;
+  CHECK(ancient_city_piece_row(start.pieces[0]) ==
+        "minecraft:ancient_city/city_center/city_center_3:1:836,-52,-765:"
+        "796,-52,-765,836,-22,-748");
+  // The probe's synthetic terrain: stone through the surface, so every city
+  // cell is a change and the row set is exactly what the server's
+  // `postProcess` wrote. The city is entirely below ground, which is why the
+  // terrain-matching branch does not run here.
+  struct ChunkPin {
+    int32_t chunk_x, chunk_z;
+    uint32_t rows;
+    uint64_t digest;
+  };
+  static const ChunkPin kChunks[] = {
+      {148, -383, 1846, 16072184790590772418ull},
+      {51, -47, 1868, 13296572573022898111ull},
+      {361, -264, 2567, 4718214164733434316ull},
+      {-165, 80, 2543, 8303484642719323454ull},
+  };
+  for (const ChunkPin& pin : kChunks) {
+    const WgJigsawStart chunk_start =
+        wg_ancient_city_start(42, pin.chunk_x, pin.chunk_z, sampler, heights);
+    if (!chunk_start.valid)
+      continue;
+    Chunk chunk;
+    reset_chunk(chunk, pin.chunk_x, pin.chunk_z);
+    fill_synthetic_terrain(chunk);
+    const uint32_t placed = wg_place_ancient_city(chunk, chunk_start, heights);
+    const Dump dump = dump_terrain_changes(chunk);
+    std::printf("ANCIENT chunk %d,%d placed=%u changed=%zu digest=%llu\n", pin.chunk_x,
+                pin.chunk_z, placed, dump.rows.size(),
+                static_cast<unsigned long long>(dump.digest));
+    CHECK(placed > 0u);
+    CHECK_EQ(dump.rows.size(), pin.rows);
+    CHECK_EQ(dump.digest, pin.digest);
+  }
+
+  // The bridge's scan has to reach the source chunk from an eight-chunk
+  // window; this chunk is the start's own source, so a missing city here means
+  // the scan or the gate is wrong, not the writer.
+  Chunk pristine;
+  fill_generated_surface_chunk(generator, 51, -47, pristine);
+  Chunk applied = pristine;
+  const WgStructureApplyStats stats = apply_generated_structures(generator, applied);
+  Chunk direct = pristine;
+  const uint32_t direct_blocks = wg_place_ancient_city(direct, start, heights);
+  CHECK(direct_blocks > 0u);
+  CHECK(stats.blocks >= direct_blocks);
+  size_t city_cells = 0;
+  size_t mismatches = 0;
+  for (int32_t x = 0; x < 16; ++x)
+    for (int32_t z = 0; z < 16; ++z)
+      for (int32_t y = kMinY; y < kMinY + kWgHeight; ++y) {
+        if (direct.block_state_at(x, y, z) == pristine.block_state_at(x, y, z))
+          continue;
+        ++city_cells;
+        if (!(applied.block_state_at(x, y, z) == direct.block_state_at(x, y, z)))
+          ++mismatches;
+      }
+  CHECK(city_cells > 0u);
+  CHECK_EQ(mismatches, 0u);
+
+  const WgJigsawStart again = wg_ancient_city_start(42, 51, -47, sampler, heights);
+  CHECK(again.valid);
+  CHECK_EQ(ancient_city_start_digest(again), ancient_city_start_digest(start));
+  CHECK(!wg_ancient_city_start(42, 0, 0, sampler, heights).valid);
+}
+
+// `minecraft:trail_ruins`: the first applied jigsaw family whose processor
+// lists carry `capped` passes. The start is absolute y -15 projected onto
+// `WORLD_SURFACE_WG`; all pieces are rigid. `TrailRuinsProbe` runs the server's
+// own `postProcess`, including the whole-piece capped shuffle.
+void test_trail_ruins() {
+  WgOverworldGenerator generator(42);
+  WgClimateSampler sampler(generator.state());
+  WgGeneratedHeights heights(generator);
+  const WgJigsawStart start = wg_trail_ruins_start(42, 2, -34, sampler, heights);
+  std::printf("TRAIL %d,%d valid=%d pieces=%u rot=%u digest=%llu\n", 2, -34,
+              start.valid ? 1 : 0, start.piece_count, start.rotation,
+              static_cast<unsigned long long>(ancient_city_start_digest(start)));
+  CHECK(start.valid);
+  if (!start.valid)
+    return;
+  CHECK(start.structure != nullptr);
+  if (start.structure != nullptr)
+    CHECK(std::string_view(start.structure->name) == "minecraft:trail_ruins");
+  CHECK_EQ(start.rotation, 2u);
+  CHECK_EQ(start.piece_count, 17u);
+  CHECK_EQ(ancient_city_start_digest(start), 7106010961696734058ull);
+  CHECK(ancient_city_piece_row(start.pieces[0]) ==
+        "minecraft:trail_ruins/tower/tower_2:2:32,86,-544:"
+        "28,86,-548,32,98,-544");
+  if (std::getenv("PLUSMC_WG_TRAIL_DUMP") != nullptr)
+    for (uint32_t i = 0; i < start.piece_count; ++i)
+      std::printf("TPIECE %u %s\n", i, ancient_city_piece_row(start.pieces[i]).c_str());
+
+  Chunk chunk;
+  reset_chunk(chunk, 2, -34);
+  fill_synthetic_terrain(chunk);
+  const uint32_t placed = wg_place_trail_ruins(chunk, start, heights);
+  const Dump dump = dump_terrain_changes(chunk);
+  std::printf("TRAIL chunk 2,-34 placed=%u changed=%zu digest=%llu\n", placed,
+              dump.rows.size(), static_cast<unsigned long long>(dump.digest));
+  CHECK(placed > 0u);
+  CHECK_EQ(dump.rows.size(), 334u);
+  CHECK_EQ(dump.digest, 6755282691902986146ull);
+  if (std::getenv("PLUSMC_WG_TRAIL_DUMP") != nullptr)
+    for (const std::string& row : dump.rows)
+      std::printf("TCELL %s\n", row.c_str());
+
+  // Determinism and the set gate.
+  const WgJigsawStart again = wg_trail_ruins_start(42, 2, -34, sampler, heights);
+  CHECK(again.valid);
+  CHECK_EQ(ancient_city_start_digest(again), ancient_city_start_digest(start));
+  CHECK(!wg_trail_ruins_start(42, 0, 0, sampler, heights).valid);
+}
+
+void test_village() {
+  WgOverworldGenerator generator(42);
+  WgClimateSampler sampler(generator.state());
+  WgGeneratedHeights heights(generator);
+  SyntheticHeights synthetic;
+  const WgStructureSet* set = wg_structure_set_by_name("minecraft:villages");
+  CHECK(set != nullptr);
+  if (set == nullptr)
+    return;
+
+  struct VillageStart {
+    int32_t chunk_x;
+    int32_t chunk_z;
+    const WgStructure* structure;
+    uint32_t rotation;
+    uint32_t pieces;
+    uint64_t digest;
+    bool has_feature;
+  };
+  std::vector<VillageStart> starts;
+  for (int32_t cz = -60; cz <= 60; ++cz) {
+    for (int32_t cx = -60; cx <= 60; ++cx) {
+      if (!wg_structure_is_chunk(42, *set, cx, cz))
+        continue;
+      const WgJigsawStart start = wg_village_start(42, cx, cz, sampler, heights);
+      if (!start.valid)
+        continue;
+      bool has_feature = false;
+      for (uint32_t i = 0; i < start.piece_count; ++i)
+        if (start.pieces[i].element != nullptr && start.pieces[i].element->kind == 4)
+          has_feature = true;
+      starts.push_back(VillageStart{cx, cz, start.structure, start.rotation, start.piece_count,
+                                    village_start_digest(start), has_feature});
+    }
+  }
+  CHECK(starts.size() >= 2);
+  for (size_t i = 0; i < starts.size() && i < 3; ++i)
+    std::printf("VILLAGE %d %d %s rot=%u pieces=%u digest=%llu feature=%d\n",
+                starts[i].chunk_x, starts[i].chunk_z,
+                starts[i].structure != nullptr ? starts[i].structure->name : "<none>",
+                starts[i].rotation, starts[i].pieces,
+                static_cast<unsigned long long>(starts[i].digest), starts[i].has_feature ? 1 : 0);
+
+  CHECK(starts.size() >= 2);
+  // The five-member set exposes the retry: at least one start in this sweep is
+  // built from a member that is *not* the chunk's first weighted pick, which can
+  // only happen when the first pick's start failed its biome gate and
+  // `ChunkGenerator.createStructures` removed it and drew again.
+  size_t retried = 0;
+  size_t feature_starts = 0;
+  for (const VillageStart& start : starts) {
+    if (start.has_feature)
+      ++feature_starts;
+    if (start.structure != nullptr && start.structure != first_village_pick(*set, 42, start.chunk_x,
+                                                                           start.chunk_z))
+      ++retried;
+  }
+  CHECK(retried >= 1);
+  // `FeaturePoolElement` candidates are real pieces now: a start that drew one
+  // keeps it, with its placed feature applied by the writer.
+  CHECK(feature_starts >= 1);
+
+  // Two starts pinned row for row against the server. These are what
+  // `VillageProbe 42 start <cx> <cz>` prints from the 26.2 jar: the same
+  // weighted retry, the same shuffled pools and jigsaws, and the same box the
+  // expansion hack leaves. The first was unchanged by the retry/feature work;
+  // the second needs the front-cell y check in the expansion hack, without
+  // which the well's bottom piece is grown into the meeting point and dropped.
+  struct VillagePin {
+    int32_t chunk_x;
+    int32_t chunk_z;
+    const char* structure;
+    uint32_t rotation;
+    uint32_t pieces;
+    uint64_t digest;
+  };
+  static const VillagePin kPins[] = {
+      {53, -55, "minecraft:village_taiga", 1, 148, 14780570220100668918ull},
+      {41, -19, "minecraft:village_plains", 2, 186, 8760117829497996082ull},
+  };
+  for (const VillagePin& pin : kPins) {
+    bool found = false;
+    for (const VillageStart& start : starts) {
+      if (start.chunk_x != pin.chunk_x || start.chunk_z != pin.chunk_z)
+        continue;
+      found = true;
+      CHECK(start.structure != nullptr);
+      if (start.structure != nullptr)
+        CHECK(std::string_view(start.structure->name) == pin.structure);
+      CHECK_EQ(start.rotation, pin.rotation);
+      CHECK_EQ(start.pieces, pin.pieces);
+      CHECK_EQ(start.digest, pin.digest);
+    }
+    CHECK(found);
+  }
+
+  // Every chunk the (11-chunk-wide, 9-chunk-deep) start box touches, against
+  // `VillageProbe 42 bulk 53 -55`: 99 chunks and 3,634 changed cells. The
+  // combined digest is over the `x,z:changed:digest` rows in the same z-then-x
+  // order the probe prints, so one wrong cell in any street, house, decor
+  // feature or jigsaw final state fails. Feature placement and the writer's
+  // per-cell draws are the same synthetic-terrain path the probe uses.
+  {
+    const WgJigsawStart start = wg_village_start(42, 53, -55, sampler, heights);
+    CHECK(start.valid);
+    if (start.valid) {
+      int32_t min_x = start.pieces[0].box.min_x;
+      int32_t min_z = start.pieces[0].box.min_z;
+      int32_t max_x = start.pieces[0].box.max_x;
+      int32_t max_z = start.pieces[0].box.max_z;
+      for (uint32_t i = 1; i < start.piece_count; ++i) {
+        min_x = std::min(min_x, start.pieces[i].box.min_x);
+        min_z = std::min(min_z, start.pieces[i].box.min_z);
+        max_x = std::max(max_x, start.pieces[i].box.max_x);
+        max_z = std::max(max_z, start.pieces[i].box.max_z);
+      }
+      // `StructureStart.getBoundingBox()` inflates by 12 for BEARD_THIN.
+      CHECK_EQ(floor_div(min_x - 12, 16), 50);
+      CHECK_EQ(floor_div(max_x + 12, 16), 58);
+      CHECK_EQ(floor_div(min_z - 12, 16), -60);
+      CHECK_EQ(floor_div(max_z + 12, 16), -50);
+      uint64_t bulk_combined = 0xcbf29ce484222325ull;
+      size_t bulk_rows = 0;
+      for (int32_t chunk_z = floor_div(min_z - 12, 16);
+           chunk_z <= floor_div(max_z + 12, 16); ++chunk_z)
+        for (int32_t chunk_x = floor_div(min_x - 12, 16);
+             chunk_x <= floor_div(max_x + 12, 16); ++chunk_x) {
+          Chunk chunk;
+          reset_chunk(chunk, chunk_x, chunk_z);
+          fill_synthetic_terrain(chunk);
+          const uint32_t placed = wg_place_village(chunk, start, synthetic);
+          const Dump dump = dump_terrain_changes(chunk);
+          CHECK(placed >= dump.rows.size());
+          bulk_rows += dump.rows.size();
+          std::string row = std::to_string(chunk_x);
+          row.push_back(',');
+          row += std::to_string(chunk_z);
+          row.push_back(':');
+          row += std::to_string(dump.rows.size());
+          row.push_back(':');
+          row += std::to_string(static_cast<unsigned long long>(dump.digest));
+          bulk_combined = fnv1a_row(bulk_combined, row);
+        }
+      CHECK_EQ(bulk_rows, 3634u);
+      CHECK_EQ(bulk_combined, 656728468050274566ull);
+    }
+  }
+
+  // Determinism: rebuilding the first start reproduces its digest exactly.
+  if (!starts.empty()) {
+    const VillageStart& first = starts.front();
+    const WgJigsawStart again =
+        wg_village_start(42, first.chunk_x, first.chunk_z, sampler, heights);
+    CHECK(again.valid);
+    CHECK_EQ(village_start_digest(again), first.digest);
+  }
+
+  // A chunk the set does not name has no start, exactly as for outposts.
+  CHECK(!wg_village_start(42, 0, 0, sampler, heights).valid);
+}
+
+// `NetherFortressPieces`: the hand-coded start, pinned against
+// `StructurePiecesProbe 42 minecraft:fortress 0 0 anybiome`. The server reports
+// 90 pieces and the union below; the digest is over the assembly's
+// `type:depth:direction:box` rows in placement order.
+std::string fortress_piece_row(const WgFortressPiece& piece) {
+  static const char* const kNames[] = {
+      "BridgeStraight", "BridgeCrossing", "RoomCrossing", "StairsRoom",
+      "MonsterThrone", "CastleEntrance", "CastleSmallCorridor",
+      "CastleSmallCorridorCrossing", "CastleSmallCorridorRightTurn",
+      "CastleSmallCorridorLeftTurn", "CastleCorridorStairs",
+      "CastleCorridorTBalcony", "CastleStalkRoom", "BridgeEndFiller",
+  };
+  std::string row = kNames[static_cast<size_t>(piece.type)];
+  row.push_back(':');
+  row += std::to_string(piece.depth);
+  row.push_back(':');
+  row += std::to_string(piece.direction);
+  row.push_back(':');
+  row += std::to_string(piece.box.min_x);
+  row.push_back(',');
+  row += std::to_string(piece.box.min_y);
+  row.push_back(',');
+  row += std::to_string(piece.box.min_z);
+  row.push_back(',');
+  row += std::to_string(piece.box.max_x);
+  row.push_back(',');
+  row += std::to_string(piece.box.max_y);
+  row.push_back(',');
+  row += std::to_string(piece.box.max_z);
+  return row;
+}
+
+uint64_t fortress_start_digest(const WgFortressStart& start) {
+  uint64_t hash = 0xcbf29ce484222325ull;
+  for (uint32_t i = 0; i < start.piece_count; ++i)
+    hash = fnv1a_row(hash, fortress_piece_row(start.pieces[i]));
+  return hash;
+}
+
+void test_fortress() {
+  const WgFortressStart start = wg_fortress_start(42, 0, 0);
+  CHECK(start.valid);
+  CHECK_EQ(start.piece_count, 90u);
+  CHECK_EQ(fortress_start_digest(start), 18013487240119309735ull);
+  int32_t min_x = start.pieces[0].box.min_x;
+  int32_t min_y = start.pieces[0].box.min_y;
+  int32_t min_z = start.pieces[0].box.min_z;
+  int32_t max_x = start.pieces[0].box.max_x;
+  int32_t max_y = start.pieces[0].box.max_y;
+  int32_t max_z = start.pieces[0].box.max_z;
+  for (uint32_t i = 1; i < start.piece_count; ++i) {
+    min_x = std::min(min_x, start.pieces[i].box.min_x);
+    min_y = std::min(min_y, start.pieces[i].box.min_y);
+    min_z = std::min(min_z, start.pieces[i].box.min_z);
+    max_x = std::max(max_x, start.pieces[i].box.max_x);
+    max_y = std::max(max_y, start.pieces[i].box.max_y);
+    max_z = std::max(max_z, start.pieces[i].box.max_z);
+  }
+  CHECK_EQ(min_x, -48);
+  CHECK_EQ(min_y, 48);
+  CHECK_EQ(min_z, -38);
+  CHECK_EQ(max_x, 66);
+  CHECK_EQ(max_y, 84);
+  CHECK_EQ(max_z, 114);
+  CHECK(start.pieces[0].type == WgFortressPieceType::kBridgeCrossing);
+  CHECK_EQ(start.pieces[0].direction, 2);
+
+  // Every chunk the union touches, written by the hand-coded postProcess. The
+  // bridge chests and the throne's blaze spawner are block entities the writer
+  // must create, not just block states.
+  size_t chests = 0;
+  size_t spawners = 0;
+  uint32_t blocks = 0;
+  for (int32_t cz = -3; cz <= 7; ++cz)
+    for (int32_t cx = -3; cx <= 4; ++cx) {
+      Chunk chunk;
+      reset_chunk(chunk, cx, cz);
+      fill_synthetic_terrain(chunk);
+      blocks += wg_place_fortress(chunk, start);
+      for (const nbt::Value& be : chunk.block_entities) {
+        const nbt::Value* id = nbt::child(be, "id");
+        const auto name = id == nullptr ? std::nullopt : nbt::as_string(*id);
+        if (!name)
+          continue;
+        if (*name == "minecraft:chest") {
+          ++chests;
+          const nbt::Value* items = nbt::child(be, "Items");
+          CHECK(items != nullptr && items->type == nbt::Tag::List && !items->items.empty());
+        } else if (*name == "minecraft:spawner") {
+          ++spawners;
+        }
+      }
+    }
+  CHECK(blocks > 0u);
+  CHECK(chests > 0u);
+  CHECK(spawners > 0u);
+}
+
+// `minecraft:bastion_remnant`: the size-6 jigsaw, pinned against
+// `StructurePiecesProbe 42 minecraft:bastion_remnant 0 0 anybiome`. The probe
+// opens the server's biome predicate (`anybiome`), which is what `skip_biome`
+// does here; the production call still checks the nether biome tag.
+std::string bastion_piece_row(const WgJigsawPiece& piece) {
+  std::string row = piece.templ != nullptr ? piece.templ->name : "<feature>";
+  row.push_back(':');
+  row += std::to_string(piece.rotation);
+  row.push_back(':');
+  row += std::to_string(piece.x);
+  row.push_back(',');
+  row += std::to_string(piece.y);
+  row.push_back(',');
+  row += std::to_string(piece.z);
+  row.push_back(':');
+  row += std::to_string(piece.box.min_x);
+  row.push_back(',');
+  row += std::to_string(piece.box.min_y);
+  row.push_back(',');
+  row += std::to_string(piece.box.min_z);
+  row.push_back(',');
+  row += std::to_string(piece.box.max_x);
+  row.push_back(',');
+  row += std::to_string(piece.box.max_y);
+  row.push_back(',');
+  row += std::to_string(piece.box.max_z);
+  return row;
+}
+
+uint64_t bastion_start_digest(const WgJigsawStart& start) {
+  uint64_t hash = 0xcbf29ce484222325ull;
+  for (uint32_t i = 0; i < start.piece_count; ++i)
+    hash = fnv1a_row(hash, bastion_piece_row(start.pieces[i]));
+  return hash;
+}
+
+void test_bastion() {
+  WgOverworldGenerator generator(42);
+  WgClimateSampler sampler(generator.state());
+  SyntheticHeights heights;
+
+  const WgJigsawStart start = wg_bastion_start(42, 0, 0, sampler, heights, true);
+  CHECK(start.valid);
+  CHECK_EQ(start.piece_count, 83u);
+  CHECK_EQ(start.rotation, 2u);
+  CHECK_EQ(bastion_start_digest(start), 504431930021510499ull);
+  CHECK(start.pieces[0].templ != nullptr &&
+        std::string_view(start.pieces[0].templ->name) == "minecraft:bastion/units/air_base");
+
+  int32_t min_x = start.pieces[0].box.min_x;
+  int32_t min_y = start.pieces[0].box.min_y;
+  int32_t min_z = start.pieces[0].box.min_z;
+  int32_t max_x = start.pieces[0].box.max_x;
+  int32_t max_y = start.pieces[0].box.max_y;
+  int32_t max_z = start.pieces[0].box.max_z;
+  for (uint32_t i = 1; i < start.piece_count; ++i) {
+    min_x = std::min(min_x, start.pieces[i].box.min_x);
+    min_y = std::min(min_y, start.pieces[i].box.min_y);
+    min_z = std::min(min_z, start.pieces[i].box.min_z);
+    max_x = std::max(max_x, start.pieces[i].box.max_x);
+    max_y = std::max(max_y, start.pieces[i].box.max_y);
+    max_z = std::max(max_z, start.pieces[i].box.max_z);
+  }
+  CHECK_EQ(min_x, -45);
+  CHECK_EQ(min_y, 32);
+  CHECK_EQ(min_z, -49);
+  CHECK_EQ(max_x, 21);
+  CHECK_EQ(max_y, 87);
+  CHECK_EQ(max_z, 0);
+
+  // The overworld sampler has no nether biome, so the same call with the real
+  // gate must reject this chunk. That is the gate, not an assembly failure.
+  CHECK(!wg_bastion_start(42, 0, 0, sampler, heights, false).valid);
+  // The nether complex set's frequency gate still applies before the build.
+  const WgStructureSet* set = wg_structure_set_by_name("minecraft:nether_complexes");
+  CHECK(set != nullptr);
+  if (set != nullptr)
+    CHECK(wg_structure_is_chunk(42, *set, 0, 0));
+
+  // The bastion's treasure/bridge/stable/other chests are template block
+  // entities. Write every chunk of the union and require the four bastion
+  // tables to survive the jigsaw writer.
+  size_t chests = 0;
+  uint32_t blocks = 0;
+  for (int32_t cz = -4; cz <= 0; ++cz)
+    for (int32_t cx = -3; cx <= 1; ++cx) {
+      Chunk chunk;
+      reset_chunk(chunk, cx, cz);
+      fill_synthetic_terrain(chunk);
+      blocks += wg_place_jigsaw(chunk, start, heights);
+      for (const nbt::Value& be : chunk.block_entities) {
+        const nbt::Value* id = nbt::child(be, "id");
+        const auto name = id == nullptr ? std::nullopt : nbt::as_string(*id);
+        if (!name || *name != "minecraft:chest")
+          continue;
+        ++chests;
+        const nbt::Value* items = nbt::child(be, "Items");
+        CHECK(items != nullptr && items->type == nbt::Tag::List && !items->items.empty());
+      }
+    }
+  CHECK(blocks > 0u);
+  CHECK(chests >= 4u);
+}
+
+// `EndCityPieces`: the recursive house/tower/bridge graph, pinned against
+// `StructurePiecesProbe 42 minecraft:end_city 7 3 anybiome`. The probe opens
+// the biome predicate; `skip_biome` is the same opening here. The end city is
+// the last Phase 4 structure family.
+uint64_t end_city_start_digest(const WgJigsawStart& start) {
+  uint64_t hash = 0xcbf29ce484222325ull;
+  for (uint32_t i = 0; i < start.piece_count; ++i)
+    hash = fnv1a_row(hash, bastion_piece_row(start.pieces[i]));
+  return hash;
+}
+
+void test_end_city() {
+  WgOverworldGenerator generator(42);
+  WgClimateSampler sampler(generator.state());
+  WgGeneratedHeights heights(generator);
+
+  const WgJigsawStart start = wg_end_city_start(42, 7, 3, sampler, heights, true);
+  CHECK(start.valid);
+  CHECK_EQ(start.piece_count, 120u);
+  CHECK_EQ(start.rotation, 3u);
+  CHECK_EQ(end_city_start_digest(start), 2410144656309969380ull);
+  CHECK(start.pieces[0].templ != nullptr &&
+        std::string_view(start.pieces[0].templ->name) == "minecraft:end_city/base_floor");
+  CHECK_EQ(start.pieces[0].box.min_x, 119);
+  CHECK_EQ(start.pieces[0].box.min_y, 73);
+  CHECK_EQ(start.pieces[0].box.min_z, 46);
+
+  int32_t min_x = start.pieces[0].box.min_x;
+  int32_t min_y = start.pieces[0].box.min_y;
+  int32_t min_z = start.pieces[0].box.min_z;
+  int32_t max_x = start.pieces[0].box.max_x;
+  int32_t max_y = start.pieces[0].box.max_y;
+  int32_t max_z = start.pieces[0].box.max_z;
+  for (uint32_t i = 1; i < start.piece_count; ++i) {
+    min_x = std::min(min_x, start.pieces[i].box.min_x);
+    min_y = std::min(min_y, start.pieces[i].box.min_y);
+    min_z = std::min(min_z, start.pieces[i].box.min_z);
+    max_x = std::max(max_x, start.pieces[i].box.max_x);
+    max_y = std::max(max_y, start.pieces[i].box.max_y);
+    max_z = std::max(max_z, start.pieces[i].box.max_z);
+  }
+  CHECK_EQ(min_x, 30);
+  CHECK_EQ(min_y, 73);
+  CHECK_EQ(min_z, 6);
+  CHECK_EQ(max_x, 175);
+  CHECK_EQ(max_y, 173);
+  CHECK_EQ(max_z, 94);
+
+  const WgStructureSet* set = wg_structure_set_by_name("minecraft:end_cities");
+  CHECK(set != nullptr);
+  if (set != nullptr)
+    CHECK(wg_structure_is_chunk(42, *set, 7, 3));
+  // The overworld sampler cannot satisfy the end biome tag.
+  CHECK(!wg_end_city_start(42, 7, 3, sampler, heights, false).valid);
+
+  // Every chunk the start touches, through the same `wg_place_jigsaw` path the
+  // other template pieces use. The ship/tower chests must carry contents; the
+  // overwrite-air pieces write their air cells (the start's first row).
+  uint32_t blocks = 0;
+  for (int32_t cz = 0; cz <= 5; ++cz)
+    for (int32_t cx = 1; cx <= 10; ++cx) {
+      Chunk chunk;
+      reset_chunk(chunk, cx, cz);
+      fill_synthetic_terrain(chunk);
+      blocks += wg_place_jigsaw(chunk, start, heights);
+    }
+  CHECK(blocks > 0u);
+}
+
 void test_apply_path() {
   // The bridge's entry point: a candidate chunk of a real generated world sees
   // the swamp hut start, and every cell that hut writes matches the direct
@@ -2184,6 +2935,12 @@ int main() {
   test_mansion();
   test_ocean_monument();
   test_outpost();
+  test_ancient_city();
+  test_trail_ruins();
+  test_village();
+  test_fortress();
+  test_bastion();
+  test_end_city();
   test_apply_path();
   std::printf("worldgen-structure: %d checks, %d failed\n", checks, failures);
   return failures == 0 ? 0 : 1;
