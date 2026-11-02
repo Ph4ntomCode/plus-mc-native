@@ -1094,8 +1094,13 @@ build. `ctest -R 'converter-(map|catalog)'` pins both. Slice 6 adds
 `port.json`, and preserves the human's source, CMake project and README
 byte-for-byte; commands/events no longer registered in the preserved source are
 `manual` work items, and a changed identifier is refused before anything is
-written. `ctest -R converter-port` pins the update and its refusals. Tracker:
-`docs/PHASE7.md`. Next is new-handler insertion.
+written. Slice 7 makes that update add new work: scaffolds carry handler and
+registration markers, and commands/events new to the jar get a stub and
+registration inserted immediately above them while every existing line is kept.
+A missing or repeated marker leaves the source byte-identical and the new items
+`manual`; the inserted source is compiled in the test. `ctest -R converter-port`
+pins the insertion, the fallback and the refusals. Tracker: `docs/PHASE7.md`.
+Next is the hosted Verified catalog and the top-100 reports.
 
 
 **The crowded write path no longer has a global lock.** §8's 118.9 ms at 200

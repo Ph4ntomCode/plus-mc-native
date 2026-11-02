@@ -1,23 +1,23 @@
 {
   "agent": "Buffy",
-  "current_task": "Phase 7 slice 6 (port completion: --from-port)",
-  "status": "Slice 6 is implemented: plusmc-convert port <jar> --out <dir> --from-port updates an existing port in place. It requires an existing +mc-plugin.toml and the source named by its library, refuses a changed plugin identifier, reads the preserved source, and rewrites only +mc-plugin.toml and port.json; the source, CMakeLists.txt and README.md are left byte-identical. Work items for commands/events still registered in the preserved source are 'preserved'; commands/events the updated jar adds are 'manual' with an instruction to wire them by hand. The update is deterministic and the text/JSON reports carry from_port/preserved.",
-  "timestamp": "2026-11-02T20:55:00Z",
-  "claim": "Phase 7 slice 6",
+  "current_task": "Phase 7 slice 7 (new-handler insertion for --from-port)",
+  "status": "Slice 7 is implemented: generated scaffolds carry one handler marker and one registration marker. An update with a newer jar inserts a stub and its on_load registration for every command/ABI event the preserved source does not mention, immediately above the marker, leaving every existing line in place. Insertion is all-or-nothing: a missing or duplicated marker writes nothing, keeps the source byte-identical and leaves the new work manual with a note. New command/event identifiers are made unique against the source. The report carries an inserted count and the inserted/preserved/manual statuses; a second update is idempotent. Tests compile the updated source, not just the fresh scaffold.",
+  "timestamp": "2026-11-02T22:35:00Z",
+  "claim": "Phase 7 slice 7",
   "files": {
-    "src/converter/porter.{h,cpp}": "from_port option, manifest library reader, preserved-source checks, update write path",
-    "tools/plusmc_convert.cpp": "port --from-port parsing",
-    "tests/converter_port_test.py": "human-edit preservation, version/command/event update, deterministic update, missing dir/marker/source and identifier refusals",
-    "docs/PHASE7.md": "slice 6 update contract and honest limits",
-    "docs/PLAN.md": "Phase 7 status includes --from-port",
-    "README.md": "converter bullet names update mode"
+    "src/converter/porter.{h,cpp}": "markers in generated source, all-or-nothing insertion, unique handler names, inserted count",
+    "tests/converter_port_test.py": "marker presence, insertion preserves every human line and compiles, idempotent second update, missing/duplicated marker fallback",
+    "docs/PHASE7.md": "slice 7 contract, inserted status, marker limits and next slice",
+    "docs/PLAN.md": "Phase 7 status includes new-handler insertion",
+    "README.md": "converter bullet names marker-based updates"
   },
   "verified": {
     "local": "ctest -R '^converter-(analyze|map|port|catalog)$' -> 4/4 passed",
-    "update": "edited handler survives; manifest 2.0.0 and port.json move; new /wave command and PlayerQuitEvent are manual; CMake/README bytes unchanged; two updates identical",
-    "refusals": "missing directory, directory without +mc-plugin.toml, changed identifier (no manifest write) and missing source all exit 1",
+    "insertion": "new /wave stub and registration plus PlayerQuitEvent handler/subscription inserted; human response text and every original line survive in order; updated source compiles",
+    "fallback": "missing-marker and duplicated-marker sources stay byte-identical; new work is manual and the report says why",
+    "determinism": "after insertion the second and third updates produce byte-identical manifest, report and source",
     "format": "pinned clang-format 21.1.1 applied to the changed C++ sources",
     "github": "pending: full ci run for this slice"
   },
-  "next": "Phase 7 slice 7 (new-handler insertion for --from-port at a generated marker), then catalog hosting/history."
+  "next": "Phase 7's remaining gate (hosted Verified catalog/history and top-100 reports), then Phase 8 (Pumpkin-WASM compatibility)."
 }

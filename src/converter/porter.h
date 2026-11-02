@@ -55,6 +55,9 @@ struct PortReport {
   std::size_t commands = 0;
   std::size_t permissions = 0;
   std::size_t events = 0;
+  // Handlers inserted into a preserved source by --from-port. Zero for a fresh
+  // scaffold and for an update that had nothing new (or no usable marker).
+  std::size_t inserted = 0;
   std::size_t mapped = 0;
   std::size_t partial = 0;
   std::size_t gap = 0;

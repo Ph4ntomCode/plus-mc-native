@@ -28,6 +28,15 @@ using detail::json_quote;
 constexpr std::size_t kMaxWorkItems = 1000;
 constexpr std::size_t kTextPreview = 20;
 
+// The generated source carries two markers. An update inserts new handlers and
+// registrations immediately above them, so every line a human wrote (or may
+// have moved) is kept. They are plain comments: a source that loses them still
+// compiles, and an update then falls back to marking the new work manual.
+constexpr const char* kHandlerMarker =
+    "// +mc-convert:handler-marker: new handlers are inserted above this line.";
+constexpr const char* kRegistrationMarker =
+    "  // +mc-convert:registration-marker: new registrations are inserted above this line.";
+
 struct EventTemplate {
   const char* reference;
   const char* constant;
@@ -172,6 +181,41 @@ bool contains(const std::vector<std::string>& values, const std::string& value) 
   return std::find(values.begin(), values.end(), value) != values.end();
 }
 
+// A marker has to be unique: inserting at the wrong copy could put a handler
+// inside another function. `duplicated` is set instead of guessing.
+std::size_t find_marker(const std::string& source, const std::string& marker, bool* duplicated) {
+  const std::size_t first = source.find(marker);
+  if (first == std::string::npos)
+    return first;
+  *duplicated = source.find(marker, first + marker.size()) != std::string::npos;
+  return first;
+}
+
+// New handlers must not collide with a function the human already wrote (or
+// with another new handler from the same update).
+std::string unique_command_identifier(const std::string& name, const std::string& source,
+                                      const std::vector<std::string>& used) {
+  const std::string base = identifier_from(name);
+  std::string candidate = base;
+  auto taken = [&](const std::string& value) {
+    return contains(used, value) || source.find("void command_" + value + "(") != std::string::npos;
+  };
+  for (int suffix = 2; taken(candidate); ++suffix)
+    candidate = base + "_" + std::to_string(suffix);
+  return candidate;
+}
+
+std::string unique_handler_name(const std::string& base, const std::string& source,
+                                const std::vector<std::string>& used) {
+  std::string candidate = base;
+  auto taken = [&](const std::string& value) {
+    return contains(used, value) || source.find("void " + value + "(") != std::string::npos;
+  };
+  for (int suffix = 2; taken(candidate); ++suffix)
+    candidate = base + "_" + std::to_string(suffix);
+  return candidate;
+}
+
 void add_work(PortReport* report, std::string kind, std::string reference, std::string status,
               std::string action) {
   if (report->work.size() >= kMaxWorkItems) {
@@ -297,6 +341,44 @@ struct GeneratedEvent {
   std::string note;
 };
 
+std::string command_stub_text(const CommandStub& command) {
+  std::string out = "// The original manifest declared /" + command.name + ".\n";
+  out += "void command_" + command.identifier + "(void* data, pmc_command* command) {\n";
+  out += "  State* state = static_cast<State*>(data);\n";
+  out += "  state->api->reply(state->api->host, command->reply, \"/" + c_escape(command.name) +
+         " is not implemented yet (port scaffold)\");\n";
+  out += "  // TODO(port): implement /" + command.name +
+         " and keep the original permission gate in mind.\n";
+  out += "}\n";
+  out += "\n";
+  return out;
+}
+
+std::string command_registration_text(const CommandStub& command) {
+  return "  failed |= api->command(api->host, \"" + c_escape(command.name) + "\", \"/" +
+         c_escape(command.name) + "\", command_" + command.identifier + ", state);\n";
+}
+
+std::string event_stub_text(const GeneratedEvent& generated, const std::string& handler) {
+  std::string out =
+      "// The original listener used " + std::string(generated.event->reference) + ".\n";
+  if (!generated.note.empty())
+    out += "// Still missing: " + generated.note + ".\n";
+  out += "void " + handler + "(void* data, pmc_event* event) {\n";
+  out += "  (void)data;\n";
+  out += "  (void)event;\n";
+  out += "  // TODO(port): carry the listener's behavior over. Setting event->cancel = 1\n";
+  out += "  // refuses a cancelable event.\n";
+  out += "}\n";
+  out += "\n";
+  return out;
+}
+
+std::string event_registration_text(const GeneratedEvent& generated, const std::string& handler) {
+  return "  failed |= api->on(api->host, " + std::string(generated.event->constant) + ", " +
+         handler + ", state);\n";
+}
+
 std::string generate_source(const PortReport& report, const PluginManifest& manifest,
                             const std::vector<CommandStub>& commands,
                             const std::vector<GeneratedEvent>& events) {
@@ -316,43 +398,24 @@ std::string generate_source(const PortReport& report, const PluginManifest& mani
   out += "};\n";
   out += "\n";
 
-  for (const GeneratedEvent& generated : events) {
-    out += "// The original listener used " + std::string(generated.event->reference) + ".\n";
-    if (!generated.note.empty())
-      out += "// Still missing: " + generated.note + ".\n";
-    out += "void " + std::string(generated.event->handler) + "(void* data, pmc_event* event) {\n";
-    out += "  (void)data;\n";
-    out += "  (void)event;\n";
-    out += "  // TODO(port): carry the listener's behavior over. Setting event->cancel = 1\n";
-    out += "  // refuses a cancelable event.\n";
-    out += "}\n";
-    out += "\n";
-  }
+  for (const GeneratedEvent& generated : events)
+    out += event_stub_text(generated, generated.event->handler);
 
-  for (const CommandStub& command : commands) {
-    out += "// The original manifest declared /" + command.name + ".\n";
-    out += "void command_" + command.identifier + "(void* data, pmc_command* command) {\n";
-    out += "  State* state = static_cast<State*>(data);\n";
-    out += "  state->api->reply(state->api->host, command->reply, \"/" + c_escape(command.name) +
-           " is not implemented yet (port scaffold)\");\n";
-    out += "  // TODO(port): implement /" + command.name +
-           " and keep the original permission gate in mind.\n";
-    out += "}\n";
-    out += "\n";
-  }
+  for (const CommandStub& command : commands)
+    out += command_stub_text(command);
 
+  out += kHandlerMarker;
+  out += "\n\n";
   out += "int on_load(const pmc_host_api* api, void** plugin_data) {\n";
   out += "  State* state = new State();\n";
   out += "  state->api = api;\n";
   out += "  int failed = 0;\n";
-  for (const CommandStub& command : commands) {
-    out += "  failed |= api->command(api->host, \"" + c_escape(command.name) + "\", \"/" +
-           c_escape(command.name) + "\", command_" + command.identifier + ", state);\n";
-  }
-  for (const GeneratedEvent& generated : events) {
-    out += "  failed |= api->on(api->host, " + std::string(generated.event->constant) + ", " +
-           generated.event->handler + ", state);\n";
-  }
+  for (const CommandStub& command : commands)
+    out += command_registration_text(command);
+  for (const GeneratedEvent& generated : events)
+    out += event_registration_text(generated, generated.event->handler);
+  out += kRegistrationMarker;
+  out += "\n";
   out += "  if (failed != 0) {\n";
   out += "    delete state;\n";
   out += "    return 1;\n";
@@ -705,25 +768,92 @@ PortReport port_jar(const PortOptions& options) {
   report.permissions = permissions.size();
   report.events = events.size();
 
-  std::size_t missing_handlers = 0;
+  std::vector<std::string> missing_commands;
+  std::vector<const GeneratedEvent*> missing_events;
+  if (report.from_port) {
+    for (const std::string& name : commands) {
+      if (preserved_source.find("\"" + c_escape(name) + "\"") == std::string::npos)
+        missing_commands.push_back(name);
+    }
+    for (const GeneratedEvent& generated : events) {
+      if (preserved_source.find(generated.event->constant) == std::string::npos)
+        missing_events.push_back(&generated);
+    }
+  }
+
+  // Insertion is all-or-nothing: unless both generated markers occur exactly
+  // once, nothing is written and the new handlers stay manual. A half-inserted
+  // source would be worse than an honest work item.
+  bool insert = false;
+  std::string updated_source;
+  if (report.from_port && (!missing_commands.empty() || !missing_events.empty())) {
+    bool handler_duplicated = false;
+    bool registration_duplicated = false;
+    const std::size_t handler_pos =
+        find_marker(preserved_source, kHandlerMarker, &handler_duplicated);
+    const std::size_t registration_pos =
+        find_marker(preserved_source, kRegistrationMarker, &registration_duplicated);
+    if (handler_pos != std::string::npos && registration_pos != std::string::npos &&
+        !handler_duplicated && !registration_duplicated) {
+      insert = true;
+      std::string handlers_text;
+      std::string registrations_text;
+      std::vector<std::string> used_identifiers;
+      std::vector<std::string> used_handlers;
+      for (const std::string& name : missing_commands) {
+        const std::string identifier =
+            unique_command_identifier(name, preserved_source, used_identifiers);
+        used_identifiers.push_back(identifier);
+        const CommandStub stub{name, identifier};
+        handlers_text += command_stub_text(stub);
+        registrations_text += command_registration_text(stub);
+      }
+      for (const GeneratedEvent* generated : missing_events) {
+        const std::string handler =
+            unique_handler_name(generated->event->handler, preserved_source, used_handlers);
+        used_handlers.push_back(handler);
+        handlers_text += event_stub_text(*generated, handler);
+        registrations_text += event_registration_text(*generated, handler);
+      }
+      updated_source = preserved_source;
+      // Splice the later insertion first so the earlier position stays valid.
+      if (handler_pos > registration_pos) {
+        updated_source.insert(handler_pos, handlers_text);
+        updated_source.insert(registration_pos, registrations_text);
+      } else {
+        updated_source.insert(registration_pos, registrations_text);
+        updated_source.insert(handler_pos, handlers_text);
+      }
+      report.inserted = missing_commands.size() + missing_events.size();
+    }
+  }
+
   for (const std::string& name : commands) {
     // The check is textual on purpose: the source is the human's, not a format
     // this tool parses. A registration string is enough to know the handler is
     // wired; whether its body is finished is not knowable here.
     const bool registered = !report.from_port || preserved_source.find("\"" + c_escape(name) +
                                                                        "\"") != std::string::npos;
-    if (!registered)
-      ++missing_handlers;
-    const std::string status = report.from_port ? (registered ? "preserved" : "manual") : "stub";
-    const std::string action =
-        report.from_port
-            ? (registered
-                   ? "already registered in the preserved source; confirm the handler is finished"
-                   : "the updated jar declares /" + name +
-                         " but the preserved source does not register it; add the handler and "
-                         "registration by hand")
-            : "the handler is registered but empty; write the original /" + name +
-                  " behavior by hand";
+    std::string status;
+    std::string action;
+    if (!report.from_port) {
+      status = "stub";
+      action =
+          "the handler is registered but empty; write the original /" + name + " behavior by hand";
+    } else if (registered) {
+      status = "preserved";
+      action = "already registered in the preserved source; confirm the handler is finished";
+    } else if (insert) {
+      status = "inserted";
+      action = "a stub and its registration were inserted at the generated marker; write the "
+               "original /" +
+               name + " behavior by hand";
+    } else {
+      status = "manual";
+      action = "the updated jar declares /" + name +
+               " but the preserved source does not register it; add the handler and "
+               "registration by hand";
+    }
     add_work(&report, "command", name, status, action);
   }
   for (const std::string& permission : permissions) {
@@ -734,18 +864,24 @@ PortReport port_jar(const PortOptions& options) {
   for (const GeneratedEvent& generated : events) {
     const bool registered =
         !report.from_port || preserved_source.find(generated.event->constant) != std::string::npos;
-    if (!registered)
-      ++missing_handlers;
-    const std::string status = report.from_port ? (registered ? "preserved" : "manual")
-                                                : port_status_name(generated.status);
-    const std::string action =
-        report.from_port
-            ? (registered
-                   ? "already subscribed in the preserved source; confirm the listener is finished"
-                   : "the updated jar references this event but the preserved source does not "
-                     "subscribe; add it by hand")
-            : "the listener is registered but empty" +
-                  (generated.note.empty() ? std::string() : "; still missing: " + generated.note);
+    std::string status;
+    std::string action;
+    if (!report.from_port) {
+      status = port_status_name(generated.status);
+      action = "the listener is registered but empty" +
+               (generated.note.empty() ? std::string() : "; still missing: " + generated.note);
+    } else if (registered) {
+      status = "preserved";
+      action = "already subscribed in the preserved source; confirm the listener is finished";
+    } else if (insert) {
+      status = "inserted";
+      action = "a stub and its subscription were inserted at the generated marker; confirm the "
+               "listener behavior";
+    } else {
+      status = "manual";
+      action = "the updated jar references this event but the preserved source does not "
+               "subscribe; add it by hand";
+    }
     add_work(&report, "event", generated.event->reference, status, action);
   }
   if (analysis.manifest.main.empty()) {
@@ -755,12 +891,21 @@ PortReport port_jar(const PortOptions& options) {
   add_mapping_work(&report, mapping);
 
   if (report.from_port) {
-    report.notes.push_back("--from-port rewrote +mc-plugin.toml and port.json only; " +
-                           join(report.preserved, ", ") + " left untouched");
-    if (missing_handlers != 0) {
-      report.notes.push_back(std::to_string(missing_handlers) +
-                             " new command/event handler(s) are not in the preserved source; "
-                             "port.json marks them manual");
+    if (report.inserted != 0) {
+      report.notes.push_back("inserted " + std::to_string(report.inserted) +
+                             " new handler(s) at the generated marker; every existing source line "
+                             "was kept");
+      report.notes.push_back("--from-port rewrote +mc-plugin.toml, port.json and " + source_name +
+                             "; CMakeLists.txt and README.md were left untouched");
+    } else {
+      report.notes.push_back("--from-port rewrote +mc-plugin.toml and port.json only; " +
+                             join(report.preserved, ", ") + " left untouched");
+    }
+    if (!insert && (!missing_commands.empty() || !missing_events.empty())) {
+      report.notes.push_back("the generated insertion marker is missing or repeated in " +
+                             source_name +
+                             "; no handlers were inserted and the new work items "
+                             "are manual");
     }
   }
 
@@ -785,6 +930,10 @@ PortReport port_jar(const PortOptions& options) {
   if (report.from_port) {
     report.files = {"+mc-plugin.toml", source_name, "CMakeLists.txt", "README.md", "port.json"};
     std::string error;
+    if (insert && !write_file(options.out_dir / source_name, updated_source, &error)) {
+      report.error = error;
+      return report;
+    }
     if (!write_file(options.out_dir / "+mc-plugin.toml", command_manifest(report), &error)) {
       report.error = error;
       return report;
@@ -836,6 +985,10 @@ std::string port_report_text(const PortReport& report) {
   if (report.from_port) {
     out += "update: rewrote +mc-plugin.toml and port.json; preserved " +
            join(report.preserved, ", ") + "\n";
+    if (report.inserted != 0) {
+      out += "inserted: " + std::to_string(report.inserted) + " handler(s) into " +
+             report.identifier + ".cpp at the generated marker\n";
+    }
   }
   out += "files: " + std::to_string(report.files.size()) + " (" + join(report.files, ", ") + ")\n";
   if (report.from_port) {
@@ -898,6 +1051,8 @@ std::string port_report_json(const PortReport& report) {
   out += std::to_string(report.permissions);
   out += ",\"events\":";
   out += std::to_string(report.events);
+  out += ",\"inserted\":";
+  out += std::to_string(report.inserted);
   out += ",\"mapped\":";
   out += std::to_string(report.mapped);
   out += ",\"partial\":";

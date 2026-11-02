@@ -258,7 +258,15 @@ def main():
         assert "/greet is not implemented yet (port scaffold)" in source, source
         assert 'Says \\"hi\\"' in source, source
         assert "PMC_PLUGIN_ABI_VERSION" in source, source
-        print("PASS scaffold source")
+        handler_marker = (
+            "// +mc-convert:handler-marker: new handlers are inserted above this line."
+        )
+        registration_marker = (
+            "  // +mc-convert:registration-marker: new registrations are inserted above this line."
+        )
+        assert source.count(handler_marker) == 1, source
+        assert source.count(registration_marker) == 1, source
+        print("PASS scaffold source and insertion markers")
 
         cmake_text = (out / "CMakeLists.txt").read_text()
         assert "add_library(example_port MODULE example_port.cpp)" in cmake_text, cmake_text
@@ -342,22 +350,43 @@ def main():
         assert (
             "update: rewrote +mc-plugin.toml and port.json; preserved example_port.cpp" in text
         ), text
+        assert "inserted: 2 handler(s) into example_port.cpp at the generated marker" in text, text
         assert "commands: 3 declared, permissions: 1, events: 3" in text, text
         assert "command  greet [preserved]" in text, text
-        assert "command  wave [manual]" in text, text
-        assert "event  org/bukkit/event/player/PlayerQuitEvent [manual]" in text, text
-        assert source_path.read_text() == edited, "the human source was overwritten"
+        assert "command  wave [inserted]" in text, text
+        assert "event  org/bukkit/event/player/PlayerQuitEvent [inserted]" in text, text
+        updated_source = source_path.read_text()
+        assert "human wrote this handler" in updated_source, updated_source
+        assert "void command_wave(void* data, pmc_command* command)" in updated_source
+        assert 'api->command(api->host, "wave", "/wave", command_wave, state);' in updated_source
+        assert "void on_player_leave(void* data, pmc_event* event)" in updated_source
+        assert "PMC_EVENT_PLAYER_LEAVE" in updated_source
+        assert updated_source.count(handler_marker) == 1, updated_source
+        assert updated_source.count(registration_marker) == 1, updated_source
+        # Every line the human had is still there, in order; only the two
+        # generated blocks around the markers were added.
+        remaining = updated_source.splitlines()
+        position = 0
+        for line in edited.splitlines():
+            while position < len(remaining) and remaining[position] != line:
+                position += 1
+            assert position < len(remaining), f"line was removed or rewritten: {line!r}"
+            position += 1
         assert (out / "CMakeLists.txt").read_bytes() == cmake_before
         assert (out / "README.md").read_bytes() == readme_before
         manifest = (out / "+mc-plugin.toml").read_text()
         assert 'version = "2.0.0"' in manifest, manifest
-        print("PASS --from-port preserves the source and derived files")
+        compile_scaffold(
+            compiler, source_root, source_path, root / "example_port_updated_module"
+        )
+        print("PASS --from-port inserts new handlers and preserves every human line")
 
         report = json.loads((out / "port.json").read_text())
         assert report["from_port"] is True, report
         assert "example_port.cpp" in report["preserved"], report
         assert report["plugin"]["version"] == "2.0.0", report
         assert report["summary"]["commands"] == 3, report
+        assert report["summary"]["inserted"] == 2, report
         work = report["work"]
         greet = next(
             item for item in work if item["kind"] == "command" and item["reference"] == "greet"
@@ -366,22 +395,67 @@ def main():
         wave = next(
             item for item in work if item["kind"] == "command" and item["reference"] == "wave"
         )
-        assert wave["status"] == "manual", wave
+        assert wave["status"] == "inserted", wave
         quit_event = next(
             item
             for item in work
             if item["kind"] == "event" and "PlayerQuitEvent" in item["reference"]
         )
-        assert quit_event["status"] == "manual", quit_event
-        assert any("not in the preserved source" in note for note in report["notes"]), report
-        print("PASS update work diff")
+        assert quit_event["status"] == "inserted", quit_event
+        assert any("inserted 2 new handler" in note for note in report["notes"]), report
+        print("PASS update work diff and insertion")
 
+        # The second update sees the inserted registrations and adds nothing;
+        # from there the update is idempotent, including the report.
+        source_before = source_path.read_bytes()
+        run(cli, ["port", updated, "--out", out, "--from-port", "--json"])
+        assert source_path.read_bytes() == source_before
+        second_text = run(cli, ["port", updated, "--out", out, "--from-port"]).stdout
+        assert "command  wave [preserved]" in second_text, second_text
+        assert "inserted: " not in second_text, second_text
         manifest_before = (out / "+mc-plugin.toml").read_bytes()
         report_before = (out / "port.json").read_bytes()
         run(cli, ["port", updated, "--out", out, "--from-port", "--json"])
         assert (out / "+mc-plugin.toml").read_bytes() == manifest_before
         assert (out / "port.json").read_bytes() == report_before
-        print("PASS update is deterministic")
+        print("PASS update is deterministic after insertion")
+
+        # A source generated before the markers existed cannot be inserted into
+        # safely; it is left byte-identical and the new work stays manual.
+        legacy = root / "legacy"
+        run(cli, ["port", jar, "--out", legacy])
+        legacy_source = legacy / "example_port.cpp"
+        legacy_text = legacy_source.read_text()
+        assert handler_marker in legacy_text and registration_marker in legacy_text
+        legacy_text = legacy_text.replace(handler_marker + "\n", "")
+        legacy_text = legacy_text.replace(registration_marker + "\n", "")
+        legacy_source.write_text(legacy_text)
+        legacy_before = legacy_source.read_bytes()
+        text = run(cli, ["port", updated, "--out", legacy, "--from-port"]).stdout
+        assert legacy_source.read_bytes() == legacy_before, "source changed without markers"
+        assert "inserted: " not in text, text
+        assert "command  wave [manual]" in text, text
+        assert "event  org/bukkit/event/player/PlayerQuitEvent [manual]" in text, text
+        assert "marker" in text, text
+        legacy_report = json.loads((legacy / "port.json").read_text())
+        assert legacy_report["summary"]["inserted"] == 0, legacy_report
+        assert any("marker" in note for note in legacy_report["notes"]), legacy_report
+        print("PASS --from-port falls back when the marker is missing")
+
+        duplicate = root / "duplicate"
+        run(cli, ["port", jar, "--out", duplicate])
+        duplicate_source = duplicate / "example_port.cpp"
+        duplicate_text = duplicate_source.read_text()
+        assert duplicate_text.count(handler_marker) == 1
+        duplicate_source.write_text(
+            duplicate_text.replace(handler_marker, handler_marker + "\n" + handler_marker)
+        )
+        duplicate_before = duplicate_source.read_bytes()
+        text = run(cli, ["port", updated, "--out", duplicate, "--from-port"]).stdout
+        assert duplicate_source.read_bytes() == duplicate_before
+        assert "command  wave [manual]" in text, text
+        assert "marker" in text, text
+        print("PASS --from-port refuses an ambiguous marker")
 
         fresh = root / "fresh"
         proc = run(cli, ["port", updated, "--out", fresh, "--from-port"], expect=1)

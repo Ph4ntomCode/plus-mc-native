@@ -1,12 +1,13 @@
 # Phase 7 — the +MC Converter
 
-**Status: slices 1–6 landed (analyzer, mapper, porter, catalog, coverage gate and port
-updates).** The converter is the second plugin product in `docs/PLAN.md` §9.3: analyze a
-Paper/Bukkit plugin, map what it uses, scaffold a native port, publish a compatibility catalog,
-and keep an existing port current without overwriting its handlers. Slices 1–6 answer the
-first half: *what does this jar touch, which of those calls has a native path, what does a
-native project look like, which jars are worth a port first, did the last change lower the
-floor, and what changed since the scaffold was generated?*
+**Status: slices 1–7 landed (analyzer, mapper, porter, catalog, coverage gate, port
+updates and new-handler insertion).** The converter is the second plugin product in
+`docs/PLAN.md` §9.3: analyze a Paper/Bukkit plugin, map what it uses, scaffold a native port,
+publish a compatibility catalog, keep an existing port current without overwriting its
+handlers, and add the handlers a newer jar introduces. Slices 1–7 answer the first half:
+*what does this jar touch, which of those calls has a native path, what does a native project
+look like, which jars are worth a port first, did the last change lower the floor, what
+changed since the scaffold was generated, and can new work be added without touching the old?*
 
 ## 1. Commands
 
@@ -135,15 +136,15 @@ so it is always a gap in the diff.
  "plugin":{"name":"Example Port","version":"1.2.3","identifier":"example_port"},
  "out":"…","from_port":false,"preserved":[],
  "files":["+mc-plugin.toml","example_port.cpp","CMakeLists.txt","README.md","port.json"],
- "summary":{"commands":2,"permissions":1,"events":2,"mapped":4,"partial":4,"gap":1,
-            "work":7,"work_truncated":0},
+ "summary":{"commands":2,"permissions":1,"events":2,"inserted":0,"mapped":4,"partial":4,
+            "gap":1,"work":7,"work_truncated":0},
  "work":[{"kind":"command","reference":"greet","status":"stub",
           "action":"the handler is registered but empty; write the original /greet behavior by hand"}],
  "notes":["…"]}
 ```
 
 Kinds are `command`, `event`, `permission`, `reference` and `manual`; statuses are `stub`,
-`partial`, `gap` and `manual`. Reference items carry the mapper's class and member decisions
+`partial`, `gap`, `preserved`, `inserted` and `manual`. Reference items carry the mapper's class and member decisions
 (with the descriptor appended, so an overload is visible), capped at 1,000 lines with the
 remainder counted in `work_truncated`; `map --json` remains the complete reference report.
 
@@ -152,7 +153,7 @@ is not empty is refused, as is a path that is a file. A JAR without a plugin man
 refused before the directory is created — there is no plugin to name. A manifest with no name
 is refused too, rather than emitting a project whose descriptor can never match.
 
-### Updating an existing port (slice 6)
+### Updating an existing port (slices 6–7)
 
 A port is not finished once the scaffold is generated. `--from-port` updates a scaffold that
 already exists:
@@ -161,28 +162,36 @@ already exists:
 ./build/plusmc-convert port plugin-2.0.jar --out my-port --from-port
 ```
 
-It analyzes and maps the new jar exactly like a fresh port, then rewrites only the two derived
+It analyzes and maps the new jar exactly like a fresh port, then rewrites the two derived
 files: `+mc-plugin.toml` (name, version, module) and `port.json` (the current work diff). The
-hand-written `<identifier>.cpp`, `CMakeLists.txt` and `README.md` are left byte-for-byte
-untouched, so finished handlers survive a plugin update. The text report names the preserved
-files, and the JSON carries `"from_port": true` plus the `preserved` list.
+hand-written `CMakeLists.txt` and `README.md` are never rewritten. The source changes in
+exactly one way: a command or ABI event that the updated jar adds but the source does not
+register gets a stub and its `on_load` registration inserted at a generated marker. Every
+existing line is kept, so finished handlers survive a plugin update. The text report names
+the preserved files, and the JSON carries `"from_port": true`, the `preserved` list and the
+`inserted` count.
 
 The update is deliberately conservative:
 
 - The directory must already exist and contain `+mc-plugin.toml` and the source named by its
-  `library`; a missing marker or source is refused rather than regenerated.
+  `library`; a missing manifest or source is refused rather than regenerated.
 - The new jar must produce the same identifier. A renamed plugin would orphan the old source,
   so that is refused with both identifiers named; start a new port instead.
 - Work items are derived from the preserved source *textually*: a command whose registration
   string is still present is `preserved` ("confirm the handler is finished"), an event whose
-  ABI constant is still subscribed is `preserved`, and a command/event that the updated jar
-  adds but the source does not mention is `manual` with an instruction to add the handler and
-  registration by hand. The body is never inspected; the status says what was found, not that
-  the handler is complete.
+  ABI constant is still subscribed is `preserved`, a command/event that the updated jar adds
+  is `inserted` when a stub could be added, and `manual` when it could not. The body is never
+  inspected; the status says what was found or generated, not that the handler is complete.
+- Insertion is all-or-nothing. The generated source carries one handler marker and one
+  registration marker; if either is missing or occurs more than once, nothing is written,
+  the source stays byte-identical, and the new work items are `manual` with a note. A scaffold
+  generated before this slice has no markers and takes that fallback.
+- A new command gets a `command_<identifier>` name that is unique against the source (a `_2`
+  suffix and up on collision); an event handler name is made unique the same way. Inserted
+  code goes immediately above the marker, not next to a related handler.
 - A source file that is empty is refused: there is nothing for the update to preserve.
 
-Because the source is not regenerated, new handlers are not inserted automatically; that is
-the next slice. Without `--from-port`, a non-empty output directory is still refused.
+Without `--from-port`, a non-empty output directory is still refused.
 
 ## 5. The catalog (slice 4)
 
@@ -276,11 +285,13 @@ whose build file breaks fails the test instead of reaching a user. It also pins 
 a non-empty output directory (the existing file is left untouched), a JAR with no manifest
 (no directory is created), a file in the output path, a missing `--out` and a repeated one.
 It also pins `--from-port`: it edits a generated handler, updates with a jar that bumps the
-version and adds a command and an event, and asserts the edited source, CMake project and
-README are byte-identical while the manifest and work diff move. Existing handlers are
-`preserved`, the new ones `manual`; the update is deterministic, and a missing directory, a
-directory without the marker, a renamed plugin identifier and a missing source are refused
-without writing.
+version and adds a command and an event, and asserts every human line survives in order while
+a stub and registration are inserted at each generated marker, the inserted source compiles,
+the CMake project and README stay byte-identical, and the manifest and work diff move.
+Existing handlers are `preserved`, the new ones `inserted`; a second update is idempotent.
+It pins the fallback too: a source with a missing or duplicated marker stays byte-identical
+and the new work is `manual`. A missing directory, a directory without the manifest, a
+renamed plugin identifier and a missing source are refused without writing.
 
 `converter-catalog` builds a directory holding the same kinds of fixtures and pins all four
 statuses, the sorted nested paths, the summary counts and the text report; the `--out` file is
@@ -309,9 +320,12 @@ passes, and an invalid, missing or repeated threshold is a usage error.
 - **The scaffold is not a port.** Every command and event handler is empty; command behavior,
   scheduling, storage, configuration layout and tab completion must be written by hand. The
   porter does not attempt to translate Java.
-- **Updates do not insert new handlers.** `--from-port` preserves the source and marks new
-  commands/events `manual`; the human still adds the function and the `on_load` registration.
-  Regenerating that part safely needs a marker or a parser, not a blind rewrite.
+- **Insertion is marker-based.** Only a source with exactly one handler marker and one
+  registration marker receives stubs; an older scaffold, or one where the marker was removed
+  or duplicated, falls back to `manual` rather than guessing. Inserted code goes immediately
+  above the marker, not next to a related handler, and its body is still a TODO.
+- **Insertion is textual.** A command/event counts as already present when its quoted name or
+  ABI constant appears; that does not prove the registration is reachable or complete.
 - **The preserved-source check is textual.** A command counts as registered when its quoted
   name appears, and an event when its ABI constant appears; a renamed helper or a deliberately
   removed registration can therefore be misread. The status is a hint, not a compiler.
@@ -340,6 +354,7 @@ passes, and an invalid, missing or repeated threshold is a usage error.
 
 ## 9. Next slice
 
-1. **New-handler insertion:** `--from-port` reports commands and events that the preserved
-   source does not register as `manual`; the next increment can insert stubs for exactly those
-   at a generated marker, leaving every other line untouched.
+1. **Hosted Verified catalog:** the local `catalog` index is complete; the next increment is
+   the hosted list, its history/review process and the top-100 plugin reports from §9.3. That
+   is the remaining Phase 7 gate, not a converter-core change.
+2. **After Phase 7:** Phase 8 (Pumpkin-WASM compatibility) is the next roadmap phase.
