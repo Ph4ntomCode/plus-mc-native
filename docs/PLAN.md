@@ -948,6 +948,10 @@ file and line, while a missing file is an empty config. The example reads
 scheduler**: `schedule_async` queues a one-shot callback on the host's single
 worker thread for blocking work, `cancel` drops it while queued, and unload
 drains the queue and waits for the running callback before closing the module.
+Slice 13 appended **command permissions**: `command_level` registers a command
+with a minimum operator level (0..4) and `player_op_level` reads the same
+`ops.json` view; the host refuses a caller below the level before the handler,
+while the engine's existing operator-only command gate still runs first.
 `examples/greeter/` is the checked-in example (chat filter, join welcome and
 leave log, block-event log with `/blockguard`, item-use log with `/itemguard`,
 `/greet`, `/whereami`, `/pillar`,
@@ -972,8 +976,8 @@ player are queued, despawn is a discard and cannot remove a player, join/leave
 are non-cancelable notifications, block events cover player block-item
 placements and completed digs rather than explosions, item use covers buckets
 and flint and steel rather than the unmodelled use-on items,tracking re-pairs on the next tick, dependency names carry no version ranges,
-config is flat/read-only, async work has one worker and no timeout, no
-permissions, no runtime unload, no ABI
+config is flat/read-only, async work has one worker and no timeout, permissions
+are operator levels only, no runtime unload, no ABI
 promise until a second engine version loads a first-version plugin) are written
 in `docs/PLUGIN_API.md`.
 

@@ -1,4 +1,4 @@
-# The native plugin API (Phase 6, slices 1-12)
+# The native plugin API (Phase 6, slices 1-13)
 
 `docs/PLAN.md` §9.2 puts the native C++ plugin API first in the plugin strategy:
 a stable, versioned **C ABI** with a C++ header wrapper, so a plugin binary is
@@ -9,9 +9,9 @@ authoritative block writer, an entity listing and a by-id lookup that carry
 position, motion and facing, player-inventory accessors, entity writes
 (despawn, damage and teleport), player lifecycle events, cancelable block and
 item-use events, manifest dependency ordering, a private data directory and a
-flat config file per plugin, a tick scheduler and an off-thread async worker,
-one checked-in example plugin, and a wire test that drives all of it over the
-real protocol.
+flat config file per plugin, a tick scheduler, an off-thread async worker and
+operator levels on commands, one checked-in example plugin, and a wire test that
+drives all of it over the real protocol.
 
 What is here:
 
@@ -44,7 +44,7 @@ down.
 The startup log names the trade:
 
 ```
-plugins: loaded greeter 1.8.0 (12 commands, 7 listeners) from .../greeter.dylib
+plugins: loaded greeter 1.8.0 (13 commands, 7 listeners) from .../greeter.dylib
 plugins: enabled greeter
 plugins: [greeter] data dir: .../greeter/data
 plugins: [greeter] config: greeting=(default) heartbeat_ticks=20 debug=0
@@ -128,8 +128,18 @@ callback may call any host function, but it has no player reply handle and must
 lock any plugin state that session handlers also touch. `cancel` drops a queued
 task; a task already running cannot be interrupted. Unload drains the queue and
 waits for the running callback before `on_disable`, then closes the module, so a
-plugin is never unloaded underneath its own async code. There is one worker and
-the queue is FIFO; a long task delays the tasks behind it.
+plugin is never unloaded underneath its own async code. There is one workerand the queue is FIFO; a long task delays the tasks behind it.
+
+## Command permissions
+
+`command_level` registers a command with a minimum operator level (0..4), and
+`player_op_level` answers a name's level from the same ops.json the engine uses.
+The host checks the level on the session thread before the handler: an operator
+below it gets a permission line and the command does not run. This refines the
+engine's existing command gate rather than replacing it — when `ops.json` is
+non-empty every command is still operator-only, and the plugin levels decide
+which operators may run a given plugin command. A listed operator with no
+`level` in the file uses `op-permission-level` from `server.properties`.
 
 ## The lifecycle
 
@@ -194,6 +204,11 @@ command using that prefix alone.
 - `schedule_async(host, fn, data)` — queue one callback on the host's worker
   thread; returns an id usable with `cancel`, or 0 while unloading. See "Async
   work" above.
+- `command_level(host, name, usage, op_level, fn, data)` — register a command
+  that needs operator level 0..4; `command` is the level-0 form. The host refuses
+  a caller below the level before the handler runs. `player_op_level(host,
+  name)` answers the caller's level, or -1 when unlisted. See "Command
+  permissions" below.
 
 ### Read accessors (slice 2, appended to the table)
 
@@ -549,12 +564,14 @@ it registers a chat listener that replies and cancels, `/greet`, `/whereami`
 (the read accessors), `/pillar` (the writer), `/entities` (the listing),
 `/entget` (the by-id lookup), `/invget`+`/invset` (the inventory),
 `/entdmg`+`/enttp`+`/entdespawn` (the entity writes), `/blockguard` (the block
-policy), `/itemguard` (the item-use policy), a server-start logger, a repeating
-heartbeat whose interval comes from `heartbeat_ticks`, a join greeting from
-`greeting`, and one async task that sleeps to prove it runs off the tick thread;
-`debug` is logged on enable alongside the other two config values.
+policy), `/itemguard` (the item-use policy), `/opcmd` (a level-3 command),
+a server-start logger, a repeating heartbeat whose interval comes from
+`heartbeat_ticks`, a join greeting from `greeting`, and one async task that
+sleeps to prove it runs off the tick thread; `debug` is logged on enable
+alongside the other two config values.
 `tests/plugin_test.py` drives it over the wire and asserts each of those, plus
-the ABI-mismatch arm and the bad-`--plugins`-path arm.
+the ABI-mismatch arm, the bad-`--plugins`-path arm, and the level-2/level-4
+operator split on `/opcmd`.
 `tests/plugin_loader_test.py` is the no-client half: it starts a server,
 loads and enables the modules (the example and the original-host-table fixture),
 stops it, and asserts both unloads — so the platform loader and the host-table
@@ -605,8 +622,11 @@ finishing before the module is unloaded.
   Adding those without a per-pack client mod is the server-driven content layer
   in `docs/PLAN.md` §9.6 — a later phase, with its own asset-verification and
   sandboxing work — not something a native plugin can bolt on here.
-- **No permissions.** The `permission` field is reserved; a plugin registers a
-  command and gets every line that reaches it.
+- **Permissions are operator levels only.** A command can require level 0..4
+  from `ops.json`; there are no permission nodes, groups or per-player grants.
+  The engine's existing all-commands gate still makes every command
+  operator-only when `ops.json` is non-empty. A listed operator with no `level`
+  in the file uses `server.properties`' `op-permission-level`.
 - **Config is flat and read-only.** `config.toml` is one level of quoted
   strings, integers and booleans: no tables, arrays, nested keys or defaults
   file, and the host never writes it. A changed setting is read on the next

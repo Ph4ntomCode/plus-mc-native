@@ -92,6 +92,7 @@ Run: plugin_test.py /path/to/plusmc /path/to/greeter.so /path/to/+mc-plugin.toml
                     [/path/to/oldabi.so /path/to/oldabi.toml \
                      [/path/to/oldhost.so /path/to/oldhost.toml]]
 """
+import json
 import os
 import re
 import shutil
@@ -544,7 +545,7 @@ def main():
         # --- A-F. load, chat, command, accessors, scheduler, unload ----------
         proc, port = start(binary, data_root, ["--plugins", plugins_dir], log_path, env)
         try:
-            wait_for_log(log_path, "plugins: loaded greeter 1.8.0 (12 commands, 7 listeners)")
+            wait_for_log(log_path, "plugins: loaded greeter 1.8.0 (13 commands, 7 listeners)")
             wait_for_log(log_path, "plugins: enabled greeter")
             wait_for_log(log_path, "[greeter] enabled")
             wait_for_log(log_path, "[greeter] server started on plusmc")
@@ -1627,6 +1628,55 @@ def main():
             assert code == 0, f"the generated-world arm must stop cleanly: {log[-800:]}"
         finally:
             shutil.rmtree(world_root, ignore_errors=True)
+
+        # --- J. plugin command operator levels -------------------------------
+        # Both names are in ops.json, so the engine's existing all-commands gate
+        # lets them through; the plugin's level-3 command then distinguishes the
+        # level-2 operator from the level-4 one.
+        perm_root = tempfile.mkdtemp(prefix="plusmc-plugin-perms-")
+        try:
+            perm_config = os.path.join(perm_root, "config")
+            os.makedirs(perm_config)
+            with open(os.path.join(perm_config, "eula.txt"), "w", encoding="utf-8") as fh:
+                fh.write("eula=true\n")
+            with open(os.path.join(perm_config, "ops.json"), "w", encoding="utf-8") as fh:
+                json.dump([
+                    {"uuid": "33333333-3333-3333-3333-333333333333",
+                     "name": "OpBuilder", "level": 2, "bypassesPlayerLimit": False},
+                    {"uuid": "44444444-4444-4444-4444-444444444444",
+                     "name": "OpAdmin", "level": 4, "bypassesPlayerLimit": False},
+                ], fh, indent=2)
+            perm_plugins = write_plugin(perm_root, manifest, library)
+            perm_log = os.path.join(perm_root, "perms.log")
+            proc, port = start(binary, data_root,
+                               ["--plugins", perm_plugins, "--config-dir", perm_config],
+                               perm_log, env)
+            builder = None
+            admin = None
+            try:
+                wait_for_log(perm_log, "ops: 2 operators")
+                builder = Bot("OpBuilder", port)
+                builder.join()
+                builder.send_chat("/opcmd")
+                lines = chats(drain(builder, timeout=4.0))
+                assert any("requires operator level 3" in line for line in lines), lines
+                print("[J] a level-2 operator was denied a level-3 plugin command", flush=True)
+                admin = Bot("OpAdmin", port)
+                admin.join()
+                admin.send_chat("/opcmd")
+                lines = chats(drain(admin, timeout=4.0))
+                assert any("(opcmd) operator level 3 command ran for OpAdmin (level 4)" in line
+                           for line in lines), lines
+                print("[J] a level-4 operator ran the level-3 command", flush=True)
+            finally:
+                if builder is not None:
+                    builder.close()
+                if admin is not None:
+                    admin.close()
+                code, log = stop(proc, perm_log)
+            assert code == 0, f"the permissions arm must stop cleanly: {log[-800:]}"
+        finally:
+            shutil.rmtree(perm_root, ignore_errors=True)
 
         print("\nPASS: plugin API (load, chat, command, accessors, entities, lookup, "
               "inventory, entity writes, old ABI, host table prefix, player lifecycle, "

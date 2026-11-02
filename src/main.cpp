@@ -1054,6 +1054,26 @@ int main(int argc, char** argv) {
     logging::info("whitelist: enabled (", settings.whitelist.size(), " entries)");
   if (settings.require_op_for_commands)
     logging::info("ops: ", settings.ops.size(), " operators (gameplay commands are op-only)");
+  // The plugin API reads the same ops list: a listed operator with no explicit
+  // level gets server.properties' default, and an unlisted name answers -1.
+  mc::plugins::host().set_op_levels(
+      [ops = settings.ops, fallback = settings.op_permission_level](const std::string& name) {
+        for (const auto& entry : ops) {
+          if (entry.name.size() != name.size())
+            continue;
+          bool same = true;
+          for (std::size_t i = 0; i < name.size(); ++i) {
+            if (std::tolower(static_cast<unsigned char>(entry.name[i])) !=
+                std::tolower(static_cast<unsigned char>(name[i]))) {
+              same = false;
+              break;
+            }
+          }
+          if (same)
+            return entry.level > 0 ? entry.level : fallback;
+        }
+        return -1;
+      });
 
   settings.client_config = mc::server::load_client_config(cfg.data_root.string());
   if (!settings.client_config.ok())

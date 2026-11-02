@@ -142,6 +142,11 @@ using InventoryReader = std::function<int(const std::string& player, int slot, I
 using InventoryWriter =
     std::function<int(const std::string& player, int slot, const std::string& item, int count)>;
 
+// The engine's ops.json view: a player name (case-insensitive) answers their
+// operator level, or -1 when they are not listed. Unset makes every plugin
+// command level 0 and `player_op_level` answer -1.
+using OpLevelLookup = std::function<int(const std::string& player)>;
+
 class Host {
 public:
   // Defined in plugin_host.cpp. Public only so the C callback thunks (which
@@ -232,6 +237,11 @@ public:
   // `inventory_set`. Unset means reads answer -1 and writes
   // `PMC_INVENTORY_NO_PLAYER`; a host with no engine has no player to address.
   void set_inventory(InventoryReader read, InventoryWriter write);
+
+  // Wire the engine's ops.json view into `command_level` and
+  // `player_op_level`. Unset leaves every command at level 0 and answers -1; a
+  // command whose level is above the caller's is refused before its handler.
+  void set_op_levels(OpLevelLookup levels);
 
 private:
   std::unique_ptr<Impl> impl_;

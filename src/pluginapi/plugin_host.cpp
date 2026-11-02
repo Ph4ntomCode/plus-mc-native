@@ -120,6 +120,7 @@ struct Listener {
 struct Command {
   std::string name;
   std::string usage;
+  int op_level = 0;
   pmc_command_fn fn = nullptr;
   void* data = nullptr;
   LoadedPlugin* owner = nullptr;
@@ -515,6 +516,7 @@ struct Host::Impl {
   EntityTeleporter entity_teleport;
   InventoryReader inventory_read;
   InventoryWriter inventory_write;
+  OpLevelLookup op_level;
   // Only non-null while a lifecycle callback runs. Atomic because a handler on
   // a session thread may call the host table concurrently with on_enable.
   std::atomic<LoadedPlugin*> current{nullptr};
@@ -584,7 +586,8 @@ int api_on(void* host, uint32_t event_type, pmc_event_fn fn, void* data) {
   return 0;
 }
 
-int api_command(void* host, const char* name, const char* usage, pmc_command_fn fn, void* data) {
+int api_command_level(void* host, const char* name, const char* usage, int op_level,
+                      pmc_command_fn fn, void* data) {
   Host::Impl& impl = impl_of(host);
   if (fn == nullptr || name == nullptr || *name == '\0') {
     mc::log::warn("plugins: [", current_name(), "] command registration with no name or callback");
@@ -597,6 +600,11 @@ int api_command(void* host, const char* name, const char* usage, pmc_command_fn 
     c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
   if (command.empty() || command.find(' ') != std::string::npos) {
     mc::log::warn("plugins: [", current_name(), "] invalid command name '", name, "'");
+    return -1;
+  }
+  if (op_level < 0 || op_level > 4) {
+    mc::log::warn("plugins: [", current_name(), "] command '", command,
+                  "' needs an operator level between 0 and 4, got ", op_level);
     return -1;
   }
   LoadedPlugin* const owner = impl.current.load();
@@ -613,8 +621,13 @@ int api_command(void* host, const char* name, const char* usage, pmc_command_fn 
       return -1;
     }
   }
-  impl.commands.push_back(Command{command, usage != nullptr ? usage : "", fn, data, owner});
+  impl.commands.push_back(
+      Command{command, usage != nullptr ? usage : "", op_level, fn, data, owner});
   return 0;
+}
+
+int api_command(void* host, const char* name, const char* usage, pmc_command_fn fn, void* data) {
+  return api_command_level(host, name, usage, 0, fn, data);
 }
 
 void api_reply(void* host, pmc_reply* reply, const char* message) {
@@ -689,6 +702,25 @@ int api_cancel(void* host, uint64_t task_id) {
     }
   }
   return -1;
+}
+
+int api_player_op_level(void* host, const char* name) {
+  if (host == nullptr || name == nullptr)
+    return -1;
+  OpLevelLookup lookup;
+  {
+    Host::Impl& impl = impl_of(host);
+    std::lock_guard<std::mutex> lock(impl.mutex);
+    lookup = impl.op_level;
+  }
+  if (!lookup)
+    return -1;
+  try {
+    return lookup(name);
+  } catch (...) {
+    mc::log::error("plugins: [", current_name(), "] operator lookup threw");
+    return -1;
+  }
 }
 
 uint64_t api_tick_count(void* host) {
@@ -1369,6 +1401,8 @@ Host::Host() : impl_(new Impl()) {
   impl_->api.config_int = &api_config_int;
   impl_->api.config_bool = &api_config_bool;
   impl_->api.schedule_async = &api_schedule_async;
+  impl_->api.command_level = &api_command_level;
+  impl_->api.player_op_level = &api_player_op_level;
 }
 
 void Host::set_accessors(PlayerLookup player, BlockLookup block) {
@@ -1404,6 +1438,11 @@ void Host::set_inventory(InventoryReader read, InventoryWriter write) {
   std::lock_guard<std::mutex> lock(impl_->mutex);
   impl_->inventory_read = std::move(read);
   impl_->inventory_write = std::move(write);
+}
+
+void Host::set_op_levels(OpLevelLookup levels) {
+  std::lock_guard<std::mutex> lock(impl_->mutex);
+  impl_->op_level = std::move(levels);
 }
 
 Host::~Host() {
@@ -1727,6 +1766,29 @@ bool Host::dispatch_command(const std::string& player, const std::vector<std::st
   }
   if (found.fn == nullptr)
     return false;
+  if (found.op_level > 0) {
+    OpLevelLookup lookup;
+    {
+      std::lock_guard<std::mutex> lock(impl_->mutex);
+      lookup = impl_->op_level;
+    }
+    int level = 0;
+    if (lookup) {
+      try {
+        level = lookup(player);
+      } catch (...) {
+        level = 0;
+      }
+    }
+    if (level < found.op_level) {
+      if (reply)
+        reply("You do not have permission to use /" + name + " (requires operator level " +
+              std::to_string(found.op_level) + ").");
+      mc::log::info("plugins: ", player, " denied /", name, " (operator level ", level, " < ",
+                    found.op_level, ")");
+      return true;
+    }
+  }
   std::vector<const char*> argv;
   argv.reserve(tokens.size());
   for (const std::string& token : tokens)

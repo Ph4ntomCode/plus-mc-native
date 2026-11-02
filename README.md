@@ -408,8 +408,8 @@ scale, vanilla fidelity, and plugin compatibility, the way PumpkinMC is in Rust 
 > sends the authoritative position sync), manifest `depends` ordering (a
 > dependency is enabled first and disabled last), a host-created private data
 > directory per plugin, typed reads of that directory's `config.toml`, and a
-> single-worker async scheduler whose queued work is drained before unload — with
-> the checked-in example plugin
+> single-worker async scheduler whose queued work is drained before unload, and
+> operator-level checks on plugin commands — with the checked-in example plugin
 > (`examples/greeter`) driven end to end over the wire by
 > `ctest -R plugin-load`, including readback of a real `--worldgen` column, the
 > two `block_update` packets a plugin write produces, a listed mob, the

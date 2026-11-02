@@ -684,6 +684,21 @@ void on_invset_command(void* data, pmc_command* command) {
     greeter.api->reply(greeter.api->host, command->reply, line);
 }
 
+// /opcmd requires operator level 3. The host refuses it before this handler for
+// a lower-level operator, then answers with a plain denial line.
+void on_op_command(void* data, pmc_command* command) {
+  auto& greeter = *static_cast<Greeter*>(data);
+  int level = -1;
+  if (greeter.api->player_op_level != nullptr && command->player != nullptr)
+    level = greeter.api->player_op_level(greeter.api->host, command->player);
+  if (command->reply != nullptr && greeter.api->reply != nullptr) {
+    const std::string line = std::string("(opcmd) operator level 3 command ran for ") +
+                             (command->player != nullptr ? command->player : "?") + " (level " +
+                             std::to_string(level) + ")";
+    greeter.api->reply(greeter.api->host, command->reply, line.c_str());
+  }
+}
+
 void on_heartbeat(void* data) {
   auto& greeter = *static_cast<Greeter*>(data);
   const std::string text =
@@ -754,6 +769,8 @@ int plugin_load(const pmc_host_api* api, void** plugin_data) {
                    greeter) != 0 ||
       api->command(api->host, "enttp", "/enttp <entity id> <x> <y> <z>", &on_enttp_command,
                    greeter) != 0 ||
+      api->command_level == nullptr ||
+      api->command_level(api->host, "opcmd", "/opcmd", 3, &on_op_command, greeter) != 0 ||
       api->command(api->host, "entdespawn", "/entdespawn <entity id>", &on_entdespawn_command,
                    greeter) != 0) {
     delete greeter;

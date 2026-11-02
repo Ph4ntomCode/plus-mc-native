@@ -503,6 +503,18 @@ typedef struct pmc_host_api {
   // interrupted. Unload waits for queued and running async work, so a plugin is
   // never closed underneath its own callback.
   uint64_t (*schedule_async)(void* host, pmc_task_fn fn, void* data);
+
+  // ---- command permissions (ABI 1, appended) ------------------------------
+  // Register a command that requires at least `op_level` (0..4). Level 0 is
+  // every player; 1..4 follow the server's operator levels. A server with a
+  // non-empty ops.json already restricts commands to operators, so these
+  // levels refine which operators may run a plugin command. Returns 0 on
+  // success, -1 for an invalid level or an already-taken name.
+  int (*command_level)(void* host, const char* name, const char* usage, int op_level,
+                       pmc_command_fn fn, void* data);
+  // The player's operator level (0..4), or -1 when the name is not a listed
+  // operator or the host has no ops lookup. A read: it does not change access.
+  int (*player_op_level)(void* host, const char* name);
 } pmc_host_api;
 
 // What a plugin exports. Fill this in and export `pmc_plugin_entry`; the host
