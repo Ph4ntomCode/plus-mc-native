@@ -511,7 +511,8 @@ What a converter *can* do — and what we will build:
    turning "porting a plugin" from weeks to hours for well-behaved plugins.
 4. **Registry:** a public **compatibility catalog** ("+MC Verified") of popular plugins with
    their score, tested version, and port status — the thing server owners will actually check
-   before switching.
+   before switching. The local index is `plusmc-convert catalog`; the hosted list, its history
+   and its review process are future work.
 
 The converter is also the natural place to implement the user-facing idea of "a plugin that
 makes Paper plugins work": it runs as a CLI **and** as an in-server module.
@@ -1076,8 +1077,14 @@ gap the human still has to finish. It refuses a non-empty output directory and
 a JAR with no manifest. `ctest -R converter-port` compiles the scaffold against
 the real `plugin.h` with the engine's compiler (`-Wall -Wextra -Werror`) and
 builds it through the generated CMake project, then pins the work diff, the
-deterministic output and every refusal. Tracker: `docs/PHASE7.md`. The catalog
-remains.
+deterministic output and every refusal. Slice 4 is the **catalog**: `plusmc-convert
+catalog <dir> [--out index.json] [--json]` indexes every jar under a directory
+from the same analyzer and mapper — score, declared api-version, coverage and a
+portable/partial/refused/unreadable status — into a deterministic, schema-versioned
+JSON file; a jar that cannot be read is a listed entry with a null score, not a
+failed scan. `ctest -R converter-catalog` pins all four statuses, the summary,
+the text report, determinism and every refusal. Tracker: `docs/PHASE7.md`. Next
+is descriptor-aware mapping.
 
 
 **The crowded write path no longer has a global lock.** §8's 118.9 ms at 200

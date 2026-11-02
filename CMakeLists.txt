@@ -97,7 +97,8 @@ add_library(plusmc-converter STATIC
   src/converter/class_scan.cpp
   src/converter/jar_scan.cpp
   src/converter/api_map.cpp
-  src/converter/porter.cpp)
+  src/converter/porter.cpp
+  src/converter/catalog.cpp)
 target_include_directories(plusmc-converter PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(plusmc-converter PUBLIC plusmc-modapi)
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
@@ -1327,6 +1328,15 @@ if(BUILD_TESTING)
                   ${CMAKE_CURRENT_SOURCE_DIR}
                   ${CMAKE_COMMAND})
         set_tests_properties(converter-port PROPERTIES LABELS "static")
+      endif()
+      # Phase 7 slice 4: the catalog index. Same generated fixtures; the test
+      # pins the status of every kind of jar and the index file.
+      if(TARGET plusmc-convert)
+        add_test(NAME converter-catalog
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/converter_catalog_test.py
+                  $<TARGET_FILE:plusmc-convert>)
+        set_tests_properties(converter-catalog PROPERTIES LABELS "static")
       endif()
       # Login Plugin Request/Response needs no client-config assets.
       add_test(NAME login-plugin

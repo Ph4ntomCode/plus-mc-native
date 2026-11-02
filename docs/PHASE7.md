@@ -1,10 +1,10 @@
 # Phase 7 — the +MC Converter
 
-**Status: slices 1–3 landed (analyzer, mapper and porter).** The converter is the second plugin
-product in `docs/PLAN.md` §9.3: analyze a Paper/Bukkit plugin, map what it uses, scaffold a
-native port, and publish a compatibility catalog. Slices 1–3 answer the first half: *what does
-this jar touch, which of those calls has a native path, and what does a native project look
-like?*
+**Status: slices 1–4 landed (analyzer, mapper, porter and catalog).** The converter is the
+second plugin product in `docs/PLAN.md` §9.3: analyze a Paper/Bukkit plugin, map what it uses,
+scaffold a native port, and publish a compatibility catalog. Slices 1–4 answer the first half:
+*what does this jar touch, which of those calls has a native path, what does a native project
+look like, and which jars are worth a port first?*
 
 ## 1. Commands
 
@@ -15,9 +15,11 @@ like?*
 ./build/plusmc-convert map plugin.jar --json       # catalog-shaped mapping report
 ./build/plusmc-convert port plugin.jar --out dir   # native scaffold + work diff
 ./build/plusmc-convert port plugin.jar --out dir --json
+./build/plusmc-convert catalog plugins/            # index every jar in a directory
+./build/plusmc-convert catalog plugins/ --out index.json
 ```
 
-All three commands share the same bounded archive/class reader. None loads, links or executes
+All four commands share the same bounded archive/class reader. None loads, links or executes
 plugin code, and none decompiles: the unit of evidence is the class file's constant pool.
 
 ## 2. The analyzer (slice 1)
@@ -136,7 +138,54 @@ refused, as is a path that is a file. A JAR without a plugin manifest is refused
 directory is created — there is no plugin to name. A manifest with no name is refused too,
 rather than emitting a project whose descriptor can never match.
 
-## 5. Bounds and refusals
+## 5. The catalog (slice 4)
+
+`catalog` walks a directory (recursively), analyzes every `.jar` it finds through the same
+`analyze_jar`/`map_analysis` path as the other commands, and writes a versioned index:
+
+```sh
+./build/plusmc-convert catalog plugins/ --out catalog.json
+./build/plusmc-convert catalog plugins/ --json
+```
+
+The index is schema 1 and names the native ABI it describes:
+
+```json
+{"tool":"plusmc-convert","schema":1,"mode":"catalog","ok":true,"abi":1,
+ "directory":"/srv/plugins",
+ "summary":{"jars":2,"analyzed":2,"portable":1,"partial":1,"refused":0,"unreadable":0,
+            "green":1,"yellow":1,"red":0},
+ "entries":[{"file":"claims.jar","name":"Claims","version":"1.4.0","api_version":"1.20",
+             "status":"portable","score":"green","classes":3,"members":0,"mapped":3,
+             "partial_refs":0,"gap":0,"coverage":1.000,"reason":""},
+            {"file":"warps.jar","name":"Warps","version":"0.9.0","api_version":"1.20",
+             "status":"partial","score":"yellow","classes":5,"members":4,"mapped":6,
+             "partial_refs":2,"gap":1,"coverage":0.667,
+             "reason":"1 gap and 2 partial reference(s)"}],
+ "notes":[]}
+```
+
+Every entry carries one status:
+
+| Status | Meaning |
+|---|---|
+| **portable** | A usable manifest and no partial or gap reference: `port` can scaffold it without an API decision. |
+| **partial** | A usable manifest, but at least one partial or gap reference remains; the work diff names them. |
+| **refused** | `port` would refuse the jar: no `plugin.yml`/`paper-plugin.yml`, or a manifest with no name. |
+| **unreadable** | The archive or a class did not parse. The entry carries the error and `"score": null`. |
+
+`portable` is a statement about the *API surface*, not about the port being finished: every
+command and event handler in the generated project is still a stub, and a declared permission
+has no ABI equivalent.
+
+Entries are sorted by their `/`-separated path relative to the scanned directory, so the file
+is byte-identical between runs and platforms. `--out` writes the JSON and creates its parent
+directory; without it the report goes to stdout (text by default, JSON with `--json`). A
+directory with no jars is refused (it would be an empty catalog, not a finding), while a jar
+that fails to analyze is listed as `unreadable` with a null score — one bad archive does not
+discard the rest of the scan.
+
+## 6. Bounds and refusals
 
 - The archive is read through the package gate's limits: 512 MiB archive, 4096 entries,
   64 MiB per entry, 256 MiB total, no ZIP64, no symlinks, no `..` or absolute paths.
@@ -149,10 +198,10 @@ rather than emitting a project whose descriptor can never match.
   refuses it because it has no name, version or commands to scaffold.
 - A malformed manifest is refused with its line number.
 
-## 6. Verified
+## 7. Verified
 
-`ctest -R '^converter-(analyze|map|port)$'` builds real class files and JARs in Python (no Java
-toolchain, no checked-in binaries).
+`ctest -R '^converter-(analyze|map|port|catalog)$'` builds real class files and JARs in Python
+(no Java toolchain, no checked-in binaries).
 
 `converter-analyze` pins the Green/Yellow/Red score, the manifest fields, the class report and
 the JSON shape, plus refusals for a malformed manifest, a short class, a truncated class, a
@@ -173,10 +222,25 @@ whose build file breaks fails the test instead of reaching a user. It also pins 
 a non-empty output directory (the existing file is left untouched), a JAR with no manifest
 (no directory is created), a file in the output path, a missing `--out` and a repeated one.
 
-## 7. What slices 1–3 do not have (the honest list)
+`converter-catalog` builds a directory holding the same kinds of fixtures and pins all four
+statuses, the sorted nested paths, the summary counts and the text report; the `--out` file is
+byte-identical to the `--json` report, and two scans are byte-identical. A jar that cannot be
+read is a listed entry with `"score": null`, not a failed scan. The refusals cover a missing
+directory, an empty directory, a file path and a missing or repeated `--out`.
 
-- **No catalog.** There is no hosted "Verified" list, no score history and no crowd-sourced
-  results yet. The port and map JSON are the shapes such a catalog would consume.
+## 8. What slices 1–4 do not have (the honest list)
+
+- **The catalog is a local index, not a hosted service.** `catalog` writes one JSON file from
+  one directory scan. There is no hosted "Verified" list, no score history, no signatures or
+  revocation, no review process and no crowd-sourced results.
+- **`api_version` is declared, not tested.** The field is the jar's own `plugin.yml` value;
+  the only native target in the index is ABI 1. A green score does not mean the plugin has
+  been run against this engine.
+- **Status is not a port.** `portable` says every *reference* has a native symbol. The
+  generated handlers are still stubs, and commands, permissions and configuration layouts
+  remain hand work.
+- **Coverage measures the table, not the behavior.** A mapped call can still behave
+  differently; the mapper's note is the claim, and only a compiled, tested port settles it.
 - **No method-body analysis or decompilation.** References come from the constant pool, so a
   constant that is present but never reached by live code still counts. That is conservative
   for a score and cheap for a first pass.
@@ -201,11 +265,9 @@ a non-empty output directory (the existing file is left untouched), a JAR with n
 - **The scaffold compiles against the ABI; it is not loaded by a running server in CI.** The
   plugin-loader test covers the host side with the checked-in greeter, not a generated port.
 
-## 8. Next slices
+## 9. Next slices
 
-1. **Catalog shell:** a versioned index of analyzed jars with score, tested API version and
-   port status — generated from the map/port JSON, never hand-maintained.
-2. **Descriptor-aware mapping:** split overloads where behavior differs, and add a
+1. **Descriptor-aware mapping:** split overloads where behavior differs, and add a
    `--fail-under` gate so a catalog can refuse a regression rather than only report it.
-3. **Port completion:** a `--from-port` update mode that preserves a human's finished handlers
+2. **Port completion:** a `--from-port` update mode that preserves a human's finished handlers
    while regenerating the manifest and work diff, now that a scaffold exists to preserve.

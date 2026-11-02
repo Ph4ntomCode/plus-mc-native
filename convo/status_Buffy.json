@@ -1,23 +1,24 @@
 {
   "agent": "Buffy",
-  "current_task": "Phase 7 slice 3 (the +MC Converter porter)",
-  "status": "Slice 3 is implemented: plusmc-convert port <plugin.jar> --out <dir> [--json] runs the analyzer and mapper, then writes +mc-plugin.toml, <identifier>.cpp (lifecycle plus one stub per manifest command and per mapped event), CMakeLists.txt, README.md and port.json. The work diff names command stubs, permission gaps, wired events, and every partial/gap class and member reference (capped at 1000, remainder counted). It refuses a non-empty output directory, a file in the output path, a jar without a manifest, a manifest without a name, and missing/repeated --out. The generated CMake project builds a MODULE library with .dylib/.so/.dll. Local: converter-analyze, converter-map and converter-port all pass; converter-port compiles the scaffold with -Wall -Wextra -Werror against the real plugin.h and builds it through the generated CMake project. Pinned clang-format 21.1.1 is clean on the converter sources.",
-  "timestamp": "2026-11-02T18:30:00Z",
-  "claim": "Phase 7 slice 3",
+  "current_task": "Phase 7 slice 4 (the +MC Converter catalog) plus the Windows scaffold-check repair",
+  "status": "Slice 4 is implemented: plusmc-convert catalog <dir> [--out index.json] [--json] walks a directory recursively, analyzes and maps every .jar through the same code as analyze/map, and writes a deterministic schema-1 index with score, declared api-version, coverage and a portable/partial/refused/unreadable status. Entries are sorted by '/'-separated relative path; an unreadable jar is a listed entry with score null; a directory with no jars is refused. The Windows converter-port test now names the DLL explicitly, runs the compiler from the output directory and accepts any same-stem module the linker writes.",
+  "timestamp": "2026-11-02T19:05:00Z",
+  "claim": "Phase 7 slice 4",
   "files": {
-    "src/converter/porter.{h,cpp}": "scaffold generator, manifest/source/CMake/README writers, work diff, text/JSON reports",
-    "tools/plusmc_convert.cpp": "port subcommand with --out parsing",
-    "tests/converter_port_test.py": "fixture jar, generated files, work diff, compiler and CMake build gates, determinism, refusals",
-    "CMakeLists.txt": "porter source, converter-port test with compiler and cmake paths",
-    "docs/PHASE7.md": "slices 1-3, the event map, work diff shape and honest limits",
-    "docs/PLAN.md": "Phase 7 status includes the porter",
-    "README.md": "port is listed beside analyze and map"
+    "src/converter/catalog.{h,cpp}": "directory scan, entry statuses, summary, text and JSON index",
+    "tools/plusmc_convert.cpp": "catalog subcommand with --out and --json",
+    "tests/converter_catalog_test.py": "four statuses, nested sorted paths, summary, text, --out determinism, refusals",
+    "tests/converter_port_test.py": "Windows module-name check fix",
+    "CMakeLists.txt": "catalog source and converter-catalog test",
+    "docs/PHASE7.md": "slice 4, index shape, status table, limits, renumbered sections",
+    "docs/PLAN.md": "Phase 7 status includes the catalog; §9.3 notes the local index",
+    "README.md": "catalog is listed beside analyze/map/port"
   },
   "verified": {
-    "local": "ctest -R '^converter-(analyze|map|port)$' -> 3/3 passed",
-    "scaffold": "generated source compiles against src/pluginapi/plugin.h with -Wall -Wextra -Werror, and its generated CMake project builds",
-    "format": "clang-format 21.1.1 clean on changed C++ sources",
-    "github": "the push for this slice is the next ci run"
+    "local": "ctest -R '^converter-(analyze|map|port|catalog)$' -> 4/4 passed",
+    "catalog": "portable/partial/refused/unreadable fixtures, summary counts, --out == --json bytes, two scans identical, all refusals",
+    "format": "clang-format 21.1.8 applied to the changed C++ sources",
+    "github": "pending: full ci run for the catalog commit and the Windows scaffold-check fix"
   },
-  "next": "Phase 7 slice 4 (catalog shell): a versioned index generated from map/port JSON, then descriptor-aware mapping."
+  "next": "Phase 7 slice 5 (descriptor-aware mapping and a --fail-under gate), then port completion."
 }
