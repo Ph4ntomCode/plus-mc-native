@@ -22,6 +22,9 @@ namespace mc::converter {
 struct PortOptions {
   std::filesystem::path package;
   std::filesystem::path out_dir;
+  // Update an existing port in place: rewrite the manifest and work diff but
+  // preserve the human-owned source, CMake project and README.
+  bool from_port = false;
 };
 
 // One line of the port diff. `kind` is command, event, permission, reference
@@ -43,6 +46,10 @@ struct PortReport {
   std::string plugin_version;
   std::string identifier;
   std::string out_dir;
+  bool from_port = false;
+  // Files left untouched by an update (the source, plus CMake/README when
+  // present). Empty for a fresh scaffold.
+  std::vector<std::string> preserved;
   Score score = Score::Red;
   std::vector<std::string> files;
   std::size_t commands = 0;

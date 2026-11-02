@@ -1089,8 +1089,13 @@ the text report, determinism and every refusal. Slice 5 makes the mapper
 prints the descriptor, and `map`/`catalog` accept `--fail-under <percent>`. The
 catalog gate writes the index first and then exits 1 on the first portable or
 partial entry below the floor, so CI keeps the artifact and still fails the
-build. `ctest -R 'converter-(map|catalog)'` pins both. Tracker:
-`docs/PHASE7.md`. Next is port completion (`--from-port`).
+build. `ctest -R 'converter-(map|catalog)'` pins both. Slice 6 adds
+`--from-port`: it re-analyzes a newer jar, rewrites only `+mc-plugin.toml` and
+`port.json`, and preserves the human's source, CMake project and README
+byte-for-byte; commands/events no longer registered in the preserved source are
+`manual` work items, and a changed identifier is refused before anything is
+written. `ctest -R converter-port` pins the update and its refusals. Tracker:
+`docs/PHASE7.md`. Next is new-handler insertion.
 
 
 **The crowded write path no longer has a global lock.** §8's 118.9 ms at 200

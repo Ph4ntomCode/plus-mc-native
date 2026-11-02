@@ -27,7 +27,7 @@ void usage() {
   std::cout << "usage:\n"
             << "  plusmc-convert analyze <plugin.jar> [--json]\n"
             << "  plusmc-convert map <plugin.jar> [--json] [--fail-under <percent>]\n"
-            << "  plusmc-convert port <plugin.jar> --out <directory> [--json]\n"
+            << "  plusmc-convert port <plugin.jar> --out <directory> [--json] [--from-port]\n"
             << "  plusmc-convert catalog <directory> [--out <index.json>] [--json]\n"
             << "                     [--fail-under <percent>]\n";
 }
@@ -113,12 +113,14 @@ bool parse_target(int argc, char** argv, std::string* package, bool* json, unsig
 // `port` adds the required output directory. It accepts both `--out dir` and
 // `--out=dir`, and refuses a missing or repeated option rather than guessing a
 // destination for generated files.
-bool parse_port(int argc, char** argv, std::string* package, std::filesystem::path* out,
-                bool* json) {
+bool parse_port(int argc, char** argv, std::string* package, std::filesystem::path* out, bool* json,
+                bool* from_port) {
   for (int i = 2; i < argc; ++i) {
     const std::string argument = argv[i];
     if (argument == "--json") {
       *json = true;
+    } else if (argument == "--from-port") {
+      *from_port = true;
     } else if (argument == "--help" || argument == "-h") {
       usage();
       return false;
@@ -284,11 +286,13 @@ int main(int argc, char** argv) {
     std::string package;
     std::filesystem::path out;
     bool json = false;
-    if (!parse_port(argc, argv, &package, &out, &json))
+    bool from_port = false;
+    if (!parse_port(argc, argv, &package, &out, &json, &from_port))
       return 2;
     mc::converter::PortOptions options;
     options.package = package;
     options.out_dir = out;
+    options.from_port = from_port;
     const mc::converter::PortReport report = mc::converter::port_jar(options);
     std::cout << (json ? mc::converter::port_report_json(report)
                        : mc::converter::port_report_text(report));

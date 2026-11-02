@@ -1,24 +1,23 @@
 {
   "agent": "Buffy",
-  "current_task": "Phase 7 slice 5 (descriptor-aware mapping and the --fail-under gate)",
-  "status": "Slice 5 is implemented: member mapping checks an exact-descriptor table before the owner+name entry, so CommandSender/Player sendMessage(String[]) is partial (one reply per line) while sendMessage(String) stays mapped; the map text report prints method descriptors and field descriptors. map and catalog accept --fail-under <0..100>: the report/index is written first, then the command exits 1 when the coverage floor is missed (catalog checks every portable/partial entry). Invalid, missing or repeated thresholds are usage errors, and analyze rejects the option.",
-  "timestamp": "2026-11-02T19:50:00Z",
-  "claim": "Phase 7 slice 5",
+  "current_task": "Phase 7 slice 6 (port completion: --from-port)",
+  "status": "Slice 6 is implemented: plusmc-convert port <jar> --out <dir> --from-port updates an existing port in place. It requires an existing +mc-plugin.toml and the source named by its library, refuses a changed plugin identifier, reads the preserved source, and rewrites only +mc-plugin.toml and port.json; the source, CMakeLists.txt and README.md are left byte-identical. Work items for commands/events still registered in the preserved source are 'preserved'; commands/events the updated jar adds are 'manual' with an instruction to wire them by hand. The update is deterministic and the text/JSON reports carry from_port/preserved.",
+  "timestamp": "2026-11-02T20:55:00Z",
+  "claim": "Phase 7 slice 6",
   "files": {
-    "src/converter/api_map.{h,cpp}": "exact-descriptor overload table, public coverage counters, descriptor in map text",
-    "tools/plusmc_convert.cpp": "shared percentage parser, --fail-under on map and catalog",
-    "tests/converter_map_test.py": "overload split and gate (pass, fail, invalid, missing, repeated, analyze refusal)",
-    "tests/converter_catalog_test.py": "catalog gate writes the index before failing; 0 passes; usage refusals",
-    "docs/PHASE7.md": "slice 5, overload table and gate semantics",
-    "docs/PLAN.md": "Phase 7 status includes descriptor-aware mapping and the gate",
-    "README.md": "converter bullet names the coverage gate"
+    "src/converter/porter.{h,cpp}": "from_port option, manifest library reader, preserved-source checks, update write path",
+    "tools/plusmc_convert.cpp": "port --from-port parsing",
+    "tests/converter_port_test.py": "human-edit preservation, version/command/event update, deterministic update, missing dir/marker/source and identifier refusals",
+    "docs/PHASE7.md": "slice 6 update contract and honest limits",
+    "docs/PLAN.md": "Phase 7 status includes --from-port",
+    "README.md": "converter bullet names update mode"
   },
   "verified": {
     "local": "ctest -R '^converter-(analyze|map|port|catalog)$' -> 4/4 passed",
-    "overloads": "map text/JSON show sendMessage(String) mapped and sendMessage(String[]) partial",
-    "gate": "map 86% passes at 86 and exits 1 at 87; catalog 100% floor fails on the partial jar after writing the index",
+    "update": "edited handler survives; manifest 2.0.0 and port.json move; new /wave command and PlayerQuitEvent are manual; CMake/README bytes unchanged; two updates identical",
+    "refusals": "missing directory, directory without +mc-plugin.toml, changed identifier (no manifest write) and missing source all exit 1",
     "format": "pinned clang-format 21.1.1 applied to the changed C++ sources",
     "github": "pending: full ci run for this slice"
   },
-  "next": "Phase 7 slice 6 (port completion: --from-port); the catalog can then be gated over a real corpus."
+  "next": "Phase 7 slice 7 (new-handler insertion for --from-port at a generated marker), then catalog hosting/history."
 }

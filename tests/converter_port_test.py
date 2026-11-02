@@ -49,6 +49,24 @@ permissions:
     default: true
 """
 
+UPDATED_MANIFEST = """name: Example Port
+version: 2.0.0
+main: com.example.Plugin
+api-version: '1.20'
+author: Tester
+description: Says "hi"
+commands:
+  greet:
+    description: Say hi
+  help:
+    description: Help
+  wave:
+    description: Wave
+permissions:
+  example.greet:
+    default: true
+"""
+
 
 def run(cli, args, expect=0):
     proc = subprocess.run(
@@ -163,7 +181,7 @@ def build_with_cmake(cmake, source_root, project_dir):
     return modules[0]
 
 
-def fixture_jar(path):
+def fixture_jar(path, manifest=MANIFEST, extra_classes=()):
     plugin = converter_test.class_bytes(
         "com/example/Plugin",
         super_name="org/bukkit/plugin/java/JavaPlugin",
@@ -173,6 +191,7 @@ def fixture_jar(path):
             "org/bukkit/event/player/AsyncPlayerChatEvent",
             "org/bukkit/World",
             "org/bukkit/inventory/Inventory",
+            *extra_classes,
         ],
         methods=[
             (
@@ -188,7 +207,7 @@ def fixture_jar(path):
         ],
     )
     return converter_test.make_jar(
-        path, {"com/example/Plugin.class": plugin}, MANIFEST
+        path, {"com/example/Plugin.class": plugin}, manifest
     )
 
 
@@ -298,6 +317,106 @@ def main():
         for name in ("+mc-plugin.toml", "example_port.cpp", "CMakeLists.txt", "README.md"):
             assert (out / name).read_bytes() == (second / name).read_bytes(), name
         print("PASS deterministic output")
+
+        # `--from-port` updates the derived files without touching a human's
+        # source, CMake or README; handlers new since the scaffold become
+        # manual work items instead of silently claiming a stub exists.
+        source_path = out / "example_port.cpp"
+        original_source = source_path.read_text()
+        edited = original_source.replace(
+            '"/greet is not implemented yet (port scaffold)"',
+            '"human wrote this handler"',
+        )
+        assert edited != original_source, "the fixture response text moved"
+        source_path.write_text(edited)
+        cmake_before = (out / "CMakeLists.txt").read_bytes()
+        readme_before = (out / "README.md").read_bytes()
+
+        updated = fixture_jar(
+            root / "updated.jar",
+            UPDATED_MANIFEST,
+            ["org/bukkit/event/player/PlayerQuitEvent"],
+        )
+        text = run(cli, ["port", updated, "--out", out, "--from-port"]).stdout
+        assert "plugin: Example Port 2.0.0 (example_port)" in text, text
+        assert (
+            "update: rewrote +mc-plugin.toml and port.json; preserved example_port.cpp" in text
+        ), text
+        assert "commands: 3 declared, permissions: 1, events: 3" in text, text
+        assert "command  greet [preserved]" in text, text
+        assert "command  wave [manual]" in text, text
+        assert "event  org/bukkit/event/player/PlayerQuitEvent [manual]" in text, text
+        assert source_path.read_text() == edited, "the human source was overwritten"
+        assert (out / "CMakeLists.txt").read_bytes() == cmake_before
+        assert (out / "README.md").read_bytes() == readme_before
+        manifest = (out / "+mc-plugin.toml").read_text()
+        assert 'version = "2.0.0"' in manifest, manifest
+        print("PASS --from-port preserves the source and derived files")
+
+        report = json.loads((out / "port.json").read_text())
+        assert report["from_port"] is True, report
+        assert "example_port.cpp" in report["preserved"], report
+        assert report["plugin"]["version"] == "2.0.0", report
+        assert report["summary"]["commands"] == 3, report
+        work = report["work"]
+        greet = next(
+            item for item in work if item["kind"] == "command" and item["reference"] == "greet"
+        )
+        assert greet["status"] == "preserved", greet
+        wave = next(
+            item for item in work if item["kind"] == "command" and item["reference"] == "wave"
+        )
+        assert wave["status"] == "manual", wave
+        quit_event = next(
+            item
+            for item in work
+            if item["kind"] == "event" and "PlayerQuitEvent" in item["reference"]
+        )
+        assert quit_event["status"] == "manual", quit_event
+        assert any("not in the preserved source" in note for note in report["notes"]), report
+        print("PASS update work diff")
+
+        manifest_before = (out / "+mc-plugin.toml").read_bytes()
+        report_before = (out / "port.json").read_bytes()
+        run(cli, ["port", updated, "--out", out, "--from-port", "--json"])
+        assert (out / "+mc-plugin.toml").read_bytes() == manifest_before
+        assert (out / "port.json").read_bytes() == report_before
+        print("PASS update is deterministic")
+
+        fresh = root / "fresh"
+        proc = run(cli, ["port", updated, "--out", fresh, "--from-port"], expect=1)
+        assert "needs an existing port" in proc.stderr, proc.stderr
+        assert not fresh.exists(), fresh
+
+        not_a_port = root / "not-a-port"
+        not_a_port.mkdir()
+        (not_a_port / "keep.txt").write_text("keep")
+        proc = run(cli, ["port", updated, "--out", not_a_port, "--from-port"], expect=1)
+        assert "no +mc-plugin.toml" in proc.stderr, proc.stderr
+
+        renamed = fixture_jar(
+            root / "renamed.jar",
+            UPDATED_MANIFEST.replace("name: Example Port", "name: Renamed Port"),
+        )
+        manifest_before = (out / "+mc-plugin.toml").read_bytes()
+        proc = run(cli, ["port", renamed, "--out", out, "--from-port"], expect=1)
+        assert "identifier changed" in proc.stderr, proc.stderr
+        assert (out / "+mc-plugin.toml").read_bytes() == manifest_before
+
+        orphan = root / "orphan"
+        orphan.mkdir()
+        (orphan / "+mc-plugin.toml").write_text(
+            'name = "Orphan"\nversion = "1.0.0"\napi = 1\nlibrary = "orphan"\n'
+        )
+        orphan_jar = fixture_jar(
+            root / "orphan.jar", MANIFEST.replace("name: Example Port", "name: Orphan")
+        )
+        proc = run(cli, ["port", orphan_jar, "--out", orphan, "--from-port"], expect=1)
+        assert "needs the preserved source" in proc.stderr, proc.stderr
+
+        proc = run(cli, ["port", updated, "--from-port"], expect=2)
+        assert "usage:" in proc.stdout, proc.stdout
+        print("PASS --from-port refusals")
 
         # Refusals: never write into a directory that already holds files, and
         # never create one for a jar that is not a plugin.

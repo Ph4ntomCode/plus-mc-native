@@ -6,6 +6,7 @@
 #include <cctype>
 #include <fstream>
 #include <ios>
+#include <iterator>
 #include <string>
 #include <system_error>
 #include <utility>
@@ -179,6 +180,63 @@ void add_work(PortReport* report, std::string kind, std::string reference, std::
   }
   report->work.push_back(
       PortWorkItem{std::move(kind), std::move(reference), std::move(status), std::move(action)});
+}
+
+std::string trim_copy(const std::string& value) {
+  const std::size_t begin = value.find_first_not_of(" \t\r\n");
+  if (begin == std::string::npos)
+    return {};
+  const std::size_t end = value.find_last_not_of(" \t\r\n");
+  return value.substr(begin, end - begin + 1);
+}
+
+// `library` becomes a filename and a CMake target during an update, so it must
+// be exactly the shape identifier_from produces, not an arbitrary string from a
+// hand-edited manifest.
+bool is_library_name(const std::string& value) {
+  if (value.empty() || std::isdigit(static_cast<unsigned char>(value.front())) != 0)
+    return false;
+  for (const unsigned char c : value) {
+    if (std::islower(c) == 0 && std::isdigit(c) == 0 && c != '_')
+      return false;
+  }
+  return true;
+}
+
+bool read_manifest_library(const fs::path& path, std::string* library, std::string* error) {
+  std::ifstream in(path);
+  if (!in) {
+    *error = "cannot read " + path.string();
+    return false;
+  }
+  std::string line;
+  int number = 0;
+  while (std::getline(in, line)) {
+    ++number;
+    if (!line.empty() && line.back() == '\r')
+      line.pop_back();
+    const std::string stripped = trim_copy(line);
+    if (stripped.empty() || stripped.front() == '#')
+      continue;
+    const std::size_t equals = stripped.find('=');
+    if (equals == std::string::npos)
+      continue;
+    if (trim_copy(stripped.substr(0, equals)) != "library")
+      continue;
+    std::string value = trim_copy(stripped.substr(equals + 1));
+    if (value.size() >= 2 && ((value.front() == '"' && value.back() == '"') ||
+                              (value.front() == '\'' && value.back() == '\''))) {
+      value = value.substr(1, value.size() - 2);
+    }
+    if (value.empty()) {
+      *error = path.string() + ": line " + std::to_string(number) + ": library is empty";
+      return false;
+    }
+    *library = value;
+    return true;
+  }
+  *error = path.string() + " has no library entry";
+  return false;
 }
 
 bool write_file(const fs::path& path, const std::string& content, std::string* error) {
@@ -528,24 +586,95 @@ PortReport port_jar(const PortOptions& options) {
     }
   }
 
+  const std::string source_name = report.identifier + ".cpp";
+  std::string preserved_source;
   std::error_code ec;
-  if (fs::exists(options.out_dir, ec)) {
+  if (options.from_port) {
+    report.from_port = true;
+    const bool exists = fs::exists(options.out_dir, ec);
+    if (ec) {
+      report.error = "cannot inspect " + options.out_dir.string() + ": " + ec.message();
+      return report;
+    }
+    if (!exists) {
+      report.error = "--from-port needs an existing port at " + options.out_dir.string() +
+                     "; run port without --from-port into an empty directory first";
+      return report;
+    }
     if (!fs::is_directory(options.out_dir, ec)) {
       report.error = options.out_dir.string() + " is not a directory";
       return report;
     }
-    if (!fs::is_empty(options.out_dir, ec)) {
-      report.error = options.out_dir.string() + " is not empty; refusing to overwrite it";
+    const fs::path manifest_path = options.out_dir / "+mc-plugin.toml";
+    if (!fs::exists(manifest_path)) {
+      report.error = "--from-port found no +mc-plugin.toml in " + options.out_dir.string() +
+                     "; it updates an existing port";
       return report;
     }
-  } else if (ec) {
-    report.error = "cannot inspect " + options.out_dir.string() + ": " + ec.message();
-    return report;
-  }
-  fs::create_directories(options.out_dir, ec);
-  if (ec) {
-    report.error = "cannot create " + options.out_dir.string() + ": " + ec.message();
-    return report;
+    std::string library;
+    std::string manifest_error;
+    if (!read_manifest_library(manifest_path, &library, &manifest_error)) {
+      report.error = manifest_error;
+      return report;
+    }
+    if (!is_library_name(library)) {
+      report.error =
+          manifest_path.string() + ": library \"" + library + "\" is not a valid module name";
+      return report;
+    }
+    if (library != report.identifier) {
+      report.error = "the plugin identifier changed from " + library + " to " + report.identifier +
+                     "; refusing to orphan " + library +
+                     ".cpp (rename the plugin back or start a new port)";
+      return report;
+    }
+    const fs::path source_path = options.out_dir / source_name;
+    const bool source_exists = fs::exists(source_path, ec);
+    if (ec) {
+      report.error = "cannot inspect " + source_path.string() + ": " + ec.message();
+      return report;
+    }
+    if (!source_exists) {
+      report.error = "--from-port needs the preserved source " + source_path.string() +
+                     "; refusing to regenerate it over a missing file";
+      return report;
+    }
+    std::ifstream source_in(source_path, std::ios::binary);
+    if (!source_in) {
+      report.error = "cannot read " + source_path.string();
+      return report;
+    }
+    preserved_source.assign(std::istreambuf_iterator<char>(source_in),
+                            std::istreambuf_iterator<char>());
+    if (preserved_source.empty()) {
+      report.error =
+          source_path.string() + " is empty; refusing to update a port with no preserved handlers";
+      return report;
+    }
+    report.preserved.push_back(source_name);
+    if (fs::exists(options.out_dir / "CMakeLists.txt"))
+      report.preserved.push_back("CMakeLists.txt");
+    if (fs::exists(options.out_dir / "README.md"))
+      report.preserved.push_back("README.md");
+  } else {
+    if (fs::exists(options.out_dir, ec)) {
+      if (!fs::is_directory(options.out_dir, ec)) {
+        report.error = options.out_dir.string() + " is not a directory";
+        return report;
+      }
+      if (!fs::is_empty(options.out_dir, ec)) {
+        report.error = options.out_dir.string() + " is not empty; refusing to overwrite it";
+        return report;
+      }
+    } else if (ec) {
+      report.error = "cannot inspect " + options.out_dir.string() + ": " + ec.message();
+      return report;
+    }
+    fs::create_directories(options.out_dir, ec);
+    if (ec) {
+      report.error = "cannot create " + options.out_dir.string() + ": " + ec.message();
+      return report;
+    }
   }
 
   std::vector<GeneratedEvent> events;
@@ -576,10 +705,26 @@ PortReport port_jar(const PortOptions& options) {
   report.permissions = permissions.size();
   report.events = events.size();
 
+  std::size_t missing_handlers = 0;
   for (const std::string& name : commands) {
-    add_work(&report, "command", name, "stub",
-             "the handler is registered but empty; write the original /" + name +
-                 " behavior by hand");
+    // The check is textual on purpose: the source is the human's, not a format
+    // this tool parses. A registration string is enough to know the handler is
+    // wired; whether its body is finished is not knowable here.
+    const bool registered = !report.from_port || preserved_source.find("\"" + c_escape(name) +
+                                                                       "\"") != std::string::npos;
+    if (!registered)
+      ++missing_handlers;
+    const std::string status = report.from_port ? (registered ? "preserved" : "manual") : "stub";
+    const std::string action =
+        report.from_port
+            ? (registered
+                   ? "already registered in the preserved source; confirm the handler is finished"
+                   : "the updated jar declares /" + name +
+                         " but the preserved source does not register it; add the handler and "
+                         "registration by hand")
+            : "the handler is registered but empty; write the original /" + name +
+                  " behavior by hand";
+    add_work(&report, "command", name, status, action);
   }
   for (const std::string& permission : permissions) {
     add_work(&report, "permission", permission, "gap",
@@ -587,15 +732,37 @@ PortReport port_jar(const PortOptions& options) {
              "manual check");
   }
   for (const GeneratedEvent& generated : events) {
-    add_work(&report, "event", generated.event->reference, port_status_name(generated.status),
-             "the listener is registered but empty" +
-                 (generated.note.empty() ? std::string() : "; still missing: " + generated.note));
+    const bool registered =
+        !report.from_port || preserved_source.find(generated.event->constant) != std::string::npos;
+    if (!registered)
+      ++missing_handlers;
+    const std::string status = report.from_port ? (registered ? "preserved" : "manual")
+                                                : port_status_name(generated.status);
+    const std::string action =
+        report.from_port
+            ? (registered
+                   ? "already subscribed in the preserved source; confirm the listener is finished"
+                   : "the updated jar references this event but the preserved source does not "
+                     "subscribe; add it by hand")
+            : "the listener is registered but empty" +
+                  (generated.note.empty() ? std::string() : "; still missing: " + generated.note);
+    add_work(&report, "event", generated.event->reference, status, action);
   }
   if (analysis.manifest.main.empty()) {
     add_work(&report, "manual", analysis.manifest.file, "manual",
              "the manifest names no main class; choose the entry point by hand");
   }
   add_mapping_work(&report, mapping);
+
+  if (report.from_port) {
+    report.notes.push_back("--from-port rewrote +mc-plugin.toml and port.json only; " +
+                           join(report.preserved, ", ") + " left untouched");
+    if (missing_handlers != 0) {
+      report.notes.push_back(std::to_string(missing_handlers) +
+                             " new command/event handler(s) are not in the preserved source; "
+                             "port.json marks them manual");
+    }
+  }
 
   if (report.score == Score::Red)
     report.notes.push_back("the analyzer score is red; this scaffold is a starting point, not a "
@@ -615,7 +782,22 @@ PortReport port_jar(const PortOptions& options) {
                            "-item cap are counted but not listed; use `map --json` for the "
                            "complete reference report");
 
-  const std::string source_name = report.identifier + ".cpp";
+  if (report.from_port) {
+    report.files = {"+mc-plugin.toml", source_name, "CMakeLists.txt", "README.md", "port.json"};
+    std::string error;
+    if (!write_file(options.out_dir / "+mc-plugin.toml", command_manifest(report), &error)) {
+      report.error = error;
+      return report;
+    }
+    report.ok = true;
+    if (!write_file(options.out_dir / "port.json", port_report_json(report), &error)) {
+      report.ok = false;
+      report.error = error;
+      return report;
+    }
+    return report;
+  }
+
   const std::vector<std::pair<std::string, std::string>> files = {
       {"+mc-plugin.toml", command_manifest(report)},
       {source_name, generate_source(report, analysis.manifest, command_stubs(commands), events)},
@@ -651,10 +833,20 @@ std::string port_report_text(const PortReport& report) {
          ")\n";
   out += "score: " + score_name(report.score) + "\n";
   out += "out: " + report.out_dir + "\n";
+  if (report.from_port) {
+    out += "update: rewrote +mc-plugin.toml and port.json; preserved " +
+           join(report.preserved, ", ") + "\n";
+  }
   out += "files: " + std::to_string(report.files.size()) + " (" + join(report.files, ", ") + ")\n";
-  out += "commands: " + std::to_string(report.commands) +
-         " stub(s), permissions: " + std::to_string(report.permissions) +
-         ", events: " + std::to_string(report.events) + "\n";
+  if (report.from_port) {
+    out += "commands: " + std::to_string(report.commands) +
+           " declared, permissions: " + std::to_string(report.permissions) +
+           ", events: " + std::to_string(report.events) + "\n";
+  } else {
+    out += "commands: " + std::to_string(report.commands) +
+           " stub(s), permissions: " + std::to_string(report.permissions) +
+           ", events: " + std::to_string(report.events) + "\n";
+  }
   out += "mapping: " + std::to_string(report.mapped) + " mapped, " +
          std::to_string(report.partial) + " partial, " + std::to_string(report.gap) + " gap\n";
   out += "work: " + std::to_string(report.work.size()) + " item(s)";
@@ -694,6 +886,10 @@ std::string port_report_json(const PortReport& report) {
   out += json_quote(report.identifier);
   out += "},\"out\":";
   out += json_quote(report.out_dir);
+  out += ",\"from_port\":";
+  out += report.from_port ? "true" : "false";
+  out += ",\"preserved\":";
+  json_list(&out, report.preserved);
   out += ",\"files\":";
   json_list(&out, report.files);
   out += ",\"summary\":{\"commands\":";
