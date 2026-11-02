@@ -50,4 +50,9 @@ std::string map_status_name(MapStatus status);
 std::string map_report_text(const MappingReport& report);
 std::string map_report_json(const MappingReport& report);
 
+// The coverage ratio's numerator and denominator, exposed so `--fail-under`
+// gates exactly the number the text and JSON reports print.
+std::size_t mapping_reference_count(const MappingReport& report);
+std::size_t mapping_covered_count(const MappingReport& report);
+
 } // namespace mc::converter

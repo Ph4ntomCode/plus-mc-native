@@ -1083,8 +1083,14 @@ from the same analyzer and mapper — score, declared api-version, coverage and 
 portable/partial/refused/unreadable status — into a deterministic, schema-versioned
 JSON file; a jar that cannot be read is a listed entry with a null score, not a
 failed scan. `ctest -R converter-catalog` pins all four statuses, the summary,
-the text report, determinism and every refusal. Tracker: `docs/PHASE7.md`. Next
-is descriptor-aware mapping.
+the text report, determinism and every refusal. Slice 5 makes the mapper
+**descriptor-aware** for overloads whose behavior differs: the array form of
+`sendMessage` is partial while the single-line form stays mapped, the map report
+prints the descriptor, and `map`/`catalog` accept `--fail-under <percent>`. The
+catalog gate writes the index first and then exits 1 on the first portable or
+partial entry below the floor, so CI keeps the artifact and still fails the
+build. `ctest -R 'converter-(map|catalog)'` pins both. Tracker:
+`docs/PHASE7.md`. Next is port completion (`--from-port`).
 
 
 **The crowded write path no longer has a global lock.** §8's 118.9 ms at 200

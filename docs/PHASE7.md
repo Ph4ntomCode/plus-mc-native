@@ -1,10 +1,11 @@
 # Phase 7 — the +MC Converter
 
-**Status: slices 1–4 landed (analyzer, mapper, porter and catalog).** The converter is the
-second plugin product in `docs/PLAN.md` §9.3: analyze a Paper/Bukkit plugin, map what it uses,
-scaffold a native port, and publish a compatibility catalog. Slices 1–4 answer the first half:
-*what does this jar touch, which of those calls has a native path, what does a native project
-look like, and which jars are worth a port first?*
+**Status: slices 1–5 landed (analyzer, mapper, porter, catalog and the coverage gate).** The
+converter is the second plugin product in `docs/PLAN.md` §9.3: analyze a Paper/Bukkit plugin,
+map what it uses, scaffold a native port, and publish a compatibility catalog. Slices 1–5
+answer the first half: *what does this jar touch, which of those calls has a native path, what
+does a native project look like, which jars are worth a port first, and did the last change
+lower the floor?*
 
 ## 1. Commands
 
@@ -13,10 +14,12 @@ look like, and which jars are worth a port first?*
 ./build/plusmc-convert analyze plugin.jar --json   # machine-readable report
 ./build/plusmc-convert map plugin.jar              # each reference -> native symbol or gap
 ./build/plusmc-convert map plugin.jar --json       # catalog-shaped mapping report
+./build/plusmc-convert map plugin.jar --fail-under 80  # exit 1 below 80% coverage
 ./build/plusmc-convert port plugin.jar --out dir   # native scaffold + work diff
 ./build/plusmc-convert port plugin.jar --out dir --json
 ./build/plusmc-convert catalog plugins/            # index every jar in a directory
 ./build/plusmc-convert catalog plugins/ --out index.json
+./build/plusmc-convert catalog plugins/ --fail-under 80
 ```
 
 All four commands share the same bounded archive/class reader. None loads, links or executes
@@ -72,10 +75,18 @@ lines are the work a port still has to finish. The JSON report carries the same 
 ```
 
 The table lives in `src/converter/api_map.cpp` and is deliberately small and reviewable: each
-entry is a claim that ABI 1 has a path, a partial path, or none. It is keyed by class (for
-class references) and by owner + member name (for methods and fields); descriptors are reported
-but are not part of the key in slice 2. An overload that means something materially different
-needs its own entry, not a guess.
+entry is a claim that ABI 1 has a path, a partial path, or none. Class references are keyed by
+name; members are keyed by owner + name, with exact-descriptor entries checked first. That
+matters when an overload means something different: `CommandSender#sendMessage(String)` is one
+reply, while `sendMessage(String[])` needs one call per line, so the array form is an explicit
+partial entry rather than inheriting the mapped one. The text report prints the descriptor
+(`owner#name(desc)V`, `owner#field:I`) so the two cannot look identical; an overload whose
+behavior is the same keeps the name-only entry.
+
+`map --fail-under <percent>` turns the printed coverage into a gate: the report is still
+written, then the command exits 1 when `(mapped + partial) / references` is below the floor.
+The comparison uses the same covered and total counts as the report (integer arithmetic, so
+86% means 86%), `0` always passes, and anything outside `0..100` is a usage error.
 
 ## 4. The porter (slice 3)
 
@@ -185,6 +196,11 @@ directory with no jars is refused (it would be an empty catalog, not a finding),
 that fails to analyze is listed as `unreadable` with a null score — one bad archive does not
 discard the rest of the scan.
 
+`--fail-under` applies to the catalog too: every `portable` or `partial` entry must meet the
+threshold, or the command exits 1 *after* writing the index, so CI can keep the artifact and
+still fail the build. `refused` and `unreadable` entries are outside the gate — they carry no
+coverage claim — and the failure names the first entry and its percentage.
+
 ## 6. Bounds and refusals
 
 - The archive is read through the package gate's limits: 512 MiB archive, 4096 entries,
@@ -211,7 +227,10 @@ and multi-release cases.
 `converter-map` pins one report holding a mapped, a partial and a gap member; the class/member
 counts and the coverage number; a field reference; a bundled/JDK reference ignored; an unknown
 Bukkit class and an NMS class as explicit gaps (with the red score carried through); the JSON
-summary; and an unreadable archive refused with exit 1.
+summary; and an unreadable archive refused with exit 1. It also splits the two `sendMessage`
+overloads by descriptor (mapped vs partial) and pins `--fail-under`: 86% passes at 86, fails at
+87 with the report still printed, and invalid, missing or repeated thresholds are usage errors
+(including on `analyze`, which does not take the option).
 
 `converter-port` pins the generated manifest, the command/event stubs and their registration,
 the README and CMake project, the work diff's kinds and statuses, and deterministic output
@@ -226,7 +245,9 @@ a non-empty output directory (the existing file is left untouched), a JAR with n
 statuses, the sorted nested paths, the summary counts and the text report; the `--out` file is
 byte-identical to the `--json` report, and two scans are byte-identical. A jar that cannot be
 read is a listed entry with `"score": null`, not a failed scan. The refusals cover a missing
-directory, an empty directory, a file path and a missing or repeated `--out`.
+directory, an empty directory, a file path and a missing or repeated `--out`. The gate is
+pinned separately: a 100% floor fails on the partial entry while still writing the index, 0%
+passes, and an invalid, missing or repeated threshold is a usage error.
 
 ## 8. What slices 1–4 do not have (the honest list)
 
@@ -257,17 +278,20 @@ directory, an empty directory, a file path and a missing or repeated `--out`.
 - **The table is not exhaustive.** An unmapped class or member is a gap with a generic note,
   not a claim that the call is impossible. Coverage measures the table's reach, not the
   engine's.
-- **Descriptors are not part of the mapper key.** Two overloads with the same name share one
-  entry in slice 2; the reports still print the descriptor, and the port diff appends it.
+- **Only behavior differences get a descriptor entry.** An overload that shares the native
+  path still inherits the name-only decision; an unlisted overload with a different meaning is
+  therefore reported as mapped until someone adds its entry. The table is a review artifact,
+  not a proof.
+- **The gate is a coverage floor, not a portability verdict.** `--fail-under` refuses a
+  regression in the table's reach. A mapped call can still behave differently, and a catalog
+  that passes the floor can still need hand work in every handler.
 - **The score is not a portability proof.** Green means "only the mapped surface is named",
   not "the plugin works". Only a compiled and tested port establishes that, which is what the
   catalog must publish.
 - **The scaffold compiles against the ABI; it is not loaded by a running server in CI.** The
   plugin-loader test covers the host side with the checked-in greeter, not a generated port.
 
-## 9. Next slices
+## 9. Next slice
 
-1. **Descriptor-aware mapping:** split overloads where behavior differs, and add a
-   `--fail-under` gate so a catalog can refuse a regression rather than only report it.
-2. **Port completion:** a `--from-port` update mode that preserves a human's finished handlers
+1. **Port completion:** a `--from-port` update mode that preserves a human's finished handlers
    while regenerating the manifest and work diff, now that a scaffold exists to preserve.

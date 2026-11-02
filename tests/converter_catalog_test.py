@@ -181,6 +181,28 @@ def main():
         assert second.read_bytes() == written, "catalog output is not deterministic"
         print("PASS index file and deterministic output")
 
+        # The gate checks every portable/partial entry, writes the index first,
+        # and refuses only after the artifact is on disk.
+        gate = root / "gate" / "index.json"
+        gated = run(
+            cli, ["catalog", plugins, "--out", gate, "--fail-under", "100"], expect=1
+        )
+        assert "nested/beta.jar" in gated.stderr, gated.stderr
+        assert "below --fail-under 100%" in gated.stderr, gated.stderr
+        assert json.loads(gate.read_bytes())["mode"] == "catalog", gate
+        assert run(cli, ["catalog", plugins, "--fail-under", "0"]).returncode == 0
+        proc = run(cli, ["catalog", plugins, "--fail-under", "101"], expect=2)
+        assert "0 to 100" in proc.stderr, proc.stderr
+        proc = run(cli, ["catalog", plugins, "--fail-under"], expect=2)
+        assert "--fail-under needs a percentage" in proc.stderr, proc.stderr
+        proc = run(
+            cli,
+            ["catalog", plugins, "--fail-under", "10", "--fail-under", "20"],
+            expect=2,
+        )
+        assert "given more than once" in proc.stderr, proc.stderr
+        print("PASS --fail-under gate")
+
         missing = run(cli, ["catalog", root / "absent"], expect=1)
         assert "not a directory" in missing.stderr, missing.stderr
         empty = root / "empty"

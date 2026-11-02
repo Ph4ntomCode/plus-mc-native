@@ -94,12 +94,12 @@ def main():
         assert "coverage: 86% (13 of 15 API references" in text, text
         assert "mapped  org/bukkit/plugin/java/JavaPlugin -> pmc_plugin lifecycle" in text, text
         assert (
-            "partial  org/bukkit/command/CommandExecutor#onCommand -> pmc_command_fn" in text
+            "partial  org/bukkit/command/CommandExecutor#onCommand("
+            "Lorg/bukkit/command/CommandSender;Lorg/bukkit/command/Command;"
+            "Ljava/lang/String;[Ljava/lang/String;)Z -> pmc_command_fn" in text
         ), text
-        assert (
-            "gap  org/bukkit/plugin/java/JavaPlugin#saveDefaultConfig -> -" in text
-        ), text
-        assert "org/bukkit/entity/Player#someField (field) -> -" in text, text
+        assert "gap  org/bukkit/plugin/java/JavaPlugin#saveDefaultConfig()V -> -" in text, text
+        assert "org/bukkit/entity/Player#someField:I (field) -> -" in text, text
         assert "org/bukkit/inventory/Inventory -> pmc_host_api::inventory_get" in text, text
         assert "non-API reference(s) ignored" in text, text
         print("PASS mapped, partial and gap entries")
@@ -127,6 +127,59 @@ def main():
         assert field["status"] == "gap", field
         assert field["descriptor"] == "I", field
         print("PASS JSON report")
+
+        # Two overloads of one method name: the descriptor is part of the key,
+        # so the array form cannot inherit the single-line form's mapped status.
+        overloaded = converter_test.class_bytes(
+            "com/example/Overloaded",
+            super_name="org/bukkit/plugin/java/JavaPlugin",
+            methods=[
+                ("org/bukkit/command/CommandSender", "sendMessage", "(Ljava/lang/String;)V"),
+                ("org/bukkit/command/CommandSender", "sendMessage", "([Ljava/lang/String;)V"),
+            ],
+        )
+        overload_jar = converter_test.make_jar(
+            root / "overload.jar",
+            {"com/example/Overloaded.class": overloaded},
+            converter_test.MANIFEST,
+        )
+        text = run(cli, ["map", overload_jar]).stdout
+        assert (
+            "mapped  org/bukkit/command/CommandSender#sendMessage(Ljava/lang/String;)V"
+            " -> pmc_host_api::reply" in text
+        ), text
+        assert (
+            "partial  org/bukkit/command/CommandSender#sendMessage([Ljava/lang/String;)V"
+            " -> pmc_host_api::reply" in text
+        ), text
+        assert "one line per call; the ABI has no array form" in text, text
+        overload_report = json.loads(run(cli, ["map", overload_jar, "--json"]).stdout)
+        messages = [item for item in overload_report["members"] if item["name"] == "sendMessage"]
+        assert {item["descriptor"]: item["status"] for item in messages} == {
+            "(Ljava/lang/String;)V": "mapped",
+            "([Ljava/lang/String;)V": "partial",
+        }, messages
+        print("PASS overloads split by descriptor")
+
+        # `--fail-under` gates the report's own coverage: 86% passes, 87% fails,
+        # and the report is still printed before the exit status.
+        assert run(cli, ["map", jar, "--fail-under", "86"]).returncode == 0
+        gated = run(cli, ["map", jar, "--fail-under=87"], expect=1)
+        assert "coverage: 86%" in gated.stdout, gated.stdout
+        assert "below --fail-under 87%" in gated.stderr, gated.stderr
+        proc = run(cli, ["map", jar, "--fail-under", "101"], expect=2)
+        assert "0 to 100" in proc.stderr, proc.stderr
+        proc = run(cli, ["map", jar, "--fail-under", "abc"], expect=2)
+        assert "0 to 100" in proc.stderr, proc.stderr
+        proc = run(cli, ["map", jar, "--fail-under"], expect=2)
+        assert "--fail-under needs a percentage" in proc.stderr, proc.stderr
+        proc = run(
+            cli, ["map", jar, "--fail-under", "10", "--fail-under", "20"], expect=2
+        )
+        assert "given more than once" in proc.stderr, proc.stderr
+        proc = run(cli, ["analyze", jar, "--fail-under", "10"], expect=2)
+        assert "unknown option" in proc.stderr, proc.stderr
+        print("PASS --fail-under gate")
 
         # NMS is an explicit gap and the analyzer's own red score travels with
         # the mapping, so a catalog cannot show a green map for an NMS plugin.

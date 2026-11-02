@@ -5,8 +5,9 @@
 // `map`: the same references mapped to the native API, with explicit gaps.
 // Slice 3 is `port`: a native project scaffold plus the work a human must
 // finish. Slice 4 is `catalog`: a versioned index over a directory of jars,
-// summarizing the analyze/map decisions for a compatibility list. None of them
-// loads, links or executes plugin code.
+// summarizing the analyze/map decisions for a compatibility list. Slice 5 adds
+// exact-descriptor overload decisions and a `--fail-under` coverage gate to
+// `map` and `catalog`. None of them loads, links or executes plugin code.
 
 #include <cstdio>
 #include <filesystem>
@@ -25,18 +26,70 @@ namespace {
 void usage() {
   std::cout << "usage:\n"
             << "  plusmc-convert analyze <plugin.jar> [--json]\n"
-            << "  plusmc-convert map <plugin.jar> [--json]\n"
+            << "  plusmc-convert map <plugin.jar> [--json] [--fail-under <percent>]\n"
             << "  plusmc-convert port <plugin.jar> --out <directory> [--json]\n"
-            << "  plusmc-convert catalog <directory> [--out <index.json>] [--json]\n";
+            << "  plusmc-convert catalog <directory> [--out <index.json>] [--json]\n"
+            << "                     [--fail-under <percent>]\n";
+}
+
+// 101 is outside the valid 0..100 range, so it can mean "not given" without
+// spending a valid percentage value on a sentinel.
+constexpr unsigned kNoThreshold = 101;
+
+bool parse_percent(const std::string& text, unsigned* value) {
+  if (text.empty())
+    return false;
+  unsigned parsed = 0;
+  for (const char c : text) {
+    if (c < '0' || c > '9')
+      return false;
+    parsed = parsed * 10 + static_cast<unsigned>(c - '0');
+    if (parsed > 100)
+      return false;
+  }
+  *value = parsed;
+  return true;
+}
+
+bool parse_threshold(const std::string& text, unsigned* fail_under, const char* option) {
+  if (*fail_under != kNoThreshold) {
+    std::cerr << "plusmc-convert: " << option << " given more than once\n";
+    return false;
+  }
+  unsigned value = 0;
+  if (!parse_percent(text, &value)) {
+    std::cerr << "plusmc-convert: " << option << " must be a percentage from 0 to 100\n";
+    return false;
+  }
+  *fail_under = value;
+  return true;
 }
 
 // `analyze` and `map` take the same arguments: one package and an optional
-// `--json`. Returns false after printing why, so the caller exits 2.
-bool parse_target(int argc, char** argv, std::string* package, bool* json) {
+// `--json`. `--fail-under` is accepted only for `map` (nullptr otherwise).
+bool parse_target(int argc, char** argv, std::string* package, bool* json, unsigned* fail_under) {
   for (int i = 2; i < argc; ++i) {
     const std::string argument = argv[i];
     if (argument == "--json") {
       *json = true;
+    } else if (argument == "--fail-under") {
+      if (fail_under == nullptr) {
+        std::cerr << "plusmc-convert: unknown option " << argument << "\n";
+        return false;
+      }
+      if (i + 1 >= argc) {
+        std::cerr << "plusmc-convert: --fail-under needs a percentage\n";
+        return false;
+      }
+      if (!parse_threshold(argv[++i], fail_under, "--fail-under"))
+        return false;
+    } else if (argument.rfind("--fail-under=", 0) == 0) {
+      if (fail_under == nullptr) {
+        std::cerr << "plusmc-convert: unknown option " << argument << "\n";
+        return false;
+      }
+      if (!parse_threshold(argument.substr(13), fail_under, "--fail-under"))
+        return false;
     } else if (argument == "--help" || argument == "-h") {
       usage();
       return false;
@@ -106,11 +159,21 @@ bool parse_port(int argc, char** argv, std::string* package, std::filesystem::pa
 // written even when the directory holds unreadable jars, because their refusal
 // is part of the catalog; a directory-level failure writes nothing.
 bool parse_catalog(int argc, char** argv, std::string* directory, std::filesystem::path* out,
-                   bool* json) {
+                   bool* json, unsigned* fail_under) {
   for (int i = 2; i < argc; ++i) {
     const std::string argument = argv[i];
     if (argument == "--json") {
       *json = true;
+    } else if (argument == "--fail-under") {
+      if (i + 1 >= argc) {
+        std::cerr << "plusmc-convert: --fail-under needs a percentage\n";
+        return false;
+      }
+      if (!parse_threshold(argv[++i], fail_under, "--fail-under"))
+        return false;
+    } else if (argument.rfind("--fail-under=", 0) == 0) {
+      if (!parse_threshold(argument.substr(13), fail_under, "--fail-under"))
+        return false;
     } else if (argument == "--help" || argument == "-h") {
       usage();
       return false;
@@ -164,7 +227,8 @@ int main(int argc, char** argv) {
     std::string directory;
     std::filesystem::path out;
     bool json = false;
-    if (!parse_catalog(argc, argv, &directory, &out, &json))
+    unsigned fail_under = kNoThreshold;
+    if (!parse_catalog(argc, argv, &directory, &out, &json, &fail_under))
       return 2;
     const mc::converter::Catalog catalog = mc::converter::build_catalog(directory);
     const std::string json_text = mc::converter::catalog_json(catalog);
@@ -194,6 +258,25 @@ int main(int argc, char** argv) {
       std::cerr << "plusmc-convert: " << catalog.error << "\n";
       return 1;
     }
+    if (fail_under != kNoThreshold) {
+      for (const mc::converter::CatalogEntry& entry : catalog.entries) {
+        // Refused and unreadable jars carry no coverage claim; gating them
+        // would just restate that they cannot be ported.
+        if (entry.status != "portable" && entry.status != "partial")
+          continue;
+        const std::size_t total = entry.mapped + entry.partial + entry.gap;
+        const std::size_t covered = entry.mapped + entry.partial;
+        const bool meets = total == 0
+                               ? fail_under == 0
+                               : covered * 100 >= static_cast<std::size_t>(fail_under) * total;
+        if (meets)
+          continue;
+        const unsigned percent = total == 0 ? 0 : static_cast<unsigned>((covered * 100) / total);
+        std::cerr << "plusmc-convert: " << entry.file << " coverage " << percent
+                  << "% is below --fail-under " << fail_under << "%\n";
+        return 1;
+      }
+    }
     return 0;
   }
 
@@ -218,7 +301,8 @@ int main(int argc, char** argv) {
 
   std::string package;
   bool json = false;
-  if (!parse_target(argc, argv, &package, &json))
+  unsigned fail_under = kNoThreshold;
+  if (!parse_target(argc, argv, &package, &json, command == "map" ? &fail_under : nullptr))
     return 2;
 
   const mc::converter::Analysis analysis = mc::converter::analyze_jar(package);
@@ -238,6 +322,18 @@ int main(int argc, char** argv) {
   if (!report.ok) {
     std::cerr << "plusmc-convert: " << report.error << "\n";
     return 1;
+  }
+  if (fail_under != kNoThreshold) {
+    const std::size_t total = mc::converter::mapping_reference_count(report);
+    const std::size_t covered = mc::converter::mapping_covered_count(report);
+    const bool meets = total == 0 ? fail_under == 0
+                                  : covered * 100 >= static_cast<std::size_t>(fail_under) * total;
+    if (!meets) {
+      const unsigned percent = total == 0 ? 0 : static_cast<unsigned>((covered * 100) / total);
+      std::cerr << "plusmc-convert: coverage " << percent << "% is below --fail-under "
+                << fail_under << "%\n";
+      return 1;
+    }
   }
   return 0;
 }

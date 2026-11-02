@@ -10,8 +10,8 @@ scale, vanilla fidelity, and plugin compatibility, the way PumpkinMC is in Rust 
   with in-engine translation so older clients (down to **1.8**) can join.
 - **Plugins (roadmap order):** own **native C++ plugin API** → **+MC Converter** (analyze /
   score / port Paper-Bukkit plugins and index them; the analyzer, mapper, porter and catalog
-  are in the tree as `plusmc-convert analyze` / `map` / `port` / `catalog`) →
-  **embedded-JVM bridge** to run unmodified
+  are in the tree as `plusmc-convert analyze` / `map` / `port` / `catalog`, with a
+  `--fail-under` coverage gate on `map` and `catalog`) → **embedded-JVM bridge** to run unmodified
   Paper/Spigot/Bukkit `.jar` plugins (PatchBukkit-style) → **Pumpkin WASM plugin**
   compatibility.
 - **Companion launcher & client (future — not implemented):** a server can advertise a

@@ -1,24 +1,24 @@
 {
   "agent": "Buffy",
-  "current_task": "Phase 7 slice 4 (the +MC Converter catalog) plus the Windows scaffold-check repair",
-  "status": "Slice 4 is implemented: plusmc-convert catalog <dir> [--out index.json] [--json] walks a directory recursively, analyzes and maps every .jar through the same code as analyze/map, and writes a deterministic schema-1 index with score, declared api-version, coverage and a portable/partial/refused/unreadable status. Entries are sorted by '/'-separated relative path; an unreadable jar is a listed entry with score null; a directory with no jars is refused. The Windows converter-port test now names the DLL explicitly, runs the compiler from the output directory and accepts any same-stem module the linker writes.",
-  "timestamp": "2026-11-02T19:05:00Z",
-  "claim": "Phase 7 slice 4",
+  "current_task": "Phase 7 slice 5 (descriptor-aware mapping and the --fail-under gate)",
+  "status": "Slice 5 is implemented: member mapping checks an exact-descriptor table before the owner+name entry, so CommandSender/Player sendMessage(String[]) is partial (one reply per line) while sendMessage(String) stays mapped; the map text report prints method descriptors and field descriptors. map and catalog accept --fail-under <0..100>: the report/index is written first, then the command exits 1 when the coverage floor is missed (catalog checks every portable/partial entry). Invalid, missing or repeated thresholds are usage errors, and analyze rejects the option.",
+  "timestamp": "2026-11-02T19:50:00Z",
+  "claim": "Phase 7 slice 5",
   "files": {
-    "src/converter/catalog.{h,cpp}": "directory scan, entry statuses, summary, text and JSON index",
-    "tools/plusmc_convert.cpp": "catalog subcommand with --out and --json",
-    "tests/converter_catalog_test.py": "four statuses, nested sorted paths, summary, text, --out determinism, refusals",
-    "tests/converter_port_test.py": "Windows module-name check fix",
-    "CMakeLists.txt": "catalog source and converter-catalog test",
-    "docs/PHASE7.md": "slice 4, index shape, status table, limits, renumbered sections",
-    "docs/PLAN.md": "Phase 7 status includes the catalog; §9.3 notes the local index",
-    "README.md": "catalog is listed beside analyze/map/port"
+    "src/converter/api_map.{h,cpp}": "exact-descriptor overload table, public coverage counters, descriptor in map text",
+    "tools/plusmc_convert.cpp": "shared percentage parser, --fail-under on map and catalog",
+    "tests/converter_map_test.py": "overload split and gate (pass, fail, invalid, missing, repeated, analyze refusal)",
+    "tests/converter_catalog_test.py": "catalog gate writes the index before failing; 0 passes; usage refusals",
+    "docs/PHASE7.md": "slice 5, overload table and gate semantics",
+    "docs/PLAN.md": "Phase 7 status includes descriptor-aware mapping and the gate",
+    "README.md": "converter bullet names the coverage gate"
   },
   "verified": {
     "local": "ctest -R '^converter-(analyze|map|port|catalog)$' -> 4/4 passed",
-    "catalog": "portable/partial/refused/unreadable fixtures, summary counts, --out == --json bytes, two scans identical, all refusals",
-    "format": "clang-format 21.1.8 applied to the changed C++ sources",
-    "github": "pending: full ci run for the catalog commit and the Windows scaffold-check fix"
+    "overloads": "map text/JSON show sendMessage(String) mapped and sendMessage(String[]) partial",
+    "gate": "map 86% passes at 86 and exits 1 at 87; catalog 100% floor fails on the partial jar after writing the index",
+    "format": "pinned clang-format 21.1.1 applied to the changed C++ sources",
+    "github": "pending: full ci run for this slice"
   },
-  "next": "Phase 7 slice 5 (descriptor-aware mapping and a --fail-under gate), then port completion."
+  "next": "Phase 7 slice 6 (port completion: --from-port); the catalog can then be gated over a real corpus."
 }

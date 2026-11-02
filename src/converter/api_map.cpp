@@ -31,6 +31,18 @@ struct MemberEntry {
   const char* note;
 };
 
+// An overload whose behavior differs from the name-only entry. The descriptor
+// is part of the key, so the array and single-string forms of `sendMessage`
+// cannot share one decision.
+struct OverloadEntry {
+  const char* owner;
+  const char* name;
+  const char* descriptor;
+  const char* native_symbol;
+  MapStatus status;
+  const char* note;
+};
+
 // The mapped surface: the classes `score: green` accepts, each with the ABI
 // call that replaces it. A member the table does not name is a gap, even when
 // its owner is mapped; that distinction is the point of the report.
@@ -122,9 +134,10 @@ constexpr ClassEntry kClasses[] = {
      "server start is a lifecycle callback"},
 };
 
-// Member-level mapping. Descriptors are reported but are not part of the key in
-// slice 1: an overload that means something materially different must be named
-// by its own entry later, not guessed here.
+// Member-level mapping, keyed by owner + name. An overload that means
+// something materially different gets an exact-descriptor entry in
+// `kOverloads`; every other descriptor of that name shares this decision,
+// which is only safe when the behavior is the same.
 constexpr MemberEntry kMembers[] = {
     {"org/bukkit/plugin/java/JavaPlugin", "getName", "pmc_plugin::name", MapStatus::Mapped, ""},
     {"org/bukkit/plugin/java/JavaPlugin", "getDataFolder", "pmc_host_api::data_dir",
@@ -263,6 +276,16 @@ constexpr MemberEntry kMembers[] = {
      "components are not exposed in ABI 1"},
 };
 
+// Exact-descriptor entries, checked before `kMembers`. Only a behavior
+// difference belongs here: `sendMessage(String)` is one reply, while the array
+// form needs one reply per line and cannot claim the mapped path.
+constexpr OverloadEntry kOverloads[] = {
+    {"org/bukkit/command/CommandSender", "sendMessage", "([Ljava/lang/String;)V",
+     "pmc_host_api::reply", MapStatus::Partial, "one line per call; the ABI has no array form"},
+    {"org/bukkit/entity/Player", "sendMessage", "([Ljava/lang/String;)V", "pmc_host_api::reply",
+     MapStatus::Partial, "one line per call; the ABI has no array form"},
+};
+
 bool starts_with(const std::string& text, const std::string& prefix) {
   return text.size() >= prefix.size() && text.compare(0, prefix.size(), prefix) == 0;
 }
@@ -294,6 +317,15 @@ const ClassEntry* find_class(const std::string& reference) {
 const MemberEntry* find_member(const std::string& owner, const std::string& name) {
   for (const MemberEntry& entry : kMembers) {
     if (owner == entry.owner && name == entry.name)
+      return &entry;
+  }
+  return nullptr;
+}
+
+const OverloadEntry* find_overload(const std::string& owner, const std::string& name,
+                                   const std::string& descriptor) {
+  for (const OverloadEntry& entry : kOverloads) {
+    if (owner == entry.owner && name == entry.name && descriptor == entry.descriptor)
       return &entry;
   }
   return nullptr;
@@ -342,9 +374,8 @@ std::size_t group_count(const MappingReport& report, MapStatus status, bool memb
 }
 
 std::string coverage_json(const MappingReport& report) {
-  const std::size_t total = report.classes.size() + report.members.size();
-  const std::size_t covered =
-      count_status(report, MapStatus::Mapped) + count_status(report, MapStatus::Partial);
+  const std::size_t total = mapping_reference_count(report);
+  const std::size_t covered = mapping_covered_count(report);
   const double ratio = total == 0 ? 0.0 : static_cast<double>(covered) / static_cast<double>(total);
   char text[32];
   std::snprintf(text, sizeof(text), "%.3f", ratio);
@@ -356,6 +387,14 @@ std::string print_native(const std::string& native_symbol) {
 }
 
 } // namespace
+
+std::size_t mapping_reference_count(const MappingReport& report) {
+  return report.classes.size() + report.members.size();
+}
+
+std::size_t mapping_covered_count(const MappingReport& report) {
+  return count_status(report, MapStatus::Mapped) + count_status(report, MapStatus::Partial);
+}
 
 std::string map_status_name(MapStatus status) {
   switch (status) {
@@ -412,7 +451,9 @@ MappingReport map_analysis(const Analysis& analysis) {
       ++ignored;
       return;
     }
-    if (const MemberEntry* entry = find_member(ref.owner, ref.name)) {
+    if (const OverloadEntry* overload = find_overload(ref.owner, ref.name, ref.descriptor)) {
+      add_member(&report, ref, field, overload->native_symbol, overload->status, overload->note);
+    } else if (const MemberEntry* entry = find_member(ref.owner, ref.name)) {
       add_member(&report, ref, field, entry->native_symbol, entry->status, entry->note);
     } else if (find_class(ref.owner) != nullptr) {
       add_member(&report, ref, field, nullptr, MapStatus::Gap,
@@ -469,9 +510,8 @@ std::string map_report_text(const MappingReport& report) {
          std::to_string(group_count(report, MapStatus::Mapped, true)) + " mapped, " +
          std::to_string(group_count(report, MapStatus::Partial, true)) + " partial, " +
          std::to_string(group_count(report, MapStatus::Gap, true)) + " gap)\n";
-  const std::size_t total = report.classes.size() + report.members.size();
-  const std::size_t covered =
-      count_status(report, MapStatus::Mapped) + count_status(report, MapStatus::Partial);
+  const std::size_t total = mapping_reference_count(report);
+  const std::size_t covered = mapping_covered_count(report);
   const unsigned percent = total == 0 ? 0 : static_cast<unsigned>((covered * 100) / total);
   out += "coverage: " + std::to_string(percent) + "% (" + std::to_string(covered) + " of " +
          std::to_string(total) +
@@ -487,7 +527,11 @@ std::string map_report_text(const MappingReport& report) {
   if (!report.members.empty())
     out += "members:\n";
   for (const MemberMapping& mapping : report.members) {
-    out += "  " + map_status_name(mapping.status) + "  " + mapping.owner + "#" + mapping.name +
+    // A method's descriptor already begins with '('; a field's does not, so
+    // the ':' keeps `owner#field:I` readable.
+    const std::string signature = mapping.owner + "#" + mapping.name +
+                                  (mapping.field ? ":" + mapping.descriptor : mapping.descriptor);
+    out += "  " + map_status_name(mapping.status) + "  " + signature +
            (mapping.field ? " (field)" : "") + " -> " + print_native(mapping.native_symbol);
     if (!mapping.note.empty())
       out += " (" + mapping.note + ")";
