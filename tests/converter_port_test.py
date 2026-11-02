@@ -103,6 +103,12 @@ def compile_scaffold(compiler, source_root, source, output):
             f"{' '.join(str(arg) for arg in args)}\n"
             f"stdout:\n{proc.stdout[-6000:]}\nstderr:\n{proc.stderr[-6000:]}"
         )
+    # MinGW appends `.dll` to a `-shared -o <path>` output even when the path has
+    # no suffix; the other toolchains write exactly the path they were given.
+    for candidate in (output, output.with_name(output.name + ".dll")):
+        if candidate.exists():
+            return candidate
+    raise AssertionError(f"the compiler wrote no module at {output}")
 
 
 def build_with_cmake(cmake, source_root, project_dir):
@@ -258,8 +264,9 @@ def main():
 
         # The generated source is not just text: it must build as the module the
         # host loads, against the real ABI, with the engine's own compiler.
-        module = root / "example_port_module"
-        compile_scaffold(compiler, source_root, out / "example_port.cpp", module)
+        module = compile_scaffold(
+            compiler, source_root, out / "example_port.cpp", root / "example_port_module"
+        )
         assert module.exists(), module
         built = build_with_cmake(cmake, source_root, out)
         assert built.exists(), built
