@@ -2,19 +2,17 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Phase 4 — the boss bars over the real wire protocol.
 
-Tier B's list names *raid/boss basics*. This engine has no raid; of the two
-bosses only the wither has a fight (spawn shield, skull volley and half-health
-armour), and the dragon has no crystals or perch. This test is the HUD's wire
-proof:
+Tier B's list names *raid/boss basics*. This test is the HUD's wire proof; the
+wither, dragon and raid encounters themselves are `wither-fight`,
+`dragon-fight` and `raid`.
 
   * a boss the world has never seen adds a UUID-keyed ``boss_event`` (0x09):
     operation 0, the title as a network-NBT component, the type's vanilla
     colour and the PROGRESS overlay (the wither starts at 1/300 health under
     its spawn shield; the dragon starts full);
-  * the bar follows the *entity's* health, not a damage path: an ender dragon
-    summoned thirty blocks up falls, takes fall damage on the surface, and
-    operation 2 carries the new progress. Nothing on the fall path knows the bar
-    exists;
+  * the bar follows the *entity's* health, not a damage path: `/mobs hurt`
+    lowers an ender dragon's health and operation 2 carries the new progress.
+    Nothing on the hurt path knows the bar exists;
   * a client that joins while a bar exists is sent it in its join burst
     (``send_live_boss_bars``), so the HUD is not a function of who was online
     when the boss spawned;
@@ -23,9 +21,9 @@ proof:
 The ender dragon is vanilla's other ``ServerBossEvent`` user, and it is checked
 for its own title and PINK — those are per-type tables, not constants.
 
-The world is generated (``--worldgen 42``) so the thirty-block fall has a
-surface to land on, and the player is a spectator so the boss's hostility
-cannot move the stance the summon ring is measured from.
+The world is generated (``--worldgen 42``) so the dragon has room to fly, and
+the player is a spectator so the boss's hostility cannot move the stance the
+summon ring is measured from.
 
 Run: boss_bar_test.py /path/to/plusmc
 """
@@ -111,6 +109,20 @@ def parse_boss(body):
 
 def boss_events(packets):
     return [parse_boss(body) for pid, body in packets if pid == CB_BOSS_EVENT]
+
+
+def entity_ids(packets, entity_type):
+    """Every Add Entity of `entity_type`, in wire order."""
+    out = []
+    for pid, body in packets:
+        if pid != 0x01:  # add_entity
+            continue
+        eid, i = rd_varint(body, 0)
+        i += 16
+        got, i = rd_varint(body, i)
+        if got == entity_type:
+            out.append(eid)
+    return out
 
 
 def main():
@@ -200,29 +212,29 @@ def main():
                     f"{[e for e in boss_events(packets) if e['op'] == 1]}")
         step("removal: /mobs kill sent operation 1 for both bars")
 
-        # --- 5. fall damage moves the bar's progress ------------------------
-        # The dragon lands thirty blocks below the summon ring. A surviving fall
-        # of h blocks costs h - 3 health, so the bar must arrive below full and
-        # well above empty; the exact number is the mob fall test's subject.
-        # (The wither is the wrong subject here: its spawn shield refuses damage
-        # for 220 ticks, which is the fight test's subject.)
-        command(bot, "/tp ~ ~30 ~")
-        time.sleep(0.4)
+        # --- 5. a health change moves the bar's progress --------------------
+        # The dragon now flies (dragon-fight), so a thirty-block summon no
+        # longer becomes a fall. `/mobs hurt` moves the same health field every
+        # damage path writes; the bar's diff is what turns that into operation 2.
         command(bot, "/summon minecraft:ender_dragon 1")
+        ok, packets = poll(
+            bot,
+            lambda p: any(e["op"] == 0 and e["title"] == "Ender Dragon"
+                          for e in boss_events(p)) and entity_ids(p, ET_ENDER_DRAGON))
+        assert ok, f"the hurt dragon must add its bar: {boss_events(packets)}"
+        hurt = next(e for e in boss_events(packets)
+                    if e["op"] == 0 and e["title"] == "Ender Dragon")
+        dragon_eid = entity_ids(packets, ET_ENDER_DRAGON)[0]
+        command(bot, f"/mobs hurt {dragon_eid} 20")
         ok, packets = poll(bot, lambda p: any(
-            e["op"] == 0 and e["title"] == "Ender Dragon" for e in boss_events(p)))
-        assert ok, f"the falling dragon must add its bar: {boss_events(packets)}"
-        falling = next(e for e in boss_events(packets)
-                       if e["op"] == 0 and e["title"] == "Ender Dragon")
-        ok, packets = poll(bot, lambda p: any(
-            e["op"] == 2 and e["uuid"] == falling["uuid"] and e["progress"] < 0.99
+            e["op"] == 2 and e["uuid"] == hurt["uuid"] and e["progress"] < 0.99
             for e in boss_events(p)), timeout=20.0)
-        assert ok, (f"fall damage must move the bar below full: "
-                    f"{[e for e in boss_events(packets) if e['uuid'] == falling['uuid']]}")
+        assert ok, (f"/mobs hurt must move the bar below full: "
+                    f"{[e for e in boss_events(packets) if e['uuid'] == hurt['uuid']]}")
         progress = next(e["progress"] for e in boss_events(packets)
-                        if e["op"] == 2 and e["uuid"] == falling["uuid"])
-        assert 0.5 < progress < 0.99, f"a 30-block fall is not a near-empty bar: {progress}"
-        step(f"progress: the dragon's fall moved the bar to {progress:.4f} of full")
+                        if e["op"] == 2 and e["uuid"] == hurt["uuid"])
+        assert 0.5 < progress < 0.99, f"20 damage is not a near-empty bar: {progress}"
+        step(f"progress: /mobs hurt moved the bar to {progress:.4f} of full")
 
         command(bot, "/mobs kill")
         drain(bot, 0.5)

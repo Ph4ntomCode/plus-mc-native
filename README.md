@@ -11,6 +11,11 @@ scale, vanilla fidelity, and plugin compatibility, the way PumpkinMC is in Rust 
 - **Plugins (roadmap order):** own **native C++ plugin API** → **+MC Converter** (analyze /
   score / port Paper-Bukkit plugins) → **embedded-JVM bridge** to run unmodified Paper/Spigot/
   Bukkit `.jar` plugins (PatchBukkit-style) → **Pumpkin WASM plugin** compatibility.
+- **Companion launcher & client (future — not implemented):** a server can advertise a
+  signed mod pack; the launcher checks the server's OS/architecture, prompts, caches and
+  activates it only for that server. Client packs are sandboxed WASM — native server code
+  is never downloaded to clients — and single-player/other servers stay vanilla. Design:
+  [`docs/MOD_DISTRIBUTION.md`](docs/MOD_DISTRIBUTION.md).
 
 > **Status:** Phase 0 ✅ (data tool + CI) · **Phase 1 done** — `plusmc` builds and
 > serves **server list ping** and a full **join → play** flow for the current version
@@ -294,7 +299,8 @@ scale, vanilla fidelity, and plugin compatibility, the way PumpkinMC is in Rust 
 > `ctest -R mobs` wears a Thorns III chestplate into a zombie's melee and
 > checks both off the wire.
 > Tracker: `docs/PHASE4.md`.
-> Phase 5 (scale & ops) has started with measurement: the server reports its own
+> Phase 5 (scale & ops) is code-complete apart from measurement: the server
+> reports its own
 > ticks/s, work per tick, busy fraction and RSS (`--metrics-interval <s>`), its
 > 20 TPS clock no longer drifts, and `bench/soak.py` (with the cheap
 > `bench/botnet.py` driver — one process, or `--bot-processes K` workers sharing
@@ -467,12 +473,15 @@ docs/PHASE4.md             # Phase-4 (mechanics depth) task list / progress
 docs/PHASE5.md             # Phase-5 (scale & ops) task list / progress
 docs/PLUGIN_API.md        # Phase-6 plugin ABI, manifest, lifecycle and limits
 docs/PLUGIN_ABI_POLICY.md # frozen ABI 1 layout, enforcement and update rules
+docs/MOD_DISTRIBUTION.md  # .pmcmod format, server --mods, future launcher/client
 docs/media/               # generated biome-map images and their legend
 docs/WRITE_PATH.md        # the per-connection write path, frame sharing, limits
 docs/MOB_VISIBILITY.md    # mob & item tracking: viewer sets, pairing, ranges, limits
 src/                      # the engine (net/ protocol/ server/ world/)
 src/pluginapi/            # the native plugin ABI + loader (Phase 6)
+src/modapi/               # signed .pmcmod packer, verifier and extractor (13A)
 examples/greeter/         # the example plugin and its manifest
+launcher/  client/        # future companion products (not implemented; docs/MOD_DISTRIBUTION.md)
 tools/vanilla-data/       # Phase 0 data tool (C++)
 tests/                    # ctest integration tests
 ```
@@ -489,7 +498,7 @@ cmake --build build       # builds plusmc, plusmc-vanilla-data and the tools
                           #  plusmc-random-tick-dump, plusmc-weather-dump,
                           #  plusmc-mob-spawn-dump, plusmc-block-tick-dump,
                           #  plusmc-fluid-tick-dump, plusmc-region-tick-dump,
-                          #  plusmc-restore)
+                          #  plusmc-restore, plusmc-mod)
 ctest --test-dir build --output-on-failure   # the suite: unit binaries plus the
                                               # real-wire integration suite (join,
                                               # world, combat, mobs, redstone,
@@ -521,6 +530,29 @@ presence, chat relay, movement, leave handling, graceful shutdown).
 Fuzz the protocol parsing layer (frame parsing + codec) with `fuzz/frame_reader_fuzz.cpp`
 — a libFuzzer target where the toolchain supports it, plus a standalone driver that runs
 under ASan/UBSan anywhere. Build with `-DPLUSMC_BUILD_FUZZERS=ON`; see `fuzz/CMakeLists.txt`.
+
+## Mod packages (13A)
+
+`.pmcmod` is the signed native-for-server package format. `plusmc-mod pack` writes a
+deterministic archive, fills every declared module/asset SHA-256 and size, and signs the
+canonical `mod.json` when given an Ed25519 key. The verifier reads the archive with
+bounds, checks the signature and hashes, the ABI/engine ranges, the exact host target and
+the native ELF/Mach-O/PE header without executing it. `extract` verifies first and only
+renames a complete directory into place.
+
+```bash
+./build/plusmc-mod host
+./build/plusmc-mod keygen --private author.pem --public author.pub.pem
+./build/plusmc-mod pack --dir staging --out addon.pmcmod --key author.pem
+./build/plusmc-mod verify addon.pmcmod --key author.pub.pem
+./build/plusmc-mod extract addon.pmcmod --out /tmp/addon --key author.pub.pem
+ctest --test-dir build -R '^mod-package$'
+```
+
+The server's `--mods <dir>` verifies each package, extracts it to a content-addressed
+cache (`--mods-cache`), and loads it through the native plugin host; packages that fail
+the gate are logged and skipped. A package is still a native extension of the server,
+not a client download. Design and threat model: [`docs/MOD_DISTRIBUTION.md`](docs/MOD_DISTRIBUTION.md).
 
 
 ## Usage: vanilla-data

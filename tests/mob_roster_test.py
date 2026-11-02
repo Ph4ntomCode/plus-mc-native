@@ -423,9 +423,12 @@ def summon(bot, row, at):
     distance = math.hypot(spawn["x"] - px, spawn["z"] - pz)
     assert abs(distance - 2.0) < 0.01, f"{row['name']}: ring distance {distance:.3f}"
     assert abs(spawn["y"] - py) < 0.01, f"{row['name']}: y {spawn['y']} != {py}"
-    # The health the client is told is the table's own max_health.
-    assert abs(state["health"] - row["health"]) < 1e-3, (
-        f"{row['name']}: health word {state['health']} != table {row['health']}")
+    # The health the client is told is the table's own max_health, except the
+    # wither: its encounter starts the spawn shield at 1 health (wither-fight),
+    # so the spawn burst carries 1 even though the table's row is 300.
+    expected_health = 1.0 if row["name"] == "minecraft:wither" else row["health"]
+    assert abs(state["health"] - expected_health) < 1e-3, (
+        f"{row['name']}: health word {state['health']} != expected {expected_health}")
     return spawn
 
 

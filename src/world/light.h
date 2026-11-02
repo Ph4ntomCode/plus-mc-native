@@ -50,6 +50,7 @@
 //     in a way the block-state table does not express, so they read as 0.
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <string_view>
@@ -170,6 +171,34 @@ struct LightEnvironment {
 // around it, because a light source up to 15 blocks away reaches the border;
 // only `chunk`'s own arrays are written.
 void compute_chunk_light(Chunk& chunk, const LightEnvironment& env);
+
+// One block write a delta relight replays: the cell's world position and the
+// packed kinds (`light_kinds`) it had before the write. The world holds the new
+// state; the old emission is what a recompute reads back from the blocks.
+struct LightDeltaEdit {
+  int x = 0;
+  int y = 0;
+  int z = 0;
+  int before_kinds = 0;
+};
+
+// The incremental relight over a 5x5 chunk region: the centre 3x3 is the
+// result, the ring is the halo that makes a neighbour's border exact when part
+// of its light comes from the chunk beyond the 3x3 (the 3x3-only version's
+// drill failure is recorded in docs/PHASE5.md).
+//
+// It refuses, writing nothing, when an edit moves its column's sky source: the
+// source is the first dampening cell from the top, and the whole column's solar
+// run changes with it. Edits that leave the source where it is — the underground
+// case, where the surface above already stops the sky — are replayed by the
+// removal/increase passes. This is the exact subset the drill can prove; the
+// whole-chunk recompute remains the answer for the rest.
+//
+// `chunks` is row-major from (centre_cx - 2, centre_cz - 2); a null entry reads
+// as air. Every present chunk must already carry light. The caller holds the
+// store's relight exclusion and diffs/publishes all 25 chunks.
+bool compute_region_light_delta(const std::array<Chunk*, 25>& chunks, int centre_cx,
+                                int centre_cz, const std::vector<LightDeltaEdit>& edits);
 
 // A cell's level out of a chunk's arrays. `x`/`z` are local 0..15; 0 is returned
 // for a section that has no array and for a y outside the column.

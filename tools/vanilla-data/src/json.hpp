@@ -100,12 +100,30 @@ public:
         return &kv.second;
     return nullptr;
   }
+  J* find(const std::string& key) {
+    if (type_ != Type::Object)
+      return nullptr;
+    for (auto& kv : obj_)
+      if (kv.first == key)
+        return &kv.second;
+    return nullptr;
+  }
   const std::vector<std::pair<std::string, J>>& object_items() const {
     if (type_ != Type::Object)
       throw std::runtime_error("json: not an object");
     return obj_;
   }
+  std::vector<std::pair<std::string, J>>& object_items() {
+    if (type_ != Type::Object)
+      throw std::runtime_error("json: not an object");
+    return obj_;
+  }
   const std::vector<J>& array_items() const {
+    if (type_ != Type::Array)
+      throw std::runtime_error("json: not an array");
+    return arr_;
+  }
+  std::vector<J>& array_items() {
     if (type_ != Type::Array)
       throw std::runtime_error("json: not an array");
     return arr_;

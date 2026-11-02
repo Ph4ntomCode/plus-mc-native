@@ -46,6 +46,7 @@
 #include "core/metrics.h"
 #include "core/page_alloc.h"
 #include "core/slab_pool.h"
+#include "modapi/mod_package.h"
 #include "net/tcp_server.h"
 #include "pluginapi/plugin_host.h"
 #include "server/backup.h"
@@ -125,6 +126,14 @@ struct Config {
   // (docs/PLUGIN_API.md). Empty = none, which is the default: loading code into
   // the server is the operator's explicit choice.
   fs::path plugins_dir;
+  // --mods: a directory of signed `.pmcmod` packages. Unlike --plugins, the
+  // packages are verified, extracted into a cache and then handed to the same
+  // native plugin host. Empty = none. `--mod-key` is repeatable; unsigned
+  // packages require the explicit development flag.
+  fs::path mods_dir;
+  std::vector<fs::path> mod_keys;
+  fs::path mods_cache;
+  bool allow_unsigned_mods = false;
   // --validate-config: dry-run the effective configuration, report it, and exit
   // without starting the server (docs/PHASE5.md §6 item 8's other half).
   bool validate_config_only = false;
@@ -223,6 +232,13 @@ void print_usage() {
               "                       itself when it is one plugin). A plugin that\n"
               "                       fails to load is logged and skipped; see\n"
               "                       docs/PLUGIN_API.md\n"
+              "  --mods <dir>        Verify signed .pmcmod packages in <dir>, extract\n"
+              "                       them into a cache and load their native plugins\n"
+              "  --mod-key <pem>     Trusted Ed25519 public key for --mods (repeatable)\n"
+              "  --mods-cache <dir>  Extracted package cache (default:\n"
+              "                       <config-dir>/mod-cache)\n"
+              "  --allow-unsigned-mods\n"
+              "                       Permit unsigned .pmcmod packages (development only)\n"
               "  --debug             Verbose protocol logging\n"
               "  -h, --help           Show this help\n");
 }
@@ -474,6 +490,14 @@ Config parse_args(int argc, char** argv, Config cfg) {
       cfg.metrics_file = next("--metrics-file");
     } else if (a == "--plugins") {
       cfg.plugins_dir = next("--plugins");
+    } else if (a == "--mods") {
+      cfg.mods_dir = next("--mods");
+    } else if (a == "--mod-key") {
+      cfg.mod_keys.emplace_back(next("--mod-key"));
+    } else if (a == "--mods-cache") {
+      cfg.mods_cache = next("--mods-cache");
+    } else if (a == "--allow-unsigned-mods") {
+      cfg.allow_unsigned_mods = true;
     } else if (a == "--validate-config") {
       cfg.validate_config_only = true;
     } else if (a == "--backup-dir") {
@@ -518,6 +542,105 @@ Config parse_args(int argc, char** argv, Config cfg) {
   if (worldgen_flag)
     cfg.world_dir.clear();
   return cfg;
+}
+
+bool is_mod_package(const fs::path& path) {
+  std::string extension = path.extension().string();
+  std::transform(extension.begin(), extension.end(), extension.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  return extension == ".pmcmod";
+}
+
+// The immediate `.pmcmod` children of a --mods directory, in a deterministic
+// order. An unreadable directory is an error, not an empty package set.
+std::vector<fs::path> mod_packages(const fs::path& dir, std::error_code* ec) {
+  std::vector<fs::path> packages;
+  ec->clear();
+  for (fs::directory_iterator it(dir, *ec), end; !*ec && it != end; it.increment(*ec)) {
+    std::error_code type_error;
+    if (it->is_regular_file(type_error) && is_mod_package(it->path()))
+      packages.push_back(it->path());
+  }
+  std::sort(packages.begin(), packages.end());
+  return packages;
+}
+
+mc::modapi::VerifyOptions mod_verify_options(const Config& cfg) {
+  mc::modapi::VerifyOptions options;
+  options.trusted_keys = cfg.mod_keys;
+  options.allow_unsigned = cfg.allow_unsigned_mods;
+  return options;
+}
+
+// Verify each package, then extract it under a content-addressed cache. A bad
+// package is logged and skipped; only a bad --mods path or cache directory is
+// fatal. The marker keeps a later boot from trusting a half-written cache.
+bool prepare_mods(const Config& cfg, std::vector<fs::path>* roots, std::string* fatal) {
+  if (cfg.mods_dir.empty())
+    return true;
+  std::error_code ec;
+  if (!fs::is_directory(cfg.mods_dir, ec)) {
+    *fatal = "mods: " + cfg.mods_dir.string() + " is not a directory";
+    return false;
+  }
+  const fs::path cache = cfg.mods_cache.empty() ? cfg.config_dir / "mod-cache" : cfg.mods_cache;
+  fs::create_directories(cache, ec);
+  if (ec) {
+    *fatal = "mods: cannot create cache " + cache.string() + ": " + ec.message();
+    return false;
+  }
+
+  const std::vector<fs::path> packages = mod_packages(cfg.mods_dir, &ec);
+  if (ec) {
+    *fatal = "mods: cannot read " + cfg.mods_dir.string() + ": " + ec.message();
+    return false;
+  }
+  if (packages.empty())
+    logging::warn("mods: no .pmcmod packages in ", cfg.mods_dir.string());
+
+  const mc::modapi::VerifyOptions verify_options = mod_verify_options(cfg);
+  std::size_t failed = 0;
+  for (const fs::path& package : packages) {
+    const mc::modapi::VerifyReport report = mc::modapi::verify_package(package, verify_options);
+    if (!report.ready) {
+      logging::error("mods: ", package.filename().string(), ": ", report.reason);
+      ++failed;
+      continue;
+    }
+
+    const fs::path destination = cache / report.archive_sha256;
+    const fs::path marker = destination / ".plusmc-verified";
+    std::string cached_hash;
+    {
+      std::ifstream in(marker, std::ios::binary);
+      std::getline(in, cached_hash);
+    }
+    const bool reusable = cached_hash == report.archive_sha256 &&
+                          fs::is_regular_file(destination / "mod.json", ec) &&
+                          fs::is_regular_file(destination / "+mc-plugin.toml", ec);
+    if (!reusable) {
+      fs::remove_all(destination, ec);
+      mc::modapi::ExtractOptions extract_options;
+      extract_options.verify = verify_options;
+      const mc::modapi::ExtractReport extracted =
+          mc::modapi::extract_package(package, destination, extract_options);
+      if (!extracted.extracted) {
+        logging::error("mods: ", package.filename().string(), ": ", extracted.error);
+        ++failed;
+        continue;
+      }
+      std::ofstream out(marker, std::ios::binary | std::ios::trunc);
+      out << report.archive_sha256 << "\n";
+      if (!out)
+        logging::warn("mods: cannot write cache marker ", marker.string());
+    }
+    roots->push_back(destination);
+    logging::info("mods: verified ", report.id, " ", report.version, " (", report.signature,
+                  ") from ", package.filename().string());
+  }
+  logging::info("mods: ", roots->size(), " ready, ", failed, " refused from ",
+                cfg.mods_dir.string());
+  return true;
 }
 
 // ---- Phase-5 ops: `--validate-config`, the dry run --------------------------
@@ -695,6 +818,32 @@ std::vector<ConfigIssue> validate_config(const Config& cfg, bool properties_pres
   // with none of the plugins the operator believes are running.
   if (!cfg.plugins_dir.empty() && !fs::is_directory(cfg.plugins_dir, ec))
     err("--plugins " + cfg.plugins_dir.string() + " is not a directory");
+
+  // --mods has the same typo rule. A package that fails verification is a
+  // package-level failure, not a startup failure: the server still starts
+  // with the packages it could verify.
+  if (!cfg.mods_dir.empty()) {
+    if (!fs::is_directory(cfg.mods_dir, ec)) {
+      err("--mods " + cfg.mods_dir.string() + " is not a directory");
+    } else if (std::vector<fs::path> packages = mod_packages(cfg.mods_dir, &ec); !ec) {
+      if (packages.empty())
+        warn("--mods " + cfg.mods_dir.string() + " contains no .pmcmod packages");
+      for (const fs::path& package : packages) {
+        const mc::modapi::VerifyReport report =
+            mc::modapi::verify_package(package, mod_verify_options(cfg));
+        if (!report.ready)
+          err("--mods " + package.filename().string() + ": " + report.reason);
+      }
+    } else {
+      err("cannot read --mods " + cfg.mods_dir.string() + ": " + ec.message());
+    }
+  }
+  for (const fs::path& key : cfg.mod_keys) {
+    if (!fs::is_regular_file(key, ec))
+      err("--mod-key " + key.string() + " is not a file");
+  }
+  if (!cfg.mods_cache.empty() && fs::is_regular_file(cfg.mods_cache, ec))
+    err("--mods-cache " + cfg.mods_cache.string() + " is a file");
 
   // Login Plugin Request channels are namespaced (`velocity:player_info`); a
   // channel the client cannot resolve is a handshake that hangs, not a typo the
@@ -1523,19 +1672,34 @@ int main(int argc, char** argv) {
   // Plugins load before the listener opens, so no client can join a process
   // whose chat filter or command surface is not there yet. `on_enable` runs
   // here too; PMC_EVENT_SERVER_START waits until the listener is up.
+  std::vector<fs::path> packaged_mods;
+  std::string mods_error;
+  if (!prepare_mods(cfg, &packaged_mods, &mods_error)) {
+    logging::error(mods_error);
+    return 1;
+  }
   if (!cfg.plugins_dir.empty()) {
     std::string plugin_error;
     if (!mc::plugins::host().load_directory(cfg.plugins_dir.string(), &plugin_error)) {
       logging::error(plugin_error);
       return 1;
     }
-    mc::plugins::host().enable_all();
   }
+  for (const fs::path& root : packaged_mods) {
+    std::string plugin_error;
+    if (!mc::plugins::host().load_directory(root.string(), &plugin_error)) {
+      logging::error(plugin_error);
+      return 1;
+    }
+  }
+  const bool any_plugins = !cfg.plugins_dir.empty() || !packaged_mods.empty();
+  if (any_plugins)
+    mc::plugins::host().enable_all();
   if (!server.start(std::move(opts)))
     return 1;
 
   logging::info("listening on ", cfg.host, ":", server.port());
-  if (!cfg.plugins_dir.empty())
+  if (any_plugins)
     mc::plugins::host().fire(PMC_EVENT_SERVER_START, nullptr, nullptr, {}, false);
   // ---- the fixed-timestep loop (Phase 5) --------------------------------
   // Vanilla's clock is 20 ticks a second, so this loop is a fixed-timestep

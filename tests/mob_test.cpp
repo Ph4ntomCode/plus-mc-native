@@ -2453,6 +2453,30 @@ static void test_dragon_flight() {
     CHECK(mobs.front().y > start_y + 1.0);
 }
 
+static void test_dragon_perch() {
+  // At half health the perch phase leaves the circling altitude and flies down
+  // to the summon column. The flat floor keeps terrain out of this check; the
+  // wire test covers the trip through generated terrain.
+  MobEnvironment env = flat_world();
+  Mob dragon = make_mob("minecraft:ender_dragon", 0.5, 20.0, 0.5);
+  dragon.on_ground = false;
+  dragon.persistence_required = true;
+  dragon.dragon_perch_x = 0.5;
+  dragon.dragon_perch_y = 0.0;
+  dragon.dragon_perch_z = 0.5;
+  if (dragon.type != nullptr)
+    dragon.health = dragon.type->max_health * 0.4f;
+  std::vector<Mob> mobs{dragon};
+  const double start_y = mobs.front().y;
+  for (int i = 0; i < 120; ++i)
+    tick_mobs(mobs, env);
+  CHECK(!mobs.empty());
+  if (!mobs.empty()) {
+    CHECK(mobs.front().dragon_phase == 2 || mobs.front().dragon_phase == 3);
+    CHECK(mobs.front().y < start_y - 4.0);
+  }
+}
+
 void test_wither_encounter() {
   // The spawn shield refuses damage and ends in the power-7 blast with the bar
   // full. One tick of a one-tick shield is the whole sequence.
@@ -2512,6 +2536,7 @@ int main() {
   test_attack_reach();
   test_ranged_attack();
   test_dragon_flight();
+  test_dragon_perch();
   test_wither_encounter();
   test_mob_loot();
   test_animal_food_table();

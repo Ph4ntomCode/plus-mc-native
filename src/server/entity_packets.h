@@ -259,6 +259,7 @@ constexpr int kBossBarOpProgress = 2;
 
 // BossBarColor: PINK, BLUE, RED, GREEN, YELLOW, PURPLE, WHITE.
 constexpr int kBossBarColorPink = 0;
+constexpr int kBossBarColorRed = 2;
 constexpr int kBossBarColorPurple = 5;
 // BossBarOverlay: PROGRESS, NOTCHED_6, NOTCHED_10, NOTCHED_12, NOTCHED_20.
 constexpr int kBossBarOverlayProgress = 0;

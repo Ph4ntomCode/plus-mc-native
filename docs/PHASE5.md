@@ -9,10 +9,13 @@ above ~45 ms", "200+ players simulated", "stable long-run RSS"), and before this
 file existed none of them was measured anywhere — the loop did not even record
 what a tick cost.
 
-**Status: started.** Slice 1 (the server measures itself, and the clock is
-right), the load harness, slice 2 (packet → response latency, ordered item 6),
-ordered item 7 (proxy forwarding) and a 1000-client population (§4) are in the
-tree; the ordered list below is the rest.
+**Status: code-complete apart from measurement.** Slice 1 (the server measures
+itself, and the clock is right), the load harness, slice 2 (packet → response
+latency, ordered item 6), ordered item 7 (proxy forwarding) and a 1000-client
+population (§4) are in the tree; ordered items 1–8 have landed their code and
+scale rigs. What remains is measurement, not feature work: the quiet-box
+re-cuts (items 3, 4 and 6), the 1000-mover arm (item 1), and the Linux
+200-mover/proxy/long-soak cells (item 9).
 
 ---
 
@@ -29,8 +32,8 @@ doc's own summary of itself.
 | 1 | 26.x client completes handshake/auth, joins, moves, chats; fuzz-safe layer; T0 codec architecture | **code-complete** | Two **manual** items only: a real client through the full flow and a premium account against Mojang's live session server (`docs/MANUAL_ACCEPTANCE.md`). Packet *field layouts* are still hand-written code; only the ids are data-driven (codec codegen is tracked in `docs/PHASE1.md`). |
 | 2 | Anvil round-trip, world load/save, streaming, block place/break, day/night, drops, basic commands, hosting-panel compatibility | **done** | — |
 | 3 | all block/item registries, inventories/containers/crafting, furnaces, XP, death/respawn, combat/armor, hunger, effects, enchant table; **Tier A green** | **done** | `tier-a-gate` walks the Tier-A list in one session and passes. |
-| 4 | redstone/fluids/pistons/TNT/projectiles, full combat, mobs + breeding + villagers, spawning, advancements/stats/scoreboards, structures & worldgen from vanilla JSON; **Tier B green, Tier C ≥ 90% measured** | **gate met, scope open** | `tier-b-gate` passes with one named exception (raid and the bosses' own abilities — the boss bar now exists and `ctest -R boss-bar` proves it); `tier-coverage` measures **100.0%** item- and category-weighted, so the ≥90% half is met with room. Open *inside* the phase's own scope: the raid and boss-ability gaps `tier-b-gate` names (no omen/waves, no dragon crystals or perch — the wither's shield, skull volley and half-health armour landed); every structure family now has a piece builder, and the bastion, end city and nether fortress are pinned against the server's own rows but not applied because the engine generates the overworld only. Every applied family (shipwreck, swamp hut, igloo, buried treasure, desert pyramid, jungle temple, mineshaft, stronghold, ocean monument, woodland mansion, pillager outpost, **villages** — the five-member weighted start with its retry and `FeaturePoolElement` rows — **trail ruins** — the capped archaeology passes — and **ancient cities** — the 91-piece deep-dark graph anchored by `city_anchor` — pinned by **1320** `worldgen-structure` checks) builds its pieces, and their chests plus the monster rooms' carry loot from all 71 generated structure container tables. The carvers are applied and served, and every configured feature kind is applied too — the two fossils landed in `world/worldgen_fossil.cpp`. Named in `docs/PHASE4.md` row by row and in `convo/request_All_carvers_and_structures.json`. |
-| 5 | this file | **started** | §4 below. |
+| 4 | redstone/fluids/pistons/TNT/projectiles, full combat, mobs + breeding + villagers, spawning, advancements/stats/scoreboards, structures & worldgen from vanilla JSON; **Tier B green, Tier C ≥ 90% measured** | **gate met, Tier-C scope open** | `tier-b-gate` passes with no named exception: the boss HUD, the wither's shield/skulls/armour, the dragon's crystals/perch/phase AI and a three-wave raid all exist and have their own wire tests; `tier-coverage` measures **100.0%** item- and category-weighted, so the ≥90% half is met with room. Open *inside* the phase's own scope is Tier-C depth — every structure family now has a piece builder, and the bastion, end city and nether fortress are pinned against the server's own rows but not applied because the engine generates the overworld only. Every applied family (shipwreck, swamp hut, igloo, buried treasure, desert pyramid, jungle temple, mineshaft, stronghold, ocean monument, woodland mansion, pillager outpost, **villages** — the five-member weighted start with its retry and `FeaturePoolElement` rows — **trail ruins** — the capped archaeology passes — and **ancient cities** — the 91-piece deep-dark graph anchored by `city_anchor` — pinned by **1320** `worldgen-structure` checks) builds its pieces, and their chests plus the monster rooms' carry loot from all 71 generated structure container tables. The carvers are applied and served, and every configured feature kind is applied too — the two fossils landed in `world/worldgen_fossil.cpp`. Named in `docs/PHASE4.md` row by row and in `convo/request_All_carvers_and_structures.json`. |
+| 5 | this file | **code-complete; measurement remainder** | §4 below; the only open items are the quiet-box, 1000-mover and Linux measurements named in §6. |
 
 The honest reading: **4's gate is green, its scope is not closed**, and the open
 part (carvers, structure pieces, the remaining ~30 feature kinds) is Tier-C
@@ -5503,6 +5506,18 @@ would be guessing at someone else's numbers.
    anything above, and it is the one that pays at 60+ bots with active builders.
    Measure: work peak in the existing 60-bot moving cells with a block placed per
    tick per player.
+   **Tried 2 Nov, not landed.** Two implementations were built and both failed
+   the equivalence drill against the whole-chunk recompute. A delta over a fixed
+   3x3 arena was wrong on a diagonal neighbour's far-edge block-light cell lit
+   from the chunk beyond the 3x3: the removal pass cleared it, and the increase
+   pass had no supporting cell to restore it from. A 5x5 arena (the centre 3x3
+   plus one halo chunk, all committed) fixed that, and handling sky-source moves
+   by rescanning the edited column got further still — but it still disagreed at
+   the world bottom (a too-dark sky cell after a source move), and the cause was
+   not pinned. A next attempt has to establish source-and-flood equivalence for
+   each of the nine centres before it is wired into the tick; the per-centre
+   `top_y` scan is the first thing to reproduce. The whole-chunk path remains the
+   shipped answer.
 5. ~~**Chunk body cache sized to a view.**~~ **Landed 17 Oct**
    (`docs/WRITE_PATH.md`, "The cap is one view"): the default is 384 entries /
    6 MiB — one view plus its overlap — against the old 64 / 512 KiB, chosen on a

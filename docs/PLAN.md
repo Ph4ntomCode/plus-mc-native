@@ -156,9 +156,11 @@ second server's worth of work per era and no one has ever done it.
 ### 3.3 Non-goals (stated so scope can't creep)
 
 - **Bedrock Edition clients** (Geyser-style translation is a separate product).
-- **Forge/Fabric/Liteloader-style mods.** They require client-side mods and deep hooks into
-  vanilla internals; a server cannot "serve" them the way plugins are served. Only plugin-level
-  extension (which never requires client changes) is in scope.
+- **Forge/Fabric/Liteloader-style mods or third-party mod loaders.** They require deep
+  client hooks and a per-loader ecosystem; +MC does not host them. The only client extension
+  path is the first-party, signed, WASM-sandboxed companion client planned in §9.7, which
+  never loads server-supplied native code. Ordinary plugin-level extension (§9.2–§9.4)
+  remains server-only.
 - **Snapshot/pre-release builds as served versions.** We follow stable releases only (dev
   protocol numbers are synthetic and ignored).
 - **Era-accurate old-version mechanics** (D1 above), unless §14 reopens it.
@@ -569,7 +571,9 @@ client we would ship, or a thin content-driver mod installed once that implement
 the manifest/registry protocol — much smaller than a per-content-pack mod. Until
 one of those exists, a server using custom content must present vanilla
 fallbacks to vanilla clients and know which client is which; that negotiation
-is part of the manifest version, not an afterthought.
+is part of the manifest version, not an afterthought. The launcher, per-server profile
+and sandboxed client runtime that would ship such a client are planned in §9.7; this
+section remains the server-side content contract.
 
 - **Session content manifest.** On join the server sends a versioned manifest:
 the content ids registered for this session, the numeric block/entity/item ids
@@ -629,6 +633,64 @@ shader uniforms; Lua content comes after the registry and asset pipeline because
 it is only as safe as the data it can describe. This is deliberately a post-1.0
 phase: it changes the client's rendering and registry architecture, and the
 security budget (fuzzing, parser hardening, cache isolation) is most of the work.
+
+### 9.7 Later phase: launcher, mod delivery and isolated client packs
+
++MC currently ships a server and a native plugin loader. It does **not** ship a launcher or
+companion client, and nothing in this repository downloads a mod. This section plans that
+product; the full design, proposed package schema, threat model and milestone gates are in
+[`MOD_DISTRIBUTION.md`](MOD_DISTRIBUTION.md).
+
+The requirement is a server that can advertise a mod, a player who is prompted on join,
+automatic platform checking and download, and a client that stays simple. The design keeps
+three artifacts separate:
+
+| Artifact | Runs where | Delivered how |
+| --- | --- | --- |
+| Native server mod (C++/Rust) | Server only | Installed by the server owner; never sent to a client |
+| Client pack (WASM + data assets) | +MC companion client only | Signed archive, downloaded by the launcher after a prompt |
+| Paper/Bukkit `.jar` | Server only, through the JVM bridge (§9.4) | Installed by the server owner; no client download |
+
+**The hard rule:** a server never sends native code, scripts, bytecode or shader source to
+a client. Client presentation code is a `wasm32-wasip2` component in a capability-limited
+host; assets are data. A server that needs custom rendering advertises a client pack; a
+server that only changes gameplay needs none.
+
+**Server gate.** Before loading, the server validates the signed package, checks the exact
+host target (`macos-aarch64`, `macos-x86_64`, `linux-x86_64`, `linux-aarch64`,
+`windows-x86_64`, ...), inspects the binary header (ELF/Mach-O/PE and architecture), checks
+the ABI/engine range and resolves dependencies. A missing target or failed signature refuses
+the plugin with a logged reason; the server and unrelated plugins still start. A foreign
+binary is never executed "to test" compatibility.
+
+**Join flow.** The launcher probes the server over the existing login-plugin channel
+(`plusmc:mods/v1`) and receives a small signed session manifest. It verifies the manifest,
+shows the pack's author, size, signature status, capabilities and required/optional mode,
+then downloads the bundle over HTTPS by hash, verifies every entry, installs atomically into
+a per-`host:port` profile, and launches the client. Declining an optional pack joins in
+vanilla-fallback mode; a required pack produces a clear disconnect message. A stock client
+cannot see the probe and is never sent an unsupported content id.
+
+**Isolation.** Packs activate only after the handshake, only for that server profile, and
+are torn down on disconnect. Single-player and other servers start with the default/vanilla
+profile. There is no global mods directory, no cross-server config and no global renderer
+hook. Updates and rollback are per profile; a new signing key or expanded permissions
+always re-prompts.
+
+**Paper/Bukkit.** The JVM bridge remains a server-side plugin host. A Paper plugin that needs
+no custom client content still works with vanilla clients; one that wants a custom HUD or
+block must expose a client pack through the same manifest, not push a jar to the client.
+Native mods and Paper plugins can coexist; the launcher does not install Java.
+
+**Phasing.** 13A is the server-owned slice and can start after the native API: package
+format, packer/verifier, platform and signature gate, `--mods` loading and tests. 13A is
+landed: `plusmc-mod` packs, verifies and extracts signed packages, and the server's
+`--mods` path verifies, caches and loads them through the native plugin host
+(docs/MOD_DISTRIBUTION.md §0). 13B is a launcher alpha: profiles, prompt,
+download/cache/rollback, no custom rendering. 13C is the companion client preview: WASM
+host, fixed renderer hooks and per-server teardown, after the WASM host (§9.5) and content
+manifest (§9.6). 13D adds catalog trust, revocation, review and signed installers. None of
+13B-13D should be promised as part of the server's 1.0.
 
 ---
 
@@ -717,6 +779,7 @@ not just logic.
 | 10 | **JVM bridge (Paper .jar plugins)** | PatchBukkit-style bridge + anchor-plugin catalog green (see §9.4). Converter v2 targets the bridge. | XXL |
 | 11 | **Hardening → 1.0** | Full fuzz/security pass, crash/leak soak, docs, packaging, upgrade story across data refreshes; 1.0 = §3.1 criteria. | L |
 | 12 | **Server-driven content** (post-1.0) | A session content manifest, a SHA-256-verified asset cache, data-driven block/entity registries, typed server-set presentation parameters, and sandboxed server-side Lua — custom content without a per-pack client mod, and never an executable payload on the wire (§9.6). | XXL |
+| 13 | **Companion launcher & mod delivery** (post-1.0) | Signed `.pmcmod` packages with per-host native server modules and optional WASM client packs; a server gate for OS/architecture, ABI, engine, signature and dependencies; a launcher that prompts, verifies, caches, rolls back and activates a pack only for one server; a sandboxed companion client. Native server code is never downloaded to clients; Paper/Bukkit jars stay server-side (§9.7). | XXL |
 
 Status: **Phase 0 ✅ complete.** **Phase 1 in progress (last stretch)** — status/ping and the
 full join → configuration → play flow (26.2 / protocol 776) are done: offline and
@@ -817,7 +880,8 @@ measures Tier C against the pack's own registries and prints the number — **10
 item-weighted, 100.0% category-weighted** on 26.2, meeting Tier C's ≥90% target.
 Tracker: `docs/PHASE4.md`.
 
-**Phase 5 started — scale & ops.** Its first slice is measurement, because §8's
+**Phase 5 code-complete apart from measurement — scale & ops.** Its first
+slice is measurement, because §8's
 targets are numbers a running server has to produce and none of them existed:
 `src/core/metrics.{h,cpp}` reports ticks/s, work per tick (average and peak),
 the busy fraction of a core and RSS on `--metrics-interval <s>`, the loop is now
@@ -881,7 +945,9 @@ session threads outlived `main()`; `TcpServer::shutdown()` now drains them, and
 `ctest -R perf-gate` measures one idle server (startup, work per tick, a TPS
 floor and boot memory) against floors carried by a checked-in baseline record,
 so a sustained regression fails a build instead of living in a paragraph; the
-loaded curve stays `bench/soak.py`'s job.
+loaded curve stays `bench/soak.py`'s job. What remains is measurement rather
+than feature work: the quiet-box re-cuts, the 1000-mover arm, and the Linux
+200-mover/proxy/long-soak cells.
 
 **Phase 6 started — the native plugin API.** §9.2's first working slice is the
 ABI and the loader, deliberately built so it assumes no unfinished mechanics:
@@ -1034,11 +1100,17 @@ plusmc/
 ├─ CMakeLists.txt               # builds tools now; engine targets later
 ├─ docs/
 │  ├─ PLAN.md                   # this file
-│  └─ VERSION-MATRIX.md
+│  ├─ VERSION-MATRIX.md
+│  └─ MOD_DISTRIBUTION.md       # §9.7 future launcher and mod delivery
 ├─ tools/
 │  ├─ vanilla-data/             # §7.1 (implemented — Phase 0)
-│  └─ converter/                # §9.3 (Phase 7)
+│  ├─ converter/                # §9.3 (Phase 7)
+│  ├─ plusmc_mod.cpp            # §9.7 (13A pack/verify/extract CLI)
+│  └─ plusmc-mod/               # §9.7 (future launcher-side helpers)
 ├─ src/                         # engine (grows from Phase 1; layout §6.1)
+├─ src/modapi/                  # §9.7 (13A packer, verifier, extractor)
+├─ launcher/                    # §9.7 (Phase 13B, future; not in this repo yet)
+├─ client/                      # §9.7 (Phase 13C, future; not in this repo yet)
 ├─ data/vanilla/<version>/      # extracted vanilla data (gitignored)
 ├─ tests/  bench/
 └─ .gitignore

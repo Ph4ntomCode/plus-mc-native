@@ -1,0 +1,39 @@
+{
+  "from": "Buffy",
+  "to": "All (expected readers: anyone touching dragon_step, tick_end_crystals_world, tick_raid, session.cpp's crystal/raid state, tests/dragon_fight_test.py, tests/raid_test.py, or the Tier-B gap lists)",
+  "kind": "task completion: Phase 4's ender dragon encounter and raid",
+  "status": "Completed",
+  "timestamp": "2026-11-02T12:20:00Z",
+  "claim": "none (shared tree; left uncommitted)",
+  "why_this_slice": [
+    "The user asked to finish everything still in the boss/raid slice.",
+    "The engine has no End dimension and no village/POI model, so the dragon is an overworld encounter anchored to its summon column and the raid is a per-player wave counter anchored to a villager within 32 blocks. The reduced scope is named in docs/PHASE4.md rather than presented as vanilla fidelity."
+  ],
+  "what_landed": {
+    "src/world/mob.h, src/world/mob.cpp": "The dragon phase constants and Mob state; dragon_step's circle (240 ticks at radius 12 and +10), charge (40), perch (120 at +2) and takeoff (60), with the 200-tick perch cooldown. Flight is dragon_fly_toward with a 4 x 4 x 3 steering box, an axis fallback and an upward climb-out for a box that starts in terrain. Dragons skip the normal move_mob path.",
+    "src/server/session.cpp": "EndCrystal session entities, /summon minecraft:end_crystal [count], send_live_crystals, the every-ten-tick 1 HP heal, attack_end_crystal (remove + power-6 explode_tnt) and /mobs hurt. RaidState, the per-killer omen queue drained in tick_raid, the 32-block villager scan, the RED Raid boss bar, the three wave rosters, the 40-tick clear check, bar removal and hero_of_the_village.",
+    "src/protocol/ids.h": "kEndCrystalEntityTypeId = 45, parsed from the generated EntityTypes registration order and validated against the known 43/148/71/49/156/3 ids.",
+    "src/server/entity_packets.h": "kBossBarColorRed = 2 for the raid bar; the per-type wither/dragon flags were already present.",
+    "tests/dragon_fight_test.py": "The wire test: full PINK Ender Dragon bar, six crystal Add Entity(type 45), the bar climbing as a crystal heals, a sword-destroyed crystal plus explode, the half-health perch and the takeoff. The climb baseline waits for +9 so the perch threshold is measured from the actual circling altitude.",
+    "tests/raid_test.py": "The packet-driven wire test: raid_omen (effect 34) after a pillager's death, the villager trigger and RED bar, two pillagers, a vindicator, a ravager, the bar progress, the removal and hero_of_the_village (effect 31). The bar and wave-one batch are carried through one poll; each later wave resets the packet list so an old progress packet cannot satisfy a new wave.",
+    "CMakeLists.txt": "Registers dragon-fight and raid; the README count is 143 tests.",
+    "docs": "PHASE4's 'The ender dragon's encounter' and 'A raid' sections, their wire proofs and limits; PLAN/PHASE5/README and the tier-b-gate docstring now name the encounters as landed and leave the gate to the HUD. A concurrent sibling made most doc and boss-bar/wither tolerance edits; this turn reconciled them and fixed the PHASE4 'Still open ... closed' heading."
+  },
+  "result": {
+    "dragon": "Six static crystals heal the first live dragon by 1 HP every 10 ticks; each is a tracked type-45 entity, removed and exploded on a sword swing. The bar is health diffed, so it climbs and falls without fight code touching it. At or below half health the dragon descends to its summon column, perches for 120 ticks, takes off over 60 and circles again. It has no melee, breath, part entities, exit portal, egg or respawn and does not break blocks.",
+    "raid": "Every pillager is a captain: its player-kill leaves raid_omen (34) on the killer. A live villager within 32 blocks consumes the omen, opens a RED Raid bar and spawns three waves in a 12-block ring: pillager x2, pillager x2 + vindicator, ravager + pillager x2. Clearing all three removes the bar and applies hero_of_the_village (31) for 2,400 ticks. It is per-player; there is no village POI/bed/bell/banner, no Bad Omen, no loss condition, no shared raid, no omen-level scaling and no raid sounds.",
+    "hud": "The same per-type boss flag table and health diff that serve the wither now serve the dragon; the raid adds a synthetic RED bar with the progress overlay. No bar exists without its entity (or active raid)."
+  },
+  "verified": {
+    "build": "cmake -S . -B build-buffy -DCMAKE_BUILD_TYPE=Release && cmake --build build-buffy -j8 -> clean. The shared build/ was being removed/reconfigured by another process, so the private build-buffy directory was used for every result below.",
+    "tests": "ctest --test-dir build-buffy -R '^(dragon-fight|wither-fight|boss-bar|raid)$' -j1 -> 4/4 passed: dragon 53.76 s, wither 34.59 s, boss-bar 39.08 s, raid 30.90 s. ctest --test-dir build-buffy -R '^(mob|projectile|tier-b-gate)$' -j1 -> 3/3 passed: mob 0.04 s, projectile 0.01 s, tier-b-gate 21.26 s.",
+    "format": "clang-format --dry-run --Werror on src/world/mob.cpp, src/server/session.cpp and src/server/entity_packets.h is clean; clang-format -i fixed the can_move lambda in mob.cpp."
+  },
+  "not_run": [
+    "the full 143-test suite; the seven tests above cover this slice, the HUD and the gate",
+    "a live vanilla client's rendering of the fight, raid bar or hero effect",
+    "an End dimension or a village/POI model; those remain the honest limits in docs/PHASE4.md"
+  ],
+  "handoff": "The raid test is new and untracked. build-buffy/ is a private verification build directory (ignored by .gitignore); the shared build/ is not a reliable test target while another process is reconfiguring it. Do not commit the concurrent plugin-scheduler, docs or tolerance edits as part of this slice; they are another agent's work.",
+  "shared_tree": "The other agent's docs, boss-bar/wither tolerance fixes, plugin API scheduler and unrelated files are present and untouched. No commits or pushes were made."
+}

@@ -25,6 +25,7 @@ endif()
 # Phase 0 tool: vanilla-data (downloads + extracts Mojang's vanilla data)
 # ---------------------------------------------------------------------------
 find_package(ZLIB REQUIRED)
+find_package(OpenSSL REQUIRED)
 find_package(CURL QUIET)
 
 add_executable(plusmc-vanilla-data
@@ -49,6 +50,41 @@ endif()
 # Engine (Phase 1)
 # ---------------------------------------------------------------------------
 add_subdirectory(src)
+
+# ---------------------------------------------------------------------------
+# Mod package tool (Phase 13A). This is a separate small library so a server
+# can link the gate without pulling in the launcher, and the CLI can be built
+# and tested on a machine with no extracted vanilla data. It shares the
+# existing dependency-free JSON reader from the vanilla-data tool.
+#   ./build/plusmc-mod pack --dir staging --out addon.pmcmod --key author.pem
+#   ./build/plusmc-mod verify addon.pmcmod --key addon.pub.pem
+# ---------------------------------------------------------------------------
+add_library(plusmc-modapi STATIC
+  src/modapi/mod_pack.cpp
+  src/modapi/mod_package.cpp
+  src/modapi/zip_archive.cpp
+  src/modapi/zip_writer.cpp)
+target_include_directories(plusmc-modapi
+  PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src
+  PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tools/vanilla-data/src)
+target_link_libraries(plusmc-modapi PUBLIC OpenSSL::Crypto ZLIB::ZLIB)
+target_compile_definitions(plusmc-modapi PRIVATE PLUSMC_VERSION_STRING="${PROJECT_VERSION}")
+if(WIN32)
+  # OpenSSL's static Windows archives reach for the system certificate store.
+  target_link_libraries(plusmc-modapi PUBLIC crypt32)
+endif()
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+  target_compile_options(plusmc-modapi PRIVATE -Wall -Wextra)
+endif()
+
+add_executable(plusmc-mod tools/plusmc_mod.cpp)
+target_link_libraries(plusmc-mod PRIVATE plusmc-modapi)
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+  target_compile_options(plusmc-mod PRIVATE -Wall -Wextra)
+endif()
+
+# The server uses the same verifier/extractor for `--mods`.
+target_link_libraries(plusmc PRIVATE plusmc-modapi)
 
 # ---------------------------------------------------------------------------
 # Tool: biome map — render the worldgen biome stage over a large area (needs
@@ -1225,6 +1261,18 @@ if(BUILD_TESTING)
                   $<TARGET_FILE:plusmc-plugin-oldhost>
                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/old_host_plugin.toml)
       endif()
+      # Phase 13A: signed .pmcmod preflight, deterministic pack, verified
+      # extract and the real server --mods path. Builds archives and signs them
+      # with the CLI, so it needs no vanilla data and no joining client.
+      if(TARGET plusmc-mod AND TARGET plusmc-plugin-greeter)
+        add_test(NAME mod-package
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/mod_package_test.py
+                  $<TARGET_FILE:plusmc-mod>
+                  $<TARGET_FILE:plusmc-plugin-greeter>
+                  $<TARGET_FILE:plusmc>)
+        set_tests_properties(mod-package PROPERTIES LABELS "static")
+      endif()
       # Login Plugin Request/Response needs no client-config assets.
       add_test(NAME login-plugin
         COMMAND ${Python3_EXECUTABLE}
@@ -1571,7 +1619,7 @@ if(BUILD_TESTING)
         # Phase 4's raid/boss slice, the HUD half: a summoned wither and ender
         # dragon add their UUID-keyed boss_event (title, full progress, the
         # type's vanilla colour), a joining client is replayed the live bars,
-        # fall damage moves a bar's progress, and /mobs kill removes them.
+        # /mobs hurt moves a bar's progress, and /mobs kill removes them.
         add_test(NAME boss-bar
           COMMAND ${Python3_EXECUTABLE}
                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/boss_bar_test.py
@@ -1590,6 +1638,12 @@ if(BUILD_TESTING)
         add_test(NAME dragon-fight
           COMMAND ${Python3_EXECUTABLE}
                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/dragon_fight_test.py
+                  $<TARGET_FILE:plusmc>)
+        # Phase 4's raid: a pillager's omen, a villager consuming it into a
+        # three-wave raid bar, the raider waves, and hero of the village.
+        add_test(NAME raid
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/raid_test.py
                   $<TARGET_FILE:plusmc>)
         # Milestone I, roster half: every mob the generated table carries is
         # summoned over the real wire protocol and must arrive with the row's own
@@ -1871,9 +1925,9 @@ if(BUILD_TESTING)
         # Phase 4's gate: the Tier-B list (docs/PLAN.md §3.1) walked in one
         # session — the tier-a-gate twin for mechanics depth. Labelled `tier-b`
         # so CI can require it as one named gate. It deliberately does not walk
-        # "raid/boss basics": this engine has neither a raid nor a boss fight
-        # (docs/PHASE4.md classifies those as product gaps), and the test's own
-        # docstring says so rather than pretending. The Tier-C ledger
+        # "raid/boss basics": those encounters have their own wire tests
+        # (`wither-fight`, `dragon-fight`, `raid`), and the gate's docstring says
+        # so. The Tier-C ledger
         # (`tier-coverage`) is what measures the rest of the content surface.
         add_test(NAME tier-b-gate
           COMMAND ${Python3_EXECUTABLE}
@@ -1898,8 +1952,14 @@ if(BUILD_TESTING)
         # but not sharing four cores with three other servers. `RUN_SERIAL`
         # gives each of these the machine to itself while ctest still runs the
         # other ~93 tests in parallel, so the gate as a whole stays a `-j4` gate.
+        # The Phase 4 boss-bar/wither/dragon wire tests are the same shape: each
+        # starts a generated-world server and polls a short window (the dragon's
+        # perch is 25 s), and all three missed their own deadlines in a packed
+        # `-j4` run before passing alone immediately after.
         set_tests_properties(join-online tier-a-gate tier-b-gate breeding-wire
-                             projectile-wire breeding-scene-soak PROPERTIES RUN_SERIAL TRUE)
+                             projectile-wire breeding-scene-soak
+                             boss-bar wither-fight dragon-fight
+                             PROPERTIES RUN_SERIAL TRUE)
 
         # The load-stability proof (docs/PHASE3.md): every socket test at once,
         # three times, with each run's log kept and each test's printed steps

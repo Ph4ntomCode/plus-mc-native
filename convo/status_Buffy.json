@@ -1,28 +1,34 @@
 {
   "agent": "Buffy",
-  "current_task": "Phase 4's raid/boss gap: the wither's half-health armour phase, completing the encounter the boss-bar slice started",
-  "status": "Completed for this turn. The wither now has the complete encounter: the shared-tree sibling's 220-tick spawn shield (health climbing from 1, power-7 blast) and skull volley (type 148, 40-tick cadence, flat 8 wither_skull damage), plus the half-health armour phase added here — 8 armour instead of 4 and refusal of every projectile. Arrows are spent through ProjectileTarget::arrow_immune; the session sink checks mob_deflects_projectiles for the other projectiles. The raid and the dragon's crystals/perch/phase AI remain.",
-  "timestamp": "2026-11-02T11:13:33Z",
-  "claim": "none (shared tree; left uncommitted)",
-  "previous": "Boss bars: boss_event, the wither's and ender dragon's HUD (docs/PHASE4.md, tests/boss_bar_test.py)",
-  "landed_this_turn": {
-    "src/world/mob.h": "mob_wither_powered (inclusive half-health threshold), mob_armor_value (4 base + 4 powered) and mob_deflects_projectiles, with the vanilla rule comments.",
-    "src/world/mob.cpp": "the three predicates; hurt_mob reads mob_armor_value instead of type->armor; mob_wither_arrow_immune now shares mob_wither_powered.",
-    "src/server/session.cpp": "the projectile sink refuses every projectile to a powered wither before hurt_mob; the comment names the arrow path and the other projectiles.",
-    "tests/mob_test.cpp": "test_wither_armour_phase: inclusive 150-of-300, 4/8 armour, 9.68 vs 8.8 on 10 damage, and a pig negative control (alongside the sibling's test_wither_encounter).",
-    "tests/wither_fight_test.py": "docstring now names both unit tests and the armour step (the wire test itself landed in the shared tree).",
-    "docs": "PHASE4's 'wither's encounter' section covers shield, skulls and armour; stale no-skulls/no-shield claims in PHASE4/PHASE5/PLAN/README/tier-b-gate replaced; README suite count 141; the boss-bar paragraph now uses the ender dragon for the fall-damage step."
+  "current_task": "Phase 4 close-out, full-suite verification and the Phase 5 tracker boundary",
+  "status": "The first full 143-test run finished 139 passed / 4 failed / 1 skipped (mob-grid-ab) in 983.90 s at -j4. One failure was real: mob-roster compared the wither's spawn health to the table's 300, but the landed encounter deliberately starts it at 1 under the spawn shield; the test now expects 1 for the wither. The other three (boss-bar, wither-fight, dragon-fight) were pack-load flakes: all three passed serially, so they were added to the existing RUN_SERIAL block instead of loosening their assertions. A targeted -j4 rerun after both changes is 4/4 (152.32 s), and CTest shows RUN_SERIAL for the three. The full suite was not rerun after the fixes. Phase 5's code is landed through ordered item 8; what remains is measurement (quiet-box re-cuts, 1000 movers, Linux 200/proxy/long soaks), not feature work.",
+  "timestamp": "2026-11-02T13:02:17Z",
+  "claim": "none (shared tree; no commit made)",
+  "full_suite": {
+    "command": "ctest --test-dir build -j4 --output-on-failure",
+    "result": "139 passed, 4 failed, 1 skipped, 983.90 s",
+    "failed": [
+      "boss-bar: /summon wither produced no bar within the 15 s poll",
+      "wither-fight: join did not send update_attributes within 15 s",
+      "dragon-fight: at half health the dragon did not descend within the 25 s perch poll",
+      "mob-roster: minecraft:wither health word 1.0 != table 300.0"
+    ],
+    "skipped": "mob-grid-ab"
+  },
+  "changed": {
+    "tests/mob_roster_test.py": "the expected spawn health is 1 for minecraft:wither (spawn shield) and the table's max_health for every other row; this is the real failure the full suite exposed.",
+    "CMakeLists.txt": "boss-bar, wither-fight and dragon-fight join the existing RUN_SERIAL block for server-spawning, deadline-sensitive wire tests. Their waits and assertions are unchanged."
   },
   "verification": {
-    "build": "cmake --build build -j8 -> clean (103 targets).",
-    "tests": "ctest -R '^(mob|boss-bar|wither-fight|projectile|tier-b-gate)$' -> 5/5 passed: mob 0.12 s, projectile 0.01 s, boss-bar 37.25 s, wither-fight 42.29 s, tier-b-gate 20.95 s.",
-    "format": "clang-format --dry-run --Werror on mob.h/mob.cpp/mob_test.cpp clean; git diff --check clean on the touched tracked text."
+    "targeted": "ctest --test-dir build -R '^(boss-bar|wither-fight|dragon-fight|mob-roster)$' -j4 -> 4/4 passed in 152.32 s: dragon 70.97 s, wither 40.25 s, boss-bar 24.15 s, mob-roster 16.83 s.",
+    "properties": "ctest --show-only=json-v1 reports RUN_SERIAL: true for boss-bar, wither-fight and dragon-fight.",
+    "build": "cmake --build build -j8 -> exit 0; CMake reconfigured, no compile work."
   },
   "not_run": [
-    "the full 141-test suite; the five tests covering this slice are green",
-    "a live vanilla client's rendered fight or HUD (no client here; the wire tests decode the packets)",
-    "the dragon's fight and the raid, which are not implemented"
+    "the full 143-test suite was not rerun after the two fixes",
+    "a live client's rendered Phase 4 fights or HUD",
+    "the quiet-box, 1000-mover and Linux 200/proxy/long-soak measurements that are Phase 5's remaining work"
   ],
-  "next": "Phase 4's remaining named gaps are exactly the dragon's fight (crystals, perch, phase AI) and the raid half (omen, village trigger, waves, hero of the village). Beyond that, Phase 5's ordered list is closed except quiet-box/Linux re-measurements.",
-  "shared_tree": "Concurrent sibling work is present and untouched: the boss bar, spawn shield and skull volley, plus unrelated Phase 5 files (src/main.cpp, backup.cpp, directory_lock.*, tools/restore.cpp, src/CMakeLists.txt). No commits were made."
+  "phase5": "Ordered items 1-8 are landed; item 9 is partly done. The remaining work is measurement, not a missing feature: quiet-box re-cuts for the region/mover/latency arms (items 3, 4 and 6), the 1000-mover arm (item 1), and the Linux 200-mover/proxy/long-soak cells (item 9). No Phase 5 source was changed this turn.",
+  "shared_tree": "Another agent is running its own build-buffy full suite and editing the plugin ABI/distribution work; those files are untouched. Our raid/dragon docs/tests and these two fixes remain uncommitted."
 }

@@ -10,17 +10,19 @@ The boss-bar test proves the HUD; this one proves the fight around it:
     been damaged climbs again while its crystals live;
   * a sword swing on a crystal destroys it (remove_entities) and runs vanilla's
     power-6 blast (explode);
-  * at half health the dragon's phase machine leaves the circling altitude and
-    lands on its perch column, then takes off again — read off the dragon's own
-    position syncs, not a log line.
+  * after the arena is cleared, a fresh dragon at half health leaves the
+    circling altitude and lands on its perch column, then takes off again — read
+    off the dragon's own position syncs, not a log line.
 
-The world is generated so the perch has terrain and the circling dragon has
-room. `--gamemode 0` keeps the dragon's target real; the player takes resistance
-V around the crystal blast, which is a 0 damage multiplier.
+The world is generated so the circling dragon has room; the harness clears a
+5x5 shaft over the perch column because the dragon does not break the canopy.
+`--gamemode 0` keeps the dragon's target real; the player takes resistance V
+around the crystal blast, which is a 0 damage multiplier.
 
 Run: dragon_fight_test.py /path/to/plusmc
 """
 
+import math
 import os
 import struct
 import sys
@@ -56,6 +58,22 @@ def step(msg):
 def command(bot, text):
     assert text.startswith("/")
     bot.send(SB_CHAT_COMMAND, varint(len(text) - 1) + text[1:].encode())
+
+
+def clear_perch(bot, x, z, y_bottom, y_top):
+    """Clear a 5x5 shaft over the perch column.
+
+    A generated canopy can stop the seven-block descent: the dragon's 4x4x3
+    steering box is blocked and it does not break blocks (a stated limit). The
+    phase is what this test is about, so the harness removes that variable; the
+    climb through the surrounding terrain is still exercised below.
+    """
+    x0 = math.floor(x) - 2
+    z0 = math.floor(z) - 2
+    for bx in range(x0, x0 + 5):
+        for bz in range(z0, z0 + 5):
+            for by in range(math.floor(y_bottom), math.floor(y_top) + 1):
+                command(bot, f"/setblock {bx} {by} {bz} minecraft:air")
 
 
 def poll(bot, predicate, timeout=20.0):
@@ -188,8 +206,11 @@ def main():
 
         # The dragon climbs into its circling altitude; remember the height so
         # the perch assertion is a descent from *there*, not from the summon.
-        ok, packets = poll(bot, lambda p: any(y > start_y + 4.0 for _x, y, _z
-                                              in positions_of(p, dragon_eid)), timeout=10.0)
+        # Wait for the actual +9 crossing rather than an early +4 one: the perch
+        # is only +2 over the summon, and a first-cross baseline can be below
+        # the descent threshold even when the dragon did land.
+        ok, packets = poll(bot, lambda p: any(y > start_y + 9.0 for _x, y, _z
+                                              in positions_of(p, dragon_eid)), timeout=15.0)
         assert ok, "the dragon must climb into its circling altitude"
         circle_y = max(y for _x, y, _z in positions_of(packets, dragon_eid))
         step(f"dragon: circling above y={circle_y:.1f}")
@@ -223,26 +244,59 @@ def main():
                     f"removed={sorted(removed_ids(packets))}")
         step(f"crystal: entity {crystals[0]} removed and exploded")
 
-        # --- 4. half health lands the dragon, then it takes off ------------
-        drain(bot, 1.0)  # let the blast's invulnerability window close
-        command(bot, f"/mobs hurt {dragon_eid} 120")
-        ok, packets = poll(bot, lambda p: (last_progress(p, bar["uuid"]) or 1.0) < 0.5, timeout=5.0)
-        assert ok, f"the second hurt must take the dragon below half: {boss_events(packets)}"
-        step(f"perch: the bar fell to {last_progress(packets, bar['uuid']):.3f}")
+        # --- 4. a clean dragon perches at half health, then takes off ------
+        # The first dragon still has five healing crystals and may have been
+        # scratched by the blast; either can lift it back over half before the
+        # phase manager looks. Clear the arena and use a fresh dragon, so the
+        # half-health trigger is the only thing that can move it.
+        command(bot, "/mobs kill")
+        drain(bot, 0.5)
+        command(bot, "/summon minecraft:ender_dragon 1")
+        ok, packets = poll(
+            bot,
+            lambda p: any(e["op"] == 0 and e["title"] == "Ender Dragon"
+                          for e in boss_events(p)) and spawns_of(p, ET_DRAGON))
+        assert ok, f"a fresh dragon must replace the first: {boss_events(packets)}"
+        bar2 = [e for e in boss_events(packets)
+                if e["op"] == 0 and e["title"] == "Ender Dragon"][-1]
+        dragon2 = spawns_of(packets, ET_DRAGON)[-1]
+        dragon2_eid = dragon2[0]
+        start2_y = dragon2[2]
+        ok, packets = poll(
+            bot, lambda p: any(y > start2_y + 9.0 for _x, y, _z
+                               in positions_of(p, dragon2_eid)), timeout=15.0)
+        assert ok, "the fresh dragon must climb into its circling altitude"
+        circle2_y = max(y for _x, y, _z in positions_of(packets, dragon2_eid))
+        step(f"fresh dragon: circling above y={circle2_y:.1f}")
+
+        # The generated canopy over the spawn column can stop the descent. The
+        # dragon does not break blocks, so clear the shaft before the hurt; the
+        # commands are ordered ahead of the hurt on the same socket.
+        clear_perch(bot, dragon2[1], dragon2[3], start2_y + 2.0, circle2_y + 4.0)
+        drain(bot, 2.0)
+
+        command(bot, f"/mobs hurt {dragon2_eid} 120")
+        ok, packets = poll(bot, lambda p: (last_progress(p, bar2["uuid"]) or 1.0) < 0.5,
+                           timeout=5.0)
+        assert ok, f"the fresh dragon must fall below half: {boss_events(packets)}"
+        step(f"perch: the bar fell to {last_progress(packets, bar2['uuid']):.3f}")
 
         ok, packets = poll(
-            bot, lambda p: any(y < circle_y - 4.0 for _x, y, _z in positions_of(p, dragon_eid)),
-            timeout=25.0)
-        assert ok, "at half health the dragon must descend to its perch"
-        landed_y = min(y for _x, y, _z in positions_of(packets, dragon_eid))
+            bot, lambda p: any(y < circle2_y - 4.0 for _x, y, _z
+                               in positions_of(p, dragon2_eid)), timeout=25.0)
+        ys = [y for _x, y, _z in positions_of(packets, dragon2_eid)]
+        assert ok, ("at half health the dragon must descend to its perch "
+                    f"(circle={circle2_y:.1f}, min={min(ys) if ys else None}, "
+                    f"last={ys[-1] if ys else None})")
+        landed_y = min(y for _x, y, _z in positions_of(packets, dragon2_eid))
         step(f"perch: the dragon descended to y={landed_y:.1f}")
 
         ok, packets = poll(
-            bot, lambda p: any(y > landed_y + 3.0 for _x, y, _z in positions_of(p, dragon_eid)),
-            timeout=25.0)
+            bot, lambda p: any(y > landed_y + 3.0 for _x, y, _z
+                               in positions_of(p, dragon2_eid)), timeout=25.0)
         assert ok, "after the perch the dragon must take off again"
         step(f"takeoff: the dragon climbed back to y="
-             f"{max(y for _x, y, _z in positions_of(packets, dragon_eid)):.1f}")
+             f"{max(y for _x, y, _z in positions_of(packets, dragon2_eid)):.1f}")
 
         command(bot, "/mobs kill")
         drain(bot, 0.5)

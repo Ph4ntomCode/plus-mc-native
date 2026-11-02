@@ -637,6 +637,12 @@ procedure, is in `docs/PLUGIN_ABI_POLICY.md`.
   Adding those without a per-pack client mod is the server-driven content layer
   in `docs/PLAN.md` §9.6 — a later phase, with its own asset-verification and
   sandboxing work — not something a native plugin can bolt on here.
+- **Packages are a separate gate.** The loader itself still reads unpacked
+  directories. `--mods` verifies signed `.pmcmod` archives (host target, hashes,
+  ABI/engine, binary header), extracts each into a content-addressed cache and
+  then calls this same loader, so a package can only run if it passed that gate.
+  The package format, packer and server cache are documented in
+  `docs/MOD_DISTRIBUTION.md` (§9.7) and its §0.
 - **Permissions are operator levels only.** A command can require level 0..4
   from `ops.json`; there are no permission nodes, groups or per-player grants.
   The engine's existing all-commands gate still makes every command

@@ -5063,17 +5063,18 @@ The wire suite was corrected in the same pass:
   Release run return as soon as the broadcast lands rather than waiting the
   window out.
 
-**Still open in Phase 4:** the raid and the dragon's fight, the two gaps
-`tier-b-gate` names. The wither's whole encounter landed after the HUD — spawn
-shield, skull volley and half-health armour — see *"The wither's encounter"* at
-the end of this file, and `ctest -R '^wither-fight$'` for its wire proof. There
-is still no raid (no ominous omen, waves or village trigger) and no dragon
-ability (no crystals, perch or phase AI). (The
+**Phase 4's named raid/boss gaps are closed.** The wither's
+encounter (spawn shield, skull volley and half-health armour), the dragon's
+(crystals, healing, perch and phase AI) and the raid (an omen, a villager
+trigger, three waves and hero of the village) each have their own wire test —
+`wither-fight`, `dragon-fight` and `raid` — and are described at the end of this
+file. `tier-b-gate` walks only the boss-bar HUD rather than re-walking those
+encounters, which is a test-scope choice, not a missing feature. The
 carvers are applied and served, every configured feature kind including the
 fossils is applied, and every structure family now has a piece builder — the
 bastion, end city and nether fortress are pinned but not applied, because this
 engine generates the overworld only — see *"The phase gate"* at the end of
-this file.)
+this file.
 (The phase's own gate —
 `tier-b-gate` and the Tier-C coverage ledger — is in place.)
 Advancements — milestone M's other half — landed as milestone N (the section
@@ -6031,16 +6032,14 @@ for the stats screen that `add` alone does not send), and uses a real
 interaction packet only where the feature *is* the interaction (the sword swing,
 the feed, the villager's right-click).
 
-Two things it deliberately does not do. It does **not** walk the *raid* half of
-*raid/boss basics*: this engine has no omen, no village trigger and no waves,
-and the test names that omission in its own docstring rather than asserting a
-feature that is not there — the same classification this file's gap lists
-already make. The boss *bar* half **is** walked: a summoned wither adds its
-UUID-keyed `boss_event` and `/mobs kill` removes it. It also does not walk the
-dragon's fight (no crystals, perch or phase AI); `wither-fight`, `boss-bar` and
-the `mobs` tests cover what exists. And it does **not**
-re-prove the depth each area's own test covers; it proves the areas still
-compose. It runs in ~52–67 s and is `RUN_SERIAL`, exactly as `tier-a-gate`
+Two things it deliberately does not do. It does **not** walk the *raid* or
+*dragon-fight* halves of *raid/boss basics*: those encounters have their own
+wire tests (`ctest -R '^raid$'` and `ctest -R '^dragon-fight$'`), and the gate
+asserts only the boss-bar HUD — a summoned wither adds its UUID-keyed
+`boss_event` and `/mobs kill` removes it. Leaving the timing to those tests is
+the same classification this file's gap lists use, not a claim that the
+features are absent. Nor does it re-prove the depth each area's own test covers;
+it proves the areas still compose. It runs in ~52–67 s and is `RUN_SERIAL`, exactly as `tier-a-gate`
 is, so four cores is not asked to run it beside three other servers.
 
 ### `tier-coverage` — the Tier-C coverage ledger
@@ -8007,8 +8006,10 @@ fortress, the bastion's size-6 nether jigsaw and the recursive end-city graph
 are ported and pinned against the server's own `StructurePiece` rows (three
 sections below). They are not in `apply_generated_structures`: this engine
 generates the overworld, and the three live in the Nether and the End, so a
-served chunk still cannot contain them. **Still open in the phase:** the raid and boss-ability gaps `tier-b-gate` names
-(the boss bar itself landed; see *"Boss bars"* below). Every configured feature
+served chunk still cannot contain them. **Still open in the phase:** Tier-C
+depth only — the raid and both boss encounters have landed, with `raid`,
+`dragon-fight` and `wither-fight` as their wire proofs (see *"Boss bars"* and
+the encounter sections below). Every configured feature
 kind is applied — the fossils closed the last two
 (`world/worldgen_fossil.cpp`, above).
 
@@ -8259,22 +8260,19 @@ beside `send_live_mobs`).
 
 **What is proved.** `ctest -R boss-bar` (`tests/boss_bar_test.py`) runs against
 a generated world: an empty join has no bar; `/summon minecraft:wither` adds one
-with title `Wither`, progress near empty (its spawn shield starts it at 1/300), PURPLE and the DARKEN byte; a second client that
-joins afterwards is sent the same UUID; `/summon minecraft:ender_dragon` adds
-the PINK `Ender Dragon` bar with MUSIC|FOG and no darkening; `/mobs kill` removes both; and an ender dragon summoned
-thirty blocks above the surface falls, takes fall damage, and its bar arrives
-at operation 2 with a progress between 0.5 and 0.99 — the damage path is the
-mob fall path, which has never heard of boss bars. `tier-b-gate` walks the
+with title `Wither`, progress near empty (its spawn shield starts it at 1/300;
+the ADD may be a few shield ticks in), PURPLE and the DARKEN byte; a second
+client that joins afterwards is sent the same UUID; `/summon
+minecraft:ender_dragon` adds the PINK `Ender Dragon` bar with MUSIC|FOG and no
+darkening; `/mobs kill` removes both; and a second dragon, hurt through
+`/mobs hurt`, arrives at operation 2 with the reduced progress — the bar reads
+the entity's health, not a hook on the hurt path. `tier-b-gate` walks the
 add/remove pair in its own session.
 
-**Honest limits.** The wither's encounter landed after the HUD — the spawn
-shield, skull volley and half-health armour are the section below — so the
-dragon is the boss still missing its fight: no crystals, no perch and no phase
-AI. Neither is a `WitherBoss`/`EnderDragon` class with its own goals (the
-wither's encounter is a branch in `tick_mobs`, not a full goal selector). There
-is still no raid: no ominous omen, no village trigger, no waves, no hero of the
-village. Those are what remains of Tier B's one open item, and `tier-b-gate`'s
-docstring says so rather than asserting them.
+**Honest limits.** The bar is a diff over the population, not a
+`ServerBossEvent` object owned by a `WitherBoss`/`EnderDragon` class. The
+wither, dragon and raid encounters have their own sections below and their own
+wire tests; the HUD is only their health (or wave count).
 
 ### The wither's encounter (landed): shield, skulls and the armour phase
 
@@ -8333,8 +8331,82 @@ and `test_wither_armour_phase` pins the inclusive 150-of-300 threshold, the
 the negative control. `ctest -R '^wither-fight$'` proves the shield, the bar and
 the skull on the wire; `ctest -R '^boss-bar$'` keeps the HUD standalone.
 
-**Still open on the fight:** the charged (blue) skull and the skull's own
+### The ender dragon's encounter (landed): crystals, perch and phase AI
+
+`EnderDragon`'s fight is a session-owned crystal set plus a four-state phase
+machine in `tick_mobs`. The dragon is still the generated table's row, not a
+class with its own goal selector.
+
+**The crystals.** `/summon minecraft:end_crystal` adds a static tracked entity
+(type 45) in a ring two blocks from the caster. Each crystal picks the first
+live dragon as its beam target; every ten ticks it heals that dragon by one
+health, up to the type's maximum. A player's attack within eight blocks
+destroys the crystal, removes it from every viewer and runs vanilla's power-6
+`explode_tnt` blast. The boss bar follows the healing because it is a diff over
+health, so a damaged dragon's bar climbs while its crystals live.
+
+**The phases.** The phase counter starts at 0 (circle) and runs 240 ticks
+around the dragon's perch column at radius 12 and ten blocks above it; at the
+end it dives at its target for 40 ticks, then returns to circling. At or below
+half health — and after the 200-tick cooldown — it lands on the perch for 120
+ticks and takes off over 60, then circles again. The perch is the summon
+column: this engine has no End dimension or exit portal to anchor it to. The
+flight uses a 4 x 4 x 3 steering box and an axis fallback; a dragon whose box
+starts overlapping terrain can climb out rather than being pinned, which is
+what lets a dragon summoned at ground level reach its circling altitude.
+
+**What is proved.** `ctest -R '^dragon-fight$'` (`tests/dragon_fight_test.py`)
+summons the dragon, reads its full PINK `Ender Dragon` bar, adds six crystals
+and checks their Add Entity type, damages the dragon through `/mobs hurt` and
+watches the bar climb as the crystals heal, destroys one crystal with a sword
+swing and requires its removal plus an `explode`; it then clears the arena and
+takes a fresh dragon below half, reading that one's descent to the perch and
+takeoff from position syncs. The fresh dragon matters: the first one still has
+five healing crystals, and those (or the blast) can lift it back over half
+before the phase manager looks. The harness also clears a 5 x 5 shaft over the
+perch column, because the generated canopy can block the descent and the
+dragon does not break blocks.
+`plusmc-mob-test`'s `test_dragon_flight` pins the ground-start climb, and its
+`test_dragon_perch` pins the flat-world half-health descent.
+
+**Honest limits.** There is no dragon melee or breath, no head/body/neck part
+entities, no exit portal, egg or respawn, and no block-breaking flight. A
+crystal does not respawn, and a beam whose dragon is gone heals nothing. The
+phase thresholds and durations are the engine's reduced ones, not a full
+`EnderDragon` goal selector.
+
+### A raid (landed): omen, a villager trigger, three waves and hero
+
+There is no village/POI model, so the raid is a per-player encounter anchored
+to a villager. Every pillager is a captain: a pillager killed by a player
+leaves `raid_omen` (effect 34) on its killer. Coming within 32 blocks of a live
+villager consumes the omen, removes it from the player and opens a RED `Raid`
+boss bar; that villager's position becomes the raid centre.
+
+The raid is three waves, spawned in a 12-block ring around the centre: two
+pillagers; then two pillagers and a vindicator; then a ravager and two
+pillagers. The bar moves to 1/3 and 2/3 as each wave is cleared, and clearing
+the last wave removes the bar and applies `hero_of_the_village` for 2,400
+ticks. The raiders use the existing hostile-mob AI and the existing loot,
+experience and death paths.
+
+**What is proved.** `ctest -R '^raid$'` (`tests/raid_test.py`) summons a
+pillager, kills it and reads the omen effect; summons a villager and reads the
+bar ADD plus the first wave in the same session; `/mobs kill`s each wave and
+reads the progress updates and the next wave's entity; then clears the last
+wave and requires the REMOVE plus a new effect that is not the omen.
+
+**Honest limits.** This is a raid's basics, not `Raid`: there is no village
+POI, bed, bell or captain banner, no Bad Omen (the omen is named `raid_omen`),
+no per-wave composition scaling by omen level, no raid loss condition, no
+`raid_trigger`/`raid_win` stats, no shared multi-player raid and no raid
+sounds. The hero effect is the engine's 2,400-tick duration, not vanilla's full
+reward. Every villager within 32 blocks is a village; there is no village
+boundary.
+
+**Still open on the encounters:** the charged (blue) skull and the skull's own
 impact explosion are not modelled, and the wither has no melee goal of its own.
-The dragon has no crystals, perch or phase AI, and there is still no raid: no
-ominous omen, no village trigger, no waves, no hero of the village. Those are
-the remaining halves of Tier B's one open item.
+The dragon has no melee, breath, part entities or exit portal; the raid is a
+per-player three-wave basic with a villager as its village, no loss condition
+and no shared raid. Those are the remaining details, not missing tests: each
+encounter has a wire test above.

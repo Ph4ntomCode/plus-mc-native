@@ -1497,6 +1497,21 @@ void broadcast_advancement_announcement(const mc::world::GeneratedAdvancementDis
 // ---------------------------------------------------------------------------
 
 // Everything a play handler can touch for this session.
+// One player's raid. Vanilla keeps a `Raid` on the level with a village and a
+// POI; this engine has neither, so the raid is a per-player wave counter that
+// anchors to the villager that started it and tracks the raider ids it spawned.
+// `wave` is zero-based and `check_cooldown` keeps the first check from seeing
+// the previous wave's corpses (and an empty population) before the new mobs are
+// in the registry.
+struct RaidState {
+  bool active = false;
+  int wave = 0;
+  int check_cooldown = 0;
+  double center_x = 0.0, center_y = 0.0, center_z = 0.0;
+  uint8_t uuid[16]{};
+  std::vector<int32_t> raiders;
+};
+
 struct PlayState {
   mc::net::Stream* io = nullptr;
   int threshold = -1;
@@ -1673,6 +1688,9 @@ struct PlayState {
   // not in the global registry, where the furnace tick's thread would have to
   // share it.
   mc::world::SurvivalState survival;
+  // The per-player raid described above; its own tick runs at the top of
+  // `step_survival`, on this session's packet clock.
+  RaidState raid;
   // Entity.tickCount. An *infinite* status effect ticks against this rather
   // than against its own duration (MobEffectInstance.tickServer), so a
   // `/effect give <x> regeneration infinite` heals on the same 50-tick cadence
@@ -6021,9 +6039,21 @@ void send_live_mobs(PlayState& st) {
 // plus the drops, then the despawn. Called from both the world tick (a mob that
 // fell to its death) and a session thread (one a player killed), always with
 // the registry lock released.
+// The omen a pillager's death leaves on its killer. The death is resolved on
+// the world tick, where PlayState is not reachable, so it is queued by entity
+// id and drained on the killer's own session tick (`tick_raid`). Every pillager
+// is treated as a captain: the engine has no ominous-banner/`is_captain` model.
+std::mutex g_raid_omen_mutex;
+std::unordered_map<int32_t, int> g_pending_raid_omen;
+
 void resolve_mob_death(const mc::world::MobDeath& death) {
   if (death.type == nullptr)
     return;
+  if (death.killed_by_player && death.killer_entity_id >= 0 &&
+      std::string_view(death.type->name) == "minecraft:pillager") {
+    std::lock_guard<std::mutex> lock(g_raid_omen_mutex);
+    ++g_pending_raid_omen[death.killer_entity_id];
+  }
   // `LivingEntity.die`'s kill credit comes first — `killer.awardKillScore`
   // then `sourceEntity.killedEntity`, both before the loot the same method
   // drops — so the awards run before the drops are resolved here too.
@@ -15525,7 +15555,153 @@ void probe_enter_block(PlayState& st, double px, double py, double pz) {
   advancement_enter_block(st.name, std::span<const std::string_view>(entered.data(), count));
 }
 
+// The raid's one tick, driven by the same packet clock as the rest of the
+// player's survival state. There is no POI manager, so a village is "a villager
+// within 32 blocks" and the omen is consumed by entering that radius.
+void give_raid_effect(PlayState& st, const char* name, int duration) {
+  const mc::world::GeneratedMobEffect* effect = mc::world::mob_effect_by_name(name);
+  if (effect == nullptr)
+    return;
+  mc::world::MobEffectInstance instance;
+  instance.effect = mc::world::mob_effect_id_of(*effect);
+  instance.duration = duration;
+  mc::world::EffectOutcome outcome;
+  if (st.survival.effects.add(instance, outcome))
+    apply_effect_outcome(st, outcome);
+}
+
+bool raid_village_near(PlayState& st, double* x, double* y, double* z) {
+  double px = 0.0, py = 0.0, pz = 0.0;
+  player_position(st, &px, &py, &pz);
+  std::lock_guard<std::mutex> lock(g_mobs_mutex);
+  for (const mc::world::Mob& mob : g_mobs) {
+    if (!mob.is_villager() || !mob.is_alive())
+      continue;
+    const double dx = mob.x - px;
+    const double dy = mob.y - py;
+    const double dz = mob.z - pz;
+    if (dx * dx + dy * dy + dz * dz > 32.0 * 32.0)
+      continue;
+    *x = mob.x;
+    *y = mob.y;
+    *z = mob.z;
+    return true;
+  }
+  return false;
+}
+
+bool raid_raiders_alive(const std::vector<int32_t>& raiders) {
+  std::lock_guard<std::mutex> lock(g_mobs_mutex);
+  for (const mc::world::Mob& mob : g_mobs) {
+    if (!mob.is_alive())
+      continue;
+    for (int32_t id : raiders)
+      if (mob.entity_id == id)
+        return true;
+  }
+  return false;
+}
+
+void raid_end(PlayState& st) {
+  if (st.io != nullptr)
+    write(*st.io, st.threshold, make_boss_event_remove(st.raid.uuid));
+  st.raid = RaidState{};
+}
+
+void raid_spawn_wave(PlayState& st) {
+  constexpr double kPi = 3.14159265358979323846;
+  constexpr double kRadius = 12.0;
+  const auto spawn = [&](const char* name, double angle) {
+    const mc::world::GeneratedMob* type = mc::world::mob_by_name(name);
+    if (type == nullptr)
+      return;
+    const int32_t id =
+        spawn_mob(*type, st.raid.center_x + std::cos(angle) * kRadius, st.raid.center_y,
+                  st.raid.center_z + std::sin(angle) * kRadius, 0.0f);
+    st.raid.raiders.push_back(id);
+  };
+  if (st.raid.wave == 0) {
+    spawn("minecraft:pillager", 0.0);
+    spawn("minecraft:pillager", kPi);
+  } else if (st.raid.wave == 1) {
+    spawn("minecraft:pillager", 0.0);
+    spawn("minecraft:pillager", 2.0 * kPi / 3.0);
+    spawn("minecraft:vindicator", 4.0 * kPi / 3.0);
+  } else {
+    spawn("minecraft:ravager", 0.0);
+    spawn("minecraft:pillager", kPi);
+    spawn("minecraft:pillager", kPi / 2.0);
+  }
+  st.raid.check_cooldown = 40;
+  if (st.io != nullptr)
+    write(*st.io, st.threshold,
+          make_boss_event_progress(st.raid.uuid, static_cast<float>(st.raid.wave) / 3.0f));
+}
+
+void tick_raid(PlayState& st) {
+  const int32_t eid = current_entity_id(st);
+  if (eid < 0)
+    return;
+  int pending_omen = 0;
+  {
+    std::lock_guard<std::mutex> lock(g_raid_omen_mutex);
+    const auto found = g_pending_raid_omen.find(eid);
+    if (found != g_pending_raid_omen.end()) {
+      pending_omen = found->second;
+      g_pending_raid_omen.erase(found);
+    }
+  }
+  if (pending_omen > 0)
+    give_raid_effect(st, "minecraft:raid_omen", 2400);
+  if (st.survival.dead) {
+    if (st.raid.active)
+      raid_end(st);
+    return;
+  }
+  if (!st.raid.active) {
+    const mc::world::GeneratedMobEffect* omen =
+        mc::world::mob_effect_by_name("minecraft:raid_omen");
+    if (omen == nullptr || !st.survival.effects.has(mc::world::mob_effect_id_of(*omen)))
+      return;
+    double cx = 0.0, cy = 0.0, cz = 0.0;
+    if (!raid_village_near(st, &cx, &cy, &cz))
+      return;
+    const int32_t omen_id = mc::world::mob_effect_id_of(*omen);
+    st.survival.effects.remove(omen_id);
+    send_effect_removed(st, omen_id);
+    st.raid.active = true;
+    st.raid.wave = 0;
+    st.raid.center_x = cx;
+    st.raid.center_y = cy;
+    st.raid.center_z = cz;
+    invent_uuid(eid, 0x52, st.raid.uuid);
+    if (st.io != nullptr)
+      write(*st.io, st.threshold,
+            make_boss_event_add(st.raid.uuid, "Raid", 0.0f, kBossBarColorRed,
+                                kBossBarOverlayProgress, 0));
+    raid_spawn_wave(st);
+    return;
+  }
+  if (st.raid.check_cooldown > 0) {
+    --st.raid.check_cooldown;
+    return;
+  }
+  if (raid_raiders_alive(st.raid.raiders))
+    return;
+  if (st.raid.wave + 1 >= 3) {
+    if (st.io != nullptr)
+      write(*st.io, st.threshold, make_boss_event_progress(st.raid.uuid, 1.0f));
+    raid_end(st);
+    give_raid_effect(st, "minecraft:hero_of_the_village", 2400);
+    return;
+  }
+  ++st.raid.wave;
+  st.raid.raiders.clear();
+  raid_spawn_wave(st);
+}
+
 void step_survival(PlayState& st) {
+  tick_raid(st);
   // Entity.baseTick's `++tickCount`, the counter an infinite status effect
   // ticks against. It advances even for a corpse, because it is the entity's
   // age rather than part of its health.

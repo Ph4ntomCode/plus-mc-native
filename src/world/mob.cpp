@@ -1510,9 +1510,7 @@ void dragon_fly_toward(Mob& mob, const MobEnvironment& env, double target_x, dou
   // a box that is already blocked does not veto the move. This is also what
   // lets a perch descent slide along a wall instead of pinning the whole move.
   const bool was_free = free_at(mob.x, mob.y, mob.z);
-  const auto can_move = [&](double x, double y, double z) {
-    return !was_free || free_at(x, y, z);
-  };
+  const auto can_move = [&](double x, double y, double z) { return !was_free || free_at(x, y, z); };
   if (can_move(nx, ny, nz)) {
     mob.x = nx;
     mob.y = ny;

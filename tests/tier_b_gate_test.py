@@ -24,17 +24,15 @@ deterministic and cheap to assert, and the deep behaviour is the per-feature
 tests' job; only combat, breeding and trading need a real interaction packet.
 
 **What it does not walk, and why.** Tier B's list names *raid/boss basics*. The
-wither's fight has its own wire test (`ctest -R wither-fight`): the spawn
-shield, the bar it fills and the skull volley. This gate walks only the bar it
-can assert in a command-driven session — a summoned wither adds a UUID-keyed
-bar and `/mobs kill` removes it — and leaves the encounter's timing to that
-test. The half-health armour is pinned by `plusmc-mob-test`. The *raid* half is
-still absent (no ominous omen, no village raid, no waves), and so is the
-dragon's fight: no crystals, no perch, no phase AI. The
-gate cannot assert those and does not pretend to; the omission is named here and
-in the phase doc, and the Tier-C ledger (`ctest -R tier-coverage`) is what
-measures the rest of the content surface. Everything else on the §3.1 Tier-B
-list is walked below.
+wither, dragon and raid encounters have their own wire tests (`wither-fight`,
+`dragon-fight` and `raid`); this gate walks only the bar it can assert in a
+command-driven session — a summoned wither adds a UUID-keyed bar and `/mobs
+kill` removes it — and leaves the encounter timing to those tests. The
+half-health armour and the dragon's ground-start climb are pinned by
+`plusmc-mob-test`. The gate does not re-walk the raid or the two fights; that is
+a test-scope choice, not a missing feature. The Tier-C ledger
+(`ctest -R tier-coverage`) is what measures the rest of the content surface.
+Everything else on the §3.1 Tier-B list is walked below.
 
 **How it starts a world.** An empty temp world (no generator, no `--worldgen`),
 exactly like `tier-a-gate`: there is no surface, so a step that needs ground
@@ -718,8 +716,8 @@ def main():
         # --- 13b. boss bars: the HUD entry Tier B's raid/boss basics needs ----
         # The bar is what this gate can assert: a boss entity adds a UUID-keyed
         # bar and its removal follows the entity's. The wither's shield and
-        # skull volley are `wither-fight`'s subject; the dragon's crystals and
-        # the raid are still absent, and docs/PHASE4.md names them.
+        # skull volley are `wither-fight`'s subject; the dragon and raid
+        # encounters are `dragon-fight` and `raid`, so this step stays the HUD.
         command(bot, "/summon minecraft:wither 1")
         ok, packets = poll(bot, lambda p: any(
             e["op"] == 0 and e["title"] == "Wither"

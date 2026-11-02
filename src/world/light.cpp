@@ -8,8 +8,10 @@
 #include <array>
 #include <cctype>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 #include "world/block_states.h"
@@ -440,6 +442,10 @@ struct RegionStore {
   int base_z = 0;
   int min_y = 0;
   int section_count = 0;
+  // Chunks per side: 3 for the whole-chunk recompute, 5 for the delta (the
+  // centre 3x3 plus one halo chunk). One packing for both keeps the cell
+  // arithmetic identical; only the arena's size changes.
+  int width = 3;
   // Every (chunk, section, layer) nibble array, back to back in one buffer of
   // `9 * section_count * 2 * kLightArrayBytes` bytes, carved into views by
   // `offset()`. One buffer cleared in one pass, instead of 432 vectors
@@ -457,27 +463,29 @@ struct RegionStore {
   // `ci` indexes the region's 3x3 chunks in row order: 0..2 is the south row,
   // 3..5 the middle and 6..8 the north one. (The caller passes the *offset*
   // from `base_x`/`base_z`, so it is already 0..2.)
-  static int chunk_index(int cx, int cz) {
-    return cz * 3 + cx;
+  static int chunk_index(int cx, int cz, int width) {
+    return cz * width + cx;
   }
 
   // Point the region at `bytes` (the per-thread scratch) sized for `sections`
   // sections, with every byte back at zero. `assign` keeps the vector's
   // existing buffer whenever it is already large enough, so after the first
   // relight this is one bulk clear and nothing else.
-  void prepare(std::vector<uint8_t>& bytes, int bx, int bz, int min_section_y, int sections) {
+  void prepare(std::vector<uint8_t>& bytes, int bx, int bz, int min_section_y, int sections,
+               int chunks_per_side = 3) {
     base_x = bx;
     base_z = bz;
     min_y = min_section_y;
     section_count = sections;
-    bytes.assign(static_cast<size_t>(9) * static_cast<size_t>(sections) * 2 *
-                     static_cast<size_t>(kLightArrayBytes),
+    width = chunks_per_side;
+    bytes.assign(static_cast<size_t>(width) * static_cast<size_t>(width) *
+                     static_cast<size_t>(sections) * 2 * static_cast<size_t>(kLightArrayBytes),
                  static_cast<uint8_t>(0));
     arena = bytes.data();
   }
 
   bool contains(int x, int y, int z) const {
-    if (x < base_x || x >= base_x + kRegionWidth || z < base_z || z >= base_z + kRegionWidth)
+    if (x < base_x || x >= base_x + width * 16 || z < base_z || z >= base_z + width * 16)
       return false;
     const int section = y >> 4;
     return section >= min_y && section < min_y + section_count;
@@ -498,13 +506,13 @@ struct RegionStore {
   // chunk's own slot, which is what lets the write-out take the array once for
   // its 4096 cells.
   const uint8_t* centre(int section, LightLayer which) const {
-    return arena + offset(chunk_index(1, 1), section, which);
+    return arena + offset(chunk_index(width / 2, width / 2, width), section, which);
   }
 
   uint8_t* at(int x, int y, int z, LightLayer which) {
     if (!contains(x, y, z))
       return nullptr;
-    const int ci = chunk_index((x - base_x) >> 4, (z - base_z) >> 4);
+    const int ci = chunk_index((x - base_x) >> 4, (z - base_z) >> 4, width);
     return arena + offset(ci, (y >> 4) - min_y, which);
   }
 
@@ -965,6 +973,258 @@ void compute_chunk_light(Chunk& chunk, const LightEnvironment& env) {
       }
     }
   }
+}
+
+// The incremental relight (world/light.h). The arena is 5x5 chunks, the centre
+// 3x3 is the result, and the ring is the halo that makes a neighbour's border
+// exact when part of its light comes from beyond the 3x3.
+//
+// The removal half clears the edited cell's old level and walks the cells lit
+// through it (a child is always strictly dimmer, every step costs at least one),
+// remembering the still-lit boundary as re-add seeds. The increase half floods
+// from those seeds and the edited cell's new emission. Costs are the whole-chunk
+// engine's, so the centre 3x3 comes out identical — for every edit that leaves
+// the column's sky source where it was.
+bool compute_region_light_delta(const std::array<Chunk*, 25>& chunks, int centre_cx,
+                                int centre_cz, const std::vector<LightDeltaEdit>& edits) {
+  Chunk* centre = chunks[12];
+  if (centre == nullptr || centre->sections.empty() || edits.empty())
+    return false;
+
+  const int base_x = (centre_cx - 2) * 16;
+  const int base_z = (centre_cz - 2) * 16;
+  const int sections = static_cast<int>(centre->sections.size());
+  for (const Chunk* chunk : chunks) {
+    if (chunk == nullptr)
+      continue;
+    if (chunk->min_section_y != centre->min_section_y ||
+        chunk->sections.size() != centre->sections.size())
+      return false;
+    // The arena is seeded from the light the columns hold; a column that was
+    // never lit would seed zeros and be used as if they were its answer. The
+    // whole-chunk path lights such a column, so refuse instead.
+    if (!chunk_has_light(*chunk))
+      return false;
+  }
+
+  static thread_local std::vector<uint8_t> delta_scratch;
+  RegionStore store;
+  store.prepare(delta_scratch, base_x, base_z, centre->min_section_y, sections, 5);
+  for (size_t slot = 0; slot < chunks.size(); ++slot) {
+    const Chunk* chunk = chunks[slot];
+    if (chunk == nullptr)
+      continue;
+    for (int index = 0; index < sections; ++index) {
+      const Section& section = chunk->sections[static_cast<size_t>(index)];
+      for (const LightLayer layer : {LightLayer::kSky, LightLayer::kBlock}) {
+        const std::optional<LightArray>& held =
+            layer == LightLayer::kSky ? section.sky_light : section.block_light;
+        if (!held)
+          continue;
+        std::memcpy(store.arena + store.offset(static_cast<int>(slot), index, layer), held->data(),
+                    static_cast<size_t>(kLightArrayBytes));
+      }
+    }
+  }
+
+  std::unordered_map<uint64_t, uint8_t> kinds_cache;
+  const auto slot_of = [&](int x, int z) {
+    if (x < base_x || x >= base_x + 5 * 16 || z < base_z || z >= base_z + 5 * 16)
+      return -1;
+    return ((z - base_z) >> 4) * 5 + ((x - base_x) >> 4);
+  };
+  const auto kinds_at = [&](int x, int y, int z) -> uint8_t {
+    const int slot = slot_of(x, z);
+    if (slot < 0)
+      return 0;
+    const Chunk* chunk = chunks[static_cast<size_t>(slot)];
+    if (chunk == nullptr)
+      return 0;
+    const Chunk::CellIndex index = chunk->cell_index_at(x & 15, y, z & 15);
+    if (index.section < 0 || index.palette < 0)
+      return 0;
+    const Section& section = chunk->sections[static_cast<size_t>(index.section)];
+    const size_t palette = static_cast<size_t>(index.palette);
+    if (palette >= section.block_palette.size())
+      return 0;
+    const uint64_t key = (static_cast<uint64_t>(slot) << 32) |
+                         (static_cast<uint64_t>(index.section) << 16) |
+                         static_cast<uint64_t>(palette);
+    const auto found = kinds_cache.find(key);
+    if (found != kinds_cache.end())
+      return found->second;
+    const uint8_t kinds = static_cast<uint8_t>(light_kinds(section.block_palette[palette]));
+    kinds_cache.emplace(key, kinds);
+    return kinds;
+  };
+
+  struct Cell {
+    int x = 0;
+    int y = 0;
+    int z = 0;
+    int level = 0;
+  };
+  const int dx[6] = {0, 0, -1, 1, 0, 0};
+  const int dy[6] = {1, -1, 0, 0, 0, 0};
+  const int dz[6] = {0, 0, 0, 0, -1, 1};
+
+  const int section_top = store.min_y + sections * 16;
+  int top_y = store.min_y;
+  for (size_t slot = 0; slot < chunks.size(); ++slot) {
+    Chunk* chunk = chunks[slot]; // non-const: the read may refresh a lazy heightmap
+    if (chunk == nullptr)
+      continue;
+    for (int lz = 0; lz < 16; ++lz)
+      for (int lx = 0; lx < 16; ++lx)
+        top_y = std::max(top_y, chunk_motion_blocking_height(*chunk, lx, lz) + 1);
+  }
+  top_y = std::clamp(top_y, store.min_y, section_top);
+
+  // The source is the column's first dampening cell from the top, plus one.
+  // Asking with the edited cell's before/after dampening gives the old and new
+  // source without keeping a copy of the column; a move is the one thing this
+  // delta does not replay.
+  const auto source_of = [&](int x, int z, int y, bool dampens_at_y) {
+    for (int cy = top_y - 1; cy >= store.min_y; --cy) {
+      const bool dampens = cy == y ? dampens_at_y : (kinds_at(x, cy, z) & 0xF) != 0;
+      if (dampens)
+        return cy + 1;
+    }
+    return store.min_y;
+  };
+
+  for (const LightDeltaEdit& edit : edits) {
+    if (!store.contains(edit.x, edit.y, edit.z))
+      return false;
+    const uint8_t before = static_cast<uint8_t>(edit.before_kinds & 0xFF);
+    const uint8_t after = kinds_at(edit.x, edit.y, edit.z);
+    const bool before_dampens = (before & 0xF) != 0;
+    const bool after_dampens = (after & 0xF) != 0;
+    if (source_of(edit.x, edit.z, edit.y, before_dampens) !=
+        source_of(edit.x, edit.z, edit.y, after_dampens))
+      return false;
+
+    for (const LightLayer layer : {LightLayer::kSky, LightLayer::kBlock}) {
+      if (layer == LightLayer::kSky && !before_dampens && !after_dampens)
+        continue; // source and every cost unchanged
+      const int old = store.get(edit.x, edit.y, edit.z, layer);
+      const int base = layer == LightLayer::kBlock ? (after >> 4) : 0;
+
+      std::vector<Cell> removal;
+      std::array<std::vector<Cell>, kMaxLightLevel + 1> increase;
+      const auto raise = [&](int x, int y, int z, int level) {
+        if (level > 0 && level <= kMaxLightLevel)
+          increase[static_cast<size_t>(level)].push_back({x, y, z, level});
+      };
+
+      store.set(edit.x, edit.y, edit.z, layer, base);
+      if (old > base)
+        removal.push_back({edit.x, edit.y, edit.z, old});
+      for (size_t q = 0; q < removal.size(); ++q) {
+        const Cell cell = removal[q];
+        for (int dir = 0; dir < 6; ++dir) {
+          const int nx = cell.x + dx[dir];
+          const int ny = cell.y + dy[dir];
+          const int nz = cell.z + dz[dir];
+          if (!store.contains(nx, ny, nz))
+            continue;
+          const int level = store.get(nx, ny, nz, layer);
+          if (level == 0)
+            continue;
+          if (layer == LightLayer::kSky && level == kMaxLightLevel) {
+            raise(nx, ny, nz, level); // solar: a source, never cleared
+            continue;
+          }
+          const int next_base = layer == LightLayer::kBlock ? (kinds_at(nx, ny, nz) >> 4) : 0;
+          if (level < cell.level) {
+            if (next_base > 0 && level <= next_base) {
+              raise(nx, ny, nz, level);
+              continue;
+            }
+            store.set(nx, ny, nz, layer, next_base);
+            removal.push_back({nx, ny, nz, level});
+            if (next_base > 0)
+              raise(nx, ny, nz, next_base);
+          } else {
+            raise(nx, ny, nz, level);
+          }
+        }
+      }
+
+      for (int dir = 0; dir < 6; ++dir) {
+        const int nx = edit.x + dx[dir];
+        const int ny = edit.y + dy[dir];
+        const int nz = edit.z + dz[dir];
+        const int level = store.get(nx, ny, nz, layer);
+        if (level > 0)
+          raise(nx, ny, nz, level);
+      }
+      if (base > 0)
+        raise(edit.x, edit.y, edit.z, base);
+
+      for (int level = kMaxLightLevel; level >= 1; --level) {
+        std::vector<Cell>& bucket = increase[static_cast<size_t>(level)];
+        for (size_t q = 0; q < bucket.size(); ++q) {
+          const Cell cell = bucket[q];
+          if (store.get(cell.x, cell.y, cell.z, layer) != level)
+            continue;
+          for (int dir = 0; dir < 6; ++dir) {
+            const int nx = cell.x + dx[dir];
+            const int ny = cell.y + dy[dir];
+            const int nz = cell.z + dz[dir];
+            if (!store.contains(nx, ny, nz))
+              continue;
+            if (layer == LightLayer::kSky && store.get(nx, ny, nz, layer) == kMaxLightLevel)
+              continue;
+            const int cost = std::max(1, static_cast<int>(kinds_at(nx, ny, nz) & 0xF));
+            if (cost >= kMaxLightLevel)
+              continue;
+            const int next = level - cost;
+            if (next <= 0 || next <= store.get(nx, ny, nz, layer))
+              continue;
+            store.set(nx, ny, nz, layer, next);
+            raise(nx, ny, nz, next);
+          }
+        }
+        bucket.clear();
+      }
+    }
+  }
+
+  // Write all 25 back; the halo is the next call's boundary. An all-zero layer
+  // is dropped as the whole-chunk write-out drops it.
+  for (size_t slot = 0; slot < chunks.size(); ++slot) {
+    Chunk* chunk = chunks[slot];
+    if (chunk == nullptr)
+      continue;
+    for (int index = 0; index < sections; ++index) {
+      Section& section = chunk->sections[static_cast<size_t>(index)];
+      for (const LightLayer layer : {LightLayer::kSky, LightLayer::kBlock}) {
+        const uint8_t* bytes =
+            store.arena + store.offset(static_cast<int>(slot), index, layer);
+        std::optional<LightArray>& out =
+            layer == LightLayer::kSky ? section.sky_light : section.block_light;
+        bool nonzero = false;
+        for (int i = 0; i < kLightArrayBytes; ++i) {
+          if (bytes[i] != 0) {
+            nonzero = true;
+            break;
+          }
+        }
+        if (!nonzero) {
+          out.reset();
+          continue;
+        }
+        if (out && out->size() == static_cast<size_t>(kLightArrayBytes) &&
+            std::memcmp(out->data(), bytes, static_cast<size_t>(kLightArrayBytes)) == 0)
+          continue;
+        if (!out)
+          out.emplace();
+        out->assign_from(bytes, bytes + kLightArrayBytes);
+      }
+    }
+  }
+  return true;
 }
 
 int chunk_light_level(const Chunk& chunk, int x, int y, int z, LightLayer layer) {

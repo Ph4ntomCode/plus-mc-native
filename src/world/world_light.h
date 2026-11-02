@@ -33,6 +33,7 @@
 // than per write.
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <deque>
 #include <memory>
@@ -95,6 +96,22 @@ struct LightChange {
   bool block_at(int slot) const;
 };
 
+// One block write the delta relight replays.
+struct LightEdit {
+  int x = 0;
+  int y = 0;
+  int z = 0;
+  int before_kinds = 0;
+};
+
+// One chunk whose light a delta relight moved. A delta commits up to 5x5
+// chunks, so the caller gets a list rather than one change.
+struct ChunkLightChange {
+  int cx = 0;
+  int cz = 0;
+  LightChange change;
+};
+
 // Recomputes `chunk`'s light in place, reading `world` for the 3x3 region around
 // it: the neighbours are borrowed from the world rather than copied out of it
 // (see `LightRegionRing` in world/world_light.cpp), so `world` is the mutable
@@ -132,6 +149,14 @@ public:
 
   // The chunks written to (or reached by a write) since the last drain.
   std::vector<std::pair<int, int>> take_dirty_chunks();
+  // The edits since the last drain in the 5x5 around (cx, cz), removed from the
+  // log: a block in the ring can light a target's border.
+  std::vector<LightEdit> take_edits_in_region(int cx, int cz);
+  // Writes that have passed the store and not yet logged their edit; the delta
+  // checks this under the store's exclusion so the replay cannot miss one.
+  int edits_in_flight() const {
+    return edits_in_flight_.load(std::memory_order_acquire);
+  }
   // The world underneath, which is what the relight itself must go through:
   // `relight_world_chunk` calls `modify_chunk`, and calling it on *this* would
   // mark the chunk it is about to relight as dirty again, once per tick,
@@ -211,8 +236,11 @@ public:
     // value and this is the one question it would be asked, on every block write
     // (world/world_interface.h).
     const int before = inner_->light_kinds_at(cx, cz, x, y, z);
-    if (!inner_->set_block_state(cx, cz, x, y, z, key))
+    ++edits_in_flight_;
+    if (!inner_->set_block_state(cx, cz, x, y, z, key)) {
+      --edits_in_flight_;
       return false;
+    }
     // The chunk's content moved, whatever it was: the body a viewer is sent
     // carries the blocks as well as the light, so a write that leaves the light
     // where it was — a stone floor replaced by a dirt one — still invalidates it.
@@ -220,8 +248,12 @@ public:
     // a build safe to store with that build (see `chunk_content_token`).
     bump_content_token(cx, cz);
     // The pair comes from one lookup per state (`light_kinds`), not four.
-    if (before != light_kinds(key))
+    const int after = light_kinds(key);
+    if (before != after) {
+      note_edit(cx, cz, x, y, z, before);
       note_write(cx, cz, x, z, /*whole_chunk=*/false);
+    }
+    --edits_in_flight_;
     return true;
   }
 
@@ -341,6 +373,7 @@ public:
 
 private:
   void note_write(int cx, int cz, int lx, int lz, bool whole_chunk);
+  void note_edit(int cx, int cz, int lx, int y, int lz, int before_kinds);
   // The three ways a chunk's content token moves: `bump` for a write that has
   // landed, `withdraw` for a live reference this class cannot time, and the
   // lazy assignment `chunk_content_token` makes on first ask.
@@ -352,6 +385,12 @@ private:
   std::shared_ptr<WorldInterface> inner_;
   std::mutex mu_;
   std::set<std::pair<int, int>> dirty_;
+  // The delta's edit log and the store-write -> log gap. Separate from `mu_`:
+  // a delta takes the store's exclusion and then drains here, while a writer
+  // logs after the store write without holding the store lock.
+  std::atomic<int> edits_in_flight_{0};
+  std::mutex edits_mu_;
+  std::vector<LightEdit> edits_;
   // One content token per chunk written (or asked about) since the server
   // started, bounded so a long run's map cannot grow with the world. Evicting an
   // entry is safe: the next ask re-assigns a *higher* token from `next_token_`,
@@ -362,5 +401,13 @@ private:
   std::deque<uint64_t> content_token_order_;
   uint64_t next_token_ = 1;
 };
+
+// The incremental relight for a tick's edits: takes the 5x5 edits, replays them
+// over a 5x5 arena, and commits every chunk whose light moved (the centre 3x3
+// exactly, the halo as the next call's boundary). Runs under the store's
+// exclusion; false means the engine refused or the log was empty/busy, and the
+// caller falls back to `relight_world_chunk`.
+bool relight_world_delta(int cx, int cz, LightWorld& recorder, WorldInterface& world,
+                         std::vector<ChunkLightChange>& out);
 
 } // namespace mc::world
