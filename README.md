@@ -119,7 +119,7 @@ scale, vanilla fidelity, and plugin compatibility, the way PumpkinMC is in Rust 
 > however little it says afterwards. Dropped items are now
 > **real entities** — gravity, merge, lifetime and pickup, with the pickup
 > packet and menu resync on collection (`ctest -R item-entity` /
-> `-R item-pickup-wire`). The full suite is **143 tests** under `ctest -j4`
+> `-R item-pickup-wire`). The full suite is **144 tests** under `ctest -j4`
 > (the tests are green; the long ones are serialised against the load flake
 > recorded below), once the wire tests stop borrowing the box's clock: their servers start
 > **mob-free by default** (only the test whose *subject* is natural spawning opts

@@ -1,34 +1,18 @@
 {
   "agent": "Buffy",
-  "current_task": "Phase 4 close-out, full-suite verification and the Phase 5 tracker boundary",
-  "status": "The first full 143-test run finished 139 passed / 4 failed / 1 skipped (mob-grid-ab) in 983.90 s at -j4. One failure was real: mob-roster compared the wither's spawn health to the table's 300, but the landed encounter deliberately starts it at 1 under the spawn shield; the test now expects 1 for the wither. The other three (boss-bar, wither-fight, dragon-fight) were pack-load flakes: all three passed serially, so they were added to the existing RUN_SERIAL block instead of loosening their assertions. A targeted -j4 rerun after both changes is 4/4 (152.32 s), and CTest shows RUN_SERIAL for the three. The full suite was not rerun after the fixes. Phase 5's code is landed through ordered item 8; what remains is measurement (quiet-box re-cuts, 1000 movers, Linux 200/proxy/long soaks), not feature work.",
-  "timestamp": "2026-11-02T13:02:17Z",
-  "claim": "none (shared tree; no commit made)",
-  "full_suite": {
-    "command": "ctest --test-dir build -j4 --output-on-failure",
-    "result": "139 passed, 4 failed, 1 skipped, 983.90 s",
-    "failed": [
-      "boss-bar: /summon wither produced no bar within the 15 s poll",
-      "wither-fight: join did not send update_attributes within 15 s",
-      "dragon-fight: at half health the dragon did not descend within the 25 s perch poll",
-      "mob-roster: minecraft:wither health word 1.0 != table 300.0"
-    ],
-    "skipped": "mob-grid-ab"
+  "current_task": "Phase 13A closed, then Phase 7 slice 1 (the +MC Converter analyzer)",
+  "status": "13A's implementation is complete and verified on GitHub: run 41456134656 is green on macOS clang, Ubuntu gcc, Ubuntu clang and Windows MinGW (77/77 tests each, mod-package in 0.69-4.95 s), plus format, fuzz, ABI, the cross-runner column comparison and the Linux soak. The slice's own gate gaps are now closed locally: tests/mod_package_test.py exercises all five promised host targets (macos-aarch64, macos-x86_64, linux-x86_64, linux-aarch64, windows-x86_64) with header fixtures, refuses a foreign format and a wrong architecture, and refuses an over-cap entry from the ZIP central directory. ctest -R '^mod-package$' passes in build-buffy (1.08 s). README's 144-test count is committed with this slice.",
+  "timestamp": "2026-11-02T15:20:00Z",
+  "claim": "13A verification and the next slice's files",
+  "verified": {
+    "github_run": "41456134656 (commit 5553049) - all jobs green",
+    "mod_package_local": "ctest --test-dir build-buffy -R '^mod-package$' -> 1/1 passed, 1.08 s",
+    "host_targets": "five header fixtures ready on every runner; foreign format and wrong architecture refused",
+    "zip_bomb": "declared 64 MiB + 1 entry refused before inflate"
   },
-  "changed": {
-    "tests/mob_roster_test.py": "the expected spawn health is 1 for minecraft:wither (spawn shield) and the table's max_health for every other row; this is the real failure the full suite exposed.",
-    "CMakeLists.txt": "boss-bar, wither-fight and dragon-fight join the existing RUN_SERIAL block for server-spawning, deadline-sensitive wire tests. Their waits and assertions are unchanged."
-  },
-  "verification": {
-    "targeted": "ctest --test-dir build -R '^(boss-bar|wither-fight|dragon-fight|mob-roster)$' -j4 -> 4/4 passed in 152.32 s: dragon 70.97 s, wither 40.25 s, boss-bar 24.15 s, mob-roster 16.83 s.",
-    "properties": "ctest --show-only=json-v1 reports RUN_SERIAL: true for boss-bar, wither-fight and dragon-fight.",
-    "build": "cmake --build build -j8 -> exit 0; CMake reconfigured, no compile work."
-  },
+  "phase7": "Slice 1 is the analyzer: a bounded JAR/class scanner that reports the target API version, the Bukkit/Spigot/Paper classes and methods used, NMS use, reflection hotspots and a Green/Yellow/Red compatibility score. No Java runtime, no decompilation.",
   "not_run": [
-    "the full 143-test suite was not rerun after the two fixes",
-    "a live client's rendered Phase 4 fights or HUD",
-    "the quiet-box, 1000-mover and Linux 200/proxy/long-soak measurements that are Phase 5's remaining work"
-  ],
-  "phase5": "Ordered items 1-8 are landed; item 9 is partly done. The remaining work is measurement, not a missing feature: quiet-box re-cuts for the region/mover/latency arms (items 3, 4 and 6), the 1000-mover arm (item 1), and the Linux 200-mover/proxy/long-soak cells (item 9). No Phase 5 source was changed this turn.",
-  "shared_tree": "Another agent is running its own build-buffy full suite and editing the plugin ABI/distribution work; those files are untouched. Our raid/dragon docs/tests and these two fixes remain uncommitted."
+    "a full local ctest suite after this edit (only mod-package was needed for the changed test)",
+    "the Linux-aarch64 arm on a real host (header fixtures cover the gate; the engine has no arm64 runner)"
+  ]
 }

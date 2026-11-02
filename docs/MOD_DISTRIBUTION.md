@@ -42,6 +42,12 @@ packages it could verify.
 ctest --test-dir build -R '^mod-package$'
 ```
 
+The `mod-package` test exercises all five promised host targets with minimal header
+fixtures (so `linux-aarch64` and `macos-x86_64` are checked on every runner, not only on a
+machine that can build them), refuses a correct-format binary declared for the wrong
+operating system or architecture, and refuses an entry whose declared size is over the
+per-entry cap from the central directory without inflating it.
+
 Still future work: the launcher/companion client, WASM client packs, dependency
 resolution across packages, and the catalog/revocation layer described below.
 

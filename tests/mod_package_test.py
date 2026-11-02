@@ -16,6 +16,7 @@ import hashlib
 import json
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -113,6 +114,52 @@ def make_package(
 
 def verify(cli, package, *extra, expect=0):
     return run([cli, "verify", package, *extra], expect=expect)
+
+
+def native_header(target):
+    """A minimal binary with the format and architecture `target` promises.
+
+    The gate reads only the header (docs/MOD_DISTRIBUTION.md §3 step 4), so a
+    few dozen bytes are enough to exercise every promised target on every
+    runner -- including the ones this machine cannot build for.
+    """
+    os_name, arch = target.split("-", 1)
+    if os_name == "linux":
+        header = bytearray(64)
+        header[0:4] = b"\x7fELF"
+        header[4] = 2  # 64-bit
+        header[5] = 1  # little-endian
+        struct.pack_into("<H", header, 18, 183 if arch == "aarch64" else 62)
+        return bytes(header)
+    if os_name == "macos":
+        header = bytearray(32)
+        header[0:4] = b"\xcf\xfa\xed\xfe"
+        struct.pack_into("<I", header, 4, 0x0100000C if arch == "aarch64" else 0x01000007)
+        return bytes(header)
+    header = bytearray(96)
+    header[0:2] = b"MZ"
+    struct.pack_into("<I", header, 0x3C, 64)
+    header[64:68] = b"PE\0\0"
+    struct.pack_into("<H", header, 68, 0xAA64 if arch == "aarch64" else 0x8664)
+    struct.pack_into("<H", header, 88, 0x20B)  # PE32+
+    return bytes(header)
+
+
+def oversized_entry(root, package):
+    """The same archive with one entry's declared size over the per-entry cap.
+
+    A zip bomb is refused from the central directory, before anything is
+    inflated, so the file stays tiny and the bytes behind the claim are never
+    read. Patching the size here is what makes the claim hostile rather than
+    the writer truthful.
+    """
+    data = bytearray(package.read_bytes())
+    central = data.find(b"PK\x01\x02")
+    assert central >= 0, "the test package has no central directory"
+    struct.pack_into("<I", data, central + 24, 64 * 1024 * 1024 + 1)
+    output = root / "bomb.pmcmod"
+    output.write_bytes(bytes(data))
+    return output
 
 
 def wait_for_log(path, needle, timeout=TIMEOUT):
@@ -286,6 +333,68 @@ def main():
         refused = verify(cli, bad_binary, "--key", public, expect=1).stdout
         assert "module is not" in refused, refused
         print("PASS binary header")
+
+        # G1: every promised host target is exercised with a fixture binary,
+        # on every runner, including targets this machine cannot build for.
+        # The check is the header against the declared target, not the file
+        # name, so a renamed module fails here rather than at dlopen.
+        for target in (
+            "macos-aarch64",
+            "macos-x86_64",
+            "linux-x86_64",
+            "linux-aarch64",
+            "windows-x86_64",
+        ):
+            header = native_header(target)
+            fixture = make_package(
+                cli,
+                root,
+                manifest=manifest_for(target, module_path, header),
+                module_path=module_path,
+                module_bytes=header,
+                private_key=private,
+            )
+            report = verify(cli, fixture, "--key", public, "--host", target).stdout
+            assert "status: ready" in report, report
+            assert f"target: {target}" in report, report
+            assert f"host: {target}" in report, report
+        print("PASS all five host targets")
+
+        # The header is checked against the target, not merely against its own
+        # format: a correct ELF named as Windows is refused before load.
+        foreign = make_package(
+            cli,
+            root,
+            manifest=manifest_for("windows-x86_64", module_path, native_header("linux-x86_64")),
+            module_path=module_path,
+            module_bytes=native_header("linux-x86_64"),
+            private_key=private,
+        )
+        refused = verify(
+            cli, foreign, "--key", public, "--host", "windows-x86_64", expect=1
+        ).stdout
+        assert "module is not a PE binary" in refused, refused
+
+        wrong_arch = make_package(
+            cli,
+            root,
+            manifest=manifest_for("macos-aarch64", module_path, native_header("macos-x86_64")),
+            module_path=module_path,
+            module_bytes=native_header("macos-x86_64"),
+            private_key=private,
+        )
+        refused = verify(
+            cli, wrong_arch, "--key", public, "--host", "macos-aarch64", expect=1
+        ).stdout
+        assert "Mach-O architecture does not match macos-aarch64" in refused, refused
+        print("PASS foreign format and architecture")
+
+        # G2: a size claim over the per-entry cap is refused from the central
+        # directory, not after allocating what it claims.
+        bomb = oversized_entry(root, package)
+        refused = verify(cli, bomb, "--key", public, expect=1).stdout
+        assert "archive entry is too large" in refused, refused
+        print("PASS zip bomb refused")
 
         native_client = make_package(
             cli,
