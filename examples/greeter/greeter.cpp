@@ -9,12 +9,14 @@
 
 #include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <map>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -27,6 +29,7 @@ struct Greeter {
   std::string greeting;
   uint32_t heartbeat_ticks = 20;
   bool debug = false;
+  uint64_t async_task = 0;
   // Written by `/blockguard` on one session thread and read by the block events
   // on whichever session thread owns the placer or breaker.
   std::atomic<bool> deny_place{false};
@@ -688,6 +691,21 @@ void on_heartbeat(void* data) {
   log_line(greeter, PMC_LOG_INFO, text);
 }
 
+// The async scheduler's example: a deliberate sleep that must never run on the
+// tick or session thread. Unload waits for it before closing the module.
+void on_async_task(void* data) {
+  auto& greeter = *static_cast<Greeter*>(data);
+  std::this_thread::sleep_for(std::chrono::milliseconds(250));
+  log_line(greeter, PMC_LOG_INFO, "async task ran on the worker thread");
+}
+
+// Queued behind the sleeping task, then cancelled. This line appearing would
+// mean `cancel` failed to drop an async task that had not started.
+void on_cancelled_async(void* data) {
+  auto& greeter = *static_cast<Greeter*>(data);
+  log_line(greeter, PMC_LOG_INFO, "cancelled async task ran");
+}
+
 void on_server_start(void* data, pmc_event* event) {
   (void)event;
   auto& greeter = *static_cast<Greeter*>(data);
@@ -764,6 +782,13 @@ void plugin_enable(void* data) {
                 greeter.greeting.empty() ? "(default)" : greeter.greeting.c_str(),
                 greeter.heartbeat_ticks, greeter.debug ? 1 : 0);
   log_line(greeter, PMC_LOG_INFO, config_line);
+  if (greeter.api->schedule_async != nullptr) {
+    greeter.async_task = greeter.api->schedule_async(greeter.api->host, &on_async_task, &greeter);
+    const uint64_t queued =
+        greeter.api->schedule_async(greeter.api->host, &on_cancelled_async, &greeter);
+    if (queued != 0 && greeter.api->cancel != nullptr)
+      greeter.api->cancel(greeter.api->host, queued);
+  }
 }
 
 void plugin_disable(void* data) {
@@ -782,8 +807,8 @@ const pmc_plugin kPlugin = {
     "+MC",
     "Example plugin: filters chat, welcomes joins, logs leaves, answers /greet, /whereami, "
     "/pillar, /entities, /entget, /invget, /invset, /entdmg, /enttp, /entdespawn, "
-    "/blockguard and /itemguard, logs a heartbeat, and reads greeting/heartbeat_ticks/debug "
-    "from its config.toml.",
+    "/blockguard and /itemguard, logs a heartbeat, reads greeting/heartbeat_ticks/debug "
+    "from its config.toml, and runs one async task at enable.",
     &plugin_load,
     &plugin_enable,
     &plugin_disable,

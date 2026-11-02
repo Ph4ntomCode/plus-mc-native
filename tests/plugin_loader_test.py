@@ -158,8 +158,14 @@ def main():
         plugin_data_dir = log.split(marker, 1)[1].splitlines()[0].strip()
         assert os.path.basename(plugin_data_dir) == "data", plugin_data_dir
         assert os.path.isdir(plugin_data_dir), f"{plugin_data_dir} was not created"
+        async_marker = "async task ran on the worker thread"
+        assert async_marker in log, f"the async task did not run before unload: {log[-900:]}"
+        assert log.index(async_marker) < log.index("plugins: unloaded greeter"), \
+            "the module was unloaded under a running async task"
+        assert "cancelled async task ran" not in log, "a cancelled async task still ran"
         print("[A] opened the module, found its entry, enabled and unloaded it", flush=True)
         print("[A2] the host created the plugin's private data directory", flush=True)
+        print("[A3] async work ran and was drained before unload", flush=True)
 
         # One broken plugin must be refused and counted, and the server must
         # still reach the listener rather than dying with it.

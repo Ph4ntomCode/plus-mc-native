@@ -491,6 +491,18 @@ typedef struct pmc_host_api {
   int64_t (*config_int)(void* host, const char* key, int64_t fallback);
   // A `true`/`false` value as 1/0, or `fallback` when absent or another type.
   int (*config_bool)(void* host, const char* key, int fallback);
+
+  // ---- async work (ABI 1, appended) ---------------------------------------
+  // Queue `fn` to run once on the host's worker thread, off the tick and
+  // session threads. Intended for blocking work (file or database I/O) a
+  // plugin must not do on a tick. The callback may call any host function, but
+  // there is no player reply handle and it must not touch plugin state that a
+  // session handler touches without its own lock. Returns a non-zero id usable
+  // with `cancel`, or 0 when the host is shutting a plugin set down. Cancelling
+  // a queued task prevents it from running; a task already running cannot be
+  // interrupted. Unload waits for queued and running async work, so a plugin is
+  // never closed underneath its own callback.
+  uint64_t (*schedule_async)(void* host, pmc_task_fn fn, void* data);
 } pmc_host_api;
 
 // What a plugin exports. Fill this in and export `pmc_plugin_entry`; the host

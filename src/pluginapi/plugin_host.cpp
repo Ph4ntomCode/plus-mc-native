@@ -15,9 +15,11 @@
 #include <cctype>
 #include <cerrno>
 #include <cmath>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -127,6 +129,14 @@ struct Task {
   uint64_t id = 0;
   uint64_t due = 0;
   uint32_t repeat = 0;
+  pmc_task_fn fn = nullptr;
+  void* data = nullptr;
+  LoadedPlugin* owner = nullptr;
+  bool cancelled = false;
+};
+
+struct AsyncTask {
+  uint64_t id = 0;
   pmc_task_fn fn = nullptr;
   void* data = nullptr;
   LoadedPlugin* owner = nullptr;
@@ -476,7 +486,18 @@ struct Host::Impl {
   std::vector<Task> tasks;
   std::size_t failed = 0;
   std::atomic<uint64_t> now{0};
-  uint64_t next_task_id = 1;
+  std::atomic<uint64_t> next_task_id{1};
+  // One worker thread for `schedule_async`, started on first use. The queue is
+  // drained before unload so no callback outlives its module; `stop_async`
+  // joins it when the host dies. Both condition variables share `async_mutex`.
+  std::thread async_worker;
+  std::mutex async_mutex;
+  std::condition_variable async_cv;
+  std::condition_variable async_idle_cv;
+  std::deque<AsyncTask> async_tasks;
+  bool async_accepting = true;
+  bool async_stop = false;
+  bool async_running = false;
   // The engine's read-only lookups (Host::set_accessors). Copied out under
   // `mutex` before they are called, so a plugin's query never runs engine code
   // while the host's registries are locked.
@@ -504,6 +525,13 @@ struct Host::Impl {
   LoadedPlugin* load_one(const std::filesystem::path& dir, const Manifest& manifest);
   void enable_one(LoadedPlugin& plugin);
   void pump(uint64_t ticks);
+  // The async worker loop and its two shutdown phases: `drain_async` waits for
+  // the queue and the current callback (used before unloading plugins), while
+  // `stop_async` additionally joins the thread (used when the host dies).
+  void async_loop();
+  void drain_async();
+  void stop_async();
+  ~Impl();
 };
 
 // ---- the C host table -------------------------------------------------------
@@ -613,16 +641,48 @@ uint64_t api_schedule(void* host, uint32_t delay_ticks, uint32_t repeat_ticks, p
     return 0;
   }
   std::lock_guard<std::mutex> lock(impl.mutex);
-  const uint64_t id = impl.next_task_id++;
+  const uint64_t id = impl.next_task_id.fetch_add(1);
   const uint64_t due = impl.now.load() + (delay_ticks == 0 ? 1 : delay_ticks);
   impl.tasks.push_back(Task{id, due, repeat_ticks, fn, data, owner, false});
   return id;
 }
 
+uint64_t api_schedule_async(void* host, pmc_task_fn fn, void* data) {
+  Host::Impl& impl = impl_of(host);
+  LoadedPlugin* owner = impl.current.load();
+  if (owner == nullptr && tls_current != nullptr)
+    owner = const_cast<LoadedPlugin*>(tls_current);
+  if (fn == nullptr || owner == nullptr) {
+    mc::log::warn("plugins: [", current_name(),
+                  "] async work needs a callback and a plugin callback context");
+    return 0;
+  }
+  std::lock_guard<std::mutex> lock(impl.async_mutex);
+  if (!impl.async_accepting)
+    return 0;
+  if (!impl.async_worker.joinable())
+    impl.async_worker = std::thread([&impl] { impl.async_loop(); });
+  const uint64_t id = impl.next_task_id.fetch_add(1);
+  impl.async_tasks.push_back(AsyncTask{id, fn, data, owner, false});
+  impl.async_cv.notify_one();
+  return id;
+}
+
 int api_cancel(void* host, uint64_t task_id) {
   Host::Impl& impl = impl_of(host);
-  std::lock_guard<std::mutex> lock(impl.mutex);
-  for (Task& task : impl.tasks) {
+  {
+    std::lock_guard<std::mutex> lock(impl.mutex);
+    for (Task& task : impl.tasks) {
+      if (task.id == task_id) {
+        task.cancelled = true;
+        return 0;
+      }
+    }
+  }
+  // A queued async task can be dropped; one already running is no longer in
+  // the queue and cannot be interrupted.
+  std::lock_guard<std::mutex> lock(impl.async_mutex);
+  for (AsyncTask& task : impl.async_tasks) {
     if (task.id == task_id) {
       task.cancelled = true;
       return 0;
@@ -1209,6 +1269,76 @@ void Host::Impl::pump(uint64_t ticks) {
   }
 }
 
+void Host::Impl::async_loop() {
+  for (;;) {
+    AsyncTask task;
+    {
+      std::unique_lock<std::mutex> lock(async_mutex);
+      async_cv.wait(lock, [&] { return async_stop || !async_tasks.empty(); });
+      if (async_tasks.empty()) {
+        if (async_stop)
+          return;
+        continue;
+      }
+      task = std::move(async_tasks.front());
+      async_tasks.pop_front();
+      if (task.cancelled) {
+        if (async_tasks.empty() && !async_running)
+          async_idle_cv.notify_all();
+        continue;
+      }
+      async_running = true;
+    }
+    tls_current = task.owner;
+    try {
+      task.fn(task.data);
+    } catch (const std::exception& e) {
+      mc::log::error("plugins: [", current_name(), "] async task threw: ", e.what());
+    } catch (...) {
+      mc::log::error("plugins: [", current_name(), "] async task threw");
+    }
+    tls_current = nullptr;
+    {
+      std::lock_guard<std::mutex> lock(async_mutex);
+      async_running = false;
+      if (async_tasks.empty())
+        async_idle_cv.notify_all();
+    }
+  }
+}
+
+void Host::Impl::drain_async() {
+  {
+    std::lock_guard<std::mutex> lock(async_mutex);
+    async_accepting = false;
+  }
+  std::unique_lock<std::mutex> lock(async_mutex);
+  async_idle_cv.wait(lock, [&] { return async_tasks.empty() && !async_running; });
+  async_accepting = true;
+}
+
+void Host::Impl::stop_async() {
+  if (!async_worker.joinable())
+    return;
+  {
+    std::lock_guard<std::mutex> lock(async_mutex);
+    async_accepting = false;
+  }
+  {
+    std::unique_lock<std::mutex> lock(async_mutex);
+    async_idle_cv.wait(lock, [&] { return async_tasks.empty() && !async_running; });
+    async_stop = true;
+  }
+  async_cv.notify_all();
+  async_worker.join();
+  async_stop = false;
+  async_accepting = true;
+}
+
+Host::Impl::~Impl() {
+  stop_async();
+}
+
 // ---- the Host surface -------------------------------------------------------
 
 Host::Host() : impl_(new Impl()) {
@@ -1238,6 +1368,7 @@ Host::Host() : impl_(new Impl()) {
   impl_->api.config_string = &api_config_string;
   impl_->api.config_int = &api_config_int;
   impl_->api.config_bool = &api_config_bool;
+  impl_->api.schedule_async = &api_schedule_async;
 }
 
 void Host::set_accessors(PlayerLookup player, BlockLookup block) {
@@ -1450,6 +1581,9 @@ void Host::unload_all() {
   if (impl_->unloaded)
     return;
   impl_->unloaded = true;
+  // No callback may be running when its module is closed. This waits for the
+  // async queue to empty (queued tasks run) and for the current one to return.
+  impl_->drain_async();
   std::vector<LoadedPlugin*> loaded;
   {
     std::lock_guard<std::mutex> lock(impl_->mutex);

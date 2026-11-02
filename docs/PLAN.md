@@ -810,10 +810,9 @@ kinds use, `OreFeature.doPlace`, `MonsterRoomFeature`, `SnowAndFreezeFeature`,
 trunk/foliage placers); the
 streamed world is noise, biome, surface and carved. Still open for the phase: the
 structure pieces beyond the applied families — every set's placement config, the candidate-chunk math, the frequency gate, the exclusion zone, the resolved biome sets and the start-chunk biome test are carried and pinned, and the stronghold ring list is reproduced (`world/worldgen_structure.cpp`); the shipwreck, swamp-hut, igloo, buried-treasure, desert-pyramid, jungle-temple, mineshaft, stronghold, ocean-monument and woodland-mansion kinds are applied — `world/worldgen_structure_piece.cpp` builds the twenty shipwreck templates through vanilla's pivot, palette and height rules and stitches a hull across the six chunks it touches, the hand-coded `SwampHutPiece` through its orientation and mirror/rotation transforms, the three-template igloo through its per-piece surface snap and marker air write, the buried chest through its ocean-floor scan and reorientation, the 21 x 21 desert pyramid through its four-chunk height rule, chests and global afterPlace sand shuffle, the selector-driven 12 x 15 jungle temple, the mineshaft's room plus recursive corridors/crossings/stairs with its support, rail, spawner and minecart-chest proxy, the stronghold's concentric-ring retry loop, thirteen room kinds, portal room, libraries and inflated start box, the ocean monument's 49-room graph, twelve piece kinds and shared-stream water-shell writer, the woodland mansion's 73-template grid/placer and 514-piece start with its cobblestone foundation, the pillager outpost's size-7 jigsaw over its four pools with the watchtower's inside connector and expansion hack, villages' five-member weighted start with its retry and `FeaturePoolElement` pieces (seed 42's `(53, -55)` taiga start is 148 pieces and its 99-chunk bulk dump matches `VillageProbe` cell for cell), and the ancient city's 91-piece deep-dark graph anchored by `minecraft:city_anchor` with its three degradation processor lists — and their chests, plus the monster room's chests and spawner, now carry generated block entities filled from the pack's 71 structure container tables (`world/worldgen_loot.cpp`, `ctest -R worldgen-loot`) — and the bastion's size-6 nether jigsaw, the hand-coded nether fortress recursion and the recursive end-city graph are built and pinned as well (not applied: the engine generates the overworld only), so no jigsaw family is registry-only any more. The phase's **gate machinery exists**: `ctest -R tier-b-gate` walks
-§3.1's Tier-B list in one session (labelled `tier-b`; it now walks the boss-bar
-half of raid/boss basics and names the parts this engine does not have — no
-raid and no dragon crystals or perch, though the wither's shield, skull volley
-and half-health armour are modelled), and `ctest -R tier-coverage`
+§3.1's Tier-B list in one session (labelled `tier-b`; it walks the boss-bar
+HUD and leaves the wither, dragon and raid encounters to `wither-fight`,
+`dragon-fight` and `raid`), and `ctest -R tier-coverage`
 measures Tier C against the pack's own registries and prints the number — **100.0%
 item-weighted, 100.0% category-weighted** on 26.2, meeting Tier C's ≥90% target.
 Tracker: `docs/PHASE4.md`.
@@ -945,7 +944,10 @@ reinstall. Slice 11 appended the **plugin config**: before `on_load` the host
 reads `<data_dir>/config.toml` (flat quoted strings, integers and booleans) and
 exposes typed getters; a malformed or duplicate key refuses that plugin with the
 file and line, while a missing file is an empty config. The example reads
-`greeting`, `heartbeat_ticks` and `debug`.
+`greeting`, `heartbeat_ticks` and `debug`. Slice 12 appended the **async
+scheduler**: `schedule_async` queues a one-shot callback on the host's single
+worker thread for blocking work, `cancel` drops it while queued, and unload
+drains the queue and waits for the running callback before closing the module.
 `examples/greeter/` is the checked-in example (chat filter, join welcome and
 leave log, block-event log with `/blockguard`, item-use log with `/itemguard`,
 `/greet`, `/whereami`, `/pillar`,
@@ -970,7 +972,8 @@ player are queued, despawn is a discard and cannot remove a player, join/leave
 are non-cancelable notifications, block events cover player block-item
 placements and completed digs rather than explosions, item use covers buckets
 and flint and steel rather than the unmodelled use-on items,tracking re-pairs on the next tick, dependency names carry no version ranges,
-config is flat/read-only, no permissions, no runtime unload, no ABI
+config is flat/read-only, async work has one worker and no timeout, no
+permissions, no runtime unload, no ABI
 promise until a second engine version loads a first-version plugin) are written
 in `docs/PLUGIN_API.md`.
 

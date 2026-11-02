@@ -1,4 +1,4 @@
-# The native plugin API (Phase 6, slices 1-11)
+# The native plugin API (Phase 6, slices 1-12)
 
 `docs/PLAN.md` §9.2 puts the native C++ plugin API first in the plugin strategy:
 a stable, versioned **C ABI** with a C++ header wrapper, so a plugin binary is
@@ -9,8 +9,9 @@ authoritative block writer, an entity listing and a by-id lookup that carry
 position, motion and facing, player-inventory accessors, entity writes
 (despawn, damage and teleport), player lifecycle events, cancelable block and
 item-use events, manifest dependency ordering, a private data directory and a
-flat config file per plugin, one checked-in example plugin, and a wire test that
-drives all of it over the real protocol.
+flat config file per plugin, a tick scheduler and an off-thread async worker,
+one checked-in example plugin, and a wire test that drives all of it over the
+real protocol.
 
 What is here:
 
@@ -118,6 +119,18 @@ case-sensitive, and the host never writes the file: a plugin that wants to
 persist a setting opens it through `data_dir` itself, and a change made while
 the server runs is picked up on the next start.
 
+## Async work
+
+`schedule_async(host, fn, data)` queues a one-shot callback on the host's single
+worker thread and returns an id. It is the path for blocking work — file,
+database and network I/O — that must not run on a tick or a session thread. The
+callback may call any host function, but it has no player reply handle and must
+lock any plugin state that session handlers also touch. `cancel` drops a queued
+task; a task already running cannot be interrupted. Unload drains the queue and
+waits for the running callback before `on_disable`, then closes the module, so a
+plugin is never unloaded underneath its own async code. There is one worker and
+the queue is FIFO; a long task delays the tasks behind it.
+
 ## The lifecycle
 
 A plugin exports one symbol:
@@ -178,6 +191,9 @@ command using that prefix alone.
 - `config_string(host, key)`, `config_int(host, key, fallback)` and
   `config_bool(host, key, fallback)` — typed reads of `<data_dir>/config.toml`,
   loaded once before `on_load`. See "Plugin config" above.
+- `schedule_async(host, fn, data)` — queue one callback on the host's worker
+  thread; returns an id usable with `cancel`, or 0 while unloading. See "Async
+  work" above.
 
 ### Read accessors (slice 2, appended to the table)
 
@@ -499,7 +515,10 @@ header too:
   two threads: handlers for
   different players may run concurrently, and a handler must be quick (that
   thread is also the connection's reader).
-- `on_disable`/`on_unload` run on the main thread after the tick loop stops.
+- `schedule_async` callbacks run on the host's single **worker thread**, never
+  on the tick or session thread. Unload waits for them before `on_disable`.
+- `on_disable`/`on_unload` run on the main thread after the tick loop stops and
+after async work is drained.
 - The host serialises its registries, so the host API may be called from any of
   those threads; a plugin's own state needs its own locking where two session
   threads can reach it.
@@ -531,8 +550,9 @@ it registers a chat listener that replies and cancels, `/greet`, `/whereami`
 `/entget` (the by-id lookup), `/invget`+`/invset` (the inventory),
 `/entdmg`+`/enttp`+`/entdespawn` (the entity writes), `/blockguard` (the block
 policy), `/itemguard` (the item-use policy), a server-start logger, a repeating
-heartbeat whose interval comes from `heartbeat_ticks`, and a join greeting from
-`greeting`; `debug` is logged on enable alongside the other two config values.
+heartbeat whose interval comes from `heartbeat_ticks`, a join greeting from
+`greeting`, and one async task that sleeps to prove it runs off the tick thread;
+`debug` is logged on enable alongside the other two config values.
 `tests/plugin_test.py` drives it over the wire and asserts each of those, plus
 the ABI-mismatch arm and the bad-`--plugins`-path arm.
 `tests/plugin_loader_test.py` is the no-client half: it starts a server,
@@ -541,7 +561,8 @@ stops it, and asserts both unloads — so the platform loader and the host-table
 prefix rule are exercised on a runner with no vanilla data too. It also pins
 the plugin's data directory, dependency-first enable and reverse disable, the
 missing-dependency and cycle refusals (the server still starts for each), the
-three typed config reads, and a malformed config's refusal.
+three typed config reads, a malformed config's refusal, and the async task
+finishing before the module is unloaded.
 
 ## What this slice does not have (the honest list)
 
@@ -591,6 +612,11 @@ three typed config reads, and a malformed config's refusal.
   file, and the host never writes it. A changed setting is read on the next
   start; a plugin that wants live settings or persistence writes its own file
   through `data_dir`.
+- **Async work is one worker and a FIFO queue.** There is no pool, priority,
+  delay or repeat; use the tick scheduler for timed work and this only for
+  blocking work. Shutdown waits for a running callback with no timeout, so a
+  callback that never returns holds the process open, and a running callback
+  cannot be cancelled.
 - **No unload-at-runtime and no hot reload.** A plugin is loaded at boot and
   unloaded at shutdown. `dlclose` after a live session is deliberately out of
   scope until the accessors exist to make it safe.

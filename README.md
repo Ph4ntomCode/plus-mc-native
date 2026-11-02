@@ -114,7 +114,7 @@ scale, vanilla fidelity, and plugin compatibility, the way PumpkinMC is in Rust 
 > however little it says afterwards. Dropped items are now
 > **real entities** — gravity, merge, lifetime and pickup, with the pickup
 > packet and menu resync on collection (`ctest -R item-entity` /
-> `-R item-pickup-wire`). The full suite is **141 tests** under `ctest -j4`
+> `-R item-pickup-wire`). The full suite is **143 tests** under `ctest -j4`
 > (the tests are green; the long ones are serialised against the load flake
 > recorded below), once the wire tests stop borrowing the box's clock: their servers start
 > **mob-free by default** (only the test whose *subject* is natural spawning opts
@@ -165,10 +165,10 @@ scale, vanilla fidelity, and plugin compatibility, the way PumpkinMC is in Rust 
 > by arithmetic instead of by a random stroll (Phase 4's "Update (18 Oct)"),
 > and a whole `breeding-wire` run at load 109 passed with 159 samples.
 > Phase 4's own gate now exists: `ctest -R tier-b-gate` walks the whole Tier-B
-> list in one session (labelled `tier-b`; it walks the boss-bar half of
-> raid/boss basics and names what it cannot — no raid and no dragon crystals or
-> perch; the wither's shield, skull volley and half-health armour are modelled),
-> and
+> list in one session (labelled `tier-b`; it walks the boss-bar HUD and leaves
+> the wither, dragon and raid encounters to their own wire tests — the wither's
+> shield/skull/armour, the dragon's crystals/perch/phase AI and a three-wave
+> raid are modelled), and
 > `ctest -R tier-coverage` measures Tier C against the pack's own registries:
 > **100.0% item-weighted, 100.0% category-weighted** on 26.2, meeting the
 > phase's ≥90% target. The generator's feature/carver/structure registries are
@@ -407,7 +407,8 @@ scale, vanilla fidelity, and plugin compatibility, the way PumpkinMC is in Rust 
 > hurt path and queues a player's hit; `entity_teleport` moves an entity and
 > sends the authoritative position sync), manifest `depends` ordering (a
 > dependency is enabled first and disabled last), a host-created private data
-> directory per plugin and typed reads of that directory's `config.toml` — with
+> directory per plugin, typed reads of that directory's `config.toml`, and a
+> single-worker async scheduler whose queued work is drained before unload — with
 > the checked-in example plugin
 > (`examples/greeter`) driven end to end over the wire by
 > `ctest -R plugin-load`, including readback of a real `--worldgen` column, the
