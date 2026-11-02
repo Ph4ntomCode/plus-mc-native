@@ -547,6 +547,41 @@ def main():
         assert (cache_entries[0] / ".plusmc-verified").is_file()
         print("PASS server --mods load")
 
+        # G1's server half: a refused package is a package-level failure. The
+        # same boot must still verify the good one, load its plugin and reach
+        # the listener, with the refusal's reason in the log.
+        mixed_dir = root / "mods-mixed"
+        mixed_dir.mkdir()
+        shutil.copyfile(packed, mixed_dir / packed.name)
+        other_target = "linux-aarch64" if host != "linux-aarch64" else "windows-x86_64"
+        refused_package = make_package(
+            cli,
+            root,
+            manifest=manifest_for(other_target, module_path, module_bytes),
+            module_path=module_path,
+            module_bytes=module_bytes,
+            private_key=private,
+        )
+        shutil.copyfile(refused_package, mixed_dir / "bad.pmcmod")
+        mixed_log_path = root / "mixed.log"
+        process, handle = start_server(server_binary, mixed_dir, cache, public, mixed_log_path)
+        try:
+            wait_for_log(mixed_log_path, "mods: 1 ready, 1 refused")
+            wait_for_log(mixed_log_path, "no module for host")
+            wait_for_log(mixed_log_path, "plugins: loaded greeter 1.8.0")
+            wait_for_log(mixed_log_path, "listening on")
+        except BaseException:
+            handle.close()
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=5)
+            raise
+        code = stop_server(process, handle)
+        mixed_log = mixed_log_path.read_text(encoding="utf-8", errors="replace")
+        assert code == 0, f"a refused package stopped the server (rc {code}):\n{mixed_log[-3000:]}"
+        assert "plugins: enabled greeter" in mixed_log, mixed_log[-3000:]
+        print("PASS refused package does not stop the server")
+
     print("mod-package: all checks passed")
 
 
