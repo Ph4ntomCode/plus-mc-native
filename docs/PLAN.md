@@ -1047,10 +1047,23 @@ player are queued, despawn is a discard and cannot remove a player, join/leave
 are non-cancelable notifications, block events cover player block-item
 placements and completed digs rather than explosions, item use covers buckets
 and flint and steel rather than the unmodelled use-on items,tracking re-pairs on the next tick, dependency names carry no version ranges,
-config is flat/read-only, async work has one worker and no timeout, permissions
-are operator levels only, no runtime unload, ABI 1 is machine-checked
+config is flat/read-only, async work has one worker and no timeout,permissions are operator levels only, no runtime unload, ABI 1 is machine-checked
 promise until a second engine version loads a first-version plugin) are written
 in `docs/PLUGIN_API.md`.
+
+**Phase 7 started — the +MC Converter analyzer.** §9.3's first slice is
+`plusmc-convert analyze <plugin.jar> [--json]`: a decompile-free scan that reads
+the plugin manifest and every class's constant pool (bounded by the package
+gate's ZIP reader), names the Bukkit/Paper API, NMS/CraftBukkit and reflection
+references, lists the declared commands and permissions, and prints a
+Green/Yellow/Red score with a reason. Green means only the mapped
+plugin/event/command/scheduler/config surface is named; Yellow means wider
+Bukkit API; Red means NMS, reflection or no manifest. `ctest -R converter-analyze`
+builds real class files and JARs in Python and pins the score, the report, the
+JSON shape and every refusal (short/truncated class, wrong magic, traversing
+entry, malformed manifest, no classes) — no Java toolchain and no checked-in
+binaries. Tracker: `docs/PHASE7.md`. The mapper, porter and catalog remain.
+
 
 **The crowded write path no longer has a global lock.** §8's 118.9 ms at 200
 clustered movers was four costs, not one: a single `g_write_mutex` for every

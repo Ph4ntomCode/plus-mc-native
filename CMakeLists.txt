@@ -87,6 +87,28 @@ endif()
 target_link_libraries(plusmc PRIVATE plusmc-modapi)
 
 # ---------------------------------------------------------------------------
+# +MC Converter analyzer (Phase 7, slice 1). A static, decompile-free scan of a
+# plugin JAR: the manifest and every class's constant pool, then a
+# Green/Yellow/Red score. It shares the bounded ZIP reader with the package
+# gate, so a hostile archive is refused by the same code path.
+#   ./build/plusmc-convert analyze plugin.jar [--json]
+# ---------------------------------------------------------------------------
+add_library(plusmc-converter STATIC
+  src/converter/class_scan.cpp
+  src/converter/jar_scan.cpp)
+target_include_directories(plusmc-converter PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(plusmc-converter PUBLIC plusmc-modapi)
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+  target_compile_options(plusmc-converter PRIVATE -Wall -Wextra)
+endif()
+
+add_executable(plusmc-convert tools/plusmc_convert.cpp)
+target_link_libraries(plusmc-convert PRIVATE plusmc-converter)
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+  target_compile_options(plusmc-convert PRIVATE -Wall -Wextra)
+endif()
+
+# ---------------------------------------------------------------------------
 # Tool: biome map — render the worldgen biome stage over a large area (needs
 # the engine, so it is defined after the core library above)
 # ---------------------------------------------------------------------------
@@ -1272,6 +1294,15 @@ if(BUILD_TESTING)
                   $<TARGET_FILE:plusmc-plugin-greeter>
                   $<TARGET_FILE:plusmc>)
         set_tests_properties(mod-package PROPERTIES LABELS "static")
+      endif()
+      # Phase 7 slice 1: the converter analyzer. Builds synthetic class files
+      # and JARs in the test, so it needs no Java toolchain and no fixtures.
+      if(TARGET plusmc-convert)
+        add_test(NAME converter-analyze
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/converter_test.py
+                  $<TARGET_FILE:plusmc-convert>)
+        set_tests_properties(converter-analyze PROPERTIES LABELS "static")
       endif()
       # Login Plugin Request/Response needs no client-config assets.
       add_test(NAME login-plugin

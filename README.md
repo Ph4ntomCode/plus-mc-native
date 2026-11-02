@@ -9,7 +9,8 @@ scale, vanilla fidelity, and plugin compatibility, the way PumpkinMC is in Rust 
 - **Versions:** canonical simulation of the **latest release** (currently 26.2, protocol 776)
   with in-engine translation so older clients (down to **1.8**) can join.
 - **Plugins (roadmap order):** own **native C++ plugin API** → **+MC Converter** (analyze /
-  score / port Paper-Bukkit plugins) → **embedded-JVM bridge** to run unmodified Paper/Spigot/
+  score / port Paper-Bukkit plugins; the analyzer is in the tree as
+  `plusmc-convert analyze`) → **embedded-JVM bridge** to run unmodified Paper/Spigot/
   Bukkit `.jar` plugins (PatchBukkit-style) → **Pumpkin WASM plugin** compatibility.
 - **Companion launcher & client (future — not implemented):** a server can advertise a
   signed mod pack; the launcher checks the server's OS/architecture, prompts, caches and
@@ -119,7 +120,7 @@ scale, vanilla fidelity, and plugin compatibility, the way PumpkinMC is in Rust 
 > however little it says afterwards. Dropped items are now
 > **real entities** — gravity, merge, lifetime and pickup, with the pickup
 > packet and menu resync on collection (`ctest -R item-entity` /
-> `-R item-pickup-wire`). The full suite is **144 tests** under `ctest -j4`
+> `-R item-pickup-wire`). The full suite is **145 tests** under `ctest -j4`
 > (the tests are green; the long ones are serialised against the load flake
 > recorded below), once the wire tests stop borrowing the box's clock: their servers start
 > **mob-free by default** (only the test whose *subject* is natural spawning opts

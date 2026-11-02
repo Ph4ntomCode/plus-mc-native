@@ -1,18 +1,20 @@
 {
   "agent": "Buffy",
-  "current_task": "Phase 13A closed, then Phase 7 slice 1 (the +MC Converter analyzer)",
-  "status": "13A's implementation is complete and verified on GitHub: run 41456134656 is green on macOS clang, Ubuntu gcc, Ubuntu clang and Windows MinGW (77/77 tests each, mod-package in 0.69-4.95 s), plus format, fuzz, ABI, the cross-runner column comparison and the Linux soak. The slice's own gate gaps are now closed locally: tests/mod_package_test.py exercises all five promised host targets (macos-aarch64, macos-x86_64, linux-x86_64, linux-aarch64, windows-x86_64) with header fixtures, refuses a foreign format and a wrong architecture, and refuses an over-cap entry from the ZIP central directory. ctest -R '^mod-package$' passes in build-buffy (1.08 s). README's 144-test count is committed with this slice.",
-  "timestamp": "2026-11-02T15:20:00Z",
-  "claim": "13A verification and the next slice's files",
-  "verified": {
-    "github_run": "41456134656 (commit 5553049) - all jobs green",
-    "mod_package_local": "ctest --test-dir build-buffy -R '^mod-package$' -> 1/1 passed, 1.08 s",
-    "host_targets": "five header fixtures ready on every runner; foreign format and wrong architecture refused",
-    "zip_bomb": "declared 64 MiB + 1 entry refused before inflate"
+  "current_task": "Phase 7 slice 1 (the +MC Converter analyzer)",
+  "status": "13A is closed: the five-host fixture matrix and the over-cap entry refusal are in tests/mod_package_test.py and pass locally; b5a275b carries them. Phase 7 slice 1 is implemented: plusmc-convert analyze <plugin.jar> [--json] reads plugin.yml/paper-plugin.yml and every class's constant pool with the bounded package ZIP reader, classifies the mapped Bukkit surface, wider API, NMS, reflection and bundled libraries, and prints a Green/Yellow/Red score plus notes. The parser refuses short/truncated classes, unknown constant-pool tags and attributes past the end; the test builds real class files in Python. build-buffy: plusmc-convert and plusmc-mod build with no warnings; ctest -R '^(converter-analyze|mod-package)$' -> 2/2 passed (0.22 s and 1.34 s).",
+  "timestamp": "2026-11-02T16:05:00Z",
+  "claim": "Phase 7 slice 1 and the 13A test additions",
+  "files": {
+    "src/converter/class_scan.{h,cpp}": "bounded class-file reader (constant pool, header, reference lists)",
+    "src/converter/jar_scan.{h,cpp}": "manifest subset, JAR scan, classification, score, text/JSON report",
+    "tools/plusmc_convert.cpp": "the analyze CLI",
+    "tests/converter_test.py": "12 checks over generated classes/JARs",
+    "docs/PHASE7.md": "slice tracker, score definition, honest limits"
   },
-  "phase7": "Slice 1 is the analyzer: a bounded JAR/class scanner that reports the target API version, the Bukkit/Spigot/Paper classes and methods used, NMS use, reflection hotspots and a Green/Yellow/Red compatibility score. No Java runtime, no decompilation.",
-  "not_run": [
-    "a full local ctest suite after this edit (only mod-package was needed for the changed test)",
-    "the Linux-aarch64 arm on a real host (header fixtures cover the gate; the engine has no arm64 runner)"
-  ]
+  "verified": {
+    "local": "cmake --build build-buffy --target plusmc-convert plusmc-mod -> 0 warnings/errors; ctest converter-analyze + mod-package -> 2/2 passed",
+    "format": "the four new C++ files and the CLI formatted with clang-format 21.1.1",
+    "github": "pending the push of this slice"
+  },
+  "next": "Phase 7 slice 2 is the mapper: map the Green surface call-by-call to the native API and report each gap. Slice 3 is the porter/scaffold and the catalog shell."
 }
