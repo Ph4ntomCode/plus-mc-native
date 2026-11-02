@@ -1,4 +1,4 @@
-# The native plugin API (Phase 6, slices 1-9)
+# The native plugin API (Phase 6, slices 1-10)
 
 `docs/PLAN.md` §9.2 puts the native C++ plugin API first in the plugin strategy:
 a stable, versioned **C ABI** with a C++ header wrapper, so a plugin binary is
@@ -8,8 +8,9 @@ scheduler, player join/leave events, read-only player/world accessors, an
 authoritative block writer, an entity listing and a by-id lookup that carry
 position, motion and facing, player-inventory accessors, entity writes
 (despawn, damage and teleport), player lifecycle events, cancelable block and
-item-use events, one checked-in example plugin, and a wire test that drives all
-of it over the real protocol.
+item-use events, manifest dependency ordering, a private data directory per
+plugin, one checked-in example plugin, and a wire test that drives all of it
+over the real protocol.
 
 What is here:
 
@@ -44,15 +45,17 @@ The startup log names the trade:
 ```
 plugins: loaded greeter 1.8.0 (12 commands, 7 listeners) from .../greeter.dylib
 plugins: enabled greeter
+plugins: [greeter] data dir: .../greeter/data
 plugins: 1 loaded, 0 failed from examples/greeter
 ```
 
 ## The manifest: `+mc-plugin.toml`
 
 The host reads a deliberately tiny TOML subset — `key = value`, `#` comments,
-unknown keys ignored — so the manifest needs no parser dependency. Required:
-`name`, `version`, `library`. Optional: `entry` (default `pmc_plugin_entry`),
-`api` (default 1), `author`, `description`.
+`depends = ["a", "b"]` (the only array), unknown keys ignored — so the manifest
+needs no parser dependency. Required: `name`, `version`, `library`. Optional:
+`entry` (default `pmc_plugin_entry`), `api` (default 1), `author`,
+`description`, `depends` (default no dependencies).
 
 ```toml
 name = "greeter"
@@ -60,6 +63,7 @@ version = "1.8.0"
 api = 1
 library = "greeter"          # resolved in this directory, with .dylib/.so/.dll added
 entry = "pmc_plugin_entry"
+# depends = ["other-plugin"]
 ```
 
 `library` is the file's base name; the host tries the name as given and then the
@@ -70,6 +74,26 @@ next to itself. `name` must equal the name
 in the plugin's own descriptor, and `api` must equal the host's ABI version —
 both are checked with a line that names the two values, so a mismatch is a log
 line, not a mystery.
+
+## Dependencies and the data directory
+
+`depends` names other plugins, not versions: an entry must be another manifest
+in the same `--plugins` tree, or one an earlier load call already brought in.
+The host parses every manifest first and computes a topological order, so a
+dependency's `on_load` and `on_enable` both run before its dependent's, and
+shutdown disables the dependent first. A missing dependency, a dependency that
+failed to load, or a dependency cycle refuses only the plugins that need it; it
+is counted in the startup summary, logged with the name that could not be
+satisfied, and the server still starts. A cycle is printed as the path that
+closes it (`a -> b -> a`). There are no version constraints yet.
+
+Each plugin also gets a private directory: `<plugin directory>/data`, made
+absolute by the host and created before `on_load` runs. `data_dir(host)` returns
+it; the string belongs to the host and is valid until the plugin is unloaded, so
+a plugin that needs it later copies it. Keep settings and saved state there
+rather than beside the module, so reinstalling the module does not overwrite
+them. A plugin whose directory cannot be created is refused rather than handed
+a path it cannot use.
 
 ## The lifecycle
 
@@ -86,12 +110,14 @@ callbacks, called in this order:
    (listeners, commands, tasks). A non-zero return refuses the plugin; the host
    logs it and unloads the library.
 2. `on_enable(plugin_data)` — after **every** plugin in the directory has
-   loaded, so a plugin may rely on its peers existing (never on their order).
+   loaded, in dependency order, so a plugin may rely on the plugins it names in
+   `depends` already being enabled (never on the order of unrelated peers).
 3. `PMC_EVENT_SERVER_START` is fired when the listener is up.
 4. ... the server runs: events, commands and scheduled tasks ...
 5. `PMC_EVENT_SERVER_STOP` on shutdown, before anything is disabled.
-6. `on_disable(plugin_data)`, then `on_unload(plugin_data)`, in **reverse load
-   order**, then the library is closed.
+6. `on_disable(plugin_data)`, then `on_unload(plugin_data)`, in **reverse
+   dependency order** (a dependent before the plugin it depends on), then the
+   library is closed.
 
 Plugins load before the listener opens, so no client can join a process whose
 chat filter or command surface is not there yet. Unloading drops the plugin's
@@ -123,6 +149,9 @@ command using that prefix alone.
   runs once and reschedules from that moment rather than storming.
 - `tick_count(host)`, `server_version(host)` — the engine's tick counter and
   version string.
+- `data_dir(host)` — the absolute path of this plugin's private directory
+  (`<plugin directory>/data`), created before `on_load`. The string is owned by
+  the host and valid until unload; NULL outside a plugin callback.
 
 ### Read accessors (slice 2, appended to the table)
 
@@ -482,7 +511,9 @@ the ABI-mismatch arm and the bad-`--plugins`-path arm.
 `tests/plugin_loader_test.py` is the no-client half: it starts a server,
 loads and enables the modules (the example and the original-host-table fixture),
 stops it, and asserts both unloads — so the platform loader and the host-table
-prefix rule are exercised on a runner with no vanilla data too.
+prefix rule are exercised on a runner with no vanilla data too. It also pins
+the plugin's data directory, dependency-first enable and reverse disable, and
+the missing-dependency and cycle refusals (the server still starts for each).
 
 ## What this slice does not have (the honest list)
 
@@ -525,16 +556,18 @@ prefix rule are exercised on a runner with no vanilla data too.
   Adding those without a per-pack client mod is the server-driven content layer
   in `docs/PLAN.md` §9.6 — a later phase, with its own asset-verification and
   sandboxing work — not something a native plugin can bolt on here.
-- **No permissions and no config.** The `permission` field is reserved; a plugin
-  registers a command and gets every line that reaches it. Config files
-  (`+mc-plugin.toml` is the host's, not the plugin's) are the plugin's own
-  business for now.
+- **No permissions and no config format.** The `permission` field is reserved; a
+  plugin registers a command and gets every line that reaches it. The host
+  creates the per-plugin data directory but does not read or write a config
+  file: a plugin that wants settings parses its own file in there.
 - **No unload-at-runtime and no hot reload.** A plugin is loaded at boot and
   unloaded at shutdown. `dlclose` after a live session is deliberately out of
   scope until the accessors exist to make it safe.
-- **The plugin data directory and manifest dependencies** (load ordering between
-  plugins) are planned, not built: `on_enable` exists so the directory can later
-  become a topological order without plugins having to change.
+- **Dependencies are names, not version ranges.** `depends` cannot require a
+  minimum version or an ABI range, and a dependency must be in the same
+  `--plugins` tree or already loaded. A missing dependency, a refusal or a cycle
+  refuses the plugins that need it rather than the process; the cycle is printed
+  as the path that closes it.
 - **No version-independent ABI promise yet.** ABI 1 is the shape; the stability
   policy (`docs/PLAN.md` §9.2) becomes a promise when a second engine version
   can actually load a first-version plugin.

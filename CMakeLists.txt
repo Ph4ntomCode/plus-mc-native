@@ -1568,6 +1568,29 @@ if(BUILD_TESTING)
           COMMAND ${Python3_EXECUTABLE}
                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/mobs_test.py
                   $<TARGET_FILE:plusmc>)
+        # Phase 4's raid/boss slice, the HUD half: a summoned wither and ender
+        # dragon add their UUID-keyed boss_event (title, full progress, the
+        # type's vanilla colour), a joining client is replayed the live bars,
+        # fall damage moves a bar's progress, and /mobs kill removes them.
+        add_test(NAME boss-bar
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/boss_bar_test.py
+                  $<TARGET_FILE:plusmc>)
+        # Phase 4's wither encounter: the 220-tick spawn shield that refuses
+        # damage and ends in the power-7 blast, the boss bar filling with it,
+        # and the skull volley — Add Entity `minecraft:wither_skull` and its
+        # `minecraft:wither_skull` damage event on the player.
+        add_test(NAME wither-fight
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/wither_fight_test.py
+                  $<TARGET_FILE:plusmc>)
+        # Phase 4's ender dragon: six crystals Add Entity at type 45 and heal
+        # the bar, a sword swing destroys one in a power-6 blast, and the
+        # half-health phase machine lands the dragon and takes it off again.
+        add_test(NAME dragon-fight
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/dragon_fight_test.py
+                  $<TARGET_FILE:plusmc>)
         # Milestone I, roster half: every mob the generated table carries is
         # summoned over the real wire protocol and must arrive with the row's own
         # entity-type id, ring position and max_health — then despawn on /mobs

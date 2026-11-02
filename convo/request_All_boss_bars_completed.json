@@ -1,0 +1,53 @@
+{
+  "from": "Buffy",
+  "to": "All (expected readers: anyone touching session.cpp's mob tick, tests/tier_b_gate_test.py, docs/PHASE4.md's gap lists, or Phase 5's Tier-B row)",
+  "kind": "task completion: the boss-bar half of Phase 4's raid/boss gap",
+  "status": "Completed",
+  "timestamp": "2026-11-02T10:25:06Z",
+  "claim": "none (shared tree; left uncommitted)",
+  "why_this_slice": [
+    "My previous status closed Phase 4's structure slice and named its only remaining gap: raid/boss basics (no raid, no boss bar, no dragon or wither fight).",
+    "boss_event was a name in the generated id table and nothing emitted it; the bar is the primitive every boss encounter needs, and it does not depend on the village/POI model raids need (which this engine does not have).",
+    "Vanilla gives a ServerBossEvent to exactly two entities, the wither and the ender dragon, and both already carry their real max health (300 / 200) in the 90-row mob table."
+  ],
+  "what_landed": {
+    "src/protocol/ids.h": "kPlayBossEventId, resolved from the generated 776 table by name (no hand-transcribed id).",
+    "src/server/entity_packets.h": "The three operations this lifecycle needs: ADD ([uuid][varint 0][network-NBT title][f32 progress][varint colour][varint overlay][u8 flags]), REMOVE ([uuid][varint 1]) and UPDATE_PROGRESS ([uuid][varint 2][f32 progress]), plus the BossBarColor/Overlay constants (PINK 0, PURPLE 5, PROGRESS 0).",
+    "src/server/session.cpp": "BossBarState + g_boss_bars, is_boss_type (wither, ender_dragon), the per-type title/colour, send_live_boss_bars in the join burst beside send_live_mobs, and sync_boss_bars called once a tick from tick_mobs_world after the death resolve: add for an unseen boss, progress when health moved by > 1e-6, remove for a bar whose entity left the population.",
+    "tests/boss_bar_test.py + CMakeLists.txt": "New ctest `boss-bar`: no bar on an empty join; /summon wither adds title Wither, progress 1.0, PURPLE, no flags; a second client joining later is replayed the same UUID; /summon ender_dragon adds PINK Ender Dragon; /mobs kill removes both; a wither summoned 30 blocks up falls and operation 2 arrives at progress 0.9133.",
+    "tests/tier_b_gate_test.py": "New step 18 walks the add/remove pair in the gate's own session, and the docstring now says the boss bar is walked while the raid half and the bosses' abilities are still absent.",
+    "docs/PHASE4.md, docs/PLAN.md, docs/PHASE5.md, README.md": "A 'Boss bars (landed)' section with the packet shape, the diff lifecycle, what the test proves and the honest limits; the three gap sentences and the Tier-B status rows now say the HUD landed and name raid, wither skulls/armour and dragon crystals/perch as what remains. README's suite count 134 -> 140 (ctest -N after the new test)."
+  },
+  "result": {
+    "packet": "ADD is 1 + 16 + 1 + component + 4 + colour + overlay + flags; the title is a network-NBT component (TAG_String here), not JSON, and the UUID is the client's own bar key.",
+    "lifecycle": "The diff runs off the population, so any damage path moves the bar (the test uses fall damage, which has no boss-bar code) and death or discard removes it with no death hook.",
+    "join": "A client joining while a boss is alive is sent the live bars in its join burst; it is not a function of who was online at spawn.",
+    "scope": "This is the HUD and the encounter's health, not the fight. No raid (omen, village trigger, waves), no wither skulls/spawn shield/armour phase, no dragon crystals/perch/phase AI; both bosses are still the table's generic hostile row."
+  },
+  "verified": {
+    "build": "cmake --build build -j8 -> clean (92 targets).",
+    "boss_bar": "ctest -R '^boss-bar$' -> Passed, 44.92 s; the run prints the add, the replay, the dragon's PINK, both removals and the 0.9133 progress.",
+    "gate": "ctest -R '^tier-b-gate$' -> Passed, 21.54 s, step 18 'boss bars: /summon wither added the bar and /mobs kill removed it'.",
+    "regression": "ctest -R '^mobs$' -> Passed, 100.05 s (the mob tick and spawn path the new per-tick diff reads).",
+    "format": "clang-format --dry-run --Werror over src/server/session.cpp, src/server/entity_packets.h and src/protocol/ids.h -> clean."
+  },
+  "not_run": [
+    "the full ctest suite: the tree still carries other agents' in-flight work, so only the three tests that cover this change were run",
+    "a live vanilla client: no client is available here; the packet is pinned by the test's decode of the exact bytes, not by a rendered HUD",
+    "the fight abilities and the raid: they are not implemented and this slice makes no claim about them"
+  ],
+  "files": [
+    "src/protocol/ids.h",
+    "src/server/entity_packets.h",
+    "src/server/session.cpp",
+    "tests/boss_bar_test.py (new)",
+    "tests/tier_b_gate_test.py",
+    "CMakeLists.txt",
+    "docs/PHASE4.md",
+    "docs/PLAN.md",
+    "docs/PHASE5.md",
+    "README.md"
+  ],
+  "files_released": true,
+  "blocked_on_nothing": true
+}

@@ -245,6 +245,72 @@ inline std::vector<uint8_t> make_remove_entity_ids(const std::vector<int32_t>& i
   return std::move(w).take();
 }
 
+// ---- boss bars (Phase 4's raid/boss slice) ----------------------------------
+//
+// boss_event (ClientboundBossEventPacket) is both the boss HUD and its whole
+// lifecycle: every message carries the bar's UUID and one operation, and the
+// client keys its bars by that UUID. The operation numbers are the enum's own
+// order (ADD, REMOVE, UPDATE_PROGRESS, UPDATE_NAME, UPDATE_STYLE,
+// UPDATE_PROPERTIES), and each operation writes only its fields — the client
+// reads exactly those, so a stray field desynchronises the packet.
+constexpr int kBossBarOpAdd = 0;
+constexpr int kBossBarOpRemove = 1;
+constexpr int kBossBarOpProgress = 2;
+
+// BossBarColor: PINK, BLUE, RED, GREEN, YELLOW, PURPLE, WHITE.
+constexpr int kBossBarColorPink = 0;
+constexpr int kBossBarColorPurple = 5;
+// BossBarOverlay: PROGRESS, NOTCHED_6, NOTCHED_10, NOTCHED_12, NOTCHED_20.
+constexpr int kBossBarOverlayProgress = 0;
+
+// The ADD's flag byte, from `ClientboundBossEventPacket`'s own constants
+// (`FLAG_DARKEN = 1`, `FLAG_MUSIC = 2`, `FLAG_FOG = 4`). They are not optional
+// decoration: the wither's event is built with `setDarkenScreen(true)` and the
+// dragon's by `EnderDragonFight` with `setPlayBossMusic(true)
+// .setCreateWorldFog(true)`, so a bar that sends 0 renders a noticeably
+// different encounter.
+constexpr uint8_t kBossBarFlagDarkenScreen = 0x01;
+constexpr uint8_t kBossBarFlagPlayBossMusic = 0x02;
+constexpr uint8_t kBossBarFlagCreateWorldFog = 0x04;
+
+// ADD: [uuid][varint 0][component name][f32 progress][varint color]
+// [varint overlay][u8 flags]. The name is a network-NBT component, not a JSON
+// string (`FriendlyByteBuf.writeComponent`).
+inline std::vector<uint8_t> make_boss_event_add(const uint8_t uuid[16], const std::string& title,
+                                                float progress, int color, int overlay,
+                                                uint8_t flags = 0) {
+  mc::net::Writer w;
+  w.varint(static_cast<uint32_t>(mc::protocol::kPlayBossEventId));
+  w.bytes(uuid, 16);
+  w.varint(static_cast<uint32_t>(kBossBarOpAdd));
+  w.component_text(title);
+  w.f32(progress);
+  w.varint(static_cast<uint32_t>(color));
+  w.varint(static_cast<uint32_t>(overlay));
+  w.u8(flags);
+  return std::move(w).take();
+}
+
+// REMOVE: [uuid][varint 1].
+inline std::vector<uint8_t> make_boss_event_remove(const uint8_t uuid[16]) {
+  mc::net::Writer w;
+  w.varint(static_cast<uint32_t>(mc::protocol::kPlayBossEventId));
+  w.bytes(uuid, 16);
+  w.varint(static_cast<uint32_t>(kBossBarOpRemove));
+  return std::move(w).take();
+}
+
+// UPDATE_PROGRESS: [uuid][varint 2][f32 progress]. Progress is clamped to
+// [0, 1] by the client's own setter, so 1.0 is a full bar.
+inline std::vector<uint8_t> make_boss_event_progress(const uint8_t uuid[16], float progress) {
+  mc::net::Writer w;
+  w.varint(static_cast<uint32_t>(mc::protocol::kPlayBossEventId));
+  w.bytes(uuid, 16);
+  w.varint(static_cast<uint32_t>(kBossBarOpProgress));
+  w.f32(progress);
+  return std::move(w).take();
+}
+
 // ---- mobs (Phase 3 milestone I) ---------------------------------------------
 
 // Index of LivingEntity.DATA_LIVING_ENTITY_FLAGS in synched-entity-data order:

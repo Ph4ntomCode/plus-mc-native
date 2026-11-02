@@ -21,6 +21,7 @@ add_library(plusmc-core STATIC
   server/status.cpp
   server/void_chunk.cpp
   world/anvil.cpp
+  world/directory_lock.cpp
   world/brewing.cpp
   world/chunk.cpp
   world/block_items.cpp

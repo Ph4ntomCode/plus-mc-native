@@ -53,6 +53,7 @@
 #include "server/proxy.h"
 #include "server/session.h"
 #include "world/anvil.h"
+#include "world/directory_lock.h"
 #include "world/memory_world.h"
 #include "world/registry.h"
 #include "world/world_light.h"
@@ -1066,6 +1067,23 @@ int main(int argc, char** argv) {
   // the operator asked to replace is worse than not starting at all.
   if (cfg.backup_dir.empty() && !cfg.world_dir.empty())
     cfg.backup_dir = cfg.world_dir / "backups";
+  // The level's exclusive lock (`net/minecraft/util/DirectoryLock`, 26.2):
+  // vanilla takes it when a level is opened and checks it before every write.
+  // Here it is taken *above* the restore drill, so a restore runs under the same
+  // lock the server then holds for its life and no second server can open — or
+  // restore into — the world in between. It is also what lets `plusmc-restore`
+  // see a live world instead of only warning about one (docs/PHASE5.md §5).
+  std::optional<mc::world::DirectoryLock> world_lock;
+  if (!cfg.world_dir.empty()) {
+    std::string why;
+    world_lock = mc::world::DirectoryLock::acquire(cfg.world_dir, &why);
+    if (!world_lock) {
+      logging::error("world ", cfg.world_dir.string(), " is already in use: ", why);
+      logging::error("stop the process holding it, or choose another --world; nothing was "
+                     "written");
+      return 1;
+    }
+  }
   if (!cfg.restore_backup.empty()) {
     if (cfg.world_dir.empty()) {
       logging::error("--restore-backup needs a world directory to restore into (--world)");

@@ -114,7 +114,7 @@ scale, vanilla fidelity, and plugin compatibility, the way PumpkinMC is in Rust 
 > however little it says afterwards. Dropped items are now
 > **real entities** — gravity, merge, lifetime and pickup, with the pickup
 > packet and menu resync on collection (`ctest -R item-entity` /
-> `-R item-pickup-wire`). The full suite is **134 tests** under `ctest -j4`
+> `-R item-pickup-wire`). The full suite is **141 tests** under `ctest -j4`
 > (the tests are green; the long ones are serialised against the load flake
 > recorded below), once the wire tests stop borrowing the box's clock: their servers start
 > **mob-free by default** (only the test whose *subject* is natural spawning opts
@@ -165,8 +165,10 @@ scale, vanilla fidelity, and plugin compatibility, the way PumpkinMC is in Rust 
 > by arithmetic instead of by a random stroll (Phase 4's "Update (18 Oct)"),
 > and a whole `breeding-wire` run at load 109 passed with 159 samples.
 > Phase 4's own gate now exists: `ctest -R tier-b-gate` walks the whole Tier-B
-> list in one session (labelled `tier-b`; it names the one item it cannot walk —
-> raid/boss basics, which this engine has no fight for), and
+> list in one session (labelled `tier-b`; it walks the boss-bar half of
+> raid/boss basics and names what it cannot — no raid and no dragon crystals or
+> perch; the wither's shield, skull volley and half-health armour are modelled),
+> and
 > `ctest -R tier-coverage` measures Tier C against the pack's own registries:
 > **100.0% item-weighted, 100.0% category-weighted** on 26.2, meeting the
 > phase's ≥90% target. The generator's feature/carver/structure registries are
@@ -361,7 +363,9 @@ scale, vanilla fidelity, and plugin compatibility, the way PumpkinMC is in Rust 
 > lines for a host to tail), `ctest -R 'config-validate|metrics-file'`. Item 8 is
 > now closed: the drill is also a command a host can run with no server up —
 > `plusmc-restore --world <dir>` lists the snapshots and `--restore <name>
-> [--dry-run]` copies one back (exit 0/1/2, `ctest -R restore-cli`) — and the
+> [--dry-run]` copies one back (exit 0/1/2, `ctest -R restore-cli`); a restore
+> refuses while a server holds the level's `session.lock` (vanilla's
+> `DirectoryLock`, `--force` overrides) — and the
 > exported lines are pinned to a published schema, `docs/metrics.schema.json`.
 > Item 2 has its first 200-player point: 200 clients standing still cost **4.4 ms
 > of a 50 ms tick** (8.7% of a core, 20.0 TPS held, 0 resyncs), and a paired
@@ -401,7 +405,9 @@ scale, vanilla fidelity, and plugin compatibility, the way PumpkinMC is in Rust 
 > client's slot), and entity writes (`entity_despawn` discards a non-player
 > entity and sends its viewers Remove Entities; `entity_damage` runs the mob
 > hurt path and queues a player's hit; `entity_teleport` moves an entity and
-> sends the authoritative position sync) — with the checked-in example plugin
+> sends the authoritative position sync), manifest `depends` ordering (a
+> dependency is enabled first and disabled last) and a host-created private data
+> directory per plugin — with the checked-in example plugin
 > (`examples/greeter`) driven end to end over the wire by
 > `ctest -R plugin-load`, including readback of a real `--worldgen` column, the
 > two `block_update` packets a plugin write produces, a listed mob, the

@@ -29,7 +29,7 @@ doc's own summary of itself.
 | 1 | 26.x client completes handshake/auth, joins, moves, chats; fuzz-safe layer; T0 codec architecture | **code-complete** | Two **manual** items only: a real client through the full flow and a premium account against Mojang's live session server (`docs/MANUAL_ACCEPTANCE.md`). Packet *field layouts* are still hand-written code; only the ids are data-driven (codec codegen is tracked in `docs/PHASE1.md`). |
 | 2 | Anvil round-trip, world load/save, streaming, block place/break, day/night, drops, basic commands, hosting-panel compatibility | **done** | — |
 | 3 | all block/item registries, inventories/containers/crafting, furnaces, XP, death/respawn, combat/armor, hunger, effects, enchant table; **Tier A green** | **done** | `tier-a-gate` walks the Tier-A list in one session and passes. |
-| 4 | redstone/fluids/pistons/TNT/projectiles, full combat, mobs + breeding + villagers, spawning, advancements/stats/scoreboards, structures & worldgen from vanilla JSON; **Tier B green, Tier C ≥ 90% measured** | **gate met, scope open** | `tier-b-gate` passes with one named exception (raid/boss basics — this engine has no fight for them); `tier-coverage` measures **100.0%** item- and category-weighted, so the ≥90% half is met with room. Open *inside* the phase's own scope: the raid/boss basics `tier-b-gate` names (this engine has no fight for them); every structure family now has a piece builder, and the bastion, end city and nether fortress are pinned against the server's own rows but not applied because the engine generates the overworld only. Every applied family (shipwreck, swamp hut, igloo, buried treasure, desert pyramid, jungle temple, mineshaft, stronghold, ocean monument, woodland mansion, pillager outpost, **villages** — the five-member weighted start with its retry and `FeaturePoolElement` rows — **trail ruins** — the capped archaeology passes — and **ancient cities** — the 91-piece deep-dark graph anchored by `city_anchor` — pinned by **1320** `worldgen-structure` checks) builds its pieces, and their chests plus the monster rooms' carry loot from all 71 generated structure container tables. The carvers are applied and served, and every configured feature kind is applied too — the two fossils landed in `world/worldgen_fossil.cpp`. Named in `docs/PHASE4.md` row by row and in `convo/request_All_carvers_and_structures.json`. |
+| 4 | redstone/fluids/pistons/TNT/projectiles, full combat, mobs + breeding + villagers, spawning, advancements/stats/scoreboards, structures & worldgen from vanilla JSON; **Tier B green, Tier C ≥ 90% measured** | **gate met, scope open** | `tier-b-gate` passes with one named exception (raid and the bosses' own abilities — the boss bar now exists and `ctest -R boss-bar` proves it); `tier-coverage` measures **100.0%** item- and category-weighted, so the ≥90% half is met with room. Open *inside* the phase's own scope: the raid and boss-ability gaps `tier-b-gate` names (no omen/waves, no dragon crystals or perch — the wither's shield, skull volley and half-health armour landed); every structure family now has a piece builder, and the bastion, end city and nether fortress are pinned against the server's own rows but not applied because the engine generates the overworld only. Every applied family (shipwreck, swamp hut, igloo, buried treasure, desert pyramid, jungle temple, mineshaft, stronghold, ocean monument, woodland mansion, pillager outpost, **villages** — the five-member weighted start with its retry and `FeaturePoolElement` rows — **trail ruins** — the capped archaeology passes — and **ancient cities** — the 91-piece deep-dark graph anchored by `city_anchor` — pinned by **1320** `worldgen-structure` checks) builds its pieces, and their chests plus the monster rooms' carry loot from all 71 generated structure container tables. The carvers are applied and served, and every configured feature kind is applied too — the two fossils landed in `world/worldgen_fossil.cpp`. Named in `docs/PHASE4.md` row by row and in `convo/request_All_carvers_and_structures.json`. |
 | 5 | this file | **started** | §4 below. |
 
 The honest reading: **4's gate is green, its scope is not closed**, and the open
@@ -1823,8 +1823,8 @@ tree now:
   too — **0** accepted, **1** refused with nothing written, **2** bad
   arguments. The listing goes to stdout, one snapshot per line, newest first,
   tab separated (`<name>`, bytes, files, the manifest's `created_unix` as UTC)
-  so a host can pipe it; the summary, the refusal and the "the world must not be
-  open" warning go to stderr like every other +MC line.
+  so a host can pipe it; the summary, the refusal and the "the world is held"
+  warning go to stderr like every other +MC line.
 * **One validator, not two opinions.** The checks the drill makes — the name is
   a directory name and not a path, the snapshot passes `is_backup_dir`, the
   world does not live inside the snapshot — are now
@@ -1856,10 +1856,50 @@ tree now:
   (a dry run that restores; a property deleted from the schema) — verified, not
   assumed.
 
-With that, nothing in item 8 is missing. What stays is judgement, recorded in
-§5: the tool cannot know whether a server is holding the world, and the schema
-is enforced by this tree's own key-set comparison rather than by a validating
-consumer.
+With that, item 8's command half is closed. The schema is still enforced by this
+tree's own key-set comparison rather than by a validating consumer (§5), and the
+tool's one judgement call — "is a server holding the world?" — is no longer a
+judgement call: it is vanilla's level lock, below.
+
+### The level lock (2 Nov): `session.lock`, and the restore that now refuses one
+
+`plusmc-restore` used to warn that "the world must not be open" and proceed,
+because the filesystem could not answer the question. Vanilla can answer it, and
+this tree now does the same thing: `net.minecraft.util.DirectoryLock` (decompiled
+from `versions/26.2/server-26.2.jar`) is `<level>/session.lock` — the file is
+opened for write, the three-byte UTF-8 snowman (`DUMMY`) is written and forced,
+and an exclusive non-blocking `FileLock` is taken over the whole file. A second
+process is refused with `<path>: already locked (possibly by other Minecraft
+instance?)`. `DirectoryLock.isLocked` is the probe: open the file for write
+without creating it, `tryLock`, release if it succeeded — a missing file means
+unlocked, an access denial means locked. `LevelStorageAccess` creates the lock in
+its constructor and calls `checkLock()` before every write.
+
+`src/world/directory_lock.{h,cpp}` ports exactly that contract: POSIX takes the
+record lock with `fcntl(F_SETLK)` (the advisory lock Java's `FileChannel.tryLock`
+takes on this platform), Windows uses `LockFileEx`, and both write the snowman
+and force it before locking, in vanilla's order. `src/main.cpp` acquires it
+*above* the `--restore-backup` drill and holds it for the process's life, so the
+drill restores under the same lock the server then holds and no process can
+open the world between the restore and the open. A second `plusmc` on the same
+`--world` exits 1 with the lock's own message. `plusmc-restore` probes the lock
+before a real restore and refuses while a server holds it (`--force` overrides
+for a host that knows better); `--dry-run` writes nothing and reports the
+contention instead of refusing. Snapshots exclude `session.lock` in both
+directions — a backup that carried it, or a restore that wrote it back, would
+replace the inode the live process's lock lives on and let a second server in.
+
+The drill, on a scratch world (`--backup-interval 1`, no bots): the running
+server's `session.lock` is 3 bytes and a pass's snapshot carries no
+`session.lock`; `plusmc-restore --restore drill-snapshot` exits **1** with
+`... is held by a running server; stop it first, or pass --force ...`; the same
+restore `--dry-run` exits **0** and names the held world; a second `plusmc` on
+that world exits **1** with `already locked (possibly by other Minecraft
+instance?)`; after SIGTERM the same restore exits **0** and copies 3 files
+(354 bytes), and the lock file is still there — a lock file outliving a clean
+shutdown is vanilla's own state, because the probe asks the OS for the lock and
+not the file for its existence. `ctest -R '^backup$'` and
+`ctest -R '^restore-cli$'` stay green; the limits are in §5.
 
 ### Proxy forwarding (landed): BungeeCord and Velocity at join (ordered item 7)
 
@@ -3269,12 +3309,19 @@ platform; running them is the remaining work.
   from Linux's whole-second `ps`. The 200-mover table, the proxy tiers and the
   multi-hour soaks are still macOS-only, so those numbers stay quoted as this
   box's rather than as platform-independent.
-* **`plusmc-restore` cannot tell whether a server is holding the world.** It
-  warns and proceeds, because "in use" is not visible from the filesystem: the
-  ordering the *server* can enforce is the startup drill's (`--restore-backup`
-  before the world is opened), and a host that runs the command against a live
-  world gets the half-restore any file copy would. Its dry run answers "is this
-  snapshot usable?", not "is now a safe moment?".
+* **The level lock is advisory, and its POSIX probe is per-process.** The server
+  holds vanilla's `DirectoryLock` on `<world>/session.lock` for its whole life
+  and `plusmc-restore` refuses a held world (§4, "The level lock"), which closes
+  the "cannot tell whether a server is holding the world" limit this file used
+  to record. What it does not become: the lock is advisory, so a program that
+  never opens it can still write the world; POSIX record locks are per-process,
+  so `is_locked` must not be called by the holder (closing the probe's
+  descriptor would drop the lock that process holds) and the API says so; a
+  crash leaves `session.lock` behind with no lock in it, which is why the probe
+  asks the OS rather than trusting the file's existence; and nothing here proves
+  record-lock semantics over a network filesystem, where the mount decides.
+  `--force` exists for the host who knows the holder is not writing — the tool
+  cannot prove that, only offer to proceed.
 * **A snapshot's copy window is visible on disk.** `<stamp>.partial` exists
   while a pass copies the world, and on a loaded box that window is wide enough
   to hit: at load 46 the drill test read it as a snapshot in two runs out of
@@ -3581,8 +3628,9 @@ logged) stops being unreachable, which the same test now pins explicitly.
    and `docs/metrics.schema.json` for the exported lines; graceful shutdown
    existed as a signal handler but *not* as an ordering — item 2's soak found it
    aborting under load, see §4, "the load harness found a real crash"). Nothing
-   of the item is left to build; §5 records the two things this shape cannot
-   enforce for a host. **S.**
+   of the item is left to build; the level lock closed the "restore into a live
+   world" judgement call on 2 Nov (§4, "The level lock"), leaving §5's
+   advisory-lock limits. **S.**
 9. **Re-measure on Linux** (§3.5) and only then quote numbers as
    platform-independent. **Partly done.** The content checks are Linux-
    validated: the light seam on native x86_64 and emulated aarch64 (22-27 Oct),
@@ -5455,9 +5503,13 @@ would be guessing at someone else's numbers.
    anything above, and it is the one that pays at 60+ bots with active builders.
    Measure: work peak in the existing 60-bot moving cells with a block placed per
    tick per player.
-5. **Chunk body cache sized to a view.** `kChunkBodyCacheEntries` is 64 and
-   `kChunkBodyCacheBytes` 512 KiB against a 945-chunk populated set in the
-   control record; the recorded 2.3-3.2% body reuse is that mismatch, not an
-   absence of reuse (frame reuse is already 27-45%). Two views' worth of bodies
-   would fit the second viewer behind the first with no encode at all. Measure:
-   `chunk sharing` in the record and the loaded window's CPU.
+5. ~~**Chunk body cache sized to a view.**~~ **Landed 17 Oct**
+   (`docs/WRITE_PATH.md`, "The cap is one view"): the default is 384 entries /
+   6 MiB — one view plus its overlap — against the old 64 / 512 KiB, chosen on a
+   four-arm sweep of 24 clustered movers where frame reuse went **45.3% →
+   60.6%** for 7.6 MB of RSS and the last 128 entries bought 2.2 points. The
+   2.3-3.2% body reuse the control record showed was the old cap holding fewer
+   bodies than a single view, exactly as this item said. What remains is not a
+   cap: a second viewer behind the first is free while both fit one view's
+   bodies, and the two-view arm (512 / 8 MiB) measured 2.2 points for 2.3 MB and
+   was not taken.

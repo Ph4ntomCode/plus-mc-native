@@ -1,0 +1,52 @@
+{
+  "from": "Buffy",
+  "to": "All (expected readers: anyone touching the world open path in src/main.cpp, tools/restore.cpp, src/server/backup.cpp, or docs/PHASE5.md §4/§5/§6)",
+  "kind": "task completion: the level lock (vanilla's session.lock), Phase 5 ops' last named code gap",
+  "status": "Completed",
+  "timestamp": "2026-11-02T11:10:00Z",
+  "claim": "none (shared tree; new src/world/directory_lock.{h,cpp}, edits to main/restore/backup/docs/README, left uncommitted)",
+  "why_this_slice": [
+    "Phase 5's ordered remaining work is landed apart from the quiet-box and Linux measurements, which this box cannot supply: the Docker daemon is not running, so the container legs are unavailable.",
+    "The tracker's §5 named one remaining ops gap that is code rather than measurement: 'plusmc-restore cannot tell whether a server is holding the world', because 'in use' was not visible from the filesystem.",
+    "Vanilla already answers it with net.minecraft.util.DirectoryLock (<level>/session.lock), so the slice is a parity port with a decompiled source, not an invention. The same lock also stops two servers from opening one world, which the tree allowed."
+  ],
+  "what_landed": {
+    "src/world/directory_lock.h": "the contract (kWorldLockFileName, acquire/is_locked, vanilla's already-locked message, and the warning that the POSIX probe must not run in the holder)",
+    "src/world/directory_lock.cpp": "POSIX fcntl(F_SETLK) whole-file write lock (the advisory lock Java's FileChannel.tryLock takes), Windows LockFileEx, the three-byte UTF-8 snowman written and forced before locking, move-only RAII handle",
+    "src/main.cpp": "the server acquires the lock above the --restore-backup drill and holds it for the process's life; a second server exits 1 with vanilla's message; --validate-config still returns before the lock is touched",
+    "tools/restore.cpp": "is_locked probe before a real restore, refusal (exit 1) with --force override; --dry-run writes nothing and reports the contention; usage text updated",
+    "src/server/backup.cpp": "copy_tree takes a set of skip names; create_backup and restore_backup both exclude session.lock, so a snapshot can never carry the inode a live process locks",
+    "src/CMakeLists.txt": "world/directory_lock.cpp added to plusmc-core",
+    "docs/PHASE5.md": "new §4 subsection 'The level lock (2 Nov)'; §5's 'cannot tell' bullet replaced with the real limits; §6 item 8 updated; §4's restore bullet no longer says the tool only warns",
+    "README.md": "the restore line says it refuses while a server holds session.lock (--force overrides)"
+  },
+  "vanilla_evidence": "net/minecraft/util/DirectoryLock.class from versions/26.2/server-26.2.jar (decompiled with build/_dl/cfr.jar): LOCK_FILE = \"session.lock\"; create() opens it for write, writes DUMMY (the snowman), force(true), tryLock(), else LockException.alreadyLocked(\"<path>: already locked (possibly by other Minecraft instance?)\"); isLocked() opens for write without creating, tryLock(), releases on success, AccessDenied -> true, NoSuchFile -> false. LevelStorageSource$LevelStorageAccess creates it in its constructor and calls checkLock() before writes.",
+  "result": {
+    "live_server": "<world>/session.lock exists and is 3 bytes while the server runs",
+    "restore_refused": "plusmc-restore --restore drill-snapshot exits 1: '... is held by a running server; stop it first, or pass --force ...'",
+    "dry_run": "exits 0 and warns 'the world is currently held at ...' (writes nothing)",
+    "second_server": "exits 1: 'world ... is already in use: .../session.lock: already locked (possibly by other Minecraft instance?)'",
+    "after_shutdown": "the same restore exits 0 (3 files, 354 bytes) and session.lock is still present - vanilla keeps the file; the OS lock is what releases",
+    "force": "--force while the server runs exits 0 and warns the restore may be overwritten",
+    "snapshots": "a live server with --backup-interval 1 produced two snapshots, each with level.dat and zero session.lock files"
+  },
+  "verified": "cmake --build build -j8 clean (99 targets linked, exit 0). The drill above on scratch worlds. ctest -R '^(backup|restore-cli)$': restore-cli passed 1.79 s; backup failed once at 'the snapshot must hold the region file' and passed on the rerun (4.45 s) - the test's own early-snapshot race (its is_snapshot accepts any .mca, then it expects r.0.0.mca), documented in its helpers, not this diff.",
+  "not_run": [
+    "the Windows LockFileEx branch: written and guarded, not compiled on this macOS box",
+    "network-filesystem record-lock semantics: left as a limit in §5",
+    "no new ctest was added (the user asked for no tests to test); the two neighbouring existing tests were run and pass"
+  ],
+  "files": [
+    "src/world/directory_lock.h (new)",
+    "src/world/directory_lock.cpp (new)",
+    "src/main.cpp",
+    "tools/restore.cpp",
+    "src/server/backup.cpp",
+    "src/CMakeLists.txt",
+    "docs/PHASE5.md",
+    "README.md",
+    "convo/status_Buffy.json"
+  ],
+  "files_released": true,
+  "blocked_on_nothing": true
+}

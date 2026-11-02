@@ -5820,6 +5820,159 @@ void sweep_mob_viewers_locked(const std::vector<MobTrack>& mobs) {
   }
 }
 
+// ---- boss bars (Phase 4's raid/boss slice) ----------------------------------
+//
+// `ClientboundBossEventPacket` is the whole client-side boss HUD: a UUID-keyed
+// bar the server adds, moves and removes, and the client draws at the top of the
+// screen. Vanilla's `ServerBossEvent` is used by exactly two entities in this
+// pack — the wither and the ender dragon — so this engine keys a bar to those
+// two types and follows the entity: added on the first tick that sees it,
+// updated when its health moves, removed when it dies or is discarded.
+//
+// The packet is per-player, like every other play packet, but the *state* is the
+// entity's: one health, one title, one colour. `sync_boss_bars` is the diff
+// between that state and what every client was last told (`g_boss_bars`), run
+// once a tick, so a boss damaged by any of the engine's damage paths (a sword,
+// an arrow, fire, a fall) moves the bar without each path having to know the bar
+// exists.
+struct BossBarState {
+  int32_t entity_id = 0;
+  uint8_t uuid[16]{};
+  std::string title;
+  float progress = 1.0f;
+  int color = kBossBarColorPurple;
+  uint8_t flags = 0;
+};
+
+bool is_boss_type(const mc::world::GeneratedMob* type) {
+  if (type == nullptr)
+    return false;
+  const std::string_view name(type->name);
+  return name == "minecraft:wither" || name == "minecraft:ender_dragon";
+}
+
+// `WitherBoss` builds its `ServerBossEvent` with PURPLE and
+// `setDarkenScreen(true)`; `EnderDragonFight` builds the dragon's with PINK and
+// `setPlayBossMusic(true).setCreateWorldFog(true)`. Both use the plain PROGRESS
+// overlay. The three flags are the ADD's own byte, not a HUD detail a client may
+// ignore: the darkening and the dragon's music/fog are part of the encounter.
+const char* boss_bar_title(const mc::world::GeneratedMob& type) {
+  return std::string_view(type.name) == "minecraft:wither" ? "Wither" : "Ender Dragon";
+}
+int boss_bar_color(const mc::world::GeneratedMob& type) {
+  return std::string_view(type.name) == "minecraft:wither" ? kBossBarColorPurple
+                                                           : kBossBarColorPink;
+}
+uint8_t boss_bar_flags(const mc::world::GeneratedMob& type) {
+  // `WitherBoss` builds its event with `setDarkenScreen(true)`; the dragon fight
+  // sets the boss music and the fog and never the darkening.
+  return std::string_view(type.name) == "minecraft:wither"
+             ? kBossBarFlagDarkenScreen
+             : static_cast<uint8_t>(kBossBarFlagPlayBossMusic | kBossBarFlagCreateWorldFog);
+}
+float boss_bar_progress(const mc::world::Mob& mob) {
+  if (mob.type == nullptr || mob.type->max_health <= 0.0f)
+    return 0.0f;
+  return std::min(1.0f, std::max(0.0f, mob.health / mob.type->max_health));
+}
+
+std::mutex g_boss_bars_mutex;
+std::unordered_map<int32_t, BossBarState> g_boss_bars;
+
+// Sends the bars that already exist to one joining client. Called from the join
+// burst after the live mobs, with no registry lock held.
+void send_live_boss_bars(PlayState& st) {
+  if (st.io == nullptr)
+    return;
+  std::vector<std::vector<uint8_t>> packets;
+  {
+    std::lock_guard<std::mutex> lock(g_boss_bars_mutex);
+    packets.reserve(g_boss_bars.size());
+    for (const auto& [id, bar] : g_boss_bars)
+      packets.push_back(make_boss_event_add(bar.uuid, bar.title, bar.progress, bar.color,
+                                            kBossBarOverlayProgress, bar.flags));
+  }
+  for (const std::vector<uint8_t>& packet : packets)
+    write(*st.io, st.threshold, packet);
+}
+
+// The per-tick diff. Runs on the tick thread after the mob step, when the
+// population the tick wrote is final, and tells every connected player only what
+// changed. A dead or discarded boss is simply absent from the next population, so
+// the bar's removal needs no death hook either.
+void sync_boss_bars() {
+  struct LiveBoss {
+    int32_t entity_id = 0;
+    uint8_t uuid[16]{};
+    std::string title;
+    float progress = 1.0f;
+    int color = kBossBarColorPurple;
+    uint8_t flags = 0;
+  };
+  std::vector<LiveBoss> live;
+  {
+    std::lock_guard<std::mutex> lock(g_mobs_mutex);
+    for (const mc::world::Mob& mob : g_mobs) {
+      if (!mob.is_alive() || !is_boss_type(mob.type))
+        continue;
+      LiveBoss boss;
+      boss.entity_id = mob.entity_id;
+      invent_uuid(mob.entity_id, 0x50, boss.uuid);
+      boss.title = boss_bar_title(*mob.type);
+      boss.progress = boss_bar_progress(mob);
+      boss.color = boss_bar_color(*mob.type);
+      boss.flags = boss_bar_flags(*mob.type);
+      live.push_back(std::move(boss));
+    }
+  }
+  std::vector<std::vector<uint8_t>> adds, updates, removes;
+  {
+    std::lock_guard<std::mutex> lock(g_boss_bars_mutex);
+    std::unordered_set<int32_t> seen;
+    seen.reserve(live.size());
+    for (const LiveBoss& boss : live) {
+      seen.insert(boss.entity_id);
+      auto it = g_boss_bars.find(boss.entity_id);
+      if (it == g_boss_bars.end()) {
+        BossBarState state;
+        state.entity_id = boss.entity_id;
+        std::memcpy(state.uuid, boss.uuid, sizeof(state.uuid));
+        state.title = boss.title;
+        state.progress = boss.progress;
+        state.color = boss.color;
+        state.flags = boss.flags;
+        adds.push_back(make_boss_event_add(state.uuid, state.title, state.progress, state.color,
+                                           kBossBarOverlayProgress, state.flags));
+        g_boss_bars.emplace(boss.entity_id, std::move(state));
+      } else if (std::fabs(it->second.progress - boss.progress) > 1e-6f) {
+        it->second.progress = boss.progress;
+        updates.push_back(make_boss_event_progress(boss.uuid, boss.progress));
+      }
+    }
+    for (auto it = g_boss_bars.begin(); it != g_boss_bars.end();) {
+      if (seen.count(it->first) != 0) {
+        ++it;
+        continue;
+      }
+      removes.push_back(make_boss_event_remove(it->second.uuid));
+      it = g_boss_bars.erase(it);
+    }
+  }
+  if (adds.empty() && updates.empty() && removes.empty())
+    return;
+  std::lock_guard<std::mutex> lock(g_players_mutex);
+  for (const Player& p : g_players) {
+    if (p.io == nullptr)
+      continue;
+    for (const std::vector<uint8_t>& packet : adds)
+      write(*p.io, p.threshold, packet);
+    for (const std::vector<uint8_t>& packet : updates)
+      write(*p.io, p.threshold, packet);
+    for (const std::vector<uint8_t>& packet : removes)
+      write(*p.io, p.threshold, packet);
+  }
+}
+
 void broadcast_mob_spawn(const mc::world::Mob& mob) {
   const MobTrack track = track_of(mob);
   std::lock_guard<std::mutex> lock(g_players_mutex);
@@ -5905,6 +6058,19 @@ int32_t spawn_mob(const mc::world::GeneratedMob& type, double x, double y, doubl
   mc::world::Mob mob;
   mob.entity_id = static_cast<int32_t>(g_next_entity_id.fetch_add(1));
   mc::world::mob_place(mob, type, env, x, y, z, yaw);
+  if (mc::world::mob_is_wither(mob)) {
+    // `WitherBoss.finalizeSpawn`: 220 ticks of spawn shield, health climbing
+    // from 1 along the boss bar, and the power-7 blast when it ends.
+    mob.wither_shield_ticks = mc::world::kWitherShieldTicks;
+    mob.health = 1.0f;
+  }
+  if (mc::world::mob_is_dragon(mob)) {
+    // The perch column is the summon column: without an End dimension there is
+    // no exit portal, so the encounter anchors to where the dragon was placed.
+    mob.dragon_perch_x = mob.x;
+    mob.dragon_perch_y = mob.y;
+    mob.dragon_perch_z = mob.z;
+  }
   if (mob.is_villager()) {
     // `finalizeSpawn` -> `finalizeVillagerType(level, blockPosition())`: the type
     // is the biome's unless something named one, and the finalized bit is set
@@ -5996,6 +6162,8 @@ struct MobBatch {
   // aimed; the caller turns each into the projectile entity the player's bow
   // already uses.
   std::vector<mc::world::MobShot> shots;
+  // The wither's spawn blast, when a shield ran out this sub-tick.
+  std::vector<mc::world::MobExplosion> explosions;
   std::vector<mc::world::MobDeath> deaths;
   // `Mob.checkDespawn`'s discards: no death event, no loot, no experience — just
   // the id, for the remove_entities the deaths share below.
@@ -6029,6 +6197,8 @@ void merge_mob_report(MobBatch& batch, const std::vector<mc::world::Mob>& mobs,
   batch.grew_up.insert(batch.grew_up.end(), report.grew_up.begin(), report.grew_up.end());
   batch.attacks.insert(batch.attacks.end(), report.attacks.begin(), report.attacks.end());
   batch.shots.insert(batch.shots.end(), report.shots.begin(), report.shots.end());
+  batch.explosions.insert(batch.explosions.end(), report.explosions.begin(),
+                          report.explosions.end());
   batch.deaths.insert(batch.deaths.end(), report.deaths.begin(), report.deaths.end());
   batch.despawned.insert(batch.despawned.end(), report.despawned.begin(), report.despawned.end());
   batch.villager_traded.insert(batch.villager_traded.end(), report.villager_traded.begin(),
@@ -6358,6 +6528,9 @@ void tick_mobs_regions(MobBatch& batch, const mc::world::MobEnvironment& base_en
                          std::make_move_iterator(slice_batch.attacks.end()));
     batch.shots.insert(batch.shots.end(), std::make_move_iterator(slice_batch.shots.begin()),
                        std::make_move_iterator(slice_batch.shots.end()));
+    batch.explosions.insert(batch.explosions.end(),
+                            std::make_move_iterator(slice_batch.explosions.begin()),
+                            std::make_move_iterator(slice_batch.explosions.end()));
     batch.deaths.insert(batch.deaths.end(), std::make_move_iterator(slice_batch.deaths.begin()),
                         std::make_move_iterator(slice_batch.deaths.end()));
     batch.despawned.insert(batch.despawned.end(), slice_batch.despawned.begin(),
@@ -6421,6 +6594,12 @@ void tick_mobs_regions(MobBatch& batch, const mc::world::MobEnvironment& base_en
 // bow); the bow-armed mobs spawn their arrows through the same registry.
 void register_projectile(const mc::world::Projectile& projectile);
 
+// Defined with the TNT path far below; a wither's spawn blast is the same
+// `ServerExplosion.explode()` the primed TNTs run.
+void explode_tnt(const std::shared_ptr<mc::world::WorldInterface>& world, double center_x,
+                 double center_y, double center_z, float power, int32_t tnt_entity_id,
+                 int32_t owner_entity_id, const std::string& owner_name);
+
 void tick_mobs_world(int64_t delta_ticks, const std::shared_ptr<mc::world::WorldInterface>& world,
                      int64_t tick_base) {
   constexpr int64_t kMaxCatchUpTicks = 20; // one second, like the orb clock
@@ -6443,11 +6622,25 @@ void tick_mobs_world(int64_t delta_ticks, const std::shared_ptr<mc::world::World
   std::vector<int32_t>& grew_up = batch.grew_up;
   std::vector<VillagerUpdate>& villager_updates = batch.villager_updates;
   std::vector<int32_t>& villager_traded = batch.villager_traded;
+  std::vector<mc::world::MobExplosion>& explosions = batch.explosions;
 
   // The dead leave loot and experience behind (never under the registry lock:
   // both paths broadcast).
   for (const mc::world::MobDeath& death : deaths)
     resolve_mob_death(death);
+
+  // `WitherBoss.customServerAiStep`'s spawn blast. The wither is the blast's
+  // owner, which the explosion's mob loop skips; `tnt_entity_id` only names a
+  // primed TNT that the TNT loop leaves alone.
+  for (const mc::world::MobExplosion& blast : explosions)
+    explode_tnt(server_world(), blast.x, blast.y, blast.z, blast.power, blast.entity_id,
+                blast.entity_id, "Wither");
+
+  // The boss HUD follows the population the tick just wrote: a bar appears for a
+  // boss the tick can see, moves with its health and goes when it is gone. It
+  // runs off the same diff every damage path already feeds, so a sword, an
+  // arrow, fire and a fall all move the bar without knowing it exists.
+  sync_boss_bars();
 
   // Queue the hits for the victims' own session threads, and drop anything owed
   // to a player who has left (their id is never reused, so a stale entry would
@@ -6488,6 +6681,18 @@ void tick_mobs_world(int64_t delta_ticks, const std::shared_ptr<mc::world::World
   // out of its own box (`Projectile.leftOwner`) and what names it as the cause
   // of the damage (`damageSources().arrow(arrow, owner)`).
   for (const mc::world::MobShot& shot : shots) {
+    if (shot.kind == mc::world::MobShotKind::kWitherSkull) {
+      // `WitherBoss.performRangedAttack`: a `WitherSkull` at 0.6, aimed straight
+      // at the target (no arrow arc). The launch's uncertainty draws are the
+      // neutral 0.5s, so the aim is exact.
+      mc::world::Projectile skull;
+      skull.entity_id = static_cast<int32_t>(g_next_entity_id.fetch_add(1));
+      const double draws[6] = {0.5, 0.5, 0.5, 0.5, 0.5, 0.5};
+      mc::world::launch_wither_skull(skull, shot.mob_entity_id, shot.x, shot.y, shot.z, shot.yaw,
+                                     shot.pitch, draws);
+      register_projectile(skull);
+      continue;
+    }
     mc::world::Projectile arrow;
     arrow.entity_id = static_cast<int32_t>(g_next_entity_id.fetch_add(1));
     mc::world::BowShot loosed;
@@ -9128,6 +9333,8 @@ uint32_t projectile_entity_type_id(mc::world::ProjectileKind kind) {
     return mc::protocol::kEggEntityTypeId;
   case mc::world::ProjectileKind::kEnderPearl:
     return mc::protocol::kEnderPearlEntityTypeId;
+  case mc::world::ProjectileKind::kWitherSkull:
+    return mc::protocol::kWitherSkullEntityTypeId;
   }
   return mc::protocol::kArrowEntityTypeId;
 }
@@ -9204,6 +9411,9 @@ void append_projectile_targets(std::vector<mc::world::ProjectileTarget>* out) {
     target.alive = mob.is_alive();
     // `entity instanceof Blaze`, the snowball's one damaging case.
     target.is_blaze = target.entity_type == "minecraft:blaze";
+    // The half-health arrow armour is the wither's own line; every other target
+    // answers false.
+    target.arrow_immune = mc::world::mob_wither_arrow_immune(mob);
     out->push_back(target);
   }
 }
@@ -9883,6 +10093,8 @@ void explode_tnt(const std::shared_ptr<mc::world::WorldInterface>& world, double
       for (mc::world::Mob& mob : g_mobs) {
         if (mob.type == nullptr || !mob.is_alive())
           continue;
+        if (mob.entity_id == owner_entity_id)
+          continue; // the caster is not damaged by its own blast
         if (mob.x < min_x || mob.x > max_x || mob.y < min_y || mob.y > max_y || mob.z < min_z ||
             mob.z > max_z)
           continue;
@@ -12774,6 +12986,174 @@ void apply_post_attack_effects(mc::world::Mob& mob, const mc::world::MeleeEnchan
   }
 }
 
+// --- end crystals (the dragon's healing pillars) -----------------------------
+//
+// An `EndCrystal` is not a `LivingEntity`, so it is not in g_mobs: it is a
+// static tracked entity with one job. Every ten ticks each crystal heals the
+// dragon it beams at by one health, which is `EndCrystal.tick`'s healing
+// cadence; destroying one removes it and runs vanilla's power-6 blast. The
+// entity id and the Add Entity's type (45) come from the 26.2 registry, not
+// from a mob row.
+struct EndCrystal {
+  int32_t entity_id = 0;
+  double x = 0.0, y = 0.0, z = 0.0;
+  int32_t beam_target = -1;
+  int age = 0;
+};
+
+std::mutex g_crystal_mutex;
+std::vector<EndCrystal> g_crystals;
+
+struct CrystalTrack {
+  int32_t entity_id = 0;
+  double x = 0.0, y = 0.0, z = 0.0;
+  uint32_t type_id = mc::protocol::kEndCrystalEntityTypeId;
+};
+TrackingCounters g_crystal_tracking;
+
+CrystalTrack track_of_crystal(const EndCrystal& crystal) {
+  return CrystalTrack{crystal.entity_id, crystal.x, crystal.y, crystal.z};
+}
+
+PairingPayloads make_crystal_pairing(const CrystalTrack& crystal) {
+  uint8_t uuid[16];
+  invent_uuid(crystal.entity_id, 0x45, uuid);
+  return {make_mob_spawn(crystal.entity_id, uuid, crystal.type_id, crystal.x, crystal.y, crystal.z,
+                         0.0f, 0.0f, 0.0f)};
+}
+
+int32_t spawn_end_crystal(double x, double y, double z) {
+  EndCrystal crystal;
+  crystal.entity_id = static_cast<int32_t>(g_next_entity_id.fetch_add(1));
+  crystal.x = x;
+  crystal.y = y;
+  crystal.z = z;
+  {
+    std::lock_guard<std::mutex> lock(g_mobs_mutex);
+    for (const mc::world::Mob& mob : g_mobs) {
+      if (mc::world::mob_is_dragon(mob) && mob.is_alive()) {
+        crystal.beam_target = mob.entity_id;
+        break;
+      }
+    }
+  }
+  {
+    std::lock_guard<std::mutex> lock(g_crystal_mutex);
+    g_crystals.push_back(crystal);
+  }
+  const CrystalTrack track = track_of_crystal(crystal);
+  {
+    std::lock_guard<std::mutex> lock(g_players_mutex);
+    announce_tracked_locked(track, make_crystal_pairing, g_crystal_tracking);
+  }
+  log::info("summoned end crystal as entity ", crystal.entity_id, " at ", x, " ", y, " ", z);
+  return crystal.entity_id;
+}
+
+// One healing beat per ten ticks per crystal. The crystals are static, so this
+// is the whole per-tick cost: no movement and no per-tick syncs.
+void tick_end_crystals_world(int64_t delta_ticks) {
+  constexpr int64_t kMaxCrystalCatchUpTicks = 20;
+  if (delta_ticks <= 0)
+    return;
+  if (delta_ticks > kMaxCrystalCatchUpTicks)
+    delta_ticks = kMaxCrystalCatchUpTicks;
+  std::unordered_map<int32_t, int> heals;
+  {
+    std::lock_guard<std::mutex> lock(g_crystal_mutex);
+    for (EndCrystal& crystal : g_crystals) {
+      const int before = crystal.age / 10;
+      crystal.age += static_cast<int>(delta_ticks);
+      const int after = crystal.age / 10;
+      if (after > before && crystal.beam_target >= 0)
+        heals[crystal.beam_target] += after - before;
+    }
+  }
+  if (heals.empty())
+    return;
+  std::lock_guard<std::mutex> lock(g_mobs_mutex);
+  for (const auto& [entity_id, amount] : heals) {
+    for (mc::world::Mob& mob : g_mobs) {
+      if (mob.entity_id != entity_id || !mob.is_alive() || !mc::world::mob_is_dragon(mob) ||
+          mob.type == nullptr)
+        continue;
+      mob.health = std::min(mob.type->max_health, mob.health + static_cast<float>(amount));
+      break;
+    }
+  }
+}
+
+// A player's attack on a crystal: vanilla's `EndCrystal.hurtServer` destroys it
+// and explodes at power 6. This runs before `handle_attack` takes g_mobs_mutex,
+// because the blast takes that lock itself.
+bool attack_end_crystal(PlayState& st, int32_t target, double eye_x, double eye_y, double eye_z) {
+  EndCrystal hit;
+  bool found = false;
+  {
+    std::lock_guard<std::mutex> lock(g_crystal_mutex);
+    for (auto it = g_crystals.begin(); it != g_crystals.end(); ++it) {
+      if (it->entity_id != target)
+        continue;
+      const double dx = it->x - eye_x;
+      const double dy = it->y + 1.0 - eye_y;
+      const double dz = it->z - eye_z;
+      if (dx * dx + dy * dy + dz * dz > 8.0 * 8.0)
+        return false;
+      hit = *it;
+      g_crystals.erase(it);
+      found = true;
+      break;
+    }
+  }
+  if (!found)
+    return false;
+  {
+    std::lock_guard<std::mutex> lock(g_players_mutex);
+    const std::vector<int32_t> ids{target};
+    for (const Player& p : g_players)
+      if (p.io != nullptr)
+        write(*p.io, p.threshold, make_remove_entity_ids(ids));
+    g_tracked_viewers.erase(target);
+  }
+  explode_tnt(server_world(), hit.x, hit.y + 1.0, hit.z, 6.0f, hit.entity_id, -1, "");
+  log::info(st.name, " destroyed end crystal ", target);
+  return true;
+}
+
+void send_live_crystals(PlayState& st) {
+  std::vector<CrystalTrack> crystals;
+  {
+    std::lock_guard<std::mutex> lock(g_crystal_mutex);
+    crystals.reserve(g_crystals.size());
+    for (const EndCrystal& crystal : g_crystals)
+      crystals.push_back(track_of_crystal(crystal));
+  }
+  std::lock_guard<std::mutex> lock(g_players_mutex);
+  Player* me = nullptr;
+  for (Player& p : g_players)
+    if (p.io == st.io) {
+      me = &p;
+      break;
+    }
+  if (me == nullptr)
+    return;
+  const bool gated = g_entity_visibility.load(std::memory_order_relaxed);
+  for (const CrystalTrack& crystal : crystals) {
+    const double range = entity_tracking_range(crystal.type_id);
+    if (gated && !tracked_in_range(crystal.x, crystal.y, crystal.z, *me, range))
+      continue;
+    if (gated) {
+      std::unordered_set<mc::net::Stream*>& viewers = g_tracked_viewers[crystal.entity_id];
+      viewers.insert(st.io);
+      g_crystal_tracking.pairings.fetch_add(1, std::memory_order_relaxed);
+      note_viewer_peak(g_crystal_tracking.peak, viewers.size());
+    }
+    const PairingPayloads burst = make_crystal_pairing(crystal);
+    g_crystal_tracking.payloads.fetch_add(burst.size(), std::memory_order_relaxed);
+    write_pairing_locked(*st.io, st.threshold, burst, g_crystal_tracking);
+  }
+}
+
 void handle_attack(PlayState& st, mc::net::Reader& r) {
   uint32_t target = 0;
   if (!r.varint(&target))
@@ -12785,6 +13165,8 @@ void handle_attack(PlayState& st, mc::net::Reader& r) {
   player_position(st, &px, &py, &pz);
   // Player.getEyeY: the standing eye height (PLAYER_DIMENSIONS eyeHeight 1.62).
   const double eye_y = py + 1.62;
+  if (attack_end_crystal(st, static_cast<int32_t>(target), px, eye_y, pz))
+    return;
   const float yaw_degrees = player_yaw(st);
   const double yaw = static_cast<double>(yaw_degrees) * 3.14159265358979323846 / 180.0;
   const double knock_x = -std::sin(yaw);
@@ -13877,6 +14259,8 @@ bool damage_player(PlayState& st, const mc::world::DamageSource& source, float a
 // the same `thrown`, and a pearl's own 5.0 on its thrower is
 // `DamageSources.enderPearl`).
 const char* projectile_damage_type(const mc::world::ProjectileImpact& impact) {
+  if (impact.kind == mc::world::ProjectileKind::kWitherSkull)
+    return "wither_skull";
   return mc::world::projectile_is_arrow(impact.kind) ? "arrow" : "thrown";
 }
 
@@ -13943,6 +14327,14 @@ bool apply_projectile_impact(const mc::world::ProjectileImpact& impact) {
     std::lock_guard<std::mutex> lock(g_mobs_mutex);
     mc::world::Mob* mob = find_mob_locked(impact.target_entity_id);
     if (mob == nullptr || mob->type == nullptr || !mob->is_alive())
+      return false;
+    // `WitherBoss.hurtServer`'s phase-two refusal: a powered wither ignores
+    // every projectile. Arrows are spent earlier through
+    // `ProjectileTarget::arrow_immune`; this is the same refusal for the skull,
+    // snowball and potion paths, whose `ProjectileImpact` reaches this sink. It
+    // has to sit before `hurt_mob`, because that sink has no damage-type
+    // argument to refuse on.
+    if (mc::world::mob_deflects_projectiles(*mob))
       return false;
     // The damage goes through the same sink a sword's does, with *no* knockback:
     // Punch is `Entity.push`, which is an addition to the victim's delta
@@ -17974,6 +18366,28 @@ bool handle_command(PlayState& st, const std::string& raw_line) {
                             "> [count] [profession=<name>] [level=<1-5>] [type=<name>]");
       return true;
     }
+    if (toks[1] == "minecraft:end_crystal" || toks[1] == "end_crystal") {
+      int count = 1;
+      if (toks.size() >= 3) {
+        errno = 0;
+        char* end = nullptr;
+        const long value = std::strtol(toks[2].c_str(), &end, 10);
+        if (end == toks[2].c_str() || *end != '\0' || errno == ERANGE || value < 1 || value > 16) {
+          send_feedback(st, "Invalid count '" + toks[2] + "' (1-16)");
+          return true;
+        }
+        count = static_cast<int>(value);
+      }
+      double px = 0.0, py = 0.0, pz = 0.0;
+      player_position(st, &px, &py, &pz);
+      for (int i = 0; i < count; ++i) {
+        const double angle =
+            6.283185307179586 * static_cast<double>(i) / static_cast<double>(count);
+        spawn_end_crystal(px + std::cos(angle) * 2.0, py, pz + std::sin(angle) * 2.0);
+      }
+      send_feedback(st, "Summoned " + std::to_string(count) + " end crystal(s)");
+      return true;
+    }
     const mc::world::GeneratedMob* type = mc::world::mob_by_name(toks[1]);
     if (type == nullptr) {
       send_feedback(st, "Unknown entity '" + toks[1] + "' (known: " + mob_names_hint() + ")");
@@ -18056,7 +18470,7 @@ bool handle_command(PlayState& st, const std::string& raw_line) {
     //                  they are read back off the wire.
     // /mobs kill     — despawn everything (vanilla's /kill @e[type=...] shaped
     //                  for a server with no entity selector parsers)
-    enum class MobsMode { Tally, List, Kill };
+    enum class MobsMode { Tally, List, Kill, Hurt };
     MobsMode mode = MobsMode::Tally;
     if (toks.size() >= 2) {
       const std::string sub = mc::server::cmd::lower_ascii(toks[1]);
@@ -18064,16 +18478,56 @@ bool handle_command(PlayState& st, const std::string& raw_line) {
         mode = MobsMode::Kill;
       else if (sub == "list")
         mode = MobsMode::List;
+      else if (sub == "hurt")
+        mode = MobsMode::Hurt;
       else {
-        send_feedback(st, "Usage: /mobs [list|kill]");
+        send_feedback(st, "Usage: /mobs [list|kill|hurt <id> <amount>]");
         return true;
       }
+    }
+    if (mode == MobsMode::Hurt) {
+      if (toks.size() < 4) {
+        send_feedback(st, "Usage: /mobs hurt <id> <amount>");
+        return true;
+      }
+      errno = 0;
+      char* id_end = nullptr;
+      const long id = std::strtol(toks[2].c_str(), &id_end, 10);
+      errno = 0;
+      char* amount_end = nullptr;
+      const float amount = std::strtof(toks[3].c_str(), &amount_end);
+      if (id_end == toks[2].c_str() || *id_end != '\0' || id < 0 || amount_end == toks[3].c_str() ||
+          *amount_end != '\0' || !(amount >= 0.0f)) {
+        send_feedback(st, "Usage: /mobs hurt <id> <amount>");
+        return true;
+      }
+      bool hit = false;
+      {
+        std::lock_guard<std::mutex> lock(g_mobs_mutex);
+        mc::world::Mob* mob = find_mob_locked(static_cast<int32_t>(id));
+        if (mob != nullptr && mob->is_alive()) {
+          mc::world::hurt_mob(*mob, amount, current_entity_id(st), st.name, 0.0, 0.0, 0.0);
+          hit = true;
+        }
+      }
+      send_feedback(st, hit ? "Hurt entity " + std::to_string(id) + " for " + toks[3]
+                            : "No entity " + std::to_string(id));
+      return true;
     }
     constexpr size_t kMobsListCap = 100; // a griefed population must not flood chat
     std::vector<std::pair<std::string, int>> tally;
     std::vector<std::string> lines;
     size_t skipped = 0;
     std::vector<int32_t> removed;
+    if (mode == MobsMode::Kill) {
+      // Crystals are not in g_mobs, so `/mobs kill` has to clear them on this
+      // side of the mob lock: the tick takes g_crystal then g_mobs, and nesting
+      // the other way here would deadlock.
+      std::lock_guard<std::mutex> crystal_lock(g_crystal_mutex);
+      for (const EndCrystal& crystal : g_crystals)
+        removed.push_back(crystal.entity_id);
+      g_crystals.clear();
+    }
     {
       std::lock_guard<std::mutex> lock(g_mobs_mutex);
       for (const mc::world::Mob& mob : g_mobs) {
@@ -19187,9 +19641,11 @@ bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& setting
   send_live_orbs(st);
   send_live_items(st);
   send_live_mobs(st);
+  send_live_boss_bars(st);
   send_live_potions(st);
   send_live_projectiles(st);
   send_live_tnt(st);
+  send_live_crystals(st);
   st.survival_tick_ms = monotonic_ms();
 
   // The player is fully in play: registry entry live, inventory snapshot
@@ -20516,6 +20972,10 @@ void tick_world(int64_t delta_ticks) {
   // Mobs next, for the same reason: they are entities, not containers, so they
   // tick (and fall) in the void world too.
   tick_mobs_world(delta_ticks, world, tick_base);
+  // The crystals heal after the mob tick, so the boss-bar diff inside
+  // tick_mobs_world sees the new health on the next tick. That one-tick lag is
+  // the bar's own 50 ms, not a different value.
+  tick_end_crystals_world(delta_ticks);
   // Then the natural spawn pass: `ServerChunkCache.tickChunks` runs it after the
   // world's own ticks, and the state it builds is measured against the mobs this
   // tick just finished moving. Once per call, not once per catch-up tick — see

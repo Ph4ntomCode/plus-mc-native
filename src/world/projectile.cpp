@@ -312,6 +312,8 @@ const char* projectile_entity_type_name(ProjectileKind kind) {
     return "minecraft:egg";
   case ProjectileKind::kEnderPearl:
     return "minecraft:ender_pearl";
+  case ProjectileKind::kWitherSkull:
+    return "minecraft:wither_skull";
   }
   return "";
 }
@@ -331,6 +333,8 @@ std::string_view projectile_item_name(ProjectileKind kind) {
     return "minecraft:egg";
   case ProjectileKind::kEnderPearl:
     return "minecraft:ender_pearl";
+  case ProjectileKind::kWitherSkull:
+    return std::string_view(); // a skull is not a thrown item and cannot be picked up
   }
   return std::string_view();
 }
@@ -399,11 +403,14 @@ ProjectileBox projectile_box(double x, double y, double z, double half_width, do
 }
 
 ProjectileBox projectile_box(const Projectile& projectile) {
-  return projectile_is_arrow(projectile.kind)
-             ? projectile_box(projectile.x, projectile.y, projectile.z, kArrowWidth * 0.5,
-                              kArrowHeight)
-             : projectile_box(projectile.x, projectile.y, projectile.z, kThrowableWidth * 0.5,
-                              kThrowableHeight);
+  if (projectile_is_arrow(projectile.kind))
+    return projectile_box(projectile.x, projectile.y, projectile.z, kArrowWidth * 0.5,
+                          kArrowHeight);
+  if (projectile.kind == ProjectileKind::kWitherSkull)
+    return projectile_box(projectile.x, projectile.y, projectile.z, kWitherSkullHalfWidth,
+                          kWitherSkullHeight);
+  return projectile_box(projectile.x, projectile.y, projectile.z, kThrowableWidth * 0.5,
+                        kThrowableHeight);
 }
 
 ProjectileBox projectile_target_box(double x, double y, double z, double half_width,
@@ -499,6 +506,27 @@ void shoot_arrow(Projectile& projectile, ProjectileKind kind, const ItemStack& w
   launch(projectile, owner_vx, owner_vy, owner_vz, owner_on_ground, owner_yaw, owner_pitch,
          /*pitch_offset=*/0.0, static_cast<double>(shot.power) * kBowVelocityMultiplier,
          unit_draws);
+}
+
+void launch_wither_skull(Projectile& projectile, int32_t owner_entity_id, double owner_x,
+                         double owner_y, double owner_z, float owner_yaw, float owner_pitch,
+                         const double unit_draws[6]) {
+  projectile.kind = ProjectileKind::kWitherSkull;
+  projectile.owner_entity_id = owner_entity_id;
+  projectile.x = owner_x;
+  projectile.y = owner_y;
+  projectile.z = owner_z;
+  projectile.left_owner = false;
+  projectile.age = 0;
+  projectile.life = 0;
+  projectile.in_ground = false;
+  projectile.in_ground_time = 0;
+  projectile.in_ground_changed = false;
+  projectile.critical = false;
+  // `WitherSkull` is an `AbstractHurtingProjectile`: `shoot(..., 0.6F, 0.5F)` in
+  // `WitherBoss.performRangedAttack`, with no gravity and the 0.95 inertia its
+  // class sets. The eye is the spawn point (the arrow's -0.1 is not its own).
+  launch(projectile, 0.0, 0.0, 0.0, false, owner_yaw, owner_pitch, 0.0, 0.6, unit_draws);
 }
 
 void throw_item_projectile(Projectile& projectile, ProjectileKind kind, int32_t owner_entity_id,
@@ -600,6 +628,19 @@ bool resolve_arrow_entity_hit(Projectile& projectile, const ProjectileTarget& ta
   impact.hit_entity = true;
   impact.target_entity_id = target.entity_id;
   impact.target_is_player = target.is_player;
+
+  // `WitherBoss.isInvulnerableTo`: at or below half health an arrow cannot hurt
+  // the wither, so `hurt` is never asked and the arrow is spent. (Vanilla's
+  // `deflect` would bounce it; a spent arrow is the same removal to the client.)
+  if (target.arrow_immune) {
+    impact.damage = 0.0f;
+    impact.accepted = false;
+    impact.discarded = true;
+    projectile.removed = true;
+    report->removed.push_back(projectile.entity_id);
+    report->impacts.push_back(std::move(impact));
+    return false;
+  }
 
   const MeleeEnchantments enchants = arrow_enchantments(projectile, target);
   const double arrow_damage = projectile.base_damage + static_cast<double>(enchants.damage);
@@ -893,6 +934,67 @@ bool tick_throwable(Projectile& projectile, const ProjectileEnvironment& env,
   return false;
 }
 
+// `WitherSkull.tick`: `AbstractHurtingProjectile`'s move-then-inertia order,
+// with no gravity, and a first hit that spends the skull whatever it struck. The
+// damage is the class's flat 8 through `minecraft:wither_skull`; a charged (blue)
+// skull is a different entity and is not modelled.
+bool tick_wither_skull(Projectile& projectile, const ProjectileEnvironment& env,
+                       ProjectileTickReport* report) {
+  const double dx = projectile.vx;
+  const double dy = projectile.vy;
+  const double dz = projectile.vz;
+  const float margin = projectile_entity_margin(projectile.age);
+  const SolidHit block =
+      clip_solids(env.is_solid, projectile.x, projectile.y, projectile.z, dx, dy, dz);
+  const double to_x = block.hit ? block.x : projectile.x + dx;
+  const double to_y = block.hit ? block.y : projectile.y + dy;
+  const double to_z = block.hit ? block.z : projectile.z + dz;
+  const NearestHit entity = clip_nearest_entity(env, projectile, projectile.x, projectile.y,
+                                                projectile.z, to_x, to_y, to_z, dx, dy, dz, margin);
+  if (entity.hit || block.hit) {
+    const double hit_x = entity.hit ? entity.x : block.x;
+    const double hit_y = entity.hit ? entity.y : block.y;
+    const double hit_z = entity.hit ? entity.z : block.z;
+    ProjectileImpact impact;
+    impact.projectile_entity_id = projectile.entity_id;
+    impact.kind = projectile.kind;
+    impact.owner_entity_id = projectile.owner_entity_id;
+    impact.x = hit_x;
+    impact.y = hit_y;
+    impact.z = hit_z;
+    if (block.hit)
+      fill_block_half(&impact, block, hit_x, hit_y, hit_z);
+    if (entity.hit) {
+      impact.hit_entity = true;
+      impact.hit_block = block.hit;
+      impact.target_entity_id = entity.target->entity_id;
+      impact.target_is_player = entity.target->is_player;
+      impact.damage = kWitherSkullDamage;
+      impact.accepted = env.hurt ? env.hurt(impact) : false;
+    }
+    projectile.x = hit_x;
+    projectile.y = hit_y;
+    projectile.z = hit_z;
+    impact.discarded = true;
+    projectile.removed = true;
+    report->removed.push_back(projectile.entity_id);
+    report->impacts.push_back(std::move(impact));
+    return true;
+  }
+  projectile.x = to_x;
+  projectile.y = to_y;
+  projectile.z = to_z;
+  projectile.vx *= kWitherSkullDrag;
+  projectile.vy *= kWitherSkullDrag;
+  projectile.vz *= kWitherSkullDrag;
+  ++projectile.age;
+  if (!projectile.left_owner)
+    projectile.left_owner =
+        outside_owner_collision_range(env, projectile, projectile_box(projectile), dx, dy, dz);
+  report->moved.push_back(projectile.entity_id);
+  return false;
+}
+
 } // namespace
 
 ProjectileTickReport tick_projectiles(std::vector<Projectile>& projectiles,
@@ -913,9 +1015,11 @@ ProjectileTickReport tick_projectiles(std::vector<Projectile>& projectiles,
     // `in_ground_changed` means "this tick's transition", so it is cleared here
     // and set only by the code above that makes the transition (see the field).
     projectile.in_ground_changed = false;
-    const bool erase = projectile_is_arrow(projectile.kind)
-                           ? tick_arrow(projectile, env, &report)
-                           : tick_throwable(projectile, env, &report);
+    const bool erase =
+        projectile.kind == ProjectileKind::kWitherSkull
+            ? tick_wither_skull(projectile, env, &report)
+            : (projectile_is_arrow(projectile.kind) ? tick_arrow(projectile, env, &report)
+                                                    : tick_throwable(projectile, env, &report));
     if (erase) {
       projectiles.erase(projectiles.begin() + static_cast<ptrdiff_t>(index));
       continue;

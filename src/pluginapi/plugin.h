@@ -471,6 +471,15 @@ typedef struct pmc_host_api {
   // and `PMC_ENTITY_UNSUPPORTED` when the host has no engine behind it. The
   // lookup is one registry read, not a walk of the whole `entities` listing.
   int (*entity_get)(void* host, int32_t entity_id, pmc_entity* out);
+
+  // ---- plugin environment (ABI 1, appended) -------------------------------
+  // The absolute path of a directory the host owns for this plugin's files:
+  // `<plugin directory>/data`, created before `on_load` runs. The string is
+  // owned by the host and stays valid until the plugin is unloaded; a plugin
+  // must copy it if it needs the path later. Returns NULL outside a plugin
+  // callback. A plugin that wants a config file keeps it here rather than in
+  // its manifest directory, so reinstalling the module does not overwrite it.
+  const char* (*data_dir)(void* host);
 } pmc_host_api;
 
 // What a plugin exports. Fill this in and export `pmc_plugin_entry`; the host
@@ -487,8 +496,10 @@ typedef struct pmc_plugin {
   // `*plugin_data` here. A non-zero return refuses the plugin (the host logs
   // it and unloads the library).
   int (*on_load)(const pmc_host_api* api, void** plugin_data);
-  // Called once after every plugin in the directory has loaded, so a plugin
-  // may rely on its peers existing (not on their load order).
+  // Called once after every plugin in the directory has loaded. Plugins are
+  // enabled in dependency order (a manifest's `depends` entries first), so a
+  // plugin may rely on the plugins it depends on already being enabled; it
+  // must not rely on the order of unrelated peers.
   void (*on_enable)(void* plugin_data);
   // Called once before unload; release file handles, flush, stop threads.
   void (*on_disable)(void* plugin_data);

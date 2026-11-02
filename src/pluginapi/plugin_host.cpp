@@ -19,9 +19,11 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -72,6 +74,10 @@ struct Manifest {
   std::string author;
   std::string description;
   uint32_t api = PMC_PLUGIN_MANIFEST_API;
+  // Names of plugins that must be enabled before this one. They are ordinary
+  // plugins from the same `--plugins` tree, or ones an earlier load call
+  // already brought in. Version constraints are not part of the manifest yet.
+  std::vector<std::string> depends;
 };
 
 struct LoadedPlugin {
@@ -82,6 +88,8 @@ struct LoadedPlugin {
   LibraryHandle handle = nullptr;
   const pmc_plugin* descriptor = nullptr;
   void* data = nullptr;
+  // `<plugin directory>/data`, absolute and created before on_load runs.
+  std::string data_dir;
   bool enabled = false;
   bool disabled = false;
 };
@@ -125,9 +133,55 @@ std::string unquote(std::string value) {
   return value;
 }
 
-// The manifest is deliberately a tiny TOML subset: `key = "value"`, `#`
-// comments, no tables or arrays. A plugin that needs more reads its own
-// config; the manifest is what the *host* has to understand.
+// `["a", "b"]`: the one array shape the manifest subset accepts. Quoted
+// names, optional whitespace, no escapes or trailing commas.
+bool parse_string_array(const std::string& text, std::vector<std::string>* out,
+                        std::string* error) {
+  if (text.size() < 2 || text.front() != '[' || text.back() != ']') {
+    *error = "expected an array of quoted names";
+    return false;
+  }
+  const std::size_t end = text.size() - 1;
+  std::size_t i = 1;
+  while (i < end) {
+    while (i < end && std::isspace(static_cast<unsigned char>(text[i])))
+      ++i;
+    if (i == end)
+      break;
+    if (text[i] != '"' && text[i] != '\'') {
+      *error = "expected a quoted dependency name";
+      return false;
+    }
+    const char quote = text[i++];
+    const std::size_t close = text.find(quote, i);
+    if (close == std::string::npos || close > end) {
+      *error = "unterminated dependency name";
+      return false;
+    }
+    std::string name = text.substr(i, close - i);
+    if (name.empty()) {
+      *error = "empty dependency name";
+      return false;
+    }
+    out->push_back(std::move(name));
+    i = close + 1;
+    while (i < end && std::isspace(static_cast<unsigned char>(text[i])))
+      ++i;
+    if (i < end) {
+      if (text[i] != ',') {
+        *error = "expected ',' between dependency names";
+        return false;
+      }
+      ++i;
+    }
+  }
+  return true;
+}
+
+// The manifest is deliberately a tiny TOML subset: `key = "value"`, a
+// `["a", "b"]` array for `depends`, `#` comments and no tables. A plugin that
+// needs more reads its own config; the manifest is what the *host* has to
+// understand.
 bool read_manifest(const std::filesystem::path& path, Manifest* out, std::string* error) {
   std::ifstream in(path);
   if (!in) {
@@ -162,7 +216,14 @@ bool read_manifest(const std::filesystem::path& path, Manifest* out, std::string
       out->author = value;
     else if (key == "description")
       out->description = value;
-    else if (key == "api") {
+    else if (key == "depends") {
+      std::string why;
+      out->depends.clear();
+      if (!parse_string_array(trim(line.substr(eq + 1)), &out->depends, &why)) {
+        *error = path.string() + ":" + std::to_string(number) + ": depends: " + why;
+        return false;
+      }
+    } else if (key == "api") {
       char* end = nullptr;
       const unsigned long parsed = std::strtoul(value.c_str(), &end, 10);
       if (end == value.c_str() || *end != '\0') {
@@ -359,7 +420,9 @@ struct Host::Impl {
   std::atomic<LoadedPlugin*> current{nullptr};
   bool unloaded = false;
 
-  LoadedPlugin* load_one(const std::filesystem::path& dir);
+  // `manifest` has already been read and ABI-checked by load_directory, which
+  // also decided the order dependencies require.
+  LoadedPlugin* load_one(const std::filesystem::path& dir, const Manifest& manifest);
   void enable_one(LoadedPlugin& plugin);
   void pump(uint64_t ticks);
 };
@@ -498,6 +561,15 @@ const char* api_server_version(void* host) {
   static const std::string version =
       std::string("plusmc ") + PLUSMC_VERSION_STRING + " (protocol 776)";
   return version.c_str();
+}
+
+// The per-plugin directory. `tls_current` is the plugin whose callback is on
+// this thread, so the answer follows the caller without a lookup by name.
+const char* api_data_dir(void* host) {
+  (void)host;
+  if (tls_current == nullptr || tls_current->data_dir.empty())
+    return nullptr;
+  return tls_current->data_dir.c_str();
 }
 
 int api_player_get(void* host, const char* name, pmc_player* out) {
@@ -821,21 +893,7 @@ int api_inventory_set(void* host, const char* player, int32_t slot, const char* 
 
 // ---- loading ----------------------------------------------------------------
 
-LoadedPlugin* Host::Impl::load_one(const std::filesystem::path& dir) {
-  const std::filesystem::path manifest_path = dir / kManifestName;
-  Manifest manifest;
-  std::string why;
-  if (!read_manifest(manifest_path, &manifest, &why)) {
-    mc::log::error("plugins: ", why);
-    ++failed;
-    return nullptr;
-  }
-  if (manifest.api != PMC_PLUGIN_ABI_VERSION) {
-    mc::log::error("plugins: ", manifest.name, " wants ABI ", manifest.api,
-                   " but this engine is ABI ", PMC_PLUGIN_ABI_VERSION);
-    ++failed;
-    return nullptr;
-  }
+LoadedPlugin* Host::Impl::load_one(const std::filesystem::path& dir, const Manifest& manifest) {
   const std::filesystem::path library = resolve_library(dir, manifest.library);
   if (library.empty()) {
     mc::log::error("plugins: ", manifest.name, ": cannot find library '", manifest.library, "' in ",
@@ -917,6 +975,22 @@ LoadedPlugin* Host::Impl::load_one(const std::filesystem::path& dir) {
   plugin->library = library.string();
   plugin->handle = handle;
   plugin->descriptor = descriptor;
+
+  // The ABI's `data_dir` promise: a real directory, absolute, before on_load
+  // can ask for it. A plugin that cannot get one is refused rather than handed
+  // a path it cannot use.
+  std::error_code abs_ec;
+  const std::filesystem::path absolute_data = std::filesystem::absolute(dir / "data", abs_ec);
+  plugin->data_dir = (abs_ec ? dir / "data" : absolute_data).string();
+  std::error_code data_ec;
+  std::filesystem::create_directories(plugin->data_dir, data_ec);
+  if (data_ec) {
+    mc::log::error("plugins: ", plugin->name, ": cannot create data directory ", plugin->data_dir,
+                   ": ", data_ec.message());
+    close_library(handle);
+    ++failed;
+    return nullptr;
+  }
 
   if (descriptor->on_load != nullptr) {
     current.store(plugin.get());
@@ -1042,6 +1116,7 @@ Host::Host() : impl_(new Impl()) {
   impl_->api.entity_damage = &api_entity_damage;
   impl_->api.entity_teleport = &api_entity_teleport;
   impl_->api.entity_get = &api_entity_get;
+  impl_->api.data_dir = &api_data_dir;
 }
 
 void Host::set_accessors(PlayerLookup player, BlockLookup block) {
@@ -1105,12 +1180,135 @@ bool Host::load_directory(const std::string& dir, std::string* error) {
         candidates.push_back(entry.path());
     std::sort(candidates.begin(), candidates.end());
   }
-  std::size_t loaded = 0;
+
+  // Parse every manifest before loading anything: `depends` names plugins, and
+  // the order that satisfies them is computed over the whole set. A plugin may
+  // depend on one an earlier load_directory call already brought in, which is
+  // why the names already loaded are part of the satisfied set.
+  struct Candidate {
+    std::filesystem::path dir;
+    Manifest manifest;
+  };
+  std::vector<Candidate> found;
+  std::unordered_map<std::string, std::size_t> by_name;
+  std::unordered_map<std::string, bool> available;
+  {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    for (const auto& plugin : impl_->plugins)
+      available[plugin->name] = true;
+  }
   for (const std::filesystem::path& candidate : candidates) {
     if (!std::filesystem::is_regular_file(candidate / kManifestName, ec))
       continue; // an ordinary directory in the plugins root is not an error
-    if (impl_->load_one(candidate) != nullptr)
+    Manifest manifest;
+    std::string why;
+    if (!read_manifest(candidate / kManifestName, &manifest, &why)) {
+      mc::log::error("plugins: ", why);
+      ++impl_->failed;
+      continue;
+    }
+    if (manifest.api != PMC_PLUGIN_ABI_VERSION) {
+      mc::log::error("plugins: ", manifest.name, " wants ABI ", manifest.api,
+                     " but this engine is ABI ", PMC_PLUGIN_ABI_VERSION);
+      ++impl_->failed;
+      continue;
+    }
+    if (available.count(manifest.name) != 0) {
+      mc::log::error("plugins: ", manifest.name, ": already loaded");
+      ++impl_->failed;
+      continue;
+    }
+    if (!by_name.emplace(manifest.name, found.size()).second) {
+      mc::log::error("plugins: ", manifest.name, ": another plugin in ", root.string(),
+                     " uses the same name");
+      ++impl_->failed;
+      continue;
+    }
+    found.push_back(Candidate{candidate, std::move(manifest)});
+  }
+
+  // Depth-first topological sort. `state` is unvisited / visiting / done /
+  // refused. A back edge is a dependency cycle and refuses every plugin on it;
+  // a missing dependency refuses only the plugins that need it.
+  std::vector<int> state(found.size(), 0);
+  std::vector<int> stack;
+  std::vector<std::size_t> order;
+  std::function<bool(std::size_t)> visit = [&](std::size_t index) -> bool {
+    if (state[index] == 2)
+      return true;
+    if (state[index] == 3)
+      return false;
+    if (state[index] == 1) {
+      std::string cycle;
+      auto at = std::find(stack.begin(), stack.end(), static_cast<int>(index));
+      for (; at != stack.end(); ++at)
+        cycle += found[static_cast<std::size_t>(*at)].manifest.name + " -> ";
+      cycle += found[index].manifest.name;
+      mc::log::error("plugins: dependency cycle: ", cycle, " (all refused)");
+      state[index] = 3;
+      return false;
+    }
+    state[index] = 1;
+    stack.push_back(static_cast<int>(index));
+    for (const std::string& dependency : found[index].manifest.depends) {
+      const auto target = by_name.find(dependency);
+      if (target == by_name.end()) {
+        if (available.count(dependency) != 0)
+          continue; // an earlier load call already satisfied it
+        mc::log::error("plugins: ", found[index].manifest.name, " depends on '", dependency,
+                       "', which is not present");
+        state[index] = 3;
+        stack.pop_back();
+        return false;
+      }
+      if (!visit(target->second)) {
+        mc::log::error("plugins: ", found[index].manifest.name, " depends on '", dependency,
+                       "', which was refused");
+        state[index] = 3;
+        stack.pop_back();
+        return false;
+      }
+    }
+    stack.pop_back();
+    state[index] = 2;
+    order.push_back(index);
+    return true;
+  };
+  for (std::size_t i = 0; i < found.size(); ++i)
+    visit(i);
+  // Every plugin the sort refused is a load failure like a bad manifest or a
+  // failed dlopen; count each one once, not once per edge that named it.
+  for (const int state_of : state)
+    if (state_of == 3)
+      ++impl_->failed;
+
+  // Load in dependency order. A plugin whose dependency failed to load is
+  // refused too, so a dependent never runs against an absent peer.
+  std::size_t loaded = 0;
+  std::unordered_map<std::string, bool> loaded_ok = available;
+  for (const std::size_t index : order) {
+    const Candidate& candidate = found[index];
+    bool deps_ok = true;
+    for (const std::string& dependency : candidate.manifest.depends) {
+      const auto it = loaded_ok.find(dependency);
+      if (it == loaded_ok.end() || !it->second) {
+        mc::log::error("plugins: ", candidate.manifest.name, " depends on '", dependency,
+                       "', which did not load");
+        deps_ok = false;
+        break;
+      }
+    }
+    if (!deps_ok) {
+      loaded_ok[candidate.manifest.name] = false;
+      ++impl_->failed;
+      continue;
+    }
+    if (impl_->load_one(candidate.dir, candidate.manifest) != nullptr) {
+      loaded_ok[candidate.manifest.name] = true;
       ++loaded;
+    } else {
+      loaded_ok[candidate.manifest.name] = false;
+    }
   }
   mc::log::info("plugins: ", loaded, " loaded, ", impl_->failed, " failed from ", root.string());
   return true;

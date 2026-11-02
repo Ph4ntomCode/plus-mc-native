@@ -24,14 +24,17 @@
 // Usage:
 //   plusmc-restore --world <dir> [--backup-dir <dir>]              # --list
 //   plusmc-restore --world <dir> [--backup-dir <dir>] --list
-//   plusmc-restore --world <dir> [--backup-dir <dir>] --restore <name> [--dry-run]
+//   plusmc-restore --world <dir> [--backup-dir <dir>] --restore <name> [--dry-run] [--force]
 //   plusmc-restore --help
 //
 // `--backup-dir` defaults to `<world>/backups`, the server's own default.
 // The listing goes to stdout (one snapshot per line, newest first, tab
 // separated, so a host can pipe it); everything else — the summary, the
-// refusal, the "the world must not be open" warning — goes to stderr, the
-// convention `plusmc` itself uses. Exit status: 0 accepted, 1 refused (nothing
+// refusal, the "the world is held" warning — goes to stderr, the convention
+// `plusmc` itself uses. A restore now *checks* what the header used to only
+// warn about: `<world>/session.lock` is vanilla's `DirectoryLock`, held for as
+// long as a server has the level open, so the check is a probe rather than a
+// guess (see `world/directory_lock.h`). Exit status: 0 accepted, 1 refused (nothing
 // was written), 2 the arguments are wrong (the same 0/1/2 `--validate-config`
 // established).
 #include <cstdint>
@@ -44,6 +47,7 @@
 
 #include "core/log.h"
 #include "server/backup.h"
+#include "world/directory_lock.h"
 
 namespace fs = std::filesystem;
 
@@ -55,6 +59,7 @@ struct Args {
   std::string restore; // the snapshot to restore; empty = no restore asked for
   bool list = false;   // asked explicitly (a bare --world lists too)
   bool dry_run = false;
+  bool force = false;  // restore even while a server holds the level lock
 };
 
 void print_usage(std::FILE* out) {
@@ -64,13 +69,15 @@ void print_usage(std::FILE* out) {
                     "\n"
                     "Lists and restores this server's world snapshots without starting the\n"
                     "server. --backup-dir defaults to <world>/backups, where the server keeps\n"
-                    "them by default. `--restore` needs the world to be closed: a running\n"
-                    "server holds it. Nothing is written unless --restore is given without\n"
-                    "--dry-run.\n"
+                    "them by default. `--restore` refuses while a server holds the level's\n"
+                    "lock (<world>/session.lock, vanilla's DirectoryLock); --force overrides\n"
+                    "that for a host that knows the holder is not writing. Nothing is\n"
+                    "written unless --restore is given without --dry-run.\n"
                     "\n"
                     "  --list              list snapshots, newest first (the default action)\n"
                     "  --restore <name>    copy snapshot <name> back over the world\n"
                     "  --dry-run           with --restore: check and report, write nothing\n"
+                    "  --force             with --restore: proceed even if the world is held\n"
                     "  --help              this text\n"
                     "\n"
                     "exit status: 0 accepted, 1 refused (nothing written), 2 bad arguments\n");
@@ -144,6 +151,8 @@ int main(int argc, char** argv) {
       args.list = true;
     } else if (arg == "--dry-run") {
       args.dry_run = true;
+    } else if (arg == "--force") {
+      args.force = true;
     } else if (arg == "--help" || arg == "-h") {
       print_usage(stdout);
       return 0;
@@ -207,20 +216,33 @@ int main(int argc, char** argv) {
     }
   }
 
+  // The level's own lock (`world/directory_lock.h`): a running server holds
+  // <world>/session.lock, and copying over a world it is still writing is the
+  // half-restore the startup drill exists to avoid. Vanilla's `isLocked` probe
+  // touches nothing; a lock file left by a crash carries no lock and does not
+  // block. The dry run reports the contention instead of refusing, because it
+  // writes nothing.
+  const bool in_use = mc::world::DirectoryLock::is_locked(args.world);
+  if (in_use && !args.force && !args.dry_run) {
+    mc::log::error("restore refused: ", (args.world / mc::world::kWorldLockFileName).string(),
+                   " is held by a running server; stop it first, or pass --force if it is "
+                   "certainly not writing");
+    return 1;
+  }
+  if (in_use && args.force)
+    mc::log::warn("--force: the world is held by a running server; the restore may be "
+                  "overwritten as it runs");
+
   if (args.dry_run) {
     std::printf("would restore %s -> %s (%llu file(s), %llu bytes)\n", args.restore.c_str(),
                 args.world.string().c_str(), static_cast<unsigned long long>(files),
                 static_cast<unsigned long long>(bytes));
+    if (in_use)
+      mc::log::warn("dry run: the world is currently held at ", args.world.string(),
+                    "; a real restore would refuse until that process stops");
     mc::log::info("dry run: the snapshot is usable and nothing was written");
     return 0;
   }
-
-  // The one thing this tool cannot check for a host: a server holding the world
-  // would keep writing over what is being restored. The server's own flag runs
-  // before the world is opened for exactly that reason, and this says so out
-  // loud rather than assuming the host stopped it.
-  mc::log::warn("the world must not be open: stop the server before restoring into ",
-                args.world.string());
   const mc::server::BackupResult result =
       mc::server::restore_backup(args.world, args.backup_dir, args.restore);
   if (!result.ok) {

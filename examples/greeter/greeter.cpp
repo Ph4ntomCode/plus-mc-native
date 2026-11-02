@@ -730,7 +730,15 @@ int plugin_load(const pmc_host_api* api, void** plugin_data) {
 }
 
 void plugin_enable(void* data) {
-  log_line(*static_cast<Greeter*>(data), PMC_LOG_INFO, "enabled");
+  auto& greeter = *static_cast<Greeter*>(data);
+  log_line(greeter, PMC_LOG_INFO, "enabled");
+  // The host creates this directory before on_load. A plugin that has config
+  // or saved state keeps it here, not beside the module binary.
+  if (greeter.api->data_dir != nullptr) {
+    const char* dir = greeter.api->data_dir(greeter.api->host);
+    if (dir != nullptr)
+      log_line(greeter, PMC_LOG_INFO, std::string("data dir: ") + dir);
+  }
 }
 
 void plugin_disable(void* data) {

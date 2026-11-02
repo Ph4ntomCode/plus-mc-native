@@ -917,6 +917,39 @@ void test_hurt_armour_and_window() {
   CHECK(third.accepted && !third.reduced);
 }
 
+void test_wither_armour_phase() {
+  Mob wither = make_mob("wither", 0.5, 1.0, 0.5);
+  CHECK_NEAR(wither.health, 300.0f, 1e-6);
+  CHECK(!mob_wither_powered(wither));
+  CHECK_NEAR(mob_armor_value(wither), 4.0f, 1e-6);
+  CHECK(!mob_deflects_projectiles(wither));
+
+  // The phase starts exactly at half health (`<=`), and the armour follows.
+  wither.health = 150.0f;
+  CHECK(mob_wither_powered(wither));
+  CHECK_NEAR(mob_armor_value(wither), 8.0f, 1e-6);
+  CHECK(mob_deflects_projectiles(wither));
+
+  // The armour step reads that value: 10 damage against 4 points is
+  //   clamp(4 - 10/2, 0.8, 20) = 0.8; 10 * (1 - 0.8/25) = 9.68,
+  // and against the powered 8 it is 8.8. The phase is therefore a real
+  // reduction on the same blow that crosses it, not a later tick's bonus.
+  wither.invulnerable_time = 0.0f;
+  wither.health = 300.0f;
+  const MobHurtResult full = hurt_mob(wither, 10.0f, 100, "Steve", 0.0, 0.0, 0.0);
+  CHECK_NEAR(full.applied, 9.68f, 1e-3);
+  wither.invulnerable_time = 0.0f;
+  wither.health = 150.0f;
+  const MobHurtResult powered = hurt_mob(wither, 10.0f, 100, "Steve", 0.0, 0.0, 0.0);
+  CHECK_NEAR(powered.applied, 8.8f, 1e-3);
+
+  // A mob that is not the wither keeps its own row's armour and never deflects.
+  Mob pig = make_mob("pig", 0.5, 1.0, 0.5);
+  CHECK(!mob_wither_powered(pig));
+  CHECK(!mob_deflects_projectiles(pig));
+  CHECK_NEAR(mob_armor_value(pig), 0.0f, 1e-6);
+}
+
 void test_hurt_knockback_and_death() {
   Mob mob = make_mob("pig", 0.5, 1.0, 0.5);
   mob.on_ground = true;
@@ -2398,6 +2431,55 @@ void test_ranged_attack() {
     CHECK(tick_mobs(pigs, pen).shots.empty());
 }
 
+static void test_dragon_flight() {
+  // A dragon summoned at ground level starts with its steering box over the
+  // floor. It has to climb out instead of being pinned by that first overlap.
+  MobEnvironment env = flat_world();
+  Mob dragon = make_mob("minecraft:ender_dragon", 0.5, 0.0, 0.5);
+  dragon.y = 0.0;
+  dragon.on_ground = false;
+  dragon.persistence_required = true;
+  dragon.dragon_perch_x = 0.5;
+  dragon.dragon_perch_y = 0.0;
+  dragon.dragon_perch_z = 0.5;
+  if (dragon.type != nullptr)
+    dragon.health = static_cast<float>(dragon.type->max_health);
+  std::vector<Mob> mobs{dragon};
+  const double start_y = mobs.front().y;
+  for (int i = 0; i < 40; ++i)
+    tick_mobs(mobs, env);
+  CHECK(!mobs.empty());
+  if (!mobs.empty())
+    CHECK(mobs.front().y > start_y + 1.0);
+}
+
+void test_wither_encounter() {
+  // The spawn shield refuses damage and ends in the power-7 blast with the bar
+  // full. One tick of a one-tick shield is the whole sequence.
+  Mob wither = make_mob("wither", 0.5, 1.0, 0.5);
+  wither.wither_shield_ticks = 1;
+  wither.health = 1.0f;
+  MobEnvironment env = flat_world();
+  CHECK(!hurt_mob(wither, 50.0f, -1, {}, 0.0, 0.0, 0.0).accepted);
+  std::vector<Mob> mobs{wither};
+  const MobTickReport report = tick_mobs(mobs, env);
+  CHECK_EQ(report.explosions.size(), 1);
+  CHECK(report.explosions[0].power == kWitherShieldExplosionPower);
+  CHECK_EQ(mobs[0].wither_shield_ticks, 0);
+  CHECK(mobs[0].health == mobs[0].type->max_health);
+
+  // The arrow armour is the half-health line and nothing else — not a flag that
+  // sticks, and not something another boss inherits.
+  Mob half = make_mob("wither", 0.5, 1.0, 0.5);
+  half.health = 150.0f;
+  CHECK(mob_wither_arrow_immune(half));
+  half.health = 151.0f;
+  CHECK(!mob_wither_arrow_immune(half));
+  Mob dragon = make_mob("ender_dragon", 0.5, 1.0, 0.5);
+  dragon.health = 1.0f;
+  CHECK(!mob_wither_arrow_immune(dragon));
+}
+
 int main() {
   test_table();
   test_place_and_gravity();
@@ -2419,6 +2501,7 @@ int main() {
   test_stuck_detection_timeout_path();
   test_stuck_detection_never_fires_on_a_walk();
   test_hurt_armour_and_window();
+  test_wither_armour_phase();
   test_hurt_knockback_and_death();
   test_fall_damage_kills();
   test_below_world_discard();
@@ -2428,6 +2511,8 @@ int main() {
   test_spectral_glow_on_a_mob();
   test_attack_reach();
   test_ranged_attack();
+  test_dragon_flight();
+  test_wither_encounter();
   test_mob_loot();
   test_animal_food_table();
   test_feeding();

@@ -71,6 +71,16 @@ int plugin_load(const pmc_host_api* api, void** plugin_data) {
   return 0;
 }
 
+void plugin_enable(void* data) {
+  auto& plugin = *static_cast<OldHostPlugin*>(data);
+  plugin.api->log(plugin.api->host, PMC_LOG_INFO, "old-host fixture: enabled");
+}
+
+void plugin_disable(void* data) {
+  auto& plugin = *static_cast<OldHostPlugin*>(data);
+  plugin.api->log(plugin.api->host, PMC_LOG_INFO, "old-host fixture: disabled");
+}
+
 void plugin_unload(void* data) {
   delete static_cast<OldHostPlugin*>(data);
 }
@@ -83,8 +93,8 @@ const pmc_plugin kPlugin = {
     "+MC",
     "Test fixture: reads only the original pmc_host_api prefix.",
     &plugin_load,
-    nullptr,
-    nullptr,
+    &plugin_enable,
+    &plugin_disable,
     &plugin_unload,
 };
 

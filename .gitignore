@@ -7,6 +7,9 @@ cmake-build-*/
 data/vanilla/
 *.jar
 
+# A plugin's private data directory, created by the host at load time
+examples/*/data/
+
 # Editor / OS
 .DS_Store
 .idea/
@@ -29,3 +32,8 @@ data/vanilla/
 /Testing/
 __pycache__/
 *.pyc
+.DS_Store
+.ruff_cache/
+
+# Imported Freebuff conversation dumps (local context, not project history)
+/.cloud-attachments/

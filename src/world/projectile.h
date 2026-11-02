@@ -137,6 +137,13 @@ constexpr int kEggChickenQuadRoll = 32;
 // teleport.
 constexpr float kEnderPearlOwnerDamage = 5.0f;
 
+// WitherSkull: `AbstractHurtingProjectile` (no gravity, 0.95 inertia) at the
+// 0.3125 box `EntityType.WITHER_SKULL` is sized with, for its flat 8 damage.
+constexpr double kWitherSkullDrag = 0.95;
+constexpr float kWitherSkullDamage = 8.0f;
+constexpr double kWitherSkullHalfWidth = 0.3125;
+constexpr double kWitherSkullHeight = 0.3125;
+
 // ---- the kinds --------------------------------------------------------------
 
 enum class ProjectileKind : uint8_t {
@@ -145,6 +152,10 @@ enum class ProjectileKind : uint8_t {
   kSnowball = 2,
   kEgg = 3,
   kEnderPearl = 4,
+  // The wither's volley: a `WitherSkull`, which is neither an arrow nor a
+  // throwable — it flies flat, discards itself on the first hit and deals its
+  // flat 8 through `minecraft:wither_skull`.
+  kWitherSkull = 5,
 };
 
 // The entity type's registry name ("minecraft:arrow", "minecraft:snowball", ...).
@@ -276,6 +287,14 @@ void throw_item_projectile(Projectile& projectile, ProjectileKind kind, int32_t 
                            float owner_pitch, double owner_vx, double owner_vy, double owner_vz,
                            bool owner_on_ground, const double unit_draws[6]);
 
+// `WitherBoss.performRangedAttack`'s skull: `shoot(..., 0.6F, 0.5F)` from the
+// wither's eye, with no pitch offset and the firer's own movement not added (the
+// wither is stationary in the tick that fires). The draws are the launch's
+// uncertainty triangle; a caller with no spread passes six 0.5s.
+void launch_wither_skull(Projectile& projectile, int32_t owner_entity_id, double owner_x,
+                         double owner_y, double owner_z, float owner_yaw, float owner_pitch,
+                         const double unit_draws[6]);
+
 // ---- the world it flies through ---------------------------------------------
 
 // One living entity a projectile can reach. `entity_type` is the
@@ -294,6 +313,10 @@ struct ProjectileTarget {
   bool alive = true;
   // `entity instanceof Blaze`, the snowball's one damaging case.
   bool is_blaze = false;
+  // `WitherBoss.isInvulnerableTo`: at or below half health the wither refuses
+  // arrows outright. The caller derives it from the mob's own health
+  // (`mob_wither_arrow_immune`).
+  bool arrow_immune = false;
   double knockback_resistance = 0.0;
 };
 

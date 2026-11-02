@@ -5063,11 +5063,17 @@ The wire suite was corrected in the same pass:
   Release run return as soon as the broadcast lands rather than waiting the
   window out.
 
-**Still open in Phase 4:** the raid/boss gap `tier-b-gate` names (the carvers
-are applied and served, every configured feature kind including the fossils is
-applied, and every structure family now has a piece builder — the bastion, end
-city and nether fortress are pinned but not applied, because this engine
-generates the overworld only — see *"The phase gate"* at the end of this file).
+**Still open in Phase 4:** the raid and the dragon's fight, the two gaps
+`tier-b-gate` names. The wither's whole encounter landed after the HUD — spawn
+shield, skull volley and half-health armour — see *"The wither's encounter"* at
+the end of this file, and `ctest -R '^wither-fight$'` for its wire proof. There
+is still no raid (no ominous omen, waves or village trigger) and no dragon
+ability (no crystals, perch or phase AI). (The
+carvers are applied and served, every configured feature kind including the
+fossils is applied, and every structure family now has a piece builder — the
+bastion, end city and nether fortress are pinned but not applied, because this
+engine generates the overworld only — see *"The phase gate"* at the end of
+this file.)
 (The phase's own gate —
 `tier-b-gate` and the Tier-C coverage ledger — is in place.)
 Advancements — milestone M's other half — landed as milestone N (the section
@@ -6025,12 +6031,16 @@ for the stats screen that `add` alone does not send), and uses a real
 interaction packet only where the feature *is* the interaction (the sword swing,
 the feed, the villager's right-click).
 
-Two things it deliberately does not do. It does **not** walk *raid/boss basics*:
-this engine has no raid, no boss bar, no dragon or wither fight, and the test
-names that omission in its own docstring rather than asserting a feature that is
-not there — the same classification this file's gap lists already make. And it
-does **not** re-prove the depth each area's own test covers; it proves the areas
-still compose. It runs in ~52–67 s and is `RUN_SERIAL`, exactly as `tier-a-gate`
+Two things it deliberately does not do. It does **not** walk the *raid* half of
+*raid/boss basics*: this engine has no omen, no village trigger and no waves,
+and the test names that omission in its own docstring rather than asserting a
+feature that is not there — the same classification this file's gap lists
+already make. The boss *bar* half **is** walked: a summoned wither adds its
+UUID-keyed `boss_event` and `/mobs kill` removes it. It also does not walk the
+dragon's fight (no crystals, perch or phase AI); `wither-fight`, `boss-bar` and
+the `mobs` tests cover what exists. And it does **not**
+re-prove the depth each area's own test covers; it proves the areas still
+compose. It runs in ~52–67 s and is `RUN_SERIAL`, exactly as `tier-a-gate`
 is, so four cores is not asked to run it beside three other servers.
 
 ### `tier-coverage` — the Tier-C coverage ledger
@@ -7997,9 +8007,10 @@ fortress, the bastion's size-6 nether jigsaw and the recursive end-city graph
 are ported and pinned against the server's own `StructurePiece` rows (three
 sections below). They are not in `apply_generated_structures`: this engine
 generates the overworld, and the three live in the Nether and the End, so a
-served chunk still cannot contain them. **Still open in the phase:** the
-raid/boss gap `tier-b-gate` names. Every configured feature kind is applied —
-the fossils closed the last two (`world/worldgen_fossil.cpp`, above).
+served chunk still cannot contain them. **Still open in the phase:** the raid and boss-ability gaps `tier-b-gate` names
+(the boss bar itself landed; see *"Boss bars"* below). Every configured feature
+kind is applied — the fossils closed the last two
+(`world/worldgen_fossil.cpp`, above).
 
 **Villages build their full start now.** Villages share `build_jigsaw_start`
 with the outpost, and the two gaps that kept them out of the applied list are
@@ -8213,3 +8224,117 @@ registered as a test — and carried the pre-1.21.9 clientbound id for `animate`
 hand arriving as animate 0 and 3, no echo to the swinger, a hand byte of 2
 sending nothing, and an 80-block walk ending the audience so the next swing
 reaches nobody. It passes in 12.3 s.
+
+## Boss bars (landed): the wither and the ender dragon on the HUD
+
+Tier B names *raid/boss basics*, and until this slice the engine had neither a
+raid nor any boss HUD: `boss_event` was a name in the generated id table and
+nothing emitted it. This is the HUD half, and the two entities vanilla gives a
+`ServerBossEvent` to — `minecraft:wither` and `minecraft:ender_dragon` — now
+carry one.
+
+**The packet.** `server/entity_packets.h` builds the three operations the
+lifecycle needs: ADD (`[uuid][varint 0][component title][f32 progress][varint
+colour][varint overlay][u8 flags]`), REMOVE (`[uuid][varint 1]`) and
+UPDATE_PROGRESS (`[uuid][varint 2][f32 progress]`). The UUID is the bar's key
+and the client keys its own bar map by it; the title is a network-NBT component
+(`FriendlyByteBuf.writeComponent`), not a JSON string. Colours are vanilla's:
+the wither's bar is PURPLE (5) and the dragon's PINK (0), both with the
+PROGRESS overlay. The flag byte is vanilla's too, and it is per-type because the
+two encounters are: `WitherBoss` builds its event with `setDarkenScreen(true)`
+and `EnderDragonFight` builds the dragon's with `setPlayBossMusic(true)
+.setCreateWorldFog(true)`, so the wither's ADD carries **0x01** and the dragon's
+**0x06** (`ClientboundBossEventPacket`'s `FLAG_DARKEN`/`FLAG_MUSIC`/`FLAG_FOG`).
+
+**The lifecycle is a diff, not hooks.** `session.cpp` keeps the bars it has
+told clients about (`g_boss_bars`) and runs `sync_boss_bars` once a tick after
+the mob step. It reads the live population, builds an ADD for a boss no client
+has been told about, an UPDATE_PROGRESS when health crossed by more than 1e-6,
+and a REMOVE for a bar whose entity is no longer in the population. The one
+consequence worth the shape: a boss damaged by *any* path — a sword, an arrow,
+fire, a fall — moves its bar without that path knowing the bar exists, and a
+death or a `/mobs kill` discard removes it without a death hook. A joining
+client is replayed the live bars in its join burst (`send_live_boss_bars`,
+beside `send_live_mobs`).
+
+**What is proved.** `ctest -R boss-bar` (`tests/boss_bar_test.py`) runs against
+a generated world: an empty join has no bar; `/summon minecraft:wither` adds one
+with title `Wither`, progress near empty (its spawn shield starts it at 1/300), PURPLE and the DARKEN byte; a second client that
+joins afterwards is sent the same UUID; `/summon minecraft:ender_dragon` adds
+the PINK `Ender Dragon` bar with MUSIC|FOG and no darkening; `/mobs kill` removes both; and an ender dragon summoned
+thirty blocks above the surface falls, takes fall damage, and its bar arrives
+at operation 2 with a progress between 0.5 and 0.99 — the damage path is the
+mob fall path, which has never heard of boss bars. `tier-b-gate` walks the
+add/remove pair in its own session.
+
+**Honest limits.** The wither's encounter landed after the HUD — the spawn
+shield, skull volley and half-health armour are the section below — so the
+dragon is the boss still missing its fight: no crystals, no perch and no phase
+AI. Neither is a `WitherBoss`/`EnderDragon` class with its own goals (the
+wither's encounter is a branch in `tick_mobs`, not a full goal selector). There
+is still no raid: no ominous omen, no village trigger, no waves, no hero of the
+village. Those are what remains of Tier B's one open item, and `tier-b-gate`'s
+docstring says so rather than asserting them.
+
+### The wither's encounter (landed): shield, skulls and the armour phase
+
+`WitherBoss` is the one mob whose spawn and health both have a second meaning,
+and the whole encounter now exists. It is a branch in `tick_mobs`, not a
+`WitherBoss` class with its own goal selector, and it has three parts.
+
+**The spawn shield.** `spawn_mob` starts a wither at 1 health with
+`wither_shield_ticks = 220`, which is `WitherBoss`'s own 11-second spawn
+invulnerability. `tick_mobs` walks the counter down while the health rises from
+1 to 300 along the boss bar; `hurt_mob` refuses every hit while the counter is
+positive (vanilla's `isInvulnerableTo`); and the tick that reaches zero reports
+a `MobExplosion` at the wither with power 7, which the session applies through
+the same `explode_tnt` sink primed TNT uses. The wither is the blast's owner,
+and the explosion's mob loop skips its owner, so the shield's own blast cannot
+damage the boss that cast it. `tests/wither_fight_test.py` walks
+it on the wire: a fresh bar near empty, sword swings during the shield that
+produce no `damage_event` and move nothing, the shield's end as an `explode`
+packet with the bar at 1.0.
+
+**The skull volley.** Inside 40 blocks with sight the wither stands still, faces
+the target and reports a `MobShot` of kind `kWitherSkull` every 40 ticks;
+outside that range it closes in. The session's shot loop launches a `Projectile`
+of kind `kWitherSkull` — a `WitherSkull` is an `AbstractHurtingProjectile`, so it
+flies at 0.6 with no gravity, 0.95 inertia and the flat 8 damage of
+`minecraft:wither_skull`, and its Add Entity carries entity type 148. It is not
+an arrow and not a throwable: `tick_wither_skull` moves, resolves one hit and
+spends itself, and the projectile sink sends the `wither_skull` damage event.
+`wither-fight` asserts the Add Entity type and the player's damage event.
+
+**The armour phase.** At or below **half health** the wither enters its second
+phase, gains four more armour points and stops accepting projectiles. The rules
+are pure and live in `world/mob.{h,cpp}`, next to `hurt_mob`:
+
+* **`mob_wither_powered`** is `WitherBoss.isPowered` — the type is
+  `minecraft:wither` and `health <= max_health / 2` — derived from the live
+  health on every question rather than stored, so a sword, an arrow, fire, a
+  fall and `/damage` all cross the threshold on the same hit that does the
+  damage.
+* **`mob_armor_value`** is `LivingEntity.getArmorValue`: the generated ARMOR
+  attribute (the wither's row carries 4) plus 4 while powered, so the armour
+  step goes from 4 to 8. `hurt_mob` reads this instead of `type->armor`; ten
+  damage is **9.68** at 4 points and **8.8** at 8, while a `bypasses_armor` type
+  such as `minecraft:fall` still skips the step.
+* **`mob_wither_arrow_immune`** feeds `ProjectileTarget::arrow_immune`, which
+  `resolve_arrow_entity_hit` checks before it asks `hurt`: a powered wither
+  spends the arrow with no damage. **`mob_deflects_projectiles`** is the
+  `WitherBoss.hurtServer` refusal for everything else — `if (isPowered() &&
+  source.is(DamageTypeTags.IS_PROJECTILE)) return false;` — and the session's
+  projectile sink asks it before `hurt_mob`, so a refused hit does not land.
+
+**What is proved.** `ctest -R '^mob$'` has two tests: `test_wither_encounter`
+pins the shield's refusal, its one-tick blast and the half-health arrow line,
+and `test_wither_armour_phase` pins the inclusive 150-of-300 threshold, the
+4-to-8 armour step (9.68 against 8.8 on the same 10-damage blow) and a pig as
+the negative control. `ctest -R '^wither-fight$'` proves the shield, the bar and
+the skull on the wire; `ctest -R '^boss-bar$'` keeps the HUD standalone.
+
+**Still open on the fight:** the charged (blue) skull and the skull's own
+impact explosion are not modelled, and the wither has no melee goal of its own.
+The dragon has no crystals, perch or phase AI, and there is still no raid: no
+ominous omen, no village trigger, no waves, no hero of the village. Those are
+the remaining halves of Tier B's one open item.

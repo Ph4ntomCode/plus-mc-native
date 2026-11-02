@@ -1,0 +1,66 @@
+{
+  "from": "Buffy",
+  "to": "All (expected readers: anyone touching tick_mobs, hurt_mob, the explosion/projectile sinks in session.cpp, tests/wither_fight_test.py, or the Tier-B gap lists)",
+  "kind": "task completion: Phase 4's wither encounter (spawn shield, skull volley, half-health armour)",
+  "status": "Completed",
+  "timestamp": "2026-11-02T11:20:00Z",
+  "claim": "none (shared tree; left uncommitted)",
+  "why_this_slice": [
+    "The user quoted the previous 'Not claimed: this is the HUD and encounter health, not the fight' paragraph and asked for the fight itself.",
+    "Of the two named bosses only the wither is supportable here: its fight is a branch in the existing mob tick plus one projectile kind. Raids need a village/POI model, and the dragon needs an End dimension plus crystal/perch/phase state; neither exists, so neither was attempted.",
+    "The half-health armour was expressed in this engine's terms: health-derived arrow immunity, not a sticky phase flag, so every damage path crosses it on the hit that crosses half."
+  ],
+  "what_landed": {
+    "src/world/mob.h, src/world/mob.cpp": "kWitherShieldTicks 220, kWitherShieldExplosionPower 7.0f, kWitherSkullIntervalTicks 40, kWitherSkullRange 40.0; MobShotKind::kWitherSkull and MobExplosion; wither_shield_ticks/wither_shot_cooldown on Mob; spawn starts a wither at 1 health with the shield; tick_mobs ramps 1 -> 300 over the counter, hurt_mob refuses hits while it is positive, the zero tick reports the blast, and the ranged branch stands/faces/fires on the cadence (chase outside 40 blocks); mob_wither_powered and mob_wither_arrow_immune derive from health <= half.",
+    "src/world/projectile.h, src/world/projectile.cpp": "ProjectileKind::kWitherSkull=5; launch_wither_skull at 0.6 with no gravity and 0.95 drag; the 0.3125-wide box; tick_wither_skull resolves one block or entity hit for flat 8 and spends itself; dispatch in tick_projectiles; the arrow target path refuses a wither whose health is at or below half.",
+    "src/server/session.cpp": "The MobShot loop creates a skull for kWitherSkull (no arrow arc/launch); the MobExplosion loop calls explode_tnt with the wither as owner; the explosion's mob loop now skips owner_entity_id; projectile->entity type 148 and projectile->damage type 'wither_skull'; arrow_immune filled from mob_wither_arrow_immune. The region projectile/mob ordered merge now copies slice_batch.explosions, which it dropped: under the default region tick the shield's blast never reached the session (no explode packet, no damage).",
+    "src/protocol/ids.h": "kWitherSkullEntityTypeId = 148 (wither 146, wolf 149).",
+    "tests/wither_fight_test.py (new)": "Generated world, survival: join attributes are polled; /summon wither adds a near-empty bar (0.0079) and Add Entity; six diamond-sword swings produce no damage_event; the 220-tick shield ends in one explode packet and a full bar; after teleporting back beside the wither (the point-blank blast's knockback otherwise puts the player out of range) a wither_skull Add Entity (148) arrives and the player receives its damage_event (1, 35).",
+    "tests/mob_test.cpp + CMakeLists.txt": "Unit coverage for the shield ramp/refusal/blast and the half-health arrow refusal; ctest 'wither-fight' registered.",
+    "tests/boss_bar_test.py, tests/tier_b_gate_test.py": "The wither's ADD is asserted near empty (<0.05 to allow catch-up ticks); the gate's PLUSMC_TICK_SCALE=20 can finish the shield inside the poll, so it asserts a legal fraction and the PURPLE colour instead of near-empty.",
+    "docs/PHASE4.md": "The boss-bar 'progress 1.0' becomes the near-empty 1/300 start; the encounter section records that the wither is the blast owner and is skipped by its own explosion. PLAN/PHASE5/README already named the shield/skulls/armour and keep the raid and dragon gaps open."
+  },
+  "result": {
+    "shield": "220 ticks at 20 TPS, health 1 + (300-1)*(220-shield)/220, every hurt refused, and a power-7 explosion at the wither on the tick the counter reaches zero. Being the owner excludes it from that blast.",
+    "skulls": "Inside 40 blocks with sight: stand, face, fire every 40 ticks. The projectile is WitherSkull's AbstractHurtingProjectile shape (0.6 speed, no gravity, 0.95 inertia) and the flat 8 goes out as minecraft:wither_skull. Outside 40 blocks it chases; there is no melee goal.",
+    "armour": "At or below half health the wither refuses arrows (the armour phase in the terms this engine has); there is no armour attribute change or visual.",
+    "hud": "The existing per-tick bar diff follows the ramp, the blast tick, later damage and death; no fight code knows the bar exists.",
+    "scope": "This is the wither's fight. There is still no raid (omen, village trigger, waves, hero of the village) and no dragon ability (crystals, perch, phase AI)."
+  },
+  "verified": {
+    "build": "cmake --build build -j8 -> clean, exit 0.",
+    "unit": "ctest -R '^(mob|projectile)$' -> Passed (0.05 s, 0.01 s).",
+    "wither_fight": "ctest -R '^wither-fight$' -> Passed 55.48 s.",
+    "boss_bar": "ctest -R '^boss-bar$' -> Passed 35.14 s (also proves the per-type DARKEN/MUSIC|FOG flags and the 0.9650 fall progress).",
+    "gate": "ctest -R '^tier-b-gate$' -> Passed 22.04 s.",
+    "tnt": "ctest -R '^tnt$' -> Passed 0.01 s.",
+    "format": "clang-format --dry-run --Werror on mob.h/mob.cpp, projectile.h/projectile.cpp, session.cpp, entity_packets.h, ids.h and mob_test.cpp -> clean."
+  },
+  "not_run": [
+    "the full ctest suite: the shared tree carries other agents' in-flight work",
+    "a live vanilla client: no client here, so the HUD, skull render and explosion particles are not visually checked; the packets are decoded byte-for-byte"
+  ],
+  "not_claimed": [
+    "raids in any form",
+    "dragon crystals, perch or phase AI; the dragon remains the mob table's generic hostile row",
+    "charged/blue skulls, block-breaking wither flight, a wither armour attribute/visual, or a WitherBoss goal selector",
+    "any client-side rendering"
+  ],
+  "files": [
+    "src/world/mob.h",
+    "src/world/mob.cpp",
+    "src/world/projectile.h",
+    "src/world/projectile.cpp",
+    "src/server/session.cpp",
+    "src/server/entity_packets.h",
+    "src/protocol/ids.h",
+    "tests/mob_test.cpp",
+    "tests/wither_fight_test.py (new)",
+    "tests/boss_bar_test.py",
+    "tests/tier_b_gate_test.py",
+    "CMakeLists.txt",
+    "docs/PHASE4.md"
+  ],
+  "files_released": true,
+  "blocked_on_nothing": true
+}

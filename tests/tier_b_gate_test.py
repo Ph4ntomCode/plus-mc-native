@@ -23,12 +23,18 @@ command-driven where it can be (`/effect`, `/enchant`, `/setblock`, `/summon`,
 deterministic and cheap to assert, and the deep behaviour is the per-feature
 tests' job; only combat, breeding and trading need a real interaction packet.
 
-**What it does not walk, and why.** Tier B's list names *raid/boss basics*, and
-this engine has neither — no raid, no boss bar, no dragon or wither fight
-(`docs/PHASE4.md` classifies those as *product gaps*). The gate cannot assert
-them and does not pretend to: the omission is named here and in the phase doc,
-and the Tier-C ledger (`ctest -R tier-coverage`) is what measures the rest of
-the content surface. Everything else on the §3.1 Tier-B list is walked below.
+**What it does not walk, and why.** Tier B's list names *raid/boss basics*. The
+wither's fight has its own wire test (`ctest -R wither-fight`): the spawn
+shield, the bar it fills and the skull volley. This gate walks only the bar it
+can assert in a command-driven session — a summoned wither adds a UUID-keyed
+bar and `/mobs kill` removes it — and leaves the encounter's timing to that
+test. The half-health armour is pinned by `plusmc-mob-test`. The *raid* half is
+still absent (no ominous omen, no village raid, no waves), and so is the
+dragon's fight: no crystals, no perch, no phase AI. The
+gate cannot assert those and does not pretend to; the omission is named here and
+in the phase doc, and the Tier-C ledger (`ctest -R tier-coverage`) is what
+measures the rest of the content surface. Everything else on the §3.1 Tier-B
+list is walked below.
 
 **How it starts a world.** An empty temp world (no generator, no `--worldgen`),
 exactly like `tier-a-gate`: there is no surface, so a step that needs ground
@@ -52,12 +58,13 @@ import craft_test as ct  # noqa: E402
 import wire_client  # noqa: E402
 from craft_test import (Bot, decode_content, drain, find, give,  # noqa: E402
                         parse_open_screen, rd_varint, wait_listening)
-from nbt_component import chat_text  # noqa: E402
+from nbt_component import chat_text, rd_nbt_component  # noqa: E402
 
 # --- clientbound packet ids (src/protocol/ids.h / the generated table) --------
 CB_ADD_ENTITY = 0x01
 CB_AWARD_STATS = 0x03
 CB_BLOCK_UPDATE = 0x08
+CB_BOSS_EVENT = 0x09
 CB_CONTAINER_SET_CONTENT = 0x12
 CB_CONTAINER_SET_SLOT = 0x14
 CB_DAMAGE_EVENT = 0x19
@@ -164,6 +171,30 @@ def unpack_pos(raw):
 def block_updates(packets):
     return {unpack_pos(struct.unpack(">q", b[0:8])[0]): rd_varint(b, 8)[0]
             for b in bodies(packets, CB_BLOCK_UPDATE)}
+
+
+def parse_boss_event(body):
+    """One boss_event as {uuid, op, title?, progress?, color?, overlay?, flags?}.
+
+    The UUID comes first, then the operation; each operation writes only its
+    own fields (src/server/entity_packets.h).
+    """
+    uuid = body[0:16]
+    op, i = rd_varint(body, 16)
+    out = {"uuid": uuid, "op": op}
+    if op in (0, 3):
+        out["title"], i = rd_nbt_component(body, i)
+    if op in (0, 2):
+        out["progress"] = struct.unpack(">f", body[i:i + 4])[0]
+        i += 4
+    if op in (0, 4):
+        out["color"], i = rd_varint(body, i)
+        out["overlay"], i = rd_varint(body, i)
+    if op in (0, 5):
+        out["flags"] = body[i]
+        i += 1
+    assert i == len(body), f"boss_event op {op}: {len(body) - i} trailing byte(s)"
+    return out
 
 
 def spawns(packets):
@@ -683,6 +714,32 @@ def main():
         ok, _ = poll(bot, lambda p: any(t == ET_ZOMBIE for _e, t in spawns(p)))
         assert ok, "/summon zombie must Add Entity a hostile zombie"
         step("mobs: a passive cow and a hostile zombie were both summoned")
+
+        # --- 13b. boss bars: the HUD entry Tier B's raid/boss basics needs ----
+        # The bar is what this gate can assert: a boss entity adds a UUID-keyed
+        # bar and its removal follows the entity's. The wither's shield and
+        # skull volley are `wither-fight`'s subject; the dragon's crystals and
+        # the raid are still absent, and docs/PHASE4.md names them.
+        command(bot, "/summon minecraft:wither 1")
+        ok, packets = poll(bot, lambda p: any(
+            e["op"] == 0 and e["title"] == "Wither"
+            for e in (parse_boss_event(b) for b in bodies(p, CB_BOSS_EVENT))))
+        assert ok, (
+            f"/summon wither must add its boss bar; feedback: {feedback_text(packets)}")
+        wither = next(e for e in (parse_boss_event(b) for b in bodies(packets, CB_BOSS_EVENT))
+                      if e["op"] == 0 and e["title"] == "Wither")
+        # This session runs the world clock twentyfold (`PLUSMC_TICK_SCALE`),
+        # so the 220-tick shield can finish inside the poll; the bar's *add* and
+        # its colour are the gate's subject, and progress is a legal float.
+        assert 0.0 <= wither["progress"] <= 1.0, f"the bar's progress is a fraction: {wither}"
+        assert wither["color"] == 5, f"the wither bar is PURPLE: {wither}"
+        command(bot, "/mobs kill")
+        ok, packets = poll(bot, lambda p: any(
+            e["op"] == 1 and e["uuid"] == wither["uuid"]
+            for e in (parse_boss_event(b) for b in bodies(p, CB_BOSS_EVENT))))
+        assert ok, (
+            f"/mobs kill must remove the wither's bar; feedback: {feedback_text(packets)}")
+        step("boss bars: /summon wither added the bar and /mobs kill removed it")
 
         # --- 14. breeding: two fed cows produce a baby ------------------------
         known = {e for e, t in spawns(bot.join_log)}  # (ids the join carried)

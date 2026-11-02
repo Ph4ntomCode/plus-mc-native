@@ -734,11 +734,48 @@ void mob_place(Mob& mob, const GeneratedMob& type, const MobEnvironment& env, do
   }
 }
 
+bool mob_wither_powered(const Mob& mob) {
+  return mob.type != nullptr && std::string_view(mob.type->name) == "minecraft:wither" &&
+         mob.health <= mob.type->max_health * 0.5f;
+}
+
+float mob_armor_value(const Mob& mob) {
+  if (mob.type == nullptr)
+    return 0.0f;
+  // `WitherBoss.getArmorValue`: the ARMOR attribute's 4, plus the 4 the second
+  // phase adds. The generated table already carries the base 4 for this row.
+  return mob.type->armor + (mob_wither_powered(mob) ? 4.0f : 0.0f);
+}
+
+bool mob_deflects_projectiles(const Mob& mob) {
+  return mob_wither_powered(mob);
+}
+
+bool mob_is_wither(const Mob& mob) {
+  return mob.type != nullptr && std::string_view(mob.type->name) == "minecraft:wither";
+}
+
+bool mob_is_dragon(const Mob& mob) {
+  return mob.type != nullptr && std::string_view(mob.type->name) == "minecraft:ender_dragon";
+}
+
+bool mob_wither_arrow_immune(const Mob& mob) {
+  // One rule, one implementation: `WitherBoss.isPowered` is the threshold both
+  // the arrow refusal and the armour step read.
+  return mob_wither_powered(mob);
+}
+
 MobHurtResult hurt_mob(Mob& mob, float damage, int32_t attacker_entity_id,
                        std::string_view attacker_name, double knockback, double knockback_x,
                        double knockback_z, bool bypasses_armor) {
   MobHurtResult out;
   if (mob.type == nullptr || !mob.is_alive() || damage <= 0.0f)
+    return out;
+
+  // `WitherBoss.isInvulnerableTo`: nothing reaches a wither during its spawn
+  // shield. Vanilla exempts OUT_OF_WORLD, which never travels through this sink
+  // (`/mobs kill` discards the entity instead).
+  if (mob.wither_shield_ticks > 0)
     return out;
 
   // LivingEntity.hurtServer's invulnerability window. The BYPASSES_COOLDOWN tag
@@ -758,8 +795,11 @@ MobHurtResult hurt_mob(Mob& mob, float damage, int32_t attacker_entity_id,
 
   // Mob.actuallyHurt: getDamageAfterArmorAbsorb, then the enchantment step (no
   // enchantments here). A type that bypasses armour skips the whole thing.
+  // The armour value is the type's attribute plus the wither's phase bonus, so
+  // the half-health threshold changes this arithmetic on the same hit that
+  // crosses it (see `mob_armor_value`).
   const float after_armor =
-      bypasses_armor ? landed : damage_after_absorb(landed, mob.type->armor, 0.0f);
+      bypasses_armor ? landed : damage_after_absorb(landed, mob_armor_value(mob), 0.0f);
   const float to_health = std::max(after_armor, 0.0f);
   out.accepted = true;
   if (to_health <= 0.0f)
@@ -1413,6 +1453,150 @@ bool mob_grid_enabled_for(size_t population) {
 #endif
 }
 
+namespace {
+
+// The dragon is 16 wide and flies, so its box is sampled at eight corners plus
+// the mid-height ring instead of a path node's clearance. A null `is_solid` is
+// the void world, where every position is free.
+bool dragon_box_free(const MobEnvironment& env, double x, double y, double z, double half,
+                     double height) {
+  if (!env.is_solid)
+    return true;
+  constexpr double kInset = 1.0e-4;
+  for (int iy = 0; iy <= 2; ++iy) {
+    const double sy = y + height * 0.5 * static_cast<double>(iy) - (iy == 2 ? kInset : 0.0);
+    for (int ix = 0; ix < 2; ++ix) {
+      const double sx = x + (ix == 0 ? -half : half) * (1.0 - kInset);
+      for (int iz = 0; iz < 2; ++iz) {
+        const double sz = z + (iz == 0 ? -half : half) * (1.0 - kInset);
+        if (env.is_solid(static_cast<int>(std::floor(sx)), static_cast<int>(std::floor(sy)),
+                         static_cast<int>(std::floor(sz))))
+          return false;
+      }
+    }
+  }
+  return true;
+}
+
+// One step toward a point, with a full-box test and an axis fallback: the
+// dragon's flight has no gravity and no path graph, only a destination. The
+// axis fallback is what lets a perch descent slide along a wall instead of
+// pinning the whole move.
+void dragon_fly_toward(Mob& mob, const MobEnvironment& env, double target_x, double target_y,
+                       double target_z, double speed) {
+  const double dx = target_x - mob.x;
+  const double dy = target_y - mob.y;
+  const double dz = target_z - mob.z;
+  const double distance = std::sqrt(dx * dx + dy * dy + dz * dz);
+  if (distance < 1.0e-6)
+    return;
+  const double step = std::min(speed, distance);
+  const double nx = mob.x + dx / distance * step;
+  const double ny = mob.y + dy / distance * step;
+  const double nz = mob.z + dz / distance * step;
+  // A steering box, not the 16 x 8 hitbox: the hitbox's corners reach eight
+  // blocks out and snag the first hillside, which pins a dragon that spawned
+  // beside one. Vanilla's flight steers clear of terrain with a much smaller
+  // collision shape; this is that shape.
+  constexpr double kFlightHalf = 2.0;
+  constexpr double kFlightHeight = 3.0;
+  const double half = kFlightHalf;
+  const double height = kFlightHeight;
+  const auto free_at = [&](double x, double y, double z) {
+    return dragon_box_free(env, x, y, z, half, height);
+  };
+  // A dragon summoned on the ground starts with its steering box over the
+  // floor. Vanilla's dragon is not pinned by that overlap — it climbs out — so
+  // a box that is already blocked does not veto the move. This is also what
+  // lets a perch descent slide along a wall instead of pinning the whole move.
+  const bool was_free = free_at(mob.x, mob.y, mob.z);
+  const auto can_move = [&](double x, double y, double z) {
+    return !was_free || free_at(x, y, z);
+  };
+  if (can_move(nx, ny, nz)) {
+    mob.x = nx;
+    mob.y = ny;
+    mob.z = nz;
+  } else if (can_move(nx, mob.y, mob.z)) {
+    mob.x = nx;
+  } else if (can_move(mob.x, ny, mob.z)) {
+    mob.y = ny;
+  } else if (can_move(mob.x, mob.y, nz)) {
+    mob.z = nz;
+  } else if (target_y > mob.y) {
+    // A dragon can spawn with its steering box inside a hillside. Vanilla's
+    // takeoff clears terrain; this is that escape, climbing straight up until
+    // the box is out of the block it started in.
+    mob.y += std::min(0.5, target_y - mob.y);
+  }
+  mob.on_ground = false;
+}
+
+// `EnderDragon`'s phase manager, in this engine's terms. The dragon circles the
+// target column at `kDragonCircleHeight`, dives every `kDragonCircleTicks`, and
+// at half health drops to its perch for `kDragonPerchTicks` before taking off
+// again. It has no melee attack; the crystals (session-owned) do the healing and
+// the bar follows the health like every other boss.
+void dragon_step(Mob& mob, const MobEnvironment& env, const MobPlayer* target) {
+  ++mob.dragon_phase_ticks;
+  if (mob.dragon_perch_cooldown > 0)
+    --mob.dragon_perch_cooldown;
+  const double perch_y = mob.dragon_perch_y + 2.0;
+  switch (mob.dragon_phase) {
+  case 2: // perched
+    dragon_fly_toward(mob, env, mob.dragon_perch_x, perch_y, mob.dragon_perch_z, 0.5);
+    if (mob.dragon_phase_ticks >= kDragonPerchTicks) {
+      mob.dragon_phase = 3;
+      mob.dragon_phase_ticks = 0;
+    }
+    break;
+  case 3: // takeoff
+    dragon_fly_toward(mob, env, mob.dragon_perch_x, mob.dragon_perch_y + kDragonCircleHeight + 6.0,
+                      mob.dragon_perch_z, 0.5);
+    if (mob.dragon_phase_ticks >= kDragonTakeoffTicks) {
+      mob.dragon_phase = 0;
+      mob.dragon_phase_ticks = 0;
+      mob.dragon_perch_cooldown = kDragonPerchCooldownTicks;
+    }
+    break;
+  case 1: // dive at the target
+    if (target != nullptr) {
+      dragon_fly_toward(mob, env, target->x, target->y + target->height * 0.5, target->z, 0.9);
+      mob.yaw = facing_yaw(target->x - mob.x, target->z - mob.z);
+    }
+    if (target == nullptr || mob.dragon_phase_ticks >= kDragonChargeTicks) {
+      mob.dragon_phase = 0;
+      mob.dragon_phase_ticks = 0;
+    }
+    break;
+  default: { // circling
+    if (mob.health <= mob.type->max_health * 0.5f && mob.dragon_perch_cooldown == 0) {
+      mob.dragon_phase = 2;
+      mob.dragon_phase_ticks = 0;
+      dragon_fly_toward(mob, env, mob.dragon_perch_x, perch_y, mob.dragon_perch_z, 0.5);
+      break;
+    }
+    const double center_x = target != nullptr ? target->x : mob.dragon_perch_x;
+    const double center_z = target != nullptr ? target->z : mob.dragon_perch_z;
+    const double angle = static_cast<double>(mob.dragon_phase_ticks) * 0.05;
+    const double tx = center_x + std::cos(angle) * kDragonCircleRadius;
+    const double tz = center_z + std::sin(angle) * kDragonCircleRadius;
+    const double ty = std::max(mob.dragon_perch_y + kDragonCircleHeight,
+                               target != nullptr ? target->y + 6.0 : 0.0);
+    dragon_fly_toward(mob, env, tx, ty, tz, 0.35);
+    mob.yaw = facing_yaw(tx - mob.x, tz - mob.z);
+    if (mob.dragon_phase_ticks >= kDragonCircleTicks) {
+      mob.dragon_phase = 1;
+      mob.dragon_phase_ticks = 0;
+    }
+    break;
+  }
+  }
+  mob.goal = MobGoal::RangedAttack;
+}
+
+} // namespace
+
 MobTickReport tick_mobs(std::vector<Mob>& mobs, const MobEnvironment& env) {
   MobTickReport report;
   // LivingEntity.die runs on the server's tick, not in the packet handler that
@@ -1493,6 +1677,8 @@ MobTickReport tick_mobs(std::vector<Mob>& mobs, const MobEnvironment& env) {
       mob.invulnerable_time = std::max(0.0f, mob.invulnerable_time - 1.0f);
     if (mob.attack_cooldown > 0)
       --mob.attack_cooldown;
+    if (mob.wither_shot_cooldown > 0)
+      --mob.wither_shot_cooldown;
     if (mob.path_cooldown > 0)
       --mob.path_cooldown;
     if (mob.target_scan_cooldown > 0)
@@ -1501,6 +1687,31 @@ MobTickReport tick_mobs(std::vector<Mob>& mobs, const MobEnvironment& env) {
     // the living tick: the lasting effects age here and the one bit the wire
     // shows (the glowing flag) is refreshed from the set the tick just pruned.
     mob_tick_effects(mob);
+
+    // --- the wither's spawn shield (`WitherBoss.customServerAiStep`) ---
+    // 220 ticks of refusing damage while the boss bar fills from 1 to full, and
+    // a power-7 blast on the tick it ends. The `continue` is deliberate: a
+    // shielding wither neither scans for a target, walks nor swings, and the
+    // tick's own bookkeeping below (death, flags, syncs) has nothing to say
+    // about a mob that did not move and cannot be hurt.
+    if (mob_is_wither(mob) && mob.wither_shield_ticks > 0) {
+      --mob.wither_shield_ticks;
+      const float max_health = mob.type->max_health;
+      mob.health = 1.0f + (max_health - 1.0f) *
+                              static_cast<float>(kWitherShieldTicks - mob.wither_shield_ticks) /
+                              static_cast<float>(kWitherShieldTicks);
+      if (mob.wither_shield_ticks == 0) {
+        mob.health = max_health;
+        MobExplosion blast;
+        blast.entity_id = mob.entity_id;
+        blast.x = mob.x;
+        blast.y = mob.y;
+        blast.z = mob.z;
+        blast.power = kWitherShieldExplosionPower;
+        report.explosions.push_back(blast);
+      }
+      continue;
+    }
 
     // --- `Villager.customServerAiStep`'s merchant block (milestone L) ---
     // The 40-tick countdown `rewardTradeXp` arms. It only runs while nobody is
@@ -1568,7 +1779,42 @@ MobTickReport tick_mobs(std::vector<Mob>& mobs, const MobEnvironment& env) {
     bool walk = false;
     double dir_x = 0.0, dir_z = 0.0;
     const MobPlayer* target = find_player(env, mob.target_entity_id);
-    if ((mob.hostile() || mob.retaliates()) && target != nullptr) {
+    const bool dragon = mob_is_dragon(mob);
+    if (dragon) {
+      dragon_step(mob, env, target);
+    } else if (mob_is_wither(mob) && target != nullptr) {
+      // `WitherBoss.customServerAiStep`'s ranged branch: inside 40 blocks with
+      // sight it holds still, faces the target and looses a skull on the 40-tick
+      // cadence; outside that it closes in. It has no melee goal at all.
+      const double dx = target->x - mob.x;
+      const double dz = target->z - mob.z;
+      const double horizontal = std::sqrt(dx * dx + dz * dz);
+      const double distance_sqr = perceived_distance_sqr(mob, *target);
+      if (mob.target_visible && distance_sqr <= kWitherSkullRange * kWitherSkullRange) {
+        mob.goal = MobGoal::RangedAttack;
+        mob.yaw = facing_yaw(dx, dz);
+        mob.path = NavPath{};
+        mob.has_path_goal = false;
+        if (mob.wither_shot_cooldown <= 0) {
+          mob.wither_shot_cooldown = kWitherSkullIntervalTicks;
+          const double aim_rise =
+              (target->y + static_cast<double>(target->height) * 0.5) - mob_eye_y(mob);
+          MobShot shot;
+          shot.kind = MobShotKind::kWitherSkull;
+          shot.mob_entity_id = mob.entity_id;
+          shot.x = mob.x;
+          shot.y = mob_eye_y(mob);
+          shot.z = mob.z;
+          shot.yaw = facing_yaw(dx, dz);
+          shot.pitch = static_cast<float>(-std::atan2(aim_rise, horizontal) * kRadToDeg);
+          report.shots.push_back(shot);
+        }
+      } else {
+        mob.goal = MobGoal::Chase;
+        follow_path(mob, env, target->x, target->y, target->z, /*replan=*/true, /*speed=*/1.0,
+                    &walk, &dir_x, &dir_z);
+      }
+    } else if ((mob.hostile() || mob.retaliates()) && target != nullptr) {
       const bool in_reach = perceived_distance_sqr(mob, *target) <= attack_reach_sqr(mob, *target);
       // `RangedBowAttackGoal` outranks the melee goal for the skeleton family
       // and never swings: inside its 15-block radius, with the target visible,
@@ -1663,12 +1909,14 @@ MobTickReport tick_mobs(std::vector<Mob>& mobs, const MobEnvironment& env) {
       stroll(mob, env, &walk, &dir_x, &dir_z);
     }
 
-    move_mob(mob, env, dir_x, dir_z, walk);
+    if (!dragon)
+      move_mob(mob, env, dir_x, dir_z, walk);
 
     // --- the landing (Entity.checkFallDamage) ---
     // move_mob filled `fall_distance` in when the fall ended, so this is the
-    // "landed with a distance to spend" branch.
-    if (mob.on_ground && mob.fall_distance > 0.0) {
+    // "landed with a distance to spend" branch. The dragon's flight is not
+    // gravity, so it has no landing to spend.
+    if (!dragon && mob.on_ground && mob.fall_distance > 0.0) {
       const double distance = mob.fall_distance;
       mob.fall_distance = 0.0;
       mob.falling = false;

@@ -261,6 +261,29 @@ enum class MobGoal : uint8_t {
   RangedAttack, // RangedBowAttackGoal, a bow-armed mob with a visible target in range
 };
 
+// ---- the wither's encounter (Phase 4 boss fight) ----------------------------
+//
+// `WitherBoss.invulnerableTicks`: 220 ticks of spawn shield, during which the
+// boss takes no damage and its health climbs to full; the shield ends in a
+// power-7 blast. After it, the wither stands at range and looses one skull every
+// 40 ticks at a target inside 40 blocks. The arrow armour is the half-health
+// line `mob_wither_arrow_immune` answers.
+constexpr int kWitherShieldTicks = 220;
+constexpr float kWitherShieldExplosionPower = 7.0f;
+constexpr int kWitherSkullIntervalTicks = 40;
+constexpr double kWitherSkullRange = 40.0;
+
+// `EnderDragon`'s fight, reduced to the phases this engine simulates: a long
+// circling turn, a dive at the target, a landing at half health and a takeoff
+// after the perch. The radius and altitude are relative to the perch column.
+constexpr int kDragonCircleTicks = 240;
+constexpr int kDragonChargeTicks = 40;
+constexpr int kDragonPerchTicks = 120;
+constexpr int kDragonTakeoffTicks = 60;
+constexpr int kDragonPerchCooldownTicks = 200;
+constexpr double kDragonCircleRadius = 12.0;
+constexpr double kDragonCircleHeight = 10.0;
+
 struct Mob {
   int32_t entity_id = 0;
   const GeneratedMob* type = nullptr;
@@ -346,6 +369,23 @@ struct Mob {
   double fall_distance = 0.0;
   double fall_start_y = 0.0;
   bool falling = false;
+  // ---- the wither's encounter state ----
+  // `WitherBoss.invulnerableTicks`: while positive `hurt_mob` refuses every hit
+  // and the tick raises health along the boss bar; at zero the spawn blast is
+  // reported. `wither_shot_cooldown` is the 40-tick skull cadence.
+  int wither_shield_ticks = 0;
+  int wither_shot_cooldown = 0;
+
+  // ---- the ender dragon's encounter state ----
+  // `EnderDragon`'s phase manager, reduced to four states: 0 circles, 1 charges
+  // the target, 2 perches and 3 takes off. `dragon_phase_ticks` is the time in
+  // the current phase and `dragon_perch_cooldown` delays the next landing after
+  // a takeoff. The perch is the summon column: this engine has no End dimension
+  // and no exit portal to anchor the vanilla perch to.
+  int dragon_phase = 0;
+  int dragon_phase_ticks = 0;
+  int dragon_perch_cooldown = 0;
+  double dragon_perch_x = 0.0, dragon_perch_y = 0.0, dragon_perch_z = 0.0;
 
   // ---- AI state ----
   MobGoal goal = MobGoal::Idle;
@@ -571,14 +611,31 @@ struct MobBirth {
   std::string love_cause;
 };
 
-// A bow shot a mob wants this tick (`RangedBowAttackGoal.performRangedAttack`).
-// The module owns no projectile registry, so it reports the aim and the caller
-// creates the entity: `yaw`/`pitch` are the same degrees `shoot_arrow` takes,
-// computed from the shooter's eye to the target's own aim point plus the arc.
+// A projectile a mob wants this tick (`RangedBowAttackGoal.performRangedAttack`,
+// and `WitherBoss`'s skull volley). The module owns no projectile registry, so
+// it reports the aim and the caller creates the entity: `yaw`/`pitch` are the
+// same degrees `shoot_arrow` takes, computed from the shooter's eye to the
+// target's own aim point (plus the arrow's arc, which a skull does not carry).
+enum class MobShotKind : uint8_t {
+  kArrow = 0,
+  kWitherSkull = 1,
+};
+
 struct MobShot {
   int32_t mob_entity_id = 0;
+  MobShotKind kind = MobShotKind::kArrow;
   double x = 0.0, y = 0.0, z = 0.0; // the shooter's eye position
   float yaw = 0.0f, pitch = 0.0f;
+};
+
+// The wither's spawn shield ending: `WitherBoss.customServerAiStep` calls
+// `Level.explode(this, x, y, z, 7.0F, false, MOB)` on the tick the shield reaches
+// zero. The module owns no world, so the blast is reported and the caller
+// applies it (and excludes the wither from its own blast).
+struct MobExplosion {
+  int32_t entity_id = 0;
+  double x = 0.0, y = 0.0, z = 0.0;
+  float power = 0.0f;
 };
 
 struct MobTickReport {
@@ -595,6 +652,8 @@ struct MobTickReport {
   // Arrows this tick's bow-armed mobs want to loose. The caller spawns them
   // through the same projectile registry a player's bow uses.
   std::vector<MobShot> shots;
+  // Blasts a mob's own behaviour raised this tick: the wither's shield ending.
+  std::vector<MobExplosion> explosions;
   std::vector<int32_t> hurt; // took damage: play the hurt animation
   // The shared-flags byte changed: send it. It carries the on-fire bit
   // (`Entity.setSharedFlagOnFire`) and the glowing bit
@@ -710,6 +769,28 @@ struct MobHurtResult {
   bool reduced = false;
 };
 
+// `WitherBoss.isPowered`: the wither's second phase, which vanilla enters when
+// its health reaches half or below (`WitherBoss.setHealth` derives the flag from
+// `health <= maxHealth / 2`). It is derived here from the live health rather
+// than stored, so every damage path — a sword, an arrow, fire, a fall, `/damage`
+// — crosses the threshold without knowing the phase exists. Only the wither has
+// one; every other row answers false.
+bool mob_wither_powered(const Mob& mob);
+
+// `LivingEntity.getArmorValue`: the type's generated ARMOR attribute, with the
+// `WitherBoss` override on top — 4 points normally and 4 more while powered
+// (8 at half health). `hurt_mob` reads this instead of `type->armor` so the
+// armour step follows the phase; a `bypasses_armor` type (`minecraft:fall`)
+// still skips the whole step.
+float mob_armor_value(const Mob& mob);
+
+// `WitherBoss.hurtServer`'s phase-two refusal: a powered wither ignores every
+// projectile (`source.is(DamageTypeTags.IS_PROJECTILE)`). The arrow path spends
+// the arrow through `ProjectileTarget::arrow_immune`; this predicate is the
+// general refusal the session's projectile sink checks before `hurt_mob`, so a
+// thrown potion or snowball does not land either.
+bool mob_deflects_projectiles(const Mob& mob);
+
 // LivingEntity.hurtServer + Mob.actuallyHurt for one mob. `bypasses_armor` is
 // `damage_has_tag(type, kDamageTagBypassesArmor)` of the type the caller is
 // applying — true for `minecraft:fall`, false for a player's attack — because
@@ -722,6 +803,14 @@ struct MobHurtResult {
 MobHurtResult hurt_mob(Mob& mob, float damage, int32_t attacker_entity_id,
                        std::string_view attacker_name, double knockback, double knockback_x,
                        double knockback_z, bool bypasses_armor = false);
+
+// `WitherBoss`'s two server-side predicates. The arrow armour is
+// `getHealth() <= getMaxHealth() / 2.0F` — the same threshold the client's
+// WitherArmorLayer draws — and the spawn shield is the 220-tick counter above.
+// Both answer false for every other mob.
+bool mob_is_wither(const Mob& mob);
+bool mob_wither_arrow_immune(const Mob& mob);
+bool mob_is_dragon(const Mob& mob);
 
 // Player.isWithinAttackRange, for the serverbound attack packet's range gate:
 // the distance from the attacker's eyes to the mob's box, inside

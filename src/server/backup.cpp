@@ -10,6 +10,7 @@
 #include <utility>
 
 #include "core/log.h"
+#include "world/directory_lock.h"
 
 namespace mc::server {
 
@@ -52,10 +53,11 @@ void scan_tree(const fs::path& root, uintmax_t* bytes, uint64_t* files) {
 
 // Copies the *contents* of `from` into `to`, recursively. `skip_path` (the live
 // backup directory, when it lives inside the world it snapshots) and
-// `skip_name` (the manifest, when a snapshot is copied back over a world) are
-// left out. Files already in `to` are overwritten.
+// `skip_names` (the manifest when a snapshot is copied back, and the level lock
+// in both directions — see the callers) are left out. Files already in `to` are
+// overwritten.
 bool copy_tree(const fs::path& from, const fs::path& to, const fs::path& skip_path,
-               const std::string& skip_name, std::string* error) {
+               const std::vector<std::string>& skip_names, std::string* error) {
   std::error_code ec;
   fs::create_directories(to, ec);
   if (ec) {
@@ -81,13 +83,17 @@ bool copy_tree(const fs::path& from, const fs::path& to, const fs::path& skip_pa
     if (item_ec) {
       item_ec.clear();
     }
-    const bool excluded =
-        (!skip.empty() && fs::weakly_canonical(src, item_ec) == skip && !item_ec) ||
-        (!skip_name.empty() && src.filename() == skip_name);
+    bool excluded = !skip.empty() && fs::weakly_canonical(src, item_ec) == skip && !item_ec;
+    for (const std::string& name : skip_names) {
+      if (src.filename() == name) {
+        excluded = true;
+        break;
+      }
+    }
     if (!excluded) {
       const fs::path dst = to / src.filename();
       if (is_dir) {
-        if (!copy_tree(src, dst, skip_path, skip_name, error))
+        if (!copy_tree(src, dst, skip_path, skip_names, error))
           return false;
       } else if (fs::is_regular_file(src, item_ec)) {
         fs::copy_file(src, dst, fs::copy_options::overwrite_existing, item_ec);
@@ -285,8 +291,11 @@ BackupResult create_backup(const fs::path& world_dir, const fs::path& backup_dir
   ec.clear();
   std::string error;
   // The backup directory is excluded by path, so a default `<world>/backups`
-  // does not try to copy the snapshots into their own snapshot.
-  if (!copy_tree(world_dir, partial, backup_dir, "", &error)) {
+  // does not try to copy the snapshots into their own snapshot. The level lock
+  // is excluded by name: it is process state, not world state, and a snapshot
+  // that carried it would hand a restore the file the live process is holding
+  // its lock on.
+  if (!copy_tree(world_dir, partial, backup_dir, {mc::world::kWorldLockFileName}, &error)) {
     fs::remove_all(partial, ec);
     out.error = error;
     return out;
@@ -369,9 +378,12 @@ BackupResult restore_backup(const fs::path& world_dir, const fs::path& backup_di
     return out;
   }
   std::string error;
-  // The manifest is metadata about the snapshot, not world state: it is the one
-  // entry that does not travel back.
-  if (!copy_tree(source, world_dir, fs::path(), kManifestName, &error)) {
+  // The manifest is metadata about the snapshot, not world state, so it does
+  // not travel back. Neither does the level lock: the caller may be holding it
+  // (the startup drill restores under it), and replacing the file would swap
+  // the inode its lock lives on, letting a second server open the world.
+  if (!copy_tree(source, world_dir, fs::path(),
+                 {kManifestName, mc::world::kWorldLockFileName}, &error)) {
     out.error = error;
     return out;
   }

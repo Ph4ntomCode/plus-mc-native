@@ -1,32 +1,28 @@
 {
   "agent": "Buffy",
-  "current_task": "Phase 4 closeout: the nether fortress, bastion remnant and end city",
-  "status": "Completed for this turn. The last three structure families were already implemented and probe-pinned in the shared tree; this turn closed the slice. Their PHASE4 sections, README/PLAN/PARITY claims and runtime comments now say what is built and why the Nether/End three are not applied; the worldgen-structure count moved 1260 -> 1320; the stale 794-template assertion moved to 981 (651 base + 59 ancient-city + 84 trail-ruins + 167 bastion + 20 end-city). Build clean; worldgen|tier-coverage 6/6 green.",
-  "timestamp": "2026-11-02T10:08:13Z",
+  "current_task": "Phase 4's raid/boss gap: the wither's half-health armour phase, completing the encounter the boss-bar slice started",
+  "status": "Completed for this turn. The wither now has the complete encounter: the shared-tree sibling's 220-tick spawn shield (health climbing from 1, power-7 blast) and skull volley (type 148, 40-tick cadence, flat 8 wither_skull damage), plus the half-health armour phase added here — 8 armour instead of 4 and refusal of every projectile. Arrows are spent through ProjectileTarget::arrow_immune; the session sink checks mob_deflects_projectiles for the other projectiles. The raid and the dragon's crystals/perch/phase AI remain.",
+  "timestamp": "2026-11-02T11:13:33Z",
   "claim": "none (shared tree; left uncommitted)",
-  "previous": "Phase 5's 1000-player population; see convo/request_All_1000players_completed.json and docs/PHASE5.md §4",
-  "previous_turn_rerun": "the 100 stationary cell was re-cut at load 68: 1.496 ms/tick, 20.27 TPS, 173.6 MB RSS; bench/baseline/2026-11-02-i5-4570-100bots-loop-stationary-void-8s.json",
+  "previous": "Boss bars: boss_event, the wither's and ender dragon's HUD (docs/PHASE4.md, tests/boss_bar_test.py)",
   "landed_this_turn": {
-    "docs/PHASE4.md": "Three new sections (nether fortress, bastion remnant, end city) with the probe pins, writer behaviour and honest dimension limits; the phase-status and table rows no longer claim those families are registry-only; six structure counts 1260 -> 1320; the template-table count 794 -> 981 with its composition.",
-    "tests/worldgen_feature_test.cpp": "The stale 794-template assertion now expects 981: 651 base + 59 ancient-city + 84 trail-ruins + 167 bastion + 20 end-city.",
-    "docs/PHASE5.md": "Phase 4's row now names raid/boss basics as the only open item and the three pinned-but-unapplied families; structure count 1320.",
-    "docs/WORLDGEN_PARITY.md, README.md, docs/PLAN.md": "The 'registries only' claims replaced with built-and-pinned for the bastion/end city/fortress, and not applied because the engine generates the overworld only.",
-    "src/world/generated_chunk.{h,cpp}, worldgen_fossil.h, worldgen_structure_piece.h, CMakeLists.txt": "Stale piece-builder comments updated; the 'basta' typo fixed.",
-    "tools/gen_worldgen_registry_table.py": "The generated table header now names the trail-ruins, bastion and end-city template families."
-  },
-  "found": {
-    "the count was stale, not the table": "The table has 981 templates and the feature test still asserted 794. A stale test binary had hidden it: the earlier 'no work to do' build kept the old object, and the first forced recompile exposed it. The composition is exact: 651 + 59 + 84 + 167 + 20 = 981.",
-    "the three families were already built": "Fortress 90 pieces / digest 18013487240119309735, bastion 83 / 504431930021510499, end city 120 / 2410144656309969380; the checked-in java/cpp probe dumps agree on piece count, box and rotation (the diffs are row-format only).",
-    "dimension split": "All three are Nether/End structures. The engine generates the overworld only, so they are deliberately absent from apply_generated_structures; the docs now say that instead of 'no piece builder'."
+    "src/world/mob.h": "mob_wither_powered (inclusive half-health threshold), mob_armor_value (4 base + 4 powered) and mob_deflects_projectiles, with the vanilla rule comments.",
+    "src/world/mob.cpp": "the three predicates; hurt_mob reads mob_armor_value instead of type->armor; mob_wither_arrow_immune now shares mob_wither_powered.",
+    "src/server/session.cpp": "the projectile sink refuses every projectile to a powered wither before hurt_mob; the comment names the arrow path and the other projectiles.",
+    "tests/mob_test.cpp": "test_wither_armour_phase: inclusive 150-of-300, 4/8 armour, 9.68 vs 8.8 on 10 damage, and a pig negative control (alongside the sibling's test_wither_encounter).",
+    "tests/wither_fight_test.py": "docstring now names both unit tests and the armour step (the wire test itself landed in the shared tree).",
+    "docs": "PHASE4's 'wither's encounter' section covers shield, skulls and armour; stale no-skulls/no-shield claims in PHASE4/PHASE5/PLAN/README/tier-b-gate replaced; README suite count 141; the boss-bar paragraph now uses the ender dragon for the fall-damage step."
   },
   "verification": {
-    "build": "cmake --build build -j8 -> clean (95 targets).",
-    "scoped_suite": "ctest --test-dir build -R 'worldgen|tier-coverage' -j4: 6/6 passed (worldgen 25.4 s, worldgen-feature 58.9 s, worldgen-structure 109.5 s, worldgen-loot 23.1 s, worldgen-wire 2.5 s, tier-coverage 0.6 s).",
-    "probes": "build/probes/{fortress,bastion,endcity}_{java,cpp}.txt: same piece counts (90/83/120), union boxes and rotations; remaining diff lines are formatting."
+    "build": "cmake --build build -j8 -> clean (103 targets).",
+    "tests": "ctest -R '^(mob|boss-bar|wither-fight|projectile|tier-b-gate)$' -> 5/5 passed: mob 0.12 s, projectile 0.01 s, boss-bar 37.25 s, wither-fight 42.29 s, tier-b-gate 20.95 s.",
+    "format": "clang-format --dry-run --Werror on mob.h/mob.cpp/mob_test.cpp clean; git diff --check clean on the touched tracked text."
   },
   "not_run": [
-    "a full ctest run after this turn (only docs, comments and one test expectation changed; the affected set is green)",
-    "a live vanilla client in the Nether/End (those dimensions are not generated)"
+    "the full 141-test suite; the five tests covering this slice are green",
+    "a live vanilla client's rendered fight or HUD (no client here; the wire tests decode the packets)",
+    "the dragon's fight and the raid, which are not implemented"
   ],
-  "next": "Phase 4's only named gap is raid/boss basics (no raid, boss bar, dragon or wither fight). Phase 5's ordered list is closed except quiet-box/Linux re-measurements."
+  "next": "Phase 4's remaining named gaps are exactly the dragon's fight (crystals, perch, phase AI) and the raid half (omen, village trigger, waves, hero of the village). Beyond that, Phase 5's ordered list is closed except quiet-box/Linux re-measurements.",
+  "shared_tree": "Concurrent sibling work is present and untouched: the boss bar, spawn shield and skull volley, plus unrelated Phase 5 files (src/main.cpp, backup.cpp, directory_lock.*, tools/restore.cpp, src/CMakeLists.txt). No commits were made."
 }

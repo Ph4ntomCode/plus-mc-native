@@ -154,18 +154,24 @@ public:
   Host& operator=(const Host&) = delete;
 
   // Load every plugin under `dir`: each immediate subdirectory holding a
-  // `+mc-plugin.toml`, or `dir` itself when it is one plugin. A directory that
-  // does not exist or cannot be read is an error (false + `*error`); a single
-  // plugin that fails to load is logged, counted in `failed_count()` and
-  // skipped, because one broken plugin must not keep a server from starting.
-  // Calling it twice replaces nothing: a second load adds to what is there.
+  // `+mc-plugin.toml`, or `dir` itself when it is one plugin. Manifests may
+  // name dependencies (`depends = ["other"]`); plugins load and enable in an
+  // order that puts every dependency first, and disable in reverse. A single
+  // plugin that fails to load — or a dependency that is missing, refused or
+  // part of a cycle — is logged, counted in `failed_count()` and skipped,
+  // because one broken plugin must not keep a server from starting. A
+  // directory that does not exist or cannot be read is still an error (false
+  // + `*error`). Calling it twice replaces nothing: a second load adds to what
+  // is there, and names already loaded satisfy later dependencies.
   bool load_directory(const std::string& dir, std::string* error);
 
-  // Call every loaded plugin's on_enable (once, in load order). The server
-  // fires PMC_EVENT_SERVER_START after this returns.
+  // Call every loaded plugin's on_enable once, in dependency order (load
+  // order), with every peer already loaded. The server fires
+  // PMC_EVENT_SERVER_START after this returns.
   void enable_all();
 
-  // Disable and unload every plugin in reverse load order. Idempotent.
+  // Disable and unload every plugin in reverse dependency order, so a
+  // dependent is gone before the plugin it depends on. Idempotent.
   void unload_all();
 
   std::size_t plugin_count() const;

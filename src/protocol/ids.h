@@ -176,6 +176,9 @@ constexpr int kPlayRemoveEntitiesId =
 constexpr int kPlayPlayerPositionId =
     checked_packet_id(clientbound_id(State::Play, "player_position"));
 constexpr int kPlaySystemChatId = checked_packet_id(clientbound_id(State::Play, "system_chat"));
+// boss_event (ClientboundBossEventPacket): the boss HUD's add, remove and
+// progress messages, keyed by the bar's UUID.
+constexpr int kPlayBossEventId = checked_packet_id(clientbound_id(State::Play, "boss_event"));
 constexpr int kPlaySetDefaultSpawnId =
     checked_packet_id(clientbound_id(State::Play, "set_default_spawn_position"));
 constexpr int kPlaySetCenterChunkId =
@@ -292,6 +295,13 @@ constexpr uint32_t kSpectralArrowEntityTypeId = 123;
 constexpr uint32_t kSnowballEntityTypeId = 120;
 constexpr uint32_t kEggEntityTypeId = 39;
 constexpr uint32_t kEnderPearlEntityTypeId = 44;
+// `minecraft:wither_skull`, the entity the wither's volley spawns. The generated
+// entity-type order puts it between the wither (146) and the wolf (149).
+constexpr uint32_t kWitherSkullEntityTypeId = 148;
+// `minecraft:end_crystal`, the entity a dragon's healing beam comes from. The
+// 26.2 `EntityTypes` registration order gives 45, and the same parse reproduces
+// the dragon 43, wither skull 148, item 71, arrow 6 and player 156 pinned here.
+constexpr uint32_t kEndCrystalEntityTypeId = 45;
 
 // Index of minecraft:tnt in the same registry (the entity a primed TNT block
 // becomes). Cross-checked rather than quoted: the tail of the registry is
