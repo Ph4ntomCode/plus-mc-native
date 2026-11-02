@@ -1,0 +1,63 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// `plusmc-convert port`: the third converter slice (docs/PLAN.md §9.3). It takes
+// the analyzer's manifest and the mapper's decisions and emits a native +MC
+// plugin project: the manifest, a source file whose commands and events are
+// registered but stubbed, a CMakeLists that builds the module, a README and a
+// machine-readable list of what a human still has to finish. It never writes
+// the original plugin's behavior: no bytecode is read, so every handler is a
+// stub by construction.
+
+#pragma once
+
+#include <cstddef>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+#include "converter/jar_scan.h"
+
+namespace mc::converter {
+
+struct PortOptions {
+  std::filesystem::path package;
+  std::filesystem::path out_dir;
+};
+
+// One line of the port diff. `kind` is command, event, permission, reference
+// or manual; `status` is stub, partial, gap or manual. `reference` is the
+// original name (a command, an event class, a permission node, an API symbol or
+// the manifest), and `action` is what a human has to do about it.
+struct PortWorkItem {
+  std::string kind;
+  std::string reference;
+  std::string status;
+  std::string action;
+};
+
+struct PortReport {
+  std::string package;
+  bool ok = false;
+  std::string error;
+  std::string plugin_name;
+  std::string plugin_version;
+  std::string identifier;
+  std::string out_dir;
+  Score score = Score::Red;
+  std::vector<std::string> files;
+  std::size_t commands = 0;
+  std::size_t permissions = 0;
+  std::size_t events = 0;
+  std::size_t mapped = 0;
+  std::size_t partial = 0;
+  std::size_t gap = 0;
+  std::size_t work_truncated = 0;
+  std::vector<PortWorkItem> work;
+  std::vector<std::string> notes;
+};
+
+PortReport port_jar(const PortOptions& options);
+std::string port_report_text(const PortReport& report);
+std::string port_report_json(const PortReport& report);
+
+} // namespace mc::converter

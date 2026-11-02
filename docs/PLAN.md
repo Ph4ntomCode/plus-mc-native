@@ -1067,8 +1067,17 @@ class and member reference a native symbol with a **mapped**, **partial** or
 **gap** status and a note, prints class/member counts and a coverage number,
 and carries the same decision into JSON for a catalog. `ctest -R converter-map`
 pins a mixed report, a field reference, ignored library references, unknown API
-and NMS gaps, the JSON summary and an unreadable archive. Tracker:
-`docs/PHASE7.md`. The porter and catalog remain.
+and NMS gaps, the JSON summary and an unreadable archive. Slice 3 is the
+**porter**: `plusmc-convert port <plugin.jar> --out <dir>` writes a native
+project (`+mc-plugin.toml`, a source file whose manifest commands and six ABI
+event classes are registered but stubbed, a CMakeLists and a README) plus
+`port.json`, the work diff naming every command, permission, event, partial and
+gap the human still has to finish. It refuses a non-empty output directory and
+a JAR with no manifest. `ctest -R converter-port` compiles the scaffold against
+the real `plugin.h` with the engine's compiler (`-Wall -Wextra -Werror`) and
+builds it through the generated CMake project, then pins the work diff, the
+deterministic output and every refusal. Tracker: `docs/PHASE7.md`. The catalog
+remains.
 
 
 **The crowded write path no longer has a global lock.** §8's 118.9 ms at 200

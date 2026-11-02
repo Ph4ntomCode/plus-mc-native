@@ -1,9 +1,10 @@
 # Phase 7 — the +MC Converter
 
-**Status: slices 1 and 2 landed (analyzer and mapper).** The converter is the second plugin
+**Status: slices 1–3 landed (analyzer, mapper and porter).** The converter is the second plugin
 product in `docs/PLAN.md` §9.3: analyze a Paper/Bukkit plugin, map what it uses, scaffold a
-native port, and publish a compatibility catalog. Slices 1 and 2 answer the first half: *what
-does this jar touch, and which of those calls has a native path?*
+native port, and publish a compatibility catalog. Slices 1–3 answer the first half: *what does
+this jar touch, which of those calls has a native path, and what does a native project look
+like?*
 
 ## 1. Commands
 
@@ -12,10 +13,12 @@ does this jar touch, and which of those calls has a native path?*
 ./build/plusmc-convert analyze plugin.jar --json   # machine-readable report
 ./build/plusmc-convert map plugin.jar              # each reference -> native symbol or gap
 ./build/plusmc-convert map plugin.jar --json       # catalog-shaped mapping report
+./build/plusmc-convert port plugin.jar --out dir   # native scaffold + work diff
+./build/plusmc-convert port plugin.jar --out dir --json
 ```
 
-Both commands share the same bounded archive/class reader. Neither loads, links or executes
-plugin code, and neither decompiles: the unit of evidence is the class file's constant pool.
+All three commands share the same bounded archive/class reader. None loads, links or executes
+plugin code, and none decompiles: the unit of evidence is the class file's constant pool.
 
 ## 2. The analyzer (slice 1)
 
@@ -72,23 +75,84 @@ class references) and by owner + member name (for methods and fields); descripto
 but are not part of the key in slice 2. An overload that means something materially different
 needs its own entry, not a guess.
 
-## 4. Bounds and refusals
+## 4. The porter (slice 3)
+
+`port` runs the analyzer and the mapper, then writes a native +MC plugin project:
+
+```text
+dir/
+├─ +mc-plugin.toml   name, version, api = 1, library, entry
+├─ <plugin>.cpp      lifecycle + one stub per manifest command + one per mapped event
+├─ CMakeLists.txt    builds the module against src/pluginapi/plugin.h
+├─ README.md         how to build it and what remains (the first 20 work items)
+└─ port.json         the machine-readable diff of everything that remains
+```
+
+The generated manifest takes its name, version, author and description from the JAR's
+`plugin.yml`, and its `library` from a filesystem-safe identifier derived from the name
+(`Example Port` → `example_port`). The source registers the declared commands through
+`pmc_host_api::command` and the ABI events through `pmc_host_api::on`; every handler is empty
+except for a `TODO` naming the original class or command. A command stub answers its caller
+with "not implemented yet" rather than failing silently. The CMake project builds a `MODULE`
+library with the suffix the host looks for on each platform (`.dylib`, `.so`, `.dll`).
+
+Events are carried over only where the ABI has one:
+
+| Bukkit event | ABI event |
+|---|---|
+| `PlayerJoinEvent` | `PMC_EVENT_PLAYER_JOIN` |
+| `PlayerQuitEvent` | `PMC_EVENT_PLAYER_LEAVE` |
+| `AsyncPlayerChatEvent` | `PMC_EVENT_PLAYER_CHAT` |
+| `BlockPlaceEvent` | `PMC_EVENT_BLOCK_PLACE` |
+| `BlockBreakEvent` | `PMC_EVENT_BLOCK_BREAK` |
+| `PlayerInteractEvent` | `PMC_EVENT_ITEM_USE_ON` |
+
+Anything else — `PlayerMoveEvent`, `InventoryClickEvent`, NMS and reflection — is a work item,
+not a generated listener. A manifest permission has no ABI equivalent (operator levels only),
+so it is always a gap in the diff.
+
+### The work diff
+
+`port.json` is the part a catalog and a human both read:
+
+```json
+{"tool":"plusmc-convert","schema":1,"mode":"port","package":"…","ok":true,"score":"green",
+ "plugin":{"name":"Example Port","version":"1.2.3","identifier":"example_port"},
+ "out":"…","files":["+mc-plugin.toml","example_port.cpp","CMakeLists.txt","README.md","port.json"],
+ "summary":{"commands":2,"permissions":1,"events":2,"mapped":4,"partial":4,"gap":1,
+            "work":7,"work_truncated":0},
+ "work":[{"kind":"command","reference":"greet","status":"stub",
+          "action":"the handler is registered but empty; write the original /greet behavior by hand"}],
+ "notes":["…"]}
+```
+
+Kinds are `command`, `event`, `permission`, `reference` and `manual`; statuses are `stub`,
+`partial`, `gap` and `manual`. Reference items carry the mapper's class and member decisions
+(with the descriptor appended, so an overload is visible), capped at 1,000 lines with the
+remainder counted in `work_truncated`; `map --json` remains the complete reference report.
+
+`port` never overwrites a scaffold: an output directory that exists and is not empty is
+refused, as is a path that is a file. A JAR without a plugin manifest is refused before the
+directory is created — there is no plugin to name. A manifest with no name is refused too,
+rather than emitting a project whose descriptor can never match.
+
+## 5. Bounds and refusals
 
 - The archive is read through the package gate's limits: 512 MiB archive, 4096 entries,
   64 MiB per entry, 256 MiB total, no ZIP64, no symlinks, no `..` or absolute paths.
 - A class over 8 MiB, more than 4096 classes, an unknown constant-pool tag, a truncated
-  constant pool or an attribute past the end is refused with the entry named. Neither command
+  constant pool or an attribute past the end is refused with the entry named. No command
   half-reports a jar: `ok: false` carries the reason and the exit code is 1.
 - Multi-release entries (`META-INF/versions/...`) are skipped and counted. `module-info.class`
   is ignored.
-- A missing manifest is a finding (Red, "not a Bukkit plugin"), not a crash; `map` still maps
-  the classes it can see.
+- A missing manifest is a finding (Red, "not a Bukkit plugin") for `analyze` and `map`; `port`
+  refuses it because it has no name, version or commands to scaffold.
 - A malformed manifest is refused with its line number.
 
-## 5. Verified
+## 6. Verified
 
-`ctest -R converter-analyze` and `ctest -R converter-map` build real class files and JARs in
-Python (no Java toolchain, no checked-in binaries).
+`ctest -R '^converter-(analyze|map|port)$'` builds real class files and JARs in Python (no Java
+toolchain, no checked-in binaries).
 
 `converter-analyze` pins the Green/Yellow/Red score, the manifest fields, the class report and
 the JSON shape, plus refusals for a malformed manifest, a short class, a truncated class, a
@@ -100,30 +164,48 @@ counts and the coverage number; a field reference; a bundled/JDK reference ignor
 Bukkit class and an NMS class as explicit gaps (with the red score carried through); the JSON
 summary; and an unreadable archive refused with exit 1.
 
-## 6. What slices 1 and 2 do not have (the honest list)
+`converter-port` pins the generated manifest, the command/event stubs and their registration,
+the README and CMake project, the work diff's kinds and statuses, and deterministic output
+(the same JAR produces byte-identical files). It then **compiles the generated source against
+the real `src/pluginapi/plugin.h` with the engine's own compiler and `-Wall -Wextra -Werror`,
+and builds it through the generated `CMakeLists.txt`** — a scaffold that stops compiling or
+whose build file breaks fails the test instead of reaching a user. It also pins the refusals:
+a non-empty output directory (the existing file is left untouched), a JAR with no manifest
+(no directory is created), a file in the output path, a missing `--out` and a repeated one.
 
-- **No porter yet.** Slice 3 emits the scaffold. Nothing here writes source files.
-- **No method-body analysis.** References come from the constant pool, so a constant that is
-  present but never reached by live code still counts. That is conservative for a score and
-  cheap for a first pass.
+## 7. What slices 1–3 do not have (the honest list)
+
 - **No catalog.** There is no hosted "Verified" list, no score history and no crowd-sourced
-  results yet. The JSON output is the shape such a catalog would consume.
+  results yet. The port and map JSON are the shapes such a catalog would consume.
+- **No method-body analysis or decompilation.** References come from the constant pool, so a
+  constant that is present but never reached by live code still counts. That is conservative
+  for a score and cheap for a first pass.
+- **The scaffold is not a port.** Every command and event handler is empty; command behavior,
+  scheduling, storage, configuration layout and tab completion must be written by hand. The
+  porter does not attempt to translate Java.
+- **Only the six ABI events in §4 are wired.** A wider Bukkit event is an explicit gap, even
+  when a similar ABI event exists. `HandlerList`, priorities and `ignoreCancelled` are not
+  reproduced.
+- **Permissions are levels, not nodes.** A manifest permission has no generated equivalent;
+  `command_level`/`player_op_level` and manual checks are the only ABI 1 path.
 - **No shaded-library judgment.** A bundled library appears under "other references" and is
   ignored by the mapper; it does not lower the score.
 - **The table is not exhaustive.** An unmapped class or member is a gap with a generic note,
   not a claim that the call is impossible. Coverage measures the table's reach, not the
   engine's.
-- **Descriptors are not part of the key.** Two overloads with the same name share one entry in
-  slice 2; the report still prints the descriptor.
+- **Descriptors are not part of the mapper key.** Two overloads with the same name share one
+  entry in slice 2; the reports still print the descriptor, and the port diff appends it.
 - **The score is not a portability proof.** Green means "only the mapped surface is named",
   not "the plugin works". Only a compiled and tested port establishes that, which is what the
   catalog must publish.
+- **The scaffold compiles against the ABI; it is not loaded by a running server in CI.** The
+  plugin-loader test covers the host side with the checked-in greeter, not a generated port.
 
-## 7. Next slices
+## 8. Next slices
 
-1. **Porter:** emit a native project scaffold with the manifest's commands, permissions and
-   events stubbed, and a machine-readable diff of what a human must finish.
-2. **Catalog shell:** a versioned index of analyzed jars with score, tested API version and
-   port status — generated from this JSON, never hand-maintained.
-3. **Descriptor-aware mapping:** split overloads where behavior differs, and add a
+1. **Catalog shell:** a versioned index of analyzed jars with score, tested API version and
+   port status — generated from the map/port JSON, never hand-maintained.
+2. **Descriptor-aware mapping:** split overloads where behavior differs, and add a
    `--fail-under` gate so a catalog can refuse a regression rather than only report it.
+3. **Port completion:** a `--from-port` update mode that preserves a human's finished handlers
+   while regenerating the manifest and work diff, now that a scaffold exists to preserve.
