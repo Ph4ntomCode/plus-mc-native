@@ -355,6 +355,19 @@ enum pmc_player_result {
   PMC_PLAYER_REFUSED = -4
 };
 
+// The result of a config write (`config_set_string`, `config_set_int`,
+// `config_set_bool`). The values are stable ABI.
+enum pmc_config_result {
+  PMC_CONFIG_OK = 0,
+  // The key is empty, longer than 64 bytes, or carries a character outside
+  // [A-Za-z0-9_.-]; a string is null or contains a quote or newline; or a
+  // boolean is not 0/1.
+  PMC_CONFIG_INVALID = -1,
+  // The new `config.toml` could not be written. The old value and the old file
+  // are unchanged.
+  PMC_CONFIG_IO = -2
+};
+
 // The host table a plugin is given in `on_load`. Every function is safe to
 // call from the plugin's handlers.
 typedef struct pmc_host_api {
@@ -547,9 +560,11 @@ typedef struct pmc_host_api {
 
   // ---- plugin config (ABI 1, appended) ------------------------------------
   // Values from `<data_dir>/config.toml`, a flat `key = value` file the host
-  // reads once before `on_load`. Keys are case-sensitive. `config_string`
-  // answers a quoted string, or NULL when the key is absent or is not a
-  // string; the pointer is owned by the host and valid until unload.
+  // reads before `on_load`; the appended writers below change the live values
+  // and rewrite that file. Keys are case-sensitive. `config_string` answers a
+  // quoted string, or NULL when the key is absent or is not a string; the
+  // pointer is owned by the host and stays valid until unload, including
+  // across a later write of the same key.
   const char* (*config_string)(void* host, const char* key);
   // An integer value, or `fallback` when the key is absent or has another type.
   int64_t (*config_int)(void* host, const char* key, int64_t fallback);
@@ -666,6 +681,21 @@ typedef struct pmc_host_api {
   // too-small struct, and `PMC_ENTITY_UNSUPPORTED` when the host has no engine
   // behind it.
   int (*entity_find)(void* host, const char* name, pmc_entity* out);
+
+  // ---- plugin config writes (ABI 1, appended) -----------------------------
+  // Set one key and persist the whole flat config to `<data_dir>/config.toml`.
+  // Keys are 1..64 bytes of [A-Za-z0-9_.-]; a string must not contain a quote
+  // or a newline, and a boolean is 0/1. Writing a key that already exists
+  // changes its type. The live value is visible to the getters immediately;
+  // the file is replaced atomically after a successful write, so a refused
+  // call changes neither memory nor disk. Only a plugin's own callback may
+  // write (the owner is the running plugin), and writes are serialized per
+  // plugin. The rewritten file keeps every value, sorted by key; comments and
+  // the operator's formatting are not preserved. Returns `enum
+  // pmc_config_result`.
+  int (*config_set_string)(void* host, const char* key, const char* value);
+  int (*config_set_int)(void* host, const char* key, int64_t value);
+  int (*config_set_bool)(void* host, const char* key, int value);
 } pmc_host_api;
 
 // What a plugin exports. Fill this in and export `pmc_plugin_entry`; the host

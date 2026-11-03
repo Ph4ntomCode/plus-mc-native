@@ -368,6 +368,18 @@
       {
         "name": "entity_find",
         "decl": "int(*entity_find)(void*host,const char*name,pmc_entity*out)"
+      },
+      {
+        "name": "config_set_string",
+        "decl": "int(*config_set_string)(void*host,const char*key,const char*value)"
+      },
+      {
+        "name": "config_set_int",
+        "decl": "int(*config_set_int)(void*host,const char*key,int64_t value)"
+      },
+      {
+        "name": "config_set_bool",
+        "decl": "int(*config_set_bool)(void*host,const char*key,int value)"
       }
     ],
     "pmc_plugin": [
@@ -474,6 +486,11 @@
       "PMC_PLAYER_UNSUPPORTED": -2,
       "PMC_PLAYER_INVALID": -3,
       "PMC_PLAYER_REFUSED": -4
+    },
+    "pmc_config_result": {
+      "PMC_CONFIG_OK": 0,
+      "PMC_CONFIG_INVALID": -1,
+      "PMC_CONFIG_IO": -2
     }
   }
 }

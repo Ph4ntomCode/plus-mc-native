@@ -545,7 +545,7 @@ def main():
         # --- A-F. load, chat, command, accessors, scheduler, unload ----------
         proc, port = start(binary, data_root, ["--plugins", plugins_dir], log_path, env)
         try:
-            wait_for_log(log_path, "plugins: loaded greeter 1.12.0 (24 commands, 9 listeners)")
+            wait_for_log(log_path, "plugins: loaded greeter 1.13.0 (25 commands, 9 listeners)")
             wait_for_log(log_path, "plugins: enabled greeter")
             wait_for_log(log_path, "[greeter] enabled")
             wait_for_log(log_path, "[greeter] server started on plusmc")
@@ -583,6 +583,48 @@ def main():
             assert any("Hello, Bob! (from the greeter example plugin)" in line for line in lines), \
                 f"/greet reply missing: {lines}"
             print("[C] /greet reached the plugin's command with its argument", flush=True)
+
+            # C2. the config writers: one call per type, then the getters read
+            # the live values back, a key changes type, an invalid key is
+            # refused, and the file the host rewrote carries every value.
+            bot.send_chat("/config greeting saved-by-config")
+            lines = chats(drain(bot))
+            assert "(config) set greeting" in lines, f"/config set greeting: {lines}"
+            bot.send_chat("/config heartbeat_ticks 5")
+            assert "(config) set heartbeat_ticks" in chats(drain(bot))
+            bot.send_chat("/config debug true")
+            assert "(config) set debug" in chats(drain(bot))
+
+            bot.send_chat("/config greeting")
+            lines = chats(drain(bot))
+            assert '(config) greeting = "saved-by-config"' in lines, \
+                f"/config read back the string: {lines}"
+            bot.send_chat("/config heartbeat_ticks")
+            lines = chats(drain(bot))
+            assert "(config) heartbeat_ticks = 5" in lines, \
+                f"/config read back the integer: {lines}"
+            bot.send_chat("/config debug")
+            lines = chats(drain(bot))
+            assert "(config) debug = true" in lines, f"/config read back the boolean: {lines}"
+
+            # A write replaces both the value and its type. The reader then
+            # answers with the string form; the next write puts the integer back
+            # for the restart assertion below.
+            bot.send_chat("/config heartbeat_ticks fast")
+            assert "(config) set heartbeat_ticks" in chats(drain(bot))
+            bot.send_chat("/config heartbeat_ticks")
+            lines = chats(drain(bot))
+            assert '(config) heartbeat_ticks = "fast"' in lines, \
+                f"a config write did not change the key's type: {lines}"
+            bot.send_chat("/config heartbeat_ticks 5")
+            assert "(config) set heartbeat_ticks" in chats(drain(bot))
+
+            bot.send_chat("/config bad/key value")
+            lines = chats(drain(bot))
+            assert "(config) refused bad/key (code -1)" in lines, \
+                f"an invalid config key was not refused: {lines}"
+            print("[C2] the config writers set every type and the getters read them back",
+                  flush=True)
 
             # D. the read-only accessors: a player snapshot plus the block and
             # biome at the player's feet. The line's shape is the assertion —
@@ -1776,6 +1818,26 @@ def main():
         assert "plugins: disabled greeter" in log, "the host did not log the disable"
         assert "plugins: unloaded greeter" in log, "the library was not unloaded"
         print("[F] stop fired the event, disable and unload, and exited 0", flush=True)
+
+        # C3. persistence: the writers replaced the plugin's config.toml, and a
+        # second boot with the same data directory reads the values back. This
+        # is the half a same-process getter cannot prove.
+        saved_path = os.path.join(plugins_dir, "greeter", "data", "config.toml")
+        with open(saved_path, "r", encoding="utf-8") as fh:
+            saved = fh.read()
+        assert 'greeting = "saved-by-config"' in saved, f"written string missing: {saved}"
+        assert "heartbeat_ticks = 5" in saved, f"written integer missing: {saved}"
+        assert "debug = true" in saved, f"written boolean missing: {saved}"
+        reload_log = os.path.join(root, "reload.log")
+        proc, port = start(binary, data_root, ["--plugins", plugins_dir], reload_log, env)
+        try:
+            wait_for_log(
+                reload_log,
+                "[greeter] config: greeting=saved-by-config heartbeat_ticks=5 debug=1")
+        finally:
+            code, log = stop(proc, reload_log)
+        assert code == 0, f"the restart that re-read the config did not stop cleanly: {log[-800:]}"
+        print("[C3] the written config survived a restart", flush=True)
 
         # --- F. one broken plugin is skipped, not fatal ----------------------
         bad_root = tempfile.mkdtemp(prefix="plusmc-plugin-badabi-")

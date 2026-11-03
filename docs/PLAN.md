@@ -1048,7 +1048,7 @@ player are queued, despawn is a discard and cannot remove a player, join/leave
 are non-cancelable notifications, block events cover player block-item
 placements and completed digs rather than explosions, item use covers buckets
 and flint and steel rather than the unmodelled use-on items,tracking re-pairs on the next tick, dependency names carry no version ranges,
-config is flat/read-only, async work has one worker and no timeout,permissions are operator levels only, no runtime unload, ABI 1 is machine-checked
+config is flat with runtime writes, async work has one worker and no timeout,permissions are operator levels only, no runtime unload, ABI 1 is machine-checked
 promise until a second engine version loads a first-version plugin) are written
 in `docs/PLUGIN_API.md`. Slice 15 appended the **entity-death event**:
 `PMC_EVENT_ENTITY_DEATH` fires once per mob death, after kill credit, loot and
@@ -1084,7 +1084,14 @@ snapshot `entity_get` returns. The example's `/find` exercises it, and
 `ctest -R plugin-load` resolves a player case-insensitively, a cow by both
 names and refuses an absent name. The same test now proves slice 17's
 messaging across two real connections: a direct line reaches the second
-client, and a broadcast reaches both with a count of two.
+client, and a broadcast reaches both with a count of two. Slice 20 appended the
+**config writers**: `config_set_string`, `config_set_int` and `config_set_bool`
+update the live flat config and rewrite `<data_dir>/config.toml` atomically,
+with the same key/value rules as the reader. The example's
+`/config <key> [value]` reads and writes all three types, and
+`ctest -R plugin-load` round-trips them, changes a key's type, refuses an
+invalid key, checks the rewritten file and restarts the server to prove the
+values are re-read.
 
 **Phase 7 started — the +MC Converter analyzer.** §9.3's first slice is
 `plusmc-convert analyze <plugin.jar> [--json]`: a decompile-free scan that reads

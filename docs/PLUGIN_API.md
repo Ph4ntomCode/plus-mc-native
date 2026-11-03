@@ -1,4 +1,4 @@
-# The native plugin API (Phase 6, slices 1-19)
+# The native plugin API (Phase 6, slices 1-20)
 
 `docs/PLAN.md` §9.2 puts the native C++ plugin API first in the plugin strategy:
 a stable, versioned **C ABI** with a C++ header wrapper, so a plugin binary is
@@ -47,7 +47,7 @@ down.
 The startup log names the trade:
 
 ```
-plugins: loaded greeter 1.12.0 (24 commands, 9 listeners) from .../greeter.dylib
+plugins: loaded greeter 1.13.0 (25 commands, 9 listeners) from .../greeter.dylib
 plugins: enabled greeter
 plugins: [greeter] data dir: .../greeter/data
 plugins: [greeter] config: greeting=(default) heartbeat_ticks=20 debug=0
@@ -64,7 +64,7 @@ needs no parser dependency. Required: `name`, `version`, `library`. Optional:
 
 ```toml
 name = "greeter"
-version = "1.12.0"
+version = "1.13.0"
 api = 1
 library = "greeter"          # resolved in this directory, with .dylib/.so/.dll added
 entry = "pmc_plugin_entry"
@@ -118,9 +118,10 @@ debug = true
 `config_string(host, key)` answers a string value or NULL; `config_int(host,
 key, fallback)` and `config_bool(host, key, fallback)` answer the typed value or
 the fallback when the key is absent or has a different type. Keys are
-case-sensitive, and the host never writes the file: a plugin that wants to
-persist a setting opens it through `data_dir` itself, and a change made while
-the server runs is picked up on the next start.
+case-sensitive. The appended `config_set_string` / `config_set_int` /
+`config_set_bool` writers update the live value and rewrite the file atomically
+(see "Config writes" below); without them the file is read at load and a change
+made while the server runs is picked up on the next start.
 
 ## Async work
 
@@ -203,7 +204,9 @@ command using that prefix alone.
   the host and valid until unload; NULL outside a plugin callback.
 - `config_string(host, key)`, `config_int(host, key, fallback)` and
   `config_bool(host, key, fallback)` — typed reads of `<data_dir>/config.toml`,
-  loaded once before `on_load`. See "Plugin config" above.
+  loaded before `on_load`. The appended `config_set_string` / `config_set_int`
+  / `config_set_bool` write one value and persist the whole file; see "Config
+  writes" below.
 - `schedule_async(host, fn, data)` — queue one callback on the host's worker
   thread; returns an id usable with `cancel`, or 0 while unloading. See "Async
   work" above.
@@ -661,6 +664,37 @@ The example's `/find <name>` prints the id, type and position that came back;
 `tests/plugin_test.py` resolves the player case-insensitively, a summoned cow by
 both display and registry name, and refuses a name nobody has.
 
+### Config writes (slice 20, appended)
+
+Three entries make the flat config writable at runtime:
+
+- `config_set_string(host, key, value)`, `config_set_int(host, key, value)` and
+  `config_set_bool(host, key, value)` update one live value and rewrite
+  `<data_dir>/config.toml` as a whole. The write is serialized per plugin and
+  the file is replaced atomically (temporary + rename), so two handler threads
+  cannot interleave a read-modify-write and a failed write leaves both memory
+  and disk unchanged.
+- A key is 1..64 bytes of `[A-Za-z0-9_.-]`. Writing a key that already exists
+  replaces its value and may change its type, so `heartbeat_ticks = 7` can
+  become a string. The getters see the new value immediately; the host does not
+  re-read the file until the next start.
+- The whole file is rewritten sorted by key. Comments and the operator's
+  ordering are not preserved; the values are. A `config_string` pointer received
+  before a write stays valid until unload, because replaced strings are kept
+  until then.
+
+Returns `PMC_CONFIG_OK` (0), `PMC_CONFIG_INVALID` (-1) for a bad key, a string
+with a quote or newline, or a boolean outside 0/1, and `PMC_CONFIG_IO` (-2) when
+the file cannot be written. Only a plugin's own callback may write, exactly
+like the getters: the owner is the running plugin, so the directory and the
+live map are unambiguous.
+
+The example's `/config <key> [value]` prints a typed value with one argument and
+writes it with two (`true`/`false` → boolean, a full integer → integer,
+anything else → string). `tests/plugin_test.py` writes all three types, changes
+a key's type, round-trips the getters, refuses an invalid key, checks the
+rewritten file, and restarts the server to prove the values were re-read.
+
 ## Threading and safety
 
 This is the part a plugin cannot discover by itself, so it is stated in the
@@ -709,10 +743,11 @@ and a default-visibility attribute on GCC/clang, so the platform loader finds
 The example (`examples/greeter/greeter.cpp`) shows the whole shape:
 it registers a chat listener that replies and cancels, `/greet`, `/whereami`
 (the read accessors), `/pillar` (the writer), `/entities` (the listing),
-`/entget` (the by-id lookup), `/invget`+`/invset` (the inventory),
+`/entget` (the by-id lookup), `/find` (the by-name lookup),
+`/invget`+`/invset` (the inventory),
 `/entdmg`+`/enttp`+`/entdespawn` (the entity writes), `/blockguard` (the block
 policy), `/itemguard` (the item-use policy), `/dm`+`/broadcast`+`/online` (the
-messaging), `/opcmd` (a level-3 command),
+messaging), `/config` (the config reads and writes), `/opcmd` (a level-3 command),
 a server-start logger, a repeating heartbeat whose interval comes from
 `heartbeat_ticks`, a join greeting from `greeting`, and one async task that
 sleeps to prove it runs off the tick thread; `debug` is logged on enable
@@ -808,11 +843,13 @@ procedure, is in `docs/PLUGIN_ABI_POLICY.md`.
   The engine's existing all-commands gate still makes every command
   operator-only when `ops.json` is non-empty. A listed operator with no `level`
   in the file uses `server.properties`' `op-permission-level`.
-- **Config is flat and read-only.** `config.toml` is one level of quoted
-  strings, integers and booleans: no tables, arrays, nested keys or defaults
-  file, and the host never writes it. A changed setting is read on the next
-  start; a plugin that wants live settings or persistence writes its own file
-  through `data_dir`.
+- **Config is flat, and writes rewrite it.** `config.toml` is one level of
+  quoted strings, integers and booleans: no tables, arrays, nested keys or
+  defaults file. The writers rewrite the whole file sorted by key, so comments
+  and the operator's formatting are lost; keys are 1..64 bytes of
+  `[A-Za-z0-9_.-]`. A changed setting is visible to the getters immediately,
+  but no code re-reads the file until the next start, so a plugin that wants
+  live settings must use the getters rather than cache them.
 - **Async work is one worker and a FIFO queue.** There is no pool, priority,
   delay or repeat; use the tick scheduler for timed work and this only for
   blocking work. Shutdown waits for a running callback with no timeout, so a

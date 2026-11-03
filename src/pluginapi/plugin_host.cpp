@@ -23,6 +23,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -74,7 +75,9 @@ using LibrarySymbol = void*;
 // converting a string to zero.
 struct ConfigValue {
   enum class Type { kString, kInteger, kBoolean } type = Type::kString;
-  std::string text;
+  // Shared, and never freed while the plugin is loaded: a pointer a plugin got
+  // from `config_string` must stay valid across a later write of that key.
+  std::shared_ptr<const std::string> text;
   long long integer = 0;
   bool boolean = false;
 };
@@ -104,8 +107,13 @@ struct LoadedPlugin {
   void* data = nullptr;
   // `<plugin directory>/data`, absolute and created before on_load runs.
   std::string data_dir;
-  // `<data_dir>/config.toml`, read before on_load.
+  // `<data_dir>/config.toml`, read before on_load and rewritten by the config
+  // writers. Every handler thread may read or write it, so the map is behind
+  // `config_mutex`; `retired_config_strings` keeps replaced strings alive until
+  // unload so a pointer already handed to the plugin never dangles.
   ConfigValues config;
+  std::mutex config_mutex;
+  std::vector<std::shared_ptr<const std::string>> retired_config_strings;
   bool enabled = false;
   bool disabled = false;
 };
@@ -308,7 +316,7 @@ bool read_config(const std::filesystem::path& path, ConfigValues* out, std::stri
     if (value.size() >= 2 && ((value.front() == '"' && value.back() == '"') ||
                               (value.front() == '\'' && value.back() == '\''))) {
       entry.type = ConfigValue::Type::kString;
-      entry.text = value.substr(1, value.size() - 2);
+      entry.text = std::make_shared<const std::string>(value.substr(1, value.size() - 2));
     } else if (value == "true" || value == "false") {
       entry.type = ConfigValue::Type::kBoolean;
       entry.boolean = value == "true";
@@ -328,6 +336,86 @@ bool read_config(const std::filesystem::path& path, ConfigValues* out, std::stri
       *error = path.string() + ":" + std::to_string(number) + ": duplicate key '" + key + "'";
       return false;
     }
+  }
+  return true;
+}
+
+// A key the host will write: non-empty, at most 64 bytes, and only characters
+// that cannot break the flat `key = value` file.
+bool config_key_ok(const char* key) {
+  if (key == nullptr)
+    return false;
+  const std::size_t size = std::strlen(key);
+  if (size == 0 || size > 64)
+    return false;
+  for (std::size_t i = 0; i < size; ++i) {
+    const unsigned char c = static_cast<unsigned char>(key[i]);
+    if (!(std::isalnum(c) != 0 || c == '_' || c == '-' || c == '.'))
+      return false;
+  }
+  return true;
+}
+
+std::string config_value_text(const ConfigValue& value) {
+  switch (value.type) {
+  case ConfigValue::Type::kString:
+    return "\"" + (value.text != nullptr ? *value.text : std::string()) + "\"";
+  case ConfigValue::Type::kInteger:
+    return std::to_string(value.integer);
+  case ConfigValue::Type::kBoolean:
+    return value.boolean ? "true" : "false";
+  }
+  return {};
+}
+
+// Rewrites the whole flat file, sorted by key so the bytes are deterministic,
+// then replaces the old file with one rename. Comments and the operator's
+// formatting are not preserved; the values are.
+bool write_config(const std::filesystem::path& path, const ConfigValues& values,
+                  std::string* error) {
+  std::vector<const std::pair<const std::string, ConfigValue>*> entries;
+  entries.reserve(values.size());
+  for (const auto& entry : values)
+    entries.push_back(&entry);
+  std::sort(entries.begin(), entries.end(),
+            [](const auto* a, const auto* b) { return a->first < b->first; });
+
+  const std::filesystem::path temporary = path.string() + ".tmp";
+  {
+    std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
+    if (!out) {
+      *error = "cannot open " + temporary.string() + " for writing";
+      return false;
+    }
+    out << "# +MC plugin config; rewritten by config_set_* (comments are lost).\n";
+    for (const auto* entry : entries) {
+      out << entry->first << " = " << config_value_text(entry->second) << "\n";
+      if (!out) {
+        *error = "cannot write " + temporary.string();
+        return false;
+      }
+    }
+    out.flush();
+    if (!out) {
+      *error = "cannot write " + temporary.string();
+      return false;
+    }
+  }
+  std::error_code ec;
+  std::filesystem::rename(temporary, path, ec);
+  if (ec) {
+    // Windows does not replace an existing destination; POSIX does. Retry the
+    // way the world's saves do, so one code path works on both.
+    std::error_code ignored;
+    std::filesystem::remove(path, ignored);
+    ec.clear();
+    std::filesystem::rename(temporary, path, ec);
+  }
+  if (ec) {
+    std::error_code ignored;
+    std::filesystem::remove(temporary, ignored);
+    *error = "cannot replace " + path.string() + ": " + ec.message();
+    return false;
   }
   return true;
 }
@@ -473,8 +561,9 @@ mc::log::Level log_level(int level) {
   }
 }
 
-// The plugin whose callback is running on this thread, for log attribution.
-thread_local const LoadedPlugin* tls_current = nullptr;
+// The plugin whose callback is running on this thread, for log attribution and
+// for the config writers that update its live values.
+thread_local LoadedPlugin* tls_current = nullptr;
 
 // Saves and restores `tls_current` across a callback. A handler can make the
 // host dispatch a nested event (a command that resolves a death, for example),
@@ -482,8 +571,8 @@ thread_local const LoadedPlugin* tls_current = nullptr;
 // when it returns — otherwise the rest of the outer handler logs as "[plugin]"
 // and `schedule_async` loses its owner.
 struct ScopedCurrent {
-  const LoadedPlugin* previous;
-  explicit ScopedCurrent(const LoadedPlugin* plugin) : previous(tls_current) {
+  LoadedPlugin* previous;
+  explicit ScopedCurrent(LoadedPlugin* plugin) : previous(tls_current) {
     tls_current = plugin;
   }
   ~ScopedCurrent() {
@@ -492,6 +581,38 @@ struct ScopedCurrent {
   ScopedCurrent(const ScopedCurrent&) = delete;
   ScopedCurrent& operator=(const ScopedCurrent&) = delete;
 };
+
+// Shared implementation of the three setters. The caller is the plugin whose
+// callback is running (`tls_current`), exactly like the getters. The write is
+// serialized per plugin and updates memory only after the file replacement
+// succeeded, so a failed call changes neither.
+int set_config_value(const char* key, ConfigValue value) {
+  LoadedPlugin* owner = tls_current;
+  if (owner == nullptr || !config_key_ok(key))
+    return PMC_CONFIG_INVALID;
+  std::lock_guard<std::mutex> lock(owner->config_mutex);
+  ConfigValue previous;
+  bool had_previous = false;
+  const auto found = owner->config.find(key);
+  if (found != owner->config.end()) {
+    previous = found->second;
+    had_previous = true;
+  }
+  owner->config[key] = std::move(value);
+  std::string why;
+  const std::filesystem::path path = std::filesystem::path(owner->data_dir) / "config.toml";
+  if (!write_config(path, owner->config, &why)) {
+    if (had_previous)
+      owner->config[key] = std::move(previous);
+    else
+      owner->config.erase(key);
+    mc::log::error("plugins: ", owner->name, ": ", why);
+    return PMC_CONFIG_IO;
+  }
+  if (had_previous && previous.text != nullptr)
+    owner->retired_config_strings.push_back(std::move(previous.text));
+  return PMC_CONFIG_OK;
+}
 
 } // namespace
 
@@ -996,16 +1117,19 @@ const char* api_config_string(void* host, const char* key) {
   (void)host;
   if (tls_current == nullptr || key == nullptr)
     return nullptr;
+  std::lock_guard<std::mutex> lock(tls_current->config_mutex);
   const auto found = tls_current->config.find(key);
-  if (found == tls_current->config.end() || found->second.type != ConfigValue::Type::kString)
+  if (found == tls_current->config.end() || found->second.type != ConfigValue::Type::kString ||
+      found->second.text == nullptr)
     return nullptr;
-  return found->second.text.c_str();
+  return found->second.text->c_str();
 }
 
 int64_t api_config_int(void* host, const char* key, int64_t fallback) {
   (void)host;
   if (tls_current == nullptr || key == nullptr)
     return fallback;
+  std::lock_guard<std::mutex> lock(tls_current->config_mutex);
   const auto found = tls_current->config.find(key);
   if (found == tls_current->config.end() || found->second.type != ConfigValue::Type::kInteger)
     return fallback;
@@ -1016,10 +1140,42 @@ int api_config_bool(void* host, const char* key, int fallback) {
   (void)host;
   if (tls_current == nullptr || key == nullptr)
     return fallback;
+  std::lock_guard<std::mutex> lock(tls_current->config_mutex);
   const auto found = tls_current->config.find(key);
   if (found == tls_current->config.end() || found->second.type != ConfigValue::Type::kBoolean)
     return fallback;
   return found->second.boolean ? 1 : 0;
+}
+
+int api_config_set_string(void* host, const char* key, const char* value) {
+  (void)host;
+  if (value == nullptr)
+    return PMC_CONFIG_INVALID;
+  std::string text(value);
+  if (text.find_first_of("\"\n\r") != std::string::npos)
+    return PMC_CONFIG_INVALID;
+  ConfigValue entry;
+  entry.type = ConfigValue::Type::kString;
+  entry.text = std::make_shared<const std::string>(std::move(text));
+  return set_config_value(key, std::move(entry));
+}
+
+int api_config_set_int(void* host, const char* key, int64_t value) {
+  (void)host;
+  ConfigValue entry;
+  entry.type = ConfigValue::Type::kInteger;
+  entry.integer = static_cast<long long>(value);
+  return set_config_value(key, std::move(entry));
+}
+
+int api_config_set_bool(void* host, const char* key, int value) {
+  (void)host;
+  if (value != 0 && value != 1)
+    return PMC_CONFIG_INVALID;
+  ConfigValue entry;
+  entry.type = ConfigValue::Type::kBoolean;
+  entry.boolean = value != 0;
+  return set_config_value(key, std::move(entry));
 }
 
 int api_player_get(void* host, const char* name, pmc_player* out) {
@@ -1691,6 +1847,9 @@ Host::Host() : impl_(new Impl()) {
   impl_->api.config_string = &api_config_string;
   impl_->api.config_int = &api_config_int;
   impl_->api.config_bool = &api_config_bool;
+  impl_->api.config_set_string = &api_config_set_string;
+  impl_->api.config_set_int = &api_config_set_int;
+  impl_->api.config_set_bool = &api_config_set_bool;
   impl_->api.schedule_async = &api_schedule_async;
   impl_->api.command_level = &api_command_level;
   impl_->api.player_op_level = &api_player_op_level;

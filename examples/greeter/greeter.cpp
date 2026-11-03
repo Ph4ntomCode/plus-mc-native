@@ -11,9 +11,11 @@
 #include <cerrno>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <string>
@@ -26,7 +28,8 @@ namespace {
 struct Greeter {
   const pmc_host_api* api = nullptr;
   uint64_t heartbeat = 0;
-  // Read once from `<data_dir>/config.toml` before the listeners register.
+  // Read before the listeners register; `/config` reads and rewrites the live
+  // values through the appended config writers.
   std::string greeting;
   uint32_t heartbeat_ticks = 20;
   bool debug = false;
@@ -178,6 +181,81 @@ void on_deaths_command(void* data, pmc_command* command) {
   }
   if (command->reply != nullptr)
     greeter.api->reply(greeter.api->host, command->reply, line.c_str());
+}
+
+// /config <key> [value] — the flat config file. One argument prints the typed
+// live value; two write one key and persist the whole file. A value that is
+// exactly `true`/`false` is a boolean, a full base-10 integer is an integer,
+// and anything else is a string, so the command needs no type argument.
+void on_config_command(void* data, pmc_command* command) {
+  auto& greeter = *static_cast<Greeter*>(data);
+  auto reply = [&](const std::string& line) {
+    if (command->reply != nullptr && greeter.api->reply != nullptr)
+      greeter.api->reply(greeter.api->host, command->reply, line.c_str());
+  };
+  if (command->argc < 2 || command->argc > 3) {
+    reply("(config) usage: /config <key> [value]");
+    return;
+  }
+  const std::string key = command->argv[1];
+  if (command->argc == 2) {
+    if (greeter.api->config_string != nullptr) {
+      const char* text = greeter.api->config_string(greeter.api->host, key.c_str());
+      if (text != nullptr) {
+        reply("(config) " + key + " = \"" + text + "\"");
+        return;
+      }
+    }
+    if (greeter.api->config_int != nullptr) {
+      const int64_t value = greeter.api->config_int(greeter.api->host, key.c_str(),
+                                                    std::numeric_limits<int64_t>::min());
+      if (value != std::numeric_limits<int64_t>::min()) {
+        reply("(config) " + key + " = " + std::to_string(value));
+        return;
+      }
+    }
+    if (greeter.api->config_bool != nullptr) {
+      const int value = greeter.api->config_bool(greeter.api->host, key.c_str(), -1);
+      if (value == 0 || value == 1) {
+        reply("(config) " + key + " = " + (value != 0 ? "true" : "false"));
+        return;
+      }
+    }
+    reply("(config) " + key + " is unset");
+    return;
+  }
+
+  const std::string value = command->argv[2];
+  int code = PMC_CONFIG_INVALID;
+  if (value == "true" || value == "false") {
+    if (greeter.api->config_set_bool == nullptr) {
+      reply("(config) this host cannot write its config");
+      return;
+    }
+    code = greeter.api->config_set_bool(greeter.api->host, key.c_str(), value == "true" ? 1 : 0);
+  } else {
+    char* end = nullptr;
+    errno = 0;
+    const long long number = std::strtoll(value.c_str(), &end, 10);
+    if (end != value.c_str() && *end == '\0' && errno != ERANGE) {
+      if (greeter.api->config_set_int == nullptr) {
+        reply("(config) this host cannot write its config");
+        return;
+      }
+      code =
+          greeter.api->config_set_int(greeter.api->host, key.c_str(), static_cast<int64_t>(number));
+    } else {
+      if (greeter.api->config_set_string == nullptr) {
+        reply("(config) this host cannot write its config");
+        return;
+      }
+      code = greeter.api->config_set_string(greeter.api->host, key.c_str(), value.c_str());
+    }
+  }
+  if (code == PMC_CONFIG_OK)
+    reply("(config) set " + key);
+  else
+    reply("(config) refused " + key + " (code " + std::to_string(code) + ")");
 }
 
 // /worldclock — the world clock and weather accessors. Reading both in one
@@ -1198,6 +1276,8 @@ int plugin_load(const pmc_host_api* api, void** plugin_data) {
       api->command(api->host, "broadcast", "/broadcast <message>", &on_broadcast_command,
                    greeter) != 0 ||
       api->command(api->host, "online", "/online", &on_online_command, greeter) != 0 ||
+      api->command(api->host, "config", "/config <key> [value]", &on_config_command, greeter) !=
+          0 ||
       api->command(api->host, "find", "/find <name>", &on_find_command, greeter) != 0 ||
       api->command(api->host, "setgm", "/setgm <player> <mode>", &on_setgm_command, greeter) != 0 ||
       api->command(api->host, "heal", "/heal <player> [health]", &on_heal_command, greeter) != 0 ||
@@ -1254,13 +1334,13 @@ const pmc_plugin kPlugin = {
     sizeof(pmc_plugin),
     PMC_PLUGIN_ABI_VERSION,
     "greeter",
-    "1.12.0",
+    "1.13.0",
     "+MC",
     "Example plugin: filters chat, welcomes joins, logs leaves, answers /greet, /whereami, "
     "/pillar, /entities, /entget, /find, /invget, /invset, /entdmg, /enttp, /entdespawn, "
     "/blockguard, /itemguard, /worldclock, /setworldtime, /setweather, /dm, /broadcast, "
-    "/online, /setgm, /heal and /feed, logs a heartbeat, reads "
-    "greeting/heartbeat_ticks/debug from its config.toml, "
+    "/online, /config, /setgm, /heal and /feed, logs a heartbeat, reads and writes "
+    "greeting/heartbeat_ticks/debug in its config.toml, "
     "and runs one async task at enable.",
     &plugin_load,
     &plugin_enable,
