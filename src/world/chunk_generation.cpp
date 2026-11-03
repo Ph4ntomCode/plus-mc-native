@@ -105,12 +105,14 @@ void ChunkGeneration::request_one(int cx, int cz) {
 
 void ChunkGeneration::discard_pending() {
   std::lock_guard<std::mutex> lock(mu_);
-  // `known_` goes with the queue: it is the "queued or in flight" set, and a
-  // coordinate left in it would make the next request for that column a no-op
-  // even though nothing is building it. A worker still inside a discarded job
-  // erases its own key when it finishes; clearing it twice is harmless.
+  // Only the queued keys leave `known_`. A worker that has already popped its
+  // job is no longer in `queue_` but is still building that column; dropping its
+  // key would let the next request queue the same coordinate again, undoing the
+  // one-build-per-column guarantee this class exists for. The worker erases its
+  // own key when the build finishes, so the set stays exact.
+  for (const auto& job : queue_)
+    known_.erase(column_key(job.first, job.second));
   queue_.clear();
-  known_.clear();
 }
 
 bool ChunkGeneration::stored(int cx, int cz) const {

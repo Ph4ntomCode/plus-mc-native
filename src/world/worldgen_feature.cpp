@@ -167,8 +167,10 @@ bool is_fluid_name(std::string_view name) {
 bool is_replaceable_by_trees_name(std::string_view name) {
   if (is_air_name(name))
     return true;
+  // Every vanilla leaf id ends in `_leaves` (oak through pale_oak), which is the
+  // whole `#minecraft:leaves` entry the tag pulls in.
   if (name.size() > 7 && name.substr(name.size() - 7) == "_leaves")
-    return true; // TODO(experiment): vanilla's #replaceable_by_trees names #minecraft:leaves
+    return true;
   static constexpr const char* kPlants[] = {
       "minecraft:short_grass", "minecraft:tall_grass",
       "minecraft:fern",        "minecraft:large_fern",

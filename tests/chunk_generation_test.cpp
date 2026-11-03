@@ -13,7 +13,10 @@
 //      the pool exists to remove;
 //   4. **shutdown joins without draining**: the destructor lets the columns a
 //      worker is already inside finish, discards whatever was still queued, and
-//      returns — a stop costs one column's time, not the backlog's.
+//      returns — a stop costs one column's time, not the backlog's;
+//   5. **discarding keeps in-flight work known**: an idle-server discard clears
+//      the queue, but a column a worker is already building stays deduped, so a
+//      join in that window cannot start a second build of it.
 //
 // The world is a fake store rather than `MemoryWorld`: this test is about the
 // pool's bookkeeping, and the store's own build cost belongs to the worldgen
@@ -62,6 +65,11 @@ public:
   // Builds a worker has entered (before the delay), which is how the shutdown
   // test puts one *in flight* instead of racing the destructor against a wake.
   std::atomic<int> started{0};
+  // A test can hold the first build at its start, then exercise the pool's
+  // bookkeeping while exactly one column is in flight. Released explicitly so
+  // the duplicate-build window is not a race.
+  std::atomic<bool> hold{false};
+  std::atomic<bool> release{false};
 
   std::optional<Chunk> load_chunk(int /*cx*/, int /*cz*/) const override {
     return std::nullopt;
@@ -78,6 +86,8 @@ public:
 
   void ensure_chunk_stored(int cx, int cz) override {
     started.fetch_add(1, std::memory_order_relaxed);
+    while (hold.load(std::memory_order_relaxed) && !release.load(std::memory_order_relaxed))
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
     if (delay_ms_ > 0)
       std::this_thread::sleep_for(std::chrono::milliseconds(delay_ms_));
     std::lock_guard<std::mutex> lock(mu_);
@@ -239,7 +249,31 @@ void check_full_queue_drops() {
   CHECK(static_cast<uint64_t>(world.builds()) == stats.requested);
 }
 
-// ---- 4. shutdown joins -----------------------------------------------------
+// ---- 4. discard keeps an in-flight column known ---------------------------
+
+void check_discard_keeps_in_flight_known() {
+  FakeWorld world(0);
+  world.hold = true;
+  ChunkGeneration::Options options;
+  options.threads = 1;
+  ChunkGeneration pool(world, options);
+  pool.request(700, 700);
+  CHECK(wait_until([&] { return world.started.load() >= 1; }, 2000));
+
+  // The one worker is inside (700, 700); the other eight jobs are queued. A
+  // discard gives the queue back, but the in-flight column must stay known.
+  pool.discard_pending();
+  pool.request(700, 700);
+  CHECK(pool.pending() == 8);
+  CHECK(pool.stats().requested == 17); // 9 first asks + the 8 requeued columns
+
+  world.release = true;
+  CHECK(wait_until([&] { return pool.ring_stored(700, 700); }, 5000));
+  CHECK(world.builds() == 9);
+  CHECK(world.builds_for(700, 700) == 1);
+}
+
+// ---- 5. shutdown joins -----------------------------------------------------
 
 void check_shutdown_joins() {
   FakeWorld world(200);
@@ -262,7 +296,7 @@ void check_shutdown_joins() {
   CHECK(world.builds() <= 9);
 }
 
-// ---- 5. the shutdown line --------------------------------------------------
+// ---- 6. the shutdown line --------------------------------------------------
 
 void check_report() {
   FakeWorld world(0);
@@ -282,7 +316,7 @@ void check_report() {
   CHECK(line.find("0 queued") != std::string::npos);
 }
 
-// ---- 6. the thread count clamps --------------------------------------------
+// ---- 7. the thread count clamps --------------------------------------------
 
 void check_zero_threads_clamps() {
   FakeWorld world(0);
@@ -302,6 +336,7 @@ int main() {
   check_request_builds_the_ring();
   check_duplicate_asks_are_cheap();
   check_full_queue_drops();
+  check_discard_keeps_in_flight_known();
   check_shutdown_joins();
   check_report();
   check_zero_threads_clamps();

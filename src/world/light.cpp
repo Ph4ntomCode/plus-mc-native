@@ -425,11 +425,19 @@ namespace {
 struct Flood {
   using Cell = std::array<int, 3>;
   std::array<std::vector<Cell>, kMaxLightLevel + 1> buckets;
+  // Set by the caller before seeding; `push` then records the world-y sections
+  // the flood actually reaches. A section the block flood never touches can
+  // only be zero, so the write-out resets it instead of scanning 4,096 cells.
+  int min_y = 0;
+  std::array<bool, 64> touched{};
 
   void push(int x, int y, int z, int level) {
     if (level <= 0 || level > kMaxLightLevel)
       return;
     buckets[static_cast<size_t>(level)].push_back({x, y, z});
+    const int section = (y - min_y) >> 4;
+    if (section >= 0 && section < static_cast<int>(touched.size()))
+      touched[static_cast<size_t>(section)] = true;
   }
 };
 
@@ -762,6 +770,7 @@ void compute_chunk_light(Chunk& chunk, const LightEnvironment& env) {
   // (vanilla's `addSourcesAbove` skips the rest): a cell at or above every
   // neighbour's source is surrounded by 15 and can raise nothing.
   Flood sky_flood;
+  sky_flood.min_y = min_y;
   const auto neighbour_source_max = [&](int x, int z) {
     return std::max(std::max(source_at(x - 1, z), source_at(x + 1, z)),
                     std::max(source_at(x, z - 1), source_at(x, z + 1)));
@@ -818,6 +827,7 @@ void compute_chunk_light(Chunk& chunk, const LightEnvironment& env) {
     }
   }
   Flood block_flood;
+  block_flood.min_y = min_y;
   for (int x = region.base_x; x < region.base_x + kRegionWidth; ++x) {
     for (int z = region.base_z; z < region.base_z + kRegionWidth; ++z) {
       const int slot = slot_of(x, z);
@@ -926,6 +936,14 @@ void compute_chunk_light(Chunk& chunk, const LightEnvironment& env) {
     for (const LightLayer layer : {LightLayer::kSky, LightLayer::kBlock}) {
       std::optional<LightArray>& out =
           layer == LightLayer::kSky ? section.sky_light : section.block_light;
+      if (layer == LightLayer::kBlock && index < static_cast<int>(block_flood.touched.size()) &&
+          !block_flood.touched[static_cast<size_t>(index)]) {
+        // Block light only exists where the flood touched a cell. A section it
+        // never reached (no emitter in range) is zero, so reset it and skip the
+        // 4,096-cell write-out; absent and all-zero are the same downstream.
+        out.reset();
+        continue;
+      }
       // A sky section whose bottom is at or above the highest source in the
       // centre chunk is full 15 in every cell. That is now a *derived* array:
       // one level and no buffer (world/chunk.h's `LightArray`), so the 2 KiB
@@ -982,9 +1000,9 @@ void compute_chunk_light(Chunk& chunk, const LightEnvironment& env) {
 // The removal half clears the edited cell's old level and walks the cells lit
 // through it (a child is always strictly dimmer, every step costs at least one),
 // remembering the still-lit boundary as re-add seeds. The increase half floods
-// from those seeds and the edited cell's new emission. Costs are the whole-chunk
-// engine's, so the centre 3x3 comes out identical — for every edit that leaves
-// the column's sky source where it was.
+// from those seeds and the edited cell's new emission. A column whose sky source
+// moved has its whole run and the cells it fed rebuilt over the 5x5 first, so
+// the centre 3x3 is exact there too; block light stays on the per-edit path.
 bool compute_region_light_delta(const std::array<Chunk*, 25>& chunks, int centre_cx, int centre_cz,
                                 const std::vector<LightDeltaEdit>& edits) {
   Chunk* centre = chunks[12];
@@ -1068,8 +1086,14 @@ bool compute_region_light_delta(const std::array<Chunk*, 25>& chunks, int centre
   const int dy[6] = {1, -1, 0, 0, 0, 0};
   const int dz[6] = {0, 0, 0, 0, -1, 1};
 
-  const int section_top = store.min_y + sections * 16;
-  int top_y = store.min_y;
+  // `RegionStore::min_y` is the first **section index**, not a world y (the
+  // whole-chunk region uses the same field that way). The delta's scans are in
+  // world coordinates, so the bottom of the arena is the section index times 16;
+  // using the index here stopped every source scan at y = -4 and put the whole
+  // underground below it out of reach.
+  const int min_block_y = store.min_y * 16;
+  const int section_top = min_block_y + sections * 16;
+  int top_y = min_block_y;
   for (size_t slot = 0; slot < chunks.size(); ++slot) {
     Chunk* chunk = chunks[slot]; // non-const: the read may refresh a lazy heightmap
     if (chunk == nullptr)
@@ -1078,20 +1102,153 @@ bool compute_region_light_delta(const std::array<Chunk*, 25>& chunks, int centre
       for (int lx = 0; lx < 16; ++lx)
         top_y = std::max(top_y, chunk_motion_blocking_height(*chunk, lx, lz) + 1);
   }
-  top_y = std::clamp(top_y, store.min_y, section_top);
+  top_y = std::clamp(top_y, min_block_y, section_top);
+
+  // A removed block can put the old source above the after heightmap, so every
+  // edit's y + 1 is a floor for the scan; without it a top-block removal scans
+  // only the new (lower) column and reads its own before and after as equal.
+  for (const LightDeltaEdit& edit : edits)
+    top_y = std::max(top_y, edit.y + 1);
+  top_y = std::clamp(top_y, min_block_y, section_top);
 
   // The source is the column's first dampening cell from the top, plus one.
-  // Asking with the edited cell's before/after dampening gives the old and new
-  // source without keeping a copy of the column; a move is the one thing this
-  // delta does not replay.
-  const auto source_of = [&](int x, int z, int y, bool dampens_at_y) {
-    for (int cy = top_y - 1; cy >= store.min_y; --cy) {
-      const bool dampens = cy == y ? dampens_at_y : (kinds_at(x, cy, z) & 0xF) != 0;
-      if (dampens)
+  // The before side is the live column with **every** edited cell put back to
+  // its recorded before-kind: checking one edit at a time against the live
+  // column lets two edits in a column move the source together while each one
+  // looks stable. The column comes from the edit's (x, z), not its y.
+  const auto cell_key = [](int x, int y, int z) {
+    return (static_cast<uint64_t>(static_cast<uint32_t>(x)) << 32) |
+           (static_cast<uint64_t>(static_cast<uint32_t>(z)) << 16) |
+           static_cast<uint64_t>(static_cast<uint16_t>(y));
+  };
+  std::unordered_map<uint64_t, uint8_t> before_at;
+  std::unordered_map<uint64_t, uint8_t> columns;
+  for (const LightDeltaEdit& edit : edits) {
+    before_at.emplace(cell_key(edit.x, edit.y, edit.z),
+                      static_cast<uint8_t>(edit.before_kinds & 0xFF));
+    columns.emplace((static_cast<uint64_t>(static_cast<uint32_t>(edit.x)) << 32) |
+                        static_cast<uint32_t>(edit.z),
+                    0);
+  }
+  const auto source_of = [&](int x, int z, bool before) {
+    for (int cy = top_y - 1; cy >= min_block_y; --cy) {
+      uint8_t kinds = kinds_at(x, cy, z);
+      if (before) {
+        const auto found = before_at.find(cell_key(x, cy, z));
+        if (found != before_at.end())
+          kinds = found->second;
+      }
+      if ((kinds & 0xF) != 0)
         return cy + 1;
     }
     return store.min_y;
   };
+  bool source_moved = false;
+  for (const auto& [key, unused] : columns) {
+    (void)unused;
+    const int x = static_cast<int>(static_cast<int32_t>(key >> 32));
+    const int z = static_cast<int>(static_cast<int32_t>(key & 0xFFFFFFFFu));
+    if (source_of(x, z, true) != source_of(x, z, false)) {
+      source_moved = true;
+      break;
+    }
+  }
+
+  // A source move changes a column's solar run and can feed cells another source
+  // also reaches; patching only the old run clears the other source's boundary.
+  // Rebuild the whole sky layer over the 5x5 from the live columns instead: the
+  // 3x3 is exact and the halo is the boundary the next call relies on. Block
+  // light stays incremental below.
+  if (source_moved) {
+    for (int slot = 0; slot < 25; ++slot)
+      for (int index = 0; index < sections; ++index)
+        std::memset(store.arena + store.offset(slot, index, LightLayer::kSky), 0,
+                    static_cast<size_t>(kLightArrayBytes));
+
+    std::vector<int> source_y(25 * 256, min_block_y);
+    for (int slot = 0; slot < 25; ++slot) {
+      const Chunk* chunk = chunks[static_cast<size_t>(slot)];
+      if (chunk == nullptr)
+        continue;
+      const int cx = centre_cx - 2 + (slot % 5);
+      const int cz = centre_cz - 2 + (slot / 5);
+      for (int lz = 0; lz < 16; ++lz) {
+        for (int lx = 0; lx < 16; ++lx) {
+          const int wx = cx * 16 + lx;
+          const int wz = cz * 16 + lz;
+          int source = min_block_y;
+          for (int y = top_y - 1; y >= min_block_y; --y) {
+            if ((kinds_at(wx, y, wz) & 0xF) != 0) {
+              source = y + 1;
+              break;
+            }
+          }
+          source_y[static_cast<size_t>(slot) * 256 + static_cast<size_t>(lz) * 16 +
+                   static_cast<size_t>(lx)] = source;
+        }
+      }
+    }
+    const auto source_at = [&](int wx, int wz) {
+      const int slot = slot_of(wx, wz);
+      if (slot < 0)
+        return min_block_y;
+      return source_y[static_cast<size_t>(slot) * 256 + static_cast<size_t>(wz & 15) * 16 +
+                      static_cast<size_t>(wx & 15)];
+    };
+    std::array<std::vector<Cell>, kMaxLightLevel + 1> increase;
+    const auto raise = [&](int x, int y, int z, int level) {
+      if (level > 0 && level <= kMaxLightLevel)
+        increase[static_cast<size_t>(level)].push_back({x, y, z, level});
+    };
+    for (int slot = 0; slot < 25; ++slot) {
+      const Chunk* chunk = chunks[static_cast<size_t>(slot)];
+      if (chunk == nullptr)
+        continue;
+      const int cx = centre_cx - 2 + (slot % 5);
+      const int cz = centre_cz - 2 + (slot / 5);
+      for (int lz = 0; lz < 16; ++lz) {
+        for (int lx = 0; lx < 16; ++lx) {
+          const int wx = cx * 16 + lx;
+          const int wz = cz * 16 + lz;
+          const int source = source_at(wx, wz);
+          const int neighbour_max =
+              std::max(std::max(source_at(wx - 1, wz), source_at(wx + 1, wz)),
+                       std::max(source_at(wx, wz - 1), source_at(wx, wz + 1)));
+          for (int y = source; y < section_top; ++y) {
+            store.set(wx, y, wz, LightLayer::kSky, kMaxLightLevel);
+            if (y == source || y < neighbour_max)
+              raise(wx, y, wz, kMaxLightLevel);
+          }
+        }
+      }
+    }
+    for (int level = kMaxLightLevel; level >= 1; --level) {
+      std::vector<Cell>& bucket = increase[static_cast<size_t>(level)];
+      for (size_t q = 0; q < bucket.size(); ++q) {
+        const Cell cell = bucket[q];
+        if (store.get(cell.x, cell.y, cell.z, LightLayer::kSky) != level)
+          continue;
+        for (int dir = 0; dir < 6; ++dir) {
+          const int nx = cell.x + dx[dir];
+          const int ny = cell.y + dy[dir];
+          const int nz = cell.z + dz[dir];
+          if (!store.contains(nx, ny, nz))
+            continue;
+          if (store.get(nx, ny, nz, LightLayer::kSky) == kMaxLightLevel)
+            continue;
+          const int cost = std::max(1, static_cast<int>(kinds_at(nx, ny, nz) & 0xF));
+          if (cost >= kMaxLightLevel)
+            continue;
+          const int next = level - cost;
+          if (next <= 0 || next <= store.get(nx, ny, nz, LightLayer::kSky))
+            continue;
+          store.set(nx, ny, nz, LightLayer::kSky, next);
+          raise(nx, ny, nz, next);
+        }
+      }
+      bucket.clear();
+    }
+  }
 
   for (const LightDeltaEdit& edit : edits) {
     if (!store.contains(edit.x, edit.y, edit.z))
@@ -1100,13 +1257,9 @@ bool compute_region_light_delta(const std::array<Chunk*, 25>& chunks, int centre
     const uint8_t after = kinds_at(edit.x, edit.y, edit.z);
     const bool before_dampens = (before & 0xF) != 0;
     const bool after_dampens = (after & 0xF) != 0;
-    if (source_of(edit.x, edit.z, edit.y, before_dampens) !=
-        source_of(edit.x, edit.z, edit.y, after_dampens))
-      return false;
-
     for (const LightLayer layer : {LightLayer::kSky, LightLayer::kBlock}) {
-      if (layer == LightLayer::kSky && !before_dampens && !after_dampens)
-        continue; // source and every cost unchanged
+      if (layer == LightLayer::kSky && (source_moved || (!before_dampens && !after_dampens)))
+        continue; // the sky layer was rebuilt for the whole 5x5
       const int old = store.get(edit.x, edit.y, edit.z, layer);
       const int base = layer == LightLayer::kBlock ? (after >> 4) : 0;
 

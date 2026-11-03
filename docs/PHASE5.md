@@ -1128,8 +1128,9 @@ same 192 again, and the one after that a third time: the cell's release count
 read **576 of 192**, which is how the soak caught it.
 
 So the idle release now drops the pool's backlog before it measures anything:
-`ChunkGeneration::discard_pending()` clears the queue and the queued-or-in-flight
-set (world/chunk_generation.h). Nothing is waiting for those columns — the same
+`ChunkGeneration::discard_pending()` clears the queue and releases only the
+queued keys, leaving a column a worker is already inside in the known set
+(world/chunk_generation.h). Nothing is waiting for those columns — the same
 argument the pool's destructor already made at shutdown — and a later request for
 one of them queues it again. An in-flight job still finishes, because a worker
 inside the store cannot be interrupted there; that is the three-column tail

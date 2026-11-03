@@ -26,10 +26,10 @@
 //
 // The strategy is the whole-chunk recompute `world/light.h` documents, with an
 // incremental fast path: `relight_world_delta` replays a tick's edits over a 5x5
-// arena when they leave their columns' sky sources where they were (the
-// underground case), and `relight_world_chunk` is the exact fallback for a
-// source move or a region with no light yet. Both send only the sections that
-// differ; the server drains the set once a tick rather than per write.
+// arena (rebuilding that arena's sky layer when a source moves), and
+// `relight_world_chunk` is the fallback for a region with no light yet. Both
+// send only the sections that differ; the server drains the set once a tick
+// rather than per write.
 #pragma once
 
 #include <atomic>
@@ -406,10 +406,11 @@ private:
 };
 
 // The incremental relight for a tick's edits: takes the 5x5 edits, replays them
-// over a 5x5 arena, and commits every chunk whose light moved (the centre 3x3
-// exactly, the halo as the next call's boundary). Runs under the store's
-// exclusion; false means the engine refused or the log was empty/busy, and the
-// caller falls back to `relight_world_chunk`.
+// over a 5x5 arena (rebuilding the sky layer if a source moved), and commits
+// every chunk whose light moved (the centre 3x3 exactly, the halo as the next
+// call's boundary). Runs under the store's exclusion; false means the region
+// was unlit/missing or the log was empty/busy, and the caller falls back to
+// `relight_world_chunk`.
 bool relight_world_delta(int cx, int cz, LightWorld& recorder, WorldInterface& world,
                          std::vector<ChunkLightChange>& out);
 

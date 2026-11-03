@@ -8783,10 +8783,10 @@ void tick_random_ticks(int64_t delta_ticks, const std::shared_ptr<mc::world::Wor
 //
 // **Why a set and a budget rather than a relight per write.** Vanilla keeps an
 // incremental light engine with per-section queues. This one has a fast path
-// (`relight_world_delta`, for edits that leave a sky source where it was) and a
-// whole-chunk fallback (measured on the fixture overworld column at ~7 ms, after
-// the per-palette memo in `light.cpp`), so the worst case is still the cost of a
-// chunk.
+// (`relight_world_delta`, including a 5x5 sky rebuild when a source moves) and
+// a whole-chunk fallback (measured on the fixture overworld column at ~7 ms,
+// after the per-palette memo in `light.cpp`), so the worst case is still the
+// cost of a chunk.
 // A player digging through a wall writes several blocks a tick, and each of
 // those writes can reach five chunks, so relighting every marked chunk the
 // moment it was marked would put a multiple of a tick's budget inside a tick.

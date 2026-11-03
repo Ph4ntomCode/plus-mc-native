@@ -101,7 +101,9 @@ public:
   // ceiling twice inside one 45 s leave window, so a 192-column release read as
   // 576). In-flight jobs still finish (a worker inside the store cannot be
   // interrupted there); `Stats::requested` keeps the count, and a later request
-  // for the same column queues it again.
+  // for a discarded queued column queues it again. A column already being built
+  // stays in the known set, so that later request cannot start a second build
+  // of the same column.
   void discard_pending();
 
   // Whether a column is stored right now, i.e. reading it would build nothing.

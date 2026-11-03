@@ -32,12 +32,12 @@
 //     lit to its floor and the ground under a canopy is not: leaves cost 1).
 //
 // What it does NOT model, all of it deliberate:
-//   * **the incremental update, for source moves.** Vanilla keeps a 3x3 chunk
-//     region of light sections and re-lights only the cells a change can reach.
-//     `compute_region_light_delta` does that over a 5x5 arena when an edit
-//     leaves its column's sky source where it was (the underground case); a
-//     source move — building on or digging the surface — still recomputes the
-//     whole chunk, because the column's solar run changes with it.
+//   * **the incremental update.** Vanilla keeps a 3x3 chunk region of light
+//     sections and re-lights only the cells a change can reach.
+//     `compute_region_light_delta` does that over a 5x5 arena. Source-stable
+//     edits are replayed by the removal/increase passes; a source move rebuilds
+//     the arena's whole sky layer from the live columns, so the 3x3 is exact
+//     but the sky work is the region's, not one section's.
 //   * **the sky-darken term.** `Level.getRawBrightness(pos, 0)` is what the crop
 //     gate asks, so nothing here dims at night; a caller that wants dusk passes
 //     its own `sky_darken` to `chunk_raw_brightness`.
@@ -188,12 +188,12 @@ struct LightDeltaEdit {
 // of its light comes from the chunk beyond the 3x3 (the 3x3-only version's
 // drill failure is recorded in docs/PHASE5.md).
 //
-// It refuses, writing nothing, when an edit moves its column's sky source: the
-// source is the first dampening cell from the top, and the whole column's solar
-// run changes with it. Edits that leave the source where it is — the underground
-// case, where the surface above already stops the sky — are replayed by the
-// removal/increase passes. This is the exact subset the drill can prove; the
-// whole-chunk recompute remains the answer for the rest.
+// Source-stable edits are replayed by the removal/increase passes. When an edit
+// moves its column's sky source (the first dampening cell from the top), the
+// whole 5x5 sky layer is rebuilt from the live columns before those passes: the
+// column's solar run and the cells it fed are then exact, and block light still
+// stays on the incremental path. It refuses, writing nothing, only when the
+// region is missing light or a cell is outside the arena.
 //
 // `chunks` is row-major from (centre_cx - 2, centre_cz - 2); a null entry reads
 // as air. Every present chunk must already carry light. The caller holds the
