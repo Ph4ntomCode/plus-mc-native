@@ -62,6 +62,17 @@ void on_chat(void* data, pmc_event* event) {
   event->cancel = 1;
 }
 
+// A second chat listener that only observes. The host runs every listener even
+// when an earlier one cancels, so this line still appears for a chat the first
+// handler above dropped from the broadcast; `tests/plugin_test.py` reads it
+// from the log to pin that rule.
+void on_chat_audit(void* data, pmc_event* event) {
+  auto& greeter = *static_cast<Greeter*>(data);
+  const char* player = event->player != nullptr ? event->player : "?";
+  const char* message = event->message != nullptr ? event->message : "";
+  log_line(greeter, PMC_LOG_INFO, std::string("audit saw chat from ") + player + ": " + message);
+}
+
 // PMC_EVENT_PLAYER_JOIN: the player is in play and can be answered. The event
 // carries a reply handle, so the welcome is a normal feedback line; the lookup
 // also proves the registry entry is already live before the event is delivered.
@@ -1124,6 +1135,7 @@ int plugin_load(const pmc_host_api* api, void** plugin_data) {
       api->on(api->host, PMC_EVENT_BLOCK_PLACE, &on_block, greeter) != 0 ||
       api->on(api->host, PMC_EVENT_BLOCK_BREAK, &on_block, greeter) != 0 ||
       api->on(api->host, PMC_EVENT_SERVER_START, &on_server_start, greeter) != 0 ||
+      api->on(api->host, PMC_EVENT_PLAYER_CHAT, &on_chat_audit, greeter) != 0 ||
       api->on(api->host, PMC_EVENT_ITEM_USE_ON, &on_item_use, greeter) != 0 ||
       api->on(api->host, PMC_EVENT_ENTITY_DEATH, &on_entity_death, greeter) != 0 ||
       api->command(api->host, "itemguard", "/itemguard <allow|deny>", &on_itemguard_command,

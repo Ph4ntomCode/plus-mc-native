@@ -476,6 +476,23 @@ mc::log::Level log_level(int level) {
 // The plugin whose callback is running on this thread, for log attribution.
 thread_local const LoadedPlugin* tls_current = nullptr;
 
+// Saves and restores `tls_current` across a callback. A handler can make the
+// host dispatch a nested event (a command that resolves a death, for example),
+// and the nested dispatch must leave the outer plugin's attribution in place
+// when it returns — otherwise the rest of the outer handler logs as "[plugin]"
+// and `schedule_async` loses its owner.
+struct ScopedCurrent {
+  const LoadedPlugin* previous;
+  explicit ScopedCurrent(const LoadedPlugin* plugin) : previous(tls_current) {
+    tls_current = plugin;
+  }
+  ~ScopedCurrent() {
+    tls_current = previous;
+  }
+  ScopedCurrent(const ScopedCurrent&) = delete;
+  ScopedCurrent& operator=(const ScopedCurrent&) = delete;
+};
+
 } // namespace
 
 struct Host::Impl {
@@ -541,6 +558,11 @@ struct Host::Impl {
   // `manifest` has already been read and ABI-checked by load_directory, which
   // also decided the order dependencies require.
   LoadedPlugin* load_one(const std::filesystem::path& dir, const Manifest& manifest);
+  // Drops every listener, command and scheduled task a plugin registered. A
+  // plugin that refuses (or throws out of) `on_load` after registering would
+  // otherwise leave callbacks pointing into a module that is about to be
+  // closed — a crash on the next event, not a refused plugin.
+  void purge_owner(LoadedPlugin* owner);
   void enable_one(LoadedPlugin& plugin);
   void pump(uint64_t ticks);
   // The async worker loop and its two shutdown phases: `drain_async` waits for
@@ -1430,21 +1452,26 @@ LoadedPlugin* Host::Impl::load_one(const std::filesystem::path& dir, const Manif
 
   if (descriptor->on_load != nullptr) {
     current.store(plugin.get());
-    tls_current = plugin.get();
     int rc = 0;
-    try {
-      rc = descriptor->on_load(&api, &plugin->data);
-    } catch (const std::exception& e) {
-      mc::log::error("plugins: ", plugin->name, ": on_load threw: ", e.what());
-      rc = 1;
-    } catch (...) {
-      mc::log::error("plugins: ", plugin->name, ": on_load threw");
-      rc = 1;
+    {
+      ScopedCurrent scope(plugin.get());
+      try {
+        rc = descriptor->on_load(&api, &plugin->data);
+      } catch (const std::exception& e) {
+        mc::log::error("plugins: ", plugin->name, ": on_load threw: ", e.what());
+        rc = 1;
+      } catch (...) {
+        mc::log::error("plugins: ", plugin->name, ": on_load threw");
+        rc = 1;
+      }
     }
-    tls_current = nullptr;
     current.store(nullptr);
     if (rc != 0) {
       mc::log::error("plugins: ", plugin->name, ": on_load refused the plugin (", rc, ")");
+      // on_load may have registered listeners, commands or tasks before it
+      // refused (or threw). They must be gone before the module is closed, or
+      // the next event would call into unmapped code.
+      purge_owner(plugin.get());
       close_library(handle);
       ++failed;
       return nullptr;
@@ -1474,15 +1501,16 @@ void Host::Impl::enable_one(LoadedPlugin& plugin) {
   if (plugin.enabled || plugin.descriptor == nullptr || plugin.descriptor->on_enable == nullptr)
     return;
   current.store(&plugin);
-  tls_current = &plugin;
-  try {
-    plugin.descriptor->on_enable(plugin.data);
-  } catch (const std::exception& e) {
-    mc::log::error("plugins: ", plugin.name, ": on_enable threw: ", e.what());
-  } catch (...) {
-    mc::log::error("plugins: ", plugin.name, ": on_enable threw");
+  {
+    ScopedCurrent scope(&plugin);
+    try {
+      plugin.descriptor->on_enable(plugin.data);
+    } catch (const std::exception& e) {
+      mc::log::error("plugins: ", plugin.name, ": on_enable threw: ", e.what());
+    } catch (...) {
+      mc::log::error("plugins: ", plugin.name, ": on_enable threw");
+    }
   }
-  tls_current = nullptr;
   current.store(nullptr);
   plugin.enabled = true;
   mc::log::info("plugins: enabled ", plugin.name);
@@ -1502,14 +1530,19 @@ void Host::Impl::pump(uint64_t ticks) {
       if (task.cancelled || task.due > at)
         continue;
       due.push_back(Due{task.fn, task.data, task.owner});
-      if (task.repeat > 0)
-        task.due += task.repeat;
-      else
+      if (task.repeat > 0) {
+        // A task more than one interval overdue runs once and reschedules from
+        // the moment it actually ran, rather than firing on every pump until
+        // it catches up (the documented scheduler behavior).
+        const uint64_t next = task.due + task.repeat;
+        task.due = next <= at ? at + task.repeat : next;
+      } else {
         task.cancelled = true; // one-shot: removed below, after it runs
+      }
     }
   }
   for (const Due& run : due) {
-    tls_current = run.owner;
+    ScopedCurrent scope(run.owner);
     try {
       run.fn(run.data);
     } catch (const std::exception& e) {
@@ -1517,7 +1550,6 @@ void Host::Impl::pump(uint64_t ticks) {
     } catch (...) {
       mc::log::error("plugins: [", current_name(), "] task threw");
     }
-    tls_current = nullptr;
   }
   {
     std::lock_guard<std::mutex> lock(mutex);
@@ -1547,15 +1579,16 @@ void Host::Impl::async_loop() {
       }
       async_running = true;
     }
-    tls_current = task.owner;
-    try {
-      task.fn(task.data);
-    } catch (const std::exception& e) {
-      mc::log::error("plugins: [", current_name(), "] async task threw: ", e.what());
-    } catch (...) {
-      mc::log::error("plugins: [", current_name(), "] async task threw");
+    {
+      ScopedCurrent scope(task.owner);
+      try {
+        task.fn(task.data);
+      } catch (const std::exception& e) {
+        mc::log::error("plugins: [", current_name(), "] async task threw: ", e.what());
+      } catch (...) {
+        mc::log::error("plugins: [", current_name(), "] async task threw");
+      }
     }
-    tls_current = nullptr;
     {
       std::lock_guard<std::mutex> lock(async_mutex);
       async_running = false;
@@ -1876,6 +1909,20 @@ void Host::enable_all() {
     impl_->enable_one(*plugin);
 }
 
+void Host::Impl::purge_owner(LoadedPlugin* owner) {
+  std::lock_guard<std::mutex> lock(mutex);
+  listeners.erase(
+      std::remove_if(listeners.begin(), listeners.end(),
+                     [owner](const Listener& listener) { return listener.owner == owner; }),
+      listeners.end());
+  commands.erase(std::remove_if(commands.begin(), commands.end(),
+                                [owner](const Command& command) { return command.owner == owner; }),
+                 commands.end());
+  tasks.erase(std::remove_if(tasks.begin(), tasks.end(),
+                             [owner](const Task& task) { return task.owner == owner; }),
+              tasks.end());
+}
+
 void Host::unload_all() {
   if (impl_->unloaded)
     return;
@@ -1894,26 +1941,28 @@ void Host::unload_all() {
     if (plugin.enabled && !plugin.disabled && plugin.descriptor != nullptr &&
         plugin.descriptor->on_disable != nullptr) {
       impl_->current.store(&plugin);
-      tls_current = &plugin;
-      try {
-        plugin.descriptor->on_disable(plugin.data);
-      } catch (...) {
-        mc::log::error("plugins: ", plugin.name, ": on_disable threw");
+      {
+        ScopedCurrent scope(&plugin);
+        try {
+          plugin.descriptor->on_disable(plugin.data);
+        } catch (...) {
+          mc::log::error("plugins: ", plugin.name, ": on_disable threw");
+        }
       }
-      tls_current = nullptr;
       impl_->current.store(nullptr);
       plugin.disabled = true;
       mc::log::info("plugins: disabled ", plugin.name);
     }
     if (plugin.descriptor != nullptr && plugin.descriptor->on_unload != nullptr) {
       impl_->current.store(&plugin);
-      tls_current = &plugin;
-      try {
-        plugin.descriptor->on_unload(plugin.data);
-      } catch (...) {
-        mc::log::error("plugins: ", plugin.name, ": on_unload threw");
+      {
+        ScopedCurrent scope(&plugin);
+        try {
+          plugin.descriptor->on_unload(plugin.data);
+        } catch (...) {
+          mc::log::error("plugins: ", plugin.name, ": on_unload threw");
+        }
       }
-      tls_current = nullptr;
       impl_->current.store(nullptr);
     }
     if (plugin.handle != nullptr)
@@ -1996,8 +2045,13 @@ bool Host::fire(uint32_t type, const std::string* player, const std::string* mes
     event.killer_entity_id = death->killer_entity_id;
     event.killer_name = death->killer_name.empty() ? nullptr : death->killer_name.c_str();
   }
+  // Every listener runs, even when an earlier one cancels: one chat filter must
+  // not starve another plugin's observer, and a cancel means "this handler
+  // objects", not "stop delivering". The host honours a cancel from any of
+  // them when it returns.
+  bool cancelled = false;
   for (const Listener& listener : copy) {
-    tls_current = listener.owner;
+    ScopedCurrent scope(listener.owner);
     event.cancel = 0;
     try {
       listener.fn(listener.data, &event);
@@ -2006,13 +2060,10 @@ bool Host::fire(uint32_t type, const std::string* player, const std::string* mes
     } catch (...) {
       mc::log::error("plugins: [", current_name(), "] event ", type, " threw");
     }
-    if (event.cancelable != 0 && event.cancel != 0) {
-      tls_current = nullptr;
-      return true;
-    }
+    if (event.cancelable != 0 && event.cancel != 0)
+      cancelled = true;
   }
-  tls_current = nullptr;
-  return false;
+  return cancelled;
 }
 
 bool Host::dispatch_command(const std::string& player, const std::vector<std::string>& tokens,
@@ -2071,7 +2122,7 @@ bool Host::dispatch_command(const std::string& player, const std::vector<std::st
   command.argv = argv.data();
   command.player = player.c_str();
   command.reply = reply ? &handle : nullptr;
-  tls_current = found.owner;
+  ScopedCurrent scope(found.owner);
   try {
     found.fn(found.data, &command);
   } catch (const std::exception& e) {
@@ -2079,7 +2130,6 @@ bool Host::dispatch_command(const std::string& player, const std::vector<std::st
   } catch (...) {
     mc::log::error("plugins: [", current_name(), "] command '", name, "' threw");
   }
-  tls_current = nullptr;
   return true;
 }
 

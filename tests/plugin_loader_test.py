@@ -13,7 +13,8 @@ data. The optional old-host fixture is a module built against the original
 host table; loading it proves the host's advertised size covers that prefix.
 
 Run: plugin_loader_test.py /path/to/plusmc /path/to/greeter.dll /path/to/+mc-plugin.toml \
-                    [/path/to/oldhost.dll /path/to/oldhost.toml]
+                    [/path/to/oldhost.dll /path/to/oldhost.toml \
+                     /path/to/refusing.dll /path/to/refusing.toml]
 """
 import json
 import os
@@ -116,6 +117,12 @@ def main():
         print("Usage: give both the old-host library and its manifest, or neither",
               file=sys.stderr)
         return 1
+    refusing_library = os.path.realpath(sys.argv[6]) if len(sys.argv) > 6 else None
+    refusing_manifest = os.path.realpath(sys.argv[7]) if len(sys.argv) > 7 else None
+    if (refusing_library is None) != (refusing_manifest is None):
+        print("Usage: give both the refusing library and its manifest, or neither",
+              file=sys.stderr)
+        return 1
     env = wire_client.server_env(None)
     root = tempfile.mkdtemp(prefix="plusmc-plugin-loader-")
     try:
@@ -124,15 +131,28 @@ def main():
                      'greeting = "hello from config"\nheartbeat_ticks = 7\ndebug = true\n')
         if oldhost_library is not None:
             write_plugin(root, oldhost_manifest, oldhost_library, name="oldhost")
+        if refusing_library is not None:
+            write_plugin(root, refusing_manifest, refusing_library, name="refusing")
         log_path = os.path.join(root, "loader.log")
         proc, handle = start(binary, plugins_dir, log_path, env)
         try:
-            wait_for_log(log_path, "plugins: loaded greeter 1.11.0 (23 commands, 8 listeners)")
+            wait_for_log(log_path, "plugins: loaded greeter 1.11.0 (23 commands, 9 listeners)")
             wait_for_log(log_path, "plugins: enabled greeter")
             wait_for_log(log_path, "[greeter] enabled")
             wait_for_log(
                 log_path,
                 "[greeter] config: greeting=hello from config heartbeat_ticks=7 debug=1")
+            if refusing_library is not None:
+                # The fixture registered a tick listener and a command, then
+                # returned 1 from on_load. Both must be dropped before the
+                # module closes: a stale tick listener would crash the first
+                # pump, which the heartbeat below proves has run.
+                wait_for_log(log_path, "plugins: refusing: on_load refused the plugin (1)")
+                assert "plugins: loaded refusing" not in read_log(log_path)
+                wait_for_log(log_path, "[greeter] heartbeat at tick", timeout=10.0)
+                assert proc.poll() is None, "the server died after refusing a plugin"
+                print("[A] a plugin that refused after registering was purged, not crashed",
+                      flush=True)
             if oldhost_library is not None:
                 # A plugin built against the original host table loads and reads
                 # its prefix; the module's own load callback refuses anything

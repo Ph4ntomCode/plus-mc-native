@@ -545,7 +545,7 @@ def main():
         # --- A-F. load, chat, command, accessors, scheduler, unload ----------
         proc, port = start(binary, data_root, ["--plugins", plugins_dir], log_path, env)
         try:
-            wait_for_log(log_path, "plugins: loaded greeter 1.11.0 (23 commands, 8 listeners)")
+            wait_for_log(log_path, "plugins: loaded greeter 1.11.0 (23 commands, 9 listeners)")
             wait_for_log(log_path, "plugins: enabled greeter")
             wait_for_log(log_path, "[greeter] enabled")
             wait_for_log(log_path, "[greeter] server started on plusmc")
@@ -572,6 +572,9 @@ def main():
                 f"the plugin's reply is missing: {lines}"
             assert not any("<PluginBot> hello plugin" in line for line in lines), \
                 f"a cancelled chat line was still broadcast: {lines}"
+            # The second chat listener does not cancel and must still have run:
+            # a cancel is one handler's answer, not a stop-delivery signal.
+            wait_for_log(log_path, "[greeter] audit saw chat from PluginBot: hello plugin")
             print("[B] chat reached the plugin, was answered and cancelled", flush=True)
 
             bot.send_chat("/greet Bob")

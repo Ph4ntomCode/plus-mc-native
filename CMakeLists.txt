@@ -404,6 +404,16 @@ if(BUILD_TESTING)
   if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
     target_compile_options(plusmc-plugin-oldhost PRIVATE -Wall -Wextra)
   endif()
+  # The refuse-after-registering fixture: it registers a tick listener and a
+  # command, then returns 1 from on_load. The host must purge both before it
+  # closes the module, or the next tick calls into unmapped code. Testing-only.
+  add_library(plusmc-plugin-refusing MODULE
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/refusing_plugin.cpp)
+  set_target_properties(plusmc-plugin-refusing PROPERTIES PREFIX "" OUTPUT_NAME "refusing")
+  target_include_directories(plusmc-plugin-refusing PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(plusmc-plugin-refusing PRIVATE -Wall -Wextra)
+  endif()
   # Milestone A: NBT parser against the committed flat-world chunk fixture.
   add_executable(plusmc-nbt-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/nbt_fixture_test.cpp)
   target_link_libraries(plusmc-nbt-test PRIVATE plusmc-core)
@@ -1275,8 +1285,11 @@ if(BUILD_TESTING)
       # and it is the one that exercises the platform loader (LoadLibrary on
       # Windows, dlopen elsewhere) plus the ABI refusal and unload path. The
       # old-host fixture also loads here, so the host table's prefix rule is
-      # covered on a runner that cannot join a player.
-      if(TARGET plusmc-plugin-greeter AND TARGET plusmc-plugin-oldhost)
+      # covered on a runner that cannot join a player; the refusing fixture
+      # proves a plugin that registers and then refuses on_load is purged
+      # before its module is closed.
+      if(TARGET plusmc-plugin-greeter AND TARGET plusmc-plugin-oldhost
+         AND TARGET plusmc-plugin-refusing)
         add_test(NAME plugin-loader
           COMMAND ${Python3_EXECUTABLE}
                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/plugin_loader_test.py
@@ -1284,7 +1297,9 @@ if(BUILD_TESTING)
                   $<TARGET_FILE:plusmc-plugin-greeter>
                   ${CMAKE_CURRENT_SOURCE_DIR}/examples/greeter/+mc-plugin.toml
                   $<TARGET_FILE:plusmc-plugin-oldhost>
-                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/old_host_plugin.toml)
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/old_host_plugin.toml
+                  $<TARGET_FILE:plusmc-plugin-refusing>
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/refusing_plugin.toml)
       endif()
       # Phase 13A: signed .pmcmod preflight, deterministic pack, verified
       # extract and the real server --mods path. Builds archives and signs them

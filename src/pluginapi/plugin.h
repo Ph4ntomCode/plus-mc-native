@@ -369,7 +369,9 @@ typedef struct pmc_host_api {
 
   // Subscribe to an event type. Allowed while on_load/on_enable runs; returns
   // 0 on success, -1 on an unknown type or when the host is not inside a
-  // lifecycle callback. Unsubscribing is by unloading the plugin.
+  // lifecycle callback. Unsubscribing is by unloading the plugin. Every
+  // listener for an event runs, even when an earlier one cancels: the host
+  // honours a cancel from any of them.
   int (*on)(void* host, uint32_t event_type, pmc_event_fn fn, void* plugin_data);
 
   // Register a command by its bare name (`greet`, not `/greet`). Built-in

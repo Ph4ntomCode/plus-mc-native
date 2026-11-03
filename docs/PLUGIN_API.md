@@ -527,6 +527,9 @@ Events today (the set is additive; a plugin must ignore types it does not know):
 
 Cancelling `PMC_EVENT_PLAYER_CHAT` drops the broadcast (and the relay log line)
 for everyone; the plugin can still answer the sender through the reply handle.
+Every registered listener still runs when another one cancels — one chat filter
+cannot starve another plugin's observer — and the host honours a cancel from
+any of them.
 A slash command never reaches the chat event — it is a command. The lifecycle
 events are notifications: join carries a reply handle for the joining player,
 leave has none, and neither can be cancelled because the player is already in

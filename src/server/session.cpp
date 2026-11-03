@@ -20052,14 +20052,6 @@ bool plugin_line_ok(const std::string& text) {
   return !text.empty() && text.size() <= kMaxPluginMessageBytes;
 }
 
-// Lower-cased for the case-insensitive lookup the registry already uses.
-std::string folded_name(const std::string& name) {
-  std::string lower = name;
-  for (char& c : lower)
-    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-  return lower;
-}
-
 // One chat line to one player. The write happens while the registry lock is
 // held (the order every other sender uses), so a recipient cannot tear its
 // transport down between the lookup and the write.
@@ -20067,10 +20059,11 @@ int deliver_player_message(const std::string& player, const std::string& text) {
   if (!plugin_line_ok(text))
     return -2;
   const std::vector<uint8_t> payload = system_chat_line(text);
-  const std::string lower = folded_name(player);
   std::lock_guard<std::mutex> players_lock(g_players_mutex);
   for (const Player& p : g_players) {
-    if (folded_name(p.name) != lower)
+    // Compare in place: the registry can be large and a direct message is not
+    // worth one lower-cased std::string allocation per player scanned.
+    if (!mc::server::cmd::name_equals_ci(p.name, player))
       continue;
     write(*p.io, p.threshold, payload);
     return 0;
