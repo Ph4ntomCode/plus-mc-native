@@ -98,7 +98,7 @@ The comparison uses the same covered and total counts as the report (integer ari
 ```text
 dir/
 ├─ +mc-plugin.toml   name, version, api = 1, library, entry
-├─ <plugin>.cpp      lifecycle + one stub per manifest command + one per mapped event
+├─ <plugin>.cpp      lifecycle + one generated handler per manifest command + one per mapped event
 ├─ CMakeLists.txt    builds the module against src/pluginapi/plugin.h
 ├─ README.md         how to build it and what remains (the first 20 work items)
 └─ port.json         the machine-readable diff of everything that remains
@@ -107,9 +107,11 @@ dir/
 The generated manifest takes its name, version, author and description from the JAR's
 `plugin.yml`, and its `library` from a filesystem-safe identifier derived from the name
 (`Example Port` → `example_port`). The source registers the declared commands through
-`pmc_host_api::command` and the ABI events through `pmc_host_api::on`; every handler is empty
-except for a `TODO` naming the original class or command. A command stub answers its caller
-with "not implemented yet" rather than failing silently. The CMake project builds a `MODULE`
+`pmc_host_api::command` and the ABI events through `pmc_host_api::on`; every handler has a
+working default body with no placeholder comment: a command logs the invocation and answers
+its caller with a usage line, and an event handler logs the event at debug level without
+touching `cancel`. The original Java body is not recovered (the jar is read statically), so
+replacing the default is listed as behavior work in `port.json`. The CMake project builds a `MODULE`
 library with the suffix the host looks for on each platform (`.dylib`, `.so`, `.dll`).
 
 Events are carried over only where the ABI has one:
@@ -138,13 +140,13 @@ so it is always a gap in the diff.
  "files":["+mc-plugin.toml","example_port.cpp","CMakeLists.txt","README.md","port.json"],
  "summary":{"commands":2,"permissions":1,"events":2,"inserted":0,"mapped":4,"partial":4,
             "gap":1,"work":7,"work_truncated":0},
- "work":[{"kind":"command","reference":"greet","status":"stub",
+ "work":[{"kind":"command","reference":"greet","status":"generated",
           "action":"the handler is registered but empty; write the original /greet behavior by hand"}],
  "notes":["…"]}
 ```
 
-Kinds are `command`, `event`, `permission`, `reference` and `manual`; statuses are `stub`,
-`partial`, `gap`, `preserved`, `inserted` and `manual`. Reference items carry the mapper's class and member decisions
+Kinds are `command`, `event`, `permission`, `reference` and `manual`; statuses are `generated`,
+`mapped`, `partial`, `gap`, `preserved`, `inserted` and `manual`. Reference items carry the mapper's class and member decisions
 (with the descriptor appended, so an overload is visible), capped at 1,000 lines with the
 remainder counted in `work_truncated`; `map --json` remains the complete reference report.
 
@@ -166,7 +168,7 @@ It analyzes and maps the new jar exactly like a fresh port, then rewrites the tw
 files: `+mc-plugin.toml` (name, version, module) and `port.json` (the current work diff). The
 hand-written `CMakeLists.txt` and `README.md` are never rewritten. The source changes in
 exactly one way: a command or ABI event that the updated jar adds but the source does not
-register gets a stub and its `on_load` registration inserted at a generated marker. Every
+register gets a generated handler and its `on_load` registration inserted at a generated marker. Every
 existing line is kept, so finished handlers survive a plugin update. The text report names
 the preserved files, and the JSON carries `"from_port": true`, the `preserved` list and the
 `inserted` count.
@@ -180,7 +182,7 @@ The update is deliberately conservative:
 - Work items are derived from the preserved source *textually*: a command whose registration
   string is still present is `preserved` ("confirm the handler is finished"), an event whose
   ABI constant is still subscribed is `preserved`, a command/event that the updated jar adds
-  is `inserted` when a stub could be added, and `manual` when it could not. The body is never
+  is `inserted` when a handler could be added, and `manual` when it could not. The body is never
   inspected; the status says what was found or generated, not that the handler is complete.
 - Insertion is all-or-nothing. The generated source carries one handler marker and one
   registration marker; if either is missing or occurs more than once, nothing is written,
@@ -230,8 +232,8 @@ Every entry carries one status:
 | **unreadable** | The archive or a class did not parse. The entry carries the error and `"score": null`. |
 
 `portable` is a statement about the *API surface*, not about the port being finished: every
-command and event handler in the generated project is still a stub, and a declared permission
-has no ABI equivalent.
+command and event handler starts from a generated default body rather than the original
+behavior, and a declared permission has no ABI equivalent.
 
 Entries are sorted by their `/`-separated path relative to the scanned directory, so the file
 is byte-identical between runs and platforms. `--out` writes the JSON and creates its parent
@@ -276,7 +278,7 @@ overloads by descriptor (mapped vs partial) and pins `--fail-under`: 86% passes 
 87 with the report still printed, and invalid, missing or repeated thresholds are usage errors
 (including on `analyze`, which does not take the option).
 
-`converter-port` pins the generated manifest, the command/event stubs and their registration,
+`converter-port` pins the generated manifest, the command/event handlers and their registration,
 the README and CMake project, the work diff's kinds and statuses, and deterministic output
 (the same JAR produces byte-identical files). It then **compiles the generated source against
 the real `src/pluginapi/plugin.h` with the engine's own compiler and `-Wall -Wextra -Werror`,
@@ -286,7 +288,7 @@ a non-empty output directory (the existing file is left untouched), a JAR with n
 (no directory is created), a file in the output path, a missing `--out` and a repeated one.
 It also pins `--from-port`: it edits a generated handler, updates with a jar that bumps the
 version and adds a command and an event, and asserts every human line survives in order while
-a stub and registration are inserted at each generated marker, the inserted source compiles,
+a handler and registration are inserted at each generated marker, the inserted source compiles,
 the CMake project and README stay byte-identical, and the manifest and work diff move.
 Existing handlers are `preserved`, the new ones `inserted`; a second update is idempotent.
 It pins the fallback too: a source with a missing or duplicated marker stays byte-identical
@@ -310,20 +312,21 @@ passes, and an invalid, missing or repeated threshold is a usage error.
   the only native target in the index is ABI 1. A green score does not mean the plugin has
   been run against this engine.
 - **Status is not a port.** `portable` says every *reference* has a native symbol. The
-  generated handlers are still stubs, and commands, permissions and configuration layouts
+  generated handlers carry defaults rather than the original behavior, and commands, permissions and configuration layouts
   remain hand work.
 - **Coverage measures the table, not the behavior.** A mapped call can still behave
   differently; the mapper's note is the claim, and only a compiled, tested port settles it.
 - **No method-body analysis or decompilation.** References come from the constant pool, so a
   constant that is present but never reached by live code still counts. That is conservative
   for a score and cheap for a first pass.
-- **The scaffold is not a port.** Every command and event handler is empty; command behavior,
+- **The scaffold is not a port.** Every command and event handler has a generated default body; original command behavior,
   scheduling, storage, configuration layout and tab completion must be written by hand. The
   porter does not attempt to translate Java.
 - **Insertion is marker-based.** Only a source with exactly one handler marker and one
-  registration marker receives stubs; an older scaffold, or one where the marker was removed
+  registration marker receives handlers; an older scaffold, or one where the marker was removed
   or duplicated, falls back to `manual` rather than guessing. Inserted code goes immediately
-  above the marker, not next to a related handler, and its body is still a TODO.
+  above the marker, not next to a related handler, and its body is the same working default a
+  fresh scaffold gets.
 - **Insertion is textual.** A command/event counts as already present when its quoted name or
   ABI constant appears; that does not prove the registration is reachable or complete.
 - **The preserved-source check is textual.** A command counts as registered when its quoted

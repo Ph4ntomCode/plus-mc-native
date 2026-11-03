@@ -49,6 +49,63 @@ int wire_compression_level() {
   return level;
 }
 
+// `compress2` builds and frees a z_stream per call: deflateInit allocates
+// roughly 256 KiB of state, and a chunk send compresses one ~60 KB body per
+// column per client. One stream per thread, reset between frames, emits
+// byte-identical output (same level, 15 window bits, memLevel 8 and
+// Z_DEFAULT_STRATEGY as `compress2`) and pays the allocation once. The A/B arm
+// is `PLUSMC_FRAME_ZSTREAM=off`, which uses the one-shot path.
+struct DeflateStream {
+  z_stream zs{};
+  bool ready = false;
+  ~DeflateStream() {
+    if (ready)
+      deflateEnd(&zs);
+  }
+};
+thread_local DeflateStream tls_deflate;
+
+bool frame_stream_reuse_enabled() {
+  static const bool kOn = [] {
+    const char* text = std::getenv("PLUSMC_FRAME_ZSTREAM");
+    return !(text != nullptr && text[0] == 'o' && text[1] == 'f' && text[2] == 'f' &&
+             text[3] == '\0');
+  }();
+  return kOn;
+}
+
+bool deflate_payload(const std::vector<uint8_t>& payload, std::vector<uint8_t>* scratch,
+                     uLongf* produced) {
+  if (!frame_stream_reuse_enabled()) {
+    const uLong bound = compressBound(static_cast<uLong>(payload.size()));
+    if (scratch->size() < bound)
+      scratch->resize(static_cast<size_t>(bound));
+    *produced = bound;
+    return compress2(scratch->data(), produced, payload.data(), static_cast<uLong>(payload.size()),
+                     wire_compression_level()) == Z_OK;
+  }
+  DeflateStream& state = tls_deflate;
+  if (!state.ready) {
+    if (deflateInit2(&state.zs, wire_compression_level(), Z_DEFLATED, 15, 8, Z_DEFAULT_STRATEGY) !=
+        Z_OK)
+      return false;
+    state.ready = true;
+  } else if (deflateReset(&state.zs) != Z_OK) {
+    return false;
+  }
+  const uLong bound = deflateBound(&state.zs, static_cast<uLong>(payload.size()));
+  if (scratch->size() < bound)
+    scratch->resize(static_cast<size_t>(bound));
+  state.zs.next_in = const_cast<Bytef*>(payload.data());
+  state.zs.avail_in = static_cast<uInt>(payload.size());
+  state.zs.next_out = scratch->data();
+  state.zs.avail_out = static_cast<uInt>(scratch->size());
+  if (deflate(&state.zs, Z_FINISH) != Z_STREAM_END)
+    return false;
+  *produced = state.zs.total_out;
+  return true;
+}
+
 // Reads a VarInt from the connection, byte by byte. On success returns the
 // value and the number of bytes it occupied on the wire.
 struct VarIntResult {
@@ -240,12 +297,8 @@ bool append_frame(std::vector<uint8_t>* out, const std::vector<uint8_t>& payload
   // two-to-three-byte `dataLength` prefix; a fan-out does this once per
   // recipient threshold, so the steady state is now allocation-free.
   thread_local std::vector<uint8_t> scratch;
-  const uLong bound = compressBound(static_cast<uLong>(payload.size()));
-  if (scratch.size() < bound)
-    scratch.resize(static_cast<size_t>(bound));
-  uLongf produced = bound;
-  if (compress2(scratch.data(), &produced, payload.data(), static_cast<uLong>(payload.size()),
-                wire_compression_level()) != Z_OK)
+  uLongf produced = 0;
+  if (!deflate_payload(payload, &scratch, &produced))
     return false;
   uint8_t data_length[5]; // dataLength = the uncompressed size
   const int data_length_bytes =

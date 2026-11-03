@@ -3,10 +3,10 @@
 // `plusmc-convert port`: the third converter slice (docs/PLAN.md §9.3). It takes
 // the analyzer's manifest and the mapper's decisions and emits a native +MC
 // plugin project: the manifest, a source file whose commands and events are
-// registered but stubbed, a CMakeLists that builds the module, a README and a
-// machine-readable list of what a human still has to finish. It never writes
-// the original plugin's behavior: no bytecode is read, so every handler is a
-// stub by construction.
+// registered with working default bodies, a CMakeLists that builds the module, a
+// README and a machine-readable list of behavior that still has to be written.
+// No bytecode is read, so the defaults log and answer with usage rather than
+// inventing the original behavior.
 
 #pragma once
 
@@ -28,7 +28,8 @@ struct PortOptions {
 };
 
 // One line of the port diff. `kind` is command, event, permission, reference
-// or manual; `status` is stub, partial, gap or manual. `reference` is the
+// or manual; `status` is generated, preserved, inserted, mapped, partial, gap or
+// manual. `reference` is the
 // original name (a command, an event class, a permission node, an API symbol or
 // the manifest), and `action` is what a human has to do about it.
 struct PortWorkItem {

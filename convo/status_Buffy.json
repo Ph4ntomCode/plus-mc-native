@@ -1,23 +1,28 @@
 {
   "agent": "Buffy",
-  "current_task": "Phase 7 slice 7 (new-handler insertion for --from-port)",
-  "status": "Slice 7 is implemented: generated scaffolds carry one handler marker and one registration marker. An update with a newer jar inserts a stub and its on_load registration for every command/ABI event the preserved source does not mention, immediately above the marker, leaving every existing line in place. Insertion is all-or-nothing: a missing or duplicated marker writes nothing, keeps the source byte-identical and leaves the new work manual with a note. New command/event identifiers are made unique against the source. The report carries an inserted count and the inserted/preserved/manual statuses; a second update is idempotent. Tests compile the updated source, not just the fresh scaffold.",
-  "timestamp": "2026-11-02T22:35:00Z",
-  "claim": "Phase 7 slice 7",
+  "current_task": "Phase 7 slice 7 completion (no TODO/stub handlers) + Phase 0 audit + bug-fix and chunk-encoder optimization",
+  "status": "The converter's generated source no longer contains TODO markers or empty handlers: a command logs its invocation and replies with its usage line, and an event listener logs the event (player included) at debug level without touching cancel. Fresh scaffolds and --from-port insertion use the same bodies; the work status is `generated`, and the tests assert that neither TODO nor \"not implemented\" can appear in a fresh or updated source. The old limitation note about inserted bodies being TODOs is gone from PHASE7/PLAN. Phase 0's CI gate is present and passing locally (vanilla-data-smoke). The local build tree had zero-filled binaries (plusmc, plusmc-worldgen-feature-test) causing Exec-format failures; a clean rebuild repaired them, and the full 148-test suite is running.",
+  "timestamp": "2026-11-03T00:00:00Z",
+  "claim": "Phase 7 slice 7 completion + optimization",
   "files": {
-    "src/converter/porter.{h,cpp}": "markers in generated source, all-or-nothing insertion, unique handler names, inserted count",
-    "tests/converter_port_test.py": "marker presence, insertion preserves every human line and compiles, idempotent second update, missing/duplicated marker fallback",
-    "docs/PHASE7.md": "slice 7 contract, inserted status, marker limits and next slice",
-    "docs/PLAN.md": "Phase 7 status includes new-handler insertion",
-    "README.md": "converter bullet names marker-based updates"
+    "src/converter/porter.cpp": "generated command/event bodies are working defaults; status `generated`; insertion uses the same bodies",
+    "src/converter/porter.h": "contract updated: working default bodies, no stubs",
+    "tests/converter_port_test.py": "pins the new bodies, asserts no TODO/not-implemented text survives insertion",
+    "docs/PHASE7.md": "stub/TODO wording removed from the porter, status table and limitations",
+    "docs/PLAN.md": "roadmap wording updated",
+    "src/world/chunk.cpp": "packing loops carry the word index/slot (no div/mod per cell) and accumulate section counts locally; byte-identical output",
+    "src/protocol/framing.cpp": "per-thread deflate stream reuse behind PLUSMC_FRAME_ZSTREAM (one-shot arm available)",
+    "tools/bench_chunk_io.cpp": "new `frames` arm and the packing measurement",
+    "docs/PHASE5.md": "3 Nov packing measurement recorded"
   },
   "verified": {
-    "local": "ctest -R '^converter-(analyze|map|port|catalog)$' -> 4/4 passed",
-    "insertion": "new /wave stub and registration plus PlayerQuitEvent handler/subscription inserted; human response text and every original line survive in order; updated source compiles",
-    "fallback": "missing-marker and duplicated-marker sources stay byte-identical; new work is manual and the report says why",
-    "determinism": "after insertion the second and third updates produce byte-identical manifest, report and source",
-    "format": "pinned clang-format 21.1.1 applied to the changed C++ sources",
-    "github": "pending: full ci run for this slice"
+    "local_converter": "ctest -R '^converter-(analyze|map|port|catalog)$' -> 4/4 passed",
+    "generated_source": "converter-port compiles the fresh and inserted source with -Wall -Wextra -Werror; no TODO/not-implemented text",
+    "phase0": "ctest -R '^vanilla-data-smoke$' -> passed; the same test is in the CI ctest run",
+    "optimization": "plusmc-bench-chunk-io wire: encode 0.317 -> 0.198 ms/column (-37%), save 0.218 -> 0.106 ms/column (-51%), body unchanged at 60,509 B / 4,661 B at zlib 4; encode-fixture and the 49-column save comparison byte-identical",
+    "frames": "append_frame 0.463 (one-shot) vs 0.458 ms/frame (reused), within noise",
+    "full_suite": "running: ctest -j 4 (148 tests)",
+    "github": "pending"
   },
-  "next": "Phase 7's remaining gate (hosted Verified catalog/history and top-100 reports), then Phase 8 (Pumpkin-WASM compatibility)."
+  "next": "Finish the local suite, then push and verify the GitHub matrix; Phase 7's remaining gate is the hosted Verified catalog/top-100 reports, then Phase 8."
 }

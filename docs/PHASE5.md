@@ -4392,9 +4392,12 @@ streamed body bytes are identical — what shrank is the server's own footprint,
 not the client's view. `commit` mode after: 393 allocs/op and 399 KB per relight
 (the in-lock arm 400 and 399 KB), light hash 8927041786728144479 unchanged, and
 the exclusion hold down to 0.033 ms against the in-lock arm's 3.8 ms in the same
-session. The full derived-light step (sky derived from the heightmap, block light
-gated on an emitter bit) remains future work; this is the storage half, which is
-what the RSS number was about.
+session. The block half has its first exact piece (2 Nov): only the section bands the
+block flood actually reached have their block layer written out; every other
+band is reset, so a region with no emitter and every band out of reach skip the
+4,096-cell scan for a layer that can only be zero.
+The sky-derived half remains future work (and is a rewrite); this is the storage
+half plus the per-section block fast path.
 
 ### Profiling the join storm, and the biome memo (18 Oct)
 
@@ -5017,6 +5020,27 @@ The frame cache (`session.cpp`) is what makes this a per-column cost rather than
 a per-recipient one: the second player to want a column re-sends the compressed
 frame with no encode and no deflate at all.
 
+**Packing no longer divides per cell (3 Nov).** The single-pass encoder still
+computed `i / per_long` and `i % per_long` for all 98,304 cells of a body, and
+reloaded the per-palette count pointers on every cell. Both are carried forward
+now — a word index and `slot` counter in the packing loops, and the section
+counts accumulated in locals — so the inner loop has no integer division and no
+aliasing reload. The bytes are unchanged (`encode-fixture` and the 49-column
+save comparison see identical output); on the same bench and box, min of 10:
+
+| per column | before | after |
+| --- | ---: | ---: |
+| `encode_chunk_body` | 0.317 ms | **0.198 ms** (−37%) |
+| direct record writer (`save`) | 0.218 ms | **0.106 ms** (−51%) |
+
+The wire body is 60,509 B and deflates to 4,661 B at the default level; the
+protocol's minimum bit widths (4 bits per block cell, 1 per biome cell) put the
+block sections at ~49 KiB before palettes, so this is a CPU change, not a
+smaller-wire one. Reusing the per-thread deflate stream in place of a
+`compress2` call per frame measured flat on this box (0.463 → 0.458 ms/frame,
+within noise), but it keeps the ~256 KiB stream allocation out of the steady
+state; `PLUSMC_FRAME_ZSTREAM=off` is the one-shot arm.
+
 **A cold column no longer builds a tree to throw away.** `parse_nbt_to_chunk`
 ran the generic `nbt::parse` over the whole record and then walked the resulting
 `nbt::Value` for the dozen fields a chunk has: a vector and a string per tag, for
@@ -5474,8 +5498,9 @@ would be guessing at someone else's numbers.
    remains is the stronger form: sky derived from the motion-blocking heightmap
    for the sections above it, block light zero wherever a section has no emitter
    in reach — which would make most of a relight's flood a memset and let the
-   slab pool go. Measure: `commit` mode's ms-per-relight, and the same soak
-   cells' RSS.
+   slab pool go. The block half landed 2 Nov (untouched sections reset and skip
+   the write-out); the sky-derived half remains. Measure: `commit` mode's
+   ms-per-relight, and the same soak cells' RSS.
 2. ~~Generate ahead of the view, off the session thread.~~ **Landed 18 Oct**
    (`world/chunk_generation.h`, the section above): the join storm's stored
    columns go from 1.53-1.58/s inline to 22.35-32.99/s on three pool threads,
@@ -5485,7 +5510,12 @@ would be guessing at someone else's numbers.
    are its thread count, the per-column cost underneath it, and a request form
    that carries the player's velocity so the pool builds where the view is going
    rather than only where it is. Measure: the same `generation` block, with
-   `queued` at the end of the cell as the backlog's size.
+   `queued` at the end of the cell as the backlog's size. A 2 Nov follow-up fixes
+   the discard path inside this item: an idle-server `discard_pending` was also
+   dropping the known key of a column a worker was already building, so a join in
+   that window could queue that column again. Queued keys are now released and
+   in-flight keys stay known; `tests/chunk_generation_test.cpp` pins the one-build
+   result.
 3. ~~Narrow the relight's input copy.~~ **Landed in the copy reuse** (18 Oct):
    the scratch is per thread, so a slot whose `(cx, cz, version)` is the one it
    was copied with is not copied again — the version's contract is exactly that
@@ -5506,18 +5536,20 @@ would be guessing at someone else's numbers.
    anything above, and it is the one that pays at 60+ bots with active builders.
    Measure: work peak in the existing 60-bot moving cells with a block placed per
    tick per player.
-   **Partially landed 2 Nov.** The 5x5 delta (centre 3x3 plus one halo chunk,
-   all committed) is wired into `tick_light`. It replays an edit when the edit
-   leaves its column's sky source where it was — the underground case, where the
-   surface above already stops the sky — and falls back to `relight_world_chunk`
-   when the source moves (building on or digging the surface). The first 3x3
-   attempt failed on a diagonal neighbour's far-edge cell lit from beyond the
-   3x3; the 5x5 halo is what makes that cell's support available. An 80-round
-   randomized drill comparing all nine target chunks against
-   `compute_light_against` passed with **65 delta runs, 15 source-move fallbacks
-   and zero mismatches**; surface edits therefore still pay the whole-chunk cost.
-   The open half is the source move itself: adjusting the column's solar run in
-   place still disagreed at the world bottom, and its cause is not pinned.
+   **Landed 2 Nov.** The 5x5 delta (centre 3x3 plus one halo chunk, all
+   committed) is wired into `tick_light`. Source-stable edits are replayed by
+   the removal/increase passes. An edit that moves its column's sky source
+   rebuilds the arena's whole sky layer from the live columns, so the column's
+   solar run and the cells it fed are exact; block light stays incremental.
+   The blocker in both earlier attempts was the arena's origin:
+   `RegionStore::min_y` is a **section index**, and the delta used it as a world
+   y, so every source scan stopped at y = -4 and the world below it was
+   invisible. The section-index fix (`min_block_y = min_y * 16`) is what made
+   the source move work. The 100-round drill — source-up, source-down, a removed
+   top, several moved columns, repeated edits and y = -64 — reports **93 delta
+   runs, 13 structural refusals and zero mismatches** across all nine target
+   chunks. A source move pays a 25-chunk sky rebuild rather than a whole-chunk
+   fallback; that cost is not measured at 60 bots, so no speedup is claimed.
 5. ~~**Chunk body cache sized to a view.**~~ **Landed 17 Oct**
    (`docs/WRITE_PATH.md`, "The cap is one view"): the default is 384 entries /
    6 MiB — one view plus its overlap — against the old 64 / 512 KiB, chosen on a

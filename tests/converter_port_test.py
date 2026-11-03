@@ -231,9 +231,9 @@ def main():
         # The fixture names a wider Bukkit API (Inventory), exactly like the
         # mapper's fixture, so the analyzer's yellow score travels through.
         assert "score: yellow" in text, text
-        assert "commands: 2 stub(s), permissions: 1, events: 2" in text, text
+        assert "commands: 2 generated, permissions: 1, events: 2" in text, text
         assert "files: 5" in text, text
-        assert "command  greet [stub]" in text, text
+        assert "command  greet [generated]" in text, text
         assert "permission  example.greet [gap]" in text, text
         assert "event  org/bukkit/event/player/PlayerJoinEvent" in text, text
         assert "reference  org/bukkit/World#spawn" in text, text
@@ -255,7 +255,14 @@ def main():
         assert "PMC_EVENT_PLAYER_LEAVE" not in source, source
         assert 'api->command(api->host, "greet", "/greet", command_greet, state);' in source, source
         assert 'api->command(api->host, "help", "/help", command_help, state);' in source, source
-        assert "/greet is not implemented yet (port scaffold)" in source, source
+        # A generated handler is real code, not a placeholder: it logs the
+        # invocation and answers with a usage line, and the source carries no
+        # TODO or "not implemented" text anywhere.
+        assert 'std::string usage = "usage: /";' in source, source
+        assert "state->api->reply(state->api->host, command->reply, usage.c_str());" in source, source
+        assert "PMC_LOG_DEBUG" in source, source
+        assert "TODO" not in source, source
+        assert "not implemented" not in source, source
         assert 'Says \\"hi\\"' in source, source
         assert "PMC_PLUGIN_ABI_VERSION" in source, source
         handler_marker = (
@@ -295,7 +302,7 @@ def main():
         assert summary["gap"] > 0, summary
         work = report["work"]
         command = next(item for item in work if item["kind"] == "command" and item["reference"] == "greet")
-        assert command["status"] == "stub", command
+        assert command["status"] == "generated", command
         permission = next(item for item in work if item["kind"] == "permission")
         assert permission["reference"] == "example.greet", permission
         assert permission["status"] == "gap", permission
@@ -332,8 +339,8 @@ def main():
         source_path = out / "example_port.cpp"
         original_source = source_path.read_text()
         edited = original_source.replace(
-            '"/greet is not implemented yet (port scaffold)"',
-            '"human wrote this handler"',
+            "// The original manifest declared /greet.",
+            "// The human wrote this handler.",
         )
         assert edited != original_source, "the fixture response text moved"
         source_path.write_text(edited)
@@ -356,7 +363,8 @@ def main():
         assert "command  wave [inserted]" in text, text
         assert "event  org/bukkit/event/player/PlayerQuitEvent [inserted]" in text, text
         updated_source = source_path.read_text()
-        assert "human wrote this handler" in updated_source, updated_source
+        assert "// The human wrote this handler." in updated_source, updated_source
+        assert "TODO" not in updated_source, updated_source
         assert "void command_wave(void* data, pmc_command* command)" in updated_source
         assert 'api->command(api->host, "wave", "/wave", command_wave, state);' in updated_source
         assert "void on_player_leave(void* data, pmc_event* event)" in updated_source

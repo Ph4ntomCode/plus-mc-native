@@ -507,7 +507,7 @@ What a converter *can* do — and what we will build:
    Version-to-version NMS mappings come from Mojang's official mappings (which exist for the
    eras we support) — this also powers the JVM bridge.
 3. **Porter:** for Green/Yellow plugins, emit a **port scaffold** (native +MC project with the
-   plugin's config, commands, permissions, and events stubbed/translated where mechanical) —
+   plugin's config, commands, permissions, and events generated/translated where mechanical) —
    turning "porting a plugin" from weeks to hours for well-behaved plugins.
 4. **Registry:** a public **compatibility catalog** ("+MC Verified") of popular plugins with
    their score, tested version, and port status — the thing server owners will actually check
@@ -1071,7 +1071,7 @@ pins a mixed report, a field reference, ignored library references, unknown API
 and NMS gaps, the JSON summary and an unreadable archive. Slice 3 is the
 **porter**: `plusmc-convert port <plugin.jar> --out <dir>` writes a native
 project (`+mc-plugin.toml`, a source file whose manifest commands and six ABI
-event classes are registered but stubbed, a CMakeLists and a README) plus
+event classes are registered with working default bodies, a CMakeLists and a README) plus
 `port.json`, the work diff naming every command, permission, event, partial and
 gap the human still has to finish. It refuses a non-empty output directory and
 a JAR with no manifest. `ctest -R converter-port` compiles the scaffold against
@@ -1095,7 +1095,7 @@ build. `ctest -R 'converter-(map|catalog)'` pins both. Slice 6 adds
 byte-for-byte; commands/events no longer registered in the preserved source are
 `manual` work items, and a changed identifier is refused before anything is
 written. Slice 7 makes that update add new work: scaffolds carry handler and
-registration markers, and commands/events new to the jar get a stub and
+registration markers, and commands/events new to the jar get a generated handler and
 registration inserted immediately above them while every existing line is kept.
 A missing or repeated marker leaves the source byte-identical and the new items
 `manual`; the inserted source is compiled in the test. `ctest -R converter-port`

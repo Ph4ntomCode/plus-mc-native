@@ -28,6 +28,7 @@
 
 #include <zlib.h>
 
+#include "protocol/framing.h"
 #include "world/chunk.h"
 #include "world/generated_chunk.h"
 #include "world/nbt.h"
@@ -234,6 +235,54 @@ void bench_wire() {
     }
     std::printf("wire: zlib %d %.3f ms/body, %zu B (min of 5)\n", level, level_best, compressed);
   }
+}
+
+// The send path's half that is not the body: framing. A chunk packet goes
+// through `append_frame` once per recipient threshold, so the zlib stream's
+// setup is part of the tick cost. `PLUSMC_FRAME_ZSTREAM=off` is the one-shot
+// `compress2` arm; unset is the reused stream. The compressed bytes must be
+// identical between the arms (framing_test pins the bytes).
+void bench_frames() {
+  const std::vector<mc::world::Chunk> columns = generate_columns(6);
+  std::vector<std::string> biome_names;
+  {
+    std::ifstream in("data/vanilla/26.2/clientconfig/registries/worldgen_biome.txt");
+    for (std::string line; std::getline(in, line);)
+      if (!line.empty())
+        biome_names.push_back(line);
+  }
+  mc::world::NameListBiomeTable biomes(biome_names);
+  const auto& blocks = mc::world::full_block_states();
+  std::vector<std::vector<uint8_t>> bodies;
+  bodies.reserve(columns.size());
+  for (const auto& chunk : columns) {
+    auto body = mc::world::encode_chunk_body(chunk, blocks, biomes);
+    if (!body) {
+      std::printf("frames: encode failed\n");
+      return;
+    }
+    bodies.push_back(std::move(*body));
+  }
+
+  const char* arm = std::getenv("PLUSMC_FRAME_ZSTREAM");
+  const bool reused = !(arm != nullptr && std::strcmp(arm, "off") == 0);
+  std::vector<uint8_t> frame;
+  double best = 1e9;
+  std::size_t bytes = 0;
+  for (int rep = 0; rep < 10; ++rep) {
+    const auto start = Clock::now();
+    std::size_t total = 0;
+    for (const auto& body : bodies) {
+      frame.clear();
+      if (!mc::protocol::append_frame(&frame, body, 1))
+        return;
+      total += frame.size();
+    }
+    best = std::min(best, ms_since(start) / static_cast<double>(bodies.size()));
+    bytes = total / bodies.size();
+  }
+  std::printf("frames: append %.3f ms/frame, %zu B frame (min of 10, zstream=%s)\n", best, bytes,
+              reused ? "reused" : "one-shot");
 }
 
 void bench_read() {
@@ -453,6 +502,8 @@ int main(int argc, char** argv) {
   std::printf("== chunk io bench (%s) ==\n", mode.c_str());
   if (all || mode == "wire")
     bench_wire();
+  if (all || mode == "frames")
+    bench_frames();
   if (all || mode == "read")
     bench_read();
   if (all || mode == "disk")
