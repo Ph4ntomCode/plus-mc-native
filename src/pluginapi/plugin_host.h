@@ -130,6 +130,11 @@ using EntityLookup = std::function<bool(std::vector<EntityView>* out)>;
 // entity to find.
 using EntityGetter = std::function<int(int32_t entity_id, EntityView* out)>;
 
+// The engine-side by-name read behind `entity_find`. It answers an
+// `enum pmc_entity_result` value and fills one snapshot; unset answers
+// `PMC_ENTITY_UNSUPPORTED`.
+using EntityFinder = std::function<int(const std::string& name, EntityView* out)>;
+
 // The engine-side writes behind `entity_despawn`, `entity_damage` and
 // `entity_teleport`. Each answers one of the ABI's `pmc_entity_result` values;
 // unset writes answer `PMC_ENTITY_UNSUPPORTED`, because a host with no engine
@@ -267,6 +272,11 @@ public:
   // Unset answers `PMC_ENTITY_UNSUPPORTED`; the callback runs on the plugin
   // handler's thread and the engine side owns its own synchronisation.
   void set_entity_getter(EntityGetter getter);
+
+  // Wire the engine's by-name entity lookup into `pmc_host_api::entity_find`.
+  // Unset answers `PMC_ENTITY_UNSUPPORTED`; the callback runs on the plugin
+  // handler's thread and owns its synchronisation like `entity_get`.
+  void set_entity_finder(EntityFinder finder);
 
   // Wire the engine's entity writes into `pmc_host_api::entity_despawn`,
   // `entity_damage` and `entity_teleport`. Unset answers

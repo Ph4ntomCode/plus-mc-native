@@ -136,7 +136,7 @@ def main():
         log_path = os.path.join(root, "loader.log")
         proc, handle = start(binary, plugins_dir, log_path, env)
         try:
-            wait_for_log(log_path, "plugins: loaded greeter 1.11.0 (23 commands, 9 listeners)")
+            wait_for_log(log_path, "plugins: loaded greeter 1.12.0 (24 commands, 9 listeners)")
             wait_for_log(log_path, "plugins: enabled greeter")
             wait_for_log(log_path, "[greeter] enabled")
             wait_for_log(

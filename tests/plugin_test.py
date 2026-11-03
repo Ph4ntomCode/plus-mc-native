@@ -545,7 +545,7 @@ def main():
         # --- A-F. load, chat, command, accessors, scheduler, unload ----------
         proc, port = start(binary, data_root, ["--plugins", plugins_dir], log_path, env)
         try:
-            wait_for_log(log_path, "plugins: loaded greeter 1.11.0 (23 commands, 9 listeners)")
+            wait_for_log(log_path, "plugins: loaded greeter 1.12.0 (24 commands, 9 listeners)")
             wait_for_log(log_path, "plugins: enabled greeter")
             wait_for_log(log_path, "[greeter] enabled")
             wait_for_log(log_path, "[greeter] server started on plusmc")
@@ -1160,6 +1160,33 @@ def main():
             print("[D17] player messaging: count, broadcast and direct line over the wire",
                   flush=True)
 
+            # The same three calls across two real connections: a direct line
+            # must reach the other session's socket, and a broadcast's count is
+            # the whole registry, not the sender's own connection.
+            other = Bot("PluginOther", port)
+            other.join()
+            try:
+                drain(other)  # the join burst and the plugin's welcome
+                bot.send_chat("/dm PluginOther cross-connection hello")
+                lines = chats(drain(bot))
+                assert "(dm) sent to PluginOther" in lines, \
+                    f"/dm reply missing: {lines}"
+                other_lines = chats(drain(other))
+                assert "cross-connection hello" in other_lines, \
+                    f"the direct line did not reach the other connection: {other_lines}"
+                bot.send_chat("/broadcast two clients hear this")
+                lines = chats(drain(bot))
+                assert "(broadcast) sent to 2 player(s)" in lines, \
+                    f"/broadcast count with two clients: {lines}"
+                assert "two clients hear this" in lines, \
+                    f"the broadcast did not reach the sender: {lines}"
+                other_lines = chats(drain(other))
+                assert "two clients hear this" in other_lines, \
+                    f"the broadcast did not reach the other connection: {other_lines}"
+                print("[D17] messaging crosses two real connections", flush=True)
+            finally:
+                other.close()
+
             # D18. player-state writes. `/setgm` flips the target's game mode
             # through the engine's own change path (GameEvent 3 + Abilities),
             # and `/heal`/`/feed` move the bar the server owns: the client's
@@ -1263,6 +1290,34 @@ def main():
             assert "(heal) no player named NoSuchPlayer" in lines, \
                 f"/heal did not refuse an absent player: {lines}"
             print("[D18] player state writes: gamemode, health and food over the wire",
+                  flush=True)
+
+            # D19. the by-name entity lookup. A player resolves by account name
+            # case-insensitively, a mob by display or registry name, and a name
+            # nobody has answers without inventing an entity.
+            bot.send_chat(f"/find {bot.name.lower()}")
+            lines = chats(drain(bot))
+            found = [line for line in lines
+                     if line.startswith(f"(find) {bot.name.lower()}: ")]
+            assert found and f"#{bot.entity_id} minecraft:player" in found[0], \
+                f"/find did not resolve the player case-insensitively: {lines}"
+            bot.send_chat("/summon minecraft:cow")
+            drain(bot)
+            bot.send_chat("/find minecraft:cow")
+            lines = chats(drain(bot))
+            assert any(line.startswith("(find) minecraft:cow: #") and
+                       "minecraft:cow" in line for line in lines), \
+                f"/find did not resolve a mob by registry name: {lines}"
+            bot.send_chat("/find cow")
+            lines = chats(drain(bot))
+            assert any(line.startswith("(find) cow: #") and "minecraft:cow" in line
+                       for line in lines), \
+                f"/find did not resolve a mob by display name: {lines}"
+            bot.send_chat("/find NoSuchEntity")
+            lines = chats(drain(bot))
+            assert "(find) no entity named NoSuchEntity" in lines, \
+                f"/find did not refuse an absent name: {lines}"
+            print("[D19] entity_find resolved a player, a mob and refused a missing name",
                   flush=True)
 
             # D8. the by-id lookup. `/entget <id>` is one registry read, not a

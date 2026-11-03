@@ -519,6 +519,38 @@ void on_feed_command(void* data, pmc_command* command) {
   }
 }
 
+// /find <name> — the by-name entity lookup. Players resolve by account name,
+// mobs by display or registry name, and the rest by the names the listing
+// reports; the first match in the ABI's fixed order wins.
+void on_find_command(void* data, pmc_command* command) {
+  auto& greeter = *static_cast<Greeter*>(data);
+  auto reply = [&](const std::string& line) {
+    if (command->reply != nullptr)
+      greeter.api->reply(greeter.api->host, command->reply, line.c_str());
+  };
+  if (greeter.api->entity_find == nullptr) {
+    reply("(find) this host cannot look entities up");
+    return;
+  }
+  if (command->argc != 2) {
+    reply("(find) usage: /find <name>");
+    return;
+  }
+  pmc_entity entity{};
+  entity.struct_size = sizeof(entity);
+  const int code = greeter.api->entity_find(greeter.api->host, command->argv[1], &entity);
+  if (code == PMC_ENTITY_OK) {
+    char line[256];
+    std::snprintf(line, sizeof(line), "(find) %s: #%d %s at %.1f, %.1f, %.1f", command->argv[1],
+                  entity.entity_id, entity.type, entity.x, entity.y, entity.z);
+    reply(line);
+  } else if (code == PMC_ENTITY_NOT_FOUND) {
+    reply(std::string("(find) no entity named ") + command->argv[1]);
+  } else {
+    reply("(find) refused (code " + std::to_string(code) + ")");
+  }
+}
+
 // /itemguard <allow|deny> — the policy `on_item_use` reads.
 void on_itemguard_command(void* data, pmc_command* command) {
   auto& greeter = *static_cast<Greeter*>(data);
@@ -1166,6 +1198,7 @@ int plugin_load(const pmc_host_api* api, void** plugin_data) {
       api->command(api->host, "broadcast", "/broadcast <message>", &on_broadcast_command,
                    greeter) != 0 ||
       api->command(api->host, "online", "/online", &on_online_command, greeter) != 0 ||
+      api->command(api->host, "find", "/find <name>", &on_find_command, greeter) != 0 ||
       api->command(api->host, "setgm", "/setgm <player> <mode>", &on_setgm_command, greeter) != 0 ||
       api->command(api->host, "heal", "/heal <player> [health]", &on_heal_command, greeter) != 0 ||
       api->command(api->host, "feed", "/feed <player> [food] [saturation]", &on_feed_command,
@@ -1221,10 +1254,10 @@ const pmc_plugin kPlugin = {
     sizeof(pmc_plugin),
     PMC_PLUGIN_ABI_VERSION,
     "greeter",
-    "1.11.0",
+    "1.12.0",
     "+MC",
     "Example plugin: filters chat, welcomes joins, logs leaves, answers /greet, /whereami, "
-    "/pillar, /entities, /entget, /invget, /invset, /entdmg, /enttp, /entdespawn, "
+    "/pillar, /entities, /entget, /find, /invget, /invset, /entdmg, /enttp, /entdespawn, "
     "/blockguard, /itemguard, /worldclock, /setworldtime, /setweather, /dm, /broadcast, "
     "/online, /setgm, /heal and /feed, logs a heartbeat, reads "
     "greeting/heartbeat_ticks/debug from its config.toml, "

@@ -20849,6 +20849,138 @@ EntityResult plugin_get_entity(int32_t entity_id, PluginEntity* out) {
   return EntityResult::NotFound;
 }
 
+// The by-name counterpart of `plugin_get_entity`: the first registry entry
+// whose name matches, in the fixed order the ABI documents. Players come first
+// because their names are unique; the rest are display or registry names, and
+// a shared name (several cows) resolves to the first in registry order. Each
+// lock is taken and released on its own, the same discipline the listing uses.
+EntityResult plugin_find_entity(const std::string& name, PluginEntity* out) {
+  if (name.empty() || out == nullptr)
+    return EntityResult::Invalid;
+  if (!server_world())
+    return EntityResult::NotFound;
+  {
+    std::lock_guard<std::mutex> lock(g_players_mutex);
+    for (const Player& pl : g_players) {
+      if (!mc::server::cmd::name_equals_ci(pl.name, name))
+        continue;
+      *out = plugin_entity_snapshot(
+          pl.entity_id, static_cast<int32_t>(mc::protocol::kPlayerEntityTypeId), "minecraft:player",
+          pl.name, pl.x, pl.y, pl.z, pl.health, 0, pl.vx, pl.vy, pl.vz, pl.yaw, pl.pitch);
+      return EntityResult::Ok;
+    }
+  }
+  {
+    std::lock_guard<std::mutex> lock(g_mobs_mutex);
+    for (const mc::world::Mob& mob : g_mobs) {
+      if (mob.removed || mob.type == nullptr)
+        continue;
+      if (!mc::server::cmd::name_equals_ci(mob.type->display_name, name) &&
+          !mc::server::cmd::name_equals_ci(mob.type->name, name))
+        continue;
+      *out = plugin_entity_snapshot(mob.entity_id, mob.type->entity_type_id, mob.type->name,
+                                    mob.type->display_name, mob.x, mob.y, mob.z, mob.health,
+                                    mob.age, mob.vx, mob.vy, mob.vz, mob.yaw, /*pitch=*/0.0f);
+      return EntityResult::Ok;
+    }
+  }
+  {
+    std::lock_guard<std::mutex> lock(g_items_mutex);
+    for (const mc::world::ItemEntity& item : g_items) {
+      if (item.removed)
+        continue;
+      std::string item_name(mc::world::ItemRegistry::instance().name_of(item.stack.item));
+      if (item_name.empty())
+        item_name = "minecraft:air";
+      if (!mc::server::cmd::name_equals_ci(item_name, name))
+        continue;
+      *out = plugin_entity_snapshot(
+          item.entity_id, static_cast<int32_t>(mc::protocol::kItemEntityTypeId), "minecraft:item",
+          std::move(item_name), item.x, item.y, item.z, 0.0f, item.age, item.vx, item.vy, item.vz);
+      return EntityResult::Ok;
+    }
+  }
+  {
+    std::lock_guard<std::mutex> lock(g_orbs_mutex);
+    for (const mc::world::ExperienceOrb& orb : g_orbs) {
+      if (orb.removed)
+        continue;
+      if (!mc::server::cmd::name_equals_ci("Experience Orb", name) &&
+          !mc::server::cmd::name_equals_ci("minecraft:experience_orb", name))
+        continue;
+      *out = plugin_entity_snapshot(orb.entity_id,
+                                    static_cast<int32_t>(mc::protocol::kExperienceOrbEntityTypeId),
+                                    "minecraft:experience_orb", "Experience Orb", orb.x, orb.y,
+                                    orb.z, 0.0f, orb.age, orb.vx, orb.vy, orb.vz);
+      return EntityResult::Ok;
+    }
+  }
+  {
+    std::lock_guard<std::mutex> lock(g_tnt_mutex);
+    for (const mc::world::PrimedTnt& tnt : g_primed_tnt) {
+      if (!mc::server::cmd::name_equals_ci("TNT", name) &&
+          !mc::server::cmd::name_equals_ci("minecraft:tnt", name))
+        continue;
+      *out = plugin_entity_snapshot(
+          tnt.entity_id, static_cast<int32_t>(mc::protocol::kPrimedTntEntityTypeId),
+          "minecraft:tnt", "TNT", tnt.x, tnt.y, tnt.z, 0.0f, 0, tnt.vx, tnt.vy, tnt.vz);
+      return EntityResult::Ok;
+    }
+  }
+  {
+    std::lock_guard<std::mutex> lock(g_thrown_mutex);
+    for (const mc::world::Projectile& projectile : g_thrown_projectiles) {
+      if (projectile.removed)
+        continue;
+      const char* type = mc::world::projectile_entity_type_name(projectile.kind);
+      if (!mc::server::cmd::name_equals_ci(type, name))
+        continue;
+      float yaw = 0.0f, pitch = 0.0f;
+      mc::world::projectile_spawn_rotation(projectile, &yaw, &pitch);
+      *out = plugin_entity_snapshot(
+          projectile.entity_id, static_cast<int32_t>(projectile_entity_type_id(projectile.kind)),
+          type, type, projectile.x, projectile.y, projectile.z, 0.0f, projectile.age, projectile.vx,
+          projectile.vy, projectile.vz, yaw, pitch);
+      return EntityResult::Ok;
+    }
+  }
+  {
+    std::lock_guard<std::mutex> lock(g_potions_mutex);
+    for (const mc::world::PotionProjectile& projectile : g_projectiles) {
+      if (projectile.removed)
+        continue;
+      const bool lingering = projectile.kind == mc::world::PotionProjectileKind::kLingering;
+      const char* type = lingering ? "minecraft:lingering_potion" : "minecraft:splash_potion";
+      const char* display = lingering ? "Lingering Potion" : "Splash Potion";
+      if (!mc::server::cmd::name_equals_ci(type, name) &&
+          !mc::server::cmd::name_equals_ci(display, name))
+        continue;
+      float yaw = 0.0f, pitch = 0.0f;
+      mc::world::potion_spawn_rotation(projectile, &yaw, &pitch);
+      *out = plugin_entity_snapshot(
+          projectile.entity_id,
+          static_cast<int32_t>(lingering ? mc::protocol::kLingeringPotionEntityTypeId
+                                         : mc::protocol::kSplashPotionEntityTypeId),
+          type, display, projectile.x, projectile.y, projectile.z, 0.0f, projectile.age,
+          projectile.vx, projectile.vy, projectile.vz, yaw, pitch);
+      return EntityResult::Ok;
+    }
+    for (const mc::world::AreaEffectCloud& cloud : g_clouds) {
+      if (cloud.removed)
+        continue;
+      if (!mc::server::cmd::name_equals_ci("minecraft:area_effect_cloud", name) &&
+          !mc::server::cmd::name_equals_ci("Area Effect Cloud", name))
+        continue;
+      *out = plugin_entity_snapshot(
+          cloud.entity_id, static_cast<int32_t>(mc::protocol::kAreaEffectCloudEntityTypeId),
+          "minecraft:area_effect_cloud", "Area Effect Cloud", cloud.x, cloud.y, cloud.z, 0.0f,
+          cloud.age);
+      return EntityResult::Ok;
+    }
+  }
+  return EntityResult::NotFound;
+}
+
 // ---- plugin entity writes (Phase 6, slice 5) ----------------------------
 //
 // The writes below are the engine side of `entity_despawn`, `entity_damage`

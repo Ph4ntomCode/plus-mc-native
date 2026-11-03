@@ -364,6 +364,10 @@
       {
         "name": "player_set_food",
         "decl": "int(*player_set_food)(void*host,const char*player,int food,float saturation)"
+      },
+      {
+        "name": "entity_find",
+        "decl": "int(*entity_find)(void*host,const char*name,pmc_entity*out)"
       }
     ],
     "pmc_plugin": [

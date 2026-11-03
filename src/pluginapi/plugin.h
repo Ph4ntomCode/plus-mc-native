@@ -650,6 +650,22 @@ typedef struct pmc_host_api {
   // Queued like the other two writes; the client's `set_health` carries both
   // numbers. Returns `enum pmc_player_result`.
   int (*player_set_food)(void* host, const char* player, int food, float saturation);
+
+  // ---- entity name lookup (ABI 1, appended) -------------------------------
+  // Find the first live entity whose name matches `name` case-insensitively
+  // and copy its snapshot, the by-name counterpart of `entity_get`. The order
+  // is fixed: players by account name, then mobs by their type's display name
+  // ("Zombie") or registry name ("minecraft:zombie"), then dropped items by
+  // item name, then experience orbs, primed TNT, projectiles, thrown potions
+  // and area-effect clouds by their display or type name. The first match wins;
+  // a name shared by several entities resolves to the first in registry order,
+  // so `entities` remains the way to walk them all. `out` follows the same
+  // `struct_size` rule as `entity_get`: at least the original fields through
+  // `age`, and on return the number of bytes filled. Returns `PMC_ENTITY_OK`,
+  // `PMC_ENTITY_NOT_FOUND`, `PMC_ENTITY_INVALID` for a null/empty name or a
+  // too-small struct, and `PMC_ENTITY_UNSUPPORTED` when the host has no engine
+  // behind it.
+  int (*entity_find)(void* host, const char* name, pmc_entity* out);
 } pmc_host_api;
 
 // What a plugin exports. Fill this in and export `pmc_plugin_entry`; the host

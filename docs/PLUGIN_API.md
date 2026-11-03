@@ -1,4 +1,4 @@
-# The native plugin API (Phase 6, slices 1-18)
+# The native plugin API (Phase 6, slices 1-19)
 
 `docs/PLAN.md` §9.2 puts the native C++ plugin API first in the plugin strategy:
 a stable, versioned **C ABI** with a C++ header wrapper, so a plugin binary is
@@ -47,7 +47,7 @@ down.
 The startup log names the trade:
 
 ```
-plugins: loaded greeter 1.8.0 (14 commands, 8 listeners) from .../greeter.dylib
+plugins: loaded greeter 1.12.0 (24 commands, 9 listeners) from .../greeter.dylib
 plugins: enabled greeter
 plugins: [greeter] data dir: .../greeter/data
 plugins: [greeter] config: greeting=(default) heartbeat_ticks=20 debug=0
@@ -64,7 +64,7 @@ needs no parser dependency. Required: `name`, `version`, `library`. Optional:
 
 ```toml
 name = "greeter"
-version = "1.8.0"
+version = "1.12.0"
 api = 1
 library = "greeter"          # resolved in this directory, with .dylib/.so/.dll added
 entry = "pmc_plugin_entry"
@@ -633,6 +633,34 @@ The example's `/setgm <player> <mode>`, `/heal <player> [health]` and
 decodes the real `GameEvent` 3, the abilities packet and the `set_health`
 carrying health and food.
 
+### Entity lookup by name (slice 19, appended)
+
+`entity_find(name, pmc_entity*)` is the by-name counterpart of `entity_get`: it
+copies the first live entity whose name matches, case-insensitively, using the
+same snapshot fields and the same `struct_size` rule. The order is fixed and
+documented in the header:
+
+1. players, by account name (unique, so this is the unambiguous case);
+2. mobs, by their type's display name (`Zombie`) or registry name
+   (`minecraft:zombie`);
+3. dropped items, by item name (`minecraft:stone`);
+4. experience orbs, primed TNT, projectiles, thrown potions and area-effect
+   clouds, by their display or type name (`Experience Orb`, `minecraft:tnt`,
+   `Splash Potion`, `minecraft:area_effect_cloud`, …).
+
+The first match wins. A name shared by several mobs or items is therefore
+ambiguous and resolves to the first in registry order; `entities` remains the
+way to walk every one of them. A player name always wins over a mob or item of
+the same spelling. The lookup takes one registry lock at a time, like the
+listing and `entity_get`, so it never nests two of them and can be called from
+any handler thread. `PMC_ENTITY_NOT_FOUND` means nothing live carries the name;
+`PMC_ENTITY_INVALID` a null or empty name (or a struct too small for the
+original fields); `PMC_ENTITY_UNSUPPORTED` a host with no engine behind it.
+
+The example's `/find <name>` prints the id, type and position that came back;
+`tests/plugin_test.py` resolves the player case-insensitively, a summoned cow by
+both display and registry name, and refuses a name nobody has.
+
 ## Threading and safety
 
 This is the part a plugin cannot discover by itself, so it is stated in the
@@ -721,9 +749,11 @@ procedure, is in `docs/PLUGIN_ABI_POLICY.md`.
   who disconnects in between never applies it. A stack reads as its base item,
   count, damage and max stack size — enchantments, potion contents and trims
   stay engine-side, and a write installs a plain stack.
-- **Entity access is by id; there is no name lookup.** `entities` can be walked
-  to map a name to an id and `entity_get` reads one id back, but neither
-  resolves a display or player name. Despawn is a discard, not a kill; a player
+- **Entity lookup is one name, one match.** `entity_find` resolves the first
+  live entity in a fixed order (player account name, mob display or registry
+  name, item name, then the remaining kinds); a name carried by several mobs or
+  items is ambiguous, and `entities` remains the way to walk them all.
+  `entity_get` reads one id back. Despawn is a discard, not a kill; a player
   cannot be despawned, and damage only lands on a mob or a player (not an item,
   orb, projectile, TNT or cloud). A player's damage and teleport are queued for their
   own session, so the call reports *accepted*, not completed, and a player who

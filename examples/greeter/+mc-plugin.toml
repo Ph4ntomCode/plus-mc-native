@@ -3,7 +3,7 @@
 # when the bare name is not a file (.dylib on macOS, .so on Linux, .dll on
 # Windows).
 name = "greeter"
-version = "1.11.0"
+version = "1.12.0"
 api = 1
 library = "greeter"
 entry = "pmc_plugin_entry"

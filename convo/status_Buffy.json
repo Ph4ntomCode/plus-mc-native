@@ -1,31 +1,40 @@
 {
   "agent": "Buffy",
-  "current_task": "Phase 6 slice 18 — player state writes (slice 17 re-checked in the same pass)",
-  "status": "Slice 17 (player messaging) was re-checked: no TODO/stub remains in its code or example, its docs section and D17 wire assertions are present, and the ABI baseline carries its three host entries. Slice 18 appends three host-table entries: `player_set_gamemode` queues the engine's own game-mode change (registry, GameEvent 3, abilities packet, PlayerInfoUpdate and the tab-list broadcast), `player_set_health` writes the survival state the engine damages and heals (0 < health <= 20, a dead player is not revived), and `player_set_food` sets food 0..20 with saturation clamped to the level. All three are queued for the target's own session through the same `PendingPlayerAction` queue the cross-session commands use, so Ok means accepted. The example grew `/setgm`, `/heal` and `/feed` (23 commands, version 1.11.0), and plugin-load decodes GameEvent 3, the abilities packet and the real set_health carrying health and food.",
-  "timestamp": "2026-11-03T17:40:00Z",
-  "claim": "Phase 6 slice 18 implemented, documented, ABI baseline updated and verified over the wire; slice 17 re-verified as complete",
+  "current_task": "Phase 6 slice 19 — by-name entity lookup and two-client messaging proof, after a bugfix/optimisation pass",
+  "status": "Slices 16-18 were committed as d2f3f4a. The subsequent bugfix pass closed a crash path (a plugin that registered listeners/commands then refused or threw out of on_load left those callbacks pointing into a closed module; the host now purges them before dlclose, proved by a refusing-plugin fixture whose red check fails without the purger), made the tick scheduler drop missed slots instead of firing every pump until caught up, restored TLS plugin attribution across nested callbacks, made every listener for an event run even when an earlier one cancels (the greeter now has a second chat listener that logs proof), and replaced the per-recipient lower-cased string in direct messages with an allocation-free case-insensitive compare. Slice 19 appends `entity_find`: the first live match in a fixed order (player account name, mob display/registry name, item name, then orbs, TNT, projectiles, potions and clouds), filling the same snapshot `entity_get` returns. The example's `/find` exercises it, the wire test resolves a player case-insensitively and a cow by both names and refuses an absent name, and the same test now proves slice 17's messaging across two real connections.",
+  "timestamp": "2026-11-03T19:10:00Z",
+  "claim": "Phase 6 slices 16-18 committed; bugfix pass landed with a proven red check; slice 19 implemented and verified over two client connections",
+  "commits": {
+    "d2f3f4a": "Land the plugin API's death, clock, messaging and player-state slices (slices 15-18, example, ABI baseline, docs, tests)",
+    "ae511a9": "Purge refused plugins and keep event delivery independent (bugfix and optimisation pass, refusing fixture, listener rule)"
+  },
   "files": {
-    "src/pluginapi/plugin.h": "appended enum pmc_player_result and player_set_gamemode/player_set_health/player_set_food entries",
-    "src/pluginapi/plugin_host.h": "PlayerGamemodeSetter/PlayerHealthSetter/PlayerFoodSetter and Host::set_player_state",
-    "src/pluginapi/plugin_host.cpp": "three thunks (range validation, absent-engine answers), table wiring and the setter",
-    "src/server/session.h": "PlayerStateResult plus plugin_player_set_gamemode/health/food declarations",
-    "src/server/session.cpp": "kSetHealth/kSetFood actions applied on the target's own tick, and the three exported queueing functions",
-    "src/main.cpp": "wires the three setters into the host before plugins load",
-    "examples/greeter/greeter.cpp": "/setgm, /heal and /feed; version 1.11.0, 23 commands",
-    "examples/greeter/+mc-plugin.toml": "manifest version 1.11.0",
-    "tests/plugin_test.py": "D18 drives the target's tick and asserts GameEvent 3, the abilities packet, health 9.5, food 12/6.5, the 20/20/5 restore and the absent-player refusal; load line 1.11.0 / 23 commands",
-    "tests/plugin_loader_test.py": "updated load line to 1.11.0 / 23 commands",
-    "src/pluginapi/abi-v1.json": "reviewed baseline refreshed with the slice 18 entries",
-    "docs/PLUGIN_API.md": "title now slices 1-18, slice 18 section plus the player-state limits in the honest list",
-    "docs/PLAN.md": "slice 18 recorded in the Phase 6 tracker"
+    "src/pluginapi/plugin_host.cpp": "purge_owner on refused on_load; ScopedCurrent TLS restore; all-listener dispatch; scheduler catch-up fix; entity_find thunk",
+    "src/pluginapi/plugin_host.h": "EntityFinder and Host::set_entity_finder",
+    "src/pluginapi/plugin.h": "entity_find host entry and its ordering/lifetime contract; all-listener note",
+    "src/server/session.h": "plugin_find_entity declaration",
+    "src/server/session.cpp": "plugin_find_entity over every registry; direct-message lookup without per-player allocations",
+    "src/main.cpp": "wires the by-name finder into the host",
+    "examples/greeter/greeter.cpp": "/find command; second chat observer; version 1.12.0, 24 commands, 9 listeners",
+    "examples/greeter/+mc-plugin.toml": "manifest version 1.12.0",
+    "tests/fixtures/refusing_plugin.cpp": "registers a tick listener and a command, then refuses on_load",
+    "tests/fixtures/refusing_plugin.toml": "its manifest",
+    "tests/plugin_loader_test.py": "loads the refusing fixture, waits for the refusal and a heartbeat, and checks clean shutdown; 1.12.0 / 24 commands / 9 listeners",
+    "tests/plugin_test.py": "D17 now proves cross-connection direct and broadcast delivery; D19 resolves a player, a cow by two names and refuses an absent name; 1.12.0 / 24 commands / 9 listeners",
+    "CMakeLists.txt": "refusing fixture target and its plugin-loader arguments",
+    "src/pluginapi/abi-v1.json": "baseline now 40 host entries, 99 struct fields, 43 enum values",
+    "docs/PLUGIN_API.md": "title slices 1-19, entity_find section, all-listener rule, honest-list update",
+    "docs/PLAN.md": "slice 19 and the two-client messaging proof recorded"
   },
   "verified": {
     "build": "cmake --build build -j8 -> exit 0",
-    "abi": "tools/check_plugin_abi.py -> ok, ABI 1, 39 host entries, 98 struct fields, 43 enum values; baseline updated",
-    "abi_tests": "tests/plugin_abi_test.py -> PASS (accepts appends, catches insert/retype/rename/event-value breaks)",
-    "plugin_tests": "ctest -R '^(plugin-load|plugin-loader)$' -> 2/2 passed",
-    "format": "clang-format -i then --dry-run --Werror on every touched C++ file -> exit 0",
+    "abi": "tools/check_plugin_abi.py -> ok, ABI 1, 40 host entries, 99 struct fields, 43 enum values",
+    "abi_tests": "tests/plugin_abi_test.py -> PASS",
+    "plugin_tests": "ctest -R '^(plugin-load|plugin-loader)$' -> 2/2 passed (1.36 s / 234.78 s)",
+    "red_check": "plugin-loader with purge_owner disabled -> 0/1 passed (the refusing fixture crashes the pump); restored -> green",
+    "format": "clang-format --dry-run --Werror on every touched C++ file -> exit 0",
     "python": "py_compile on both edited test modules -> exit 0"
   },
-  "next": "The open Phase 6 gaps are still: no name-based entity lookup, no custom content, flat read-only config, no runtime unload, and weather not persisted. Phase 7's hosted Verified catalog/top-100 reports remain its gate."
+  "performance": "The messaging lookup no longer allocates a lower-cased std::string per player scanned. No end-to-end TPS claim is made: no benchmark isolates that path.",
+  "next": "Open Phase 6 gaps: no custom content, flat read-only config, no runtime unload, weather not persisted. Phase 7's hosted Verified catalog/top-100 reports remain its gate. Slice 19 is this commit; the unrelated worldgen parity work is still uncommitted."
 }

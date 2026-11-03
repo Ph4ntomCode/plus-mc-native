@@ -528,6 +528,7 @@ struct Host::Impl {
   // set_inventory), copied out under `mutex` for the same reason.
   EntityLookup entity_lookup;
   EntityGetter entity_get;
+  EntityFinder entity_find;
   EntityDespawner entity_despawn;
   EntityDamager entity_damage;
   EntityTeleporter entity_teleport;
@@ -1227,6 +1228,36 @@ int api_entity_get(void* host, int32_t entity_id, pmc_entity* out) {
   return PMC_ENTITY_OK;
 }
 
+int api_entity_find(void* host, const char* name, pmc_entity* out) {
+  // Same floor as `entity_get`: the original fields through `age` are what a
+  // plugin built against the pre-velocity header declares.
+  if (host == nullptr || name == nullptr || name[0] == '\0' || out == nullptr ||
+      out->struct_size < offsetof(pmc_entity, vx))
+    return PMC_ENTITY_INVALID;
+  EntityFinder finder;
+  {
+    Host::Impl& impl = impl_of(host);
+    std::lock_guard<std::mutex> lock(impl.mutex);
+    finder = impl.entity_find;
+  }
+  if (!finder)
+    return PMC_ENTITY_UNSUPPORTED;
+  EntityView view;
+  try {
+    const int rc = finder(name, &view);
+    if (rc != PMC_ENTITY_OK)
+      return rc;
+  } catch (...) {
+    mc::log::error("plugins: [", current_name(), "] entity find threw");
+    return PMC_ENTITY_NOT_FOUND;
+  }
+  pmc_entity entity = to_abi_entity(view);
+  const std::size_t filled = std::min<std::size_t>(out->struct_size, sizeof(entity));
+  entity.struct_size = static_cast<uint32_t>(filled);
+  std::memcpy(out, &entity, filled);
+  return PMC_ENTITY_OK;
+}
+
 int api_entity_despawn(void* host, int32_t entity_id) {
   if (host == nullptr || entity_id <= 0)
     return PMC_ENTITY_INVALID;
@@ -1655,6 +1686,7 @@ Host::Host() : impl_(new Impl()) {
   impl_->api.entity_damage = &api_entity_damage;
   impl_->api.entity_teleport = &api_entity_teleport;
   impl_->api.entity_get = &api_entity_get;
+  impl_->api.entity_find = &api_entity_find;
   impl_->api.data_dir = &api_data_dir;
   impl_->api.config_string = &api_config_string;
   impl_->api.config_int = &api_config_int;
@@ -1693,6 +1725,11 @@ void Host::set_entities(EntityLookup entities) {
 void Host::set_entity_getter(EntityGetter getter) {
   std::lock_guard<std::mutex> lock(impl_->mutex);
   impl_->entity_get = std::move(getter);
+}
+
+void Host::set_entity_finder(EntityFinder finder) {
+  std::lock_guard<std::mutex> lock(impl_->mutex);
+  impl_->entity_find = std::move(finder);
 }
 
 void Host::set_entity_writes(EntityDespawner despawn, EntityDamager damage,

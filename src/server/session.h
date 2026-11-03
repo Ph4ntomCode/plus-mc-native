@@ -254,6 +254,14 @@ enum class EntityResult : int {
 // has no world); Invalid for a non-positive id or a null `out`. Thread-safe.
 EntityResult plugin_get_entity(int32_t entity_id, PluginEntity* out);
 
+// `plugin_find_entity`: the by-name lookup beside the by-id read. The order is
+// fixed and documented in pluginapi/plugin.h: players by account name, then
+// mobs by display or registry name, then dropped items by item name, then
+// experience orbs, primed TNT, projectiles, thrown potions and area-effect
+// clouds by display or type name. The first match wins; NotFound when nothing
+// carries the name and Invalid for a null/empty one. Thread-safe.
+EntityResult plugin_find_entity(const std::string& name, PluginEntity* out);
+
 // `plugin_entity_despawn`: discard one entity by id. The registry entry leaves
 // immediately, every client tracking it is sent Remove Entities, and the
 // tracking relationship is dropped. No death event, loot or experience: this is

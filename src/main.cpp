@@ -1665,6 +1665,17 @@ int main(int argc, char** argv) {
         *out = to_entity_view(entity);
         return static_cast<int>(mc::server::EntityResult::Ok);
       });
+  // Slice 19: the by-name lookup. The engine resolves the first match in the
+  // ABI's fixed order and the same snapshot conversion feeds the plugin.
+  mc::plugins::host().set_entity_finder(
+      [to_entity_view](const std::string& name, mc::plugins::EntityView* out) {
+        mc::server::PluginEntity entity;
+        const mc::server::EntityResult result = mc::server::plugin_find_entity(name, &entity);
+        if (result != mc::server::EntityResult::Ok)
+          return static_cast<int>(result);
+        *out = to_entity_view(entity);
+        return static_cast<int>(mc::server::EntityResult::Ok);
+      });
   mc::plugins::host().set_inventory(
       [](const std::string& player, int slot, mc::plugins::ItemView* out) {
         mc::server::PluginItem item;

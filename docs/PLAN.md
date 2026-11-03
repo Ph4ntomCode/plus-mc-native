@@ -1077,6 +1077,14 @@ and saturation with vanilla's clamp. All three are queued for the target's own
 session, like the inventory write, so the call reports accepted rather than
 completed. The example's `/setgm`, `/heal` and `/feed` exercise them, and
 `ctest -R plugin-load` decodes GameEvent 3 and the real `set_health` packets.
+Slice 19 appended the **by-name entity lookup**: `entity_find` resolves the
+first live match in a fixed order (player name, mob display or registry name,
+item name, then orbs, TNT, projectiles, potions and clouds) and fills the same
+snapshot `entity_get` returns. The example's `/find` exercises it, and
+`ctest -R plugin-load` resolves a player case-insensitively, a cow by both
+names and refuses an absent name. The same test now proves slice 17's
+messaging across two real connections: a direct line reaches the second
+client, and a broadcast reaches both with a count of two.
 
 **Phase 7 started — the +MC Converter analyzer.** §9.3's first slice is
 `plusmc-convert analyze <plugin.jar> [--json]`: a decompile-free scan that reads
