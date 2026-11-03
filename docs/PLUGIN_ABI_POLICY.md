@@ -107,8 +107,11 @@ keep the compatibility fixtures green.
   engine release loading a first-release plugin remains the real-world proof.
 - **No source compatibility.** A plugin does not need to recompile for an ABI-1
   engine, but its source may need the newer header to use newer fields.
-- **No hot reload.** A loaded module is not closed until shutdown; the policy
-  does not make `dlclose` after a live session safe.
+- **Hot reload is host-level, not an ABI promise.** `/plugins reload` closes a
+  module only after the callbacks already running have returned, so the host's
+  own unload path is safe. That does not promise a plugin's static state or its
+  own threads survive a reload: a plugin that starts a thread must stop it in
+  `on_disable`, exactly as it would at shutdown.
 - **No behavior versioning.** ABI 1 says the calls exist and have these types,
   not that a block read will hit disk, a command will keep its wording, or an
   event will fire on the same tick in every release.

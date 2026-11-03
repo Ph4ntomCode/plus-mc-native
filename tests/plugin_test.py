@@ -87,6 +87,11 @@ the whole of it against a real server and a real client:
      fluid and TNT stay, the item is neither swapped, worn nor consumed, the
      client gets the predicted cells back, and the reply handle tells the
      player. The allowed priming leaves a real `minecraft:tnt` entity.
+  M. **runtime unload and hot reload.** `/plugins reload` disables, unloads
+     and opens the module again while the player stays connected: an edit to
+     `config.toml` made outside the host takes effect only through the reload,
+     the fresh module's commands and listeners run, and a plugin another one
+     depends on is refused until the dependent is unloaded.
 
 Run: plugin_test.py /path/to/plusmc /path/to/greeter.so /path/to/+mc-plugin.toml \
                     [/path/to/oldabi.so /path/to/oldabi.toml \
@@ -476,7 +481,7 @@ def wait_for_log(log_path, needle, timeout=STEP_TIMEOUT):
     raise AssertionError(f"'{needle}' never reached the log: {read_log(log_path)[-1200:]}")
 
 
-def write_plugin(root, manifest_path, library, name=None, api=None):
+def write_plugin(root, manifest_path, library, name=None, api=None, depends=None):
     """One plugin directory: the checked-in manifest (optionally edited) and
     the built module under the file name the host resolves."""
     directory = os.path.join(root, "plugins", name or "greeter")
@@ -487,6 +492,9 @@ def write_plugin(root, manifest_path, library, name=None, api=None):
         text = re.sub(r'^name\s*=.*$', f'name = "{name}"', text, flags=re.M)
     if api is not None:
         text = re.sub(r'^api\s*=.*$', f"api = {api}", text, flags=re.M)
+    if depends is not None:
+        text = text.rstrip("\n") + "\ndepends = [" + ", ".join(
+            json.dumps(dep) for dep in depends) + "]\n"
     with open(os.path.join(directory, "+mc-plugin.toml"), "w", encoding="utf-8") as fh:
         fh.write(text)
     shutil.copyfile(library, os.path.join(directory, os.path.basename(library)))
@@ -538,7 +546,10 @@ def main():
         # together, so `/oldabi` reads the same player `/whereami` does.
         write_plugin(root, old_manifest, old_library, name="oldabi")
     if oldhost_library is not None:
-        write_plugin(root, oldhost_manifest, oldhost_library, name="oldhost")
+        # The fixture names greeter as a dependency so the reload arm can prove
+        # a dependent blocks closing the plugin it needs.
+        write_plugin(root, oldhost_manifest, oldhost_library, name="oldhost",
+                     depends=["greeter"])
     log_path = os.path.join(root, "plugins.log")
     bot = None
     try:
@@ -1799,6 +1810,61 @@ def main():
             flint = invget()
             assert "minecraft:flint_and_steel x1" in flint and "damage 1" in flint, flint
             print("[L] an allowed TNT priming fired the event and left a primed entity",
+                  flush=True)
+
+            # M. runtime unload and hot reload. An edit made to config.toml
+            # outside the host is invisible to the running module; a reload is
+            # what makes it take effect, and the fresh load line proves the new
+            # module read the file. A plugin another loaded plugin depends on
+            # cannot be closed first: oldhost names greeter in its manifest.
+            config_path = os.path.join(plugins_dir, "greeter", "data", "config.toml")
+            with open(config_path, "w", encoding="utf-8") as fh:
+                fh.write('greeting = "read-on-reload"\nheartbeat_ticks = 5\ndebug = true\n')
+            bot.send_chat("/config greeting")
+            lines = chats(drain(bot))
+            assert '(config) greeting = "saved-by-config"' in lines, \
+                f"the running module saw a file edit it was not reloaded for: {lines}"
+            if oldhost_library is not None:
+                bot.send_chat("/plugins reload greeter")
+                lines = chats(drain(bot))
+                assert any("Cannot reload plugin 'greeter': oldhost depends on it" in line
+                           for line in lines), \
+                    f"a dependent did not block the reload: {lines}"
+                bot.send_chat("/plugins unload oldhost")
+                lines = chats(drain(bot))
+                assert "Unloading plugin 'oldhost'" in lines, f"/plugins unload: {lines}"
+                wait_for_log(log_path, "plugins: unloaded oldhost")
+            bot.send_chat("/plugins reload greeter")
+            lines = chats(drain(bot))
+            assert "Reloading plugin 'greeter'" in lines, f"/plugins reload: {lines}"
+            wait_for_log(log_path, "plugins: reloaded greeter 1.13.0")
+            wait_for_log(
+                log_path,
+                "[greeter] config: greeting=read-on-reload heartbeat_ticks=5 debug=1")
+            bot.send_chat("/config greeting")
+            lines = chats(drain(bot))
+            assert '(config) greeting = "read-on-reload"' in lines, \
+                f"the reloaded module did not read the file: {lines}"
+            bot.send_chat("/greet Reloaded")
+            lines = chats(drain(bot))
+            assert any("Hello, Reloaded!" in line for line in lines), \
+                f"the reloaded module's command did not run: {lines}"
+            bot.send_chat("/plugins")
+            lines = chats(drain(bot))
+            assert any(line.startswith("greeter 1.13.0 (enabled)") for line in lines), \
+                f"/plugins listing: {lines}"
+            if oldhost_library is not None:
+                assert not any(line.startswith("oldhost ") for line in lines), \
+                    f"an unloaded plugin is still listed: {lines}"
+            # Put the three values back through the new module's writers, so the
+            # restart arm below still checks what the host wrote.
+            bot.send_chat("/config greeting saved-by-config")
+            assert "(config) set greeting" in chats(drain(bot))
+            bot.send_chat("/config heartbeat_ticks 5")
+            assert "(config) set heartbeat_ticks" in chats(drain(bot))
+            bot.send_chat("/config debug true")
+            assert "(config) set debug" in chats(drain(bot))
+            print("[M] hot reload closed the module and the new one re-read its config",
                   flush=True)
 
             # J. leave fires only after the registry entry and leave burst are

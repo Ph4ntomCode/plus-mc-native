@@ -18878,6 +18878,57 @@ bool handle_command(PlayState& st, const std::string& raw_line) {
   }
   if (cmd == "scoreboard")
     return handle_scoreboard_command(st, toks);
+  if (cmd == "plugins") {
+    // /plugins                 — what is loaded
+    // /plugins reload <name>   — disable, unload and open the module again
+    // /plugins unload <name>   — take a plugin out of the running server
+    // The lifecycle half is queued and applied at the end of the tick: this is
+    // a session thread, and closing a module here could pull it out from under
+    // another player's handler.
+    const std::string sub = toks.size() >= 2 ? mc::server::cmd::lower_ascii(toks[1]) : "list";
+    if (sub == "list") {
+      const std::vector<mc::plugins::Host::PluginInfo> plugins =
+          mc::plugins::host().loaded_plugins();
+      if (plugins.empty()) {
+        send_feedback(st, "No plugins are loaded");
+        return true;
+      }
+      for (const auto& plugin : plugins) {
+        std::string line =
+            plugin.name + " " + plugin.version + (plugin.enabled ? " (enabled)" : " (disabled)");
+        if (!plugin.depends.empty()) {
+          line += " depends=";
+          for (size_t i = 0; i < plugin.depends.size(); ++i) {
+            if (i != 0)
+              line += ",";
+            line += plugin.depends[i];
+          }
+        }
+        send_feedback(st, line);
+      }
+      return true;
+    }
+    if (sub == "reload" || sub == "unload") {
+      if (toks.size() < 3) {
+        send_feedback(st, "Usage: /plugins " + sub + " <name>");
+        return true;
+      }
+      std::string why;
+      const bool accepted = sub == "reload" ? mc::plugins::host().request_reload(toks[2], &why)
+                                            : mc::plugins::host().request_unload(toks[2], &why);
+      if (!accepted) {
+        send_feedback(st, "Cannot " + sub + " plugin '" + toks[2] + "': " + why);
+        log::info(st.name, " /plugins ", sub, " ", toks[2], " refused: ", why);
+        return true;
+      }
+      send_feedback(st, (sub == "reload" ? "Reloading plugin '" : "Unloading plugin '") + toks[2] +
+                            "'");
+      log::info(st.name, " /plugins ", sub, " ", toks[2]);
+      return true;
+    }
+    send_feedback(st, "Usage: /plugins [list | reload <name> | unload <name>]");
+    return true;
+  }
   // Native plugins are offered only the lines no built-in accepted, so a
   // plugin can add commands but cannot shadow the engine's own (PLUGIN_API.md).
   if (mc::plugins::dispatch_command(st.name, toks,

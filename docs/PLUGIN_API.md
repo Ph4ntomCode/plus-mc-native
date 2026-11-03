@@ -1,4 +1,4 @@
-# The native plugin API (Phase 6, slices 1-20)
+# The native plugin API (Phase 6, slices 1-21)
 
 `docs/PLAN.md` §9.2 puts the native C++ plugin API first in the plugin strategy:
 a stable, versioned **C ABI** with a C++ header wrapper, so a plugin binary is
@@ -10,9 +10,9 @@ position, motion and facing, player-inventory accessors, entity writes
 (despawn, damage and teleport), player lifecycle events, cancelable block and
 item-use events, manifest dependency ordering, a private data directory and a
 flat config file per plugin, an off-thread async worker, operator levels on
-commands and a frozen, machine-checked ABI baseline, one
-checked-in example plugin, and a wire test that drives all of it over the real
-protocol.
+commands, runtime unload and hot reload, and a frozen, machine-checked ABI
+baseline, one checked-in example plugin, and a wire test that drives all of it
+over the real protocol.
 
 What is here:
 
@@ -171,7 +171,9 @@ callbacks, called in this order:
 
 Plugins load before the listener opens, so no client can join a process whose
 chat filter or command surface is not there yet. Unloading drops the plugin's
-listeners, commands and scheduled tasks wholesale.
+listeners, commands and scheduled tasks wholesale. A loaded plugin can also be
+disabled and unloaded while the server runs, or replaced by a hot reload; both
+follow the same steps (see "Runtime unload and hot reload" below).
 
 ## The host table (`pmc_host_api`)
 
@@ -695,6 +697,45 @@ anything else → string). `tests/plugin_test.py` writes all three types, change
 a key's type, round-trips the getters, refuses an invalid key, checks the
 rewritten file, and restarts the server to prove the values were re-read.
 
+### Runtime unload and hot reload (slice 21)
+
+An operator can take one plugin out of a running server, or replace its module,
+without restarting. Both are built-in commands, so the engine's operator gate
+covers them on a server with an `ops.json`:
+
+- `/plugins` or `/plugins list` — every loaded plugin, its version, whether it
+  is enabled, and the dependencies it names.
+- `/plugins reload <name>` — disable, unload, re-read `+mc-plugin.toml` and
+  `config.toml`, open the module again and enable it. The reloaded plugin is a
+  **new** instance: its in-memory state is whatever it saved in its data
+  directory, and `on_load`/`on_enable` run again. `PMC_EVENT_SERVER_START` and
+  `PMC_EVENT_SERVER_STOP` are host lifetime events and do not fire again.
+- `/plugins unload <name>` — disable and close one plugin, leaving the server
+  and its players untouched.
+
+The command answers when the request is **accepted**; the work runs at the end
+of that tick, on the tick loop. That is the one thread guaranteed not to be
+inside a plugin callback at that point, so a reload can wait for handlers on
+session and worker threads to return without closing a module underneath them.
+A handler that never returns therefore blocks its own plugin's reload; native
+code cannot be interrupted safely, and the log reports the reload only once it
+completes.
+
+While a plugin is retiring, new dispatches to it are skipped (a listener list
+copied a moment earlier is not a reason to call into a closed module), and the
+unload waits for the callbacks that already started. Its registrations are
+dropped wholesale and the library is closed. The host keeps the plugin's small
+bookkeeping object alive until shutdown so a dispatch that copied a listener
+still reads live memory; the module itself is gone.
+
+A plugin another loaded plugin `depends` on cannot be unloaded or reloaded:
+the command answers `Cannot reload plugin 'x': y depends on it` and nothing is
+queued. Unload the dependent first, then reload or unload the dependency.
+Reloading a dependent on its own is fine. The manifest is re-read, so a rebuild
+that changed the version is reported on the fresh `plugins: loaded` line; a
+manifest that now names another plugin or another ABI refuses the reload, and
+the plugin stays unloaded rather than half-loaded.
+
 ## Threading and safety
 
 This is the part a plugin cannot discover by itself, so it is stated in the
@@ -713,8 +754,9 @@ header too:
   thread is also the connection's reader).
 - `schedule_async` callbacks run on the host's single **worker thread**, never
   on the tick or session thread. Unload waits for them before `on_disable`.
-- `on_disable`/`on_unload` run on the main thread after the tick loop stops and
-after async work is drained.
+- `on_disable`/`on_unload` run on the tick thread at shutdown, or at the end
+  of a tick for `/plugins reload` and `/plugins unload`, after async work is
+  drained and after the callbacks already on other threads have returned.
 - The host serialises its registries, so the host API may be called from any of
   those threads; a plugin's own state needs its own locking where two session
   threads can reach it.
@@ -855,9 +897,16 @@ procedure, is in `docs/PLUGIN_ABI_POLICY.md`.
   blocking work. Shutdown waits for a running callback with no timeout, so a
   callback that never returns holds the process open, and a running callback
   cannot be cancelled.
-- **No unload-at-runtime and no hot reload.** A plugin is loaded at boot and
-  unloaded at shutdown. `dlclose` after a live session is deliberately out of
-  scope until the accessors exist to make it safe.
+- **Reload is command-driven and per plugin.** There is no file watcher and no
+  automatic reload after a rebuild, and no single "reload everything" gesture:
+  `/plugins reload <name>` names one plugin, and one that other plugins depend
+  on needs its dependents unloaded first. State is not carried across a reload,
+  only what the plugin saved itself, and `PMC_EVENT_SERVER_START`/`STOP` do not
+  fire again. A module that fails to load on reload stays unloaded (the server
+  keeps running), and a callback that never returns blocks that plugin's
+  reload for as long as it runs. A plugin a session handler is still inside is
+  closed only after that handler returns, which is why the work runs on the
+  tick thread.
 - **Dependencies are names, not version ranges.** `depends` cannot require a
   minimum version or an ABI range, and a dependency must be in the same
   `--plugins` tree or already loaded. A missing dependency, a refusal or a cycle

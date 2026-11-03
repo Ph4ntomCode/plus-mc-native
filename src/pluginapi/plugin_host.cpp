@@ -114,8 +114,21 @@ struct LoadedPlugin {
   ConfigValues config;
   std::mutex config_mutex;
   std::vector<std::shared_ptr<const std::string>> retired_config_strings;
+  // The manifest's dependency names, kept for the runtime-unload rule: a
+  // plugin that another loaded plugin depends on cannot be closed.
+  std::vector<std::string> depends;
   bool enabled = false;
   bool disabled = false;
+  // Runtime lifecycle (slice 21). `active` counts callbacks currently on a
+  // stack, and `retiring` refuses new ones; unload sets it, then waits on
+  // `idle_cv` for `active` to reach zero before disabling or closing anything.
+  // `state_mutex` is only ever held for the counter, never while a callback
+  // runs, so a handler that takes its time delays a reload rather than
+  // deadlocking it.
+  std::mutex state_mutex;
+  std::condition_variable idle_cv;
+  int active = 0;
+  bool retiring = false;
 };
 
 struct Listener {
@@ -582,6 +595,37 @@ struct ScopedCurrent {
   ScopedCurrent& operator=(const ScopedCurrent&) = delete;
 };
 
+// Marks one plugin callback as in flight, or refuses to start when that
+// plugin is being unloaded. Every dispatch site (event listeners, commands,
+// scheduled and async tasks) takes one before calling into a module, so an
+// unload can wait for the callbacks already running and skip the ones a
+// copied listener list would otherwise start after the module closed.
+class CallGuard {
+public:
+  explicit CallGuard(LoadedPlugin* plugin) : plugin_(plugin) {
+    std::lock_guard<std::mutex> lock(plugin_->state_mutex);
+    entered_ = !plugin_->retiring;
+    if (entered_)
+      ++plugin_->active;
+  }
+  ~CallGuard() {
+    if (!entered_)
+      return;
+    std::lock_guard<std::mutex> lock(plugin_->state_mutex);
+    if (--plugin_->active == 0)
+      plugin_->idle_cv.notify_all();
+  }
+  CallGuard(const CallGuard&) = delete;
+  CallGuard& operator=(const CallGuard&) = delete;
+  bool entered() const {
+    return entered_;
+  }
+
+private:
+  LoadedPlugin* plugin_;
+  bool entered_ = false;
+};
+
 // Shared implementation of the three setters. The caller is the plugin whose
 // callback is running (`tls_current`), exactly like the getters. The write is
 // serialized per plugin and updates memory only after the file replacement
@@ -677,6 +721,19 @@ struct Host::Impl {
   std::atomic<LoadedPlugin*> current{nullptr};
   bool unloaded = false;
 
+  // Runtime lifecycle (slice 21). Requests are queued by the command path and
+  // applied by `process_lifecycle_requests` on the tick thread, where no plugin
+  // callback is on the stack. `retired_plugins` keeps a closed plugin's
+  // bookkeeping alive: a dispatch that copied a listener or command before the
+  // purge still holds that pointer and must be able to read `retiring`.
+  enum class LifecycleKind { kReload, kUnload };
+  struct LifecycleRequest {
+    LifecycleKind kind = LifecycleKind::kReload;
+    std::string name;
+  };
+  std::vector<LifecycleRequest> pending_lifecycle;
+  std::vector<std::unique_ptr<LoadedPlugin>> retired_plugins;
+
   // `manifest` has already been read and ABI-checked by load_directory, which
   // also decided the order dependencies require.
   LoadedPlugin* load_one(const std::filesystem::path& dir, const Manifest& manifest);
@@ -685,7 +742,15 @@ struct Host::Impl {
   // otherwise leave callbacks pointing into a module that is about to be
   // closed — a crash on the next event, not a refused plugin.
   void purge_owner(LoadedPlugin* owner);
+  void purge_owner_locked(LoadedPlugin* owner);
   void enable_one(LoadedPlugin& plugin);
+  // on_disable then on_unload, in the plugin's own context. Shared by the
+  // shutdown path and one-plugin unload.
+  void disable_and_unload(LoadedPlugin& plugin);
+  bool request_lifecycle(const std::string& name, bool reload, std::string* error);
+  void process_lifecycle_requests();
+  bool unload_one(const std::string& name, std::string* error);
+  void reload_one(const std::string& name);
   void pump(uint64_t ticks);
   // The async worker loop and its two shutdown phases: `drain_async` waits for
   // the queue and the current callback (used before unloading plugins), while
@@ -1611,6 +1676,7 @@ LoadedPlugin* Host::Impl::load_one(const std::filesystem::path& dir, const Manif
   plugin->library = library.string();
   plugin->handle = handle;
   plugin->descriptor = descriptor;
+  plugin->depends = manifest.depends;
 
   // The ABI's `data_dir` promise: a real directory, absolute, before on_load
   // can ask for it. A plugin that cannot get one is refused rather than handed
@@ -1729,6 +1795,9 @@ void Host::Impl::pump(uint64_t ticks) {
     }
   }
   for (const Due& run : due) {
+    CallGuard guard(run.owner);
+    if (!guard.entered())
+      continue;
     ScopedCurrent scope(run.owner);
     try {
       run.fn(run.data);
@@ -1767,6 +1836,9 @@ void Host::Impl::async_loop() {
       async_running = true;
     }
     {
+      CallGuard guard(task.owner);
+      if (!guard.entered())
+        continue;
       ScopedCurrent scope(task.owner);
       try {
         task.fn(task.data);
@@ -2107,6 +2179,10 @@ void Host::enable_all() {
 
 void Host::Impl::purge_owner(LoadedPlugin* owner) {
   std::lock_guard<std::mutex> lock(mutex);
+  purge_owner_locked(owner);
+}
+
+void Host::Impl::purge_owner_locked(LoadedPlugin* owner) {
   listeners.erase(
       std::remove_if(listeners.begin(), listeners.end(),
                      [owner](const Listener& listener) { return listener.owner == owner; }),
@@ -2119,48 +2195,239 @@ void Host::Impl::purge_owner(LoadedPlugin* owner) {
               tasks.end());
 }
 
+// ---- runtime unload and hot reload (slice 21) --------------------------------
+
+void Host::Impl::disable_and_unload(LoadedPlugin& plugin) {
+  if (plugin.enabled && !plugin.disabled && plugin.descriptor != nullptr &&
+      plugin.descriptor->on_disable != nullptr) {
+    current.store(&plugin);
+    {
+      ScopedCurrent scope(&plugin);
+      try {
+        plugin.descriptor->on_disable(plugin.data);
+      } catch (const std::exception& e) {
+        mc::log::error("plugins: ", plugin.name, ": on_disable threw: ", e.what());
+      } catch (...) {
+        mc::log::error("plugins: ", plugin.name, ": on_disable threw");
+      }
+    }
+    current.store(nullptr);
+    plugin.disabled = true;
+    mc::log::info("plugins: disabled ", plugin.name);
+  }
+  if (plugin.descriptor != nullptr && plugin.descriptor->on_unload != nullptr) {
+    current.store(&plugin);
+    {
+      ScopedCurrent scope(&plugin);
+      try {
+        plugin.descriptor->on_unload(plugin.data);
+      } catch (const std::exception& e) {
+        mc::log::error("plugins: ", plugin.name, ": on_unload threw: ", e.what());
+      } catch (...) {
+        mc::log::error("plugins: ", plugin.name, ": on_unload threw");
+      }
+    }
+    current.store(nullptr);
+  }
+}
+
+bool Host::Impl::unload_one(const std::string& name, std::string* error) {
+  LoadedPlugin* plugin = nullptr;
+  std::string dependent;
+  {
+    std::lock_guard<std::mutex> lock(mutex);
+    for (const auto& loaded : plugins)
+      if (loaded->name == name) {
+        plugin = loaded.get();
+        break;
+      }
+    if (plugin == nullptr) {
+      if (error != nullptr)
+        *error = "no plugin named '" + name + "'";
+      return false;
+    }
+    for (const auto& loaded : plugins) {
+      if (loaded.get() == plugin)
+        continue;
+      for (const std::string& dependency : loaded->depends)
+        if (dependency == name) {
+          dependent = loaded->name;
+          break;
+        }
+      if (!dependent.empty())
+        break;
+    }
+  }
+  if (!dependent.empty()) {
+    if (error != nullptr)
+      *error = dependent + " depends on it";
+    return false;
+  }
+  // Stop new callbacks, then wait for the ones already running. The counter is
+  // held only for the increment and the decrement, never across plugin code,
+  // so a slow handler delays the unload instead of deadlocking it.
+  {
+    std::unique_lock<std::mutex> lock(plugin->state_mutex);
+    plugin->retiring = true;
+    plugin->idle_cv.wait(lock, [plugin] { return plugin->active == 0; });
+  }
+  // The shared worker may still be running this plugin's blocking callback.
+  drain_async();
+  disable_and_unload(*plugin);
+  if (plugin->handle != nullptr)
+    close_library(plugin->handle);
+  plugin->handle = nullptr;
+  {
+    // The registrations go, but the plugin object moves to `retired_plugins`
+    // instead of being destroyed: a dispatch that copied a listener before the
+    // purge still holds this pointer and must read `retiring` from live memory.
+    std::lock_guard<std::mutex> lock(mutex);
+    purge_owner_locked(plugin);
+    for (auto it = plugins.begin(); it != plugins.end(); ++it) {
+      if (it->get() == plugin) {
+        retired_plugins.push_back(std::move(*it));
+        plugins.erase(it);
+        break;
+      }
+    }
+  }
+  mc::log::info("plugins: unloaded ", plugin->name);
+  return true;
+}
+
+void Host::Impl::reload_one(const std::string& name) {
+  std::string dir;
+  {
+    std::lock_guard<std::mutex> lock(mutex);
+    for (const auto& loaded : plugins)
+      if (loaded->name == name) {
+        dir = loaded->dir;
+        break;
+      }
+  }
+  if (dir.empty()) {
+    mc::log::error("plugins: cannot reload ", name, ": it is not loaded");
+    return;
+  }
+  std::string why;
+  if (!unload_one(name, &why)) {
+    mc::log::error("plugins: cannot reload ", name, ": ", why);
+    return;
+  }
+  // The manifest is re-read, so a rebuild that changed the version or the
+  // dependencies is honoured; only the configuration is expected to be the
+  // common edit, but the file on disk is the source of truth either way.
+  Manifest manifest;
+  if (!read_manifest(std::filesystem::path(dir) / kManifestName, &manifest, &why)) {
+    mc::log::error("plugins: reload ", name, " failed: ", why);
+    return;
+  }
+  if (manifest.api != PMC_PLUGIN_ABI_VERSION) {
+    mc::log::error("plugins: reload ", name, " failed: the manifest wants ABI ", manifest.api,
+                   " but this engine is ABI ", PMC_PLUGIN_ABI_VERSION);
+    return;
+  }
+  if (manifest.name != name) {
+    mc::log::error("plugins: reload ", name, " failed: the manifest now names '", manifest.name,
+                   "'");
+    return;
+  }
+  {
+    std::lock_guard<std::mutex> lock(mutex);
+    for (const std::string& dependency : manifest.depends) {
+      bool present = false;
+      for (const auto& loaded : plugins)
+        if (loaded->name == dependency) {
+          present = true;
+          break;
+        }
+      if (!present) {
+        mc::log::error("plugins: reload ", name, " failed: it depends on '", dependency,
+                       "', which is not loaded");
+        return;
+      }
+    }
+  }
+  LoadedPlugin* loaded = load_one(std::filesystem::path(dir), manifest);
+  if (loaded == nullptr) {
+    mc::log::error("plugins: reload ", name, " failed: the module did not load");
+    return;
+  }
+  enable_one(*loaded);
+  mc::log::info("plugins: reloaded ", loaded->name, " ", loaded->version);
+}
+
+bool Host::Impl::request_lifecycle(const std::string& name, bool reload, std::string* error) {
+  std::lock_guard<std::mutex> lock(mutex);
+  LoadedPlugin* found = nullptr;
+  for (const auto& plugin : plugins)
+    if (plugin->name == name) {
+      found = plugin.get();
+      break;
+    }
+  if (found == nullptr) {
+    if (error != nullptr)
+      *error = "no plugin named '" + name + "'";
+    return false;
+  }
+  // Refused here for an immediate answer, and again when the request runs: the
+  // tree may have changed between the two.
+  for (const auto& plugin : plugins) {
+    if (plugin.get() == found)
+      continue;
+    for (const std::string& dependency : plugin->depends)
+      if (dependency == name) {
+        if (error != nullptr)
+          *error = plugin->name + " depends on it";
+        return false;
+      }
+  }
+  pending_lifecycle.push_back(
+      LifecycleRequest{reload ? LifecycleKind::kReload : LifecycleKind::kUnload, name});
+  return true;
+}
+
+void Host::Impl::process_lifecycle_requests() {
+  // Swapped under the lock and run without it: a reload reads a manifest,
+  // waits for callbacks and opens a module, none of which may hold the
+  // registries a handler needs.
+  std::vector<LifecycleRequest> requests;
+  {
+    std::lock_guard<std::mutex> lock(mutex);
+    requests.swap(pending_lifecycle);
+  }
+  for (const LifecycleRequest& request : requests) {
+    if (request.kind == LifecycleKind::kReload) {
+      reload_one(request.name);
+    } else {
+      std::string why;
+      if (!unload_one(request.name, &why))
+        mc::log::error("plugins: cannot unload ", request.name, ": ", why);
+    }
+  }
+}
+
 void Host::unload_all() {
   if (impl_->unloaded)
     return;
   impl_->unloaded = true;
-  // No callback may be running when its module is closed. This waits for the
-  // async queue to empty (queued tasks run) and for the current one to return.
-  impl_->drain_async();
   std::vector<LoadedPlugin*> loaded;
   {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     for (const auto& plugin : impl_->plugins)
       loaded.push_back(plugin.get());
   }
+  // No callback may be running when its module is closed: first stop new ones
+  // and wait for the ones on session threads, then let the async worker finish.
+  for (LoadedPlugin* plugin : loaded) {
+    std::unique_lock<std::mutex> lock(plugin->state_mutex);
+    plugin->retiring = true;
+    plugin->idle_cv.wait(lock, [plugin] { return plugin->active == 0; });
+  }
+  impl_->drain_async();
   for (auto it = loaded.rbegin(); it != loaded.rend(); ++it) {
     LoadedPlugin& plugin = **it;
-    if (plugin.enabled && !plugin.disabled && plugin.descriptor != nullptr &&
-        plugin.descriptor->on_disable != nullptr) {
-      impl_->current.store(&plugin);
-      {
-        ScopedCurrent scope(&plugin);
-        try {
-          plugin.descriptor->on_disable(plugin.data);
-        } catch (...) {
-          mc::log::error("plugins: ", plugin.name, ": on_disable threw");
-        }
-      }
-      impl_->current.store(nullptr);
-      plugin.disabled = true;
-      mc::log::info("plugins: disabled ", plugin.name);
-    }
-    if (plugin.descriptor != nullptr && plugin.descriptor->on_unload != nullptr) {
-      impl_->current.store(&plugin);
-      {
-        ScopedCurrent scope(&plugin);
-        try {
-          plugin.descriptor->on_unload(plugin.data);
-        } catch (...) {
-          mc::log::error("plugins: ", plugin.name, ": on_unload threw");
-        }
-      }
-      impl_->current.store(nullptr);
-    }
+    impl_->disable_and_unload(plugin);
     if (plugin.handle != nullptr)
       close_library(plugin.handle);
     plugin.handle = nullptr;
@@ -2171,6 +2438,25 @@ void Host::unload_all() {
   impl_->commands.clear();
   impl_->tasks.clear();
   impl_->plugins.clear();
+  impl_->retired_plugins.clear();
+}
+
+std::vector<Host::PluginInfo> Host::loaded_plugins() const {
+  std::lock_guard<std::mutex> lock(impl_->mutex);
+  std::vector<PluginInfo> out;
+  out.reserve(impl_->plugins.size());
+  for (const auto& plugin : impl_->plugins)
+    out.push_back(PluginInfo{plugin->name, plugin->version, plugin->enabled && !plugin->disabled,
+                             plugin->depends});
+  return out;
+}
+
+bool Host::request_reload(const std::string& name, std::string* error) {
+  return impl_->request_lifecycle(name, true, error);
+}
+
+bool Host::request_unload(const std::string& name, std::string* error) {
+  return impl_->request_lifecycle(name, false, error);
 }
 
 std::size_t Host::plugin_count() const {
@@ -2187,10 +2473,14 @@ uint64_t Host::tick_count() const {
 }
 
 void Host::tick(uint64_t ticks) {
-  if (ticks == 0)
-    return;
-  impl_->pump(ticks);
-  fire(PMC_EVENT_TICK, nullptr, nullptr, {}, false);
+  if (ticks > 0) {
+    impl_->pump(ticks);
+    fire(PMC_EVENT_TICK, nullptr, nullptr, {}, false);
+  }
+  // A reload requested by this tick's own handler, or by a session thread,
+  // runs here: the tick thread is outside every plugin callback now, so the
+  // module can be closed without unwinding through it.
+  impl_->process_lifecycle_requests();
 }
 
 bool Host::fire(uint32_t type, const std::string* player, const std::string* message,
@@ -2247,6 +2537,12 @@ bool Host::fire(uint32_t type, const std::string* player, const std::string* mes
   // them when it returns.
   bool cancelled = false;
   for (const Listener& listener : copy) {
+    // A listener copied just before its plugin was unloaded is skipped rather
+    // than called into a closed module; one that was already running keeps the
+    // unload waiting until it returns.
+    CallGuard guard(listener.owner);
+    if (!guard.entered())
+      continue;
     ScopedCurrent scope(listener.owner);
     event.cancel = 0;
     try {
@@ -2318,6 +2614,9 @@ bool Host::dispatch_command(const std::string& player, const std::vector<std::st
   command.argv = argv.data();
   command.player = player.c_str();
   command.reply = reply ? &handle : nullptr;
+  CallGuard guard(found.owner);
+  if (!guard.entered())
+    return true; // the owner was unloaded between the lookup and the call
   ScopedCurrent scope(found.owner);
   try {
     found.fn(found.data, &command);

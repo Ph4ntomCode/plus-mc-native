@@ -1048,7 +1048,8 @@ player are queued, despawn is a discard and cannot remove a player, join/leave
 are non-cancelable notifications, block events cover player block-item
 placements and completed digs rather than explosions, item use covers buckets
 and flint and steel rather than the unmodelled use-on items,tracking re-pairs on the next tick, dependency names carry no version ranges,
-config is flat with runtime writes, async work has one worker and no timeout,permissions are operator levels only, no runtime unload, ABI 1 is machine-checked
+config is flat with runtime writes, async work has one worker and no timeout,permissions are operator levels only, reloads are command-driven and per plugin
+(dependents first), ABI 1 is machine-checked
 promise until a second engine version loads a first-version plugin) are written
 in `docs/PLUGIN_API.md`. Slice 15 appended the **entity-death event**:
 `PMC_EVENT_ENTITY_DEATH` fires once per mob death, after kill credit, loot and
@@ -1091,7 +1092,17 @@ with the same key/value rules as the reader. The example's
 `/config <key> [value]` reads and writes all three types, and
 `ctest -R plugin-load` round-trips them, changes a key's type, refuses an
 invalid key, checks the rewritten file and restarts the server to prove the
-values are re-read.
+values are re-read. Slice 21 appended the **runtime lifecycle**: `/plugins`
+lists the loaded plugins, `/plugins reload <name>` disables, unloads, re-reads
+the manifest and config and opens the module again, and `/plugins unload
+<name>` closes one plugin. The work is queued by the command and applied at
+the end of a tick, where the tick thread is outside every plugin callback; a
+retiring plugin refuses new dispatches, the unload waits for the handlers
+already running (session threads and the async worker included), and a plugin
+another loaded plugin depends on is refused until the dependent is gone.
+`ctest -R plugin-load` reloads the example while a player stays connected,
+proves an out-of-band config edit only takes effect through the reload, and
+unloads the dependency fixture before the reload can proceed.
 
 **Phase 7 started — the +MC Converter analyzer.** §9.3's first slice is
 `plusmc-convert analyze <plugin.jar> [--json]`: a decompile-free scan that reads

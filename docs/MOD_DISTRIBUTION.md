@@ -416,8 +416,9 @@ The server and launcher must fail closed and stay understandable:
 - **Pack crashes the client:** safe mode on next start; the pack is quarantined for that
   profile and the player can remove it without editing files.
 - **Server pack changes while connected:** the current session keeps its acknowledged pack;
-  the new version applies on the next join after a prompt. No hot swap of native server
-  modules (runtime unload is not supported in ABI 1).
+  the new version applies on the next join after a prompt. Native server modules can be
+  unloaded or reloaded one at a time by an operator (`/plugins reload`), but a content
+  pack does not swap itself under a live session.
 - **Offline or LAN with no HTTPS:** a locally supplied bundle can be verified by signature
   and hash; no unverified local file is accepted.
 

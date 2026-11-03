@@ -418,10 +418,12 @@ scale, vanilla fidelity, and plugin compatibility, the way PumpkinMC is in Rust 
 > hurt path and queues a player's hit; `entity_teleport` moves an entity and
 > sends the authoritative position sync), manifest `depends` ordering (a
 > dependency is enabled first and disabled last), a host-created private data
-> directory per plugin, typed reads of that directory's `config.toml`, and a
-> single-worker async scheduler whose queued work is drained before unload,
-> operator-level checks on plugin commands and a frozen, machine-checked ABI 1
-> baseline — with the checked-in example plugin
+> directory per plugin, typed reads and writes of that directory's
+> `config.toml`, a single-worker async scheduler whose queued work is drained
+> before unload, operator-level checks on plugin commands, runtime unload and
+> hot reload (`/plugins`, `/plugins reload <name>`, `/plugins unload <name>`;
+> the module is closed only after the callbacks already running return) and a
+> frozen, machine-checked ABI 1 baseline — with the checked-in example plugin
 > (`examples/greeter`) driven end to end over the wire by
 > `ctest -R plugin-load`, including readback of a real `--worldgen` column, the
 > two `block_update` packets a plugin write produces, a listed mob, the
@@ -432,8 +434,9 @@ scale, vanilla fidelity, and plugin compatibility, the way PumpkinMC is in Rust 
 > placement and dig with one allowed and one denied of each through
 > `/blockguard`, a real bucket pickup and filled-bucket placement and a denied
 > and allowed TNT priming through `/itemguard`, the join welcome and leave log,
-> and the ABI fixtures for the pre-velocity snapshots and the original host
-> table.
+> a reload while the player stays connected that proves an out-of-band config
+> edit only takes effect through it, and the ABI fixtures for the pre-velocity
+> snapshots and the original host table.
 > Tracker: `docs/PLUGIN_API.md`.
 > **The write path was the crowded-mover bottleneck, and it is now per
 > connection.** The 118.9 ms at 200 clustered movers had four causes: one global

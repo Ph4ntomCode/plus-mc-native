@@ -1,35 +1,35 @@
 {
   "agent": "Buffy",
-  "current_task": "Phase 6 slice 20 — runtime plugin config writes",
-  "status": "Slice 20 closes the 'flat, read-only config' gap. Appended to ABI 1 are `config_set_string`, `config_set_int` and `config_set_bool`: each updates one live value and rewrites `<data_dir>/config.toml` as a whole, with the file replaced by a temporary + rename. Writes are serialized per plugin by a new `LoadedPlugin::config_mutex`; memory changes only after the file replacement succeeds, so a failed call changes neither. Keys are 1..64 bytes of [A-Za-z0-9_.-], strings reject quotes and newlines, and booleans require 0/1. Replaced string values are retained until unload so a `config_string` pointer received earlier stays valid. The example's `/config <key> [value]` prints the typed live value and infers the writer from the value (true/false, integer, string); the version is 1.13.0 with 25 commands and 9 listeners. The wire test writes all three types, reads them back, changes a key's type, refuses an invalid key, checks the rewritten file, and restarts the server to prove the values are re-read.",
-  "timestamp": "2026-11-03T20:45:00Z",
-  "claim": "Phase 6 slice 20 implemented, documented, ABI baseline updated, built and verified over the wire; committed separately from the worldgen parity work",
+  "current_task": "Phase 6 slice 21 — runtime plugin unload and hot reload",
+  "status": "Slice 21 closes the last runtime gap in the plugin API. Each LoadedPlugin now carries a callback counter and a retiring flag; every dispatch site (event listeners, commands, scheduled tasks, async tasks) enters through a CallGuard, a retiring plugin refuses new calls, and an unload waits for the callbacks already on a stack before running on_disable/on_unload and closing the library. A closed plugin's bookkeeping object moves to retired_plugins so a dispatch that copied a listener before the purge still reads live memory. Three built-in, operator-gated commands drive it: /plugins lists name, version, state and dependencies; /plugins reload <name> disables, unloads, re-reads +mc-plugin.toml and config.toml, reopens the module and enables it, logging 'plugins: reloaded <name> <version>'; /plugins unload <name> closes one plugin. The request is queued and applied at the end of a tick on the tick loop, where no plugin callback is on that thread's stack. A plugin another loaded plugin depends on is refused with the dependent's name. No ABI change: still 43 host entries, 102 struct fields and 46 enum values.",
+  "timestamp": "2026-11-03T23:20:00Z",
+  "claim": "Phase 6 slice 21 implemented, documented and verified over the wire; committed",
   "commits": {
-    "d2f3f4a": "Land the plugin API's death, clock, messaging and player-state slices (slices 15-18, example, ABI baseline, docs, tests)",
-    "ae511a9": "Purge refused plugins and keep event delivery independent (bugfix and optimisation pass, refusing fixture, listener rule)",
-    "31066a7": "Add the plugin API's by-name entity lookup (slice 19, two-client messaging proof)"
+    "78fd2e1": "Measure the served world against the vanilla dumps (parity wire test, report, per-column biome dedup)",
+    "edb1968": "Let a plugin write its own config at runtime (slice 20, ABI appended, example, wire test)",
+    "31066a7": "Add the plugin API's by-name entity lookup (slice 19, two-client messaging proof)",
+    "ae511a9": "Purge refused plugins and keep event delivery independent (bugfix and optimisation pass)",
+    "d2f3f4a": "Land the plugin API's death, clock, messaging and player-state slices (slices 15-18)"
   },
   "files": {
-    "src/pluginapi/plugin.h": "appended enum pmc_config_result and the three config_set_* host entries; config getter pointer lifetime restated",
-    "src/pluginapi/plugin_host.cpp": "per-plugin config mutex, immutable shared string values retained until unload, validated atomic config.toml rewrite, three thunks and wiring",
-    "src/pluginapi/abi-v1.json": "reviewed baseline refreshed: 43 host entries, 102 struct fields, 46 enum values",
-    "examples/greeter/greeter.cpp": "/config <key> [value] reads and writes all three types; version 1.13.0, 25 commands, 9 listeners",
-    "examples/greeter/+mc-plugin.toml": "manifest version 1.13.0",
-    "tests/plugin_test.py": "C2 writes/reads/types/refuses, C3 checks the rewritten file and restarts the server; load line 1.13.0 / 25 commands / 9 listeners",
-    "tests/plugin_loader_test.py": "load line 1.13.0 / 25 commands / 9 listeners",
-    "docs/PLUGIN_API.md": "title slices 1-20, sample versions, config section now writable, slice 20 section, honest-list rewrite",
-    "docs/PLAN.md": "slice 20 recorded in the Phase 6 tracker",
-    "src/converter/api_map.cpp": "ConfigurationSection/FileConfiguration/set/saveConfig now describe the writable flat config"
+    "src/pluginapi/plugin_host.h": "PluginInfo, loaded_plugins, request_reload/request_unload; tick comment",
+    "src/pluginapi/plugin_host.cpp": "per-plugin callback counter + retiring flag, CallGuard at every dispatch site, dependency check, unload_one/reload_one/process_lifecycle_requests, retired_plugins, shutdown waits for in-flight callbacks",
+    "src/server/session.cpp": "/plugins built-in (list | reload <name> | unload <name>), queued lifecycle request with immediate acceptance feedback",
+    "tests/plugin_test.py": "M arm: dependent blocks the reload, unload oldhost, out-of-band config edit only lands through /plugins reload, new module's command and listing, values restored through the new writers for the restart arm",
+    "docs/PLUGIN_API.md": "slices 1-21 title, lifecycle note, runtime unload and hot reload section, threading bullet, honest list",
+    "docs/PLAN.md": "slice 21 in the Phase 6 tracker and the honest-limits line",
+    "docs/PLUGIN_ABI_POLICY.md": "hot reload is host-level, not an ABI promise",
+    "docs/MOD_DISTRIBUTION.md": "native modules can be reloaded one at a time; a content pack still swaps on the next join",
+    "README.md": "Phase 6 bullet names the runtime lifecycle and the reload proof"
   },
   "verified": {
-    "build": "cmake --build build -j8 -> exit 0",
+    "build": "cmake --build build -j8 -> exit 0 (after clang-format)",
+    "format": "clang-format --dry-run --Werror on plugin_host.h, plugin_host.cpp, session.cpp -> exit 0",
     "abi": "tools/check_plugin_abi.py -> ok, ABI 1, 43 host entries, 102 struct fields, 46 enum values",
-    "abi_tests": "tests/plugin_abi_test.py -> PASS (accepts appends, catches insert/retype/rename/event-value breaks)",
-    "plugin_tests": "ctest --test-dir build -R 'plugin|converter-map' -> 4/4 passed: plugin-loader 1.46 s, converter-map 0.32 s, login-plugin 0.19 s, plugin-load 238.55 s",
-    "python": "py_compile on both edited test modules -> exit 0",
-    "format": "clang-format --dry-run --Werror on plugin.h, plugin_host.cpp, greeter.cpp and api_map.cpp -> exit 0",
+    "plugin_tests": "ctest --test-dir build -R plugin -> 3/3 passed: plugin-loader 1.59 s, login-plugin 0.21 s, plugin-load 259.23 s (the new M arm inside it)",
+    "python": "py_compile on plugin_test.py and plugin_loader_test.py -> exit 0",
     "whitespace": "git diff --check -> exit 0"
   },
-  "limits": "Writers rewrite the file sorted by key, so comments, ordering and the operator's formatting are lost; there is no reload API, so a file changed outside the host is read on the next start only. A replaced string is retained until unload to keep handed-out pointers valid. No TPS claim: the write path is file I/O in a callback, not a tick path.",
-  "next": "Slice 21: runtime plugin unload and hot reload, the last open Phase 6 gap besides custom content (post-1.0) and weather persistence."
+  "limits": "Reload is command-driven and per plugin: no file watcher, no automatic reinstall, and a plugin that others depend on needs its dependents unloaded first. State is not carried across a reload; only what the plugin saved itself survives, and PMC_EVENT_SERVER_START/STOP do not fire again. A module that fails to load on reload stays unloaded and the server keeps running. A callback that never returns blocks that plugin's reload (and shutdown) indefinitely, because native code cannot be interrupted safely. A retired plugin's bookkeeping object is kept until shutdown (bytes per reload) so copied dispatch records stay readable.",
+  "next": "Phase 6's remaining item is custom content (new blocks/items/mobs), explicitly post-1.0 in docs/PLAN.md section 9.6; weather is live level state and not persisted. Phase 7 continues with the hosted Verified catalog and the top-100 reports."
 }

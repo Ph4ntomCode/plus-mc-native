@@ -224,14 +224,37 @@ public:
   // dependent is gone before the plugin it depends on. Idempotent.
   void unload_all();
 
+  // One loaded plugin, as an operator surface reports it. `depends` is the
+  // manifest's list, kept so a runtime unload can tell which plugins would be
+  // left calling into a closed module.
+  struct PluginInfo {
+    std::string name;
+    std::string version;
+    bool enabled = false;
+    std::vector<std::string> depends;
+  };
+  std::vector<PluginInfo> loaded_plugins() const;
+
+  // Queue a plugin unload, or a hot reload (disable, unload, re-read the
+  // manifest and config, open the module again, enable). The work happens at
+  // the end of the next tick, never on the caller's thread: the caller may be
+  // a session thread inside a handler, and a module must not be closed under
+  // a callback that is still on the stack. A plugin another loaded plugin
+  // depends on is refused, with `*error` naming the dependent. Returns true
+  // when the request was accepted (the log carries the outcome), false when
+  // it was refused and nothing was queued.
+  bool request_reload(const std::string& name, std::string* error);
+  bool request_unload(const std::string& name, std::string* error);
+
   std::size_t plugin_count() const;
   std::size_t failed_count() const;
 
   // The server's tick counter as plugins see it.
   uint64_t tick_count() const;
 
-  // Advance the scheduler by `ticks` and deliver PMC_EVENT_TICK. Called from
-  // the fixed-timestep loop; safe with no plugins and no listeners.
+  // Advance the scheduler by `ticks` and deliver PMC_EVENT_TICK, then apply
+  // any queued unload/reload requests. Called from the fixed-timestep loop;
+  // safe with no plugins and no listeners.
   void tick(uint64_t ticks);
 
   // Deliver one event. Returns true when a cancelable event was cancelled.
