@@ -1151,8 +1151,17 @@ registration markers, and commands/events new to the jar get a generated handler
 registration inserted immediately above them while every existing line is kept.
 A missing or repeated marker leaves the source byte-identical and the new items
 `manual`; the inserted source is compiled in the test. `ctest -R converter-port`
-pins the insertion, the fallback and the refusals. Tracker: `docs/PHASE7.md`.
-Next is the hosted Verified catalog and the top-100 reports.
+pins the insertion, the fallback and the refusals. Slice 8 appends the
+**publishable Verified report**: `catalog --report <file.md>` renders the same
+scan as a deterministic ranked Markdown document (portable, then partial, then
+refused, then unreadable; coverage inside a status), with `--top <n>` capping
+the rows at 100 by default, while `--out` still writes the schema-1 index for
+machines. The document carries its own limits — `portable` is an API-surface
+statement, not a portability proof — and both files are written before
+`--fail-under` can fail, so a gated run keeps its artifact. `ctest -R
+converter-catalog` pins the ranking, the cap, deterministic bytes and every
+option refusal. Tracker: `docs/PHASE7.md`. Next is deploying that report and
+its review/history process.
 
 
 **The crowded write path no longer has a global lock.** §8's 118.9 ms at 200

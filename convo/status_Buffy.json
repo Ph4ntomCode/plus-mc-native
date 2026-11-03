@@ -1,35 +1,29 @@
 {
   "agent": "Buffy",
-  "current_task": "Phase 6 slice 21 — runtime plugin unload and hot reload",
-  "status": "Slice 21 closes the last runtime gap in the plugin API. Each LoadedPlugin now carries a callback counter and a retiring flag; every dispatch site (event listeners, commands, scheduled tasks, async tasks) enters through a CallGuard, a retiring plugin refuses new calls, and an unload waits for the callbacks already on a stack before running on_disable/on_unload and closing the library. A closed plugin's bookkeeping object moves to retired_plugins so a dispatch that copied a listener before the purge still reads live memory. Three built-in, operator-gated commands drive it: /plugins lists name, version, state and dependencies; /plugins reload <name> disables, unloads, re-reads +mc-plugin.toml and config.toml, reopens the module and enables it, logging 'plugins: reloaded <name> <version>'; /plugins unload <name> closes one plugin. The request is queued and applied at the end of a tick on the tick loop, where no plugin callback is on that thread's stack. A plugin another loaded plugin depends on is refused with the dependent's name. No ABI change: still 43 host entries, 102 struct fields and 46 enum values.",
-  "timestamp": "2026-11-03T23:20:00Z",
-  "claim": "Phase 6 slice 21 implemented, documented and verified over the wire; committed",
+  "current_task": "Phase 7 slice 8 — the ranked Verified report",
+  "status": "The local catalog index now has its publishable half: `catalog --report <file.md>` renders the same scan as a deterministic Markdown document, ranked by review order (portable, then partial, then refused, then unreadable; coverage descending inside a status, then the relative path). Each row carries the jar, plugin name/version, status, coverage, score and reason; `--top <1..10000>` caps the rows (100 by default) and the document says how many were left out. Every cell is escaped for a Markdown table. The document states its own limits (portable is an API-surface claim, not a portability proof; handlers start from defaults; coverage is the mapper's table). The index stays the machine artifact (`--out`, schema 1, unchanged), and both files are written before `--fail-under` can fail, so a gated run keeps the artifact of the failing build. No hosted deployment yet: publishing is copying the report to a static host.",
+  "timestamp": "2026-11-03T23:55:00Z",
+  "claim": "Phase 7 slice 8 implemented, documented and verified by converter-catalog; committed",
   "commits": {
-    "78fd2e1": "Measure the served world against the vanilla dumps (parity wire test, report, per-column biome dedup)",
-    "edb1968": "Let a plugin write its own config at runtime (slice 20, ABI appended, example, wire test)",
-    "31066a7": "Add the plugin API's by-name entity lookup (slice 19, two-client messaging proof)",
-    "ae511a9": "Purge refused plugins and keep event delivery independent (bugfix and optimisation pass)",
-    "d2f3f4a": "Land the plugin API's death, clock, messaging and player-state slices (slices 15-18)"
+    "04d05ec": "Unload and hot reload one plugin at runtime (Phase 6 slice 21)",
+    "edb1968": "Let a plugin write its own config at runtime (Phase 6 slice 20)",
+    "78fd2e1": "Measure the served world against the vanilla dumps (parity work)",
+    "31066a7": "Add the plugin API's by-name entity lookup (Phase 6 slice 19)"
   },
   "files": {
-    "src/pluginapi/plugin_host.h": "PluginInfo, loaded_plugins, request_reload/request_unload; tick comment",
-    "src/pluginapi/plugin_host.cpp": "per-plugin callback counter + retiring flag, CallGuard at every dispatch site, dependency check, unload_one/reload_one/process_lifecycle_requests, retired_plugins, shutdown waits for in-flight callbacks",
-    "src/server/session.cpp": "/plugins built-in (list | reload <name> | unload <name>), queued lifecycle request with immediate acceptance feedback",
-    "tests/plugin_test.py": "M arm: dependent blocks the reload, unload oldhost, out-of-band config edit only lands through /plugins reload, new module's command and listing, values restored through the new writers for the restart arm",
-    "docs/PLUGIN_API.md": "slices 1-21 title, lifecycle note, runtime unload and hot reload section, threading bullet, honest list",
-    "docs/PLAN.md": "slice 21 in the Phase 6 tracker and the honest-limits line",
-    "docs/PLUGIN_ABI_POLICY.md": "hot reload is host-level, not an ABI promise",
-    "docs/MOD_DISTRIBUTION.md": "native modules can be reloaded one at a time; a content pack still swaps on the next join",
-    "README.md": "Phase 6 bullet names the runtime lifecycle and the reload proof"
+    "src/converter/catalog.h": "catalog_markdown declaration and kDefaultCatalogReportTop = 100",
+    "src/converter/catalog.cpp": "coverage ratio helper, ranking, Markdown escaping and the report renderer",
+    "tools/plusmc_convert.cpp": "--report/--top parsing, shared write_text, report written before the gate",
+    "tests/converter_catalog_test.py": "report ranking rows, determinism, --top cap, report kept when the gate fails, option refusals",
+    "docs/PHASE7.md": "status slices 1-8, the Verified report section, honest list, next slice",
+    "docs/PLAN.md": "slice 8 in the Phase 7 tracker"
   },
   "verified": {
-    "build": "cmake --build build -j8 -> exit 0 (after clang-format)",
-    "format": "clang-format --dry-run --Werror on plugin_host.h, plugin_host.cpp, session.cpp -> exit 0",
-    "abi": "tools/check_plugin_abi.py -> ok, ABI 1, 43 host entries, 102 struct fields, 46 enum values",
-    "plugin_tests": "ctest --test-dir build -R plugin -> 3/3 passed: plugin-loader 1.59 s, login-plugin 0.21 s, plugin-load 259.23 s (the new M arm inside it)",
-    "python": "py_compile on plugin_test.py and plugin_loader_test.py -> exit 0",
-    "whitespace": "git diff --check -> exit 0"
+    "build": "cmake --build build -j8 -> exit 0",
+    "test": "ctest --test-dir build -R converter-catalog -> 1/1 passed (0.48 s)",
+    "format": "clang-format --dry-run --Werror on catalog.h, catalog.cpp, plusmc_convert.cpp -> pending final pass",
+    "python": "py_compile on converter_catalog_test.py -> exit 0"
   },
-  "limits": "Reload is command-driven and per plugin: no file watcher, no automatic reinstall, and a plugin that others depend on needs its dependents unloaded first. State is not carried across a reload; only what the plugin saved itself survives, and PMC_EVENT_SERVER_START/STOP do not fire again. A module that fails to load on reload stays unloaded and the server keeps running. A callback that never returns blocks that plugin's reload (and shutdown) indefinitely, because native code cannot be interrupted safely. A retired plugin's bookkeeping object is kept until shutdown (bytes per reload) so copied dispatch records stay readable.",
-  "next": "Phase 6's remaining item is custom content (new blocks/items/mobs), explicitly post-1.0 in docs/PLAN.md section 9.6; weather is live level state and not persisted. Phase 7 continues with the hosted Verified catalog and the top-100 reports."
+  "limits": "The report is a local artifact: no deployment, no run-over-run score history, no signatures/revocation and no review workflow. The ranking is status/coverage, not popularity, and there is no popularity corpus in the repository. Coverage and status remain the mapper's claims, not runtime results.",
+  "next": "Deploy the report (static host) and record run-over-run history/review; after that Phase 8 (Pumpkin-WASM compatibility). Phase 6's only open item is custom content (post-1.0, docs/PLAN.md section 9.6); weather is live state and not persisted."
 }

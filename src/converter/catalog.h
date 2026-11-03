@@ -54,4 +54,12 @@ Catalog build_catalog(const std::filesystem::path& directory);
 std::string catalog_text(const Catalog& catalog);
 std::string catalog_json(const Catalog& catalog);
 
+// The Markdown "Verified" report behind `catalog --report`: a deterministic,
+// publication-ready ranking of the same scan (portable before partial before
+// refused before unreadable, coverage inside a status), capped at `top` rows.
+// It is a statement about the API surface, not a portability proof, and says
+// so in the document itself.
+inline constexpr std::size_t kDefaultCatalogReportTop = 100;
+std::string catalog_markdown(const Catalog& catalog, std::size_t top);
+
 } // namespace mc::converter

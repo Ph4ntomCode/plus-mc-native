@@ -1,7 +1,8 @@
 # Phase 7 — the +MC Converter
 
-**Status: slices 1–7 landed (analyzer, mapper, porter, catalog, coverage gate, port
-updates and new-handler insertion).** The converter is the second plugin product in
+**Status: slices 1–8 landed (analyzer, mapper, porter, catalog, coverage gate, port
+updates, new-handler insertion and the ranked Verified report).** The converter is the
+second plugin product in
 `docs/PLAN.md` §9.3: analyze a Paper/Bukkit plugin, map what it uses, scaffold a native port,
 publish a compatibility catalog, keep an existing port current without overwriting its
 handlers, and add the handlers a newer jar introduces. Slices 1–7 answer the first half:
@@ -247,6 +248,29 @@ threshold, or the command exits 1 *after* writing the index, so CI can keep the 
 still fail the build. `refused` and `unreadable` entries are outside the gate — they carry no
 coverage claim — and the failure names the first entry and its percentage.
 
+### The Verified report (slice 8)
+
+`catalog --report <file.md>` renders that same scan as the document the "Verified" list
+publishes. It is deterministic — no timestamp, and no absolute path beyond the scanned
+directory — so a re-run over an unchanged tree produces byte-identical files:
+
+```sh
+./build/plusmc-convert catalog plugins/ --out index.json --report verified.md --top 100
+```
+
+The ranking is the review order, not a popularity list: `portable` first, then `partial`,
+then `refused`, then `unreadable`; inside a status, higher reference coverage first, then the
+`/`-separated path. Each row carries the jar, the plugin name and version, the status, the
+coverage percentage, the score and the reason. `--top <1..10000>` caps the rows (100 by
+default) and the document says how many were left out; the cap does not change the summary.
+Every cell is escaped for a Markdown table (a `|` in a name cannot split it, and angle
+brackets become entities on a published page).
+
+The document states what it is not: `portable` is an API-surface statement, the generated
+handlers start from defaults, and coverage measures the mapper's table rather than behavior.
+The index remains the machine artifact (`--out`, schema 1, unchanged). Both are written
+before `--fail-under` can fail, so a CI run keeps the report of the build that failed.
+
 ## 6. Bounds and refusals
 
 - The archive is read through the package gate's limits: 512 MiB archive, 4096 entries,
@@ -305,9 +329,10 @@ passes, and an invalid, missing or repeated threshold is a usage error.
 
 ## 8. What slices 1–4 do not have (the honest list)
 
-- **The catalog is a local index, not a hosted service.** `catalog` writes one JSON file from
-  one directory scan. There is no hosted "Verified" list, no score history, no signatures or
-  revocation, no review process and no crowd-sourced results.
+- **The catalog is a local index and a report, not a hosted service.** `catalog` writes one
+  JSON file and one Markdown report from one directory scan. There is no deployment step, no
+  score history, no signatures or revocation, no review process and no crowd-sourced results;
+  publishing the report is a human copying the file to a static host.
 - **`api_version` is declared, not tested.** The field is the jar's own `plugin.yml` value;
   the only native target in the index is ABI 1. A green score does not mean the plugin has
   been run against this engine.
@@ -357,7 +382,8 @@ passes, and an invalid, missing or repeated threshold is a usage error.
 
 ## 9. Next slice
 
-1. **Hosted Verified catalog:** the local `catalog` index is complete; the next increment is
-   the hosted list, its history/review process and the top-100 plugin reports from §9.3. That
-   is the remaining Phase 7 gate, not a converter-core change.
+1. **Hosted Verified catalog:** the index and the ranked top-100 report are complete; what
+   remains is deploying that report (a static host), recording run-over-run score history and
+   a review/signature process. That is the remaining Phase 7 gate, not a converter-core
+   change.
 2. **After Phase 7:** Phase 8 (Pumpkin-WASM compatibility) is the next roadmap phase.

@@ -7,7 +7,9 @@
 // finish. Slice 4 is `catalog`: a versioned index over a directory of jars,
 // summarizing the analyze/map decisions for a compatibility list. Slice 5 adds
 // exact-descriptor overload decisions and a `--fail-under` coverage gate to
-// `map` and `catalog`. None of them loads, links or executes plugin code.
+// `map` and `catalog`. Slice 8 adds `--report`: the same scan as a ranked,
+// publishable Markdown document (“the Verified list”) with a `--top` cap.
+// None of them loads, links or executes plugin code.
 
 #include <cstdio>
 #include <filesystem>
@@ -29,6 +31,7 @@ void usage() {
             << "  plusmc-convert map <plugin.jar> [--json] [--fail-under <percent>]\n"
             << "  plusmc-convert port <plugin.jar> --out <directory> [--json] [--from-port]\n"
             << "  plusmc-convert catalog <directory> [--out <index.json>] [--json]\n"
+            << "                     [--report <verified.md>] [--top <n>]\n"
             << "                     [--fail-under <percent>]\n";
 }
 
@@ -157,15 +160,71 @@ bool parse_port(int argc, char** argv, std::string* package, std::filesystem::pa
   return true;
 }
 
-// `catalog` takes one directory and an optional index file. The file is
-// written even when the directory holds unreadable jars, because their refusal
-// is part of the catalog; a directory-level failure writes nothing.
+bool parse_top(const std::string& text, unsigned* value) {
+  if (text.empty())
+    return false;
+  unsigned parsed = 0;
+  for (const char c : text) {
+    if (c < '0' || c > '9')
+      return false;
+    parsed = parsed * 10 + static_cast<unsigned>(c - '0');
+    if (parsed > 10000)
+      return false;
+  }
+  if (parsed == 0)
+    return false;
+  *value = parsed;
+  return true;
+}
+
+// `catalog` takes one directory, an optional index file and an optional
+// Markdown report. Both files are written even when the directory holds
+// unreadable jars, because their refusal is part of the catalog; a
+// directory-level failure writes nothing.
 bool parse_catalog(int argc, char** argv, std::string* directory, std::filesystem::path* out,
-                   bool* json, unsigned* fail_under) {
+                   std::filesystem::path* report, bool* json, unsigned* fail_under, unsigned* top) {
   for (int i = 2; i < argc; ++i) {
     const std::string argument = argv[i];
     if (argument == "--json") {
       *json = true;
+    } else if (argument == "--report") {
+      if (i + 1 >= argc) {
+        std::cerr << "plusmc-convert: --report needs a file\n";
+        return false;
+      }
+      if (!report->empty()) {
+        std::cerr << "plusmc-convert: --report given more than once\n";
+        return false;
+      }
+      *report = argv[++i];
+    } else if (argument.rfind("--report=", 0) == 0) {
+      if (!report->empty()) {
+        std::cerr << "plusmc-convert: --report given more than once\n";
+        return false;
+      }
+      *report = argument.substr(9);
+    } else if (argument == "--top") {
+      if (i + 1 >= argc) {
+        std::cerr << "plusmc-convert: --top needs a count\n";
+        return false;
+      }
+      if (*top != 0) {
+        std::cerr << "plusmc-convert: --top given more than once\n";
+        return false;
+      }
+      if (!parse_top(argv[++i], top)) {
+        std::cerr << "plusmc-convert: --top must be a whole number from 1 to 10000\n";
+        return false;
+      }
+    } else if (argument.rfind("--top=", 0) == 0) {
+      if (*top != 0) {
+        std::cerr << "plusmc-convert: --top given more than once\n";
+        return false;
+      }
+      if (!parse_top(argument.substr(6), top)) {
+        std::cerr << "plusmc-convert: --top must be a whole number from 1 to 10000\n";
+        return false;
+      }
     } else if (argument == "--fail-under") {
       if (i + 1 >= argc) {
         std::cerr << "plusmc-convert: --fail-under needs a percentage\n";
@@ -209,6 +268,36 @@ bool parse_catalog(int argc, char** argv, std::string* directory, std::filesyste
     usage();
     return false;
   }
+  if (report->empty() && *top != 0) {
+    std::cerr << "plusmc-convert: --top needs --report\n";
+    return false;
+  }
+  if (!report->empty() && *top == 0)
+    *top = mc::converter::kDefaultCatalogReportTop;
+  return true;
+}
+
+// One file, created with its parents, with one write and one check.
+bool write_text(const std::filesystem::path& path, const std::string& text) {
+  std::error_code error;
+  if (path.has_parent_path())
+    std::filesystem::create_directories(path.parent_path(), error);
+  if (error) {
+    std::cerr << "plusmc-convert: cannot create " << path.parent_path().string() << ": "
+              << error.message() << "\n";
+    return false;
+  }
+  std::ofstream file(path, std::ios::binary | std::ios::trunc);
+  if (!file) {
+    std::cerr << "plusmc-convert: cannot write " << path.string() << "\n";
+    return false;
+  }
+  file << text;
+  file.close();
+  if (!file) {
+    std::cerr << "plusmc-convert: cannot write " << path.string() << "\n";
+    return false;
+  }
   return true;
 }
 
@@ -228,33 +317,22 @@ int main(int argc, char** argv) {
   if (command == "catalog") {
     std::string directory;
     std::filesystem::path out;
+    std::filesystem::path report;
     bool json = false;
     unsigned fail_under = kNoThreshold;
-    if (!parse_catalog(argc, argv, &directory, &out, &json, &fail_under))
+    unsigned top = 0;
+    if (!parse_catalog(argc, argv, &directory, &out, &report, &json, &fail_under, &top))
       return 2;
     const mc::converter::Catalog catalog = mc::converter::build_catalog(directory);
     const std::string json_text = mc::converter::catalog_json(catalog);
-    if (!out.empty() && catalog.ok) {
-      std::error_code error;
-      if (out.has_parent_path())
-        std::filesystem::create_directories(out.parent_path(), error);
-      if (error) {
-        std::cerr << "plusmc-convert: cannot create " << out.parent_path().string() << ": "
-                  << error.message() << "\n";
-        return 1;
-      }
-      std::ofstream file(out, std::ios::binary | std::ios::trunc);
-      if (!file) {
-        std::cerr << "plusmc-convert: cannot write " << out.string() << "\n";
-        return 1;
-      }
-      file << json_text;
-      file.close();
-      if (!file) {
-        std::cerr << "plusmc-convert: cannot write " << out.string() << "\n";
-        return 1;
-      }
-    }
+    // The index is the machine artifact; the report is the one a human
+    // publishes. Both are written before the coverage gate can fail, so CI can
+    // keep the artifact of the run that failed.
+    if (!out.empty() && catalog.ok && !write_text(out, json_text))
+      return 1;
+    if (!report.empty() && catalog.ok &&
+        !write_text(report, mc::converter::catalog_markdown(catalog, top)))
+      return 1;
     std::cout << (json ? json_text : mc::converter::catalog_text(catalog));
     if (!catalog.ok) {
       std::cerr << "plusmc-convert: " << catalog.error << "\n";

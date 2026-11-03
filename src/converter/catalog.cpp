@@ -46,11 +46,14 @@ std::size_t reference_total(const CatalogEntry& entry) {
 
 // The same (mapped + partial) / total ratio as `map --json`, so a catalog
 // cannot report a different coverage than the report it came from.
-std::string coverage_text(const CatalogEntry& entry) {
+double coverage_ratio(const CatalogEntry& entry) {
   const std::size_t total = reference_total(entry);
-  const double ratio = total == 0 ? 0.0 : static_cast<double>(entry.mapped + entry.partial) / total;
+  return total == 0 ? 0.0 : static_cast<double>(entry.mapped + entry.partial) / total;
+}
+
+std::string coverage_text(const CatalogEntry& entry) {
   char text[32];
-  std::snprintf(text, sizeof(text), "%.3f", ratio);
+  std::snprintf(text, sizeof(text), "%.3f", coverage_ratio(entry));
   return text;
 }
 
@@ -89,6 +92,71 @@ Summary summarize(const Catalog& catalog) {
       ++summary.red;
   }
   return summary;
+}
+
+// The ranking's status order: a jar a port can scaffold with no API decision
+// first, then one that needs work, then the jars `port` would refuse, then the
+// archives nobody can read.
+int status_rank(const std::string& status) {
+  if (status == "portable")
+    return 0;
+  if (status == "partial")
+    return 1;
+  if (status == "refused")
+    return 2;
+  return 3;
+}
+
+// Markdown table content: a pipe would split the cell and angle brackets would
+// become HTML on a published page. Everything else passes through.
+std::string md_text(const std::string& value) {
+  std::string out;
+  out.reserve(value.size());
+  for (const char c : value) {
+    switch (c) {
+    case '&':
+      out += "&amp;";
+      break;
+    case '|':
+      out += "\\|";
+      break;
+    case '<':
+      out += "&lt;";
+      break;
+    case '>':
+      out += "&gt;";
+      break;
+    case '\n':
+    case '\r':
+    case '\t':
+      out += ' ';
+      break;
+    default:
+      out.push_back(c);
+      break;
+    }
+  }
+  return out;
+}
+
+std::string md_code(const std::string& value) {
+  std::string text = md_text(value);
+  for (char& c : text)
+    if (c == '`')
+      c = '\'';
+  return "`" + text + "`";
+}
+
+std::string percent_text(const CatalogEntry& entry) {
+  char text[32];
+  std::snprintf(text, sizeof(text), "%.0f%%", coverage_ratio(entry) * 100.0);
+  return text;
+}
+
+std::string markdown_why(const CatalogEntry& entry) {
+  if (entry.status == "portable")
+    return "every reference has a native symbol";
+  return entry.reason.empty() ? "not analyzed" : entry.reason;
 }
 
 } // namespace
@@ -292,6 +360,83 @@ std::string catalog_json(const Catalog& catalog) {
   out += "],\"notes\":";
   detail::json_list(&out, catalog.notes);
   out += "}\n";
+  return out;
+}
+
+std::string catalog_markdown(const Catalog& catalog, std::size_t top) {
+  std::string out = "# +MC Verified catalog\n\n";
+  out += "API-surface report for `" + catalog.directory + "` from +MC Converter (ABI 1).\n\n";
+  if (!catalog.ok) {
+    out += "The scan failed: " + md_text(catalog.error) + "\n";
+    return out;
+  }
+
+  if (top == 0)
+    top = 1;
+  const Summary summary = summarize(catalog);
+  out += "| Field | Value |\n| --- | --- |\n";
+  out += "| jars | " + std::to_string(summary.jars) + " (" + std::to_string(summary.portable) +
+         " portable, " + std::to_string(summary.partial) + " partial, " +
+         std::to_string(summary.refused) + " refused, " + std::to_string(summary.unreadable) +
+         " unreadable) |\n";
+  out += "| scores | " + std::to_string(summary.green) + " green, " +
+         std::to_string(summary.yellow) + " yellow, " + std::to_string(summary.red) + " red (" +
+         std::to_string(summary.analyzed) + " analyzed) |\n\n";
+
+  std::vector<const CatalogEntry*> ranked;
+  ranked.reserve(catalog.entries.size());
+  for (const CatalogEntry& entry : catalog.entries)
+    ranked.push_back(&entry);
+  std::stable_sort(ranked.begin(), ranked.end(),
+                   [](const CatalogEntry* left, const CatalogEntry* right) {
+                     const int left_rank = status_rank(left->status);
+                     const int right_rank = status_rank(right->status);
+                     if (left_rank != right_rank)
+                       return left_rank < right_rank;
+                     const double left_coverage = coverage_ratio(*left);
+                     const double right_coverage = coverage_ratio(*right);
+                     if (left_coverage != right_coverage)
+                       return left_coverage > right_coverage;
+                     return left->file < right->file;
+                   });
+
+  const std::size_t shown = std::min(top, ranked.size());
+  out += "## Ranked ports\n\n";
+  out += "| # | Jar | Plugin | Status | Coverage | Score | Why |\n";
+  out += "| --- | --- | --- | --- | --- | --- | --- |\n";
+  for (std::size_t i = 0; i < shown; ++i) {
+    const CatalogEntry& entry = *ranked[i];
+    out += "| " + std::to_string(i + 1) + " | " + md_code(entry.file) + " | ";
+    out +=
+        entry.name.empty() ? std::string("-") : md_text(entry.name) + " " + md_text(entry.version);
+    out += " | " + md_text(entry.status) + " | ";
+    // A refused or unreadable jar has no meaningful reference coverage: the
+    // numbers are empty or absent, so the cell says so instead of printing 0%.
+    const bool has_coverage = entry.status == "portable" || entry.status == "partial";
+    out += has_coverage ? percent_text(entry) : std::string("-");
+    out += " | ";
+    out += entry.has_score ? std::string(score_name(entry.score)) : std::string("-");
+    out += " | " + md_text(markdown_why(entry)) + " |\n";
+  }
+  out += "\n";
+  if (shown < ranked.size()) {
+    out += "Showing the first " + std::to_string(shown) + " of " + std::to_string(ranked.size()) +
+           " entries; `--top` controls the cap.\n\n";
+  }
+
+  out += "## What this is not\n\n";
+  out += "- **Not a portability proof.** `portable` means every reference the jar names has a\n";
+  out += "  native symbol, not that the plugin has been run against this engine.\n";
+  out += "- **Not a finished port.** Generated handlers start from defaults; commands,\n";
+  out += "  permissions, scheduling and configuration remain hand work.\n";
+  out += "- **Coverage is the mapper's table.** A mapped call can still behave differently.\n\n";
+  out += "## Notes\n\n";
+  if (catalog.notes.empty()) {
+    out += "- none\n";
+  } else {
+    for (const std::string& note : catalog.notes)
+      out += "- " + md_text(note) + "\n";
+  }
   return out;
 }
 

@@ -13,6 +13,9 @@ analyzer's own class-file/JAR writer, so the fixtures cannot drift, and pins:
   * the summary counts, the JSON shape and the text report;
   * deterministic output and the `--out` index file (including parent
     directory creation);
+  * the Verified report: status/coverage ranking, the `--top` cap, deterministic
+    Markdown bytes, a report written before the coverage gate fails, and its
+    own option refusals;
   * refusals for a missing directory, an empty directory, a file path, and a
     missing or repeated `--out`.
 
@@ -181,15 +184,45 @@ def main():
         assert second.read_bytes() == written, "catalog output is not deterministic"
         print("PASS index file and deterministic output")
 
-        # The gate checks every portable/partial entry, writes the index first,
-        # and refuses only after the artifact is on disk.
+        # The Verified report: the same scan as the document a catalog page
+        # publishes. Ranking is the review order (portable, partial, refused,
+        # unreadable; coverage desc inside a status), and the bytes are stable.
+        report = root / "site" / "verified.md"
+        run(cli, ["catalog", plugins, "--report", report])
+        markdown = report.read_text(encoding="utf-8")
+        assert markdown.startswith("# +MC Verified catalog"), markdown
+        assert "| jars | 4 (1 portable, 1 partial, 1 refused, 1 unreadable) |" in markdown, markdown
+        assert "| scores | 1 green, 1 yellow, 1 red (3 analyzed) |" in markdown, markdown
+        assert "| 1 | `alpha.jar` | Example 1.2.3 | portable | 100% | green |" in markdown, markdown
+        assert "| 2 | `nested/beta.jar` | Example 1.2.3 | partial |" in markdown, markdown
+        assert "| 3 | `plain.jar` | - | refused | - | red |" in markdown, markdown
+        assert "| 4 | `broken.jar` | - | unreadable | - | - |" in markdown, markdown
+        assert "Not a portability proof" in markdown, markdown
+        again = root / "site" / "again.md"
+        run(cli, ["catalog", plugins, "--report", again])
+        assert again.read_bytes() == report.read_bytes(), "the report is not deterministic"
+        capped = root / "site" / "top.md"
+        run(cli, ["catalog", plugins, "--report", capped, "--top", "2"])
+        top_text = capped.read_text(encoding="utf-8")
+        assert "| 1 | `alpha.jar`" in top_text and "| 2 | `nested/beta.jar`" in top_text, top_text
+        assert "| 3 |" not in top_text, top_text
+        assert "Showing the first 2 of 4 entries" in top_text, top_text
+        print("PASS Verified report")
+
+        # The gate checks every portable/partial entry, writes the index and
+        # the report first, and refuses only after the artifacts are on disk.
         gate = root / "gate" / "index.json"
+        gate_report = root / "gate" / "verified.md"
         gated = run(
-            cli, ["catalog", plugins, "--out", gate, "--fail-under", "100"], expect=1
+            cli,
+            ["catalog", plugins, "--out", gate, "--report", gate_report,
+             "--fail-under", "100"],
+            expect=1,
         )
         assert "nested/beta.jar" in gated.stderr, gated.stderr
         assert "below --fail-under 100%" in gated.stderr, gated.stderr
         assert json.loads(gate.read_bytes())["mode"] == "catalog", gate
+        assert gate_report.exists(), "the report was not written before the gate failed"
         assert run(cli, ["catalog", plugins, "--fail-under", "0"]).returncode == 0
         proc = run(cli, ["catalog", plugins, "--fail-under", "101"], expect=2)
         assert "0 to 100" in proc.stderr, proc.stderr
@@ -221,6 +254,26 @@ def main():
         assert "--out given more than once" in proc.stderr, proc.stderr
         proc = run(cli, ["catalog"], expect=2)
         assert "usage:" in proc.stdout, proc.stdout
+        proc = run(cli, ["catalog", plugins, "--report"], expect=2)
+        assert "--report needs a file" in proc.stderr, proc.stderr
+        proc = run(
+            cli,
+            ["catalog", plugins, "--report", root / "a.md", "--report", root / "b.md"],
+            expect=2,
+        )
+        assert "--report given more than once" in proc.stderr, proc.stderr
+        proc = run(cli, ["catalog", plugins, "--top", "2"], expect=2)
+        assert "--top needs --report" in proc.stderr, proc.stderr
+        proc = run(cli, ["catalog", plugins, "--report", root / "c.md", "--top", "0"], expect=2)
+        assert "1 to 10000" in proc.stderr, proc.stderr
+        proc = run(
+            cli,
+            ["catalog", plugins, "--report", root / "c.md", "--top", "2", "--top", "3"],
+            expect=2,
+        )
+        assert "--top given more than once" in proc.stderr, proc.stderr
+        proc = run(cli, ["catalog", root / "absent", "--report", root / "nope.md"], expect=1)
+        assert not (root / "nope.md").exists(), "a failed scan wrote a report"
         print("PASS catalog refusals")
 
     print("converter-catalog: all checks passed")
