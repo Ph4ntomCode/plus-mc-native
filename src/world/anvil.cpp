@@ -1517,6 +1517,89 @@ std::optional<nbt::Value> read_level_dat(const std::filesystem::path& path) {
   return nbt::parse(nbt.data(), nbt.size());
 }
 
+// The level compound of a parsed level.dat: `Data` in both layouts, the root
+// itself for a bare one.
+nbt::Value* level_compound(nbt::Value* root) {
+  for (auto& field : root->fields) {
+    if (field.first == "Data" && field.second.type == nbt::Tag::Compound)
+      return &field.second;
+  }
+  return root;
+}
+
+int level_int(const nbt::Value& level, const char* key, int fallback) {
+  const nbt::Value* value = nbt::child(level, key);
+  if (value == nullptr)
+    return fallback;
+  const auto parsed = nbt::as_int(*value);
+  return parsed ? static_cast<int>(*parsed) : fallback;
+}
+
+bool level_bool(const nbt::Value& level, const char* key) {
+  const nbt::Value* value = nbt::child(level, key);
+  if (value == nullptr)
+    return false;
+  const auto parsed = nbt::as_int(*value);
+  return parsed && *parsed != 0;
+}
+
+float level_float(const nbt::Value& level, const char* key, float fallback) {
+  const nbt::Value* value = nbt::child(level, key);
+  if (value == nullptr)
+    return fallback;
+  const auto parsed = nbt::as_float(*value);
+  return parsed ? static_cast<float>(*parsed) : fallback;
+}
+
+void set_level_field(nbt::Value* level, const std::string& key, nbt::Value value) {
+  for (auto& field : level->fields) {
+    if (field.first == key) {
+      field.second = std::move(value);
+      return;
+    }
+  }
+  level->fields.emplace_back(key, std::move(value));
+}
+
+// Serialize, gzip and atomically replace one level.dat. The creation path and
+// the weather writer share it, so gzip + temp + rename is spelled once.
+bool write_level_dat(const std::filesystem::path& path, const nbt::Value& root) {
+  std::vector<uint8_t> nbt_bytes = nbt::serialize(root, "");
+  std::vector<uint8_t> gz;
+  if (!gzip_compress(nbt_bytes, &gz)) {
+    log::error("anvil: failed to compress level.dat");
+    return false;
+  }
+  std::error_code ec;
+  std::filesystem::create_directories(path.parent_path(), ec);
+  if (ec) {
+    log::error("anvil: cannot create ", path.parent_path().string(), ": ", ec.message());
+    return false;
+  }
+  const std::filesystem::path tmp = path.string() + ".tmp";
+  {
+    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+    if (!out) {
+      log::error("anvil: cannot open ", tmp.string(), " for writing");
+      return false;
+    }
+    out.write(reinterpret_cast<const char*>(gz.data()), static_cast<std::streamsize>(gz.size()));
+    if (!out)
+      return false;
+  }
+  std::error_code rename_ec;
+  std::filesystem::rename(tmp, path, rename_ec);
+  if (rename_ec) {
+    std::filesystem::remove(path, ec);
+    std::filesystem::rename(tmp, path, rename_ec);
+    if (rename_ec) {
+      log::error("anvil: rename level.dat tmp failed: ", rename_ec.message());
+      return false;
+    }
+  }
+  return true;
+}
+
 } // namespace
 
 bool AnvilWorld::ensure_level_dat(int data_version, std::optional<int64_t> seed) {
@@ -1602,34 +1685,8 @@ bool AnvilWorld::ensure_level_dat(int data_version, std::optional<int64_t> seed)
     Value data_comp = make_compound(std::move(data_fields));
     root = make_compound({{"Data", std::move(data_comp)}});
   }
-  std::vector<uint8_t> nbt_bytes = nbt::serialize(root, "");
-  std::vector<uint8_t> gz;
-  if (!gzip_compress(nbt_bytes, &gz)) {
-    log::error("anvil: failed to compress level.dat");
+  if (!write_level_dat(path, root))
     return false;
-  }
-  std::filesystem::create_directories(*impl_->world_root, ec);
-  std::filesystem::path tmp = *impl_->world_root / "level.dat.tmp";
-  {
-    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-    if (!out) {
-      log::error("anvil: cannot open ", tmp.string(), " for writing");
-      return false;
-    }
-    out.write(reinterpret_cast<const char*>(gz.data()), static_cast<std::streamsize>(gz.size()));
-    if (!out)
-      return false;
-  }
-  std::error_code rename_ec;
-  std::filesystem::rename(tmp, path, rename_ec);
-  if (rename_ec) {
-    std::filesystem::remove(path, ec);
-    std::filesystem::rename(tmp, path, rename_ec);
-    if (rename_ec) {
-      log::error("anvil: rename level.dat tmp failed: ", rename_ec.message());
-      return false;
-    }
-  }
   log::info(existed ? "updated " : "created ", path.string());
   return true;
 }
@@ -1704,6 +1761,44 @@ std::optional<int64_t> AnvilWorld::level_seed() const {
     }
   }
   return std::nullopt;
+}
+
+std::optional<AnvilWorld::LevelWeather> AnvilWorld::level_weather() const {
+  if (!valid_ || !impl_->world_root)
+    return std::nullopt;
+  auto root = read_level_dat(*impl_->world_root / "level.dat");
+  if (!root)
+    return std::nullopt;
+  const nbt::Value* level = level_compound(&*root);
+  LevelWeather weather;
+  weather.rain_time = level_int(*level, "rainTime", 0);
+  weather.thunder_time = level_int(*level, "thunderTime", 0);
+  weather.raining = level_bool(*level, "raining");
+  weather.thundering = level_bool(*level, "thundering");
+  weather.rain_level = level_float(*level, "rainLevel", 0.0f);
+  weather.thunder_level = level_float(*level, "thunderLevel", 0.0f);
+  return weather;
+}
+
+bool AnvilWorld::save_level_weather(const LevelWeather& weather) {
+  if (!valid_ || !impl_->world_root)
+    return false;
+  const std::filesystem::path path = *impl_->world_root / "level.dat";
+  auto root = read_level_dat(path);
+  // A world with no level.dat yet is not ours to invent here: open_world()
+  // creates the minimal file before this is ever called.
+  if (!root)
+    return false;
+  nbt::Value* level = level_compound(&*root);
+  set_level_field(level, "rainTime", nbt::make_int(weather.rain_time));
+  set_level_field(level, "thunderTime", nbt::make_int(weather.thunder_time));
+  set_level_field(level, "raining", nbt::make_byte(weather.raining ? 1 : 0));
+  set_level_field(level, "thundering", nbt::make_byte(weather.thundering ? 1 : 0));
+  // +MC's additive pair: the ramped levels themselves, so a restart resumes
+  // the fade where it stopped. Vanilla ignores the two unknown tags.
+  set_level_field(level, "rainLevel", nbt::make_float(weather.rain_level));
+  set_level_field(level, "thunderLevel", nbt::make_float(weather.thunder_level));
+  return write_level_dat(path, *root);
 }
 
 std::optional<Chunk> AnvilWorld::parse_chunk_record(const uint8_t* nbt, size_t len,

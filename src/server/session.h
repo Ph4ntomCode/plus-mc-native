@@ -410,6 +410,21 @@ std::string natural_spawn_report();
 // `isRightDistanceToPlayerAndSpawnPoint` does.
 void set_server_spawn(double x, double y, double z);
 
+// The level's weather for persistence: level.dat's four fields (`rainTime`,
+// `thunderTime`, `raining`, `thundering`) and the ramped levels (written as
+// +MC's own `rainLevel` / `thunderLevel`), so a restart resumes a fade where it
+// stopped rather than snapping to full strength.
+struct SavedWeather {
+  int rain_time = 0;
+  int thunder_time = 0;
+  bool raining = false;
+  bool thundering = false;
+  float rain_level = 0.0f;
+  float thunder_level = 0.0f;
+};
+SavedWeather saved_weather();
+void restore_weather(const SavedWeather& weather);
+
 // Runs `delta_ticks` game ticks of world simulation: today the furnace family
 // (fuel burn, cook progress, the `lit` property, the experience owed). Called
 // by main.cpp's loop, and independent of the day/night cycle (a test that

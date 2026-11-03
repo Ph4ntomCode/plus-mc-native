@@ -51,10 +51,14 @@
 //     They can part company only for a block that darkens a cell without
 //     blocking motion — `blocksMotion()` excludes cobweb outright, which is one
 //     such block;
-//   * **the weather is not persisted.** There is no level.dat weather record in
-//     the world format this server writes, so a restart begins clear, and
-//     `WEATHER_CYCLE` / `ADVANCE_WEATHER` are not gamerules: the cycle always
-//     advances, which is both of their defaults.
+//   * **persistence is +MC's own extension for the ramp.** `level.dat` carries
+//     `rainTime` / `thunderTime` / `raining` / `thundering`, and +MC adds
+//     `rainLevel` / `thunderLevel` (float tags vanilla ignores) so a restart
+//     resumes a 0.01-a-tick fade exactly instead of snapping to full strength.
+//     The fields are written on the autosave tick and at shutdown; a file
+//     written before the pair existed falls back to the flags. `WEATHER_CYCLE`
+//     / `ADVANCE_WEATHER` are not gamerules: the cycle always advances, which
+//     is both of their defaults.
 #pragma once
 
 #include <cstdint>

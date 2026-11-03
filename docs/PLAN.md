@@ -1102,7 +1102,18 @@ already running (session threads and the async worker included), and a plugin
 another loaded plugin depends on is refused until the dependent is gone.
 `ctest -R plugin-load` reloads the example while a player stays connected,
 proves an out-of-band config edit only takes effect through the reload, and
-unloads the dependency fixture before the reload can proceed.
+unloads the dependency fixture before the reload can proceed. Phase 6's last
+code item is **weather persistence**: a `--world` server writes the four fields
+`level.dat` carries (`rainTime`, `thunderTime`, `raining`, `thundering`) at
+shutdown and on every autosave tick, and merges them into the existing file, so
+the seed, spawn and generator settings survive; the next start restores the
+mode, its countdowns and the ramped levels (+MC's own `rainLevel` /
+`thunderLevel` float tags, so a fade resumes mid-ramp). `ctest -R level_weather`
+pins a fresh world's clear defaults, a storm
+read back through a fresh open, the spawn surviving the merge, and clearing the
+storm again. The four seed plugins (`caretaker`, `announcer`, `homes`, `kit`)
+cover the 5+ gate alongside `greeter`, each exercising a different ABI surface,
+with `ctest -R plugin-seeds` pinning their manifests and sources.
 
 **Phase 7 started — the +MC Converter analyzer.** §9.3's first slice is
 `plusmc-convert analyze <plugin.jar> [--json]`: a decompile-free scan that reads

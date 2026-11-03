@@ -20693,6 +20693,54 @@ PluginEntity plugin_entity_snapshot(int32_t entity_id, int32_t type_id, const ch
 
 } // namespace
 
+// Every field the persistence path carries, the ramped levels included.
+// Defined here rather than beside the cycle helpers because that block is an
+// anonymous namespace: main.cpp needs these two symbols across the translation
+// unit boundary.
+SavedWeather saved_weather() {
+  std::lock_guard<std::mutex> lock(g_weather_mutex);
+  SavedWeather saved;
+  saved.rain_time = g_weather.rain_time;
+  saved.thunder_time = g_weather.thunder_time;
+  saved.raining = g_weather.raining;
+  saved.thundering = g_weather.thundering;
+  saved.rain_level = g_weather.rain_level;
+  saved.thunder_level = g_weather.thunder_level;
+  return saved;
+}
+
+void restore_weather(const SavedWeather& weather) {
+  std::lock_guard<std::mutex> lock(g_weather_mutex);
+  g_weather.clear_weather_time = 0;
+  g_weather.rain_time = weather.rain_time;
+  g_weather.thunder_time = weather.thunder_time;
+  g_weather.raining = weather.raining;
+  g_weather.thundering = weather.thundering;
+  // Resume the ramped levels themselves, clamped to the wire range. A file
+  // written before they were persisted answers 0, so a storm falls back to
+  // full strength rather than fading in from nothing; a clear sky's 0 is
+  // already the right answer.
+  float rain_level = weather.rain_level;
+  if (rain_level < 0.0f)
+    rain_level = 0.0f;
+  if (rain_level > 1.0f)
+    rain_level = 1.0f;
+  if (weather.raining && rain_level <= 0.0f)
+    rain_level = 1.0f;
+  float thunder_level = weather.thunder_level;
+  if (thunder_level < 0.0f)
+    thunder_level = 0.0f;
+  if (thunder_level > 1.0f)
+    thunder_level = 1.0f;
+  if (weather.thundering && thunder_level <= 0.0f)
+    thunder_level = 1.0f;
+  // `previous_*` matches: a restart has no in-flight interpolation to finish.
+  g_weather.rain_level = rain_level;
+  g_weather.previous_rain_level = rain_level;
+  g_weather.thunder_level = thunder_level;
+  g_weather.previous_thunder_level = thunder_level;
+}
+
 bool plugin_list_entities(std::vector<PluginEntity>* out) {
   if (out == nullptr)
     return false;

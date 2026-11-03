@@ -192,6 +192,28 @@ public:
   // when the file is absent or carries no seed (e.g. one this server wrote).
   std::optional<int64_t> level_seed() const;
 
+  // The weather fields level.dat carries (`rainTime`, `thunderTime`, `raining`,
+  // `thundering`), plus +MC's own additive `rainLevel` / `thunderLevel` (vanilla
+  // ignores unknown tags), so a restart resumes a fade mid-ramp instead of
+  // snapping to full strength. A file written before those two existed answers
+  // 0 and the restore falls back to the flags (a storm -> 1.0).
+  struct LevelWeather {
+    int rain_time = 0;
+    int thunder_time = 0;
+    bool raining = false;
+    bool thundering = false;
+    float rain_level = 0.0f;
+    float thunder_level = 0.0f;
+  };
+  // Reads those fields from <world>/level.dat; nullopt when the file is absent
+  // or does not parse. A file without them answers the defaults (clear).
+  std::optional<LevelWeather> level_weather() const;
+  // Merges the four fields into the existing level.dat and replaces the file
+  // atomically, preserving every other field (seed, spawn, generator settings,
+  // a tool's own additions). Returns false when the file is absent or cannot be
+  // written; an absent file is not created here.
+  bool save_level_weather(const LevelWeather& weather);
+
   // Persistence (Milestone E): flush dirty chunks to region files. Thread-safe
   // via the Impl mutex. save_chunk flushes one column; save_all flushes every
   // dirty column and level.dat. Both perform an atomic temp+rename per region

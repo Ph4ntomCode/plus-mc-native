@@ -367,6 +367,17 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
   target_compile_options(plusmc-plugin-greeter PRIVATE -Wall -Wextra)
 endif()
 
+# The seed set (docs/PLAN.md Phase 6: five or more example plugins). Each one
+# exercises a different part of ABI 1 and is small enough to read as a template.
+foreach(seed caretaker announcer homes kit)
+  add_library(plusmc-plugin-${seed} MODULE examples/${seed}/${seed}.cpp)
+  set_target_properties(plusmc-plugin-${seed} PROPERTIES PREFIX "" OUTPUT_NAME "${seed}")
+  target_include_directories(plusmc-plugin-${seed} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(plusmc-plugin-${seed} PRIVATE -Wall -Wextra)
+  endif()
+endforeach()
+
 # ---------------------------------------------------------------------------
 # Fuzz targets (opt-in; need the protocol core built above)
 # ---------------------------------------------------------------------------
@@ -1154,6 +1165,18 @@ if(BUILD_TESTING)
     COMMAND plusmc-heightmap-test
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures)
 
+  # Phase 6: the level's weather survives a restart. `level.dat` carries the
+  # four weather fields, the writer merges them into the existing file (seed and
+  # spawn survive), and a fresh open reads them back.
+  add_executable(plusmc-level-weather-test
+                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/level_weather_test.cpp)
+  target_link_libraries(plusmc-level-weather-test PRIVATE plusmc-core)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(plusmc-level-weather-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME level_weather
+    COMMAND plusmc-level-weather-test)
+
   # Milestone F: the survival layer — damage types, armour, the damage
   # pipeline, hunger, air, fall damage, eating and the packets they raise.
   add_executable(plusmc-survival-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/survival_test.cpp)
@@ -1300,6 +1323,25 @@ if(BUILD_TESTING)
                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/old_host_plugin.toml
                   $<TARGET_FILE:plusmc-plugin-refusing>
                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/refusing_plugin.toml)
+      endif()
+      # Phase 6 seed set: the four examples load and enable together, register
+      # their commands, and unload in the ordinary shutdown path. No client, so
+      # this runs on a runner without vanilla data.
+      if(TARGET plusmc-plugin-caretaker AND TARGET plusmc-plugin-announcer
+         AND TARGET plusmc-plugin-homes AND TARGET plusmc-plugin-kit)
+        add_test(NAME plugin-seeds
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/plugin_seeds_test.py
+                  $<TARGET_FILE:plusmc>
+                  $<TARGET_FILE:plusmc-plugin-caretaker>
+                  ${CMAKE_CURRENT_SOURCE_DIR}/examples/caretaker/+mc-plugin.toml
+                  $<TARGET_FILE:plusmc-plugin-announcer>
+                  ${CMAKE_CURRENT_SOURCE_DIR}/examples/announcer/+mc-plugin.toml
+                  $<TARGET_FILE:plusmc-plugin-homes>
+                  ${CMAKE_CURRENT_SOURCE_DIR}/examples/homes/+mc-plugin.toml
+                  $<TARGET_FILE:plusmc-plugin-kit>
+                  ${CMAKE_CURRENT_SOURCE_DIR}/examples/kit/+mc-plugin.toml)
+        set_tests_properties(plugin-seeds PROPERTIES LABELS "static")
       endif()
       # Phase 13A: signed .pmcmod preflight, deterministic pack, verified
       # extract and the real server --mods path. Builds archives and signs them

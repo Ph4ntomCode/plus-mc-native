@@ -3292,7 +3292,11 @@ All of them are in `src/world/weather.h`'s own header: no snow layers or ice
 (there is no light engine to gate `shouldSnow`), no Perlin noise in the height
 adjusted temperature, no lightning entity behind a thunderstorm, `canSeeSky`
 answered by the motion-blocking heightmap rather than by sky light, and the
-weather is not persisted — a restart begins clear.
+weather is persisted on the autosave tick and at shutdown — `level.dat`'s
+`rainTime` / `thunderTime` / `raining` / `thundering` plus +MC's own
+`rainLevel` / `thunderLevel` float tags, so a restart resumes the storm, its
+countdowns and a fade mid-ramp (a file without the two level tags falls back to
+full strength).
 
 ## The TNT follow-up — the block, the fuse and the blast (done)
 

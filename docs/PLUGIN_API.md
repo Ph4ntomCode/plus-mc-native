@@ -570,8 +570,12 @@ status or event plugin needs:
 All four may be called from any handler thread; the clock is atomic and the
 weather has its own lock. The example's `/worldclock` prints both, and
 `/setworldtime`/`/setweather` drive the writes; `tests/plugin_test.py` asserts
-the `SetTime` packet and the read-back mode. Like the engine's own `/weather`,
-the mode is live level state and is not written to level.dat.
+the `SetTime` packet and the read-back mode. The mode, its two countdowns and
+the ramped levels are written to `level.dat` on the autosave tick and at
+shutdown (`rainTime` / `thunderTime` / `raining` / `thundering`, plus +MC's own
+`rainLevel` / `thunderLevel` float tags that vanilla ignores) and resumed on the
+next start. A fade therefore resumes mid-ramp; a file written before the two
+level tags existed falls back to full strength for a storm.
 
 ### Player messaging (slice 17, appended)
 

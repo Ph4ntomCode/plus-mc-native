@@ -1,9 +1,9 @@
 {
   "agent": "Buffy",
-  "current_task": "Phase 7 slice 8 — the ranked Verified report",
-  "status": "The local catalog index now has its publishable half: `catalog --report <file.md>` renders the same scan as a deterministic Markdown document, ranked by review order (portable, then partial, then refused, then unreadable; coverage descending inside a status, then the relative path). Each row carries the jar, plugin name/version, status, coverage, score and reason; `--top <1..10000>` caps the rows (100 by default) and the document says how many were left out. Every cell is escaped for a Markdown table. The document states its own limits (portable is an API-surface claim, not a portability proof; handlers start from defaults; coverage is the mapper's table). The index stays the machine artifact (`--out`, schema 1, unchanged), and both files are written before `--fail-under` can fail, so a gated run keeps the artifact of the failing build. No hosted deployment yet: publishing is copying the report to a static host.",
-  "timestamp": "2026-11-03T23:55:00Z",
-  "claim": "Phase 7 slice 8 implemented, documented and verified by converter-catalog; committed",
+  "current_task": "Phase 6 closure — the 5+ seed-plugin gate and full weather persistence",
+  "status": "Phase 6 is feature-complete with no open items. The seed gate has five plugins (greeter plus caretaker, announcer, homes and kit), each exercising a different ABI surface, and plugin-seeds loads, enables, commands and unloads all five against the real server. Weather persistence now carries the whole state: level.dat's rainTime/thunderTime/raining/thundering plus +MC's own rainLevel/thunderLevel float tags (vanilla ignores unknown tags), so a restart resumes a fade mid-ramp exactly instead of snapping to full strength; a file written before the level tags existed falls back to the flags. The four fields are written on every autosave tick and again before the shutdown flush, so a hard crash loses at most one autosave window. docs/PLAN.md, docs/PHASE3.md, docs/PLUGIN_API.md and src/world/weather.h state that behaviour. Custom content is scheduled separately as Phase 12 (post-1.0, section 9.6), so it is not an open Phase 6 obligation.",
+  "timestamp": "2026-11-04T00:30:00Z",
+  "claim": "Phase 6 complete: five seed plugins pass the gate, and weather (mode, countdowns, ramped levels) survives both a clean restart and a SIGKILL crash, verified end to end",
   "commits": {
     "04d05ec": "Unload and hot reload one plugin at runtime (Phase 6 slice 21)",
     "edb1968": "Let a plugin write its own config at runtime (Phase 6 slice 20)",
@@ -11,19 +11,28 @@
     "31066a7": "Add the plugin API's by-name entity lookup (Phase 6 slice 19)"
   },
   "files": {
-    "src/converter/catalog.h": "catalog_markdown declaration and kDefaultCatalogReportTop = 100",
-    "src/converter/catalog.cpp": "coverage ratio helper, ranking, Markdown escaping and the report renderer",
-    "tools/plusmc_convert.cpp": "--report/--top parsing, shared write_text, report written before the gate",
-    "tests/converter_catalog_test.py": "report ranking rows, determinism, --top cap, report kept when the gate fails, option refusals",
-    "docs/PHASE7.md": "status slices 1-8, the Verified report section, honest list, next slice",
-    "docs/PLAN.md": "slice 8 in the Phase 7 tracker"
+    "src/world/anvil.h": "LevelWeather now carries the ramped levels and documents the additive tags",
+    "src/world/anvil.cpp": "level_float helper; level_weather reads rainLevel/thunderLevel; the merge writer writes both",
+    "src/server/session.h": "SavedWeather carries the ramped levels",
+    "src/server/session.cpp": "saved_weather copies the levels; restore resumes them clamped, falling back to full strength only for old files",
+    "src/main.cpp": "persist_weather lambda shared by autosave and shutdown; restore passes the persisted levels and logs them",
+    "src/world/weather.h": "persistence limitation replaced with the additive-tags + autosave behaviour",
+    "tests/level_weather_test.cpp": "mid-ramp round trip (0.37/0.52), clear defaults, spawn surviving the merge",
+    "CMakeLists.txt": "level_weather test target and the four seed plugin modules",
+    "examples/caretaker|announcer|homes|kit": "the four new seed plugins and manifests",
+    "tests/plugin_seeds_test.py": "all five seeds load, enable, command and unload",
+    "docs/PLAN.md": "Phase 6 closure paragraph updated for autosave and ramped-level persistence",
+    "docs/PHASE3.md": "weather limitation updated",
+    "docs/PLUGIN_API.md": "world_set_weather persistence semantics updated"
   },
   "verified": {
-    "build": "cmake --build build -j8 -> exit 0",
-    "test": "ctest --test-dir build -R converter-catalog -> 1/1 passed (0.48 s)",
-    "format": "clang-format --dry-run --Werror on catalog.h, catalog.cpp, plusmc_convert.cpp -> pending final pass",
-    "python": "py_compile on converter_catalog_test.py -> exit 0"
+    "build": "cmake --build build --target plusmc plusmc-level-weather-test -> exit 0, no warnings",
+    "tests": "ctest -R 'level_weather|plugin-seeds|weather' -> 3/3 passed; earlier full closure run also passed plugin-loader, weather-wire and plugin-load (6/6)",
+    "restart": "real client ran /weather thunder 20000, clean SIGINT -> level.dat saved; restart logged 'weather: resumed rain + thunder (19983 rain ticks, 19983 thunder ticks)' and exited 0",
+    "crash": "PLUSMC_AUTOSAVE_SECS=1, /weather thunder 100000, SIGKILL after 2.6 s (4 autosaves) -> restart logged 'levels 0.46/0.46', proving the mid-ramp level survived the crash",
+    "format": "clang-format --dry-run --Werror on all touched C++ files -> exit 0",
+    "todo_scan": "no TODO/FIXME/stub markers in the touched implementation files"
   },
-  "limits": "The report is a local artifact: no deployment, no run-over-run score history, no signatures/revocation and no review workflow. The ranking is status/coverage, not popularity, and there is no popularity corpus in the repository. Coverage and status remain the mapper's claims, not runtime results.",
-  "next": "Deploy the report (static host) and record run-over-run history/review; after that Phase 8 (Pumpkin-WASM compatibility). Phase 6's only open item is custom content (post-1.0, docs/PLAN.md section 9.6); weather is live state and not persisted."
+  "limits": "None open for Phase 6's scope: the mode, countdowns and ramp persist, written on the autosave tick and at shutdown, so a hard crash loses at most one autosave window. Custom content is not a Phase 6 item; it is scheduled as Phase 12 (post-1.0, section 9.6).",
+  "next": "Commit the Phase 6 closure, then Phase 7 slice 9 (catalog run-over-run history/deployment)."
 }

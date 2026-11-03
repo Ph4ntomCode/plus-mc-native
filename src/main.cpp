@@ -1355,6 +1355,9 @@ int main(int argc, char** argv) {
   // (`MemoryWorld` with a generator: mutations live for the process), and its
   // spawn has no level.dat to come from, so the search above derives one from
   // the terrain itself.
+  // Kept beside the world so the weather half can still reach level.dat after
+  // the world is wrapped in the light recorder (which is not an AnvilWorld).
+  std::shared_ptr<mc::world::AnvilWorld> anvil_world;
   if (cfg.worldgen_seed) {
     auto world = std::make_shared<mc::world::MemoryWorld>(
         mc::world::kOverworldMinSectionY, mc::world::kOverworldSectionCount,
@@ -1386,6 +1389,7 @@ int main(int argc, char** argv) {
       return 1;
     }
     settings.world = anvil;
+    anvil_world = anvil;
     save_dir = anvil->world_root();
     logging::info("serving world ", cfg.world_dir.string(), " (regions under ",
                   anvil->region_dir().string(), ")");
@@ -1418,6 +1422,28 @@ int main(int argc, char** argv) {
     settings.world = std::make_shared<mc::world::MemoryWorld>(mc::world::kOverworldMinSectionY,
                                                               mc::world::kOverworldSectionCount,
                                                               nullptr, read_chunk_budget());
+  }
+  // Resume the level's weather from level.dat, ramped levels included. A world
+  // with no file, or one without the fields, stays clear; a file written before
+  // the levels were persisted falls back to full strength for a storm.
+  if (anvil_world) {
+    if (const auto saved = anvil_world->level_weather();
+        saved &&
+        (saved->raining || saved->thundering || saved->rain_time > 0 || saved->thunder_time > 0 ||
+         saved->rain_level > 0.0f || saved->thunder_level > 0.0f)) {
+      mc::server::SavedWeather weather;
+      weather.rain_time = saved->rain_time;
+      weather.thunder_time = saved->thunder_time;
+      weather.raining = saved->raining;
+      weather.thundering = saved->thundering;
+      weather.rain_level = saved->rain_level;
+      weather.thunder_level = saved->thunder_level;
+      mc::server::restore_weather(weather);
+      logging::info("weather: resumed ", saved->raining ? "rain" : "clear",
+                    saved->thundering ? " + thunder" : "", " (", saved->rain_time, " rain ticks, ",
+                    saved->thunder_time, " thunder ticks, levels ", saved->rain_level, "/",
+                    saved->thunder_level, ")");
+    }
   }
   // Phase 4 milestone B: wrap the world in the light recorder. Every block write
   // the server makes goes through the world interface, so wrapping it here — once,
@@ -1879,6 +1905,27 @@ int main(int argc, char** argv) {
   auto last_save = started;
   auto last_backup = started;
   auto last_idle_release = started;
+  // The weather rides level.dat, not the region files. Every flush writes it
+  // first, so a crash loses at most one autosave window of storm — not the
+  // whole storm since the last clean shutdown.
+  auto persist_weather = [&anvil_world](bool announce) {
+    if (!anvil_world)
+      return;
+    const mc::server::SavedWeather weather = mc::server::saved_weather();
+    mc::world::AnvilWorld::LevelWeather saved;
+    saved.rain_time = weather.rain_time;
+    saved.thunder_time = weather.thunder_time;
+    saved.raining = weather.raining;
+    saved.thundering = weather.thundering;
+    saved.rain_level = weather.rain_level;
+    saved.thunder_level = weather.thunder_level;
+    if (anvil_world->save_level_weather(saved)) {
+      if (announce)
+        logging::info("weather: saved to level.dat");
+    } else {
+      logging::warn("weather: could not be saved to level.dat");
+    }
+  };
   while (!g_stop_requested) {
     deadline += std::chrono::microseconds(mc::metrics::kTickUs);
     const auto before_wait = std::chrono::steady_clock::now();
@@ -1922,6 +1969,7 @@ int main(int argc, char** argv) {
       auto now = std::chrono::steady_clock::now();
       if (std::chrono::duration_cast<std::chrono::seconds>(now - last_save).count() >= autosave_s) {
         last_save = now;
+        persist_weather(/*announce=*/false);
         if (settings.world->save_all())
           logging::info("autosave: flushed");
         else
@@ -2115,6 +2163,7 @@ int main(int argc, char** argv) {
     logging::info(potions);
   if (const std::string clouds = mc::server::cloud_tracking_report(); !clouds.empty())
     logging::info(clouds);
+  persist_weather(/*announce=*/true);
   if (settings.world) {
     if (settings.world->save_all())
       logging::info("shutdown: world saved");
