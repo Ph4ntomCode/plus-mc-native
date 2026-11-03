@@ -1,5 +1,8 @@
 # Worldgen parity: what `--worldgen` is identical to
 
+`docs/PARITY_REPORT.md` is the measured scorecard across every stage, the
+served decorated column and the dimensions that are not generated yet.
+
 `--worldgen <seed>` serves the overworld column the vanilla 26.2 server has
 **after `NoiseBasedChunkGenerator.applyCarvers`** — the noise stage, the biome
 stage, the surface rules and the carvers — and nothing later. In the

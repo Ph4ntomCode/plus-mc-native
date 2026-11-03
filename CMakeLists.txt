@@ -1451,6 +1451,16 @@ if(BUILD_TESTING)
                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/worldgen_wire_test.py
                   $<TARGET_FILE:plusmc>
                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures)
+        # Vanilla parity, measured rather than claimed: the default (decorated)
+        # arm of `--worldgen` is streamed to a client and compared cell for cell
+        # with the game's own post-carver dumps. Biomes must still be exact; the
+        # block divergence is counted and pinned (tests/vanilla_parity_test.py),
+        # and docs/PARITY_REPORT.md collects the stage rows and the gaps.
+        add_test(NAME vanilla-parity
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/vanilla_parity_test.py
+                  $<TARGET_FILE:plusmc>
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures)
         # A world this server did not make: `--world` pointed at a directory of
         # real Anvil region files authored by tools/gen_custom_world.cpp (a
         # stepped pyramid with a house on it, a lake with a beach, a mesa, a cave

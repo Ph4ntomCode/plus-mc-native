@@ -4691,17 +4691,33 @@ void decorate_generated_chunk(const WgOverworldGenerator& generator, Chunk& chun
         return;
     list.push_back(name);
   };
+  // The biome palettes are merged once, not once per section: a full column is
+  // 24 sections whose palettes repeat the same handful of biome names, so the
+  // old loop asked `find_biome` and walked every feature for each repetition.
+  // The per-step dedup below still keeps the exact same feature order.
+  std::vector<const std::string*> unique_biomes;
+  unique_biomes.reserve(8);
   for (const Section& s : chunk.sections) {
     if (!s.has_biomes)
       continue;
     for (const std::string& biome : s.biome_palette) {
-      const WgBiomeFeatures* row = find_biome(biome.c_str());
-      if (row == nullptr)
-        continue;
-      for (uint32_t i = 0; i < row->count; ++i) {
-        const WgBiomeFeatureEntry& entry = kWgBiomeFeatureEntries[row->offset + i];
-        add_to_step(entry.step, entry.placed_feature);
-      }
+      bool seen = false;
+      for (const std::string* known : unique_biomes)
+        if (*known == biome) {
+          seen = true;
+          break;
+        }
+      if (!seen)
+        unique_biomes.push_back(&biome);
+    }
+  }
+  for (const std::string* biome : unique_biomes) {
+    const WgBiomeFeatures* row = find_biome(biome->c_str());
+    if (row == nullptr)
+      continue;
+    for (uint32_t i = 0; i < row->count; ++i) {
+      const WgBiomeFeatureEntry& entry = kWgBiomeFeatureEntries[row->offset + i];
+      add_to_step(entry.step, entry.placed_feature);
     }
   }
 
