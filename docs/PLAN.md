@@ -1190,7 +1190,19 @@ an unknown host function, a memory/table/global import — makes the module
 `blocked` with the import named; a component is inspected but not approved
 until the component layer is hosted. `ctest -R wasm-module` assembles real
 WebAssembly bytes in Python and pins the verdicts, the JSON and every
-structural refusal. Tracker: `docs/PHASE8.md`. Next: slice 2, the runtime.
+structural refusal.
+
+**Phase 8 slice 2 landed — the pinned runtime.** `plusmc-wasm run` instantiates a
+`hostable` core module in the engine's own MVP interpreter (no fetched runtime, no
+JIT) and calls `pmc_wasm_load` / `pmc_wasm_enable` / `pmc_wasm_disable` under hard
+instruction, wall-clock, call-depth, memory-page and host-byte budgets. Every effect
+goes through `Host`; the CLI records messages, keeps the config and block maps and
+answers world reads, while a budget stop, trap or non-zero lifecycle result is a named
+refusal rather than a partial run. Load-time subset checks refuse tables, reference
+types, SIMD, threads, bulk memory and multi-value with the feature named. `ctest -R
+wasm-runtime` assembles real modules in Python and pins a completed lifecycle, host
+calls, every budget, the traps and the CLI range checks. Tracker: `docs/PHASE8.md`.
+Next: slice 3, the component/WIT adapter, then the server-side `Host`.
 
 
 **The crowded write path no longer has a global lock.** §8's 118.9 ms at 200

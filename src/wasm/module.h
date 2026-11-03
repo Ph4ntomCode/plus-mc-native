@@ -30,6 +30,19 @@ namespace mc::wasm {
 // to have a symbol with a similar name.
 inline constexpr const char* kHostNamespace = "plusmc:host";
 
+// One entry of the pinned host surface. `signature` is the exact C ABI the
+// runtime links against, in the same text form `ImportRef::signature` uses.
+// There is one table, not two: the gate approves a name from it and the
+// runtime provides that name from it, so an approved import can never be one
+// the runtime does not implement (or implements with another signature).
+struct HostFunctionRef {
+  const char* name;
+  const char* signature;
+};
+
+const std::vector<HostFunctionRef>& host_surface();
+bool known_host_function(const std::string& name);
+
 struct ImportRef {
   std::string module;
   std::string name;

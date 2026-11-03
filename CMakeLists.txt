@@ -113,13 +113,15 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
 endif()
 
 # ---------------------------------------------------------------------------
-# +MC WASM plugin gate (Phase 8, slice 1). Reads an untrusted `.wasm` module or
-# a `+mc-wasm.toml` package, validates its structure with bounded reads, and
-# decides whether the pinned host surface provides every import. No module is
-# executed here; the runtime is the next slice.
+# +MC WASM plugin host (Phase 8). `inspect` is slice 1: it reads an untrusted
+# `.wasm` module or a `+mc-wasm.toml` package, validates its structure with
+# bounded reads, and decides whether the pinned host surface provides every
+# import. `run` is slice 2: it instantiates a hostable core module in the
+# engine's own interpreter and calls its lifecycle exports under the budgets.
 #   ./build/plusmc-wasm inspect plugin.wasm [--json] [--require-hostable]
+#   ./build/plusmc-wasm run plugin.wasm [--max-steps N] [--max-memory-pages N] ...
 # ---------------------------------------------------------------------------
-add_library(plusmc-wasm-core STATIC src/wasm/module.cpp)
+add_library(plusmc-wasm-core STATIC src/wasm/module.cpp src/wasm/runtime.cpp)
 target_include_directories(plusmc-wasm-core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(plusmc-wasm-core PUBLIC OpenSSL::Crypto)
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
@@ -1436,6 +1438,28 @@ if(BUILD_TESTING)
                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/wasm_module_test.py
                   $<TARGET_FILE:plusmc-wasm>)
         set_tests_properties(wasm-module PROPERTIES LABELS "static")
+      endif()
+      # Phase 8 slice 2: the runtime. The same in-Python assembler builds
+      # modules that are actually executed, so the test pins the interpreter's
+      # arithmetic, control flow, memory and host calls, every budget that
+      # stops a module, and the traps an invalid body raises.
+      if(TARGET plusmc-wasm)
+        add_test(NAME wasm-runtime
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/wasm_runtime_test.py
+                  $<TARGET_FILE:plusmc-wasm>)
+        set_tests_properties(wasm-runtime PROPERTIES LABELS "static")
+      endif()
+      # ...and the interpreter's numeric and stateful core, which the lifecycle
+      # walk touches only lightly: `br_table`, `select`, an `if` with a result,
+      # the i64/f32/f64 operations, mutable globals, the start section, the
+      # config round trip and the per-instruction step check.
+      if(TARGET plusmc-wasm)
+        add_test(NAME wasm-core
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/wasm_core_test.py
+                  $<TARGET_FILE:plusmc-wasm>)
+        set_tests_properties(wasm-core PROPERTIES LABELS "static")
       endif()
       # Login Plugin Request/Response needs no client-config assets.
       add_test(NAME login-plugin

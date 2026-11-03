@@ -33,6 +33,32 @@ namespace mc::wasm {
 // escaping identical without exposing the converter's namespace to callers.
 namespace detail = mc::converter::detail;
 
+const std::vector<HostFunctionRef>& host_surface() {
+  static const std::vector<HostFunctionRef> kSurface = {
+      {"broadcast", "(i32,i32)->()"},
+      {"config_get", "(i32,i32,i32,i32)->(i32)"},
+      {"config_set", "(i32,i32,i32,i32)->(i32)"},
+      {"entity_find", "(i32,i32)->(i32)"},
+      {"log", "(i32,i32)->()"},
+      {"player_count", "()->(i32)"},
+      {"player_message", "(i32,i32)->()"},
+      {"reply", "(i32,i32)->()"},
+      {"world_get_block", "(i32,i32,i32)->(i32)"},
+      {"world_set_block", "(i32,i32,i32,i32)->(i32)"},
+      {"world_time", "()->(i64)"},
+      {"world_weather", "()->(i32)"},
+  };
+  return kSurface;
+}
+
+bool known_host_function(const std::string& name) {
+  for (const HostFunctionRef& entry : host_surface()) {
+    if (name == entry.name)
+      return true;
+  }
+  return false;
+}
+
 namespace {
 
 constexpr std::size_t kMaxModuleBytes = 64u * 1024u * 1024u;
@@ -560,8 +586,11 @@ bool parse_table_section(Reader reader, ModuleInfo* module, std::string* error) 
   if (!read_count(&reader, &count, "table", error))
     return false;
   for (std::uint32_t i = 0; i < count; ++i) {
-    if (!parse_table_type(&reader, error))
+    if (!parse_table_type(&reader, error)) {
+      *error = "a table descriptor is malformed or unsupported (" + *error +
+               "); tables are not hosted by this build";
       return false;
+    }
   }
   module->table_count = count;
   return true;
@@ -797,15 +826,6 @@ bool parse_component(const std::uint8_t* data, std::size_t size, ModuleInfo* mod
       "a component uses the component-model layer; this build inspects the header and section "
       "table only");
   return true;
-}
-
-bool known_host_function(const std::string& name) {
-  static const std::set<std::string> kFunctions = {
-      "broadcast",    "config_get",     "config_set", "entity_find",     "log",
-      "player_count", "player_message", "reply",      "world_get_block", "world_set_block",
-      "world_time",   "world_weather",
-  };
-  return kFunctions.count(name) != 0;
 }
 
 void classify(const ModuleInfo& module, PackageReport* report) {

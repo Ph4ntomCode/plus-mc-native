@@ -1,29 +1,32 @@
 {
   "agent": "Buffy",
-  "current_task": "Phase 8 slice 1 — the WASM package gate",
-  "status": "Phase 8 has started. `plusmc-wasm inspect <module.wasm | package-dir>` reads an untrusted WebAssembly binary with every length bounded and every count capped, lists imports/exports with signatures, and decides whether the pinned `plusmc:host` surface provides every import. Core modules are parsed through type/import/function/table/memory/global/export/code sections with section order, duplicate and function-vs-code-count checks; components get a header and section-table check and are reported as `component`, not approved. Statuses are hostable / blocked / component / unreadable; `--require-hostable` turns any other status into exit 1. A package is a directory with a flat `+mc-wasm.toml` whose module path must be relative and `.wasm`. The runtime is slice 2; docs/PHASE8.md says so explicitly.",
-  "timestamp": "2026-11-04T02:00:00Z",
-  "claim": "Phase 8 slice 1 complete: a bounded WASM reader and host-capability gate that approves only core modules importing the pinned plusmc:host surface",
+  "current_task": "Phase 8 slice 2 — the pinned WASM runtime",
+  "status": "Slice 2 is complete. `plusmc-wasm run <module.wasm | package-dir>` first requires slice 1's `hostable` verdict, then instantiates the core module in +MC's own MVP interpreter (no fetched runtime, no JIT) and calls `pmc_wasm_load(i32)->i32`, `pmc_wasm_enable()->i32` and `pmc_wasm_disable()->i32` in order. Every effect goes through `Host`: the CLI records log/reply/player_message/broadcast text, keeps a config map and a block map, answers zero for clock/weather/player count and -1 for entity_find. Five hard budgets are enforced — instructions (default 1,000,000 per call), wall-clock milliseconds (1,000), call depth (64), memory pages (256 = 16 MiB) and host bytes (1 MiB). A non-zero lifecycle result or missing export is `refused`; a budget is `budget` with the limit named; a fault is `trapped` with its reason. Bodies are walked once at load, so tables, reference types, SIMD, threads, exceptions, tail calls, typed select, bulk memory, multi-value, malformed bodies and unsupported opcodes are refused before the first host call. Passive data segments are bounds-checked and initialised into the module's own memory; every access is bounds-checked. `--json` emits a deterministic schema-1 report.",
+  "timestamp": "2026-11-04T03:40:00Z",
+  "claim": "Phase 8 slice 2 complete: a pinned in-repo WASM interpreter executes hostable modules with instruction, memory, call-depth, wall-clock and host-byte budgets",
   "commits": {
     "7b4e696": "Deploy the Verified catalog with history and a signature"
   },
   "files": {
-    "src/wasm/module.h": "module/package report types and the pinned host namespace",
-    "src/wasm/module.cpp": "bounded core-module and component reader, manifest parser, capability classification, text/JSON reports",
-    "tools/plusmc_wasm.cpp": "inspect CLI with --json and --require-hostable",
-    "tests/wasm_module_test.py": "hostable/blocked/component verdicts, JSON, package manifest and every structural refusal",
-    "CMakeLists.txt": "plusmc-wasm-core, plusmc-wasm and the wasm-module test",
-    "docs/PHASE8.md": "package format, host surface, statuses, bounds, limits and next slices",
-    "docs/PLAN.md": "Phase 8 slice 1 status",
-    "README.md": "plugin roadmap names the WASM gate",
+    "src/wasm/runtime.h": "Host interface, Limits and RunReport types, run/report entry points",
+    "src/wasm/runtime.cpp": "bounded MVP loader/validator, memory and data initialisation, interpreter, budgets, traps, text/JSON reports",
+    "src/wasm/module.h": "one pinned host-surface table shared by the gate and the runtime",
+    "src/wasm/module.cpp": "host-surface table plus signature checking for approved imports",
+    "tools/plusmc_wasm.cpp": "`run` subcommand, CLI host, budget flags and range checks",
+    "tests/wasm_runtime_test.py": "executes assembled modules: lifecycle, host calls, every budget, traps, refusals, CLI",
+    "CMakeLists.txt": "runtime.cpp in plusmc-wasm-core and the wasm-runtime ctest entry",
+    "docs/PHASE8.md": "runtime contract, budgets, run statuses, verified list and remaining limits",
+    "docs/PLAN.md": "Phase 8 slice 2 status",
+    "README.md": "plugin roadmap names the executable runtime",
     "convo/status_Buffy.json": "this record"
   },
   "verified": {
-    "build": "cmake --build build --target plusmc-wasm -> exit 0, no warnings",
-    "test": "python3 tests/wasm_module_test.py -> all 9 check groups passed",
-    "ctest": "ctest -R wasm-module -> passed",
-    "format": "clang-format --dry-run --Werror on src/wasm and tools/plusmc_wasm.cpp -> clean after formatting"
+    "build": "cmake --build build --target plusmc-wasm -> exit 0",
+    "test": "python3 tests/wasm_runtime_test.py build/plusmc-wasm -> all 12 check groups passed",
+    "ctest": "ctest -R '^wasm-(module|runtime)$' -> 2/2 passed",
+    "flake": "the world-call module ran 40/40 times with no trap",
+    "format": "clang-format applied to src/wasm and tools/plusmc_wasm.cpp"
   },
-  "limits": "No execution: no runtime is embedded yet, so no Pumpkin plugin runs. Component-layer imports and WIT are not read. `hostable` is a structural/import verdict, not a behavioral one.",
-  "next": "Commit slice 1, then Phase 8 slice 2 (embed a pinned WASM runtime, instantiate a hostable module with memory/fuel/time budgets)."
+  "limits": "The runtime is exercised through the CLI host only: it is not wired into a running server, and a plugin cannot reach game state yet. The component layer and the pinned Pumpkin WIT world are not read (slice 3), and the MVP subset excludes tables, reference types, SIMD, threads, exceptions, tail calls, bulk memory and multi-value results. Full static type validation is not performed; invalid stack use traps at the instruction. Plugin state does not persist across runs.",
+  "next": "Commit slices 1-2, then Phase 8 slice 3: the component-layer/WIT adapter, followed by the server-side Host."
 }
