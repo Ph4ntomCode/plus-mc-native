@@ -517,6 +517,22 @@ struct Host::Impl {
   InventoryReader inventory_read;
   InventoryWriter inventory_write;
   OpLevelLookup op_level;
+  // Slice 16: the world clock and weather, copied out under `mutex` before
+  // they are called like every other engine callback.
+  WorldTime world_time;
+  WorldTimeSetter world_time_setter;
+  WeatherReader weather_reader;
+  WeatherSetter weather_setter;
+  // Slice 17: player messaging, copied out under `mutex` like every other
+  // engine callback.
+  PlayerMessenger message_player;
+  Broadcaster broadcast_message;
+  PlayerCounter player_counter;
+  // Slice 18: the player-state writes, copied out under `mutex` like every
+  // other engine callback.
+  PlayerGamemodeSetter player_gamemode;
+  PlayerHealthSetter player_health;
+  PlayerFoodSetter player_food;
   // Only non-null while a lifecycle callback runs. Atomic because a handler on
   // a session thread may call the host table concurrently with on_enable.
   std::atomic<LoadedPlugin*> current{nullptr};
@@ -570,6 +586,7 @@ int api_on(void* host, uint32_t event_type, pmc_event_fn fn, void* data) {
   case PMC_EVENT_BLOCK_PLACE:
   case PMC_EVENT_BLOCK_BREAK:
   case PMC_EVENT_ITEM_USE_ON:
+  case PMC_EVENT_ENTITY_DEATH:
     break;
   default:
     mc::log::warn("plugins: [", current_name(), "] unknown event type ", event_type);
@@ -720,6 +737,215 @@ int api_player_op_level(void* host, const char* name) {
   } catch (...) {
     mc::log::error("plugins: [", current_name(), "] operator lookup threw");
     return -1;
+  }
+}
+
+// ---- world clock and weather (slice 16) ------------------------------------
+
+int64_t api_world_time(void* host) {
+  WorldTime read;
+  {
+    Host::Impl& impl = impl_of(host);
+    std::lock_guard<std::mutex> lock(impl.mutex);
+    read = impl.world_time;
+  }
+  if (!read)
+    return -1;
+  try {
+    return read();
+  } catch (...) {
+    mc::log::error("plugins: [", current_name(), "] world clock read threw");
+    return -1;
+  }
+}
+
+int api_world_set_time(void* host, int64_t ticks) {
+  if (ticks < 0)
+    return PMC_WORLD_INVALID;
+  WorldTimeSetter set;
+  {
+    Host::Impl& impl = impl_of(host);
+    std::lock_guard<std::mutex> lock(impl.mutex);
+    set = impl.world_time_setter;
+  }
+  if (!set)
+    return PMC_WORLD_NO_WORLD;
+  try {
+    return set(ticks);
+  } catch (...) {
+    mc::log::error("plugins: [", current_name(), "] world clock write threw");
+    return PMC_WORLD_NO_WORLD;
+  }
+}
+
+int api_world_weather(void* host) {
+  WeatherReader read;
+  {
+    Host::Impl& impl = impl_of(host);
+    std::lock_guard<std::mutex> lock(impl.mutex);
+    read = impl.weather_reader;
+  }
+  if (!read)
+    return PMC_WORLD_NO_WORLD;
+  try {
+    return read();
+  } catch (...) {
+    mc::log::error("plugins: [", current_name(), "] weather read threw");
+    return PMC_WORLD_NO_WORLD;
+  }
+}
+
+int api_world_set_weather(void* host, int weather, int32_t duration_ticks) {
+  if (weather < PMC_WEATHER_CLEAR || weather > PMC_WEATHER_THUNDER)
+    return PMC_WORLD_INVALID;
+  WeatherSetter set;
+  {
+    Host::Impl& impl = impl_of(host);
+    std::lock_guard<std::mutex> lock(impl.mutex);
+    set = impl.weather_setter;
+  }
+  if (!set)
+    return PMC_WORLD_NO_WORLD;
+  try {
+    return set(weather, duration_ticks);
+  } catch (...) {
+    mc::log::error("plugins: [", current_name(), "] weather write threw");
+    return PMC_WORLD_NO_WORLD;
+  }
+}
+
+// ---- player messaging (slice 17) -------------------------------------------
+
+// `plugin.h` promises 1..4096 UTF-8 bytes; a longer line is refused rather
+// than cut, because a truncated sentence is worse than an error the plugin can
+// report.
+constexpr std::size_t kMaxPluginMessageBytes = 4096;
+
+bool message_line_ok(const char* message) {
+  return message != nullptr && message[0] != '\0' &&
+         std::string_view(message).size() <= kMaxPluginMessageBytes;
+}
+
+int api_player_message(void* host, const char* player, const char* message) {
+  if (host == nullptr || player == nullptr || player[0] == '\0' || !message_line_ok(message))
+    return PMC_MESSAGE_INVALID;
+  PlayerMessenger send;
+  {
+    Host::Impl& impl = impl_of(host);
+    std::lock_guard<std::mutex> lock(impl.mutex);
+    send = impl.message_player;
+  }
+  if (!send)
+    return PMC_MESSAGE_NO_PLAYER;
+  try {
+    return send(player, message);
+  } catch (...) {
+    mc::log::error("plugins: [", current_name(), "] player message threw");
+    return PMC_MESSAGE_NO_PLAYER;
+  }
+}
+
+int api_broadcast(void* host, const char* message) {
+  if (host == nullptr || !message_line_ok(message))
+    return PMC_MESSAGE_INVALID;
+  Broadcaster send;
+  {
+    Host::Impl& impl = impl_of(host);
+    std::lock_guard<std::mutex> lock(impl.mutex);
+    send = impl.broadcast_message;
+  }
+  if (!send)
+    return 0;
+  try {
+    return send(message);
+  } catch (...) {
+    mc::log::error("plugins: [", current_name(), "] broadcast threw");
+    return 0;
+  }
+}
+
+int api_player_count(void* host) {
+  if (host == nullptr)
+    return -1;
+  PlayerCounter count;
+  {
+    Host::Impl& impl = impl_of(host);
+    std::lock_guard<std::mutex> lock(impl.mutex);
+    count = impl.player_counter;
+  }
+  if (!count)
+    return -1;
+  try {
+    return count();
+  } catch (...) {
+    mc::log::error("plugins: [", current_name(), "] player count threw");
+    return -1;
+  }
+}
+
+// ---- player state writes (slice 18) ---------------------------------------
+
+// `plugin.h` promises 20 is the base maximum health; a value above it is
+// refused rather than silently clamped, so the plugin can tell the write did
+// not happen. The engine clamps again to the target's own attribute maximum.
+constexpr float kMaxPluginHealth = 20.0f;
+
+int api_player_set_gamemode(void* host, const char* player, int gamemode) {
+  if (host == nullptr || player == nullptr || player[0] == '\0' || gamemode < 0 || gamemode > 3)
+    return PMC_PLAYER_INVALID;
+  PlayerGamemodeSetter set;
+  {
+    Host::Impl& impl = impl_of(host);
+    std::lock_guard<std::mutex> lock(impl.mutex);
+    set = impl.player_gamemode;
+  }
+  if (!set)
+    return PMC_PLAYER_UNSUPPORTED;
+  try {
+    return set(player, gamemode);
+  } catch (...) {
+    mc::log::error("plugins: [", current_name(), "] game mode write threw");
+    return PMC_PLAYER_REFUSED;
+  }
+}
+
+int api_player_set_health(void* host, const char* player, float health) {
+  if (host == nullptr || player == nullptr || player[0] == '\0' || !std::isfinite(health) ||
+      health <= 0.0f || health > kMaxPluginHealth)
+    return PMC_PLAYER_INVALID;
+  PlayerHealthSetter set;
+  {
+    Host::Impl& impl = impl_of(host);
+    std::lock_guard<std::mutex> lock(impl.mutex);
+    set = impl.player_health;
+  }
+  if (!set)
+    return PMC_PLAYER_UNSUPPORTED;
+  try {
+    return set(player, health);
+  } catch (...) {
+    mc::log::error("plugins: [", current_name(), "] health write threw");
+    return PMC_PLAYER_REFUSED;
+  }
+}
+
+int api_player_set_food(void* host, const char* player, int food, float saturation) {
+  if (host == nullptr || player == nullptr || player[0] == '\0' || food < 0 || food > 20 ||
+      !std::isfinite(saturation) || saturation < 0.0f)
+    return PMC_PLAYER_INVALID;
+  PlayerFoodSetter set;
+  {
+    Host::Impl& impl = impl_of(host);
+    std::lock_guard<std::mutex> lock(impl.mutex);
+    set = impl.player_food;
+  }
+  if (!set)
+    return PMC_PLAYER_UNSUPPORTED;
+  try {
+    return set(player, food, saturation);
+  } catch (...) {
+    mc::log::error("plugins: [", current_name(), "] food write threw");
+    return PMC_PLAYER_REFUSED;
   }
 }
 
@@ -1403,6 +1629,16 @@ Host::Host() : impl_(new Impl()) {
   impl_->api.schedule_async = &api_schedule_async;
   impl_->api.command_level = &api_command_level;
   impl_->api.player_op_level = &api_player_op_level;
+  impl_->api.world_time = &api_world_time;
+  impl_->api.world_set_time = &api_world_set_time;
+  impl_->api.world_weather = &api_world_weather;
+  impl_->api.world_set_weather = &api_world_set_weather;
+  impl_->api.player_message = &api_player_message;
+  impl_->api.broadcast = &api_broadcast;
+  impl_->api.player_count = &api_player_count;
+  impl_->api.player_set_gamemode = &api_player_set_gamemode;
+  impl_->api.player_set_health = &api_player_set_health;
+  impl_->api.player_set_food = &api_player_set_food;
 }
 
 void Host::set_accessors(PlayerLookup player, BlockLookup block) {
@@ -1443,6 +1679,30 @@ void Host::set_inventory(InventoryReader read, InventoryWriter write) {
 void Host::set_op_levels(OpLevelLookup levels) {
   std::lock_guard<std::mutex> lock(impl_->mutex);
   impl_->op_level = std::move(levels);
+}
+
+void Host::set_world_state(WorldTime time, WorldTimeSetter set_time, WeatherReader weather,
+                           WeatherSetter set_weather) {
+  std::lock_guard<std::mutex> lock(impl_->mutex);
+  impl_->world_time = std::move(time);
+  impl_->world_time_setter = std::move(set_time);
+  impl_->weather_reader = std::move(weather);
+  impl_->weather_setter = std::move(set_weather);
+}
+
+void Host::set_messaging(PlayerMessenger message, Broadcaster broadcast, PlayerCounter count) {
+  std::lock_guard<std::mutex> lock(impl_->mutex);
+  impl_->message_player = std::move(message);
+  impl_->broadcast_message = std::move(broadcast);
+  impl_->player_counter = std::move(count);
+}
+
+void Host::set_player_state(PlayerGamemodeSetter gamemode, PlayerHealthSetter health,
+                            PlayerFoodSetter food) {
+  std::lock_guard<std::mutex> lock(impl_->mutex);
+  impl_->player_gamemode = std::move(gamemode);
+  impl_->player_health = std::move(health);
+  impl_->player_food = std::move(food);
 }
 
 Host::~Host() {
@@ -1690,7 +1950,8 @@ void Host::tick(uint64_t ticks) {
 
 bool Host::fire(uint32_t type, const std::string* player, const std::string* message,
                 const std::function<void(const std::string&)>& reply, bool cancelable,
-                const BlockEvent* block, const ItemUseEvent* item_use) {
+                const BlockEvent* block, const ItemUseEvent* item_use,
+                const EntityDeathEvent* death) {
   std::vector<Listener> copy;
   {
     std::lock_guard<std::mutex> lock(impl_->mutex);
@@ -1725,6 +1986,15 @@ bool Host::fire(uint32_t type, const std::string* player, const std::string* mes
     event.block_id = item_use->block_id;
     event.item = item_use->item.c_str();
     event.face = item_use->face;
+  }
+  if (death != nullptr) {
+    event.entity_id = death->entity_id;
+    event.entity_type = death->type.c_str();
+    event.entity_x = death->x;
+    event.entity_y = death->y;
+    event.entity_z = death->z;
+    event.killer_entity_id = death->killer_entity_id;
+    event.killer_name = death->killer_name.empty() ? nullptr : death->killer_name.c_str();
   }
   for (const Listener& listener : copy) {
     tls_current = listener.owner;
@@ -1845,6 +2115,10 @@ bool fire_block_break(const std::string& player, const BlockEvent& block,
 bool fire_item_use_on(const std::string& player, const ItemUseEvent& use,
                       const std::function<void(const std::string&)>& reply) {
   return host().fire(PMC_EVENT_ITEM_USE_ON, &player, nullptr, reply, true, nullptr, &use);
+}
+
+void fire_entity_death(const EntityDeathEvent& death) {
+  host().fire(PMC_EVENT_ENTITY_DEATH, nullptr, nullptr, {}, false, nullptr, nullptr, &death);
 }
 
 bool dispatch_command(const std::string& player, const std::vector<std::string>& tokens,

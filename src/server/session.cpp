@@ -6067,6 +6067,19 @@ void resolve_mob_death(const mc::world::MobDeath& death) {
   // ExperienceOrb.award at the death position: the same orbs a furnace or a
   // player's own XP travels in, so the bar only moves on collection.
   award_experience_orbs(bx, by, bz, mob_between(death.type->xp_min, death.type->xp_max));
+  // The death is fully resolved (credit, drops, orbs), so the plugin event can
+  // see the same outcome every player just saw. It runs on whichever thread
+  // resolved the death; the host serialises its listener list, and a handler
+  // that calls an accessor goes through the same registries as before.
+  mc::plugins::EntityDeathEvent plugin_death;
+  plugin_death.entity_id = death.entity_id;
+  plugin_death.type = death.type->name;
+  plugin_death.x = death.x;
+  plugin_death.y = death.y;
+  plugin_death.z = death.z;
+  plugin_death.killer_entity_id = death.killer_entity_id;
+  plugin_death.killer_name = death.killer_name;
+  mc::plugins::fire_entity_death(plugin_death);
 }
 
 // The `VillagerData` a command may set on a summoned villager, mirroring the
@@ -17245,15 +17258,17 @@ bool handle_scoreboard_command(PlayState& st, const std::vector<std::string>& to
 // the record. The reply travels back the same way, so no session ever touches
 // another session's `PlayState`.
 enum class PlayerActionKind : uint8_t {
-  kTeleport, // `/tp <player> <x> <y> <z> [yaw pitch]`
-  kKill,     // `/kill <player>`
-  kDamage,   // `/damage <player> <amount> [type]`
-  kGamemode, // `/gamemode <mode> <player>`
-  kGive,     // `/give <player> <item> [count]`
-  kItemSet,  // a plugin's `inventory_set`: slot, item_id, item_count
-  kXp,       // `/xp <add|set|query> <player> <amount> [points|levels]`
-  kEffect,   // `/effect clear|give <player> …`
-  kEnchant,  // `/enchant <player> <enchantment> [level]`
+  kTeleport,  // `/tp <player> <x> <y> <z> [yaw pitch]`
+  kKill,      // `/kill <player>`
+  kDamage,    // `/damage <player> <amount> [type]`
+  kGamemode,  // `/gamemode <mode> <player>`
+  kGive,      // `/give <player> <item> [count]`
+  kItemSet,   // a plugin's `inventory_set`: slot, item_id, item_count
+  kXp,        // `/xp <add|set|query> <player> <amount> [points|levels]`
+  kEffect,    // `/effect clear|give <player> …`
+  kEnchant,   // `/enchant <player> <enchantment> [level]`
+  kSetHealth, // a plugin's `player_set_health`
+  kSetFood,   // a plugin's `player_set_food`
 };
 
 struct PendingPlayerAction {
@@ -17272,6 +17287,10 @@ struct PendingPlayerAction {
   std::string damage_type; // empty = `damageSources().generic()`
   // /gamemode
   uint8_t gamemode = 0;
+  // A plugin's `player_set_health` / `player_set_food` (slice 18)
+  float health = 0.0f;
+  int food = 20;
+  float saturation = 0.0f;
   // /give, and the plugin API's kItemSet (which reuses item_id/item_count)
   int32_t item_id = -1;
   int item_count = 0;
@@ -17437,6 +17456,26 @@ void drain_player_actions(PlayState& st, float yaw, float pitch) {
         reply = "Applied " + std::to_string(action.amount) + " damage to " + st.name;
       break;
     }
+    case PlayerActionKind::kSetHealth:
+      // `LivingEntity.setHealth` for a living player: health is the survival
+      // state the engine's own damage and healing move, and the tick's
+      // `maybe_send_health` is what carries it to this client and to the
+      // health word every other client holds. A corpse is not revived: its
+      // respawn resets the state anyway, so a queued write is consumed as a
+      // no-op rather than fighting the death screen.
+      if (!st.death_announced) {
+        st.survival.health = action.health;
+        maybe_send_health(st);
+      }
+      break;
+    case PlayerActionKind::kSetFood:
+      if (!st.death_announced) {
+        st.survival.food = action.food;
+        // FoodData.setSaturation's own clamp.
+        st.survival.saturation = std::min(action.saturation, static_cast<float>(action.food));
+        maybe_send_health(st);
+      }
+      break;
     case PlayerActionKind::kGamemode: {
       static const char* kNames[] = {"Survival", "Creative", "Adventure", "Spectator"};
       apply_gamemode(st, action.gamemode);
@@ -19994,12 +20033,63 @@ bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& setting
   return true;
 }
 
-void broadcast_system_chat(const std::string& rendered) {
+// One `system_chat` payload (0x79) carrying `rendered` as a plain text
+// component: the shape the server's own chat, death messages and command
+// feedback all share, and what the plugin messaging entries (slice 17) send.
+std::vector<uint8_t> system_chat_line(const std::string& rendered) {
   mc::net::Writer p;
   p.varint(kPlaySystemChatId);
   p.component_text(rendered);
   p.u8(0); // chat, not actionbar
-  std::vector<uint8_t> payload = std::move(p).take();
+  return std::move(p).take();
+}
+
+// The ABI's messaging bound (`pluginapi/plugin.h`): 1..4096 bytes, refused
+// rather than cut.
+constexpr std::size_t kMaxPluginMessageBytes = 4096;
+
+bool plugin_line_ok(const std::string& text) {
+  return !text.empty() && text.size() <= kMaxPluginMessageBytes;
+}
+
+// Lower-cased for the case-insensitive lookup the registry already uses.
+std::string folded_name(const std::string& name) {
+  std::string lower = name;
+  for (char& c : lower)
+    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  return lower;
+}
+
+// One chat line to one player. The write happens while the registry lock is
+// held (the order every other sender uses), so a recipient cannot tear its
+// transport down between the lookup and the write.
+int deliver_player_message(const std::string& player, const std::string& text) {
+  if (!plugin_line_ok(text))
+    return -2;
+  const std::vector<uint8_t> payload = system_chat_line(text);
+  const std::string lower = folded_name(player);
+  std::lock_guard<std::mutex> players_lock(g_players_mutex);
+  for (const Player& p : g_players) {
+    if (folded_name(p.name) != lower)
+      continue;
+    write(*p.io, p.threshold, payload);
+    return 0;
+  }
+  return -1;
+}
+
+int deliver_broadcast_message(const std::string& text) {
+  if (!plugin_line_ok(text))
+    return -2;
+  const std::vector<uint8_t> payload = system_chat_line(text);
+  std::lock_guard<std::mutex> players_lock(g_players_mutex);
+  for (const Player& p : g_players)
+    write(*p.io, p.threshold, payload);
+  return static_cast<int>(g_players.size());
+}
+
+void broadcast_system_chat(const std::string& rendered) {
+  const std::vector<uint8_t> payload = system_chat_line(rendered);
 
   // Writes to registry members happen under the registry lock (order players
   // -> write) so no recipient can tear down its transport mid-broadcast.
@@ -20019,6 +20109,59 @@ void broadcast_advancement_announcement(const mc::world::GeneratedAdvancementDis
 }
 
 } // namespace
+
+// The plugin API's messaging half (slice 17). The `deliver_*` helpers live in
+// the anonymous namespace above; these wrappers give session.h its linkage,
+// the same way `plugin_set_world_time` below gives the world clock its.
+MessageResult plugin_player_message(const std::string& player, const std::string& text) {
+  return static_cast<MessageResult>(deliver_player_message(player, text));
+}
+
+int plugin_broadcast_message(const std::string& text) {
+  return deliver_broadcast_message(text);
+}
+
+// The plugin API's player-state writes (slice 18). Each queues exactly the
+// action the equivalent cross-session command queues, so the target's own
+// session applies it through the same path `/gamemode`, `/heal` and `/feed`
+// use. The sender id is -1: a plugin write has no player waiting for a command
+// reply, and the reply queue is only for a command's sender.
+PlayerStateResult plugin_player_set_gamemode(const std::string& player, int gamemode) {
+  if (gamemode < 0 || gamemode > 3)
+    return PlayerStateResult::Invalid;
+  PendingPlayerAction action;
+  action.kind = PlayerActionKind::kGamemode;
+  action.gamemode = static_cast<uint8_t>(gamemode);
+  action.sender_entity_id = -1;
+  if (!queue_player_action(player, std::move(action)))
+    return PlayerStateResult::NoPlayer;
+  return PlayerStateResult::Ok;
+}
+
+PlayerStateResult plugin_player_set_health(const std::string& player, float health) {
+  if (!std::isfinite(health) || health <= 0.0f || health > mc::world::kDefaultMaxHealth)
+    return PlayerStateResult::Invalid;
+  PendingPlayerAction action;
+  action.kind = PlayerActionKind::kSetHealth;
+  action.health = health;
+  action.sender_entity_id = -1;
+  if (!queue_player_action(player, std::move(action)))
+    return PlayerStateResult::NoPlayer;
+  return PlayerStateResult::Ok;
+}
+
+PlayerStateResult plugin_player_set_food(const std::string& player, int food, float saturation) {
+  if (food < 0 || food > 20 || !std::isfinite(saturation) || saturation < 0.0f)
+    return PlayerStateResult::Invalid;
+  PendingPlayerAction action;
+  action.kind = PlayerActionKind::kSetFood;
+  action.food = food;
+  action.saturation = saturation;
+  action.sender_entity_id = -1;
+  if (!queue_player_action(player, std::move(action)))
+    return PlayerStateResult::NoPlayer;
+  return PlayerStateResult::Ok;
+}
 
 // The one deterministic read on the write path: how many chunk sends there
 // were, and how many of them reused a body or a whole frame another connection
@@ -20173,6 +20316,57 @@ void advance_world_time(int64_t delta_ticks) {
   // advances at a full 20 TPS server-side.
   if (before / 20 != after / 20)
     broadcast_set_time(after);
+}
+
+// The plugin API's world-state half (slice 16). `/time set` and `/weather`
+// already own the engine paths these call; going through them is what keeps a
+// plugin's change indistinguishable from the command's to every client.
+bool plugin_set_world_time(int64_t ticks) {
+  if (ticks < 0)
+    return false;
+  broadcast_set_time(ticks);
+  return true;
+}
+
+int plugin_world_weather() {
+  const mc::world::Weather weather = weather_snapshot();
+  if (weather.thundering)
+    return 2;
+  if (weather.raining)
+    return 1;
+  return 0;
+}
+
+bool plugin_set_world_weather(int weather, int32_t duration_ticks) {
+  const int duration = duration_ticks > 0 ? static_cast<int>(duration_ticks) : 0;
+  switch (weather) {
+  case 0: {
+    // `setClear`: a clear spell, sampled from RAIN_DELAY when no duration came.
+    const int ticks =
+        duration > 0 ? duration
+                     : weather_sample_default(mc::world::kRainDelayMin, mc::world::kRainDelayMax);
+    set_weather_parameters(ticks, 0, /*raining=*/false, /*thundering=*/false);
+    return true;
+  }
+  case 1: {
+    // `setRain`: rain without thunder, sampled from RAIN_DURATION.
+    const int ticks = duration > 0 ? duration
+                                   : weather_sample_default(mc::world::kRainDurationMin,
+                                                            mc::world::kRainDurationMax);
+    set_weather_parameters(0, ticks, /*raining=*/true, /*thundering=*/false);
+    return true;
+  }
+  case 2: {
+    // `setThunder`: thunder also rains, sampled from THUNDER_DURATION.
+    const int ticks = duration > 0 ? duration
+                                   : weather_sample_default(mc::world::kThunderDurationMin,
+                                                            mc::world::kThunderDurationMax);
+    set_weather_parameters(0, ticks, /*raining=*/true, /*thundering=*/true);
+    return true;
+  }
+  default:
+    return false;
+  }
 }
 
 // ---------------------------------------------------------------------------

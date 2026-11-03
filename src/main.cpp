@@ -1223,6 +1223,40 @@ int main(int argc, char** argv) {
         }
         return -1;
       });
+  // Slice 16: the world clock and weather. The reads are the tick loop's own
+  // clock and the session's weather snapshot; the writes go through the same
+  // `broadcast_set_time` and `set_weather_parameters` the `/time` and `/weather`
+  // commands use, so a plugin's change is indistinguishable to clients.
+  mc::plugins::host().set_world_state(
+      [] { return mc::server::world_time_ticks(); },
+      [](int64_t ticks) { return mc::server::plugin_set_world_time(ticks) ? 0 : -2; },
+      [] { return mc::server::plugin_world_weather(); },
+      [](int weather, int32_t duration) {
+        return mc::server::plugin_set_world_weather(weather, duration) ? 0 : -2;
+      });
+  // Slice 17: player messaging. The writers build the same `system_chat` line
+  // the engine's own chat and command feedback do, and the count reads the
+  // live registry, so a plugin can address any player, not just the one whose
+  // event it is in.
+  mc::plugins::host().set_messaging(
+      [](const std::string& player, const std::string& text) {
+        return static_cast<int>(mc::server::plugin_player_message(player, text));
+      },
+      [](const std::string& text) { return mc::server::plugin_broadcast_message(text); },
+      [] { return mc::server::online_player_count(); });
+  // Slice 18: player state writes. Each queues the same action its
+  // cross-session command queues, so the target's own session applies it
+  // through the engine's gamemode/health/food path on its next tick.
+  mc::plugins::host().set_player_state(
+      [](const std::string& player, int gamemode) {
+        return static_cast<int>(mc::server::plugin_player_set_gamemode(player, gamemode));
+      },
+      [](const std::string& player, float health) {
+        return static_cast<int>(mc::server::plugin_player_set_health(player, health));
+      },
+      [](const std::string& player, int food, float saturation) {
+        return static_cast<int>(mc::server::plugin_player_set_food(player, food, saturation));
+      });
 
   settings.client_config = mc::server::load_client_config(cfg.data_root.string());
   if (!settings.client_config.ok())

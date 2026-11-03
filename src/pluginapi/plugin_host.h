@@ -85,6 +85,18 @@ struct ItemUseEvent {
   int32_t block_id = -1;
 };
 
+// One mob death, as the world tick (or the killer's session) reports it to
+// `PMC_EVENT_ENTITY_DEATH`. `type` is the registry name; `killer_name` is empty
+// when nothing was credited. The host copies both into the ABI's pointers only
+// for the duration of the call.
+struct EntityDeathEvent {
+  int32_t entity_id = 0;
+  std::string type;
+  double x = 0, y = 0, z = 0;
+  int32_t killer_entity_id = -1;
+  std::string killer_name;
+};
+
 // One live entity, as the engine's registries answer `entities`. Copied under
 // each registry's lock, so the host only ever sees a value it owns.
 struct EntityView {
@@ -147,6 +159,34 @@ using InventoryWriter =
 // command level 0 and `player_op_level` answer -1.
 using OpLevelLookup = std::function<int(const std::string& player)>;
 
+// The engine's world clock and weather behind `world_time` / `world_set_time` /
+// `world_weather` / `world_set_weather`. The readers answer -1 when no world is
+// registered; the writers report an `enum pmc_world_result` value. All four run
+// on the plugin handler's thread and the engine side owns its synchronisation
+// (the clock is atomic, the weather has its own lock).
+using WorldTime = std::function<int64_t()>;
+using WorldTimeSetter = std::function<int(int64_t ticks)>;
+using WeatherReader = std::function<int()>;
+using WeatherSetter = std::function<int(int weather, int32_t duration_ticks)>;
+
+// The engine's chat delivery behind `player_message` / `broadcast` /
+// `player_count`. The writers answer an `enum pmc_message_result` value (the
+// broadcast's answer is its recipient count), and the counter answers the
+// number in play. All three run on the plugin handler's thread and the engine
+// side owns its synchronisation (the player registry has its own lock).
+using PlayerMessenger = std::function<int(const std::string& player, const std::string& message)>;
+using Broadcaster = std::function<int(const std::string& message)>;
+using PlayerCounter = std::function<int()>;
+
+// The engine's player-state writes behind `player_set_gamemode`,
+// `player_set_health` and `player_set_food`. Each answers an
+// `enum pmc_player_result` value; the host validates the argument ranges, and
+// the engine side queues the write for the target's own session (which owns
+// the synchronisation).
+using PlayerGamemodeSetter = std::function<int(const std::string& player, int gamemode)>;
+using PlayerHealthSetter = std::function<int(const std::string& player, float health)>;
+using PlayerFoodSetter = std::function<int(const std::string& player, int food, float saturation)>;
+
 class Host {
 public:
   // Defined in plugin_host.cpp. Public only so the C callback thunks (which
@@ -195,7 +235,8 @@ public:
   // copied into the event's pointers for the call.
   bool fire(uint32_t type, const std::string* player, const std::string* message,
             const std::function<void(const std::string&)>& reply, bool cancelable,
-            const BlockEvent* block = nullptr, const ItemUseEvent* item_use = nullptr);
+            const BlockEvent* block = nullptr, const ItemUseEvent* item_use = nullptr,
+            const EntityDeathEvent* death = nullptr);
 
   // Offer a tokenized command line to the plugins. Returns true when one
   // handled it. Built-in commands are not routed here (they keep precedence).
@@ -243,6 +284,26 @@ public:
   // command whose level is above the caller's is refused before its handler.
   void set_op_levels(OpLevelLookup levels);
 
+  // Wire the engine's world clock and weather into `world_time` /
+  // `world_set_time` / `world_weather` / `world_set_weather`. Unset answers -1
+  // for the reads and `PMC_WORLD_NO_WORLD` for the writes, the same truthful
+  // "no world" the block accessors give a host with no engine behind it.
+  void set_world_state(WorldTime time, WorldTimeSetter set_time, WeatherReader weather,
+                       WeatherSetter set_weather);
+
+  // Wire the engine's chat delivery into `player_message`, `broadcast` and
+  // `player_count`. Unset answers `PMC_MESSAGE_NO_PLAYER` for a direct message,
+  // 0 for a broadcast and -1 for the count — the truthful answers for a host
+  // with no players behind it.
+  void set_messaging(PlayerMessenger message, Broadcaster broadcast, PlayerCounter count);
+
+  // Wire the engine's player-state writes into `player_set_gamemode`,
+  // `player_set_health` and `player_set_food`. Unset answers
+  // `PMC_PLAYER_UNSUPPORTED`; the callbacks run on the plugin handler's thread
+  // and queue the write for the target's session, so Ok means accepted.
+  void set_player_state(PlayerGamemodeSetter gamemode, PlayerHealthSetter health,
+                        PlayerFoodSetter food);
+
 private:
   std::unique_ptr<Impl> impl_;
 };
@@ -276,6 +337,11 @@ bool fire_block_break(const std::string& player, const BlockEvent& block,
 // fire, wear or stat) and should restore the client's prediction.
 bool fire_item_use_on(const std::string& player, const ItemUseEvent& use,
                       const std::function<void(const std::string&)>& reply);
+
+// Fire a mob death from the thread that resolved it (the world tick, or the
+// killer's session). Not cancelable; the loot and kill credit are already
+// resolved when this runs.
+void fire_entity_death(const EntityDeathEvent& death);
 bool dispatch_command(const std::string& player, const std::vector<std::string>& tokens,
                       const std::function<void(const std::string&)>& reply);
 

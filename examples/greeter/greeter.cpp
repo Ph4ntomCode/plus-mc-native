@@ -15,6 +15,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <utility>
@@ -35,6 +36,10 @@ struct Greeter {
   std::atomic<bool> deny_place{false};
   std::atomic<bool> deny_break{false};
   std::atomic<bool> deny_item_use{false};
+  // The most recent PMC_EVENT_ENTITY_DEATH, for `/deaths`. The world tick and
+  // session threads both resolve deaths, so it is behind its own lock.
+  std::mutex death_mutex;
+  std::string last_death;
 };
 
 void log_line(const Greeter& greeter, int level, const std::string& text) {
@@ -131,6 +136,375 @@ void on_item_use(void* data, pmc_event* event) {
     event->cancel = 1;
     if (event->reply != nullptr && greeter.api->reply != nullptr)
       greeter.api->reply(greeter.api->host, event->reply, "(greeter) item use denied");
+  }
+}
+
+// PMC_EVENT_ENTITY_DEATH: a mob died and its credit, loot and orbs are already
+// resolved. Not cancelable. `/deaths` reads back the last one, which is how the
+// wire test observes this event without scraping the server log.
+void on_entity_death(void* data, pmc_event* event) {
+  auto& greeter = *static_cast<Greeter*>(data);
+  const char* type = event->entity_type != nullptr ? event->entity_type : "?";
+  std::string line = std::string("death: ") + type + " #" + std::to_string(event->entity_id) +
+                     " at " + std::to_string(static_cast<int>(std::floor(event->entity_x))) + ", " +
+                     std::to_string(static_cast<int>(std::floor(event->entity_y))) + ", " +
+                     std::to_string(static_cast<int>(std::floor(event->entity_z)));
+  if (event->killer_name != nullptr)
+    line += std::string(" by ") + event->killer_name;
+  log_line(greeter, PMC_LOG_INFO, line);
+  std::lock_guard<std::mutex> lock(greeter.death_mutex);
+  greeter.last_death = std::move(line);
+}
+
+// /deaths — the last death the plugin saw, or a note that none has happened.
+void on_deaths_command(void* data, pmc_command* command) {
+  auto& greeter = *static_cast<Greeter*>(data);
+  std::string line;
+  {
+    std::lock_guard<std::mutex> lock(greeter.death_mutex);
+    line = greeter.last_death.empty() ? "(deaths) no death seen yet"
+                                      : "(deaths) " + greeter.last_death;
+  }
+  if (command->reply != nullptr)
+    greeter.api->reply(greeter.api->host, command->reply, line.c_str());
+}
+
+// /worldclock — the world clock and weather accessors. Reading both in one
+// command is the small status pair a server plugin wants; the setters below
+// prove the write half.
+void on_worldclock_command(void* data, pmc_command* command) {
+  auto& greeter = *static_cast<Greeter*>(data);
+  if (greeter.api->world_time == nullptr || greeter.api->world_weather == nullptr) {
+    if (command->reply != nullptr)
+      greeter.api->reply(greeter.api->host, command->reply,
+                         "(worldclock) this host has no world clock");
+    return;
+  }
+  const int64_t ticks = greeter.api->world_time(greeter.api->host);
+  const int weather = greeter.api->world_weather(greeter.api->host);
+  static const char* kWeather[] = {"clear", "rain", "thunder"};
+  const char* mode = weather >= 0 && weather <= 2 ? kWeather[weather] : "unknown";
+  char line[192];
+  std::snprintf(line, sizeof(line), "(worldclock) time %lld, day %lld, weather %s",
+                static_cast<long long>(ticks), static_cast<long long>(ticks / 24000), mode);
+  if (command->reply != nullptr)
+    greeter.api->reply(greeter.api->host, command->reply, line);
+}
+
+// /setworldtime <ticks> — `world_set_time` is `/time set`'s path: the clock
+// moves and every player gets the SetTime update in the same call.
+void on_setworldtime_command(void* data, pmc_command* command) {
+  auto& greeter = *static_cast<Greeter*>(data);
+  auto usage = [&] {
+    if (command->reply != nullptr && greeter.api->reply != nullptr)
+      greeter.api->reply(greeter.api->host, command->reply,
+                         "(setworldtime) usage: /setworldtime <ticks>");
+  };
+  if (greeter.api->world_set_time == nullptr) {
+    if (command->reply != nullptr)
+      greeter.api->reply(greeter.api->host, command->reply,
+                         "(setworldtime) this host has no world clock");
+    return;
+  }
+  if (command->argc != 2) {
+    usage();
+    return;
+  }
+  char* end = nullptr;
+  errno = 0;
+  const long long ticks = std::strtoll(command->argv[1], &end, 10);
+  if (end == command->argv[1] || *end != '\0' || errno == ERANGE || ticks < 0) {
+    usage();
+    return;
+  }
+  const int code = greeter.api->world_set_time(greeter.api->host, ticks);
+  char line[128];
+  if (code == PMC_WORLD_OK)
+    std::snprintf(line, sizeof(line), "(setworldtime) time %lld", ticks);
+  else
+    std::snprintf(line, sizeof(line), "(setworldtime) refused (code %d)", code);
+  if (command->reply != nullptr)
+    greeter.api->reply(greeter.api->host, command->reply, line);
+}
+
+// /setweather <clear|rain|thunder> [ticks] — `world_set_weather` is
+// `/weather`'s own path, including the mode's default duration when none is
+// given.
+void on_setweather_command(void* data, pmc_command* command) {
+  auto& greeter = *static_cast<Greeter*>(data);
+  auto usage = [&] {
+    if (command->reply != nullptr && greeter.api->reply != nullptr)
+      greeter.api->reply(greeter.api->host, command->reply,
+                         "(setweather) usage: /setweather <clear|rain|thunder> [ticks]");
+  };
+  if (greeter.api->world_set_weather == nullptr) {
+    if (command->reply != nullptr)
+      greeter.api->reply(greeter.api->host, command->reply,
+                         "(setweather) this host has no weather");
+    return;
+  }
+  if (command->argc < 2 || command->argc > 3) {
+    usage();
+    return;
+  }
+  const std::string mode = command->argv[1];
+  int weather = PMC_WEATHER_CLEAR;
+  if (mode == "clear")
+    weather = PMC_WEATHER_CLEAR;
+  else if (mode == "rain")
+    weather = PMC_WEATHER_RAIN;
+  else if (mode == "thunder")
+    weather = PMC_WEATHER_THUNDER;
+  else {
+    usage();
+    return;
+  }
+  int32_t duration = 0;
+  if (command->argc == 3) {
+    char* end = nullptr;
+    errno = 0;
+    const long long parsed = std::strtoll(command->argv[2], &end, 10);
+    if (end == command->argv[2] || *end != '\0' || errno == ERANGE || parsed < 0 ||
+        parsed > 2147483647LL) {
+      usage();
+      return;
+    }
+    duration = static_cast<int32_t>(parsed);
+  }
+  const int code = greeter.api->world_set_weather(greeter.api->host, weather, duration);
+  char line[128];
+  if (code == PMC_WORLD_OK) {
+    if (duration > 0)
+      std::snprintf(line, sizeof(line), "(setweather) weather %s for %d ticks", mode.c_str(),
+                    duration);
+    else
+      std::snprintf(line, sizeof(line), "(setweather) weather %s", mode.c_str());
+  } else {
+    std::snprintf(line, sizeof(line), "(setweather) refused (code %d)", code);
+  }
+  if (command->reply != nullptr)
+    greeter.api->reply(greeter.api->host, command->reply, line);
+}
+
+// The message text after the command name and its first argument: a plugin
+// command receives tokens, so the spaces a player typed have to be put back.
+std::string join_from(const pmc_command* command, int first) {
+  std::string text;
+  for (int i = first; i < command->argc; ++i) {
+    if (!text.empty())
+      text += ' ';
+    text += command->argv[i];
+  }
+  return text;
+}
+
+// /dm <player> <message...> — `player_message` reaches a player by name through
+// the same SystemChat path the engine's own chat uses.
+void on_dm_command(void* data, pmc_command* command) {
+  auto& greeter = *static_cast<Greeter*>(data);
+  auto reply = [&](const std::string& line) {
+    if (command->reply != nullptr)
+      greeter.api->reply(greeter.api->host, command->reply, line.c_str());
+  };
+  if (greeter.api->player_message == nullptr) {
+    reply("(dm) this host cannot message players");
+    return;
+  }
+  if (command->argc < 3) {
+    reply("(dm) usage: /dm <player> <message>");
+    return;
+  }
+  const std::string text = join_from(command, 2);
+  const int code = greeter.api->player_message(greeter.api->host, command->argv[1], text.c_str());
+  if (code == PMC_MESSAGE_OK)
+    reply(std::string("(dm) sent to ") + command->argv[1]);
+  else if (code == PMC_MESSAGE_NO_PLAYER)
+    reply(std::string("(dm) no player named ") + command->argv[1]);
+  else if (code == PMC_MESSAGE_INVALID)
+    reply("(dm) the message is empty or too long");
+  else
+    reply("(dm) refused (code " + std::to_string(code) + ")");
+}
+
+// /broadcast <message...> — the same line to everyone in play; the answer is
+// how many players it reached.
+void on_broadcast_command(void* data, pmc_command* command) {
+  auto& greeter = *static_cast<Greeter*>(data);
+  auto reply = [&](const std::string& line) {
+    if (command->reply != nullptr)
+      greeter.api->reply(greeter.api->host, command->reply, line.c_str());
+  };
+  if (greeter.api->broadcast == nullptr) {
+    reply("(broadcast) this host cannot message players");
+    return;
+  }
+  if (command->argc < 2) {
+    reply("(broadcast) usage: /broadcast <message>");
+    return;
+  }
+  const std::string text = join_from(command, 1);
+  const int reached = greeter.api->broadcast(greeter.api->host, text.c_str());
+  if (reached == PMC_MESSAGE_INVALID)
+    reply("(broadcast) the message is empty or too long");
+  else
+    reply("(broadcast) sent to " + std::to_string(reached) + " player(s)");
+}
+
+// /online — the live player count, the read a hub or minigame plugin gates on.
+void on_online_command(void* data, pmc_command* command) {
+  auto& greeter = *static_cast<Greeter*>(data);
+  if (command->reply == nullptr)
+    return;
+  if (greeter.api->player_count == nullptr) {
+    greeter.api->reply(greeter.api->host, command->reply,
+                       "(online) this host cannot count players");
+    return;
+  }
+  const int count = greeter.api->player_count(greeter.api->host);
+  char line[96];
+  if (count < 0)
+    std::snprintf(line, sizeof(line), "(online) unavailable");
+  else
+    std::snprintf(line, sizeof(line), "(online) %d player(s)", count);
+  greeter.api->reply(greeter.api->host, command->reply, line);
+}
+
+// A decimal argument for the player-state commands, or false when the token is
+// not a finite number the whole way through.
+bool parse_float_arg(const char* text, float* out) {
+  if (text == nullptr || *text == '\0')
+    return false;
+  char* end = nullptr;
+  errno = 0;
+  const float value = std::strtof(text, &end);
+  if (end == text || *end != '\0' || errno == ERANGE || !std::isfinite(value))
+    return false;
+  *out = value;
+  return true;
+}
+
+// The four game-mode spellings the engine's own token parser accepts.
+int gamemode_token(const char* text) {
+  const std::string mode = text != nullptr ? text : "";
+  if (mode == "0" || mode == "s" || mode == "survival")
+    return 0;
+  if (mode == "1" || mode == "c" || mode == "creative")
+    return 1;
+  if (mode == "2" || mode == "a" || mode == "adventure")
+    return 2;
+  if (mode == "3" || mode == "sp" || mode == "spectator")
+    return 3;
+  return -1;
+}
+
+// /setgm <player> <mode> — the queued game-mode write. The target's own session
+// applies it through the same path `/gamemode` uses, so the client sees the
+// GameEvent, the abilities packet and the tab-list update.
+void on_setgm_command(void* data, pmc_command* command) {
+  auto& greeter = *static_cast<Greeter*>(data);
+  auto reply = [&](const std::string& line) {
+    if (command->reply != nullptr)
+      greeter.api->reply(greeter.api->host, command->reply, line.c_str());
+  };
+  if (greeter.api->player_set_gamemode == nullptr) {
+    reply("(setgm) this host cannot write player state");
+    return;
+  }
+  if (command->argc != 3) {
+    reply("(setgm) usage: /setgm <player> <survival|creative|adventure|spectator>");
+    return;
+  }
+  const int mode = gamemode_token(command->argv[2]);
+  if (mode < 0) {
+    reply("(setgm) unknown game mode");
+    return;
+  }
+  const int code = greeter.api->player_set_gamemode(greeter.api->host, command->argv[1], mode);
+  if (code == PMC_PLAYER_OK)
+    reply(std::string("(setgm) queued ") + command->argv[2] + " for " + command->argv[1]);
+  else if (code == PMC_PLAYER_NO_PLAYER)
+    reply(std::string("(setgm) no player named ") + command->argv[1]);
+  else
+    reply("(setgm) refused (code " + std::to_string(code) + ")");
+}
+
+// /heal <player> [health] — health 0..20, defaulting to a full bar. The write is
+// queued; the target's own set_health packet is the proof it applied.
+void on_heal_command(void* data, pmc_command* command) {
+  auto& greeter = *static_cast<Greeter*>(data);
+  auto reply = [&](const std::string& line) {
+    if (command->reply != nullptr)
+      greeter.api->reply(greeter.api->host, command->reply, line.c_str());
+  };
+  if (greeter.api->player_set_health == nullptr) {
+    reply("(heal) this host cannot write player state");
+    return;
+  }
+  if (command->argc < 2 || command->argc > 3) {
+    reply("(heal) usage: /heal <player> [health 0..20]");
+    return;
+  }
+  float health = 20.0f;
+  if (command->argc == 3 && !parse_float_arg(command->argv[2], &health)) {
+    reply("(heal) usage: /heal <player> [health 0..20]");
+    return;
+  }
+  const int code = greeter.api->player_set_health(greeter.api->host, command->argv[1], health);
+  char line[160];
+  if (code == PMC_PLAYER_OK) {
+    std::snprintf(line, sizeof(line), "(heal) queued health %.2f for %s", health, command->argv[1]);
+    reply(line);
+  } else if (code == PMC_PLAYER_NO_PLAYER) {
+    reply(std::string("(heal) no player named ") + command->argv[1]);
+  } else {
+    reply("(heal) refused (code " + std::to_string(code) + ")");
+  }
+}
+
+// /feed <player> [food] [saturation] — the food level defaults to 20 and the
+// saturation to the same number, which the engine clamps to the food level.
+void on_feed_command(void* data, pmc_command* command) {
+  auto& greeter = *static_cast<Greeter*>(data);
+  auto reply = [&](const std::string& line) {
+    if (command->reply != nullptr)
+      greeter.api->reply(greeter.api->host, command->reply, line.c_str());
+  };
+  if (greeter.api->player_set_food == nullptr) {
+    reply("(feed) this host cannot write player state");
+    return;
+  }
+  if (command->argc < 2 || command->argc > 4) {
+    reply("(feed) usage: /feed <player> [food 0..20] [saturation]");
+    return;
+  }
+  int food = 20;
+  float saturation = 20.0f;
+  if (command->argc >= 3) {
+    char* end = nullptr;
+    errno = 0;
+    const long parsed = command->argv[2] != nullptr ? std::strtol(command->argv[2], &end, 10) : 0;
+    if (end == command->argv[2] || *end != '\0' || errno == ERANGE || parsed < 0 || parsed > 20) {
+      reply("(feed) usage: /feed <player> [food 0..20] [saturation]");
+      return;
+    }
+    food = static_cast<int>(parsed);
+    saturation = static_cast<float>(food);
+  }
+  if (command->argc == 4 && !parse_float_arg(command->argv[3], &saturation)) {
+    reply("(feed) usage: /feed <player> [food 0..20] [saturation]");
+    return;
+  }
+  const int code =
+      greeter.api->player_set_food(greeter.api->host, command->argv[1], food, saturation);
+  char line[160];
+  if (code == PMC_PLAYER_OK) {
+    std::snprintf(line, sizeof(line), "(feed) queued food %d saturation %.2f for %s", food,
+                  saturation, command->argv[1]);
+    reply(line);
+  } else if (code == PMC_PLAYER_NO_PLAYER) {
+    reply(std::string("(feed) no player named ") + command->argv[1]);
+  } else {
+    reply("(feed) refused (code " + std::to_string(code) + ")");
   }
 }
 
@@ -751,6 +1125,7 @@ int plugin_load(const pmc_host_api* api, void** plugin_data) {
       api->on(api->host, PMC_EVENT_BLOCK_BREAK, &on_block, greeter) != 0 ||
       api->on(api->host, PMC_EVENT_SERVER_START, &on_server_start, greeter) != 0 ||
       api->on(api->host, PMC_EVENT_ITEM_USE_ON, &on_item_use, greeter) != 0 ||
+      api->on(api->host, PMC_EVENT_ENTITY_DEATH, &on_entity_death, greeter) != 0 ||
       api->command(api->host, "itemguard", "/itemguard <allow|deny>", &on_itemguard_command,
                    greeter) != 0 ||
       api->command(api->host, "blockguard", "/blockguard <place|break> <allow|deny>",
@@ -768,6 +1143,20 @@ int plugin_load(const pmc_host_api* api, void** plugin_data) {
       api->command(api->host, "entdmg", "/entdmg <entity id> <amount>", &on_entdmg_command,
                    greeter) != 0 ||
       api->command(api->host, "enttp", "/enttp <entity id> <x> <y> <z>", &on_enttp_command,
+                   greeter) != 0 ||
+      api->command(api->host, "deaths", "/deaths", &on_deaths_command, greeter) != 0 ||
+      api->command(api->host, "worldclock", "/worldclock", &on_worldclock_command, greeter) != 0 ||
+      api->command(api->host, "setworldtime", "/setworldtime <ticks>", &on_setworldtime_command,
+                   greeter) != 0 ||
+      api->command(api->host, "setweather", "/setweather <clear|rain|thunder> [ticks]",
+                   &on_setweather_command, greeter) != 0 ||
+      api->command(api->host, "dm", "/dm <player> <message>", &on_dm_command, greeter) != 0 ||
+      api->command(api->host, "broadcast", "/broadcast <message>", &on_broadcast_command,
+                   greeter) != 0 ||
+      api->command(api->host, "online", "/online", &on_online_command, greeter) != 0 ||
+      api->command(api->host, "setgm", "/setgm <player> <mode>", &on_setgm_command, greeter) != 0 ||
+      api->command(api->host, "heal", "/heal <player> [health]", &on_heal_command, greeter) != 0 ||
+      api->command(api->host, "feed", "/feed <player> [food] [saturation]", &on_feed_command,
                    greeter) != 0 ||
       api->command_level == nullptr ||
       api->command_level(api->host, "opcmd", "/opcmd", 3, &on_op_command, greeter) != 0 ||
@@ -820,12 +1209,14 @@ const pmc_plugin kPlugin = {
     sizeof(pmc_plugin),
     PMC_PLUGIN_ABI_VERSION,
     "greeter",
-    "1.8.0",
+    "1.11.0",
     "+MC",
     "Example plugin: filters chat, welcomes joins, logs leaves, answers /greet, /whereami, "
     "/pillar, /entities, /entget, /invget, /invset, /entdmg, /enttp, /entdespawn, "
-    "/blockguard and /itemguard, logs a heartbeat, reads greeting/heartbeat_ticks/debug "
-    "from its config.toml, and runs one async task at enable.",
+    "/blockguard, /itemguard, /worldclock, /setworldtime, /setweather, /dm, /broadcast, "
+    "/online, /setgm, /heal and /feed, logs a heartbeat, reads "
+    "greeting/heartbeat_ticks/debug from its config.toml, "
+    "and runs one async task at enable.",
     &plugin_load,
     &plugin_enable,
     &plugin_disable,

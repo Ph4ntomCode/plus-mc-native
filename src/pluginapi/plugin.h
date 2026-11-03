@@ -112,7 +112,17 @@ enum pmc_event_type {
   // and target cells the client may have predicted, resends the used slot and
   // acknowledges the sequence. Fired on the session thread, before the item's
   // effect is attempted.
-  PMC_EVENT_ITEM_USE_ON = 30
+  PMC_EVENT_ITEM_USE_ON = 30,
+  // A mob died. Fires once per death, after the kill credit, loot and
+  // experience are resolved, on the thread that resolved it: the world tick for
+  // a mob that fell, burned or was killed by another mob, the killer's session
+  // thread for a player kill. Not cancelable — the death already happened.
+  // `entity_id` is the dead mob's id, `entity_type` its registry name (e.g.
+  // `minecraft:cow`), and `entity_x`/`entity_y`/`entity_z` the position the
+  // loot was dropped at. `killer_entity_id` and `killer_name` name the credited
+  // killer, or -1/null when nothing was credited. A player death is not this
+  // event; it is the session's own death message path.
+  PMC_EVENT_ENTITY_DEATH = 40
 };
 
 typedef struct pmc_host pmc_host;
@@ -150,6 +160,17 @@ typedef struct pmc_event {
   // host-owned string valid only during the handler.
   const char* item;
   int32_t face;
+
+  // ---- PMC_EVENT_ENTITY_DEATH (appended; zero/null otherwise) -------------
+  // The dead mob's entity id and registry type name, the position its loot was
+  // dropped at, and the credited killer (-1 / null when nothing was credited).
+  // `entity_type` and `killer_name` are host-owned strings valid only during
+  // the handler.
+  int32_t entity_id;
+  const char* entity_type;
+  double entity_x, entity_y, entity_z;
+  int32_t killer_entity_id;
+  const char* killer_name;
 } pmc_event;
 
 typedef struct pmc_command {
@@ -291,6 +312,47 @@ enum pmc_block_result {
   PMC_BLOCK_UNKNOWN_STATE = -3,
   // The world refused the write (a column that could not be made resident).
   PMC_BLOCK_WRITE_FAILED = -4
+};
+
+// The level's weather: what `world_weather` reports and `world_set_weather`
+// takes. Thunder also rains, in vanilla and here.
+enum pmc_weather { PMC_WEATHER_CLEAR = 0, PMC_WEATHER_RAIN = 1, PMC_WEATHER_THUNDER = 2 };
+
+// The result of a world-state write (`world_set_time`, `world_set_weather`).
+// The values are stable ABI.
+enum pmc_world_result {
+  PMC_WORLD_OK = 0,
+  // The server has no level (or world clock) behind it.
+  PMC_WORLD_NO_WORLD = -1,
+  // The argument cannot be used: negative ticks, or a mode outside `pmc_weather`.
+  PMC_WORLD_INVALID = -2
+};
+
+// The result of a player message (`pmc_host_api::player_message`). The values
+// are stable ABI.
+enum pmc_message_result {
+  PMC_MESSAGE_OK = 0,
+  // No player of that name is in play.
+  PMC_MESSAGE_NO_PLAYER = -1,
+  // The line is null, empty or longer than the ABI's 4096-byte limit.
+  PMC_MESSAGE_INVALID = -2
+};
+
+// The result of a player-state write (`player_set_gamemode`,
+// `player_set_health`, `player_set_food`). The values are stable ABI.
+enum pmc_player_result {
+  PMC_PLAYER_OK = 0,
+  // No player of that name is in play.
+  PMC_PLAYER_NO_PLAYER = -1,
+  // The host has no engine behind it, so there is no player to write.
+  PMC_PLAYER_UNSUPPORTED = -2,
+  // The argument cannot be used: a game mode outside 0..3, a health value
+  // outside (0, 20], a food level outside 0..20, or a non-finite saturation.
+  PMC_PLAYER_INVALID = -3,
+  // Reserved for an engine-side refusal of a well-formed write; the current
+  // engine answers `PMC_PLAYER_NO_PLAYER` when the target disappears before
+  // the queue.
+  PMC_PLAYER_REFUSED = -4
 };
 
 // The host table a plugin is given in `on_load`. Every function is safe to
@@ -515,6 +577,77 @@ typedef struct pmc_host_api {
   // The player's operator level (0..4), or -1 when the name is not a listed
   // operator or the host has no ops lookup. A read: it does not change access.
   int (*player_op_level)(void* host, const char* name);
+
+  // ---- world clock and weather (ABI 1, appended) --------------------------
+  // The overworld's game time in ticks (0 = dawn on day 0, 24000 ticks a day),
+  // the same clock `advance_world_time` moves and SetTime carries. Readable on
+  // any handler thread; the clock is atomic. Returns -1 when the host has no
+  // world clock behind it.
+  int64_t (*world_time)(void* host);
+
+  // Set the overworld clock to `ticks` and send every player the SetTime update
+  // in the same call, exactly as `/time set` does. `ticks` is the total game
+  // time and must be >= 0. Returns an `enum pmc_world_result`.
+  int (*world_set_time)(void* host, int64_t ticks);
+
+  // The level's weather right now: one of `enum pmc_weather`, or
+  // `PMC_WORLD_NO_WORLD` when the server has no level behind it. This is the
+  // mode that was set, not the ramped rain level a client is drawing.
+  int (*world_weather)(void* host);
+
+  // Set the level's weather, like `/weather <clear|rain|thunder> [duration]`.
+  // `duration_ticks` <= 0 samples the mode's own default (vanilla's clear, rain
+  // and thunder distributions); a positive value is that many ticks. The level
+  // ramps its rain/thunder levels over the following ticks and every player
+  // receives the same game events the command broadcasts. Returns an
+  // `enum pmc_world_result`.
+  int (*world_set_weather)(void* host, int weather, int32_t duration_ticks);
+
+  // ---- player messaging (ABI 1, appended) ---------------------------------
+  // Send one chat line to the player with that name (case-insensitive): the
+  // same `SystemChat` (0x79) the server's own chat and command feedback use,
+  // built by the same code. `message` is the whole line and is rendered as one
+  // plain text component, so there is no chat `<name>` decoration, translation
+  // key, hover or click event unless the text itself carries it (and `<` stays
+  // literal, because the component writer escapes it). 1..4096 UTF-8 bytes; a
+  // null, empty or longer line answers `PMC_MESSAGE_INVALID` rather than being
+  // silently truncated. Safe from any handler thread: the registry is
+  // serialised, and a player found under its lock cannot disconnect before the
+  // write. Returns an `enum pmc_message_result`.
+  int (*player_message)(void* host, const char* player, const char* message);
+
+  // The same line to every player in play. Returns the number of players
+  // reached (0 when nobody is connected), or `PMC_MESSAGE_INVALID`.
+  int (*broadcast)(void* host, const char* message);
+
+  // How many players are in play right now, or -1 when the host has no engine
+  // behind it.
+  int (*player_count)(void* host);
+
+  // ---- player state writes (ABI 1, appended) ------------------------------
+  // Set a player's game mode (0 survival, 1 creative, 2 adventure, 3
+  // spectator) through the engine's own change path: the registry entry, the
+  // client's GameEvent + Abilities + PlayerInfoUpdate and the tab-list
+  // broadcast all move together, exactly as `/gamemode <mode> <player>` does.
+  // The write is queued for the target's own session and applied on its next
+  // tick, so `PMC_PLAYER_OK` means accepted, not completed; a player who
+  // disconnects in between never applies it. Returns `enum pmc_player_result`.
+  int (*player_set_gamemode)(void* host, const char* player, int gamemode);
+
+  // Set a player's health in half-hearts, 0 < `health` <= 20 (the base
+  // maximum; attribute modifiers such as Health Boost are not offered here).
+  // The write is queued for the target's session, applied to the same survival
+  // state the engine heals and damages, and the client's `set_health` (and
+  // every other client's health word) follows in the call that applies it. A
+  // dead player is not revived: a queued health write for a corpse is consumed
+  // without effect. Returns `enum pmc_player_result`.
+  int (*player_set_health)(void* host, const char* player, float health);
+
+  // Set a player's food level (0..20) and saturation. Saturation is clamped to
+  // the food level, the same `FoodData.setSaturation` clamp vanilla applies.
+  // Queued like the other two writes; the client's `set_health` carries both
+  // numbers. Returns `enum pmc_player_result`.
+  int (*player_set_food)(void* host, const char* player, int food, float saturation);
 } pmc_host_api;
 
 // What a plugin exports. Fill this in and export `pmc_plugin_entry`; the host

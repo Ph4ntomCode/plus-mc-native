@@ -545,7 +545,7 @@ def main():
         # --- A-F. load, chat, command, accessors, scheduler, unload ----------
         proc, port = start(binary, data_root, ["--plugins", plugins_dir], log_path, env)
         try:
-            wait_for_log(log_path, "plugins: loaded greeter 1.8.0 (13 commands, 7 listeners)")
+            wait_for_log(log_path, "plugins: loaded greeter 1.11.0 (23 commands, 8 listeners)")
             wait_for_log(log_path, "plugins: enabled greeter")
             wait_for_log(log_path, "[greeter] enabled")
             wait_for_log(log_path, "[greeter] server started on plusmc")
@@ -1082,6 +1082,185 @@ def main():
                 f"the dead cow is still listed: {listing}"
             print(f"[D7] lethal plugin damage: death event, Remove Entities, "
                   f"{len(item_ids)} loot entity and {len(orb_ids)} experience orb(s)", flush=True)
+
+            # The plugin half of the same death: PMC_EVENT_ENTITY_DEATH fired
+            # once, after the loot and orbs were resolved, and `/deaths` reads
+            # back what the handler recorded.
+            bot.send_chat("/deaths")
+            packets = drain(bot)
+            lines = chats(packets)
+            want = f"(deaths) death: minecraft:cow #{cow_id}"
+            assert any(line.startswith(want) for line in lines), \
+                f"/deaths did not report the cow ({want}): {lines}"
+            print("[D7] plugin entity-death event: " +
+                  next(line for line in lines if line.startswith(want)), flush=True)
+
+            # D16. the world clock and weather. `/setworldtime 6000` moves the
+            # server's clock through the same path `/time set` takes, so the
+            # client receives SetTime in the same drain; `/worldclock` reads the
+            # clock and the level's mode back, and `/setweather` changes the mode
+            # the level reports.
+            bot.send_chat("/setworldtime 6000")
+            packets = drain(bot)
+            times = [struct.unpack(">q", body[:8])[0] for pid, body in packets if pid == 0x71]
+            assert times and 6000 in times, \
+                f"/setworldtime did not broadcast SetTime 6000: {times}"
+            bot.send_chat("/worldclock")
+            lines = chats(drain(bot))
+            clock = [line for line in lines if line.startswith("(worldclock) ")]
+            assert clock and clock[0].startswith("(worldclock) time 6") and "day 0" in clock[0], \
+                f"/worldclock did not read the clock back: {clock}"
+            bot.send_chat("/setweather thunder 400")
+            lines = chats(drain(bot))
+            assert any(line == "(setweather) weather thunder for 400 ticks" for line in lines), \
+                f"/setweather thunder reply missing: {lines}"
+            bot.send_chat("/worldclock")
+            lines = chats(drain(bot))
+            clock = [line for line in lines if line.startswith("(worldclock) ")]
+            assert clock and clock[0].endswith("weather thunder"), \
+                f"/worldclock did not report the mode set: {clock}"
+            bot.send_chat("/setweather clear")
+            lines = chats(drain(bot))
+            assert any(line == "(setweather) weather clear" for line in lines), \
+                f"/setweather clear reply missing: {lines}"
+            print("[D16] world clock and weather: SetTime 6000, thunder/clear read back",
+                  flush=True)
+
+            # D17. player messaging. `/online` reads the live count, `/broadcast`
+            # reaches exactly that many players (the sender included) and
+            # `/dm` reaches one player by name — a name that is not in play is
+            # refused rather than silently dropped. All three are one real
+            # system_chat line, so the client's own chat decoder is the proof.
+            bot.send_chat("/online")
+            lines = chats(drain(bot))
+            online = [line for line in lines if line.startswith("(online) ")]
+            assert online, f"/online reply missing: {lines}"
+            match = re.match(r"\(online\) (\d+) player\(s\)$", online[0])
+            assert match and int(match.group(1)) >= 1, \
+                f"/online did not report a live count: {online[0]}"
+            online_count = int(match.group(1))
+            bot.send_chat("/broadcast server restart in five")
+            lines = chats(drain(bot))
+            assert "server restart in five" in lines, \
+                f"/broadcast did not reach the client: {lines}"
+            assert f"(broadcast) sent to {online_count} player(s)" in lines, \
+                f"/broadcast's count disagrees with /online: {lines}"
+            bot.send_chat(f"/dm {bot.name} hello there")
+            lines = chats(drain(bot))
+            assert "hello there" in lines, f"/dm did not reach the named player: {lines}"
+            assert f"(dm) sent to {bot.name}" in lines, \
+                f"/dm's reply naming the target is missing: {lines}"
+            bot.send_chat("/dm NoSuchPlayer hi")
+            lines = chats(drain(bot))
+            assert "(dm) no player named NoSuchPlayer" in lines, \
+                f"/dm did not refuse an absent player: {lines}"
+            print("[D17] player messaging: count, broadcast and direct line over the wire",
+                  flush=True)
+
+            # D18. player-state writes. `/setgm` flips the target's game mode
+            # through the engine's own change path (GameEvent 3 + Abilities),
+            # and `/heal`/`/feed` move the bar the server owns: the client's
+            # set_health (0x68) is the proof. All three are queued for the
+            # target's own session, so one flying packet drives the tick that
+            # applies them.
+            def d18_tick():
+                bot.send(0x21, bytes([1]))
+                return drain(bot)
+
+            def d18_bars(pkts):
+                """set_health (0x68): [f32 health][varint food][f32 saturation]."""
+                out = []
+                for pid, body in pkts:
+                    if pid != 0x68 or len(body) < 5:
+                        continue
+                    value = struct.unpack(">f", body[:4])[0]
+                    food, pos = rd_varint(body, 4)
+                    saturation = struct.unpack(">f", body[pos:pos + 4])[0]
+                    out.append((value, food, saturation))
+                return out
+
+            def d18_events(pkts):
+                """game_event (0x26): [u8 event][f32 value]."""
+                return [(body[0], struct.unpack(">f", body[1:5])[0])
+                        for pid, body in pkts if pid == 0x26 and len(body) >= 5]
+
+            def d18_drive(wanted, seconds=3.0):
+                """Drive the bot's own tick (a flying packet) until `wanted`
+                holds on the packets seen, or the deadline passes."""
+                seen = []
+                deadline = time.time() + seconds
+                while True:
+                    seen += d18_tick()
+                    if wanted(seen) or time.time() >= deadline:
+                        return seen
+                    time.sleep(0.05)
+
+            # The command's own packet can be the tick that drains the queue, so
+            # the search spans the command's drain and any ticks after it.
+            bot.send_chat(f"/setgm {bot.name} creative")
+            packets = drain(bot)
+            lines = chats(packets)
+            assert f"(setgm) queued creative for {bot.name}" in lines, \
+                f"/setgm reply missing: {lines}"
+            packets += d18_drive(lambda seen: (3, 1.0) in d18_events(seen))
+            assert (3, 1.0) in d18_events(packets), \
+                f"/setgm creative sent no GameEvent: {d18_events(packets)}"
+            assert any(pid == 0x40 for pid, _ in packets), \
+                "the game-mode change sent no abilities packet"
+
+            bot.send_chat(f"/heal {bot.name} 9.5")
+            packets = drain(bot)
+            lines = chats(packets)
+            assert f"(heal) queued health 9.50 for {bot.name}" in lines, \
+                f"/heal reply missing: {lines}"
+            packets += d18_drive(
+                lambda seen: any(abs(health - 9.5) < 0.001 and food == 20
+                                 for health, food, _ in d18_bars(seen)))
+            bar = d18_bars(packets)
+            assert any(abs(health - 9.5) < 0.001 and food == 20
+                       for health, food, _ in bar), \
+                f"/heal did not set health 9.5: {bar}"
+
+            bot.send_chat(f"/feed {bot.name} 12 6.5")
+            packets = drain(bot)
+            lines = chats(packets)
+            assert f"(feed) queued food 12 saturation 6.50 for {bot.name}" in lines, \
+                f"/feed reply missing: {lines}"
+            packets += d18_drive(
+                lambda seen: any(food == 12 and abs(saturation - 6.5) < 0.001
+                                 for _, food, saturation in d18_bars(seen)))
+            bar = d18_bars(packets)
+            assert any(food == 12 and abs(saturation - 6.5) < 0.001
+                       for _, food, saturation in bar), \
+                f"/feed did not set food 12/6.5: {bar}"
+
+            # Back to the state the rest of the suite expects a fresh player to
+            # be in: full health, full food, survival.
+            bot.send_chat(f"/heal {bot.name}")
+            restored = drain(bot)
+            bot.send_chat(f"/feed {bot.name} 20 5")
+            restored += drain(bot)
+            restored += d18_drive(
+                lambda seen: any(health == 20.0 and food == 20 and
+                                 abs(saturation - 5.0) < 0.001
+                                 for health, food, saturation in d18_bars(seen)))
+            assert any(health == 20.0 and food == 20 and abs(saturation - 5.0) < 0.001
+                       for health, food, saturation in d18_bars(restored)), \
+                f"the restore did not return the bar to 20/20/5: {d18_bars(restored)}"
+            bot.send_chat(f"/setgm {bot.name} survival")
+            packets = drain(bot)
+            lines = chats(packets)
+            assert f"(setgm) queued survival for {bot.name}" in lines, \
+                f"/setgm survival reply missing: {lines}"
+            packets += d18_drive(lambda seen: (3, 0.0) in d18_events(seen))
+            assert (3, 0.0) in d18_events(packets), d18_events(packets)
+
+            bot.send_chat("/heal NoSuchPlayer 10")
+            lines = chats(drain(bot))
+            assert "(heal) no player named NoSuchPlayer" in lines, \
+                f"/heal did not refuse an absent player: {lines}"
+            print("[D18] player state writes: gamemode, health and food over the wire",
+                  flush=True)
 
             # D8. the by-id lookup. `/entget <id>` is one registry read, not a
             # walk of the listing, and it fills the same snapshot fields the

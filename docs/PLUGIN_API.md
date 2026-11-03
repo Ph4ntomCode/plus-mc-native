@@ -1,4 +1,4 @@
-# The native plugin API (Phase 6, slices 1-14)
+# The native plugin API (Phase 6, slices 1-18)
 
 `docs/PLAN.md` §9.2 puts the native C++ plugin API first in the plugin strategy:
 a stable, versioned **C ABI** with a C++ header wrapper, so a plugin binary is
@@ -47,7 +47,7 @@ down.
 The startup log names the trade:
 
 ```
-plugins: loaded greeter 1.8.0 (13 commands, 7 listeners) from .../greeter.dylib
+plugins: loaded greeter 1.8.0 (14 commands, 8 listeners) from .../greeter.dylib
 plugins: enabled greeter
 plugins: [greeter] data dir: .../greeter/data
 plugins: [greeter] config: greeting=(default) heartbeat_ticks=20 debug=0
@@ -490,6 +490,27 @@ fire charge, bone meal, hoes and the other use-on items the engine does not
 model yet. A container interaction opens the menu before any item use, so a
 bucket clicked on a chest does not reach this event.
 
+### Entity death (slice 15, appended)
+
+`PMC_EVENT_ENTITY_DEATH` is the first non-cancelable entity notification. It
+fires once per mob death, after the kill credit, loot and experience orbs are
+resolved, so a handler observes the same outcome the death message announced.
+It runs on whichever thread resolved the death: the world tick for a mob that
+fell, burned or was killed by another mob, and the killer's session thread for
+a player kill.
+
+- `entity_id` — the dead mob's entity id (never reused).
+- `entity_type` — its registry name, e.g. `minecraft:cow`.
+- `entity_x`, `entity_y`, `entity_z` — the position the loot was dropped at.
+- `killer_entity_id` / `killer_name` — the credited killer, or -1 and null when
+  nothing was credited. `killer_name` is a host-owned string valid only during
+  the handler.
+
+The event is a notification: the death already happened, so `cancel` is not
+honoured. A player death is not this event; the session's own death message
+path owns it. The example records every death and `/deaths` prints the most
+recent one, which `tests/plugin_test.py` reads after the lethal-hit arm.
+
 Events today (the set is additive; a plugin must ignore types it does not know):
 
 | Event | Cancelable | Player/message | Fired |
@@ -502,6 +523,7 @@ Events today (the set is additive; a plugin must ignore types it does not know):
 | `PMC_EVENT_BLOCK_PLACE` | **yes** | placer + reply; cell/block/previous | before the world write |
 | `PMC_EVENT_BLOCK_BREAK` | **yes** | breaker + reply; cell/block/previous | before drops, stats and the write |
 | `PMC_EVENT_ITEM_USE_ON` | **yes** | user + reply; item/clicked cell/face | before a bucket or flint-and-steel effect |
+| `PMC_EVENT_ENTITY_DEATH` | no | —; dead id/type/position and killer | after a mob's credit, loot and orbs |
 
 Cancelling `PMC_EVENT_PLAYER_CHAT` drops the broadcast (and the relay log line)
 for everyone; the plugin can still answer the sender through the reply handle.
@@ -518,6 +540,96 @@ the player. The example welcomes joins (its `player_get` also confirms the
 entry is live), logs leaves, and logs or denies block and item-use actions; the
 wire test asserts all of those ends.
 
+### World clock and weather (slice 16, appended)
+
+Four entries extend the table with the level's clock and weather, the pair a
+status or event plugin needs:
+
+- `world_time` — the overworld's game time in ticks (0 is dawn on day 0, 24000
+  ticks a day), the same atomic clock `advance_world_time` moves. `-1` when the
+  host has no clock behind it.
+- `world_set_time(ticks)` — sets the clock and sends every player the `SetTime`
+  update in the same call, exactly as `/time set` does. Negative ticks are
+  refused with `PMC_WORLD_INVALID`.
+- `world_weather` — `PMC_WEATHER_CLEAR`, `PMC_WEATHER_RAIN` or
+  `PMC_WEATHER_THUNDER`: the mode that was set, not the ramped rain level a
+  client is drawing. `PMC_WORLD_NO_WORLD` when the host has no level.
+- `world_set_weather(weather, duration_ticks)` — `/weather <mode> [duration]`'s
+  own path, including the mode's default duration when `duration_ticks <= 0`.
+  The level ramps its rain/thunder levels over the following ticks and every
+  player receives the same game events the command broadcasts.
+
+All four may be called from any handler thread; the clock is atomic and the
+weather has its own lock. The example's `/worldclock` prints both, and
+`/setworldtime`/`/setweather` drive the writes; `tests/plugin_test.py` asserts
+the `SetTime` packet and the read-back mode. Like the engine's own `/weather`,
+the mode is live level state and is not written to level.dat.
+
+### Player messaging (slice 17, appended)
+
+Three entries let a plugin talk to players other than the one whose command or
+event it is handling:
+
+- `player_message(name, text)` — one `system_chat` (0x79) line to the player
+  with that name (case-insensitive), the same packet the server's own chat,
+  death messages and command feedback use. The whole line is rendered as one
+  plain text component: no translation key, hover or click event, and no
+  `<name>` chat decoration unless the text carries it. Because the component
+  writer escapes it, a message containing `<` or JSON punctuation is literal
+  text, not markup.
+- `broadcast(text)` — the same line to every player in play. The answer is the
+  number of players reached, so 0 means nobody was connected.
+- `player_count()` — how many players are in play right now, or -1 when the
+  host has no engine behind it.
+
+A line of 1..4096 UTF-8 bytes is accepted; an empty, null or longer line is
+refused with `PMC_MESSAGE_INVALID` rather than truncated, so a plugin can tell
+its caller the send did not happen. A name that is not in play answers
+`PMC_MESSAGE_NO_PLAYER` (a player whose session is still joining is not in the
+registry yet). All three run synchronously on the caller's thread and hold the
+player registry's lock for the lookup and the write, the same order every
+engine sender uses, so a found player cannot disconnect between the two and
+the line is ordered with the engine's own messages on that connection.
+
+The example's `/dm <player> <message>`, `/broadcast <message>` and `/online`
+drive the three; `tests/plugin_test.py` decodes the real `system_chat` packets
+and checks that `/online`'s count and the broadcast's reached-count agree.
+
+### Player state writes (slice 18, appended)
+
+Three entries change the state the engine owns for a player — the heal, feed and
+game-mode trio a minigame, economy or hub plugin needs:
+
+- `player_set_gamemode(name, gamemode)` — 0 survival, 1 creative, 2 adventure,
+  3 spectator, through the same change path `/gamemode <mode> <player>` runs:
+  the registry entry, the target's `GameEvent` (3), the abilities packet and the
+  `PlayerInfoUpdate` gamemode action, and the tab-list broadcast all move
+  together.
+- `player_set_health(name, health)` — `0 < health <= 20` half-hearts, written to
+  the survival state the engine's own damage and healing move. The target's
+  `set_health` carries the new bar, and the health word every other client holds
+  follows from the same call. A dead player is not revived: the queued write is
+  consumed without effect, and the respawn resets the state anyway.
+- `player_set_food(name, food, saturation)` — food 0..20 and a non-negative
+  saturation, clamped to the food level with vanilla's `FoodData.setSaturation`
+  rule. The same `set_health` carries both numbers.
+
+All three are **queued**, like `inventory_set`: the call answers
+`PMC_PLAYER_OK` when the write was accepted for the target's own session, which
+applies it on its next tick through the engine's own functions. `PMC_PLAYER_NO_PLAYER`
+means nobody of that name is in play (a player still joining is not in the
+registry yet) and `PMC_PLAYER_INVALID` a refused argument — a mode outside 0..3,
+health outside `(0, 20]`, food outside 0..20, or a non-finite saturation. A
+player who disconnects between the queue and the tick never applies the write.
+A game-mode change reaches the client in the applying tick (its packets are
+sent by the change itself); health and food go out through the survival tick's
+`set_health` guard when a carried number differs from the last packet.
+
+The example's `/setgm <player> <mode>`, `/heal <player> [health]` and
+`/feed <player> [food] [saturation]` drive all three; `tests/plugin_test.py`
+decodes the real `GameEvent` 3, the abilities packet and the `set_health`
+carrying health and food.
+
 ## Threading and safety
 
 This is the part a plugin cannot discover by itself, so it is stated in the
@@ -529,8 +641,9 @@ header too:
 - `PMC_EVENT_PLAYER_CHAT`, `PMC_EVENT_PLAYER_JOIN`,
   `PMC_EVENT_PLAYER_LEAVE`, `PMC_EVENT_BLOCK_PLACE`,
   `PMC_EVENT_BLOCK_BREAK`, `PMC_EVENT_ITEM_USE_ON` and command callbacks run on
-  the **session thread** that owns the player's connection. Two players mean
-  two threads: handlers for
+  the **session thread** that owns the player's connection; an
+  `PMC_EVENT_ENTITY_DEATH` runs on the thread that resolved the death (the world
+  tick, or a killer's session). Two players mean two threads: handlers for
   different players may run concurrently, and a handler must be quick (that
   thread is also the connection's reader).
 - `schedule_async` callbacks run on the host's single **worker thread**, never
@@ -562,12 +675,13 @@ target_include_directories(my-plugin PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 and a default-visibility attribute on GCC/clang, so the platform loader finds
 `pmc_plugin_entry` without a `.def` file.
 
-The example (`examples/greeter/greeter.cpp`, ~720 lines) shows the whole shape:
+The example (`examples/greeter/greeter.cpp`) shows the whole shape:
 it registers a chat listener that replies and cancels, `/greet`, `/whereami`
 (the read accessors), `/pillar` (the writer), `/entities` (the listing),
 `/entget` (the by-id lookup), `/invget`+`/invset` (the inventory),
 `/entdmg`+`/enttp`+`/entdespawn` (the entity writes), `/blockguard` (the block
-policy), `/itemguard` (the item-use policy), `/opcmd` (a level-3 command),
+policy), `/itemguard` (the item-use policy), `/dm`+`/broadcast`+`/online` (the
+messaging), `/opcmd` (a level-3 command),
 a server-start logger, a repeating heartbeat whose interval comes from
 `heartbeat_ticks`, a join greeting from `greeting`, and one async task that
 sleeps to prove it runs off the tick thread; `debug` is logged on enable
@@ -632,6 +746,19 @@ procedure, is in `docs/PLUGIN_ABI_POLICY.md`.
   charge, bone meal and the other use-on items are not modelled, so they do not
   reach it. It cannot substitute the item or the resulting state either — veto
   it and write through `world_set_block` if a plugin wants to decide itself.
+- **Messaging is one plain chat line.** `player_message` and `broadcast` send
+  a chat component, not actionbar text, a title, a subtitle, a boss bar or a
+  sound, and they cannot set a per-recipient sender or chat type. The text is
+  escaped, so it cannot carry a translation key, hover/click event or other
+  component structure; a plugin that wants `<name> text` writes it itself.
+  There is no console recipient, no queued/delayed delivery and no retry: a
+  line is either written to the connection in the call or refused.
+- **Player state writes are queued and cover three fields.** Gamemode, health
+  and food move; experience, effects, attributes, absorption and the rest of
+  the player are separate surfaces. A write is accepted for the target's
+  session, not completed, so a player who leaves before their next tick never
+  applies it, and a dead player is not revived by a health write. Health is
+  capped at the base 20 even where attribute modifiers give a larger bar.
 - **No custom content.** ABI 1 can change the world a client already knows; it
   cannot describe a new block, item, mob, sound or dimension to the client.
   Adding those without a per-pack client mod is the server-driven content layer

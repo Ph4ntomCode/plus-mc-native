@@ -316,6 +316,61 @@ void advance_world_time(int64_t delta_ticks);
 // Current overworld time in ticks (day 0 starts at tick 0 = dawn).
 int64_t world_time_ticks();
 
+// The plugin API's world clock and weather (docs/PLUGIN_API.md, slice 16). The
+// time setter is the same path as `/time set` — the clock moves and every
+// player gets the SetTime update in the call; it refuses a negative tick. The
+// weather reader answers 0 clear / 1 rain / 2 thunder (the mode that was set,
+// not the ramped level), and the setter is `/weather`'s own parameters,
+// including the mode's default duration when `duration_ticks` is <= 0. All are
+// thread-safe; false means the argument was refused.
+bool plugin_set_world_time(int64_t ticks);
+int plugin_world_weather();
+bool plugin_set_world_weather(int weather, int32_t duration_ticks);
+
+// The outcome of the plugin messaging writers (pluginapi/plugin.h's
+// `enum pmc_message_result`, kept out of the ABI namespace like
+// `InventoryResult`).
+enum class MessageResult : int { Ok = 0, NoPlayer = -1, Invalid = -2 };
+
+// The plugin API's player messaging (docs/PLUGIN_API.md, slice 17). Both write
+// one SystemChat (0x79) line through the same component path the engine's own
+// chat and command feedback take, so a plugin's line is ordered with the
+// engine's on that connection. `text` is the whole line: one plain component,
+// 1..4096 bytes. Thread-safe: the player registry write is serialised and a
+// player found under it cannot disconnect before the write.
+//
+// The direct message answers Ok when it went out, NoPlayer when no player of
+// that name is in play and Invalid for an empty or oversized line; the
+// broadcast answers its recipient count (>= 0), or Invalid (-2) for a line it
+// refused.
+MessageResult plugin_player_message(const std::string& player, const std::string& text);
+int plugin_broadcast_message(const std::string& text);
+
+// The outcome of a plugin's player-state write (pluginapi/plugin.h's
+// `enum pmc_player_result`, kept out of the ABI namespace like
+// `InventoryResult`).
+enum class PlayerStateResult : int {
+  Ok = 0,
+  NoPlayer = -1,
+  Unsupported = -2,
+  Invalid = -3,
+  Refused = -4
+};
+
+// The plugin API's player-state writes (docs/PLUGIN_API.md, slice 18). Each
+// validates its argument range, resolves the name (case-insensitive) and queues
+// one `PendingPlayerAction` for that session, which applies it on its next
+// packet tick through the engine's own path: the game mode through
+// `apply_gamemode`, health and food through the survival state and the
+// `set_health` guard. Ok therefore means *accepted*, not completed; NoPlayer
+// means nobody of that name is in play (including a player who left between
+// the lookup and the queue) and Invalid a refused argument. A queued health or
+// food write for a dead player is consumed without reviving them.
+// Thread-safe.
+PlayerStateResult plugin_player_set_gamemode(const std::string& player, int gamemode);
+PlayerStateResult plugin_player_set_health(const std::string& player, float health);
+PlayerStateResult plugin_player_set_food(const std::string& player, int food, float saturation);
+
 // Registers the world the server tick loop advances. main.cpp owns the world
 // (it is what opened level.dat and streams the chunks), so it hands the same
 // shared_ptr to every session *and* registers it here: the furnace tick is a

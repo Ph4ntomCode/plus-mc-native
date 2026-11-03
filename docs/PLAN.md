@@ -1050,7 +1050,33 @@ placements and completed digs rather than explosions, item use covers buckets
 and flint and steel rather than the unmodelled use-on items,tracking re-pairs on the next tick, dependency names carry no version ranges,
 config is flat/read-only, async work has one worker and no timeout,permissions are operator levels only, no runtime unload, ABI 1 is machine-checked
 promise until a second engine version loads a first-version plugin) are written
-in `docs/PLUGIN_API.md`.
+in `docs/PLUGIN_API.md`. Slice 15 appended the **entity-death event**:
+`PMC_EVENT_ENTITY_DEATH` fires once per mob death, after kill credit, loot and
+orbs are resolved, carrying the dead id, registry type, death position and the
+credited killer; it is a notification (not cancelable) and runs on the thread
+that resolved the death. The example keeps the most recent one and `/deaths`
+prints it. Slice 16 appended the **world clock and weather**: `world_time` and
+`world_set_time` read and move the overworld clock through the same path
+`/time set` takes (the `SetTime` update goes out inside the call), and
+`world_weather`/`world_set_weather` report and set the level's mode through
+`/weather`'s own parameters and default durations. The example's `/worldclock`,
+`/setworldtime` and `/setweather` exercise all four, and `ctest -R plugin-load`
+asserts the broadcast clock and the read-back mode. Slice 17 appended **player
+messaging**: `player_message` sends one `system_chat` line to a player by name
+(case-insensitive), `broadcast` sends the same line to everyone in play and
+answers how many were reached, and `player_count` reads the live population —
+the gap that previously left a plugin able to answer only the player whose
+event or command it was in. The example's `/dm`, `/broadcast` and `/online`
+exercise all three, and `ctest -R plugin-load` asserts the decoded client-side
+`system_chat` lines plus the count agreeing between `/online` and the
+broadcast. Slice 18 appended the **player state writes**:
+`player_set_gamemode` runs the engine's own game-mode change (the GameEvent,
+the abilities packet and the tab-list update), `player_set_health` moves the
+survival state the engine damages and heals, and `player_set_food` sets food
+and saturation with vanilla's clamp. All three are queued for the target's own
+session, like the inventory write, so the call reports accepted rather than
+completed. The example's `/setgm`, `/heal` and `/feed` exercise them, and
+`ctest -R plugin-load` decodes GameEvent 3 and the real `set_health` packets.
 
 **Phase 7 started — the +MC Converter analyzer.** §9.3's first slice is
 `plusmc-convert analyze <plugin.jar> [--json]`: a decompile-free scan that reads

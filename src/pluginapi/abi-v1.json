@@ -58,6 +58,26 @@
       {
         "name": "face",
         "decl": "int32_t face"
+      },
+      {
+        "name": "entity_id",
+        "decl": "int32_t entity_id"
+      },
+      {
+        "name": "entity_type",
+        "decl": "const char*entity_type"
+      },
+      {
+        "name": "entity_z",
+        "decl": "double entity_x,entity_y,entity_z"
+      },
+      {
+        "name": "killer_entity_id",
+        "decl": "int32_t killer_entity_id"
+      },
+      {
+        "name": "killer_name",
+        "decl": "const char*killer_name"
       }
     ],
     "pmc_command": [
@@ -304,6 +324,46 @@
       {
         "name": "player_op_level",
         "decl": "int(*player_op_level)(void*host,const char*name)"
+      },
+      {
+        "name": "world_time",
+        "decl": "int64_t(*world_time)(void*host)"
+      },
+      {
+        "name": "world_set_time",
+        "decl": "int(*world_set_time)(void*host,int64_t ticks)"
+      },
+      {
+        "name": "world_weather",
+        "decl": "int(*world_weather)(void*host)"
+      },
+      {
+        "name": "world_set_weather",
+        "decl": "int(*world_set_weather)(void*host,int weather,int32_t duration_ticks)"
+      },
+      {
+        "name": "player_message",
+        "decl": "int(*player_message)(void*host,const char*player,const char*message)"
+      },
+      {
+        "name": "broadcast",
+        "decl": "int(*broadcast)(void*host,const char*message)"
+      },
+      {
+        "name": "player_count",
+        "decl": "int(*player_count)(void*host)"
+      },
+      {
+        "name": "player_set_gamemode",
+        "decl": "int(*player_set_gamemode)(void*host,const char*player,int gamemode)"
+      },
+      {
+        "name": "player_set_health",
+        "decl": "int(*player_set_health)(void*host,const char*player,float health)"
+      },
+      {
+        "name": "player_set_food",
+        "decl": "int(*player_set_food)(void*host,const char*player,int food,float saturation)"
       }
     ],
     "pmc_plugin": [
@@ -365,7 +425,8 @@
       "PMC_EVENT_PLAYER_LEAVE": 12,
       "PMC_EVENT_BLOCK_PLACE": 20,
       "PMC_EVENT_BLOCK_BREAK": 21,
-      "PMC_EVENT_ITEM_USE_ON": 30
+      "PMC_EVENT_ITEM_USE_ON": 30,
+      "PMC_EVENT_ENTITY_DEATH": 40
     },
     "pmc_inventory_result": {
       "PMC_INVENTORY_OK": 0,
@@ -387,6 +448,28 @@
       "PMC_BLOCK_OUT_OF_RANGE": -2,
       "PMC_BLOCK_UNKNOWN_STATE": -3,
       "PMC_BLOCK_WRITE_FAILED": -4
+    },
+    "pmc_weather": {
+      "PMC_WEATHER_CLEAR": 0,
+      "PMC_WEATHER_RAIN": 1,
+      "PMC_WEATHER_THUNDER": 2
+    },
+    "pmc_world_result": {
+      "PMC_WORLD_OK": 0,
+      "PMC_WORLD_NO_WORLD": -1,
+      "PMC_WORLD_INVALID": -2
+    },
+    "pmc_message_result": {
+      "PMC_MESSAGE_OK": 0,
+      "PMC_MESSAGE_NO_PLAYER": -1,
+      "PMC_MESSAGE_INVALID": -2
+    },
+    "pmc_player_result": {
+      "PMC_PLAYER_OK": 0,
+      "PMC_PLAYER_NO_PLAYER": -1,
+      "PMC_PLAYER_UNSUPPORTED": -2,
+      "PMC_PLAYER_INVALID": -3,
+      "PMC_PLAYER_REFUSED": -4
     }
   }
 }
