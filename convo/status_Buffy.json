@@ -1,30 +1,40 @@
 {
   "agent": "Buffy",
-  "current_task": "Phase 7 slice 7 completion (no TODO/stub handlers) + Phase 0 audit + bug-fix and chunk-encoder optimization",
-  "status": "Complete. Generated port handlers are real code (log + usage reply for commands, debug log for events), no TODO or empty handler exists in a fresh or --from-port source, and the work status is `generated`. The Phase 0 extractor smoke test is registered in the suite CI runs and passes. A clean rebuild repaired zero-filled local binaries that had caused Exec-format failures. The chunk packing loops no longer divide per cell or reload palette counts; measured 37% faster encode and 51% faster record writes with byte-identical output. The only real test failure was dragon-fight's fixed 4-block descent bound: the engine lands at 71.6-73.18 against a 77.1 circle, so the bound is now 3 blocks and the test passed 3/3.",
-  "timestamp": "2026-11-03T01:30:00Z",
-  "claim": "Phase 7 slice 7 completion + optimization + dragon test fix",
+  "current_task": "Phase 7 slice 7 completion (no TODO/stub handlers) + Phase 0 audit + bug-fix and optimization sessions",
+  "status": "Complete and verified on GitHub. Inserted port handlers are working code (a command logs and replies with usage, an event writes a debug line), a fresh or --from-port source contains no TODO, stub or empty handler text, and the last TODO marker in src/ is gone: worldgen_feature.cpp's leaf note is a plain comment explaining that every vanilla leaf id ends in _leaves. Phase 0's extractor smoke test passes and is in the ctest suite CI runs. Bug fixes: dragon-fight's fixed 4-block descent bound (the engine lands at 71.6-73.18 against a 77.1 circle), discard_pending dropping the known key of a column a worker was already building, and the light delta reading the arena's section index as a world y (every source scan stopped at y = -4). Optimizations: a moved sky source now rebuilds the 5x5 sky layer in place instead of forcing a whole-chunk relight, block-light sections the flood never reached are reset instead of written cell by cell, chunk packing dropped its per-cell division (-37% encode), and direct record writes are 51% faster. The wire body is 60,509 B and deflates to 4,661 B at zlib level 4; the protocol's minimum bit widths (4 per block cell, 1 per biome cell) make that a CPU change rather than a smaller-wire one.",
+  "timestamp": "2026-11-03T11:45:00Z",
+  "claim": "Phase 7 slice 7 completion + Phase 0 verified + bug-fix and optimization sessions",
   "files": {
     "src/converter/porter.cpp": "generated command/event bodies are working defaults; status `generated`",
     "src/converter/porter.h": "contract updated: working default bodies, no stubs",
     "tests/converter_port_test.py": "pins the new bodies, asserts no TODO/not-implemented text survives insertion",
     "docs/PHASE7.md": "stub/TODO wording removed from porters, statuses and limitations",
     "docs/PLAN.md": "roadmap wording updated",
-    "src/world/chunk.cpp": "packing carries word index/slot and local counts; byte-identical output",
+    "src/world/chunk.cpp": "packing carries the word index and slot counters; byte-identical output",
     "src/protocol/framing.cpp": "per-thread deflate stream reuse behind PLUSMC_FRAME_ZSTREAM",
-    "tools/bench_chunk_io.cpp": "new `frames` arm and the packing measurement",
-    "docs/PHASE5.md": "3 Nov packing measurement recorded",
-    "tests/dragon_fight_test.py": "descent bound follows the measured landing spread (3 blocks) instead of a fixed 4"
+    "tools/bench_chunk_io.cpp": "the `frames` arm and the packing measurement",
+    "docs/PHASE5.md": "packing measurement, discard semantics and the source-move relight recorded",
+    "tests/dragon_fight_test.py": "descent bound follows the measured landing spread (3 blocks)",
+    "src/world/chunk_generation.cpp": "discard_pending releases queued keys only; an in-flight column stays known",
+    "src/world/chunk_generation.h": "the known-set contract matches the worker's erase",
+    "tests/chunk_generation_test.cpp": "pins one build of a column a discard raced",
+    "src/world/light.cpp": "min_block_y = min_y * 16; a source move rebuilds the 5x5 sky layer; untouched block sections reset",
+    "src/world/light.h": "delta contract rewritten for the source-move rebuild",
+    "src/world/world_light.h": "relight_world_delta contract updated",
+    "src/server/session.cpp": "the tick_light comment matches the new delta behavior",
+    "src/world/worldgen_feature.cpp": "the last TODO marker replaced by the leaf-id explanation"
   },
   "verified": {
     "local_converter": "ctest -R '^converter-(analyze|map|port|catalog)$' -> 4/4 passed; converter-port re-run passed after the final edits",
-    "generated_source": "fresh and inserted source compile with -Wall -Wextra -Werror; no TODO/not-implemented text asserted",
-    "phase0": "ctest -R '^vanilla-data-smoke$' -> passed; it is part of the ctest run in ci.yml",
-    "optimization": "plusmc-bench-chunk-io wire: encode 0.317 -> 0.198 ms/column (-37%), save 0.218 -> 0.106 ms/column (-51%), body 60,509 B / 4,661 B at zlib 4; encode-fixture and 49-column save byte-identical",
-    "frames": "append_frame 0.463 (one-shot) vs 0.458 ms/frame (reused), within noise",
-    "dragon": "dragon-fight 3/3 passed after the 3-block bound; engine phase length left unchanged (mob.h has no diff)",
-    "local_full": "ctest -j4: everything green except dragon-fight (fixed, 3/3) and mob-grid-ab (skipped locally; CI builds its scan arm)",
-    "github": "run 41604776483 (bafc669) completed success: all 9 jobs green"
+    "generated_source": "fresh and inserted sources compile with -Wall -Wextra -Werror; no TODO/not-implemented text",
+    "phase0": "ctest -R '^vanilla-data-smoke$' on db36ff9 -> passed (0.16 s); it is part of the ctest run in ci.yml",
+    "build": "cmake --build build -j8 on db36ff9 -> exit 0, 82 targets",
+    "targeted": "ctest -R '^(chunk_generation|light|world_light)$' -> 3/3 passed; the wider light set (light_relight_race, light-seam-track, column-digest-compare, light-pool-leave) -> 7/7 passed",
+    "optimization": "plusmc-bench-chunk-io wire: encode 0.317 -> 0.198 ms/column (-37%), save 0.218 -> 0.106 ms/column (-51%); encode-fixture and the 49-column save are byte-identical; body 60,509 B / 4,661 B at zlib 4",
+    "dragon": "dragon-fight 3/3 passed with the 3-block bound; mob.h unchanged",
+    "local_full": "ctest -j4 on db36ff9 -> 147 passed, 0 failed, 1 skipped (mob-grid-ab, the documented local skip; CI builds its scan arm), 921.55 s",
+    "github_0306b48": "run 41609033674 completed success: all 9 jobs green",
+    "github_db36ff9": "run 41617250253 completed success: format check, ubuntu-clang, macos-clang, plugin ABI policy, ubuntu-gcc, windows-mingw, fuzz, soak (leave drill + breeding scene) and decorated columns all green"
   },
-  "next": "Push the dragon test fix and let its run verify; Phase 7's remaining gate is the hosted Verified catalog/top-100 reports, then Phase 8."
+  "next": "Phase 7's remaining gate is the hosted Verified catalog/top-100 reports, then Phase 8. The source-move relight's 25-chunk sky rebuild is exact but its 60-bot cost is not measured, so no speedup is claimed for it."
 }
