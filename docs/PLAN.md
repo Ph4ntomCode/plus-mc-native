@@ -1179,7 +1179,18 @@ writes `index.json`, `verified.md`, `index.html`, `history.tsv` and
 `verify-site` checks a published copy with or without the public key.
 `ctest -R converter-publish` pins the run-over-run deltas, the byte-identical
 re-publish, the signature and its tamper failures, and every refusal. Phase 7
-is complete; Phase 8 (Pumpkin-WASM compatibility) is next.
+is complete.
+
+**Phase 8 started — the WASM package gate.** Slice 1 is `plusmc-wasm inspect
+<module.wasm | package-dir> [--json] [--require-hostable]`: a bounded reader
+for the core-module and component headers that lists every import and export,
+validates section order, sizes and type indices, and decides whether the
+pinned `plusmc:host` surface provides every import. Anything else — `wasi:*`,
+an unknown host function, a memory/table/global import — makes the module
+`blocked` with the import named; a component is inspected but not approved
+until the component layer is hosted. `ctest -R wasm-module` assembles real
+WebAssembly bytes in Python and pins the verdicts, the JSON and every
+structural refusal. Tracker: `docs/PHASE8.md`. Next: slice 2, the runtime.
 
 
 **The crowded write path no longer has a global lock.** §8's 118.9 ms at 200

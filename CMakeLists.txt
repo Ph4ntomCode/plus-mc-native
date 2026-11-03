@@ -113,6 +113,26 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
 endif()
 
 # ---------------------------------------------------------------------------
+# +MC WASM plugin gate (Phase 8, slice 1). Reads an untrusted `.wasm` module or
+# a `+mc-wasm.toml` package, validates its structure with bounded reads, and
+# decides whether the pinned host surface provides every import. No module is
+# executed here; the runtime is the next slice.
+#   ./build/plusmc-wasm inspect plugin.wasm [--json] [--require-hostable]
+# ---------------------------------------------------------------------------
+add_library(plusmc-wasm-core STATIC src/wasm/module.cpp)
+target_include_directories(plusmc-wasm-core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(plusmc-wasm-core PUBLIC OpenSSL::Crypto)
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+  target_compile_options(plusmc-wasm-core PRIVATE -Wall -Wextra)
+endif()
+
+add_executable(plusmc-wasm tools/plusmc_wasm.cpp)
+target_link_libraries(plusmc-wasm PRIVATE plusmc-wasm-core)
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+  target_compile_options(plusmc-wasm PRIVATE -Wall -Wextra)
+endif()
+
+# ---------------------------------------------------------------------------
 # Tool: biome map — render the worldgen biome stage over a large area (needs
 # the engine, so it is defined after the core library above)
 # ---------------------------------------------------------------------------
@@ -1406,6 +1426,16 @@ if(BUILD_TESTING)
                   $<TARGET_FILE:plusmc-convert>
                   $<TARGET_FILE:plusmc-mod>)
         set_tests_properties(converter-publish PROPERTIES LABELS "static")
+      endif()
+      # Phase 8 slice 1: the WASM package gate. Builds real WebAssembly bytes
+      # in Python (no toolchain, no checked-in binaries) and pins the hostable
+      # and blocked verdicts plus every structural refusal.
+      if(TARGET plusmc-wasm)
+        add_test(NAME wasm-module
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/wasm_module_test.py
+                  $<TARGET_FILE:plusmc-wasm>)
+        set_tests_properties(wasm-module PROPERTIES LABELS "static")
       endif()
       # Login Plugin Request/Response needs no client-config assets.
       add_test(NAME login-plugin

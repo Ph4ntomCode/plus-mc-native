@@ -1,31 +1,29 @@
 {
   "agent": "Buffy",
-  "current_task": "Phase 7 slice 9 — deploy the Verified catalog with run-over-run history and a review signature",
-  "status": "Phase 7 is complete. `catalog --history` keeps an append-only TSV ledger (one row per jar per run) and reports added/removed/changed/unchanged against the previous run; a re-scan whose content digest matches the latest run appends nothing and reproduces that run's original delta, so publishing the same tree twice is byte-identical. `--publish <dir>` writes index.json, verified.md, index.html (a dependency-free static page from the same ranking), history.tsv and SHA256SUMS; a failed scan or an unreadable signing key writes nothing. `--sign-key` signs the exact SHA256SUMS bytes with Ed25519 and ships verified.sig plus verified.pub.pem; `verify-site` checks every hash and, with `--key`, the signature, refusing a sums file that does not cover all four artifacts. docs/PHASE7.md and docs/PLAN.md record the slice and name Phase 8 as next.",
-  "timestamp": "2026-11-04T01:10:00Z",
-  "claim": "Phase 7 slice 9 complete: the Verified catalog deploys as a static site, keeps run-over-run score history, and is signed and independently verifiable",
+  "current_task": "Phase 8 slice 1 — the WASM package gate",
+  "status": "Phase 8 has started. `plusmc-wasm inspect <module.wasm | package-dir>` reads an untrusted WebAssembly binary with every length bounded and every count capped, lists imports/exports with signatures, and decides whether the pinned `plusmc:host` surface provides every import. Core modules are parsed through type/import/function/table/memory/global/export/code sections with section order, duplicate and function-vs-code-count checks; components get a header and section-table check and are reported as `component`, not approved. Statuses are hostable / blocked / component / unreadable; `--require-hostable` turns any other status into exit 1. A package is a directory with a flat `+mc-wasm.toml` whose module path must be relative and `.wasm`. The runtime is slice 2; docs/PHASE8.md says so explicitly.",
+  "timestamp": "2026-11-04T02:00:00Z",
+  "claim": "Phase 8 slice 1 complete: a bounded WASM reader and host-capability gate that approves only core modules importing the pinned plusmc:host surface",
   "commits": {
-    "78262b0": "Close Phase 6 with five seed plugins and persistent weather"
+    "7b4e696": "Deploy the Verified catalog with history and a signature"
   },
   "files": {
-    "src/converter/publish.h": "history ledger, publish and verify-site interfaces",
-    "src/converter/publish.cpp": "TSV ledger with delta and run cap, Ed25519 signing, SHA256SUMS, publish and verify",
-    "src/converter/catalog.h": "HistoryEntry/Change/Delta and the optional history block on Catalog",
-    "src/converter/catalog.cpp": "shared ranking, catalog_html, history block in the index JSON",
-    "tools/plusmc_convert.cpp": "--history/--publish/--sign-key and the verify-site command",
-    "tests/converter_publish_test.py": "deployment loop, deltas, no-op re-publish, signature, tamper and every refusal",
-    "CMakeLists.txt": "publish.cpp and the converter-publish test",
-    "docs/PHASE7.md": "slice 9 section, Verified evidence, limits and next phase",
-    "docs/PLAN.md": "slice 9 closure and Phase 8 next",
-    "README.md": "converter bullet names the publish/sign/verify surface",
+    "src/wasm/module.h": "module/package report types and the pinned host namespace",
+    "src/wasm/module.cpp": "bounded core-module and component reader, manifest parser, capability classification, text/JSON reports",
+    "tools/plusmc_wasm.cpp": "inspect CLI with --json and --require-hostable",
+    "tests/wasm_module_test.py": "hostable/blocked/component verdicts, JSON, package manifest and every structural refusal",
+    "CMakeLists.txt": "plusmc-wasm-core, plusmc-wasm and the wasm-module test",
+    "docs/PHASE8.md": "package format, host surface, statuses, bounds, limits and next slices",
+    "docs/PLAN.md": "Phase 8 slice 1 status",
+    "README.md": "plugin roadmap names the WASM gate",
     "convo/status_Buffy.json": "this record"
   },
   "verified": {
-    "build": "cmake --build build --target plusmc-convert plusmc-mod -> exit 0, no warnings",
-    "test": "python3 tests/converter_publish_test.py -> all 16 checks passed",
-    "ctest": "ctest -R 'converter-' -> 5/5 passed (analyze, map, port, catalog, publish)",
-    "format": "clang-format --dry-run --Werror on all touched C++ -> exit 0"
+    "build": "cmake --build build --target plusmc-wasm -> exit 0, no warnings",
+    "test": "python3 tests/wasm_module_test.py -> all 9 check groups passed",
+    "ctest": "ctest -R wasm-module -> passed",
+    "format": "clang-format --dry-run --Werror on src/wasm and tools/plusmc_wasm.cpp -> clean after formatting"
   },
-  "limits": "Publishing writes a directory; nothing uploads it or keeps a remote mirror in sync. There is no key revocation or trust-on-first-use policy beyond the shipped verified.pub.pem, and no human review verdict: the signature proves CI produced the bytes. The ledger keeps the newest 200 runs.",
-  "next": "Commit slice 9, then Phase 8 (Pumpkin-WASM plugin compatibility)."
+  "limits": "No execution: no runtime is embedded yet, so no Pumpkin plugin runs. Component-layer imports and WIT are not read. `hostable` is a structural/import verdict, not a behavioral one.",
+  "next": "Commit slice 1, then Phase 8 slice 2 (embed a pinned WASM runtime, instantiate a hostable module with memory/fuel/time budgets)."
 }

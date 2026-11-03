@@ -16,7 +16,8 @@ scale, vanilla fidelity, and plugin compatibility, the way PumpkinMC is in Rust 
   signed, history-tracked Verified site) →
   **embedded-JVM bridge** to run unmodified
   Paper/Spigot/Bukkit `.jar` plugins (PatchBukkit-style) → **Pumpkin WASM plugin**
-  compatibility.
+  compatibility (`plusmc-wasm inspect` already validates a module and refuses any import
+  outside the pinned host surface; the runtime is the next slice).
 - **Companion launcher & client (future — not implemented):** a server can advertise a
   signed mod pack; the launcher checks the server's OS/architecture, prompts, caches and
   activates it only for that server. Client packs are sandboxed WASM — native server code
