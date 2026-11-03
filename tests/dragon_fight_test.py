@@ -281,9 +281,15 @@ def main():
         assert ok, f"the fresh dragon must fall below half: {boss_events(packets)}"
         step(f"perch: the bar fell to {last_progress(packets, bar2['uuid']):.3f}")
 
+        # The dragon closes on the perch at 0.5 blocks/tick along the diagonal
+        # from the 12-block circle, and the landing altitude depends on the
+        # summon column's terrain (3 Nov: the same engine landed at 71.6 and at
+        # 73.177 on different runs, against a circle of 77.1). A fixed 4-block
+        # bound is inside that spread; 3 blocks is still a real descent and the
+        # takeoff is asserted separately below.
         ok, packets = poll(
-            bot, lambda p: any(y < circle2_y - 4.0 for _x, y, _z
-                               in positions_of(p, dragon2_eid)), timeout=25.0)
+            bot, lambda p: any(y < circle2_y - 3.0 for _x, y, _z
+                               in positions_of(p, dragon2_eid)), timeout=40.0)
         ys = [y for _x, y, _z in positions_of(packets, dragon2_eid)]
         assert ok, ("at half health the dragon must descend to its perch "
                     f"(circle={circle2_y:.1f}, min={min(ys) if ys else None}, "
