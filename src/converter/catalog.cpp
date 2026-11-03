@@ -159,6 +159,60 @@ std::string markdown_why(const CatalogEntry& entry) {
   return entry.reason.empty() ? "not analyzed" : entry.reason;
 }
 
+// The review order shared by the Markdown report and the published page:
+// portable before partial before refused before unreadable, coverage
+// descending inside a status, then the path. A jar with no score sorts last
+// within its status because its coverage is zero.
+std::vector<const CatalogEntry*> ranked_entries(const Catalog& catalog) {
+  std::vector<const CatalogEntry*> ranked;
+  ranked.reserve(catalog.entries.size());
+  for (const CatalogEntry& entry : catalog.entries)
+    ranked.push_back(&entry);
+  std::stable_sort(ranked.begin(), ranked.end(),
+                   [](const CatalogEntry* left, const CatalogEntry* right) {
+                     const int left_rank = status_rank(left->status);
+                     const int right_rank = status_rank(right->status);
+                     if (left_rank != right_rank)
+                       return left_rank < right_rank;
+                     const double left_coverage = coverage_ratio(*left);
+                     const double right_coverage = coverage_ratio(*right);
+                     if (left_coverage != right_coverage)
+                       return left_coverage > right_coverage;
+                     return left->file < right->file;
+                   });
+  return ranked;
+}
+
+std::string html_text(const std::string& value) {
+  std::string out;
+  out.reserve(value.size());
+  for (const char c : value) {
+    switch (c) {
+    case '&':
+      out += "&amp;";
+      break;
+    case '<':
+      out += "&lt;";
+      break;
+    case '>':
+      out += "&gt;";
+      break;
+    case '"':
+      out += "&quot;";
+      break;
+    case '\n':
+    case '\r':
+    case '\t':
+      out += ' ';
+      break;
+    default:
+      out.push_back(c);
+      break;
+    }
+  }
+  return out;
+}
+
 } // namespace
 
 Catalog build_catalog(const std::filesystem::path& directory) {
@@ -359,6 +413,39 @@ std::string catalog_json(const Catalog& catalog) {
   }
   out += "],\"notes\":";
   detail::json_list(&out, catalog.notes);
+  if (catalog.history) {
+    const HistoryDelta& history = *catalog.history;
+    // `appended` is deliberately absent: a re-publish of an unchanged scan
+    // reproduces the run's original delta, so the published index stays
+    // byte-identical instead of depending on when it was written.
+    out += ",\"history\":{\"file\":" + detail::json_quote(history.file) +
+           ",\"run\":" + std::to_string(history.run);
+    out += ",\"added\":[";
+    for (std::size_t i = 0; i < history.added.size(); ++i) {
+      if (i != 0)
+        out += ",";
+      out += "{\"file\":" + detail::json_quote(history.added[i].file) +
+             ",\"status\":" + detail::json_quote(history.added[i].status) + "}";
+    }
+    out += "],\"removed\":[";
+    for (std::size_t i = 0; i < history.removed.size(); ++i) {
+      if (i != 0)
+        out += ",";
+      out += "{\"file\":" + detail::json_quote(history.removed[i].file) + "}";
+    }
+    out += "],\"changed\":[";
+    for (std::size_t i = 0; i < history.changed.size(); ++i) {
+      if (i != 0)
+        out += ",";
+      const HistoryChange& change = history.changed[i];
+      out += "{\"file\":" + detail::json_quote(change.entry.file) +
+             ",\"from\":" + detail::json_quote(change.from_status) +
+             ",\"to\":" + detail::json_quote(change.to_status) +
+             ",\"from_coverage\":" + detail::json_quote(change.from_coverage) +
+             ",\"to_coverage\":" + detail::json_quote(change.to_coverage) + "}";
+    }
+    out += "],\"unchanged\":" + std::to_string(history.unchanged) + "}";
+  }
   out += "}\n";
   return out;
 }
@@ -383,22 +470,7 @@ std::string catalog_markdown(const Catalog& catalog, std::size_t top) {
          std::to_string(summary.yellow) + " yellow, " + std::to_string(summary.red) + " red (" +
          std::to_string(summary.analyzed) + " analyzed) |\n\n";
 
-  std::vector<const CatalogEntry*> ranked;
-  ranked.reserve(catalog.entries.size());
-  for (const CatalogEntry& entry : catalog.entries)
-    ranked.push_back(&entry);
-  std::stable_sort(ranked.begin(), ranked.end(),
-                   [](const CatalogEntry* left, const CatalogEntry* right) {
-                     const int left_rank = status_rank(left->status);
-                     const int right_rank = status_rank(right->status);
-                     if (left_rank != right_rank)
-                       return left_rank < right_rank;
-                     const double left_coverage = coverage_ratio(*left);
-                     const double right_coverage = coverage_ratio(*right);
-                     if (left_coverage != right_coverage)
-                       return left_coverage > right_coverage;
-                     return left->file < right->file;
-                   });
+  const std::vector<const CatalogEntry*> ranked = ranked_entries(catalog);
 
   const std::size_t shown = std::min(top, ranked.size());
   out += "## Ranked ports\n\n";
@@ -438,6 +510,81 @@ std::string catalog_markdown(const Catalog& catalog, std::size_t top) {
       out += "- " + md_text(note) + "\n";
   }
   return out;
+}
+
+std::string catalog_html(const Catalog& catalog, std::size_t top) {
+  std::string out = "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n";
+  out += "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n";
+  out += "<title>+MC Verified catalog</title>\n<style>\n";
+  out += "body{font:16px/1.5 system-ui,sans-serif;margin:2rem auto;max-width:72rem;padding:0 1rem;"
+         "color:#1b1b1b}\n";
+  out += "table{border-collapse:collapse;width:100%;margin:1rem 0}\n";
+  out += "th,td{border-bottom:1px solid #ddd;padding:.4rem .6rem;text-align:left;"
+         "vertical-align:top}\n";
+  out += "code{font-size:.9em}\n.portable{color:#0a6b2d}.partial{color:#8a5b00}"
+         ".refused{color:#8a1c1c}.unreadable{color:#5a5a5a}\n";
+  out += "</style>\n</head>\n<body>\n<h1>+MC Verified catalog</h1>\n";
+  out += "<p>API-surface report for <code>" + html_text(catalog.directory) +
+         "</code> from +MC Converter (ABI 1).</p>\n";
+  if (!catalog.ok) {
+    out += "<p>The scan failed: " + html_text(catalog.error) + "</p>\n";
+    return out + "</body>\n</html>\n";
+  }
+
+  if (top == 0)
+    top = 1;
+  const Summary summary = summarize(catalog);
+  out += "<table>\n<tr><th>jars</th><td>" + std::to_string(summary.jars) + " (" +
+         std::to_string(summary.portable) + " portable, " + std::to_string(summary.partial) +
+         " partial, " + std::to_string(summary.refused) + " refused, " +
+         std::to_string(summary.unreadable) + " unreadable)</td></tr>\n";
+  out += "<tr><th>scores</th><td>" + std::to_string(summary.green) + " green, " +
+         std::to_string(summary.yellow) + " yellow, " + std::to_string(summary.red) + " red (" +
+         std::to_string(summary.analyzed) + " analyzed)</td></tr>\n</table>\n";
+
+  const std::vector<const CatalogEntry*> ranked = ranked_entries(catalog);
+  const std::size_t shown = std::min(top, ranked.size());
+  out += "<h2>Ranked ports</h2>\n<table>\n<tr><th>#</th><th>Jar</th><th>Plugin</th>"
+         "<th>Status</th><th>Coverage</th><th>Score</th><th>Why</th></tr>\n";
+  for (std::size_t i = 0; i < shown; ++i) {
+    const CatalogEntry& entry = *ranked[i];
+    const bool has_coverage = entry.status == "portable" || entry.status == "partial";
+    out += "<tr><td>" + std::to_string(i + 1) + "</td><td><code>" + html_text(entry.file) +
+           "</code></td><td>";
+    out += entry.name.empty() ? std::string("-")
+                              : html_text(entry.name) + " " + html_text(entry.version);
+    out += "</td><td class=\"" + html_text(entry.status) + "\">" + html_text(entry.status) +
+           "</td><td>";
+    out += has_coverage ? percent_text(entry) : std::string("-");
+    out += "</td><td>";
+    out += entry.has_score ? std::string(score_name(entry.score)) : std::string("-");
+    out += "</td><td>" + html_text(markdown_why(entry)) + "</td></tr>\n";
+  }
+  out += "</table>\n";
+  if (shown < ranked.size()) {
+    out += "<p>Showing the first " + std::to_string(shown) + " of " +
+           std::to_string(ranked.size()) + " entries; <code>--top</code> controls the cap.</p>\n";
+  }
+
+  out += "<h2>What this is not</h2>\n<ul>\n";
+  out += "<li><strong>Not a portability proof.</strong> <code>portable</code> means every "
+         "reference the jar names has a native symbol, not that the plugin has been run "
+         "against this engine.</li>\n";
+  out += "<li><strong>Not a finished port.</strong> Generated handlers start from defaults; "
+         "commands, permissions, scheduling and configuration remain hand work.</li>\n";
+  out += "<li><strong>Coverage is the mapper's table.</strong> A mapped call can still "
+         "behave differently.</li>\n</ul>\n";
+
+  out += "<h2>Notes</h2>\n";
+  if (catalog.notes.empty()) {
+    out += "<p>none</p>\n";
+  } else {
+    out += "<ul>\n";
+    for (const std::string& note : catalog.notes)
+      out += "<li>" + html_text(note) + "</li>\n";
+    out += "</ul>\n";
+  }
+  return out + "</body>\n</html>\n";
 }
 
 } // namespace mc::converter

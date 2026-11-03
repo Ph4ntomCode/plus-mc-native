@@ -1,38 +1,31 @@
 {
   "agent": "Buffy",
-  "current_task": "Phase 6 closure — the 5+ seed-plugin gate and full weather persistence",
-  "status": "Phase 6 is feature-complete with no open items. The seed gate has five plugins (greeter plus caretaker, announcer, homes and kit), each exercising a different ABI surface, and plugin-seeds loads, enables, commands and unloads all five against the real server. Weather persistence now carries the whole state: level.dat's rainTime/thunderTime/raining/thundering plus +MC's own rainLevel/thunderLevel float tags (vanilla ignores unknown tags), so a restart resumes a fade mid-ramp exactly instead of snapping to full strength; a file written before the level tags existed falls back to the flags. The four fields are written on every autosave tick and again before the shutdown flush, so a hard crash loses at most one autosave window. docs/PLAN.md, docs/PHASE3.md, docs/PLUGIN_API.md and src/world/weather.h state that behaviour. Custom content is scheduled separately as Phase 12 (post-1.0, section 9.6), so it is not an open Phase 6 obligation.",
-  "timestamp": "2026-11-04T00:30:00Z",
-  "claim": "Phase 6 complete: five seed plugins pass the gate, and weather (mode, countdowns, ramped levels) survives both a clean restart and a SIGKILL crash, verified end to end",
+  "current_task": "Phase 7 slice 9 — deploy the Verified catalog with run-over-run history and a review signature",
+  "status": "Phase 7 is complete. `catalog --history` keeps an append-only TSV ledger (one row per jar per run) and reports added/removed/changed/unchanged against the previous run; a re-scan whose content digest matches the latest run appends nothing and reproduces that run's original delta, so publishing the same tree twice is byte-identical. `--publish <dir>` writes index.json, verified.md, index.html (a dependency-free static page from the same ranking), history.tsv and SHA256SUMS; a failed scan or an unreadable signing key writes nothing. `--sign-key` signs the exact SHA256SUMS bytes with Ed25519 and ships verified.sig plus verified.pub.pem; `verify-site` checks every hash and, with `--key`, the signature, refusing a sums file that does not cover all four artifacts. docs/PHASE7.md and docs/PLAN.md record the slice and name Phase 8 as next.",
+  "timestamp": "2026-11-04T01:10:00Z",
+  "claim": "Phase 7 slice 9 complete: the Verified catalog deploys as a static site, keeps run-over-run score history, and is signed and independently verifiable",
   "commits": {
-    "04d05ec": "Unload and hot reload one plugin at runtime (Phase 6 slice 21)",
-    "edb1968": "Let a plugin write its own config at runtime (Phase 6 slice 20)",
-    "78fd2e1": "Measure the served world against the vanilla dumps (parity work)",
-    "31066a7": "Add the plugin API's by-name entity lookup (Phase 6 slice 19)"
+    "78262b0": "Close Phase 6 with five seed plugins and persistent weather"
   },
   "files": {
-    "src/world/anvil.h": "LevelWeather now carries the ramped levels and documents the additive tags",
-    "src/world/anvil.cpp": "level_float helper; level_weather reads rainLevel/thunderLevel; the merge writer writes both",
-    "src/server/session.h": "SavedWeather carries the ramped levels",
-    "src/server/session.cpp": "saved_weather copies the levels; restore resumes them clamped, falling back to full strength only for old files",
-    "src/main.cpp": "persist_weather lambda shared by autosave and shutdown; restore passes the persisted levels and logs them",
-    "src/world/weather.h": "persistence limitation replaced with the additive-tags + autosave behaviour",
-    "tests/level_weather_test.cpp": "mid-ramp round trip (0.37/0.52), clear defaults, spawn surviving the merge",
-    "CMakeLists.txt": "level_weather test target and the four seed plugin modules",
-    "examples/caretaker|announcer|homes|kit": "the four new seed plugins and manifests",
-    "tests/plugin_seeds_test.py": "all five seeds load, enable, command and unload",
-    "docs/PLAN.md": "Phase 6 closure paragraph updated for autosave and ramped-level persistence",
-    "docs/PHASE3.md": "weather limitation updated",
-    "docs/PLUGIN_API.md": "world_set_weather persistence semantics updated"
+    "src/converter/publish.h": "history ledger, publish and verify-site interfaces",
+    "src/converter/publish.cpp": "TSV ledger with delta and run cap, Ed25519 signing, SHA256SUMS, publish and verify",
+    "src/converter/catalog.h": "HistoryEntry/Change/Delta and the optional history block on Catalog",
+    "src/converter/catalog.cpp": "shared ranking, catalog_html, history block in the index JSON",
+    "tools/plusmc_convert.cpp": "--history/--publish/--sign-key and the verify-site command",
+    "tests/converter_publish_test.py": "deployment loop, deltas, no-op re-publish, signature, tamper and every refusal",
+    "CMakeLists.txt": "publish.cpp and the converter-publish test",
+    "docs/PHASE7.md": "slice 9 section, Verified evidence, limits and next phase",
+    "docs/PLAN.md": "slice 9 closure and Phase 8 next",
+    "README.md": "converter bullet names the publish/sign/verify surface",
+    "convo/status_Buffy.json": "this record"
   },
   "verified": {
-    "build": "cmake --build build --target plusmc plusmc-level-weather-test -> exit 0, no warnings",
-    "tests": "ctest -R 'level_weather|plugin-seeds|weather' -> 3/3 passed; earlier full closure run also passed plugin-loader, weather-wire and plugin-load (6/6)",
-    "restart": "real client ran /weather thunder 20000, clean SIGINT -> level.dat saved; restart logged 'weather: resumed rain + thunder (19983 rain ticks, 19983 thunder ticks)' and exited 0",
-    "crash": "PLUSMC_AUTOSAVE_SECS=1, /weather thunder 100000, SIGKILL after 2.6 s (4 autosaves) -> restart logged 'levels 0.46/0.46', proving the mid-ramp level survived the crash",
-    "format": "clang-format --dry-run --Werror on all touched C++ files -> exit 0",
-    "todo_scan": "no TODO/FIXME/stub markers in the touched implementation files"
+    "build": "cmake --build build --target plusmc-convert plusmc-mod -> exit 0, no warnings",
+    "test": "python3 tests/converter_publish_test.py -> all 16 checks passed",
+    "ctest": "ctest -R 'converter-' -> 5/5 passed (analyze, map, port, catalog, publish)",
+    "format": "clang-format --dry-run --Werror on all touched C++ -> exit 0"
   },
-  "limits": "None open for Phase 6's scope: the mode, countdowns and ramp persist, written on the autosave tick and at shutdown, so a hard crash loses at most one autosave window. Custom content is not a Phase 6 item; it is scheduled as Phase 12 (post-1.0, section 9.6).",
-  "next": "Commit the Phase 6 closure, then Phase 7 slice 9 (catalog run-over-run history/deployment)."
+  "limits": "Publishing writes a directory; nothing uploads it or keeps a remote mirror in sync. There is no key revocation or trust-on-first-use policy beyond the shipped verified.pub.pem, and no human review verdict: the signature proves CI produced the bytes. The ledger keeps the newest 200 runs.",
+  "next": "Commit slice 9, then Phase 8 (Pumpkin-WASM plugin compatibility)."
 }

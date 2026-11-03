@@ -1171,8 +1171,15 @@ machines. The document carries its own limits — `portable` is an API-surface
 statement, not a portability proof — and both files are written before
 `--fail-under` can fail, so a gated run keeps its artifact. `ctest -R
 converter-catalog` pins the ranking, the cap, deterministic bytes and every
-option refusal. Tracker: `docs/PHASE7.md`. Next is deploying that report and
-its review/history process.
+option refusal. Tracker: `docs/PHASE7.md`. Slice 9 finished the deployment half: `catalog
+--history` appends an append-only ledger (one row per jar per run; a re-scan of
+an unchanged tree adds no run and reproduces the previous delta), `--publish`
+writes `index.json`, `verified.md`, `index.html`, `history.tsv` and
+`SHA256SUMS` as one static site, `--sign-key` signs those sums with Ed25519 and
+`verify-site` checks a published copy with or without the public key.
+`ctest -R converter-publish` pins the run-over-run deltas, the byte-identical
+re-publish, the signature and its tamper failures, and every refusal. Phase 7
+is complete; Phase 8 (Pumpkin-WASM compatibility) is next.
 
 
 **The crowded write path no longer has a global lock.** §8's 118.9 ms at 200

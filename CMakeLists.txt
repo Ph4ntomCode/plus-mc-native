@@ -98,7 +98,8 @@ add_library(plusmc-converter STATIC
   src/converter/jar_scan.cpp
   src/converter/api_map.cpp
   src/converter/porter.cpp
-  src/converter/catalog.cpp)
+  src/converter/catalog.cpp
+  src/converter/publish.cpp)
 target_include_directories(plusmc-converter PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(plusmc-converter PUBLIC plusmc-modapi)
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
@@ -1394,6 +1395,17 @@ if(BUILD_TESTING)
                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/converter_catalog_test.py
                   $<TARGET_FILE:plusmc-convert>)
         set_tests_properties(converter-catalog PROPERTIES LABELS "static")
+      endif()
+      # Phase 7 slice 9: deployment, run-over-run history and the review
+      # signature. Uses the module packer's `keygen` so the site and the mod
+      # format are signed by the same Ed25519 key format.
+      if(TARGET plusmc-convert AND TARGET plusmc-mod)
+        add_test(NAME converter-publish
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/converter_publish_test.py
+                  $<TARGET_FILE:plusmc-convert>
+                  $<TARGET_FILE:plusmc-mod>)
+        set_tests_properties(converter-publish PROPERTIES LABELS "static")
       endif()
       # Login Plugin Request/Response needs no client-config assets.
       add_test(NAME login-plugin

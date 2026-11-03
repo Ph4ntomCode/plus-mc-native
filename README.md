@@ -11,8 +11,9 @@ scale, vanilla fidelity, and plugin compatibility, the way PumpkinMC is in Rust 
 - **Plugins (roadmap order):** own **native C++ plugin API** → **+MC Converter** (analyze /
   score / port Paper-Bukkit plugins, update an existing port and index them; the analyzer,
   mapper, porter and catalog are in the tree as `plusmc-convert analyze` / `map` / `port` /
-  `catalog`, with `--from-port` updates that insert new handlers at a generated marker, and a
-  `--fail-under` coverage gate) →
+  `catalog` / `verify-site`, with `--from-port` updates that insert new handlers at a
+  generated marker, a `--fail-under` coverage gate, and `--publish` + `--sign-key` for a
+  signed, history-tracked Verified site) →
   **embedded-JVM bridge** to run unmodified
   Paper/Spigot/Bukkit `.jar` plugins (PatchBukkit-style) → **Pumpkin WASM plugin**
   compatibility.

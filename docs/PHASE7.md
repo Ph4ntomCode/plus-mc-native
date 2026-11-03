@@ -1,7 +1,8 @@
 # Phase 7 — the +MC Converter
 
-**Status: slices 1–8 landed (analyzer, mapper, porter, catalog, coverage gate, port
-updates, new-handler insertion and the ranked Verified report).** The converter is the
+**Status: slices 1–9 landed (analyzer, mapper, porter, catalog, coverage gate, port
+updates, new-handler insertion, the ranked Verified report, and its signed,
+history-tracked static site).** The converter is the
 second plugin product in
 `docs/PLAN.md` §9.3: analyze a Paper/Bukkit plugin, map what it uses, scaffold a native port,
 publish a compatibility catalog, keep an existing port current without overwriting its
@@ -24,6 +25,8 @@ changed since the scaffold was generated, and can new work be added without touc
 ./build/plusmc-convert catalog plugins/            # index every jar in a directory
 ./build/plusmc-convert catalog plugins/ --out index.json
 ./build/plusmc-convert catalog plugins/ --fail-under 80
+./build/plusmc-convert catalog plugins/ --publish site/ --sign-key catalog.pem
+./build/plusmc-convert verify-site site/ --key catalog.pub.pem
 ```
 
 All four commands share the same bounded archive/class reader. None loads, links or executes
@@ -271,6 +274,41 @@ handlers start from defaults, and coverage measures the mapper's table rather th
 The index remains the machine artifact (`--out`, schema 1, unchanged). Both are written
 before `--fail-under` can fail, so a CI run keeps the report of the build that failed.
 
+### Deployment, history and the review signature (slice 9)
+
+`catalog` can now write the site it publishes, keep a run ledger and sign the result:
+
+```sh
+./build/plusmc-mod keygen --private catalog.pem --public catalog.pub.pem
+./build/plusmc-convert catalog plugins/ --publish site/ --top 100 --sign-key catalog.pem
+./build/plusmc-convert verify-site site/ --key catalog.pub.pem
+```
+
+`--publish <dir>` writes `index.json` (schema 1, unchanged), `verified.md`, `index.html`
+(a dependency-free static page rendered from the same ranking), `history.tsv` and a
+`SHA256SUMS` over all four. Publishing without `--history` keeps the ledger at
+`<dir>/history.tsv`, so a deployed site always carries its own run history; a failed scan
+publishes nothing. `--top` caps the page and the Markdown report together.
+
+`history.tsv` is an append-only ledger with one row per jar per run (`run`, `digest`,
+`directory`, `file`, `status`, `score`, `coverage`, `name`, `version`). A scan whose
+content digest matches the latest run adds no run and rewrites no byte; its delta is
+reproduced from the two preceding runs, so `index.json` does not change just because it was
+published twice. Otherwise the new run records what moved — `added`, `removed` and
+`changed` (status, score, coverage, name or version) — printed as `+ jar`, `- jar` and
+`~ jar  partial -> portable  (0.667 -> 1.000)` and carried in the index JSON under
+`history`. The ledger keeps the newest 200 runs; the published index for each run carries
+the detail the rows only summarize.
+
+`--sign-key <private.pem>` signs the exact `SHA256SUMS` bytes with Ed25519 (the same key
+format `plusmc-mod keygen` makes) and writes `verified.sig` (base64) and
+`verified.pub.pem` beside it. `verify-site <dir>` checks every listed hash; with `--key` it
+also verifies the signature. It refuses a sums file that does not cover all four artifacts,
+a duplicate or non-flat name, and any mismatch, naming the file. Integrity is checked
+without a key too, so an unsigned site is still tamper-evident; the signature is what
+proves authorship. Signing happens before the first write, so an unreadable key leaves the
+previous site untouched.
+
 ## 6. Bounds and refusals
 
 - The archive is read through the package gate's limits: 512 MiB archive, 4096 entries,
@@ -327,12 +365,24 @@ directory, an empty directory, a file path and a missing or repeated `--out`. Th
 pinned separately: a 100% floor fails on the partial entry while still writing the index, 0%
 passes, and an invalid, missing or repeated threshold is a usage error.
 
+`converter-publish` builds the same fixtures and pins the whole deployment loop: the
+artifact set and its sums, run 1 of the ledger, the no-op re-publish (byte-identical files,
+no new run), run 2's `added`/`removed`, run 3's `changed` entry (partial → portable), the
+static page and its `--top` cap, and a signed site that verifies with both the `keygen`
+output and its own published `verified.pub.pem`. It tampers with one artifact (checksum
+failure) and then with an artifact plus its sums entry (signature failure), republishes to
+restore the check, and pins every refusal: missing or repeated options, `--sign-key` without
+`--publish`, a malformed ledger (left byte-identical), an unreadable key (nothing
+published), a missing site, and a failed scan (no directory created).
+
 ## 8. What slices 1–4 do not have (the honest list)
 
-- **The catalog is a local index and a report, not a hosted service.** `catalog` writes one
-  JSON file and one Markdown report from one directory scan. There is no deployment step, no
-  score history, no signatures or revocation, no review process and no crowd-sourced results;
-  publishing the report is a human copying the file to a static host.
+- **Publishing is a directory, not a hosted service.** `--publish` writes a static site and
+  `verify-site` checks a copy, but nothing uploads it, retries a failed upload or keeps a
+  mirror in sync; that is the host's job. There is no key distribution, revocation or
+  trust-on-first-use policy beyond shipping `verified.pub.pem`, and no crowd-sourced or
+  human-reviewed verdict — the signature says CI produced these bytes, not that a person
+  reviewed the port.
 - **`api_version` is declared, not tested.** The field is the jar's own `plugin.yml` value;
   the only native target in the index is ABI 1. A green score does not mean the plugin has
   been run against this engine.
@@ -380,10 +430,8 @@ passes, and an invalid, missing or repeated threshold is a usage error.
 - **The scaffold compiles against the ABI; it is not loaded by a running server in CI.** The
   plugin-loader test covers the host side with the checked-in greeter, not a generated port.
 
-## 9. Next slice
+## 9. Next phase
 
-1. **Hosted Verified catalog:** the index and the ranked top-100 report are complete; what
-   remains is deploying that report (a static host), recording run-over-run score history and
-   a review/signature process. That is the remaining Phase 7 gate, not a converter-core
-   change.
-2. **After Phase 7:** Phase 8 (Pumpkin-WASM compatibility) is the next roadmap phase.
+Phase 7 is complete. Slices 1–9 cover analyze, map, port (including updates that preserve
+hand-written code), catalog, the ranked Verified report, and its signed, history-tracked
+deployment. **Phase 8 (Pumpkin-WASM plugin compatibility)** is the next roadmap phase.

@@ -9,6 +9,9 @@
 // exact-descriptor overload decisions and a `--fail-under` coverage gate to
 // `map` and `catalog`. Slice 8 adds `--report`: the same scan as a ranked,
 // publishable Markdown document (“the Verified list”) with a `--top` cap.
+// Slice 9 makes it deployable: `--history` keeps an append-only run ledger,
+// `--publish` writes the static site and its SHA256SUMS, `--sign-key` signs
+// that list with Ed25519, and `verify-site` checks a published copy.
 // None of them loads, links or executes plugin code.
 
 #include <cstdio>
@@ -22,6 +25,7 @@
 #include "converter/catalog.h"
 #include "converter/jar_scan.h"
 #include "converter/porter.h"
+#include "converter/publish.h"
 
 namespace {
 
@@ -32,7 +36,10 @@ void usage() {
             << "  plusmc-convert port <plugin.jar> --out <directory> [--json] [--from-port]\n"
             << "  plusmc-convert catalog <directory> [--out <index.json>] [--json]\n"
             << "                     [--report <verified.md>] [--top <n>]\n"
-            << "                     [--fail-under <percent>]\n";
+            << "                     [--history <history.tsv>] [--publish <directory>]\n"
+            << "                     [--sign-key <private.pem>]\n"
+            << "                     [--fail-under <percent>]\n"
+            << "  plusmc-convert verify-site <directory> [--key <public.pem>] [--json]\n";
 }
 
 // 101 is outside the valid 0..100 range, so it can mean "not given" without
@@ -182,11 +189,61 @@ bool parse_top(const std::string& text, unsigned* value) {
 // unreadable jars, because their refusal is part of the catalog; a
 // directory-level failure writes nothing.
 bool parse_catalog(int argc, char** argv, std::string* directory, std::filesystem::path* out,
-                   std::filesystem::path* report, bool* json, unsigned* fail_under, unsigned* top) {
+                   std::filesystem::path* report, bool* json, unsigned* fail_under, unsigned* top,
+                   std::filesystem::path* history, std::filesystem::path* publish,
+                   std::filesystem::path* sign_key) {
   for (int i = 2; i < argc; ++i) {
     const std::string argument = argv[i];
     if (argument == "--json") {
       *json = true;
+    } else if (argument == "--history") {
+      if (i + 1 >= argc) {
+        std::cerr << "plusmc-convert: --history needs a file\n";
+        return false;
+      }
+      if (!history->empty()) {
+        std::cerr << "plusmc-convert: --history given more than once\n";
+        return false;
+      }
+      *history = argv[++i];
+    } else if (argument.rfind("--history=", 0) == 0) {
+      if (!history->empty()) {
+        std::cerr << "plusmc-convert: --history given more than once\n";
+        return false;
+      }
+      *history = argument.substr(10);
+    } else if (argument == "--publish") {
+      if (i + 1 >= argc) {
+        std::cerr << "plusmc-convert: --publish needs a directory\n";
+        return false;
+      }
+      if (!publish->empty()) {
+        std::cerr << "plusmc-convert: --publish given more than once\n";
+        return false;
+      }
+      *publish = argv[++i];
+    } else if (argument.rfind("--publish=", 0) == 0) {
+      if (!publish->empty()) {
+        std::cerr << "plusmc-convert: --publish given more than once\n";
+        return false;
+      }
+      *publish = argument.substr(10);
+    } else if (argument == "--sign-key") {
+      if (i + 1 >= argc) {
+        std::cerr << "plusmc-convert: --sign-key needs a file\n";
+        return false;
+      }
+      if (!sign_key->empty()) {
+        std::cerr << "plusmc-convert: --sign-key given more than once\n";
+        return false;
+      }
+      *sign_key = argv[++i];
+    } else if (argument.rfind("--sign-key=", 0) == 0) {
+      if (!sign_key->empty()) {
+        std::cerr << "plusmc-convert: --sign-key given more than once\n";
+        return false;
+      }
+      *sign_key = argument.substr(11);
     } else if (argument == "--report") {
       if (i + 1 >= argc) {
         std::cerr << "plusmc-convert: --report needs a file\n";
@@ -268,12 +325,60 @@ bool parse_catalog(int argc, char** argv, std::string* directory, std::filesyste
     usage();
     return false;
   }
-  if (report->empty() && *top != 0) {
-    std::cerr << "plusmc-convert: --top needs --report\n";
+  if (report->empty() && publish->empty() && *top != 0) {
+    std::cerr << "plusmc-convert: --top needs --report or --publish\n";
     return false;
   }
-  if (!report->empty() && *top == 0)
+  if ((!report->empty() || !publish->empty()) && *top == 0)
     *top = mc::converter::kDefaultCatalogReportTop;
+  // A signature without a site would have nothing to sign; refusing is
+  // clearer than silently ignoring the key.
+  if (!sign_key->empty() && publish->empty()) {
+    std::cerr << "plusmc-convert: --sign-key needs --publish\n";
+    return false;
+  }
+  return true;
+}
+
+bool parse_verify(int argc, char** argv, std::string* directory, std::filesystem::path* key,
+                  bool* json) {
+  for (int i = 2; i < argc; ++i) {
+    const std::string argument = argv[i];
+    if (argument == "--json") {
+      *json = true;
+    } else if (argument == "--key") {
+      if (i + 1 >= argc) {
+        std::cerr << "plusmc-convert: --key needs a public key file\n";
+        return false;
+      }
+      if (!key->empty()) {
+        std::cerr << "plusmc-convert: --key given more than once\n";
+        return false;
+      }
+      *key = argv[++i];
+    } else if (argument.rfind("--key=", 0) == 0) {
+      if (!key->empty()) {
+        std::cerr << "plusmc-convert: --key given more than once\n";
+        return false;
+      }
+      *key = argument.substr(6);
+    } else if (argument == "--help" || argument == "-h") {
+      usage();
+      return false;
+    } else if (!argument.empty() && argument.front() == '-') {
+      std::cerr << "plusmc-convert: unknown option " << argument << "\n";
+      return false;
+    } else if (directory->empty()) {
+      *directory = argument;
+    } else {
+      std::cerr << "plusmc-convert: this command takes one directory\n";
+      return false;
+    }
+  }
+  if (directory->empty()) {
+    usage();
+    return false;
+  }
   return true;
 }
 
@@ -309,21 +414,56 @@ int main(int argc, char** argv) {
     return 2;
   }
   const std::string command = argv[1];
-  if (command != "analyze" && command != "map" && command != "port" && command != "catalog") {
+  if (command != "analyze" && command != "map" && command != "port" && command != "catalog" &&
+      command != "verify-site") {
     usage();
     return 2;
+  }
+
+  if (command == "verify-site") {
+    std::string directory;
+    std::filesystem::path key;
+    bool json = false;
+    if (!parse_verify(argc, argv, &directory, &key, &json))
+      return 2;
+    const mc::converter::VerifyReport verified = mc::converter::verify_site(directory, key);
+    std::cout << (json ? mc::converter::verify_report_json(verified)
+                       : mc::converter::verify_report_text(verified));
+    if (!verified.ok) {
+      std::cerr << "plusmc-convert: " << verified.error << "\n";
+      return 1;
+    }
+    return 0;
   }
 
   if (command == "catalog") {
     std::string directory;
     std::filesystem::path out;
     std::filesystem::path report;
+    std::filesystem::path history;
+    std::filesystem::path publish;
+    std::filesystem::path sign_key;
     bool json = false;
     unsigned fail_under = kNoThreshold;
     unsigned top = 0;
-    if (!parse_catalog(argc, argv, &directory, &out, &report, &json, &fail_under, &top))
+    if (!parse_catalog(argc, argv, &directory, &out, &report, &json, &fail_under, &top, &history,
+                       &publish, &sign_key))
       return 2;
-    const mc::converter::Catalog catalog = mc::converter::build_catalog(directory);
+    mc::converter::Catalog catalog = mc::converter::build_catalog(directory);
+    // A publish without an explicit ledger keeps one beside the site, so a
+    // deployed catalog always carries its own run history.
+    if (catalog.ok) {
+      const std::filesystem::path ledger =
+          history.empty() && !publish.empty() ? publish / "history.tsv" : history;
+      if (!ledger.empty()) {
+        mc::converter::HistoryDelta delta = mc::converter::append_history(ledger, catalog);
+        if (!delta.ok) {
+          std::cerr << "plusmc-convert: " << delta.error << "\n";
+          return 1;
+        }
+        catalog.history = std::move(delta);
+      }
+    }
     const std::string json_text = mc::converter::catalog_json(catalog);
     // The index is the machine artifact; the report is the one a human
     // publishes. Both are written before the coverage gate can fail, so CI can
@@ -333,7 +473,28 @@ int main(int argc, char** argv) {
     if (!report.empty() && catalog.ok &&
         !write_text(report, mc::converter::catalog_markdown(catalog, top)))
       return 1;
-    std::cout << (json ? json_text : mc::converter::catalog_text(catalog));
+    std::string published;
+    if (!publish.empty()) {
+      if (!catalog.ok) {
+        std::cerr << "plusmc-convert: " << catalog.error << "\n";
+        return 1;
+      }
+      const mc::converter::SiteReport site =
+          mc::converter::publish_site(publish, catalog, top, sign_key);
+      if (!site.ok) {
+        std::cerr << "plusmc-convert: " << site.error << "\n";
+        return 1;
+      }
+      published = mc::converter::site_report_text(site);
+    }
+    if (json) {
+      std::cout << json_text;
+    } else {
+      std::cout << mc::converter::catalog_text(catalog);
+      if (catalog.history)
+        std::cout << mc::converter::history_text(*catalog.history);
+      std::cout << published;
+    }
     if (!catalog.ok) {
       std::cerr << "plusmc-convert: " << catalog.error << "\n";
       return 1;
