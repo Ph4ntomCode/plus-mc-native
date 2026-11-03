@@ -134,6 +134,22 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
   target_compile_options(plusmc-wasm PRIVATE -Wall -Wextra)
 endif()
 
+# Phase 8 slice 3: the component adapter. A separate library and executable
+# while the slice-2 runtime owns the `plusmc-wasm` driver's command set, so the
+# two slices land without editing one tool source.
+#   ./build/plusmc-wasm-adapt plugin.wasm [--json] [--require-mapped]
+add_library(plusmc-wasm-adapter STATIC src/wasm/component.cpp)
+target_link_libraries(plusmc-wasm-adapter PUBLIC plusmc-wasm-core)
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+  target_compile_options(plusmc-wasm-adapter PRIVATE -Wall -Wextra)
+endif()
+
+add_executable(plusmc-wasm-adapt tools/plusmc_wasm_adapt.cpp)
+target_link_libraries(plusmc-wasm-adapt PRIVATE plusmc-wasm-adapter)
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+  target_compile_options(plusmc-wasm-adapt PRIVATE -Wall -Wextra)
+endif()
+
 # ---------------------------------------------------------------------------
 # Tool: biome map — render the worldgen biome stage over a large area (needs
 # the engine, so it is defined after the core library above)
@@ -1449,6 +1465,17 @@ if(BUILD_TESTING)
                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/wasm_runtime_test.py
                   $<TARGET_FILE:plusmc-wasm>)
         set_tests_properties(wasm-runtime PROPERTIES LABELS "static")
+      endif()
+      # Phase 8 slice 3: the component adapter. Reads the component layer's
+      # imports/exports and maps them onto the pinned pumpkin:plugin@0.2.0
+      # table; it executes nothing.
+      if(TARGET plusmc-wasm-adapt)
+        add_test(NAME wasm-component
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/wasm_component_test.py
+                  $<TARGET_FILE:plusmc-wasm>
+                  $<TARGET_FILE:plusmc-wasm-adapt>)
+        set_tests_properties(wasm-component PROPERTIES LABELS "static")
       endif()
       # ...and the interpreter's numeric and stateful core, which the lifecycle
       # walk touches only lightly: `br_table`, `select`, an `if` with a result,

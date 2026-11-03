@@ -798,7 +798,6 @@ bool parse_core_module(const std::uint8_t* data, std::size_t size, ModuleInfo* m
 bool parse_component(const std::uint8_t* data, std::size_t size, ModuleInfo* module,
                      std::string* error) {
   Reader reader(data + 8, size - 8);
-  bool seen[13] = {};
   while (reader.remaining() != 0) {
     if (module->sections.size() >= kMaxSections) {
       *error = "more than " + std::to_string(kMaxSections) + " sections";
@@ -814,17 +813,17 @@ bool parse_component(const std::uint8_t* data, std::size_t size, ModuleInfo* mod
       *error = "unknown component section id " + std::to_string(id);
       return false;
     }
-    if (id != kSectionCustom && seen[id]) {
-      *error = "component section " + std::to_string(id) + " appears more than once";
-      return false;
-    }
-    seen[id] = true;
+    // Component sections are definitions, not a core module's singleton
+    // section table: the spec allows any order and repeated ids (several core
+    // modules, several import or export sections). Only the bounds and the
+    // header are shared with a core module, so there is no order or duplicate
+    // check here; slice 3's adapter reads what the sections contain.
     module->sections.push_back(SectionRef{id, length});
     reader.advance(length);
   }
   module->notes.push_back(
-      "a component uses the component-model layer; this build inspects the header and section "
-      "table only");
+      "a component uses the component-model layer; `inspect` checks the header and section "
+      "table only, and `plusmc-wasm-adapt` reads its imports and exports");
   return true;
 }
 
