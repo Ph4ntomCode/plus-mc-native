@@ -14,7 +14,8 @@ whose UTF-8 string parameter is read from the module's memory and reaches
 runs the lift's post-return function; checks 20-22 drive the real v0.2 async
 lifecycle (`init-plugin`, async `on-load`/`on-unload`, `task.return`, and
 `resource.drop`) through success, an error result, and a missing
-`task.return`.
+`task.return`; checks 23-25 pin a non-function function import, a duplicate
+instance member, and a string `task.return` without module memory.
 
 usage: wasm_component_run_test.py <plusmc-wasm>
 """
@@ -780,6 +781,96 @@ def pumpkin_v02_component(error_text=None, call_task_return=True):
     )
 
 
+def pumpkin_v02_no_memory_component():
+    """A v0.2 lifecycle whose task.return carries a string without memory."""
+    resource_type = b"\x3f\x7f\x00"
+    async_func = (
+        b"\x43"
+        + vec([name("context") + b"\x69" + uleb(0)])
+        + b"\x00"
+        + b"\x6a\x00\x01\x73"
+    )
+    init_func = b"\x40\x00\x01\x00"
+    core = module(
+        [
+            section(
+                1,
+                vec(
+                    [
+                        core_functype((I32, I32, I32), ()),
+                        core_functype((I32,), ()),
+                        core_functype((), ()),
+                    ]
+                ),
+            ),
+            section(
+                2,
+                vec([name("$root") + name("[task-return]on-load") + b"\x00" + uleb(0)]),
+            ),
+            section(3, vec([uleb(2), uleb(1), uleb(1)])),
+            section(
+                7,
+                vec(
+                    [
+                        name("init-plugin") + b"\x00" + uleb(1),
+                        name("on-load") + b"\x00" + uleb(2),
+                        name("on-unload") + b"\x00" + uleb(3),
+                    ]
+                ),
+            ),
+            section(
+                10,
+                vec(
+                    [
+                        body(b"\x0b"),
+                        body(b"\x41\x00\x41\x00\x41\x00\x10\x00\x0b"),
+                        body(b"\x41\x00\x41\x00\x41\x00\x10\x00\x0b"),
+                    ]
+                ),
+            ),
+        ]
+    )
+    task_return = b"\x09" + b"\x00" + b"\x6a\x00\x01\x73" + vec([])
+    root_inline = core_inline([("[task-return]on-load", 0)])
+    instantiate = core_instantiate(0, [("$root", 0)])
+    return component(
+        type_section([resource_type, async_func, init_func]),
+        section(1, core),
+        section(8, vec([task_return])),
+        core_instance_section([root_inline, instantiate]),
+        section(
+            6,
+            vec(
+                [
+                    core_alias(1, "on-load"),
+                    core_alias(1, "on-unload"),
+                    core_alias(1, "init-plugin"),
+                ]
+            ),
+        ),
+        section(
+            8,
+            vec(
+                [
+                    canon_lift(1, 1, [b"\x06"]),
+                    canon_lift(2, 1, [b"\x06"]),
+                    canon_lift(3, 2),
+                ]
+            ),
+        ),
+        section(
+            11,
+            vec(
+                [
+                    component_export("on-load", index=0),
+                    component_export("on-unload", index=1),
+                    component_export("init-plugin", index=2),
+                ]
+            ),
+        ),
+    )
+
+
 def main():
     if len(sys.argv) != 2:
         raise SystemExit("usage: wasm_component_run_test.py <plusmc-wasm>")
@@ -1018,7 +1109,36 @@ def main():
         )
         print("ok 22 a missing task.return is refused")
 
-    print("all 22 component-run check groups passed")
+        # 23. A function import must name a function type, not an instance.
+        bad_import = fixture(
+            "function-import-type",
+            component(
+                type_section([instance_type([])]),
+                section(10, vec([b"\x00" + name("bad") + b"\x01" + uleb(0)])),
+            ),
+        )
+        expect_error(run(cli, ["run", bad_import], expect=1), "not a function type")
+        print("ok 23 a function import naming a non-function type is refused")
+
+        # 24. An instance type may not export the same member twice.
+        duplicate_member = fixture(
+            "duplicate-instance-member",
+            component(
+                type_section([comp_func(), instance_type([("dup", 0), ("dup", 0)])]),
+            ),
+        )
+        expect_error(run(cli, ["run", duplicate_member], expect=1), "more than once")
+        print("ok 24 a duplicate instance member is refused")
+
+        # 25. A string task.return needs module memory to read the result area.
+        no_memory = fixture("v02-no-memory", pumpkin_v02_no_memory_component())
+        expect_error(
+            run(cli, ["run", no_memory], expect=1),
+            "task.return carries a string result but the module has no memory",
+        )
+        print("ok 25 a string task.return without memory is refused")
+
+    print("all 25 component-run check groups passed")
 
 
 if __name__ == "__main__":

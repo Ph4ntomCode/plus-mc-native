@@ -471,9 +471,11 @@ bool read_types(Cursor* section, Shape* shape, std::string* error) {
         std::uint32_t type_index = 0;
         if (!section->uleb(&type_index) || type_index >= shape->types.size())
           return fail(error, "instance export " + name + " names an undeclared type");
-        if (shape->types[type_index].instance || shape->types[type_index].resource)
+        if (shape->types[type_index].instance || shape->types[type_index].resource ||
+            shape->types[type_index].enum_type)
           return fail(error, "instance export " + name + " is not a function type");
-        type.members[name] = type_index;
+        if (!type.members.emplace(name, type_index).second)
+          return fail(error, "instance type exports " + name + " more than once");
       }
     } else {
       return fail(error, "a component type of kind " + hex_byte(kind) +
@@ -502,6 +504,10 @@ bool read_imports(Cursor* section, Shape* shape, std::string* error) {
       std::uint32_t type_index = 0;
       if (!section->uleb(&type_index) || type_index >= shape->types.size())
         return fail(error, "import " + name + " names an undeclared function type");
+      if (shape->types[type_index].instance || shape->types[type_index].resource ||
+          shape->types[type_index].enum_type)
+        return fail(error, "import " + name + " names component type " +
+                               std::to_string(type_index) + ", which is not a function type");
       CompFuncEntry entry;
       entry.kind = CompFuncEntry::Kind::Import;
       entry.type_index = type_index;
@@ -575,6 +581,12 @@ bool read_aliases(Cursor* section, Shape* shape, std::string* error) {
       const auto found = type.members.find(member);
       if (found == type.members.end())
         return fail(error, "aliases " + member + ", which " + source.name + " does not export");
+      if (found->second >= shape->types.size())
+        return fail(error, "aliases " + member + ", whose type is not declared");
+      const CompType& member_type = shape->types[found->second];
+      if (member_type.instance || member_type.resource || member_type.enum_type)
+        return fail(error, "aliases " + member + " from " + source.name +
+                               ", which is not a function");
       CompFuncEntry entry;
       entry.kind = CompFuncEntry::Kind::Alias;
       entry.instance = instance;
@@ -1422,6 +1434,8 @@ bool link_shape(const Shape& shape, const CoreModuleInfo& module, std::vector<Ex
             lowered.task_result.result != CompValue::ResultString) {
           return fail(error, "task.return is not carrying result<_, string>");
         }
+        if (!module.has_memory)
+          return fail(error, "task.return carries a string result but the module has no memory");
         signature = "(i32,i32,i32)->()";
         host_name = "task_return";
       } else {

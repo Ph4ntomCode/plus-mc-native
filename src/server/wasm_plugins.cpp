@@ -193,6 +193,15 @@ public:
     mc::log::info("wasm: [", name_, "] ", text);
   }
 
+  void log_level(std::int32_t level, std::string_view text) override {
+    if (level >= 4)
+      mc::log::error("wasm: [", name_, "] ", text);
+    else if (level == 3)
+      mc::log::warn("wasm: [", name_, "] ", text);
+    else
+      mc::log::info("wasm: [", name_, "] ", text);
+  }
+
   void message(std::string_view text) override {
     if (context_player_.empty()) {
       const int sent = plugin_broadcast_message(std::string(text));

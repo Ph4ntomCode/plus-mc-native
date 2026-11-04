@@ -245,7 +245,9 @@ order at shutdown.
   4096-byte names. A length claim larger than the bytes remaining is refused before any
   allocation.
 - Invalid UTF-8 and NUL bytes in names are refused; duplicate exports and unknown import
-  or export kinds are refused.
+  or export kinds are refused. The component reader also refuses a function import or
+  alias that names a non-function type, a duplicate instance member, and a string
+  `task.return` without module memory.
 - A manifest with no `+mc-wasm.toml`, a missing key, a duplicate key, a non-`1` api and an
   escaping module path are refused; nothing is written or created.
 - `--require-hostable` exits 1 for `blocked`, `component` and `unreadable`, so a CI gate
