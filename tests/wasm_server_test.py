@@ -12,8 +12,8 @@ The runtime's CLI host lives for one report. This test boots a real server with
     module, and `broadcast` goes through the player registry (zero recipients
     is still a successful call);
   * shutdown: `pmc_wasm_disable` runs and the package is reported unloaded;
-  * a component package is refused with a named reason instead of stopping the
-    server;
+  * a linked v0.2 component package runs `init-plugin`, async `on-load` and
+    async `on-unload` without stopping the server;
   * a `--wasm-plugins` path that is not a directory fails configuration.
 
 The modules are assembled in Python — no toolchain and no checked-in binaries.
@@ -31,6 +31,9 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from wasm_component_run_test import pumpkin_v02_component  # noqa: E402
 
 TIMEOUT = 40
 MAGIC = b"\x00asm"
@@ -240,11 +243,11 @@ def main():
         assert "wasm: unloaded serverprobe" in final, final[-2000:]
         print("PASS load, live host and shutdown")
 
-        # A component is a mapped/blocked component, not a core module: the
-        # server must name it, count it, and keep starting.
+        # A v0.2 component is linked and run through the same persistent host:
+        # init-plugin and async on-load at startup, async on-unload at shutdown.
         component_dir = plugins / "pumpkin"
         component_dir.mkdir()
-        component_dir.joinpath("pumpkin.wasm").write_bytes(MAGIC + COMPONENT_VERSION)
+        component_dir.joinpath("pumpkin.wasm").write_bytes(pumpkin_v02_component())
         component_dir.joinpath("+mc-wasm.toml").write_text(
             'name = "pumpkin"\nversion = "0.2.0"\napi = 1\nmodule = "pumpkin.wasm"\n',
             encoding="utf-8",
@@ -253,11 +256,16 @@ def main():
         proc2, log_handle = start(binary, plugins, config, log2)
         try:
             text2 = wait_for(log2, proc2, "listening on")
-            assert "wasm: pumpkin is a component" in text2, text2[-2000:]
+            assert "wasm: loaded pumpkin 0.2.0 (component)" in text2, text2[-2000:]
+            assert "wasm: [pumpkin] init" in text2, text2[-2000:]
+            assert "wasm: [pumpkin] loaded" in text2, text2[-2000:]
             assert "wasm: loaded serverprobe" in text2, text2[-2000:]
         finally:
             assert stop(proc2, log_handle) == 0
-        print("PASS a component is refused without stopping the server")
+        final2 = read(log2)
+        assert "wasm: [pumpkin] unload" in final2, final2[-2000:]
+        assert "wasm: unloaded pumpkin" in final2, final2[-2000:]
+        print("PASS a v0.2 component loads and unloads")
 
         # A typo must not silently run with none of the packages.
         missing = root / "missing"

@@ -40,6 +40,7 @@ const std::vector<HostFunctionRef>& host_surface() {
       {"config_set", "(i32,i32,i32,i32)->(i32)"},
       {"entity_find", "(i32,i32)->(i32)"},
       {"log", "(i32,i32)->()"},
+      {"log_level", "(i32,i32,i32)->()"},
       {"player_count", "()->(i32)"},
       {"player_message", "(i32,i32)->()"},
       {"reply", "(i32,i32)->()"},

@@ -123,24 +123,29 @@ private:
   std::size_t pos_ = 0;
 };
 
-// A component-level value type: the primitives this host flattens, plus string.
-enum class CompValue { I32, I64, F32, F64, String };
+// A component-level value type: the primitives this host flattens, plus string,
+// an owned/borrowed resource handle, and Pumpkin v0.2's `result<_, string>`.
+enum class CompValue { I32, I64, F32, F64, String, Handle, ResultString };
 
 struct CompSignature {
   std::vector<CompValue> params;
   bool has_result = false;
   CompValue result = CompValue::I32;
+  bool async = false;
 };
 
 // A component type definition. Only function and instance types are hosted;
 // an instance type records the function members its import promises.
 struct CompType {
   bool instance = false;
+  bool enum_type = false;
+  bool resource = false;
   CompSignature func;
   std::map<std::string, std::uint32_t> members;
 };
 
 struct CanonOptions {
+  bool async = false;
   bool has_memory = false;
   std::uint32_t memory = 0;
   bool has_realloc = false;
@@ -159,9 +164,14 @@ struct CompFuncEntry {
 };
 
 struct CoreFuncEntry {
+  // A core function is either an alias of the module's export, a canon lower,
+  // or one of the two canonical built-ins the v0.2 lifecycle uses.
+  enum class Kind { Lower, ResourceDrop, TaskReturn } kind = Kind::Lower;
   bool alias = false;
   std::uint32_t component_func = 0;
   CanonOptions options;
+  std::uint32_t type_index = 0;
+  CompSignature task_result;
   std::uint32_t instance = 0;
   std::string name;
 };
@@ -249,7 +259,8 @@ bool read_extern_name(Cursor* cursor, std::string* out, std::string* error) {
   return true;
 }
 
-bool read_value_type(Cursor* cursor, CompValue* out, std::string* error) {
+bool read_value_type(Cursor* cursor, const std::vector<CompType>& types, CompValue* out,
+                     std::string* error) {
   std::uint8_t byte = 0;
   if (!cursor->byte(&byte))
     return fail(error, "a value type is truncated");
@@ -279,8 +290,61 @@ bool read_value_type(Cursor* cursor, CompValue* out, std::string* error) {
   default:
     break;
   }
-  if (byte < 0x40)
-    return fail(error, "a type-index value type is not hosted");
+  if (byte == 0x69 || byte == 0x68) { // own / borrow
+    std::uint32_t type_index = 0;
+    if (!cursor->uleb(&type_index) || type_index >= types.size())
+      return fail(error, "a resource handle names an undeclared type");
+    if (!types[type_index].resource)
+      return fail(error, "a resource handle names component type " + std::to_string(type_index) +
+                             ", which is not a resource");
+    *out = CompValue::Handle;
+    return true;
+  }
+  if (byte == 0x6a) { // result
+    std::uint8_t has_ok = 0;
+    if (!cursor->byte(&has_ok))
+      return fail(error, "a result type is truncated");
+    if (has_ok == 0x01) {
+      CompValue ignored = CompValue::I32;
+      if (!read_value_type(cursor, types, &ignored, error))
+        return false;
+      return fail(error, "a result with an ok type is not hosted; Pumpkin v0.2 uses "
+                         "result<_, string>");
+    }
+    if (has_ok != 0x00)
+      return fail(error, "a result type has an unknown ok flag");
+    std::uint8_t has_error = 0;
+    if (!cursor->byte(&has_error))
+      return fail(error, "a result type is truncated");
+    if (has_error == 0x01) {
+      CompValue error_type = CompValue::I32;
+      if (!read_value_type(cursor, types, &error_type, error))
+        return false;
+      if (error_type != CompValue::String)
+        return fail(error, "a result error type other than string is not hosted");
+      *out = CompValue::ResultString;
+      return true;
+    }
+    if (has_error != 0x00)
+      return fail(error, "a result type has an unknown error flag");
+    return fail(error, "a result with neither an ok nor an error type is not hosted");
+  }
+  if (byte < 0x40) {
+    const std::uint32_t type_index = byte;
+    if (type_index >= types.size())
+      return fail(error,
+                  "a value type names undeclared component type " + std::to_string(type_index));
+    if (types[type_index].resource) {
+      *out = CompValue::Handle;
+      return true;
+    }
+    if (!types[type_index].enum_type)
+      return fail(error, "a value type names component type " + std::to_string(type_index) +
+                             ", which is not an enum or resource; only those are hosted");
+    // An enum's canonical representation is its i32 discriminant.
+    *out = CompValue::I32;
+    return true;
+  }
   return fail(error, "value type " + hex_byte(byte) + " is not hosted");
 }
 
@@ -292,7 +356,8 @@ bool read_label(Cursor* cursor, std::string* error) {
 }
 
 // The caller has already consumed the `0x40` function-type opcode.
-bool read_component_signature(Cursor* cursor, CompSignature* out, std::string* error) {
+bool read_component_signature(Cursor* cursor, const std::vector<CompType>& types,
+                              CompSignature* out, std::string* error) {
   std::uint32_t params = 0;
   if (!cursor->uleb(&params))
     return fail(error, "a component function type has no parameter count");
@@ -303,7 +368,7 @@ bool read_component_signature(Cursor* cursor, CompSignature* out, std::string* e
     if (!read_label(cursor, error))
       return false;
     CompValue value = CompValue::I32;
-    if (!read_value_type(cursor, &value, error))
+    if (!read_value_type(cursor, types, &value, error))
       return false;
     out->params.push_back(value);
   }
@@ -311,7 +376,7 @@ bool read_component_signature(Cursor* cursor, CompSignature* out, std::string* e
   if (!cursor->byte(&results))
     return fail(error, "a component function type has no result encoding");
   if (results == 0x00) {
-    if (!read_value_type(cursor, &out->result, error))
+    if (!read_value_type(cursor, types, &out->result, error))
       return false;
     out->has_result = true;
     return true;
@@ -328,7 +393,7 @@ bool read_component_signature(Cursor* cursor, CompSignature* out, std::string* e
   if (count == 1) {
     if (!read_label(cursor, error))
       return false;
-    if (!read_value_type(cursor, &out->result, error))
+    if (!read_value_type(cursor, types, &out->result, error))
       return false;
     out->has_result = true;
   }
@@ -347,8 +412,39 @@ bool read_types(Cursor* section, Shape* shape, std::string* error) {
       return fail(error, "a component type is truncated");
     CompType type;
     if (kind == 0x40) {
-      if (!read_component_signature(section, &type.func, error))
+      if (!read_component_signature(section, shape->types, &type.func, error))
         return false;
+    } else if (kind == 0x43) { // async func
+      if (!read_component_signature(section, shape->types, &type.func, error))
+        return false;
+      type.func.async = true;
+    } else if (kind == 0x3f) { // resource(rep i32, dtor?)
+      type.resource = true;
+      std::uint8_t representation = 0;
+      std::uint8_t destructor = 0;
+      if (!section->byte(&representation) || representation != 0x7f)
+        return fail(error, "a resource type has a non-i32 representation");
+      if (!section->byte(&destructor))
+        return fail(error, "a resource type has no destructor flag");
+      if (destructor == 0x01) {
+        std::uint32_t function = 0;
+        if (!section->uleb(&function))
+          return fail(error, "a resource destructor is truncated");
+      } else if (destructor != 0x00) {
+        return fail(error, "a resource type has an unknown destructor flag");
+      }
+    } else if (kind == 0x6d) {
+      type.enum_type = true;
+      std::uint32_t variants = 0;
+      if (!section->uleb(&variants))
+        return fail(error, "an enum type is truncated");
+      if (variants == 0 || variants > kMaxTypes)
+        return fail(error, "an enum type declares " + std::to_string(variants) + " variants");
+      for (std::uint32_t v = 0; v < variants; ++v) {
+        std::string label;
+        if (!section->name(&label))
+          return fail(error, "an enum variant label runs past the type section");
+      }
     } else if (kind == 0x42) {
       type.instance = true;
       std::uint32_t declarations = 0;
@@ -375,8 +471,8 @@ bool read_types(Cursor* section, Shape* shape, std::string* error) {
         std::uint32_t type_index = 0;
         if (!section->uleb(&type_index) || type_index >= shape->types.size())
           return fail(error, "instance export " + name + " names an undeclared type");
-        if (shape->types[type_index].instance)
-          return fail(error, "instance export " + name + " names an instance type");
+        if (shape->types[type_index].instance || shape->types[type_index].resource)
+          return fail(error, "instance export " + name + " is not a function type");
         type.members[name] = type_index;
       }
     } else {
@@ -533,7 +629,8 @@ bool read_canon_options(Cursor* section, CanonOptions* out, std::string* error) 
       break;
     }
     case 0x06:
-      return fail(error, "the async canonical option is not hosted");
+      out->async = true;
+      break;
     case 0x07:
       return fail(error, "the callback canonical option is not hosted");
     default:
@@ -551,11 +648,15 @@ bool read_canon(Cursor* section, Shape* shape, std::string* error) {
     return fail(error, "the canon section declares " + std::to_string(count) + " entries");
   for (std::uint32_t i = 0; i < count; ++i) {
     std::uint8_t kind = 0;
-    std::uint8_t reserved = 0;
-    if (!section->byte(&kind) || !section->byte(&reserved))
+    if (!section->byte(&kind))
       return fail(error, "a canon entry is truncated");
-    if (reserved != 0x00)
-      return fail(error, "a canon entry has an unknown sort byte " + std::to_string(reserved));
+    if (kind == 0x00 || kind == 0x01) {
+      std::uint8_t reserved = 0;
+      if (!section->byte(&reserved))
+        return fail(error, "a canon entry is truncated");
+      if (reserved != 0x00)
+        return fail(error, "a canon entry has an unknown sort byte " + std::to_string(reserved));
+    }
     if (kind == 0x00) {
       std::uint32_t core_function = 0;
       std::uint32_t type_index = 0;
@@ -566,6 +667,8 @@ bool read_canon(Cursor* section, Shape* shape, std::string* error) {
       }
       if (type_index >= shape->types.size())
         return fail(error, "a canon lift names an undeclared type");
+      if (shape->types[type_index].func.async != options.async)
+        return fail(error, "the async option on a lift requires an async function type");
       CompFuncEntry entry;
       entry.kind = CompFuncEntry::Kind::Lift;
       entry.core_index = core_function;
@@ -582,6 +685,9 @@ bool read_canon(Cursor* section, Shape* shape, std::string* error) {
       if (function >= shape->funcs.size())
         return fail(error, "canon lower names component function " + std::to_string(function) +
                                ", which is not defined");
+      if (options.async)
+        return fail(error, "an async canon lower is not hosted; Pumpkin v0.2 imports are "
+                           "synchronous in this slice");
       if (options.has_realloc)
         return fail(error, "a canon lower carries a realloc option; a string result needs "
                            "cabi_realloc and post-return, which this build does not host");
@@ -592,9 +698,45 @@ bool read_canon(Cursor* section, Shape* shape, std::string* error) {
       entry.options = options;
       shape->core_funcs.push_back(std::move(entry));
       ++shape->lowers;
+    } else if (kind == 0x03) { // resource.drop
+      std::uint32_t type_index = 0;
+      if (!section->uleb(&type_index) || type_index >= shape->types.size() ||
+          !shape->types[type_index].resource) {
+        return fail(error, "canon resource.drop names an undeclared resource type");
+      }
+      CoreFuncEntry entry;
+      entry.kind = CoreFuncEntry::Kind::ResourceDrop;
+      entry.type_index = type_index;
+      shape->core_funcs.push_back(std::move(entry));
+    } else if (kind == 0x09) { // task.return
+      std::uint8_t has_result = 0;
+      if (!section->byte(&has_result))
+        return fail(error, "task.return has no result encoding");
+      CompSignature result;
+      if (has_result == 0x00) {
+        if (!read_value_type(section, shape->types, &result.result, error))
+          return false;
+        result.has_result = true;
+      } else if (has_result == 0x01) {
+        std::uint8_t none = 0;
+        if (!section->byte(&none) || none != 0x00)
+          return fail(error, "task.return's empty result is malformed");
+      } else {
+        return fail(error, "task.return has an unknown result encoding");
+      }
+      CanonOptions options;
+      if (!read_canon_options(section, &options, error))
+        return false;
+      if (!result.has_result || result.result != CompValue::ResultString)
+        return fail(error, "task.return must carry result<_, string> in the hosted lifecycle");
+      CoreFuncEntry entry;
+      entry.kind = CoreFuncEntry::Kind::TaskReturn;
+      entry.task_result = result;
+      entry.options = options;
+      shape->core_funcs.push_back(std::move(entry));
     } else {
       return fail(error, "canon opcode " + std::to_string(kind) +
-                             " (resource or async built-in) is not hosted");
+                             " is not hosted (lift, lower, resource.drop and task.return are)");
     }
   }
   return true;
@@ -827,12 +969,31 @@ struct CoreImportInfo {
 
 struct CoreModuleInfo {
   std::vector<CoreImportInfo> imports;
+  std::vector<CoreSignature> types;
+  std::vector<std::uint32_t> defined_types;
   std::map<std::string, std::uint32_t> functions;
   bool has_memory = false;
   std::uint32_t defined_functions = 0;
 
   std::uint32_t function_count() const {
     return static_cast<std::uint32_t>(imports.size()) + defined_functions;
+  }
+
+  // The declared signature of a function in the module's index space, imports
+  // first. The linker uses this to check that a lift names a core function with
+  // the canonical shape it is about to call.
+  bool signature_of(std::uint32_t index, CoreSignature* out) const {
+    if (index < imports.size()) {
+      *out = imports[index].signature;
+      return true;
+    }
+    const std::uint32_t defined = index - static_cast<std::uint32_t>(imports.size());
+    if (defined >= defined_types.size())
+      return false;
+    if (defined_types[defined] >= types.size())
+      return false;
+    *out = types[defined_types[defined]];
+    return true;
   }
 };
 
@@ -954,6 +1115,12 @@ bool read_core_module(const std::vector<std::uint8_t>& bytes, CoreModuleInfo* in
       if (!section.uleb(&count))
         return fail(error, "the nested module's function section is truncated");
       info->defined_functions = count;
+      for (std::uint32_t i = 0; i < count; ++i) {
+        std::uint32_t type_index = 0;
+        if (!section.uleb(&type_index) || type_index >= types.size())
+          return fail(error, "a nested module function names an undeclared type");
+        info->defined_types.push_back(type_index);
+      }
       break;
     }
     case 5: { // memory
@@ -999,6 +1166,7 @@ bool read_core_module(const std::vector<std::uint8_t>& bytes, CoreModuleInfo* in
     }
   }
   info->has_memory = memory_section;
+  info->types = std::move(types);
   return true;
 }
 
@@ -1022,12 +1190,25 @@ bool flatten_signature(const CompSignature& signature, CoreSignature* out, std::
       out->params.push_back(0x7f);
       out->params.push_back(0x7f);
       break;
+    case CompValue::Handle:
+      // An owned or borrowed resource is a handle-table index.
+      out->params.push_back(0x7f);
+      break;
+    case CompValue::ResultString:
+      return fail(error, "a result value is carried by task.return, not a synchronous "
+                         "canonical parameter");
     }
   }
   if (signature.has_result) {
-    if (signature.result == CompValue::String)
-      return fail(error, "a string result needs cabi_realloc and post-return, which this build "
-                         "does not host");
+    if (signature.result == CompValue::String) {
+      // A lifted string result is one i32: a pointer to a (pointer, length)
+      // return area in memory 0. The host reads the pair and calls post-return.
+      out->has_result = true;
+      out->result = 0x7f;
+      return true;
+    }
+    if (signature.result == CompValue::ResultString)
+      return fail(error, "a result<_, string> is carried by task.return, not a synchronous lift");
     out->has_result = true;
     switch (signature.result) {
     case CompValue::I32:
@@ -1042,11 +1223,23 @@ bool flatten_signature(const CompSignature& signature, CoreSignature* out, std::
     case CompValue::F64:
       out->result = 0x7c;
       break;
+    case CompValue::Handle:
+      out->result = 0x7f;
+      break;
     case CompValue::String:
+    case CompValue::ResultString:
       break;
     }
   }
   return true;
+}
+
+// The core signature of an async lift is its flattened parameters and no core
+// result: the value comes back through task.return.
+bool flatten_async_params(const CompSignature& signature, CoreSignature* out, std::string* error) {
+  CompSignature params_only = signature;
+  params_only.has_result = false;
+  return flatten_signature(params_only, out, error);
 }
 
 bool signature_matches(const CoreSignature& left, const CoreSignature& right) {
@@ -1110,8 +1303,11 @@ bool pumpkin_binding(const std::string& interface_name, const std::string& membe
       adapter = "world_is_thundering";
   }
   std::string expected;
-  if (member->signature == std::string("func() -> u32") ||
-      member->signature == std::string("func() -> bool")) {
+  if (adapter == "log_level") {
+    // level: level flattens to i32; message: string to (ptr, len).
+    expected = "(i32,i32,i32)->()";
+  } else if (member->signature == std::string("func() -> u32") ||
+             member->signature == std::string("func() -> bool")) {
     expected = "()->(i32)";
   } else if (member->signature == std::string("func() -> u64")) {
     expected = "()->(i64)";
@@ -1174,6 +1370,12 @@ bool link_shape(const Shape& shape, const CoreModuleInfo& module, std::vector<Ex
         return fail(error, "the module imports " + import.module + "/" + import.name +
                                ", which the host does not provide");
       signature = direct;
+    } else if (import.module == "pumpkin:plugin/logging" && import.name == "log") {
+      // Pumpkin's logging interface is the one v0.2 host import this slice
+      // carries directly: `log(level, message)`. The component-level instance
+      // import is not needed to instantiate a module that only calls it.
+      signature = "(i32,i32,i32)->()";
+      host_name = "pumpkin_log";
     } else {
       if (!has_module_instance)
         return fail(error, "the module imports " + import.module + "/" + import.name +
@@ -1211,122 +1413,295 @@ bool link_shape(const Shape& shape, const CoreModuleInfo& module, std::vector<Ex
       const CoreFuncEntry& lowered = shape.core_funcs[exported->index];
       if (lowered.alias)
         return fail(error, import.module + "/" + import.name +
-                               " is bound to a core alias, not a canon lower");
-      if (lowered.component_func >= shape.funcs.size())
-        return fail(error, "canon lower names an undefined component function");
-      const CompFuncEntry& target = shape.funcs[lowered.component_func];
-      if (target.kind != CompFuncEntry::Kind::Alias)
-        return fail(error, import.module + "/" + import.name +
-                               " is bound to a canon lower of an import that is not an instance "
-                               "member alias");
-      if (target.instance >= shape.instances.size())
-        return fail(error, "the lowered function aliases an undefined component instance");
-      const CompInstanceEntry& source = shape.instances[target.instance];
-      if (target.type_index >= shape.types.size())
-        return fail(error, "the lowered function has no type");
-      const CompSignature& component_signature = shape.types[target.type_index].func;
-      CoreSignature flattened;
-      if (!flatten_signature(component_signature, &flattened, error))
-        return false;
-      if (!signature_matches(flattened, import.signature)) {
-        return fail(error, target.member + " flattens to " + core_signature_text(flattened) +
-                               " but " + import.module + "/" + import.name + " is imported as " +
-                               core_signature_text(import.signature));
-      }
-      const bool has_string = [&component_signature] {
-        for (const CompValue value : component_signature.params) {
-          if (value == CompValue::String)
-            return true;
+                               " is bound to a core alias, not a canonical definition");
+      if (lowered.kind == CoreFuncEntry::Kind::ResourceDrop) {
+        signature = "(i32)->()";
+        host_name = "resource_drop";
+      } else if (lowered.kind == CoreFuncEntry::Kind::TaskReturn) {
+        if (!lowered.task_result.has_result ||
+            lowered.task_result.result != CompValue::ResultString) {
+          return fail(error, "task.return is not carrying result<_, string>");
         }
-        return false;
-      }();
-      if (has_string && !lowered.options.has_memory)
-        return fail(error, "the component lowers " + target.member +
-                               ", which takes a string, without a memory canonical option");
-      if (lowered.options.has_memory && lowered.options.memory != 0)
-        return fail(error, "the component lowers " + target.member + " against core memory " +
-                               std::to_string(lowered.options.memory) +
-                               "; only the module's memory 0 is hosted");
-      if (lowered.options.has_memory && !module.has_memory)
-        return fail(error, "the component lowers " + target.member +
-                               " with a memory option but "
-                               "the module has no memory");
-      if (source.name == kHostNamespace) {
-        if (!known_host_function(target.member))
-          return fail(error, "the component lowers " + target.member +
-                                 ", which the host does not provide");
-        const char* host = host_signature(target.member);
-        if (host == nullptr)
-          return fail(error, "the component lowers " + target.member +
-                                 ", which the host does not provide");
-        signature = host;
-        host_name = target.member;
+        signature = "(i32,i32,i32)->()";
+        host_name = "task_return";
       } else {
-        std::string host;
-        if (!pumpkin_binding(source.name, target.member, flattened, &host, &signature, error))
+        if (lowered.component_func >= shape.funcs.size())
+          return fail(error, "canon lower names an undefined component function");
+        const CompFuncEntry& target = shape.funcs[lowered.component_func];
+        if (target.kind != CompFuncEntry::Kind::Alias)
+          return fail(error, import.module + "/" + import.name +
+                                 " is bound to a canon lower of an import that is not an "
+                                 "instance member alias");
+        if (target.instance >= shape.instances.size())
+          return fail(error, "the lowered function aliases an undefined component instance");
+        const CompInstanceEntry& source = shape.instances[target.instance];
+        if (target.type_index >= shape.types.size())
+          return fail(error, "the lowered function has no type");
+        const CompSignature& component_signature = shape.types[target.type_index].func;
+        CoreSignature flattened;
+        if (!flatten_signature(component_signature, &flattened, error))
           return false;
-        host_name = std::move(host);
+        if (component_signature.has_result && component_signature.result == CompValue::String) {
+          return fail(error, target.member +
+                                 " returns a string; a lowered string result needs the host to "
+                                 "call cabi_realloc, which this build does not host");
+        }
+        if (!signature_matches(flattened, import.signature)) {
+          return fail(error, target.member + " flattens to " + core_signature_text(flattened) +
+                                 " but " + import.module + "/" + import.name + " is imported as " +
+                                 core_signature_text(import.signature));
+        }
+        const bool has_string = [&component_signature] {
+          for (const CompValue value : component_signature.params) {
+            if (value == CompValue::String)
+              return true;
+          }
+          return false;
+        }();
+        if (has_string && !lowered.options.has_memory)
+          return fail(error, "the component lowers " + target.member +
+                                 ", which takes a string, without a memory canonical option");
+        if (lowered.options.has_memory && lowered.options.memory != 0)
+          return fail(error, "the component lowers " + target.member + " against core memory " +
+                                 std::to_string(lowered.options.memory) +
+                                 "; only the module's memory 0 is hosted");
+        if (lowered.options.has_memory && !module.has_memory)
+          return fail(error, "the component lowers " + target.member +
+                                 " with a memory option but "
+                                 "the module has no memory");
+        if (source.name == kHostNamespace) {
+          if (!known_host_function(target.member))
+            return fail(error, "the component lowers " + target.member +
+                                   ", which the host does not provide");
+          const char* host = host_signature(target.member);
+          if (host == nullptr)
+            return fail(error, "the component lowers " + target.member +
+                                   ", which the host does not provide");
+          signature = host;
+          host_name = target.member;
+        } else {
+          std::string host;
+          if (!pumpkin_binding(source.name, target.member, flattened, &host, &signature, error))
+            return false;
+          host_name = std::move(host);
+        }
       }
     }
     bindings->push_back({import.module, import.name, host_name, signature});
   }
 
+  std::vector<ExportCall> found;
   for (const CompExportEntry& export_entry : shape.exports) {
-    if (export_entry.name != "on-load" && export_entry.name != "on-enable" &&
-        export_entry.name != "on-disable") {
+    const std::string& name = export_entry.name;
+    if (name != "init-plugin" && name != "on-load" && name != "on-enable" && name != "on-disable" &&
+        name != "on-unload") {
       continue;
     }
     if (export_entry.core || export_entry.sort != 0x01) {
-      return fail(error, "the component exports " + export_entry.name + " (" +
-                             sort_name(export_entry) + "), not a function");
+      return fail(error, "the component exports " + name + " (" + sort_name(export_entry) +
+                             "), not a function");
     }
     if (export_entry.index >= shape.funcs.size())
-      return fail(error, "the component exports " + export_entry.name + " as function " +
+      return fail(error, "the component exports " + name + " as function " +
                              std::to_string(export_entry.index) +
                              ", which does not name a lifted function: it defines " +
                              std::to_string(shape.funcs.size()) + " function(s)");
     const CompFuncEntry& function = shape.funcs[export_entry.index];
     if (function.kind != CompFuncEntry::Kind::Lift)
-      return fail(error, "the component exports " + export_entry.name +
-                             " as a function that is not a canon lift");
+      return fail(error,
+                  "the component exports " + name + " as a function that is not a canon lift");
     if (function.type_index >= shape.types.size())
-      return fail(error, "the component exports " + export_entry.name + " with no type");
-    if (!shape.types[function.type_index].func.params.empty())
-      return fail(error, "the component exports " + export_entry.name +
-                             " with parameters; the lifecycle is called with none");
+      return fail(error, "the component exports " + name + " with no type");
+    const CompSignature& signature = shape.types[function.type_index].func;
     const CanonOptions& options = function.options;
+    const bool v02_lifecycle = (name == "on-load" || name == "on-unload") &&
+                               signature.params.size() == 1 &&
+                               signature.params[0] == CompValue::Handle && signature.has_result &&
+                               signature.result == CompValue::ResultString;
+    if (!v02_lifecycle && !signature.params.empty()) {
+      return fail(error, "the component exports " + name +
+                             " with parameters; only Pumpkin v0.2's owned context handle is "
+                             "hosted");
+    }
+    if (v02_lifecycle && (!signature.async || !options.async)) {
+      return fail(error, "the v0.2 lifecycle export " + name +
+                             " must be an async lift of an async function type");
+    }
+    if (!v02_lifecycle && (signature.async || options.async)) {
+      return fail(error, "the async lifecycle export " + name +
+                             " does not carry the v0.2 context/result<_, string> shape");
+    }
+    if (name == "init-plugin" && signature.has_result) {
+      return fail(error, "init-plugin must not return a value");
+    }
+    const bool string_result =
+        !v02_lifecycle && signature.has_result && signature.result == CompValue::String;
+    if (string_result && !module.has_memory) {
+      return fail(error, "the lifecycle lift for " + name +
+                             " returns a string but the module has no memory");
+    }
     if (options.has_memory && (options.memory != 0 || !module.has_memory)) {
-      return fail(error, "the lifecycle lift for " + export_entry.name + " names memory " +
+      return fail(error, "the lifecycle lift for " + name + " names memory " +
                              std::to_string(options.memory) +
                              "; the hosted shape binds the module's memory 0");
     }
     if (options.has_realloc && options.realloc >= module.function_count()) {
-      return fail(error, "the lifecycle lift for " + export_entry.name +
-                             " names realloc function " + std::to_string(options.realloc) +
+      return fail(error, "the lifecycle lift for " + name + " names realloc function " +
+                             std::to_string(options.realloc) +
                              ", which the module does not define");
     }
     if (options.has_post_return && options.post_return >= module.function_count()) {
-      return fail(error, "the lifecycle lift for " + export_entry.name +
-                             " names post-return function " + std::to_string(options.post_return) +
+      return fail(error, "the lifecycle lift for " + name + " names post-return function " +
+                             std::to_string(options.post_return) +
                              ", which the module does not define");
     }
     std::uint32_t core_function = 0;
     if (!resolve_lift(shape, module, module_instance, function.core_index, &core_function, error))
       return false;
-    calls->push_back({export_entry.name, core_function});
+    CoreSignature actual;
+    if (!module.signature_of(core_function, &actual)) {
+      return fail(error, "the lifecycle lift for " + name + " names core function " +
+                             std::to_string(core_function) + ", which has no declared signature");
+    }
+    if (!v02_lifecycle && !actual.params.empty()) {
+      return fail(error, "the lifecycle entry " + name +
+                             " takes parameters; this ABI calls "
+                             "it with none");
+    }
+    CoreSignature expected;
+    ExportCall call;
+    call.name = name;
+    call.function_index = core_function;
+    if (v02_lifecycle) {
+      if (!flatten_async_params(signature, &expected, error))
+        return false;
+      call.async = true;
+      call.takes_handle = true;
+    } else if (string_result) {
+      // The core function returns one i32: the (pointer, length) return area.
+      expected.has_result = true;
+      expected.result = 0x7f;
+      call.string_result = true;
+      call.has_post_return = options.has_post_return;
+      call.post_return = options.post_return;
+    } else {
+      // The original +MC lifecycle lifts do not require a core result; the
+      // machine reads an empty stack as zero. Accept either that shape or an
+      // explicit i32, while init-plugin is always ()->().
+      expected.has_result = false;
+      call.no_result = name == "init-plugin";
+    }
+    bool matches = signature_matches(actual, expected);
+    if (!v02_lifecycle && !string_result && name != "init-plugin") {
+      CoreSignature explicit_zero;
+      explicit_zero.has_result = true;
+      explicit_zero.result = 0x7f;
+      matches = matches || signature_matches(actual, explicit_zero);
+    }
+    if (!matches) {
+      return fail(error, "the lifecycle lift for " + name + " expects core signature " +
+                             core_signature_text(expected) + " but the module exports " +
+                             core_signature_text(actual));
+    }
+    found.push_back(std::move(call));
   }
 
-  bool loads = false;
-  for (const ExportCall& call : *calls) {
-    if (call.name == "on-load")
-      loads = true;
-  }
-  if (!loads)
+  const auto find = [&found](const std::string& name) -> const ExportCall* {
+    for (const ExportCall& call : found) {
+      if (call.name == name)
+        return &call;
+    }
+    return nullptr;
+  };
+  const ExportCall* load = find("on-load");
+  if (load == nullptr)
     return fail(error, "the component does not export on-load");
+  if (load->async) {
+    const ExportCall* init = find("init-plugin");
+    const ExportCall* unload = find("on-unload");
+    if (init == nullptr)
+      return fail(error, "the v0.2 component does not export init-plugin");
+    if (unload == nullptr)
+      return fail(error, "the v0.2 component does not export on-unload");
+    calls->push_back(*init);
+    calls->push_back(*load);
+    calls->push_back(*unload);
+  } else {
+    if (const ExportCall* init = find("init-plugin"))
+      calls->push_back(*init);
+    calls->push_back(*load);
+    if (const ExportCall* enable = find("on-enable"))
+      calls->push_back(*enable);
+    if (const ExportCall* disable = find("on-disable"))
+      calls->push_back(*disable);
+  }
   return true;
 }
 
 } // namespace
+
+bool prepare_component(const std::filesystem::path& path, PreparedComponent* out,
+                       std::string* error) {
+  const PackageReport gate = inspect_wasm(path);
+  out->file = gate.module.file;
+  out->sha256 = gate.module.sha256;
+  out->size = gate.module.size;
+  out->bytes.clear();
+  out->calls.clear();
+  out->bindings.clear();
+  if (!gate.ok) {
+    *error = gate.error;
+    return false;
+  }
+  if (gate.status != "component") {
+    *error = "the module is not a component";
+    return false;
+  }
+
+  std::vector<std::uint8_t> bytes;
+  if (!read_file(gate.module.file, &bytes, error))
+    return false;
+
+  Shape shape;
+  if (!read_shape(bytes, &shape, error))
+    return false;
+
+  if (shape.nested_components > 0) {
+    *error = "the component nests " + std::to_string(shape.nested_components) +
+             " component(s); the hosted subset is one flat component";
+    return false;
+  }
+  if (shape.instance_defs > 0) {
+    *error = "the component defines " + std::to_string(shape.instance_defs) +
+             " component instance(s); only core linking is hosted";
+    return false;
+  }
+  if (shape.starts > 0) {
+    *error = "the component has a start definition; the hosted subset drives the "
+             "lifecycle exports only";
+    return false;
+  }
+  if (shape.values > 0) {
+    *error = "the component defines " + std::to_string(shape.values) +
+             " value(s); value definitions are not hosted";
+    return false;
+  }
+  if (shape.modules.size() != 1) {
+    *error = "the component holds " + std::to_string(shape.modules.size()) +
+             " core module(s); the hosted subset runs exactly one";
+    return false;
+  }
+
+  CoreModuleInfo module;
+  if (!read_core_module(shape.modules.front(), &module, error))
+    return false;
+
+  if (!link_shape(shape, module, &out->calls, &out->bindings, error))
+    return false;
+
+  out->bytes = std::move(shape.modules.front());
+  return true;
+}
 
 RunReport run_component(const std::filesystem::path& path, const Limits& limits, Host& host) {
   const auto started = std::chrono::steady_clock::now();
@@ -1343,77 +1718,22 @@ RunReport run_component(const std::filesystem::path& path, const Limits& limits,
     }
   } timer{started, &report};
 
-  const PackageReport gate = inspect_wasm(path);
-  report.file = gate.module.file;
-  report.sha256 = gate.module.sha256;
-  report.size = gate.module.size;
-  report.kind = "component";
-  if (!gate.ok) {
-    report.error = gate.error;
-    return report;
-  }
-  if (gate.status != "component") {
-    report.error = "the module is not a component";
-    return report;
-  }
-
-  std::vector<std::uint8_t> bytes;
+  PreparedComponent prepared;
   std::string error;
-  if (!read_file(gate.module.file, &bytes, &error)) {
+  if (!prepare_component(path, &prepared, &error)) {
+    report.file = prepared.file;
+    report.sha256 = prepared.sha256;
+    report.size = prepared.size;
+    report.kind = "component";
     report.error = error;
     return report;
   }
 
-  Shape shape;
-  if (!read_shape(bytes, &shape, &error)) {
-    report.error = error;
-    return report;
-  }
-
-  if (shape.nested_components > 0) {
-    report.error = "the component nests " + std::to_string(shape.nested_components) +
-                   " component(s); the hosted subset is one flat component";
-    return report;
-  }
-  if (shape.instance_defs > 0) {
-    report.error = "the component defines " + std::to_string(shape.instance_defs) +
-                   " component instance(s); only core linking is hosted";
-    return report;
-  }
-  if (shape.starts > 0) {
-    report.error = "the component has a start definition; the hosted subset drives the "
-                   "lifecycle exports only";
-    return report;
-  }
-  if (shape.values > 0) {
-    report.error = "the component defines " + std::to_string(shape.values) +
-                   " value(s); value definitions are not hosted";
-    return report;
-  }
-  if (shape.modules.size() != 1) {
-    report.error = "the component holds " + std::to_string(shape.modules.size()) +
-                   " core module(s); the hosted subset runs exactly one";
-    return report;
-  }
-
-  CoreModuleInfo module;
-  if (!read_core_module(shape.modules.front(), &module, &error)) {
-    report.error = error;
-    return report;
-  }
-
-  std::vector<ExportCall> calls;
-  std::vector<CoreImportBinding> bindings;
-  if (!link_shape(shape, module, &calls, &bindings, &error)) {
-    report.error = error;
-    return report;
-  }
-
-  report =
-      run_core_in_memory(shape.modules.front(), gate.module.file, calls, limits, host, bindings);
-  report.file = gate.module.file;
-  report.sha256 = gate.module.sha256;
-  report.size = gate.module.size;
+  report = run_core_in_memory(prepared.bytes, prepared.file, prepared.calls, limits, host,
+                              prepared.bindings);
+  report.file = prepared.file;
+  report.sha256 = prepared.sha256;
+  report.size = prepared.size;
   report.kind = "component";
   return report;
 }

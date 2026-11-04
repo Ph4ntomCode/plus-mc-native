@@ -36,6 +36,11 @@ class Host {
 public:
   virtual ~Host() = default;
   virtual void log(std::string_view text) = 0;
+  // Pumpkin's `logging.log(level, message)`. Hosts without severity channels
+  // keep working through the default, which drops the level.
+  virtual void log_level(std::int32_t /*level*/, std::string_view text) {
+    log(text);
+  }
   // `reply`, `player_message` and `broadcast` all arrive here; a server host
   // routes them, the CLI prints them.
   virtual void message(std::string_view text) = 0;
@@ -102,6 +107,9 @@ struct RunReport {
   std::int32_t disable_result = 0;
   std::vector<std::string> log;
   std::vector<std::string> messages;
+  // A lifted string result, in lifecycle call order. A string parameter to a
+  // lower is one-way; this is the return direction.
+  std::vector<std::string> returns;
   // "name=value" for every numeric host call a component or module made, in
   // call order. A component's lifecycle exports are zero-argument, so this is
   // how a test observes calls whose results it does not return.
@@ -115,6 +123,20 @@ struct RunReport {
 struct ExportCall {
   std::string name;
   std::uint32_t function_index = 0;
+  // Pumpkin v0.2's lifecycle is an async export taking an owned `context`
+  // handle. `async` means the core function returns no value and must call
+  // `task.return`; `takes_handle` supplies the one i32 handle argument.
+  bool async = false;
+  bool takes_handle = false;
+  // `init-plugin` is called for its effects and has no result to check.
+  bool no_result = false;
+  // A lifted UTF-8 string result. The core function returns one i32: a pointer
+  // to a (pointer, length) return area in memory 0. The host copies the string
+  // out and, when `has_post_return` is set, calls the module's post-return
+  // function with that pointer.
+  bool string_result = false;
+  bool has_post_return = false;
+  std::uint32_t post_return = 0;
 };
 
 // One core-module import a component's `canon lower` produced. `module` and
@@ -146,10 +168,12 @@ RunReport run_module(const std::filesystem::path& path, const Limits& limits, Ho
 // as a server's own lifecycle runs. Memory, globals and the parsed module stay
 // alive between calls, so `enable` can act on state `load` created. The server
 // owns one of these per plugin; `run_module` is the one-shot form of the same
-// machine. `create` returns nullptr with `*error` on a gate, parse or
-// instantiation refusal. `start` calls load(1) then enable; `stop` calls
-// disable once. Each call gets a fresh `limits.max_millis` window; the step,
-// memory, depth and host-byte budgets are cumulative for the instance's life.
+// machine. `create` hosts a core module; `create_component` hosts the linked
+// v0.2 component shape. Both return nullptr with `*error` on a gate, parse or
+// instantiation refusal. `start` runs the module's load/enable calls (or the
+// component's `init-plugin` then `on-load`); `stop` runs disable/on-unload
+// once. Each call gets a fresh `limits.max_millis` window; the step, memory,
+// depth and host-byte budgets are cumulative for the instance's life.
 class Instance {
 public:
   ~Instance();
@@ -160,6 +184,11 @@ public:
 
   static std::unique_ptr<Instance> create(const std::filesystem::path& path, const Limits& limits,
                                           Host& host, std::string* error);
+  // The component form of `create`: the package must link through the hosted
+  // canon-lift shape, including Pumpkin v0.2's async lifecycle when present.
+  static std::unique_ptr<Instance> create_component(const std::filesystem::path& path,
+                                                    const Limits& limits, Host& host,
+                                                    std::string* error);
   bool start(std::string* error);
   bool stop(std::string* error);
   const RunReport& report() const;

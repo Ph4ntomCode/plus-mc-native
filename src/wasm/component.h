@@ -69,7 +69,7 @@ struct PinnedInterfaceRef {
 // the adapter reports what the host can back, and the linker lowers exactly
 // those members.
 inline constexpr PinnedMemberRef kLoggingMembers[] = {
-    {"log", "func(level: level, message: string)", "", false},
+    {"log", "func(level: level, message: string)", "log_level", false},
     {"log-tracing", "func(event: list<u8>)", "", false},
 };
 

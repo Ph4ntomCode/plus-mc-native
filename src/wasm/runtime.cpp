@@ -24,6 +24,8 @@
 
 #include "wasm/runtime.h"
 
+#include "wasm/component_run.h"
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -286,9 +288,13 @@ enum class HostId {
   ConfigSet,
   EntityFind,
   Log,
+  LogLevel,
   PlayerCount,
   PlayerMessage,
+  PumpkinLog,
   Reply,
+  ResourceDrop,
+  TaskReturn,
   WorldGetBlock,
   WorldIsRaining,
   WorldIsThundering,
@@ -304,9 +310,17 @@ bool host_id(const std::string& name, HostId* out) {
       {"config_set", HostId::ConfigSet},
       {"entity_find", HostId::EntityFind},
       {"log", HostId::Log},
+      {"log_level", HostId::LogLevel},
       {"player_count", HostId::PlayerCount},
       {"player_message", HostId::PlayerMessage},
+      // Internal component bindings: `pumpkin_log` carries the WIT
+      // `log(level, message)` shape, and the two canonical built-ins are bound
+      // only when the component linker produced them, never as direct
+      // `plusmc:host` imports.
+      {"pumpkin_log", HostId::PumpkinLog},
       {"reply", HostId::Reply},
+      {"resource_drop", HostId::ResourceDrop},
+      {"task_return", HostId::TaskReturn},
       {"world_get_block", HostId::WorldGetBlock},
       // Component-only adapters: the pinned table maps both weather
       // predicates to `world_weather`, and the linker derives the bool here.
@@ -327,6 +341,15 @@ struct HostImport {
   HostId id = HostId::Log;
   std::string name;
   std::uint32_t type_index = 0;
+};
+
+// The result an async export hands back through `task.return`. Pumpkin v0.2
+// returns `result<_, string>`, so the machine keeps the error text (if any)
+// for the caller to report after the core function returns.
+struct TaskResult {
+  bool called = false;
+  bool ok = true;
+  std::string error;
 };
 
 struct GlobalDef {
@@ -1343,11 +1366,12 @@ public:
       call_lifecycle(module_.start, false);
   }
 
-  std::int32_t call_lifecycle(std::uint32_t function_index, bool with_argument) {
+  std::int32_t call_lifecycle(std::uint32_t function_index, bool with_argument,
+                              std::uint32_t argument = 1) {
     stack_.clear();
     frames_.clear();
     if (with_argument)
-      stack_.push_back(make_i32(1));
+      stack_.push_back(make_i32(argument));
     call_index(function_index);
     try {
       execute();
@@ -1363,7 +1387,53 @@ public:
     return result;
   }
 
+  // `init-plugin` is synchronous, takes nothing and has no result.
+  void call_void(std::uint32_t function_index) {
+    stack_.clear();
+    frames_.clear();
+    call_index(function_index);
+    try {
+      execute();
+    } catch (...) {
+      report_->steps += steps_;
+      throw;
+    }
+    report_->steps += steps_;
+    stack_.clear();
+  }
+
+  // A stackful async lift: the core function takes the flattened parameters,
+  // returns no core result, and must call `task.return` before its last thread
+  // exits. The caller only supports the synchronous-completion case, which is
+  // what a Pumpkin on-load/on-unload with no awaited host call produces.
+  bool call_async(std::uint32_t function_index, bool with_handle, std::string* error) {
+    stack_.clear();
+    frames_.clear();
+    task_ = TaskResult{};
+    if (with_handle)
+      stack_.push_back(make_i32(1));
+    call_index(function_index);
+    try {
+      execute();
+    } catch (...) {
+      report_->steps += steps_;
+      throw;
+    }
+    report_->steps += steps_;
+    if (!task_.called) {
+      *error = "the async export returned without calling task.return";
+      return false;
+    }
+    if (!task_.ok) {
+      *error = task_.error;
+      return false;
+    }
+    return true;
+  }
+
 private:
+  TaskResult task_;
+
   void check_clock() {
     if (std::chrono::steady_clock::now() >= deadline_)
       budget("wall-clock budget exhausted (" + std::to_string(limits_.max_millis) + " ms)");
@@ -1402,6 +1472,22 @@ private:
     return std::string(reinterpret_cast<const char*>(bytes), length);
   }
 
+public:
+  // A lifted string result: the core function returns a pointer to a
+  // (pointer, length) pair in memory 0. `memory_at` bounds-checks the pair and
+  // `host_string` bounds-checks and charges the bytes it names.
+  std::string lift_string(std::uint32_t return_pointer) {
+    const std::uint8_t* pair = memory_at(return_pointer, 8);
+    const std::uint32_t pointer =
+        static_cast<std::uint32_t>(pair[0]) | (static_cast<std::uint32_t>(pair[1]) << 8) |
+        (static_cast<std::uint32_t>(pair[2]) << 16) | (static_cast<std::uint32_t>(pair[3]) << 24);
+    const std::uint32_t length =
+        static_cast<std::uint32_t>(pair[4]) | (static_cast<std::uint32_t>(pair[5]) << 8) |
+        (static_cast<std::uint32_t>(pair[6]) << 16) | (static_cast<std::uint32_t>(pair[7]) << 24);
+    return host_string(pointer, length);
+  }
+
+private:
   void record(std::vector<std::string>* lines, const std::string& prefix, const std::string& text) {
     if (lines->size() >= kMaxReportedLines)
       return;
@@ -1485,12 +1571,31 @@ private:
       host_.log(text);
       return;
     }
+    case HostId::LogLevel: {
+      const std::int32_t level = static_cast<std::int32_t>(arguments[0]);
+      const std::string text = host_string(arguments[1], arguments[2]);
+      record(&report_->log, "log: ", text);
+      record_host_call("log_level", level);
+      host_.log_level(level, text);
+      return;
+    }
     case HostId::Reply:
     case HostId::PlayerMessage:
     case HostId::Broadcast: {
       const std::string text = host_string(arguments[0], arguments[1]);
       record(&report_->messages, "", text);
       host_.message(text);
+      return;
+    }
+    case HostId::PumpkinLog: {
+      // Pumpkin's `log(level, message)`: the level is metadata the server
+      // prefix can carry, the message is the UTF-8 pair. Record the level too,
+      // so a report can observe the severity the component passed.
+      const std::int32_t level = static_cast<std::int32_t>(arguments[0]);
+      const std::string text = host_string(arguments[1], arguments[2]);
+      record(&report_->log, "log: ", text);
+      record_host_call("log_level", level);
+      host_.log_level(level, text);
       return;
     }
     case HostId::PlayerCount: {
@@ -1568,6 +1673,20 @@ private:
       push_i32(static_cast<std::uint32_t>(host_.config_set(key, value)));
       return;
     }
+    case HostId::TaskReturn: {
+      if (task_.called)
+        trap("task.return was called twice by one async export");
+      if (arguments[0] != 0 && arguments[0] != 1)
+        trap("task.return carries an invalid result discriminant");
+      task_.called = true;
+      task_.ok = arguments[0] == 0;
+      if (!task_.ok)
+        task_.error = host_string(arguments[1], arguments[2]);
+      return;
+    }
+    case HostId::ResourceDrop:
+      // The host owns the context handle; dropping it only ends the borrow.
+      return;
     }
   }
 
@@ -3042,8 +3161,71 @@ struct Instance::Impl {
   Host* host = nullptr;
   RunReport report;
   std::unique_ptr<Machine> machine;
+  // Component lifecycle calls, split at the point a server starts and stops.
+  std::vector<ExportCall> start_calls;
+  std::vector<ExportCall> stop_calls;
   bool started = false;
   bool stopped = false;
+
+  void note_call(const std::string& name, std::int32_t result) {
+    if (name == "on-load" || name == "pmc_wasm_load") {
+      report.load_result = result;
+      report.ran_load = true;
+    } else if (name == "on-enable" || name == "pmc_wasm_enable") {
+      report.enable_result = result;
+      report.ran_enable = true;
+    } else if (name == "on-unload" || name == "on-disable" || name == "pmc_wasm_disable") {
+      report.disable_result = result;
+      report.ran_disable = true;
+    }
+  }
+
+  bool call_export(const ExportCall& call, std::string* error) {
+    const auto deadline = std::chrono::steady_clock::now() +
+                          std::chrono::milliseconds(static_cast<std::int64_t>(limits.max_millis));
+    machine->set_deadline(deadline);
+    try {
+      if (call.name == "init-plugin") {
+        machine->call_void(call.function_index);
+        return true;
+      }
+      if (call.async) {
+        std::string async_error;
+        if (!machine->call_async(call.function_index, call.takes_handle, &async_error)) {
+          *error = call.name + " returned error: " + async_error;
+          report.error = report.file + ": " + *error;
+          return false;
+        }
+        note_call(call.name, 0);
+        return true;
+      }
+      std::int32_t result = machine->call_lifecycle(call.function_index, call.takes_handle);
+      if (call.string_result) {
+        report.returns.push_back(machine->lift_string(static_cast<std::uint32_t>(result)));
+        if (call.has_post_return)
+          machine->call_lifecycle(call.post_return, true, static_cast<std::uint32_t>(result));
+        result = 0;
+      }
+      note_call(call.name, result);
+      if (result != 0) {
+        *error = call.name + " returned " + std::to_string(result);
+        return false;
+      }
+      return true;
+    } catch (const Stop& stop) {
+      if (stop.kind == StopKind::Refuse) {
+        report.error = report.file + ": " + stop.message;
+      } else {
+        report.trap = stop.message;
+        report.budget_exhausted = stop.kind == StopKind::Budget;
+      }
+      *error = stop.message;
+      return false;
+    } catch (const std::bad_alloc&) {
+      *error = "out of memory executing the module";
+      return false;
+    }
+  }
 
   bool call(std::uint32_t index, bool with_argument, int which, std::string* error) {
     const auto deadline = std::chrono::steady_clock::now() +
@@ -3113,10 +3295,64 @@ std::unique_ptr<Instance> Instance::create(const std::filesystem::path& path, co
   return std::unique_ptr<Instance>(new Instance(std::move(impl)));
 }
 
+std::unique_ptr<Instance> Instance::create_component(const std::filesystem::path& path,
+                                                     const Limits& limits, Host& host,
+                                                     std::string* error) {
+  auto impl = std::make_unique<Impl>();
+  impl->limits = limits;
+  impl->host = &host;
+  impl->report.limits = limits;
+  impl->report.kind = "component";
+
+  PreparedComponent component;
+  if (!prepare_component(path, &component, error))
+    return nullptr;
+  impl->report.file = component.file;
+  impl->report.sha256 = component.sha256;
+  impl->report.size = component.size;
+
+  impl->prepared.module.bytes = std::move(component.bytes);
+  if (!parse_sections(&impl->prepared.module, limits, error,
+                      component.bindings.empty() ? nullptr : &component.bindings)) {
+    *error = component.file + ": " + *error;
+    return nullptr;
+  }
+  for (const ExportCall& call : component.calls) {
+    if (call.name == "on-unload" || call.name == "on-disable")
+      impl->stop_calls.push_back(call);
+    else
+      impl->start_calls.push_back(call);
+  }
+
+  impl->machine = std::make_unique<Machine>(impl->prepared.module, limits, host, &impl->report);
+  impl->machine->set_deadline(
+      std::chrono::steady_clock::now() +
+      std::chrono::milliseconds(static_cast<std::int64_t>(limits.max_millis)));
+  try {
+    impl->machine->instantiate();
+  } catch (const Stop& stop) {
+    *error = stop.message;
+    return nullptr;
+  } catch (const std::bad_alloc&) {
+    *error = "out of memory instantiating the component";
+    return nullptr;
+  }
+  return std::unique_ptr<Instance>(new Instance(std::move(impl)));
+}
+
 bool Instance::start(std::string* error) {
   if (impl_->started) {
     *error = "the instance is already started";
     return false;
+  }
+  if (!impl_->start_calls.empty()) {
+    for (const ExportCall& call : impl_->start_calls) {
+      if (!impl_->call_export(call, error))
+        return false;
+    }
+    impl_->started = true;
+    impl_->report.ok = true;
+    return true;
   }
   if (!impl_->call(impl_->prepared.indices[0], true, 0, error))
     return false;
@@ -3131,6 +3367,14 @@ bool Instance::stop(std::string* error) {
   if (!impl_->started || impl_->stopped)
     return true;
   impl_->stopped = true;
+  if (!impl_->stop_calls.empty()) {
+    bool ok = true;
+    for (const ExportCall& call : impl_->stop_calls) {
+      if (!impl_->call_export(call, error))
+        ok = false;
+    }
+    return ok;
+  }
   return impl_->call(impl_->prepared.indices[2], false, 2, error);
 }
 
@@ -3180,6 +3424,11 @@ std::string run_report_text(const RunReport& report) {
     for (const std::string& line : report.messages)
       out += "  " + line + "\n";
   }
+  if (!report.returns.empty()) {
+    out += "returns:\n";
+    for (const std::string& line : report.returns)
+      out += "  " + line + "\n";
+  }
   return out;
 }
 
@@ -3221,6 +3470,8 @@ std::string run_report_json(const RunReport& report) {
   detail::json_list(&out, report.log);
   out += ",\"messages\":";
   detail::json_list(&out, report.messages);
+  out += ",\"returns\":";
+  detail::json_list(&out, report.returns);
   return out + "}\n";
 }
 
@@ -3264,7 +3515,55 @@ RunReport run_core_in_memory(const std::vector<std::uint8_t>& bytes, const std::
     }
     const FuncBody& function = module.funcs[call.function_index - module.imports.size()];
     const FuncType& type = module.types[function.type_index];
-    if (!type.params.empty()) {
+    if (call.string_result) {
+      if (call.async || call.takes_handle) {
+        report.error = label + ": " + call.name +
+                       " is a lifted string result and cannot be async or take a handle";
+        return report;
+      }
+      if (!type.params.empty() || !type.has_result || type.result != ValType::I32) {
+        report.error = label + ": " + call.name + " is declared " + signature_text(type) +
+                       " but a lifted string result is ()->(i32)";
+        return report;
+      }
+      if (!module.has_memory) {
+        report.error = label + ": " + call.name + " returns a string but the module has no memory";
+        return report;
+      }
+      if (call.has_post_return) {
+        if (call.post_return >= module.function_count()) {
+          report.error =
+              label + ": " + call.name + " names a post-return function that does not exist";
+          return report;
+        }
+        if (call.post_return < module.imports.size()) {
+          report.error = label + ": " + call.name + " names an imported post-return function";
+          return report;
+        }
+        const FuncBody& post = module.funcs[call.post_return - module.imports.size()];
+        const FuncType& post_type = module.types[post.type_index];
+        if (post_type.params.size() != 1 || post_type.params[0] != ValType::I32 ||
+            post_type.has_result) {
+          report.error = label + ": " + call.name + " names a post-return function declared " +
+                         signature_text(post_type) + ", not (i32)->()";
+          return report;
+        }
+      }
+    } else if (call.async) {
+      const std::size_t expected = call.takes_handle ? 1 : 0;
+      if (type.params.size() != expected || type.has_result) {
+        report.error = label + ": " + call.name + " is not the async " +
+                       (call.takes_handle ? "(i32)->()" : "()->()") + " shape (declared " +
+                       signature_text(type) + ")";
+        return report;
+      }
+    } else if (call.no_result) {
+      if (!type.params.empty() || type.has_result) {
+        report.error = label + ": " + call.name + " is declared " + signature_text(type) +
+                       " but the constructor hook is ()->()";
+        return report;
+      }
+    } else if (!type.params.empty()) {
       report.error = label + ": " + call.name +
                      " takes parameters; this ABI calls a lifecycle entry with no arguments";
       return report;
@@ -3276,20 +3575,41 @@ RunReport run_core_in_memory(const std::vector<std::uint8_t>& bytes, const std::
                        std::chrono::milliseconds(static_cast<std::int64_t>(limits.max_millis)));
   try {
     machine.instantiate();
-    for (std::size_t i = 0; i < calls.size(); ++i) {
-      const std::int32_t result = machine.call_lifecycle(calls[i].function_index, false);
-      if (i == 0) {
+    for (const ExportCall& call : calls) {
+      if (call.name == "init-plugin") {
+        machine.call_void(call.function_index);
+        continue;
+      }
+      std::int32_t result = 0;
+      if (call.async) {
+        std::string async_error;
+        if (!machine.call_async(call.function_index, call.takes_handle, &async_error)) {
+          report.error = label + ": " + call.name + " returned error: " + async_error;
+          return report;
+        }
+      } else {
+        result = machine.call_lifecycle(call.function_index, call.takes_handle);
+        if (call.string_result) {
+          const std::string value = machine.lift_string(static_cast<std::uint32_t>(result));
+          report.returns.push_back(value);
+          if (call.has_post_return)
+            machine.call_lifecycle(call.post_return, true, static_cast<std::uint32_t>(result));
+          result = 0;
+        }
+      }
+      if (call.name == "on-load" || call.name == "pmc_wasm_load") {
         report.load_result = result;
         report.ran_load = true;
-      } else if (i == 1) {
+      } else if (call.name == "on-enable" || call.name == "pmc_wasm_enable") {
         report.enable_result = result;
         report.ran_enable = true;
-      } else if (i == 2) {
+      } else if (call.name == "on-unload" || call.name == "on-disable" ||
+                 call.name == "pmc_wasm_disable") {
         report.disable_result = result;
         report.ran_disable = true;
       }
-      if (result != 0) {
-        report.error = label + ": " + calls[i].name + " returned " + std::to_string(result);
+      if (!call.async && result != 0) {
+        report.error = label + ": " + call.name + " returned " + std::to_string(result);
         return report;
       }
     }

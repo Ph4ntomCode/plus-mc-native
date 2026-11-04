@@ -2,19 +2,20 @@
 //
 // Phase 8 slice 4: WASM plugins in a live server.
 //
-// `--wasm-plugins <dir>` discovers core-module WASM packages (a `+mc-wasm.toml`
-// beside its module), builds the same bounded gate and pinned runtime the CLI
-// uses, and runs each package's `pmc_wasm_load` / `pmc_wasm_enable` before the
-// listener opens. `pmc_wasm_disable` runs on shutdown. Every effect the module
-// can have goes through the server-side `Host`: log lines to the server log,
-// broadcast/player messages through the live player registry, block and clock
-// reads/writes through the engine's own paths, the entity registry, and a
-// per-plugin key/value config file under `<config-dir>/wasm/`.
+// `--wasm-plugins <dir>` discovers WASM packages (a `+mc-wasm.toml` beside
+// their module), builds the same bounded gate and pinned runtime the CLI uses,
+// and runs each package before the listener opens. A core module uses
+// `pmc_wasm_load` / `pmc_wasm_enable`; a component uses its linked `on-load`,
+// including Pumpkin v0.2's `init-plugin` and async `on-load`/`on-unload`.
+// Shutdown runs `pmc_wasm_disable` or `on-unload` in reverse load order. Every
+// effect the module can have goes through the server-side `Host`: log lines to
+// the server log, broadcast/player messages through the live player registry,
+// block and clock reads/writes through the engine's own paths, the entity
+// registry, and a per-plugin key/value config file under `<config-dir>/wasm/`.
 //
-// A package that fails the gate, is a component (the adapter reports interfaces
-// but the runtime hosts core modules), or exceeds a budget is logged and
-// skipped; one broken package never prevents the server from starting. Only an
-// unreadable `--wasm-plugins` directory is a startup error.
+// A package that fails the gate or exceeds a budget is logged and skipped; one
+// broken package never prevents the server from starting. Only an unreadable
+// `--wasm-plugins` directory is a startup error.
 #pragma once
 
 #include <cstddef>

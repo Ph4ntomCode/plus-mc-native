@@ -331,20 +331,13 @@ bool WasmPlugins::load_directory(const fs::path& dir, const fs::path& config_dir
     }
     const std::string name =
         gate.package.name.empty() ? package.stem().string() : gate.package.name;
-    if (gate.status == "component") {
-      const mc::wasm::ComponentReport mapped = mc::wasm::adapt_component(package);
-      mc::log::warn("wasm: ", name, " is a component (", mapped.status, ", coverage ",
-                    mapped.coverage.empty() ? "none" : mapped.coverage,
-                    "); the runtime hosts core modules only");
-      ++failed_;
-      continue;
-    }
-    if (gate.status != "hostable") {
+    if (gate.status != "component" && gate.status != "hostable") {
       mc::log::warn("wasm: ", name, " refused: ", refusal_reasons(gate));
       ++failed_;
       continue;
     }
-    if (gate.module.table_count != 0 || gate.module.memory_count > 1) {
+    if (gate.status == "hostable" &&
+        (gate.module.table_count != 0 || gate.module.memory_count > 1)) {
       mc::log::warn("wasm: ", name, " refused: tables and multiple memories are not hosted");
       ++failed_;
       continue;
@@ -354,7 +347,10 @@ bool WasmPlugins::load_directory(const fs::path& dir, const fs::path& config_dir
         std::make_unique<ServerHost>(name, config_dir / "wasm" / (sanitize_name(name) + ".toml"));
     std::string runtime_error;
     std::unique_ptr<mc::wasm::Instance> instance =
-        mc::wasm::Instance::create(package, server_limits(), *host, &runtime_error);
+        gate.status == "component"
+            ? mc::wasm::Instance::create_component(package, server_limits(), *host,
+                                                   &runtime_error)
+            : mc::wasm::Instance::create(package, server_limits(), *host, &runtime_error);
     if (!instance) {
       mc::log::error("wasm: ", name, " refused: ", runtime_error);
       ++failed_;
@@ -366,8 +362,9 @@ bool WasmPlugins::load_directory(const fs::path& dir, const fs::path& config_dir
       continue;
     }
     const mc::wasm::RunReport& report = instance->report();
-    mc::log::info("wasm: loaded ", name, " ", gate.package.version, " (", report.steps, " steps, ",
-                  report.millis, " ms)");
+    mc::log::info("wasm: loaded ", name, " ", gate.package.version,
+                  gate.status == "component" ? " (component)" : "", " (", report.steps,
+                  " steps, ", report.millis, " ms)");
 
     auto loaded = std::make_unique<Loaded>();
     loaded->name = name;

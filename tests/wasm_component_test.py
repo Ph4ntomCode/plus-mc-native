@@ -163,7 +163,10 @@ def main():
         assert "coverage: partial" in text, text
         assert "imports: 4" in text, text
         assert "pumpkin:plugin/logging@0.2.0  instance  pinned" in text, text
-        assert "unbacked: log  func(level: level, message: string)" in text, text
+        assert (
+            "backed: log  func(level: level, message: string) -> plusmc:host/log_level"
+            in text
+        ), text
         assert "unbacked: log-tracing  func(event: list<u8>)" in text, text
         assert "pumpkin:plugin/server@0.2.0  instance  pinned" in text, text
         assert (
@@ -212,9 +215,10 @@ def main():
         logging_import = report["imports"][0]
         assert logging_import["kind"] == "instance", report
         assert logging_import["pinned"] is True, report
-        assert logging_import["backed"] == [], report
+        assert logging_import["backed"] == [
+            "log  func(level: level, message: string) -> plusmc:host/log_level"
+        ], report
         assert logging_import["unbacked"] == [
-            "log  func(level: level, message: string)",
             "log-tracing  func(event: list<u8>)",
         ], report
         server_import = report["imports"][1]

@@ -1212,18 +1212,23 @@ unbacked member with its real WIT signature. Statuses are `mapped`, `blocked`,
 `not-component` and `unreadable`; an untracked interface (including real Pumpkin ones
 such as `gui`) or a component without `on-load` is blocked with the name in the report,
 and `--require-mapped`/`--require-full` are the CI gates. `plusmc-wasm run` then links
-the subset the four backed members need: instance imports, member aliases, `canon
+the subset the five backed members need: instance imports, member aliases, `canon
 lower`, one core instantiation, core-export aliases, `canon lift`, canonical option
-validation, and a linked lifecycle whose numeric host calls are reported.
-`ctest -R wasm-component-run` assembles those components in Python and pins the four
-host calls, the accepted options and every refusal. The async ABI, records, resources
-and strings remain.
+validation, and a linked lifecycle whose numeric host calls are reported. That
+includes `logging.log`'s enum and string through `plusmc:host/log_level`.
+`ctest -R wasm-component-run` assembles those components in Python and pins the five
+host calls, the v0.2 async lifecycle (`init-plugin`, async `on-load` / `on-unload`,
+`task.return`, resource drop and the error result), the accepted options and every
+refusal. Async imports, records, resource methods, `text-component` and lowered string
+results remain.
 
 **Phase 8 slice 4 landed — the live server host.** `plusmc --wasm-plugins <dir>` loads
-`+mc-wasm.toml` core-module packages before the listener, binds `Host` to live players,
-world block reads/writes, the entity registry and a per-plugin config file under
-`<config-dir>/wasm/`, and disables them at shutdown; a broken package is logged and
-skipped, an unreadable directory is a startup error. `ctest -R '^wasm'` is 6/6, and the
+`+mc-wasm.toml` core-module and component packages before the listener, binds `Host` to
+live players, world block reads/writes, the entity registry and a per-plugin config file
+under `<config-dir>/wasm/`, and runs `disable` / `on-unload` at shutdown. Component
+packages use the linked v0.2 lifecycle (`init-plugin`, async `on-load` / `on-unload`);
+a broken package is logged and skipped, an unreadable directory is a startup error.
+`ctest -R '^wasm'` is 6/6, and the
 five CLI suites also pass under ASan/UBSan. The interpreter's innermost-loop branch path
 measures 45 ms against 69 ms for 5,000,001 steps (median of 15 interleaved runs).
 
