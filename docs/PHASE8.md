@@ -1,13 +1,19 @@
 # Phase 8 — Pumpkin-WASM plugin compatibility
 
-**Status: slices 1 and 2 landed (the package gate and the pinned runtime); slice 3's
-component adapter is landed as a static mapping probe.** Phase 8 is the bonus ecosystem
-adapter in `docs/PLAN.md` §9.5: run PumpkinMC's `.wasm` plugins on +MC by implementing
-their WIT interfaces on a WASM runtime. Slice 1 is the bounded reader and pinned host
-capability table every module must pass; slice 2 is +MC's own MVP interpreter, which
-instantiates a hostable core module and calls its lifecycle exports under hard
-instruction, memory, call-depth, wall-clock and host-byte budgets; slice 3 reads the
-component layer and maps Pumpkin v0.2 interfaces onto the host table (§11).
+**Status: slices 1–4 landed — the package gate, the pinned runtime, the component layer,
+and the live server host. The component linker lowers the four tracked Pumpkin v0.2
+members the host can carry and executes them through a canon-lifted lifecycle.** The four are
+`server.get-player-count`, `world.get-time-of-day`, `world.is-raining` and
+`world.is-thundering`; every other tracked member is still blocked by the async ABI,
+resource handles or record arguments (§11). Phase 8 is the bonus ecosystem adapter in
+`docs/PLAN.md` §9.5: run PumpkinMC's `.wasm` plugins on +MC by implementing their WIT
+interfaces on a WASM runtime. Slice 1 is the bounded reader and pinned host capability
+table every module must pass; slice 2 is +MC's own MVP interpreter, which instantiates a
+hostable core module and calls its lifecycle exports under hard instruction, memory,
+call-depth, wall-clock and host-byte budgets; slice 3 reads the component layer, maps
+Pumpkin v0.2 interfaces onto the host table (§11) and links a component whose imports
+are those four members (§6); slice 4 loads core-module packages into a live server with
+`--wasm-plugins` and refuses component packages with the adapter's mapped report (§6).
 
 ## 1. Commands
 
@@ -29,7 +35,8 @@ component layer and maps Pumpkin v0.2 interfaces onto the host table (§11).
 
 `inspect` never executes, links or JITs the module: the unit of evidence is the binary
 header and the sections, read once with every length checked. `run` first requires the
-same `hostable` verdict, then executes the module in the engine's own interpreter —
+same `hostable` verdict (or a component in the hosted shape, §6), then executes the
+module in the engine's own interpreter —
 there is no fetched runtime and no host symbol outside the table in §4.
 
 ## 2. The package
@@ -112,7 +119,7 @@ signature the gate checked.
 |---|---|
 | **hostable** | A core module whose every import is a pinned host function. |
 | **blocked** | A core module that imports something the host does not provide; each import is listed with its kind and signature. |
-| **component** | A component-layer binary. Inspected but not executed; `plusmc-wasm-adapt` reads its interfaces (§11). |
+| **component** | A component-layer binary. `plusmc-wasm-adapt` reads its interfaces (§11); `run` hosts the narrow canon-lift shape (§6). |
 | **unreadable** | The manifest or binary did not parse. The report carries the offset, the section, or the manifest line. |
 
 `hostable` is a statement about imports and structure, not behavior: the gate cannot say
@@ -172,6 +179,55 @@ fired, never as a plugin error. The CLI's own ceilings (1e9 steps, 1 h, 100,000 
 65,536 pages) only stop a typo from asking for an unbounded run: the runtime holds the
 module to whatever `Limits` it is given.
 
+### Components
+
+`run` also accepts a component and links the shape the four backed Pumpkin v0.2 members
+need: one nested core module, instance imports of tracked `pumpkin:plugin/*@0.2.0`
+interfaces, function aliases of their members, `canon lower` definitions, one core
+instantiation binding the module's imports, core-export aliases, and `canon lift`s of
+`on-load` / `on-enable` / `on-disable`. Each lowered member is resolved to the
+`plusmc:host` call the tracked table names, flattened against the core module's import
+signature, and passed to the runtime as a core import binding. The lifted lifecycle
+functions then run against those bindings under the same budgets; the report says
+`component:` and `"kind":"component"`, and records every numeric host call as
+`name=value` (`host_calls` in JSON) so a zero-argument lifecycle is observable.
+
+The canonical options are decoded and validated: `string-encoding=utf8` is accepted,
+utf16 and latin1+utf16 are refused, and on a lifecycle lift a `memory` index must be
+the module's memory 0 while `realloc` and `post-return` must name module functions. A
+direct `plusmc:host` import may take a string: the lower's `memory` option names the
+module's memory 0, the runtime reads the `(pointer, length)` pair from it, and
+`plusmc:host/log` records the text (a fixture reaches the host with "hello"). None of
+the four tracked Pumpkin members carries a string yet. Everything outside that subset is refused before anything executes, with the piece
+named: an untracked interface, an unbacked member, records or resources in a tracked
+signature, the async ABI, a second core module, nested or component instances, outer
+aliases, a start definition, a parameterised lifecycle entry, or an export that does not
+name a lift.
+Pumpkin's real `on-load` / `on-unload` are still `async func(context: context) ->
+result<_, string>`, so the async ABI, the `context` record, `text-component` and
+resource handles remain the blockers for a real plugin.
+
+### The live server host
+
+`plusmc --wasm-plugins <dir>` loads packages at boot, after the native plugin host has
+enabled its plugins and before the listener opens. `<dir>` is either one package
+(`+mc-wasm.toml` beside its module) or a directory of package subdirectories. Each
+package is gated with the same reader and started through the same `Instance` the CLI's
+`run` uses, so load/enable/disable share one machine and the module's memory, globals and
+config survive for the plugin's life. The server host answers `Host` from live state:
+`log` and messages go to the server log and player registry, `player_count` and
+`entity_find` read the live registries, `world_get_block` / `world_set_block` go through
+the engine's block-state table, and `world_time` / `world_weather` answer the tick.
+Config lives at `<config-dir>/wasm/<name>.toml` (`key = "value"` lines), one file per
+plugin.
+
+The server's budgets are 10,000,000 instructions per lifecycle call, 256 memory pages,
+depth 64, 2,000 ms and 4 MiB of host bytes. A package that fails the gate, is a
+component (the adapter's report is logged and the package skipped), returns non-zero or
+exhausts a budget is logged and counted, never fatal; only an unreadable
+`--wasm-plugins` directory stops startup. `unload_all` runs `disable` in reverse load
+order at shutdown.
+
 ## 7. Bounds and refusals
 
 - 64 MiB per module, 64 KiB per manifest, 4096 sections, 100,000 types/imports/exports,
@@ -219,17 +275,44 @@ repeated-section shape, the blocked verdicts (WASI, an unpinned Pumpkin interfac
 function import, a missing `on-load`), the three name forms, the package directory, the
 core-module verdict and every structural refusal.
 
+`ctest -R '^wasm-component-run$'` builds spec-shaped components in Python — component
+types, instance imports, member aliases, `canon lower`, a core module, a core
+instantiation, core-export aliases and `canon lift` — and pins the linked lifecycle,
+the four tracked members reaching `plusmc:host` with their call trace, the deterministic
+JSON, accepted memory/realloc/post-return options, and the refusals: a missing
+`on-load`, an untracked interface, an async member, a record member, a signature
+mismatch, a bad memory option, the async option, two core modules, a parameterised
+entry point, an out-of-range lift and a budget stop.
+
+`ctest -R '^wasm-server$'` starts the real server with a `+mc-wasm.toml` package and
+checks the module's load/enable output and host routing through the server log, its
+persisted config file, the disable at shutdown, a component package's mapped refusal, and
+the bad-path startup error.
+
 ## 9. What this build does not have (the honest list)
 
-- **The gate and the runtime do not read the component layer.** A Pumpkin `.wasm` is a
-  component; `plusmc-wasm-adapt` reads its interfaces (§11), but the runtime still
-  executes core modules only.
-- **No canonical-ABI shim.** The adapter maps interface names and capabilities, not call
-  signatures: lifting a WIT call into `plusmc:host` and instantiating a component are the
-  remaining half of slice 3.
-- **No server wiring yet.** `run` executes against the CLI host above, and `plusmc-wasm-adapt`
-  reads interfaces without executing them. The session-side host (live world, players,
-  config file) and the plugin lifecycle in a running server are the next slice.
+- **The linked shape is still narrow.** A component runs when it holds one core module,
+  imports tracked Pumpkin interfaces, lowers their backed members, binds them through
+  one core instantiation, and exports the lifecycle as zero-argument lifts. A second
+  module, nested or component instances, outer aliases, records, resources and the async
+  ABI are refused by name.
+- **Strings are one-way, and no tracked member uses them.** A direct `plusmc:host`
+  import can take a UTF-8 string parameter, read from the module's memory 0 (a fixture
+  logs "hello"). A string *result* still needs `cabi_realloc` and post-return, and
+  `logging.log` (severity) and `player.send-system-message` (text-component) remain
+  unbacked.
+- **The tracked table is mostly unbacked on purpose.** Only `server.get-player-count`,
+  `world.get-time-of-day`, and the two weather predicates have a `plusmc:host` call
+  whose shape can carry them. `logging.log` needs a severity channel,
+  `player.send-system-message` takes a `text-component`, every setter is `async`, and
+  every resource method carries an implicit handle. Four members execute; the
+  interfaces are still mostly unbacked.
+- **No real Pumpkin plugin runs.** The server host exists (`--wasm-plugins`,
+  `src/server/wasm_plugins.cpp`): a core-module package loads, sees live players and
+  blocks, persists its config and unloads on shutdown. A component package that imports
+  one of the four backed members can now execute its lifecycle, but a real Pumpkin
+  plugin imports about thirty interfaces and its lifecycle is async, so it is still
+  refused before it executes.
 - **No persistence in the CLI host.** Its block and config maps live for one run; a
   plugin's state across restarts belongs to the server host.
 - **Not a validator or a JIT.** Full static type validation is not performed (invalid
@@ -240,13 +323,16 @@ core-module verdict and every structural refusal.
 
 ## 10. Next slice
 
-1. **Slice 3 — the component adapter (static half landed, §11).** Read the component layer
-   and the pinned `pumpkin-plugin-api` WIT world and map its interfaces onto the host
-   functions. What remains is the canonical-ABI shim and one real Pumpkin plugin end to
-   end.
-2. **Slice 4 — the server host.** Implement `Host` over a live session (world, players,
-   config file) and load/unload WASM plugins with the server's plugin lifecycle, so a
-   `completed` run affects game state rather than a CLI report.
+1. **Slice 3 — the component adapter (landed, §11).** Interface mapping, `canon lower`,
+   the minimal component linker and the four backed members now execute. What remains:
+   the async ABI (`on-load` / `on-unload` are `async func(context) -> result<_, string>`),
+   the `context` record, `text-component`, resource handles, record arguments and the
+   string path through `cabi_realloc`, then the remaining tracked interfaces. Only after
+   those does one real Pumpkin plugin run end to end.
+2. **The live server host (landed, §6).** `plusmc --wasm-plugins <dir>` loads gated
+   core-module packages before the listener, answers `Host` from live world, player and
+   entity state, persists per-plugin config and disables packages at shutdown. A
+   component package is mapped and refused until the ABI above exists.
 
 ## 11. Slice 3 — the component adapter
 
@@ -254,7 +340,8 @@ Pumpkin plugins are components, so their imports are WIT interfaces in the
 component-model encoding, not core-module imports. `plusmc-wasm-adapt` reads the import
 and export sections with the same bounded reader as the gate and answers the only
 question that can be answered without executing anything: which interfaces does the
-component ask for, and does the pinned host table have a mapping for each?
+component ask for, and which of their members does the tracked host table have a call
+for?
 
 ```sh
 ./build/plusmc-wasm-adapt plugin.wasm            # readable mapping report
@@ -267,41 +354,77 @@ component ask for, and does the pinned host table have a mapping for each?
 It is a separate executable while the slice-2 runtime owns the `plusmc-wasm` driver's
 command set, so the two slices do not edit one tool source.
 
-### The pinned table
+### The tracked table
 
 | Interface | Backed members | Declared but unbacked |
 |---|---|---|
-| `pumpkin:plugin/logging@0.2.0` | `log` → `plusmc:host/log` | `log-tracing` |
-| `pumpkin:plugin/server@0.2.0` | `server.broadcast` → `broadcast`, `server.get-player-count` → `player_count` | — |
-| `pumpkin:plugin/world@0.2.0` | `world.get-block` → `world_get_block`, `world.set-block` → `world_set_block`, `world.get-time-of-day` → `world_time`, `world.is-raining` / `world.is-thundering` → `world_weather` | — |
-| `pumpkin:plugin/player@0.2.0` | `player.send-system-message` → `player_message` | `player.chat` |
+| `pumpkin:plugin/logging@0.2.0` | — | `log(level: level, message: string)` (the host has no severity channel), `log-tracing(event: list<u8>)` |
+| `pumpkin:plugin/server@0.2.0` | `[method]server.get-player-count() -> u32` → `player_count` | `[method]server.broadcast(message)` (`async`), and every other resource method |
+| `pumpkin:plugin/world@0.2.0` | `[method]world.get-time-of-day() -> u64` → `world_time`; `[method]world.is-raining() -> bool` / `is-thundering() -> bool` → `world_weather` (derived from the mode: rain is mode ≠ 0, thunder mode = 2) | `[method]world.get-block(pos: block-pos) -> block` (record), `[method]world.set-block(...)` (`async`, records and flags), and every other resource method |
+| `pumpkin:plugin/player@0.2.0` | — | `[method]player.send-system-message(text: text-component, overlay: bool)`, `[method]player.chat(message)` (`async`), and every other resource method |
 
-Only these four interfaces are pinned. A real Pumpkin plugin imports many more (`gui`,
-`command`, `scheduler`, `inventory`, `entity`, ...), and every one of those is `blocked`
-with its name in the report: that is the adapter's useful output, not a failure to hide.
+The signatures are the real `pumpkin-plugin-wit` v0.2 declarations (`log.wit`,
+`server.wit`, `world.wit`, `player.wit`), member for member — not a guessed Pumpkin API.
+Four tracked members are sync and primitive-shaped enough for a `plusmc:host` call to
+carry them; everything with `async`, a resource method's implicit `self` handle, a
+record, a list or a `text-component` is unbacked.
+
+Only these four interfaces are tracked. A real Pumpkin plugin imports about thirty
+(`gui`, `command`, `scheduler`, `inventory`, `entity`, ...), and every one of those is
+`blocked` with its name in the report: that is the adapter's useful output, not a
+failure to hide.
 
 ### Statuses
 
 | Status | Meaning |
 |---|---|
-| **mapped** | Every import is a pinned instance import and `on-load` is exported. |
+| **mapped** | Every import is a tracked instance import and `on-load` is exported. |
 | **blocked** | An import is not pinned, is not an interface instance, or `on-load` is missing; every reason is listed. |
 | **not-component** | A core module; `inspect` and `run` are its commands. |
 | **unreadable** | The gate or the component layer did not parse; the offset or section is named. |
 
-`coverage` is `full` when every member of every imported pinned interface is backed,
-`partial` when a member is declared but unbacked. Both are statements about the pinned
-table, not about the component's behavior.
+`coverage` is `full` when every member the table lists for every imported interface is
+backed, `partial` when one is listed but unbacked. The table is a subset of each
+interface, so `full` is **not** a claim that the interface is complete — it means every
+tracked member is backed. No tracked interface is full today, so every real component
+is `partial`, and `--require-full` is a gate nothing passes yet. Both values are
+statements about the table, not about the component's behavior.
+
+### Executing the hosted shape
+
+`plusmc-wasm run` links and drives a component in the shape the four backed members
+need: one nested core module, instance imports of tracked `pumpkin:plugin/*@0.2.0`
+interfaces, aliases of their members, `canon lower` definitions, one core
+instantiation, core-export aliases and `canon lift`s of `on-load` / `on-enable` /
+`on-disable`. `run_component` (`src/wasm/component_run.cpp`) reads every section with
+the same bounded cursor as the gate, resolves the core function and instance index
+spaces in definition order, checks each lowered member against the core module's
+flattened import signature, and hands the module to the runtime's in-memory entry point
+with `CoreImportBinding`s for the module's imports. The report records each numeric
+host call as `name=value` (`host_calls` in JSON), so a zero-argument lifecycle is
+observable.
+
+That is a real link for this subset, not a general component runtime. Only one core
+module and one instantiation are hosted; a component-level instance, a nested component,
+an outer alias or a start definition is refused. The canonical options are decoded and
+validated; a direct `plusmc:host` string parameter is read from memory 0, but the four
+tracked members are primitives and a string result still needs `cabi_realloc` and
+post-return. The exports it drives are `on-load`, `on-enable` and `on-disable` —
++MC's own lifecycle, not Pumpkin's. Pumpkin v0.2 exports `init-plugin: func()`,
+`on-load: async func(context: context) -> result<_, string>` and
+`on-unload: async func(context: context) -> result<_, string>`, so no real Pumpkin
+component is in the hosted shape and every one is still refused before anything runs.
 
 ### What this half is not
 
-- **It executes nothing.** `mapped` means the interfaces have a mapping. The
-  canonical-ABI shim that lifts a WIT call into `plusmc:host` and lowers the answer, and
-  the runtime that instantiates the component, are the remaining half.
-- **It does not resolve instance types.** A component import is an instance whose
-  functions live in the type section; the adapter records the interface name and the
-  table's capability, not a linked signature. A type-level conformance check belongs
-  with the shim.
-- **The table is a subset of Pumpkin's WIT.** An empty `host` cell is reported as
-  `unbacked`; `--require-full` is the CI gate for a component that imports only fully
-  backed interfaces.
+- **It is not a general component linker.** One core module, one instantiation, no
+  component-level instances, no nested components, no outer aliases. The index-space
+  walk is real for that subset; a wider component is refused by name.
+- **It does not implement the async ABI, records, resources or strings.** Four
+  zero-argument primitive members execute. `logging.log`,
+  `player.send-system-message`, every setter, every record method and every async
+  member are reported and refused as unbacked.
+- **The table is a subset of each interface.** An empty `host` cell is reported as
+  `unbacked`, unlisted members are not assessed, and no tracked interface is complete.
+  `--require-full` is therefore the CI gate for "every member this table tracks is
+  backed"; nothing passes it today.

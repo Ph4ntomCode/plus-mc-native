@@ -290,6 +290,8 @@ enum class HostId {
   PlayerMessage,
   Reply,
   WorldGetBlock,
+  WorldIsRaining,
+  WorldIsThundering,
   WorldSetBlock,
   WorldTime,
   WorldWeather,
@@ -306,6 +308,10 @@ bool host_id(const std::string& name, HostId* out) {
       {"player_message", HostId::PlayerMessage},
       {"reply", HostId::Reply},
       {"world_get_block", HostId::WorldGetBlock},
+      // Component-only adapters: the pinned table maps both weather
+      // predicates to `world_weather`, and the linker derives the bool here.
+      {"world_is_raining", HostId::WorldIsRaining},
+      {"world_is_thundering", HostId::WorldIsThundering},
       {"world_set_block", HostId::WorldSetBlock},
       {"world_time", HostId::WorldTime},
       {"world_weather", HostId::WorldWeather},
@@ -703,7 +709,8 @@ bool parse_limits(Reader* reader, std::uint32_t* minimum, bool* has_max, std::ui
   return true;
 }
 
-bool parse_sections(ParsedModule* module, const Limits& limits, std::string* error) {
+bool parse_sections(ParsedModule* module, const Limits& limits, std::string* error,
+                    const std::vector<CoreImportBinding>* bindings = nullptr) {
   const std::uint8_t* data = module->bytes.data();
   const std::size_t size = module->bytes.size();
   Reader reader(data + 8, size - 8);
@@ -797,22 +804,54 @@ bool parse_sections(ParsedModule* module, const Limits& limits, std::string* err
           *error = "import " + namespace_name + "/" + name + " is not a function";
           return false;
         }
+        std::uint32_t type_index = 0;
+        if (!payload.u32(&type_index) || type_index >= module->types.size()) {
+          *error = "import " + namespace_name + "/" + name + " names an undeclared type";
+          return false;
+        }
+        const std::string provided = signature_text(module->types[type_index]);
+        HostImport import;
+        import.type_index = type_index;
+        if (bindings != nullptr) {
+          // A component's core module imports the functions its `canon lower`
+          // definitions produced, under the interface/member names the linker
+          // resolved. The linker checked the flattened signature; this table
+          // is the runtime's half of that contract.
+          const CoreImportBinding* bound = nullptr;
+          for (const CoreImportBinding& candidate : *bindings) {
+            if (candidate.module == namespace_name && candidate.name == name) {
+              bound = &candidate;
+              break;
+            }
+          }
+          if (bound == nullptr) {
+            *error =
+                "import " + namespace_name + "/" + name + " is not bound by the component linker";
+            return false;
+          }
+          if (!host_id(bound->host_function, &import.id)) {
+            *error = "the component linker binds " + namespace_name + "/" + name + " to " +
+                     bound->host_function + ", which the host does not provide";
+            return false;
+          }
+          if (provided != bound->signature) {
+            *error = "import " + namespace_name + "/" + name + " is declared " + provided +
+                     " but the component linker binds " + bound->signature;
+            return false;
+          }
+          import.name = bound->host_function;
+          module->imports.push_back(std::move(import));
+          continue;
+        }
         if (namespace_name != kHostNamespace) {
           *error = "import " + namespace_name + "/" + name + " is outside the pinned " +
                    kHostNamespace + " surface";
           return false;
         }
-        HostImport import;
         if (!host_id(name, &import.id)) {
           *error = "import " + namespace_name + "/" + name + " is not provided by the host";
           return false;
         }
-        std::uint32_t type_index = 0;
-        if (!payload.u32(&type_index) || type_index >= module->types.size()) {
-          *error = "import " + name + " names an undeclared type";
-          return false;
-        }
-        const std::string provided = signature_text(module->types[type_index]);
         const HostFunctionRef* entry = nullptr;
         for (const HostFunctionRef& candidate : host_surface()) {
           if (name == candidate.name)
@@ -828,7 +867,6 @@ bool parse_sections(ParsedModule* module, const Limits& limits, std::string* err
           return false;
         }
         import.name = name;
-        import.type_index = type_index;
         module->imports.push_back(std::move(import));
       }
       break;
@@ -1426,6 +1464,10 @@ private:
       report_->peak_depth = frames_.size();
   }
 
+  void record_host_call(std::string_view name, std::int64_t value) {
+    report_->host_calls.push_back(std::string(name) + "=" + std::to_string(value));
+  }
+
   void call_host(std::uint32_t index) {
     const HostImport& import = module_.imports[index];
     const FuncType& type = module_.types[import.type_index];
@@ -1451,9 +1493,12 @@ private:
       host_.message(text);
       return;
     }
-    case HostId::PlayerCount:
-      push_i32(static_cast<std::uint32_t>(host_.player_count()));
+    case HostId::PlayerCount: {
+      const std::int32_t value = host_.player_count();
+      record_host_call("player_count", value);
+      push_i32(static_cast<std::uint32_t>(value));
       return;
+    }
     case HostId::WorldGetBlock:
       push_i32(static_cast<std::uint32_t>(host_.world_get_block(
           static_cast<std::int32_t>(arguments[0]), static_cast<std::int32_t>(arguments[1]),
@@ -1464,12 +1509,30 @@ private:
           static_cast<std::int32_t>(arguments[0]), static_cast<std::int32_t>(arguments[1]),
           static_cast<std::int32_t>(arguments[2]), static_cast<std::int32_t>(arguments[3]))));
       return;
-    case HostId::WorldTime:
-      push(make_i64(static_cast<std::uint64_t>(host_.world_time())));
+    case HostId::WorldTime: {
+      const std::int64_t value = host_.world_time();
+      record_host_call("world_time", value);
+      push(make_i64(static_cast<std::uint64_t>(value)));
       return;
-    case HostId::WorldWeather:
-      push_i32(static_cast<std::uint32_t>(host_.world_weather()));
+    }
+    case HostId::WorldWeather: {
+      const std::int32_t value = host_.world_weather();
+      record_host_call("world_weather", value);
+      push_i32(static_cast<std::uint32_t>(value));
       return;
+    }
+    case HostId::WorldIsRaining: {
+      const bool value = host_.world_weather() != 0;
+      record_host_call("world_is_raining", value ? 1 : 0);
+      push_i32(value ? 1u : 0u);
+      return;
+    }
+    case HostId::WorldIsThundering: {
+      const bool value = host_.world_weather() == 2;
+      record_host_call("world_is_thundering", value ? 1 : 0);
+      push_i32(value ? 1u : 0u);
+      return;
+    }
     case HostId::EntityFind: {
       const std::string name = host_string(arguments[0], arguments[1]);
       push_i32(static_cast<std::uint32_t>(host_.entity_find(name)));
@@ -1795,10 +1858,19 @@ void Machine::execute() {
         do_return();
         continue;
       }
-      const Label label = frame.labels[frame.labels.size() - 1 - depth];
-      unwind_to(label.height, label.branch_arity);
-      frame.labels.resize(frame.labels.size() - (label.is_loop ? depth : depth + 1));
-      pc = label.target;
+      const Label& label = frame.labels[frame.labels.size() - 1 - depth];
+      // `br 0` back to the innermost loop is the interpreter's hottest branch.
+      // A loop label stays on the label stack and a loop takes no branch
+      // arguments, so skip the generic copy-and-resize path.
+      if (label.is_loop && depth == 0) {
+        unwind_to(label.height, 0);
+        pc = label.target;
+        break;
+      }
+      const Label target = label;
+      unwind_to(target.height, target.branch_arity);
+      frame.labels.resize(frame.labels.size() - (target.is_loop ? depth : depth + 1));
+      pc = target.target;
       break;
     }
     case 0x0d: { // br_if
@@ -1812,10 +1884,16 @@ void Machine::execute() {
         do_return();
         continue;
       }
-      const Label label = frame.labels[frame.labels.size() - 1 - depth];
-      unwind_to(label.height, label.branch_arity);
-      frame.labels.resize(frame.labels.size() - (label.is_loop ? depth : depth + 1));
-      pc = label.target;
+      const Label& label = frame.labels[frame.labels.size() - 1 - depth];
+      if (label.is_loop && depth == 0) {
+        unwind_to(label.height, 0);
+        pc = label.target;
+        break;
+      }
+      const Label target = label;
+      unwind_to(target.height, target.branch_arity);
+      frame.labels.resize(frame.labels.size() - (target.is_loop ? depth : depth + 1));
+      pc = target.target;
       break;
     }
     case 0x0e: { // br_table
@@ -2832,6 +2910,70 @@ std::string number(std::uint64_t value) {
 
 } // namespace
 
+struct PreparedModule {
+  ParsedModule module;
+  std::uint32_t indices[3] = {};
+};
+
+constexpr const char* kLifecycleNames[3] = {"pmc_wasm_load", "pmc_wasm_enable", "pmc_wasm_disable"};
+
+bool prepare_module(const std::filesystem::path& path, const Limits& limits, PreparedModule* out,
+                    std::string* file, std::string* sha256, std::uint64_t* size,
+                    std::string* error) {
+  const PackageReport gate = inspect_wasm(path);
+  *file = gate.module.file;
+  *sha256 = gate.module.sha256;
+  *size = gate.module.size;
+  if (!gate.ok) {
+    *error = gate.error;
+    return false;
+  }
+  if (gate.status == "component") {
+    *error = "the module is a component; this build hosts core modules only";
+    return false;
+  }
+  if (gate.status != "hostable") {
+    std::string reason = "the module is not hostable";
+    for (const std::string& entry : gate.reasons) {
+      reason += reason.size() > 0 ? "; " : ": ";
+      reason += entry;
+    }
+    *error = reason;
+    return false;
+  }
+  if (!read_bytes(gate.module.file, &out->module.bytes, error))
+    return false;
+  if (!parse_sections(&out->module, limits, error)) {
+    *error = gate.module.file + ": " + *error;
+    return false;
+  }
+
+  // The lifecycle contract: three exported entry points, each answering i32.
+  for (int i = 0; i < 3; ++i) {
+    const auto entry = out->module.functions_by_export.find(kLifecycleNames[i]);
+    if (entry == out->module.functions_by_export.end()) {
+      *error = gate.module.file + ": the module does not export " + kLifecycleNames[i];
+      return false;
+    }
+    out->indices[i] = entry->second;
+    // An imported function cannot be a lifecycle entry point in this ABI (the
+    // host does not provide one), so the index names a defined function.
+    if (out->indices[i] < out->module.imports.size()) {
+      *error = gate.module.file + ": " + kLifecycleNames[i] + " is not a defined function";
+      return false;
+    }
+    const FuncBody& function = out->module.funcs[out->indices[i] - out->module.imports.size()];
+    const FuncType& type = out->module.types[function.type_index];
+    const std::string expected = i == 0 ? "(i32)->(i32)" : "()->(i32)";
+    if (signature_text(type) != expected) {
+      *error = gate.module.file + ": " + kLifecycleNames[i] + " is declared " +
+               signature_text(type) + " but the lifecycle ABI is " + expected;
+      return false;
+    }
+  }
+  return true;
+}
+
 RunReport run_module(const std::filesystem::path& path, const Limits& limits, Host& host) {
   const auto started = std::chrono::steady_clock::now();
   RunReport report;
@@ -2848,108 +2990,158 @@ RunReport run_module(const std::filesystem::path& path, const Limits& limits, Ho
     }
   } timer{started, &report};
 
-  const PackageReport gate = inspect_wasm(path);
-  report.file = gate.module.file;
-  report.sha256 = gate.module.sha256;
-  report.size = gate.module.size;
-  if (!gate.ok) {
-    report.error = gate.error;
-    return report;
-  }
-  if (gate.status == "component") {
-    report.error = "the module is a component; this build hosts core modules only";
-    return report;
-  }
-  if (gate.status != "hostable") {
-    std::string reason = "the module is not hostable";
-    for (const std::string& entry : gate.reasons) {
-      reason += reason.size() > 0 ? "; " : ": ";
-      reason += entry;
-    }
-    report.error = reason;
-    return report;
-  }
-
-  ParsedModule module;
+  PreparedModule prepared;
   std::string error;
-  if (!read_bytes(gate.module.file, &module.bytes, &error)) {
+  if (!prepare_module(path, limits, &prepared, &report.file, &report.sha256, &report.size,
+                      &error)) {
     report.error = error;
     return report;
   }
-  if (!parse_sections(&module, limits, &error)) {
-    report.error = gate.module.file + ": " + error;
-    return report;
-  }
-
-  // The lifecycle contract: three exported entry points, each answering i32.
-  const char* kNames[3] = {"pmc_wasm_load", "pmc_wasm_enable", "pmc_wasm_disable"};
-  std::uint32_t indices[3] = {};
-  for (int i = 0; i < 3; ++i) {
-    const auto entry = module.functions_by_export.find(kNames[i]);
-    if (entry == module.functions_by_export.end()) {
-      report.error = gate.module.file + ": the module does not export " + kNames[i];
-      return report;
-    }
-    indices[i] = entry->second;
-    // An imported function cannot be a lifecycle entry point in this ABI (the
-    // host does not provide one), so the index names a defined function.
-    if (indices[i] < module.imports.size()) {
-      report.error = gate.module.file + ": " + kNames[i] + " is not a defined function";
-      return report;
-    }
-    const FuncBody& function = module.funcs[indices[i] - module.imports.size()];
-    const FuncType& type = module.types[function.type_index];
-    const std::string expected = i == 0 ? "(i32)->(i32)" : "()->(i32)";
-    if (signature_text(type) != expected) {
-      report.error = gate.module.file + ": " + kNames[i] + " is declared " + signature_text(type) +
-                     " but the lifecycle ABI is " + expected;
-      return report;
-    }
-  }
-  Machine machine(module, limits, host, &report);
+  Machine machine(prepared.module, limits, host, &report);
   machine.set_deadline(started +
                        std::chrono::milliseconds(static_cast<std::int64_t>(limits.max_millis)));
   try {
     machine.instantiate();
-    report.load_result = machine.call_lifecycle(indices[0], true);
+    report.load_result = machine.call_lifecycle(prepared.indices[0], true);
     report.ran_load = true;
     if (report.load_result != 0) {
-      report.error =
-          gate.module.file + ": pmc_wasm_load returned " + std::to_string(report.load_result);
+      report.error = report.file + ": pmc_wasm_load returned " + std::to_string(report.load_result);
       return report;
     }
-    report.enable_result = machine.call_lifecycle(indices[1], false);
+    report.enable_result = machine.call_lifecycle(prepared.indices[1], false);
     report.ran_enable = true;
     if (report.enable_result != 0) {
       report.error =
-          gate.module.file + ": pmc_wasm_enable returned " + std::to_string(report.enable_result);
+          report.file + ": pmc_wasm_enable returned " + std::to_string(report.enable_result);
       return report;
     }
-    report.disable_result = machine.call_lifecycle(indices[2], false);
+    report.disable_result = machine.call_lifecycle(prepared.indices[2], false);
     report.ran_disable = true;
     if (report.disable_result != 0) {
       report.error =
-          gate.module.file + ": pmc_wasm_disable returned " + std::to_string(report.disable_result);
+          report.file + ": pmc_wasm_disable returned " + std::to_string(report.disable_result);
       return report;
     }
     report.ok = true;
   } catch (const Stop& stop) {
     if (stop.kind == StopKind::Refuse) {
-      report.error = gate.module.file + ": " + stop.message;
+      report.error = report.file + ": " + stop.message;
     } else {
       report.trap = stop.message;
       report.budget_exhausted = stop.kind == StopKind::Budget;
     }
   } catch (const std::bad_alloc&) {
-    report.error = gate.module.file + ": out of memory instantiating the module";
+    report.error = report.file + ": out of memory instantiating the module";
   }
   return report;
+}
+
+struct Instance::Impl {
+  PreparedModule prepared;
+  Limits limits;
+  Host* host = nullptr;
+  RunReport report;
+  std::unique_ptr<Machine> machine;
+  bool started = false;
+  bool stopped = false;
+
+  bool call(std::uint32_t index, bool with_argument, int which, std::string* error) {
+    const auto deadline = std::chrono::steady_clock::now() +
+                          std::chrono::milliseconds(static_cast<std::int64_t>(limits.max_millis));
+    machine->set_deadline(deadline);
+    try {
+      const std::int32_t result = machine->call_lifecycle(index, with_argument);
+      if (which == 0) {
+        report.load_result = result;
+        report.ran_load = true;
+      } else if (which == 1) {
+        report.enable_result = result;
+        report.ran_enable = true;
+      } else {
+        report.disable_result = result;
+        report.ran_disable = true;
+      }
+      if (result != 0) {
+        *error = std::string(kLifecycleNames[which]) + " returned " + std::to_string(result);
+        return false;
+      }
+      return true;
+    } catch (const Stop& stop) {
+      if (stop.kind == StopKind::Refuse) {
+        report.error = report.file + ": " + stop.message;
+      } else {
+        report.trap = stop.message;
+        report.budget_exhausted = stop.kind == StopKind::Budget;
+      }
+      *error = stop.message;
+      return false;
+    } catch (const std::bad_alloc&) {
+      *error = "out of memory executing the module";
+      return false;
+    }
+  }
+};
+
+Instance::Instance(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
+Instance::~Instance() = default;
+Instance::Instance(Instance&&) noexcept = default;
+Instance& Instance::operator=(Instance&&) noexcept = default;
+
+std::unique_ptr<Instance> Instance::create(const std::filesystem::path& path, const Limits& limits,
+                                           Host& host, std::string* error) {
+  auto impl = std::make_unique<Impl>();
+  impl->limits = limits;
+  impl->host = &host;
+  impl->report.limits = limits;
+  if (!prepare_module(path, limits, &impl->prepared, &impl->report.file, &impl->report.sha256,
+                      &impl->report.size, error)) {
+    return nullptr;
+  }
+  impl->machine = std::make_unique<Machine>(impl->prepared.module, limits, host, &impl->report);
+  impl->machine->set_deadline(
+      std::chrono::steady_clock::now() +
+      std::chrono::milliseconds(static_cast<std::int64_t>(limits.max_millis)));
+  try {
+    impl->machine->instantiate();
+  } catch (const Stop& stop) {
+    *error = stop.message;
+    return nullptr;
+  } catch (const std::bad_alloc&) {
+    *error = "out of memory instantiating the module";
+    return nullptr;
+  }
+  return std::unique_ptr<Instance>(new Instance(std::move(impl)));
+}
+
+bool Instance::start(std::string* error) {
+  if (impl_->started) {
+    *error = "the instance is already started";
+    return false;
+  }
+  if (!impl_->call(impl_->prepared.indices[0], true, 0, error))
+    return false;
+  impl_->started = true;
+  if (!impl_->call(impl_->prepared.indices[1], false, 1, error))
+    return false;
+  impl_->report.ok = true;
+  return true;
+}
+
+bool Instance::stop(std::string* error) {
+  if (!impl_->started || impl_->stopped)
+    return true;
+  impl_->stopped = true;
+  return impl_->call(impl_->prepared.indices[2], false, 2, error);
+}
+
+const RunReport& Instance::report() const {
+  return impl_->report;
 }
 
 std::string run_report_text(const RunReport& report) {
   std::string out = "+MC wasm run\n";
   if (!report.file.empty()) {
-    out += "module: " + report.file + "  " + number(report.size) + " bytes  sha256 " +
+    out += report.kind + ": " + report.file + "  " + number(report.size) + " bytes  sha256 " +
            report.sha256 + "\n";
   }
   out += std::string("status: ") + status_of(report) + "\n";
@@ -2973,6 +3165,11 @@ std::string run_report_text(const RunReport& report) {
   out += report.ran_disable ? "disable=" + std::to_string(report.disable_result)
                             : "disable=<not called>";
   out += "\n";
+  if (!report.host_calls.empty()) {
+    out += "host calls:\n";
+    for (const std::string& line : report.host_calls)
+      out += "  " + line + "\n";
+  }
   if (!report.log.empty()) {
     out += "log:\n";
     for (const std::string& line : report.log)
@@ -2991,6 +3188,7 @@ std::string run_report_json(const RunReport& report) {
   out += report.ok ? "true" : "false";
   out += ",\"status\":";
   out += detail::json_quote(status_of(report));
+  out += ",\"kind\":" + detail::json_quote(report.kind);
   out += ",\"module\":{\"file\":";
   out += detail::json_quote(report.file);
   out += ",\"sha256\":";
@@ -3017,11 +3215,96 @@ std::string run_report_json(const RunReport& report) {
   out += ",\"result\":" + std::to_string(report.enable_result) + "},\"disable\":{\"ran\":";
   out += report.ran_disable ? "true" : "false";
   out += ",\"result\":" + std::to_string(report.disable_result) + "}}";
+  out += ",\"host_calls\":";
+  detail::json_list(&out, report.host_calls);
   out += ",\"log\":";
   detail::json_list(&out, report.log);
   out += ",\"messages\":";
   detail::json_list(&out, report.messages);
   return out + "}\n";
+}
+
+RunReport run_core_in_memory(const std::vector<std::uint8_t>& bytes, const std::string& label,
+                             const std::vector<ExportCall>& calls, const Limits& limits, Host& host,
+                             const std::vector<CoreImportBinding>& bindings) {
+  const auto started = std::chrono::steady_clock::now();
+  RunReport report;
+  report.limits = limits;
+  report.file = label;
+  struct Timer {
+    std::chrono::steady_clock::time_point started;
+    RunReport* report;
+    ~Timer() {
+      report->millis =
+          static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                         std::chrono::steady_clock::now() - started)
+                                         .count());
+    }
+  } timer{started, &report};
+
+  ParsedModule module;
+  module.bytes = bytes;
+  std::string error;
+  if (!parse_sections(&module, limits, &error, bindings.empty() ? nullptr : &bindings)) {
+    report.error = label + ": " + error;
+    return report;
+  }
+
+  // Resolve and check every call before anything executes, so a component with
+  // one bad entry point is refused rather than half-run.
+  for (const ExportCall& call : calls) {
+    if (call.function_index >= module.function_count()) {
+      report.error = label + ": " + call.name + " names a function that does not exist";
+      return report;
+    }
+    if (call.function_index < module.imports.size()) {
+      report.error =
+          label + ": " + call.name + " is an imported function, not one the module defines";
+      return report;
+    }
+    const FuncBody& function = module.funcs[call.function_index - module.imports.size()];
+    const FuncType& type = module.types[function.type_index];
+    if (!type.params.empty()) {
+      report.error = label + ": " + call.name +
+                     " takes parameters; this ABI calls a lifecycle entry with no arguments";
+      return report;
+    }
+  }
+
+  Machine machine(module, limits, host, &report);
+  machine.set_deadline(started +
+                       std::chrono::milliseconds(static_cast<std::int64_t>(limits.max_millis)));
+  try {
+    machine.instantiate();
+    for (std::size_t i = 0; i < calls.size(); ++i) {
+      const std::int32_t result = machine.call_lifecycle(calls[i].function_index, false);
+      if (i == 0) {
+        report.load_result = result;
+        report.ran_load = true;
+      } else if (i == 1) {
+        report.enable_result = result;
+        report.ran_enable = true;
+      } else if (i == 2) {
+        report.disable_result = result;
+        report.ran_disable = true;
+      }
+      if (result != 0) {
+        report.error = label + ": " + calls[i].name + " returned " + std::to_string(result);
+        return report;
+      }
+    }
+    report.ok = true;
+  } catch (const Stop& stop) {
+    if (stop.kind == StopKind::Refuse) {
+      report.error = label + ": " + stop.message;
+    } else {
+      report.trap = stop.message;
+      report.budget_exhausted = stop.kind == StopKind::Budget;
+    }
+  } catch (const std::bad_alloc&) {
+    report.error = label + ": out of memory instantiating the module";
+  }
+  return report;
 }
 
 } // namespace mc::wasm

@@ -17,6 +17,7 @@
 #include <string_view>
 #include <vector>
 
+#include "wasm/component_run.h"
 #include "wasm/module.h"
 #include "wasm/runtime.h"
 
@@ -213,7 +214,12 @@ int main(int argc, char** argv) {
   }
 
   CliHost host;
-  const mc::wasm::RunReport report = mc::wasm::run_module(target, limits, host);
+  // A component in the hosted shape is driven through its canon lifts; a
+  // core module (or a package around one) goes through `run_module`.
+  const mc::wasm::PackageReport gate = mc::wasm::inspect_wasm(target);
+  const mc::wasm::RunReport report = gate.ok && gate.status == "component"
+                                         ? mc::wasm::run_component(target, limits, host)
+                                         : mc::wasm::run_module(target, limits, host);
   std::cout << (json ? mc::wasm::run_report_json(report) : mc::wasm::run_report_text(report));
   if (!report.ok) {
     std::cerr << "plusmc-wasm: " << target << " " << (report.error.empty() ? "trapped" : "refused")

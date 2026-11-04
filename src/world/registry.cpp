@@ -75,6 +75,20 @@ const BlockStateTable& full_block_states() {
   return table;
 }
 
+std::optional<BlockStateKey> block_state_by_id(int32_t id) {
+  static const std::unordered_map<int32_t, BlockStateKey> table = [] {
+    std::unordered_map<int32_t, BlockStateKey> by_id;
+    by_id.reserve(kBlockStateCount);
+    for (const GeneratedBlockState& entry : kBlockStates)
+      by_id.emplace(entry.id, BlockStateKey{std::string(entry.name), std::string(entry.props)});
+    return by_id;
+  }();
+  const auto it = table.find(id);
+  if (it == table.end())
+    return std::nullopt;
+  return it->second;
+}
+
 const BlockStateTable& observed_block_states() {
   // kObservedBlockStates and kObservedBlockStateIds are emitted in the same
   // (id, name, props) sort order, so index i of one corresponds to index i of

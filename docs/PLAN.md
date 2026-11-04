@@ -548,7 +548,7 @@ Architecture blueprint = **PatchBukkit's proven design** (Pumpkin-MC/PatchBukkit
 ### 9.5 Bonus phase: PumpkinMC plugin (WASM) compatibility
 
 Pumpkin plugins are compiled to **WASM components** whose interface is public WIT
-(`pumpkin-plugin-api`, dual MIT/Apache). Because the API is open and versioned, +MC can host
+(`pumpkin-plugin-wit` v0.2, dual MIT/Apache). Because the API is open and versioned, +MC can host
 the **same `.wasm` files** by implementing those WIT interfaces on a WASM runtime (wasmtime
 class runtime via C API) — a genuine "Pumpkin plugins run on +MC" story, and our sandboxed
 plugin path in one move. Risks: Pumpkin's API is young and changing (they announced the WASM
@@ -1202,7 +1202,30 @@ refusal rather than a partial run. Load-time subset checks refuse tables, refere
 types, SIMD, threads, bulk memory and multi-value with the feature named. `ctest -R
 wasm-runtime` assembles real modules in Python and pins a completed lifecycle, host
 calls, every budget, the traps and the CLI range checks. Tracker: `docs/PHASE8.md`.
-Next: slice 3, the component/WIT adapter, then the server-side `Host`.
+
+**Phase 8 slice 3's adapter and linker landed.**
+`plusmc-wasm-adapt <module.wasm | package-dir> [--json] [--require-mapped]
+[--require-full]` reads the component layer's import and export sections (the gate
+checks only the section table), maps every imported `pumpkin:plugin/*@0.2.0` interface
+onto a table transcribed from `pumpkin-plugin-wit` v0.2, and lists each backed and
+unbacked member with its real WIT signature. Statuses are `mapped`, `blocked`,
+`not-component` and `unreadable`; an untracked interface (including real Pumpkin ones
+such as `gui`) or a component without `on-load` is blocked with the name in the report,
+and `--require-mapped`/`--require-full` are the CI gates. `plusmc-wasm run` then links
+the subset the four backed members need: instance imports, member aliases, `canon
+lower`, one core instantiation, core-export aliases, `canon lift`, canonical option
+validation, and a linked lifecycle whose numeric host calls are reported.
+`ctest -R wasm-component-run` assembles those components in Python and pins the four
+host calls, the accepted options and every refusal. The async ABI, records, resources
+and strings remain.
+
+**Phase 8 slice 4 landed — the live server host.** `plusmc --wasm-plugins <dir>` loads
+`+mc-wasm.toml` core-module packages before the listener, binds `Host` to live players,
+world block reads/writes, the entity registry and a per-plugin config file under
+`<config-dir>/wasm/`, and disables them at shutdown; a broken package is logged and
+skipped, an unreadable directory is a startup error. `ctest -R '^wasm'` is 6/6, and the
+five CLI suites also pass under ASan/UBSan. The interpreter's innermost-loop branch path
+measures 45 ms against 69 ms for 5,000,001 steps (median of 15 interleaved runs).
 
 
 **The crowded write path no longer has a global lock.** §8's 118.9 ms at 200

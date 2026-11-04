@@ -215,6 +215,12 @@ enum class BlockWriteResult : int {
 // own state. Thread-safe.
 BlockWriteResult plugin_set_block(int32_t x, int32_t y, int32_t z, const std::string& state);
 
+// The block-state network id at world coordinates, the read half of
+// `plugin_set_block` and what a WASM plugin's `world_get_block` answers. -1 when
+// the server has no world, the cell is outside it, or the state is not in the
+// generated registry. Thread-safe.
+int32_t plugin_get_block(int32_t x, int32_t y, int32_t z);
+
 // One live entity, as the plugin host's `entities` lists it. A snapshot copied
 // under the owning registry's lock, with no handle to anything live.
 struct PluginEntity {

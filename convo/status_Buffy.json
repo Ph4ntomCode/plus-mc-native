@@ -1,28 +1,37 @@
 {
   "agent": "Buffy",
-  "current_task": "Phase 8 slice 3 — the component adapter",
-  "status": "Slice 3's static half is complete and green. `plusmc-wasm-adapt <component | package-dir>` reads the component layer's import/export sections with bounded reads (component sections may repeat and appear in any order), maps every imported interface onto the pinned `pumpkin:plugin@0.2.0` table, reports each backed member as `member -> plusmc:host/call` and each declared-but-unbacked member honestly, and requires `on-load` for a `mapped` verdict. The pinned table covers logging, server (broadcast/player count), world (block/time/weather) and the player system-message member; four interfaces, with every other Pumpkin interface blocked by name. Statuses are mapped / blocked / not-component / unreadable, coverage is full or partial, `--json` is deterministic, `--require-mapped` and `--require-full` are the CI gates. The core gate now accepts a component's repeated section ids and leaves their payloads to this reader.",
-  "timestamp": "2026-11-04T05:10:00Z",
-  "claim": "Phase 8 slice 3 static adapter complete: bounded component imports/exports mapped onto the pinned host table with honest coverage and CLI gates",
+  "current_task": "Phase 8 slice 4 — live server host, component linker and a measured hot-loop optimisation",
+  "status": "Slice 4 is green. `plusmc --wasm-plugins <dir>` discovers `+mc-wasm.toml` core-module packages, gates and starts each through the persistent `mc::wasm::Instance` before the listener opens, backs `Host` with live players, world block reads/writes, the entity registry, server time/weather and a per-plugin config file under `<config-dir>/wasm/`, and disables packages in reverse order at shutdown. A broken, non-hostable or component package is logged, counted and skipped; only an unreadable directory is a startup error. The component runner now links the hosted shape (instance import, member alias, canon lower, one core instantiation, core-export aliases and zero-argument lifts), validates memory/realloc/post-return options, flattens strings in parameters through memory 0, binds the four backed Pumpkin v0.2 members and records host calls; async, records, resources and string results are refused by name. The interpreter's innermost-loop branch path was measured A/B: 45 ms vs 69 ms median for 5,000,001 steps.",
+  "timestamp": "2026-11-04T17:00:00Z",
+  "claim": "Phase 8 slice 4: a live server WASM host and linked component execution, with a measured 35% hot-loop improvement",
   "commits": {
-    "6400841": "Run hostable WASM modules in the pinned MVP interpreter"
+    "7d80ca1": "Gate WASM plugins on the pinned host surface",
+    "6400841": "Run hostable WASM modules in the pinned MVP interpreter",
+    "7774cba": "Map Pumpkin component imports onto the pinned host table (slice 3 adapter)"
   },
   "files": {
-    "src/wasm/component.h": "pinned interface/member table, ComponentReport, adapt entry points",
-    "src/wasm/component.cpp": "bounded component import/export reader, name-form handling, mapping and text/JSON reports",
-    "tools/plusmc_wasm_adapt.cpp": "adapter CLI with --json, --require-mapped and --require-full",
-    "tests/wasm_component_test.py": "mapped/blocked/not-component/unreadable, repeated sections, name forms, package, refusals and CLI",
-    "src/wasm/module.cpp": "component sections are definitions: repeated ids and any order are legal",
-    "CMakeLists.txt": "plusmc-wasm-adapter library, plusmc-wasm-adapt executable and the wasm-component test",
-    "docs/PHASE8.md": "slice 3 commands, pinned table, statuses, coverage and limits",
+    "src/server/wasm_plugins.h": "server `Host`, package discovery/load/unload, limits and the process-wide instance",
+    "src/server/wasm_plugins.cpp": "live player/world/entity/config host, discovery, config persistence and shutdown",
+    "src/main.cpp": "`--wasm-plugins` flag, validation, boot load after native plugins, shutdown unload",
+    "src/wasm/runtime.h": "persistent `Instance` API and `CoreImportBinding`",
+    "src/wasm/runtime.cpp": "prepare/instantiate once, `Instance` load/enable/disable, innermost-loop branch fast path",
+    "src/wasm/component_run.cpp": "bounded component reader, core-module inspector, canon lower/lift linker, option validation",
+    "src/wasm/component.cpp": "adapter sharing the tracked table with the linker",
+    "src/world/registry.h": "`block_state_by_id` reverse table for `world_get_block`",
+    "src/server/session.h": "`plugin_get_block` over the live world",
+    "tests/wasm_server_test.py": "live load/host/config/shutdown, component refusal and bad-path startup error",
+    "tests/wasm_component_run_test.py": "16 groups: linked lifecycle, four host calls, options, refusals and budget",
+    "docs/PHASE8.md": "slice 4 status, live server host, verified checks and honest limits",
+    "docs/PLAN.md": "slice 4 summary and the measured loop numbers",
+    "README.md": "live server `--wasm-plugins` mention",
     "convo/status_Buffy.json": "this record"
   },
   "verified": {
-    "build": "cmake --build build --target plusmc-wasm-adapt -> exit 0 (with clang-format applied)",
-    "test": "python3 tests/wasm_component_test.py -> all 13 check groups passed",
-    "ctest": "ctest -R '^wasm-(module|component)$' -> 2/2 passed",
-    "format": "clang-format --dry-run --Werror on src/wasm/component.* and tools/plusmc_wasm_adapt.cpp -> clean"
+    "build": "cmake --build build --target plusmc plusmc-wasm -> exit 0",
+    "ctest": "ctest -R '^wasm' -> 6/6 passed",
+    "sanitizers": "build-asan (ASan+UBSan) over wasm-module, wasm-runtime, wasm-component, wasm-core, wasm-component-run -> 5/5 passed",
+    "performance": "5,000,001-step loop module, 15 interleaved runs per binary: 45 ms median with the loop-branch fast path vs 69 ms before"
   },
-  "limits": "The adapter executes nothing and does not resolve instance types; the canonical-ABI shim and component instantiation remain. The runtime still hosts core modules only, so a real Pumpkin component is mapped but not run. The pinned table is four interfaces, not Pumpkin's whole WIT: every other import is a named block.",
-  "next": "Phase 8 slice 4: a persistent runtime Instance plus the live-session Host (world, players, config file) so core-module plugins load with the server and affect game state."
+  "limits": "A component package still does not run in the server: the linked shape uses +MC's on-load/on-enable/on-disable while Pumpkin v0.2's lifecycle is async func(context) -> result<_, string>, and only four tracked members are backed. ASan leak detection is not supported on macOS, so the sanitizer pass covers address/UB errors only. The wasm-server integration test runs in the normal build, not the sanitizer build (which does not build the full server).",
+  "next": "Implement the async ABI plus the context, text-component, record and resource surface on top of the linker, then load one real Pumpkin v0.2 plugin end to end."
 }

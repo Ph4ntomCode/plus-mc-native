@@ -84,7 +84,7 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
 endif()
 
 # The server uses the same verifier/extractor for `--mods`.
-target_link_libraries(plusmc PRIVATE plusmc-modapi)
+target_link_libraries(plusmc PRIVATE plusmc-modapi plusmc-wasm-core)
 
 # ---------------------------------------------------------------------------
 # +MC Converter analyzer (Phase 7, slice 1). A static, decompile-free scan of a
@@ -121,7 +121,8 @@ endif()
 #   ./build/plusmc-wasm inspect plugin.wasm [--json] [--require-hostable]
 #   ./build/plusmc-wasm run plugin.wasm [--max-steps N] [--max-memory-pages N] ...
 # ---------------------------------------------------------------------------
-add_library(plusmc-wasm-core STATIC src/wasm/module.cpp src/wasm/runtime.cpp)
+add_library(plusmc-wasm-core STATIC src/wasm/module.cpp src/wasm/runtime.cpp
+                                  src/wasm/component_run.cpp)
 target_include_directories(plusmc-wasm-core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(plusmc-wasm-core PUBLIC OpenSSL::Crypto)
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
@@ -130,6 +131,9 @@ endif()
 
 add_executable(plusmc-wasm tools/plusmc_wasm.cpp)
 target_link_libraries(plusmc-wasm PRIVATE plusmc-wasm-core)
+# The server's live WASM host (server/wasm_plugins.cpp) lives in plusmc-core
+# and needs the runtime that the CLI also links.
+target_link_libraries(plusmc PRIVATE plusmc-wasm-core)
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
   target_compile_options(plusmc-wasm PRIVATE -Wall -Wextra)
 endif()
@@ -140,6 +144,9 @@ endif()
 #   ./build/plusmc-wasm-adapt plugin.wasm [--json] [--require-mapped]
 add_library(plusmc-wasm-adapter STATIC src/wasm/component.cpp)
 target_link_libraries(plusmc-wasm-adapter PUBLIC plusmc-wasm-core)
+# The server's wasm loader maps a component's interfaces before refusing it
+# (src/server/wasm_plugins.cpp), so the live binary links the adapter too.
+target_link_libraries(plusmc PRIVATE plusmc-wasm-adapter)
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
   target_compile_options(plusmc-wasm-adapter PRIVATE -Wall -Wextra)
 endif()
@@ -1487,6 +1494,27 @@ if(BUILD_TESTING)
                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/wasm_core_test.py
                   $<TARGET_FILE:plusmc-wasm>)
         set_tests_properties(wasm-core PROPERTIES LABELS "static")
+      endif()
+      # Phase 8 slice 3, execution half: a spec-valid component whose
+      # lifecycle exports are canon lifts of zero-argument core functions runs
+      # end to end; imports, canon lower, canonical options and every other
+      # shape are refused by name before anything executes.
+      if(TARGET plusmc-wasm)
+        add_test(NAME wasm-component-run
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/wasm_component_run_test.py
+                  $<TARGET_FILE:plusmc-wasm>)
+        set_tests_properties(wasm-component-run PROPERTIES LABELS "static")
+      endif()
+      # Phase 8 slice 4: the live-session host. Starts a real server with a
+      # `+mc-wasm.toml` package, checks the module's load/enable log through the
+      # server host and its config file, then checks the disable on shutdown.
+      if(TARGET plusmc)
+        add_test(NAME wasm-server
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/wasm_server_test.py
+                  $<TARGET_FILE:plusmc>)
+        set_tests_properties(wasm-server PROPERTIES LABELS "static")
       endif()
       # Login Plugin Request/Response needs no client-config assets.
       add_test(NAME login-plugin

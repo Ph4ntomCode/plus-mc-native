@@ -49,6 +49,7 @@
 #include "modapi/mod_package.h"
 #include "net/tcp_server.h"
 #include "pluginapi/plugin_host.h"
+#include "server/wasm_plugins.h"
 #include "server/backup.h"
 #include "server/client_config.h"
 #include "server/proxy.h"
@@ -126,6 +127,10 @@ struct Config {
   // (docs/PLUGIN_API.md). Empty = none, which is the default: loading code into
   // the server is the operator's explicit choice.
   fs::path plugins_dir;
+  // --wasm-plugins: a directory of core-module WASM packages, each
+  // `<plugin>/+mc-wasm.toml` and the module it names. Loaded at boot with the
+  // native plugins; docs/PHASE8.md owns the gate, budgets and host surface.
+  fs::path wasm_plugins_dir;
   // --mods: a directory of signed `.pmcmod` packages. Unlike --plugins, the
   // packages are verified, extracted into a cache and then handed to the same
   // native plugin host. Empty = none. `--mod-key` is repeatable; unsigned
@@ -232,6 +237,10 @@ void print_usage() {
               "                       itself when it is one plugin). A plugin that\n"
               "                       fails to load is logged and skipped; see\n"
               "                       docs/PLUGIN_API.md\n"
+              "  --wasm-plugins <dir> Load core-module WASM plugins from <dir>: every\n"
+              "                       subdirectory with a +mc-wasm.toml (or <dir> itself).\n"
+              "                       A package that fails the gate or a budget is\n"
+              "                       logged and skipped; see docs/PHASE8.md\n"
               "  --mods <dir>        Verify signed .pmcmod packages in <dir>, extract\n"
               "                       them into a cache and load their native plugins\n"
               "  --mod-key <pem>     Trusted Ed25519 public key for --mods (repeatable)\n"
@@ -490,6 +499,8 @@ Config parse_args(int argc, char** argv, Config cfg) {
       cfg.metrics_file = next("--metrics-file");
     } else if (a == "--plugins") {
       cfg.plugins_dir = next("--plugins");
+    } else if (a == "--wasm-plugins") {
+      cfg.wasm_plugins_dir = next("--wasm-plugins");
     } else if (a == "--mods") {
       cfg.mods_dir = next("--mods");
     } else if (a == "--mod-key") {
@@ -818,6 +829,11 @@ std::vector<ConfigIssue> validate_config(const Config& cfg, bool properties_pres
   // with none of the plugins the operator believes are running.
   if (!cfg.plugins_dir.empty() && !fs::is_directory(cfg.plugins_dir, ec))
     err("--plugins " + cfg.plugins_dir.string() + " is not a directory");
+
+  // --wasm-plugins has the same typo rule: an operator who asked for a
+  // directory of WASM plugins must not silently get none of them.
+  if (!cfg.wasm_plugins_dir.empty() && !fs::is_directory(cfg.wasm_plugins_dir, ec))
+    err("--wasm-plugins " + cfg.wasm_plugins_dir.string() + " is not a directory");
 
   // --mods has the same typo rule. A package that fails verification is a
   // package-level failure, not a startup failure: the server still starts
@@ -1766,6 +1782,14 @@ int main(int argc, char** argv) {
   const bool any_plugins = !cfg.plugins_dir.empty() || !packaged_mods.empty();
   if (any_plugins)
     mc::plugins::host().enable_all();
+  if (!cfg.wasm_plugins_dir.empty()) {
+    std::string wasm_error;
+    if (!mc::server::wasm_plugins()
+             .load_directory(cfg.wasm_plugins_dir, cfg.config_dir, &wasm_error)) {
+      logging::error(wasm_error);
+      return 1;
+    }
+  }
   if (!server.start(std::move(opts)))
     return 1;
 
@@ -2118,6 +2142,7 @@ int main(int argc, char** argv) {
   // load order, so a plugin loaded after another is torn down first.
   mc::plugins::host().fire(PMC_EVENT_SERVER_STOP, nullptr, nullptr, {}, false);
   mc::plugins::host().unload_all();
+  mc::server::wasm_plugins().unload_all();
   logging::info("shutting down");
   // The write path's own number, before the world is saved: how much of the
   // streaming was shared between connections rather than rebuilt per viewer

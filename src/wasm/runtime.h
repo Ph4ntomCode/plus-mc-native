@@ -22,6 +22,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -86,6 +87,9 @@ struct RunReport {
   std::string file;
   std::string sha256;
   std::uint64_t size = 0;
+  // "module" for a core module, "component" when the run went
+  // through the component layer.
+  std::string kind = "module";
   std::uint64_t steps = 0;
   std::uint64_t millis = 0;
   std::uint32_t peak_pages = 0;
@@ -98,13 +102,73 @@ struct RunReport {
   std::int32_t disable_result = 0;
   std::vector<std::string> log;
   std::vector<std::string> messages;
+  // "name=value" for every numeric host call a component or module made, in
+  // call order. A component's lifecycle exports are zero-argument, so this is
+  // how a test observes calls whose results it does not return.
+  std::vector<std::string> host_calls;
 };
+
+// A function to call on a core module held in memory. A component's nested
+// core module is not a file, so the component adapter hands its bytes here
+// instead of going through `run_module`. `function_index` is absolute in the
+// module's function index space (imports first).
+struct ExportCall {
+  std::string name;
+  std::uint32_t function_index = 0;
+};
+
+// One core-module import a component's `canon lower` produced. `module` and
+// `name` are the core import's module/field pair, `host_function` is the
+// `plusmc:host` call it is bound to, and `signature` is the flattened
+// canonical-ABI signature the linker checked against the module's declaration.
+struct CoreImportBinding {
+  std::string module;
+  std::string name;
+  std::string host_function;
+  std::string signature;
+};
+
+// Instantiates a core module from bytes and calls `calls` in order. Each call
+// must take no parameters and return nothing or one value; a non-zero answer
+// refuses the module and stops the walk. The first three calls fill the
+// report's load/enable/disable fields, so a caller may pass fewer.
+RunReport run_core_in_memory(const std::vector<std::uint8_t>& bytes, const std::string& label,
+                             const std::vector<ExportCall>& calls, const Limits& limits, Host& host,
+                             const std::vector<CoreImportBinding>& bindings = {});
 
 // Instantiates `path`, then calls `pmc_wasm_load(1)`, `pmc_wasm_enable()` and
 // `pmc_wasm_disable()` in that order. A non-zero lifecycle result refuses the
 // plugin; a trap or a budget stop ends the run with the reason. Each call gets
 // `limits.max_steps` of its own; `report.steps` is the sum across calls.
 RunReport run_module(const std::filesystem::path& path, const Limits& limits, Host& host);
+
+// A live instance: parse and instantiate once, then drive the lifecycle exports
+// as a server's own lifecycle runs. Memory, globals and the parsed module stay
+// alive between calls, so `enable` can act on state `load` created. The server
+// owns one of these per plugin; `run_module` is the one-shot form of the same
+// machine. `create` returns nullptr with `*error` on a gate, parse or
+// instantiation refusal. `start` calls load(1) then enable; `stop` calls
+// disable once. Each call gets a fresh `limits.max_millis` window; the step,
+// memory, depth and host-byte budgets are cumulative for the instance's life.
+class Instance {
+public:
+  ~Instance();
+  Instance(Instance&&) noexcept;
+  Instance& operator=(Instance&&) noexcept;
+  Instance(const Instance&) = delete;
+  Instance& operator=(const Instance&) = delete;
+
+  static std::unique_ptr<Instance> create(const std::filesystem::path& path, const Limits& limits,
+                                          Host& host, std::string* error);
+  bool start(std::string* error);
+  bool stop(std::string* error);
+  const RunReport& report() const;
+
+private:
+  struct Impl;
+  explicit Instance(std::unique_ptr<Impl> impl);
+  std::unique_ptr<Impl> impl_;
+};
 
 std::string run_report_text(const RunReport& report);
 std::string run_report_json(const RunReport& report);

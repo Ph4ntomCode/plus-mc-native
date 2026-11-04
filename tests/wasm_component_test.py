@@ -3,9 +3,11 @@
 """The +MC WASM component adapter (Phase 8, slice 3).
 
 `plusmc-wasm-adapt` reads a component's import and export sections and maps
-every imported interface onto the pinned `pumpkin:plugin@0.2.0` table. This
-test assembles real component bytes in Python — no toolchain, no checked-in
-binaries — and pins:
+every imported interface onto the tracked `pumpkin:plugin@0.2.0` table. The
+table's signatures are the real `pumpkin-plugin-wit` v0.2 declarations, so this
+test pins the shapes that matter: `log(level, message)`, resource methods with
+an implicit `self`, `text-component` and `async` members. It assembles real
+component bytes in Python — no toolchain, no checked-in binaries — and pins:
 
   * a mapped component: the pinned interfaces, their backed and unbacked
     members, the lifecycle exports, the JSON and its determinism;
@@ -118,7 +120,12 @@ def mapped_component():
                 instance_import("pumpkin:plugin/server@0.2.0"),
             ]
         ),
-        import_section([instance_import("pumpkin:plugin/world@0.2.0")]),
+        import_section(
+            [
+                instance_import("pumpkin:plugin/world@0.2.0"),
+                instance_import("pumpkin:plugin/player@0.2.0"),
+            ]
+        ),
         export_section(
             [
                 func_export("on-load", 0, ascribed=True),
@@ -154,14 +161,31 @@ def main():
         assert "kind: component" in text, text
         assert "status: mapped" in text, text
         assert "coverage: partial" in text, text
-        assert "imports: 3" in text, text
+        assert "imports: 4" in text, text
         assert "pumpkin:plugin/logging@0.2.0  instance  pinned" in text, text
-        assert "backed: log -> plusmc:host/log" in text, text
-        assert "unbacked: log-tracing" in text, text
+        assert "unbacked: log  func(level: level, message: string)" in text, text
+        assert "unbacked: log-tracing  func(event: list<u8>)" in text, text
         assert "pumpkin:plugin/server@0.2.0  instance  pinned" in text, text
-        assert "backed: server.broadcast -> plusmc:host/broadcast" in text, text
+        assert (
+            "backed: [method]server.get-player-count  func() -> u32 -> "
+            "plusmc:host/player_count" in text
+        ), text
+        assert (
+            "unbacked: [method]server.broadcast  async func(message: string)" in text
+        ), text
         assert "pumpkin:plugin/world@0.2.0  instance  pinned" in text, text
-        assert "backed: world.get-block -> plusmc:host/world_get_block" in text, text
+        assert (
+            "backed: [method]world.get-time-of-day  func() -> u64 -> plusmc:host/world_time"
+            in text
+        ), text
+        assert "unbacked: [method]world.get-block  func(pos: block-pos) -> block" in text, text
+        assert "pumpkin:plugin/player@0.2.0  instance  pinned" in text, text
+        assert (
+            "unbacked: [method]player.send-system-message  "
+            "func(text: text-component, overlay: bool)" in text
+        ), text
+        assert "async func(context: context) -> result<_, string>" in text, text
+        assert "on-enable" not in text, text
         assert "exports: 3" in text, text
         assert "on-load  func #0" in text, text
         assert "init-plugin  func #1" in text, text
@@ -183,12 +207,36 @@ def main():
             "pumpkin:plugin/logging@0.2.0",
             "pumpkin:plugin/server@0.2.0",
             "pumpkin:plugin/world@0.2.0",
+            "pumpkin:plugin/player@0.2.0",
         ], report
         logging_import = report["imports"][0]
         assert logging_import["kind"] == "instance", report
         assert logging_import["pinned"] is True, report
-        assert logging_import["backed"] == ["log -> plusmc:host/log"], report
-        assert logging_import["unbacked"] == ["log-tracing"], report
+        assert logging_import["backed"] == [], report
+        assert logging_import["unbacked"] == [
+            "log  func(level: level, message: string)",
+            "log-tracing  func(event: list<u8>)",
+        ], report
+        server_import = report["imports"][1]
+        assert server_import["backed"] == [
+            "[method]server.get-player-count  func() -> u32 -> plusmc:host/player_count"
+        ], report
+        assert server_import["unbacked"] == [
+            "[method]server.broadcast  async func(message: string)"
+        ], report
+        world_import = report["imports"][2]
+        assert len(world_import["backed"]) == 3, report
+        assert world_import["unbacked"] == [
+            "[method]world.get-block  func(pos: block-pos) -> block",
+            "[method]world.set-block  async func(pos: block-pos, block: block, "
+            "update-flags: block-flags)",
+        ], report
+        player_import = report["imports"][3]
+        assert player_import["backed"] == [], report
+        assert player_import["unbacked"] == [
+            "[method]player.send-system-message  func(text: text-component, overlay: bool)",
+            "[method]player.chat  async func(message: string)",
+        ], report
         assert report["exports"] == [
             {"name": "on-load", "kind": "func", "index": 0},
             {"name": "init-plugin", "kind": "func", "index": 1},
@@ -200,9 +248,11 @@ def main():
         ).stdout, "the report is not deterministic"
         print("PASS mapped JSON")
 
-        # Server and world are fully backed by the pinned table.
-        full = root / "full.wasm"
-        full.write_bytes(
+        # No tracked interface is fully backed: server.broadcast is async,
+        # world.get-block returns a record, and the setters carry records and
+        # flags. Coverage is partial and the gate says so.
+        partial = root / "partial.wasm"
+        partial.write_bytes(
             component(
                 import_section(
                     [
@@ -213,11 +263,12 @@ def main():
                 export_section([func_export("on-load", 0)]),
             )
         )
-        full_report = json.loads(run(adapt_cli, [full, "--json"]).stdout)
-        assert full_report["status"] == "mapped", full_report
-        assert full_report["coverage"] == "full", full_report
-        run(adapt_cli, [full, "--require-full"])
-        print("PASS full coverage")
+        partial_report = json.loads(run(adapt_cli, [partial, "--json"]).stdout)
+        assert partial_report["status"] == "mapped", partial_report
+        assert partial_report["coverage"] == "partial", partial_report
+        proc = run(adapt_cli, [partial, "--require-full"], expect=1)
+        assert "partial coverage, not full" in proc.stderr, proc.stderr
+        print("PASS partial coverage gate")
 
         def blocked(path, needle):
             proc = run(adapt_cli, [path])

@@ -20623,6 +20623,22 @@ std::shared_ptr<mc::world::LightWorld> light_world() {
 // clients, the neighbour fan-out, the redstone graph and a fire's scheduled
 // clock all observe. The state parser is the command's own, which is what makes
 // an unknown property an error here too instead of a state nobody asked for.
+int32_t plugin_get_block(int32_t x, int32_t y, int32_t z) {
+  const std::shared_ptr<mc::world::WorldInterface> world = server_world();
+  if (!world)
+    return -1;
+  const int min_y = world->min_section_y() * 16;
+  const int max_y = min_y + world->section_count() * 16 - 1;
+  if (x < -30000000 || x > 30000000 || z < -30000000 || z > 30000000 || y < min_y || y > max_y)
+    return -1;
+  const int cx = tick_chunk_of(x);
+  const int cz = tick_chunk_of(z);
+  const mc::world::BlockStateKey key =
+      world->get_block_state(cx, cz, tick_local_of(x), y, tick_local_of(z));
+  const std::optional<int32_t> id = mc::world::full_block_states().lookup(key);
+  return id.value_or(-1);
+}
+
 BlockWriteResult plugin_set_block(int32_t x, int32_t y, int32_t z, const std::string& state) {
   const std::shared_ptr<mc::world::WorldInterface> world = server_world();
   if (!world)

@@ -37,37 +37,6 @@ constexpr std::size_t kMaxEntries = 100000;
 constexpr std::size_t kMaxNameBytes = 4096;
 constexpr std::size_t kMaxDisplayedEntries = 1000;
 
-// The pinned Pumpkin v0.2 surface. Each entry is a WIT member the +MC host has
-// a call for; an empty `host` is a member that exists in the interface but is
-// not backed yet, and the report says so rather than hiding it.
-constexpr PinnedMemberRef kLoggingMembers[] = {
-    {"log", "log", false},
-    {"log-tracing", "", false},
-};
-
-constexpr PinnedMemberRef kServerMembers[] = {
-    {"server.broadcast", "broadcast", true},
-    {"server.get-player-count", "player_count", true},
-};
-
-constexpr PinnedMemberRef kWorldMembers[] = {
-    {"world.get-block", "world_get_block", true},   {"world.set-block", "world_set_block", true},
-    {"world.get-time-of-day", "world_time", true},  {"world.is-raining", "world_weather", true},
-    {"world.is-thundering", "world_weather", true},
-};
-
-constexpr PinnedMemberRef kPlayerMembers[] = {
-    {"player.send-system-message", "player_message", true},
-    {"player.chat", "", true},
-};
-
-constexpr PinnedInterfaceRef kPinnedInterfaceTable[] = {
-    {"pumpkin:plugin/logging@0.2.0", kLoggingMembers, std::size(kLoggingMembers)},
-    {"pumpkin:plugin/server@0.2.0", kServerMembers, std::size(kServerMembers)},
-    {"pumpkin:plugin/world@0.2.0", kWorldMembers, std::size(kWorldMembers)},
-    {"pumpkin:plugin/player@0.2.0", kPlayerMembers, std::size(kPlayerMembers)},
-};
-
 class Reader {
 public:
   Reader(const std::uint8_t* data, std::size_t size) : data_(data), size_(size) {}
@@ -530,11 +499,11 @@ void classify(ComponentReport* report) {
     import.pinned = true;
     for (std::size_t i = 0; i < pinned->member_count; ++i) {
       const PinnedMemberRef& member = pinned->members[i];
+      const std::string declaration = std::string(member.member) + "  " + member.signature;
       if (member.host != nullptr && member.host[0] != '\0') {
-        import.backed.push_back(std::string(member.member) + " -> " + kHostNamespace + "/" +
-                                member.host);
+        import.backed.push_back(declaration + " -> " + kHostNamespace + "/" + member.host);
       } else {
-        import.unbacked.push_back(member.member);
+        import.unbacked.push_back(declaration);
         partial = true;
       }
     }
@@ -549,11 +518,14 @@ void classify(ComponentReport* report) {
   if (has_export(*report, "init-plugin", "func"))
     report->notes.push_back("exports init-plugin (Pumpkin's constructor hook)");
   report->notes.push_back(
-      "mapped is an interface verdict: executing a component needs the slice-2 runtime and the "
-      "canonical-ABI shim");
+      "mapped is an interface verdict, not a run: no Pumpkin v0.2 member executes until the "
+      "canonical-ABI shim lowers it and the runtime links it");
   report->notes.push_back(
-      "resource methods live inside an instance type; the table records a capability, not a "
-      "linked signature");
+      "Pumpkin v0.2 exports on-load and on-unload as async func(context: context) -> "
+      "result<_, string>; +MC's zero-argument lifecycle lift is a different ABI");
+  report->notes.push_back(
+      "resource methods live inside an instance type and carry an implicit self handle; the "
+      "table records the WIT signature and a capability, not a linked signature");
 
   if (blocked) {
     report->status = "blocked";
@@ -565,20 +537,6 @@ void classify(ComponentReport* report) {
 }
 
 } // namespace
-
-const std::vector<PinnedInterfaceRef>& pinned_interfaces() {
-  static const std::vector<PinnedInterfaceRef> table(std::begin(kPinnedInterfaceTable),
-                                                     std::end(kPinnedInterfaceTable));
-  return table;
-}
-
-const PinnedInterfaceRef* find_pinned_interface(std::string_view name) {
-  for (const PinnedInterfaceRef& pinned : pinned_interfaces()) {
-    if (name == std::string_view(pinned.name))
-      return &pinned;
-  }
-  return nullptr;
-}
 
 ComponentReport adapt_component(const std::filesystem::path& path) {
   ComponentReport report;

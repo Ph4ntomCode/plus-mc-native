@@ -57,6 +57,11 @@ const BlockStateTable& observed_block_states();
 // process-lifetime singleton.
 const BlockStateTable& full_block_states();
 
+// The state behind a network id, for readers holding an id rather than a key
+// (the WASM host's world_get_block). Nullopt for an id the table does not
+// contain. Process-lifetime and O(1), built once beside the forward table.
+std::optional<BlockStateKey> block_state_by_id(int32_t id);
+
 // A block's vanilla default state: what `Block.defaultBlockState()` reports,
 // i.e. the state placement starts from before applying the properties
 // placement itself computes (chest type from the neighbours, waterlogged from

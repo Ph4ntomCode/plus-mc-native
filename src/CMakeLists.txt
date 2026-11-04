@@ -17,6 +17,7 @@ add_library(plusmc-core STATIC
   server/online_auth.cpp
   server/proxy.cpp
   server/session.cpp
+  server/wasm_plugins.cpp
   sim/region_scheduler.cpp
   server/status.cpp
   server/void_chunk.cpp
