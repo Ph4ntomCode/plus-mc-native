@@ -5274,6 +5274,11 @@ void decorate_generated_chunk(const WgOverworldGenerator& generator, Chunk& chun
     settle_generated_leaf_distances(chunk);
 }
 
+WgDecorationStream wg_decoration_stream(WgDimensionKind dimension) {
+  return dimension == WgDimensionKind::kOverworld ? WgDecorationStream::kLegacy
+                                                  : WgDecorationStream::kRegionAware;
+}
+
 // The served Overworld column keeps the pre-`FeatureSorter` stream: a per-biome
 // step list and a per-feature named random, not vanilla's global order and
 // `setDecorationSeed`. The region-aware path above is what dimensions use; the
