@@ -48,6 +48,7 @@ add_library(plusmc-core STATIC
   world/worldgen_carver.cpp
   world/worldgen_chunk.cpp
   world/worldgen_density.cpp
+  world/worldgen_dimension.cpp
   world/worldgen_feature.cpp
   world/worldgen_fossil.cpp
   world/worldgen_loot.cpp
@@ -75,7 +76,9 @@ add_library(plusmc-core STATIC
   world/advancement.cpp
   world/advancement_save.cpp
   world/stats.cpp
+  world/stats_save.cpp
   world/scoreboard.cpp
+  world/scoreboard_save.cpp
   world/inventory.cpp
   world/item.cpp
   world/item_entity.cpp

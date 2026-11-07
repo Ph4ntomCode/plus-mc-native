@@ -81,24 +81,22 @@ REPO = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "tests"))
 import wire_client  # noqa: E402  (the shared test client: varint helpers)
 
-PROTO = 776
-# Serverbound play ids (776, the same table the wire tests use).
+PROTO = 777
+# Serverbound play ids (777, the same table the wire tests use).
 P_POSITION = 0x1E
 P_POSLOOK = 0x1F
 P_LOOK = 0x20
 # Clientbound play ids.
-CB_SYNC_POS = 0x48
-CB_KEEPALIVE = 0x2C
-CB_PONG = 0x3E
-# Serverbound ping_request (src/protocol/ids.h / packet_table.cpp: 0x26 in 776).
+CB_SYNC_POS = 0x49
+CB_KEEPALIVE = 0x2D
+CB_PONG = 0x3F
+# Serverbound ping_request (src/protocol/ids.h / packet_table.cpp: 0x26 in 777).
 # Its payload is an int32 and the server echoes it, so the token is the clock.
 SB_PING_REQUEST = 0x26
-# Clientbound level_chunk_with_light. The id is generated
-# (src/protocol/packet_ids.generated.h: `{0x2d, "level_chunk_with_light"}`, which
-# is what src/protocol/ids.h's kPlayChunkDataId resolves to); the tree's other
-# Python readers (tools/prof_multiplayer.py, tools/vanilla_capture.py) also say
-# 0x2d.
-CB_CHUNK_DATA = 0x2D
+# Clientbound level_chunk_with_light in 26.3. The id is generated
+# (src/protocol/packet_ids.generated.h: `{0x2e, "level_chunk_with_light"}`,
+# which is what src/protocol/ids.h's kPlayChunkDataId resolves to).
+CB_CHUNK_DATA = 0x2E
 
 # The states a bot walks. The names are the packet it is waiting for; `PLAYING`
 # is the steady state (movement out, keep-alives answered).

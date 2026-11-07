@@ -408,7 +408,7 @@ typedef struct pmc_host_api {
   // The current server tick count (monotonic, starts near 0).
   uint64_t (*tick_count)(void* host);
 
-  // The engine version string, e.g. "plusmc 0.6.0 (protocol 776)".
+  // The engine version string, e.g. "plusmc 0.6.0 (protocol 777)".
   const char* (*server_version)(void* host);
 
   // ---- world & player accessors (ABI 1, appended) -------------------------

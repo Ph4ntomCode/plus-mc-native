@@ -8,8 +8,9 @@ jar's registries at seed 42, plus the real overworld chunk in
 `tests/fixtures/ow3region`.
 
 The short version: **the overworld's terrain pipeline is exact; the decorated
-world a player actually joins is 95.86% of the game's post-carver cells; the
-Nether and the End are not generated at all (so end pillars are 0 of 10).**
+world a player actually joins is 95.26% of the game's post-carver cells; the
+Nether and the End now generate their dimensions, but neither has a
+post-decoration vanilla dump, so neither is scored as a percentage yet.**
 
 ## Scorecard
 
@@ -22,11 +23,11 @@ Nether and the End are not generated at all (so end pillars are 0 of 10).**
 | 5 | Carvers | `carved_seed42_*.bin.gz` | 2 chunks x 98,304 = 196,608 cells after `applyCarvers`; 3,060 and 962 cells rewritten | **exact** |
 | 6 | The wire (carved arm) | same carved dumps + biome dumps | 2 chunks: 196,608 blocks, 3,072 biome cells, 1,536 heightmap entries, sky light | **exact** |
 | 7 | Light | `ow3region` (a real chunk with the light its own server stored) | 16,384 sky + 98,304 block cells | **vanilla clear of the 15-cell edge** (1,024/1,024 sky, 6,144/6,144 block); 15,852/16,384 (96.8%) sky and 98,208/98,304 (99.9%) block overall |
-| 8 | The served decorated world | `carved_seed42_*.bin.gz` | 2 chunks x 98,304 = 196,608 cells | **95.86% identical** (the 95% floor is asserted); 1,178 added, 155 removed, 6,806 changed |
+| 8 | The served decorated world | `carved_seed42_*.bin.gz` | 2 chunks x 98,304 = 196,608 cells | **95.26% identical** (the 95% floor is asserted); 1,178 added, 155 removed, 7,991 changed |
 | 9 | Decoration stream (golden) | `feature_seed42_*.bin.gz` | 6 chunks x 98,304 = 589,824 cells | **regression-pinned, not vanilla** (the stream is this port's own) |
 | 10 | Structures (villages, outposts, cities, monuments, mansions, ruins, portals, mineshafts, strongholds, shipwrecks, huts, igloos, pyramids, temples, trail ruins, ancient cities) | probes against the 26.2 jar | piece-by-piece starts, rotations and changed cells per family | **rule-parity at probe level; no full-chunk vanilla dump yet** |
-| 11 | Nether generation | none | bastion / fortress piece builders only, not in the applied path | **not implemented in the served path** |
-| 12 | End generation, end pillars | none | no End dimension generator; `/summon end_crystal` and the dragon fight exist, the podium does not | **not implemented: 0 of 10 pillars** |
+| 11 | Nether generation | none yet | density, biome, surface, nether caves, features and weighted fortress/bastion starts in the served path | **generated; no post-decoration vanilla score** |
+| 12 | End generation, end pillars | none yet | density, 256-high level stem, spikes, platform, outer-island features and end cities | **generated; no post-decoration vanilla score** |
 | 13 | Tier-C registries | the 26.2 data pack | 1,688 advancements, 43 enchantments, 93 mob types, 20 structure sets, ... | **100.0% item-weighted / 100.0% category-weighted carried** (coverage of the registry, not of runtime behavior) |
 
 Rows 1-7 are asserted by `ctest -R '^(worldgen|worldgen-wire|light)$'`. Row 8
@@ -49,9 +50,9 @@ checked-in fixture chunks with the game's post-carver dump:
 
 | chunk | identical | added | removed | changed | identical |
 |---|---:|---:|---:|---:|---:|
-| `(0,0)` | 95,656 | 317 | 155 | 2,176 | 97.306% |
-| `(-1,-1)` | 92,813 | 861 | 0 | 4,630 | 94.414% |
-| **both** | **188,469** | **1,178** | **155** | **6,806** | **95.864%** |
+| `(0,0)` | 95,233 | 317 | 155 | 2,599 | 96.876% |
+| `(-1,-1)` | 92,051 | 861 | 0 | 5,392 | 93.639% |
+| **both** | **187,284** | **1,178** | **155** | **7,991** | **95.258%** |
 
 - **Biomes stay exact.** Both chunks' 1,536 biome cells still equal the
   `biomes_seed42_*` dumps after decoration; the test asserts it.
@@ -90,13 +91,12 @@ decoration and structure passes are this port's own, and they touch about
   simplified: slot order is the resolver's roll order, a swamp hut places its
   blocks but no witch/cat, a monument spawns no elder guardians, a mansion's
   named mobs are absent, and a mineshaft's minecart is a chest block.
-- **The Nether and the End are not generated.** This is the end-pillar
-  answer: the server advertises the dimension registry a client expects, and
-  `/summon minecraft:end_crystal` plus the dragon fight work in the test
-  world, but `--worldgen` builds the overworld only. There is no End island,
-  no obsidian podium and **0 of the 10 vanilla pillars**, so there is nothing
-  to compare against a vanilla End dump yet. The same is true of the Nether's
-  bastions and fortresses.
+- **The Nether and the End are generated but not scored against vanilla.**
+  `--worldgen --dimension nether|end` builds the dimension's own noise, biomes,
+  surface, decoration and the applicable structures; the Nether also runs its
+  carvers. There is still no checked-in post-decoration dump for either
+  dimension, so the 98% target cannot be asserted yet. The End's dragon fight
+  remains a session-level encounter on top of the generated islands.
 - **Light is exact only away from the chunk boundary.** The engine recomputes a
   chunk from its 3x3 neighbourhood; the fixture's own light was computed with
   the game's full engine, so 628 of 114,688 cells differ (532 sky, 96 block),
@@ -107,11 +107,11 @@ decoration and structure passes are this port's own, and they touch about
 
 The End's pillar layout is part of `EndDragonFight`/`EndSpikeFeature`: ten
 obsidian towers at fixed angles, seed-derived heights and radii, an end
-crystal on each, plus the central podium. None of that exists here as world
-generation. The dragon encounter this tree tests is a session-level fight
-(the phase machine, crystals summoned by command, the bar, the perch), not a
-generated End. A parity test for pillars therefore has no port-side output to
-compare; the row is recorded as **not implemented** rather than as a pass.
+crystal on each, plus the central podium. The worldgen path now generates the
+spikes and the fixed platform and extends the island column to 256; the dragon
+encounter remains a session-level fight (the phase machine, crystals summoned
+by command, the bar, the perch) rather than part of worldgen. Without a
+post-decoration End dump there is still no cell-by-cell pillar score.
 
 ## Reproduce
 
@@ -137,10 +137,10 @@ extend the fixture lists in `tests/worldgen_test.cpp` / the stage argument in
 1. **A vanilla decorated-chunk dump.** The probe already boots the game's
    registries; extending it to apply features and write a full decorated chunk
    would replace row 8's post-carver reference with the game's final column
-   and turn "95.86% of post-carver" into "N% of vanilla's decorated chunk".
-2. **An End generator and its dump.** Implementing the island, podium and
-   spikes, then dumping `EndSpikeFeature` for a seed, gives the 0-of-10 row a
-   real denominator.
+   and turn "95.26% of post-carver" into "N% of vanilla's decorated chunk".
+2. **A decorated Nether/End dump.** The generator now exists; dumping features,
+   structures and spikes after decoration would give rows 11-12 a real
+   denominator and let the 98% target be measured.
 3. **Full-chunk structure dumps.** The probe-level structure checks are
    strong, but a per-chunk cell comparison would catch placement interactions
    the piece tests cannot.

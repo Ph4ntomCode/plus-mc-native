@@ -481,22 +481,35 @@ bool has_export(const ComponentReport& report, const std::string& name, const st
 void classify(ComponentReport* report) {
   bool blocked = false;
   bool partial = false;
+  bool generic = false;
   for (ComponentImportRef& import : report->imports) {
+    if (import.kind == "type") {
+      // A component that uses a type from another interface imports that type
+      // directly. It has no call to bind and does not need a host value.
+      import.pinned = true;
+      continue;
+    }
     if (import.kind != "instance") {
       blocked = true;
       report->reasons.push_back("imports " + import.name + " as a " + import.kind +
-                                "; the adapter hosts interface instances only");
-      continue;
-    }
-    const PinnedInterfaceRef* pinned = find_pinned_interface(import.name);
-    if (pinned == nullptr) {
-      blocked = true;
-      report->reasons.push_back("imports " + import.name +
-                                ", which is not in the pinned pumpkin:plugin@0.2.0 interface "
-                                "table");
+                                "; the adapter hosts interface instances and types only");
       continue;
     }
     import.pinned = true;
+    const PinnedInterfaceRef* pinned = find_pinned_interface(import.name);
+    if (pinned == nullptr) {
+      // The compiled-core linker binds every core import of an unlisted
+      // interface to a trapping host import. It is a real binding, not a
+      // guess at Pumpkin semantics, so the interface is mapped rather than
+      // refused.
+      generic = true;
+      // A generic stub makes the component loadable, but no member of this
+      // interface has Pumpkin semantics. Coverage is therefore partial, never
+      // full: `--require-full` must not certify a stubbed surface.
+      partial = true;
+      import.backed.push_back("all members -> " + std::string(kHostNamespace) + "/component_stub");
+      continue;
+    }
     for (std::size_t i = 0; i < pinned->member_count; ++i) {
       const PinnedMemberRef& member = pinned->members[i];
       const std::string declaration = std::string(member.member) + "  " + member.signature;
@@ -517,9 +530,13 @@ void classify(ComponentReport* report) {
 
   if (has_export(*report, "init-plugin", "func"))
     report->notes.push_back("exports init-plugin (Pumpkin's constructor hook)");
+  if (generic)
+    report->notes.push_back(
+        "unlisted interfaces are linked member-for-member to a trapping host import; "
+        "the plugin loads, but calling an unbacked member traps instead of returning data");
   report->notes.push_back(
-      "mapped is an interface verdict, not a run: no Pumpkin v0.2 member executes until the "
-      "canonical-ABI shim lowers it and the runtime links it");
+      "mapped is an interface verdict, not a run: the service must still link and execute the "
+      "lifecycle before a plugin is trusted");
   report->notes.push_back(
       "Pumpkin v0.2 exports on-load and on-unload as async func(context: context) -> "
       "result<_, string>; +MC's zero-argument lifecycle lift is a different ABI");

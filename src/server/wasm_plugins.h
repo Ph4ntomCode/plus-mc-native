@@ -27,6 +27,8 @@
 
 namespace mc::server {
 
+struct SessionSettings;
+
 struct WasmPluginInfo {
   std::string name;
   std::string version;
@@ -48,7 +50,12 @@ public:
   // Returns false only when `dir` cannot be read; per-package refusals are
   // logged, counted and skipped.
   bool load_directory(const std::filesystem::path& dir, const std::filesystem::path& config_dir,
-                      std::string* error);
+                      const SessionSettings& settings, std::string* error);
+
+  // Dispatches the server-tick-start event to every package with a
+  // registered tick handler. `ticks` is the number of ticks this batch
+  // advanced; the plugin sees a cumulative tick count.
+  void tick(std::uint64_t ticks);
 
   // Disable every running package, in reverse load order. Idempotent.
   void unload_all();
@@ -62,6 +69,7 @@ private:
   std::vector<std::unique_ptr<Loaded>> plugins_;
   std::vector<WasmPluginInfo> info_;
   std::size_t failed_ = 0;
+  std::uint64_t ticks_ = 0;
 };
 
 // The process-wide instance main.cpp wires into boot and shutdown.

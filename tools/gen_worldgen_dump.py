@@ -323,7 +323,8 @@ public class DumpWorldgen {
     }
   }
 
-  static void dumpRouter(RegistryAccess.Frozen regs, RandomState rs, long seed) throws Exception {
+  static void dumpRouter(RegistryAccess.Frozen regs, RandomState rs, long seed, int[] ys)
+      throws Exception {
     NoiseRouter router = rs.router();
     String[] names = {"barrier", "fluid_level_floodedness", "fluid_level_spread", "lava",
         "temperature", "vegetation", "continents", "erosion", "depth", "ridges",
@@ -333,7 +334,6 @@ public class DumpWorldgen {
         router.vegetation(), router.continents(), router.erosion(), router.depth(),
         router.ridges(), router.preliminarySurfaceLevel(), router.finalDensity()};
     int[] xs = {0, 3, 8, 15, 31};
-    int[] ys = {-64, -60, -48, -32, -16, 0, 32, 63, 96, 200, 319};
     int[] zs = {0, 4, 15, -3};
     try (PrintWriter w = open("router.tsv")) {
       w.println("# seed\tentry\tx\ty\tz\tvalue");
@@ -360,10 +360,11 @@ public class DumpWorldgen {
   // multi-noise preset builds it (the registry value the overworld generator's
   // biome source resolves). The C++ table is generated from this file.
   static Climate.ParameterList<Holder<Biome>> dumpBiomeParameters(
-      RegistryAccess.Frozen regs) throws Exception {
+      RegistryAccess.Frozen regs,
+      ResourceKey<MultiNoiseBiomeSourceParameterList> preset) throws Exception {
     Climate.ParameterList<Holder<Biome>> parameters =
         regs.lookupOrThrow(Registries.MULTI_NOISE_BIOME_SOURCE_PARAMETER_LIST)
-            .getOrThrow(MultiNoiseBiomeSourceParameterLists.OVERWORLD)
+            .getOrThrow(preset)
             .value()
             .parameters();
     List<com.mojang.datafixers.util.Pair<Climate.ParameterPoint, Holder<Biome>>> values =
@@ -388,10 +389,8 @@ public class DumpWorldgen {
   }
 
   static void dumpInterpolated(NoiseBasedChunkGenerator generator, RandomState rs, long seed,
-      int chunkX, int chunkZ) throws Exception {
+      int chunkX, int chunkZ, int[] ys) throws Exception {
     int[] xs = {0, 1, 3, 4, 7, 8, 12, 15};
-    int[] ys = {-64, -63, -60, -56, -48, -40, -32, -24, -16, -8, 0, 8, 16, 24, 32, 40, 48, 56,
-        63, 64, 80, 96, 128, 200, 300, 319};
     int[] zs = {0, 1, 3, 4, 7, 8, 12, 15};
     try (PrintWriter w = open("interpolated_seed" + seed + "_c" + chunkX + "_" + chunkZ + ".tsv")) {
       w.println("# seed\tchunkX\tchunkZ\tx\ty\tz\tvalue");
@@ -421,7 +420,7 @@ public class DumpWorldgen {
   // (`NoiseWiringHelper`); this repeats that wiring, because the fixture has to
   // pin the path the game actually takes.
   static void dumpNamed(RegistryAccess.Frozen regs, RandomState rs, NoiseGeneratorSettings settings,
-      long seed) throws Exception {
+      long seed, int[] ys) throws Exception {
     var lookup = regs.lookupOrThrow(Registries.DENSITY_FUNCTION);
     java.util.List<ResourceKey<DensityFunction>> keys = lookup.listElementIds()
         .sorted(java.util.Comparator.comparing(k -> k.identifier().toString()))
@@ -463,7 +462,6 @@ public class DumpWorldgen {
       }
     };
     int[] xs = {0, 8, 15};
-    int[] ys = {-64, -56, -48, -40, -32, -24, -16, 0, 32, 200, 319};
     int[] zs = {0, 4, 15};
     try (PrintWriter w = open("named.tsv")) {
       w.println("# name\tx\ty\tz\tvalue");
@@ -721,7 +719,8 @@ public class DumpWorldgen {
   // fixture can say whether the RTree's tie break ever differs from a linear
   // scan (it is free to, and vanilla's own answer is then history-dependent).
   static void dumpBiomes(NoiseBasedChunkGenerator generator, RandomState rs, long seed,
-      Climate.ParameterList<Holder<Biome>> parameters, int chunkX, int chunkZ) throws Exception {
+      Climate.ParameterList<Holder<Biome>> parameters, int chunkX, int chunkZ)
+      throws Exception {
     NoiseGeneratorSettings settings = generator.generatorSettings().value();
     int minY = settings.noiseSettings().minY();
     int height = settings.noiseSettings().height();
@@ -746,7 +745,11 @@ public class DumpWorldgen {
               Climate.TargetPoint target = sampler.sample(quartX, quartY, quartZ);
               String biome = biomeName(generator.getBiomeSource().getNoiseBiome(
                   quartX, quartY, quartZ, sampler));
-              String brute = biomeName(parameters.findValueBruteForce(target));
+              // The End's `TheEndBiomeSource` is not a parameter list: there is
+              // no brute-force answer to compare against, so the column repeats
+              // the source's own answer.
+              String brute = parameters == null ? biome
+                  : biomeName(parameters.findValueBruteForce(target));
               if (!biome.equals(brute)) {
                 mismatches++;
                 if (firstMismatch.length() == 0) {
@@ -772,19 +775,47 @@ public class DumpWorldgen {
     }
   }
 
+  // The y rows each dimension's router/named/interpolated dumps sample. The
+  // overworld grid is the original fixture's; a dimension with a shorter stack
+  // gets an evenly spaced ladder inside its own bounds.
+  static int[] sampleYs(int minY, int height, boolean overworld) {
+    if (overworld) {
+      return new int[] {-64, -63, -60, -56, -48, -40, -32, -24, -16, -8, 0, 8, 16, 24, 32, 40,
+          48, 56, 63, 64, 80, 96, 128, 200, 300, 319};
+    }
+    java.util.TreeSet<Integer> rows = new java.util.TreeSet<>();
+    for (int i = 0; i <= 16; ++i) {
+      rows.add(minY + Math.min(height - 1, i * height / 16));
+    }
+    rows.add(32);
+    rows.add(64);
+    rows.add(127);
+    // Cell boundaries: a 4-tall cell can cross zero between the coarse rows.
+    for (int y = minY; y < minY + height; y += 4) {
+      rows.add(y);
+    }
+    return rows.stream().filter(y -> y >= minY && y < minY + height)
+        .mapToInt(Integer::intValue).toArray();
+  }
+
   public static void main(String[] args) {
     String error = null;
     try {
       outDir = Path.of(args[0]);
       long seed = Long.parseLong(args[1]);
-      // `--carved` at the end means "only the post-carver dumps": the other
-      // fixtures are already checked in and a re-cut would rewrite them for no
-      // reason. It is stripped before the chunk pairs are parsed.
-      boolean carvedOnly = args.length > 2 && "--carved".equals(args[args.length - 1]);
-      int argumentEnd = carvedOnly ? args.length - 1 : args.length;
+      // `--carved` means "only the post-carver dumps"; `--dimension` selects
+      // the LevelStem. Both are stripped before the chunk pairs are parsed.
+      boolean carvedOnly = false;
+      String dimension = "overworld";
       java.util.List<int[]> chunks = new java.util.ArrayList<>();
-      for (int i = 2; i + 1 < argumentEnd; i += 2) {
-        chunks.add(new int[] {Integer.parseInt(args[i]), Integer.parseInt(args[i + 1])});
+      for (int i = 2; i < args.length; ++i) {
+        if ("--carved".equals(args[i])) {
+          carvedOnly = true;
+        } else if ("--dimension".equals(args[i]) && i + 1 < args.length) {
+          dimension = args[++i];
+        } else {
+          chunks.add(new int[] {Integer.parseInt(args[i]), Integer.parseInt(args[++i])});
+        }
       }
       if (chunks.isEmpty()) {
         throw new IllegalArgumentException("no chunk given");
@@ -797,9 +828,19 @@ public class DumpWorldgen {
       RegistryAccess.Frozen regs = loadWorldgen();
 
       WorldDimensions dimensions = WorldPresets.createNormalWorldDimensions(regs);
-      LevelStem overworld = dimensions.get(LevelStem.OVERWORLD).orElseThrow();
-      NoiseBasedChunkGenerator generator = (NoiseBasedChunkGenerator) overworld.generator();
-      RandomState randomState = RandomState.create(regs, NoiseGeneratorSettings.OVERWORLD, seed);
+      boolean isOverworld = "overworld".equals(dimension);
+      boolean isNether = "nether".equals(dimension);
+      ResourceKey<LevelStem> stemKey = isNether ? LevelStem.NETHER
+          : "end".equals(dimension) ? LevelStem.END : LevelStem.OVERWORLD;
+      LevelStem stem = dimensions.get(stemKey).orElseThrow();
+      NoiseBasedChunkGenerator generator = (NoiseBasedChunkGenerator) stem.generator();
+      NoiseGeneratorSettings settings = generator.generatorSettings().value();
+      ResourceKey<NoiseGeneratorSettings> settingsKey = ResourceKey.create(
+          Registries.NOISE_SETTINGS, Identifier.withDefaultNamespace(
+              isNether ? "nether" : "end".equals(dimension) ? "end" : "overworld"));
+      RandomState randomState = RandomState.create(regs, settingsKey, seed);
+      int[] ys = sampleYs(settings.noiseSettings().minY(), settings.noiseSettings().height(),
+          isOverworld);
 
       if (carvedOnly) {
         try (PrintWriter w = open("carved_meta.tsv")) {
@@ -813,11 +854,24 @@ public class DumpWorldgen {
         return;
       }
 
-      dumpPrimitives(regs, seed);
-      dumpSurfaceNoise();
-      dumpRouter(regs, randomState, seed);
-      dumpNamed(regs, randomState, generator.generatorSettings().value(), seed);
-      Climate.ParameterList<Holder<Biome>> overworldParameters = dumpBiomeParameters(regs);
+      // The primitives and the legacy simplex stack are dimension-independent;
+      // each dimension's own directory carries only what the generators need.
+      if (isOverworld) {
+        dumpPrimitives(regs, seed);
+        dumpSurfaceNoise();
+      }
+      dumpRouter(regs, randomState, seed, ys);
+      dumpNamed(regs, randomState, settings, seed, ys);
+      Climate.ParameterList<Holder<Biome>> parameters = null;
+      if (isNether) {
+        parameters = dumpBiomeParameters(regs, MultiNoiseBiomeSourceParameterLists.NETHER);
+      } else if (isOverworld) {
+        parameters = dumpBiomeParameters(regs, MultiNoiseBiomeSourceParameterLists.OVERWORLD);
+      } else {
+        try (PrintWriter w = open("biome_parameters.tsv")) {
+          w.println("# The End's TheEndBiomeSource has no multi-noise parameter list.");
+        }
+      }
       try (PrintWriter w = open("biome_meta.tsv")) {
         w.println("# seed\tchunkX\tchunkZ\tminY\theight\tcells\trtree_brute_mismatches"
             + "\tfirst_mismatch");
@@ -835,9 +889,9 @@ public class DumpWorldgen {
             + "\tstateCodes");
       }
       for (int[] chunk : chunks) {
-        dumpInterpolated(generator, randomState, seed, chunk[0], chunk[1]);
+        dumpInterpolated(generator, randomState, seed, chunk[0], chunk[1], ys);
         dumpNoiseChunk(generator, randomState, seed, chunk[0], chunk[1]);
-        dumpBiomes(generator, randomState, seed, overworldParameters, chunk[0], chunk[1]);
+        dumpBiomes(generator, randomState, seed, parameters, chunk[0], chunk[1]);
         dumpSurface(generator, randomState, seed, regs, chunk[0], chunk[1]);
         dumpCarved(generator, randomState, seed, regs, chunk[0], chunk[1]);
       }
@@ -884,6 +938,11 @@ def main() -> int:
     parser.add_argument("--stages", choices=("all", "carved"), default="all",
                         help="`carved` writes only the post-carver dumps into --out, "
                              "leaving the other fixtures alone")
+    parser.add_argument("--dimension", choices=("overworld", "nether", "end"),
+                        default="overworld",
+                        help="which LevelStem to dump (default overworld). A dimension "
+                             "other than the overworld is normally written into its "
+                             "own --out directory")
     args = parser.parse_args()
     if not args.chunk:
         args.chunk = [[0, 0]]
@@ -916,6 +975,7 @@ def main() -> int:
             command += [str(chunk[0]), str(chunk[1])]
         if args.stages == "carved":
             command += ["--carved"]
+        command += ["--dimension", args.dimension]
         ran = subprocess.run(command, capture_output=True, text=True)
         if ran.returncode != 0:
             detail = (ran.stderr or ran.stdout).strip()[:2000]
@@ -934,9 +994,11 @@ def main() -> int:
                   f"({row[5]} cells, {len(row[8].split(','))} states)")
         return 0
 
-    primitives = (args.out / "primitives.tsv").read_text().splitlines()
-    noise_rows = sum(1 for line in primitives if line.startswith("noise\t"))
-    print(f"wrote {args.out}/primitives.tsv ({len(primitives) - 1} rows, {noise_rows} noise samples)")
+    if (args.out / "primitives.tsv").is_file():
+        primitives = (args.out / "primitives.tsv").read_text().splitlines()
+        noise_rows = sum(1 for line in primitives if line.startswith("noise\t"))
+        print(f"wrote {args.out}/primitives.tsv ({len(primitives) - 1} rows, "
+              f"{noise_rows} noise samples)")
     chunks = ", ".join(f"c{c[0]}_{c[1]}" for c in args.chunk)
     print(f"wrote {args.out}/router.tsv and the per-chunk interpolated/noise dumps ({chunks})")
     parameters = (args.out / "biome_parameters.tsv").read_text().splitlines()
@@ -946,6 +1008,7 @@ def main() -> int:
     mismatches = sum(int(row[6]) for row in rows)
     print(f"wrote {args.out}/biome_parameters.tsv "
           f"({sum(1 for line in parameters if line and line[0] != '#')} parameter points)")
+    print(f"dimension: {args.dimension}")
     print(f"wrote {args.out}/biomes_seed... for {len(rows)} chunks ({cells} cells, "
           f"{mismatches} rtree/brute-force mismatches)")
     surface_rows = [line for line in (args.out / "surface_meta.tsv").read_text().splitlines()

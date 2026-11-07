@@ -183,7 +183,7 @@ def main():
         # ([count VarInt][item id VarInt][empty DataComponentPatch]);
         # see tests/block_interact_test.py for the layout notes.
         creative = struct.pack(">h",36)+varint(64)+varint(1)+b"\x00\x00"
-        bot.send(0x38, creative)
+        bot.send(0x39, creative)  # set_creative_mode_slot in 26.3
         time.sleep(0.2)
         # place at (0,100,1) face up (1)
         place = varint(0)+position(0,100,1)+varint(1)+struct.pack(">f",0.5)+struct.pack(">f",0.0)+struct.pack(">f",0.5)+bytes([0])+bytes([0])+varint(1)

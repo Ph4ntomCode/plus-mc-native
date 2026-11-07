@@ -12,16 +12,25 @@
 #include <cstdio>
 #include <fstream>
 #include <map>
+#include <memory>
 #include <optional>
 #include <system_error>
 #include <utility>
 
 #include "core/log.h"
+#include "net/byte_buffer.h"
 #include "server/session.h"
 #include "wasm/component.h"
 #include "wasm/module.h"
 #include "wasm/runtime.h"
+#include "world/block_item_table.h"
+#include "world/block_states.h"
+#include "world/chunk.h"
+#include "world/fire_table.h"
+#include "world/item.h"
 #include "world/registry.h"
+#include "world/stats.h"
+#include "world/tnt.h"
 
 namespace mc::server {
 
@@ -119,6 +128,15 @@ public:
     return write() ? 1 : 0;
   }
 
+  std::int32_t keys(std::vector<std::string>* out) const {
+    if (out == nullptr)
+      return -1;
+    out->clear();
+    for (const auto& entry : values_)
+      out->push_back(entry.first);
+    return static_cast<std::int32_t>(out->size());
+  }
+
 private:
   void load() {
     std::error_code ec;
@@ -181,13 +199,42 @@ private:
   std::map<std::string, std::string> values_;
 };
 
+mc::net::ComponentNode text_node(const mc::wasm::TextComponent& text) {
+  mc::net::ComponentNode node;
+  node.text = text.text;
+  node.color = text.color;
+  node.has_bold = text.has_bold;
+  node.bold = text.bold;
+  node.has_italic = text.has_italic;
+  node.italic = text.italic;
+  node.has_underlined = text.has_underlined;
+  node.underlined = text.underlined;
+  node.has_strikethrough = text.has_strikethrough;
+  node.strikethrough = text.strikethrough;
+  node.has_obfuscated = text.has_obfuscated;
+  node.obfuscated = text.obfuscated;
+  node.insertion = text.insertion;
+  node.font = text.font;
+  node.click_action = text.click_action;
+  node.click_value = text.click_value;
+  if (text.hover_text)
+    node.hover_text = std::make_shared<mc::net::ComponentNode>(text_node(*text.hover_text));
+  for (const mc::wasm::TextComponent& child : text.children)
+    node.extra.push_back(text_node(child));
+  return node;
+}
+
 // The server's `plusmc:host`. Every method has a live engine behind it; the
 // only contextual piece is `message`, which broadcasts when no event player is
 // set (the lifecycle has no sender) and addresses that player when one is.
 class ServerHost final : public mc::wasm::Host {
 public:
-  ServerHost(std::string name, fs::path config_path)
-      : name_(std::move(name)), config_(name_, std::move(config_path)) {}
+  ServerHost(std::string name, fs::path config_path, const SessionSettings& settings)
+      : name_(std::move(name)), config_(name_, std::move(config_path)),
+        max_players_(settings.max_players), view_distance_(settings.view_distance),
+        simulation_distance_(settings.simulation_distance),
+        default_gamemode_(settings.gamemode), difficulty_(settings.difficulty),
+        online_mode_(settings.online_mode), whitelist_enabled_(settings.whitelist_enabled) {}
 
   void log(std::string_view text) override {
     mc::log::info("wasm: [", name_, "] ", text);
@@ -215,12 +262,155 @@ public:
     }
   }
 
+  std::int32_t broadcast(std::string_view text) override {
+    const int sent = plugin_broadcast_message(std::string(text));
+    if (sent < 0)
+      mc::log::warn("wasm: [", name_, "] broadcast refused (", sent, ")");
+    return sent;
+  }
+
+  bool find_player(std::string_view name, std::string* canonical) override {
+    PluginEntity entity;
+    if (plugin_find_entity(std::string(name), &entity) != EntityResult::Ok ||
+        entity.type != "minecraft:player")
+      return false;
+    if (canonical != nullptr)
+      *canonical = entity.name;
+    return true;
+  }
+
+  bool send_system_message(std::string_view player, std::string_view text,
+                           bool overlay) override {
+    const MessageResult result =
+        plugin_player_message(std::string(player), std::string(text), overlay);
+    if (result != MessageResult::Ok)
+      mc::log::warn("wasm: [", name_, "] system message to ", player, " refused (",
+                    static_cast<int>(result), ")");
+    return result == MessageResult::Ok;
+  }
+
+  bool send_system_message(std::string_view player, const mc::wasm::TextComponent& text,
+                           bool overlay) override {
+    const MessageResult result = plugin_player_message(std::string(player), text_node(text), overlay);
+    if (result != MessageResult::Ok)
+      mc::log::warn("wasm: [", name_, "] system message to ", player, " refused (",
+                    static_cast<int>(result), ")");
+    return result == MessageResult::Ok;
+  }
+
+  bool player_pose(std::string_view name, mc::wasm::PlayerPose* out) override {
+    if (out == nullptr)
+      return false;
+    PlayerSnapshot snapshot;
+    if (!lookup_player_snapshot(std::string(name), &snapshot))
+      return false;
+    out->x = snapshot.x;
+    out->y = snapshot.y;
+    out->z = snapshot.z;
+    out->yaw = snapshot.yaw;
+    out->pitch = snapshot.pitch;
+    return true;
+  }
+
   std::int32_t player_count() override {
     return online_player_count();
   }
 
+  std::int32_t item_max_count(std::string_view registry_key) override {
+    const auto id = mc::world::ItemRegistry::instance().id_of(registry_key);
+    if (!id)
+      return 0;
+    return mc::world::ItemRegistry::instance().max_stack_size(*id);
+  }
+
+  std::int32_t item_max_damage(std::string_view registry_key) override {
+    const auto id = mc::world::ItemRegistry::instance().id_of(registry_key);
+    const mc::world::GeneratedItem* item =
+        id ? mc::world::ItemRegistry::instance().by_id(*id) : nullptr;
+    return item ? item->max_damage : 0;
+  }
+
+  bool item_damageable(std::string_view registry_key) override {
+    const auto id = mc::world::ItemRegistry::instance().id_of(registry_key);
+    const mc::world::GeneratedItem* item =
+        id ? mc::world::ItemRegistry::instance().by_id(*id) : nullptr;
+    return item != nullptr && (item->flags & mc::world::kItemIsDamageable) != 0;
+  }
+
+  std::int32_t server_max_players() override { return max_players_; }
+  std::int32_t server_view_distance() override { return view_distance_; }
+  std::int32_t server_simulation_distance() override { return simulation_distance_; }
+  std::int32_t server_default_gamemode() override { return default_gamemode_; }
+  std::int32_t server_difficulty() override { return difficulty_; }
+  bool server_online_mode() override { return online_mode_; }
+  bool server_whitelist_enabled() override { return whitelist_enabled_; }
+
   std::int32_t world_get_block(std::int32_t x, std::int32_t y, std::int32_t z) override {
     return plugin_get_block(x, y, z);
+  }
+
+  bool world_get_block_info(std::int32_t x, std::int32_t y, std::int32_t z,
+                            mc::wasm::BlockInfo* out) override {
+    if (out == nullptr)
+      return false;
+    const std::int32_t state_id = plugin_get_block(x, y, z);
+    if (state_id < 0)
+      return false;
+    const std::optional<mc::world::BlockStateKey> key = mc::world::block_state_by_id(state_id);
+    if (!key)
+      return false;
+
+    *out = mc::wasm::BlockInfo{};
+    out->name = key->name;
+    out->default_state_id = static_cast<std::uint16_t>(state_id);
+    out->is_air = key->name == "minecraft:air" || key->name == "minecraft:cave_air" ||
+                  key->name == "minecraft:void_air";
+
+    const std::int32_t block_id = mc::world::block_id_of_name(key->name);
+    out->id = static_cast<std::uint16_t>(std::max(0, block_id));
+    if (const auto default_state = mc::world::default_block_state(key->name))
+      out->default_state_id = static_cast<std::uint16_t>(default_state->id);
+    out->blast_resistance = mc::world::block_blast_resistance(key->name);
+    out->is_solid = mc::world::block_blocks_motion(key->name);
+
+    static const std::unordered_map<std::string, std::vector<std::uint16_t>> kStateIds = [] {
+      std::unordered_map<std::string, std::vector<std::uint16_t>> by_name;
+      for (const mc::world::GeneratedBlockState& state : mc::world::kBlockStates)
+        by_name[state.name].push_back(static_cast<std::uint16_t>(state.id));
+      return by_name;
+    }();
+    const auto state_ids = kStateIds.find(key->name);
+    if (state_ids != kStateIds.end())
+      out->state_ids = state_ids->second;
+
+    // The fire table is sorted by block name and carries the same two odds
+    // Pumpkin's `flammable` record does.
+    const auto fire = std::lower_bound(
+        std::begin(mc::world::kFireFlammability), std::end(mc::world::kFireFlammability),
+        key->name, [](const mc::world::FireFlammability& row, const std::string& name) {
+          return std::string_view(row.name) < name;
+        });
+    if (fire != std::end(mc::world::kFireFlammability) && key->name == fire->name) {
+      out->is_flammable = fire->ignite_odds > 0 || fire->burn_odds > 0;
+      out->has_flammable = out->is_flammable;
+      out->spread_chance = static_cast<std::uint8_t>(std::clamp<int>(fire->ignite_odds, 0, 255));
+      out->burn_chance = static_cast<std::uint8_t>(std::clamp<int>(fire->burn_odds, 0, 255));
+    }
+
+    // A block item is the item whose placement table names this block. Most
+    // blocks have one; a block with no item (fire, a crop's body) answers 0.
+    for (const mc::world::GeneratedBlockItem& entry : mc::world::kBlockItems) {
+      if (key->name != entry.block)
+        continue;
+      if (const auto item = mc::world::ItemRegistry::instance().id_of(entry.item))
+        out->item_id = static_cast<std::uint16_t>(*item);
+      break;
+    }
+
+    // +MC's block-state table has no static hardness, map colour or movement
+    // multipliers. Those fields keep the neutral values in BlockInfo (0, 0,
+    // 0.6, 1, 1); the rest of the record is the live registry's answer.
+    return true;
   }
 
   std::int32_t world_set_block(std::int32_t x, std::int32_t y, std::int32_t z,
@@ -236,6 +426,9 @@ public:
 
   std::int64_t world_time() override {
     return world_time_ticks();
+  }
+  bool world_set_time(std::int64_t ticks) override {
+    return plugin_set_world_time(ticks);
   }
   std::int32_t world_weather() override {
     return plugin_world_weather();
@@ -254,6 +447,9 @@ public:
   std::int32_t config_set(std::string_view key, std::string_view value) override {
     return config_.set(key, value);
   }
+  std::int32_t config_keys(std::vector<std::string>* keys) override {
+    return config_.keys(keys);
+  }
 
   void set_context_player(std::string player) {
     context_player_ = std::move(player);
@@ -263,6 +459,13 @@ private:
   std::string name_;
   ConfigStore config_;
   std::string context_player_;
+  std::int32_t max_players_ = 0;
+  std::int32_t view_distance_ = 0;
+  std::int32_t simulation_distance_ = 0;
+  std::int32_t default_gamemode_ = 0;
+  std::int32_t difficulty_ = 2;
+  bool online_mode_ = true;
+  bool whitelist_enabled_ = false;
 };
 
 mc::wasm::Limits server_limits() {
@@ -298,7 +501,7 @@ WasmPlugins::~WasmPlugins() {
 }
 
 bool WasmPlugins::load_directory(const fs::path& dir, const fs::path& config_dir,
-                                 std::string* error) {
+                                 const SessionSettings& settings, std::string* error) {
   if (!plugins_.empty()) {
     *error = "wasm plugins are already loaded";
     return false;
@@ -352,8 +555,8 @@ bool WasmPlugins::load_directory(const fs::path& dir, const fs::path& config_dir
       continue;
     }
 
-    auto host =
-        std::make_unique<ServerHost>(name, config_dir / "wasm" / (sanitize_name(name) + ".toml"));
+    auto host = std::make_unique<ServerHost>(
+        name, config_dir / "wasm" / (sanitize_name(name) + ".toml"), settings);
     std::string runtime_error;
     std::unique_ptr<mc::wasm::Instance> instance =
         gate.status == "component"
@@ -386,6 +589,17 @@ bool WasmPlugins::load_directory(const fs::path& dir, const fs::path& config_dir
                                    report.millis});
   }
   return true;
+}
+
+void WasmPlugins::tick(std::uint64_t ticks) {
+  if (ticks == 0)
+    return;
+  ticks_ += ticks;
+  for (const auto& plugin : plugins_) {
+    std::string error;
+    if (!plugin->instance->tick(static_cast<std::int32_t>(ticks_), &error))
+      mc::log::warn("wasm: ", plugin->name, " tick handler failed: ", error);
+  }
 }
 
 void WasmPlugins::unload_all() {

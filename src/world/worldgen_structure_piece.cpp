@@ -1250,7 +1250,10 @@ int32_t WgGeneratedHeights::height(int32_t block_x, int32_t block_z, WgStructure
     // can raise a column above the noise surface (the eroded-badlands pillars
     // write stone into air up to y 64 + the pillar height), and that raised
     // cell is not part of the answer vanilla gives structure placement.
-    fill_generated_chunk(impl_->generator, chunk_x, chunk_z, it->second);
+    if (impl_->generator.table().dimension == WgDimensionKind::kOverworld)
+      fill_generated_chunk(impl_->generator, chunk_x, chunk_z, it->second);
+    else
+      fill_generated_dimension_chunk(impl_->generator, chunk_x, chunk_z, it->second);
   }
   const int32_t local_x = block_x - chunk_x * 16;
   const int32_t local_z = block_z - chunk_z * 16;
@@ -1262,11 +1265,13 @@ int32_t WgGeneratedHeights::height(int32_t block_x, int32_t block_z, WgStructure
   // client never receives it), so its `MATERIAL_MOTION_BLOCKING` answer is
   // walked here: `block_blocks_motion` alone, one past the highest cell it
   // accepts. This is the same predicate `HeightmapType::OceanFloor` carries.
-  for (int32_t y = kMinY + kHeight - 1; y >= kMinY; --y) {
+  const int32_t chunk_min_y = it->second.min_section_y * 16;
+  const int32_t chunk_height = static_cast<int32_t>(it->second.sections.size()) * 16;
+  for (int32_t y = chunk_min_y + chunk_height - 1; y >= chunk_min_y; --y) {
     if (block_blocks_motion(it->second.block_state_at(local_x, y, local_z).name))
       return y + 1;
   }
-  return kMinY;
+  return chunk_min_y;
 }
 
 WgPieceBox wg_piece_box(const WgPieceTemplate& templ, uint32_t rotation, int32_t x, int32_t y,
@@ -4174,6 +4179,31 @@ WgFortressStart wg_fortress_start(int64_t seed, int32_t chunk_x, int32_t chunk_z
   }
   start.valid = start.piece_count > 0;
   return start;
+}
+
+WgNetherComplexKind wg_nether_complex_kind(int64_t seed, int32_t chunk_x, int32_t chunk_z) {
+  const WgStructureSet* set = wg_structure_set_by_name("minecraft:nether_complexes");
+  WgLegacyRandom random(0);
+  seed_large_feature(random, seed, chunk_x, chunk_z);
+  int32_t total = 0;
+  if (set != nullptr) {
+    for (uint32_t i = 0; i < set->entry_count; ++i)
+      total += static_cast<int32_t>(kWgStructureSetEntries[set->entry_offset + i].weight);
+  }
+  if (total <= 0)
+    return WgNetherComplexKind::kFortress;
+  int32_t choice = random.next_int(total);
+  if (set != nullptr) {
+    for (uint32_t i = 0; i < set->entry_count; ++i) {
+      const WgStructureSetEntry& entry = kWgStructureSetEntries[set->entry_offset + i];
+      choice -= static_cast<int32_t>(entry.weight);
+      if (choice < 0)
+        return std::strcmp(entry.structure, "minecraft:fortress") == 0
+                   ? WgNetherComplexKind::kFortress
+                   : WgNetherComplexKind::kBastion;
+    }
+  }
+  return WgNetherComplexKind::kFortress;
 }
 
 namespace {

@@ -75,10 +75,28 @@ enum class WgSurfaceBlock : uint8_t {
   kCinnabar = 34,
   kSulfur = 35,
   kRedTerracotta = 36,
+  kNetherrack = 37,
+  kSoulSand = 38,
+  kSoulSoil = 39,
+  kBasalt = 40,
+  kBlackstone = 41,
+  kWarpedNylium = 42,
+  kCrimsonNylium = 43,
+  kNetherWartBlock = 44,
+  kWarpedWartBlock = 45,
+  // `NetherWorldCarver` writes cave air above its lava sea; the generic carver
+  // writes plain air. Both are air for heightmaps and surface reads, but the
+  // carved fixture distinguishes them by name.
+  kCaveAir = 46,
 };
 
 inline constexpr size_t kWgSurfaceBlockCount =
-    static_cast<size_t>(WgSurfaceBlock::kRedTerracotta) + 1;
+    static_cast<size_t>(WgSurfaceBlock::kCaveAir) + 1;
+
+inline bool wg_surface_code_is_air(uint8_t code) {
+  return code == static_cast<uint8_t>(WgSurfaceBlock::kAir) ||
+         code == static_cast<uint8_t>(WgSurfaceBlock::kCaveAir);
+}
 
 // The block state each code means, for the chunk bridge and for tests that
 // compare against a fixture dump. `properties` is the canonical
@@ -121,6 +139,12 @@ struct WgSurfaceChunk {
 struct WgSurfaceRuleTree;
 std::shared_ptr<const WgSurfaceRuleTree> wg_build_overworld_rules(const WgRandomState& state);
 
+// `SurfaceRuleData.nether()`, the rule set `NoiseGeneratorSettings.NETHER`
+// carries. It is a separate tree because every material, anchor and biome
+// branch differs from the overworld's.
+std::shared_ptr<const WgSurfaceRuleTree> wg_build_nether_rules(const WgRandomState& state,
+                                                              int64_t seed);
+
 // Applies the default overworld surface rule set to one chunk. Deterministic:
 // the same generator, chunk and inputs always produce the same codes. `rules`
 // may be a tree from `wg_build_overworld_rules`; null builds one for this call
@@ -128,6 +152,10 @@ std::shared_ptr<const WgSurfaceRuleTree> wg_build_overworld_rules(const WgRandom
 void wg_apply_overworld_surface(const WgRandomState& state, int64_t seed,
                                 const WgSurfaceChunk& chunk,
                                 const WgSurfaceRuleTree* rules = nullptr);
+
+// The same column pass under the Nether rule tree.
+void wg_apply_nether_surface(const WgRandomState& state, int64_t seed, const WgSurfaceChunk& chunk,
+                             const WgSurfaceRuleTree* rules = nullptr);
 
 // `SurfaceSystem.topMaterial`: the same rule tree, asked for one cell instead
 // of a whole column. The carver stage calls this when a tunnel opens a grass

@@ -54,11 +54,11 @@ namespace {
 // Concrete singleton the two public accessors share (so observed_block_states
 // can merge its entries without losing the concrete type).
 const StaticBlockStateTable& milestone_a_entries() {
-  // Network block-state ids for protocol 776 / 26.2, byte-verified against
-  // the committed fixture capture and minecraft-data 26.1 (see registry.h).
+  // Network block-state ids for protocol 777 / 26.3, byte-verified against
+  // the committed fixture capture and the 26.3 block registry (see registry.h).
   static const StaticBlockStateTable table({
       {{"minecraft:air", ""}, 0},
-      {{"minecraft:bedrock", ""}, 85},
+      {{"minecraft:bedrock", ""}, 88},
       {{"minecraft:dirt", ""}, 10},
       {{"minecraft:grass_block", "snowy=false"}, 9},
   });

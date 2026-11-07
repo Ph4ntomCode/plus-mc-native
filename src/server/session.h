@@ -29,11 +29,15 @@ namespace mc::world {
 class NameListBiomeTable;
 }
 
+namespace mc::net {
+struct ComponentNode;
+}
+
 namespace mc::server {
 
 struct SessionSettings {
   std::string version_name;
-  int protocol = 776;
+  int protocol = 777;
   std::string motd;
   int max_players = 20;
   int compression_threshold = 256; // -1 disables (vanilla default is 256)
@@ -372,7 +376,14 @@ enum class MessageResult : int { Ok = 0, NoPlayer = -1, Invalid = -2 };
 // that name is in play and Invalid for an empty or oversized line; the
 // broadcast answers its recipient count (>= 0), or Invalid (-2) for a line it
 // refused.
-MessageResult plugin_player_message(const std::string& player, const std::string& text);
+MessageResult plugin_player_message(const std::string& player, const std::string& text,
+                                    bool overlay = false);
+// A rich component keeps its style tree and still uses the same SystemChat
+// channel; `overlay` selects its action-bar flag. The plain overload is the
+// common case and is exactly this with a one-node tree.
+MessageResult plugin_player_message(const std::string& player,
+                                    const mc::net::ComponentNode& text,
+                                    bool overlay = false);
 int plugin_broadcast_message(const std::string& text);
 
 // The outcome of a plugin's player-state write (pluginapi/plugin.h's
@@ -509,6 +520,8 @@ std::string projectile_tracking_report();
 std::string potion_tracking_report();
 std::string cloud_tracking_report();
 
+// (The persistence section continues above with the stats and scoreboard
+// stores; this is the advancement one.)
 // The advancement store's save file (`<world_dir>/advancements.dat`,
 // world/advancement_save.h): every player's advancement progress and known
 // recipes, online or not — a registry entry lives only as long as its session,
@@ -523,5 +536,22 @@ std::string cloud_tracking_report();
 // save file at all. Returns false only on I/O or structural problems.
 bool load_advancement_state(const std::filesystem::path& world_dir);
 bool save_advancement_state(const std::filesystem::path& world_dir);
+
+// The stats store's save file (`<world_dir>/stats.dat`, world/stats_save.h):
+// every player's stat counters, online or not. A join adopts the player's rows
+// into the fresh entry, a disconnect copies them back out, and these two move
+// the whole store to and from disk. As with the advancement store, `load` must
+// run before the listener starts and `save` may run from the autosave and the
+// shutdown; both are thread-safe against sessions.
+bool load_stats_state(const std::filesystem::path& world_dir);
+bool save_stats_state(const std::filesystem::path& world_dir);
+
+// The scoreboard's save file (`<world_dir>/scoreboard.dat`,
+// world/scoreboard_save.h): objectives, scores, display slots and teams. The
+// board is server-wide, so there is one board to write, not one per player.
+// `load` must run before the listener starts; `save` may run from the autosave
+// and the shutdown.
+bool load_scoreboard_state(const std::filesystem::path& world_dir);
+bool save_scoreboard_state(const std::filesystem::path& world_dir);
 
 } // namespace mc::server

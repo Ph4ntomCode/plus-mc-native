@@ -6,6 +6,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -30,7 +31,22 @@ bool decode_varint(const std::vector<uint8_t>& data, size_t* pos, uint32_t* out)
 struct ComponentNode {
   std::string text;                 // literal text (when `translate` is empty)
   std::string translate;            // lang key (when `text` is empty)
-  std::string color;                // a style colour name ("green", "dark_purple")
+  std::string color;                // a style colour name or #rrggbb
+  bool has_bold = false;
+  bool bold = false;
+  bool has_italic = false;
+  bool italic = false;
+  bool has_underlined = false;
+  bool underlined = false;
+  bool has_strikethrough = false;
+  bool strikethrough = false;
+  bool has_obfuscated = false;
+  bool obfuscated = false;
+  std::string insertion;                    // shift-click insertion
+  std::string font;                         // resource-pack font id
+  std::string click_action;                 // open_url, run_command, ...
+  std::string click_value;
+  std::shared_ptr<ComponentNode> hover_text;
   std::vector<ComponentNode> with;  // a translatable's arguments
   std::vector<ComponentNode> extra; // appended children
 };
@@ -235,6 +251,37 @@ private:
       named_string("text", node.text);
     if (!node.color.empty())
       named_string("color", node.color);
+    if (node.has_bold)
+      named_bool("bold", node.bold);
+    if (node.has_italic)
+      named_bool("italic", node.italic);
+    if (node.has_underlined)
+      named_bool("underlined", node.underlined);
+    if (node.has_strikethrough)
+      named_bool("strikethrough", node.strikethrough);
+    if (node.has_obfuscated)
+      named_bool("obfuscated", node.obfuscated);
+    if (!node.insertion.empty())
+      named_string("insertion", node.insertion);
+    if (!node.font.empty())
+      named_string("font", node.font);
+    if (!node.click_action.empty()) {
+      buf_.push_back(kTagCompound);
+      named("clickEvent");
+      named_string("action", node.click_action);
+      named_string("value", node.click_value);
+      buf_.push_back(0x00); // TAG_End
+    }
+    if (node.hover_text) {
+      buf_.push_back(kTagCompound);
+      named("hoverEvent");
+      named_string("action", "show_text");
+      buf_.push_back(kTagCompound);
+      named("value");
+      component_payload(*node.hover_text);
+      buf_.push_back(0x00); // TAG_End of value
+      buf_.push_back(0x00); // TAG_End of hoverEvent
+    }
     if (!node.with.empty())
       named_components("with", node.with);
     if (!node.extra.empty())
@@ -246,6 +293,14 @@ private:
   void named(std::string_view name) {
     u16(static_cast<uint16_t>(name.size()));
     buf_.insert(buf_.end(), name.begin(), name.end());
+  }
+
+  // A TAG_Byte boolean style field.
+  void named_bool(std::string_view name, bool value) {
+    buf_.push_back(0x01);
+    u16(static_cast<uint16_t>(name.size()));
+    buf_.insert(buf_.end(), name.begin(), name.end());
+    buf_.push_back(value ? 1 : 0);
   }
 
   // One `u8 tag id` + `u16 name len` + name + payload entry of a compound.

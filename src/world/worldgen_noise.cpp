@@ -49,6 +49,26 @@ inline double amplitude_at(const double* amplitudes, int index) {
   return amplitudes != nullptr ? amplitudes[index] : 0.0;
 }
 
+// The two random-source flavours share one implementation; these overloads
+// pick the right `WgPerlinNoise` constructor without making the template
+// instantiate calls that do not exist for the other source type.
+WgPerlinNoise make_perlin(WgRandom& random, int32_t first_octave, const double* amplitudes,
+                          int count, bool use_new_initialization) {
+  return WgPerlinNoise(random, first_octave, amplitudes, count, use_new_initialization);
+}
+WgPerlinNoise make_perlin(WgLegacyRandom& random, int32_t first_octave, const double* amplitudes,
+                          int count, bool use_new_initialization) {
+  return WgPerlinNoise(random, first_octave, amplitudes, count, use_new_initialization);
+}
+WgPerlinNoise make_legacy_perlin(WgRandom& random, int32_t first_octave, const double* amplitudes,
+                                 int count) {
+  return WgPerlinNoise(random, first_octave, amplitudes, count, false);
+}
+WgPerlinNoise make_legacy_perlin(WgLegacyRandom& random, int32_t first_octave,
+                                 const double* amplitudes, int count) {
+  return WgPerlinNoise(random, first_octave, amplitudes, count);
+}
+
 } // namespace
 
 void wg_skip_octave(WgRandom& random) {
@@ -56,6 +76,15 @@ void wg_skip_octave(WgRandom& random) {
 }
 
 void WgImprovedNoise::init(WgRandom& random) {
+  init_from(random);
+}
+
+void WgImprovedNoise::init(WgLegacyRandom& random) {
+  init_from(random);
+}
+
+template <typename Random>
+void WgImprovedNoise::init_from(Random& random) {
   xo_ = random.next_double() * 256.0;
   yo_ = random.next_double() * 256.0;
   zo_ = random.next_double() * 256.0;
@@ -166,6 +195,62 @@ WgPerlinNoise::WgPerlinNoise(WgRandom& random, int32_t first_octave, const doubl
   lowest_freq_value_factor_ = std::pow(2.0, count - 1) / (std::pow(2.0, count) - 1.0);
 }
 
+WgPerlinNoise::WgPerlinNoise(WgLegacyRandom& random, int32_t first_octave, const double* amplitudes,
+                             int count)
+    : WgPerlinNoise(random, first_octave, amplitudes, count,
+                    /*use_new_initialization=*/false) {}
+
+WgPerlinNoise::WgPerlinNoise(WgLegacyRandom& random, int32_t first_octave, const double* amplitudes,
+                             int count, bool use_new_initialization) {
+  count_ = count;
+  if (amplitudes != nullptr && count > 0)
+    amplitudes_.assign(amplitudes, amplitudes + count);
+  levels_.resize(static_cast<size_t>(count));
+  present_.assign(static_cast<size_t>(count), 0);
+  if (use_new_initialization) {
+    WgLegacyPositionalFactory positional(random.next_long());
+    for (int i = 0; i < count; ++i) {
+      if (amplitude_at(amplitudes, i) == 0.0)
+        continue;
+      const int32_t octave = first_octave + i;
+      WgLegacyRandom octave_random =
+          positional.from_hash_of("octave_" + std::to_string(octave));
+      levels_[static_cast<size_t>(i)].init(octave_random);
+      present_[static_cast<size_t>(i)] = 1;
+    }
+  } else {
+    init_legacy_from(random, first_octave, amplitudes, count);
+  }
+  lowest_freq_input_factor_ = std::pow(2.0, -(-first_octave));
+  lowest_freq_value_factor_ = std::pow(2.0, count - 1) / (std::pow(2.0, count) - 1.0);
+}
+
+template <typename Random>
+void WgPerlinNoise::init_legacy_from(Random& random, int32_t first_octave, const double* amplitudes,
+                                     int count) {
+  const int32_t zero_octave_index = -first_octave;
+  WgImprovedNoise zero_octave;
+  zero_octave.init(random);
+  if (zero_octave_index >= 0 && zero_octave_index < count) {
+    levels_[static_cast<size_t>(zero_octave_index)] = zero_octave;
+    if (amplitude_at(amplitudes, zero_octave_index) != 0.0) {
+      present_[static_cast<size_t>(zero_octave_index)] = 1;
+    }
+  }
+  for (int i = zero_octave_index - 1; i >= 0; --i) {
+    if (i < count) {
+      if (amplitude_at(amplitudes, i) != 0.0) {
+        levels_[static_cast<size_t>(i)].init(random);
+        present_[static_cast<size_t>(i)] = 1;
+        continue;
+      }
+      random.consume_count(262);
+      continue;
+    }
+    random.consume_count(262);
+  }
+}
+
 double WgPerlinNoise::get_value(double x, double y, double z, double y_scale,
                                 double y_fudge) const {
   double value = 0.0;
@@ -207,8 +292,24 @@ double WgPerlinNoise::wrap(double x) {
 
 void WgNormalNoise::init(WgRandom& random, int32_t first_octave, const double* amplitudes,
                          int count) {
-  first_ = WgPerlinNoise(random, first_octave, amplitudes, count, /*use_new_initialization=*/true);
-  second_ = WgPerlinNoise(random, first_octave, amplitudes, count, /*use_new_initialization=*/true);
+  init_from(random, first_octave, amplitudes, count, /*use_new_initialization=*/true);
+}
+
+void WgNormalNoise::init_legacy_nether(WgLegacyRandom& random, int32_t first_octave,
+                                       const double* amplitudes, int count) {
+  init_from(random, first_octave, amplitudes, count, /*use_new_initialization=*/false);
+}
+
+void WgNormalNoise::init_legacy(WgLegacyRandom& random, int32_t first_octave,
+                                const double* amplitudes, int count) {
+  init_from(random, first_octave, amplitudes, count, /*use_new_initialization=*/true);
+}
+
+template <typename Random>
+void WgNormalNoise::init_from(Random& random, int32_t first_octave, const double* amplitudes,
+                              int count, bool use_new_initialization) {
+  first_ = make_perlin(random, first_octave, amplitudes, count, use_new_initialization);
+  second_ = make_perlin(random, first_octave, amplitudes, count, use_new_initialization);
   int32_t min_octave = std::numeric_limits<int32_t>::max();
   int32_t max_octave = std::numeric_limits<int32_t>::min();
   for (int i = 0; i < count; ++i) {
@@ -237,6 +338,16 @@ double WgNormalNoise::get_value(double x, double y, double z) const {
 }
 
 void WgBlendedNoise::init(WgRandom& terrain_random, const WgBlendedNoiseParams& params) {
+  init_from(terrain_random, params);
+}
+
+void WgBlendedNoise::init_legacy(WgLegacyRandom& terrain_random,
+                                 const WgBlendedNoiseParams& params) {
+  init_from(terrain_random, params);
+}
+
+template <typename Random>
+void WgBlendedNoise::init_from(Random& terrain_random, const WgBlendedNoiseParams& params) {
   xz_scale_ = params.xz_scale;
   y_scale_ = params.y_scale;
   xz_factor_ = params.xz_factor;
@@ -253,9 +364,9 @@ void WgBlendedNoise::init(WgRandom& terrain_random, const WgBlendedNoiseParams& 
   for (double& amplitude : main) {
     amplitude = 1.0;
   }
-  min_limit_ = WgPerlinNoise(terrain_random, -15, limits, 16, false);
-  max_limit_ = WgPerlinNoise(terrain_random, -15, limits, 16, false);
-  main_ = WgPerlinNoise(terrain_random, -7, main, 8, false);
+  min_limit_ = make_legacy_perlin(terrain_random, -15, limits, 16);
+  max_limit_ = make_legacy_perlin(terrain_random, -15, limits, 16);
+  main_ = make_legacy_perlin(terrain_random, -7, main, 8);
   xz_multiplier_ = 684.412 * xz_scale_;
   y_multiplier_ = 684.412 * y_scale_;
 }

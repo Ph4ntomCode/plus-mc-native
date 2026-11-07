@@ -100,15 +100,15 @@ try:
 except ImportError:  # pragma: no cover - the harness is a POSIX tool (PLAN §3.5)
     resource = None
 
-PROTO = 776
+PROTO = 777
 HOST = "127.0.0.1"
-# Serverbound play ids (776, the packet table the wire tests use too).
+# Serverbound play ids (777, the packet table the wire tests use too).
 P_POSITION = 0x1E
 P_POSLOOK = 0x1F
 P_LOOK = 0x20
 # Clientbound play ids.
-CB_SYNC_POS = 0x48
-CB_KEEPALIVE = 0x2C
+CB_SYNC_POS = 0x49
+CB_KEEPALIVE = 0x2D
 
 METRICS = re.compile(r"metrics: (.*)$")
 LISTENING = re.compile(r"listening on [\d.]+:(\d+)")

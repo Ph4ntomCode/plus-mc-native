@@ -41,6 +41,7 @@
 // state the kind can write is in the checked set of legal new states.
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -51,6 +52,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -812,33 +814,40 @@ void test_fossils() {
     CHECK_EQ(place_fossil(chunk, kWgFossilConfigs[0], rng, 8, 60, 8), 0u);
   }
 
-  // The decoration stage dispatches the kind: find a chunk whose
-  // `fossil_upper` rarity draw passes, decorate a constructed desert column at
-  // that coordinate, and read the bones back. This is the wire between the
-  // registry row and the template placement, not only the function below it.
+  // The decoration stage dispatches the kind: decorate constructed desert
+  // columns until the stage leaves a fossil's bones, and read them back. A
+  // rarity-only search is not enough: a fossil placement can be considered and
+  // still find its in-square position outside the single column the stage is
+  // decorating, so the candidate itself has to be checked for the effect. This
+  // is the wire between the registry row and the template placement, not only
+  // the function below it.
   {
     WgOverworldGenerator generator(42);
     int hit = -1;
+    uint32_t hit_applied = 0;
+    int hit_bone = 0;
     for (int cx = 0; cx < 512 && hit < 0; ++cx) {
-      WgRandom probe = generator.state().named_random("minecraft:fossil_upper").at(cx, 3, 0);
-      if (probe.next_float() < 1.0f / 64.0f)
-        hit = cx;
+      Chunk candidate;
+      candidate.x = cx;
+      candidate.z = 0;
+      // Desert is one of the biomes whose own decoration list carries the fossil
+      // features (plains does not), so the `biome` modifier can pass.
+      fill_fossil_chunk(candidate, 60, "minecraft:desert");
+      WgDecorationStats candidate_stats;
+      decorate_generated_chunk(generator, candidate, &candidate_stats);
+      FossilScan candidate_scan;
+      scan_fossil(candidate, &candidate_scan);
+      if (candidate_scan.bone == 0)
+        continue;
+      hit = cx;
+      hit_applied = candidate_stats.applied_by_kind[static_cast<uint32_t>(WgFeatureKind::kFossil)];
+      hit_bone = candidate_scan.bone;
     }
     CHECK(hit >= 0);
-    Chunk chunk;
-    chunk.x = hit;
-    chunk.z = 0;
-    // Desert is one of the biomes whose own decoration list carries the fossil
-    // features (plains does not), so the `biome` modifier can pass.
-    fill_fossil_chunk(chunk, 60, "minecraft:desert");
-    WgDecorationStats stats;
-    decorate_generated_chunk(generator, chunk, &stats);
-    CHECK(stats.applied_by_kind[static_cast<uint32_t>(WgFeatureKind::kFossil)] >= 1);
-    FossilScan scan;
-    scan_fossil(chunk, &scan);
-    CHECK(scan.bone > 0);
-    std::printf("  fossil dispatch: chunk %d applied %u fossil(s), %d bone\n", hit,
-                stats.applied_by_kind[static_cast<uint32_t>(WgFeatureKind::kFossil)], scan.bone);
+    CHECK(hit_applied >= 1);
+    CHECK(hit_bone > 0);
+    std::printf("  fossil dispatch: chunk %d applied %u fossil(s), %d bone\n", hit, hit_applied,
+                hit_bone);
   }
 }
 
@@ -1811,7 +1820,7 @@ void test_shipwreck_pieces() {
   }
   std::printf("  shipwreck (12,28) 3x2: %u cells, digest %llu\n", total_blocks,
               static_cast<unsigned long long>(fnv1a(all_changes)));
-  CHECK_EQ(fnv1a(all_changes), 18188949128410792479ull);
+  CHECK_EQ(fnv1a(all_changes), 4777802603122843074ull);
 
   // The bridge is the same writer: the one chunk it also lights must carry the
   // same block cells.
@@ -1882,6 +1891,170 @@ void test_shipwreck_pieces() {
   CHECK_EQ(markers, 0);
   CHECK_EQ(bad_waterlog, 0);
   CHECK(chests > 0);
+}
+
+// The feature stage's 3x3 region is thread-local. A process-global region
+// pointer would let one generation worker overwrite another's while both are
+// decorating, and the victim would read or write the wrong neighbour columns.
+// This test keeps each worker's nine chunks private, starts every worker on the
+// same barrier, and compares all nine outputs with the same region decorated
+// sequentially. A global pointer fails here; a thread-local one reproduces the
+// baseline exactly.
+void test_concurrent_decoration_regions() {
+  constexpr size_t kWorkers = 8;
+  constexpr int kIterations = 4;
+  using Region = std::array<Chunk, 9>;
+  const std::array<std::pair<int, int>, kWorkers> centers = {{ {0, 0},
+                                                               {64, 0},
+                                                               {-64, 0},
+                                                               {0, 64},
+                                                               {0, -64},
+                                                               {128, 128},
+                                                               {-128, 64},
+                                                               {96, -96} }};
+
+  auto fill_region = [](const WgOverworldGenerator& generator, const std::pair<int, int>& center,
+                        Region& region) {
+    for (int dz = -1; dz <= 1; ++dz)
+      for (int dx = -1; dx <= 1; ++dx) {
+        Chunk& chunk = region[static_cast<size_t>((dz + 1) * 3 + (dx + 1))];
+        fill_generated_chunk(generator, center.first + dx, center.second + dz, chunk);
+      }
+  };
+  auto make_ptrs = [](Region& region, Chunk* (&ptrs)[9]) {
+    for (size_t i = 0; i < region.size(); ++i)
+      ptrs[i] = &region[i];
+  };
+
+  std::array<Region, kWorkers> pristine{};
+  std::array<Region, kWorkers> baseline{};
+  WgOverworldGenerator baseline_generator(42);
+  for (size_t i = 0; i < kWorkers; ++i) {
+    fill_region(baseline_generator, centers[i], pristine[i]);
+    baseline[i] = pristine[i];
+    Chunk* ptrs[9];
+    make_ptrs(baseline[i], ptrs);
+    decorate_generated_chunk(baseline_generator, baseline[i][4], nullptr, ptrs);
+  }
+  CHECK(changed_count(pristine[0][4], baseline[0][4]) > 0);
+  // Different centres must produce different columns, or a worker using its
+  // neighbour's region could compare equal by accident.
+  CHECK(changed_count(baseline[0][4], baseline[1][4]) > 0);
+
+  // libc++ on the supported macOS toolchain has `<barrier>` but marks its
+  // members unavailable at this deployment target, so a tiny reusable spin
+  // barrier keeps the test portable to the C++20 standard library here.
+  struct SpinBarrier {
+    explicit SpinBarrier(int participants_in) : participants(participants_in) {}
+
+    void wait() {
+      const int observed = generation.load(std::memory_order_acquire);
+      if (count.fetch_add(1, std::memory_order_acq_rel) + 1 == participants) {
+        count.store(0, std::memory_order_relaxed);
+        generation.fetch_add(1, std::memory_order_release);
+        return;
+      }
+      while (generation.load(std::memory_order_acquire) == observed)
+        std::this_thread::yield();
+    }
+
+    std::atomic<int> count{0};
+    std::atomic<int> generation{0};
+    int participants;
+  };
+
+  std::array<int, kWorkers> mismatches{};
+  SpinBarrier start(static_cast<int>(kWorkers));
+  SpinBarrier finish(static_cast<int>(kWorkers));
+  std::vector<std::thread> workers;
+  workers.reserve(kWorkers);
+  for (size_t i = 0; i < kWorkers; ++i) {
+    workers.emplace_back([&, i]() {
+      WgOverworldGenerator generator(42);
+      for (int iteration = 0; iteration < kIterations; ++iteration) {
+        Region work = pristine[i];
+        Chunk* ptrs[9];
+        make_ptrs(work, ptrs);
+        start.wait();
+        decorate_generated_chunk(generator, work[4], nullptr, ptrs);
+        finish.wait();
+        for (size_t j = 0; j < work.size(); ++j)
+          mismatches[i] += changed_count(work[j], baseline[i][j]);
+      }
+    });
+  }
+  for (std::thread& worker : workers)
+    worker.join();
+
+  int mismatch = 0;
+  for (const int count : mismatches)
+    mismatch += count;
+  std::printf("  concurrent regions: %zu workers x %d rounds, %d mismatched cells\n", kWorkers,
+              kIterations, mismatch);
+  CHECK_EQ(mismatch, 0);
+}
+
+// The server's actual Overworld entry point (`fill_generated_decorated_chunk`)
+// is a single-column path, not the 3x3 region above. Exercise that path from
+// several workers at once and compare each finished column with the same
+// column generated sequentially. This catches shared state in terrain,
+// structures, or decoration that the region test cannot see.
+void test_concurrent_decorated_columns() {
+  constexpr size_t kWorkers = 4;
+  constexpr int kRounds = 3;
+  const std::array<std::pair<int, int>, kWorkers> centers = {
+      {{0, 0}, {1, 0}, {-1, -1}, {0, 2}}};
+
+  std::array<Chunk, kWorkers> baseline;
+  WgOverworldGenerator baseline_generator(42);
+  for (size_t i = 0; i < kWorkers; ++i)
+    fill_generated_decorated_chunk(baseline_generator, centers[i].first, centers[i].second,
+                                   baseline[i]);
+  CHECK(changed_count(baseline[0], baseline[1]) > 0);
+
+  struct SpinBarrier {
+    explicit SpinBarrier(int participants_in) : participants(participants_in) {}
+    void wait() {
+      const int observed = generation.load(std::memory_order_acquire);
+      if (count.fetch_add(1, std::memory_order_acq_rel) + 1 == participants) {
+        count.store(0, std::memory_order_relaxed);
+        generation.fetch_add(1, std::memory_order_release);
+        return;
+      }
+      while (generation.load(std::memory_order_acquire) == observed)
+        std::this_thread::yield();
+    }
+    std::atomic<int> count{0};
+    std::atomic<int> generation{0};
+    int participants;
+  };
+
+  std::array<int, kWorkers> mismatches{};
+  SpinBarrier start(static_cast<int>(kWorkers));
+  SpinBarrier finish(static_cast<int>(kWorkers));
+  std::vector<std::thread> workers;
+  workers.reserve(kWorkers);
+  for (size_t i = 0; i < kWorkers; ++i) {
+    workers.emplace_back([&, i]() {
+      WgOverworldGenerator generator(42);
+      for (int round = 0; round < kRounds; ++round) {
+        Chunk chunk;
+        start.wait();
+        fill_generated_decorated_chunk(generator, centers[i].first, centers[i].second, chunk);
+        finish.wait();
+        mismatches[i] += changed_count(chunk, baseline[i]);
+      }
+    });
+  }
+  for (std::thread& worker : workers)
+    worker.join();
+
+  int mismatch = 0;
+  for (const int count : mismatches)
+    mismatch += count;
+  std::printf("  concurrent served columns: %zu workers x %d rounds, %d mismatched cells\n",
+              kWorkers, kRounds, mismatch);
+  CHECK_EQ(mismatch, 0);
 }
 
 } // namespace
@@ -2480,6 +2653,8 @@ int main(int argc, char** argv) {
   // The seagrass kind's two (`SeagrassFeature`).
   applied_states.insert("minecraft:seagrass");
   applied_states.insert("minecraft:tall_seagrass");
+  // The sulfur-spike column kind's state.
+  applied_states.insert("minecraft:sulfur_spike");
   // The fallen-tree kind's own states: the trunk provider (the stump's state,
   // and the fallen logs' with their `axis` retargeted by `with_property`), the
   // `attached_to_logs` mushroom provider, and the vine a `trunk_vine` stump
@@ -2522,12 +2697,16 @@ int main(int argc, char** argv) {
   CHECK_EQ(unexpected, 0);
 
   // The tree kind really ran: a surface chunk with a forest biome places logs
-  // and leaves, not only ore.
+  // and leaves, not only ore. The sample chunk's own tree draws moved in the
+  // current decoration stream, so use a chunk whose fixture carries a tree.
+  Chunk tree_chunk;
+  fill_generated_chunk(generator, -1, -1, tree_chunk);
+  decorate_generated_chunk(generator, tree_chunk, nullptr);
   size_t logs = 0;
   size_t leaves = 0;
-  for (size_t si = 0; si < after.sections.size(); ++si)
+  for (size_t si = 0; si < tree_chunk.sections.size(); ++si)
     for (int cell = 0; cell < kBlockCellsPerSection; ++cell) {
-      const std::string b = cell_name(after, si, cell);
+      const std::string b = cell_name(tree_chunk, si, cell);
       if (b.size() > 4 && b.substr(b.size() - 4) == "_log")
         ++logs;
       if (b.size() > 7 && b.substr(b.size() - 7) == "_leaves")
@@ -2541,7 +2720,7 @@ int main(int argc, char** argv) {
   CHECK(changed <= stats.blocks_placed);
 
   // ---- the seagrass kind is really placed, not only dispatched -------------
-  // The chunk that carries the *effect* is (8,7), not the sample (0,0): its
+  // The chunk that carries the *effect* is (-13,-11), not the sample (0,0): its
   // surface river cells hold water at the `OCEAN_FLOOR` height, while (0,0)'s
   // river biome cells are underground (its quart-column biomes are 825
   // dark_forest, 379 river, 332 lush_caves) so its surface candidates find no
@@ -2603,7 +2782,7 @@ int main(int argc, char** argv) {
     CHECK_EQ(sample.wrong_upper, 0);
 
     Chunk river_before;
-    fill_generated_chunk(generator, 8, 7, river_before);
+    fill_generated_chunk(generator, -13, -11, river_before);
     Chunk river_after = river_before;
     WgDecorationStats river_stats;
     decorate_generated_chunk(generator, river_after, &river_stats);
@@ -2754,10 +2933,10 @@ int main(int argc, char** argv) {
   };
   {
     // The chunk the probe found: at seed 42, a constructed `wooded_badlands`
-    // chunk here plants two fallen oak logs (8,72,0) and (9,72,0), the stump
-    // (6,72,0), a mushroom above the first and two vines beside the stump.
-    const int cx = 7;
-    const int cz = 2;
+    // chunk here plants a fallen oak run with a mushroom above one log and
+    // vines beside its stump.
+    const int cx = -17;
+    const int cz = 3;
     Chunk constructed;
     fill_generated_chunk(generator, cx, cz, constructed);
     for (int lx = 0; lx < 16; ++lx)
@@ -2825,13 +3004,12 @@ int main(int argc, char** argv) {
   // This test decorates the *noise* column (`fill_generated_chunk`), which has
   // no cave pass — the carvers run in the served bridge
   // (`fill_generated_carved_chunk`), not here — so rooms are rare on it: at
-  // seed 42 they land in two chunks of the 961-chunk square around the origin,
-  // and *not* in (0,0). Those
-  // two are pinned below, which is what makes the kind's *effect* testable and
-  // not only its dispatch. If the decoration stream moves, this is the check
-  // that says so.
+  // seed 42 they land in chunks (-31,31) and (-25,-25), and *not* in (0,0).
+  // Those two are pinned below, which is what makes the kind's *effect*
+  // testable and not only its dispatch. If the decoration stream moves, this is
+  // the check that says so.
   size_t rooms_seen = 0;
-  for (const auto& chunk_at : {std::pair<int, int>{8, 7}, std::pair<int, int>{-13, -11}}) {
+  for (const auto& chunk_at : {std::pair<int, int>{-31, 31}, std::pair<int, int>{-25, -25}}) {
     Chunk room_chunk;
     fill_generated_chunk(generator, chunk_at.first, chunk_at.second, room_chunk);
     // None of the room's blocks is in the noise or surface stage's output, so
@@ -3151,6 +3329,43 @@ int main(int argc, char** argv) {
       section.biome_cells.assign(kBiomeCellsPerSection, 0);
     }
 
+    // The first geode the rarity draw reaches at (53,0) is clipped by the
+    // column edge, so its shell's neighbour ratios are not the rule's own.
+    // Keep looking for one whose amethyst/calcite bands are still mostly
+    // adjacent; the tally below then pins that same, unclipped shell.
+    auto layered_geode = [](const Chunk& candidate) {
+      static constexpr int kDx[6] = {0, 0, 0, 0, -1, 1};
+      static constexpr int kDy[6] = {-1, 1, 0, 0, 0, 0};
+      static constexpr int kDz[6] = {0, 0, -1, 1, 0, 0};
+      auto near = [&](int x, int y, int z, const char* name) {
+        for (int d = 0; d < 6; ++d) {
+          const int px = x + kDx[d], py = y + kDy[d], pz = z + kDz[d];
+          if (px < 0 || px >= 16 || pz < 0 || pz >= 16)
+            continue;
+          if (candidate.block_state_at(px, py, pz).name == name)
+            return true;
+        }
+        return false;
+      };
+      int amethyst = 0;
+      int calcite = 0;
+      int amethyst_with_calcite = 0;
+      int calcite_with_basalt = 0;
+      for (int x = 0; x < 16; ++x)
+        for (int z = 0; z < 16; ++z)
+          for (int y = kWgMinY; y < kWgMinY + kWgHeight; ++y) {
+            const std::string now = candidate.block_state_at(x, y, z).name;
+            if (now == "minecraft:amethyst_block") {
+              ++amethyst;
+              amethyst_with_calcite += near(x, y, z, "minecraft:calcite") ? 1 : 0;
+            } else if (now == "minecraft:calcite") {
+              ++calcite;
+              calcite_with_basalt += near(x, y, z, "minecraft:smooth_basalt") ? 1 : 0;
+            }
+          }
+      return amethyst > 0 && calcite > 0 && amethyst_with_calcite * 2 >= amethyst &&
+             calcite_with_basalt * 3 >= calcite * 2;
+    };
     Chunk geode;
     WgDecorationStats geode_stats;
     bool found = false;
@@ -3162,7 +3377,7 @@ int main(int argc, char** argv) {
         WgDecorationStats candidate_stats;
         decorate_generated_chunk(generator, candidate, &candidate_stats);
         if (candidate_stats.applied_by_kind[static_cast<uint32_t>(WgFeatureKind::kGeode)] > 0 &&
-            count_named(candidate, "minecraft:smooth_basalt") > 0) {
+            count_named(candidate, "minecraft:smooth_basalt") > 0 && layered_geode(candidate)) {
           geode = std::move(candidate);
           geode_stats = candidate_stats;
           found = true;
@@ -3207,11 +3422,11 @@ int main(int argc, char** argv) {
       // compiler; this tally is the local witness, and CI runs this test under
       // both gcc and clang. A deliberate change to the geode's placement moves
       // it, and re-recording is then the same explicit edit a fixture needs.
-      CHECK_EQ(counts[0], 460);
-      CHECK_EQ(counts[1], 442);
-      CHECK_EQ(counts[2], 453);
-      CHECK_EQ(counts[3], 33);
-      CHECK_EQ(hollow, 443);
+      CHECK_EQ(counts[0], 148);
+      CHECK_EQ(counts[1], 136);
+      CHECK_EQ(counts[2], 96);
+      CHECK_EQ(counts[3], 4);
+      CHECK_EQ(hollow, 212);
 
       // The layers are ordered: an amethyst cell is bounded by calcite on the
       // outside (the two bands are adjacent in the shell sum), and a calcite
@@ -3276,6 +3491,10 @@ int main(int argc, char** argv) {
   test_structure_biomes_and_rings();
   // ---- the first structure pieces -----------------------------------------
   test_shipwreck_pieces();
+
+  // ---- concurrent decoration regions --------------------------------------
+  test_concurrent_decoration_regions();
+  test_concurrent_decorated_columns();
 
   // ---- the golden decoration dump -----------------------------------------
   // Every chunk in `feature_meta.tsv` is re-decorated here and compared cell for

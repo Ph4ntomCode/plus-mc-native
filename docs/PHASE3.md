@@ -282,9 +282,9 @@ block-entity list.
     (`ItemEnchantments.CODEC`), `{"minecraft:sharpness": 3, ...}` with levels
     in vanilla's 1..255, read back sorted by registry id the way a stack keeps
     them;
-  * `minecraft:potion_contents` — `{potion, custom_effects}` (the display-only
-    `custom_color` and `custom_name` are read past and not kept), where each
-    custom effect is a `MobEffectInstance`: `id` plus `Details`' `amplifier`,
+  * `minecraft:potion_contents` — `{potion, custom_color, custom_effects,
+    custom_name}`, all four fields kept, where each custom effect is a
+    `MobEffectInstance`: `id` plus `Details`' `amplifier`,
     `duration`, `ambient`, `show_particles`, `show_icon` and an optional nested
     `hidden_effect` — a Details with no id of its own, because a hidden effect is
     always the same effect as the instance hiding it. `show_icon` defaults to
@@ -2413,8 +2413,9 @@ carrying the component, ahead of `apply_consume_effects`.
   so a custom effect's amplifier, duration and flags are the component's own. The
   component is parsed on read *and* written on write, so a bottle a creative client
   sends keeps its contents and the client is told which potion it holds. The two
-  display-only fields, `custom_color` and `custom_name`, are parsed and dropped.
-  `same_item` compares the component (a potion of healing is not a water bottle)
+  display-only fields, `custom_color` and `custom_name`, round-trip too, so a
+  tinted or renamed bottle keeps its appearance. `same_item` compares the
+  component (a potion of healing is not a water bottle)
   and `clear()` drops it, which is what makes the bottle the remainder leaves
   behind a plain one.
 - **The component id is generated, not hand-written.** `tools/gen_item_table.py`'s
@@ -2516,10 +2517,9 @@ carrying the component, ahead of `apply_consume_effects`.
   the identity for a finite duration, which is why the declared durations are the
   applied ones here. A stack carrying the component would be drunk at full
   length.
-- **`custom_color` and `custom_name` are parsed and dropped**, so a bottle with
-  either goes back to the client with the colour its effects imply and no name.
-  This is the same class of gap as every other unmodelled component, with the
-  difference that these two *are* understood well enough to stay aligned.
+- **`custom_color` and `custom_name` are preserved** on the stack, the wire and
+  the container NBT. An explicit colour also wins in `potion_color`, matching
+  `PotionContents.getColor`.
 - **Splash and lingering potions are untouched.** They carry no
   `minecraft:consumable` at all — their `potion_contents` are thrown, and this
   server has no projectile entities — so `use` does nothing for them, exactly as
@@ -2705,10 +2705,10 @@ twelve becomes mundane and water plus anything else does not.
   of the 46 named ones — anything with `custom_effects` — can only come from a
   client. Brewing can only ever produce the named potions, which is exactly the
   gap the previous record's first limitation describes.
-- **A brewed bottle loses its display components.** `custom_color` and
-  `custom_name` are dropped on the way in (they are not modelled at all), and
-  a brew replaces the stack anyway, so a dyed or renamed bottle cannot survive a
-  trip through a stand.
+- **A brewed bottle loses its display components.** Brewing replaces the
+  contents with a new `StackPotionContents` and does not carry `custom_color` or
+  `custom_name` across, so a dyed or renamed bottle cannot survive a trip through
+  a stand.
 
 ## Milestone G follow-up — thrown potions: splash and lingering (done)
 

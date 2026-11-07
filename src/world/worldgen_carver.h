@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// The carver stage of the overworld: `WorldCarver`'s two overworld shapes
-// (`CaveWorldCarver`, `CanyonWorldCarver`) and the driver
-// `NoiseBasedChunkGenerator.applyCarvers` runs them with.
+// The carver stage: `WorldCarver`'s cave, canyon and nether-cave shapes and the
+// driver `NoiseBasedChunkGenerator.applyCarvers` runs them with.
 //
 // Vanilla carves a chunk *after* `buildSurface` and *before* decoration. The
 // driver is not local: for the chunk being generated it walks the 17 x 17
@@ -23,8 +22,7 @@
 //
 // Deliberately not modelled: `CarverDebugSettings` (`SharedConstants.DEBUG_CARVERS`
 // is off; the pack's configs carry debug states but not debug mode). The nether
-// carver is table-carried but not driven: this generator serves the overworld
-// only.
+// carver is table-carried and driven by the dimension bridge.
 #pragma once
 
 #include <cstdint>

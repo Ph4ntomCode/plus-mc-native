@@ -46,6 +46,15 @@ WgClimateTarget wg_climate_target(float temperature, float humidity, float conti
 // depend on which chunks a worker happened to fill before).
 const char* wg_select_biome(const WgClimateTarget& target);
 
+// `TheEndBiomeSource.getNoiseBiome`: the central island is `the_end`; every
+// other section is classified from `end_islands` at its doubled origin.
+const char* wg_select_end_biome(int32_t section_x, int32_t section_z, double erosion);
+
+// `MultiNoiseBiomeSource` over the `minecraft:nether` preset. Its five
+// parameter points are all point intervals, so the nearest-point search is a
+// five-row scan rather than the overworld's RTree.
+const char* wg_select_nether_biome(const WgClimateTarget& target);
+
 // The canonical pointer for one biome name: every name the preset's table
 // carries (and every equal string) maps to the same address, so two biomes can
 // be compared with `==` instead of a `strcmp`. `wg_select_biome` already

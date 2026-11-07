@@ -101,9 +101,7 @@ private:
 };
 
 // `XoroshiroRandomSource`'s positional flavour
-// (`XoroshiroPositionalRandomFactory`). Vanilla's other factory is the legacy
-// `LegacyRandomSource` one; nothing on the overworld terrain path uses it, so
-// it is deliberately absent rather than half-ported.
+// (`XoroshiroPositionalRandomFactory`).
 class WgPositionalFactory {
 public:
   WgPositionalFactory() = default;
@@ -125,11 +123,44 @@ private:
   uint64_t seed_hi_ = 0;
 };
 
+// `LegacyPositionalRandomFactory`: the positional flavour of
+// `LegacyRandomSource`, used by `RandomState` for settings with
+// `legacy_random_source: true` (the Nether and End). Its `fromHashOf` is
+// `String.hashCode`-based, not the MD5 the Xoroshiro factory uses, and its
+// `at` seeds the 48-bit LCG.
+class WgLegacyPositionalFactory {
+public:
+  WgLegacyPositionalFactory() = default;
+  explicit WgLegacyPositionalFactory(int64_t seed) : seed_(seed) {}
+
+  WgLegacyRandom at(int32_t x, int32_t y, int32_t z) const;
+  WgLegacyRandom from_hash_of(std::string_view name) const;
+
+  int64_t seed() const {
+    return seed_;
+  }
+
+private:
+  int64_t seed_ = 0;
+};
+
+// `String.hashCode` over UTF-16 code units, which for the ASCII identifiers the
+// data pack uses is one byte per character.
+int32_t wg_java_string_hash(std::string_view text);
+
+// The two RNG facades worldgen talks through. `XoroshiroRandomSource` answers
+// `nextInt(bound)` with the multiply-high algorithm and reads `nextFloat` /
+// `nextDouble` from a single 53-bit draw. `WorldgenRandom` (a
+// `BitRandomSource`) answers them through `next(bits)` on the raw stream, which
+// is a different sequence. Noise factories and the feature stage's old private
+// stream use the first; decoration's `setFeatureSeed` stream is the second.
+enum class WgRandomMode { kXoroshiro, kWorldgen };
+
 // `XoroshiroRandomSource`. Only the pieces worldgen uses are here; the Gaussian
 // sampler and the `Codec` are not part of terrain.
 class WgRandom {
 public:
-  explicit WgRandom(int64_t seed);
+  explicit WgRandom(int64_t seed, WgRandomMode mode = WgRandomMode::kXoroshiro);
   WgRandom(uint64_t seed_lo, uint64_t seed_hi);
 
   uint64_t next_long();
@@ -151,8 +182,16 @@ public:
 
 private:
   uint64_t next_bits(int bits);
+  // `WorldgenRandom.next(bits)` = `randomSource.nextLong() >>> (64 - bits)`,
+  // returned as the signed `int` Java's cast produces.
+  int32_t next_bits_int(int bits);
 
   WgXoroshiro128PlusPlus rng_;
+  // `WorldgenRandom` wraps a `LegacyRandomSource`, not the Xoroshiro source the
+  // noise graph uses: decoration's `setDecorationSeed`/`setFeatureSeed` stream
+  // is the 48-bit LCG, and every draw below reads it when `worldgen_` is set.
+  WgLegacyRandom legacy_{0};
+  bool worldgen_ = false;
 };
 
 } // namespace mc::world

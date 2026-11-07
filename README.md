@@ -6,7 +6,7 @@ scale, vanilla fidelity, and plugin compatibility, the way PumpkinMC is in Rust 
 - **Fast:** multi-threaded, data-oriented C++ core with a data-driven content pipeline.
 - **Vanilla-first:** loads Mojang's own data (registries, recipes, loot tables, tags, …) so
   content parity is *measured by construction* against a Parity Suite, not claimed.
-- **Versions:** canonical simulation of the **latest release** (currently 26.2, protocol 776)
+- **Versions:** canonical simulation of the **latest release** (currently 26.3, protocol 777)
   with in-engine translation so older clients (down to **1.8**) can join.
 - **Plugins (roadmap order):** own **native C++ plugin API** → **+MC Converter** (analyze /
   score / port Paper-Bukkit plugins, update an existing port and index them; the analyzer,
@@ -19,9 +19,10 @@ scale, vanilla fidelity, and plugin compatibility, the way PumpkinMC is in Rust 
   compatibility (`plusmc-wasm inspect` validates a module and refuses any import outside
   the pinned host surface, `plusmc-wasm-adapt` reads a Pumpkin v0.2 component's interfaces
   and reports, member by signature, what the host can back, and `plusmc-wasm run`
-  executes a hostable module's lifecycle, or links the five backed Pumpkin members and
-  the v0.2 async lifecycle through `canon lower`/`canon lift`, in the engine's own
-  interpreter under
+  executes a hostable core module's lifecycle, and for components links the 100 backed
+  Pumpkin members and the v0.2 async lifecycle through `canon lower`/`canon lift`; a
+  compiler-produced full-surface component loads with deterministic stubs for the
+  unimplemented interfaces, in the engine's own interpreter under
   instruction, memory, call-depth, wall-clock and host-byte budgets, and `plusmc
   --wasm-plugins <dir>` loads core-module and component packages into a live server).
 - **Companion launcher & client (future — not implemented):** a server can advertise a
@@ -32,7 +33,7 @@ scale, vanilla fidelity, and plugin compatibility, the way PumpkinMC is in Rust 
 
 > **Status:** Phase 0 ✅ (data tool + CI) · **Phase 1 done** — `plusmc` builds and
 > serves **server list ping** and a full **join → play** flow for the current version
-> (26.2 / protocol 776): login (**premium by default — `--offline-mode` for local/LAN;
+> (26.3 / protocol 777): login (**premium by default — `--offline-mode` for local/LAN;
 > online verifies via RSA encryption + Yggdrasil auth**), known-packs negotiation, registry data, a void world with spawn
 > chunk batch, keep-alives, two-player chat relay, **player presence** (tab list +
 > in-world spawn/despawn, byte-validated against live two-player vanilla 26.2
@@ -540,8 +541,14 @@ platform notes.
 The advertised version comes from the newest extract under `data/vanilla/` (run the
 vanilla-data tool first) or `--protocol`/`--version-name` overrides. Point any Minecraft
 client's server list at it, or drive a full offline join with `tests/join_test.py --offline-mode` (it
-implements a raw-socket 26.2 client: login → configuration → play, two players, tab
+implements a raw-socket 26.3 client: login → configuration → play, two players, tab
 presence, chat relay, movement, leave handling, graceful shutdown).
+
+Minecraft **1.21.11 (protocol 774)** is the first T1 legacy client with a real
+login/configuration path: it receives 1.21.11's own packet ids, Login Success shape and
+captured registry/tags payload, then a clean Play-state disconnect explaining that play
+translation is not enabled yet. The other T1 protocols still fail closed. See
+[`docs/PHASE9.md`](docs/PHASE9.md).
 
 Fuzz the protocol parsing layer (frame parsing + codec) with `fuzz/frame_reader_fuzz.cpp`
 — a libFuzzer target where the toolchain supports it, plus a standalone driver that runs
@@ -574,7 +581,7 @@ not a client download. Design and threat model: [`docs/MOD_DISTRIBUTION.md`](doc
 ## Usage: vanilla-data
 
 ```bash
-# latest release (26.2)
+# latest release (26.3)
 ./build/plusmc-vanilla-data --version latest --out data/vanilla
 
 # a specific version, from an already-downloaded jar

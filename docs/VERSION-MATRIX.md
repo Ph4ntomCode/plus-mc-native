@@ -31,8 +31,9 @@ data version (from `version.json`; shown where verified, `—` = look up per jar
 | 1.20.5 – 1.20.6 | 766 | 3837–3839 | **Data components** replace raw NBT item data — major semantic break for item translation. |
 | 1.21 – 1.21.11 | 767–774 | 3953–4671 | Tricky Trials onward; heavy release cadence (1.21.2…1.21.11 within a year). |
 | 26.1 – 26.1.2 | 775 | 4786–4790 | **Year-based numbering begins** (Jan 2026). |
-| **26.2** | **776** | **4903** | **Current latest stable (canonical target).** |
-| 26.3 | (dev: 0x40000…) | 5018* | In pre-release as of early Sep 2026; final release protocol expected 777. `*` = pre-2 data version. |
+| 26.2 | 776 | 4903 | Previous stable. |
+| **26.3** | **777** | **5023** | **Current latest stable (canonical target).** |
+| 26.4 | (snapshots: 0x40000…) | snapshot-only | **Not released.** Snapshots use synthetic protocols and are unsupported until a release publishes its protocol. |
 
 Dev-build protocol numbers since `1.16.4-pre1` are synthetic integers `≥ 0x40000000`
 (1073741824) so they never collide with releases — +MC ignores dev builds entirely.
@@ -44,8 +45,8 @@ each older client. Rolled out newest → oldest (§11, Phase 9).
 
 | Tier | Clients | Main translation work | Rough size |
 |---|---|---|---|
-| T0 | 26.x | — (canonical) | — |
-| T1 | 1.20.5 – 1.21.11 (766–774) | Packet ID deltas; item component NBT evolution; minor registry drift | S–M |
+| T0 | 26.1–26.3 (775–777) | 777 canonical; 775/776 login/configuration and translated entry (own config, real terrain, block/item/entity ids, inventory, placement/breaking, drops/pickup, nearby mobs, movement, chat) | S–M |
+| T1 | 1.20.5 – 1.21.11 (766–774) | Packet ID deltas; item component NBT evolution; minor registry drift. Status for all; 1.21.11 login/configuration and 774 play entry (void chunks, movement, chat) landed | S–M |
 | T2 | 1.19.4 – 1.20.4 (762–765) | Pre-1.20.5 protocol split; item data NBT (pre-components) | M |
 | T3 | 1.19 – 1.19.2 (759–760) | Chat signing era; 1.19.1 changeover | M |
 | T4 | 1.18 – 1.18.2 (757–758) | Chunk/section encoding differs (height) | M |
@@ -78,9 +79,9 @@ Used to scope §5.2 "semantic mapping" per tier:
   old item NBT → components (and new components → what an old client can render) is required
   from T2 upward.
 - **26.x:** new version numbering; content/mechanics drops continue at the same cadence
-  (26.1 Tiny Takeover era, 26.2, 26.3 upcoming) — each is a *data refresh* for us, not a
+  (26.1 Tiny Takeover era, 26.2, 26.3 current) — each is a *data refresh* for us, not a
   rewrite (see §7 of PLAN.md). Server downloads are **bundler jars** (real server nested at
-  `META-INF/versions/<ver>/server-<ver>.jar`) — verified on both 1.21.11 and 26.2.
+  `META-INF/versions/<ver>/server-<ver>.jar`) — verified on 1.21.11, 26.2 and 26.3.
 - **Data layout drift within 1.21.x (observed):** by 1.21.11 the built-in datapack already
   differs from the 1.21.4-era layout (`loot_tables`/`advancements` → `loot_table`/`advancement`,
   new `datapacks/`, `dialog`, `timeline` trees). Consequence: never hardcode data paths — read

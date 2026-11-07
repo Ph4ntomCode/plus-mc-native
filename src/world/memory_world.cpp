@@ -403,6 +403,15 @@ Chunk MemoryWorld::generate_chunk(int cx, int cz) const {
   // number the store kept (world_interface.h's `generated_columns`).
   generated_columns_.fetch_add(1, std::memory_order_relaxed);
   Chunk chunk;
+  if (generator_->table().dimension != WgDimensionKind::kOverworld) {
+    // The Nether has its own surface rule tree; the End's surface is its
+    // default end-stone block. Both then run the same biome feature stage the
+    // overworld uses (and, for the End, the 256-high stack its dimension type
+    // has), so glowstone/ores/vegetation and the exit platform/spikes exist in
+    // the served column.
+    fill_generated_dimension_decorated_chunk(*generator_, cx, cz, chunk);
+    return chunk;
+  }
   // The server's world is vanilla's decorated terrain: the surface rules turn
   // stone columns into the biome's own materials, the carvers cut the caves and
   // canyons out of that surface, and the feature stage applies the biome's own

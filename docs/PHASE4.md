@@ -4889,8 +4889,14 @@ them; `/scoreboard objectives|players|teams` drives the model.
 - Display names, prefixes and suffixes are plain literal text, not components.
 - **Teams are model-and-packets only**: nothing in gameplay reads a team yet,
   so friendly fire, collision and visibility rules are not enforced.
-- Scoreboard persistence across a restart is not written; the model lives for
-  the process like the rest of the in-memory world state.
+- **Scoreboard persistence is written** (`<world>/scoreboard.dat`,
+  world/scoreboard_save.h): the objectives (criteria, display name, render
+  type, display-auto-update), every score with its lock, the display slots and
+  the teams with their members are saved on the autosave, the backup and the
+  shutdown, and a joining client is handed the restored board by
+  `send_initial_scoreboard` (`ctest -R scoreboard-persistence-wire`). Display
+  names, prefixes and suffixes are still plain strings in the file, matching
+  the model's own limitation above.
 
 ## Phase 4 follow-up — dropped items as real entities (done)
 
@@ -5541,12 +5547,12 @@ its own lang table — which is also why a hand-rolled literal line was never an
 option: the server has no English title to print.
 - **Reward loot tables and functions are not modelled.** The generated table
 carries `rewards.recipes` and `rewards.experience` only, which is what the drain
-pays (`experience` as points, not orbs) and unlocks.
-- **Only advancements are persisted, and only per world directory.** The store
-is `<world>/advancements.dat`, beside mobs.dat: a player's entity id, inventory,
-position and statistics still start fresh on every boot, and nothing is shared
-across two worlds. The key is the login name, so a player who renames is a new
-row (vanilla keys by UUID).
+pays (`experience` as points, not orbs) and unlocks.- **Four stores are persisted, and only per world directory**:
+  `<world>/advancements.dat`, `<world>/mobs.dat`, `<world>/stats.dat` and
+  `<world>/scoreboard.dat`. A player's position, health, inventory and active
+  effects still start fresh on every boot, and nothing is shared across two
+  worlds. The player-keyed stores use the login name, so a player who renames is
+  a new row (vanilla keys by UUID).
 - **The selected tab is not persisted** (vanilla's `lastSelectedTab` is session
 state too, and a rejoining client's screen is closed), and a reload's instants
 are the ones the file holds — a save that was never written (no autosave, a

@@ -37,17 +37,148 @@ const std::vector<HostFunctionRef>& host_surface() {
   static const std::vector<HostFunctionRef> kSurface = {
       {"broadcast", "(i32,i32)->()"},
       {"config_get", "(i32,i32,i32,i32)->(i32)"},
+      // The canonical-ABI form of config_get: a (key: string) -> string lower
+      // with memory and realloc options. It is only bound through a canon
+      // lower; a direct core import has no realloc and is refused at run time.
+      {"config_get_string", "(i32,i32)->(i32)"},
+      // The canonical-ABI list form: () -> list<string>, flattened to one
+      // return-area pointer and allocated through the module's cabi_realloc.
+      {"config_keys", "()->(i32)"},
+      // The canonical-ABI record form: (key: string) -> record { key: string,
+      // value: string }, flattened to (i32,i32)->(i32) and allocated through
+      // the module's cabi_realloc.
+      {"config_pair", "(i32,i32)->(i32)"},
       {"config_set", "(i32,i32,i32,i32)->(i32)"},
       {"entity_find", "(i32,i32)->(i32)"},
       {"log", "(i32,i32)->()"},
       {"log_level", "(i32,i32,i32)->()"},
+      // Pumpkin's `log-tracing(event: list<u8>)`: a (pointer, length) byte array
+      // in the module's memory 0.
+      {"log_tracing", "(i32,i32)->()"},
       {"player_count", "()->(i32)"},
+      // Pumpkin's `scheduler` interface: task ids are per plugin instance, and
+      // the tick pump drives the matching `handle-task` export.
+      {"scheduler_schedule_delayed", "(i32,i64)->(i32)"},
+      {"scheduler_schedule_repeating", "(i32,i64,i64)->(i32)"},
+      {"scheduler_cancel", "(i32)->()"},
+      {"player_chat", "(i32,i32)->()"},
+      // Pumpkin's `player.send-system-message(text-component, overlay)`. The
+      // text argument is a typed host resource, so the call is handle, text
+      // handle, and the overlay bool.
+      {"player_send_system_message", "(i32,i32,i32)->()"},
+      // Pumpkin's `server.has-world(name: string) -> bool`.
+      {"server_has_world", "(i32,i32,i32)->(i32)"},
+      // Pumpkin's scalar `server` settings, each a method on the server handle.
+      {"server_max_players", "(i32)->(i32)"},
+      {"server_view_distance", "(i32)->(i32)"},
+      {"server_simulation_distance", "(i32)->(i32)"},
+      {"server_default_gamemode", "(i32)->(i32)"},
+      {"server_difficulty", "(i32)->(i32)"},
+      {"server_online_mode", "(i32)->(i32)"},
+      {"server_whitelist_enabled", "(i32)->(i32)"},
+      // Pumpkin's `world.get-block-id(pos: block-pos) -> u16`, the block type
+      // id beside the state id already exposed by world_get_block.
+      {"world_get_block_id", "(i32,i32,i32,i32)->(i32)"},
+      // Pumpkin's `world.set-time-of-day(ticks: u64)`.
+      {"world_set_time", "(i32,i64)->()"},
+      // Pumpkin's `server.get-player-by-name(name: string) -> option<player>`;
+      // the guest supplies the 8-byte option return area.
+      {"server_player_by_name", "(i32,i32,i32,i32)->()"},
+      // Pumpkin's `server.broadcast(message)`; the implicit server handle leads.
+      {"server_broadcast", "(i32,i32,i32)->()"},
+      // The text resource: plain construction and append, plus the style and
+      // click/hover builders that carry a value in the host's text tree.
+      {"text_text", "(i32,i32)->(i32)"},
+      {"text_add_text", "(i32,i32,i32)->()"},
+      {"text_add_child", "(i32,i32)->()"},
+      {"text_color_named", "(i32,i32)->()"},
+      {"text_color_rgb", "(i32,i32,i32,i32)->()"},
+      {"text_bold", "(i32,i32)->()"},
+      {"text_italic", "(i32,i32)->()"},
+      {"text_underlined", "(i32,i32)->()"},
+      {"text_strikethrough", "(i32,i32)->()"},
+      {"text_obfuscated", "(i32,i32)->()"},
+      {"text_insertion", "(i32,i32,i32)->()"},
+      {"text_font", "(i32,i32,i32)->()"},
+      {"text_click_open_url", "(i32,i32,i32)->()"},
+      {"text_click_open_file", "(i32,i32,i32)->()"},
+      {"text_click_run_command", "(i32,i32,i32)->()"},
+      {"text_click_suggest_command", "(i32,i32,i32)->()"},
+      {"text_click_change_page", "(i32,i32)->()"},
+      {"text_click_copy_to_clipboard", "(i32,i32,i32)->()"},
+      {"text_hover_show_text", "(i32,i32)->()"},
+      // Compiler-produced resource methods carry the implicit `self` handle as
+      // the first core parameter; the compiled-core path binds that shape to
+      // the same player-chat sink. `player_get_name` takes the handle and the
+      // guest's two-word string return area.
+      {"player_get_name", "(i32,i32)->()"},
+      {"player_get_position", "(i32,i32)->()"},
+      {"player_get_yaw", "(i32)->(f32)"},
+      {"player_get_pitch", "(i32)->(f32)"},
+      {"pumpkin_player_chat", "(i32,i32,i32)->()"},
       {"player_message", "(i32,i32)->()"},
       {"reply", "(i32,i32)->()"},
       {"world_get_block", "(i32,i32,i32)->(i32)"},
+      // The canonical-ABI form of world.get-block: the 56-byte `block` record
+      // is returned through a pointer allocated with the module's cabi_realloc.
+      {"world_get_block_info", "(i32,i32,i32)->(i32)"},
       {"world_set_block", "(i32,i32,i32,i32)->(i32)"},
+      // Pumpkin's async `world.set-block`: pos (three i32), block record
+      // pointer, update flags. The host applies the record's default state and
+      // completes the call synchronously.
+      {"pumpkin_world_set_block", "(i32,i32,i32,i32,i32)->()"},
+      // The compiled async lower spills the whole parameter area behind one
+      // in-pointer; the runtime reads that canonical area.
+      {"pumpkin_world_set_block_spill", "(i32)->()"},
       {"world_time", "()->(i64)"},
       {"world_weather", "()->(i32)"},
+      {"item_stack_new", "(i32,i32,i32)->(i32)"},
+      {"item_stack_get_registry_key", "(i32,i32)->()"},
+      {"item_stack_get_count", "(i32)->(i32)"},
+      {"item_stack_set_count", "(i32,i32)->()"},
+      {"item_stack_get_max_count", "(i32)->(i32)"},
+      {"item_stack_clone", "(i32)->(i32)"},
+      {"item_stack_with_count", "(i32,i32)->(i32)"},
+      {"item_stack_is_similar", "(i32,i32)->(i32)"},
+      {"item_stack_get_damage", "(i32)->(i32)"},
+      {"item_stack_set_damage", "(i32,i32)->()"},
+      {"item_stack_get_max_damage", "(i32)->(i32)"},
+      {"item_stack_is_damageable", "(i32)->(i32)"},
+      {"item_stack_is_unbreakable", "(i32)->(i32)"},
+      {"item_stack_set_unbreakable", "(i32,i32)->()"},
+      {"item_stack_get_repair_cost", "(i32)->(i32)"},
+      {"item_stack_set_repair_cost", "(i32,i32)->()"},
+      {"item_stack_get_item_model", "(i32,i32)->()"},
+      {"item_stack_set_item_model", "(i32,i32,i32,i32)->()"},
+      {"item_stack_get_enchantment_glint_override", "(i32,i32)->()"},
+      {"item_stack_set_enchantment_glint_override", "(i32,i32,i32)->()"},
+      {"item_stack_get_attribute_modifiers", "(i32,i32)->()"},
+      {"item_stack_add_attribute_modifier", "(i32,i32,i32,i32,f64,i32,i32)->()"},
+      {"item_stack_remove_attribute_modifiers", "(i32,i32)->()"},
+      {"item_stack_clear_attribute_modifiers", "(i32)->()"},
+      {"item_stack_set_custom_data", "(i32,i32,i32,i32,i32,i32,i32,i32)->()"},
+      {"item_stack_get_custom_data", "(i32,i32,i32,i32,i32,i32)->()"},
+      {"item_stack_remove_custom_data", "(i32,i32,i32,i32,i32)->()"},
+      {"item_stack_has_custom_data", "(i32,i32,i32,i32,i32)->(i32)"},
+      {"item_stack_get_components", "(i32,i32)->()"},
+      {"item_stack_set_component", "(i32,i32,i32,i32)->()"},
+      {"item_stack_remove_component", "(i32,i32)->()"},
+      {"item_stack_get_enchantments", "(i32,i32)->()"},
+      {"item_stack_add_enchantment", "(i32,i32,i32)->()"},
+      {"item_stack_remove_enchantment", "(i32,i32)->()"},
+      {"item_stack_get_custom_enchantments", "(i32,i32)->()"},
+      {"item_stack_add_custom_enchantment", "(i32,i32,i32,i32)->()"},
+      {"item_stack_remove_custom_enchantment", "(i32,i32,i32)->()"},
+      {"item_stack_get_custom_enchantment_level", "(i32,i32,i32,i32)->()"},
+      {"item_stack_has_custom_enchantment", "(i32,i32,i32)->(i32)"},
+      {"item_stack_get_lore", "(i32,i32)->()"},
+      {"item_stack_set_lore", "(i32,i32,i32)->()"},
+      {"item_stack_add_lore", "(i32,i32)->()"},
+      {"item_stack_get_custom_name", "(i32,i32)->()"},
+      {"item_stack_set_custom_name", "(i32,i32,i32)->()"},
+      {"resource_drop_item", "(i32)->()"},
+      {"resource_drop_player", "(i32)->()"},
+      {"resource_drop_text", "(i32)->()"},
   };
   return kSurface;
 }
@@ -588,8 +719,7 @@ bool parse_table_section(Reader reader, ModuleInfo* module, std::string* error) 
     return false;
   for (std::uint32_t i = 0; i < count; ++i) {
     if (!parse_table_type(&reader, error)) {
-      *error = "a table descriptor is malformed or unsupported (" + *error +
-               "); tables are not hosted by this build";
+      *error = "a table descriptor is malformed or unsupported (" + *error + ")";
       return false;
     }
   }

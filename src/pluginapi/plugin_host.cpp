@@ -1165,7 +1165,7 @@ uint64_t api_tick_count(void* host) {
 const char* api_server_version(void* host) {
   (void)host;
   static const std::string version =
-      std::string("plusmc ") + PLUSMC_VERSION_STRING + " (protocol 776)";
+      std::string("plusmc ") + PLUSMC_VERSION_STRING + " (protocol 777)";
   return version.c_str();
 }
 

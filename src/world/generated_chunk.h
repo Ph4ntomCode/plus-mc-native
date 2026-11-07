@@ -23,9 +23,10 @@
 // treasure, desert pyramid, jungle temple, mineshaft, stronghold, ocean ruin,
 // ruined portal, village, ocean monument, woodland mansion, pillager outpost,
 // trail ruins, ancient city, nether fortress, bastion remnant and end city.
-// The last three are Nether/End structures and are not applied by the
-// overworld stage; `docs/WORLDGEN_PARITY.md` records that split and how the
-// parity test bounds it.
+// The last three are Nether/End structures: the dimension bridge applies them
+// in their own dimensions, while the overworld stage applies the rest;
+// `docs/WORLDGEN_PARITY.md` records that split and how the parity test bounds
+// it. The Nether dimension bridge also runs the carved stage before decoration.
 //
 // `fill_generated_surface_chunk` stops one stage earlier — after `buildSurface`
 // and before `applyCarvers` — the boundary the `surface_*` dumps pin. It stays
@@ -44,6 +45,7 @@
 namespace mc::world {
 
 class WgOverworldGenerator;
+struct WgDecorationStats;
 
 // Fills `out` with chunk (cx, cz) of `generator`'s overworld stage: the section
 // stack (min_y -64, 24 sections), each section's block container expanded into
@@ -74,5 +76,39 @@ void fill_generated_carved_chunk(const WgOverworldGenerator& generator, int cx, 
 // decorated cells, so a lava lake the feature stage leaves is lit when sent.
 void fill_generated_decorated_chunk(const WgOverworldGenerator& generator, int cx, int cz,
                                     Chunk& out);
+
+// The noise and biome stages of a non-overworld table, with no surface rules,
+// carvers, features or structures: the table's own `min_y`/`height` section
+// stack, code 1 as its default block (netherrack, end stone), its default fluid,
+// and its biome cells. The overworld entry points above remain the only ones
+// with decoration; this is the bridge a Nether/End surface stage will build on.
+void fill_generated_dimension_chunk(const WgOverworldGenerator& generator, int cx, int cz,
+                                    Chunk& out);
+
+// The same dimension column after its surface stage: for the Nether this is
+// `SurfaceRuleData.nether()` (bedrock floor/roof, netherrack, lava holes, soul
+// soil, basalt, blackstone, nylium and wart blocks). The End's surface is its
+// noise-stage default block, so it uses the entry point above.
+void fill_generated_dimension_surface_chunk(const WgOverworldGenerator& generator, int cx, int cz,
+                                            Chunk& out);
+
+// The dimension column after the table's carver stage too. Kept as a separate
+// stage boundary for parity work: the Nether's carved caves are what the
+// feature stage sees, and comparing them against a vanilla carved dump is the
+// only way to tell a carver difference from a feature difference. The End has
+// no carver stage, so this is the same column as the surface entry point there.
+void fill_generated_dimension_carved_chunk(const WgOverworldGenerator& generator, int cx, int cz,
+                                           Chunk& out);
+
+// The column the dimension is served from: surface rules (Nether), the
+// dimension's biome feature stage (glowstone, vegetation and ores in the
+// Nether; the central platform, spikes and outer islands in the End), and the
+// derives rebuilt from what the features left. The End is expanded from its
+// 128-high noise table to the dimension type's 256-high section stack before
+// decoration, so its level geometry is not clipped. The feature stream is the
+// port's own, as it is for the overworld.
+void fill_generated_dimension_decorated_chunk(const WgOverworldGenerator& generator, int cx, int cz,
+                                              Chunk& out,
+                                              WgDecorationStats* stats = nullptr);
 
 } // namespace mc::world

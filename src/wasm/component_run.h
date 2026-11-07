@@ -10,10 +10,17 @@
 // `on-enable` / `on-disable` lifted from core aliases of the instance. A UTF-8
 // string parameter is a (pointer, length) pair read from the module's memory 0;
 // a lifted string result is read from a (pointer, length) return area, recorded
-// in the report, and the lift's post-return function is called. Pumpkin v0.2's
-// resource handle, async `on-load`/`on-unload` and `task.return` are hosted;
-// a lowered string result, the shim module a general producer emits, and the
-// remaining async shapes are refused with the piece named.
+// in the report, and the lift's post-return function is called. A lowered
+// string result is written into a return area the host allocates through the
+// module's `cabi_realloc`; a lowered list<string> result uses the same path,
+// with a canonical (pointer, length) array and an 8-byte pair per string, and a
+// lowered two-string record result uses two 8-byte pairs in a 16-byte area.
+// Pumpkin v0.2's resource handle, async
+// `on-load`/`on-unload` and `task.return` are hosted. A compiler-produced
+// component whose lifecycle is buried among linker modules or uses the callback
+// `(i32)->i32` shape takes the explicit compiled-core path: it selects the
+// lifecycle core module, binds known hosts, and gives every other import a host
+// import that traps by name instead of returning a fabricated result.
 
 #pragma once
 
@@ -34,6 +41,19 @@ struct PreparedComponent {
   std::vector<std::uint8_t> bytes;
   std::vector<ExportCall> calls;
   std::vector<CoreImportBinding> bindings;
+  // A compiler-produced `handle-event` with the flat tick-start shape. The
+  // component still loads without one; it simply receives no gameplay events.
+  bool has_tick_callback = false;
+  std::uint32_t tick_callback = 0;
+  std::uint32_t tick_event_type = 40;
+  std::uint32_t tick_event_case = 40;
+  // Pumpkin v0.2's asynchronous `handle-task` callback. A synchronous
+  // compiler shape `(i32,i32)->()` is hosted too; a callback ABI that returns
+  // one status is called for its effects and the status is ignored.
+  bool has_task_callback = false;
+  std::uint32_t task_callback = 0;
+  bool task_callback_status = false;
+  bool task_callback_async = false;
   std::string file;
   std::string sha256;
   std::uint64_t size = 0;

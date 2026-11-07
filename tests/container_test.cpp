@@ -137,7 +137,7 @@ void test_placement_geometry() {
   if (chest) {
     CHECK(chest->key.name == "minecraft:chest");
     CHECK(chest->key.properties == "facing=north,type=single,waterlogged=false");
-    CHECK(chest->id == 3988); // not the waterlogged 3987
+    CHECK(chest->id == 5544); // not the waterlogged 5543
     // Later lookups only know the mapping itself, not the table entry.
     auto bare = default_block_state("chest");
     CHECK(bare.has_value() && bare->id == chest->id);
@@ -427,9 +427,8 @@ void test_enchantments_nbt() {
 // ---- the potion contents component ------------------------------------------
 //
 // `PotionContents.CODEC` is a compound of optional fields (`potion`,
-// `custom_color`, `custom_effects`, `custom_name`), or a bare potion id. The two
-// display-only fields are not modelled; the potion and its custom effects are,
-// including each effect's Details and hidden-effect chain.
+// `custom_color`, `custom_effects`, `custom_name`), or a bare potion id. All
+// four are modelled, including each effect's Details and hidden-effect chain.
 void test_potion_contents_nbt() {
   const int32_t bottle = item_id("minecraft:potion");
   const int32_t healing = potion_id("minecraft:healing");
@@ -458,6 +457,8 @@ void test_potion_contents_nbt() {
   StackPotionContents contents;
   contents.potion = healing;
   contents.custom_effects.push_back(effect);
+  contents.custom_color = 123456;
+  contents.custom_name = "Bob";
   items[0].potion_contents = contents;
 
   const nbt::Value be =
@@ -472,6 +473,9 @@ void test_potion_contents_nbt() {
     if (potion != nullptr) {
       const auto name = nbt::as_string(*nbt::child(*potion, "potion"));
       CHECK(name.has_value() && *name == "minecraft:healing");
+      CHECK(nbt::as_int(*nbt::child(*potion, "custom_color")) == 123456);
+      const auto custom_name = nbt::as_string(*nbt::child(*potion, "custom_name"));
+      CHECK(custom_name.has_value() && *custom_name == "Bob");
       const nbt::Value* effects = nbt::child(*potion, "custom_effects");
       CHECK(effects != nullptr && effects->type == nbt::Tag::List);
       CHECK(effects != nullptr && effects->items.size() == 1);
@@ -504,6 +508,8 @@ void test_potion_contents_nbt() {
   CHECK(back[0].potion_contents.has_value());
   if (back[0].potion_contents) {
     CHECK(back[0].potion_contents->potion == healing);
+    CHECK(back[0].potion_contents->custom_color == std::optional<int32_t>(123456));
+    CHECK(back[0].potion_contents->custom_name == std::optional<std::string>("Bob"));
     CHECK(back[0].potion_contents->custom_effects.size() == 1);
     if (!back[0].potion_contents->custom_effects.empty()) {
       const MobEffectInstance& read = back[0].potion_contents->custom_effects[0];
@@ -563,8 +569,8 @@ void test_potion_contents_nbt() {
     }
   }
 
-  // `custom_color` and `custom_name` are display-only: read past, they neither
-  // fail the component nor change what the potion does.
+  // `custom_color` and `custom_name` are display-only but kept: a container
+  // round-trip preserves the tint and the name as well as the potion.
   {
     std::vector<ItemStack> one(27);
     one[0] = ItemStack::of_id(bottle, 1);
@@ -577,7 +583,11 @@ void test_potion_contents_nbt() {
                                              {"custom_name", nbt::make_string("Bob")}})),
         27);
     CHECK(read[0].potion_contents.has_value());
-    CHECK(read[0].potion_contents && read[0].potion_contents->potion == healing);
+    if (read[0].potion_contents) {
+      CHECK(read[0].potion_contents->potion == healing);
+      CHECK(read[0].potion_contents->custom_color == std::optional<int32_t>(123456));
+      CHECK(read[0].potion_contents->custom_name == std::optional<std::string>("Bob"));
+    }
   }
 
   // A record that cannot be represented drops the whole component: an unknown

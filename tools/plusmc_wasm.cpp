@@ -20,6 +20,7 @@
 #include "wasm/component_run.h"
 #include "wasm/module.h"
 #include "wasm/runtime.h"
+#include "world/item_registry.h"
 
 namespace {
 
@@ -38,7 +39,8 @@ void usage() {
             << "                      [--require-hostable]\n"
             << "  plusmc-wasm run <module.wasm | package-dir> [--json]\n"
             << "                 [--max-steps N] [--max-millis N] [--max-call-depth N]\n"
-            << "                 [--max-memory-pages N] [--host-bytes N]\n";
+            << "                 [--max-memory-pages N] [--host-bytes N]\n"
+            << "                 [--host-player NAME]\n";
 }
 
 // The CLI host keeps the smallest state a run needs to be observable: the
@@ -48,17 +50,115 @@ void usage() {
 // report documents so a plugin test is not asserting a server's state.
 class CliHost final : public mc::wasm::Host {
 public:
+  explicit CliHost(std::string host_player = {}) : host_player_(std::move(host_player)) {}
+
   void log(std::string_view) override {}
   void message(std::string_view) override {}
 
-  std::int32_t player_count() override {
-    return 0;
+  std::int32_t broadcast(std::string_view /*text*/) override {
+    return host_player_.empty() ? 0 : 1;
   }
+
+  bool find_player(std::string_view name, std::string* canonical) override {
+    if (host_player_.empty() || name != host_player_)
+      return false;
+    if (canonical != nullptr)
+      *canonical = host_player_;
+    return true;
+  }
+
+  bool send_system_message(std::string_view player, std::string_view /*text*/,
+                           bool /*overlay*/) override {
+    return !host_player_.empty() && player == host_player_;
+  }
+
+  bool player_pose(std::string_view player, mc::wasm::PlayerPose* out) override {
+    if (host_player_.empty() || player != host_player_ || out == nullptr)
+      return false;
+    // The CLI has no live world. These values are a deterministic host-player
+    // pose for exercising the geometry lowering, not a fabricated server read.
+    *out = mc::wasm::PlayerPose{12.0, 64.0, -3.0, 90.0f, -15.0f};
+    return true;
+  }
+
+  std::int32_t player_count() override {
+    return host_player_.empty() ? 0 : 1;
+  }
+
+  static const mc::world::GeneratedItem* find_item(std::string_view registry_key) {
+    for (const mc::world::GeneratedItem& item : mc::world::kItems) {
+      if (registry_key == item.name)
+        return &item;
+    }
+    return nullptr;
+  }
+
+  std::int32_t item_max_count(std::string_view registry_key) override {
+    const mc::world::GeneratedItem* item = find_item(registry_key);
+    return item ? item->max_stack_size : 0;
+  }
+  std::int32_t item_max_damage(std::string_view registry_key) override {
+    const mc::world::GeneratedItem* item = find_item(registry_key);
+    return item ? item->max_damage : 0;
+  }
+  bool item_damageable(std::string_view registry_key) override {
+    const mc::world::GeneratedItem* item = find_item(registry_key);
+    return item != nullptr && (item->flags & mc::world::kItemIsDamageable) != 0;
+  }
+
+  // The CLI has no server.properties, so these mirror the defaults main.cpp
+  // uses for the live server. They are still real reads of the host's chosen
+  // settings, not guesses made by the component linker.
+  std::int32_t server_max_players() override { return 20; }
+  std::int32_t server_view_distance() override { return 8; }
+  std::int32_t server_simulation_distance() override { return 8; }
+  std::int32_t server_default_gamemode() override { return 0; }
+  std::int32_t server_difficulty() override { return 2; }
+  bool server_online_mode() override { return true; }
+  bool server_whitelist_enabled() override { return false; }
 
   std::int32_t world_get_block(std::int32_t x, std::int32_t y, std::int32_t z) override {
     const auto it =
         blocks_.find(std::to_string(x) + "," + std::to_string(y) + "," + std::to_string(z));
     return it == blocks_.end() ? 0 : it->second;
+  }
+
+  bool world_get_block_info(std::int32_t x, std::int32_t y, std::int32_t z,
+                            mc::wasm::BlockInfo* out) override {
+    if (out == nullptr)
+      return false;
+    const std::int32_t state = world_get_block(x, y, z);
+    // The CLI's world is a state map, not a block registry. Air and stone are
+    // the two definitions its fixture uses; the server host owns the full
+    // registry-backed answer.
+    if (state == 0) {
+      *out = mc::wasm::BlockInfo{};
+      out->name = "minecraft:air";
+      out->item_id = 0;
+      out->default_state_id = 0;
+      out->state_ids = {0};
+      out->is_solid = false;
+      out->is_air = true;
+      return true;
+    }
+    if (state == 1) {
+      *out = mc::wasm::BlockInfo{};
+      out->id = 1;
+      out->name = "minecraft:stone";
+      out->hardness = 1.5f;
+      out->blast_resistance = 6.0f;
+      out->map_color = 11;
+      out->slipperiness = 0.6f;
+      out->velocity_multiplier = 1.0f;
+      out->jump_velocity_multiplier = 1.0f;
+      out->item_id = 1;
+      out->default_state_id = 1;
+      out->state_ids = {1};
+      out->is_solid = true;
+      out->is_air = false;
+      return true;
+    }
+    return false;
   }
 
   std::int32_t world_set_block(std::int32_t x, std::int32_t y, std::int32_t z,
@@ -68,7 +168,13 @@ public:
   }
 
   std::int64_t world_time() override {
-    return 0;
+    return world_time_;
+  }
+  bool world_set_time(std::int64_t ticks) override {
+    if (ticks < 0)
+      return false;
+    world_time_ = ticks;
+    return true;
   }
   std::int32_t world_weather() override {
     return 0;
@@ -90,9 +196,20 @@ public:
     return 1;
   }
 
+  std::int32_t config_keys(std::vector<std::string>* keys) override {
+    if (keys == nullptr)
+      return -1;
+    keys->clear();
+    for (const auto& entry : config_)
+      keys->push_back(entry.first);
+    return static_cast<std::int32_t>(keys->size());
+  }
+
 private:
+  std::string host_player_;
   std::map<std::string, std::string> config_;
   std::map<std::string, std::int32_t> blocks_;
+  std::int64_t world_time_ = 0;
 };
 
 bool parse_number(const std::string& text, std::uint64_t* out) {
@@ -140,6 +257,7 @@ int main(int argc, char** argv) {
   std::string target;
   bool json = false;
   bool require_hostable = false;
+  std::string host_player;
   mc::wasm::Limits limits;
   for (int i = 2; i < argc; ++i) {
     const std::string argument = argv[i];
@@ -147,6 +265,12 @@ int main(int argc, char** argv) {
       json = true;
     } else if (argument == "--require-hostable") {
       require_hostable = true;
+    } else if (argument == "--host-player") {
+      if (i + 1 >= argc || argv[i + 1][0] == '\0') {
+        std::cerr << "plusmc-wasm: --host-player needs a name\n";
+        return 2;
+      }
+      host_player = argv[++i];
     } else if (argument == "--help" || argument == "-h") {
       usage();
       return 0;
@@ -213,7 +337,7 @@ int main(int argc, char** argv) {
     return 0;
   }
 
-  CliHost host;
+  CliHost host(host_player);
   // A component in the hosted shape is driven through its canon lifts; a
   // core module (or a package around one) goes through `run_module`.
   const mc::wasm::PackageReport gate = mc::wasm::inspect_wasm(target);

@@ -183,6 +183,18 @@ bool carve_block(CarveContext& context, int32_t world_x, int32_t world_y, int32_
   if (((context.replaceable >> state) & 1u) == 0)
     return false;
 
+  // `NetherWorldCarver.carveBlock` is not the generic `WorldCarver` arm: it
+  // writes lava through `minY + 31` and cave air above that, with no aquifer
+  // query and no grass re-top. Using the generic path left the lava sea as
+  // netherrack and wrote surface air instead of cave air.
+  if (context.carver.kind == WgCarverKind::kNetherCave) {
+    context.chunk.codes[index] =
+        static_cast<uint8_t>(world_y <= context.chunk.min_y + 31 ? WgSurfaceBlock::kLava
+                                                                  : WgSurfaceBlock::kCaveAir);
+    ++context.changed;
+    return true;
+  }
+
   uint8_t carved = static_cast<uint8_t>(WgSurfaceBlock::kAir);
   if (world_y <= context.lava_level) {
     carved = static_cast<uint8_t>(WgSurfaceBlock::kLava);
@@ -280,7 +292,10 @@ bool can_reach(const WgCarverChunk& chunk, double x, double z, int32_t current_s
 void carve_cave(CarveContext& context, WgLegacyRandom& random, int32_t source_x, int32_t source_z) {
   const WgCarver& config = context.carver;
   constexpr int32_t kMaxDistance = (4 * 2 - 1) * 16; // getRange() == 4
-  const int32_t cave_count = random.next_int(random.next_int(random.next_int(15) + 1) + 1);
+  // `NetherWorldCarver.getCaveBound()` is 10; the generic cave carver's is 15.
+  const int32_t cave_bound = config.kind == WgCarverKind::kNetherCave ? 10 : 15;
+  const int32_t cave_count =
+      random.next_int(random.next_int(random.next_int(cave_bound) + 1) + 1);
   for (int32_t cave = 0; cave < cave_count; ++cave) {
     double x = static_cast<double>(source_x + random.next_int(16));
     double y = static_cast<double>(sample_height(config.y, random, context.chunk));
@@ -307,12 +322,22 @@ void carve_cave(CarveContext& context, WgLegacyRandom& random, int32_t source_x,
     for (int32_t tunnel = 0; tunnel < tunnels; ++tunnel) {
       const float horizontal_rotation = random.next_float() * (kPiF * 2.0f);
       const float vertical_rotation = (random.next_float() - 0.5f) / 4.0f;
-      const float thickness_base = random.next_float() * 2.0f;
-      float thickness = thickness_base + random.next_float();
-      if (random.next_int(10) == 0) {
+      float thickness = 0.0f;
+      if (config.kind == WgCarverKind::kNetherCave) {
+        // `NetherWorldCarver.getThickness`: `(nextFloat() * 2 + nextFloat()) * 2`.
+        // Keep the two draws in source order: argument evaluation order is
+        // unspecified, and a shared RandomSource makes that a wire difference.
         const float first = random.next_float();
         const float second = random.next_float();
-        thickness *= first * second * 3.0f + 1.0f;
+        thickness = (first * 2.0f + second) * 2.0f;
+      } else {
+        const float thickness_base = random.next_float() * 2.0f;
+        thickness = thickness_base + random.next_float();
+        if (random.next_int(10) == 0) {
+          const float first = random.next_float();
+          const float second = random.next_float();
+          thickness *= first * second * 3.0f + 1.0f;
+        }
       }
       const int32_t distance = kMaxDistance - random.next_int(kMaxDistance / 4);
       // `getYScale()`: 1.0 for the cave carver, 5.0 for the nether one.

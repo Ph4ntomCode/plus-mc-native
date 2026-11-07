@@ -53,8 +53,10 @@ CB_ANIMATE = 0x02
 CB_KEEP_ALIVE = 0x2D
 CB_REMOVE_ENTITIES = 0x4E
 
-# Serverbound packet ids.
-SB_SWING = 0x3F
+# Serverbound packet ids. 26.3 removed the old `swing` row (0x3F) and moved
+# the arm animation to `punch` (0x2E), which the server dispatches to its
+# `handle_arm_animation`.
+SB_SWING = 0x2E
 
 
 def varint(n: int) -> bytes:

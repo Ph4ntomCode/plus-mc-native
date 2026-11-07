@@ -1,19 +1,72 @@
 # Phase 8 — Pumpkin-WASM plugin compatibility
 
 **Status: slices 1–4 landed — the package gate, the pinned runtime, the component layer,
-and the live server host. The component linker lowers the five tracked Pumpkin v0.2
-members the host can carry and executes them through a canon-lifted lifecycle.** The five are
-`server.get-player-count`, `world.get-time-of-day`, `world.is-raining`,
-`world.is-thundering` and `logging.log`; every other tracked member is still blocked by
-async imports, resource methods, records, lists, `text-component` or a lowered string
-result (§11). Phase 8 is the bonus ecosystem adapter in
+and the live server host. The component table tracks 33 Pumpkin v0.2 interfaces: 23
+type-only interfaces and ten callable ones, with 100 backed members and four `context`
+members deliberately unbacked. It also carries the typed `context`/`server`/`world`
+handle chain and `context.register-event`, and executes them through a canon-lifted
+lifecycle. Its compiled-core path executes a compiler-produced component with the full
+v0.2 import surface; members without host semantics trap by name if called.** A checked-in `cargo component` artifact using the real v0.2 package,
+interface and member names exercises the backed read/log path, the compiled async
+`player.chat` and `world.set-block` imports, `server.broadcast`, exact-name player
+lookup, the styled `text-component` builders and `player.send-system-message` with
+`overlay=true`, the scheduler's `handle-task` callback, UUID/i18n utility calls and the complete item-stack surface (identity/count, durability, enchantments, lore/custom names, item model/glint, attribute modifiers, custom NBT and opaque data components), with typed `context`/`server`/`world`
+handles and a registered `server-tick-start` handler (check 34,
+`tests/fixtures/wasm/pumpkin_plugin/`; check 37 replays it with `--host-player Buffy`,
+so `player.chat` and the system message use the handle returned by
+`server.get-player-by-name`; check 38 exercises the async-lower task path for
+`player.chat` and `world.set-block`; check 39 links `option<player>` on the strict
+path; check 40 strictly links the item-stack constructor, model/glint options,
+attribute-modifier records, enchantment records/lists, lore and custom-name text handles,
+nested NBT and opaque data components; the live server
+test drives the tick).The 100 backed members are `server.get-difficulty`, `server.get-player-count`,
+`server.get-max-players`, `server.is-online-mode`, `server.has-whitelist`,
+`server.get-view-distance`, `server.get-simulation-distance`,
+`server.get-default-gamemode`, `server.get-player-by-name`, `server.has-world`,
+`server.broadcast`, `world.get-time-of-day`, `world.is-raining`,
+`world.is-thundering`, `world.get-block-state-id`, `world.get-block`,
+`world.get-block-id`, `world.set-time-of-day`, `world.set-block`, `player.get-name`,
+`player.get-position`, `player.get-yaw`, `player.get-pitch`, `player.chat`,
+`player.send-system-message`, `logging.log`, `logging.log-tracing`, the 19
+`text-component` members (`text`, `add-text`, `add-child`, colour, five boolean
+styles, insertion, font, five click builders, page change and hover-text), and
+`context.get-server` / `context.register-event`; the three `scheduler` members
+(`schedule-delayed-task`, `schedule-repeating-task`, `cancel-task`); all three `uuid`
+members (`generate`, `parse`, `to-string`); both `i18n` members (`translate`,
+`load-translations`); and all 44 `item-stack` members: the constructor and
+identity/count group (`get-registry-key`, `get-count`, `set-count`,
+`get-max-count`, `clone`, `with-count`, `is-similar`), the eight durability
+members (`get-damage`, `set-damage`, `get-max-damage`, `is-damageable`,
+`is-unbreakable`, `set-unbreakable`, `get-repair-cost`, `set-repair-cost`), the
+eight enchantment members (`get-enchantments`, `add-enchantment`,
+`remove-enchantment`, `get-custom-enchantments`, `add-custom-enchantment`,
+`remove-custom-enchantment`, `get-custom-enchantment-level`,
+`has-custom-enchantment`), the five lore/custom-name members (`get-lore`,
+`set-lore`, `add-lore`, `get-custom-name`, `set-custom-name`), the four
+item-model/glint members (`get-item-model`, `set-item-model`,
+`get-enchantment-glint-override`, `set-enchantment-glint-override`), the four
+attribute-modifier members (`get-attribute-modifiers`, `add-attribute-modifier`,
+`remove-attribute-modifiers`, `clear-attribute-modifiers`), the four namespaced
+custom-data members (`set-custom-data`, `get-custom-data`, `remove-custom-data`,
+`has-custom-data`) and the three data-component members (`get-components`,
+`set-component`, `remove-component`).
+`server.get-world-by-name` is hosted
+as the typed `server` -> `world` step, and a registered
+`server-tick-start` handler is dispatched through `handle-event`; the four remaining
+`context` members are listed as unbacked in the table. Every other imported member
+resolves to a trapping host import, not Pumpkin semantics, because resource methods
+outside the strict item-stack
+shapes, remaining complex record shapes, JSON/serialization text members, and the
+unlisted interfaces are not lowered yet (§11).
+Phase 8 is
+the bonus ecosystem adapter in
 `docs/PLAN.md` §9.5: run PumpkinMC's `.wasm` plugins on +MC by implementing their WIT
 interfaces on a WASM runtime. Slice 1 is the bounded reader and pinned host capability
 table every module must pass; slice 2 is +MC's own MVP interpreter, which instantiates a
 hostable core module and calls its lifecycle exports under hard instruction, memory,
 call-depth, wall-clock and host-byte budgets; slice 3 reads the component layer, maps
 Pumpkin v0.2 interfaces onto the host table (§11) and links a component whose imports
-are those five members and the v0.2 async lifecycle (§6); slice 4 loads core-module and
+are those 100 backed members and the v0.2 async lifecycle (§6); slice 4 loads core-module and
 component packages into a live server with `--wasm-plugins`, driving `pmc_wasm_*` or
 `init-plugin` / async `on-load` / async `on-unload` (§6).
 
@@ -102,7 +155,7 @@ A hostable module may import only functions from `plusmc:host`:
 | Messaging | `reply`, `player_message`, `broadcast`, `player_count` |
 | World | `world_get_block`, `world_set_block`, `world_time`, `world_weather` |
 | Entities | `entity_find` |
-| Config | `config_get`, `config_set` |
+| Config | `config_get`, `config_get_string`, `config_keys`, `config_pair`, `config_set` |
 | Diagnostics | `log` |
 
 Any other module name — `wasi:filesystem`, `wasi:sockets`, `env`, a typo of `plusmc:host`
@@ -132,7 +185,7 @@ whether a plugin's logic is correct. A `run` adds its own verdict:
 | **completed** | All three lifecycle exports returned 0 inside every budget. |
 | **budget** | A budget stopped the run (steps, wall clock, call depth, memory pages or host bytes); the limit is printed. |
 | **trapped** | The module faulted (out-of-bounds access, divide by zero, invalid conversion, stack misuse, `unreachable`); the trap is printed. |
-| **refused** | The module was not hosted: a non-zero lifecycle result, a missing export, or a load-time refusal (a table, an opcode outside the MVP subset, a malformed body). |
+| **refused** | The module was not hosted: a non-zero lifecycle result, a missing export, or a load-time refusal (an unsupported opcode or value type, a malformed body). |
 
 ## 6. The runtime
 
@@ -150,9 +203,12 @@ bounded by `--max-memory-pages`, 16 MiB by default) and its passive data segment
 initialised into it; every access is bounds-checked at the instruction, never clamped.
 
 The interpreter is part of this repository (`src/wasm/runtime.cpp`), pinned at ABI 1: an
-MVP numeric/control/memory subset with no JIT. A module that uses tables, reference
-types, SIMD, threads, exceptions, tail calls, typed `select`, bulk memory or multi-value
-results is refused at load with the feature named, and every body is walked once before
+MVP numeric/control/memory subset plus funcref tables, element segments, reference types,
+typed `select`, saturating conversions and bulk memory (`memory.copy`, `memory.fill`,
+`memory.init`, and the table init/copy/grow/size/fill instructions), with no JIT. A
+compiler-produced Rust module using `call_indirect` and bulk memory is part of the
+regression corpus. `externref`, SIMD, threads, exceptions, tail calls and multi-value
+results are refused at load with the feature named, and every body is walked once before
 instantiation, so an unsupported opcode cannot half-execute. Full static type validation
 is deliberately not performed: an invalid stack use traps with a named reason rather
 than reading outside the machine.
@@ -183,7 +239,7 @@ module to whatever `Limits` it is given.
 
 ### Components
 
-`run` also accepts a component and links the shape the five backed Pumpkin v0.2 members
+`run` also accepts a component and links the shape the 100 backed Pumpkin v0.2 members
 need: one nested core module, instance imports of tracked `pumpkin:plugin/*@0.2.0`
 interfaces, function aliases of their members, `canon lower` definitions, one core
 instantiation binding the module's imports, core-export aliases, and `canon lift`s of +MC's
@@ -193,7 +249,9 @@ instantiation binding the module's imports, core-export aliases, and `canon lift
 signature, and passed to the runtime as a core import binding. The lifted lifecycle
 functions then run against those bindings under the same budgets; the report says
 `component:` and `"kind":"component"`, and records every numeric host call as
-`name=value` (`host_calls` in JSON) so a zero-argument lifecycle is observable.
+`name=value` (`host_calls` in JSON) so a zero-argument lifecycle is observable; a
+block read also records `world_get_block_at=x,y,z`, which lets the compiled
+fixture verify that its `block-pos` fields crossed the canonical ABI intact.
 
 The canonical options are decoded and validated: `string-encoding=utf8` is accepted,
 utf16 and latin1+utf16 are refused, and on a lifecycle lift a `memory` index must be
@@ -204,17 +262,35 @@ module's memory 0, the runtime reads the `(pointer, length)` pair from it, and
 Pumpkin's `logging.log` uses the same path: its enum level flattens to `i32` and its
 message reaches `plusmc:host/log_level` as a `(pointer, length)` pair. A lifted
 `string` result is read from its `(pointer, length)` return area and the lift's
-`post-return` function is called; a *lowered* string result (text returned by a host
-import) still needs the host to call `cabi_realloc`, which is refused. Everything
-outside that subset is refused before anything executes, with the piece named: an
-untracked interface, an unbacked member, records, lists or resource methods in a
-tracked signature, an async canon lower, a second core module, nested or component
-instances, outer aliases, a start definition, a parameterised lifecycle entry, or an
-export that does not name a lift. Pumpkin v0.2's `init-plugin` and async `on-load` /
+`post-return` function is called; a *lowered* string result is written into a return
+area the host allocates through the module's `cabi_realloc`, which is what
+`plusmc:host/config_get_string` does. A *lowered* `list<string>` result uses the same
+path: `plusmc:host/config_keys` returns the host's config keys, and the host allocates
+the canonical `(pointer, length)` pair, the 8-byte-per-element array and each UTF-8 key
+through `cabi_realloc`. A *lowered* `record { key: string, value: string }` result uses a
+16-byte return area, with one 8-byte string pair per field allocated through the same
+`cabi_realloc` path; `plusmc:host/config_pair` is the backed form. The strict linker
+refuses everything outside
+that subset before anything executes, with the piece named: an untracked interface, an
+unbacked member, a record/list/option shape outside the supported `block-pos`, item-stack
+attribute/NBT/component and config result forms, an unsupported resource method, an
+async canon lower with a result or outside the three tracked async members, a second
+core module, nested or component instances, outer aliases, a start definition, a
+parameterised lifecycle entry, or an export that does not name a lift. A
+compiler-shaped component that meets the compiled-core gate instead takes the explicit
+compiled-core path in §11: its lifecycle core module is selected and backed imports are
+bound; unbacked imports trap by name if called. Pumpkin v0.2's `init-plugin` and async `on-load` /
 `on-unload` are hosted: the owned `context` handle is passed to the async lift and the
 module returns through `task.return`; `on-load`'s `result<_, string>` error is reported.
-The async **import** ABI (setters), the remaining interfaces, records, `text-component`
-and host-returned strings remain the blockers for a real plugin.
+The async **import** ABI outside the tracked table, the remaining interfaces, record
+arguments other than `block-pos` and the canonical `block` pointer, other record
+shapes, general list parameters and the JSON/serialization text members remain blockers
+for a plugin's non-logging behavior. `player.chat`, `world.set-block` and
+`server.broadcast` are hosted through canonical lowerings, either synchronous or
+through the async subtask/waitable-set path; styled `text-component` trees,
+`option<player>`, and `player.send-system-message` with its real overlay flag use the
+same typed resource path. The compiler's spilled `set-block` parameter tuple is decoded
+by the compiled-core host.
 
 ### The live server host
 
@@ -253,8 +329,9 @@ order at shutdown.
 - `--require-hostable` exits 1 for `blocked`, `component` and `unreadable`, so a CI gate
   cannot mistake an inspection for an approval.
 - At run time, a minimum memory larger than the page budget, a data segment outside the
-  initial memory, a table/SIMD/atomic/bulk-memory opcode, a malformed body and a body
-  that runs past its declared size are all refusals before the first host call.
+  initial memory, an `externref` table/SIMD/atomic opcode, a multi-value result, a
+  malformed body and a body that runs past its declared size are all refusals before the
+  first host call.
 
 ## 8. Verified
 
@@ -271,9 +348,11 @@ and an escaping module path) and the CLI's usage and `--require-hostable` exits.
 and pins: a completed lifecycle whose `log` text is read out of module memory, the JSON
 report and its determinism, `world_set_block` / `world_get_block` round-tripping through
 the host, the instruction, wall-clock, call-depth and memory-page budgets, out-of-bounds,
-divide-by-zero and invalid-conversion traps, refusals for a non-zero load, a missing
-export, a table section, a 0xfc-prefixed opcode, a WASI import and a data segment outside
-the initial memory, and the CLI's range checks.
+divide-by-zero and invalid-conversion traps, acceptance of a table section and a
+saturating conversion, refusals for a non-zero load, a missing export, a WASI import and a
+data segment outside the initial memory, the CLI's range checks, and a compiler-produced
+Rust module whose table, element segment, indirect calls and bulk-memory instructions run
+end to end.
 
 `ctest -R '^wasm-core$'` pins the machine's numeric and stateful half: locals and a
 counted loop, all three `br_table` arms, `select`, an `if` with a result, i64 shifts,
@@ -284,21 +363,45 @@ host-byte budget.
 
 `ctest -R '^wasm-component$'` assembles component bytes in Python and pins the mapped
 component (imports, backed/unbacked members, exports, SHA-256, JSON and determinism), the
-repeated-section shape, the blocked verdicts (WASI, an unpinned Pumpkin interface, a
-function import, a missing `on-load`), the three name forms, the package directory, the
-core-module verdict and every structural refusal.
+repeated-section shape, the stub verdicts (WASI and an unpinned Pumpkin interface map to
+the disclosed `component_stub`), the still-blocked function import and missing `on-load`,
+the three name forms, the package directory, the core-module verdict and every structural
+refusal. It also assembles a logging-only component, asserts `coverage: full`, and
+accepts it with `--require-full`.
 
 `ctest -R '^wasm-component-run$'` builds spec-shaped components in Python — component
 types, instance imports, member aliases, `canon lower`, a core module, a core
 instantiation, core-export aliases and `canon lift` — and pins the linked lifecycle,
-the five tracked members (including `logging.log`'s enum-and-string call) reaching
-`plusmc:host` with their call trace, the v0.2 async lifecycle (`init-plugin`, async
+the 100 backed members (including `logging.log`'s enum-and-string call,
+`get-block-state-id`'s named `block-pos` record, `get-block`'s full 15-field
+`block` record allocated through `cabi_realloc`, `log-tracing`'s opaque
+`list<u8>` payload, the async `player.chat` / `world.set-block` /
+`server.broadcast` members, the styled `text-component` builders, and the overlay
+`player.send-system-message` path, and `item-stack.get-registry-key`'s
+lowered string result through `cabi_realloc`)
+reaching `plusmc:host` with their
+call trace, the v0.2 async lifecycle (`init-plugin`, async
 `on-load` / `on-unload`, `task.return`, resource drop and the error result), a lifted
-string result with post-return, the deterministic JSON, accepted
-memory/realloc/post-return options, and the refusals: a missing
-`on-load`, an untracked interface, an async import, a record member, a signature
-mismatch, a bad memory option, the async option, two core modules, a parameterised
-entry point, an out-of-range lift, a missing `task.return` and a budget stop.
+string result with post-return, a lowered string result, a lowered `list<string>`
+result and a lowered two-string record result allocated through the module's
+`cabi_realloc`, a Rust-produced component whose
+lifted lifecycle uses `wit-component`'s spaced function indices, a checked-in
+`cargo component` artifact built from the real v0.2 package/interface/member names
+with a synchronous lifecycle (its `context` -> `server` -> `world` chain, six reads,
+`logging.log`, and the compiled async `player.chat` / `world.set-block` imports all
+reach the host), check 37's host-player replay of the same artifact
+(`server.broadcast`, player lookup, text resource and `player.send-system-message`),
+the deterministic JSON, accepted memory/realloc/post-return options, and the refusals: a missing
+`on-load`, an untracked interface, a wrongly shaped async member, a record member, a signature
+mismatch, a bad memory option, an async option on a synchronous lift, two core modules, a parameterised
+entry point, an out-of-range lift, a missing `task.return` and a budget stop. Check 40
+strictly links the item-stack constructor, model/glint options, attribute-modifier
+records, NBT variant/tree, data-component-value, enchantment records/lists, lore handles
+and custom-name option<text-component> shapes; it has no component-instance definition,
+so it is never routed to the compiled-core path. Check 41 strictly lowers
+i18n.translate's string result, check 42 strictly lowers uuid.to-string through the
+uuid record, and check 43 drives player.get-name through an async context -> server ->
+host-issued player handle chain.
 
 `ctest -R '^wasm-server$'` starts the real server with two `+mc-wasm.toml` packages and
 checks the core module's load/enable output and host routing through the server log, its
@@ -307,48 +410,73 @@ persisted config file, the disable at shutdown, a v0.2 component's `init-plugin`
 
 ## 9. What this build does not have (the honest list)
 
-- **The linked shape is still narrow.** A component runs when it holds one core module,
-  imports tracked Pumpkin interfaces, lowers their backed members, binds them through
-  one core instantiation, and exports +MC's lifecycle as zero-argument lifts or
-  Pumpkin v0.2's `init-plugin` and async `on-load` / `on-unload`. A second module,
-  nested or component instances, outer aliases, records, resource methods and async
-  canon lowers are refused by name.
-- **Strings are two-way on a lift; logging.log now uses the argument side.** A direct
-  `plusmc:host` import can take a UTF-8 string parameter, and `logging.log` carries its
-  enum level plus message through the same memory-0 path to `plusmc:host/log_level`. A
-  lifted `string` result is read from its return area and `post-return` runs; a
-  *lowered* string result still needs the host to call `cabi_realloc`, so text returned
-  by a host import is not hosted. `player.send-system-message` and `log-tracing`
-  remain unbacked.
-- **The tracked table is mostly unbacked on purpose.** Only `server.get-player-count`,
-  `world.get-time-of-day`, the two weather predicates and `logging.log` have a
-  `plusmc:host` call whose shape can carry them. `log-tracing` takes a list,
-  `player.send-system-message` takes a `text-component`, every setter is `async`, and
-  every resource method carries an implicit handle. Five members execute; the interfaces
-  are still mostly unbacked.
-- **No real Pumpkin plugin runs.** The server host exists (`--wasm-plugins`,
-  `src/server/wasm_plugins.cpp`): a core-module package loads, sees live players and
-  blocks, persists its config and unloads on shutdown. A component package that imports
-  one of the five backed members can now execute the v0.2 async lifecycle, but a real
-  Pumpkin plugin imports about thirty interfaces; the async import ABI, records,
-  `text-component` and resource methods are still missing, so it is still refused
-  before it executes.
+- **The type-aware linked shape is still narrow.** A component is linked with real
+  member semantics when it holds one core module, imports tracked Pumpkin interfaces,
+  lowers their backed members, binds them through one core instantiation, and exports
+  +MC's lifecycle as zero-argument lifts or Pumpkin v0.2's `init-plugin` and async
+  `on-load` / `on-unload`. A second module, nested or component instances, outer aliases,
+  record/list/option shapes outside the supported `block-pos`, item-stack and config
+  forms, unsupported resource methods and async lowers outside the three tracked async
+  members (or with a result) are refused by name on the strict path. The async
+  lowers for `player.chat` / `world.set-block` / `server.broadcast` return a
+  subtask status and are delivered through `waitable-set.join` / `wait`. The
+  compiled-core path can select a lifecycle module from a multi-module artifact; it
+  binds backed imports and traps unbacked ones by name.
+- **Strings work in both directions now.** A direct `plusmc:host` import can take a
+  UTF-8 string parameter, and `logging.log` carries its enum level plus message through
+  the same memory-0 path to `plusmc:host/log_level`. A lifted `string` result is read
+  from its return area and `post-return` runs; a *lowered* string result is allocated by
+  the host through the module's `cabi_realloc` (`plusmc:host/config_get_string`); a
+  lowered `list<string>` result does the same through `plusmc:host/config_keys`, a
+  two-string record result does it through `plusmc:host/config_pair`, and the full
+  `block` result does it through `plusmc:host/world_get_block_info` (the 56-byte
+  canonical record, with its name and `state-ids` list allocated the same way).
+  `player.send-system-message` and `server.broadcast` now use host calls. A
+  `text-component` is a structured tree (colour, the five boolean styles, insertion,
+  font, click events, hover text and children), and `overlay=true` sets the existing
+  SystemChat action-bar flag rather than opening a second channel.
+- **The tracked table backs every callable member it lists, but remains a subset.** The 100 backed members have a `plusmc:host` call whose shape can carry them, including the
+  typed player/text handles, `server.get-player-by-name`'s option result, the async
+  setters and `server.broadcast`. Every resource method still carries an implicit
+  handle, and the real interfaces contain many more members. The interfaces are still
+  mostly unbacked.
+- **A full-surface plugin loads, but most members are stubs.** The server host exists
+  (`--wasm-plugins`, `src/server/wasm_plugins.cpp`): a core-module package loads, sees
+  live players and blocks, persists its config and unloads on shutdown. A
+  compiler-produced component importing the full v0.2 world now loads and executes
+  `init-plugin`, `on-load` and `on-unload`; `logging.log`, `logging.log-tracing`,  the eight tracked world members and the messaging/player/text calls have real host behavior. The checked-in
+  `cargo component` artifact exercises the adapter path end to end: player count, the
+  `minecraft:overworld` lookup, time, rain, thunder and a block-state id reach the host
+  from both callbacks, and `logging.log` records each result. Its resource chain uses a
+  typed, drop-invalidated handle table; `context.register-event` records a real
+  tick registration, and the live server dispatches `server-tick-start` to the
+  compiled  `handle-event`. Every other imported interface is bound to a trapping
+  host import (`component_stub`). Async imports outside the tracked table, record
+  arguments other than `block-pos`, record shapes other than the two-string result and
+  the block result, general list parameters, JSON/serialization text members and most
+  remaining resource methods still have no Pumpkin semantics, so a plugin whose load
+  path calls one traps instead of receiving a fabricated result.
 - **No persistence in the CLI host.** Its block and config maps live for one run; a
   plugin's state across restarts belongs to the server host.
 - **Not a validator or a JIT.** Full static type validation is not performed (invalid
-  stack use traps at the instruction), and the MVP subset excludes tables, reference
-  types, SIMD, threads, exceptions, tail calls, bulk memory and multi-value results.
+  stack use traps at the instruction). `externref`, SIMD, threads, exceptions, tail calls
+  and multi-value results are excluded; funcref tables, reference types, typed `select`,
+  saturating conversions and bulk memory are hosted.
 - **`hostable` is not a behavioral verdict.** It says the imports can be satisfied, not
   that the plugin does what its manifest claims.
 
 ## 10. Next slice
 
 1. **Slice 3 — the component adapter (landed, §11).** Interface mapping, `canon lower`,
-   the minimal component linker and the five backed members now execute, together with
-   v0.2's async lifecycle. What remains: the async import ABI (async canon lowers for
-   setters), the remaining tracked interfaces, record arguments, `text-component`,
-   resource methods and host-returned strings through `cabi_realloc`. Only after those
-   does one real Pumpkin plugin run end to end.
+   the minimal component linker and the 100 backed members now execute, together
+   with v0.2's async lifecycle. Loading is no longer the blocker: the explicit
+   compiled-core path runs a full-surface artifact. The first callback path now lands: typed
+   resource handles, `context.get-server`, `server.get-world-by-name`, `register-event`
+   and a synchronous `server-tick-start` `handle-event` run in the live server. What
+   remains is real semantics for async imports outside the tracked table, the remaining
+   interfaces, record/list shapes outside the supported item-stack and config forms, the
+   JSON/serialization text members and resource methods outside the item-stack shapes. Only after those does a
+   plugin's non-logging behavior match Pumpkin.
 2. **The live server host (landed, §6).** `plusmc --wasm-plugins <dir>` loads gated
    core-module and component packages before the listener, answers `Host` from live
    world, player and entity state, persists per-plugin config, and runs `disable` /
@@ -379,42 +507,77 @@ command set, so the two slices do not edit one tool source.
 
 | Interface | Backed members | Declared but unbacked |
 |---|---|---|
-| `pumpkin:plugin/logging@0.2.0` | `log(level: level, message: string)` → `log_level` (enum discriminant plus string) | `log-tracing(event: list<u8>)` |
-| `pumpkin:plugin/server@0.2.0` | `[method]server.get-player-count() -> u32` → `player_count` | `[method]server.broadcast(message)` (`async`), and every other resource method |
-| `pumpkin:plugin/world@0.2.0` | `[method]world.get-time-of-day() -> u64` → `world_time`; `[method]world.is-raining() -> bool` / `is-thundering() -> bool` → `world_weather` (derived from the mode: rain is mode ≠ 0, thunder mode = 2) | `[method]world.get-block(pos: block-pos) -> block` (record), `[method]world.set-block(...)` (`async`, records and flags), and every other resource method |
-| `pumpkin:plugin/player@0.2.0` | — | `[method]player.send-system-message(text: text-component, overlay: bool)`, `[method]player.chat(message)` (`async`), and every other resource method |
+| `pumpkin:plugin/logging@0.2.0` | `log(level: level, message: string)` → `log_level` (enum discriminant plus string); `log-tracing(event: list<u8>)` → `log_tracing` (canonical pointer/length byte pair) | — |
+| `pumpkin:plugin/text@0.2.0` | `text` → `text_text`; `add-text` → `text_add_text`; `add-child` → `text_add_child`; `color-named` / `color-rgb`; `bold`, `italic`, `underlined`, `strikethrough`, `obfuscated`; `insertion`; `font`; `click-open-url`, `click-open-file`, `click-run-command`, `click-suggest-command`, `click-change-page`, `click-copy-to-clipboard`; `hover-show-text` (typed text tree, including `rgb-color` and `named-color`) | gradients/rainbow, JSON/legacy parsing-encoding, `get-text`, `to-pretty-console`, item/entity hovers, shadow colour and the translate/custom constructors |
+| `pumpkin:plugin/server@0.2.0` | `[method]server.get-difficulty() -> difficulty` → `server_difficulty`; `[method]server.get-player-count() -> u32` → `player_count`; `[method]server.get-max-players() -> u32` → `server_max_players`; `[method]server.is-online-mode() -> bool` → `server_online_mode`; `[method]server.has-whitelist() -> bool` → `server_whitelist_enabled`; `[method]server.get-view-distance() -> u8` → `server_view_distance`; `[method]server.get-simulation-distance() -> u8` → `server_simulation_distance`; `[method]server.get-default-gamemode() -> game-mode` → `server_default_gamemode` (the seven settings read the live `SessionSettings`; player count reads the live player registry); `[method]server.get-player-by-name(name: string) -> option<player>` → `server_player_by_name` (typed player handle); `[method]server.has-world(name: string) -> bool` → `server_has_world` (a name the host's world registry knows); `[method]server.broadcast(message: string)` → `server_broadcast` (recipient count; async completes synchronously) | every other resource method |
+| `pumpkin:plugin/world@0.2.0` | `[method]world.get-time-of-day() -> u64` → `world_time`; `[method]world.is-raining() -> bool` / `is-thundering() -> bool` → `world_weather` (derived from the mode: rain is mode ≠ 0, thunder mode = 2); `[method]world.get-block-state-id(pos: block-pos) -> u16` → `world_get_block` (a named three-`s32` record); `[method]world.get-block(pos: block-pos) -> block` → `world_get_block_info` (the full 15-field record, allocated through `cabi_realloc`); `[method]world.get-block-id(pos: block-pos) -> u16` → `world_get_block_id` (the world handle plus `block-pos`, answered with the registry type id); `[method]world.set-time-of-day(time: u64)` → `world_set_time` (the world handle plus the tick count); `[method]world.set-block(pos: block-pos, block: block, update-flags: block-flags)` → `pumpkin_world_set_block` (block record pointer plus flags; the async member completes synchronously) | every other resource method |
+| `pumpkin:plugin/player@0.2.0` | `[method]player.chat(message: string)` → `player_chat` (the async member completes synchronously); `[method]player.get-name() -> string` → `player_get_name` (the name on the host-issued player handle); `[method]player.get-position() -> position` → `player_get_position` (three `f64`s copied under the registry lock); `[method]player.get-yaw() -> f32` / `get-pitch() -> f32` → `player_get_yaw` / `player_get_pitch`; `[method]player.send-system-message(text: text-component, overlay: bool)` → `player_send_system_message` (rich text; `overlay` sets the existing SystemChat action-bar flag) | every other resource method |
+| `pumpkin:plugin/scheduler@0.2.0` | `schedule-delayed-task(handler-id: u32, delay-ticks: u64) -> u32` → `scheduler_schedule_delayed`; `schedule-repeating-task(handler-id, delay-ticks, period-ticks) -> u32` → `scheduler_schedule_repeating`; `cancel-task(task-id: u32)` → `scheduler_cancel` (a per-instance queue driven by the live tick; repeating tasks reschedule after each callback) | — |
+| `pumpkin:plugin/uuid@0.2.0` | `generate() -> uuid` → `uuid_generate` (RFC 4122 v4 record); `parse(s: string) -> option<uuid>` → `uuid_parse` (standard 36-character form, validated); `to-string(id: uuid) -> string` → `uuid_to_string` | — |
+| `pumpkin:plugin/item-stack@0.2.0` | `constructor(registry-key: string, count: u8)` → `item_stack_new`; `get-registry-key() -> string`; `get-count() / set-count(count)`; `get-max-count()`; `clone()`; `with-count(count)`; `is-similar(other)`; `get-damage() / set-damage(damage)`; `get-max-damage()`; `is-damageable()`; `is-unbreakable() / set-unbreakable(unbreakable)`; `get-repair-cost() / set-repair-cost(cost)`; `get-item-model() -> option<string>`; `set-item-model(model)`; `get-enchantment-glint-override() -> option<bool>`; `set-enchantment-glint-override(glint)`; `get-enchantments()`; `add-enchantment(enchantment, level)`; `remove-enchantment(enchantment)`; `get-custom-enchantments()`; `add-custom-enchantment(enchantment-id, level)`; `remove-custom-enchantment(enchantment-id)`; `get-custom-enchantment-level(enchantment-id) -> option<u32>`; `has-custom-enchantment(enchantment-id) -> bool`; `get-attribute-modifiers() -> list<item-attribute-modifier>`; `add-attribute-modifier(modifier)`; `remove-attribute-modifiers(attribute)`; `clear-attribute-modifiers()`; `get-lore() -> list<text-component>`; `set-lore(lore)`; `add-lore(line)`; `get-custom-name() -> option<text-component>`; `set-custom-name(name)`; `set-custom-data(namespace, key, value)`; `get-custom-data(namespace, key) -> option<nbt-tree>`; `remove-custom-data(namespace, key)`; `has-custom-data(namespace, key) -> bool`; `get-components() -> list<data-component-value>`; `set-component(component, value)`; `remove-component(component)` — all backed by a live item resource whose max count, max damage and damageability come from the host item registry; lore and names are copied `text-component` values, NBT values are decoded into the engine's `nbt::Value` tree, and generic component payloads are preserved as opaque bytes because upstream supplies only a serialized-byte contract, not a typed one | — |
+| `pumpkin:plugin/i18n@0.2.0` | `translate(key: string, locale: locale) -> string` → `i18n_translate` (exact locale, then en-us, then the key); `load-translations(namespace: string, json: string, locale: locale)` → `i18n_load_translations` (flat JSON string map, stored under both the plain and namespaced key) | — |
+| `pumpkin:plugin/context@0.2.0` | `[method]context.get-server() -> server` → `pumpkin_context_get_server` (typed server handle); `[method]context.register-event(handler-id, event-type, event-priority, blocking)` → `pumpkin_context_register_event` (records a real tick registration) | `get-data-folder`, `register-command`, `register-permission`, `get-marketplace-metadata` |
 
 The signatures are the real `pumpkin-plugin-wit` v0.2 declarations (`log.wit`,
-`server.wit`, `world.wit`, `player.wit`), member for member — not a guessed Pumpkin API.
-Five tracked members have a shape this linker can carry: four zero-argument primitives
-and `logging.log`'s enum plus string; the v0.2 lifecycle's async exports and owned
-`context` handle are hosted separately. Everything with an async import, a resource
-method's implicit `self` handle, a record, a list or a `text-component` is unbacked.
+`text.wit`, `server.wit`, `world.wit`, `player.wit`, `context.wit`, `scheduler.wit`,
+`uuid.wit`, `i18n.wit`, `item-stack.wit`), member for member — not a guessed
+Pumpkin API. One hundred backed members have a shape this linker can carry: four
+zero-argument primitives, `logging.log`'s enum plus string, `logging.log-tracing`'s
+`list<u8>`, `world.get-block-state-id`'s named `block-pos` record (three `s32` fields
+flattened in order), `world.get-block`'s full `block` record result (its 15 fields at
+the canonical offsets, with the name and `state-ids` list allocated through
+`cabi_realloc`), `world.set-block`'s block record pointer plus flags, `world.get-block-id`'s world
+handle plus `block-pos` result, `world.set-time-of-day`'s world handle plus `u64`,
+`server.has-world`'s string name, the seven scalar server settings (each a server
+handle in and one `i32` out), the three scheduler calls (handler/task ids plus
+`u64` delays and periods), the UUID record parse/format, i18n JSON/translate
+string paths and the complete item-stack resource (including `get-registry-key`'s lowered string), `player.chat`'s string, `player.get-name`'s name string, the player geometry reads (`get-position`'s 24-byte `f64` return area and `get-yaw` / `get-pitch`'s `f32` results), `server.broadcast`'s string,
+`server.get-player-by-name`'s `option<player>`
+result, and the structured `text-component` resource (construction, children, colour,
+boolean styles, insertion, font, click and hover-text) plus
+`player.send-system-message`. The async members complete synchronously on the host.
+The v0.2 lifecycle's async exports and owned `context` handle are hosted separately. The resource chain is typed and instance-scoped: `context.get-server`
+and `server.get-world-by-name` allocate verified handles, drops invalidate them, and
+`context.register-event` records a handler that the live tick dispatcher calls through
+`handle-event`. Resource methods outside the strict item-stack shapes, complex record
+shapes, general list parameters and the JSON/serialization text members are unbacked.
 
-Only these four interfaces are tracked. A real Pumpkin plugin imports about thirty
-(`gui`, `command`, `scheduler`, `inventory`, `entity`, ...), and every one of those is
-`blocked` with its name in the report: that is the adapter's useful output, not a
-failure to hide.
+The table tracks 33 interfaces: the ten callable ones above plus 23 interfaces that
+export only value types (`advancement`, `attributes`, `bedrock-packets`, `biomes`,
+`common`, `damage-types`, `data-components`, `entity-statuses`, `entity-types`,
+`entity`, `event`, `forms`, `game-events`, `game-rules`, `java-dialogs`,
+`java-packets`, `particles`, `permission`, `potions`, `screens`, `sounds`,
+`statistics`, `status-effect`). Those have no host functions to lower, so recognising
+them is complete for the adapter. A real Pumpkin plugin still imports callable
+interfaces outside this subset (`gui`, `command`, `inventory`, `entity`,
+...); an unlisted interface is mapped to `plusmc:host/component_stub`, a trapping host
+import. The report says so in `backed: all members -> plusmc:host/component_stub` and in
+a note, and coverage is partial because the import backs no member semantics; the plugin
+loads, but calling one traps instead of returning data.
 
 ### Statuses
 
 | Status | Meaning |
 |---|---|
-| **mapped** | Every import is a tracked instance import and `on-load` is exported. |
-| **blocked** | An import is not pinned, is not an interface instance, or `on-load` is missing; every reason is listed. |
+| **mapped** | Every import is an interface instance (tracked or stubbed) or a type, and `on-load` is exported. |
+| **blocked** | An import is a function/module/component/value, or `on-load` is missing; every reason is listed. |
 | **not-component** | A core module; `inspect` and `run` are its commands. |
 | **unreadable** | The gate or the component layer did not parse; the offset or section is named. |
 
-`coverage` is `full` when every member the table lists for every imported interface is
-backed, `partial` when one is listed but unbacked. The table is a subset of each
-interface, so `full` is **not** a claim that the interface is complete — it means every
-tracked member is backed. No tracked interface is full today, so every real component
-is `partial`, and `--require-full` is a gate nothing passes yet. Both values are
-statements about the table, not about the component's behavior.
+`coverage` is `full` only when every member the table lists for every imported interface
+is backed and no unlisted interface needed a stub. It is `partial` when a listed member
+is unbacked or an interface is stubbed. The table is a subset of each interface, so
+`full` is **not** a claim that the interface is complete — it means every tracked member
+is backed. `logging`, `player`, `server`, `text`, `world`, `scheduler`, `uuid`, `i18n` and `item-stack` can be full today because
+every member listed for each is backed; `context` remains partial because four of its
+six listed members have no host call, and the 23 type-only interfaces are full by
+construction. A full-surface plugin
+still imports a stubbed interface, so `--require-full` remains a gate for it. Both
+values are statements about the table, not about the component's behavior.
 
 ### Executing the hosted shape
 
-`plusmc-wasm run` links and drives a component in the shape the five backed members
+`plusmc-wasm run` links and drives a component in the shape the 100 backed members
 need: one nested core module, instance imports of tracked `pumpkin:plugin/*@0.2.0`
 interfaces, aliases of their members, `canon lower` definitions, one core
 instantiation, core-export aliases and `canon lift`s of `on-load` / `on-enable` /
@@ -428,29 +591,57 @@ handle and return `result<_, string>` through `task.return`; the runtime drives 
 async call and reports a returned error. The report records each numeric host call as
 `name=value` (`host_calls` in JSON), so a zero-argument lifecycle is observable.
 
+A compiler-produced component usually buries that exact shape under a linker shim and
+uses standard32 core names (`cm32p2|...`) plus a callback lifecycle. For a component
+with instance definitions or a multi-module WASI import surface, `run_component` selects
+the explicit compiled-core path, scans every nested core module for the lifecycle,
+accepts the standard32 tails, and binds each declared import to its real host member
+when one exists; every other import is `component_stub`, which traps by name if called.
+It accepts an async `(i32)->()` body that returns through `task.return`, a callback body
+`(i32)->i32`, and the synchronous `(i32)->()` lifecycle of the checked-in `cargo
+component` artifact. That artifact also runs the typed `context` -> `server` -> `world`
+handle chain and a registered `server-tick-start` callback: `context.get-server` and
+`server.get-world-by-name` return verified handles, drops invalidate them, and
+`handle-event` receives the tick variant. This is a load path, not a full type-aware
+link: backed calls have real semantics and unbacked calls trap rather than returning
+zeros.
+
 That is a real link for this subset, not a general component runtime. Only one core
 module and one instantiation are hosted; a component-level instance, a nested component,
 an outer alias or a start definition is refused. The canonical options are decoded and
 validated; a direct `plusmc:host` string parameter and `logging.log`'s enum/string are
 read from memory 0, a lifted `string` result is read from its return area and the
-lift's `post-return` runs, and a lowered string result still needs the host to call
-`cabi_realloc`. The exports it drives are +MC's `on-load` / `on-enable` / `on-disable`
+lift's `post-return` runs, and a lowered string or `list<string>` result is allocated
+through the module's `cabi_realloc`. The exports it drives are +MC's `on-load` / `on-enable` /
+`on-disable`
 or Pumpkin v0.2's `init-plugin: func()`, `on-load: async func(context: context) ->
 result<_, string>` and `on-unload: async func(context: context) -> result<_, string>`.
-The async lifecycle path is hosted; the async **import** path is not, so a real Pumpkin
-plugin is still refused before anything runs.
+The async lifecycle path is hosted; `player.chat`, `world.set-block` and
+`server.broadcast` complete synchronously, while async imports outside the tracked
+table map to the trapping stub, so a full-surface plugin loads but traps if it calls one.
 
 ### What this half is not
 
-- **It is not a general component linker.** One core module, one instantiation, no
-  component-level instances, no nested components, no outer aliases. The index-space
-  walk is real for that subset; a wider component is refused by name.
-- **It does not implement async imports, records, `text-component` or a lowered
-  string result (host-returned text).** Five members execute: four zero-argument
-  primitives and `logging.log` with its enum and string, plus v0.2's async lifecycle
-  exports. `log-tracing`, `player.send-system-message`, every setter, every record
-  method and every async import are reported and refused as unbacked.
-- **The table is a subset of each interface.** An empty `host` cell is reported as
-  `unbacked`, unlisted members are not assessed, and no tracked interface is complete.
-  `--require-full` is therefore the CI gate for "every member this table tracks is
-  backed"; nothing passes it today.
+- **It is not a general component linker.** The strict path handles one core module and
+  one instantiation. The compiled-core path can select a lifecycle module from a
+  multi-module artifact, but it does not execute the component graph; imports without
+  host semantics trap instead of linking their records, list parameters and resources.
+- **It does not implement general async imports, complex records or general list
+  parameters outside the supported item-stack shapes, or the JSON/serialization text
+  members.** One hundred tracked members have
+  real host behavior: four zero-argument primitives, `logging.log` with its enum and string,
+  `logging.log-tracing` with its byte list, `world.get-block-state-id`'s `block-pos`
+  record, `world.get-block`'s full `block` record, `world.set-block`'s block record
+  pointer, `player.chat`'s string, `player.get-name`'s name string, the live
+  `get-position` / `get-yaw` / `get-pitch` reads, `server.broadcast`'s string,
+  `server.get-player-by-name`'s typed player, the styled text resource and
+  `player.send-system-message`, plus v0.2's async lifecycle exports, typed resource
+  handles, real tick registration and the synchronous tick callback. The async members
+  are completed synchronously; other resource methods trap, so they are not an
+  approximation of Pumpkin semantics.
+- **The table is a subset of each interface.** Every listed member of `logging`,
+  `player`, `server`, `text`, `world`, `uuid`, `i18n` and `item-stack` is backed (`context` still has four unbacked),
+  but each interface is still far smaller than the real
+  `pumpkin-plugin-wit` v0.2 one. `--require-full` means every tracked member is backed
+  and every imported interface is tracked; a component importing only fully backed
+tracked interfaces passes it, while a full-surface plugin still stays partial.

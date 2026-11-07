@@ -175,15 +175,51 @@ WgXoroshiro128PlusPlus generator_from_legacy_seed(int64_t seed) {
 }
 } // namespace
 
-WgRandom::WgRandom(int64_t seed) : rng_(generator_from_legacy_seed(seed)) {}
+WgRandom::WgRandom(int64_t seed, WgRandomMode mode)
+    : rng_(generator_from_legacy_seed(seed)),
+      legacy_(seed),
+      worldgen_(mode == WgRandomMode::kWorldgen) {}
 
 WgRandom::WgRandom(uint64_t seed_lo, uint64_t seed_hi) : rng_(seed_lo, seed_hi) {}
 
 uint64_t WgRandom::next_long() {
+  if (worldgen_) {
+    // `BitRandomSource.nextLong` is two `next(32)` reads, not one raw long.
+    const int64_t upper = next_bits_int(32);
+    const int64_t lower = next_bits_int(32);
+    return static_cast<uint64_t>((upper << 32) + lower);
+  }
   return rng_.next_long();
 }
 
+int32_t WgRandom::next_bits_int(int bits) {
+  // `LegacyRandomSource.next(bits)` is one LCG step (`seed >>> (48 - bits)`),
+  // not a whole `nextLong` shifted down: taking two steps here desynchronises
+  // every draw after the first one, which is what the decoration stream did.
+  if (worldgen_)
+    return static_cast<int32_t>(static_cast<uint32_t>(legacy_.next_int()) >> (32 - bits));
+  return static_cast<int32_t>(rng_.next_long() >> (64 - bits));
+}
+
 int32_t WgRandom::next_int(int32_t bound) {
+  if (bound <= 0)
+    return 0;
+  if (worldgen_) {
+    // `BitRandomSource.nextInt(bound)`: `next(31)`, the power-of-two multiply
+    // path, and Java's modulo rejection loop otherwise.
+    if ((bound & (bound - 1)) == 0)
+      return static_cast<int32_t>((static_cast<int64_t>(bound) * next_bits_int(31)) >> 31);
+    for (;;) {
+      const int32_t sample = next_bits_int(31);
+      const int32_t modulo = sample % bound;
+      // Java's `sample - modulo + (bound - 1)` wraps in `int`; unsigned here
+      // keeps that defined and identical under Clang and GCC.
+      const uint32_t check = static_cast<uint32_t>(sample) - static_cast<uint32_t>(modulo) +
+                             static_cast<uint32_t>(bound - 1);
+      if (static_cast<int32_t>(check) >= 0)
+        return modulo;
+    }
+  }
   // `Integer.toUnsignedLong(nextInt())`: zero-extend the low 32 bits.
   uint64_t random_bits = static_cast<uint32_t>(static_cast<int32_t>(rng_.next_long()));
   uint64_t multiplied = random_bits * static_cast<uint64_t>(bound);
@@ -202,6 +238,8 @@ int32_t WgRandom::next_int(int32_t bound) {
 }
 
 bool WgRandom::next_boolean() {
+  if (worldgen_)
+    return next_bits_int(1) != 0;
   return (rng_.next_long() & 1) != 0;
 }
 
@@ -211,11 +249,19 @@ uint64_t WgRandom::next_bits(int bits) {
 
 float WgRandom::next_float() {
   // `FLOAT_UNIT = 5.9604645E-8f` = 2^-24 to *float* precision, then the product
-  // is what the float multiply gives.
+  // is what the float multiply gives. `BitRandomSource` reads 24 bits through
+  // `next`, which is one raw long; the Xoroshiro flavour does the same read.
+  if (worldgen_)
+    return static_cast<float>(next_bits_int(24)) * 5.9604645e-8f;
   return static_cast<float>(next_bits(24)) * 5.9604645e-8f;
 }
 
 double WgRandom::next_double() {
+  if (worldgen_) {
+    // `BitRandomSource.nextDouble`: two reads, 26 then 27 bits, times 2^-53.
+    const int64_t combined = (static_cast<int64_t>(next_bits_int(26)) << 27) + next_bits_int(27);
+    return static_cast<double>(combined) * 1.1102230246251565e-16;
+  }
   // `DOUBLE_UNIT = (double)1.110223E-16f` — the float literal widened, not
   // 2^-53. The two differ in their last bits, and this constant feeds
   // `ImprovedNoise`'s origin offsets, so it is load-bearing.
@@ -246,6 +292,21 @@ WgRandom WgPositionalFactory::from_hash_of(std::string_view name) const {
 WgRandom WgPositionalFactory::from_seed(int64_t seed) const {
   const uint64_t bits = static_cast<uint64_t>(seed);
   return WgRandom(bits ^ seed_lo_, bits ^ seed_hi_);
+}
+
+int32_t wg_java_string_hash(std::string_view text) {
+  uint32_t hash = 0;
+  for (const char c : text)
+    hash = hash * 31u + static_cast<uint8_t>(c);
+  return static_cast<int32_t>(hash);
+}
+
+WgLegacyRandom WgLegacyPositionalFactory::at(int32_t x, int32_t y, int32_t z) const {
+  return WgLegacyRandom(static_cast<int64_t>(wg_mth_get_seed(x, y, z)) ^ seed_);
+}
+
+WgLegacyRandom WgLegacyPositionalFactory::from_hash_of(std::string_view name) const {
+  return WgLegacyRandom(static_cast<int64_t>(wg_java_string_hash(name)) ^ seed_);
 }
 
 } // namespace mc::world

@@ -180,6 +180,7 @@ enum class WgDfKind : uint8_t {
   kBlendOffset,
   kBeardifier,
   kBlendedNoise,
+  kEndIslands,
 };
 
 struct WgDf {

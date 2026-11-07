@@ -106,6 +106,9 @@ struct Config {
   // (noise, biomes and surface rules) instead of serving a world directory or
   // the void column.
   std::optional<int64_t> worldgen_seed;
+  // --dimension: which table --worldgen builds. The End's noise column is 128
+  // high, but its level stem is 256-high; the decorated bridge extends it.
+  std::string worldgen_dimension = "overworld";
   // Hosting-panel files (Phase-2 milestone F) live in this directory:
   // server.properties / eula.txt / whitelist.json / ops.json. Defaults to the
   // working directory (where a host launches the server), overridable with
@@ -184,13 +187,14 @@ void print_usage() {
               "                       --velocity-secret (default off)\n"
               "  --velocity-secret <s>\n"
               "                       The secret shared with the Velocity proxy\n"
-              "  --world <dir>       Serve the existing Anvil world at <dir> (26.2 layout:\n"
+              "  --world <dir>       Serve the existing Anvil world at <dir> (26.3 layout:\n"
               "                       dimensions/minecraft/overworld/region). Spawn chunks\n"
               "                       stream from disk; chunks missing from disk fall back\n"
               "                       to the void emitter. Default: the void world\n"
-              "  --worldgen <seed>   Generate the overworld from <seed> (a 64-bit integer)\n"
-              "                       with the built-in noise world generator; the spawn\n"
-              "                       point is searched from the terrain. Mutually\n"
+              "  --worldgen <seed>   Generate a world from <seed> (a 64-bit integer)\n"
+              "  --dimension <name>  With --worldgen: overworld (default), nether or\n"
+              "                       end with the built-in noise world generator; the\n"
+              "                       spawn point is searched from the terrain. Mutually\n"
               "                       exclusive with --world\n"
               "  --gamemode <n>      Default gamemode: 0=Survival 1=Creative 2=Adventure\n"
               "                       3=Spectator (default 0)\n"
@@ -320,7 +324,7 @@ Config load_config_defaults(const fs::path& dir, bool* properties_present) {
   // level-name points at the world dir under the server root (vanilla default
   // "world"). Adopt it even when the directory does not exist yet: a hosting
   // config always names a world, and AnvilWorld::open_world bootstraps the
-  // 26.2 layout (vanilla generates the level too). A `--world` flag still wins,
+  // 26.3 layout (vanilla generates the level too). A `--world` flag still wins,
   // and without a server.properties there is no level-name at all, so a bare
   // dev run keeps the in-memory world.
   {
@@ -458,6 +462,13 @@ Config parse_args(int argc, char** argv, Config cfg) {
       }
       cfg.worldgen_seed = *v;
       worldgen_flag = true;
+    } else if (a == "--dimension") {
+      cfg.worldgen_dimension = next("--dimension");
+      if (cfg.worldgen_dimension != "overworld" && cfg.worldgen_dimension != "nether" &&
+          cfg.worldgen_dimension != "end") {
+        logging::error("--dimension must be overworld, nether or end");
+        std::exit(2);
+      }
     } else if (a == "--view-distance") {
       auto v = parse_clamped_int(next("--view-distance"), 1, 32);
       if (!v) {
@@ -542,6 +553,11 @@ Config parse_args(int argc, char** argv, Config cfg) {
   if (world_flag && worldgen_flag) {
     logging::error("--world and --worldgen are mutually exclusive: --world serves an existing "
                    "world directory, --worldgen builds one from a seed");
+    std::exit(2);
+  }
+  if (!worldgen_flag && cfg.worldgen_dimension != "overworld") {
+    logging::error("--dimension requires --worldgen: it selects the generated dimension, "
+                   "not the dimension of a disk-backed world");
     std::exit(2);
   }
   // A hosting config always names a level (`level-name`, default "world"), so
@@ -696,6 +712,8 @@ std::vector<ConfigIssue> validate_config(const Config& cfg, bool properties_pres
   if (!cfg.world_dir.empty() && cfg.worldgen_seed)
     err("--world and --worldgen are mutually exclusive (--world serves a directory, "
         "--worldgen builds one from a seed)");
+  if (!cfg.worldgen_seed && cfg.worldgen_dimension != "overworld")
+    err("--dimension requires --worldgen (it selects the generated dimension)");
 
   // The hosting-config directory itself: every file below is read relative to
   // it, and the EULA gate keys off it, so a path that is not there is an error
@@ -770,7 +788,7 @@ std::vector<ConfigIssue> validate_config(const Config& cfg, bool properties_pres
   if (cfg.port == 0)
     warn("port 0 picks a free port at startup — right for a dev run, not for a host");
 
-  // The world. The runtime creates the directory and bootstraps the 26.2 layout
+  // The world. The runtime creates the directory and bootstraps the 26.3 layout
   // (world/anvil.h), so a missing one is a warning, not an error — but a path
   // that exists as something that is not a directory can never become a world.
   if (cfg.worldgen_seed) {
@@ -961,6 +979,38 @@ bool spawn_biome_is_water(const std::string& biome) {
   return false;
 }
 
+std::optional<std::tuple<int, int, int>> generated_nether_spawn(mc::world::MemoryWorld& world) {
+  // The Nether has a bedrock roof, so `chunk_motion_blocking_height` would put
+  // the player on top of it. Search below the roof for a solid floor with two
+  // air blocks above and no lava in the footing.
+  for (int radius = 0; radius <= 16; ++radius) {
+    for (int cx = -radius; cx <= radius; ++cx) {
+      for (int cz = -radius; cz <= radius; ++cz) {
+        if (std::max(std::abs(cx), std::abs(cz)) != radius)
+          continue;
+        const auto borrowed = world.modify_chunk(cx, cz);
+        if (!borrowed)
+          continue;
+        mc::world::Chunk& chunk = borrowed->get();
+        for (int lz = 0; lz < 16; ++lz) {
+          for (int lx = 0; lx < 16; ++lx) {
+            for (int y = 100; y > 33; --y) {
+              const mc::world::BlockStateKey floor = chunk.block_state_at(lx, y - 1, lz);
+              if (floor.name == "minecraft:air" || floor.name == "minecraft:lava" ||
+                  floor.name == "minecraft:bedrock")
+                continue;
+              if (chunk.block_state_at(lx, y, lz).name == "minecraft:air" &&
+                  chunk.block_state_at(lx, y + 1, lz).name == "minecraft:air")
+                return std::make_tuple(cx * 16 + lx, y, cz * 16 + lz);
+            }
+          }
+        }
+      }
+    }
+  }
+  return std::make_tuple(8, 64, 8);
+}
+
 std::optional<std::tuple<int, int, int>> generated_world_spawn(mc::world::MemoryWorld& world) {
   // Vanilla keeps looking until it finds dry land, and some seeds put the
   // origin in open ocean (seed 1 is deep ocean for its first ~150 blocks, with
@@ -1103,7 +1153,7 @@ int main(int argc, char** argv) {
     }
   }
   if (cfg.protocol < 0) {
-    cfg.protocol = 776; // 26.2; placeholder until data is bundled (docs/PLAN.md §14.3)
+    cfg.protocol = 777; // 26.3; placeholder until data is bundled (docs/PLAN.md §14.3)
     logging::warn("no vanilla data under ", cfg.data_root.string(),
                   " and no --protocol given — advertising fallback protocol ", cfg.protocol,
                   " (run tools/vanilla-data first)");
@@ -1393,23 +1443,38 @@ int main(int argc, char** argv) {
   // the world is wrapped in the light recorder (which is not an AnvilWorld).
   std::shared_ptr<mc::world::AnvilWorld> anvil_world;
   if (cfg.worldgen_seed) {
+    const bool nether = cfg.worldgen_dimension == "nether";
+    const bool end = cfg.worldgen_dimension == "end";
+    const mc::world::WgDensityTable& table =
+        end ? mc::world::wg_end_table()
+            : (nether ? mc::world::wg_nether_table() : mc::world::wg_overworld_table());
+    const int min_section_y = (nether || end) ? 0 : mc::world::kOverworldMinSectionY;
+    const int section_count = end ? 16 : (nether ? 8 : mc::world::kOverworldSectionCount);
     auto world = std::make_shared<mc::world::MemoryWorld>(
-        mc::world::kOverworldMinSectionY, mc::world::kOverworldSectionCount,
-        std::make_shared<mc::world::WgOverworldGenerator>(*cfg.worldgen_seed), read_chunk_budget());
-    if (auto spawn = generated_world_spawn(*world)) {
+        min_section_y, section_count,
+        std::make_shared<mc::world::WgOverworldGenerator>(*cfg.worldgen_seed, table),
+        read_chunk_budget());
+    const auto spawn = end ? std::optional<std::tuple<int, int, int>>{std::tuple<int, int, int>{
+                               100, 49, 0}}
+                           : (nether ? generated_nether_spawn(*world)
+                                     : generated_world_spawn(*world));
+    if (spawn) {
       settings.spawn_x = std::get<0>(*spawn);
       settings.spawn_y = std::get<1>(*spawn);
       settings.spawn_z = std::get<2>(*spawn);
     }
     settings.flat_world = false;
+    settings.dimension = end ? "minecraft:the_end"
+                             : (nether ? "minecraft:nether" : "minecraft:overworld");
+    settings.sea_level = end ? 0 : (nether ? 32 : 63);
     // Join Game carries the *hash* vanilla advertises, not the seed (see
     // SessionSettings::hashed_seed). Sending 0 told the client's biome manager
     // that the world had no seed while the terrain was built from this one.
     settings.hashed_seed = mc::world::obfuscate_seed(*cfg.worldgen_seed);
     settings.world = std::move(world);
-    logging::info("worldgen: seed ", *cfg.worldgen_seed, "; spawn ", settings.spawn_x, ",",
-                  settings.spawn_y, ",", settings.spawn_z, " (join game hashed seed ",
-                  settings.hashed_seed, ")");
+    logging::info("worldgen: ", settings.dimension, "; seed ", *cfg.worldgen_seed, "; spawn ",
+                  settings.spawn_x, ",", settings.spawn_y, ",", settings.spawn_z,
+                  " (join game hashed seed ", settings.hashed_seed, ")");
   } else if (!cfg.world_dir.empty()) {
     // Phase-2 milestone A: serve an existing Anvil world. The overworld region
     // folder resolves per the 26.2 world layout; the spawn point comes from
@@ -1762,6 +1827,14 @@ int main(int argc, char** argv) {
   // The advancement store is the player-scope twin of that: see session.h.
   if (!save_dir.empty() && !mc::server::load_advancement_state(save_dir))
     logging::warn("advancements: could not read the store; starting empty");
+  // The other two stores the same order protects: a player's stat counters and
+  // the server's scoreboard. Both are read before the listener for the same
+  // reason — a join's `adopt_saved_stats` and the board's first command must
+  // see what the last boot left.
+  if (!save_dir.empty() && !mc::server::load_stats_state(save_dir))
+    logging::warn("stats: could not read the store; starting empty");
+  if (!save_dir.empty() && !mc::server::load_scoreboard_state(save_dir))
+    logging::warn("scoreboard: could not read the board; starting empty");
   // Only now does the listener start. A connection thread can reach a join's
   // advancement adoption (and its mob population lookups) the instant the
   // socket is accepted, so a listener opened before these loads lets a fast
@@ -1803,7 +1876,7 @@ int main(int argc, char** argv) {
   if (!cfg.wasm_plugins_dir.empty()) {
     std::string wasm_error;
     if (!mc::server::wasm_plugins()
-             .load_directory(cfg.wasm_plugins_dir, cfg.config_dir, &wasm_error)) {
+             .load_directory(cfg.wasm_plugins_dir, cfg.config_dir, settings, &wasm_error)) {
       logging::error(wasm_error);
       return 1;
     }
@@ -1992,6 +2065,7 @@ int main(int argc, char** argv) {
       if (day_cycle)
         mc::server::advance_world_time(ticks * tick_scale);
       mc::server::tick_world(ticks * tick_scale);
+      mc::server::wasm_plugins().tick(static_cast<uint64_t>(ticks));
       mc::plugins::host().tick(static_cast<uint64_t>(ticks));
       work_us = std::chrono::duration_cast<std::chrono::microseconds>(
                     std::chrono::steady_clock::now() - work_start)
@@ -2026,6 +2100,10 @@ int main(int argc, char** argv) {
         // ...and the players' progress rides the same cadence.
         if (!save_dir.empty() && !mc::server::save_advancement_state(save_dir))
           logging::warn("autosave: advancement store save failed");
+        if (!save_dir.empty() && !mc::server::save_stats_state(save_dir))
+          logging::warn("autosave: stats store save failed");
+        if (!save_dir.empty() && !mc::server::save_scoreboard_state(save_dir))
+          logging::warn("autosave: scoreboard save failed");
       }
     }
     // The backup pass (Phase-5 ops, docs/PHASE5.md §6 item 8). A snapshot is
@@ -2045,6 +2123,10 @@ int main(int argc, char** argv) {
           logging::warn("backup: mob population save failed");
         if (!mc::server::save_advancement_state(save_dir))
           logging::warn("backup: advancement store save failed");
+        if (!mc::server::save_stats_state(save_dir))
+          logging::warn("backup: stats store save failed");
+        if (!mc::server::save_scoreboard_state(save_dir))
+          logging::warn("backup: scoreboard save failed");
         const mc::server::BackupResult backup =
             mc::server::create_backup(save_dir, cfg.backup_dir, cfg.backup_keep);
         if (!backup.ok) {
@@ -2222,6 +2304,14 @@ int main(int argc, char** argv) {
       logging::info("shutdown: advancement store saved");
     else
       logging::warn("shutdown: advancement store save failed");
+    if (mc::server::save_stats_state(save_dir))
+      logging::info("shutdown: stats store saved");
+    else
+      logging::warn("shutdown: stats store save failed");
+    if (mc::server::save_scoreboard_state(save_dir))
+      logging::info("shutdown: scoreboard saved");
+    else
+      logging::warn("shutdown: scoreboard save failed");
   }
   server.shutdown();
   logging::info("bye");

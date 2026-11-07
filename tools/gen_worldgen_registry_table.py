@@ -632,7 +632,11 @@ def ore_config_of(config):
         if ptype == "minecraft:tag_match":
             ref = ""  # filled by the caller, which knows the tag resolver
         elif ptype == "minecraft:block_match":
-            ref = ""
+            # A direct block predicate carries its block id, not a tag: without
+            # this every `block_match` ore target (the Nether's netherrack ores
+            # among them) compiled to an empty membership list and could never
+            # replace anything.
+            ref = predicate.get("block", "")
         else:
             ref = ""
         targets.append({
@@ -832,6 +836,11 @@ def _tag_or_names(value, tags):
     """A tag reference (`"#minecraft:x"`) resolved, or a name list as-is."""
     if value is None:
         return ""
+    if isinstance(value, dict):
+        # A `BlockPredicate` object (e.g. huge fungus' `replaceable_blocks`).
+        # Iterating it as a list used to serialise its keys ("type|blocks"),
+        # which made every replaceable test fail.
+        return _block_predicate_names(value, tags)
     if isinstance(value, str):
         if value.startswith("#"):
             return "|".join(sorted(tags.resolve(value[1:])))
@@ -840,9 +849,21 @@ def _tag_or_names(value, tags):
 
 
 def _provider_state(value):
-    """A `BlockStateProvider` reduced to a simple state, or None."""
-    if isinstance(value, dict) and value.get("type") == "minecraft:simple_state_provider":
-        return state_of(value.get("state", {}))
+    """A `BlockStateProvider` reduced to a simple state, or None.
+
+    A weighted provider has no single state. The runtime's flat config row can
+    carry one, so it carries the dominant entry; the per-placement weighted
+    draw is a separate, smaller parity gap (the crimson-forest vegetation row
+    is roots/fungus/fungus at 87/11/1).
+    """
+    if isinstance(value, dict):
+        if value.get("type") == "minecraft:simple_state_provider":
+            return state_of(value.get("state", {}))
+        if value.get("type") == "minecraft:weighted_state_provider":
+            entries = value.get("entries") or []
+            if entries:
+                best = max(entries, key=lambda e: int(e.get("weight", 0)))
+                return state_of(best.get("data", {}))
     return _simple_provider_state(value)
 
 
@@ -1004,10 +1025,20 @@ def extra_config_of(ftype, config, tags):
         ints.append(int(config.get("foliage_radius", 0)))
         ints.append(1 if ftype == "minecraft:huge_brown_mushroom" else 0)
     elif ftype == "minecraft:huge_fungus":
-        row["a"] = _provider_state(config.get("stem_provider"))
+        # 26.2 names the stem as a plain `stem_state` block state; older packs
+        # used a `stem_provider`. Reading only the latter made every fungus
+        # stem air and left the feature with nothing to place.
+        stem = config.get("stem_state")
+        if isinstance(stem, dict) and "Name" in stem:
+            row["a"] = state_of(stem)
+        else:
+            row["a"] = _provider_state(stem or config.get("stem_provider"))
         row["b"] = state_of(config.get("hat_state", {}))
         row["c"] = state_of(config.get("decor_state", {}))
-        row["ref"] = _tag_or_names(config.get("replaceable_blocks"), tags)
+        # `replaceable_blocks` is a `BlockPredicate`, not a bare tag/name list;
+        # passing the dict to `_tag_or_names` serialised its keys ("type|blocks")
+        # and every hat/brim attempt then saw an empty replaceable set.
+        row["ref"] = _tag_or_names(_block_predicate_names(config.get("replaceable_blocks"), tags), tags)
         row["ref2"] = state_of(config.get("valid_base_block", {}))[0]
         ints.append(1 if config.get("planted") else 0)
     elif ftype in ("minecraft:coral_tree", "minecraft:coral_claw", "minecraft:coral_mushroom"):

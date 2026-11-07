@@ -208,6 +208,13 @@ public:
   bool add_score(const std::string& owner, const std::string& objective, int count);
   // `ScoreAccess.lock` / `unlock` (the `enable` command).
   bool set_score_locked(const std::string& owner, const std::string& objective, bool locked);
+  // `ScoreboardSaveData.load`'s write path: the saved value and lock land in
+  // the model without the read-only check, because a stat criterion's scores
+  // are exactly what the file carries, and without a change-log entry, because
+  // a load is not a mutation any client hears about. False only for an unknown
+  // objective.
+  bool restore_score(const std::string& owner, const std::string& objective, int value,
+                     bool locked);
   int score(const std::string& owner, const std::string& objective) const;
   bool has_score(const std::string& owner, const std::string& objective) const;
   bool score_locked(const std::string& owner, const std::string& objective) const;

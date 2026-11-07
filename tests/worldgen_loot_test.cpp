@@ -25,6 +25,7 @@
 #include "world/potion.h"
 #include "world/worldgen_biome.h"
 #include "world/worldgen_chunk.h"
+#include "world/worldgen_feature.h"
 #include "world/worldgen_loot.h"
 #include "world/worldgen_loot_table.h"
 #include "world/worldgen_structure.h"
@@ -251,14 +252,17 @@ void test_shipwreck_chests() {
 
 void test_monster_room_block_entities() {
   // Two chunks the feature's own test pins as carrying a monster room at seed
-  // 42: (8, 7) has a spawner and no chest, (-13, -11) has a spawner and two
-  // chests. The block-entity half is what this checks.
+  // 42: (-25, -25) and (-27, 29) each have a spawner and one chest. The
+  // block-entity half is what this checks. The feature test pins these on the
+  // noise column, before the served bridge's carvers, so this mirrors that path
+  // rather than asking the carved bridge for the same room.
   WgOverworldGenerator generator(42);
   size_t spawners = 0;
   size_t chests = 0;
-  for (const auto& [cx, cz] : {std::pair<int32_t, int32_t>{8, 7}, {-13, -11}}) {
+  for (const auto& [cx, cz] : {std::pair<int32_t, int32_t>{-25, -25}, {-27, 29}}) {
     Chunk chunk;
-    fill_generated_decorated_chunk(generator, cx, cz, chunk);
+    fill_generated_chunk(generator, cx, cz, chunk);
+    decorate_generated_chunk(generator, chunk, nullptr);
     for (const nbt::Value& be : chunk.block_entities) {
       const nbt::Value* id = nbt::child(be, "id");
       if (id == nullptr)

@@ -128,6 +128,7 @@
 #include <cstdint>
 
 #include "world/chunk.h"
+#include "world/worldgen_dimension.h"
 #include "world/worldgen_feature_table.h"
 #include "world/worldgen_random.h"
 
@@ -160,8 +161,30 @@ struct WgDecorationStats {
 // Applies the feature stage to an already noise- and biome-filled chunk (the
 // output of `fill_generated_chunk`). Deterministic for a given generator and
 // chunk. `stats` may be null.
+//
+// `region` is the optional 3x3 neighbourhood, in row-major order around
+// `chunk` (dz -1..1, dx -1..1), that the feature stage reads and writes. Vanilla
+// runs features against a `WorldGenRegion`, not one chunk: a vein, tree or disk
+// can cross a border, and a feature at a border sees the neighbour's blocks.
+// Passing the region makes this call reproduce that; leaving it null keeps the
+// old single-chunk entry point. The caller owns the chunks and must settle leaf
+// distances itself when a region is supplied.
 void decorate_generated_chunk(const WgOverworldGenerator& generator, Chunk& chunk,
-                              WgDecorationStats* stats = nullptr);
+                              WgDecorationStats* stats = nullptr,
+                              Chunk* const* region = nullptr);
+
+// The served Overworld column's pre-`FeatureSorter` stream, kept byte-stable
+// for the pinned served-world parity. Dimension generation uses the region-aware
+// entry point above instead.
+void decorate_generated_chunk_legacy(const WgOverworldGenerator& generator, Chunk& chunk,
+                                     WgDecorationStats* stats = nullptr);
+
+// The per-step `FeatureSorter` order the stage applies, exposed so the test can
+// pin it against the order the 26.2 generator itself reports. `index` is the
+// value `WorldgenRandom.setFeatureSeed` salts with, so an order bug is a parity
+// bug even when every feature implementation is exact.
+uint32_t wg_feature_order_length(WgDimensionKind dimension, uint32_t step);
+const char* wg_feature_order_feature(WgDimensionKind dimension, uint32_t step, uint32_t index);
 
 // `PlacedFeature.place` from an explicit origin, for a structure piece:
 // `FeaturePoolElement.place` runs its placed feature at the piece cell rather

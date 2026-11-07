@@ -275,6 +275,17 @@ bool Scoreboard::set_score_locked(const std::string& owner, const std::string& o
   return true;
 }
 
+bool Scoreboard::restore_score(const std::string& owner, const std::string& objective_name,
+                               int value, bool locked) {
+  if (objective(objective_name) == nullptr)
+    return false;
+  bool changed = false;
+  if (!set_score_internal(*this, &scores_, owner, objective_name, value, true, &changed))
+    return false;
+  scores_[objective_name][owner].locked = locked;
+  return true;
+}
+
 int Scoreboard::score(const std::string& owner, const std::string& objective_name) const {
   const auto objective_it = scores_.find(objective_name);
   if (objective_it == scores_.end())

@@ -7,7 +7,8 @@ vanilla fidelity, and plugin compatibility.
 > **Companion docs:** [`VERSION-MATRIX.md`](VERSION-MATRIX.md) (version/protocol/data tables)
 >
 > **Status:** Planning (this is the founding document). Current date: September 2026.
-> Latest stable release at time of writing: **26.2 (protocol 776)**; 26.3 in pre-release.
+> Latest stable release at time of writing: **26.3 (protocol 777)**; 26.4 is snapshot-only
+> and has no released protocol yet.
 
 ---
 
@@ -59,11 +60,12 @@ matters, a source is named so it can be re-checked when the plan is revisited.
 
 - Mojang switched to **year-based versioning in 2026** (`26.1`, `26.2`, …) after 1.21.x
   (source: mojang.com "Minecraft new version numbering system", Dec 2025).
-- **Latest stable release: 26.2 → protocol 776, dataVersion 4903.** 26.3 was in pre-release
-  (Pre-Release 2, ~4 Sep 2026).
+- **Latest stable release: 26.3 → protocol 777, dataVersion 5023.** 26.4 is still
+  snapshot-only; snapshots use synthetic protocols and are not translated.
 - Protocol ladder (verified against PrismarineJS `minecraft-data` `protocolVersions.json` and
   minecraft.wiki "Protocol version"): `1.8 = 47` … `1.21 = 767`, `1.21.11 = 774`,
-  `26.1.x = 775`, `26.2 = 776`. Full table in [`VERSION-MATRIX.md`](VERSION-MATRIX.md).
+  `26.1.x = 775`, `26.2 = 776`, `26.3 = 777`. Full table in
+  [`VERSION-MATRIX.md`](VERSION-MATRIX.md).
 - Since `1.16.4-pre1`, **development builds use synthetic protocol numbers `≥ 0x40000000`**
   (1073741824) so they never collide with releases (minecraft.wiki).
 - Every jar ships a `version.json` containing its **protocol version and data version**
@@ -221,7 +223,9 @@ modern simulation + translation toward each old client, driven by data (§5, §7
 
 ### 5.1 Canonical version policy
 
-- **Canonical internal game version:** latest stable release at build time (26.2 now).
+- **Canonical internal game version:** latest stable release at build time (26.3 now,
+  protocol 777). Development snapshots, including the 26.4 snapshots, are not canonical
+  targets.
 - Every time a new release lands, the **data refresh pipeline** (§7) upgrades content data;
   gameplay code changes only where mechanics actually changed (diff-driven from the Parity
   Suite, §10).
@@ -398,7 +402,7 @@ one, and each new Minecraft release is mostly *regenerate data + fix mechanics d
 
 First real tool, in C++, as decided:
 
-1. Fetch the Mojang **version manifest** and select a version (`latest` default; 26.2 now),
+1. Fetch the Mojang **version manifest** and select a version (`latest` default; 26.3 now),
    then follow the per-version metadata link to the server download URL.
 2. Download the **server jar** over TLS (Mojang's sha1 is logged; byte-level verification is a
    next-iteration item), or accept a local `--jar` path.
@@ -783,7 +787,7 @@ not just logic.
 | 13 | **Companion launcher & mod delivery** (post-1.0) | Signed `.pmcmod` packages with per-host native server modules and optional WASM client packs; a server gate for OS/architecture, ABI, engine, signature and dependencies; a launcher that prompts, verifies, caches, rolls back and activates a pack only for one server; a sandboxed companion client. Native server code is never downloaded to clients; Paper/Bukkit jars stay server-side (§9.7). | XXL |
 
 Status: **Phase 0 ✅ complete.** **Phase 1 in progress (last stretch)** — status/ping and the
-full join → configuration → play flow (26.2 / protocol 776) are done: offline and
+full join → configuration → play flow (26.3 / protocol 777) are done: offline and
 **online mode** (RSA encryption handshake + AES/CFB8 stream + Yggdrasil hasJoined), spawn
 chunk batch, keep-alives, chat relay, **player presence** (tab list + in-world
 spawn/despawn), **live movement relay** (rel moves / look / teleport), online-mode
@@ -1212,15 +1216,36 @@ unbacked member with its real WIT signature. Statuses are `mapped`, `blocked`,
 `not-component` and `unreadable`; an untracked interface (including real Pumpkin ones
 such as `gui`) or a component without `on-load` is blocked with the name in the report,
 and `--require-mapped`/`--require-full` are the CI gates. `plusmc-wasm run` then links
-the subset the five backed members need: instance imports, member aliases, `canon
+the subset the 100 backed members need: instance imports, member aliases, `canon
 lower`, one core instantiation, core-export aliases, `canon lift`, canonical option
 validation, and a linked lifecycle whose numeric host calls are reported. That
-includes `logging.log`'s enum and string through `plusmc:host/log_level`.
-`ctest -R wasm-component-run` assembles those components in Python and pins the five
-host calls, the v0.2 async lifecycle (`init-plugin`, async `on-load` / `on-unload`,
+includes `logging.log`'s enum and string through `plusmc:host/log_level`,
+`world.get-block-state-id`'s named `block-pos` record through
+`plusmc:host/world_get_block`, `world.get-block`'s full `block` record through
+`plusmc:host/world_get_block_info`, `logging.log-tracing`'s byte list through
+`plusmc:host/log_tracing`, `server.get-player-by-name`'s typed player handle through
+`plusmc:host/server_player_by_name`, the player's `get-position` / `get-yaw` /
+`get-pitch` reads through `plusmc:host/player_get_*`, `server.broadcast` through
+`plusmc:host/server_broadcast`, the `scheduler` delayed/repeating/cancel calls
+through `plusmc:host/scheduler_*`, UUID generation/parsing/formatting, i18n JSON
+translation loading/lookup and the complete item-stack resource (identity/count,
+durability, enchantments, lore/custom names, item model/glint, attribute modifiers,
+custom NBT and opaque data components) through their host calls, structured
+`text-component` construction plus
+`player.send-system-message`, with `overlay` setting the existing SystemChat
+action-bar flag, through their typed host calls. Scheduled tasks are dispatched to
+`handle-task` by the live server tick, and a cancelled task is removed.
+`ctest -R wasm-component-run` assembles those components in Python and pins the host
+calls, the v0.2 async lifecycle (`init-plugin`, async `on-load` / `on-unload`,
 `task.return`, resource drop and the error result), the accepted options and every
-refusal. Async imports, records, resource methods, `text-component` and lowered string
-results remain.
+refusal. `player.chat`, `world.set-block` and `server.broadcast` accept synchronous
+or async lowerings; the async form completes one-shot host work behind a subtask and
+delivers it through `waitable-set.join` / `wait` (check 38). The checked-in
+cargo-component artifact still uses synchronous wrappers because its generator emits
+them. A component importing only fully backed tracked interfaces is accepted by
+`--require-full`. The remaining async imports outside the
+table, records/lists outside the strict item-stack shapes, resource methods outside
+item-stack and the JSON/serialization text members remain.
 
 **Phase 8 slice 4 landed — the live server host.** `plusmc --wasm-plugins <dir>` loads
 `+mc-wasm.toml` core-module and component packages before the listener, binds `Host` to
@@ -1231,6 +1256,19 @@ a broken package is logged and skipped, an unreadable directory is a startup err
 `ctest -R '^wasm'` is 6/6, and the
 five CLI suites also pass under ASan/UBSan. The interpreter's innermost-loop branch path
 measures 45 ms against 69 ms for 5,000,001 steps (median of 15 interleaved runs).
+
+**Phase 9 started — T1 status, 1.21.11 login/configuration and play entry.** The tier
+table maps release protocols to T0/T1 and classifies the rest as unsupported. Status
+ping advertises each T1 client's own protocol; canonical 26.3 / 777 keeps the
+operator's `--version-name`. The first real translation slice accepts **1.21.11 /
+774**: its generated packet table drives Login Success (UUID + name + properties, no
+26.3 session id), and its captured 23-registry / 29,649-byte tags payload completes
+configuration. After Finish Configuration the server enters 1.21.11 Play with Join
+Game, the load-start event, a view-distance void-chunk batch, initial position and a
+keep-alive. Movement/chat/inventory translation is still pending. Protocols 766–773
+still fail closed. `ctest -R status-t1` and `ctest -R t1-config` pin the boundary.
+Tracker: `docs/PHASE9.md`. Next: full T1 play, starting with movement/chat for
+1.21.11.
 
 
 **The crowded write path no longer has a global lock.** §8's 118.9 ms at 200

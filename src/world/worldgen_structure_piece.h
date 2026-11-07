@@ -42,9 +42,8 @@
 //     seven `ruined_portal*` types, the five villages, mineshafts,
 //     strongholds, ocean monuments, woodland mansions, pillager outposts,
 //     trail ruins, ancient cities, the nether fortress, the bastion remnant
-//     and the end city are built. The last three are Nether/End structures:
-//     their pieces are pinned, but this engine generates the overworld only,
-//     so no served chunk contains one.
+//     and the end city are built. The last three are Nether/End structures;
+//     the dimension bridge applies them in their own dimensions.
 //   * A `structure_block` marker is *not* a block write: its metadata names
 //     the chest's loot table (`supply_chest`, `map_chest`, `treasure_chest`,
 //     `chest`) and the writer appends the resolved `Items` block entity to the
@@ -832,8 +831,7 @@ WgJigsawStart wg_trail_ruins_start(int64_t seed, int32_t chunk_x, int32_t chunk_
 // `minecraft:bastion_remnant`: a size-6 jigsaw over the bastion starts pool,
 // absolute y 33, no heightmap projection and an 80-block centre bound. The
 // nether biome gate is real (`skip_biome` is for probes, which open the server
-// predicate the same way); this engine generates the overworld, so a bastion
-// start is built only where a caller supplies a nether-valid predicate.
+// predicate the same way); the dimension bridge supplies a Nether sampler.
 WgJigsawStart wg_bastion_start(int64_t seed, int32_t chunk_x, int32_t chunk_z,
                                WgClimateSampler& sampler, WgStructureHeights& heights,
                                bool skip_biome = false);
@@ -905,6 +903,15 @@ struct WgFortressStart {
 // `NetherFortressStructure.findGenerationPoint` + its recursive assembly. No
 // heightmap is read; the source chunk's (2, 2) column is the start.
 WgFortressStart wg_fortress_start(int64_t seed, int32_t chunk_x, int32_t chunk_z);
+
+// The weighted member `minecraft:nether_complexes` picks for a source chunk.
+// Vanilla draws this before building the member's start; a failed biome gate
+// retries the remaining members, which the caller can reproduce by asking the
+// start functions after this choice. A chunk that is not a structure chunk
+// still answers according to the same draw, so callers must apply the set's
+// gate (`wg_structure_is_chunk`) first.
+enum class WgNetherComplexKind { kFortress, kBastion };
+WgNetherComplexKind wg_nether_complex_kind(int64_t seed, int32_t chunk_x, int32_t chunk_z);
 
 // Every fortress piece's `postProcess`, clipped to `chunk`. The bridge's
 // chests use `minecraft:chests/nether_bridge`; the monster throne's spawner

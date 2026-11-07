@@ -53,6 +53,8 @@
 #include "translation/tier.h"
 #include "world/advancement.h"
 #include "world/advancement_save.h"
+#include "world/scoreboard_save.h"
+#include "world/stats_save.h"
 #include "world/anvil.h"
 #include "world/attribute_table.h"
 #include "world/block_items.h"
@@ -366,6 +368,40 @@ void adopt_saved_advancements(Player& p) {
   // which the model drops — worth a line in the log when it happens.
   log::debug(p.name, " adopted ", adopted, " of ", found->second.progress.size(),
              " saved advancement row(s)");
+}
+
+// ---- the statistics store (Phase 4 milestone M's persistence half) ----
+// Every player's saved stat counters, keyed by name — the same layer
+// `g_advancement_store` is for the tree, and for the same reason: the counter
+// lives on a registry entry that dies with the socket, so an offline player's
+// counters have to live somewhere else. The file is `<world>/stats.dat`
+// (world/stats_save.h). Guarded by `g_players_mutex`, like the entries
+// themselves.
+std::map<std::string, mc::world::PlayerStatsState> g_stats_store;
+
+// Copies one entry's counters into the store. Called with `g_players_mutex`
+// held (a disconnect, and each save's refresh).
+void store_player_stats(const Player& p) {
+  mc::world::PlayerStatsState& row = g_stats_store[p.name];
+  row.player = p.name;
+  row.stats.clear();
+  row.stats.reserve(p.stats.values().size());
+  for (const auto& [key, value] : p.stats.values())
+    row.stats.emplace_back(key, value);
+}
+
+// `ServerStatsCounter`'s read on a joining player: the counters their last
+// session left are adopted into the fresh entry before it is registered, so the
+// first REQUEST_STATS already answers with them (`stats_all_dirty` is true on a
+// fresh entry). Called with `g_players_mutex` held, on the `me` the join is
+// about to push.
+void adopt_saved_stats(Player& p) {
+  const auto found = g_stats_store.find(p.name);
+  if (found == g_stats_store.end())
+    return;
+  for (const auto& [key, value] : found->second.stats)
+    p.stats.set_value(key, value);
+  log::debug(p.name, " adopted ", found->second.stats.size(), " saved stat(s)");
 }
 
 // ---- the scoreboard (Phase 4 milestone M) ----
@@ -763,7 +799,7 @@ std::vector<uint8_t> make_entity_teleport(const Player& p) {
   return std::move(w).take();
 }
 
-// Clientbound Spawn Entity (0x01) for another player (vanilla 26.2 sends
+// Clientbound Spawn Entity (0x01) for another player (vanilla 26.3 sends
 // players through the generic Add Entity packet). Field order and sizes match
 // a live capture: id, uuid, entity-type registry varint, x/y/z doubles,
 // zero-velocity LpVec3 (single 0x00 byte when zero), xRot/yRot/yHeadRot angle
@@ -774,7 +810,7 @@ std::vector<uint8_t> make_player_spawn(const Player& p) {
   w.varint(kPlaySpawnEntityId);
   w.varint(static_cast<uint32_t>(p.entity_id));
   w.bytes(p.uuid, 16);
-  w.varint(kPlayerEntityTypeId); // 156: minecraft:player (776)
+  w.varint(kPlayerEntityTypeId); // 159: minecraft:player (777)
   w.f64(p.x);
   w.f64(p.y);
   w.f64(p.z);
@@ -959,6 +995,7 @@ void drop_registry_entry(mc::net::Stream& io, const Player& p, bool announced) {
         // The entry's advancement progress outlives the entry: the store keeps it
         // for the next join (and the file for the next boot).
         store_player_advancements(*it);
+        store_player_stats(*it);
         it = g_players.erase(it);
       } else {
         ++it;
@@ -14314,12 +14351,12 @@ void kill_player(PlayState& st, const mc::world::DamageSource& source) {
 
 // The dimension type id of the overworld, from the client-config registry
 // listing (the same lookup run_play does for Login).
-int overworld_dimension_type_id(const SessionSettings& settings) {
+int dimension_type_id(const SessionSettings& settings) {
   for (const auto& [id, entries] : settings.client_config.registries) {
     if (id != "minecraft:dimension_type")
       continue;
     for (size_t i = 0; i < entries.size(); ++i)
-      if (entries[i] == "minecraft:overworld")
+      if (entries[i] == settings.dimension)
         return static_cast<int>(i);
   }
   return 0;
@@ -14821,8 +14858,8 @@ void respawn_player(PlayState& st) {
   st.death_announced = false;
 
   CommonSpawnInfo info;
-  info.dimension_type_id = static_cast<uint32_t>(overworld_dimension_type_id(*st.settings));
-  info.dimension = "minecraft:overworld";
+  info.dimension_type_id = static_cast<uint32_t>(dimension_type_id(*st.settings));
+  info.dimension = st.settings->dimension;
   // The same `hashedSeed` Join Game carries (`createCommonSpawnInfo` is the one
   // builder for both packets), so a respawned client keeps sampling by the seed
   // its terrain was built from.
@@ -14838,7 +14875,7 @@ void respawn_player(PlayState& st) {
   info.death_y = st.death_y;
   info.death_z = st.death_z;
   info.portal_cooldown = 0;
-  info.sea_level = 63;
+  info.sea_level = st.settings->sea_level;
   write(*st.io, st.threshold, make_respawn(info, kRespawnKeepAttributeModifiers));
   do_teleport(st, st.settings->spawn_x, st.settings->spawn_y, st.settings->spawn_z, 0.0f, 0.0f);
   send_player_attributes(st);
@@ -20600,7 +20637,7 @@ bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& setting
     }
     return -1;
   };
-  const int dim_type_id = entry_index("minecraft:dimension_type", "minecraft:overworld");
+  const int dim_type_id = entry_index("minecraft:dimension_type", settings.dimension);
 
   // Radius of the initial chunk burst: exactly the view distance the client is
   // told about in Login's `chunkRadius` field and in Set Chunk Cache Radius.
@@ -20626,7 +20663,7 @@ bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& setting
     p.u8(1); // enable respawn screen
     p.u8(0); // do limited crafting
     p.varint(static_cast<uint32_t>(dim_type_id < 0 ? 0 : dim_type_id));
-    p.string("minecraft:overworld");
+    p.string(settings.dimension);
     // hashed seed: `BiomeManager.obfuscateSeed(level.getSeed())` in vanilla
     // (`ServerPlayer.createCommonSpawnInfo`), never the seed itself.
     p.i64(settings.hashed_seed);
@@ -20636,7 +20673,7 @@ bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& setting
     p.u8(settings.flat_world ? 1 : 0); // is flat (void/superflat vs overworld)
     p.u8(0);                           // has death location
     p.varint(0);                       // portal cooldown
-    p.varint(63);                      // sea level
+    p.varint(settings.sea_level);      // sea level
     // online mode: vanilla sends `server.usesAuthentication()`. Hardcoding 0
     // told an authenticated client it was on an offline server, so the client's
     // own notion of the session disagreed with the Yggdrasil login it just did.
@@ -20652,7 +20689,7 @@ bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& setting
   {
     mc::net::Writer p;
     p.varint(kPlaySetDefaultSpawnId);
-    p.string("minecraft:overworld");
+    p.string(settings.dimension);
     const int64_t x = static_cast<int64_t>(settings.spawn_x);
     const int64_t y = static_cast<int64_t>(settings.spawn_y);
     const int64_t z = static_cast<int64_t>(settings.spawn_z);
@@ -20783,6 +20820,7 @@ bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& setting
     // session left are adopted before the entry goes live, so the first flush
     // after the join answers the client with `reset` and the restored tree.
     adopt_saved_advancements(me);
+    adopt_saved_stats(me);
     g_players.push_back(me);
     // The entry the tracking sets live in (the local copy above stays the leave
     // path's, which is a value and not a reference on purpose).
@@ -21249,11 +21287,20 @@ bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& setting
 // One `system_chat` payload (0x79) carrying `rendered` as a plain text
 // component: the shape the server's own chat, death messages and command
 // feedback all share, and what the plugin messaging entries (slice 17) send.
-std::vector<uint8_t> system_chat_line(const std::string& rendered) {
+std::vector<uint8_t> system_chat_line(const std::string& rendered, bool overlay = false) {
   mc::net::Writer p;
   p.varint(kPlaySystemChatId);
   p.component_text(rendered);
-  p.u8(0); // chat, not actionbar
+  p.u8(overlay ? 1 : 0);
+  return std::move(p).take();
+}
+
+std::vector<uint8_t> system_chat_line(const mc::net::ComponentNode& rendered,
+                                      bool overlay = false) {
+  mc::net::Writer p;
+  p.varint(kPlaySystemChatId);
+  p.component(rendered);
+  p.u8(overlay ? 1 : 0);
   return std::move(p).take();
 }
 
@@ -21268,14 +21315,28 @@ bool plugin_line_ok(const std::string& text) {
 // One chat line to one player. The write happens while the registry lock is
 // held (the order every other sender uses), so a recipient cannot tear its
 // transport down between the lookup and the write.
-int deliver_player_message(const std::string& player, const std::string& text) {
+int deliver_player_message(const std::string& player, const std::string& text,
+                           bool overlay = false) {
   if (!plugin_line_ok(text))
     return -2;
-  const std::vector<uint8_t> payload = system_chat_line(text);
+  const std::vector<uint8_t> payload = system_chat_line(text, overlay);
   std::lock_guard<std::mutex> players_lock(g_players_mutex);
   for (const Player& p : g_players) {
     // Compare in place: the registry can be large and a direct message is not
     // worth one lower-cased std::string allocation per player scanned.
+    if (!mc::server::cmd::name_equals_ci(p.name, player))
+      continue;
+    write(*p.io, p.threshold, payload);
+    return 0;
+  }
+  return -1;
+}
+
+int deliver_player_message(const std::string& player, const mc::net::ComponentNode& text,
+                           bool overlay) {
+  const std::vector<uint8_t> payload = system_chat_line(text, overlay);
+  std::lock_guard<std::mutex> players_lock(g_players_mutex);
+  for (const Player& p : g_players) {
     if (!mc::server::cmd::name_equals_ci(p.name, player))
       continue;
     write(*p.io, p.threshold, payload);
@@ -21319,8 +21380,14 @@ void broadcast_advancement_announcement(const mc::world::GeneratedAdvancementDis
 // The plugin API's messaging half (slice 17). The `deliver_*` helpers live in
 // the anonymous namespace above; these wrappers give session.h its linkage,
 // the same way `plugin_set_world_time` below gives the world clock its.
-MessageResult plugin_player_message(const std::string& player, const std::string& text) {
-  return static_cast<MessageResult>(deliver_player_message(player, text));
+MessageResult plugin_player_message(const std::string& player, const std::string& text,
+                                    bool overlay) {
+  return static_cast<MessageResult>(deliver_player_message(player, text, overlay));
+}
+
+MessageResult plugin_player_message(const std::string& player,
+                                    const mc::net::ComponentNode& text, bool overlay) {
+  return static_cast<MessageResult>(deliver_player_message(player, text, overlay));
 }
 
 int plugin_broadcast_message(const std::string& text) {
@@ -21530,6 +21597,8 @@ void advance_world_time(int64_t delta_ticks) {
 bool plugin_set_world_time(int64_t ticks) {
   if (ticks < 0)
     return false;
+  // `broadcast_set_time` stores the clock and sends the client packet; the
+  // plugin API must move the same clock, not just tell clients about it.
   broadcast_set_time(ticks);
   return true;
 }
@@ -22758,6 +22827,82 @@ bool load_advancement_state(const std::filesystem::path& world_dir) {
   if (players > 0)
     log::info("advancements: loaded ", players, " player(s), ", rows, " advancement row(s) from ",
               (world_dir / mc::world::kAdvancementStateFileName).string());
+  return true;
+}
+
+// ---- the statistics store's save file --------------------------------------
+//
+// The store (`g_stats_store`) lives under `g_players_mutex`; the file is
+// `<world_dir>/stats.dat` (world/stats_save.h). The load runs before the
+// listener (nothing has been adopted yet), the save on the autosave and the
+// shutdown — and, like the advancement save, it refreshes the store from every
+// live entry first, so a player online at the autosave is not saved behind
+// their progress.
+bool save_stats_state(const std::filesystem::path& world_dir) {
+  mc::world::StatsState state;
+  {
+    std::lock_guard<std::mutex> lock(g_players_mutex);
+    for (const Player& p : g_players)
+      store_player_stats(p);
+    state.players.reserve(g_stats_store.size());
+    for (const auto& [name, player] : g_stats_store)
+      state.players.push_back(player);
+  }
+  return mc::world::write_stats_state(world_dir, state);
+}
+
+bool load_stats_state(const std::filesystem::path& world_dir) {
+  mc::world::StatsState state;
+  if (!mc::world::read_stats_state(world_dir, &state))
+    return false;
+  const size_t players = state.players.size();
+  size_t rows = 0;
+  {
+    std::lock_guard<std::mutex> lock(g_players_mutex);
+    for (mc::world::PlayerStatsState& player : state.players) {
+      rows += player.stats.size();
+      g_stats_store[player.player] = std::move(player);
+    }
+  }
+  if (players > 0)
+    log::info("stats: loaded ", players, " player(s), ", rows, " counter(s) from ",
+              (world_dir / mc::world::kStatsStateFileName).string());
+  return true;
+}
+
+// ---- the scoreboard's save file --------------------------------------------
+//
+// The board (`g_scoreboard`) is server-wide and lives under `g_scoreboard_mutex`;
+// the file is `<world_dir>/scoreboard.dat` (world/scoreboard_save.h). The copy is
+// taken under the lock and the I/O happens outside it, so a save never blocks a
+// command thread on the filesystem. The load replaces the board whole, which is
+// only sound before the listener starts (main.cpp's order) — that is also why
+// the restored board's change log is dropped: no client saw the load happen.
+bool save_scoreboard_state(const std::filesystem::path& world_dir) {
+  mc::world::Scoreboard board;
+  {
+    std::lock_guard<std::mutex> lock(g_scoreboard_mutex);
+    board = g_scoreboard;
+  }
+  return mc::world::write_scoreboard_state(world_dir, board);
+}
+
+bool load_scoreboard_state(const std::filesystem::path& world_dir) {
+  mc::world::Scoreboard board;
+  if (!mc::world::read_scoreboard_state(world_dir, &board))
+    return false;
+  const size_t objectives = board.objectives().size();
+  const size_t teams = board.teams().size();
+  size_t scores = 0;
+  for (const auto& [name, objective] : board.objectives())
+    scores += board.scores(name).size();
+  {
+    std::lock_guard<std::mutex> lock(g_scoreboard_mutex);
+    g_scoreboard = std::move(board);
+  }
+  if (objectives > 0 || teams > 0)
+    log::info("scoreboard: loaded ", objectives, " objective(s), ", scores, " score(s), ", teams,
+              " team(s) from ", (world_dir / mc::world::kScoreboardStateFileName).string());
   return true;
 }
 

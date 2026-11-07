@@ -29,6 +29,7 @@
 #include <vector>
 
 #include "world/worldgen_math.h"
+#include "world/worldgen_dimension.h"
 #include "world/worldgen_state.h"
 #include "world/worldgen_table.h"
 
@@ -95,6 +96,8 @@ public:
   // `NoiseChunk` rewrites it: every marker is transparent. It is what a plain
   // `router().<field>.compute(point)` sees, and what the dump's router rows pin.
   WgDensityGraph(const WgRandomState& state, WgChunkCursor& cursor, bool wrap_markers);
+  WgDensityGraph(const WgRandomState& state, WgChunkCursor& cursor, bool wrap_markers,
+                 const WgDensityTable& table);
 
   // `NoiseChunk.wrap`: the wrapped node for a table node, memoised, so two
   // references to the same named function share one wrapper (and one cache).
@@ -161,6 +164,9 @@ public:
   }
   const WgChunkCursor& cursor() const {
     return cursor_;
+  }
+  const WgDensityTable& table() const {
+    return *table_;
   }
   WgChunkCursor& cursor() {
     return cursor_;
@@ -238,6 +244,7 @@ private:
   const WgRandomState& state_;
   WgChunkCursor& cursor_;
   bool wrap_markers_ = true;
+  const WgDensityTable* table_ = nullptr;
   std::vector<WgWrappedDf> nodes_;
   std::vector<int32_t> wrap_map_;
   std::vector<Interpolator> interpolators_;

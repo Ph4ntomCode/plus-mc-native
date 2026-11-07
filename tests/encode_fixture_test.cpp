@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // Milestone-A encoder test: loads chunk (0,0) from the trimmed fixture region
-// (tests/fixtures/r.0.0.mca, byte-laid-out like a real 26.2 region),
+// (tests/fixtures/r.0.0.mca, byte-laid-out like a real 26.3 region),
 // re-encodes it to the clientbound level_chunk_with_light body, and asserts
-// the result is byte-identical to the body a live vanilla 26.2 server sent
+// the result is byte-identical to the body a live vanilla 26.3 server sent
 // for the same chunk (tests/fixtures/chunk000_0_0_body.hex, extracted from
 // chunk_capture_26_flat.json).
 //
@@ -49,13 +49,13 @@ std::string to_hex(const std::vector<uint8_t>& v) {
 }
 
 // The biome registry the fixture chunk's single biome (plains) needs: the
-// advertised worldgen/biome order has minecraft:plains at index 40 (verified
-// against data/vanilla/26.2/clientconfig/registries/worldgen_biome.txt; the
-// fixture capture's biome singleton is exactly 40). Names before it are never
+// advertised worldgen/biome order has minecraft:plains at index 41 (verified
+// against data/vanilla/26.3/clientconfig/registries/worldgen_biome.txt; the
+// fixture capture's biome singleton is exactly 41). Names before it are never
 // looked up — only the index matters to the encoder.
 std::vector<std::string> fixture_biome_order() {
   std::vector<std::string> names;
-  for (int i = 0; i < 40; ++i)
+  for (int i = 0; i < 41; ++i)
     names.push_back("minecraft:placeholder_" + std::to_string(i));
   names.push_back("minecraft:plains");
   return names;
@@ -100,7 +100,7 @@ int main(int argc, char** argv) {
       has_grass = true;
     if (*id == 10)
       has_dirt = true;
-    if (*id == 85)
+    if (*id == 88)
       has_bedrock = true;
     if (*id != 0)
       ++non_air;
@@ -124,6 +124,14 @@ int main(int argc, char** argv) {
   CHECK(encoded.size() == ref_hex.size());
   if (encoded != ref_hex) {
     std::fprintf(stderr, "FAIL: encoded body differs from the vanilla capture\n");
+    std::size_t mismatch = 0;
+    while (mismatch < encoded.size() && mismatch < ref_hex.size() &&
+           encoded[mismatch] == ref_hex[mismatch])
+      ++mismatch;
+    const std::size_t start = mismatch > 24 ? mismatch - 24 : 0;
+    std::fprintf(stderr, "  first mismatch at hex offset %zu\n", mismatch);
+    std::fprintf(stderr, "  encoded: %.48s\n", encoded.substr(start, 48).c_str());
+    std::fprintf(stderr, "  capture: %.48s\n", ref_hex.substr(start, 48).c_str());
     std::fprintf(stderr, "  encoded (%zu bytes): %.80s...\n", body->size(), encoded.c_str());
     std::fprintf(stderr, "  capture (%zu bytes): %.80s...\n", ref_hex.size() / 2, ref_hex.c_str());
     ++failures;

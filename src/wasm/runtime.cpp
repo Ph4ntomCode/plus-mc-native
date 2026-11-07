@@ -14,12 +14,13 @@
 // `Host` is the seam a wasmtime backend can replace later without changing the
 // ABI a plugin sees.
 //
-// The interpreter implements the MVP numeric/control/memory subset. Tables,
-// reference types, SIMD, threads, exceptions, tail calls, typed `select`,
-// bulk memory and multi-value results are refused at load with the feature
-// named, and every body is walked once at load so a module outside the subset
-// never half-executes. Full static type validation is not performed — that is
-// a validator's job, not a sandbox's — so an invalid stack use traps with a
+// The interpreter hosts the MVP numeric/control/memory subset plus funcref
+// tables, element segments, reference types, typed `select`, saturating
+// conversions and bulk memory. `externref`, SIMD, threads, exceptions, tail
+// calls and multi-value results are refused at load with the feature named,
+// and every body is walked once at load so a module outside the subset never
+// half-executes. Full static type validation is not performed — that is a
+// validator's job, not a sandbox's — so an invalid stack use traps with a
 // named reason instead of reading outside the machine.
 
 #include "wasm/runtime.h"
@@ -32,7 +33,9 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <functional>
 #include <map>
+#include <random>
 #include <string>
 #include <system_error>
 #include <utility>
@@ -40,6 +43,9 @@
 
 #include "converter/report_json.h"
 #include "wasm/module.h"
+#include "world/nbt.h"
+
+namespace nbt = mc::world::nbt;
 
 namespace mc::wasm {
 
@@ -53,6 +59,10 @@ constexpr std::size_t kMaxTypes = 100000;
 constexpr std::size_t kMaxFunctions = 100000;
 constexpr std::size_t kMaxLocals = 100000;
 constexpr std::size_t kMaxReportedLines = 200;
+// A table is an index space the plugin can grow; keep it in the same order of
+// magnitude as the linear-memory budget rather than letting a header allocate
+// four gigabytes of function references.
+constexpr std::uint32_t kMaxTableEntries = 1000000;
 
 // ---------------------------------------------------------------------------
 // The two ways a run ends early. `Refuse` is a load-time verdict (the module is
@@ -74,11 +84,205 @@ struct Stop {
   throw Stop{message, StopKind::Budget};
 }
 
+// Pumpkin's `common.locale` enum orders `en-us` at index 25. The runtime uses
+// that index for the English fallback required by i18n.translate.
+constexpr std::int32_t kEnglishLocale = 25;
+
+struct UuidValue {
+  std::uint64_t high = 0;
+  std::uint64_t low = 0;
+};
+
+bool uuid_parse_text(std::string_view text, UuidValue* out) {
+  if (text.size() != 36)
+    return false;
+  for (std::size_t position : {8u, 13u, 18u, 23u}) {
+    if (text[position] != '-')
+      return false;
+  }
+  const auto hex = [](char c) -> int {
+    if (c >= '0' && c <= '9')
+      return c - '0';
+    if (c >= 'a' && c <= 'f')
+      return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F')
+      return c - 'A' + 10;
+    return -1;
+  };
+  std::string digits;
+  digits.reserve(32);
+  for (char c : text) {
+    if (c == '-')
+      continue;
+    if (hex(c) < 0)
+      return false;
+    digits.push_back(c);
+  }
+  if (digits.size() != 32)
+    return false;
+  std::uint64_t high = 0;
+  std::uint64_t low = 0;
+  for (std::size_t i = 0; i < 16; ++i)
+    high = (high << 4) | static_cast<std::uint64_t>(hex(digits[i]));
+  for (std::size_t i = 16; i < 32; ++i)
+    low = (low << 4) | static_cast<std::uint64_t>(hex(digits[i]));
+  out->high = high;
+  out->low = low;
+  return true;
+}
+
+std::string uuid_format(const UuidValue& id) {
+  char text[37];
+  std::snprintf(text, sizeof(text), "%08llx-%04llx-%04llx-%04llx-%012llx",
+                static_cast<unsigned long long>(id.high >> 32),
+                static_cast<unsigned long long>((id.high >> 16) & 0xffff),
+                static_cast<unsigned long long>(id.high & 0xffff),
+                static_cast<unsigned long long>((id.low >> 48) & 0xffff),
+                static_cast<unsigned long long>(id.low & 0xffffffffffffULL));
+  return std::string(text);
+}
+
+UuidValue uuid_generate_value() {
+  static thread_local std::mt19937_64 engine(std::random_device{}());
+  UuidValue id{engine(), engine()};
+  // RFC 4122 version 4, variant 1 (10xx in the high bits of the clock seq).
+  id.high = (id.high & 0xffffffffffff0fffULL) | 0x0000000000004000ULL;
+  id.low = (id.low & 0x3fffffffffffffffULL) | 0x8000000000000000ULL;
+  return id;
+}
+
+void append_utf8(std::string* out, std::uint32_t code_point) {
+  if (code_point <= 0x7f) {
+    out->push_back(static_cast<char>(code_point));
+  } else if (code_point <= 0x7ff) {
+    out->push_back(static_cast<char>(0xc0 | (code_point >> 6)));
+    out->push_back(static_cast<char>(0x80 | (code_point & 0x3f)));
+  } else if (code_point <= 0xffff) {
+    out->push_back(static_cast<char>(0xe0 | (code_point >> 12)));
+    out->push_back(static_cast<char>(0x80 | ((code_point >> 6) & 0x3f)));
+    out->push_back(static_cast<char>(0x80 | (code_point & 0x3f)));
+  } else {
+    out->push_back(static_cast<char>(0xf0 | (code_point >> 18)));
+    out->push_back(static_cast<char>(0x80 | ((code_point >> 12) & 0x3f)));
+    out->push_back(static_cast<char>(0x80 | ((code_point >> 6) & 0x3f)));
+    out->push_back(static_cast<char>(0x80 | (code_point & 0x3f)));
+  }
+}
+
+bool parse_json_string(std::string_view text, std::size_t* position, std::string* out) {
+  if (*position >= text.size() || text[*position] != '"')
+    return false;
+  ++*position;
+  out->clear();
+  while (*position < text.size()) {
+    const unsigned char c = static_cast<unsigned char>(text[(*position)++]);
+    if (c == '"')
+      return true;
+    if (c < 0x20)
+      return false;
+    if (c != '\\') {
+      out->push_back(static_cast<char>(c));
+      continue;
+    }
+    if (*position >= text.size())
+      return false;
+    const char escape = text[(*position)++];
+    switch (escape) {
+    case '"': out->push_back('"'); break;
+    case '\\': out->push_back('\\'); break;
+    case '/': out->push_back('/'); break;
+    case 'b': out->push_back('\b'); break;
+    case 'f': out->push_back('\f'); break;
+    case 'n': out->push_back('\n'); break;
+    case 'r': out->push_back('\r'); break;
+    case 't': out->push_back('\t'); break;
+    case 'u': {
+      if (*position + 4 > text.size())
+        return false;
+      std::uint32_t code_point = 0;
+      for (int i = 0; i < 4; ++i) {
+        const char digit = text[(*position)++];
+        int value = -1;
+        if (digit >= '0' && digit <= '9')
+          value = digit - '0';
+        else if (digit >= 'a' && digit <= 'f')
+          value = digit - 'a' + 10;
+        else if (digit >= 'A' && digit <= 'F')
+          value = digit - 'A' + 10;
+        if (value < 0)
+          return false;
+        code_point = (code_point << 4) | static_cast<std::uint32_t>(value);
+      }
+      append_utf8(out, code_point);
+      break;
+    }
+    default:
+      return false;
+    }
+  }
+  return false;
+}
+
+bool parse_flat_json(std::string_view text, std::map<std::string, std::string>* out) {
+  std::size_t position = 0;
+  const auto skip_space = [&] {
+    while (position < text.size() &&
+           (text[position] == ' ' || text[position] == '\n' || text[position] == '\r' ||
+            text[position] == '\t'))
+      ++position;
+  };
+  skip_space();
+  if (position >= text.size() || text[position] != '{')
+    return false;
+  ++position;
+  skip_space();
+  if (position < text.size() && text[position] == '}') {
+    ++position;
+    skip_space();
+    return position == text.size();
+  }
+  while (position < text.size()) {
+    std::string key;
+    std::string value;
+    if (!parse_json_string(text, &position, &key))
+      return false;
+    skip_space();
+    if (position >= text.size() || text[position] != ':')
+      return false;
+    ++position;
+    skip_space();
+    if (!parse_json_string(text, &position, &value))
+      return false;
+    (*out)[key] = value;
+    skip_space();
+    if (position >= text.size())
+      return false;
+    if (text[position] == ',') {
+      ++position;
+      skip_space();
+      continue;
+    }
+    if (text[position] == '}') {
+      ++position;
+      skip_space();
+      return position == text.size();
+    }
+    return false;
+  }
+  return false;
+}
+
 // ---------------------------------------------------------------------------
 // Values
 // ---------------------------------------------------------------------------
 
-enum class ValType : std::uint8_t { I32 = 0x7f, I64 = 0x7e, F32 = 0x7d, F64 = 0x7c };
+enum class ValType : std::uint8_t {
+  I32 = 0x7f,
+  I64 = 0x7e,
+  F32 = 0x7d,
+  F64 = 0x7c,
+  FuncRef = 0x70,
+};
 
 const char* valtype_text(ValType type) {
   switch (type) {
@@ -90,6 +294,8 @@ const char* valtype_text(ValType type) {
     return "f32";
   case ValType::F64:
     return "f64";
+  case ValType::FuncRef:
+    return "funcref";
   }
   return "?";
 }
@@ -285,20 +491,133 @@ struct FuncBody {
 enum class HostId {
   Broadcast,
   ConfigGet,
+  ConfigGetString,
+  ConfigKeys,
+  ConfigPair,
   ConfigSet,
   EntityFind,
   Log,
   LogLevel,
+  LogTracing,
+  PlayerChat,
   PlayerCount,
   PlayerMessage,
+  PumpkinPlayerGetName,
+  PumpkinPlayerGetPosition,
+  PumpkinPlayerGetYaw,
+  PumpkinPlayerGetPitch,
+  PumpkinPlayerChat,
+  PumpkinPlayerSendSystemMessage,
+  PumpkinServerBroadcast,
+  PumpkinServerDefaultGamemode,
+  PumpkinServerDifficulty,
+  PumpkinServerHasWorld,
+  PumpkinServerMaxPlayers,
+  PumpkinServerOnlineMode,
+  PumpkinServerPlayer,
+  PumpkinServerSimulationDistance,
+  PumpkinServerViewDistance,
+  PumpkinServerWhitelistEnabled,
+  PumpkinTextAddChild,
+  PumpkinTextAddText,
+  PumpkinTextText,
+  PumpkinTextColorNamed,
+  PumpkinTextColorRgb,
+  PumpkinTextBold,
+  PumpkinTextItalic,
+  PumpkinTextUnderlined,
+  PumpkinTextStrikethrough,
+  PumpkinTextObfuscated,
+  PumpkinTextInsertion,
+  PumpkinTextFont,
+  PumpkinTextClickOpenUrl,
+  PumpkinTextClickOpenFile,
+  PumpkinTextClickRunCommand,
+  PumpkinTextClickSuggestCommand,
+  PumpkinTextClickChangePage,
+  PumpkinTextClickCopyToClipboard,
+  PumpkinTextHoverShowText,
+  PumpkinContextRegisterEvent,
+  PumpkinContextServer,
   PumpkinLog,
+  PumpkinServerWorld,
+  PumpkinWorldGetBlock,
   Reply,
   ResourceDrop,
+  ResourceDropContext,
+  ResourceDropPlayer,
+  ResourceDropServer,
+  ResourceDropText,
+  ResourceDropWorld,
+  SchedulerCancel,
+  SchedulerScheduleDelayed,
+  UuidGenerate,
+  UuidParse,
+  UuidToString,
+  I18nLoadTranslations,
+  I18nTranslate,
+  ItemStackNew,
+  ItemStackGetRegistryKey,
+  ItemStackGetCount,
+  ItemStackSetCount,
+  ItemStackGetMaxCount,
+  ItemStackClone,
+  ItemStackWithCount,
+  ItemStackIsSimilar,
+  ItemStackGetDamage,
+  ItemStackSetDamage,
+  ItemStackGetMaxDamage,
+  ItemStackIsDamageable,
+  ItemStackIsUnbreakable,
+  ItemStackSetUnbreakable,
+  ItemStackGetRepairCost,
+  ItemStackSetRepairCost,
+  ItemStackGetItemModel,
+  ItemStackSetItemModel,
+  ItemStackGetEnchantmentGlintOverride,
+  ItemStackSetEnchantmentGlintOverride,
+  ItemStackGetAttributeModifiers,
+  ItemStackAddAttributeModifier,
+  ItemStackRemoveAttributeModifiers,
+  ItemStackClearAttributeModifiers,
+  ItemStackSetCustomData,
+  ItemStackGetCustomData,
+  ItemStackRemoveCustomData,
+  ItemStackHasCustomData,
+  ItemStackGetComponents,
+  ItemStackSetComponent,
+  ItemStackRemoveComponent,
+  ItemStackGetEnchantments,
+  ItemStackAddEnchantment,
+  ItemStackRemoveEnchantment,
+  ItemStackGetCustomEnchantments,
+  ItemStackAddCustomEnchantment,
+  ItemStackRemoveCustomEnchantment,
+  ItemStackGetCustomEnchantmentLevel,
+  ItemStackHasCustomEnchantment,
+  ItemStackGetLore,
+  ItemStackSetLore,
+  ItemStackAddLore,
+  ItemStackGetCustomName,
+  ItemStackSetCustomName,
+  ResourceDropItem,
+  SchedulerScheduleRepeating,
+  Stub,
   TaskReturn,
+  TaskReturnVoid,
   WorldGetBlock,
+  WorldGetBlockId,
+  WorldGetBlockInfo,
   WorldIsRaining,
   WorldIsThundering,
   WorldSetBlock,
+  PumpkinWorldSetBlock,
+  PumpkinWorldSetBlockAsync,
+  PumpkinWorldSetBlockSpill,
+  WaitableSetNew,
+  WaitableSetJoin,
+  WaitableSetWait,
+  WorldSetTime,
   WorldTime,
   WorldWeather,
 };
@@ -307,26 +626,171 @@ bool host_id(const std::string& name, HostId* out) {
   static const std::map<std::string, HostId> kIds = {
       {"broadcast", HostId::Broadcast},
       {"config_get", HostId::ConfigGet},
+      {"config_get_string", HostId::ConfigGetString},
+      {"config_keys", HostId::ConfigKeys},
+      {"config_pair", HostId::ConfigPair},
       {"config_set", HostId::ConfigSet},
       {"entity_find", HostId::EntityFind},
       {"log", HostId::Log},
       {"log_level", HostId::LogLevel},
+      {"log_tracing", HostId::LogTracing},
+      {"player_chat", HostId::PlayerChat},
       {"player_count", HostId::PlayerCount},
       {"player_message", HostId::PlayerMessage},
       // Internal component bindings: `pumpkin_log` carries the WIT
       // `log(level, message)` shape, and the two canonical built-ins are bound
       // only when the component linker produced them, never as direct
       // `plusmc:host` imports.
+      {"pumpkin_context_get_server", HostId::PumpkinContextServer},
+      {"pumpkin_context_register_event", HostId::PumpkinContextRegisterEvent},
       {"pumpkin_log", HostId::PumpkinLog},
+      {"player_get_name", HostId::PumpkinPlayerGetName},
+      {"player_get_position", HostId::PumpkinPlayerGetPosition},
+      {"player_get_yaw", HostId::PumpkinPlayerGetYaw},
+      {"player_get_pitch", HostId::PumpkinPlayerGetPitch},
+      {"pumpkin_player_chat", HostId::PumpkinPlayerChat},
+      {"pumpkin_player_send_system_message", HostId::PumpkinPlayerSendSystemMessage},
+      {"pumpkin_server_broadcast", HostId::PumpkinServerBroadcast},
+      {"pumpkin_server_default_gamemode", HostId::PumpkinServerDefaultGamemode},
+      {"pumpkin_server_difficulty", HostId::PumpkinServerDifficulty},
+      {"pumpkin_server_has_world", HostId::PumpkinServerHasWorld},
+      {"pumpkin_server_max_players", HostId::PumpkinServerMaxPlayers},
+      {"pumpkin_server_online_mode", HostId::PumpkinServerOnlineMode},
+      {"pumpkin_server_player_by_name", HostId::PumpkinServerPlayer},
+      {"pumpkin_text_add_child", HostId::PumpkinTextAddChild},
+      {"pumpkin_text_add_text", HostId::PumpkinTextAddText},
+      {"pumpkin_text_text", HostId::PumpkinTextText},
+      {"pumpkin_text_color_named", HostId::PumpkinTextColorNamed},
+      {"pumpkin_text_color_rgb", HostId::PumpkinTextColorRgb},
+      {"pumpkin_text_bold", HostId::PumpkinTextBold},
+      {"pumpkin_text_italic", HostId::PumpkinTextItalic},
+      {"pumpkin_text_underlined", HostId::PumpkinTextUnderlined},
+      {"pumpkin_text_strikethrough", HostId::PumpkinTextStrikethrough},
+      {"pumpkin_text_obfuscated", HostId::PumpkinTextObfuscated},
+      {"pumpkin_text_insertion", HostId::PumpkinTextInsertion},
+      {"pumpkin_text_font", HostId::PumpkinTextFont},
+      {"pumpkin_text_click_open_url", HostId::PumpkinTextClickOpenUrl},
+      {"pumpkin_text_click_open_file", HostId::PumpkinTextClickOpenFile},
+      {"pumpkin_text_click_run_command", HostId::PumpkinTextClickRunCommand},
+      {"pumpkin_text_click_suggest_command", HostId::PumpkinTextClickSuggestCommand},
+      {"pumpkin_text_click_change_page", HostId::PumpkinTextClickChangePage},
+      {"pumpkin_text_click_copy_to_clipboard", HostId::PumpkinTextClickCopyToClipboard},
+      {"pumpkin_text_hover_show_text", HostId::PumpkinTextHoverShowText},
+      {"pumpkin_server_world_by_name", HostId::PumpkinServerWorld},
+      {"pumpkin_world_get_block", HostId::PumpkinWorldGetBlock},
       {"reply", HostId::Reply},
       {"resource_drop", HostId::ResourceDrop},
+      {"resource_drop_context", HostId::ResourceDropContext},
+      {"resource_drop_player", HostId::ResourceDropPlayer},
+      {"resource_drop_server", HostId::ResourceDropServer},
+      {"resource_drop_text", HostId::ResourceDropText},
+      {"resource_drop_world", HostId::ResourceDropWorld},
+      {"scheduler_cancel", HostId::SchedulerCancel},
+      {"scheduler_schedule_delayed", HostId::SchedulerScheduleDelayed},
+      {"scheduler_schedule_repeating", HostId::SchedulerScheduleRepeating},
+      {"uuid_generate", HostId::UuidGenerate},
+      {"uuid_parse", HostId::UuidParse},
+      {"uuid_to_string", HostId::UuidToString},
+      {"i18n_load_translations", HostId::I18nLoadTranslations},
+      {"i18n_translate", HostId::I18nTranslate},
+      {"item_stack_new", HostId::ItemStackNew},
+      {"item_stack_get_registry_key", HostId::ItemStackGetRegistryKey},
+      {"item_stack_get_count", HostId::ItemStackGetCount},
+      {"item_stack_set_count", HostId::ItemStackSetCount},
+      {"item_stack_get_max_count", HostId::ItemStackGetMaxCount},
+      {"item_stack_clone", HostId::ItemStackClone},
+      {"item_stack_with_count", HostId::ItemStackWithCount},
+      {"item_stack_is_similar", HostId::ItemStackIsSimilar},
+      {"item_stack_get_damage", HostId::ItemStackGetDamage},
+      {"item_stack_set_damage", HostId::ItemStackSetDamage},
+      {"item_stack_get_max_damage", HostId::ItemStackGetMaxDamage},
+      {"item_stack_is_damageable", HostId::ItemStackIsDamageable},
+      {"item_stack_is_unbreakable", HostId::ItemStackIsUnbreakable},
+      {"item_stack_set_unbreakable", HostId::ItemStackSetUnbreakable},
+      {"item_stack_get_repair_cost", HostId::ItemStackGetRepairCost},
+      {"item_stack_set_repair_cost", HostId::ItemStackSetRepairCost},
+      {"item_stack_get_item_model", HostId::ItemStackGetItemModel},
+      {"item_stack_set_item_model", HostId::ItemStackSetItemModel},
+      {"item_stack_get_enchantment_glint_override",
+       HostId::ItemStackGetEnchantmentGlintOverride},
+      {"item_stack_set_enchantment_glint_override",
+       HostId::ItemStackSetEnchantmentGlintOverride},
+      {"item_stack_get_attribute_modifiers", HostId::ItemStackGetAttributeModifiers},
+      {"item_stack_add_attribute_modifier", HostId::ItemStackAddAttributeModifier},
+      {"item_stack_remove_attribute_modifiers", HostId::ItemStackRemoveAttributeModifiers},
+      {"item_stack_clear_attribute_modifiers", HostId::ItemStackClearAttributeModifiers},
+      {"item_stack_set_custom_data", HostId::ItemStackSetCustomData},
+      {"item_stack_get_custom_data", HostId::ItemStackGetCustomData},
+      {"item_stack_remove_custom_data", HostId::ItemStackRemoveCustomData},
+      {"item_stack_has_custom_data", HostId::ItemStackHasCustomData},
+      {"item_stack_get_components", HostId::ItemStackGetComponents},
+      {"item_stack_set_component", HostId::ItemStackSetComponent},
+      {"item_stack_remove_component", HostId::ItemStackRemoveComponent},
+      {"item_stack_get_enchantments", HostId::ItemStackGetEnchantments},
+      {"item_stack_add_enchantment", HostId::ItemStackAddEnchantment},
+      {"item_stack_remove_enchantment", HostId::ItemStackRemoveEnchantment},
+      {"item_stack_get_custom_enchantments", HostId::ItemStackGetCustomEnchantments},
+      {"item_stack_add_custom_enchantment", HostId::ItemStackAddCustomEnchantment},
+      {"item_stack_remove_custom_enchantment", HostId::ItemStackRemoveCustomEnchantment},
+      {"item_stack_get_custom_enchantment_level", HostId::ItemStackGetCustomEnchantmentLevel},
+      {"item_stack_has_custom_enchantment", HostId::ItemStackHasCustomEnchantment},
+      {"item_stack_get_lore", HostId::ItemStackGetLore},
+      {"item_stack_set_lore", HostId::ItemStackSetLore},
+      {"item_stack_add_lore", HostId::ItemStackAddLore},
+      {"item_stack_get_custom_name", HostId::ItemStackGetCustomName},
+      {"item_stack_set_custom_name", HostId::ItemStackSetCustomName},
+      {"resource_drop_item", HostId::ResourceDropItem},
+      // Unbacked compiled-core imports resolve here. The runtime traps by
+      // module/member before consuming arguments; it never returns a fabricated
+      // zero result.
+      {"component_stub", HostId::Stub},
       {"task_return", HostId::TaskReturn},
+      {"task_return_void", HostId::TaskReturnVoid},
+      {"server_default_gamemode", HostId::PumpkinServerDefaultGamemode},
+      {"server_difficulty", HostId::PumpkinServerDifficulty},
+      {"server_has_world", HostId::PumpkinServerHasWorld},
+      {"server_max_players", HostId::PumpkinServerMaxPlayers},
+      {"server_online_mode", HostId::PumpkinServerOnlineMode},
+      {"server_simulation_distance", HostId::PumpkinServerSimulationDistance},
+      {"server_view_distance", HostId::PumpkinServerViewDistance},
+      {"server_whitelist_enabled", HostId::PumpkinServerWhitelistEnabled},
       {"world_get_block", HostId::WorldGetBlock},
+      {"world_get_block_id", HostId::WorldGetBlockId},
+      {"world_get_block_info", HostId::WorldGetBlockInfo},
+      {"world_set_time", HostId::WorldSetTime},
       // Component-only adapters: the pinned table maps both weather
       // predicates to `world_weather`, and the linker derives the bool here.
       {"world_is_raining", HostId::WorldIsRaining},
       {"world_is_thundering", HostId::WorldIsThundering},
       {"world_set_block", HostId::WorldSetBlock},
+      {"player_send_system_message", HostId::PumpkinPlayerSendSystemMessage},
+      {"server_broadcast", HostId::PumpkinServerBroadcast},
+      {"server_player_by_name", HostId::PumpkinServerPlayer},
+      {"text_add_child", HostId::PumpkinTextAddChild},
+      {"text_add_text", HostId::PumpkinTextAddText},
+      {"text_text", HostId::PumpkinTextText},
+      {"text_color_named", HostId::PumpkinTextColorNamed},
+      {"text_color_rgb", HostId::PumpkinTextColorRgb},
+      {"text_bold", HostId::PumpkinTextBold},
+      {"text_italic", HostId::PumpkinTextItalic},
+      {"text_underlined", HostId::PumpkinTextUnderlined},
+      {"text_strikethrough", HostId::PumpkinTextStrikethrough},
+      {"text_obfuscated", HostId::PumpkinTextObfuscated},
+      {"text_insertion", HostId::PumpkinTextInsertion},
+      {"text_font", HostId::PumpkinTextFont},
+      {"text_click_open_url", HostId::PumpkinTextClickOpenUrl},
+      {"text_click_open_file", HostId::PumpkinTextClickOpenFile},
+      {"text_click_run_command", HostId::PumpkinTextClickRunCommand},
+      {"text_click_suggest_command", HostId::PumpkinTextClickSuggestCommand},
+      {"text_click_change_page", HostId::PumpkinTextClickChangePage},
+      {"text_click_copy_to_clipboard", HostId::PumpkinTextClickCopyToClipboard},
+      {"text_hover_show_text", HostId::PumpkinTextHoverShowText},
+      {"pumpkin_world_set_block", HostId::PumpkinWorldSetBlock},
+      {"pumpkin_world_set_block_async", HostId::PumpkinWorldSetBlockAsync},
+      {"pumpkin_world_set_block_spill", HostId::PumpkinWorldSetBlockSpill},
+      {"waitable_set_new", HostId::WaitableSetNew},
+      {"waitable_set_join", HostId::WaitableSetJoin},
+      {"waitable_set_wait", HostId::WaitableSetWait},
       {"world_time", HostId::WorldTime},
       {"world_weather", HostId::WorldWeather},
   };
@@ -339,8 +803,22 @@ bool host_id(const std::string& name, HostId* out) {
 
 struct HostImport {
   HostId id = HostId::Log;
+  std::string module;
+  std::string member;
   std::string name;
   std::uint32_t type_index = 0;
+  // A canonical lower whose result is a string, list<string> or two-string
+  // record: the call allocates its return area and payload through `realloc`,
+  // an absolute core index.
+  bool string_result = false;
+  bool list_result = false;
+  bool record_result = false;
+  bool block_result = false;
+  bool has_realloc = false;
+  std::uint32_t realloc = 0;
+  // The component lowered this import with the async ABI. The core call returns
+  // a subtask status and the result is delivered through waitable-set.wait.
+  bool async_lower = false;
 };
 
 // The result an async export hands back through `task.return`. Pumpkin v0.2
@@ -358,9 +836,27 @@ struct GlobalDef {
   Value value;
 };
 
+struct TableDef {
+  std::uint32_t minimum = 0;
+  std::uint32_t maximum = 0;
+  bool has_max = false;
+};
+
 struct DataSegment {
   std::uint32_t offset = 0;
   std::vector<std::uint8_t> bytes;
+  bool passive = false;
+};
+
+// An element segment stores 1-based function references: zero is the null
+// reference, `n + 1` is function index `n`. That is the same encoding the
+// machine uses for a funcref on the operand stack and in a table.
+struct ElementSegment {
+  std::uint32_t table = 0;
+  std::uint32_t offset = 0;
+  bool passive = false;
+  bool declarative = false;
+  std::vector<std::uint32_t> refs;
 };
 
 struct ParsedModule {
@@ -369,8 +865,13 @@ struct ParsedModule {
   std::vector<HostImport> imports;
   std::vector<FuncBody> funcs;
   std::vector<GlobalDef> globals;
+  std::vector<TableDef> tables;
+  std::vector<ElementSegment> elements;
   std::vector<DataSegment> data;
   std::map<std::string, std::uint32_t> functions_by_export;
+  std::uint32_t declared_functions = 0;
+  std::uint32_t declared_data = 0;
+  bool has_data_count = false;
   bool has_memory = false;
   std::uint32_t memory_min = 0;
   std::uint32_t memory_max = 0;
@@ -379,6 +880,10 @@ struct ParsedModule {
 
   std::size_t function_count() const {
     return imports.size() + funcs.size();
+  }
+
+  std::size_t declared_function_count() const {
+    return imports.size() + declared_functions;
   }
 };
 
@@ -414,8 +919,10 @@ bool parse_valtype(std::uint8_t byte, ValType* out, std::string* error) {
     *error = "SIMD (v128) is not hosted";
     return false;
   case 0x70:
+    *out = ValType::FuncRef;
+    return true;
   case 0x6f:
-    *error = "reference types are not hosted";
+    *error = "externref is not hosted (funcref tables are)";
     return false;
   default: {
     char text[64];
@@ -557,22 +1064,45 @@ bool validate_body(const std::uint8_t* body, std::size_t size, std::vector<Block
       }
       break;
     }
-    case 0x11:
-      *error = "call_indirect is not hosted (tables are not part of the pinned surface)";
-      return false;
+    case 0x11: { // call_indirect
+      std::uint32_t type_index = 0;
+      std::uint32_t table_index = 0;
+      if (!body_uleb(body, size, &pc, &type_index) ||
+          !body_uleb(body, size, &pc, &table_index)) {
+        *error = "a call_indirect immediate runs past the body";
+        return false;
+      }
+      break;
+    }
     case 0x12:
     case 0x13:
     case 0x14:
     case 0x15:
       *error = "tail calls are not part of the WebAssembly MVP";
       return false;
-    case 0x1c:
-      *error = "typed select is not part of the WebAssembly MVP";
-      return false;
-    case 0x25:
-    case 0x26:
-      *error = "table instructions are not hosted";
-      return false;
+    case 0x1c: { // typed select
+      std::uint32_t count = 0;
+      if (!body_uleb(body, size, &pc, &count))
+        return false;
+      if (count != 1) {
+        *error = "typed select must declare exactly one result type";
+        return false;
+      }
+      ValType type{};
+      if (pc >= size || !parse_valtype(body[pc++], &type, error)) {
+        if (error->empty())
+          *error = "typed select has a truncated result type";
+        return false;
+      }
+      break;
+    }
+    case 0x25: // table.get
+    case 0x26: // table.set
+      if (!body_uleb(body, size, &pc, &ignored)) {
+        *error = "a table immediate runs past the body";
+        return false;
+      }
+      break;
     case 0x28:
     case 0x29:
     case 0x2a:
@@ -635,17 +1165,106 @@ bool validate_body(const std::uint8_t* body, std::size_t size, std::vector<Block
         return false;
       }
       break;
-    case 0xd0:
-    case 0xd1:
-    case 0xd2:
-      *error = "reference types are not hosted";
-      return false;
+    case 0xd0: { // ref.null
+      if (pc >= size) {
+        *error = "ref.null runs past the body";
+        return false;
+      }
+      ValType type{};
+      if (!parse_valtype(body[pc++], &type, error))
+        return false;
+      if (type != ValType::FuncRef) {
+        *error = "ref.null is not funcref";
+        return false;
+      }
+      break;
+    }
+    case 0xd1: // ref.is_null
+      break;
+    case 0xd2: // ref.func
+      if (!body_uleb(body, size, &pc, &ignored)) {
+        *error = "ref.func runs past the body";
+        return false;
+      }
+      break;
     case 0xfb:
       *error = "garbage collection types are not hosted";
       return false;
-    case 0xfc:
-      *error = "unsupported opcode 0xfc (saturating conversions and bulk memory are not hosted)";
-      return false;
+    case 0xfc: { // saturating conversions and bulk memory
+      std::uint32_t sub = 0;
+      if (!body_uleb(body, size, &pc, &sub)) {
+        *error = "a 0xfc subopcode runs past the body";
+        return false;
+      }
+      switch (sub) {
+      case 0: case 1: case 2: case 3: // i32.trunc_sat_*_s/u
+      case 4: case 5: case 6: case 7: // i64.trunc_sat_*_s/u
+        break;
+      case 8: { // memory.init dataidx memidx
+        std::uint32_t data_index = 0;
+        std::uint32_t memory_index = 0;
+        if (!body_uleb(body, size, &pc, &data_index) ||
+            !body_uleb(body, size, &pc, &memory_index)) {
+          *error = "memory.init runs past the body";
+          return false;
+        }
+        if (memory_index != 0) {
+          *error = "memory.init names a memory other than memory 0";
+          return false;
+        }
+        break;
+      }
+      case 9: // data.drop dataidx
+        if (!body_uleb(body, size, &pc, &ignored)) {
+          *error = "data.drop runs past the body";
+          return false;
+        }
+        break;
+      case 10: { // memory.copy dstmem srcmem
+        std::uint32_t destination = 0;
+        std::uint32_t source = 0;
+        if (!body_uleb(body, size, &pc, &destination) ||
+            !body_uleb(body, size, &pc, &source)) {
+          *error = "memory.copy runs past the body";
+          return false;
+        }
+        if (destination != 0 || source != 0) {
+          *error = "memory.copy names a memory other than memory 0";
+          return false;
+        }
+        break;
+      }
+      case 11: // memory.fill memidx
+        if (!body_uleb(body, size, &pc, &ignored) || ignored != 0) {
+          *error = "memory.fill names a memory other than memory 0";
+          return false;
+        }
+        break;
+      case 12: // table.init elemidx tableidx
+      case 14: { // table.copy dsttable srctable
+        std::uint32_t left = 0;
+        std::uint32_t right = 0;
+        if (!body_uleb(body, size, &pc, &left) || !body_uleb(body, size, &pc, &right)) {
+          *error = "a table bulk-memory immediate runs past the body";
+          return false;
+        }
+        break;
+      }
+      case 13: // elem.drop elemidx
+      case 15: // table.grow tableidx
+      case 16: // table.size tableidx
+      case 17: // table.fill tableidx
+        if (!body_uleb(body, size, &pc, &ignored)) {
+          *error = "a table bulk-memory immediate runs past the body";
+          return false;
+        }
+        break;
+      default:
+        *error = "0xfc subopcode " + std::to_string(sub) + " is not hosted";
+        return false;
+      }
+      break;
+    }
     case 0xfd:
       *error = "unsupported opcode 0xfd (SIMD is not hosted)";
       return false;
@@ -728,6 +1347,146 @@ bool parse_limits(Reader* reader, std::uint32_t* minimum, bool* has_max, std::ui
   if (*has_max && *maximum < *minimum) {
     *error = "a memory maximum is below its minimum";
     return false;
+  }
+  return true;
+}
+
+bool parse_table_type(Reader* reader, TableDef* out, std::string* error) {
+  std::uint8_t reference = 0;
+  if (!reader->u8(&reference)) {
+    *error = "a table type runs past the section";
+    return false;
+  }
+  if (reference == 0x6f) {
+    *error = "externref tables are not hosted (funcref tables are)";
+    return false;
+  }
+  if (reference != 0x70) {
+    char text[64];
+    std::snprintf(text, sizeof(text), "unknown table reference type 0x%02x", reference);
+    *error = text;
+    return false;
+  }
+  if (!parse_limits(reader, &out->minimum, &out->has_max, &out->maximum, error))
+    return false;
+  if (out->minimum > kMaxTableEntries) {
+    *error = "the module asks for " + std::to_string(out->minimum) +
+             " table entries; the budget is " + std::to_string(kMaxTableEntries);
+    return false;
+  }
+  if (out->has_max && out->maximum > kMaxTableEntries) {
+    *error = "the table may grow to " + std::to_string(out->maximum) +
+             " entries; the budget is " + std::to_string(kMaxTableEntries);
+    return false;
+  }
+  if (!out->has_max)
+    out->maximum = kMaxTableEntries;
+  return true;
+}
+
+// A constant i32 expression used by an active data or element segment. LLVM
+// emits i32.const; global.get is accepted for the spec's immutable-global form
+// and only where the value is already known at load time.
+bool read_i32_expr(Reader* reader, const ParsedModule& module, std::uint32_t* out,
+                   std::string* error) {
+  std::uint8_t opcode = 0;
+  if (!reader->u8(&opcode)) {
+    *error = "an offset expression is truncated";
+    return false;
+  }
+  if (opcode == 0x41) {
+    std::uint64_t raw = 0;
+    if (!reader->s64(&raw)) {
+      *error = "an i32.const offset is truncated";
+      return false;
+    }
+    *out = static_cast<std::uint32_t>(raw);
+  } else if (opcode == 0x23) {
+    std::uint32_t index = 0;
+    if (!reader->u32(&index) || index >= module.globals.size()) {
+      *error = "an offset names a global that does not exist";
+      return false;
+    }
+    const GlobalDef& global = module.globals[index];
+    if (global.mut || global.type != ValType::I32) {
+      *error = "an offset global is mutable or not i32";
+      return false;
+    }
+    *out = as_u32(global.value);
+  } else {
+    *error = "an offset expression is not a constant i32";
+    return false;
+  }
+  std::uint8_t end = 0;
+  if (!reader->u8(&end) || end != 0x0b) {
+    *error = "an offset expression has no end";
+    return false;
+  }
+  return true;
+}
+
+bool read_ref_expr(Reader* reader, std::uint32_t* out, std::string* error) {
+  std::uint8_t opcode = 0;
+  if (!reader->u8(&opcode)) {
+    *error = "a reference expression is truncated";
+    return false;
+  }
+  if (opcode == 0xd2) { // ref.func
+    std::uint32_t index = 0;
+    if (!reader->u32(&index) || index >= kMaxFunctions) {
+      *error = "a ref.func expression names an implausible function";
+      return false;
+    }
+    *out = index + 1;
+  } else if (opcode == 0xd0) { // ref.null
+    std::uint8_t type = 0;
+    if (!reader->u8(&type) || type != 0x70) {
+      *error = "a ref.null expression is not funcref";
+      return false;
+    }
+    *out = 0;
+  } else {
+    *error = "an element expression is neither ref.func nor ref.null";
+    return false;
+  }
+  std::uint8_t end = 0;
+  if (!reader->u8(&end) || end != 0x0b) {
+    *error = "a reference expression has no end";
+    return false;
+  }
+  return true;
+}
+
+bool read_func_indices(Reader* reader, std::vector<std::uint32_t>* out, std::string* error) {
+  std::uint32_t count = 0;
+  if (!reader->u32(&count) || count > kMaxFunctions) {
+    *error = "an element segment has an implausible function count";
+    return false;
+  }
+  out->reserve(count);
+  for (std::uint32_t i = 0; i < count; ++i) {
+    std::uint32_t index = 0;
+    if (!reader->u32(&index) || index >= kMaxFunctions) {
+      *error = "an element segment names an implausible function";
+      return false;
+    }
+    out->push_back(index + 1);
+  }
+  return true;
+}
+
+bool read_ref_exprs(Reader* reader, std::vector<std::uint32_t>* out, std::string* error) {
+  std::uint32_t count = 0;
+  if (!reader->u32(&count) || count > kMaxFunctions) {
+    *error = "an element segment has an implausible expression count";
+    return false;
+  }
+  out->reserve(count);
+  for (std::uint32_t i = 0; i < count; ++i) {
+    std::uint32_t ref = 0;
+    if (!read_ref_expr(reader, &ref, error))
+      return false;
+    out->push_back(ref);
   }
   return true;
 }
@@ -834,6 +1593,8 @@ bool parse_sections(ParsedModule* module, const Limits& limits, std::string* err
         }
         const std::string provided = signature_text(module->types[type_index]);
         HostImport import;
+        import.module = namespace_name;
+        import.member = name;
         import.type_index = type_index;
         if (bindings != nullptr) {
           // A component's core module imports the functions its `canon lower`
@@ -863,6 +1624,33 @@ bool parse_sections(ParsedModule* module, const Limits& limits, std::string* err
             return false;
           }
           import.name = bound->host_function;
+          import.string_result = bound->string_result;
+          import.list_result = bound->list_result;
+          import.record_result = bound->record_result;
+          import.block_result = bound->block_result;
+          import.has_realloc = bound->has_realloc;
+          import.realloc = bound->realloc;
+          import.async_lower = bound->async_lower;
+          if (import.id == HostId::ConfigGetString && !import.string_result) {
+            *error = namespace_name + "/" + name +
+                     " is bound to config_get_string without a string result";
+            return false;
+          }
+          if (import.id == HostId::ConfigKeys && !import.list_result) {
+            *error = namespace_name + "/" + name +
+                     " is bound to config_keys without a list result";
+            return false;
+          }
+          if (import.id == HostId::ConfigPair && !import.record_result) {
+            *error = namespace_name + "/" + name +
+                     " is bound to config_pair without a record result";
+            return false;
+          }
+          if (import.id == HostId::WorldGetBlockInfo && !import.block_result) {
+            *error = namespace_name + "/" + name +
+                     " is bound to world_get_block_info without a block result";
+            return false;
+          }
           module->imports.push_back(std::move(import));
           continue;
         }
@@ -890,6 +1678,26 @@ bool parse_sections(ParsedModule* module, const Limits& limits, std::string* err
           return false;
         }
         import.name = name;
+        if (import.id == HostId::ConfigGetString) {
+          *error = "import " + namespace_name + "/" + name +
+                   " returns a string and needs a canon lower with a realloc option";
+          return false;
+        }
+        if (import.id == HostId::ConfigKeys) {
+          *error = "import " + namespace_name + "/" + name +
+                   " returns a list and needs a canon lower with a realloc option";
+          return false;
+        }
+        if (import.id == HostId::ConfigPair) {
+          *error = "import " + namespace_name + "/" + name +
+                   " returns a record and needs a canon lower with a realloc option";
+          return false;
+        }
+        if (import.id == HostId::WorldGetBlockInfo) {
+          *error = "import " + namespace_name + "/" + name +
+                   " returns a block record and needs a canon lower with a realloc option";
+          return false;
+        }
         module->imports.push_back(std::move(import));
       }
       break;
@@ -901,6 +1709,7 @@ bool parse_sections(ParsedModule* module, const Limits& limits, std::string* err
         return false;
       }
       declared_functions = count;
+      module->declared_functions = count;
       seen_function_section = true;
       break;
     }
@@ -910,9 +1719,18 @@ bool parse_sections(ParsedModule* module, const Limits& limits, std::string* err
         *error = "the table section has no count";
         return false;
       }
-      if (count != 0) {
-        *error = "the module defines a table; tables are not hosted";
+      if (count > 8) {
+        *error = "the module declares " + std::to_string(count) +
+                 " tables; at most eight are hosted";
         return false;
+      }
+      for (std::uint32_t index = 0; index < count; ++index) {
+        TableDef table;
+        if (!parse_table_type(&payload, &table, error)) {
+          *error = "table " + std::to_string(index) + ": " + *error;
+          return false;
+        }
+        module->tables.push_back(table);
       }
       break;
     }
@@ -1044,6 +1862,29 @@ bool parse_sections(ParsedModule* module, const Limits& limits, std::string* err
           global.value = Value{ValType::F64, bits};
           break;
         }
+        case 0xd0: { // ref.null funcref
+          std::uint8_t reference = 0;
+          if (!payload.u8(&reference) || reference != 0x70 || global.type != ValType::FuncRef) {
+            *error = "global " + std::to_string(index) + " has a malformed ref.null initializer";
+            return false;
+          }
+          global.value = Value{ValType::FuncRef, 0};
+          break;
+        }
+        case 0xd2: { // ref.func
+          std::uint32_t function = 0;
+          if (!payload.u32(&function) || function >= module->declared_function_count()) {
+            *error = "global " + std::to_string(index) + " names a function that does not exist";
+            return false;
+          }
+          if (global.type != ValType::FuncRef) {
+            *error = "global " + std::to_string(index) + " has a funcref initializer but is " +
+                     valtype_text(global.type);
+            return false;
+          }
+          global.value = Value{ValType::FuncRef, static_cast<std::uint64_t>(function) + 1};
+          break;
+        }
         case 0x23: { // global.get of an earlier immutable global
           if (!payload.u32(&global_index) || global_index >= module->globals.size()) {
             *error = "global " + std::to_string(index) + " references a global that does not exist";
@@ -1105,13 +1946,61 @@ bool parse_sections(ParsedModule* module, const Limits& limits, std::string* err
     }
     case 9: { // element
       std::uint32_t count = 0;
-      if (!payload.u32(&count)) {
-        *error = "the element section has no count";
+      if (!payload.u32(&count) || count > kMaxTypes) {
+        *error = "the element section has an implausible count";
         return false;
       }
-      if (count != 0) {
-        *error = "the module uses an element segment; tables are not hosted";
-        return false;
+      for (std::uint32_t index = 0; index < count; ++index) {
+        std::uint32_t flags = 0;
+        if (!payload.u32(&flags) || flags > 7) {
+          *error = "element segment " + std::to_string(index) +
+                   " has an unsupported flags value";
+          return false;
+        }
+        ElementSegment segment;
+        segment.passive = flags == 1 || flags == 5;
+        segment.declarative = flags == 3 || flags == 7;
+        if (flags == 0 || flags == 4) {
+          segment.table = 0;
+          if (!read_i32_expr(&payload, *module, &segment.offset, error))
+            return false;
+        } else if (flags == 2 || flags == 6) {
+          if (!payload.u32(&segment.table) || segment.table >= module->tables.size()) {
+            *error = "element segment " + std::to_string(index) +
+                     " names a table that does not exist";
+            return false;
+          }
+          if (!read_i32_expr(&payload, *module, &segment.offset, error))
+            return false;
+        }
+        if (flags == 1 || flags == 2 || flags == 3) {
+          std::uint8_t elemkind = 0;
+          if (!payload.u8(&elemkind) || elemkind != 0x00) {
+            *error = "element segment " + std::to_string(index) + " is not a funcref segment";
+            return false;
+          }
+        } else if (flags == 5 || flags == 6 || flags == 7) {
+          std::uint8_t reference = 0;
+          if (!payload.u8(&reference) || reference != 0x70) {
+            *error = "element segment " + std::to_string(index) + " is not a funcref segment";
+            return false;
+          }
+        }
+        if (flags == 0 || flags == 1 || flags == 2 || flags == 3) {
+          if (!read_func_indices(&payload, &segment.refs, error))
+            return false;
+        } else {
+          if (!read_ref_exprs(&payload, &segment.refs, error))
+            return false;
+        }
+        for (std::uint32_t ref : segment.refs) {
+          if (ref != 0 && ref - 1 >= module->declared_function_count()) {
+            *error = "element segment " + std::to_string(index) +
+                     " names a function that does not exist";
+            return false;
+          }
+        }
+        module->elements.push_back(std::move(segment));
       }
       break;
     }
@@ -1186,40 +2075,29 @@ bool parse_sections(ParsedModule* module, const Limits& limits, std::string* err
         *error = "the data section has an implausible count";
         return false;
       }
+      if (module->has_data_count && count != module->declared_data) {
+        *error = "the data count section declares " + std::to_string(module->declared_data) +
+                 " segments but the data section has " + std::to_string(count);
+        return false;
+      }
       for (std::uint32_t index = 0; index < count; ++index) {
-        std::uint8_t flags = 0;
-        if (!payload.u8(&flags)) {
-          *error = "data segment " + std::to_string(index) + " runs past the section";
+        std::uint32_t flags = 0;
+        if (!payload.u32(&flags) || flags > 2) {
+          *error = "data segment " + std::to_string(index) + " has an unsupported flags value";
           return false;
         }
-        if (flags != 0) {
-          *error = "data segment " + std::to_string(index) +
-                   " is not an active segment in memory 0 (passive segments are not hosted)";
-          return false;
-        }
-        std::uint8_t opcode = 0;
-        std::uint32_t offset = 0;
-        if (!payload.u8(&opcode) || opcode != 0x41) {
-          *error =
-              "data segment " + std::to_string(index) + " has an unsupported offset expression";
-          return false;
-        }
-        std::uint8_t byte = 0;
-        std::uint32_t shift = 0;
-        bool done = false;
-        while (shift < 35) {
-          if (!payload.u8(&byte))
-            break;
-          offset |= static_cast<std::uint32_t>(byte & 0x7f) << shift;
-          shift += 7;
-          if ((byte & 0x80) == 0) {
-            done = true;
-            break;
+        DataSegment segment;
+        segment.passive = flags == 1;
+        if (flags == 2) {
+          std::uint32_t memory = 0;
+          if (!payload.u32(&memory) || memory != 0) {
+            *error = "data segment " + std::to_string(index) +
+                     " names a memory other than memory 0";
+            return false;
           }
         }
-        std::uint8_t end = 0;
-        if (!done || !payload.u8(&end) || end != 0x0b) {
-          *error = "data segment " + std::to_string(index) + " has a malformed offset expression";
+        if (!segment.passive && !read_i32_expr(&payload, *module, &segment.offset, error)) {
+          *error = "data segment " + std::to_string(index) + ": " + *error;
           return false;
         }
         std::uint32_t size = 0;
@@ -1228,8 +2106,6 @@ bool parse_sections(ParsedModule* module, const Limits& limits, std::string* err
           *error = "data segment " + std::to_string(index) + " runs past the section";
           return false;
         }
-        DataSegment segment;
-        segment.offset = offset;
         segment.bytes.assign(bytes, bytes + size);
         module->data.push_back(std::move(segment));
       }
@@ -1241,6 +2117,8 @@ bool parse_sections(ParsedModule* module, const Limits& limits, std::string* err
         *error = "the data count section has no count";
         return false;
       }
+      module->has_data_count = true;
+      module->declared_data = count;
       break;
     }
     case 13: { // tag
@@ -1305,6 +2183,11 @@ bool parse_sections(ParsedModule* module, const Limits& limits, std::string* err
     }
   }
 
+  if (module->has_data_count && module->declared_data != module->data.size()) {
+    *error = "the data count section declares " + std::to_string(module->declared_data) +
+             " segments but the data section has " + std::to_string(module->data.size());
+    return false;
+  }
   for (const auto& entry : module->functions_by_export) {
     if (entry.second >= module->function_count()) {
       *error = "the export \"" + entry.first + "\" names a function that does not exist";
@@ -1337,6 +2220,18 @@ struct Frame {
   std::vector<Label> labels;
 };
 
+// A table entry is a 1-based function index, exactly like a funcref value;
+// zero means null.
+struct Table {
+  std::vector<std::uint32_t> entries;
+  std::uint32_t maximum = 0;
+};
+
+bool same_func_type(const FuncType& left, const FuncType& right) {
+  return left.params == right.params && left.has_result == right.has_result &&
+         (!left.has_result || left.result == right.result);
+}
+
 class Machine {
 public:
   Machine(const ParsedModule& module, const Limits& limits, Host& host, RunReport* report)
@@ -1353,14 +2248,47 @@ public:
       max_pages_ = module_.memory_max;
       report_->peak_pages = static_cast<std::uint32_t>(pages);
     }
+    tables_.clear();
+    tables_.reserve(module_.tables.size());
+    for (const TableDef& definition : module_.tables) {
+      Table table;
+      table.entries.assign(definition.minimum, 0);
+      table.maximum = definition.has_max ? definition.maximum : kMaxTableEntries;
+      tables_.push_back(std::move(table));
+    }
     globals_ = module_.globals;
-    for (const DataSegment& segment : module_.data) {
+    element_dropped_.assign(module_.elements.size(), 0);
+    for (std::size_t index = 0; index < module_.elements.size(); ++index) {
+      const ElementSegment& segment = module_.elements[index];
+      if (segment.declarative) {
+        element_dropped_[index] = 1;
+        continue;
+      }
+      if (segment.passive)
+        continue;
+      if (segment.table >= tables_.size())
+        throw Stop{"element segment names a table that does not exist", StopKind::Refuse};
+      Table& table = tables_[segment.table];
+      const std::uint64_t end =
+          static_cast<std::uint64_t>(segment.offset) + segment.refs.size();
+      if (end > table.entries.size())
+        throw Stop{"element segment is outside the module's table", StopKind::Refuse};
+      std::copy(segment.refs.begin(), segment.refs.end(),
+                table.entries.begin() + segment.offset);
+      element_dropped_[index] = 1;
+    }
+    data_dropped_.assign(module_.data.size(), 0);
+    for (std::size_t index = 0; index < module_.data.size(); ++index) {
+      const DataSegment& segment = module_.data[index];
+      if (segment.passive)
+        continue;
       const std::uint64_t end = static_cast<std::uint64_t>(segment.offset) + segment.bytes.size();
       if (end > memory_.size()) {
         throw Stop{"data segment is outside the module's memory", StopKind::Refuse};
       }
       if (!segment.bytes.empty())
         std::memcpy(memory_.data() + segment.offset, segment.bytes.data(), segment.bytes.size());
+      data_dropped_[index] = 1;
     }
     if (module_.has_start)
       call_lifecycle(module_.start, false);
@@ -1370,6 +2298,7 @@ public:
                               std::uint32_t argument = 1) {
     stack_.clear();
     frames_.clear();
+    steps_ = 0;
     if (with_argument)
       stack_.push_back(make_i32(argument));
     call_index(function_index);
@@ -1391,6 +2320,7 @@ public:
   void call_void(std::uint32_t function_index) {
     stack_.clear();
     frames_.clear();
+    steps_ = 0;
     call_index(function_index);
     try {
       execute();
@@ -1406,12 +2336,14 @@ public:
   // returns no core result, and must call `task.return` before its last thread
   // exits. The caller only supports the synchronous-completion case, which is
   // what a Pumpkin on-load/on-unload with no awaited host call produces.
-  bool call_async(std::uint32_t function_index, bool with_handle, std::string* error) {
+  bool call_async(std::uint32_t function_index, bool with_handle, std::string* error,
+                  std::uint32_t argument = 1) {
     stack_.clear();
     frames_.clear();
+    steps_ = 0;
     task_ = TaskResult{};
     if (with_handle)
-      stack_.push_back(make_i32(1));
+      stack_.push_back(make_i32(argument));
     call_index(function_index);
     try {
       execute();
@@ -1431,8 +2363,428 @@ public:
     return true;
   }
 
+  // Calls a compiled `handle-event` for a tick-start event. The canonical ABI
+  // flattening of the tick-start variant is one discriminant i32 plus the
+  // event's single s32 payload; the core function returns a pointer to an
+  // 8-byte return area. A different returned case is a handler error, as the
+  // WIT contract requires the host to keep the original event.
+  bool call_event(std::uint32_t function_index, std::uint32_t event_id,
+                  std::uint32_t server_handle, std::uint32_t event_case,
+                  std::uint32_t tick, std::uint32_t* returned_case,
+                  std::uint32_t* returned_tick, std::string* error) {
+    stack_.clear();
+    frames_.clear();
+    steps_ = 0;
+    stack_.push_back(make_i32(event_id));
+    stack_.push_back(make_i32(server_handle));
+    stack_.push_back(make_i32(event_case));
+    stack_.push_back(make_i32(tick));
+    call_index(function_index);
+    try {
+      execute();
+    } catch (...) {
+      report_->steps += steps_;
+      throw;
+    }
+    report_->steps += steps_;
+    if (stack_.empty()) {
+      *error = "handle-event returned no event";
+      return false;
+    }
+    const std::uint32_t area = as_u32(stack_.back());
+    stack_.clear();
+    const std::uint8_t* bytes = memory_at(area, 8);
+    const std::uint32_t result_case = bytes[0];
+    std::uint32_t result_tick = 0;
+    std::memcpy(&result_tick, bytes + 4, sizeof(result_tick));
+    *returned_case = result_case;
+    *returned_tick = result_tick;
+    if (result_case != event_case || result_tick != tick) {
+      *error = "handle-event returned event case " + std::to_string(result_case) +
+               " with tick " + std::to_string(result_tick) + ", expected case " +
+               std::to_string(event_case) + " with tick " + std::to_string(tick);
+      return false;
+    }
+    record_host_call("handle_event", static_cast<std::int64_t>(tick));
+    return true;
+  }
+
+  bool event_registered(std::uint32_t event_type) const {
+    return event_handlers_.find(event_type) != event_handlers_.end();
+  }
+
+  std::uint32_t new_context() {
+    return new_resource(ResourceKind::Context);
+  }
+  std::uint32_t new_server() {
+    return new_resource(ResourceKind::Server);
+  }
+  std::uint32_t new_world() {
+    return new_resource(ResourceKind::World);
+  }
+  std::uint32_t new_player(std::string name) {
+    const std::uint32_t handle = new_resource(ResourceKind::Player);
+    player_names_[handle] = std::move(name);
+    return handle;
+  }
+  std::uint32_t new_text(TextComponent text) {
+    const std::uint32_t handle = new_resource(ResourceKind::Text);
+    text_values_[handle] = std::move(text);
+    return handle;
+  }
+  struct ItemAttributeModifierValue {
+    std::uint32_t attribute = 0;
+    std::string id;
+    double amount = 0;
+    std::uint32_t operation = 0;
+    std::uint32_t slot = 0;
+  };
+
+  // Declared before the method that takes it by value: a member type must be
+  // complete at the point of use.
+  struct ItemStackValue {
+    std::string registry_key;
+    std::uint8_t count = 0;
+    std::int32_t max_count = 0;
+    std::int32_t damage = 0;
+    std::int32_t max_damage = 0;
+    bool damageable = false;
+    bool unbreakable = false;
+    std::int32_t repair_cost = 0;
+    std::optional<std::string> item_model;
+    std::optional<bool> glint_override;
+    std::vector<ItemAttributeModifierValue> attribute_modifiers;
+    std::map<std::string, std::map<std::string, nbt::Value>> custom_data;
+    std::map<std::uint32_t, std::vector<std::uint8_t>> components;
+    std::map<std::uint32_t, std::uint32_t> enchantments;
+    std::map<std::string, std::uint32_t> custom_enchantments;
+    std::vector<TextComponent> lore;
+    std::optional<TextComponent> custom_name;
+  };
+
+  std::uint32_t new_item(ItemStackValue value) {
+    const std::uint32_t handle = new_resource(ResourceKind::Item);
+    item_values_[handle] = std::move(value);
+    return handle;
+  }
+
+  void set_task_callback(bool enabled, std::uint32_t function_index, bool returns_status,
+                         bool async) {
+    task_callback_enabled_ = enabled;
+    task_callback_ = function_index;
+    task_callback_status_ = returns_status;
+    task_callback_async_ = async;
+  }
+
+  std::uint32_t schedule_task(std::uint32_t handler_id, std::uint64_t delay_ticks,
+                              std::uint64_t period_ticks, bool repeating) {
+    if (!task_callback_enabled_)
+      return 0;
+    const std::uint32_t id = next_scheduled_task_++;
+    scheduled_tasks_[id] = ScheduledTask{handler_id, current_tick_ + delay_ticks,
+                                         period_ticks, repeating};
+    return id;
+  }
+
+  void cancel_task(std::uint32_t id) {
+    scheduled_tasks_.erase(id);
+  }
+
+  // Runs the tasks due at `tick` in task-id order. A repeating task is
+  // rescheduled from the current tick after its callback; a one-shot is
+  // removed before the call so it cannot run twice.
+  bool run_due_tasks(std::uint64_t tick, std::string* error) {
+    current_tick_ = tick;
+    if (!task_callback_enabled_)
+      return true;
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> due;
+    for (auto it = scheduled_tasks_.begin(); it != scheduled_tasks_.end();) {
+      if (it->second.due > tick) {
+        ++it;
+        continue;
+      }
+      due.emplace_back(it->first, it->second.handler_id);
+      if (it->second.repeating) {
+        it->second.due = tick + it->second.period;
+        ++it;
+      } else {
+        it = scheduled_tasks_.erase(it);
+      }
+    }
+    for (const auto& entry : due) {
+      const std::uint32_t server = new_server();
+      const bool ok = call_task(entry.second, server, error);
+      drop_resource(server, ResourceKind::Server);
+      if (!ok)
+        return false;
+    }
+    return true;
+  }
+
 private:
+  enum class ResourceKind { Context, Server, World, Player, Text, Item };
+
+  struct ScheduledTask {
+    std::uint32_t handler_id = 0;
+    std::uint64_t due = 0;
+    std::uint64_t period = 0;
+    bool repeating = false;
+  };
+
+  std::uint32_t new_resource(ResourceKind kind) {
+    const std::uint32_t handle = next_resource_++;
+    resources_[handle] = kind;
+    return handle;
+  }
+
+  bool valid_resource(std::uint32_t handle, ResourceKind kind) const {
+    const auto it = resources_.find(handle);
+    return it != resources_.end() && it->second == kind;
+  }
+
+  TextComponent& text_at(std::uint32_t handle, const char* member) {
+    if (!valid_resource(handle, ResourceKind::Text))
+      trap(std::string(member) + " used an invalid text handle " + std::to_string(handle));
+    const auto text = text_values_.find(handle);
+    if (text == text_values_.end())
+      trap(std::string(member) + " used a stale text handle");
+    return text->second;
+  }
+
+  ItemStackValue& item_at(std::uint32_t handle, const char* member) {
+    if (!valid_resource(handle, ResourceKind::Item))
+      trap(std::string(member) + " used an invalid item handle " + std::to_string(handle));
+    const auto item = item_values_.find(handle);
+    if (item == item_values_.end())
+      trap(std::string(member) + " used a stale item handle");
+    return item->second;
+  }
+
+  static bool same_text(const TextComponent& left, const TextComponent& right) {
+    if (left.text != right.text || left.color != right.color ||
+        left.has_bold != right.has_bold || left.bold != right.bold ||
+        left.has_italic != right.has_italic || left.italic != right.italic ||
+        left.has_underlined != right.has_underlined ||
+        left.underlined != right.underlined ||
+        left.has_strikethrough != right.has_strikethrough ||
+        left.strikethrough != right.strikethrough ||
+        left.has_obfuscated != right.has_obfuscated ||
+        left.obfuscated != right.obfuscated || left.insertion != right.insertion ||
+        left.font != right.font || left.click_action != right.click_action ||
+        left.click_value != right.click_value)
+      return false;
+    if (static_cast<bool>(left.hover_text) != static_cast<bool>(right.hover_text))
+      return false;
+    if (left.hover_text && !same_text(*left.hover_text, *right.hover_text))
+      return false;
+    if (left.children.size() != right.children.size())
+      return false;
+    for (std::size_t i = 0; i < left.children.size(); ++i) {
+      if (!same_text(left.children[i], right.children[i]))
+        return false;
+    }
+    return true;
+  }
+
+  static bool same_nbt(const nbt::Value& left, const nbt::Value& right) {
+    if (left.type != right.type)
+      return false;
+    switch (left.type) {
+    case nbt::Tag::End:
+      return true;
+    case nbt::Tag::Byte:
+    case nbt::Tag::Short:
+    case nbt::Tag::Int:
+    case nbt::Tag::Long:
+      return left.i == right.i;
+    case nbt::Tag::Float:
+    case nbt::Tag::Double:
+      return left.d == right.d;
+    case nbt::Tag::String:
+      return left.s == right.s;
+    case nbt::Tag::ByteArray:
+      return left.bytes == right.bytes;
+    case nbt::Tag::IntArray:
+      return left.ints == right.ints;
+    case nbt::Tag::LongArray:
+      return left.longs == right.longs;
+    case nbt::Tag::List:
+      if (left.list_type != right.list_type || left.items.size() != right.items.size())
+        return false;
+      for (std::size_t i = 0; i < left.items.size(); ++i) {
+        if (!same_nbt(left.items[i], right.items[i]))
+          return false;
+      }
+      return true;
+    case nbt::Tag::Compound:
+      if (left.fields.size() != right.fields.size())
+        return false;
+      for (std::size_t i = 0; i < left.fields.size(); ++i) {
+        if (left.fields[i].first != right.fields[i].first ||
+            !same_nbt(left.fields[i].second, right.fields[i].second))
+          return false;
+      }
+      return true;
+    }
+    return false;
+  }
+
+  static bool same_item_data(const ItemStackValue& left, const ItemStackValue& right) {
+    if (left.registry_key != right.registry_key || left.damage != right.damage ||
+        left.unbreakable != right.unbreakable || left.repair_cost != right.repair_cost ||
+        left.item_model != right.item_model || left.glint_override != right.glint_override ||
+        left.enchantments != right.enchantments ||
+        left.custom_enchantments != right.custom_enchantments ||
+        left.components != right.components ||
+        left.attribute_modifiers.size() != right.attribute_modifiers.size() ||
+        left.lore.size() != right.lore.size() ||
+        left.custom_name.has_value() != right.custom_name.has_value())
+      return false;
+    for (std::size_t i = 0; i < left.attribute_modifiers.size(); ++i) {
+      const ItemAttributeModifierValue& a = left.attribute_modifiers[i];
+      const ItemAttributeModifierValue& b = right.attribute_modifiers[i];
+      if (a.attribute != b.attribute || a.id != b.id || a.amount != b.amount ||
+          a.operation != b.operation || a.slot != b.slot)
+        return false;
+    }
+    if (left.custom_data.size() != right.custom_data.size())
+      return false;
+    for (const auto& [namespaced, fields] : left.custom_data) {
+      const auto other_namespace = right.custom_data.find(namespaced);
+      if (other_namespace == right.custom_data.end() || other_namespace->second.size() != fields.size())
+        return false;
+      for (const auto& [key, value] : fields) {
+        const auto other = other_namespace->second.find(key);
+        if (other == other_namespace->second.end() || !same_nbt(value, other->second))
+          return false;
+      }
+    }
+    for (std::size_t i = 0; i < left.lore.size(); ++i) {
+      if (!same_text(left.lore[i], right.lore[i]))
+        return false;
+    }
+    if (left.custom_name && !same_text(*left.custom_name, *right.custom_name))
+      return false;
+    return true;
+  }
+
+  void drop_resource(std::uint32_t handle, ResourceKind kind) {
+    const auto it = resources_.find(handle);
+    if (it != resources_.end() && it->second == kind) {
+      resources_.erase(it);
+      if (kind == ResourceKind::Player)
+        player_names_.erase(handle);
+      else if (kind == ResourceKind::Text)
+        text_values_.erase(handle);
+      else if (kind == ResourceKind::Item)
+        item_values_.erase(handle);
+    }
+  }
+
+  bool call_task(std::uint32_t handler_id, std::uint32_t server, std::string* error) {
+    stack_.clear();
+    frames_.clear();
+    steps_ = 0;
+    stack_.push_back(make_i32(handler_id));
+    stack_.push_back(make_i32(server));
+    call_index(task_callback_);
+    if (task_callback_async_) {
+      task_ = TaskResult{};
+      try {
+        execute();
+      } catch (...) {
+        report_->steps += steps_;
+        throw;
+      }
+      report_->steps += steps_;
+      if (!task_.called) {
+        *error = "the async handle-task returned without calling task.return";
+        return false;
+      }
+      if (!task_.ok) {
+        *error = task_.error;
+        return false;
+      }
+      return true;
+    }
+    try {
+      execute();
+    } catch (...) {
+      report_->steps += steps_;
+      throw;
+    }
+    report_->steps += steps_;
+    const std::int32_t result = stack_.empty() ? 0 : as_i32(stack_.back());
+    stack_.clear();
+    if (task_callback_status_ && result != 0) {
+      *error = "handle-task returned " + std::to_string(result);
+      return false;
+    }
+    return true;
+  }
+
   TaskResult task_;
+  // Async-lowered host imports complete as one-shot subtasks. The task map is
+  // keyed by the status handle the guest receives; waitable-set.wait delivers
+  // its returned event and removes it from the set.
+  std::map<std::uint32_t, bool> async_tasks_;
+  std::map<std::uint32_t, std::vector<std::uint32_t>> waitable_sets_;
+  std::uint32_t next_async_task_ = 1;
+  std::uint32_t next_waitable_set_ = 1;
+
+  void execute_async_host(const HostImport& import, const std::uint32_t* arguments,
+                          std::size_t count) {
+    switch (import.id) {
+    case HostId::PlayerChat: {
+      const std::string text = host_string(arguments[0], arguments[1]);
+      record(&report_->messages, "", text);
+      record_host_call("player_chat", static_cast<std::int64_t>(text.size()));
+      host_.player_chat(text);
+      return;
+    }
+    case HostId::PumpkinPlayerChat: {
+      if (count < 3 || !valid_resource(arguments[0], ResourceKind::Player))
+        trap("async player.chat used an invalid player handle");
+      const auto player = player_names_.find(arguments[0]);
+      if (player == player_names_.end())
+        trap("async player.chat used a stale player handle");
+      const std::string text = host_string(arguments[1], arguments[2]);
+      record(&report_->messages, "", text);
+      record_host_call("player_chat", static_cast<std::int64_t>(text.size()));
+      host_.player_chat(text);
+      return;
+    }
+    case HostId::PumpkinServerBroadcast: {
+      if (!valid_resource(arguments[0], ResourceKind::Server))
+        trap("async server.broadcast used an invalid server handle");
+      const std::string text = host_string(arguments[1], arguments[2]);
+      record(&report_->messages, "", text);
+      const std::int32_t sent = host_.broadcast(text);
+      record_host_call("broadcast", sent);
+      return;
+    }
+    case HostId::PumpkinWorldSetBlockAsync: {
+      // The async ABI moves the five flattened `set-block` parameters behind
+      // one in-pointer: x, y, z, block pointer, flags.
+      const std::uint8_t* area = memory_at(arguments[0], 20);
+      const std::int32_t x = static_cast<std::int32_t>(area[0] | (area[1] << 8) |
+                                                       (area[2] << 16) | (area[3] << 24));
+      const std::int32_t y = static_cast<std::int32_t>(area[4] | (area[5] << 8) |
+                                                       (area[6] << 16) | (area[7] << 24));
+      const std::int32_t z = static_cast<std::int32_t>(area[8] | (area[9] << 8) |
+                                                       (area[10] << 16) | (area[11] << 24));
+      const std::uint32_t block_pointer = area[12] | (area[13] << 8) |
+                                          (area[14] << 16) | (area[15] << 24);
+      const std::uint8_t* block = memory_at(block_pointer, 56);
+      const std::uint16_t state = static_cast<std::uint16_t>(block[38] | (block[39] << 8));
+      const std::int32_t result = host_.world_set_block(x, y, z, state);
+      record_host_call("world_set_block", result);
+      return;
+    }
+    default:
+      trap("an async lower is bound to a host call that has no async operation");
+    }
+  }
 
   void check_clock() {
     if (std::chrono::steady_clock::now() >= deadline_)
@@ -1512,6 +2864,24 @@ private:
     frames_.pop_back();
   }
 
+  const FuncType* function_type(std::uint32_t index) const {
+    if (index < module_.imports.size()) {
+      const std::uint32_t type_index = module_.imports[index].type_index;
+      return type_index < module_.types.size() ? &module_.types[type_index] : nullptr;
+    }
+    const std::size_t defined = index - module_.imports.size();
+    if (defined >= module_.funcs.size())
+      return nullptr;
+    const std::uint32_t type_index = module_.funcs[defined].type_index;
+    return type_index < module_.types.size() ? &module_.types[type_index] : nullptr;
+  }
+
+  Table& table_at(std::uint32_t index) {
+    if (index >= tables_.size())
+      trap("table " + std::to_string(index) + " does not exist");
+    return tables_[index];
+  }
+
   void call_index(std::uint32_t index) {
     if (index < module_.imports.size()) {
       call_host(index);
@@ -1554,15 +2924,746 @@ private:
     report_->host_calls.push_back(std::string(name) + "=" + std::to_string(value));
   }
 
+  // A coordinate read is only observable if the arguments survive the canonical
+  // ABI, so record them alongside the returned state id.
+  void record_host_position(std::string_view name, std::int32_t x, std::int32_t y, std::int32_t z) {
+    report_->host_calls.push_back(std::string(name) + "=" + std::to_string(x) + "," +
+                                  std::to_string(y) + "," + std::to_string(z));
+  }
+
+  // Calls the module's `cabi_realloc` as a nested guest call. The outer
+  // instruction loop keeps its frame; `execute(stop_depth)` runs only the
+  // realloc frame and returns when it has been popped.
+  std::uint32_t call_realloc(const HostImport& import, std::uint32_t old_pointer,
+                             std::uint32_t old_size, std::uint32_t align,
+                             std::uint32_t new_size) {
+    if (!import.has_realloc)
+      trap("a host result needs a realloc canonical option");
+    if (import.realloc < module_.imports.size() || import.realloc >= module_.function_count())
+      trap("cabi_realloc does not name a function the module defines");
+    const std::size_t base = frames_.size();
+    stack_.push_back(make_i32(old_pointer));
+    stack_.push_back(make_i32(old_size));
+    stack_.push_back(make_i32(align));
+    stack_.push_back(make_i32(new_size));
+    call_index(import.realloc);
+    execute(base);
+    if (stack_.empty())
+      trap("cabi_realloc returned no value");
+    const std::uint32_t result = as_u32(stack_.back());
+    stack_.pop_back();
+    return result;
+  }
+
+  void write_string_pair(const HostImport& import, std::uint32_t target,
+                         std::string_view value) {
+    std::uint32_t string = 0;
+    if (!value.empty()) {
+      string = call_realloc(import, 0, 0, 1, static_cast<std::uint32_t>(value.size()));
+      if (string == 0)
+        trap("cabi_realloc returned a null string pointer");
+      std::uint8_t* bytes = memory_at(string, value.size());
+      std::memcpy(bytes, value.data(), value.size());
+      host_bytes_ += value.size();
+      if (host_bytes_ > limits_.max_host_bytes)
+        budget("host message budget exhausted (" + std::to_string(limits_.max_host_bytes) +
+               " bytes)");
+    }
+    std::uint8_t* pair = memory_at(target, 8);
+    const std::uint32_t length = static_cast<std::uint32_t>(value.size());
+    for (unsigned int i = 0; i < 4; ++i) {
+      pair[i] = static_cast<std::uint8_t>((string >> (8 * i)) & 0xff);
+      pair[4 + i] = static_cast<std::uint8_t>((length >> (8 * i)) & 0xff);
+    }
+  }
+
+  std::uint32_t allocate_string(const HostImport& import, std::string_view value) {
+    const std::uint32_t area = call_realloc(import, 0, 0, 4, 8);
+    if (area == 0)
+      trap("cabi_realloc returned a null return area");
+    write_string_pair(import, area, value);
+    return area;
+  }
+
+  std::uint32_t allocate_string_list(const HostImport& import,
+                                     const std::vector<std::string>& values) {
+    const std::uint32_t area = call_realloc(import, 0, 0, 4, 8);
+    if (area == 0)
+      trap("cabi_realloc returned a null list return area");
+    if (values.size() > 0x1fffffffu)
+      trap("a string list is too large for the hosted ABI");
+    std::uint32_t array = 0;
+    if (!values.empty()) {
+      array = call_realloc(import, 0, 0, 4, static_cast<std::uint32_t>(values.size() * 8));
+      if (array == 0)
+        trap("cabi_realloc returned a null list pointer");
+    }
+    for (std::size_t index = 0; index < values.size(); ++index)
+      write_string_pair(import, array + static_cast<std::uint32_t>(index * 8), values[index]);
+    std::uint8_t* list = memory_at(area, 8);
+    const std::uint32_t count = static_cast<std::uint32_t>(values.size());
+    for (unsigned int i = 0; i < 4; ++i) {
+      list[i] = static_cast<std::uint8_t>((array >> (8 * i)) & 0xff);
+      list[4 + i] = static_cast<std::uint8_t>((count >> (8 * i)) & 0xff);
+    }
+    return area;
+  }
+
+  void write_option_u32(std::uint32_t target, const std::optional<std::uint32_t>& value) {
+    std::uint8_t* option = memory_at(target, 8);
+    std::memset(option, 0, 8);
+    if (value) {
+      option[0] = 1;
+      write_u32(target + 4, *value);
+    }
+  }
+
+  void write_option_handle(std::uint32_t target, std::optional<std::uint32_t> value) {
+    std::uint8_t* option = memory_at(target, 8);
+    std::memset(option, 0, 8);
+    if (value) {
+      option[0] = 1;
+      write_u32(target + 4, *value);
+    }
+  }
+
+  void write_handle_list(const HostImport& import, std::uint32_t target,
+                         const std::vector<std::uint32_t>& handles) {
+    std::uint32_t array = 0;
+    if (!handles.empty()) {
+      array = call_realloc(import, 0, 0, 4,
+                           static_cast<std::uint32_t>(handles.size() * 4));
+      if (array == 0)
+        trap("cabi_realloc returned a null resource list");
+      for (std::size_t i = 0; i < handles.size(); ++i)
+        write_u32(array + static_cast<std::uint32_t>(i * 4), handles[i]);
+    }
+    write_u32(target, array);
+    write_u32(target + 4, static_cast<std::uint32_t>(handles.size()));
+  }
+
+  void write_enchantment_list(const HostImport& import, std::uint32_t target,
+                              const std::map<std::uint32_t, std::uint32_t>& values) {
+    std::uint32_t array = 0;
+    if (!values.empty()) {
+      array = call_realloc(import, 0, 0, 4,
+                           static_cast<std::uint32_t>(values.size() * 8));
+      if (array == 0)
+        trap("cabi_realloc returned a null enchantment list");
+      std::uint32_t index = 0;
+      for (const auto& [enchantment, level] : values) {
+        write_u32(array + index * 8, enchantment);
+        write_u32(array + index * 8 + 4, level);
+        ++index;
+      }
+    }
+    write_u32(target, array);
+    write_u32(target + 4, static_cast<std::uint32_t>(values.size()));
+  }
+
+  void write_custom_enchantment_list(
+      const HostImport& import, std::uint32_t target,
+      const std::map<std::string, std::uint32_t>& values) {
+    std::uint32_t array = 0;
+    if (!values.empty()) {
+      array = call_realloc(import, 0, 0, 4,
+                           static_cast<std::uint32_t>(values.size() * 12));
+      if (array == 0)
+        trap("cabi_realloc returned a null custom enchantment list");
+      std::uint32_t index = 0;
+      for (const auto& [id, level] : values) {
+        write_string_pair(import, array + index * 12, id);
+        write_u32(array + index * 12 + 8, level);
+        ++index;
+      }
+    }
+    write_u32(target, array);
+    write_u32(target + 4, static_cast<std::uint32_t>(values.size()));
+  }
+
+  void write_attribute_modifier_list(
+      const HostImport& import, std::uint32_t target,
+      const std::vector<ItemAttributeModifierValue>& values) {
+    std::uint32_t array = 0;
+    if (!values.empty()) {
+      array = call_realloc(import, 0, 0, 8,
+                           static_cast<std::uint32_t>(values.size() * 40));
+      if (array == 0)
+        trap("cabi_realloc returned a null attribute-modifier list");
+      for (std::size_t i = 0; i < values.size(); ++i) {
+        const std::uint32_t base = array + static_cast<std::uint32_t>(i * 40);
+        std::memset(memory_at(base, 40), 0, 40);
+        const ItemAttributeModifierValue& value = values[i];
+        memory_at(base, 1)[0] = static_cast<std::uint8_t>(value.attribute);
+        write_string_pair(import, base + 8, value.id);
+        write_f64(base + 16, value.amount);
+        memory_at(base + 24, 1)[0] = static_cast<std::uint8_t>(value.operation);
+        memory_at(base + 32, 1)[0] = static_cast<std::uint8_t>(value.slot);
+      }
+      charge_host_bytes(values.size() * 40);
+    }
+    write_u32(target, array);
+    write_u32(target + 4, static_cast<std::uint32_t>(values.size()));
+  }
+
+  void write_component_list(const HostImport& import, std::uint32_t target,
+                            const std::map<std::uint32_t, std::vector<std::uint8_t>>& values) {
+    std::uint32_t array = 0;
+    if (!values.empty()) {
+      array = call_realloc(import, 0, 0, 4,
+                           static_cast<std::uint32_t>(values.size() * 12));
+      if (array == 0)
+        trap("cabi_realloc returned a null data-component list");
+      std::uint32_t index = 0;
+      for (const auto& [component, bytes] : values) {
+        const std::uint32_t base = array + index * 12;
+        std::memset(memory_at(base, 12), 0, 12);
+        write_u32(base, component);
+        std::uint32_t pointer = 0;
+        if (!bytes.empty()) {
+          pointer = call_realloc(import, 0, 0, 1, static_cast<std::uint32_t>(bytes.size()));
+          if (pointer == 0)
+            trap("cabi_realloc returned a null data-component value");
+          std::memcpy(memory_at(pointer, bytes.size()), bytes.data(), bytes.size());
+          charge_host_bytes(bytes.size());
+        }
+        write_u32(base + 4, pointer);
+        write_u32(base + 8, static_cast<std::uint32_t>(bytes.size()));
+        ++index;
+      }
+      charge_host_bytes(values.size() * 12);
+    }
+    write_u32(target, array);
+    write_u32(target + 4, static_cast<std::uint32_t>(values.size()));
+  }
+
+  void write_option_nbt(const HostImport& import, std::uint32_t target,
+                        const nbt::Value* value) {
+    std::uint8_t* option = memory_at(target, 16);
+    std::memset(option, 0, 16);
+    if (value == nullptr)
+      return;
+    const NbtTreeOutput out = allocate_nbt_tree(import, *value);
+    // `allocate_nbt_tree` may grow memory, which can move the return area.
+    memory_at(target, 1)[0] = 1;
+    write_u32(target + 4, out.root);
+    write_u32(target + 8, out.tags);
+    write_u32(target + 12, out.count);
+  }
+
+  std::uint16_t read_u16(std::uint32_t target) {
+    const std::uint8_t* bytes = memory_at(target, 2);
+    return static_cast<std::uint16_t>(bytes[0] | (bytes[1] << 8));
+  }
+
+  std::uint32_t read_u32(std::uint32_t target) {
+    const std::uint8_t* bytes = memory_at(target, 4);
+    return static_cast<std::uint32_t>(bytes[0]) |
+           (static_cast<std::uint32_t>(bytes[1]) << 8) |
+           (static_cast<std::uint32_t>(bytes[2]) << 16) |
+           (static_cast<std::uint32_t>(bytes[3]) << 24);
+  }
+
+  std::uint64_t read_u64(std::uint32_t target) {
+    const std::uint8_t* bytes = memory_at(target, 8);
+    std::uint64_t value = 0;
+    for (unsigned int i = 0; i < 8; ++i)
+      value |= static_cast<std::uint64_t>(bytes[i]) << (8 * i);
+    return value;
+  }
+
+  void charge_host_bytes(std::size_t bytes) {
+    host_bytes_ += bytes;
+    if (host_bytes_ > limits_.max_host_bytes)
+      budget("host message budget exhausted (" + std::to_string(limits_.max_host_bytes) +
+             " bytes)");
+  }
+
+  static constexpr std::uint32_t kMaxNbtTags = 100000;
+  static constexpr std::uint32_t kMaxNbtItems = 1000000;
+  static constexpr unsigned int kMaxNbtDepth = 64;
+
+  nbt::Value decode_nbt(std::uint32_t index, std::uint32_t tags, std::uint32_t count,
+                        std::vector<std::uint8_t>& visiting, unsigned int depth) {
+    if (depth > kMaxNbtDepth)
+      trap("an nbt-tree is nested deeper than the host allows");
+    if (index >= count)
+      trap("an nbt-tree names a tag outside its tags list");
+    if (visiting[index] != 0)
+      trap("an nbt-tree contains a cycle");
+    visiting[index] = 1;
+    const std::uint32_t base = tags + index * 16;
+    const std::uint8_t kind = memory_at(base, 1)[0];
+    nbt::Value value;
+    switch (kind) {
+    case 0:
+      value = nbt::make_byte(static_cast<std::int8_t>(memory_at(base + 8, 1)[0]));
+      break;
+    case 1:
+      value = nbt::make_short(static_cast<std::int16_t>(read_u16(base + 8)));
+      break;
+    case 2:
+      value = nbt::make_int(static_cast<std::int32_t>(read_u32(base + 8)));
+      break;
+    case 3: {
+      const std::uint64_t bits = read_u64(base + 8);
+      std::int64_t number = 0;
+      std::memcpy(&number, &bits, sizeof(number));
+      value = nbt::make_long(number);
+      break;
+    }
+    case 4: {
+      const std::uint32_t bits = read_u32(base + 8);
+      float number = 0;
+      std::memcpy(&number, &bits, sizeof(number));
+      value = nbt::make_float(number);
+      break;
+    }
+    case 5: {
+      const std::uint64_t bits = read_u64(base + 8);
+      double number = 0;
+      std::memcpy(&number, &bits, sizeof(number));
+      value = nbt::make_double(number);
+      break;
+    }
+    case 6: {
+      const std::uint32_t pointer = read_u32(base + 8);
+      const std::uint32_t length = read_u32(base + 12);
+      if (length > kMaxNbtItems)
+        trap("an nbt byte-array is larger than the host allows");
+      std::vector<std::int8_t> bytes(length);
+      if (length != 0) {
+        const std::uint8_t* source = memory_at(pointer, length);
+        std::memcpy(bytes.data(), source, length);
+        charge_host_bytes(length);
+      }
+      value = nbt::make_byte_array(std::move(bytes));
+      break;
+    }
+    case 7: {
+      value = nbt::make_string(host_string(read_u32(base + 8), read_u32(base + 12)));
+      break;
+    }
+    case 8: {
+      const std::uint32_t pointer = read_u32(base + 8);
+      const std::uint32_t length = read_u32(base + 12);
+      if (length > kMaxNbtItems)
+        trap("an nbt list is larger than the host allows");
+      std::vector<nbt::Value> items;
+      items.reserve(length);
+      nbt::Tag element_type = nbt::Tag::End;
+      for (std::uint32_t i = 0; i < length; ++i) {
+        const std::uint32_t child = read_u32(pointer + i * 4);
+        nbt::Value item = decode_nbt(child, tags, count, visiting, depth + 1);
+        if (i == 0)
+          element_type = item.type;
+        else if (item.type != element_type)
+          trap("an nbt list contains mixed tag types");
+        items.push_back(std::move(item));
+      }
+      value = nbt::make_list(element_type, std::move(items));
+      break;
+    }
+    case 9: {
+      const std::uint32_t pointer = read_u32(base + 8);
+      const std::uint32_t length = read_u32(base + 12);
+      if (length > kMaxNbtItems)
+        trap("an nbt compound is larger than the host allows");
+      std::vector<std::pair<std::string, nbt::Value>> fields;
+      fields.reserve(length);
+      for (std::uint32_t i = 0; i < length; ++i) {
+        const std::uint32_t entry = pointer + i * 12;
+        std::string key = host_string(read_u32(entry), read_u32(entry + 4));
+        fields.emplace_back(std::move(key),
+                            decode_nbt(read_u32(entry + 8), tags, count, visiting, depth + 1));
+      }
+      value = nbt::make_compound(std::move(fields));
+      break;
+    }
+    case 10: {
+      const std::uint32_t pointer = read_u32(base + 8);
+      const std::uint32_t length = read_u32(base + 12);
+      if (length > kMaxNbtItems)
+        trap("an nbt int-array is larger than the host allows");
+      std::vector<std::int32_t> ints(length);
+      for (std::uint32_t i = 0; i < length; ++i)
+        ints[i] = static_cast<std::int32_t>(read_u32(pointer + i * 4));
+      if (length != 0)
+        charge_host_bytes(static_cast<std::size_t>(length) * 4);
+      value = nbt::make_int_array(std::move(ints));
+      break;
+    }
+    case 11: {
+      const std::uint32_t pointer = read_u32(base + 8);
+      const std::uint32_t length = read_u32(base + 12);
+      if (length > kMaxNbtItems)
+        trap("an nbt long-array is larger than the host allows");
+      std::vector<std::int64_t> longs(length);
+      for (std::uint32_t i = 0; i < length; ++i) {
+        const std::uint64_t bits = read_u64(pointer + i * 8);
+        std::memcpy(&longs[i], &bits, sizeof(longs[i]));
+      }
+      if (length != 0)
+        charge_host_bytes(static_cast<std::size_t>(length) * 8);
+      value = nbt::make_long_array(std::move(longs));
+      break;
+    }
+    default:
+      trap("an nbt-tree tag has an unknown variant");
+    }
+    visiting[index] = 0;
+    return value;
+  }
+
+  nbt::Value read_nbt_tree(std::uint32_t root, std::uint32_t tags, std::uint32_t count) {
+    if (count == 0 || count > kMaxNbtTags)
+      trap("an nbt-tree has an invalid tag count");
+    if (root >= count)
+      trap("an nbt-tree root is outside its tags list");
+    std::vector<std::uint8_t> visiting(count, 0);
+    return decode_nbt(root, tags, count, visiting, 0);
+  }
+
+  struct OutNbtTag {
+    std::uint8_t kind = 0;
+    std::int64_t integer = 0;
+    double floating = 0;
+    std::string text;
+    std::vector<std::uint8_t> bytes;
+    std::vector<std::uint32_t> refs;
+    std::vector<std::pair<std::string, std::uint32_t>> fields;
+    std::vector<std::int32_t> ints;
+    std::vector<std::int64_t> longs;
+  };
+
+  void append_nbt(const nbt::Value& value, std::vector<OutNbtTag>* out, unsigned int depth) {
+    if (depth > kMaxNbtDepth)
+      trap("an nbt-tree is nested deeper than the host allows");
+    if (value.type == nbt::Tag::End)
+      trap("an nbt-tree cannot contain an end tag");
+    OutNbtTag tag;
+    switch (value.type) {
+    case nbt::Tag::Byte:
+      tag.kind = 0;
+      tag.integer = static_cast<std::int8_t>(value.i);
+      break;
+    case nbt::Tag::Short:
+      tag.kind = 1;
+      tag.integer = static_cast<std::int16_t>(value.i);
+      break;
+    case nbt::Tag::Int:
+      tag.kind = 2;
+      tag.integer = static_cast<std::int32_t>(value.i);
+      break;
+    case nbt::Tag::Long:
+      tag.kind = 3;
+      tag.integer = value.i;
+      break;
+    case nbt::Tag::Float:
+      tag.kind = 4;
+      tag.floating = static_cast<float>(value.d);
+      break;
+    case nbt::Tag::Double:
+      tag.kind = 5;
+      tag.floating = value.d;
+      break;
+    case nbt::Tag::ByteArray:
+      tag.kind = 6;
+      tag.bytes.assign(value.bytes.begin(), value.bytes.end());
+      break;
+    case nbt::Tag::String:
+      tag.kind = 7;
+      tag.text = value.s;
+      break;
+    case nbt::Tag::List:
+      tag.kind = 8;
+      break;
+    case nbt::Tag::Compound:
+      tag.kind = 9;
+      break;
+    case nbt::Tag::IntArray:
+      tag.kind = 10;
+      tag.ints = value.ints;
+      break;
+    case nbt::Tag::LongArray:
+      tag.kind = 11;
+      tag.longs = value.longs;
+      break;
+    case nbt::Tag::End:
+      break;
+    }
+    const std::uint32_t index = static_cast<std::uint32_t>(out->size());
+    out->push_back(std::move(tag));
+    if (value.type == nbt::Tag::List) {
+      for (const nbt::Value& item : value.items) {
+        const std::uint32_t child = static_cast<std::uint32_t>(out->size());
+        (*out)[index].refs.push_back(child);
+        append_nbt(item, out, depth + 1);
+      }
+    } else if (value.type == nbt::Tag::Compound) {
+      for (const auto& [key, child_value] : value.fields) {
+        const std::uint32_t child = static_cast<std::uint32_t>(out->size());
+        (*out)[index].fields.emplace_back(key, child);
+        append_nbt(child_value, out, depth + 1);
+      }
+    }
+    if (out->size() > kMaxNbtTags)
+      trap("an nbt-tree has more tags than the host allows");
+  }
+
+  struct NbtTreeOutput {
+    std::uint32_t root = 0;
+    std::uint32_t tags = 0;
+    std::uint32_t count = 0;
+  };
+
+  NbtTreeOutput allocate_nbt_tree(const HostImport& import, const nbt::Value& value) {
+    std::vector<OutNbtTag> tags;
+    tags.reserve(8);
+    append_nbt(value, &tags, 0);
+    NbtTreeOutput output;
+    output.root = 0;
+    output.count = static_cast<std::uint32_t>(tags.size());
+    output.tags = call_realloc(import, 0, 0, 8, output.count * 16);
+    if (output.tags == 0)
+      trap("cabi_realloc returned a null nbt tags pointer");
+    std::memset(memory_at(output.tags, output.count * 16), 0, output.count * 16);
+    charge_host_bytes(static_cast<std::size_t>(output.count) * 16);
+    for (std::uint32_t i = 0; i < output.count; ++i) {
+      const std::uint32_t base = output.tags + i * 16;
+      const OutNbtTag& tag = tags[i];
+      memory_at(base, 1)[0] = tag.kind;
+      switch (tag.kind) {
+      case 0:
+        memory_at(base + 8, 1)[0] = static_cast<std::uint8_t>(tag.integer);
+        break;
+      case 1:
+        write_u16(base + 8, static_cast<std::uint16_t>(tag.integer));
+        break;
+      case 2:
+        write_u32(base + 8, static_cast<std::uint32_t>(tag.integer));
+        break;
+      case 3:
+        write_u64(base + 8, static_cast<std::uint64_t>(tag.integer));
+        break;
+      case 4:
+        write_f32(base + 8, static_cast<float>(tag.floating));
+        break;
+      case 5:
+        write_f64(base + 8, tag.floating);
+        break;
+      case 6: {
+        std::uint32_t pointer = 0;
+        if (!tag.bytes.empty()) {
+          pointer = call_realloc(import, 0, 0, 1,
+                                 static_cast<std::uint32_t>(tag.bytes.size()));
+          if (pointer == 0)
+            trap("cabi_realloc returned a null nbt byte-array pointer");
+          std::memcpy(memory_at(pointer, tag.bytes.size()), tag.bytes.data(), tag.bytes.size());
+          charge_host_bytes(tag.bytes.size());
+        }
+        write_u32(base + 8, pointer);
+        write_u32(base + 12, static_cast<std::uint32_t>(tag.bytes.size()));
+        break;
+      }
+      case 7:
+        write_string_pair(import, base + 8, tag.text);
+        break;
+      case 8: {
+        std::uint32_t pointer = 0;
+        if (!tag.refs.empty()) {
+          pointer = call_realloc(import, 0, 0, 4,
+                                 static_cast<std::uint32_t>(tag.refs.size() * 4));
+          if (pointer == 0)
+            trap("cabi_realloc returned a null nbt list pointer");
+          for (std::size_t j = 0; j < tag.refs.size(); ++j)
+            write_u32(pointer + static_cast<std::uint32_t>(j * 4), tag.refs[j]);
+          charge_host_bytes(tag.refs.size() * 4);
+        }
+        write_u32(base + 8, pointer);
+        write_u32(base + 12, static_cast<std::uint32_t>(tag.refs.size()));
+        break;
+      }
+      case 9: {
+        std::uint32_t pointer = 0;
+        if (!tag.fields.empty()) {
+          pointer = call_realloc(import, 0, 0, 4,
+                                 static_cast<std::uint32_t>(tag.fields.size() * 12));
+          if (pointer == 0)
+            trap("cabi_realloc returned a null nbt compound pointer");
+          for (std::size_t j = 0; j < tag.fields.size(); ++j) {
+            const std::uint32_t entry = pointer + static_cast<std::uint32_t>(j * 12);
+            write_string_pair(import, entry, tag.fields[j].first);
+            write_u32(entry + 8, tag.fields[j].second);
+          }
+          charge_host_bytes(tag.fields.size() * 12);
+        }
+        write_u32(base + 8, pointer);
+        write_u32(base + 12, static_cast<std::uint32_t>(tag.fields.size()));
+        break;
+      }
+      case 10: {
+        std::uint32_t pointer = 0;
+        if (!tag.ints.empty()) {
+          pointer = call_realloc(import, 0, 0, 4,
+                                 static_cast<std::uint32_t>(tag.ints.size() * 4));
+          if (pointer == 0)
+            trap("cabi_realloc returned a null nbt int-array pointer");
+          for (std::size_t j = 0; j < tag.ints.size(); ++j)
+            write_u32(pointer + static_cast<std::uint32_t>(j * 4),
+                      static_cast<std::uint32_t>(tag.ints[j]));
+          charge_host_bytes(tag.ints.size() * 4);
+        }
+        write_u32(base + 8, pointer);
+        write_u32(base + 12, static_cast<std::uint32_t>(tag.ints.size()));
+        break;
+      }
+      case 11: {
+        std::uint32_t pointer = 0;
+        if (!tag.longs.empty()) {
+          pointer = call_realloc(import, 0, 0, 8,
+                                 static_cast<std::uint32_t>(tag.longs.size() * 8));
+          if (pointer == 0)
+            trap("cabi_realloc returned a null nbt long-array pointer");
+          for (std::size_t j = 0; j < tag.longs.size(); ++j)
+            write_u64(pointer + static_cast<std::uint32_t>(j * 8),
+                      static_cast<std::uint64_t>(tag.longs[j]));
+          charge_host_bytes(tag.longs.size() * 8);
+        }
+        write_u32(base + 8, pointer);
+        write_u32(base + 12, static_cast<std::uint32_t>(tag.longs.size()));
+        break;
+      }
+      default:
+        trap("an nbt-tree tag has an unknown variant");
+      }
+    }
+    return output;
+  }
+
+  void write_f64(std::uint32_t target, double value) {
+    std::uint64_t bits = 0;
+    static_assert(sizeof(bits) == sizeof(value));
+    std::memcpy(&bits, &value, sizeof(bits));
+    write_u64(target, bits);
+  }
+
+  void write_option_bool(std::uint32_t target, const std::optional<bool>& value) {
+    std::uint8_t* option = memory_at(target, 2);
+    option[0] = value ? 1 : 0;
+    option[1] = value && *value ? 1 : 0;
+  }
+
+  std::uint32_t allocate_string_record(const HostImport& import, std::string_view key,
+                                       std::string_view value) {
+    const std::uint32_t area = call_realloc(import, 0, 0, 4, 16);
+    if (area == 0)
+      trap("cabi_realloc returned a null record return area");
+    write_string_pair(import, area, key);
+    write_string_pair(import, area + 8, value);
+    return area;
+  }
+
+  void write_u16(std::uint32_t target, std::uint16_t value) {
+    std::uint8_t* out = memory_at(target, 2);
+    out[0] = static_cast<std::uint8_t>(value & 0xff);
+    out[1] = static_cast<std::uint8_t>((value >> 8) & 0xff);
+  }
+
+  void write_u32(std::uint32_t target, std::uint32_t value) {
+    std::uint8_t* out = memory_at(target, 4);
+    for (unsigned int i = 0; i < 4; ++i)
+      out[i] = static_cast<std::uint8_t>((value >> (8 * i)) & 0xff);
+  }
+
+  void write_u64(std::uint32_t target, std::uint64_t value) {
+    std::uint8_t* out = memory_at(target, 8);
+    for (unsigned int i = 0; i < 8; ++i)
+      out[i] = static_cast<std::uint8_t>((value >> (8 * i)) & 0xff);
+  }
+
+  void write_f32(std::uint32_t target, float value) {
+    std::uint32_t bits = 0;
+    static_assert(sizeof(bits) == sizeof(value));
+    std::memcpy(&bits, &value, sizeof(bits));
+    write_u32(target, bits);
+  }
+
+  // The canonical layout of Pumpkin v0.2's `block` record: 56 bytes, aligned
+  // to 4. The name and the state-id array are allocations; the optional
+  // `flammable` record is inline at byte 51 (discriminant at 51, spread at 52,
+  // burn at 53, with the last two bytes padding the record to 56).
+  std::uint32_t allocate_block(const HostImport& import, const BlockInfo& block) {
+    const std::uint32_t area = call_realloc(import, 0, 0, 4, 56);
+    if (area == 0)
+      trap("cabi_realloc returned a null block return area");
+    std::memset(memory_at(area, 56), 0, 56);
+
+    write_u16(area + 0, block.id);
+    write_string_pair(import, area + 4, block.name);
+    write_f32(area + 12, block.hardness);
+    write_f32(area + 16, block.blast_resistance);
+    memory_at(area + 20, 1)[0] = block.map_color;
+    write_f32(area + 24, block.slipperiness);
+    write_f32(area + 28, block.velocity_multiplier);
+    write_f32(area + 32, block.jump_velocity_multiplier);
+    write_u16(area + 36, block.item_id);
+    write_u16(area + 38, block.default_state_id);
+
+    std::uint32_t array = 0;
+    if (!block.state_ids.empty()) {
+      const std::uint32_t bytes = static_cast<std::uint32_t>(block.state_ids.size() * 2);
+      array = call_realloc(import, 0, 0, 2, bytes);
+      if (array == 0)
+        trap("cabi_realloc returned a null block state-id array");
+      for (std::size_t i = 0; i < block.state_ids.size(); ++i)
+        write_u16(array + static_cast<std::uint32_t>(i * 2), block.state_ids[i]);
+      host_bytes_ += bytes;
+      if (host_bytes_ > limits_.max_host_bytes)
+        budget("host message budget exhausted (" + std::to_string(limits_.max_host_bytes) +
+               " bytes)");
+    }
+    write_u32(area + 40, array);
+    write_u32(area + 44, static_cast<std::uint32_t>(block.state_ids.size()));
+    memory_at(area + 48, 1)[0] = block.is_solid ? 1 : 0;
+    memory_at(area + 49, 1)[0] = block.is_air ? 1 : 0;
+    memory_at(area + 50, 1)[0] = block.is_flammable ? 1 : 0;
+    if (block.has_flammable) {
+      memory_at(area + 51, 1)[0] = 1;
+      memory_at(area + 52, 1)[0] = block.spread_chance;
+      memory_at(area + 53, 1)[0] = block.burn_chance;
+    }
+    return area;
+  }
+
   void call_host(std::uint32_t index) {
     const HostImport& import = module_.imports[index];
     const FuncType& type = module_.types[import.type_index];
-    std::uint32_t arguments[4] = {};
+    if (import.id == HostId::Stub) {
+      // A compiled component can declare the whole Pumpkin surface without
+      // calling most of it. Unbacked members are still not approximated: the
+      // call traps with the exact import name if the guest reaches it.
+      trap("host import " + import.module + "/" + import.member +
+           " has no Pumpkin semantics in this build");
+    }
+    std::uint32_t arguments[8] = {};
+    std::uint64_t argument_bits[8] = {};
     const std::size_t count = type.params.size();
-    if (count > 4)
+    if (count > 8)
       trap("a host import has more parameters than the ABI allows");
-    for (std::size_t i = count; i > 0; --i)
-      arguments[i - 1] = as_u32(pop());
+    for (std::size_t i = count; i > 0; --i) {
+      const Value value = pop();
+      argument_bits[i - 1] = value.bits;
+      arguments[i - 1] = as_u32(value);
+    }
+
+    if (import.async_lower) {
+      const std::uint32_t task = next_async_task_++;
+      execute_async_host(import, arguments, count);
+      async_tasks_[task] = true;
+      push_i32((task << 4) | 1);
+      return;
+    }
 
     switch (import.id) {
     case HostId::Log: {
@@ -1577,6 +3678,297 @@ private:
       record(&report_->log, "log: ", text);
       record_host_call("log_level", level);
       host_.log_level(level, text);
+      return;
+    }
+    case HostId::LogTracing: {
+      const std::string event = host_string(arguments[0], arguments[1]);
+      std::string hex;
+      hex.reserve(event.size() * 3);
+      char byte[4];
+      for (unsigned char value : event) {
+        std::snprintf(byte, sizeof(byte), "%02x", value);
+        if (!hex.empty())
+          hex.push_back(' ');
+        hex += byte;
+      }
+      record(&report_->log, "trace: ", hex);
+      record_host_call("log_tracing", static_cast<std::int64_t>(event.size()));
+      host_.log_tracing(event);
+      return;
+    }
+    case HostId::PlayerChat: {
+      const std::string text = host_string(arguments[0], arguments[1]);
+      record(&report_->messages, "", text);
+      record_host_call("player_chat", static_cast<std::int64_t>(text.size()));
+      host_.player_chat(text);
+      return;
+    }
+    case HostId::PumpkinPlayerGetName: {
+      // The handle was issued by `server.get-player-by-name`, so its canonical
+      // name is the host's own registry spelling, not a guest-supplied string.
+      if (!valid_resource(arguments[0], ResourceKind::Player))
+        trap("player.get-name used an invalid player handle " +
+             std::to_string(arguments[0]));
+      const auto player = player_names_.find(arguments[0]);
+      if (player == player_names_.end())
+        trap("player.get-name used a stale player handle " +
+             std::to_string(arguments[0]));
+      write_string_pair(import, arguments[1], player->second);
+      record_host_call("player_get_name",
+                       static_cast<std::int64_t>(player->second.size()));
+      return;
+    }
+    case HostId::PumpkinPlayerGetPosition: {
+      if (!valid_resource(arguments[0], ResourceKind::Player))
+        trap("player.get-position used an invalid player handle " +
+             std::to_string(arguments[0]));
+      const auto player = player_names_.find(arguments[0]);
+      if (player == player_names_.end())
+        trap("player.get-position used a stale player handle " +
+             std::to_string(arguments[0]));
+      PlayerPose pose;
+      if (!host_.player_pose(player->second, &pose))
+        trap("player.get-position has no live pose for " + player->second);
+      memory_at(arguments[1], 24);
+      write_f64(arguments[1], pose.x);
+      write_f64(arguments[1] + 8, pose.y);
+      write_f64(arguments[1] + 16, pose.z);
+      record_host_call("player_get_position_x", static_cast<std::int64_t>(pose.x));
+      record_host_call("player_get_position_y", static_cast<std::int64_t>(pose.y));
+      record_host_call("player_get_position_z", static_cast<std::int64_t>(pose.z));
+      return;
+    }
+    case HostId::PumpkinPlayerGetYaw: {
+      if (!valid_resource(arguments[0], ResourceKind::Player))
+        trap("player.get-yaw used an invalid player handle " +
+             std::to_string(arguments[0]));
+      const auto player = player_names_.find(arguments[0]);
+      if (player == player_names_.end())
+        trap("player.get-yaw used a stale player handle " +
+             std::to_string(arguments[0]));
+      PlayerPose pose;
+      if (!host_.player_pose(player->second, &pose))
+        trap("player.get-yaw has no live pose for " + player->second);
+      push(make_f32(pose.yaw));
+      record_host_call("player_get_yaw", static_cast<std::int64_t>(pose.yaw));
+      return;
+    }
+    case HostId::PumpkinPlayerGetPitch: {
+      if (!valid_resource(arguments[0], ResourceKind::Player))
+        trap("player.get-pitch used an invalid player handle " +
+             std::to_string(arguments[0]));
+      const auto player = player_names_.find(arguments[0]);
+      if (player == player_names_.end())
+        trap("player.get-pitch used a stale player handle " +
+             std::to_string(arguments[0]));
+      PlayerPose pose;
+      if (!host_.player_pose(player->second, &pose))
+        trap("player.get-pitch has no live pose for " + player->second);
+      push(make_f32(pose.pitch));
+      record_host_call("player_get_pitch", static_cast<std::int64_t>(pose.pitch));
+      return;
+    }
+    case HostId::PumpkinPlayerChat: {
+      // Resource methods carry an implicit self handle before the message.
+      // A chat is a delivery to a concrete player, so the handle must be live
+      // and was issued by `server.get-player-by-name`; there is no guest-side
+      // handle that can be fabricated to reach this path.
+      if (!valid_resource(arguments[0], ResourceKind::Player))
+        trap("player.chat used an invalid player handle " + std::to_string(arguments[0]));
+      const auto player = player_names_.find(arguments[0]);
+      if (player == player_names_.end())
+        trap("player.chat used a stale player handle " + std::to_string(arguments[0]));
+      const std::string text = host_string(arguments[1], arguments[2]);
+      record(&report_->messages, "", text);
+      record_host_call("player_chat", static_cast<std::int64_t>(text.size()));
+      host_.player_chat(text);
+      return;
+    }
+    case HostId::PumpkinPlayerSendSystemMessage: {
+      if (!valid_resource(arguments[0], ResourceKind::Player))
+        trap("player.send-system-message used an invalid player handle " +
+             std::to_string(arguments[0]));
+      if (!valid_resource(arguments[1], ResourceKind::Text))
+        trap("player.send-system-message used an invalid text handle " +
+             std::to_string(arguments[1]));
+      const auto player = player_names_.find(arguments[0]);
+      const auto text = text_values_.find(arguments[1]);
+      if (player == player_names_.end() || text == text_values_.end())
+        trap("player.send-system-message used a stale player or text handle");
+      const bool overlay = arguments[2] != 0;
+      record(&report_->messages, "", text->second.plain());
+      record_host_call("player_send_system_message",
+                       static_cast<std::int64_t>(text->second.plain().size()));
+      record_host_call("player_send_system_message_overlay", overlay ? 1 : 0);
+      host_.send_system_message(player->second, text->second, overlay);
+      return;
+    }
+    case HostId::PumpkinServerBroadcast: {
+      if (!valid_resource(arguments[0], ResourceKind::Server))
+        trap("server.broadcast used an invalid server handle " +
+             std::to_string(arguments[0]));
+      const std::string text = host_string(arguments[1], arguments[2]);
+      record(&report_->messages, "", text);
+      const std::int32_t sent = host_.broadcast(text);
+      record_host_call("broadcast", sent);
+      return;
+    }
+    case HostId::PumpkinServerPlayer: {
+      if (!valid_resource(arguments[0], ResourceKind::Server))
+        trap("server.get-player-by-name used an invalid server handle");
+      const std::string name = host_string(arguments[1], arguments[2]);
+      std::uint8_t* area = memory_at(arguments[3], 8);
+      std::memset(area, 0, 8);
+      std::string canonical;
+      if (host_.find_player(name, &canonical)) {
+        area[0] = 1;
+        const std::uint32_t handle = new_player(std::move(canonical));
+        std::memcpy(area + 4, &handle, sizeof(handle));
+      }
+      record_host_call("server_player_by_name", static_cast<std::int64_t>(name.size()));
+      return;
+    }
+    case HostId::PumpkinTextText: {
+      const std::string text = host_string(arguments[0], arguments[1]);
+      record_host_call("text_text", static_cast<std::int64_t>(text.size()));
+      TextComponent component;
+      component.text = text;
+      push_i32(new_text(std::move(component)));
+      return;
+    }
+    case HostId::PumpkinTextAddText: {
+      TextComponent& parent = text_at(arguments[0], "text-component.add-text");
+      const std::string text = host_string(arguments[1], arguments[2]);
+      TextComponent child;
+      child.text = text;
+      parent.children.push_back(std::move(child));
+      record_host_call("text_add_text", static_cast<std::int64_t>(text.size()));
+      return;
+    }
+    case HostId::PumpkinTextAddChild: {
+      TextComponent& parent = text_at(arguments[0], "text-component.add-child");
+      const TextComponent& child = text_at(arguments[1], "text-component.add-child");
+      parent.children.push_back(child);
+      record_host_call("text_add_child", static_cast<std::int64_t>(child.plain().size()));
+      return;
+    }
+    case HostId::PumpkinTextColorNamed: {
+      static constexpr const char* kNames[] = {
+          "black",       "dark_blue", "dark_green", "dark_aqua", "dark_red",
+          "dark_purple", "gold",      "gray",       "dark_gray", "blue",
+          "green",       "aqua",      "red",        "light_purple", "yellow",
+          "white",
+      };
+      if (arguments[1] >= 16)
+        trap("text-component.color-named used an unknown named-color value");
+      text_at(arguments[0], "text-component.color-named").color = kNames[arguments[1]];
+      record_host_call("text_color_named", static_cast<std::int64_t>(arguments[1]));
+      return;
+    }
+    case HostId::PumpkinTextColorRgb: {
+      char color[8];
+      std::snprintf(color, sizeof(color), "#%02x%02x%02x", arguments[1] & 0xff,
+                    arguments[2] & 0xff, arguments[3] & 0xff);
+      text_at(arguments[0], "text-component.color-rgb").color = color;
+      record_host_call("text_color_rgb", static_cast<std::int64_t>(arguments[1]));
+      return;
+    }
+    case HostId::PumpkinTextBold:
+    case HostId::PumpkinTextItalic:
+    case HostId::PumpkinTextUnderlined:
+    case HostId::PumpkinTextStrikethrough:
+    case HostId::PumpkinTextObfuscated: {
+      const char* member = import.name.c_str();
+      TextComponent& text = text_at(arguments[0], member);
+      const bool value = arguments[1] != 0;
+      const char* call = "text_bold";
+      switch (import.id) {
+      case HostId::PumpkinTextBold:
+        text.has_bold = true;
+        text.bold = value;
+        break;
+      case HostId::PumpkinTextItalic:
+        text.has_italic = true;
+        text.italic = value;
+        call = "text_italic";
+        break;
+      case HostId::PumpkinTextUnderlined:
+        text.has_underlined = true;
+        text.underlined = value;
+        call = "text_underlined";
+        break;
+      case HostId::PumpkinTextStrikethrough:
+        text.has_strikethrough = true;
+        text.strikethrough = value;
+        call = "text_strikethrough";
+        break;
+      default:
+        text.has_obfuscated = true;
+        text.obfuscated = value;
+        call = "text_obfuscated";
+        break;
+      }
+      record_host_call(call, value ? 1 : 0);
+      return;
+    }
+    case HostId::PumpkinTextInsertion:
+    case HostId::PumpkinTextFont: {
+      const std::string value = host_string(arguments[1], arguments[2]);
+      TextComponent& text = text_at(arguments[0], import.name.c_str());
+      const bool font = import.id == HostId::PumpkinTextFont;
+      if (font)
+        text.font = value;
+      else
+        text.insertion = value;
+      record_host_call(font ? "text_font" : "text_insertion",
+                       static_cast<std::int64_t>(value.size()));
+      return;
+    }
+    case HostId::PumpkinTextClickOpenUrl:
+    case HostId::PumpkinTextClickOpenFile:
+    case HostId::PumpkinTextClickRunCommand:
+    case HostId::PumpkinTextClickSuggestCommand:
+    case HostId::PumpkinTextClickCopyToClipboard: {
+      const std::string value = host_string(arguments[1], arguments[2]);
+      TextComponent& text = text_at(arguments[0], import.name.c_str());
+      const char* call = "text_click_open_url";
+      switch (import.id) {
+      case HostId::PumpkinTextClickOpenUrl:
+        text.click_action = "open_url";
+        break;
+      case HostId::PumpkinTextClickOpenFile:
+        text.click_action = "open_file";
+        call = "text_click_open_file";
+        break;
+      case HostId::PumpkinTextClickRunCommand:
+        text.click_action = "run_command";
+        call = "text_click_run_command";
+        break;
+      case HostId::PumpkinTextClickSuggestCommand:
+        text.click_action = "suggest_command";
+        call = "text_click_suggest_command";
+        break;
+      default:
+        text.click_action = "copy_to_clipboard";
+        call = "text_click_copy_to_clipboard";
+        break;
+      }
+      text.click_value = value;
+      record_host_call(call, static_cast<std::int64_t>(value.size()));
+      return;
+    }
+    case HostId::PumpkinTextClickChangePage: {
+      TextComponent& text = text_at(arguments[0], "text-component.click-change-page");
+      text.click_action = "change_page";
+      text.click_value = std::to_string(arguments[1]);
+      record_host_call("text_click_change_page", static_cast<std::int64_t>(arguments[1]));
+      return;
+    }
+    case HostId::PumpkinTextHoverShowText: {
+      TextComponent& text = text_at(arguments[0], "text-component.hover-show-text");
+      const TextComponent& hover = text_at(arguments[1], "text-component.hover-show-text");
+      text.hover_text = std::make_shared<TextComponent>(hover);
+      record_host_call("text_hover_show_text", static_cast<std::int64_t>(hover.plain().size()));
       return;
     }
     case HostId::Reply:
@@ -1598,41 +3990,231 @@ private:
       host_.log_level(level, text);
       return;
     }
+    case HostId::PumpkinContextServer: {
+      if (!valid_resource(arguments[0], ResourceKind::Context))
+        trap("context.get-server used an invalid context handle " +
+             std::to_string(arguments[0]));
+      push_i32(new_server());
+      return;
+    }
+    case HostId::PumpkinContextRegisterEvent: {
+      if (!valid_resource(arguments[0], ResourceKind::Context))
+        trap("context.register-event used an invalid context handle " +
+             std::to_string(arguments[0]));
+      // handler-id, event-type, priority, blocking. The registration is real:
+      // the tick dispatcher consults it before calling handle-event.
+      event_handlers_[arguments[2]] = arguments[1];
+      record_host_call("register_event", static_cast<std::int64_t>(arguments[1]));
+      return;
+    }
+    case HostId::PumpkinServerWorld: {
+      // `server.get-world-by-name`: arguments are the server handle, the
+      // name's (pointer, length) pair, and the guest's 8-byte return area.
+      // The host owns the world identity; the guest only sees a typed handle.
+      if (!valid_resource(arguments[0], ResourceKind::Server))
+        trap("server.get-world-by-name used an invalid server handle");
+      const std::string name = host_string(arguments[1], arguments[2]);
+      std::uint8_t* area = memory_at(arguments[3], 8);
+      std::memset(area, 0, 8);
+      if (host_.has_world(name)) {
+        area[0] = 1;
+        const std::uint32_t handle = new_world();
+        std::memcpy(area + 4, &handle, sizeof(handle));
+      }
+      record_host_call("server_world_by_name", static_cast<std::int64_t>(name.size()));
+      return;
+    }
+    case HostId::PumpkinWorldGetBlock: {
+      // `world.get-block-state-id`: the leading i32 is the world handle, the
+      // three coordinates follow it.
+      if (!valid_resource(arguments[0], ResourceKind::World))
+        trap("world.get-block-state-id used an invalid world handle");
+      const std::int32_t x = static_cast<std::int32_t>(arguments[1]);
+      const std::int32_t y = static_cast<std::int32_t>(arguments[2]);
+      const std::int32_t z = static_cast<std::int32_t>(arguments[3]);
+      const std::int32_t value = host_.world_get_block(x, y, z);
+      record_host_call("world_get_block", value);
+      record_host_position("world_get_block_at", x, y, z);
+      push_i32(static_cast<std::uint32_t>(value));
+      return;
+    }
     case HostId::PlayerCount: {
+      if (count == 1 && !valid_resource(arguments[0], ResourceKind::Server))
+        trap("server.get-player-count used an invalid server handle");
       const std::int32_t value = host_.player_count();
       record_host_call("player_count", value);
       push_i32(static_cast<std::uint32_t>(value));
       return;
     }
-    case HostId::WorldGetBlock:
-      push_i32(static_cast<std::uint32_t>(host_.world_get_block(
-          static_cast<std::int32_t>(arguments[0]), static_cast<std::int32_t>(arguments[1]),
-          static_cast<std::int32_t>(arguments[2]))));
+    case HostId::WorldGetBlock: {
+      const std::int32_t x = static_cast<std::int32_t>(arguments[0]);
+      const std::int32_t y = static_cast<std::int32_t>(arguments[1]);
+      const std::int32_t z = static_cast<std::int32_t>(arguments[2]);
+      const std::int32_t value = host_.world_get_block(x, y, z);
+      record_host_call("world_get_block", value);
+      record_host_position("world_get_block_at", x, y, z);
+      push_i32(static_cast<std::uint32_t>(value));
       return;
+    }
+    case HostId::PumpkinServerHasWorld: {
+      if (!valid_resource(arguments[0], ResourceKind::Server))
+        trap("server.has-world used an invalid server handle");
+      const std::string name = host_string(arguments[1], arguments[2]);
+      const bool found = host_.has_world(name);
+      record_host_call("server_has_world", found ? 1 : 0);
+      push_i32(found ? 1u : 0u);
+      return;
+    }
+    case HostId::PumpkinServerMaxPlayers:
+    case HostId::PumpkinServerViewDistance:
+    case HostId::PumpkinServerSimulationDistance:
+    case HostId::PumpkinServerDefaultGamemode:
+    case HostId::PumpkinServerDifficulty:
+    case HostId::PumpkinServerOnlineMode:
+    case HostId::PumpkinServerWhitelistEnabled: {
+      if (!valid_resource(arguments[0], ResourceKind::Server))
+        trap("a server setting was read through an invalid server handle");
+      const char* call = "server_max_players";
+      std::int32_t value = 0;
+      switch (import.id) {
+      case HostId::PumpkinServerMaxPlayers:
+        value = host_.server_max_players();
+        break;
+      case HostId::PumpkinServerViewDistance:
+        value = host_.server_view_distance();
+        call = "server_view_distance";
+        break;
+      case HostId::PumpkinServerSimulationDistance:
+        value = host_.server_simulation_distance();
+        call = "server_simulation_distance";
+        break;
+      case HostId::PumpkinServerDefaultGamemode:
+        value = host_.server_default_gamemode();
+        call = "server_default_gamemode";
+        break;
+      case HostId::PumpkinServerDifficulty:
+        value = host_.server_difficulty();
+        call = "server_difficulty";
+        break;
+      case HostId::PumpkinServerOnlineMode:
+        value = host_.server_online_mode() ? 1 : 0;
+        call = "server_online_mode";
+        break;
+      case HostId::PumpkinServerWhitelistEnabled:
+        value = host_.server_whitelist_enabled() ? 1 : 0;
+        call = "server_whitelist_enabled";
+        break;
+      default:
+        break;
+      }
+      record_host_call(call, value);
+      push_i32(static_cast<std::uint32_t>(value));
+      return;
+    }
+    case HostId::WorldGetBlockId: {
+      // `world.get-block-id`: the leading i32 is the world handle, then the
+      // three coordinates, matching `get-block-state-id`'s resource layout.
+      if (!valid_resource(arguments[0], ResourceKind::World))
+        trap("world.get-block-id used an invalid world handle");
+      const std::int32_t x = static_cast<std::int32_t>(arguments[1]);
+      const std::int32_t y = static_cast<std::int32_t>(arguments[2]);
+      const std::int32_t z = static_cast<std::int32_t>(arguments[3]);
+      BlockInfo block;
+      if (!host_.world_get_block_info(x, y, z, &block))
+        block = BlockInfo{};
+      record_host_call("world_get_block_id", block.id);
+      record_host_position("world_get_block_id_at", x, y, z);
+      push_i32(block.id);
+      return;
+    }
+    case HostId::WorldSetTime: {
+      if (!valid_resource(arguments[0], ResourceKind::World))
+        trap("world.set-time-of-day used an invalid world handle");
+      const std::int64_t ticks = static_cast<std::int64_t>(argument_bits[1]);
+      const bool applied = host_.world_set_time(ticks);
+      record_host_call("world_set_time", applied ? 1 : 0);
+      push_i32(applied ? 1u : 0u);
+      return;
+    }
+    case HostId::WorldGetBlockInfo: {
+      BlockInfo block;
+      if (!host_.world_get_block_info(static_cast<std::int32_t>(arguments[0]),
+                                     static_cast<std::int32_t>(arguments[1]),
+                                     static_cast<std::int32_t>(arguments[2]), &block)) {
+        // A host without a block registry can still carry the result shape: the
+        // position's state is air, so the record names air and carries air's
+        // single state id rather than a fabricated definition.
+        block = BlockInfo{};
+        block.name = "minecraft:air";
+        block.state_ids = {0};
+        block.is_solid = false;
+        block.is_air = true;
+      }
+      const std::uint32_t area = allocate_block(import, block);
+      record_host_call("world_get_block_info", block.id);
+      push_i32(area);
+      return;
+    }
     case HostId::WorldSetBlock:
       push_i32(static_cast<std::uint32_t>(host_.world_set_block(
           static_cast<std::int32_t>(arguments[0]), static_cast<std::int32_t>(arguments[1]),
           static_cast<std::int32_t>(arguments[2]), static_cast<std::int32_t>(arguments[3]))));
       return;
+    case HostId::PumpkinWorldSetBlock: {
+      const std::int32_t x = static_cast<std::int32_t>(arguments[0]);
+      const std::int32_t y = static_cast<std::int32_t>(arguments[1]);
+      const std::int32_t z = static_cast<std::int32_t>(arguments[2]);
+      const std::uint8_t* block = memory_at(arguments[3], 56);
+      const std::uint16_t state = static_cast<std::uint16_t>(block[38] | (block[39] << 8));
+      const std::int32_t result = host_.world_set_block(x, y, z, state);
+      record_host_call("world_set_block", result);
+      return;
+    }
+    case HostId::PumpkinWorldSetBlockAsync:
+      trap("the async world.set-block lower reached the synchronous host path");
+    case HostId::PumpkinWorldSetBlockSpill: {
+      // The compiler's async lower spills the method's parameter tuple behind
+      // one in-pointer: self at 0, block-pos at 4, block at 16, flags at 72.
+      const std::uint8_t* area = memory_at(arguments[0], 76);
+      const std::int32_t x = static_cast<std::int32_t>(area[4] | (area[5] << 8) |
+                                                       (area[6] << 16) | (area[7] << 24));
+      const std::int32_t y = static_cast<std::int32_t>(area[8] | (area[9] << 8) |
+                                                       (area[10] << 16) | (area[11] << 24));
+      const std::int32_t z = static_cast<std::int32_t>(area[12] | (area[13] << 8) |
+                                                       (area[14] << 16) | (area[15] << 24));
+      const std::uint16_t state = static_cast<std::uint16_t>(area[16 + 38] |
+                                                             (area[16 + 39] << 8));
+      const std::int32_t result = host_.world_set_block(x, y, z, state);
+      record_host_call("world_set_block", result);
+      return;
+    }
     case HostId::WorldTime: {
+      if (count == 1 && !valid_resource(arguments[0], ResourceKind::World))
+        trap("world.get-time-of-day used an invalid world handle");
       const std::int64_t value = host_.world_time();
       record_host_call("world_time", value);
       push(make_i64(static_cast<std::uint64_t>(value)));
       return;
     }
     case HostId::WorldWeather: {
+      if (count == 1 && !valid_resource(arguments[0], ResourceKind::World))
+        trap("world weather used an invalid world handle");
       const std::int32_t value = host_.world_weather();
       record_host_call("world_weather", value);
       push_i32(static_cast<std::uint32_t>(value));
       return;
     }
     case HostId::WorldIsRaining: {
+      if (count == 1 && !valid_resource(arguments[0], ResourceKind::World))
+        trap("world.is-raining used an invalid world handle");
       const bool value = host_.world_weather() != 0;
       record_host_call("world_is_raining", value ? 1 : 0);
       push_i32(value ? 1u : 0u);
       return;
     }
     case HostId::WorldIsThundering: {
+      if (count == 1 && !valid_resource(arguments[0], ResourceKind::World))
+        trap("world.is-thundering used an invalid world handle");
       const bool value = host_.world_weather() == 2;
       record_host_call("world_is_thundering", value ? 1 : 0);
       push_i32(value ? 1u : 0u);
@@ -1667,11 +4249,562 @@ private:
       push_i32(static_cast<std::uint32_t>(value.size()));
       return;
     }
+    case HostId::ConfigGetString: {
+      const std::string key = host_string(arguments[0], arguments[1]);
+      std::string value;
+      if (host_.config_get(key, &value) < 0)
+        value.clear();
+      const std::uint32_t area = allocate_string(import, value);
+      record_host_call("config_get_string", static_cast<std::int64_t>(value.size()));
+      push_i32(area);
+      return;
+    }
+    case HostId::ConfigPair: {
+      const std::string key = host_string(arguments[0], arguments[1]);
+      std::string stored_key;
+      std::string value;
+      if (host_.config_pair(key, &stored_key, &value) < 0)
+        value.clear();
+      const std::uint32_t area = allocate_string_record(import, stored_key, value);
+      record_host_call("config_pair", static_cast<std::int64_t>(value.size()));
+      push_i32(area);
+      return;
+    }
+    case HostId::ConfigKeys: {
+      std::vector<std::string> keys;
+      if (host_.config_keys(&keys) < 0)
+        keys.clear();
+      const std::uint32_t area = allocate_string_list(import, keys);
+      record_host_call("config_keys", static_cast<std::int64_t>(keys.size()));
+      push_i32(area);
+      return;
+    }
     case HostId::ConfigSet: {
       const std::string key = host_string(arguments[0], arguments[1]);
       const std::string value = host_string(arguments[2], arguments[3]);
       push_i32(static_cast<std::uint32_t>(host_.config_set(key, value)));
       return;
+    }
+    case HostId::SchedulerScheduleDelayed: {
+      const std::uint32_t task =
+          schedule_task(arguments[0], argument_bits[1], 0, false);
+      record_host_call("scheduler_schedule_delayed", task);
+      push_i32(task);
+      return;
+    }
+    case HostId::SchedulerScheduleRepeating: {
+      const std::uint32_t task =
+          schedule_task(arguments[0], argument_bits[1], argument_bits[2], true);
+      record_host_call("scheduler_schedule_repeating", task);
+      push_i32(task);
+      return;
+    }
+    case HostId::SchedulerCancel:
+      cancel_task(arguments[0]);
+      record_host_call("scheduler_cancel", arguments[0]);
+      return;
+    case HostId::UuidGenerate: {
+      const UuidValue id = uuid_generate_value();
+      std::uint8_t* area = memory_at(arguments[0], 16);
+      std::memset(area, 0, 16);
+      write_u64(arguments[0], id.high);
+      write_u64(arguments[0] + 8, id.low);
+      record_host_call("uuid_generate", 1);
+      return;
+    }
+    case HostId::UuidParse: {
+      const std::string text = host_string(arguments[0], arguments[1]);
+      std::uint8_t* area = memory_at(arguments[2], 24);
+      std::memset(area, 0, 24);
+      UuidValue id;
+      const bool parsed = uuid_parse_text(text, &id);
+      if (parsed) {
+        area[0] = 1;
+        write_u64(arguments[2] + 8, id.high);
+        write_u64(arguments[2] + 16, id.low);
+      }
+      record_host_call("uuid_parse", parsed ? 1 : 0);
+      return;
+    }
+    case HostId::UuidToString: {
+      const UuidValue id{argument_bits[0], argument_bits[1]};
+      const std::string text = uuid_format(id);
+      write_string_pair(import, arguments[2], text);
+      record_host_call("uuid_to_string", static_cast<std::int64_t>(text.size()));
+      return;
+    }
+    case HostId::I18nTranslate: {
+      const std::string key = host_string(arguments[0], arguments[1]);
+      const std::int32_t locale = static_cast<std::int32_t>(arguments[2]);
+      const std::string* found = nullptr;
+      const auto exact = translations_.find(locale);
+      if (exact != translations_.end()) {
+        const auto entry = exact->second.find(key);
+        if (entry != exact->second.end())
+          found = &entry->second;
+      }
+      if (found == nullptr && locale != kEnglishLocale) {
+        const auto english = translations_.find(kEnglishLocale);
+        if (english != translations_.end()) {
+          const auto entry = english->second.find(key);
+          if (entry != english->second.end())
+            found = &entry->second;
+        }
+      }
+      const std::string translated = found != nullptr ? *found : key;
+      write_string_pair(import, arguments[3], translated);
+      record_host_call("i18n_translate", static_cast<std::int64_t>(translated.size()));
+      return;
+    }
+    case HostId::I18nLoadTranslations: {
+      const std::string ns = host_string(arguments[0], arguments[1]);
+      const std::string json = host_string(arguments[2], arguments[3]);
+      const std::int32_t locale = static_cast<std::int32_t>(arguments[4]);
+      std::map<std::string, std::string> parsed;
+      if (!parse_flat_json(json, &parsed))
+        trap("i18n.load-translations received malformed flat JSON");
+      auto& target = translations_[locale];
+      for (const auto& entry : parsed) {
+        target[entry.first] = entry.second;
+        if (!ns.empty())
+          target[ns + ":" + entry.first] = entry.second;
+      }
+      record_host_call("i18n_load_translations", static_cast<std::int64_t>(parsed.size()));
+      return;
+    }
+    case HostId::ItemStackNew: {
+      const std::string key = host_string(arguments[0], arguments[1]);
+      const std::int32_t max_count = host_.item_max_count(key);
+      if (max_count <= 0)
+        trap("item-stack constructor used an unknown item registry key " + key);
+      const std::uint8_t count = static_cast<std::uint8_t>(arguments[2] & 0xff);
+      const std::uint8_t clamped = static_cast<std::uint8_t>(
+          std::min<std::uint32_t>(count, static_cast<std::uint32_t>(max_count)));
+      ItemStackValue item;
+      item.registry_key = key;
+      item.count = clamped;
+      item.max_count = max_count;
+      item.max_damage = host_.item_max_damage(key);
+      item.damageable = host_.item_damageable(key);
+      const std::uint32_t handle = new_item(std::move(item));
+      record_host_call("item_stack_new", clamped);
+      push_i32(handle);
+      return;
+    }
+    case HostId::ItemStackGetRegistryKey: {
+      const ItemStackValue& item = item_at(arguments[0], "item-stack.get-registry-key");
+      write_string_pair(import, arguments[1], item.registry_key);
+      record_host_call("item_stack_get_registry_key",
+                       static_cast<std::int64_t>(item.registry_key.size()));
+      return;
+    }
+    case HostId::ItemStackGetCount: {
+      const ItemStackValue& item = item_at(arguments[0], "item-stack.get-count");
+      record_host_call("item_stack_get_count", item.count);
+      push_i32(item.count);
+      return;
+    }
+    case HostId::ItemStackSetCount: {
+      ItemStackValue& item = item_at(arguments[0], "item-stack.set-count");
+      item.count = static_cast<std::uint8_t>(
+          std::min<std::uint32_t>(arguments[1] & 0xff, static_cast<std::uint32_t>(item.max_count)));
+      record_host_call("item_stack_set_count", item.count);
+      return;
+    }
+    case HostId::ItemStackGetMaxCount: {
+      const ItemStackValue& item = item_at(arguments[0], "item-stack.get-max-count");
+      record_host_call("item_stack_get_max_count", item.max_count);
+      push_i32(static_cast<std::uint32_t>(item.max_count));
+      return;
+    }
+    case HostId::ItemStackClone: {
+      const ItemStackValue& item = item_at(arguments[0], "item-stack.clone");
+      ItemStackValue copy = item;
+      const std::uint32_t handle = new_item(std::move(copy));
+      record_host_call("item_stack_clone", item.count);
+      push_i32(handle);
+      return;
+    }
+    case HostId::ItemStackWithCount: {
+      const ItemStackValue& item = item_at(arguments[0], "item-stack.with-count");
+      ItemStackValue copy = item;
+      copy.count = static_cast<std::uint8_t>(
+          std::min<std::uint32_t>(arguments[1] & 0xff, static_cast<std::uint32_t>(item.max_count)));
+      const std::uint8_t copied_count = copy.count;
+      const std::uint32_t handle = new_item(std::move(copy));
+      record_host_call("item_stack_with_count", copied_count);
+      push_i32(handle);
+      return;
+    }
+    case HostId::ItemStackIsSimilar: {
+      const ItemStackValue& left = item_at(arguments[0], "item-stack.is-similar");
+      const ItemStackValue& right = item_at(arguments[1], "item-stack.is-similar");
+      const bool similar = same_item_data(left, right);
+      record_host_call("item_stack_is_similar", similar ? 1 : 0);
+      push_i32(similar ? 1u : 0u);
+      return;
+    }
+    case HostId::ItemStackGetDamage: {
+      const ItemStackValue& item = item_at(arguments[0], "item-stack.get-damage");
+      record_host_call("item_stack_get_damage", item.damage);
+      push_i32(static_cast<std::uint32_t>(item.damage));
+      return;
+    }
+    case HostId::ItemStackSetDamage: {
+      ItemStackValue& item = item_at(arguments[0], "item-stack.set-damage");
+      const std::int32_t value = static_cast<std::int32_t>(arguments[1]);
+      item.damage = item.damageable
+                        ? std::max(0, std::min(value, item.max_damage))
+                        : 0;
+      record_host_call("item_stack_set_damage", item.damage);
+      return;
+    }
+    case HostId::ItemStackGetMaxDamage: {
+      const ItemStackValue& item = item_at(arguments[0], "item-stack.get-max-damage");
+      record_host_call("item_stack_get_max_damage", item.max_damage);
+      push_i32(static_cast<std::uint32_t>(item.max_damage));
+      return;
+    }
+    case HostId::ItemStackIsDamageable: {
+      const ItemStackValue& item = item_at(arguments[0], "item-stack.is-damageable");
+      record_host_call("item_stack_is_damageable", item.damageable ? 1 : 0);
+      push_i32(item.damageable ? 1u : 0u);
+      return;
+    }
+    case HostId::ItemStackIsUnbreakable: {
+      const ItemStackValue& item = item_at(arguments[0], "item-stack.is-unbreakable");
+      record_host_call("item_stack_is_unbreakable", item.unbreakable ? 1 : 0);
+      push_i32(item.unbreakable ? 1u : 0u);
+      return;
+    }
+    case HostId::ItemStackSetUnbreakable: {
+      ItemStackValue& item = item_at(arguments[0], "item-stack.set-unbreakable");
+      item.unbreakable = arguments[1] != 0;
+      record_host_call("item_stack_set_unbreakable", item.unbreakable ? 1 : 0);
+      return;
+    }
+    case HostId::ItemStackGetRepairCost: {
+      const ItemStackValue& item = item_at(arguments[0], "item-stack.get-repair-cost");
+      record_host_call("item_stack_get_repair_cost", item.repair_cost);
+      push_i32(static_cast<std::uint32_t>(item.repair_cost));
+      return;
+    }
+    case HostId::ItemStackSetRepairCost: {
+      ItemStackValue& item = item_at(arguments[0], "item-stack.set-repair-cost");
+      item.repair_cost = static_cast<std::int32_t>(arguments[1]);
+      record_host_call("item_stack_set_repair_cost", item.repair_cost);
+      return;
+    }
+    case HostId::ItemStackGetItemModel: {
+      const ItemStackValue& item = item_at(arguments[0], "item-stack.get-item-model");
+      std::uint8_t* option = memory_at(arguments[1], 12);
+      std::memset(option, 0, 12);
+      if (item.item_model) {
+        option[0] = 1;
+        write_string_pair(import, arguments[1] + 4, *item.item_model);
+      }
+      record_host_call("item_stack_get_item_model", item.item_model ? 1 : 0);
+      return;
+    }
+    case HostId::ItemStackSetItemModel: {
+      ItemStackValue& item = item_at(arguments[0], "item-stack.set-item-model");
+      if (arguments[1] != 0)
+        item.item_model = host_string(arguments[2], arguments[3]);
+      else
+        item.item_model.reset();
+      record_host_call("item_stack_set_item_model", arguments[1] != 0 ? 1 : 0);
+      return;
+    }
+    case HostId::ItemStackGetEnchantmentGlintOverride: {
+      const ItemStackValue& item =
+          item_at(arguments[0], "item-stack.get-enchantment-glint-override");
+      write_option_bool(arguments[1], item.glint_override);
+      record_host_call("item_stack_get_enchantment_glint_override",
+                       item.glint_override ? (*item.glint_override ? 1 : 0) : -1);
+      return;
+    }
+    case HostId::ItemStackSetEnchantmentGlintOverride: {
+      ItemStackValue& item =
+          item_at(arguments[0], "item-stack.set-enchantment-glint-override");
+      if (arguments[1] != 0)
+        item.glint_override = arguments[2] != 0;
+      else
+        item.glint_override.reset();
+      record_host_call("item_stack_set_enchantment_glint_override",
+                       arguments[1] != 0 ? (arguments[2] != 0 ? 1 : 0) : -1);
+      return;
+    }
+    case HostId::ItemStackGetAttributeModifiers: {
+      const ItemStackValue& item =
+          item_at(arguments[0], "item-stack.get-attribute-modifiers");
+      write_attribute_modifier_list(import, arguments[1], item.attribute_modifiers);
+      record_host_call("item_stack_get_attribute_modifiers",
+                       static_cast<std::int64_t>(item.attribute_modifiers.size()));
+      return;
+    }
+    case HostId::ItemStackAddAttributeModifier: {
+      ItemStackValue& item = item_at(arguments[0], "item-stack.add-attribute-modifier");
+      ItemAttributeModifierValue modifier;
+      modifier.attribute = arguments[1];
+      modifier.id = host_string(arguments[2], arguments[3]);
+      std::memcpy(&modifier.amount, &argument_bits[4], sizeof(modifier.amount));
+      modifier.operation = arguments[5];
+      modifier.slot = arguments[6];
+      item.attribute_modifiers.push_back(std::move(modifier));
+      record_host_call("item_stack_add_attribute_modifier",
+                       static_cast<std::int64_t>(item.attribute_modifiers.size()));
+      return;
+    }
+    case HostId::ItemStackRemoveAttributeModifiers: {
+      ItemStackValue& item =
+          item_at(arguments[0], "item-stack.remove-attribute-modifiers");
+      const std::uint32_t attribute = arguments[1];
+      const auto end = std::remove_if(
+          item.attribute_modifiers.begin(), item.attribute_modifiers.end(),
+          [attribute](const ItemAttributeModifierValue& modifier) {
+            return modifier.attribute == attribute;
+          });
+      item.attribute_modifiers.erase(end, item.attribute_modifiers.end());
+      record_host_call("item_stack_remove_attribute_modifiers",
+                       static_cast<std::int64_t>(item.attribute_modifiers.size()));
+      return;
+    }
+    case HostId::ItemStackClearAttributeModifiers: {
+      ItemStackValue& item =
+          item_at(arguments[0], "item-stack.clear-attribute-modifiers");
+      item.attribute_modifiers.clear();
+      record_host_call("item_stack_clear_attribute_modifiers", 0);
+      return;
+    }
+    case HostId::ItemStackSetCustomData: {
+      ItemStackValue& item = item_at(arguments[0], "item-stack.set-custom-data");
+      const std::string namespaced = host_string(arguments[1], arguments[2]);
+      const std::string key = host_string(arguments[3], arguments[4]);
+      item.custom_data[namespaced][key] =
+          read_nbt_tree(arguments[5], arguments[6], arguments[7]);
+      record_host_call("item_stack_set_custom_data", 1);
+      return;
+    }
+    case HostId::ItemStackGetCustomData: {
+      const ItemStackValue& item = item_at(arguments[0], "item-stack.get-custom-data");
+      const std::string namespaced = host_string(arguments[1], arguments[2]);
+      const std::string key = host_string(arguments[3], arguments[4]);
+      const auto namespace_it = item.custom_data.find(namespaced);
+      const nbt::Value* value = nullptr;
+      if (namespace_it != item.custom_data.end()) {
+        const auto found = namespace_it->second.find(key);
+        if (found != namespace_it->second.end())
+          value = &found->second;
+      }
+      write_option_nbt(import, arguments[5], value);
+      record_host_call("item_stack_get_custom_data", value ? 1 : 0);
+      return;
+    }
+    case HostId::ItemStackRemoveCustomData: {
+      ItemStackValue& item = item_at(arguments[0], "item-stack.remove-custom-data");
+      const std::string namespaced = host_string(arguments[1], arguments[2]);
+      const std::string key = host_string(arguments[3], arguments[4]);
+      const auto namespace_it = item.custom_data.find(namespaced);
+      if (namespace_it != item.custom_data.end()) {
+        namespace_it->second.erase(key);
+        if (namespace_it->second.empty())
+          item.custom_data.erase(namespace_it);
+      }
+      record_host_call("item_stack_remove_custom_data", 1);
+      return;
+    }
+    case HostId::ItemStackHasCustomData: {
+      const ItemStackValue& item = item_at(arguments[0], "item-stack.has-custom-data");
+      const std::string namespaced = host_string(arguments[1], arguments[2]);
+      const std::string key = host_string(arguments[3], arguments[4]);
+      const auto namespace_it = item.custom_data.find(namespaced);
+      const bool found = namespace_it != item.custom_data.end() &&
+                         namespace_it->second.find(key) != namespace_it->second.end();
+      record_host_call("item_stack_has_custom_data", found ? 1 : 0);
+      push_i32(found ? 1u : 0u);
+      return;
+    }
+    case HostId::ItemStackGetComponents: {
+      const ItemStackValue& item = item_at(arguments[0], "item-stack.get-components");
+      write_component_list(import, arguments[1], item.components);
+      record_host_call("item_stack_get_components",
+                       static_cast<std::int64_t>(item.components.size()));
+      return;
+    }
+    case HostId::ItemStackSetComponent: {
+      ItemStackValue& item = item_at(arguments[0], "item-stack.set-component");
+      const std::uint32_t pointer = arguments[2];
+      const std::uint32_t length = arguments[3];
+      std::vector<std::uint8_t> bytes;
+      if (length != 0) {
+        const std::uint8_t* source = memory_at(pointer, length);
+        bytes.assign(source, source + length);
+        charge_host_bytes(length);
+      }
+      item.components[arguments[1]] = std::move(bytes);
+      record_host_call("item_stack_set_component", length);
+      return;
+    }
+    case HostId::ItemStackRemoveComponent: {
+      ItemStackValue& item = item_at(arguments[0], "item-stack.remove-component");
+      item.components.erase(arguments[1]);
+      record_host_call("item_stack_remove_component", arguments[1]);
+      return;
+    }
+    case HostId::ItemStackGetEnchantments: {
+      const ItemStackValue& item = item_at(arguments[0], "item-stack.get-enchantments");
+      write_enchantment_list(import, arguments[1], item.enchantments);
+      record_host_call("item_stack_get_enchantments",
+                       static_cast<std::int64_t>(item.enchantments.size()));
+      return;
+    }
+    case HostId::ItemStackAddEnchantment: {
+      ItemStackValue& item = item_at(arguments[0], "item-stack.add-enchantment");
+      const std::uint32_t enchantment = arguments[1];
+      const std::uint32_t level = arguments[2];
+      if (level == 0)
+        item.enchantments.erase(enchantment);
+      else
+        item.enchantments[enchantment] = level;
+      record_host_call("item_stack_add_enchantment", level);
+      return;
+    }
+    case HostId::ItemStackRemoveEnchantment: {
+      ItemStackValue& item = item_at(arguments[0], "item-stack.remove-enchantment");
+      item.enchantments.erase(arguments[1]);
+      record_host_call("item_stack_remove_enchantment", arguments[1]);
+      return;
+    }
+    case HostId::ItemStackGetCustomEnchantments: {
+      const ItemStackValue& item =
+          item_at(arguments[0], "item-stack.get-custom-enchantments");
+      write_custom_enchantment_list(import, arguments[1], item.custom_enchantments);
+      record_host_call("item_stack_get_custom_enchantments",
+                       static_cast<std::int64_t>(item.custom_enchantments.size()));
+      return;
+    }
+    case HostId::ItemStackAddCustomEnchantment: {
+      ItemStackValue& item = item_at(arguments[0], "item-stack.add-custom-enchantment");
+      const std::string id = host_string(arguments[1], arguments[2]);
+      item.custom_enchantments[id] = arguments[3];
+      record_host_call("item_stack_add_custom_enchantment", arguments[3]);
+      return;
+    }
+    case HostId::ItemStackRemoveCustomEnchantment: {
+      ItemStackValue& item = item_at(arguments[0], "item-stack.remove-custom-enchantment");
+      const std::string id = host_string(arguments[1], arguments[2]);
+      item.custom_enchantments.erase(id);
+      record_host_call("item_stack_remove_custom_enchantment",
+                       static_cast<std::int64_t>(id.size()));
+      return;
+    }
+    case HostId::ItemStackGetCustomEnchantmentLevel: {
+      const ItemStackValue& item =
+          item_at(arguments[0], "item-stack.get-custom-enchantment-level");
+      const std::string id = host_string(arguments[1], arguments[2]);
+      const auto found = item.custom_enchantments.find(id);
+      write_option_u32(arguments[3], found == item.custom_enchantments.end()
+                                         ? std::nullopt
+                                         : std::optional<std::uint32_t>(found->second));
+      record_host_call("item_stack_get_custom_enchantment_level",
+                       found == item.custom_enchantments.end() ? -1
+                                                               : static_cast<std::int64_t>(found->second));
+      return;
+    }
+    case HostId::ItemStackHasCustomEnchantment: {
+      const ItemStackValue& item =
+          item_at(arguments[0], "item-stack.has-custom-enchantment");
+      const std::string id = host_string(arguments[1], arguments[2]);
+      const bool found = item.custom_enchantments.find(id) != item.custom_enchantments.end();
+      record_host_call("item_stack_has_custom_enchantment", found ? 1 : 0);
+      push_i32(found ? 1u : 0u);
+      return;
+    }
+    case HostId::ItemStackGetLore: {
+      const ItemStackValue& item = item_at(arguments[0], "item-stack.get-lore");
+      std::vector<std::uint32_t> handles;
+      handles.reserve(item.lore.size());
+      for (const TextComponent& line : item.lore)
+        handles.push_back(new_text(line));
+      write_handle_list(import, arguments[1], handles);
+      record_host_call("item_stack_get_lore", static_cast<std::int64_t>(handles.size()));
+      return;
+    }
+    case HostId::ItemStackSetLore: {
+      ItemStackValue& item = item_at(arguments[0], "item-stack.set-lore");
+      const std::uint32_t pointer = arguments[1];
+      const std::uint32_t count = arguments[2];
+      std::vector<TextComponent> lore;
+      std::vector<std::uint32_t> handles;
+      lore.reserve(count);
+      handles.reserve(count);
+      for (std::uint32_t i = 0; i < count; ++i) {
+        const std::uint32_t handle = read_u32(pointer + i * 4);
+        lore.push_back(text_at(handle, "item-stack.set-lore"));
+        handles.push_back(handle);
+      }
+      for (std::uint32_t handle : handles)
+        drop_resource(handle, ResourceKind::Text);
+      item.lore = std::move(lore);
+      record_host_call("item_stack_set_lore", static_cast<std::int64_t>(count));
+      return;
+    }
+    case HostId::ItemStackAddLore: {
+      ItemStackValue& item = item_at(arguments[0], "item-stack.add-lore");
+      item.lore.push_back(text_at(arguments[1], "item-stack.add-lore"));
+      drop_resource(arguments[1], ResourceKind::Text);
+      record_host_call("item_stack_add_lore", static_cast<std::int64_t>(item.lore.size()));
+      return;
+    }
+    case HostId::ItemStackGetCustomName: {
+      const ItemStackValue& item = item_at(arguments[0], "item-stack.get-custom-name");
+      if (item.custom_name) {
+        const std::uint32_t handle = new_text(*item.custom_name);
+        write_option_handle(arguments[1], handle);
+      } else {
+        write_option_handle(arguments[1], std::nullopt);
+      }
+      record_host_call("item_stack_get_custom_name", item.custom_name ? 1 : 0);
+      return;
+    }
+    case HostId::ItemStackSetCustomName: {
+      ItemStackValue& item = item_at(arguments[0], "item-stack.set-custom-name");
+      if (arguments[1] != 0) {
+        item.custom_name = text_at(arguments[2], "item-stack.set-custom-name");
+        drop_resource(arguments[2], ResourceKind::Text);
+      } else {
+        item.custom_name.reset();
+      }
+      record_host_call("item_stack_set_custom_name", arguments[1] != 0 ? 1 : 0);
+      return;
+    }
+    case HostId::WaitableSetNew: {
+      push_i32(next_waitable_set_++);
+      return;
+    }
+    case HostId::WaitableSetJoin: {
+      if (count != 2 || async_tasks_.find(arguments[0]) == async_tasks_.end())
+        trap("waitable-set.join used an invalid subtask");
+      if (arguments[1] != 0)
+        waitable_sets_[arguments[1]].push_back(arguments[0]);
+      return;
+    }
+    case HostId::WaitableSetWait: {
+      auto set = waitable_sets_.find(arguments[0]);
+      if (set == waitable_sets_.end())
+        trap("waitable-set.wait used an invalid waitable set");
+      for (auto it = set->second.begin(); it != set->second.end(); ++it) {
+        const auto task = async_tasks_.find(*it);
+        if (task == async_tasks_.end() || !task->second)
+          continue;
+        write_u32(arguments[1], *it);
+        write_u32(arguments[1] + 4, 2);  // Subtask.State.RETURNED
+        set->second.erase(it);
+        record_host_call("waitable_set_wait", 1);
+        push_i32(1);  // EventCode.SUBTASK
+        return;
+      }
+      trap("waitable-set.wait has no completed subtask");
     }
     case HostId::TaskReturn: {
       if (task_.called)
@@ -1684,8 +4817,38 @@ private:
         task_.error = host_string(arguments[1], arguments[2]);
       return;
     }
+    case HostId::TaskReturnVoid:
+      if (task_.called)
+        trap("task.return was called twice by one async export");
+      task_.called = true;
+      task_.ok = true;
+      return;
     case HostId::ResourceDrop:
-      // The host owns the context handle; dropping it only ends the borrow.
+      // A generic drop may still appear in a hand-built component; dropping
+      // any live resource is the same lifetime operation.
+      if (count == 1)
+        resources_.erase(arguments[0]);
+      return;
+    case HostId::ResourceDropContext:
+      drop_resource(arguments[0], ResourceKind::Context);
+      return;
+    case HostId::ResourceDropPlayer:
+      drop_resource(arguments[0], ResourceKind::Player);
+      return;
+    case HostId::ResourceDropServer:
+      drop_resource(arguments[0], ResourceKind::Server);
+      return;
+    case HostId::ResourceDropText:
+      drop_resource(arguments[0], ResourceKind::Text);
+      return;
+    case HostId::ResourceDropItem:
+      drop_resource(arguments[0], ResourceKind::Item);
+      return;
+    case HostId::ResourceDropWorld:
+      drop_resource(arguments[0], ResourceKind::World);
+      return;
+    case HostId::Stub:
+      // Handled before the argument copy; a stub never needs the values.
       return;
     }
   }
@@ -1699,7 +4862,7 @@ private:
     return offset;
   }
 
-  void execute();
+  void execute(std::size_t stop_depth = 0);
 
   const ParsedModule& module_;
   Limits limits_;
@@ -1707,6 +4870,25 @@ private:
   RunReport* report_;
   std::vector<std::uint8_t> memory_;
   std::vector<GlobalDef> globals_;
+  std::vector<Table> tables_;
+  std::vector<std::uint8_t> data_dropped_;
+  std::vector<std::uint8_t> element_dropped_;
+  std::map<std::uint32_t, ResourceKind> resources_;
+  std::map<std::uint32_t, std::string> player_names_;
+  std::map<std::uint32_t, TextComponent> text_values_;
+  std::map<std::uint32_t, ItemStackValue> item_values_;
+  std::uint32_t next_resource_ = 1;
+  // handler-id by event-type, in registration order-independent form. The
+  // tick dispatcher only needs to know whether a tick handler exists.
+  std::map<std::uint32_t, std::uint32_t> event_handlers_;
+  std::map<std::uint32_t, ScheduledTask> scheduled_tasks_;
+  std::uint32_t next_scheduled_task_ = 1;
+  std::map<std::int32_t, std::map<std::string, std::string>> translations_;
+  std::uint64_t current_tick_ = 0;
+  bool task_callback_enabled_ = false;
+  std::uint32_t task_callback_ = 0;
+  bool task_callback_status_ = false;
+  bool task_callback_async_ = false;
   std::vector<Value> stack_;
   std::vector<Frame> frames_;
   std::chrono::steady_clock::time_point deadline_ = std::chrono::steady_clock::now();
@@ -1890,9 +5072,43 @@ std::uint64_t trunc_u64(double value) {
   return static_cast<std::uint64_t>(truncated);
 }
 
-void Machine::execute() {
-  steps_ = 0;
-  while (!frames_.empty()) {
+// WebAssembly's saturating conversions (0xfc 0..7) have no trap path. NaN
+// becomes zero and every out-of-range value clamps to the destination's bound.
+std::int32_t trunc_sat_i32(double value) {
+  if (std::isnan(value))
+    return 0;
+  if (value <= -2147483648.0)
+    return std::numeric_limits<std::int32_t>::min();
+  if (value >= 2147483648.0)
+    return std::numeric_limits<std::int32_t>::max();
+  return static_cast<std::int32_t>(std::trunc(value));
+}
+std::uint32_t trunc_sat_u32(double value) {
+  if (std::isnan(value) || value <= 0.0)
+    return 0;
+  if (value >= 4294967296.0)
+    return std::numeric_limits<std::uint32_t>::max();
+  return static_cast<std::uint32_t>(std::trunc(value));
+}
+std::int64_t trunc_sat_i64(double value) {
+  if (std::isnan(value))
+    return 0;
+  if (value <= -9223372036854775808.0)
+    return std::numeric_limits<std::int64_t>::min();
+  if (value >= 9223372036854775808.0)
+    return std::numeric_limits<std::int64_t>::max();
+  return static_cast<std::int64_t>(std::trunc(value));
+}
+std::uint64_t trunc_sat_u64(double value) {
+  if (std::isnan(value) || value <= 0.0)
+    return 0;
+  if (value >= 18446744073709551616.0)
+    return std::numeric_limits<std::uint64_t>::max();
+  return static_cast<std::uint64_t>(std::trunc(value));
+}
+
+void Machine::execute(std::size_t stop_depth) {
+  while (frames_.size() > stop_depth) {
     Frame& frame = frames_.back();
     const std::uint8_t* body = frame.body;
     const std::size_t size = frame.size;
@@ -2064,10 +5280,52 @@ void Machine::execute() {
       call_index(index);
       continue;
     }
+    case 0x11: { // call_indirect
+      std::uint32_t type_index = 0;
+      std::uint32_t table_index = 0;
+      if (!body_uleb(body, size, &pc, &type_index) ||
+          !body_uleb(body, size, &pc, &table_index))
+        trap("a call_indirect immediate runs past the body");
+      if (type_index >= module_.types.size())
+        trap("call_indirect names a type that does not exist");
+      const Table& table = table_at(table_index);
+      const std::uint32_t table_entry = as_u32(pop());
+      if (table_entry >= table.entries.size())
+        trap("call_indirect table index " + std::to_string(table_entry) +
+             " is outside the table");
+      const std::uint32_t ref = table.entries[table_entry];
+      if (ref == 0)
+        trap("indirect call through a null table entry");
+      const std::uint32_t function = ref - 1;
+      if (function >= module_.function_count())
+        trap("indirect call names a function that does not exist");
+      const FuncType* actual = function_type(function);
+      if (actual == nullptr || !same_func_type(*actual, module_.types[type_index]))
+        trap("indirect call type mismatch: table entry " + std::to_string(ref) +
+             " points to function " + std::to_string(function) + " declared " +
+             (actual == nullptr ? std::string("without a type") : signature_text(*actual)) +
+             ", expected " + signature_text(module_.types[type_index]));
+      frame.pc = pc;
+      call_index(function);
+      continue;
+    }
     case 0x1a: // drop
       pop();
       break;
     case 0x1b: { // select
+      const std::uint32_t condition = as_u32(pop());
+      const Value other = pop();
+      const Value first = pop();
+      push(condition != 0 ? first : other);
+      break;
+    }
+    case 0x1c: { // typed select
+      std::uint32_t count = 0;
+      if (!body_uleb(body, size, &pc, &count) || count != 1)
+        trap("a typed select immediate is malformed");
+      if (pc >= size)
+        trap("a typed select result type runs past the body");
+      ++pc;
       const std::uint32_t condition = as_u32(pop());
       const Value other = pop();
       const Value first = pop();
@@ -2111,6 +5369,31 @@ void Machine::execute() {
       if (!globals_[index].mut)
         trap("global.set writes an immutable global");
       globals_[index].value = pop();
+      break;
+    }
+    case 0x25: { // table.get
+      std::uint32_t table_index = 0;
+      if (!body_uleb(body, size, &pc, &table_index))
+        trap("table.get runs past the body");
+      const Table& table = table_at(table_index);
+      const std::uint32_t index = as_u32(pop());
+      if (index >= table.entries.size())
+        trap("table.get is outside the table");
+      push(Value{ValType::FuncRef, table.entries[index]});
+      break;
+    }
+    case 0x26: { // table.set
+      std::uint32_t table_index = 0;
+      if (!body_uleb(body, size, &pc, &table_index))
+        trap("table.set runs past the body");
+      Table& table = table_at(table_index);
+      const Value value = pop();
+      if (value.type != ValType::FuncRef)
+        trap("table.set value is not a funcref");
+      const std::uint32_t index = as_u32(pop());
+      if (index >= table.entries.size())
+        trap("table.set is outside the table");
+      table.entries[index] = as_u32(value);
       break;
     }
     case 0x28: { // i32.load
@@ -2976,6 +6259,211 @@ void Machine::execute() {
       push(make_i64(static_cast<std::uint64_t>(
           static_cast<std::int64_t>(static_cast<std::int32_t>(as_u64(pop()))))));
       break;
+    case 0xd0: { // ref.null
+      if (pc >= size)
+        trap("ref.null runs past the body");
+      const std::uint8_t type = body[pc++];
+      if (type != 0x70)
+        trap("ref.null is not funcref");
+      push(Value{ValType::FuncRef, 0});
+      break;
+    }
+    case 0xd1: { // ref.is_null
+      const Value value = pop();
+      if (value.type != ValType::FuncRef)
+        trap("ref.is_null operand is not a funcref");
+      push_i32(value.bits == 0 ? 1 : 0);
+      break;
+    }
+    case 0xd2: { // ref.func
+      std::uint32_t index = 0;
+      if (!body_uleb(body, size, &pc, &index) || index >= module_.function_count())
+        trap("ref.func names a function that does not exist");
+      push(Value{ValType::FuncRef, static_cast<std::uint64_t>(index) + 1});
+      break;
+    }
+    case 0xfc: { // saturating conversions and bulk memory
+      std::uint32_t sub = 0;
+      if (!body_uleb(body, size, &pc, &sub))
+        trap("a 0xfc subopcode runs past the body");
+      switch (sub) {
+      case 0: // i32.trunc_sat_f32_s
+        push_i32(static_cast<std::uint32_t>(trunc_sat_i32(as_f32(pop()))));
+        break;
+      case 1: // i32.trunc_sat_f32_u
+        push_i32(trunc_sat_u32(as_f32(pop())));
+        break;
+      case 2: // i32.trunc_sat_f64_s
+        push_i32(static_cast<std::uint32_t>(trunc_sat_i32(as_f64(pop()))));
+        break;
+      case 3: // i32.trunc_sat_f64_u
+        push_i32(trunc_sat_u32(as_f64(pop())));
+        break;
+      case 4: // i64.trunc_sat_f32_s
+        push(make_i64(static_cast<std::uint64_t>(trunc_sat_i64(as_f32(pop())))));
+        break;
+      case 5: // i64.trunc_sat_f32_u
+        push(make_i64(trunc_sat_u64(as_f32(pop()))));
+        break;
+      case 6: // i64.trunc_sat_f64_s
+        push(make_i64(static_cast<std::uint64_t>(trunc_sat_i64(as_f64(pop())))));
+        break;
+      case 7: // i64.trunc_sat_f64_u
+        push(make_i64(trunc_sat_u64(as_f64(pop()))));
+        break;
+      case 8: { // memory.init dataidx memidx
+        std::uint32_t data_index = 0;
+        std::uint32_t memory_index = 0;
+        if (!body_uleb(body, size, &pc, &data_index) ||
+            !body_uleb(body, size, &pc, &memory_index) || memory_index != 0)
+          trap("memory.init has a malformed immediate");
+        const std::uint32_t count = as_u32(pop());
+        const std::uint32_t source = as_u32(pop());
+        const std::uint32_t destination = as_u32(pop());
+        if (data_index >= module_.data.size())
+          trap("memory.init names a data segment that does not exist");
+        const DataSegment& segment = module_.data[data_index];
+        if (count != 0 && data_dropped_[data_index])
+          trap("memory.init names a dropped data segment");
+        if (static_cast<std::uint64_t>(source) + count > segment.bytes.size())
+          trap("memory.init source is outside the data segment");
+        std::uint8_t* target = memory_at(destination, count);
+        if (count != 0)
+          std::memcpy(target, segment.bytes.data() + source, count);
+        break;
+      }
+      case 9: { // data.drop
+        std::uint32_t data_index = 0;
+        if (!body_uleb(body, size, &pc, &data_index) || data_index >= module_.data.size())
+          trap("data.drop names a data segment that does not exist");
+        data_dropped_[data_index] = 1;
+        break;
+      }
+      case 10: { // memory.copy dstmem srcmem
+        std::uint32_t destination_memory = 0;
+        std::uint32_t source_memory = 0;
+        if (!body_uleb(body, size, &pc, &destination_memory) ||
+            !body_uleb(body, size, &pc, &source_memory) || destination_memory != 0 ||
+            source_memory != 0)
+          trap("memory.copy has a malformed immediate");
+        const std::uint32_t count = as_u32(pop());
+        const std::uint32_t source = as_u32(pop());
+        const std::uint32_t destination = as_u32(pop());
+        std::uint8_t* source_bytes = memory_at(source, count);
+        std::uint8_t* destination_bytes = memory_at(destination, count);
+        if (count != 0)
+          std::memmove(destination_bytes, source_bytes, count);
+        break;
+      }
+      case 11: { // memory.fill memidx
+        std::uint32_t memory_index = 0;
+        if (!body_uleb(body, size, &pc, &memory_index) || memory_index != 0)
+          trap("memory.fill has a malformed immediate");
+        const std::uint32_t count = as_u32(pop());
+        const std::uint32_t value = as_u32(pop());
+        const std::uint32_t destination = as_u32(pop());
+        if (count != 0)
+          std::memset(memory_at(destination, count), static_cast<int>(value & 0xff), count);
+        else
+          memory_at(destination, 0);
+        break;
+      }
+      case 12: { // table.init elemidx tableidx
+        std::uint32_t element_index = 0;
+        std::uint32_t table_index = 0;
+        if (!body_uleb(body, size, &pc, &element_index) ||
+            !body_uleb(body, size, &pc, &table_index))
+          trap("table.init has a malformed immediate");
+        const std::uint32_t count = as_u32(pop());
+        const std::uint32_t source = as_u32(pop());
+        const std::uint32_t destination = as_u32(pop());
+        Table& table = table_at(table_index);
+        if (element_index >= module_.elements.size())
+          trap("table.init names an element segment that does not exist");
+        const ElementSegment& segment = module_.elements[element_index];
+        if (count != 0 && element_dropped_[element_index])
+          trap("table.init names a dropped element segment");
+        if (static_cast<std::uint64_t>(source) + count > segment.refs.size())
+          trap("table.init source is outside the element segment");
+        if (static_cast<std::uint64_t>(destination) + count > table.entries.size())
+          trap("table.init destination is outside the table");
+        for (std::uint32_t i = 0; i < count; ++i)
+          table.entries[destination + i] = segment.refs[source + i];
+        break;
+      }
+      case 13: { // elem.drop
+        std::uint32_t element_index = 0;
+        if (!body_uleb(body, size, &pc, &element_index) ||
+            element_index >= module_.elements.size())
+          trap("elem.drop names an element segment that does not exist");
+        element_dropped_[element_index] = 1;
+        break;
+      }
+      case 14: { // table.copy dsttable srctable
+        std::uint32_t destination_table = 0;
+        std::uint32_t source_table = 0;
+        if (!body_uleb(body, size, &pc, &destination_table) ||
+            !body_uleb(body, size, &pc, &source_table))
+          trap("table.copy has a malformed immediate");
+        const std::uint32_t count = as_u32(pop());
+        const std::uint32_t source = as_u32(pop());
+        const std::uint32_t destination = as_u32(pop());
+        Table& to = table_at(destination_table);
+        Table& from = table_at(source_table);
+        if (static_cast<std::uint64_t>(source) + count > from.entries.size() ||
+            static_cast<std::uint64_t>(destination) + count > to.entries.size())
+          trap("table.copy is outside the table");
+        if (count != 0)
+          std::memmove(to.entries.data() + destination, from.entries.data() + source,
+                       static_cast<std::size_t>(count) * sizeof(std::uint32_t));
+        break;
+      }
+      case 15: { // table.grow tableidx
+        std::uint32_t table_index = 0;
+        if (!body_uleb(body, size, &pc, &table_index))
+          trap("table.grow has a malformed immediate");
+        Table& table = table_at(table_index);
+        const Value initial = pop();
+        if (initial.type != ValType::FuncRef)
+          trap("table.grow initial value is not a funcref");
+        const std::uint32_t delta = as_u32(pop());
+        const std::uint32_t old_size = static_cast<std::uint32_t>(table.entries.size());
+        if (static_cast<std::uint64_t>(old_size) + delta > table.maximum) {
+          push_i32(0xffffffffu);
+          break;
+        }
+        table.entries.resize(static_cast<std::size_t>(old_size) + delta, as_u32(initial));
+        push_i32(old_size);
+        break;
+      }
+      case 16: { // table.size tableidx
+        std::uint32_t table_index = 0;
+        if (!body_uleb(body, size, &pc, &table_index))
+          trap("table.size has a malformed immediate");
+        push_i32(static_cast<std::uint32_t>(table_at(table_index).entries.size()));
+        break;
+      }
+      case 17: { // table.fill tableidx
+        std::uint32_t table_index = 0;
+        if (!body_uleb(body, size, &pc, &table_index))
+          trap("table.fill has a malformed immediate");
+        Table& table = table_at(table_index);
+        const std::uint32_t count = as_u32(pop());
+        const Value value = pop();
+        if (value.type != ValType::FuncRef)
+          trap("table.fill value is not a funcref");
+        const std::uint32_t destination = as_u32(pop());
+        if (static_cast<std::uint64_t>(destination) + count > table.entries.size())
+          trap("table.fill is outside the table");
+        std::fill(table.entries.begin() + destination,
+                  table.entries.begin() + destination + count, as_u32(value));
+        break;
+      }
+      default:
+        trap("0xfc subopcode " + std::to_string(sub) + " is not hosted");
+      }
+      break;
+    }
     default: {
       char text[64];
       std::snprintf(text, sizeof(text), "unsupported opcode 0x%02x", opcode);
@@ -3164,6 +6652,14 @@ struct Instance::Impl {
   // Component lifecycle calls, split at the point a server starts and stops.
   std::vector<ExportCall> start_calls;
   std::vector<ExportCall> stop_calls;
+  bool has_tick_callback = false;
+  std::uint32_t tick_callback = 0;
+  std::uint32_t tick_event_type = 40;
+  std::uint32_t tick_event_case = 40;
+  bool has_task_callback = false;
+  std::uint32_t task_callback = 0;
+  bool task_callback_status = false;
+  bool task_callback_async = false;
   bool started = false;
   bool stopped = false;
 
@@ -3181,6 +6677,9 @@ struct Instance::Impl {
   }
 
   bool call_export(const ExportCall& call, std::string* error) {
+    // The callback ABI returns a core status that is not the component result;
+    // the compiled-core callback ABI verifies completion by the call returning.
+    const bool ignore_result = call.ignore_core_result;
     const auto deadline = std::chrono::steady_clock::now() +
                           std::chrono::milliseconds(static_cast<std::int64_t>(limits.max_millis));
     machine->set_deadline(deadline);
@@ -3191,7 +6690,8 @@ struct Instance::Impl {
       }
       if (call.async) {
         std::string async_error;
-        if (!machine->call_async(call.function_index, call.takes_handle, &async_error)) {
+        if (!machine->call_async(call.function_index, call.takes_handle, &async_error,
+                                 machine->new_context())) {
           *error = call.name + " returned error: " + async_error;
           report.error = report.file + ": " + *error;
           return false;
@@ -3199,7 +6699,10 @@ struct Instance::Impl {
         note_call(call.name, 0);
         return true;
       }
-      std::int32_t result = machine->call_lifecycle(call.function_index, call.takes_handle);
+      std::int32_t result = machine->call_lifecycle(call.function_index, call.takes_handle,
+                                                    machine->new_context());
+      if (ignore_result)
+        result = 0;
       if (call.string_result) {
         report.returns.push_back(machine->lift_string(static_cast<std::uint32_t>(result)));
         if (call.has_post_return)
@@ -3311,6 +6814,14 @@ std::unique_ptr<Instance> Instance::create_component(const std::filesystem::path
   impl->report.sha256 = component.sha256;
   impl->report.size = component.size;
 
+  impl->has_tick_callback = component.has_tick_callback;
+  impl->tick_callback = component.tick_callback;
+  impl->tick_event_type = component.tick_event_type;
+  impl->tick_event_case = component.tick_event_case;
+  impl->has_task_callback = component.has_task_callback;
+  impl->task_callback = component.task_callback;
+  impl->task_callback_status = component.task_callback_status;
+  impl->task_callback_async = component.task_callback_async;
   impl->prepared.module.bytes = std::move(component.bytes);
   if (!parse_sections(&impl->prepared.module, limits, error,
                       component.bindings.empty() ? nullptr : &component.bindings)) {
@@ -3325,6 +6836,8 @@ std::unique_ptr<Instance> Instance::create_component(const std::filesystem::path
   }
 
   impl->machine = std::make_unique<Machine>(impl->prepared.module, limits, host, &impl->report);
+  impl->machine->set_task_callback(impl->has_task_callback, impl->task_callback,
+                                   impl->task_callback_status, impl->task_callback_async);
   impl->machine->set_deadline(
       std::chrono::steady_clock::now() +
       std::chrono::milliseconds(static_cast<std::int64_t>(limits.max_millis)));
@@ -3361,6 +6874,61 @@ bool Instance::start(std::string* error) {
     return false;
   impl_->report.ok = true;
   return true;
+}
+
+bool Instance::tick(std::int32_t tick, std::string* error) {
+  if (!impl_->started || impl_->stopped)
+    return true;
+  const bool tick_event =
+      impl_->has_tick_callback && impl_->machine->event_registered(impl_->tick_event_type);
+  if (!tick_event && !impl_->has_task_callback)
+    return true;
+
+  const auto deadline = std::chrono::steady_clock::now() +
+                        std::chrono::milliseconds(static_cast<std::int64_t>(impl_->limits.max_millis));
+  impl_->machine->set_deadline(deadline);
+  try {
+    if (tick_event) {
+      std::uint32_t returned_case = 0;
+      std::uint32_t returned_tick = 0;
+      if (!impl_->machine->call_event(impl_->tick_callback, impl_->tick_event_type,
+                                      impl_->machine->new_server(), impl_->tick_event_case,
+                                      static_cast<std::uint32_t>(tick), &returned_case,
+                                      &returned_tick, error)) {
+        impl_->report.ok = false;
+        impl_->report.error = impl_->report.file + ": " + *error;
+        return false;
+      }
+      if (returned_case != impl_->tick_event_case) {
+        impl_->report.ok = false;
+        *error = "handle-event returned event case " + std::to_string(returned_case) +
+                 ", expected " + std::to_string(impl_->tick_event_case);
+        impl_->report.error = impl_->report.file + ": " + *error;
+        return false;
+      }
+    }
+    if (impl_->has_task_callback &&
+        !impl_->machine->run_due_tasks(static_cast<std::uint64_t>(tick), error)) {
+      impl_->report.ok = false;
+      impl_->report.error = impl_->report.file + ": " + *error;
+      return false;
+    }
+    return true;
+  } catch (const Stop& stop) {
+    impl_->report.ok = false;
+    if (stop.kind == StopKind::Refuse) {
+      impl_->report.error = impl_->report.file + ": " + stop.message;
+    } else {
+      impl_->report.trap = stop.message;
+      impl_->report.budget_exhausted = stop.kind == StopKind::Budget;
+    }
+    *error = stop.message;
+    return false;
+  } catch (const std::bad_alloc&) {
+    impl_->report.ok = false;
+    *error = "out of memory executing the tick handler";
+    return false;
+  }
 }
 
 bool Instance::stop(std::string* error) {
@@ -3558,9 +7126,20 @@ RunReport run_core_in_memory(const std::vector<std::uint8_t>& bytes, const std::
         return report;
       }
     } else if (call.no_result) {
-      if (!type.params.empty() || type.has_result) {
+      const std::size_t expected = call.takes_handle ? 1 : 0;
+      if (type.params.size() != expected || type.has_result) {
         report.error = label + ": " + call.name + " is declared " + signature_text(type) +
-                       " but the constructor hook is ()->()";
+                       " but the lifecycle hook is " +
+                       (call.takes_handle ? "(i32)->()" : "()->()");
+        return report;
+      }
+    } else if (call.ignore_core_result) {
+      const std::size_t expected = call.takes_handle ? 1 : 0;
+      if (type.params.size() != expected ||
+          (type.has_result && type.result != ValType::I32)) {
+        report.error = label + ": " + call.name +
+                       " is not the callback lifecycle (i32)->(i32) shape (declared " +
+                       signature_text(type) + ")";
         return report;
       }
     } else if (!type.params.empty()) {
@@ -3583,12 +7162,16 @@ RunReport run_core_in_memory(const std::vector<std::uint8_t>& bytes, const std::
       std::int32_t result = 0;
       if (call.async) {
         std::string async_error;
-        if (!machine.call_async(call.function_index, call.takes_handle, &async_error)) {
+        if (!machine.call_async(call.function_index, call.takes_handle, &async_error,
+                                machine.new_context())) {
           report.error = label + ": " + call.name + " returned error: " + async_error;
           return report;
         }
       } else {
-        result = machine.call_lifecycle(call.function_index, call.takes_handle);
+        result = machine.call_lifecycle(call.function_index, call.takes_handle,
+                                        machine.new_context());
+        if (call.ignore_core_result)
+          result = 0;
         if (call.string_result) {
           const std::string value = machine.lift_string(static_cast<std::uint32_t>(result));
           report.returns.push_back(value);

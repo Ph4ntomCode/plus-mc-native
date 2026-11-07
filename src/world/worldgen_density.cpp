@@ -21,9 +21,53 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cmath>
+
+#include "world/worldgen_noise.h"
 
 namespace mc::world {
 namespace {
+
+// `DensityFunctions.EndIslandDensityFunction.getHeightValue` (26.2 bytecode):
+// the central-island falloff plus the twelve-by-twelve neighbourhood of small
+// islands, all in binary32 except the simplex lookup itself.
+float end_island_height(const WgSimplexNoise& noise, int32_t x, int32_t z) {
+  const int32_t half_x = x / 2;
+  const int32_t half_z = z / 2;
+  const int32_t parity_x = x % 2;
+  const int32_t parity_z = z % 2;
+  const int32_t distance_sq = static_cast<int32_t>(static_cast<uint32_t>(x) *
+                                                       static_cast<uint32_t>(x) +
+                                                   static_cast<uint32_t>(z) *
+                                                       static_cast<uint32_t>(z));
+  const float sqrt_distance = static_cast<float>(std::sqrt(static_cast<double>(distance_sq)));
+  float height = 100.0f - sqrt_distance * 8.0f;
+  height = std::min(80.0f, std::max(-100.0f, height));
+
+  for (int32_t dx = -12; dx <= 12; ++dx) {
+    for (int32_t dz = -12; dz <= 12; ++dz) {
+      const int64_t island_x = static_cast<int64_t>(half_x) + dx;
+      const int64_t island_z = static_cast<int64_t>(half_z) + dz;
+      if (island_x * island_x + island_z * island_z <= 4096LL)
+        continue;
+      if (!(noise.get_value(static_cast<double>(island_x), static_cast<double>(island_z)) <
+            -0.8999999761581421))
+        continue;
+      const float shape = std::fmod(std::fabs(static_cast<float>(island_x)) * 3439.0f +
+                                        std::fabs(static_cast<float>(island_z)) * 147.0f,
+                                    13.0f) +
+                          9.0f;
+      const float offset_x = static_cast<float>(parity_x - dx * 2);
+      const float offset_z = static_cast<float>(parity_z - dz * 2);
+      float island_height = 100.0f - static_cast<float>(std::sqrt(static_cast<double>(
+                                                  offset_x * offset_x + offset_z * offset_z))) *
+                                                  shape;
+      island_height = std::min(80.0f, std::max(-100.0f, island_height));
+      height = std::max(height, island_height);
+    }
+  }
+  return height;
+}
 
 // `Mth.lerp(float, float, float)` — the spline sampler's own arithmetic.
 inline float float_lerp(float delta, float start, float end) {
@@ -45,8 +89,12 @@ WgDensityGraph::WgDensityGraph(const WgRandomState& state, WgChunkCursor& cursor
     : WgDensityGraph(state, cursor, /*wrap_markers=*/true) {}
 
 WgDensityGraph::WgDensityGraph(const WgRandomState& state, WgChunkCursor& cursor, bool wrap_markers)
-    : state_(state), cursor_(cursor), wrap_markers_(wrap_markers) {
-  wrap_map_.assign(sizeof(kWgDfs) / sizeof(kWgDfs[0]), -1);
+    : WgDensityGraph(state, cursor, wrap_markers, wg_overworld_table()) {}
+
+WgDensityGraph::WgDensityGraph(const WgRandomState& state, WgChunkCursor& cursor, bool wrap_markers,
+                               const WgDensityTable& table)
+    : state_(state), cursor_(cursor), wrap_markers_(wrap_markers), table_(&table) {
+  wrap_map_.assign(table.df_count, -1);
   // `wrapped()` memoises one wrapper per table node, so this is the most entries
   // `nodes_` can ever hold. Reserving it up front is a correctness property of
   // `compute`, not just an allocation saving: `compute` holds a reference into
@@ -54,10 +102,9 @@ WgDensityGraph::WgDensityGraph(const WgRandomState& state, WgChunkCursor& cursor
   // reached node (`kIntervalSelect`), which pushes. With the capacity already
   // the table's own size that push never relocates, so the reference stays
   // valid. Do not shrink this below `kWgDfs`'s count.
-  nodes_.reserve(sizeof(kWgDfs) / sizeof(kWgDfs[0]));
-  const size_t spline_count = sizeof(kWgSplines) / sizeof(kWgSplines[0]);
-  spline_coordinates_.assign(spline_count, -1);
-  splines_wrapped_.assign(spline_count, 0);
+  nodes_.reserve(table.df_count);
+  spline_coordinates_.assign(table.spline_count, -1);
+  splines_wrapped_.assign(table.spline_count, 0);
 }
 
 void WgDensityGraph::wrap_spline(uint32_t spline_index) {
@@ -66,12 +113,12 @@ void WgDensityGraph::wrap_spline(uint32_t spline_index) {
   if (splines_wrapped_[spline_index] != 0)
     return;
   splines_wrapped_[spline_index] = 1;
-  const WgSpline& spline = kWgSplines[spline_index];
+  const WgSpline& spline = table_->splines[spline_index];
   if (spline.is_constant)
     return;
   spline_coordinates_[spline_index] = wrapped(spline.coordinate);
   for (uint32_t i = 0; i < spline.point_count; ++i) {
-    const WgSplinePoint& point = kWgSplinePoints[spline.point_offset + i];
+    const WgSplinePoint& point = table_->spline_points[spline.point_offset + i];
     if (point.spline >= 0)
       wrap_spline(static_cast<uint32_t>(point.spline));
   }
@@ -88,7 +135,7 @@ int32_t WgDensityGraph::wrapped(uint32_t table_node) {
 }
 
 int32_t WgDensityGraph::wrap_new(uint32_t table_node) {
-  const WgDf& df = kWgDfs[table_node];
+  const WgDf& df = table_->dfs[table_node];
   WgWrappedDf node;
   // In raw mode every marker is transparent — which is exactly what
   // `blend_density` already means — so the child rewiring below covers both.
@@ -345,7 +392,7 @@ WgDfContext WgDensityGraph::chunk_context() const {
 
 float WgDensityGraph::sample_spline_point(const WgSpline& spline, uint32_t point_index,
                                           const WgDfContext& context) {
-  const WgSplinePoint& point = kWgSplinePoints[spline.point_offset + point_index];
+  const WgSplinePoint& point = table_->spline_points[spline.point_offset + point_index];
   if (point.spline >= 0) {
     return static_cast<float>(eval_spline(static_cast<uint32_t>(point.spline), context));
   }
@@ -353,11 +400,11 @@ float WgDensityGraph::sample_spline_point(const WgSpline& spline, uint32_t point
 }
 
 double WgDensityGraph::eval_spline(uint32_t spline_index, const WgDfContext& context) {
-  const WgSpline& spline = kWgSplines[spline_index];
+  const WgSpline& spline = table_->splines[spline_index];
   if (spline.is_constant)
     return static_cast<double>(spline.constant);
 
-  const WgSplinePoint* points = kWgSplinePoints + spline.point_offset;
+  const WgSplinePoint* points = table_->spline_points + spline.point_offset;
   // `Coordinate.apply` is `(float)function.compute(context)` — the coordinate
   // is narrowed to binary32 before anything else happens.
   const float input = static_cast<float>(compute(spline_coordinates_[spline_index], context));
@@ -420,7 +467,7 @@ double WgDensityGraph::compute(int32_t index, const WgDfContext& context) {
     return wg_clamped_map(static_cast<double>(context.y), node.i0, node.i1, node.d0, node.d1);
 
   case WgDfKind::kNoise:
-    return state_.noise(node.i0).get_value(static_cast<double>(context.x) * node.d0,
+    return state_.wired_noise(node.i0).get_value(static_cast<double>(context.x) * node.d0,
                                            static_cast<double>(context.y) * node.d1,
                                            static_cast<double>(context.z) * node.d0);
 
@@ -428,21 +475,21 @@ double WgDensityGraph::compute(int32_t index, const WgDfContext& context) {
     const double x = static_cast<double>(context.x) * node.d0 + compute(node.i0, context);
     const double y = static_cast<double>(context.y) * node.d1 + compute(node.i1, context);
     const double z = static_cast<double>(context.z) * node.d0 + compute(node.i2, context);
-    return state_.noise(node.i3).get_value(x, y, z);
+    return state_.wired_noise(node.i3).get_value(x, y, z);
   }
 
   case WgDfKind::kShiftA:
-    return state_.noise(node.i0).get_value(static_cast<double>(context.x) * 0.25, 0.0,
+    return state_.wired_noise(node.i0).get_value(static_cast<double>(context.x) * 0.25, 0.0,
                                            static_cast<double>(context.z) * 0.25) *
            4.0;
 
   case WgDfKind::kShiftB:
-    return state_.noise(node.i0).get_value(static_cast<double>(context.z) * 0.25,
+    return state_.wired_noise(node.i0).get_value(static_cast<double>(context.z) * 0.25,
                                            static_cast<double>(context.x) * 0.25, 0.0) *
            4.0;
 
   case WgDfKind::kShift:
-    return state_.noise(node.i0).get_value(static_cast<double>(context.x) * 0.25,
+    return state_.wired_noise(node.i0).get_value(static_cast<double>(context.x) * 0.25,
                                            static_cast<double>(context.y) * 0.25,
                                            static_cast<double>(context.z) * 0.25) *
            4.0;
@@ -461,11 +508,11 @@ double WgDensityGraph::compute(int32_t index, const WgDfContext& context) {
     // branch index goes through the wrapper memo like any other child.
     const double input = compute(node.i0, context);
     for (int32_t i = 0; i < node.i2 - 1; ++i) {
-      if (input < kWgDfThresholds[node.i3 + i]) {
-        return compute(wrapped(kWgDfChildren[node.i1 + i]), context);
+      if (input < table_->thresholds[node.i3 + i]) {
+        return compute(wrapped(table_->children[node.i1 + i]), context);
       }
     }
-    return compute(wrapped(kWgDfChildren[node.i1 + node.i2 - 1]), context);
+    return compute(wrapped(table_->children[node.i1 + node.i2 - 1]), context);
   }
 
   case WgDfKind::kClamp:
@@ -552,7 +599,13 @@ double WgDensityGraph::compute(int32_t index, const WgDfContext& context) {
   }
 
   case WgDfKind::kBlendedNoise:
-    return state_.blended(node.i0).compute(context.x, context.y, context.z);
+    return state_.blended(table_->blended_base + node.i0).compute(context.x, context.y, context.z);
+
+  case WgDfKind::kEndIslands:
+    return (static_cast<double>(end_island_height(state_.end_island_noise(), context.x / 8,
+                                                  context.z / 8)) -
+            8.0) /
+           128.0;
 
   case WgDfKind::kInterpolated: {
     const Interpolator& interpolator = interpolators_[static_cast<size_t>(node.slot)];

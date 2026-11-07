@@ -63,8 +63,8 @@ PLAYER = "ParityBob"
 # feature stage's golden dump, because the decoration stream is this port's own
 # and a change to it is a real change to the served world.
 EXPECTED = {
-    (0, 0): {"same": 95656, "added": 317, "removed": 155, "changed": 2176},
-    (-1, -1): {"same": 92813, "added": 861, "removed": 0, "changed": 4630},
+    (0, 0): {"same": 93950, "added": 3, "removed": 155, "changed": 4196},
+    (-1, -1): {"same": 92051, "added": 861, "removed": 0, "changed": 5392},
 }
 
 AIR = {"minecraft:air", "minecraft:cave_air", "minecraft:void_air"}
@@ -90,12 +90,12 @@ def collect_chunks(env: dict) -> dict:
         chunks = {}
         for _ in range(1200):
             pid, body = bot.read_pkt()
-            if pid == 0x2D:  # level chunk with light
+            if pid == 0x2E:  # level chunk with light
                 x, z = struct.unpack(">ii", body[:8])
                 chunks[(x, z)] = body
             elif pid == 0x0B:  # chunk batch finished
                 break
-            elif pid == 0x2C:  # keep-alive: keep the session alive
+            elif pid == 0x2D:  # keep-alive: keep the session alive
                 JT.unpack_keepalive(bot, body)
         bot.close()
         proc.terminate()

@@ -122,7 +122,7 @@ endif()
 #   ./build/plusmc-wasm run plugin.wasm [--max-steps N] [--max-memory-pages N] ...
 # ---------------------------------------------------------------------------
 add_library(plusmc-wasm-core STATIC src/wasm/module.cpp src/wasm/runtime.cpp
-                                  src/wasm/component_run.cpp)
+                                  src/wasm/component_run.cpp src/world/nbt.cpp)
 target_include_directories(plusmc-wasm-core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(plusmc-wasm-core PUBLIC OpenSSL::Crypto)
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
@@ -910,6 +910,27 @@ if(BUILD_TESTING)
   add_test(NAME advancement-save
     COMMAND plusmc-advancement-save-test)
 
+  # ...and the two stores beside it: a player's stat counters (keyed by
+  # `Stat.buildName`'s criterion name, so a registry renumbering cannot move a
+  # count) and the server-wide scoreboard (objectives, read-only stat scores,
+  # display slots and teams) round-tripping through their files
+  # (world/stats_save.{h,cpp}, world/scoreboard_save.{h,cpp}).
+  add_executable(plusmc-stats-save-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/stats_save_test.cpp)
+  target_link_libraries(plusmc-stats-save-test PRIVATE plusmc-core)
+  if(WARNINGS_AS_ERRORS OR PLUSMC_WERROR)
+    target_compile_options(plusmc-stats-save-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME stats-save
+    COMMAND plusmc-stats-save-test)
+
+  add_executable(plusmc-scoreboard-save-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/scoreboard_save_test.cpp)
+  target_link_libraries(plusmc-scoreboard-save-test PRIVATE plusmc-core)
+  if(WARNINGS_AS_ERRORS OR PLUSMC_WERROR)
+    target_compile_options(plusmc-scoreboard-save-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME scoreboard-save
+    COMMAND plusmc-scoreboard-save-test)
+
   # Milestone J: the random-tick pass — the generated randomly-ticking table,
   # the crop's growth speed and light gate, the leaf's distance and decay, the
   # per-section tick count and the pass's own sampling (world/random_tick.h,
@@ -1040,6 +1061,16 @@ if(BUILD_TESTING)
   endif()
   add_test(NAME worldgen
     COMMAND plusmc-worldgen-test
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/worldgen)
+
+  add_executable(plusmc-worldgen-dimension-test
+                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/worldgen_dimension_test.cpp)
+  target_link_libraries(plusmc-worldgen-dimension-test PRIVATE plusmc-core)
+  if(NOT MSVC)
+    target_compile_options(plusmc-worldgen-dimension-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME worldgen-dimension
+    COMMAND plusmc-worldgen-dimension-test
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/worldgen)
 
   # Phase 4 milestone K's feature stage: the carried worldgen registries
@@ -1316,6 +1347,52 @@ if(BUILD_TESTING)
       COMMAND ${Python3_EXECUTABLE}
               ${CMAKE_CURRENT_SOURCE_DIR}/tests/column_digest_test.py)
     set_tests_properties(column-digest-compare PROPERTIES LABELS "static")
+    # The debug preview's block textures come from a Java client jar, not from
+    # the server. This gate resolves every block state through the jar's
+    # blockstates/models and compares the preview's sampled texels with the
+    # source PNGs. Mojang's client jar is gitignored; a machine without one
+    # skips (77) instead of pretending to have measured it.
+    add_test(NAME block-texture-parity
+      COMMAND ${Python3_EXECUTABLE}
+              ${CMAKE_CURRENT_SOURCE_DIR}/tests/block_texture_parity_test.py
+              --repo ${CMAKE_CURRENT_SOURCE_DIR})
+    set_tests_properties(block-texture-parity PROPERTIES
+                         LABELS "static" SKIP_RETURN_CODE 77)
+    # Real model boxes: a bottom slab and bottom stair must let a ray through
+    # their empty half instead of behaving like a full cube.
+    add_test(NAME block-geometry
+      COMMAND ${Python3_EXECUTABLE}
+              ${CMAKE_CURRENT_SOURCE_DIR}/tests/block_geometry_test.py)
+    set_tests_properties(block-geometry PROPERTIES
+                         LABELS "static" SKIP_RETURN_CODE 77)
+    # Item-model coverage, flat item texel parity, block item icons and the
+    # inventory sheet. Like block-texture-parity, the Mojang jar is local and
+    # gitignored, so a machine without one skips rather than scoring itself.
+    add_test(NAME item-texture-parity
+      COMMAND ${Python3_EXECUTABLE}
+              ${CMAKE_CURRENT_SOURCE_DIR}/tests/item_texture_parity_test.py)
+    set_tests_properties(item-texture-parity PROPERTIES
+                         LABELS "static" SKIP_RETURN_CODE 77)
+    # The preview's HUD and inventory sheet follow the server's player-menu
+    # content/update packets, not a local sample dictionary.
+    add_test(NAME live-inventory
+      COMMAND ${Python3_EXECUTABLE}
+              ${CMAKE_CURRENT_SOURCE_DIR}/tests/live_inventory_test.py)
+    set_tests_properties(live-inventory PROPERTIES LABELS "static")
+    # Every item component id in the 26.3 registry must consume exactly its
+    # own bytes in a clientbound stack.
+    add_test(NAME item-component-codecs
+      COMMAND ${Python3_EXECUTABLE}
+              ${CMAKE_CURRENT_SOURCE_DIR}/tests/item_component_codecs_test.py)
+    set_tests_properties(item-component-codecs PROPERTIES LABELS "static")
+    # Scene-level comparison needs Java reference screenshots captured at the
+    # same viewport; the test always self-checks the comparator, then skips 77
+    # when no reference directory exists.
+    add_test(NAME scene-texture-parity
+      COMMAND ${Python3_EXECUTABLE}
+              ${CMAKE_CURRENT_SOURCE_DIR}/tests/scene_texture_parity_test.py)
+    set_tests_properties(scene-texture-parity PROPERTIES
+                         LABELS "static" SKIP_RETURN_CODE 77)
     # The light-seam comparison's own test. `bench/seam_track.py` is the pin CI
     # runs (`--fail-on-change` against SEAM_BASELINE) and the comparison
     # `tools/check_light_seam_linux.sh` uses for its container legs, which hand
@@ -1344,7 +1421,34 @@ if(BUILD_TESTING)
               $<TARGET_FILE:plusmc-mob-digest-test>
               $<TARGET_FILE:plusmc-mob-digest-test-scan>)
     set_tests_properties(mob-grid-ab PROPERTIES SKIP_RETURN_CODE 77)
+    # Negative control for the positive place-back frame assertion: an
+    # otherwise identical restored frame with one pixel changed must fail.
+    add_test(NAME player-session-frame-check
+      COMMAND ${Python3_EXECUTABLE}
+              ${CMAKE_CURRENT_SOURCE_DIR}/tests/player_session_frame_check_test.py)
+    set_tests_properties(player-session-frame-check PROPERTIES LABELS "static")
     if(TARGET plusmc)
+      # End-to-end player session: real login/chunk/block packets, break and
+      # place-back, the rendered frames and the live inventory sheet. The test
+      # checks every artifact and enforces a fixed wall-clock budget, so this
+      # stays a smoke rather than a screenshot benchmark.
+      add_test(NAME player-session-smoke
+        COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/player_session_smoke_test.py
+                $<TARGET_FILE:plusmc>)
+      set_tests_properties(player-session-smoke PROPERTIES
+                           LABELS "smoke" RUN_SERIAL TRUE
+                           SKIP_RETURN_CODE 77 TIMEOUT 600)
+      # Negative companion: run a real session with place-back intentionally
+      # skipped. Its server.log must not satisfy the exact placement assertion;
+      # this keeps the positive smoke from passing if that check breaks.
+      add_test(NAME player-session-smoke-negative
+        COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/player_session_smoke_test.py
+                --negative-place-back $<TARGET_FILE:plusmc>)
+      set_tests_properties(player-session-smoke-negative PROPERTIES
+                           LABELS "smoke" RUN_SERIAL TRUE
+                           SKIP_RETURN_CODE 77 TIMEOUT 300)
       add_test(NAME status-ping
         COMMAND ${Python3_EXECUTABLE}
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/status_ping_test.py
@@ -2049,6 +2153,15 @@ if(BUILD_TESTING)
         add_test(NAME scoreboard-wire
           COMMAND ${Python3_EXECUTABLE}
                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/scoreboard_wire_test.py
+                  $<TARGET_FILE:plusmc>)
+        # ...and the board across a restart: a `/scoreboard` objective, score,
+        # display slot and team written by the shutdown save to
+        # <world>/scoreboard.dat, and a second boot's joining client handed all
+        # of them back by `send_initial_scoreboard`. The file codec is
+        # tests/scoreboard_save_test.cpp; this is the session path.
+        add_test(NAME scoreboard-persistence-wire
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/scoreboard_persistence_test.py
                   $<TARGET_FILE:plusmc>)
         # Phase 4 milestone N: advancements over the real protocol — a fresh
         # join is told nothing, the TICK trigger's one recipe helper arrives as

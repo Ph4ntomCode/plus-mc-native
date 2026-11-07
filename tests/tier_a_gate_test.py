@@ -384,7 +384,7 @@ def main():
         packets = command(bot, "/gamemode survival")
         assert any("survival" in t.lower() for t in (chat_text(b) for b in bodies(packets, CB_SYSTEM_CHAT))), \
             "the command must answer with its feedback"
-        assert has(packets, 0x26), "a gamemode change is a game event (0x26)"
+        assert has(packets, 0x27), "a gamemode change is a game event (0x27)"
         step("commands: /gamemode survival answered with feedback + the game event")
 
         # --- 5. day cycle (/time) ----------------------------------------------

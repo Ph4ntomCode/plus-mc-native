@@ -1,37 +1,41 @@
 {
   "agent": "Buffy",
-  "current_task": "Phase 8 slice 4 — live server host, component linker and a measured hot-loop optimisation",
-  "status": "Slice 4 is green. `plusmc --wasm-plugins <dir>` discovers `+mc-wasm.toml` core-module packages, gates and starts each through the persistent `mc::wasm::Instance` before the listener opens, backs `Host` with live players, world block reads/writes, the entity registry, server time/weather and a per-plugin config file under `<config-dir>/wasm/`, and disables packages in reverse order at shutdown. A broken, non-hostable or component package is logged, counted and skipped; only an unreadable directory is a startup error. The component runner now links the hosted shape (instance import, member alias, canon lower, one core instantiation, core-export aliases and zero-argument lifts), validates memory/realloc/post-return options, flattens strings in parameters through memory 0, binds the four backed Pumpkin v0.2 members and records host calls; async, records, resources and string results are refused by name. The interpreter's innermost-loop branch path was measured A/B: 45 ms vs 69 ms median for 5,000,001 steps.",
-  "timestamp": "2026-11-04T17:00:00Z",
-  "claim": "Phase 8 slice 4: a live server WASM host and linked component execution, with a measured 35% hot-loop improvement",
+  "current_task": "Phase 8: player geometry, strict string results and host-issued strict player names",
+  "status": "The tracked Pumpkin v0.2 table recognizes 33 interfaces: all 23 type-only interfaces plus ten callable ones (logging, server, world, player, text, context, scheduler, uuid, i18n, item-stack). 100 callable members have real host calls; context still lists four members without one. Player now backs get-name, get-position, get-yaw and get-pitch. The live ServerHost reads position and orientation from lookup_player_snapshot under the player registry lock; the CLI host answers a deterministic pose for its explicit --host-player fixture. The strict linker reads UUID's two-u64 record, lowers i18n.translate and uuid.to-string string results, and now has a real async context -> server -> host-issued player -> get-name path, so player names are not fabricated or link-only. Item-stack remains 44 of 44 tracked members. Stacks remain live typed resources; custom NBT values are decoded into mc::world::nbt::Value and encoded back through the canonical nbt-tree ABI. Generic data-component values remain opaque list<u8> payloads because the accepted v0.2 WIT exposes only serialized bytes, with no typed serialization contract.",
+  "timestamp": "2026-11-07T00:00:00Z",
+  "claim": "Phase 8: 33 tracked Pumpkin v0.2 interfaces, 23 type-only and 100 backed callable members, with a compiled fixture proving the complete 44-member item-stack surface, player.get-name and live player geometry, and strict components covering i18n/UUID string results and a host-issued player-name chain; all 43 component-run groups, the adapter checks and the live-server suite pass",
   "commits": {
     "7d80ca1": "Gate WASM plugins on the pinned host surface",
     "6400841": "Run hostable WASM modules in the pinned MVP interpreter",
     "7774cba": "Map Pumpkin component imports onto the pinned host table (slice 3 adapter)"
   },
   "files": {
-    "src/server/wasm_plugins.h": "server `Host`, package discovery/load/unload, limits and the process-wide instance",
-    "src/server/wasm_plugins.cpp": "live player/world/entity/config host, discovery, config persistence and shutdown",
-    "src/main.cpp": "`--wasm-plugins` flag, validation, boot load after native plugins, shutdown unload",
-    "src/wasm/runtime.h": "persistent `Instance` API and `CoreImportBinding`",
-    "src/wasm/runtime.cpp": "prepare/instantiate once, `Instance` load/enable/disable, innermost-loop branch fast path",
-    "src/wasm/component_run.cpp": "bounded component reader, core-module inspector, canon lower/lift linker, option validation",
-    "src/wasm/component.cpp": "adapter sharing the tracked table with the linker",
-    "src/world/registry.h": "`block_state_by_id` reverse table for `world_get_block`",
-    "src/server/session.h": "`plugin_get_block` over the live world",
-    "tests/wasm_server_test.py": "live load/host/config/shutdown, component refusal and bad-path startup error",
-    "tests/wasm_component_run_test.py": "16 groups: linked lifecycle, four host calls, options, refusals and budget",
-    "docs/PHASE8.md": "slice 4 status, live server host, verified checks and honest limits",
-    "docs/PLAN.md": "slice 4 summary and the measured loop numbers",
-    "README.md": "live server `--wasm-plugins` mention",
-    "convo/status_Buffy.json": "this record"
+    "src/wasm/component.h": "33-interface table: 23 type-only, ten callable, 100 backed members and four unbacked context members",
+    "src/wasm/runtime.h": "Host PlayerPose seam for position/yaw/pitch",
+    "src/wasm/runtime.cpp": "player geometry dispatch and player-get-name/position/yaw/pitch host IDs",
+    "src/wasm/component_run.cpp": "strict UUID record, i18n/UUID string-result lowerings, player geometry bindings and the async context/server/player name chain",
+    "src/server/wasm_plugins.cpp": "live ServerHost pose reads from lookup_player_snapshot",
+    "tools/plusmc_wasm.cpp": "deterministic CLI host pose for the explicit --host-player fixture",
+    "src/wasm/module.cpp": "pinned plusmc:host signatures for player geometry",
+    "tests/fixtures/wasm/pumpkin_plugin": "real v0.2 fixture exercises all 44 tracked item-stack members and player geometry",
+    "tests/fixtures/wasm/pumpkin_plugin.wasm": "SHA-256 3fb908c4d9b7016fca62334bbc9f89821659133a92051c63b9dca2e257e434a4",
+    "tests/fixtures/wasm/pumpkin_plugin/wit/common.wit": "v0.2 position tuple and NBT types",
+    "tests/fixtures/wasm/pumpkin_plugin/wit/player.wit": "get-name plus get-position/get-yaw/get-pitch",
+    "tests/wasm_component_run_test.py": "43 groups; check 37 pins player geometry, checks 41-42 strict i18n/UUID string results, check 43 strict host-issued player.get-name",
+    "tests/wasm_component_test.py": "100-member adapter expectations, including all six player resource methods",
+    "tests/wasm_server_test.py": "live server waits for task 11/12 and proves cancelled task 13 never runs",
+    "docs/PHASE8.md": "33-interface table, 100 backed members, player geometry, strict string results and host-issued player names",
+    "docs/PLAN.md": "updated component-link scope",
+    "README.md": "updated backed-member count"
   },
   "verified": {
-    "build": "cmake --build build --target plusmc plusmc-wasm -> exit 0",
-    "ctest": "ctest -R '^wasm' -> 6/6 passed",
-    "sanitizers": "build-asan (ASan+UBSan) over wasm-module, wasm-runtime, wasm-component, wasm-core, wasm-component-run -> 5/5 passed",
-    "performance": "5,000,001-step loop module, 15 interleaved runs per binary: 45 ms median with the loop-branch fast path vs 69 ms before"
+    "fixture": "cargo component build --release in tests/fixtures/wasm/pumpkin_plugin -> exit 0",
+    "build": "cmake --build build-buffy --target plusmc plusmc-wasm plusmc-wasm-adapt -j4 -> exit 0",
+    "component_run": "python3 tests/wasm_component_run_test.py build-buffy/plusmc-wasm -> all 43 groups passed",
+    "adapter": "python3 tests/wasm_component_test.py build-buffy/plusmc-wasm build-buffy/plusmc-wasm-adapt -> all checks passed",
+    "server": "python3 tests/wasm_server_test.py build-buffy/src/plusmc -> all checks passed",
+    "trace": "compiled fixture log: player geometry=12,64,-3,90,-15; host calls: player_get_position_x=12, player_get_position_y=64, player_get_position_z=-3, player_get_yaw=90, player_get_pitch=-15; strict i18n returned hello from strict i18n; strict uuid returned 123e4567-e89b-12d3-a456-426614174000; strict player log: Buffy"
   },
-  "limits": "A component package still does not run in the server: the linked shape uses +MC's on-load/on-enable/on-disable while Pumpkin v0.2's lifecycle is async func(context) -> result<_, string>, and only four tracked members are backed. ASan leak detection is not supported on macOS, so the sanitizer pass covers address/UB errors only. The wasm-server integration test runs in the normal build, not the sanitizer build (which does not build the full server).",
-  "next": "Implement the async ABI plus the context, text-component, record and resource surface on top of the linker, then load one real Pumpkin v0.2 plugin end to end."
+  "limits": "The callable interfaces are still subsets, not full WIT implementations. server has 11 backed members of dozens; world 8; player 6; text 19; context 2 of 6; scheduler 3 of 3; uuid 3 of 3; i18n 2 of 2; item-stack is 44 of 44 at the host round-trip level. The remaining interface files (inventory, entity, GUI, command, scoreboard, boss-bar, block-entity, display, recipe, enchantments, datapack, ipc, metadata, gametest) still load through trapping stubs. Strict lowering covers the item-stack constructor and records, UUID, i18n, player geometry/name and the async v0.2 lifecycle, but not general records/lists outside those forms. Generic data-component values are opaque list<u8> payloads, not typed component serialization, because upstream supplies no serialization contract; setting one does not change gameplay semantics. The compiled-core path executes one lifecycle core module, not the component graph; backed imports work and unbacked calls trap.",
+  "next": "Extend the tracked host table's remaining callable interfaces and resource methods. Typed generic data components remain blocked on an upstream serialization contract."
 }

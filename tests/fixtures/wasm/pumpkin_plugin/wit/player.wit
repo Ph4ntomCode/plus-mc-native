@@ -1,0 +1,13 @@
+interface player {
+    use common.{position};
+    use text.{text-component};
+
+    resource player {
+        get-name: func() -> string;
+        get-position: func() -> position;
+        get-yaw: func() -> f32;
+        get-pitch: func() -> f32;
+        chat: async func(message: string);
+        send-system-message: func(text: text-component, overlay: bool);
+    }
+}

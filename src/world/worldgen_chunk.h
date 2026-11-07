@@ -26,6 +26,7 @@
 
 #include "world/worldgen_biome.h"
 #include "world/worldgen_density.h"
+#include "world/worldgen_dimension.h"
 #include "world/worldgen_random.h"
 #include "world/worldgen_state.h"
 #include "world/worldgen_table.h"
@@ -76,7 +77,8 @@ public:
             int32_t chunk_min_block_z, int32_t min_block_y, int32_t y_block_size,
             int32_t barrier_node, int32_t fluid_level_floodedness_node,
             int32_t fluid_level_spread_node, int32_t lava_node, int32_t erosion_node,
-            int32_t depth_node, int32_t preliminary_surface_node);
+            int32_t depth_node, int32_t preliminary_surface_node, int32_t sea_level,
+            WgNoiseBlock default_fluid);
 
   // `computeSubstance(context, density)`: the rule applies (an air/water/lava
   // cell) or it does not; see `worldgen_density.h` for what the caller does
@@ -119,6 +121,11 @@ private:
   int32_t erosion_node_ = 0;
   int32_t depth_node_ = 0;
   int32_t preliminary_surface_node_ = 0;
+  // `NoiseGeneratorSettings`' fluid picker inputs: the Nether's sea level is
+  // lava, while the overworld's is water. Keeping these on the aquifer avoids
+  // the overworld's constants leaking into a dimension with aquifers disabled.
+  int32_t sea_level_ = 0;
+  WgNoiseBlock default_fluid_ = WgNoiseBlock::kAir;
 
   int32_t min_grid_x_ = 0;
   int32_t min_grid_y_ = 0;
@@ -155,7 +162,8 @@ private:
 class WgNoiseChunk {
 public:
   WgNoiseChunk(const WgRandomState& state, int32_t cell_count_xz, int32_t chunk_min_block_x,
-               int32_t chunk_min_block_z);
+               int32_t chunk_min_block_z,
+               const WgDensityTable& table = wg_overworld_table());
 
   // `NoiseBasedChunkGenerator.doFill`'s block loop, writing `WgNoiseBlock` codes
   // into the fixture's layout: `blocks[(x*16 + z) * kWgHeight + (y - kWgMinY)]`.
@@ -203,6 +211,7 @@ private:
   static constexpr size_t kBiomeMemoSlots = 512;
 
   WgChunkCursor cursor_;
+  const WgDensityTable* table_ = nullptr;
   WgDensityGraph graph_;
   WgAquifer aquifer_;
   WgOreVeinifier ore_veins_;
@@ -217,23 +226,31 @@ private:
 // without rebuilding a `NoiseChunk` around each one.
 class WgClimateSampler {
 public:
-  explicit WgClimateSampler(const WgRandomState& state);
+  explicit WgClimateSampler(const WgRandomState& state,
+                            const WgDensityTable& table = wg_overworld_table());
 
   WgClimateTarget target_at_quart(int32_t quart_x, int32_t quart_y, int32_t quart_z);
-  const char* biome_at_quart(int32_t quart_x, int32_t quart_y, int32_t quart_z) {
-    return wg_select_biome(target_at_quart(quart_x, quart_y, quart_z));
-  }
+  const char* biome_at_quart(int32_t quart_x, int32_t quart_y, int32_t quart_z);
 
 private:
+  const WgDensityTable* table_ = nullptr;
   WgChunkCursor cursor_;
   WgDensityGraph graph_;
 };
 
-// The overworld generator, as far as the noise stage goes: a seed, and then
-// either a filled chunk or a single density read.
+// One noise generator: a seed, a dimension's density table, and then either a
+// filled chunk or a single density read. The name predates the Nether and End
+// tables; the surface and carver members below are still the overworld rule
+// set, so only the noise/biome stages are dimension-neutral.
 class WgOverworldGenerator {
 public:
-  explicit WgOverworldGenerator(int64_t seed) : seed_(seed), state_(seed) {}
+  explicit WgOverworldGenerator(int64_t seed,
+                                const WgDensityTable& table = wg_overworld_table())
+      : seed_(seed), state_(seed, table.legacy_random_source), table_(&table) {}
+
+  const WgDensityTable& table() const {
+    return *table_;
+  }
 
   // The shared surface rule tree, built on first use. `std::atomic_load`/`store`
   // rather than a `once_flag`: the generator is copied (it has to stay copyable)
@@ -256,7 +273,7 @@ public:
   const WgStructurePlacementState& structure_placement_state() const;
 
   void fill_noise_chunk(int32_t chunk_x, int32_t chunk_z, uint8_t* blocks) const {
-    WgNoiseChunk chunk(state_, 16 / kWgCellWidth, chunk_x * 16, chunk_z * 16);
+    WgNoiseChunk chunk(state_, 16 / table_->cell_width, chunk_x * 16, chunk_z * 16, *table_);
     chunk.fill_chunk(blocks);
   }
 
@@ -281,12 +298,13 @@ public:
   // `MultiNoiseBiomeSource.getNoiseBiome` at one quart cell.
   const char* biome_at_quart(int32_t quart_x, int32_t quart_y, int32_t quart_z) const;
 
-  // `ChunkAccess.fillBiomesFromNoise` for one chunk: `kWgHeight / 16` sections
-  // x 4 x 4 x 4 biome cells, in vanilla's own query order (sections bottom-up;
-  // within a section x, then y, then z), written in the chunk model's cell
-  // order (`(y * 4 + z) * 4 + x` per section — world/chunk.h's
+  // `ChunkAccess.fillBiomesFromNoise` for one chunk: `table().height / 16`
+  // sections x 4 x 4 x 4 biome cells, in vanilla's own query order (sections
+  // bottom-up; within a section x, then y, then z), written in the chunk model's
+  // cell order (`(y * 4 + z) * 4 + x` per section — world/chunk.h's
   // `kBiomeCellsPerSection`) so the bridge can copy each section wholesale.
-  // `out` holds `(kWgHeight / 16) * 64` names; one bare graph serves them all.
+  // `out` holds `(table().height / 16) * 64` names; one bare graph serves them
+  // all.
   void fill_biome_chunk(int32_t chunk_x, int32_t chunk_z, const char** out) const;
 
   // The carved column and its biomes over one `NoiseChunk`. `fill_carved_chunk`
@@ -332,6 +350,7 @@ private:
                         const char** out) const;
   int64_t seed_ = 0;
   WgRandomState state_;
+  const WgDensityTable* table_ = nullptr;
   mutable std::shared_ptr<const WgSurfaceRuleTree> surface_rules_;
   mutable std::shared_ptr<const WgStructurePlacementState> structure_placement_state_;
 };

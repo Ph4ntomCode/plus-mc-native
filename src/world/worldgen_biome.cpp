@@ -136,6 +136,16 @@ struct CanonicalBiomes {
       (void)inserted;
       by_index.push_back(it->second);
     }
+    // End and Nether biomes do not participate in the overworld preset, but
+    // their sources still hand out names that surface rules compare by
+    // identity, so intern them here as well.
+    for (const char* name : {"minecraft:the_end", "minecraft:end_highlands",
+                             "minecraft:end_midlands", "minecraft:small_end_islands",
+                             "minecraft:end_barrens", "minecraft:nether_wastes",
+                             "minecraft:soul_sand_valley", "minecraft:crimson_forest",
+                             "minecraft:warped_forest", "minecraft:basalt_deltas"}) {
+      by_name.try_emplace(std::string_view(name), name);
+    }
   }
 };
 
@@ -550,6 +560,56 @@ const char* wg_select_biome(const WgClimateTarget& target) {
   // nothing while letting every consumer compare biome identity by pointer.
   const size_t index = wg_select_biome_index(target);
   return canonical_biomes().by_index[index];
+}
+
+const char* wg_select_end_biome(int32_t section_x, int32_t section_z, double erosion) {
+  const int64_t sx = section_x;
+  const int64_t sz = section_z;
+  if (sx * sx + sz * sz <= 4096)
+    return wg_canonical_biome("minecraft:the_end");
+  if (erosion > 0.25)
+    return wg_canonical_biome("minecraft:end_highlands");
+  if (erosion >= -0.0625)
+    return wg_canonical_biome("minecraft:end_midlands");
+  if (erosion < -0.21875)
+    return wg_canonical_biome("minecraft:small_end_islands");
+  return wg_canonical_biome("minecraft:end_barrens");
+}
+
+const char* wg_select_nether_biome(const WgClimateTarget& target) {
+  // `minecraft:nether` is a five-point `Climate.ParameterList`. Every point is
+  // a point interval, and the five non-climate coordinates are zero, so the
+  // nearest search is this scan. `fitness` includes the point's offset.
+  struct Point {
+    int64_t temperature;
+    int64_t humidity;
+    int64_t offset;
+    const char* biome;
+  };
+  static constexpr Point kPoints[] = {
+      {0, 0, 0, "minecraft:nether_wastes"},
+      {0, -5000, 0, "minecraft:soul_sand_valley"},
+      {4000, 0, 0, "minecraft:crimson_forest"},
+      {0, 5000, 3750, "minecraft:warped_forest"},
+      {-5000, 0, 1750, "minecraft:basalt_deltas"},
+  };
+  const int64_t climate[6] = {target.temperature, target.humidity, target.continentalness,
+                              target.erosion,     target.depth,    target.weirdness};
+  const char* closest = kPoints[0].biome;
+  int64_t closest_fitness = std::numeric_limits<int64_t>::max();
+  for (const Point& point : kPoints) {
+    const int64_t values[6] = {point.temperature, point.humidity, 0, 0, 0, 0};
+    int64_t fitness = point.offset * point.offset;
+    for (int d = 0; d < 6; ++d) {
+      const int64_t delta = climate[d] - values[d];
+      fitness += delta * delta;
+    }
+    if (fitness < closest_fitness) {
+      closest_fitness = fitness;
+      closest = point.biome;
+    }
+  }
+  return wg_canonical_biome(closest);
 }
 
 const char* wg_canonical_biome(const char* name) {

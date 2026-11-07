@@ -132,20 +132,23 @@ inline int32_t unpack_block_z(int64_t packed) {
 // Defined below the chunk members it serves; declared here so they can call it.
 WgClimateTarget climate_target_at(WgDensityGraph& graph, int32_t block_x, int32_t block_y,
                                   int32_t block_z);
+const char* dimension_biome_at(WgDensityGraph& graph, const WgDensityTable& table,
+                               int32_t quart_x, int32_t quart_y, int32_t quart_z);
 
 WgChunkCursor make_cursor(int32_t cell_count_xz, int32_t chunk_min_block_x,
-                          int32_t chunk_min_block_z) {
+                          int32_t chunk_min_block_z,
+                          const WgDensityTable& table = wg_overworld_table()) {
   WgChunkCursor cursor;
-  cursor.cell_width = kWgCellWidth;
-  cursor.cell_height = kWgCellHeight;
+  cursor.cell_width = table.cell_width;
+  cursor.cell_height = table.cell_height;
   cursor.cell_count_xz = cell_count_xz;
-  cursor.cell_count_y = wg_floor_div(kWgHeight, kWgCellHeight);
-  cursor.cell_noise_min_y = wg_floor_div(kWgMinY, kWgCellHeight);
-  cursor.first_cell_x = wg_floor_div(chunk_min_block_x, kWgCellWidth);
-  cursor.first_cell_z = wg_floor_div(chunk_min_block_z, kWgCellWidth);
+  cursor.cell_count_y = wg_floor_div(table.height, table.cell_height);
+  cursor.cell_noise_min_y = wg_floor_div(table.min_y, table.cell_height);
+  cursor.first_cell_x = wg_floor_div(chunk_min_block_x, table.cell_width);
+  cursor.first_cell_z = wg_floor_div(chunk_min_block_z, table.cell_width);
   cursor.first_noise_x = chunk_min_block_x >> 2; // QuartPos.fromBlock
   cursor.first_noise_z = chunk_min_block_z >> 2;
-  cursor.noise_size_xz = (cell_count_xz * kWgCellWidth) >> 2;
+  cursor.noise_size_xz = (cell_count_xz * table.cell_width) >> 2;
   return cursor;
 }
 
@@ -155,11 +158,13 @@ WgAquifer::WgAquifer(const WgRandomState& state, WgDensityGraph& graph, int32_t 
                      int32_t chunk_min_block_z, int32_t min_block_y, int32_t y_block_size,
                      int32_t barrier_node, int32_t fluid_level_floodedness_node,
                      int32_t fluid_level_spread_node, int32_t lava_node, int32_t erosion_node,
-                     int32_t depth_node, int32_t preliminary_surface_node)
+                     int32_t depth_node, int32_t preliminary_surface_node, int32_t sea_level,
+                     WgNoiseBlock default_fluid)
     : random_(state.aquifer_random()), graph_(graph), barrier_node_(barrier_node),
       floodedness_node_(fluid_level_floodedness_node), spread_node_(fluid_level_spread_node),
       lava_node_(lava_node), erosion_node_(erosion_node), depth_node_(depth_node),
-      preliminary_surface_node_(preliminary_surface_node) {
+      preliminary_surface_node_(preliminary_surface_node), sea_level_(sea_level),
+      default_fluid_(default_fluid) {
   const int32_t chunk_min_x = wg_floor_div(chunk_min_block_x, 16) * 16;
   const int32_t chunk_min_z = wg_floor_div(chunk_min_block_z, 16) * 16;
   const int32_t chunk_max_x = chunk_min_x + 15;
@@ -205,11 +210,12 @@ WgFluidStatus WgAquifer::global_fluid(int32_t x, int32_t y, int32_t z) const {
   (void)x;
   (void)z;
   // `NoiseBasedChunkGenerator.createFluidPicker`: a lava status at y -54, a
-  // sea-level status of the default fluid, and the lava one wins below
-  // `min(-54, seaLevel)`.
-  if (y < std::min(-54, kWgSeaLevel))
+  // sea-level status of the dimension's default fluid, and the lava one wins
+  // below `min(-54, seaLevel)`. The Nether sets the default fluid to lava, so
+  // its disabled-aquifer path must not inherit the overworld's water picker.
+  if (y < std::min(-54, sea_level_))
     return WgFluidStatus{-54, WgNoiseBlock::kLava};
-  return WgFluidStatus{kWgSeaLevel, WgNoiseBlock::kWater};
+  return WgFluidStatus{sea_level_, default_fluid_};
 }
 
 int32_t WgAquifer::preliminary_surface_level(int32_t sample_x, int32_t sample_z) {
@@ -542,7 +548,8 @@ std::optional<WgNoiseBlock> WgOreVeinifier::compute(int32_t x, int32_t y, int32_
 std::shared_ptr<const WgSurfaceRuleTree> WgOverworldGenerator::surface_rules() const {
   std::shared_ptr<const WgSurfaceRuleTree> tree = std::atomic_load(&surface_rules_);
   if (!tree) {
-    tree = wg_build_overworld_rules(state_);
+    tree = table_->dimension == WgDimensionKind::kNether ? wg_build_nether_rules(state_, seed_)
+                                                         : wg_build_overworld_rules(state_);
     std::atomic_store(&surface_rules_, tree);
   }
   return tree;
@@ -559,23 +566,26 @@ const WgStructurePlacementState& WgOverworldGenerator::structure_placement_state
 }
 
 WgNoiseChunk::WgNoiseChunk(const WgRandomState& state, int32_t cell_count_xz,
-                           int32_t chunk_min_block_x, int32_t chunk_min_block_z)
-    : cursor_(make_cursor(cell_count_xz, chunk_min_block_x, chunk_min_block_z)),
-      graph_(state, cursor_), aquifer_(state, graph_, chunk_min_block_x, chunk_min_block_z, kWgMinY,
-                                       kWgHeight, graph_.wrapped(kWgRouter[0]),
-                                       graph_.wrapped(kWgRouter[1]), graph_.wrapped(kWgRouter[2]),
-                                       graph_.wrapped(kWgRouter[3]), graph_.wrapped(kWgRouter[7]),
-                                       graph_.wrapped(kWgRouter[8]), graph_.wrapped(kWgRouter[10])),
-      ore_veins_(graph_, graph_.wrapped(kWgRouter[12]), graph_.wrapped(kWgRouter[13]),
-                 graph_.wrapped(kWgRouter[14]), state.ore_random()) {
+                           int32_t chunk_min_block_x, int32_t chunk_min_block_z,
+                           const WgDensityTable& table)
+    : cursor_(make_cursor(cell_count_xz, chunk_min_block_x, chunk_min_block_z, table)),
+      table_(&table), graph_(state, cursor_, /*wrap_markers=*/true, table),
+      aquifer_(state, graph_, chunk_min_block_x, chunk_min_block_z, table.min_y, table.height,
+               graph_.wrapped(table.router[0]), graph_.wrapped(table.router[1]),
+               graph_.wrapped(table.router[2]), graph_.wrapped(table.router[3]),
+               graph_.wrapped(table.router[7]), graph_.wrapped(table.router[8]),
+               graph_.wrapped(table.router[10]), table.sea_level,
+               static_cast<WgNoiseBlock>(table.default_fluid_code)),
+      ore_veins_(graph_, graph_.wrapped(table.router[12]), graph_.wrapped(table.router[13]),
+                 graph_.wrapped(table.router[14]), state.ore_random()) {
   // `NoiseChunk`'s own construction order, which is what decides when each
   // marker's state is allocated: the whole router is wrapped first (the
   // `flat_cache` grids fill themselves here), then the aquifer, then the
   // `cache_all_in_cell(add(final_density, beardifier))` root.
-  for (uint32_t field = 0; field < sizeof(kWgRouter) / sizeof(kWgRouter[0]); ++field) {
-    graph_.wrapped(kWgRouter[field]);
+  for (uint32_t field = 0; field < 15; ++field) {
+    graph_.wrapped(table.router[field]);
   }
-  graph_.set_noise_density_root(graph_.wrapped(kWgNoiseDensityRoot));
+  graph_.set_noise_density_root(graph_.wrapped(table.noise_density_root));
 }
 
 const char* WgNoiseChunk::biome_at_quart(int32_t quart_x, int32_t quart_y, int32_t quart_z) {
@@ -596,8 +606,7 @@ const char* WgNoiseChunk::biome_at_quart(int32_t quart_x, int32_t quart_y, int32
   if (kEnabled && entry.value != nullptr && entry.x == quart_x && entry.y == quart_y &&
       entry.z == quart_z)
     return entry.value;
-  const char* value =
-      wg_select_biome(climate_target_at(graph_, quart_x * 4, quart_y * 4, quart_z * 4));
+  const char* value = dimension_biome_at(graph_, *table_, quart_x, quart_y, quart_z);
   if (kEnabled) {
     entry.x = quart_x;
     entry.y = quart_y;
@@ -640,9 +649,19 @@ void WgNoiseChunk::fill_chunk(uint8_t* blocks) {
               // and the default block if neither applies.
               const double density = graph_.interpolated_density();
               WgNoiseBlock code = WgNoiseBlock::kStone;
-              std::optional<WgNoiseBlock> substance =
-                  aquifer_.compute_substance(pos_x, pos_y, pos_z, density);
-              if (!substance.has_value()) {
+              std::optional<WgNoiseBlock> substance;
+              if (table_->aquifers_enabled) {
+                substance = aquifer_.compute_substance(pos_x, pos_y, pos_z, density);
+              } else if (density <= 0.0) {
+                // `Aquifer.createDisabled`: the default block above the sea
+                // level, the default fluid below it, air otherwise (an air
+                // default fluid means the End has no sea).
+                if (pos_y < table_->sea_level && table_->default_fluid_code != 0)
+                  substance = static_cast<WgNoiseBlock>(table_->default_fluid_code);
+                else
+                  substance = WgNoiseBlock::kAir;
+              }
+              if (!substance.has_value() && table_->ore_veins_enabled) {
                 substance = ore_veins_.compute(pos_x, pos_y, pos_z);
               }
               if (substance.has_value())
@@ -651,8 +670,8 @@ void WgNoiseChunk::fill_chunk(uint8_t* blocks) {
                 continue;
 
               const size_t index =
-                  (static_cast<size_t>(pos_x & 0xF) * 16 + (pos_z & 0xF)) * kWgHeight +
-                  static_cast<size_t>(pos_y - kWgMinY);
+                  (static_cast<size_t>(pos_x & 0xF) * 16 + (pos_z & 0xF)) * table_->height +
+                  static_cast<size_t>(pos_y - table_->min_y);
               blocks[index] = static_cast<uint8_t>(code);
             }
           }
@@ -686,19 +705,46 @@ WgClimateTarget climate_target_at(WgDensityGraph& graph, int32_t block_x, int32_
   float value[6];
   for (size_t i = 0; i < 6; ++i) {
     value[i] = static_cast<float>(
-        graph.compute(graph.wrapped(kWgRouter[static_cast<size_t>(kClimateFields[i])]), context));
+        graph.compute(graph.wrapped(graph.table().router[static_cast<size_t>(kClimateFields[i])]),
+                      context));
   }
   return wg_climate_target(value[0], value[1], value[2], value[3], value[4], value[5]);
 }
 
+const char* dimension_biome_at(WgDensityGraph& graph, const WgDensityTable& table,
+                               int32_t quart_x, int32_t quart_y, int32_t quart_z) {
+  const int32_t block_x = quart_x * 4;
+  const int32_t block_y = quart_y * 4;
+  const int32_t block_z = quart_z * 4;
+  if (table.dimension == WgDimensionKind::kEnd) {
+    // `TheEndBiomeSource`: section coords from the block origin, then erosion
+    // at the section's doubled origin. A quart's y is already the block y the
+    // source passes in.
+    const int32_t section_x = wg_floor_div(block_x, 16);
+    const int32_t section_z = wg_floor_div(block_z, 16);
+    const double erosion = graph.compute(
+        graph.wrapped(table.router[7]),
+        WgDfContext::point((section_x * 2 + 1) * 8, block_y, (section_z * 2 + 1) * 8));
+    return wg_select_end_biome(section_x, section_z, erosion);
+  }
+  const WgClimateTarget target = climate_target_at(graph, block_x, block_y, block_z);
+  return table.dimension == WgDimensionKind::kNether ? wg_select_nether_biome(target)
+                                                     : wg_select_biome(target);
+}
+
 } // namespace
 
-WgClimateSampler::WgClimateSampler(const WgRandomState& state)
-    : cursor_(make_cursor(1, 0, 0)), graph_(state, cursor_, /*wrap_markers=*/false) {}
+WgClimateSampler::WgClimateSampler(const WgRandomState& state, const WgDensityTable& table)
+    : table_(&table), cursor_(make_cursor(1, 0, 0, table)),
+      graph_(state, cursor_, /*wrap_markers=*/false, table) {}
 
 WgClimateTarget WgClimateSampler::target_at_quart(int32_t quart_x, int32_t quart_y,
                                                   int32_t quart_z) {
   return climate_target_at(graph_, quart_x * 4, quart_y * 4, quart_z * 4);
+}
+
+const char* WgClimateSampler::biome_at_quart(int32_t quart_x, int32_t quart_y, int32_t quart_z) {
+  return dimension_biome_at(graph_, *table_, quart_x, quart_y, quart_z);
 }
 
 namespace {
@@ -708,14 +754,14 @@ namespace {
 // through; `fill_carved_chunk` hands the carver stage the same one, which is why
 // its aquifer and caches are already warm there.
 WgSurfaceChunk surface_chunk_inputs(int32_t chunk_x, int32_t chunk_z, uint8_t* out,
-                                    WgNoiseChunk& noise_chunk) {
+                                    WgNoiseChunk& noise_chunk, const WgDensityTable& table) {
   WgSurfaceChunk inputs;
   inputs.chunk_x = chunk_x;
   inputs.chunk_z = chunk_z;
-  inputs.min_y = kWgMinY;
-  inputs.height = kWgHeight;
-  inputs.sea_level = kWgSeaLevel;
-  inputs.use_legacy_random = kWgLegacyRandomSource;
+  inputs.min_y = table.min_y;
+  inputs.height = table.height;
+  inputs.sea_level = table.sea_level;
+  inputs.use_legacy_random = table.legacy_random_source;
   inputs.codes = out;
   inputs.out = out;
   inputs.user = &noise_chunk;
@@ -767,8 +813,8 @@ WgClimateTarget WgOverworldGenerator::climate_target_at_quart(int32_t quart_x, i
     // A one-cell chunk around the queried cell, so the wrapped graph's flat
     // caches cover exactly the point — the same shape `interpolated_density`
     // builds. This is the shape every query used before the per-thread graph.
-    WgChunkCursor cursor = make_cursor(1, block_x, block_z);
-    WgDensityGraph graph(state_, cursor, /*wrap_markers=*/true);
+    WgChunkCursor cursor = make_cursor(1, block_x, block_z, *table_);
+    WgDensityGraph graph(state_, cursor, /*wrap_markers=*/true, *table_);
     ++tls_point_climate_graph_builds;
     return climate_target_at(graph, block_x, quart_y * 4, block_z);
   }
@@ -776,8 +822,9 @@ WgClimateTarget WgOverworldGenerator::climate_target_at_quart(int32_t quart_x, i
   if (cached.owner != this || cached.seed != seed_) {
     cached.owner = this;
     cached.seed = seed_;
-    cached.cursor = make_cursor(1, 0, 0);
-    cached.graph = std::make_unique<WgDensityGraph>(state_, cached.cursor, /*wrap_markers=*/false);
+    cached.cursor = make_cursor(1, 0, 0, *table_);
+    cached.graph =
+        std::make_unique<WgDensityGraph>(state_, cached.cursor, /*wrap_markers=*/false, *table_);
     ++tls_point_climate_graph_builds;
   }
   return climate_target_at(*cached.graph, block_x, quart_y * 4, block_z);
@@ -785,7 +832,11 @@ WgClimateTarget WgOverworldGenerator::climate_target_at_quart(int32_t quart_x, i
 
 const char* WgOverworldGenerator::biome_at_quart(int32_t quart_x, int32_t quart_y,
                                                  int32_t quart_z) const {
-  return wg_select_biome(climate_target_at_quart(quart_x, quart_y, quart_z));
+  // The point query uses the same dimension-aware source as the chunk fill;
+  // asking `wg_select_biome` here would report an overworld biome in the Nether
+  // and End (the spawn search and mob checks read this answer).
+  WgClimateSampler sampler(state_, *table_);
+  return sampler.biome_at_quart(quart_x, quart_y, quart_z);
 }
 
 namespace {
@@ -795,12 +846,13 @@ namespace {
 // bottom-up, then within a section x, then y, then z. `biome_at` answers one
 // quart cell.
 template <typename BiomeAt>
-void fill_biome_cells(int32_t chunk_x, int32_t chunk_z, const char** out, BiomeAt&& biome_at) {
+void fill_biome_cells(int32_t chunk_x, int32_t chunk_z, const WgDensityTable& table,
+                      const char** out, BiomeAt&& biome_at) {
   // `PalettedContainer`'s biome resolution: 16 / 4 blocks per axis.
   constexpr int32_t kBiomeCellsPerSection = 4 * 4 * 4;
-  const int32_t section_count = kWgHeight / 16;
+  const int32_t section_count = table.height / 16;
   for (int32_t section = 0; section < section_count; ++section) {
-    const int32_t quart_min_y = (kWgMinY / 16 + section) * 4;
+    const int32_t quart_min_y = (table.min_y / 16 + section) * 4;
     const size_t section_base = static_cast<size_t>(section) * kBiomeCellsPerSection;
     for (int32_t x = 0; x < 4; ++x) {
       for (int32_t y = 0; y < 4; ++y) {
@@ -820,19 +872,23 @@ void WgOverworldGenerator::fill_biome_chunk(int32_t chunk_x, int32_t chunk_z,
   // The chunk's own caches, as the game's biome fill gets them: one wrapped
   // graph whose flat caches cover this chunk's quart lattice, and one sample
   // per cell through it.
-  WgChunkCursor cursor = make_cursor(16 / kWgCellWidth, chunk_x * 16, chunk_z * 16);
-  WgDensityGraph graph(state_, cursor, /*wrap_markers=*/true);
-  fill_biome_cells(chunk_x, chunk_z, out, [&](int32_t quart_x, int32_t quart_y, int32_t quart_z) {
-    // The block origin `QuartPos.toBlock` gives the sampler.
-    return wg_select_biome(climate_target_at(graph, quart_x * 4, quart_y * 4, quart_z * 4));
+  WgChunkCursor cursor = make_cursor(16 / table_->cell_width, chunk_x * 16, chunk_z * 16, *table_);
+  WgDensityGraph graph(state_, cursor, /*wrap_markers=*/true, *table_);
+  fill_biome_cells(chunk_x, chunk_z, *table_, out,
+                   [&](int32_t quart_x, int32_t quart_y, int32_t quart_z) {
+    // The dimension's own source: multi-noise for the overworld/Nether, the
+    // End island classifier for the End. The overworld selector here would put
+    // `minecraft:river` and its feature list into a Nether or End column.
+    return dimension_biome_at(graph, *table_, quart_x, quart_y, quart_z);
   });
 }
 
 void WgOverworldGenerator::fill_biomes_with(WgNoiseChunk& chunk, int32_t chunk_x, int32_t chunk_z,
                                             const char** out) const {
-  fill_biome_cells(chunk_x, chunk_z, out, [&](int32_t quart_x, int32_t quart_y, int32_t quart_z) {
-    return chunk.biome_at_quart(quart_x, quart_y, quart_z);
-  });
+  fill_biome_cells(chunk_x, chunk_z, *table_, out,
+                   [&](int32_t quart_x, int32_t quart_y, int32_t quart_z) {
+                     return chunk.biome_at_quart(quart_x, quart_y, quart_z);
+                   });
 }
 
 void WgOverworldGenerator::fill_carved_chunk_with_biomes(int32_t chunk_x, int32_t chunk_z,
@@ -850,12 +906,12 @@ void WgOverworldGenerator::fill_carved_chunk_with_biomes(int32_t chunk_x, int32_
     const char* text = std::getenv("PLUSMC_CARVE_CHUNK_REUSE");
     return text == nullptr || std::strcmp(text, "off") != 0;
   }();
-  WgNoiseChunk surface_chunk(state_, 16 / kWgCellWidth, chunk_x * 16, chunk_z * 16);
+  WgNoiseChunk surface_chunk(state_, 16 / table_->cell_width, chunk_x * 16, chunk_z * 16, *table_);
   fill_surface_with(surface_chunk, chunk_x, chunk_z, out);
   if (kCarrySurfaceChunk) {
     carve_with(surface_chunk, chunk_x, chunk_z, out);
   } else {
-    WgNoiseChunk carve_chunk(state_, 16 / kWgCellWidth, chunk_x * 16, chunk_z * 16);
+    WgNoiseChunk carve_chunk(state_, 16 / table_->cell_width, chunk_x * 16, chunk_z * 16, *table_);
     carve_with(carve_chunk, chunk_x, chunk_z, out);
   }
   // The biome samples go through the surface stage's chunk either way, so the
@@ -872,7 +928,11 @@ void WgOverworldGenerator::fill_surface_with(WgNoiseChunk& chunk, int32_t chunk_
   // The noise stage first — its ten codes are the first ten codes of the
   // surface stage's own space — then the surface pass over the same array.
   chunk.fill_chunk(out);
-  const WgSurfaceChunk inputs = surface_chunk_inputs(chunk_x, chunk_z, out, chunk);
+  // The End's surface rule is the noise stage's own default block; there is no
+  // material rewrite to apply in this code space.
+  if (table_->dimension == WgDimensionKind::kEnd)
+    return;
+  const WgSurfaceChunk inputs = surface_chunk_inputs(chunk_x, chunk_z, out, chunk, *table_);
   // One tree per generator: a column otherwise builds it here and again for
   // the carver's re-top. A/B arm `PLUSMC_SURFACE_RULES_CACHE=off` builds both
   // per column, which is what every caller did before it was shareable.
@@ -881,12 +941,15 @@ void WgOverworldGenerator::fill_surface_with(WgNoiseChunk& chunk, int32_t chunk_
     return text == nullptr || std::strcmp(text, "off") != 0;
   }();
   const std::shared_ptr<const WgSurfaceRuleTree> rules = kCacheRules ? surface_rules() : nullptr;
-  wg_apply_overworld_surface(state_, seed_, inputs, rules.get());
+  if (table_->dimension == WgDimensionKind::kNether)
+    wg_apply_nether_surface(state_, seed_, inputs, rules.get());
+  else
+    wg_apply_overworld_surface(state_, seed_, inputs, rules.get());
 }
 
 void WgOverworldGenerator::fill_surface_chunk(int32_t chunk_x, int32_t chunk_z,
                                               uint8_t* out) const {
-  WgNoiseChunk chunk(state_, 16 / kWgCellWidth, chunk_x * 16, chunk_z * 16);
+  WgNoiseChunk chunk(state_, 16 / table_->cell_width, chunk_x * 16, chunk_z * 16, *table_);
   fill_surface_with(chunk, chunk_x, chunk_z, out);
 }
 
@@ -895,7 +958,7 @@ void WgOverworldGenerator::carve_with(WgNoiseChunk& chunk, int32_t chunk_x, int3
   // The re-top the carver asks for when it opens a grass ceiling is the surface
   // rule tree over this same array, so the context points at the cells the
   // carver is rewriting; it is built once per chunk, not once per cell.
-  const WgSurfaceChunk surface = surface_chunk_inputs(chunk_x, chunk_z, out, chunk);
+  const WgSurfaceChunk surface = surface_chunk_inputs(chunk_x, chunk_z, out, chunk, *table_);
   static const bool kCacheRules = [] {
     const char* text = std::getenv("PLUSMC_SURFACE_RULES_CACHE");
     return text == nullptr || std::strcmp(text, "off") != 0;
@@ -905,8 +968,8 @@ void WgOverworldGenerator::carve_with(WgNoiseChunk& chunk, int32_t chunk_x, int3
   WgCarverChunk inputs;
   inputs.chunk_x = chunk_x;
   inputs.chunk_z = chunk_z;
-  inputs.min_y = kWgMinY;
-  inputs.height = kWgHeight;
+  inputs.min_y = table_->min_y;
+  inputs.height = table_->height;
   inputs.codes = out;
   inputs.aquifer = &chunk.aquifer();
   inputs.user = &chunk;
@@ -941,33 +1004,34 @@ void WgOverworldGenerator::fill_carved_chunk(int32_t chunk_x, int32_t chunk_z, u
     const char* text = std::getenv("PLUSMC_CARVE_CHUNK_REUSE");
     return text == nullptr || std::strcmp(text, "off") != 0;
   }();
-  WgNoiseChunk surface_chunk(state_, 16 / kWgCellWidth, chunk_x * 16, chunk_z * 16);
+  WgNoiseChunk surface_chunk(state_, 16 / table_->cell_width, chunk_x * 16, chunk_z * 16, *table_);
   fill_surface_with(surface_chunk, chunk_x, chunk_z, out);
   if (kCarrySurfaceChunk) {
     carve_with(surface_chunk, chunk_x, chunk_z, out);
     return;
   }
-  WgNoiseChunk carve_chunk(state_, 16 / kWgCellWidth, chunk_x * 16, chunk_z * 16);
+  WgNoiseChunk carve_chunk(state_, 16 / table_->cell_width, chunk_x * 16, chunk_z * 16, *table_);
   carve_with(carve_chunk, chunk_x, chunk_z, out);
 }
 
 double WgOverworldGenerator::interpolated_density(int32_t block_x, int32_t block_y,
                                                   int32_t block_z) const {
-  if (block_y < kWgMinY || block_y >= kWgMinY + kWgHeight) {
+  if (block_y < table_->min_y || block_y >= table_->min_y + table_->height) {
     return std::numeric_limits<double>::quiet_NaN();
   }
-  WgNoiseChunk chunk(state_, 1, block_x - wg_floor_mod(block_x, kWgCellWidth),
-                     block_z - wg_floor_mod(block_z, kWgCellWidth));
+  WgNoiseChunk chunk(state_, 1, block_x - wg_floor_mod(block_x, table_->cell_width),
+                     block_z - wg_floor_mod(block_z, table_->cell_width), *table_);
   WgDensityGraph& graph = chunk.graph();
   graph.initialize_for_first_cell_x();
   graph.advance_cell_x(0);
-  graph.select_cell_yz(wg_floor_div(block_y - kWgMinY, kWgCellHeight), 0);
-  graph.update_for_y(block_y, static_cast<double>(wg_floor_mod(block_y - kWgMinY, kWgCellHeight)) /
-                                  kWgCellHeight);
-  graph.update_for_x(block_x,
-                     static_cast<double>(wg_floor_mod(block_x, kWgCellWidth)) / kWgCellWidth);
-  graph.update_for_z(block_z,
-                     static_cast<double>(wg_floor_mod(block_z, kWgCellWidth)) / kWgCellWidth);
+  graph.select_cell_yz(wg_floor_div(block_y - table_->min_y, table_->cell_height), 0);
+  graph.update_for_y(
+      block_y, static_cast<double>(wg_floor_mod(block_y - table_->min_y, table_->cell_height)) /
+                   table_->cell_height);
+  graph.update_for_x(block_x, static_cast<double>(wg_floor_mod(block_x, table_->cell_width)) /
+                                 table_->cell_width);
+  graph.update_for_z(block_z, static_cast<double>(wg_floor_mod(block_z, table_->cell_width)) /
+                                 table_->cell_width);
   return graph.interpolated_density();
 }
 
@@ -975,8 +1039,8 @@ double WgOverworldGenerator::node_value(uint32_t table_node, int32_t x, int32_t 
                                         int32_t z) const {
   // The graph as `RandomState` hands it out: no interpolation wrappers, so the
   // markers are transparent and the answer is the plain algebra at one point.
-  WgChunkCursor cursor;
-  WgDensityGraph graph(state_, cursor, /*wrap_markers=*/false);
+  WgChunkCursor cursor = make_cursor(1, x, z, *table_);
+  WgDensityGraph graph(state_, cursor, /*wrap_markers=*/false, *table_);
   return graph.compute(graph.wrapped(table_node), WgDfContext::point(x, y, z));
 }
 

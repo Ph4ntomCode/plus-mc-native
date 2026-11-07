@@ -86,6 +86,7 @@ class WgImprovedNoise {
 public:
   WgImprovedNoise() = default;
   void init(WgRandom& random);
+  void init(WgLegacyRandom& random);
 
   double noise(double x, double y, double z) const {
     return noise(x, y, z, 0.0, 0.0);
@@ -95,6 +96,9 @@ public:
   double noise(double x, double y, double z, double y_scale, double y_fudge) const;
 
 private:
+  template <typename Random>
+  void init_from(Random& random);
+
   int perm(int index) const {
     return p_[index & 0xFF];
   }
@@ -120,6 +124,14 @@ public:
   // `NormalNoise.create`, false for the legacy blended-noise construction.
   WgPerlinNoise(WgRandom& random, int32_t first_octave, const double* amplitudes, int count,
                 bool use_new_initialization);
+  // `createLegacyForBlendedNoise` / `createLegacyForLegacyNetherBiome`: the
+  // same legacy octave order, but drawn from a `LegacyRandomSource`.
+  WgPerlinNoise(WgLegacyRandom& random, int32_t first_octave, const double* amplitudes,
+                int count);
+  // The normal `PerlinNoise.create` path over a legacy source: positional fork,
+  // then one `fromHashOf("octave_N")` per non-zero octave.
+  WgPerlinNoise(WgLegacyRandom& random, int32_t first_octave, const double* amplitudes,
+                int count, bool use_new_initialization);
 
   double get_value(double x, double y, double z) const {
     return get_value(x, y, z, 0.0, 0.0);
@@ -133,6 +145,10 @@ public:
   static double wrap(double x);
 
 private:
+  template <typename Random>
+  void init_legacy_from(Random& random, int32_t first_octave, const double* amplitudes,
+                        int count);
+
   std::vector<WgImprovedNoise> levels_;
   std::vector<uint8_t> present_;
   // Owned, not borrowed. Callers build the amplitude list in a local array
@@ -153,10 +169,22 @@ public:
 
   WgNormalNoise() = default;
   void init(WgRandom& random, int32_t first_octave, const double* amplitudes, int count);
+  // `NormalNoise.createLegacyNetherBiome`: two legacy Perlins from one
+  // `LegacyRandomSource`, with no positional fork.
+  void init_legacy_nether(WgLegacyRandom& random, int32_t first_octave, const double* amplitudes,
+                          int count);
+  // The same legacy source under `NormalNoise.create`'s normal initialization
+  // (the mode every data-pack noise uses, including on a legacy-rooted state).
+  void init_legacy(WgLegacyRandom& random, int32_t first_octave, const double* amplitudes,
+                   int count);
 
   double get_value(double x, double y, double z) const;
 
 private:
+  template <typename Random>
+  void init_from(Random& random, int32_t first_octave, const double* amplitudes, int count,
+                 bool use_new_initialization);
+
   WgPerlinNoise first_;
   WgPerlinNoise second_;
   double value_factor_ = 1.0;
@@ -168,10 +196,14 @@ class WgBlendedNoise {
 public:
   WgBlendedNoise() = default;
   void init(WgRandom& terrain_random, const WgBlendedNoiseParams& params);
+  void init_legacy(WgLegacyRandom& terrain_random, const WgBlendedNoiseParams& params);
 
   double compute(int32_t block_x, int32_t block_y, int32_t block_z) const;
 
 private:
+  template <typename Random>
+  void init_from(Random& terrain_random, const WgBlendedNoiseParams& params);
+
   WgPerlinNoise min_limit_;
   WgPerlinNoise max_limit_;
   WgPerlinNoise main_;

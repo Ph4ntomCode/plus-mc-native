@@ -267,6 +267,41 @@ def main():
         assert "wasm: unloaded pumpkin" in final2, final2[-2000:]
         print("PASS a v0.2 component loads and unloads")
 
+        # The checked-in cargo-component artifact registers a tick handler in
+        # on-load. The live server must dispatch server-tick-start to
+        # handle-event, not just load the component.
+        compiled_plugins = root / "compiled_plugins"
+        compiled_dir = compiled_plugins / "compiled"
+        compiled_dir.mkdir(parents=True)
+        compiled_dir.joinpath("pumpkin.wasm").write_bytes(
+            (Path(__file__).resolve().parent / "fixtures" / "wasm" / "pumpkin_plugin.wasm").read_bytes()
+        )
+        compiled_dir.joinpath("+mc-wasm.toml").write_text(
+            'name = "compiled"\nversion = "0.2.0"\napi = 1\nmodule = "pumpkin.wasm"\n',
+            encoding="utf-8",
+        )
+        log3 = root / "server3.log"
+        proc3, log_handle3 = start(binary, compiled_plugins, config, log3)
+        try:
+            text3 = wait_for(log3, proc3, "listening on")
+            assert "wasm: loaded compiled 0.2.0 (component)" in text3, text3[-2000:]
+            assert "wasm: [compiled] compiled on-load" in text3, text3[-2000:]
+            text3 = wait_for(log3, proc3, "wasm: [compiled] scheduled delayed=")
+            assert "wasm: [compiled] task 12" in text3 or "task 12" in wait_for(
+                log3, proc3, "wasm: [compiled] task 12"
+            ), text3[-2000:]
+            text3 = wait_for(log3, proc3, "wasm: [compiled] task 11")
+            assert "wasm: [compiled] task 12" in text3, text3[-2000:]
+            assert "wasm: [compiled] task 13" not in text3, text3[-2000:]
+            text3 = wait_for(log3, proc3, "wasm: [compiled] tick 20")
+            assert "wasm: [compiled] players=0" in text3, text3[-2000:]
+        finally:
+            assert stop(proc3, log_handle3) == 0
+        final3 = read(log3)
+        assert "wasm: [compiled] compiled on-unload" in final3, final3[-2000:]
+        assert "wasm: unloaded compiled" in final3, final3[-2000:]
+        print("PASS a cargo-component plugin receives server-tick-start")
+
         # A typo must not silently run with none of the packages.
         missing = root / "missing"
         result = subprocess.run(

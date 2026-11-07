@@ -23,9 +23,12 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <iterator>
 #include <limits>
+#include <map>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -55,7 +58,41 @@ static_assert(kWgFeatureKindCount == kFeatureKindSlots,
               "WgDecorationStats::applied_by_kind is sized for WgFeatureKind");
 constexpr size_t kMaxPositions = 4096;
 constexpr int kMaxDepth = 8; // selector nesting guard
-constexpr double kPi = 3.14159265358979323846;
+constexpr float kPiF = 3.1415927f;
+
+// The 3x3 chunk region a feature stage is currently writing to. Vanilla runs
+// `Feature.place` against a `WorldGenRegion`; without this, a vein or canopy
+// that crosses a chunk border was clipped at the border and the missing half
+// never appeared in either column. The array is row-major around its centre
+// (index 4), the same layout `fill_generated_dimension_decorated_chunk` builds.
+//
+// It is thread-local because the generation pool decorates more than one column
+// at once: each worker passes its own stack-owned region, and a process-global
+// pointer let the Nether workers overwrite each other's array (the End path has
+// no region and was unaffected).
+thread_local Chunk* const* g_feature_region = nullptr;
+
+int floor_div16(int value) {
+  const int quotient = value / 16;
+  return value % 16 < 0 ? quotient - 1 : quotient;
+}
+
+int floor_mod16(int value) {
+  const int remainder = value % 16;
+  return remainder < 0 ? remainder + 16 : remainder;
+}
+
+Chunk* region_chunk_at(int wx, int wz) {
+  if (g_feature_region == nullptr)
+    return nullptr;
+  const int centre_x = g_feature_region[4]->x;
+  const int centre_z = g_feature_region[4]->z;
+  const int dx = floor_div16(wx) - centre_x + 1;
+  const int dz = floor_div16(wz) - centre_z + 1;
+  if (dx < 0 || dx > 2 || dz < 0 || dz > 2)
+    return nullptr;
+  return g_feature_region[dz * 3 + dx];
+}
 
 struct Pos {
   int x = 0;
@@ -119,24 +156,38 @@ int random_between_inclusive(WgRandom& rng, int min, int max) {
   return min + rng.next_int(max - min + 1);
 }
 
-// `VerticalAnchor.resolveY` for the overworld's -64 / 384 generation context.
-int resolve_anchor(int kind, int value) {
+// `VerticalAnchor.resolveY` in the column's own generation context. The
+// overworld is -64/384, the Nether 0/128 and the End 0/256; a constant kMinY
+// here sends every Nether `above_bottom` height to negative Y.
+int resolve_anchor(int kind, int value, const Chunk& chunk) {
+  const int min_y = chunk.min_section_y * 16;
+  const int max_y = min_y + static_cast<int>(chunk.sections.size()) * 16;
   switch (kind) {
   case 1:
-    return kMinY + value; // above_bottom
+    return min_y + value; // above_bottom
   case 2:
-    return kMinY + kHeight - 1 - value; // below_top
+    return max_y - 1 - value; // below_top
   default:
     return value; // absolute
   }
 }
 
-int sample_height(WgRandom& rng, const WgPlacement& m) {
+// A count encoded as a plain JSON number is vanilla's `ConstantInt`, whose
+// `sample` returns its value without touching the random source. The generated
+// table flattens both constant and ranged counts to `[i0, i1]`, so an equal
+// pair is the constant case. Calling `nextInt(1)` here would consume a draw
+// that vanilla never consumes and shift every following placement in the
+// feature (fixed counts are the common case: ore veins, vegetation patches).
+int sample_count(WgRandom& rng, int min, int max) {
+  return min == max ? min : random_between_inclusive(rng, min, max);
+}
+
+int sample_height(WgRandom& rng, const WgPlacement& m, const Chunk& chunk) {
   const int code = m.i0;
   if (code == 0) // constant
-    return resolve_anchor(m.i1, m.i2);
-  const int min = resolve_anchor(m.i1, m.i2);
-  const int max = resolve_anchor(m.i3, m.i4);
+    return resolve_anchor(m.i1, m.i2, chunk);
+  const int min = resolve_anchor(m.i1, m.i2, chunk);
+  const int max = resolve_anchor(m.i3, m.i4, chunk);
   if (code == 2) { // trapezoid
     if (min > max)
       return min;
@@ -192,16 +243,36 @@ bool is_replaceable_name(std::string_view name) {
 }
 
 bool in_chunk(const Chunk& chunk, int wx, int wz) {
+  if (g_feature_region != nullptr)
+    return region_chunk_at(wx, wz) != nullptr;
   const int lx = wx - chunk.x * 16;
   const int lz = wz - chunk.z * 16;
   return lx >= 0 && lx < 16 && lz >= 0 && lz < 16;
 }
 
+// The column's own vertical bounds. The feature stage is shared by all three
+// dimensions, whose min_y/height are 0/128 (Nether), 0/256 (End) and -64/384
+// (overworld), so a constant `kMinY` here would read the wrong section in the
+// two dimension columns.
+int chunk_min_y(const Chunk& chunk) {
+  return chunk.min_section_y * 16;
+}
+int chunk_max_y(const Chunk& chunk) {
+  return chunk_min_y(chunk) + static_cast<int>(chunk.sections.size()) * 16;
+}
+
 // The state at a world position; synthetic air outside the column.
 BlockStateKey block_at(const Chunk& chunk, int wx, int wy, int wz) {
+  if (g_feature_region != nullptr) {
+    const Chunk* const source = region_chunk_at(wx, wz);
+    if (source == nullptr || wy < chunk_min_y(*source) || wy >= chunk_max_y(*source))
+      return BlockStateKey{"minecraft:air", ""};
+    return source->block_state_at(floor_mod16(wx), wy, floor_mod16(wz));
+  }
   const int lx = wx - chunk.x * 16;
   const int lz = wz - chunk.z * 16;
-  if (lx < 0 || lx >= 16 || lz < 0 || lz >= 16 || wy < kMinY || wy >= kMinY + kHeight)
+  if (lx < 0 || lx >= 16 || lz < 0 || lz >= 16 || wy < chunk_min_y(chunk) ||
+      wy >= chunk_max_y(chunk))
     return BlockStateKey{"minecraft:air", ""};
   return chunk.block_state_at(lx, wy, lz);
 }
@@ -252,27 +323,33 @@ bool is_state(const BlockStateKey& key, const WgState& state) {
 // whether anything changed.
 bool try_set(Chunk& chunk, int wx, int wy, int wz, std::string_view name,
              std::string_view properties, bool only_replaceable) {
-  if (!in_chunk(chunk, wx, wz) || wy < kMinY || wy >= kMinY + kHeight)
+  Chunk* destination = g_feature_region != nullptr ? region_chunk_at(wx, wz) : &chunk;
+  if (destination == nullptr || !in_chunk(chunk, wx, wz) || wy < chunk_min_y(*destination) ||
+      wy >= chunk_max_y(*destination))
     return false;
-  const int lx = wx - chunk.x * 16;
-  const int lz = wz - chunk.z * 16;
-  if (only_replaceable && !is_replaceable_name(chunk.block_state_at(lx, wy, lz).name))
+  const int lx = floor_mod16(wx);
+  const int lz = floor_mod16(wz);
+  if (only_replaceable && !is_replaceable_name(destination->block_state_at(lx, wy, lz).name))
     return false;
-  return chunk.set_block_state(
+  return destination->set_block_state(
       lx, wy, lz, BlockStateKey{std::string(name), canonical_properties(name, properties)});
 }
 
 // The biome name at a world position, from the chunk's own 4x4x4 containers.
 const char* biome_at(const Chunk& chunk, int wx, int wy, int wz) {
-  const int lx = wx - chunk.x * 16;
-  const int lz = wz - chunk.z * 16;
-  if (lx < 0 || lx >= 16 || lz < 0 || lz >= 16 || wy < kMinY || wy >= kMinY + kHeight)
+  const Chunk* source = g_feature_region != nullptr ? region_chunk_at(wx, wz) : &chunk;
+  if (source == nullptr)
     return nullptr;
-  const int sec = (wy - kMinY) / 16;
-  if (sec < 0 || sec >= static_cast<int>(chunk.sections.size()))
+  const int lx = floor_mod16(wx);
+  const int lz = floor_mod16(wz);
+  if (wx - source->x * 16 < 0 || wx - source->x * 16 >= 16 || wz - source->z * 16 < 0 ||
+      wz - source->z * 16 >= 16 || wy < chunk_min_y(*source) || wy >= chunk_max_y(*source))
     return nullptr;
-  const Section& s = chunk.sections[static_cast<size_t>(sec)];
-  const int ly = (wy - (chunk.min_section_y + sec) * 16) / 4;
+  const int sec = (wy - chunk_min_y(*source)) / 16;
+  if (sec < 0 || sec >= static_cast<int>(source->sections.size()))
+    return nullptr;
+  const Section& s = source->sections[static_cast<size_t>(sec)];
+  const int ly = (wy - (source->min_section_y + sec) * 16) / 4;
   const int cell = ((ly * 4 + (lz / 4)) * 4) + (lx / 4);
   if (!s.has_biomes || cell < 0 || cell >= kBiomeCellsPerSection ||
       s.biome_cells.size() != static_cast<size_t>(kBiomeCellsPerSection))
@@ -306,8 +383,17 @@ bool biome_lists(const Chunk& chunk, int wx, int wy, int wz, const char* placed)
 // mangrove propagule), so the question the engine has to answer is whether the
 // block below is one they root in — the generator's own `kWgPlantSoil` list.
 bool would_survive(const Chunk& chunk, std::string_view state_name, int x, int y, int z) {
-  (void)state_name;
   const BlockStateKey below = block_at(chunk, x, y - 1, z);
+  // `kWgPlantSoil` is the overworld `#dirt`-like set the pack's sapling/flower
+  // predicates resolve to. The Nether plants use nylium/soul soil instead; the
+  // vegetation feature was rejecting every crimson root because the shared
+  // list has no nylium and `would_survive` used to ignore the plant name.
+  if (state_name == "minecraft:crimson_roots" || state_name == "minecraft:warped_roots" ||
+      state_name == "minecraft:nether_sprouts" || state_name == "minecraft:crimson_fungus" ||
+      state_name == "minecraft:warped_fungus") {
+    return below.name == "minecraft:crimson_nylium" || below.name == "minecraft:warped_nylium" ||
+           below.name == "minecraft:soul_soil";
+  }
   return name_in_list(kWgPlantSoil, below.name);
 }
 
@@ -382,6 +468,10 @@ bool is_adjacent_to_air(const Chunk& chunk, int wx, int wy, int wz) {
   return false;
 }
 
+// Defined below with the other heightmap helpers; `place_ore` needs the same
+// `OCEAN_FLOOR_WG` question before it can choose its vein grid.
+int ocean_floor_height(const Chunk& chunk, int lx, int lz);
+
 bool should_skip_air_check(WgRandom& rng, float discard) {
   if (discard <= 0.0f)
     return true;
@@ -413,32 +503,63 @@ uint32_t place_ore(Chunk& chunk, const WgOreConfig& cfg, const WgOreTarget* targ
   const int size = static_cast<int>(cfg.size);
   if (size <= 0)
     return 0;
-  const float dir = rng.next_float() * static_cast<float>(kPi);
+  const float dir = rng.next_float() * kPiF;
   const float spread = static_cast<float>(size) / 8.0f;
   const int max_radius =
       static_cast<int>(std::ceil((static_cast<float>(size) / 16.0f * 2.0f + 1.0f) / 2.0f));
-  const double x0 = ox + std::sin(dir) * static_cast<double>(spread);
-  const double x1 = ox - std::sin(dir) * static_cast<double>(spread);
-  const double z0 = oz + std::cos(dir) * static_cast<double>(spread);
-  const double z1 = oz - std::cos(dir) * static_cast<double>(spread);
+  const double sin_dir = std::sin(static_cast<double>(dir));
+  const double cos_dir = std::cos(static_cast<double>(dir));
+  const double x0 = ox + sin_dir * static_cast<double>(spread);
+  const double x1 = ox - sin_dir * static_cast<double>(spread);
+  const double z0 = oz + cos_dir * static_cast<double>(spread);
+  const double z1 = oz - cos_dir * static_cast<double>(spread);
   const double y0 = oy + rng.next_int(3) - 2;
   const double y1 = oy + rng.next_int(3) - 2;
-  const int x_start = ox - static_cast<int>(std::ceil(spread)) - max_radius;
   const int y_start = oy - 2 - max_radius;
-  const int z_start = oz - static_cast<int>(std::ceil(spread)) - max_radius;
+  int x_start = ox - static_cast<int>(std::ceil(spread)) - max_radius;
+  int z_start = oz - static_cast<int>(std::ceil(spread)) - max_radius;
   const int size_xz = 2 * (static_cast<int>(std::ceil(spread)) + max_radius);
   const int size_y = 2 * (2 + max_radius);
   if (size_xz <= 0 || size_y <= 0)
     return 0;
 
+  // `OreFeature.place` first looks for a column in the vein's square whose
+  // `OCEAN_FLOOR_WG` height reaches the vein grid's bottom. That test only
+  // gates the vein: `doPlace` is called with the *nominal* origin
+  // (`ox - ceil(spread) - max_radius`), never with the column that was found.
+  // The loops are inclusive in vanilla (`<= start + size`), so the gate covers
+  // `size + 1` columns per axis. No draw is consumed by the scan, and a square
+  // with no qualifying column returns false before the vein's data is built.
+  // The scan is a region-path refinement: it reads the 3x3 chunks for a column
+  // whose ocean floor reaches the vein grid. The single-chunk entry point has
+  // no neighbours to look at, so keep it ungated; treating the absent region as
+  // "no column found" made every ore return before its vein data was built.
+  bool gate_passed = g_feature_region == nullptr;
+  for (int gx = x_start; gx <= x_start + size_xz && !gate_passed; ++gx) {
+    for (int gz = z_start; gz <= z_start + size_xz && !gate_passed; ++gz) {
+      const Chunk* const column = region_chunk_at(gx, gz);
+      if (column == nullptr)
+        continue;
+      if (y_start <= ocean_floor_height(*column, floor_mod16(gx), floor_mod16(gz)))
+        gate_passed = true;
+    }
+  }
+  if (!gate_passed)
+    return 0;
+
   std::vector<double> data(static_cast<size_t>(size) * 4);
   for (int i = 0; i < size; ++i) {
-    const double step = static_cast<double>(i) / static_cast<double>(size);
+    // `OreFeature.doPlace` keeps `step` as a float (`(float)i / (float)size`)
+    // and evaluates `Mth.sin((double)(3.1415927f * step))`, which is a float
+    // result. Widening the division to double changes the radius enough to move
+    // a vein's outer cells, so the intermediate stays float here too.
+    const float step = static_cast<float>(i) / static_cast<float>(size);
     const double xx = x0 + step * (x1 - x0);
     const double yy = y0 + step * (y1 - y0);
     const double zz = z0 + step * (z1 - z0);
     const double ss = rng.next_double() * static_cast<double>(size) / 16.0;
-    const double r = ((std::sin(kPi * step) + 1.0) * ss + 1.0) / 2.0;
+    const float sine = std::sin(static_cast<double>(kPiF * step));
+    const double r = ((static_cast<double>(sine) + 1.0) * ss + 1.0) / 2.0;
     data[static_cast<size_t>(i) * 4 + 0] = xx;
     data[static_cast<size_t>(i) * 4 + 1] = yy;
     data[static_cast<size_t>(i) * 4 + 2] = zz;
@@ -466,6 +587,11 @@ uint32_t place_ore(Chunk& chunk, const WgOreConfig& cfg, const WgOreTarget* targ
     }
   }
 
+  const bool ore_trace =
+      std::getenv("PLUSMC_ORE_TRACE") != nullptr &&
+      std::strcmp(targets[cfg.target_offset].state.name, "minecraft:magma_block") == 0;
+  const bool ore_trace_cells = ore_trace && std::getenv("PLUSMC_ORE_CELLS") != nullptr;
+  int trace_cand = 0, trace_out = 0, trace_notarget = 0, trace_set = 0, trace_fail = 0;
   const size_t tested_size =
       static_cast<size_t>(size_xz) * static_cast<size_t>(size_y) * static_cast<size_t>(size_xz);
   std::vector<uint8_t> tested(tested_size, 0);
@@ -495,7 +621,7 @@ uint32_t place_ore(Chunk& chunk, const WgOreConfig& cfg, const WgOreTarget* targ
           const double zd = (static_cast<double>(z) + 0.5 - zz) / r;
           if (!(xd * xd + yd * yd + zd * zd < 1.0))
             continue;
-          if (y < kMinY || y >= kMinY + kHeight)
+          if (y < chunk_min_y(chunk) || y >= chunk_max_y(chunk))
             continue;
           const int idx =
               (x - x_start) + (y - y_start) * size_xz + (z - z_start) * size_xz * size_y;
@@ -503,22 +629,41 @@ uint32_t place_ore(Chunk& chunk, const WgOreConfig& cfg, const WgOreTarget* targ
               tested[static_cast<size_t>(idx)])
             continue;
           tested[static_cast<size_t>(idx)] = 1;
-          if (!in_chunk(chunk, x, z))
+          if (ore_trace)
+            ++trace_cand;
+          if (!in_chunk(chunk, x, z)) {
+            if (ore_trace)
+              ++trace_out;
             continue;
+          }
           const WgOreTarget* chosen = choose_ore_target(chunk, cfg, targets, rng, x, y, z);
-          if (chosen == nullptr)
+          if (chosen == nullptr) {
+            if (ore_trace)
+              ++trace_notarget;
             continue;
-          const int lx = x - chunk.x * 16;
-          const int lz = z - chunk.z * 16;
-          if (chunk.set_block_state(lx, y, lz,
-                                    BlockStateKey{std::string(chosen->state.name),
-                                                  std::string(chosen->state.properties)}))
+          }
+          if (try_set(chunk, x, y, z, chosen->state.name, chosen->state.properties,
+                      /*only_replaceable=*/false)) {
             ++placed;
-          break; // vanilla's `continue block11`: next z
+            if (ore_trace) {
+              ++trace_set;
+              if (ore_trace_cells)
+                std::fprintf(stderr, "CELL %d %d %d %d %d %d\n", ox, oy, oz, x, y, z);
+            }
+          } else if (ore_trace) {
+            ++trace_fail;
+          }
+          // Vanilla finishes the target loop here and continues the z-loop; the
+          // old `break` left the z-loop entirely, so a vein placed at most one
+          // block per (x, y) column.
         }
       }
     }
   }
+  if (ore_trace)
+    std::fprintf(stderr, "PLACE %d %d %d cand %d out %d notarget %d set %d fail %d placed %u\n",
+                 ox, oy, oz, trace_cand, trace_out, trace_notarget, trace_set, trace_fail,
+                 placed);
   return placed;
 }
 
@@ -964,10 +1109,11 @@ bool is_full_water(const BlockStateKey& k) {
 // there is no heightmap to read here; the predicate is the collision table's,
 // the same one the maps that do exist are computed from.
 int ocean_floor_height(const Chunk& chunk, int lx, int lz) {
-  for (int y = kMinY + kHeight - 1; y >= kMinY; --y)
+  const int min_y = chunk_min_y(chunk);
+  for (int y = chunk_max_y(chunk) - 1; y >= min_y; --y)
     if (block_blocks_motion(chunk.block_state_at(lx, y, lz).name))
       return y + 1;
-  return kMinY;
+  return min_y;
 }
 
 // `SeagrassFeature.place`: one candidate cell per application, chosen from the
@@ -1736,163 +1882,208 @@ uint32_t place_fallen_tree(Chunk& chunk, const WgFallenTreeConfig& cfg, WgRandom
 // themselves: the first free y above the highest block the heightmap's own
 // predicate counts.
 int world_surface_height(const Chunk& chunk, int lx, int lz) {
-  for (int y = kMinY + kHeight - 1; y >= kMinY; --y)
+  const int min_y = chunk_min_y(chunk);
+  for (int y = chunk_max_y(chunk) - 1; y >= min_y; --y)
     if (!is_air_name(chunk.block_state_at(lx, y, lz).name))
       return y + 1;
-  return kMinY;
+  return min_y;
+}
+
+// `CountOnEveryLayerPlacement.findOnGroundYPosition`: from the column's motion
+// blocking height, walk down and count solid-below/empty-above transitions
+// (bedrock excluded), returning the empty cell above the `layer`-th one.
+int ground_y_for_layer(const Chunk& chunk, int wx, int wz, int start_y, int layer) {
+  const int min_y = chunk_min_y(chunk);
+  const auto empty = [](const BlockStateKey& s) {
+    return is_air_name(s.name) || s.name == "minecraft:water" || s.name == "minecraft:lava";
+  };
+  BlockStateKey state = block_at(chunk, wx, start_y, wz);
+  int seen = 0;
+  for (int y = start_y; y >= min_y + 1; --y) {
+    const BlockStateKey below = block_at(chunk, wx, y - 1, wz);
+    if (!empty(below) && empty(state) && below.name != "minecraft:bedrock") {
+      if (seen == layer)
+        return y;
+      ++seen;
+    }
+    state = below;
+  }
+  return INT32_MAX;
 }
 
 int motion_blocking_no_leaves_height(const Chunk& chunk, int lx, int lz) {
-  for (int y = kMinY + kHeight - 1; y >= kMinY; --y) {
+  const int min_y = chunk_min_y(chunk);
+  for (int y = chunk_max_y(chunk) - 1; y >= min_y; --y) {
     const BlockStateKey state = chunk.block_state_at(lx, y, lz);
     if (block_blocks_motion(state.name) && !is_leaf_name(state.name))
       return y + 1;
   }
-  return kMinY;
+  return min_y;
+}
+
+// One modifier applied to one position. `PlacedFeature.placeWithContext` builds
+// `Stream.of(origin)` and wraps it in a `flatMap` per modifier, then consumes the
+// stream with `forEach`; a lazy `flatMap` pulls a single element through the
+// whole downstream chain before asking upstream for the next. Vanilla therefore
+// draws for position n, places the feature there, and only then draws for
+// position n+1. Applying one modifier to the whole vector (all `in_square`
+// pairs, then all heights, then all features) hands the later positions
+// different draws -- `ore_magma`'s second vein moved six blocks in y -- so the
+// chain is walked depth-first below and each finished position is emitted at
+// once.
+bool apply_placement(const WgPlacement& m, Chunk& chunk, const char* placed_name, WgRandom& rng,
+                     const Pos& p, std::vector<Pos>& out) {
+  switch (m.kind) {
+  case WgPlacementKind::kCount: {
+    const int n = sample_count(rng, m.i0, m.i1);
+    for (int k = 0; k < n && out.size() < kMaxPositions; ++k)
+      out.push_back(p);
+    break;
+  }
+  case WgPlacementKind::kRarityFilter: {
+    const float chance = m.i0 > 0 ? 1.0f / static_cast<float>(m.i0) : 0.0f;
+    if (rng.next_float() < chance)
+      out.push_back(p);
+    break;
+  }
+  case WgPlacementKind::kInSquare: {
+    // `InSquarePlacement`: `random.nextInt(16)` for x, then for z. Two draws in
+    // one braced initialiser would leave that order to the compiler.
+    const int offset_x = rng.next_int(16);
+    const int offset_z = rng.next_int(16);
+    out.push_back(Pos{p.x + offset_x, p.y, p.z + offset_z});
+    break;
+  }
+  case WgPlacementKind::kHeightRange: {
+    Pos q = p;
+    q.y = sample_height(rng, m, chunk);
+    out.push_back(q);
+    break;
+  }
+  case WgPlacementKind::kHeightmap: {
+    Pos q = p;
+    if (in_chunk(chunk, p.x, p.z))
+      q.y = chunk.height_at(HeightmapType::MotionBlocking, p.x - chunk.x * 16,
+                            p.z - chunk.z * 16);
+    out.push_back(q);
+    break;
+  }
+  case WgPlacementKind::kRandomOffset: {
+    Pos q = p;
+    if (m.i0 > 0)
+      q.x += rng.next_int(2 * m.i0 + 1) - m.i0;
+    if (m.i1 > 0)
+      q.y += rng.next_int(2 * m.i1 + 1) - m.i1;
+    out.push_back(q);
+    break;
+  }
+  case WgPlacementKind::kBiome:
+    if (biome_lists(chunk, p.x, p.y, p.z, placed_name))
+      out.push_back(p);
+    break;
+  case WgPlacementKind::kSurfaceWaterDepthFilter: {
+    const int max_depth = m.i0;
+    int depth = 0;
+    while (depth <= max_depth && is_fluid_name(block_at(chunk, p.x, p.y + depth, p.z).name))
+      ++depth;
+    if (depth <= max_depth)
+      out.push_back(p);
+    break;
+  }
+  case WgPlacementKind::kBlockPredicateFilter:
+    if (eval_predicate(chunk, static_cast<uint32_t>(m.i0), p.x, p.y, p.z))
+      out.push_back(p);
+    break;
+  case WgPlacementKind::kNoiseThresholdCount: {
+    // `NoiseThresholdCountPlacement.count`: `Biome.BIOME_INFO_NOISE` at
+    // (x/200, z/200), below the level -> `below_noise` copies, else
+    // `above_noise`. The noise is the surface stage's own instance of the same
+    // `PerlinSimplexNoise` (seed 2345, octaves [0]).
+    const double threshold = static_cast<double>(m.i2) / 1000.0;
+    const double noise = wg_biome_info_noise().get_value(static_cast<double>(p.x) / 200.0,
+                                                         static_cast<double>(p.z) / 200.0);
+    const int n = noise < threshold ? m.i1 : m.i0;
+    for (int k = 0; k < n && out.size() < kMaxPositions; ++k)
+      out.push_back(p);
+    break;
+  }
+  case WgPlacementKind::kSurfaceRelativeThresholdFilter: {
+    // `SurfaceRelativeThresholdFilter.shouldPlace`: the column's height on the
+    // named heightmap, then the origin's y inside `[height + min, height +
+    // max]`, with each bound present only when the config carried it. (An
+    // absent bound is `Integer.MIN_VALUE`/`MAX_VALUE` in vanilla, which is the
+    // same as no bound for a worldgen y.) The `_WG` heightmaps are answered
+    // from the cells (see `world_surface_height`), not from `height_at`,
+    // because a generated column carries no such stored array.
+    const int ordinal = m.i0;
+    if (ordinal == 0)
+      return false; // a heightmap this model cannot answer: count the skip
+    const long long no_bound = std::numeric_limits<long long>::max();
+    if (!in_chunk(chunk, p.x, p.z)) {
+      out.push_back(p);
+      break;
+    }
+    const int lx = p.x - chunk.x * 16;
+    const int lz = p.z - chunk.z * 16;
+    const int surface = ordinal == 1   ? world_surface_height(chunk, lx, lz)
+                        : ordinal == 5 ? motion_blocking_no_leaves_height(chunk, lx, lz)
+                                       : ocean_floor_height(chunk, lx, lz);
+    const long long low = m.i2 != 0 ? static_cast<long long>(surface) + m.i1 : -no_bound;
+    const long long high = m.i4 != 0 ? static_cast<long long>(surface) + m.i3 : no_bound;
+    if (static_cast<long long>(p.y) >= low && static_cast<long long>(p.y) <= high)
+      out.push_back(p);
+    break;
+  }
+  case WgPlacementKind::kCountOnEveryLayer: {
+    // `CountOnEveryLayerPlacement`: for layer 0, 1, ... sample `count` x/z
+    // columns and take the layer-th solid/empty transition in each; stop at the
+    // first layer that produces no position. The old approximation drew one
+    // random y, which almost never landed on a nylium ledge and left crimson
+    // fungi and vegetation with no positions at all.
+    for (int layer = 0; layer < chunk_max_y(chunk) - chunk_min_y(chunk); ++layer) {
+      const int n = sample_count(rng, m.i0, m.i1);
+      bool found = false;
+      for (int k = 0; k < n && out.size() < kMaxPositions; ++k) {
+        const int x = p.x + rng.next_int(16);
+        const int z = p.z + rng.next_int(16);
+        // Vanilla `CountOnEveryLayerPlacement` reads `MOTION_BLOCKING`, not
+        // `WORLD_SURFACE`.
+        const int start_y = chunk.height_at(HeightmapType::MotionBlocking, x - chunk.x * 16,
+                                            z - chunk.z * 16);
+        const int y = ground_y_for_layer(chunk, x, z, start_y, layer);
+        if (y == INT32_MAX)
+          continue;
+        out.push_back(Pos{x, y, z});
+        found = true;
+      }
+      if (!found)
+        break;
+    }
+    break;
+  }
+  case WgPlacementKind::kOther:
+    // The generated table flattens `fixed_placement` to `kOther` because the
+    // modifier's payload is a list of positions, not four integers. The End's
+    // exit platform is the one feature that uses it; its pack position is
+    // (100, 49, 0), and the `biome` modifier that follows still filters it.
+    if (std::strcmp(placed_name, "minecraft:end_platform") == 0) {
+      out.push_back(Pos{100, 49, 0});
+      break;
+    }
+    return false; // a modifier this stage does not apply
+  default:
+    return false; // a modifier this stage does not apply
+  }
+  return true;
 }
 
 bool run_placement(Chunk& chunk, const WgPlacement* mods, uint32_t count, const char* placed_name,
                    WgRandom& rng, std::vector<Pos>& positions) {
   for (uint32_t i = 0; i < count; ++i) {
-    const WgPlacement& m = mods[i];
     std::vector<Pos> next;
-    switch (m.kind) {
-    case WgPlacementKind::kCount: {
-      for (const Pos& p : positions) {
-        const int n = random_between_inclusive(rng, m.i0, m.i1);
-        for (int k = 0; k < n && next.size() < kMaxPositions; ++k)
-          next.push_back(p);
-      }
-      break;
-    }
-    case WgPlacementKind::kRarityFilter: {
-      const float chance = m.i0 > 0 ? 1.0f / static_cast<float>(m.i0) : 0.0f;
-      for (const Pos& p : positions)
-        if (rng.next_float() < chance)
-          next.push_back(p);
-      break;
-    }
-    case WgPlacementKind::kInSquare: {
-      for (const Pos& p : positions) {
-        // `InSquarePlacement`: `random.nextInt(16)` for x, then for z. Two
-        // draws in one braced initialiser would leave that order to the
-        // compiler.
-        const int offset_x = rng.next_int(16);
-        const int offset_z = rng.next_int(16);
-        next.push_back(Pos{p.x + offset_x, p.y, p.z + offset_z});
-      }
-      break;
-    }
-    case WgPlacementKind::kHeightRange: {
-      for (const Pos& p : positions) {
-        Pos q = p;
-        q.y = sample_height(rng, m);
-        next.push_back(q);
-      }
-      break;
-    }
-    case WgPlacementKind::kHeightmap: {
-      for (const Pos& p : positions) {
-        Pos q = p;
-        if (in_chunk(chunk, p.x, p.z))
-          q.y = chunk.height_at(HeightmapType::MotionBlocking, p.x - chunk.x * 16,
-                                p.z - chunk.z * 16);
-        next.push_back(q);
-      }
-      break;
-    }
-    case WgPlacementKind::kRandomOffset: {
-      const int xo = m.i0;
-      const int yo = m.i1;
-      for (const Pos& p : positions) {
-        Pos q = p;
-        if (xo > 0)
-          q.x += rng.next_int(2 * xo + 1) - xo;
-        if (yo > 0)
-          q.y += rng.next_int(2 * yo + 1) - yo;
-        next.push_back(q);
-      }
-      break;
-    }
-    case WgPlacementKind::kBiome: {
-      for (const Pos& p : positions)
-        if (biome_lists(chunk, p.x, p.y, p.z, placed_name))
-          next.push_back(p);
-      break;
-    }
-    case WgPlacementKind::kSurfaceWaterDepthFilter: {
-      const int max_depth = m.i0;
-      for (const Pos& p : positions) {
-        int depth = 0;
-        while (depth <= max_depth && is_fluid_name(block_at(chunk, p.x, p.y + depth, p.z).name))
-          ++depth;
-        if (depth <= max_depth)
-          next.push_back(p);
-      }
-      break;
-    }
-    case WgPlacementKind::kBlockPredicateFilter: {
-      for (const Pos& p : positions)
-        if (eval_predicate(chunk, static_cast<uint32_t>(m.i0), p.x, p.y, p.z))
-          next.push_back(p);
-      break;
-    }
-    case WgPlacementKind::kNoiseThresholdCount: {
-      // `NoiseThresholdCountPlacement.count`: `Biome.BIOME_INFO_NOISE` at
-      // (x/200, z/200), below the level -> `below_noise` copies, else
-      // `above_noise`. The noise is the surface stage's own instance of the
-      // same `PerlinSimplexNoise` (seed 2345, octaves [0]).
-      const double threshold = static_cast<double>(m.i2) / 1000.0;
-      for (const Pos& p : positions) {
-        const double noise = wg_biome_info_noise().get_value(static_cast<double>(p.x) / 200.0,
-                                                             static_cast<double>(p.z) / 200.0);
-        const int n = noise < threshold ? m.i1 : m.i0;
-        for (int k = 0; k < n && next.size() < kMaxPositions; ++k)
-          next.push_back(p);
-      }
-      break;
-    }
-    case WgPlacementKind::kSurfaceRelativeThresholdFilter: {
-      // `SurfaceRelativeThresholdFilter.shouldPlace`: the column's height on the
-      // named heightmap, then the origin's y inside `[height + min, height +
-      // max]`, with each bound present only when the config carried it. (An
-      // absent bound is `Integer.MIN_VALUE`/`MAX_VALUE` in vanilla, which is the
-      // same as no bound for a worldgen y.) The `_WG` heightmaps are answered
-      // from the cells (see `world_surface_height`), not from `height_at`,
-      // because a generated column carries no such stored array.
-      const int ordinal = m.i0;
-      if (ordinal == 0)
-        return false; // a heightmap this model cannot answer: count the skip
-      const long long no_bound = std::numeric_limits<long long>::max();
-      for (const Pos& p : positions) {
-        if (!in_chunk(chunk, p.x, p.z)) {
-          next.push_back(p);
-          continue;
-        }
-        const int lx = p.x - chunk.x * 16;
-        const int lz = p.z - chunk.z * 16;
-        const int surface = ordinal == 1   ? world_surface_height(chunk, lx, lz)
-                            : ordinal == 5 ? motion_blocking_no_leaves_height(chunk, lx, lz)
-                                           : ocean_floor_height(chunk, lx, lz);
-        const long long low = m.i2 != 0 ? static_cast<long long>(surface) + m.i1 : -no_bound;
-        const long long high = m.i4 != 0 ? static_cast<long long>(surface) + m.i3 : no_bound;
-        if (static_cast<long long>(p.y) >= low && static_cast<long long>(p.y) <= high)
-          next.push_back(p);
-      }
-      break;
-    }
-    case WgPlacementKind::kCountOnEveryLayer: {
-      // Vanilla's `CountOnEveryLayerPlacement` walks each Y layer; the bounded
-      // form here draws the count once and spreads the copies over the column,
-      // which the header names as an approximation.
-      const int n = random_between_inclusive(rng, m.i0, m.i1);
-      for (const Pos& p : positions)
-        for (int k = 0; k < n && next.size() < kMaxPositions; ++k)
-          next.push_back(Pos{p.x, kMinY + rng.next_int(kHeight), p.z});
-      break;
-    }
-    default:
-      return false; // a modifier this stage does not apply
+    for (const Pos& p : positions) {
+      if (!apply_placement(mods[i], chunk, placed_name, rng, p, next))
+        return false;
     }
     positions.swap(next);
     if (positions.empty())
@@ -2048,7 +2239,11 @@ float draw_difference(WgRandom& rng) {
 }
 
 bool is_air_key(const BlockStateKey& key) {
-  return key.name == "minecraft:air";
+  // Vanilla's `BlockState.isAir()` covers every air variant. This local helper
+  // used to accept only `minecraft:air`, so carved caves (`minecraft:cave_air`)
+  // failed every feature's replaceable/air test and huge-fungus hats, roots and
+  // other plants silently disappeared over cave air.
+  return is_air_name(key.name);
 }
 
 bool is_water_key(const BlockStateKey& key) {
@@ -2641,11 +2836,20 @@ uint32_t place_end_gateway(Chunk& chunk, int x, int y, int z) {
 
 // `EndSpikeFeature`: the ten spikes ring the origin at 42 blocks. The pack's
 // configured feature carries an empty spike list, so vanilla derives the sizes
-// from the level seed; this stage has no level seed at the call site, so the
-// sizes come from the chunk's own decoration stream instead. The geometry (the
-// ring, the radius/height formulas, the guarded cage) is vanilla's.
-uint32_t place_end_spike(Chunk& chunk, WgRandom& rng, int x, int y, int z) {
+// from the level seed. `EndSpikeFeature.createSpikes` uses
+// `RandomSource.createThreadLocalInstance(seed)`, which is a
+// `SingleThreadedRandomSource` -- the 48-bit `BitRandomSource` LCG, not the
+// Xoroshiro stream the feature RNG uses. `nextLong() & 0xFFFF` seeds a second
+// LCG, `Util.toShuffledList(0..9, ...)` shuffles the sizes, and the shuffle
+// order assigns a size to each fixed ring position. (The old code shuffled
+// with the feature RNG and consequently picked a different, larger pillar at
+// `(2,0)`.) The geometry (ring, radius/height formulas, guarded cage) is
+// vanilla's.
+uint32_t place_end_spike(Chunk& chunk, int64_t world_seed, int x, int y, int z) {
   (void)y;
+  WgLegacyRandom level_random(world_seed);
+  const int shuffle_seed = static_cast<int>(level_random.next_long() & 65535);
+  WgLegacyRandom rng(shuffle_seed);
   int order[10];
   for (int i = 0; i < 10; ++i)
     order[i] = i;
@@ -2947,8 +3151,13 @@ uint32_t place_basalt_columns(Chunk& chunk, const WgExtraConfig& cfg, WgRandom& 
 // the origin, then replace the Manhattan ball of it.
 uint32_t place_replace_blobs(Chunk& chunk, const WgExtraConfig& cfg, WgRandom& rng, int x, int y,
                              int z) {
-  int cy = y;
-  while (cy > kMinY + 1 && !state_names(block_at(chunk, x, cy, z), cfg.a))
+  // `ReplaceBlobsFeature.findTarget` clamps the origin into the build height
+  // before walking down. `blackstone_blobs` is placed at y=0, so without the
+  // clamp every attempt starts on bedrock and the feature never fires.
+  const int min_y = chunk_min_y(chunk);
+  const int max_y = chunk_max_y(chunk);
+  int cy = std::clamp(y, min_y + 1, max_y - 1);
+  while (cy > min_y + 1 && !state_names(block_at(chunk, x, cy, z), cfg.a))
     --cy;
   if (!state_names(block_at(chunk, x, cy, z), cfg.a))
     return 0;
@@ -4123,19 +4332,27 @@ uint32_t place_huge_fungus(Chunk& chunk, const WgExtraConfig& cfg, WgRandom& rng
                            int z) {
   if (block_at(chunk, x, y - 1, z).name != cfg.ref2)
     return 0;
-  int height = between_inclusive(rng, 4, 13);
-  if (rng.next_int(12) == 0)
-    height *= 2;
+  // `HugeFungusFeature`: `Mth.nextInt(random, 4, 13)` (inclusive), then a
+  // one-in-twelve chance to double the stem.
+  const int base_height = between_inclusive(rng, 4, 13);
+  const int double_roll = rng.next_int(12);
+  int height = double_roll == 0 ? base_height * 2 : base_height;
   const bool planted = extra_int(cfg, 0) != 0;
   if (!planted && y + height + 1 >= kMinY + kHeight)
     return 0;
   const bool huge = !planted && rng.next_float() < 0.06f;
   uint32_t placed = 0;
-  const auto replaceable = [&](int px, int py, int pz) {
+  // `HugeFungusFeature.isReplaceable(..., true)` for the stem is air *or* the
+  // config's replaceable-block predicate; the hat passes `false`, so it is air
+  // only. Using one broad predicate for both made the hat loop take random
+  // draws on cells vanilla skips, which shifted the shared feature RNG and
+  // changed later fungi (one became huge when vanilla's was 1x1).
+  const auto replaceable_stem = [&](int px, int py, int pz) {
     const BlockStateKey key = block_at(chunk, px, py, pz);
-    if (is_replaceable_name(key.name) || is_air_key(key) || is_water_key(key))
-      return true;
-    return !extra_list_empty(cfg.ref) && list_names(cfg.ref, key.name);
+    return is_air_key(key) || (!extra_list_empty(cfg.ref) && list_names(cfg.ref, key.name));
+  };
+  const auto replaceable_hat = [&](int px, int py, int pz) {
+    return is_air_key(block_at(chunk, px, py, pz));
   };
   placed += try_set(chunk, x, y, z, "minecraft:air", "", false) ? 1u : 0u;
   const int stem_radius = huge ? 1 : 0;
@@ -4143,7 +4360,7 @@ uint32_t place_huge_fungus(Chunk& chunk, const WgExtraConfig& cfg, WgRandom& rng
     for (int dz = -stem_radius; dz <= stem_radius; ++dz) {
       const bool corner = huge && std::abs(dx) == stem_radius && std::abs(dz) == stem_radius;
       for (int dy = 0; dy < height; ++dy) {
-        if (!replaceable(x + dx, y + dy, z + dz))
+        if (!replaceable_stem(x + dx, y + dy, z + dz))
           continue;
         if (corner && rng.next_float() >= 0.1f)
           continue;
@@ -4175,7 +4392,7 @@ uint32_t place_huge_fungus(Chunk& chunk, const WgExtraConfig& cfg, WgRandom& rng
         const bool inside = !edge_x && !edge_z && dy != height;
         const bool corner = edge_x && edge_z;
         const bool bottom = dy < hat_start + 3;
-        if (!replaceable(x + dx, y + dy, z + dz))
+        if (!replaceable_hat(x + dx, y + dy, z + dz))
           continue;
         if (bottom) {
           if (inside)
@@ -4206,11 +4423,13 @@ uint32_t place_huge_fungus(Chunk& chunk, const WgExtraConfig& cfg, WgRandom& rng
           vine_chance = vines ? 0.083f : 0.0f;
         }
         if (rng.next_float() < decor_chance) {
-          placed +=
-              try_set(chunk, x + dx, y + dy, z + dz, cfg.c.name, cfg.c.properties, false) ? 1u : 0u;
+          if (try_set(chunk, x + dx, y + dy, z + dz, cfg.c.name, cfg.c.properties, false)) {
+            ++placed;
+          }
         } else if (rng.next_float() < hat_chance) {
-          placed +=
-              try_set(chunk, x + dx, y + dy, z + dz, cfg.b.name, cfg.b.properties, false) ? 1u : 0u;
+          if (try_set(chunk, x + dx, y + dy, z + dz, cfg.b.name, cfg.b.properties, false)) {
+            ++placed;
+          }
           if (rng.next_float() < vine_chance)
             placed += weeping(x + dx, y + dy, z + dz);
         }
@@ -4516,7 +4735,7 @@ uint32_t place_configured(const WgConfiguredFeature& cf, Chunk& chunk, WgRandom&
   case WgFeatureKind::kEndGateway:
     return place_end_gateway(chunk, x, y, z);
   case WgFeatureKind::kEndSpike:
-    return place_end_spike(chunk, rng, x, y, z);
+    return place_end_spike(chunk, world_seed, x, y, z);
   case WgFeatureKind::kChorusPlant:
     return place_chorus_plant(chunk, rng, x, y, z);
   case WgFeatureKind::kKelp:
@@ -4666,7 +4885,223 @@ uint32_t place_placed(const WgPlacedFeature& placed, Chunk& chunk, WgRandom& rng
   return placed_blocks;
 }
 
+// ---- vanilla decoration order and seeding ---------------------------------
+//
+// `ChunkGenerator.applyBiomeDecoration` does not walk a biome's own list in
+// pack order. The generator's `featuresPerStep` is `FeatureSorter`'s global
+// topological order, built once from the biome source's possible biomes, and a
+// feature's position in that order is the `index` that
+// `WorldgenRandom.setFeatureSeed(decorationSeed, index, step)` salts its stream
+// with. The order is therefore part of the generated world, not a scheduling
+// detail: changing it moves every ore vein and every tree.
+//
+// This is `FeatureSorter.buildFeaturesPerStep` ported from the 26.2 bytecode.
+// Discovery assigns each placed feature a global index in biome-list order.
+// Vanilla then builds **one** graph for the whole dimension: a biome's entries
+// are flattened in step order, and every entry gets an edge to the next entry,
+// including across a step boundary (the last feature of step 6 precedes the
+// first of step 7). The graph is walked depth-first from its sorted node keys
+// (global index, then step), the postorder is reversed, and the result is
+// filtered by step. Keeping a graph per step instead changes the topological
+// order and therefore every `setFeatureSeed` index; the port did that before
+// and its ore veins landed in visibly different places from vanilla.
+// `kPossibleBiomes*` below is the exact order 26.2's
+// `biomeSource.possibleBiomes()` yields for each dimension (dumped from the
+// server jar), because discovery order is what breaks ties in the sorter.
+
+constexpr const char* kOverworldPossibleBiomes[] = {
+    "minecraft:mushroom_fields",       "minecraft:deep_frozen_ocean",
+    "minecraft:frozen_ocean",         "minecraft:deep_cold_ocean",
+    "minecraft:cold_ocean",           "minecraft:deep_ocean",
+    "minecraft:ocean",                "minecraft:deep_lukewarm_ocean",
+    "minecraft:lukewarm_ocean",       "minecraft:warm_ocean",
+    "minecraft:stony_shore",          "minecraft:swamp",
+    "minecraft:mangrove_swamp",       "minecraft:snowy_slopes",
+    "minecraft:snowy_plains",         "minecraft:snowy_beach",
+    "minecraft:windswept_gravelly_hills", "minecraft:grove",
+    "minecraft:windswept_hills",      "minecraft:snowy_taiga",
+    "minecraft:windswept_forest",     "minecraft:taiga",
+    "minecraft:plains",               "minecraft:meadow",
+    "minecraft:beach",                "minecraft:forest",
+    "minecraft:old_growth_spruce_taiga", "minecraft:flower_forest",
+    "minecraft:birch_forest",         "minecraft:dark_forest",
+    "minecraft:pale_garden",          "minecraft:savanna_plateau",
+    "minecraft:savanna",              "minecraft:jungle",
+    "minecraft:badlands",             "minecraft:desert",
+    "minecraft:wooded_badlands",      "minecraft:jagged_peaks",
+    "minecraft:stony_peaks",          "minecraft:frozen_river",
+    "minecraft:river",                "minecraft:ice_spikes",
+    "minecraft:old_growth_pine_taiga", "minecraft:sunflower_plains",
+    "minecraft:old_growth_birch_forest", "minecraft:sparse_jungle",
+    "minecraft:bamboo_jungle",        "minecraft:eroded_badlands",
+    "minecraft:windswept_savanna",    "minecraft:cherry_grove",
+    "minecraft:frozen_peaks",         "minecraft:dripstone_caves",
+    "minecraft:lush_caves",           "minecraft:sulfur_caves",
+    "minecraft:deep_dark",
+};
+constexpr const char* kNetherPossibleBiomes[] = {
+    "minecraft:nether_wastes", "minecraft:soul_sand_valley", "minecraft:crimson_forest",
+    "minecraft:warped_forest", "minecraft:basalt_deltas",
+};
+constexpr const char* kEndPossibleBiomes[] = {
+    "minecraft:the_end", "minecraft:end_highlands", "minecraft:end_midlands",
+    "minecraft:small_end_islands", "minecraft:end_barrens",
+};
+
+struct WgFeatureOrder {
+  // Rows in `kWgPlacedFeatures`, in vanilla's per-step `features()` order.
+  std::vector<uint32_t> steps[kSteps];
+};
+
+WgFeatureOrder build_feature_order(WgDimensionKind dimension) {
+  const char* const* biome_names = kOverworldPossibleBiomes;
+  size_t biome_count = std::size(kOverworldPossibleBiomes);
+  if (dimension == WgDimensionKind::kNether) {
+    biome_names = kNetherPossibleBiomes;
+    biome_count = std::size(kNetherPossibleBiomes);
+  } else if (dimension == WgDimensionKind::kEnd) {
+    biome_names = kEndPossibleBiomes;
+    biome_count = std::size(kEndPossibleBiomes);
+  }
+
+  // `FeatureSorter$1FeatureData`'s two sort keys: the global discovery index
+  // first, then the step. Two occurrences of one placed feature in different
+  // steps are distinct nodes, so the step is part of the key.
+  struct Node {
+    int32_t feature_index = 0;
+    uint32_t step = 0;
+    uint32_t row = 0;
+  };
+  using Key = std::pair<int32_t, uint32_t>;
+  const auto key_of = [](const Node& node) { return Key{node.feature_index, node.step}; };
+  const auto row_of_key = [](const Key& key, const std::map<Key, Node>& nodes) {
+    const auto found = nodes.find(key);
+    return found == nodes.end() ? UINT32_MAX : found->second.row;
+  };
+
+  std::map<int32_t, int32_t> global_index; // placed row -> discovery index
+  std::map<Key, Node> nodes;
+  std::map<Key, std::set<Key>> edges;
+  int32_t next_index = 0;
+
+  for (size_t b = 0; b < biome_count; ++b) {
+    const WgBiomeFeatures* biome = find_biome(biome_names[b]);
+    if (biome == nullptr)
+      continue;
+    // `BiomeGenerationSettings.features()` is a list of per-step holder sets;
+    // flatten it in step order. The table preserves the pack's order within
+    // each step, so iterating the rows by step reproduces that list.
+    std::vector<Node> biome_nodes;
+    for (uint32_t step = 0; step < kSteps; ++step) {
+      for (uint32_t i = 0; i < biome->count; ++i) {
+        const WgBiomeFeatureEntry& entry = kWgBiomeFeatureEntries[biome->offset + i];
+        if (entry.step != step)
+          continue;
+        const WgPlacedFeature* placed =
+            find_row(kWgPlacedFeatures, std::size(kWgPlacedFeatures), entry.placed_feature);
+        if (placed == nullptr)
+          continue;
+        const uint32_t row = static_cast<uint32_t>(placed - kWgPlacedFeatures);
+        auto found = global_index.find(static_cast<int32_t>(row));
+        if (found == global_index.end())
+          found = global_index.emplace(static_cast<int32_t>(row), next_index++).first;
+        const Node node{found->second, step, row};
+        biome_nodes.push_back(node);
+        nodes.emplace(key_of(node), node);
+      }
+    }
+    // `FeatureSorter` calls `computeIfAbsent` for every entry, including the
+    // last one in a biome and a biome with a single feature. Creating the node
+    // only when it has a successor would drop an isolated feature from the
+    // order (the End's `end_island_decorated` is exactly that case).
+    for (size_t i = 0; i < biome_nodes.size(); ++i) {
+      const Key key = key_of(biome_nodes[i]);
+      edges.try_emplace(key);
+      if (i + 1 < biome_nodes.size())
+        edges[key].insert(key_of(biome_nodes[i + 1]));
+    }
+  }
+
+  // `Graph.depthFirstSearch` over the one graph, in the graph's sorted key
+  // order. Successors are a sorted set (the bytecode's TreeSet), so recurse in
+  // key order rather than in the order edges happened to be discovered.
+  std::set<Key> done;
+  std::set<Key> visiting;
+  std::vector<Key> postorder;
+  std::function<void(const Key&)> visit = [&](const Key& key) {
+    if (done.count(key) != 0 || visiting.count(key) != 0)
+      return;
+    visiting.insert(key);
+    const auto it = edges.find(key);
+    if (it != edges.end()) {
+      for (const Key& next : it->second)
+        visit(next);
+    }
+    visiting.erase(key);
+    done.insert(key);
+    postorder.push_back(key);
+  };
+  for (const auto& [key, node] : nodes) {
+    (void)node;
+    visit(key);
+  }
+
+  std::reverse(postorder.begin(), postorder.end());
+  WgFeatureOrder order;
+  for (uint32_t step = 0; step < kSteps; ++step) {
+    for (const Key& key : postorder) {
+      const auto it = nodes.find(key);
+      if (it == nodes.end() || it->second.step != step)
+        continue;
+      const uint32_t row = row_of_key(key, nodes);
+      if (row != UINT32_MAX)
+        order.steps[step].push_back(row);
+    }
+  }
+  return order;
+}
+
+const WgFeatureOrder& feature_order(WgDimensionKind dimension) {
+  static const WgFeatureOrder overworld = build_feature_order(WgDimensionKind::kOverworld);
+  static const WgFeatureOrder nether = build_feature_order(WgDimensionKind::kNether);
+  static const WgFeatureOrder end = build_feature_order(WgDimensionKind::kEnd);
+  switch (dimension) {
+  case WgDimensionKind::kNether:
+    return nether;
+  case WgDimensionKind::kEnd:
+    return end;
+  case WgDimensionKind::kOverworld:
+  default:
+    return overworld;
+  }
+}
+
+// `WorldgenRandom.setDecorationSeed(seed, blockX, blockZ)`: the two longs are
+// `| 1`, the block coordinates are multiplied as signed longs, and the seed is
+// xor'd back in after the sum. `WorldgenRandom.setFeatureSeed(seed, index,
+// step)` (below) is `seed + index + 10000 * step`.
+int64_t decoration_seed(int64_t world_seed, int32_t block_x, int32_t block_z) {
+  WgRandom random(world_seed, WgRandomMode::kWorldgen);
+  const uint64_t x_factor = random.next_long() | 1ull;
+  const uint64_t z_factor = random.next_long() | 1ull;
+  const uint64_t combined = static_cast<uint64_t>(block_x) * x_factor +
+                            static_cast<uint64_t>(block_z) * z_factor;
+  return static_cast<int64_t>(combined ^ static_cast<uint64_t>(world_seed));
+}
+
 } // namespace
+
+uint32_t wg_feature_order_length(WgDimensionKind dimension, uint32_t step) {
+  const WgFeatureOrder& order = feature_order(dimension);
+  return step < kSteps ? static_cast<uint32_t>(order.steps[step].size()) : 0;
+}
+
+const char* wg_feature_order_feature(WgDimensionKind dimension, uint32_t step, uint32_t index) {
+  const WgFeatureOrder& order = feature_order(dimension);
+  if (step >= kSteps || index >= order.steps[step].size())
+    return nullptr;
+  return kWgPlacedFeatures[order.steps[step][index]].name;
+}
 
 uint32_t wg_place_placed_feature_at(Chunk& chunk, const char* placed_name, WgRandom& rng,
                                     int64_t world_seed, int x, int y, int z) {
@@ -4678,59 +5113,86 @@ uint32_t wg_place_placed_feature_at(Chunk& chunk, const char* placed_name, WgRan
 }
 
 void decorate_generated_chunk(const WgOverworldGenerator& generator, Chunk& chunk,
-                              WgDecorationStats* stats) {
-  // The placed features the chunk's biomes list, per decoration step, in step
-  // order with duplicates removed (vanilla's `featuresPerStep`).
-  std::vector<const char*> per_step[kSteps];
-  auto add_to_step = [&](uint32_t step, const char* name) {
-    if (step >= kSteps)
+                              WgDecorationStats* stats, Chunk* const* region) {
+  const WgDensityTable& table = generator.table();
+
+  // Install the optional 3x3 read/write region for the whole feature stage.
+  // Every helper below (`block_at`, `biome_at`, `try_set`, `in_chunk`) is
+  // region-aware, so the individual feature implementations keep their existing
+  // signatures while gaining the server's `WorldGenRegion` behaviour.
+  Chunk* const* const previous_region = g_feature_region;
+  g_feature_region = region;
+  struct RegionRestore {
+    Chunk* const* previous;
+    ~RegionRestore() { g_feature_region = previous; }
+  } region_restore{previous_region};
+
+  // Vanilla gathers the biome *set* of the chunk and its eight neighbours, then
+  // for each step unions the indices those biomes list and runs them in index
+  // order. The per-chunk part is what this stage has: its own section palettes.
+  bool selected[kSteps][std::size(kWgPlacedFeatures)] = {};
+  std::vector<std::string> unique_biomes;
+  unique_biomes.reserve(32);
+  const auto add_biome = [&](const char* name) {
+    if (name == nullptr || *name == '\0')
       return;
-    std::vector<const char*>& list = per_step[step];
-    for (const char* existing : list)
-      if (std::strcmp(existing, name) == 0)
+    for (const std::string& known : unique_biomes)
+      if (known == name)
         return;
-    list.push_back(name);
+    unique_biomes.emplace_back(name);
   };
-  // The biome palettes are merged once, not once per section: a full column is
-  // 24 sections whose palettes repeat the same handful of biome names, so the
-  // old loop asked `find_biome` and walked every feature for each repetition.
-  // The per-step dedup below still keeps the exact same feature order.
-  std::vector<const std::string*> unique_biomes;
-  unique_biomes.reserve(8);
   for (const Section& s : chunk.sections) {
     if (!s.has_biomes)
       continue;
-    for (const std::string& biome : s.biome_palette) {
-      bool seen = false;
-      for (const std::string* known : unique_biomes)
-        if (*known == biome) {
-          seen = true;
-          break;
-        }
-      if (!seen)
-        unique_biomes.push_back(&biome);
+    for (const std::string& biome : s.biome_palette)
+      add_biome(biome.c_str());
+  }
+  // `ChunkGenerator.applyBiomeDecoration` gathers the biomes of the chunk and
+  // its eight neighbours before it chooses features. A feature listed only by
+  // a neighbour still runs in this chunk; using this chunk's palettes alone
+  // silently drops every such feature. `fill_biome_chunk` is the pure biome
+  // source, so this costs climate samples but no terrain generation.
+  std::vector<const char*> neighbour_biomes(
+      static_cast<size_t>(table.height / 16) * kBiomeCellsPerSection);
+  for (int dz = -1; dz <= 1; ++dz) {
+    for (int dx = -1; dx <= 1; ++dx) {
+      if (dx == 0 && dz == 0)
+        continue;
+      generator.fill_biome_chunk(chunk.x + dx, chunk.z + dz, neighbour_biomes.data());
+      for (const char* name : neighbour_biomes)
+        add_biome(name);
     }
   }
-  for (const std::string* biome : unique_biomes) {
-    const WgBiomeFeatures* row = find_biome(biome->c_str());
+  for (const std::string& biome : unique_biomes) {
+    const WgBiomeFeatures* row = find_biome(biome.c_str());
     if (row == nullptr)
       continue;
     for (uint32_t i = 0; i < row->count; ++i) {
       const WgBiomeFeatureEntry& entry = kWgBiomeFeatureEntries[row->offset + i];
-      add_to_step(entry.step, entry.placed_feature);
+      if (entry.step >= kSteps)
+        continue;
+      const WgPlacedFeature* placed =
+          find_row(kWgPlacedFeatures, std::size(kWgPlacedFeatures), entry.placed_feature);
+      if (placed != nullptr)
+        selected[entry.step][static_cast<size_t>(placed - kWgPlacedFeatures)] = true;
     }
   }
+
+  const WgFeatureOrder& order = feature_order(table.dimension);
+  const int32_t block_x = chunk.x * 16;
+  const int32_t block_z = chunk.z * 16;
+  const int64_t decoration_seed_value = decoration_seed(generator.seed(), block_x, block_z);
 
   for (uint32_t step = 0; step < kSteps; ++step) {
     if (stats != nullptr)
       stats->steps = step + 1;
-    for (const char* placed_name : per_step[step]) {
-      const WgPlacedFeature* placed =
-          find_row(kWgPlacedFeatures, std::size(kWgPlacedFeatures), placed_name);
-      if (placed == nullptr)
+    const std::vector<uint32_t>& step_order = order.steps[step];
+    for (size_t index = 0; index < step_order.size(); ++index) {
+      const WgPlacedFeature& placed = kWgPlacedFeatures[step_order[index]];
+      if (!selected[step][step_order[index]])
         continue;
       const WgConfiguredFeature* configured =
-          find_row(kWgConfiguredFeatures, std::size(kWgConfiguredFeatures), placed->feature);
+          find_row(kWgConfiguredFeatures, std::size(kWgConfiguredFeatures), placed.feature);
       if (configured == nullptr)
         continue;
       if (stats != nullptr)
@@ -4741,15 +5203,15 @@ void decorate_generated_chunk(const WgOverworldGenerator& generator, Chunk& chun
           ++stats->skipped_kind;
         continue;
       }
-      // A per-feature, per-step, per-chunk stream. Not vanilla's sequence (the
-      // header names that), but deterministic and independent per feature.
-      WgRandom rng = generator.state()
-                         .named_random(placed->name)
-                         .at(chunk.x, static_cast<int32_t>(step), chunk.z);
+      // `WorldgenRandom.setFeatureSeed`: the step's `index` is the feature's
+      // position in the order above, not its position in this biome's list.
+      WgRandom rng(decoration_seed_value + static_cast<int64_t>(index) +
+                       10000 * static_cast<int64_t>(step),
+                   WgRandomMode::kWorldgen);
       std::vector<Pos> positions;
-      positions.push_back(Pos{chunk.x * 16, 0, chunk.z * 16});
-      if (!run_placement(chunk, kWgPlacements + placed->placement_offset, placed->placement_count,
-                         placed->name, rng, positions)) {
+      positions.push_back(Pos{block_x, table.min_y, block_z});
+      if (!run_placement(chunk, kWgPlacements + placed.placement_offset, placed.placement_count,
+                         placed.name, rng, positions)) {
         if (stats != nullptr)
           ++stats->skipped_modifier;
         continue;
@@ -4781,7 +5243,122 @@ void decorate_generated_chunk(const WgOverworldGenerator& generator, Chunk& chun
   // Structure pieces come after this function and can write wood or leaves of
   // their own, so the column's own pass runs again once they have
   // (`world/generated_chunk.cpp`).
-  settle_generated_leaf_distances(chunk);
+  if (region == nullptr)
+    settle_generated_leaf_distances(chunk);
+}
+
+
+// The served Overworld column keeps the pre-`FeatureSorter` stream: a per-biome
+// step list and a per-feature named random, not vanilla's global order and
+// `setDecorationSeed`. The region-aware path above is what dimensions use; the
+// pinned served-world parity in tests/vanilla_parity_test.py is measured on
+// this stream, and changing it is a served-world change. Kept here rather than
+// in a second copy of the feature stage so both paths share the block writers.
+void decorate_generated_chunk_legacy(const WgOverworldGenerator& generator, Chunk& chunk,
+                                     WgDecorationStats* stats) {
+    // The placed features the chunk's biomes list, per decoration step, in step
+    // order with duplicates removed (vanilla's `featuresPerStep`).
+    std::vector<const char*> per_step[kSteps];
+    auto add_to_step = [&](uint32_t step, const char* name) {
+      if (step >= kSteps)
+        return;
+      std::vector<const char*>& list = per_step[step];
+      for (const char* existing : list)
+        if (std::strcmp(existing, name) == 0)
+          return;
+      list.push_back(name);
+    };
+    // The biome palettes are merged once, not once per section: a full column is
+    // 24 sections whose palettes repeat the same handful of biome names, so the
+    // old loop asked `find_biome` and walked every feature for each repetition.
+    // The per-step dedup below still keeps the exact same feature order.
+    std::vector<const std::string*> unique_biomes;
+    unique_biomes.reserve(8);
+    for (const Section& s : chunk.sections) {
+      if (!s.has_biomes)
+        continue;
+      for (const std::string& biome : s.biome_palette) {
+        bool seen = false;
+        for (const std::string* known : unique_biomes)
+          if (*known == biome) {
+            seen = true;
+            break;
+          }
+        if (!seen)
+          unique_biomes.push_back(&biome);
+      }
+    }
+    for (const std::string* biome : unique_biomes) {
+      const WgBiomeFeatures* row = find_biome(biome->c_str());
+      if (row == nullptr)
+        continue;
+      for (uint32_t i = 0; i < row->count; ++i) {
+        const WgBiomeFeatureEntry& entry = kWgBiomeFeatureEntries[row->offset + i];
+        add_to_step(entry.step, entry.placed_feature);
+      }
+    }
+
+    for (uint32_t step = 0; step < kSteps; ++step) {
+      if (stats != nullptr)
+        stats->steps = step + 1;
+      for (const char* placed_name : per_step[step]) {
+        const WgPlacedFeature* placed =
+            find_row(kWgPlacedFeatures, std::size(kWgPlacedFeatures), placed_name);
+        if (placed == nullptr)
+          continue;
+        const WgConfiguredFeature* configured =
+            find_row(kWgConfiguredFeatures, std::size(kWgConfiguredFeatures), placed->feature);
+        if (configured == nullptr)
+          continue;
+        if (stats != nullptr)
+          ++stats->considered;
+        if (configured->kind == WgFeatureKind::kOther ||
+            (kind_has_config(configured->kind) && configured->config == UINT32_MAX)) {
+          if (stats != nullptr)
+            ++stats->skipped_kind;
+          continue;
+        }
+        // A per-feature, per-step, per-chunk stream. Not vanilla's sequence (the
+        // header names that), but deterministic and independent per feature.
+        WgRandom rng = generator.state()
+                           .named_random(placed->name)
+                           .at(chunk.x, static_cast<int32_t>(step), chunk.z);
+        std::vector<Pos> positions;
+        positions.push_back(Pos{chunk.x * 16, 0, chunk.z * 16});
+        if (!run_placement(chunk, kWgPlacements + placed->placement_offset, placed->placement_count,
+                           placed->name, rng, positions)) {
+          if (stats != nullptr)
+            ++stats->skipped_modifier;
+          continue;
+        }
+        if (stats != nullptr) {
+          stats->applied += 1;
+          stats->applied_by_kind[static_cast<uint32_t>(configured->kind)] += 1;
+        }
+        for (const Pos& p : positions) {
+          if (!in_chunk(chunk, p.x, p.z)) {
+            if (stats != nullptr)
+              ++stats->out_of_chunk;
+            continue;
+          }
+          if (stats != nullptr)
+            ++stats->positions;
+          const uint32_t placed_blocks =
+              place_configured(*configured, chunk, rng, generator.seed(), p.x, p.y, p.z, 0);
+          if (stats != nullptr)
+            stats->blocks_placed += placed_blocks;
+        }
+      }
+    }
+
+    // The stage ends where vanilla's does not: the trees have landed, so the leaf
+    // distances the block updates would have walked out from each trunk are set
+    // here (`world/leaves.h`). A canopy left at the registry default is a canopy
+    // the random tick eats, which is what this stage used to hand the world.
+    // Structure pieces come after this function and can write wood or leaves of
+    // their own, so the column's own pass runs again once they have
+    // (`world/generated_chunk.cpp`).
+    settle_generated_leaf_distances(chunk);
 }
 
 } // namespace mc::world
