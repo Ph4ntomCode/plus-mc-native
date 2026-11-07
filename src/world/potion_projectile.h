@@ -321,11 +321,9 @@ struct PotionTickReport {
 PotionTickReport tick_potions(std::vector<PotionProjectile>& projectiles,
                               const PotionEnvironment& env);
 
-// PotionContents.getColor: the amplifier-weighted average of the *visible*
-// effects' colours, or `kBasePotionColor` when there is nothing to average. (The
-// component's own `custom_color` is display-only and not modelled — see
-// world/item.h — so this is `getColorOr(defaultColor)` with the default always
-// winning that branch.)
+// PotionContents.getColor: the component's explicit `custom_color` when set,
+// otherwise the amplifier-weighted average of the *visible* effects' colours,
+// or `kBasePotionColor` when there is nothing to average.
 int32_t potion_color(const StackPotionContents& contents);
 // Potion.hasInstantEffects, over the same list.
 bool potion_has_instant_effects(const StackPotionContents& contents);

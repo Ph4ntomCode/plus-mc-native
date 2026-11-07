@@ -275,6 +275,7 @@ int added_component_count(const ItemStack& stack) {
     ++count;
   if (stack.trim && stack.trim->complete())
     ++count;
+  count += static_cast<int>(stack.raw_components.size());
   return count;
 }
 
@@ -396,8 +397,9 @@ bool read_potion_contents(const std::vector<uint8_t>& value, StackPotionContents
     return false;
   if (has_color != 0) {
     uint32_t color = 0;
-    if (!r.varint(&color))
+    if (!r.u32(&color))
       return false;
+    contents.custom_color = static_cast<int32_t>(color);
   }
   uint32_t count = 0;
   if (!r.varint(&count))
@@ -420,6 +422,7 @@ bool read_potion_contents(const std::vector<uint8_t>& value, StackPotionContents
     std::string name;
     if (!r.string(&name))
       return false;
+    contents.custom_name = std::move(name);
   }
   *out = std::move(contents);
   return true;
@@ -431,20 +434,21 @@ bool read_potion_contents(const std::vector<uint8_t>& value, StackPotionContents
 // `Potion.STREAM_CODEC.apply(optional)` (a presence flag, then the potion's
 // registry id), `ByteBufCodecs.INT.apply(optional)` (custom_color),
 // `MobEffectInstance.STREAM_CODEC.apply(list)` (custom_effects) and
-// `ByteBufCodecs.STRING_UTF8.apply(optional)` (custom_name). The two display-only
-// fields are written as absent: this server keeps neither, so a stack that
-// arrived with a custom colour or name goes back out with the colour its
-// effects imply and no name (docs/PHASE3.md).
+// `ByteBufCodecs.STRING_UTF8.apply(optional)` (custom_name).
 void write_potion_contents(mc::net::Writer& w, const StackPotionContents& contents) {
   const bool has_potion = contents.potion >= 0;
   w.u8(has_potion ? 1 : 0);
   if (has_potion)
     w.varint(static_cast<uint32_t>(contents.potion));
-  w.u8(0); // custom_color, absent
+  w.u8(contents.custom_color ? 1 : 0);
+  if (contents.custom_color)
+    w.u32(static_cast<uint32_t>(*contents.custom_color));
   w.varint(static_cast<uint32_t>(contents.custom_effects.size()));
   for (const MobEffectInstance& instance : contents.custom_effects)
     write_effect_instance(w, instance);
-  w.u8(0); // custom_name, absent
+  w.u8(contents.custom_name ? 1 : 0);
+  if (contents.custom_name)
+    w.string(*contents.custom_name);
 }
 
 void write_item_stack(mc::net::Writer& w, const ItemStack& stack) {
@@ -484,6 +488,13 @@ void write_item_stack(mc::net::Writer& w, const ItemStack& stack) {
     w.varint(static_cast<uint32_t>(kComponentTrimId));
     write_armor_trim(w, *stack.trim);
   }
+  // Values the engine carries without interpreting. The serverbound value was
+  // length-delimited; the clientbound DataComponentPatch value is written raw,
+  // which is exactly the same codec bytes without that outer length.
+  for (const RawItemComponent& component : stack.raw_components) {
+    w.varint(static_cast<uint32_t>(component.type));
+    w.bytes(component.value);
+  }
 }
 
 bool read_item_stack(mc::net::Reader& r, ItemStack* out) {
@@ -507,6 +518,7 @@ bool read_item_stack(mc::net::Reader& r, ItemStack* out) {
   std::vector<ItemEnchantment> enchantments;
   std::optional<StackPotionContents> potion_contents;
   std::optional<StackArmorTrim> trim;
+  std::vector<RawItemComponent> raw_components;
   for (uint32_t i = 0; i < added; ++i) {
     uint32_t type_id = 0;
     if (!r.varint(&type_id))
@@ -560,6 +572,14 @@ bool read_item_stack(mc::net::Reader& r, ItemStack* out) {
       StackArmorTrim arm_trim;
       if (read_armor_trim(value, &arm_trim))
         trim = arm_trim;
+    } else {
+      // Keep the delimited value verbatim. The clientbound codec wants exactly
+      // these bytes, so a component this engine does not interpret still comes
+      // back out on the echo instead of being silently dropped.
+      RawItemComponent raw;
+      raw.type = static_cast<int32_t>(type_id);
+      raw.value = std::move(value);
+      raw_components.push_back(std::move(raw));
     }
   }
   for (uint32_t i = 0; i < removed; ++i) {
@@ -574,6 +594,7 @@ bool read_item_stack(mc::net::Reader& r, ItemStack* out) {
   out->enchantments = std::move(enchantments);
   out->potion_contents = std::move(potion_contents);
   out->trim = std::move(trim);
+  out->raw_components = std::move(raw_components);
   return true;
 }
 

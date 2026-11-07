@@ -456,6 +456,10 @@ void potion_spawn_rotation(const PotionProjectile& projectile, float* yaw, float
 // ---- colour -----------------------------------------------------------------
 
 int32_t potion_color(const StackPotionContents& contents) {
+  // PotionContents.getColor: an explicit custom colour wins; otherwise the
+  // visible effects are averaged, falling back to the base potion colour.
+  if (contents.custom_color)
+    return *contents.custom_color;
   return averaged_effect_color(contents, kBasePotionColor);
 }
 

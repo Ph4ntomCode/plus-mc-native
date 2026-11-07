@@ -74,9 +74,9 @@ int main() {
   check(!items.id_of("minecraft:not_a_real_item"), "unknown items must not resolve");
   check(!items.id_of("minecraft:stone;drop table"), "malformed identifiers must be rejected");
   check(items.max_stack_size(1) == 64, "stone stacks to 64");
-  check(items.max_stack_size(1144) == 16, "ender_pearl stacks to 16");
-  check(items.max_stack_size(966) == 1, "diamond_pickaxe stacks to 1");
-  check(items.is_damageable(966), "diamond_pickaxe is damageable");
+  check(items.max_stack_size(1265) == 16, "ender_pearl stacks to 16");
+  check(items.max_stack_size(1052) == 1, "diamond_pickaxe stacks to 1");
+  check(items.is_damageable(1052), "diamond_pickaxe is damageable");
   check(!items.is_damageable(1), "stone is not damageable");
   check(items.is_block_item(1) && !items.is_block_item(974), "block flag: stone yes, stick no");
 
@@ -190,21 +190,21 @@ int main() {
     used.damage = 5;
     mc::net::Writer w;
     mc::world::write_item_stack(w, used);
-    // count 1, item 966 (varint c6 07), patch added=1 removed=0,
+    // count 1, item 1052 (varint 9c 08), patch added=1 removed=0,
     // component 3 (damage) = 5.
     expect_bytes("damaged pickaxe", std::move(w).take(),
-                 {0x01, 0xC6, 0x07, 0x01, 0x00, 0x03, 0x05});
+                 {0x01, 0x9C, 0x08, 0x01, 0x00, 0x03, 0x05});
   }
 
-  // Reading the *delimited* client form: skip an unknown component, keep the
-  // damage one, and land exactly on the end of the stack.
+  // Reading the *delimited* client form: keep an unknown component opaque,
+  // keep the damage one, and land exactly on the end of the stack.
   {
     std::vector<uint8_t> body;
     put_varint(&body, 1);   // count
-    put_varint(&body, 966); // diamond_pickaxe
+    put_varint(&body, 1052); // diamond_pickaxe
     put_varint(&body, 2);   // added
     put_varint(&body, 0);   // removed
-    // Unknown component (type 99) with a 4-byte payload -> must be skipped.
+    // Unknown component (type 99) with a 4-byte payload -> kept verbatim.
     put_varint(&body, 99);
     put_varint(&body, 4);
     body.insert(body.end(), {0xDE, 0xAD, 0xBE, 0xEF});
@@ -219,11 +219,29 @@ int main() {
     mc::net::Reader r(body);
     ItemStack stack;
     check(mc::world::read_item_stack(r, &stack), "delimited stack should parse");
-    check(stack.item == 966 && stack.count == 1, "delimited stack keeps its item and count");
+    check(stack.item == 1052 && stack.count == 1, "delimited stack keeps its item and count");
     check(stack.damage == 7, "the damage component should be read");
+    check(stack.raw_components.size() == 1,
+          "the unknown component should be kept opaque");
+    if (stack.raw_components.size() == 1) {
+      check(stack.raw_components[0].type == 99,
+            "the opaque component keeps its registry id");
+      check(stack.raw_components[0].value ==
+                std::vector<uint8_t>({0xDE, 0xAD, 0xBE, 0xEF}),
+            "the opaque component keeps its exact value bytes");
+    }
     uint8_t marker = 0;
     check(r.u8(&marker) && marker == kMarker,
-          "the reader must land exactly after the stack (unknown component skipped)");
+          "the reader must land exactly after the stack (opaque component preserved)");
+
+    // The server echo is the clientbound (undelimited) form: the same opaque
+    // value goes back out after the modelled damage component, and the leading
+    // added count includes it.
+    mc::net::Writer echo;
+    mc::world::write_item_stack(echo, stack);
+    expect_bytes("opaque component echoed", std::move(echo).take(),
+                 {0x01, 0x9C, 0x08, 0x02, 0x00, 0x03, 0x07,
+                  0x63, 0xDE, 0xAD, 0xBE, 0xEF});
   }
 
   // A component that lies about its length (a damage value claiming zero
@@ -232,7 +250,7 @@ int main() {
   {
     std::vector<uint8_t> body;
     put_varint(&body, 1);   // count
-    put_varint(&body, 966); // diamond_pickaxe
+    put_varint(&body, 1052); // diamond_pickaxe
     put_varint(&body, 1);   // added
     put_varint(&body, 0);   // removed
     put_varint(&body, 3);   // damage ...
@@ -243,7 +261,7 @@ int main() {
     mc::net::Reader r(body);
     ItemStack stack;
     check(mc::world::read_item_stack(r, &stack), "a zero-length component should still parse");
-    check(stack.item == 966 && stack.count == 1, "the stack keeps its item and count");
+    check(stack.item == 1052 && stack.count == 1, "the stack keeps its item and count");
     check(stack.damage == 0, "an empty damage value leaves damage at 0");
     uint8_t marker = 0;
     check(r.u8(&marker) && marker == kMarker,

@@ -1278,6 +1278,24 @@ int main(int argc, char** argv) {
   if (!settings.client_config.ok())
     logging::warn("no client config assets found under ", cfg.data_root.string(),
                   "/clientconfig — clients will not be able to join (see docs/PHASE1.md)");
+  settings.t1_client_config =
+      mc::server::load_client_config(cfg.data_root.string(), "1.21.11");
+  if (!settings.t1_client_config.ok())
+    logging::warn("no 1.21.11 client config under ", cfg.data_root.string(),
+                  "/1.21.11/clientconfig — T1 login/configuration will be refused");
+  for (const char* version : {"26.1", "26.1.1", "26.1.2"}) {
+    auto config = mc::server::load_client_config(cfg.data_root.string(), version);
+    if (config.ok())
+      settings.t0_775_client_configs.push_back(std::move(config));
+  }
+  if (settings.t0_775_client_configs.empty())
+    logging::warn("no 26.1 client config under ", cfg.data_root.string(),
+                  "/26.1*/clientconfig — 26.1 login/configuration will be refused");
+  settings.t0_776_client_config =
+      mc::server::load_client_config(cfg.data_root.string(), "26.2");
+  if (!settings.t0_776_client_config.ok())
+    logging::warn("no 26.2 client config under ", cfg.data_root.string(),
+                  "/26.2/clientconfig — 26.2 login/configuration will be refused");
 
   // Phase-5 ops: where snapshots live, and the restore drill. The drill runs
   // *before* anything opens the world — a restore that overwrote region files

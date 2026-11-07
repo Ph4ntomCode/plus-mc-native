@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Per-connection session (Phase 1 play slice, protocol 776 / 26.2). Entry
+// Per-connection session (Phase 1 play slice, protocol 777 / 26.3). Entry
 // point for every accepted connection: reads the handshake and routes to the
 // status exchange, then the login -> configuration -> play flow. Login runs
 // online by default (premium-only; pass --offline-mode for local/LAN testing)
@@ -83,6 +83,11 @@ struct SessionSettings {
   double spawn_x = 8.0;
   double spawn_y = 100.0;
   double spawn_z = 8.0;
+  // The single dimension this process serves. The generated Nether and End
+  // modes set `minecraft:nether` / `minecraft:the_end`; a disk-backed world
+  // remains the overworld.
+  std::string dimension = "minecraft:overworld";
+  int sea_level = 63;
   // Play-state keep-alive cadence and unacked-keep-alive timeout, in ms
   // (vanilla-like: 10000 / 15000). Both are env-tunable for tests
   // (PLUSMC_KEEPALIVE_MS / PLUSMC_KEEPALIVE_TIMEOUT_MS).
@@ -130,6 +135,16 @@ struct SessionSettings {
   // rule (PLUSMC_PLAYER_TRACKING_HYSTERESIS=0, the A/B arm).
   double player_tracking_drop_range = 56.0;
   ClientConfigData client_config; // registry listings + tags for our version
+  // 1.21.11's configuration registries/tags.  Kept separate: the canonical
+  // 26.3 packets cannot be relabelled as 1.21.11 data (the registry set and
+  // wire order differ).  Empty unless data/vanilla/1.21.11/clientconfig exists.
+  ClientConfigData t1_client_config;
+  // 26.1–26.1.2 (protocol 775) and 26.2 (776) configuration assets.  Their
+  // synchronized registry sets and ids differ from 26.3 and from each other.
+  // Protocol 775 spans three releases with distinct tags, so the list is
+  // ordered oldest-first and the client's Known Packs answer selects one.
+  std::vector<ClientConfigData> t0_775_client_configs;
+  ClientConfigData t0_776_client_config;
   // Hosting-panel files (Phase 2 milestone F).
   // White-list gate: when enabled, only names (or uuids) listed in
   // whitelist.json may join. Vanilla sets `white-list` in

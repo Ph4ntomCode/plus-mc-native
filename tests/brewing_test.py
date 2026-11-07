@@ -50,31 +50,31 @@ from nbt_component import chat_text  # noqa: E402
 import wire_client
 from wire_client import make_frame, read_packet
 
-PROTO = 776
+PROTO = 777
 HOST = "127.0.0.1"
 
 # Registry ids (src/world/item_registry.h).
-ITEM_GLASS_BOTTLE = 1149
-ITEM_POTION = 1150
-ITEM_NETHER_WART = 1148
-ITEM_BLAZE_POWDER = 1153
-ITEM_BREWING_STAND = 1155
-ITEM_DRAGON_BREATH = 1320
-ITEM_SPLASH_POTION = 1321
-ITEM_LINGERING_POTION = 1324
+ITEM_GLASS_BOTTLE = 1270
+ITEM_POTION = 1271
+ITEM_NETHER_WART = 1269
+ITEM_BLAZE_POWDER = 1274
+ITEM_BREWING_STAND = 1276
+ITEM_DRAGON_BREATH = 1441
+ITEM_SPLASH_POTION = 1442
+ITEM_LINGERING_POTION = 1445
 
 # minecraft:potion ids (src/world/potion_table.h).
 POTION_WATER = 0
 POTION_AWKWARD = 3
 
 # The minecraft:data_component_type id of potion_contents.
-COMPONENT_POTION_CONTENTS = 51
+COMPONENT_POTION_CONTENTS = 53
 
 # The two `has_bottle_*` block states of a brewing stand with all three bottle
 # slots empty and with all three full (src/world/block_states.h). Every mixture
 # in between exists too; the test only needs these two.
-STATE_NO_BOTTLES = 9459
-STATE_THREE_BOTTLES = 9452
+STATE_NO_BOTTLES = 11193
+STATE_THREE_BOTTLES = 11186
 
 # Packet ids.
 CB_SPAWN_ENTITY = 0x01
@@ -82,18 +82,18 @@ CB_BLOCK_UPDATE = 0x08
 CB_CONTAINER_SET_CONTENT = 0x12
 CB_CONTAINER_SET_DATA = 0x13
 CB_CONTAINER_SET_SLOT = 0x14
-CB_LEVEL_EVENT = 0x2E
-CB_OPEN_SCREEN = 0x3B
-CB_SET_CURSOR_ITEM = 0x60
-CB_SET_ENTITY_DATA = 0x63
-CB_SYSTEM_CHAT = 0x79
-CB_KEEP_ALIVE = 0x2C
+CB_LEVEL_EVENT = 0x2F
+CB_OPEN_SCREEN = 0x3C
+CB_SET_CURSOR_ITEM = 0x62
+CB_SET_ENTITY_DATA = 0x65
+CB_SYSTEM_CHAT = 0x7C
+CB_KEEP_ALIVE = 0x2D
 
 SB_CHAT_COMMAND = 0x07
 SB_CONTAINER_CLICK = 0x12
 SB_KEEP_ALIVE = 0x1C
 SB_FLYING = 0x21
-SB_SET_CARRIED_ITEM = 0x35
+SB_SET_CARRIED_ITEM = 0x36
 SB_USE_ITEM_ON = 0x42
 
 MENU_BREWING_STAND = 11
@@ -171,9 +171,9 @@ def read_potion_contents(buf, pos):
         potion, pos = rd_varint(buf, pos + 1)
     else:
         pos += 1
-    if buf[pos]:  # custom_color: display only, and never set by this server
+    if buf[pos]:  # custom_color: a fixed-width INT, display only
         pos += 1
-        _, pos = rd_varint(buf, pos)
+        pos += 4
     else:
         pos += 1
     count, pos = rd_varint(buf, pos)
@@ -384,7 +384,7 @@ class Bot:
                 raise AssertionError(f"unexpected login packet 0x{pid:02x}")
         while True:
             pid, body = self.recv()
-            if pid == 0x0E:
+            if pid == 0x0F:
                 npacks, i = rd_varint(body)
                 packs = []
                 for _ in range(npacks):
@@ -402,7 +402,7 @@ class Bot:
                 break
         while True:
             pid, body = self.recv()
-            if pid == 0x31:
+            if pid == 0x32:
                 self.entity_id = struct.unpack(">i", body[:4])[0]
                 break
         for _ in range(400):
@@ -791,7 +791,7 @@ def main():
         # first is consumed, so its glass-bottle remainder is dropped as a real
         # item entity (Containers.dropItemStack) rather than put back in the slot.
         spawns = [spawn_entity_type(b) for b in all_of(third, CB_SPAWN_ENTITY)]
-        assert any(etype == 71 for _, etype in spawns), \
+        assert any(etype == 72 for _, etype in spawns), \
             f"the leftover remainder must be dropped as an item entity: {spawns}"
         assert screen.slots[SLOT_INGREDIENT] == plain(ITEM_DRAGON_BREATH, 1), \
             f"the breath that was not consumed stays: {screen.slots[SLOT_INGREDIENT]}"

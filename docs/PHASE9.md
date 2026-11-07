@@ -1,0 +1,221 @@
+# Phase 9 — legacy clients (translation tiers)
+
+**Status: started — T1 status negotiation, 1.21.11 login/configuration and the
+774 play entry; T0 26.1–26.1.2/26.2 (775/776) login/configuration and
+translated play entry (canonical terrain with per-version block/biome/item/
+entity ids, movement, chat, inventory, block placement/breaking, item
+drops/pickup and nearby-mob pairing) are implemented. The four modelled item
+components — damage, enchantments, potion contents and armour trims — are
+projected too, potion display colours/names are preserved, and opaque components
+are forwarded with target type ids. T0 still lacks crafting/container clicks,
+player-vs-player tracking and full entity metadata; T1 is still at void-chunk
+entry.** This phase maps older
+clients onto the canonical 26.3 / protocol 777 simulation. The tier boundaries and
+packet/semantic work are defined in `docs/PLAN.md` §5.2 and
+`docs/VERSION-MATRIX.md`; this tracker records what each slice actually serves.
+
+## 1. Tier model
+
+| Tier | Client range | Protocols | State in this tree |
+|---|---|---|---|
+| T0 | 26.1–26.3 | 775–777 | canonical 26.3 for 777; 26.1–26.1.2/26.2 login/configuration and translated entry (real terrain, own block/item/entity ids, translated damage/enchantment/trim/potion components, opaque components, inventory, placement/breaking, drops/pickup, nearby mobs, movement, chat) for 775/776 |
+| T1 | 1.20.5–1.21.11 | 766–774 | status for all; 1.21.11 login/configuration, play entry, movement and chat (774) only |
+| T2–T9 | 1.20.4 and older | ≤765 | classified as unsupported |
+
+`src/translation/tier.h` is the single release table. It deliberately contains
+only release protocols: development snapshots use synthetic numbers
+(`≥ 0x40000000`) and are not translated.
+
+## 2. T1 slice 1 — entry and status
+
+A T1 client checks the status response's `version.protocol` against its own
+before it will attempt login. The old server advertised 776 unconditionally, so
+a 1.20.5–1.21.11 client saw the server as incompatible. The first slice fixes
+that boundary:
+
+- handshake protocol → `translation::Tier` classification;
+- status responses for 766–774 advertise the client's own protocol and the
+  tier's display name (`1.20.5` through `1.21.11`), while 777 keeps the
+  operator's `--version-name`;
+- T2 and older protocols keep the canonical advertisement, so they are shown as
+  incompatible rather than falsely compatible;
+- a T1 login attempt for 766–773 is refused with a tier-aware reason naming T1
+  and the supported 1.21.11 boundary, instead of falling through to a 26.3
+  login decode;
+- development snapshots (including the current 26.4 snapshots, whose protocols
+  are synthetic `>= 0x40000000`) are refused with a snapshot-specific reason.
+
+`ctest -R status-t1` boots the server and exercises every T1 protocol (766, 767,
+768, 769, 770, 771, 772, 773, 774), the canonical 777 path, the T2 refusal to
+advertise compatibility, ping/pong, the refusal on 766–773, and the
+development-snapshot refusal.
+
+## 3. T1 slices 2–3 — 1.21.11 login, configuration and play entry
+
+Minecraft 1.21.11 (protocol 774) is the first T1 release with a real translated
+entry path:
+
+- **Packet ids are generated, not transcribed.** The 1.21.11 server's
+  `reports/packets.json` produces
+  `src/translation/t1_packet_ids.generated.h` (all states, `T1` prefix) with
+  `tools/gen_protocol_table.py`. `src/translation/t1_wire.h` is the typed
+  profile the session branches on.
+- **Login Success has the 774 shape.** It is UUID + name + a properties array
+  and stops there. The live 1.21.11 capture is 21 bytes for a three-character
+  offline name: 16-byte UUID, name, empty properties count. It has **no** 26.3
+  session id; the test consumes the body exactly, so an added field fails.
+- **Configuration uses 1.21.11's data.** `data/vanilla/1.21.11/clientconfig`
+  was captured from a vanilla 1.21.11 server: 23 synchronized registries and a
+  29,649-byte Update Tags payload. They are not relabelled 26.3 data, whose
+  registry set and wire order differ.
+- **The 774 ids differ from 777.** Brand is `0x01`, registry data `0x07`,
+  feature flags `0x0c`, tags `0x0d`, Known Packs `0x0e`, Finish Configuration
+  `0x03` (the same names still resolve through the T0 table for canonical
+  clients).
+- **Play entry uses 774 ids.** After Finish Configuration the server sends
+  Join Game (`0x30`), the load-start game event, a full view-distance void-chunk
+  batch, the initial player position and a keep-alive. The chunk bodies use
+  1.21.11's advertised void biome; block-state translation is the next slice.
+- **Movement and chat use 774 layouts.** Serverbound Set Player Position (`0x1d`),
+  Position and Rotation (`0x1e`), Rotation (`0x1f`) and Movement Flags (`0x20`)
+  carry the 1.21.11 flags byte (`0x01` on ground, `0x02` horizontal collision).
+  Crossing a chunk boundary re-centers the chunk cache and streams a fresh
+  view-distance batch around the new chunk. Chat (`0x08`) is fanned out as
+  `system_chat` (`0x77`) to T1 peers and through the canonical broadcast path;
+  the 774 signature tail is accepted but not verified. T1 commands are not
+  dispatched yet and receive an explicit system-chat refusal.
+- Canonical 777 sessions keep their existing login, configuration and play
+  path unchanged.
+
+`ctest -R t1-config` drives the real socket: handshake, Login Start, exact
+Login Success decode, Login Acknowledged, brand/feature flags/Known Packs
+exchange, 23 registry listings, 29,649 tag bytes, Finish Configuration, the
+774 play entry (Join Game, load-start event, chunk batch and initial position),
+a movement across a chunk boundary that must stream a full batch around chunk
+`(2, 0)`, and a chat message that must return as a 774 `system_chat` line.
+
+## 4. T0 26.1/26.2 entry
+
+26.1–26.1.2 (775) and 26.2 (776) share the 775/776 packet table but split on
+two shapes: 26.1 Login Success has no session id and Join Game ends after the
+secure-chat byte; 26.2 appends both. Each release gets its own captured
+clientconfig (28/29 registries, 32,316/35,203 tag bytes) and its own known
+pack. Protocol 775 advertises 26.1, 26.1.1 and 26.1.2 and then sends the tags
+for the minor version the client selected. `tests/t0_config_test.py` drives
+26.1, 26.1.1, 26.1.2 and 26.2 through status, login, the selected
+configuration, Join Game, a real-terrain chunk batch, a chunk-boundary move
+and chat; it decodes every section and requires non-air terrain whose block and
+biome ids are inside the target release's registries.
+
+The chunk path now re-encodes the canonical 26.3 columns through
+`src/translation/t0_content.cpp`: block states are mapped by name/properties
+(32,366 exact for 26.2, 29,873 exact for 26.1.2; 26.3-only states fall back to
+a close older state) and biomes use the client's selected configuration order.
+
+Items and entity types are built-in registries, not synchronized configuration
+registries. `tools/gen_content_translation.py` reads each official server's
+`reports/registries.json` and writes `src/translation/t0_registries.generated.h`:
+1,537/1,506 items and 158/157 entity types map exactly for 26.2/26.1.2. A
+canonical entry absent from the target release writes no item/entity rather than
+a wrong id.
+
+Item components are projected by name/id, not copied: `minecraft:potion_contents`
+moves from component 53 to 51 and `minecraft:trim` from 58 to 56 in both target
+releases, while damage and enchantments stay at 3 and 13. Enchantment, potion,
+mob-effect and trim registry ids are re-mapped from the same generated header.
+The payload shapes are unchanged from 26.3 and are written with target ids;
+components the target cannot represent are dropped. Components the engine does
+not interpret are forwarded opaquely: the type id is remapped and the value
+bytes are preserved, so a display component such as `enchantment_glint_override`
+survives translation. A component absent from the target registry is dropped.
+The payload is not transcoded, so a component that embeds a registry id (for
+example one naming an attribute, item or block tag) can still refer to the
+canonical id; registry-independent payloads are the byte-identical case.
+
+The translated play layer now owns a small canonical `Inventory` and projects it
+onto the vanilla 46-slot player menu (`container_set_content`). It handles the
+hotbar selection, block placement through the canonical block-state/placement
+rules, survival block breaking, block drops as translated item entities, and
+item pickup with `take_item_entity`/`remove_entities`. Nearby canonical mobs are
+paired to the translated viewer by name-mapped entity type and receive position
+syncs; item entities use the target item-entity type id (71 in both releases,
+not canonical 72).
+
+`tests/t0_config_test.py` now exercises all four clients through inventory
+content (including damage, enchantment, trim, potion and opaque components), placement,
+the returned block update, breaking, the item-entity spawn and metadata,
+pickup, and the refreshed inventory. It synthesises the wire bytes, so it
+cannot catch a codec shape the real client rejects.
+
+`tests/real_client_smoke_test.py` is the opt-in companion: it launches a
+**supplied** 26.1/26.2 client jar against `plusmc`, validates the jar's own
+`version.json` protocol (775/776), and requires the client to join and stay in
+play for a settle period. Supply the jar through `PLUSMC_CLIENT_JAR` or
+`--client-jar`; with no jar the test skips with CTest exit 77. A supplied jar
+that is unreadable, unsupported, missing libraries, or that disconnects during
+play fails the test. The harness uses the cached Mojang libraries/natives under
+`data/vanilla/_cache/real-client/<version>/` by default. It does not cover
+crafting/container clicks, player tracking, mob metadata, animations, or plugin
+events.
+
+Both a **26.2 (protocol 776)** and a **26.1.2 (protocol 775)** client have been
+exercised end to end. The 26.1.2 run uses the same 775 wire profile; 26.1 and
+26.1.1 differ in their captured configuration assets and remain covered by the
+synthetic `t0-config` test. The smoke is opt-in: CTest invokes it, but without a
+supplied jar it skips (exit 77) instead of running, so a default test run does
+not exercise a real client.
+
+## 5. Not done
+
+This slice does **not** claim full T0 survival. Still required for T0:
+
+1. **Menus:** crafting, container clicks and the remaining window packets.
+2. **Complete entity coverage:** player-vs-player tracking, mob metadata,
+   animations and canonical/translated item visibility across both populations.
+3. **World side effects:** neighbour/redstone updates and plugin events for
+   translated placement and breaking.
+
+This slice does **not** claim a T1 client can play. Play entry is not a join;
+still required:
+
+1. **The rest of T1 play:** inventory, entity tracking/metadata and the remaining
+   774 play layouts, then the same for 766–773.
+2. **Content mapping:** item data-component evolution and per-release registry
+   drift between 1.20.5 and 1.21.11.
+3. **Feature policy:** degrade or hide 26.x-only content, with an explicit
+   default and per-feature override.
+4. **Old-client fixtures:** real 1.20.5 and 1.21.11 play captures, so layout
+   work is pinned against clients rather than inferred.
+
+The 26.3 canonical content refresh is separate from T1 translation. Packet ids,
+block states, item/block-item tables, recipes, biomes, damage, enchantments,
+trims, living entity types and mob ids were regenerated for 26.3; worldgen,
+advancement and loot parity remain where the canonical refresh left them.
+
+## 6. Commands
+
+```sh
+# Every T1 status protocol, plus the 766–773 refusal path.
+ctest -R status-t1 --output-on-failure
+
+# 1.21.11 login/configuration and play entry.
+ctest -R t1-config --output-on-failure
+
+# 26.1/26.2 login/configuration and translated play entry.
+ctest -R t0-config --output-on-failure
+
+# Opt-in real client: supply a 26.1/26.2 jar; without one the test skips.
+PLUSMC_CLIENT_JAR=/path/to/client-26.2.jar \
+  ctest -R real-client-smoke --output-on-failure
+
+# The canonical status/ping regression.
+ctest -R status-ping --output-on-failure
+```
+
+## 7. Exit criterion for T1
+
+T1 is complete when a vanilla 1.20.5 and a vanilla 1.21.11 client can join the
+same canonical 26.3 world, receive configuration and chunks, move, chat and
+leave, with the packet suite covering every T1 protocol and the unsupported
+content policy documented. Login/configuration-only support does not satisfy
+that gate.

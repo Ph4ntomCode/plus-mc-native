@@ -393,10 +393,9 @@ nbt::Value item_to_nbt(const ItemStack& stack, int slot) {
       comps.emplace_back("minecraft:enchantments", make_compound(std::move(levels)));
   }
   // `PotionContents.CODEC`'s compound: `potion`, `custom_color`,
-  // `custom_effects` and `custom_name`, all optional. The two display-only
-  // fields are not modelled (world/item.h), so what goes out is the potion, its
-  // custom effects, or — for a component that names neither — an empty compound,
-  // which is a bottle with nothing in it rather than an absent component.
+  // `custom_effects` and `custom_name`, all optional. The display-only colour
+  // and name are kept on `StackPotionContents` so a container round-trip does
+  // not lose the bottle's appearance.
   if (stack.potion_contents) {
     const StackPotionContents& contents = *stack.potion_contents;
     const GeneratedPotion* potion = contents.potion >= 0 ? potion_by_id(contents.potion) : nullptr;
@@ -415,8 +414,12 @@ nbt::Value item_to_nbt(const ItemStack& stack, int slot) {
       std::vector<std::pair<std::string, Value>> potion_fields;
       if (potion != nullptr)
         potion_fields.emplace_back("potion", make_string(potion->name));
+      if (contents.custom_color)
+        potion_fields.emplace_back("custom_color", make_int(*contents.custom_color));
       if (!effects.empty())
         potion_fields.emplace_back("custom_effects", make_list(Tag::Compound, std::move(effects)));
+      if (contents.custom_name)
+        potion_fields.emplace_back("custom_name", make_string(*contents.custom_name));
       comps.emplace_back("minecraft:potion_contents", make_compound(std::move(potion_fields)));
     }
   }
@@ -532,8 +535,8 @@ bool effect_instance_from_nbt(const nbt::Value& value, MobEffectInstance* out) {
 }
 
 // `PotionContents.CODEC`: the compound, or the codec's alternative form — a
-// bare potion id. `custom_color` and `custom_name` are display-only and not
-// modelled, so they are read past whatever type they carry (world/item.h).
+// bare potion id. The optional display colour and name round-trip too, so a
+// renamed or tinted bottle survives a container save/load.
 bool potion_contents_from_nbt(const nbt::Value& value, StackPotionContents* out) {
   StackPotionContents contents;
   if (const std::optional<std::string_view> name = nbt::as_string(value)) {
@@ -555,6 +558,10 @@ bool potion_contents_from_nbt(const nbt::Value& value, StackPotionContents* out)
       return false;
     contents.potion = potion_id_of(*def);
   }
+  if (const nbt::Value* color = nbt::child(value, "custom_color")) {
+    if (const std::optional<int64_t> v = nbt::as_int(*color))
+      contents.custom_color = static_cast<int32_t>(*v);
+  }
   if (const nbt::Value* effects = nbt::child(value, "custom_effects")) {
     if (effects->type != nbt::Tag::List)
       return false;
@@ -566,6 +573,10 @@ bool potion_contents_from_nbt(const nbt::Value& value, StackPotionContents* out)
         return false;
       contents.custom_effects.push_back(std::move(instance));
     }
+  }
+  if (const nbt::Value* name = nbt::child(value, "custom_name")) {
+    if (const std::optional<std::string_view> v = nbt::as_string(*name))
+      contents.custom_name = std::string(*v);
   }
   *out = std::move(contents);
   return true;

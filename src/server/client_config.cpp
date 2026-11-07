@@ -31,28 +31,35 @@ std::string read_file(const fs::path& path) {
 
 } // namespace
 
-ClientConfigData load_client_config(const std::string& data_root) {
+ClientConfigData load_client_config(const std::string& data_root, const std::string& version) {
   ClientConfigData out;
 
   fs::path root(data_root);
   std::error_code ec;
   int64_t best_dv = -1;
   fs::path best_dir;
-  for (const auto& entry : fs::directory_iterator(root, ec)) {
-    if (ec || !entry.is_directory()) {
-      ec.clear();
-      continue;
-    }
-    fs::path vj = entry.path() / "version.json";
-    if (!fs::exists(vj))
-      continue;
-    std::string text = read_file(vj);
-    auto dv = json_int_field(text, "world_version");
-    if (!dv)
-      continue;
-    if (*dv > best_dv) {
-      best_dv = *dv;
-      best_dir = entry.path();
+  if (!version.empty()) {
+    best_dir = root / version;
+    if (!fs::exists(best_dir / "version.json"))
+      return out;
+    best_dv = 0;
+  } else {
+    for (const auto& entry : fs::directory_iterator(root, ec)) {
+      if (ec || !entry.is_directory()) {
+        ec.clear();
+        continue;
+      }
+      fs::path vj = entry.path() / "version.json";
+      if (!fs::exists(vj))
+        continue;
+      std::string text = read_file(vj);
+      auto dv = json_int_field(text, "world_version");
+      if (!dv)
+        continue;
+      if (*dv > best_dv) {
+        best_dv = *dv;
+        best_dir = entry.path();
+      }
     }
   }
   if (best_dv < 0)

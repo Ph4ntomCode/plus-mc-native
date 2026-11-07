@@ -13,6 +13,7 @@
 #include <cstring>
 #include <filesystem>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <random>
@@ -46,6 +47,10 @@
 #include "server/void_chunk.h"
 #include "sim/region_entities.h"
 #include "sim/region_scheduler.h"
+#include "translation/t0_content.h"
+#include "translation/t0_wire.h"
+#include "translation/t1_wire.h"
+#include "translation/tier.h"
 #include "world/advancement.h"
 #include "world/advancement_save.h"
 #include "world/anvil.h"
@@ -89,6 +94,7 @@
 #include "world/stats.h"
 #include "world/survival.h"
 #include "world/tnt.h"
+#include "world/trim.h"
 #include "world/use_components.h"
 #include "world/weather.h"
 #include "world/world_light.h"
@@ -1012,13 +1018,28 @@ void send_disconnect_json(mc::net::Stream& stream, int threshold, const std::str
   write(stream, threshold, std::move(payload).take());
 }
 
-// Play-state Disconnect (0x20): the reason is a Component encoded as network
-// NBT (ClientboundDisconnectPacket uses ComponentSerialization
+// Play-state Disconnect: the reason is a Component encoded as network NBT
+// (ClientboundDisconnectPacket uses ComponentSerialization
 // .TRUSTED_CONTEXT_FREE_STREAM_CODEC, i.e. NbtOps). NOT the login-state JSON
-// form — see Writer::component_text.
-void send_play_disconnect_json(mc::net::Stream& stream, int threshold, const std::string& reason) {
+// form — see Writer::component_text.  The packet id is a parameter because T1
+// has its own play table (1.21.11 keeps Disconnect at 0x20, but the profile
+// must be able to move it).
+void send_play_disconnect_json(mc::net::Stream& stream, int threshold,
+                               const std::string& reason,
+                               int packet_id = kPlayDisconnectId) {
   mc::net::Writer p;
-  p.varint(kPlayDisconnectId);
+  p.varint(packet_id);
+  p.component_text(reason);
+  write(stream, threshold, std::move(p).take());
+}
+
+// Configuration-state Disconnect: same network-NBT reason as Play, but its own
+// state id.  Configuration errors must not use the login JSON disconnect (0x00
+// in every state, which the client would decode as a cookie request here).
+void send_config_disconnect_json(mc::net::Stream& stream, int threshold, int packet_id,
+                                 const std::string& reason) {
+  mc::net::Writer p;
+  p.varint(packet_id);
   p.component_text(reason);
   write(stream, threshold, std::move(p).take());
 }
@@ -1305,27 +1326,71 @@ bool run_velocity_forwarding(mc::net::Stream& stream, const std::string& secret,
   return true;
 }
 
+bool supports_translated_login(int protocol) {
+  return mc::translation::t0::can_login(protocol) ||
+         mc::translation::t1::can_login(protocol);
+}
+
+const ClientConfigData& client_config_for(const SessionSettings& settings, int protocol) {
+  if (protocol == 775) {
+    static const ClientConfigData empty;
+    return settings.t0_775_client_configs.empty()
+               ? empty
+               : settings.t0_775_client_configs.back();
+  }
+  if (protocol == 776)
+    return settings.t0_776_client_config;
+  if (mc::translation::t1::can_login(protocol))
+    return settings.t1_client_config;
+  return settings.client_config;
+}
+
+uint32_t translated_clientbound_id(int protocol, mc::protocol::State state,
+                                    std::string_view name) {
+  if (mc::translation::t0::can_login(protocol))
+    return mc::translation::t0::clientbound_id(protocol, state, name);
+  if (mc::translation::t1::can_login(protocol))
+    return mc::translation::t1::clientbound_id(state, name);
+  return mc::protocol::clientbound_id(state, name);
+}
+
+const mc::protocol::PacketEntry* translated_serverbound_packet(int protocol,
+                                                               mc::protocol::State state,
+                                                               uint32_t id) {
+  if (mc::translation::t0::can_login(protocol))
+    return mc::translation::t0::serverbound_packet(protocol, state, id);
+  if (mc::translation::t1::can_login(protocol))
+    return mc::translation::t1::serverbound_packet(state, id);
+  return mc::protocol::serverbound_packet(state, id);
+}
+
 // Login phase B: Set Compression (when enabled) + Login Success, then wait for
 // Login Acknowledged. Runs over the plain stream (offline) or the cipher
 // stream (online) — everything here is encrypted in online mode.
-bool run_login_finish(mc::net::Stream& stream, int threshold, const LoginAuth& auth) {
+bool run_login_finish(mc::net::Stream& stream, int threshold, const LoginAuth& auth,
+                      int client_protocol) {
+  const bool translated = supports_translated_login(client_protocol);
   if (threshold >= 0) {
     mc::net::Writer comp;
-    comp.varint(kLoginSetCompressionId);
+    comp.varint(translated_clientbound_id(client_protocol, mc::protocol::State::Login,
+                                          "login_compression"));
     comp.varint(static_cast<uint32_t>(threshold));
     // Set Compression itself is still in the pre-compression frame format.
     if (!write(stream, -1, std::move(comp).take()))
       return false;
   }
 
-  // Login Success (776): GameProfile (uuid + name + properties) + session id.
+  // Login Success: 1.21.11 and 26.1 stop at UUID + name + properties; 26.2 and
+  // 26.3 append the 16-byte session id.  Live captures pin both shapes (26.1.2:
+  // 27 bytes for T0Capture, 26.2: 43 bytes).
   uint8_t session_id[16];
   const uint64_t s = g_session_counter.fetch_add(1);
   for (int i = 0; i < 16; ++i)
     session_id[i] = static_cast<uint8_t>(s >> (8 * (i % 8)));
 
   mc::net::Writer ok;
-  ok.varint(kLoginSuccessId);
+  ok.varint(translated_clientbound_id(client_protocol, mc::protocol::State::Login,
+                                      "login_finished"));
   ok.bytes(auth.uuid, 16);
   ok.string(auth.name);
   ok.varint(static_cast<uint32_t>(auth.properties.size()));
@@ -1336,7 +1401,9 @@ bool run_login_finish(mc::net::Stream& stream, int threshold, const LoginAuth& a
     if (prop.has_signature)
       ok.string(prop.signature);
   }
-  ok.bytes(session_id, 16);
+  if (!translated || (mc::translation::t0::can_login(client_protocol) &&
+                      mc::translation::t0::login_success_has_session_id(client_protocol)))
+    ok.bytes(session_id, 16);
   if (!write(stream, threshold, std::move(ok).take()))
     return false;
 
@@ -1350,7 +1417,8 @@ bool run_login_finish(mc::net::Stream& stream, int threshold, const LoginAuth& a
     uint32_t aid = 0;
     if (!ar.varint(&aid))
       return false;
-    const auto* pkt = mc::protocol::serverbound_packet(mc::protocol::State::Login, aid);
+    const auto* pkt =
+        translated_serverbound_packet(client_protocol, mc::protocol::State::Login, aid);
     if (pkt && std::strcmp(pkt->name, "login_acknowledged") == 0)
       return true;
     log::debug("login: ignoring serverbound packet ", pkt ? pkt->name : "(unknown)");
@@ -1362,11 +1430,11 @@ bool run_login_finish(mc::net::Stream& stream, int threshold, const LoginAuth& a
 // ---------------------------------------------------------------------------
 
 void send_config_registry_data(
-    mc::net::Stream& stream, int threshold,
+    mc::net::Stream& stream, int threshold, int packet_id,
     const std::vector<std::pair<std::string, std::vector<std::string>>>& registries) {
   for (const auto& [rid, entries] : registries) {
     mc::net::Writer p;
-    p.varint(kConfigRegistryDataId);
+    p.varint(packet_id);
     p.string(rid);
     p.varint(static_cast<uint32_t>(entries.size()));
     for (const auto& entry : entries) {
@@ -1382,12 +1450,34 @@ void send_config_registry_data(
 
 // Sends the full configuration payload and returns true once the client has
 // acknowledged Finish Configuration (connection then in Play state).
-bool run_configuration(mc::net::Stream& stream, int threshold, const SessionSettings& settings) {
-  const auto& cc = settings.client_config;
-  if (!cc.ok()) {
-    send_disconnect_json(stream, threshold, "server has no client config assets for its version");
+bool run_configuration(mc::net::Stream& stream, int threshold, const SessionSettings& settings,
+                       int client_protocol, const ClientConfigData** selected) {
+  const bool t1 = mc::translation::t1::can_login(client_protocol);
+  const bool t0 = mc::translation::t0::can_login(client_protocol);
+  std::vector<const ClientConfigData*> candidates;
+  if (client_protocol == 775) {
+    for (const auto& config : settings.t0_775_client_configs)
+      if (config.ok())
+        candidates.push_back(&config);
+  } else {
+    const auto& config = client_config_for(settings, client_protocol);
+    if (config.ok())
+      candidates.push_back(&config);
+  }
+  const auto config_id = [client_protocol](std::string_view name) {
+    return translated_clientbound_id(client_protocol, mc::protocol::State::Configuration, name);
+  };
+  const auto serverbound = [client_protocol](uint32_t id) {
+    return translated_serverbound_packet(client_protocol, mc::protocol::State::Configuration, id);
+  };
+  if (candidates.empty()) {
+    send_config_disconnect_json(stream, threshold, static_cast<int>(config_id("disconnect")),
+                                t0 ? "server has no 26.1/26.2 client config assets"
+                                   : t1 ? "server has no 1.21.11 client config assets"
+                                        : "server has no client config assets for its version");
     return false;
   }
+  const ClientConfigData* cc = candidates.back();
 
   // Server brand plugin message.
   //
@@ -1399,7 +1489,7 @@ bool run_configuration(mc::net::Stream& stream, int threshold, const SessionSett
   // character as the length and fail with a DecoderException.
   {
     mc::net::Writer p;
-    p.varint(kConfigPluginMessageId);
+    p.varint(config_id("custom_payload"));
     p.string("minecraft:brand");
     p.string("plusmc"); // writeUtf: varint length + UTF-8 (max 64 bytes)
     if (!write(stream, threshold, std::move(p).take()))
@@ -1408,21 +1498,23 @@ bool run_configuration(mc::net::Stream& stream, int threshold, const SessionSett
   // Feature flags: vanilla feature set.
   {
     mc::net::Writer p;
-    p.varint(kConfigFeatureFlagsId);
+    p.varint(config_id("update_enabled_features"));
     p.varint(1);
     p.string("minecraft:vanilla");
     if (!write(stream, threshold, std::move(p).take()))
       return false;
   }
-  // Known packs negotiation: advertise minecraft:core/<version> and wait for the
-  // client's response before sending registry listings (mirrors vanilla).
+  // Known packs negotiation.  Protocol 775 covers 26.1, 26.1.1 and 26.1.2:
+  // advertise all captured releases and then send the set the client selected.
   {
     mc::net::Writer p;
-    p.varint(kConfigKnownPacksCbId);
-    p.varint(1);
-    p.string("minecraft");
-    p.string("core");
-    p.string(cc.version);
+    p.varint(config_id("select_known_packs"));
+    p.varint(static_cast<uint32_t>(candidates.size()));
+    for (const ClientConfigData* candidate : candidates) {
+      p.string("minecraft");
+      p.string("core");
+      p.string(candidate->version);
+    }
     if (!write(stream, threshold, std::move(p).take()))
       return false;
   }
@@ -1430,6 +1522,7 @@ bool run_configuration(mc::net::Stream& stream, int threshold, const SessionSett
   // Wait for the client's Known Packs answer before sending registry listings
   // (mirrors vanilla). Other configuration packets the client sends on entry
   // (Client Information, ...) are recognized in the table and skipped.
+  std::string selected_pack;
   bool packs_seen = false;
   while (!packs_seen) {
     auto frame = mc::protocol::read_frame(stream, threshold);
@@ -1439,24 +1532,42 @@ bool run_configuration(mc::net::Stream& stream, int threshold, const SessionSett
     uint32_t id = 0;
     if (!r.varint(&id))
       return false;
-    const auto* pkt = mc::protocol::serverbound_packet(mc::protocol::State::Configuration, id);
-    if (pkt && std::strcmp(pkt->name, "select_known_packs") == 0)
+    const auto* pkt = serverbound(id);
+    if (pkt && std::strcmp(pkt->name, "select_known_packs") == 0) {
+      uint32_t count = 0;
+      if (!r.varint(&count))
+        return false;
+      for (uint32_t i = 0; i < count; ++i) {
+        std::string ns, pack, version;
+        if (!r.string(&ns) || !r.string(&pack) || !r.string(&version))
+          return false;
+        if (ns == "minecraft" && pack == "core")
+          selected_pack = version;
+      }
       packs_seen = true;
+    }
   }
+  for (const ClientConfigData* candidate : candidates) {
+    if (candidate->version == selected_pack) {
+      cc = candidate;
+      break;
+    }
+  }
+  *selected = cc;
 
-  send_config_registry_data(stream, threshold, cc.registries);
+  send_config_registry_data(stream, threshold, config_id("registry_data"), cc->registries);
 
-  if (!cc.tags.empty()) {
+  if (!cc->tags.empty()) {
     mc::net::Writer p;
-    p.varint(kConfigTagsId);
-    p.bytes(cc.tags);
+    p.varint(config_id("update_tags"));
+    p.bytes(cc->tags);
     if (!write(stream, threshold, std::move(p).take()))
       return false;
   }
 
   {
     mc::net::Writer p;
-    p.varint(kConfigFinishId);
+    p.varint(config_id("finish_configuration"));
     if (!write(stream, threshold, std::move(p).take()))
       return false;
   }
@@ -1468,7 +1579,7 @@ bool run_configuration(mc::net::Stream& stream, int threshold, const SessionSett
     uint32_t id = 0;
     if (!r.varint(&id))
       return false;
-    const auto* pkt = mc::protocol::serverbound_packet(mc::protocol::State::Configuration, id);
+    const auto* pkt = serverbound(id);
     if (pkt && std::strcmp(pkt->name, "finish_configuration") == 0)
       return true;
     log::debug("configuration: ignoring serverbound packet ", pkt ? pkt->name : "(unknown)");
@@ -4354,6 +4465,29 @@ std::shared_ptr<const std::vector<uint8_t>> chunk_body_for(int cx, int cz,
     }
   }
   return std::make_shared<const std::vector<uint8_t>>(make_air_chunk_body(cx, cz));
+}
+
+// A translated client cannot consume the canonical body's global block/biome
+// ids, so it is encoded through the per-version tables instead. There is no
+// cross-version body cache yet: a 26.1 body and a 26.2 body are different
+// bytes, and the translated population is small enough that the join's 289
+// columns are cheaper than a third cache dimension.
+std::shared_ptr<const std::vector<uint8_t>> translated_chunk_body(
+    int cx, int cz, const SessionSettings& settings,
+    const mc::world::BlockStateTable& blocks, const mc::world::BiomeNameTable& biomes,
+    int fallback_biome, const std::string& who) {
+  if (settings.world) {
+    ensure_chunk_light(cx, cz);
+    const auto chunk = settings.world->load_chunk(cx, cz);
+    if (chunk) {
+      if (auto body = mc::world::encode_chunk_body(*chunk, blocks, biomes))
+        return std::make_shared<const std::vector<uint8_t>>(std::move(*body));
+      log::warn(who, ": translated chunk (", cx, ",", cz,
+                ") has a state outside the target block table; sending void fallback");
+    }
+  }
+  return std::make_shared<const std::vector<uint8_t>>(
+      make_air_chunk_body(cx, cz, fallback_biome));
 }
 
 // `PLUSMC_CHUNK_FRAME_CACHE=0` turns only the frame half of the cache off, so
@@ -19366,13 +19500,12 @@ constexpr PlayHandler kPlayHandlers[] = {
     // Block interaction (Milestone C).
     {"block_dig", handle_block_dig},
     {"block_place", handle_block_place},
-    // ServerboundSwingPacket (0x3f). The dispatcher keys on packet_table.cpp's
-    // minecraft-data spelling, which is "arm_animation"; the generated 776
-    // table calls the same packet "swing" (the crosswalk in
-    // protocol_ids_test.cpp records the difference). Spelling this row "swing"
-    // left the handler unreachable: every arm swing resolved to a name no row
-    // matched, so no viewer ever got an animate packet.
-    {"arm_animation", handle_arm_animation},
+    // ServerboundPunchPacket (0x2e in 26.3). The dispatcher keys on
+    // packet_table.cpp's minecraft-data spelling, "punch"; 26.2 called the
+    // equivalent packet "swing" at 0x3f, but 26.3 removed that row and moved
+    // the arm animation here. Spelling this row "swing" would leave every arm
+    // animation unresolved, so no viewer would ever get an animate packet.
+    {"punch", handle_arm_animation},
     // Combat (Phase 3 milestone I): the left-click on a living entity.
     {"attack", handle_attack}, // 0x01 ServerboundAttackPacket
     // Interaction (Phase 4 milestone I): the right-click on one — feeding an
@@ -19422,6 +19555,1035 @@ const PlayHandler* find_play_handler(const char* name) {
 // the socket owns that address and this layer does not see it. It follows the
 // session into the join/leave lines so an operator's log can correlate the
 // whole connection with the client behind the proxy, not just its login line.
+// The translated entry slice (774/775/776): Join Game, the spawn chunk batch
+// and the player-position/keep-alive handoff into Play.  Block-state
+// translation is a later slice, so the batch is the same all-air body the void
+// world uses, with every section's biome written from the client's own
+// advertised registry.  The session deliberately does not register a canonical
+// Player: until inventory/entity translation lands this client is an observer
+// of the empty spawn column, not a simulated player.
+// Translated play peers, in the order they joined. A translated client is not a canonical
+// `Player` (canonical broadcasts encode 26.3 packets), so chat fan-out needs
+// its own registry. Every write happens under this mutex, and a session erases
+// its entry before returning, which makes the stream pointer safe to use.
+struct LegacyPeer {
+  mc::net::Stream* io = nullptr;
+  int threshold = -1;
+  std::string name;
+  int protocol = 0;
+};
+std::mutex g_legacy_peers_mutex;
+std::vector<LegacyPeer> g_legacy_peers;
+
+// Ground items created by a translated break. They are deliberately separate
+// from the canonical g_items list: their stack ids and entity metadata are
+// projected for 26.1/26.2, and keeping the canonical list untouched means a
+// translated client never sees a 26.3 item id. The entity ids still come from
+// the shared counter, so they cannot collide with a canonical entity either.
+struct LegacyGroundItem {
+  int32_t entity_id = 0;
+  int32_t item_id = mc::world::kAirItemId;
+  int32_t count = 0;
+  double x = 0.0, y = 0.0, z = 0.0;
+  uint8_t uuid[16]{};
+};
+
+std::mutex g_legacy_items_mutex;
+std::vector<LegacyGroundItem> g_legacy_items;
+
+std::vector<uint8_t> make_legacy_block_update(int protocol, int x, int y, int z,
+                                              int32_t state_id) {
+  const int id = static_cast<int>(translated_clientbound_id(
+      protocol, mc::protocol::State::Play, "block_update"));
+  if (id < 0)
+    return {};
+  mc::net::Writer w;
+  w.varint(static_cast<uint32_t>(id));
+  w.i64(static_cast<int64_t>(((static_cast<int64_t>(x) & 0x3FFFFFF) << 38) |
+                             ((static_cast<int64_t>(z) & 0x3FFFFFF) << 12) |
+                             (static_cast<int64_t>(y) & 0xFFF)));
+  w.varint(static_cast<uint32_t>(state_id));
+  return std::move(w).take();
+}
+
+std::vector<uint8_t> make_legacy_block_changed_ack(int protocol, int32_t sequence) {
+  const int id = static_cast<int>(translated_clientbound_id(
+      protocol, mc::protocol::State::Play, "block_changed_ack"));
+  if (id < 0)
+    return {};
+  mc::net::Writer w;
+  w.varint(static_cast<uint32_t>(id));
+  w.varint(static_cast<uint32_t>(sequence));
+  return std::move(w).take();
+}
+
+// container_set_content, player window 0, in InventoryMenu order. The menu's
+// first nine slots are crafting result, the 2x2 grid and armour; the translated
+// connection has no crafting menu, so those stay empty and the 36 main/hotbar
+// slots plus the offhand mirror the canonical player inventory.
+std::vector<uint8_t> make_legacy_container_content(int protocol,
+                                                   const mc::world::Inventory& inventory,
+                                                   int32_t state_id) {
+  const int id = static_cast<int>(translated_clientbound_id(
+      protocol, mc::protocol::State::Play, "container_set_content"));
+  if (id < 0)
+    return {};
+  mc::net::Writer w;
+  w.varint(static_cast<uint32_t>(id));
+  w.varint(0); // player inventory window
+  w.varint(static_cast<uint32_t>(state_id));
+  w.varint(mc::world::kPlayerMenuSize);
+  for (int menu_slot = 0; menu_slot < mc::world::kPlayerMenuSize; ++menu_slot) {
+    mc::world::ItemStack stack;
+    if (menu_slot >= mc::world::kMenuArmorFirstSlot &&
+        menu_slot < mc::world::kMenuArmorFirstSlot + mc::world::kArmorSlots) {
+      // Menu armour is head, chest, legs, feet; Inventory is feet..head.
+      stack = inventory.get(mc::world::kHeadSlot - (menu_slot - mc::world::kMenuArmorFirstSlot));
+    } else if (menu_slot >= mc::world::kMenuMainFirstSlot &&
+               menu_slot < mc::world::kMenuHotbarFirstSlot) {
+      stack = inventory.get(mc::world::kMainFirstSlot +
+                            (menu_slot - mc::world::kMenuMainFirstSlot));
+    } else if (menu_slot >= mc::world::kMenuHotbarFirstSlot &&
+               menu_slot < mc::world::kMenuOffhandSlot) {
+      stack = inventory.get(menu_slot - mc::world::kMenuHotbarFirstSlot);
+    } else if (menu_slot == mc::world::kMenuOffhandSlot) {
+      stack = inventory.get(mc::world::kOffhandSlot);
+    }
+    mc::translation::t0::write_item_stack(w, stack, protocol);
+  }
+  w.varint(0); // carried / cursor stack is empty
+  return std::move(w).take();
+}
+
+std::vector<uint8_t> make_legacy_entity_spawn(int protocol, int32_t entity_id,
+                                              const uint8_t uuid[16], int32_t type_id,
+                                              double x, double y, double z, float yaw = 0.0f,
+                                              float pitch = 0.0f) {
+  const int id = static_cast<int>(translated_clientbound_id(
+      protocol, mc::protocol::State::Play, "add_entity"));
+  if (id < 0 || type_id < 0)
+    return {};
+  mc::net::Writer w;
+  w.varint(static_cast<uint32_t>(id));
+  w.varint(static_cast<uint32_t>(entity_id));
+  w.bytes(uuid, 16);
+  w.varint(static_cast<uint32_t>(type_id));
+  w.f64(x);
+  w.f64(y);
+  w.f64(z);
+  w.u8(0); // zero LpVec3 velocity
+  w.u8(angle_to_byte(pitch));
+  w.u8(angle_to_byte(yaw));
+  w.u8(angle_to_byte(yaw)); // head yaw
+  w.varint(0);
+  return std::move(w).take();
+}
+
+std::vector<uint8_t> make_legacy_entity_position_sync(int protocol, int32_t entity_id,
+                                                      double x, double y, double z, float yaw,
+                                                      float pitch, bool on_ground) {
+  const int id = static_cast<int>(translated_clientbound_id(
+      protocol, mc::protocol::State::Play, "entity_position_sync"));
+  if (id < 0)
+    return {};
+  mc::net::Writer w;
+  w.varint(static_cast<uint32_t>(id));
+  w.varint(static_cast<uint32_t>(entity_id));
+  w.f64(x);
+  w.f64(y);
+  w.f64(z);
+  w.f64(0);
+  w.f64(0);
+  w.f64(0);
+  w.f32(yaw);
+  w.f32(pitch);
+  w.u8(on_ground ? 1 : 0);
+  return std::move(w).take();
+}
+
+std::vector<uint8_t> make_legacy_item_entity_data(int protocol, int32_t entity_id,
+                                                  int32_t item_id, int32_t count) {
+  const int id = static_cast<int>(translated_clientbound_id(
+      protocol, mc::protocol::State::Play, "set_entity_data"));
+  if (id < 0)
+    return {};
+  mc::net::Writer w;
+  w.varint(static_cast<uint32_t>(id));
+  w.varint(static_cast<uint32_t>(entity_id));
+  w.u8(kItemEntityItemIndex);
+  w.varint(kItemStackSerializerId);
+  mc::world::ItemStack stack;
+  stack.item = item_id;
+  stack.count = count;
+  mc::translation::t0::write_item_stack(w, stack, protocol);
+  w.u8(0xFF);
+  return std::move(w).take();
+}
+
+std::vector<uint8_t> make_legacy_remove_entities(int protocol,
+                                                 const std::vector<int32_t>& ids) {
+  const int id = static_cast<int>(translated_clientbound_id(
+      protocol, mc::protocol::State::Play, "remove_entities"));
+  if (id < 0)
+    return {};
+  mc::net::Writer w;
+  w.varint(static_cast<uint32_t>(id));
+  w.varint(static_cast<uint32_t>(ids.size()));
+  for (int32_t eid : ids)
+    w.varint(static_cast<uint32_t>(eid));
+  return std::move(w).take();
+}
+
+std::vector<uint8_t> make_legacy_take_item(int protocol, int32_t item_eid,
+                                           int32_t player_eid, int32_t amount) {
+  const int id = static_cast<int>(translated_clientbound_id(
+      protocol, mc::protocol::State::Play, "take_item_entity"));
+  if (id < 0)
+    return {};
+  mc::net::Writer w;
+  w.varint(static_cast<uint32_t>(id));
+  w.varint(static_cast<uint32_t>(item_eid));
+  w.varint(static_cast<uint32_t>(player_eid));
+  w.varint(static_cast<uint32_t>(amount));
+  return std::move(w).take();
+}
+
+bool write_legacy_ground_item(mc::net::Stream& io, int threshold, int protocol,
+                              const LegacyGroundItem& item) {
+  const int32_t type = mc::translation::t0::target_entity_type_id(
+      protocol, mc::protocol::kItemEntityTypeId);
+  if (type < 0)
+    return true; // this release has no minecraft:item entity
+  const std::vector<uint8_t> spawn =
+      make_legacy_entity_spawn(protocol, item.entity_id, item.uuid, type, item.x, item.y,
+                               item.z);
+  const std::vector<uint8_t> data =
+      make_legacy_item_entity_data(protocol, item.entity_id, item.item_id, item.count);
+  if (spawn.empty() || data.empty())
+    return true;
+  return write(io, threshold, spawn) && write(io, threshold, data);
+}
+
+void broadcast_legacy_ground_item(const LegacyGroundItem& item) {
+  std::lock_guard<std::mutex> lock(g_legacy_peers_mutex);
+  for (const LegacyPeer& peer : g_legacy_peers) {
+    if (!mc::translation::t0::can_login(peer.protocol))
+      continue;
+    write_legacy_ground_item(*peer.io, peer.threshold, peer.protocol, item);
+  }
+}
+
+void broadcast_legacy_block_state(int x, int y, int z,
+                                  const mc::world::BlockStateKey& state) {
+  std::lock_guard<std::mutex> lock(g_legacy_peers_mutex);
+  for (const LegacyPeer& peer : g_legacy_peers) {
+    if (!mc::translation::t0::can_login(peer.protocol))
+      continue;
+    int32_t target = 0;
+    if (state.name != "minecraft:air") {
+      target = mc::translation::t0::block_states(peer.protocol).lookup(state).value_or(0);
+    }
+    const std::vector<uint8_t> payload =
+        make_legacy_block_update(peer.protocol, x, y, z, target);
+    if (!payload.empty())
+      write(*peer.io, peer.threshold, payload);
+  }
+}
+
+
+// 1.21.11, 26.1 and 26.2 all use the same NBT component + overlay System Chat
+// body as 26.3; only the packet id moves per release.
+std::vector<uint8_t> make_legacy_system_chat(int protocol, const std::string& rendered) {
+  const int id =
+      static_cast<int>(translated_clientbound_id(protocol, mc::protocol::State::Play,
+                                                 "system_chat"));
+  if (id < 0)
+    return {};
+  mc::net::Writer p;
+  p.varint(static_cast<uint32_t>(id));
+  p.component_text(rendered);
+  p.u8(0);
+  return std::move(p).take();
+}
+
+bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& settings,
+                     const std::string& name, int client_protocol,
+                     const ClientConfigData& cc) {
+  auto entry_index = [&](std::string_view registry, std::string_view entry) -> int {
+    for (const auto& [id, entries] : cc.registries) {
+      if (id != registry)
+        continue;
+      for (size_t i = 0; i < entries.size(); ++i)
+        if (entries[i] == entry)
+          return static_cast<int>(i);
+    }
+    return -1;
+  };
+  const int dim_type_id = entry_index("minecraft:dimension_type", settings.dimension);
+  const int biome_id = entry_index("minecraft:worldgen/biome", "minecraft:the_void");
+  const bool t0_play = mc::translation::t0::can_login(client_protocol);
+  const mc::world::BlockStateTable* translated_blocks = nullptr;
+  std::unique_ptr<mc::translation::t0::TargetBiomeTable> translated_biomes;
+  int translated_fallback_biome = biome_id < 0 ? 0 : biome_id;
+  if (t0_play) {
+    std::vector<std::string> biome_names;
+    for (const auto& [id, entries] : cc.registries)
+      if (id == "minecraft:worldgen/biome")
+        biome_names = entries;
+    translated_biomes = std::make_unique<mc::translation::t0::TargetBiomeTable>(
+        std::move(biome_names), "minecraft:plains");
+    translated_blocks = &mc::translation::t0::block_states(client_protocol);
+    translated_fallback_biome =
+        translated_biomes->lookup("minecraft:the_void").value_or(0);
+  }
+  const int32_t entity_id = static_cast<int32_t>(g_next_entity_id.fetch_add(1));
+  const int view_distance = settings.view_distance > 0 ? settings.view_distance : 8;
+
+  const auto play_id = [client_protocol](std::string_view packet) {
+    return static_cast<int>(
+        translated_clientbound_id(client_protocol, mc::protocol::State::Play, packet));
+  };
+  const int join_id = play_id("login");
+  const int game_event_id = play_id("game_event");
+  const int chunk_id = play_id("level_chunk_with_light");
+  const int batch_start_id = play_id("chunk_batch_start");
+  const int batch_finished_id = play_id("chunk_batch_finished");
+  const int center_id = play_id("set_chunk_cache_center");
+  const int position_id = play_id("player_position");
+  const int keepalive_id = play_id("keep_alive");
+  if (join_id < 0 || game_event_id < 0 || chunk_id < 0 || batch_start_id < 0 ||
+      batch_finished_id < 0 || center_id < 0 || position_id < 0 || keepalive_id < 0)
+    return false;
+
+  // A translated client starts at spawn, not at chunk (0, 0): the cache center and the
+  // initial batch both follow the spawn column, and every chunk-boundary
+  // crossing later re-centers the cache and streams a fresh window.
+  const int side = 2 * view_distance + 1;
+  const int spawn_cx = static_cast<int>(std::floor(settings.spawn_x / 16.0));
+  const int spawn_cz = static_cast<int>(std::floor(settings.spawn_z / 16.0));
+  int chunk_cx = spawn_cx;
+  int chunk_cz = spawn_cz;
+  double position_x = settings.spawn_x;
+  double position_y = settings.spawn_y;
+  double position_z = settings.spawn_z;
+  float position_yaw = 0.0f;
+  float position_pitch = 0.0f;
+  int held_slot = 0;
+  uint32_t inventory_state = 1;
+  mc::world::Inventory legacy_inventory(mc::world::kPlayerInventorySize);
+
+  // The translated connection owns a small starter inventory instead of the
+  // canonical Player's inventory: the canonical session has no Player object for
+  // this connection, and a translated client still needs something it can place,
+  // break and pick up. Each stack is checked against the target release's item
+  // registry when it is written, so a 26.3-only item cannot leak onto the wire.
+  if (t0_play) {
+    const struct Starter {
+      const char* name;
+      int count;
+    } starters[] = {
+        {"minecraft:stone", 64},      {"minecraft:oak_planks", 64},
+        {"minecraft:dirt", 64},       {"minecraft:torch", 64},
+        {"minecraft:diamond_pickaxe", 1}, {"minecraft:diamond_axe", 1},
+        {"minecraft:bread", 16},      {"minecraft:glass", 64},
+        {"minecraft:oak_log", 64},
+    };
+    for (const Starter& starter : starters) {
+      const auto item = mc::world::ItemRegistry::instance().id_of(starter.name);
+      if (!item || mc::translation::t0::target_item_id(client_protocol, *item) < 0)
+        continue;
+      legacy_inventory.set(held_slot++, mc::world::ItemStack::of_id(*item, starter.count));
+    }
+    // Five component-bearing stacks in the main inventory. They are real
+    // canonical stacks, so every target client receives the translated damage,
+    // enchantment, trim, potion and opaque-component payloads rather than only
+    // plain items.
+    auto starter_stack = [&](const char* name) -> mc::world::ItemStack {
+      const auto item = mc::world::ItemRegistry::instance().id_of(name);
+      if (!item || mc::translation::t0::target_item_id(client_protocol, *item) < 0)
+        return {};
+      return mc::world::ItemStack::of_id(*item, 1);
+    };
+    mc::world::ItemStack damaged = starter_stack("minecraft:diamond_pickaxe");
+    if (!damaged.empty()) {
+      damaged.damage = 100;
+      legacy_inventory.set(9, damaged);
+    }
+    mc::world::ItemStack enchanted = starter_stack("minecraft:diamond_sword");
+    if (!enchanted.empty()) {
+      if (const auto* sharpness = mc::world::enchantment_by_name("minecraft:sharpness"))
+        enchanted.set_enchantment(mc::world::enchantment_id_of(*sharpness), 3);
+      legacy_inventory.set(10, enchanted);
+    }
+    mc::world::ItemStack trimmed = starter_stack("minecraft:diamond_chestplate");
+    if (!trimmed.empty()) {
+      trimmed.trim = mc::world::StackArmorTrim{
+          mc::world::trim_material_for_name("minecraft:gold"),
+          mc::world::trim_pattern_for_name("minecraft:wild")};
+      legacy_inventory.set(11, trimmed);
+    }
+    mc::world::ItemStack potion = starter_stack("minecraft:potion");
+    if (!potion.empty()) {
+      if (const auto* healing = mc::world::potion_by_name("minecraft:healing")) {
+        mc::world::StackPotionContents contents;
+        contents.potion = mc::world::potion_id_of(*healing);
+        if (const auto* night_vision = mc::world::mob_effect_by_name("minecraft:night_vision")) {
+          mc::world::MobEffectInstance effect;
+          effect.effect = mc::world::mob_effect_id_of(*night_vision);
+          effect.duration = 200;
+          contents.custom_effects.push_back(effect);
+        }
+        contents.custom_color = 0x123456;
+        contents.custom_name = "Starter Tonic";
+        potion.potion_contents = std::move(contents);
+      }
+      legacy_inventory.set(12, potion);
+    }
+    // A fifth stack carries a component the engine does not interpret. It must
+    // reach the target client with the same value bytes under the target type
+    // id, proving the opaque-component path rather than only the modelled four.
+    mc::world::ItemStack glinting = starter_stack("minecraft:paper");
+    if (!glinting.empty()) {
+      mc::world::RawItemComponent component;
+      component.type = mc::world::kComponentEnchantmentGlintOverrideId;
+      component.value = {1};
+      glinting.raw_components.push_back(std::move(component));
+      legacy_inventory.set(13, glinting);
+    }
+    held_slot = 0;
+  }
+
+  auto send_center = [&](int cx, int cz) {
+    mc::net::Writer p;
+    p.varint(static_cast<uint32_t>(center_id));
+    p.varint(static_cast<uint32_t>(cx));
+    p.varint(static_cast<uint32_t>(cz));
+    return write(io, threshold, std::move(p).take());
+  };
+  auto send_chunk_batch = [&](int cx, int cz) {
+    {
+      mc::net::Writer p;
+      p.varint(batch_start_id);
+      if (!write(io, threshold, std::move(p).take()))
+        return false;
+    }
+    for (int x = cx - view_distance; x <= cx + view_distance; ++x) {
+      for (int z = cz - view_distance; z <= cz + view_distance; ++z) {
+        mc::net::Writer p;
+        p.varint(chunk_id);
+        std::shared_ptr<const std::vector<uint8_t>> body;
+        if (translated_blocks != nullptr && translated_biomes != nullptr) {
+          body = translated_chunk_body(x, z, settings, *translated_blocks,
+                                       *translated_biomes, translated_fallback_biome, name);
+        } else {
+          body = std::make_shared<const std::vector<uint8_t>>(
+              make_air_chunk_body(x, z, biome_id < 0 ? 0 : biome_id));
+        }
+        p.bytes(*body);
+        if (!write(io, threshold, std::move(p).take()))
+          return false;
+      }
+    }
+    mc::net::Writer p;
+    p.varint(batch_finished_id);
+    p.varint(static_cast<uint32_t>(side * side));
+    return write(io, threshold, std::move(p).take());
+  };
+
+  auto send_inventory = [&]() -> bool {
+    const std::vector<uint8_t> payload = make_legacy_container_content(
+        client_protocol, legacy_inventory, static_cast<int32_t>(inventory_state));
+    return payload.empty() || write(io, threshold, payload);
+  };
+
+  auto broadcast_to_legacy = [&](auto&& make_packet) {
+    std::lock_guard<std::mutex> lock(g_legacy_peers_mutex);
+    for (const LegacyPeer& peer : g_legacy_peers) {
+      if (!mc::translation::t0::can_login(peer.protocol))
+        continue;
+      const std::vector<uint8_t> payload = make_packet(peer.protocol);
+      if (!payload.empty())
+        write(*peer.io, peer.threshold, payload);
+    }
+  };
+
+  auto ack = [&](uint32_t sequence) {
+    const std::vector<uint8_t> payload =
+        make_legacy_block_changed_ack(client_protocol, static_cast<int32_t>(sequence));
+    if (!payload.empty())
+      write(io, threshold, payload);
+  };
+
+  auto block_in_reach = [&](int bx, int by, int bz) {
+    const double dx = position_x - (bx + 0.5);
+    const double dy = position_y + 1.62 - (by + 0.5);
+    const double dz = position_z - (bz + 0.5);
+    return dx * dx + dy * dy + dz * dz <= 5.5 * 5.5;
+  };
+  auto block_is_replaceable = [](const mc::world::BlockStateKey& state) {
+    return state.name == "minecraft:air" || state.name == "minecraft:cave_air" ||
+           state.name == "minecraft:void_air" || state.name == "minecraft:water" ||
+           state.name == "minecraft:lava" || state.name == "minecraft:short_grass" ||
+           state.name == "minecraft:tall_grass" || state.name == "minecraft:fern" ||
+           state.name == "minecraft:large_fern" || state.name == "minecraft:dead_bush" ||
+           state.name == "minecraft:snow" || state.name == "minecraft:vine" ||
+           state.name == "minecraft:seagrass" || state.name == "minecraft:tall_seagrass" ||
+           state.name == "minecraft:kelp" || state.name == "minecraft:kelp_plant" ||
+           state.name == "minecraft:sugar_cane" || state.name == "minecraft:fire";
+  };
+
+  auto spawn_legacy_drop = [&](std::string_view item_name, int count, double x, double y,
+                               double z) -> int32_t {
+    if (!t0_play || count <= 0)
+      return -1;
+    const auto item = mc::world::ItemRegistry::instance().id_of(item_name);
+    if (!item || *item == mc::world::kAirItemId ||
+        mc::translation::t0::target_item_id(client_protocol, *item) < 0)
+      return -1;
+    if (mc::translation::t0::target_entity_type_id(
+            client_protocol, mc::protocol::kItemEntityTypeId) < 0)
+      return -1;
+    LegacyGroundItem drop;
+    drop.entity_id = static_cast<int32_t>(g_next_entity_id.fetch_add(1));
+    drop.item_id = *item;
+    drop.count = count;
+    drop.x = x;
+    drop.y = y;
+    drop.z = z;
+    invent_uuid(drop.entity_id, 0x40, drop.uuid);
+    {
+      std::lock_guard<std::mutex> lock(g_legacy_items_mutex);
+      g_legacy_items.push_back(drop);
+    }
+    broadcast_legacy_ground_item(drop);
+    return drop.entity_id;
+  };
+
+  auto pickup_legacy_items = [&]() {
+    struct Pickup {
+      int32_t entity_id;
+      int32_t item_id;
+      int32_t remaining;
+      int32_t accepted;
+    };
+    std::vector<Pickup> pickups;
+    {
+      std::lock_guard<std::mutex> lock(g_legacy_items_mutex);
+      for (auto it = g_legacy_items.begin(); it != g_legacy_items.end();) {
+        const double dx = position_x - it->x;
+        const double dy = position_y + 0.5 - it->y;
+        const double dz = position_z - it->z;
+        if (dx * dx + dy * dy + dz * dz > 2.25) {
+          ++it;
+          continue;
+        }
+        const int leftover = legacy_inventory.add(
+            mc::world::ItemStack::of_id(it->item_id, it->count), held_slot);
+        const int accepted = it->count - leftover;
+        if (accepted <= 0) {
+          ++it;
+          continue;
+        }
+        it->count = leftover;
+        pickups.push_back(Pickup{it->entity_id, it->item_id, it->count, accepted});
+        if (it->count <= 0)
+          it = g_legacy_items.erase(it);
+        else
+          ++it;
+      }
+    }
+    for (const Pickup& pickup : pickups) {
+      const int32_t item_eid = pickup.entity_id;
+      broadcast_to_legacy([&](int protocol) {
+        return make_legacy_take_item(protocol, item_eid, entity_id, pickup.accepted);
+      });
+      if (pickup.remaining <= 0) {
+        broadcast_to_legacy([&](int protocol) {
+          return make_legacy_remove_entities(protocol, std::vector<int32_t>{item_eid});
+        });
+      } else {
+        broadcast_to_legacy([&](int protocol) {
+          return make_legacy_item_entity_data(protocol, item_eid, pickup.item_id,
+                                              pickup.remaining);
+        });
+      }
+    }
+    if (!pickups.empty()) {
+      ++inventory_state;
+      send_inventory();
+    }
+  };
+
+  // Nearby canonical mobs are paired to this translated viewer by name-mapped
+  // entity type. A translated connection is not a canonical Player, so it is
+  // not in the canonical tracker; this is the equivalent pairing burst, plus a
+  // periodic position sync. A mob whose type does not exist in the target
+  // release is skipped rather than rendered as another entity type.
+  std::unordered_set<int32_t> tracked_mobs;
+  auto track_mobs = [&]() {
+    struct View {
+      int32_t entity_id;
+      int32_t type_id;
+      double x, y, z;
+      float yaw;
+      bool on_ground;
+    };
+    std::vector<View> views;
+    {
+      std::lock_guard<std::mutex> lock(g_mobs_mutex);
+      for (const mc::world::Mob& mob : g_mobs) {
+        if (mob.removed || mob.health <= 0.0f || mob.type == nullptr)
+          continue;
+        const double dx = mob.x - position_x;
+        const double dy = mob.y - position_y;
+        const double dz = mob.z - position_z;
+        if (dx * dx + dy * dy + dz * dz > 48.0 * 48.0)
+          continue;
+        views.push_back(View{mob.entity_id, mob.type->entity_type_id, mob.x, mob.y, mob.z,
+                             mob.yaw, mob.on_ground});
+      }
+    }
+    std::unordered_set<int32_t> seen;
+    for (const View& view : views) {
+      const int32_t target_type =
+          mc::translation::t0::target_entity_type_id(client_protocol, view.type_id);
+      if (target_type < 0)
+        continue;
+      seen.insert(view.entity_id);
+      if (tracked_mobs.insert(view.entity_id).second) {
+        uint8_t uuid[16];
+        invent_uuid(view.entity_id, 0x50, uuid);
+        const std::vector<uint8_t> spawn = make_legacy_entity_spawn(
+            client_protocol, view.entity_id, uuid, target_type, view.x, view.y, view.z,
+            view.yaw, 0.0f);
+        if (!spawn.empty())
+          write(io, threshold, spawn);
+      }
+      const std::vector<uint8_t> sync = make_legacy_entity_position_sync(
+          client_protocol, view.entity_id, view.x, view.y, view.z, view.yaw, 0.0f,
+          view.on_ground);
+      if (!sync.empty())
+        write(io, threshold, sync);
+    }
+    for (auto it = tracked_mobs.begin(); it != tracked_mobs.end();) {
+      if (seen.count(*it) != 0) {
+        ++it;
+        continue;
+      }
+      const std::vector<uint8_t> remove =
+          make_legacy_remove_entities(client_protocol, std::vector<int32_t>{*it});
+      if (!remove.empty())
+        write(io, threshold, remove);
+      it = tracked_mobs.erase(it);
+    }
+  };
+
+  auto place_block = [&](uint32_t hand, int64_t pos_raw, uint32_t face, float cursor_x,
+                         float cursor_y, float cursor_z, uint32_t sequence) {
+    if (!t0_play || hand != 0 || !settings.world) {
+      ack(sequence);
+      return;
+    }
+    const BlockPos clicked = decode_block_pos(pos_raw);
+    if (clicked.x < -30000000 || clicked.x > 30000000 || clicked.z < -30000000 ||
+        clicked.z > 30000000 || !block_in_reach(clicked.x, clicked.y, clicked.z) ||
+        !mc::world::cursor_within_block(cursor_x, cursor_y, cursor_z)) {
+      ack(sequence);
+      return;
+    }
+    const mc::world::ItemStack held = legacy_inventory.get(held_slot);
+    if (held.empty()) {
+      ack(sequence);
+      return;
+    }
+    const std::string item_name(mc::world::ItemRegistry::instance().name_of(held.item));
+    if (mc::world::block_item_block(item_name).empty()) {
+      ack(sequence);
+      return;
+    }
+    int dx = 0, dy = 0, dz = 0;
+    switch (face) {
+      case 0: dy = -1; break;
+      case 1: dy = 1; break;
+      case 2: dz = -1; break;
+      case 3: dz = 1; break;
+      case 4: dx = -1; break;
+      case 5: dx = 1; break;
+      default: ack(sequence); return;
+    }
+    const mc::world::BlockStateKey clicked_state =
+        world_block_at(settings, clicked.x, clicked.y, clicked.z);
+    const int px = block_is_replaceable(clicked_state) ? clicked.x : clicked.x + dx;
+    const int py = block_is_replaceable(clicked_state) ? clicked.y : clicked.y + dy;
+    const int pz = block_is_replaceable(clicked_state) ? clicked.z : clicked.z + dz;
+    if (px < -30000000 || px > 30000000 || pz < -30000000 || pz > 30000000 ||
+        !is_y_in_world(py, settings) ||
+        !block_is_replaceable(world_block_at(settings, px, py, pz))) {
+      ack(sequence);
+      return;
+    }
+    PlacementState placement;
+    if (!compute_placement_state(settings, item_name, px, py, pz, position_yaw, &placement) ||
+        placement.id < 0) {
+      ack(sequence);
+      return;
+    }
+    const int32_t target_state =
+        mc::translation::t0::block_states(client_protocol).lookup(placement.key).value_or(0);
+    if (target_state == 0 && placement.key.name != "minecraft:air") {
+      ack(sequence);
+      return;
+    }
+    const int cx = static_cast<int>(std::floor(px / 16.0));
+    const int cz = static_cast<int>(std::floor(pz / 16.0));
+    const int lx = px - cx * 16;
+    const int lz = pz - cz * 16;
+    settings.world->set_block_state(cx, cz, lx, py, lz, placement.key);
+    invalidate_chunk_body(cx, cz);
+    broadcast_block_update(px, py, pz, placement.id);
+    broadcast_legacy_block_state(px, py, pz, placement.key);
+    ack(sequence);
+    if (settings.gamemode != 1) {
+      mc::world::ItemStack after = held;
+      after.shrink(1);
+      legacy_inventory.set(held_slot, after);
+      ++inventory_state;
+      send_inventory();
+    }
+    log::debug("translated <", name, "> placed ", item_name, " at (", px, ",", py, ",", pz,
+               ")");
+  };
+
+  auto dig_block = [&](int bx, int by, int bz, uint32_t sequence) {
+    if (!settings.world || !is_y_in_world(by, settings) || bx < -30000000 ||
+        bx > 30000000 || bz < -30000000 || bz > 30000000) {
+      ack(sequence);
+      return;
+    }
+    const mc::world::BlockStateKey broken = world_block_at(settings, bx, by, bz);
+    if (broken.name == "minecraft:air") {
+      ack(sequence);
+      return;
+    }
+    const int cx = static_cast<int>(std::floor(bx / 16.0));
+    const int cz = static_cast<int>(std::floor(bz / 16.0));
+    const int lx = bx - cx * 16;
+    const int lz = bz - cz * 16;
+    settings.world->set_block_state(cx, cz, lx, by, lz, {"minecraft:air", ""});
+    invalidate_chunk_body(cx, cz);
+    broadcast_block_update(bx, by, bz, air_state_id());
+    broadcast_legacy_block_state(bx, by, bz, {"minecraft:air", ""});
+    ack(sequence);
+    if (settings.gamemode != 1) {
+      const std::string held_name(
+          mc::world::ItemRegistry::instance().name_of(legacy_inventory.get(held_slot).item));
+      for (const mc::world::BlockDrop& drop :
+           mc::world::resolve_block_drops(broken, held_name))
+        spawn_legacy_drop(drop.item, drop.count, bx + 0.5, by + 0.5, bz + 0.5);
+    }
+    log::debug("translated <", name, "> broke block at (", bx, ",", by, ",", bz, ")");
+  };
+
+  auto handle_player_action = [&](uint32_t action, int64_t pos_raw, uint32_t sequence) {
+    const BlockPos pos = decode_block_pos(pos_raw);
+    if (action <= 2 && !block_in_reach(pos.x, pos.y, pos.z)) {
+      ack(sequence);
+      return;
+    }
+    if (action == 0) { // START_DESTROY_BLOCK
+      if (settings.gamemode == 1)
+        dig_block(pos.x, pos.y, pos.z, sequence);
+      else
+        ack(sequence);
+      return;
+    }
+    if (action == 1) { // ABORT_DESTROY_BLOCK
+      ack(sequence);
+      return;
+    }
+    if (action == 2) { // STOP_DESTROY_BLOCK
+      dig_block(pos.x, pos.y, pos.z, sequence);
+      return;
+    }
+    if (action == 3 || action == 4) { // drop one / drop stack
+      const mc::world::ItemStack held = legacy_inventory.get(held_slot);
+      if (!held.empty()) {
+        const int take = action == 3 ? held.count : 1;
+        mc::world::ItemStack after = held;
+        after.shrink(take);
+        legacy_inventory.set(held_slot, after);
+        const std::string item_name(
+            mc::world::ItemRegistry::instance().name_of(held.item));
+        spawn_legacy_drop(item_name, take, position_x, position_y + 1.0, position_z);
+        ++inventory_state;
+        send_inventory();
+      }
+      ack(sequence);
+      return;
+    }
+    ack(sequence);
+  };
+
+  // 1.21.11 and 26.1 stop at `enforces secure chat`; 26.2 and 26.3 append the
+  // authentication flag after it, so the final byte is the only layout delta
+  // from the canonical writer above.
+  {
+    mc::net::Writer p;
+    p.varint(static_cast<uint32_t>(join_id));
+    p.u32(static_cast<uint32_t>(entity_id));
+    p.u8(0);     // hardcore
+    p.varint(3); // dimension names
+    p.string("minecraft:overworld");
+    p.string("minecraft:the_nether");
+    p.string("minecraft:the_end");
+    p.varint(static_cast<uint32_t>(settings.max_players));
+    p.varint(static_cast<uint32_t>(view_distance));
+    p.varint(static_cast<uint32_t>(settings.simulation_distance));
+    p.u8(0); // reduced debug info
+    p.u8(1); // enable respawn screen
+    p.u8(0); // do limited crafting
+    p.varint(static_cast<uint32_t>(dim_type_id < 0 ? 0 : dim_type_id));
+    p.string(settings.dimension);
+    p.i64(settings.hashed_seed);
+    p.u8(static_cast<uint8_t>(settings.gamemode));
+    p.u8(0xFF);                        // previous gamemode: undefined
+    p.u8(0);                           // is debug
+    p.u8(settings.flat_world ? 1 : 0); // is flat
+    p.u8(0);                           // has death location
+    p.varint(0);                       // portal cooldown
+    p.varint(settings.sea_level);      // sea level
+    if (mc::translation::t0::join_has_authentication_flag(client_protocol))
+      p.u8(settings.online_mode ? 1 : 0); // uses authentication
+    p.u8(0);                              // enforces secure chat
+    if (!write(io, threshold, std::move(p).take()))
+      return false;
+  }
+
+  // Center the client's cache on spawn and tell it its radius before the
+  // batch; a client drops chunks outside the center it knows.
+  if (!send_center(spawn_cx, spawn_cz))
+    return false;
+  {
+    mc::net::Writer p;
+    p.varint(game_event_id);
+    p.u8(13); // LEVEL_CHUNKS_LOAD_START -> client leaves "Loading terrain"
+    p.f32(0.0f);
+    if (!write(io, threshold, std::move(p).take()))
+      return false;
+  }
+  {
+    mc::net::Writer p;
+    p.varint(position_id);
+    p.varint(0); // teleport id
+    p.f64(settings.spawn_x);
+    p.f64(settings.spawn_y);
+    p.f64(settings.spawn_z);
+    p.f64(0);
+    p.f64(0);
+    p.f64(0);
+    p.f32(0);
+    p.f32(0);
+    p.u32(0); // relative flags
+    if (!write(io, threshold, std::move(p).take()))
+      return false;
+  }
+
+  if (!send_chunk_batch(spawn_cx, spawn_cz))
+    return false;
+
+  if (t0_play) {
+    if (!send_inventory())
+      return false;
+    // Drops made before this client joined are still on the ground. They live
+    // outside the canonical g_items list, so replay them explicitly instead of
+    // relying on a tracker that does not know this connection exists.
+    std::vector<LegacyGroundItem> existing_items;
+    {
+      std::lock_guard<std::mutex> lock(g_legacy_items_mutex);
+      existing_items = g_legacy_items;
+    }
+    for (const LegacyGroundItem& item : existing_items)
+      write_legacy_ground_item(io, threshold, client_protocol, item);
+    track_mobs();
+  }
+
+  // One keep-alive with a known payload; the read loop echoes the client's
+  // answer and ignores the other serverbound play packets this slice does not
+  // translate yet. A closed socket is a clean end of the entry session.
+  {
+    mc::net::Writer p;
+    p.varint(keepalive_id);
+    p.i64(static_cast<int64_t>(std::chrono::steady_clock::now().time_since_epoch().count()));
+    if (!write(io, threshold, std::move(p).take()))
+      return false;
+  }
+  log::info("translated ", client_protocol, " ", name, " entered play (entity ", entity_id,
+            ", ", side * side, t0_play ? " terrain chunks at view distance "
+                                       : " void chunks at view distance ",
+            view_distance, ")");
+  {
+    std::lock_guard<std::mutex> lock(g_legacy_peers_mutex);
+    g_legacy_peers.push_back(LegacyPeer{&io, threshold, name, client_protocol});
+  }
+
+  for (;;) {
+    auto frame = mc::protocol::read_frame(io, threshold);
+    if (!frame)
+      break;
+    mc::net::Reader r(*frame);
+    uint32_t id = 0;
+    if (!r.varint(&id))
+      break;
+    const auto* pkt =
+        translated_serverbound_packet(client_protocol, mc::protocol::State::Play, id);
+    if (pkt == nullptr) {
+      log::debug("translated play: unknown serverbound packet ", id);
+      continue;
+    }
+    const std::string_view pkt_name(pkt->name);
+    if (pkt_name == "keep_alive") {
+      log::debug("translated play: keep-alive acknowledged");
+    } else if (pkt_name == "chat" || pkt_name == "chat_command" ||
+               pkt_name == "chat_command_signed") {
+      std::string message;
+      if (!r.string(&message))
+        continue;
+      if (pkt_name != "chat") {
+        // 1.21.11 sends commands on their own packets. This slice has no T1
+        // command dispatcher yet; answer on the same channel instead of
+        // silently dropping the client's input.
+        const std::vector<uint8_t> reply =
+            make_legacy_system_chat(client_protocol,
+                                    "Commands are not available on a translated connection yet.");
+        if (!reply.empty() && !write(io, threshold, reply))
+          break;
+        continue;
+      }
+      if (message.size() > 256) {
+        log::debug("translated <", name, "> dropping over-long chat message (",
+                   message.size(), " chars)");
+        continue;
+      }
+      if (!message.empty() && message[0] == '/') {
+        const std::vector<uint8_t> reply =
+            make_legacy_system_chat(client_protocol,
+                                    "Commands are not available on a translated connection yet.");
+        if (!reply.empty() && !write(io, threshold, reply))
+          break;
+        continue;
+      }
+      if (mc::plugins::fire_player_chat(name, message, [&](const std::string& text) {
+            const std::vector<uint8_t> reply = make_legacy_system_chat(client_protocol, text);
+            if (!reply.empty())
+              write(io, threshold, reply);
+          })) {
+        log::info("translated <", name, "> chat cancelled by a plugin");
+        continue;
+      }
+      log::info("translated <", name, "> ", message);
+      const std::string line = "<" + name + "> " + message;
+      {
+        std::lock_guard<std::mutex> lock(g_legacy_peers_mutex);
+        for (const LegacyPeer& peer : g_legacy_peers) {
+          const std::vector<uint8_t> payload = make_legacy_system_chat(peer.protocol, line);
+          if (!payload.empty())
+            write(*peer.io, peer.threshold, payload);
+        }
+      }
+      broadcast_system_chat(line);
+    } else if (pkt_name == "move_player_pos" || pkt_name == "move_player_pos_rot") {
+      double x = 0, y = 0, z = 0;
+      float yaw = 0, pitch = 0;
+      uint8_t flags = 0;
+      if (!r.f64(&x) || !r.f64(&y) || !r.f64(&z))
+        continue;
+      if (pkt_name == "move_player_pos_rot" && (!r.f32(&yaw) || !r.f32(&pitch)))
+        continue;
+      if (!r.u8(&flags))
+        continue;
+      // 1.21.11 packs on-ground and horizontal collision into one flags byte
+      // (0x01 and 0x02); the two bits are not a replacement for the position.
+      if (!movement_is_finite(x, y, z) || !rotation_is_finite(yaw, pitch))
+        continue;
+      position_x = x;
+      position_y = y;
+      position_z = z;
+      if (pkt_name == "move_player_pos_rot") {
+        position_yaw = yaw;
+        position_pitch = pitch;
+      }
+      if (t0_play) {
+        pickup_legacy_items();
+        track_mobs();
+      }
+      const int cx = static_cast<int>(std::floor(position_x / 16.0));
+      const int cz = static_cast<int>(std::floor(position_z / 16.0));
+      if (cx != chunk_cx || cz != chunk_cz) {
+        if (!send_center(cx, cz) || !send_chunk_batch(cx, cz))
+          break;
+        chunk_cx = cx;
+        chunk_cz = cz;
+        log::debug("translated play: streamed chunk window around ", cx, ",", cz);
+      }
+    } else if (pkt_name == "move_player_rot") {
+      float yaw = 0, pitch = 0;
+      uint8_t flags = 0;
+      if (!r.f32(&yaw) || !r.f32(&pitch) || !r.u8(&flags))
+        continue;
+      if (!rotation_is_finite(yaw, pitch))
+        continue;
+      position_yaw = yaw;
+      position_pitch = pitch;
+      if (t0_play)
+        track_mobs();
+    } else if (pkt_name == "set_carried_item") {
+      uint16_t raw_slot = 0;
+      if (!r.u16(&raw_slot))
+        continue;
+      if (raw_slot < mc::world::kHotbarSlots)
+        held_slot = raw_slot;
+    } else if (pkt_name == "use_item_on") {
+      uint32_t hand = 0;
+      int64_t pos_raw = 0;
+      uint32_t face = 0;
+      float cursor_x = 0, cursor_y = 0, cursor_z = 0;
+      uint8_t inside_block = 0, world_border_hit = 0;
+      uint32_t sequence = 0;
+      if (!r.varint(&hand) || !r.i64(&pos_raw) || !r.varint(&face) || !r.f32(&cursor_x) ||
+          !r.f32(&cursor_y) || !r.f32(&cursor_z) || !r.u8(&inside_block) ||
+          !r.u8(&world_border_hit) || !r.varint(&sequence))
+        continue;
+      place_block(hand, pos_raw, face, cursor_x, cursor_y, cursor_z, sequence);
+    } else if (pkt_name == "player_action") {
+      uint32_t action = 0;
+      int64_t pos_raw = 0;
+      uint8_t face = 0;
+      uint32_t sequence = 0;
+      if (!r.varint(&action) || !r.i64(&pos_raw) || !r.u8(&face) || !r.varint(&sequence))
+        continue;
+      handle_player_action(action, pos_raw, sequence);
+    } else if (pkt_name == "move_player_status_only") {
+      uint8_t flags = 0;
+      if (!r.u8(&flags))
+        continue;
+    } else if (pkt_name == "accept_teleportation") {
+      uint32_t teleport_id = 0;
+      if (!r.varint(&teleport_id))
+        continue;
+    }
+  }
+  {
+    std::lock_guard<std::mutex> lock(g_legacy_peers_mutex);
+    for (auto it = g_legacy_peers.begin(); it != g_legacy_peers.end();) {
+      if (it->io == &io)
+        it = g_legacy_peers.erase(it);
+      else
+        ++it;
+    }
+  }
+  return true;
+}
+
 bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& settings,
               const std::string& name, const uint8_t uuid[16],
               const std::vector<ProfileProperty>& properties, const std::string& address) {
@@ -21754,12 +22916,32 @@ void serve_connection(mc::net::Connection& conn, const SessionSettings& settings
   case protocol::State::Status: {
     StatusInfo info{settings.version_name, settings.protocol, settings.motd, settings.max_players,
                     online_player_count()};
+    // A T1 client must see its own protocol number or it treats the server as
+    // incompatible before login.  The display name follows the tier's newest
+    // release; canonical/unknown protocols keep the configured name.
+    if (const auto* version = mc::translation::status_version(static_cast<int>(protocol))) {
+      info.protocol = version->protocol;
+      info.version_name.assign(version->name);
+    }
     run_status_exchange(conn, info);
     return;
   }
   case protocol::State::Login: {
-    if (protocol != static_cast<uint32_t>(settings.protocol)) {
-      send_disconnect_json(conn, -1, "unsupported protocol version " + std::to_string(protocol));
+    const bool t1_login = mc::translation::t1::can_login(static_cast<int>(protocol));
+    const bool t0_login = mc::translation::t0::can_login(static_cast<int>(protocol));
+    if (protocol != static_cast<uint32_t>(settings.protocol) && !t1_login && !t0_login) {
+      std::string reason = "unsupported protocol version " + std::to_string(protocol);
+      if (mc::translation::is_development_protocol(static_cast<int>(protocol))) {
+        reason += " (Minecraft development snapshots are not translated; this server serves " +
+                  settings.version_name + " / " + std::to_string(settings.protocol) +
+                  " releases only)";
+      } else if (mc::translation::tier_for(static_cast<int>(protocol)) ==
+                 mc::translation::Tier::t1) {
+        reason += " (this build translates T1 login/configuration for 1.21.11 / 774 only; "
+                  "this server serves " +
+                  settings.version_name + " / " + std::to_string(settings.protocol) + ")";
+      }
+      send_disconnect_json(conn, -1, reason);
       return;
     }
     // Phase 5 item 7: the legacy BungeeCord profile rides in the handshake's
@@ -21814,10 +22996,18 @@ void serve_connection(mc::net::Connection& conn, const SessionSettings& settings
     }
     if (!run_login_plugin_exchange(*io, settings))
       return;
-    if (!run_login_finish(*io, threshold, auth))
+    if (!run_login_finish(*io, threshold, auth, static_cast<int>(protocol)))
       return;
-    if (!run_configuration(*io, threshold, settings))
+    const ClientConfigData* session_config = nullptr;
+    if (!run_configuration(*io, threshold, settings, static_cast<int>(protocol),
+                           &session_config) ||
+        session_config == nullptr)
       return;
+    if (t1_login || t0_login) {
+      run_legacy_play(*io, threshold, settings, auth.name, static_cast<int>(protocol),
+                      *session_config);
+      return;
+    }
     run_play(*io, threshold, settings, auth.name, auth.uuid, auth.properties, auth.address);
     return;
   }

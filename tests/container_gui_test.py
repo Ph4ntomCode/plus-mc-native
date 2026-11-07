@@ -34,15 +34,15 @@ import os, socket, struct, sys, time, zlib, pathlib, shutil, signal, subprocess,
 import wire_client
 from wire_client import make_frame, read_packet
 
-PROTO = 776
+PROTO = 777
 HOST = "127.0.0.1"
 
 # Registry ids (generated item table, src/world/item_registry.h).
 ITEM_STONE = 1
 ITEM_DIRT = 55
-ITEM_CHEST = 359
-ITEM_IRON_CHESTPLATE = 995
-ITEM_POTION = 1150
+ITEM_CHEST = 404
+ITEM_IRON_CHESTPLATE = 1081
+ITEM_POTION = 1271
 # ...and the component-carrying registries the ids below come from, each named
 # with the lookup that produced it.
 ENCH_PROTECTION = 28          # enchantment_by_name("minecraft:protection")
@@ -55,11 +55,11 @@ TRIM_PATTERN_EYE = 3          # trim_pattern_for_name("minecraft:eye")
 # DataComponentType ids (src/world/item_registry.h).
 COMPONENT_DAMAGE = 3
 COMPONENT_ENCHANTMENTS = 13
-COMPONENT_POTION_CONTENTS = 51
-COMPONENT_TRIM = 56
+COMPONENT_POTION_CONTENTS = 53
+COMPONENT_TRIM = 58
 
 # Packet ids.
-SB_SET_CREATIVE_SLOT = 0x38
+SB_SET_CREATIVE_SLOT = 0x39
 SB_USE_ITEM_ON = 0x42
 SB_CONTAINER_CLICK = 0x12
 SB_CLOSE_WINDOW = 0x13
@@ -68,9 +68,9 @@ CB_BLOCK_CHANGED_ACK = 0x04
 CB_CONTAINER_CLOSE = 0x11
 CB_CONTAINER_SET_CONTENT = 0x12
 CB_CONTAINER_SET_SLOT = 0x14
-CB_OPEN_SCREEN = 0x3B
-CB_SET_CURSOR_ITEM = 0x60
-CB_KEEP_ALIVE = 0x2C
+CB_OPEN_SCREEN = 0x3C
+CB_SET_CURSOR_ITEM = 0x62
+CB_KEEP_ALIVE = 0x2D
 SB_KEEP_ALIVE = 0x1C
 
 # MenuType.generic_9x3, from the static registry registration order. The menu
@@ -141,6 +141,10 @@ def rd_bool(body, pos):
     return body[pos] != 0, pos + 1
 
 
+def rd_u32(body, pos):
+    return struct.unpack(">I", body[pos:pos + 4])[0], pos + 4
+
+
 def rd_effect_details(body, pos):
     """MobEffectInstance.Details.STREAM_CODEC -> ({...}, new_pos).
 
@@ -182,7 +186,7 @@ def read_potion_contents(body, pos):
         contents["potion"], pos = rd_varint(body, pos)
     has_color, pos = rd_bool(body, pos)
     if has_color:
-        contents["custom_color"], pos = rd_varint(body, pos)
+        contents["custom_color"], pos = rd_u32(body, pos)
     count, pos = rd_varint(body, pos)
     contents["custom_effects"] = []
     for _ in range(count):
@@ -366,7 +370,7 @@ class Bot:
                 raise AssertionError(f"unexpected login packet 0x{pid:02x}")
         while True:
             pid, body = self.recv()
-            if pid == 0x0E:
+            if pid == 0x0F:
                 npacks, i = rd_varint(body)
                 packs = []
                 for _ in range(npacks):
@@ -384,7 +388,7 @@ class Bot:
                 break
         while True:
             pid, body = self.recv()
-            if pid == 0x31:
+            if pid == 0x32:
                 break
         for _ in range(400):
             pid, body = self.recv()

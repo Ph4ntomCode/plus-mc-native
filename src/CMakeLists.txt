@@ -21,6 +21,7 @@ add_library(plusmc-core STATIC
   sim/region_scheduler.cpp
   server/status.cpp
   server/void_chunk.cpp
+  translation/t0_content.cpp
   world/anvil.cpp
   world/directory_lock.cpp
   world/brewing.cpp

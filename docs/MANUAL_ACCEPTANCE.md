@@ -18,6 +18,31 @@ reached, which is what pins the certificate/host-name verification. Neither can
 prove that Mojang answers a *real* digest, that a real client renders the skin,
 or what the client shows its player — that is what section B is.
 
+## Automated real-client smoke
+
+The join/configuration path is also checked by an opt-in CTest that drives a
+real client, not a synthetic socket:
+
+```bash
+PLUSMC_CLIENT_JAR=/path/to/client-26.2.jar \
+  ctest -R real-client-smoke --output-on-failure
+```
+
+The jar must be 26.1-26.2 (protocol 775/776); the test reads its own
+`version.json`. Mojang libraries are looked up under
+`data/vanilla/_cache/real-client/<version>/libraries` (override with the
+script's `--libraries`/`--natives`). Without `PLUSMC_CLIENT_JAR` (or the
+script's `--client-jar`) the test reports **Skipped**; with a supplied jar it
+fails on an unreadable/unsupported jar, missing libraries, or a client that
+disconnects before the settle period ends. It does not replace the manual
+checks below.
+
+Coverage so far is 26.2 (protocol 776) and 26.1.2 (protocol 775): both were
+launched and stayed in play. 26.1 and 26.1.1 share the 775 wire profile and are
+covered by the synthetic `t0-config` test, but were not launched as real
+clients. The test is opt-in — without `PLUSMC_CLIENT_JAR` (or `--client-jar`) it
+skips rather than exercises a client.
+
 ## Prerequisites
 
 - A real Minecraft client matching the served protocol. Phase 1 targets 26.2

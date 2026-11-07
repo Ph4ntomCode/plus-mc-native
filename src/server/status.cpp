@@ -14,6 +14,7 @@
 #include "protocol/framing.h"
 #include "protocol/ids.h"
 #include "protocol/packet_table.h"
+#include "translation/tier.h"
 
 namespace mc::server {
 
@@ -40,7 +41,7 @@ std::string status_json(const StatusInfo& info) {
          "\"},\"enforcesSecureChat\":false,\"previewsChat\":false}";
 }
 
-bool read_handshake(mc::net::Stream& stream, State* next_state) {
+bool read_handshake(mc::net::Stream& stream, State* next_state, uint32_t* client_protocol) {
   auto frame = mc::protocol::read_frame(stream, /*threshold=*/-1);
   if (!frame)
     return false;
@@ -63,6 +64,7 @@ bool read_handshake(mc::net::Stream& stream, State* next_state) {
     return false;
   }
   *next_state = static_cast<State>(next);
+  *client_protocol = protocol;
   log::debug("status: handshake protocol=", protocol, " address=", address, " port=", port,
              " next=", next);
   return true;
@@ -108,13 +110,19 @@ void run_status_exchange(mc::net::Stream& stream, const StatusInfo& info) {
 
 void run_status_session(mc::net::Stream& stream, const StatusInfo& info) {
   State state = State::Handshake;
-  if (!read_handshake(stream, &state))
+  uint32_t client_protocol = 0;
+  if (!read_handshake(stream, &state, &client_protocol))
     return;
   if (state != State::Status) {
     log::debug("status: session asked for state ", static_cast<int>(state), " — closing");
     return;
   }
-  run_status_exchange(stream, info);
+  StatusInfo negotiated = info;
+  if (const auto* version = mc::translation::t1_status_version(static_cast<int>(client_protocol))) {
+    negotiated.protocol = version->protocol;
+    negotiated.version_name.assign(version->name);
+  }
+  run_status_exchange(stream, negotiated);
 }
 
 } // namespace mc::server

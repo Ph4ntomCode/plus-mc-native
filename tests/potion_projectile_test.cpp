@@ -168,8 +168,8 @@ int main() {
     CHECK(!throwable_potion_kind("minecraft:snowball").has_value());
     CHECK(!throwable_potion_kind("").has_value());
     // Both thrown items are really in the registry under those keys.
-    CHECK_EQ(ItemRegistry::instance().id_of("minecraft:splash_potion").value_or(-1), 1321);
-    CHECK_EQ(ItemRegistry::instance().id_of("minecraft:lingering_potion").value_or(-1), 1324);
+    CHECK_EQ(ItemRegistry::instance().id_of("minecraft:splash_potion").value_or(-1), 1442);
+    CHECK_EQ(ItemRegistry::instance().id_of("minecraft:lingering_potion").value_or(-1), 1445);
   }
 
   // ---- the launch ------------------------------------------------------------
@@ -281,6 +281,10 @@ int main() {
     // A potion with no visible effect of its own is drawn with BASE_POTION_COLOR.
     CHECK_EQ(potion_color(contents_of("minecraft:water")), kBasePotionColor);
     CHECK((potion_color(contents_of("minecraft:harming")) & 0xFF000000u) == 0xFF000000u);
+    // An explicit custom_color wins over the effects' average.
+    StackPotionContents tinted = contents_of("minecraft:healing");
+    tinted.custom_color = 0x123456;
+    CHECK_EQ(potion_color(tinted), 0x123456);
     // The colour a cloud's particle carries is `ARGB.opaque(getColor())`.
     CHECK_EQ(cloud_particle_color(contents_of("minecraft:water")),
              static_cast<uint32_t>(0xFF000000) | static_cast<uint32_t>(kBasePotionColor));

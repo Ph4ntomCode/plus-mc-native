@@ -1349,6 +1349,40 @@ if(BUILD_TESTING)
         COMMAND ${Python3_EXECUTABLE}
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/status_ping_test.py
                 $<TARGET_FILE:plusmc>)
+      # Phase 9 T1: status negotiation for 766-774, and the explicit refusal
+      # until the T1 login/configuration/play translators land.
+      add_test(NAME status-t1
+        COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/status_t1_test.py
+                $<TARGET_FILE:plusmc>)
+      # Phase 9 T1 slice 2: 1.21.11 login + configuration. Needs the captured
+      # 1.21.11 clientconfig (not synthesised from 26.3 data).
+      if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/data/vanilla/1.21.11/clientconfig/tags.bin")
+        add_test(NAME t1-config
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/t1_config_test.py
+                  $<TARGET_FILE:plusmc>)
+      endif()
+      # T0 26.1/26.2: their own login/config assets and 775/776 play entry.
+      if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/data/vanilla/26.1/clientconfig/tags.bin"
+         AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/data/vanilla/26.1.1/clientconfig/tags.bin"
+         AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/data/vanilla/26.1.2/clientconfig/tags.bin"
+         AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/data/vanilla/26.2/clientconfig/tags.bin")
+        add_test(NAME t0-config
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/t0_config_test.py
+                  $<TARGET_FILE:plusmc>)
+      endif()
+      # Opt-in real vanilla-client check for T0. It skips (77) unless a
+      # 26.1/26.2 jar is supplied explicitly; a supplied jar that cannot reach
+      # play is a failure, not a skip.
+      add_test(NAME real-client-smoke
+        COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/real_client_smoke_test.py
+                $<TARGET_FILE:plusmc>)
+      set_tests_properties(real-client-smoke PROPERTIES
+                           LABELS "smoke;real-client" RUN_SERIAL TRUE
+                           SKIP_RETURN_CODE 77 TIMEOUT 600)
       # The loader half of the plugin API, without a joining client: this is
       # the plugin test that runs on a tree with no extracted vanilla data,
       # and it is the one that exercises the platform loader (LoadLibrary on

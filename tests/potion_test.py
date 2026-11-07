@@ -49,21 +49,21 @@ from nbt_component import chat_text  # noqa: E402
 import wire_client
 from wire_client import make_frame, read_packet
 
-PROTO = 776
+PROTO = 777
 HOST = "127.0.0.1"
 
 # Registry ids (src/world/effect_table.h, src/world/item_registry.h).
 EFFECT_SPEED = 0
 EFFECT_INSTANT_HEALTH = 5
-ITEM_GLASS_BOTTLE = 1149
-ITEM_POTION = 1150
+ITEM_GLASS_BOTTLE = 1270
+ITEM_POTION = 1271
 
 # minecraft:potion ids (src/world/potion_table.h).
 POTION_WATER = 0
 POTION_HEALING = 24
 
 # The minecraft:data_component_type id of potion_contents.
-COMPONENT_POTION_CONTENTS = 51
+COMPONENT_POTION_CONTENTS = 53
 
 # minecraft:damage_type ids (src/world/damage_table.h): `indirectMagic(source,
 # owner)`, which is what a drunk potion uses, and the `magic()` a *ticked* instant
@@ -85,17 +85,17 @@ FLAG_BLEND = 8
 CB_CONTAINER_SET_CONTENT = 0x12
 CB_CONTAINER_SET_SLOT = 0x14
 CB_DAMAGE_EVENT = 0x19
-CB_KEEP_ALIVE = 0x2C
-CB_PLAYER_POSITION = 0x48
-CB_SET_HEALTH = 0x68
-CB_SYSTEM_CHAT = 0x79
-CB_UPDATE_ATTRIBUTES = 0x83
-CB_UPDATE_MOB_EFFECT = 0x84
+CB_KEEP_ALIVE = 0x2D
+CB_PLAYER_POSITION = 0x49
+CB_SET_HEALTH = 0x6A
+CB_SYSTEM_CHAT = 0x7C
+CB_UPDATE_ATTRIBUTES = 0x86
+CB_UPDATE_MOB_EFFECT = 0x87
 
 SB_CHAT_COMMAND = 0x07
 SB_KEEP_ALIVE = 0x1C
-SB_SET_CARRIED_ITEM = 0x35
-SB_SET_CREATIVE_SLOT = 0x38
+SB_SET_CARRIED_ITEM = 0x36
+SB_SET_CREATIVE_SLOT = 0x39
 SB_USE_ITEM = 0x43
 
 # Menu slots: 36 is hotbar 0, which a fresh session has selected and therefore
@@ -247,7 +247,7 @@ def read_effect_details(buf, pos):
 
 
 def read_potion_contents(buf, pos):
-    """PotionContents.STREAM_CODEC: [bool][varint potion]? [bool][varint color]?
+    """PotionContents.STREAM_CODEC: [bool][varint potion]? [bool][INT color]?
     [varint count][instances] [bool][utf8 name]?. Returns ((potion, effects),
     pos)."""
     potion = None
@@ -258,7 +258,7 @@ def read_potion_contents(buf, pos):
     has_color = buf[pos]
     pos += 1
     if has_color:
-        _, pos = rd_varint(buf, pos)
+        pos += 4  # ByteBufCodecs.INT, fixed-width
     count, pos = rd_varint(buf, pos)
     effects = []
     for _ in range(count):
@@ -387,7 +387,7 @@ class Bot:
                 raise AssertionError(f"unexpected login packet 0x{pid:02x}")
         while True:
             pid, body = self.recv()
-            if pid == 0x0E:
+            if pid == 0x0F:
                 npacks, i = rd_varint(body)
                 packs = []
                 for _ in range(npacks):
@@ -405,11 +405,11 @@ class Bot:
                 break
         while True:
             pid, _ = self.recv()
-            if pid == 0x31:
+            if pid == 0x32:
                 break
         for _ in range(400):
             pid, body = self.recv()
-            if pid == 0x2C:
+            if pid == 0x2D:
                 self.send(0x1C, body[:8])
             elif pid == 0x0B:
                 batch, _ = rd_varint(body)

@@ -3,7 +3,9 @@
 // Server List Ping slice (Phase 1): handles one connection through the
 // handshake (next_state = status) → status request → ping/pong exchange.
 // Packet ids and flow are identical across every supported version era, so
-// this is also the conformance baseline for the T0 codec architecture.
+// this is also the conformance baseline for the T0 codec architecture.  Phase 9
+// adds one version-dependent field here: a T1 status response advertises the
+// client's own protocol instead of canonical 777.
 #pragma once
 
 #include <cstdint>
@@ -14,8 +16,8 @@
 namespace mc::server {
 
 struct StatusInfo {
-  std::string version_name; // e.g. "26.2"
-  int protocol = 0;         // e.g. 776
+  std::string version_name; // e.g. "26.3"
+  int protocol = 0;         // e.g. 777
   std::string motd;         // plain-text description
   int max_players = 20;
   int online_players = 0;

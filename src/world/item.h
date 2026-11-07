@@ -19,8 +19,9 @@
 // Components are modelled as far as the engine needs them for Phase 3: the
 // damage (durability) component, the enchantments component, the
 // potion_contents component and the trim component. Everything else on a stack
-// is carried as opaque bytes when reading and dropped when writing; that is a
-// documented limitation, not an accident (docs/PHASE3.md).
+// is carried as opaque bytes in both directions, so a display-only component
+// such as custom_name or custom_model_data survives a server echo even though
+// gameplay code does not interpret it.
 //
 // The enchantments component matters on the wire rather than only internally:
 // `ItemStack.isEnchanted()` is what makes the client draw the glint and list
@@ -111,7 +112,7 @@ struct ItemEnchantment {
   int32_t level = 1;
 };
 
-// The minecraft:potion_contents component (id 51) of a stack: which potion it
+// The minecraft:potion_contents component (id 53) of a stack: which potion it
 // holds and any effects it adds on top of that potion's own.
 //
 // `potion` is `PotionContents.potion`, an `Optional<Holder<Potion>>` — absent
@@ -122,16 +123,17 @@ struct ItemEnchantment {
 // `custom_effects` is `PotionContents.customEffects`, applied *after* the
 // potion's own list (getAllEffects concatenates the two).
 //
-// The component's other two fields are display-only and are not kept:
-// `custom_color` tints the bottle and `custom_name` renames it, so dropping
-// them changes what the bottle looks like and never what drinking it does
-// (docs/PHASE3.md).
+// `custom_color` tints the bottle and `custom_name` renames it. They are
+// display-only, but are kept so a stack echoed to a client — including a
+// translated 26.1/26.2 client — preserves the bottle's appearance.
 struct StackPotionContents {
   int32_t potion = -1;
   std::vector<MobEffectInstance> custom_effects;
+  std::optional<int32_t> custom_color;
+  std::optional<std::string> custom_name;
 
   bool empty() const {
-    return potion < 0 && custom_effects.empty();
+    return potion < 0 && custom_effects.empty() && !custom_color && !custom_name;
   }
 };
 
@@ -159,6 +161,21 @@ struct StackArmorTrim {
   }
 };
 
+// A component the engine does not interpret. The delimited value is kept
+// opaque and re-emitted under the canonical or translated type id, which
+// preserves display components (custom_name, custom_model_data, food, tool,
+// equippable, ...) without modelling their semantics server-side. The payload
+// itself is not transcoded, so a component that embeds registry ids keeps the
+// canonical ids inside it.
+struct RawItemComponent {
+  int32_t type = 0;
+  std::vector<uint8_t> value;
+
+  bool operator==(const RawItemComponent& other) const {
+    return type == other.type && value == other.value;
+  }
+};
+
 // A stack of items: the unit every inventory slot, container and recipe
 // interaction works in.
 struct ItemStack {
@@ -178,6 +195,9 @@ struct ItemStack {
   std::optional<StackPotionContents> potion_contents;
   // The minecraft:trim component, absent for an untrimmed armor piece.
   std::optional<StackArmorTrim> trim;
+  // Components whose values are carried verbatim across the server echo. The
+  // order is the order they arrived in; it is not observable to the client.
+  std::vector<RawItemComponent> raw_components;
 
   bool empty() const {
     return count <= 0 || item == kAirItemId;
@@ -189,6 +209,7 @@ struct ItemStack {
     enchantments.clear();
     potion_contents.reset();
     trim.reset();
+    raw_components.clear();
   }
   // EnchantmentHelper.getItemEnchantmentLevel: 0 when the stack does not carry
   // that enchantment.
@@ -269,6 +290,10 @@ struct ItemStack {
     if (potion_contents) {
       if (potion_contents->potion != other.potion_contents->potion)
         return false;
+      if (potion_contents->custom_color != other.potion_contents->custom_color)
+        return false;
+      if (potion_contents->custom_name != other.potion_contents->custom_name)
+        return false;
       if (potion_contents->custom_effects.size() != other.potion_contents->custom_effects.size())
         return false;
       for (size_t i = 0; i < potion_contents->custom_effects.size(); ++i)
@@ -282,6 +307,13 @@ struct ItemStack {
       return false;
     if (trim && (trim->material != other.trim->material || trim->pattern != other.trim->pattern))
       return false;
+    // Opaque components are components too: a custom-named stack does not merge
+    // with the plain item, and a differing model-data patch is a different stack.
+    if (raw_components.size() != other.raw_components.size())
+      return false;
+    for (size_t i = 0; i < raw_components.size(); ++i)
+      if (!(raw_components[i] == other.raw_components[i]))
+        return false;
     return true;
   }
   bool can_merge_with(const ItemStack& other) const {

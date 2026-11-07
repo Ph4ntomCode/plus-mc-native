@@ -114,6 +114,11 @@ void append_varint(std::vector<uint8_t>* out, uint32_t value) {
   } while (value);
 }
 
+void append_u32(std::vector<uint8_t>* out, uint32_t value) {
+  for (int shift = 24; shift >= 0; shift -= 8)
+    out->push_back(static_cast<uint8_t>(value >> shift));
+}
+
 std::vector<uint8_t> read_stack(int32_t item, int32_t count,
                                 const std::vector<std::vector<uint8_t>>& components) {
   mc::net::Writer w;
@@ -492,7 +497,10 @@ void test_nothing_to_apply() {
 void test_write_component() {
   const int32_t potion_item = ItemRegistry::instance().id_of("minecraft:potion").value_or(-1);
   ItemStack stack = ItemStack::of_id(potion_item, 1);
-  stack.potion_contents = contents_of("minecraft:healing");
+  StackPotionContents drink = contents_of("minecraft:healing");
+  drink.custom_color = 0x7f;
+  drink.custom_name = "test";
+  stack.potion_contents = std::move(drink);
   mc::net::Writer w;
   write_item_stack(w, stack);
   const std::vector<uint8_t> bytes = std::move(w).take();
@@ -502,12 +510,15 @@ void test_write_component() {
   append_varint(&expected, static_cast<uint32_t>(potion_item));
   append_varint(&expected, 1);  // one added component
   append_varint(&expected, 0);  // none removed
-  append_varint(&expected, 51); // minecraft:potion_contents
+  append_varint(&expected, 53); // minecraft:potion_contents
   expected.push_back(1);        // the potion holder is present
   append_varint(&expected, 24); // minecraft:healing
-  expected.push_back(0);        // custom_color absent
+  expected.push_back(1);        // custom_color present
+  append_u32(&expected, 0x7f);  // ...the colour is a fixed-width INT
   append_varint(&expected, 0);  // custom_effects: none
-  expected.push_back(0);        // custom_name absent
+  expected.push_back(1);        // custom_name present
+  expected.push_back(4);        // ...four bytes of UTF-8
+  expected.insert(expected.end(), {'t', 'e', 's', 't'});
   CHECK(bytes == expected);
   if (bytes != expected) {
     std::fprintf(stderr, "  got  ");
@@ -518,7 +529,7 @@ void test_write_component() {
       std::fprintf(stderr, "%02x ", b);
     std::fprintf(stderr, "\n");
   }
-  CHECK_EQ(kComponentPotionContentsId, 51);
+  CHECK_EQ(kComponentPotionContentsId, 53);
 
   // A stack with no contents writes no component at all: a potion is a plain
   // item until something fills it.
@@ -551,7 +562,7 @@ void test_write_component() {
   append_varint(&custom_expected, static_cast<uint32_t>(potion_item));
   append_varint(&custom_expected, 1);
   append_varint(&custom_expected, 0);
-  append_varint(&custom_expected, 51);
+  append_varint(&custom_expected, 53);
   custom_expected.push_back(0);        // no potion holder
   custom_expected.push_back(0);        // custom_color absent
   append_varint(&custom_expected, 1);  // one custom effect
@@ -586,7 +597,7 @@ void test_read_component() {
   // The delimited value a client sends for `{potion:"minecraft:harming"}`.
   const std::vector<uint8_t> value = {1, 26, 0, 0, 0};
   const std::vector<uint8_t> stack_bytes =
-      read_stack(potion_item, 1, {delimited_component(51, value)});
+      read_stack(potion_item, 1, {delimited_component(53, value)});
   ItemStack stack;
   mc::net::Reader r(stack_bytes);
   CHECK(read_item_stack(r, &stack));
@@ -606,7 +617,7 @@ void test_read_component() {
       0, // no potion
       1, // custom_color present
   };
-  append_varint(&custom_value, 0x7f); // ...the colour's varint
+  append_u32(&custom_value, 0x7f); // ...the colour's fixed-width INT
   append_varint(&custom_value, 1);    // one custom effect
   append_varint(&custom_value, 0);    // minecraft:speed
   append_varint(&custom_value, 2);    // amplifier
@@ -625,13 +636,17 @@ void test_read_component() {
   custom_value.push_back(4);          // ...four bytes of UTF-8
   custom_value.insert(custom_value.end(), {'t', 'e', 's', 't'});
   const std::vector<uint8_t> custom_stack_bytes =
-      read_stack(potion_item, 1, {delimited_component(51, custom_value)});
+      read_stack(potion_item, 1, {delimited_component(53, custom_value)});
   ItemStack custom_stack;
   mc::net::Reader custom_reader(custom_stack_bytes);
   CHECK(read_item_stack(custom_reader, &custom_stack));
   CHECK(custom_stack.potion_contents.has_value());
   if (custom_stack.potion_contents) {
     CHECK_EQ(custom_stack.potion_contents->potion, -1);
+    CHECK(custom_stack.potion_contents->custom_color.has_value());
+    if (custom_stack.potion_contents->custom_color)
+      CHECK_EQ(*custom_stack.potion_contents->custom_color, 0x7f);
+    CHECK(custom_stack.potion_contents->custom_name == std::optional<std::string>("test"));
     CHECK_EQ(custom_stack.potion_contents->custom_effects.size(), 1);
     if (!custom_stack.potion_contents->custom_effects.empty()) {
       const MobEffectInstance& instance = custom_stack.potion_contents->custom_effects[0];
@@ -654,7 +669,7 @@ void test_read_component() {
   // inline temporary would dangle.)
   const std::vector<uint8_t> empty_value = {0, 0, 0, 0};
   const std::vector<uint8_t> empty_stack_bytes =
-      read_stack(potion_item, 1, {delimited_component(51, empty_value)});
+      read_stack(potion_item, 1, {delimited_component(53, empty_value)});
   ItemStack empty_stack;
   mc::net::Reader empty_reader(empty_stack_bytes);
   CHECK(read_item_stack(empty_reader, &empty_stack));
@@ -667,7 +682,7 @@ void test_read_component() {
   for (size_t cut = 1; cut < value.size(); ++cut) {
     const std::vector<uint8_t> short_value(value.begin(), value.begin() + static_cast<long>(cut));
     const std::vector<uint8_t> truncated_bytes =
-        read_stack(potion_item, 1, {delimited_component(51, short_value)});
+        read_stack(potion_item, 1, {delimited_component(53, short_value)});
     ItemStack truncated;
     mc::net::Reader truncated_reader(truncated_bytes);
     CHECK(!read_item_stack(truncated_reader, &truncated));
@@ -679,7 +694,7 @@ void test_read_component() {
     append_varint(&huge, 0xffffffffu); // 2^32-1 effects, which the cap refuses
     huge.push_back(0);
     const std::vector<uint8_t> huge_bytes =
-        read_stack(potion_item, 1, {delimited_component(51, huge)});
+        read_stack(potion_item, 1, {delimited_component(53, huge)});
     ItemStack out;
     mc::net::Reader reader(huge_bytes);
     CHECK(!read_item_stack(reader, &out));
@@ -693,7 +708,7 @@ void test_read_component() {
       deep.insert(deep.end(), layer, layer + 6);
     deep.push_back(0); // custom_name absent
     const std::vector<uint8_t> deep_bytes =
-        read_stack(potion_item, 1, {delimited_component(51, deep)});
+        read_stack(potion_item, 1, {delimited_component(53, deep)});
     ItemStack out;
     mc::net::Reader reader(deep_bytes);
     CHECK(!read_item_stack(reader, &out));
@@ -727,6 +742,14 @@ void test_same_item() {
   CHECK(c1.same_item(c2));
   c2.potion_contents->custom_effects[0].duration = 200;
   CHECK(!c1.same_item(c2));
+  // The display fields are components too: a tinted or renamed bottle is not
+  // the same stack as the plain one.
+  ItemStack tinted = healing_too;
+  tinted.potion_contents->custom_color = 0x112233;
+  CHECK(!tinted.same_item(healing_too));
+  ItemStack named = healing_too;
+  named.potion_contents->custom_name = "Bob";
+  CHECK(!named.same_item(healing_too));
 
   // An emptied stack forgets its contents, which is what makes the glass bottle
   // the remainder leaves behind a plain one.
