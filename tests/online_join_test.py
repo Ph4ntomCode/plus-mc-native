@@ -379,7 +379,7 @@ def finish_login(client: Client) -> tuple:
 
 
 def decode_add_properties(body: bytes):
-    """Parses a Player Info Update (0x46) body and returns [(name, [(prop_name,
+    """Parses a Player Info Update (0x47) body and returns [(name, [(prop_name,
     value, has_signature, signature), ...]), ...] for its add-player actions."""
     actions = body[0]
     count, i = rd_varint(body, 1)
@@ -422,7 +422,7 @@ def decode_add_properties(body: bytes):
 
 
 def enter_play(client: Client):
-    """Runs configuration and consumes play packets until Join Game (0x31)."""
+    """Runs configuration and consumes play packets until Join Game (0x32)."""
     flags = {"packs": False, "registry": 0, "tags": False}
     while True:
         pid, body = client.read_pkt()
@@ -434,7 +434,7 @@ def enter_play(client: Client):
             # string length) fails here instead of on a real client.
             brand, i = rd_string(body, i)
             assert brand and i == len(body), f"bad brand payload: {body.hex()}"
-        elif pid == 0x0C:
+        elif pid == 0x0D:  # update_enabled_features
             nfeat, i = rd_varint(body)
             feats = []
             for _ in range(nfeat):
@@ -458,7 +458,7 @@ def enter_play(client: Client):
             flags["packs"] = True
         elif pid == 0x07:
             flags["registry"] += 1
-        elif pid == 0x0D:
+        elif pid == 0x0E:  # update_tags
             flags["tags"] = len(body) > 100
         elif pid == 0x03:  # Finish Configuration
             client.send_pkt(0x03)
@@ -487,10 +487,12 @@ def premium_join(port: int) -> tuple:
     secret = send_encryption_response(c, pub_der, token)
     uuid_raw, name, nprops, comp = finish_login(c)
     flags = enter_play(c)
-    # Presence: the joining player receives its own tab entry (0x46) after the
+    # Presence: the joining player receives its own tab entry (0x47) after the
     # chunk batch; online mode must carry the hasJoined "textures" property so
-    # a real client can render the skin.
-    # Budget for the whole spawn burst plus slack: the tab entry arrives after
+    # a real client can render the skin. 0x47 is 26.3's Player Info Update
+    # (0x46 is its remove action), and the play stream after Join Game has only
+    # finitely many packets, so a stale id waits forever rather than failing
+    # loudly. Budget for the whole spawn burst plus slack: the tab entry arrives after
     # it, and the burst covers the full advertised view distance.
     textures = None
     for _ in range(2000):
@@ -498,7 +500,7 @@ def premium_join(port: int) -> tuple:
         if pid == 0x2D:
             c.send_pkt(0x1C, body[:8])  # ack keep-alive
             continue
-        if pid == 0x46:
+        if pid == 0x47:
             for pname, props in decode_add_properties(body):
                 for pn, pv, has, ps in props:
                     if pn == "textures":
