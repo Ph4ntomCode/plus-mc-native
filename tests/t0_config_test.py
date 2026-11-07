@@ -206,7 +206,10 @@ def send(sock, threshold: int, pid: int, body: bytes = b""):
     sock.sendall(frame(varint(pid) + body, threshold))
 
 
-def wait_listening(proc: subprocess.Popen, timeout: float = 15) -> int:
+def wait_listening(proc: subprocess.Popen, timeout: float = 60) -> int:
+    # Startup opens the world before it binds, so a loaded full-suite run can
+    # take longer than 15 s to reach the listening line (the other join tests
+    # allow 60 s for the same reason).
     assert proc.stdout is not None
     deadline = time.time() + timeout
     while time.time() < deadline:

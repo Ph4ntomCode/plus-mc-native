@@ -586,7 +586,7 @@ def main():
     env["PLUSMC_SURVIVAL_CLOCK"] = "packet"
     env["PLUSMC_MOB_SPAWNING"] = "0"
 
-    def wait_listening(proc, timeout=20):
+    def wait_listening(proc, timeout=60):
         deadline = time.time() + timeout
         while time.time() < deadline:
             line = proc.stdout.readline().decode(errors="replace")

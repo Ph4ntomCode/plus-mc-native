@@ -19,7 +19,7 @@ the whole of it against a real server and a real client:
      `/pillar` writes through `world_set_block`, and the client receives the
      same `block_update` packets any engine block write produces.
   D3. **the entity listing.** `/entities` visits every live entity: the sender
-     is a `minecraft:player`, and a summoned zombie joins the same snapshot.
+     is a `minecraft:player`, and a summoned sheep joins the same snapshot.
   D4. **the player inventory.** `/invset` queues a write that the sender's own
      session applies on its next tick — the client receives the menu slot with
      an advanced revision — and `/invget` then reads the stack back, including
@@ -259,6 +259,27 @@ def block_updates(packets):
 
 def chats(packets):
     return [chat_text(body) for pid, body in packets if pid == 0x7C]
+
+
+def wait_for_chat(bot, predicate, command=None, timeout=10.0, what="reply"):
+    """Send/drain until a chat line matches `predicate`.
+
+    A command's reply can trail its tick by more than one quiet window when the
+    full suite is loaded, and `/entities` can run before a just-summoned mob is
+    registered. Retrying the command is safe: these commands are idempotent,
+    and the assertion is about the behavior rather than one packet's timing.
+    """
+    deadline = time.time() + timeout
+    seen = []
+    while time.time() < deadline:
+        if command is not None:
+            bot.send_chat(command)
+        lines = chats(drain(bot))
+        seen.extend(lines)
+        if any(predicate(line) for line in lines):
+            return seen
+        time.sleep(0.1)
+    raise AssertionError(f"{what} missing after {timeout:.1f}s: {seen[-12:]}")
 
 
 def decode_stack(buf, pos=0):
@@ -803,23 +824,38 @@ def main():
             print("[K] the block events allow, deny and restore both actions", flush=True)
 
             # D3. the entity listing. The sender is a player entity in the
-            # listing; a summoned zombie joins the same snapshot, so the call is
+            # listing; a summoned sheep joins the same snapshot, so the call is
             # proven to walk more than the caller's own connection. The tally is
             # grouped by registry name, so a crowded scene still fits one line.
-            bot.send_chat("/summon minecraft:zombie")
+            # A sheep, unlike a hostile mob, has no far-despawn rule: a loaded
+            # run can delay the command round trip without the fall deleting it.
+            bot.send_chat("/summon minecraft:sheep")
             packets = drain(bot)
             lines = chats(packets)
-            assert any(line == "Summoned 1 minecraft:zombie" for line in lines), \
+            assert any(line == "Summoned 1 minecraft:sheep" for line in lines), \
                 f"/summon reply missing: {lines}"
-            bot.send_chat("/entities")
+            # The summon ring is at the player's feet over the void. Park the
+            # sheep on the D2 pillar before listing it, so the listing sees it
+            # at a stable place even if the fall has already started.
+            spawn_ids = [decode_spawn_eid(body) for pid, body in packets if pid == 0x01]
+            sheep_id = spawn_ids[0] if spawn_ids else None
+            assert sheep_id is not None, "the D3 sheep had no Add Entity packet"
+            tx, ty, tz = float(bx), float(by + 2), float(bz)
+            bot.send_chat(f"/enttp {sheep_id} {tx} {ty} {tz}")
             packets = drain(bot)
             lines = chats(packets)
+            assert any(line == f"(enttp) moved entity {sheep_id} to {tx:.2f}, {ty:.2f}, {tz:.2f}"
+                       for line in lines), \
+                f"/enttp for D3 reply missing: {lines}\n{read_log(log_path)[-1600:]}"
+            lines = wait_for_chat(
+                bot,
+                lambda line: line.startswith("(entities) ") and "minecraft:sheep" in line,
+                command="/entities", what="the summoned sheep in /entities")
             listing = [line for line in lines if line.startswith("(entities) ")]
             assert listing, f"/entities reply missing: {lines}"
-            line = listing[0]
+            line = next(line for line in listing if "minecraft:sheep" in line)
             assert "minecraft:player x1" in line, f"the sender is not in the listing: {line}"
             assert "(players: PluginBot)" in line, f"the player name is missing: {line}"
-            assert "minecraft:zombie" in line, f"the summoned zombie is not in the listing: {line}"
             total = int(re.match(r"^\(entities\) (\d+) entit", line).group(1))
             assert total >= 2, f"the listing counted {total} entities: {line}"
             print(f"[D3] /entities listed the player and the summoned mob: {line}", flush=True)
@@ -929,77 +965,78 @@ def main():
                 other.close()
 
             # D5. the entity writes. Damage, teleport and despawn address a
-            # freshly summoned zombie by id — the D3 one has had time to fall
-            # out of the void. Damage sends the damage event, the hurt
-            # animation and its new health; teleport sends an authoritative
-            # position sync; despawn sends Remove Entities and ends the
-            # tracking relationship, so the entity leaves the listing and never
-            # moves again.
-            bot.send_chat("/summon minecraft:zombie")
+            # freshly summoned pig by id — the D3 sheep stays parked on the
+            # pillar for its listing. A pig has no far-despawn rule, so a slow
+            # drain cannot delete it before these writes run. Damage sends the
+            # damage event, the hurt animation and its new health; teleport
+            # sends an authoritative position sync; despawn sends Remove
+            # Entities and ends the tracking relationship, so the entity leaves
+            # the listing and never moves again.
+            bot.send_chat("/summon minecraft:pig")
             packets = drain(bot)
             lines = chats(packets)
-            assert any(line == "Summoned 1 minecraft:zombie" for line in lines), \
+            assert any(line == "Summoned 1 minecraft:pig" for line in lines), \
                 f"/summon for D5 reply missing: {lines}"
-            zombie_id = next((decode_spawn_eid(body) for pid, body in packets if pid == 0x01),
-                             None)
-            assert zombie_id is not None, "the summoned zombie had no Add Entity packet"
+            pig_id = next((decode_spawn_eid(body) for pid, body in packets if pid == 0x01),
+                          None)
+            assert pig_id is not None, "the summoned pig had no Add Entity packet"
             # Put it on the pillar D2 raised, so a mob's own gravity does not
             # drop it out of the void while the rest of the arm runs.
             tx, ty, tz = float(bx), float(by + 2), float(bz)
-            bot.send_chat(f"/enttp {zombie_id} {tx} {ty} {tz}")
+            bot.send_chat(f"/enttp {pig_id} {tx} {ty} {tz}")
             packets = drain(bot)
             lines = chats(packets)
-            assert any(line == f"(enttp) moved entity {zombie_id} to {tx:.2f}, {ty:.2f}, {tz:.2f}"
+            assert any(line == f"(enttp) moved entity {pig_id} to {tx:.2f}, {ty:.2f}, {tz:.2f}"
                        for line in lines), f"/enttp reply missing: {lines}"
             syncs = [decode_position_sync(body) for pid, body in packets if pid == 0x23]
-            moved = [sync for sync in syncs if sync[0] == zombie_id]
-            assert moved, f"no position sync for the zombie: {[sync[0] for sync in syncs]}"
+            moved = [sync for sync in syncs if sync[0] == pig_id]
+            assert moved, f"no position sync for the pig: {[sync[0] for sync in syncs]}"
             _, sx, sy, sz, vx, vy, vz, _, _, _ = moved[-1]
             assert (abs(sx - tx), abs(sy - ty), abs(sz - tz)) == (0.0, 0.0, 0.0), \
                 f"the sync carries {sx}, {sy}, {sz}, not {tx}, {ty}, {tz}"
             assert vx == vy == vz == 0.0, "a teleport must zero the velocity"
-            print(f"[D5] /enttp sent the zombie's position sync to {tx}, {ty}, {tz}", flush=True)
+            print(f"[D5] /enttp sent the pig's position sync to {tx}, {ty}, {tz}", flush=True)
 
-            bot.send_chat(f"/entdmg {zombie_id} 5")
+            bot.send_chat(f"/entdmg {pig_id} 5")
             packets = drain(bot)
             lines = chats(packets)
-            hurt_line = [line for line in lines if line.startswith(f"(entdmg) entity {zombie_id}: ")]
+            hurt_line = [line for line in lines if line.startswith(f"(entdmg) entity {pig_id}: ")]
             assert hurt_line, f"/entdmg reply missing: {lines}"
             health_before, health_after = (float(v) for v in
                                            re.findall(r"(\d+\.\d+)", hurt_line[0])[:2])
             assert health_before > health_after > 0.0, \
-                f"the hit should have moved the zombie's health: {hurt_line[0]}"
+                f"the hit should have moved the pig's health: {hurt_line[0]}"
             damage_events = [body for pid, body in packets if pid == 0x19]
-            assert any(rd_varint(body)[0] == zombie_id for body in damage_events), \
-                f"no damage_event for the zombie: {[(pid, len(body)) for pid, body in packets]}"
-            assert any(pid == 0x2b and rd_varint(body)[0] == zombie_id
-                       for pid, body in packets), "no hurt_animation for the zombie"
+            assert any(rd_varint(body)[0] == pig_id for body in damage_events), \
+                f"no damage_event for the pig: {[(pid, len(body)) for pid, body in packets]}"
+            assert any(pid == 0x2b and rd_varint(body)[0] == pig_id
+                       for pid, body in packets), "no hurt_animation for the pig"
             health_words = [word for pid, body in packets if pid == 0x65
                             for word in [decode_health_word(body)] if word is not None]
-            assert any(eid == zombie_id and abs(value - health_after) < 0.05
+            assert any(eid == pig_id and abs(value - health_after) < 0.05
                        for eid, value in health_words), \
                 f"no health word with {health_after}: {health_words}"
             print(f"[D5] /entdmg landed the hit, sent the damage event, hurt animation "
                   f"and health ({health_after})", flush=True)
 
-            bot.send_chat(f"/entdespawn {zombie_id}")
+            bot.send_chat(f"/entdespawn {pig_id}")
             packets = drain(bot)
             lines = chats(packets)
-            assert any(line == f"(entdespawn) discarded entity {zombie_id}" for line in lines), \
+            assert any(line == f"(entdespawn) discarded entity {pig_id}" for line in lines), \
                 f"/entdespawn reply missing: {lines}"
             removed = [ids for pid, body in packets if pid == 0x4e
                        for ids in [decode_remove(body)]]
-            assert any(zombie_id in ids for ids in removed), \
-                f"no Remove Entities for the zombie: {removed}"
+            assert any(pig_id in ids for ids in removed), \
+                f"no Remove Entities for the pig: {removed}"
             bot.send_chat("/entities")
             packets = drain(bot)
             lines = chats(packets)
             listing = [line for line in lines if line.startswith("(entities) ")]
-            assert listing and "minecraft:zombie" not in listing[0], \
-                f"the discarded zombie is still listed: {listing}"
+            assert listing and "minecraft:pig" not in listing[0], \
+                f"the discarded pig is still listed: {listing}"
             stale = [pid for pid, body in packets
-                     if pid in (0x23, 0x2b) and body and rd_varint(body)[0] == zombie_id]
-            assert not stale, f"the discarded zombie still moved on the wire: {stale}"
+                     if pid in (0x23, 0x2b) and body and rd_varint(body)[0] == pig_id]
+            assert not stale, f"the discarded pig still moved on the wire: {stale}"
             print("[D5] /entdespawn sent Remove Entities, dropped tracking and left the listing",
                   flush=True)
 
@@ -1008,7 +1045,7 @@ def main():
             lines = chats(packets)
             assert any(line == "(entdmg) no such entity" for line in lines), \
                 f"an unknown entity must be refused: {lines}"
-            bot.send_chat(f"/entdespawn {zombie_id}")
+            bot.send_chat(f"/entdespawn {pig_id}")
             packets = drain(bot)
             lines = chats(packets)
             assert any(line == "(entdespawn) no such entity" for line in lines), \
@@ -1354,16 +1391,16 @@ def main():
                      if line.startswith(f"(find) {bot.name.lower()}: ")]
             assert found and f"#{bot.entity_id} minecraft:player" in found[0], \
                 f"/find did not resolve the player case-insensitively: {lines}"
-            bot.send_chat("/summon minecraft:cow")
+            bot.send_chat("/summon minecraft:sheep")
             drain(bot)
-            bot.send_chat("/find minecraft:cow")
+            bot.send_chat("/find minecraft:sheep")
             lines = chats(drain(bot))
-            assert any(line.startswith("(find) minecraft:cow: #") and
-                       "minecraft:cow" in line for line in lines), \
+            assert any(line.startswith("(find) minecraft:sheep: #") and
+                       "minecraft:sheep" in line for line in lines), \
                 f"/find did not resolve a mob by registry name: {lines}"
-            bot.send_chat("/find cow")
+            bot.send_chat("/find sheep")
             lines = chats(drain(bot))
-            assert any(line.startswith("(find) cow: #") and "minecraft:cow" in line
+            assert any(line.startswith("(find) sheep: #") and "minecraft:sheep" in line
                        for line in lines), \
                 f"/find did not resolve a mob by display name: {lines}"
             bot.send_chat("/find NoSuchEntity")
@@ -1375,17 +1412,17 @@ def main():
 
             # D8. the by-id lookup. `/entget <id>` is one registry read, not a
             # walk of the listing, and it fills the same snapshot fields the
-            # visitor sees. A fresh zombie pins the mob half; the unknown and
+            # visitor sees. A fresh pig pins the mob half; the unknown and
             # discarded ids pin the refusal, so a plugin cannot mistake an
             # empty struct for an entity that is gone.
-            bot.send_chat("/summon minecraft:zombie")
+            bot.send_chat("/summon minecraft:pig")
             packets = drain(bot)
             lines = chats(packets)
-            assert any(line == "Summoned 1 minecraft:zombie" for line in lines), \
+            assert any(line == "Summoned 1 minecraft:pig" for line in lines), \
                 f"/summon for D8 reply missing: {lines}"
             lookup_id = next((decode_spawn_eid(body) for pid, body in packets if pid == 0x01),
                              None)
-            assert lookup_id is not None, "the D8 zombie had no Add Entity packet"
+            assert lookup_id is not None, "the D8 pig had no Add Entity packet"
             # Put it in clear air away from the pillar, so the snapshot's
             # velocity is the tick's fall rather than a landing's zero.
             bot.send_chat(f"/enttp {lookup_id} {float(bx) + 6.0:.2f} "
@@ -1400,11 +1437,11 @@ def main():
             match = ENTGET_RE.match(lookup[0])
             assert match, f"/entget did not fill the snapshot: {lookup[0]}"
             assert int(match.group(1)) == lookup_id, lookup[0]
-            assert match.group(2) == "minecraft:zombie", lookup[0]
-            assert match.group(3) == "Zombie", f"the display name is wrong: {lookup[0]}"
-            assert float(match.group(7)) == 20.0, f"a fresh zombie's health: {lookup[0]}"
+            assert match.group(2) == "minecraft:pig", lookup[0]
+            assert match.group(3) == "Pig", f"the display name is wrong: {lookup[0]}"
+            assert float(match.group(7)) == 10.0, f"a fresh pig's health: {lookup[0]}"
             assert float(match.group(10)) < 0.0, \
-                f"a falling zombie should have downward velocity: {lookup[0]}"
+                f"a falling pig should have downward velocity: {lookup[0]}"
             print(f"[D8] /entget returned one entity's snapshot: {lookup[0]}", flush=True)
 
             # A player's facing and velocity are observed from its own position
@@ -1514,10 +1551,10 @@ def main():
             lines = chats(packets)
             assert any(line == "(entget) usage: /entget <entity id>" for line in lines), \
                 f"a non-positive id must be rejected: {lines}"
-            # D5's zombie was discarded, so its id is the stale case; D8's own
-            # zombie may fall out of the void before this arm ends, which is not
+            # D5's pig was discarded, so its id is the stale case; D8's own
+            # pig may fall out of the void before this arm ends, which is not
             # this test's subject.
-            bot.send_chat(f"/entget {zombie_id}")
+            bot.send_chat(f"/entget {pig_id}")
             packets = drain(bot)
             lines = chats(packets)
             assert any(line == "(entget) no such entity" for line in lines), \
@@ -1858,12 +1895,15 @@ def main():
                     f"an unloaded plugin is still listed: {lines}"
             # Put the three values back through the new module's writers, so the
             # restart arm below still checks what the host wrote.
-            bot.send_chat("/config greeting saved-by-config")
-            assert "(config) set greeting" in chats(drain(bot))
-            bot.send_chat("/config heartbeat_ticks 5")
-            assert "(config) set heartbeat_ticks" in chats(drain(bot))
-            bot.send_chat("/config debug true")
-            assert "(config) set debug" in chats(drain(bot))
+            wait_for_chat(bot, lambda line: "(config) set greeting" in line,
+                          command="/config greeting saved-by-config",
+                          what="config greeting write")
+            wait_for_chat(bot, lambda line: "(config) set heartbeat_ticks" in line,
+                          command="/config heartbeat_ticks 5",
+                          what="config heartbeat_ticks write")
+            wait_for_chat(bot, lambda line: "(config) set debug" in line,
+                          command="/config debug true",
+                          what="config debug write")
             print("[M] hot reload closed the module and the new one re-read its config",
                   flush=True)
 
