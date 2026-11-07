@@ -72,27 +72,27 @@ from nbt_component import chat_text  # noqa: E402
 import wire_client  # noqa: E402
 from wire_client import make_frame, read_packet  # noqa: E402
 
-PROTO = 776
+PROTO = 777
 HOST = "127.0.0.1"
 
 # minecraft:entity_type ids (src/world/mob_table.h).
 ET_COW = 30
-ET_EXPERIENCE_ORB = 49
+ET_EXPERIENCE_ORB = 50
 
 ITEM_STONE = 1
-ITEM_WHEAT = 980
-ITEM_DIAMOND_SWORD = 964
+ITEM_WHEAT = 1066
+ITEM_DIAMOND_SWORD = 1050
 
 # Clientbound packet ids.
 CB_SPAWN_ENTITY = 0x01
 CB_CONTAINER_SET_SLOT = 0x14
 CB_ENTITY_EVENT = 0x22
-CB_SET_ENTITY_DATA = 0x63
+CB_SET_ENTITY_DATA = 0x65
 CB_ENTITY_POSITION_SYNC = 0x23
-CB_REMOVE_ENTITIES = 0x4D
-CB_SYSTEM_CHAT = 0x79
-CB_UPDATE_ADVANCEMENTS = 0x82
-CB_KEEP_ALIVE = 0x2C
+CB_REMOVE_ENTITIES = 0x4E
+CB_SYSTEM_CHAT = 0x7C
+CB_UPDATE_ADVANCEMENTS = 0x85
+CB_KEEP_ALIVE = 0x2D
 CB_AWARD_STATS = 0x03
 
 # Serverbound packet ids.
@@ -102,9 +102,9 @@ SB_CLIENT_COMMAND = 0x0C
 SB_INTERACT = 0x1A
 SB_KEEP_ALIVE = 0x1C
 SB_POSITION = 0x1E
-SB_SET_CARRIED_ITEM = 0x35
+SB_SET_CARRIED_ITEM = 0x36
 SB_FLYING = 0x21
-SB_SET_CREATIVE_SLOT = 0x38
+SB_SET_CREATIVE_SLOT = 0x39
 SB_USE_ITEM_ON = 0x42
 
 # Stat ids (src/world/stats.h): `StatType` CUSTOM is 8 in registry order, and
@@ -404,7 +404,7 @@ class Bot:
                 raise AssertionError(f"unexpected login packet 0x{pid:02x}")
         while True:
             pid, body = self.recv()
-            if pid == 0x0E:
+            if pid == 0x0F:
                 npacks, i = rd_varint(body)
                 packs = []
                 for _ in range(npacks):
@@ -422,7 +422,7 @@ class Bot:
                 break
         while True:
             pid, _ = self.recv()
-            if pid == 0x31:
+            if pid == 0x32:
                 break
         for _ in range(400):
             pid, body = self.recv()
@@ -1014,7 +1014,7 @@ def main():
         # so a second handover anywhere would be inert.
         bot.start_reader()
         packets = drain(bot, 1.2)
-        for body in all_of(packets, 0x83):  # update_attributes carries the entity id
+        for body in all_of(packets, 0x86):  # update_attributes carries the entity id
             bot.entity_id, _ = rd_varint(body, 0)
         assert bot.entity_id is not None, "the join must send update_attributes"
         step(f"  joined as entity {bot.entity_id}")

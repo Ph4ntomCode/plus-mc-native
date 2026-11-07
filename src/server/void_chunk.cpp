@@ -22,7 +22,7 @@ void append_zero_heightmap(mc::net::Writer& out, uint32_t type) {
 
 } // namespace
 
-std::vector<uint8_t> make_air_chunk_body(int chunk_x, int chunk_z) {
+std::vector<uint8_t> make_air_chunk_body(int chunk_x, int chunk_z, int biome_id) {
   mc::net::Writer p;
   // Chunk X / Z are 32-bit ints on the wire (776 schema).
   p.u32(static_cast<uint32_t>(chunk_x));
@@ -43,9 +43,17 @@ std::vector<uint8_t> make_air_chunk_body(int chunk_x, int chunk_z) {
   //   + biomes singleton (the_void, id 58 in the vanilla registry order we
   //   advertise in the configuration phase) — byte-identical to a live
   //   vanilla 26.2 void-world chunk. Each singleton container is
-  //   [bits byte 0x00][value varint], so an air section in the the_void biome
-  //   is 8 bytes ending in 0x3a (58).
-  const std::vector<uint8_t> air_section = {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x3a};
+  //   [bits byte 0x00][value varint], so an air section in 26.3's the_void
+  //   biome is 8 bytes ending in 0x3a (58). A translated client supplies its
+  //   own registry's the_void index instead.
+  mc::net::Writer section;
+  section.u16(0); // non-air block count
+  section.u16(0); // fluid count
+  section.u8(0);  // block states: singleton
+  section.varint(0);
+  section.u8(0); // biomes: singleton
+  section.varint(static_cast<uint32_t>(biome_id & 0x7FFFFFFF));
+  const std::vector<uint8_t> air_section = std::move(section).take();
   std::vector<uint8_t> data;
   data.reserve(air_section.size() * 24);
   for (int i = 0; i < 24; ++i)

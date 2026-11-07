@@ -7,7 +7,7 @@ Status effects and enchantment protection, driven as a client drives them:
     effect, its amplifier, its duration in ticks and the four flags — including
     the blend bit, which is set only when the effect is new
     (ServerPlayer.onEffectAdded) and clear when an instance is refreshed;
-  * the same command pushes update_attributes (0x83) with the effect's own
+  * the same command pushes update_attributes (0x86) with the effect's own
     modifier (`minecraft:effect.speed`, ADD_MULTIPLIED_TOTAL), which is what the
     client's movement speed learns from;
   * a weaker/shorter repeat is refused outright (MobEffectInstance.update only
@@ -46,7 +46,7 @@ from nbt_component import chat_text  # noqa: E402
 import wire_client
 from wire_client import make_frame, read_packet
 
-PROTO = 776
+PROTO = 777
 HOST = "127.0.0.1"
 
 # Registry ids (generated tables: src/world/effect_table.h, item_registry.h,
@@ -56,8 +56,8 @@ EFFECT_STRENGTH = 4
 EFFECT_RESISTANCE = 10
 EFFECT_INVISIBILITY = 13
 EFFECT_GLOWING = 23
-ITEM_DIAMOND_CHESTPLATE = 999
-ITEM_SHIELD = 1325
+ITEM_DIAMOND_CHESTPLATE = 1085
+ITEM_SHIELD = 1446
 ENCHANTMENT_PROTECTION = 28
 ENCHANTMENT_FIRE_PROTECTION = 11
 COMPONENT_DAMAGE = 3
@@ -68,26 +68,26 @@ DMG_PLAYER_ATTACK = 34
 CB_CONTAINER_SET_CONTENT = 0x12
 CB_CONTAINER_SET_SLOT = 0x14
 CB_DAMAGE_EVENT = 0x19
-CB_PLAYER_COMBAT_KILL = 0x44
-CB_RESPAWN = 0x52
-CB_REMOVE_MOB_EFFECT = 0x4E
-CB_SET_ENTITY_DATA = 0x63
-CB_SET_HEALTH = 0x68
-CB_SYSTEM_CHAT = 0x79
-CB_UPDATE_ATTRIBUTES = 0x83
-CB_UPDATE_MOB_EFFECT = 0x84
-CB_KEEP_ALIVE = 0x2C
+CB_PLAYER_COMBAT_KILL = 0x45
+CB_RESPAWN = 0x54
+CB_REMOVE_MOB_EFFECT = 0x4F
+CB_SET_ENTITY_DATA = 0x65
+CB_SET_HEALTH = 0x6A
+CB_SYSTEM_CHAT = 0x7C
+CB_UPDATE_ATTRIBUTES = 0x86
+CB_UPDATE_MOB_EFFECT = 0x87
+CB_KEEP_ALIVE = 0x2D
 
 SB_CLIENT_COMMAND = 0x0C
 SB_CONTAINER_CLICK = 0x12
 SB_CHAT = 0x09
 SB_CHAT_COMMAND = 0x07
 SB_KEEP_ALIVE = 0x1C
-SB_PLAYER_COMMAND = 0x2a
-SB_PLAYER_INPUT = 0x2b
+SB_PLAYER_COMMAND = 0x2A
+SB_PLAYER_INPUT = 0x2B
 SB_BLOCK_DIG = 0x29
 SB_USE_ITEM = 0x43
-SB_SET_CARRIED_ITEM = 0x35
+SB_SET_CARRIED_ITEM = 0x36
 
 # ClientboundUpdateMobEffectPacket's flag bits (src/protocol/ids.h).
 FLAG_AMBIENT = 1
@@ -372,7 +372,7 @@ class Bot:
                 raise AssertionError(f"unexpected login packet 0x{pid:02x}")
         while True:
             pid, body = self.recv()
-            if pid == 0x0E:
+            if pid == 0x0F:
                 npacks, i = rd_varint(body)
                 packs = []
                 for _ in range(npacks):
@@ -391,12 +391,12 @@ class Bot:
         while True:
             pid, body = self.recv()
             self.join_packets.append((pid, body))
-            if pid == 0x31:
+            if pid == 0x32:
                 break
         for _ in range(400):
             pid, body = self.recv()
             self.join_packets.append((pid, body))
-            if pid == 0x2C:
+            if pid == 0x2D:
                 self.send(0x1C, body[:8])
             elif pid == 0x0B:
                 batch, _ = rd_varint(body)

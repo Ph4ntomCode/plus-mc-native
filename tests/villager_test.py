@@ -48,21 +48,21 @@ from nbt_component import chat_text, rd_nbt_component  # noqa: E402
 import wire_client
 from wire_client import make_frame, read_packet
 
-PROTO = 776
+PROTO = 777
 HOST = "127.0.0.1"
 
 # Registry ids (src/world/mob_table.h, item_registry.h).
-ET_VILLAGER = 140
-ET_ITEM = 71
-ET_EXPERIENCE_ORB = 49
+ET_VILLAGER = 143
+ET_ITEM = 72
+ET_EXPERIENCE_ORB = 50
 
 ITEM_STONE = 1
-ITEM_EMERALD = 927
-ITEM_BREAD = 981
-ITEM_WHEAT = 980
-ITEM_CARROT = 1257
-ITEM_POTATO = 1258
-ITEM_BEETROOT = 1317
+ITEM_EMERALD = 1013
+ITEM_BREAD = 1067
+ITEM_WHEAT = 1066
+ITEM_CARROT = 1378
+ITEM_POTATO = 1379
+ITEM_BEETROOT = 1438
 
 # Clientbound packet ids.
 CB_SPAWN_ENTITY = 0x01
@@ -71,11 +71,11 @@ CB_CONTAINER_SET_CONTENT = 0x12
 CB_CONTAINER_SET_SLOT = 0x14
 CB_ENTITY_EVENT = 0x22
 CB_ENTITY_POSITION_SYNC = 0x23
-CB_MERCHANT_OFFERS = 0x34
-CB_OPEN_SCREEN = 0x3B
-CB_SET_ENTITY_DATA = 0x63
-CB_SYSTEM_CHAT = 0x79
-CB_KEEP_ALIVE = 0x2C
+CB_MERCHANT_OFFERS = 0x35
+CB_OPEN_SCREEN = 0x3C
+CB_SET_ENTITY_DATA = 0x65
+CB_SYSTEM_CHAT = 0x7C
+CB_KEEP_ALIVE = 0x2D
 
 # Serverbound packet ids.
 SB_CHAT_COMMAND = 0x07
@@ -83,9 +83,9 @@ SB_INTERACT = 0x1A
 SB_KEEP_ALIVE = 0x1C
 SB_POSITION = 0x1E
 SB_FLYING = 0x21
-SB_SELECT_TRADE = 0x33
-SB_SET_CARRIED_ITEM = 0x35
-SB_SET_CREATIVE_SLOT = 0x38
+SB_SELECT_TRADE = 0x34
+SB_SET_CARRIED_ITEM = 0x36
+SB_SET_CREATIVE_SLOT = 0x39
 SB_USE_ITEM_ON = 0x42
 SB_CONTAINER_CLICK = 0x12
 SB_CLOSE_WINDOW = 0x13
@@ -502,7 +502,7 @@ class Bot:
                 raise AssertionError(f"unexpected login packet 0x{pid:02x}")
         while True:
             pid, body = self.recv()
-            if pid == 0x0E:
+            if pid == 0x0F:
                 npacks, i = rd_varint(body)
                 packs = []
                 for _ in range(npacks):
@@ -520,7 +520,7 @@ class Bot:
                 break
         while True:
             pid, _ = self.recv()
-            if pid == 0x31:
+            if pid == 0x32:
                 break
         for _ in range(400):
             pid, body = self.recv()
@@ -627,7 +627,7 @@ def main():
         bot.start_reader()
         bot.start_reader()
         packets = drain(bot, 1.2)
-        for body in all_of(packets, 0x83):  # update_attributes carries the entity id
+        for body in all_of(packets, 0x86):  # update_attributes carries the entity id
             bot.entity_id, _ = rd_varint(body, 0)
         assert bot.entity_id is not None, "the join must send update_attributes"
         step(f"  joined as entity {bot.entity_id}")
@@ -952,7 +952,7 @@ def main():
         other.start_reader()
         other.start_reader()
         drain(other, 0.6)
-        for body in all_of(drain(other, 0.3), 0x83):
+        for body in all_of(drain(other, 0.3), 0x86):
             other.entity_id, _ = rd_varint(body, 0)
         # The second bot has to be beside the villager too, so the refusal is
         # `isTrading` and not a distance gate. Its own position syncs come from

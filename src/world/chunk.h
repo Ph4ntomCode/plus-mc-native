@@ -478,9 +478,9 @@ bool parse_chunk_nbt_direct(const uint8_t* data, std::size_t len, int min_sectio
 // root compound of a region record). Inverse of parse_chunk_nbt(): the
 // returned tree, when compressed and read back, parses to an identical Chunk.
 // Big-endian, same palette/data geometry as the disk format (SimpleBitStorage).
-// `data_version` is written as the root int (4903 for 26.2); callers that
+// `data_version` is written as the root int (5023 for 26.3); callers that
 // load from fixture files should pass the fixture's DataVersion.
-nbt::Value serialize_chunk_nbt(const Chunk& chunk, int32_t data_version = 4903);
+nbt::Value serialize_chunk_nbt(const Chunk& chunk, int32_t data_version = 5023);
 
 // The same record as bytes, without the Value tree in between.
 //
@@ -492,7 +492,7 @@ nbt::Value serialize_chunk_nbt(const Chunk& chunk, int32_t data_version = 4903);
 // writer's own round-trip and the fixture tests compare — and only the block
 // entities still go through a `Value`, because those are a `Value` in the chunk
 // (a container's unmodelled fields survive exactly as they were read).
-std::vector<uint8_t> serialize_chunk_nbt_bytes(const Chunk& chunk, int32_t data_version = 4903);
+std::vector<uint8_t> serialize_chunk_nbt_bytes(const Chunk& chunk, int32_t data_version = 5023);
 
 // Registry lookups used at encode time.
 class BlockStateTable {

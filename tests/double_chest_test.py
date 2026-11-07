@@ -2,7 +2,7 @@
 """Integration test: double chests (Phase 3 milestone C follow-up).
 
 Bot1 places a chest, and the server must write the block's *default* state —
-`facing=north,type=single,waterlogged=false` (id 3988) for a player looking
+`facing=north,type=single,waterlogged=false` (id 5544) for a player looking
 south — rather than the first state of that block in the id table, which is the
 waterlogged variant (3987) and renders as a chest full of water.
 
@@ -31,31 +31,31 @@ import os, socket, struct, sys, time, tempfile, signal, subprocess, re
 import wire_client
 from wire_client import make_frame, read_packet
 
-PROTO = 776
+PROTO = 777
 HOST = "127.0.0.1"
 
 # Registry ids (generated item table, src/world/item_registry.h).
 ITEM_STONE = 1
 ITEM_DIRT = 55
-ITEM_CHEST = 359
+ITEM_CHEST = 404
 
 # Packet ids.
-SB_SET_CREATIVE_SLOT = 0x38
+SB_SET_CREATIVE_SLOT = 0x39
 SB_USE_ITEM_ON = 0x42
 SB_CONTAINER_CLICK = 0x12
 SB_CLOSE_WINDOW = 0x13
 SB_PLAYER_ACTION = 0x29
-SB_SET_CARRIED_ITEM = 0x35
-CB_KEEP_ALIVE = 0x2C
+SB_SET_CARRIED_ITEM = 0x36
+CB_KEEP_ALIVE = 0x2D
 SB_KEEP_ALIVE = 0x1C
 CB_ADD_ENTITY = 0x01
 CB_BLOCK_UPDATE = 0x08
 CB_CONTAINER_SET_CONTENT = 0x12
 CB_CONTAINER_SET_SLOT = 0x14
-CB_SET_CURSOR_ITEM = 0x60
-CB_SET_ENTITY_DATA = 0x63
-CB_CHUNK_DATA = 0x2D
-CB_OPEN_SCREEN = 0x3B
+CB_SET_CURSOR_ITEM = 0x62
+CB_SET_ENTITY_DATA = 0x65
+CB_CHUNK_DATA = 0x2E
+CB_OPEN_SCREEN = 0x3C
 
 # MenuType ids (static registration order). The registry has 25 entries
 # (generic_9x1 .. stonecutter, ids 0..24), so any larger id on the wire makes the
@@ -65,10 +65,10 @@ MENU_GENERIC_9X3 = 2
 MENU_GENERIC_9X6 = 5
 
 # Block states of interest (src/world/block_states.h, generated).
-CHEST_NORTH_SINGLE = 3988
-CHEST_NORTH_LEFT = 3990
-CHEST_NORTH_RIGHT = 3992
-CHEST_WATERLOGGED_SINGLE = 3987
+CHEST_NORTH_SINGLE = 5544
+CHEST_NORTH_LEFT = 5546
+CHEST_NORTH_RIGHT = 5548
+CHEST_WATERLOGGED_SINGLE = 5543
 
 CHEST_Y = 70
 
@@ -235,7 +235,7 @@ class Bot:
                 raise AssertionError(f"unexpected login packet 0x{pid:02x}")
         while True:
             pid, body = self.recv()
-            if pid == 0x0E:
+            if pid == 0x0F:
                 npacks, i = rd_varint(body)
                 packs = []
                 for _ in range(npacks):
@@ -253,7 +253,7 @@ class Bot:
                 break
         while True:
             pid, body = self.recv()
-            if pid == 0x31:
+            if pid == 0x32:
                 break
         for _ in range(500):
             pid, body = self.recv()
@@ -595,7 +595,7 @@ def main():
         assert drops, "breaking a non-empty half must drop its contents"
         assert len(drops) == 1, f"only the broken half's stack drops, got {len(drops)}"
         etype, x, y, z = drops[0]
-        assert etype == 71, f"the drop must be an item entity (71), got {etype}"
+        assert etype == 72, f"the drop must be an item entity (72), got {etype}"
         assert abs(x - 1.5) < 0.6 and abs(z - 0.5) < 0.6, (
             f"the drop must land at the broken half, got ({x},{y},{z})")
         # ...and it must be the dirt that lived in that half, not the stone.

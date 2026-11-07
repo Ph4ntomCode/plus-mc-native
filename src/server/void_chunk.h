@@ -17,7 +17,10 @@
 namespace mc::server {
 
 // Body of the chunk-data packet (everything after the packet id) for an
-// all-air chunk at the given chunk coordinates.
-std::vector<uint8_t> make_air_chunk_body(int chunk_x, int chunk_z);
+// all-air chunk at the given chunk coordinates. `biome_id` is the advertised
+// biome registry index written into every section; the default is 26.3's
+// minecraft:the_void index, and a translated client passes its own registry's
+// index instead.
+std::vector<uint8_t> make_air_chunk_body(int chunk_x, int chunk_z, int biome_id = 58);
 
 } // namespace mc::server

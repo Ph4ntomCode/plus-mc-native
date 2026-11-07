@@ -30,15 +30,15 @@ from nbt_component import chat_text  # noqa: E402
 import wire_client
 from wire_client import make_frame, read_packet
 
-PROTO = 776
+PROTO = 777
 HOST = "127.0.0.1"
 
 # Registry ids (generated item table, src/world/item_registry.h).
 ITEM_STONE = 1
-ITEM_CHISELED_STONE_BRICKS = 406
-ITEM_STONECUTTER = 1392
+ITEM_CHISELED_STONE_BRICKS = 452
+ITEM_STONECUTTER = 1513
 
-SB_SET_CREATIVE_SLOT = 0x38
+SB_SET_CREATIVE_SLOT = 0x39
 SB_USE_ITEM_ON = 0x42
 SB_CONTAINER_CLICK = 0x12
 SB_CONTAINER_BUTTON_CLICK = 0x11
@@ -46,9 +46,9 @@ CB_BLOCK_UPDATE = 0x08
 CB_CONTAINER_SET_CONTENT = 0x12
 CB_CONTAINER_SET_DATA = 0x13
 CB_CONTAINER_SET_SLOT = 0x14
-CB_OPEN_SCREEN = 0x3B
-CB_SET_CURSOR_ITEM = 0x60
-CB_KEEP_ALIVE = 0x2C
+CB_OPEN_SCREEN = 0x3C
+CB_SET_CURSOR_ITEM = 0x62
+CB_KEEP_ALIVE = 0x2D
 SB_KEEP_ALIVE = 0x1C
 
 MENU_STONECUTTER = 24
@@ -172,7 +172,7 @@ class Bot:
                 raise AssertionError(f"unexpected login packet 0x{pid:02x}")
         while True:
             pid, body = self.recv()
-            if pid == 0x0E:
+            if pid == 0x0F:
                 npacks, i = rd_varint(body)
                 packs = []
                 for _ in range(npacks):
@@ -190,7 +190,7 @@ class Bot:
                 break
         while True:
             pid, body = self.recv()
-            if pid == 0x31:
+            if pid == 0x32:
                 break
         for _ in range(400):
             pid, body = self.recv()

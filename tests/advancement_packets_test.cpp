@@ -144,15 +144,15 @@ int main() {
   using mc::world::AdvancementProgress;
   using mc::world::GeneratedAdvancement;
 
-  // ---- select_advancements_tab (0x55) -------------------------------------
+  // ---- select_advancements_tab (0x57) -------------------------------------
   {
-    const std::vector<uint8_t> want = {0x55, 0x00}; // absent tab
+    const std::vector<uint8_t> want = {0x57, 0x00}; // absent tab
     expect_bytes("select_advancements_tab null", mc::server::make_select_advancements_tab(nullptr),
                  want);
   }
   {
     const std::string tab = "minecraft:story/root";
-    std::vector<uint8_t> want = {0x55, 0x01};
+    std::vector<uint8_t> want = {0x57, 0x01};
     push_identifier(&want, tab);
     expect_bytes("select_advancements_tab root", mc::server::make_select_advancements_tab(&tab),
                  want);
@@ -166,7 +166,7 @@ int main() {
     return 1;
   }
 
-  // ---- update_advancements (0x82), progress only --------------------------
+  // ---- update_advancements (0x85), progress only --------------------------
   {
     AdvancementProgress root_progress;
     root_progress.update(*root); // the criterion exists, none obtained
@@ -179,8 +179,8 @@ int main() {
             {mine_stone, &stone_progress},
             {root, &root_progress},
         };
-    // The packet id is a varint: 0x82 is 130, so it takes two bytes.
-    std::vector<uint8_t> want = {0x82, 0x01, 0x00, 0x00, 0x00, 0x02};
+    // The packet id is a varint: 0x85 is 133, so it takes two bytes.
+    std::vector<uint8_t> want = {0x85, 0x01, 0x00, 0x00, 0x00, 0x02};
     push_identifier(&want, "minecraft:story/mine_stone");
     push_varint(&want, 1);
     push_identifier(&want, "get_stone");
@@ -195,9 +195,9 @@ int main() {
                  mc::server::make_update_advancements(false, {}, {}, progress, true), want);
   }
 
-  // ---- update_advancements (0x82), one added advancement ------------------
+  // ---- update_advancements (0x85), one added advancement ------------------
   {
-    std::vector<uint8_t> want = {0x82, 0x01, 0x01, 0x01};
+    std::vector<uint8_t> want = {0x85, 0x01, 0x01, 0x01};
     push_identifier(&want, "minecraft:story/root");
     want.push_back(0x00); // no parent
     want.push_back(0x01); // a display
@@ -228,13 +228,13 @@ int main() {
     return 1;
   }
 
-  // ---- the announce_to_chat broadcast (system_chat 0x79) ------------------
+  // ---- the announce_to_chat broadcast (system_chat 0x7c) ------------------
   // `AdvancementType.createAnnouncement` + `Advancement.name`: a translatable
   // whose second argument is the display title in square brackets, coloured by
   // the frame. The title stays a *translatable* child (`{translate: key}`) so
   // the client localizes it — the server ships no language file.
   {
-    std::vector<uint8_t> want = {0x79, 0x0A};
+    std::vector<uint8_t> want = {0x7C, 0x0A};
     push_string_field(&want, "translate", "chat.type.advancement.task");
     push_component_list(&want, "with", 2);
     { // the completer's display name
@@ -258,7 +258,7 @@ int main() {
   }
   {
     // A CHALLENGE says "challenge" and draws dark purple, the enum's own pair.
-    std::vector<uint8_t> want = {0x79, 0x0A};
+    std::vector<uint8_t> want = {0x7C, 0x0A};
     push_string_field(&want, "translate", "chat.type.advancement.challenge");
     push_component_list(&want, "with", 2);
     push_string_field(&want, "text", "AdvBot");

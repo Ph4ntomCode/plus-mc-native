@@ -9,8 +9,8 @@
 // derived from the tables here (protocol/ids.h) rather than transcribed by
 // hand.
 //
-// The tables themselves are generated from the decompiled 26.2 protocol
-// templates by tools/gen_protocol_table.py; this header owns only the types and
+// The tables themselves are generated from vanilla 26.3's official
+// reports/packets.json by tools/gen_protocol_table.py; this header owns only the types and
 // the lookups, so regenerating for a new release cannot introduce a mismatch
 // that is only caught at runtime. A name that no longer exists is a *compile*
 // error in the constant that names it (see `checked_packet_id`).

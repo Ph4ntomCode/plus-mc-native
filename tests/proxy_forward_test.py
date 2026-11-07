@@ -56,7 +56,7 @@ import wire_client  # noqa: E402  (the shared client: transport, record, RawClie
 
 BIN = pathlib.Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else None
 HOST = "127.0.0.1"
-PROTO = 776
+PROTO = 777
 SECRET = "proxy-secret"
 
 # Notch's real UUID (dashed 069a79f4-44e9-4726-a5be-fca90e38aaf5) as the

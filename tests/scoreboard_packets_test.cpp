@@ -106,13 +106,13 @@ int main() {
     expect_bytes("award_stats empty", mc::server::make_award_stats({}), want_empty);
   }
 
-  // ---- set_objective (0x6a) ------------------------------------------------
+  // ---- set_objective (0x6c) ------------------------------------------------
   mc::world::Objective points;
   points.name = "points";
   points.criteria = *mc::world::objective_criteria_by_name("dummy");
   points.display_name = "Points";
   {
-    std::vector<uint8_t> want = {0x6A};
+    std::vector<uint8_t> want = {0x6C};
     push_varint(&want, 6);
     want.insert(want.end(), {'p', 'o', 'i', 'n', 't', 's'});
     want.push_back(mc::server::kObjectiveMethodAdd);
@@ -128,7 +128,7 @@ int main() {
     health.name = "hp";
     health.display_name = "HP";
     health.render_type = mc::world::kRenderHearts;
-    std::vector<uint8_t> want = {0x6A};
+    std::vector<uint8_t> want = {0x6C};
     push_varint(&want, 2);
     want.insert(want.end(), {'h', 'p'});
     want.push_back(mc::server::kObjectiveMethodChange);
@@ -141,7 +141,7 @@ int main() {
   {
     // Remove stops after the name — which is what the tracking stop needs once
     // the objective is out of the model.
-    std::vector<uint8_t> want = {0x6A};
+    std::vector<uint8_t> want = {0x6C};
     push_varint(&want, 4);
     want.insert(want.end(), {'g', 'o', 'n', 'e'});
     want.push_back(mc::server::kObjectiveMethodRemove);
@@ -149,7 +149,7 @@ int main() {
                  mc::server::make_set_objective_named("gone", mc::server::kObjectiveMethodRemove),
                  want);
     // ...and the name doubles as the display name for an add.
-    std::vector<uint8_t> want_add = {0x6A};
+    std::vector<uint8_t> want_add = {0x6C};
     push_varint(&want_add, 5);
     want_add.insert(want_add.end(), {'f', 'r', 'e', 's', 'h'});
     want_add.push_back(mc::server::kObjectiveMethodAdd);
@@ -161,9 +161,9 @@ int main() {
                  want_add);
   }
 
-  // ---- set_score (0x6e) ----------------------------------------------------
+  // ---- set_score (0x70) ----------------------------------------------------
   {
-    std::vector<uint8_t> want = {0x6E};
+    std::vector<uint8_t> want = {0x70};
     push_varint(&want, 5);
     want.insert(want.end(), {'a', 'l', 'i', 'c', 'e'});
     push_varint(&want, 6);
@@ -175,34 +175,34 @@ int main() {
   }
   {
     // A negative score is a varint too: -1 is five bytes.
-    const std::vector<uint8_t> want = {0x6E, 0x05, 'a',  'l',  'i',  'c',  'e',
+    const std::vector<uint8_t> want = {0x70, 0x05, 'a',  'l',  'i',  'c',  'e',
                                        0x06, 'p',  'o',  'i',  'n',  't',  's',
                                        0xFF, 0xFF, 0xFF, 0xFF, 0x0F, 0x00, 0x00};
     expect_bytes("set_score negative", mc::server::make_set_score("alice", "points", -1), want);
   }
 
-  // ---- reset_score (0x4f) --------------------------------------------------
+  // ---- reset_score (0x50) --------------------------------------------------
   {
-    const std::vector<uint8_t> none = {0x4F, 0x05, 'a', 'l', 'i', 'c', 'e', 0x00};
+    const std::vector<uint8_t> none = {0x50, 0x05, 'a', 'l', 'i', 'c', 'e', 0x00};
     expect_bytes("reset_score all objectives", mc::server::make_reset_score("alice", ""), none);
-    const std::vector<uint8_t> one = {0x4F, 0x05, 'a', 'l', 'i', 'c', 'e', 0x01,
+    const std::vector<uint8_t> one = {0x50, 0x05, 'a', 'l', 'i', 'c', 'e', 0x01,
                                       0x06, 'p',  'o', 'i', 'n', 't', 's'};
     expect_bytes("reset_score one objective", mc::server::make_reset_score("alice", "points"), one);
   }
 
-  // ---- set_display_objective (0x62) ---------------------------------------
+  // ---- set_display_objective (0x64) ---------------------------------------
   {
-    const std::vector<uint8_t> sidebar = {0x62, 0x01, 0x06, 'p', 'o', 'i', 'n', 't', 's'};
+    const std::vector<uint8_t> sidebar = {0x64, 0x01, 0x06, 'p', 'o', 'i', 'n', 't', 's'};
     expect_bytes("set_display_objective slot 1",
                  mc::server::make_set_display_objective(mc::world::kDisplaySidebar, "points"),
                  sidebar);
     // An empty name is the packet's own "nothing in this slot".
-    const std::vector<uint8_t> cleared = {0x62, 0x01, 0x00};
+    const std::vector<uint8_t> cleared = {0x64, 0x01, 0x00};
     expect_bytes("set_display_objective cleared",
                  mc::server::make_set_display_objective(mc::world::kDisplaySidebar, ""), cleared);
   }
 
-  // ---- set_player_team (0x6d) ---------------------------------------------
+  // ---- set_player_team (0x6f) ---------------------------------------------
   mc::world::Team red;
   red.name = "red";
   red.display_name = "Red";
@@ -211,7 +211,7 @@ int main() {
   red.color = 12; // TeamColor.RED
   red.players = {"alice", "bob"};
   {
-    std::vector<uint8_t> want = {0x6D};
+    std::vector<uint8_t> want = {0x6F};
     push_varint(&want, 3);
     want.insert(want.end(), {'r', 'e', 'd'});
     want.push_back(mc::server::kTeamMethodAdd);
@@ -233,7 +233,7 @@ int main() {
   }
   {
     // Change: the same head, no roster.
-    std::vector<uint8_t> want = {0x6D};
+    std::vector<uint8_t> want = {0x6F};
     push_varint(&want, 3);
     want.insert(want.end(), {'r', 'e', 'd'});
     want.push_back(mc::server::kTeamMethodChange);
@@ -250,19 +250,19 @@ int main() {
   }
   {
     // Remove carries the name and the method and nothing else.
-    const std::vector<uint8_t> want = {0x6D, 0x03, 'r', 'e', 'd', mc::server::kTeamMethodRemove};
+    const std::vector<uint8_t> want = {0x6F, 0x03, 'r', 'e', 'd', mc::server::kTeamMethodRemove};
     expect_bytes("set_player_team remove",
                  mc::server::make_set_player_team(red, mc::server::kTeamMethodRemove), want);
   }
   {
     // A joiner's one-name packet (method 3) and the leaver's (method 4); the
     // name is the parameter, not the roster.
-    const std::vector<uint8_t> join = {0x6D, 0x03, 'r', 'e', 'd', mc::server::kTeamMethodJoin,
+    const std::vector<uint8_t> join = {0x6F, 0x03, 'r', 'e', 'd', mc::server::kTeamMethodJoin,
                                        0x01, 0x05, 'a', 'l', 'i', 'c',
                                        'e'};
     expect_bytes("set_player_team join",
                  mc::server::make_set_player_team(red, mc::server::kTeamMethodJoin, "alice"), join);
-    const std::vector<uint8_t> leave = {0x6D, 0x03, 'r', 'e', 'd', mc::server::kTeamMethodLeave,
+    const std::vector<uint8_t> leave = {0x6F, 0x03, 'r', 'e', 'd', mc::server::kTeamMethodLeave,
                                         0x01, 0x03, 'b', 'o', 'b'};
     expect_bytes("set_player_team leave",
                  mc::server::make_set_player_team(red, mc::server::kTeamMethodLeave, "bob"), leave);
@@ -276,7 +276,7 @@ int main() {
     plain.see_friendly_invisibles = false;
     plain.name_tag_visibility = mc::world::kVisibilityHideForOtherTeams;
     plain.collision_rule = mc::world::kCollisionPushOwnTeam;
-    std::vector<uint8_t> want = {0x6D};
+    std::vector<uint8_t> want = {0x6F};
     push_varint(&want, 1);
     want.insert(want.end(), {'t'});
     want.push_back(mc::server::kTeamMethodChange);

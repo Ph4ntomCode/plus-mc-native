@@ -11,7 +11,7 @@ from wire_client import make_frame, read_packet, recv_exact
 
 # ── helpers ──────────────────────────────────────────────────────────────────
 
-PROTO = 776
+PROTO = 777
 HOST = "127.0.0.1"
 
 def varint(n):
@@ -118,7 +118,7 @@ class Bot:
         # --- configuration phase ---
         while True:
             pid, body = self.recv()
-            if pid == 0x0E:  # Select Known Packs → echo back the packs
+            if pid == 0x0F:  # Select Known Packs → echo back the packs
                 npacks, i = rd_varint(body)
                 packs = []
                 for _ in range(npacks):
@@ -139,18 +139,18 @@ class Bot:
         # --- play phase: read Join Game, then drain spawn chunks ---
         while True:
             pid, body = self.recv()
-            if pid == 0x31:  # Join Game
+            if pid == 0x32:  # Join Game
                 break
 
         # Drain post-join stream: keep-alives, chunks, chunk batch, etc.
         batch_started = False
         for _ in range(400):
             pid, body = self.recv()
-            if pid == 0x2C:  # Keep Alive — must respond or get kicked
+            if pid == 0x2D:  # Keep Alive — must respond or get kicked
                 self.send(0x1C, body[:8])
             elif pid == 0x0C:  # Chunk Batch Start
                 batch_started = True
-            elif pid == 0x2D:  # Chunk Data
+            elif pid == 0x2E:  # Chunk Data
                 pass  # accept
             elif pid == 0x0B:  # Chunk Batch Finished — done
                 batch_size, _ = rd_varint(body)
@@ -253,7 +253,7 @@ def main():
         # [count VarInt][item id VarInt][DataComponentPatch] — an empty patch is
         # two zero varints (nothing added, nothing removed).
         creative_pkt = (struct.pack(">h", 36) + varint(64) + varint(1) + b"\x00\x00")
-        bot1.send(0x38, creative_pkt)
+        bot1.send(0x39, creative_pkt)
         time.sleep(0.2)
 
         # Bot1: place stone at (0, 4, 1)
@@ -326,14 +326,14 @@ def main():
         # ignored the selection entirely, so this would still place stone.
         print("-> hotbar slot 1 (dirt) must override slot 0 (stone)")
         # stone in slot 0 first, so slot 0 is definitely not empty
-        bot1.send(0x38, struct.pack(">h", 36) + varint(64) + varint(1) + b"\x00\x00")
+        bot1.send(0x39, struct.pack(">h", 36) + varint(64) + varint(1) + b"\x00\x00")
         # dirt (item id 55) in slot 1
-        bot1.send(0x38, struct.pack(">h", 37) + varint(64) + varint(55) + b"\x00\x00")
+        bot1.send(0x39, struct.pack(">h", 37) + varint(64) + varint(55) + b"\x00\x00")
         time.sleep(0.2)
-        # ServerboundSetCarriedItem is 0x35 in 776 (0x2e is recipe_book_change_
+        # ServerboundSetCarriedItem is 0x36 in 777 (0x2e is recipe_book_change_
         # settings — the id shifts because the play protocol interleaves the
         # common/cookie/ping packets; see src/protocol/packet_table.cpp).
-        bot1.send(0x35, struct.pack(">h", 1))
+        bot1.send(0x36, struct.pack(">h", 1))
         time.sleep(0.2)
         place2 = (varint(0) + position(0, 4, 3) + varint(1)
                   + struct.pack(">f", 0.5) + struct.pack(">f", 0.0) + struct.pack(">f", 0.5)
@@ -352,7 +352,7 @@ def main():
         assert state2 != 1, f"slot 1 should place dirt, not stone (state {state2})"
         print(f"  OK: slot 1 placed state {state2} (a different block than slot 0's stone)")
         # Put the selection back so the rest of the test is unchanged.
-        bot1.send(0x35, struct.pack(">h", 0))
+        bot1.send(0x36, struct.pack(">h", 0))
         time.sleep(0.2)
 
         # --- the interaction ranges (the serverbound packet audit) ----------

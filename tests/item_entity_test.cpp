@@ -150,9 +150,9 @@ void test_merge() {
   check(!items_can_merge(a, damaged), "merge: a damaged stack differs -> not mergable");
 
   // The limit is the stack's own MAX_STACK_SIZE component, not a global 64: a
-  // snowball (item 1044) holds 16, so 10 + 10 does not fit while 8 + 8 does.
-  ItemEntity snow_a = make_item(10, 0.0, 70.0, 0.0, 1044, 10);
-  ItemEntity snow_b = make_item(11, 0.1, 70.0, 0.0, 1044, 10);
+  // snowball (item 1132) holds 16, so 10 + 10 does not fit while 8 + 8 does.
+  ItemEntity snow_a = make_item(10, 0.0, 70.0, 0.0, 1132, 10);
+  ItemEntity snow_b = make_item(11, 0.1, 70.0, 0.0, 1132, 10);
   check(!items_can_merge(snow_a, snow_b), "merge: 10 + 10 snowballs exceed a 16 stack");
   snow_a.stack.count = 8;
   snow_b.stack.count = 8;

@@ -3,12 +3,12 @@
 
 One survival bot joins and the server has to *actually* run the survival layer:
 
-  * the join pushes change_difficulty (0x0a), the player attribute set (0x83,
+  * the join pushes change_difficulty (0x0a), the player attribute set (0x86,
     max_health = 20 with no armour modifiers) and the first set_health (0x68),
   * `/damage` raises damage_event (0x19) with the registry id of the type, the
     hurt animation (0x2a) and a set_health carrying the new health,
   * equipping a diamond chestplate — a real container click into the player
-    menu's chest slot — pushes the armour attribute modifier (0x83) and tells
+    menu's chest slot — pushes the armour attribute modifier (0x86) and tells
     the *other* player with set_equipment (0x66),
   * armour really reduces the next hit (the CombatRules formula, on the wire),
   * a lethal hit runs the death sequence: player_combat_kill (0x44) with the
@@ -38,12 +38,12 @@ from nbt_component import chat_text, chat_translate, rd_nbt_translate  # noqa: E
 import wire_client
 from wire_client import make_frame, read_packet
 
-PROTO = 776
+PROTO = 777
 HOST = "127.0.0.1"
 
 # Registry ids (generated item table, src/world/item_registry.h).
-ITEM_DIAMOND_CHESTPLATE = 999   # armour 8, toughness 2
-ITEM_COOKED_BEEF = 1140         # nutrition 8, saturation 12.8, 32 consume ticks
+ITEM_DIAMOND_CHESTPLATE = 1085   # armour 8, toughness 2
+ITEM_COOKED_BEEF = 1261         # nutrition 8, saturation 12.8, 32 consume ticks
 
 # Registry ids (generated damage table, src/world/damage_table.h: wire order).
 DMG_PLAYER_ATTACK = 34
@@ -55,17 +55,17 @@ CB_CONTAINER_SET_CONTENT = 0x12
 CB_CONTAINER_SET_SLOT = 0x14
 CB_DAMAGE_EVENT = 0x19
 CB_ENTITY_EVENT = 0x22
-CB_HURT_ANIMATION = 0x2A
-CB_PLAYER_COMBAT_KILL = 0x44
-CB_PLAYER_POSITION = 0x48
-CB_RESPAWN = 0x52
-CB_SET_EQUIPMENT = 0x66
-CB_SET_ENTITY_DATA = 0x63
-CB_SET_HEALTH = 0x68
+CB_HURT_ANIMATION = 0x2B
+CB_PLAYER_COMBAT_KILL = 0x45
+CB_PLAYER_POSITION = 0x49
+CB_RESPAWN = 0x54
+CB_SET_EQUIPMENT = 0x68
+CB_SET_ENTITY_DATA = 0x65
+CB_SET_HEALTH = 0x6A
 CB_SPAWN_ENTITY = 0x01
-CB_SYSTEM_CHAT = 0x79
-CB_UPDATE_ATTRIBUTES = 0x83
-CB_KEEP_ALIVE = 0x2C
+CB_SYSTEM_CHAT = 0x7C
+CB_UPDATE_ATTRIBUTES = 0x86
+CB_KEEP_ALIVE = 0x2D
 
 # Serverbound packet ids.
 SB_FLYING = 0x21
@@ -76,7 +76,7 @@ SB_CONTAINER_CLICK = 0x12
 SB_CHAT = 0x09
 SB_CHAT_COMMAND = 0x07
 SB_KEEP_ALIVE = 0x1C
-SB_SET_CARRIED_ITEM = 0x35
+SB_SET_CARRIED_ITEM = 0x36
 
 # Attribute ids (minecraft:attribute registration order, attribute_table.h).
 ATTR_ARMOR = 1
@@ -391,7 +391,7 @@ class Bot:
                 raise AssertionError(f"unexpected login packet 0x{pid:02x}")
         while True:
             pid, body = read()
-            if pid == 0x0E:
+            if pid == 0x0F:
                 npacks, i = rd_varint(body)
                 packs = []
                 for _ in range(npacks):
@@ -409,11 +409,11 @@ class Bot:
                 break
         while True:
             pid, _ = read()
-            if pid == 0x31:  # store cookie? (config finished marker)
+            if pid == 0x32:  # store cookie? (config finished marker)
                 break
         for _ in range(400):
             pid, body = read()
-            if pid == 0x2C:  # keep-alive during configuration
+            if pid == 0x2D:  # keep-alive during configuration
                 self.send(0x1C, body[:8])
             elif pid == 0x0B:  # finish configuration
                 batch, _ = rd_varint(body)

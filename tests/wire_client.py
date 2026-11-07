@@ -222,17 +222,17 @@ def decode_frame(data, threshold):
 
 # --- the reader thread ------------------------------------------------------
 
-# The play-state keep-alive ids (src/protocol/ids.h): clientbound 0x2C,
+# The play-state keep-alive ids (src/protocol/ids.h): clientbound 0x2D,
 # serverbound 0x1C. The reader is started after the join, so it only ever sees
 # the play state — the configuration state's keep-alive is 0x04/0x04 and never
 # reaches it.
-CB_KEEP_ALIVE = 0x2C
+CB_KEEP_ALIVE = 0x2D
 SB_KEEP_ALIVE = 0x1C
 
 # The ping/pong and the packet every test's own `tick` helper sends (src/protocol
 # /ids.h: `kPlayPongCbId`, the serverbound template's ping_request and
 # `flying` — the last carrying the on-ground flag as its one byte).
-CB_PONG = 0x3E
+CB_PONG = 0x3F
 SB_PING_REQUEST = 0x26
 SB_FLYING = 0x21
 

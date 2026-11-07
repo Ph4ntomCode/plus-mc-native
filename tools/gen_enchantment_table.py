@@ -152,7 +152,9 @@ def flatten_requirements(req: dict, out: dict, who: str) -> None:
     list of `{id, expected}` damage-type tags) and `all_of` over them (Fire
     Protection wraps its single term in one). Anything else is refused.
     """
-    condition = req["condition"]
+    # 26.3 renamed the requirement discriminant from `condition` to `type`;
+    # accept both so the same generator serves the 26.2 and 26.3 packs.
+    condition = req.get("type", req.get("condition"))
     if condition == "minecraft:all_of":
         for term in req["terms"]:
             flatten_requirements(term, out, who)
@@ -165,6 +167,9 @@ def flatten_requirements(req: dict, out: dict, who: str) -> None:
         raise SystemExit(f"{who}: unmodelled damage-source predicate keys {sorted(extra)}")
     for entry in predicate.get("tags", []):
         tag, expected = entry["id"], entry["expected"]
+        # 26.3 writes tag ids with the `#` prefix here; 26.2 omitted it.
+        if tag.startswith("#"):
+            tag = tag[1:]
         (out["required"] if expected else out["excluded"]).add(tag)
 
 
@@ -207,7 +212,7 @@ def parse_value_effects(entries: list, who: str, what: str) -> list:
         tested = None
         if "requirements" in entry:
             req = entry["requirements"]
-            if req.get("condition") != "minecraft:entity_properties":
+            if req.get("type", req.get("condition")) != "minecraft:entity_properties":
                 raise SystemExit(f"{who}: unmodelled {what} requirement {req!r}")
             tested = req.get("entity")
             if tested not in ("this", "direct_attacker"):
@@ -302,7 +307,7 @@ def parse_post_attack(entries: list, who: str, skipped: list) -> list:
         found = {"tag": None, "tested": None}
 
         def walk(node):
-            condition = node["condition"]
+            condition = node.get("type", node.get("condition"))
             if condition == "minecraft:all_of":
                 for term in node["terms"]:
                     walk(term)
@@ -403,9 +408,9 @@ def parse_thorns(entries: list, who: str, skipped: list) -> list:
         if damage is None:
             raise SystemExit(f"{who}: victim post-attack entry with no damage_entity")
         requirements = entry.get("requirements", {})
-        if requirements.get("condition") != "minecraft:random_chance":
+        if requirements.get("type", requirements.get("condition")) != "minecraft:random_chance":
             raise SystemExit(f"{who}: unmodelled victim post-attack requirement "
-                             f"{requirements.get('condition')!r}")
+                             f"{requirements.get('type', requirements.get('condition'))!r}")
         chance = requirements.get("chance", {})
         if chance.get("type") != "minecraft:enchantment_level":
             raise SystemExit(f"{who}: unmodelled victim post-attack chance "
@@ -502,7 +507,7 @@ def render(rows: list, component_ids: dict, damage_tag_bits: dict) -> str:
     lines = [
         "// SPDX-License-Identifier: GPL-3.0-or-later",
         "//",
-        f"// The {len(rows)} 26.2 minecraft:enchantment entries, in wire order",
+        f"// The {len(rows)} 26.3 minecraft:enchantment entries, in wire order",
         "// (generated — do not hand-edit).",
         "//",
         "// minecraft:enchantment is a *datapack* registry, so the id is the index",

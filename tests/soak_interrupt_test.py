@@ -48,8 +48,8 @@ BOTS = 2
 SECONDS = 30.0
 # The bots in `bench/botnet.py` speak the canonical version's protocol; the
 # advertising version only has to agree with it for the join below.
-DATA_VERSION = "26.2"
-PROTOCOL = 776
+DATA_VERSION = "26.3"
+PROTOCOL = 777
 # Time from "holding for" to the signal: the 0.5 s settle plus ~2 s of window,
 # which is two one-second metrics samples. The window is 30 s, so this cannot
 # reach the end of the run even on a slow box.

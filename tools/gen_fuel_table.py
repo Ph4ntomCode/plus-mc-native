@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Generates src/world/fuel_table.h: every furnace fuel and its burn time.
 
-Fuel is *not* a datapack in 26.2 — `FuelValues.vanillaBurnTimes` builds the
+Fuel is *not* a datapack in 26.3 — `FuelValues.vanillaBurnTimes` builds the
 table in code from items and item tags, all as multiples of a 200-tick base
 unit, and `AbstractFurnaceBlockEntity.getBurnDuration` is a lookup in it. So the
 authoritative source is that one Java method, transcribed here in its exact
@@ -191,7 +191,7 @@ def main():
     out = []
     out.append("// SPDX-License-Identifier: GPL-3.0-or-later")
     out.append("//")
-    out.append(f"// Every 26.2 furnace fuel ({len(rows)}, generated — do not hand-edit):")
+    out.append(f"// Every 26.3 furnace fuel ({len(rows)}, generated — do not hand-edit):")
     out.append("// item id -> burn time in ticks. Transcribed from")
     out.append("// `FuelValues.vanillaBurnTimes(registries, features, 200)` — fuel is")
     out.append("// code, not a datapack in this version, so there is no vanilla JSON to")

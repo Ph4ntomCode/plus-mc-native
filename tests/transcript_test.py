@@ -603,7 +603,7 @@ def test_raw_client_handshake_and_the_mode_helpers():
     wc.transport = lambda host, port, timeout=10: fake
     try:
         client = wc.RawClient("127.0.0.1", 4242, timeout=3)
-        client.handshake(1, 776, host="localhost")
+        client.handshake(1, 777, host="localhost")
         client.send(ID_PING, struct.pack(">i", 5))
     finally:
         wc.transport = real
@@ -617,7 +617,7 @@ def test_raw_client_handshake_and_the_mode_helpers():
     (port,) = struct.unpack(">H", body[pos:pos + 2])
     pos += 2
     next_state, _ = wc.rd_varint(body, pos)
-    assert (protocol, addr, port, next_state) == (776, "localhost", 0, 1), \
+    assert (protocol, addr, port, next_state) == (777, "localhost", 0, 1), \
         (protocol, addr, port, next_state)
     assert wc.decode_frame(fake.sent[1], -1) == (ID_PING, struct.pack(">i", 5)), \
         fake.sent[1].hex()

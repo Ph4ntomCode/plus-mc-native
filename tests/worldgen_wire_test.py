@@ -73,7 +73,7 @@ HEIGHT = 384  # the column height; fixture layout below
 def block_state_ids() -> dict:
     text = (REPO / "src" / "world" / "block_states.h").read_text()
     entries = re.findall(r'\{"([^"]+)", "([^"]*)", (\d+)\}', text)
-    assert len(entries) == 32366, f"block state table parse: {len(entries)} entries"
+    assert len(entries) == 35723, f"block state table parse: {len(entries)} entries"
     table = {}
     for name, properties, state_id in entries:
         key = name if not properties else f"{name}[{properties}]"
@@ -346,14 +346,14 @@ def main() -> None:
         seen = {"chunks": {}, "batch_size": None, "ka": 0}
         for _ in range(400):
             pid, body = a.read_pkt()
-            if pid == 0x2D:  # level chunk with light
+            if pid == 0x2E:  # level chunk with light
                 x, z = struct.unpack(">ii", body[:8])
                 seen["chunks"][(x, z)] = body
             elif pid == 0x0B:  # chunk batch finished
                 n, _ = JT.rd_varint(body)
                 seen["batch_size"] = n
                 break
-            elif pid == 0x2C:  # keep-alive: ack
+            elif pid == 0x2D:  # keep-alive: ack
                 JT.unpack_keepalive(a, body)
                 seen["ka"] += 1
 
@@ -395,7 +395,7 @@ def main() -> None:
         deadline = time.time() + 10
         while seen["ka"] == 0 and time.time() < deadline:
             pid, body = a.read_pkt()
-            if pid == 0x2C:
+            if pid == 0x2D:
                 JT.unpack_keepalive(a, body)
                 seen["ka"] += 1
             else:

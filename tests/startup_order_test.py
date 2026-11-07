@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Startup order: the save files are read before the listener (protocol 776).
+"""Startup order: the save files are read before the listener (protocol 777).
 
 `load_mob_population` and `load_advancement_state` both document that they "must
 run before the listener starts", and a join depends on it: a connection accepted
@@ -76,7 +76,7 @@ LISTENING = re.compile(rb"listening on [\d.]+:(\d+)")
 # world/advancement_save.h; the same number level.dat carries). Neither reader
 # validates it — the files are read by shape — but a fixture that wrote anything
 # else would not be the file a save writes.
-SAVE_DATA_VERSION = 4903
+SAVE_DATA_VERSION = 5023
 
 # NBT tag ids, from the spec: what the fixture builder below needs and no more.
 NBT_INT, NBT_LONG, NBT_DOUBLE, NBT_STRING, NBT_LIST, NBT_COMPOUND = 3, 4, 6, 8, 9, 10

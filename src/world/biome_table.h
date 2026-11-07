@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // clang-format off
 //
-// Biome climate (66 biomes, 48 with precipitation —
+// Biome climate (67 biomes, 49 with precipitation —
 // generated, do not hand-edit): the three fields `Biome.getPrecipitationAt`
 // reads, transcribed from data/minecraft/worldgen/biome/*.json.
 //
@@ -36,6 +36,7 @@ inline constexpr BiomeClimate kBiomeClimate[] = {
     {"minecraft:cherry_grove", true, 0.5f, false},
     {"minecraft:cold_ocean", true, 0.5f, false},
     {"minecraft:crimson_forest", false, 2.0f, false},
+    {"minecraft:dappled_forest", true, 0.6f, false},
     {"minecraft:dark_forest", true, 0.7f, false},
     {"minecraft:deep_cold_ocean", true, 0.5f, false},
     {"minecraft:deep_dark", true, 0.8f, false},

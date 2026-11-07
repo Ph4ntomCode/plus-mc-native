@@ -59,7 +59,7 @@ namespace mc::world {
 // (the version `AnvilWorld::ensure_level_dat` writes level.dat with, the same
 // stamp mobs.dat carries).
 constexpr const char* kAdvancementStateFileName = "advancements.dat";
-constexpr int kAdvancementStateDataVersion = 4903;
+constexpr int kAdvancementStateDataVersion = 5023;
 
 // One player's saved state — what a restart would otherwise drop.
 struct PlayerAdvancementState {
@@ -82,7 +82,7 @@ struct AdvancementState {
 // The store as the file's root compound:
 //
 //   root {
-//     DataVersion  int  4903
+//     DataVersion  int  5023
 //     Players      list<compound>, one per player with something to remember {
 //       Name         string            the login name (the store's key)
 //       Recipes      list<string>      Player::known_recipes, sorted

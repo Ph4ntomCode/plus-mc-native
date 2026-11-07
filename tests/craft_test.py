@@ -50,21 +50,21 @@ import os, socket, struct, sys, time, re, subprocess, tempfile
 import wire_client
 from wire_client import make_frame, read_packet
 
-PROTO = 776
+PROTO = 777
 HOST = "127.0.0.1"
 
 # Registry ids (generated item table, src/world/item_registry.h).
-ITEM_OAK_LOG = 161
+ITEM_OAK_LOG = 163
 ITEM_OAK_PLANKS = 63
-ITEM_STICK = 974
-ITEM_CRAFTING_TABLE = 360
-ITEM_SMITHING_TABLE = 1391
-ITEM_NETHERITE_TEMPLATE = 1458
-ITEM_DIAMOND_SWORD = 964
-ITEM_NETHERITE_INGOT = 937
-ITEM_NETHERITE_SWORD = 969
-ITEM_IRON_CHESTPLATE = 995
-ITEM_COAL = 924
+ITEM_STICK = 1060
+ITEM_CRAFTING_TABLE = 405
+ITEM_SMITHING_TABLE = 1512
+ITEM_NETHERITE_TEMPLATE = 1579
+ITEM_DIAMOND_SWORD = 1050
+ITEM_NETHERITE_INGOT = 1023
+ITEM_NETHERITE_SWORD = 1055
+ITEM_IRON_CHESTPLATE = 1081
+ITEM_COAL = 1010
 
 # The 11 trim materials and 18 trim patterns in registry order, from
 # src/world/trim_table.h (cross-checked against item_registry.h):
@@ -75,48 +75,48 @@ ITEM_COAL = 924
 # reserves 0 for a direct holder). A pattern's template registry name is
 # `minecraft:<name>_armor_trim_smithing_template`.
 TRIM_MATERIALS = [
-    ("amethyst", 0, 930, "minecraft:amethyst_shard"),
-    ("copper", 1, 934, "minecraft:copper_ingot"),
-    ("diamond", 2, 926, "minecraft:diamond"),
-    ("emerald", 3, 927, "minecraft:emerald"),
-    ("gold", 4, 936, "minecraft:gold_ingot"),
-    ("iron", 5, 932, "minecraft:iron_ingot"),
-    ("lapis", 6, 928, "minecraft:lapis_lazuli"),
-    ("netherite", 7, 937, "minecraft:netherite_ingot"),
-    ("quartz", 8, 929, "minecraft:quartz"),
-    ("redstone", 9, 745, "minecraft:redstone"),
-    ("resin", 10, 1276, "minecraft:resin_brick"),
+    ("amethyst", 0, 1016, "minecraft:amethyst_shard"),
+    ("copper", 1, 1020, "minecraft:copper_ingot"),
+    ("diamond", 2, 1012, "minecraft:diamond"),
+    ("emerald", 3, 1013, "minecraft:emerald"),
+    ("gold", 4, 1022, "minecraft:gold_ingot"),
+    ("iron", 5, 1018, "minecraft:iron_ingot"),
+    ("lapis", 6, 1014, "minecraft:lapis_lazuli"),
+    ("netherite", 7, 1023, "minecraft:netherite_ingot"),
+    ("quartz", 8, 1015, "minecraft:quartz"),
+    ("redstone", 9, 824, "minecraft:redstone"),
+    ("resin", 10, 1397, "minecraft:resin_brick"),
 ]
 TRIM_PATTERNS = [
-    ("bolt", 0, 1476),
-    ("coast", 1, 1461),
-    ("dune", 2, 1460),
-    ("eye", 3, 1464),
-    ("flow", 4, 1475),
-    ("host", 5, 1474),
-    ("raiser", 6, 1473),
-    ("rib", 7, 1468),
-    ("sentry", 8, 1459),
-    ("shaper", 9, 1471),
-    ("silence", 10, 1472),
-    ("snout", 11, 1467),
-    ("spire", 12, 1469),
-    ("tide", 13, 1466),
-    ("vex", 14, 1465),
-    ("ward", 15, 1463),
-    ("wayfinder", 16, 1470),
-    ("wild", 17, 1462),
+    ("bolt", 0, 1597),
+    ("coast", 1, 1582),
+    ("dune", 2, 1581),
+    ("eye", 3, 1585),
+    ("flow", 4, 1596),
+    ("host", 5, 1595),
+    ("raiser", 6, 1594),
+    ("rib", 7, 1589),
+    ("sentry", 8, 1580),
+    ("shaper", 9, 1592),
+    ("silence", 10, 1593),
+    ("snout", 11, 1588),
+    ("spire", 12, 1590),
+    ("tide", 13, 1587),
+    ("vex", 14, 1586),
+    ("ward", 15, 1584),
+    ("wayfinder", 16, 1591),
+    ("wild", 17, 1583),
 ]
 # The eight patterns `trim_with_all_exclusive_armor_patterns` names, in the
 # order the sweep reaches them (its criteria are one AND group each).
 EXCLUSIVE_TRIM_PATTERNS = ["rib", "silence", "snout", "spire",
                            "tide", "vex", "ward", "wayfinder"]
-COMPONENT_TRIM = 56
+COMPONENT_TRIM = 58
 ADV_ANY_TRIM = "minecraft:adventure/trim_with_any_armor_pattern"
 ADV_ALL_TRIMS = "minecraft:adventure/trim_with_all_exclusive_armor_patterns"
 
 # Packet ids.
-SB_SET_CREATIVE_SLOT = 0x38
+SB_SET_CREATIVE_SLOT = 0x39
 SB_CHAT_COMMAND = 0x07
 SB_USE_ITEM_ON = 0x42
 SB_CONTAINER_CLICK = 0x12
@@ -126,10 +126,10 @@ SB_FLYING = 0x21
 CB_BLOCK_UPDATE = 0x08
 CB_CONTAINER_SET_CONTENT = 0x12
 CB_CONTAINER_SET_SLOT = 0x14
-CB_OPEN_SCREEN = 0x3B
-CB_SET_CURSOR_ITEM = 0x60
-CB_KEEP_ALIVE = 0x2C
-CB_UPDATE_ADVANCEMENTS = 0x82
+CB_OPEN_SCREEN = 0x3C
+CB_SET_CURSOR_ITEM = 0x62
+CB_KEEP_ALIVE = 0x2D
+CB_UPDATE_ADVANCEMENTS = 0x85
 
 # MenuType.crafting = 12, MenuType.smithing = 21 (SmithingMenu). The registry
 # has 25 entries, so an id past 24 makes the client's open_screen decode throw.
@@ -439,7 +439,7 @@ class Bot:
                 raise AssertionError(f"unexpected login packet 0x{pid:02x}")
         while True:
             pid, body = self.recv()
-            if pid == 0x0E:
+            if pid == 0x0F:
                 npacks, i = rd_varint(body)
                 packs = []
                 for _ in range(npacks):
@@ -457,7 +457,7 @@ class Bot:
                 break
         while True:
             pid, body = self.recv()
-            if pid == 0x31:
+            if pid == 0x32:
                 break
         for _ in range(400):
             pid, body = self.recv()

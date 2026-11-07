@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Generates src/world/recipe_table.h: every 26.2 recipe, as data.
+"""Generates src/world/recipe_table.h: every 26.3 recipe, as data.
 
 Why generate instead of parse at runtime: the recipe set is a *datapack* file
-tree, and reading 1585 JSON documents (plus 193 item tags) at startup would mean
+tree, and reading 1763 JSON documents (plus item tags) at startup would mean
 shipping a JSON parser and paying that cost on every boot. The project already
 generates its block/item registries from vanilla's own data, so recipes follow
 the same rule: one generator, one committed header, no hand-editing.
 
-The table covers all 1585 recipes, so the milestones that still need them (the
+The table covers all 1763 recipes, so the milestones that still need them (the
 recipe book and stonecutter menu, furnaces, smithing) do not have to regenerate
 it. Only the crafting-table families are *matched* by the engine today —
 `crafting_shaped`, `crafting_shapeless` and `crafting_transmute`. Everything else
@@ -17,7 +17,7 @@ mistake an unimplemented `crafting_special_*` for a shapeless recipe.
 
 Ingredient sets matter: an ingredient is a `HolderSet<Item>` (Ingredient.java),
 so one entry can be an item, a `#tag`, or a JSON *list* of either — 78 of the
-26.2 ingredients are lists. Tags nest (27 of them), so they are resolved to a
+26.3 ingredients are lists. Tags nest, so they are resolved to a
 flat sorted item-id set here, once, instead of on every match.
 
 Usage:
@@ -31,7 +31,7 @@ import sys
 
 # Cooking times default per subclass: SmeltingRecipe 200, BlastingRecipe 100,
 # SmokingRecipe 100, CampfireCookingRecipe 100. All 9 campfire recipes carry an
-# explicit `cookingtime` of 600 in the 26.2 data.
+# explicit `cookingtime` of 600 in the 26.3 data.
 COOK_DEFAULTS = {
     "minecraft:smelting": 200,
     "minecraft:blasting": 100,
@@ -221,7 +221,12 @@ def result_of(recipe, where, item_ids):
         return None
     if not isinstance(res, dict):
         raise ValueError(f"{where}: unsupported result {res!r}")
-    name = res["id"]
+    # 26.3's code-driven special recipes (`map_cloning`, `map_extending`) carry
+    # an empty result object: the output is the input stack, so there is no
+    # item id to record.
+    name = res.get("id")
+    if name is None:
+        return None
     if name not in item_ids:
         raise ValueError(f"{where}: unknown result item {name}")
     return item_ids[name], int(res.get("count", 1))
@@ -329,7 +334,7 @@ def main():
     # Two pools. Identical ingredient *sets* share one (first_item, item_count)
     # pair, and every recipe's cells are then emitted contiguously, so a recipe
     # is a (first_ing, ing_count) slice of kRecipeIngredients. Sharing the pairs
-    # keeps the header small: 1585 recipes expand to a few thousand cells but
+    # keeps the header small: 1763 recipes expand to a few thousand cells but
     # only 590 distinct sets.
     set_entries = {}
     item_pool = []
@@ -372,9 +377,11 @@ def main():
     for row in recipe_rows:
         if row["kind"] == "Shaped":
             assert row["ing_count"] == row["width"] * row["height"], row
+        # A transmute with `result: {}` (26.3 map cloning) computes its output
+        # from the input stack; a smithing trim does the same from its base.
         if row["kind"] in ("Shaped", "Shapeless", "Transmute",
                            "SmithingTransform", "SmithingTrim"):
-            assert row["result_item"] != 0 or row["kind"] in ("SmithingTrim",), row
+            assert row["result_item"] != 0 or row["kind"] in ("SmithingTrim", "Transmute"), row
         if row["kind"] in ("Smelting", "Blasting", "Smoking", "Campfire",
                            "Stonecutting", "SmithingTransform", "SmithingTrim"):
             assert row["ing_count"] in (1, 3), row
@@ -385,7 +392,7 @@ def main():
     lines = [
         "// SPDX-License-Identifier: GPL-3.0-or-later",
         "//",
-        f"// Every 26.2 recipe ({len(recipe_rows)}, generated — do not hand-edit): the",
+        f"// Every 26.3 recipe ({len(recipe_rows)}, generated — do not hand-edit): the",
         "// crafting-table families the engine matches, plus the rest of the tree",
         "// (cooking, stonecutting, smithing, the code-driven `crafting_special_*`)",
         "// recorded with their kind so the table is complete and the matcher can",
@@ -394,7 +401,7 @@ def main():
         "// Regenerate with tools/gen_recipe_table.py RECIPE_DIR TAG_DIR",
         "// src/world/item_registry.h src/world/recipe_table.h.",
         "//",
-        "// Layout notes, all read off the 26.2 codecs:",
+        "// Layout notes, all read off the 26.3 codecs:",
         "//  * an *ingredient* is a `HolderSet<Item>` (Ingredient.java), so it is a",
         "//    set of item ids — a `#tag` or a JSON list expands to several. A cell",
         "//    with `item_count == 0` is a shaped pattern's *empty* slot, which",

@@ -10,7 +10,7 @@ rules into code:
   * **ids, dimensions, categories and attributes** come from the game itself:
     tools/gen_entity_types.py compiles a probe against the server jar and asks
     `BuiltInRegistries.ENTITY_TYPE` and `DefaultAttributes` (see
-    data/vanilla/26.2/entity_types.tsv);
+    data/vanilla/26.3/entity_types.tsv);
   * **the class each type is built from** comes from the decompiled
     `EntityTypes.java` (`EntityType.Builder.of(Zombie::new, ...)`);
   * **the flags** are derived from the class hierarchy and the decompiled
@@ -51,7 +51,7 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
-# Living entities that are not mobs: the player, the armour stand, and the 26.2
+# Living entities that are not mobs: the player, the armour stand, and the 26.3
 # mannequin. They have attributes and dimensions but no AI and no spawn egg;
 # nothing in this engine wants to simulate one.
 EXCLUDED = {"minecraft:player", "minecraft:armor_stand", "minecraft:mannequin"}
@@ -436,13 +436,13 @@ def category_constants(header: pathlib.Path) -> dict:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--entity-types", type=pathlib.Path,
-                        default=ROOT / "data/vanilla/26.2/entity_types.tsv")
+                        default=ROOT / "data/vanilla/26.3/entity_types.tsv")
     parser.add_argument("--decomp", type=pathlib.Path,
                         default=ROOT / "build/_decomp")
     parser.add_argument("--entity-types-java", type=pathlib.Path,
                         default=ROOT / "build/_decomp/net/minecraft/world/entity/EntityTypes.java")
     parser.add_argument("--tags", type=pathlib.Path,
-                        default=ROOT / "data/vanilla/26.2/data/minecraft/tags/entity_type")
+                        default=ROOT / "data/vanilla/26.3/data/minecraft/tags/entity_type")
     parser.add_argument("--category-header", type=pathlib.Path,
                         default=ROOT / "src/world/biome_spawn_table.h")
     parser.add_argument("--out", type=pathlib.Path, default=ROOT / "src/world/mob_table.h")
@@ -570,7 +570,7 @@ def main() -> int:
     out.append("//")
     out.append(f"// The mob table ({len(mobs)} rows, generated — do not hand-edit).")
     out.append("//")
-    out.append("// Every living entity type the 26.2 server registers except the player, the")
+    out.append("// Every living entity type the 26.3 server registers except the player, the")
     out.append("// armour stand and the mannequin (tools/gen_mob_table.py drops those by name;")
     out.append("// all three are living with attributes but have no AI). Rows are sorted by name.")
     out.append("//")

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Join/leave churn + movement stress for +MC (protocol 776).
+"""Join/leave churn + movement stress for +MC (protocol 777).
 
 Spawns STEADY bots that reach play and stream movement packets for the whole
 run while CHURN bots repeatedly join and disconnect, so registry add/remove and
@@ -39,16 +39,16 @@ import wire_client  # noqa: E402  (the shared client: transport, record, drain)
 BIN = pathlib.Path(sys.argv[1]).resolve()
 CYCLES = int(sys.argv[2]) if len(sys.argv) > 2 else 6
 HOST = "127.0.0.1"
-PROTO = 776
+PROTO = 777
 STEADY = 2   # bots that stay and move the whole run
 CHURN = 4    # bots that join + disconnect per cycle
-# Serverbound play ids (776, from the packet table).
+# Serverbound play ids (777, from the packet table).
 P_POSITION = 0x1e  # Move Player Position (3 f64 + u8)
 P_POSLOOK = 0x1f   # Move Player Position & Rotation (3 f64 + 2 f32 + u8)
 P_LOOK = 0x20      # Move Player Rotation (2 f32 + u8)
 # Clientbound play ids.
-CB_SYNC_POS = 0x48
-CB_KEEPALIVE = 0x2c
+CB_SYNC_POS = 0x49
+CB_KEEPALIVE = 0x2D
 
 
 def varint(n: int) -> bytes:
@@ -172,7 +172,7 @@ class Client:
         # acknowledge Finish Configuration (serverbound 0x03).
         while True:
             pid, body = self.read_pkt()
-            if pid == 0x0E:
+            if pid == 0x0F:
                 npacks, i = rd_varint(body)
                 packs = []
                 for _ in range(npacks):

@@ -49,18 +49,18 @@ from nbt_component import rd_nbt_translate  # noqa: E402
 import wire_client  # noqa: E402
 from wire_client import make_frame, read_packet  # noqa: E402
 
-PROTO = 776
+PROTO = 777
 HOST = "127.0.0.1"
 
 # Clientbound packet ids (src/protocol/packet_ids.generated.h).
-CB_UPDATE_ADVANCEMENTS = 0x82
-CB_KEEP_ALIVE = 0x2C
+CB_UPDATE_ADVANCEMENTS = 0x85
+CB_KEEP_ALIVE = 0x2D
 
 # Serverbound packet ids.
 SB_CHAT_COMMAND = 0x07
 SB_KEEP_ALIVE = 0x1C
 SB_POSITION = 0x1E
-SB_SET_CARRIED_ITEM = 0x35
+SB_SET_CARRIED_ITEM = 0x36
 
 # The one advancement the join's tick earns, and the two the /give does.
 RECIPE_TABLE = "minecraft:recipes/decorations/crafting_table"
@@ -290,7 +290,7 @@ class Bot:
                 raise AssertionError(f"unexpected login packet 0x{pid:02x}")
         while True:
             pid, body = self.recv()
-            if pid == 0x0E:
+            if pid == 0x0F:
                 npacks, i = rd_varint(body)
                 packs = []
                 for _ in range(npacks):
@@ -309,7 +309,7 @@ class Bot:
         while True:
             pid, body = self.recv()
             self.join_packets.append((pid, body))
-            if pid == 0x31:
+            if pid == 0x32:
                 break
         for _ in range(400):
             pid, body = self.recv()

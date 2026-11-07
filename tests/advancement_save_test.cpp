@@ -92,7 +92,7 @@ bool same_rows(const std::vector<SavedAdvancementProgress>& a,
 
 int main() {
   CHECK_STR(kAdvancementStateFileName, "advancements.dat");
-  CHECK_EQ(kAdvancementStateDataVersion, 4903);
+  CHECK_EQ(kAdvancementStateDataVersion, 5023);
 
   const GeneratedAdvancement* story_root = advancement_by_id("minecraft:story/root");
   const GeneratedAdvancement* trim_open =

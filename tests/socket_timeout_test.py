@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Socket read timeout: the backstop moves with the keep-alive (protocol 776).
+"""Socket read timeout: the backstop moves with the keep-alive (protocol 777).
 
 Every accepted socket carries a receive timeout, and the play state's keep-alive
 is what decides liveness there: a session whose keep-alive is due at 60 s can

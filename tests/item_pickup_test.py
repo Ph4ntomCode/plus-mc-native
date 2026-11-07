@@ -54,7 +54,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import wire_client
 from wire_client import make_frame, read_packet
 
-PROTO = 776
+PROTO = 777
 HOST = "127.0.0.1"
 
 # Clientbound packet ids.
@@ -62,21 +62,21 @@ CB_SPAWN_ENTITY = 0x01
 CB_CONTAINER_SET_CONTENT = 0x12
 CB_CONTAINER_SET_SLOT = 0x14
 CB_ENTITY_POSITION_SYNC = 0x23
-CB_KEEP_ALIVE = 0x2C
-CB_REMOVE_ENTITIES = 0x4D
-CB_TAKE_ITEM_ENTITY = 0x7C
-CB_SET_ENTITY_DATA = 0x63
-CB_UPDATE_ATTRIBUTES = 0x83
+CB_KEEP_ALIVE = 0x2D
+CB_REMOVE_ENTITIES = 0x4E
+CB_TAKE_ITEM_ENTITY = 0x7F
+CB_SET_ENTITY_DATA = 0x65
+CB_UPDATE_ATTRIBUTES = 0x86
 
 # Serverbound packet ids.
 SB_CHAT_COMMAND = 0x07
 SB_POSITION = 0x1E
-SB_SET_CREATIVE_SLOT = 0x38
+SB_SET_CREATIVE_SLOT = 0x39
 SB_KEEP_ALIVE = 0x1C
 SB_FLYING = 0x21
 
 # minecraft:entity_type protocol id of minecraft:item (src/protocol/ids.h).
-ET_ITEM = 71
+ET_ITEM = 72
 # Item ids (src/world/item_registry.h). The drop is dirt, not stone, on purpose:
 # stone needs a pickaxe to drop anything at all (`Block.dropResources`'s tool
 # gate), and this test is about the drop's *life after the spawn*, not about the
@@ -310,7 +310,7 @@ class Bot:
                 raise AssertionError(f"unexpected login packet 0x{pid:02x}")
         while True:
             pid, body = self.recv()
-            if pid == 0x0E:
+            if pid == 0x0F:
                 npacks, i = rd_varint(body)
                 packs = []
                 for _ in range(npacks):
@@ -328,7 +328,7 @@ class Bot:
                 break
         while True:
             pid, _ = self.recv()
-            if pid == 0x31:
+            if pid == 0x32:
                 break
         for _ in range(400):
             pid, body = self.recv()

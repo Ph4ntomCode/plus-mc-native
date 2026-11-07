@@ -296,9 +296,10 @@ void test_display_list() {
     CHECK(recipe_book_display(static_cast<int32_t>(i)) == &display);
     const GeneratedRecipe& recipe = *display.recipe;
     CHECK(static_cast<int>(recipe.book_category) <= static_cast<int>(BookCategory::Campfire));
-    if (recipe.kind == RecipeKind::SmithingTrim)
-      // A trim recipe has no result item: its result is the base the player
-      // supplies with the pattern's trim component (the demo display).
+    if (recipe.kind == RecipeKind::SmithingTrim ||
+        (recipe.kind == RecipeKind::Transmute && recipe.result_item == kAirItemId))
+      // Trim and 26.3's resultless transmute recipes derive the result from the
+      // player's input; they have no static result stack to check.
       CHECK(recipe.result_item == kAirItemId);
     else
       CHECK(recipe.result_item != kAirItemId && recipe.result_count >= 1);
@@ -346,19 +347,19 @@ void test_display_list() {
     }
   }
   // Pinned to the table, so a generator change cannot quietly empty the book:
-  // 733 shaped, 323 shapeless, 33 transmute recipes (each expanding to one
-  // display per material count — 8 apiece in 26.2), 73 + 25 + 9 + 9 cooking,
-  // 319 stonecutting, 12 smithing transforms and 18 smithing trims. The 31
-  // code-driven specials have no display in vanilla either.
-  CHECK(shaped == 733);
-  CHECK(shapeless == 323);
+  // 827 shaped, 375 shapeless, 33 transmute recipes (each expanding to one
+  // display per material count), 73 + 25 + 9 + 9 cooking, 351 stonecutting,
+  // 12 smithing transforms and 18 smithing trims. The 31 code-driven specials
+  // have no display in vanilla either.
+  CHECK(shaped == 827);
+  CHECK(shapeless == 375);
   CHECK(transmute == 264);
   CHECK(furnace == 116);
-  CHECK(stonecutter == 319);
+  CHECK(stonecutter == 351);
   CHECK(smithing == 12);
   CHECK(smithing_trim == 18);
-  CHECK(all.size() == 1785);
-  CHECK(kRecipeCount == 1585);
+  CHECK(all.size() == 1963);
+  CHECK(kRecipeCount == 1763);
 
   // A transmute recipe gets exactly one display per legal material count.
   for (uint32_t i = 0; i < kRecipeCount; ++i) {
@@ -622,14 +623,14 @@ void test_recipe_book_add() {
   }
 
   // The categories have to land in the tabs the crafting book lists, or the
-  // client drops the entries without a word: 733 + 323 + 264 crafting, 116
-  // furnace, 25 blasting, 9 smoker, 319 stonecutter, 30 smithing, 9 campfire.
-  CHECK(per_category[0] + per_category[1] + per_category[2] + per_category[3] == 1320);
+  // client drops the entries without a word: 827 + 375 + 264 crafting, 116
+  // furnace, 25 blasting, 9 smoker, 351 stonecutter, 30 smithing, 9 campfire.
+  CHECK(per_category[0] + per_category[1] + per_category[2] + per_category[3] == 1466);
   // Furnace tabs are smelting only: each cooking family has its own tab.
   CHECK(per_category[4] + per_category[5] + per_category[6] == 73);
   CHECK(per_category[7] + per_category[8] == 25);
   CHECK(per_category[9] == 9);
-  CHECK(per_category[10] == 319);
+  CHECK(per_category[10] == 351);
   CHECK(per_category[11] == 30); // 12 transforms + 18 trims
   CHECK(per_category[12] == 9);
 

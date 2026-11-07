@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Clientbound packet ids for protocol 776 (Minecraft 26.2), the canonical
+// Clientbound packet ids for protocol 777 (Minecraft 26.3), the canonical
 // version, derived from the generated tables in
 // protocol/packet_ids.generated.h (docs/PHASE1.md, T0 packet-table dispatch).
 //
@@ -261,27 +261,27 @@ constexpr uint8_t kRespawnKeepAllData = 3;
 // reserved id 0; no server-opened container ever reuses it).
 constexpr int kPlayerContainerId = 0;
 
-// Index of minecraft:player in the 776 minecraft:entity_type registry (the
-// Add Entity type varint). Observed on the wire from a real vanilla 26.2
-// server spawning a player. Client-baked registry, so it is not part of the
-// synchronized config registries.
-constexpr uint32_t kPlayerEntityTypeId = 156;
+// Index of minecraft:player in the 777 minecraft:entity_type registry (the
+// Add Entity type varint). From the 26.3 server's own registries report.
+// Client-baked registry, so it is not part of the synchronized config
+// registries.
+constexpr uint32_t kPlayerEntityTypeId = 159;
 
 // Index of minecraft:item in the same registry (the Add Entity type varint
-// for a dropped item stack). From the 26.2 server's registries report.
-constexpr uint32_t kItemEntityTypeId = 71;
+// for a dropped item stack). From the 26.3 server's registries report.
+constexpr uint32_t kItemEntityTypeId = 72;
 
 // Index of minecraft:experience_orb in the same registry (milestone E's XP
-// orbs). Also from the 26.2 registries report, which agrees with the observed
-// wire ids for item (71) and player (156).
-constexpr uint32_t kExperienceOrbEntityTypeId = 49;
+// orbs). Also from the 26.3 registries report, which agrees with the observed
+// wire ids for item (72) and player (159).
+constexpr uint32_t kExperienceOrbEntityTypeId = 50;
 
 // Index of minecraft:area_effect_cloud, minecraft:splash_potion and
 // minecraft:lingering_potion in the same registry (the throwable potions and the
 // cloud a lingering one leaves). Same source as the three above.
 constexpr uint32_t kAreaEffectCloudEntityTypeId = 3;
-constexpr uint32_t kSplashPotionEntityTypeId = 105;
-constexpr uint32_t kLingeringPotionEntityTypeId = 106;
+constexpr uint32_t kSplashPotionEntityTypeId = 108;
+constexpr uint32_t kLingeringPotionEntityTypeId = 109;
 
 // The projectiles of Phase 4 milestone H in the same registry: the arrow a bow
 // fires, the spectral arrow (its own type, identical in flight here), and the
@@ -291,24 +291,24 @@ constexpr uint32_t kLingeringPotionEntityTypeId = 106;
 // 105, lingering 106, area_effect_cloud 3 and experience_orb 49 are all pinned
 // elsewhere in this file and all match it exactly).
 constexpr uint32_t kArrowEntityTypeId = 6;
-constexpr uint32_t kSpectralArrowEntityTypeId = 123;
-constexpr uint32_t kSnowballEntityTypeId = 120;
-constexpr uint32_t kEggEntityTypeId = 39;
-constexpr uint32_t kEnderPearlEntityTypeId = 44;
+constexpr uint32_t kSpectralArrowEntityTypeId = 126;
+constexpr uint32_t kSnowballEntityTypeId = 123;
+constexpr uint32_t kEggEntityTypeId = 40;
+constexpr uint32_t kEnderPearlEntityTypeId = 45;
 // `minecraft:wither_skull`, the entity the wither's volley spawns. The generated
-// entity-type order puts it between the wither (146) and the wolf (149).
-constexpr uint32_t kWitherSkullEntityTypeId = 148;
+// entity-type order puts it between the wither (149) and the wolf (152).
+constexpr uint32_t kWitherSkullEntityTypeId = 151;
 // `minecraft:end_crystal`, the entity a dragon's healing beam comes from. The
-// 26.2 `EntityTypes` registration order gives 45, and the same parse reproduces
-// the dragon 43, wither skull 148, item 71, arrow 6 and player 156 pinned here.
-constexpr uint32_t kEndCrystalEntityTypeId = 45;
+// 26.3 `EntityTypes` registration order gives 46, and the same report produces
+// the dragon 44, wither skull 151, item 72, arrow 6 and player 159 pinned here.
+constexpr uint32_t kEndCrystalEntityTypeId = 46;
 
 // Index of minecraft:tnt in the same registry (the entity a primed TNT block
 // becomes). Cross-checked rather than quoted: the tail of the registry is
 // alphabetical from `tnt` to `zombified_piglin`, and that run holds exactly 18
 // entries before `zombie` — which this server pins at 151 above — so
-// `tnt = 151 - 18 = 133` for any 26.x registry that does not add an entity
+// `tnt = 154 - 18 = 136` for any 26.x registry that does not add an entity
 // whose name sorts between them.
-constexpr uint32_t kPrimedTntEntityTypeId = 133;
+constexpr uint32_t kPrimedTntEntityTypeId = 136;
 
 } // namespace mc::protocol

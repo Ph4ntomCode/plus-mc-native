@@ -211,10 +211,10 @@ def main() -> int:
         deadline = time.time() + 20
         while time.time() < deadline and len(seen["chunks"]) < (2 * VIEW_DISTANCE + 1) ** 2:
             pid, body = a.read_pkt()
-            if pid == 0x2D:
+            if pid == 0x2E:
                 x, z = struct.unpack(">ii", body[:8])
                 seen["chunks"][(x, z)] = body
-            elif pid == 0x2C:
+            elif pid == 0x2D:
                 JT.unpack_keepalive(a, body)
         # The spawn point is the world's own (8.5, 100, 8.5) -> chunk (0,0); walk
         # the player to the middle of the authored region so the batch that
@@ -224,10 +224,10 @@ def main() -> int:
         authored = {(x, z) for x in range(CHUNKS) for z in range(CHUNKS)}
         while time.time() < deadline and not authored.issubset(seen["chunks"]):
             pid, body = a.read_pkt()
-            if pid == 0x2D:
+            if pid == 0x2E:
                 x, z = struct.unpack(">ii", body[:8])
                 seen["chunks"][(x, z)] = body
-            elif pid == 0x2C:
+            elif pid == 0x2D:
                 JT.unpack_keepalive(a, body)
         missing = sorted(authored - set(seen["chunks"]))
         assert not missing, f"authored chunks never arrived: {missing}"

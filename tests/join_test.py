@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Full-join integration test for +MC (protocol 776 / 26.2, offline mode).
+"""Full-join integration test for +MC (protocol 777 / 26.3, offline mode).
 
 Acts as a raw Minecraft client and asserts:
   1. login: Set Compression + Login Success, ack -> configuration
@@ -10,17 +10,17 @@ Acts as a raw Minecraft client and asserts:
      Finished(9) arrive and parse
   5. keep-alives flow and are acked; idle players are not dropped
   6. two players: each sees the other in the tab list (Player Info Update
-     0x46) and spawned in-world (Spawn Entity 0x01, player type 156); the
+     0x47) and spawned in-world (Spawn Entity 0x01, player type 159); the
      joining player also gets its own tab entry
   7. two players: A's chat message is echoed to B (and A) as system chat
-  8. movement relay: A's rel move (0x35), look (0x38), move+look (0x36) and
+  8. movement relay: A's rel move (0x36), look (0x39), move+look (0x37) and
      big-jump teleport (0x23) are received by B with correct deltas/angles;
      interest management then drops A's entity when it leaves the 48-block
      tracking range and pairs it again on re-entry, and a walk that crosses
      the boundary twice sends exactly one Remove Entities and one pairing
      burst per crossing, with nothing relayed while out of range
   9. leave: the remaining player receives Remove Entities (0x4d) + Player Info
-     Remove (0x45) for the departed player
+     Remove (0x46) for the departed player
   10. SIGTERM -> clean exit 0
 
 Keep-alive timing is scaled down via PLUSMC_KEEPALIVE_MS/TIMEOUT_MS so the
@@ -44,7 +44,7 @@ from nbt_component import chat_text  # noqa: E402  (text components are network 
 
 BIN = pathlib.Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else None
 HOST = "127.0.0.1"
-PROTO = 776
+PROTO = 777
 PLAYER_A = "PlayerA"
 PLAYER_B = "PlayerB"
 
@@ -98,9 +98,9 @@ def offline_uuid(name: str) -> bytes:
 
 
 def decode_player_info_add_entries(body: bytes):
-    """Decodes a Player Info Update (0x46) body into per-player dicts.
+    """Decodes a Player Info Update (0x47) body into per-player dicts.
 
-    Handles the 776 shape: u8 actions bitmask, prefixed array of players, each
+    Handles the 777 shape: u8 actions bitmask, prefixed array of players, each
     with per-action payloads in mask order (0x01 add player, 0x02 init chat,
     0x04 game mode, 0x08 listed, 0x10 latency, 0x20 display name, 0x40
     priority, 0x80 hat). Requires the body to be consumed exactly, so a
@@ -150,7 +150,7 @@ def decode_player_info_add_entries(body: bytes):
 
 
 def decode_player_info_add(body: bytes):
-    """Returns the names in a Player Info Update (0x46) body."""
+    """Returns the names in a Player Info Update (0x47) body."""
     return [e["name"] for e in decode_player_info_add_entries(body)]
 
 
@@ -164,7 +164,7 @@ def decode_spawn_entity(body: bytes):
 
 
 def decode_entity_data(body: bytes):
-    """Decodes Set Entity Data (0x63) into (entity id, {index: (serializer, value)}).
+    """Decodes Set Entity Data (0x65) into (entity id, {index: (serializer, value)}).
 
     Layout is [varint eid] then repeated [u8 index][varint serializer][value]
     terminated by 0xFF. The BYTE serializer (id 0) is what this server derives
@@ -207,21 +207,21 @@ def decode_entity_data(body: bytes):
 
 
 def decode_rel_move(body: bytes):
-    """Rel Entity Move (0x35): eid + 3 x i16 deltas (1/4096 block) + ground."""
+    """Rel Entity Move (0x36): eid + 3 x i16 deltas (1/4096 block) + ground."""
     eid, i = rd_varint(body, 0)
     dx, dy, dz = struct.unpack(">hhh", body[i:i + 6])
     return eid, dx, dy, dz, body[i + 6]
 
 
 def decode_move_look(body: bytes):
-    """Entity Move & Look (0x36): eid + deltas + yaw/pitch bytes + ground."""
+    """Entity Move & Look (0x37): eid + deltas + yaw/pitch bytes + ground."""
     eid, i = rd_varint(body, 0)
     dx, dy, dz = struct.unpack(">hhh", body[i:i + 6])
     return eid, dx, dy, dz, body[i + 6], body[i + 7], body[i + 8]
 
 
 def decode_entity_look(body: bytes):
-    """Entity Look (0x38): eid + yaw/pitch bytes + ground."""
+    """Entity Look (0x39): eid + yaw/pitch bytes + ground."""
     eid, i = rd_varint(body, 0)
     return eid, body[i], body[i + 1], body[i + 2]
 
@@ -234,7 +234,7 @@ def decode_teleport(body: bytes):
 
 
 def decode_remove_entities(body: bytes):
-    """Remove Entities (0x4d): varint count, then that many entity ids."""
+    """Remove Entities (0x4e): varint count, then that many entity ids."""
     count, i = rd_varint(body, 0)
     ids = []
     for _ in range(count):
@@ -247,7 +247,7 @@ def scan_for(client: "Client", label: str, pred):
     """Reads packets until `pred(pid, body)` is true (acking keep-alives)."""
     for _ in range(200):
         pid, body = client.read_pkt()
-        if pid == 0x2C:
+        if pid == 0x2D:
             unpack_keepalive(client, body)
             continue
         if pred(pid, body):
@@ -402,7 +402,7 @@ class Client:
                 assert i == len(body), (
                     f"brand payload has {len(body) - i} trailing byte(s) "
                     f"{body[i:].hex()} (not a writeUtf string?)")
-            elif pid == 0x0C:
+            elif pid == 0x0D:
                 # ClientboundUpdateEnabledFeatures: [varint count][Identifier...]
                 nfeat, i = rd_varint(body)
                 feats = []
@@ -413,7 +413,7 @@ class Client:
                 assert i == len(body), (
                     f"feature flags: {len(body) - i} trailing byte(s)")
                 flags["flags"] = True
-            elif pid == 0x0E:  # known packs (clientbound) -> echo back
+            elif pid == 0x0F:  # known packs (clientbound) -> echo back
                 npacks, i = rd_varint(body)
                 packs = []
                 for _ in range(npacks):
@@ -432,7 +432,7 @@ class Client:
                 flags["packs"] = True
             elif pid == 0x07:
                 flags["registry"] += 1
-            elif pid == 0x0D:
+            elif pid == 0x0E:
                 flags["tags"] = len(body) > 100
             elif pid == 0x03:  # Finish Configuration
                 self.send_pkt(0x03)  # acknowledge
@@ -440,10 +440,10 @@ class Client:
             else:
                 raise AssertionError(f"unexpected config packet 0x{pid:02x}")
 
-        # --- play: consume until Join Game (0x31) ---
+        # --- play: consume until Join Game (0x32) ---
         while True:
             pid, body = self.read_pkt()
-            if pid == 0x31:
+            if pid == 0x32:
                 self.entity_id = decode_login_body(body)["entity_id"]
                 # Join Game is the last of the join's own sequential reads; the
                 # play stream from here belongs to the reader thread.
@@ -466,7 +466,7 @@ def wait_for_listen_line(proc, deadline):
 
 
 def unpack_keepalive(client: "Client", body: bytes):
-    """Acks a clientbound keep-alive (0x2c): echo the payload back (0x1c)."""
+    """Acks a clientbound keep-alive (0x2d): echo the payload back (0x1c)."""
     assert len(body) >= 8
     client.send_pkt(0x1C, body[:8])
 
@@ -482,11 +482,11 @@ def settle_play(client: "Client", label: str, want_ka: bool):
             "other_data": []}
 
     def note(pid: int, body: bytes):
-        if pid == 0x46:
+        if pid == 0x47:
             seen["info"].extend(decode_player_info_add(body))
         elif pid == 0x01:
             seen["spawns"].append(decode_spawn_entity(body))
-        elif pid == 0x63:
+        elif pid == 0x65:
             eid, data = decode_entity_data(body)
             if eid == client.entity_id:
                 seen["self_data"] = data
@@ -499,7 +499,7 @@ def settle_play(client: "Client", label: str, want_ka: bool):
             assert not seen["batch_start"], "duplicate Chunk Batch Start"
             assert body == b"", "batch start must be empty"
             seen["batch_start"] = True
-        elif pid == 0x2D:
+        elif pid == 0x2E:
             chunk = assert_lit_void_chunk(body)
             assert -1 <= chunk["x"] <= 1 and -1 <= chunk["z"] <= 1, (chunk["x"], chunk["z"])
             seen["chunk_coords"].add((chunk["x"], chunk["z"]))
@@ -508,7 +508,7 @@ def settle_play(client: "Client", label: str, want_ka: bool):
             n, _ = rd_varint(body)
             seen["batch_size"] = n
             break
-        elif pid == 0x2C:
+        elif pid == 0x2D:
             unpack_keepalive(client, body)
             seen["ka"] += 1
         note(pid, body)  # anything else (abilities, spawn position, ...) ignored
@@ -532,11 +532,11 @@ def settle_play(client: "Client", label: str, want_ka: bool):
         # A keep-alive is due ~1.2s after join; wait for one and ack it.
         for _ in range(60):
             pid, body = client.read_pkt()
-            if pid == 0x2C:
+            if pid == 0x2D:
                 unpack_keepalive(client, body)
                 seen["ka"] += 1
                 break
-            if pid == 0x0B or pid == 0x0C or pid == 0x2D:
+            if pid == 0x0B or pid == 0x0C or pid == 0x2E:
                 raise AssertionError(f"{label}: unexpected late chunk packet")
             note(pid, body)
         assert seen["ka"] >= 1, f"{label}: no keep-alive observed"
@@ -558,7 +558,7 @@ LIT_VOID_BODY = UNLIT_VOID_BODY - 6 + 28 + (1 + SKY_SECTION_SLOTS * (2 + LIGHT_A
 
 
 def decode_chunk_light(body: bytes) -> dict:
-    """The light half of a clientbound level_chunk_with_light (0x2d) body.
+    """The light half of a clientbound level_chunk_with_light (0x2e) body.
 
     Walks every field up to the light data — x, z, the heightmaps, the section
     blob, the block entities — then decodes what follows: the four masks (each a
@@ -776,9 +776,9 @@ def main() -> None:
         word = None
         for _ in range(40):
             pid, body = a.read_pkt()
-            if pid == 0x2C:
+            if pid == 0x2D:
                 unpack_keepalive(a, body)
-            elif pid == 0x63:
+            elif pid == 0x65:
                 eid, data = decode_entity_data(body)
                 if eid == a_eid and 17 in data:
                     word = data[17]
@@ -798,7 +798,7 @@ def main() -> None:
         assert sorted(b_seen["info"]) == [PLAYER_A, PLAYER_B], b_seen["info"]
         assert len(b_seen["spawns"]) == 1, b_seen["spawns"]
         s_eid, s_uuid, s_type = b_seen["spawns"][0]
-        assert s_type == 156, f"spawn type must be player (156), got {s_type}"
+        assert s_type == 159, f"spawn type must be player (159), got {s_type}"
         # The existing player's synched data must follow its spawn, or A renders
         # for B with no cape and no outer skin layer — and it carries A's health
         # *and absorption* words, which is how a newcomer learns a bar and the
@@ -820,18 +820,18 @@ def main() -> None:
         a_got = {"info": [], "spawns": []}
         for _ in range(80):
             pid, abody = a.read_pkt()
-            if pid == 0x46:
+            if pid == 0x47:
                 a_got["info"].extend(decode_player_info_add(abody))
             elif pid == 0x01:
                 a_got["spawns"].append(decode_spawn_entity(abody))
-            elif pid == 0x2C:
+            elif pid == 0x2D:
                 unpack_keepalive(a, abody)
             if PLAYER_B in a_got["info"] and a_got["spawns"]:
                 break
         assert PLAYER_B in a_got["info"], f"A missing B in tab: {a_got}"
         assert len(a_got["spawns"]) == 1, a_got["spawns"]
         s_eid, s_uuid, s_type = a_got["spawns"][0]
-        assert s_type == 156 and s_eid == b_eid and s_uuid == offline_uuid(PLAYER_B), \
+        assert s_type == 159 and s_eid == b_eid and s_uuid == offline_uuid(PLAYER_B), \
             (s_eid, b_eid, s_uuid)
         print("presence: A sees B in tab + spawned")
 
@@ -844,12 +844,12 @@ def main() -> None:
         def expect_chat(client: Client, label: str):
             for _ in range(60):
                 pid, cbody = client.read_pkt()
-                if pid == 0x79:
+                if pid == 0x7C:
                     text = chat_text(cbody)
                     if "<" + PLAYER_A + ">" in text and msg in text:
                         print(f"{label}: chat echo OK")
                         return
-                elif pid == 0x2C:
+                elif pid == 0x2D:
                     unpack_keepalive(client, cbody)
             raise AssertionError(f"{label}: chat echo not received")
 
@@ -881,7 +881,7 @@ def main() -> None:
         # again: another +0.5/+0.5 blocks is deltas 0.5 * 4096 = 2048.
         mv = struct.pack(">ddd", 9.0, 100.0, 9.0) + b"\x01"
         a.send_pkt(0x1E, mv)
-        pid, body = scan_for(b, "B sees A's small move", lambda p, b: p == 0x35)
+        pid, body = scan_for(b, "B sees A's small move", lambda p, b: p == 0x36)
         eid, dx, dy, dz, ground = decode_rel_move(body)
         assert (eid, dx, dy, dz, ground) == (a_eid, 2048, 0, 2048, 1), \
             f"rel move wrong: {(eid, dx, dy, dz, ground)}"
@@ -889,7 +889,7 @@ def main() -> None:
 
         # Rotation only (0x20, look): yaw 90 -> angle byte 64 (0x40).
         a.send_pkt(0x20, struct.pack(">ff", 90.0, 0.0) + b"\x01")
-        pid, body = scan_for(b, "B sees A's look", lambda p, b: p == 0x38)
+        pid, body = scan_for(b, "B sees A's look", lambda p, b: p == 0x39)
         eid, yaw, pitch, ground = decode_entity_look(body)
         assert (eid, yaw, pitch, ground) == (a_eid, 64, 0, 1), \
             f"look wrong: {(eid, yaw, pitch, ground)}"
@@ -899,7 +899,7 @@ def main() -> None:
         # (angle byte 128): Entity Move & Look (0x36).
         mv = struct.pack(">ddd", 10.5, 100.0, 9.5) + struct.pack(">ff", 180.0, 0.0) + b"\x01"
         a.send_pkt(0x1F, mv)
-        pid, body = scan_for(b, "B sees A's move+look", lambda p, b: p == 0x36)
+        pid, body = scan_for(b, "B sees A's move+look", lambda p, b: p == 0x37)
         eid, dx, dy, dz, yaw, pitch, ground = decode_move_look(body)
         assert (eid, dx, dy, dz, yaw, pitch, ground) == (a_eid, 6144, 0, 2048, 128, 0, 1), \
             f"move+look wrong: {(eid, dx, dy, dz, yaw, pitch, ground)}"
@@ -924,7 +924,7 @@ def main() -> None:
         # so this is the in-world entity, not the player.
         mv = struct.pack(">ddd", 5000.0, 100.0, 5000.0) + b"\x01"
         a.send_pkt(0x1E, mv)
-        pid, body = scan_for(b, "B sees A despawn", lambda p, b: p == 0x4D)
+        pid, body = scan_for(b, "B sees A despawn", lambda p, b: p == 0x4E)
         removed = decode_remove_entities(body)
         assert a_eid in removed, f"despawn was for {removed}, not A ({a_eid})"
         print("interest management: A leaves B's range -> Remove Entities")
@@ -941,27 +941,27 @@ def main() -> None:
                 pid, nbody = b.read_pkt(max(0.05, deadline - time.time()))
             except socket.timeout:
                 break
-            if pid == 0x2C:
+            if pid == 0x2D:
                 unpack_keepalive(b, nbody)
-            elif pid in (0x01, 0x23, 0x35, 0x36, 0x38, 0x4D, 0x63):
+            elif pid in (0x01, 0x23, 0x36, 0x37, 0x39, 0x4E, 0x65):
                 unexpected.append(pid)
         assert not unexpected, f"B got entity packets for an untracked A: {unexpected}"
         print("interest management: no relay while A is 5000 blocks away")
 
         # A comes back inside the range: B is sent the pairing burst again — a
-        # fresh Spawn Entity (0x01) and the synched data (0x63) — and the move
+        # fresh Spawn Entity (0x01) and the synched data (0x65) — and the move
         # that follows is relayed against the fresh entity.
         a.send_pkt(0x1E, struct.pack(">ddd", 8.0, 100.0, 8.0) + b"\x01")
         pid, body = scan_for(b, "B sees A respawn", lambda p, b: p == 0x01)
         eid, uuid, typ = decode_spawn_entity(body)
-        assert (eid, uuid, typ) == (a_eid, offline_uuid(PLAYER_A), 156), (eid, uuid, typ)
-        pid, body = scan_for(b, "B sees A's synched data again", lambda p, b: p == 0x63)
+        assert (eid, uuid, typ) == (a_eid, offline_uuid(PLAYER_A), 159), (eid, uuid, typ)
+        pid, body = scan_for(b, "B sees A's synched data again", lambda p, b: p == 0x65)
         eid, _ = decode_entity_data(body)
         assert eid == a_eid, eid
         print("interest management: A re-enters -> fresh Spawn Entity + synched data")
 
         a.send_pkt(0x1E, struct.pack(">ddd", 8.5, 100.0, 8.5) + b"\x01")
-        pid, body = scan_for(b, "B sees A move again", lambda p, b: p == 0x35)
+        pid, body = scan_for(b, "B sees A move again", lambda p, b: p == 0x36)
         eid, dx, dy, dz, ground = decode_rel_move(body)
         assert (eid, dx, dy, dz) == (a_eid, 2048, 0, 2048), (eid, dx, dy, dz)
         print("interest management: the relay resumes inside the range")
@@ -1002,25 +1002,25 @@ def main() -> None:
                 pid, nbody = b.read_pkt(max(0.05, deadline - time.time()))
             except socket.timeout:
                 break
-            if pid == 0x2C:
+            if pid == 0x2D:
                 unpack_keepalive(b, nbody)
                 continue
-            if pid in (0x01, 0x4D, 0x63, 0x23, 0x35, 0x36, 0x38):
+            if pid in (0x01, 0x4E, 0x65, 0x23, 0x36, 0x37, 0x39):
                 seen.append(pid)
-        events = [p for p in seen if p in (0x01, 0x4D)]
-        assert events == [0x4D, 0x01, 0x4D, 0x01], \
+        events = [p for p in seen if p in (0x01, 0x4E)]
+        assert events == [0x4E, 0x01, 0x4E, 0x01], \
             (f"two crossings must be remove/spawn twice, got "
              f"{[hex(p) for p in events]} (all entity packets: {[hex(p) for p in seen]})")
-        assert seen.count(0x63) == 2, \
+        assert seen.count(0x65) == 2, \
             f"one synched-data push per re-entry: {[hex(p) for p in seen]}"
         # Nothing about A's entity while A is out of range: no movement packet may
         # sit between an exit and the next re-entry.
         for i, pid in enumerate(seen):
-            if pid != 0x4D:
+            if pid != 0x4E:
                 continue
             rest = seen[i + 1:]
             after = rest[:rest.index(0x01)] if 0x01 in rest else rest
-            assert not [p for p in after if p in (0x23, 0x35, 0x36, 0x38)], \
+            assert not [p for p in after if p in (0x23, 0x36, 0x37, 0x39)], \
                 (f"movement relayed while out of range: "
                  f"{[hex(p) for p in seen]}")
         print("interest management under churn: 2 exits -> 2 removes, 2 re-entries -> "
@@ -1033,43 +1033,43 @@ def main() -> None:
         # would take under the strict single-threshold rule is the very flap the
         # drop margin exists to remove.
         a.send_pkt(0x1E, struct.pack(">ddd", 54.5, 100.0, 8.5) + b"\x01")
-        pid, body = scan_for(b, "B sees A move after the churn", lambda p, b: p == 0x35)
+        pid, body = scan_for(b, "B sees A move after the churn", lambda p, b: p == 0x36)
         eid, dx, dy, dz, ground = decode_rel_move(body)
         assert (eid, dx, dy, dz) == (a_eid, 8192, 0, 0), (eid, dx, dy, dz)
         print("interest management under churn: the relay still carries rel moves")
 
-        # Ping request (0x26) is echoed as Pong (0x3e) with the same int32.
+        # Ping request (0x26) is echoed as Pong (0x3f) with the same int32.
         # After the big jump above we have a whole chunk-stream burst queued
         # behind the teleport — drain it before demanding the pong.
         a.send_pkt(0x26, struct.pack(">i", 0x11223344))
         pong = None
         for _ in range(400):
             pid, pbody = a.read_pkt()
-            if pid == 0x3E:
+            if pid == 0x3F:
                 pong = pbody
                 break
-            if pid == 0x2C:
+            if pid == 0x2D:
                 unpack_keepalive(a, pbody)
-            elif pid in (0x0C, 0x0B, 0x2D, 0x46, 0x01):
+            elif pid in (0x0C, 0x0B, 0x2E, 0x47, 0x01):
                 # chunk stream / presence — just drain
                 continue
         assert pong == struct.pack(">i", 0x11223344), f"pong mismatch: {pong!r}"
         print("ping/pong: OK")
 
-        # B leaves: A must be told to despawn B's entity (0x4d) and remove B
-        # from the tab list (0x45), mirroring vanilla's leave burst.
+        # B leaves: A must be told to despawn B's entity (0x4e) and remove B
+        # from the tab list (0x46), mirroring vanilla's leave burst.
         b.close()
         leave = {"despawn": None, "remove": None}
         for _ in range(80):
             pid, abody = a.read_pkt()
-            if pid == 0x4D:
+            if pid == 0x4E:
                 n, i = rd_varint(abody)
                 e, _ = rd_varint(abody, i)
                 leave["despawn"] = (n, e)
-            elif pid == 0x45:
+            elif pid == 0x46:
                 n, i = rd_varint(abody)
                 leave["remove"] = (n, abody[i:i + 16])
-            elif pid == 0x2C:
+            elif pid == 0x2D:
                 unpack_keepalive(a, abody)
             if leave["despawn"] and leave["remove"]:
                 break

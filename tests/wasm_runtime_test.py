@@ -3,17 +3,19 @@
 """The +MC WASM runtime (Phase 8, slice 2).
 
 `plusmc-wasm run` executes a hostable module's lifecycle exports under four
-budgets. This test assembles real core modules in Python — no toolchain, no
-checked-in binaries — and pins:
+budgets. This test assembles core modules in Python and also runs a
+compiler-produced Rust module that exercises tables, element segments, indirect
+calls and bulk memory. It pins:
 
   * a completed run: `log` reaches the host through module memory, and the
     lifecycle results, step count and JSON are reported;
   * host world and config calls round-tripping through the host interface;
   * the instruction, wall-clock, call-depth and memory budgets;
   * traps: out-of-bounds loads, division by zero and an invalid conversion;
-  * refusals: a non-zero load, a missing lifecycle export, tables, an
-    unsupported opcode, a WASI import the gate blocks, and a data segment
-    outside the initial memory;
+  * tables, element segments, indirect calls, bulk memory and saturating
+    conversions in the compiler-produced Rust path;
+  * refusals: a non-zero load, a missing lifecycle export, a WASI import the
+    gate blocks, and a data segment outside the initial memory;
   * CLI usage errors and `--json` determinism.
 
 Run: wasm_runtime_test.py /path/to/plusmc-wasm
@@ -324,19 +326,18 @@ def main():
         assert "does not export pmc_wasm_enable" in missing_run.stdout, missing_run.stdout
         print("PASS lifecycle refusals")
 
-        # 10. Features outside the MVP subset are refused before execution.
-        # A well-formed table section (one funcref table, min 1) is refused
-        # because the pinned surface has no tables, not because it is malformed.
+        # 10. A table section is accepted even when the lifecycle does not use
+        # it, and a saturating conversion (0xfc 0) never traps on a fraction.
         table = write("table.wasm", lifecycle(I32(0) + END, tables=b"\x01\x70\x00\x01"))
-        table_run = run(cli, ["run", table], expect=1)
-        assert "tables" in table_run.stdout, table_run.stdout
+        table_run = run(cli, ["run", table])
+        assert "status: completed" in table_run.stdout, table_run.stdout
 
-        unsupported = write(
-            "unsupported.wasm",
-            lifecycle(b"\xfc\x00" + I32(0) + END),
+        saturating = write(
+            "saturating.wasm",
+            lifecycle(b"\x43\x00\x00\xc0\x3f" + b"\xfc\x00" + DROP + I32(0) + END),
         )
-        unsupported_run = run(cli, ["run", unsupported], expect=1)
-        assert "unsupported opcode 0xfc" in unsupported_run.stdout, unsupported_run.stdout
+        saturating_run = run(cli, ["run", saturating])
+        assert "status: completed" in saturating_run.stdout, saturating_run.stdout
 
         wasi = write(
             "wasi.wasm",
@@ -358,7 +359,22 @@ def main():
         assert "data segment" in data_run.stdout, data_run.stdout
         print("PASS feature refusals")
 
-        # 11. The CLI's usage rules.
+        # 11. A compiler-produced Rust module: its table, element segment and
+        # indirect calls execute, and its memory.copy/memory.fill bulk opcodes
+        # produce the formatted host messages.
+        rust_module = Path(__file__).resolve().parent / "fixtures" / "wasm" / "rust_lifecycle.wasm"
+        rust_run = run(cli, ["run", rust_module, "--json"])
+        rust = json.loads(rust_run.stdout)
+        assert rust["status"] == "completed", rust
+        assert rust["log"] == [
+            "log: rust load 2 2016",
+            "log: rust enable",
+            "log: rust disable",
+        ], rust
+        assert rust["steps"] > 500, rust
+        print("PASS compiler-produced Rust tables, indirect calls and bulk memory")
+
+        # 12. The CLI's usage rules.
         assert run(cli, [], expect=2).returncode == 2
         assert run(cli, ["run"], expect=2).returncode == 2
         assert "unknown option" in run(cli, ["run", hello, "--nope"], expect=2).stderr

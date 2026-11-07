@@ -53,20 +53,20 @@ from nbt_component import chat_text  # noqa: E402
 import wire_client
 from wire_client import make_frame, read_packet
 
-PROTO = 776
+PROTO = 777
 HOST = "127.0.0.1"
 
 # minecraft:entity_type protocol ids (src/protocol/ids.h).
 ET_ARROW = 6
-ET_EGG = 39
-ET_ENDER_PEARL = 44
-ET_SNOWBALL = 120
-ET_SPECTRAL_ARROW = 123
-ET_ZOMBIE = 151
+ET_EGG = 40
+ET_ENDER_PEARL = 45
+ET_SNOWBALL = 123
+ET_SPECTRAL_ARROW = 126
+ET_ZOMBIE = 154
 
 # Item ids (src/world/item_registry.h).
-ITEMS_BY_NAME = {"bow": 922, "arrow": 923, "snowball": 1044, "egg": 1060,
-                 "ender_pearl": 1144, "spectral_arrow": 1322}
+ITEMS_BY_NAME = {"bow": 1008, "arrow": 1009, "snowball": 1132, "egg": 1148,
+                 "ender_pearl": 1265, "spectral_arrow": 1443}
 
 # Clientbound packet ids.
 CB_SPAWN_ENTITY = 0x01
@@ -74,15 +74,15 @@ CB_CONTAINER_SET_CONTENT = 0x12
 CB_CONTAINER_SET_SLOT = 0x14
 CB_DAMAGE_EVENT = 0x19
 CB_ENTITY_POSITION_SYNC = 0x23
-CB_HURT_ANIMATION = 0x2A
-CB_KEEP_ALIVE = 0x2C
-CB_REMOVE_ENTITIES = 0x4D
-CB_PLAYER_POSITION = 0x48
-CB_SET_ENTITY_DATA = 0x63
-CB_SET_HEALTH = 0x68
-CB_SYSTEM_CHAT = 0x79
-CB_UPDATE_ATTRIBUTES = 0x83
-CB_UPDATE_MOB_EFFECT = 0x84
+CB_HURT_ANIMATION = 0x2B
+CB_KEEP_ALIVE = 0x2D
+CB_REMOVE_ENTITIES = 0x4E
+CB_PLAYER_POSITION = 0x49
+CB_SET_ENTITY_DATA = 0x65
+CB_SET_HEALTH = 0x6A
+CB_SYSTEM_CHAT = 0x7C
+CB_UPDATE_ATTRIBUTES = 0x86
+CB_UPDATE_MOB_EFFECT = 0x87
 
 # Serverbound packet ids (src/protocol/packet_table.cpp). Note 0x24 is
 # `pick_item_from_block` and 0x29 is the packet whose class is
@@ -95,8 +95,8 @@ SB_KEEP_ALIVE = 0x1C
 SB_POSITION = 0x1E
 SB_FLYING = 0x21
 SB_PLAYER_ACTION = 0x29
-SB_SET_CARRIED_ITEM = 0x35
-SB_SET_CREATIVE_SLOT = 0x38
+SB_SET_CARRIED_ITEM = 0x36
+SB_SET_CREATIVE_SLOT = 0x39
 SB_USE_ITEM = 0x43
 
 # `ServerboundPlayerActionPacket.Action.RELEASE_USE_ITEM`.
@@ -520,8 +520,8 @@ class Bot:
                 raise AssertionError(f"unexpected login packet 0x{pid:02x}")
         while True:
             pid, body = self.recv()
-            if pid in (0x0E, 0x0F):  # select_known_packs / registry data
-                if pid == 0x0E:
+            if pid == 0x0F:  # select_known_packs (0x0e is update_tags in 26.3)
+                if pid == 0x0F:
                     npacks, i = rd_varint(body)
                     packs = []
                     for _ in range(npacks):
@@ -540,7 +540,7 @@ class Bot:
         while True:
             pid, body = self.recv()
             self.join_packets.append((pid, body))
-            if pid == 0x31:
+            if pid == 0x32:  # Join Game in 26.3 (0x31 in 26.2)
                 break
         for _ in range(400):
             pid, body = self.recv()

@@ -101,23 +101,23 @@ from nbt_component import chat_tree, rd_nbt_translate  # noqa: E402
 import wire_client  # noqa: E402
 from wire_client import make_frame, read_packet  # noqa: E402
 
-PROTO = 776
+PROTO = 777
 HOST = "127.0.0.1"
 
 # Clientbound packet ids (src/protocol/packet_ids.generated.h).
-CB_UPDATE_ADVANCEMENTS = 0x82
-CB_SELECT_ADVANCEMENTS_TAB = 0x55
-CB_SET_SCORE = 0x6E
-CB_SYSTEM_CHAT = 0x79
-CB_KEEP_ALIVE = 0x2C
+CB_UPDATE_ADVANCEMENTS = 0x85
+CB_SELECT_ADVANCEMENTS_TAB = 0x57
+CB_SET_SCORE = 0x70
+CB_SYSTEM_CHAT = 0x7C
+CB_KEEP_ALIVE = 0x2D
 
 # Serverbound packet ids. 0x32 is the dispatch table's `advancement_tab`
 # (26.2's own name for it is `seen_advancements`; tests/protocol_ids_test.cpp
 # pins the crosswalk).
 SB_CHAT_COMMAND = 0x07
 SB_CLIENT_COMMAND = 0x0C  # `client_command`; action 0 is "perform respawn"
-SB_SET_CARRIED_ITEM = 0x35
-SB_SEEN_ADVANCEMENTS = 0x32
+SB_SET_CARRIED_ITEM = 0x36
+SB_SEEN_ADVANCEMENTS = 0x33
 
 # The generated world the location, enter-block and effects phases run in, and
 # the vanilla dump the location phase's biomes are checked against
@@ -166,8 +166,8 @@ FRAME_CHALLENGE = 1
 
 # The icon items this test reads back (src/world/item_registry.h).
 ITEM_GRASS_BLOCK = 54
-ITEM_WOODEN_PICKAXE = 941
-ITEM_NETHERITE_HOE = 973
+ITEM_WOODEN_PICKAXE = 1027
+ITEM_NETHERITE_HOE = 1059
 
 CB_DISPLAY_BACKGROUND = 1
 CB_DISPLAY_TOAST = 2
@@ -378,7 +378,7 @@ class Bot:
                 raise AssertionError(f"unexpected login packet 0x{pid:02x}")
         while True:
             pid, body = self.recv()
-            if pid == 0x0E:
+            if pid == 0x0F:
                 npacks, i = rd_varint(body)
                 packs = []
                 for _ in range(npacks):
@@ -396,7 +396,7 @@ class Bot:
                 break
         while True:
             pid, _ = self.recv()
-            if pid == 0x31:
+            if pid == 0x32:
                 break
         for _ in range(400):
             pid, body = self.recv()
@@ -497,7 +497,9 @@ def named_adventure_biomes(data_root):
     named = set()
     for criterion in json.loads((pack[1] / "data" / "minecraft" / "advancement" / "adventure" /
                                 "adventuring_time.json").read_text())["criteria"].values():
-        for entry in criterion["conditions"]["player"]:
+        player = criterion["conditions"]["player"]
+        entries = player if isinstance(player, list) else [player]
+        for entry in entries:
             biomes = entry["predicate"]["minecraft:location"]["biomes"]
             named.update([biomes] if isinstance(biomes, str) else biomes)
     return named

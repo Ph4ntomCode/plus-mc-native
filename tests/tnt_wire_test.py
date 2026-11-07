@@ -80,16 +80,16 @@ import math, os, re, shutil, socket, struct, subprocess, sys, tempfile, threadin
 import wire_client
 from wire_client import make_frame, read_packet
 
-PROTO = 776
+PROTO = 777
 HOST = "127.0.0.1"
 
 # Item ids (src/world/item_registry.h).
-ITEM_TNT = 774
-ITEM_FLINT_AND_STEEL = 919
+ITEM_TNT = 853
+ITEM_FLINT_AND_STEEL = 1005
 
 # Entity type ids (src/protocol/ids.h).
-TYPE_ITEM = 71
-TYPE_PRIMED_TNT = 133
+TYPE_ITEM = 72
+TYPE_PRIMED_TNT = 136
 
 # Damage types (src/world/damage_table.h, in wire order).
 DMG_PLAYER_EXPLOSION = 35
@@ -102,22 +102,22 @@ CB_SPAWN_ENTITY = 0x01
 CB_BLOCK_CHANGED_ACK = 0x04
 CB_BLOCK_UPDATE = 0x08
 CB_DAMAGE_EVENT = 0x19
-CB_KEEP_ALIVE = 0x2C
-CB_REMOVE_ENTITIES = 0x4D
-CB_SET_ENTITY_DATA = 0x63
-CB_SET_ENTITY_MOTION = 0x65
+CB_KEEP_ALIVE = 0x2D
+CB_REMOVE_ENTITIES = 0x4E
+CB_SET_ENTITY_DATA = 0x65
+CB_SET_ENTITY_MOTION = 0x67
 CB_ENTITY_POSITION_SYNC = 0x23
 CB_EXPLODE = 0x24
-CB_SET_HEALTH = 0x68
-CB_PLAYER_POSITION = 0x48
-CB_PLAYER_COMBAT_KILL = 0x44
+CB_SET_HEALTH = 0x6A
+CB_PLAYER_POSITION = 0x49
+CB_PLAYER_COMBAT_KILL = 0x45
 
 # Serverbound packet ids.
 SB_CHAT_COMMAND = 0x07
 SB_FLYING = 0x21
 SB_POSITION = 0x1E
-SB_SET_CARRIED_ITEM = 0x35
-SB_SET_CREATIVE_SLOT = 0x38
+SB_SET_CARRIED_ITEM = 0x36
+SB_SET_CREATIVE_SLOT = 0x39
 SB_USE_ITEM_ON = 0x42
 SB_KEEP_ALIVE = 0x1C
 
@@ -475,7 +475,7 @@ class Bot:
                 raise AssertionError(f"unexpected login packet 0x{pid:02x}")
         while True:
             pid, body = self.recv()
-            if pid == 0x0E:
+            if pid == 0x0F:
                 npacks, i = rd_varint(body)
                 packs = []
                 for _ in range(npacks):
@@ -493,7 +493,7 @@ class Bot:
                 break
         while True:
             pid, _ = self.recv()
-            if pid == 0x31:
+            if pid == 0x32:
                 break
         for _ in range(400):
             pid, body = self.recv()
@@ -808,7 +808,7 @@ def main():
         bot.start_reader()
         join_packets += drain(bot, 1.0)
         session = Session(bot)
-        attrs = [b for p, b in join_packets if p == 0x83]  # update_attributes
+        attrs = [b for p, b in join_packets if p == 0x86]  # update_attributes
         assert attrs, "the join must push the attribute set (which carries the entity id)"
         bot.entity_id, _ = rd_varint(attrs[-1], 0)
 

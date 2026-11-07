@@ -115,7 +115,7 @@ from nbt_component import chat_text  # noqa: E402
 from wire_client import make_frame, read_packet  # noqa: E402
 
 HOST = "127.0.0.1"
-PROTO = 776
+PROTO = 777
 STEP_TIMEOUT = 30.0
 
 
@@ -187,7 +187,7 @@ class Bot:
                 raise AssertionError(f"unexpected login 0x{pid:02x}")
         while True:
             pid, body = self.recv()
-            if pid == 0x0E:
+            if pid == 0x0F:
                 npacks, i = rd_varint(body)
                 packs = []
                 for _ in range(npacks):
@@ -205,13 +205,13 @@ class Bot:
                 break
         while True:
             pid, body = self.recv()
-            if pid == 0x31:
+            if pid == 0x32:
                 # login: the server's entity id for this player, first field.
                 self.entity_id = struct.unpack(">I", body[:4])[0]
                 break
         for _ in range(400):
             pid, body = self.recv()
-            if pid == 0x2C:
+            if pid == 0x2D:
                 self.send(0x1C, body[:8])
             elif pid == 0x0B:
                 batch_size, _ = rd_varint(body)
@@ -228,7 +228,7 @@ def drain(bot, timeout=2.0):
 
 
 SB_PLAYER_ACTION = 0x29
-SB_SET_CARRIED_ITEM = 0x35
+SB_SET_CARRIED_ITEM = 0x36
 SB_USE_ITEM_ON = 0x42
 
 
@@ -258,7 +258,7 @@ def block_updates(packets):
 
 
 def chats(packets):
-    return [chat_text(body) for pid, body in packets if pid == 0x79]
+    return [chat_text(body) for pid, body in packets if pid == 0x7C]
 
 
 def decode_stack(buf, pos=0):
@@ -311,7 +311,7 @@ def decode_position_sync(body):
 
 
 def decode_player_position(body):
-    """player_position (0x48): [varint teleport id][f64 x,y,z,vel] [f32 yaw,pitch]
+    """player_position (0x49): [varint teleport id][f64 x,y,z,vel] [f32 yaw,pitch]
     [u32 relatives]."""
     _, pos = rd_varint(body, 0)
     x, y, z, _vx, _vy, _vz = struct.unpack(">6d", body[pos:pos + 48])
@@ -416,7 +416,7 @@ WHEREAMI_RE = re.compile(
 
 
 def decode_remove(body):
-    """remove_entities (0x4d): [varint count][varint id]..."""
+    """remove_entities (0x4e): [varint count][varint id]..."""
     count, pos = rd_varint(body, 0)
     ids = []
     for _ in range(count):
@@ -972,9 +972,9 @@ def main():
             damage_events = [body for pid, body in packets if pid == 0x19]
             assert any(rd_varint(body)[0] == zombie_id for body in damage_events), \
                 f"no damage_event for the zombie: {[(pid, len(body)) for pid, body in packets]}"
-            assert any(pid == 0x2a and rd_varint(body)[0] == zombie_id
+            assert any(pid == 0x2b and rd_varint(body)[0] == zombie_id
                        for pid, body in packets), "no hurt_animation for the zombie"
-            health_words = [word for pid, body in packets if pid == 0x63
+            health_words = [word for pid, body in packets if pid == 0x65
                             for word in [decode_health_word(body)] if word is not None]
             assert any(eid == zombie_id and abs(value - health_after) < 0.05
                        for eid, value in health_words), \
@@ -987,7 +987,7 @@ def main():
             lines = chats(packets)
             assert any(line == f"(entdespawn) discarded entity {zombie_id}" for line in lines), \
                 f"/entdespawn reply missing: {lines}"
-            removed = [ids for pid, body in packets if pid == 0x4d
+            removed = [ids for pid, body in packets if pid == 0x4e
                        for ids in [decode_remove(body)]]
             assert any(zombie_id in ids for ids in removed), \
                 f"no Remove Entities for the zombie: {removed}"
@@ -998,7 +998,7 @@ def main():
             assert listing and "minecraft:zombie" not in listing[0], \
                 f"the discarded zombie is still listed: {listing}"
             stale = [pid for pid, body in packets
-                     if pid in (0x23, 0x2a) and body and rd_varint(body)[0] == zombie_id]
+                     if pid in (0x23, 0x2b) and body and rd_varint(body)[0] == zombie_id]
             assert not stale, f"the discarded zombie still moved on the wire: {stale}"
             print("[D5] /entdespawn sent Remove Entities, dropped tracking and left the listing",
                   flush=True)
@@ -1025,7 +1025,7 @@ def main():
             target.join()
             try:
                 spawns = [body for pid, body in drain(bot) if pid == 0x01]
-                player_spawns = [body for body in spawns if decode_spawn_type(body) == 156]
+                player_spawns = [body for body in spawns if decode_spawn_type(body) == 159]
                 assert player_spawns, "the second player's Add Entity never arrived"
                 player_id = decode_spawn_eid(player_spawns[-1])
 
@@ -1037,7 +1037,7 @@ def main():
                            for line in lines), f"the player teleport was not queued: {lines}"
                 target.send_chat("tick")
                 target_packets = drain(target)
-                moved = [decode_player_position(body) for pid, body in target_packets if pid == 0x48]
+                moved = [decode_player_position(body) for pid, body in target_packets if pid == 0x49]
                 assert moved, "the target's session sent no player_position for the queued move"
                 sx, sy, sz = moved[-1]
                 assert (abs(sx - px), abs(sy - py), abs(sz - pz)) == (0.0, 0.0, 0.0), \
@@ -1065,7 +1065,7 @@ def main():
                 assert any(pid == 0x19 and rd_varint(body)[0] == player_id
                            for pid, body in target_packets), \
                     "the target's client saw no damage_event for the queued hit"
-                assert any(pid == 0x2a and rd_varint(body)[0] == player_id
+                assert any(pid == 0x2b and rd_varint(body)[0] == player_id
                            for pid, body in target_packets), \
                     "the target's client saw no hurt_animation for the queued hit"
                 bot.send_chat("/whereami WriteTarget")
@@ -1110,22 +1110,22 @@ def main():
                       decode_entity_event(body)[0] == cow_id]
             assert any(decode_entity_event(body)[1] == 3 for body in deaths), \
                 f"the cow's death event was never sent: {deaths}"
-            removed = [ids for pid, body in packets if pid == 0x4d
+            removed = [ids for pid, body in packets if pid == 0x4e
                        for ids in [decode_remove(body)]]
             assert any(cow_id in ids for ids in removed), \
                 f"the dead cow was not removed: {removed}"
             spawns = [(decode_spawn_eid(body), decode_spawn_type(body))
                       for pid, body in packets if pid == 0x01]
-            item_ids = {eid for eid, kind in spawns if kind == 71}
-            orb_ids = {eid for eid, kind in spawns if kind == 49}
+            item_ids = {eid for eid, kind in spawns if kind == 72}
+            orb_ids = {eid for eid, kind in spawns if kind == 50}
             assert item_ids, f"the cow dropped no item entity: {spawns}"
             assert orb_ids, f"the cow dropped no experience orb: {spawns}"
-            stacks = [stack for pid, body in packets if pid == 0x63
+            stacks = [stack for pid, body in packets if pid == 0x65
                       for stack in [decode_item_entity_stack(body)]
                       if stack is not None and stack[0] in item_ids]
             assert stacks and all(1 <= count <= 3 for _, _, count in stacks), \
                 f"the loot stack is empty or out of the beef range: {stacks}"
-            values = [value for pid, body in packets if pid == 0x63
+            values = [value for pid, body in packets if pid == 0x65
                       for value in [decode_orb_value(body)]
                       if value is not None and value[0] in orb_ids]
             assert values and all(1 <= value <= 3 for _, value in values), \
@@ -1158,7 +1158,7 @@ def main():
             # the level reports.
             bot.send_chat("/setworldtime 6000")
             packets = drain(bot)
-            times = [struct.unpack(">q", body[:8])[0] for pid, body in packets if pid == 0x71]
+            times = [struct.unpack(">q", body[:8])[0] for pid, body in packets if pid == 0x73]
             assert times and 6000 in times, \
                 f"/setworldtime did not broadcast SetTime 6000: {times}"
             bot.send_chat("/worldclock")
@@ -1254,7 +1254,7 @@ def main():
                 """set_health (0x68): [f32 health][varint food][f32 saturation]."""
                 out = []
                 for pid, body in pkts:
-                    if pid != 0x68 or len(body) < 5:
+                    if pid != 0x6A or len(body) < 5:
                         continue
                     value = struct.unpack(">f", body[:4])[0]
                     food, pos = rd_varint(body, 4)
@@ -1263,9 +1263,9 @@ def main():
                 return out
 
             def d18_events(pkts):
-                """game_event (0x26): [u8 event][f32 value]."""
+                """game_event (0x27): [u8 event][f32 value]."""
                 return [(body[0], struct.unpack(">f", body[1:5])[0])
-                        for pid, body in pkts if pid == 0x26 and len(body) >= 5]
+                        for pid, body in pkts if pid == 0x27 and len(body) >= 5]
 
             def d18_drive(wanted, seconds=3.0):
                 """Drive the bot's own tick (a flying packet) until `wanted`
@@ -1288,7 +1288,7 @@ def main():
             packets += d18_drive(lambda seen: (3, 1.0) in d18_events(seen))
             assert (3, 1.0) in d18_events(packets), \
                 f"/setgm creative sent no GameEvent: {d18_events(packets)}"
-            assert any(pid == 0x40 for pid, _ in packets), \
+            assert any(pid == 0x41 for pid, _ in packets), \
                 "the game-mode change sent no abilities packet"
 
             bot.send_chat(f"/heal {bot.name} 9.5")

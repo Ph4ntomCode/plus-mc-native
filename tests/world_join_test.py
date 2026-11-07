@@ -58,8 +58,8 @@ def main() -> None:
         shutil.copyfile(FIXTURES / "r.0.0.mca", region_dir / "r.0.0.mca")
 
         env = dict(os.environ)
-        env["PLUSMC_KEEPALIVE_MS"] = "1200"
-        env["PLUSMC_KEEPALIVE_TIMEOUT_MS"] = "4000"
+        env["PLUSMC_KEEPALIVE_MS"] = "300"
+        env["PLUSMC_KEEPALIVE_TIMEOUT_MS"] = "2000"
         # The survival tick counts packets (one tick each, no wall-time
         # catch-up), so a drain banks no ticks. What this file asserts is the
         # chunk batch a given view distance produces — states, not durations.
@@ -85,7 +85,7 @@ def main() -> None:
             for _ in range(400):
                 pid, body = a.read_pkt()
                 seq += 1
-                if pid == 0x2D:  # level chunk with light
+                if pid == 0x2E:  # level chunk with light
                     if seen["first_chunk_seq"] is None:
                         seen["first_chunk_seq"] = seq
                     x, z = struct.unpack(">ii", body[:8])
@@ -94,15 +94,15 @@ def main() -> None:
                     n, _ = JT.rd_varint(body)
                     seen["batch_size"] = n
                     break
-                elif pid == 0x26:  # game event: [u8 reason][f32 param]
+                elif pid == 0x27:  # game event: [u8 reason][f32 param]
                     assert len(body) == 5, ("game event body", len(body), body.hex())
                     reason = body[0]
                     param = struct.unpack(">f", body[1:5])[0]
                     seen["game_events"].append((reason, param))
-                elif pid == 0x2C:  # keep-alive: ack
+                elif pid == 0x2D:  # keep-alive: ack
                     JT.unpack_keepalive(a, body)
                     seen["ka"] += 1
-                elif pid == 0x46:
+                elif pid == 0x47:
                     for entry in JT.decode_player_info_add_entries(body):
                         seen["info"].append(entry["name"])
                         if entry["name"] == PLAYER:
@@ -151,20 +151,20 @@ def main() -> None:
             assert min(x for x, _ in seen["chunks"]) == -2
             assert max(x for x, _ in seen["chunks"]) == 2
 
-            # The real chunk must be byte-identical to the live-vanilla capture.
+            # The real chunk must be byte-identical to the 26.3 encoding of the committed vanilla capture.
             body00 = seen["chunks"][(0, 0)]
             assert body00.hex() == reference_hex, (
                 f"chunk (0,0) differs from the vanilla capture: "
                 f"{len(body00)} vs {len(reference_hex)//2} bytes")
-            print("world chunk (0,0): byte-identical to the live vanilla capture")
+            print("world chunk (0,0): byte-identical to the 26.3 vanilla fixture encoding")
 
             # Independent decoder cross-check on the streamed body.
             dec = CD.decode(body00)
             assert len(dec["sections"]) == 24
             s0 = dec["sections"][0]
             assert s0["non_air"] == 1024, s0
-            assert s0["states"] == [85, 10, 9, 0], s0  # bedrock/dirt/grass/air
-            assert s0["biomes"] == [40], s0  # plains
+            assert s0["states"] == [88, 10, 9, 0], s0  # bedrock/dirt/grass/air
+            assert s0["biomes"] == [41], s0  # plains
             assert [t for t, _ in dec["heightmaps"]] == [5, 4, 1]
             assert dec["masks"] == {"sky": [6], "block": [], "empty_sky": [1],
                                     "empty_block": [7]}, dec["masks"]
@@ -181,11 +181,11 @@ def main() -> None:
             # Keep-alives flow (server considered us alive through the batch).
             for _ in range(60):
                 pid, body = a.read_pkt()
-                if pid == 0x2C:
+                if pid == 0x2D:
                     JT.unpack_keepalive(a, body)
                     seen["ka"] += 1
                     break
-                assert pid not in (0x0B, 0x0C, 0x2D), f"late chunk packet 0x{pid:02x}"
+                assert pid not in (0x0B, 0x0C, 0x2E), f"late chunk packet 0x{pid:02x}"
             assert seen["ka"] >= 1, "no keep-alive observed"
             print("keep-alive: OK")
 
@@ -201,17 +201,17 @@ def main() -> None:
             recentered = None
             for _ in range(600):
                 pid, body = a.read_pkt()
-                if pid == 0x2D:
+                if pid == 0x2E:
                     x, z = struct.unpack(">ii", body[:8])
                     streamed[(x, z)] = body
-                elif pid == 0x5E:  # set_chunk_cache_center
+                elif pid == 0x60:  # set_chunk_cache_center
                     cx, i = JT.rd_varint(body)
                     cz, _ = JT.rd_varint(body, i)
                     recentered = (cx, cz)
                 elif pid == 0x0B:  # chunk batch finished
                     n, _ = JT.rd_varint(body)
                     break
-                elif pid == 0x2C:
+                elif pid == 0x2D:
                     JT.unpack_keepalive(a, body)
             # The client's chunk cache is centered by this packet and silently
             # drops anything outside center +/- radius, so a walking player that

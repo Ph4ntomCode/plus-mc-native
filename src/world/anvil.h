@@ -229,7 +229,7 @@ public:
   // is given, the minimal file also carries `WorldGenSettings.seed`, so the
   // world's own generator seed is on disk and `level_seed()` reads it back
   // (an existing level.dat is never rewritten).
-  bool ensure_level_dat(int data_version = 4903, std::optional<int64_t> seed = std::nullopt);
+  bool ensure_level_dat(int data_version = 5023, std::optional<int64_t> seed = std::nullopt);
 
   bool valid() const {
     return valid_;

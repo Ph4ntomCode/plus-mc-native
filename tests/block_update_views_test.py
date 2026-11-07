@@ -47,7 +47,7 @@ HOST = tnt.HOST
 # Clientbound light_update (0x30): chunk x, chunk z, then the four bitsets. It
 # rides the same player_views_chunk rule as the block update, so the far client
 # must not get it either.
-CB_LIGHT_UPDATE = 0x30
+CB_LIGHT_UPDATE = 0x31
 VIEW_DISTANCE = 3
 # The flat capture's surface, and the cell every command writes.
 A_AT = (8.5, -60.0, 8.5)

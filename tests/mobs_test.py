@@ -7,7 +7,7 @@ conversation against a void world (the server's default in-memory world), so the
 floor the mobs stand on is built by the test itself out of real `use_item_on`
 placements:
 
-  * `/summon zombie` answers with Add Entity (0x01) carrying type 151 at the
+  * `/summon zombie` answers with Add Entity (0x01) carrying type 154 at the
     summoning player's ring position, plus Set Entity Data (0x63) carrying
     LivingEntity's health (index 9, a FLOAT) — the mob's first appearance,
   * the mob *chases*: the player crosses to the far corner of the floor and the
@@ -26,8 +26,8 @@ placements:
     6.888 the sword's 7.0 comes to against the zombie's ARMOR 2.0, and the third
     one kills it,
   * the kill runs the death sequence on the server tick: the death entity_event
-    (0x22), remove_entities (0x4d), the loot (0x01, type 71) and experience orbs
-    (0x01, type 49) that fly to the player and are collected (0x7c
+    (0x22), remove_entities (0x4d), the loot (0x01, type 72) and experience orbs
+    (0x01, type 50) that fly to the player and are collected (0x7c
     take_item_entity) — the XP bar moves on collection, not on the kill, and a
     zombie is worth exactly 5,
   * `/mobs` reports the population and `/mobs kill` empties it *and* broadcasts
@@ -73,15 +73,15 @@ from nbt_component import chat_text, rd_nbt_translate  # noqa: E402
 import wire_client
 from wire_client import make_frame, read_packet
 
-PROTO = 776
+PROTO = 777
 HOST = "127.0.0.1"
 
 # minecraft:entity_type protocol ids (reports/registries.json; the same ids the
 # server's mob_table.h carries).
-ET_ZOMBIE = 151
-ET_PIG = 100
-ET_ITEM = 71
-ET_EXPERIENCE_ORB = 49
+ET_ZOMBIE = 154
+ET_PIG = 101
+ET_ITEM = 72
+ET_EXPERIENCE_ORB = 50
 
 # minecraft:damage_type wire ids (damage_table.h).
 DMG_PLAYER_ATTACK = 34  # minecraft:player_attack, index 34 in kDamageTypes
@@ -91,10 +91,10 @@ DMG_FALL = 10           # minecraft:fall, index 10 in kDamageTypes
 DMG_THORNS = 44         # minecraft:thorns, index 44 in kDamageTypes
 
 ITEM_STONE = 1
-ITEM_DIAMOND = 926
-ITEM_DIAMOND_SWORD = 964  # +6.0 attack damage, -2.4 attack speed
-ITEM_MACE = 1253         # +5.0 attack damage, -3.4 attack speed (a 33-tick charge)
-ITEM_DIAMOND_CHESTPLATE = 999  # 528 durability, 8 armour points, +2 toughness
+ITEM_DIAMOND = 1012
+ITEM_DIAMOND_SWORD = 1050  # +6.0 attack damage, -2.4 attack speed
+ITEM_MACE = 1374         # +5.0 attack damage, -3.4 attack speed (a 33-tick charge)
+ITEM_DIAMOND_CHESTPLATE = 1085  # 528 durability, 8 armour points, +2 toughness
 
 # minecraft:enchantment registry ids (enchantment_table.h; the same ids the
 # enchantments component carries on the wire).
@@ -115,17 +115,17 @@ CB_BLOCK_ACK = 0x04
 CB_DAMAGE_EVENT = 0x19
 CB_ENTITY_EVENT = 0x22
 CB_ENTITY_POSITION_SYNC = 0x23
-CB_HURT_ANIMATION = 0x2A
-CB_REMOVE_ENTITIES = 0x4D
+CB_HURT_ANIMATION = 0x2B
+CB_REMOVE_ENTITIES = 0x4E
 CB_CONTAINER_SET_SLOT = 0x14
-CB_SET_ENTITY_DATA = 0x63
-CB_SET_ENTITY_MOTION = 0x65
-CB_SET_EXPERIENCE = 0x67
-CB_SET_HEALTH = 0x68
-CB_TAKE_ITEM_ENTITY = 0x7C
-CB_SYSTEM_CHAT = 0x79
-CB_PLAYER_COMBAT_KILL = 0x44
-CB_KEEP_ALIVE = 0x2C
+CB_SET_ENTITY_DATA = 0x65
+CB_SET_ENTITY_MOTION = 0x67
+CB_SET_EXPERIENCE = 0x69
+CB_SET_HEALTH = 0x6A
+CB_TAKE_ITEM_ENTITY = 0x7F
+CB_SYSTEM_CHAT = 0x7C
+CB_PLAYER_COMBAT_KILL = 0x45
+CB_KEEP_ALIVE = 0x2D
 
 # Serverbound packet ids.
 CB_SB_ATTACK = 0x01
@@ -134,8 +134,8 @@ SB_CHAT_COMMAND = 0x07
 SB_POSITION = 0x1E
 SB_FLYING = 0x21
 SB_PLAYER_COMMAND = 0x2A
-SB_SET_CARRIED_ITEM = 0x35
-SB_SET_CREATIVE_SLOT = 0x38
+SB_SET_CARRIED_ITEM = 0x36
+SB_SET_CREATIVE_SLOT = 0x39
 SB_USE_ITEM_ON = 0x42
 SB_KEEP_ALIVE = 0x1C
 # ServerboundPlayerAbilitiesPacket: one bitfield byte, FLAG_FLYING = 2.
@@ -487,7 +487,7 @@ class Bot:
                 raise AssertionError(f"unexpected login packet 0x{pid:02x}")
         while True:
             pid, body = self.recv()
-            if pid == 0x0E:
+            if pid == 0x0F:
                 npacks, i = rd_varint(body)
                 packs = []
                 for _ in range(npacks):
@@ -505,11 +505,11 @@ class Bot:
                 break
         while True:
             pid, _ = self.recv()
-            if pid == 0x31:
+            if pid == 0x32:
                 break
         for _ in range(400):
             pid, body = self.recv()
-            if pid == 0x2C:
+            if pid == 0x2D:
                 self.send(0x1C, body[:8])
             elif pid == 0x0B:
                 batch, _ = rd_varint(body)
@@ -727,7 +727,7 @@ def main():
         bot.join()
         bot.start_reader()
         packets = drain(bot, 1.2)
-        for body in all_of(packets, 0x83):  # update_attributes carries the entity id
+        for body in all_of(packets, 0x86):  # update_attributes carries the entity id
             bot.entity_id, _ = rd_varint(body, 0)
         assert bot.entity_id is not None, "the join must send update_attributes"
         step(f"  joined as entity {bot.entity_id}")
@@ -1686,7 +1686,7 @@ def main():
         bot2.join()
         bot2.start_reader()
         packets = drain(bot2, 1.2)
-        for body in all_of(packets, 0x83):  # update_attributes carries the entity id
+        for body in all_of(packets, 0x86):  # update_attributes carries the entity id
             bot2.entity_id, _ = rd_varint(body, 0)
         assert bot2.entity_id is not None, "the second client must see its own attributes"
         step(f"  joined as entity {bot2.entity_id}")

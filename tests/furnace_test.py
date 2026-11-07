@@ -39,37 +39,37 @@ from nbt_component import chat_text  # noqa: E402
 import wire_client
 from wire_client import make_frame, read_packet
 
-PROTO = 776
+PROTO = 777
 HOST = "127.0.0.1"
 
 # Registry ids (generated item table, src/world/item_registry.h).
-ITEM_RAW_IRON = 931
-ITEM_IRON_INGOT = 932
-ITEM_COAL = 924
-ITEM_COAL_BLOCK = 110
-ITEM_FURNACE = 362
+ITEM_RAW_IRON = 1017
+ITEM_IRON_INGOT = 1018
+ITEM_COAL = 1010
+ITEM_COAL_BLOCK = 112
+ITEM_FURNACE = 407
 
 # Packet ids.
-SB_SET_CREATIVE_SLOT = 0x38
+SB_SET_CREATIVE_SLOT = 0x39
 SB_USE_ITEM_ON = 0x42
 SB_CONTAINER_CLICK = 0x12
 CB_BLOCK_UPDATE = 0x08
 CB_CONTAINER_SET_CONTENT = 0x12
 CB_CONTAINER_SET_DATA = 0x13
 CB_CONTAINER_SET_SLOT = 0x14
-CB_OPEN_SCREEN = 0x3B
-CB_SYSTEM_CHAT = 0x79
-CB_KEEP_ALIVE = 0x2C
+CB_OPEN_SCREEN = 0x3C
+CB_SYSTEM_CHAT = 0x7C
+CB_KEEP_ALIVE = 0x2D
 SB_KEEP_ALIVE = 0x1C
 # Experience orbs (milestone E follow-up): the entities the payout arrives as.
 CB_SPAWN_ENTITY = 0x01
 CB_ENTITY_POSITION_SYNC = 0x23
-CB_SET_ENTITY_DATA = 0x63
-CB_SET_EXPERIENCE = 0x67
-CB_TAKE_ITEM = 0x7C
-ENTITY_TYPE_EXPERIENCE_ORB = 49
+CB_SET_ENTITY_DATA = 0x65
+CB_SET_EXPERIENCE = 0x69
+CB_TAKE_ITEM = 0x7F
+ENTITY_TYPE_EXPERIENCE_ORB = 50
 SB_MOVE_POS = 0x1E
-SB_SET_CARRIED_ITEM = 0x35
+SB_SET_CARRIED_ITEM = 0x36
 ITEM_STONE = 1
 
 MENU_FURNACE = 14
@@ -206,7 +206,7 @@ class Bot:
                 raise AssertionError(f"unexpected login packet 0x{pid:02x}")
         while True:
             pid, body = self.recv()
-            if pid == 0x0E:
+            if pid == 0x0F:
                 npacks, i = rd_varint(body)
                 packs = []
                 for _ in range(npacks):
@@ -224,7 +224,7 @@ class Bot:
                 break
         while True:
             pid, body = self.recv()
-            if pid == 0x31:
+            if pid == 0x32:
                 # ClientboundLoginPacket starts with [i32 entity id], which the
                 # orb packets name as the collecting player.
                 self.entity_id = struct.unpack(">i", body[:4])[0]

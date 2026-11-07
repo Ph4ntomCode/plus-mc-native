@@ -32,13 +32,13 @@ import os, re, shutil, socket, struct, subprocess, sys, tempfile, threading, tim
 import wire_client
 from wire_client import make_frame, read_packet
 
-PROTO = 776
+PROTO = 777
 HOST = "127.0.0.1"
 
 # Clientbound packet ids.
 CB_BLOCK_UPDATE = 0x08
-CB_KEEP_ALIVE = 0x2C
-CB_PLAYER_POSITION = 0x48
+CB_KEEP_ALIVE = 0x2D
+CB_PLAYER_POSITION = 0x49
 
 # Serverbound packet ids.
 SB_CHAT_COMMAND = 0x07
@@ -194,7 +194,7 @@ class Bot:
                 raise AssertionError(f"unexpected login packet 0x{pid:02x}")
         while True:
             pid, body = self.recv()
-            if pid == 0x0E:
+            if pid == 0x0F:
                 npacks, i = rd_varint(body)
                 packs = []
                 for _ in range(npacks):
@@ -212,7 +212,7 @@ class Bot:
                 break
         while True:
             pid, _ = self.recv()
-            if pid == 0x31:
+            if pid == 0x32:
                 break
         for _ in range(400):
             pid, body = self.recv()

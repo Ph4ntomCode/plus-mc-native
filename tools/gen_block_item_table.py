@@ -33,6 +33,7 @@
 # Regenerate with: python3 tools/gen_block_item_table.py
 
 import os
+import pathlib
 import re
 import sys
 
@@ -133,8 +134,22 @@ def block_item_pairs():
     return pairs
 
 
+def pairs_from_tsv(path: pathlib.Path):
+    """The game's own `item\tblock` dump, used when no decompile is present."""
+    pairs = {}
+    for line in path.read_text().splitlines():
+        if not line or line.startswith("item\t"):
+            continue
+        item, block = line.split("\t", 1)
+        pairs[item] = block
+    return pairs
+
+
 def main():
-    pairs = block_item_pairs()
+    tsv = None
+    if len(sys.argv) == 3 and sys.argv[1] == "--tsv":
+        tsv = pathlib.Path(sys.argv[2])
+    pairs = pairs_from_tsv(tsv) if tsv is not None else block_item_pairs()
     if not pairs:
         print("NO BLOCK ITEMS PARSED", file=sys.stderr)
         sys.exit(1)
@@ -163,8 +178,10 @@ def main():
         f.write("""// SPDX-License-Identifier: GPL-3.0-or-later
 // clang-format off
 //
-// Every item that places a block (%d of them, generated — do not hand-edit), and
-// the block it places, from tools/gen_block_item_table.py.
+// Every 26.3 item that places a block (%d of them, generated — do not
+// hand-edit), and the block it places. The pairs come from the game's own
+// BlockItem registry (item -> block); tools/gen_block_item_table.py also
+// accepts a decompiled Items.java as its other source.
 //
 // Most entries map an item to the block of the same name; the %d that do not are
 // the plantables (`minecraft:wheat_seeds` -> `minecraft:wheat`,

@@ -97,10 +97,10 @@ void test_cooking_recipes() {
     CHECK(cooking_total_time(RecipeKind::Smelting, item("minecraft:raw_iron")) == 200);
     CHECK(cooking_experience_milli(*smelt) == 700); // 0.7 xp
   }
-  // A blast furnace smelts the same ore twice as fast, and a smoker cooks food
-  // the same way: the total comes from the matched recipe, not the family.
-  CHECK(cooking_total_time(RecipeKind::Blasting, item("minecraft:raw_iron")) == 100);
-  CHECK(cooking_total_time(RecipeKind::Smoking, item("minecraft:beef")) == 100);
+  // 26.3's recipe data gives blasting and smoking an explicit 200-tick
+  // `cookingtime`; the total still comes from the matched recipe, not the family.
+  CHECK(cooking_total_time(RecipeKind::Blasting, item("minecraft:raw_iron")) == 200);
+  CHECK(cooking_total_time(RecipeKind::Smoking, item("minecraft:beef")) == 200);
   // Nothing to cook: vanilla's `orElse(200)` keeps the bar's denominator sane.
   CHECK(find_cooking_recipe(RecipeKind::Smelting, item("minecraft:diamond")) == nullptr);
   CHECK(cooking_total_time(RecipeKind::Smelting, item("minecraft:diamond")) == 200);
@@ -142,10 +142,10 @@ void test_tick_burn() {
   // The blast furnace's half-length cook time comes from the recipe.
   Inventory blast = furnace_slots("minecraft:raw_iron", 1, "minecraft:coal", 1);
   FurnaceState blast_state;
-  for (int i = 0; i < 100; ++i)
+  for (int i = 0; i < 200; ++i)
     tick_furnace(RecipeKind::Blasting, blast_state, blast);
   CHECK(blast.get(2).count == 1);
-  CHECK(blast_state.cooking_total_time == 100);
+  CHECK(blast_state.cooking_total_time == 200);
 }
 
 void test_tick_gates() {
@@ -193,11 +193,11 @@ void test_tick_gates() {
   // A different input item re-derives the total cook time; the *count* does not.
   Inventory swap = furnace_slots("minecraft:stone", 1, nullptr, 0);
   FurnaceState swap_state;
-  swap_state.cooking_total_time = 200;
+  swap_state.cooking_total_time = 999;
   swap_state.last_input_item = item("minecraft:raw_iron");
   swap.set(0, ItemStack::of_id(item("minecraft:beef"), 3));
   tick_furnace(RecipeKind::Smoking, swap_state, swap);
-  CHECK(swap_state.cooking_total_time == 100); // smoked beef, not the ore's 200
+  CHECK(swap_state.cooking_total_time == 200); // re-derived from smoked beef
 }
 
 void test_tick_sponge() {

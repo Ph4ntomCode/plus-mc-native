@@ -50,28 +50,28 @@ from nbt_component import chat_text  # noqa: E402
 import wire_client  # noqa: E402
 from wire_client import make_frame, read_packet  # noqa: E402
 
-PROTO = 776
+PROTO = 777
 HOST = "127.0.0.1"
 
 # minecraft:entity_type ids (src/world/mob_table.h) and item ids (item registry).
 ET_COW = 30
 ITEM_STONE = 1
-ITEM_WHEAT = 980
+ITEM_WHEAT = 1066
 
 # Clientbound packet ids.
 CB_SPAWN_ENTITY = 0x01
 CB_ENTITY_EVENT = 0x22
 CB_ENTITY_POSITION_SYNC = 0x23
-CB_SYSTEM_CHAT = 0x79
-CB_KEEP_ALIVE = 0x2C
+CB_SYSTEM_CHAT = 0x7C
+CB_KEEP_ALIVE = 0x2D
 
 # Serverbound packet ids.
 CB_BATCH = 0x0B
 SB_INTERACT = 0x1A
 SB_KEEP_ALIVE = 0x1C
 SB_POSITION = 0x1E
-SB_SET_CARRIED_ITEM = 0x35
-SB_SET_CREATIVE_SLOT = 0x38
+SB_SET_CARRIED_ITEM = 0x36
+SB_SET_CREATIVE_SLOT = 0x39
 SB_USE_ITEM_ON = 0x42
 SB_CHAT_COMMAND = 0x07
 
@@ -157,7 +157,7 @@ class Bot:
                 raise AssertionError(f"unexpected login packet 0x{pid:02x}")
         while True:
             pid, body = self.recv()
-            if pid == 0x0E:
+            if pid == 0x0F:
                 npacks, i = rd_varint(body)
                 packs = []
                 for _ in range(npacks):
@@ -175,7 +175,7 @@ class Bot:
                 break
         while True:
             pid, _ = self.recv()
-            if pid == 0x31:
+            if pid == 0x32:
                 break
         for _ in range(400):
             pid, body = self.recv()

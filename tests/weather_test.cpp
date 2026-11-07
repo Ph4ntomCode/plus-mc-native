@@ -2,7 +2,7 @@
 //
 // Unit tests for the weather (Phase 3 milestone H):
 //   * the generated biome climate table: `Biome.getPrecipitationAt`'s three
-//     fields, the 66 rows in sorted order (so the binary search is sound) and the
+//     fields, the 67 rows in sorted order (so the binary search is sound) and the
 //     RAIN/SNOW/NONE answer for a warm, a cold and a precipitation-less biome;
 //   * `Level.precipitationAt` / `isRainingAt`: the clear-sky gate (the column's
 //     motion-blocking height), the biome that decides rain against snow, and the
@@ -108,7 +108,7 @@ struct ScriptedRandom {
 
 // `Biome.getPrecipitationAt` through the generated table.
 void test_biome_table() {
-  CHECK_EQ(std::size(kBiomeClimate), 66u);
+  CHECK_EQ(std::size(kBiomeClimate), 67u);
   // Sorted by name, which is what makes the binary search valid.
   for (size_t i = 1; i < std::size(kBiomeClimate); ++i)
     CHECK(std::string(kBiomeClimate[i - 1].name) < std::string(kBiomeClimate[i].name));

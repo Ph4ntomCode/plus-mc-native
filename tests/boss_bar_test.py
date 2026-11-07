@@ -40,7 +40,7 @@ from craft_test import Bot, drain, varint, wait_listening  # noqa: E402
 from nbt_component import rd_nbt_component  # noqa: E402
 from wire_client import rd_varint  # noqa: E402
 
-PROTO = 776
+PROTO = 777
 HOST = "127.0.0.1"
 
 # boss_event (ClientboundBossEventPacket) in the play state.
@@ -60,8 +60,8 @@ FLAG_MUSIC = 0x02
 FLAG_FOG = 0x04
 
 # minecraft:entity_type protocol ids (src/world/mob_table.h).
-ET_ENDER_DRAGON = 43
-ET_WITHER = 146
+ET_ENDER_DRAGON = 44
+ET_WITHER = 149
 
 
 def step(msg):

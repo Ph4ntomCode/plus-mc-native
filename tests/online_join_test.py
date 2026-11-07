@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Online-mode login integration test for +MC (protocol 776 / 26.2).
+"""Online-mode login integration test for +MC (protocol 777 / 26.3).
 
 Spawns a fake Yggdrasil session server (plain HTTP via PLUSMC_AUTH_URL) and a
 plusmc instance in --online-mode, then acts as a raw Minecraft client that
@@ -59,7 +59,7 @@ except ImportError:  # pragma: no cover - environment dependent
 
 BIN = pathlib.Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else None
 HOST = "127.0.0.1"
-PROTO = 776
+PROTO = 777
 PREMIUM_UUID = "069a79f4-44e9-4726-a5be-fca90e38aaf5"
 
 # Every read in this file blocks on the socket, and this timeout bounds a
@@ -442,7 +442,7 @@ def enter_play(client: Client):
                 feats.append(feat)
             assert "minecraft:vanilla" in feats, f"feature flags: {feats}"
             assert i == len(body), f"feature flags: {len(body) - i} trailing byte(s)"
-        elif pid == 0x0E:  # known packs -> echo
+        elif pid == 0x0F:  # known packs -> echo
             npacks, i = rd_varint(body)
             packs = []
             for _ in range(npacks):
@@ -462,7 +462,7 @@ def enter_play(client: Client):
             flags["tags"] = len(body) > 100
         elif pid == 0x03:  # Finish Configuration
             client.send_pkt(0x03)
-        elif pid == 0x31:  # Join Game
+        elif pid == 0x32:  # Join Game
             # The server just authenticated us through Yggdrasil, so Login's
             # online-mode byte (vanilla: server.usesAuthentication()) must say
             # so. It used to be a hardcoded 0, so the client was told it was on
@@ -495,7 +495,7 @@ def premium_join(port: int) -> tuple:
     textures = None
     for _ in range(2000):
         pid, body = c.read_pkt()
-        if pid == 0x2C:
+        if pid == 0x2D:
             c.send_pkt(0x1C, body[:8])  # ack keep-alive
             continue
         if pid == 0x46:

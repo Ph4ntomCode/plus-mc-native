@@ -45,14 +45,14 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import wire_client
 from wire_client import make_frame, read_packet
 
-PROTO = 776
+PROTO = 777
 HOST = "127.0.0.1"
 
 CB_SPAWN_ENTITY = 0x01
-CB_SET_ENTITY_DATA = 0x63
+CB_SET_ENTITY_DATA = 0x65
 CB_ENTITY_POSITION_SYNC = 0x23
-CB_SET_HEALTH = 0x68
-CB_KEEP_ALIVE = 0x2C
+CB_SET_HEALTH = 0x6A
+CB_KEEP_ALIVE = 0x2D
 
 SB_CHAT_COMMAND = 0x07
 SB_KEEP_ALIVE = 0x1C
@@ -61,8 +61,8 @@ SB_FLYING = 0x21
 
 # minecraft:entity type protocol ids (src/protocol/ids.h).
 ET_ARROW = 6
-ET_PIG = 100
-ET_SKELETON = 115
+ET_PIG = 101
+ET_SKELETON = 118
 
 # ItemEntity/arrow's spawn is an ordinary Add Entity, so the test decodes it the
 # same way the item test does.
@@ -166,7 +166,7 @@ class Bot:
                 raise AssertionError(f"unexpected login packet 0x{pid:02x}")
         while True:
             pid, body = self.recv()
-            if pid == 0x0E:
+            if pid == 0x0F:
                 npacks, i = rd_varint(body)
                 packs = []
                 for _ in range(npacks):
@@ -187,7 +187,7 @@ class Bot:
                 break
         while True:
             pid, _ = self.recv()
-            if pid == 0x31:
+            if pid == 0x32:
                 break
         for _ in range(400):
             pid, body = self.recv()
@@ -301,7 +301,7 @@ def main():
         bot = Bot("ArrowBot", port)
         bot.join()
         packets = drain(bot, 1.0)
-        for body in all_of(packets, 0x83):  # update_attributes
+        for body in all_of(packets, 0x86):  # update_attributes
             bot.entity_id, _ = rd_varint(body, 0)
         assert bot.entity_id is not None, "the join must send update_attributes"
         bot.move_to(0.5, STAND_Y, 0.5)

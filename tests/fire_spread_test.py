@@ -28,30 +28,30 @@ import os, re, shutil, socket, struct, subprocess, sys, tempfile, threading, tim
 import wire_client
 from wire_client import make_frame, read_packet
 
-PROTO = 776
+PROTO = 777
 HOST = "127.0.0.1"
 
 # Item ids (src/world/item_registry.h).
-ITEM_HAY_BLOCK = 532
-ITEM_FLINT_AND_STEEL = 919
+ITEM_HAY_BLOCK = 579
+ITEM_FLINT_AND_STEEL = 1005
 
 # `minecraft:fire`'s block-state ids (src/world/block_states.h): AGE_15 with the
-# five connection properties is 512 states, 3375..3886. Any of them can be a
+# five connection properties is 512 states, 4931..5442. Any of them can be a
 # spread's result, depending on which neighbours burn where it lands.
-FIRE_STATE_MIN = 3375
-FIRE_STATE_MAX = 3886
+FIRE_STATE_MIN = 4931
+FIRE_STATE_MAX = 5442
 
 # Clientbound packet ids.
 CB_BLOCK_UPDATE = 0x08
-CB_SET_HEALTH = 0x68
-CB_KEEP_ALIVE = 0x2C
-CB_PLAYER_POSITION = 0x48
+CB_SET_HEALTH = 0x6A
+CB_KEEP_ALIVE = 0x2D
+CB_PLAYER_POSITION = 0x49
 
 # Serverbound packet ids.
 SB_FLYING = 0x21
 SB_POSITION = 0x1E
-SB_SET_CARRIED_ITEM = 0x35
-SB_SET_CREATIVE_SLOT = 0x38
+SB_SET_CARRIED_ITEM = 0x36
+SB_SET_CREATIVE_SLOT = 0x39
 SB_USE_ITEM_ON = 0x42
 SB_KEEP_ALIVE = 0x1C
 
@@ -190,7 +190,7 @@ class Bot:
                 raise AssertionError(f"unexpected login packet 0x{pid:02x}")
         while True:
             pid, body = self.recv()
-            if pid == 0x0E:
+            if pid == 0x0F:
                 npacks, i = rd_varint(body)
                 packs = []
                 for _ in range(npacks):
@@ -208,7 +208,7 @@ class Bot:
                 break
         while True:
             pid, _ = self.recv()
-            if pid == 0x31:
+            if pid == 0x32:
                 break
         for _ in range(400):
             pid, body = self.recv()

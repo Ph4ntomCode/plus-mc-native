@@ -144,7 +144,7 @@ int main() {
   // --- Set Entity Data: cobblestone (item id 1), one item -------------------
   const auto data = mc::server::make_item_entity_data(7, 1, 1);
   const std::vector<uint8_t> want_data = {
-      0x63,       // set_entity_data
+      0x65,       // set_entity_data
       0x07,       // entity id
       0x08,       // DATA_ITEM index
       0x07,       // ITEM_STACK serializer
@@ -161,7 +161,7 @@ int main() {
   const auto data_big = mc::server::make_item_entity_data(300, 961, 5);
   expect_set_entity_data_consumes_all(300, data_big);
 
-  // --- Add Entity: item entity type 71, zero velocity ----------------------
+  // --- Add Entity: item entity type 72, zero velocity ----------------------
   uint8_t uuid[16] = {0};
   const auto spawn = mc::server::make_item_entity_spawn(7, uuid, 0.5, 4.5, 1.5);
   const std::vector<uint8_t> want_spawn = {
@@ -184,7 +184,7 @@ int main() {
       0,
       0,
       0,
-      0x47, // entity type 71 = minecraft:item
+      0x48, // entity type 72 = minecraft:item
       0x3F,
       0xE0,
       0x00,
@@ -222,16 +222,16 @@ int main() {
 
   // --- Experience orbs (milestone E follow-up) ------------------------------
   // Add Entity for an orb is an item's layout with the orb's own entity type
-  // (49), and the launch velocity lands in the LpVec3 field — the client starts
+  // (50), and the launch velocity lands in the LpVec3 field — the client starts
   // integrating from there, so a zeroed velocity would leave the orb hanging in
   // the air where it spawned.
   uint8_t orb_uuid[16] = {0};
   const auto orb_at_rest = mc::server::make_experience_orb_spawn(7, orb_uuid, 0.5, 4.5, 1.5);
   const auto orb_launched =
       mc::server::make_experience_orb_spawn(7, orb_uuid, 0.5, 4.5, 1.5, -0.1, 0.2, 0.0);
-  if (orb_at_rest[0] != 0x01 || orb_at_rest[1] != 0x07 || orb_at_rest[18] != 0x31) {
+  if (orb_at_rest[0] != 0x01 || orb_at_rest[1] != 0x07 || orb_at_rest[18] != 0x32) {
     ++g_failures;
-    std::printf("FAIL: orb add_entity id/entity/type (type byte %02x, want 31)\n",
+    std::printf("FAIL: orb add_entity id/entity/type (type byte %02x, want 32)\n",
                 orb_at_rest.size() > 18 ? orb_at_rest[18] : 0);
   }
   // 2 header + 16 uuid + 1 type + 24 position + LpVec3 + 3 rotations + 1 data:
@@ -250,7 +250,7 @@ int main() {
   // four raw bytes, big-endian — not a varint, and not little-endian.
   const auto orb_data = mc::server::make_experience_orb_data(7, 3);
   const std::vector<uint8_t> want_orb_data = {
-      0x63,                   // set_entity_data
+      0x65,                   // set_entity_data
       0x07,                   // entity id
       0x08,                   // DATA_VALUE index
       0x01,                   // INT serializer
@@ -276,13 +276,13 @@ int main() {
   // take_item_entity (0x7c): three varints — the entity taken, the player that
   // took it, and the amount (always 1 for an orb).
   const auto take = mc::server::make_take_item_entity(7, 2, 1);
-  const std::vector<uint8_t> want_take = {0x7C, 0x07, 0x02, 0x01};
+  const std::vector<uint8_t> want_take = {0x7F, 0x07, 0x02, 0x01};
   expect_bytes("take_item_entity bytes", take, want_take);
 
   // remove_entities (0x4d): a count then one varint per entity, so a
   // two-byte id round-trips.
   const auto remove = mc::server::make_remove_entity_ids({7, 300});
-  const std::vector<uint8_t> want_remove = {0x4D, 0x02, 0x07, 0xAC, 0x02};
+  const std::vector<uint8_t> want_remove = {0x4E, 0x02, 0x07, 0xAC, 0x02};
   expect_bytes("remove_entities bytes", remove, want_remove);
 
   if (g_failures == 0) {

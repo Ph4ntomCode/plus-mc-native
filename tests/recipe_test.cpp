@@ -109,15 +109,15 @@ void test_table_shape() {
       break;
     }
   }
-  CHECK(kRecipeCount == 1585);
-  CHECK(counts["shaped"] == 733);
-  CHECK(counts["shapeless"] == 323);
+  CHECK(kRecipeCount == 1763);
+  CHECK(counts["shaped"] == 827);
+  CHECK(counts["shapeless"] == 375);
   CHECK(counts["transmute"] == 33);
   CHECK(counts["smelting"] == 73);
   CHECK(counts["blasting"] == 25);
   CHECK(counts["smoking"] == 9);
   CHECK(counts["campfire"] == 9);
-  CHECK(counts["stonecutting"] == 319);
+  CHECK(counts["stonecutting"] == 351);
   CHECK(counts["smithing_transform"] == 12);
   CHECK(counts["smithing_trim"] == 18);
   CHECK(counts["special"] == 31);

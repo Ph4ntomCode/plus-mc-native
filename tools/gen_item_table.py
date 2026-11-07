@@ -235,13 +235,23 @@ def consume_ticks_value(components: dict) -> int:
     return int(round(float(consumable.get("consume_seconds", 1.6)) * 20.0))
 
 
-def block_items():
-    """Every item that places a block, from tools/gen_block_item_table.py.
+def block_items(tsv: pathlib.Path | None = None):
+    """Every item that places a block.
 
-    An item is a block item when it is *built* as one in `Items.java`, which is
-    not the same as its name matching a block: `minecraft:wheat_seeds` places
-    `minecraft:wheat`, and the item `minecraft:wheat` places nothing.
+    An item is a block item when it is *built* as one in `Items.java`/the item
+    registry, which is not the same as its name matching a block:
+    `minecraft:wheat_seeds` places `minecraft:wheat`, and the item
+    `minecraft:wheat` places nothing. When `tsv` is given it is the game's own
+    `BlockItem` dump (`item\\tblock`); otherwise the decompiled-source parser is
+    used.
     """
+    if tsv is not None:
+        names = set()
+        for line in tsv.read_text().splitlines():
+            if not line or line.startswith("item\t"):
+                continue
+            names.add(line.split("\t", 1)[0])
+        return names
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
     import gen_block_item_table as gen
 
@@ -261,11 +271,12 @@ def sword_names(tags_dir: pathlib.Path) -> set:
     return out
 
 
-def rows_from_reports(reports: pathlib.Path, tags_dir: pathlib.Path):
+def rows_from_reports(reports: pathlib.Path, tags_dir: pathlib.Path,
+                      block_items_tsv: pathlib.Path | None = None):
     """Returns (item rows, wire component ids) from the generator's reports."""
     registries = json.loads((reports / "registries.json").read_text())
     items = registries[_ITEM]["entries"]
-    block_item_names = block_items()
+    block_item_names = block_items(block_items_tsv)
     swords = sword_names(tags_dir)
     comp_types = registries[_COMPONENT_REGISTRY]["entries"]
     component_ids = {name.split(":", 1)[1]: meta["protocol_id"]
@@ -357,16 +368,16 @@ def render_header(rows, component_ids: dict[str, int]) -> str:
     lines = [
         "// SPDX-License-Identifier: GPL-3.0-or-later",
         "//",
-        f"// Complete 26.2 item registry: {len(rows)} items with their protocol ids and the",
+        f"// Complete 26.3 item registry: {len(rows)} items with their protocol ids and the",
         "// attributes the engine needs (generated — do not hand-edit).",
         "//",
         "// Source: the vanilla data generator's reports — ids from",
         "// reports/registries.json (RegistryDumpReport), attributes from",
         "// reports/minecraft/components/item/*.json (RegistryComponentsReport),",
-        "// flattened into data/vanilla/26.2/item_components.tsv.",
+        "// flattened into data/vanilla/26.3/item_components.tsv.",
         "// Regenerate with tools/gen_item_table.py --reports <reports dir>.",
         "//",
-        "// `id` is the minecraft:item registry index, i.e. the varint a 26.2 client",
+        "// `id` is the minecraft:item registry index, i.e. the varint a 26.3 client",
         "// reads in an ItemStack. Max stack size and durability come from the",
         "// MAX_STACK_SIZE / MAX_DAMAGE data components (the same values",
         "// Item.getDefaultMaxStackSize() and ItemStack.getMaxDamage() return);",
@@ -487,18 +498,20 @@ def main() -> int:
     parser.add_argument("--reports", type=pathlib.Path,
                         help="vanilla data generator reports directory")
     parser.add_argument("--tsv", type=pathlib.Path,
-                        default=pathlib.Path("data/vanilla/26.2/item_components.tsv"),
+                        default=pathlib.Path("data/vanilla/26.3/item_components.tsv"),
                         help="flattened extraction (written in --reports mode)")
     parser.add_argument("--tags", type=pathlib.Path,
-                        default=pathlib.Path("data/vanilla/26.2/data/minecraft/tags/item"),
+                        default=pathlib.Path("data/vanilla/26.3/data/minecraft/tags/item"),
                         help="item tags (#minecraft:swords, for the flags column)")
+    parser.add_argument("--block-items", type=pathlib.Path,
+                        help="the game's item->block dump (item\tblock); required without a decompile")
     parser.add_argument("--header", type=pathlib.Path,
                         default=pathlib.Path("src/world/item_registry.h"),
                         help="generated header")
     args = parser.parse_args()
 
     if args.reports:
-        rows, component_ids = rows_from_reports(args.reports, args.tags)
+        rows, component_ids = rows_from_reports(args.reports, args.tags, args.block_items)
     else:
         rows, component_ids = rows_from_tsv(args.tsv)
     validate(rows)

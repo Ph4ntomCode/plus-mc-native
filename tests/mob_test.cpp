@@ -115,8 +115,8 @@ void test_table() {
   // everything else resolve; only a name no entity type has stays unknown.
   CHECK(mob_by_name("creeper") != nullptr);
   CHECK(mob_by_name("minecraft:not_a_mob") == nullptr);
-  CHECK(mob_by_entity_type_id(151) == zombie);
-  CHECK(mob_by_entity_type_id(124) != nullptr);
+  CHECK(mob_by_entity_type_id(154) == zombie);
+  CHECK(mob_by_entity_type_id(127) != nullptr);
   CHECK(mob_by_entity_type_id(9999) == nullptr);
   CHECK((zombie->flags & kMobHostile) != 0);
   CHECK(zombie->max_health == 20.0f);
@@ -2261,13 +2261,13 @@ void test_packets() {
 
   uint8_t uuid[16] = {0};
   const std::vector<uint8_t> spawn =
-      mc::server::make_mob_spawn(7, uuid, 151, 1.5, 2.5, 3.5, 90.0f, -30.0f, 90.0f);
+      mc::server::make_mob_spawn(7, uuid, 154, 1.5, 2.5, 3.5, 90.0f, -30.0f, 90.0f);
   // varint packet id (0x01), varint entity id, uuid, varint type, three f64,
   // LpVec3 (one 0x00 byte), pitch, yaw, head yaw, varint data.
   CHECK(spawn.size() == 2 + 16 + 2 + 24 + 1 + 3 + 1);
   CHECK(spawn[0] == mc::protocol::kPlaySpawnEntityId);
   CHECK(spawn[1] == 7);
-  CHECK(spawn[18] == 151); // the entity type after the 16-byte uuid
+  CHECK(spawn[18] == 154); // the entity type after the 16-byte uuid
   CHECK(spawn.back() == 0);
   CHECK(spawn[spawn.size() - 4] == mc::server::pack_degrees(-30.0f));
   CHECK(spawn[spawn.size() - 3] == mc::server::pack_degrees(90.0f));

@@ -53,15 +53,15 @@ import wire_client  # noqa: E402
 from wire_client import make_frame, read_packet  # noqa: E402
 from nbt_component import chat_text  # noqa: E402
 
-PROTO = 776
+PROTO = 777
 HOST = "127.0.0.1"
 
 # Clientbound packet ids.
 CB_SPAWN_ENTITY = 0x01
-CB_REMOVE_ENTITIES = 0x4D
-CB_KEEP_ALIVE = 0x2C
-CB_PLAYER_POSITION = 0x48
-CB_SYSTEM_CHAT = 0x79
+CB_REMOVE_ENTITIES = 0x4E
+CB_KEEP_ALIVE = 0x2D
+CB_PLAYER_POSITION = 0x49
+CB_SYSTEM_CHAT = 0x7C
 
 # Serverbound packet ids.
 SB_CHAT_COMMAND = 0x07
@@ -70,8 +70,8 @@ SB_KEEP_ALIVE = 0x1C
 
 # Entity type ids (src/world/mob_table.h): the two monsters `minecraft:plains`
 # lists that this engine can create.
-ET_SPIDER = 124
-ET_ZOMBIE = 151
+ET_SPIDER = 127
+ET_ZOMBIE = 154
 MONSTERS = (ET_SPIDER, ET_ZOMBIE)
 
 # The flat capture's surface: four solid layers ending in grass at y = -61, so
@@ -219,7 +219,7 @@ class Bot:
                 raise AssertionError(f"unexpected login packet 0x{pid:02x}")
         while True:
             pid, body = self.recv()
-            if pid == 0x0E:
+            if pid == 0x0F:
                 npacks, i = rd_varint(body)
                 packs = []
                 for _ in range(npacks):
@@ -237,7 +237,7 @@ class Bot:
                 break
         while True:
             pid, _ = self.recv()
-            if pid == 0x31:
+            if pid == 0x32:
                 break
         for _ in range(400):
             pid, body = self.recv()

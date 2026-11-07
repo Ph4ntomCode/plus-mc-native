@@ -49,7 +49,7 @@ from nbt_component import chat_text  # noqa: E402
 import wire_client
 from wire_client import make_frame, read_packet
 
-PROTO = 776
+PROTO = 777
 HOST = "127.0.0.1"
 
 # Registry ids (src/world/effect_table.h, src/world/item_registry.h).
@@ -58,15 +58,15 @@ EFFECT_REGENERATION = 9
 EFFECT_HUNGER = 16
 EFFECT_POISON = 18
 EFFECT_ABSORPTION = 21
-ITEM_BOWL = 920
-ITEM_MUSHROOM_STEW = 975
-ITEM_GOLDEN_APPLE = 1014
-ITEM_BUCKET = 1040
-ITEM_MILK_BUCKET = 1046
-ITEM_GLASS_BOTTLE = 1149
-ITEM_CHORUS_FRUIT = 1313
-ITEM_HONEY_BOTTLE = 1412
-ITEM_OMINOUS_BOTTLE = 1536
+ITEM_BOWL = 1006
+ITEM_MUSHROOM_STEW = 1061
+ITEM_GOLDEN_APPLE = 1100
+ITEM_BUCKET = 1128
+ITEM_MILK_BUCKET = 1134
+ITEM_GLASS_BOTTLE = 1270
+ITEM_CHORUS_FRUIT = 1434
+ITEM_HONEY_BOTTLE = 1533
+ITEM_OMINOUS_BOTTLE = 1657
 
 # The cooldown group the client is sent for an item whose use_cooldown names no
 # group: ItemCooldowns.getCooldownGroup falls back to the item's registry key.
@@ -95,20 +95,20 @@ CB_CONTAINER_SET_CONTENT = 0x12
 CB_CONTAINER_SET_SLOT = 0x14
 CB_DAMAGE_EVENT = 0x19
 CB_ENTITY_EVENT = 0x22
-CB_KEEP_ALIVE = 0x2C
-CB_PLAYER_POSITION = 0x48
-CB_PONG = 0x3E
-CB_REMOVE_MOB_EFFECT = 0x4E
-CB_SET_HEALTH = 0x68
-CB_SYSTEM_CHAT = 0x79
-CB_UPDATE_ATTRIBUTES = 0x83
-CB_UPDATE_MOB_EFFECT = 0x84
+CB_KEEP_ALIVE = 0x2D
+CB_PLAYER_POSITION = 0x49
+CB_PONG = 0x3F
+CB_REMOVE_MOB_EFFECT = 0x4F
+CB_SET_HEALTH = 0x6A
+CB_SYSTEM_CHAT = 0x7C
+CB_UPDATE_ATTRIBUTES = 0x86
+CB_UPDATE_MOB_EFFECT = 0x87
 
 SB_CHAT_COMMAND = 0x07
 SB_FLYING = 0x21
 SB_KEEP_ALIVE = 0x1C
 SB_PING_REQUEST = 0x26
-SB_SET_CARRIED_ITEM = 0x35
+SB_SET_CARRIED_ITEM = 0x36
 SB_USE_ITEM = 0x43
 
 # Player menu slots: 36 is hotbar 0, which is the slot a fresh session has
@@ -327,7 +327,7 @@ class Bot:
                 raise AssertionError(f"unexpected login packet 0x{pid:02x}")
         while True:
             pid, body = self.recv()
-            if pid == 0x0E:
+            if pid == 0x0F:
                 npacks, i = rd_varint(body)
                 packs = []
                 for _ in range(npacks):
@@ -345,11 +345,11 @@ class Bot:
                 break
         while True:
             pid, _ = self.recv()
-            if pid == 0x31:
+            if pid == 0x32:
                 break
         for _ in range(400):
             pid, body = self.recv()
-            if pid == 0x2C:
+            if pid == 0x2D:
                 self.send(0x1C, body[:8])
             elif pid == 0x0B:
                 batch, _ = rd_varint(body)

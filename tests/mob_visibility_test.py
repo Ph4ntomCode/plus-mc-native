@@ -60,16 +60,16 @@ import wire_client  # noqa: E402
 from wire_client import make_frame, read_packet  # noqa: E402
 from nbt_component import chat_text  # noqa: E402
 
-PROTO = 776
+PROTO = 777
 HOST = "127.0.0.1"
 
 # Clientbound packet ids.
 CB_SPAWN_ENTITY = 0x01
-CB_REMOVE_ENTITIES = 0x4D
-CB_SET_ENTITY_DATA = 0x63
-CB_KEEP_ALIVE = 0x2C
-CB_PLAYER_POSITION = 0x48
-CB_SYSTEM_CHAT = 0x79
+CB_REMOVE_ENTITIES = 0x4E
+CB_SET_ENTITY_DATA = 0x65
+CB_KEEP_ALIVE = 0x2D
+CB_PLAYER_POSITION = 0x49
+CB_SYSTEM_CHAT = 0x7C
 
 # Serverbound packet ids.
 SB_CHAT_COMMAND = 0x07
@@ -87,7 +87,7 @@ PLATFORM = (8.5, -60.0, 8.5)
 # pig to wander while B is away.
 AWAY = PLATFORM[0] + 70.0
 
-PIG_TYPE = 100  # src/world/mob_table.h, "minecraft:pig"
+PIG_TYPE = 101  # src/world/mob_table.h, "minecraft:pig"
 
 START = time.time()
 
@@ -254,7 +254,7 @@ class Bot:
                 raise AssertionError(f"unexpected login packet 0x{pid:02x}")
         while True:
             pid, body = self.recv()
-            if pid == 0x0E:
+            if pid == 0x0F:
                 npacks, i = rd_varint(body)
                 packs = []
                 for _ in range(npacks):
@@ -272,7 +272,7 @@ class Bot:
                 break
         while True:
             pid, _ = self.recv()
-            if pid == 0x31:
+            if pid == 0x32:
                 break
         for _ in range(400):
             pid, body = self.recv()

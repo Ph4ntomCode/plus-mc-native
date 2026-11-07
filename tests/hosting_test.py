@@ -37,7 +37,7 @@ from nbt_component import chat_text  # noqa: E402  (text components are network 
 import wire_client
 from wire_client import make_frame, read_packet
 
-PROTO = 776
+PROTO = 777
 HOST = "127.0.0.1"
 BIN = pathlib.Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else None
 DATA_ROOT = os.path.join(os.path.dirname(__file__), "..", "data", "vanilla")
@@ -141,7 +141,7 @@ class Bot:
         seen = []
         while True:
             pid, body = self.recv()
-            if pid == 0x0E:  # Known Packs (config) -> echo back
+            if pid == 0x0F:  # Known Packs (config) -> echo back
                 npacks, i = rd_varint(body)
                 out = varint(npacks)
                 for _ in range(npacks):
@@ -158,7 +158,7 @@ class Bot:
         for _ in range(600):
             pid, body = self.recv()
             seen.append((pid, body))
-            if pid == 0x2C:  # keep-alive
+            if pid == 0x2D:  # keep-alive
                 self.send(0x1C, body[:8])
             elif pid == 0x0B:  # chunk batch finished
                 n, _ = rd_varint(body)
@@ -216,7 +216,7 @@ def boot(config_dir, extra=(), env_extra=None, expect_exit=None):
     if env_extra:
         env.update(env_extra)
     args = [str(BIN), "--host", HOST, "--config-dir", str(config_dir),
-            "--protocol", str(PROTO), "--version-name", "26.2-test",
+            "--protocol", str(PROTO), "--version-name", "26.3-test",
             "--data", DATA_ROOT, "--offline-mode", *extra]
     if expect_exit is not None:
         # A boot that is *supposed* to fail is the server's own start-up: no
@@ -312,7 +312,7 @@ def test_properties_and_day_cycle():
             wire_client.record(bot, note="hosting: creative abilities and the day cycle")
             seen = bot.login()
             # gamemode=creative -> Abilities flags include allow-flying (0x04).
-            abilities = [b for p, b in seen if p == 0x40]
+            abilities = [b for p, b in seen if p == 0x41]
             if not abilities or not (abilities[0][0] & 0x04):
                 fail(f"gamemode=creative not applied (abilities {abilities[:1]})")
             # Day/night: the clock advances and SetTime is re-broadcast.
@@ -320,7 +320,7 @@ def test_properties_and_day_cycle():
             end = time.time() + 3.5
             while time.time() < end:
                 for pid, body in bot.drain(0.2):
-                    if pid == 0x71:
+                    if pid == 0x73:
                         cnt, pos = rd_varint(body, 8)
                         holder, pos = rd_varint(body, pos)
                         total, pos = rd_varlong(body, pos)
@@ -416,7 +416,7 @@ def test_ops_gate():
             cmd = "time query daytime"
             bot.send(0x07, varint(len(cmd)) + cmd.encode())
             pkts = bot.drain(2.0)
-            chat = [chat_text(b) for p, b in pkts if p == 0x79]
+            chat = [chat_text(b) for p, b in pkts if p == 0x7C]
             if not any("permission" in c.lower() for c in chat):
                 fail(f"non-op was not denied a command: {chat}")
             if any("daytime" in c.lower() and "permission" not in c.lower() for c in chat):
@@ -428,7 +428,7 @@ def test_ops_gate():
             op.drain(0.7)
             op.send(0x07, varint(len(cmd)) + cmd.encode())
             opkts = op.drain(2.0)
-            opchat = [chat_text(b) for p, b in opkts if p == 0x79]
+            opchat = [chat_text(b) for p, b in opkts if p == 0x7C]
             if not any("daytime" in c.lower() for c in opchat):
                 fail(f"operator command was not allowed: {opchat}")
             bot.close()

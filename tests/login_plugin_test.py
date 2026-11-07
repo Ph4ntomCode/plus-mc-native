@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Login Plugin Request/Response integration test for +MC (protocol 776).
+"""Login Plugin Request/Response integration test for +MC (protocol 777).
 
 Boots plusmc with two configured plugin channels and drives a raw client
 through login:
@@ -37,7 +37,7 @@ import wire_client  # noqa: E402  (the shared client: transport, record, RawClie
 
 BIN = pathlib.Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else None
 HOST = "127.0.0.1"
-PROTO = 776
+PROTO = 777
 NAME = "PluginBot"
 CHANNELS = ["fml:handshake", "bungeecord:main"]
 

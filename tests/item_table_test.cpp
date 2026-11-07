@@ -56,7 +56,7 @@ int main() {
   using namespace mc::world;
 
   // --- Structural invariants ------------------------------------------------
-  check(kItemCount == 1537, "kItemCount should be 1537 for 26.2");
+  check(kItemCount == 1658, "kItemCount should be 1658 for 26.3");
   bool ids_dense = true, names_unique = true, names_prefixed = true, stacks_in_range = true;
   bool damageable_stacks_to_one = true;
   for (int i = 0; i < kItemCount; ++i) {
@@ -93,40 +93,40 @@ int main() {
   // The seed/crop split: `minecraft:wheat_seeds` places `minecraft:wheat` and is
   // a block item, while the item named `minecraft:wheat` — the harvest, whose
   // name *is* a block — places nothing.
-  expect_item("minecraft:wheat_seeds", 979, 64, 0, 0, 0, kItemIsBlock);
-  expect_item("minecraft:wheat", 980, 64, 0, 0, 0, 0);
+  expect_item("minecraft:wheat_seeds", 1065, 64, 0, 0, 0, kItemIsBlock);
+  expect_item("minecraft:wheat", 1066, 64, 0, 0, 0, 0);
   // The item whose name is not the block it places, in the item table's own
   // terms: the redstone dust places `minecraft:redstone_wire`.
-  expect_item("minecraft:redstone", 745, 64, 0, 0, 0, kItemIsBlock);
+  expect_item("minecraft:redstone", 824, 64, 0, 0, 0, kItemIsBlock);
   // A plantable food keeps both bits.
-  expect_item("minecraft:carrot", 1257, 64, 0, 0, 3, kItemIsFood | kItemIsBlock);
+  expect_item("minecraft:carrot", 1378, 64, 0, 0, 3, kItemIsFood | kItemIsBlock);
   // Tools: durability + the tool component, and never a block item.
-  expect_item("minecraft:diamond_pickaxe", 966, 1, 1561, 0, 0, kItemIsDamageable | kItemHasTool);
-  expect_item("minecraft:netherite_pickaxe", 971, 1, 2031, 0, 0,
+  expect_item("minecraft:diamond_pickaxe", 1052, 1, 1561, 0, 0, kItemIsDamageable | kItemHasTool);
+  expect_item("minecraft:netherite_pickaxe", 1057, 1, 2031, 0, 0,
               kItemIsDamageable | kItemHasTool | kItemFireResistant);
   // Armour: durability plus the minecraft:armor attribute modifiers, and the two
   // flags the wear step reads — `damage_on_hurt` (every worn piece) and the
   // netherite fire resistance of `ItemStack.canBeHurtBy`.
-  expect_item("minecraft:netherite_chestplate", 1007, 1, 592, 8, 0,
+  expect_item("minecraft:netherite_chestplate", 1093, 1, 592, 8, 0,
               kItemIsDamageable | kItemDamageOnHurt | kItemFireResistant);
-  expect_item("minecraft:diamond_leggings", 1000, 1, 495, 6, 0,
+  expect_item("minecraft:diamond_leggings", 1086, 1, 495, 6, 0,
               kItemIsDamageable | kItemDamageOnHurt);
   // `minecraft:elytra` is the item that makes `kItemDamageOnHurt` necessary: it
   // is damageable and equippable in a player's chest slot, and the pack sets
   // `damage_on_hurt: false` on it (the other eleven are the mount and nautilus
   // armours, whose equippable slot is `body`).
-  expect_item("minecraft:elytra", 890, 1, 432, 0, 0, kItemIsDamageable);
+  expect_item("minecraft:elytra", 974, 1, 432, 0, 0, kItemIsDamageable);
   // Food carries nutrition.
-  expect_item("minecraft:apple", 921, 64, 0, 0, 4, kItemIsFood);
-  expect_item("minecraft:cooked_beef", 1140, 64, 0, 0, 8, kItemIsFood);
+  expect_item("minecraft:apple", 1007, 64, 0, 0, 4, kItemIsFood);
+  expect_item("minecraft:cooked_beef", 1261, 64, 0, 0, 8, kItemIsFood);
   // The 16-stack family and the 1-stack oddballs.
-  expect_item("minecraft:ender_pearl", 1144, 16, 0, 0, 0, 0);
-  expect_item("minecraft:snowball", 1044, 16, 0, 0, 0, 0);
-  expect_item("minecraft:oak_sign", 1016, 16, 0, 0, 0, kItemIsBlock);
-  expect_item("minecraft:water_bucket", 1041, 1, 0, 0, 0, 0);
-  expect_item("minecraft:potion", 1150, 1, 0, 0, 0, 0);
+  expect_item("minecraft:ender_pearl", 1265, 16, 0, 0, 0, 0);
+  expect_item("minecraft:snowball", 1132, 16, 0, 0, 0, 0);
+  expect_item("minecraft:oak_sign", 1102, 16, 0, 0, 0, kItemIsBlock);
+  expect_item("minecraft:water_bucket", 1129, 1, 0, 0, 0, 0);
+  expect_item("minecraft:potion", 1271, 1, 0, 0, 0, 0);
   // Plain materials and their block counterparts.
-  expect_item("minecraft:stick", 974, 64, 0, 0, 0, 0);
+  expect_item("minecraft:stick", 1060, 64, 0, 0, 0, 0);
   expect_item("minecraft:oak_planks", 63, 64, 0, 0, 0, kItemIsBlock);
 
   // --- The two armour flags, counted ----------------------------------------

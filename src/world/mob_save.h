@@ -50,7 +50,7 @@ namespace mc::world {
 // The file's name under the world root, and the DataVersion it is stamped with
 // (the version `AnvilWorld::ensure_level_dat` writes level.dat with).
 constexpr const char* kMobPopulationFileName = "mobs.dat";
-constexpr int kMobPopulationDataVersion = 4903;
+constexpr int kMobPopulationDataVersion = 5023;
 
 // The population a file read produced.
 struct MobPopulation {
@@ -63,7 +63,7 @@ struct MobPopulation {
 // The population as the file's root compound:
 //
 //   root {
-//     DataVersion    int   4903
+//     DataVersion    int   5023
 //     NextEntityId   long  Entity.getId's counter at save time
 //     Mobs           list<compound>, one per live mob {
 //       Id                   int              entity id (the point of the file)

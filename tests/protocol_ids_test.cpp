@@ -15,9 +15,9 @@
 //      bug (a wrong file, a wrong count, a shifted table) fails here rather
 //      than at a live client. A row is (state, constant name, value, canonical
 //      packet name).
-//   3. **The hand-written serverbound dispatch table is 776-correct.** Those
+//   3. **The hand-written serverbound dispatch table is 777-correct.** Those
 //      rows were transcribed from minecraft-data 26.1 (775) and several carry a
-//      "re-verify" note; the generated 776 template is the verification. The
+//      "re-verify" note; the generated 777 template is the verification. The
 //      crosswalk spells out the two naming schemes side by side (minecraft-data
 //      name dispatch keys on -> vanilla's packet-type constant).
 #include <cstdint>
@@ -55,7 +55,7 @@ using mc::protocol::State;
 // The compile-time path the ids.h constants are built on: these evaluate to
 // constants, which is the property `checked_packet_id` depends on. If the
 // generator ever renames or drops one of these, the build stops here.
-static_assert(clientbound_id(State::Play, "login") == 0x31);
+static_assert(clientbound_id(State::Play, "login") == 0x32);
 static_assert(clientbound_id(State::Play, "add_entity") == 0x01);
 static_assert(clientbound_id(State::Status, "status_response") == 0x00);
 static_assert(serverbound_template_id(State::Play, "move_player_pos") == 0x1e);
@@ -90,8 +90,8 @@ void test_table_shapes() {
   check_table_shape("login/serverbound", mc::protocol::kServerboundLoginPackets);
   check_table_shape("configuration/serverbound", mc::protocol::kServerboundConfigurationPackets);
   check_table_shape("play/serverbound", mc::protocol::kServerboundPlayPackets);
-  check(mc::protocol::kGeneratedProtocolVersion == 776,
-        "the tables are the canonical version's (776)");
+  check(mc::protocol::kGeneratedProtocolVersion == 777,
+        "the tables are the canonical version's (777)");
 }
 
 // --- the clientbound constants ----------------------------------------------
@@ -117,9 +117,9 @@ constexpr ClientboundRow kClientboundRows[] = {
     {State::Configuration, "kConfigPluginMessageId", 0x01, "custom_payload"},
     {State::Configuration, "kConfigFinishId", 0x03, "finish_configuration"},
     {State::Configuration, "kConfigRegistryDataId", 0x07, "registry_data"},
-    {State::Configuration, "kConfigFeatureFlagsId", 0x0c, "update_enabled_features"},
-    {State::Configuration, "kConfigTagsId", 0x0d, "update_tags"},
-    {State::Configuration, "kConfigKnownPacksCbId", 0x0e, "select_known_packs"},
+    {State::Configuration, "kConfigFeatureFlagsId", 0x0d, "update_enabled_features"},
+    {State::Configuration, "kConfigTagsId", 0x0e, "update_tags"},
+    {State::Configuration, "kConfigKnownPacksCbId", 0x0f, "select_known_packs"},
     // Play (clientbound).
     {State::Play, "kPlayBundleDelimiterId", 0x00, "bundle"},
     {State::Play, "kPlaySpawnEntityId", 0x01, "add_entity"},
@@ -127,59 +127,59 @@ constexpr ClientboundRow kClientboundRows[] = {
     {State::Play, "kPlayBlockChangedAckId", 0x04, "block_changed_ack"},
     {State::Play, "kPlayBlockDestructionId", 0x05, "block_destruction"},
     {State::Play, "kPlayBlockUpdateId", 0x08, "block_update"},
-    {State::Play, "kPlaySetEntityDataId", 0x63, "set_entity_data"},
-    {State::Play, "kPlaySetEntityMotionId", 0x65, "set_entity_motion"},
-    {State::Play, "kPlayTakeItemEntityId", 0x7c, "take_item_entity"},
+    {State::Play, "kPlaySetEntityDataId", 0x65, "set_entity_data"},
+    {State::Play, "kPlaySetEntityMotionId", 0x67, "set_entity_motion"},
+    {State::Play, "kPlayTakeItemEntityId", 0x7f, "take_item_entity"},
     {State::Play, "kPlayContainerCloseId", 0x11, "container_close"},
     {State::Play, "kPlayContainerSetContentId", 0x12, "container_set_content"},
     {State::Play, "kPlayContainerSetDataId", 0x13, "container_set_data"},
     {State::Play, "kPlayContainerSetSlotId", 0x14, "container_set_slot"},
-    {State::Play, "kPlayOpenScreenId", 0x3b, "open_screen"},
-    {State::Play, "kPlayPlaceGhostRecipeId", 0x3f, "place_ghost_recipe"},
-    {State::Play, "kPlayRecipeBookAddId", 0x4a, "recipe_book_add"},
-    {State::Play, "kPlayRecipeBookSettingsId", 0x4c, "recipe_book_settings"},
-    {State::Play, "kPlayUpdateRecipesId", 0x85, "update_recipes"},
-    {State::Play, "kPlaySetCursorItemId", 0x60, "set_cursor_item"},
-    {State::Play, "kPlaySetExperienceId", 0x67, "set_experience"},
+    {State::Play, "kPlayOpenScreenId", 0x3c, "open_screen"},
+    {State::Play, "kPlayPlaceGhostRecipeId", 0x40, "place_ghost_recipe"},
+    {State::Play, "kPlayRecipeBookAddId", 0x4b, "recipe_book_add"},
+    {State::Play, "kPlayRecipeBookSettingsId", 0x4d, "recipe_book_settings"},
+    {State::Play, "kPlayUpdateRecipesId", 0x88, "update_recipes"},
+    {State::Play, "kPlaySetCursorItemId", 0x62, "set_cursor_item"},
+    {State::Play, "kPlaySetExperienceId", 0x69, "set_experience"},
     {State::Play, "kPlayEntityTeleportId", 0x23, "entity_position_sync"},
     {State::Play, "kPlayChunkBatchStartId", 0x0c, "chunk_batch_start"},
     {State::Play, "kPlayChunkBatchFinishedId", 0x0b, "chunk_batch_finished"},
-    {State::Play, "kPlayGameEventId", 0x26, "game_event"},
-    {State::Play, "kPlayLevelEventId", 0x2e, "level_event"},
-    {State::Play, "kPlayJoinGameId", 0x31, "login"},
-    {State::Play, "kPlayKeepAliveCbId", 0x2c, "keep_alive"},
-    {State::Play, "kPlayChunkDataId", 0x2d, "level_chunk_with_light"},
-    {State::Play, "kPlayLightUpdateId", 0x30, "light_update"},
-    {State::Play, "kPlayPlayerAbilitiesId", 0x40, "player_abilities"},
-    {State::Play, "kPlayPlayerChatId", 0x41, "player_chat"},
-    {State::Play, "kPlayPlayerInfoRemoveId", 0x45, "player_info_remove"},
-    {State::Play, "kPlayPlayerInfoUpdateId", 0x46, "player_info_update"},
-    {State::Play, "kPlayRemoveEntitiesId", 0x4d, "remove_entities"},
-    {State::Play, "kPlayPlayerPositionId", 0x48, "player_position"},
-    {State::Play, "kPlaySystemChatId", 0x79, "system_chat"},
-    {State::Play, "kPlaySetDefaultSpawnId", 0x61, "set_default_spawn_position"},
-    {State::Play, "kPlaySetCenterChunkId", 0x5e, "set_chunk_cache_center"},
-    {State::Play, "kPlaySetChunkCacheRadiusId", 0x5f, "set_chunk_cache_radius"},
-    {State::Play, "kPlayRelEntityMoveId", 0x35, "move_entity_pos"},
-    {State::Play, "kPlayEntityMoveLookId", 0x36, "move_entity_pos_rot"},
-    {State::Play, "kPlayEntityLookId", 0x38, "move_entity_rot"},
-    {State::Play, "kPlaySetHeldSlotId", 0x69, "set_held_slot"},
-    {State::Play, "kPlaySetTimeId", 0x71, "set_time"},
-    {State::Play, "kPlayUpdateTagsId", 0x86, "update_tags"},
+    {State::Play, "kPlayGameEventId", 0x27, "game_event"},
+    {State::Play, "kPlayLevelEventId", 0x2f, "level_event"},
+    {State::Play, "kPlayJoinGameId", 0x32, "login"},
+    {State::Play, "kPlayKeepAliveCbId", 0x2d, "keep_alive"},
+    {State::Play, "kPlayChunkDataId", 0x2e, "level_chunk_with_light"},
+    {State::Play, "kPlayLightUpdateId", 0x31, "light_update"},
+    {State::Play, "kPlayPlayerAbilitiesId", 0x41, "player_abilities"},
+    {State::Play, "kPlayPlayerChatId", 0x42, "player_chat"},
+    {State::Play, "kPlayPlayerInfoRemoveId", 0x46, "player_info_remove"},
+    {State::Play, "kPlayPlayerInfoUpdateId", 0x47, "player_info_update"},
+    {State::Play, "kPlayRemoveEntitiesId", 0x4e, "remove_entities"},
+    {State::Play, "kPlayPlayerPositionId", 0x49, "player_position"},
+    {State::Play, "kPlaySystemChatId", 0x7c, "system_chat"},
+    {State::Play, "kPlaySetDefaultSpawnId", 0x63, "set_default_spawn_position"},
+    {State::Play, "kPlaySetCenterChunkId", 0x60, "set_chunk_cache_center"},
+    {State::Play, "kPlaySetChunkCacheRadiusId", 0x61, "set_chunk_cache_radius"},
+    {State::Play, "kPlayRelEntityMoveId", 0x36, "move_entity_pos"},
+    {State::Play, "kPlayEntityMoveLookId", 0x37, "move_entity_pos_rot"},
+    {State::Play, "kPlayEntityLookId", 0x39, "move_entity_rot"},
+    {State::Play, "kPlaySetHeldSlotId", 0x6b, "set_held_slot"},
+    {State::Play, "kPlaySetTimeId", 0x73, "set_time"},
+    {State::Play, "kPlayUpdateTagsId", 0x89, "update_tags"},
     {State::Play, "kPlayDisconnectId", 0x20, "disconnect"},
-    {State::Play, "kPlayPingCbId", 0x3d, "ping"},
-    {State::Play, "kPlayPongCbId", 0x3e, "pong_response"},
+    {State::Play, "kPlayPingCbId", 0x3e, "ping"},
+    {State::Play, "kPlayPongCbId", 0x3f, "pong_response"},
     {State::Play, "kPlayChangeDifficultyId", 0x0a, "change_difficulty"},
     {State::Play, "kPlayDamageEventId", 0x19, "damage_event"},
     {State::Play, "kPlayEntityEventId", 0x22, "entity_event"},
-    {State::Play, "kPlayHurtAnimationId", 0x2a, "hurt_animation"},
-    {State::Play, "kPlayPlayerCombatKillId", 0x44, "player_combat_kill"},
-    {State::Play, "kPlayRespawnId", 0x52, "respawn"},
-    {State::Play, "kPlaySetEquipmentId", 0x66, "set_equipment"},
-    {State::Play, "kPlaySetHealthId", 0x68, "set_health"},
-    {State::Play, "kPlayUpdateAttributesId", 0x83, "update_attributes"},
-    {State::Play, "kPlayRemoveMobEffectId", 0x4e, "remove_mob_effect"},
-    {State::Play, "kPlayUpdateMobEffectId", 0x84, "update_mob_effect"},
+    {State::Play, "kPlayHurtAnimationId", 0x2b, "hurt_animation"},
+    {State::Play, "kPlayPlayerCombatKillId", 0x45, "player_combat_kill"},
+    {State::Play, "kPlayRespawnId", 0x54, "respawn"},
+    {State::Play, "kPlaySetEquipmentId", 0x68, "set_equipment"},
+    {State::Play, "kPlaySetHealthId", 0x6a, "set_health"},
+    {State::Play, "kPlayUpdateAttributesId", 0x86, "update_attributes"},
+    {State::Play, "kPlayRemoveMobEffectId", 0x4f, "remove_mob_effect"},
+    {State::Play, "kPlayUpdateMobEffectId", 0x87, "update_mob_effect"},
     {State::Play, "kPlayCooldownId", 0x16, "cooldown"},
 };
 
@@ -207,14 +207,14 @@ void test_lookup_round_trips() {
   check(clientbound_id(State::Play, "no_such_packet") == kUnknownPacketId,
         "an unknown clientbound name is kUnknownPacketId");
   check(clientbound_packet(State::Play, 0xffff) == nullptr, "an unknown clientbound id is nullptr");
-  check(clientbound_packet(State::Configuration, 0x13) != nullptr,
+  check(clientbound_packet(State::Configuration, 0x14) != nullptr,
         "the last configuration clientbound packet is in the table");
-  check(clientbound_packet(State::Configuration, 0x14) == nullptr,
+  check(clientbound_packet(State::Configuration, 0x15) == nullptr,
         "and the id just past it is not");
   check(clientbound_id(State::Handshake, "status_response") == kUnknownPacketId,
         "the handshake has no clientbound packets at all");
   // The two tables agree on a packet both carry.
-  check(clientbound_id(State::Play, "keep_alive") == 0x2c &&
+  check(clientbound_id(State::Play, "keep_alive") == 0x2d &&
             clientbound_id(State::Configuration, "keep_alive") == 0x04,
         "a shared packet name keeps its own id per state");
   check(serverbound_template_id(State::Play, "no_such_packet") == kUnknownPacketId,
@@ -229,7 +229,7 @@ void test_lookup_round_trips() {
 struct ServerboundRow {
   uint32_t id;
   const char* dispatch_name; // minecraft-data name the session keys off
-  const char* vanilla_name;  // generated canonical name; null = not a 776 packet
+  const char* vanilla_name;  // generated canonical name; null = not a 777 packet
 };
 
 // Login: the minecraft-data names predate the 1.19+ "hello/key" vocabulary.
@@ -317,24 +317,24 @@ constexpr ServerboundRow kPlayRows[] = {
     {0x2b, "player_input", "player_input"},
     {0x2c, "player_loaded", "player_loaded"},
     {0x2d, "pong", "pong"},
-    {0x2e, "recipe_book", "recipe_book_change_settings"},
-    {0x2f, "displayed_recipe", "recipe_book_seen_recipe"},
-    {0x30, "name_item", "rename_item"},
-    {0x31, "resource_pack_receive", "resource_pack"},
-    {0x32, "advancement_tab", "seen_advancements"},
-    {0x33, "select_trade", "select_trade"},
-    {0x34, "set_beacon_effect", "set_beacon"},
-    {0x35, "held_item_slot", "set_carried_item"},
-    {0x36, "update_command_block", "set_command_block"},
-    {0x37, "update_command_block_minecart", "set_command_minecart"},
-    {0x38, "set_creative_slot", "set_creative_mode_slot"},
-    {0x39, "set_game_rule", "set_game_rule"},
-    {0x3a, "update_jigsaw_block", "set_jigsaw_block"},
-    {0x3b, "update_structure_block", "set_structure_block"},
-    {0x3c, "set_test_block", "set_test_block"},
-    {0x3d, "update_sign", "sign_update"},
-    {0x3e, "spectate_entity", "spectator_action"},
-    {0x3f, "arm_animation", "swing"},
+    {0x2e, "punch", "punch"},
+    {0x2f, "recipe_book", "recipe_book_change_settings"},
+    {0x30, "displayed_recipe", "recipe_book_seen_recipe"},
+    {0x31, "name_item", "rename_item"},
+    {0x32, "resource_pack_receive", "resource_pack"},
+    {0x33, "advancement_tab", "seen_advancements"},
+    {0x34, "select_trade", "select_trade"},
+    {0x35, "set_beacon_effect", "set_beacon"},
+    {0x36, "held_item_slot", "set_carried_item"},
+    {0x37, "update_command_block", "set_command_block"},
+    {0x38, "update_command_block_minecart", "set_command_minecart"},
+    {0x39, "set_creative_slot", "set_creative_mode_slot"},
+    {0x3a, "set_game_rule", "set_game_rule"},
+    {0x3b, "update_jigsaw_block", "set_jigsaw_block"},
+    {0x3c, "update_structure_block", "set_structure_block"},
+    {0x3d, "set_test_block", "set_test_block"},
+    {0x3e, "update_sign", "sign_update"},
+    {0x3f, "spectate_entity", "spectator_action"},
     {0x40, "spectate", "teleport_to_entity"},
     {0x41, "test_instance_block_action", "test_instance_block_action"},
     {0x42, "block_place", "use_item_on"},
@@ -359,7 +359,7 @@ void check_serverbound_rows(State state, const char* label, const ServerboundRow
     }
     const PacketEntry* generated = serverbound_template_packet(state, row.id);
     if (generated == nullptr || std::string_view(generated->name) != row.vanilla_name) {
-      check(false, std::string(label) + " 0x" + std::to_string(row.id) + " is 26.2 " +
+      check(false, std::string(label) + " 0x" + std::to_string(row.id) + " is 26.3 " +
                        row.vanilla_name + " (generated table says " +
                        (generated ? std::string(generated->name) : std::string("<none>")) + ")");
       continue;
@@ -367,7 +367,7 @@ void check_serverbound_rows(State state, const char* label, const ServerboundRow
     ++matched;
   }
   check(matched == static_cast<int>(N), std::string(label) + ": all " + std::to_string(N) +
-                                            " dispatch rows match the generated 776 template");
+                                            " dispatch rows match the generated 777 template");
 
   // And the other direction: no row the crosswalk forgot. Walk the id space the
   // dispatch table answers in and count what it holds.
@@ -381,7 +381,7 @@ void check_serverbound_rows(State state, const char* label, const ServerboundRow
 }
 
 void test_serverbound_dispatch() {
-  std::printf("serverbound dispatch vs the generated 776 template\n");
+  std::printf("serverbound dispatch vs the generated 777 template\n");
   check_serverbound_rows(State::Handshake, "handshake", kHandshakeRows);
   check_serverbound_rows(State::Status, "status", kStatusRows);
   check_serverbound_rows(State::Login, "login", kLoginRows);

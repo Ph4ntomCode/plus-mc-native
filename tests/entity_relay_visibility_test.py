@@ -57,17 +57,17 @@ import wire_client  # noqa: E402
 from wire_client import make_frame, read_packet  # noqa: E402
 from nbt_component import chat_text  # noqa: E402
 
-PROTO = 776
+PROTO = 777
 HOST = "127.0.0.1"
 
 # Clientbound packet ids.
 CB_SPAWN_ENTITY = 0x01
 CB_CONTAINER_SET_CONTENT = 0x12
 CB_ENTITY_POSITION_SYNC = 0x23
-CB_KEEP_ALIVE = 0x2C
-CB_REMOVE_ENTITIES = 0x4D
-CB_SET_ENTITY_DATA = 0x63
-CB_SYSTEM_CHAT = 0x79
+CB_KEEP_ALIVE = 0x2D
+CB_REMOVE_ENTITIES = 0x4E
+CB_SET_ENTITY_DATA = 0x65
+CB_SYSTEM_CHAT = 0x7C
 
 # Serverbound packet ids.
 SB_CHAT_COMMAND = 0x07
@@ -75,16 +75,16 @@ SB_FLYING = 0x21
 SB_POSITION = 0x1E
 SB_KEEP_ALIVE = 0x1C
 SB_PLAYER_ACTION = 0x29
-SB_SET_CARRIED_ITEM = 0x35
+SB_SET_CARRIED_ITEM = 0x36
 SB_USE_ITEM = 0x43
 SB_USE_ITEM_ON = 0x42
 
 # EntityType protocol ids (src/protocol/ids.h).
-TYPE_PRIMED_TNT = 133
-TYPE_XP_ORB = 49
+TYPE_PRIMED_TNT = 136
+TYPE_XP_ORB = 50
 TYPE_ARROW = 6
-TYPE_SPLASH_POTION = 105
-TYPE_PIG = 100
+TYPE_SPLASH_POTION = 108
+TYPE_PIG = 101
 
 ACTION_RELEASE_USE_ITEM = 5
 SLOT_MENU_HOTBAR_FIRST = 36
@@ -286,7 +286,7 @@ class Bot:
                 raise AssertionError(f"unexpected login packet 0x{pid:02x}")
         while True:
             pid, body = self.recv()
-            if pid == 0x0E:
+            if pid == 0x0F:
                 npacks, i = rd_varint(body)
                 packs = []
                 for _ in range(npacks):
@@ -304,7 +304,7 @@ class Bot:
                 break
         while True:
             pid, _ = self.recv()
-            if pid == 0x31:
+            if pid == 0x32:
                 break
         for _ in range(400):
             pid, body = self.recv()

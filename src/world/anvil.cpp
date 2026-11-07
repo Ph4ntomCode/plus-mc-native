@@ -581,7 +581,7 @@ struct AnvilWorld::Impl {
     // reader lost the same tree on 22 Oct; `serialize_chunk_nbt_bytes` is the
     // writer's half). The bytes are identical — the fixture and round-trip tests
     // compare them — and block entities still go through their `Value`.
-    const std::vector<uint8_t> nbt_bytes = serialize_chunk_nbt_bytes(chunk, 4903);
+    const std::vector<uint8_t> nbt_bytes = serialize_chunk_nbt_bytes(chunk, 5023);
     std::vector<uint8_t> compressed;
     if (!zlib_compress(nbt_bytes, &compressed))
       return false;
@@ -1666,7 +1666,7 @@ bool AnvilWorld::ensure_level_dat(int data_version, std::optional<int64_t> seed)
                                       }));
     data_fields.emplace_back("Version", make_compound({
                                             {"Id", make_int(data_version)},
-                                            {"Name", make_string("26.2")},
+                                            {"Name", make_string("26.3")},
                                             {"Series", make_string("main")},
                                             {"Snapshot", make_byte(0)},
                                         }));

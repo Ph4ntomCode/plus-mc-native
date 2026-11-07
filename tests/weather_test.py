@@ -62,28 +62,28 @@ import os, re, shutil, socket, struct, subprocess, sys, tempfile, threading, tim
 import wire_client
 from wire_client import make_frame, read_packet
 
-PROTO = 776
+PROTO = 777
 HOST = "127.0.0.1"
 
 # Item ids (src/world/item_registry.h).
-ITEM_SOUL_SOIL = 389
-ITEM_HAY_BLOCK = 532
-ITEM_FLINT_AND_STEEL = 919
-ITEM_CAULDRON = 1156
+ITEM_SOUL_SOIL = 435
+ITEM_HAY_BLOCK = 579
+ITEM_FLINT_AND_STEEL = 1005
+ITEM_CAULDRON = 1277
 
 # Block state ids (src/world/block_states.h).
 STATE_AIR = 0
-# `minecraft:fire` is 512 states, age=15 down to age=0 (3375..3886); any of them
+# `minecraft:fire` is 512 states, age=15 down to age=0 (4931..5442); any of them
 # can be a spread's result depending on which neighbours burn where it lands.
-FIRE_STATE_MIN = 3375
-FIRE_STATE_MAX = 3886
-STATE_CAULDRON = 9460
-STATE_WATER_CAULDRON_L1 = 9461  # `water_cauldron[level=1]`
+FIRE_STATE_MIN = 4931
+FIRE_STATE_MAX = 5442
+STATE_CAULDRON = 11194
+STATE_WATER_CAULDRON_L1 = 11195  # `water_cauldron[level=1]`
 # `minecraft:soul_fire` is a singleton state: a fire with no tick of its own, so
 # it neither ages out nor is doused — which is what makes the player's own rain
 # extinguish (below) the only thing that can put them out.
-STATE_SOUL_FIRE = 3887
-STATE_SOUL_SOIL = 6999
+STATE_SOUL_FIRE = 5443
+STATE_SOUL_SOIL = 8669
 
 # Game events (src/protocol/ids.h).
 GE_START_RAINING = 1
@@ -93,17 +93,17 @@ GE_THUNDER_LEVEL_CHANGE = 8
 
 # Clientbound packet ids.
 CB_BLOCK_UPDATE = 0x08
-CB_GAME_EVENT = 0x26
-CB_SET_ENTITY_DATA = 0x63
-CB_KEEP_ALIVE = 0x2C
-CB_PLAYER_POSITION = 0x48
+CB_GAME_EVENT = 0x27
+CB_SET_ENTITY_DATA = 0x65
+CB_KEEP_ALIVE = 0x2D
+CB_PLAYER_POSITION = 0x49
 
 # Serverbound packet ids.
 SB_CHAT_COMMAND = 0x07
 SB_FLYING = 0x21
 SB_POSITION = 0x1E
-SB_SET_CARRIED_ITEM = 0x35
-SB_SET_CREATIVE_SLOT = 0x38
+SB_SET_CARRIED_ITEM = 0x36
+SB_SET_CREATIVE_SLOT = 0x39
 SB_USE_ITEM_ON = 0x42
 SB_KEEP_ALIVE = 0x1C
 
@@ -322,7 +322,7 @@ class Bot:
                 raise AssertionError(f"unexpected login packet 0x{pid:02x}")
         while True:
             pid, body = self.recv()
-            if pid == 0x0E:
+            if pid == 0x0F:
                 npacks, i = rd_varint(body)
                 packs = []
                 for _ in range(npacks):
@@ -340,7 +340,7 @@ class Bot:
                 break
         while True:
             pid, _ = self.recv()
-            if pid == 0x31:
+            if pid == 0x32:
                 break
         for _ in range(400):
             pid, body = self.recv()
@@ -643,7 +643,7 @@ def main():
                                       GE_THUNDER_LEVEL_CHANGE)]
         assert not weather_events, f"a clear sky sends no rain event: {weather_events}"
         session = Session(bot)
-        attrs = all_of(join_packets, 0x83)  # update_attributes
+        attrs = all_of(join_packets, 0x86)  # update_attributes
         assert attrs, "the join must push the attribute set (which carries the entity id)"
         bot.entity_id, _ = rd_varint(attrs[-1], 0)
         step("  OK joined into clear weather (not a single game-event packet)")

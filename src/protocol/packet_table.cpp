@@ -5,13 +5,12 @@
 
 namespace mc::protocol {
 
-// Canonical table for protocol 776 (26.2), the Phase-1 target.
+// Canonical table for protocol 777 (26.3), the Phase-1 target.
 //
 // Every id listed under "verified" has been observed byte-exactly in a live
-// vanilla 26.2 capture or is exercised by the integration tests; the rest of
-// the play rows come from minecraft-data's 26.1 (775) protocol.json and are
-// expected to be unchanged in 776 — re-verify on first observation of each
-// packet from a real client (see docs/PHASE1.md).
+// vanilla capture or is exercised by the integration tests; the rest of the
+// play rows are checked against the generated 777 registration order in
+// tests/protocol_ids_test.cpp.
 //
 // Names are minecraft-data canonical snake_case (the stable contract behavior
 // dispatches on); wiki spellings differ for some (e.g. position == Move Player
@@ -29,7 +28,7 @@ constexpr PacketEntry kStatus[] = {
   {0x01, "ping"},
 };
 
-// Login: verified in the vanilla capture / tests (776).
+// Login: verified in the vanilla capture / tests (777).
 constexpr PacketEntry kLogin[] = {
   {0x00, "login_start"},
   {0x01, "encryption_begin"}, // Encryption Response
@@ -38,7 +37,7 @@ constexpr PacketEntry kLogin[] = {
   {0x04, "cookie_response"},
 };
 
-// Configuration: verified against the vanilla 776 capture.
+// Configuration: verified against the vanilla 777 capture.
 constexpr PacketEntry kConfiguration[] = {
   {0x00, "settings"},            // Client Information
   {0x01, "cookie_response"},
@@ -52,8 +51,8 @@ constexpr PacketEntry kConfiguration[] = {
   {0x09, "accept_code_of_conduct"},
 };
 
-// Play (serverbound). Rows marked 775 are minecraft-data 26.1 values, unverified
-// against 776; the packets the server actually handles are verified.
+// Play (serverbound). Names stay minecraft-data's stable dispatch spelling;
+// ids are the 26.3 registration order (punch replaces 26.2's swing row).
 constexpr PacketEntry kPlay[] = {
   {0x00, "teleport_confirm"},        // Accept Teleportation (verified)
   {0x01, "attack"},                  // 775
@@ -107,31 +106,29 @@ constexpr PacketEntry kPlay[] = {
   {0x2b, "player_input"},            // 775
   {0x2c, "player_loaded"},           // verified
   {0x2d, "pong"},                    // 775
-  {0x2e, "recipe_book"},             // Change Recipe Book Settings (verified:
-                                     // SERVERBOUND_RECIPE_BOOK_CHANGE_SETTINGS)
-  {0x2f, "displayed_recipe"},        // Set Seen Recipe (verified:
-                                     // SERVERBOUND_RECIPE_BOOK_SEEN_RECIPE)
-  {0x30, "name_item"},               // 775
-  {0x31, "resource_pack_receive"},   // 775
-  {0x32, "advancement_tab"},         // 775
-  {0x33, "select_trade"},            // 775
-  {0x34, "set_beacon_effect"},       // 775
-  {0x35, "held_item_slot"},          // 775
-  {0x36, "update_command_block"},    // 775
-  {0x37, "update_command_block_minecart"}, // 775
-  {0x38, "set_creative_slot"},       // 775
-  {0x39, "set_game_rule"},           // 775
-  {0x3a, "update_jigsaw_block"},     // 775
-  {0x3b, "update_structure_block"},  // 775
-  {0x3c, "set_test_block"},          // 775
-  {0x3d, "update_sign"},             // 775
-  {0x3e, "spectate_entity"},         // 775
-  {0x3f, "arm_animation"},           // 775
-  {0x40, "spectate"},                // 775
-  {0x41, "test_instance_block_action"}, // 775
-  {0x42, "block_place"},             // 775
-  {0x43, "use_item"},                // 775
-  {0x44, "custom_click_action"},     // 775
+  {0x2e, "punch"},                   // ServerboundPunchPacket (replaces 26.2 swing)
+  {0x2f, "recipe_book"},             // Change Recipe Book Settings
+  {0x30, "displayed_recipe"},        // Set Seen Recipe
+  {0x31, "name_item"},               // Rename Item
+  {0x32, "resource_pack_receive"},   // Resource Pack Response
+  {0x33, "advancement_tab"},         // Seen Advancements
+  {0x34, "select_trade"},            // Select Trade
+  {0x35, "set_beacon_effect"},       // Set Beacon
+  {0x36, "held_item_slot"},          // Set Carried Item
+  {0x37, "update_command_block"},    // Set Command Block
+  {0x38, "update_command_block_minecart"}, // Set Command Minecart
+  {0x39, "set_creative_slot"},       // Set Creative Mode Slot
+  {0x3a, "set_game_rule"},           // Set Game Rule
+  {0x3b, "update_jigsaw_block"},     // Set Jigsaw Block
+  {0x3c, "update_structure_block"},  // Set Structure Block
+  {0x3d, "set_test_block"},          // Set Test Block
+  {0x3e, "update_sign"},             // Sign Update
+  {0x3f, "spectate_entity"},         // Spectator Action
+  {0x40, "spectate"},                // Teleport To Entity
+  {0x41, "test_instance_block_action"}, // Test Instance Block Action
+  {0x42, "block_place"},             // Use Item On
+  {0x43, "use_item"},                // Use Item
+  {0x44, "custom_click_action"},     // Custom Click Action
 };
 // clang-format on
 

@@ -28,8 +28,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import wire_client  # noqa: E402  (the shared client: transport, record, RawClient)
 
 BIN = pathlib.Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else None
-PROTOCOL = 776
-VERSION_NAME = "26.2-test"
+PROTOCOL = 777
+VERSION_NAME = "26.3-test"
 MOTD = "smoke motd"
 
 

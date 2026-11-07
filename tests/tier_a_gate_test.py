@@ -56,25 +56,25 @@ CB_ENTITY_POSITION_SYNC = 0x23
 CB_CONTAINER_SET_CONTENT = 0x12
 CB_CONTAINER_SET_DATA = 0x13
 CB_CONTAINER_SET_SLOT = 0x14
-CB_OPEN_SCREEN = 0x3B
-CB_SET_TIME = 0x71
-CB_SYNC_POS = 0x48
-CB_PLAYER_COMBAT_KILL = 0x44
-CB_RESPAWN = 0x52
-CB_SET_EXPERIENCE = 0x67
-CB_SET_HEALTH = 0x68
-CB_SYSTEM_CHAT = 0x79
+CB_OPEN_SCREEN = 0x3C
+CB_SET_TIME = 0x73
+CB_SYNC_POS = 0x49
+CB_PLAYER_COMBAT_KILL = 0x45
+CB_RESPAWN = 0x54
+CB_SET_EXPERIENCE = 0x69
+CB_SET_HEALTH = 0x6A
+CB_SYSTEM_CHAT = 0x7C
 SB_CHAT = 0x09
 SB_CHAT_COMMAND = 0x07
 SB_CLIENT_COMMAND = 0x0C
 SB_CLOSE_WINDOW = 0x13
 SB_FLYING = 0x21
 SB_PLAYER_ACTION = 0x29
-SB_SET_CARRIED_ITEM = 0x35
-CB_TAKE_ITEM_ENTITY = 0x7C
-CB_UPDATE_ATTRIBUTES = 0x83
+SB_SET_CARRIED_ITEM = 0x36
+CB_TAKE_ITEM_ENTITY = 0x7F
+CB_UPDATE_ATTRIBUTES = 0x86
 # minecraft:entity_type protocol id of a dropped item (src/protocol/ids.h).
-ENTITY_ITEM = 71
+ENTITY_ITEM = 72
 
 # Menu layouts (MenuType registration order, docs/PHASE3.md).
 MENU_GENERIC_9X3 = 2
@@ -93,13 +93,13 @@ PICKUP, QUICK_MOVE = 0, 1
 # Registry ids (generated item table, src/world/item_registry.h).
 ITEM_STONE = 1
 ITEM_OAK_PLANKS = 63
-ITEM_COAL_BLOCK = 110
-ITEM_OAK_LOG = 161
-ITEM_CHEST = 359
-ITEM_CRAFTING_TABLE = 360
-ITEM_FURNACE = 362
-ITEM_RAW_IRON = 931
-ITEM_IRON_INGOT = 932
+ITEM_COAL_BLOCK = 112
+ITEM_OAK_LOG = 163
+ITEM_CHEST = 404
+ITEM_CRAFTING_TABLE = 405
+ITEM_FURNACE = 407
+ITEM_RAW_IRON = 1017
+ITEM_IRON_INGOT = 1018
 
 CREATIVE_HOTBAR0 = 36     # a creative slot write addresses the player *menu*
 # The world this test serves is **empty** (a temp dir and no generator), so
@@ -122,7 +122,7 @@ PICKUP_TIMEOUT = 30.0
 # update about a tick later, so the wait is on the updates (see `build_floor`).
 FLOOR_TIMEOUT = 30.0
 
-CB_JOIN_GAME = 0x31
+CB_JOIN_GAME = 0x32
 
 PROGRESS = [0]
 
@@ -355,7 +355,7 @@ def main():
         assert window == 0 and len(slots) == PLAYER_MENU_SIZE and carried == (0, 0), \
             f"the player menu (0) is {PLAYER_MENU_SIZE} slots, got window {window}, {len(slots)}"
         # The entity id this session was spawned with, from update_attributes
-        # (0x83): the take below names it, the way a real client would see its
+        # (0x86): the take below names it, the way a real client would see its
         # own id in a pickup animation.
         deadline = time.time() + 5.0
         while time.time() < deadline and find(packets, CB_UPDATE_ATTRIBUTES) is None:

@@ -613,7 +613,7 @@ void test_packets() {
   // set_health: [f32 health][varint food][f32 saturation].
   const std::vector<uint8_t> health = make_set_health(19.5f, 17, 3.5f);
   CHECK(health.size() == 10);
-  CHECK(health[0] == 0x68);
+  CHECK(health[0] == 0x6a);
   CHECK(health[1] == 0x41 && health[2] == 0x9C); // 19.5
   CHECK(health[5] == 17);
   CHECK(health[6] == 0x40 && health[7] == 0x60); // 3.5
@@ -639,9 +639,9 @@ void test_packets() {
   // hurt_animation: [varint id][f32 yaw].
   const std::vector<uint8_t> hurt = make_hurt_animation(4);
   CHECK(hurt.size() == 6);
-  CHECK(hurt[0] == 0x2A && hurt[1] == 4);
+  CHECK(hurt[0] == 0x2b && hurt[1] == 4);
 
-  // update_attributes with an armour modifier. The packet id is 0x83, which is
+  // update_attributes with an armour modifier. The packet id is 0x86, which is
   // *two* varint bytes (131), so every offset below counts from after them.
   // Layout: [0..1] id, [2] entity, [3] count, [4] attribute id, [5..12] base
   // double, [13] modifier count, [14] identifier length, [15..35] identifier,
@@ -655,7 +655,7 @@ void test_packets() {
   armor.modifiers.push_back(modifier);
   const std::vector<uint8_t> attributes = make_update_attributes(5, {armor});
   CHECK(attributes.size() == 45);
-  CHECK(attributes[0] == 0x83 && attributes[1] == 0x01); // varint 131
+  CHECK(attributes[0] == 0x86 && attributes[1] == 0x01); // varint 134
   CHECK(attributes[2] == 5 && attributes[3] == 1);
   CHECK(attributes[4] == 1);     // minecraft:armor
   CHECK(attributes[13] == 1);    // one modifier
@@ -668,7 +668,7 @@ void test_packets() {
   // a TAG_Compound with a "translate" string, which is what puts the client on
   // the death screen (ClientPacketListener.handlePlayerCombatKill).
   const std::vector<uint8_t> kill = make_player_combat_kill(6, "death.attack.starve", {"Steve"});
-  CHECK(kill[0] == 0x44 && kill[1] == 6);
+  CHECK(kill[0] == 0x45 && kill[1] == 6);
   CHECK(kill[2] == 0x0A);                    // TAG_Compound
   CHECK(kill[3] == 0x08);                    // TAG_String for the key
   CHECK(kill[4] == 0x00 && kill[5] == 0x09); // the name "translate" (9 bytes)
@@ -686,7 +686,7 @@ void test_packets() {
   info.is_flat = true;
   const std::vector<uint8_t> respawn =
       make_respawn(info, mc::protocol::kRespawnKeepAttributeModifiers);
-  CHECK(respawn[0] == 0x52 && respawn[1] == 1);
+  CHECK(respawn[0] == 0x54 && respawn[1] == 1);
   CHECK(respawn[2] == 19); // varint length of "minecraft:overworld"
   CHECK_BYTES(respawn, 3, "minecraft:overworld");
   CHECK(respawn.back() == 1);
@@ -700,7 +700,7 @@ void test_packets() {
   const std::vector<uint8_t> equipment =
       make_set_equipment(7, {{kEquipmentChest, stack("minecraft:iron_chestplate")},
                              {kEquipmentHead, stack("minecraft:iron_helmet")}});
-  CHECK(equipment[0] == 0x66 && equipment[1] == 7);
+  CHECK(equipment[0] == 0x68 && equipment[1] == 7);
   CHECK(equipment[2] == (kEquipmentChest | 0x80));
   CHECK((equipment[2] & 0x7F) == 4);
   // The second entry's slot byte has no continuation bit; find it by walking.

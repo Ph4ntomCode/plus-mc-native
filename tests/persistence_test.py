@@ -25,7 +25,7 @@ import os, socket, struct, sys, time, zlib, pathlib, shutil, signal, subprocess,
 import wire_client
 from wire_client import make_frame, read_packet
 
-PROTO = 776
+PROTO = 777
 HOST = "127.0.0.1"
 
 def varint(n):
@@ -100,7 +100,7 @@ class Bot:
                 raise AssertionError(f"login 0x{pid:02x}")
         while True:
             pid,body=self.recv()
-            if pid==0x0E:
+            if pid==0x0F:
                 npacks,i=rd_varint(body)
                 packs=[]
                 for _ in range(npacks):
@@ -115,7 +115,7 @@ class Bot:
                 break
         while True:
             pid,body=self.recv()
-            if pid==0x31:
+            if pid==0x32:
                 break
         # drain until batch finished
         for _ in range(400):

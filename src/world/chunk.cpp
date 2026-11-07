@@ -860,12 +860,17 @@ bool read_palette_entry(NbtCursor& r, BlockStateKey* key) {
       return true;
     if (!r.string(&field))
       return false;
-    if (field == "Name" && tag == static_cast<uint8_t>(nbt::Tag::String)) {
+    // 26.2 spells these `Name`/`Properties`; 26.3's compact compound uses
+    // `id`/`properties`, and a property-less state in that form is a single
+    // string under the empty field name.
+    if ((field == "Name" || field == "id" || field.empty()) &&
+        tag == static_cast<uint8_t>(nbt::Tag::String)) {
       std::string_view s;
       if (!r.string(&s))
         return false;
       key->name.assign(s);
-    } else if (field == "Properties" && tag == static_cast<uint8_t>(nbt::Tag::Compound)) {
+    } else if ((field == "Properties" || field == "properties") &&
+               tag == static_cast<uint8_t>(nbt::Tag::Compound)) {
       std::vector<std::pair<std::string, std::string>> props;
       for (;;) {
         uint8_t inner = 0;
@@ -935,7 +940,14 @@ bool parse_direct_section(NbtCursor& r, Section* s, int* y) {
           s->block_palette.reserve(static_cast<std::size_t>(n));
           for (int32_t i = 0; i < n; ++i) {
             BlockStateKey key;
-            if (elem == static_cast<uint8_t>(nbt::Tag::Compound)) {
+            if (elem == static_cast<uint8_t>(nbt::Tag::String)) {
+              // 26.3's compact palette: a property-less state is the state
+              // string itself, not the 26.2 `{Name: ...}` compound.
+              std::string_view state;
+              if (!r.string(&state))
+                return false;
+              key.name.assign(state);
+            } else if (elem == static_cast<uint8_t>(nbt::Tag::Compound)) {
               if (!read_palette_entry(r, &key))
                 return false;
             } else if (!r.skip_payload(elem, 1)) {
@@ -1211,7 +1223,18 @@ bool parse_chunk_nbt(const nbt::Value& root, int min_section_y, int section_coun
         s.block_palette.reserve(palette->items.size());
         for (const auto& entry : palette->items) {
           BlockStateKey key;
+          if (entry.type == nbt::Tag::String) {
+            // 26.3's compact palette string for a property-less state.
+            if (auto n = nbt::as_string(entry))
+              key.name.assign(*n);
+            s.block_palette.push_back(std::move(key));
+            continue;
+          }
           const nbt::Value* nc = nbt::child(entry, "Name");
+          if (nc == nullptr)
+            nc = nbt::child(entry, "id");
+          if (nc == nullptr)
+            nc = nbt::child(entry, "");
           if (auto n = nc ? nbt::as_string(*nc) : std::nullopt)
             key.name.assign(*n);
           // The properties are sorted and joined into the canonical string, and
@@ -1221,8 +1244,10 @@ bool parse_chunk_nbt(const nbt::Value& root, int min_section_y, int section_coun
           // properties with names past the short-string buffer, and the copy was
           // the largest single item in a cold section parse.
           std::vector<std::pair<std::string_view, std::string_view>> props;
-          if (const auto* p = nbt::child(entry, "Properties");
-              p != nullptr && p->type == nbt::Tag::Compound) {
+          const nbt::Value* p = nbt::child(entry, "Properties");
+          if (p == nullptr)
+            p = nbt::child(entry, "properties");
+          if (p != nullptr && p->type == nbt::Tag::Compound) {
             props.reserve(p->fields.size());
             for (const auto& [k, v] : p->fields) {
               const auto vs = nbt::as_string(v);

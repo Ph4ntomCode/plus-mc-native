@@ -107,7 +107,7 @@ def main():
         bot.start_reader()
         join_packets += drain(bot, 1.0)
         session = Session(bot)
-        attrs = [b for p, b in join_packets if p == 0x83]  # update_attributes
+        attrs = [b for p, b in join_packets if p == 0x86]  # update_attributes
         assert attrs, "the join must push the attribute set (which carries the entity id)"
         bot.entity_id, _ = rd_varint(attrs[-1], 0)
 

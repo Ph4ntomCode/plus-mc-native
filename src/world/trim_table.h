@@ -8,7 +8,7 @@
 // client's own registry order (clientconfig/registries/trim_material.txt and
 // trim_pattern.txt), cross-checked against the data tree and the trim
 // recipes. The `minecraft:trim` item component (data component type id
-// 56) stores a Holder<TrimMaterial> and a
+// 58) stores a Holder<TrimMaterial> and a
 // Holder<TrimPattern>, and `ByteBufCodecs.holder` writes each as `id + 1`
 // (0 is a direct holder, which this engine never writes).
 //
@@ -47,37 +47,37 @@ struct GeneratedTrimPattern {
 
 // clang-format off
 inline constexpr GeneratedTrimMaterial kTrimMaterials[] = {
-    {"minecraft:amethyst", 0, 930},
-    {"minecraft:copper", 1, 934},
-    {"minecraft:diamond", 2, 926},
-    {"minecraft:emerald", 3, 927},
-    {"minecraft:gold", 4, 936},
-    {"minecraft:iron", 5, 932},
-    {"minecraft:lapis", 6, 928},
-    {"minecraft:netherite", 7, 937},
-    {"minecraft:quartz", 8, 929},
-    {"minecraft:redstone", 9, 745},
-    {"minecraft:resin", 10, 1276},
+    {"minecraft:amethyst", 0, 1016},
+    {"minecraft:copper", 1, 1020},
+    {"minecraft:diamond", 2, 1012},
+    {"minecraft:emerald", 3, 1013},
+    {"minecraft:gold", 4, 1022},
+    {"minecraft:iron", 5, 1018},
+    {"minecraft:lapis", 6, 1014},
+    {"minecraft:netherite", 7, 1023},
+    {"minecraft:quartz", 8, 1015},
+    {"minecraft:redstone", 9, 824},
+    {"minecraft:resin", 10, 1397},
 };
 inline constexpr GeneratedTrimPattern kTrimPatterns[] = {
-    {"minecraft:bolt", 0, 1476},
-    {"minecraft:coast", 1, 1461},
-    {"minecraft:dune", 2, 1460},
-    {"minecraft:eye", 3, 1464},
-    {"minecraft:flow", 4, 1475},
-    {"minecraft:host", 5, 1474},
-    {"minecraft:raiser", 6, 1473},
-    {"minecraft:rib", 7, 1468},
-    {"minecraft:sentry", 8, 1459},
-    {"minecraft:shaper", 9, 1471},
-    {"minecraft:silence", 10, 1472},
-    {"minecraft:snout", 11, 1467},
-    {"minecraft:spire", 12, 1469},
-    {"minecraft:tide", 13, 1466},
-    {"minecraft:vex", 14, 1465},
-    {"minecraft:ward", 15, 1463},
-    {"minecraft:wayfinder", 16, 1470},
-    {"minecraft:wild", 17, 1462},
+    {"minecraft:bolt", 0, 1597},
+    {"minecraft:coast", 1, 1582},
+    {"minecraft:dune", 2, 1581},
+    {"minecraft:eye", 3, 1585},
+    {"minecraft:flow", 4, 1596},
+    {"minecraft:host", 5, 1595},
+    {"minecraft:raiser", 6, 1594},
+    {"minecraft:rib", 7, 1589},
+    {"minecraft:sentry", 8, 1580},
+    {"minecraft:shaper", 9, 1592},
+    {"minecraft:silence", 10, 1593},
+    {"minecraft:snout", 11, 1588},
+    {"minecraft:spire", 12, 1590},
+    {"minecraft:tide", 13, 1587},
+    {"minecraft:vex", 14, 1586},
+    {"minecraft:ward", 15, 1584},
+    {"minecraft:wayfinder", 16, 1591},
+    {"minecraft:wild", 17, 1583},
 };
 // clang-format on
 inline constexpr uint32_t kTrimMaterialCount = 11;

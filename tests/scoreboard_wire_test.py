@@ -55,27 +55,27 @@ from nbt_component import chat_text  # noqa: E402
 import wire_client  # noqa: E402
 from wire_client import make_frame, read_packet  # noqa: E402
 
-PROTO = 776
+PROTO = 777
 HOST = "127.0.0.1"
 
 # Clientbound packet ids.
-CB_SET_OBJECTIVE = 0x6A
-CB_SET_SCORE = 0x6E
-CB_RESET_SCORE = 0x4F
-CB_SET_DISPLAY_OBJECTIVE = 0x62
+CB_SET_OBJECTIVE = 0x6C
+CB_SET_SCORE = 0x70
+CB_RESET_SCORE = 0x50
+CB_SET_DISPLAY_OBJECTIVE = 0x64
 CB_AWARD_STATS = 0x03
-CB_SYSTEM_CHAT = 0x79
+CB_SYSTEM_CHAT = 0x7C
 CB_BLOCK_UPDATE = 0x08
 CB_BLOCK_ACK = 0x04
 CB_CONTAINER_SET_SLOT = 0x14
-CB_KEEP_ALIVE = 0x2C
+CB_KEEP_ALIVE = 0x2D
 
 # Serverbound packet ids.
 SB_CHAT_COMMAND = 0x07
 SB_CLIENT_COMMAND = 0x0C
 SB_POSITION = 0x1E
-SB_SET_CARRIED_ITEM = 0x35
-SB_SET_CREATIVE_SLOT = 0x38
+SB_SET_CARRIED_ITEM = 0x36
+SB_SET_CREATIVE_SLOT = 0x39
 SB_USE_ITEM_ON = 0x42
 SB_PLAYER_ACTION = 0x29
 
@@ -94,8 +94,8 @@ CUSTOM_DROP_ID = 77 - 1  # placeholder, resolved below
 
 # Item ids (the generated item table, src/world/item_registry.h).
 ITEM_STONE = 1
-ITEM_DIAMOND_PICKAXE = 966
-ITEM_DIAMOND_CHESTPLATE = 999
+ITEM_DIAMOND_PICKAXE = 1052
+ITEM_DIAMOND_CHESTPLATE = 1085
 
 # DisplaySlot ids (world/scoreboard.h).
 SLOT_SIDEBAR = 1
@@ -229,7 +229,7 @@ class Bot:
                 raise AssertionError(f"unexpected login packet 0x{pid:02x}")
         while True:
             pid, body = self.recv()
-            if pid == 0x0E:
+            if pid == 0x0F:
                 npacks, i = rd_varint(body)
                 packs = []
                 for _ in range(npacks):
@@ -247,7 +247,7 @@ class Bot:
                 break
         while True:
             pid, _ = self.recv()
-            if pid == 0x31:
+            if pid == 0x32:
                 break
         for _ in range(400):
             pid, body = self.recv()

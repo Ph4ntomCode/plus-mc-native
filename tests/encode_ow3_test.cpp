@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Milestone-A.5 encoder test: loads chunk (-2,-1) of a real 26.2 overworld
+// Milestone-A.5 encoder test: loads chunk (-2,-1) of a real 26.3 overworld
 // from the trimmed fixture region (tests/fixtures/ow3region/r.-1.-1.mca,
 // seed-42 spawn area, amethyst-geode/lush-cave terrain), re-encodes it, and
 // asserts the clientbound level_chunk_with_light body is byte-identical to
-// the body a live vanilla 26.2 server sent for the same chunk
+// the 26.3 encoding of the body a live vanilla server sent for the same chunk
 // (tests/fixtures/ow3_chunk_n2m1_body.hex).
 //
 // Unlike the flat fixture (bits 0/4 containers only), this chunk exercises
@@ -54,15 +54,16 @@ std::string to_hex(const std::vector<uint8_t>& v) {
 }
 
 // Biome registry prefix whose index positions match the real 26.2 wire ids
-// for the two biomes this chunk uses: minecraft:dark_forest = 8 and
-// minecraft:lush_caves = 30 (positions in data/vanilla/26.2/clientconfig
-// registries; byte-verified by this test). Only those two are ever looked up.
+// for the two biomes this chunk uses: minecraft:dark_forest = 9 and
+// minecraft:lush_caves = 31 (positions in the 26.3 advertised
+// clientconfig/registries/worldgen_biome.txt; byte-verified by this test).
+// Only those two are ever looked up.
 std::vector<std::string> ow3_biome_order() {
   std::vector<std::string> names;
-  for (int i = 0; i < 31; ++i)
+  for (int i = 0; i < 32; ++i)
     names.push_back("minecraft:placeholder_" + std::to_string(i));
-  names[8] = "minecraft:dark_forest";
-  names[30] = "minecraft:lush_caves";
+  names[9] = "minecraft:dark_forest";
+  names[31] = "minecraft:lush_caves";
   return names;
 }
 
@@ -86,8 +87,8 @@ int main(int argc, char** argv) {
   CHECK(chunk->x == -2 && chunk->z == -1);
   CHECK(chunk->sections.size() == 24);
 
-  // The overworld table: observed 26.2 ids + the milestone-A extras.
-  const mc::world::BlockStateTable& blocks = mc::world::observed_block_states();
+  // The full 26.3 block-state table, the same one the runtime encoder uses.
+  const mc::world::BlockStateTable& blocks = mc::world::full_block_states();
   int data_sections = 0;
   for (const auto& s : chunk->sections) {
     if (!s.has_blocks)

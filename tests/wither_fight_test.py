@@ -39,20 +39,20 @@ from craft_test import Bot, drain, varint, wait_listening  # noqa: E402
 from nbt_component import rd_nbt_component  # noqa: E402
 from wire_client import rd_varint  # noqa: E402
 
-PROTO = 776
+PROTO = 777
 HOST = "127.0.0.1"
 
 CB_ADD_ENTITY = 0x01
 CB_BOSS_EVENT = 0x09
 CB_DAMAGE_EVENT = 0x19
 CB_EXPLODE = 0x24
-CB_UPDATE_ATTRIBUTES = 0x83
+CB_UPDATE_ATTRIBUTES = 0x86
 SB_ATTACK = 0x01
 SB_CHAT_COMMAND = 0x07
-SB_SET_CARRIED_ITEM = 0x35
+SB_SET_CARRIED_ITEM = 0x36
 
-ET_WITHER = 146
-ET_WITHER_SKULL = 148
+ET_WITHER = 149
+ET_WITHER_SKULL = 151
 
 
 def step(msg):
