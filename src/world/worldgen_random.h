@@ -152,8 +152,10 @@ int32_t wg_java_string_hash(std::string_view text);
 // `nextInt(bound)` with the multiply-high algorithm and reads `nextFloat` /
 // `nextDouble` from a single 53-bit draw. `WorldgenRandom` (a
 // `BitRandomSource`) answers them through `next(bits)` on the raw stream, which
-// is a different sequence. Noise factories and the feature stage's old private
-// stream use the first; decoration's `setFeatureSeed` stream is the second.
+// is a different sequence. Noise factories use the first; decoration's
+// `setFeatureSeed` stream is the second: `applyBiomeDecoration` builds
+// `new WorldgenRandom(new XoroshiroRandomSource(seed))`, so each draw is a
+// slice of the same Xoroshiro long stream.
 enum class WgRandomMode { kXoroshiro, kWorldgen };
 
 // `XoroshiroRandomSource`. Only the pieces worldgen uses are here; the Gaussian
@@ -187,10 +189,6 @@ private:
   int32_t next_bits_int(int bits);
 
   WgXoroshiro128PlusPlus rng_;
-  // `WorldgenRandom` wraps a `LegacyRandomSource`, not the Xoroshiro source the
-  // noise graph uses: decoration's `setDecorationSeed`/`setFeatureSeed` stream
-  // is the 48-bit LCG, and every draw below reads it when `worldgen_` is set.
-  WgLegacyRandom legacy_{0};
   bool worldgen_ = false;
 };
 

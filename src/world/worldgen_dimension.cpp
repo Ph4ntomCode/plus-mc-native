@@ -79,8 +79,8 @@ const WgDensityTable& wg_end_table() {
     t.df_count = static_cast<uint32_t>(std::size(kWgEndDfs));
     t.blended = kWgEndBlendedNoise;
     t.blended_count = static_cast<uint32_t>(std::size(kWgEndBlendedNoise));
-    t.blended_base = static_cast<uint32_t>(std::size(kWgBlendedNoise) +
-                                          std::size(kWgNetherBlendedNoise));
+    t.blended_base =
+        static_cast<uint32_t>(std::size(kWgBlendedNoise) + std::size(kWgNetherBlendedNoise));
     t.router = kWgEndRouter;
     t.noise_density_root = kWgEndNoiseDensityRoot;
     t.named = kWgEndNamed;

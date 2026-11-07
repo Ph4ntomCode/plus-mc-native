@@ -90,8 +90,7 @@ enum class WgSurfaceBlock : uint8_t {
   kCaveAir = 46,
 };
 
-inline constexpr size_t kWgSurfaceBlockCount =
-    static_cast<size_t>(WgSurfaceBlock::kCaveAir) + 1;
+inline constexpr size_t kWgSurfaceBlockCount = static_cast<size_t>(WgSurfaceBlock::kCaveAir) + 1;
 
 inline bool wg_surface_code_is_air(uint8_t code) {
   return code == static_cast<uint8_t>(WgSurfaceBlock::kAir) ||
@@ -143,7 +142,7 @@ std::shared_ptr<const WgSurfaceRuleTree> wg_build_overworld_rules(const WgRandom
 // carries. It is a separate tree because every material, anchor and biome
 // branch differs from the overworld's.
 std::shared_ptr<const WgSurfaceRuleTree> wg_build_nether_rules(const WgRandomState& state,
-                                                              int64_t seed);
+                                                               int64_t seed);
 
 // Applies the default overworld surface rule set to one chunk. Deterministic:
 // the same generator, chunk and inputs always produce the same codes. `rules`

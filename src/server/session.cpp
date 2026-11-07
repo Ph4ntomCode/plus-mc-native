@@ -53,8 +53,6 @@
 #include "translation/tier.h"
 #include "world/advancement.h"
 #include "world/advancement_save.h"
-#include "world/scoreboard_save.h"
-#include "world/stats_save.h"
 #include "world/anvil.h"
 #include "world/attribute_table.h"
 #include "world/block_items.h"
@@ -93,7 +91,9 @@
 #include "world/redstone.h"
 #include "world/registry.h"
 #include "world/scoreboard.h"
+#include "world/scoreboard_save.h"
 #include "world/stats.h"
+#include "world/stats_save.h"
 #include "world/survival.h"
 #include "world/tnt.h"
 #include "world/trim.h"
@@ -1061,8 +1061,7 @@ void send_disconnect_json(mc::net::Stream& stream, int threshold, const std::str
 // form — see Writer::component_text.  The packet id is a parameter because T1
 // has its own play table (1.21.11 keeps Disconnect at 0x20, but the profile
 // must be able to move it).
-void send_play_disconnect_json(mc::net::Stream& stream, int threshold,
-                               const std::string& reason,
+void send_play_disconnect_json(mc::net::Stream& stream, int threshold, const std::string& reason,
                                int packet_id = kPlayDisconnectId) {
   mc::net::Writer p;
   p.varint(packet_id);
@@ -1364,16 +1363,13 @@ bool run_velocity_forwarding(mc::net::Stream& stream, const std::string& secret,
 }
 
 bool supports_translated_login(int protocol) {
-  return mc::translation::t0::can_login(protocol) ||
-         mc::translation::t1::can_login(protocol);
+  return mc::translation::t0::can_login(protocol) || mc::translation::t1::can_login(protocol);
 }
 
 const ClientConfigData& client_config_for(const SessionSettings& settings, int protocol) {
   if (protocol == 775) {
     static const ClientConfigData empty;
-    return settings.t0_775_client_configs.empty()
-               ? empty
-               : settings.t0_775_client_configs.back();
+    return settings.t0_775_client_configs.empty() ? empty : settings.t0_775_client_configs.back();
   }
   if (protocol == 776)
     return settings.t0_776_client_config;
@@ -1382,8 +1378,7 @@ const ClientConfigData& client_config_for(const SessionSettings& settings, int p
   return settings.client_config;
 }
 
-uint32_t translated_clientbound_id(int protocol, mc::protocol::State state,
-                                    std::string_view name) {
+uint32_t translated_clientbound_id(int protocol, mc::protocol::State state, std::string_view name) {
   if (mc::translation::t0::can_login(protocol))
     return mc::translation::t0::clientbound_id(protocol, state, name);
   if (mc::translation::t1::can_login(protocol))
@@ -1391,9 +1386,8 @@ uint32_t translated_clientbound_id(int protocol, mc::protocol::State state,
   return mc::protocol::clientbound_id(state, name);
 }
 
-const mc::protocol::PacketEntry* translated_serverbound_packet(int protocol,
-                                                               mc::protocol::State state,
-                                                               uint32_t id) {
+const mc::protocol::PacketEntry*
+translated_serverbound_packet(int protocol, mc::protocol::State state, uint32_t id) {
   if (mc::translation::t0::can_login(protocol))
     return mc::translation::t0::serverbound_packet(protocol, state, id);
   if (mc::translation::t1::can_login(protocol))
@@ -1426,8 +1420,8 @@ bool run_login_finish(mc::net::Stream& stream, int threshold, const LoginAuth& a
     session_id[i] = static_cast<uint8_t>(s >> (8 * (i % 8)));
 
   mc::net::Writer ok;
-  ok.varint(translated_clientbound_id(client_protocol, mc::protocol::State::Login,
-                                      "login_finished"));
+  ok.varint(
+      translated_clientbound_id(client_protocol, mc::protocol::State::Login, "login_finished"));
   ok.bytes(auth.uuid, 16);
   ok.string(auth.name);
   ok.varint(static_cast<uint32_t>(auth.properties.size()));
@@ -1509,9 +1503,9 @@ bool run_configuration(mc::net::Stream& stream, int threshold, const SessionSett
   };
   if (candidates.empty()) {
     send_config_disconnect_json(stream, threshold, static_cast<int>(config_id("disconnect")),
-                                t0 ? "server has no 26.1/26.2 client config assets"
-                                   : t1 ? "server has no 1.21.11 client config assets"
-                                        : "server has no client config assets for its version");
+                                t0   ? "server has no 26.1/26.2 client config assets"
+                                : t1 ? "server has no 1.21.11 client config assets"
+                                     : "server has no client config assets for its version");
     return false;
   }
   const ClientConfigData* cc = candidates.back();
@@ -4510,9 +4504,8 @@ std::shared_ptr<const std::vector<uint8_t>> chunk_body_for(int cx, int cz,
 // bytes, and the translated population is small enough that the join's 289
 // columns are cheaper than a third cache dimension.
 std::shared_ptr<const std::vector<uint8_t>> translated_chunk_body(
-    int cx, int cz, const SessionSettings& settings,
-    const mc::world::BlockStateTable& blocks, const mc::world::BiomeNameTable& biomes,
-    int fallback_biome, const std::string& who) {
+    int cx, int cz, const SessionSettings& settings, const mc::world::BlockStateTable& blocks,
+    const mc::world::BiomeNameTable& biomes, int fallback_biome, const std::string& who) {
   if (settings.world) {
     ensure_chunk_light(cx, cz);
     const auto chunk = settings.world->load_chunk(cx, cz);
@@ -4523,8 +4516,7 @@ std::shared_ptr<const std::vector<uint8_t>> translated_chunk_body(
                 ") has a state outside the target block table; sending void fallback");
     }
   }
-  return std::make_shared<const std::vector<uint8_t>>(
-      make_air_chunk_body(cx, cz, fallback_biome));
+  return std::make_shared<const std::vector<uint8_t>>(make_air_chunk_body(cx, cz, fallback_biome));
 }
 
 // `PLUSMC_CHUNK_FRAME_CACHE=0` turns only the frame half of the cache off, so
@@ -19628,10 +19620,9 @@ struct LegacyGroundItem {
 std::mutex g_legacy_items_mutex;
 std::vector<LegacyGroundItem> g_legacy_items;
 
-std::vector<uint8_t> make_legacy_block_update(int protocol, int x, int y, int z,
-                                              int32_t state_id) {
-  const int id = static_cast<int>(translated_clientbound_id(
-      protocol, mc::protocol::State::Play, "block_update"));
+std::vector<uint8_t> make_legacy_block_update(int protocol, int x, int y, int z, int32_t state_id) {
+  const int id = static_cast<int>(
+      translated_clientbound_id(protocol, mc::protocol::State::Play, "block_update"));
   if (id < 0)
     return {};
   mc::net::Writer w;
@@ -19644,8 +19635,8 @@ std::vector<uint8_t> make_legacy_block_update(int protocol, int x, int y, int z,
 }
 
 std::vector<uint8_t> make_legacy_block_changed_ack(int protocol, int32_t sequence) {
-  const int id = static_cast<int>(translated_clientbound_id(
-      protocol, mc::protocol::State::Play, "block_changed_ack"));
+  const int id = static_cast<int>(
+      translated_clientbound_id(protocol, mc::protocol::State::Play, "block_changed_ack"));
   if (id < 0)
     return {};
   mc::net::Writer w;
@@ -19661,8 +19652,8 @@ std::vector<uint8_t> make_legacy_block_changed_ack(int protocol, int32_t sequenc
 std::vector<uint8_t> make_legacy_container_content(int protocol,
                                                    const mc::world::Inventory& inventory,
                                                    int32_t state_id) {
-  const int id = static_cast<int>(translated_clientbound_id(
-      protocol, mc::protocol::State::Play, "container_set_content"));
+  const int id = static_cast<int>(
+      translated_clientbound_id(protocol, mc::protocol::State::Play, "container_set_content"));
   if (id < 0)
     return {};
   mc::net::Writer w;
@@ -19678,8 +19669,8 @@ std::vector<uint8_t> make_legacy_container_content(int protocol,
       stack = inventory.get(mc::world::kHeadSlot - (menu_slot - mc::world::kMenuArmorFirstSlot));
     } else if (menu_slot >= mc::world::kMenuMainFirstSlot &&
                menu_slot < mc::world::kMenuHotbarFirstSlot) {
-      stack = inventory.get(mc::world::kMainFirstSlot +
-                            (menu_slot - mc::world::kMenuMainFirstSlot));
+      stack =
+          inventory.get(mc::world::kMainFirstSlot + (menu_slot - mc::world::kMenuMainFirstSlot));
     } else if (menu_slot >= mc::world::kMenuHotbarFirstSlot &&
                menu_slot < mc::world::kMenuOffhandSlot) {
       stack = inventory.get(menu_slot - mc::world::kMenuHotbarFirstSlot);
@@ -19693,11 +19684,11 @@ std::vector<uint8_t> make_legacy_container_content(int protocol,
 }
 
 std::vector<uint8_t> make_legacy_entity_spawn(int protocol, int32_t entity_id,
-                                              const uint8_t uuid[16], int32_t type_id,
-                                              double x, double y, double z, float yaw = 0.0f,
+                                              const uint8_t uuid[16], int32_t type_id, double x,
+                                              double y, double z, float yaw = 0.0f,
                                               float pitch = 0.0f) {
-  const int id = static_cast<int>(translated_clientbound_id(
-      protocol, mc::protocol::State::Play, "add_entity"));
+  const int id = static_cast<int>(
+      translated_clientbound_id(protocol, mc::protocol::State::Play, "add_entity"));
   if (id < 0 || type_id < 0)
     return {};
   mc::net::Writer w;
@@ -19716,11 +19707,11 @@ std::vector<uint8_t> make_legacy_entity_spawn(int protocol, int32_t entity_id,
   return std::move(w).take();
 }
 
-std::vector<uint8_t> make_legacy_entity_position_sync(int protocol, int32_t entity_id,
-                                                      double x, double y, double z, float yaw,
-                                                      float pitch, bool on_ground) {
-  const int id = static_cast<int>(translated_clientbound_id(
-      protocol, mc::protocol::State::Play, "entity_position_sync"));
+std::vector<uint8_t> make_legacy_entity_position_sync(int protocol, int32_t entity_id, double x,
+                                                      double y, double z, float yaw, float pitch,
+                                                      bool on_ground) {
+  const int id = static_cast<int>(
+      translated_clientbound_id(protocol, mc::protocol::State::Play, "entity_position_sync"));
   if (id < 0)
     return {};
   mc::net::Writer w;
@@ -19738,10 +19729,10 @@ std::vector<uint8_t> make_legacy_entity_position_sync(int protocol, int32_t enti
   return std::move(w).take();
 }
 
-std::vector<uint8_t> make_legacy_item_entity_data(int protocol, int32_t entity_id,
-                                                  int32_t item_id, int32_t count) {
-  const int id = static_cast<int>(translated_clientbound_id(
-      protocol, mc::protocol::State::Play, "set_entity_data"));
+std::vector<uint8_t> make_legacy_item_entity_data(int protocol, int32_t entity_id, int32_t item_id,
+                                                  int32_t count) {
+  const int id = static_cast<int>(
+      translated_clientbound_id(protocol, mc::protocol::State::Play, "set_entity_data"));
   if (id < 0)
     return {};
   mc::net::Writer w;
@@ -19757,10 +19748,9 @@ std::vector<uint8_t> make_legacy_item_entity_data(int protocol, int32_t entity_i
   return std::move(w).take();
 }
 
-std::vector<uint8_t> make_legacy_remove_entities(int protocol,
-                                                 const std::vector<int32_t>& ids) {
-  const int id = static_cast<int>(translated_clientbound_id(
-      protocol, mc::protocol::State::Play, "remove_entities"));
+std::vector<uint8_t> make_legacy_remove_entities(int protocol, const std::vector<int32_t>& ids) {
+  const int id = static_cast<int>(
+      translated_clientbound_id(protocol, mc::protocol::State::Play, "remove_entities"));
   if (id < 0)
     return {};
   mc::net::Writer w;
@@ -19771,10 +19761,10 @@ std::vector<uint8_t> make_legacy_remove_entities(int protocol,
   return std::move(w).take();
 }
 
-std::vector<uint8_t> make_legacy_take_item(int protocol, int32_t item_eid,
-                                           int32_t player_eid, int32_t amount) {
-  const int id = static_cast<int>(translated_clientbound_id(
-      protocol, mc::protocol::State::Play, "take_item_entity"));
+std::vector<uint8_t> make_legacy_take_item(int protocol, int32_t item_eid, int32_t player_eid,
+                                           int32_t amount) {
+  const int id = static_cast<int>(
+      translated_clientbound_id(protocol, mc::protocol::State::Play, "take_item_entity"));
   if (id < 0)
     return {};
   mc::net::Writer w;
@@ -19787,13 +19777,12 @@ std::vector<uint8_t> make_legacy_take_item(int protocol, int32_t item_eid,
 
 bool write_legacy_ground_item(mc::net::Stream& io, int threshold, int protocol,
                               const LegacyGroundItem& item) {
-  const int32_t type = mc::translation::t0::target_entity_type_id(
-      protocol, mc::protocol::kItemEntityTypeId);
+  const int32_t type =
+      mc::translation::t0::target_entity_type_id(protocol, mc::protocol::kItemEntityTypeId);
   if (type < 0)
     return true; // this release has no minecraft:item entity
   const std::vector<uint8_t> spawn =
-      make_legacy_entity_spawn(protocol, item.entity_id, item.uuid, type, item.x, item.y,
-                               item.z);
+      make_legacy_entity_spawn(protocol, item.entity_id, item.uuid, type, item.x, item.y, item.z);
   const std::vector<uint8_t> data =
       make_legacy_item_entity_data(protocol, item.entity_id, item.item_id, item.count);
   if (spawn.empty() || data.empty())
@@ -19810,8 +19799,7 @@ void broadcast_legacy_ground_item(const LegacyGroundItem& item) {
   }
 }
 
-void broadcast_legacy_block_state(int x, int y, int z,
-                                  const mc::world::BlockStateKey& state) {
+void broadcast_legacy_block_state(int x, int y, int z, const mc::world::BlockStateKey& state) {
   std::lock_guard<std::mutex> lock(g_legacy_peers_mutex);
   for (const LegacyPeer& peer : g_legacy_peers) {
     if (!mc::translation::t0::can_login(peer.protocol))
@@ -19820,20 +19808,17 @@ void broadcast_legacy_block_state(int x, int y, int z,
     if (state.name != "minecraft:air") {
       target = mc::translation::t0::block_states(peer.protocol).lookup(state).value_or(0);
     }
-    const std::vector<uint8_t> payload =
-        make_legacy_block_update(peer.protocol, x, y, z, target);
+    const std::vector<uint8_t> payload = make_legacy_block_update(peer.protocol, x, y, z, target);
     if (!payload.empty())
       write(*peer.io, peer.threshold, payload);
   }
 }
 
-
 // 1.21.11, 26.1 and 26.2 all use the same NBT component + overlay System Chat
 // body as 26.3; only the packet id moves per release.
 std::vector<uint8_t> make_legacy_system_chat(int protocol, const std::string& rendered) {
-  const int id =
-      static_cast<int>(translated_clientbound_id(protocol, mc::protocol::State::Play,
-                                                 "system_chat"));
+  const int id = static_cast<int>(
+      translated_clientbound_id(protocol, mc::protocol::State::Play, "system_chat"));
   if (id < 0)
     return {};
   mc::net::Writer p;
@@ -19844,8 +19829,7 @@ std::vector<uint8_t> make_legacy_system_chat(int protocol, const std::string& re
 }
 
 bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& settings,
-                     const std::string& name, int client_protocol,
-                     const ClientConfigData& cc) {
+                     const std::string& name, int client_protocol, const ClientConfigData& cc) {
   auto entry_index = [&](std::string_view registry, std::string_view entry) -> int {
     for (const auto& [id, entries] : cc.registries) {
       if (id != registry)
@@ -19870,8 +19854,7 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
     translated_biomes = std::make_unique<mc::translation::t0::TargetBiomeTable>(
         std::move(biome_names), "minecraft:plains");
     translated_blocks = &mc::translation::t0::block_states(client_protocol);
-    translated_fallback_biome =
-        translated_biomes->lookup("minecraft:the_void").value_or(0);
+    translated_fallback_biome = translated_biomes->lookup("minecraft:the_void").value_or(0);
   }
   const int32_t entity_id = static_cast<int32_t>(g_next_entity_id.fetch_add(1));
   const int view_distance = settings.view_distance > 0 ? settings.view_distance : 8;
@@ -19919,11 +19902,9 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
       const char* name;
       int count;
     } starters[] = {
-        {"minecraft:stone", 64},      {"minecraft:oak_planks", 64},
-        {"minecraft:dirt", 64},       {"minecraft:torch", 64},
-        {"minecraft:diamond_pickaxe", 1}, {"minecraft:diamond_axe", 1},
-        {"minecraft:bread", 16},      {"minecraft:glass", 64},
-        {"minecraft:oak_log", 64},
+        {"minecraft:stone", 64}, {"minecraft:oak_planks", 64},     {"minecraft:dirt", 64},
+        {"minecraft:torch", 64}, {"minecraft:diamond_pickaxe", 1}, {"minecraft:diamond_axe", 1},
+        {"minecraft:bread", 16}, {"minecraft:glass", 64},          {"minecraft:oak_log", 64},
     };
     for (const Starter& starter : starters) {
       const auto item = mc::world::ItemRegistry::instance().id_of(starter.name);
@@ -19954,9 +19935,8 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
     }
     mc::world::ItemStack trimmed = starter_stack("minecraft:diamond_chestplate");
     if (!trimmed.empty()) {
-      trimmed.trim = mc::world::StackArmorTrim{
-          mc::world::trim_material_for_name("minecraft:gold"),
-          mc::world::trim_pattern_for_name("minecraft:wild")};
+      trimmed.trim = mc::world::StackArmorTrim{mc::world::trim_material_for_name("minecraft:gold"),
+                                               mc::world::trim_pattern_for_name("minecraft:wild")};
       legacy_inventory.set(11, trimmed);
     }
     mc::world::ItemStack potion = starter_stack("minecraft:potion");
@@ -20010,8 +19990,8 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
         p.varint(chunk_id);
         std::shared_ptr<const std::vector<uint8_t>> body;
         if (translated_blocks != nullptr && translated_biomes != nullptr) {
-          body = translated_chunk_body(x, z, settings, *translated_blocks,
-                                       *translated_biomes, translated_fallback_biome, name);
+          body = translated_chunk_body(x, z, settings, *translated_blocks, *translated_biomes,
+                                       translated_fallback_biome, name);
         } else {
           body = std::make_shared<const std::vector<uint8_t>>(
               make_air_chunk_body(x, z, biome_id < 0 ? 0 : biome_id));
@@ -20077,8 +20057,8 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
     if (!item || *item == mc::world::kAirItemId ||
         mc::translation::t0::target_item_id(client_protocol, *item) < 0)
       return -1;
-    if (mc::translation::t0::target_entity_type_id(
-            client_protocol, mc::protocol::kItemEntityTypeId) < 0)
+    if (mc::translation::t0::target_entity_type_id(client_protocol,
+                                                   mc::protocol::kItemEntityTypeId) < 0)
       return -1;
     LegacyGroundItem drop;
     drop.entity_id = static_cast<int32_t>(g_next_entity_id.fetch_add(1));
@@ -20114,8 +20094,8 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
           ++it;
           continue;
         }
-        const int leftover = legacy_inventory.add(
-            mc::world::ItemStack::of_id(it->item_id, it->count), held_slot);
+        const int leftover =
+            legacy_inventory.add(mc::world::ItemStack::of_id(it->item_id, it->count), held_slot);
         const int accepted = it->count - leftover;
         if (accepted <= 0) {
           ++it;
@@ -20140,8 +20120,7 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
         });
       } else {
         broadcast_to_legacy([&](int protocol) {
-          return make_legacy_item_entity_data(protocol, item_eid, pickup.item_id,
-                                              pickup.remaining);
+          return make_legacy_item_entity_data(protocol, item_eid, pickup.item_id, pickup.remaining);
         });
       }
     }
@@ -20176,8 +20155,8 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
         const double dz = mob.z - position_z;
         if (dx * dx + dy * dy + dz * dz > 48.0 * 48.0)
           continue;
-        views.push_back(View{mob.entity_id, mob.type->entity_type_id, mob.x, mob.y, mob.z,
-                             mob.yaw, mob.on_ground});
+        views.push_back(View{mob.entity_id, mob.type->entity_type_id, mob.x, mob.y, mob.z, mob.yaw,
+                             mob.on_ground});
       }
     }
     std::unordered_set<int32_t> seen;
@@ -20190,15 +20169,14 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
       if (tracked_mobs.insert(view.entity_id).second) {
         uint8_t uuid[16];
         invent_uuid(view.entity_id, 0x50, uuid);
-        const std::vector<uint8_t> spawn = make_legacy_entity_spawn(
-            client_protocol, view.entity_id, uuid, target_type, view.x, view.y, view.z,
-            view.yaw, 0.0f);
+        const std::vector<uint8_t> spawn =
+            make_legacy_entity_spawn(client_protocol, view.entity_id, uuid, target_type, view.x,
+                                     view.y, view.z, view.yaw, 0.0f);
         if (!spawn.empty())
           write(io, threshold, spawn);
       }
       const std::vector<uint8_t> sync = make_legacy_entity_position_sync(
-          client_protocol, view.entity_id, view.x, view.y, view.z, view.yaw, 0.0f,
-          view.on_ground);
+          client_protocol, view.entity_id, view.x, view.y, view.z, view.yaw, 0.0f, view.on_ground);
       if (!sync.empty())
         write(io, threshold, sync);
     }
@@ -20240,13 +20218,27 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
     }
     int dx = 0, dy = 0, dz = 0;
     switch (face) {
-      case 0: dy = -1; break;
-      case 1: dy = 1; break;
-      case 2: dz = -1; break;
-      case 3: dz = 1; break;
-      case 4: dx = -1; break;
-      case 5: dx = 1; break;
-      default: ack(sequence); return;
+    case 0:
+      dy = -1;
+      break;
+    case 1:
+      dy = 1;
+      break;
+    case 2:
+      dz = -1;
+      break;
+    case 3:
+      dz = 1;
+      break;
+    case 4:
+      dx = -1;
+      break;
+    case 5:
+      dx = 1;
+      break;
+    default:
+      ack(sequence);
+      return;
     }
     const mc::world::BlockStateKey clicked_state =
         world_block_at(settings, clicked.x, clicked.y, clicked.z);
@@ -20287,13 +20279,12 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
       ++inventory_state;
       send_inventory();
     }
-    log::debug("translated <", name, "> placed ", item_name, " at (", px, ",", py, ",", pz,
-               ")");
+    log::debug("translated <", name, "> placed ", item_name, " at (", px, ",", py, ",", pz, ")");
   };
 
   auto dig_block = [&](int bx, int by, int bz, uint32_t sequence) {
-    if (!settings.world || !is_y_in_world(by, settings) || bx < -30000000 ||
-        bx > 30000000 || bz < -30000000 || bz > 30000000) {
+    if (!settings.world || !is_y_in_world(by, settings) || bx < -30000000 || bx > 30000000 ||
+        bz < -30000000 || bz > 30000000) {
       ack(sequence);
       return;
     }
@@ -20314,8 +20305,7 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
     if (settings.gamemode != 1) {
       const std::string held_name(
           mc::world::ItemRegistry::instance().name_of(legacy_inventory.get(held_slot).item));
-      for (const mc::world::BlockDrop& drop :
-           mc::world::resolve_block_drops(broken, held_name))
+      for (const mc::world::BlockDrop& drop : mc::world::resolve_block_drops(broken, held_name))
         spawn_legacy_drop(drop.item, drop.count, bx + 0.5, by + 0.5, bz + 0.5);
     }
     log::debug("translated <", name, "> broke block at (", bx, ",", by, ",", bz, ")");
@@ -20349,8 +20339,7 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
         mc::world::ItemStack after = held;
         after.shrink(take);
         legacy_inventory.set(held_slot, after);
-        const std::string item_name(
-            mc::world::ItemRegistry::instance().name_of(held.item));
+        const std::string item_name(mc::world::ItemRegistry::instance().name_of(held.item));
         spawn_legacy_drop(item_name, take, position_x, position_y + 1.0, position_z);
         ++inventory_state;
         send_inventory();
@@ -20454,9 +20443,9 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
     if (!write(io, threshold, std::move(p).take()))
       return false;
   }
-  log::info("translated ", client_protocol, " ", name, " entered play (entity ", entity_id,
-            ", ", side * side, t0_play ? " terrain chunks at view distance "
-                                       : " void chunks at view distance ",
+  log::info("translated ", client_protocol, " ", name, " entered play (entity ", entity_id, ", ",
+            side * side,
+            t0_play ? " terrain chunks at view distance " : " void chunks at view distance ",
             view_distance, ")");
   {
     std::lock_guard<std::mutex> lock(g_legacy_peers_mutex);
@@ -20471,8 +20460,7 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
     uint32_t id = 0;
     if (!r.varint(&id))
       break;
-    const auto* pkt =
-        translated_serverbound_packet(client_protocol, mc::protocol::State::Play, id);
+    const auto* pkt = translated_serverbound_packet(client_protocol, mc::protocol::State::Play, id);
     if (pkt == nullptr) {
       log::debug("translated play: unknown serverbound packet ", id);
       continue;
@@ -20489,22 +20477,20 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
         // 1.21.11 sends commands on their own packets. This slice has no T1
         // command dispatcher yet; answer on the same channel instead of
         // silently dropping the client's input.
-        const std::vector<uint8_t> reply =
-            make_legacy_system_chat(client_protocol,
-                                    "Commands are not available on a translated connection yet.");
+        const std::vector<uint8_t> reply = make_legacy_system_chat(
+            client_protocol, "Commands are not available on a translated connection yet.");
         if (!reply.empty() && !write(io, threshold, reply))
           break;
         continue;
       }
       if (message.size() > 256) {
-        log::debug("translated <", name, "> dropping over-long chat message (",
-                   message.size(), " chars)");
+        log::debug("translated <", name, "> dropping over-long chat message (", message.size(),
+                   " chars)");
         continue;
       }
       if (!message.empty() && message[0] == '/') {
-        const std::vector<uint8_t> reply =
-            make_legacy_system_chat(client_protocol,
-                                    "Commands are not available on a translated connection yet.");
+        const std::vector<uint8_t> reply = make_legacy_system_chat(
+            client_protocol, "Commands are not available on a translated connection yet.");
         if (!reply.empty() && !write(io, threshold, reply))
           break;
         continue;
@@ -21385,8 +21371,8 @@ MessageResult plugin_player_message(const std::string& player, const std::string
   return static_cast<MessageResult>(deliver_player_message(player, text, overlay));
 }
 
-MessageResult plugin_player_message(const std::string& player,
-                                    const mc::net::ComponentNode& text, bool overlay) {
+MessageResult plugin_player_message(const std::string& player, const mc::net::ComponentNode& text,
+                                    bool overlay) {
   return static_cast<MessageResult>(deliver_player_message(player, text, overlay));
 }
 
@@ -23144,8 +23130,7 @@ void serve_connection(mc::net::Connection& conn, const SessionSettings& settings
     if (!run_login_finish(*io, threshold, auth, static_cast<int>(protocol)))
       return;
     const ClientConfigData* session_config = nullptr;
-    if (!run_configuration(*io, threshold, settings, static_cast<int>(protocol),
-                           &session_config) ||
+    if (!run_configuration(*io, threshold, settings, static_cast<int>(protocol), &session_config) ||
         session_config == nullptr)
       return;
     if (t1_login || t0_login) {

@@ -617,23 +617,23 @@ void test_read_component() {
       0, // no potion
       1, // custom_color present
   };
-  append_u32(&custom_value, 0x7f); // ...the colour's fixed-width INT
-  append_varint(&custom_value, 1);    // one custom effect
-  append_varint(&custom_value, 0);    // minecraft:speed
-  append_varint(&custom_value, 2);    // amplifier
-  append_varint(&custom_value, 200);  // duration
-  custom_value.push_back(0);          // ambient
-  custom_value.push_back(1);          // visible
-  custom_value.push_back(1);          // show_icon
-  custom_value.push_back(1);          // a hidden layer follows
-  append_varint(&custom_value, 0);    // ...its amplifier
-  append_varint(&custom_value, 50);   // ...its duration
-  custom_value.push_back(0);          // ...ambient
-  custom_value.push_back(1);          // ...visible
-  custom_value.push_back(1);          // ...show_icon
-  custom_value.push_back(0);          // ...nothing under it
-  custom_value.push_back(1);          // custom_name present
-  custom_value.push_back(4);          // ...four bytes of UTF-8
+  append_u32(&custom_value, 0x7f);   // ...the colour's fixed-width INT
+  append_varint(&custom_value, 1);   // one custom effect
+  append_varint(&custom_value, 0);   // minecraft:speed
+  append_varint(&custom_value, 2);   // amplifier
+  append_varint(&custom_value, 200); // duration
+  custom_value.push_back(0);         // ambient
+  custom_value.push_back(1);         // visible
+  custom_value.push_back(1);         // show_icon
+  custom_value.push_back(1);         // a hidden layer follows
+  append_varint(&custom_value, 0);   // ...its amplifier
+  append_varint(&custom_value, 50);  // ...its duration
+  custom_value.push_back(0);         // ...ambient
+  custom_value.push_back(1);         // ...visible
+  custom_value.push_back(1);         // ...show_icon
+  custom_value.push_back(0);         // ...nothing under it
+  custom_value.push_back(1);         // custom_name present
+  custom_value.push_back(4);         // ...four bytes of UTF-8
   custom_value.insert(custom_value.end(), {'t', 'e', 's', 't'});
   const std::vector<uint8_t> custom_stack_bytes =
       read_stack(potion_item, 1, {delimited_component(53, custom_value)});

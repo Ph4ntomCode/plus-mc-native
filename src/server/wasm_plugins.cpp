@@ -232,9 +232,9 @@ public:
   ServerHost(std::string name, fs::path config_path, const SessionSettings& settings)
       : name_(std::move(name)), config_(name_, std::move(config_path)),
         max_players_(settings.max_players), view_distance_(settings.view_distance),
-        simulation_distance_(settings.simulation_distance),
-        default_gamemode_(settings.gamemode), difficulty_(settings.difficulty),
-        online_mode_(settings.online_mode), whitelist_enabled_(settings.whitelist_enabled) {}
+        simulation_distance_(settings.simulation_distance), default_gamemode_(settings.gamemode),
+        difficulty_(settings.difficulty), online_mode_(settings.online_mode),
+        whitelist_enabled_(settings.whitelist_enabled) {}
 
   void log(std::string_view text) override {
     mc::log::info("wasm: [", name_, "] ", text);
@@ -279,8 +279,7 @@ public:
     return true;
   }
 
-  bool send_system_message(std::string_view player, std::string_view text,
-                           bool overlay) override {
+  bool send_system_message(std::string_view player, std::string_view text, bool overlay) override {
     const MessageResult result =
         plugin_player_message(std::string(player), std::string(text), overlay);
     if (result != MessageResult::Ok)
@@ -291,7 +290,8 @@ public:
 
   bool send_system_message(std::string_view player, const mc::wasm::TextComponent& text,
                            bool overlay) override {
-    const MessageResult result = plugin_player_message(std::string(player), text_node(text), overlay);
+    const MessageResult result =
+        plugin_player_message(std::string(player), text_node(text), overlay);
     if (result != MessageResult::Ok)
       mc::log::warn("wasm: [", name_, "] system message to ", player, " refused (",
                     static_cast<int>(result), ")");
@@ -337,13 +337,27 @@ public:
     return item != nullptr && (item->flags & mc::world::kItemIsDamageable) != 0;
   }
 
-  std::int32_t server_max_players() override { return max_players_; }
-  std::int32_t server_view_distance() override { return view_distance_; }
-  std::int32_t server_simulation_distance() override { return simulation_distance_; }
-  std::int32_t server_default_gamemode() override { return default_gamemode_; }
-  std::int32_t server_difficulty() override { return difficulty_; }
-  bool server_online_mode() override { return online_mode_; }
-  bool server_whitelist_enabled() override { return whitelist_enabled_; }
+  std::int32_t server_max_players() override {
+    return max_players_;
+  }
+  std::int32_t server_view_distance() override {
+    return view_distance_;
+  }
+  std::int32_t server_simulation_distance() override {
+    return simulation_distance_;
+  }
+  std::int32_t server_default_gamemode() override {
+    return default_gamemode_;
+  }
+  std::int32_t server_difficulty() override {
+    return difficulty_;
+  }
+  bool server_online_mode() override {
+    return online_mode_;
+  }
+  bool server_whitelist_enabled() override {
+    return whitelist_enabled_;
+  }
 
   std::int32_t world_get_block(std::int32_t x, std::int32_t y, std::int32_t z) override {
     return plugin_get_block(x, y, z);
@@ -386,8 +400,8 @@ public:
     // The fire table is sorted by block name and carries the same two odds
     // Pumpkin's `flammable` record does.
     const auto fire = std::lower_bound(
-        std::begin(mc::world::kFireFlammability), std::end(mc::world::kFireFlammability),
-        key->name, [](const mc::world::FireFlammability& row, const std::string& name) {
+        std::begin(mc::world::kFireFlammability), std::end(mc::world::kFireFlammability), key->name,
+        [](const mc::world::FireFlammability& row, const std::string& name) {
           return std::string_view(row.name) < name;
         });
     if (fire != std::end(mc::world::kFireFlammability) && key->name == fire->name) {
@@ -560,8 +574,7 @@ bool WasmPlugins::load_directory(const fs::path& dir, const fs::path& config_dir
     std::string runtime_error;
     std::unique_ptr<mc::wasm::Instance> instance =
         gate.status == "component"
-            ? mc::wasm::Instance::create_component(package, server_limits(), *host,
-                                                   &runtime_error)
+            ? mc::wasm::Instance::create_component(package, server_limits(), *host, &runtime_error)
             : mc::wasm::Instance::create(package, server_limits(), *host, &runtime_error);
     if (!instance) {
       mc::log::error("wasm: ", name, " refused: ", runtime_error);
@@ -575,8 +588,8 @@ bool WasmPlugins::load_directory(const fs::path& dir, const fs::path& config_dir
     }
     const mc::wasm::RunReport& report = instance->report();
     mc::log::info("wasm: loaded ", name, " ", gate.package.version,
-                  gate.status == "component" ? " (component)" : "", " (", report.steps,
-                  " steps, ", report.millis, " ms)");
+                  gate.status == "component" ? " (component)" : "", " (", report.steps, " steps, ",
+                  report.millis, " ms)");
 
     auto loaded = std::make_unique<Loaded>();
     loaded->name = name;

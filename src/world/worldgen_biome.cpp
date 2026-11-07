@@ -139,11 +139,11 @@ struct CanonicalBiomes {
     // End and Nether biomes do not participate in the overworld preset, but
     // their sources still hand out names that surface rules compare by
     // identity, so intern them here as well.
-    for (const char* name : {"minecraft:the_end", "minecraft:end_highlands",
-                             "minecraft:end_midlands", "minecraft:small_end_islands",
-                             "minecraft:end_barrens", "minecraft:nether_wastes",
-                             "minecraft:soul_sand_valley", "minecraft:crimson_forest",
-                             "minecraft:warped_forest", "minecraft:basalt_deltas"}) {
+    for (const char* name :
+         {"minecraft:the_end", "minecraft:end_highlands", "minecraft:end_midlands",
+          "minecraft:small_end_islands", "minecraft:end_barrens", "minecraft:nether_wastes",
+          "minecraft:soul_sand_valley", "minecraft:crimson_forest", "minecraft:warped_forest",
+          "minecraft:basalt_deltas"}) {
       by_name.try_emplace(std::string_view(name), name);
     }
   }
@@ -587,10 +587,8 @@ const char* wg_select_nether_biome(const WgClimateTarget& target) {
     const char* biome;
   };
   static constexpr Point kPoints[] = {
-      {0, 0, 0, "minecraft:nether_wastes"},
-      {0, -5000, 0, "minecraft:soul_sand_valley"},
-      {4000, 0, 0, "minecraft:crimson_forest"},
-      {0, 5000, 3750, "minecraft:warped_forest"},
+      {0, 0, 0, "minecraft:nether_wastes"},        {0, -5000, 0, "minecraft:soul_sand_valley"},
+      {4000, 0, 0, "minecraft:crimson_forest"},    {0, 5000, 3750, "minecraft:warped_forest"},
       {-5000, 0, 1750, "minecraft:basalt_deltas"},
   };
   const int64_t climate[6] = {target.temperature, target.humidity, target.continentalness,

@@ -35,8 +35,8 @@ namespace mc::wasm {
 // through the module's `cabi_realloc`. Fields +MC does not model are left at
 // their neutral value by a host that cannot answer them.
 struct BlockInfo {
-  std::uint16_t id = 0;                         // Block registry id
-  std::string name;                             // "minecraft:stone"
+  std::uint16_t id = 0; // Block registry id
+  std::string name;     // "minecraft:stone"
   float hardness = 0.0f;
   float blast_resistance = 0.0f;
   std::uint8_t map_color = 0;
@@ -161,13 +161,27 @@ public:
   }
   // Pumpkin's scalar `server` settings. A host without a configured server
   // answers the neutral value; the live host uses the startup SessionSettings.
-  virtual std::int32_t server_max_players() { return 0; }
-  virtual std::int32_t server_view_distance() { return 0; }
-  virtual std::int32_t server_simulation_distance() { return 0; }
-  virtual std::int32_t server_default_gamemode() { return 0; }
-  virtual std::int32_t server_difficulty() { return 2; }
-  virtual bool server_online_mode() { return true; }
-  virtual bool server_whitelist_enabled() { return false; }
+  virtual std::int32_t server_max_players() {
+    return 0;
+  }
+  virtual std::int32_t server_view_distance() {
+    return 0;
+  }
+  virtual std::int32_t server_simulation_distance() {
+    return 0;
+  }
+  virtual std::int32_t server_default_gamemode() {
+    return 0;
+  }
+  virtual std::int32_t server_difficulty() {
+    return 2;
+  }
+  virtual bool server_online_mode() {
+    return true;
+  }
+  virtual bool server_whitelist_enabled() {
+    return false;
+  }
   virtual std::int32_t world_get_block(std::int32_t /*x*/, std::int32_t /*y*/, std::int32_t /*z*/) {
     return 0;
   }

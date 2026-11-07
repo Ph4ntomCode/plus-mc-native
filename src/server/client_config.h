@@ -43,7 +43,6 @@ struct ClientConfigData {
 // asset set with ok() == false when none is present.  When `version` is set,
 // that explicit directory is used instead; T1 needs 1.21.11 assets while the
 // canonical session keeps the newest (26.3) set loaded.
-ClientConfigData load_client_config(const std::string& data_root,
-                                    const std::string& version = {});
+ClientConfigData load_client_config(const std::string& data_root, const std::string& version = {});
 
 } // namespace mc::server

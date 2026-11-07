@@ -1906,14 +1906,8 @@ void test_concurrent_decoration_regions() {
   constexpr size_t kWorkers = 8;
   constexpr int kIterations = 4;
   using Region = std::array<Chunk, 9>;
-  const std::array<std::pair<int, int>, kWorkers> centers = {{ {0, 0},
-                                                               {64, 0},
-                                                               {-64, 0},
-                                                               {0, 64},
-                                                               {0, -64},
-                                                               {128, 128},
-                                                               {-128, 64},
-                                                               {96, -96} }};
+  const std::array<std::pair<int, int>, kWorkers> centers = {
+      {{0, 0}, {64, 0}, {-64, 0}, {0, 64}, {0, -64}, {128, 128}, {-128, 64}, {96, -96}}};
 
   auto fill_region = [](const WgOverworldGenerator& generator, const std::pair<int, int>& center,
                         Region& region) {
@@ -1923,7 +1917,7 @@ void test_concurrent_decoration_regions() {
         fill_generated_chunk(generator, center.first + dx, center.second + dz, chunk);
       }
   };
-  auto make_ptrs = [](Region& region, Chunk* (&ptrs)[9]) {
+  auto make_ptrs = [](Region& region, Chunk*(&ptrs)[9]) {
     for (size_t i = 0; i < region.size(); ++i)
       ptrs[i] = &region[i];
   };
@@ -2004,8 +1998,7 @@ void test_concurrent_decoration_regions() {
 void test_concurrent_decorated_columns() {
   constexpr size_t kWorkers = 4;
   constexpr int kRounds = 3;
-  const std::array<std::pair<int, int>, kWorkers> centers = {
-      {{0, 0}, {1, 0}, {-1, -1}, {0, 2}}};
+  const std::array<std::pair<int, int>, kWorkers> centers = {{{0, 0}, {1, 0}, {-1, -1}, {0, 2}}};
 
   std::array<Chunk, kWorkers> baseline;
   WgOverworldGenerator baseline_generator(42);
@@ -2057,6 +2050,42 @@ void test_concurrent_decorated_columns() {
   std::printf("  concurrent served columns: %zu workers x %d rounds, %d mismatched cells\n",
               kWorkers, kRounds, mismatch);
   CHECK_EQ(mismatch, 0);
+}
+
+// The served Overworld column and the dimension path intentionally use different
+// decoration streams. Pin the mapping, then pin the served column's output
+// against the legacy stream and show that the region-aware stream really is a
+// different output on at least one of these chunks. A later switch of the
+// served bridge to `decorate_generated_chunk` therefore fails here even if the
+// golden feature fixtures are regenerated.
+void test_decoration_stream_selection() {
+  CHECK(wg_decoration_stream(WgDimensionKind::kOverworld) == WgDecorationStream::kLegacy);
+  CHECK(wg_decoration_stream(WgDimensionKind::kNether) == WgDecorationStream::kRegionAware);
+  CHECK(wg_decoration_stream(WgDimensionKind::kEnd) == WgDecorationStream::kRegionAware);
+
+  WgOverworldGenerator generator(42);
+  const std::array<std::pair<int, int>, 3> chunks = {{{0, 0}, {1, 0}, {-1, -1}}};
+  bool region_aware_differs = false;
+  for (const auto& [cx, cz] : chunks) {
+    Chunk served;
+    fill_generated_decorated_chunk(generator, cx, cz, served);
+
+    Chunk legacy;
+    fill_generated_carved_chunk(generator, cx, cz, legacy);
+    decorate_generated_chunk_legacy(generator, legacy);
+    apply_generated_structures(generator, legacy);
+    legacy.rebuild_after_bulk_write();
+    CHECK_EQ(changed_count(served, legacy), 0);
+
+    Chunk region_aware;
+    fill_generated_carved_chunk(generator, cx, cz, region_aware);
+    decorate_generated_chunk(generator, region_aware);
+    apply_generated_structures(generator, region_aware);
+    region_aware.rebuild_after_bulk_write();
+    if (changed_count(served, region_aware) > 0)
+      region_aware_differs = true;
+  }
+  CHECK(region_aware_differs);
 }
 
 } // namespace
@@ -3493,6 +3522,9 @@ int main(int argc, char** argv) {
   test_structure_biomes_and_rings();
   // ---- the first structure pieces -----------------------------------------
   test_shipwreck_pieces();
+
+  // ---- the served/dimension stream split --------------------------------
+  test_decoration_stream_selection();
 
   // ---- concurrent decoration regions --------------------------------------
   test_concurrent_decoration_regions();

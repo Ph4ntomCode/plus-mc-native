@@ -146,31 +146,30 @@ int main() {
   const nbt::Value with_unknown = nbt::make_compound({
       {"DataVersion", nbt::make_int(kStatsStateDataVersion)},
       {"Players",
-       nbt::make_list(nbt::Tag::Compound,
-                      {nbt::make_compound({
-                           {"Name", nbt::make_string("Ghost")},
-                           {"Stats",
-                            nbt::make_list(nbt::Tag::Compound,
-                                           {nbt::make_compound({
-                                                {"Name", nbt::make_string(
-                                                             "minecraft.custom:minecraft.gone")},
-                                                {"Value", nbt::make_int(4)},
-                                            }),
-                                            nbt::make_compound({
-                                                {"Name", nbt::make_string(
-                                                             "minecraft.custom:minecraft.play_time")},
-                                            })})},
-                       }),
-                       nbt::make_compound({
-                           {"Name", nbt::make_string("Survivor")},
-                           {"Stats",
-                            nbt::make_list(nbt::Tag::Compound,
-                                           {nbt::make_compound({
-                                                {"Name", nbt::make_string(
-                                                             "minecraft.custom:minecraft.play_time")},
-                                                {"Value", nbt::make_int(9)},
-                                            })})},
-                       })})},
+       nbt::make_list(
+           nbt::Tag::Compound,
+           {nbt::make_compound({
+                {"Name", nbt::make_string("Ghost")},
+                {"Stats",
+                 nbt::make_list(
+                     nbt::Tag::Compound,
+                     {nbt::make_compound({
+                          {"Name", nbt::make_string("minecraft.custom:minecraft.gone")},
+                          {"Value", nbt::make_int(4)},
+                      }),
+                      nbt::make_compound({
+                          {"Name", nbt::make_string("minecraft.custom:minecraft.play_time")},
+                      })})},
+            }),
+            nbt::make_compound({
+                {"Name", nbt::make_string("Survivor")},
+                {"Stats", nbt::make_list(nbt::Tag::Compound,
+                                         {nbt::make_compound({
+                                             {"Name", nbt::make_string(
+                                                          "minecraft.custom:minecraft.play_time")},
+                                             {"Value", nbt::make_int(9)},
+                                         })})},
+            })})},
   });
   StatsState unknown_state;
   CHECK(stats_state_from_nbt(with_unknown, &unknown_state));

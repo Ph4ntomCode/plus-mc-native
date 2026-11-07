@@ -109,13 +109,27 @@ public:
   // The CLI has no server.properties, so these mirror the defaults main.cpp
   // uses for the live server. They are still real reads of the host's chosen
   // settings, not guesses made by the component linker.
-  std::int32_t server_max_players() override { return 20; }
-  std::int32_t server_view_distance() override { return 8; }
-  std::int32_t server_simulation_distance() override { return 8; }
-  std::int32_t server_default_gamemode() override { return 0; }
-  std::int32_t server_difficulty() override { return 2; }
-  bool server_online_mode() override { return true; }
-  bool server_whitelist_enabled() override { return false; }
+  std::int32_t server_max_players() override {
+    return 20;
+  }
+  std::int32_t server_view_distance() override {
+    return 8;
+  }
+  std::int32_t server_simulation_distance() override {
+    return 8;
+  }
+  std::int32_t server_default_gamemode() override {
+    return 0;
+  }
+  std::int32_t server_difficulty() override {
+    return 2;
+  }
+  bool server_online_mode() override {
+    return true;
+  }
+  bool server_whitelist_enabled() override {
+    return false;
+  }
 
   std::int32_t world_get_block(std::int32_t x, std::int32_t y, std::int32_t z) override {
     const auto it =

@@ -336,10 +336,9 @@ bool scoreboard_state_from_nbt(const nbt::Value& root, Scoreboard* out) {
       const int name_tag = team_visibility_id(string_field(row, "NameTagVisibility", "always"));
       const int death_message =
           team_visibility_id(string_field(row, "DeathMessageVisibility", "always"));
-      board.set_team_visibility(name,
-                                static_cast<uint8_t>(name_tag < 0 ? kVisibilityAlways : name_tag),
-                                static_cast<uint8_t>(death_message < 0 ? kVisibilityAlways
-                                                                      : death_message));
+      board.set_team_visibility(
+          name, static_cast<uint8_t>(name_tag < 0 ? kVisibilityAlways : name_tag),
+          static_cast<uint8_t>(death_message < 0 ? kVisibilityAlways : death_message));
       const int collision = team_collision_rule_id(string_field(row, "CollisionRule", "always"));
       board.set_team_collision_rule(
           name, static_cast<uint8_t>(collision < 0 ? kCollisionAlways : collision));
@@ -368,8 +367,7 @@ bool scoreboard_state_from_nbt(const nbt::Value& root, Scoreboard* out) {
   return true;
 }
 
-bool write_scoreboard_state(const std::filesystem::path& world_dir,
-                            const Scoreboard& scoreboard) {
+bool write_scoreboard_state(const std::filesystem::path& world_dir, const Scoreboard& scoreboard) {
   std::error_code ec;
   if (!std::filesystem::is_directory(world_dir, ec)) {
     log::warn("scoreboard.dat: ", world_dir.string(), " is not a directory");

@@ -188,9 +188,8 @@ bool carve_block(CarveContext& context, int32_t world_x, int32_t world_y, int32_
   // query and no grass re-top. Using the generic path left the lava sea as
   // netherrack and wrote surface air instead of cave air.
   if (context.carver.kind == WgCarverKind::kNetherCave) {
-    context.chunk.codes[index] =
-        static_cast<uint8_t>(world_y <= context.chunk.min_y + 31 ? WgSurfaceBlock::kLava
-                                                                  : WgSurfaceBlock::kCaveAir);
+    context.chunk.codes[index] = static_cast<uint8_t>(
+        world_y <= context.chunk.min_y + 31 ? WgSurfaceBlock::kLava : WgSurfaceBlock::kCaveAir);
     ++context.changed;
     return true;
   }
@@ -294,8 +293,7 @@ void carve_cave(CarveContext& context, WgLegacyRandom& random, int32_t source_x,
   constexpr int32_t kMaxDistance = (4 * 2 - 1) * 16; // getRange() == 4
   // `NetherWorldCarver.getCaveBound()` is 10; the generic cave carver's is 15.
   const int32_t cave_bound = config.kind == WgCarverKind::kNetherCave ? 10 : 15;
-  const int32_t cave_count =
-      random.next_int(random.next_int(random.next_int(cave_bound) + 1) + 1);
+  const int32_t cave_count = random.next_int(random.next_int(random.next_int(cave_bound) + 1) + 1);
   for (int32_t cave = 0; cave < cave_count; ++cave) {
     double x = static_cast<double>(source_x + random.next_int(16));
     double y = static_cast<double>(sample_height(config.y, random, context.chunk));

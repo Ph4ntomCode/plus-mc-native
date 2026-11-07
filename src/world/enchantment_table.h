@@ -61,8 +61,8 @@ constexpr uint8_t kEnchantSlotHead = 1 << 5;
 constexpr uint8_t kEnchantSlotBody = 1 << 6;
 constexpr uint8_t kEnchantSlotSaddle = 1 << 7;
 constexpr uint8_t kEnchantSlotHand = kEnchantSlotMainhand | kEnchantSlotOffhand;
-constexpr uint8_t kEnchantSlotArmor = kEnchantSlotFeet | kEnchantSlotLegs |
-                                          kEnchantSlotChest | kEnchantSlotHead;
+constexpr uint8_t kEnchantSlotArmor =
+    kEnchantSlotFeet | kEnchantSlotLegs | kEnchantSlotChest | kEnchantSlotHead;
 constexpr uint8_t kEnchantSlotAny = 0xFF;
 
 // The enchantment effect components this server models: the four value
@@ -81,14 +81,14 @@ constexpr int kEffectComponentPostAttack = 6;
 // them is silently inert. Thorns is neither: it is the one entry aimed
 // at the *attacker* from the victim's own equipment, and it is the
 // `thorns` list below rather than a bit with no home.
-constexpr uint8_t kPostAttackIgnite = 1;          // minecraft:ignite
-constexpr uint8_t kPostAttackApplyMobEffect = 2;  // minecraft:apply_mob_effect
+constexpr uint8_t kPostAttackIgnite = 1;         // minecraft:ignite
+constexpr uint8_t kPostAttackApplyMobEffect = 2; // minecraft:apply_mob_effect
 
 struct GeneratedProtection {
-  float base;                    // LevelBasedValue.linear base
-  float per_level_above_first;   // ...and its per_level_above_first
-  uint64_t required_tags;        // every kDamageTag* bit must be set
-  uint64_t excluded_tags;        // ...and every one here must be clear
+  float base;                  // LevelBasedValue.linear base
+  float per_level_above_first; // ...and its per_level_above_first
+  uint64_t required_tags;      // every kDamageTag* bit must be set
+  uint64_t excluded_tags;      // ...and every one here must be clear
 };
 
 // Which entity a minecraft:damage requirement tests its entity-type tag
@@ -117,10 +117,10 @@ struct GeneratedPostAttack {
                                  //   for ignite
   GeneratedLinear duration_min;  // seconds, linear in the level
   GeneratedLinear duration_max;  // ...the pair vanilla rolls between
-  GeneratedLinear amplifier_min;  // levels, likewise
+  GeneratedLinear amplifier_min; // levels, likewise
   GeneratedLinear amplifier_max;
-  const char* tag;               // the entity-type tag it is gated on
-  uint8_t tag_entity;            // ...and which entity tests it
+  const char* tag;    // the entity-type tag it is gated on
+  uint8_t tag_entity; // ...and which entity tests it
 };
 
 // One minecraft:post_attack entry the *victim's* equipment lands on its
@@ -132,21 +132,21 @@ struct GeneratedPostAttack {
 // piece. `chance` is the random_chance requirement the entry is gated on
 // before any of that runs. Every value is linear in the level.
 struct GeneratedThorns {
-  const char* damage_type;       // minecraft:thorns
-  GeneratedLinear min_damage;    // Mth.randomBetween's bounds, by level
+  const char* damage_type;    // minecraft:thorns
+  GeneratedLinear min_damage; // Mth.randomBetween's bounds, by level
   GeneratedLinear max_damage;
-  GeneratedLinear item_damage;   // change_item_damage, in durability
-  GeneratedLinear chance;        // random_chance, 0.15 x level
+  GeneratedLinear item_damage; // change_item_damage, in durability
+  GeneratedLinear chance;      // random_chance, 0.15 x level
 };
 
 struct GeneratedEnchantment {
-  const char* name;              // minecraft:protection
-  uint8_t max_level;             // Enchantment.getMaxLevel
-  uint8_t slots;                 // kEnchantSlot* mask
-  uint32_t effects;              // bit per effect component protocol id
+  const char* name;  // minecraft:protection
+  uint8_t max_level; // Enchantment.getMaxLevel
+  uint8_t slots;     // kEnchantSlot* mask
+  uint32_t effects;  // bit per effect component protocol id
   const GeneratedProtection* protections;
   int protection_count;
-  const uint32_t* items;         // supported_items, as item registry ids
+  const uint32_t* items; // supported_items, as item registry ids
   int item_count;
   const uint32_t* exclusive_set; // exclusive_set, as enchantment ids
   int exclusive_count;
@@ -163,10 +163,10 @@ struct GeneratedEnchantment {
   // minecraft:smash_damage_per_fallen_block (Density): the damage per
   // block fallen, which the mace's smash multiplies by the fall distance.
   GeneratedLinear smash_damage_add;
-  const char* smash_damage_tag;  // ...gated like damage_add
+  const char* smash_damage_tag; // ...gated like damage_add
   uint8_t smash_damage_tag_entity;
-  GeneratedLinear sweeping_num;  // minecraft:attributes on
-  GeneratedLinear sweeping_den;  //   sweeping_damage_ratio, as a fraction
+  GeneratedLinear sweeping_num; // minecraft:attributes on
+  GeneratedLinear sweeping_den; //   sweeping_damage_ratio, as a fraction
   // minecraft:post_attack's victim-facing entries, in data order; all-zero
   // (with a null list) for every other enchantment.
   const GeneratedPostAttack* post_attack;

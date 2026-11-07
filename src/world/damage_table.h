@@ -69,13 +69,13 @@ constexpr uint64_t kDamageTagWitchResistantTo = 1ull << 34;
 constexpr uint64_t kDamageTagWitherImmuneTo = 1ull << 35;
 
 struct GeneratedDamageType {
-  const char* name;               // minecraft:fall
-  const char* message_id;         // fall (death.attack.<message_id>)
-  uint8_t scaling;                // kDamageScaling*
-  uint8_t death_message_type;     // kDeathMessage*
-  const char* effects;            // hurt|drowning|burning|poking|freezing
-  float exhaustion;               // Player.causeFoodExhaustion per hit
-  uint64_t tags;                  // kDamageTag* bits
+  const char* name;           // minecraft:fall
+  const char* message_id;     // fall (death.attack.<message_id>)
+  uint8_t scaling;            // kDamageScaling*
+  uint8_t death_message_type; // kDeathMessage*
+  const char* effects;        // hurt|drowning|burning|poking|freezing
+  float exhaustion;           // Player.causeFoodExhaustion per hit
+  uint64_t tags;              // kDamageTag* bits
 };
 
 // clang-format off

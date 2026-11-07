@@ -28,8 +28,8 @@
 #include <cstdint>
 #include <vector>
 
-#include "world/worldgen_math.h"
 #include "world/worldgen_dimension.h"
+#include "world/worldgen_math.h"
 #include "world/worldgen_state.h"
 #include "world/worldgen_table.h"
 

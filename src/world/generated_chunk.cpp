@@ -316,8 +316,8 @@ void fill_generated_chunk(const WgOverworldGenerator& generator, int cx, int cz,
 
 namespace {
 
-void fill_dimension_from_codes(const WgOverworldGenerator& generator, int cx, int cz,
-                               bool surface, bool carve, Chunk& out) {
+void fill_dimension_from_codes(const WgOverworldGenerator& generator, int cx, int cz, bool surface,
+                               bool carve, Chunk& out) {
   const WgDensityTable& table = generator.table();
   const int section_count = table.height / 16;
   std::vector<uint8_t> codes(static_cast<size_t>(16) * 16 * table.height);
@@ -477,13 +477,12 @@ void apply_nether_structures(const WgOverworldGenerator& generator, Chunk& chunk
         continue;
       if (wg_nether_complex_kind(generator.seed(), source_x, source_z) ==
           WgNetherComplexKind::kFortress) {
-        const WgFortressStart start =
-            wg_fortress_start(generator.seed(), source_x, source_z);
+        const WgFortressStart start = wg_fortress_start(generator.seed(), source_x, source_z);
         if (start.valid && fortress_intersects_chunk(start, chunk.x, chunk.z))
           wg_place_fortress(chunk, start);
       } else {
-        const WgJigsawStart start = wg_bastion_start(generator.seed(), source_x, source_z,
-                                                     sampler, heights, false);
+        const WgJigsawStart start =
+            wg_bastion_start(generator.seed(), source_x, source_z, sampler, heights, false);
         if (start.valid && jigsaw_intersects_chunk(start, chunk.x, chunk.z))
           wg_place_jigsaw(chunk, start, heights);
       }

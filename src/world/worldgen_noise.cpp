@@ -83,8 +83,7 @@ void WgImprovedNoise::init(WgLegacyRandom& random) {
   init_from(random);
 }
 
-template <typename Random>
-void WgImprovedNoise::init_from(Random& random) {
+template <typename Random> void WgImprovedNoise::init_from(Random& random) {
   xo_ = random.next_double() * 256.0;
   yo_ = random.next_double() * 256.0;
   zo_ = random.next_double() * 256.0;
@@ -213,8 +212,7 @@ WgPerlinNoise::WgPerlinNoise(WgLegacyRandom& random, int32_t first_octave, const
       if (amplitude_at(amplitudes, i) == 0.0)
         continue;
       const int32_t octave = first_octave + i;
-      WgLegacyRandom octave_random =
-          positional.from_hash_of("octave_" + std::to_string(octave));
+      WgLegacyRandom octave_random = positional.from_hash_of("octave_" + std::to_string(octave));
       levels_[static_cast<size_t>(i)].init(octave_random);
       present_[static_cast<size_t>(i)] = 1;
     }

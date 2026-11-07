@@ -20,8 +20,8 @@
 #include "world/worldgen_density.h"
 
 #include <algorithm>
-#include <cstddef>
 #include <cmath>
+#include <cstddef>
 
 #include "world/worldgen_noise.h"
 
@@ -36,10 +36,9 @@ float end_island_height(const WgSimplexNoise& noise, int32_t x, int32_t z) {
   const int32_t half_z = z / 2;
   const int32_t parity_x = x % 2;
   const int32_t parity_z = z % 2;
-  const int32_t distance_sq = static_cast<int32_t>(static_cast<uint32_t>(x) *
-                                                       static_cast<uint32_t>(x) +
-                                                   static_cast<uint32_t>(z) *
-                                                       static_cast<uint32_t>(z));
+  const int32_t distance_sq =
+      static_cast<int32_t>(static_cast<uint32_t>(x) * static_cast<uint32_t>(x) +
+                           static_cast<uint32_t>(z) * static_cast<uint32_t>(z));
   const float sqrt_distance = static_cast<float>(std::sqrt(static_cast<double>(distance_sq)));
   float height = 100.0f - sqrt_distance * 8.0f;
   height = std::min(80.0f, std::max(-100.0f, height));
@@ -59,9 +58,10 @@ float end_island_height(const WgSimplexNoise& noise, int32_t x, int32_t z) {
                           9.0f;
       const float offset_x = static_cast<float>(parity_x - dx * 2);
       const float offset_z = static_cast<float>(parity_z - dz * 2);
-      float island_height = 100.0f - static_cast<float>(std::sqrt(static_cast<double>(
-                                                  offset_x * offset_x + offset_z * offset_z))) *
-                                                  shape;
+      float island_height =
+          100.0f - static_cast<float>(
+                       std::sqrt(static_cast<double>(offset_x * offset_x + offset_z * offset_z))) *
+                       shape;
       island_height = std::min(80.0f, std::max(-100.0f, island_height));
       height = std::max(height, island_height);
     }
@@ -468,8 +468,8 @@ double WgDensityGraph::compute(int32_t index, const WgDfContext& context) {
 
   case WgDfKind::kNoise:
     return state_.wired_noise(node.i0).get_value(static_cast<double>(context.x) * node.d0,
-                                           static_cast<double>(context.y) * node.d1,
-                                           static_cast<double>(context.z) * node.d0);
+                                                 static_cast<double>(context.y) * node.d1,
+                                                 static_cast<double>(context.z) * node.d0);
 
   case WgDfKind::kShiftedNoise: {
     const double x = static_cast<double>(context.x) * node.d0 + compute(node.i0, context);
@@ -480,18 +480,18 @@ double WgDensityGraph::compute(int32_t index, const WgDfContext& context) {
 
   case WgDfKind::kShiftA:
     return state_.wired_noise(node.i0).get_value(static_cast<double>(context.x) * 0.25, 0.0,
-                                           static_cast<double>(context.z) * 0.25) *
+                                                 static_cast<double>(context.z) * 0.25) *
            4.0;
 
   case WgDfKind::kShiftB:
     return state_.wired_noise(node.i0).get_value(static_cast<double>(context.z) * 0.25,
-                                           static_cast<double>(context.x) * 0.25, 0.0) *
+                                                 static_cast<double>(context.x) * 0.25, 0.0) *
            4.0;
 
   case WgDfKind::kShift:
     return state_.wired_noise(node.i0).get_value(static_cast<double>(context.x) * 0.25,
-                                           static_cast<double>(context.y) * 0.25,
-                                           static_cast<double>(context.z) * 0.25) *
+                                                 static_cast<double>(context.y) * 0.25,
+                                                 static_cast<double>(context.z) * 0.25) *
            4.0;
 
   case WgDfKind::kRangeChoice: {
@@ -602,8 +602,8 @@ double WgDensityGraph::compute(int32_t index, const WgDfContext& context) {
     return state_.blended(table_->blended_base + node.i0).compute(context.x, context.y, context.z);
 
   case WgDfKind::kEndIslands:
-    return (static_cast<double>(end_island_height(state_.end_island_noise(), context.x / 8,
-                                                  context.z / 8)) -
+    return (static_cast<double>(
+                end_island_height(state_.end_island_noise(), context.x / 8, context.z / 8)) -
             8.0) /
            128.0;
 

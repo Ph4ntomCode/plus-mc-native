@@ -661,9 +661,8 @@ uint32_t place_ore(Chunk& chunk, const WgOreConfig& cfg, const WgOreTarget* targ
     }
   }
   if (ore_trace)
-    std::fprintf(stderr, "PLACE %d %d %d cand %d out %d notarget %d set %d fail %d placed %u\n",
-                 ox, oy, oz, trace_cand, trace_out, trace_notarget, trace_set, trace_fail,
-                 placed);
+    std::fprintf(stderr, "PLACE %d %d %d cand %d out %d notarget %d set %d fail %d placed %u\n", ox,
+                 oy, oz, trace_cand, trace_out, trace_notarget, trace_set, trace_fail, placed);
   return placed;
 }
 
@@ -1963,8 +1962,7 @@ bool apply_placement(const WgPlacement& m, Chunk& chunk, const char* placed_name
   case WgPlacementKind::kHeightmap: {
     Pos q = p;
     if (in_chunk(chunk, p.x, p.z))
-      q.y = chunk.height_at(HeightmapType::MotionBlocking, p.x - chunk.x * 16,
-                            p.z - chunk.z * 16);
+      q.y = chunk.height_at(HeightmapType::MotionBlocking, p.x - chunk.x * 16, p.z - chunk.z * 16);
     out.push_back(q);
     break;
   }
@@ -2048,8 +2046,8 @@ bool apply_placement(const WgPlacement& m, Chunk& chunk, const char* placed_name
         const int z = p.z + rng.next_int(16);
         // Vanilla `CountOnEveryLayerPlacement` reads `MOTION_BLOCKING`, not
         // `WORLD_SURFACE`.
-        const int start_y = chunk.height_at(HeightmapType::MotionBlocking, x - chunk.x * 16,
-                                            z - chunk.z * 16);
+        const int start_y =
+            chunk.height_at(HeightmapType::MotionBlocking, x - chunk.x * 16, z - chunk.z * 16);
         const int y = ground_y_for_layer(chunk, x, z, start_y, layer);
         if (y == INT32_MAX)
           continue;
@@ -4910,33 +4908,60 @@ uint32_t place_placed(const WgPlacedFeature& placed, Chunk& chunk, WgRandom& rng
 // server jar), because discovery order is what breaks ties in the sorter.
 
 constexpr const char* kOverworldPossibleBiomes[] = {
-    "minecraft:mushroom_fields",       "minecraft:deep_frozen_ocean",
-    "minecraft:frozen_ocean",         "minecraft:deep_cold_ocean",
-    "minecraft:cold_ocean",           "minecraft:deep_ocean",
-    "minecraft:ocean",                "minecraft:deep_lukewarm_ocean",
-    "minecraft:lukewarm_ocean",       "minecraft:warm_ocean",
-    "minecraft:stony_shore",          "minecraft:swamp",
-    "minecraft:mangrove_swamp",       "minecraft:snowy_slopes",
-    "minecraft:snowy_plains",         "minecraft:snowy_beach",
-    "minecraft:windswept_gravelly_hills", "minecraft:grove",
-    "minecraft:windswept_hills",      "minecraft:snowy_taiga",
-    "minecraft:windswept_forest",     "minecraft:taiga",
-    "minecraft:plains",               "minecraft:meadow",
-    "minecraft:beach",                "minecraft:forest",
-    "minecraft:old_growth_spruce_taiga", "minecraft:flower_forest",
-    "minecraft:birch_forest",         "minecraft:dark_forest",
-    "minecraft:pale_garden",          "minecraft:savanna_plateau",
-    "minecraft:savanna",              "minecraft:jungle",
-    "minecraft:badlands",             "minecraft:desert",
-    "minecraft:wooded_badlands",      "minecraft:jagged_peaks",
-    "minecraft:stony_peaks",          "minecraft:frozen_river",
-    "minecraft:river",                "minecraft:ice_spikes",
-    "minecraft:old_growth_pine_taiga", "minecraft:sunflower_plains",
-    "minecraft:old_growth_birch_forest", "minecraft:sparse_jungle",
-    "minecraft:bamboo_jungle",        "minecraft:eroded_badlands",
-    "minecraft:windswept_savanna",    "minecraft:cherry_grove",
-    "minecraft:frozen_peaks",         "minecraft:dripstone_caves",
-    "minecraft:lush_caves",           "minecraft:sulfur_caves",
+    "minecraft:mushroom_fields",
+    "minecraft:deep_frozen_ocean",
+    "minecraft:frozen_ocean",
+    "minecraft:deep_cold_ocean",
+    "minecraft:cold_ocean",
+    "minecraft:deep_ocean",
+    "minecraft:ocean",
+    "minecraft:deep_lukewarm_ocean",
+    "minecraft:lukewarm_ocean",
+    "minecraft:warm_ocean",
+    "minecraft:stony_shore",
+    "minecraft:swamp",
+    "minecraft:mangrove_swamp",
+    "minecraft:snowy_slopes",
+    "minecraft:snowy_plains",
+    "minecraft:snowy_beach",
+    "minecraft:windswept_gravelly_hills",
+    "minecraft:grove",
+    "minecraft:windswept_hills",
+    "minecraft:snowy_taiga",
+    "minecraft:windswept_forest",
+    "minecraft:taiga",
+    "minecraft:plains",
+    "minecraft:meadow",
+    "minecraft:beach",
+    "minecraft:forest",
+    "minecraft:old_growth_spruce_taiga",
+    "minecraft:flower_forest",
+    "minecraft:birch_forest",
+    "minecraft:dark_forest",
+    "minecraft:pale_garden",
+    "minecraft:savanna_plateau",
+    "minecraft:savanna",
+    "minecraft:jungle",
+    "minecraft:badlands",
+    "minecraft:desert",
+    "minecraft:wooded_badlands",
+    "minecraft:jagged_peaks",
+    "minecraft:stony_peaks",
+    "minecraft:frozen_river",
+    "minecraft:river",
+    "minecraft:ice_spikes",
+    "minecraft:old_growth_pine_taiga",
+    "minecraft:sunflower_plains",
+    "minecraft:old_growth_birch_forest",
+    "minecraft:sparse_jungle",
+    "minecraft:bamboo_jungle",
+    "minecraft:eroded_badlands",
+    "minecraft:windswept_savanna",
+    "minecraft:cherry_grove",
+    "minecraft:frozen_peaks",
+    "minecraft:dripstone_caves",
+    "minecraft:lush_caves",
+    "minecraft:sulfur_caves",
     "minecraft:deep_dark",
 };
 constexpr const char* kNetherPossibleBiomes[] = {
@@ -4944,7 +4969,7 @@ constexpr const char* kNetherPossibleBiomes[] = {
     "minecraft:warped_forest", "minecraft:basalt_deltas",
 };
 constexpr const char* kEndPossibleBiomes[] = {
-    "minecraft:the_end", "minecraft:end_highlands", "minecraft:end_midlands",
+    "minecraft:the_end",           "minecraft:end_highlands", "minecraft:end_midlands",
     "minecraft:small_end_islands", "minecraft:end_barrens",
 };
 
@@ -5084,8 +5109,8 @@ int64_t decoration_seed(int64_t world_seed, int32_t block_x, int32_t block_z) {
   WgRandom random(world_seed, WgRandomMode::kWorldgen);
   const uint64_t x_factor = random.next_long() | 1ull;
   const uint64_t z_factor = random.next_long() | 1ull;
-  const uint64_t combined = static_cast<uint64_t>(block_x) * x_factor +
-                            static_cast<uint64_t>(block_z) * z_factor;
+  const uint64_t combined =
+      static_cast<uint64_t>(block_x) * x_factor + static_cast<uint64_t>(block_z) * z_factor;
   return static_cast<int64_t>(combined ^ static_cast<uint64_t>(world_seed));
 }
 
@@ -5124,7 +5149,9 @@ void decorate_generated_chunk(const WgOverworldGenerator& generator, Chunk& chun
   g_feature_region = region;
   struct RegionRestore {
     Chunk* const* previous;
-    ~RegionRestore() { g_feature_region = previous; }
+    ~RegionRestore() {
+      g_feature_region = previous;
+    }
   } region_restore{previous_region};
 
   // Vanilla gathers the biome *set* of the chunk and its eight neighbours, then
@@ -5152,8 +5179,8 @@ void decorate_generated_chunk(const WgOverworldGenerator& generator, Chunk& chun
   // a neighbour still runs in this chunk; using this chunk's palettes alone
   // silently drops every such feature. `fill_biome_chunk` is the pure biome
   // source, so this costs climate samples but no terrain generation.
-  std::vector<const char*> neighbour_biomes(
-      static_cast<size_t>(table.height / 16) * kBiomeCellsPerSection);
+  std::vector<const char*> neighbour_biomes(static_cast<size_t>(table.height / 16) *
+                                            kBiomeCellsPerSection);
   for (int dz = -1; dz <= 1; ++dz) {
     for (int dx = -1; dx <= 1; ++dx) {
       if (dx == 0 && dz == 0)
@@ -5247,7 +5274,6 @@ void decorate_generated_chunk(const WgOverworldGenerator& generator, Chunk& chun
     settle_generated_leaf_distances(chunk);
 }
 
-
 // The served Overworld column keeps the pre-`FeatureSorter` stream: a per-biome
 // step list and a per-feature named random, not vanilla's global order and
 // `setDecorationSeed`. The region-aware path above is what dimensions use; the
@@ -5256,109 +5282,109 @@ void decorate_generated_chunk(const WgOverworldGenerator& generator, Chunk& chun
 // in a second copy of the feature stage so both paths share the block writers.
 void decorate_generated_chunk_legacy(const WgOverworldGenerator& generator, Chunk& chunk,
                                      WgDecorationStats* stats) {
-    // The placed features the chunk's biomes list, per decoration step, in step
-    // order with duplicates removed (vanilla's `featuresPerStep`).
-    std::vector<const char*> per_step[kSteps];
-    auto add_to_step = [&](uint32_t step, const char* name) {
-      if (step >= kSteps)
+  // The placed features the chunk's biomes list, per decoration step, in step
+  // order with duplicates removed (vanilla's `featuresPerStep`).
+  std::vector<const char*> per_step[kSteps];
+  auto add_to_step = [&](uint32_t step, const char* name) {
+    if (step >= kSteps)
+      return;
+    std::vector<const char*>& list = per_step[step];
+    for (const char* existing : list)
+      if (std::strcmp(existing, name) == 0)
         return;
-      std::vector<const char*>& list = per_step[step];
-      for (const char* existing : list)
-        if (std::strcmp(existing, name) == 0)
-          return;
-      list.push_back(name);
-    };
-    // The biome palettes are merged once, not once per section: a full column is
-    // 24 sections whose palettes repeat the same handful of biome names, so the
-    // old loop asked `find_biome` and walked every feature for each repetition.
-    // The per-step dedup below still keeps the exact same feature order.
-    std::vector<const std::string*> unique_biomes;
-    unique_biomes.reserve(8);
-    for (const Section& s : chunk.sections) {
-      if (!s.has_biomes)
-        continue;
-      for (const std::string& biome : s.biome_palette) {
-        bool seen = false;
-        for (const std::string* known : unique_biomes)
-          if (*known == biome) {
-            seen = true;
-            break;
-          }
-        if (!seen)
-          unique_biomes.push_back(&biome);
-      }
+    list.push_back(name);
+  };
+  // The biome palettes are merged once, not once per section: a full column is
+  // 24 sections whose palettes repeat the same handful of biome names, so the
+  // old loop asked `find_biome` and walked every feature for each repetition.
+  // The per-step dedup below still keeps the exact same feature order.
+  std::vector<const std::string*> unique_biomes;
+  unique_biomes.reserve(8);
+  for (const Section& s : chunk.sections) {
+    if (!s.has_biomes)
+      continue;
+    for (const std::string& biome : s.biome_palette) {
+      bool seen = false;
+      for (const std::string* known : unique_biomes)
+        if (*known == biome) {
+          seen = true;
+          break;
+        }
+      if (!seen)
+        unique_biomes.push_back(&biome);
     }
-    for (const std::string* biome : unique_biomes) {
-      const WgBiomeFeatures* row = find_biome(biome->c_str());
-      if (row == nullptr)
-        continue;
-      for (uint32_t i = 0; i < row->count; ++i) {
-        const WgBiomeFeatureEntry& entry = kWgBiomeFeatureEntries[row->offset + i];
-        add_to_step(entry.step, entry.placed_feature);
-      }
+  }
+  for (const std::string* biome : unique_biomes) {
+    const WgBiomeFeatures* row = find_biome(biome->c_str());
+    if (row == nullptr)
+      continue;
+    for (uint32_t i = 0; i < row->count; ++i) {
+      const WgBiomeFeatureEntry& entry = kWgBiomeFeatureEntries[row->offset + i];
+      add_to_step(entry.step, entry.placed_feature);
     }
+  }
 
-    for (uint32_t step = 0; step < kSteps; ++step) {
+  for (uint32_t step = 0; step < kSteps; ++step) {
+    if (stats != nullptr)
+      stats->steps = step + 1;
+    for (const char* placed_name : per_step[step]) {
+      const WgPlacedFeature* placed =
+          find_row(kWgPlacedFeatures, std::size(kWgPlacedFeatures), placed_name);
+      if (placed == nullptr)
+        continue;
+      const WgConfiguredFeature* configured =
+          find_row(kWgConfiguredFeatures, std::size(kWgConfiguredFeatures), placed->feature);
+      if (configured == nullptr)
+        continue;
       if (stats != nullptr)
-        stats->steps = step + 1;
-      for (const char* placed_name : per_step[step]) {
-        const WgPlacedFeature* placed =
-            find_row(kWgPlacedFeatures, std::size(kWgPlacedFeatures), placed_name);
-        if (placed == nullptr)
-          continue;
-        const WgConfiguredFeature* configured =
-            find_row(kWgConfiguredFeatures, std::size(kWgConfiguredFeatures), placed->feature);
-        if (configured == nullptr)
-          continue;
+        ++stats->considered;
+      if (configured->kind == WgFeatureKind::kOther ||
+          (kind_has_config(configured->kind) && configured->config == UINT32_MAX)) {
         if (stats != nullptr)
-          ++stats->considered;
-        if (configured->kind == WgFeatureKind::kOther ||
-            (kind_has_config(configured->kind) && configured->config == UINT32_MAX)) {
+          ++stats->skipped_kind;
+        continue;
+      }
+      // A per-feature, per-step, per-chunk stream. Not vanilla's sequence (the
+      // header names that), but deterministic and independent per feature.
+      WgRandom rng = generator.state()
+                         .named_random(placed->name)
+                         .at(chunk.x, static_cast<int32_t>(step), chunk.z);
+      std::vector<Pos> positions;
+      positions.push_back(Pos{chunk.x * 16, 0, chunk.z * 16});
+      if (!run_placement(chunk, kWgPlacements + placed->placement_offset, placed->placement_count,
+                         placed->name, rng, positions)) {
+        if (stats != nullptr)
+          ++stats->skipped_modifier;
+        continue;
+      }
+      if (stats != nullptr) {
+        stats->applied += 1;
+        stats->applied_by_kind[static_cast<uint32_t>(configured->kind)] += 1;
+      }
+      for (const Pos& p : positions) {
+        if (!in_chunk(chunk, p.x, p.z)) {
           if (stats != nullptr)
-            ++stats->skipped_kind;
+            ++stats->out_of_chunk;
           continue;
         }
-        // A per-feature, per-step, per-chunk stream. Not vanilla's sequence (the
-        // header names that), but deterministic and independent per feature.
-        WgRandom rng = generator.state()
-                           .named_random(placed->name)
-                           .at(chunk.x, static_cast<int32_t>(step), chunk.z);
-        std::vector<Pos> positions;
-        positions.push_back(Pos{chunk.x * 16, 0, chunk.z * 16});
-        if (!run_placement(chunk, kWgPlacements + placed->placement_offset, placed->placement_count,
-                           placed->name, rng, positions)) {
-          if (stats != nullptr)
-            ++stats->skipped_modifier;
-          continue;
-        }
-        if (stats != nullptr) {
-          stats->applied += 1;
-          stats->applied_by_kind[static_cast<uint32_t>(configured->kind)] += 1;
-        }
-        for (const Pos& p : positions) {
-          if (!in_chunk(chunk, p.x, p.z)) {
-            if (stats != nullptr)
-              ++stats->out_of_chunk;
-            continue;
-          }
-          if (stats != nullptr)
-            ++stats->positions;
-          const uint32_t placed_blocks =
-              place_configured(*configured, chunk, rng, generator.seed(), p.x, p.y, p.z, 0);
-          if (stats != nullptr)
-            stats->blocks_placed += placed_blocks;
-        }
+        if (stats != nullptr)
+          ++stats->positions;
+        const uint32_t placed_blocks =
+            place_configured(*configured, chunk, rng, generator.seed(), p.x, p.y, p.z, 0);
+        if (stats != nullptr)
+          stats->blocks_placed += placed_blocks;
       }
     }
+  }
 
-    // The stage ends where vanilla's does not: the trees have landed, so the leaf
-    // distances the block updates would have walked out from each trunk are set
-    // here (`world/leaves.h`). A canopy left at the registry default is a canopy
-    // the random tick eats, which is what this stage used to hand the world.
-    // Structure pieces come after this function and can write wood or leaves of
-    // their own, so the column's own pass runs again once they have
-    // (`world/generated_chunk.cpp`).
-    settle_generated_leaf_distances(chunk);
+  // The stage ends where vanilla's does not: the trees have landed, so the leaf
+  // distances the block updates would have walked out from each trunk are set
+  // here (`world/leaves.h`). A canopy left at the registry default is a canopy
+  // the random tick eats, which is what this stage used to hand the world.
+  // Structure pieces come after this function and can write wood or leaves of
+  // their own, so the column's own pass runs again once they have
+  // (`world/generated_chunk.cpp`).
+  settle_generated_leaf_distances(chunk);
 }
 
 } // namespace mc::world

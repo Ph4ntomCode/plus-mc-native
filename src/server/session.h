@@ -381,8 +381,7 @@ MessageResult plugin_player_message(const std::string& player, const std::string
 // A rich component keeps its style tree and still uses the same SystemChat
 // channel; `overlay` selects its action-bar flag. The plain overload is the
 // common case and is exactly this with a one-node tree.
-MessageResult plugin_player_message(const std::string& player,
-                                    const mc::net::ComponentNode& text,
+MessageResult plugin_player_message(const std::string& player, const mc::net::ComponentNode& text,
                                     bool overlay = false);
 int plugin_broadcast_message(const std::string& text);
 

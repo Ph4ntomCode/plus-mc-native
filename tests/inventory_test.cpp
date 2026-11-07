@@ -200,10 +200,10 @@ int main() {
   // keep the damage one, and land exactly on the end of the stack.
   {
     std::vector<uint8_t> body;
-    put_varint(&body, 1);   // count
+    put_varint(&body, 1);    // count
     put_varint(&body, 1052); // diamond_pickaxe
-    put_varint(&body, 2);   // added
-    put_varint(&body, 0);   // removed
+    put_varint(&body, 2);    // added
+    put_varint(&body, 0);    // removed
     // Unknown component (type 99) with a 4-byte payload -> kept verbatim.
     put_varint(&body, 99);
     put_varint(&body, 4);
@@ -221,13 +221,10 @@ int main() {
     check(mc::world::read_item_stack(r, &stack), "delimited stack should parse");
     check(stack.item == 1052 && stack.count == 1, "delimited stack keeps its item and count");
     check(stack.damage == 7, "the damage component should be read");
-    check(stack.raw_components.size() == 1,
-          "the unknown component should be kept opaque");
+    check(stack.raw_components.size() == 1, "the unknown component should be kept opaque");
     if (stack.raw_components.size() == 1) {
-      check(stack.raw_components[0].type == 99,
-            "the opaque component keeps its registry id");
-      check(stack.raw_components[0].value ==
-                std::vector<uint8_t>({0xDE, 0xAD, 0xBE, 0xEF}),
+      check(stack.raw_components[0].type == 99, "the opaque component keeps its registry id");
+      check(stack.raw_components[0].value == std::vector<uint8_t>({0xDE, 0xAD, 0xBE, 0xEF}),
             "the opaque component keeps its exact value bytes");
     }
     uint8_t marker = 0;
@@ -240,8 +237,7 @@ int main() {
     mc::net::Writer echo;
     mc::world::write_item_stack(echo, stack);
     expect_bytes("opaque component echoed", std::move(echo).take(),
-                 {0x01, 0x9C, 0x08, 0x02, 0x00, 0x03, 0x07,
-                  0x63, 0xDE, 0xAD, 0xBE, 0xEF});
+                 {0x01, 0x9C, 0x08, 0x02, 0x00, 0x03, 0x07, 0x63, 0xDE, 0xAD, 0xBE, 0xEF});
   }
 
   // A component that lies about its length (a damage value claiming zero
@@ -249,12 +245,12 @@ int main() {
   // whatever follows the stack is still read from the right place.
   {
     std::vector<uint8_t> body;
-    put_varint(&body, 1);   // count
+    put_varint(&body, 1);    // count
     put_varint(&body, 1052); // diamond_pickaxe
-    put_varint(&body, 1);   // added
-    put_varint(&body, 0);   // removed
-    put_varint(&body, 3);   // damage ...
-    put_varint(&body, 0);   // ... with an empty (lying) value
+    put_varint(&body, 1);    // added
+    put_varint(&body, 0);    // removed
+    put_varint(&body, 3);    // damage ...
+    put_varint(&body, 0);    // ... with an empty (lying) value
     const uint8_t kMarker = 0xBB;
     body.push_back(kMarker);
 

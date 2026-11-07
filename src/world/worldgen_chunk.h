@@ -162,8 +162,7 @@ private:
 class WgNoiseChunk {
 public:
   WgNoiseChunk(const WgRandomState& state, int32_t cell_count_xz, int32_t chunk_min_block_x,
-               int32_t chunk_min_block_z,
-               const WgDensityTable& table = wg_overworld_table());
+               int32_t chunk_min_block_z, const WgDensityTable& table = wg_overworld_table());
 
   // `NoiseBasedChunkGenerator.doFill`'s block loop, writing `WgNoiseBlock` codes
   // into the fixture's layout: `blocks[(x*16 + z) * kWgHeight + (y - kWgMinY)]`.
@@ -244,8 +243,7 @@ private:
 // set, so only the noise/biome stages are dimension-neutral.
 class WgOverworldGenerator {
 public:
-  explicit WgOverworldGenerator(int64_t seed,
-                                const WgDensityTable& table = wg_overworld_table())
+  explicit WgOverworldGenerator(int64_t seed, const WgDensityTable& table = wg_overworld_table())
       : seed_(seed), state_(seed, table.legacy_random_source), table_(&table) {}
 
   const WgDensityTable& table() const {

@@ -176,9 +176,7 @@ WgXoroshiro128PlusPlus generator_from_legacy_seed(int64_t seed) {
 } // namespace
 
 WgRandom::WgRandom(int64_t seed, WgRandomMode mode)
-    : rng_(generator_from_legacy_seed(seed)),
-      legacy_(seed),
-      worldgen_(mode == WgRandomMode::kWorldgen) {}
+    : rng_(generator_from_legacy_seed(seed)), worldgen_(mode == WgRandomMode::kWorldgen) {}
 
 WgRandom::WgRandom(uint64_t seed_lo, uint64_t seed_hi) : rng_(seed_lo, seed_hi) {}
 
@@ -193,11 +191,11 @@ uint64_t WgRandom::next_long() {
 }
 
 int32_t WgRandom::next_bits_int(int bits) {
-  // `LegacyRandomSource.next(bits)` is one LCG step (`seed >>> (48 - bits)`),
-  // not a whole `nextLong` shifted down: taking two steps here desynchronises
-  // every draw after the first one, which is what the decoration stream did.
-  if (worldgen_)
-    return static_cast<int32_t>(static_cast<uint32_t>(legacy_.next_int()) >> (32 - bits));
+  // `WorldgenRandom.next(bits)` with the source `applyBiomeDecoration` actually
+  // constructs — `new WorldgenRandom(new XoroshiroRandomSource(seed))` — is
+  // `(int)(randomSource.nextLong() >>> (64 - bits))`, so every decoration draw
+  // is a slice of one Xoroshiro long. Feeding this through a 48-bit LCG (the
+  // `LegacyRandomSource` shape) desynchronises the stream at the first draw.
   return static_cast<int32_t>(rng_.next_long() >> (64 - bits));
 }
 

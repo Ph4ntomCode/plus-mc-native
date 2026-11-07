@@ -29,9 +29,9 @@ bool decode_varint(const std::vector<uint8_t>& data, size_t* pos, uint32_t* out)
 // (with `with`) for a translatable, `color` for a style colour, and `extra` for
 // the children a component appends. A field left empty is simply not written.
 struct ComponentNode {
-  std::string text;                 // literal text (when `translate` is empty)
-  std::string translate;            // lang key (when `text` is empty)
-  std::string color;                // a style colour name or #rrggbb
+  std::string text;      // literal text (when `translate` is empty)
+  std::string translate; // lang key (when `text` is empty)
+  std::string color;     // a style colour name or #rrggbb
   bool has_bold = false;
   bool bold = false;
   bool has_italic = false;
@@ -42,9 +42,9 @@ struct ComponentNode {
   bool strikethrough = false;
   bool has_obfuscated = false;
   bool obfuscated = false;
-  std::string insertion;                    // shift-click insertion
-  std::string font;                         // resource-pack font id
-  std::string click_action;                 // open_url, run_command, ...
+  std::string insertion;    // shift-click insertion
+  std::string font;         // resource-pack font id
+  std::string click_action; // open_url, run_command, ...
   std::string click_value;
   std::shared_ptr<ComponentNode> hover_text;
   std::vector<ComponentNode> with;  // a translatable's arguments

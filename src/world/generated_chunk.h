@@ -108,7 +108,6 @@ void fill_generated_dimension_carved_chunk(const WgOverworldGenerator& generator
 // decoration, so its level geometry is not clipped. The feature stream is the
 // port's own, as it is for the overworld.
 void fill_generated_dimension_decorated_chunk(const WgOverworldGenerator& generator, int cx, int cz,
-                                              Chunk& out,
-                                              WgDecorationStats* stats = nullptr);
+                                              Chunk& out, WgDecorationStats* stats = nullptr);
 
 } // namespace mc::world

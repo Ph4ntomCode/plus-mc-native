@@ -132,8 +132,8 @@ inline int32_t unpack_block_z(int64_t packed) {
 // Defined below the chunk members it serves; declared here so they can call it.
 WgClimateTarget climate_target_at(WgDensityGraph& graph, int32_t block_x, int32_t block_y,
                                   int32_t block_z);
-const char* dimension_biome_at(WgDensityGraph& graph, const WgDensityTable& table,
-                               int32_t quart_x, int32_t quart_y, int32_t quart_z);
+const char* dimension_biome_at(WgDensityGraph& graph, const WgDensityTable& table, int32_t quart_x,
+                               int32_t quart_y, int32_t quart_z);
 
 WgChunkCursor make_cursor(int32_t cell_count_xz, int32_t chunk_min_block_x,
                           int32_t chunk_min_block_z,
@@ -704,15 +704,14 @@ WgClimateTarget climate_target_at(WgDensityGraph& graph, int32_t block_x, int32_
   const WgDfContext context = WgDfContext::point(block_x, block_y, block_z);
   float value[6];
   for (size_t i = 0; i < 6; ++i) {
-    value[i] = static_cast<float>(
-        graph.compute(graph.wrapped(graph.table().router[static_cast<size_t>(kClimateFields[i])]),
-                      context));
+    value[i] = static_cast<float>(graph.compute(
+        graph.wrapped(graph.table().router[static_cast<size_t>(kClimateFields[i])]), context));
   }
   return wg_climate_target(value[0], value[1], value[2], value[3], value[4], value[5]);
 }
 
-const char* dimension_biome_at(WgDensityGraph& graph, const WgDensityTable& table,
-                               int32_t quart_x, int32_t quart_y, int32_t quart_z) {
+const char* dimension_biome_at(WgDensityGraph& graph, const WgDensityTable& table, int32_t quart_x,
+                               int32_t quart_y, int32_t quart_z) {
   const int32_t block_x = quart_x * 4;
   const int32_t block_y = quart_y * 4;
   const int32_t block_z = quart_z * 4;
@@ -876,11 +875,11 @@ void WgOverworldGenerator::fill_biome_chunk(int32_t chunk_x, int32_t chunk_z,
   WgDensityGraph graph(state_, cursor, /*wrap_markers=*/true, *table_);
   fill_biome_cells(chunk_x, chunk_z, *table_, out,
                    [&](int32_t quart_x, int32_t quart_y, int32_t quart_z) {
-    // The dimension's own source: multi-noise for the overworld/Nether, the
-    // End island classifier for the End. The overworld selector here would put
-    // `minecraft:river` and its feature list into a Nether or End column.
-    return dimension_biome_at(graph, *table_, quart_x, quart_y, quart_z);
-  });
+                     // The dimension's own source: multi-noise for the overworld/Nether, the
+                     // End island classifier for the End. The overworld selector here would put
+                     // `minecraft:river` and its feature list into a Nether or End column.
+                     return dimension_biome_at(graph, *table_, quart_x, quart_y, quart_z);
+                   });
 }
 
 void WgOverworldGenerator::fill_biomes_with(WgNoiseChunk& chunk, int32_t chunk_x, int32_t chunk_z,
@@ -1029,9 +1028,9 @@ double WgOverworldGenerator::interpolated_density(int32_t block_x, int32_t block
       block_y, static_cast<double>(wg_floor_mod(block_y - table_->min_y, table_->cell_height)) /
                    table_->cell_height);
   graph.update_for_x(block_x, static_cast<double>(wg_floor_mod(block_x, table_->cell_width)) /
-                                 table_->cell_width);
+                                  table_->cell_width);
   graph.update_for_z(block_z, static_cast<double>(wg_floor_mod(block_z, table_->cell_width)) /
-                                 table_->cell_width);
+                                  table_->cell_width);
   return graph.interpolated_density();
 }
 

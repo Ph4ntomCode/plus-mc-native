@@ -96,8 +96,7 @@ public:
   double noise(double x, double y, double z, double y_scale, double y_fudge) const;
 
 private:
-  template <typename Random>
-  void init_from(Random& random);
+  template <typename Random> void init_from(Random& random);
 
   int perm(int index) const {
     return p_[index & 0xFF];
@@ -126,12 +125,11 @@ public:
                 bool use_new_initialization);
   // `createLegacyForBlendedNoise` / `createLegacyForLegacyNetherBiome`: the
   // same legacy octave order, but drawn from a `LegacyRandomSource`.
-  WgPerlinNoise(WgLegacyRandom& random, int32_t first_octave, const double* amplitudes,
-                int count);
+  WgPerlinNoise(WgLegacyRandom& random, int32_t first_octave, const double* amplitudes, int count);
   // The normal `PerlinNoise.create` path over a legacy source: positional fork,
   // then one `fromHashOf("octave_N")` per non-zero octave.
-  WgPerlinNoise(WgLegacyRandom& random, int32_t first_octave, const double* amplitudes,
-                int count, bool use_new_initialization);
+  WgPerlinNoise(WgLegacyRandom& random, int32_t first_octave, const double* amplitudes, int count,
+                bool use_new_initialization);
 
   double get_value(double x, double y, double z) const {
     return get_value(x, y, z, 0.0, 0.0);
@@ -146,8 +144,7 @@ public:
 
 private:
   template <typename Random>
-  void init_legacy_from(Random& random, int32_t first_octave, const double* amplitudes,
-                        int count);
+  void init_legacy_from(Random& random, int32_t first_octave, const double* amplitudes, int count);
 
   std::vector<WgImprovedNoise> levels_;
   std::vector<uint8_t> present_;

@@ -334,23 +334,32 @@ bool read_record_value(Cursor* cursor, const std::vector<CompType>& types, CompV
   if (!cursor->uleb(&fields))
     return fail(error, "a record type has no field count");
   if (fields != 2 && fields != 3 && fields != 15)
-    return fail(error,
-                "a record type other than block-pos, flammable, a two-string pair or block "
-                "is not hosted");
+    return fail(error, "a record type other than block-pos, flammable, a two-string pair or block "
+                       "is not hosted");
   if (fields == 15) {
     static constexpr const char* kBlockFields[15] = {
-        "id",            "name",          "hardness",     "blast-resistance",
-        "map-color",     "slipperiness",  "velocity-multiplier",
-        "jump-velocity-multiplier",         "item-id",      "default-state-id",
-        "state-ids",     "is-solid",      "is-air",       "is-flammable",
+        "id",
+        "name",
+        "hardness",
+        "blast-resistance",
+        "map-color",
+        "slipperiness",
+        "velocity-multiplier",
+        "jump-velocity-multiplier",
+        "item-id",
+        "default-state-id",
+        "state-ids",
+        "is-solid",
+        "is-air",
+        "is-flammable",
         "flammable",
     };
     static constexpr CompValue kBlockTypes[15] = {
-        CompValue::I32,      CompValue::String, CompValue::F32,  CompValue::F32,
-        CompValue::I32,      CompValue::F32,    CompValue::F32,  CompValue::F32,
-        CompValue::I32,      CompValue::I32,    CompValue::ListU16,
-        CompValue::I32,      CompValue::I32,    CompValue::I32,
-        CompValue::OptionFlammable,
+        CompValue::I32, CompValue::String,  CompValue::F32,
+        CompValue::F32, CompValue::I32,     CompValue::F32,
+        CompValue::F32, CompValue::F32,     CompValue::I32,
+        CompValue::I32, CompValue::ListU16, CompValue::I32,
+        CompValue::I32, CompValue::I32,     CompValue::OptionFlammable,
     };
     for (std::uint32_t field = 0; field < fields; ++field) {
       std::string label;
@@ -380,24 +389,22 @@ bool read_record_value(Cursor* cursor, const std::vector<CompType>& types, CompV
     names.push_back(std::move(label));
     field_types.push_back(field_type);
   }
-  if (fields == 2 && field_types[0] == CompValue::String &&
-      field_types[1] == CompValue::String) {
+  if (fields == 2 && field_types[0] == CompValue::String && field_types[1] == CompValue::String) {
     *out = CompValue::RecordStrings;
     return true;
   }
-  if (fields == 2 && field_types[0] == CompValue::I32 &&
-      field_types[1] == CompValue::I32 && names[0] == "spread-chance" &&
-      names[1] == "burn-chance") {
+  if (fields == 2 && field_types[0] == CompValue::I32 && field_types[1] == CompValue::I32 &&
+      names[0] == "spread-chance" && names[1] == "burn-chance") {
     *out = CompValue::Flammable;
     return true;
   }
-  if (fields == 2 && names[0] == "root" && field_types[0] == CompValue::I32 &&
-      names[1] == "tags" && field_types[1] == CompValue::ListNbtTag) {
+  if (fields == 2 && names[0] == "root" && field_types[0] == CompValue::I32 && names[1] == "tags" &&
+      field_types[1] == CompValue::ListNbtTag) {
     *out = CompValue::NbtTree;
     return true;
   }
-  if (fields == 2 && names[0] == "high" && field_types[0] == CompValue::I64 &&
-      names[1] == "low" && field_types[1] == CompValue::I64) {
+  if (fields == 2 && names[0] == "high" && field_types[0] == CompValue::I64 && names[1] == "low" &&
+      field_types[1] == CompValue::I64) {
     *out = CompValue::Uuid;
     return true;
   }
@@ -416,9 +423,8 @@ bool read_record_value(Cursor* cursor, const std::vector<CompType>& types, CompV
     *out = CompValue::EnchantmentValue;
     return true;
   }
-  if (fields == 2 && names[0] == "enchantment-id" &&
-      field_types[0] == CompValue::String && names[1] == "level" &&
-      field_types[1] == CompValue::I32) {
+  if (fields == 2 && names[0] == "enchantment-id" && field_types[0] == CompValue::String &&
+      names[1] == "level" && field_types[1] == CompValue::I32) {
     *out = CompValue::CustomEnchantmentValue;
     return true;
   }
@@ -434,15 +440,15 @@ bool read_record_value(Cursor* cursor, const std::vector<CompType>& types, CompV
       *out = CompValue::BlockPos;
       return true;
     }
-    if (names[0] == "id" && field_types[0] == CompValue::String &&
-        names[1] == "amount" && field_types[1] == CompValue::F64 &&
-        names[2] == "operation" && field_types[2] == CompValue::I32) {
+    if (names[0] == "id" && field_types[0] == CompValue::String && names[1] == "amount" &&
+        field_types[1] == CompValue::F64 && names[2] == "operation" &&
+        field_types[2] == CompValue::I32) {
       *out = CompValue::AttributeModifier;
       return true;
     }
-    if (names[0] == "attribute" && field_types[0] == CompValue::I32 &&
-        names[1] == "modifier" && field_types[1] == CompValue::AttributeModifier &&
-        names[2] == "slot" && field_types[2] == CompValue::I32) {
+    if (names[0] == "attribute" && field_types[0] == CompValue::I32 && names[1] == "modifier" &&
+        field_types[1] == CompValue::AttributeModifier && names[2] == "slot" &&
+        field_types[2] == CompValue::I32) {
       *out = CompValue::ItemAttributeModifier;
       return true;
     }
@@ -453,11 +459,11 @@ bool read_record_value(Cursor* cursor, const std::vector<CompType>& types, CompV
       detail += ", ";
     detail += names[i] + ":" + std::to_string(static_cast<int>(field_types[i]));
   }
-  return fail(error,                  "a record type (" + detail +
-                  ") other than block-pos, flammable, attribute-modifier, "
-                  "item-attribute-modifier, enchantment-value, "
-                  "custom-enchantment-value, nbt-tree, nbt-entry, "
-                  "data-component-value, a uuid, a two-string pair or block is not hosted");
+  return fail(error, "a record type (" + detail +
+                         ") other than block-pos, flammable, attribute-modifier, "
+                         "item-attribute-modifier, enchantment-value, "
+                         "custom-enchantment-value, nbt-tree, nbt-entry, "
+                         "data-component-value, a uuid, a two-string pair or block is not hosted");
 }
 
 bool read_value_type(Cursor* cursor, const std::vector<CompType>& types, CompValue* out,
@@ -1867,16 +1873,13 @@ bool flatten_signature(const CompSignature& signature, CoreSignature* out, std::
       out->params.push_back(0x7f);
       return true;
     }
-    if (signature.result == CompValue::OptionString ||
-        signature.result == CompValue::OptionBool ||
-        signature.result == CompValue::OptionI32 ||
-        signature.result == CompValue::OptionNbtTree ||
+    if (signature.result == CompValue::OptionString || signature.result == CompValue::OptionBool ||
+        signature.result == CompValue::OptionI32 || signature.result == CompValue::OptionNbtTree ||
         signature.result == CompValue::ListAttributeModifier ||
         signature.result == CompValue::ListComponentValue ||
         signature.result == CompValue::ListEnchantmentValue ||
         signature.result == CompValue::ListCustomEnchantmentValue ||
-        signature.result == CompValue::ListHandle ||
-        signature.result == CompValue::ListNbtTag) {
+        signature.result == CompValue::ListHandle || signature.result == CompValue::ListNbtTag) {
       // These results are written through an out-pointer the guest supplies as
       // the last canonical parameter; there is no core result.
       out->params.push_back(0x7f);
@@ -2049,15 +2052,13 @@ std::string compiled_core_host(const CoreImportInfo& import) {
   if (module == "pumpkin:plugin/item-stack") {
     if (import.name == "[constructor]item-stack" && signature == "(i32,i32,i32)->(i32)")
       return "item_stack_new";
-    if (import.name == "[async method]item-stack.get-registry-key" &&
-        signature == "(i32,i32)->()")
+    if (import.name == "[async method]item-stack.get-registry-key" && signature == "(i32,i32)->()")
       return "item_stack_get_registry_key";
     if (import.name == "[async method]item-stack.get-count" && signature == "(i32)->(i32)")
       return "item_stack_get_count";
     if (import.name == "[async method]item-stack.set-count" && signature == "(i32,i32)->()")
       return "item_stack_set_count";
-    if (import.name == "[async method]item-stack.get-max-count" &&
-        signature == "(i32)->(i32)")
+    if (import.name == "[async method]item-stack.get-max-count" && signature == "(i32)->(i32)")
       return "item_stack_get_max_count";
     if (import.name == "[async method]item-stack.clone" && signature == "(i32)->(i32)")
       return "item_stack_clone";
@@ -2069,26 +2070,19 @@ std::string compiled_core_host(const CoreImportInfo& import) {
       return "item_stack_get_damage";
     if (import.name == "[async method]item-stack.set-damage" && signature == "(i32,i32)->()")
       return "item_stack_set_damage";
-    if (import.name == "[async method]item-stack.get-max-damage" &&
-        signature == "(i32)->(i32)")
+    if (import.name == "[async method]item-stack.get-max-damage" && signature == "(i32)->(i32)")
       return "item_stack_get_max_damage";
-    if (import.name == "[async method]item-stack.is-damageable" &&
-        signature == "(i32)->(i32)")
+    if (import.name == "[async method]item-stack.is-damageable" && signature == "(i32)->(i32)")
       return "item_stack_is_damageable";
-    if (import.name == "[async method]item-stack.is-unbreakable" &&
-        signature == "(i32)->(i32)")
+    if (import.name == "[async method]item-stack.is-unbreakable" && signature == "(i32)->(i32)")
       return "item_stack_is_unbreakable";
-    if (import.name == "[async method]item-stack.set-unbreakable" &&
-        signature == "(i32,i32)->()")
+    if (import.name == "[async method]item-stack.set-unbreakable" && signature == "(i32,i32)->()")
       return "item_stack_set_unbreakable";
-    if (import.name == "[async method]item-stack.get-repair-cost" &&
-        signature == "(i32)->(i32)")
+    if (import.name == "[async method]item-stack.get-repair-cost" && signature == "(i32)->(i32)")
       return "item_stack_get_repair_cost";
-    if (import.name == "[async method]item-stack.set-repair-cost" &&
-        signature == "(i32,i32)->()")
+    if (import.name == "[async method]item-stack.set-repair-cost" && signature == "(i32,i32)->()")
       return "item_stack_set_repair_cost";
-    if (import.name == "[async method]item-stack.get-item-model" &&
-        signature == "(i32,i32)->()")
+    if (import.name == "[async method]item-stack.get-item-model" && signature == "(i32,i32)->()")
       return "item_stack_get_item_model";
     if (import.name == "[async method]item-stack.set-item-model" &&
         signature == "(i32,i32,i32,i32)->()")
@@ -2123,17 +2117,14 @@ std::string compiled_core_host(const CoreImportInfo& import) {
     if (import.name == "[async method]item-stack.has-custom-data" &&
         signature == "(i32,i32,i32,i32,i32)->(i32)")
       return "item_stack_has_custom_data";
-    if (import.name == "[async method]item-stack.get-components" &&
-        signature == "(i32,i32)->()")
+    if (import.name == "[async method]item-stack.get-components" && signature == "(i32,i32)->()")
       return "item_stack_get_components";
     if (import.name == "[async method]item-stack.set-component" &&
         signature == "(i32,i32,i32,i32)->()")
       return "item_stack_set_component";
-    if (import.name == "[async method]item-stack.remove-component" &&
-        signature == "(i32,i32)->()")
+    if (import.name == "[async method]item-stack.remove-component" && signature == "(i32,i32)->()")
       return "item_stack_remove_component";
-    if (import.name == "[async method]item-stack.get-enchantments" &&
-        signature == "(i32,i32)->()")
+    if (import.name == "[async method]item-stack.get-enchantments" && signature == "(i32,i32)->()")
       return "item_stack_get_enchantments";
     if (import.name == "[async method]item-stack.add-enchantment" &&
         signature == "(i32,i32,i32)->()")
@@ -2158,13 +2149,11 @@ std::string compiled_core_host(const CoreImportInfo& import) {
       return "item_stack_has_custom_enchantment";
     if (import.name == "[async method]item-stack.get-lore" && signature == "(i32,i32)->()")
       return "item_stack_get_lore";
-    if (import.name == "[async method]item-stack.set-lore" &&
-        signature == "(i32,i32,i32)->()")
+    if (import.name == "[async method]item-stack.set-lore" && signature == "(i32,i32,i32)->()")
       return "item_stack_set_lore";
     if (import.name == "[async method]item-stack.add-lore" && signature == "(i32,i32)->()")
       return "item_stack_add_lore";
-    if (import.name == "[async method]item-stack.get-custom-name" &&
-        signature == "(i32,i32)->()")
+    if (import.name == "[async method]item-stack.get-custom-name" && signature == "(i32,i32)->()")
       return "item_stack_get_custom_name";
     if (import.name == "[async method]item-stack.set-custom-name" &&
         signature == "(i32,i32,i32)->()")
@@ -2190,8 +2179,7 @@ std::string compiled_core_host(const CoreImportInfo& import) {
   if (module == "pumpkin:plugin/context") {
     if (import.name == "[method]context.get-server" && signature == "(i32)->(i32)")
       return "pumpkin_context_get_server";
-    if (import.name == "[method]context.register-event" &&
-        signature == "(i32,i32,i32,i32,i32)->()")
+    if (import.name == "[method]context.register-event" && signature == "(i32,i32,i32,i32,i32)->()")
       return "pumpkin_context_register_event";
     if (import.name == "[resource-drop]context" && signature == "(i32)->()")
       return "resource_drop_context";
@@ -2207,11 +2195,9 @@ std::string compiled_core_host(const CoreImportInfo& import) {
   if (module == "pumpkin:plugin/server") {
     if (import.name == "[method]server.get-player-count" && signature == "(i32)->(i32)")
       return "player_count";
-    if (import.name == "[method]server.get-world-by-name" &&
-        signature == "(i32,i32,i32,i32)->()")
+    if (import.name == "[method]server.get-world-by-name" && signature == "(i32,i32,i32,i32)->()")
       return "pumpkin_server_world_by_name";
-    if (import.name == "[method]server.get-player-by-name" &&
-        signature == "(i32,i32,i32,i32)->()")
+    if (import.name == "[method]server.get-player-by-name" && signature == "(i32,i32,i32,i32)->()")
       return "pumpkin_server_player_by_name";
     if (import.name == "[method]server.has-world" && signature == "(i32,i32,i32)->(i32)")
       return "pumpkin_server_has_world";
@@ -2243,12 +2229,10 @@ std::string compiled_core_host(const CoreImportInfo& import) {
       return "player_get_yaw";
     if (import.name == "[method]player.get-pitch" && signature == "(i32)->(f32)")
       return "player_get_pitch";
-    if ((import.name == "[method]player.chat" ||
-         import.name == "[async method]player.chat") &&
+    if ((import.name == "[method]player.chat" || import.name == "[async method]player.chat") &&
         signature == "(i32,i32,i32)->()")
       return "pumpkin_player_chat";
-    if (import.name == "[method]player.send-system-message" &&
-        signature == "(i32,i32,i32)->()")
+    if (import.name == "[method]player.send-system-message" && signature == "(i32,i32,i32)->()")
       return "pumpkin_player_send_system_message";
     if (import.name == "[resource-drop]player" && signature == "(i32)->()")
       return "resource_drop_player";
@@ -2256,16 +2240,13 @@ std::string compiled_core_host(const CoreImportInfo& import) {
   if (module == "pumpkin:plugin/text") {
     if (import.name == "[static]text-component.text" && signature == "(i32,i32)->(i32)")
       return "pumpkin_text_text";
-    if (import.name == "[method]text-component.add-text" &&
-        signature == "(i32,i32,i32)->()")
+    if (import.name == "[method]text-component.add-text" && signature == "(i32,i32,i32)->()")
       return "pumpkin_text_add_text";
     if (import.name == "[method]text-component.add-child" && signature == "(i32,i32)->()")
       return "pumpkin_text_add_child";
-    if (import.name == "[method]text-component.color-named" &&
-        signature == "(i32,i32)->()")
+    if (import.name == "[method]text-component.color-named" && signature == "(i32,i32)->()")
       return "pumpkin_text_color_named";
-    if (import.name == "[method]text-component.color-rgb" &&
-        signature == "(i32,i32,i32,i32)->()")
+    if (import.name == "[method]text-component.color-rgb" && signature == "(i32,i32,i32,i32)->()")
       return "pumpkin_text_color_rgb";
     if ((import.name == "[method]text-component.bold" ||
          import.name == "[method]text-component.italic" ||
@@ -2287,7 +2268,7 @@ std::string compiled_core_host(const CoreImportInfo& import) {
          import.name == "[method]text-component.font") &&
         signature == "(i32,i32,i32)->()") {
       return import.name.find("font") != std::string::npos ? "pumpkin_text_font"
-                                                             : "pumpkin_text_insertion";
+                                                           : "pumpkin_text_insertion";
     }
     if ((import.name == "[method]text-component.click-open-url" ||
          import.name == "[method]text-component.click-open-file" ||
@@ -2305,11 +2286,9 @@ std::string compiled_core_host(const CoreImportInfo& import) {
         return "pumpkin_text_click_suggest_command";
       return "pumpkin_text_click_copy_to_clipboard";
     }
-    if (import.name == "[method]text-component.click-change-page" &&
-        signature == "(i32,i32)->()")
+    if (import.name == "[method]text-component.click-change-page" && signature == "(i32,i32)->()")
       return "pumpkin_text_click_change_page";
-    if (import.name == "[method]text-component.hover-show-text" &&
-        signature == "(i32,i32)->()")
+    if (import.name == "[method]text-component.hover-show-text" && signature == "(i32,i32)->()")
       return "pumpkin_text_hover_show_text";
     if (import.name == "[resource-drop]text-component" && signature == "(i32)->()")
       return "resource_drop_text";
@@ -2324,8 +2303,7 @@ std::string compiled_core_host(const CoreImportInfo& import) {
     if (import.name == "[method]world.get-block-state-id" &&
         signature == "(i32,i32,i32,i32)->(i32)")
       return "pumpkin_world_get_block";
-    if (import.name == "[method]world.get-block-id" &&
-        signature == "(i32,i32,i32,i32)->(i32)")
+    if (import.name == "[method]world.get-block-id" && signature == "(i32,i32,i32,i32)->(i32)")
       return "world_get_block_id";
     if (import.name == "[method]world.set-time-of-day" && signature == "(i32,i64)->()")
       return "world_set_time";
@@ -2370,7 +2348,8 @@ bool build_compiled_core_calls(const CoreModuleInfo& module, std::vector<ExportC
     return fail(error, "the lifecycle export on-load has no declared signature");
 
   bool has_task_return = false;
-  for (const CoreImportInfo& import : module.imports) {        if (compiled_core_host(import) == "task_return") {
+  for (const CoreImportInfo& import : module.imports) {
+    if (compiled_core_host(import) == "task_return") {
       has_task_return = true;
       break;
     }
@@ -2379,14 +2358,12 @@ bool build_compiled_core_calls(const CoreModuleInfo& module, std::vector<ExportC
   ExportCall load;
   load.name = "on-load";
   load.function_index = load_index;
-  const bool takes_resource =
-      load_signature.params.size() == 1 && load_signature.params[0] == 0x7f &&
-      !load_signature.has_result;
+  const bool takes_resource = load_signature.params.size() == 1 &&
+                              load_signature.params[0] == 0x7f && !load_signature.has_result;
   const bool async = takes_resource && has_task_return;
   const bool sync_handle = takes_resource && !has_task_return;
-  const bool callback =
-      load_signature.params.size() == 1 && load_signature.params[0] == 0x7f &&
-      load_signature.has_result && load_signature.result == 0x7f;
+  const bool callback = load_signature.params.size() == 1 && load_signature.params[0] == 0x7f &&
+                        load_signature.has_result && load_signature.result == 0x7f;
   if (async) {
     load.async = true;
     load.takes_handle = true;
@@ -2542,8 +2519,8 @@ bool prepare_compiled_core(const ComponentScan& scan, PreparedComponent* out, st
       }
       const std::string task_shape = core_signature_text(task_signature);
       if (task_shape != "(i32,i32)->()" && task_shape != "(i32,i32)->(i32)") {
-        last_error = "the lifecycle module's handle-task is declared " + task_shape +
-                     ", not (i32,i32)->()";
+        last_error =
+            "the lifecycle module's handle-task is declared " + task_shape + ", not (i32,i32)->()";
         continue;
       }
       out->has_task_callback = true;
@@ -2558,8 +2535,8 @@ bool prepare_compiled_core(const ComponentScan& scan, PreparedComponent* out, st
         }
       }
     }
-    const auto load_call = std::find_if(calls.begin(), calls.end(),
-                                        [](const ExportCall& call) { return call.name == "on-load"; });
+    const auto load_call = std::find_if(
+        calls.begin(), calls.end(), [](const ExportCall& call) { return call.name == "on-load"; });
     if (load_call != calls.end() && load_call->async) {
       bool has_task_return = false;
       for (const CoreImportInfo& import : module.imports) {
@@ -2590,8 +2567,7 @@ bool prepare_compiled_core(const ComponentScan& scan, PreparedComponent* out, st
       binding.name = import.name;
       binding.host_function = compiled_core_host(import);
       binding.signature = core_signature_text(import.signature);
-      if ((binding.host_function == "i18n_translate" ||
-           binding.host_function == "uuid_to_string" ||
+      if ((binding.host_function == "i18n_translate" || binding.host_function == "uuid_to_string" ||
            binding.host_function == "item_stack_get_registry_key" ||
            binding.host_function == "player_get_name" ||
            binding.host_function == "item_stack_get_enchantments" ||
@@ -2694,9 +2670,9 @@ bool pumpkin_binding(const std::string& interface_name, const std::string& membe
     // server handle, then name as (ptr, len); answers bool.
     expected = "(i32,i32,i32)->(i32)";
   } else if (adapter == "server_max_players" || adapter == "server_view_distance" ||
-             adapter == "server_simulation_distance" ||
-             adapter == "server_default_gamemode" || adapter == "server_difficulty" ||
-             adapter == "server_online_mode" || adapter == "server_whitelist_enabled") {
+             adapter == "server_simulation_distance" || adapter == "server_default_gamemode" ||
+             adapter == "server_difficulty" || adapter == "server_online_mode" ||
+             adapter == "server_whitelist_enabled") {
     // Every scalar server setting is a method: the server handle in, one i32 out.
     expected = "(i32)->(i32)";
   } else if (adapter == "world_get_block_info") {
@@ -2733,17 +2709,13 @@ bool pumpkin_binding(const std::string& interface_name, const std::string& membe
     expected = "(i32,i32)->(i32)";
   } else if (adapter == "item_stack_is_similar") {
     expected = "(i32,i32)->(i32)";
-  } else if (adapter == "item_stack_get_damage" ||
-             adapter == "item_stack_get_max_damage" ||
-             adapter == "item_stack_is_damageable" ||
-             adapter == "item_stack_is_unbreakable" ||
+  } else if (adapter == "item_stack_get_damage" || adapter == "item_stack_get_max_damage" ||
+             adapter == "item_stack_is_damageable" || adapter == "item_stack_is_unbreakable" ||
              adapter == "item_stack_get_repair_cost") {
     expected = "(i32)->(i32)";
-  } else if (adapter == "item_stack_set_damage" ||
-             adapter == "item_stack_set_unbreakable" ||
+  } else if (adapter == "item_stack_set_damage" || adapter == "item_stack_set_unbreakable" ||
              adapter == "item_stack_set_repair_cost" ||
-             adapter == "item_stack_remove_enchantment" ||
-             adapter == "item_stack_add_lore") {
+             adapter == "item_stack_remove_enchantment" || adapter == "item_stack_add_lore") {
     expected = "(i32,i32)->()";
   } else if (adapter == "item_stack_add_enchantment") {
     // Self handle, enchantment enum and level.
@@ -2751,10 +2723,9 @@ bool pumpkin_binding(const std::string& interface_name, const std::string& membe
   } else if (adapter == "item_stack_get_item_model" ||
              adapter == "item_stack_get_enchantment_glint_override" ||
              adapter == "item_stack_get_attribute_modifiers" ||
-             adapter == "item_stack_get_components" ||
-             adapter == "item_stack_get_enchantments" ||
-             adapter == "item_stack_get_custom_enchantments" ||
-             adapter == "item_stack_get_lore" || adapter == "item_stack_get_custom_name") {
+             adapter == "item_stack_get_components" || adapter == "item_stack_get_enchantments" ||
+             adapter == "item_stack_get_custom_enchantments" || adapter == "item_stack_get_lore" ||
+             adapter == "item_stack_get_custom_name") {
     expected = "(i32,i32)->()";
   } else if (adapter == "item_stack_set_item_model") {
     // Self handle, then option<string>: discriminant, pointer and length.
@@ -2789,8 +2760,7 @@ bool pumpkin_binding(const std::string& interface_name, const std::string& membe
   } else if (adapter == "item_stack_add_custom_enchantment") {
     expected = "(i32,i32,i32,i32)->()";
   } else if (adapter == "item_stack_remove_custom_enchantment" ||
-             adapter == "item_stack_set_lore" ||
-             adapter == "item_stack_set_custom_name") {
+             adapter == "item_stack_set_lore" || adapter == "item_stack_set_custom_name") {
     expected = "(i32,i32,i32)->()";
   } else if (adapter == "item_stack_get_custom_enchantment_level") {
     expected = "(i32,i32,i32,i32)->()";
@@ -2828,8 +2798,7 @@ bool pumpkin_binding(const std::string& interface_name, const std::string& membe
   } else if (adapter == "server_player_by_name") {
     // server handle, name as (ptr, len), and the guest's option<player> area.
     expected = "(i32,i32,i32,i32)->()";
-  } else if (adapter == "player_send_system_message" ||
-             adapter == "text_add_text") {
+  } else if (adapter == "player_send_system_message" || adapter == "text_add_text") {
     // The player handle, text handle and overlay bool; add-text takes the text
     // handle followed by the string's (ptr, len).
     expected = "(i32,i32,i32)->()";
@@ -2839,10 +2808,10 @@ bool pumpkin_binding(const std::string& interface_name, const std::string& membe
   } else if (adapter == "text_add_child") {
     // parent text handle plus the child text handle.
     expected = "(i32,i32)->()";
-  } else if (adapter == "text_color_named" || adapter == "text_bold" ||
-             adapter == "text_italic" || adapter == "text_underlined" ||
-             adapter == "text_strikethrough" || adapter == "text_obfuscated" ||
-             adapter == "text_click_change_page" || adapter == "text_hover_show_text") {
+  } else if (adapter == "text_color_named" || adapter == "text_bold" || adapter == "text_italic" ||
+             adapter == "text_underlined" || adapter == "text_strikethrough" ||
+             adapter == "text_obfuscated" || adapter == "text_click_change_page" ||
+             adapter == "text_hover_show_text") {
     // Self handle plus an enum discriminant, bool, page number or child text
     // handle.
     expected = "(i32,i32)->()";
@@ -2851,8 +2820,7 @@ bool pumpkin_binding(const std::string& interface_name, const std::string& membe
     expected = "(i32,i32,i32,i32)->()";
   } else if (adapter == "text_insertion" || adapter == "text_font" ||
              adapter == "text_click_open_url" || adapter == "text_click_open_file" ||
-             adapter == "text_click_run_command" ||
-             adapter == "text_click_suggest_command" ||
+             adapter == "text_click_run_command" || adapter == "text_click_suggest_command" ||
              adapter == "text_click_copy_to_clipboard") {
     // Self handle plus a string as (ptr, len).
     expected = "(i32,i32,i32)->()";
@@ -3068,8 +3036,7 @@ bool link_shape(const Shape& shape, const CoreModuleInfo& module, std::vector<Ex
         signature = "(i32,i32)->()";
         host_name = "waitable_set_join";
       } else if (lowered.kind == CoreFuncEntry::Kind::WaitableSetWait) {
-        if (!module.has_memory || !lowered.options.has_memory ||
-            lowered.options.memory != 0) {
+        if (!module.has_memory || !lowered.options.has_memory || lowered.options.memory != 0) {
           return fail(error, "waitable-set.wait must name the module's memory 0");
         }
         signature = "(i32,i32)->(i32)";
@@ -3095,10 +3062,9 @@ bool link_shape(const Shape& shape, const CoreModuleInfo& module, std::vector<Ex
           if (!flatten_async_lower(component_signature, &async_flat, error))
             return false;
           if (!signature_matches(async_flat, import.signature)) {
-            return fail(error, target.member + " lowers to " +
-                                   core_signature_text(async_flat) + " async but " +
-                                   import.module + "/" + import.name + " is imported as " +
-                                   core_signature_text(import.signature));
+            return fail(error, target.member + " lowers to " + core_signature_text(async_flat) +
+                                   " async but " + import.module + "/" + import.name +
+                                   " is imported as " + core_signature_text(import.signature));
           }
           if (comp_signature_needs_memory(component_signature) &&
               (!lowered.options.has_memory || lowered.options.memory != 0))
@@ -3167,12 +3133,10 @@ bool link_shape(const Shape& shape, const CoreModuleInfo& module, std::vector<Ex
             component_signature.has_result && component_signature.result == CompValue::String;
         const bool returns_list =
             component_signature.has_result && component_signature.result == CompValue::ListString;
-        const bool returns_record =
-            component_signature.has_result &&
-            component_signature.result == CompValue::RecordStrings;
+        const bool returns_record = component_signature.has_result &&
+                                    component_signature.result == CompValue::RecordStrings;
         const bool returns_block =
-            component_signature.has_result &&
-            component_signature.result == CompValue::BlockRecord;
+            component_signature.has_result && component_signature.result == CompValue::BlockRecord;
         const bool returns_indirect =
             component_signature.has_result &&
             (component_signature.result == CompValue::OptionString ||
@@ -3208,8 +3172,7 @@ bool link_shape(const Shape& shape, const CoreModuleInfo& module, std::vector<Ex
                                &host_signature_text, error))
             return false;
           if (!module.has_memory)
-            return fail(error, target.member +
-                                   " returns a string but the module has no memory");
+            return fail(error, target.member + " returns a string but the module has no memory");
           if (!lowered.options.has_memory || lowered.options.memory != 0)
             return fail(error, "the component lowers " + target.member +
                                    " with a string result against core memory " +
@@ -3243,8 +3206,8 @@ bool link_shape(const Shape& shape, const CoreModuleInfo& module, std::vector<Ex
                                    "; only plusmc:host/" + expected + " is hosted");
           }
           if (!module.has_memory)
-            return fail(error, target.member +
-                                   " returns a compound value but the module has no memory");
+            return fail(error,
+                        target.member + " returns a compound value but the module has no memory");
           if (!lowered.options.has_memory || lowered.options.memory != 0)
             return fail(error, "the component lowers " + target.member +
                                    " with a compound result against core memory " +
@@ -3255,23 +3218,19 @@ bool link_shape(const Shape& shape, const CoreModuleInfo& module, std::vector<Ex
                                    " with a compound result without a realloc canonical "
                                    "option");
           if (lowered.options.realloc >= module.function_count())
-            return fail(error, "the component lowers " + target.member +
-                                   " with realloc function " +
+            return fail(error, "the component lowers " + target.member + " with realloc function " +
                                    std::to_string(lowered.options.realloc) +
                                    ", which the module does not define");
           if (lowered.options.realloc < module.imports.size())
-            return fail(error, "the component lowers " + target.member +
-                                   " with realloc function " +
+            return fail(error, "the component lowers " + target.member + " with realloc function " +
                                    std::to_string(lowered.options.realloc) +
                                    ", which is imported; cabi_realloc must be defined by the "
                                    "module");
           CoreSignature realloc_signature;
           if (!module.signature_of(lowered.options.realloc, &realloc_signature) ||
-              realloc_signature.params !=
-                  std::vector<std::uint8_t>{0x7f, 0x7f, 0x7f, 0x7f} ||
+              realloc_signature.params != std::vector<std::uint8_t>{0x7f, 0x7f, 0x7f, 0x7f} ||
               !realloc_signature.has_result || realloc_signature.result != 0x7f) {
-            return fail(error, "the component lowers " + target.member +
-                                   " with realloc function " +
+            return fail(error, "the component lowers " + target.member + " with realloc function " +
                                    std::to_string(lowered.options.realloc) +
                                    ", which is not declared (i32,i32,i32,i32)->(i32)");
           }
@@ -3305,8 +3264,7 @@ bool link_shape(const Shape& shape, const CoreModuleInfo& module, std::vector<Ex
               return fail(error, "the component lowers " + target.member +
                                      " with a block result; only world.get-block is hosted");
             if (!module.has_memory)
-              return fail(error, target.member +
-                                     " returns a block but the module has no memory");
+              return fail(error, target.member + " returns a block but the module has no memory");
             if (!lowered.options.has_memory || lowered.options.memory != 0)
               return fail(error, "the component lowers " + target.member +
                                      " with a block result against core memory " +
@@ -3328,8 +3286,7 @@ bool link_shape(const Shape& shape, const CoreModuleInfo& module, std::vector<Ex
                                      "module");
             CoreSignature realloc_signature;
             if (!module.signature_of(lowered.options.realloc, &realloc_signature) ||
-                realloc_signature.params !=
-                    std::vector<std::uint8_t>{0x7f, 0x7f, 0x7f, 0x7f} ||
+                realloc_signature.params != std::vector<std::uint8_t>{0x7f, 0x7f, 0x7f, 0x7f} ||
                 !realloc_signature.has_result || realloc_signature.result != 0x7f) {
               return fail(error, "the component lowers " + target.member +
                                      " with realloc function " +
@@ -3342,7 +3299,7 @@ bool link_shape(const Shape& shape, const CoreModuleInfo& module, std::vector<Ex
           } else if (returns_indirect) {
             if (!module.has_memory)
               return fail(error, target.member + " returns an indirect value but the module "
-                                                     "has no memory");
+                                                 "has no memory");
             if (!lowered.options.has_memory || lowered.options.memory != 0)
               return fail(error, "the component lowers " + target.member +
                                      " with an indirect result against core memory " +
@@ -3377,11 +3334,11 @@ bool link_shape(const Shape& shape, const CoreModuleInfo& module, std::vector<Ex
   // components with imported/aliased component functions use the compact
   // 0, 1, 2 numbering. Detect the former from the whole shape so every
   // lifecycle lift is folded consistently, not just the out-of-range ones.
-  bool spaced_lifts = !shape.funcs.empty() &&
-                      std::all_of(shape.funcs.begin(), shape.funcs.end(),
-                                  [](const CompFuncEntry& entry) {
-                                    return entry.kind == CompFuncEntry::Kind::Lift;
-                                  });
+  bool spaced_lifts =
+      !shape.funcs.empty() &&
+      std::all_of(shape.funcs.begin(), shape.funcs.end(), [](const CompFuncEntry& entry) {
+        return entry.kind == CompFuncEntry::Kind::Lift;
+      });
   bool spaced_out_of_range = false;
   if (spaced_lifts) {
     for (const CompExportEntry& entry : shape.exports) {
@@ -3585,8 +3542,7 @@ bool prepare_component(const std::filesystem::path& path, PreparedComponent* out
   ComponentScan scan;
   std::string scan_error;
   if (scan_component(bytes, &scan, &scan_error) &&
-      (scan.instance_defs > 0 ||
-       (scan.wasi && scan.modules.size() > 1))) {
+      (scan.instance_defs > 0 || (scan.wasi && scan.modules.size() > 1))) {
     std::string compiled_error;
     if (prepare_compiled_core(scan, out, &compiled_error))
       return true;

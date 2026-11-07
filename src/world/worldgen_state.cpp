@@ -40,8 +40,7 @@ WgRandomState::WgRandomState(int64_t seed, bool build_legacy_noises) {
     const WgNoiseParams& params = kWgNoiseParams[i];
     if (!params.legacy_random)
       continue;
-    const int64_t offset =
-        std::string_view(params.name) == "minecraft:nether/vegetation" ? 1 : 0;
+    const int64_t offset = std::string_view(params.name) == "minecraft:nether/vegetation" ? 1 : 0;
     WgLegacyRandom legacy(seed + offset);
     wired_noises_[i].init_legacy_nether(legacy, params.first_octave,
                                         kWgNoiseAmplitudes + params.amplitude_offset,

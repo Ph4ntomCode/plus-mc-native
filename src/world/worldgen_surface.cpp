@@ -687,9 +687,8 @@ struct VerticalGradientCondition final : Condition {
     const double probability = wg_map(static_cast<double>(y), static_cast<double>(true_y),
                                       static_cast<double>(false_y), 1.0, 0.0);
     if (legacy) {
-      WgLegacyRandom random(static_cast<int64_t>(
-                                wg_mth_get_seed(context.block_x, y, context.block_z)) ^
-                            legacy_seed);
+      WgLegacyRandom random(
+          static_cast<int64_t>(wg_mth_get_seed(context.block_x, y, context.block_z)) ^ legacy_seed);
       return static_cast<double>(random.next_float()) < probability;
     }
     WgRandom random = factory.at(context.block_x, y, context.block_z);
@@ -1214,24 +1213,22 @@ RulePtr build_nether_rules(const WgRandomState& state, int64_t seed) {
 
   const auto basalt_floor = [&] {
     return rule_seq(
-        rule_if(noise("minecraft:patch", -0.012),
-                rule_if(cond_y_start(absolute(30), 0),
-                        rule_if(cond_not(cond_y_start(absolute(35), 0)),
-                                rule_state(WgSurfaceBlock::kGravel)))),
-        rule_if(noise("minecraft:nether_state_selector", 0.0),
-                rule_state(WgSurfaceBlock::kBasalt)),
+        rule_if(
+            noise("minecraft:patch", -0.012),
+            rule_if(cond_y_start(absolute(30), 0), rule_if(cond_not(cond_y_start(absolute(35), 0)),
+                                                           rule_state(WgSurfaceBlock::kGravel)))),
+        rule_if(noise("minecraft:nether_state_selector", 0.0), rule_state(WgSurfaceBlock::kBasalt)),
         rule_state(WgSurfaceBlock::kBlackstone));
   };
 
   const auto soul_floor = [&] {
-    return rule_seq(
-        rule_if(noise("minecraft:patch", -0.012),
-                rule_if(cond_y_start(absolute(30), 0),
-                        rule_if(cond_not(cond_y_start(absolute(35), 0)),
-                                rule_state(WgSurfaceBlock::kGravel)))),
-        rule_if(noise("minecraft:nether_state_selector", 0.0),
-                rule_state(WgSurfaceBlock::kSoulSand)),
-        rule_state(WgSurfaceBlock::kSoulSoil));
+    return rule_seq(rule_if(noise("minecraft:patch", -0.012),
+                            rule_if(cond_y_start(absolute(30), 0),
+                                    rule_if(cond_not(cond_y_start(absolute(35), 0)),
+                                            rule_state(WgSurfaceBlock::kGravel)))),
+                    rule_if(noise("minecraft:nether_state_selector", 0.0),
+                            rule_state(WgSurfaceBlock::kSoulSand)),
+                    rule_state(WgSurfaceBlock::kSoulSoil));
   };
 
   const auto forest = [&](const char* biome_name, WgSurfaceBlock wart, WgSurfaceBlock nylium) {
@@ -1250,12 +1247,11 @@ RulePtr build_nether_rules(const WgRandomState& state, int64_t seed) {
     return rule_seq(
         rule_if(under_floor(),
                 rule_if(noise("minecraft:soul_sand_layer", -0.012),
-                        rule_seq(
-                            rule_if(cond_not(cond_hole()),
-                                    rule_if(cond_y_start(absolute(30), 0),
-                                            rule_if(cond_not(cond_y_start(absolute(35), 0)),
-                                                    rule_state(WgSurfaceBlock::kSoulSand)))),
-                            rule_state(WgSurfaceBlock::kNetherrack)))),
+                        rule_seq(rule_if(cond_not(cond_hole()),
+                                         rule_if(cond_y_start(absolute(30), 0),
+                                                 rule_if(cond_not(cond_y_start(absolute(35), 0)),
+                                                         rule_state(WgSurfaceBlock::kSoulSand)))),
+                                 rule_state(WgSurfaceBlock::kNetherrack)))),
         rule_if(on_floor(),
                 rule_if(cond_y_block(absolute(31), 0),
                         rule_if(cond_not(cond_y_start(absolute(35), 0)),
@@ -1266,14 +1262,13 @@ RulePtr build_nether_rules(const WgRandomState& state, int64_t seed) {
                                                          rule_state(WgSurfaceBlock::kGravel))))))));
   };
 
-  auto floor = rule_seq(
-      rule_if(cond_not(cond_y_block(absolute(32), 0)),
-              rule_if(cond_hole(), rule_state(WgSurfaceBlock::kLava))),
-      forest("minecraft:warped_forest", WgSurfaceBlock::kWarpedWartBlock,
-             WgSurfaceBlock::kWarpedNylium),
-      forest("minecraft:crimson_forest", WgSurfaceBlock::kNetherWartBlock,
-             WgSurfaceBlock::kCrimsonNylium),
-      rule_if(biome({"minecraft:nether_wastes"}), nether_wastes()));
+  auto floor = rule_seq(rule_if(cond_not(cond_y_block(absolute(32), 0)),
+                                rule_if(cond_hole(), rule_state(WgSurfaceBlock::kLava))),
+                        forest("minecraft:warped_forest", WgSurfaceBlock::kWarpedWartBlock,
+                               WgSurfaceBlock::kWarpedNylium),
+                        forest("minecraft:crimson_forest", WgSurfaceBlock::kNetherWartBlock,
+                               WgSurfaceBlock::kCrimsonNylium),
+                        rule_if(biome({"minecraft:nether_wastes"}), nether_wastes()));
 
   return rule_seq(
       rule_if(cond_vertical_gradient_legacy(seed, "minecraft:bedrock_floor", above_bottom(0),
@@ -1283,17 +1278,15 @@ RulePtr build_nether_rules(const WgRandomState& state, int64_t seed) {
                                                      below_top(0))),
               rule_state(WgSurfaceBlock::kBedrock)),
       rule_if(cond_y_block(below_top(5), 0), rule_state(WgSurfaceBlock::kNetherrack)),
-      rule_if(
-          biome({"minecraft:basalt_deltas"}),
-          rule_seq(rule_if(under_ceiling(), rule_state(WgSurfaceBlock::kBasalt)),
-                   rule_if(under_floor(), basalt_floor()))),
-      rule_if(
-          biome({"minecraft:soul_sand_valley"}),
-          rule_seq(rule_if(under_ceiling(),
-                           rule_seq(rule_if(noise("minecraft:nether_state_selector", 0.0),
-                                            rule_state(WgSurfaceBlock::kSoulSand)),
-                                    rule_state(WgSurfaceBlock::kSoulSoil))),
-                   rule_if(under_floor(), soul_floor()))),
+      rule_if(biome({"minecraft:basalt_deltas"}),
+              rule_seq(rule_if(under_ceiling(), rule_state(WgSurfaceBlock::kBasalt)),
+                       rule_if(under_floor(), basalt_floor()))),
+      rule_if(biome({"minecraft:soul_sand_valley"}),
+              rule_seq(rule_if(under_ceiling(),
+                               rule_seq(rule_if(noise("minecraft:nether_state_selector", 0.0),
+                                                rule_state(WgSurfaceBlock::kSoulSand)),
+                                        rule_state(WgSurfaceBlock::kSoulSoil))),
+                       rule_if(under_floor(), soul_floor()))),
       rule_if(on_floor(), std::move(floor)), rule_state(WgSurfaceBlock::kNetherrack));
 }
 
@@ -1621,7 +1614,7 @@ std::shared_ptr<const WgSurfaceRuleTree> wg_build_overworld_rules(const WgRandom
 }
 
 std::shared_ptr<const WgSurfaceRuleTree> wg_build_nether_rules(const WgRandomState& state,
-                                                              int64_t seed) {
+                                                               int64_t seed) {
   auto tree = std::make_shared<WgSurfaceRuleTree>();
   tree->root = build_nether_rules(state, seed);
   return tree;
@@ -1698,8 +1691,8 @@ void wg_apply_overworld_surface(const WgRandomState& state, int64_t seed,
   apply_surface(state, seed, chunk, rules, /*nether=*/false);
 }
 
-void wg_apply_nether_surface(const WgRandomState& state, int64_t seed,
-                             const WgSurfaceChunk& chunk, const WgSurfaceRuleTree* rules) {
+void wg_apply_nether_surface(const WgRandomState& state, int64_t seed, const WgSurfaceChunk& chunk,
+                             const WgSurfaceRuleTree* rules) {
   apply_surface(state, seed, chunk, rules, /*nether=*/true);
 }
 

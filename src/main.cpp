@@ -49,11 +49,11 @@
 #include "modapi/mod_package.h"
 #include "net/tcp_server.h"
 #include "pluginapi/plugin_host.h"
-#include "server/wasm_plugins.h"
 #include "server/backup.h"
 #include "server/client_config.h"
 #include "server/proxy.h"
 #include "server/session.h"
+#include "server/wasm_plugins.h"
 #include "world/anvil.h"
 #include "world/directory_lock.h"
 #include "world/memory_world.h"
@@ -1328,8 +1328,7 @@ int main(int argc, char** argv) {
   if (!settings.client_config.ok())
     logging::warn("no client config assets found under ", cfg.data_root.string(),
                   "/clientconfig — clients will not be able to join (see docs/PHASE1.md)");
-  settings.t1_client_config =
-      mc::server::load_client_config(cfg.data_root.string(), "1.21.11");
+  settings.t1_client_config = mc::server::load_client_config(cfg.data_root.string(), "1.21.11");
   if (!settings.t1_client_config.ok())
     logging::warn("no 1.21.11 client config under ", cfg.data_root.string(),
                   "/1.21.11/clientconfig — T1 login/configuration will be refused");
@@ -1341,8 +1340,7 @@ int main(int argc, char** argv) {
   if (settings.t0_775_client_configs.empty())
     logging::warn("no 26.1 client config under ", cfg.data_root.string(),
                   "/26.1*/clientconfig — 26.1 login/configuration will be refused");
-  settings.t0_776_client_config =
-      mc::server::load_client_config(cfg.data_root.string(), "26.2");
+  settings.t0_776_client_config = mc::server::load_client_config(cfg.data_root.string(), "26.2");
   if (!settings.t0_776_client_config.ok())
     logging::warn("no 26.2 client config under ", cfg.data_root.string(),
                   "/26.2/clientconfig — 26.2 login/configuration will be refused");
@@ -1454,18 +1452,17 @@ int main(int argc, char** argv) {
         min_section_y, section_count,
         std::make_shared<mc::world::WgOverworldGenerator>(*cfg.worldgen_seed, table),
         read_chunk_budget());
-    const auto spawn = end ? std::optional<std::tuple<int, int, int>>{std::tuple<int, int, int>{
-                               100, 49, 0}}
-                           : (nether ? generated_nether_spawn(*world)
-                                     : generated_world_spawn(*world));
+    const auto spawn =
+        end ? std::optional<std::tuple<int, int, int>>{std::tuple<int, int, int>{100, 49, 0}}
+            : (nether ? generated_nether_spawn(*world) : generated_world_spawn(*world));
     if (spawn) {
       settings.spawn_x = std::get<0>(*spawn);
       settings.spawn_y = std::get<1>(*spawn);
       settings.spawn_z = std::get<2>(*spawn);
     }
     settings.flat_world = false;
-    settings.dimension = end ? "minecraft:the_end"
-                             : (nether ? "minecraft:nether" : "minecraft:overworld");
+    settings.dimension =
+        end ? "minecraft:the_end" : (nether ? "minecraft:nether" : "minecraft:overworld");
     settings.sea_level = end ? 0 : (nether ? 32 : 63);
     // Join Game carries the *hash* vanilla advertises, not the seed (see
     // SessionSettings::hashed_seed). Sending 0 told the client's biome manager
@@ -1875,8 +1872,8 @@ int main(int argc, char** argv) {
     mc::plugins::host().enable_all();
   if (!cfg.wasm_plugins_dir.empty()) {
     std::string wasm_error;
-    if (!mc::server::wasm_plugins()
-             .load_directory(cfg.wasm_plugins_dir, cfg.config_dir, settings, &wasm_error)) {
+    if (!mc::server::wasm_plugins().load_directory(cfg.wasm_plugins_dir, cfg.config_dir, settings,
+                                                   &wasm_error)) {
       logging::error(wasm_error);
       return 1;
     }

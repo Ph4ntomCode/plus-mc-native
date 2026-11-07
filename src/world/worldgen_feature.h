@@ -170,14 +170,20 @@ struct WgDecorationStats {
 // old single-chunk entry point. The caller owns the chunks and must settle leaf
 // distances itself when a region is supplied.
 void decorate_generated_chunk(const WgOverworldGenerator& generator, Chunk& chunk,
-                              WgDecorationStats* stats = nullptr,
-                              Chunk* const* region = nullptr);
+                              WgDecorationStats* stats = nullptr, Chunk* const* region = nullptr);
 
 // The served Overworld column's pre-`FeatureSorter` stream, kept byte-stable
 // for the pinned served-world parity. Dimension generation uses the region-aware
 // entry point above instead.
 void decorate_generated_chunk_legacy(const WgOverworldGenerator& generator, Chunk& chunk,
                                      WgDecorationStats* stats = nullptr);
+
+// Which feature stream a dimension's generated column must use. The served
+// Overworld is pinned to the legacy stream; every other dimension uses the
+// region-aware stream. Exposed so the regression test can pin the mapping as
+// well as the served column's output.
+enum class WgDecorationStream { kLegacy, kRegionAware };
+WgDecorationStream wg_decoration_stream(WgDimensionKind dimension);
 
 // The per-step `FeatureSorter` order the stage applies, exposed so the test can
 // pin it against the order the 26.2 generator itself reports. `index` is the

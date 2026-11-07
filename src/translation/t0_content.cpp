@@ -12,22 +12,16 @@ namespace mc::translation::t0 {
 
 namespace {
 
-static_assert(sizeof(kCanonicalTo2612) / sizeof(kCanonicalTo2612[0]) ==
-              kCanonicalBlockStateCount);
-static_assert(sizeof(kCanonicalTo262) / sizeof(kCanonicalTo262[0]) ==
-              kCanonicalBlockStateCount);
+static_assert(sizeof(kCanonicalTo2612) / sizeof(kCanonicalTo2612[0]) == kCanonicalBlockStateCount);
+static_assert(sizeof(kCanonicalTo262) / sizeof(kCanonicalTo262[0]) == kCanonicalBlockStateCount);
 static_assert(kCanonicalBlockStateCount == mc::world::kBlockStateCount);
 static_assert(sizeof(kCanonicalDataComponentTo262) / sizeof(int32_t) ==
               kCanonicalDataComponentCount);
-static_assert(sizeof(kCanonicalEnchantmentTo262) / sizeof(int32_t) ==
-              kCanonicalEnchantmentCount);
+static_assert(sizeof(kCanonicalEnchantmentTo262) / sizeof(int32_t) == kCanonicalEnchantmentCount);
 static_assert(sizeof(kCanonicalPotionTo262) / sizeof(int32_t) == kCanonicalPotionCount);
-static_assert(sizeof(kCanonicalMobEffectTo262) / sizeof(int32_t) ==
-              kCanonicalMobEffectCount);
-static_assert(sizeof(kCanonicalTrimMaterialTo262) / sizeof(int32_t) ==
-              kCanonicalTrimMaterialCount);
-static_assert(sizeof(kCanonicalTrimPatternTo262) / sizeof(int32_t) ==
-              kCanonicalTrimPatternCount);
+static_assert(sizeof(kCanonicalMobEffectTo262) / sizeof(int32_t) == kCanonicalMobEffectCount);
+static_assert(sizeof(kCanonicalTrimMaterialTo262) / sizeof(int32_t) == kCanonicalTrimMaterialCount);
+static_assert(sizeof(kCanonicalTrimPatternTo262) / sizeof(int32_t) == kCanonicalTrimPatternCount);
 
 class RemappedBlockStateTable final : public mc::world::BlockStateTable {
 public:
@@ -49,8 +43,8 @@ private:
 // target release does not have. Protocol 775 is 26.1.x and 776 is 26.2; any
 // other protocol keeps the canonical id (the caller is already on the
 // canonical path in that case).
-int32_t map_id(int protocol, int32_t canonical_id, int32_t canonical_count,
-               const int32_t* to_262, const int32_t* to_2612) {
+int32_t map_id(int protocol, int32_t canonical_id, int32_t canonical_count, const int32_t* to_262,
+               const int32_t* to_2612) {
   if (canonical_id < 0 || canonical_id >= canonical_count)
     return -1;
   if (protocol == 775)
@@ -69,8 +63,7 @@ int32_t target_enchantment_id(int protocol, int32_t id) {
                 kCanonicalEnchantmentTo2612);
 }
 int32_t target_potion_id(int protocol, int32_t id) {
-  return map_id(protocol, id, kCanonicalPotionCount, kCanonicalPotionTo262,
-                kCanonicalPotionTo2612);
+  return map_id(protocol, id, kCanonicalPotionCount, kCanonicalPotionTo262, kCanonicalPotionTo2612);
 }
 int32_t target_mob_effect_id(int protocol, int32_t id) {
   return map_id(protocol, id, kCanonicalMobEffectCount, kCanonicalMobEffectTo262,
@@ -106,8 +99,7 @@ void write_effect_details(mc::net::Writer& w, const mc::world::MobEffectInstance
 // naming a different one. The colour and name are registry-independent and are
 // copied unchanged.
 bool write_target_potion_contents(mc::net::Writer& w,
-                                  const mc::world::StackPotionContents& contents,
-                                  int protocol) {
+                                  const mc::world::StackPotionContents& contents, int protocol) {
   const int32_t potion = contents.potion >= 0 ? target_potion_id(protocol, contents.potion) : -1;
   std::vector<const mc::world::MobEffectInstance*> effects;
   effects.reserve(contents.custom_effects.size());

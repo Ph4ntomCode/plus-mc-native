@@ -166,21 +166,19 @@ int main() {
                            {"RenderType", nbt::make_string("hearts")},
                        })})},
       {"PlayerScores",
-       nbt::make_list(nbt::Tag::Compound,
-                      {nbt::make_compound({
-                           {"Name", nbt::make_string("Alice")},
-                           {"Objective", nbt::make_string("bad")},
-                           {"Score", nbt::make_int(1)},
-                       }),
-                       nbt::make_compound({
-                           {"Name", nbt::make_string("Alice")},
-                           {"Objective", nbt::make_string("ok")},
-                           {"Score", nbt::make_int(5)},
-                       })})},
-      {"DisplaySlots",
-       nbt::make_compound({{"sidebar", nbt::make_string("bad")},
-                           {"belowName", nbt::make_string("ok")},
-                           {"sidebar.team.purple", nbt::make_string("ok")}})},
+       nbt::make_list(nbt::Tag::Compound, {nbt::make_compound({
+                                               {"Name", nbt::make_string("Alice")},
+                                               {"Objective", nbt::make_string("bad")},
+                                               {"Score", nbt::make_int(1)},
+                                           }),
+                                           nbt::make_compound({
+                                               {"Name", nbt::make_string("Alice")},
+                                               {"Objective", nbt::make_string("ok")},
+                                               {"Score", nbt::make_int(5)},
+                                           })})},
+      {"DisplaySlots", nbt::make_compound({{"sidebar", nbt::make_string("bad")},
+                                           {"belowName", nbt::make_string("ok")},
+                                           {"sidebar.team.purple", nbt::make_string("ok")}})},
       {"Teams", nbt::make_list(nbt::Tag::Compound, {})},
   });
   Scoreboard pruned;

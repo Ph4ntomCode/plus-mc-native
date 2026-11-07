@@ -21,9 +21,9 @@
 
 #include "world/generated_chunk.h"
 #include "world/worldgen_chunk.h"
-#include "world/worldgen_feature.h"
 #include "world/worldgen_density.h"
 #include "world/worldgen_dimension.h"
+#include "world/worldgen_feature.h"
 #include "world/worldgen_state.h"
 #include "world/worldgen_structure.h"
 #include "world/worldgen_structure_piece.h"
@@ -81,10 +81,21 @@ static bool read_gz(const std::string& path, std::vector<uint8_t>& out) {
 }
 
 static const char* const kRouterFields[15] = {
-    "barrier",         "fluid_level_floodedness", "fluid_level_spread", "lava",
-    "temperature",     "vegetation",              "continents",         "erosion",
-    "depth",           "ridges",                  "preliminary_surface_level",
-    "final_density",   "vein_toggle",             "vein_ridged",        "vein_gap",
+    "barrier",
+    "fluid_level_floodedness",
+    "fluid_level_spread",
+    "lava",
+    "temperature",
+    "vegetation",
+    "continents",
+    "erosion",
+    "depth",
+    "ridges",
+    "preliminary_surface_level",
+    "final_density",
+    "vein_toggle",
+    "vein_ridged",
+    "vein_gap",
 };
 
 static int router_index(const std::string& name) {
@@ -114,9 +125,8 @@ static void check_router(const WgRandomState& state, const WgDensityTable& table
     const int32_t y = std::atoi(row[3].c_str());
     const int32_t z = std::atoi(row[4].c_str());
     const double expected = std::strtod(row[5].c_str(), nullptr);
-    const double actual =
-        graph.compute(graph.wrapped(table.router[static_cast<size_t>(field)]),
-                      WgDfContext::point(x, y, z));
+    const double actual = graph.compute(graph.wrapped(table.router[static_cast<size_t>(field)]),
+                                        WgDfContext::point(x, y, z));
     CHECK(actual == expected);
     if (actual != expected && matched < 5) {
       std::fprintf(stderr, "  %s router %s at (%d,%d,%d): %.17g != %.17g\n", path.c_str(),
@@ -266,9 +276,8 @@ static void check_nether_surface(const WgDensityTable& table) {
         ++bridge_mismatches;
       if (expected_name != actual_name) {
         if (mismatches == 0) {
-          std::fprintf(stderr,
-                       "  nether surface %d,%d first mismatch at (%d,%d,%d): %s != %s\n", cx,
-                       cz, x, y, z, actual_name, expected_name.c_str());
+          std::fprintf(stderr, "  nether surface %d,%d first mismatch at (%d,%d,%d): %s != %s\n",
+                       cx, cz, x, y, z, actual_name, expected_name.c_str());
         }
         ++mismatches;
       }
@@ -301,12 +310,13 @@ static void check_dimension_decoration(const WgDensityTable& nether_table,
       CHECK(chunk.sections.size() == static_cast<size_t>(nether_table.height / 16));
       CHECK(stats.applied > 0);
       nether_ore = nether_ore || chunk_has_block(chunk, "minecraft:nether_quartz_ore") ||
-                                 chunk_has_block(chunk, "minecraft:nether_gold_ore") ||
-                                 chunk_has_block(chunk, "minecraft:magma_block");
+                   chunk_has_block(chunk, "minecraft:nether_gold_ore") ||
+                   chunk_has_block(chunk, "minecraft:magma_block");
       if (wg_nether_complex_kind(42, 0, 0) == WgNetherComplexKind::kFortress)
         nether_complex = nether_complex || chunk_has_block(chunk, "minecraft:nether_bricks");
       else
-        nether_complex = nether_complex || chunk_has_block(chunk, "minecraft:polished_blackstone_bricks");
+        nether_complex =
+            nether_complex || chunk_has_block(chunk, "minecraft:polished_blackstone_bricks");
     }
   }
   CHECK(nether_ore);
@@ -385,9 +395,9 @@ static void check_concurrent_dimension_decoration(const WgDensityTable& nether_t
   constexpr size_t kWorkers = 8;
   constexpr int kIterations = 3;
   const Job jobs[kWorkers] = {
-      {Kind::kNether, 0, 0},   {Kind::kNether, 16, 0}, {Kind::kNether, -16, 0},
-      {Kind::kNether, 0, 16},  {Kind::kEnd, 0, -3},    {Kind::kEnd, 6, 0},
-      {Kind::kEnd, 32, 0},     {Kind::kEnd, 0, 32},
+      {Kind::kNether, 0, 0},  {Kind::kNether, 16, 0}, {Kind::kNether, -16, 0},
+      {Kind::kNether, 0, 16}, {Kind::kEnd, 0, -3},    {Kind::kEnd, 6, 0},
+      {Kind::kEnd, 32, 0},    {Kind::kEnd, 0, 32},
   };
 
   std::array<Chunk, kWorkers> baselines{};
@@ -429,8 +439,7 @@ static void check_concurrent_dimension_decoration(const WgDensityTable& nether_t
   workers.reserve(kWorkers);
   for (size_t i = 0; i < kWorkers; ++i) {
     workers.emplace_back([&, i]() {
-      WgOverworldGenerator generator(
-          42, jobs[i].kind == Kind::kNether ? nether_table : end_table);
+      WgOverworldGenerator generator(42, jobs[i].kind == Kind::kNether ? nether_table : end_table);
       for (int iteration = 0; iteration < kIterations; ++iteration) {
         Chunk work;
         start.wait();
@@ -448,8 +457,8 @@ static void check_concurrent_dimension_decoration(const WgDensityTable& nether_t
   for (size_t i = 0; i < kWorkers; ++i) {
     if (mismatches[i] != 0)
       std::fprintf(stderr, "  %s (%d,%d): %d mismatched cells\n",
-                   jobs[i].kind == Kind::kNether ? "nether" : "end", jobs[i].cx,
-                   jobs[i].cz, mismatches[i]);
+                   jobs[i].kind == Kind::kNether ? "nether" : "end", jobs[i].cx, jobs[i].cz,
+                   mismatches[i]);
     mismatch += mismatches[i];
   }
   std::printf("  concurrent dimensions: %zu workers x %d rounds, %d mismatched cells\n", kWorkers,
@@ -486,8 +495,8 @@ static void check_biomes(const WgRandomState& state, const WgDensityTable& table
     const char* actual = sampler.biome_at_quart(quart_x, quart_y, quart_z);
     CHECK(std::strcmp(actual, row[12].c_str()) == 0);
     if (std::strcmp(actual, row[12].c_str()) != 0 && matched < 5) {
-      std::fprintf(stderr, "  %s at (%d,%d,%d): %s != %s\n", path.c_str(), quart_x,
-                   quart_y, quart_z, actual, row[12].c_str());
+      std::fprintf(stderr, "  %s at (%d,%d,%d): %s != %s\n", path.c_str(), quart_x, quart_y,
+                   quart_z, actual, row[12].c_str());
     }
     ++matched;
   }
