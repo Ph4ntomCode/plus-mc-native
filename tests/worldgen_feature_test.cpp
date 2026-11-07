@@ -1830,7 +1830,9 @@ void test_shipwreck_pieces() {
     // The (0, 0) entry of the loop above is the chunk itself.
     Chunk direct;
     fill_generated_carved_chunk(generator, 12, 28, direct);
-    decorate_generated_chunk(generator, direct, nullptr);
+    // The served bridge uses the Overworld's legacy stream; compare it with the
+    // same stream, not with the region-aware dimension path.
+    decorate_generated_chunk_legacy(generator, direct);
     direct.rebuild_after_bulk_write();
     apply_generated_structures(generator, direct);
     size_t bridge_mismatch = 0;

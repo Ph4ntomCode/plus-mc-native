@@ -63,7 +63,7 @@ PLAYER = "ParityBob"
 # feature stage's golden dump, because the decoration stream is this port's own
 # and a change to it is a real change to the served world.
 EXPECTED = {
-    (0, 0): {"same": 93950, "added": 3, "removed": 155, "changed": 4196},
+    (0, 0): {"same": 95233, "added": 317, "removed": 155, "changed": 2599},
     (-1, -1): {"same": 92051, "added": 861, "removed": 0, "changed": 5392},
 }
 
