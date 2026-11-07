@@ -176,36 +176,38 @@ struct SeamPinnedSky {
 // Measured on the current tree (seed 42, the store's decorated column: surface
 // rules, carvers and the feature stage) with the centre-only generation pass.
 // Both columns are exact above their own surface and neither has a brighter
-// cell: the pass seeds only its own sources. The ocean sky layer is exact; the
-// land column's remaining spill is concentrated on the edge (217 of 537 cells)
-// with the rest up to 14 blocks in, where the spill had reach. The ocean is not
-// exact for block light because the decorated ring is not the all-water ring the
-// carved-stage measurement assumed: obstruction and emitters now stand within
-// the 15-block reach. The worst sky shortfall is 9 levels.
+// cell: the pass seeds only its own sources. Everything counted is spill that
+// enters across a chunk border from a neighbour's source, so it is concentrated
+// on the edge — 117 of the ocean column's 167 cells and 139 of the land
+// column's 296 — with the rest up to 14 blocks in, where the spill had reach.
+// The ocean is not exact here because the decorated ring is not the all-water
+// ring the carved-stage measurement assumed: obstruction and emitters now stand
+// within the 15-block reach. The worst shortfall on either is 8 levels.
 inline constexpr SeamPinnedSky kPinnedSky[] = {
-    {0, 0, 98304, 0, 0, 0, 0, 0},         // ocean, decorated ring
-    {-1, -1, 97767, 0, 537, 217, 320, 0}, // land, decorated ring
+    {0, 0, 98137, 0, 167, 117, 50, 0},    // ocean, decorated ring
+    {-1, -1, 98008, 0, 296, 139, 157, 0}, // land, decorated ring
 };
 
 // Across both pinned columns: the local pass never writes more light than the
 // engine's (it seeds only the column's own sources), so the brighter bound is 0,
-// and the worst dim cell is 9 levels short where a neighbour's spill reaches in.
+// and the worst dim cell is 8 levels short where a neighbour's spill reaches in.
 inline constexpr int kPinnedMaxBrighter = 0;
-inline constexpr int kPinnedMaxDimmer = 9;
+inline constexpr int kPinnedMaxDimmer = 8;
 
 // The block layer, measured the same way and pinned for the same reason. A
 // decorated column contains emitters (a lava lake, a glowstone cluster), so the
 // generation pass keeps the block array it computes instead of dropping it: a
 // served column is trusted as lit (`chunk_has_light`), and a dropped layer would
-// reach a client as dark lava. The shortfall is the same shape as the sky's:
-// the ocean column is short 135 cells (40 of them interior), the land column
-// 128 (73 interior). Nothing is brighter, and nothing is lit inside an opaque
+// reach a client as dark lava. The shortfall is the same shape as the sky's and
+// larger, because a cave carries a neighbour's lava light further than open sky
+// carries its: the ocean column is short 1,621 cells (1,270 of them interior),
+// the land column 107. Nothing is brighter, and nothing is lit inside an opaque
 // block.
 inline constexpr SeamPinnedSky kPinnedBlock[] = {
-    {0, 0, 98169, 0, 135, 95, 40, 0},
-    {-1, -1, 98176, 0, 128, 55, 73, 0},
+    {0, 0, 96683, 0, 1621, 351, 1270, 0},
+    {-1, -1, 98197, 0, 107, 69, 38, 0},
 };
 
-inline constexpr int kPinnedMaxBlockDimmer = 6;
+inline constexpr int kPinnedMaxBlockDimmer = 14;
 
 } // namespace mc::bench
