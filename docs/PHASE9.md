@@ -158,12 +158,13 @@ play fails the test. The harness uses the cached Mojang libraries/natives under
 crafting/container clicks, player tracking, mob metadata, animations, or plugin
 events.
 
-Both a **26.2 (protocol 776)** and a **26.1.2 (protocol 775)** client have been
-exercised end to end. The 26.1.2 run uses the same 775 wire profile; 26.1 and
-26.1.1 differ in their captured configuration assets and remain covered by the
-synthetic `t0-config` test. The smoke is opt-in: CTest invokes it, but without a
-supplied jar it skips (exit 77) instead of running, so a default test run does
-not exercise a real client.
+All four T0 releases have been exercised end to end with real clients:
+**26.1, 26.1.1 and 26.1.2 (protocol 775)** and **26.2 (protocol 776)**. Each
+26.1.x release also has its own captured configuration assets and synthetic
+`t0-config` run, so a real launch is not substituting one minor version for
+another. The smoke is opt-in: CTest invokes it, but without a supplied jar it
+skips (exit 77) instead of running, so a default test run does not exercise a
+real client.
 
 ## 5. Not done
 

@@ -37,11 +37,12 @@ fails on an unreadable/unsupported jar, missing libraries, or a client that
 disconnects before the settle period ends. It does not replace the manual
 checks below.
 
-Coverage so far is 26.2 (protocol 776) and 26.1.2 (protocol 775): both were
-launched and stayed in play. 26.1 and 26.1.1 share the 775 wire profile and are
-covered by the synthetic `t0-config` test, but were not launched as real
-clients. The test is opt-in — without `PLUSMC_CLIENT_JAR` (or `--client-jar`) it
-skips rather than exercises a client.
+Coverage so far is all four T0 releases: 26.1, 26.1.1 and 26.1.2 (protocol
+775) and 26.2 (protocol 776) were each launched and stayed in play. The 26.1.x
+releases share the 775 wire profile but have separate client jars and captured
+configuration assets; each also runs through the synthetic `t0-config` test.
+The test is opt-in — without `PLUSMC_CLIENT_JAR` (or `--client-jar`) it skips
+rather than exercises a client.
 
 ## Prerequisites
 
