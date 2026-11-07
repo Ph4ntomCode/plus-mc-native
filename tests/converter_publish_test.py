@@ -240,7 +240,7 @@ def main():
         elsewhere = root / "logs" / "history.tsv"
         explicit = run(cli, ["catalog", plugins, "--history", elsewhere])
         assert "history: run 1 appended" in explicit.stdout, explicit.stdout
-        assert str(elsewhere) in explicit.stdout, explicit.stdout
+        assert elsewhere.as_posix() in explicit.stdout.replace("\\", "/"), explicit.stdout
         assert len(ledger_rows(elsewhere)) == 4, ledger_rows(elsewhere)
         assert {row[0] for row in ledger_rows(elsewhere)} == {"1"}, ledger_rows(elsewhere)
         print("PASS explicit --history file")

@@ -34,6 +34,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python test dependencies
+        run: python -m pip install --disable-pip-version-check Pillow
+
       - name: Install deps (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -172,6 +179,13 @@ jobs:
       SEAM_BASELINE: bench/baseline/2026-11-01-i5-4570-light-seam-3seeds-r2.json
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python test dependencies
+        run: python -m pip install --disable-pip-version-check Pillow
 
       - uses: msys2/setup-msys2@v2
         with:

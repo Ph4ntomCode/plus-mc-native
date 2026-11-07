@@ -34,6 +34,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from wasm_component_run_test import pumpkin_v02_component  # noqa: E402
+import wire_client as wire  # noqa: E402
 
 TIMEOUT = 40
 MAGIC = b"\x00asm"
@@ -183,11 +184,29 @@ def wait_for(log_path, proc, needle, timeout=TIMEOUT):
     raise AssertionError(f"{needle!r} never reached the log: {read(log_path)[-1500:]}")
 
 
+def wait_for_tick(log_path, proc, timeout=TIMEOUT):
+    """Wait for any server-tick-start report from the compiled component.
+
+    The component logs every 20th tick. On a slow runner the first one can be
+    tick 40 rather than tick 20, while on-load is still finishing; the dispatch
+    is what this test proves, not which multiple happened to be first.
+    """
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        text = read(log_path)
+        if re.search(r"wasm: \[compiled\] tick \d+", text):
+            return text
+        if proc.poll() is not None:
+            raise AssertionError(f"server exited before a compiled tick: {text[-1500:]}")
+        time.sleep(0.05)
+    raise AssertionError(f"no compiled tick reached the log: {read(log_path)[-1500:]}")
+
+
 def start(binary, plugins, config, log_path):
     log = open(log_path, "wb")
     env = dict(os.environ)
     env["PLUSMC_SURVIVAL_CLOCK"] = "packet"
-    proc = subprocess.Popen(
+    proc = wire.start_process(
         [str(binary), "--host", "127.0.0.1", "--port", "0", "--offline-mode",
          "--motd", "wasm server test", "--wasm-plugins", str(plugins),
          "--config-dir", str(config)],
@@ -293,7 +312,7 @@ def main():
             text3 = wait_for(log3, proc3, "wasm: [compiled] task 11")
             assert "wasm: [compiled] task 12" in text3, text3[-2000:]
             assert "wasm: [compiled] task 13" not in text3, text3[-2000:]
-            text3 = wait_for(log3, proc3, "wasm: [compiled] tick 20")
+            text3 = wait_for_tick(log3, proc3)
             assert "wasm: [compiled] players=0" in text3, text3[-2000:]
         finally:
             assert stop(proc3, log_handle3) == 0
