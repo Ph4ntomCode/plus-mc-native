@@ -443,7 +443,7 @@ class Fleet:
                 bot.state = STATE_CONFIG
             return
         if bot.state == STATE_CONFIG:
-            if pid == 0x0E:  # known packs -> echo the same list back
+            if pid == 0x0F:  # known packs (26.3 clientbound) -> echo the same list back
                 count, i = wire_client.rd_varint(body)
                 packs = []
                 for _ in range(count):

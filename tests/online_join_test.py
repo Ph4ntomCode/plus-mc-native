@@ -599,6 +599,12 @@ def main() -> None:
         [str(BIN), "--host", HOST, "--port", "0", "--online-mode", "--view-distance", "1",
          "--data", str(data_root)],
         wait_listening_line, env=env)
+    # `start_server` connects stdout to a pipe and only the listening line was
+    # read. Once the server logs enough, the pipe fills and the server blocks
+    # inside a write before it can finish the login; drain it for the rest of
+    # the run, as the other long-lived join tests do.
+    if not wire_client.replaying() and proc.stdout is not None:
+        threading.Thread(target=lambda: list(proc.stdout), daemon=True).start()
     try:
         if not wire_client.replaying():
             deadline = time.time() + 10
