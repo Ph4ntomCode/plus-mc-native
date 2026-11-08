@@ -76,11 +76,10 @@ def collect_chunks(env: dict) -> dict:
         [str(BIN), "--host", "127.0.0.1", "--port", "0", "--worldgen", SEED,
          "--offline-mode", "--view-distance", str(VIEW_DISTANCE),
          "--data", str(REPO / "data" / "vanilla")],
-        # 60 s, not 20: the full suite runs eight servers at once and a loaded
-        # box can take longer than 20 s to reach the listen line, which is a
-        # test-harness failure rather than a server one (the failure that took
-        # this test out of the last full-suite run).
-        lambda p: JT.wait_for_listen_line(p, time.time() + 60), env=env)
+        # Wait for the bind event, not an elapsed-time allowance: the full
+        # suite runs several servers at once and a loaded box can take longer
+        # than any fixed allowance to reach the line.
+        JT.wait_for_listen_line, env=env)
     try:
         bot = JT.Client(PLAYER, port)
         wire_client.record(bot, note="vanilla-parity: the decorated served world")

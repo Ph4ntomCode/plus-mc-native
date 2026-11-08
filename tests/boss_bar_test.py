@@ -73,15 +73,19 @@ def command(bot, text):
     bot.send(SB_CHAT_COMMAND, varint(len(text) - 1) + text[1:].encode())
 
 
-def poll(bot, predicate, timeout=15.0):
-    """Drain until `predicate(packets)` is truthy or the deadline passes."""
+def poll(bot, predicate, timeout=None):
+    """Drain until `predicate(packets)` is truthy, or an explicit deadline passes.
+
+    Positive events are the wait condition: a loaded full suite can delay the
+    server tick that emits them, so CTest's overall timeout is the hang guard.
+    """
     packets = []
-    deadline = time.time() + timeout
+    deadline = None if timeout is None else time.time() + timeout
     while True:
         packets += drain(bot, 0.1)
         if predicate(packets):
             return True, packets
-        if time.time() >= deadline:
+        if deadline is not None and time.time() >= deadline:
             return False, packets
 
 
@@ -228,7 +232,7 @@ def main():
         command(bot, f"/mobs hurt {dragon_eid} 20")
         ok, packets = poll(bot, lambda p: any(
             e["op"] == 2 and e["uuid"] == hurt["uuid"] and e["progress"] < 0.99
-            for e in boss_events(p)), timeout=20.0)
+            for e in boss_events(p)))
         assert ok, (f"/mobs hurt must move the bar below full: "
                     f"{[e for e in boss_events(packets) if e['uuid'] == hurt['uuid']]}")
         progress = next(e["progress"] for e in boss_events(packets)

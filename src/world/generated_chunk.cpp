@@ -287,7 +287,7 @@ void fill_from_codes(const WgOverworldGenerator& generator, int cx, int cz, Stag
     // The feature stage writes blocks over the carved column; the two derives
     // and the sky-light fill are rebuilt from what it left behind, exactly as
     // they are for a carved column above.
-    if (generator.table().dimension == WgDimensionKind::kOverworld)
+    if (wg_decoration_stream(generator.table().dimension) == WgDecorationStream::kLegacy)
       decorate_generated_chunk_legacy(generator, out);
     else
       decorate_generated_chunk(generator, out);
@@ -533,7 +533,10 @@ void fill_generated_dimension_decorated_chunk(const WgOverworldGenerator& genera
     extend_end_to_level_height(out);
     apply_end_structures(generator, out);
     out.rebuild_after_bulk_write();
-    decorate_generated_chunk(generator, out, stats);
+    if (wg_decoration_stream(table.dimension) == WgDecorationStream::kLegacy)
+      decorate_generated_chunk_legacy(generator, out, stats);
+    else
+      decorate_generated_chunk(generator, out, stats);
     settle_generated_leaf_distances(out);
     out.rebuild_after_bulk_write();
     fill_generated_sky_light(out);
@@ -562,11 +565,17 @@ void fill_generated_dimension_decorated_chunk(const WgOverworldGenerator& genera
   // Vanilla's region runs each source chunk's feature stage once. The centre
   // goes first so its own features keep the same stream and result as before;
   // the eight neighbours then run and their border writes land in the centre.
-  decorate_generated_chunk(generator, region[4], stats, region_chunks);
+  if (wg_decoration_stream(table.dimension) == WgDecorationStream::kLegacy)
+    decorate_generated_chunk_legacy(generator, region[4], stats);
+  else
+    decorate_generated_chunk(generator, region[4], stats, region_chunks);
   for (int i = 0; i < 9; ++i) {
     if (i == 4)
       continue;
-    decorate_generated_chunk(generator, region[static_cast<size_t>(i)], nullptr, region_chunks);
+    if (wg_decoration_stream(table.dimension) == WgDecorationStream::kLegacy)
+      decorate_generated_chunk_legacy(generator, region[static_cast<size_t>(i)], nullptr);
+    else
+      decorate_generated_chunk(generator, region[static_cast<size_t>(i)], nullptr, region_chunks);
   }
 
   settle_generated_leaf_distances(region[4]);

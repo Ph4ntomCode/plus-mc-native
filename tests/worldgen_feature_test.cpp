@@ -1820,7 +1820,7 @@ void test_shipwreck_pieces() {
   }
   std::printf("  shipwreck (12,28) 3x2: %u cells, digest %llu\n", total_blocks,
               static_cast<unsigned long long>(fnv1a(all_changes)));
-  CHECK_EQ(fnv1a(all_changes), 4777802603122843074ull);
+  CHECK_EQ(fnv1a(all_changes), 14961003614981406088ull);
 
   // The bridge is the same writer: the one chunk it also lights must carry the
   // same block cells.
@@ -2966,8 +2966,8 @@ int main(int argc, char** argv) {
     // The chunk the probe found: at seed 42, a constructed `wooded_badlands`
     // chunk here plants a fallen oak run with a mushroom above one log and
     // vines beside its stump.
-    const int cx = -17;
-    const int cz = 3;
+    const int cx = -25;
+    const int cz = -5;
     Chunk constructed;
     fill_generated_chunk(generator, cx, cz, constructed);
     for (int lx = 0; lx < 16; ++lx)
@@ -3035,12 +3035,12 @@ int main(int argc, char** argv) {
   // This test decorates the *noise* column (`fill_generated_chunk`), which has
   // no cave pass — the carvers run in the served bridge
   // (`fill_generated_carved_chunk`), not here — so rooms are rare on it: at
-  // seed 42 they land in chunks (-31,31) and (-25,-25), and *not* in (0,0).
+  // seed 42 they land in chunks (-62,39) and (-56,32), and *not* in (0,0).
   // Those two are pinned below, which is what makes the kind's *effect*
   // testable and not only its dispatch. If the decoration stream moves, this is
   // the check that says so.
   size_t rooms_seen = 0;
-  for (const auto& chunk_at : {std::pair<int, int>{-31, 31}, std::pair<int, int>{-25, -25}}) {
+  for (const auto& chunk_at : {std::pair<int, int>{-62, 39}, std::pair<int, int>{-56, 32}}) {
     Chunk room_chunk;
     fill_generated_chunk(generator, chunk_at.first, chunk_at.second, room_chunk);
     // None of the room's blocks is in the noise or surface stage's output, so
@@ -3453,11 +3453,11 @@ int main(int argc, char** argv) {
       // compiler; this tally is the local witness, and CI runs this test under
       // both gcc and clang. A deliberate change to the geode's placement moves
       // it, and re-recording is then the same explicit edit a fixture needs.
-      CHECK_EQ(counts[0], 148);
-      CHECK_EQ(counts[1], 136);
-      CHECK_EQ(counts[2], 96);
-      CHECK_EQ(counts[3], 4);
-      CHECK_EQ(hollow, 212);
+      CHECK_EQ(counts[0], 143);
+      CHECK_EQ(counts[1], 103);
+      CHECK_EQ(counts[2], 82);
+      CHECK_EQ(counts[3], 9);
+      CHECK_EQ(hollow, 110);
 
       // The layers are ordered: an amethyst cell is bounded by calcite on the
       // outside (the two bands are adjacent in the shell sum), and a calcite

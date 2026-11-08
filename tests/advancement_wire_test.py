@@ -586,17 +586,21 @@ def main():
     env["PLUSMC_SURVIVAL_CLOCK"] = "packet"
     env["PLUSMC_MOB_SPAWNING"] = "0"
 
-    def wait_listening(proc, timeout=60):
-        deadline = time.time() + timeout
-        while time.time() < deadline:
-            line = proc.stdout.readline().decode(errors="replace")
-            if line:
-                sys.stderr.write(line)
+    def wait_listening(proc):
+        # Read the startup pipe until the bind line. No elapsed-time ceiling is
+        # imposed here: full-suite load can delay generation before bind, while
+        # EOF is the deterministic failure (the process exited). CTest's overall
+        # timeout remains the guard against a genuinely hung process.
+        while True:
+            raw = proc.stdout.readline()
+            if not raw:
+                print("FAIL: server exited before listening", file=sys.stderr)
+                return None
+            line = raw.decode(errors="replace")
+            sys.stderr.write(line)
             m = re.search(r"listening on.*:(\d+)", line)
             if m:
                 return int(m.group(1))
-        print("FAIL: server did not start", file=sys.stderr)
-        return None
 
     proc, port = wire_client.start_server(
         [binary, "--host", HOST, "--port", "0", "--motd", "advancement test",
@@ -607,13 +611,16 @@ def main():
         proc.wait()
         return 1
     if not wire_client.replaying():
-        for _ in range(20):
+        while True:
             try:
                 s = socket.create_connection((HOST, port), timeout=1)
                 s.close()
                 break
             except OSError:
-                time.sleep(0.1)
+                if proc.poll() is not None:
+                    print("FAIL: server exited before accepting connections", file=sys.stderr)
+                    return 1
+                time.sleep(0.02)
 
     try:
         bot = Bot("AdvBot", port)

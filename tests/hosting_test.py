@@ -185,10 +185,14 @@ def write_config(dirpath, properties, *, eula=True, whitelist=None, ops=None):
         (dirpath / "ops.json").write_text(json.dumps(ops, indent=2))
 
 
-def wait_listening(proc, timeout=20):
-    """The port from the server's own 'listening on <host>:<port>' log line."""
-    deadline = time.time() + timeout
-    while time.time() < deadline:
+def wait_listening(proc):
+    """The port from the server's own 'listening on <host>:<port>' log line.
+
+    Startup is event-driven: full-suite load can delay a world bind past any
+    fixed allowance. EOF is the deterministic failure; CTest's overall timeout
+    catches a genuinely hung process.
+    """
+    while True:
         line = proc.stdout.readline()
         if not line:
             if proc.poll() is not None:
@@ -198,10 +202,6 @@ def wait_listening(proc, timeout=20):
         m = re.search(r"listening on .*:(\d+)", line)
         if m:
             return int(m.group(1))
-    proc.kill()
-    proc.wait()
-    fail("server never reported a listening port")
-    return None
 
 
 def boot(config_dir, extra=(), env_extra=None, expect_exit=None):

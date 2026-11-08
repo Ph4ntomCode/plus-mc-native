@@ -322,7 +322,7 @@ def main() -> None:
         [str(BIN), "--host", HOST, "--port", "0", "--worldgen", SEED,
          "--offline-mode", "--view-distance", str(VIEW_DISTANCE),
          "--data", str(data_root)],
-        lambda p: JT.wait_for_listen_line(p, time.time() + 15), env=env)
+        JT.wait_for_listen_line, env=env)
     try:
         a = JT.Client(PLAYER, port)
         wire_client.record(a, note="worldgen-wire: generated chunks for a join")

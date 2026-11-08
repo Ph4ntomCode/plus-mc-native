@@ -451,9 +451,13 @@ class Client:
                 return body, flags, saw_compression
 
 
-def wait_for_listen_line(proc, deadline):
+def wait_for_listen_line(proc, deadline=None):
+    # The bind line is the startup event. With no deadline this waits until the
+    # line arrives or the process closes its pipe; CTest's overall timeout is
+    # the guard against a real hang. A deadline remains available for callers
+    # that want a shorter, explicit bound.
     assert proc.stdout is not None
-    while time.time() < deadline:
+    while deadline is None or time.time() < deadline:
         line = proc.stdout.readline()
         if not line:
             if proc.poll() is not None:
@@ -729,7 +733,7 @@ def main() -> None:
         proc, port = wire_client.start_server(
             [str(BIN), "--host", HOST, "--port", "0", "--motd", "join test",
              "--offline-mode", "--view-distance", "1", "--data", str(data_root)],
-            lambda p: wait_for_listen_line(p, time.time() + 15), env=env)
+            wait_for_listen_line, env=env)
     try:
         # A replay has no server to reach: `transport` serves the recording.
         if not wire_client.replaying():

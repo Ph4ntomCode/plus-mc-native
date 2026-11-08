@@ -287,7 +287,11 @@ Config load_config_defaults(const fs::path& dir, bool* properties_present) {
     return cfg;
 
   if (auto v = props.get_int("server-port", cfg.port)) {
-    if (v >= 1 && v <= 65535)
+    // 0 is the documented "pick a free port" value (the same one --port
+    // accepts). Treating it as invalid silently left the default 25565 in
+    // place, so a test or dev boot that asked for an ephemeral port could
+    // collide with another server while reporting no error.
+    if (v >= 0 && v <= 65535)
       cfg.port = static_cast<uint16_t>(v);
   }
   if (auto v = props.get("motd"))
@@ -740,7 +744,7 @@ std::vector<ConfigIssue> validate_config(const Config& cfg, bool properties_pres
             "; the loader would fall back to its default");
       }
     };
-    check_range("server-port", 1, 65535);
+    check_range("server-port", 0, 65535);
     check_range("max-players", 0, 1000000);
     check_range("view-distance", 1, 32);
     check_range("network-compression-threshold", -1, 1 << 20);

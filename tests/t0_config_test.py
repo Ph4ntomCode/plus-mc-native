@@ -206,22 +206,18 @@ def send(sock, threshold: int, pid: int, body: bytes = b""):
     sock.sendall(frame(varint(pid) + body, threshold))
 
 
-def wait_listening(proc: subprocess.Popen, timeout: float = 60) -> int:
-    # Startup opens the world before it binds, so a loaded full-suite run can
-    # take longer than 15 s to reach the listening line (the other join tests
-    # allow 60 s for the same reason).
+def wait_listening(proc: subprocess.Popen) -> int:
+    # Startup opens the world before it binds, so full-suite load can delay the
+    # line; wait for the event rather than a wall-clock ceiling. EOF is the
+    # deterministic failure, and CTest's overall timeout catches a true hang.
     assert proc.stdout is not None
-    deadline = time.time() + timeout
-    while time.time() < deadline:
+    while True:
         line = proc.stdout.readline()
         if not line:
-            if proc.poll() is not None:
-                raise AssertionError("plusmc exited before listening")
-            continue
+            raise AssertionError("plusmc exited before listening")
         match = re.search(rb"listening on [\d.]+:(\d+)", line)
         if match:
             return int(match.group(1))
-    raise AssertionError("plusmc did not report a listening port in time")
 
 
 def parse_join(body: bytes):

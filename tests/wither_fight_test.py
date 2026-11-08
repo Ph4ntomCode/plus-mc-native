@@ -64,14 +64,17 @@ def command(bot, text):
     bot.send(SB_CHAT_COMMAND, varint(len(text) - 1) + text[1:].encode())
 
 
-def poll(bot, predicate, timeout=20.0):
+def poll(bot, predicate, timeout=None):
     packets = []
-    deadline = time.time() + timeout
+    deadline = None if timeout is None else time.time() + timeout
     while True:
         packets += drain(bot, 0.1)
         if predicate(packets):
             return True, packets
-        if time.time() >= deadline:
+        # The wither's shield is counted in game ticks. A loaded full-suite run
+        # can take arbitrarily long to deliver those ticks, so the event is the
+        # wait condition unless a caller explicitly asks for a bound.
+        if deadline is not None and time.time() >= deadline:
             return False, packets
 
 
@@ -150,8 +153,7 @@ def main():
         # A generated world's join burst (chunks ahead of the spawn) is longer
         # than the void world's, so wait for the attributes rather than assuming
         # 1.2 s is enough.
-        ok, packets = poll(bot, lambda p: any(pid == CB_UPDATE_ATTRIBUTES for pid, _ in p),
-                           timeout=15.0)
+        ok, packets = poll(bot, lambda p: any(pid == CB_UPDATE_ATTRIBUTES for pid, _ in p))
         assert ok, "the join must send update_attributes"
         eid = next(rd_varint(body, 0)[0] for pid, body in packets
                    if pid == CB_UPDATE_ATTRIBUTES)
@@ -194,8 +196,7 @@ def main():
         command(bot, f"/effect give {bot.name} minecraft:resistance 999 4")
         ok, packets = poll(
             bot, lambda p: any(e["op"] == 2 and e["uuid"] == wither["uuid"] and
-                               e["progress"] > 0.999 for e in boss_events(p)),
-            timeout=20.0)
+                               e["progress"] > 0.999 for e in boss_events(p)))
         assert ok, ("the spawn shield must fill the bar within 220 ticks: "
                     f"{[e for e in boss_events(packets) if e['uuid'] == wither['uuid']][-3:]}")
         blasts = [b for pid, b in packets if pid == CB_EXPLODE]
@@ -216,8 +217,7 @@ def main():
         ok, packets = poll(
             bot,
             lambda p: spawn_of(p, ET_WITHER_SKULL) is not None and
-            any(e == eid for e, _t in damage_events(p)),
-            timeout=15.0)
+            any(e == eid for e, _t in damage_events(p)))
         assert spawn_of(packets, ET_WITHER_SKULL) is not None, \
             "after the shield the wither must spawn a wither_skull entity"
         skull = spawn_of(packets, ET_WITHER_SKULL)

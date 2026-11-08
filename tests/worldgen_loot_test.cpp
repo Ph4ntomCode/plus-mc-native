@@ -252,14 +252,14 @@ void test_shipwreck_chests() {
 
 void test_monster_room_block_entities() {
   // Two chunks the feature's own test pins as carrying a monster room at seed
-  // 42: (-25, -25) and (-27, 29) each have a spawner and one chest. The
-  // block-entity half is what this checks. The feature test pins these on the
-  // noise column, before the served bridge's carvers, so this mirrors that path
-  // rather than asking the carved bridge for the same room.
+  // 42: (-62, 39) and (-56, 32) each have a spawner, and the pair carries three
+  // chests. The block-entity half is what this checks. The feature test pins
+  // these on the noise column, before the served bridge's carvers, so this
+  // mirrors that path rather than asking the carved bridge for the same room.
   WgOverworldGenerator generator(42);
   size_t spawners = 0;
   size_t chests = 0;
-  for (const auto& [cx, cz] : {std::pair<int32_t, int32_t>{-25, -25}, {-27, 29}}) {
+  for (const auto& [cx, cz] : {std::pair<int32_t, int32_t>{-62, 39}, {-56, 32}}) {
     Chunk chunk;
     fill_generated_chunk(generator, cx, cz, chunk);
     decorate_generated_chunk(generator, chunk, nullptr);
@@ -300,7 +300,7 @@ void test_monster_room_block_entities() {
     }
   }
   CHECK_EQ(spawners, 2u);
-  CHECK_EQ(chests, 2u);
+  CHECK_EQ(chests, 3u);
 }
 
 } // namespace

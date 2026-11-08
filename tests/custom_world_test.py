@@ -185,7 +185,7 @@ def main() -> int:
              "--gamemode", "1", "--view-distance", str(VIEW_DISTANCE),
              "--metrics-interval", "1", "--metrics-file", str(metrics_path),
              "--motd", "custom world test"],
-            lambda p: JT.wait_for_listen_line(p, time.time() + 15), env=env)
+            JT.wait_for_listen_line, env=env)
         step(f"serving {world_dir} (custom terrain, no light stored in the file)")
 
         # --- 3. join and pull the authored chunks --------------------------

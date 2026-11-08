@@ -2090,6 +2090,24 @@ bool run_placement(Chunk& chunk, const WgPlacement* mods, uint32_t count, const 
   return true;
 }
 
+// `PlacedFeature.placeWithContext`'s lazy `flatMap` chain: one position runs the
+// whole rest of the chain -- including the feature itself -- before the next
+// position is drawn. `apply_placement` produces each modifier's positions; this
+// walks them depth-first and hands every finished position to `emit`.
+template <typename Emit>
+bool run_placement_stream(Chunk& chunk, const WgPlacement* mods, uint32_t count, uint32_t index,
+                          const char* placed_name, WgRandom& rng, const Pos& p, Emit emit) {
+  if (index == count)
+    return emit(p);
+  std::vector<Pos> next;
+  if (!apply_placement(mods[index], chunk, placed_name, rng, p, next))
+    return false;
+  for (const Pos& q : next)
+    if (!run_placement_stream(chunk, mods, count, index + 1, placed_name, rng, q, emit))
+      return false;
+  return true;
+}
+
 uint32_t place_configured(const WgConfiguredFeature& cf, Chunk& chunk, WgRandom& rng,
                           int64_t world_seed, int x, int y, int z, int depth);
 uint32_t place_placed(const WgPlacedFeature& placed, Chunk& chunk, WgRandom& rng,
@@ -5235,10 +5253,27 @@ void decorate_generated_chunk(const WgOverworldGenerator& generator, Chunk& chun
       WgRandom rng(decoration_seed_value + static_cast<int64_t>(index) +
                        10000 * static_cast<int64_t>(step),
                    WgRandomMode::kWorldgen);
-      std::vector<Pos> positions;
-      positions.push_back(Pos{block_x, table.min_y, block_z});
-      if (!run_placement(chunk, kWgPlacements + placed.placement_offset, placed.placement_count,
-                         placed.name, rng, positions)) {
+      // Vanilla consumes the lazy stream one position at a time: the vein's own
+      // draws happen before the next position's modifiers are sampled. Placing
+      // after the whole chain instead gives position n the draws position n-1's
+      // body should have taken.
+      const bool chain_ok = run_placement_stream(
+          chunk, kWgPlacements + placed.placement_offset, placed.placement_count, 0, placed.name,
+          rng, Pos{block_x, table.min_y, block_z}, [&](const Pos& p) {
+            if (!in_chunk(chunk, p.x, p.z)) {
+              if (stats != nullptr)
+                ++stats->out_of_chunk;
+              return true;
+            }
+            if (stats != nullptr)
+              ++stats->positions;
+            const uint32_t placed_blocks =
+                place_configured(*configured, chunk, rng, generator.seed(), p.x, p.y, p.z, 0);
+            if (stats != nullptr)
+              stats->blocks_placed += placed_blocks;
+            return true;
+          });
+      if (!chain_ok) {
         if (stats != nullptr)
           ++stats->skipped_modifier;
         continue;

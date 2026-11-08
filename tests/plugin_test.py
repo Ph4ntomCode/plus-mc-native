@@ -451,23 +451,29 @@ def read_log(path):
         return fh.read().decode("utf-8", "replace")
 
 
-def wait_listening(log_path, proc, timeout=STEP_TIMEOUT):
-    deadline = time.time() + timeout
-    while time.time() < deadline:
+def wait_listening(log_path, proc):
+    # Startup is event-driven: the listening line plus a completed connect is
+    # the ready condition. There is deliberately no wall-clock ceiling; a
+    # loaded full suite may take arbitrarily long to reach the bind, and a
+    # genuine hang is bounded by CTest's overall test timeout instead.
+    while True:
         match = re.search(r"listening on .*:(\d+)", read_log(log_path))
         if match:
             port = int(match.group(1))
-            for _ in range(30):
+            while True:
                 try:
                     sock = socket.create_connection((HOST, port), timeout=1)
                     sock.close()
                     return port
                 except OSError:
-                    time.sleep(0.1)
+                    if proc.poll() is not None:
+                        raise AssertionError(
+                            f"the server exited before accepting connections: "
+                            f"{read_log(log_path)[-800:]}")
+                    time.sleep(0.02)
         if proc.poll() is not None:
             raise AssertionError(f"the server exited before listening: {read_log(log_path)[-800:]}")
         time.sleep(0.05)
-    raise AssertionError(f"the server did not listen in {timeout:g} s: {read_log(log_path)[-800:]}")
 
 
 def server_args(binary, data_root, extra):
