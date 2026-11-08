@@ -20132,7 +20132,8 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
       legacy_inventory.set(15, table);
     // The remaining menu blocks and their inputs. They sit in main inventory
     // slots 16..22 so the existing chest/crafting-table slots stay stable for
-    // the older menu checks.
+    // the older menu checks; slots 23..25 stock the other crops a farmer may
+    // ask for, so every deterministic offer roll is payable.
     if (auto stack = starter_stack("minecraft:smithing_table"); !stack.empty())
       legacy_inventory.set(16, stack);
     if (auto stack = starter_stack("minecraft:stonecutter"); !stack.empty())
@@ -20148,6 +20149,12 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
       legacy_inventory.set(21, stack);
     if (auto stack = starter_stack("minecraft:wheat", 64); !stack.empty())
       legacy_inventory.set(22, stack);
+    if (auto stack = starter_stack("minecraft:potato", 64); !stack.empty())
+      legacy_inventory.set(23, stack);
+    if (auto stack = starter_stack("minecraft:carrot", 64); !stack.empty())
+      legacy_inventory.set(24, stack);
+    if (auto stack = starter_stack("minecraft:beetroot", 64); !stack.empty())
+      legacy_inventory.set(25, stack);
     held_slot = 0;
   }
 
