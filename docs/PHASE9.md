@@ -4,13 +4,12 @@
 774 play entry; T0 26.1–26.1.2/26.2 (775/776) login/configuration and
 translated play entry (canonical terrain with per-version block/biome/item/
 entity ids, movement, chat, inventory, block placement/breaking, item
-drops/pickup, nearby-mob pairing and player/crafting-table/container menus) are
-implemented. The four modelled item
+drops/pickup, nearby-mob pairing and player/crafting-table/container/smithing/
+stonecutter/merchant menus) are implemented. The four modelled item
 components — damage, enchantments, potion contents and armour trims — are
 projected too, potion display colours/names are preserved, and opaque components
-are forwarded with target type ids. T0 still lacks smithing-table, stonecutter
-and merchant screens, player-vs-player tracking and full entity metadata; T1 is
-still at void-chunk entry.** This phase maps older
+are forwarded with target type ids. T0 still lacks player-vs-player tracking
+and full entity metadata; T1 is still at void-chunk entry.** This phase maps older
 clients onto the canonical 26.3 / protocol 777 simulation. The tier boundaries and
 packet/semantic work are defined in `docs/PLAN.md` §5.2 and
 `docs/VERSION-MATRIX.md`; this tracker records what each slice actually serves.
@@ -183,9 +182,10 @@ real client.
 
 This slice does **not** claim full T0 survival. Still required for T0:
 
-1. **Remaining menus:** smithing-table, stonecutter and merchant screens. The
-   player, crafting-table and storage-container menus (including window
-   packets and container clicks) are implemented.
+1. **Remaining menus:** none of the modelled menus remain. The player,
+   crafting-table, storage-container, smithing-table, stonecutter and merchant
+   screens (including window packets and container clicks) are implemented for
+   T0.
 2. **Complete entity coverage:** player-vs-player tracking, mob metadata,
    animations and canonical/translated item visibility across both populations.
 3. **World side effects:** neighbour/redstone updates and plugin events for
