@@ -489,27 +489,36 @@ def find(packets, pid):
     return None
 
 
-def wait_listening(proc, timeout=20):
-    deadline = time.time() + timeout
+def wait_listening(proc, timeout=None):
+    """Wait for the bind line, then for the socket to accept connections.
+
+    Startup is event-driven: a loaded full-suite run can take longer than any
+    fixed allowance to open the world before binding. EOF is the deterministic
+    failure, and CTest's overall timeout is the guard against a true hang.
+    """
+    deadline = None if timeout is None else time.time() + timeout
     port = None
-    while time.time() < deadline:
-        line = proc.stdout.readline().decode(errors="replace")
-        if line:
-            sys.stderr.write(line)
-            m = re.search(r"listening on.*:(\d+)", line)
-            if m:
-                port = int(m.group(1))
-                break
+    while deadline is None or time.time() < deadline:
+        raw = proc.stdout.readline()
+        if not raw:
+            raise RuntimeError("server exited before listening")
+        line = raw.decode(errors="replace") if isinstance(raw, bytes) else raw
+        sys.stderr.write(line)
+        m = re.search(r"listening on.*:(\d+)", line)
+        if m:
+            port = int(m.group(1))
+            break
     if port is None:
-        raise RuntimeError("server did not start")
-    for _ in range(30):
+        raise RuntimeError("server did not report a listening port in time")
+    while True:
         try:
             s = socket.create_connection(("127.0.0.1", port), timeout=1)
             s.close()
-            break
+            return port
         except OSError:
-            time.sleep(0.1)
-    return port
+            if proc.poll() is not None:
+                raise RuntimeError("server exited before accepting connections")
+            time.sleep(0.05)
 
 
 def place(bot, x, y, z, face, seq):
