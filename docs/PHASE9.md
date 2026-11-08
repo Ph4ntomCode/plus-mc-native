@@ -220,6 +220,11 @@ ctest -R t1-config --output-on-failure
 # 26.1/26.2 login/configuration and translated play entry.
 ctest -R t0-config --output-on-failure
 
+# The three-dimension preview smoke against each prepared local asset tree.
+# Both tests are registered only when the tree exists, and each pins
+# PLUSMC_ASSETS so it cannot use the other release's assets.
+ctest -R preview-smoke --output-on-failure
+
 # Opt-in real client: supply a 26.1/26.2 jar; without one the test skips.
 PLUSMC_CLIENT_JAR=/path/to/client-26.2.jar \
   ctest -R real-client-smoke --output-on-failure

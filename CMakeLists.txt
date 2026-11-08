@@ -1477,6 +1477,25 @@ if(BUILD_TESTING)
       set_tests_properties(player-session-smoke-negative PROPERTIES
                            LABELS "smoke" RUN_SERIAL TRUE
                            SKIP_RETURN_CODE 77 TIMEOUT 300)
+      # The same preview smoke against each prepared local asset tree. These
+      # are opt-in by data: the trees are git-ignored and only registered when
+      # `tools/vanilla_assets.py` has prepared them. Each test sets
+      # PLUSMC_ASSETS so it cannot silently fall back to the other release's
+      # tree (or a cached jar).
+      foreach(version IN ITEMS 26.2 26.3)
+        set(preview_assets "${CMAKE_CURRENT_SOURCE_DIR}/data/vanilla/${version}/assets")
+        if(EXISTS "${preview_assets}/minecraft/blockstates"
+           AND EXISTS "${preview_assets}/minecraft/models")
+          add_test(NAME preview-smoke-${version}
+            COMMAND ${Python3_EXECUTABLE}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/tests/player_session_smoke_test.py
+                    $<TARGET_FILE:plusmc>)
+          set_tests_properties(preview-smoke-${version} PROPERTIES
+                               LABELS "smoke;preview" RUN_SERIAL TRUE
+                               ENVIRONMENT "PLUSMC_ASSETS=${preview_assets}"
+                               SKIP_RETURN_CODE 77 TIMEOUT 600)
+        endif()
+      endforeach()
       add_test(NAME status-ping
         COMMAND ${Python3_EXECUTABLE}
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/status_ping_test.py
