@@ -1659,6 +1659,12 @@ struct PlayState {
   int threshold = -1;
   const SessionSettings* settings = nullptr;
   std::string name; // player name (chat prefix / logs)
+  // A translated connection is deliberately not registered in `g_players`, so
+  // the shared menu/trade helpers cannot find its identity or stance there.
+  // These are that connection's stand-ins, read only when set.
+  int32_t translated_entity_id = -1;
+  bool has_translated_position = false;
+  double translated_x = 0.0, translated_y = 0.0, translated_z = 0.0;
   // ---- keep-alive / liveness state ----
   std::mutex ka_mu;
   std::condition_variable ka_cv;
@@ -11697,16 +11703,7 @@ void drop_from_player(PlayState& st, const std::string& item_name, int count,
   if (count <= 0 || item_name.empty())
     return;
   double px = 0, py = 0, pz = 0;
-  {
-    std::lock_guard<std::mutex> lock(g_players_mutex);
-    for (const auto& pl : g_players)
-      if (pl.io == st.io) {
-        px = pl.x;
-        py = pl.y;
-        pz = pl.z;
-        break;
-      }
-  }
+  player_position(st, &px, &py, &pz);
   spawn_item_drop(static_cast<int>(std::floor(px)), static_cast<int>(std::floor(py)),
                   static_cast<int>(std::floor(pz)), mc::world::BlockDrop{item_name, count},
                   kEntityDropPickupDelay);
@@ -13020,6 +13017,8 @@ uint8_t current_gamemode(const PlayState& st) {
 }
 
 int32_t current_entity_id(const PlayState& st) {
+  if (st.translated_entity_id >= 0)
+    return st.translated_entity_id;
   std::lock_guard<std::mutex> lock(g_players_mutex);
   for (const auto& pl : g_players)
     if (pl.io == st.io)
@@ -13116,6 +13115,12 @@ void stop_item_use(PlayState& st) {
 }
 
 void player_position(const PlayState& st, double* x, double* y, double* z) {
+  if (st.has_translated_position) {
+    *x = st.translated_x;
+    *y = st.translated_y;
+    *z = st.translated_z;
+    return;
+  }
   std::lock_guard<std::mutex> lock(g_players_mutex);
   for (const auto& pl : g_players)
     if (pl.io == st.io) {
@@ -19688,7 +19693,8 @@ std::vector<uint8_t> make_legacy_menu_content(int protocol, int window_id, int32
 }
 
 std::vector<uint8_t> make_legacy_open_screen(int protocol, int window_id, int menu_id,
-                                             const std::string& title) {
+                                             const std::string& title,
+                                             bool translatable = false) {
   const int id = static_cast<int>(
       translated_clientbound_id(protocol, mc::protocol::State::Play, "open_screen"));
   if (id < 0)
@@ -19697,7 +19703,10 @@ std::vector<uint8_t> make_legacy_open_screen(int protocol, int window_id, int me
   w.varint(static_cast<uint32_t>(id));
   w.varint(static_cast<uint32_t>(window_id));
   w.varint(static_cast<uint32_t>(menu_id));
-  w.component_text(title);
+  if (translatable)
+    w.component_translate(title, {});
+  else
+    w.component_text(title);
   return std::move(w).take();
 }
 
@@ -19749,6 +19758,66 @@ std::vector<uint8_t> make_legacy_container_data(int protocol, int window_id, int
   w.varint(static_cast<uint32_t>(window_id));
   w.u16(static_cast<uint16_t>(static_cast<int16_t>(data_slot)));
   w.u16(static_cast<uint16_t>(static_cast<int16_t>(value)));
+  return std::move(w).take();
+}
+
+// merchant_offers for a translated window. The layout is the same 26.3 shape
+// MerchantOffersPacket uses; only the packet id and the item ids are translated.
+// A cost item absent from the target release is written as air rather than
+// dropping the offer, because dropping it would renumber every later offer and
+// desynchronise ServerboundSelectTradePacket's index.
+std::vector<uint8_t> make_legacy_merchant_offers(
+    int protocol, int window_id, const std::vector<mc::world::MerchantOffer>& offers,
+    int villager_level, int villager_xp, bool show_progress, bool can_restock) {
+  const int id = static_cast<int>(
+      translated_clientbound_id(protocol, mc::protocol::State::Play, "merchant_offers"));
+  if (id < 0)
+    return {};
+  mc::net::Writer w;
+  w.varint(static_cast<uint32_t>(id));
+  w.varint(static_cast<uint32_t>(window_id));
+  w.varint(static_cast<uint32_t>(offers.size()));
+  for (const mc::world::MerchantOffer& offer : offers) {
+    auto write_cost = [&](const mc::world::TradeCost& cost) {
+      const int32_t item = mc::translation::t0::target_item_id(protocol, cost.item);
+      w.varint(static_cast<uint32_t>(item < 0 ? 0 : item));
+      w.varint(static_cast<uint32_t>(cost.count));
+      w.varint(0); // DataComponentExactPredicate: no expected components
+    };
+    write_cost(offer.cost_a);
+    mc::translation::t0::write_item_stack(w, offer.result, protocol);
+    w.u8(offer.has_cost_b ? 1 : 0);
+    if (offer.has_cost_b)
+      write_cost(offer.cost_b);
+    w.u8(offer.is_out_of_stock() ? 1 : 0);
+    w.u32(static_cast<uint32_t>(offer.uses));
+    w.u32(static_cast<uint32_t>(offer.max_uses));
+    w.u32(static_cast<uint32_t>(offer.xp));
+    w.u32(static_cast<uint32_t>(offer.special_price_diff));
+    w.f32(offer.price_multiplier);
+    w.u32(static_cast<uint32_t>(offer.demand));
+  }
+  w.varint(static_cast<uint32_t>(villager_level));
+  w.varint(static_cast<uint32_t>(villager_xp));
+  w.u8(show_progress ? 1 : 0);
+  w.u8(can_restock ? 1 : 0);
+  return std::move(w).take();
+}
+
+// The villager's synched data in a translated connection's packet id. The
+// payload indexes and serializer ids are the same in 26.1/26.2 as in 26.3.
+std::vector<uint8_t> make_legacy_villager_data(int protocol, int32_t entity_id, uint8_t type,
+                                               uint8_t profession, int level) {
+  const int id = static_cast<int>(
+      translated_clientbound_id(protocol, mc::protocol::State::Play, "set_entity_data"));
+  if (id < 0)
+    return {};
+  mc::net::Writer w;
+  w.varint(static_cast<uint32_t>(id));
+  w.varint(static_cast<uint32_t>(entity_id));
+  mc::server::write_villager_data_entry(w, type, profession, level);
+  mc::server::write_villager_finalized_entry(w, /*finalized=*/true);
+  w.u8(0xFF);
   return std::move(w).take();
 }
 
@@ -19968,6 +20037,13 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
   legacy_state.threshold = threshold;
   legacy_state.settings = &settings;
   legacy_state.name = name;
+  // The shared menu/trade code reads identity and stance through helpers that
+  // normally find a Player by `io`; this connection is not registered there.
+  legacy_state.translated_entity_id = entity_id;
+  legacy_state.has_translated_position = true;
+  legacy_state.translated_x = position_x;
+  legacy_state.translated_y = position_y;
+  legacy_state.translated_z = position_z;
   auto& legacy_inventory = legacy_state.inventory;
   int& held_slot = legacy_state.held_slot;
   uint32_t inventory_state = 1;
@@ -19996,11 +20072,11 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
     // canonical stacks, so every target client receives the translated damage,
     // enchantment, trim, potion and opaque-component payloads rather than only
     // plain items.
-    auto starter_stack = [&](const char* name) -> mc::world::ItemStack {
+    auto starter_stack = [&](const char* name, int count = 1) -> mc::world::ItemStack {
       const auto item = mc::world::ItemRegistry::instance().id_of(name);
       if (!item || mc::translation::t0::target_item_id(client_protocol, *item) < 0)
         return {};
-      return mc::world::ItemStack::of_id(*item, 1);
+      return mc::world::ItemStack::of_id(*item, count);
     };
     mc::world::ItemStack damaged = starter_stack("minecraft:diamond_pickaxe");
     if (!damaged.empty()) {
@@ -20054,6 +20130,24 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
       legacy_inventory.set(14, chest);
     if (mc::world::ItemStack table = starter_stack("minecraft:crafting_table"); !table.empty())
       legacy_inventory.set(15, table);
+    // The remaining menu blocks and their inputs. They sit in main inventory
+    // slots 16..22 so the existing chest/crafting-table slots stay stable for
+    // the older menu checks.
+    if (auto stack = starter_stack("minecraft:smithing_table"); !stack.empty())
+      legacy_inventory.set(16, stack);
+    if (auto stack = starter_stack("minecraft:stonecutter"); !stack.empty())
+      legacy_inventory.set(17, stack);
+    if (auto stack = starter_stack("minecraft:netherite_upgrade_smithing_template");
+        !stack.empty())
+      legacy_inventory.set(18, stack);
+    if (auto stack = starter_stack("minecraft:netherite_ingot"); !stack.empty())
+      legacy_inventory.set(19, stack);
+    if (auto stack = starter_stack("minecraft:diamond_sword"); !stack.empty())
+      legacy_inventory.set(20, stack);
+    if (auto stack = starter_stack("minecraft:emerald", 64); !stack.empty())
+      legacy_inventory.set(21, stack);
+    if (auto stack = starter_stack("minecraft:wheat", 64); !stack.empty())
+      legacy_inventory.set(22, stack);
     held_slot = 0;
   }
 
@@ -20140,6 +20234,22 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
     return true;
   };
 
+  // Hands whatever slots the open menu owns back to the player. The player
+  // menu's own 2x2 is deliberately not included: that menu lives for the whole
+  // session. Storage containers keep their slots in the block entity.
+  auto return_legacy_menu_slots = [&]() {
+    if (legacy_state.crafting_table())
+      return_craft_grid(legacy_state);
+    else if (legacy_state.smithing_table())
+      return_smith_inputs(legacy_state);
+    else if (legacy_state.stonecutter())
+      return_stonecutter_input(legacy_state);
+    else if (legacy_state.merchant()) {
+      return_merchant_payments(legacy_state);
+      stop_merchant_trading(legacy_state);
+    }
+  };
+
   auto close_legacy_menu = [&](bool notify_client) -> bool {
     if (!legacy_state.block_menu())
       return true;
@@ -20147,11 +20257,7 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
     if (legacy_state.open.container && settings.world)
       settings.world->mark_container_dirty(legacy_state.open.x, legacy_state.open.y,
                                            legacy_state.open.z);
-    // The crafting table's grid belongs to the menu, not the player: closing
-    // hands it back exactly as CraftingMenu.removed does. Storage containers
-    // keep their own slots in the block entity.
-    if (legacy_state.crafting_table())
-      return_craft_grid(legacy_state);
+    return_legacy_menu_slots();
     legacy_state.menu_kind = PlayState::MenuKind::Player;
     legacy_state.open = PlayState::OpenWindow{};
     if (!legacy_state.cursor.empty()) {
@@ -20176,7 +20282,8 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
 
   auto open_legacy_window = [&](PlayState::MenuKind kind,
                                 const std::shared_ptr<mc::world::BlockContainer>& container, int x,
-                                int y, int z, int menu_id, const std::string& title) -> bool {
+                                int y, int z, int menu_id, const std::string& title,
+                                bool translatable_title = false) -> bool {
     if (legacy_state.block_menu() && !close_legacy_menu(true))
       return false;
     legacy_state.menu_kind = kind;
@@ -20186,13 +20293,15 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
     legacy_state.open.x = x;
     legacy_state.open.y = y;
     legacy_state.open.z = z;
-    if (!container)
-      recompute_menu_result(legacy_state);
     ++inventory_state;
-    const std::vector<uint8_t> open_payload =
-        make_legacy_open_screen(client_protocol, legacy_state.open.id, menu_id, title);
+    const std::vector<uint8_t> open_payload = make_legacy_open_screen(
+        client_protocol, legacy_state.open.id, menu_id, title, translatable_title);
     if (!open_payload.empty() && !write(io, threshold, open_payload))
       return false;
+    // Derive after open_screen: the stonecutter's reset can push a data slot,
+    // and it must be addressed to the window the client was just told about.
+    if (!container)
+      recompute_menu_result(legacy_state);
     if (!send_inventory())
       return false;
     if (!send_cursor())
@@ -20205,10 +20314,106 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
                               mc::world::kMenuCraftingTypeId, "Crafting");
   };
 
+  auto open_legacy_smithing = [&](int x, int y, int z) -> bool {
+    return open_legacy_window(PlayState::MenuKind::SmithingTable, nullptr, x, y, z,
+                              mc::world::kMenuSmithingTypeId, "container.upgrade", true);
+  };
+
+  auto open_legacy_stonecutter = [&](int x, int y, int z) -> bool {
+    return open_legacy_window(PlayState::MenuKind::Stonecutter, nullptr, x, y, z,
+                              mc::world::kMenuStonecutterTypeId, "Stonecutter");
+  };
+
   auto open_legacy_container = [&](const std::shared_ptr<mc::world::BlockContainer>& container,
                                    int x, int y, int z) -> bool {
     return open_legacy_window(PlayState::MenuKind::Player, container, x, y, z, container->menu_id(),
                               container->spec.title);
+  };
+
+  auto open_legacy_merchant = [&](int32_t merchant_eid, std::string_view title) -> bool {
+    std::vector<mc::world::MerchantOffer> offers;
+    int level = 1;
+    int xp = 0;
+    {
+      std::lock_guard<std::mutex> lock(g_mobs_mutex);
+      mc::world::Mob* mob = find_mob_locked(merchant_eid);
+      if (mob == nullptr || !mob->is_villager())
+        return false;
+      if (mob->villager.trading_player != entity_id)
+        return false;
+      offers = mob->villager.offers;
+      level = mob->villager.level;
+      xp = mob->villager.xp;
+    }
+    if (legacy_state.block_menu() && !close_legacy_menu(true))
+      return false;
+    legacy_state.menu_kind = PlayState::MenuKind::Merchant;
+    legacy_state.open.container.reset();
+    legacy_state.open.id = legacy_state.next_window_id;
+    legacy_state.next_window_id = legacy_state.next_window_id % 100 + 1;
+    legacy_state.open.x = 0;
+    legacy_state.open.y = 0;
+    legacy_state.open.z = 0;
+    legacy_state.merchant_entity_id = merchant_eid;
+    legacy_state.merchant_selection = -1;
+    legacy_state.merchant_offer_index = -1;
+    legacy_state.merchant_future_xp = 0;
+    legacy_state.merchant_payments.clear_all();
+    legacy_state.merchant_result.set_empty(0);
+    ++inventory_state;
+    const std::string title_string(title);
+    const std::vector<uint8_t> open_payload = make_legacy_open_screen(
+        client_protocol, legacy_state.open.id, mc::world::kMenuMerchantTypeId, title_string);
+    if (!open_payload.empty() && !write(io, threshold, open_payload))
+      return false;
+    if (!send_inventory())
+      return false;
+    if (!send_cursor())
+      return false;
+    if (!offers.empty()) {
+      const std::vector<uint8_t> offers_payload = make_legacy_merchant_offers(
+          client_protocol, legacy_state.open.id, offers, level, xp, /*show_progress=*/true,
+          /*can_restock=*/true);
+      if (!offers_payload.empty() && !write(io, threshold, offers_payload))
+        return false;
+    }
+    return true;
+  };
+
+  auto handle_legacy_interact = [&](mc::net::Reader& r) {
+    uint32_t target = 0, hand = 0;
+    double location_x = 0.0, location_y = 0.0, location_z = 0.0;
+    uint8_t secondary = 0;
+    if (!r.varint(&target) || !r.varint(&hand) ||
+        !mc::protocol::read_lp_vec3(r, &location_x, &location_y, &location_z) ||
+        !r.u8(&secondary))
+      return;
+    legacy_state.sneaking = secondary != 0;
+    if (hand != 0)
+      return;
+    int32_t trade_entity = -1;
+    std::string trade_title;
+    {
+      std::lock_guard<std::mutex> lock(g_mobs_mutex);
+      mc::world::Mob* mob = find_mob_locked(static_cast<int32_t>(target));
+      if (mob == nullptr || mob->type == nullptr || !mob->is_alive() || !mob->is_villager())
+        return;
+      if (!mc::world::mob_within_player_reach(*mob, position_x, position_y + 1.62, position_z,
+                                              mc::world::kPlayerEntityInteractionRange +
+                                                  mc::world::kPlayerInteractionLagBuffer))
+        return;
+      mc::world::ensure_villager_offers(&mob->villager, mob->entity_id);
+      if (mob->baby() || mob->villager.offers.empty())
+        return;
+      if (mob->villager.trading_player >= 0)
+        return;
+      apply_hero_of_the_village_prices(legacy_state, &mob->villager);
+      mob->villager.trading_player = entity_id;
+      trade_entity = mob->entity_id;
+      trade_title = villager_screen_title(mob->villager.profession);
+    }
+    if (trade_entity >= 0)
+      open_legacy_merchant(trade_entity, trade_title);
   };
 
   auto handle_legacy_click = [&](mc::net::Reader& r) {
@@ -20229,8 +20434,20 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
     mc::world::ItemStack carried;
     if (!read_hashed_stack(r, &carried))
       return;
+    // A translated client names target item ids in its HashedStack. Translate
+    // the cursor back before comparing it with the canonical menu's stack.
+    if (!carried.empty()) {
+      const int32_t canonical =
+          mc::translation::t0::canonical_item_id(client_protocol, carried.item);
+      if (canonical >= 0)
+        carried.item = canonical;
+    }
     if (container_id != static_cast<uint32_t>(current_window_id(legacy_state)))
       return;
+    if (legacy_state.merchant() && !merchant_still_valid(legacy_state)) {
+      close_legacy_menu(true);
+      return;
+    }
     // A click from an older revision, or with a cursor that disagrees with the
     // server's, is corrected rather than applied to state the client never saw.
     if (state_id != inventory_state || carried.item != legacy_state.cursor.item ||
@@ -20276,6 +20493,56 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
       ++inventory_state;
       for (int menu_slot : changed_slots)
         send_slot_update(menu_slot);
+    }
+    send_cursor();
+  };
+
+  auto handle_legacy_button = [&](mc::net::Reader& r) {
+    uint32_t container_id = 0, button = 0;
+    if (!r.varint(&container_id) || !r.varint(&button))
+      return;
+    if (container_id != static_cast<uint32_t>(current_window_id(legacy_state)))
+      return;
+    if (!legacy_state.stonecutter())
+      return;
+    // Re-derive first: it resets the selection when the input item changed, so
+    // the button is an index into the list for the current input.
+    recompute_stonecutter_result(legacy_state);
+    const std::vector<const mc::world::GeneratedRecipe*> recipes =
+        mc::world::stonecutting_recipes_for(legacy_state.stonecutter_input.get(0).item);
+    const int index = static_cast<int>(button);
+    if (index < 0 || static_cast<size_t>(index) >= recipes.size())
+      return;
+    legacy_state.stonecutter_selected = index;
+    recompute_stonecutter_result(legacy_state);
+    ++inventory_state;
+    const std::vector<uint8_t> data = make_legacy_container_data(
+        client_protocol, current_window_id(legacy_state),
+        mc::world::kStonecutterSelectedRecipeDataSlot, index);
+    if (!data.empty())
+      write(io, threshold, data);
+    send_slot_update(mc::world::kStonecutterResultSlot);
+  };
+
+  auto handle_legacy_select_trade = [&](mc::net::Reader& r) {
+    uint32_t index = 0;
+    if (!r.varint(&index))
+      return;
+    if (!legacy_state.merchant() || !merchant_still_valid(legacy_state))
+      return;
+    legacy_state.merchant_selection = static_cast<int>(index);
+    std::vector<mc::world::ItemStack> before;
+    before.reserve(static_cast<size_t>(mc::world::kMerchantMenuSize));
+    for (int slot = 0; slot < mc::world::kMerchantMenuSize; ++slot)
+      before.push_back(menu_slot_value(legacy_state, slot));
+    try_move_items(legacy_state, static_cast<int>(index));
+    recompute_menu_result(legacy_state);
+    ++inventory_state;
+    for (int slot = 0; slot < mc::world::kMerchantMenuSize; ++slot) {
+      const mc::world::ItemStack now = menu_slot_value(legacy_state, slot);
+      const mc::world::ItemStack& was = before[static_cast<size_t>(slot)];
+      if (now.count != was.count || !now.same_item(was))
+        send_slot_update(slot);
     }
     send_cursor();
   };
@@ -20410,6 +20677,10 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
       double x, y, z;
       float yaw;
       bool on_ground;
+      bool villager = false;
+      uint8_t villager_type = 0;
+      uint8_t villager_profession = 0;
+      int villager_level = 1;
     };
     std::vector<View> views;
     {
@@ -20422,8 +20693,15 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
         const double dz = mob.z - position_z;
         if (dx * dx + dy * dy + dz * dz > 48.0 * 48.0)
           continue;
-        views.push_back(View{mob.entity_id, mob.type->entity_type_id, mob.x, mob.y, mob.z, mob.yaw,
-                             mob.on_ground});
+        View view{mob.entity_id, mob.type->entity_type_id, mob.x, mob.y, mob.z, mob.yaw,
+                  mob.on_ground};
+        if (mob.is_villager()) {
+          view.villager = true;
+          view.villager_type = mob.villager.type;
+          view.villager_profession = mob.villager.profession;
+          view.villager_level = mob.villager.level;
+        }
+        views.push_back(view);
       }
     }
     std::unordered_set<int32_t> seen;
@@ -20441,6 +20719,13 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
                                      view.y, view.z, view.yaw, 0.0f);
         if (!spawn.empty())
           write(io, threshold, spawn);
+        if (view.villager) {
+          const std::vector<uint8_t> data = make_legacy_villager_data(
+              client_protocol, view.entity_id, view.villager_type, view.villager_profession,
+              view.villager_level);
+          if (!data.empty())
+            write(io, threshold, data);
+        }
       }
       const std::vector<uint8_t> sync = make_legacy_entity_position_sync(
           client_protocol, view.entity_id, view.x, view.y, view.z, view.yaw, 0.0f, view.on_ground);
@@ -20482,6 +20767,16 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
     if (!legacy_state.sneaking) {
       if (clicked_state.name == "minecraft:crafting_table") {
         open_legacy_crafting(clicked.x, clicked.y, clicked.z);
+        ack(sequence);
+        return;
+      }
+      if (clicked_state.name == "minecraft:smithing_table") {
+        open_legacy_smithing(clicked.x, clicked.y, clicked.z);
+        ack(sequence);
+        return;
+      }
+      if (clicked_state.name == "minecraft:stonecutter") {
+        open_legacy_stonecutter(clicked.x, clicked.y, clicked.z);
         ack(sequence);
         return;
       }
@@ -20820,6 +21115,9 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
       position_x = x;
       position_y = y;
       position_z = z;
+      legacy_state.translated_x = position_x;
+      legacy_state.translated_y = position_y;
+      legacy_state.translated_z = position_z;
       if (pkt_name == "move_player_pos_rot") {
         position_yaw = yaw;
         position_pitch = pitch;
@@ -20861,6 +21159,12 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
       legacy_state.sneaking = (flags & 0x20) != 0;
     } else if (pkt_name == "container_click") {
       handle_legacy_click(r);
+    } else if (pkt_name == "container_button_click") {
+      handle_legacy_button(r);
+    } else if (pkt_name == "select_trade") {
+      handle_legacy_select_trade(r);
+    } else if (pkt_name == "interact") {
+      handle_legacy_interact(r);
     } else if (pkt_name == "container_close") {
       uint32_t window_id = 0;
       if (!r.varint(&window_id))
@@ -20904,8 +21208,7 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
     if (legacy_state.open.container && settings.world)
       settings.world->mark_container_dirty(legacy_state.open.x, legacy_state.open.y,
                                            legacy_state.open.z);
-    if (legacy_state.crafting_table())
-      return_craft_grid(legacy_state);
+    return_legacy_menu_slots();
     legacy_state.menu_kind = PlayState::MenuKind::Player;
     legacy_state.open = PlayState::OpenWindow{};
   }

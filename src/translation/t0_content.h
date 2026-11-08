@@ -33,6 +33,10 @@ const world::BlockStateTable& block_states(int protocol);
 // t0_registries.generated.h. Both return -1 when the target release has no
 // entry with the canonical name.
 int32_t target_item_id(int protocol, int32_t canonical_item_id);
+// Reverse lookup for a serverbound HashedStack: a translated client names the
+// target release's item id, while the canonical menu compares it with its own.
+// -1 when the target id has no canonical source.
+int32_t canonical_item_id(int protocol, int32_t target_item_id);
 int32_t target_entity_type_id(int protocol, int32_t canonical_entity_type_id);
 
 // Writes an ItemStack with its item id and the four modelled data components

@@ -137,6 +137,22 @@ int32_t target_item_id(int protocol, int32_t canonical_item_id) {
   return canonical_item_id;
 }
 
+int32_t canonical_item_id(int protocol, int32_t target_item) {
+  if (target_item < 0)
+    return -1;
+  const int32_t* map = nullptr;
+  if (protocol == 775)
+    map = kCanonicalItemTo2612;
+  else if (protocol == 776)
+    map = kCanonicalItemTo262;
+  else
+    return target_item;
+  for (int32_t canonical = 0; canonical < kCanonicalItemCount; ++canonical)
+    if (map[canonical] == target_item)
+      return canonical;
+  return -1;
+}
+
 int32_t target_entity_type_id(int protocol, int32_t canonical_entity_type_id) {
   if (canonical_entity_type_id < 0 || canonical_entity_type_id >= kCanonicalEntityTypeCount)
     return -1;
