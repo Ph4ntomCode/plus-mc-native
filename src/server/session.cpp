@@ -19665,41 +19665,90 @@ std::vector<uint8_t> make_legacy_block_changed_ack(int protocol, int32_t sequenc
   return std::move(w).take();
 }
 
-// container_set_content, player window 0, in InventoryMenu order. The menu's
-// first nine slots are crafting result, the 2x2 grid and armour; the translated
-// connection has no crafting menu, so those stay empty and the 36 main/hotbar
-// slots plus the offhand mirror the canonical player inventory.
-std::vector<uint8_t> make_legacy_container_content(int protocol,
-                                                   const mc::world::Inventory& inventory,
-                                                   int32_t state_id) {
+// container_set_content for whichever window the translated connection has
+// open: the player menu (window 0) or a block menu it opened. `slots` is the
+// canonical menu order, projected to the target release's item and component
+// ids; the cursor is the translated carried stack.
+std::vector<uint8_t> make_legacy_menu_content(int protocol, int window_id, int32_t state_id,
+                                              const std::vector<mc::world::ItemStack>& slots,
+                                              const mc::world::ItemStack& cursor) {
   const int id = static_cast<int>(
       translated_clientbound_id(protocol, mc::protocol::State::Play, "container_set_content"));
   if (id < 0)
     return {};
   mc::net::Writer w;
   w.varint(static_cast<uint32_t>(id));
-  w.varint(0); // player inventory window
+  w.varint(static_cast<uint32_t>(window_id));
   w.varint(static_cast<uint32_t>(state_id));
-  w.varint(mc::world::kPlayerMenuSize);
-  for (int menu_slot = 0; menu_slot < mc::world::kPlayerMenuSize; ++menu_slot) {
-    mc::world::ItemStack stack;
-    if (menu_slot >= mc::world::kMenuArmorFirstSlot &&
-        menu_slot < mc::world::kMenuArmorFirstSlot + mc::world::kArmorSlots) {
-      // Menu armour is head, chest, legs, feet; Inventory is feet..head.
-      stack = inventory.get(mc::world::kHeadSlot - (menu_slot - mc::world::kMenuArmorFirstSlot));
-    } else if (menu_slot >= mc::world::kMenuMainFirstSlot &&
-               menu_slot < mc::world::kMenuHotbarFirstSlot) {
-      stack =
-          inventory.get(mc::world::kMainFirstSlot + (menu_slot - mc::world::kMenuMainFirstSlot));
-    } else if (menu_slot >= mc::world::kMenuHotbarFirstSlot &&
-               menu_slot < mc::world::kMenuOffhandSlot) {
-      stack = inventory.get(menu_slot - mc::world::kMenuHotbarFirstSlot);
-    } else if (menu_slot == mc::world::kMenuOffhandSlot) {
-      stack = inventory.get(mc::world::kOffhandSlot);
-    }
+  w.varint(static_cast<uint32_t>(slots.size()));
+  for (const mc::world::ItemStack& stack : slots)
     mc::translation::t0::write_item_stack(w, stack, protocol);
-  }
-  w.varint(0); // carried / cursor stack is empty
+  mc::translation::t0::write_item_stack(w, cursor, protocol);
+  return std::move(w).take();
+}
+
+std::vector<uint8_t> make_legacy_open_screen(int protocol, int window_id, int menu_id,
+                                             const std::string& title) {
+  const int id = static_cast<int>(
+      translated_clientbound_id(protocol, mc::protocol::State::Play, "open_screen"));
+  if (id < 0)
+    return {};
+  mc::net::Writer w;
+  w.varint(static_cast<uint32_t>(id));
+  w.varint(static_cast<uint32_t>(window_id));
+  w.varint(static_cast<uint32_t>(menu_id));
+  w.component_text(title);
+  return std::move(w).take();
+}
+
+std::vector<uint8_t> make_legacy_set_slot(int protocol, int window_id, int32_t state_id, int slot,
+                                          const mc::world::ItemStack& stack) {
+  const int id = static_cast<int>(
+      translated_clientbound_id(protocol, mc::protocol::State::Play, "container_set_slot"));
+  if (id < 0)
+    return {};
+  mc::net::Writer w;
+  w.varint(static_cast<uint32_t>(id));
+  w.varint(static_cast<uint32_t>(window_id));
+  w.varint(static_cast<uint32_t>(state_id));
+  w.u16(static_cast<uint16_t>(static_cast<int16_t>(slot)));
+  mc::translation::t0::write_item_stack(w, stack, protocol);
+  return std::move(w).take();
+}
+
+std::vector<uint8_t> make_legacy_cursor_item(int protocol, const mc::world::ItemStack& stack) {
+  const int id = static_cast<int>(
+      translated_clientbound_id(protocol, mc::protocol::State::Play, "set_cursor_item"));
+  if (id < 0)
+    return {};
+  mc::net::Writer w;
+  w.varint(static_cast<uint32_t>(id));
+  mc::translation::t0::write_item_stack(w, stack, protocol);
+  return std::move(w).take();
+}
+
+std::vector<uint8_t> make_legacy_container_close(int protocol, int window_id) {
+  const int id = static_cast<int>(
+      translated_clientbound_id(protocol, mc::protocol::State::Play, "container_close"));
+  if (id < 0)
+    return {};
+  mc::net::Writer w;
+  w.varint(static_cast<uint32_t>(id));
+  w.varint(static_cast<uint32_t>(window_id));
+  return std::move(w).take();
+}
+
+std::vector<uint8_t> make_legacy_container_data(int protocol, int window_id, int data_slot,
+                                                int value) {
+  const int id = static_cast<int>(
+      translated_clientbound_id(protocol, mc::protocol::State::Play, "container_set_data"));
+  if (id < 0)
+    return {};
+  mc::net::Writer w;
+  w.varint(static_cast<uint32_t>(id));
+  w.varint(static_cast<uint32_t>(window_id));
+  w.u16(static_cast<uint16_t>(static_cast<int16_t>(data_slot)));
+  w.u16(static_cast<uint16_t>(static_cast<int16_t>(value)));
   return std::move(w).take();
 }
 
@@ -19908,9 +19957,20 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
   double position_z = settings.spawn_z;
   float position_yaw = 0.0f;
   float position_pitch = 0.0f;
-  int held_slot = 0;
+  // The translated connection owns a PlayState for its inventory and windows.
+  // It is deliberately not registered in g_players: canonical broadcasts must
+  // never encode a 26.3 packet for this peer. The menu helpers below operate on
+  // this per-connection state, so a T0 player gets the same crafting and
+  // container semantics as a canonical one without touching the canonical
+  // tracker.
+  PlayState legacy_state;
+  legacy_state.io = &io;
+  legacy_state.threshold = threshold;
+  legacy_state.settings = &settings;
+  legacy_state.name = name;
+  auto& legacy_inventory = legacy_state.inventory;
+  int& held_slot = legacy_state.held_slot;
   uint32_t inventory_state = 1;
-  mc::world::Inventory legacy_inventory(mc::world::kPlayerInventorySize);
 
   // The translated connection owns a small starter inventory instead of the
   // canonical Player's inventory: the canonical session has no Player object for
@@ -19987,6 +20047,13 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
       glinting.raw_components.push_back(std::move(component));
       legacy_inventory.set(13, glinting);
     }
+    // A chest and a crafting table in the main inventory give the menu test a
+    // real block to place without adding a tenth hotbar stack (the hotbar is
+    // the nine starter stacks above).
+    if (mc::world::ItemStack chest = starter_stack("minecraft:chest"); !chest.empty())
+      legacy_inventory.set(14, chest);
+    if (mc::world::ItemStack table = starter_stack("minecraft:crafting_table"); !table.empty())
+      legacy_inventory.set(15, table);
     held_slot = 0;
   }
 
@@ -20028,9 +20095,189 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
   };
 
   auto send_inventory = [&]() -> bool {
-    const std::vector<uint8_t> payload = make_legacy_container_content(
-        client_protocol, legacy_inventory, static_cast<int32_t>(inventory_state));
+    const std::vector<mc::world::ItemStack> slots = current_menu_slots(legacy_state);
+    const std::vector<uint8_t> payload =
+        make_legacy_menu_content(client_protocol, current_window_id(legacy_state),
+                                 static_cast<int32_t>(inventory_state), slots, legacy_state.cursor);
     return payload.empty() || write(io, threshold, payload);
+  };
+
+  auto send_cursor = [&]() -> bool {
+    const std::vector<uint8_t> payload =
+        make_legacy_cursor_item(client_protocol, legacy_state.cursor);
+    return payload.empty() || write(io, threshold, payload);
+  };
+
+  auto send_slot_update = [&](int menu_slot) -> bool {
+    if (menu_slot < 0)
+      return true;
+    const std::vector<uint8_t> payload = make_legacy_set_slot(
+        client_protocol, current_window_id(legacy_state), static_cast<int32_t>(inventory_state),
+        menu_slot, menu_slot_value(legacy_state, menu_slot));
+    return payload.empty() || write(io, threshold, payload);
+  };
+
+  auto send_container_timers = [&]() -> bool {
+    if (!legacy_state.open.container)
+      return true;
+    auto send_data = [&](int data_slot, int value) -> bool {
+      const std::vector<uint8_t> payload = make_legacy_container_data(
+          client_protocol, current_window_id(legacy_state), data_slot, value);
+      return payload.empty() || write(io, threshold, payload);
+    };
+    if (legacy_state.open.container->is_cooking()) {
+      const mc::world::FurnaceState& f = legacy_state.open.container->furnace;
+      return send_data(mc::world::kFurnaceDataLitRemaining, f.lit_time_remaining) &&
+             send_data(mc::world::kFurnaceDataLitTotal, f.lit_total_time) &&
+             send_data(mc::world::kFurnaceDataCookingSpent, f.cooking_timer) &&
+             send_data(mc::world::kFurnaceDataCookingTotal, f.cooking_total_time);
+    }
+    if (legacy_state.open.container->is_brewing()) {
+      const mc::world::BrewingState& b = legacy_state.open.container->brewing;
+      return send_data(mc::world::kBrewingDataBrewTime, b.brew_time) &&
+             send_data(mc::world::kBrewingDataFuel, b.fuel);
+    }
+    return true;
+  };
+
+  auto close_legacy_menu = [&](bool notify_client) -> bool {
+    if (!legacy_state.block_menu())
+      return true;
+    const int closed_id = legacy_state.open.id;
+    if (legacy_state.open.container && settings.world)
+      settings.world->mark_container_dirty(legacy_state.open.x, legacy_state.open.y,
+                                           legacy_state.open.z);
+    // The crafting table's grid belongs to the menu, not the player: closing
+    // hands it back exactly as CraftingMenu.removed does. Storage containers
+    // keep their own slots in the block entity.
+    if (legacy_state.crafting_table())
+      return_craft_grid(legacy_state);
+    legacy_state.menu_kind = PlayState::MenuKind::Player;
+    legacy_state.open = PlayState::OpenWindow{};
+    if (!legacy_state.cursor.empty()) {
+      const int leftover = legacy_inventory.add(legacy_state.cursor, held_slot);
+      legacy_state.cursor.count = leftover;
+      if (leftover <= 0)
+        legacy_state.cursor.clear();
+    }
+    ++inventory_state;
+    bool ok = true;
+    if (notify_client) {
+      const std::vector<uint8_t> payload = make_legacy_container_close(client_protocol, closed_id);
+      if (!payload.empty() && !write(io, threshold, payload))
+        ok = false;
+    }
+    if (!send_inventory())
+      ok = false;
+    if (!send_cursor())
+      ok = false;
+    return ok;
+  };
+
+  auto open_legacy_window = [&](PlayState::MenuKind kind,
+                                const std::shared_ptr<mc::world::BlockContainer>& container, int x,
+                                int y, int z, int menu_id, const std::string& title) -> bool {
+    if (legacy_state.block_menu() && !close_legacy_menu(true))
+      return false;
+    legacy_state.menu_kind = kind;
+    legacy_state.open.container = container;
+    legacy_state.open.id = legacy_state.next_window_id;
+    legacy_state.next_window_id = legacy_state.next_window_id % 100 + 1;
+    legacy_state.open.x = x;
+    legacy_state.open.y = y;
+    legacy_state.open.z = z;
+    if (!container)
+      recompute_menu_result(legacy_state);
+    ++inventory_state;
+    const std::vector<uint8_t> open_payload =
+        make_legacy_open_screen(client_protocol, legacy_state.open.id, menu_id, title);
+    if (!open_payload.empty() && !write(io, threshold, open_payload))
+      return false;
+    if (!send_inventory())
+      return false;
+    if (!send_cursor())
+      return false;
+    return send_container_timers();
+  };
+
+  auto open_legacy_crafting = [&](int x, int y, int z) -> bool {
+    return open_legacy_window(PlayState::MenuKind::CraftingTable, nullptr, x, y, z,
+                              mc::world::kMenuCraftingTypeId, "Crafting");
+  };
+
+  auto open_legacy_container = [&](const std::shared_ptr<mc::world::BlockContainer>& container,
+                                   int x, int y, int z) -> bool {
+    return open_legacy_window(PlayState::MenuKind::Player, container, x, y, z, container->menu_id(),
+                              container->spec.title);
+  };
+
+  auto handle_legacy_click = [&](mc::net::Reader& r) {
+    uint32_t container_id = 0, state_id = 0, click_type = 0, changed_count = 0;
+    uint16_t raw_slot = 0;
+    uint8_t raw_button = 0;
+    if (!r.varint(&container_id) || !r.varint(&state_id) || !r.u16(&raw_slot) ||
+        !r.u8(&raw_button) || !r.varint(&click_type) || !r.varint(&changed_count))
+      return;
+    const int slot = static_cast<int>(static_cast<int16_t>(raw_slot));
+    const int button = static_cast<int>(static_cast<int8_t>(raw_button));
+    for (uint32_t i = 0; i < changed_count; ++i) {
+      uint16_t changed_slot = 0;
+      mc::world::ItemStack discard;
+      if (!r.u16(&changed_slot) || !read_hashed_stack(r, &discard))
+        return;
+    }
+    mc::world::ItemStack carried;
+    if (!read_hashed_stack(r, &carried))
+      return;
+    if (container_id != static_cast<uint32_t>(current_window_id(legacy_state)))
+      return;
+    // A click from an older revision, or with a cursor that disagrees with the
+    // server's, is corrected rather than applied to state the client never saw.
+    if (state_id != inventory_state || carried.item != legacy_state.cursor.item ||
+        carried.count != legacy_state.cursor.count) {
+      ++inventory_state;
+      send_inventory();
+      send_cursor();
+      return;
+    }
+    // Drags and pickup-all need per-slot drag state this slice does not keep;
+    // throws would need the translated ground-item path. Re-state the menu for
+    // those, and handle the four click modes the menu code fully models.
+    if (click_type > 3) {
+      ++inventory_state;
+      send_inventory();
+      send_cursor();
+      return;
+    }
+    std::vector<int> changed_slots;
+    bool full_resync = false;
+    apply_window_click(legacy_state, slot, button, static_cast<int>(click_type),
+                       settings.gamemode == 1, &changed_slots, &full_resync);
+    if (menu_has_result(legacy_state)) {
+      const int result_slot = menu_result_slot(legacy_state);
+      const bool touched =
+          full_resync || std::any_of(changed_slots.begin(), changed_slots.end(), [&](int s) {
+            return s != result_slot && is_craft_area_slot(legacy_state, s);
+          });
+      if (touched) {
+        recompute_menu_result(legacy_state);
+        if (std::find(changed_slots.begin(), changed_slots.end(), result_slot) ==
+            changed_slots.end())
+          changed_slots.push_back(result_slot);
+      }
+    }
+    if (legacy_state.open.container && settings.world)
+      settings.world->mark_container_dirty(legacy_state.open.x, legacy_state.open.y,
+                                           legacy_state.open.z);
+    if (full_resync) {
+      ++inventory_state;
+      send_inventory();
+    } else if (!changed_slots.empty()) {
+      ++inventory_state;
+      for (int menu_slot : changed_slots)
+        send_slot_update(menu_slot);
+    }
+    send_cursor();
   };
 
   auto broadcast_to_legacy = [&](auto&& make_packet) {
@@ -20226,6 +20473,25 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
       ack(sequence);
       return;
     }
+    const mc::world::BlockStateKey clicked_state =
+        world_block_at(settings, clicked.x, clicked.y, clicked.z);
+    // Right-clicking a menu block opens it; sneak-right-click still places
+    // against it, exactly like the canonical path. The menu block's own slots
+    // are the same on 26.1/26.2, so the canonical menu layouts can be reused
+    // with translated item stacks.
+    if (!legacy_state.sneaking) {
+      if (clicked_state.name == "minecraft:crafting_table") {
+        open_legacy_crafting(clicked.x, clicked.y, clicked.z);
+        ack(sequence);
+        return;
+      }
+      if (auto container =
+              settings.world->container_at(clicked.x, clicked.y, clicked.z, clicked_state)) {
+        open_legacy_container(container, clicked.x, clicked.y, clicked.z);
+        ack(sequence);
+        return;
+      }
+    }
     const mc::world::ItemStack held = legacy_inventory.get(held_slot);
     if (held.empty()) {
       ack(sequence);
@@ -20260,8 +20526,6 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
       ack(sequence);
       return;
     }
-    const mc::world::BlockStateKey clicked_state =
-        world_block_at(settings, clicked.x, clicked.y, clicked.z);
     const int px = block_is_replaceable(clicked_state) ? clicked.x : clicked.x + dx;
     const int py = block_is_replaceable(clicked_state) ? clicked.y : clicked.y + dy;
     const int pz = block_is_replaceable(clicked_state) ? clicked.z : clicked.z + dz;
@@ -20321,6 +20585,11 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
     invalidate_chunk_body(cx, cz);
     broadcast_block_update(bx, by, bz, air_state_id());
     broadcast_legacy_block_state(bx, by, bz, {"minecraft:air", ""});
+    if (legacy_state.block_menu() &&
+        ((legacy_state.open.container &&
+          legacy_state.open.container->part_index(mc::world::BlockPosKey{bx, by, bz}) >= 0) ||
+         (legacy_state.open.x == bx && legacy_state.open.y == by && legacy_state.open.z == bz)))
+      close_legacy_menu(true);
     ack(sequence);
     if (settings.gamemode != 1) {
       const std::string held_name(
@@ -20585,6 +20854,20 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
         continue;
       if (raw_slot < mc::world::kHotbarSlots)
         held_slot = raw_slot;
+    } else if (pkt_name == "player_input") {
+      uint8_t flags = 0;
+      if (!r.u8(&flags))
+        continue;
+      legacy_state.sneaking = (flags & 0x20) != 0;
+    } else if (pkt_name == "container_click") {
+      handle_legacy_click(r);
+    } else if (pkt_name == "container_close") {
+      uint32_t window_id = 0;
+      if (!r.varint(&window_id))
+        continue;
+      if (legacy_state.block_menu() &&
+          (window_id == static_cast<uint32_t>(legacy_state.open.id) || window_id == 0))
+        close_legacy_menu(false);
     } else if (pkt_name == "use_item_on") {
       uint32_t hand = 0;
       int64_t pos_raw = 0;
@@ -20614,6 +20897,17 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
       if (!r.varint(&teleport_id))
         continue;
     }
+  }
+  // The connection is going away: persist an open container and return the
+  // crafting grid without trying to write to the closed socket.
+  if (legacy_state.block_menu()) {
+    if (legacy_state.open.container && settings.world)
+      settings.world->mark_container_dirty(legacy_state.open.x, legacy_state.open.y,
+                                           legacy_state.open.z);
+    if (legacy_state.crafting_table())
+      return_craft_grid(legacy_state);
+    legacy_state.menu_kind = PlayState::MenuKind::Player;
+    legacy_state.open = PlayState::OpenWindow{};
   }
   {
     std::lock_guard<std::mutex> lock(g_legacy_peers_mutex);

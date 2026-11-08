@@ -59,6 +59,12 @@ PLAY_TAKE_ITEM = 0x7C
 PLAY_SET_CARRIED = 0x35
 PLAY_USE_ITEM_ON = 0x42
 PLAY_PLAYER_ACTION = 0x29
+PLAY_OPEN_SCREEN = 0x3B
+PLAY_CONTAINER_SET_SLOT = 0x14
+PLAY_SET_CURSOR_ITEM = 0x60
+SB_CONTAINER_CLICK = 0x12
+SB_CONTAINER_CLOSE = 0x13
+SB_PLAYER_INPUT = 0x2B
 
 # Target-release data component ids. Damage, enchantments and the opaque
 # enchantment_glint_override kept their 26.3 ids; potion_contents and trim moved
@@ -371,6 +377,224 @@ def decode_container(body: bytes):
     cursor, i = decode_item_stack(body, i)
     assert i == len(body), (i, len(body))
     return {"window": window, "state": state, "slots": slots, "cursor": cursor}
+
+
+def decode_open_screen(body: bytes):
+    window, i = rd_varint(body)
+    menu, i = rd_varint(body, i)
+    title, i = rd_nbt_component(body, i)
+    assert i == len(body), (i, len(body))
+    return window, menu, title
+
+
+def decode_set_slot(body: bytes):
+    window, i = rd_varint(body)
+    state, i = rd_varint(body, i)
+    slot = struct.unpack(">h", body[i:i + 2])[0]
+    i += 2
+    stack, i = decode_item_stack(body, i)
+    assert i == len(body), (i, len(body))
+    return window, state, slot, stack
+
+
+def send_menu_click(sock, threshold, window, state, slot, button, click_type):
+    body = (varint(window) + varint(state) + struct.pack(">h", slot) +
+            bytes([button & 0xFF]) + varint(click_type) + varint(0) + b"\x00")
+    send(sock, threshold, SB_CONTAINER_CLICK, body)
+
+
+def send_use_item_on(sock, threshold, x, y, z, face, sequence):
+    body = (varint(0) + struct.pack(">q", pack_block_pos(x, y, z)) + varint(face) +
+            struct.pack(">fff", 0.5, 0.5, 0.5) + b"\x00\x00" + varint(sequence))
+    send(sock, threshold, PLAY_USE_ITEM_ON, body)
+
+
+def read_menu_content(sock, threshold, window=None):
+    while True:
+        pid, body = read_packet(sock, threshold)
+        if pid == PLAY_CONTAINER_SET_CONTENT:
+            content = decode_container(body)
+            if window is None or content["window"] == window:
+                return content
+        elif pid == PLAY_DISCONNECT:
+            reason, _ = rd_nbt_component(body)
+            raise AssertionError(f"disconnected while waiting for menu content: {reason}")
+
+
+def read_open_menu(sock, threshold, menu_id):
+    window = None
+    while True:
+        pid, body = read_packet(sock, threshold)
+        if pid == PLAY_OPEN_SCREEN:
+            open_window, menu, title = decode_open_screen(body)
+            assert menu == menu_id, (menu, menu_id, title)
+            window = open_window
+        elif pid == PLAY_CONTAINER_SET_CONTENT and window is not None:
+            content = decode_container(body)
+            if content["window"] == window:
+                return window, content
+        elif pid == PLAY_DISCONNECT:
+            reason, _ = rd_nbt_component(body)
+            raise AssertionError(f"disconnected while opening menu {menu_id}: {reason}")
+
+
+def read_slots(sock, threshold, wanted):
+    got = {}
+    state = None
+    while not wanted.issubset(got):
+        pid, body = read_packet(sock, threshold)
+        if pid == PLAY_CONTAINER_SET_SLOT:
+            window, new_state, slot, stack = decode_set_slot(body)
+            assert window == 0, window
+            got[slot] = stack
+            state = new_state
+        elif pid == PLAY_CONTAINER_SET_CONTENT:
+            state = decode_container(body)["state"]
+        elif pid == PLAY_DISCONNECT:
+            reason, _ = rd_nbt_component(body)
+            raise AssertionError(f"disconnected while waiting for slots {sorted(wanted)}: {reason}")
+    return got, state
+
+
+def read_cursor(sock, threshold):
+    while True:
+        pid, body = read_packet(sock, threshold)
+        if pid == PLAY_SET_CURSOR_ITEM:
+            stack, i = decode_item_stack(body, 0)
+            assert i == len(body), (i, len(body))
+            # Every click ends with a cursor update, including clicks that do
+            # not move the cursor. Skip an empty one from the previous click
+            # and wait for the non-empty stack this take puts on it.
+            if stack is not None:
+                return stack
+        elif pid == PLAY_CONTAINER_SET_SLOT:
+            pass
+        elif pid == PLAY_CONTAINER_SET_CONTENT:
+            pass
+        elif pid == PLAY_DISCONNECT:
+            reason, _ = rd_nbt_component(body)
+            raise AssertionError(f"disconnected while waiting for cursor: {reason}")
+
+
+def place_and_sync(sock, threshold, x, y, z, face, sequence):
+    send_use_item_on(sock, threshold, x, y, z, face, sequence)
+    placed = None
+    content = None
+    while placed is None or content is None:
+        pid, body = read_packet(sock, threshold)
+        if pid == PLAY_BLOCK_UPDATE:
+            px, py, pz, state = decode_block_update(body)
+            if state != 0:
+                placed = (px, py, pz)
+        elif pid == PLAY_CONTAINER_SET_CONTENT:
+            content = decode_container(body)
+            assert content["window"] == 0, content["window"]
+        elif pid == PLAY_DISCONNECT:
+            reason, _ = rd_nbt_component(body)
+            raise AssertionError(f"disconnected while placing at {(x, y, z)}: {reason}")
+    return placed, content["state"]
+
+
+def run_menu_checks(sock, threshold, protocol, name, case):
+    """Open a chest and a crafting table, click, craft and close.
+
+    The translated inventory starts with a chest and a crafting table in the
+    main inventory (slots 14 and 15). The test swaps each into the hotbar with
+    the server's own SWAP click, places it, and then exercises the same window
+    packets a canonical client uses: open_screen, container_set_content,
+    container_set_slot and set_cursor_item, plus serverbound container_click
+    and container_close.
+    """
+    case_index = CASES.index(case)
+    # Keep the menu blocks away from the earlier placement test's column (x=8)
+    # and from every other case: the server is shared by all four clients.
+    menu_x = 24 + case_index * 8
+
+    # Force a fresh content packet instead of guessing the state id left by
+    # placement/pickup above. State 0 is always stale, so the server resyncs
+    # without applying the click.
+    send_menu_click(sock, threshold, 0, 0, 0, 0, 0)
+    inventory = read_menu_content(sock, threshold, 0)
+    assert len(inventory["slots"]) == 46, len(inventory["slots"])
+    state = inventory["state"]
+
+    # Move to a clear column and place a stone support.
+    send(sock, threshold, PLAY_MOVE_POS,
+         struct.pack(">ddd", menu_x + 0.5, 200.0, 8.5) + b"\x01")
+    send(sock, threshold, PLAY_SET_CARRIED, struct.pack(">h", 0))
+    support, state = place_and_sync(sock, threshold, menu_x, 199, 8, 1, 100)
+
+    # Main inventory slot 14 is the chest. SWAP moves it to hotbar 0.
+    send_menu_click(sock, threshold, 0, state, 14, 0, 2)
+    swapped, new_state = read_slots(sock, threshold, {14, 36})
+    assert swapped[36] is not None and swapped[36]["count"] == 1, swapped
+    state = new_state
+    send(sock, threshold, PLAY_SET_CARRIED, struct.pack(">h", 0))
+    chest_pos, state = place_and_sync(sock, threshold, support[0], support[1], support[2], 1, 101)
+
+    # Right-click the chest: generic_9x3 is menu 2, with 27 container slots plus
+    # the standard 36 player slots.
+    send_use_item_on(sock, threshold, chest_pos[0], chest_pos[1], chest_pos[2], 1, 102)
+    chest_window, chest = read_open_menu(sock, threshold, 2)
+    assert len(chest["slots"]) == 63, len(chest["slots"])
+    assert chest["window"] == chest_window and chest_window != 0
+    state = chest["state"]
+
+    # Menu 55 is hotbar 1 (the oak planks). Shift-click moves the whole stack
+    # into the chest's first slot and the server re-states the full menu.
+    send_menu_click(sock, threshold, chest_window, state, 55, 0, 1)
+    chest = read_menu_content(sock, threshold, chest_window)
+    assert chest["slots"][0] is not None and chest["slots"][0]["count"] == 64, chest["slots"][0]
+    state = chest["state"]
+
+    send(sock, threshold, SB_CONTAINER_CLOSE, varint(chest_window))
+    inventory = read_menu_content(sock, threshold, 0)
+    assert inventory["cursor"] is None
+    state = inventory["state"]
+
+    # Reopen the same chest: the stack is still there, so the block entity
+    # round-trips through the open/close path rather than only the first view.
+    send_use_item_on(sock, threshold, chest_pos[0], chest_pos[1], chest_pos[2], 1, 103)
+    chest_window, chest = read_open_menu(sock, threshold, 2)
+    assert chest["slots"][0] is not None and chest["slots"][0]["count"] == 64
+    send(sock, threshold, SB_CONTAINER_CLOSE, varint(chest_window))
+    inventory = read_menu_content(sock, threshold, 0)
+    state = inventory["state"]
+
+    # Main inventory slot 15 is the crafting table; swap it into hotbar 1.
+    send_menu_click(sock, threshold, 0, state, 15, 1, 2)
+    swapped, new_state = read_slots(sock, threshold, {15, 37})
+    assert swapped[37] is not None and swapped[37]["count"] == 1, swapped
+    state = new_state
+    send(sock, threshold, PLAY_SET_CARRIED, struct.pack(">h", 1))
+
+    # Place the table against the chest. Sneaking is what tells the server to
+    # place rather than open the chest; the following click opens the table.
+    send(sock, threshold, SB_PLAYER_INPUT, b"\x20")
+    table_pos, state = place_and_sync(sock, threshold, chest_pos[0], chest_pos[1], chest_pos[2], 1, 104)
+    send(sock, threshold, SB_PLAYER_INPUT, b"\x00")
+    send_use_item_on(sock, threshold, table_pos[0], table_pos[1], table_pos[2], 1, 105)
+    table_window, table = read_open_menu(sock, threshold, 12)
+    assert len(table["slots"]) == 46, len(table["slots"])
+    state = table["state"]
+
+    # CraftingMenu: result 0, grid 1..9, main 10..36, hotbar 37..45. Hotbar 8
+    # is the oak log. Shifting it into the grid derives four oak planks.
+    send_menu_click(sock, threshold, table_window, state, 45, 0, 1)
+    table = read_menu_content(sock, threshold, table_window)
+    assert table["slots"][1] is not None and table["slots"][1]["count"] == 64, table["slots"][1]
+    assert table["slots"][0] is not None and table["slots"][0]["count"] == 4, table["slots"][0]
+    state = table["state"]
+
+    # Taking the result consumes one log and puts four planks on the cursor.
+    send_menu_click(sock, threshold, table_window, state, 0, 0, 0)
+    cursor = read_cursor(sock, threshold)
+    assert cursor is not None and cursor["count"] == 4, cursor
+
+    send(sock, threshold, SB_CONTAINER_CLOSE, varint(table_window))
+    inventory = read_menu_content(sock, threshold, 0)
+    assert inventory["cursor"] is None, inventory["cursor"]
+    print(f"{protocol}/{case['pack']}: chest and crafting-table menus OK")
 
 
 def decode_block_update(body: bytes):
@@ -758,9 +982,10 @@ def run_client(port: int, protocol: int, case: dict):
             if pid == PLAY_DISCONNECT:
                 reason, _ = rd_nbt_component(body)
                 raise AssertionError(f"{protocol}: chat disconnected: {reason}")
+        run_menu_checks(sock, threshold, protocol, name, case)
         print(f"{protocol}/{case['pack']}: {registries} registries, {tags} tag bytes, "
               f"{len(chunks)} chunks, Join {join_bytes}B, inventory/place/break/pickup, "
-              f"chat {text!r}")
+              f"menus, chat {text!r}")
     finally:
         sock.close()
 

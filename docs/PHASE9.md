@@ -4,12 +4,13 @@
 774 play entry; T0 26.1–26.1.2/26.2 (775/776) login/configuration and
 translated play entry (canonical terrain with per-version block/biome/item/
 entity ids, movement, chat, inventory, block placement/breaking, item
-drops/pickup and nearby-mob pairing) are implemented. The four modelled item
+drops/pickup, nearby-mob pairing and player/crafting-table/container menus) are
+implemented. The four modelled item
 components — damage, enchantments, potion contents and armour trims — are
 projected too, potion display colours/names are preserved, and opaque components
-are forwarded with target type ids. T0 still lacks crafting/container clicks,
-player-vs-player tracking and full entity metadata; T1 is still at void-chunk
-entry.** This phase maps older
+are forwarded with target type ids. T0 still lacks smithing-table, stonecutter
+and merchant screens, player-vs-player tracking and full entity metadata; T1 is
+still at void-chunk entry.** This phase maps older
 clients onto the canonical 26.3 / protocol 777 simulation. The tier boundaries and
 packet/semantic work are defined in `docs/PLAN.md` §5.2 and
 `docs/VERSION-MATRIX.md`; this tracker records what each slice actually serves.
@@ -18,9 +19,9 @@ packet/semantic work are defined in `docs/PLAN.md` §5.2 and
 
 | Tier | Client range | Protocols | State in this tree |
 |---|---|---|---|
-| T0 | 26.1–26.3 | 775–777 | canonical 26.3 for 777; 26.1–26.1.2/26.2 login/configuration and translated entry (real terrain, own block/item/entity ids, translated damage/enchantment/trim/potion components, opaque components, inventory, placement/breaking, drops/pickup, nearby mobs, movement, chat) for 775/776 |
+| T0 | 26.1–26.3 | 775–777 | canonical 26.3 for 777; 26.1–26.1.2/26.2 login/configuration and translated entry (real terrain, own block/item/entity ids, translated damage/enchantment/trim/potion components, opaque components, inventory, menus, placement/breaking, drops/pickup, nearby mobs, movement, chat) for 775/776 |
 | T1 | 1.20.5–1.21.11 | 766–774 | status for all; 1.21.11 login/configuration, play entry, movement and chat (774) only |
-| T2–T9 | 1.20.4 and older | ≤765 | classified as unsupported |
+| T2–T9 | 1.20.4 and older | ≤765 | classified as unsupported for now |
 
 `src/translation/tier.h` is the single release table. It deliberately contains
 only release protocols: development snapshots use synthetic numbers
@@ -141,6 +142,18 @@ paired to the translated viewer by name-mapped entity type and receive position
 syncs; item entities use the target item-entity type id (71 in both releases,
 not canonical 72).
 
+The translated window layer reuses the canonical menu layouts and click rules,
+but writes every packet with the 775/776 ids and target item/component ids. A
+right-click on a crafting table or a container opens `open_screen` and the full
+`container_set_content`; the player inventory is window 0 and carries the 2x2
+crafting grid, the crafting table is menu 12 with its 3x3 grid, and a chest is
+`generic_9x3`. Pickup/place/merge/swap, shift-click, player-menu 2x2 crafting,
+crafting-table result derivation and container closes are handled. Furnace and
+brewing-stand data slots are sent with `container_set_data`. Container contents
+are marked dirty for persistence on every click and on close; the crafting
+grid and carried stack are returned to the player when a menu closes, matching
+vanilla's `CraftingMenu.removed`/`doCloseContainer` behaviour.
+
 `tests/t0_config_test.py` now exercises all four clients through inventory
 content (including damage, enchantment, trim, potion and opaque components), placement,
 the returned block update, breaking, the item-entity spawn and metadata,
@@ -170,7 +183,9 @@ real client.
 
 This slice does **not** claim full T0 survival. Still required for T0:
 
-1. **Menus:** crafting, container clicks and the remaining window packets.
+1. **Remaining menus:** smithing-table, stonecutter and merchant screens. The
+   player, crafting-table and storage-container menus (including window
+   packets and container clicks) are implemented.
 2. **Complete entity coverage:** player-vs-player tracking, mob metadata,
    animations and canonical/translated item visibility across both populations.
 3. **World side effects:** neighbour/redstone updates and plugin events for
