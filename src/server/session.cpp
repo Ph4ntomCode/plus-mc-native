@@ -2691,13 +2691,15 @@ const RegionTickConfig& region_tick_config() {
 // cannot share a region's stream.
 std::atomic<int64_t> g_region_tick_index{0};
 
-// The three stream salts: the random-tick pass, the precipitation sample and
-// the mob pass each seed from a different one, so two passes for one region and
-// one tick are two streams rather than one re-used.
+// The pass-specific stream salts: the random-tick pass, the precipitation
+// sample, the mob pass, the projectiles and the scheduled-tick (fire) drain each
+// seed from a different one, so two passes for one region and one tick are two
+// streams rather than one re-used.
 constexpr uint64_t kRandomTickSeedSalt = 0x2C1B3C6D57E0AA3DULL;
 constexpr uint64_t kPrecipitationSeedSalt = 0x8A5CD789635D2DFFULL;
 constexpr uint64_t kMobSeedSalt = 0x2545F4914F6CDD1DULL;
 constexpr uint64_t kProjectileSeedSalt = 0x9E3779B97F4A7C15ULL;
+constexpr uint64_t kBlockTickSeedSalt = 0xA0761D6478BD642FULL;
 
 // One lane's private scratch. The streams are re-seeded per region (so a lane
 // carries nothing between two regions that the region's own seed does not
@@ -2775,6 +2777,14 @@ mc::world::RandomTickRandom region_random_tick_source(RegionLaneScratch& scratch
 mc::world::WeatherRandom region_weather_source(RegionLaneScratch& scratch) {
   return mc::world::WeatherRandom{[&scratch](int bound) { return scratch.random.next_int(bound); },
                                   [&scratch]() { return scratch.random.next_float(); }};
+}
+
+// The scheduled-tick draws of one region: a fire's `nextInt`/`nextFloat` come
+// from the region's own stream, so which lane ran the region is not visible in
+// the fire's age, burn-out or spread.
+mc::world::FireRandom region_fire_source(RegionLaneScratch& scratch) {
+  return mc::world::FireRandom{[&scratch](int bound) { return scratch.random.next_int(bound); },
+                               [&scratch]() { return scratch.random.next_float(); }};
 }
 
 // The draws the launch velocity and the award-time merge group come from
@@ -8352,8 +8362,10 @@ mc::world::BlockTickQueue g_block_ticks;
 std::mutex g_fluid_ticks_mutex;
 mc::world::FluidTickQueue g_fluid_ticks;
 
-// The draws a fire tick takes. Thread-local, like the orb RNG: the tick thread
-// owns the simulation.
+// The draws a fire tick takes in the serial arm, and the first delay a placement
+// draws before a fire ever reaches the drain. Thread-local, like the orb RNG:
+// the tick thread owns the simulation. The region arm hands `fire_tick` the
+// owning region's own stream instead, so a lane cannot choose a fire's numbers.
 std::mt19937& fire_rng() {
   static thread_local std::mt19937 rng{std::random_device{}()};
   return rng;
@@ -8525,10 +8537,11 @@ void run_gate_tick(mc::world::FireLevel& level, int x, int y, int z) {
 
 void run_block_tick_position(mc::world::FireLevel& level,
                              const mc::world::RandomTickLevel& tick_level, int difficulty,
+                             const mc::world::FireRandom& fire_random,
                              const mc::world::BlockTickPos& pos) {
   const mc::world::BlockStateKey state = level.get_block(pos.x, pos.y, pos.z);
   if (mc::world::fire_is_fire(state))
-    mc::world::fire_tick(level, fire_random_source(), difficulty, pos.x, pos.y, pos.z);
+    mc::world::fire_tick(level, fire_random, difficulty, pos.x, pos.y, pos.z);
   else if (mc::world::leaves_is_leaves(state.name))
     mc::world::leaves_scheduled_tick(tick_level, state, pos.x, pos.y, pos.z);
   else if (state.name.find("repeater") != std::string::npos ||
@@ -8536,8 +8549,8 @@ void run_block_tick_position(mc::world::FireLevel& level,
     run_gate_tick(level, pos.x, pos.y, pos.z);
 }
 
-void tick_block_ticks(int64_t delta_ticks,
-                      const std::shared_ptr<mc::world::WorldInterface>& world) {
+void tick_block_ticks(int64_t delta_ticks, const std::shared_ptr<mc::world::WorldInterface>& world,
+                      int64_t tick_base) {
   if (!world)
     return;
   constexpr int64_t kMaxCatchUpTicks = 20; // one second, like the orb clock
@@ -8558,10 +8571,12 @@ void tick_block_ticks(int64_t delta_ticks,
     if (!config.enabled) {
       mc::world::FireLevel level = fire_level_for(world);
       mc::world::RandomTickLevel tick_level = random_tick_level_for(world);
+      const mc::world::FireRandom fire_random = fire_random_source();
       for (const mc::world::BlockTickPos& pos : due)
-        run_block_tick_position(level, tick_level, difficulty, pos);
+        run_block_tick_position(level, tick_level, difficulty, fire_random, pos);
       continue;
     }
+    const int64_t tick = tick_base + i;
     // Region-parallel. The queue hands its entries back in hash order, so they
     // are sorted into the canonical one first: the owning region, then the
     // position. That is what makes the dispatch order a property of the world
@@ -8593,7 +8608,7 @@ void tick_block_ticks(int64_t delta_ticks,
       regions.push_back(region);
       ranges[region] = std::make_pair(p, p + 1);
     }
-    region_tick_state().scheduler.run(regions, [&](mc::sim::RegionPos region, unsigned /*lane*/) {
+    region_tick_state().scheduler.run(regions, [&](mc::sim::RegionPos region, unsigned lane) {
       const auto range = ranges.find(region);
       if (range == ranges.end())
         return;
@@ -8602,8 +8617,13 @@ void tick_block_ticks(int64_t delta_ticks,
       // fires at once without sharing one.
       mc::world::FireLevel level = fire_level_for(world);
       mc::world::RandomTickLevel tick_level = random_tick_level_for(world);
+      // The fire's draws are the region's, not the lane's: one stream per
+      // (region, tick), reseeded before the region's slice runs.
+      RegionLaneScratch& scratch = region_tick_state().scratch[lane];
+      scratch.random.seed(mc::sim::region_tick_seed(kBlockTickSeedSalt, region, tick));
+      const mc::world::FireRandom fire_random = region_fire_source(scratch);
       for (size_t p = range->second.first; p < range->second.second; ++p)
-        run_block_tick_position(level, tick_level, difficulty, due[p]);
+        run_block_tick_position(level, tick_level, difficulty, fire_random, due[p]);
     });
   }
 }
@@ -22957,7 +22977,7 @@ void tick_world(int64_t delta_ticks) {
   // Then the scheduled block ticks (fire's own clock, and a leaf's distance
   // update). It guards its own null world, so it runs before the `if (!world)`
   // below.
-  tick_block_ticks(delta_ticks, world);
+  tick_block_ticks(delta_ticks, world, tick_base);
   // Fluids are LevelTicks entries too, but carry their fluid type separately
   // from the block tick queue. They run before random ticks so crops and leaves
   // observe the same world state as a vanilla ServerLevel tick.

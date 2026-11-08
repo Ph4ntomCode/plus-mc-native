@@ -78,17 +78,17 @@
 //     machine's timing, not of the engine.
 //
 //   * *The fire's draw values are a region's own stream, not the lane's.* The
-//     session's region arm hands `fire_tick` a `FireRandom` over the lane's
-//     `thread_local std::mt19937` (`fire_random_source`, session.cpp), so on a
-//     running server one region draws different numbers on different lanes —
-//     unlike the random-tick pass, the precipitation sample and the mob pass,
-//     which all seed from `region_tick_seed`. That is a real gap between the
-//     scheduler's stated contract ("a region's own sequence does not depend on
-//     the lane count") and the block-tick arm. This tool records the draws from a
-//     stream seeded `region_tick_seed(seed, region, tick)`, the pattern those
-//     three passes use, so the trace is reproducible and the lane A/B compares
-//     one simulation rather than two — the same bargain `block_tick` makes for
-//     the serial arm's values.
+//     session's region arm reseeds the lane's stream from `region_tick_seed`
+//     before each region's block-tick slice and hands `fire_tick` a `FireRandom`
+//     over it (session.cpp), matching the random-tick, precipitation, mob and
+//     projectile passes, so a region's fire draws do not depend on the lane
+//     count. This tool records the draws from a stream seeded
+//     `region_tick_seed(seed ^ kFireSeedSalt, region, tick)`, the same shape, so
+//     the trace is reproducible and the lane A/B compares one simulation rather
+//     than two — the same bargain `block_tick` makes for the serial arm's
+//     values. The session's serial arm and its placement path
+//     (`schedule_new_fire`) keep the thread-local source; neither is part of
+//     this fixture's lane A/B.
 //
 // Two things are deliberately not modelled, and the session's adapters do both:
 // the client broadcast and the redstone fan-out a write raises (neither touches

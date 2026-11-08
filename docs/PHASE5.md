@@ -2252,13 +2252,14 @@ has to wait for the rest of the world to finish.
   so spreads land in the neighbouring region's chunk while that region has its
   own fire to run) is recorded at a single lane and its parallel-arm difference
   is printed instead of pinned — it is the residue above, and the count belongs
-  to the machine's timing, not to the engine. The same file records where the
-  serial arm's draw bargain does not hold: `fire_random_source` hands a fire the
-  lane's `thread_local` RNG rather than a region stream, so the fire's draws in
-  this arm are lane-dependent where the random-tick, precipitation and mob passes
-  all seed from `region_tick_seed`; the fixture draws them from
-  `region_tick_seed(region, tick)` and says so in its header and meta, which is
-  what keeps the A/B a comparison of one simulation rather than of two. The red
+  to the machine's timing, not to the engine. The fire's draws belong to the
+  region now, not the lane: the drain reseeds the
+  lane's stream from `region_tick_seed(kBlockTickSeedSalt, region, tick)` before
+  each region's slice, so a fire's age, burn-out and spread are the same at one
+  lane and at eight. The serial arm keeps `fire_random_source`'s `thread_local`
+  source, and a placement's first delay (`schedule_new_fire`, from a session
+  thread) still comes from it — a placement-time draw, not a tick one, so the
+  lane property the fixture pins is untouched. The red
   checks: `RegionGrid::region_of` truncating instead of flooring fails the pin
   (595 checks) *and* `region-scheduler`; dropping the region from the canonical
   sort fails it in both copies of the partition; a region dispatching its own
@@ -2268,9 +2269,10 @@ has to wait for the rest of the world to finish.
   never drew the same numbers twice, and a lane pool would have made a region's
   draws depend on *which* lane happened to run it. Each region's streams now
   seed from `splitmix64(region, tick)` (`region_tick_seed`), so a region's random
-  ticks, precipitation samples, mob AI and projectiles' critical/`startFalling`
-  draws are a function of the region and the tick alone — reproducible across
-  runs, in a way the serial tick never was.
+  ticks, precipitation samples, mob AI, projectiles' critical/`startFalling`
+  draws and a scheduled fire's age/burn-out/spread draws are a function of the
+  region and the tick alone — reproducible across runs, in a way the serial tick
+  never was.
 * **Mob ownership is a cluster, not a square.** A mob's in-tick reads of another
   mob are `BreedGoal`'s stored partner, `FollowParentGoal`'s stored parent, and
   `BreedGoal.canUse`'s eight-block scan for a mate — that last one the only read
