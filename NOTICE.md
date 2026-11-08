@@ -16,6 +16,9 @@ Conventions adopted in this project (same approach as PumpkinMC's `assets/NOTICE
 
 - Extracted data lives under `data/vanilla/` and is **gitignored** — it is never committed to
   this repository.
+- The client asset tree prepared by `tools/vanilla_assets.py` (models, textures, sounds, fonts,
+  shaders, language files) is read from the player's own installed client jar and asset store
+  and also stays under `data/vanilla/`; it is never committed or shipped by this repository.
 - If +MC ever *ships* extracted vanilla data in a release artifact, it ships with this
   NOTICE file plus per-data attribution, and only to the extent Mojang's terms permit.
 - Engine code loads data files at runtime; nothing from Mojang's artifacts is copied into

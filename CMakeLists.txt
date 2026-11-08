@@ -1347,16 +1347,24 @@ if(BUILD_TESTING)
       COMMAND ${Python3_EXECUTABLE}
               ${CMAKE_CURRENT_SOURCE_DIR}/tests/column_digest_test.py)
     set_tests_properties(column-digest-compare PROPERTIES LABELS "static")
-    # The debug preview's block textures come from a Java client jar, not from
-    # the server. This gate resolves every block state through the jar's
+    # The debug preview's block textures come from Java client assets, not from
+    # the server. This gate resolves every block state through the source's
     # blockstates/models and compares the preview's sampled texels with the
-    # source PNGs. Mojang's client jar is gitignored; a machine without one
-    # skips (77) instead of pretending to have measured it.
+    # source PNGs. The default source is the newest prepared tree (or a client
+    # jar); the 26.2 variant scores that tree's own block-state subset. Mojang's
+    # data is gitignored, so a machine without it skips (77).
     add_test(NAME block-texture-parity
       COMMAND ${Python3_EXECUTABLE}
               ${CMAKE_CURRENT_SOURCE_DIR}/tests/block_texture_parity_test.py
-              --repo ${CMAKE_CURRENT_SOURCE_DIR})
+              --repo "${CMAKE_CURRENT_SOURCE_DIR}")
     set_tests_properties(block-texture-parity PROPERTIES
+                         LABELS "static" SKIP_RETURN_CODE 77)
+    add_test(NAME block-texture-parity-26.2
+      COMMAND ${Python3_EXECUTABLE}
+              ${CMAKE_CURRENT_SOURCE_DIR}/tests/block_texture_parity_test.py
+              --repo "${CMAKE_CURRENT_SOURCE_DIR}"
+              --assets "${CMAKE_CURRENT_SOURCE_DIR}/data/vanilla/26.2/assets")
+    set_tests_properties(block-texture-parity-26.2 PROPERTIES
                          LABELS "static" SKIP_RETURN_CODE 77)
     # Real model boxes: a bottom slab and bottom stair must let a ray through
     # their empty half instead of behaving like a full cube.
@@ -1366,13 +1374,33 @@ if(BUILD_TESTING)
     set_tests_properties(block-geometry PROPERTIES
                          LABELS "static" SKIP_RETURN_CODE 77)
     # Item-model coverage, flat item texel parity, block item icons and the
-    # inventory sheet. Like block-texture-parity, the Mojang jar is local and
-    # gitignored, so a machine without one skips rather than scoring itself.
+    # inventory sheet. Each source is scored over its own item definitions, so
+    # the 26.2 variant does not count 26.3-only items as missing. Mojang's data
+    # is gitignored, so a machine without it skips rather than scoring itself.
     add_test(NAME item-texture-parity
       COMMAND ${Python3_EXECUTABLE}
               ${CMAKE_CURRENT_SOURCE_DIR}/tests/item_texture_parity_test.py)
     set_tests_properties(item-texture-parity PROPERTIES
                          LABELS "static" SKIP_RETURN_CODE 77)
+    add_test(NAME item-texture-parity-26.2
+      COMMAND ${Python3_EXECUTABLE}
+              ${CMAKE_CURRENT_SOURCE_DIR}/tests/item_texture_parity_test.py
+              --assets "${CMAKE_CURRENT_SOURCE_DIR}/data/vanilla/26.2/assets")
+    set_tests_properties(item-texture-parity-26.2 PROPERTIES
+                         LABELS "static" SKIP_RETURN_CODE 77)
+    # The local-only prepare step: extract the client jar's asset tree and the
+    # matching game asset store (sounds included) into data/vanilla/<version>/
+    # assets. The test uses a synthetic jar/index and needs no Mojang files.
+    add_test(NAME vanilla-assets
+      COMMAND ${Python3_EXECUTABLE}
+              ${CMAKE_CURRENT_SOURCE_DIR}/tests/vanilla_assets_test.py)
+    set_tests_properties(vanilla-assets PROPERTIES LABELS "static")
+    # The read side of the same tree: block models and PNGs resolve from a
+    # prepared assets directory without reopening the client jar.
+    add_test(NAME texture-source
+      COMMAND ${Python3_EXECUTABLE}
+              ${CMAKE_CURRENT_SOURCE_DIR}/tests/texture_source_test.py)
+    set_tests_properties(texture-source PROPERTIES LABELS "static")
     # The preview's HUD and inventory sheet follow the server's player-menu
     # content/update packets, not a local sample dictionary.
     add_test(NAME live-inventory

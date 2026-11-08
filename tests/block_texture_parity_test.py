@@ -3,12 +3,13 @@
 """Pixel parity for the block textures used by the debug preview.
 
 This is deliberately *not* a test of the +MC server: the server never renders a
-texture. It measures the preview's texture path against the Java Edition client
-jar it claims to draw, one texel at a time.
+texture. It measures the preview's texture path against the Java Edition assets
+it claims to draw, one texel at a time.
 
 Inputs are Mojang data and are never committed. The test exits 77 (CTest's
-"skip") when no ``client-*.jar`` is in the ignored vanilla cache; set
-``PLUSMC_CLIENT_JAR`` to use a specific jar. When the jar is present it:
+"skip") when neither prepared assets nor a ``client-*.jar`` is available; set
+``PLUSMC_ASSETS`` for an extracted tree or ``PLUSMC_CLIENT_JAR`` for a jar.
+When a source is present it:
 
 * resolves every state in ``src/world/block_states.h`` through blockstate JSON,
   model parents, multipart conditions, model textures and PNGs;
@@ -18,7 +19,7 @@ Inputs are Mojang data and are never committed. The test exits 77 (CTest's
 * fails below 90% state resolution or below 90% matching pixels.
 
 Usage:
-    block_texture_parity_test.py [--repo PATH] [--jar PATH] [--min 0.90]
+    block_texture_parity_test.py [--repo PATH] [--assets PATH] [--min 0.90]
 """
 
 from __future__ import annotations
@@ -34,13 +35,15 @@ from PIL import Image
 TOOLS = Path(__file__).resolve().parent.parent / "tools"
 sys.path.insert(0, str(TOOLS))
 
-from block_textures import FACES, BlockTextures, find_client_jar  # noqa: E402
+from block_textures import FACES, BlockTextures, find_texture_source  # noqa: E402
 
 
-def state_rows(repo: Path) -> list[str]:
+def state_rows(repo: Path, textures: BlockTextures | None = None) -> list[str]:
     text = (repo / "src/world/block_states.h").read_text()
     rows = []
     for name, props, _sid in re.findall(r'\{"([^"]+)", "([^"]*)", (\d+)\}', text):
+        if textures is not None and not textures.has_blockstate(name):
+            continue
         rows.append(f"{name}[{props}]" if props else name)
     return rows
 
@@ -62,18 +65,19 @@ def source_pixels(layers, size: int):
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--repo", type=Path, default=Path(__file__).resolve().parent.parent)
-    parser.add_argument("--jar", type=Path)
+    parser.add_argument("--assets", "--jar", dest="source", type=Path,
+                        help="prepared asset tree or client jar")
     parser.add_argument("--min", type=float, default=0.90)
     args = parser.parse_args()
 
-    jar = args.jar or find_client_jar(args.repo)
-    if jar is None or not jar.is_file():
-        print("skip: no Java client jar; set PLUSMC_CLIENT_JAR or put "
-              "client-*.jar under data/vanilla/_cache/")
+    source = args.source or find_texture_source(args.repo)
+    if source is None or not source.exists():
+        print("skip: no client assets; run tools/vanilla_assets.py, set "
+              "PLUSMC_ASSETS, or put client-*.jar under data/vanilla/_cache/")
         return 77
 
-    textures = BlockTextures(jar)
-    states = state_rows(args.repo)
+    textures = BlockTextures(source)
+    states = state_rows(args.repo, textures)
     if not states:
         raise AssertionError(f"no block states parsed from {args.repo}")
 
@@ -134,7 +138,7 @@ def main() -> int:
 
     resolution = resolved / len(states)
     pixel_score = matched / compared if compared else 0.0
-    print(f"client jar: {jar}")
+    print(f"client assets: {source}")
     print(f"block states: {len(states)}; resolved: {resolved} ({resolution:.4%}); "
           f"unresolved: {len(unresolved)}")
     print(f"source pixels compared: {compared}; matched: {matched} ({pixel_score:.4%})")

@@ -27,7 +27,7 @@ TOOLS = REPO / "tools"
 sys.path.insert(0, str(TOOLS))
 sys.path.insert(0, str(REPO / "tests"))
 
-from block_textures import find_client_jar  # noqa: E402
+from block_textures import find_texture_source  # noqa: E402
 from player_session import (  # noqa: E402
     SAMPLE_COUNTS, SAMPLE_DISPLAY_NAMES, SAMPLE_ITEMS, pixels_differing,
 )
@@ -294,9 +294,9 @@ def main() -> int:
     if not binary.is_file():
         print(f"FAIL: missing server binary {binary}", file=sys.stderr)
         return 1
-    jar = find_client_jar(REPO)
-    if jar is None:
-        print("SKIP: no Java client jar (set PLUSMC_CLIENT_JAR or cache one)")
+    source = find_texture_source(REPO)
+    if source is None:
+        print("SKIP: no client assets (run tools/vanilla_assets.py or set PLUSMC_ASSETS)")
         return 77
     if args.negative_place_back:
         return run_negative_place_back(binary, args.keep)

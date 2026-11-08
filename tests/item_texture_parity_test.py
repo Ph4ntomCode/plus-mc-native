@@ -13,6 +13,7 @@ comparison with a running Java client.
 
 from __future__ import annotations
 
+import argparse
 import sys
 from pathlib import Path
 
@@ -21,8 +22,8 @@ from PIL import Image
 TOOLS = Path(__file__).resolve().parent.parent / "tools"
 sys.path.insert(0, str(TOOLS))
 
-from block_textures import BlockTextures, find_client_jar  # noqa: E402
-from item_textures import ItemTextures, item_table  # noqa: E402
+from block_textures import BlockTextures, find_texture_source  # noqa: E402
+from item_textures import ItemTextures  # noqa: E402
 
 
 def pixels(image: Image.Image):
@@ -43,15 +44,19 @@ def flat_expected(items: ItemTextures, name: str, size: int = 16):
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--assets", "--jar", dest="source", type=Path,
+                        help="prepared asset tree or client jar")
+    args = parser.parse_args()
     repo = Path(__file__).resolve().parent.parent
-    jar = find_client_jar(repo)
-    if jar is None:
-        print("skip: no Java client jar for item textures")
+    source = args.source or find_texture_source(repo)
+    if source is None or not source.exists():
+        print("skip: no client assets for item textures")
         return 77
-    blocks = BlockTextures(jar)
+    blocks = BlockTextures(source)
     items = ItemTextures(blocks)
-    names = [name for name, _ in item_table(repo)]
-    assert names, "the generated item registry is empty"
+    names = sorted(f"minecraft:{name}" for name in blocks.definitions("items"))
+    assert names, "the client assets carry no item definitions"
 
     models = 0
     special_icons = 0
@@ -136,6 +141,7 @@ def main() -> int:
     model_score = models / len(names)
     pixel_score = matched / compared if compared else 0.0
     block_score = block_matched / block_compared if block_compared else 0.0
+    print(f"client assets: {source}")
     print(f"items: {len(names)}; models resolved: {models} ({model_score:.4%}); "
           f"missing: {len(missing)}")
     print(f"special item icons: {special_icons}; flat item icons: {flat_items}; "
@@ -145,7 +151,8 @@ def main() -> int:
           f"inventory sheet: {sheet.width}x{sheet.height}, {sheet_pixels} opaque pixels")
     if missing:
         print("first missing items:", ", ".join(missing[:10]))
-    assert missing == ["minecraft:air"], f"unexpected missing items: {missing[:10]}"
+    expected_missing = ["minecraft:air"] if "minecraft:air" in names else []
+    assert missing == expected_missing, f"unexpected missing items: {missing[:10]}"
     if model_score < 0.90:
         raise AssertionError(f"item model coverage {model_score:.2%} is below 90%")
     if pixel_score < 0.90:

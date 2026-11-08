@@ -596,6 +596,33 @@ Extracts `version.json` and the full `data/minecraft/**` datapack tree into
 `version.json` from the newest extract to advertise its version/protocol.
 
 
+## Prepare client assets (optional)
+
+The server sends block states, not textures. For the debug preview and the
+future companion client, `tools/vanilla_assets.py` prepares the client asset
+tree from the player's own Java Edition copy, the way Horizon builds its
+resources from the user's game: no Mojang files are downloaded, bundled, or
+committed.
+
+```bash
+python3 tools/vanilla_assets.py \
+  --minecraft-dir "$HOME/Library/Application Support/minecraft"
+```
+
+It combines `assets/**` from the matching client jar with the game's
+`assets/indexes/<id>.json` and `assets/objects` store (where sounds live), and
+writes `data/vanilla/<version>/assets/` (gitignored). On Dawn Launcher the
+shared game store is `~/.dawn/cache/minecraft` (the adjacent `~/.dawn/assets`
+folder is launcher cosmetics, not the Minecraft asset store), so pass that
+cache path as `--minecraft-dir`. If index 34 is absent, launch the 26.3 client
+once; without it the extractor writes every jar asset and reports the
+store-only assets as missing. Use `--client-jar`, `--assets-dir`, `--index` and
+`--strict` to point at a specific copy or require a complete one. The debug
+preview reads this tree directly (`PLUSMC_ASSETS` overrides it); if no tree is
+present it falls back to a cached client jar. When the 26.2 tree is also
+prepared, `block-texture-parity-26.2` and `item-texture-parity-26.2` score it
+alongside the default 26.3 checks.
+
 ## License
 
 - **Core** (engine + tools): GNU GPL v3 — see [`LICENSE`](LICENSE).

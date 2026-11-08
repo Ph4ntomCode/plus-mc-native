@@ -16,7 +16,7 @@ from pathlib import Path
 TOOLS = Path(__file__).resolve().parent.parent / "tools"
 sys.path.insert(0, str(TOOLS))
 
-from block_textures import BlockTextures, find_client_jar  # noqa: E402
+from block_textures import BlockTextures, find_texture_source  # noqa: E402
 
 STONE = "minecraft:stone"
 BOTTOM_SLAB = "minecraft:oak_slab[type=bottom,waterlogged=false]"
@@ -27,11 +27,11 @@ LOG_X = "minecraft:oak_log[axis=x]"
 
 def main() -> int:
     repo = Path(__file__).resolve().parent.parent
-    jar = find_client_jar(repo)
-    if jar is None:
-        print("skip: no Java client jar for block geometry")
+    source = find_texture_source(repo)
+    if source is None:
+        print("skip: no client assets for block geometry")
         return 77
-    blocks = BlockTextures(jar)
+    blocks = BlockTextures(source)
 
     stone = blocks.appearance(STONE)
     assert len(stone.parts) == 1

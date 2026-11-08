@@ -16,10 +16,11 @@ profile UUID is printed for reference only.
 
 First-person frames are ray-cast from the client's own received chunk data, so
 they show the same world the client's mesher would: one ray per pixel, DDA
-through the block grid, face-shaded, with distance fog. When a Java client jar
-is available (``PLUSMC_CLIENT_JAR`` or ``data/vanilla/_cache/client-*.jar``),
-block faces are sampled from its real block models and PNG textures; otherwise
-the old flat-colour fallback is used.
+through the block grid, face-shaded, with distance fog. When prepared client assets are available
+(``PLUSMC_ASSETS`` or ``data/vanilla/<version>/assets``), block faces are
+sampled from the real block models and PNG textures; a cached client jar
+(``PLUSMC_CLIENT_JAR`` or ``data/vanilla/_cache/client-*.jar``) is the
+fallback, and only when neither exists is the old flat-colour fallback used.
 
 Usage:
     player_session.py /path/to/plusmc out_dir [player-name]
@@ -46,7 +47,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import join_test as JT  # noqa: E402
 import nbt_component as NBT  # noqa: E402
 import chunk_decode as CD  # noqa: E402
-from block_textures import BlockTextures, find_client_jar  # noqa: E402
+from block_textures import BlockTextures, find_texture_source  # noqa: E402
 from item_textures import ItemTextures, item_table  # noqa: E402
 
 from PIL import Image  # noqa: E402
@@ -1057,15 +1058,15 @@ def main() -> int:
         SKY_TOP, SKY_BOTTOM = (74, 22, 16), (34, 8, 6)
     elif dimension == "end":
         SKY_TOP, SKY_BOTTOM = (18, 12, 30), (54, 42, 72)
-    jar = find_client_jar(REPO)
-    if jar is not None:
-        TEXTURES = BlockTextures(jar)
+    source = find_texture_source(REPO)
+    if source is not None:
+        TEXTURES = BlockTextures(source)
         ITEM_TEXTURES = ItemTextures(TEXTURES)
-        print(f"textures: {jar.name} ({len(TEXTURES.corpus('block'))} block PNGs, "
+        print(f"textures: {source} ({len(TEXTURES.corpus('block'))} block PNGs, "
               f"{len(TEXTURES.corpus('item'))} item PNGs)")
     else:
-        print("textures: no client jar; using flat-colour fallback "
-              "(set PLUSMC_CLIENT_JAR or put client-*.jar in data/vanilla/_cache)")
+        print("textures: no client assets; using flat-colour fallback "
+              "(run tools/vanilla_assets.py or set PLUSMC_ASSETS)")
     print(f"player_session: {name} joining seed {SEED} in the {dimension} on a loopback "
           f"instance (view distance {VIEW_DISTANCE})")
     proc, port, spawn, log = start_server(binary, log_path, dimension)
