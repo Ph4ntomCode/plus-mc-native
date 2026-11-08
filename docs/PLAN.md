@@ -302,7 +302,7 @@ customization, query/RCON later, and player-info/skin pipelines. Bedrock is an e
 │  Network layer          Simulation core          Persistence         │
 │  ┌──────────────────┐   ┌──────────────────┐   ┌──────────────────┐  │
 │  │ codecs/translation│   │ world (regions)  │   │ Anvil save       │  │
-│  │ (T0..T9 tiers)    │   │ chunks/sections  │   │ async I/O        │  │
+│  │ (T0..T9 tiers)    │  │ chunks/sections  │   │ async I/O        │  │
 │  │ auth/encryption   │   │ tick scheduler  │   │ autosave/backup  │  │
 │  │ status/ping       │   │ entities (ECS)  │   └──────────────────┘  │
 │  │ proxy forwarding  │   │ blocks/redstone │   Registry & data      │
