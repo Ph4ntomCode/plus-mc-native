@@ -5282,19 +5282,6 @@ void decorate_generated_chunk(const WgOverworldGenerator& generator, Chunk& chun
         stats->applied += 1;
         stats->applied_by_kind[static_cast<uint32_t>(configured->kind)] += 1;
       }
-      for (const Pos& p : positions) {
-        if (!in_chunk(chunk, p.x, p.z)) {
-          if (stats != nullptr)
-            ++stats->out_of_chunk;
-          continue;
-        }
-        if (stats != nullptr)
-          ++stats->positions;
-        const uint32_t placed_blocks =
-            place_configured(*configured, chunk, rng, generator.seed(), p.x, p.y, p.z, 0);
-        if (stats != nullptr)
-          stats->blocks_placed += placed_blocks;
-      }
     }
   }
 
