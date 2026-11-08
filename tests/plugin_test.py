@@ -261,7 +261,7 @@ def chats(packets):
     return [chat_text(body) for pid, body in packets if pid == 0x7C]
 
 
-def wait_for_chat(bot, predicate, command=None, timeout=10.0, what="reply"):
+def wait_for_chat(bot, predicate, command=None, timeout=STEP_TIMEOUT, what="reply"):
     """Send/drain until a chat line matches `predicate`.
 
     A command's reply can trail its tick by more than one quiet window when the
@@ -625,42 +625,48 @@ def main():
             # C2. the config writers: one call per type, then the getters read
             # the live values back, a key changes type, an invalid key is
             # refused, and the file the host rewrote carries every value.
-            bot.send_chat("/config greeting saved-by-config")
-            lines = chats(drain(bot))
-            assert "(config) set greeting" in lines, f"/config set greeting: {lines}"
-            bot.send_chat("/config heartbeat_ticks 5")
-            assert "(config) set heartbeat_ticks" in chats(drain(bot))
-            bot.send_chat("/config debug true")
-            assert "(config) set debug" in chats(drain(bot))
+            wait_for_chat(
+                bot, lambda line: "(config) set greeting" in line,
+                command="/config greeting saved-by-config",
+                what="the greeting config write")
+            wait_for_chat(
+                bot, lambda line: "(config) set heartbeat_ticks" in line,
+                command="/config heartbeat_ticks 5",
+                what="the heartbeat config write")
+            wait_for_chat(
+                bot, lambda line: "(config) set debug" in line,
+                command="/config debug true", what="the debug config write")
 
-            bot.send_chat("/config greeting")
-            lines = chats(drain(bot))
-            assert '(config) greeting = "saved-by-config"' in lines, \
-                f"/config read back the string: {lines}"
-            bot.send_chat("/config heartbeat_ticks")
-            lines = chats(drain(bot))
-            assert "(config) heartbeat_ticks = 5" in lines, \
-                f"/config read back the integer: {lines}"
-            bot.send_chat("/config debug")
-            lines = chats(drain(bot))
-            assert "(config) debug = true" in lines, f"/config read back the boolean: {lines}"
+            wait_for_chat(
+                bot, lambda line: '(config) greeting = "saved-by-config"' in line,
+                command="/config greeting", what="the greeting config read")
+            wait_for_chat(
+                bot, lambda line: "(config) heartbeat_ticks = 5" in line,
+                command="/config heartbeat_ticks", what="the heartbeat config read")
+            wait_for_chat(
+                bot, lambda line: "(config) debug = true" in line,
+                command="/config debug", what="the debug config read")
 
             # A write replaces both the value and its type. The reader then
             # answers with the string form; the next write puts the integer back
             # for the restart assertion below.
-            bot.send_chat("/config heartbeat_ticks fast")
-            assert "(config) set heartbeat_ticks" in chats(drain(bot))
-            bot.send_chat("/config heartbeat_ticks")
-            lines = chats(drain(bot))
-            assert '(config) heartbeat_ticks = "fast"' in lines, \
-                f"a config write did not change the key's type: {lines}"
-            bot.send_chat("/config heartbeat_ticks 5")
-            assert "(config) set heartbeat_ticks" in chats(drain(bot))
+            wait_for_chat(
+                bot, lambda line: "(config) set heartbeat_ticks" in line,
+                command="/config heartbeat_ticks fast",
+                what="the heartbeat config type change")
+            wait_for_chat(
+                bot, lambda line: '(config) heartbeat_ticks = "fast"' in line,
+                command="/config heartbeat_ticks",
+                what="the string-typed heartbeat config read")
+            wait_for_chat(
+                bot, lambda line: "(config) set heartbeat_ticks" in line,
+                command="/config heartbeat_ticks 5",
+                what="the heartbeat config restore")
 
-            bot.send_chat("/config bad/key value")
-            lines = chats(drain(bot))
-            assert "(config) refused bad/key (code -1)" in lines, \
-                f"an invalid config key was not refused: {lines}"
+            wait_for_chat(
+                bot, lambda line: "(config) refused bad/key (code -1)" in line,
+                command="/config bad/key value",
+                what="the invalid config-key refusal")
             print("[C2] the config writers set every type and the getters read them back",
                   flush=True)
 
