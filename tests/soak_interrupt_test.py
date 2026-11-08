@@ -24,6 +24,13 @@ startup time. The settle is shortened to half a second and the test signals two
 and a half seconds later, so the signal lands in the measured window on a busy
 box as well.
 
+Before interrupting, a short uninterrupted join preflight runs through the same
+data root. `bench/soak.py` prints its holding line even when the join deadline
+expires, so a zero-bot interrupt record is not evidence that the interrupt path
+works. The preflight proves that the server and bot protocol can join; if the
+box is busy, one retry is allowed, while a quiet-box failure is reported as a
+real join regression. Only a passing preflight is followed by the interrupt.
+
 The server needs client-config assets before it will let a client join, and
 these are gitignored captured data no CI runner has. This test does not measure
 the world, only the interrupt path, so it gives the server a minimal data root
@@ -55,6 +62,10 @@ PROTOCOL = 777
 # reach the end of the run even on a slow box.
 SIGNAL_AFTER = 2.5
 LINE_TIMEOUT = 60.0
+PREFLIGHT_SECONDS = 1.0
+PREFLIGHT_SETTLE = 0.25
+PREFLIGHT_ATTEMPTS = 2
+PREFLIGHT_TIMEOUT = 60.0
 
 
 def make_data_root(work: pathlib.Path) -> pathlib.Path:
@@ -77,6 +88,60 @@ def make_data_root(work: pathlib.Path) -> pathlib.Path:
     return root
 
 
+def soak_argv(binary: pathlib.Path, data_root: pathlib.Path, seconds: float,
+              record: pathlib.Path, log: pathlib.Path, settle: float) -> list[str]:
+    return [sys.executable, "-u", str(SOAK), "--bin", str(binary),
+            "--bots", str(BOTS), "--spread", "64", "--view-distance", "2",
+            "--settle-after-join", f"{settle:g}", "--seconds", f"{seconds:g}",
+            "--data", str(data_root), "--json", str(record), "--log", str(log)]
+
+
+def run_join_preflight(binary: pathlib.Path, data_root: pathlib.Path,
+                       work: pathlib.Path) -> None:
+    """Prove the join path works before asking the interrupt path for a window.
+
+    A zero-bot record can mean either a broken protocol/join path or a box so
+    loaded that the 30 s join deadline expired. Run a short normal soak first:
+    if it joins, a later zero-bot interruption is a real join failure in that
+    run. If the preflight itself fails, retry once only when the record says the
+    box was busy; two failures are reported as a join failure, not disguised as
+    an interruption assertion.
+    """
+    evidence: list[str] = []
+    for attempt in range(1, PREFLIGHT_ATTEMPTS + 1):
+        record = work / f"preflight-{attempt}.json"
+        log = work / f"preflight-{attempt}.log"
+        argv = soak_argv(binary, data_root, PREFLIGHT_SECONDS, record, log,
+                         PREFLIGHT_SETTLE)
+        try:
+            result = subprocess.run(argv, cwd=ROOT, stdout=subprocess.PIPE,
+                                    stderr=subprocess.STDOUT, text=True,
+                                    timeout=PREFLIGHT_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            evidence.append(f"attempt {attempt}: timed out after {PREFLIGHT_TIMEOUT:g} s")
+            continue
+        output = result.stdout or ""
+        data = {}
+        if record.is_file():
+            try:
+                data = json.loads(record.read_text())
+            except (OSError, json.JSONDecodeError) as exc:
+                evidence.append(f"attempt {attempt}: unreadable record: {exc}")
+        if result.returncode == 0 and data.get("joined") == BOTS:
+            print(f"join preflight: {BOTS}/{BOTS} bots joined on attempt {attempt}",
+                  flush=True)
+            return
+        evidence.append(
+            f"attempt {attempt}: rc {result.returncode}, joined {data.get('joined')}, "
+            f"busy {data.get('ambient', {}).get('busy')}, "
+            f"bot_failures {data.get('bot_failures')!r}\n{output[-1200:]}")
+        if not data.get("ambient", {}).get("busy"):
+            break
+    raise AssertionError(
+        "join preflight failed before the interrupt test; this is a join failure, "
+        "not an interruption result:\n" + "\n".join(evidence))
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         print(f"Usage: {sys.argv[0]} /path/to/plusmc", file=sys.stderr)
@@ -90,11 +155,8 @@ def main() -> int:
     record = work / "record.json"
     log = work / "server.log"
     data_root = make_data_root(work)
-    argv = [sys.executable, "-u", str(SOAK), "--bin", str(binary),
-            "--bots", str(BOTS), "--spread", "64", "--view-distance", "2",
-            "--settle-after-join", "0.5", "--seconds", f"{SECONDS:g}",
-            "--data", str(data_root),
-            "--json", str(record), "--log", str(log)]
+    run_join_preflight(binary, data_root, work)
+    argv = soak_argv(binary, data_root, SECONDS, record, log, 0.5)
     print("run: " + " ".join(argv))
     proc = subprocess.Popen(argv, cwd=ROOT, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, text=True)
@@ -134,7 +196,11 @@ def main() -> int:
         assert data["loaded_windows"] >= 1, data.get("loaded_windows")
         assert data["interrupted_after_s"] and data["interrupted_after_s"] > 0, \
             data.get("interrupted_after_s")
-        assert data["joined"] == BOTS, data.get("joined")
+        if data["joined"] != BOTS:
+            raise AssertionError(
+                f"interrupted soak joined {data['joined']}/{BOTS} after the join "
+                f"preflight passed; bot_failures={data.get('bot_failures')!r}, "
+                f"ambient={data.get('ambient')!r}")
         assert "interrupted        yes" in out, "the summary did not name the interruption"
     finally:
         if proc.poll() is None:
