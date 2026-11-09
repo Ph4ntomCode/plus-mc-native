@@ -3,7 +3,7 @@
 
 Every fixture is a spec-shaped component assembled in Python: component types,
 instance imports, member aliases, `canon lower`, a nested core module, a core
-instantiation, core-export aliases and `canon lift`. The linker must bind the one hundred tracked Pumpkin v0.2 members the host can actually carry
+instantiation, core-export aliases and `canon lift`. The linker must bind the one hundred and twelve tracked Pumpkin v0.2 members the host can actually carry
 (`server.get-player-count`, `server.get-player-by-name`, `server.broadcast`,
 `world.get-time-of-day`, `world.is-raining`, `world.is-thundering`,
 `logging.log`, `logging.log-tracing`, `world.get-block-state-id`,
@@ -3465,13 +3465,15 @@ def main():
             / "pumpkin_plugin.wasm"
         )
         fixture_sha = hashlib.sha256(pumpkin_plugin.read_bytes()).hexdigest()
-        if fixture_sha != "3fb908c4d9b7016fca62334bbc9f89821659133a92051c63b9dca2e257e434a4":
+        if fixture_sha != "e8b72a0420ba62a919fac6ecddc9b1b854eb70414239f853f64f9e965030741a":
             raise AssertionError(f"compiled Pumpkin fixture changed: {fixture_sha}")
         report = json.loads(run(cli, ["run", pumpkin_plugin, "--json"]).stdout)
         if report["status"] != "completed":
             raise AssertionError(f"compiled Pumpkin plugin did not complete: {report}")
         expected_log = [
             "log: scheduled delayed=0 repeating=0 cancelled=0",
+            "log: command tree nodes=2 execute=21 suggest=22 require=23 leaf=24",
+            'log: context registered=Ok(()) invalid=Err("permission node must be namespaced (namespace:node)") marketplace=Some(MarketplaceMetadata { marketplace-url: "https://marketplace.pumpkinmc.org", plugin-id: 4242, plugin-name: "compiled-plugin", version: "0.2.0", dev-id: 7, dev-name: "Buffy", is-paid: false, user-id: 0, license-key: None, issued-at: "2026-11-08T00:00:00Z" }) folder=plusmc-wasm-data',
             "log: uuid roundtrip=true invalid=true fixed=123e4567-e89b-12d3-a456-426614174000",
             "log: i18n translated=hello from i18n missing=compiled:missing",
             "log: item-stack key=minecraft:diamond count=3 max=64 set=5 clone=5 with-count=7 similar=true",
@@ -3497,6 +3499,23 @@ def main():
             "scheduler_schedule_repeating=0",
             "scheduler_schedule_repeating=0",
             "scheduler_cancel=0",
+            "log_level=2",
+            "command_new=2",
+            "command_node_literal=3",
+            "command_node_execute=21",
+            "command_node_suggest=22",
+            "command_node_require=23",
+            "command_node_literal=4",
+            "command_node_execute=24",
+            "command_node_then=1",
+            "command_then=1",
+            "command_execute=7",
+            "register_command=8",
+            "log_level=2",
+            "register_permission=1",
+            "register_permission=0",
+            "marketplace_metadata=1",
+            "get_data_folder=16",
             "log_level=2",
             "uuid_generate=1",
             "uuid_to_string=36",
@@ -3588,7 +3607,6 @@ def main():
             "world_set_block=1",
             "log_level=2",
             "server_player_by_name=5",
-        ] + [
             "player_count=0",
             "log_level=2",
             "log_level=2",
@@ -3612,7 +3630,30 @@ def main():
             "log_level=2",
             "broadcast=0",
             "server_player_by_name=5",
-        ] * 2
+            "player_count=0",
+            "log_level=2",
+            "log_level=2",
+            "server_max_players=20",
+            "server_view_distance=8",
+            "server_simulation_distance=8",
+            "server_default_gamemode=0",
+            "server_difficulty=2",
+            "server_online_mode=1",
+            "server_whitelist_enabled=0",
+            "log_level=2",
+            "server_world_by_name=19",
+            "world_time=6000",
+            "world_is_raining=0",
+            "world_is_thundering=0",
+            "world_get_block=0",
+            "world_get_block_at=1,64,-2",
+            "world_get_block_id=0",
+            "world_get_block_id_at=1,64,-2",
+            "server_has_world=1",
+            "log_level=2",
+            "broadcast=0",
+            "server_player_by_name=5",
+        ]
         if report["host_calls"] != expected_calls:
             raise AssertionError(
                 f"compiled Pumpkin host calls were wrong: {report['host_calls']}"

@@ -552,13 +552,27 @@ enum class HostId {
   PumpkinTextClickChangePage,
   PumpkinTextClickCopyToClipboard,
   PumpkinTextHoverShowText,
+  PumpkinCommandExecute,
+  PumpkinCommandNew,
+  PumpkinCommandThen,
+  PumpkinCommandNodeExecute,
+  PumpkinCommandNodeLiteral,
+  PumpkinCommandNodeRequire,
+  PumpkinCommandNodeSuggest,
+  PumpkinCommandNodeThen,
+  PumpkinContextGetDataFolder,
+  PumpkinContextMarketplaceMetadata,
+  PumpkinContextRegisterCommand,
   PumpkinContextRegisterEvent,
+  PumpkinContextRegisterPermission,
   PumpkinContextServer,
   PumpkinLog,
   PumpkinServerWorld,
   PumpkinWorldGetBlock,
   Reply,
   ResourceDrop,
+  ResourceDropCommand,
+  ResourceDropCommandNode,
   ResourceDropContext,
   ResourceDropPlayer,
   ResourceDropServer,
@@ -656,7 +670,19 @@ bool host_id(const std::string& name, HostId* out) {
       // `log(level, message)` shape, and the two canonical built-ins are bound
       // only when the component linker produced them, never as direct
       // `plusmc:host` imports.
+      {"pumpkin_context_get_data_folder", HostId::PumpkinContextGetDataFolder},
       {"pumpkin_context_get_server", HostId::PumpkinContextServer},
+      {"pumpkin_context_marketplace_metadata", HostId::PumpkinContextMarketplaceMetadata},
+      {"pumpkin_context_register_command", HostId::PumpkinContextRegisterCommand},
+      {"pumpkin_context_register_permission", HostId::PumpkinContextRegisterPermission},
+      {"command_execute", HostId::PumpkinCommandExecute},
+      {"command_new", HostId::PumpkinCommandNew},
+      {"command_then", HostId::PumpkinCommandThen},
+      {"command_node_execute", HostId::PumpkinCommandNodeExecute},
+      {"command_node_literal", HostId::PumpkinCommandNodeLiteral},
+      {"command_node_require", HostId::PumpkinCommandNodeRequire},
+      {"command_node_suggest", HostId::PumpkinCommandNodeSuggest},
+      {"command_node_then", HostId::PumpkinCommandNodeThen},
       {"pumpkin_context_register_event", HostId::PumpkinContextRegisterEvent},
       {"pumpkin_log", HostId::PumpkinLog},
       {"player_get_name", HostId::PumpkinPlayerGetName},
@@ -695,6 +721,8 @@ bool host_id(const std::string& name, HostId* out) {
       {"pumpkin_world_get_block", HostId::PumpkinWorldGetBlock},
       {"reply", HostId::Reply},
       {"resource_drop", HostId::ResourceDrop},
+      {"resource_drop_command", HostId::ResourceDropCommand},
+      {"resource_drop_command_node", HostId::ResourceDropCommandNode},
       {"resource_drop_context", HostId::ResourceDropContext},
       {"resource_drop_player", HostId::ResourceDropPlayer},
       {"resource_drop_server", HostId::ResourceDropServer},
@@ -2480,6 +2508,37 @@ public:
     return handle;
   }
 
+  struct CommandValue {
+    std::vector<std::string> names;
+    std::string description;
+    std::uint32_t handler_id = 0;
+    bool has_handler = false;
+    std::vector<std::uint32_t> nodes;
+  };
+
+  std::uint32_t new_command(CommandValue value) {
+    const std::uint32_t handle = new_resource(ResourceKind::Command);
+    command_values_[handle] = std::move(value);
+    return handle;
+  }
+
+  struct CommandNodeValue {
+    std::string name;
+    std::vector<std::uint32_t> children;
+    std::uint32_t execute_handler = 0;
+    std::uint32_t suggest_handler = 0;
+    std::uint32_t require_handler = 0;
+    bool has_execute = false;
+    bool has_suggest = false;
+    bool has_require = false;
+  };
+
+  std::uint32_t new_command_node(CommandNodeValue value) {
+    const std::uint32_t handle = new_resource(ResourceKind::CommandNode);
+    command_node_values_[handle] = std::move(value);
+    return handle;
+  }
+
   void set_task_callback(bool enabled, std::uint32_t function_index, bool returns_status,
                          bool async) {
     task_callback_enabled_ = enabled;
@@ -2534,7 +2593,7 @@ public:
   }
 
 private:
-  enum class ResourceKind { Context, Server, World, Player, Text, Item };
+  enum class ResourceKind { Context, Server, World, Player, Text, Item, Command, CommandNode };
 
   struct ScheduledTask {
     std::uint32_t handler_id = 0;
@@ -2552,6 +2611,24 @@ private:
   bool valid_resource(std::uint32_t handle, ResourceKind kind) const {
     const auto it = resources_.find(handle);
     return it != resources_.end() && it->second == kind;
+  }
+
+  CommandValue& command_at(std::uint32_t handle, const char* member) {
+    if (!valid_resource(handle, ResourceKind::Command))
+      trap(std::string(member) + " used an invalid command handle " + std::to_string(handle));
+    const auto command = command_values_.find(handle);
+    if (command == command_values_.end())
+      trap(std::string(member) + " used a stale command handle");
+    return command->second;
+  }
+
+  CommandNodeValue& command_node_at(std::uint32_t handle, const char* member) {
+    if (!valid_resource(handle, ResourceKind::CommandNode))
+      trap(std::string(member) + " used an invalid command-node handle " + std::to_string(handle));
+    const auto node = command_node_values_.find(handle);
+    if (node == command_node_values_.end())
+      trap(std::string(member) + " used a stale command-node handle");
+    return node->second;
   }
 
   TextComponent& text_at(std::uint32_t handle, const char* member) {
@@ -2688,6 +2765,10 @@ private:
         text_values_.erase(handle);
       else if (kind == ResourceKind::Item)
         item_values_.erase(handle);
+      else if (kind == ResourceKind::Command)
+        command_values_.erase(handle);
+      else if (kind == ResourceKind::CommandNode)
+        command_node_values_.erase(handle);
     }
   }
 
@@ -2965,6 +3046,8 @@ private:
   }
 
   void write_string_pair(const HostImport& import, std::uint32_t target, std::string_view value) {
+    if (!import.has_realloc)
+      trap("a host result with a string payload needs a realloc");
     std::uint32_t string = 0;
     if (!value.empty()) {
       string = call_realloc(import, 0, 0, 1, static_cast<std::uint32_t>(value.size()));
@@ -3161,6 +3244,15 @@ private:
     return static_cast<std::uint32_t>(bytes[0]) | (static_cast<std::uint32_t>(bytes[1]) << 8) |
            (static_cast<std::uint32_t>(bytes[2]) << 16) |
            (static_cast<std::uint32_t>(bytes[3]) << 24);
+  }
+
+  std::string read_string_pair(std::uint32_t target) {
+    const std::uint32_t pointer = read_u32(target);
+    const std::uint32_t length = read_u32(target + 4);
+    if (length == 0)
+      return {};
+    const std::uint8_t* bytes = memory_at(pointer, length);
+    return std::string(reinterpret_cast<const char*>(bytes), length);
   }
 
   std::uint64_t read_u64(std::uint32_t target) {
@@ -3549,6 +3641,27 @@ private:
     option[1] = value && *value ? 1 : 0;
   }
 
+  // Pumpkin v0.2's `marketplace-metadata` record is 88 bytes, aligned to 8;
+  // `license-key` is an inline option<string> at byte 64 and every string is
+  // allocated through the module's cabi_realloc.
+  void write_marketplace_metadata(const HostImport& import, std::uint32_t base,
+                                  const MarketplaceMetadata& metadata) {
+    write_string_pair(import, base, metadata.marketplace_url);
+    write_u64(base + 8, static_cast<std::uint64_t>(metadata.plugin_id));
+    write_string_pair(import, base + 16, metadata.plugin_name);
+    write_string_pair(import, base + 24, metadata.version);
+    write_u64(base + 32, static_cast<std::uint64_t>(metadata.dev_id));
+    write_string_pair(import, base + 40, metadata.dev_name);
+    memory_at(base + 48, 1)[0] = metadata.is_paid ? 1 : 0;
+    write_u64(base + 56, static_cast<std::uint64_t>(metadata.user_id));
+    std::memset(memory_at(base + 64, 12), 0, 12);
+    if (metadata.license_key) {
+      memory_at(base + 64, 1)[0] = 1;
+      write_string_pair(import, base + 68, *metadata.license_key);
+    }
+    write_string_pair(import, base + 76, metadata.issued_at);
+  }
+
   std::uint32_t allocate_string_record(const HostImport& import, std::string_view key,
                                        std::string_view value) {
     const std::uint32_t area = call_realloc(import, 0, 0, 4, 16);
@@ -3641,10 +3754,10 @@ private:
       trap("host import " + import.module + "/" + import.member +
            " has no Pumpkin semantics in this build");
     }
-    std::uint32_t arguments[8] = {};
-    std::uint64_t argument_bits[8] = {};
+    std::uint32_t arguments[12] = {};
+    std::uint64_t argument_bits[12] = {};
     const std::size_t count = type.params.size();
-    if (count > 8)
+    if (count > 12)
       trap("a host import has more parameters than the ABI allows");
     for (std::size_t i = count; i > 0; --i) {
       const Value value = pop();
@@ -3988,6 +4101,156 @@ private:
       // the tick dispatcher consults it before calling handle-event.
       event_handlers_[arguments[2]] = arguments[1];
       record_host_call("register_event", static_cast<std::int64_t>(arguments[1]));
+      return;
+    }
+    case HostId::PumpkinCommandNew: {
+      const std::uint32_t names_pointer = arguments[0];
+      const std::uint32_t names_count = arguments[1];
+      if (names_count == 0)
+        trap("command constructor needs at least one name");
+      if (names_count > 1024)
+        trap("command constructor received too many names");
+      CommandValue command;
+      for (std::uint32_t i = 0; i < names_count; ++i) {
+        command.names.push_back(read_string_pair(names_pointer + i * 8));
+        if (command.names.back().empty())
+          trap("command constructor received an empty name");
+      }
+      command.description = host_string(arguments[2], arguments[3]);
+      const std::uint32_t handle = new_command(std::move(command));
+      record_host_call("command_new", names_count);
+      push_i32(handle);
+      return;
+    }
+    case HostId::PumpkinCommandExecute: {
+      CommandValue& command = command_at(arguments[0], "command.execute-with-handler-id");
+      command.handler_id = arguments[1];
+      command.has_handler = true;
+      record_host_call("command_execute", arguments[1]);
+      return;
+    }
+    case HostId::PumpkinCommandThen: {
+      CommandValue& command = command_at(arguments[0], "command.then");
+      command_node_at(arguments[1], "command.then");
+      command.nodes.push_back(arguments[1]);
+      record_host_call("command_then", 1);
+      return;
+    }
+    case HostId::PumpkinCommandNodeLiteral: {
+      const std::string name = host_string(arguments[0], arguments[1]);
+      if (name.empty())
+        trap("command-node.literal received an empty name");
+      if (name.size() > 1024)
+        trap("command-node.literal received an overlong name");
+      CommandNodeValue node;
+      node.name = name;
+      const std::uint32_t handle = new_command_node(std::move(node));
+      record_host_call("command_node_literal", static_cast<std::int64_t>(name.size()));
+      push_i32(handle);
+      return;
+    }
+    case HostId::PumpkinCommandNodeThen: {
+      if (arguments[0] == arguments[1])
+        trap("command-node.then cannot attach a node to itself");
+      CommandNodeValue& parent = command_node_at(arguments[0], "command-node.then");
+      command_node_at(arguments[1], "command-node.then");
+      parent.children.push_back(arguments[1]);
+      record_host_call("command_node_then", 1);
+      return;
+    }
+    case HostId::PumpkinCommandNodeExecute: {
+      CommandNodeValue& node =
+          command_node_at(arguments[0], "command-node.execute-with-handler-id");
+      node.execute_handler = arguments[1];
+      node.has_execute = true;
+      record_host_call("command_node_execute", arguments[1]);
+      return;
+    }
+    case HostId::PumpkinCommandNodeSuggest: {
+      CommandNodeValue& node =
+          command_node_at(arguments[0], "command-node.suggest-with-handler-id");
+      node.suggest_handler = arguments[1];
+      node.has_suggest = true;
+      record_host_call("command_node_suggest", arguments[1]);
+      return;
+    }
+    case HostId::PumpkinCommandNodeRequire: {
+      CommandNodeValue& node =
+          command_node_at(arguments[0], "command-node.require-with-handler-id");
+      node.require_handler = arguments[1];
+      node.has_require = true;
+      record_host_call("command_node_require", arguments[1]);
+      return;
+    }
+    case HostId::PumpkinContextRegisterCommand: {
+      if (!valid_resource(arguments[0], ResourceKind::Context))
+        trap("context.register-command used an invalid context handle " +
+             std::to_string(arguments[0]));
+      const CommandValue& command = command_at(arguments[1], "context.register-command");
+      if (!command.has_handler)
+        trap("context.register-command used a command with no handler id");
+      CommandRegistration registration;
+      registration.name = command.names.front();
+      registration.aliases.assign(command.names.begin() + 1, command.names.end());
+      registration.description = command.description;
+      registration.permission = host_string(arguments[2], arguments[3]);
+      registration.handler_id = command.handler_id;
+      host_.register_command(registration);
+      record_host_call("register_command", static_cast<std::int64_t>(registration.name.size()));
+      return;
+    }
+    case HostId::PumpkinContextRegisterPermission: {
+      if (!valid_resource(arguments[0], ResourceKind::Context))
+        trap("context.register-permission used an invalid context handle " +
+             std::to_string(arguments[0]));
+      PermissionGrant permission;
+      permission.node = host_string(arguments[1], arguments[2]);
+      permission.description = host_string(arguments[3], arguments[4]);
+      permission.default_case = arguments[5];
+      permission.default_level = arguments[6];
+      const std::uint32_t children = arguments[7];
+      const std::uint32_t count = arguments[8];
+      if (count > 4096)
+        trap("context.register-permission received too many children");
+      for (std::uint32_t i = 0; i < count; ++i) {
+        PermissionChild child;
+        child.node = read_string_pair(children + i * 12);
+        child.value = memory_at(children + i * 12 + 8, 1)[0] != 0;
+        permission.children.push_back(std::move(child));
+      }
+      std::string error;
+      const bool ok = host_.register_permission(permission, &error);
+      std::uint8_t* area = memory_at(arguments[9], 12);
+      std::memset(area, 0, 12);
+      if (!ok) {
+        area[0] = 1;
+        write_string_pair(import, arguments[9] + 4, error);
+      }
+      record_host_call("register_permission", ok ? 1 : 0);
+      return;
+    }
+    case HostId::PumpkinContextGetDataFolder: {
+      if (!valid_resource(arguments[0], ResourceKind::Context))
+        trap("context.get-data-folder used an invalid context handle " +
+             std::to_string(arguments[0]));
+      const std::string folder = host_.data_folder();
+      write_string_pair(import, arguments[1], folder);
+      record_host_call("get_data_folder", static_cast<std::int64_t>(folder.size()));
+      return;
+    }
+    case HostId::PumpkinContextMarketplaceMetadata: {
+      if (!valid_resource(arguments[0], ResourceKind::Context))
+        trap("context.get-marketplace-metadata used an invalid context handle " +
+             std::to_string(arguments[0]));
+      std::uint8_t* area = memory_at(arguments[1], 96);
+      std::memset(area, 0, 96);
+      MarketplaceMetadata metadata;
+      const bool present = host_.marketplace_metadata(&metadata);
+      if (present) {
+        area[0] = 1;
+        write_marketplace_metadata(import, arguments[1] + 8, metadata);
+      }
+      record_host_call("marketplace_metadata", present ? 1 : 0);
       return;
     }
     case HostId::PumpkinServerWorld: {
@@ -4815,6 +5078,12 @@ private:
     case HostId::ResourceDropItem:
       drop_resource(arguments[0], ResourceKind::Item);
       return;
+    case HostId::ResourceDropCommand:
+      drop_resource(arguments[0], ResourceKind::Command);
+      return;
+    case HostId::ResourceDropCommandNode:
+      drop_resource(arguments[0], ResourceKind::CommandNode);
+      return;
     case HostId::ResourceDropWorld:
       drop_resource(arguments[0], ResourceKind::World);
       return;
@@ -4848,6 +5117,8 @@ private:
   std::map<std::uint32_t, std::string> player_names_;
   std::map<std::uint32_t, TextComponent> text_values_;
   std::map<std::uint32_t, ItemStackValue> item_values_;
+  std::map<std::uint32_t, CommandValue> command_values_;
+  std::map<std::uint32_t, CommandNodeValue> command_node_values_;
   std::uint32_t next_resource_ = 1;
   // handler-id by event-type, in registration order-independent form. The
   // tick dispatcher only needs to know whether a tick handler exists.

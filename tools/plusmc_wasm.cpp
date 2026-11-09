@@ -131,6 +131,26 @@ public:
     return false;
   }
 
+  bool marketplace_metadata(mc::wasm::MarketplaceMetadata* out) override {
+    if (out == nullptr)
+      return false;
+    out->marketplace_url = "https://marketplace.pumpkinmc.org";
+    out->plugin_id = 4242;
+    out->plugin_name = "compiled-plugin";
+    out->version = "0.2.0";
+    out->dev_id = 7;
+    out->dev_name = "Buffy";
+    out->is_paid = false;
+    out->user_id = 0;
+    out->license_key.reset();
+    out->issued_at = "2026-11-08T00:00:00Z";
+    return true;
+  }
+
+  std::string data_folder() const override {
+    return "plusmc-wasm-data";
+  }
+
   std::int32_t world_get_block(std::int32_t x, std::int32_t y, std::int32_t z) override {
     const auto it =
         blocks_.find(std::to_string(x) + "," + std::to_string(y) + "," + std::to_string(z));

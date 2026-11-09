@@ -1,7 +1,3 @@
-/// A compiler-shaped world using the real Pumpkin v0.2 interface names and
-/// signatures for the members the host backs. The real lifecycle is async;
-/// this fixture exports the same callbacks synchronously so stock cargo-component
-/// can build it (its pregenerated bindings do not compile async exports).
 package pumpkin:plugin@0.2.0;
 
 world plugin {
@@ -10,6 +6,7 @@ world plugin {
     use server.{server};
 
     import logging;
+    import command;
     import context;
     import server;
     import %world;

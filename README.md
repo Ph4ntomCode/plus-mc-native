@@ -19,7 +19,7 @@ scale, vanilla fidelity, and plugin compatibility, the way PumpkinMC is in Rust 
   compatibility (`plusmc-wasm inspect` validates a module and refuses any import outside
   the pinned host surface, `plusmc-wasm-adapt` reads a Pumpkin v0.2 component's interfaces
   and reports, member by signature, what the host can back, and `plusmc-wasm run`
-  executes a hostable core module's lifecycle, and for components links the 100 backed
+  executes a hostable core module's lifecycle, and for components links the 112 backed
   Pumpkin members and the v0.2 async lifecycle through `canon lower`/`canon lift`; a
   compiler-produced full-surface component loads with deterministic stubs for the
   unimplemented interfaces, in the engine's own interpreter under

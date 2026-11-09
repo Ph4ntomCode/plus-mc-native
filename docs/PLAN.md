@@ -1216,7 +1216,7 @@ unbacked member with its real WIT signature. Statuses are `mapped`, `blocked`,
 `not-component` and `unreadable`; an untracked interface (including real Pumpkin ones
 such as `gui`) or a component without `on-load` is blocked with the name in the report,
 and `--require-mapped`/`--require-full` are the CI gates. `plusmc-wasm run` then links
-the subset the 100 backed members need: instance imports, member aliases, `canon
+the subset the 112 backed members need: instance imports, member aliases, `canon
 lower`, one core instantiation, core-export aliases, `canon lift`, canonical option
 validation, and a linked lifecycle whose numeric host calls are reported. That
 includes `logging.log`'s enum and string through `plusmc:host/log_level`,

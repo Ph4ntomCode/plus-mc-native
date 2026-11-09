@@ -230,11 +230,11 @@ mc::net::ComponentNode text_node(const mc::wasm::TextComponent& text) {
 class ServerHost final : public mc::wasm::Host {
 public:
   ServerHost(std::string name, fs::path config_path, const SessionSettings& settings)
-      : name_(std::move(name)), config_(name_, std::move(config_path)),
-        max_players_(settings.max_players), view_distance_(settings.view_distance),
-        simulation_distance_(settings.simulation_distance), default_gamemode_(settings.gamemode),
-        difficulty_(settings.difficulty), online_mode_(settings.online_mode),
-        whitelist_enabled_(settings.whitelist_enabled) {}
+      : name_(std::move(name)), data_folder_(config_path.parent_path() / config_path.stem()),
+        config_(name_, std::move(config_path)), max_players_(settings.max_players),
+        view_distance_(settings.view_distance), simulation_distance_(settings.simulation_distance),
+        default_gamemode_(settings.gamemode), difficulty_(settings.difficulty),
+        online_mode_(settings.online_mode), whitelist_enabled_(settings.whitelist_enabled) {}
 
   void log(std::string_view text) override {
     mc::log::info("wasm: [", name_, "] ", text);
@@ -455,6 +455,10 @@ public:
     return entity.entity_id;
   }
 
+  std::string data_folder() const override {
+    return data_folder_.string();
+  }
+
   std::int32_t config_get(std::string_view key, std::string* value) override {
     return config_.get(key, value);
   }
@@ -471,6 +475,7 @@ public:
 
 private:
   std::string name_;
+  fs::path data_folder_;
   ConfigStore config_;
   std::string context_player_;
   std::int32_t max_players_ = 0;

@@ -12,6 +12,7 @@ use bindings::pumpkin::plugin::event::{Event, EventPriority, EventType};
 use bindings::pumpkin::plugin::i18n;
 use bindings::pumpkin::plugin::item_stack;
 use bindings::pumpkin::plugin::logging::{self, Level};
+use bindings::pumpkin::plugin::permission::{Permission, PermissionChild, PermissionDefault};
 use bindings::pumpkin::plugin::player::Player;
 use bindings::pumpkin::plugin::scheduler;
 use bindings::pumpkin::plugin::text::TextComponent;
@@ -140,6 +141,49 @@ impl Guest for Component {
         logging::log(
             Level::Info,
             &format!("scheduled delayed={delayed} repeating={repeating} cancelled={cancelled}"),
+        );
+        let command = bindings::pumpkin::plugin::command::Command::new(
+            &["compiled".to_string(), "compiledalias".to_string()],
+            "Compiled fixture command",
+        );
+        let child = bindings::pumpkin::plugin::command::CommandNode::literal("sub");
+        child.execute_with_handler_id(21);
+        child.suggest_with_handler_id(22);
+        child.require_with_handler_id(23);
+        let leaf = bindings::pumpkin::plugin::command::CommandNode::literal("leaf");
+        leaf.execute_with_handler_id(24);
+        child.then(leaf);
+        command.then(child);
+        command.execute_with_handler_id(7);
+        ctx.register_command(command, "compiled:command");
+        logging::log(
+            Level::Info,
+            "command tree nodes=2 execute=21 suggest=22 require=23 leaf=24",
+        );
+        let permission = Permission {
+            node: "compiled:use".to_string(),
+            description: "Allows the compiled fixture command".to_string(),
+            default: PermissionDefault::Allow,
+            children: vec![PermissionChild {
+                node: "compiled:child".to_string(),
+                value: true,
+            }],
+        };
+        let registered = ctx.register_permission(&permission);
+        let invalid = Permission {
+            node: "compiled".to_string(),
+            description: "Not a namespaced node".to_string(),
+            default: PermissionDefault::Deny,
+            children: vec![],
+        };
+        let invalid_registered = ctx.register_permission(&invalid);
+        let marketplace = ctx.get_marketplace_metadata();
+        let data_folder = ctx.get_data_folder();
+        logging::log(
+            Level::Info,
+            &format!(
+                "context registered={registered:?} invalid={invalid_registered:?} marketplace={marketplace:?} folder={data_folder}"
+            ),
         );
         let generated = uuid::generate();
         let generated_text = uuid::to_string(generated);

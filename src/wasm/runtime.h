@@ -24,6 +24,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -97,6 +98,48 @@ struct PlayerPose {
   float pitch = 0.0f;
 };
 
+// Pumpkin v0.2's `permission` record. `default_case` is the
+// `permission-default` variant (0 = deny, 1 = allow, 2 = op); `default_level`
+// is the `permission-level` carried by `op`.
+struct PermissionChild {
+  std::string node;
+  bool value = false;
+};
+
+struct PermissionGrant {
+  std::string node;
+  std::string description;
+  std::int32_t default_case = 0;
+  std::int32_t default_level = 0;
+  std::vector<PermissionChild> children;
+};
+
+// A command resource resolved by `context.register-command`. `names` keeps the
+// primary name first and the aliases after it; `handler_id` is the id the
+// plugin set through `command.execute-with-handler-id`.
+struct CommandRegistration {
+  std::string name;
+  std::vector<std::string> aliases;
+  std::string description;
+  std::string permission;
+  std::uint32_t handler_id = 0;
+};
+
+// Pumpkin v0.2's `marketplace-metadata` record. A host that has not verified a
+// signed plugin returns false, which the runtime lowers to `none`.
+struct MarketplaceMetadata {
+  std::string marketplace_url;
+  std::int64_t plugin_id = 0;
+  std::string plugin_name;
+  std::string version;
+  std::int64_t dev_id = 0;
+  std::string dev_name;
+  bool is_paid = false;
+  std::int64_t user_id = 0;
+  std::optional<std::string> license_key;
+  std::string issued_at;
+};
+
 // Every effect a plugin can have goes through this interface. The CLI records
 // the strings and keeps a small block/config map; a server implementation can
 // map them onto its own world later without changing the runtime.
@@ -158,6 +201,31 @@ public:
   }
   virtual std::int32_t player_count() {
     return 0;
+  }
+  // Pumpkin's `context.register-permission`. The default accepts a namespaced
+  // node and refuses anything else with the error string the plugin sees; a
+  // host that tracks permissions overrides this to store the grant.
+  virtual bool register_permission(const PermissionGrant& permission, std::string* error) {
+    if (permission.node.empty() || permission.node.find(':') == std::string::npos) {
+      if (error != nullptr)
+        *error = "permission node must be namespaced (namespace:node)";
+      return false;
+    }
+    return true;
+  }
+  // Pumpkin's `context.register-command`. The command resource's handle has
+  // already been resolved; this is the host's chance to publish it.
+  virtual void register_command(const CommandRegistration& /*command*/) {}
+  // Pumpkin's `context.get-data-folder`. The runtime gives a plugin no direct
+  // filesystem, so the host names the folder it would hand this plugin. The
+  // default is deterministic for a host with no per-plugin directory.
+  virtual std::string data_folder() const {
+    return ".";
+  }
+  // Pumpkin's `get-marketplace-metadata`. False is `none`: no verified
+  // marketplace signature for this plugin.
+  virtual bool marketplace_metadata(MarketplaceMetadata* /*out*/) {
+    return false;
   }
   // Pumpkin's scalar `server` settings. A host without a configured server
   // answers the neutral value; the live host uses the startup SessionSettings.

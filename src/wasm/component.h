@@ -257,18 +257,36 @@ inline constexpr PinnedMemberRef kItemStackMembers[] = {
      "item_stack_set_custom_name", true},
 };
 
+inline constexpr PinnedMemberRef kCommandMembers[] = {
+    {"[constructor]command", "constructor(names: list<string>, description: string)", "command_new",
+     false},
+    {"[method]command.then", "func(node: command-node)", "command_then", true},
+    {"[method]command.execute-with-handler-id", "func(handler-id: u32)", "command_execute", true},
+    {"[static]command-node.literal", "static func(name: string) -> command-node",
+     "command_node_literal", false},
+    {"[method]command-node.then", "func(node: command-node)", "command_node_then", true},
+    {"[method]command-node.execute-with-handler-id", "func(handler-id: u32)",
+     "command_node_execute", true},
+    {"[method]command-node.suggest-with-handler-id", "func(handler-id: u32)",
+     "command_node_suggest", true},
+    {"[method]command-node.require-with-handler-id", "func(handler-id: u32)",
+     "command_node_require", true},
+};
+
 inline constexpr PinnedMemberRef kContextMembers[] = {
     {"[method]context.register-event",
      "func(handler-id: u32, event-type: event-type, event-priority: event-priority, blocking: "
      "bool)",
      "pumpkin_context_register_event", true},
     {"[method]context.get-server", "func() -> server", "pumpkin_context_get_server", true},
-    {"[method]context.get-data-folder", "func() -> string", "", true},
-    {"[method]context.register-command", "func(command: command, permission: string)", "", true},
-    {"[method]context.register-permission", "func(permission: permission) -> result<_, string>", "",
+    {"[method]context.get-data-folder", "func() -> string", "pumpkin_context_get_data_folder",
      true},
-    {"[method]context.get-marketplace-metadata", "func() -> option<marketplace-metadata>", "",
-     true},
+    {"[method]context.register-command", "func(command: command, permission: string)",
+     "pumpkin_context_register_command", true},
+    {"[method]context.register-permission", "func(permission: permission) -> result<_, string>",
+     "pumpkin_context_register_permission", true},
+    {"[method]context.get-marketplace-metadata", "func() -> option<marketplace-metadata>",
+     "pumpkin_context_marketplace_metadata", true},
 };
 
 // The v0.2 package has twenty-three interfaces that export only value types.
@@ -279,6 +297,7 @@ inline constexpr PinnedInterfaceRef kPinnedInterfaceTable[] = {
     {"pumpkin:plugin/attributes@0.2.0", nullptr, 0},
     {"pumpkin:plugin/bedrock-packets@0.2.0", nullptr, 0},
     {"pumpkin:plugin/biomes@0.2.0", nullptr, 0},
+    {"pumpkin:plugin/command@0.2.0", kCommandMembers, std::size(kCommandMembers)},
     {"pumpkin:plugin/common@0.2.0", nullptr, 0},
     {"pumpkin:plugin/context@0.2.0", kContextMembers, std::size(kContextMembers)},
     {"pumpkin:plugin/damage-types@0.2.0", nullptr, 0},

@@ -28,6 +28,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <initializer_list>
@@ -175,7 +176,13 @@ enum class CompValue {
   OptionNbtTree,
   Handle,
   OptionHandle,
-  ResultString
+  ResultString,
+  PermissionDefault,
+  PermissionChild,
+  ListPermissionChild,
+  PermissionRecord,
+  MarketplaceMetadata,
+  OptionMarketplaceMetadata
 };
 
 struct CompSignature {
@@ -333,9 +340,9 @@ bool read_record_value(Cursor* cursor, const std::vector<CompType>& types, CompV
   std::uint32_t fields = 0;
   if (!cursor->uleb(&fields))
     return fail(error, "a record type has no field count");
-  if (fields != 2 && fields != 3 && fields != 15)
-    return fail(error, "a record type other than block-pos, flammable, a two-string pair or block "
-                       "is not hosted");
+  if (fields != 2 && fields != 3 && fields != 4 && fields != 10 && fields != 15)
+    return fail(error, "a record type other than block-pos, flammable, a two-string pair, "
+                       "permission, marketplace-metadata or block is not hosted");
   if (fields == 15) {
     static constexpr const char* kBlockFields[15] = {
         "id",
@@ -428,6 +435,31 @@ bool read_record_value(Cursor* cursor, const std::vector<CompType>& types, CompV
     *out = CompValue::CustomEnchantmentValue;
     return true;
   }
+  if (fields == 2 && names[0] == "node" && field_types[0] == CompValue::String &&
+      names[1] == "value" && field_types[1] == CompValue::I32) {
+    *out = CompValue::PermissionChild;
+    return true;
+  }
+  if (fields == 4 && names[0] == "node" && field_types[0] == CompValue::String &&
+      names[1] == "description" && field_types[1] == CompValue::String && names[2] == "default" &&
+      field_types[2] == CompValue::PermissionDefault && names[3] == "children" &&
+      field_types[3] == CompValue::ListPermissionChild) {
+    *out = CompValue::PermissionRecord;
+    return true;
+  }
+  if (fields == 10 && names[0] == "marketplace-url" && field_types[0] == CompValue::String &&
+      names[1] == "plugin-id" && field_types[1] == CompValue::I64 && names[2] == "plugin-name" &&
+      field_types[2] == CompValue::String && names[3] == "version" &&
+      field_types[3] == CompValue::String && names[4] == "dev-id" &&
+      field_types[4] == CompValue::I64 && names[5] == "dev-name" &&
+      field_types[5] == CompValue::String && names[6] == "is-paid" &&
+      field_types[6] == CompValue::I32 && names[7] == "user-id" &&
+      field_types[7] == CompValue::I64 && names[8] == "license-key" &&
+      field_types[8] == CompValue::OptionString && names[9] == "issued-at" &&
+      field_types[9] == CompValue::String) {
+    *out = CompValue::MarketplaceMetadata;
+    return true;
+  }
   if (fields == 3) {
     bool all_i32 = true;
     for (CompValue field_type : field_types)
@@ -464,6 +496,56 @@ bool read_record_value(Cursor* cursor, const std::vector<CompType>& types, CompV
                          "item-attribute-modifier, enchantment-value, "
                          "custom-enchantment-value, nbt-tree, nbt-entry, "
                          "data-component-value, a uuid, a two-string pair or block is not hosted");
+}
+
+// Parses a variant's cases. Pumpkin v0.2's `permission-default` is the only
+// variant this host gives value semantics to (deny/allow/op); every other
+// variant is carried as an opaque nbt-tag discriminant.
+bool read_variant_value(Cursor* cursor, const std::vector<CompType>& types, CompValue* out,
+                        std::string* error) {
+  std::uint32_t cases = 0;
+  if (!cursor->uleb(&cases))
+    return fail(error, "a variant type has no case count");
+  if (cases == 0 || cases > kMaxTypes)
+    return fail(error, "a variant type declares " + std::to_string(cases) + " cases");
+  std::vector<std::string> labels;
+  std::vector<bool> payloads;
+  std::vector<CompValue> payload_types;
+  for (std::uint32_t i = 0; i < cases; ++i) {
+    std::string label;
+    if (!cursor->name(&label))
+      return fail(error, "a variant case label runs past the type section");
+    std::uint8_t has_payload = 0;
+    if (!cursor->byte(&has_payload))
+      return fail(error, "a variant case has no payload flag");
+    CompValue payload = CompValue::I32;
+    if (has_payload == 0x01) {
+      if (!read_value_type(cursor, types, &payload, error))
+        return false;
+    } else if (has_payload != 0x00) {
+      return fail(error, "a variant case has an unknown payload flag");
+    }
+    labels.push_back(std::move(label));
+    payloads.push_back(has_payload == 0x01);
+    payload_types.push_back(payload);
+  }
+  std::uint8_t refines = 0;
+  if (!cursor->byte(&refines))
+    return fail(error, "a variant type has no refines encoding");
+  if (refines == 0x01) {
+    std::uint32_t refined = 0;
+    if (!cursor->uleb(&refined) || refined >= types.size())
+      return fail(error, "a variant refines an undeclared type");
+  } else if (refines != 0x00) {
+    return fail(error, "a variant type has an unknown refines encoding");
+  }
+  if (labels.size() == 3 && labels[0] == "deny" && labels[1] == "allow" && labels[2] == "op" &&
+      !payloads[0] && !payloads[1] && payloads[2] && payload_types[2] == CompValue::I32) {
+    *out = CompValue::PermissionDefault;
+    return true;
+  }
+  *out = CompValue::NbtTag;
+  return true;
 }
 
 bool read_value_type(Cursor* cursor, const std::vector<CompType>& types, CompValue* out,
@@ -533,6 +615,10 @@ bool read_value_type(Cursor* cursor, const std::vector<CompType>& types, CompVal
       *out = CompValue::ListCustomEnchantmentValue;
       return true;
     }
+    if (element == CompValue::PermissionChild) {
+      *out = CompValue::ListPermissionChild;
+      return true;
+    }
     if (element == CompValue::Handle) {
       *out = CompValue::ListHandle;
       return true;
@@ -544,40 +630,8 @@ bool read_value_type(Cursor* cursor, const std::vector<CompType>& types, CompVal
   }
   case 0x72: // record
     return read_record_value(cursor, types, out, error);
-  case 0x71: { // variant
-    std::uint32_t cases = 0;
-    if (!cursor->uleb(&cases))
-      return fail(error, "a variant type has no case count");
-    if (cases == 0 || cases > kMaxTypes)
-      return fail(error, "a variant type declares " + std::to_string(cases) + " cases");
-    for (std::uint32_t i = 0; i < cases; ++i) {
-      std::string label;
-      if (!cursor->name(&label))
-        return fail(error, "a variant case label runs past the type section");
-      std::uint8_t has_payload = 0;
-      if (!cursor->byte(&has_payload))
-        return fail(error, "a variant case has no payload flag");
-      if (has_payload == 0x01) {
-        CompValue payload = CompValue::I32;
-        if (!read_value_type(cursor, types, &payload, error))
-          return false;
-      } else if (has_payload != 0x00) {
-        return fail(error, "a variant case has an unknown payload flag");
-      }
-    }
-    std::uint8_t refines = 0;
-    if (!cursor->byte(&refines))
-      return fail(error, "a variant type has no refines encoding");
-    if (refines == 0x01) {
-      std::uint32_t refined = 0;
-      if (!cursor->uleb(&refined) || refined >= types.size())
-        return fail(error, "a variant refines an undeclared type");
-    } else if (refines != 0x00) {
-      return fail(error, "a variant type has an unknown refines encoding");
-    }
-    *out = CompValue::NbtTag;
-    return true;
-  }
+  case 0x71: // variant
+    return read_variant_value(cursor, types, out, error);
   case 0x6b: { // option<T>
     std::uint8_t payload_byte = 0;
     if (!cursor->peek(&payload_byte))
@@ -599,6 +653,10 @@ bool read_value_type(Cursor* cursor, const std::vector<CompType>& types, CompVal
     }
     if (payload == CompValue::NbtTree) {
       *out = CompValue::OptionNbtTree;
+      return true;
+    }
+    if (payload == CompValue::MarketplaceMetadata) {
+      *out = CompValue::OptionMarketplaceMetadata;
       return true;
     }
     if (payload == CompValue::I32 && payload_byte == 0x7f) {
@@ -769,37 +827,8 @@ bool read_types(Cursor* section, Shape* shape, std::string* error) {
         return false;
     } else if (kind == 0x71) { // variant
       type.value_type = true;
-      type.value = CompValue::NbtTag;
-      std::uint32_t cases = 0;
-      if (!section->uleb(&cases))
-        return fail(error, "a variant type has no case count");
-      if (cases == 0 || cases > kMaxTypes)
-        return fail(error, "a variant type declares " + std::to_string(cases) + " cases");
-      for (std::uint32_t c = 0; c < cases; ++c) {
-        std::string label;
-        if (!section->name(&label))
-          return fail(error, "a variant case label runs past the type section");
-        std::uint8_t has_payload = 0;
-        if (!section->byte(&has_payload))
-          return fail(error, "a variant case has no payload flag");
-        if (has_payload == 0x01) {
-          CompValue payload = CompValue::I32;
-          if (!read_value_type(section, shape->types, &payload, error))
-            return false;
-        } else if (has_payload != 0x00) {
-          return fail(error, "a variant case has an unknown payload flag");
-        }
-      }
-      std::uint8_t refines = 0;
-      if (!section->byte(&refines))
-        return fail(error, "a variant type has no refines encoding");
-      if (refines == 0x01) {
-        std::uint32_t refined = 0;
-        if (!section->uleb(&refined) || refined >= shape->types.size())
-          return fail(error, "a variant refines an undeclared type");
-      } else if (refines != 0x00) {
-        return fail(error, "a variant type has an unknown refines encoding");
-      }
+      if (!read_variant_value(section, shape->types, &type.value, error))
+        return false;
     } else if (kind == 0x70) { // named list type
       std::uint8_t element_byte = 0;
       if (!section->peek(&element_byte))
@@ -824,6 +853,8 @@ bool read_types(Cursor* section, Shape* shape, std::string* error) {
         type.value = CompValue::ListEnchantmentValue;
       else if (element == CompValue::CustomEnchantmentValue)
         type.value = CompValue::ListCustomEnchantmentValue;
+      else if (element == CompValue::PermissionChild)
+        type.value = CompValue::ListPermissionChild;
       else if (element == CompValue::Handle)
         type.value = CompValue::ListHandle;
       else
@@ -846,6 +877,8 @@ bool read_types(Cursor* section, Shape* shape, std::string* error) {
         type.value = CompValue::OptionNbtTree;
       else if (payload == CompValue::I32 && payload_byte == 0x7f)
         type.value = CompValue::OptionBool;
+      else if (payload == CompValue::MarketplaceMetadata)
+        type.value = CompValue::OptionMarketplaceMetadata;
       else if (payload == CompValue::I32)
         type.value = CompValue::OptionI32;
       else
@@ -1156,7 +1189,9 @@ bool read_canon(Cursor* section, Shape* shape, std::string* error) {
              callee_type.result != CompValue::ListEnchantmentValue &&
              callee_type.result != CompValue::ListCustomEnchantmentValue &&
              callee_type.result != CompValue::ListHandle &&
-             callee_type.result != CompValue::ListComponentValue))
+             callee_type.result != CompValue::ListComponentValue &&
+             callee_type.result != CompValue::ResultString &&
+             callee_type.result != CompValue::OptionMarketplaceMetadata))
           return fail(error, "a canon lower carries a realloc option but its function "
                              "does not return an allocating string, list or record result");
       }
@@ -1785,6 +1820,17 @@ bool flatten_signature(const CompSignature& signature, CoreSignature* out, std::
       out->params.push_back(0x7f);
       out->params.push_back(0x7f);
       break;
+    case CompValue::PermissionRecord:
+      // A 28-byte record with strings, a variant and a child list is passed
+      // indirectly as one pointer to the canonical layout.
+      out->params.push_back(0x7f);
+      break;
+    case CompValue::PermissionDefault:
+    case CompValue::PermissionChild:
+    case CompValue::ListPermissionChild:
+    case CompValue::MarketplaceMetadata:
+    case CompValue::OptionMarketplaceMetadata:
+      return fail(error, "a permission or marketplace value is not hosted as a direct parameter");
     case CompValue::ListU16:
     case CompValue::Flammable:
     case CompValue::OptionFlammable:
@@ -1875,11 +1921,13 @@ bool flatten_signature(const CompSignature& signature, CoreSignature* out, std::
     }
     if (signature.result == CompValue::OptionString || signature.result == CompValue::OptionBool ||
         signature.result == CompValue::OptionI32 || signature.result == CompValue::OptionNbtTree ||
+        signature.result == CompValue::OptionMarketplaceMetadata ||
         signature.result == CompValue::ListAttributeModifier ||
         signature.result == CompValue::ListComponentValue ||
         signature.result == CompValue::ListEnchantmentValue ||
         signature.result == CompValue::ListCustomEnchantmentValue ||
-        signature.result == CompValue::ListHandle || signature.result == CompValue::ListNbtTag) {
+        signature.result == CompValue::ListHandle || signature.result == CompValue::ListNbtTag ||
+        signature.result == CompValue::ResultString) {
       // These results are written through an out-pointer the guest supplies as
       // the last canonical parameter; there is no core result.
       out->params.push_back(0x7f);
@@ -1953,6 +2001,12 @@ bool flatten_signature(const CompSignature& signature, CoreSignature* out, std::
     case CompValue::Uuid:
     case CompValue::BlockRecord:
     case CompValue::ResultString:
+    case CompValue::PermissionDefault:
+    case CompValue::PermissionChild:
+    case CompValue::ListPermissionChild:
+    case CompValue::PermissionRecord:
+    case CompValue::MarketplaceMetadata:
+    case CompValue::OptionMarketplaceMetadata:
       break;
     }
   }
@@ -2179,10 +2233,44 @@ std::string compiled_core_host(const CoreImportInfo& import) {
   if (module == "pumpkin:plugin/context") {
     if (import.name == "[method]context.get-server" && signature == "(i32)->(i32)")
       return "pumpkin_context_get_server";
+    if (import.name == "[method]context.get-data-folder" && signature == "(i32,i32)->()")
+      return "pumpkin_context_get_data_folder";
     if (import.name == "[method]context.register-event" && signature == "(i32,i32,i32,i32,i32)->()")
       return "pumpkin_context_register_event";
+    if (import.name == "[method]context.register-command" && signature == "(i32,i32,i32,i32)->()")
+      return "pumpkin_context_register_command";
+    if (import.name == "[method]context.register-permission" &&
+        signature == "(i32,i32,i32,i32,i32,i32,i32,i32,i32,i32)->()")
+      return "pumpkin_context_register_permission";
+    if (import.name == "[method]context.get-marketplace-metadata" && signature == "(i32,i32)->()")
+      return "pumpkin_context_marketplace_metadata";
     if (import.name == "[resource-drop]context" && signature == "(i32)->()")
       return "resource_drop_context";
+  }
+  if (module == "pumpkin:plugin/command") {
+    if (import.name == "[constructor]command" && signature == "(i32,i32,i32,i32)->(i32)")
+      return "command_new";
+    if (import.name == "[method]command.then" && signature == "(i32,i32)->()")
+      return "command_then";
+    if (import.name == "[method]command.execute-with-handler-id" && signature == "(i32,i32)->()")
+      return "command_execute";
+    if (import.name == "[static]command-node.literal" && signature == "(i32,i32)->(i32)")
+      return "command_node_literal";
+    if (import.name == "[method]command-node.then" && signature == "(i32,i32)->()")
+      return "command_node_then";
+    if (import.name == "[method]command-node.execute-with-handler-id" &&
+        signature == "(i32,i32)->()")
+      return "command_node_execute";
+    if (import.name == "[method]command-node.suggest-with-handler-id" &&
+        signature == "(i32,i32)->()")
+      return "command_node_suggest";
+    if (import.name == "[method]command-node.require-with-handler-id" &&
+        signature == "(i32,i32)->()")
+      return "command_node_require";
+    if (import.name == "[resource-drop]command" && signature == "(i32)->()")
+      return "resource_drop_command";
+    if (import.name == "[resource-drop]command-node" && signature == "(i32)->()")
+      return "resource_drop_command_node";
   }
   if (module == "pumpkin:plugin/server" && import.name == "[resource-drop]server" &&
       signature == "(i32)->()") {
@@ -2576,12 +2664,16 @@ bool prepare_compiled_core(const ComponentScan& scan, PreparedComponent* out, st
            binding.host_function == "item_stack_get_item_model" ||
            binding.host_function == "item_stack_get_attribute_modifiers" ||
            binding.host_function == "item_stack_get_custom_data" ||
-           binding.host_function == "item_stack_get_components") &&
+           binding.host_function == "item_stack_get_components" ||
+           binding.host_function == "pumpkin_context_get_data_folder" ||
+           binding.host_function == "pumpkin_context_marketplace_metadata" ||
+           binding.host_function == "pumpkin_context_register_permission") &&
           has_realloc) {
         binding.string_result = binding.host_function == "i18n_translate" ||
                                 binding.host_function == "uuid_to_string" ||
                                 binding.host_function == "item_stack_get_registry_key" ||
-                                binding.host_function == "player_get_name";
+                                binding.host_function == "player_get_name" ||
+                                binding.host_function == "pumpkin_context_get_data_folder";
         binding.has_realloc = true;
         binding.realloc = realloc;
       }
@@ -2625,6 +2717,23 @@ const PinnedMemberRef* pinned_member(const PinnedInterfaceRef& interface_ref,
 bool pumpkin_binding(const std::string& interface_name, const std::string& member_name,
                      const CoreSignature& flattened, std::string* host, std::string* signature,
                      std::string* error) {
+  // The command resource drop is a canonical built-in, not a tracked WIT
+  // member; the adapter's table does not list it.
+  if (member_name == "[resource-drop]command") {
+    if (core_signature_text(flattened) != "(i32)->()")
+      return fail(error, "[resource-drop]command flattens to " + core_signature_text(flattened));
+    *host = "resource_drop_command";
+    *signature = "(i32)->()";
+    return true;
+  }
+  if (member_name == "[resource-drop]command-node") {
+    if (core_signature_text(flattened) != "(i32)->()")
+      return fail(error,
+                  "[resource-drop]command-node flattens to " + core_signature_text(flattened));
+    *host = "resource_drop_command_node";
+    *signature = "(i32)->()";
+    return true;
+  }
   const PinnedInterfaceRef* interface_ref = find_pinned_interface(interface_name);
   if (interface_ref == nullptr) {
     return fail(error, "the component imports " + interface_name +
@@ -2831,6 +2940,33 @@ bool pumpkin_binding(const std::string& interface_name, const std::string& membe
     // context handle, handler id, event-type discriminant, priority
     // discriminant and blocking flag.
     expected = "(i32,i32,i32,i32,i32)->()";
+  } else if (adapter == "pumpkin_context_get_data_folder") {
+    // Context handle and the string return area.
+    expected = "(i32,i32)->()";
+  } else if (adapter == "pumpkin_context_register_permission") {
+    expected = "(i32,i32,i32,i32,i32,i32,i32,i32,i32,i32)->()";
+  } else if (adapter == "pumpkin_context_register_command") {
+    // context handle, the command resource handle and the permission string.
+    expected = "(i32,i32,i32,i32)->()";
+  } else if (adapter == "pumpkin_context_marketplace_metadata") {
+    // context handle and the option<marketplace-metadata> return area.
+    expected = "(i32,i32)->()";
+  } else if (adapter == "command_new") {
+    // names (pointer, length), description (pointer, length), handle result.
+    expected = "(i32,i32,i32,i32)->(i32)";
+  } else if (adapter == "command_execute") {
+    // command handle and handler id.
+    expected = "(i32,i32)->()";
+  } else if (adapter == "command_then") {
+    // command handle and command-node handle.
+    expected = "(i32,i32)->()";
+  } else if (adapter == "command_node_literal") {
+    // name (pointer, length), node handle result.
+    expected = "(i32,i32)->(i32)";
+  } else if (adapter == "command_node_then" || adapter == "command_node_execute" ||
+             adapter == "command_node_suggest" || adapter == "command_node_require") {
+    // node handle and either the child handle or a handler id.
+    expected = "(i32,i32)->()";
   } else if (adapter == "pumpkin_world_set_block") {
     // pos (x,y,z), block record pointer, update-flags.
     expected = "(i32,i32,i32,i32,i32)->()";
@@ -2897,6 +3033,12 @@ bool comp_value_needs_memory(CompValue value) {
   case CompValue::ListComponentValue:
   case CompValue::ListHandle:
   case CompValue::BlockRecord:
+  case CompValue::PermissionRecord:
+  case CompValue::PermissionChild:
+  case CompValue::ListPermissionChild:
+  case CompValue::MarketplaceMetadata:
+  case CompValue::OptionMarketplaceMetadata:
+  case CompValue::ResultString:
     return true;
   default:
     return false;
@@ -3148,7 +3290,9 @@ bool link_shape(const Shape& shape, const CoreModuleInfo& module, std::vector<Ex
              component_signature.result == CompValue::ListEnchantmentValue ||
              component_signature.result == CompValue::ListCustomEnchantmentValue ||
              component_signature.result == CompValue::ListHandle ||
-             component_signature.result == CompValue::ListNbtTag);
+             component_signature.result == CompValue::ListNbtTag ||
+             component_signature.result == CompValue::ResultString ||
+             component_signature.result == CompValue::OptionMarketplaceMetadata);
         const bool indirect_allocates =
             component_signature.has_result &&
             (component_signature.result == CompValue::OptionString ||
@@ -3158,7 +3302,9 @@ bool link_shape(const Shape& shape, const CoreModuleInfo& module, std::vector<Ex
              component_signature.result == CompValue::ListEnchantmentValue ||
              component_signature.result == CompValue::ListCustomEnchantmentValue ||
              component_signature.result == CompValue::ListHandle ||
-             component_signature.result == CompValue::ListNbtTag);
+             component_signature.result == CompValue::ListNbtTag ||
+             component_signature.result == CompValue::ResultString ||
+             component_signature.result == CompValue::OptionMarketplaceMetadata);
         if (returns_string && source.name != kHostNamespace) {
           // A tracked Pumpkin member can return a string: the host writes the
           // canonical (pointer, length) pair into the guest's return area and
