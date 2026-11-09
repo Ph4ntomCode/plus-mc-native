@@ -1665,6 +1665,10 @@ struct PlayState {
   int32_t translated_entity_id = -1;
   bool has_translated_position = false;
   double translated_x = 0.0, translated_y = 0.0, translated_z = 0.0;
+  int translated_protocol = 0;
+  int translated_xp_level = 30;
+  int translated_xp_total = 0;
+  float translated_xp_progress = 0.0f;
   // ---- keep-alive / liveness state ----
   std::mutex ka_mu;
   std::condition_variable ka_cv;
@@ -1767,6 +1771,12 @@ struct PlayState {
   // rebuilds the list (and drops the selection) when the input's *item*
   // changes, not its count.
   int32_t stonecutter_input_item = 0;
+  mc::world::Inventory enchant_item{1};
+  mc::world::Inventory enchant_lapis{1};
+  int enchant_seed = 0;
+  int enchant_costs[mc::world::kEnchantDataCostCount]{};
+  mc::world::Inventory anvil_inputs{2};
+  int anvil_cost = 0;
 
   // ---- merchant window (Phase 4 milestone L) ----
   // A villager's trade screen. The two payment slots and the derived result are
@@ -1788,7 +1798,15 @@ struct PlayState {
   // Which block menu this session opened. They are mutually exclusive, so one
   // enum answers "which window is this" in a single place rather than growing a
   // flag per menu.
-  enum class MenuKind { Player, CraftingTable, SmithingTable, Stonecutter, Merchant };
+  enum class MenuKind {
+    Player,
+    CraftingTable,
+    SmithingTable,
+    Stonecutter,
+    EnchantingTable,
+    Anvil,
+    Merchant
+  };
   MenuKind menu_kind = MenuKind::Player;
 
   bool crafting_table() const {
@@ -1799,6 +1817,12 @@ struct PlayState {
   }
   bool stonecutter() const {
     return menu_kind == MenuKind::Stonecutter;
+  }
+  bool enchanting_table() const {
+    return menu_kind == MenuKind::EnchantingTable;
+  }
+  bool anvil() const {
+    return menu_kind == MenuKind::Anvil;
   }
   bool merchant() const {
     return menu_kind == MenuKind::Merchant;
@@ -2305,6 +2329,37 @@ int experience_level(PlayState& st) {
   int level = 0;
   with_me(st, [&](Player& pl) { level = pl.xp_level; });
   return level;
+}
+
+std::vector<uint8_t> make_legacy_set_experience(int protocol, float progress, int level, int total);
+
+int menu_experience_level(const PlayState& st) {
+  if (st.translated_entity_id >= 0)
+    return st.translated_xp_level;
+  return experience_level(const_cast<PlayState&>(st));
+}
+
+void send_menu_experience(PlayState& st) {
+  if (st.translated_entity_id < 0)
+    return;
+  const std::vector<uint8_t> payload =
+      make_legacy_set_experience(st.translated_protocol, st.translated_xp_progress,
+                                 st.translated_xp_level, st.translated_xp_total);
+  if (!payload.empty())
+    write(*st.io, st.threshold, payload);
+}
+
+void spend_menu_experience(PlayState& st, int levels) {
+  if (levels <= 0)
+    return;
+  if (st.translated_entity_id >= 0) {
+    st.translated_xp_level = std::max(0, st.translated_xp_level - levels);
+    st.translated_xp_total = std::max(0, st.translated_xp_total - levels);
+    st.translated_xp_progress = 0.0f;
+    send_menu_experience(st);
+    return;
+  }
+  give_experience_levels(st, -levels);
 }
 
 // ---- tracked entities: the viewer sets behind the entity relays ------------
@@ -3332,6 +3387,31 @@ std::vector<mc::world::ItemStack> stonecutter_menu_slots(const PlayState& st) {
   return slots;
 }
 
+std::vector<mc::world::ItemStack> enchanting_menu_slots(const PlayState& st) {
+  std::vector<mc::world::ItemStack> slots;
+  slots.reserve(static_cast<size_t>(mc::world::kEnchantMenuSize));
+  slots.push_back(st.enchant_item.get(0));
+  slots.push_back(st.enchant_lapis.get(0));
+  for (int i = 0; i < mc::world::kMainSlots; ++i)
+    slots.push_back(st.inventory.get(mc::world::kMainFirstSlot + i));
+  for (int i = 0; i < mc::world::kHotbarSlots; ++i)
+    slots.push_back(st.inventory.get(mc::world::kHotbarFirstSlot + i));
+  return slots;
+}
+
+std::vector<mc::world::ItemStack> anvil_menu_slots(const PlayState& st) {
+  std::vector<mc::world::ItemStack> slots;
+  slots.reserve(static_cast<size_t>(mc::world::kAnvilMenuSize));
+  slots.push_back(st.anvil_inputs.get(0));
+  slots.push_back(st.anvil_inputs.get(1));
+  slots.push_back(st.craft_result.get(0));
+  for (int i = 0; i < mc::world::kMainSlots; ++i)
+    slots.push_back(st.inventory.get(mc::world::kMainFirstSlot + i));
+  for (int i = 0; i < mc::world::kHotbarSlots; ++i)
+    slots.push_back(st.inventory.get(mc::world::kHotbarFirstSlot + i));
+  return slots;
+}
+
 // The merchant's 39 slots, in wire order: the two payments, the derived result,
 // then main and hotbar (MerchantMenu's three trade slots then the standard 36).
 std::vector<mc::world::ItemStack> merchant_menu_slots(const PlayState& st) {
@@ -3357,6 +3437,10 @@ std::vector<mc::world::ItemStack> current_menu_slots(const PlayState& st) {
       return smithing_menu_slots(st);
     case PlayState::MenuKind::Stonecutter:
       return stonecutter_menu_slots(st);
+    case PlayState::MenuKind::EnchantingTable:
+      return enchanting_menu_slots(st);
+    case PlayState::MenuKind::Anvil:
+      return anvil_menu_slots(st);
     case PlayState::MenuKind::Merchant:
       return merchant_menu_slots(st);
     case PlayState::MenuKind::Player:
@@ -3391,7 +3475,7 @@ struct SlotRef {
 // Whether the open window has a derived result slot — the player menu, a
 // crafting table or a smithing table, as opposed to a storage container.
 bool menu_has_result(const PlayState& st) {
-  return !st.open.container;
+  return !st.open.container && !st.enchanting_table();
 }
 
 // The menu slot the open menu's derived result is shown at. It is 0 for the
@@ -3403,6 +3487,8 @@ int menu_result_slot(const PlayState& st) {
     return mc::world::kSmithingResultSlot;
   if (st.stonecutter())
     return mc::world::kStonecutterResultSlot;
+  if (st.anvil())
+    return mc::world::kAnvilResultSlot;
   if (st.merchant())
     return mc::world::kMerchantResultSlot;
   return mc::world::kMenuResultSlot;
@@ -3425,6 +3511,8 @@ bool is_craft_area_slot(const PlayState& st, int menu_slot) {
     return menu_slot >= 0 && menu_slot <= mc::world::kSmithingResultSlot;
   if (st.stonecutter())
     return menu_slot >= 0 && menu_slot <= mc::world::kStonecutterResultSlot;
+  if (st.anvil())
+    return menu_slot >= 0 && menu_slot <= mc::world::kAnvilResultSlot;
   // A merchant's own three slots are the two payments and the derived result:
   // a payment change is what re-derives `MerchantContainer.updateSellItem`.
   if (st.merchant())
@@ -3458,6 +3546,30 @@ SlotRef resolve_menu_slot(PlayState& st, int menu_slot) {
     if (menu_slot == mc::world::kMerchantResultSlot)
       return {&st.merchant_result, 0};
     const int player = menu_slot - mc::world::kMerchantMenuMainFirstSlot;
+    if (player >= 0 && player < mc::world::kMainSlots)
+      return {&st.inventory, mc::world::kMainFirstSlot + player};
+    if (player >= mc::world::kMainSlots && player < mc::world::kMainSlots + mc::world::kHotbarSlots)
+      return {&st.inventory, mc::world::kHotbarFirstSlot + (player - mc::world::kMainSlots)};
+    return {};
+  }
+  if (st.enchanting_table()) {
+    if (menu_slot == mc::world::kEnchantInputSlot)
+      return {&st.enchant_item, 0};
+    if (menu_slot == mc::world::kEnchantLapisSlot)
+      return {&st.enchant_lapis, 0};
+    const int player = menu_slot - mc::world::kEnchantMenuMainFirstSlot;
+    if (player >= 0 && player < mc::world::kMainSlots)
+      return {&st.inventory, mc::world::kMainFirstSlot + player};
+    if (player >= mc::world::kMainSlots && player < mc::world::kMainSlots + mc::world::kHotbarSlots)
+      return {&st.inventory, mc::world::kHotbarFirstSlot + (player - mc::world::kMainSlots)};
+    return {};
+  }
+  if (st.anvil()) {
+    if (menu_slot == mc::world::kAnvilLeftSlot || menu_slot == mc::world::kAnvilRightSlot)
+      return {&st.anvil_inputs, menu_slot};
+    if (menu_slot == mc::world::kAnvilResultSlot)
+      return {&st.craft_result, 0};
+    const int player = menu_slot - mc::world::kAnvilMenuMainFirstSlot;
     if (player >= 0 && player < mc::world::kMainSlots)
       return {&st.inventory, mc::world::kMainFirstSlot + player};
     if (player >= mc::world::kMainSlots && player < mc::world::kMainSlots + mc::world::kHotbarSlots)
@@ -3632,6 +3744,140 @@ void recompute_stonecutter_result(PlayState& st) {
   st.craft_recipe_id = recipe_full_id(*recipe);
 }
 
+int enchanting_bookshelf_power(const PlayState& st) {
+  if (!st.settings->world)
+    return 0;
+  int shelves = 0;
+  for (int dx = -2; dx <= 2; ++dx) {
+    for (int dz = -2; dz <= 2; ++dz) {
+      if (std::abs(dx) != 2 && std::abs(dz) != 2)
+        continue;
+      for (int dy = 0; dy <= 1; ++dy) {
+        const int x = st.open.x + dx;
+        const int y = st.open.y + dy;
+        const int z = st.open.z + dz;
+        if (st.settings->world->get_block_state(tick_chunk_of(x), tick_chunk_of(z),
+                                                tick_local_of(x), y, tick_local_of(z))
+                .name == "minecraft:bookshelf")
+          ++shelves;
+      }
+    }
+  }
+  return std::min(shelves, 15);
+}
+
+void recompute_enchantment_offers(PlayState& st) {
+  for (int& cost : st.enchant_costs)
+    cost = 0;
+  if (!st.enchanting_table())
+    return;
+  const mc::world::ItemStack& input = st.enchant_item.get(0);
+  if (input.empty())
+    return;
+  bool any = false;
+  for (const mc::world::GeneratedEnchantment& enchantment : mc::world::kEnchantments) {
+    if (mc::world::enchantment_supports_item(enchantment, input.item) &&
+        mc::world::enchantment_compatible_with(input, enchantment)) {
+      any = true;
+      break;
+    }
+  }
+  if (!any)
+    return;
+  if (st.enchant_seed == 0)
+    st.enchant_seed = static_cast<int>(std::random_device{}() | 1u);
+  std::mt19937 rng(static_cast<uint32_t>(st.enchant_seed));
+  std::uniform_int_distribution<int> jitter(0, 8);
+  const int bookshelves = enchanting_bookshelf_power(st);
+  for (int i = 0; i < mc::world::kEnchantDataCostCount; ++i)
+    st.enchant_costs[i] = std::min(30, 1 + i * 2 + bookshelves + jitter(rng));
+}
+
+bool apply_enchantment_offer(PlayState& st, int button) {
+  if (!st.enchanting_table() || button < 0 || button >= mc::world::kEnchantDataCostCount)
+    return false;
+  const int cost = st.enchant_costs[button];
+  if (cost <= 0 || menu_experience_level(st) < cost)
+    return false;
+  const mc::world::ItemStack input = st.enchant_item.get(0);
+  const mc::world::ItemStack lapis = st.enchant_lapis.get(0);
+  if (input.empty() || lapis.count < button + 1)
+    return false;
+  if (mc::world::ItemRegistry::instance().name_of(lapis.item) != "minecraft:lapis_lazuli")
+    return false;
+  std::vector<const mc::world::GeneratedEnchantment*> candidates;
+  for (const mc::world::GeneratedEnchantment& enchantment : mc::world::kEnchantments) {
+    if (mc::world::enchantment_supports_item(enchantment, input.item) &&
+        mc::world::enchantment_compatible_with(input, enchantment))
+      candidates.push_back(&enchantment);
+  }
+  if (candidates.empty())
+    return false;
+  std::mt19937 rng(static_cast<uint32_t>(st.enchant_seed) ^
+                   (static_cast<uint32_t>(button) * 0x9E3779B9u));
+  std::uniform_int_distribution<size_t> pick(0, candidates.size() - 1);
+  const mc::world::GeneratedEnchantment* chosen = candidates[pick(rng)];
+  const int applied_level =
+      std::min<int>(chosen->max_level, std::max(1, 1 + (cost * chosen->max_level) / 30));
+  mc::world::ItemStack enchanted = input;
+  enchanted.set_enchantment(mc::world::enchantment_id_of(*chosen), applied_level);
+  st.enchant_item.set(0, enchanted);
+  mc::world::ItemStack remaining = lapis;
+  remaining.count -= button + 1;
+  if (remaining.count <= 0)
+    remaining.clear();
+  st.enchant_lapis.set(0, remaining);
+  spend_menu_experience(st, cost);
+  recompute_enchantment_offers(st);
+  return true;
+}
+
+void recompute_anvil_result(PlayState& st) {
+  st.craft_result.set_empty(0);
+  st.craft_recipe_id.clear();
+  st.anvil_cost = 0;
+  const mc::world::ItemStack left = st.anvil_inputs.get(0);
+  const mc::world::ItemStack right = st.anvil_inputs.get(1);
+  if (left.empty() || right.empty() || left.item != right.item)
+    return;
+  mc::world::ItemStack result = left;
+  int cost = 1;
+  bool changed = false;
+  if (left.max_damage() > 0 && right.max_damage() > 0) {
+    const int repair = std::min(left.damage, right.max_damage() - right.damage);
+    if (repair > 0) {
+      result.damage = left.damage - repair;
+      changed = true;
+      ++cost;
+    }
+  }
+  for (const mc::world::ItemEnchantment& entry : right.enchantments) {
+    const mc::world::GeneratedEnchantment* def = mc::world::enchantment_by_id(entry.enchantment);
+    if (def == nullptr)
+      continue;
+    const int existing = result.enchantment_level(entry.enchantment);
+    if (existing > 0) {
+      const int merged = existing == entry.level
+                             ? std::min<int>(def->max_level, existing + 1)
+                             : std::max(existing, entry.level);
+      if (merged > existing) {
+        result.set_enchantment(entry.enchantment, merged);
+        changed = true;
+        cost += merged;
+      }
+    } else if (mc::world::enchantment_compatible_with(result, *def)) {
+      result.set_enchantment(entry.enchantment, entry.level);
+      changed = true;
+      cost += entry.level;
+    }
+  }
+  st.anvil_cost = std::min(40, cost);
+  if (!changed || menu_experience_level(st) < st.anvil_cost)
+    return;
+  result.count = 1;
+  st.craft_result.set(0, result);
+}
+
 // Defined with the mob registry below: the merchant's result is derived from
 // the villager's own offers, which only the registry can reach.
 void update_merchant_result(PlayState& st);
@@ -3647,6 +3893,10 @@ void recompute_menu_result(PlayState& st) {
     recompute_smith_result(st);
   else if (st.stonecutter())
     recompute_stonecutter_result(st);
+  else if (st.enchanting_table())
+    recompute_enchantment_offers(st);
+  else if (st.anvil())
+    recompute_anvil_result(st);
   else
     recompute_craft_result(st);
 }
@@ -3689,12 +3939,25 @@ void consume_stonecutter_input(PlayState& st) {
   st.stonecutter_input.set(0, stack);
 }
 
-// Taking the result consumes one item from each of the menu's own input slots:
-// every non-empty grid cell for a crafting menu, each of the three smithing
-// inputs, or the stonecutter's one input.
+void consume_anvil_inputs(PlayState& st) {
+  for (int i = 0; i < st.anvil_inputs.size(); ++i) {
+    mc::world::ItemStack stack = st.anvil_inputs.get(i);
+    if (stack.empty())
+      continue;
+    if (--stack.count <= 0)
+      stack.clear();
+    st.anvil_inputs.set(i, stack);
+  }
+  const int cost = st.anvil_cost;
+  st.anvil_cost = 0;
+  spend_menu_experience(st, cost);
+}
+
 void consume_menu_inputs(PlayState& st) {
   if (st.smithing_table())
     consume_smith_inputs(st);
+  else if (st.anvil())
+    consume_anvil_inputs(st);
   else if (st.stonecutter())
     consume_stonecutter_input(st);
   else
@@ -3723,6 +3986,30 @@ void return_stonecutter_input(PlayState& st) {
     st.inventory.add(stack, st.held_slot);
   }
   st.stonecutter_selected = -1;
+  st.craft_result.set_empty(0);
+}
+
+void return_enchant_inputs(PlayState& st) {
+  for (mc::world::Inventory* slot : {&st.enchant_item, &st.enchant_lapis}) {
+    const mc::world::ItemStack stack = slot->get(0);
+    if (stack.empty())
+      continue;
+    slot->set_empty(0);
+    st.inventory.add(stack, st.held_slot);
+  }
+  for (int& cost : st.enchant_costs)
+    cost = 0;
+}
+
+void return_anvil_inputs(PlayState& st) {
+  for (int i = 0; i < st.anvil_inputs.size(); ++i) {
+    const mc::world::ItemStack stack = st.anvil_inputs.get(i);
+    if (stack.empty())
+      continue;
+    st.anvil_inputs.set_empty(i);
+    st.inventory.add(stack, st.held_slot);
+  }
+  st.anvil_cost = 0;
   st.craft_result.set_empty(0);
 }
 
@@ -3837,10 +4124,39 @@ void send_container_timers(PlayState& st) {
   }
 }
 
+void send_block_menu_data(PlayState& st) {
+  if (st.enchanting_table()) {
+    for (int i = 0; i < mc::world::kEnchantDataCostCount; ++i)
+      send_container_data(st, mc::world::kEnchantDataCostFirst + i, st.enchant_costs[i]);
+    send_container_data(st, mc::world::kEnchantDataSeed, st.enchant_seed);
+    send_container_data(st, mc::world::kEnchantDataLapis, st.enchant_lapis.get(0).count);
+  } else if (st.anvil()) {
+    send_container_data(st, mc::world::kAnvilDataRepairCost, st.anvil_cost);
+  }
+}
+
 // The open window's menu slot that shows a player *inventory* slot, or -1 when
 // the slot is not part of the open menu (armour/offhand while a chest is up).
 int menu_slot_of_inventory(const PlayState& st, int inv_slot) {
   if (!st.open.container) {
+    if (st.enchanting_table()) {
+      if (inv_slot >= mc::world::kMainFirstSlot &&
+          inv_slot < mc::world::kMainFirstSlot + mc::world::kMainSlots)
+        return mc::world::kEnchantMenuMainFirstSlot + (inv_slot - mc::world::kMainFirstSlot);
+      if (inv_slot >= mc::world::kHotbarFirstSlot &&
+          inv_slot < mc::world::kHotbarFirstSlot + mc::world::kHotbarSlots)
+        return mc::world::kEnchantMenuHotbarFirstSlot + (inv_slot - mc::world::kHotbarFirstSlot);
+      return -1;
+    }
+    if (st.anvil()) {
+      if (inv_slot >= mc::world::kMainFirstSlot &&
+          inv_slot < mc::world::kMainFirstSlot + mc::world::kMainSlots)
+        return mc::world::kAnvilMenuMainFirstSlot + (inv_slot - mc::world::kMainFirstSlot);
+      if (inv_slot >= mc::world::kHotbarFirstSlot &&
+          inv_slot < mc::world::kHotbarFirstSlot + mc::world::kHotbarSlots)
+        return mc::world::kAnvilMenuHotbarFirstSlot + (inv_slot - mc::world::kHotbarFirstSlot);
+      return -1;
+    }
     if (st.stonecutter()) {
       // StonecutterMenu: main at 2..28 and hotbar at 29..37.
       if (inv_slot >= mc::world::kMainFirstSlot &&
@@ -3991,6 +4307,10 @@ const char* menu_block_name(PlayState::MenuKind kind) {
     return "minecraft:smithing_table";
   case PlayState::MenuKind::Stonecutter:
     return "minecraft:stonecutter";
+  case PlayState::MenuKind::EnchantingTable:
+    return "minecraft:enchanting_table";
+  case PlayState::MenuKind::Anvil:
+    return "minecraft:anvil";
   case PlayState::MenuKind::Merchant:
     return "minecraft:villager";
   case PlayState::MenuKind::Player:
@@ -4027,6 +4347,10 @@ void close_open_window(PlayState& st, bool notify_client) {
     return_smith_inputs(st);
   else if (st.stonecutter())
     return_stonecutter_input(st);
+  else if (st.enchanting_table())
+    return_enchant_inputs(st);
+  else if (st.anvil())
+    return_anvil_inputs(st);
   else if (st.merchant()) {
     // MerchantMenu.removed: the two payment stacks go back to the player (or are
     // dropped when they do not fit), and `trader.setTradingPlayer(null)` runs
@@ -4118,6 +4442,7 @@ void open_block_menu_window(PlayState& st, PlayState::MenuKind kind, int x, int 
   if (st.menu_kind == kind && st.open.x == x && st.open.y == y && st.open.z == z) {
     send_container_content(st);
     send_cursor_item(st);
+    send_block_menu_data(st);
     return;
   }
   if (st.block_menu())
@@ -4135,6 +4460,7 @@ void open_block_menu_window(PlayState& st, PlayState::MenuKind kind, int x, int 
   send_open_screen(st, st.open.id, menu_id, title, translatable_title);
   send_container_content(st);
   send_cursor_item(st);
+  send_block_menu_data(st);
 }
 
 void open_crafting_window(PlayState& st, int x, int y, int z) {
@@ -4155,6 +4481,16 @@ void open_smithing_window(PlayState& st, int x, int y, int z) {
 void open_stonecutter_window(PlayState& st, int x, int y, int z) {
   open_block_menu_window(st, PlayState::MenuKind::Stonecutter, x, y, z,
                          mc::world::kMenuStonecutterTypeId, "Stonecutter");
+}
+
+void open_enchanting_window(PlayState& st, int x, int y, int z) {
+  open_block_menu_window(st, PlayState::MenuKind::EnchantingTable, x, y, z,
+                         mc::world::kMenuEnchantmentTypeId, "container.enchant", true);
+}
+
+void open_anvil_window(PlayState& st, int x, int y, int z) {
+  open_block_menu_window(st, PlayState::MenuKind::Anvil, x, y, z,
+                         mc::world::kMenuAnvilTypeId, "container.repair", true);
 }
 
 // ServerboundContainerClosePacket (0x13): [varint container id]. The player closed
@@ -7579,6 +7915,18 @@ void return_merchant_payments(PlayState& st) {
 // `Villager.stopTrading`: release the villager and reset every offer's special
 // price diff — the Hero of the Village discount is applied when a screen opens
 // and belongs to that screen, not to the offer's lasting state.
+void restock_villager_if_new_day(mc::world::VillagerState* villager, int64_t day) {
+  if (villager == nullptr || villager->last_restock_day == day)
+    return;
+  villager->last_restock_day = day;
+  for (mc::world::MerchantOffer& offer : villager->offers) {
+    if (!offer.needs_restock())
+      continue;
+    offer.update_demand();
+    offer.reset_uses();
+  }
+}
+
 void stop_merchant_trading(PlayState& st) {
   const int32_t me = current_entity_id(st);
   if (st.merchant_entity_id >= 0) {
@@ -11226,6 +11574,17 @@ void handle_block_place(PlayState& st, mc::net::Reader& r) {
       write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(sequence)));
       return;
     }
+    if (target.name == "minecraft:enchanting_table") {
+      open_enchanting_window(st, bx, by, bz);
+      write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(sequence)));
+      return;
+    }
+    if (target.name == "minecraft:anvil" || target.name == "minecraft:chipped_anvil" ||
+        target.name == "minecraft:damaged_anvil") {
+      open_anvil_window(st, bx, by, bz);
+      write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(sequence)));
+      return;
+    }
     if (auto container = st.settings->world->container_at(bx, by, bz, target)) {
       open_container_window(st, container, bx, by, bz);
       write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(sequence)));
@@ -11995,6 +12354,9 @@ bool menu_slot_accepts(const PlayState& st, const SlotRef& ref, const mc::world:
                                             stack.item);
   if (st.stonecutter() && ref.inv == &st.stonecutter_input)
     return mc::world::is_stonecutter_input(stack.item);
+  if (st.enchanting_table() && ref.inv == &st.enchant_lapis)
+    return mc::world::ItemRegistry::instance().name_of(stack.item) ==
+           "minecraft:lapis_lazuli";
   // The furnace family's two restricted slots (milestone E): the output takes
   // nothing (FurnaceResultSlot.mayPlace is false) and the fuel slot takes only
   // a fuel or a bucket (FurnaceFuelSlot + canPlaceItem(1) — a plain bucket is
@@ -12080,6 +12442,12 @@ void apply_window_click(PlayState& st, int slot, int button, int click_type, boo
       touch_menu(ref.index);
     else if (ref.inv == &st.stonecutter_input)
       touch_menu(mc::world::kStonecutterInputSlot);
+    else if (ref.inv == &st.enchant_item)
+      touch_menu(mc::world::kEnchantInputSlot);
+    else if (ref.inv == &st.enchant_lapis)
+      touch_menu(mc::world::kEnchantLapisSlot);
+    else if (ref.inv == &st.anvil_inputs)
+      touch_menu(ref.index);
     else if (st.open.container && ref.inv != &st.inventory)
       touch_menu(ref.index);
     else
@@ -12235,6 +12603,26 @@ void apply_window_click(PlayState& st, int slot, int button, int click_type, boo
           remaining =
               st.inventory.add_in_range(mc::world::kHotbarFirstSlot, mc::world::kHotbarSlots, rest);
         }
+      }
+    } else if (st.enchanting_table()) {
+      if (here.inv == &st.inventory) {
+        const bool lapis = mc::world::ItemRegistry::instance().name_of(stack.item) ==
+                           "minecraft:lapis_lazuli";
+        remaining = lapis ? st.enchant_lapis.add_in_range(0, 1, stack)
+                          : st.enchant_item.add_in_range(0, 1, stack);
+      } else {
+        remaining = move_to_player_storage(st, stack);
+      }
+    } else if (st.anvil()) {
+      if (here.inv == &st.inventory) {
+        remaining = st.anvil_inputs.add_in_range(mc::world::kAnvilLeftSlot, 1, stack);
+        if (remaining > 0) {
+          mc::world::ItemStack rest = stack;
+          rest.count = remaining;
+          remaining = st.anvil_inputs.add_in_range(mc::world::kAnvilRightSlot, 1, rest);
+        }
+      } else {
+        remaining = move_to_player_storage(st, stack);
       }
     } else if (st.smithing_table()) {
       // ItemCombinerMenu.quickMoveStack. The three inputs and the result go to
@@ -12480,6 +12868,11 @@ void handle_window_click(PlayState& st, mc::net::Reader& r) {
       if (std::find(changed_slots.begin(), changed_slots.end(), result_slot) == changed_slots.end())
         changed_slots.push_back(result_slot);
     }
+    if (st.anvil())
+      send_block_menu_data(st);
+  } else if (st.enchanting_table()) {
+    recompute_enchantment_offers(st);
+    send_block_menu_data(st);
   }
   // An open container's contents may have moved (even a quick-move, which
   // reports itself as a full resync rather than a slot list), so queue its
@@ -12763,6 +13156,16 @@ void handle_container_button_click(PlayState& st, mc::net::Reader& r) {
     return;
   if (static_cast<int>(container_id) != current_window_id(st))
     return; // a click on a window we no longer have (vanilla's container id check)
+  if (st.enchanting_table()) {
+    const int index = static_cast<int>(button);
+    if (!apply_enchantment_offer(st, index))
+      return;
+    bump_state_id(st);
+    send_slot_update(st, mc::world::kEnchantInputSlot);
+    send_slot_update(st, mc::world::kEnchantLapisSlot);
+    send_block_menu_data(st);
+    return;
+  }
   if (!st.stonecutter())
     return;
   // Re-derive first: it applies the setupRecipeList reset if the input item
@@ -12811,6 +13214,536 @@ void send_feedback(PlayState& st, const std::string& text, bool overlay) {
   p.u8(overlay ? 1 : 0);
   write(*st.io, st.threshold, std::move(p).take());
 }
+
+// --- Clientbound command tree ---------------------------------------------
+//
+// The vanilla client does not guess a command grammar: it builds its parser,
+// input highlighting and completions from the `commands` packet. A server that
+// never sends one leaves every typed command coloured as unknown (red). This
+// tree deliberately advertises only what `handle_command` accepts, with the
+// same argument parsers the dispatcher reads, so a valid command turns white
+// and a missing command, bad subcommand or out-of-range argument turns red.
+//
+// The node format is vanilla's CommandNodeData: flags (type in bits 0-1,
+// executable 0x04), child indices, then a literal name or an argument's name,
+// parser id and parser properties, and a root index at the end. Parser ids are
+// the synchronized `minecraft:command_argument_type` registry ids, which are
+// the same in 1.21.11, 26.1, 26.2 and 26.3.
+namespace {
+
+enum class CommandNodeType : uint8_t { kRoot = 0, kLiteral = 1, kArgument = 2 };
+
+// `minecraft:command_argument_type` network ids. These are registry ids, not a
+// local enum: changing one desynchronizes the client's whole command tree.
+enum class CommandParser : uint32_t {
+  kBool = 0,
+  kFloat = 1,
+  kDouble = 2,
+  kInteger = 3,
+  kLong = 4,
+  kString = 5,
+  kEntity = 6,
+  kGameProfile = 7,
+  kBlockPos = 8,
+  kColumnPos = 9,
+  kVec3 = 10,
+  kVec2 = 11,
+  kBlockState = 12,
+  kBlockPredicate = 13,
+  kItemStack = 14,
+  kItemPredicate = 15,
+  kColor = 16,
+  kHexColor = 17,
+  kComponent = 18,
+  kStyle = 19,
+  kMessage = 20,
+  kNbt = 21,
+  kNbtTag = 22,
+  kNbtPath = 23,
+  kObjective = 24,
+  kObjectiveCriteria = 25,
+  kOperation = 26,
+  kParticle = 27,
+  kAngle = 28,
+  kRotation = 29,
+  kScoreboardSlot = 30,
+  kScoreHolder = 31,
+  kSwizzle = 32,
+  kTeam = 33,
+  kItemSlot = 34,
+  kItemSlots = 35,
+  kResourceLocation = 36,
+  kFunction = 37,
+  kEntityAnchor = 38,
+  kIntRange = 39,
+  kFloatRange = 40,
+  kDimension = 41,
+  kGamemode = 42,
+  kTime = 43,
+  kResourceOrTag = 44,
+  kResourceOrTagKey = 45,
+  kResource = 46,
+  kResourceKey = 47,
+  kResourceSelector = 48,
+  kTemplateMirror = 49,
+  kTemplateRotation = 50,
+  kHeightmap = 51,
+  kLootTable = 52,
+  kLootPredicate = 53,
+  kLootModifier = 54,
+  kDialog = 55,
+  kUuid = 56,
+};
+
+struct CommandTreeNode {
+  CommandNodeType type = CommandNodeType::kRoot;
+  std::string name;
+  CommandParser parser = CommandParser::kBool;
+  std::vector<uint8_t> properties;
+  bool executable = false;
+  std::vector<uint32_t> children;
+};
+
+struct CommandTree {
+  std::vector<CommandTreeNode> nodes;
+
+  CommandTree() {
+    nodes.emplace_back();
+  }
+
+  uint32_t literal(uint32_t parent, const char* name, bool executable = false) {
+    CommandTreeNode node;
+    node.type = CommandNodeType::kLiteral;
+    node.name = name;
+    node.executable = executable;
+    nodes.push_back(std::move(node));
+    const uint32_t index = static_cast<uint32_t>(nodes.size() - 1);
+    nodes[parent].children.push_back(index);
+    return index;
+  }
+
+  uint32_t argument(uint32_t parent, const char* name, CommandParser parser,
+                    std::vector<uint8_t> properties = {}, bool executable = false) {
+    CommandTreeNode node;
+    node.type = CommandNodeType::kArgument;
+    node.name = name;
+    node.parser = parser;
+    node.properties = std::move(properties);
+    node.executable = executable;
+    nodes.push_back(std::move(node));
+    const uint32_t index = static_cast<uint32_t>(nodes.size() - 1);
+    nodes[parent].children.push_back(index);
+    return index;
+  }
+};
+
+void append_u32(std::vector<uint8_t>& out, uint32_t value) {
+  out.push_back(static_cast<uint8_t>(value >> 24));
+  out.push_back(static_cast<uint8_t>(value >> 16));
+  out.push_back(static_cast<uint8_t>(value >> 8));
+  out.push_back(static_cast<uint8_t>(value));
+}
+
+void append_varint(std::vector<uint8_t>& out, uint32_t value) {
+  while (true) {
+    uint8_t byte = static_cast<uint8_t>(value & 0x7F);
+    value >>= 7;
+    if (value != 0)
+      byte |= 0x80;
+    out.push_back(byte);
+    if (value == 0)
+      return;
+  }
+}
+
+std::vector<uint8_t> integer_properties(bool has_min, int32_t min, bool has_max, int32_t max) {
+  std::vector<uint8_t> out{static_cast<uint8_t>((has_min ? 0x01 : 0) | (has_max ? 0x02 : 0))};
+  if (has_min)
+    append_u32(out, static_cast<uint32_t>(min));
+  if (has_max)
+    append_u32(out, static_cast<uint32_t>(max));
+  return out;
+}
+
+std::vector<uint8_t> float_properties(bool has_min, float min, bool has_max, float max) {
+  std::vector<uint8_t> out{static_cast<uint8_t>((has_min ? 0x01 : 0) | (has_max ? 0x02 : 0))};
+  auto append_f32 = [&out](float value) {
+    uint32_t bits = 0;
+    std::memcpy(&bits, &value, sizeof(bits));
+    append_u32(out, bits);
+  };
+  if (has_min)
+    append_f32(min);
+  if (has_max)
+    append_f32(max);
+  return out;
+}
+
+std::vector<uint8_t> string_properties(uint32_t kind) {
+  std::vector<uint8_t> out;
+  append_varint(out, kind);
+  return out;
+}
+
+std::vector<uint8_t> entity_properties(bool single, bool players_only) {
+  return {static_cast<uint8_t>((single ? 0x01 : 0) | (players_only ? 0x02 : 0))};
+}
+
+std::vector<uint8_t> score_holder_properties(bool multiple) {
+  return {static_cast<uint8_t>(multiple ? 0x01 : 0)};
+}
+
+std::vector<uint8_t> time_properties(int32_t min) {
+  std::vector<uint8_t> out;
+  append_u32(out, static_cast<uint32_t>(min));
+  return out;
+}
+
+std::vector<uint8_t> resource_properties(const char* registry) {
+  std::vector<uint8_t> out;
+  const size_t length = std::strlen(registry);
+  append_varint(out, static_cast<uint32_t>(length));
+  out.insert(out.end(), registry, registry + length);
+  return out;
+}
+
+CommandTree build_command_tree() {
+  CommandTree tree;
+  const uint32_t root = 0;
+  const auto lit = [&tree](uint32_t parent, const char* name, bool executable = false) {
+    return tree.literal(parent, name, executable);
+  };
+  const auto integer = [&tree](uint32_t parent, const char* name, bool has_min, int32_t min,
+                               bool has_max, int32_t max, bool executable = false) {
+    return tree.argument(parent, name, CommandParser::kInteger,
+                         integer_properties(has_min, min, has_max, max), executable);
+  };
+  const auto entity = [&tree](uint32_t parent, const char* name, bool single, bool players_only,
+                              bool executable = false) {
+    return tree.argument(parent, name, CommandParser::kEntity,
+                         entity_properties(single, players_only), executable);
+  };
+  const auto score_holder = [&tree](uint32_t parent, const char* name, bool multiple,
+                                    bool executable = false) {
+    return tree.argument(parent, name, CommandParser::kScoreHolder,
+                         score_holder_properties(multiple), executable);
+  };
+  const auto resource = [&tree](uint32_t parent, const char* name, const char* registry,
+                                bool executable = false) {
+    return tree.argument(parent, name, CommandParser::kResource, resource_properties(registry),
+                         executable);
+  };
+
+  // /gamemode <mode> [player] and its alias /gm.
+  for (const char* name : {"gamemode", "gm"}) {
+    const uint32_t command = lit(root, name);
+    const uint32_t mode = tree.argument(command, "mode", CommandParser::kGamemode, {}, true);
+    entity(mode, "player", true, true, true);
+  }
+
+  // /tp and /teleport. Three valid shapes share a root: coordinates, a target
+  // (alone or followed by coordinates), and target-to-target.
+  for (const char* name : {"tp", "teleport"}) {
+    const uint32_t command = lit(root, name);
+    const uint32_t location = tree.argument(command, "location", CommandParser::kVec3, {}, true);
+    tree.argument(location, "rotation", CommandParser::kRotation, {}, true);
+    const uint32_t targets = entity(command, "targets", false, true, true);
+    entity(targets, "destination", true, true, true);
+    const uint32_t target_location =
+        tree.argument(targets, "location", CommandParser::kVec3, {}, true);
+    tree.argument(target_location, "rotation", CommandParser::kRotation, {}, true);
+  }
+
+  // /give <player> <item> [count]. ItemArgument accepts the component form the
+  // dispatcher's item parser knows (for example potion[potion_contents=...]).
+  {
+    const uint32_t command = lit(root, "give");
+    const uint32_t target = entity(command, "target", true, true);
+    const uint32_t item = tree.argument(target, "item", CommandParser::kItemStack, {}, true);
+    integer(item, "count", true, 1, true, 64, true);
+  }
+
+  // /time set|add|query ...
+  {
+    const uint32_t command = lit(root, "time");
+    const uint32_t set = lit(command, "set");
+    tree.argument(set, "value", CommandParser::kTime, time_properties(0), true);
+    const uint32_t add = lit(command, "add");
+    tree.argument(add, "value", CommandParser::kTime, time_properties(0), true);
+    const uint32_t query = lit(command, "query");
+    lit(query, "daytime", true);
+    lit(query, "gametime", true);
+    lit(query, "day", true);
+  }
+
+  // /xp|/experience add|set <target> <amount> [points|levels], and query.
+  for (const char* name : {"xp", "experience"}) {
+    const uint32_t command = lit(root, name);
+    for (const char* action_name : {"add", "set"}) {
+      const uint32_t action = lit(command, action_name);
+      const uint32_t target = entity(action, "target", true, true);
+      const uint32_t amount = integer(target, "amount", false, 0, false, 0, true);
+      lit(amount, "points", true);
+      lit(amount, "levels", true);
+    }
+    const uint32_t query = lit(command, "query");
+    const uint32_t target = entity(query, "target", true, true);
+    lit(target, "points", true);
+    lit(target, "levels", true);
+  }
+
+  // /weather <clear|rain|thunder> [duration].
+  {
+    const uint32_t command = lit(root, "weather");
+    for (const char* mode : {"clear", "rain", "thunder"}) {
+      const uint32_t node = lit(command, mode, true);
+      tree.argument(node, "duration", CommandParser::kTime, time_properties(1), true);
+    }
+  }
+
+  // /kill [target]. The bare command kills the sender, so it is executable.
+  {
+    const uint32_t command = lit(root, "kill", true);
+    entity(command, "target", false, true, true);
+  }
+
+  // /damage <target> <amount> [type].
+  {
+    const uint32_t command = lit(root, "damage");
+    const uint32_t target = entity(command, "target", true, true);
+    const uint32_t amount = tree.argument(target, "amount", CommandParser::kFloat,
+                                          float_properties(true, 0.0f, false, 0.0f), true);
+    resource(amount, "type", "minecraft:damage_type", true);
+  }
+
+  // /effect clear [targets] [effect] and give <targets> <effect> ...
+  {
+    const uint32_t command = lit(root, "effect");
+    const uint32_t clear = lit(command, "clear", true);
+    const uint32_t clear_targets = entity(clear, "targets", false, true, true);
+    resource(clear_targets, "effect", "minecraft:mob_effect", true);
+
+    const uint32_t give = lit(command, "give");
+    const uint32_t targets = entity(give, "targets", false, true);
+    const uint32_t effect = resource(targets, "effect", "minecraft:mob_effect", true);
+    const uint32_t seconds = integer(effect, "seconds", true, 1, true, 1000000, true);
+    const uint32_t infinite = lit(effect, "infinite", true);
+    for (const uint32_t tail : {seconds, infinite}) {
+      const uint32_t amplifier = integer(tail, "amplifier", true, 0, true, 255, true);
+      tree.argument(amplifier, "hideParticles", CommandParser::kBool, {}, true);
+    }
+  }
+
+  // /enchant <targets> <enchantment> [level].
+  {
+    const uint32_t command = lit(root, "enchant");
+    const uint32_t targets = entity(command, "targets", false, true);
+    const uint32_t enchantment = resource(targets, "enchantment", "minecraft:enchantment", true);
+    integer(enchantment, "level", true, 0, true, 255, true);
+  }
+
+  // /setblock <pos> <block> [replace|destroy|keep].
+  {
+    const uint32_t command = lit(root, "setblock");
+    const uint32_t pos = tree.argument(command, "pos", CommandParser::kBlockPos);
+    const uint32_t block = tree.argument(pos, "block", CommandParser::kBlockState, {}, true);
+    for (const char* mode : {"replace", "destroy", "keep"})
+      lit(block, mode, true);
+  }
+
+  // /summon <entity> [count] [key=value ...]. The dispatcher accepts the
+  // options with or without an explicit count, hence both children.
+  {
+    const uint32_t command = lit(root, "summon");
+    const uint32_t type = resource(command, "entity", "minecraft:entity_type", true);
+    const uint32_t count = integer(type, "count", true, 1, true, 16, true);
+    tree.argument(type, "options", CommandParser::kString, string_properties(2), true); // greedy
+    tree.argument(count, "options", CommandParser::kString, string_properties(2), true);
+  }
+
+  // /mobs [list|kill|hurt <id> <amount>].
+  {
+    const uint32_t command = lit(root, "mobs", true);
+    lit(command, "list", true);
+    lit(command, "kill", true);
+    const uint32_t hurt = lit(command, "hurt");
+    const uint32_t id = integer(hurt, "id", true, 0, true, INT32_MAX);
+    tree.argument(id, "amount", CommandParser::kFloat, float_properties(true, 0.0f, false, 0.0f),
+                  true);
+  }
+
+  // /scoreboard objectives|players|teams ... (the surface
+  // handle_scoreboard_command implements, not vanilla's full tree).
+  {
+    const uint32_t command = lit(root, "scoreboard");
+
+    const uint32_t objectives = lit(command, "objectives");
+    {
+      const uint32_t add = lit(objectives, "add");
+      const uint32_t name =
+          tree.argument(add, "name", CommandParser::kString, string_properties(0));
+      const uint32_t criteria =
+          tree.argument(name, "criteria", CommandParser::kObjectiveCriteria, {}, true);
+      tree.argument(criteria, "displayName", CommandParser::kString, string_properties(0), true);
+    }
+    {
+      const uint32_t remove = lit(objectives, "remove");
+      tree.argument(remove, "name", CommandParser::kString, string_properties(0), true);
+    }
+    lit(objectives, "list", true);
+    {
+      const uint32_t setdisplay = lit(objectives, "setdisplay");
+      const uint32_t slot =
+          tree.argument(setdisplay, "slot", CommandParser::kScoreboardSlot, {}, true);
+      tree.argument(slot, "objective", CommandParser::kObjective, {}, true);
+    }
+    {
+      const uint32_t modify = lit(objectives, "modify");
+      const uint32_t name =
+          tree.argument(modify, "name", CommandParser::kString, string_properties(0));
+      const uint32_t displayname = lit(name, "displayname");
+      tree.argument(displayname, "value", CommandParser::kString, string_properties(0), true);
+      const uint32_t rendertype = lit(name, "rendertype");
+      lit(rendertype, "integer", true);
+      lit(rendertype, "hearts", true);
+    }
+
+    const uint32_t players = lit(command, "players");
+    for (const char* action_name : {"set", "add", "remove"}) {
+      const uint32_t action = lit(players, action_name);
+      const uint32_t targets = score_holder(action, "targets", true);
+      const uint32_t objective = tree.argument(targets, "objective", CommandParser::kObjective);
+      integer(objective, "count", false, 0, false, 0, true);
+    }
+    {
+      const uint32_t get = lit(players, "get");
+      const uint32_t targets = score_holder(get, "targets", true);
+      tree.argument(targets, "objective", CommandParser::kObjective, {}, true);
+    }
+    {
+      const uint32_t reset = lit(players, "reset");
+      const uint32_t targets = score_holder(reset, "targets", true, true);
+      tree.argument(targets, "objective", CommandParser::kObjective, {}, true);
+    }
+    {
+      const uint32_t enable = lit(players, "enable");
+      const uint32_t targets = score_holder(enable, "targets", true);
+      tree.argument(targets, "objective", CommandParser::kObjective, {}, true);
+    }
+    {
+      const uint32_t operation = lit(players, "operation");
+      const uint32_t targets = score_holder(operation, "targets", true);
+      const uint32_t objective = tree.argument(targets, "objective", CommandParser::kObjective);
+      for (const char* op : {"+=", "-=", "*=", "/=", "%=", "=", "<", ">", "><"}) {
+        const uint32_t op_node = lit(objective, op);
+        const uint32_t source = score_holder(op_node, "source", true);
+        tree.argument(source, "sourceObjective", CommandParser::kObjective, {}, true);
+      }
+    }
+
+    const uint32_t teams = lit(command, "teams");
+    {
+      const uint32_t add = lit(teams, "add");
+      const uint32_t name =
+          tree.argument(add, "name", CommandParser::kString, string_properties(0), true);
+      tree.argument(name, "displayName", CommandParser::kString, string_properties(0), true);
+    }
+    {
+      const uint32_t remove = lit(teams, "remove");
+      tree.argument(remove, "name", CommandParser::kString, string_properties(0), true);
+    }
+    {
+      const uint32_t empty = lit(teams, "empty");
+      tree.argument(empty, "name", CommandParser::kString, string_properties(0), true);
+    }
+    {
+      const uint32_t join = lit(teams, "join");
+      const uint32_t team =
+          tree.argument(join, "team", CommandParser::kString, string_properties(0));
+      score_holder(team, "members", true, true);
+    }
+    {
+      const uint32_t leave = lit(teams, "leave", true);
+      score_holder(leave, "members", true, true);
+    }
+    {
+      const uint32_t list = lit(teams, "list", true);
+      tree.argument(list, "team", CommandParser::kString, string_properties(0), true);
+    }
+    {
+      const uint32_t modify = lit(teams, "modify");
+      const uint32_t team =
+          tree.argument(modify, "team", CommandParser::kString, string_properties(0));
+      const uint32_t displayname = lit(team, "displayname");
+      tree.argument(displayname, "value", CommandParser::kString, string_properties(0), true);
+      const uint32_t color = lit(team, "color");
+      for (const char* value : {"black", "dark_blue", "dark_green", "dark_aqua", "dark_red",
+                                "dark_purple", "gold", "gray", "dark_gray", "blue", "green", "aqua",
+                                "red", "light_purple", "yellow", "white", "reset"})
+        lit(color, value, true);
+      for (const char* option : {"friendlyfire", "nametagvisibility", "deathmessagevisibility",
+                                 "collisionrule", "prefix", "suffix"}) {
+        const uint32_t node = lit(team, option);
+        if (std::strcmp(option, "prefix") == 0 || std::strcmp(option, "suffix") == 0) {
+          tree.argument(node, "value", CommandParser::kString, string_properties(0), true);
+        } else if (std::strcmp(option, "friendlyfire") == 0) {
+          lit(node, "true", true);
+          lit(node, "false", true);
+        } else if (std::strcmp(option, "collisionrule") == 0) {
+          for (const char* value : {"always", "never", "push_other_teams", "push_own_team"})
+            lit(node, value, true);
+        } else {
+          for (const char* value : {"always", "never", "hide_for_other_teams", "hide_for_own_team"})
+            lit(node, value, true);
+        }
+      }
+    }
+  }
+
+  // /plugins [list|reload|unload <name>].
+  {
+    const uint32_t command = lit(root, "plugins", true);
+    lit(command, "list", true);
+    for (const char* action_name : {"reload", "unload"}) {
+      const uint32_t action = lit(command, action_name);
+      tree.argument(action, "name", CommandParser::kString, string_properties(0), true);
+    }
+  }
+
+  return tree;
+}
+
+void write_command_tree(mc::net::Writer& writer) {
+  const CommandTree tree = build_command_tree();
+  writer.varint(static_cast<uint32_t>(tree.nodes.size()));
+  for (const CommandTreeNode& node : tree.nodes) {
+    uint8_t flags = static_cast<uint8_t>(node.type);
+    if (node.executable)
+      flags |= 0x04;
+    writer.u8(flags);
+    writer.varint(static_cast<uint32_t>(node.children.size()));
+    for (uint32_t child : node.children)
+      writer.varint(child);
+    if (node.type == CommandNodeType::kLiteral) {
+      writer.string(node.name);
+    } else if (node.type == CommandNodeType::kArgument) {
+      writer.string(node.name);
+      writer.varint(static_cast<uint32_t>(node.parser));
+      for (uint8_t byte : node.properties)
+        writer.u8(byte);
+    }
+  }
+  writer.varint(0); // root index
+}
+
+std::vector<uint8_t> make_command_tree_packet(int packet_id) {
+  mc::net::Writer writer;
+  writer.varint(static_cast<uint32_t>(packet_id));
+  write_command_tree(writer);
+  return std::move(writer).take();
+}
+
+} // namespace
 
 // Broadcast a SetTime (0x71) clock update to all connected players.
 // 26.2 shape (from decompiled ClientboundSetTimePacket):
@@ -13776,6 +14709,7 @@ void handle_use_entity(PlayState& st, mc::net::Reader& r) {
       // `getOffers()` is what builds a villager's trades, so this is the first
       // place they can exist at all.
       mc::world::ensure_villager_offers(&mob->villager, mob->entity_id);
+      restock_villager_if_new_day(&mob->villager, g_world_time.load() / 24000);
       if (mob->baby() || mob->villager.offers.empty()) {
         // `setUnhappy()`: a baby, and an adult with nothing to sell, shakes its
         // head and answers `InteractionResult.CONSUME` — no screen. The counter
@@ -19692,6 +20626,20 @@ std::vector<uint8_t> make_legacy_menu_content(int protocol, int window_id, int32
   return std::move(w).take();
 }
 
+std::vector<uint8_t> make_legacy_set_experience(int protocol, float progress, int level,
+                                                int total) {
+  const int id = static_cast<int>(
+      translated_clientbound_id(protocol, mc::protocol::State::Play, "set_experience"));
+  if (id < 0)
+    return {};
+  mc::net::Writer w;
+  w.varint(static_cast<uint32_t>(id));
+  w.f32(progress);
+  w.varint(static_cast<uint32_t>(level));
+  w.varint(static_cast<uint32_t>(total));
+  return std::move(w).take();
+}
+
 std::vector<uint8_t> make_legacy_open_screen(int protocol, int window_id, int menu_id,
                                              const std::string& title,
                                              bool translatable = false) {
@@ -20002,6 +20950,7 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
         translated_clientbound_id(client_protocol, mc::protocol::State::Play, packet));
   };
   const int join_id = play_id("login");
+  const int commands_id = play_id("commands");
   const int game_event_id = play_id("game_event");
   const int chunk_id = play_id("level_chunk_with_light");
   const int batch_start_id = play_id("chunk_batch_start");
@@ -20009,8 +20958,9 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
   const int center_id = play_id("set_chunk_cache_center");
   const int position_id = play_id("player_position");
   const int keepalive_id = play_id("keep_alive");
-  if (join_id < 0 || game_event_id < 0 || chunk_id < 0 || batch_start_id < 0 ||
-      batch_finished_id < 0 || center_id < 0 || position_id < 0 || keepalive_id < 0)
+  if (join_id < 0 || commands_id < 0 || game_event_id < 0 || chunk_id < 0 ||
+      batch_start_id < 0 || batch_finished_id < 0 || center_id < 0 || position_id < 0 ||
+      keepalive_id < 0)
     return false;
 
   // A translated client starts at spawn, not at chunk (0, 0): the cache center and the
@@ -20040,6 +20990,7 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
   // The shared menu/trade code reads identity and stance through helpers that
   // normally find a Player by `io`; this connection is not registered there.
   legacy_state.translated_entity_id = entity_id;
+  legacy_state.translated_protocol = client_protocol;
   legacy_state.has_translated_position = true;
   legacy_state.translated_x = position_x;
   legacy_state.translated_y = position_y;
@@ -20155,6 +21106,20 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
       legacy_inventory.set(24, stack);
     if (auto stack = starter_stack("minecraft:beetroot", 64); !stack.empty())
       legacy_inventory.set(25, stack);
+    if (auto stack = starter_stack("minecraft:enchanting_table"); !stack.empty())
+      legacy_inventory.set(26, stack);
+    if (auto stack = starter_stack("minecraft:anvil"); !stack.empty())
+      legacy_inventory.set(27, stack);
+    if (auto stack = starter_stack("minecraft:lapis_lazuli", 64); !stack.empty())
+      legacy_inventory.set(28, stack);
+    if (mc::world::ItemStack stack = starter_stack("minecraft:diamond_sword"); !stack.empty()) {
+      stack.damage = 100;
+      legacy_inventory.set(29, stack);
+    }
+    if (mc::world::ItemStack stack = starter_stack("minecraft:diamond_sword"); !stack.empty()) {
+      stack.damage = 100;
+      legacy_inventory.set(30, stack);
+    }
     held_slot = 0;
   }
 
@@ -20251,6 +21216,10 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
       return_smith_inputs(legacy_state);
     else if (legacy_state.stonecutter())
       return_stonecutter_input(legacy_state);
+    else if (legacy_state.enchanting_table())
+      return_enchant_inputs(legacy_state);
+    else if (legacy_state.anvil())
+      return_anvil_inputs(legacy_state);
     else if (legacy_state.merchant()) {
       return_merchant_payments(legacy_state);
       stop_merchant_trading(legacy_state);
@@ -20287,6 +21256,24 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
     return ok;
   };
 
+  auto send_legacy_menu_data = [&]() -> bool {
+    auto send_data = [&](int data_slot, int value) -> bool {
+      const std::vector<uint8_t> payload = make_legacy_container_data(
+          client_protocol, current_window_id(legacy_state), data_slot, value);
+      return payload.empty() || write(io, threshold, payload);
+    };
+    if (legacy_state.enchanting_table()) {
+      for (int i = 0; i < mc::world::kEnchantDataCostCount; ++i)
+        if (!send_data(mc::world::kEnchantDataCostFirst + i, legacy_state.enchant_costs[i]))
+          return false;
+      return send_data(mc::world::kEnchantDataSeed, legacy_state.enchant_seed) &&
+             send_data(mc::world::kEnchantDataLapis, legacy_state.enchant_lapis.get(0).count);
+    }
+    if (legacy_state.anvil())
+      return send_data(mc::world::kAnvilDataRepairCost, legacy_state.anvil_cost);
+    return true;
+  };
+
   auto open_legacy_window = [&](PlayState::MenuKind kind,
                                 const std::shared_ptr<mc::world::BlockContainer>& container, int x,
                                 int y, int z, int menu_id, const std::string& title,
@@ -20313,7 +21300,7 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
       return false;
     if (!send_cursor())
       return false;
-    return send_container_timers();
+    return send_container_timers() && send_legacy_menu_data();
   };
 
   auto open_legacy_crafting = [&](int x, int y, int z) -> bool {
@@ -20329,6 +21316,16 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
   auto open_legacy_stonecutter = [&](int x, int y, int z) -> bool {
     return open_legacy_window(PlayState::MenuKind::Stonecutter, nullptr, x, y, z,
                               mc::world::kMenuStonecutterTypeId, "Stonecutter");
+  };
+
+  auto open_legacy_enchanting = [&](int x, int y, int z) -> bool {
+    return open_legacy_window(PlayState::MenuKind::EnchantingTable, nullptr, x, y, z,
+                              mc::world::kMenuEnchantmentTypeId, "container.enchant", true);
+  };
+
+  auto open_legacy_anvil = [&](int x, int y, int z) -> bool {
+    return open_legacy_window(PlayState::MenuKind::Anvil, nullptr, x, y, z,
+                              mc::world::kMenuAnvilTypeId, "container.repair", true);
   };
 
   auto open_legacy_container = [&](const std::shared_ptr<mc::world::BlockContainer>& container,
@@ -20410,6 +21407,7 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
                                                   mc::world::kPlayerInteractionLagBuffer))
         return;
       mc::world::ensure_villager_offers(&mob->villager, mob->entity_id);
+      restock_villager_if_new_day(&mob->villager, g_world_time.load() / 24000);
       if (mob->baby() || mob->villager.offers.empty())
         return;
       if (mob->villager.trading_player >= 0)
@@ -20489,6 +21487,11 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
             changed_slots.end())
           changed_slots.push_back(result_slot);
       }
+      if (legacy_state.anvil())
+        send_legacy_menu_data();
+    } else if (legacy_state.enchanting_table()) {
+      recompute_enchantment_offers(legacy_state);
+      send_legacy_menu_data();
     }
     if (legacy_state.open.container && settings.world)
       settings.world->mark_container_dirty(legacy_state.open.x, legacy_state.open.y,
@@ -20510,6 +21513,16 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
       return;
     if (container_id != static_cast<uint32_t>(current_window_id(legacy_state)))
       return;
+    if (legacy_state.enchanting_table()) {
+      const int index = static_cast<int>(button);
+      if (!apply_enchantment_offer(legacy_state, index))
+        return;
+      ++inventory_state;
+      send_slot_update(mc::world::kEnchantInputSlot);
+      send_slot_update(mc::world::kEnchantLapisSlot);
+      send_legacy_menu_data();
+      return;
+    }
     if (!legacy_state.stonecutter())
       return;
     // Re-derive first: it resets the selection when the input item changed, so
@@ -20787,6 +21800,18 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
         ack(sequence);
         return;
       }
+      if (clicked_state.name == "minecraft:enchanting_table") {
+        open_legacy_enchanting(clicked.x, clicked.y, clicked.z);
+        ack(sequence);
+        return;
+      }
+      if (clicked_state.name == "minecraft:anvil" ||
+          clicked_state.name == "minecraft:chipped_anvil" ||
+          clicked_state.name == "minecraft:damaged_anvil") {
+        open_legacy_anvil(clicked.x, clicked.y, clicked.z);
+        ack(sequence);
+        return;
+      }
       if (auto container =
               settings.world->container_at(clicked.x, clicked.y, clicked.z, clicked_state)) {
         open_legacy_container(container, clicked.x, clicked.y, clicked.z);
@@ -20976,6 +22001,11 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
       return false;
   }
 
+  // 1.21.11, 26.1 and 26.2 all use wire id 0x10 for the same command-tree
+  // shape; the translated table supplies the id for this client.
+  if (!write(io, threshold, make_command_tree_packet(commands_id)))
+    return false;
+
   // Center the client's cache on spawn and tell it its radius before the
   // batch; a client drops chunks outside the center it knows.
   if (!send_center(spawn_cx, spawn_cz))
@@ -21009,6 +22039,11 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
     return false;
 
   if (t0_play) {
+    const std::vector<uint8_t> xp_payload = make_legacy_set_experience(
+        client_protocol, legacy_state.translated_xp_progress, legacy_state.translated_xp_level,
+        legacy_state.translated_xp_total);
+    if (!xp_payload.empty() && !write(io, threshold, xp_payload))
+      return false;
     if (!send_inventory())
       return false;
     // Drops made before this client joined are still on the ground. They live
@@ -21292,6 +22327,13 @@ bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& setting
     if (!write(io, threshold, std::move(p).take()))
       return false;
   }
+
+  // The command tree the client colours its input from. Vanilla sends this
+  // after Login and before the chunk burst; the client accepts it anywhere in
+  // Play, but sending it here means the input is already highlighted when the
+  // loading screen drops.
+  if (!write(io, threshold, make_command_tree_packet(kPlayCommandsId)))
+    return false;
 
   // Set Default Spawn Position. 776 schema (RespawnData): global position
   // (dimension + packed xyz) + yaw + pitch — cross-checked against a real

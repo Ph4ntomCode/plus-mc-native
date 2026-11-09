@@ -5,8 +5,8 @@
 translated play entry (canonical terrain with per-version block/biome/item/
 entity ids, movement, chat, inventory, block placement/breaking, item
 drops/pickup, nearby-mob pairing and player/crafting-table/container/smithing/
-stonecutter/merchant menus) are implemented. The four modelled item
-components — damage, enchantments, potion contents and armour trims — are
+stonecutter/enchanting-table/anvil/merchant menus) are implemented. The four
+modelled item components — damage, enchantments, potion contents and armour trims — are
 projected too, potion display colours/names are preserved, and opaque components
 are forwarded with target type ids. T0 still lacks player-vs-player tracking
 and full entity metadata; T1 is still at void-chunk entry.** This phase maps older
@@ -153,11 +153,22 @@ are marked dirty for persistence on every click and on close; the crafting
 grid and carried stack are returned to the player when a menu closes, matching
 vanilla's `CraftingMenu.removed`/`doCloseContainer` behaviour.
 
+The window set also includes the enchanting table (menu 13) and anvil (menu 8).
+The table derives three offer costs from nearby bookshelves, consumes lapis and
+experience, applies the selected enchantment and resyncs the experience bar.
+The anvil repairs or combines two same-item inputs, derives the level cost and
+charges it when the result is taken. Merchant offers restock when the world day
+advances, and closing either menu returns its inputs to the player. The
+translated play entry sends the canonical `commands` tree, so translated clients
+highlight and complete the same command surface as canonical sessions.
+
 `tests/t0_config_test.py` now exercises all four clients through inventory
 content (including damage, enchantment, trim, potion and opaque components), placement,
 the returned block update, breaking, the item-entity spawn and metadata,
-pickup, and the refreshed inventory. It synthesises the wire bytes, so it
-cannot catch a codec shape the real client rejects.
+pickup, and the refreshed inventory. The same synthetic client exercises the
+enchanting-table and anvil menus, merchant restock across a day boundary, and
+requires the translated play-entry command tree. It synthesises the wire bytes,
+so it cannot catch a codec shape the real client rejects.
 
 `tests/real_client_smoke_test.py` is the opt-in companion: it launches a
 **supplied** 26.1/26.2 client jar against `plusmc`, validates the jar's own
@@ -183,9 +194,9 @@ real client.
 This slice does **not** claim full T0 survival. Still required for T0:
 
 1. **Remaining menus:** none of the modelled menus remain. The player,
-   crafting-table, storage-container, smithing-table, stonecutter and merchant
-   screens (including window packets and container clicks) are implemented for
-   T0.
+   crafting-table, storage-container, smithing-table, stonecutter,
+   enchanting-table, anvil and merchant screens (including window packets and
+   container clicks) are implemented for T0.
 2. **Complete entity coverage:** player-vs-player tracking, mob metadata,
    animations and canonical/translated item visibility across both populations.
 3. **World side effects:** neighbour/redstone updates and plugin events for

@@ -39,6 +39,7 @@ CONFIG_TAGS = 0x0D
 CONFIG_KNOWN_PACKS = 0x0E
 PLAY_DISCONNECT = 0x20
 PLAY_JOIN = 0x30
+PLAY_COMMANDS = 0x10
 PLAY_GAME_EVENT = 0x26
 PLAY_CHUNK = 0x2C
 PLAY_BATCH_START = 0x0C
@@ -280,7 +281,7 @@ def main() -> None:
         assert enforces_secure_chat == 0
 
         chunks = set()
-        saw_event = saw_position = saw_batch_start = False
+        saw_event = saw_position = saw_batch_start = saw_commands = False
         batch_count = -1
         while True:
             pid, body = read_packet(sock, threshold)
@@ -294,6 +295,8 @@ def main() -> None:
             elif pid == PLAY_CHUNK:
                 x, z = struct.unpack(">ii", body[:8])
                 chunks.add((x, z))
+            elif pid == PLAY_COMMANDS:
+                saw_commands = True
             elif pid == PLAY_BATCH_FINISHED:
                 batch_count, _ = rd_varint(body)
                 break
@@ -302,6 +305,7 @@ def main() -> None:
                 raise AssertionError(f"play entry disconnected: {reason}")
         side = 2 * view_distance + 1
         assert saw_event and saw_position and saw_batch_start
+        assert saw_commands, "1.21.11 client got no command tree"
         assert batch_count == side * side == len(chunks), (batch_count, side, len(chunks))
         assert (0, 0) in chunks
         print(f"T1 1.21.11 login/configuration: {registries} registries, {tags} tag bytes")

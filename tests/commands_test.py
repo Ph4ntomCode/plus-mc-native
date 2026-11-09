@@ -72,6 +72,7 @@ class Bot:
         # can abandon a half-taken packet when its window closes, which leaves
         # every packet after it garbage, and it can also miss a keep-alive.
         self.reader = wire_client.Reader(self.sock, self)
+        self.command_tree = None
 
     def send(self, pkt_id, body=b""):
         self.reader.send(pkt_id, body)
@@ -127,11 +128,17 @@ class Bot:
             if pid == 0x32: break
         for _ in range(400):
             pid, body = self.recv()
-            if pid == 0x2D:
+            if pid == 0x10:
+                # commands: the tree the client parses and colours input from.
+                self.command_tree = body
+            elif pid == 0x2D:
                 self.send(0x1C, body[:8])
             elif pid == 0x0B:
                 batch_size, _ = rd_varint(body)
                 self.send(0x0B, varint(batch_size)); break
+        assert self.command_tree is not None, "server sent no commands packet"
+        assert b"gamemode" in self.command_tree and b"scoreboard" in self.command_tree, \
+            "command tree is missing implemented commands"
         return True
 
 def drain(bot, timeout=2.0):

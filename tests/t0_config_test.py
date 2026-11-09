@@ -30,6 +30,7 @@ from nbt_component import chat_text, rd_nbt_component, rd_nbt_tree  # noqa: E402
 
 BIN = pathlib.Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else None
 HOST = "127.0.0.1"
+SOCKET_TIMEOUT = 30.0
 
 LOGIN_SUCCESS = 0x02
 SET_COMPRESSION = 0x03
@@ -41,6 +42,7 @@ CONFIG_TAGS = 0x0D
 CONFIG_KNOWN_PACKS = 0x0E
 PLAY_DISCONNECT = 0x20
 PLAY_JOIN = 0x31
+PLAY_COMMANDS = 0x10
 PLAY_GAME_EVENT = 0x26
 PLAY_CHUNK = 0x2D
 PLAY_BATCH_START = 0x0C
@@ -65,12 +67,14 @@ PLAY_CONTAINER_SET_SLOT = 0x14
 PLAY_CONTAINER_SET_DATA = 0x13
 PLAY_MERCHANT_OFFERS = 0x34
 PLAY_SET_CURSOR_ITEM = 0x60
+PLAY_SET_EXPERIENCE = 0x67
 SB_CONTAINER_BUTTON_CLICK = 0x11
 SB_CONTAINER_CLICK = 0x12
 SB_CONTAINER_CLOSE = 0x13
 SB_INTERACT = 0x1A
 SB_SELECT_TRADE = 0x33
 SB_PLAYER_INPUT = 0x2B
+SB_KEEP_ALIVE = 0x1C
 
 # Target-release data component ids. Damage, enchantments and the opaque
 # enchantment_glint_override kept their 26.3 ids; potion_contents and trim moved
@@ -215,6 +219,10 @@ def read_packet(sock, threshold: int):
         if dlen:
             data = zlib.decompress(data)
     pid, off = rd_varint(data)
+    if pid == PLAY_KEEPALIVE:
+        # The server drops a client that never answers its keep-alive; echo the
+        # i64 back so a long menu run does not outlive its timeout.
+        send(sock, threshold, SB_KEEP_ALIVE, data[off:off + 8])
     return pid, data[off:]
 
 
@@ -503,6 +511,95 @@ def decode_container_data(body: bytes):
     return window, data_slot, value
 
 
+def decode_set_experience(body: bytes):
+    progress = struct.unpack(">f", body[:4])[0]
+    level, i = rd_varint(body, 4)
+    total, i = rd_varint(body, i)
+    assert i == len(body), (i, len(body))
+    return progress, level, total
+
+
+def read_menu_data(sock, threshold, window, wanted):
+    got = {}
+    while not wanted.issubset(got):
+        pid, body = read_packet(sock, threshold)
+        if pid == PLAY_CONTAINER_SET_DATA:
+            got_window, data_slot, value = decode_container_data(body)
+            if got_window == window and data_slot in wanted:
+                got[data_slot] = value
+        elif pid == PLAY_DISCONNECT:
+            reason, _ = rd_nbt_component(body)
+            raise AssertionError(f"disconnected while waiting for menu data: {reason}")
+    return got
+
+
+def read_content_and_data(sock, threshold, window, data_slots):
+    content = None
+    data = {}
+    while content is None or not set(data_slots).issubset(data):
+        pid, body = read_packet(sock, threshold)
+        if pid == PLAY_CONTAINER_SET_CONTENT:
+            got = decode_container(body)
+            if got["window"] == window:
+                content = got
+        elif pid == PLAY_CONTAINER_SET_DATA:
+            got_window, data_slot, value = decode_container_data(body)
+            if got_window == window and data_slot in data_slots:
+                data[data_slot] = value
+        elif pid == PLAY_DISCONNECT:
+            reason, _ = rd_nbt_component(body)
+            raise AssertionError(f"disconnected while waiting for menu content/data: {reason}")
+    return content, data
+
+
+def read_enchant_result(sock, threshold, window):
+    slots = {}
+    data = {}
+    xp = None
+    while not (set(slots) >= {0, 1} and set(data) >= {0, 1, 2, 4} and xp is not None):
+        pid, body = read_packet(sock, threshold)
+        if pid == PLAY_CONTAINER_SET_SLOT:
+            got_window, _, slot, stack = decode_set_slot(body)
+            if got_window == window:
+                slots[slot] = stack
+        elif pid == PLAY_CONTAINER_SET_DATA:
+            got_window, data_slot, value = decode_container_data(body)
+            if got_window == window:
+                data[data_slot] = value
+        elif pid == PLAY_SET_EXPERIENCE:
+            xp = decode_set_experience(body)
+        elif pid == PLAY_CONTAINER_SET_CONTENT:
+            got = decode_container(body)
+            if got["window"] == window:
+                slots[0] = got["slots"][0]
+                slots[1] = got["slots"][1]
+        elif pid == PLAY_DISCONNECT:
+            reason, _ = rd_nbt_component(body)
+            raise AssertionError(f"disconnected while enchanting: {reason}")
+    return slots, data, xp
+
+
+def read_cursor_and_experience(sock, threshold):
+    cursor = None
+    xp = None
+    while cursor is None or xp is None:
+        pid, body = read_packet(sock, threshold)
+        if pid == PLAY_SET_CURSOR_ITEM:
+            stack, i = decode_item_stack(body, 0)
+            assert i == len(body), (i, len(body))
+            if stack is not None:
+                cursor = stack
+        elif pid == PLAY_SET_EXPERIENCE:
+            xp = decode_set_experience(body)
+        elif pid in (PLAY_CONTAINER_SET_SLOT, PLAY_CONTAINER_SET_CONTENT,
+                     PLAY_CONTAINER_SET_DATA):
+            pass
+        elif pid == PLAY_DISCONNECT:
+            reason, _ = rd_nbt_component(body)
+            raise AssertionError(f"disconnected while taking anvil result: {reason}")
+    return cursor, xp
+
+
 def send_container_button(sock, threshold, window, button):
     send(sock, threshold, SB_CONTAINER_BUTTON_CLICK, varint(window) + varint(button))
 
@@ -625,17 +722,36 @@ def read_merchant_window(sock, threshold, menu_id):
 
 
 def spawn_trader(port, x, y, z, index):
-    """Summon a farmer with a canonical 26.3 client, then leave it behind for
-    the translated client to trade with."""
+    """Summon a toolsmith with a canonical 26.3 client, then leave it behind for
+    the translated client to trade with. A level-1 toolsmith's trade set is all
+    one-emerald offers with 12 uses, so the exhaustion check can always pay
+    every use from the starter inventory's emerald stack."""
     bot = craft_test.Bot(f"T0Trade{index}", port)
     try:
         bot.join()
         bot.start_reader()
         bot.move_to(x, y, z)
         craft_test.drain(bot, 0.5)
-        command = "summon villager profession=farmer"
+        command = "summon villager profession=toolsmith"
         bot.send(craft_test.SB_CHAT_COMMAND, craft_test.varint(len(command)) + command.encode())
         craft_test.drain(bot, 1.0)
+        time.sleep(0.05)
+    finally:
+        bot.close()
+
+
+def run_canonical_command(port, command, index):
+    """Run a chat command as a short-lived canonical client. T0 cannot send
+    commands, so the day change needed by the restock check comes from here."""
+    bot = craft_test.Bot(f"T0Cmd{index}", port)
+    try:
+        bot.join()
+        bot.start_reader()
+        bot.move_to(0.5, 64.0, 0.5)
+        craft_test.drain(bot, 0.3)
+        bot.send(craft_test.SB_CHAT_COMMAND,
+                 craft_test.varint(len(command)) + command.encode())
+        craft_test.drain(bot, 0.8)
         time.sleep(0.05)
     finally:
         bot.close()
@@ -847,13 +963,120 @@ def run_menu_checks(port, sock, threshold, protocol, name, case):
     state = inventory["state"]
     print(f"{protocol}/{case['pack']}: stonecutter menu OK")
 
-    # --- merchant (menu 19): open, offers, select and trade ------------------
+    # --- enchanting table (menu 13): item, lapis, three offers --------------
+    send_menu_click(sock, threshold, 0, state, 26, 4, 2)
+    swapped, state = read_slots(sock, threshold, {26, 40})
+    assert swapped[40] is not None and swapped[40]["count"] == 1, swapped
+    send(sock, threshold, PLAY_SET_CARRIED, struct.pack(">h", 4))
+    send(sock, threshold, SB_PLAYER_INPUT, b"\x20")
+    enchanting_pos, state = place_and_sync(sock, threshold, cutter_pos[0], cutter_pos[1],
+                                           cutter_pos[2], 1, 110)
+    send(sock, threshold, SB_PLAYER_INPUT, b"\x00")
+    send_use_item_on(sock, threshold, enchanting_pos[0], enchanting_pos[1],
+                     enchanting_pos[2], 1, 111)
+    enchant_window, enchant = read_open_menu(sock, threshold, 13)
+    assert len(enchant["slots"]) == 38, len(enchant["slots"])
+    initial = read_menu_data(sock, threshold, enchant_window, {0, 1, 2, 3, 4})
+    assert initial[0] == initial[1] == initial[2] == 0, initial
+    assert initial[4] == 0, initial
+    state = enchant["state"]
+
+    # EnchantmentMenu: item 0, lapis 1, main 2..28, hotbar 29..37. Main
+    # inventory 28 (the lapis stack) is menu 21, and main inventory 9 (the
+    # damaged diamond pickaxe) is menu 2. The plain sword is not used here: the
+    # smithing check above consumes it as its base input and hands it back to
+    # whichever inventory slot is free, so it is no longer at a fixed slot.
+    send_menu_click(sock, threshold, enchant_window, state, 21, 0, 1)
+    enchant, data = read_content_and_data(sock, threshold, enchant_window, {0, 1, 2, 3, 4})
+    assert enchant["slots"][1] is not None and enchant["slots"][1]["count"] == 64, enchant["slots"][1]
+    state = enchant["state"]
+
+    send_menu_click(sock, threshold, enchant_window, state, 2, 0, 1)
+    enchant, data = read_content_and_data(sock, threshold, enchant_window, {0, 1, 2, 3, 4})
+    assert enchant["slots"][0] is not None, enchant["slots"]
+    assert all(data[i] > 0 for i in (0, 1, 2)), data
+    assert data[4] == 64, data
+    enchant_cost = data[0]
+    state = enchant["state"]
+
+    send_container_button(sock, threshold, enchant_window, 0)
+    slots, _, xp = read_enchant_result(sock, threshold, enchant_window)
+    assert slots[0] is not None, slots
+    components = {component["type"]: component for component in slots[0]["components"]}
+    assert "enchantments" in components and components["enchantments"]["entries"], slots[0]
+    assert slots[1] is not None and slots[1]["count"] == 63, slots[1]
+    assert xp is not None and xp[1] == 30 - enchant_cost, (xp, enchant_cost)
+    xp_level = xp[1]
+
+    send(sock, threshold, SB_CONTAINER_CLOSE, varint(enchant_window))
+    inventory = read_menu_content(sock, threshold, 0)
+    assert inventory["cursor"] is None, inventory["cursor"]
+    state = inventory["state"]
+    print(f"{protocol}/{case['pack']}: enchanting-table menu OK (cost {enchant_cost})")
+
+    # --- anvil (menu 8): two damaged swords, repair and take ----------------
+    send_menu_click(sock, threshold, 0, state, 27, 5, 2)
+    swapped, state = read_slots(sock, threshold, {27, 41})
+    assert swapped[41] is not None and swapped[41]["count"] == 1, swapped
+    send(sock, threshold, PLAY_SET_CARRIED, struct.pack(">h", 5))
+    send(sock, threshold, SB_PLAYER_INPUT, b"\x20")
+    anvil_pos, state = place_and_sync(sock, threshold, enchanting_pos[0], enchanting_pos[1],
+                                      enchanting_pos[2], 1, 112)
+    send(sock, threshold, SB_PLAYER_INPUT, b"\x00")
+    send_use_item_on(sock, threshold, anvil_pos[0], anvil_pos[1], anvil_pos[2], 1, 113)
+    anvil_window, anvil = read_open_menu(sock, threshold, 8)
+    assert len(anvil["slots"]) == 39, len(anvil["slots"])
+    initial = read_menu_data(sock, threshold, anvil_window, {0})
+    assert initial[0] == 0, initial
+    state = anvil["state"]
+
+    # AnvilMenu: left 0, right 1, result 2, main 3..29, hotbar 30..38. Main
+    # inventory 29 and 30 map to menu slots 23 and 24.
+    send_menu_click(sock, threshold, anvil_window, state, 23, 0, 1)
+    anvil, _ = read_content_and_data(sock, threshold, anvil_window, {0})
+    assert anvil["slots"][0] is not None, anvil["slots"]
+    state = anvil["state"]
+
+    send_menu_click(sock, threshold, anvil_window, state, 24, 0, 1)
+    anvil, data = read_content_and_data(sock, threshold, anvil_window, {0})
+    assert anvil["slots"][1] is not None, anvil["slots"]
+    assert anvil["slots"][2] is not None and anvil["slots"][2]["count"] == 1, anvil["slots"][2]
+    anvil_cost = data[0]
+    assert anvil_cost > 0, data
+    anvil_result = anvil["slots"][2]
+    result_damage = next((component["value"] for component in anvil_result["components"]
+                          if component["type"] == "damage"), 0)
+    assert result_damage < 100, anvil_result
+    state = anvil["state"]
+
+    send_menu_click(sock, threshold, anvil_window, state, 2, 0, 0)
+    cursor, xp = read_cursor_and_experience(sock, threshold)
+    assert cursor is not None and cursor["item"] == anvil_result["item"], (cursor, anvil_result)
+    assert xp is not None and xp[1] == xp_level - anvil_cost, (xp, xp_level, anvil_cost)
+
+    send(sock, threshold, SB_CONTAINER_CLOSE, varint(anvil_window))
+    inventory = read_menu_content(sock, threshold, 0)
+    assert inventory["cursor"] is None, inventory["cursor"]
+    state = inventory["state"]
+    print(f"{protocol}/{case['pack']}: anvil menu OK (cost {anvil_cost})")
+
+    # --- merchant (menu 19): exhaust an offer, then restock on a new day -----
     # T0 has no command support, so a canonical client summons the farmer on
     # top of this client. The next movement packet makes track_mobs Add Entity
     # it to the translated connection, which then right-clicks it.
-    spawn_trader(port, support[0] + 0.5, support[1] + 1.0, support[2] + 0.5, case_index)
+    # Put the world on a known day first: this fixture's save keeps advancing
+    # time between runs, and the restock check below needs a 0 -> 1 crossing.
+    run_canonical_command(port, "time set 0", case_index)
+    # The table placements above stack on the old support block, so the trader
+    # gets its own stone floor in a clear column. Both it and the player stand
+    # there, which keeps them in reach while the restock check runs.
+    # /summon puts the villager on a two-block ring around the summoner, so the
+    # floor belongs at trader_x + 2, under the villager's actual spawn point.
+    trader_x = menu_x + 4
+    run_canonical_command(port, f"setblock {trader_x + 2} 199 8 minecraft:stone", case_index)
+    spawn_trader(port, trader_x + 0.5, 200.0, 8.5, case_index)
     send(sock, threshold, PLAY_MOVE_POS,
-         struct.pack(">ddd", menu_x + 0.5, 200.0, 8.5) + b"\x01")
+         struct.pack(">ddd", trader_x + 0.5, 200.0, 8.5) + b"\x01")
     villager = None
     while villager is None:
         pid, body = read_packet(sock, threshold)
@@ -872,21 +1095,20 @@ def run_menu_checks(port, sock, threshold, protocol, name, case):
     assert merchant_offers["offers"], merchant_offers
     state = merchant["state"]
 
-    # Pick an offer this starter inventory can pay for. Emeralds and wheat are
-    # deliberate merchant currency in inventory slots 21 and 22.
     available = {}
     for stack in merchant["slots"][3:]:
         if stack is not None:
             available[stack["item"]] = available.get(stack["item"], 0) + stack["count"]
     pick = None
     for index, offer in enumerate(merchant_offers["offers"]):
-        if offer["out_of_stock"]:
+        if offer["out_of_stock"] or offer["max_uses"] <= 0:
             continue
         need = {}
         for cost in (offer["cost_a"], offer["cost_b"]):
             if cost is not None and cost["item"] != 0:
                 need[cost["item"]] = need.get(cost["item"], 0) + cost["count"]
-        if need and all(available.get(item, 0) >= count for item, count in need.items()):
+        if need and all(available.get(item, 0) >= count * offer["max_uses"]
+                        for item, count in need.items()):
             pick = index
             break
     assert pick is not None, (merchant_offers["offers"], available)
@@ -896,16 +1118,36 @@ def run_menu_checks(port, sock, threshold, protocol, name, case):
     merchant = read_menu_content(sock, threshold, merchant_window)
     assert merchant["slots"][0] is not None or merchant["slots"][1] is not None, merchant["slots"]
     assert merchant["slots"][2] is not None, merchant["slots"]
-    selected_result = merchant["slots"][2]
     state = merchant["state"]
 
-    send_menu_click(sock, threshold, merchant_window, state, 2, 0, 0)
-    traded = read_cursor(sock, threshold)
-    assert traded["item"] == selected_result["item"], (traded, selected_result)
+    # The quick-move loop trades until the offer is out of stock.
+    send_menu_click(sock, threshold, merchant_window, state, 2, 0, 1)
+    merchant = read_menu_content(sock, threshold, merchant_window)
+    assert merchant["slots"][2] is None, merchant["slots"]
     send(sock, threshold, SB_CONTAINER_CLOSE, varint(merchant_window))
     inventory = read_menu_content(sock, threshold, 0)
     assert inventory["cursor"] is None, inventory["cursor"]
-    print(f"{protocol}/{case['pack']}: merchant menu OK")
+
+    # Same day: reopening must show the exhausted offer as out of stock.
+    send_interact(sock, threshold, villager_eid)
+    exhausted_window, exhausted, exhausted_offers = read_merchant_window(sock, threshold, 19)
+    chosen = exhausted_offers["offers"][pick]
+    assert chosen["out_of_stock"], chosen
+    assert chosen["uses"] == chosen["max_uses"], chosen
+    send(sock, threshold, SB_CONTAINER_CLOSE, varint(exhausted_window))
+    read_menu_content(sock, threshold, 0)
+
+    # Crossing a world day is this engine's deterministic restock boundary.
+    run_canonical_command(port, "time set 24000", case_index)
+    send_interact(sock, threshold, villager_eid)
+    restocked_window, restocked, restocked_offers = read_merchant_window(sock, threshold, 19)
+    chosen = restocked_offers["offers"][pick]
+    assert not chosen["out_of_stock"], chosen
+    assert chosen["uses"] == 0, chosen
+    send(sock, threshold, SB_CONTAINER_CLOSE, varint(restocked_window))
+    inventory = read_menu_content(sock, threshold, 0)
+    assert inventory["cursor"] is None, inventory["cursor"]
+    print(f"{protocol}/{case['pack']}: merchant menu OK (exhausted offer {pick}, restocked)")
 
 
 def decode_block_update(body: bytes):
@@ -943,8 +1185,8 @@ def decode_add_entity_pos(body: bytes):
 
 def run_client(port: int, protocol: int, case: dict):
     name = case["name"]
-    sock = wire_client.transport(HOST, port, timeout=10)
-    sock.settimeout(10)
+    sock = wire_client.transport(HOST, port, timeout=SOCKET_TIMEOUT)
+    sock.settimeout(SOCKET_TIMEOUT)
     threshold = -1
     try:
         handshake = (varint(0) + varint(protocol) + varint(len(HOST)) + HOST.encode() +
@@ -1050,7 +1292,7 @@ def run_client(port: int, protocol: int, case: dict):
 
         chunks = set()
         non_air_sections = 0
-        saw_event = saw_position = saw_batch_start = False
+        saw_event = saw_position = saw_batch_start = saw_commands = False
         batch_count = -1
         while True:
             pid, body = read_packet(sock, threshold)
@@ -1077,6 +1319,8 @@ def run_client(port: int, protocol: int, case: dict):
                         assert section["biomes"][0] < case["biomes"], section
                     elif section["biomes_bits"] <= 3:
                         assert all(v < case["biomes"] for v in section["biomes"]), section
+            elif pid == PLAY_COMMANDS:
+                saw_commands = True
             elif pid == PLAY_BATCH_FINISHED:
                 batch_count, _ = rd_varint(body)
                 break
@@ -1087,6 +1331,7 @@ def run_client(port: int, protocol: int, case: dict):
                 raise AssertionError(f"{protocol}: play entry disconnected: {reason}")
         side = 2 * join["view_distance"] + 1
         assert saw_event and saw_position and saw_batch_start
+        assert saw_commands, f"{protocol}: translated client got no command tree"
         assert batch_count == side * side == len(chunks), (batch_count, side, len(chunks))
         assert non_air_sections > 0, "translated chunks are still all air"
 
@@ -1094,15 +1339,19 @@ def run_client(port: int, protocol: int, case: dict):
         # empty placeholder. Slot 36 is the first hotbar slot (menu order), and
         # the starter inventory deliberately puts a full stone stack there.
         inventory = None
+        experience = None
         while inventory is None:
             pid, body = read_packet(sock, threshold)
             if pid == PLAY_CONTAINER_SET_CONTENT:
                 inventory = decode_container(body)
+            elif pid == PLAY_SET_EXPERIENCE:
+                experience = decode_set_experience(body)
             elif pid in (PLAY_KEEPALIVE, PLAY_ADD_ENTITY, PLAY_SET_ENTITY_DATA):
                 pass
             elif pid == PLAY_DISCONNECT:
                 reason, _ = rd_nbt_component(body)
                 raise AssertionError(f"{protocol}: inventory disconnected: {reason}")
+        assert experience is not None and experience[1] == 30, experience
         assert inventory["window"] == 0 and inventory["state"] >= 1
         assert len(inventory["slots"]) == 46, len(inventory["slots"])
         assert inventory["cursor"] is None

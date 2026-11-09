@@ -108,6 +108,28 @@ constexpr int kMerchantMenuHotbarFirstSlot = kMerchantMenuMainFirstSlot + kMainS
 constexpr int kMerchantMenuSize = kMerchantMenuHotbarFirstSlot + kHotbarSlots;        // 39
 constexpr int kMenuMerchantTypeId = 19;
 
+// --- enchanting table menu (EnchantmentMenu) --------------------------------
+constexpr int kEnchantInputSlot = 0;
+constexpr int kEnchantLapisSlot = 1;
+constexpr int kEnchantMenuMainFirstSlot = 2;
+constexpr int kEnchantMenuHotbarFirstSlot = kEnchantMenuMainFirstSlot + kMainSlots;
+constexpr int kEnchantMenuSize = kEnchantMenuHotbarFirstSlot + kHotbarSlots;
+constexpr int kMenuEnchantmentTypeId = 13;
+constexpr int kEnchantDataCostFirst = 0;
+constexpr int kEnchantDataCostCount = 3;
+constexpr int kEnchantDataSeed = 3;
+constexpr int kEnchantDataLapis = 4;
+
+// --- anvil menu (AnvilMenu) -------------------------------------------------
+constexpr int kAnvilLeftSlot = 0;
+constexpr int kAnvilRightSlot = 1;
+constexpr int kAnvilResultSlot = 2;
+constexpr int kAnvilMenuMainFirstSlot = kAnvilResultSlot + 1;
+constexpr int kAnvilMenuHotbarFirstSlot = kAnvilMenuMainFirstSlot + kMainSlots;
+constexpr int kAnvilMenuSize = kAnvilMenuHotbarFirstSlot + kHotbarSlots;
+constexpr int kMenuAnvilTypeId = 8;
+constexpr int kAnvilDataRepairCost = 0;
+
 // --- furnace family menu (AbstractFurnaceMenu) ------------------------------
 // The three block slots first (ingredient, fuel, result), then the standard 36
 // player slots, exactly like the crafting table's "own slots then player". The

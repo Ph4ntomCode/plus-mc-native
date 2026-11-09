@@ -194,6 +194,7 @@ struct VillagerState {
   int xp = 0;
   bool offers_built = false;
   std::vector<MerchantOffer> offers;
+  int64_t last_restock_day = -1;
   // `Villager.updateMerchantTimer` / `increaseProfessionLevelOnUpdate`: armed by
   // `rewardTradeXp` when a trade crosses the level's xp threshold, counted down
   // by the mob tick, applied at zero (`increaseMerchantCareer`).
