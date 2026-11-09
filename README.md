@@ -19,7 +19,7 @@ scale, vanilla fidelity, and plugin compatibility, the way PumpkinMC is in Rust 
   compatibility (`plusmc-wasm inspect` validates a module and refuses any import outside
   the pinned host surface, `plusmc-wasm-adapt` reads a Pumpkin v0.2 component's interfaces
   and reports, member by signature, what the host can back, and `plusmc-wasm run`
-  executes a hostable core module's lifecycle, and for components links the 112 backed
+  executes a hostable core module's lifecycle, and for components links the 113 backed
   Pumpkin members and the v0.2 async lifecycle through `canon lower`/`canon lift`; a
   compiler-produced full-surface component loads with deterministic stubs for the
   unimplemented interfaces, in the engine's own interpreter under
@@ -133,7 +133,7 @@ scale, vanilla fidelity, and plugin compatibility, the way PumpkinMC is in Rust 
 > however little it says afterwards. Dropped items are now
 > **real entities** — gravity, merge, lifetime and pickup, with the pickup
 > packet and menu resync on collection (`ctest -R item-entity` /
-> `-R item-pickup-wire`). The full suite is **149 tests** under `ctest -j4`
+> `-R item-pickup-wire`). The full suite is **181 tests** under `ctest -j4`
 > (the tests are green; the long ones are serialised against the load flake
 > recorded below), once the wire tests stop borrowing the box's clock: their servers start
 > **mob-free by default** (only the test whose *subject* is natural spawning opts
@@ -545,10 +545,11 @@ implements a raw-socket 26.3 client: login → configuration → play, two playe
 presence, chat relay, movement, leave handling, graceful shutdown).
 
 Minecraft **1.21.11 (protocol 774)** is the first T1 legacy client with a real
-login/configuration path: it receives 1.21.11's own packet ids, Login Success shape and
-captured registry/tags payload, then a clean Play-state disconnect explaining that play
-translation is not enabled yet. The other T1 protocols still fail closed. See
-[`docs/PHASE9.md`](docs/PHASE9.md).
+login/configuration and translated play entry: it receives 1.21.11's own packet ids,
+Login Success shape and captured registry/tags payload, then the 774 Join Game, a
+view-distance void-chunk batch, movement, chat, and the `/time` and `/weather`
+commands. Inventory, entity tracking, the remaining commands and the other 774 play
+layouts are still to come; the other T1 protocols still fail closed. See [`docs/PHASE9.md`](docs/PHASE9.md).
 
 Fuzz the protocol parsing layer (frame parsing + codec) with `fuzz/frame_reader_fuzz.cpp`
 — a libFuzzer target where the toolchain supports it, plus a standalone driver that runs

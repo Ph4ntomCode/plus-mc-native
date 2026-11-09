@@ -8,6 +8,7 @@ use bindings::pumpkin::plugin::common::{
 };
 use bindings::pumpkin::plugin::data_components::DataComponent;
 use bindings::pumpkin::plugin::enchantments::{AttributeModifierSlot, Enchantment};
+use bindings::pumpkin::plugin::command::{ArgumentType, CommandNode, StringType};
 use bindings::pumpkin::plugin::event::{Event, EventPriority, EventType};
 use bindings::pumpkin::plugin::i18n;
 use bindings::pumpkin::plugin::item_stack;
@@ -146,19 +147,31 @@ impl Guest for Component {
             &["compiled".to_string(), "compiledalias".to_string()],
             "Compiled fixture command",
         );
-        let child = bindings::pumpkin::plugin::command::CommandNode::literal("sub");
+        let child = CommandNode::literal("sub");
         child.execute_with_handler_id(21);
         child.suggest_with_handler_id(22);
         child.require_with_handler_id(23);
-        let leaf = bindings::pumpkin::plugin::command::CommandNode::literal("leaf");
+        let leaf = CommandNode::literal("leaf");
         leaf.execute_with_handler_id(24);
         child.then(leaf);
+        let count = CommandNode::argument(
+            "count",
+            &ArgumentType::Integer((Some(1), Some(10))),
+        );
+        count.execute_with_handler_id(25);
+        child.then(count);
+        let label = CommandNode::argument(
+            "label",
+            &ArgumentType::String(StringType::Greedy),
+        );
+        label.execute_with_handler_id(26);
+        child.then(label);
         command.then(child);
         command.execute_with_handler_id(7);
         ctx.register_command(command, "compiled:command");
         logging::log(
             Level::Info,
-            "command tree nodes=2 execute=21 suggest=22 require=23 leaf=24",
+            "command tree nodes=4 execute=21 suggest=22 require=23 leaf=24 count=25 label=26",
         );
         let permission = Permission {
             node: "compiled:use".to_string(),

@@ -182,7 +182,15 @@ enum class CompValue {
   ListPermissionChild,
   PermissionRecord,
   MarketplaceMetadata,
-  OptionMarketplaceMetadata
+  OptionMarketplaceMetadata,
+  OptionF32,
+  OptionF64,
+  OptionI64,
+  BoundsF32,
+  BoundsF64,
+  BoundsI32,
+  BoundsI64,
+  ArgumentType
 };
 
 struct CompSignature {
@@ -330,6 +338,34 @@ bool read_extern_name(Cursor* cursor, std::string* out, std::string* error) {
 
 bool read_value_type(Cursor* cursor, const std::vector<CompType>& types, CompValue* out,
                      std::string* error);
+
+// Reads the bounded numeric tuple Pumpkin v0.2 uses inside `argument-type`:
+// two optional bounds of the same width. The canonical-ABI join widens every
+// value in the variant payload area, but the guest-side types stay distinct.
+bool read_tuple_value(Cursor* cursor, const std::vector<CompType>& types, CompValue* out,
+                      std::string* error) {
+  std::uint32_t fields = 0;
+  if (!cursor->uleb(&fields))
+    return fail(error, "a tuple type has no field count");
+  if (fields != 2)
+    return fail(error, "a tuple type other than argument-type's two-option bounds is not hosted");
+  CompValue first = CompValue::I32;
+  CompValue second = CompValue::I32;
+  if (!read_value_type(cursor, types, &first, error) ||
+      !read_value_type(cursor, types, &second, error))
+    return false;
+  if (first == CompValue::OptionF32 && second == CompValue::OptionF32)
+    *out = CompValue::BoundsF32;
+  else if (first == CompValue::OptionF64 && second == CompValue::OptionF64)
+    *out = CompValue::BoundsF64;
+  else if (first == CompValue::OptionI32 && second == CompValue::OptionI32)
+    *out = CompValue::BoundsI32;
+  else if (first == CompValue::OptionI64 && second == CompValue::OptionI64)
+    *out = CompValue::BoundsI64;
+  else
+    return fail(error, "a tuple type other than argument-type's two-option bounds is not hosted");
+  return true;
+}
 
 // Reads a record's fields. Pumpkin v0.2 uses records for `rgb-color` (three
 // u8s), `block-pos` (three s32s), for the two-string config pair this host
@@ -498,9 +534,9 @@ bool read_record_value(Cursor* cursor, const std::vector<CompType>& types, CompV
                          "data-component-value, a uuid, a two-string pair or block is not hosted");
 }
 
-// Parses a variant's cases. Pumpkin v0.2's `permission-default` is the only
-// variant this host gives value semantics to (deny/allow/op); every other
-// variant is carried as an opaque nbt-tag discriminant.
+// Parses a variant's cases. Pumpkin v0.2's `permission-default` and
+// `argument-type` are the variants this host gives value semantics to; every
+// other variant is carried as an opaque nbt-tag discriminant.
 bool read_variant_value(Cursor* cursor, const std::vector<CompType>& types, CompValue* out,
                         std::string* error) {
   std::uint32_t cases = 0;
@@ -543,6 +579,54 @@ bool read_variant_value(Cursor* cursor, const std::vector<CompType>& types, Comp
       !payloads[0] && !payloads[1] && payloads[2] && payload_types[2] == CompValue::I32) {
     *out = CompValue::PermissionDefault;
     return true;
+  }
+  // Pumpkin v0.2's `argument-type` is the only large, payload-bearing variant
+  // the command builder accepts. Recognise the exact v0.2 case order and payload
+  // shapes; a differently shaped variant stays opaque and is refused when a
+  // tracked member tries to flatten it.
+  static constexpr const char* kArgumentCases[] = {
+      "bool",          "float",          "double",         "integer",
+      "long",          "string",         "entities",       "entity",
+      "players",       "game-profile",   "block-pos",      "column-pos",
+      "position3d",    "position2d",     "block-state",    "block-predicate",
+      "item",          "item-predicate", "color",          "component",
+      "style",         "message",        "nbt-compound-tag", "nbt-tag",
+      "nbt-path",      "objective",      "objective-criteria", "operation",
+      "particle",      "angle",          "rotation",       "scoreboard-slot",
+      "score-holder",  "swizzle",        "team",           "item-slot",
+      "resource-location", "mob-effect", "function",       "entity-anchor",
+      "int-range",     "float-range",    "dimension",      "gamemode",
+      "difficulty",    "time",           "resource",       "resource-or-tag",
+      "resource-or-tag-key", "resource-key", "template-mirror", "template-rotation",
+      "uuid",
+  };
+  if (labels.size() == std::size(kArgumentCases)) {
+    bool matches = true;
+    for (std::size_t i = 0; i < labels.size(); ++i)
+      matches = matches && labels[i] == kArgumentCases[i];
+    if (matches) {
+      auto payload_is = [&payloads, &payload_types](std::size_t index, CompValue value) {
+        return payloads[index] && payload_types[index] == value;
+      };
+      matches = !payloads[0] && payload_is(1, CompValue::BoundsF32) &&
+                payload_is(2, CompValue::BoundsF64) &&
+                payload_is(3, CompValue::BoundsI32) &&
+                payload_is(4, CompValue::BoundsI64) && payload_is(5, CompValue::I32);
+      for (std::size_t i = 6; matches && i < 32; ++i)
+        matches = !payloads[i];
+      matches = matches && payload_is(32, CompValue::I32);
+      for (std::size_t i = 33; matches && i < 45; ++i)
+        matches = !payloads[i];
+      matches = matches && payload_is(45, CompValue::OptionI32);
+      for (std::size_t i = 46; matches && i < 50; ++i)
+        matches = payload_is(i, CompValue::String);
+      for (std::size_t i = 50; matches && i < std::size(kArgumentCases); ++i)
+        matches = !payloads[i];
+      if (matches) {
+        *out = CompValue::ArgumentType;
+        return true;
+      }
+    }
   }
   *out = CompValue::NbtTag;
   return true;
@@ -632,6 +716,8 @@ bool read_value_type(Cursor* cursor, const std::vector<CompType>& types, CompVal
     return read_record_value(cursor, types, out, error);
   case 0x71: // variant
     return read_variant_value(cursor, types, out, error);
+  case 0x6f: // tuple
+    return read_tuple_value(cursor, types, out, error);
   case 0x6b: { // option<T>
     std::uint8_t payload_byte = 0;
     if (!cursor->peek(&payload_byte))
@@ -663,13 +749,25 @@ bool read_value_type(Cursor* cursor, const std::vector<CompType>& types, CompVal
       *out = CompValue::OptionBool;
       return true;
     }
+    if (payload == CompValue::F32) {
+      *out = CompValue::OptionF32;
+      return true;
+    }
+    if (payload == CompValue::F64) {
+      *out = CompValue::OptionF64;
+      return true;
+    }
+    if (payload == CompValue::I64) {
+      *out = CompValue::OptionI64;
+      return true;
+    }
     if (payload == CompValue::I32) {
       *out = CompValue::OptionI32;
       return true;
     }
     return fail(error, "an option type other than option<flammable>, option<handle>, "
-                       "option<string>, option<bool>, option<u32> or option<nbt-tree> "
-                       "is not hosted");
+                       "option<string>, option<bool>, option<f32>, option<f64>, "
+                       "option<s64>, option<u32> or option<nbt-tree> is not hosted");
   }
   default:
     break;
@@ -877,6 +975,12 @@ bool read_types(Cursor* section, Shape* shape, std::string* error) {
         type.value = CompValue::OptionNbtTree;
       else if (payload == CompValue::I32 && payload_byte == 0x7f)
         type.value = CompValue::OptionBool;
+      else if (payload == CompValue::F32)
+        type.value = CompValue::OptionF32;
+      else if (payload == CompValue::F64)
+        type.value = CompValue::OptionF64;
+      else if (payload == CompValue::I64)
+        type.value = CompValue::OptionI64;
       else if (payload == CompValue::MarketplaceMetadata)
         type.value = CompValue::OptionMarketplaceMetadata;
       else if (payload == CompValue::I32)
@@ -1802,6 +1906,24 @@ bool flatten_signature(const CompSignature& signature, CoreSignature* out, std::
       out->params.push_back(0x7f);
       out->params.push_back(0x7f);
       break;
+    case CompValue::OptionF32:
+    case CompValue::OptionF64:
+    case CompValue::OptionI64:
+    case CompValue::BoundsF32:
+    case CompValue::BoundsF64:
+    case CompValue::BoundsI32:
+    case CompValue::BoundsI64:
+      return fail(error, "a numeric argument-type payload is only hosted inside argument-type");
+    case CompValue::ArgumentType:
+      // Pumpkin v0.2's `argument-type` flattens to a discriminant plus the
+      // joined payload: i32, i64, i32, i64. The compiler emits exactly this for
+      // `command-node.argument`, with strings in the (i32,i64) slots.
+      out->params.push_back(0x7f);
+      out->params.push_back(0x7f);
+      out->params.push_back(0x7e);
+      out->params.push_back(0x7f);
+      out->params.push_back(0x7e);
+      break;
     case CompValue::ListHandle:
     case CompValue::ListEnchantmentValue:
     case CompValue::ListCustomEnchantmentValue:
@@ -1951,6 +2073,11 @@ bool flatten_signature(const CompSignature& signature, CoreSignature* out, std::
     }
     if (signature.result == CompValue::ResultString)
       return fail(error, "a result<_, string> is carried by task.return, not a synchronous lift");
+    if (signature.result == CompValue::ArgumentType || signature.result == CompValue::OptionF32 ||
+        signature.result == CompValue::OptionF64 || signature.result == CompValue::OptionI64 ||
+        signature.result == CompValue::BoundsF32 || signature.result == CompValue::BoundsF64 ||
+        signature.result == CompValue::BoundsI32 || signature.result == CompValue::BoundsI64)
+      return fail(error, "an argument-type value is not hosted as a result");
     if (signature.result == CompValue::BlockPos)
       return fail(error, "a block-pos result is not hosted");
     out->has_result = true;
@@ -2007,6 +2134,14 @@ bool flatten_signature(const CompSignature& signature, CoreSignature* out, std::
     case CompValue::PermissionRecord:
     case CompValue::MarketplaceMetadata:
     case CompValue::OptionMarketplaceMetadata:
+    case CompValue::OptionF32:
+    case CompValue::OptionF64:
+    case CompValue::OptionI64:
+    case CompValue::BoundsF32:
+    case CompValue::BoundsF64:
+    case CompValue::BoundsI32:
+    case CompValue::BoundsI64:
+    case CompValue::ArgumentType:
       break;
     }
   }
@@ -2256,6 +2391,9 @@ std::string compiled_core_host(const CoreImportInfo& import) {
       return "command_execute";
     if (import.name == "[static]command-node.literal" && signature == "(i32,i32)->(i32)")
       return "command_node_literal";
+    if (import.name == "[static]command-node.argument" &&
+        signature == "(i32,i32,i32,i32,i64,i32,i64)->(i32)")
+      return "command_node_argument";
     if (import.name == "[method]command-node.then" && signature == "(i32,i32)->()")
       return "command_node_then";
     if (import.name == "[method]command-node.execute-with-handler-id" &&
@@ -2963,6 +3101,10 @@ bool pumpkin_binding(const std::string& interface_name, const std::string& membe
   } else if (adapter == "command_node_literal") {
     // name (pointer, length), node handle result.
     expected = "(i32,i32)->(i32)";
+  } else if (adapter == "command_node_argument") {
+    // name (pointer, length), argument-type's discriminant and four joined
+    // payload slots (i32, i64, i32, i64), node handle result.
+    expected = "(i32,i32,i32,i32,i64,i32,i64)->(i32)";
   } else if (adapter == "command_node_then" || adapter == "command_node_execute" ||
              adapter == "command_node_suggest" || adapter == "command_node_require") {
     // node handle and either the child handle or a handler id.
@@ -3039,6 +3181,7 @@ bool comp_value_needs_memory(CompValue value) {
   case CompValue::MarketplaceMetadata:
   case CompValue::OptionMarketplaceMetadata:
   case CompValue::ResultString:
+  case CompValue::ArgumentType:
     return true;
   default:
     return false;

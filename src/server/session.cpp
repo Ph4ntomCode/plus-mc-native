@@ -13204,8 +13204,18 @@ void handle_set_carried_item(PlayState& st, mc::net::Reader& r) {
 }
 
 // --- Command execution (Milestone D) ---
+// Defined with the translated play helpers below; command feedback is written
+// through this profile-aware packet id on a translated connection.
+std::vector<uint8_t> make_legacy_system_chat(int protocol, const std::string& rendered);
+
 // Feedback helper: system chat (gray) or action-bar overlay.
 void send_feedback(PlayState& st, const std::string& text, bool overlay) {
+  if (st.translated_protocol != 0) {
+    const std::vector<uint8_t> payload = make_legacy_system_chat(st.translated_protocol, text);
+    if (!payload.empty())
+      write(*st.io, st.threshold, payload);
+    return;
+  }
   mc::net::Writer p;
   p.varint(kPlaySystemChatId);
   // Network NBT component, not a JSON string: ClientboundSystemChatPacket uses
@@ -20995,6 +21005,23 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
   legacy_state.translated_x = position_x;
   legacy_state.translated_y = position_y;
   legacy_state.translated_z = position_z;
+  // The 1.21.11 command path is intentionally narrow for now. `/time` and
+  // `/weather` are world-level commands that need only text feedback; the
+  // remaining commands depend on translated inventory, entity or block play
+  // layouts that this slice does not have. They get an explicit refusal rather
+  // than a silent drop.
+  auto handle_translated_command = [&](const std::string& line) {
+    const auto toks = mc::server::cmd::split_ws(line);
+    if (toks.empty())
+      return;
+    const std::string command = mc::server::cmd::lower_ascii(toks[0]);
+    if (command == "time" || command == "weather") {
+      handle_command(legacy_state, "/" + line);
+      return;
+    }
+    send_feedback(legacy_state,
+                  "Only /time and /weather are available on a translated connection yet.");
+  };
   auto& legacy_inventory = legacy_state.inventory;
   int& held_slot = legacy_state.held_slot;
   uint32_t inventory_state = 1;
@@ -22133,9 +22160,12 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
       if (!r.string(&message))
         continue;
       if (pkt_name != "chat") {
-        // 1.21.11 sends commands on their own packets. This slice has no T1
-        // command dispatcher yet; answer on the same channel instead of
-        // silently dropping the client's input.
+        // 1.21.11 sends commands on their own packets. Its dispatcher is the
+        // world-command bridge above; T0 still has no translated dispatcher.
+        if (client_protocol == mc::translation::t1::kProtocol) {
+          handle_translated_command(message);
+          continue;
+        }
         const std::vector<uint8_t> reply = make_legacy_system_chat(
             client_protocol, "Commands are not available on a translated connection yet.");
         if (!reply.empty() && !write(io, threshold, reply))
@@ -22148,6 +22178,10 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
         continue;
       }
       if (!message.empty() && message[0] == '/') {
+        if (client_protocol == mc::translation::t1::kProtocol) {
+          handle_translated_command(message.substr(1));
+          continue;
+        }
         const std::vector<uint8_t> reply = make_legacy_system_chat(
             client_protocol, "Commands are not available on a translated connection yet.");
         if (!reply.empty() && !write(io, threshold, reply))

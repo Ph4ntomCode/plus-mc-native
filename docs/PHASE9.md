@@ -82,8 +82,10 @@ entry path:
   Crossing a chunk boundary re-centers the chunk cache and streams a fresh
   view-distance batch around the new chunk. Chat (`0x08`) is fanned out as
   `system_chat` (`0x77`) to T1 peers and through the canonical broadcast path;
-  the 774 signature tail is accepted but not verified. T1 commands are not
-  dispatched yet and receive an explicit system-chat refusal.
+  the 774 signature tail is accepted but not verified. T1 `/time` and
+  `/weather` dispatch through the engine's command handler and return 774
+  `system_chat` feedback; other commands receive an explicit refusal until
+  their translated play layouts exist.
 - Canonical 777 sessions keep their existing login, configuration and play
   path unchanged.
 
@@ -92,7 +94,9 @@ Login Success decode, Login Acknowledged, brand/feature flags/Known Packs
 exchange, 23 registry listings, 29,649 tag bytes, Finish Configuration, the
 774 play entry (Join Game, load-start event, chunk batch and initial position),
 a movement across a chunk boundary that must stream a full batch around chunk
-`(2, 0)`, and a chat message that must return as a 774 `system_chat` line.
+`(2, 0)`, a chat message that must return as a 774 `system_chat` line, a
+`/time query daytime` command and its 774 feedback, and the explicit refusal of
+an unsupported command.
 
 ## 4. T0 26.1/26.2 entry
 

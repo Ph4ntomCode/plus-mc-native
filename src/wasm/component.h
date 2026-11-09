@@ -51,8 +51,8 @@ struct PinnedMemberRef {
 // means every listed member of every imported interface is backed, not that the
 // interface is complete. A type-only interface has no members to call: tracking
 // it records that its value definitions are recognised and needs no host
-// semantics. Every callable interface except `context` backs every member the
-// table lists; `context`'s four remaining members are deliberately unbacked.
+// semantics. Every callable interface backs every member the table lists;
+// unlisted members are outside this tracked subset.
 struct PinnedInterfaceRef {
   const char* name;
   const PinnedMemberRef* members;
@@ -264,6 +264,9 @@ inline constexpr PinnedMemberRef kCommandMembers[] = {
     {"[method]command.execute-with-handler-id", "func(handler-id: u32)", "command_execute", true},
     {"[static]command-node.literal", "static func(name: string) -> command-node",
      "command_node_literal", false},
+    {"[static]command-node.argument",
+     "static func(name: string, %type: argument-type) -> command-node",
+     "command_node_argument", false},
     {"[method]command-node.then", "func(node: command-node)", "command_node_then", true},
     {"[method]command-node.execute-with-handler-id", "func(handler-id: u32)",
      "command_node_execute", true},

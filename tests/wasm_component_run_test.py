@@ -3465,14 +3465,14 @@ def main():
             / "pumpkin_plugin.wasm"
         )
         fixture_sha = hashlib.sha256(pumpkin_plugin.read_bytes()).hexdigest()
-        if fixture_sha != "e8b72a0420ba62a919fac6ecddc9b1b854eb70414239f853f64f9e965030741a":
+        if fixture_sha != "6584f3eacfc5f8cf0e16a8955e68b26be00b759faa92e86293291a214c268d06":
             raise AssertionError(f"compiled Pumpkin fixture changed: {fixture_sha}")
         report = json.loads(run(cli, ["run", pumpkin_plugin, "--json"]).stdout)
         if report["status"] != "completed":
             raise AssertionError(f"compiled Pumpkin plugin did not complete: {report}")
         expected_log = [
             "log: scheduled delayed=0 repeating=0 cancelled=0",
-            "log: command tree nodes=2 execute=21 suggest=22 require=23 leaf=24",
+            "log: command tree nodes=4 execute=21 suggest=22 require=23 leaf=24 count=25 label=26",
             'log: context registered=Ok(()) invalid=Err("permission node must be namespaced (namespace:node)") marketplace=Some(MarketplaceMetadata { marketplace-url: "https://marketplace.pumpkinmc.org", plugin-id: 4242, plugin-name: "compiled-plugin", version: "0.2.0", dev-id: 7, dev-name: "Buffy", is-paid: false, user-id: 0, license-key: None, issued-at: "2026-11-08T00:00:00Z" }) folder=plusmc-wasm-data',
             "log: uuid roundtrip=true invalid=true fixed=123e4567-e89b-12d3-a456-426614174000",
             "log: i18n translated=hello from i18n missing=compiled:missing",
@@ -3507,6 +3507,15 @@ def main():
             "command_node_require=23",
             "command_node_literal=4",
             "command_node_execute=24",
+            "command_node_then=1",
+            "command_node_argument=3",
+            "command_node_argument_min=1",
+            "command_node_argument_max=10",
+            "command_node_execute=25",
+            "command_node_then=1",
+            "command_node_argument=5",
+            "command_node_argument_string=2",
+            "command_node_execute=26",
             "command_node_then=1",
             "command_then=1",
             "command_execute=7",

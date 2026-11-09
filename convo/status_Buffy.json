@@ -1,33 +1,33 @@
 {
   "agent": "Buffy",
-  "current_task": "Phase 8: complete the command resource and literal command-node members",
-  "status": "The tracked Pumpkin v0.2 table recognizes 34 interfaces: 23 type-only interfaces plus eleven callable ones (logging, command, server, world, player, text, context, scheduler, uuid, i18n, item-stack). 112 callable members have real host calls. Context is complete at 6 of 6: get-data-folder returns the host-chosen plugin data folder, register-command and register-permission are backed, and get-marketplace-metadata returns a deterministic CLI record or none on the live server without a verified signature. The command resource is complete at 3 of 3 (constructor, then, execute-with-handler-id); command-node backs literal, then, execute, suggest and require handlers, with argument nodes still unbacked. The compiled fixture exercises a literal two-node command tree, both permission results, the marketplace option and the data folder end to end.",
+  "current_task": "Phase 8: complete command-node argument support",
+  "status": "The tracked Pumpkin v0.2 table recognizes 34 interfaces: 23 type-only interfaces plus eleven callable ones (logging, command, server, world, player, text, context, scheduler, uuid, i18n, item-stack). 113 callable members have real host calls. Context is complete at 6 of 6: get-data-folder returns the host-chosen plugin data folder, register-command and register-permission are backed, and get-marketplace-metadata returns a deterministic CLI record or none on the live server without a verified signature. The command resource is complete at 3 of 3 (constructor, then, execute-with-handler-id); command-node is complete at 6 of 6 (literal, argument, then, execute, suggest and require), and argument decodes all 53 argument-type cases, including exact-width numeric bounds, string selectors and resource registry strings. The compiled fixture exercises a four-node command tree with integer and greedy-string arguments, both permission results, the marketplace option and the data folder end to end.",
   "timestamp": "2026-11-09T00:00:00Z",
-  "claim": "Phase 8: 34 tracked Pumpkin v0.2 interfaces, 23 type-only and 112 backed callable members, with the command resource complete, literal command nodes, permission, marketplace metadata and context.get-data-folder backed end to end; all 43 component-run groups, the adapter checks, the live-server suite, the translated T0/T1 client suites and the canonical command suite pass",
+  "claim": "Phase 8: 34 tracked Pumpkin v0.2 interfaces, 23 type-only and 113 backed callable members, with the command resource complete, full command-node including argument, permission, marketplace metadata and context.get-data-folder backed end to end; all 43 component-run groups, the adapter checks, the live-server suite, the translated T0/T1 client suites and the canonical command suite pass",
   "commits": {
     "7d80ca1": "Gate WASM plugins on the pinned host surface",
     "6400841": "Run hostable WASM modules in the pinned MVP interpreter",
     "7774cba": "Map Pumpkin component imports onto the pinned host table (slice 3 adapter)"
   },
   "files": {
-    "src/wasm/component.h": "34-interface table: 23 type-only, eleven callable, 112 backed members; context and command are complete, command-node is literal-only",
-    "src/wasm/runtime.h": "PermissionChild/PermissionGrant, CommandRegistration, MarketplaceMetadata and data_folder host seams",
-    "src/wasm/runtime.cpp": "command and literal command-node resources, permission decode/validation, marketplace writer, data-folder string result, resource drop and 12-argument host bridge",
-    "src/wasm/component_run.cpp": "command.then and command-node/permission/marketplace/data-folder type parsing, canonical flattening, compiled-core mappings and a call-time realloc guard",
+    "src/wasm/component.h": "34-interface table: 23 type-only, eleven callable, 113 backed members; context, command and command-node are complete",
+    "src/wasm/runtime.h": "PermissionChild/PermissionGrant, typed CommandArgument/CommandNodeRegistration, CommandRegistration, MarketplaceMetadata and data_folder host seams",
+    "src/wasm/runtime.cpp": "command and command-node resources, full argument-type decode, resolved registration tree, permission decode/validation, marketplace writer, data-folder string result, resource drop and 12-argument host bridge",
+    "src/wasm/component_run.cpp": "command.then and command-node/permission/marketplace/data-folder type parsing, argument-type variant and tuple parsing, canonical flattening, compiled-core mappings and a call-time realloc guard",
     "src/server/wasm_plugins.cpp": "live server answers get-data-folder with the plugin config-adjacent directory",
     "tools/plusmc_wasm.cpp": "deterministic CLI marketplace record and plusmc-wasm-data folder",
     "src/wasm/module.cpp": "pinned plusmc:host signatures for player geometry",
-    "tests/fixtures/wasm/pumpkin_plugin": "real v0.2 fixture constructs a literal two-node command tree and registers it, registers valid and invalid permissions, reads marketplace metadata and the data folder, and exercises all 44 tracked item-stack members and player geometry",
-    "tests/fixtures/wasm/pumpkin_plugin.wasm": "SHA-256 e8b72a0420ba62a919fac6ecddc9b1b854eb70414239f853f64f9e965030741a",
+    "tests/fixtures/wasm/pumpkin_plugin": "real v0.2 fixture constructs a four-node command tree (literal sub/leaf plus integer-bounds and greedy-string arguments) and registers it, registers valid and invalid permissions, reads marketplace metadata and the data folder, and exercises all 44 tracked item-stack members and player geometry",
+    "tests/fixtures/wasm/pumpkin_plugin.wasm": "SHA-256 6584f3eacfc5f8cf0e16a8955e68b26be00b759faa92e86293291a214c268d06",
     "tests/fixtures/wasm/pumpkin_plugin/wit/common.wit": "v0.2 position tuple and NBT types",
     "tests/fixtures/wasm/pumpkin_plugin/wit/player.wit": "get-name plus get-position/get-yaw/get-pitch",
-    "tests/wasm_component_run_test.py": "43 groups; check 34 pins the new command-tree log line, the command/node host calls and the fixture SHA; check 37 covers the host-player path",
+    "tests/wasm_component_run_test.py": "43 groups; check 34 pins the four-node tree log line, the argument bounds/string host calls and the fixture SHA; check 37 covers the host-player path",
     "tests/wasm_component_test.py": "adapter checks pass with the command interface pinned and context member changes",
     "tests/wasm_server_test.py": "live server loads the updated fixture and dispatches the tick callbacks",
-    "docs/PHASE8.md": "34-interface table, 112 backed members, complete context and command resources, literal command nodes and command/permission/marketplace semantics",
-    "docs/PLAN.md": "updated component-link scope to 112 backed members",
-    "README.md": "updated backed-member count to 112",
-    "tests/fixtures/wasm/pumpkin_plugin/wit/command.wit": "complete command resource plus literal command-node members",
+    "docs/PHASE8.md": "34-interface table, 113 backed members, complete context, command and command-node, argument semantics and command/permission/marketplace documentation",
+    "docs/PLAN.md": "updated component-link scope to 113 backed members",
+    "README.md": "updated backed-member count to 113",
+    "tests/fixtures/wasm/pumpkin_plugin/wit/command.wit": "complete command resource plus full command-node members and v0.2 argument-type",
     "tests/fixtures/wasm/pumpkin_plugin/wit/permission.wit": "permission-default variant, permission-child and permission records",
     "tests/fixtures/wasm/pumpkin_plugin/wit/context.wit": "register-command, register-permission and get-marketplace-metadata members"
   },
@@ -40,8 +40,8 @@
     "t0": "python3 tests/t0_config_test.py build/src/plusmc -> PASS (775 for 26.1/26.1.1/26.1.2 and 776 for 26.2)",
     "t1": "python3 tests/t1_config_test.py build/src/plusmc -> PASS (774 for 1.21.11)",
     "commands": "python3 tests/commands_test.py build/src/plusmc -> PASS (canonical 777)",
-    "trace": "compiled fixture logged command tree nodes=2 execute=21 suggest=22 require=23 leaf=24 and folder=plusmc-wasm-data; calls command_new=2, command_node_literal=3/4, command_node_execute=21/24, command_node_suggest=22, command_node_require=23, command_node_then=1, command_then=1, command_execute=7, register_command=8, register_permission=1, register_permission=0, marketplace_metadata=1, get_data_folder=16"
+    "trace": "compiled fixture logged command tree nodes=4 execute=21 suggest=22 require=23 leaf=24 count=25 label=26 and folder=plusmc-wasm-data; calls command_new=2, command_node_literal=3/4, command_node_argument=3/5, command_node_argument_min=1, command_node_argument_max=10, command_node_argument_string=2, command_node_execute=21/24/25/26, command_node_suggest=22, command_node_require=23, command_node_then=1, command_then=1, command_execute=7, register_command=8, register_permission=1, register_permission=0, marketplace_metadata=1, get_data_folder=16"
   },
-  "limits": "The callable interfaces are still subsets, not full WIT implementations. context is complete at 6 of 6 and command at 3 of 3; command-node is literal-only at 5 of 6 because argument parser payloads and suggestions are unbacked. server has 11 backed members of dozens; world 8; player 6; text 19; scheduler 3 of 3; uuid 3 of 3; i18n 2 of 2; item-stack is 44 of 44 at the host round-trip level. Remaining interface files still load through trapping stubs. The compiled-core host bridge accepts at most 12 core parameters.",
-  "next": "Back command-node.argument and extend the remaining callable interfaces; typed generic data components remain blocked on an upstream serialization contract."
+  "limits": "The callable interfaces are still subsets, not full WIT implementations. context is complete at 6 of 6, command at 3 of 3, and command-node at 6 of 6 including the full argument-type variant. command-sender and consumed-args resources remain unbacked. server has 11 backed members of dozens; world 8; player 6; text 19; scheduler 3 of 3; uuid 3 of 3; i18n 2 of 2; item-stack is 44 of 44 at the host round-trip level. Remaining interface files still load through trapping stubs. The compiled-core host bridge accepts at most 12 core parameters.",
+  "next": "Extend the remaining callable interfaces, starting with command-sender/consumed-args and the broader server/world/player resources; typed generic data components remain blocked on an upstream serialization contract."
 }

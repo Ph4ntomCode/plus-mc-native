@@ -555,6 +555,7 @@ enum class HostId {
   PumpkinCommandExecute,
   PumpkinCommandNew,
   PumpkinCommandThen,
+  PumpkinCommandNodeArgument,
   PumpkinCommandNodeExecute,
   PumpkinCommandNodeLiteral,
   PumpkinCommandNodeRequire,
@@ -678,6 +679,7 @@ bool host_id(const std::string& name, HostId* out) {
       {"command_execute", HostId::PumpkinCommandExecute},
       {"command_new", HostId::PumpkinCommandNew},
       {"command_then", HostId::PumpkinCommandThen},
+      {"command_node_argument", HostId::PumpkinCommandNodeArgument},
       {"command_node_execute", HostId::PumpkinCommandNodeExecute},
       {"command_node_literal", HostId::PumpkinCommandNodeLiteral},
       {"command_node_require", HostId::PumpkinCommandNodeRequire},
@@ -2524,6 +2526,8 @@ public:
 
   struct CommandNodeValue {
     std::string name;
+    bool is_argument = false;
+    CommandArgument argument;
     std::vector<std::uint32_t> children;
     std::uint32_t execute_handler = 0;
     std::uint32_t suggest_handler = 0;
@@ -2629,6 +2633,40 @@ private:
     if (node == command_node_values_.end())
       trap(std::string(member) + " used a stale command-node handle");
     return node->second;
+  }
+
+  // Resolves the live node handles into a value tree at registration time. A
+  // malformed tree is refused rather than partially published: a cycle, a stale
+  // handle or an unbounded branch would otherwise reach the host as a command
+  // the plugin never built.
+  CommandNodeRegistration command_node_registration(std::uint32_t handle,
+                                                    std::vector<std::uint32_t>* ancestry,
+                                                    std::uint32_t* count, unsigned int depth) {
+    if (depth > 64)
+      trap("context.register-command received a command tree deeper than 64 nodes");
+    if (*count >= 4096)
+      trap("context.register-command received more than 4096 command nodes");
+    if (std::find(ancestry->begin(), ancestry->end(), handle) != ancestry->end())
+      trap("context.register-command received a cyclic command tree");
+    CommandNodeValue& value = command_node_at(handle, "context.register-command");
+    CommandNodeRegistration node;
+    node.kind = value.is_argument ? CommandNodeRegistration::Kind::Argument
+                                  : CommandNodeRegistration::Kind::Literal;
+    node.name = value.name;
+    node.argument = value.argument;
+    node.executable = value.has_execute;
+    if (value.has_execute)
+      node.execute_handler_id = value.execute_handler;
+    if (value.has_suggest)
+      node.suggest_handler_id = value.suggest_handler;
+    if (value.has_require)
+      node.require_handler_id = value.require_handler;
+    ancestry->push_back(handle);
+    for (const std::uint32_t child : value.children)
+      node.children.push_back(command_node_registration(child, ancestry, count, depth + 1));
+    ancestry->pop_back();
+    ++*count;
+    return node;
   }
 
   TextComponent& text_at(std::uint32_t handle, const char* member) {
@@ -4136,6 +4174,143 @@ private:
       record_host_call("command_then", 1);
       return;
     }
+    case HostId::PumpkinCommandNodeArgument: {
+      const std::string name = host_string(arguments[0], arguments[1]);
+      if (name.empty())
+        trap("command-node.argument received an empty name");
+      if (name.size() > 1024)
+        trap("command-node.argument received an overlong name");
+      static constexpr const char* kArgumentTypes[] = {
+          "bool",          "float",          "double",         "integer",
+          "long",          "string",         "entities",       "entity",
+          "players",       "game-profile",   "block-pos",      "column-pos",
+          "position3d",    "position2d",     "block-state",    "block-predicate",
+          "item",          "item-predicate", "color",          "component",
+          "style",         "message",        "nbt-compound-tag", "nbt-tag",
+          "nbt-path",      "objective",      "objective-criteria", "operation",
+          "particle",      "angle",          "rotation",       "scoreboard-slot",
+          "score-holder",  "swizzle",        "team",           "item-slot",
+          "resource-location", "mob-effect", "function",       "entity-anchor",
+          "int-range",     "float-range",    "dimension",      "gamemode",
+          "difficulty",    "time",           "resource",       "resource-or-tag",
+          "resource-or-tag-key", "resource-key", "template-mirror", "template-rotation",
+          "uuid",
+      };
+      const std::uint32_t argument_case = arguments[2];
+      if (argument_case >= std::size(kArgumentTypes))
+        trap("command-node.argument received an unknown argument case " +
+             std::to_string(argument_case));
+      CommandNodeValue node;
+      node.name = name;
+      node.is_argument = true;
+      node.argument.type = kArgumentTypes[argument_case];
+      auto present = [](std::uint32_t discriminant) {
+        if (discriminant > 1)
+          trap("command-node.argument received an invalid option discriminant");
+        return discriminant != 0;
+      };
+      auto f32_at = [](std::uint64_t bits) {
+        const std::uint32_t low = static_cast<std::uint32_t>(bits);
+        float value = 0.0f;
+        std::memcpy(&value, &low, sizeof(value));
+        return value;
+      };
+      auto f64_at = [](std::uint64_t bits) {
+        double value = 0.0;
+        std::memcpy(&value, &bits, sizeof(value));
+        return value;
+      };
+      switch (argument_case) {
+      case 1: // float(tuple<option<f32>, option<f32>>)
+        if (present(arguments[3]))
+          node.argument.min_float = f32_at(argument_bits[4]);
+        if (present(arguments[5]))
+          node.argument.max_float = f32_at(argument_bits[6]);
+        break;
+      case 2: // double(tuple<option<f64>, option<f64>>)
+        if (present(arguments[3]))
+          node.argument.min_double = f64_at(argument_bits[4]);
+        if (present(arguments[5]))
+          node.argument.max_double = f64_at(argument_bits[6]);
+        break;
+      case 3: // integer(tuple<option<s32>, option<s32>>)
+        if (present(arguments[3]))
+          node.argument.min_integer = static_cast<std::int32_t>(argument_bits[4]);
+        if (present(arguments[5]))
+          node.argument.max_integer = static_cast<std::int32_t>(argument_bits[6]);
+        break;
+      case 4: // long(tuple<option<s64>, option<s64>>)
+        if (present(arguments[3]))
+          node.argument.min_long = static_cast<std::int64_t>(argument_bits[4]);
+        if (present(arguments[5]))
+          node.argument.max_long = static_cast<std::int64_t>(argument_bits[6]);
+        break;
+      case 5: // string(string-type)
+        if (arguments[3] > 2)
+          trap("command-node.argument received an unknown string-type");
+        node.argument.string_type = static_cast<std::int32_t>(arguments[3]);
+        break;
+      case 32: // score-holder(bool)
+        if (arguments[3] > 1)
+          trap("command-node.argument received an invalid score-holder flag");
+        node.argument.score_holder_multiple = arguments[3] != 0;
+        break;
+      case 45: // time(option<s32>)
+        if (present(arguments[3]))
+          node.argument.time_min = static_cast<std::int32_t>(argument_bits[4]);
+        break;
+      case 46: // resource(string)
+      case 47: // resource-or-tag(string)
+      case 48: // resource-or-tag-key(string)
+      case 49: // resource-key(string)
+        if ((argument_bits[4] >> 32) != 0)
+          trap("command-node.argument received an overlong resource string");
+        node.argument.resource =
+            host_string(arguments[3], static_cast<std::uint32_t>(argument_bits[4]));
+        break;
+      default:
+        break;
+      }
+      const std::uint32_t handle = new_command_node(std::move(node));
+      record_host_call("command_node_argument", argument_case);
+      if (argument_case == 1) {
+        if (command_node_at(handle, "command-node.argument").argument.min_float)
+          record_host_call("command_node_argument_min",
+                           *command_node_at(handle, "command-node.argument").argument.min_float);
+        if (command_node_at(handle, "command-node.argument").argument.max_float)
+          record_host_call("command_node_argument_max",
+                           *command_node_at(handle, "command-node.argument").argument.max_float);
+      } else if (argument_case == 2) {
+        if (command_node_at(handle, "command-node.argument").argument.min_double)
+          record_host_call("command_node_argument_min",
+                           *command_node_at(handle, "command-node.argument").argument.min_double);
+        if (command_node_at(handle, "command-node.argument").argument.max_double)
+          record_host_call("command_node_argument_max",
+                           *command_node_at(handle, "command-node.argument").argument.max_double);
+      } else if (argument_case == 3) {
+        if (command_node_at(handle, "command-node.argument").argument.min_integer)
+          record_host_call("command_node_argument_min",
+                           *command_node_at(handle, "command-node.argument").argument.min_integer);
+        if (command_node_at(handle, "command-node.argument").argument.max_integer)
+          record_host_call("command_node_argument_max",
+                           *command_node_at(handle, "command-node.argument").argument.max_integer);
+      } else if (argument_case == 4) {
+        if (command_node_at(handle, "command-node.argument").argument.min_long)
+          record_host_call("command_node_argument_min",
+                           *command_node_at(handle, "command-node.argument").argument.min_long);
+        if (command_node_at(handle, "command-node.argument").argument.max_long)
+          record_host_call("command_node_argument_max",
+                           *command_node_at(handle, "command-node.argument").argument.max_long);
+      } else if (argument_case == 5) {
+        record_host_call("command_node_argument_string", arguments[3]);
+      } else if (argument_case == 45 &&
+                 command_node_at(handle, "command-node.argument").argument.time_min) {
+        record_host_call("command_node_argument_min",
+                         *command_node_at(handle, "command-node.argument").argument.time_min);
+      }
+      push_i32(handle);
+      return;
+    }
     case HostId::PumpkinCommandNodeLiteral: {
       const std::string name = host_string(arguments[0], arguments[1]);
       if (name.empty())
@@ -4195,6 +4370,12 @@ private:
       registration.description = command.description;
       registration.permission = host_string(arguments[2], arguments[3]);
       registration.handler_id = command.handler_id;
+      std::vector<std::uint32_t> ancestry;
+      std::uint32_t node_count = 0;
+      registration.nodes.reserve(command.nodes.size());
+      for (const std::uint32_t handle : command.nodes)
+        registration.nodes.push_back(
+            command_node_registration(handle, &ancestry, &node_count, 0));
       host_.register_command(registration);
       record_host_call("register_command", static_cast<std::int64_t>(registration.name.size()));
       return;

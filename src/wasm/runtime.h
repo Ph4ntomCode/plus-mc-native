@@ -114,15 +114,53 @@ struct PermissionGrant {
   std::vector<PermissionChild> children;
 };
 
+// Pumpkin v0.2's `argument-type` payload, resolved from the canonical-ABI
+// joined form. `type` is the WIT case label (`integer`, `string`, ...). Numeric
+// cases keep their exact-width bounds: `float`/`double` use the `float`/`double`
+// fields, `integer`/`long` the integer fields and `time` its optional minimum.
+// A resource case keeps the registry string it was built with.
+struct CommandArgument {
+  std::string type;
+  std::optional<float> min_float;
+  std::optional<float> max_float;
+  std::optional<double> min_double;
+  std::optional<double> max_double;
+  std::optional<std::int32_t> min_integer;
+  std::optional<std::int32_t> max_integer;
+  std::optional<std::int64_t> min_long;
+  std::optional<std::int64_t> max_long;
+  std::optional<std::int32_t> string_type; // 0 single-word, 1 quotable, 2 greedy
+  bool score_holder_multiple = false;
+  std::optional<std::int32_t> time_min;
+  std::string resource;
+};
+
+// One resolved command-node tree a plugin attached to a command. The tree is
+// copied out of the resource handles at `context.register-command`, so the host
+// receives values that outlive the guest's handles.
+struct CommandNodeRegistration {
+  enum class Kind { Literal, Argument };
+  Kind kind = Kind::Literal;
+  std::string name;
+  CommandArgument argument;
+  bool executable = false;
+  std::optional<std::uint32_t> execute_handler_id;
+  std::optional<std::uint32_t> suggest_handler_id;
+  std::optional<std::uint32_t> require_handler_id;
+  std::vector<CommandNodeRegistration> children;
+};
+
 // A command resource resolved by `context.register-command`. `names` keeps the
 // primary name first and the aliases after it; `handler_id` is the id the
-// plugin set through `command.execute-with-handler-id`.
+// plugin set through `command.execute-with-handler-id`; `nodes` is the resolved
+// command-node tree, including argument payloads.
 struct CommandRegistration {
   std::string name;
   std::vector<std::string> aliases;
   std::string description;
   std::string permission;
   std::uint32_t handler_id = 0;
+  std::vector<CommandNodeRegistration> nodes;
 };
 
 // Pumpkin v0.2's `marketplace-metadata` record. A host that has not verified a

@@ -49,6 +49,7 @@ PLAY_KEEPALIVE = 0x2B
 PLAY_SYSTEM_CHAT = 0x77
 PLAY_MOVE_POS = 0x1D
 PLAY_CHAT = 0x08
+PLAY_CHAT_COMMAND = 0x06
 
 
 def varint(n: int) -> bytes:
@@ -351,6 +352,37 @@ def main() -> None:
                 reason, _ = rd_nbt_component(body)
                 raise AssertionError(f"T1 chat disconnected: {reason}")
         print(f"chat: {text!r}")
+
+        # Commands: 774 Chat Command (0x06) carries the command string first;
+        # the signature tail follows and is not verified by this server. The
+        # translated dispatcher serves /time and /weather for now, with every
+        # reply on the 774 system_chat channel.
+        def read_command_reply(context):
+            while True:
+                pid, body = read_packet(sock, threshold)
+                if pid == PLAY_SYSTEM_CHAT:
+                    return chat_text(body)
+                if pid == PLAY_DISCONNECT:
+                    reason, _ = rd_nbt_component(body)
+                    raise AssertionError(f"T1 {context} disconnected: {reason}")
+
+        command = "time query daytime"
+        send(sock, threshold, PLAY_CHAT_COMMAND,
+             varint(len(command)) + command.encode() + suffix)
+        text = read_command_reply("time command")
+        assert text.startswith("daytime is "), text
+        print(f"command: {text!r}")
+
+        for command, expected in [
+                ("weather clear 100", "Set the weather to clear"),
+                ("gamemode creative",
+                 "Only /time and /weather are available on a translated connection yet.")]:
+            send(sock, threshold, PLAY_CHAT_COMMAND,
+                 varint(len(command)) + command.encode() + suffix)
+            text = read_command_reply(f"command {command!r}")
+            assert text == expected, (command, text)
+            print(f"command: {text!r}")
+
         sock.close()
         sock = None
 
