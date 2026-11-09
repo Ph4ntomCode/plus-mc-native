@@ -1974,11 +1974,25 @@ bool apply_placement(const WgPlacement& m, Chunk& chunk, const char* placed_name
     break;
   }
   case WgPlacementKind::kRandomOffset: {
+    // `RandomOffsetPlacement` samples `xz_spread` for x, `y_spread` for y and
+    // `xz_spread` again for z -- three draws in that order. The row keeps only
+    // each provider's upper bound, and every Nether row is the symmetric
+    // zero-plateau `TrapezoidInt(0, 0, spread)`, whose sample is vanilla's
+    // special case `nextInt(spread + 1) - nextInt(spread + 1)`. The old code
+    // drew x and y as a uniform range and never offset z, so every fire and
+    // root cell sat an axis short of vanilla; the two draws are split so their
+    // order does not depend on the compiler.
+    const auto spread_offset = [&rng](int spread) {
+      if (spread <= 0)
+        return 0;
+      const int first = rng.next_int(spread + 1);
+      const int second = rng.next_int(spread + 1);
+      return first - second;
+    };
     Pos q = p;
-    if (m.i0 > 0)
-      q.x += rng.next_int(2 * m.i0 + 1) - m.i0;
-    if (m.i1 > 0)
-      q.y += rng.next_int(2 * m.i1 + 1) - m.i1;
+    q.x += spread_offset(m.i0);
+    q.y += spread_offset(m.i1);
+    q.z += spread_offset(m.i0);
     out.push_back(q);
     break;
   }
@@ -3264,25 +3278,66 @@ uint32_t place_nether_forest_vegetation(Chunk& chunk, const WgExtraConfig& cfg, 
     return 0;
   if (y < kMinY + 1 || y + 1 > kMinY + kHeight)
     return 0;
+  // The state provider is a weighted list in the crimson/warped variants and a
+  // simple state (no draw) for `nether_sprouts`. Vanilla resolves it after the
+  // three offsets and before the air test, so a rejected cell still spends its
+  // weighted pick -- that draw is why the early port drifted on every slot.
+  struct Plant {
+    const char* name;
+    int weight;
+  };
+  static constexpr Plant kCrimson[] = {{"minecraft:crimson_roots", 87},
+                                       {"minecraft:crimson_fungus", 11},
+                                       {"minecraft:warped_fungus", 1}};
+  static constexpr Plant kWarped[] = {{"minecraft:warped_roots", 85},
+                                      {"minecraft:crimson_roots", 1},
+                                      {"minecraft:warped_fungus", 13},
+                                      {"minecraft:crimson_fungus", 1}};
+  const Plant* options = nullptr;
+  uint32_t option_count = 0;
+  int option_total = 0;
+  if (cfg.a.name == std::string_view("minecraft:crimson_roots")) {
+    options = kCrimson;
+    option_count = 3;
+    option_total = 99;
+  } else if (cfg.a.name == std::string_view("minecraft:warped_roots")) {
+    options = kWarped;
+    option_count = 4;
+    option_total = 100;
+  }
   const int spread_w = extra_int(cfg, 0);
   const int spread_h = extra_int(cfg, 1);
   uint32_t placed = 0;
   for (int i = 0; i < spread_w * spread_w; ++i) {
     const int px = x + draw_difference(rng, spread_w, spread_w);
-    const int pz = z + draw_difference(rng, spread_w, spread_w);
     const int py = y + draw_difference(rng, spread_h, spread_h);
+    const int pz = z + draw_difference(rng, spread_w, spread_w);
+    std::string_view name = cfg.a.name;
+    if (options != nullptr) {
+      int roll = rng.next_int(option_total);
+      for (uint32_t k = 0; k < option_count; ++k) {
+        roll -= options[k].weight;
+        if (roll < 0) {
+          name = options[k].name;
+          break;
+        }
+      }
+    }
     if (!is_air_key(block_at(chunk, px, py, pz)) || py <= kMinY)
       continue;
-    if (!would_survive(chunk, cfg.a.name, px, py, pz))
+    if (!would_survive(chunk, name, px, py, pz))
       continue;
-    placed += try_set(chunk, px, py, pz, cfg.a.name, cfg.a.properties, false) ? 1u : 0u;
+    placed += try_set(chunk, px, py, pz, name,
+                      name == cfg.a.name ? cfg.a.properties : "", false)
+                  ? 1u
+                  : 0u;
   }
   return placed;
 }
 
 // `TwistingVinesFeature` and `WeepingVinesFeature` share the column writer.
 uint32_t place_vine_column(Chunk& chunk, WgRandom& rng, int x, int y, int z, int total_height,
-                           bool twisting) {
+                           bool twisting, int age_min, int age_max) {
   uint32_t placed = 0;
   int py = y;
   for (int h = 0; h <= total_height; ++h) {
@@ -3293,7 +3348,7 @@ uint32_t place_vine_column(Chunk& chunk, WgRandom& rng, int x, int y, int z, int
     if (last) {
       placed += try_set(chunk, x, py, z,
                         twisting ? "minecraft:twisting_vines" : "minecraft:weeping_vines",
-                        "age=" + std::to_string(between_inclusive(rng, 17, 25)), false)
+                        "age=" + std::to_string(between_inclusive(rng, age_min, age_max)), false)
                     ? 1u
                     : 0u;
       break;
@@ -3337,7 +3392,7 @@ uint32_t place_twisting_vines(Chunk& chunk, const WgExtraConfig& cfg, WgRandom& 
       height *= 2;
     if (rng.next_int(5) == 0)
       height = 1;
-    placed += place_vine_column(chunk, rng, px, py, pz, height, true);
+    placed += place_vine_column(chunk, rng, px, py, pz, height, true, 17, 25);
   }
   return placed;
 }
@@ -3382,7 +3437,7 @@ uint32_t place_weeping_vines(Chunk& chunk, WgRandom& rng, int x, int y, int z) {
       height *= 2;
     if (rng.next_int(5) == 0)
       height = 1;
-    placed += place_vine_column(chunk, rng, px, py, pz, height, false);
+    placed += place_vine_column(chunk, rng, px, py, pz, height, false, 23, 25);
   }
   return placed;
 }
@@ -4400,7 +4455,7 @@ uint32_t place_huge_fungus(Chunk& chunk, const WgExtraConfig& cfg, WgRandom& rng
     int goal = between_inclusive(rng, 1, 5);
     if (rng.next_int(7) == 0)
       goal *= 2;
-    return place_vine_column(chunk, rng, px, py - 1, pz, goal, false);
+    return place_vine_column(chunk, rng, px, py - 1, pz, goal, false, 23, 25);
   };
   for (int dy = hat_start; dy <= height; ++dy) {
     int radius = dy < height - rng.next_int(3) ? 2 : 1;
@@ -4424,7 +4479,7 @@ uint32_t place_huge_fungus(Chunk& chunk, const WgExtraConfig& cfg, WgRandom& rng
             placed += try_set(chunk, x + dx, y + dy, z + dz, cfg.b.name, cfg.b.properties, false)
                           ? 1u
                           : 0u;
-          } else if (rng.next_double() < 0.15) {
+          } else if (rng.next_float() < 0.15f) {
             placed += try_set(chunk, x + dx, y + dy, z + dz, cfg.b.name, cfg.b.properties, false)
                           ? 1u
                           : 0u;
