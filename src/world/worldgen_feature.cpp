@@ -394,6 +394,13 @@ bool would_survive(const Chunk& chunk, std::string_view state_name, int x, int y
     return below.name == "minecraft:crimson_nylium" || below.name == "minecraft:warped_nylium" ||
            below.name == "minecraft:soul_soil";
   }
+  // `BaseFireBlock.canSurvive`: a sturdy face below (any full block), which is
+  // the case the Nether fire patches meet — their predicate already put
+  // netherrack under the cell. `SoulFireBlock` narrows that to soul soil/sand.
+  if (state_name == "minecraft:soul_fire")
+    return below.name == "minecraft:soul_soil" || below.name == "minecraft:soul_sand";
+  if (state_name == "minecraft:fire")
+    return !is_replaceable_name(below.name);
   return name_in_list(kWgPlantSoil, below.name);
 }
 
