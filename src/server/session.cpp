@@ -22078,10 +22078,43 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
     g_legacy_peers.push_back(LegacyPeer{&io, threshold, name, client_protocol});
   }
 
+  // Real-client smoke hook (tests/real_client_smoke_test.py): open the two new
+  // translated menus a few seconds apart and close the last one. A real client
+  // that rejects either open_screen or container_set_content disconnects here,
+  // so the harness's stay-in-play check is the assertion. The first delay also
+  // lets the client finish its own terrain load.
+  int test_menu_stage = settings.test_t0_menus ? 1 : 0;
+  int64_t test_menu_at_ms = monotonic_ms() + 4000;
+
   for (;;) {
     auto frame = mc::protocol::read_frame(io, threshold);
     if (!frame)
       break;
+    if (test_menu_stage != 0) {
+      const int64_t now = monotonic_ms();
+      if (now >= test_menu_at_ms) {
+        const int bx = static_cast<int>(std::floor(settings.spawn_x));
+        const int by = static_cast<int>(std::floor(settings.spawn_y));
+        const int bz = static_cast<int>(std::floor(settings.spawn_z));
+        if (test_menu_stage == 1) {
+          if (!open_legacy_enchanting(bx, by, bz))
+            break;
+          log::info("t0 menu smoke: enchanting table opened");
+          test_menu_stage = 2;
+        } else if (test_menu_stage == 2) {
+          if (!open_legacy_anvil(bx, by, bz))
+            break;
+          log::info("t0 menu smoke: anvil opened");
+          test_menu_stage = 3;
+        } else {
+          if (!close_legacy_menu(true))
+            break;
+          log::info("t0 menu smoke: closed");
+          test_menu_stage = 0;
+        }
+        test_menu_at_ms = now + 2000;
+      }
+    }
     mc::net::Reader r(*frame);
     uint32_t id = 0;
     if (!r.varint(&id))

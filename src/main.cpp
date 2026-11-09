@@ -102,6 +102,9 @@ struct Config {
   // Join Game "is flat"; true matches the void/superflat worlds, false a
   // regular overworld (--no-flat-world when serving one).
   bool flat_world = true;
+  // Test hook for tests/real_client_smoke_test.py: force-open the translated
+  // enchanting-table and anvil menus after a T0 client enters play.
+  bool test_t0_menus = false;
   // --worldgen: build the overworld from this seed with the in-tree generator
   // (noise, biomes and surface rules) instead of serving a world directory or
   // the void column.
@@ -201,6 +204,8 @@ void print_usage() {
               "  --view-distance <n> Chunk radius streamed around a player (1..32, default 8)\n"
               "  --no-flat-world     Join Game reports a regular overworld (not flat); use\n"
               "                       when --world serves a normal overworld\n"
+              "  --test-t0-menus     Force-open the translated enchanting-table and\n"
+              "                       anvil menus for real-client smoke tests\n"
               "  --config-dir <dir>  Directory holding server.properties / eula.txt /\n"
               "                       whitelist.json / ops.json (default: cwd). CLI flags\n"
               "                       override server.properties values\n"
@@ -491,6 +496,8 @@ Config parse_args(int argc, char** argv, Config cfg) {
       cfg.gamemode = static_cast<int>(*v);
     } else if (a == "--no-flat-world") {
       cfg.flat_world = false;
+    } else if (a == "--test-t0-menus") {
+      cfg.test_t0_menus = true;
     } else if (a == "--config-dir") {
       cfg.config_dir = next("--config-dir");
     } else if (a == "--accept-eula") {
@@ -1175,6 +1182,7 @@ int main(int argc, char** argv) {
   settings.simulation_distance = cfg.simulation_distance;
   settings.gamemode = cfg.gamemode;
   settings.flat_world = cfg.flat_world;
+  settings.test_t0_menus = cfg.test_t0_menus;
   settings.online_mode = cfg.online_mode;
   settings.login_plugin_channels = cfg.login_plugin_channels;
   // Phase-5 item 7: proxy forwarding. Legacy forwarding is a switch; Velocity

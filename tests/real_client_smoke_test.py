@@ -14,6 +14,12 @@ is a failure. The client is pointed at ``--quickPlayMultiplayer`` and the test
 waits for the server's join line, then keeps both processes alive for a settle
 period so a packet the client rejects still fails the run.
 
+It also passes ``--test-t0-menus``: the server force-opens the translated
+enchanting-table and anvil screens after the client enters play, and the test
+requires the client to stay connected through both screens and the close. That
+is what proves a real client accepts the new menu packets, not just the
+synthetic wire client.
+
 Library lookup defaults to the repository's vanilla cache::
 
     data/vanilla/_cache/real-client/<version>/libraries
@@ -52,6 +58,11 @@ FAILURE_MARKERS = (
     "Client disconnected with reason",
     "Timed out while waiting for the client to load chunks",
     "Exception Connecting",
+)
+MENU_MARKERS = (
+    "t0 menu smoke: enchanting table opened",
+    "t0 menu smoke: anvil opened",
+    "t0 menu smoke: closed",
 )
 
 
@@ -146,6 +157,28 @@ def wait_for_join(server: subprocess.Popen, client: subprocess.Popen,
             break
     selector.close()
     return join_line, "".join(lines)
+
+
+def wait_for_markers(server: subprocess.Popen, client: subprocess.Popen,
+                     markers: tuple[str, ...], timeout: float) -> tuple[set[str], str]:
+    """Drain the server pipe until every forced-menu step has been logged."""
+    assert server.stdout is not None
+    selector = selectors.DefaultSelector()
+    selector.register(server.stdout, selectors.EVENT_READ)
+    lines: list[str] = []
+    seen: set[str] = set()
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline and len(seen) < len(markers):
+        if client.poll() is not None or server.poll() is not None:
+            break
+        for _ in selector.select(0.2):
+            line = server.stdout.readline()
+            if not line:
+                continue
+            lines.append(line)
+            seen.update(marker for marker in markers if marker in line)
+    selector.close()
+    return seen, "".join(lines)
 
 
 def listen(server: subprocess.Popen, timeout: float) -> tuple[int | None, str]:
@@ -284,7 +317,7 @@ def main(argv: list[str]) -> int:
     try:
         server = subprocess.Popen(
             [str(server_path), "--host", "127.0.0.1", "--port", "0",
-             "--offline-mode", "--worldgen", "42", "--view-distance", "2",
+             "--offline-mode", "--test-t0-menus", "--worldgen", "42", "--view-distance", "2",
              "--data", str(REPO / "data" / "vanilla")],
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
         port, server_log = listen(server, min(args.timeout, 30.0))
@@ -328,6 +361,14 @@ def main(argv: list[str]) -> int:
                             server_log=server_log,
                             client_log=read_log(game_dir / "logs" / "latest.log"))
 
+            menu_seen, menu_log = wait_for_markers(server, client, MENU_MARKERS, 45.0)
+            server_log += menu_log
+            missing = [marker for marker in MENU_MARKERS if marker not in menu_seen]
+            if missing:
+                return fail(f"client did not accept the forced menus (missing {missing})",
+                            server_log=server_log,
+                            client_log=read_log(game_dir / "logs" / "latest.log"))
+
             server_log += drain_server(server, client, args.settle)
 
             client_log = read_log(client_out)
@@ -346,7 +387,8 @@ def main(argv: list[str]) -> int:
             if "left the game" in server_log or "lost connection" in server_log:
                 return fail("server reported the real client leaving play",
                             server_log=server_log, client_log=combined_client)
-            print(f"real client {version} (protocol {protocol}) joined and stayed in play")
+            print(f"real client {version} (protocol {protocol}) joined, stayed in play, "
+                  "and accepted the enchanting-table and anvil menus")
             return 0
     finally:
         for process in (client, server):

@@ -87,6 +87,10 @@ struct SessionSettings {
   double spawn_x = 8.0;
   double spawn_y = 100.0;
   double spawn_z = 8.0;
+  // Real-client smoke hook: after a translated client enters play, force-open
+  // the enchanting-table and anvil screens so the opt-in harness can prove a
+  // real 26.1/26.2 client decodes them, not just the synthetic wire client.
+  bool test_t0_menus = false;
   // The single dimension this process serves. The generated Nether and End
   // modes set `minecraft:nether` / `minecraft:the_end`; a disk-backed world
   // remains the overworld.

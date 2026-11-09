@@ -177,9 +177,13 @@ play for a settle period. Supply the jar through `PLUSMC_CLIENT_JAR` or
 `--client-jar`; with no jar the test skips with CTest exit 77. A supplied jar
 that is unreadable, unsupported, missing libraries, or that disconnects during
 play fails the test. The harness uses the cached Mojang libraries/natives under
-`data/vanilla/_cache/real-client/<version>/` by default. It does not cover
-crafting/container clicks, player tracking, mob metadata, animations, or plugin
-events.
+`data/vanilla/_cache/real-client/<version>/` by default. It passes
+`--test-t0-menus` to the server, which force-opens the translated
+enchanting-table and anvil screens after the client enters play; the client
+must stay connected through both opens and the close, so the run proves the
+real client accepts those menu packets. It does not click slots, and does not
+cover crafting/container clicks, player tracking, mob metadata, animations, or
+plugin events.
 
 All four T0 releases have been exercised end to end with real clients:
 **26.1, 26.1.1 and 26.1.2 (protocol 775)** and **26.2 (protocol 776)**. Each
