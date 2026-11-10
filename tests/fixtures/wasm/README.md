@@ -27,8 +27,12 @@ It is the compiler-shaped component regression for the spaced lift indices
 from Rust, not assembled in Python. Its world uses the real `pumpkin:plugin@0.2.0`
 package, interface and member names for the backed members (`logging.log`,
 `server.get-player-count`, `server.get-all-players`, `server.get-players-in-world`, `server.get-world-by-name`, `server.get-player-by-name`,
-`server.broadcast`, `player.get-name`, `player.get-position`, `player.get-yaw`,
-`player.get-pitch`, `player.get-gamemode`, `player.get-health`, `context.register-event`,
+`server.broadcast`, `player.get-id`, `player.get-name`, `player.get-position`, `player.get-yaw`,
+`player.get-pitch`, `player.get-gamemode`, `player.get-health`,
+`player.get-max-health`, `player.get-food-level`, `player.get-saturation`,
+`player.get-exhaustion`, `player.get-absorption`, `player.get-experience-level`,
+`player.get-experience-progress`,
+`player.get-experience-points`, `player.get-camera-entity-id`, `context.register-event`,
 the `scheduler` delayed/repeating/cancel
 calls, `uuid` generate/parse/format, `i18n` translation loading/lookup and
 `item-stack` identity/count, durability, enchantment and lore operations,
@@ -45,7 +49,7 @@ world: the full WIT has 132 digit-suffixed identifiers that `wit-parser` rejects
 cargo-component 0.21.1 cannot compile async exports. The component imports WASI and
 resource methods, so it takes the explicit compiled-core path. Its source and rebuild
 command live in `pumpkin_plugin/`; SHA-256:
-`6c7f6807c70b1a74a2f355f9a20a7c778923b5039d1b4aa82e1a221194fac2d9`.
+`312c9656007e9580d7dad323bd0489e2028a8b6fe4bb16fa9ef83224bd0027be`.
 
 Rebuild commands (Rust 1.97.1 and wasm-tools 1.263.0):
 

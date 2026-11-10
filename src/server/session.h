@@ -205,6 +205,7 @@ int online_player_count();
 // needs: the live session keeps mutating the entry, and a copy cannot dangle.
 struct PlayerSnapshot {
   std::string name;
+  uint8_t uuid[16]{};
   double x = 0;
   double y = 0;
   double z = 0;
@@ -212,6 +213,14 @@ struct PlayerSnapshot {
   float pitch = 0;
   uint8_t gamemode = 0;
   float health = 20.0f;
+  float absorption = 0.0f;
+  float max_health = 20.0f;
+  uint8_t food_level = 20;
+  float saturation = 5.0f;
+  float exhaustion = 0.0f;
+  int32_t experience_level = 0;
+  float experience_progress = 0.0f;
+  int32_t experience_points = 0;
   int32_t entity_id = 0;
   // The observed stance delta in blocks per tick (see `pmc_player`), copied
   // under the same registry lock as the position it was measured from.

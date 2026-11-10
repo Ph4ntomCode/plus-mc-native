@@ -3,13 +3,16 @@
 
 Every fixture is a spec-shaped component assembled in Python: component types,
 instance imports, member aliases, `canon lower`, a nested core module, a core
-instantiation, core-export aliases and `canon lift`. The linker must bind the one hundred and twelve tracked Pumpkin v0.2 members the host can actually carry
+instantiation, core-export aliases and `canon lift`. The linker must bind the one hundred and thirty tracked Pumpkin v0.2 members the host can actually carry
 (`server.get-player-count`, `server.get-player-by-name`, `server.broadcast`,
 `world.get-time-of-day`, `world.is-raining`, `world.is-thundering`,
 `logging.log`, `logging.log-tracing`, `world.get-block-state-id`,
-`world.get-block`, `world.set-block`, `player.get-name`, `player.get-position`,
+`world.get-block`, `world.set-block`, `player.get-id`, `player.get-name`, `player.get-position`,
 `player.get-yaw`, `player.get-pitch`, `player.get-gamemode`, `player.get-health`,
-`player.chat`, `player.send-system-message`,
+`player.get-max-health`, `player.get-food-level`, `player.get-saturation`,
+`player.get-exhaustion`, `player.get-absorption`, `player.get-experience-level`,
+`player.get-experience-progress`,
+`player.get-experience-points`, `player.get-camera-entity-id`, `player.chat`, `player.send-system-message`,
 and the `text-component` builders through hover text), run the module against those
 bindings,
 and refuse the wider shapes by name. Check 17 pins a direct `plusmc:host` import
@@ -3466,7 +3469,7 @@ def main():
             / "pumpkin_plugin.wasm"
         )
         fixture_sha = hashlib.sha256(pumpkin_plugin.read_bytes()).hexdigest()
-        if fixture_sha != "6c7f6807c70b1a74a2f355f9a20a7c778923b5039d1b4aa82e1a221194fac2d9":
+        if fixture_sha != "312c9656007e9580d7dad323bd0489e2028a8b6fe4bb16fa9ef83224bd0027be":
             raise AssertionError(f"compiled Pumpkin fixture changed: {fixture_sha}")
         report = json.loads(run(cli, ["run", pumpkin_plugin, "--json"]).stdout)
         if report["status"] != "completed":
@@ -3722,6 +3725,8 @@ def main():
             raise AssertionError(
                 f"server.get-players-in-world was not logged: {report['log']}"
             )
+        if "log: player id=00112233-4455-6677-8899-aabbccddeeff" not in report["log"]:
+            raise AssertionError(f"player.get-id was not logged: {report['log']}")
         if "log: player name=Buffy" not in report["log"]:
             raise AssertionError(f"player.get-name was not logged: {report['log']}")
         if "log: player geometry=12,64,-3,90,-15" not in report["log"]:
@@ -3730,15 +3735,31 @@ def main():
             raise AssertionError(f"player gamemode was not logged: {report['log']}")
         if "log: player health=20" not in report["log"]:
             raise AssertionError(f"player health was not logged: {report['log']}")
+        if "log: player vitals max=20 food=18 saturation=4 exhaustion=1" not in report["log"]:
+            raise AssertionError(f"player vitals were not logged: {report['log']}")
+        if "log: player absorption=2" not in report["log"]:
+            raise AssertionError(f"player absorption was not logged: {report['log']}")
+        if "log: player experience level=30 progress=1 points=1234" not in report["log"]:
+            raise AssertionError(f"player experience was not logged: {report['log']}")
+        if "log: player camera-entity=42" not in report["log"]:
+            raise AssertionError(f"player camera entity was not logged: {report['log']}")
         if "player_get_name=5" not in report["host_calls"]:
             raise AssertionError(
                 f"player.get-name did not reach the host: {report['host_calls']}"
             )
         for call in ("broadcast=1", "server_player_by_name=5", "player_chat=20",
-                     "player_get_position_x=12", "player_get_position_y=64",
+                     "player_get_id=1", "player_get_position_x=12",
+                     "player_get_position_y=64",
                      "player_get_position_z=-3", "player_get_yaw=90",
                      "player_get_pitch=-15", "player_get_gamemode=0",
-                     "player_get_health=20", "server_player_count_in_world=1",
+                     "player_get_health=20", "player_get_max_health=20",
+                     "player_get_food_level=18", "player_get_saturation=4",
+                     "player_get_exhaustion=1", "player_get_absorption=2",
+                     "player_get_experience_level=30",
+                     "player_get_experience_progress=1",
+                     "player_get_experience_points=1234",
+                     "player_get_camera_entity_id=42",
+                     "server_player_count_in_world=1",
                      "server_all_players=1", "server_players_in_world=1",
                      "text_text=23", "text_add_text=10", "text_color_named=6",
                      "text_bold=1", "text_italic=1", "text_underlined=1",

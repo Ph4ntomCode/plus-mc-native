@@ -267,6 +267,14 @@ struct Player {
   // the number a fresh session's own client holds, so the two agree from the
   // first packet.
   float absorption = 0.0f;
+  // The player's live vitals, mirrored from the session's survival state for
+  // the Pumpkin player reads. Health and absorption above are the wire copies;
+  // these four have no separate synched-data word (set_health carries them),
+  // so the survival tick publishes them directly.
+  float max_health = mc::world::kDefaultMaxHealth;
+  uint8_t food_level = static_cast<uint8_t>(mc::world::kDefaultFoodLevel);
+  float saturation = mc::world::kDefaultSaturation;
+  float exhaustion = 0.0f;
   // ---- equipment (the join burst's other half) ----
   // The six slots `ServerEntity.sendPairingData` sends a new tracker as Set
   // Equipment, in `EquipmentSlot.VALUES` order — the hands, then the four
@@ -14997,6 +15005,27 @@ void publish_player_absorption(PlayState& st) {
   }
 }
 
+// The player's vitals as the plugin surface reads them. `health` and
+// `absorption` already have wire mirrors above; these four are copied from the
+// session's survival state on every tick, under the same registry lock, so a
+// plugin never reads a stale food or saturation value. `max_health` is the
+// attribute-adjusted ceiling the tick used, not a base constant.
+void publish_player_vitals(PlayState& st, float max_health) {
+  const int32_t eid = current_entity_id(st);
+  if (eid < 0)
+    return;
+  std::lock_guard<std::mutex> lock(g_players_mutex);
+  for (Player& p : g_players) {
+    if (p.entity_id != eid)
+      continue;
+    p.max_health = max_health;
+    p.food_level = static_cast<uint8_t>(std::clamp(st.survival.food, 0, 20));
+    p.saturation = st.survival.saturation;
+    p.exhaustion = st.survival.exhaustion;
+    return;
+  }
+}
+
 // The effect-particle list (`LivingEntity.DATA_EFFECT_PARTICLES`, synched-data
 // index 10) as every client sees it, this player's own included
 // (`updateSynchronizedMobEffectParticles`). The list is written through
@@ -17072,6 +17101,7 @@ void step_survival(PlayState& st) {
     close_open_window(st, true);
   }
   const mc::world::SurvivalContext ctx = survival_context(st);
+  float max_health = ctx.max_health;
   if (mc::world::tick_air(st.survival, ctx, 0.0))
     damage_player(st, source_of_type("drown"), 2.0f, kEntityEventDrownParticles);
   // Entity.baseTick's fire block, then `applyEffectsFromBlocks`'s pass over the
@@ -17142,6 +17172,7 @@ void step_survival(PlayState& st) {
     // to the dropped MAX_HEALTH, absorption to the dropped MAX_ABSORPTION.
     if (!outcome.added.empty() || !outcome.removed.empty()) {
       const mc::world::SurvivalContext after = survival_context(st);
+      max_health = after.max_health;
       if (st.survival.health > after.max_health)
         st.survival.health = after.max_health;
       st.survival.absorption = std::min(st.survival.absorption, after.max_absorption);
@@ -17150,6 +17181,7 @@ void step_survival(PlayState& st) {
   if (mc::world::tick_food(st.survival, ctx).starve_due)
     damage_player(st, source_of_type("starve"), 1.0f);
   maybe_send_health(st);
+  publish_player_vitals(st, max_health);
   // ServerPlayer.doTick's tail: the six by-value criteria are compared and
   // written after everything the tick moved — the food tick above, the damage
   // the drains at the top of this tick dealt, and the effect tick in between —
@@ -24200,6 +24232,7 @@ bool lookup_player_snapshot(const std::string& name, PlayerSnapshot* out) {
     if (candidate != lower)
       continue;
     out->name = pl.name;
+    std::memcpy(out->uuid, pl.uuid, sizeof(out->uuid));
     out->x = pl.x;
     out->y = pl.y;
     out->z = pl.z;
@@ -24207,6 +24240,14 @@ bool lookup_player_snapshot(const std::string& name, PlayerSnapshot* out) {
     out->pitch = pl.pitch;
     out->gamemode = pl.gamemode;
     out->health = pl.health;
+    out->absorption = pl.absorption;
+    out->max_health = pl.max_health;
+    out->food_level = pl.food_level;
+    out->saturation = pl.saturation;
+    out->exhaustion = pl.exhaustion;
+    out->experience_level = pl.xp_level;
+    out->experience_progress = pl.xp_progress;
+    out->experience_points = pl.xp_total;
     out->entity_id = pl.entity_id;
     out->vx = pl.vx;
     out->vy = pl.vy;

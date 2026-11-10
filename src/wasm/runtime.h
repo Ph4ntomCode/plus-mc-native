@@ -98,6 +98,23 @@ struct PlayerPose {
   float pitch = 0.0f;
 };
 
+// The live vitals of one player, read under the registry lock. `max_health`
+// includes the player's active attribute modifiers; the other three are the
+// same numbers the server's own set_health packet carries.
+struct PlayerVitals {
+  float max_health = 20.0f;
+  std::uint8_t food_level = 20;
+  float saturation = 5.0f;
+  float exhaustion = 0.0f;
+};
+
+// The live experience values of one player, read under the registry lock.
+struct PlayerExperience {
+  std::int32_t level = 0;
+  float progress = 0.0f;
+  std::int32_t points = 0;
+};
+
 // Pumpkin v0.2's `permission` record. `default_case` is the
 // `permission-default` variant (0 = deny, 1 = allow, 2 = op); `default_level`
 // is the `permission-level` carried by `op`.
@@ -231,6 +248,36 @@ public:
   // Pumpkin's `player.get-health`. False means the player is no longer in the
   // live registry, so the handle is stale rather than reporting a default.
   virtual bool player_health(std::string_view /*name*/, float* /*out*/) {
+    return false;
+  }
+  // Pumpkin's `player.get-absorption`. False means the player is no longer in
+  // the live registry, so the handle is stale rather than reporting a default.
+  virtual bool player_absorption(std::string_view /*name*/, float* /*out*/) {
+    return false;
+  }
+  // Pumpkin's `player.get-max-health`, `get-food-level`, `get-saturation` and
+  // `get-exhaustion`. False means the player is no longer in the live registry,
+  // so the handle is stale rather than reporting default vitals.
+  virtual bool player_vitals(std::string_view /*name*/, PlayerVitals* /*out*/) {
+    return false;
+  }
+  // Pumpkin's `player.get-experience-level`, `get-experience-progress` and
+  // `get-experience-points`. False means the player is no longer in the live
+  // registry, so the handle is stale rather than reporting default XP.
+  virtual bool player_experience(std::string_view /*name*/, PlayerExperience* /*out*/) {
+    return false;
+  }
+  // Pumpkin's `player.get-id`. The two halves are returned in canonical UUID
+  // order (the same layout `uuid.generate` and `uuid.to-string` use). False
+  // means the player is no longer in the live registry.
+  virtual bool player_uuid(std::string_view /*name*/, std::uint64_t* /*high*/,
+                           std::uint64_t* /*low*/) {
+    return false;
+  }
+  // Pumpkin's `player.get-camera-entity-id`. +MC never overrides a player's
+  // camera, so the live snapshot's entity id is the camera target. False means
+  // the handle is stale rather than reporting a fabricated entity.
+  virtual bool player_camera_entity_id(std::string_view /*name*/, std::int32_t* /*out*/) {
     return false;
   }
   // Pumpkin's `player.send-system-message(text, overlay)`. `overlay` asks for

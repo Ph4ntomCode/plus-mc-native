@@ -251,6 +251,10 @@ def main():
         ), text
         assert "pumpkin:plugin/player@0.2.0  instance  pinned" in text, text
         assert (
+            "backed: [method]player.get-id  func() -> uuid -> "
+            "plusmc:host/player_get_id" in text
+        ), text
+        assert (
             "backed: [method]player.get-position  func() -> position -> "
             "plusmc:host/player_get_position" in text
         ), text
@@ -269,6 +273,42 @@ def main():
         assert (
             "backed: [method]player.get-health  func() -> f32 -> "
             "plusmc:host/player_get_health" in text
+        ), text
+        assert (
+            "backed: [method]player.get-max-health  func() -> f32 -> "
+            "plusmc:host/player_get_max_health" in text
+        ), text
+        assert (
+            "backed: [method]player.get-food-level  func() -> u8 -> "
+            "plusmc:host/player_get_food_level" in text
+        ), text
+        assert (
+            "backed: [method]player.get-saturation  func() -> f32 -> "
+            "plusmc:host/player_get_saturation" in text
+        ), text
+        assert (
+            "backed: [method]player.get-exhaustion  func() -> f32 -> "
+            "plusmc:host/player_get_exhaustion" in text
+        ), text
+        assert (
+            "backed: [method]player.get-absorption  func() -> f32 -> "
+            "plusmc:host/player_get_absorption" in text
+        ), text
+        assert (
+            "backed: [method]player.get-experience-level  func() -> s32 -> "
+            "plusmc:host/player_get_experience_level" in text
+        ), text
+        assert (
+            "backed: [method]player.get-experience-progress  func() -> f32 -> "
+            "plusmc:host/player_get_experience_progress" in text
+        ), text
+        assert (
+            "backed: [method]player.get-experience-points  func() -> s32 -> "
+            "plusmc:host/player_get_experience_points" in text
+        ), text
+        assert (
+            "backed: [method]player.get-camera-entity-id  func() -> u32 -> "
+            "plusmc:host/player_get_camera_entity_id" in text
         ), text
         assert (
             "backed: [method]player.chat  async func(message: string) -> "
@@ -382,6 +422,7 @@ def main():
         assert scheduler_import["unbacked"] == [], report
         player_import = report["imports"][4]
         assert player_import["backed"] == [
+            "[method]player.get-id  func() -> uuid -> plusmc:host/player_get_id",
             "[method]player.get-name  func() -> string -> "
             "plusmc:host/player_get_name",
             "[method]player.get-position  func() -> position -> "
@@ -392,6 +433,24 @@ def main():
             "plusmc:host/player_get_gamemode",
             "[method]player.get-health  func() -> f32 -> "
             "plusmc:host/player_get_health",
+            "[method]player.get-max-health  func() -> f32 -> "
+            "plusmc:host/player_get_max_health",
+            "[method]player.get-food-level  func() -> u8 -> "
+            "plusmc:host/player_get_food_level",
+            "[method]player.get-saturation  func() -> f32 -> "
+            "plusmc:host/player_get_saturation",
+            "[method]player.get-exhaustion  func() -> f32 -> "
+            "plusmc:host/player_get_exhaustion",
+            "[method]player.get-absorption  func() -> f32 -> "
+            "plusmc:host/player_get_absorption",
+            "[method]player.get-experience-level  func() -> s32 -> "
+            "plusmc:host/player_get_experience_level",
+            "[method]player.get-experience-progress  func() -> f32 -> "
+            "plusmc:host/player_get_experience_progress",
+            "[method]player.get-experience-points  func() -> s32 -> "
+            "plusmc:host/player_get_experience_points",
+            "[method]player.get-camera-entity-id  func() -> u32 -> "
+            "plusmc:host/player_get_camera_entity_id",
             "[method]player.send-system-message  func(text: text-component, "
             "overlay: bool) -> plusmc:host/player_send_system_message",
             "[method]player.chat  async func(message: string) -> "

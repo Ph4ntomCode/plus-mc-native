@@ -2457,6 +2457,8 @@ std::string compiled_core_host(const CoreImportInfo& import) {
       return "pumpkin_server_broadcast";
   }
   if (module == "pumpkin:plugin/player") {
+    if (import.name == "[method]player.get-id" && signature == "(i32,i32)->()")
+      return "player_get_id";
     if (import.name == "[method]player.get-name" && signature == "(i32,i32)->()")
       return "player_get_name";
     if (import.name == "[method]player.get-position" && signature == "(i32,i32)->()")
@@ -2469,6 +2471,24 @@ std::string compiled_core_host(const CoreImportInfo& import) {
       return "player_get_gamemode";
     if (import.name == "[method]player.get-health" && signature == "(i32)->(f32)")
       return "player_get_health";
+    if (import.name == "[method]player.get-max-health" && signature == "(i32)->(f32)")
+      return "player_get_max_health";
+    if (import.name == "[method]player.get-food-level" && signature == "(i32)->(i32)")
+      return "player_get_food_level";
+    if (import.name == "[method]player.get-saturation" && signature == "(i32)->(f32)")
+      return "player_get_saturation";
+    if (import.name == "[method]player.get-exhaustion" && signature == "(i32)->(f32)")
+      return "player_get_exhaustion";
+    if (import.name == "[method]player.get-absorption" && signature == "(i32)->(f32)")
+      return "player_get_absorption";
+    if (import.name == "[method]player.get-experience-level" && signature == "(i32)->(i32)")
+      return "player_get_experience_level";
+    if (import.name == "[method]player.get-experience-progress" && signature == "(i32)->(f32)")
+      return "player_get_experience_progress";
+    if (import.name == "[method]player.get-experience-points" && signature == "(i32)->(i32)")
+      return "player_get_experience_points";
+    if (import.name == "[method]player.get-camera-entity-id" && signature == "(i32)->(i32)")
+      return "player_get_camera_entity_id";
     if ((import.name == "[method]player.chat" || import.name == "[async method]player.chat") &&
         signature == "(i32,i32,i32)->()")
       return "pumpkin_player_chat";
@@ -3045,6 +3065,9 @@ bool pumpkin_binding(const std::string& interface_name, const std::string& membe
   } else if (adapter == "server_motd") {
     // Server handle and the guest's two-word string return area.
     expected = "(i32,i32)->()";
+  } else if (adapter == "player_get_id") {
+    // Self handle and the guest's 16-byte uuid return area.
+    expected = "(i32,i32)->()";
   } else if (adapter == "player_get_name") {
     // Self handle and the guest's two-word string return area.
     expected = "(i32,i32)->()";
@@ -3054,12 +3077,22 @@ bool pumpkin_binding(const std::string& interface_name, const std::string& membe
   } else if (adapter == "player_get_yaw" || adapter == "player_get_pitch") {
     // Self handle in, f32 orientation out.
     expected = "(i32)->(f32)";
-  } else if (adapter == "player_get_gamemode") {
-    // Self handle in, enum discriminant out.
+  } else if (adapter == "player_get_gamemode" || adapter == "player_get_experience_level" ||
+             adapter == "player_get_experience_points") {
+    // Self handle in, enum or experience value out.
     expected = "(i32)->(i32)";
-  } else if (adapter == "player_get_health") {
-    // Self handle in, f32 health out.
+  } else if (adapter == "player_get_health" || adapter == "player_get_max_health" ||
+             adapter == "player_get_saturation" || adapter == "player_get_exhaustion" ||
+             adapter == "player_get_absorption" ||
+             adapter == "player_get_experience_progress") {
+    // Self handle in, f32 health, vitals or experience progress out.
     expected = "(i32)->(f32)";
+  } else if (adapter == "player_get_food_level") {
+    // Self handle in, food level (u8 flattened to i32) out.
+    expected = "(i32)->(i32)";
+  } else if (adapter == "player_get_camera_entity_id") {
+    // Self handle in, u32 entity id out.
+    expected = "(i32)->(i32)";
   } else if (adapter == "i18n_translate") {
     // key (ptr, len), locale enum, and the guest's string return area.
     expected = "(i32,i32,i32,i32)->()";

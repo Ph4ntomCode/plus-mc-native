@@ -87,6 +87,8 @@ fn report(ctx: bindings::Context, phase: &str) {
     }
     bindings::pumpkin::plugin::server::Server::broadcast(&server, "compiled broadcast");
     if let Some(player) = server.get_player_by_name("Buffy") {
+        let player_id = uuid::to_string(player.get_id());
+        logging::log(Level::Info, &format!("player id={player_id}"));
         let player_name = player.get_name();
         logging::log(Level::Info, &format!("player name={player_name}"));
         let (x, y, z) = player.get_position();
@@ -100,6 +102,35 @@ fn report(ctx: bindings::Context, phase: &str) {
         logging::log(Level::Info, &format!("player gamemode={gamemode}"));
         let health = player.get_health();
         logging::log(Level::Info, &format!("player health={health}"));
+        let max_health = player.get_max_health();
+        let food_level = player.get_food_level();
+        let saturation = player.get_saturation();
+        let exhaustion = player.get_exhaustion();
+        logging::log(
+            Level::Info,
+            &format!(
+                "player vitals max={max_health} food={food_level} saturation={saturation} exhaustion={exhaustion}"
+            ),
+        );
+        let absorption = player.get_absorption();
+        logging::log(
+            Level::Info,
+            &format!("player absorption={absorption}"),
+        );
+        let experience_level = player.get_experience_level();
+        let experience_progress = player.get_experience_progress();
+        let experience_points = player.get_experience_points();
+        logging::log(
+            Level::Info,
+            &format!(
+                "player experience level={experience_level} progress={experience_progress} points={experience_points}"
+            ),
+        );
+        let camera_entity_id = player.get_camera_entity_id();
+        logging::log(
+            Level::Info,
+            &format!("player camera-entity={camera_entity_id}"),
+        );
         let message = TextComponent::text("compiled system message");
         message.add_text(" for Buffy");
         message.color_named(NamedColor::Gold);

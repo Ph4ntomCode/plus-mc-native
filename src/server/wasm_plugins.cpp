@@ -333,6 +333,69 @@ public:
     return true;
   }
 
+  bool player_absorption(std::string_view name, float* out) override {
+    if (out == nullptr)
+      return false;
+    PlayerSnapshot snapshot;
+    if (!lookup_player_snapshot(std::string(name), &snapshot))
+      return false;
+    *out = snapshot.absorption;
+    return true;
+  }
+
+  bool player_vitals(std::string_view name, mc::wasm::PlayerVitals* out) override {
+    if (out == nullptr)
+      return false;
+    PlayerSnapshot snapshot;
+    if (!lookup_player_snapshot(std::string(name), &snapshot))
+      return false;
+    out->max_health = snapshot.max_health;
+    out->food_level = snapshot.food_level;
+    out->saturation = snapshot.saturation;
+    out->exhaustion = snapshot.exhaustion;
+    return true;
+  }
+
+  bool player_experience(std::string_view name, mc::wasm::PlayerExperience* out) override {
+    if (out == nullptr)
+      return false;
+    PlayerSnapshot snapshot;
+    if (!lookup_player_snapshot(std::string(name), &snapshot))
+      return false;
+    out->level = snapshot.experience_level;
+    out->progress = snapshot.experience_progress;
+    out->points = snapshot.experience_points;
+    return true;
+  }
+
+  bool player_uuid(std::string_view name, std::uint64_t* high,
+                   std::uint64_t* low) override {
+    if (high == nullptr || low == nullptr)
+      return false;
+    PlayerSnapshot snapshot;
+    if (!lookup_player_snapshot(std::string(name), &snapshot))
+      return false;
+    std::uint64_t high_bits = 0;
+    std::uint64_t low_bits = 0;
+    for (int i = 0; i < 8; ++i) {
+      high_bits = (high_bits << 8) | snapshot.uuid[i];
+      low_bits = (low_bits << 8) | snapshot.uuid[i + 8];
+    }
+    *high = high_bits;
+    *low = low_bits;
+    return true;
+  }
+
+  bool player_camera_entity_id(std::string_view name, std::int32_t* out) override {
+    if (out == nullptr)
+      return false;
+    PlayerSnapshot snapshot;
+    if (!lookup_player_snapshot(std::string(name), &snapshot))
+      return false;
+    *out = snapshot.entity_id;
+    return true;
+  }
+
   std::int32_t player_count() override {
     return online_player_count();
   }

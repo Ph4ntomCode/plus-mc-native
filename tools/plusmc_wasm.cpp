@@ -77,6 +77,8 @@ public:
       return false;
     // The CLI has no live world. These values are a deterministic host-player
     // pose for exercising the geometry lowering, not a fabricated server read.
+    // The camera entity id follows the same rule: it is the host-player's own
+    // entity id, never a guest-supplied handle.
     *out = mc::wasm::PlayerPose{12.0, 64.0, -3.0, 90.0f, -15.0f};
     return true;
   }
@@ -93,6 +95,49 @@ public:
     if (host_player_.empty() || player != host_player_ || out == nullptr)
       return false;
     *out = 20.0f;
+    return true;
+  }
+
+  bool player_absorption(std::string_view player, float* out) override {
+    if (host_player_.empty() || player != host_player_ || out == nullptr)
+      return false;
+    // A deterministic two absorption hearts for the host-player adapter run.
+    *out = 2.0f;
+    return true;
+  }
+
+  bool player_vitals(std::string_view player, mc::wasm::PlayerVitals* out) override {
+    if (host_player_.empty() || player != host_player_ || out == nullptr)
+      return false;
+    // Deterministic host-player vitals for the adapter's scalar reads.
+    *out = mc::wasm::PlayerVitals{20.0f, 18, 4.0f, 1.0f};
+    return true;
+  }
+
+  bool player_experience(std::string_view player, mc::wasm::PlayerExperience* out) override {
+    if (host_player_.empty() || player != host_player_ || out == nullptr)
+      return false;
+    // Deterministic host-player experience for the adapter's scalar reads.
+    *out = mc::wasm::PlayerExperience{30, 1.0f, 1234};
+    return true;
+  }
+
+  bool player_uuid(std::string_view player, std::uint64_t* high,
+                   std::uint64_t* low) override {
+    if (host_player_.empty() || player != host_player_ || high == nullptr || low == nullptr)
+      return false;
+    // Deterministic host-player UUID for the adapter's UUID record path.
+    *high = 0x0011223344556677ULL;
+    *low = 0x8899aabbccddeeffULL;
+    return true;
+  }
+
+  bool player_camera_entity_id(std::string_view player, std::int32_t* out) override {
+    if (host_player_.empty() || player != host_player_ || out == nullptr)
+      return false;
+    // +MC never overrides the camera, so the CLI host-player's camera is its
+    // deterministic entity id.
+    *out = 42;
     return true;
   }
 

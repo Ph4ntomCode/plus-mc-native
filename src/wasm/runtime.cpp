@@ -59,6 +59,9 @@ constexpr std::size_t kMaxTypes = 100000;
 constexpr std::size_t kMaxFunctions = 100000;
 constexpr std::size_t kMaxLocals = 100000;
 constexpr std::size_t kMaxReportedLines = 200;
+// The full-surface fixture emits more than 200 host calls; keep its final
+// overlay flag in the JSON report while still bounding the list.
+constexpr std::size_t kMaxReportedHostCalls = 256;
 // A table is an index space the plugin can grow; keep it in the same order of
 // magnitude as the linear-memory budget rather than letting a header allocate
 // four gigabytes of function references.
@@ -517,12 +520,22 @@ enum class HostId {
   PlayerChat,
   PlayerCount,
   PlayerMessage,
+  PumpkinPlayerGetId,
   PumpkinPlayerGetName,
   PumpkinPlayerGetPosition,
   PumpkinPlayerGetYaw,
   PumpkinPlayerGetPitch,
   PumpkinPlayerGetGamemode,
   PumpkinPlayerGetHealth,
+  PumpkinPlayerGetMaxHealth,
+  PumpkinPlayerGetFoodLevel,
+  PumpkinPlayerGetSaturation,
+  PumpkinPlayerGetExhaustion,
+  PumpkinPlayerGetAbsorption,
+  PumpkinPlayerGetExperienceLevel,
+  PumpkinPlayerGetExperienceProgress,
+  PumpkinPlayerGetExperiencePoints,
+  PumpkinPlayerGetCameraEntityId,
   PumpkinPlayerChat,
   PumpkinPlayerSendSystemMessage,
   PumpkinServerAllPlayers,
@@ -693,12 +706,22 @@ bool host_id(const std::string& name, HostId* out) {
       {"command_node_then", HostId::PumpkinCommandNodeThen},
       {"pumpkin_context_register_event", HostId::PumpkinContextRegisterEvent},
       {"pumpkin_log", HostId::PumpkinLog},
+      {"player_get_id", HostId::PumpkinPlayerGetId},
       {"player_get_name", HostId::PumpkinPlayerGetName},
       {"player_get_position", HostId::PumpkinPlayerGetPosition},
       {"player_get_yaw", HostId::PumpkinPlayerGetYaw},
       {"player_get_pitch", HostId::PumpkinPlayerGetPitch},
       {"player_get_gamemode", HostId::PumpkinPlayerGetGamemode},
       {"player_get_health", HostId::PumpkinPlayerGetHealth},
+      {"player_get_max_health", HostId::PumpkinPlayerGetMaxHealth},
+      {"player_get_food_level", HostId::PumpkinPlayerGetFoodLevel},
+      {"player_get_saturation", HostId::PumpkinPlayerGetSaturation},
+      {"player_get_exhaustion", HostId::PumpkinPlayerGetExhaustion},
+      {"player_get_absorption", HostId::PumpkinPlayerGetAbsorption},
+      {"player_get_experience_level", HostId::PumpkinPlayerGetExperienceLevel},
+      {"player_get_experience_progress", HostId::PumpkinPlayerGetExperienceProgress},
+      {"player_get_experience_points", HostId::PumpkinPlayerGetExperiencePoints},
+      {"player_get_camera_entity_id", HostId::PumpkinPlayerGetCameraEntityId},
       {"pumpkin_player_chat", HostId::PumpkinPlayerChat},
       {"pumpkin_player_send_system_message", HostId::PumpkinPlayerSendSystemMessage},
       {"pumpkin_server_broadcast", HostId::PumpkinServerBroadcast},
@@ -3865,6 +3888,61 @@ private:
       host_.player_chat(text);
       return;
     }
+    case HostId::PumpkinPlayerGetAbsorption: {
+      if (!valid_resource(arguments[0], ResourceKind::Player))
+        trap("player.get-absorption used an invalid player handle " +
+             std::to_string(arguments[0]));
+      const auto player = player_names_.find(arguments[0]);
+      if (player == player_names_.end())
+        trap("player.get-absorption used a stale player handle " +
+             std::to_string(arguments[0]));
+      float absorption = 0.0f;
+      if (!host_.player_absorption(player->second, &absorption))
+        trap("player.get-absorption has no live absorption for " + player->second);
+      push(make_f32(absorption));
+      record_host_call("player_get_absorption", static_cast<std::int64_t>(absorption));
+      return;
+    }
+    case HostId::PumpkinPlayerGetExperienceLevel:
+    case HostId::PumpkinPlayerGetExperienceProgress:
+    case HostId::PumpkinPlayerGetExperiencePoints: {
+      if (!valid_resource(arguments[0], ResourceKind::Player))
+        trap("player experience used an invalid player handle " + std::to_string(arguments[0]));
+      const auto player = player_names_.find(arguments[0]);
+      if (player == player_names_.end())
+        trap("player experience used a stale player handle " + std::to_string(arguments[0]));
+      PlayerExperience experience;
+      if (!host_.player_experience(player->second, &experience))
+        trap("player experience has no live values for " + player->second);
+      if (import.id == HostId::PumpkinPlayerGetExperienceLevel) {
+        push_i32(static_cast<std::uint32_t>(experience.level));
+        record_host_call("player_get_experience_level", experience.level);
+      } else if (import.id == HostId::PumpkinPlayerGetExperienceProgress) {
+        push(make_f32(experience.progress));
+        record_host_call("player_get_experience_progress",
+                         static_cast<std::int64_t>(experience.progress));
+      } else {
+        push_i32(static_cast<std::uint32_t>(experience.points));
+        record_host_call("player_get_experience_points", experience.points);
+      }
+      return;
+    }
+    case HostId::PumpkinPlayerGetId: {
+      if (!valid_resource(arguments[0], ResourceKind::Player))
+        trap("player.get-id used an invalid player handle " + std::to_string(arguments[0]));
+      const auto player = player_names_.find(arguments[0]);
+      if (player == player_names_.end())
+        trap("player.get-id used a stale player handle " + std::to_string(arguments[0]));
+      std::uint64_t high = 0;
+      std::uint64_t low = 0;
+      if (!host_.player_uuid(player->second, &high, &low))
+        trap("player.get-id has no live UUID for " + player->second);
+      memory_at(arguments[1], 16);
+      write_u64(arguments[1], high);
+      write_u64(arguments[1] + 8, low);
+      record_host_call("player_get_id", 1);
+      return;
+    }
     case HostId::PumpkinPlayerGetName: {
       // The handle was issued by `server.get-player-by-name`, so its canonical
       // name is the host's own registry spelling, not a guest-supplied string.
@@ -3945,6 +4023,48 @@ private:
         trap("player.get-health has no live health for " + player->second);
       push(make_f32(health));
       record_host_call("player_get_health", static_cast<std::int64_t>(health));
+      return;
+    }
+    case HostId::PumpkinPlayerGetMaxHealth:
+    case HostId::PumpkinPlayerGetFoodLevel:
+    case HostId::PumpkinPlayerGetSaturation:
+    case HostId::PumpkinPlayerGetExhaustion: {
+      if (!valid_resource(arguments[0], ResourceKind::Player))
+        trap("player vitals used an invalid player handle " + std::to_string(arguments[0]));
+      const auto player = player_names_.find(arguments[0]);
+      if (player == player_names_.end())
+        trap("player vitals used a stale player handle " + std::to_string(arguments[0]));
+      PlayerVitals vitals;
+      if (!host_.player_vitals(player->second, &vitals))
+        trap("player vitals have no live values for " + player->second);
+      if (import.id == HostId::PumpkinPlayerGetMaxHealth) {
+        push(make_f32(vitals.max_health));
+        record_host_call("player_get_max_health", static_cast<std::int64_t>(vitals.max_health));
+      } else if (import.id == HostId::PumpkinPlayerGetFoodLevel) {
+        push_i32(static_cast<std::uint32_t>(vitals.food_level));
+        record_host_call("player_get_food_level", vitals.food_level);
+      } else if (import.id == HostId::PumpkinPlayerGetSaturation) {
+        push(make_f32(vitals.saturation));
+        record_host_call("player_get_saturation", static_cast<std::int64_t>(vitals.saturation));
+      } else {
+        push(make_f32(vitals.exhaustion));
+        record_host_call("player_get_exhaustion", static_cast<std::int64_t>(vitals.exhaustion));
+      }
+      return;
+    }
+    case HostId::PumpkinPlayerGetCameraEntityId: {
+      if (!valid_resource(arguments[0], ResourceKind::Player))
+        trap("player.get-camera-entity-id used an invalid player handle " +
+             std::to_string(arguments[0]));
+      const auto player = player_names_.find(arguments[0]);
+      if (player == player_names_.end())
+        trap("player.get-camera-entity-id used a stale player handle " +
+             std::to_string(arguments[0]));
+      std::int32_t entity_id = 0;
+      if (!host_.player_camera_entity_id(player->second, &entity_id))
+        trap("player.get-camera-entity-id has no live entity id for " + player->second);
+      push_i32(static_cast<std::uint32_t>(entity_id));
+      record_host_call("player_get_camera_entity_id", entity_id);
       return;
     }
     case HostId::PumpkinPlayerChat: {
@@ -7547,7 +7667,7 @@ std::string run_report_json(const RunReport& report) {
   out += report.ran_disable ? "true" : "false";
   out += ",\"result\":" + std::to_string(report.disable_result) + "}}";
   out += ",\"host_calls\":";
-  detail::json_list(&out, report.host_calls);
+  detail::json_list(&out, report.host_calls, kMaxReportedHostCalls);
   out += ",\"log\":";
   detail::json_list(&out, report.log);
   out += ",\"messages\":";
