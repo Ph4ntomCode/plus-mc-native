@@ -403,7 +403,15 @@ class Bot:
         self.reader.send(pid, body)
 
     def recv(self):
-        return read_packet(self.sock, self.threshold)
+        pid, body = read_packet(self.sock, self.threshold)
+        # Optional per-test capture. The join consumes most of the initial
+        # burst before `start_reader`, so a test that needs to see one of those
+        # packets (the translated-player proxy, for example) can install a hook
+        # before `join()` and keep every read, including the reader thread's.
+        hook = getattr(self, "packet_hook", None)
+        if hook is not None:
+            hook(pid, body)
+        return pid, body
 
     def start_reader(self):
         self.reader.start()

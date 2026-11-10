@@ -7,7 +7,8 @@ byte, while 26.2 appends the session id and the authentication flag.  Each
 client gets its own captured configuration registry set and Update Tags body.
 Every chunk is decoded and checked for non-air terrain whose block and biome ids
 belong to that release's registries. The play phase checks the translated
-inventory, block placement/breaking, item-entity spawn/metadata and pickup.
+inventory, block placement/breaking, item-entity spawn/metadata, pickup,
+translated peer player tracking, and canonical-player visibility.
 
 Usage: t0_config_test.py /path/to/plusmc
 """
@@ -52,11 +53,23 @@ PLAY_KEEPALIVE = 0x2C
 PLAY_SYSTEM_CHAT = 0x79
 PLAY_MOVE_POS = 0x1E
 PLAY_CHAT = 0x09
+PLAY_PLAYER_INFO_UPDATE = 0x46
+PLAY_PLAYER_INFO_REMOVE = 0x45
+PLAY_ENTITY_POSITION_SYNC = 0x23
+# The canonical 26.3 client speaks protocol 777, whose play-state ids are not
+# the same as the translated 26.1/26.2 ids above.
+CANONICAL_ADD_ENTITY = 0x01
+CANONICAL_ENTITY_POSITION_SYNC = 0x23
+CANONICAL_PLAYER_INFO_UPDATE = 0x47
+CANONICAL_PLAYER_INFO_REMOVE = 0x46
+CANONICAL_REMOVE_ENTITIES = 0x4E
+CANONICAL_SET_ENTITY_DATA = 0x65
 PLAY_CONTAINER_SET_CONTENT = 0x12
 PLAY_BLOCK_ACK = 0x04
 PLAY_BLOCK_UPDATE = 0x08
 PLAY_ADD_ENTITY = 0x01
 PLAY_SET_ENTITY_DATA = 0x63
+PLAY_SET_EQUIPMENT = 0x66
 PLAY_REMOVE_ENTITIES = 0x4D
 PLAY_TAKE_ITEM = 0x7C
 PLAY_SET_CARRIED = 0x35
@@ -74,7 +87,9 @@ SB_CONTAINER_CLOSE = 0x13
 SB_INTERACT = 0x1A
 SB_SELECT_TRADE = 0x33
 SB_PLAYER_INPUT = 0x2B
+SB_SET_CARRIED = 0x36
 SB_KEEP_ALIVE = 0x1C
+CANONICAL_PLAYER_ENTITY_TYPE = 159
 
 # Target-release data component ids. Damage, enchantments and the opaque
 # enchantment_glint_override kept their 26.3 ids; potion_contents and trim moved
@@ -98,6 +113,7 @@ CASES = [
         "item_max": 1505,
         "entity_max": 156,
         "item_entity": 71,
+        "player": 155,
         "villager": 139,
         "join_tail": b"\x00",
     },
@@ -112,6 +128,7 @@ CASES = [
         "item_max": 1505,
         "entity_max": 156,
         "item_entity": 71,
+        "player": 155,
         "villager": 139,
         "join_tail": b"\x00",
     },
@@ -126,6 +143,7 @@ CASES = [
         "item_max": 1505,
         "entity_max": 156,
         "item_entity": 71,
+        "player": 155,
         "villager": 139,
         "join_tail": b"\x00",
     },
@@ -140,6 +158,7 @@ CASES = [
         "item_max": 1536,
         "entity_max": 157,
         "item_entity": 71,
+        "player": 156,
         "villager": 140,
         "join_tail": b"\x00\x00",
     },
@@ -1174,6 +1193,15 @@ def decode_add_entity(body: bytes):
     return entity_id, entity_type
 
 
+def decode_add_entity_with_uuid(body: bytes):
+    entity_id, i = rd_varint(body)
+    assert i + 16 <= len(body), len(body)
+    uuid = body[i:i + 16]
+    i += 16
+    entity_type, i = rd_varint(body, i)
+    return entity_id, uuid, entity_type
+
+
 def decode_add_entity_pos(body: bytes):
     entity_id, i = rd_varint(body)
     assert i + 16 <= len(body), len(body)
@@ -1181,6 +1209,566 @@ def decode_add_entity_pos(body: bytes):
     entity_type, i = rd_varint(body, i)
     x, y, z = struct.unpack(">ddd", body[i:i + 24])
     return entity_id, entity_type, x, y, z
+
+
+def decode_set_entity_data(body: bytes):
+    """Decodes the translated entries this suite uses into {index: value}."""
+    entity_id, i = rd_varint(body)
+    values = {}
+    while True:
+        index = body[i]
+        i += 1
+        if index == 0xFF:
+            break
+        serializer, i = rd_varint(body, i)
+        if serializer == 0:  # BYTE
+            values[index] = body[i]
+            i += 1
+        elif serializer == 3:  # FLOAT
+            values[index] = struct.unpack(">f", body[i:i + 4])[0]
+            i += 4
+        elif serializer == 8:  # BOOLEAN
+            values[index] = body[i]
+            i += 1
+        elif serializer == 17:  # PARTICLES
+            count, i = rd_varint(body, i)
+            for _ in range(count):
+                particle_type, i = rd_varint(body, i)
+                if particle_type == 28:  # minecraft:entity_effect
+                    i += 4
+            values[index] = count
+        else:
+            raise AssertionError(f"unexpected entity-data serializer {serializer}")
+    assert i == len(body), (i, len(body))
+    return entity_id, values
+
+
+def decode_set_equipment(body: bytes):
+    entity_id, i = rd_varint(body)
+    slots = []
+    while True:
+        header = body[i]
+        i += 1
+        slot = header & 0x7F
+        stack, i = decode_item_stack(body, i)
+        slots.append((slot, stack))
+        if not (header & 0x80):
+            break
+    assert i == len(body), (i, len(body))
+    return entity_id, slots
+
+
+def decode_canonical_player_info_add(body: bytes):
+    """Decodes the canonical 26.3 0xFF Player Info Update this suite emits."""
+    actions = body[0]
+    assert actions == 0xFF, actions
+    count, i = rd_varint(body, 1)
+    assert count == 1, count
+    assert i + 16 <= len(body), len(body)
+    uuid = body[i:i + 16]
+    i += 16
+    player_name, i = rd_string(body, i)
+    properties, i = rd_varint(body, i)
+    for _ in range(properties):
+        _, i = rd_string(body, i)
+        _, i = rd_string(body, i)
+        has_signature, i = body[i], i + 1
+        if has_signature:
+            _, i = rd_string(body, i)
+    chat, i = body[i], i + 1
+    assert chat == 0, chat
+    _, i = rd_varint(body, i)  # gamemode
+    listed, i = body[i], i + 1
+    assert listed == 1, listed
+    _, i = rd_varint(body, i)  # latency
+    display, i = body[i], i + 1
+    assert display == 0, display
+    _, i = rd_varint(body, i)  # list priority
+    hat, i = body[i], i + 1
+    assert hat == 1, hat
+    assert i == len(body), (i, len(body))
+    return uuid, player_name
+
+
+def wait_observed(observed, predicate, context, timeout=4.0):
+    """Waits for a captured packet predicate, returning its non-None value."""
+    deadline = time.time() + timeout
+    while True:
+        for pid, body in list(observed):
+            value = predicate(pid, body)
+            if value is not None:
+                return value
+        if time.time() >= deadline:
+            raise AssertionError(f"{context}: packet not observed in {len(observed)} packets")
+        time.sleep(0.02)
+
+
+def wait_observed_player_proxy(observed, player_name, entity_id, context):
+    def match_info(pid, body):
+        if pid != CANONICAL_PLAYER_INFO_UPDATE:
+            return None
+        uuid, name = decode_canonical_player_info_add(body)
+        return uuid if name == player_name else None
+
+    def match_spawn(pid, body):
+        if pid != CANONICAL_ADD_ENTITY:
+            return None
+        got_eid, uuid, entity_type = decode_add_entity_with_uuid(body)
+        if got_eid == entity_id and entity_type == CANONICAL_PLAYER_ENTITY_TYPE:
+            return uuid
+        return None
+
+    try:
+        info = wait_observed(observed, match_info, f"{context} tab entry")
+    except AssertionError as exc:
+        names = []
+        for pid, body in observed:
+            if pid == CANONICAL_PLAYER_INFO_UPDATE:
+                try:
+                    names.append(decode_canonical_player_info_add(body)[1])
+                except AssertionError:
+                    pass
+        raise AssertionError(f"{exc}; captured info names: {names}") from exc
+    spawn = wait_observed(observed, match_spawn, f"{context} spawn")
+    assert info == spawn, (context, info, spawn)
+    return info
+
+
+def wait_observed_entity_data(observed, entity_id, context):
+    def match(pid, body):
+        if pid != CANONICAL_SET_ENTITY_DATA:
+            return None
+        got_eid, values = decode_set_entity_data(body)
+        return values if got_eid == entity_id else None
+    return wait_observed(observed, match, context)
+
+
+def wait_observed_entity_sync(observed, entity_id, x, y, z, context):
+    def match(pid, body):
+        if pid != CANONICAL_ENTITY_POSITION_SYNC:
+            return None
+        got_eid, i = rd_varint(body)
+        if got_eid != entity_id:
+            return None
+        got_x, got_y, got_z = struct.unpack(">ddd", body[i:i + 24])
+        if (abs(got_x - x) < 1e-6 and abs(got_y - y) < 1e-6 and
+                abs(got_z - z) < 1e-6):
+            return (got_x, got_y, got_z)
+        return None
+    return wait_observed(observed, match, context)
+
+
+def wait_observed_leave(observed, entity_id, uuid, context):
+    deadline = time.time() + 4.0
+    while True:
+        removed = info_removed = False
+        for pid, body in list(observed):
+            if pid == CANONICAL_REMOVE_ENTITIES:
+                count, i = rd_varint(body)
+                ids = []
+                for _ in range(count):
+                    got_eid, i = rd_varint(body, i)
+                    ids.append(got_eid)
+                if entity_id in ids:
+                    removed = True
+            elif pid == CANONICAL_PLAYER_INFO_REMOVE:
+                if decode_player_info_remove(body) == uuid:
+                    info_removed = True
+        if removed and info_removed:
+            return
+        if time.time() >= deadline:
+            raise AssertionError(f"{context}: leave not observed")
+        time.sleep(0.02)
+
+
+def decode_player_info_add(body: bytes):
+    actions, i = body[0], 1
+    assert actions == 0x01, actions
+    count, i = rd_varint(body, i)
+    assert count == 1, count
+    assert i + 16 <= len(body), len(body)
+    uuid = body[i:i + 16]
+    i += 16
+    player_name, i = rd_string(body, i)
+    properties, i = rd_varint(body, i)
+    for _ in range(properties):
+        _, i = rd_string(body, i)
+        _, i = rd_string(body, i)
+        has_signature, i = body[i], i + 1
+        if has_signature:
+            _, i = rd_string(body, i)
+    assert i == len(body), (i, len(body))
+    return uuid, player_name
+
+
+def decode_player_info_remove(body: bytes):
+    count, i = rd_varint(body)
+    assert count == 1, count
+    assert i + 16 <= len(body), len(body)
+    uuid = body[i:i + 16]
+    i += 16
+    assert i == len(body), (i, len(body))
+    return uuid
+
+
+def read_canonical_pairing(sock, threshold, expected_name, case, expected_eid=None,
+                           expected_uuid=None, context="canonical player"):
+    """Reads one canonical player's translated Player Info + Add Entity pair."""
+    info = None
+    spawn = None
+    while info is None or spawn is None:
+        pid, body = read_packet(sock, threshold)
+        if pid == PLAY_PLAYER_INFO_UPDATE:
+            uuid, player_name = decode_player_info_add(body)
+            if player_name != expected_name:
+                continue
+            if expected_uuid is not None:
+                assert uuid == expected_uuid, (context, uuid, expected_uuid)
+            info = (uuid, player_name)
+        elif pid == PLAY_ADD_ENTITY:
+            entity_id, uuid, entity_type = decode_add_entity_with_uuid(body)
+            if entity_type != case["player"]:
+                continue
+            if expected_eid is not None and entity_id != expected_eid:
+                continue
+            wanted_uuid = expected_uuid if expected_uuid is not None else \
+                (info[0] if info is not None else None)
+            if wanted_uuid is not None and uuid != wanted_uuid:
+                continue
+            spawn = (entity_id, entity_type)
+        elif pid == PLAY_DISCONNECT:
+            reason, _ = rd_nbt_component(body)
+            raise AssertionError(f"{context} disconnected during pairing: {reason}")
+    return info, spawn
+
+
+def read_canonical_entity_data(sock, threshold, entity_id, context):
+    while True:
+        pid, body = read_packet(sock, threshold)
+        if pid == PLAY_SET_ENTITY_DATA:
+            got_eid, values = decode_set_entity_data(body)
+            if got_eid == entity_id:
+                return values
+        elif pid == PLAY_DISCONNECT:
+            reason, _ = rd_nbt_component(body)
+            raise AssertionError(f"{context} disconnected during entity data: {reason}")
+
+
+def read_canonical_equipment(sock, threshold, entity_id, context):
+    while True:
+        pid, body = read_packet(sock, threshold)
+        if pid == PLAY_SET_EQUIPMENT:
+            got_eid, slots = decode_set_equipment(body)
+            if got_eid == entity_id:
+                return slots
+        elif pid == PLAY_DISCONNECT:
+            reason, _ = rd_nbt_component(body)
+            raise AssertionError(f"{context} disconnected during equipment: {reason}")
+
+
+def read_entity_sync(sock, threshold, entity_id, x, y, z, context):
+    while True:
+        pid, body = read_packet(sock, threshold)
+        if pid == PLAY_ENTITY_POSITION_SYNC:
+            got_eid, i = rd_varint(body)
+            if got_eid != entity_id:
+                continue
+            got_x, got_y, got_z = struct.unpack(">ddd", body[i:i + 24])
+            assert abs(got_x - x) < 1e-6 and abs(got_y - y) < 1e-6 and \
+                   abs(got_z - z) < 1e-6, (context, got_x, got_y, got_z)
+            return
+        if pid == PLAY_DISCONNECT:
+            reason, _ = rd_nbt_component(body)
+            raise AssertionError(f"{context} disconnected during movement: {reason}")
+
+
+def read_canonical_leave(sock, threshold, entity_id, uuid, context):
+    removed = info_removed = False
+    while not (removed and info_removed):
+        pid, body = read_packet(sock, threshold)
+        if pid == PLAY_REMOVE_ENTITIES:
+            count, i = rd_varint(body)
+            ids = []
+            for _ in range(count):
+                got_eid, i = rd_varint(body, i)
+                ids.append(got_eid)
+            if entity_id in ids:
+                removed = True
+        elif pid == PLAY_PLAYER_INFO_REMOVE:
+            if decode_player_info_remove(body) == uuid:
+                info_removed = True
+        elif pid == PLAY_DISCONNECT:
+            reason, _ = rd_nbt_component(body)
+            raise AssertionError(f"{context} disconnected during leave: {reason}")
+
+
+def join_translated_peer(port: int, protocol: int, case: dict, main_name: str):
+    """Logs a second T0 client in and returns it in play.
+
+    The peer has no menus or world interaction; the assertions only need it
+    connected long enough for the translated player tracker to pair it with
+    the already-running main client.
+    """
+    peer_name = (case["name"] + "Peer")[:16]
+    sock = wire_client.transport(HOST, port, timeout=SOCKET_TIMEOUT)
+    sock.settimeout(SOCKET_TIMEOUT)
+    threshold = -1
+    try:
+        handshake = (varint(0) + varint(protocol) + varint(len(HOST)) + HOST.encode() +
+                     struct.pack(">H", port) + varint(2))
+        sock.sendall(frame(handshake, -1))
+        send(sock, -1, 0x00, varint(len(peer_name)) + peer_name.encode() + b"\x00" * 16)
+
+        while True:
+            pid, body = read_packet(sock, threshold)
+            if pid == SET_COMPRESSION:
+                threshold, _ = rd_varint(body)
+            elif pid == LOGIN_SUCCESS:
+                break
+            else:
+                raise AssertionError(f"{protocol}: peer unexpected login packet 0x{pid:02x}")
+        send(sock, threshold, 0x03)
+
+        while True:
+            pid, body = read_packet(sock, threshold)
+            if pid == CONFIG_KNOWN_PACKS:
+                count, i = rd_varint(body)
+                packs = []
+                for _ in range(count):
+                    ns, i = rd_string(body, i)
+                    pack, i = rd_string(body, i)
+                    version, i = rd_string(body, i)
+                    packs.append((ns, pack, version))
+                out = varint(len(packs))
+                for ns, pack, version in packs:
+                    for text in (ns, pack, version):
+                        out += varint(len(text)) + text.encode()
+                send(sock, threshold, 0x07, out)
+            elif pid == CONFIG_FINISH:
+                send(sock, threshold, 0x03)
+                break
+            elif pid in (CONFIG_BRAND, CONFIG_FEATURE_FLAGS, CONFIG_REGISTRY, CONFIG_TAGS):
+                pass
+            else:
+                raise AssertionError(f"{protocol}: peer unexpected config packet 0x{pid:02x}")
+
+        pid, body = read_packet(sock, threshold)
+        assert pid == PLAY_JOIN, f"{protocol}: peer expected Join Game, got 0x{pid:02x}"
+        join = parse_join(body)
+        peer_entity_id = join["entity_id"]
+        assert peer_entity_id > 0
+
+        seen_info = None
+        seen_spawn = None
+        while seen_info is None or seen_spawn is None:
+            pid, body = read_packet(sock, threshold)
+            if pid == PLAY_PLAYER_INFO_UPDATE:
+                uuid, player_name = decode_player_info_add(body)
+                if player_name == main_name:
+                    seen_info = (uuid, player_name)
+            elif pid == PLAY_ADD_ENTITY:
+                entity_id, entity_type = decode_add_entity(body)
+                if entity_type == case["player"]:
+                    seen_spawn = (entity_id, entity_type)
+            elif pid == PLAY_DISCONNECT:
+                reason, _ = rd_nbt_component(body)
+                raise AssertionError(f"{protocol}: peer disconnected during pairing: {reason}")
+        return sock, threshold, peer_entity_id, seen_info, seen_spawn
+    except BaseException:
+        sock.close()
+        raise
+
+
+def run_player_tracking_checks(port: int, sock, threshold: int, protocol: int,
+                               name: str, case: dict, entity_id: int):
+    peer = None
+    canonical = None
+    leave_observer = None
+    peer_eid = None
+    peer_uuid = None
+    observed = []
+    try:
+        # A canonical 26.3 player joins after this T0 client is already in
+        # play. The translated client must receive its tab entry and entity
+        # without a canonical Player registration of its own.
+        canonical_name = ("T0Canon" + case["pack"].replace(".", "") +
+                          str(protocol))[:16]
+        canonical = craft_test.Bot(canonical_name, port)
+        canonical.packet_hook = lambda pid, body: observed.append((pid, body))
+        canonical.join()
+        canonical.start_reader()
+        canonical_info, canonical_spawn = read_canonical_pairing(
+            sock, threshold, canonical_name, case,
+            context=f"{protocol}/{case['pack']} canonical join")
+        canonical_uuid = canonical_info[0]
+        canonical_eid = canonical_spawn[0]
+        assert canonical_eid != entity_id
+
+        # The reverse direction: the canonical viewer must have the T0 player
+        # in its tab list and an Add Entity proxy for it, captured from the
+        # join burst before the reader thread took over.
+        reverse_main_uuid = wait_observed_player_proxy(
+            observed, name, entity_id,
+            f"{protocol}/{case['pack']} canonical sees T0 main")
+        reverse_data = wait_observed_entity_data(
+            observed, entity_id,
+            f"{protocol}/{case['pack']} canonical T0 skin data")
+        assert reverse_data.get(16) == 0x7F, reverse_data
+
+        # The pairing burst must carry the skin-layer mask, not just the name
+        # and position; otherwise every canonical player arrives bare.
+        canonical_data = read_canonical_entity_data(
+            sock, threshold, canonical_eid,
+            f"{protocol}/{case['pack']} canonical synched data")
+        assert canonical_data.get(16) == 0x7F, canonical_data
+
+        # A held item is the live equipment path: /give fills slot 0, and the
+        # carried-slot packet makes the canonical session publish Set Equipment.
+        give = f"give {canonical_name} minecraft:stone 1"
+        canonical.send(craft_test.SB_CHAT_COMMAND,
+                       craft_test.varint(len(give)) + give.encode())
+        canonical.send(SB_SET_CARRIED, struct.pack(">h", 0))
+        canonical_equipment = read_canonical_equipment(
+            sock, threshold, canonical_eid,
+            f"{protocol}/{case['pack']} canonical equipment")
+        mainhand = next(stack for slot, stack in canonical_equipment if slot == 0)
+        assert mainhand is not None and mainhand["count"] == 1, canonical_equipment
+
+        peer, peer_threshold, peer_eid, peer_info, peer_spawn = join_translated_peer(
+            port, protocol, case, name)
+        assert peer_spawn[0] == entity_id, (peer_spawn, entity_id)
+        assert peer_info[1] == name, peer_info
+
+        peer_name = (case["name"] + "Peer")[:16]
+        reverse_peer_uuid = wait_observed_player_proxy(
+            observed, peer_name, peer_eid,
+            f"{protocol}/{case['pack']} canonical sees T0 peer")
+
+        # Consume the main client's peer pair before the canonical movement and
+        # leave reads; those reads deliberately ignore unrelated packets and
+        # would otherwise swallow this pair first.
+        peer_uuid = None
+        seen_info = seen_spawn = False
+        while not (seen_info and seen_spawn):
+            pid, body = read_packet(sock, threshold)
+            if pid == PLAY_PLAYER_INFO_UPDATE:
+                uuid, player_name = decode_player_info_add(body)
+                if player_name == (case["name"] + "Peer")[:16]:
+                    peer_uuid = uuid
+                    seen_info = True
+            elif pid == PLAY_ADD_ENTITY:
+                entity_id_seen, entity_type = decode_add_entity(body)
+                if entity_id_seen == peer_eid and entity_type == case["player"]:
+                    seen_spawn = True
+            elif pid == PLAY_DISCONNECT:
+                reason, _ = rd_nbt_component(body)
+                raise AssertionError(f"{protocol}: disconnected during peer join: {reason}")
+        assert peer_uuid is not None
+
+        # The second T0 client joined after the canonical player, so its join
+        # snapshot must contain the same canonical pair.
+        peer_canonical_info, peer_canonical_spawn = read_canonical_pairing(
+            peer, peer_threshold, canonical_name, case,
+            expected_eid=canonical_eid, expected_uuid=canonical_uuid,
+            context=f"{protocol}/{case['pack']} peer canonical snapshot")
+        assert peer_canonical_info[0] == canonical_uuid
+        assert peer_canonical_spawn[0] == canonical_eid
+
+        canonical_x, canonical_y, canonical_z = 2.5, 64.0, 2.5
+        canonical.move_to(canonical_x, canonical_y, canonical_z)
+        read_entity_sync(sock, threshold, canonical_eid, canonical_x, canonical_y,
+                         canonical_z, f"{protocol}/{case['pack']} canonical move")
+        read_entity_sync(peer, peer_threshold, canonical_eid, canonical_x,
+                         canonical_y, canonical_z,
+                         f"{protocol}/{case['pack']} peer canonical move")
+
+        # A command teleport takes the separate do_teleport path rather than
+        # the movement packet path; translated viewers must see that too.
+        teleport_x, teleport_y, teleport_z = 3.5, 65.0, 3.5
+        command = f"tp {teleport_x} {teleport_y} {teleport_z}"
+        canonical.send(craft_test.SB_CHAT_COMMAND,
+                       craft_test.varint(len(command)) + command.encode())
+        read_entity_sync(sock, threshold, canonical_eid, teleport_x, teleport_y,
+                         teleport_z, f"{protocol}/{case['pack']} canonical teleport")
+        read_entity_sync(peer, peer_threshold, canonical_eid, teleport_x,
+                         teleport_y, teleport_z,
+                         f"{protocol}/{case['pack']} peer canonical teleport")
+
+        move_x, move_y, move_z = 1.5, 64.0, 1.5
+        send(peer, peer_threshold, PLAY_MOVE_POS,
+             struct.pack(">ddd", move_x, move_y, move_z) + b"\x01")
+        moved = False
+        while not moved:
+            pid, body = read_packet(sock, threshold)
+            if pid == PLAY_ENTITY_POSITION_SYNC:
+                moved_eid, i = rd_varint(body)
+                x, y, z = struct.unpack(">ddd", body[i:i + 24])
+                if moved_eid == peer_eid:
+                    assert abs(x - move_x) < 1e-6 and abs(y - move_y) < 1e-6 and \
+                           abs(z - move_z) < 1e-6, (x, y, z)
+                    moved = True
+            elif pid == PLAY_DISCONNECT:
+                reason, _ = rd_nbt_component(body)
+                raise AssertionError(f"{protocol}: disconnected during peer movement: {reason}")
+        wait_observed_entity_sync(
+            observed, peer_eid, move_x, move_y, move_z,
+            f"{protocol}/{case['pack']} canonical sees T0 peer move")
+
+        canonical.close()
+        canonical = None
+        read_canonical_leave(sock, threshold, canonical_eid, canonical_uuid,
+                             f"{protocol}/{case['pack']} canonical leave")
+        read_canonical_leave(peer, peer_threshold, canonical_eid, canonical_uuid,
+                             f"{protocol}/{case['pack']} peer canonical leave")
+        print(f"{protocol}/{case['pack']}: canonical player visibility OK")
+
+        # A fresh canonical observer checks the reverse leave burst. The first
+        # canonical viewer is already gone by this point, so this one joins
+        # while the T0 peer is still in play and watches it disconnect.
+        observer_name = ("T0Sees" + case["pack"].replace(".", "") +
+                         str(protocol))[:16]
+        leave_observed = []
+        leave_observer = craft_test.Bot(observer_name, port)
+        leave_observer.packet_hook = lambda pid, body: leave_observed.append((pid, body))
+        leave_observer.join()
+        leave_observer.start_reader()
+        wait_observed_player_proxy(
+            leave_observed, peer_name, peer_eid,
+            f"{protocol}/{case['pack']} leave observer sees T0 peer")
+
+        peer.close()
+        peer = None
+        removed = info_removed = False
+        while not (removed and info_removed):
+            pid, body = read_packet(sock, threshold)
+            if pid == PLAY_REMOVE_ENTITIES:
+                count, i = rd_varint(body)
+                ids = []
+                for _ in range(count):
+                    removed_eid, i = rd_varint(body, i)
+                    ids.append(removed_eid)
+                if peer_eid in ids:
+                    removed = True
+            elif pid == PLAY_PLAYER_INFO_REMOVE:
+                if decode_player_info_remove(body) == peer_uuid:
+                    info_removed = True
+            elif pid == PLAY_DISCONNECT:
+                reason, _ = rd_nbt_component(body)
+                raise AssertionError(f"{protocol}: disconnected during peer leave: {reason}")
+        wait_observed_leave(
+            leave_observed, peer_eid, reverse_peer_uuid,
+            f"{protocol}/{case['pack']} canonical leave observer")
+        leave_observer.close()
+        leave_observer = None
+        assert reverse_main_uuid != reverse_peer_uuid
+        print(f"{protocol}/{case['pack']}: peer player tracking OK")
+    finally:
+        if leave_observer is not None:
+            leave_observer.close()
+        if canonical is not None:
+            canonical.close()
+        if peer is not None:
+            peer.close()
 
 
 def run_client(port: int, protocol: int, case: dict):
@@ -1281,6 +1869,7 @@ def run_client(port: int, protocol: int, case: dict):
         assert pid == PLAY_JOIN, f"{protocol}: expected Join Game 0x31, got 0x{pid:02x}"
         join_bytes = len(body)
         join = parse_join(body)
+        entity_id = join["entity_id"]
         assert join["tail"] == case["join_tail"], (
             f"{protocol}: Join Game tail {join['tail'].hex()}, expected {case['join_tail'].hex()}")
         assert join["entity_id"] > 0 and join["hardcore"] == 0
@@ -1552,6 +2141,7 @@ def run_client(port: int, protocol: int, case: dict):
                 reason, _ = rd_nbt_component(body)
                 raise AssertionError(f"{protocol}: chat disconnected: {reason}")
         run_menu_checks(port, sock, threshold, protocol, name, case)
+        run_player_tracking_checks(port, sock, threshold, protocol, name, case, entity_id)
         print(f"{protocol}/{case['pack']}: {registries} registries, {tags} tag bytes, "
               f"{len(chunks)} chunks, Join {join_bytes}B, inventory/place/break/pickup, "
               f"menus, chat {text!r}")

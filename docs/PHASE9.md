@@ -4,21 +4,23 @@
 774 play entry; T0 26.1–26.1.2/26.2 (775/776) login/configuration and
 translated play entry (canonical terrain with per-version block/biome/item/
 entity ids, movement, chat, inventory, block placement/breaking, item
-drops/pickup, nearby-mob pairing and player/crafting-table/container/smithing/
-stonecutter/enchanting-table/anvil/merchant menus) are implemented. The four
-modelled item components — damage, enchantments, potion contents and armour trims — are
-projected too, potion display colours/names are preserved, and opaque components
-are forwarded with target type ids. T0 still lacks player-vs-player tracking
-and full entity metadata; T1 is still at void-chunk entry.** This phase maps older
-clients onto the canonical 26.3 / protocol 777 simulation. The tier boundaries and
-packet/semantic work are defined in `docs/PLAN.md` §5.2 and
+drops/pickup, nearby-mob pairing, translated-peer player tracking,
+bidirectional translated/canonical player visibility, canonical-player synched
+data and equipment, and player/crafting-table/container/smithing/stonecutter/
+enchanting-table/anvil/merchant menus) are implemented. The four modelled item components — damage, enchantments, potion
+contents and armour trims — are projected too, potion display colours/names are
+preserved, and opaque components are forwarded with target type ids. T0 still
+lacks full entity metadata and reverse-direction synched data beyond the skin
+mask; T1 is still at void-chunk entry.** This
+phase maps older clients onto the canonical 26.3 / protocol 777 simulation. The
+tier boundaries and packet/semantic work are defined in `docs/PLAN.md` §5.2 and
 `docs/VERSION-MATRIX.md`; this tracker records what each slice actually serves.
 
 ## 1. Tier model
 
 | Tier | Client range | Protocols | State in this tree |
 |---|---|---|---|
-| T0 | 26.1–26.3 | 775–777 | canonical 26.3 for 777; 26.1–26.1.2/26.2 login/configuration and translated entry (real terrain, own block/item/entity ids, translated damage/enchantment/trim/potion components, opaque components, inventory, menus, placement/breaking, drops/pickup, nearby mobs, movement, chat) for 775/776 |
+| T0 | 26.1–26.3 | 775–777 | canonical 26.3 for 777; 26.1–26.1.2/26.2 login/configuration and translated entry (real terrain, own block/item/entity ids, translated damage/enchantment/trim/potion components, opaque components, inventory, menus, placement/breaking, drops/pickup, nearby mobs, translated-peer player tracking, bidirectional canonical/translated player visibility, canonical-player synched data/equipment, movement, chat) for 775/776 |
 | T1 | 1.20.5–1.21.11 | 766–774 | status for all; 1.21.11 login/configuration, play entry, movement and chat (774) only |
 | T2–T9 | 1.20.4 and older | ≤765 | classified as unsupported for now |
 
@@ -145,6 +147,44 @@ paired to the translated viewer by name-mapped entity type and receive position
 syncs; item entities use the target item-entity type id (71 in both releases,
 not canonical 72).
 
+T0 peers also see each other. Each translated connection records its login UUID
+and stance in the translated peer registry; a joining T0 client gets
+`player_info_update` ADD_PLAYER plus an `add_entity` of the target release's
+player type for every T0 peer, existing peers get the newcomer's pair, movement
+broadcasts `entity_position_sync`, and disconnect sends `remove_entities` plus
+`player_info_remove`. The info packet uses only the stable ADD_PLAYER action,
+not the release-specific gamemode/listed/hat actions. A T1 connection remains
+chat-only and is never paired.
+
+Canonical 26.3 players are visible to a T0 viewer in the other direction. A T0
+join snapshots the canonical registry after pairing existing T0 peers; a
+canonical join after that broadcasts Player Info ADD_PLAYER and the target
+release's player-type Add Entity to every T0 peer. Canonical movement and
+teleports relay absolute `entity_position_sync`, and a canonical disconnect sends
+`remove_entities` plus `player_info_remove` to the translated viewers that had
+the player paired. The translated registry records the canonical ids it has
+already paired, so a concurrent T0 join snapshot and canonical join cannot
+double-spawn one entity. Pairing is currently global (not gated by the canonical
+48-block tracking range). Canonical synched data and equipment are projected to
+the target release: the pairing burst carries the skin-layer mask and any
+non-default shared/item-use flags, health, status effects and absorption, plus  the six equipment slots that are not empty. Later flag, health, effect,
+  absorption and equipment changes relay as translated `set_entity_data` and
+  `set_equipment`, so crouching, sprinting, using an item, damage, effects and
+  held/armour stacks update after the join.
+
+The reverse direction is now implemented with a canonical-side proxy. A T0 join
+announces its translated peer to every canonical player already in play; a
+canonical join snapshots the translated peers already registered. Each canonical
+viewer records the paired T0 entity ids in a per-player translated-peer set,
+the mirror of `LegacyPeer::canonical_players`, so a T0 join snapshot and a
+canonical join announcement cannot double-spawn the same proxy. The viewer gets
+Player Info ADD, the 26.3 player-type Add Entity, and a skin-layer
+`set_entity_data`; movement relays as an absolute `entity_position_sync`; and a
+T0 disconnect sends `remove_entities` plus `player_info_remove`. Pairing remains
+global rather than gated by the canonical tracking range. Reverse synched data
+is currently only the skin mask: translated-player health, status effects,
+absorption, flags and equipment are not projected to canonical viewers yet.
+
 The translated window layer reuses the canonical menu layouts and click rules,
 but writes every packet with the 775/776 ids and target item/component ids. A
 right-click on a crafting table or a container opens `open_screen` and the full
@@ -186,8 +226,8 @@ play fails the test. The harness uses the cached Mojang libraries/natives under
 enchanting-table and anvil screens after the client enters play; the client
 must stay connected through both opens and the close, so the run proves the
 real client accepts those menu packets. It does not click slots, and does not
-cover crafting/container clicks, player tracking, mob metadata, animations, or
-plugin events.
+cover crafting/container clicks, real-client player tracking, mob metadata,
+animations, or plugin events.
 
 All four T0 releases have been exercised end to end with real clients:
 **26.1, 26.1.1 and 26.1.2 (protocol 775)** and **26.2 (protocol 776)**. Each
@@ -205,8 +245,11 @@ This slice does **not** claim full T0 survival. Still required for T0:
    crafting-table, storage-container, smithing-table, stonecutter,
    enchanting-table, anvil and merchant screens (including window packets and
    container clicks) are implemented for T0.
-2. **Complete entity coverage:** player-vs-player tracking, mob metadata,
-   animations and canonical/translated item visibility across both populations.
+2. **Complete entity coverage:** player-vs-player tracking between translated
+   T0 peers and bidirectional canonical/translated player visibility are
+   implemented; reverse synched data (health, effects, absorption, flags and
+   equipment), mob metadata, animations and canonical/translated item visibility
+   across both populations remain.
 3. **World side effects:** neighbour/redstone updates and plugin events for
    translated placement and breaking.
 

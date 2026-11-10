@@ -5,10 +5,11 @@
 // tools/gen_protocol_table.py --prefix T0_775/T0_776.  They differ from 26.3
 // where 26.3 inserted new packets, so the canonical ids cannot be reused.
 //
-// The profile is a translated entry path: 26.1/26.2 clients complete
+// The profile is a translated play path: 26.1/26.2 clients complete
 // login/configuration and stream the canonical 26.3 terrain through
-// t0_content's block/biome mapping.  Item, entity and inventory ids are still
-// unmapped, and block interaction/entity tracking are not implemented yet.
+// t0_content's block/biome mapping.  Items, entity types and inventory ids are
+// mapped, and block interaction, entity tracking, player synched data and
+// equipment are implemented for T0.
 #pragma once
 
 #include <cstdint>
