@@ -105,6 +105,9 @@ struct Config {
   // Test hook for tests/real_client_smoke_test.py: force-open the translated
   // enchanting-table and anvil menus after a T0 client enters play.
   bool test_t0_menus = false;
+  // Test hook for the two-client arm of the same test: log and exercise the
+  // translated/canonical player pair across tracking-range transitions.
+  bool test_t0_visibility = false;
   // --worldgen: build the overworld from this seed with the in-tree generator
   // (noise, biomes and surface rules) instead of serving a world directory or
   // the void column.
@@ -206,6 +209,9 @@ void print_usage() {
               "                       when --world serves a normal overworld\n"
               "  --test-t0-menus     Force-open the translated enchanting-table and\n"
               "                       anvil menus for real-client smoke tests\n"
+              "  --test-t0-visibility\n"
+              "                       Log and exercise translated/canonical player\n"
+              "                       pairing across tracking range for smoke tests\n"
               "  --config-dir <dir>  Directory holding server.properties / eula.txt /\n"
               "                       whitelist.json / ops.json (default: cwd). CLI flags\n"
               "                       override server.properties values\n"
@@ -498,6 +504,8 @@ Config parse_args(int argc, char** argv, Config cfg) {
       cfg.flat_world = false;
     } else if (a == "--test-t0-menus") {
       cfg.test_t0_menus = true;
+    } else if (a == "--test-t0-visibility") {
+      cfg.test_t0_visibility = true;
     } else if (a == "--config-dir") {
       cfg.config_dir = next("--config-dir");
     } else if (a == "--accept-eula") {
@@ -1183,6 +1191,7 @@ int main(int argc, char** argv) {
   settings.gamemode = cfg.gamemode;
   settings.flat_world = cfg.flat_world;
   settings.test_t0_menus = cfg.test_t0_menus;
+  settings.test_t0_visibility = cfg.test_t0_visibility;
   settings.online_mode = cfg.online_mode;
   settings.login_plugin_channels = cfg.login_plugin_channels;
   // Phase-5 item 7: proxy forwarding. Legacy forwarding is a switch; Velocity

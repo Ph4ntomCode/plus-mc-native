@@ -1722,7 +1722,8 @@ std::vector<uint8_t> serialize_chunk_nbt_bytes(const Chunk& chunk, int32_t data_
 }
 
 std::optional<std::vector<uint8_t>>
-encode_chunk_body(const Chunk& chunk, const BlockStateTable& blocks, const BiomeNameTable& biomes) {
+encode_chunk_body(const Chunk& chunk, const BlockStateTable& blocks, const BiomeNameTable& biomes,
+                  LightMaskEncoding light_masks) {
   mc::net::Writer w;
   w.u32(static_cast<uint32_t>(chunk.x));
   w.u32(static_cast<uint32_t>(chunk.z));
@@ -1937,6 +1938,17 @@ encode_chunk_body(const Chunk& chunk, const BlockStateTable& blocks, const Biome
   auto emit_mask = [&](int64_t m) {
     if (m == 0) {
       w.varint(0);
+    } else if (light_masks == LightMaskEncoding::ByteArray) {
+      // 26.3 `ByteBufCodecs.BIT_SET` is `FriendlyByteBuf.writeByteArray(
+      // value.toByteArray())`: a varint byte length, then the minimal
+      // little-endian-bit-order bytes. A mask with bit 24 set is 4 bytes.
+      const uint64_t bits = static_cast<uint64_t>(m);
+      int length = 0;
+      for (uint64_t v = bits; v != 0; v >>= 8)
+        ++length;
+      w.varint(static_cast<uint32_t>(length));
+      for (int i = 0; i < length; ++i)
+        w.u8(static_cast<uint8_t>((bits >> (8 * i)) & 0xFF));
     } else {
       w.varint(1);
       w.i64(m);

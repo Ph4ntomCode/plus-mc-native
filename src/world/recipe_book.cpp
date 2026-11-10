@@ -125,6 +125,26 @@ void write_ingredient(mc::net::Writer& w, const GeneratedIngredient& ingredient)
 
 // ---- recipe displays -------------------------------------------------------
 
+// TransmuteRecipe.resultDisplay: a transmute whose result carries no item
+// (map cloning's JSON `result` is `{}` — the input keeps its components) is
+// drawn as a Composite of the input's items, one ItemStack per item, as tall
+// as the result count. Sending an ItemStack of air instead is not just wrong,
+// it fails the client's decode: ItemStackTemplate's constructor throws
+// "Item must be non-empty".
+void write_transmute_result(mc::net::Writer& w, const GeneratedRecipe& recipe, int materials) {
+  const int count = transmute_result_count(recipe, materials);
+  if (recipe.result_item != kAirItemId) {
+    write_stack_slot(w, recipe.result_item, count);
+    return;
+  }
+  const GeneratedIngredient& input = recipe_cells(recipe)[0];
+  write_slot_kind(w, SlotKind::Composite);
+  w.varint(input.item_count);
+  const uint16_t* items = kRecipeItems + input.first_item;
+  for (uint32_t i = 0; i < input.item_count; ++i)
+    write_stack_slot(w, static_cast<int32_t>(items[i]), count);
+}
+
 void write_recipe_display(mc::net::Writer& w, const RecipeBookDisplay& display) {
   const GeneratedRecipe& recipe = *display.recipe;
   const GeneratedIngredient* cells = recipe_cells(recipe);
@@ -156,8 +176,7 @@ void write_recipe_display(mc::net::Writer& w, const RecipeBookDisplay& display) 
       write_ingredient_slot(w, cells[0]);
       for (int i = 0; i < display.material_count; ++i)
         write_ingredient_slot(w, cells[1]);
-      write_stack_slot(w, recipe.result_item,
-                       transmute_result_count(recipe, display.material_count));
+      write_transmute_result(w, recipe, display.material_count);
     } else {
       w.varint(recipe.ing_count);
       for (int i = 0; i < recipe.ing_count; ++i)

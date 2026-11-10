@@ -134,6 +134,7 @@ def positions_of(packets, eid):
         got, i = rd_varint(body, 0)
         if got != eid:
             continue
+        _, i = rd_varint(body, i)  # PositionPath.Type.LINEAR
         x, y, z = struct.unpack(">ddd", body[i:i + 24])
         out.append((x, y, z))
     return out

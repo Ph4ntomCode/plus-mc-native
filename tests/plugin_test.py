@@ -320,15 +320,18 @@ def decode_spawn_type(body):
 
 
 def decode_position_sync(body):
-    """entity_position_sync (0x23): [varint id][f64 x,y,z,vel x,y,z]
-    [f32 yaw][f32 pitch][u8 ground]."""
+    """entity_position_sync (0x23, 26.3): [varint id][varint PositionPath
+    type = LINEAR 0][f64 x,y,z][f32 yaw][f32 pitch][u8 ground]. The old
+    velocity tuple is kept as zeros for callers that unpack it."""
     eid, pos = rd_varint(body, 0)
-    assert pos + 48 + 9 <= len(body), "entity_position_sync truncated"
-    x, y, z, vx, vy, vz = struct.unpack(">6d", body[pos:pos + 48])
-    yaw, pitch = struct.unpack(">2f", body[pos + 48:pos + 56])
-    ground = body[pos + 56]
-    assert pos + 57 == len(body), f"entity_position_sync: {len(body) - pos - 57} trailing"
-    return eid, x, y, z, vx, vy, vz, yaw, pitch, ground
+    path_type, pos = rd_varint(body, pos)
+    assert path_type == 0, f"position_sync path type {path_type}"
+    assert pos + 24 + 9 <= len(body), "entity_position_sync truncated"
+    x, y, z = struct.unpack(">3d", body[pos:pos + 24])
+    yaw, pitch = struct.unpack(">2f", body[pos + 24:pos + 32])
+    ground = body[pos + 32]
+    assert pos + 33 == len(body), f"entity_position_sync: {len(body) - pos - 33} trailing"
+    return eid, x, y, z, 0.0, 0.0, 0.0, yaw, pitch, ground
 
 
 def decode_player_position(body):

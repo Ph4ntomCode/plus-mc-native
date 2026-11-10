@@ -515,15 +515,25 @@ public:
   virtual size_t registry_size() const = 0;
 };
 
-// Encodes the body of play 0x2d for `chunk` (everything after the packet id):
+// The four light masks at the end of a chunk body. 26.3's
+// `ByteBufCodecs.BIT_SET` is a length-prefixed byte array (`BitSet.toByteArray`,
+// little-endian bit order), while 26.1/26.2's `FriendlyByteBuf.writeBitSet` is a
+// varint-counted long array. An empty mask is `0` in both, so the all-air
+// fallback body needs no version choice.
+enum class LightMaskEncoding { ByteArray, LongArray };
+
+// Encodes the body of play 0x2e for `chunk` (everything after the packet id):
 // x/z, heightmaps, section bytes, block entities (none), light data. Returns
 // nullopt when a block/biome state has no network id or the container is
 // malformed. The heightmap emission order is the committed fixture
 // capture's (5,4,1) — clients route entries by type varint so any order is
 // valid (vanilla's own order varies run to run); byte comparisons against
 // captures must either match this order or normalize heightmap order.
+// The canonical 26.3 wire uses `ByteArray`; a translated 26.1/26.2 client
+// passes `LongArray`.
 std::optional<std::vector<uint8_t>>
-encode_chunk_body(const Chunk& chunk, const BlockStateTable& blocks, const BiomeNameTable& biomes);
+encode_chunk_body(const Chunk& chunk, const BlockStateTable& blocks, const BiomeNameTable& biomes,
+                  LightMaskEncoding light_masks = LightMaskEncoding::ByteArray);
 
 // `BlockState.blocksMotion()` for a block name — the predicate the two
 // MOTION_BLOCKING heightmaps (and `OCEAN_FLOOR`'s MATERIAL_MOTION_BLOCKING) are

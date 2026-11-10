@@ -192,7 +192,9 @@ int main() {
     want.push_back(0x00); // not obtained: no timestamp
     want.push_back(0x01); // show
     expect_bytes("update_advancements progress",
-                 mc::server::make_update_advancements(false, {}, {}, progress, true), want);
+                 mc::server::make_update_advancements(false, {}, {}, progress, true,
+                                                      mc::server::AdvancementLayout::Legacy),
+                 want);
   }
 
   // ---- update_advancements (0x85), one added advancement ------------------
@@ -217,7 +219,37 @@ int main() {
     push_varint(&want, 0); // no progress
     want.push_back(0x00);  // showAdvancements false (the tick's `flushDirty(false)` shape)
     expect_bytes("update_advancements added",
-                 mc::server::make_update_advancements(true, {root}, {}, {}, false), want);
+                 mc::server::make_update_advancements(true, {root}, {}, {}, false,
+                                                      mc::server::AdvancementLayout::Legacy),
+                 want);
+  }
+
+  // ---- update_advancements (0x85), 26.3 positioned form -------------------
+  {
+    std::vector<uint8_t> want = {0x85, 0x01, 0x01, 0x01};
+    push_identifier(&want, "minecraft:story/root");
+    want.push_back(0x00); // no parent
+    want.push_back(0x01); // a display
+    push_component_translate(&want, "advancements.story.root.title");
+    push_component_translate(&want, "advancements.story.root.description");
+    push_template_icon(&want, "minecraft:grass_block", 1);
+    push_varint(&want, 0); // AdvancementType.TASK
+    push_u32(&want, 1);    // background present, no toast, not hidden
+    push_identifier(&want, "minecraft:gui/advancements/backgrounds/stone");
+    // 26.3 DisplayInfo stops here: the coordinates moved out of it.
+    push_varint(&want, 1); // one requirement set
+    push_varint(&want, 1); // of one criterion
+    push_identifier(&want, "crafting_table");
+    want.push_back(0x01);  // sends_telemetry_event
+    push_f32(&want, 0.0f); // PositionedAdvancement.x
+    push_f32(&want, 1.75f); // PositionedAdvancement.y
+    push_varint(&want, 0); // no removals
+    push_varint(&want, 0); // no progress
+    want.push_back(0x00);  // showAdvancements false
+    expect_bytes("update_advancements positioned",
+                 mc::server::make_update_advancements(true, {root}, {}, {}, false,
+                                                      mc::server::AdvancementLayout::Positioned),
+                 want);
   }
 
   const GeneratedAdvancement* adventuring =

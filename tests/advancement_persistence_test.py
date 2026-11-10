@@ -121,9 +121,10 @@ def rd_f32(buf, pos):
 
 def read_display(buf, pos):
     """DisplayInfo.serializeToNetwork: [Component title][Component description]
-    [ItemStackTemplate icon][varint frame][u32 flags][utf background when bit 0]
-    [f32 x][f32 y]. The icon is the *template* codec — item id, then count — and
-    the display always carries an empty component patch."""
+    [ItemStackTemplate icon][varint frame][u32 flags][utf background when bit 0].
+    26.3's PositionedAdvancement carries the coordinates after the holder; the
+    icon is the *template* codec — item id, then count — and the display always
+    carries an empty component patch."""
     title, _, pos = rd_nbt_translate(buf, pos)
     description, _, pos = rd_nbt_translate(buf, pos)
     icon, pos = rd_varint(buf, pos)
@@ -137,8 +138,6 @@ def read_display(buf, pos):
     background = None
     if flags & CB_DISPLAY_BACKGROUND:
         background, pos = rd_string(buf, pos)
-    x, pos = rd_f32(buf, pos)
-    y, pos = rd_f32(buf, pos)
     return {
         "title": title,
         "description": description,
@@ -148,8 +147,6 @@ def read_display(buf, pos):
         "background": background,
         "show_toast": bool(flags & CB_DISPLAY_TOAST),
         "hidden": bool(flags & CB_DISPLAY_HIDDEN),
-        "x": x,
-        "y": y,
     }, pos
 
 
@@ -201,9 +198,14 @@ def read_progress(buf, pos):
 
 
 def read_update_advancements(body):
-    """update_advancements (0x82): [bool reset]
-    [varint added]{[utf id][Advancement]}[varint removed]{[utf id]}
+    """update_advancements (0x85): [bool reset]
+    [varint added]{[utf id][Advancement][f32 x][f32 y]}
+    [varint removed]{[utf id]}
     [varint progress]{[utf id][AdvancementProgress]}[bool show].
+
+    26.3's added entry is a PositionedAdvancement: the coordinates follow the
+    AdvancementHolder instead of living in DisplayInfo. The decoder folds them
+    back onto the display so callers can keep asking display["x"].
 
     The whole body must be consumed, so a field that moved or a length that is
     wrong fails here rather than leaving the rest of the test reading garbage.
@@ -215,6 +217,11 @@ def read_update_advancements(body):
     for _ in range(count):
         adv_id, pos = rd_string(body, pos)
         advancement, pos = read_advancement(body, pos)
+        x, pos = rd_f32(body, pos)
+        y, pos = rd_f32(body, pos)
+        advancement["x"], advancement["y"] = x, y
+        if advancement["display"] is not None:
+            advancement["display"]["x"], advancement["display"]["y"] = x, y
         added.append((adv_id, advancement))
     count, pos = rd_varint(body, pos)
     removed = []

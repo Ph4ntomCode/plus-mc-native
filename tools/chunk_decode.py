@@ -7,7 +7,8 @@ Parses everything after the packet id:
     heightmaps: varint count of { type: varint, longs: varint-counted i64[] },
     chunkData: varint length, then the raw section bytes (decoded here),
     blockEntities: varint count (compounds skipped, counted by length),
-    four light masks (each varint-counted i64[]),
+    four light masks (26.3: varint byte length + bytes, `BitSet.toByteArray`;
+    26.1/26.2: varint-counted i64[]; `mask_encoding` selects),
     sky-light arrays and block-light arrays (varint count of varint-length u8[]).
 
 Sections inside chunkData (26.2, ground truth from vanilla decompile):
@@ -21,7 +22,8 @@ layout (explicit varint long count) for calibration.
 
 Multi-byte integers (i32 x/z, the i64 arrays, container longs) are
 big-endian, matching the wire; mask long arrays read as big-endian so a sky
-mask 0x06 means slots {1,2} (sections Y = slot - 5).
+mask 0x06 means slots {1,2} (sections Y = slot - 5). Byte-array masks are
+Java `BitSet.toByteArray()` form: little-endian bit order, minimal length.
 
 Usage:
     chunk_decode.py CAPTURE.JSON [CX,CZ] [--long-count]
@@ -116,7 +118,7 @@ def container(r, name, long_count, cells=4096, section_budget=None):
     return bits, entries, n_longs, list(raw)
 
 
-def decode(body, long_count=False):
+def decode(body, long_count=False, mask_encoding="bytes"):
     r = R(body)
     out = {"x": r.i32(), "z": r.i32(), "heightmaps": [], "sections": [],
            "block_entities": [], "masks": {}, "sky": [], "block": []}
@@ -147,7 +149,16 @@ def decode(body, long_count=False):
         raise End("block entities present; NBT skipping not implemented")
 
     for name in ("sky", "block", "empty_sky", "empty_block"):
-        out["masks"][name] = r.i64s()
+        if mask_encoding == "bytes":
+            raw = r.bytes_varint()
+            bits = int.from_bytes(raw, "little")
+            words = []
+            while bits:
+                words.append(bits & ((1 << 64) - 1))
+                bits >>= 64
+            out["masks"][name] = words
+        else:
+            out["masks"][name] = r.i64s()
     for name in ("sky", "block"):
         n = r.varint()
         arrs = []

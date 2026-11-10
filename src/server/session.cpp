@@ -817,12 +817,10 @@ std::vector<uint8_t> make_entity_teleport_fields(int32_t entity_id, double x, do
   mc::net::Writer w;
   w.varint(kPlayEntityTeleportId);
   w.varint(static_cast<uint32_t>(entity_id));
+  w.varint(0); // 26.3 PositionPath.Type.LINEAR: the end position, no velocity
   w.f64(x);
   w.f64(y);
   w.f64(z);
-  w.f64(0); // velocity: the server does not track momentum
-  w.f64(0);
-  w.f64(0);
   w.f32(yaw);
   w.f32(pitch);
   w.u8(ground ? 1 : 0);
@@ -4888,7 +4886,8 @@ std::shared_ptr<const std::vector<uint8_t>> chunk_body_for(int cx, int cz,
         biomes = fallback.get();
       }
       const auto& blocks = mc::world::full_block_states();
-      if (auto body = mc::world::encode_chunk_body(*chunk, blocks, *biomes)) {
+      if (auto body = mc::world::encode_chunk_body(
+              *chunk, blocks, *biomes, mc::world::LightMaskEncoding::ByteArray)) {
         auto stored = std::make_shared<const std::vector<uint8_t>>(std::move(*body));
         remember_chunk_body(cx, cz, token, settings.world.get(), stored);
         return stored;
@@ -4912,7 +4911,8 @@ std::shared_ptr<const std::vector<uint8_t>> translated_chunk_body(
     ensure_chunk_light(cx, cz);
     const auto chunk = settings.world->load_chunk(cx, cz);
     if (chunk) {
-      if (auto body = mc::world::encode_chunk_body(*chunk, blocks, biomes))
+      if (auto body = mc::world::encode_chunk_body(
+              *chunk, blocks, biomes, mc::world::LightMaskEncoding::LongArray))
         return std::make_shared<const std::vector<uint8_t>>(std::move(*body));
       log::warn(who, ": translated chunk (", cx, ",", cz,
                 ") has a state outside the target block table; sending void fallback");
@@ -17935,19 +17935,25 @@ void drain_advancement_completions(PlayState& st) {
 // One player's dirty advancement rows as a packet, or empty when nothing moved.
 // Called under the registry lock: the progress pointers point into the model, so
 // the bytes are serialized before the lock drops.
-std::vector<uint8_t> advancement_update_packet(Player& p) {
+std::vector<uint8_t> advancement_update_packet(Player& p,
+                                               mc::server::AdvancementLayout layout) {
   mc::world::PlayerAdvancements::Update update = p.advancements.flush(true);
   if (update.empty())
     return {};
   return mc::server::make_update_advancements(update.reset, update.added, update.removed,
-                                              update.progress, update.show);
+                                              update.progress, update.show, layout);
 }
 
 // `PlayerAdvancements.flushDirty`: build the packet under the registry lock and
 // write it after.
 void flush_advancements(PlayState& st) {
+  // 26.3 carries the coordinates in a PositionedAdvancement wrapper; a
+  // translated 26.1/26.2 connection still reads them inside DisplayInfo.
+  const mc::server::AdvancementLayout layout =
+      st.translated_protocol != 0 ? mc::server::AdvancementLayout::Legacy
+                                  : mc::server::AdvancementLayout::Positioned;
   std::vector<uint8_t> packet;
-  with_me(st, [&](Player& p) { packet = advancement_update_packet(p); });
+  with_me(st, [&](Player& p) { packet = advancement_update_packet(p, layout); });
   if (!packet.empty())
     (void)write(*st.io, st.threshold, std::move(packet));
 }
@@ -17961,7 +17967,7 @@ void flush_join_advancements(mc::net::Stream& io, int threshold, const std::stri
     for (Player& p : g_players) {
       if (p.name != name)
         continue;
-      packet = advancement_update_packet(p);
+      packet = advancement_update_packet(p, mc::server::AdvancementLayout::Positioned);
       break;
     }
   }
@@ -22727,6 +22733,44 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
     if (!write(io, threshold, std::move(p).take()))
       return false;
   }
+  // A real client answers one keep-alive and then waits for the next. Without
+  // this thread an idle translated session hits the socket receive backstop
+  // about 30 s after joining, even though the client is healthy. Frames are
+  // serialized by the stream, so this can write alongside the play loop and
+  // the canonical broadcasts. The joiner below stops and joins on every return.
+  const int keepalive_interval_ms =
+      settings.keep_alive_ms > 0 ? settings.keep_alive_ms : 10000;
+  std::atomic<bool> keepalive_stop{false};
+  std::thread keepalive_thread([&io, threshold, keepalive_id, keepalive_interval_ms,
+                                &keepalive_stop] {
+    int64_t payload = 1;
+    for (;;) {
+      for (int waited = 0; waited < keepalive_interval_ms; waited += 100) {
+        if (keepalive_stop.load(std::memory_order_relaxed))
+          return;
+        const int remaining = keepalive_interval_ms - waited;
+        std::this_thread::sleep_for(
+            std::chrono::milliseconds(remaining < 100 ? remaining : 100));
+      }
+      if (keepalive_stop.load(std::memory_order_relaxed))
+        return;
+      mc::net::Writer p;
+      p.varint(keepalive_id);
+      p.i64(payload++);
+      if (!write(io, threshold, std::move(p).take()))
+        return;
+    }
+  });
+  struct KeepaliveJoiner {
+    std::atomic<bool>& stop;
+    std::thread& thread;
+    KeepaliveJoiner(std::atomic<bool>& s, std::thread& t) : stop(s), thread(t) {}
+    ~KeepaliveJoiner() {
+      stop.store(true, std::memory_order_relaxed);
+      if (thread.joinable())
+        thread.join();
+    }
+  } keepalive_joiner{keepalive_stop, keepalive_thread};
   log::info("translated ", client_protocol, " ", name, " entered play (entity ", entity_id, ", ",
             side * side,
             t0_play ? " terrain chunks at view distance " : " void chunks at view distance ",
@@ -22853,8 +22897,104 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
   int test_menu_stage = settings.test_t0_menus ? 1 : 0;
   int64_t test_menu_at_ms = monotonic_ms() + 4000;
 
+  // Two-client real-client smoke hook (tests/real_client_smoke_test.py
+  // --canonical-jar): once a canonical player is in play, log the tracking
+  // pair in both directions, teleport this player out of range and back, and
+  // log each state at the instant it changes. The harness asserts the pair
+  // booleans, so a real T0 client staying connected through the canonical
+  // proxy's removal and respawn is checked against the server's actual pair
+  // sets, not liveness alone. The teleport is vertical on purpose: it changes
+  // the 3D tracking distance without crossing a chunk boundary, so the smoke
+  // does not depend on generating a new view. The client gets the same
+  // Synchronize Player Position packet the join used.
+  int test_visibility_stage = settings.test_t0_visibility ? 1 : 0;
+  int64_t test_visibility_at_ms = monotonic_ms() + 5000;
+  double test_visibility_back_x = 0.0;
+  double test_visibility_back_y = 0.0;
+  double test_visibility_back_z = 0.0;
+  auto translated_visibility = [&](int* canonical, int* canonical_sees_t0,
+                                   int* t0_sees_canonical) {
+    std::lock_guard<std::mutex> players_lock(g_players_mutex);
+    std::lock_guard<std::mutex> lock(g_legacy_peers_mutex);
+    *canonical = 0;
+    *canonical_sees_t0 = 0;
+    *t0_sees_canonical = 0;
+    for (const LegacyPeer& peer : g_legacy_peers) {
+      if (peer.io != &io)
+        continue;
+      for (const Player& viewer : g_players) {
+        ++*canonical;
+        if (viewer.translated_peers.count(peer.entity_id) != 0)
+          ++*canonical_sees_t0;
+        if (peer.canonical_players.count(viewer.entity_id) != 0)
+          ++*t0_sees_canonical;
+      }
+    }
+  };
+  auto log_translated_visibility = [&](const char* phase) {
+    int canonical = 0, canonical_sees_t0 = 0, t0_sees_canonical = 0;
+    translated_visibility(&canonical, &canonical_sees_t0, &t0_sees_canonical);
+    log::info("t0 visibility: ", phase, " canonical=", canonical,
+              " canonical_sees_t0=", canonical_sees_t0,
+              " t0_sees_canonical=", t0_sees_canonical);
+  };
+  auto send_translated_player_position = [&](double x, double y, double z) {
+    mc::net::Writer p;
+    p.varint(static_cast<uint32_t>(position_id));
+    p.varint(0); // teleport id
+    p.f64(x);
+    p.f64(y);
+    p.f64(z);
+    p.f64(0);
+    p.f64(0);
+    p.f64(0);
+    p.f32(position_yaw);
+    p.f32(position_pitch);
+    p.u32(0); // relative flags
+    write(io, threshold, std::move(p).take());
+  };
+
   for (;;) {
     publish_legacy_player_state(legacy_state);
+    if (test_visibility_stage != 0) {
+      const int64_t now = monotonic_ms();
+      if (now >= test_visibility_at_ms) {
+        if (test_visibility_stage == 1) {
+          int canonical = 0, canonical_sees_t0 = 0, t0_sees_canonical = 0;
+          translated_visibility(&canonical, &canonical_sees_t0, &t0_sees_canonical);
+          if (canonical == 0 || canonical_sees_t0 != canonical ||
+              t0_sees_canonical != canonical) {
+            // Wait until the canonical join has completed its pairing burst.
+            test_visibility_at_ms = now + 500;
+          } else {
+            log::info("t0 visibility: near canonical=", canonical,
+                      " canonical_sees_t0=", canonical_sees_t0,
+                      " t0_sees_canonical=", t0_sees_canonical);
+            test_visibility_back_x = position_x;
+            test_visibility_back_y = position_y;
+            test_visibility_back_z = position_z;
+            position_y += 100.0; // outside player_tracking_drop_range (56)
+            legacy_state.translated_y = position_y;
+            send_translated_player_position(position_x, position_y, position_z);
+            broadcast_legacy_player_position();
+            log_translated_visibility("far");
+            test_visibility_stage = 2;
+            test_visibility_at_ms = now + 6000;
+          }
+        } else {
+          position_x = test_visibility_back_x;
+          position_y = test_visibility_back_y;
+          position_z = test_visibility_back_z;
+          legacy_state.translated_x = position_x;
+          legacy_state.translated_y = position_y;
+          legacy_state.translated_z = position_z;
+          send_translated_player_position(position_x, position_y, position_z);
+          broadcast_legacy_player_position();
+          log_translated_visibility("back");
+          test_visibility_stage = 0;
+        }
+      }
+    }
     auto frame = mc::protocol::read_frame(io, threshold);
     if (!frame)
       break;
@@ -23154,7 +23294,10 @@ bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& setting
     // (`ServerPlayer.createCommonSpawnInfo`), never the seed itself.
     p.i64(settings.hashed_seed);
     p.u8(static_cast<uint8_t>(settings.gamemode));
-    p.u8(0xFF);                        // previous gamemode: -1 (undefined)
+    // 26.3 encodes the optional previous game mode as 0 = undefined (otherwise
+    // gameMode + 1); the old -1 byte makes the real 26.3 client reject Join
+    // Game at decode time.
+    p.u8(0);                           // previous gamemode: undefined
     p.u8(0);                           // is debug
     p.u8(settings.flat_world ? 1 : 0); // is flat (void/superflat vs overworld)
     p.u8(0);                           // has death location

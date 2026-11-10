@@ -263,9 +263,11 @@ def read_set_health(body):
 
 
 def read_position_sync(body):
-    """entity_position_sync (0x23): [varint eid][f64 x y z][f64 vx vy vz]
-    [f32 yRot][f32 xRot][bool onGround]."""
+    """entity_position_sync (0x23, 26.3): [varint eid][varint PositionPath
+    type = LINEAR 0][f64 x y z][f32 yRot][f32 xRot][bool onGround]."""
     eid, pos = rd_varint(body, 0)
+    path_type, pos = rd_varint(body, pos)
+    assert path_type == 0, f"position_sync path type {path_type}"
     x, y, z = struct.unpack(">ddd", body[pos:pos + 24])
     return {"entity": eid, "x": x, "y": y, "z": z}
 

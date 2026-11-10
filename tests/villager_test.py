@@ -359,9 +359,11 @@ def feedback(packets):
 
 
 def note_positions(packets, positions):
-    """Record every entity_position_sync (0x23) a batch carries."""
+    """Record every entity_position_sync (0x23, 26.3) a batch carries:
+    [varint eid][varint PositionPath type = LINEAR 0][f64 x y z]..."""
     for body in all_of(packets, CB_ENTITY_POSITION_SYNC):
         eid, pos = rd_varint(body, 0)
+        _, pos = rd_varint(body, pos)  # PositionPath.Type.LINEAR
         x, y, z = struct.unpack(">ddd", body[pos:pos + 24])
         positions[eid] = (x, y, z)
     return positions

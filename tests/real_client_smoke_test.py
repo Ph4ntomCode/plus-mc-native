@@ -20,6 +20,12 @@ requires the client to stay connected through both screens and the close. That
 is what proves a real client accepts the new menu packets, not just the
 synthetic wire client.
 
+Supplying a 26.3 jar through ``--canonical-jar`` / ``PLUSMC_CANONICAL_CLIENT_JAR``
+switches to the two-client arm: a real 26.3 client joins alongside the T0
+client, the server runs ``--test-t0-visibility``, and the test asserts the
+logged player pair in both directions across a tracking-range exit and re-entry
+while both clients stay connected.
+
 Library lookup defaults to the repository's vanilla cache::
 
     data/vanilla/_cache/real-client/<version>/libraries
@@ -64,6 +70,12 @@ MENU_MARKERS = (
     "t0 menu smoke: anvil opened",
     "t0 menu smoke: closed",
 )
+CANONICAL_PROTOCOL = 777
+CANONICAL_USERNAME = "RealCanon"
+VISIBILITY_MARKERS = ("near", "far", "back")
+VISIBILITY_RE = re.compile(
+    r"t0 visibility: (near|far|back) canonical=(\d+) "
+    r"canonical_sees_t0=(\d+) t0_sees_canonical=(\d+)")
 
 
 def skip(message: str) -> int:
@@ -213,7 +225,7 @@ def read_log(path: Path) -> str:
         return ""
 
 
-def drain_server(server: subprocess.Popen, client: subprocess.Popen,
+def drain_server(server: subprocess.Popen, clients: list[subprocess.Popen],
                  seconds: float) -> str:
     """Keep the server pipe flowing through the settle period."""
     assert server.stdout is not None
@@ -221,13 +233,164 @@ def drain_server(server: subprocess.Popen, client: subprocess.Popen,
     selector.register(server.stdout, selectors.EVENT_READ)
     lines: list[str] = []
     deadline = time.monotonic() + seconds
-    while time.monotonic() < deadline and client.poll() is None and server.poll() is None:
+    while (time.monotonic() < deadline and server.poll() is None and
+           not any(client.poll() is not None for client in clients)):
         for _ in selector.select(0.2):
             line = server.stdout.readline()
             if line:
                 lines.append(line)
     selector.close()
     return "".join(lines)
+
+
+def prepare_client(label: str, jar_path: str, libraries_path, natives_path,
+                   temp_root: Path) -> dict:
+    """The jar, version and classpath for one real client.
+
+    Raises ValueError with the message the failure output should carry; the
+    caller turns that into the test's exit code.
+    """
+    jar = Path(jar_path).expanduser().resolve()
+    if not jar.is_file():
+        raise ValueError(f"{label} client jar does not exist: {jar}")
+    try:
+        version_info = read_jar_version(jar)
+    except (OSError, ValueError, zipfile.BadZipFile, json.JSONDecodeError) as exc:
+        raise ValueError(f"cannot read {label} client jar {jar}: {exc}") from exc
+    version = str(version_info.get("id", ""))
+    protocol = version_info.get("protocol_version")
+    if not isinstance(protocol, int):
+        raise ValueError(f"{label} client jar {jar} has no numeric protocol_version")
+    if not version:
+        version = {775: "26.1", 776: "26.2", 777: "26.3"}.get(protocol, "")
+    libraries_arg = "--canonical-libraries" if label == "canonical" else "--libraries"
+    libraries = (Path(libraries_path).expanduser().resolve() if libraries_path
+                 else REPO / "data" / "vanilla" / "_cache" / "real-client" / version
+                 / "libraries")
+    if not libraries.is_dir():
+        raise ValueError(f"{label} client libraries not found: {libraries} "
+                         f"(pass {libraries_arg})")
+    library_jars = sorted(libraries.rglob("*.jar"))
+    if not library_jars:
+        raise ValueError(f"no library jars under {libraries}")
+    natives = natives_path
+    if natives is None:
+        cached = libraries.parent / "natives"
+        natives = cached if cached.is_dir() else temp_root / f"{label.lower()}-natives"
+    natives = Path(natives).expanduser().resolve()
+    if not natives.is_dir():
+        try:
+            extract_natives(library_jars, natives)
+        except (OSError, ValueError, zipfile.BadZipFile) as exc:
+            raise ValueError(f"cannot prepare {label} native libraries: {exc}") from exc
+    classpath = os.pathsep.join([str(jar), *(str(path) for path in library_jars)])
+    return {"jar": jar, "version": version, "protocol": protocol,
+            "classpath": classpath, "natives": natives}
+
+
+def launch_client(java: str, client: dict, username: str, game_dir: Path,
+                  assets_dir: Path, quickplay: Path, port: int):
+    """Start one real client; returns its process and its stdout log path."""
+    command = [java]
+    if platform.system() == "Darwin":
+        command.append("-XstartOnFirstThread")
+    command.extend([
+        f"-Djava.library.path={client['natives']}",
+        f"-Dorg.lwjgl.system.SharedLibraryExtractPath={client['natives']}",
+        "-cp", client["classpath"],
+        "net.minecraft.client.main.Main",
+        "--username", username,
+        "--version", client["version"],
+        "--gameDir", str(game_dir),
+        "--assetsDir", str(assets_dir),
+        "--uuid", str(uuid.uuid5(uuid.NAMESPACE_DNS, f"plusmc-real-client-{username}")),
+        "--accessToken", "0",
+        "--versionType", "release",
+        "--quickPlayPath", str(quickplay),
+        "--quickPlayMultiplayer", f"127.0.0.1:{port}",
+    ])
+    game_dir.mkdir(parents=True, exist_ok=True)
+    # A fresh game directory opens the accessibility onboarding screen, which
+    # stops quick play from ever connecting, and the multiplayer warning would
+    # need a click. Pre-seed the two options so the client lands on the title
+    # screen and processes --quickPlayMultiplayer on its own.
+    options = game_dir / "options.txt"
+    if not options.exists():
+        options.write_text("onboardAccessibility:false\nskipMultiplayerWarning:true\n")
+    out_path = game_dir.parent / f"{username}.out"
+    with out_path.open("w") as output:
+        proc = subprocess.Popen(command, stdout=output, stderr=subprocess.STDOUT,
+                                cwd=game_dir,
+                                env={**os.environ, "LIBGL_ALWAYS_SOFTWARE": "1"})
+    return proc, out_path
+
+
+def wait_for_line(server: subprocess.Popen, processes: list[subprocess.Popen],
+                  marker: str, timeout: float) -> tuple[str | None, str]:
+    """Drain the server pipe until a line contains `marker` or a process exits."""
+    assert server.stdout is not None
+    selector = selectors.DefaultSelector()
+    selector.register(server.stdout, selectors.EVENT_READ)
+    lines: list[str] = []
+    found = None
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline and found is None:
+        if server.poll() is not None or any(p.poll() is not None for p in processes):
+            break
+        for _ in selector.select(0.2):
+            line = server.stdout.readline()
+            if not line:
+                continue
+            lines.append(line)
+            if marker in line:
+                found = line
+                break
+    selector.close()
+    return found, "".join(lines)
+
+
+def wait_for_visibility(server: subprocess.Popen,
+                        processes: list[subprocess.Popen],
+                        timeout: float) -> tuple[dict, str]:
+    """Drain the pipe until the three tracking-pair states have been logged."""
+    assert server.stdout is not None
+    selector = selectors.DefaultSelector()
+    selector.register(server.stdout, selectors.EVENT_READ)
+    states: dict[str, tuple[int, int, int]] = {}
+    lines: list[str] = []
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline and len(states) < len(VISIBILITY_MARKERS):
+        if server.poll() is not None or any(p.poll() is not None for p in processes):
+            break
+        for _ in selector.select(0.2):
+            line = server.stdout.readline()
+            if not line:
+                continue
+            lines.append(line)
+            match = VISIBILITY_RE.search(line)
+            if match is not None:
+                states.setdefault(match.group(1),
+                                  (int(match.group(2)), int(match.group(3)),
+                                   int(match.group(4))))
+    selector.close()
+    return states, "".join(lines)
+
+
+def play_failure(server: subprocess.Popen, clients: list[subprocess.Popen],
+                 server_log: str, client_texts: list[str]) -> str | None:
+    """The reason the clients did not stay in play, or None."""
+    if server.poll() is not None:
+        return "server exited while the real client was in play"
+    for client in clients:
+        if client.poll() is not None:
+            return "a real client left play before the settle period ended"
+    combined = server_log + "".join(client_texts)
+    for marker in FAILURE_MARKERS:
+        if marker in combined:
+            return f"client/server reported {marker!r} during play"
+    if "left the game" in server_log or "lost connection" in server_log:
+        return "server reported the real client leaving play"
+    return None
 
 
 def main(argv: list[str]) -> int:
@@ -239,6 +402,14 @@ def main(argv: list[str]) -> int:
                         help="directory containing the client's library jars")
     parser.add_argument("--natives", type=Path,
                         help="directory containing extracted client natives")
+    parser.add_argument("--canonical-jar",
+                        default=os.environ.get("PLUSMC_CANONICAL_CLIENT_JAR"),
+                        help="26.3 client jar for the two-client visibility run "
+                             "(or set PLUSMC_CANONICAL_CLIENT_JAR)")
+    parser.add_argument("--canonical-libraries", type=Path,
+                        help="directory containing the 26.3 client's library jars")
+    parser.add_argument("--canonical-natives", type=Path,
+                        help="directory containing extracted 26.3 client natives")
     parser.add_argument("--java", default="java", help="Java 21+ executable")
     parser.add_argument("--timeout", type=float, default=420.0,
                         help="seconds to reach play")
@@ -251,147 +422,139 @@ def main(argv: list[str]) -> int:
     if not args.client_jar:
         return skip("no client jar supplied (--client-jar or PLUSMC_CLIENT_JAR)")
 
-    jar = Path(args.client_jar).expanduser().resolve()
-    if not jar.is_file():
-        return fail(f"client jar does not exist: {jar}")
-    try:
-        version_info = read_jar_version(jar)
-    except (OSError, ValueError, zipfile.BadZipFile, json.JSONDecodeError) as exc:
-        return fail(f"cannot read {jar}: {exc}")
-
-    version = str(version_info.get("id", ""))
-    protocol = version_info.get("protocol_version")
-    if not isinstance(protocol, int):
-        return fail(f"{jar} version.json has no numeric protocol_version")
-    if protocol not in SUPPORTED_PROTOCOLS:
-        return fail(f"client {version or jar.name} uses protocol {protocol}; "
-                    "only 26.1.x/26.2 (775/776) are supported")
-    if not version:
-        version = SUPPORTED_PROTOCOLS[protocol]
-
     java = shutil.which(args.java)
     if java is None:
         return fail(f"Java executable not found: {args.java}")
-
-    libraries = args.libraries
-    if libraries is None:
-        libraries = REPO / "data" / "vanilla" / "_cache" / "real-client" / version / "libraries"
-    libraries = libraries.expanduser().resolve()
-    if not libraries.is_dir():
-        return fail(f"client libraries not found: {libraries} "
-                    "(pass --libraries; 26.2 cache hint: "
-                    "data/vanilla/_cache/real-client/26.2/libraries)")
-    library_jars = sorted(libraries.rglob("*.jar"))
-    if not library_jars:
-        return fail(f"no library jars under {libraries}")
-
     server_path = Path(args.server).resolve()
     if not server_path.is_file():
         return fail(f"server binary does not exist: {server_path}")
 
     temp_root = Path(tempfile.mkdtemp(prefix="plusmc-real-client-"))
-    game_dir = temp_root / "game"
-    assets_dir = temp_root / "assets"
-    game_dir.mkdir()
-    assets_dir.mkdir()
-
-    natives = args.natives
-    if natives is None:
-        cached = libraries.parent / "natives"
-        natives = cached if cached.is_dir() else temp_root / "natives"
-    natives = natives.expanduser().resolve()
-    if not natives.is_dir():
-        try:
-            extract_natives(library_jars, natives)
-        except (OSError, ValueError, zipfile.BadZipFile) as exc:
-            shutil.rmtree(temp_root, ignore_errors=True)
-            return fail(f"cannot prepare native libraries: {exc}")
-
-    classpath = os.pathsep.join([str(jar), *(str(path) for path in library_jars)])
-    server_log = ""
-    client_log = ""
     server: subprocess.Popen | None = None
-    client: subprocess.Popen | None = None
-    server_out = temp_root / "server.log"
-    client_out = temp_root / "client.out"
+    clients: list[subprocess.Popen] = []
+    server_log = ""
     try:
-        server = subprocess.Popen(
-            [str(server_path), "--host", "127.0.0.1", "--port", "0",
-             "--offline-mode", "--test-t0-menus", "--worldgen", "42", "--view-distance", "2",
-             "--data", str(REPO / "data" / "vanilla")],
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+        try:
+            t0 = prepare_client("T0", args.client_jar, args.libraries, args.natives,
+                                temp_root)
+        except (OSError, ValueError, zipfile.BadZipFile) as exc:
+            return fail(str(exc))
+        if t0["protocol"] not in SUPPORTED_PROTOCOLS:
+            return fail(f"client {t0['version']} uses protocol {t0['protocol']}; "
+                        "only 26.1.x/26.2 (775/776) are supported")
+
+        canonical = None
+        if args.canonical_jar:
+            try:
+                canonical = prepare_client("canonical", args.canonical_jar,
+                                           args.canonical_libraries,
+                                           args.canonical_natives, temp_root)
+            except (OSError, ValueError, zipfile.BadZipFile) as exc:
+                return fail(str(exc))
+            if canonical["protocol"] != CANONICAL_PROTOCOL:
+                return fail(f"canonical client {canonical['version']} uses protocol "
+                            f"{canonical['protocol']}; only 26.3 (777) is supported")
+
+        assets_dir = temp_root / "assets"
+        assets_dir.mkdir()
+        server_command = [
+            str(server_path), "--host", "127.0.0.1", "--port", "0",
+            "--offline-mode", "--worldgen", "42", "--view-distance", "2",
+            "--data", str(REPO / "data" / "vanilla"),
+        ]
+        server_command.append("--test-t0-visibility" if canonical is not None
+                              else "--test-t0-menus")
+        server = subprocess.Popen(server_command, stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT, text=True, bufsize=1)
         port, server_log = listen(server, min(args.timeout, 30.0))
         if port is None:
-            return fail("server did not report a listening port", server_log=server_log + read_log(server_out))
+            return fail("server did not report a listening port",
+                        server_log=server_log)
 
-        command = [java]
-        if platform.system() == "Darwin":
-            command.append("-XstartOnFirstThread")
-        command.extend([
-            f"-Djava.library.path={natives}",
-            f"-Dorg.lwjgl.system.SharedLibraryExtractPath={natives}",
-            "-cp", classpath,
-            "net.minecraft.client.main.Main",
-            "--username", "RealClient",
-            "--version", version,
-            "--gameDir", str(game_dir),
-            "--assetsDir", str(assets_dir),
-            "--uuid", str(uuid.uuid5(uuid.NAMESPACE_DNS, "plusmc-real-client")),
-            "--accessToken", "0",
-            "--versionType", "release",
-            "--quickPlayPath", str(temp_root / "quickplay.log"),
-            "--quickPlayMultiplayer", f"127.0.0.1:{port}",
-        ])
-        with client_out.open("w") as output:
-            client = subprocess.Popen(command, stdout=output, stderr=subprocess.STDOUT,
-                                      cwd=game_dir, env={**os.environ,
-                                                         "LIBGL_ALWAYS_SOFTWARE": "1"})
-            join_line, join_log = wait_for_join(server, client, args.timeout)
-            server_log += join_log
-            if join_line is None:
-                client_log = read_log(client_out)
-                if client.poll() is None:
-                    return fail(f"client did not join within {args.timeout:.0f}s",
-                                server_log=server_log, client_log=client_log)
-                return fail("client exited before joining", server_log=server_log,
-                            client_log=client_log)
-            expected = f"translated {protocol} RealClient entered play"
-            if expected not in join_line:
-                return fail(f"client reached play without the T0 join line {expected!r}",
-                            server_log=server_log,
-                            client_log=read_log(game_dir / "logs" / "latest.log"))
+        t0_game = temp_root / "t0-game"
+        t0_proc, t0_out = launch_client(java, t0, "RealClient", t0_game, assets_dir,
+                                        temp_root / "t0-quickplay.log", port)
+        clients.append(t0_proc)
+        join_line, join_log = wait_for_join(server, t0_proc, args.timeout)
+        server_log += join_log
+        if join_line is None:
+            if t0_proc.poll() is None:
+                return fail(f"client did not join within {args.timeout:.0f}s",
+                            server_log=server_log, client_log=read_log(t0_out))
+            return fail("client exited before joining", server_log=server_log,
+                        client_log=read_log(t0_out))
+        expected = f"translated {t0['protocol']} RealClient entered play"
+        if expected not in join_line:
+            return fail(f"client reached play without the T0 join line {expected!r}",
+                        server_log=server_log,
+                        client_log=read_log(t0_game / "logs" / "latest.log"))
 
-            menu_seen, menu_log = wait_for_markers(server, client, MENU_MARKERS, 45.0)
+        if canonical is None:
+            menu_seen, menu_log = wait_for_markers(server, t0_proc, MENU_MARKERS, 45.0)
             server_log += menu_log
             missing = [marker for marker in MENU_MARKERS if marker not in menu_seen]
             if missing:
                 return fail(f"client did not accept the forced menus (missing {missing})",
                             server_log=server_log,
-                            client_log=read_log(game_dir / "logs" / "latest.log"))
-
-            server_log += drain_server(server, client, args.settle)
-
-            client_log = read_log(client_out)
-            latest = read_log(game_dir / "logs" / "latest.log")
-            combined_client = client_log + latest
-            if client.poll() is not None:
-                return fail("client left play before the settle period ended",
-                            server_log=server_log, client_log=combined_client)
-            if server.poll() is not None:
-                return fail("server exited while the real client was in play",
-                            server_log=server_log, client_log=combined_client)
-            for marker in FAILURE_MARKERS:
-                if marker in combined_client or marker in server_log:
-                    return fail(f"client/server reported {marker!r} during play",
-                                server_log=server_log, client_log=combined_client)
-            if "left the game" in server_log or "lost connection" in server_log:
-                return fail("server reported the real client leaving play",
-                            server_log=server_log, client_log=combined_client)
-            print(f"real client {version} (protocol {protocol}) joined, stayed in play, "
-                  "and accepted the enchanting-table and anvil menus")
+                            client_log=read_log(t0_game / "logs" / "latest.log"))
+            server_log += drain_server(server, clients, args.settle)
+            failure = play_failure(server, clients, server_log,
+                                   [read_log(t0_out),
+                                    read_log(t0_game / "logs" / "latest.log")])
+            if failure is not None:
+                return fail(failure, server_log=server_log,
+                            client_log=read_log(t0_out))
+            print(f"real client {t0['version']} (protocol {t0['protocol']}) joined, "
+                  "stayed in play, and accepted the enchanting-table and anvil menus")
             return 0
+
+        canon_game = temp_root / "canonical-game"
+        canon_proc, canon_out = launch_client(
+            java, canonical, CANONICAL_USERNAME, canon_game, assets_dir,
+            temp_root / "canonical-quickplay.log", port)
+        clients.append(canon_proc)
+        joined, canon_log = wait_for_line(
+            server, clients, f"{CANONICAL_USERNAME} joined the game", args.timeout)
+        server_log += canon_log
+        if joined is None:
+            return fail(f"canonical client did not join within {args.timeout:.0f}s",
+                        server_log=server_log, client_log=read_log(canon_out))
+
+        states, visibility_log = wait_for_visibility(server, clients, 120.0)
+        server_log += visibility_log
+        missing = [phase for phase in VISIBILITY_MARKERS if phase not in states]
+        if missing:
+            return fail(f"tracking visibility did not complete (missing {missing})",
+                        server_log=server_log,
+                        client_log=read_log(t0_out) + read_log(canon_out))
+        expected_states = {"near": (1, 1), "far": (0, 0), "back": (1, 1)}
+        for phase in VISIBILITY_MARKERS:
+            canonical_count, canonical_sees_t0, t0_sees_canonical = states[phase]
+            want_t0, want_canonical = expected_states[phase]
+            if canonical_count < 1 or (canonical_sees_t0, t0_sees_canonical) != (
+                    want_t0, want_canonical):
+                return fail(
+                    f"visibility {phase}: canonical={canonical_count} "
+                    f"canonical_sees_t0={canonical_sees_t0} "
+                    f"t0_sees_canonical={t0_sees_canonical}",
+                    server_log=server_log,
+                    client_log=read_log(t0_out) + read_log(canon_out))
+
+        server_log += drain_server(server, clients, args.settle)
+        failure = play_failure(
+            server, clients, server_log,
+            [read_log(t0_out), read_log(t0_game / "logs" / "latest.log"),
+             read_log(canon_out), read_log(canon_game / "logs" / "latest.log")])
+        if failure is not None:
+            return fail(failure, server_log=server_log,
+                        client_log=read_log(t0_out) + read_log(canon_out))
+        print(f"real clients {canonical['version']} (protocol "
+              f"{canonical['protocol']}) and {t0['version']} (protocol "
+              f"{t0['protocol']}) paired in both directions, respawned after a "
+              "tracking-range exit, and stayed in play")
+        return 0
     finally:
-        for process in (client, server):
+        for process in [*clients, server]:
             if process is not None and process.poll() is None:
                 process.terminate()
                 try:
@@ -402,7 +565,7 @@ def main(argv: list[str]) -> int:
         if server is not None and server.stdout is not None:
             server.stdout.close()
         if args.keep:
-            server_out.write_text(server_log or read_log(server_out))
+            (temp_root / "server.log").write_text(server_log)
             print(f"kept real-client artifacts in {temp_root}", file=sys.stderr)
         else:
             shutil.rmtree(temp_root, ignore_errors=True)

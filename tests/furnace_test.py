@@ -294,9 +294,11 @@ def read_set_experience(body):
 
 
 def read_position_sync(body):
-    """sync_entity_position (0x23): [varint entity][f64 x/y/z][f64 vx/vy/vz]
-    [f32 yRot][f32 xRot][u8 onGround]."""
+    """sync_entity_position (0x23, 26.3): [varint entity][varint PositionPath
+    type = LINEAR 0][f64 x/y/z][f32 yRot][f32 xRot][u8 onGround]."""
     eid, i = rd_varint(body, 0)
+    path_type, i = rd_varint(body, i)
+    assert path_type == 0, f"position_sync path type {path_type}"
     x, y, z = struct.unpack(">ddd", body[i:i + 24])
     return (eid, x, y, z)
 

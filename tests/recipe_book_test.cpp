@@ -78,6 +78,7 @@ bool contains(const std::vector<int32_t>& ids, int32_t id) {
 struct SlotView {
   int kind = -1;
   std::vector<int32_t> items; // Item / Composite members
+  std::vector<SlotView> members; // Composite members, with their own payload
   int32_t stack_item = 0;
   int stack_count = 0;
   // A SmithingTrim demo (kind 8): the base and material it trims, as the item
@@ -110,6 +111,10 @@ bool read_slot_display(mc::net::Reader& r, SlotView* out) {
       return false;
     out->stack_item = static_cast<int32_t>(id);
     out->stack_count = static_cast<int>(count);
+    // ItemStackTemplate's constructor throws "Item must be non-empty" for air
+    // or a zero count, so either one would fail the client's decode.
+    CHECK(id != 0);
+    CHECK(count > 0);
     return added == 0 && removed == 0; // every result we send carries no components
   }
   case 8: { // SmithingTrim (SlotDisplay.SmithingTrimDemoSlotDisplay)
@@ -133,6 +138,7 @@ bool read_slot_display(mc::net::Reader& r, SlotView* out) {
       if (!read_slot_display(r, &inner))
         return false;
       out->items.push_back(inner.items.empty() ? inner.stack_item : inner.items[0]);
+      out->members.push_back(inner);
     }
     return true;
   }
@@ -620,6 +626,43 @@ void test_recipe_book_add() {
     }
     CHECK(transforms == 12);
     CHECK(demos == 18);
+  }
+
+  // A transmute whose result has no fixed item — map cloning's `result` is
+  // `{}` — cannot be an ItemStack display: the client's ItemStackTemplate
+  // constructor throws "Item must be non-empty" on air. Vanilla draws it as a
+  // Composite of the input's items, one stack per item, as tall as the
+  // material count; that is what has to go out.
+  {
+    const RecipeBookDisplay* cloning = display_named("map_cloning");
+    CHECK(cloning != nullptr);
+    if (cloning) {
+      const std::vector<int32_t> input_items = ingredient_items(recipe_cells(*cloning->recipe)[0]);
+      int shown = 0;
+      for (uint32_t i = 0; i < all.size(); ++i) {
+        if (all[i].recipe != cloning->recipe)
+          continue;
+        ++shown;
+        mc::net::Writer one;
+        write_recipe_book_add(one, {static_cast<int32_t>(i)}, 0, false);
+        const std::vector<uint8_t> entry_bytes = std::move(one).take();
+        mc::net::Reader er(entry_bytes);
+        uint32_t n = 0;
+        CHECK(er.varint(&n));
+        CHECK(n == 1);
+        EntryView entry;
+        CHECK(read_entry(er, &entry));
+        CHECK(entry.display.kind == static_cast<int>(DisplayKind::CraftingShapeless));
+        CHECK(entry.display.result.kind == static_cast<int>(SlotKind::Composite));
+        CHECK(entry.display.result.members.size() == input_items.size());
+        for (const SlotView& member : entry.display.result.members) {
+          CHECK(member.kind == static_cast<int>(SlotKind::ItemStack));
+          CHECK(contains(input_items, member.stack_item));
+          CHECK(member.stack_count == static_cast<int>(all[i].material_count));
+        }
+      }
+      CHECK(shown == 8); // one display per material count, 1..8
+    }
   }
 
   // The categories have to land in the tabs the crafting book lists, or the

@@ -558,18 +558,23 @@ LIGHT_ARRAY_BYTES = 2048
 # The same body before Phase 4 milestone B wired the engine in: 1104 bytes, of
 # which the light half was four zero masks and two empty array lists (6 bytes).
 UNLIT_VOID_BODY = 1104
-LIT_VOID_BODY = UNLIT_VOID_BODY - 6 + 28 + (1 + SKY_SECTION_SLOTS * (2 + LIGHT_ARRAY_BYTES)) + 1
+# 26.3 masks are length-prefixed byte arrays: sky bits 1..24 -> 4 bytes,
+# empty_sky bit 0 -> 1, empty_block bits 0..24 -> 4, block empty.
+LIT_VOID_MASK_BYTES = (1 + 4) + 1 + (1 + 1) + (1 + 4)
+LIT_VOID_BODY = (UNLIT_VOID_BODY - 6 + LIT_VOID_MASK_BYTES +
+                 (1 + SKY_SECTION_SLOTS * (2 + LIGHT_ARRAY_BYTES)) + 1)
 
 
 def decode_chunk_light(body: bytes) -> dict:
     """The light half of a clientbound level_chunk_with_light (0x2e) body.
 
     Walks every field up to the light data — x, z, the heightmaps, the section
-    blob, the block entities — then decodes what follows: the four masks (each a
-    varint-counted i64 array, big-endian, so slot `i` of the sky mask is the
-    light section at `min_section_y - 1 + i`), then the two array lists (a varint
-    count of varint-length byte arrays). The tail must be consumed exactly, so a
-    slip in the walk cannot hide behind a prefix that happens to look sane.
+    blob, the block entities — then decodes what follows: the four masks (26.3's
+    length-prefixed byte arrays, `BitSet.toByteArray`, so slot `i` of the sky
+    mask is the light section at `min_section_y - 1 + i`), then the two array
+    lists (a varint count of varint-length byte arrays). The tail must be
+    consumed exactly, so a slip in the walk cannot hide behind a prefix that
+    happens to look sane.
     """
     (x, z) = struct.unpack(">ii", body[0:8])
     pos = 8
@@ -584,12 +589,9 @@ def decode_chunk_light(body: bytes) -> dict:
     assert n_block_entities == 0, f"a void chunk held {n_block_entities} block entities"
     masks = {}
     for name in ("sky", "block", "empty_sky", "empty_block"):
-        bits = 0
-        n_longs, pos = rd_varint(body, pos)
-        for i in range(n_longs):
-            (word,) = struct.unpack(">Q", body[pos:pos + 8])
-            pos += 8
-            bits |= word << (64 * i)
+        n_bytes, pos = rd_varint(body, pos)
+        bits = int.from_bytes(body[pos:pos + n_bytes], "little")
+        pos += n_bytes
         masks[name] = bits
     arrays = {}
     for name in ("sky", "block"):

@@ -286,10 +286,12 @@ def read_remove_entities(body):
 
 def note_positions(packets, positions):
     """Record every entity_position_sync (0x23) a batch carries, so a step that
-    has to stand next to a mob that has walked can find it again. Body:
-    [varint eid][f64 x y z][f64 vx vy vz][f32 yaw][f32 pitch][bool onGround]."""
+    has to stand next to a mob that has walked can find it again. 26.3 body:
+    [varint eid][varint PositionPath type = LINEAR 0][f64 x y z]
+    [f32 yaw][f32 pitch][bool onGround]."""
     for body in all_of(packets, CB_ENTITY_POSITION_SYNC):
         eid, pos = rd_varint(body, 0)
+        _, pos = rd_varint(body, pos)  # PositionPath.Type.LINEAR
         x, y, z = struct.unpack(">ddd", body[pos:pos + 24])
         positions[eid] = (x, y, z)
     return positions

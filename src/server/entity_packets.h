@@ -128,12 +128,18 @@ inline std::vector<uint8_t> make_experience_orb_spawn(int32_t eid, const uint8_t
 }
 
 // sync_entity_position (0x23, ClientboundEntityPositionSyncPacket): the
-// authoritative position *and* velocity of one entity, which is how an orb's
-// flight is kept in step with the client's own prediction:
+// authoritative position of one entity. 26.3 replaced the 26.2
+// `PositionMoveRotation` (position + delta movement + rotations) with a
+// `PositionPath` dispatch:
 //
-//   varint entity id, then PositionMoveRotation (Vec3 position, Vec3 delta
-//   movement, f32 yRot, f32 xRot — three f64 per Vec3, straight Vec3.STREAM_CODEC
-//   and not an LpVec3), then a bool for `onGround`.
+//   varint entity id, [varint PositionPath type][PositionPath payload],
+//   f32 yRot, f32 xRot, bool onGround.
+//
+// Type LINEAR is 0 and its payload is the end-position Vec3 (three f64).
+// There is no delta movement on this packet any more: successive syncs are
+// the path, which is how vanilla's `of(entity)` sends an ordinary tracking
+// update. `vx`/`vy`/`vz` stay in the signature for the gameplay callers that
+// still model velocity; the wire does not carry it.
 // `yaw` / `pitch` are absolute rotation in degrees. The ordinary per-tick sync
 // leaves them at zero (the entity's rotation did not move); an authoritative
 // teleport passes the entity's own, because a zero here would snap the client's
@@ -142,15 +148,16 @@ inline std::vector<uint8_t> make_entity_position_sync(int32_t eid, double x, dou
                                                       double vx, double vy, double vz,
                                                       bool on_ground, float yaw = 0.0f,
                                                       float pitch = 0.0f) {
+  (void)vx;
+  (void)vy;
+  (void)vz;
   mc::net::Writer w;
   w.varint(static_cast<uint32_t>(mc::protocol::kPlayEntityTeleportId));
   w.varint(static_cast<uint32_t>(eid));
+  w.varint(0); // PositionPath.Type.LINEAR
   w.f64(x);
   w.f64(y);
   w.f64(z);
-  w.f64(vx);
-  w.f64(vy);
-  w.f64(vz);
   w.f32(yaw);   // yRot
   w.f32(pitch); // xRot
   w.u8(on_ground ? 1 : 0);
@@ -1217,10 +1224,12 @@ inline void write_common_spawn_info(mc::net::Writer& w, const CommonSpawnInfo& i
 //   bitset skyYMask, bitset blockYMask, bitset emptySkyYMask, bitset emptyBlockYMask,
 //   collection<byte[2048]> skyUpdates, collection<byte[2048]> blockUpdates
 //
-// `FriendlyByteBuf.writeBitSet` is a varint long count followed by the longs,
-// big-endian, low word first — the same shape the chunk packet's masks use, and
-// the reason `emit_mask` in world/chunk.cpp and this agree byte for byte. A
-// bitset with nothing set writes a count of 0.
+// 26.3's `ByteBufCodecs.BIT_SET` is a varint byte length followed by
+// `BitSet.toByteArray()` (little-endian bits, trailing zero bytes dropped).
+// 26.1/26.2's `FriendlyByteBuf.writeBitSet` is a varint long count followed by
+// the longs, big-endian, low word first. An empty bitset is `0` in both. The
+// canonical 26.3 builder uses the byte form; `byte_masks = false` is the
+// translated 26.1/26.2 form.
 //
 // Slot `i` is the light section at `first_section_y + i`, and only slots whose
 // light actually moved are named: a section the client already has the right
@@ -1228,17 +1237,36 @@ inline void write_common_spawn_info(mc::net::Writer& w, const CommonSpawnInfo& i
 // `skyChangedLightSectionFilter` works. An all-zero array goes in the empty mask
 // instead of the update list — the client paints that as dark either way, and
 // vanilla writes absent and empty identically.
-inline void write_light_bitset(mc::net::Writer& w, const std::vector<uint64_t>& words) {
+inline void write_light_bitset(mc::net::Writer& w, const std::vector<uint64_t>& words,
+                               bool byte_masks) {
   size_t used = words.size();
   while (used > 0 && words[used - 1] == 0)
     --used;
+  if (byte_masks) {
+    size_t bytes = used * 8;
+    while (bytes > 0) {
+      const size_t word = (bytes - 1) / 8;
+      const int shift = 8 * static_cast<int>((bytes - 1) % 8);
+      if (((words[word] >> shift) & 0xFF) != 0)
+        break;
+      --bytes;
+    }
+    w.varint(static_cast<uint32_t>(bytes));
+    for (size_t i = 0; i < bytes; ++i) {
+      const size_t word = i / 8;
+      const int shift = 8 * static_cast<int>(i % 8);
+      w.u8(static_cast<uint8_t>((words[word] >> shift) & 0xFF));
+    }
+    return;
+  }
   w.varint(static_cast<uint32_t>(used));
   for (size_t i = 0; i < used; ++i)
     w.i64(static_cast<int64_t>(words[i]));
 }
 
 inline std::vector<uint8_t> make_light_update(int cx, int cz, const mc::world::Chunk& chunk,
-                                              const mc::world::LightChange& change) {
+                                              const mc::world::LightChange& change,
+                                              bool byte_masks = true) {
   std::vector<uint64_t> sky_real(change.sky_changed.size(), 0);
   std::vector<uint64_t> block_real(change.block_changed.size(), 0);
   std::vector<uint64_t> sky_empty(change.sky_changed.size(), 0);
@@ -1274,10 +1302,10 @@ inline std::vector<uint8_t> make_light_update(int cx, int cz, const mc::world::C
   w.varint(static_cast<uint32_t>(mc::protocol::kPlayLightUpdateId));
   w.varint(static_cast<uint32_t>(cx));
   w.varint(static_cast<uint32_t>(cz));
-  write_light_bitset(w, sky_real);
-  write_light_bitset(w, block_real);
-  write_light_bitset(w, sky_empty);
-  write_light_bitset(w, block_empty);
+  write_light_bitset(w, sky_real, byte_masks);
+  write_light_bitset(w, block_real, byte_masks);
+  write_light_bitset(w, sky_empty, byte_masks);
+  write_light_bitset(w, block_empty, byte_masks);
   const auto write_arrays = [&](const std::vector<const mc::world::LightArray*>& arrays) {
     w.varint(static_cast<uint32_t>(arrays.size()));
     for (const mc::world::LightArray* data : arrays) {

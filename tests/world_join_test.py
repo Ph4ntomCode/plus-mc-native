@@ -49,7 +49,7 @@ def main() -> None:
     data_root = REPO / "data" / "vanilla"
     assert data_root.is_dir(), "no data/vanilla extraction present; run tools/vanilla-data"
     reference_hex = (FIXTURES / "chunk000_0_0_body.hex").read_text().strip()
-    assert len(reference_hex) // 2 == 7280
+    assert len(reference_hex) // 2 == 7259
 
     with tempfile.TemporaryDirectory(prefix="plusmc-world-") as td:
         world = pathlib.Path(td) / "world"

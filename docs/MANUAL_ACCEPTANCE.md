@@ -37,6 +37,23 @@ fails on an unreadable/unsupported jar, missing libraries, or a client that
 disconnects before the settle period ends. It does not replace the manual
 checks below.
 
+Supplying a 26.3 jar as well switches to the two-client arm:
+
+```bash
+PLUSMC_CLIENT_JAR=/path/to/client-26.2.jar \
+PLUSMC_CANONICAL_CLIENT_JAR=/path/to/client-26.3.jar \
+  ctest -R real-client-smoke --output-on-failure
+```
+
+The 26.3 client joins beside the 26.1/26.2 client. `--test-t0-visibility`
+makes the translated session log the tracking pair in both directions, then
+move itself out of range and back. The test requires both pair bits set before
+the move, both clear while out of range, and both set again after the return,
+with both real clients still connected. The 26.3 library tree is read from
+`data/vanilla/_cache/real-client/26.3/libraries` by default
+(`--canonical-libraries`/`--canonical-natives` override); it is a cache, not
+repository content.
+
 Coverage so far is all four T0 releases: 26.1, 26.1.1 and 26.1.2 (protocol
 775) and 26.2 (protocol 776) were each launched and stayed in play. The 26.1.x
 releases share the 775 wire profile but have separate client jars and captured

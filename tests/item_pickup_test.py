@@ -179,16 +179,19 @@ def read_spawn(body):
 
 
 def read_position_sync(body):
-    """entity_position_sync (0x23): [varint eid][f64 x y z][f64 vx vy vz]
-    [f32 yRot][f32 xRot][bool onGround]."""
+    """entity_position_sync (0x23, 26.3): [varint eid][varint PositionPath
+    type = LINEAR 0][f64 x y z][f32 yRot][f32 xRot][bool onGround]. The delta
+    movement is no longer on the wire."""
     eid, pos = rd_varint(body, 0)
-    x, y, z, vx, vy, vz = struct.unpack(">dddddd", body[pos:pos + 48])
-    pos += 48
+    path_type, pos = rd_varint(body, pos)
+    assert path_type == 0, f"position_sync path type {path_type}"
+    x, y, z = struct.unpack(">ddd", body[pos:pos + 24])
+    pos += 24
     pos += 8  # yRot, xRot
     ground = body[pos]
     pos += 1
     assert pos == len(body), f"position_sync: {len(body) - pos} trailing byte(s)"
-    return {"entity": eid, "x": x, "y": y, "z": z, "vx": vx, "vy": vy, "vz": vz,
+    return {"entity": eid, "x": x, "y": y, "z": z,
             "ground": bool(ground)}
 
 

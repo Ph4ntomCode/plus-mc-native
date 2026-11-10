@@ -2081,7 +2081,7 @@ def run_client(port: int, protocol: int, case: dict):
             elif pid == PLAY_CHUNK:
                 x, z = struct.unpack(">ii", body[:8])
                 chunks.add((x, z))
-                decoded = chunk_decode.decode(body)
+                decoded = chunk_decode.decode(body, mask_encoding="longs")
                 assert len(decoded["sections"]) == 24, len(decoded["sections"])
                 for section in decoded["sections"]:
                     if section["non_air"]:

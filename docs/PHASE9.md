@@ -253,9 +253,24 @@ play fails the test. The harness uses the cached Mojang libraries/natives under
 `--test-t0-menus` to the server, which force-opens the translated
 enchanting-table and anvil screens after the client enters play; the client
 must stay connected through both opens and the close, so the run proves the
-real client accepts those menu packets. It does not click slots, and does not
-cover crafting/container clicks, real-client player tracking, mob metadata,
-animations, or plugin events.
+real client accepts those menu packets. The single-client arm does not click
+slots and does not cover crafting/container clicks, mob metadata, animations or
+plugin events.
+
+Supplying a 26.3 jar through `PLUSMC_CANONICAL_CLIENT_JAR` (or
+`--canonical-jar`) switches the harness to the two-client arm. The server runs
+with `--test-t0-visibility`; a real 26.1/26.2 client joins first and a real
+26.3 client second. The translated session logs the player pair in both
+directions (`canonical_sees_t0` and `t0_sees_canonical`), teleports itself 100
+blocks up — outside both `player_tracking_range` and
+`player_tracking_drop_range` — and back, and logs the pair at each instant. The
+harness asserts both pair bits are set for `near` and `back`, and both clear
+for `far`, with both real clients still connected, so canonical↔translated Add
+Entity, full synched data, Set Equipment and Remove Entities are all accepted
+by real clients across a real range transition. The 26.3 libraries are not
+committed; the harness uses
+`data/vanilla/_cache/real-client/26.3/libraries` by default
+(`--canonical-libraries`/`--canonical-natives` override).
 
 All four T0 releases have been exercised end to end with real clients:
 **26.1, 26.1.1 and 26.1.2 (protocol 775)** and **26.2 (protocol 776)**. Each

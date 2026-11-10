@@ -145,6 +145,9 @@ def rd_slot_display(body, pos):
         added, pos = rd_varint(body, pos)
         removed, pos = rd_varint(body, pos)
         assert added == 0 and removed == 0, f"display stack patch {added}/{removed}"
+        assert item != 0 and count > 0, (
+            "an ItemStack display must be a real stack: ItemStackTemplate's "
+            f"constructor rejects air or count 0 (got item {item}, count {count})")
         return {"k": kind, "item": item, "count": count}, pos
     if kind == SLOT_WITH_REMAINDER:
         inner, pos = rd_slot_display(body, pos)

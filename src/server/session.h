@@ -91,6 +91,11 @@ struct SessionSettings {
   // the enchanting-table and anvil screens so the opt-in harness can prove a
   // real 26.1/26.2 client decodes them, not just the synthetic wire client.
   bool test_t0_menus = false;
+  // Two-client real-client smoke hook: log the translated/canonical player
+  // pair in both directions, teleport the translated player out of tracking
+  // range and back, and log each state. The harness asserts the pair booleans
+  // while both real clients stay connected.
+  bool test_t0_visibility = false;
   // The single dimension this process serves. The generated Nether and End
   // modes set `minecraft:nether` / `minecraft:the_end`; a disk-backed world
   // remains the overworld.

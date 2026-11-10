@@ -273,18 +273,21 @@ def read_lp_vec3(body, pos):
 
 
 def read_position_sync(body):
-    """sync_entity_position: [varint eid][f64 x y z][f64 vx vy vz][f32 yRot]
-    [f32 xRot][bool onGround]. The authoritative position *and* velocity of one
-    entity, which the world tick writes once per tick for every primed TNT."""
+    """sync_entity_position (26.3): [varint eid][varint PositionPath type =
+    LINEAR 0][f64 x y z][f32 yRot][f32 xRot][bool onGround]. The authoritative
+    position of one entity, which the world tick writes once per tick for every
+    primed TNT; 26.3 no longer carries delta movement on this packet."""
     eid, pos = rd_varint(body, 0)
-    x, y, z, vx, vy, vz = struct.unpack(">dddddd", body[pos:pos + 48])
-    pos += 48
+    path_type, pos = rd_varint(body, pos)
+    assert path_type == 0, f"position_sync path type {path_type}"
+    x, y, z = struct.unpack(">ddd", body[pos:pos + 24])
+    pos += 24
     yaw, pitch = struct.unpack(">ff", body[pos:pos + 8])
     pos += 8
     ground = bool(body[pos])
     pos += 1
     assert pos == len(body), f"position_sync: {len(body) - pos} trailing byte(s)"
-    return {"entity": eid, "x": x, "y": y, "z": z, "vx": vx, "vy": vy, "vz": vz,
+    return {"entity": eid, "x": x, "y": y, "z": z,
             "yaw": yaw, "pitch": pitch, "ground": ground}
 
 

@@ -250,17 +250,20 @@ def read_spawn(body):
 
 
 def read_position_sync(body):
-    """sync_entity_position: [varint eid][f64 x y z][f64 vx vy vz][f32 yRot]
-    [f32 xRot][bool onGround]."""
+    """sync_entity_position (26.3): [varint eid][varint PositionPath type =
+    LINEAR 0][f64 x y z][f32 yRot][f32 xRot][bool onGround]. 26.3 no longer
+    carries delta movement; the position steps are the velocity sequence."""
     eid, pos = rd_varint(body, 0)
-    x, y, z, vx, vy, vz = struct.unpack(">dddddd", body[pos:pos + 48])
-    pos += 48
+    path_type, pos = rd_varint(body, pos)
+    assert path_type == 0, f"position_sync path type {path_type}"
+    x, y, z = struct.unpack(">ddd", body[pos:pos + 24])
+    pos += 24
     yaw, pitch = struct.unpack(">ff", body[pos:pos + 8])
     pos += 8
     ground = bool(body[pos])
     pos += 1
     assert pos == len(body), f"position_sync: {len(body) - pos} trailing byte(s)"
-    return {"entity": eid, "x": x, "y": y, "z": z, "vx": vx, "vy": vy, "vz": vz,
+    return {"entity": eid, "x": x, "y": y, "z": z,
             "yaw": yaw, "pitch": pitch, "ground": ground}
 
 
@@ -1118,29 +1121,19 @@ def main():
         # `AbstractArrow.tick` runs `stepMoveAndHit` — `position += velocity`,
         # from the velocity the tick *started* with — and only then applies
         # `applyInertia` (the 0.99) and `applyGravity` (the 0.05), so the two
-        # halves of that order are visible in one packet: the position step is
-        # the velocity *before* the damping, while the velocity field beside it
-        # is that velocity damped. And 0x23 carries f64 for both, so unlike the
-        # Add Entity velocity — which goes through LpVec3's 15-bit grid — there
-        # is no quantization to allow for: the launch velocity the position
-        # step implies and the one the velocity field implies have to agree.
-        # A server that damped *before* moving is `0.05 - 0.01*|v|` out on the
-        # first step, i.e. 0.02 of a block at a full draw.
+        # halves of that order are visible across successive position steps:
+        # the step into a sync is the velocity *before* the damping, while the
+        # next step is that velocity damped. 26.3's PositionPath carries only
+        # the position, so the steps are the velocity sequence. A server that
+        # damped *before* moving is `0.05 - 0.01*|v|` out on the first step,
+        # i.e. 0.02 of a block at a full draw.
         syncs = [read_position_sync(b) for b in all_of(packets, CB_ENTITY_POSITION_SYNC)]
         syncs = [s for s in syncs if s["entity"] == arrow["entity"]]
         assert len(syncs) >= 5, f"too few position syncs to check the flight: {len(syncs)}"
         first = syncs[0]
-        launch = []
-        for axis in ("x", "y", "z"):
-            # Undo the damping to recover the velocity the tick moved with: the
-            # gravity only ever touches y, and only the drag touches x and z.
-            if axis == "y":
-                carried = (first["vy"] + ARROW_GRAVITY) / ARROW_AIR_DRAG
-            else:
-                carried = first["v" + axis] / ARROW_AIR_DRAG
-            assert abs((first[axis] - arrow[axis]) - carried) < 1e-9, \
-                (axis, first[axis] - arrow[axis], carried, first, arrow)
-            launch.append(carried)
+        # The first sync's position step *is* the velocity the tick started
+        # with (`position += velocity`, then the drag/gravity halves).
+        launch = [first[axis] - arrow[axis] for axis in ("x", "y", "z")]
         # The launch velocity the flight implies, against the one Add Entity
         # carried: that one is an LpVec3, which can only name a component to its
         # own grid — a `2 * scale / 32766` step for the `ceil(max|v|)` scale the
@@ -1151,27 +1144,34 @@ def main():
             assert abs(arrow["velocity"][axis] - launch[axis]) <= half_cell, \
                 (name, arrow["velocity"], tuple(launch), half_cell)
         step(f"  OK the first step is the undamped launch (vy {launch[1]:.6f}), then the "
-             f"drag makes it {first['vy']:.6f}")
+             f"drag makes it {syncs[1]['y'] - first['y']:.6f}")
         # Every later tick is the same two lines, and every one of them is a
         # packet: the position advances by the velocity the *previous* sync
         # carried and that velocity is damped and charged again. The last sync
         # is the tick the arrow buried itself on — stepping back 0.05 along the
         # velocity it hit with and stopping dead — so the pair ending there is
         # excluded and asserted on its own.
-        for prev, cur in zip(syncs[:-2], syncs[1:-1]):
+        # Every normal flight step is the previous step damped (and
+        # gravity-charged on y). The last sync is the bury tick, checked below.
+        positions = [arrow] + syncs
+        for prevprev, prev, cur in zip(positions[:-2], positions[1:-1],
+                                       positions[2:-1]):
             for axis in ("x", "y", "z"):
-                assert abs(cur[axis] - (prev[axis] + prev["v" + axis])) < 1e-9, (prev, cur)
-                damped = prev["v" + axis] * ARROW_AIR_DRAG
+                velocity_step = prev[axis] - prevprev[axis]
+                next_step = cur[axis] - prev[axis]
+                damped = velocity_step * ARROW_AIR_DRAG
                 if axis == "y":
                     damped -= ARROW_GRAVITY
-                assert abs(cur["v" + axis] - damped) < 1e-9, (prev, cur)
+                assert abs(next_step - damped) < 1e-9, \
+                    (axis, velocity_step, next_step, damped, prev, cur)
         last = syncs[-1]
-        assert abs(last["vx"]) < 1e-12 and abs(last["vy"]) < 1e-12 \
-            and abs(last["vz"]) < 1e-12, last
         # It found the ground inside one tick: the bury tick moves at most the
         # travel the previous one was carrying, plus the 0.05 it steps back.
-        assert abs(last["y"] - syncs[-2]["y"]) <= abs(syncs[-2]["vy"]) + 0.05 + 1e-9, \
-            (syncs[-2], last)
+        prev = syncs[-2]
+        for axis in ("x", "y", "z"):
+            carried = prev[axis] - syncs[-3][axis]
+            assert abs(last[axis] - prev[axis]) <= abs(carried) + 0.05 + 1e-9, \
+                (axis, prev, last)
         arrow_ground = [read_entity_data(b, arrow["entity"])
                         for b in all_of(packets, CB_SET_ENTITY_DATA)]
         arrow_ground = [v for v in arrow_ground if v is not None]
