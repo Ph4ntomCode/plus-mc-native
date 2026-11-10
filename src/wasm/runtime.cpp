@@ -521,15 +521,21 @@ enum class HostId {
   PumpkinPlayerGetPosition,
   PumpkinPlayerGetYaw,
   PumpkinPlayerGetPitch,
+  PumpkinPlayerGetGamemode,
+  PumpkinPlayerGetHealth,
   PumpkinPlayerChat,
   PumpkinPlayerSendSystemMessage,
+  PumpkinServerAllPlayers,
   PumpkinServerBroadcast,
   PumpkinServerDefaultGamemode,
   PumpkinServerDifficulty,
   PumpkinServerHasWorld,
   PumpkinServerMaxPlayers,
+  PumpkinServerMotd,
   PumpkinServerOnlineMode,
   PumpkinServerPlayer,
+  PumpkinServerPlayerCountInWorld,
+  PumpkinServerPlayersInWorld,
   PumpkinServerSimulationDistance,
   PumpkinServerViewDistance,
   PumpkinServerWhitelistEnabled,
@@ -691,6 +697,8 @@ bool host_id(const std::string& name, HostId* out) {
       {"player_get_position", HostId::PumpkinPlayerGetPosition},
       {"player_get_yaw", HostId::PumpkinPlayerGetYaw},
       {"player_get_pitch", HostId::PumpkinPlayerGetPitch},
+      {"player_get_gamemode", HostId::PumpkinPlayerGetGamemode},
+      {"player_get_health", HostId::PumpkinPlayerGetHealth},
       {"pumpkin_player_chat", HostId::PumpkinPlayerChat},
       {"pumpkin_player_send_system_message", HostId::PumpkinPlayerSendSystemMessage},
       {"pumpkin_server_broadcast", HostId::PumpkinServerBroadcast},
@@ -700,6 +708,9 @@ bool host_id(const std::string& name, HostId* out) {
       {"pumpkin_server_max_players", HostId::PumpkinServerMaxPlayers},
       {"pumpkin_server_online_mode", HostId::PumpkinServerOnlineMode},
       {"pumpkin_server_player_by_name", HostId::PumpkinServerPlayer},
+      {"server_all_players", HostId::PumpkinServerAllPlayers},
+      {"server_player_count_in_world", HostId::PumpkinServerPlayerCountInWorld},
+      {"server_players_in_world", HostId::PumpkinServerPlayersInWorld},
       {"pumpkin_text_add_child", HostId::PumpkinTextAddChild},
       {"pumpkin_text_add_text", HostId::PumpkinTextAddText},
       {"pumpkin_text_text", HostId::PumpkinTextText},
@@ -793,6 +804,7 @@ bool host_id(const std::string& name, HostId* out) {
       {"server_difficulty", HostId::PumpkinServerDifficulty},
       {"server_has_world", HostId::PumpkinServerHasWorld},
       {"server_max_players", HostId::PumpkinServerMaxPlayers},
+      {"server_motd", HostId::PumpkinServerMotd},
       {"server_online_mode", HostId::PumpkinServerOnlineMode},
       {"server_simulation_distance", HostId::PumpkinServerSimulationDistance},
       {"server_view_distance", HostId::PumpkinServerViewDistance},
@@ -2461,8 +2473,10 @@ public:
   std::uint32_t new_server() {
     return new_resource(ResourceKind::Server);
   }
-  std::uint32_t new_world() {
-    return new_resource(ResourceKind::World);
+  std::uint32_t new_world(std::string name) {
+    const std::uint32_t handle = new_resource(ResourceKind::World);
+    world_names_[handle] = std::move(name);
+    return handle;
   }
   std::uint32_t new_player(std::string name) {
     const std::uint32_t handle = new_resource(ResourceKind::Player);
@@ -2807,6 +2821,8 @@ private:
         command_values_.erase(handle);
       else if (kind == ResourceKind::CommandNode)
         command_node_values_.erase(handle);
+      else if (kind == ResourceKind::World)
+        world_names_.erase(handle);
     }
   }
 
@@ -3905,6 +3921,32 @@ private:
       record_host_call("player_get_pitch", static_cast<std::int64_t>(pose.pitch));
       return;
     }
+    case HostId::PumpkinPlayerGetGamemode: {
+      if (!valid_resource(arguments[0], ResourceKind::Player))
+        trap("player.get-gamemode used an invalid player handle " + std::to_string(arguments[0]));
+      const auto player = player_names_.find(arguments[0]);
+      if (player == player_names_.end())
+        trap("player.get-gamemode used a stale player handle " + std::to_string(arguments[0]));
+      std::int32_t gamemode = 0;
+      if (!host_.player_gamemode(player->second, &gamemode))
+        trap("player.get-gamemode has no live gamemode for " + player->second);
+      push_i32(static_cast<std::uint32_t>(gamemode));
+      record_host_call("player_get_gamemode", gamemode);
+      return;
+    }
+    case HostId::PumpkinPlayerGetHealth: {
+      if (!valid_resource(arguments[0], ResourceKind::Player))
+        trap("player.get-health used an invalid player handle " + std::to_string(arguments[0]));
+      const auto player = player_names_.find(arguments[0]);
+      if (player == player_names_.end())
+        trap("player.get-health used a stale player handle " + std::to_string(arguments[0]));
+      float health = 0.0f;
+      if (!host_.player_health(player->second, &health))
+        trap("player.get-health has no live health for " + player->second);
+      push(make_f32(health));
+      record_host_call("player_get_health", static_cast<std::int64_t>(health));
+      return;
+    }
     case HostId::PumpkinPlayerChat: {
       // Resource methods carry an implicit self handle before the message.
       // A chat is a delivery to a concrete player, so the handle must be live
@@ -4445,7 +4487,7 @@ private:
       std::memset(area, 0, 8);
       if (host_.has_world(name)) {
         area[0] = 1;
-        const std::uint32_t handle = new_world();
+        const std::uint32_t handle = new_world(name);
         std::memcpy(area + 4, &handle, sizeof(handle));
       }
       record_host_call("server_world_by_name", static_cast<std::int64_t>(name.size()));
@@ -4471,6 +4513,48 @@ private:
       const std::int32_t value = host_.player_count();
       record_host_call("player_count", value);
       push_i32(static_cast<std::uint32_t>(value));
+      return;
+    }
+    case HostId::PumpkinServerAllPlayers: {
+      if (count != 2 || !valid_resource(arguments[0], ResourceKind::Server))
+        trap("server.get-all-players used an invalid server handle");
+      std::vector<std::string> names;
+      host_.all_players(&names);
+      std::vector<std::uint32_t> handles;
+      handles.reserve(names.size());
+      for (std::string& name : names)
+        handles.push_back(new_player(std::move(name)));
+      write_handle_list(import, arguments[1], handles);
+      record_host_call("server_all_players", static_cast<std::int64_t>(handles.size()));
+      return;
+    }
+    case HostId::PumpkinServerPlayerCountInWorld: {
+      if (count != 2 || !valid_resource(arguments[0], ResourceKind::Server) ||
+          !valid_resource(arguments[1], ResourceKind::World))
+        trap("server.get-player-count-in-world used an invalid server or world handle");
+      const auto world = world_names_.find(arguments[1]);
+      if (world == world_names_.end())
+        trap("server.get-player-count-in-world used a stale world handle");
+      const std::int32_t value = host_.player_count_in_world(world->second);
+      record_host_call("server_player_count_in_world", value);
+      push_i32(static_cast<std::uint32_t>(value));
+      return;
+    }
+    case HostId::PumpkinServerPlayersInWorld: {
+      if (count != 3 || !valid_resource(arguments[0], ResourceKind::Server) ||
+          !valid_resource(arguments[1], ResourceKind::World))
+        trap("server.get-players-in-world used an invalid server or world handle");
+      const auto world = world_names_.find(arguments[1]);
+      if (world == world_names_.end())
+        trap("server.get-players-in-world used a stale world handle");
+      std::vector<std::string> names;
+      host_.players_in_world(world->second, &names);
+      std::vector<std::uint32_t> handles;
+      handles.reserve(names.size());
+      for (std::string& name : names)
+        handles.push_back(new_player(std::move(name)));
+      write_handle_list(import, arguments[2], handles);
+      record_host_call("server_players_in_world", static_cast<std::int64_t>(handles.size()));
       return;
     }
     case HostId::WorldGetBlock: {
@@ -4536,6 +4620,14 @@ private:
       }
       record_host_call(call, value);
       push_i32(static_cast<std::uint32_t>(value));
+      return;
+    }
+    case HostId::PumpkinServerMotd: {
+      if (!valid_resource(arguments[0], ResourceKind::Server))
+        trap("server.get-motd used an invalid server handle");
+      const std::string motd = host_.server_motd();
+      write_string_pair(import, arguments[1], motd);
+      record_host_call("server_motd", static_cast<std::int64_t>(motd.size()));
       return;
     }
     case HostId::WorldGetBlockId: {
@@ -5296,6 +5388,7 @@ private:
   std::vector<std::uint8_t> element_dropped_;
   std::map<std::uint32_t, ResourceKind> resources_;
   std::map<std::uint32_t, std::string> player_names_;
+  std::map<std::uint32_t, std::string> world_names_;
   std::map<std::uint32_t, TextComponent> text_values_;
   std::map<std::uint32_t, ItemStackValue> item_values_;
   std::map<std::uint32_t, CommandValue> command_values_;

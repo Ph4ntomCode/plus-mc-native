@@ -8,7 +8,8 @@ instantiation, core-export aliases and `canon lift`. The linker must bind the on
 `world.get-time-of-day`, `world.is-raining`, `world.is-thundering`,
 `logging.log`, `logging.log-tracing`, `world.get-block-state-id`,
 `world.get-block`, `world.set-block`, `player.get-name`, `player.get-position`,
-`player.get-yaw`, `player.get-pitch`, `player.chat`, `player.send-system-message`,
+`player.get-yaw`, `player.get-pitch`, `player.get-gamemode`, `player.get-health`,
+`player.chat`, `player.send-system-message`,
 and the `text-component` builders through hover text), run the module against those
 bindings,
 and refuse the wider shapes by name. Check 17 pins a direct `plusmc:host` import
@@ -3465,7 +3466,7 @@ def main():
             / "pumpkin_plugin.wasm"
         )
         fixture_sha = hashlib.sha256(pumpkin_plugin.read_bytes()).hexdigest()
-        if fixture_sha != "6584f3eacfc5f8cf0e16a8955e68b26be00b759faa92e86293291a214c268d06":
+        if fixture_sha != "6c7f6807c70b1a74a2f355f9a20a7c778923b5039d1b4aa82e1a221194fac2d9":
             raise AssertionError(f"compiled Pumpkin fixture changed: {fixture_sha}")
         report = json.loads(run(cli, ["run", pumpkin_plugin, "--json"]).stdout)
         if report["status"] != "completed":
@@ -3482,12 +3483,18 @@ def main():
             "log: compiled set-block",
             "log: compiled on-load",
             "log: players=0",
+            "log: all-players=0 names=",
             "log: server max=20 view=8 sim=8 gamemode=0 difficulty=2 online=true whitelist=false",
-            "log: world time=6000 rain=false thunder=false state=0 block-id=0 has-world=true",
+            "log: motd=A +MC server",
+            "log: world time=6000 rain=false thunder=false state=0 block-id=0 has-world=true in-world=0",
+            "log: world-players=0 names=",
             "log: compiled on-unload",
             "log: players=0",
+            "log: all-players=0 names=",
             "log: server max=20 view=8 sim=8 gamemode=0 difficulty=2 online=true whitelist=false",
-            "log: world time=6000 rain=false thunder=false state=0 block-id=0 has-world=true",
+            "log: motd=A +MC server",
+            "log: world time=6000 rain=false thunder=false state=0 block-id=0 has-world=true in-world=0",
+            "log: world-players=0 names=",
         ]
         if report["log"] != expected_log:
             raise AssertionError(f"compiled Pumpkin log was wrong: {report['log']}")
@@ -3619,6 +3626,8 @@ def main():
             "player_count=0",
             "log_level=2",
             "log_level=2",
+            "server_all_players=0",
+            "log_level=2",
             "server_max_players=20",
             "server_view_distance=8",
             "server_simulation_distance=8",
@@ -3626,6 +3635,8 @@ def main():
             "server_difficulty=2",
             "server_online_mode=1",
             "server_whitelist_enabled=0",
+            "log_level=2",
+            "server_motd=12",
             "log_level=2",
             "server_world_by_name=19",
             "world_time=6000",
@@ -3636,12 +3647,18 @@ def main():
             "world_get_block_id=0",
             "world_get_block_id_at=1,64,-2",
             "server_has_world=1",
+            "server_player_count_in_world=0",
+            "log_level=2",
+            "server_world_by_name=19",
+            "server_players_in_world=0",
             "log_level=2",
             "broadcast=0",
             "server_player_by_name=5",
             "player_count=0",
             "log_level=2",
             "log_level=2",
+            "server_all_players=0",
+            "log_level=2",
             "server_max_players=20",
             "server_view_distance=8",
             "server_simulation_distance=8",
@@ -3649,6 +3666,8 @@ def main():
             "server_difficulty=2",
             "server_online_mode=1",
             "server_whitelist_enabled=0",
+            "log_level=2",
+            "server_motd=12",
             "log_level=2",
             "server_world_by_name=19",
             "world_time=6000",
@@ -3659,6 +3678,10 @@ def main():
             "world_get_block_id=0",
             "world_get_block_id_at=1,64,-2",
             "server_has_world=1",
+            "server_player_count_in_world=0",
+            "log_level=2",
+            "server_world_by_name=19",
+            "server_players_in_world=0",
             "log_level=2",
             "broadcast=0",
             "server_player_by_name=5",
@@ -3693,10 +3716,20 @@ def main():
         ]
         if report["messages"] != expected_messages:
             raise AssertionError(f"compiled messaging was wrong: {report['messages']}")
+        if "log: all-players=1 names=Buffy" not in report["log"]:
+            raise AssertionError(f"server.get-all-players was not logged: {report['log']}")
+        if "log: world-players=1 names=Buffy" not in report["log"]:
+            raise AssertionError(
+                f"server.get-players-in-world was not logged: {report['log']}"
+            )
         if "log: player name=Buffy" not in report["log"]:
             raise AssertionError(f"player.get-name was not logged: {report['log']}")
         if "log: player geometry=12,64,-3,90,-15" not in report["log"]:
             raise AssertionError(f"player geometry was not logged: {report['log']}")
+        if "log: player gamemode=0" not in report["log"]:
+            raise AssertionError(f"player gamemode was not logged: {report['log']}")
+        if "log: player health=20" not in report["log"]:
+            raise AssertionError(f"player health was not logged: {report['log']}")
         if "player_get_name=5" not in report["host_calls"]:
             raise AssertionError(
                 f"player.get-name did not reach the host: {report['host_calls']}"
@@ -3704,7 +3737,9 @@ def main():
         for call in ("broadcast=1", "server_player_by_name=5", "player_chat=20",
                      "player_get_position_x=12", "player_get_position_y=64",
                      "player_get_position_z=-3", "player_get_yaw=90",
-                     "player_get_pitch=-15",
+                     "player_get_pitch=-15", "player_get_gamemode=0",
+                     "player_get_health=20", "server_player_count_in_world=1",
+                     "server_all_players=1", "server_players_in_world=1",
                      "text_text=23", "text_add_text=10", "text_color_named=6",
                      "text_bold=1", "text_italic=1", "text_underlined=1",
                      "text_strikethrough=0", "text_obfuscated=0",

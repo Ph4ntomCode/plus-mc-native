@@ -2,15 +2,15 @@
 
 **Status: slices 1–4 landed — the package gate, the pinned runtime, the component layer,
 and the live server host. The component table tracks 34 Pumpkin v0.2 interfaces: 23
-type-only interfaces and eleven callable ones, with 113 backed members; the context
+type-only interfaces and eleven callable ones, with 120 backed members; the context
 interface, the command resource and its `command-node` builder are complete. It also
 carries the typed `context`/`server`/`world` handle chain, the data folder and the
 permission/marketplace registrations, and executes them through a canon-lifted
 lifecycle. Its compiled-core path executes a compiler-produced component with the full
 v0.2 import surface; members without host semantics trap by name if called.** A checked-in `cargo component` artifact using the real v0.2 package,
 interface and member names exercises the backed read/log path, the compiled async
-`player.chat` and `world.set-block` imports, `server.broadcast`, exact-name player
-lookup, the styled `text-component` builders and `player.send-system-message` with
+`player.chat` and `world.set-block` imports, `server.broadcast`, all-player and per-world player
+enumeration and exact-name player lookup, the styled `text-component` builders and `player.send-system-message` with
 `overlay=true`, the scheduler's `handle-task` callback, UUID/i18n utility calls and the complete item-stack surface (identity/count, durability, enchantments, lore/custom names, item model/glint, attribute modifiers, custom NBT and opaque data components), with typed `context`/`server`/`world`
 handles and a registered `server-tick-start` handler (check 34,
 `tests/fixtures/wasm/pumpkin_plugin/`; check 37 replays it with `--host-player Buffy`,
@@ -20,15 +20,17 @@ so `player.chat` and the system message use the handle returned by
 path; check 40 strictly links the item-stack constructor, model/glint options,
 attribute-modifier records, enchantment records/lists, lore and custom-name text handles,
 nested NBT and opaque data components; the live server
-test drives the tick).The 113 backed members are `server.get-difficulty`, `server.get-player-count`,
+test drives the tick). The 120 backed members are `server.get-difficulty`, `server.get-motd`,
+`server.get-player-count`, `server.get-all-players`, `server.get-player-count-in-world`,
+`server.get-players-in-world`,
 `server.get-max-players`, `server.is-online-mode`, `server.has-whitelist`,
 `server.get-view-distance`, `server.get-simulation-distance`,
-`server.get-default-gamemode`, `server.get-player-by-name`, `server.has-world`,
-`server.broadcast`, `world.get-time-of-day`, `world.is-raining`,
+`server.get-default-gamemode`, `server.get-player-by-name`,
+`server.get-world-by-name`, `server.has-world`, `server.broadcast`, `world.get-time-of-day`, `world.is-raining`,
 `world.is-thundering`, `world.get-block-state-id`, `world.get-block`,
 `world.get-block-id`, `world.set-time-of-day`, `world.set-block`, `player.get-name`,
-`player.get-position`, `player.get-yaw`, `player.get-pitch`, `player.chat`,
-`player.send-system-message`, `logging.log`, `logging.log-tracing`, the 19
+`player.get-position`, `player.get-yaw`, `player.get-pitch`, `player.get-gamemode`,
+`player.get-health`, `player.chat`, `player.send-system-message`, `logging.log`, `logging.log-tracing`, the 19
 `text-component` members (`text`, `add-text`, `add-child`, colour, five boolean
 styles, insertion, font, five click builders, page change and hover-text), the
 `context` members (`get-data-folder`, `get-server`, `register-event`, `register-command`,
@@ -72,7 +74,7 @@ table every module must pass; slice 2 is +MC's own MVP interpreter, which instan
 hostable core module and calls its lifecycle exports under hard instruction, memory,
 call-depth, wall-clock and host-byte budgets; slice 3 reads the component layer, maps
 Pumpkin v0.2 interfaces onto the host table (§11) and links a component whose imports
-are those 113 backed members and the v0.2 async lifecycle (§6); slice 4 loads core-module and
+are those 120 backed members and the v0.2 async lifecycle (§6); slice 4 loads core-module and
 component packages into a live server with `--wasm-plugins`, driving `pmc_wasm_*` or
 `init-plugin` / async `on-load` / async `on-unload` (§6).
 
@@ -245,7 +247,7 @@ module to whatever `Limits` it is given.
 
 ### Components
 
-`run` also accepts a component and links the shape the 113 backed Pumpkin v0.2 members
+`run` also accepts a component and links the shape the 120 backed Pumpkin v0.2 members
 need: one nested core module, instance imports of tracked `pumpkin:plugin/*@0.2.0`
 interfaces, function aliases of their members, `canon lower` definitions, one core
 instantiation binding the module's imports, core-export aliases, and `canon lift`s of +MC's
@@ -378,7 +380,7 @@ accepts it with `--require-full`.
 `ctest -R '^wasm-component-run$'` builds spec-shaped components in Python — component
 types, instance imports, member aliases, `canon lower`, a core module, a core
 instantiation, core-export aliases and `canon lift` — and pins the linked lifecycle,
-the 113 backed members (including `logging.log`'s enum-and-string call,
+the 120 backed members (including `logging.log`'s enum-and-string call,
 `get-block-state-id`'s named `block-pos` record, `get-block`'s full 15-field
 `block` record allocated through `cabi_realloc`, `log-tracing`'s opaque
 `list<u8>` payload, the async `player.chat` / `world.set-block` /
@@ -441,7 +443,7 @@ persisted config file, the disable at shutdown, a v0.2 component's `init-plugin`
   `text-component` is a structured tree (colour, the five boolean styles, insertion,
   font, click events, hover text and children), and `overlay=true` sets the existing
   SystemChat action-bar flag rather than opening a second channel.
-- **The tracked table backs every callable member it lists, but remains a subset.** The 113 backed members have a `plusmc:host` call whose shape can carry them, including the
+- **The tracked table backs every callable member it lists, but remains a subset.** The 120 backed members have a `plusmc:host` call whose shape can carry them, including the
   typed player/text handles, `server.get-player-by-name`'s option result, the async
   setters and `server.broadcast`. Every resource method still carries an implicit
   handle, and the real interfaces contain many more members. The interfaces are still
@@ -474,7 +476,7 @@ persisted config file, the disable at shutdown, a v0.2 component's `init-plugin`
 ## 10. Next slice
 
 1. **Slice 3 — the component adapter (landed, §11).** Interface mapping, `canon lower`,
-   the minimal component linker and the 113 backed members now execute, together
+   the minimal component linker and the 120 backed members now execute, together
    with v0.2's async lifecycle. Loading is no longer the blocker: the explicit
    compiled-core path runs a full-surface artifact. The first callback path now lands: typed
    resource handles, `context.get-server`, `server.get-world-by-name`, `register-event`
@@ -515,9 +517,9 @@ command set, so the two slices do not edit one tool source.
 |---|---|---|
 | `pumpkin:plugin/logging@0.2.0` | `log(level: level, message: string)` → `log_level` (enum discriminant plus string); `log-tracing(event: list<u8>)` → `log_tracing` (canonical pointer/length byte pair) | — |
 | `pumpkin:plugin/text@0.2.0` | `text` → `text_text`; `add-text` → `text_add_text`; `add-child` → `text_add_child`; `color-named` / `color-rgb`; `bold`, `italic`, `underlined`, `strikethrough`, `obfuscated`; `insertion`; `font`; `click-open-url`, `click-open-file`, `click-run-command`, `click-suggest-command`, `click-change-page`, `click-copy-to-clipboard`; `hover-show-text` (typed text tree, including `rgb-color` and `named-color`) | gradients/rainbow, JSON/legacy parsing-encoding, `get-text`, `to-pretty-console`, item/entity hovers, shadow colour and the translate/custom constructors |
-| `pumpkin:plugin/server@0.2.0` | `[method]server.get-difficulty() -> difficulty` → `server_difficulty`; `[method]server.get-player-count() -> u32` → `player_count`; `[method]server.get-max-players() -> u32` → `server_max_players`; `[method]server.is-online-mode() -> bool` → `server_online_mode`; `[method]server.has-whitelist() -> bool` → `server_whitelist_enabled`; `[method]server.get-view-distance() -> u8` → `server_view_distance`; `[method]server.get-simulation-distance() -> u8` → `server_simulation_distance`; `[method]server.get-default-gamemode() -> game-mode` → `server_default_gamemode` (the seven settings read the live `SessionSettings`; player count reads the live player registry); `[method]server.get-player-by-name(name: string) -> option<player>` → `server_player_by_name` (typed player handle); `[method]server.has-world(name: string) -> bool` → `server_has_world` (a name the host's world registry knows); `[method]server.broadcast(message: string)` → `server_broadcast` (recipient count; async completes synchronously) | every other resource method |
+| `pumpkin:plugin/server@0.2.0` | `[method]server.get-difficulty() -> difficulty` → `server_difficulty`; `[method]server.get-motd() -> string` → `server_motd` (the live server's startup MOTD); `[method]server.get-player-count() -> u32` → `player_count`; `[method]server.get-all-players() -> list<player>` → `server_all_players` (the live registry's connected-player names as typed handles); `[method]server.get-player-count-in-world(world-ref: %world) -> u32` → `server_player_count_in_world` (the live registry's count for the named world); `[method]server.get-players-in-world(world-ref: %world) -> list<player>` → `server_players_in_world` (the named world's connected players as typed handles); `[method]server.get-max-players() -> u32` → `server_max_players`; `[method]server.is-online-mode() -> bool` → `server_online_mode`; `[method]server.has-whitelist() -> bool` → `server_whitelist_enabled`; `[method]server.get-view-distance() -> u8` → `server_view_distance`; `[method]server.get-simulation-distance() -> u8` → `server_simulation_distance`; `[method]server.get-default-gamemode() -> game-mode` → `server_default_gamemode` (the seven settings read the live `SessionSettings`; player count reads the live player registry); `[method]server.get-player-by-name(name: string) -> option<player>` → `server_player_by_name` (typed player handle); `[method]server.get-world-by-name(name: string) -> option<%world>` → `pumpkin_server_world_by_name` (typed world handle); `[method]server.has-world(name: string) -> bool` → `server_has_world` (a name the host's world registry knows); `[method]server.broadcast(message: string)` → `server_broadcast` (recipient count; async completes synchronously) | every other resource method |
 | `pumpkin:plugin/world@0.2.0` | `[method]world.get-time-of-day() -> u64` → `world_time`; `[method]world.is-raining() -> bool` / `is-thundering() -> bool` → `world_weather` (derived from the mode: rain is mode ≠ 0, thunder mode = 2); `[method]world.get-block-state-id(pos: block-pos) -> u16` → `world_get_block` (a named three-`s32` record); `[method]world.get-block(pos: block-pos) -> block` → `world_get_block_info` (the full 15-field record, allocated through `cabi_realloc`); `[method]world.get-block-id(pos: block-pos) -> u16` → `world_get_block_id` (the world handle plus `block-pos`, answered with the registry type id); `[method]world.set-time-of-day(time: u64)` → `world_set_time` (the world handle plus the tick count); `[method]world.set-block(pos: block-pos, block: block, update-flags: block-flags)` → `pumpkin_world_set_block` (block record pointer plus flags; the async member completes synchronously) | every other resource method |
-| `pumpkin:plugin/player@0.2.0` | `[method]player.chat(message: string)` → `player_chat` (the async member completes synchronously); `[method]player.get-name() -> string` → `player_get_name` (the name on the host-issued player handle); `[method]player.get-position() -> position` → `player_get_position` (three `f64`s copied under the registry lock); `[method]player.get-yaw() -> f32` / `get-pitch() -> f32` → `player_get_yaw` / `player_get_pitch`; `[method]player.send-system-message(text: text-component, overlay: bool)` → `player_send_system_message` (rich text; `overlay` sets the existing SystemChat action-bar flag) | every other resource method |
+| `pumpkin:plugin/player@0.2.0` | `[method]player.chat(message: string)` → `player_chat` (the async member completes synchronously); `[method]player.get-name() -> string` → `player_get_name` (the name on the host-issued player handle); `[method]player.get-position() -> position` → `player_get_position` (three `f64`s copied under the registry lock); `[method]player.get-yaw() -> f32` / `get-pitch() -> f32` → `player_get_yaw` / `player_get_pitch`; `[method]player.get-gamemode() -> game-mode` → `player_get_gamemode` (the live snapshot's game-mode discriminant); `[method]player.get-health() -> f32` → `player_get_health` (the live snapshot's current health); `[method]player.send-system-message(text: text-component, overlay: bool)` → `player_send_system_message` (rich text; `overlay` sets the existing SystemChat action-bar flag) | every other resource method |
 | `pumpkin:plugin/scheduler@0.2.0` | `schedule-delayed-task(handler-id: u32, delay-ticks: u64) -> u32` → `scheduler_schedule_delayed`; `schedule-repeating-task(handler-id, delay-ticks, period-ticks) -> u32` → `scheduler_schedule_repeating`; `cancel-task(task-id: u32)` → `scheduler_cancel` (a per-instance queue driven by the live tick; repeating tasks reschedule after each callback) | — |
 | `pumpkin:plugin/uuid@0.2.0` | `generate() -> uuid` → `uuid_generate` (RFC 4122 v4 record); `parse(s: string) -> option<uuid>` → `uuid_parse` (standard 36-character form, validated); `to-string(id: uuid) -> string` → `uuid_to_string` | — |
 | `pumpkin:plugin/item-stack@0.2.0` | `constructor(registry-key: string, count: u8)` → `item_stack_new`; `get-registry-key() -> string`; `get-count() / set-count(count)`; `get-max-count()`; `clone()`; `with-count(count)`; `is-similar(other)`; `get-damage() / set-damage(damage)`; `get-max-damage()`; `is-damageable()`; `is-unbreakable() / set-unbreakable(unbreakable)`; `get-repair-cost() / set-repair-cost(cost)`; `get-item-model() -> option<string>`; `set-item-model(model)`; `get-enchantment-glint-override() -> option<bool>`; `set-enchantment-glint-override(glint)`; `get-enchantments()`; `add-enchantment(enchantment, level)`; `remove-enchantment(enchantment)`; `get-custom-enchantments()`; `add-custom-enchantment(enchantment-id, level)`; `remove-custom-enchantment(enchantment-id)`; `get-custom-enchantment-level(enchantment-id) -> option<u32>`; `has-custom-enchantment(enchantment-id) -> bool`; `get-attribute-modifiers() -> list<item-attribute-modifier>`; `add-attribute-modifier(modifier)`; `remove-attribute-modifiers(attribute)`; `clear-attribute-modifiers()`; `get-lore() -> list<text-component>`; `set-lore(lore)`; `add-lore(line)`; `get-custom-name() -> option<text-component>`; `set-custom-name(name)`; `set-custom-data(namespace, key, value)`; `get-custom-data(namespace, key) -> option<nbt-tree>`; `remove-custom-data(namespace, key)`; `has-custom-data(namespace, key) -> bool`; `get-components() -> list<data-component-value>`; `set-component(component, value)`; `remove-component(component)` — all backed by a live item resource whose max count, max damage and damageability come from the host item registry; lore and names are copied `text-component` values, NBT values are decoded into the engine's `nbt::Value` tree, and generic component payloads are preserved as opaque bytes because upstream supplies only a serialized-byte contract, not a typed one | — |
@@ -528,7 +530,7 @@ command set, so the two slices do not edit one tool source.
 The signatures are the real `pumpkin-plugin-wit` v0.2 declarations (`log.wit`,
 `text.wit`, `server.wit`, `world.wit`, `player.wit`, `context.wit`, `scheduler.wit`,
 `uuid.wit`, `i18n.wit`, `item-stack.wit`), member for member — not a guessed
-Pumpkin API. One hundred and thirteen backed members have a shape this linker can carry: four
+Pumpkin API. One hundred and twenty backed members have a shape this linker can carry: four
 zero-argument primitives, `logging.log`'s enum plus string, `logging.log-tracing`'s
 `list<u8>`, `world.get-block-state-id`'s named `block-pos` record (three `s32` fields
 flattened in order), `world.get-block`'s full `block` record result (its 15 fields at
@@ -536,11 +538,12 @@ the canonical offsets, with the name and `state-ids` list allocated through
 `cabi_realloc`), `world.set-block`'s block record pointer plus flags, `world.get-block-id`'s world
 handle plus `block-pos` result, `world.set-time-of-day`'s world handle plus `u64`,
 `server.has-world`'s string name, the seven scalar server settings (each a server
-handle in and one `i32` out), the three scheduler calls (handler/task ids plus
+handle in and one `i32` out), `get-player-count-in-world`'s server and world
+handles, the three scheduler calls (handler/task ids plus
 `u64` delays and periods), the UUID record parse/format, i18n JSON/translate
 string paths and the complete item-stack resource (including `get-registry-key`'s lowered string), `player.chat`'s string, `player.get-name`'s name string, the player geometry reads (`get-position`'s 24-byte `f64` return area and `get-yaw` / `get-pitch`'s `f32` results), `server.broadcast`'s string,
-`server.get-player-by-name`'s `option<player>`
-result, `command-node.argument`'s five-value canonical variant (discriminant plus
+`server.get-player-by-name`'s `option<player>`,
+`server.get-world-by-name`'s `option<%world>` result, `server.get-player-count-in-world`'s server-and-world handle pair, `command-node.argument`'s five-value canonical variant (discriminant plus
 the joined `i32,i64,i32,i64` payload), and the structured `text-component` resource (construction, children, colour,
 boolean styles, insertion, font, click and hover-text) plus
 `player.send-system-message`. The async members complete synchronously on the host.
@@ -585,7 +588,7 @@ values are statements about the table, not about the component's behavior.
 
 ### Executing the hosted shape
 
-`plusmc-wasm run` links and drives a component in the shape the 113 backed members
+`plusmc-wasm run` links and drives a component in the shape the 120 backed members
 need: one nested core module, instance imports of tracked `pumpkin:plugin/*@0.2.0`
 interfaces, aliases of their members, `canon lower` definitions, one core
 instantiation, core-export aliases and `canon lift`s of `on-load` / `on-enable` /
@@ -636,7 +639,7 @@ table map to the trapping stub, so a full-surface plugin loads but traps if it c
   host semantics trap instead of linking their records, list parameters and resources.
 - **It does not implement general async imports, complex records or general list
   parameters outside the supported item-stack shapes, or the JSON/serialization text
-  members.** One hundred and thirteen tracked members have
+  members.** One hundred and eighteen tracked members have
   real host behavior: four zero-argument primitives, `logging.log` with its enum and string,
   `logging.log-tracing` with its byte list, `world.get-block-state-id`'s `block-pos`
   record, `world.get-block`'s full `block` record, `world.set-block`'s block record

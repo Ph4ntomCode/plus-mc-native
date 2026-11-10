@@ -177,12 +177,34 @@ def main():
         ), text
         assert "pumpkin:plugin/server@0.2.0  instance  pinned" in text, text
         assert (
+            "backed: [method]server.get-motd  func() -> string -> "
+            "plusmc:host/server_motd" in text
+        ), text
+        assert (
             "backed: [method]server.get-player-count  func() -> u32 -> "
             "plusmc:host/player_count" in text
         ), text
         assert (
+            "backed: [method]server.get-all-players  func() -> list<player> -> "
+            "plusmc:host/server_all_players" in text
+        ), text
+        assert (
+            "backed: [method]server.get-player-count-in-world  "
+            "func(world-ref: %world) -> u32 -> "
+            "plusmc:host/server_player_count_in_world" in text
+        ), text
+        assert (
+            "backed: [method]server.get-players-in-world  "
+            "func(world-ref: %world) -> list<player> -> "
+            "plusmc:host/server_players_in_world" in text
+        ), text
+        assert (
             "backed: [method]server.get-player-by-name  func(name: string) -> "
             "option<player> -> plusmc:host/server_player_by_name" in text
+        ), text
+        assert (
+            "backed: [method]server.get-world-by-name  func(name: string) -> "
+            "option<%world> -> plusmc:host/pumpkin_server_world_by_name" in text
         ), text
         assert (
             "backed: [method]server.has-world  func(name: string) -> bool -> "
@@ -241,6 +263,14 @@ def main():
             "plusmc:host/player_get_pitch" in text
         ), text
         assert (
+            "backed: [method]player.get-gamemode  func() -> game-mode -> "
+            "plusmc:host/player_get_gamemode" in text
+        ), text
+        assert (
+            "backed: [method]player.get-health  func() -> f32 -> "
+            "plusmc:host/player_get_health" in text
+        ), text
+        assert (
             "backed: [method]player.chat  async func(message: string) -> "
             "plusmc:host/player_chat" in text
         ), text
@@ -287,7 +317,14 @@ def main():
         assert server_import["backed"] == [
             "[method]server.get-difficulty  func() -> difficulty -> "
             "plusmc:host/server_difficulty",
+            "[method]server.get-motd  func() -> string -> plusmc:host/server_motd",
             "[method]server.get-player-count  func() -> u32 -> plusmc:host/player_count",
+            "[method]server.get-all-players  func() -> list<player> -> "
+            "plusmc:host/server_all_players",
+            "[method]server.get-player-count-in-world  func(world-ref: %world) -> "
+            "u32 -> plusmc:host/server_player_count_in_world",
+            "[method]server.get-players-in-world  func(world-ref: %world) -> "
+            "list<player> -> plusmc:host/server_players_in_world",
             "[method]server.get-max-players  func() -> u32 -> "
             "plusmc:host/server_max_players",
             "[method]server.is-online-mode  func() -> bool -> "
@@ -302,6 +339,8 @@ def main():
             "plusmc:host/server_default_gamemode",
             "[method]server.get-player-by-name  func(name: string) -> option<player> -> "
             "plusmc:host/server_player_by_name",
+            "[method]server.get-world-by-name  func(name: string) -> option<%world> -> "
+            "plusmc:host/pumpkin_server_world_by_name",
             "[method]server.has-world  func(name: string) -> bool -> "
             "plusmc:host/server_has_world",
             "[method]server.broadcast  async func(message: string) -> "
@@ -349,6 +388,10 @@ def main():
             "plusmc:host/player_get_position",
             "[method]player.get-yaw  func() -> f32 -> plusmc:host/player_get_yaw",
             "[method]player.get-pitch  func() -> f32 -> plusmc:host/player_get_pitch",
+            "[method]player.get-gamemode  func() -> game-mode -> "
+            "plusmc:host/player_get_gamemode",
+            "[method]player.get-health  func() -> f32 -> "
+            "plusmc:host/player_get_health",
             "[method]player.send-system-message  func(text: text-component, "
             "overlay: bool) -> plusmc:host/player_send_system_message",
             "[method]player.chat  async func(message: string) -> "

@@ -28,6 +28,16 @@ fn report(ctx: bindings::Context, phase: &str) {
     let players = server.get_player_count();
     logging::log(Level::Info, phase);
     logging::log(Level::Info, &format!("players={players}"));
+    let all_players = server.get_all_players();
+    let all_names = all_players
+        .iter()
+        .map(|player| player.get_name())
+        .collect::<Vec<_>>()
+        .join(",");
+    logging::log(
+        Level::Info,
+        &format!("all-players={} names={all_names}", all_players.len()),
+    );
     let max_players = server.get_max_players();
     let view_distance = server.get_view_distance();
     let simulation_distance = server.get_simulation_distance();
@@ -41,6 +51,8 @@ fn report(ctx: bindings::Context, phase: &str) {
             "server max={max_players} view={view_distance} sim={simulation_distance} gamemode={default_gamemode} difficulty={difficulty} online={online_mode} whitelist={whitelist}"
         ),
     );
+    let motd = server.get_motd();
+    logging::log(Level::Info, &format!("motd={motd}"));
     if let Some(world) = server.get_world_by_name("minecraft:overworld") {
         let time = world.get_time_of_day();
         let raining = world.is_raining();
@@ -48,14 +60,30 @@ fn report(ctx: bindings::Context, phase: &str) {
         let state = world.get_block_state_id(BlockPos { x: 1, y: 64, z: -2 });
         let block_id = world.get_block_id(BlockPos { x: 1, y: 64, z: -2 });
         let has_world = server.has_world("minecraft:overworld");
+        let in_world = server.get_player_count_in_world(world);
         logging::log(
             Level::Info,
             &format!(
-                "world time={time} rain={raining} thunder={thundering} state={state} block-id={block_id} has-world={has_world}"
+                "world time={time} rain={raining} thunder={thundering} state={state} block-id={block_id} has-world={has_world} in-world={in_world}"
             ),
         );
     } else {
         logging::log(Level::Warn, "no world");
+    }
+    if let Some(world) = server.get_world_by_name("minecraft:overworld") {
+        let world_players = server.get_players_in_world(world);
+        let world_names = world_players
+            .iter()
+            .map(|player| player.get_name())
+            .collect::<Vec<_>>()
+            .join(",");
+        logging::log(
+            Level::Info,
+            &format!(
+                "world-players={} names={world_names}",
+                world_players.len()
+            ),
+        );
     }
     bindings::pumpkin::plugin::server::Server::broadcast(&server, "compiled broadcast");
     if let Some(player) = server.get_player_by_name("Buffy") {
@@ -68,6 +96,10 @@ fn report(ctx: bindings::Context, phase: &str) {
             Level::Info,
             &format!("player geometry={x},{y},{z},{yaw},{pitch}"),
         );
+        let gamemode = player.get_gamemode() as u8;
+        logging::log(Level::Info, &format!("player gamemode={gamemode}"));
+        let health = player.get_health();
+        logging::log(Level::Info, &format!("player health={health}"));
         let message = TextComponent::text("compiled system message");
         message.add_text(" for Buffy");
         message.color_named(NamedColor::Gold);

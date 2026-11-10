@@ -234,7 +234,8 @@ public:
         config_(name_, std::move(config_path)), max_players_(settings.max_players),
         view_distance_(settings.view_distance), simulation_distance_(settings.simulation_distance),
         default_gamemode_(settings.gamemode), difficulty_(settings.difficulty),
-        online_mode_(settings.online_mode), whitelist_enabled_(settings.whitelist_enabled) {}
+        online_mode_(settings.online_mode), whitelist_enabled_(settings.whitelist_enabled),
+        motd_(settings.motd) {}
 
   void log(std::string_view text) override {
     mc::log::info("wasm: [", name_, "] ", text);
@@ -312,8 +313,50 @@ public:
     return true;
   }
 
+  bool player_gamemode(std::string_view name, std::int32_t* out) override {
+    if (out == nullptr)
+      return false;
+    PlayerSnapshot snapshot;
+    if (!lookup_player_snapshot(std::string(name), &snapshot))
+      return false;
+    *out = snapshot.gamemode;
+    return true;
+  }
+
+  bool player_health(std::string_view name, float* out) override {
+    if (out == nullptr)
+      return false;
+    PlayerSnapshot snapshot;
+    if (!lookup_player_snapshot(std::string(name), &snapshot))
+      return false;
+    *out = snapshot.health;
+    return true;
+  }
+
   std::int32_t player_count() override {
     return online_player_count();
+  }
+
+  void all_players(std::vector<std::string>* out) override {
+    if (out == nullptr)
+      return;
+    std::vector<PluginEntity> entities;
+    if (!plugin_list_entities(&entities))
+      return;
+    for (const PluginEntity& entity : entities) {
+      if (entity.type == "minecraft:player")
+        out->push_back(entity.name);
+    }
+  }
+
+  std::int32_t player_count_in_world(std::string_view world) override {
+    return has_world(world) ? online_player_count() : 0;
+  }
+
+  void players_in_world(std::string_view world, std::vector<std::string>* out) override {
+    if (out == nullptr || !has_world(world))
+      return;
+    all_players(out);
   }
 
   std::int32_t item_max_count(std::string_view registry_key) override {
@@ -335,6 +378,10 @@ public:
     const mc::world::GeneratedItem* item =
         id ? mc::world::ItemRegistry::instance().by_id(*id) : nullptr;
     return item != nullptr && (item->flags & mc::world::kItemIsDamageable) != 0;
+  }
+
+  std::string server_motd() const override {
+    return motd_;
   }
 
   std::int32_t server_max_players() override {
@@ -478,6 +525,7 @@ private:
   fs::path data_folder_;
   ConfigStore config_;
   std::string context_player_;
+  std::string motd_;
   std::int32_t max_players_ = 0;
   std::int32_t view_distance_ = 0;
   std::int32_t simulation_distance_ = 0;

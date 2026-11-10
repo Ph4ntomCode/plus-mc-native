@@ -86,7 +86,13 @@ inline constexpr PinnedMemberRef kLoggingMembers[] = {
 
 inline constexpr PinnedMemberRef kServerMembers[] = {
     {"[method]server.get-difficulty", "func() -> difficulty", "server_difficulty", true},
+    {"[method]server.get-motd", "func() -> string", "server_motd", true},
     {"[method]server.get-player-count", "func() -> u32", "player_count", true},
+    {"[method]server.get-all-players", "func() -> list<player>", "server_all_players", true},
+    {"[method]server.get-player-count-in-world", "func(world-ref: %world) -> u32",
+     "server_player_count_in_world", true},
+    {"[method]server.get-players-in-world", "func(world-ref: %world) -> list<player>",
+     "server_players_in_world", true},
     {"[method]server.get-max-players", "func() -> u32", "server_max_players", true},
     {"[method]server.is-online-mode", "func() -> bool", "server_online_mode", true},
     {"[method]server.has-whitelist", "func() -> bool", "server_whitelist_enabled", true},
@@ -95,6 +101,8 @@ inline constexpr PinnedMemberRef kServerMembers[] = {
     {"[method]server.get-default-gamemode", "func() -> game-mode", "server_default_gamemode", true},
     {"[method]server.get-player-by-name", "func(name: string) -> option<player>",
      "server_player_by_name", true},
+    {"[method]server.get-world-by-name", "func(name: string) -> option<%world>",
+     "pumpkin_server_world_by_name", true},
     {"[method]server.has-world", "func(name: string) -> bool", "server_has_world", true},
     {"[method]server.broadcast", "async func(message: string)", "server_broadcast", true},
 };
@@ -146,6 +154,8 @@ inline constexpr PinnedMemberRef kPlayerMembers[] = {
     {"[method]player.get-position", "func() -> position", "player_get_position", true},
     {"[method]player.get-yaw", "func() -> f32", "player_get_yaw", true},
     {"[method]player.get-pitch", "func() -> f32", "player_get_pitch", true},
+    {"[method]player.get-gamemode", "func() -> game-mode", "player_get_gamemode", true},
+    {"[method]player.get-health", "func() -> f32", "player_get_health", true},
     {"[method]player.send-system-message", "func(text: text-component, overlay: bool)",
      "player_send_system_message", true},
     {"[method]player.chat", "async func(message: string)", "player_chat", true},

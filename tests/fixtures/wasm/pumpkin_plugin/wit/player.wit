@@ -1,5 +1,5 @@
 interface player {
-    use common.{position};
+    use common.{position, game-mode};
     use text.{text-component};
 
     resource player {
@@ -7,6 +7,8 @@ interface player {
         get-position: func() -> position;
         get-yaw: func() -> f32;
         get-pitch: func() -> f32;
+        get-gamemode: func() -> game-mode;
+        get-health: func() -> f32;
         chat: async func(message: string);
         send-system-message: func(text: text-component, overlay: bool);
     }

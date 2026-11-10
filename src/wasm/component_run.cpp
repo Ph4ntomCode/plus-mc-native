@@ -2419,12 +2419,22 @@ std::string compiled_core_host(const CoreImportInfo& import) {
     return "resource_drop_world";
   }
   if (module == "pumpkin:plugin/server") {
+    if (import.name == "[method]server.get-motd" && signature == "(i32,i32)->()")
+      return "server_motd";
     if (import.name == "[method]server.get-player-count" && signature == "(i32)->(i32)")
       return "player_count";
+    if (import.name == "[method]server.get-all-players" && signature == "(i32,i32)->()")
+      return "server_all_players";
     if (import.name == "[method]server.get-world-by-name" && signature == "(i32,i32,i32,i32)->()")
       return "pumpkin_server_world_by_name";
     if (import.name == "[method]server.get-player-by-name" && signature == "(i32,i32,i32,i32)->()")
       return "pumpkin_server_player_by_name";
+    if (import.name == "[method]server.get-player-count-in-world" &&
+        signature == "(i32,i32)->(i32)")
+      return "server_player_count_in_world";
+    if (import.name == "[method]server.get-players-in-world" &&
+        signature == "(i32,i32,i32)->()")
+      return "server_players_in_world";
     if (import.name == "[method]server.has-world" && signature == "(i32,i32,i32)->(i32)")
       return "pumpkin_server_has_world";
     if (import.name == "[method]server.get-max-players" && signature == "(i32)->(i32)")
@@ -2455,6 +2465,10 @@ std::string compiled_core_host(const CoreImportInfo& import) {
       return "player_get_yaw";
     if (import.name == "[method]player.get-pitch" && signature == "(i32)->(f32)")
       return "player_get_pitch";
+    if (import.name == "[method]player.get-gamemode" && signature == "(i32)->(i32)")
+      return "player_get_gamemode";
+    if (import.name == "[method]player.get-health" && signature == "(i32)->(f32)")
+      return "player_get_health";
     if ((import.name == "[method]player.chat" || import.name == "[async method]player.chat") &&
         signature == "(i32,i32,i32)->()")
       return "pumpkin_player_chat";
@@ -2796,6 +2810,8 @@ bool prepare_compiled_core(const ComponentScan& scan, PreparedComponent* out, st
       if ((binding.host_function == "i18n_translate" || binding.host_function == "uuid_to_string" ||
            binding.host_function == "item_stack_get_registry_key" ||
            binding.host_function == "player_get_name" ||
+           binding.host_function == "server_all_players" ||
+           binding.host_function == "server_players_in_world" ||
            binding.host_function == "item_stack_get_enchantments" ||
            binding.host_function == "item_stack_get_custom_enchantments" ||
            binding.host_function == "item_stack_get_lore" ||
@@ -2805,12 +2821,14 @@ bool prepare_compiled_core(const ComponentScan& scan, PreparedComponent* out, st
            binding.host_function == "item_stack_get_components" ||
            binding.host_function == "pumpkin_context_get_data_folder" ||
            binding.host_function == "pumpkin_context_marketplace_metadata" ||
+           binding.host_function == "server_motd" ||
            binding.host_function == "pumpkin_context_register_permission") &&
           has_realloc) {
         binding.string_result = binding.host_function == "i18n_translate" ||
                                 binding.host_function == "uuid_to_string" ||
                                 binding.host_function == "item_stack_get_registry_key" ||
                                 binding.host_function == "player_get_name" ||
+                                binding.host_function == "server_motd" ||
                                 binding.host_function == "pumpkin_context_get_data_folder";
         binding.has_realloc = true;
         binding.realloc = realloc;
@@ -2916,6 +2934,15 @@ bool pumpkin_binding(const std::string& interface_name, const std::string& membe
   } else if (adapter == "server_has_world") {
     // server handle, then name as (ptr, len); answers bool.
     expected = "(i32,i32,i32)->(i32)";
+  } else if (adapter == "server_player_count_in_world") {
+    // server handle plus the world handle; answers the world's player count.
+    expected = "(i32,i32)->(i32)";
+  } else if (adapter == "server_all_players") {
+    // server handle plus the guest's list return area.
+    expected = "(i32,i32)->()";
+  } else if (adapter == "server_players_in_world") {
+    // server handle, world handle and the guest's list return area.
+    expected = "(i32,i32,i32)->()";
   } else if (adapter == "server_max_players" || adapter == "server_view_distance" ||
              adapter == "server_simulation_distance" || adapter == "server_default_gamemode" ||
              adapter == "server_difficulty" || adapter == "server_online_mode" ||
@@ -3015,6 +3042,9 @@ bool pumpkin_binding(const std::string& interface_name, const std::string& membe
     expected = "(i32,i32,i32)->(i32)";
   } else if (adapter == "resource_drop_item") {
     expected = "(i32)->()";
+  } else if (adapter == "server_motd") {
+    // Server handle and the guest's two-word string return area.
+    expected = "(i32,i32)->()";
   } else if (adapter == "player_get_name") {
     // Self handle and the guest's two-word string return area.
     expected = "(i32,i32)->()";
@@ -3023,6 +3053,12 @@ bool pumpkin_binding(const std::string& interface_name, const std::string& membe
     expected = "(i32,i32)->()";
   } else if (adapter == "player_get_yaw" || adapter == "player_get_pitch") {
     // Self handle in, f32 orientation out.
+    expected = "(i32)->(f32)";
+  } else if (adapter == "player_get_gamemode") {
+    // Self handle in, enum discriminant out.
+    expected = "(i32)->(i32)";
+  } else if (adapter == "player_get_health") {
+    // Self handle in, f32 health out.
     expected = "(i32)->(f32)";
   } else if (adapter == "i18n_translate") {
     // key (ptr, len), locale enum, and the guest's string return area.

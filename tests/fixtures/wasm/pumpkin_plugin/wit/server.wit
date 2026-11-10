@@ -12,7 +12,11 @@ interface server {
 
     resource server {
         get-difficulty: func() -> difficulty;
+        get-motd: func() -> string;
         get-player-count: func() -> u32;
+        get-all-players: func() -> list<player>;
+        get-player-count-in-world: func(world-ref: %world) -> u32;
+        get-players-in-world: func(world-ref: %world) -> list<player>;
         get-max-players: func() -> u32;
         is-online-mode: func() -> bool;
         has-whitelist: func() -> bool;

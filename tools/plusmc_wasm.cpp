@@ -81,8 +81,38 @@ public:
     return true;
   }
 
+  bool player_gamemode(std::string_view player, std::int32_t* out) override {
+    if (host_player_.empty() || player != host_player_ || out == nullptr)
+      return false;
+    // Survival is the CLI host-player's deterministic read for this adapter.
+    *out = 0;
+    return true;
+  }
+
+  bool player_health(std::string_view player, float* out) override {
+    if (host_player_.empty() || player != host_player_ || out == nullptr)
+      return false;
+    *out = 20.0f;
+    return true;
+  }
+
   std::int32_t player_count() override {
     return host_player_.empty() ? 0 : 1;
+  }
+
+  void all_players(std::vector<std::string>* out) override {
+    if (out != nullptr && !host_player_.empty())
+      out->push_back(host_player_);
+  }
+
+  std::int32_t player_count_in_world(std::string_view world) override {
+    return has_world(world) ? player_count() : 0;
+  }
+
+  void players_in_world(std::string_view world, std::vector<std::string>* out) override {
+    if (out == nullptr || !has_world(world))
+      return;
+    all_players(out);
   }
 
   static const mc::world::GeneratedItem* find_item(std::string_view registry_key) {

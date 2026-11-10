@@ -223,6 +223,16 @@ public:
   virtual bool player_pose(std::string_view /*name*/, PlayerPose* /*out*/) {
     return false;
   }
+  // Pumpkin's `player.get-gamemode`. The WIT enum lowers to a signed 32-bit
+  // canonical value; false means the player is no longer in the live registry.
+  virtual bool player_gamemode(std::string_view /*name*/, std::int32_t* /*out*/) {
+    return false;
+  }
+  // Pumpkin's `player.get-health`. False means the player is no longer in the
+  // live registry, so the handle is stale rather than reporting a default.
+  virtual bool player_health(std::string_view /*name*/, float* /*out*/) {
+    return false;
+  }
   // Pumpkin's `player.send-system-message(text, overlay)`. `overlay` asks for
   // the action-bar channel; a host without one may still deliver the text as a
   // system-chat line, which is what the CLI host does.
@@ -240,6 +250,19 @@ public:
   virtual std::int32_t player_count() {
     return 0;
   }
+  // Pumpkin's `server.get-all-players`. The host fills the names of every
+  // player currently in play; the runtime turns each into a typed handle.
+  virtual void all_players(std::vector<std::string>* /*out*/) {}
+  // Pumpkin's `server.get-player-count-in-world`. The host answers for a world
+  // its registry knows; a host without per-world presence returns zero.
+  virtual std::int32_t player_count_in_world(std::string_view /*world*/) {
+    return 0;
+  }
+  // Pumpkin's `server.get-players-in-world`: the host fills the connected
+  // players for a world it knows; a host without that world returns an empty
+  // list rather than fabricating handles.
+  virtual void players_in_world(std::string_view /*world*/,
+                                std::vector<std::string>* /*out*/) {}
   // Pumpkin's `context.register-permission`. The default accepts a namespaced
   // node and refuses anything else with the error string the plugin sees; a
   // host that tracks permissions overrides this to store the grant.
@@ -267,6 +290,11 @@ public:
   }
   // Pumpkin's scalar `server` settings. A host without a configured server
   // answers the neutral value; the live host uses the startup SessionSettings.
+  // The server's Message of the Day. The default matches the CLI host; a
+  // live server overrides it with its startup SessionSettings.
+  virtual std::string server_motd() const {
+    return "A +MC server";
+  }
   virtual std::int32_t server_max_players() {
     return 0;
   }
