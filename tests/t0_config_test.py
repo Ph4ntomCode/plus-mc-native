@@ -12,6 +12,7 @@ translated peer player tracking, and canonical-player visibility.
 
 Usage: t0_config_test.py /path/to/plusmc
 """
+import collections
 import os
 import pathlib
 import re
@@ -19,6 +20,7 @@ import socket
 import struct
 import subprocess
 import sys
+import threading
 import time
 import zlib
 
@@ -53,6 +55,7 @@ PLAY_KEEPALIVE = 0x2C
 PLAY_SYSTEM_CHAT = 0x79
 PLAY_MOVE_POS = 0x1E
 PLAY_CHAT = 0x09
+PLAY_CHAT_COMMAND = 0x07
 PLAY_PLAYER_INFO_UPDATE = 0x46
 PLAY_PLAYER_INFO_REMOVE = 0x45
 PLAY_ENTITY_POSITION_SYNC = 0x23
@@ -64,6 +67,7 @@ CANONICAL_PLAYER_INFO_UPDATE = 0x47
 CANONICAL_PLAYER_INFO_REMOVE = 0x46
 CANONICAL_REMOVE_ENTITIES = 0x4E
 CANONICAL_SET_ENTITY_DATA = 0x65
+CANONICAL_SET_EQUIPMENT = 0x68
 PLAY_CONTAINER_SET_CONTENT = 0x12
 PLAY_BLOCK_ACK = 0x04
 PLAY_BLOCK_UPDATE = 0x08
@@ -245,8 +249,17 @@ def read_packet(sock, threshold: int):
     return pid, data[off:]
 
 
+_SEND_LOCK = threading.Lock()
+
+
 def send(sock, threshold: int, pid: int, body: bytes = b""):
-    sock.sendall(frame(varint(pid) + body, threshold))
+    # A keep-alive heartbeat runs beside the test's own sends; one frame at a
+    # time, or two sendall calls can interleave their bytes on the socket.
+    with _SEND_LOCK:
+        sock.sendall(frame(varint(pid) + body, threshold))
+
+
+SERVER_LOG = collections.deque(maxlen=400)
 
 
 def wait_listening(proc: subprocess.Popen) -> int:
@@ -254,13 +267,25 @@ def wait_listening(proc: subprocess.Popen) -> int:
     # line; wait for the event rather than a wall-clock ceiling. EOF is the
     # deterministic failure, and CTest's overall timeout catches a true hang.
     assert proc.stdout is not None
-    while True:
+    port = None
+    while port is None:
         line = proc.stdout.readline()
         if not line:
             raise AssertionError("plusmc exited before listening")
+        SERVER_LOG.append(line)
         match = re.search(rb"listening on [\d.]+:(\d+)", line)
         if match:
-            return int(match.group(1))
+            port = int(match.group(1))
+
+    # The server logs to stderr, merged into this pipe. A run this long fills
+    # the pipe buffer, and a server blocked in a log write stops answering
+    # every client, so keep draining it for the rest of the run.
+    def pump():
+        for raw in iter(proc.stdout.readline, b""):
+            SERVER_LOG.append(raw)
+
+    threading.Thread(target=pump, daemon=True).start()
+    return port
 
 
 def parse_join(body: bytes):
@@ -760,8 +785,8 @@ def spawn_trader(port, x, y, z, index):
 
 
 def run_canonical_command(port, command, index):
-    """Run a chat command as a short-lived canonical client. T0 cannot send
-    commands, so the day change needed by the restock check comes from here."""
+    """Run a chat command as a short-lived canonical client. T0 can run
+    /time and /weather itself, but /setblock and /summon still come from here."""
     bot = craft_test.Bot(f"T0Cmd{index}", port)
     try:
         bot.join()
@@ -774,6 +799,19 @@ def run_canonical_command(port, command, index):
         time.sleep(0.05)
     finally:
         bot.close()
+
+
+def send_translated_command(sock, threshold, command, context):
+    """Send a 775/776 command packet and return its system-chat reply."""
+    send(sock, threshold, PLAY_CHAT_COMMAND,
+         varint(len(command)) + command.encode())
+    while True:
+        pid, body = read_packet(sock, threshold)
+        if pid == PLAY_SYSTEM_CHAT:
+            return chat_text(body)
+        if pid == PLAY_DISCONNECT:
+            reason, _ = rd_nbt_component(body)
+            raise AssertionError(f"{context} disconnected: {reason}")
 
 
 def place_and_sync(sock, threshold, x, y, z, face, sequence):
@@ -1080,12 +1118,14 @@ def run_menu_checks(port, sock, threshold, protocol, name, case):
     print(f"{protocol}/{case['pack']}: anvil menu OK (cost {anvil_cost})")
 
     # --- merchant (menu 19): exhaust an offer, then restock on a new day -----
-    # T0 has no command support, so a canonical client summons the farmer on
-    # top of this client. The next movement packet makes track_mobs Add Entity
-    # it to the translated connection, which then right-clicks it.
+    # T0's own /time set 0 above advances the day; a canonical client still
+    # summons the farmer on top of this client. The next movement packet makes
+    # track_mobs Add Entity it to the translated connection, which then
+    # right-clicks it.
     # Put the world on a known day first: this fixture's save keeps advancing
     # time between runs, and the restock check below needs a 0 -> 1 crossing.
-    run_canonical_command(port, "time set 0", case_index)
+    send_translated_command(sock, threshold, "time set 0",
+                            f"{protocol}/{case['pack']} day command")
     # The table placements above stack on the old support block, so the trader
     # gets its own stone floor in a clear column. Both it and the player stand
     # there, which keeps them in reach while the restock check runs.
@@ -1238,7 +1278,11 @@ def decode_set_entity_data(body: bytes):
                     i += 4
             values[index] = count
         else:
-            raise AssertionError(f"unexpected entity-data serializer {serializer}")
+            # The observer sees data for every nearby entity, not just the one
+            # under test. A newer release can add a serializer this decoder has
+            # no wire layout for; keep the fields already read and let the
+            # caller decide whether this packet is the one it needs.
+            return entity_id, values
     assert i == len(body), (i, len(body))
     return entity_id, values
 
@@ -1354,6 +1398,39 @@ def wait_observed_entity_sync(observed, entity_id, x, y, z, context):
         if (abs(got_x - x) < 1e-6 and abs(got_y - y) < 1e-6 and
                 abs(got_z - z) < 1e-6):
             return (got_x, got_y, got_z)
+        return None
+    return wait_observed(observed, match, context)
+
+
+def wait_observed_canonical_equipment(observed, entity_id, context):
+    def match(pid, body):
+        if pid != CANONICAL_SET_EQUIPMENT:
+            return None
+        got_eid, slots = decode_set_equipment(body)
+        return slots if got_eid == entity_id else None
+    return wait_observed(observed, match, context)
+
+
+def wait_observed_remove_entity(observed, entity_id, context):
+    def match(pid, body):
+        if pid != CANONICAL_REMOVE_ENTITIES:
+            return None
+        count, i = rd_varint(body)
+        for _ in range(count):
+            got_eid, i = rd_varint(body, i)
+            if got_eid == entity_id:
+                return True
+        return None
+    return wait_observed(observed, match, context)
+
+
+def wait_observed_spawn(observed, entity_id, context):
+    def match(pid, body):
+        if pid != CANONICAL_ADD_ENTITY:
+            return None
+        got_eid, _uuid, entity_type = decode_add_entity_with_uuid(body)
+        if got_eid == entity_id and entity_type == CANONICAL_PLAYER_ENTITY_TYPE:
+            return True
         return None
     return wait_observed(observed, match, context)
 
@@ -1482,6 +1559,32 @@ def read_entity_sync(sock, threshold, entity_id, x, y, z, context):
             raise AssertionError(f"{context} disconnected during movement: {reason}")
 
 
+def read_canonical_remove_entity(sock, threshold, entity_id, context):
+    while True:
+        pid, body = read_packet(sock, threshold)
+        if pid == PLAY_REMOVE_ENTITIES:
+            count, i = rd_varint(body)
+            for _ in range(count):
+                got_eid, i = rd_varint(body, i)
+                if got_eid == entity_id:
+                    return
+        elif pid == PLAY_DISCONNECT:
+            reason, _ = rd_nbt_component(body)
+            raise AssertionError(f"{context} disconnected during range exit: {reason}")
+
+
+def read_canonical_entity_spawn(sock, threshold, entity_id, entity_type, context):
+    while True:
+        pid, body = read_packet(sock, threshold)
+        if pid == PLAY_ADD_ENTITY:
+            got_eid, got_type = decode_add_entity(body)
+            if got_eid == entity_id and got_type == entity_type:
+                return
+        elif pid == PLAY_DISCONNECT:
+            reason, _ = rd_nbt_component(body)
+            raise AssertionError(f"{context} disconnected during range entry: {reason}")
+
+
 def read_canonical_leave(sock, threshold, entity_id, uuid, context):
     removed = info_removed = False
     while not (removed and info_removed):
@@ -1588,6 +1691,24 @@ def run_player_tracking_checks(port: int, sock, threshold: int, protocol: int,
     peer_uuid = None
     observed = []
     try:
+        # The menu checks leave this client at the merchant platform (y=200),
+        # while the canonical bot joins at the world spawn. Put the main back
+        # at spawn first, and use a chat reply as a barrier: packets on one
+        # connection are ordered, so the reply proves the server has processed
+        # the move before the canonical join computes tracking range.
+        reset_message = f"{case['pack']} tracking range reset"
+        send(sock, threshold, PLAY_MOVE_POS,
+             struct.pack(">ddd", 3.5, 65.0, 3.5) + b"\x01")
+        send(sock, threshold, PLAY_CHAT, varint(len(reset_message)) + reset_message.encode())
+        while True:
+            pid, body = read_packet(sock, threshold)
+            if pid == PLAY_SYSTEM_CHAT and chat_text(body) == f"<{name}> {reset_message}":
+                break
+            if pid == PLAY_DISCONNECT:
+                reason, _ = rd_nbt_component(body)
+                raise AssertionError(
+                    f"{protocol}/{case['pack']} disconnected moving to spawn: {reason}")
+
         # A canonical 26.3 player joins after this T0 client is already in
         # play. The translated client must receive its tab entry and entity
         # without a canonical Player registration of its own.
@@ -1614,6 +1735,65 @@ def run_player_tracking_checks(port: int, sock, threshold: int, protocol: int,
             observed, entity_id,
             f"{protocol}/{case['pack']} canonical T0 skin data")
         assert reverse_data.get(16) == 0x7F, reverse_data
+        assert reverse_data.get(9) == 20.0, reverse_data
+
+        # Reverse shared flags are live, and clearing the sneak bit must be a
+        # real zero write rather than an omitted entry the client would ignore.
+        observed.clear()
+        send(sock, threshold, SB_PLAYER_INPUT, b"\x20")
+        sneak = wait_observed_entity_data(
+            observed, entity_id,
+            f"{protocol}/{case['pack']} canonical T0 sneak")
+        assert sneak.get(0) is not None and sneak[0] & 0x02, sneak
+        observed.clear()
+        send(sock, threshold, SB_PLAYER_INPUT, b"\x00")
+        clear = wait_observed_entity_data(
+            observed, entity_id,
+            f"{protocol}/{case['pack']} canonical T0 sneak clear")
+        assert clear.get(0) == 0, clear
+
+        # A hotbar switch must reach the canonical viewer as Set Equipment.
+        # The menu run no longer leaves the starter 64-plank stack in hotbar 1
+        # (the chest took it and crafting left a different stack), so read the
+        # player's own window and require the mirror to match that stack rather
+        # than a count that only held before the menus.
+        send_menu_click(sock, threshold, 0, 0, 0, 0, 0)
+        current_inventory = read_menu_content(sock, threshold, 0)
+        expected_mainhand = current_inventory["slots"][37]
+        assert expected_mainhand is not None, current_inventory["slots"]
+        observed.clear()
+        send(sock, threshold, PLAY_SET_CARRIED, struct.pack(">h", 1))
+        reverse_equipment = wait_observed_canonical_equipment(
+            observed, entity_id,
+            f"{protocol}/{case['pack']} canonical T0 equipment")
+        mainhand = next(stack for slot, stack in reverse_equipment if slot == 0)
+        assert mainhand is not None and mainhand["item"] != 0, reverse_equipment
+        # The player window is translated (target-release item ids) and the
+        # reverse Set Equipment is canonical 26.3, so the wire item ids are not
+        # comparable across the two; the count identifies the held stack.
+        assert mainhand["count"] == expected_mainhand["count"], (
+            mainhand, expected_mainhand)
+
+        # Range gating runs in both directions. Moving the canonical player far
+        # away must despawn its T0 proxy on this client and despawn this T0
+        # player's proxy on the canonical client; moving back must respawn both
+        # without resending the global Player Info entries.
+        observed.clear()
+        canonical.move_to(200.0, 65.0, 3.5)
+        read_canonical_remove_entity(
+            sock, threshold, canonical_eid,
+            f"{protocol}/{case['pack']} canonical range exit")
+        wait_observed_remove_entity(
+            observed, entity_id,
+            f"{protocol}/{case['pack']} canonical client T0 range exit")
+        observed.clear()
+        canonical.move_to(3.5, 65.0, 3.5)
+        read_canonical_entity_spawn(
+            sock, threshold, canonical_eid, case["player"],
+            f"{protocol}/{case['pack']} canonical range entry")
+        wait_observed_spawn(
+            observed, entity_id,
+            f"{protocol}/{case['pack']} canonical client T0 range entry")
 
         # The pairing burst must carry the skin-layer mask, not just the name
         # and position; otherwise every canonical player arrives bare.
@@ -1766,8 +1946,14 @@ def run_player_tracking_checks(port: int, sock, threshold: int, protocol: int,
         if leave_observer is not None:
             leave_observer.close()
         if canonical is not None:
+            if canonical.reader.error is not None:
+                print(f"{protocol}/{case['pack']}: canonical reader error: "
+                      f"{canonical.reader.error!r}", file=sys.stderr)
             canonical.close()
         if peer is not None:
+            if peer.reader.error is not None:
+                print(f"{protocol}/{case['pack']}: peer reader error: "
+                      f"{peer.reader.error!r}", file=sys.stderr)
             peer.close()
 
 
@@ -2140,11 +2326,48 @@ def run_client(port: int, protocol: int, case: dict):
             if pid == PLAY_DISCONNECT:
                 reason, _ = rd_nbt_component(body)
                 raise AssertionError(f"{protocol}: chat disconnected: {reason}")
-        run_menu_checks(port, sock, threshold, protocol, name, case)
-        run_player_tracking_checks(port, sock, threshold, protocol, name, case, entity_id)
-        print(f"{protocol}/{case['pack']}: {registries} registries, {tags} tag bytes, "
-              f"{len(chunks)} chunks, Join {join_bytes}B, inventory/place/break/pickup, "
-              f"menus, chat {text!r}")
+
+        command_reply = send_translated_command(
+            sock, threshold, "time query daytime",
+            f"{protocol}/{case['pack']} time command")
+        assert command_reply.startswith("daytime is "), command_reply
+        print(f"{protocol}/{case['pack']}: command {command_reply!r}")
+        for command, expected in [
+                ("weather clear", "Set the weather to clear"),
+                ("gamemode creative",
+                 "Only /time and /weather are available on a translated connection yet.")]:
+            command_reply = send_translated_command(
+                sock, threshold, command,
+                f"{protocol}/{case['pack']} command {command!r}")
+            assert command_reply == expected, (command, command_reply)
+            print(f"{protocol}/{case['pack']}: command {command_reply!r}")
+
+        # This raw T0 client has no reader thread; when a check delegates to a
+        # second bot, or the canonical join blocks, its socket can be silent for
+        # longer than the server's 30 s read backstop. A real client is still
+        # reading and answering keep-alives, so keep the connection live with
+        # the same packet. A no-op keep-alive does not touch play state, unlike
+        # a synthetic player-input packet.
+        stop_heartbeat = threading.Event()
+
+        def keep_t0_alive():
+            while not stop_heartbeat.wait(5.0):
+                try:
+                    send(sock, threshold, SB_KEEP_ALIVE, b"\x00" * 8)
+                except OSError:
+                    return
+
+        heartbeat = threading.Thread(target=keep_t0_alive, daemon=True)
+        heartbeat.start()
+        try:
+            run_menu_checks(port, sock, threshold, protocol, name, case)
+            run_player_tracking_checks(port, sock, threshold, protocol, name, case, entity_id)
+            print(f"{protocol}/{case['pack']}: {registries} registries, {tags} tag bytes, "
+                  f"{len(chunks)} chunks, Join {join_bytes}B, inventory/place/break/pickup, "
+                  f"menus, chat {text!r}")
+        finally:
+            stop_heartbeat.set()
+            heartbeat.join(timeout=2.0)
     finally:
         sock.close()
 
@@ -2187,6 +2410,10 @@ def main() -> None:
         if proc is not None and proc.poll() is None:
             proc.kill()
             proc.wait()
+        if SERVER_LOG:
+            print("--- last server log lines ---", file=sys.stderr)
+            for raw in list(SERVER_LOG)[-60:]:
+                sys.stderr.write(raw.decode(errors="replace"))
         raise
 
 

@@ -164,6 +164,10 @@ struct Player {
   // pair vanilla's tracking does. Touched only under `g_players_mutex` (the
   // registry lock, which every writer of these sets already holds).
   std::unordered_set<mc::net::Stream*> viewers;
+  // Translated T0 peers whose Player Info entry this canonical viewer has
+  // already received. The tab list is global, so this outlives the proxy's
+  // tracking range; `translated_peers` is the in-world half.
+  std::unordered_set<int32_t> translated_info;
   // Translated T0 peers already paired to this canonical player as entity
   // proxies. A T0 connection has no canonical `Player`, so this is the reverse
   // of `LegacyPeer::canonical_players`: it makes the T0 join snapshot and a
@@ -335,9 +339,9 @@ std::vector<Player> g_players;
 // Defined with the translated peer registry below. Each caller holds
 // g_players_mutex; the helpers take g_legacy_peers_mutex, which fixes the
 // registry lock order (canonical players before translated peers).
-void notify_legacy_canonical_join_locked(const Player& p);
+void notify_legacy_canonical_join_locked(const Player& p, double range);
 void notify_legacy_canonical_leave_locked(const Player& p);
-void notify_legacy_canonical_position_locked(const Player& p);
+void notify_legacy_canonical_position_locked(Player& p, double range, double drop_range);
 void notify_legacy_canonical_flags_locked(const Player& p);
 void notify_legacy_canonical_use_flags_locked(const Player& p);
 void notify_legacy_canonical_health_locked(const Player& p);
@@ -13917,8 +13921,10 @@ void do_teleport(PlayState& st, double x, double y, double z, float yaw, float p
         found = true;
         // A teleport also has to reach translated T0 viewers, which are not in
         // the canonical player tracking set. This is the same absolute stance
-        // packet the movement relay sends.
-        notify_legacy_canonical_position_locked(self);
+        // packet the movement relay sends, and it also applies any range
+        // transitions caused by the new position.
+        notify_legacy_canonical_position_locked(
+            pl, st.settings->player_tracking_range, st.settings->player_tracking_drop_range);
         break;
       }
     }
@@ -20329,7 +20335,8 @@ void relay_stance(PlayState& st) {
   const uint8_t pitch_b = angle_to_byte(me->pitch);
   const bool rot_changed = yaw_b != me->relay_yaw || pitch_b != me->relay_pitch;
   if (pos_changed || rot_changed)
-    notify_legacy_canonical_position_locked(*me);
+    notify_legacy_canonical_position_locked(
+        *me, st.settings->player_tracking_range, st.settings->player_tracking_drop_range);
 
   std::vector<uint8_t> payload;
   if (me->relay_absolute_next) {
@@ -20639,12 +20646,46 @@ struct LegacyPeer {
   double x = 0.0, y = 0.0, z = 0.0;
   float yaw = 0.0f, pitch = 0.0f;
   bool on_ground = false;
+  // The state a canonical client sees for this T0 player. It mirrors the
+  // canonical `Player` fields, but lives here because a translated connection
+  // has no canonical Player entry. Updated from the session's PlayState before
+  // the proxy is paired and again whenever that state changes.
+  uint8_t shared_flags = 0;
+  uint8_t use_flags = 0;
+  float health = 20.0f;
+  float absorption = 0.0f;
+  std::vector<mc::world::EffectParticle> effects;
+  bool effect_ambience = false;
+  mc::world::ItemStack mainhand;
+  mc::world::ItemStack offhand;
+  mc::world::ItemStack armor[mc::world::kArmorSlots];
+  // Canonical player entity ids whose Player Info entry this T0 viewer has
+  // already received. The tab list is global; `canonical_players` is the
+  // in-world proxy set gated by tracking range.
+  std::unordered_set<int32_t> canonical_info;
   // Canonical player entity ids already paired to this T0 viewer. Canonical
   // players have Player entries and never enter g_legacy_peers, so this set is
   // what makes the translated movement/leave broadcasts idempotent across a
   // concurrent join snapshot and the canonical join announcement.
   std::unordered_set<int32_t> canonical_players;
 };
+
+void capture_legacy_player_state(const PlayState& st, LegacyPeer& peer) {
+  peer.shared_flags = mc::server::shared_flags_byte(
+      st.survival.burning.on_fire(), mc::world::effects_glow(st.survival.effects),
+      mc::world::effects_invisible(st.survival.effects), st.sneaking, st.sprinting);
+  peer.use_flags = mc::server::living_entity_flags_byte(
+      st.shield_blocking || st.use_ticks_left > 0 || st.bow_draw_slot >= 0);
+  peer.health = st.survival.health;
+  peer.absorption = st.survival.absorption;
+  peer.effects = mc::world::effect_particles(st.survival.effects);
+  peer.effect_ambience = !st.survival.effects.empty() &&
+                         mc::world::effects_all_ambient(st.survival.effects);
+  peer.mainhand = st.inventory.get(st.held_slot);
+  peer.offhand = st.inventory.get(mc::world::kOffhandSlot);
+  for (int i = 0; i < mc::world::kArmorSlots; ++i)
+    peer.armor[i] = st.inventory.get(mc::world::kArmorFirstSlot + i);
+}
 std::mutex g_legacy_peers_mutex;
 std::vector<LegacyPeer> g_legacy_peers;
 
@@ -21136,22 +21177,32 @@ std::vector<uint8_t> make_legacy_remove_entities(int protocol, const std::vector
   return std::move(w).take();
 }
 
-// Pairs one canonical player with one translated T0 viewer: tab-list entry
-// first, then the target release's player-type Add Entity. `canonical_players`
-// records the relationship so movement/leave do not depend on the canonical
-// tracking set, which has no stream for a translated connection.
-void send_legacy_canonical_player(LegacyPeer& peer, const Player& player) {
+// Pairs one canonical player's tab entry with one translated T0 viewer. The
+// tab entry is global, so it is sent once and kept across tracking-range
+// transitions; the Add Entity half is `canonical_players`.
+void send_legacy_canonical_info(LegacyPeer& peer, const Player& player) {
   if (!mc::translation::t0::can_login(peer.protocol))
+    return;
+  if (!peer.canonical_info.insert(player.entity_id).second)
+    return;
+  const std::vector<uint8_t> info = make_legacy_player_info_add(
+      peer.protocol, player.uuid, player.name, player.properties);
+  if (!info.empty())
+    write(*peer.io, peer.threshold, info);
+}
+
+// Adds the in-world half of a canonical player to one translated T0 viewer:
+// target-release player-type Add Entity, synched data, then Set Equipment.
+// The caller has already sent (or does not need) the Player Info entry.
+void send_legacy_canonical_proxy(LegacyPeer& peer, const Player& player) {
+  if (!mc::translation::t0::can_login(peer.protocol))
+    return;
+  if (!peer.canonical_players.insert(player.entity_id).second)
     return;
   const int32_t type = mc::translation::t0::target_entity_type_id(
       peer.protocol, mc::protocol::kPlayerEntityTypeId);
   if (type < 0)
     return;
-  const std::vector<uint8_t> info = make_legacy_player_info_add(
-      peer.protocol, player.uuid, player.name, player.properties);
-  if (info.empty() || !write(*peer.io, peer.threshold, info))
-    return;
-  peer.canonical_players.insert(player.entity_id);
   const std::vector<uint8_t> spawn = make_legacy_entity_spawn(
       peer.protocol, player.entity_id, player.uuid, type, player.x, player.y, player.z,
       player.yaw, player.pitch);
@@ -21166,13 +21217,37 @@ void send_legacy_canonical_player(LegacyPeer& peer, const Player& player) {
     write(*peer.io, peer.threshold, equipment);
 }
 
-// Synched data for a translated peer as a canonical viewer sees it. T0 has no
-// canonical Player entry, so it has no flags, health or effects to mirror; the
-// skin-layer mask is the one value every player must carry or be drawn bare.
-std::vector<uint8_t> make_canonical_translated_entity_data(int32_t entity_id) {
+bool within_translated_tracking_range(const Player& viewer, const LegacyPeer& peer,
+                                      double range) {
+  const double dx = viewer.x - peer.x;
+  const double dy = viewer.y - peer.y;
+  const double dz = viewer.z - peer.z;
+  return dx * dx + dy * dy + dz * dz <= range * range;
+}
+
+// Synched data for a translated peer as a canonical viewer sees it. The T0
+// connection has no canonical Player entry, so these values are mirrored on
+// LegacyPeer. Every entry is written even at its default: an omitted entry in
+// a live packet would leave the canonical client holding the previous value
+// (most visibly, it would never clear sneak or effects).
+std::vector<uint8_t> make_canonical_translated_entity_data(const LegacyPeer& peer) {
   mc::net::Writer w;
   w.varint(kPlaySetEntityDataId);
-  w.varint(static_cast<uint32_t>(entity_id));
+  w.varint(static_cast<uint32_t>(peer.entity_id));
+  w.u8(kSharedFlagsIndex);
+  w.varint(kByteSerializerId);
+  w.u8(peer.shared_flags);
+  w.u8(kLivingEntityFlagsIndex);
+  w.varint(kByteSerializerId);
+  w.u8(peer.use_flags);
+  w.u8(kLivingEntityHealthIndex);
+  w.varint(kFloatSerializerId);
+  w.f32(peer.health);
+  mc::server::write_effect_particles_entry(w, peer.effects);
+  mc::server::write_effect_ambience_entry(w, peer.effect_ambience);
+  w.u8(kPlayerAbsorptionIndex);
+  w.varint(kFloatSerializerId);
+  w.f32(peer.absorption);
   w.u8(kPlayerModelCustomisationIndex);
   w.varint(kByteSerializerId);
   w.u8(kModelPartAll);
@@ -21180,35 +21255,64 @@ std::vector<uint8_t> make_canonical_translated_entity_data(int32_t entity_id) {
   return std::move(w).take();
 }
 
-// Pairs one translated T0 peer with one canonical viewer. The Player Info entry
-// is global tab-list state; the Add Entity is the in-world half. `translated_peers`
-// records the relationship so the T0 join snapshot and the canonical join
-// announcement cannot both spawn the same proxy.
-void send_translated_player_to_canonical(Player& viewer, const LegacyPeer& peer) {
+// Set Equipment for a canonical viewer. All six slots are written, including
+// empty ones, so a stack removed on the T0 side actually clears on the client.
+std::vector<uint8_t> make_canonical_translated_equipment(const LegacyPeer& peer) {
+  std::vector<EquipmentEntry> entries = {
+      {kEquipmentMainHand, peer.mainhand},
+      {kEquipmentOffHand, peer.offhand},
+      {kEquipmentFeet, peer.armor[0]},
+      {kEquipmentLegs, peer.armor[1]},
+      {kEquipmentChest, peer.armor[2]},
+      {kEquipmentHead, peer.armor[3]},
+  };
+  return make_set_equipment(peer.entity_id, std::move(entries));
+}
+
+// Sends the global tab-list half of a T0 peer's proxy to one canonical viewer.
+// `translated_info` outlives the tracking range, so re-entering range only
+// resends the entity half.
+void send_translated_player_info_to_canonical(Player& viewer, const LegacyPeer& peer) {
+  if (!mc::translation::t0::can_login(peer.protocol))
+    return;
+  if (!viewer.translated_info.insert(peer.entity_id).second)
+    return;
+  const std::vector<uint8_t> info = make_player_info_add_fields(
+      peer.uuid, peer.name, peer.properties, peer.gamemode);
+  if (!info.empty())
+    write(*viewer.io, viewer.threshold, info);
+}
+
+// Sends the in-world half of a T0 peer's proxy: Add Entity, the reverse state
+// mirror, and equipment. `translated_peers` is the tracking-range pair set.
+void send_translated_player_proxy_to_canonical(Player& viewer, const LegacyPeer& peer) {
   if (!mc::translation::t0::can_login(peer.protocol))
     return;
   if (!viewer.translated_peers.insert(peer.entity_id).second)
     return;
-  const std::vector<uint8_t> info = make_player_info_add_fields(
-      peer.uuid, peer.name, peer.properties, peer.gamemode);
   const std::vector<uint8_t> spawn = make_player_spawn_fields(
       peer.uuid, peer.entity_id, peer.x, peer.y, peer.z, peer.yaw, peer.pitch);
-  if (!info.empty())
-    write(*viewer.io, viewer.threshold, info);
   if (!spawn.empty())
     write(*viewer.io, viewer.threshold, spawn);
-  const std::vector<uint8_t> data = make_canonical_translated_entity_data(peer.entity_id);
+  const std::vector<uint8_t> data = make_canonical_translated_entity_data(peer);
   if (!data.empty())
     write(*viewer.io, viewer.threshold, data);
+  const std::vector<uint8_t> equipment = make_canonical_translated_equipment(peer);
+  if (!equipment.empty())
+    write(*viewer.io, viewer.threshold, equipment);
 }
 
 // A canonical player joined after some T0 peers were already in play. Called
 // with g_players_mutex held; takes the translated registry lock in the fixed
-// players -> translated order.
-void notify_canonical_translated_join_locked(Player& viewer) {
+// players -> translated order. Tab entries are global; only the proxies are
+// range-gated.
+void notify_canonical_translated_join_locked(Player& viewer, double range) {
   std::lock_guard<std::mutex> lock(g_legacy_peers_mutex);
-  for (const LegacyPeer& peer : g_legacy_peers)
-    send_translated_player_to_canonical(viewer, peer);
+  for (const LegacyPeer& peer : g_legacy_peers) {
+    send_translated_player_info_to_canonical(viewer, peer);
+    if (within_translated_tracking_range(viewer, peer, range))
+      send_translated_player_proxy_to_canonical(viewer, peer);
+  }
 }
 
 // A translated peer moved. Canonical clients already tracking its proxy get an
@@ -21224,67 +21328,160 @@ void notify_canonical_translated_position_locked(const LegacyPeer& peer) {
       write(*viewer.io, viewer.threshold, payload);
 }
 
-// Remove a translated peer's proxy from every canonical viewer that had it.
-// Called with both registry locks held, the same order as the join paths.
+// Remove a translated peer's tab entry and proxy from every canonical viewer
+// that had them. Called with both registry locks held, the same order as joins.
 void remove_translated_player_from_canonical(int32_t entity_id, const uint8_t uuid[16]) {
   const std::vector<uint8_t> despawn = make_remove_entity_fields(entity_id);
   const std::vector<uint8_t> remove = make_player_remove_fields(uuid);
   for (Player& viewer : g_players) {
-    if (viewer.translated_peers.erase(entity_id) == 0)
-      continue;
-    if (!despawn.empty())
+    const bool had_proxy = viewer.translated_peers.erase(entity_id) != 0;
+    const bool had_info = viewer.translated_info.erase(entity_id) != 0;
+    if (had_proxy && !despawn.empty())
       write(*viewer.io, viewer.threshold, despawn);
-    if (!remove.empty())
+    if (had_info && !remove.empty())
       write(*viewer.io, viewer.threshold, remove);
   }
 }
 
 // The canonical join path calls this while holding g_players_mutex. A T0
-// connection that already paired this player (its join snapshot ran first) is
-// skipped, so the two paths cannot double-spawn the same canonical entity.
-void notify_legacy_canonical_join_locked(const Player& p) {
+// connection that already has a half of this player's pairing (its join
+// snapshot ran first) is skipped, so the two paths cannot double-send it.
+void notify_legacy_canonical_join_locked(const Player& p, double range) {
   std::lock_guard<std::mutex> lock(g_legacy_peers_mutex);
   for (LegacyPeer& peer : g_legacy_peers) {
-    if (peer.canonical_players.count(p.entity_id) != 0)
-      continue;
-    send_legacy_canonical_player(peer, p);
+    send_legacy_canonical_info(peer, p);
+    if (within_translated_tracking_range(p, peer, range))
+      send_legacy_canonical_proxy(peer, p);
   }
 }
 
 // The canonical leave path calls this while holding g_players_mutex. The
-// translated client gets the same Remove Entities then Player Info Remove pair
-// as a canonical viewer; a T1 peer is chat-only and is skipped here.
+// translated client gets Remove Entities then Player Info Remove, but only for
+// the halves it actually received; a T1 peer is chat-only and is skipped.
 void notify_legacy_canonical_leave_locked(const Player& p) {
   std::lock_guard<std::mutex> lock(g_legacy_peers_mutex);
   for (LegacyPeer& peer : g_legacy_peers) {
     if (!mc::translation::t0::can_login(peer.protocol))
       continue;
-    if (peer.canonical_players.erase(p.entity_id) == 0)
-      continue;
-    const std::vector<uint8_t> despawn =
-        make_legacy_remove_entities(peer.protocol, std::vector<int32_t>{p.entity_id});
-    const std::vector<uint8_t> remove =
-        make_legacy_player_info_remove(peer.protocol, p.uuid);
-    if (!despawn.empty())
-      write(*peer.io, peer.threshold, despawn);
-    if (!remove.empty())
-      write(*peer.io, peer.threshold, remove);
+    const bool had_proxy = peer.canonical_players.erase(p.entity_id) != 0;
+    const bool had_info = peer.canonical_info.erase(p.entity_id) != 0;
+    if (had_proxy) {
+      const std::vector<uint8_t> despawn =
+          make_legacy_remove_entities(peer.protocol, std::vector<int32_t>{p.entity_id});
+      if (!despawn.empty())
+        write(*peer.io, peer.threshold, despawn);
+    }
+    if (had_info) {
+      const std::vector<uint8_t> remove =
+          make_legacy_player_info_remove(peer.protocol, p.uuid);
+      if (!remove.empty())
+        write(*peer.io, peer.threshold, remove);
+    }
   }
 }
 
-// Absolute stance for a canonical player already paired with a T0 viewer.
-// Canonical movement uses relative deltas to canonical viewers, but a
-// translated connection is not in `Player::viewers`; this is the equivalent
-// relay and runs while the canonical side holds g_players_mutex.
-void notify_legacy_canonical_position_locked(const Player& p) {
+// One range transition check for both directions of a Player <-> LegacyPeer
+// pair. Entry uses the configured range, an existing pair uses the wider drop
+// range, so movement around the boundary cannot thrash spawn/despawn.
+void sync_translated_player_ranges_locked(Player& viewer, LegacyPeer& peer, double range,
+                                          double drop_range) {
+  const bool reverse_paired = viewer.translated_peers.count(peer.entity_id) != 0;
+  const bool reverse_visible = within_translated_tracking_range(
+      viewer, peer, reverse_paired ? drop_range : range);
+  if (reverse_visible && !reverse_paired) {
+    send_translated_player_proxy_to_canonical(viewer, peer);
+  } else if (!reverse_visible && reverse_paired) {
+    viewer.translated_peers.erase(peer.entity_id);
+    const std::vector<uint8_t> despawn = make_remove_entity_fields(peer.entity_id);
+    if (!despawn.empty())
+      write(*viewer.io, viewer.threshold, despawn);
+  }
+
+  const bool forward_paired = peer.canonical_players.count(viewer.entity_id) != 0;
+  const bool forward_visible = within_translated_tracking_range(
+      viewer, peer, forward_paired ? drop_range : range);
+  if (forward_visible && !forward_paired) {
+    send_legacy_canonical_proxy(peer, viewer);
+  } else if (!forward_visible && forward_paired) {
+    peer.canonical_players.erase(viewer.entity_id);
+    const std::vector<uint8_t> despawn =
+        make_legacy_remove_entities(peer.protocol, std::vector<int32_t>{viewer.entity_id});
+    if (!despawn.empty())
+      write(*peer.io, peer.threshold, despawn);
+  }
+}
+
+// Absolute stance for a canonical player's T0 viewers, plus the range
+// transitions in both directions. Canonical movement uses relative deltas to
+// canonical viewers, but a translated connection is not in `Player::viewers`;
+// this is the equivalent relay and runs under g_players_mutex.
+void notify_legacy_canonical_position_locked(Player& p, double range, double drop_range) {
   std::lock_guard<std::mutex> lock(g_legacy_peers_mutex);
   for (LegacyPeer& peer : g_legacy_peers) {
+    sync_translated_player_ranges_locked(p, peer, range, drop_range);
     if (peer.canonical_players.count(p.entity_id) == 0)
       continue;
     const std::vector<uint8_t> sync = make_legacy_entity_position_sync(
         peer.protocol, p.entity_id, p.x, p.y, p.z, p.yaw, p.pitch, p.ground);
     if (!sync.empty())
       write(*peer.io, peer.threshold, sync);
+  }
+}
+
+bool same_proxy_stack(const mc::world::ItemStack& a, const mc::world::ItemStack& b) {
+  return a.item == b.item && a.count == b.count && a.same_item(b);
+}
+
+bool same_proxy_equipment(const LegacyPeer& a, const LegacyPeer& b) {
+  if (!same_proxy_stack(a.mainhand, b.mainhand) || !same_proxy_stack(a.offhand, b.offhand))
+    return false;
+  for (int i = 0; i < mc::world::kArmorSlots; ++i)
+    if (!same_proxy_stack(a.armor[i], b.armor[i]))
+      return false;
+  return true;
+}
+
+// Pushes the T0 session's live health/effects/flags/equipment into its canonical
+// proxy. Called at the top of every translated play iteration so a state change
+// made by the previous packet reaches canonical viewers on the next pass, and
+// only when a mirrored value actually changed.
+void publish_legacy_player_state(PlayState& st) {
+  std::lock_guard<std::mutex> players_lock(g_players_mutex);
+  std::lock_guard<std::mutex> lock(g_legacy_peers_mutex);
+  LegacyPeer* self = nullptr;
+  for (LegacyPeer& peer : g_legacy_peers) {
+    if (peer.io == st.io) {
+      self = &peer;
+      break;
+    }
+  }
+  if (self == nullptr)
+    return;
+
+  LegacyPeer updated = *self;
+  capture_legacy_player_state(st, updated);
+  const bool data_changed =
+      updated.shared_flags != self->shared_flags || updated.use_flags != self->use_flags ||
+      updated.health != self->health || updated.absorption != self->absorption ||
+      updated.effects != self->effects || updated.effect_ambience != self->effect_ambience;
+  const bool equipment_changed = !same_proxy_equipment(updated, *self);
+  if (!data_changed && !equipment_changed)
+    return;
+
+  *self = updated;
+  for (Player& viewer : g_players) {
+    if (viewer.translated_peers.count(self->entity_id) == 0)
+      continue;
+    if (data_changed) {
+      const std::vector<uint8_t> data = make_canonical_translated_entity_data(*self);
+      if (!data.empty())
+        write(*viewer.io, viewer.threshold, data);
+    }
+    if (equipment_changed) {
+      const std::vector<uint8_t> equipment = make_canonical_translated_equipment(*self);
+      if (!equipment.empty())
+        write(*viewer.io, viewer.threshold, equipment);
+    }
   }
 }
 
@@ -21439,7 +21636,7 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
   legacy_state.translated_x = position_x;
   legacy_state.translated_y = position_y;
   legacy_state.translated_z = position_z;
-  // The 1.21.11 command path is intentionally narrow for now. `/time` and
+  // The translated command path is intentionally narrow for now. `/time` and
   // `/weather` are world-level commands that need only text feedback; the
   // remaining commands depend on translated inventory, entity or block play
   // layouts that this slice does not have. They get an explicit refusal rather
@@ -22556,6 +22753,7 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
     self.yaw = position_yaw;
     self.pitch = position_pitch;
     self.on_ground = position_ground;
+    capture_legacy_player_state(legacy_state, self);
 
     // Lock order is g_players -> g_legacy_peers everywhere a canonical event
     // reaches translated viewers. Holding both makes the canonical snapshot
@@ -22590,19 +22788,27 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
         if (!peer_spawn.empty())
           write(io, threshold, peer_spawn);
       }
-      // Existing canonical players are a snapshot: tab entries are global, and
-      // every canonical player is paired as an entity in this slice.
-      for (const Player& canonical : g_players)
-        send_legacy_canonical_player(self, canonical);
+      // Existing canonical players are a snapshot: tab entries are global, so
+      // every viewer gets one, but the entity half is paired only when the
+      // spawn distance is inside the configured tracking range.
+      for (const Player& canonical : g_players) {
+        send_legacy_canonical_info(self, canonical);
+        if (within_translated_tracking_range(canonical, self, settings.player_tracking_range))
+          send_legacy_canonical_proxy(self, canonical);
+      }
       const std::vector<uint8_t> self_info =
           make_legacy_player_info_add(client_protocol, self);
       if (!self_info.empty())
         write(io, threshold, self_info);
       // The other direction: canonical clients already in play get this T0
-      // player's tab entry, proxy entity and skin-layer data. The per-viewer set
-      // makes a concurrent canonical join announcement idempotent.
-      for (Player& viewer : g_players)
-        send_translated_player_to_canonical(viewer, self);
+      // player's tab entry, and a proxy only inside tracking range. The
+      // per-viewer sets make a concurrent canonical join announcement
+      // idempotent.
+      for (Player& viewer : g_players) {
+        send_translated_player_info_to_canonical(viewer, self);
+        if (within_translated_tracking_range(viewer, self, settings.player_tracking_range))
+          send_translated_player_proxy_to_canonical(viewer, self);
+      }
     }
     g_legacy_peers.push_back(std::move(self));
   }
@@ -22622,6 +22828,10 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
         peer.yaw = position_yaw;
         peer.pitch = position_pitch;
         peer.on_ground = position_ground;
+        for (Player& viewer : g_players)
+          sync_translated_player_ranges_locked(
+              viewer, peer, settings.player_tracking_range,
+              settings.player_tracking_drop_range);
         notify_canonical_translated_position_locked(peer);
         continue;
       }
@@ -22644,6 +22854,7 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
   int64_t test_menu_at_ms = monotonic_ms() + 4000;
 
   for (;;) {
+    publish_legacy_player_state(legacy_state);
     auto frame = mc::protocol::read_frame(io, threshold);
     if (!frame)
       break;
@@ -22690,9 +22901,9 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
       if (!r.string(&message))
         continue;
       if (pkt_name != "chat") {
-        // 1.21.11 sends commands on their own packets. Its dispatcher is the
-        // world-command bridge above; T0 still has no translated dispatcher.
-        if (client_protocol == mc::translation::t1::kProtocol) {
+        // 26.1/26.2 and 1.21.11 send commands on their own packets. Both
+        // translated families share the same narrow world-command bridge.
+        if (t0_play || client_protocol == mc::translation::t1::kProtocol) {
           handle_translated_command(message);
           continue;
         }
@@ -22708,7 +22919,7 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
         continue;
       }
       if (!message.empty() && message[0] == '/') {
-        if (client_protocol == mc::translation::t1::kProtocol) {
+        if (t0_play || client_protocol == mc::translation::t1::kProtocol) {
           handle_translated_command(message.substr(1));
           continue;
         }
@@ -23166,11 +23377,11 @@ bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& setting
     }
     // Announce the new canonical player to translated T0 viewers. No
     // translated socket is in `g_players`, so the loop above never reaches it.
-    notify_legacy_canonical_join_locked(mine);
+    notify_legacy_canonical_join_locked(mine, settings.player_tracking_range);
     // ...and the reverse: this canonical viewer sees every T0 peer already in
     // play as a 26.3 player proxy. Both helpers take the translated registry
     // lock in the players -> translated order.
-    notify_canonical_translated_join_locked(mine);
+    notify_canonical_translated_join_locked(mine, settings.player_tracking_range);
   }
 
   // Presence is live from here until run_play returns, on every path: the

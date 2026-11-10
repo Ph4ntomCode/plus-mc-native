@@ -164,26 +164,33 @@ teleports relay absolute `entity_position_sync`, and a canonical disconnect send
 `remove_entities` plus `player_info_remove` to the translated viewers that had
 the player paired. The translated registry records the canonical ids it has
 already paired, so a concurrent T0 join snapshot and canonical join cannot
-double-spawn one entity. Pairing is currently global (not gated by the canonical
-48-block tracking range). Canonical synched data and equipment are projected to
-the target release: the pairing burst carries the skin-layer mask and any
-non-default shared/item-use flags, health, status effects and absorption, plus  the six equipment slots that are not empty. Later flag, health, effect,
-  absorption and equipment changes relay as translated `set_entity_data` and
-  `set_equipment`, so crouching, sprinting, using an item, damage, effects and
-  held/armour stacks update after the join.
+double-spawn one entity. The in-world pairing is gated by
+`Settings::player_tracking_range`; an existing pair uses the wider
+`player_tracking_drop_range`, so movement around the boundary cannot thrash
+spawn/despawn. Player Info stays global, as it does for canonical players: a
+range exit removes only the entity and a range entry resends the proxy burst
+without resending the tab entry. Canonical synched data and equipment are
+projected to the target release: the pairing burst carries the skin-layer mask,
+shared/item-use flags, health, status effects, absorption and all six equipment
+slots. Later flag, health, effect, absorption and equipment changes relay as
+translated `set_entity_data` and `set_equipment`, so crouching, sprinting, using
+an item, damage, effects and held/armour stacks update after the join.
 
 The reverse direction is now implemented with a canonical-side proxy. A T0 join
 announces its translated peer to every canonical player already in play; a
 canonical join snapshots the translated peers already registered. Each canonical
-viewer records the paired T0 entity ids in a per-player translated-peer set,
-the mirror of `LegacyPeer::canonical_players`, so a T0 join snapshot and a
-canonical join announcement cannot double-spawn the same proxy. The viewer gets
-Player Info ADD, the 26.3 player-type Add Entity, and a skin-layer
-`set_entity_data`; movement relays as an absolute `entity_position_sync`; and a
-T0 disconnect sends `remove_entities` plus `player_info_remove`. Pairing remains
-global rather than gated by the canonical tracking range. Reverse synched data
-is currently only the skin mask: translated-player health, status effects,
-absorption, flags and equipment are not projected to canonical viewers yet.
+viewer records the translated peer's global Player Info entry and its in-world
+proxy in separate sets (`translated_info` and `translated_peers`), mirroring
+`LegacyPeer::canonical_info`/`canonical_players`, so the two join paths cannot
+double-send either half. The viewer gets Player Info ADD, the 26.3 player-type
+Add Entity, full synched data (shared/item-use flags, health, effects, ambience,
+absorption and the skin-layer mask) and Set Equipment for all six slots.
+Movement relays as an absolute `entity_position_sync`; range exit sends only
+`remove_entities`, range entry resends the proxy/property/equipment burst, and a
+T0 disconnect sends `remove_entities` plus `player_info_remove`. Canonical-side
+`LegacyPeer` mirrors of the T0 session's health, effects, absorption, flags and
+inventory are refreshed from `PlayState` before every translated play iteration
+and published only to viewers currently tracking the proxy.
 
 The translated window layer reuses the canonical menu layouts and click rules,
 but writes every packet with the 775/776 ids and target item/component ids. A
@@ -204,15 +211,36 @@ The anvil repairs or combines two same-item inputs, derives the level cost and
 charges it when the result is taken. Merchant offers restock when the world day
 advances, and closing either menu returns its inputs to the player. The
 translated play entry sends the canonical `commands` tree, so translated clients
-highlight and complete the same command surface as canonical sessions.
+highlight and complete the same command surface as canonical sessions. The
+bridge behind that tree currently dispatches only `/time` and `/weather`; other
+translated commands receive an explicit system-chat refusal.
 
 `tests/t0_config_test.py` now exercises all four clients through inventory
 content (including damage, enchantment, trim, potion and opaque components), placement,
 the returned block update, breaking, the item-entity spawn and metadata,
 pickup, and the refreshed inventory. The same synthetic client exercises the
 enchanting-table and anvil menus, merchant restock across a day boundary, and
-requires the translated play-entry command tree. It synthesises the wire bytes,
-so it cannot catch a codec shape the real client rejects.
+requires the translated play-entry command tree. It also drives `/time query`,
+`/weather clear` and an unsupported-command refusal on the 775/776 command
+packet, and uses `/time set 0` for the day boundary. Each case also opens a
+second translated client: both sides must receive the other's player info and
+player-type Add Entity, the first client must see the second's movement sync
+and leave burst, and the peer must see the main player's pairing. Before that
+second peer joins, a canonical 26.3 client joins, moves and leaves: the running
+T0 client must see the canonical pair dynamically, the later T0 peer must see
+the same pair in its join snapshot, and both must see the movement, command
+teleport and leave packets. The canonical pairing is also decoded for the
+skin-layer mask and for a live Set Equipment update after a canonical `/give`
+and carried-slot switch. In the reverse direction the canonical connection must
+see the running T0 client's Player Info, player-type Add Entity, full synched
+data (health 20, skin mask) and Set Equipment, then live sneak-flag set/clear and
+a hotbar switch; after the second T0 peer joins it must also see that peer's
+proxy and movement teleport, and a fresh canonical observer must see the peer's
+remove burst when it disconnects. Moving the canonical client out of range must
+remove its proxy from the T0 client and remove both T0 proxies from the
+canonical client; moving back must respawn them without resending the global
+Player Info entries. It synthesises the wire bytes, so it cannot catch a codec
+shape the real client rejects.
 
 `tests/real_client_smoke_test.py` is the opt-in companion: it launches a
 **supplied** 26.1/26.2 client jar against `plusmc`, validates the jar's own
@@ -246,10 +274,10 @@ This slice does **not** claim full T0 survival. Still required for T0:
    enchanting-table, anvil and merchant screens (including window packets and
    container clicks) are implemented for T0.
 2. **Complete entity coverage:** player-vs-player tracking between translated
-   T0 peers and bidirectional canonical/translated player visibility are
-   implemented; reverse synched data (health, effects, absorption, flags and
-   equipment), mob metadata, animations and canonical/translated item visibility
-   across both populations remain.
+   T0 peers and bidirectional canonical/translated player visibility, including
+   range gating and reverse synched data (health, effects, absorption, flags and
+   equipment), are implemented; mob metadata, animations and
+   canonical/translated item visibility across both populations remain.
 3. **World side effects:** neighbour/redstone updates and plugin events for
    translated placement and breaking.
 
