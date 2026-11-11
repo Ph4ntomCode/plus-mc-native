@@ -259,19 +259,18 @@ int main() {
   };
   expect_bytes("orb set_entity_data bytes", orb_data, want_orb_data);
 
-  // sync_entity_position (0x23): the position and velocity as three f64 pairs,
-  // then two f32 rotations and the on-ground bool.
+  // sync_entity_position (0x23), 26.3 PositionPath LINEAR: a varint path type
+  // (0), then the end position as three f64, two f32 rotations and the
+  // on-ground bool. There is no velocity on this packet any more.
   const auto sync = mc::server::make_entity_position_sync(7, 0.5, 4.5, 1.5, -0.1, 0.2, 0.0, true);
-  if (sync.size() != 59 || sync[0] != 0x23 || sync[1] != 0x07 || sync[58] != 0x01) {
+  if (sync.size() != 36 || sync[0] != 0x23 || sync[1] != 0x07 || sync[2] != 0x00 ||
+      sync[35] != 0x01) {
     ++g_failures;
     std::printf("FAIL: sync_entity_position framing (len %zu)\n", sync.size());
   }
-  expect_u64("sync x", sync, 2, 0x3FE0000000000000ULL);
-  expect_u64("sync y", sync, 10, 0x4012000000000000ULL);
-  expect_u64("sync z", sync, 18, 0x3FF8000000000000ULL);
-  expect_u64("sync vx", sync, 26, 0xBFB999999999999AULL);
-  expect_u64("sync vy", sync, 34, 0x3FC999999999999AULL);
-  expect_u64("sync vz", sync, 42, 0x0000000000000000ULL);
+  expect_u64("sync x", sync, 3, 0x3FE0000000000000ULL);
+  expect_u64("sync y", sync, 11, 0x4012000000000000ULL);
+  expect_u64("sync z", sync, 19, 0x3FF8000000000000ULL);
 
   // take_item_entity (0x7c): three varints — the entity taken, the player that
   // took it, and the amount (always 1 for an orb).

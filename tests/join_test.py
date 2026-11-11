@@ -227,8 +227,10 @@ def decode_entity_look(body: bytes):
 
 
 def decode_teleport(body: bytes):
-    """Sync Entity Position (0x23): eid + absolute x/y/z (f64) + velocity + yaw/pitch."""
+    """Sync Entity Position (0x23), 26.3: eid + PositionPath type 0 + x/y/z (f64)."""
     eid, i = rd_varint(body, 0)
+    path_type, i = rd_varint(body, i)
+    assert path_type == 0, f"sync entity position path type {path_type}"
     x, y, z = struct.unpack(">ddd", body[i:i + 24])
     return eid, x, y, z
 

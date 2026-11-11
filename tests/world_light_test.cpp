@@ -525,11 +525,16 @@ struct PayloadReader {
     return out;
   }
 
-  int64_t bitset() {
+  // 26.3's `ByteBufCodecs.BIT_SET`: a varint byte length, then the bytes
+  // little-endian. 26.1/26.2's long-count form is no longer what the server
+  // emits by default, so this is the reader the packet test pins.
+  int64_t byteset() {
     int64_t bits = 0;
     const int64_t count = varint();
+    const std::vector<uint8_t> data = bytes(static_cast<int>(count));
     for (int i = 0; i < count; ++i)
-      bits |= static_cast<int64_t>(static_cast<uint64_t>(i64()) << (64 * i));
+      bits |= static_cast<int64_t>(static_cast<uint64_t>(data[static_cast<size_t>(i)])
+                                   << (8 * i));
     return bits;
   }
 
@@ -579,10 +584,10 @@ void test_light_update_packet() {
   CHECK(r.varint() == mc::protocol::kPlayLightUpdateId);
   CHECK(r.varint() == 0); // chunk x, as a varint
   CHECK(r.varint() == 0); // chunk z
-  const int64_t sky_real = r.bitset();
-  const int64_t block_real = r.bitset();
-  const int64_t sky_empty = r.bitset();
-  const int64_t block_empty = r.bitset();
+  const int64_t sky_real = r.byteset();
+  const int64_t block_real = r.byteset();
+  const int64_t sky_empty = r.byteset();
+  const int64_t block_empty = r.byteset();
   const std::vector<mc::world::LightArray> sky_arrays = r.arrays();
   const std::vector<mc::world::LightArray> block_arrays = r.arrays();
   CHECK(r.ok);
@@ -636,10 +641,10 @@ void test_light_update_packet() {
   PayloadReader g{gone_payload};
   CHECK(g.varint() == mc::protocol::kPlayLightUpdateId);
   CHECK(g.varint() == 0 && g.varint() == 0);
-  const int64_t gone_sky_real = g.bitset();
-  const int64_t gone_block_real = g.bitset();
-  const int64_t gone_sky_empty = g.bitset();
-  const int64_t gone_block_empty = g.bitset();
+  const int64_t gone_sky_real = g.byteset();
+  const int64_t gone_block_real = g.byteset();
+  const int64_t gone_sky_empty = g.byteset();
+  const int64_t gone_block_empty = g.byteset();
   const auto gone_sky = g.arrays();
   const auto gone_block = g.arrays();
   CHECK(g.ok && g.pos == gone_payload.size());
