@@ -1334,6 +1334,19 @@ def decode_canonical_player_info_add(body: bytes):
     return uuid, player_name
 
 
+def decode_position_path(body, i=0):
+    """Decodes the 26.3 PositionPath dispatch and its LINEAR end position.
+
+    Returns ``(x, y, z, next_i)``. The server only emits LINEAR (type 0) for
+    entity_position_sync, whose payload is the three absolute doubles.
+    """
+    path_type, i = rd_varint(body, i)
+    assert path_type == 0, f"unsupported PositionPath type {path_type}"
+    assert i + 24 <= len(body), (i, len(body))
+    x, y, z = struct.unpack(">ddd", body[i:i + 24])
+    return x, y, z, i + 24
+
+
 def wait_observed(observed, predicate, context, timeout=4.0):
     """Waits for a captured packet predicate, returning its non-None value."""
     deadline = time.time() + timeout
@@ -1394,7 +1407,7 @@ def wait_observed_entity_sync(observed, entity_id, x, y, z, context):
         got_eid, i = rd_varint(body)
         if got_eid != entity_id:
             return None
-        got_x, got_y, got_z = struct.unpack(">ddd", body[i:i + 24])
+        got_x, got_y, got_z, _ = decode_position_path(body, i)
         if (abs(got_x - x) < 1e-6 and abs(got_y - y) < 1e-6 and
                 abs(got_z - z) < 1e-6):
             return (got_x, got_y, got_z)
@@ -1951,10 +1964,10 @@ def run_player_tracking_checks(port: int, sock, threshold: int, protocol: int,
                       f"{canonical.reader.error!r}", file=sys.stderr)
             canonical.close()
         if peer is not None:
-            if peer.reader.error is not None:
-                print(f"{protocol}/{case['pack']}: peer reader error: "
-                      f"{peer.reader.error!r}", file=sys.stderr)
-            peer.close()
+            try:
+                peer.close()
+            except OSError:
+                pass
 
 
 def run_client(port: int, protocol: int, case: dict):
