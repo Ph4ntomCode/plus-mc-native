@@ -139,13 +139,22 @@ parallel spike once the server protocol and T1 paths are stable.
 **Goal:** prove that a native process can join a +MC 777 server with no Java runtime.
 
 - CMake target `plusmc-client` (headless mode), no window required.
-- Generated clientbound/serverbound tables; status, login, configuration and play.
+- Generated clientbound/serverbound tables; login, configuration and play (a
+  status probe can follow).
 - Read the server's registries, tags, Join Game, chunk batch, keep-alive and chat.
-- Decode chunks and print world/entity/inventory summaries.
+- Read the chunk batch and print world/entity/inventory summaries; section decoding
+  arrives with the renderer in 14B.
 - Test with the existing socket test server and a no-Java process check.
 
 **Gate:** join, receive terrain, send movement and chat, disconnect cleanly; no `java`
 process is started by the client.
+
+**Status:** `plusmc-client` implements this slice for canonical 777. It reuses the
+engine's framing and generated packet tables, reports the registry/tag payload, the
+view-distance chunk batch and entity/inventory packet counts, sends movement and chat,
+and requires the server's chat echo before exiting. `ctest -R native-client` starts the
+real server and puts a fake `java` executable on `PATH`; the marker stays absent. The
+client has no window, asset cache or JVM.
 
 ### 14B — Native window and terrain
 

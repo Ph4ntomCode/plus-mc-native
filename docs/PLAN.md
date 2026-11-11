@@ -1339,7 +1339,7 @@ plusmc/
 ├─ src/                         # engine (grows from Phase 1; layout §6.1)
 ├─ src/modapi/                  # §9.7 (13A packer, verifier, extractor)
 ├─ launcher/                    # §9.7 (Phase 13B, future; not in this repo yet)
-├─ client/                      # Phase 14 native C++ client (future; not in this repo yet)
+├─ client/                      # Phase 14 native C++ client (14A headless probe)
 ├─ data/vanilla/<version>/      # extracted vanilla data (gitignored)
 ├─ tests/  bench/
 └─ .gitignore

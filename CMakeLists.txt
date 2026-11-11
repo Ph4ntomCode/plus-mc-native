@@ -52,6 +52,21 @@ endif()
 add_subdirectory(src)
 
 # ---------------------------------------------------------------------------
+# Native client (Phase 14A). The first slice is headless: it proves a native
+# C++ process can complete 777 login/configuration/play without a JVM. It links
+# the engine's transport, framing and generated packet tables, but none of the
+# server session code is instantiated.
+#   ./build/plusmc-client --host 127.0.0.1 --port 25565 --json
+# ---------------------------------------------------------------------------
+add_executable(plusmc-client
+  client/main.cpp
+  client/headless_client.cpp)
+target_link_libraries(plusmc-client PRIVATE plusmc-core)
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+  target_compile_options(plusmc-client PRIVATE -Wall -Wextra)
+endif()
+
+# ---------------------------------------------------------------------------
 # Mod package tool (Phase 13A). This is a separate small library so a server
 # can link the gate without pulling in the launcher, and the CLI can be built
 # and tested on a machine with no extracted vanilla data. It shares the
@@ -1319,6 +1334,16 @@ if(BUILD_TESTING)
     add_test(NAME transcript
       COMMAND ${Python3_EXECUTABLE}
               ${CMAKE_CURRENT_SOURCE_DIR}/tests/transcript_test.py)
+    # Phase 14A: start the real 777 server, join it with the native headless
+    # client, require terrain + movement + a chat echo, and put a fake `java`
+    # on PATH so a launcher invocation would leave a marker. The client itself
+    # never forks, so this is the no-JVM gate for the first native slice.
+    add_test(NAME native-client
+      COMMAND ${Python3_EXECUTABLE}
+              ${CMAKE_CURRENT_SOURCE_DIR}/tests/native_client_test.py
+              $<TARGET_FILE:plusmc-client>
+              $<TARGET_FILE:plusmc>)
+    set_tests_properties(native-client PROPERTIES RUN_SERIAL TRUE)
     add_test(NAME vanilla-data-smoke
       COMMAND ${Python3_EXECUTABLE}
               ${CMAKE_CURRENT_SOURCE_DIR}/tests/vanilla_data_smoke.py
