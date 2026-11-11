@@ -1264,11 +1264,11 @@ operator's `--version-name`. The first real translation slice accepts **1.21.11 
 774**: its generated packet table drives Login Success (UUID + name + properties, no
 26.3 session id), and its captured 23-registry / 29,649-byte tags payload completes
 configuration. After Finish Configuration the server enters 1.21.11 Play with Join
-Game, the load-start event, a view-distance void-chunk batch, initial position and a
-keep-alive. Movement/chat/inventory translation is still pending. Protocols 766–773
-still fail closed. `ctest -R status-t1` and `ctest -R t1-config` pin the boundary.
-Tracker: `docs/PHASE9.md`. Next: full T1 play, starting with movement/chat for
-1.21.11.
+Game, the load-start event, a view-distance batch of translated terrain, initial
+position and a keep-alive. Movement and chat are implemented; inventory/entity
+translation is still pending. Protocols 766–773 still fail closed. `ctest -R
+status-t1` and `ctest -R t1-config` pin the boundary. Tracker: `docs/PHASE9.md`.
+Next: inventory and entity translation for 1.21.11.
 
 
 **The crowded write path no longer has a global lock.** §8's 118.9 ms at 200

@@ -5,8 +5,9 @@ The server accepts protocol 774, emits 1.21.11's Login Success shape (UUID +
 name + properties, no 26.3 session id), serves 1.21.11's own registry listings
 and tags, completes Finish Configuration, then enters Play with the 774 Join
 Game, the load-start game event, a full view-distance chunk batch and the
-initial player position. The chunk bodies use 1.21.11's advertised void biome;
-block-state translation is the next slice.
+initial player position. The chunk bodies use 1.21.11's advertised biome order
+and block-state ids; the first chunk's sections must contain real terrain, not
+air.
 
 Usage: t1_config_test.py /path/to/plusmc
 """
@@ -22,6 +23,8 @@ import time
 import zlib
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "tools"))
+import chunk_decode  # noqa: E402
 import wire_client  # noqa: E402
 from nbt_component import chat_text, rd_nbt_component  # noqa: E402
 
@@ -156,7 +159,7 @@ def main() -> None:
     try:
         proc, port = wire_client.start_server(
             [str(BIN), "--host", HOST, "--port", "0", "--protocol", "777",
-             "--version-name", "26.3-test", "--offline-mode",
+             "--version-name", "26.3-test", "--offline-mode", "--worldgen", "42",
              "--data", str(data_root)],
             wait_listening)
 
@@ -282,6 +285,8 @@ def main() -> None:
         assert enforces_secure_chat == 0
 
         chunks = set()
+        terrain_non_air_sections = None
+        terrain_chunk = None
         saw_event = saw_position = saw_batch_start = saw_commands = False
         batch_count = -1
         while True:
@@ -296,6 +301,12 @@ def main() -> None:
             elif pid == PLAY_CHUNK:
                 x, z = struct.unpack(">ii", body[:8])
                 chunks.add((x, z))
+                if terrain_non_air_sections is None:
+                    decoded = chunk_decode.decode(body, mask_encoding="longs")
+                    assert len(decoded["sections"]) == 24, len(decoded["sections"])
+                    terrain_chunk = (x, z)
+                    terrain_non_air_sections = sum(
+                        1 for section in decoded["sections"] if section["non_air"])
             elif pid == PLAY_COMMANDS:
                 saw_commands = True
             elif pid == PLAY_BATCH_FINISHED:
@@ -308,9 +319,12 @@ def main() -> None:
         assert saw_event and saw_position and saw_batch_start
         assert saw_commands, "1.21.11 client got no command tree"
         assert batch_count == side * side == len(chunks), (batch_count, side, len(chunks))
-        assert (0, 0) in chunks
+        assert terrain_non_air_sections is not None and terrain_non_air_sections > 0, (
+            "the first translated chunk is still all-air void; block-state translation "
+            "is not on the wire")
         print(f"T1 1.21.11 login/configuration: {registries} registries, {tags} tag bytes")
-        print(f"play entry: {len(chunks)} chunks ({side}x{side}), entity {entity_id}")
+        print(f"play entry: {len(chunks)} chunks ({side}x{side}), entity {entity_id}, "
+              f"{terrain_non_air_sections} non-air sections in chunk {terrain_chunk}")
 
         # Movement: 774 Set Player Position is three doubles plus a flags byte
         # (0x01 on ground, 0x02 horizontal collision). Crossing into chunk (2, 0)

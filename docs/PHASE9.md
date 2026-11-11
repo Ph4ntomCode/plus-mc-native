@@ -11,8 +11,10 @@ enchanting-table/anvil/merchant menus) are implemented. The four modelled item c
 contents and armour trims — are projected too, potion display colours/names are
 preserved, and opaque components are forwarded with target type ids. T0 still
 lacks full entity metadata and reverse-direction synched data beyond the skin
-mask; T1 is still at void-chunk entry.** This
-phase maps older clients onto the canonical 26.3 / protocol 777 simulation. The
+mask; T1 now serves translated 1.21.11 terrain but still lacks inventory and
+entity translation.**
+
+This phase maps older clients onto the canonical 26.3 / protocol 777 simulation. The
 tier boundaries and packet/semantic work are defined in `docs/PLAN.md` §5.2 and
 `docs/VERSION-MATRIX.md`; this tracker records what each slice actually serves.
 
@@ -21,7 +23,7 @@ tier boundaries and packet/semantic work are defined in `docs/PLAN.md` §5.2 and
 | Tier | Client range | Protocols | State in this tree |
 |---|---|---|---|
 | T0 | 26.1–26.3 | 775–777 | canonical 26.3 for 777; 26.1–26.1.2/26.2 login/configuration and translated entry (real terrain, own block/item/entity ids, translated damage/enchantment/trim/potion components, opaque components, inventory, menus, placement/breaking, drops/pickup, nearby mobs, translated-peer player tracking, bidirectional canonical/translated player visibility, canonical-player synched data/equipment, movement, chat) for 775/776 |
-| T1 | 1.20.5–1.21.11 | 766–774 | status for all; 1.21.11 login/configuration, play entry, movement and chat (774) only |
+| T1 | 1.20.5–1.21.11 | 766–774 | status for all; 1.21.11 login/configuration, translated terrain, play entry, movement and chat (774) only |
 | T2–T9 | 1.20.4 and older | ≤765 | classified as unsupported for now |
 
 `src/translation/tier.h` is the single release table. It deliberately contains
@@ -52,7 +54,7 @@ that boundary:
 advertise compatibility, ping/pong, the refusal on 766–773, and the
 development-snapshot refusal.
 
-## 3. T1 slices 2–3 — 1.21.11 login, configuration and play entry
+## 3. T1 slices 2–4 — 1.21.11 login, configuration, terrain and play entry
 
 Minecraft 1.21.11 (protocol 774) is the first T1 release with a real translated
 entry path:
@@ -75,9 +77,11 @@ entry path:
   `0x03` (the same names still resolve through the T0 table for canonical
   clients).
 - **Play entry uses 774 ids.** After Finish Configuration the server sends
-  Join Game (`0x30`), the load-start game event, a full view-distance void-chunk
-  batch, the initial player position and a keep-alive. The chunk bodies use
-  1.21.11's advertised void biome; block-state translation is the next slice.
+  Join Game (`0x30`), the load-start game event, a full view-distance batch of
+  translated terrain, the initial player position and a keep-alive. The chunk
+  bodies use 1.21.11's advertised biome order and block-state ids generated from
+  its own `reports/blocks.json`: 29,671 canonical states match exactly, and the
+  remaining 6,052 map to a close older state rather than void.
 - **Movement and chat use 774 layouts.** Serverbound Set Player Position (`0x1d`),
   Position and Rotation (`0x1e`), Rotation (`0x1f`) and Movement Flags (`0x20`)
   carry the 1.21.11 flags byte (`0x01` on ground, `0x02` horizontal collision).
@@ -94,7 +98,8 @@ entry path:
 `ctest -R t1-config` drives the real socket: handshake, Login Start, exact
 Login Success decode, Login Acknowledged, brand/feature flags/Known Packs
 exchange, 23 registry listings, 29,649 tag bytes, Finish Configuration, the
-774 play entry (Join Game, load-start event, chunk batch and initial position),
+774 play entry (Join Game, load-start event, translated chunk batch whose
+sections must contain non-air terrain, and initial position),
 a movement across a chunk boundary that must stream a full batch around chunk
 `(2, 0)`, a chat message that must return as a 774 `system_chat` line, a
 `/time query daytime` command and its 774 feedback, and the explicit refusal of

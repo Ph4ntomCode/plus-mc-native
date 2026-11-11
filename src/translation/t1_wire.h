@@ -3,7 +3,8 @@
 // The first T1 wire profile: Minecraft 1.21.11 (protocol 774).  T1 is a large
 // tier and this is deliberately one release, not all nine protocols: a client
 // that completes configuration here is served 1.21.11's own packet ids and
-// registry payload, then served the 774 play entry (Join Game and void chunks).
+// registry payload, then served the 774 play entry (Join Game and translated
+// terrain chunks).
 //
 // The tables are generated from the 1.21.11 server's reports/packets.json by
 // tools/gen_protocol_table.py --prefix T1.  Canonical names are the same

@@ -48,6 +48,7 @@
 #include "sim/region_entities.h"
 #include "sim/region_scheduler.h"
 #include "translation/t0_content.h"
+#include "translation/t1_content.h"
 #include "translation/t0_wire.h"
 #include "translation/t1_wire.h"
 #include "translation/tier.h"
@@ -21564,11 +21565,15 @@ void broadcast_legacy_ground_item(const LegacyGroundItem& item) {
 void broadcast_legacy_block_state(int x, int y, int z, const mc::world::BlockStateKey& state) {
   std::lock_guard<std::mutex> lock(g_legacy_peers_mutex);
   for (const LegacyPeer& peer : g_legacy_peers) {
-    if (!mc::translation::t0::can_login(peer.protocol))
+    const bool t1 = mc::translation::t1::can_login(peer.protocol);
+    if (!mc::translation::t0::can_login(peer.protocol) && !t1)
       continue;
+    const mc::world::BlockStateTable& blocks =
+        t1 ? mc::translation::t1::block_states()
+           : mc::translation::t0::block_states(peer.protocol);
     int32_t target = 0;
     if (state.name != "minecraft:air") {
-      target = mc::translation::t0::block_states(peer.protocol).lookup(state).value_or(0);
+      target = blocks.lookup(state).value_or(0);
     }
     const std::vector<uint8_t> payload = make_legacy_block_update(peer.protocol, x, y, z, target);
     if (!payload.empty())
@@ -21607,17 +21612,19 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
   const int dim_type_id = entry_index("minecraft:dimension_type", settings.dimension);
   const int biome_id = entry_index("minecraft:worldgen/biome", "minecraft:the_void");
   const bool t0_play = mc::translation::t0::can_login(client_protocol);
+  const bool t1_play = mc::translation::t1::can_login(client_protocol);
   const mc::world::BlockStateTable* translated_blocks = nullptr;
   std::unique_ptr<mc::translation::t0::TargetBiomeTable> translated_biomes;
   int translated_fallback_biome = biome_id < 0 ? 0 : biome_id;
-  if (t0_play) {
+  if (t0_play || t1_play) {
     std::vector<std::string> biome_names;
     for (const auto& [id, entries] : cc.registries)
       if (id == "minecraft:worldgen/biome")
         biome_names = entries;
     translated_biomes = std::make_unique<mc::translation::t0::TargetBiomeTable>(
         std::move(biome_names), "minecraft:plains");
-    translated_blocks = &mc::translation::t0::block_states(client_protocol);
+    translated_blocks = t1_play ? &mc::translation::t1::block_states()
+                                : &mc::translation::t0::block_states(client_protocol);
     translated_fallback_biome = translated_biomes->lookup("minecraft:the_void").value_or(0);
   }
   const int32_t entity_id = static_cast<int32_t>(g_next_entity_id.fetch_add(1));

@@ -4,8 +4,8 @@
 // smallest useful Phase 9 boundary: sessions are classified before any
 // translation is attempted, and a tier owns the packet/semantic work that
 // follows.  T1 is the first legacy tier (1.20.5-1.21.11, protocols 766-774).
-// 1.21.11 (774) can complete login/configuration and enter play with movement
-// and chat translation; inventory/entity translation is not wired yet, and
+// 1.21.11 (774) can complete login/configuration, receive translated terrain
+// and use movement/chat; inventory/entity translation is not wired yet, and
 // 766-773 still fail closed.
 #pragma once
 
