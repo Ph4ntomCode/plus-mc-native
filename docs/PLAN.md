@@ -646,6 +646,11 @@ companion client, and nothing in this repository downloads a mod. This section p
 product; the full design, proposed package schema, threat model and milestone gates are in
 [`MOD_DISTRIBUTION.md`](MOD_DISTRIBUTION.md).
 
+The long-term companion client is not a Java client: it is the native C++ binary planned in
+[`NATIVE-CLIENT.md`](NATIVE-CLIENT.md). It has no JVM at runtime; a one-time preparation step
+may use the player's own Java installation to extract vanilla assets, exactly as Horizon's
+prepare step does. The launcher in 13B starts that native binary once it exists.
+
 The requirement is a server that can advertise a mod, a player who is prompted on join,
 automatic platform checking and download, and a client that stays simple. The design keeps
 three artifacts separate:
@@ -692,10 +697,11 @@ format, packer/verifier, platform and signature gate, `--mods` loading and tests
 landed: `plusmc-mod` packs, verifies and extracts signed packages, and the server's
 `--mods` path verifies, caches and loads them through the native plugin host
 (docs/MOD_DISTRIBUTION.md §0). 13B is a launcher alpha: profiles, prompt,
-download/cache/rollback, no custom rendering. 13C is the companion client preview: WASM
-host, fixed renderer hooks and per-server teardown, after the WASM host (§9.5) and content
-manifest (§9.6). 13D adds catalog trust, revocation, review and signed installers. None of
-13B-13D should be promised as part of the server's 1.0.
+download/cache/rollback, no custom rendering. 13C is the native companion client preview:
+headless protocol, prepared asset cache, native window/terrain renderer and the WASM host,
+after the WASM host (§9.5) and content manifest (§9.6); its full plan is
+[`NATIVE-CLIENT.md`](NATIVE-CLIENT.md). 13D adds catalog trust, revocation, review and
+signed installers. None of 13B-13D should be promised as part of the server's 1.0.
 
 ---
 
@@ -785,6 +791,7 @@ not just logic.
 | 11 | **Hardening → 1.0** | Full fuzz/security pass, crash/leak soak, docs, packaging, upgrade story across data refreshes; 1.0 = §3.1 criteria. | L |
 | 12 | **Server-driven content** (post-1.0) | A session content manifest, a SHA-256-verified asset cache, data-driven block/entity registries, typed server-set presentation parameters, and sandboxed server-side Lua — custom content without a per-pack client mod, and never an executable payload on the wire (§9.6). | XXL |
 | 13 | **Companion launcher & mod delivery** (post-1.0) | Signed `.pmcmod` packages with per-host native server modules and optional WASM client packs; a server gate for OS/architecture, ABI, engine, signature and dependencies; a launcher that prompts, verifies, caches, rolls back and activates a pack only for one server; a sandboxed companion client. Native server code is never downloaded to clients; Paper/Bukkit jars stay server-side (§9.7). | XXL |
+| 14 | **Native C++ client** (post-1.0) | Standalone C++20 client with no JVM at runtime: one-time vanilla asset/data preparation, generated protocol tables, native window/terrain/entity rendering, inventory and interaction, chat/UI, local native mods, and a launcher that starts native code. Canonical 777 first, then T1 774; Java mods are explicitly unsupported. Architecture and gates: [`NATIVE-CLIENT.md`](NATIVE-CLIENT.md). | XXL |
 
 Status: **Phase 0 ✅ complete.** **Phase 1 in progress (last stretch)** — status/ping and the
 full join → configuration → play flow (26.3 / protocol 777) are done: offline and
@@ -1322,7 +1329,8 @@ plusmc/
 ├─ docs/
 │  ├─ PLAN.md                   # this file
 │  ├─ VERSION-MATRIX.md
-│  └─ MOD_DISTRIBUTION.md       # §9.7 future launcher and mod delivery
+│  ├─ MOD_DISTRIBUTION.md       # §9.7 future launcher and mod delivery
+│  └─ NATIVE-CLIENT.md          # Phase 14 native C++ client (planned)
 ├─ tools/
 │  ├─ vanilla-data/             # §7.1 (implemented — Phase 0)
 │  ├─ converter/                # §9.3 (Phase 7)
@@ -1331,7 +1339,7 @@ plusmc/
 ├─ src/                         # engine (grows from Phase 1; layout §6.1)
 ├─ src/modapi/                  # §9.7 (13A packer, verifier, extractor)
 ├─ launcher/                    # §9.7 (Phase 13B, future; not in this repo yet)
-├─ client/                      # §9.7 (Phase 13C, future; not in this repo yet)
+├─ client/                      # Phase 14 native C++ client (future; not in this repo yet)
 ├─ data/vanilla/<version>/      # extracted vanilla data (gitignored)
 ├─ tests/  bench/
 └─ .gitignore

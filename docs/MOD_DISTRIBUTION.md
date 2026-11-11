@@ -7,7 +7,9 @@
 > companion client. The native plugin API is documented in
 > [`PLUGIN_API.md`](PLUGIN_API.md). 13B-13D remain scheduled for Phase 13 (post-1.0)
 > because a useful launcher needs the content pipeline from §9.6 and a client runtime to
-> make packs worth installing.
+> make packs worth installing. The long-term companion client is the native C++ binary in
+> [`NATIVE-CLIENT.md`](NATIVE-CLIENT.md); it has no JVM at runtime and the launcher does not
+> install Java.
 
 The goal is the one the owner described: a server can ship mods, a player with the +MC
 launcher is prompted when joining **that server**, the mod is checked and downloaded, and
@@ -451,7 +453,7 @@ starts:
 src/modapi/                # bounded ZIP reader/writer + packer, verifier, extractor (13A)
 tools/plusmc_mod.cpp       # plusmc-mod pack / verify / extract / host / keygen / sign
 launcher/                  # desktop launcher (separate binary/product)
-client/                    # companion client (separate binary/product)
+client/                    # native C++ companion client (Phase 14; see NATIVE-CLIENT.md)
 docs/MOD_DISTRIBUTION.md   # this document
 ```
 
